@@ -12,6 +12,8 @@
  * Pure functions only: no I/O, no credentials.
  */
 
+import { normalizeTableSpec } from './table-card.mjs';
+
 export const PROTOCOL_VERSION = 'agent_hitl_v1';
 export const LEGACY_PROTOCOL_VERSION = 'orca_hitl_v1';
 export const HITL_PROTOCOL = PROTOCOL_VERSION;
@@ -48,6 +50,7 @@ const REQUEST_FIELDS = Object.freeze([
   'allow_input',
   'options',
   'images',
+  'tables',
 ]);
 
 const OPTION_FIELDS = Object.freeze([
@@ -62,6 +65,7 @@ const IMAGE_FIELDS = Object.freeze(['img_key', 'alt']);
 const MAX_OPTIONS = 10;
 const MAX_APPROVAL_OPTIONS = 4;
 const MAX_IMAGES = 5;
+const MAX_TABLES = 3;
 
 const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const ISO_8601_RE =
@@ -352,6 +356,65 @@ function normalizeImages(errors, input) {
 }
 
 /**
+ * Validate and normalize optional Card 2.0 table specs.
+ *
+ * @param {object[]} errors
+ * @param {object} input
+ * @returns {object[]}
+ */
+function normalizeTables(errors, input) {
+  if (
+    !('tables' in input) ||
+    input.tables === null ||
+    input.tables === undefined
+  ) {
+    return [];
+  }
+
+  const tables = input.tables;
+  if (!Array.isArray(tables)) {
+    errors.push(issue('INVALID_TYPE', '$.tables', 'must be an array'));
+    return [];
+  }
+  if (tables.length > MAX_TABLES) {
+    errors.push(
+      issue(
+        'INVALID_LENGTH',
+        '$.tables',
+        `must contain at most ${MAX_TABLES} tables`,
+      ),
+    );
+  }
+
+  const normalized = [];
+  tables.forEach((table, index) => {
+    const prefix = `$.tables[${index}]`;
+    try {
+      normalized.push(normalizeTableSpec(table));
+    } catch (error) {
+      if (Array.isArray(error?.errors)) {
+        for (const entry of error.errors) {
+          const path =
+            typeof entry.path === 'string' && entry.path.startsWith('$')
+              ? `${prefix}${entry.path.slice(1)}`
+              : `${prefix}`;
+          errors.push(issue(entry.code, path, entry.message));
+        }
+      } else {
+        errors.push(
+          issue(
+            'INVALID_TABLE',
+            prefix,
+            error?.message ?? 'is not a valid TableSpec',
+          ),
+        );
+      }
+    }
+  });
+  return normalized;
+}
+
+/**
  * Validate and normalize one DecisionRequest.
  *
  * Approval requests may omit `options` (defaults to approve/reject); every
@@ -471,6 +534,7 @@ export function validateDecisionRequest(input) {
   }
 
   normalizeImages(errors, input);
+  normalizeTables(errors, input);
 
   if (errors.length > 0) {
     errors.sort(
@@ -495,6 +559,7 @@ export function validateDecisionRequest(input) {
       input.allow_input ?? (input.kind === 'approval' ? true : false),
     options: normalizeOptions([], input),
     images: normalizeImages([], input),
+    tables: normalizeTables([], input),
   };
 
   return { ok: true, errors: [], request };

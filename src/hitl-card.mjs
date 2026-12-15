@@ -10,6 +10,7 @@
  */
 
 import { HITL_PROTOCOL, normalizeDecisionRequest } from './hitl-protocol.mjs';
+import { renderTableElements } from './table-card.mjs';
 
 const HEADER_TEMPLATES = Object.freeze({
   red: 'red',
@@ -424,6 +425,11 @@ function baseCard({ request, titlePrefix, template, extraElements, notice }) {
           alt: image.alt,
         }),
       );
+    }
+  }
+  if (Array.isArray(request.tables)) {
+    for (const table of request.tables) {
+      elements.push(...renderTableElements(table));
     }
   }
   if (typeof notice === 'string' && notice.trim() !== '') {

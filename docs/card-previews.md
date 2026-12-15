@@ -3,6 +3,7 @@
 Generated from the shared renderer `src/hitl-card.mjs`. Live controls follow the three-tier adaptive layout: `horizontal` (`<= 2` short labels ≤ 20u) → `vertical` (`width: "fill"` rows for 3–4 options or 21–28u labels) → A1 `row_split` (left multiline markdown + right short button for any `description` or labels > 28u) → `select_static` (`> 4` options).
 Every block below is the exact JSON object sent to `im.message.create` (`msg_type: "interactive"`).
 All identifiers are synthetic examples (`req_example_*`, `oc_example_chat_001`, `om_example_msg_001`).
+Standalone table cards (§9–§11) are rendered by `src/table-card.mjs` with the three-tier adaptive layout (`native_table` / `kv_cards` / `wide_fallback`).
 
 ## 1. approval（默认双按钮 + 备注输入 + 折叠详情）
 
@@ -1022,3 +1023,235 @@ Rendered from `examples/long-options-row-split.json`. Because option 1–4 carry
   }
 }
 ```
+
+## 9. Card 2.0 原生表格（native_table）
+
+由 `examples/table-native-metrics.json` 经 `renderTableCard()` 渲染（解析模式：`native_table`）。4 列短文本 + 彩色 `options` 状态胶囊，直接使用飞书 Card 2.0 `table` 组件。
+
+Rendered from `examples/table-native-metrics.json` via `renderTableCard()` (resolved mode: `native_table`).
+
+```json
+{
+  "schema": "2.0",
+  "config": {
+    "wide_screen_mode": true,
+    "update_multi": true
+  },
+  "header": {
+    "title": {
+      "tag": "plain_text",
+      "content": "本周发布指标"
+    },
+    "template": "blue"
+  },
+  "body": {
+    "elements": [
+      {
+        "tag": "markdown",
+        "content": "**本周发布指标**"
+      },
+      {
+        "tag": "table",
+        "page_size": 5,
+        "row_height": "low",
+        "header_style": {
+          "text_align": "left",
+          "text_size": "normal",
+          "background_style": "grey",
+          "bold": true,
+          "lines": 1
+        },
+        "columns": [
+          {
+            "name": "service",
+            "display_name": "服务",
+            "data_type": "text",
+            "width": "120px"
+          },
+          {
+            "name": "p95_ms",
+            "display_name": "P95 延迟",
+            "data_type": "number",
+            "horizontal_align": "right"
+          },
+          {
+            "name": "error_rate",
+            "display_name": "错误率",
+            "data_type": "text",
+            "horizontal_align": "right"
+          },
+          {
+            "name": "status",
+            "display_name": "状态",
+            "data_type": "options"
+          }
+        ],
+        "rows": [
+          {
+            "service": "api-gateway",
+            "p95_ms": 128,
+            "error_rate": "0.02%",
+            "status": [
+              {
+                "text": "正常",
+                "color": "green"
+              }
+            ]
+          },
+          {
+            "service": "billing-sync",
+            "p95_ms": 340,
+            "error_rate": "1.20%",
+            "status": [
+              {
+                "text": "需关注",
+                "color": "orange"
+              }
+            ]
+          },
+          {
+            "service": "checkout",
+            "p95_ms": 210,
+            "error_rate": "0.15%",
+            "status": [
+              {
+                "text": "灰度中",
+                "color": "blue"
+              },
+              {
+                "text": "监控",
+                "color": "turquoise"
+              }
+            ]
+          },
+          {
+            "service": "search-index",
+            "p95_ms": 95,
+            "error_rate": "0.00%",
+            "status": [
+              {
+                "text": "正常",
+                "color": "green"
+              }
+            ]
+          },
+          {
+            "service": "notify-worker",
+            "p95_ms": 460,
+            "error_rate": "2.80%",
+            "status": [
+              {
+                "text": "告警",
+                "color": "red"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+## 10. 长说明对比表（kv_cards，零横向滚动）
+
+由 `examples/table-long-comparison.json` 经 `renderTableCard()` 渲染（解析模式：`kv_cards`）。3 列长中文说明自动转为分条 Markdown 卡片，以 `hr` 分隔，100% 保留内容且移动端无需横向滚动。
+
+Rendered from `examples/table-long-comparison.json` via `renderTableCard()` (resolved mode: `kv_cards`).
+
+```json
+{
+  "schema": "2.0",
+  "config": {
+    "wide_screen_mode": true,
+    "update_multi": true
+  },
+  "header": {
+    "title": {
+      "tag": "plain_text",
+      "content": "发布方案对比"
+    },
+    "template": "blue"
+  },
+  "body": {
+    "elements": [
+      {
+        "tag": "markdown",
+        "content": "**发布方案对比**"
+      },
+      {
+        "tag": "markdown",
+        "content": "**1. 方案 A**\n- **优点**：先灰度 10% 流量观察核心指标，确认稳定后再逐步放量到全部线上实例。\n- **风险**：整体发布周期变长，需要额外安排一次值班观察窗口，但可以显著降低回滚成本。"
+      },
+      {
+        "tag": "hr"
+      },
+      {
+        "tag": "markdown",
+        "content": "**2. 方案 B**\n- **优点**：一次性完成全部实例升级，最快恢复新功能上线节奏并减少沟通协调次数。\n- **风险**：若核心接口出现异常将影响全部用户，需要提前准备完整的一键回滚脚本与演练。"
+      },
+      {
+        "tag": "hr"
+      },
+      {
+        "tag": "markdown",
+        "content": "**3. 方案 C**\n- **优点**：仅合入代码并在预发环境验证，不影响线上流量，适合需要等待窗口期的变更。\n- **风险**：代码长期滞留分支会积累合并冲突，需要定期 rebase 并补充回归测试。"
+      }
+    ]
+  }
+}
+```
+
+## 11. 宽表降级（wide_fallback）
+
+由 `examples/table-wide-matrix.json` 经 `renderTableCard()` 渲染（解析模式：`wide_fallback`）。7 列超过原生表格建议列数 5；未提供 `wide_image` 时输出明确提示 + 完整分条摘要（若提供 `wide_image` 或 `--image`，则渲染可全屏缩放的 `img` 与 `共 N 列 × M 行，点击图片可全屏缩放查看` 说明）。
+
+Rendered from `examples/table-wide-matrix.json` via `renderTableCard()` (resolved mode: `wide_fallback`).
+
+```json
+{
+  "schema": "2.0",
+  "config": {
+    "wide_screen_mode": true,
+    "update_multi": true
+  },
+  "header": {
+    "title": {
+      "tag": "plain_text",
+      "content": "多区域容量矩阵"
+    },
+    "template": "blue"
+  },
+  "body": {
+    "elements": [
+      {
+        "tag": "markdown",
+        "content": "**多区域容量矩阵**"
+      },
+      {
+        "tag": "markdown",
+        "content": "⚠️ 表格共 7 列（超过飞书原生表格建议列数 5），已自动转为移动友好分条摘要"
+      },
+      {
+        "tag": "markdown",
+        "content": "**1. cn-east**\n- **CPU 核数**：256\n- **内存 GB**：1024\n- **Pod 数**：48\n- **P95 延迟**：128\n- **峰值 QPS**：12000\n- **状态**：正常"
+      },
+      {
+        "tag": "hr"
+      },
+      {
+        "tag": "markdown",
+        "content": "**2. cn-north**\n- **CPU 核数**：192\n- **内存 GB**：768\n- **Pod 数**：36\n- **P95 延迟**：156\n- **峰值 QPS**：9500\n- **状态**：正常"
+      },
+      {
+        "tag": "hr"
+      },
+      {
+        "tag": "markdown",
+        "content": "**3. ap-south**\n- **CPU 核数**：128\n- **内存 GB**：512\n- **Pod 数**：24\n- **P95 延迟**：210\n- **峰值 QPS**：7200\n- **状态**：扩容中"
+      }
+    ]
+  }
+}
+```
+

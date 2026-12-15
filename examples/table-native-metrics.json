@@ -1,0 +1,51 @@
+{
+  "title": "本周发布指标",
+  "columns": [
+    { "name": "service", "display_name": "服务", "width": "120px" },
+    {
+      "name": "p95_ms",
+      "display_name": "P95 延迟",
+      "data_type": "number",
+      "horizontal_align": "right"
+    },
+    { "name": "error_rate", "display_name": "错误率", "horizontal_align": "right" },
+    { "name": "status", "display_name": "状态", "data_type": "options" }
+  ],
+  "rows": [
+    {
+      "service": "api-gateway",
+      "p95_ms": 128,
+      "error_rate": "0.02%",
+      "status": { "text": "正常", "color": "green" }
+    },
+    {
+      "service": "billing-sync",
+      "p95_ms": 340,
+      "error_rate": "1.20%",
+      "status": { "text": "需关注", "color": "orange" }
+    },
+    {
+      "service": "checkout",
+      "p95_ms": 210,
+      "error_rate": "0.15%",
+      "status": [
+        { "text": "灰度中", "color": "blue" },
+        { "text": "监控", "color": "turquoise" }
+      ]
+    },
+    {
+      "service": "search-index",
+      "p95_ms": 95,
+      "error_rate": "0.00%",
+      "status": { "text": "正常", "color": "green" }
+    },
+    {
+      "service": "notify-worker",
+      "p95_ms": 460,
+      "error_rate": "2.80%",
+      "status": { "text": "告警", "color": "red" }
+    }
+  ],
+  "page_size": 5,
+  "row_height": "low"
+}

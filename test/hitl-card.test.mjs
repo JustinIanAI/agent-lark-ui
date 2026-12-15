@@ -1298,3 +1298,98 @@ test('normalized image alt and buildImageElement render identical text', () => {
     assert.deepEqual(rendered[index], direct);
   });
 });
+
+function cardTable(overrides = {}) {
+  return {
+    title: '发布指标',
+    columns: [
+      { name: 'service', display_name: '服务' },
+      { name: 'p95', display_name: 'P95' },
+      { name: 'status', display_name: '状态', data_type: 'options' },
+    ],
+    rows: [
+      { service: 'api', p95: '128ms', status: { text: '正常', color: 'green' } },
+      { service: 'worker', p95: '340ms', status: { text: '需关注', color: 'orange' } },
+    ],
+    ...overrides,
+  };
+}
+
+test('renderDecisionCard embeds tables[] after summary/images and above controls', () => {
+  const request = makeRequest({
+    allow_input: false,
+    images: [{ img_key: 'img_v2_dash' }],
+    tables: [cardTable()],
+  });
+  const card = renderDecisionCard(request);
+  const elements = card.body.elements;
+  const summaryIndex = elements.findIndex(
+    (element) => element.tag === 'markdown' && element.content.includes('工程轨道已完成'),
+  );
+  const imageIndex = elements.findIndex((element) => element.tag === 'img');
+  const titleIndex = elements.findIndex(
+    (element) => element.tag === 'markdown' && element.content === '**发布指标**',
+  );
+  const tableIndex = elements.findIndex((element) => element.tag === 'table');
+  const buttonIndex = elements.findIndex((element) =>
+    ['button', 'form', 'column_set'].includes(element.tag),
+  );
+
+  assert.ok(summaryIndex >= 0);
+  assert.ok(imageIndex > summaryIndex);
+  assert.ok(titleIndex > imageIndex);
+  assert.ok(tableIndex > titleIndex);
+  assert.ok(buttonIndex > tableIndex);
+
+  const tables = collectByTag(card, 'table');
+  assert.equal(tables.length, 1);
+  assert.equal(tables[0].columns[0].name, 'service');
+  assert.deepEqual(tables[0].rows[0].status, [{ text: '正常', color: 'green' }]);
+  assert.equal(tables[0].rows.length, 2);
+});
+
+test('renderDecisionCard supports multiple tables and kv_cards table layouts', () => {
+  const card = renderDecisionCard(
+    makeRequest({
+      allow_input: false,
+      tables: [
+        cardTable({ mode: 'kv_cards' }),
+        {
+          title: '长说明',
+          columns: [
+            { name: 'plan', display_name: '方案' },
+            { name: 'detail', display_name: '说明' },
+          ],
+          rows: [
+            {
+              plan: '方案 A',
+              detail: '先在灰度环境观察核心指标，确认稳定后再逐步放量到全部线上实例。',
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  assert.equal(collectByTag(card, 'table').length, 0);
+  const markdown = collectByTag(card, 'markdown').map((entry) => entry.content);
+  assert.ok(markdown.some((content) => content.includes('**1. api**')));
+  assert.ok(markdown.some((content) => content.includes('**1. 方案 A**')));
+  assert.ok(markdown.some((content) => content.includes('- **说明**：先在灰度环境观察')));
+});
+
+test('locked decision cards with tables stay free of interactive elements', () => {
+  const request = makeRequest({ tables: [cardTable()] });
+  const views = [
+    renderProcessingDecisionCard(request, { choice_label: '批准' }),
+    renderResolvedDecisionCard(request, {
+      choice_id: 'approve',
+      choice_label: '✅ 批准',
+    }),
+    renderExpiredDecisionCard(request, { reason: '过期' }),
+  ];
+  for (const card of views) {
+    assert.equal(collectByTag(card, 'table').length, 1);
+    assert.equal(collectByTag(card, 'markdown').some((entry) => entry.content === '**发布指标**'), true);
+    assert.equal(interactiveNodes(card).length, 0);
+  }
+});

@@ -428,3 +428,114 @@ test('image alt is trimmed before validation and storage', () => {
     ),
   );
 });
+
+function tableSpec(overrides = {}) {
+  return {
+    title: '本周指标',
+    columns: [
+      { name: 'service', display_name: '服务' },
+      { name: 'status', display_name: '状态', data_type: 'options' },
+    ],
+    rows: [
+      {
+        service: 'api',
+        status: { text: '正常', color: 'green' },
+      },
+    ],
+    ...overrides,
+  };
+}
+
+test('DecisionRequest tables default to [] and normalize up to three TableSpecs', () => {
+  assert.deepEqual(normalizeDecisionRequest(approval()).tables, []);
+  assert.deepEqual(normalizeDecisionRequest(approval({ tables: [] })).tables, []);
+
+  const request = normalizeDecisionRequest(
+    approval({
+      tables: [
+        tableSpec(),
+        tableSpec({ title: undefined, mode: 'kv_cards' }),
+        tableSpec({ title: '第三张表' }),
+      ],
+    }),
+  );
+  assert.equal(request.tables.length, 3);
+  assert.equal(request.tables[0].page_size, 5);
+  assert.equal(request.tables[0].row_height, 'low');
+  assert.equal(request.tables[0].mode, 'auto');
+  assert.deepEqual(request.tables[0].rows[0].status, [
+    { text: '正常', color: 'green' },
+  ]);
+  assert.equal(request.tables[1].mode, 'kv_cards');
+  assert.equal('title' in request.tables[1], false);
+  assert.equal(request.tables[2].title, '第三张表');
+});
+
+test('DecisionRequest tables fail closed on bad shapes and remap error paths', () => {
+  const notArray = validateDecisionRequest(approval({ tables: 'nope' }));
+  assert.equal(notArray.ok, false);
+  assert.ok(
+    notArray.errors.some(
+      (entry) => entry.code === 'INVALID_TYPE' && entry.path === '$.tables',
+    ),
+  );
+
+  const tooMany = validateDecisionRequest(
+    approval({ tables: [tableSpec(), tableSpec(), tableSpec(), tableSpec()] }),
+  );
+  assert.equal(tooMany.ok, false);
+  assert.ok(
+    tooMany.errors.some(
+      (entry) => entry.code === 'INVALID_LENGTH' && entry.path === '$.tables',
+    ),
+  );
+
+  const badTable = validateDecisionRequest(
+    approval({
+      tables: [
+        tableSpec({
+          columns: [{ name: '', display_name: '服务' }],
+          mode: 'grid',
+        }),
+      ],
+    }),
+  );
+  assert.equal(badTable.ok, false);
+  const paths = badTable.errors.map((entry) => entry.path);
+  assert.ok(paths.includes('$.tables[0].mode'));
+  assert.ok(paths.includes('$.tables[0].columns[0].name'));
+
+  const unknownTable = validateDecisionRequest(
+    approval({ tables: [tableSpec({ extra: true })] }),
+  );
+  assert.equal(unknownTable.ok, false);
+  assert.ok(
+    unknownTable.errors.some(
+      (entry) =>
+        entry.code === 'UNKNOWN_FIELD' && entry.path === '$.tables[0].extra',
+    ),
+  );
+
+  // An empty rows array is valid for a TableSpec; a malformed row must throw.
+  assert.equal(
+    validateDecisionRequest(approval({ tables: [tableSpec({ rows: [] })] })).ok,
+    true,
+  );
+  assert.throws(
+    () =>
+      assertValidDecisionRequest(
+        approval({ tables: [tableSpec({ rows: [{ service: 'api' }] })] }),
+      ),
+    (error) => {
+      assert.equal(error.name, 'HitlProtocolError');
+      assert.ok(
+        error.errors.some(
+          (entry) =>
+            entry.code === 'MISSING_FIELD' &&
+            entry.path === '$.tables[0].rows[0].status',
+        ),
+      );
+      return true;
+    },
+  );
+});

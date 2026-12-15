@@ -105,6 +105,31 @@ export {
 } from './image-send.mjs';
 
 export {
+  NATIVE_TABLE_MAX_COLUMNS,
+  NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH,
+  TABLE_MODES,
+  TABLE_DATA_TYPES,
+  TABLE_ROW_HEIGHTS,
+  TABLE_ALIGNMENTS,
+  TABLE_OPTION_COLORS,
+  TableSpecError,
+  validateTableSpec,
+  normalizeTableSpec,
+  assertValidTableSpec,
+  resolveTableLayoutMode,
+  renderTableElements,
+  renderTableCard,
+} from './table-card.mjs';
+
+export {
+  TABLE_SEND_USAGE,
+  UsageError,
+  TableSendError,
+  parseTableSendArgs,
+  sendTableCard,
+} from './table-send.mjs';
+
+export {
   WEBHOOK_TIMEOUT_MS,
   WEBHOOK_FORMATS,
   WebhookError,

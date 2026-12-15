@@ -46,6 +46,7 @@ working; new cards, action values and forwarded events emit `agent_hitl_v1`.
 | `allow_input` | no | Boolean. Defaults to `true` for `approval`, otherwise `false`. |
 | `options` | per kind | `Array<{ id, label, style?, payload?, description?, button_label? }>`, unique ids, `style` ∈ `primary` \| `danger` \| `default`. |
 | `images` | no | Optional `Array<{ img_key, alt? }>`, max 5. `img_key` must start with `img_` (`[A-Za-z0-9._-]`, ≤ 256 chars, no `..`); `alt` is an optional trimmed non-empty string ≤ 200 chars (surrounding whitespace is stripped before validation and storage). Rendered as Card 2.0 `img` elements above the decision controls. |
+| `tables` | no | Optional `Array<TableSpec>`, max 3 (staying well under Feishu's 5-table card limit). Each `TableSpec` is validated fail-closed via `normalizeTableSpec()` (unknown fields rejected). Rendered with the three-tier adaptive table renderer after `summary` / `images` and above the decision controls; locked cards render the same tables with zero interactive components. |
 
 Option rules:
 
@@ -83,6 +84,73 @@ Option rules:
 
 Unknown fields are rejected (fail-closed).
 
+### `TableSpec` schema (three-tier adaptive table)
+
+```json
+{
+  "title": "本周发布指标",
+  "columns": [
+    { "name": "service", "display_name": "服务", "width": "120px" },
+    { "name": "p95_ms", "display_name": "P95 延迟", "data_type": "number", "horizontal_align": "right" },
+    { "name": "status", "display_name": "状态", "data_type": "options" }
+  ],
+  "rows": [
+    {
+      "service": "api-gateway",
+      "p95_ms": 128,
+      "status": { "text": "正常", "color": "green" }
+    }
+  ],
+  "page_size": 5,
+  "row_height": "low",
+  "mode": "auto"
+}
+```
+
+| Field | Required | Notes |
+| --- | --- | --- |
+| `title` | no | Optional section heading, trimmed, ≤ 200 chars, non-blank. |
+| `columns` | yes | Non-empty `Array<{ name, display_name, data_type?, width?, horizontal_align? }>`, unique non-blank `name`s. `data_type` ∈ `text` (default) \| `number` \| `markdown` \| `options`; `horizontal_align` ∈ `left` \| `center` \| `right`; `width` is an optional ≤ 32 char string. |
+| `rows` | yes | `Array<Record<string, unknown>>`; every row is keyed by column `name` (unknown keys and missing cells fail closed). |
+| `page_size` | no | Integer `1–10`, default `5`. |
+| `row_height` | no | `low` (default) \| `medium` \| `high`. |
+| `mode` | no | `auto` (default) \| `native_table` \| `kv_cards` \| `wide_fallback`. |
+| `wide_image` | no | Optional `{ img_key, alt? }` validated with the same strict `img_...` rules as `images[]`; used as a zoomable fallback image for wide tables. |
+
+Cell values:
+
+- `text` / `markdown`: string (or finite number, coerced to string); newlines
+  are preserved and trigger the `kv_cards` tier.
+- `number`: finite number or string.
+- `options`: Feishu Card 2.0 pill format — `{ text, color? }` or an array of
+  pills. A single pill object is normalized to a 1-element array; `text` is
+  trimmed non-blank (≤ 200 chars) and `color` ∈ `blue` (default), `green`,
+  `orange`, `red`, `purple`, `grey`, `turquoise`, `indigo`, `wathet`, `yellow`,
+  `carmine`, `violet`, `lime`.
+
+Layout resolution (`resolveTableLayoutMode(tableSpec)`):
+
+- Explicit `mode !== "auto"` is returned as-is.
+- `mode === "auto"`:
+  1. `columns.length > NATIVE_TABLE_MAX_COLUMNS` (`5`) → `wide_fallback`.
+  2. Any cell's stringified value contains `\n` or
+     `measureVisualWidth(cellText) > NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH` (`32`
+     visual units = 16 CJK / 32 ASCII chars) → `kv_cards`.
+  3. Otherwise → `native_table`.
+
+Rendering (`renderTableElements(tableSpec)` / `renderTableCard(tableSpec, opts)`):
+
+- **`native_table`** — optional `**{title}**` markdown + authentic Card 2.0
+  `{ tag: "table", page_size, row_height, header_style: { text_align: "left", text_size: "normal", background_style: "grey", bold: true, lines: 1 }, columns, rows }`.
+- **`kv_cards`** — optional title + one multi-line markdown block per row
+  (`**{i}. {firstCell}**` followed by `- **{display_name}**：{value}` lines),
+  separated by `{ tag: "hr" }`. Zero horizontal scroll and zero truncation.
+- **`wide_fallback`** — optional title + either the zoomable
+  `buildImageElement(wide_image)` and a
+  `共 {N} 列 × {M} 行，点击图片可全屏缩放查看` note, or an honest notice
+  `⚠️ 表格共 {N} 列（超过飞书原生表格建议列数 5），已自动转为移动友好分条摘要`
+  followed by full per-row `kv_cards` blocks so no data is dropped or broken.
+
 ## 2. Card 2.0 rendering
 
 `renderDecisionCard(request)` produces `{ schema: "2.0", config, header, body }`:
@@ -94,7 +162,8 @@ Unknown fields are rejected (fail-closed).
   - `single_choice` / default → `"blue"`
 - Body: metadata line (`Goal`, `Item #n`, short `request_id`) + `summary`
   markdown, optional `img` elements from `request.images` (see `buildImageElement`),
-  optional `collapsible_panel` detail, then controls.
+  optional adaptive table elements from `request.tables` (max 3), optional
+  `collapsible_panel` detail, then controls.
 - **Three-tier adaptive button layout** (Feishu Desktop + Mobile, owner-selected
   Pattern A1):
   1. **`row_split` (Pattern A1)** — when any option has a non-empty
@@ -150,6 +219,8 @@ Unknown fields are rejected (fail-closed).
     banner `⚠️ 该决策已处理或已失效`.
   - `renderDecisionCard(request, { notice })` — live/clickable card with an
     optional banner such as `⚠️ 投递 Agent 失败，请点击重试`.
+  - All locked views still render `request.tables` (non-interactive `table` /
+    markdown / `img` elements) while keeping zero interactive components.
 
 Generated JSON examples for all kinds, the A1 `row_split` variant (from
 `examples/long-options-row-split.json`), the `> 4` select variant, locked and
@@ -459,5 +530,10 @@ helper thresholds `measureVisualWidth` / `resolveButtonLayoutMode` /
 callback delivery, fast-ACK deadlines
 (<200ms against a 5s webhook) and background delivery, strict Feishu callback
 schema, allowlist/dedupe/expiry/rollback behavior, webhook adapters, the send
-and reply CLIs, and all shipped examples (including
-`examples/long-options-row-split.json`).
+and reply CLIs, the bidirectional image channel, the fail-closed three-tier
+adaptive table renderer (`TableSpec` validation, `native_table` with colored
+`options` pills, `kv_cards` zero-scroll summaries, `wide_fallback` notice and
+zoomable `wide_image`, `DecisionRequest.tables[]`, and the `agent-lark-table`
+CLI), and all shipped examples (including
+`examples/long-options-row-split.json` and the three `examples/table-*.json`
+specs).

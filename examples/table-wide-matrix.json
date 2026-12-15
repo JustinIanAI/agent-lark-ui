@@ -1,0 +1,66 @@
+{
+  "title": "多区域容量矩阵",
+  "columns": [
+    { "name": "region", "display_name": "区域" },
+    {
+      "name": "cpu_cores",
+      "display_name": "CPU 核数",
+      "data_type": "number",
+      "horizontal_align": "right"
+    },
+    {
+      "name": "memory_gb",
+      "display_name": "内存 GB",
+      "data_type": "number",
+      "horizontal_align": "right"
+    },
+    {
+      "name": "pod_count",
+      "display_name": "Pod 数",
+      "data_type": "number",
+      "horizontal_align": "right"
+    },
+    {
+      "name": "p95_ms",
+      "display_name": "P95 延迟",
+      "data_type": "number",
+      "horizontal_align": "right"
+    },
+    {
+      "name": "qps",
+      "display_name": "峰值 QPS",
+      "data_type": "number",
+      "horizontal_align": "right"
+    },
+    { "name": "status", "display_name": "状态", "data_type": "options" }
+  ],
+  "rows": [
+    {
+      "region": "cn-east",
+      "cpu_cores": 256,
+      "memory_gb": 1024,
+      "pod_count": 48,
+      "p95_ms": 128,
+      "qps": 12000,
+      "status": { "text": "正常", "color": "green" }
+    },
+    {
+      "region": "cn-north",
+      "cpu_cores": 192,
+      "memory_gb": 768,
+      "pod_count": 36,
+      "p95_ms": 156,
+      "qps": 9500,
+      "status": { "text": "正常", "color": "green" }
+    },
+    {
+      "region": "ap-south",
+      "cpu_cores": 128,
+      "memory_gb": 512,
+      "pod_count": 24,
+      "p95_ms": 210,
+      "qps": 7200,
+      "status": { "text": "扩容中", "color": "orange" }
+    }
+  ]
+}

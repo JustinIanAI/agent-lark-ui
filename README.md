@@ -2,11 +2,12 @@
 
 > Feishu / Lark human-in-the-loop decision UI toolkit for AI agents — adaptive
 > Card 2.0 decision cards, desktop + mobile three-tier adaptive buttons
-> (including owner-selected A1 row-split), a fast-ACK callback loop that never
-> trips `200672`, a cross-process hot-sync store, CLI senders and a WebSocket
-> bridge.
+> (including owner-selected A1 row-split), a fail-closed three-tier adaptive
+> Card 2.0 native table renderer (`native_table` / `kv_cards` / `wide_fallback`),
+> a fast-ACK callback loop that never trips `200672`, a cross-process hot-sync
+> store, CLI senders and a WebSocket bridge.
 >
-> 面向飞书 / Lark AI Agent 的人机决策 UI 工具包：自适应 Card 2.0 决策卡、桌面端与移动端三级自适应按钮布局（含 A1 左说明右短按钮行拆分）、fast-ACK 杜绝 `200672` 回调超时、跨进程热同步状态存储、CLI 与长连接桥接。
+> 面向飞书 / Lark AI Agent 的人机决策 UI 工具包：自适应 Card 2.0 决策卡、桌面端与移动端三级自适应按钮布局（含 A1 左说明右短按钮行拆分）、三级自适应 Card 2.0 原生表格渲染器（原生表格 / 卡片分条 / 宽表降级）、fast-ACK 杜绝 `200672` 回调超时、跨进程热同步状态存储、CLI 与长连接桥接。
 
 - Node.js **≥ 22** (ESM, zero extra runtime dependencies beyond the official `@larksuiteoapi/node-sdk`)
 - Single WebSocket long connection for both `im.message.receive_v1` and `card.action.trigger`
@@ -23,6 +24,7 @@ inside Feishu/Lark chat is still painful in practice:
 | --- | --- |
 | **Plain-text walls** — agents dump Markdown into chat and wait for "yes". | One canonical `DecisionRequest` renders a structured **Card 2.0** (`approval`, `single_choice`, `action_trigger`) with long details folded into a `collapsible_panel`. |
 | **Squashed desktop & mobile buttons** — side-by-side columns clip long labels on desktop, and Mobile buttons ellipsize single-line text after ~14–16 CJK chars. | Three-tier adaptive layout: A1 `row_split` whenever any option has a `description` or a label > 28 visual units (left multi-line markdown `weight: 4` + right short `width: "default"` button, `hr` separated); otherwise `<= 2` short labels (`<= 20` units) use one horizontal flow `column_set`; `3–4` options or labels 21–28 units stack as direct `width: "fill"` buttons; `> 4` options use a `select_static` form. |
+| **Wide / long tables** — Card 2.0 tables overflow horizontally on Mobile, and long explanations get truncated or cramped. | Fail-closed `TableSpec` renderer with three tiers: `native_table` for `<= 5` columns whose cells are all `<= 32` visual units with no newline (authentic Card 2.0 `table` + colored `options` pills); `kv_cards` for long/newline cells (per-row markdown blocks separated by `hr`, zero horizontal scroll, zero truncation); `wide_fallback` for `> 5` columns (optional pre-uploaded zoomable `wide_image` + metadata note, or an honest notice followed by full per-row summaries). |
 | **`200672` callback timeouts** — Feishu kills card callbacks after ~3s if the handler awaits slow work. | The callback handler **fast-ACKs synchronously** (<50ms) with a locked processing card and delivers to your webhook in the background. |
 | **Double clicks & duplicate deliveries** — race conditions cause duplicate actions. | Atomic store transitions (`pending → processing → resolved / pending`), event dedupe and a single-winner `beginProcessing` guarantee one delivery per decision. |
 | **CLI / bridge state desync** — a one-shot CLI sends a card, the resident bridge never sees it. | `HitlRequestStore` hot-syncs from disk using an inode/size/mtime fingerprint, merging requests written by other processes. |
@@ -60,6 +62,14 @@ Preview a card without calling Feishu:
 ```bash
 node bin/agent-lark-send.mjs \
   --request examples/single-choice-request.json \
+  --dry-run --json
+```
+
+Preview a standalone table card (the resolved `mode` is reported in the result):
+
+```bash
+node bin/agent-lark-table.mjs \
+  --table examples/table-native-metrics.json \
   --dry-run --json
 ```
 
@@ -165,6 +175,36 @@ Images are validated by magic bytes before upload and rejected fail-closed.
   (default 10 MB) while streaming, and `AGENT_MEDIA_TTL_MS` (default 24h) /
   `AGENT_MEDIA_MAX_FILES` (default 200) bound the media cache on disk.
 
+### `agent-lark-table` — render and send an adaptive Card 2.0 table
+
+```sh
+# Inspect the resolved layout mode without calling Feishu
+agent-lark-table --table examples/table-native-metrics.json --dry-run --json
+agent-lark-table --table examples/table-long-comparison.json --dry-run --json
+agent-lark-table --table examples/table-wide-matrix.json --dry-run --json
+
+# Send a table card to a chat
+agent-lark-table --table examples/table-native-metrics.json --chat-id oc_example_chat_001 --json
+
+# Wide tables: upload a local PNG and embed it as a zoomable wide_image
+agent-lark-table --table examples/table-wide-matrix.json \
+  --image ./matrix.png --chat-id oc_example_chat_001 --title "容量矩阵" --json
+```
+
+Options: `--table <path|->`, `--chat-id <oc_...>` or `--message-id <om_...>`
+(required unless `--dry-run`), `--title <string>`, `--mode <auto|native_table|kv_cards|wide_fallback>`,
+`--image <path>` (uploaded via `uploadImage()` and attached as `wide_image` for
+`wide_fallback` tables only), `--env-file`, `--dry-run`, `--json`.
+
+The resolved `mode` is automatic by default:
+`mode: "auto"` with `> 5` columns → `wide_fallback`; otherwise any cell
+containing `\n` or exceeding `32` visual units → `kv_cards`; otherwise
+`native_table`. `TableSpec` is validated fail-closed (unknown fields rejected).
+
+`DecisionRequest` also accepts an optional `tables` array (max 3 `TableSpec`s
+per card), rendered after `summary` / `images` and above the decision controls;
+locked cards render the same tables with zero interactive components.
+
 ### `agent-lark-bridge` — resident long-connection bridge
 
 ```sh
@@ -196,6 +236,22 @@ const request = normalizeDecisionRequest({
 });
 
 const cardJson = renderDecisionCard(request); // Feishu Card 2.0 JSON
+
+import { resolveTableLayoutMode, renderTableCard } from 'agent-lark-ui';
+
+const tableSpec = {
+  title: '本周发布指标',
+  columns: [
+    { name: 'service', display_name: '服务' },
+    { name: 'status', display_name: '状态', data_type: 'options' },
+  ],
+  rows: [
+    { service: 'api-gateway', status: { text: '正常', color: 'green' } },
+  ],
+};
+
+resolveTableLayoutMode(tableSpec); // 'native_table' | 'kv_cards' | 'wide_fallback'
+const tableCard = renderTableCard(tableSpec); // standalone Card 2.0 JSON
 ```
 
 Key exports:
@@ -216,6 +272,12 @@ Key exports:
   `HORIZONTAL_BUTTON_MAX_COUNT` (`2`),
   `HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH` (`20`),
   `MOBILE_BUTTON_MAX_VISUAL_WIDTH` (`28`)
+- Adaptive table renderer: `NATIVE_TABLE_MAX_COLUMNS` (`5`),
+  `NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH` (`32`), `normalizeTableSpec`,
+  `assertValidTableSpec`, `validateTableSpec`, `resolveTableLayoutMode`
+  (`'native_table' | 'kv_cards' | 'wide_fallback'`), `renderTableElements`,
+  `renderTableCard`, `sendTableCard`, `parseTableSendArgs`, `TableSpecError`,
+  `TableSendError`, `TABLE_MODES`, `TABLE_OPTION_COLORS`
 - State: `HitlRequestStore`
 - Callback: `createCardActionHandler`
 - Bridge & config: `startBridge`, `createIncomingHandler`, `loadConfig`,
@@ -271,10 +333,13 @@ agent-lark-ui/
 │   ├── agent-lark-bridge.mjs     # resident WSClient bridge
 │   ├── agent-lark-image.mjs      # upload + send image / Card 2.0 img CLI
 │   ├── agent-lark-reply.mjs      # text / Markdown card reply CLI
-│   └── agent-lark-send.mjs       # send a DecisionRequest as Card 2.0
+│   ├── agent-lark-send.mjs       # send a DecisionRequest as Card 2.0
+│   └── agent-lark-table.mjs      # three-tier adaptive table Card 2.0 CLI
 ├── src/
 │   ├── hitl-protocol.mjs         # agent_hitl_v1 schema + legacy alias
 │   ├── hitl-card.mjs             # Card 2.0 adaptive renderer + img helper
+│   ├── table-card.mjs            # three-tier adaptive TableSpec renderer
+│   ├── table-send.mjs            # table CLI implementation + sendTableCard
 │   ├── hitl-store.mjs            # atomic cross-process hot-sync store
 │   ├── hitl-callback.mjs         # fast-ACK card.action.trigger engine
 │   ├── decision-send.mjs         # send CLI implementation
@@ -292,7 +357,7 @@ agent-lark-ui/
 ├── docs/
 │   ├── protocol.md               # full protocol, callback and rollout spec
 │   └── card-previews.md          # generated Card 2.0 JSON previews
-├── examples/                     # synthetic DecisionRequest JSONs
+├── examples/                     # synthetic DecisionRequest + TableSpec JSONs
 ├── scripts/check-leaks.mjs       # deterministic zero-leak audit
 ├── .env.example
 ├── LICENSE
@@ -317,8 +382,13 @@ webhook), rollback/retry, strict Feishu callback responses, webhook adapters,
 both CLIs, the bidirectional image channel (magic-byte sniffing, path-traversal
 rejection, download caps, TTL/max-file pruning, inbound `image` / `post` `img`
 parsing, attachment forwarding, `DecisionRequest.images[]`, `agent-lark-image`
-dry-run and Card 2.0 `img` send) and all examples (including
-`examples/long-options-row-split.json`).
+dry-run and Card 2.0 `img` send), the three-tier adaptive table renderer
+(`TableSpec` validation, `5`-column / `32`-unit thresholds, native `table` with
+`options` pills, `kv_cards` zero-scroll summaries, `wide_fallback` notice and
+zoomable `wide_image`), `DecisionRequest.tables[]`, `agent-lark-table`
+dry-run/send flows and all examples (including
+`examples/long-options-row-split.json` and the three `examples/table-*.json`
+specs).
 
 ## License
 

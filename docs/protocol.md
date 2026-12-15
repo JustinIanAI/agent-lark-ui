@@ -408,6 +408,50 @@ node bin/agent-lark-send.mjs --chat-id oc_example_chat_001 \
 The delivered request is persisted into `HitlRequestStore` so the
 `card.action.trigger` callback can match it by `request_id`.
 
+### Sending Card 2.0 Markdown replies (`agent-lark-reply`)
+
+`--format card` emits Feishu Card 2.0 (`schema: "2.0"`) with
+`config: { wide_screen_mode: true, update_multi: true }` and `body.elements`
+produced by `parseMarkdownSegments()`; Card 1.0 is never emitted and there is
+no v1 fallback toggle.
+
+```sh
+# Render a Card 2.0 reply payload locally (no .env / network needed)
+node bin/agent-lark-reply.mjs \
+  --chat-id oc_example_chat_001 --format card \
+  --title "发布周报" --template blue \
+  --text-file examples/reply-card2-markdown.md --dry-run --json
+
+# Send the same reply
+node bin/agent-lark-reply.mjs \
+  --message-id om_example_msg_001 --format card \
+  --title "发布周报" --text-file examples/reply-card2-markdown.md --json
+```
+
+Segmenter rules (pure, zero I/O):
+
+- Fenced code blocks (`` ``` `` or `~~~`, closed only by the same fence char at
+  least as long) are preserved verbatim; `hr` lines and pipe tables inside them
+  stay literal Markdown.
+- Standalone `---` / `***` / `___` lines (optional surrounding spaces) become
+  `{ "tag": "hr" }`.
+- GitHub-style pipe tables require a header row, a matching alignment delimiter
+  row (`:---` left, `:---:` center, `---:` right) and at least one body row.
+  Optional leading/trailing pipes and `\|` escapes are supported; short rows
+  are padded with `""` and excess cells are merged into the last column.
+  Header labels are preserved verbatim as `display_name` while internal names
+  are normalized to `col_0`, `col_1`, … (`TableSpec` rejects non-unique or
+  non-ASCII names). Each table passes through `renderTableElements()`:
+  ≤ 5 short columns → `native_table`; long cells → `kv_cards`; > 5 columns →
+  `wide_fallback`.
+- Malformed pipe blocks (missing delimiter, zero body rows, mismatched column
+  counts) stay untouched as Markdown. Empty chunks are never emitted.
+- `--title <string>` adds a `header` with `plain_text` title and validated
+  `--template` color (official Card 2.0 list; default `blue`). Invalid title or
+  template fails closed with a usage error; `--title` / `--template` with
+  `--format text` are rejected, and `--template` requires `--title`. Multi-chunk
+  cards append ` (i/N)` to the title.
+
 ### Sending images (`agent-lark-image`)
 
 Requires the `im:resource` scope (plus the bot capability). Standalone image

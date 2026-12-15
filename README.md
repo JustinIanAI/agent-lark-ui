@@ -121,16 +121,44 @@ agent-lark-send --request examples/single-choice-request.json --dry-run --json
 Options: `--request <path|->`, `--chat-id <oc_...>`, `--store <path>`,
 `--env-file <path>`, `--dry-run`, `--json`, `--help`.
 
-### `agent-lark-reply` — send or reply with text / Markdown card
+### `agent-lark-reply` — send or reply with text / Card 2.0 Markdown
 
 ```sh
-agent-lark-reply --message-id om_example_msg_001 --text-file report.md --format card --json
-printf 'deploy finished' | agent-lark-reply --chat-id oc_example_chat_001 --text-file - 
+# Card 2.0 reply with an optional header, auto pipe-table rendering and --- rules
+agent-lark-reply --message-id om_example_msg_001 \
+  --text-file examples/reply-card2-markdown.md \
+  --format card --title "发布周报" --template blue --json
+
+# Inspect the rendered Card 2.0 payload JSON without .env or network access
+agent-lark-reply --chat-id oc_example_chat_001 \
+  --format card --title "Demo" \
+  --text-file examples/reply-card2-markdown.md --dry-run --json
+
+printf 'deploy finished' | agent-lark-reply --chat-id oc_example_chat_001 --text-file -
 ```
 
-Options: `--message-id <om_...>` or `--chat-id <oc_...>`, `--text` or
-`--text-file <path|->`, `--format <text|card>`, `--env-file`, `--json`, `--help`.
-Oversized text is chunked safely on line boundaries.
+Options: `--message-id <om_...>` or `--chat-id <oc_...>` (optional with
+`--dry-run`), `--text` or `--text-file <path|->`, `--format <text|card>`,
+`--title <string>`, `--template <color>`, `--env-file`, `--dry-run`, `--json`,
+`--help`. Oversized text is chunked safely on line boundaries; a titled
+multi-chunk card appends `(1/N)` to each chunk's header.
+
+`--format card` always emits **Feishu Card 2.0** (`schema: "2.0"`,
+`config: { wide_screen_mode: true, update_multi: true }`) — there is no Card
+1.0 fallback. `parseMarkdownSegments()` deterministically splits the Markdown:
+
+- Fenced code blocks (` ``` ` / `~~~`, matching fence char and length) are kept
+  verbatim and never scanned for rules or tables.
+- Standalone `---` / `***` / `___` lines become `{ "tag": "hr" }`.
+- GitHub-style pipe tables (`header` + alignment delimiter + ≥1 body rows,
+  escaped `\|`, CJK and duplicate headers preserved via `col_N` internal names)
+  are routed through `renderTableElements()` from the three-tier adaptive
+  renderer: `native_table` (≤ 5 columns, short cells), `kv_cards` (long cells)
+  or `wide_fallback` (> 5 columns). Malformed pipe blocks stay plain Markdown.
+- `--title` / `--template` are card-only and validated fail-closed against the
+  official Card 2.0 header templates (`blue` default, `wathet`, `turquoise`,
+  `green`, `yellow`, `orange`, `red`, `carmine`, `violet`, `purple`, `indigo`,
+  `grey`). `--template` requires `--title`.
 
 ### `agent-lark-image` — upload and send an image or Card 2.0 `img` embed
 
@@ -332,7 +360,7 @@ agent-lark-ui/
 ├── bin/
 │   ├── agent-lark-bridge.mjs     # resident WSClient bridge
 │   ├── agent-lark-image.mjs      # upload + send image / Card 2.0 img CLI
-│   ├── agent-lark-reply.mjs      # text / Markdown card reply CLI
+│   ├── agent-lark-reply.mjs      # text / Card 2.0 Markdown reply CLI
 │   ├── agent-lark-send.mjs       # send a DecisionRequest as Card 2.0
 │   └── agent-lark-table.mjs      # three-tier adaptive table Card 2.0 CLI
 ├── src/
@@ -357,7 +385,7 @@ agent-lark-ui/
 ├── docs/
 │   ├── protocol.md               # full protocol, callback and rollout spec
 │   └── card-previews.md          # generated Card 2.0 JSON previews
-├── examples/                     # synthetic DecisionRequest + TableSpec JSONs
+├── examples/                     # synthetic DecisionRequest + TableSpec + reply Markdown
 ├── scripts/check-leaks.mjs       # deterministic zero-leak audit
 ├── .env.example
 ├── LICENSE
@@ -386,9 +414,12 @@ dry-run and Card 2.0 `img` send), the three-tier adaptive table renderer
 (`TableSpec` validation, `5`-column / `32`-unit thresholds, native `table` with
 `options` pills, `kv_cards` zero-scroll summaries, `wide_fallback` notice and
 zoomable `wide_image`), `DecisionRequest.tables[]`, `agent-lark-table`
-dry-run/send flows and all examples (including
-`examples/long-options-row-split.json` and the three `examples/table-*.json`
-specs).
+dry-run/send flows, the Card 2.0 reply Markdown segmenter (fenced code blocks,
+`---`/`***`/`___` → `hr`, pipe tables → native table / kv cards / wide
+fallback, escaped pipes, alignment, duplicate + CJK headers, malformed blocks,
+`--title`/`--template` fail-closed validation and `--dry-run`) and all examples
+(including `examples/long-options-row-split.json`, the three
+`examples/table-*.json` specs and `examples/reply-card2-markdown.md`).
 
 ## License
 

@@ -162,7 +162,7 @@ test('deliverReply sends to a chat with receive_id_type chat_id', async () => {
   assert.equal(calls[0].params.path, undefined);
 });
 
-test('card format builds an interactive card with a Markdown block', async () => {
+test('card format builds a Card 2.0 interactive card with a Markdown block', async () => {
   const { client, calls } = mockClient();
   await deliverReply({
     client,
@@ -173,14 +173,18 @@ test('card format builds an interactive card with a Markdown block', async () =>
 
   assert.equal(calls[0].params.data.msg_type, 'interactive');
   const card = JSON.parse(calls[0].params.data.content);
+  assert.equal(card.schema, '2.0');
   assert.equal(card.config.wide_screen_mode, true);
-  assert.equal(card.elements[0].tag, 'markdown');
-  assert.equal(card.elements[0].content, '# Release\n\n- item');
+  assert.equal(card.config.update_multi, true);
+  assert.equal(card.elements, undefined);
+  assert.equal(card.body.elements[0].tag, 'markdown');
+  assert.equal(card.body.elements[0].content, '# Release\n\n- item');
 });
 
 test('buildCardContent is valid JSON', () => {
   const card = JSON.parse(buildCardContent('hello "world"'));
-  assert.equal(card.elements[0].content, 'hello "world"');
+  assert.equal(card.schema, '2.0');
+  assert.equal(card.body.elements[0].content, 'hello "world"');
 });
 
 test('deliverReply chunks oversized text into multiple messages', async () => {

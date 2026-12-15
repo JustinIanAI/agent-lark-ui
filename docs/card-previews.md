@@ -1255,3 +1255,101 @@ Rendered from `examples/table-wide-matrix.json` via `renderTableCard()` (resolve
 }
 ```
 
+
+
+## 12. Card 2.0 回复自动解析管道表格（agent-lark-reply）
+
+由 `examples/reply-card2-markdown.md` 经 `buildCardContent(md, { title: "发布周报", headerTemplate: "blue" })` 渲染。`--format card` 始终输出 Card 2.0（无 Card 1.0 回退）：代码块中的 `---` 与管道表格保持字面量；独立 `---` 转为 `hr`；短表格自动走 `native_table`（`tag: "table"`，含左/右/居中列对齐）；长单元格表格自动降级为 `kv_cards` 分条 Markdown。
+
+Rendered from `examples/reply-card2-markdown.md` via `buildCardContent()` (`schema: "2.0"`, auto pipe-table rendering: `native_table` + `kv_cards` + `hr`).
+
+```json
+{
+  "schema": "2.0",
+  "config": {
+    "wide_screen_mode": true,
+    "update_multi": true
+  },
+  "header": {
+    "template": "blue",
+    "title": {
+      "tag": "plain_text",
+      "content": "发布周报"
+    }
+  },
+  "body": {
+    "elements": [
+      {
+        "tag": "markdown",
+        "content": "# 发布周报\n\n本周发布 **3** 个服务，整体状态如下："
+      },
+      {
+        "tag": "table",
+        "page_size": 5,
+        "row_height": "low",
+        "header_style": {
+          "text_align": "left",
+          "text_size": "normal",
+          "background_style": "grey",
+          "bold": true,
+          "lines": 1
+        },
+        "columns": [
+          {
+            "name": "col_0",
+            "display_name": "服务",
+            "data_type": "text",
+            "horizontal_align": "left"
+          },
+          {
+            "name": "col_1",
+            "display_name": "实例数",
+            "data_type": "text",
+            "horizontal_align": "right"
+          },
+          {
+            "name": "col_2",
+            "display_name": "状态",
+            "data_type": "text",
+            "horizontal_align": "center"
+          }
+        ],
+        "rows": [
+          {
+            "col_0": "api-gateway",
+            "col_1": "12",
+            "col_2": "正常"
+          },
+          {
+            "col_0": "billing-worker",
+            "col_1": "6",
+            "col_2": "灰度中"
+          }
+        ]
+      },
+      {
+        "tag": "hr"
+      },
+      {
+        "tag": "markdown",
+        "content": "下方长说明表格会自动降级为零横向滚动的分条卡片："
+      },
+      {
+        "tag": "markdown",
+        "content": "**1. 方案 A**\n- **说明**：先灰度 10% 流量观察核心指标，确认稳定后再逐步放量到全部线上实例。"
+      },
+      {
+        "tag": "hr"
+      },
+      {
+        "tag": "markdown",
+        "content": "**2. 方案 B**\n- **说明**：一次性完成全部实例升级，最快恢复新功能上线节奏并减少沟通协调次数。"
+      },
+      {
+        "tag": "markdown",
+        "content": "```sh\n# 代码块内的分隔线与管道表格不会被解析\n---\n| a | b |\n| --- | --- |\n```"
+      }
+    ]
+  }
+}
+```

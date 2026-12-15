@@ -4,7 +4,13 @@
  * Reuses the bridge's `.env` (`LARK_APP_ID` / `LARK_APP_SECRET` or the
  * `FEISHU_*` fallbacks, Feishu domain) and supports both replying to a
  * message (`im.message.reply`) and sending to a chat (`im.message.create`),
- * as plain text or an interactive card with a Markdown block.
+ * as plain text or a Feishu Card 2.0 (`schema: "2.0"`) message.
+ *
+ * Card 2.0 replies segment Markdown deterministically: fenced code blocks are
+ * preserved verbatim, standalone horizontal rules become `hr` elements, and
+ * GitHub-style pipe tables are routed through the three-tier adaptive table
+ * renderer (`native_table` / `kv_cards` / `wide_fallback`). There is no Card
+ * 1.0 fallback path.
  */
 
 import fs from 'node:fs';
@@ -12,6 +18,7 @@ import path from 'node:path';
 import { loadConfig } from './config.mjs';
 import { createLogger } from './logger.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
+import { renderTableElements } from './table-card.mjs';
 
 /**
  * Conservative per-message character cap. Feishu's content limit is about
@@ -19,6 +26,29 @@ import { createFeishuClient, loadSdk } from './sdk.mjs';
  * the limit with room for JSON escaping and card markup.
  */
 export const MAX_MESSAGE_CHARS = 8000;
+
+export const MAX_REPLY_TITLE_LENGTH = 200;
+
+export const REPLY_HEADER_TEMPLATES = Object.freeze([
+  'blue',
+  'wathet',
+  'turquoise',
+  'green',
+  'yellow',
+  'orange',
+  'red',
+  'carmine',
+  'violet',
+  'purple',
+  'indigo',
+  'grey',
+]);
+
+const DEFAULT_HEADER_TEMPLATE = 'blue';
+const TITLE_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+const CELL_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
+const MAX_TABLE_DISPLAY_NAME_LENGTH = 200;
+const MAX_TABLE_CELL_LENGTH = 10_000;
 
 export class UsageError extends Error {
   constructor(message) {
@@ -39,7 +69,7 @@ export class ReplyError extends Error {
 
 export const REPLY_USAGE = `Usage: agent-lark-reply.mjs (--message-id <om_...> | --chat-id <oc_...>) (--text <string> | --text-file <path|->) [options]
 
-Target (exactly one):
+Target (exactly one, optional with --dry-run):
   --message-id <om_...>   Reply to a Feishu message via im.message.reply
   --chat-id <oc_...>      Send to a chat via im.message.create
 
@@ -48,13 +78,18 @@ Content (exactly one):
   --text-file <path|->    Read reply text from a file, or "-" for stdin
 
 Options:
-  --format <text|card>    text (default) or an interactive card with Markdown
+  --format <text|card>    text (default) or a Card 2.0 interactive card (Markdown
+                          with auto pipe-table rendering and --- horizontal rules)
+  --title <string>        Optional Card 2.0 header title (card format only)
+  --template <color>      Card 2.0 header color (card format + --title only; default blue)
   --env-file <path>       Override the .env file
+  --dry-run               Validate and print rendered payload JSON without Feishu
   --json                  Print a machine-readable delivery result
   -h, --help              Show this help
 
 Examples:
   node bin/agent-lark-reply.mjs --message-id om_xxx --text-file /tmp/reply.md --format card --json
+  node bin/agent-lark-reply.mjs --chat-id oc_example --format card --title "Demo" --text-file examples/reply-card2-markdown.md --dry-run --json
   printf 'hello' | node bin/agent-lark-reply.mjs --chat-id oc_xxx --text-file -`;
 
 const VALUE_FLAGS = new Set([
@@ -63,10 +98,12 @@ const VALUE_FLAGS = new Set([
   '--text',
   '--text-file',
   '--format',
+  '--title',
+  '--template',
   '--env-file',
 ]);
 
-const BOOLEAN_FLAGS = new Set(['--json', '--help', '-h']);
+const BOOLEAN_FLAGS = new Set(['--dry-run', '--json', '--help', '-h']);
 
 function assertTargetShape(type, id) {
   const prefix = type === 'message' ? 'om_' : 'oc_';
@@ -76,6 +113,69 @@ function assertTargetShape(type, id) {
       `${label} must start with "${prefix}" (got "${id}").`,
     );
   }
+}
+
+function validateReplyTitle(title) {
+  if (typeof title !== 'string') {
+    throw new RangeError('title must be a string.');
+  }
+  if (TITLE_CONTROL_RE.test(title)) {
+    throw new RangeError('title must not contain control characters.');
+  }
+  const trimmed = title.trim();
+  if (trimmed.length > MAX_REPLY_TITLE_LENGTH) {
+    throw new RangeError(
+      `title must be at most ${MAX_REPLY_TITLE_LENGTH} characters.`,
+    );
+  }
+  return trimmed === '' ? undefined : trimmed;
+}
+
+function validateHeaderTemplate(template) {
+  if (
+    typeof template !== 'string' ||
+    !REPLY_HEADER_TEMPLATES.includes(template)
+  ) {
+    throw new RangeError(
+      `header_template must be one of ${REPLY_HEADER_TEMPLATES.join(', ')}.`,
+    );
+  }
+  return template;
+}
+
+/**
+ * Validate card header options fail-closed.
+ *
+ * @param {{title?: unknown, headerTemplate?: unknown, header_template?: unknown}} options
+ * @returns {{title: string|undefined, headerTemplate: string}}
+ */
+function normalizeHeaderOptions(options) {
+  if (options === undefined || options === null) {
+    return { title: undefined, headerTemplate: DEFAULT_HEADER_TEMPLATE };
+  }
+  if (typeof options !== 'object' || Array.isArray(options)) {
+    throw new RangeError('buildCardContent options must be an object.');
+  }
+  if (
+    options.headerTemplate !== undefined &&
+    options.header_template !== undefined &&
+    options.headerTemplate !== options.header_template
+  ) {
+    throw new RangeError('headerTemplate and header_template must match.');
+  }
+  const rawTemplate =
+    options.headerTemplate !== undefined
+      ? options.headerTemplate
+      : options.header_template;
+  let headerTemplate = DEFAULT_HEADER_TEMPLATE;
+  if (rawTemplate !== undefined) {
+    headerTemplate = validateHeaderTemplate(rawTemplate);
+  }
+  let title;
+  if (options.title !== undefined) {
+    title = validateReplyTitle(options.title);
+  }
+  return { title, headerTemplate };
 }
 
 /**
@@ -90,7 +190,10 @@ export function parseReplyArgs(argv) {
     text: undefined,
     textFile: undefined,
     format: 'text',
+    title: undefined,
+    template: undefined,
     envFile: undefined,
+    dryRun: false,
     json: false,
     help: false,
   };
@@ -104,6 +207,7 @@ export function parseReplyArgs(argv) {
 
     if (BOOLEAN_FLAGS.has(token)) {
       if (token === '--json') opts.json = true;
+      else if (token === '--dry-run') opts.dryRun = true;
       else opts.help = true;
       continue;
     }
@@ -148,6 +252,12 @@ export function parseReplyArgs(argv) {
       case '--format':
         opts.format = value.toLowerCase();
         break;
+      case '--title':
+        opts.title = value;
+        break;
+      case '--template':
+        opts.template = value;
+        break;
       case '--env-file':
         opts.envFile = value;
         break;
@@ -158,7 +268,7 @@ export function parseReplyArgs(argv) {
 
   if (opts.help) return opts;
 
-  if (!opts.messageId && !opts.chatId) {
+  if (!opts.dryRun && !opts.messageId && !opts.chatId) {
     throw new UsageError('One of --message-id or --chat-id is required.');
   }
   if (opts.messageId && opts.chatId) {
@@ -176,6 +286,41 @@ export function parseReplyArgs(argv) {
 
   if (opts.format !== 'text' && opts.format !== 'card') {
     throw new UsageError('--format must be "text" or "card".');
+  }
+
+  if (opts.format === 'text') {
+    if (opts.title !== undefined) {
+      throw new UsageError('--title is only supported with --format card.');
+    }
+    if (opts.template !== undefined) {
+      throw new UsageError('--template is only supported with --format card.');
+    }
+  }
+
+  if (opts.title !== undefined) {
+    try {
+      const normalized = validateReplyTitle(opts.title);
+      if (normalized === undefined) {
+        throw new UsageError('--title must not be blank.');
+      }
+      opts.title = normalized;
+    } catch (error) {
+      if (error instanceof UsageError) throw error;
+      throw new UsageError(error.message.replace(/^title\b/, '--title'));
+    }
+  }
+
+  if (opts.template !== undefined) {
+    try {
+      validateHeaderTemplate(opts.template);
+    } catch (error) {
+      throw new UsageError(
+        error.message.replace(/^header_template\b/, '--template'),
+      );
+    }
+    if (opts.title === undefined) {
+      throw new UsageError('--template requires --title.');
+    }
   }
 
   return opts;
@@ -234,13 +379,323 @@ export function buildTextContent(text) {
   return JSON.stringify({ text });
 }
 
+function hasUnescapedPipe(line) {
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index];
+    if (char === '\\') {
+      index += 1;
+      continue;
+    }
+    if (char === '|') return true;
+  }
+  return false;
+}
+
 /**
- * Feishu interactive card (v1) with a single Markdown block.
+ * Split one Markdown table row into trimmed cells, honoring `\|` escapes and
+ * optional leading/trailing pipes. Linear scan; no regex backtracking.
  */
-export function buildCardContent(markdown) {
-  return JSON.stringify({
-    config: { wide_screen_mode: true },
-    elements: [{ tag: 'markdown', content: markdown }],
+function splitTableRow(line) {
+  const text = line.trim();
+  const cells = [];
+  let current = '';
+  let lastWasUnescapedPipe = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === '\\' && index + 1 < text.length) {
+      const next = text[index + 1];
+      if (next === '|') {
+        current += '|';
+      } else if (next === '\\') {
+        current += '\\';
+      } else {
+        current += char;
+        current += next;
+      }
+      index += 1;
+      lastWasUnescapedPipe = false;
+      continue;
+    }
+    if (char === '|') {
+      cells.push(current);
+      current = '';
+      lastWasUnescapedPipe = true;
+      continue;
+    }
+    current += char;
+    lastWasUnescapedPipe = false;
+  }
+  cells.push(current);
+  if (text.startsWith('|')) cells.shift();
+  if (lastWasUnescapedPipe) cells.pop();
+  return cells.map((cell) => cell.trim());
+}
+
+function matchOpeningFence(line) {
+  const match = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!match) return null;
+  const fence = match[2];
+  const info = match[3];
+  if (fence[0] === '`' && info.includes('`')) return null;
+  return { char: fence[0], length: fence.length };
+}
+
+function isClosingFence(line, fence) {
+  const match = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+  if (!match) return false;
+  const candidate = match[1];
+  return candidate[0] === fence.char && candidate.length >= fence.length;
+}
+
+function isHorizontalRule(line) {
+  const trimmed = line.trim();
+  return /^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed);
+}
+
+function sanitizeTableDisplayName(value, index) {
+  const sanitized = value.replace(CELL_CONTROL_RE, ' ').trim();
+  if (sanitized === '') return `Column ${index + 1}`;
+  return sanitized.slice(0, MAX_TABLE_DISPLAY_NAME_LENGTH);
+}
+
+function sanitizeTableCell(value) {
+  return value.replace(CELL_CONTROL_RE, ' ').slice(0, MAX_TABLE_CELL_LENGTH);
+}
+
+function parseDelimiterRow(line, expectedColumns) {
+  if (!hasUnescapedPipe(line)) return null;
+  const cells = splitTableRow(line);
+  if (cells.length === 0 || cells.length !== expectedColumns) return null;
+  const alignments = [];
+  for (const cell of cells) {
+    const match = /^(:?)(-+)(:?)$/.exec(cell);
+    if (!match) return null;
+    const [, leading, , trailing] = match;
+    if (leading && trailing) alignments.push('center');
+    else if (trailing) alignments.push('right');
+    else alignments.push('left');
+  }
+  return alignments;
+}
+
+function normalizeTableRow(cells, columnCount) {
+  const output = cells.slice(0, columnCount);
+  while (output.length < columnCount) output.push('');
+  if (cells.length > columnCount) {
+    output[columnCount - 1] = cells.slice(columnCount - 1).join(' | ');
+  }
+  return output.map(sanitizeTableCell);
+}
+
+function tryParseTable(lines, start) {
+  if (start + 2 >= lines.length) return null;
+  const headerLine = lines[start];
+  if (!hasUnescapedPipe(headerLine)) return null;
+  const headerCells = splitTableRow(headerLine);
+  if (headerCells.length === 0) return null;
+
+  const alignments = parseDelimiterRow(lines[start + 1], headerCells.length);
+  if (!alignments) return null;
+
+  const rawRows = [];
+  let cursor = start + 2;
+  while (cursor < lines.length) {
+    const line = lines[cursor];
+    if (line.trim() === '') break;
+    if (!hasUnescapedPipe(line)) break;
+    if (isHorizontalRule(line)) break;
+    if (matchOpeningFence(line)) break;
+    rawRows.push(splitTableRow(line));
+    cursor += 1;
+  }
+  if (rawRows.length === 0) return null;
+
+  const columns = headerCells.map((label, index) => ({
+    name: `col_${index}`,
+    display_name: sanitizeTableDisplayName(label, index),
+    data_type: 'text',
+    horizontal_align: alignments[index],
+  }));
+
+  const rows = rawRows.map((cells) => {
+    const normalized = normalizeTableRow(cells, columns.length);
+    const row = {};
+    for (let index = 0; index < columns.length; index += 1) {
+      row[columns[index].name] = normalized[index];
+    }
+    return row;
+  });
+
+  return {
+    spec: { columns, rows },
+    nextIndex: cursor,
+  };
+}
+
+/**
+ * Deterministically segment Markdown into Card 2.0 body pieces.
+ *
+ * Pure, zero I/O. Fenced code blocks (` ``` ` / `~~~`) are kept verbatim and
+ * never scanned for rules or tables. Standalone horizontal rules become
+ * `{ type: 'hr' }`; valid GitHub-style pipe tables become `{ type: 'table' }`
+ * with a normalized `TableSpec`; everything else accumulates into trimmed
+ * non-empty `{ type: 'markdown' }` chunks.
+ *
+ * @param {unknown} markdown
+ * @returns {Array<{type: 'markdown', content: string}|{type: 'hr'}|{type: 'table', spec: object}>}
+ */
+export function parseMarkdownSegments(markdown) {
+  const source = String(markdown ?? '').replace(/\r\n?/g, '\n');
+  const lines = source.split('\n');
+  const segments = [];
+  let buffer = [];
+  let fence = null;
+
+  const flushMarkdown = () => {
+    const content = buffer.join('\n').trim();
+    if (content !== '') segments.push({ type: 'markdown', content });
+    buffer = [];
+  };
+
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+
+    if (fence) {
+      buffer.push(line);
+      if (isClosingFence(line, fence)) fence = null;
+      index += 1;
+      continue;
+    }
+
+    const opened = matchOpeningFence(line);
+    if (opened) {
+      fence = opened;
+      buffer.push(line);
+      index += 1;
+      continue;
+    }
+
+    if (isHorizontalRule(line)) {
+      flushMarkdown();
+      segments.push({ type: 'hr' });
+      index += 1;
+      continue;
+    }
+
+    const table = tryParseTable(lines, index);
+    if (table) {
+      flushMarkdown();
+      segments.push({ type: 'table', spec: table.spec });
+      index = table.nextIndex;
+      continue;
+    }
+
+    buffer.push(line);
+    index += 1;
+  }
+
+  flushMarkdown();
+  return segments;
+}
+
+/**
+ * Convert parsed segments into Card 2.0 body elements. Tables go through the
+ * three-tier adaptive renderer from `table-card.mjs`.
+ */
+function segmentsToElements(segments) {
+  const elements = [];
+  for (const segment of segments) {
+    if (segment.type === 'markdown') {
+      elements.push({ tag: 'markdown', content: segment.content });
+    } else if (segment.type === 'hr') {
+      elements.push({ tag: 'hr' });
+    } else if (segment.type === 'table') {
+      elements.push(...renderTableElements(segment.spec));
+    }
+  }
+  return elements;
+}
+
+/**
+ * Build a Feishu Card 2.0 (`schema: "2.0"`) payload string.
+ *
+ * @param {string} markdown
+ * @param {{title?: string, headerTemplate?: string, header_template?: string}} [options]
+ * @returns {string} JSON string
+ */
+export function buildCardContent(markdown, options) {
+  const { title, headerTemplate } = normalizeHeaderOptions(options);
+  const source = String(markdown ?? '');
+  const elements = segmentsToElements(parseMarkdownSegments(source));
+  if (elements.length === 0) {
+    // Whitespace-only input still yields a structurally valid Card 2.0 body.
+    elements.push({ tag: 'markdown', content: source === '' ? ' ' : source });
+  }
+
+  const card = {
+    schema: '2.0',
+    config: { wide_screen_mode: true, update_multi: true },
+  };
+  if (title !== undefined) {
+    card.header = {
+      template: headerTemplate,
+      title: { tag: 'plain_text', content: title },
+    };
+  }
+  card.body = { elements };
+  return JSON.stringify(card);
+}
+
+function buildReplyPayloads({
+  text,
+  format = 'text',
+  title,
+  headerTemplate,
+  maxChars = MAX_MESSAGE_CHARS,
+}) {
+  if (format !== 'text' && format !== 'card') {
+    throw new ReplyError('Invalid reply format.');
+  }
+  if (format === 'text' && (title !== undefined || headerTemplate !== undefined)) {
+    throw new ReplyError(
+      'Reply --title and --template are only supported with --format card.',
+    );
+  }
+
+  let resolvedHeader;
+  if (format === 'card') {
+    try {
+      resolvedHeader = normalizeHeaderOptions({ title, headerTemplate });
+    } catch (error) {
+      throw new ReplyError(error.message, { cause: error });
+    }
+  }
+
+  const chunks = chunkText(text, maxChars);
+  if (chunks.length === 0) throw new ReplyError('Reply text is empty.');
+
+  return chunks.map((chunk, index) => {
+    if (format === 'text') {
+      return { msg_type: 'text', content: buildTextContent(chunk) };
+    }
+    let chunkTitle = resolvedHeader.title;
+    if (chunkTitle !== undefined && chunks.length > 1) {
+      const suffix = ` (${index + 1}/${chunks.length})`;
+      const maxBase = MAX_REPLY_TITLE_LENGTH - suffix.length;
+      const base =
+        chunkTitle.length > maxBase
+          ? chunkTitle.slice(0, maxBase).trimEnd()
+          : chunkTitle;
+      chunkTitle = `${base}${suffix}`;
+    }
+    return {
+      msg_type: 'interactive',
+      content: buildCardContent(chunk, {
+        title: chunkTitle,
+        headerTemplate: resolvedHeader.headerTemplate,
+      }),
+    };
   });
 }
 
@@ -315,6 +770,8 @@ async function sendChunk(client, target, msgType, content) {
  * @param {{type: 'message'|'chat', id: string}} params.target
  * @param {string} params.text
  * @param {'text'|'card'} [params.format]
+ * @param {string} [params.title] Card 2.0 header title (card format only)
+ * @param {string} [params.headerTemplate] Card 2.0 header color (card only)
  * @param {number} [params.maxChars]
  * @param {object} [params.logger]
  * @param {string[]} [params.secrets]
@@ -324,6 +781,8 @@ export async function deliverReply({
   target,
   text,
   format = 'text',
+  title,
+  headerTemplate,
   maxChars = MAX_MESSAGE_CHARS,
   logger,
   secrets = [],
@@ -338,25 +797,24 @@ export async function deliverReply({
     throw new ReplyError('Invalid reply format.');
   }
 
-  const chunks = chunkText(text, maxChars);
-  if (chunks.length === 0) throw new ReplyError('Reply text is empty.');
-
-  const msgType = format === 'card' ? 'interactive' : 'text';
+  const payloads = buildReplyPayloads({
+    text,
+    format,
+    title,
+    headerTemplate,
+    maxChars,
+  });
   const messageIds = [];
 
-  for (let index = 0; index < chunks.length; index += 1) {
-    const content =
-      format === 'card'
-        ? buildCardContent(chunks[index])
-        : buildTextContent(chunks[index]);
-
+  for (let index = 0; index < payloads.length; index += 1) {
+    const { msg_type: msgType, content } = payloads[index];
     let response;
     try {
       response = await sendChunk(client, target, msgType, content);
     } catch (error) {
       throw new ReplyError(
         scrubSecrets(
-          `Failed to send chunk ${index + 1}/${chunks.length}: ${error?.message ?? error}`,
+          `Failed to send chunk ${index + 1}/${payloads.length}: ${error?.message ?? error}`,
           secrets,
         ),
         { cause: error, delivered: index, messageIds },
@@ -367,7 +825,7 @@ export async function deliverReply({
       const code = response?.code ?? 'unknown';
       const msg = scrubSecrets(response?.msg ?? 'unknown error', secrets);
       throw new ReplyError(
-        `Feishu API rejected chunk ${index + 1}/${chunks.length}: code=${code} msg=${msg}`,
+        `Feishu API rejected chunk ${index + 1}/${payloads.length}: code=${code} msg=${msg}`,
         { delivered: index, messageIds },
       );
     }
@@ -377,18 +835,20 @@ export async function deliverReply({
 
     logger?.debug?.('Sent Feishu reply chunk', {
       chunk: index + 1,
-      total: chunks.length,
+      total: payloads.length,
       message_id: messageId ?? null,
     });
   }
 
-  return {
+  const result = {
     ok: true,
     target: { type: target.type, id: target.id },
     format,
-    chunks: chunks.length,
+    chunks: payloads.length,
     message_ids: messageIds,
   };
+  if (format === 'card') result.card_schema = '2.0';
+  return result;
 }
 
 /**
@@ -416,6 +876,45 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   if (opts.help) {
     stdout.write(`${REPLY_USAGE}\n`);
     return 0;
+  }
+
+  if (opts.dryRun) {
+    try {
+      const text = await resolveReplyText(opts, {
+        stdin: io.stdin ?? process.stdin,
+        readFile: io.readFile,
+      });
+      const payloads = buildReplyPayloads({
+        text,
+        format: opts.format,
+        title: opts.title,
+        headerTemplate: opts.template,
+        maxChars: io.maxChars,
+      });
+      const target = opts.messageId
+        ? { type: 'message', id: opts.messageId }
+        : opts.chatId
+          ? { type: 'chat', id: opts.chatId }
+          : null;
+      const result = {
+        ok: true,
+        dry_run: true,
+        target,
+        format: opts.format,
+        chunks: payloads.length,
+      };
+      if (opts.format === 'card') result.card_schema = '2.0';
+      result.payloads = payloads;
+      stdout.write(
+        opts.json
+          ? `${JSON.stringify(result)}\n`
+          : `${JSON.stringify(result, null, 2)}\n`,
+      );
+      return 0;
+    } catch (error) {
+      stderrWrite(`agent-lark-reply: ${error.message}`);
+      return error instanceof UsageError ? 2 : 1;
+    }
   }
 
   let config;
@@ -458,6 +957,8 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       target,
       text,
       format: opts.format,
+      title: opts.title,
+      headerTemplate: opts.template,
       maxChars: io.maxChars,
       logger,
       secrets: [config.appSecret],

@@ -1,7 +1,7 @@
 {
   "name": "agent-lark-ui",
-  "version": "0.3.0",
-  "description": "Feishu/Lark Agent Decision UI toolkit: adaptive Card 2.0 human-in-the-loop decision cards, desktop + mobile three-tier adaptive buttons (including A1 row-split), a fail-closed three-tier adaptive Card 2.0 native table renderer (native table / kv cards / wide fallback with zoomable image), fast-ACK anti-200672 callback loop, cross-process hot-sync store, CLI senders and a WebSocket bridge, plus a bidirectional image channel (inbound download + outbound upload & Card 2.0 img embed). 面向飞书/Lark AI Agent 的人机决策 UI 工具包：自适应 Card 2.0 决策卡片、桌面端与移动端三级自适应按钮布局（含 A1 左说明右短按钮行拆分）、三级自适应 Card 2.0 原生表格渲染器、fast-ACK 杜绝 200672 回调超时、跨进程热同步状态存储、CLI 与长连接桥接，以及双向图片通道（入站图片/富文本图片下载落盘并在 Webhook 附件中传递、出站图片上传并支持图片消息与 Card 2.0 img 组件）。",
+  "version": "0.4.0",
+  "description": "Feishu/Lark Agent Decision UI toolkit: adaptive Card 2.0 human-in-the-loop decision cards, desktop + mobile three-tier adaptive buttons (including A1 row-split), a fail-closed three-tier adaptive Card 2.0 native table renderer (native table / kv cards / wide fallback with zoomable image), fast-ACK anti-200672 callback loop, cross-process hot-sync store, Card 2.0 Markdown reply CLI with automatic pipe-table rendering, CLI senders and a WebSocket bridge, plus a bidirectional image channel (inbound download + outbound upload & Card 2.0 img embed). 面向飞书/Lark AI Agent 的人机决策 UI 工具包：自适应 Card 2.0 决策卡片、桌面端与移动端三级自适应按钮布局（含 A1 左说明右短按钮行拆分）、三级自适应 Card 2.0 原生表格渲染器、fast-ACK 杜绝 200672 回调超时、跨进程热同步状态存储、Card 2.0 Markdown 回复 CLI（自动解析管道表格并三级自适应渲染）、CLI 与长连接桥接，以及双向图片通道（入站图片/富文本图片下载落盘并在 Webhook 附件中传递、出站图片上传并支持图片消息与 Card 2.0 img 组件）。",
   "type": "module",
   "license": "MIT",
   "author": "JustinIanAI",

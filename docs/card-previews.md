@@ -1,6 +1,6 @@
 # agent_hitl_v1 Card 2.0 Previews
 
-Generated from the shared renderer `src/hitl-card.mjs`.
+Generated from the shared renderer `src/hitl-card.mjs`. Live controls follow the three-tier adaptive layout: `horizontal` (`<= 2` short labels ≤ 20u) → `vertical` (`width: "fill"` rows for 3–4 options or 21–28u labels) → A1 `row_split` (left multiline markdown + right short button for any `description` or labels > 28u) → `select_static` (`> 4` options).
 Every block below is the exact JSON object sent to `im.message.create` (`msg_type: "interactive"`).
 All identifiers are synthetic examples (`req_example_*`, `oc_example_chat_001`, `om_example_msg_001`).
 
@@ -721,9 +721,9 @@ Rendered by `renderExpiredDecisionCard()` for expired or already-invalid decisio
 }
 ```
 
-## 8. single_choice（4 个长中文选项 → 垂直堆叠全宽按钮）
+## 8. single_choice（4 个长选项 → A1 行拆分：左说明 + 右短按钮）
 
-4-option decision card with 15–25 CJK character labels as seen on Feishu Desktop. Because there are > 2 options and every label exceeds 20 visual width units, all 4 options render as direct `width: "fill"` buttons (zero `column_set`), each preserving the complete `agent_hitl_v1` callback value and `behaviors`. All identifiers and labels are synthetic.
+Rendered from `examples/long-options-row-split.json`. Because option 1–4 carry multi-line `description` values (and their labels also exceed 28 visual units), `resolveButtonLayoutMode` selects `row_split` (Pattern A1). Each option is preceded by `{ "tag": "hr" }` and rendered as a 2-column `column_set` (`flex_mode: "none"`): left `width: "weighted"`, `weight: 4` markdown with the full multi-line description, right `width: "auto"` short `width: "default"` button (`⭐ 选 ①` / `选 ②..④`), so Feishu Desktop and Mobile never truncate labels. All identifiers and labels are synthetic.
 
 ```json
 {
@@ -743,129 +743,278 @@ Rendered by `renderExpiredDecisionCard()` for expired or already-invalid decisio
     "elements": [
       {
         "tag": "markdown",
-        "content": "**Goal** `goal_example_release_122` · **Item #5** · 🔖 `req_example_choice4_001`"
+        "content": "**Goal** `goal_example_release_122` · **Item #5** · 🔖 `req_example_row_split_001`"
       },
       {
         "tag": "markdown",
-        "content": "四个长中文选项在飞书桌面端与移动端均按全宽按钮垂直堆叠，避免并排挤压截断。"
+        "content": "四个长选项通过 A1 行拆分（左侧多行说明 + 右侧极短按钮）渲染，飞书桌面端与移动端均不会截断。"
       },
       {
-        "tag": "button",
-        "text": {
-          "tag": "plain_text",
-          "content": "⭐ 方案 1：合入 #223 并停在中期 Gate 发 v1.2.2"
+        "tag": "collapsible_panel",
+        "element_id": "detail_panel",
+        "expanded": false,
+        "header": {
+          "title": {
+            "tag": "markdown",
+            "content": "**查看完整方案 / Diff 详情**"
+          },
+          "vertical_align": "center",
+          "icon": {
+            "tag": "standard_icon",
+            "token": "down-small-ccm_outlined",
+            "size": "16px 16px"
+          },
+          "icon_position": "right",
+          "icon_expanded_angle": -180
         },
-        "type": "primary",
-        "width": "fill",
-        "value": {
-          "protocol": "agent_hitl_v1",
-          "request_id": "req_example_choice4_001",
-          "choice_id": "opt_stop_at_gate",
-          "source_bot": "assistant",
-          "item_id": 5,
-          "goal_id": "goal_example_release_122"
+        "border": {
+          "color": "grey",
+          "corner_radius": "5px"
         },
-        "behaviors": [
+        "elements": [
           {
-            "type": "callback",
-            "value": {
-              "protocol": "agent_hitl_v1",
-              "request_id": "req_example_choice4_001",
-              "choice_id": "opt_stop_at_gate",
-              "source_bot": "assistant",
-              "item_id": 5,
-              "goal_id": "goal_example_release_122"
-            }
+            "tag": "markdown",
+            "content": "- **方案 1**：合入后停在中期 Gate\n- **方案 2**：合入后完整发布\n- **方案 3**：仅合入代码\n- **方案 4**：暂缓合入"
           }
         ]
       },
       {
-        "tag": "button",
-        "text": {
-          "tag": "plain_text",
-          "content": "🚀 方案 2：合入 #223 后继续完整发布 v1.2.2"
-        },
-        "type": "default",
-        "width": "fill",
-        "value": {
-          "protocol": "agent_hitl_v1",
-          "request_id": "req_example_choice4_001",
-          "choice_id": "opt_full_release",
-          "source_bot": "assistant",
-          "item_id": 5,
-          "goal_id": "goal_example_release_122"
-        },
-        "behaviors": [
+        "tag": "hr"
+      },
+      {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "horizontal_spacing": "8px",
+        "horizontal_align": "left",
+        "columns": [
           {
-            "type": "callback",
-            "value": {
-              "protocol": "agent_hitl_v1",
-              "request_id": "req_example_choice4_001",
-              "choice_id": "opt_full_release",
-              "source_bot": "assistant",
-              "item_id": 5,
-              "goal_id": "goal_example_release_122"
-            }
+            "tag": "column",
+            "width": "weighted",
+            "weight": 4,
+            "vertical_align": "center",
+            "elements": [
+              {
+                "tag": "markdown",
+                "content": "**① ⭐ 方案 1：合入 #223 并停在中期 Gate 发 v1.2.2**\n合并 PR #223 后先在中期 Gate 停下来验证，\n确认稳定后再继续发布 v1.2.2。"
+              }
+            ]
+          },
+          {
+            "tag": "column",
+            "width": "auto",
+            "vertical_align": "center",
+            "elements": [
+              {
+                "tag": "button",
+                "text": {
+                  "tag": "plain_text",
+                  "content": "⭐ 选 ①"
+                },
+                "type": "primary",
+                "width": "default",
+                "value": {
+                  "protocol": "agent_hitl_v1",
+                  "request_id": "req_example_row_split_001",
+                  "choice_id": "opt_stop_at_gate",
+                  "source_bot": "assistant",
+                  "item_id": 5,
+                  "goal_id": "goal_example_release_122"
+                },
+                "behaviors": [
+                  {
+                    "type": "callback",
+                    "value": {
+                      "protocol": "agent_hitl_v1",
+                      "request_id": "req_example_row_split_001",
+                      "choice_id": "opt_stop_at_gate",
+                      "source_bot": "assistant",
+                      "item_id": 5,
+                      "goal_id": "goal_example_release_122"
+                    }
+                  }
+                ]
+              }
+            ]
           }
         ]
       },
       {
-        "tag": "button",
-        "text": {
-          "tag": "plain_text",
-          "content": "🧪 方案 3：仅合入代码，暂不打包发布 v1.2.2"
-        },
-        "type": "default",
-        "width": "fill",
-        "value": {
-          "protocol": "agent_hitl_v1",
-          "request_id": "req_example_choice4_001",
-          "choice_id": "opt_merge_only",
-          "source_bot": "assistant",
-          "item_id": 5,
-          "goal_id": "goal_example_release_122"
-        },
-        "behaviors": [
+        "tag": "hr"
+      },
+      {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "horizontal_spacing": "8px",
+        "horizontal_align": "left",
+        "columns": [
           {
-            "type": "callback",
-            "value": {
-              "protocol": "agent_hitl_v1",
-              "request_id": "req_example_choice4_001",
-              "choice_id": "opt_merge_only",
-              "source_bot": "assistant",
-              "item_id": 5,
-              "goal_id": "goal_example_release_122"
-            }
+            "tag": "column",
+            "width": "weighted",
+            "weight": 4,
+            "vertical_align": "center",
+            "elements": [
+              {
+                "tag": "markdown",
+                "content": "**② 🚀 方案 2：合入 #223 后继续完整发布 v1.2.2**\n合并 PR #223 后直接完成 v1.2.2 全部发布步骤，\n适合已经完成回归测试的情况。"
+              }
+            ]
+          },
+          {
+            "tag": "column",
+            "width": "auto",
+            "vertical_align": "center",
+            "elements": [
+              {
+                "tag": "button",
+                "text": {
+                  "tag": "plain_text",
+                  "content": "选 ②"
+                },
+                "type": "default",
+                "width": "default",
+                "value": {
+                  "protocol": "agent_hitl_v1",
+                  "request_id": "req_example_row_split_001",
+                  "choice_id": "opt_full_release",
+                  "source_bot": "assistant",
+                  "item_id": 5,
+                  "goal_id": "goal_example_release_122"
+                },
+                "behaviors": [
+                  {
+                    "type": "callback",
+                    "value": {
+                      "protocol": "agent_hitl_v1",
+                      "request_id": "req_example_row_split_001",
+                      "choice_id": "opt_full_release",
+                      "source_bot": "assistant",
+                      "item_id": 5,
+                      "goal_id": "goal_example_release_122"
+                    }
+                  }
+                ]
+              }
+            ]
           }
         ]
       },
       {
-        "tag": "button",
-        "text": {
-          "tag": "plain_text",
-          "content": "⏸️ 方案 4：暂缓合入，等待补充回归测试"
-        },
-        "type": "danger",
-        "width": "fill",
-        "value": {
-          "protocol": "agent_hitl_v1",
-          "request_id": "req_example_choice4_001",
-          "choice_id": "opt_hold",
-          "source_bot": "assistant",
-          "item_id": 5,
-          "goal_id": "goal_example_release_122"
-        },
-        "behaviors": [
+        "tag": "hr"
+      },
+      {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "horizontal_spacing": "8px",
+        "horizontal_align": "left",
+        "columns": [
           {
-            "type": "callback",
-            "value": {
-              "protocol": "agent_hitl_v1",
-              "request_id": "req_example_choice4_001",
-              "choice_id": "opt_hold",
-              "source_bot": "assistant",
-              "item_id": 5,
-              "goal_id": "goal_example_release_122"
-            }
+            "tag": "column",
+            "width": "weighted",
+            "weight": 4,
+            "vertical_align": "center",
+            "elements": [
+              {
+                "tag": "markdown",
+                "content": "**③ 🧪 方案 3：仅合入代码，暂不打包发布 v1.2.2**\n只合并 PR #223 的代码，不触发构建与发布，\n稍后由人工决定发布时间。"
+              }
+            ]
+          },
+          {
+            "tag": "column",
+            "width": "auto",
+            "vertical_align": "center",
+            "elements": [
+              {
+                "tag": "button",
+                "text": {
+                  "tag": "plain_text",
+                  "content": "选 ③"
+                },
+                "type": "default",
+                "width": "default",
+                "value": {
+                  "protocol": "agent_hitl_v1",
+                  "request_id": "req_example_row_split_001",
+                  "choice_id": "opt_merge_only",
+                  "source_bot": "assistant",
+                  "item_id": 5,
+                  "goal_id": "goal_example_release_122"
+                },
+                "behaviors": [
+                  {
+                    "type": "callback",
+                    "value": {
+                      "protocol": "agent_hitl_v1",
+                      "request_id": "req_example_row_split_001",
+                      "choice_id": "opt_merge_only",
+                      "source_bot": "assistant",
+                      "item_id": 5,
+                      "goal_id": "goal_example_release_122"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "tag": "hr"
+      },
+      {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "horizontal_spacing": "8px",
+        "horizontal_align": "left",
+        "columns": [
+          {
+            "tag": "column",
+            "width": "weighted",
+            "weight": 4,
+            "vertical_align": "center",
+            "elements": [
+              {
+                "tag": "markdown",
+                "content": "**④ ⏸️ 方案 4：暂缓合入，等待补充回归测试**\n暂不合并 PR #223，等待补齐回归测试后再评估，\n避免引入未验证的变更。"
+              }
+            ]
+          },
+          {
+            "tag": "column",
+            "width": "auto",
+            "vertical_align": "center",
+            "elements": [
+              {
+                "tag": "button",
+                "text": {
+                  "tag": "plain_text",
+                  "content": "选 ④"
+                },
+                "type": "danger",
+                "width": "default",
+                "value": {
+                  "protocol": "agent_hitl_v1",
+                  "request_id": "req_example_row_split_001",
+                  "choice_id": "opt_hold",
+                  "source_bot": "assistant",
+                  "item_id": 5,
+                  "goal_id": "goal_example_release_122"
+                },
+                "behaviors": [
+                  {
+                    "type": "callback",
+                    "value": {
+                      "protocol": "agent_hitl_v1",
+                      "request_id": "req_example_row_split_001",
+                      "choice_id": "opt_hold",
+                      "source_bot": "assistant",
+                      "item_id": 5,
+                      "goal_id": "goal_example_release_122"
+                    }
+                  }
+                ]
+              }
+            ]
           }
         ]
       }

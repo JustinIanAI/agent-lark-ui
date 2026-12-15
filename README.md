@@ -1,11 +1,12 @@
 # agent-lark-ui
 
 > Feishu / Lark human-in-the-loop decision UI toolkit for AI agents — adaptive
-> Card 2.0 decision cards, desktop + mobile dual-threshold adaptive buttons, a
-> fast-ACK callback loop that never trips `200672`, a cross-process hot-sync
-> store, CLI senders and a WebSocket bridge.
+> Card 2.0 decision cards, desktop + mobile three-tier adaptive buttons
+> (including owner-selected A1 row-split), a fast-ACK callback loop that never
+> trips `200672`, a cross-process hot-sync store, CLI senders and a WebSocket
+> bridge.
 >
-> 面向飞书 / Lark AI Agent 的人机决策 UI 工具包：自适应 Card 2.0 决策卡、桌面端与移动端双阈值自适应按钮布局、fast-ACK 杜绝 `200672` 回调超时、跨进程热同步状态存储、CLI 与长连接桥接。
+> 面向飞书 / Lark AI Agent 的人机决策 UI 工具包：自适应 Card 2.0 决策卡、桌面端与移动端三级自适应按钮布局（含 A1 左说明右短按钮行拆分）、fast-ACK 杜绝 `200672` 回调超时、跨进程热同步状态存储、CLI 与长连接桥接。
 
 - Node.js **≥ 22** (ESM, zero extra runtime dependencies beyond the official `@larksuiteoapi/node-sdk`)
 - Single WebSocket long connection for both `im.message.receive_v1` and `card.action.trigger`
@@ -21,7 +22,7 @@ inside Feishu/Lark chat is still painful in practice:
 | Pain point | What `agent-lark-ui` does |
 | --- | --- |
 | **Plain-text walls** — agents dump Markdown into chat and wait for "yes". | One canonical `DecisionRequest` renders a structured **Card 2.0** (`approval`, `single_choice`, `action_trigger`) with long details folded into a `collapsible_panel`. |
-| **Squashed desktop & mobile buttons** — side-by-side columns clip long labels on phones and on Feishu Desktop. | Dual-threshold adaptive layout: `<= 2` short buttons (`<= 20` visual width units, i.e. 10 CJK or 20 ASCII chars) use one `column_set` with `flex_mode: "flow"`, `width: "auto"` columns and `button.width: "default"`; `>= 3` options or any long label stack as direct `width: "fill"` buttons (zero `column_set`); `> 4` options use a `select_static` form. |
+| **Squashed desktop & mobile buttons** — side-by-side columns clip long labels on desktop, and Mobile buttons ellipsize single-line text after ~14–16 CJK chars. | Three-tier adaptive layout: A1 `row_split` whenever any option has a `description` or a label > 28 visual units (left multi-line markdown `weight: 4` + right short `width: "default"` button, `hr` separated); otherwise `<= 2` short labels (`<= 20` units) use one horizontal flow `column_set`; `3–4` options or labels 21–28 units stack as direct `width: "fill"` buttons; `> 4` options use a `select_static` form. |
 | **`200672` callback timeouts** — Feishu kills card callbacks after ~3s if the handler awaits slow work. | The callback handler **fast-ACKs synchronously** (<50ms) with a locked processing card and delivers to your webhook in the background. |
 | **Double clicks & duplicate deliveries** — race conditions cause duplicate actions. | Atomic store transitions (`pending → processing → resolved / pending`), event dedupe and a single-winner `beginProcessing` guarantee one delivery per decision. |
 | **CLI / bridge state desync** — a one-shot CLI sends a card, the resident bridge never sees it. | `HitlRequestStore` hot-syncs from disk using an inode/size/mtime fingerprint, merging requests written by other processes. |
@@ -159,9 +160,11 @@ Key exports:
   `normalizeDecisionRequest`, `buildActionValue`, `parseActionValue`
 - Rendering: `renderDecisionCard`, `renderProcessingDecisionCard`,
   `renderResolvedDecisionCard`, `renderExpiredDecisionCard`, `headerTemplateFor`
-- Adaptive button layout: `measureVisualWidth`, `shouldStackButtonsVertically`,
+- Adaptive button layout: `measureVisualWidth`, `resolveButtonLayoutMode`
+  (`'horizontal' | 'vertical' | 'row_split'`), `shouldStackButtonsVertically`,
   `HORIZONTAL_BUTTON_MAX_COUNT` (`2`),
-  `HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH` (`20`)
+  `HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH` (`20`),
+  `MOBILE_BUTTON_MAX_VISUAL_WIDTH` (`28`)
 - State: `HitlRequestStore`
 - Callback: `createCardActionHandler`
 - Bridge & config: `startBridge`, `createIncomingHandler`, `loadConfig`,
@@ -240,13 +243,15 @@ npm test
 npm run check:leaks
 ```
 
-The suite uses Node's built-in `node:test` runner and covers protocol validation,
-Card 2.0 rendering and the desktop/mobile dual-threshold adaptive button layout
-(horizontal flow for `<= 2` short labels, vertical `width: "fill"` stack for
-`>= 3` options or labels > 20 visual units, `select_static` for `> 4`), atomic
-store transitions and cross-process hot-sync, fast-ACK timing (<200ms against a
-5s webhook), rollback/retry, strict Feishu callback responses, webhook adapters,
-both CLIs and all examples.
+The suite uses Node's built-in `node:test` runner and covers protocol validation
+(including optional option `description` / `button_label`), Card 2.0 rendering
+and the desktop/mobile three-tier adaptive button layout (`horizontal` flow for
+`<= 2` short labels; `vertical` `width: "fill"` for `3-4` options or 21–28u
+labels; A1 `row_split` left-markdown/right-short-button rows for any
+`description` or labels > 28u; `select_static` for `> 4`), atomic store
+transitions and cross-process hot-sync, fast-ACK timing (<200ms against a 5s
+webhook), rollback/retry, strict Feishu callback responses, webhook adapters,
+both CLIs and all examples (including `examples/long-options-row-split.json`).
 
 ## License
 

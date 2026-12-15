@@ -20,17 +20,27 @@ const HEADER_TEMPLATES = Object.freeze({
 });
 
 /**
- * Dual-threshold adaptive button layout.
+ * Three-tier adaptive button layout for Feishu Desktop + Mobile.
  *
- * Feishu Desktop squeezes 3-4 long buttons placed side-by-side inside a
- * single `column_set` and clips their labels. Buttons therefore stay in one
- * horizontal `column_set` only for <= 2 options whose labels are short
- * (<= 20 visual width units, i.e. 10 CJK characters or 20 ASCII characters);
- * otherwise each option renders as a direct full-width (`width: "fill"`)
- * button, one per row, on both Feishu Desktop and Mobile.
+ * Feishu Desktop squeezes 3-4 buttons placed side-by-side in one
+ * `column_set` and clips long labels; Feishu Mobile renders a `button` on a
+ * single line with ellipsis after roughly 14-16 CJK characters. Options are
+ * therefore resolved into one of three layouts:
+ *
+ *   - `row_split` (Pattern A1): any option has a non-empty `description` OR
+ *     any `label` exceeds `MOBILE_BUTTON_MAX_VISUAL_WIDTH` (28 units, i.e.
+ *     14 CJK / 28 ASCII chars). Each option becomes a 2-column row: a
+ *     multi-line left markdown description (weight 4) and a right-side short
+ *     button (width `"auto"` / button `width: "default"`), separated by `hr`.
+ *   - `horizontal`: `<= 2` options whose labels are all `<= 20` visual units,
+ *     rendered inside one horizontal `column_set` flow row.
+ *   - `vertical`: everything else (`3-4` short/medium options, or `2` options
+ *     with labels 21..28 units) as one direct `width: "fill"` button per row.
  */
 export const HORIZONTAL_BUTTON_MAX_COUNT = 2;
 export const HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH = 20;
+export const MOBILE_BUTTON_MAX_VISUAL_WIDTH = 28;
+const ROW_SPLIT_INDEX_LABELS = Object.freeze(['①', '②', '③', '④']);
 
 /**
  * Count visual width units: ASCII printable code points (<= 0x7F) are 1 unit,
@@ -47,17 +57,51 @@ export function measureVisualWidth(text) {
   return width;
 }
 
+function hasNonEmptyDescription(option) {
+  return (
+    typeof option?.description === 'string' && option.description.trim() !== ''
+  );
+}
+
 /**
- * @param {Array<{label?: string}>} options
+ * Resolve the adaptive layout tier for an options list.
+ *
+ * @param {Array<{label?: string, description?: string}>} options
+ * @returns {'horizontal' | 'vertical' | 'row_split'}
+ */
+export function resolveButtonLayoutMode(options) {
+  const list = Array.isArray(options) ? options : [];
+  if (
+    list.some(
+      (option) =>
+        hasNonEmptyDescription(option) ||
+        measureVisualWidth(option?.label) > MOBILE_BUTTON_MAX_VISUAL_WIDTH,
+    )
+  ) {
+    return 'row_split';
+  }
+  if (
+    list.length <= HORIZONTAL_BUTTON_MAX_COUNT &&
+    list.every(
+      (option) =>
+        measureVisualWidth(option?.label) <= HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH,
+    )
+  ) {
+    return 'horizontal';
+  }
+  return 'vertical';
+}
+
+/**
+ * True only for the vertical tier of `resolveButtonLayoutMode` (direct
+ * full-width `width: "fill"` buttons). `row_split` is reported separately
+ * because it renders 2-column left-markdown / right-short-button rows.
+ *
+ * @param {Array<{label?: string, description?: string}>} options
  * @returns {boolean}
  */
 export function shouldStackButtonsVertically(options) {
-  const list = Array.isArray(options) ? options : [];
-  if (list.length > HORIZONTAL_BUTTON_MAX_COUNT) return true;
-  return list.some(
-    (option) =>
-      measureVisualWidth(option?.label) > HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH,
-  );
+  return resolveButtonLayoutMode(options) === 'vertical';
 }
 
 /**
@@ -140,7 +184,11 @@ function buttonName(prefix, optionId) {
   return `${prefix}_${safe}`.slice(0, 40);
 }
 
-function optionButton(request, option, { inForm, width = 'default' }) {
+function optionButton(
+  request,
+  option,
+  { inForm, width = 'default', label = option.label },
+) {
   const value = {
     protocol: HITL_PROTOCOL,
     request_id: request.request_id,
@@ -153,7 +201,7 @@ function optionButton(request, option, { inForm, width = 'default' }) {
   if (request.goal_id) value.goal_id = request.goal_id;
   const button = {
     tag: 'button',
-    text: { tag: 'plain_text', content: option.label },
+    text: { tag: 'plain_text', content: label },
     type: mapButtonType(option.style),
     width,
     value,
@@ -182,6 +230,56 @@ function buttonRow(buttons) {
   };
 }
 
+function rowSplitButtonLabel(option, numberLabel) {
+  if (
+    typeof option.button_label === 'string' &&
+    option.button_label.trim() !== ''
+  ) {
+    return option.button_label;
+  }
+  return option.style === 'primary'
+    ? `⭐ 选 ${numberLabel}`
+    : `选 ${numberLabel}`;
+}
+
+function buildRowSplitElements(options, { request, inForm }) {
+  const elements = [];
+  options.forEach((option, index) => {
+    const numberLabel = ROW_SPLIT_INDEX_LABELS[index] ?? String(index + 1);
+    const markdown = hasNonEmptyDescription(option)
+      ? `**${numberLabel} ${option.label}**\n${option.description}`
+      : `**${numberLabel}** ${option.label}`;
+    const button = optionButton(request, option, {
+      inForm,
+      width: 'default',
+      label: rowSplitButtonLabel(option, numberLabel),
+    });
+    elements.push({ tag: 'hr' });
+    elements.push({
+      tag: 'column_set',
+      flex_mode: 'none',
+      horizontal_spacing: '8px',
+      horizontal_align: 'left',
+      columns: [
+        {
+          tag: 'column',
+          width: 'weighted',
+          weight: 4,
+          vertical_align: 'center',
+          elements: [{ tag: 'markdown', content: markdown }],
+        },
+        {
+          tag: 'column',
+          width: 'auto',
+          vertical_align: 'center',
+          elements: [button],
+        },
+      ],
+    });
+  });
+  return elements;
+}
+
 /**
  * Build the button elements for a set of options.
  *
@@ -190,14 +288,19 @@ function buttonRow(buttons) {
  * @returns {object[]} Card 2.0 elements
  */
 function buildButtonElements(options, { request, inForm }) {
-  const stacked = shouldStackButtonsVertically(options);
-  const buttons = options.map((option) =>
-    optionButton(request, option, {
-      inForm,
-      width: stacked ? 'fill' : 'default',
-    }),
+  const mode = resolveButtonLayoutMode(options);
+  if (mode === 'row_split') {
+    return buildRowSplitElements(options, { request, inForm });
+  }
+  if (mode === 'horizontal') {
+    const buttons = options.map((option) =>
+      optionButton(request, option, { inForm, width: 'default' }),
+    );
+    return [buttonRow(buttons)];
+  }
+  return options.map((option) =>
+    optionButton(request, option, { inForm, width: 'fill' }),
   );
-  return stacked ? buttons : [buttonRow(buttons)];
 }
 
 function controlsFor(request) {

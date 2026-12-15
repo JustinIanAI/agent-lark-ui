@@ -29,7 +29,9 @@ export { HitlRequestStore, HitlStoreError, STORE_VERSION } from './hitl-store.mj
 export {
   HORIZONTAL_BUTTON_MAX_COUNT,
   HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH,
+  MOBILE_BUTTON_MAX_VISUAL_WIDTH,
   measureVisualWidth,
+  resolveButtonLayoutMode,
   shouldStackButtonsVertically,
   headerTemplateFor,
   formatClock,

@@ -6,6 +6,8 @@ import {
   measureVisualWidth,
   HORIZONTAL_BUTTON_MAX_COUNT,
   HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH,
+  MOBILE_BUTTON_MAX_VISUAL_WIDTH,
+  resolveButtonLayoutMode,
   shouldStackButtonsVertically,
   renderDecisionCard,
   renderExpiredDecisionCard,
@@ -20,6 +22,10 @@ const LONG_LABEL_B = '🚀 方案 2：合入 #223 后继续完整发布 v1.2.2';
 const LONG_LABEL_C = '🧪 方案 3：仅合入代码，暂不打包发布 v1.2.2';
 const LONG_LABEL_D = '⏸️ 方案 4：暂缓合入，等待补充回归测试';
 const LONG_LABELS = [LONG_LABEL_A, LONG_LABEL_B, LONG_LABEL_C, LONG_LABEL_D];
+
+const MEDIUM_LABEL_A = '⭐ 方案 A：灰度发布 10% 流量'; // 28 visual units
+const MEDIUM_LABEL_B = '🚀 方案 2：继续完整发布'; // 23 visual units
+const MEDIUM_LABEL_C = '🧪 方案 3：仅合入代码'; // 21 visual units
 
 const LONG_OPTIONS = [
   { id: 'opt_1', label: LONG_LABEL_A, style: 'primary' },
@@ -436,6 +442,7 @@ test('short <= 2 button rows use responsive flow layout instead of squeezed fixe
 test('measureVisualWidth counts ASCII as 1 and CJK/fullwidth/emoji as 2 visual units', () => {
   assert.equal(HORIZONTAL_BUTTON_MAX_COUNT, 2);
   assert.equal(HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH, 20);
+  assert.equal(MOBILE_BUTTON_MAX_VISUAL_WIDTH, 28);
 
   assert.equal(measureVisualWidth(''), 0);
   assert.equal(measureVisualWidth(null), 0);
@@ -451,15 +458,96 @@ test('measureVisualWidth counts ASCII as 1 and CJK/fullwidth/emoji as 2 visual u
   assert.equal(measureVisualWidth('a'.repeat(21)), 21);
   assert.equal(measureVisualWidth('方'.repeat(10)), 20);
   assert.equal(measureVisualWidth('方'.repeat(11)), 22);
+  assert.equal(measureVisualWidth('方'.repeat(14)), 28);
+  assert.equal(measureVisualWidth('方'.repeat(15)), 30);
   for (const label of LONG_LABELS) {
     assert.ok(
       measureVisualWidth(label) > HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH,
       `${label} should exceed the horizontal visual width threshold`,
     );
+    assert.ok(
+      measureVisualWidth(label) > MOBILE_BUTTON_MAX_VISUAL_WIDTH,
+      `${label} should exceed the mobile single-line width threshold`,
+    );
+  }
+  for (const label of [MEDIUM_LABEL_A, MEDIUM_LABEL_B, MEDIUM_LABEL_C]) {
+    const width = measureVisualWidth(label);
+    assert.ok(
+      width > HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH &&
+        width <= MOBILE_BUTTON_MAX_VISUAL_WIDTH,
+      `${label} should be ${width} visual units in the 21..28 vertical band`,
+    );
   }
 });
 
-test('shouldStackButtonsVertically applies the count and visual-width thresholds', () => {
+test('resolveButtonLayoutMode applies the three-tier Desktop + Mobile thresholds', () => {
+  const opt = (label, extra = {}) => ({ id: 'x', label, ...extra });
+
+  // Horizontal: <= 2 options and every label <= 20 visual units.
+  assert.equal(resolveButtonLayoutMode([]), 'horizontal');
+  assert.equal(resolveButtonLayoutMode([opt('✅ 批准')]), 'horizontal');
+  assert.equal(
+    resolveButtonLayoutMode([opt('✅ 批准'), opt('❌ 拒绝')]),
+    'horizontal',
+  );
+  assert.equal(
+    resolveButtonLayoutMode([opt('a'.repeat(20)), opt('方'.repeat(10))]),
+    'horizontal',
+  );
+
+  // Vertical: not row_split, but 3+ options OR a label in 21..28 visual units.
+  assert.equal(
+    resolveButtonLayoutMode([opt('✅ 批准'), opt('方'.repeat(11))]),
+    'vertical',
+  );
+  assert.equal(
+    resolveButtonLayoutMode([opt('a'.repeat(21)), opt('a'.repeat(28))]),
+    'vertical',
+  );
+  assert.equal(resolveButtonLayoutMode([opt('甲'), opt('乙'), opt('丙')]), 'vertical');
+  assert.equal(
+    resolveButtonLayoutMode([opt('A'), opt('B'), opt('C'), opt('D')]),
+    'vertical',
+  );
+  assert.equal(
+    resolveButtonLayoutMode([
+      opt(MEDIUM_LABEL_A),
+      opt(MEDIUM_LABEL_B),
+      opt(MEDIUM_LABEL_C),
+    ]),
+    'vertical',
+  );
+
+  // Row split (A1): any non-empty description OR any label > 28 visual units.
+  assert.equal(
+    resolveButtonLayoutMode([opt('✅ 批准'), opt('a'.repeat(29))]),
+    'row_split',
+  );
+  assert.equal(
+    resolveButtonLayoutMode([opt('方'.repeat(15))]),
+    'row_split',
+  );
+  assert.equal(
+    resolveButtonLayoutMode([opt(LONG_LABEL_A), opt(LONG_LABEL_B)]),
+    'row_split',
+  );
+  assert.equal(
+    resolveButtonLayoutMode([
+      opt('✅ 批准', { description: '含详细说明' }),
+      opt('❌ 拒绝'),
+    ]),
+    'row_split',
+  );
+  assert.equal(
+    resolveButtonLayoutMode([
+      opt('✅ 批准', { description: '' }),
+      opt('❌ 拒绝'),
+    ]),
+    'horizontal',
+  );
+});
+
+test('shouldStackButtonsVertically is true exactly for the vertical tier', () => {
   const opt = (label, id = 'x') => ({ id, label });
 
   assert.equal(shouldStackButtonsVertically([]), false);
@@ -473,7 +561,7 @@ test('shouldStackButtonsVertically applies the count and visual-width thresholds
     shouldStackButtonsVertically([opt('a'.repeat(20)), opt('方'.repeat(10))]),
     false,
   );
-  // A single label over 20 visual units forces vertical stacking.
+  // 21..28 visual units stacks vertically as full-width rows.
   assert.equal(
     shouldStackButtonsVertically([opt('✅ 批准'), opt('a'.repeat(21))]),
     true,
@@ -482,7 +570,7 @@ test('shouldStackButtonsVertically applies the count and visual-width thresholds
     shouldStackButtonsVertically([opt('✅ 批准'), opt('方'.repeat(11))]),
     true,
   );
-  // 3+ options always stack even when every label is short.
+  // 3+ options with labels <= 28 stack vertically.
   assert.equal(
     shouldStackButtonsVertically([opt('甲'), opt('乙'), opt('丙')]),
     true,
@@ -491,15 +579,32 @@ test('shouldStackButtonsVertically applies the count and visual-width thresholds
     shouldStackButtonsVertically([opt('A'), opt('B'), opt('C'), opt('D')]),
     true,
   );
+  // Long labels (> 28) and descriptions belong to row_split, not vertical.
+  assert.equal(
+    shouldStackButtonsVertically([opt('✅ 批准'), opt('a'.repeat(29))]),
+    false,
+  );
+  assert.equal(
+    shouldStackButtonsVertically([
+      opt('✅ 批准', 'a', { description: '说明' }),
+      opt('❌ 拒绝', 'b'),
+    ]),
+    false,
+  );
 });
 
 test('public package surface exports the adaptive layout helpers and constants', () => {
   assert.equal(publicApi.measureVisualWidth, measureVisualWidth);
+  assert.equal(publicApi.resolveButtonLayoutMode, resolveButtonLayoutMode);
   assert.equal(publicApi.shouldStackButtonsVertically, shouldStackButtonsVertically);
   assert.equal(publicApi.HORIZONTAL_BUTTON_MAX_COUNT, HORIZONTAL_BUTTON_MAX_COUNT);
   assert.equal(
     publicApi.HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH,
     HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH,
+  );
+  assert.equal(
+    publicApi.MOBILE_BUTTON_MAX_VISUAL_WIDTH,
+    MOBILE_BUTTON_MAX_VISUAL_WIDTH,
   );
 });
 
@@ -538,7 +643,7 @@ test('<= 2 short buttons keep one horizontal flow column_set inside or outside a
   }
 });
 
-test('2 long-label buttons stack vertically as direct fill-width buttons with zero column_set', () => {
+test('2 medium-label buttons (21..28 visual units) stack vertically as direct fill-width buttons', () => {
   const card = renderDecisionCard(
     makeRequest({
       kind: 'single_choice',
@@ -546,8 +651,8 @@ test('2 long-label buttons stack vertically as direct fill-width buttons with ze
       item_id: 12,
       goal_id: 'goal_release',
       options: [
-        { id: 'plan_long_a', label: LONG_LABEL_A, style: 'primary' },
-        { id: 'plan_long_b', label: LONG_LABEL_B, style: 'default' },
+        { id: 'plan_medium_a', label: MEDIUM_LABEL_A, style: 'primary' },
+        { id: 'plan_medium_b', label: MEDIUM_LABEL_B, style: 'default' },
       ],
     }),
   );
@@ -562,11 +667,11 @@ test('2 long-label buttons stack vertically as direct fill-width buttons with ze
   );
   assert.deepEqual(
     buttons.map((button) => button.text.content),
-    [LONG_LABEL_A, LONG_LABEL_B],
+    [MEDIUM_LABEL_A, MEDIUM_LABEL_B],
   );
   assert.deepEqual(
     buttons.map((button) => button.value.choice_id),
-    ['plan_long_a', 'plan_long_b'],
+    ['plan_medium_a', 'plan_medium_b'],
   );
   assert.equal(buttons[0].type, 'primary');
   assert.equal(buttons[1].type, 'default');
@@ -623,7 +728,7 @@ test('3 short buttons stack vertically as direct fill-width buttons with zero co
   }
 });
 
-test('4 real-world long Chinese options stack vertically with complete agent_hitl_v1 payloads', () => {
+test('4 real-world long Chinese options auto-split into A1 row_split rows with hr dividers and short buttons', () => {
   const card = renderDecisionCard(
     makeRequest({
       kind: 'single_choice',
@@ -634,8 +739,194 @@ test('4 real-world long Chinese options stack vertically with complete agent_hit
     }),
   );
 
-  assert.equal(collectByTag(card, 'column_set').length, 0);
+  assert.equal(resolveButtonLayoutMode(LONG_OPTIONS), 'row_split');
+  assert.equal(card.body.elements.some((el) => el.tag === 'button'), false);
   assert.equal(collectByTag(card, 'form').length, 0);
+
+  const rows = collectByTag(card, 'column_set');
+  assert.equal(rows.length, 4);
+  assert.equal(collectByTag(card, 'hr').length, 4);
+  const firstHr = card.body.elements.findIndex((el) => el.tag === 'hr');
+  assert.ok(firstHr > 0);
+  assert.deepEqual(
+    card.body.elements.slice(firstHr).map((el) => el.tag),
+    ['hr', 'column_set', 'hr', 'column_set', 'hr', 'column_set', 'hr', 'column_set'],
+  );
+
+  const buttons = collectByTag(card, 'button');
+  assert.equal(buttons.length, 4);
+  const numbers = ['①', '②', '③', '④'];
+  const expectedButtonTexts = ['⭐ 选 ①', '选 ②', '选 ③', '选 ④'];
+  const expectedTypes = ['primary', 'default', 'default', 'danger'];
+
+  rows.forEach((row, index) => {
+    assert.equal(row.flex_mode, 'none');
+    assert.equal(row.horizontal_spacing, '8px');
+    assert.equal(row.horizontal_align, 'left');
+    assert.equal(row.columns.length, 2);
+
+    const [left, right] = row.columns;
+    assert.equal(left.tag, 'column');
+    assert.equal(left.width, 'weighted');
+    assert.equal(left.weight, 4);
+    assert.equal(left.vertical_align, 'center');
+    assert.equal(left.elements.length, 1);
+    assert.equal(left.elements[0].tag, 'markdown');
+    assert.equal(
+      left.elements[0].content,
+      `**${numbers[index]}** ${LONG_LABELS[index]}`,
+    );
+
+    assert.equal(right.tag, 'column');
+    assert.equal(right.width, 'auto');
+    assert.equal(right.vertical_align, 'center');
+    assert.equal(right.elements.length, 1);
+    const button = right.elements[0];
+    assert.equal(button.tag, 'button');
+    assert.equal(button.width, 'default');
+    assert.equal(button.text.tag, 'plain_text');
+    assert.equal(button.text.content, expectedButtonTexts[index]);
+    assert.equal(button.type, expectedTypes[index]);
+    assert.equal(button.form_action_type, undefined);
+    assert.equal(button.name, undefined);
+    assert.deepEqual(button.value, {
+      protocol: 'agent_hitl_v1',
+      request_id: 'req_card_1',
+      choice_id: LONG_OPTIONS[index].id,
+      source_bot: 'router',
+      item_id: 223,
+      goal_id: 'goal_release_122',
+    });
+    assert.deepEqual(button.behaviors, [
+      { type: 'callback', value: button.value },
+    ]);
+    assert.deepEqual(button, buttons[index]);
+  });
+});
+
+test('row_split renders multiline description markdown and custom button_label overrides', () => {
+  const options = [
+    {
+      id: 'opt_1',
+      label: '方案一：合入并停在 Gate',
+      style: 'primary',
+      description: '第一行：合并但先不发布。\n第二行：等待中期验证。',
+    },
+    {
+      id: 'opt_2',
+      label: '方案二：继续发布',
+      style: 'default',
+      description: '完整发布说明',
+      button_label: '确认发布',
+    },
+    {
+      id: 'opt_3',
+      label: '方案三：仅合入代码',
+      style: 'default',
+    },
+    {
+      id: 'opt_4',
+      label: '方案四：暂缓',
+      style: 'danger',
+    },
+  ];
+  const card = renderDecisionCard(
+    makeRequest({
+      kind: 'single_choice',
+      title: '选择发布方式',
+      options,
+    }),
+  );
+
+  assert.equal(resolveButtonLayoutMode(options), 'row_split');
+  const rows = collectByTag(card, 'column_set');
+  assert.equal(rows.length, 4);
+  assert.equal(collectByTag(card, 'hr').length, 4);
+
+  const leftMarkdown = rows.map(
+    (row) => row.columns[0].elements[0].content,
+  );
+  assert.deepEqual(leftMarkdown, [
+    '**① 方案一：合入并停在 Gate**\n第一行：合并但先不发布。\n第二行：等待中期验证。',
+    '**② 方案二：继续发布**\n完整发布说明',
+    '**③** 方案三：仅合入代码',
+    '**④** 方案四：暂缓',
+  ]);
+
+  const buttons = rows.map((row) => row.columns[1].elements[0]);
+  assert.deepEqual(
+    buttons.map((button) => button.text.content),
+    ['⭐ 选 ①', '确认发布', '选 ③', '选 ④'],
+  );
+  for (const button of buttons) {
+    assert.equal(button.width, 'default');
+    assert.equal(button.behaviors[0].type, 'callback');
+    assert.equal(button.behaviors[0].value.choice_id, button.value.choice_id);
+  }
+  assert.deepEqual(
+    buttons.map((button) => button.value.choice_id),
+    ['opt_1', 'opt_2', 'opt_3', 'opt_4'],
+  );
+});
+
+test('row_split triggers from a single description even for <= 2 short options', () => {
+  const options = [
+    { id: 'approve', label: '✅ 批准', style: 'primary' },
+    {
+      id: 'reject',
+      label: '❌ 拒绝',
+      style: 'danger',
+      description: '拒绝后任务会回滚并通知作者。',
+    },
+  ];
+  const card = renderDecisionCard(
+    makeRequest({
+      kind: 'single_choice',
+      title: '是否批准',
+      allow_input: false,
+      options,
+    }),
+  );
+
+  assert.equal(resolveButtonLayoutMode(options), 'row_split');
+  assert.equal(card.body.elements.some((el) => el.tag === 'button'), false);
+  const rows = collectByTag(card, 'column_set');
+  assert.equal(rows.length, 2);
+  assert.equal(collectByTag(card, 'hr').length, 2);
+  const buttons = collectByTag(card, 'button');
+  assert.equal(buttons.length, 2);
+  assert.deepEqual(
+    buttons.map((button) => button.text.content),
+    ['⭐ 选 ①', '选 ②'],
+  );
+  assert.equal(
+    rows[1].columns[0].elements[0].content,
+    '**② ❌ 拒绝**\n拒绝后任务会回滚并通知作者。',
+  );
+  for (const button of buttons) {
+    assert.equal(button.width, 'default');
+    assert.deepEqual(button.behaviors, [
+      { type: 'callback', value: button.value },
+    ]);
+  }
+});
+
+test('4 medium options (<= 28 visual units) stay in the vertical fill-width tier', () => {
+  const request = makeRequest({
+    kind: 'single_choice',
+    title: '选择发布策略',
+    options: [
+      { id: 'opt_a', label: MEDIUM_LABEL_A, style: 'primary' },
+      { id: 'opt_b', label: MEDIUM_LABEL_B, style: 'default' },
+      { id: 'opt_c', label: MEDIUM_LABEL_C, style: 'default' },
+      { id: 'opt_d', label: '方案 D：灰度 5% 观察 24 小时', style: 'danger' },
+    ],
+  });
+  const card = renderDecisionCard(request);
+
+  assert.equal(resolveButtonLayoutMode(request.options), 'vertical');
+  assert.equal(collectByTag(card, 'column_set').length, 0);
+  assert.equal(collectByTag(card, 'hr').length, 0);
   const buttons = collectByTag(card, 'button');
   assert.equal(buttons.length, 4);
   assert.deepEqual(
@@ -644,27 +935,15 @@ test('4 real-world long Chinese options stack vertically with complete agent_hit
   );
   assert.deepEqual(
     buttons.map((button) => button.text.content),
-    LONG_LABELS,
+    [
+      MEDIUM_LABEL_A,
+      MEDIUM_LABEL_B,
+      MEDIUM_LABEL_C,
+      '方案 D：灰度 5% 观察 24 小时',
+    ],
   );
-  assert.deepEqual(
-    buttons.map((button) => button.value.choice_id),
-    ['opt_1', 'opt_2', 'opt_3', 'opt_4'],
-  );
-  assert.equal(buttons[0].type, 'primary');
-  assert.equal(buttons[1].type, 'default');
-  assert.equal(buttons[2].type, 'default');
-  assert.equal(buttons[3].type, 'danger');
   for (const button of buttons) {
     assert.equal(button.width, 'fill');
-    assert.equal(button.text.tag, 'plain_text');
-    assert.deepEqual(button.value, {
-      protocol: 'agent_hitl_v1',
-      request_id: 'req_card_1',
-      choice_id: button.value.choice_id,
-      source_bot: 'router',
-      item_id: 223,
-      goal_id: 'goal_release_122',
-    });
     assert.deepEqual(button.behaviors, [
       { type: 'callback', value: button.value },
     ]);
@@ -726,21 +1005,100 @@ test('approval form keeps 2 short buttons horizontal but stacks >= 3 or long lab
       ],
     }),
   );
-  assert.equal(collectByTag(longCard, 'column_set').length, 0);
   const longForm = collectByTag(longCard, 'form')[0];
   assert.equal(longForm.elements[0].tag, 'input');
-  const longButtons = longForm.elements.slice(1);
-  assert.equal(longButtons.length, 2);
   assert.deepEqual(
-    longButtons.map((button) => button.tag),
-    ['button', 'button'],
+    longForm.elements.slice(1).map((el) => el.tag),
+    ['hr', 'column_set', 'hr', 'column_set'],
   );
+  assert.equal(longForm.elements.some((el) => el.tag === 'button'), false);
+  const longRows = collectByTag(longCard, 'column_set');
+  assert.equal(longRows.length, 2);
+  const longButtons = longRows.map((row) => row.columns[1].elements[0]);
   assert.deepEqual(
     longButtons.map((button) => button.value.choice_id),
     ['approve', 'reject'],
   );
+  assert.deepEqual(
+    longButtons.map((button) => button.text.content),
+    ['⭐ 选 ①', '选 ②'],
+  );
   for (const button of longButtons) {
-    assert.equal(button.width, 'fill');
+    assert.equal(button.width, 'default');
+    assert.equal(button.form_action_type, 'submit');
+    assert.ok(button.name.startsWith('choice_'));
+    assert.equal(button.behaviors, undefined);
+    assert.equal(button.value.protocol, 'agent_hitl_v1');
+    assert.equal(button.value.request_id, 'req_card_1');
+    assert.equal(button.value.source_bot, 'router');
+  }
+});
+
+test('approval form row_split keeps submit payloads for description-driven A1 rows', () => {
+  const options = [
+    {
+      id: 'approve',
+      label: '✅ 批准',
+      style: 'primary',
+      description: '按当前方案执行。',
+      button_label: '批准',
+    },
+    {
+      id: 'reject',
+      label: '❌ 拒绝',
+      style: 'danger',
+      description: '回滚并通知作者。',
+    },
+  ];
+  const card = renderDecisionCard(
+    makeRequest({
+      allow_input: true,
+      options,
+    }),
+  );
+
+  assert.equal(resolveButtonLayoutMode(options), 'row_split');
+  const form = collectByTag(card, 'form')[0];
+  assert.deepEqual(
+    form.elements.map((el) => el.tag),
+    ['input', 'hr', 'column_set', 'hr', 'column_set'],
+  );
+  assert.equal(form.elements.some((el) => el.tag === 'button'), false);
+  const rows = collectByTag(card, 'column_set');
+  assert.equal(rows.length, 2);
+  assert.equal(
+    rows[0].columns[0].elements[0].content,
+    '**① ✅ 批准**\n按当前方案执行。',
+  );
+  assert.equal(
+    rows[1].columns[0].elements[0].content,
+    '**② ❌ 拒绝**\n回滚并通知作者。',
+  );
+
+  const buttons = rows.map((row) => row.columns[1].elements[0]);
+  assert.deepEqual(
+    buttons.map((button) => button.text.content),
+    ['批准', '选 ②'],
+  );
+  assert.deepEqual(
+    buttons.map((button) => button.value),
+    [
+      {
+        protocol: 'agent_hitl_v1',
+        request_id: 'req_card_1',
+        choice_id: 'approve',
+        source_bot: 'router',
+      },
+      {
+        protocol: 'agent_hitl_v1',
+        request_id: 'req_card_1',
+        choice_id: 'reject',
+        source_bot: 'router',
+      },
+    ],
+  );
+  for (const button of buttons) {
+    assert.equal(button.width, 'default');
     assert.equal(button.form_action_type, 'submit');
     assert.ok(button.name.startsWith('choice_'));
     assert.equal(button.behaviors, undefined);
@@ -777,7 +1135,7 @@ test('> 4 options keep the select_static dropdown + fill submit button regardles
   assert.equal(forms[0].elements.some((el) => el.tag === 'button'), true);
 });
 
-test('locked cards stay free of interactive controls for 4 long stacked options', () => {
+test('locked cards stay free of interactive controls for 4 long row_split options', () => {
   const request = makeRequest({
     kind: 'single_choice',
     title: '选择 v1.2.2 发布方案',
@@ -791,6 +1149,14 @@ test('locked cards stay free of interactive controls for 4 long stacked options'
   assert.equal(interactiveNodes(resolved).length, 0);
   assert.equal(collectByTag(resolved, 'column_set').length, 0);
   assert.equal(collectByTag(resolved, 'button').length, 0);
+  assert.ok(JSON.stringify(resolved.body).includes(LONG_LABEL_A));
+
+  const resolvedFromOption = renderResolvedDecisionCard(request, {
+    choice_id: 'opt_4',
+    resolved_at: '2026-12-15T14:32:05.000Z',
+  });
+  assert.equal(interactiveNodes(resolvedFromOption).length, 0);
+  assert.ok(JSON.stringify(resolvedFromOption.body).includes(LONG_LABEL_D));
 
   const processing = renderProcessingDecisionCard(request, {
     choice_label: LONG_LABEL_A,

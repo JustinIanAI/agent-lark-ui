@@ -1,0 +1,37 @@
+{
+  "request_id": "req_example_row_split_001",
+  "source_bot": "assistant",
+  "goal_id": "goal_example_release_122",
+  "item_id": 5,
+  "kind": "single_choice",
+  "title": "选择 v1.2.2 发布方案",
+  "summary": "四个长选项通过 A1 行拆分（左侧多行说明 + 右侧极短按钮）渲染，飞书桌面端与移动端均不会截断。",
+  "detail_markdown": "- **方案 1**：合入后停在中期 Gate\n- **方案 2**：合入后完整发布\n- **方案 3**：仅合入代码\n- **方案 4**：暂缓合入",
+  "urgency": "normal",
+  "options": [
+    {
+      "id": "opt_stop_at_gate",
+      "label": "⭐ 方案 1：合入 #223 并停在中期 Gate 发 v1.2.2",
+      "style": "primary",
+      "description": "合并 PR #223 后先在中期 Gate 停下来验证，\n确认稳定后再继续发布 v1.2.2。"
+    },
+    {
+      "id": "opt_full_release",
+      "label": "🚀 方案 2：合入 #223 后继续完整发布 v1.2.2",
+      "style": "default",
+      "description": "合并 PR #223 后直接完成 v1.2.2 全部发布步骤，\n适合已经完成回归测试的情况。"
+    },
+    {
+      "id": "opt_merge_only",
+      "label": "🧪 方案 3：仅合入代码，暂不打包发布 v1.2.2",
+      "style": "default",
+      "description": "只合并 PR #223 的代码，不触发构建与发布，\n稍后由人工决定发布时间。"
+    },
+    {
+      "id": "opt_hold",
+      "label": "⏸️ 方案 4：暂缓合入，等待补充回归测试",
+      "style": "danger",
+      "description": "暂不合并 PR #223，等待补齐回归测试后再评估，\n避免引入未验证的变更。"
+    }
+  ]
+}

@@ -49,7 +49,14 @@ const REQUEST_FIELDS = Object.freeze([
   'options',
 ]);
 
-const OPTION_FIELDS = Object.freeze(['id', 'label', 'style', 'payload']);
+const OPTION_FIELDS = Object.freeze([
+  'id',
+  'label',
+  'style',
+  'payload',
+  'description',
+  'button_label',
+]);
 const MAX_OPTIONS = 10;
 const MAX_APPROVAL_OPTIONS = 4;
 
@@ -65,6 +72,8 @@ const LIMITS = Object.freeze({
   detail: 20_000,
   optionId: 64,
   optionLabel: 200,
+  optionDescription: 1000,
+  optionButtonLabel: 32,
 });
 
 export class HitlProtocolError extends Error {
@@ -198,6 +207,42 @@ function normalizeOptions(errors, request) {
         ),
       );
     }
+    if (option.description !== undefined) {
+      checkString(errors, option.description, `${path}.description`, {
+        max: LIMITS.optionDescription,
+      });
+      if (
+        typeof option.description === 'string' &&
+        option.description.trim() !== '' &&
+        option.description.trim() !== option.description
+      ) {
+        errors.push(
+          issue(
+            'INVALID_CONTENT',
+            `${path}.description`,
+            'must not have surrounding spaces',
+          ),
+        );
+      }
+    }
+    if (option.button_label !== undefined) {
+      checkString(errors, option.button_label, `${path}.button_label`, {
+        max: LIMITS.optionButtonLabel,
+      });
+      if (
+        typeof option.button_label === 'string' &&
+        option.button_label.trim() !== '' &&
+        option.button_label.trim() !== option.button_label
+      ) {
+        errors.push(
+          issue(
+            'INVALID_CONTENT',
+            `${path}.button_label`,
+            'must not have surrounding spaces',
+          ),
+        );
+      }
+    }
 
     const entry = {
       id: option.id,
@@ -205,6 +250,12 @@ function normalizeOptions(errors, request) {
       style: option.style ?? 'default',
     };
     if (option.payload !== undefined) entry.payload = option.payload;
+    if (option.description !== undefined) {
+      entry.description = option.description;
+    }
+    if (option.button_label !== undefined) {
+      entry.button_label = option.button_label;
+    }
     normalized.push(entry);
   });
 

@@ -36,6 +36,7 @@ test('all shipped examples validate and render a Card 2.0', () => {
     'single-choice-request.json',
     'select-dropdown-request.json',
     'action-trigger-request.json',
+    'long-options-row-split.json',
   ];
   for (const name of names) {
     const request = normalizeDecisionRequest(loadExample(name));
@@ -78,6 +79,78 @@ test('examples demonstrate every Card 2.0 control variant', () => {
     normalizeDecisionRequest(loadExample('action-trigger-request.json')),
   );
   assert.equal(action.header.template, 'red');
+
+  const rowSplit = renderDecisionCard(
+    normalizeDecisionRequest(loadExample('long-options-row-split.json')),
+  );
+  assert.equal(rowSplit.body.elements.some((el) => el.tag === 'button'), false);
+  const rows = collectByTag(rowSplit, 'column_set');
+  assert.equal(rows.length, 4);
+  assert.equal(collectByTag(rowSplit, 'hr').length, 4);
+  for (const row of rows) {
+    assert.equal(row.flex_mode, 'none');
+    assert.equal(row.columns.length, 2);
+    assert.equal(row.columns[0].width, 'weighted');
+    assert.equal(row.columns[0].weight, 4);
+    assert.equal(row.columns[0].elements[0].tag, 'markdown');
+    assert.equal(row.columns[1].width, 'auto');
+    assert.equal(row.columns[1].elements[0].tag, 'button');
+    assert.equal(row.columns[1].elements[0].width, 'default');
+  }
+  const rowButtons = collectByTag(rowSplit, 'button');
+  assert.deepEqual(
+    rowButtons.map((button) => button.text.content),
+    ['⭐ 选 ①', '选 ②', '选 ③', '选 ④'],
+  );
+  for (const button of rowButtons) {
+    assert.equal(button.value.protocol, 'agent_hitl_v1');
+    assert.deepEqual(button.behaviors, [
+      { type: 'callback', value: button.value },
+    ]);
+  }
+});
+
+test('agent-lark-send --dry-run --json works against the long-options-row-split example', () => {
+  const bin = path.join(ROOT, 'bin', 'agent-lark-send.mjs');
+  const result = spawnSync(
+    process.execPath,
+    [
+      bin,
+      '--request',
+      'examples/long-options-row-split.json',
+      '--dry-run',
+      '--json',
+    ],
+    { cwd: ROOT, encoding: 'utf8' },
+  );
+
+  assert.equal(result.status, 0, result.stderr);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.dry_run, true);
+  assert.equal(parsed.request_id, 'req_example_row_split_001');
+  assert.equal(parsed.card_schema, '2.0');
+  assert.equal(parsed.card.schema, '2.0');
+  assert.equal(parsed.card.header.template, 'blue');
+  assert.equal(
+    parsed.card.body.elements.some((el) => el.tag === 'button'),
+    false,
+  );
+  const rows = collectByTag(parsed.card, 'column_set');
+  assert.equal(rows.length, 4);
+  assert.equal(collectByTag(parsed.card, 'hr').length, 4);
+  for (const row of rows) {
+    assert.equal(row.flex_mode, 'none');
+    assert.equal(row.columns[0].width, 'weighted');
+    assert.equal(row.columns[0].weight, 4);
+    assert.equal(row.columns[0].elements[0].tag, 'markdown');
+    assert.equal(row.columns[1].width, 'auto');
+    assert.equal(row.columns[1].elements[0].width, 'default');
+  }
+  assert.deepEqual(
+    collectByTag(parsed.card, 'button').map((button) => button.text.content),
+    ['⭐ 选 ①', '选 ②', '选 ③', '选 ④'],
+  );
 });
 
 test('agent-lark-send --dry-run --json works against the single-choice example', () => {

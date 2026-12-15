@@ -44,7 +44,7 @@ working; new cards, action values and forwarded events emit `agent_hitl_v1`.
 | `urgency` | no | `normal` (default) \| `warning` \| `critical`. |
 | `expires_at` | no | ISO-8601 timestamp with timezone. |
 | `allow_input` | no | Boolean. Defaults to `true` for `approval`, otherwise `false`. |
-| `options` | per kind | `Array<{ id, label, style?, payload? }>`, unique ids, `style` ∈ `primary` \| `danger` \| `default`. |
+| `options` | per kind | `Array<{ id, label, style?, payload?, description?, button_label? }>`, unique ids, `style` ∈ `primary` \| `danger` \| `default`. |
 
 Option rules:
 
@@ -52,13 +52,20 @@ Option rules:
   `[{ id: "approve", label: "✅ 批准", style: "primary" },
   { id: "reject", label: "❌ 拒绝", style: "danger" }]`.
   A third/fourth button (e.g. `{ id: "revise", label: "✏️ 需修改" }`) is
-  supported (2–4 options) and uses the adaptive button layout below.
-- `single_choice`: non-empty `options` required. `≤ 4` → direct adaptive
-  buttons (horizontal `column_set` only for `≤ 2` short labels, otherwise
-  vertical `width: "fill"`); `> 4` → Card 2.0 `form` with `select_static`
-  dropdown + confirm button.
+  supported (2–4 options) and uses the three-tier adaptive button layout below.
+- `single_choice`: non-empty `options` required. `≤ 4` → three-tier adaptive
+  buttons (`horizontal` / `vertical` / A1 `row_split`); `> 4` → Card 2.0
+  `form` with `select_static` dropdown + confirm button.
 - `action_trigger`: non-empty `options` required → quick-trigger buttons using
-  the same adaptive layout.
+  the same three-tier adaptive layout.
+- Optional option fields (100% backward-compatible; all other unknown fields
+  remain fail-closed rejected):
+  - `description?: string` — trimmed non-empty string, ≤ 1000 chars. Full
+    multi-line explanation rendered in the left markdown column of A1
+    `row_split`.
+  - `button_label?: string` — trimmed non-empty string, ≤ 32 chars. Explicit
+    short trigger text for the right button in A1 `row_split` (defaults to
+    `⭐ 选 ①` for `style: "primary"`, otherwise `选 ①`).
 - When `kind === "approval"` and `allow_input !== false`, approve/reject buttons
   live in a `form` with an optional `remark` input, so routine approve/reject is
   still one click and a remark rides along in the same submit.
@@ -76,28 +83,48 @@ Unknown fields are rejected (fail-closed).
   - `single_choice` / default → `"blue"`
 - Body: metadata line (`Goal`, `Item #n`, short `request_id`) + `summary`
   markdown, optional `collapsible_panel` detail, then controls.
-- **Dual-threshold adaptive button layout** (Feishu Desktop + Mobile):
-  - `<= 2` options **and** every label `measureVisualWidth(label) <= 20`
-    (equivalent to 10 CJK chars or 20 ASCII chars) → one horizontal
-    `column_set` with `flex_mode: "flow"`, `horizontal_align: "left"`,
-    `horizontal_spacing: "8px"`, `width: "auto"` columns and
-    `button.width: "default"`.
-  - `>= 3` options **or** any label wider than 20 visual units (up to 4
-    options) → one direct `width: "fill"` Card 2.0 `button` per option, stacked
-    vertically in `body.elements` (or directly in `form.elements` for
-    approval-with-remark). Zero `column_set`, so Feishu Desktop never clips
-    side-by-side long button labels.
+- **Three-tier adaptive button layout** (Feishu Desktop + Mobile, owner-selected
+  Pattern A1):
+  1. **`row_split` (Pattern A1)** — when any option has a non-empty
+     `description` **or** any `label` exceeds
+     `MOBILE_BUTTON_MAX_VISUAL_WIDTH = 28` visual units (14 CJK / 28 ASCII
+     chars). Each option is preceded by `{ tag: "hr" }` and renders as a
+     2-column `column_set` with `flex_mode: "none"`, `horizontal_spacing: "8px"`,
+     `horizontal_align: "left"`:
+     - left column: `width: "weighted"`, `weight: 4`,
+       `vertical_align: "center"`, containing markdown
+       `**{①} {label}**\n{description}` when `description` is present, or
+       `**{①}** {label}` for auto-split long labels;
+     - right column: `width: "auto"`, `vertical_align: "center"`, containing a
+       short `width: "default"` button with `button_label` or `⭐ 选 ①`
+       (`primary`) / `选 ①`.
+     This never truncates long or similar-prefix options on Mobile, where
+     Card 2.0 `button` text is single-line with ellipsis after ~14–16 CJK chars.
+  2. **`horizontal`** — not `row_split`, `<= 2` options **and** every label
+     `measureVisualWidth(label) <= 20` (10 CJK or 20 ASCII chars): one
+     horizontal `column_set` with `flex_mode: "flow"`, `horizontal_align: "left"`,
+     `horizontal_spacing: "8px"`, `width: "auto"` columns and
+     `button.width: "default"`.
+  3. **`vertical`** — otherwise (3–4 options with labels ≤ 28 units, or 2
+     options with labels 21–28 units): one direct `width: "fill"` Card 2.0
+     `button` per option, stacked vertically in `body.elements` (or directly in
+     `form.elements` for approval-with-remark), with zero `column_set`.
   - `> 4` options (`single_choice`) → `form` with `select_static` dropdown +
     `width: "fill"` submit button.
   - `measureVisualWidth(text)` counts printable ASCII (`<= 0x7F`) as `1` unit
     and CJK / fullwidth / non-ASCII / emoji code points as `2` units, iterating
     safely with `Array.from(String(text ?? ''))`.
   - `HORIZONTAL_BUTTON_MAX_COUNT = 2`,
-    `HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH = 20` and
-    `shouldStackButtonsVertically(options)` are exported from `agent-lark-ui`.
-  - Geometry is the only difference between the two layouts: every button
-    keeps identical `value`, `behaviors`, `name` and
-    `form_action_type: "submit"` (`agent_hitl_v1`) callback payloads.
+    `HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH = 20`,
+    `MOBILE_BUTTON_MAX_VISUAL_WIDTH = 28`, `resolveButtonLayoutMode(options)`
+    (`'horizontal' | 'vertical' | 'row_split'`) and
+    `shouldStackButtonsVertically(options)` (true exactly for the `vertical`
+    tier) are exported from `agent-lark-ui`.
+  - Geometry is the only difference between tiers: every button keeps identical
+    `value`, `behaviors`, `name` and `form_action_type: "submit"`
+    (`agent_hitl_v1`) callback payloads, both standalone and inside
+    `approval_form`. Locked cards never render these controls, and `resolved`
+    shows the full chosen `option.label`.
 - Locked views (all with **zero** interactive components):
   - `renderProcessingDecisionCard(request, { choice_label, at, targetLabel })` —
     returned by the fast ACK while the webhook is in flight; banner
@@ -112,7 +139,8 @@ Unknown fields are rejected (fail-closed).
   - `renderDecisionCard(request, { notice })` — live/clickable card with an
     optional banner such as `⚠️ 投递 Agent 失败，请点击重试`.
 
-Generated JSON examples for all kinds, the `> 4` select variant, locked and
+Generated JSON examples for all kinds, the A1 `row_split` variant (from
+`examples/long-options-row-split.json`), the `> 4` select variant, locked and
 expired variants live in [`card-previews.md`](./card-previews.md).
 
 ### Action value embedded in every button
@@ -350,13 +378,16 @@ npm test
 ```
 
 Covers protocol validation (including `agent_hitl_v1` + legacy `orca_hitl_v1`
-compatibility), store atomicity/idempotency/expiry, cross-process hot-sync
+compatibility and optional option `description` / `button_label`), store
+atomicity/idempotency/expiry, cross-process hot-sync
 (`storeDaemon` + separate `storeSender`) and concurrent
 `beginProcessing`/`commitResolved`/`rollbackPending` transitions, Card 2.0
-rendering for every kind (including the Desktop + Mobile dual-threshold
-adaptive button layout), helper/unit thresholds `measureVisualWidth` /
-`shouldStackButtonsVertically` and locked/processing views, cross-process card
+rendering for every kind (including the Desktop + Mobile three-tier adaptive
+button layout `horizontal` / `vertical` / A1 `row_split` and `select_static`),
+helper thresholds `measureVisualWidth` / `resolveButtonLayoutMode` /
+`shouldStackButtonsVertically`, and locked/processing views, cross-process card
 callback delivery, fast-ACK deadlines
 (<200ms against a 5s webhook) and background delivery, strict Feishu callback
 schema, allowlist/dedupe/expiry/rollback behavior, webhook adapters, the send
-and reply CLIs, and all shipped examples.
+and reply CLIs, and all shipped examples (including
+`examples/long-options-row-split.json`).

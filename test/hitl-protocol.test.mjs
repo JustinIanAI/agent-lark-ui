@@ -191,3 +191,119 @@ test('parseActionValue accepts both agent_hitl_v1 and legacy orca_hitl_v1', () =
   assert.equal(parseActionValue({ ...value, choice_id: '' }), null);
   assert.equal(parseActionValue(null), null);
 });
+
+test('protocol accepts optional option description and button_label fields', () => {
+  const result = validateDecisionRequest(
+    approval({
+      allow_input: false,
+      options: [
+        {
+          id: 'opt_a',
+          label: '⭐ 方案 1：合入 #223 并停在中期 Gate 发 v1.2.2',
+          style: 'primary',
+          description: '第一行说明\n第二行说明',
+          button_label: '选 ①',
+        },
+        { id: 'opt_b', label: '方案 2' },
+      ],
+    }),
+  );
+  assert.equal(result.ok, true, JSON.stringify(result.errors));
+  assert.equal(
+    result.request.options[0].description,
+    '第一行说明\n第二行说明',
+  );
+  assert.equal(result.request.options[0].button_label, '选 ①');
+  assert.equal('description' in result.request.options[1], false);
+  assert.equal('button_label' in result.request.options[1], false);
+
+  const normalized = normalizeDecisionRequest(
+    approval({
+      options: [
+        { id: 'a', label: 'A', description: '详情' },
+        { id: 'b', label: 'B', button_label: '选 B' },
+      ],
+    }),
+  );
+  assert.equal(normalized.options[0].description, '详情');
+  assert.equal(normalized.options[1].button_label, '选 B');
+});
+
+test('protocol rejects invalid option description and button_label values', () => {
+  const withOption = (patch) =>
+    approval({
+      options: [
+        { id: 'a', label: 'A', ...patch },
+        { id: 'b', label: 'B' },
+      ],
+    });
+
+  for (const patch of [
+    { description: 123 },
+    { description: null },
+    { description: {} },
+    { description: ['line'] },
+    { button_label: 42 },
+    { button_label: null },
+    { button_label: ['x'] },
+  ]) {
+    const result = validateDecisionRequest(withOption(patch));
+    assert.equal(result.ok, false, JSON.stringify(patch));
+    assert.ok(
+      result.errors.some((entry) => entry.code === 'INVALID_TYPE'),
+      JSON.stringify(result.errors),
+    );
+  }
+
+  for (const patch of [
+    { description: '' },
+    { description: '   ' },
+    { description: '\n\t' },
+    { description: ' 详情 ' },
+    { button_label: '' },
+    { button_label: '  ' },
+    { button_label: ' 选 A ' },
+  ]) {
+    const result = validateDecisionRequest(withOption(patch));
+    assert.equal(result.ok, false, JSON.stringify(patch));
+    assert.ok(
+      result.errors.some((entry) => entry.code === 'INVALID_CONTENT'),
+      JSON.stringify(result.errors),
+    );
+  }
+
+  const longDescription = validateDecisionRequest(
+    withOption({ description: 'a'.repeat(1001) }),
+  );
+  assert.equal(longDescription.ok, false);
+  assert.ok(
+    longDescription.errors.some((entry) => entry.code === 'INVALID_LENGTH'),
+  );
+  assert.equal(
+    validateDecisionRequest(withOption({ description: 'a'.repeat(1000) })).ok,
+    true,
+  );
+
+  const longButtonLabel = validateDecisionRequest(
+    withOption({ button_label: 'a'.repeat(33) }),
+  );
+  assert.equal(longButtonLabel.ok, false);
+  assert.ok(
+    longButtonLabel.errors.some((entry) => entry.code === 'INVALID_LENGTH'),
+  );
+  assert.equal(
+    validateDecisionRequest(withOption({ button_label: 'a'.repeat(32) })).ok,
+    true,
+  );
+
+  const unknown = validateDecisionRequest(
+    withOption({ description: 'ok', extra: true }),
+  );
+  assert.equal(unknown.ok, false);
+  assert.ok(
+    unknown.errors.some(
+      (entry) =>
+        entry.code === 'UNKNOWN_FIELD' && entry.path === '$.options[0].extra',
+    ),
+  );
+});

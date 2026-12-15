@@ -156,7 +156,7 @@ test('forwardWebhook posts JSON with adapter formatting and a timeout signal', a
   assert.equal(calls[0].url, 'https://agent.example.com/hook/token');
   assert.equal(calls[0].options.method, 'POST');
   assert.equal(calls[0].options.headers['content-type'], 'application/json');
-  assert.equal(calls[0].options.headers['user-agent'], 'agent-lark-ui/0.1.0');
+  assert.equal(calls[0].options.headers['user-agent'], 'agent-lark-ui/0.1.1');
   const sent = JSON.parse(calls[0].options.body);
   assert.equal(sent.message_id, 'om_msg');
   assert.equal(sent.chat_id, 'oc_chat');

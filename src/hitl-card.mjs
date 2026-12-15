@@ -20,6 +20,47 @@ const HEADER_TEMPLATES = Object.freeze({
 });
 
 /**
+ * Dual-threshold adaptive button layout.
+ *
+ * Feishu Desktop squeezes 3-4 long buttons placed side-by-side inside a
+ * single `column_set` and clips their labels. Buttons therefore stay in one
+ * horizontal `column_set` only for <= 2 options whose labels are short
+ * (<= 20 visual width units, i.e. 10 CJK characters or 20 ASCII characters);
+ * otherwise each option renders as a direct full-width (`width: "fill"`)
+ * button, one per row, on both Feishu Desktop and Mobile.
+ */
+export const HORIZONTAL_BUTTON_MAX_COUNT = 2;
+export const HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH = 20;
+
+/**
+ * Count visual width units: ASCII printable code points (<= 0x7F) are 1 unit,
+ * CJK / fullwidth / non-ASCII / emoji code points are 2 units.
+ *
+ * @param {unknown} text
+ * @returns {number}
+ */
+export function measureVisualWidth(text) {
+  let width = 0;
+  for (const char of Array.from(String(text ?? ''))) {
+    width += (char.codePointAt(0) ?? 0) <= 0x7f ? 1 : 2;
+  }
+  return width;
+}
+
+/**
+ * @param {Array<{label?: string}>} options
+ * @returns {boolean}
+ */
+export function shouldStackButtonsVertically(options) {
+  const list = Array.isArray(options) ? options : [];
+  if (list.length > HORIZONTAL_BUTTON_MAX_COUNT) return true;
+  return list.some(
+    (option) =>
+      measureVisualWidth(option?.label) > HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH,
+  );
+}
+
+/**
  * Header colour precedence:
  *   critical urgency or action_trigger -> red
  *   warning urgency or approval       -> orange
@@ -99,7 +140,7 @@ function buttonName(prefix, optionId) {
   return `${prefix}_${safe}`.slice(0, 40);
 }
 
-function optionButton(request, option, { inForm }) {
+function optionButton(request, option, { inForm, width = 'default' }) {
   const value = {
     protocol: HITL_PROTOCOL,
     request_id: request.request_id,
@@ -114,7 +155,7 @@ function optionButton(request, option, { inForm }) {
     tag: 'button',
     text: { tag: 'plain_text', content: option.label },
     type: mapButtonType(option.style),
-    width: 'default',
+    width,
     value,
   };
   if (inForm) {
@@ -139,6 +180,24 @@ function buttonRow(buttons) {
       elements: [button],
     })),
   };
+}
+
+/**
+ * Build the button elements for a set of options.
+ *
+ * @param {Array<object>} options
+ * @param {{request: object, inForm: boolean}} context
+ * @returns {object[]} Card 2.0 elements
+ */
+function buildButtonElements(options, { request, inForm }) {
+  const stacked = shouldStackButtonsVertically(options);
+  const buttons = options.map((option) =>
+    optionButton(request, option, {
+      inForm,
+      width: stacked ? 'fill' : 'default',
+    }),
+  );
+  return stacked ? buttons : [buttonRow(buttons)];
 }
 
 function controlsFor(request) {
@@ -197,22 +256,14 @@ function controlsFor(request) {
           max_length: 500,
           width: 'fill',
         },
-        buttonRow(
-          request.options.map((option) =>
-            optionButton(request, option, { inForm: true }),
-          ),
-        ),
+        ...buildButtonElements(request.options, { request, inForm: true }),
       ],
     });
     return elements;
   }
 
   elements.push(
-    buttonRow(
-      request.options.map((option) =>
-        optionButton(request, option, { inForm: false }),
-      ),
-    ),
+    ...buildButtonElements(request.options, { request, inForm: false }),
   );
   return elements;
 }

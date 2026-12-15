@@ -51,10 +51,14 @@ Option rules:
 - `approval`: `options` may be omitted → defaults to
   `[{ id: "approve", label: "✅ 批准", style: "primary" },
   { id: "reject", label: "❌ 拒绝", style: "danger" }]`.
-  A third button (e.g. `{ id: "revise", label: "✏️ 需修改" }`) is supported (2–4 options).
-- `single_choice`: non-empty `options` required. `≤ 4` → button row; `> 4` →
-  Card 2.0 `form` with `select_static` dropdown + confirm button.
-- `action_trigger`: non-empty `options` required → quick-trigger buttons.
+  A third/fourth button (e.g. `{ id: "revise", label: "✏️ 需修改" }`) is
+  supported (2–4 options) and uses the adaptive button layout below.
+- `single_choice`: non-empty `options` required. `≤ 4` → direct adaptive
+  buttons (horizontal `column_set` only for `≤ 2` short labels, otherwise
+  vertical `width: "fill"`); `> 4` → Card 2.0 `form` with `select_static`
+  dropdown + confirm button.
+- `action_trigger`: non-empty `options` required → quick-trigger buttons using
+  the same adaptive layout.
 - When `kind === "approval"` and `allow_input !== false`, approve/reject buttons
   live in a `form` with an optional `remark` input, so routine approve/reject is
   still one click and a remark rides along in the same submit.
@@ -72,11 +76,28 @@ Unknown fields are rejected (fail-closed).
   - `single_choice` / default → `"blue"`
 - Body: metadata line (`Goal`, `Item #n`, short `request_id`) + `summary`
   markdown, optional `collapsible_panel` detail, then controls.
-- Button rows use `column_set` with `flex_mode: "flow"`,
-  `horizontal_align: "left"`, `horizontal_spacing: "8px"` and `width: "auto"`
-  columns; each button inside a row uses `width: "default"` so mobile narrow
-  screens wrap/flow instead of squeezing fixed-width columns. The sole submit
-  button inside the `> 4` option `select_static` form keeps `width: "fill"`.
+- **Dual-threshold adaptive button layout** (Feishu Desktop + Mobile):
+  - `<= 2` options **and** every label `measureVisualWidth(label) <= 20`
+    (equivalent to 10 CJK chars or 20 ASCII chars) → one horizontal
+    `column_set` with `flex_mode: "flow"`, `horizontal_align: "left"`,
+    `horizontal_spacing: "8px"`, `width: "auto"` columns and
+    `button.width: "default"`.
+  - `>= 3` options **or** any label wider than 20 visual units (up to 4
+    options) → one direct `width: "fill"` Card 2.0 `button` per option, stacked
+    vertically in `body.elements` (or directly in `form.elements` for
+    approval-with-remark). Zero `column_set`, so Feishu Desktop never clips
+    side-by-side long button labels.
+  - `> 4` options (`single_choice`) → `form` with `select_static` dropdown +
+    `width: "fill"` submit button.
+  - `measureVisualWidth(text)` counts printable ASCII (`<= 0x7F`) as `1` unit
+    and CJK / fullwidth / non-ASCII / emoji code points as `2` units, iterating
+    safely with `Array.from(String(text ?? ''))`.
+  - `HORIZONTAL_BUTTON_MAX_COUNT = 2`,
+    `HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH = 20` and
+    `shouldStackButtonsVertically(options)` are exported from `agent-lark-ui`.
+  - Geometry is the only difference between the two layouts: every button
+    keeps identical `value`, `behaviors`, `name` and
+    `form_action_type: "submit"` (`agent_hitl_v1`) callback payloads.
 - Locked views (all with **zero** interactive components):
   - `renderProcessingDecisionCard(request, { choice_label, at, targetLabel })` —
     returned by the fast ACK while the webhook is in flight; banner
@@ -332,8 +353,10 @@ Covers protocol validation (including `agent_hitl_v1` + legacy `orca_hitl_v1`
 compatibility), store atomicity/idempotency/expiry, cross-process hot-sync
 (`storeDaemon` + separate `storeSender`) and concurrent
 `beginProcessing`/`commitResolved`/`rollbackPending` transitions, Card 2.0
-rendering for every kind (including responsive flow button layout) and
-locked/processing view, cross-process card callback delivery, fast-ACK deadlines
+rendering for every kind (including the Desktop + Mobile dual-threshold
+adaptive button layout), helper/unit thresholds `measureVisualWidth` /
+`shouldStackButtonsVertically` and locked/processing views, cross-process card
+callback delivery, fast-ACK deadlines
 (<200ms against a 5s webhook) and background delivery, strict Feishu callback
 schema, allowlist/dedupe/expiry/rollback behavior, webhook adapters, the send
 and reply CLIs, and all shipped examples.

@@ -173,7 +173,7 @@ export async function forwardWebhook({
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'user-agent': 'agent-lark-ui/0.1.0',
+        'user-agent': 'agent-lark-ui/0.1.1',
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),

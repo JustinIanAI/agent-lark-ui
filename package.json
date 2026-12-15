@@ -1,7 +1,7 @@
 {
   "name": "agent-lark-ui",
-  "version": "0.1.0",
-  "description": "Feishu/Lark Agent Decision UI toolkit: adaptive Card 2.0 human-in-the-loop decision cards, mobile-friendly flow buttons, fast-ACK anti-200672 callback loop, cross-process hot-sync store, CLI senders and a WebSocket bridge. 面向飞书/Lark AI Agent 的人机决策 UI 工具包：自适应 Card 2.0 决策卡片、移动端流式按钮布局、fast-ACK 杜绝 200672 回调超时、跨进程热同步状态存储、CLI 与长连接桥接。",
+  "version": "0.1.1",
+  "description": "Feishu/Lark Agent Decision UI toolkit: adaptive Card 2.0 human-in-the-loop decision cards, desktop + mobile dual-threshold adaptive buttons, fast-ACK anti-200672 callback loop, cross-process hot-sync store, CLI senders and a WebSocket bridge. 面向飞书/Lark AI Agent 的人机决策 UI 工具包：自适应 Card 2.0 决策卡片、桌面端与移动端双阈值自适应按钮布局、fast-ACK 杜绝 200672 回调超时、跨进程热同步状态存储、CLI 与长连接桥接。",
   "type": "module",
   "license": "MIT",
   "author": "JustinIanAI",

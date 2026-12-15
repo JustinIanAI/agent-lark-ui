@@ -146,9 +146,9 @@ Rendered from `examples/approval-request.json` via `renderDecisionCard()`.
 }
 ```
 
-## 2. single_choice（3 选 1 按钮行）
+## 2. single_choice（3 选 1 → 垂直堆叠全宽按钮）
 
-Rendered from `examples/single-choice-request.json`. Buttons use responsive `flex_mode: "flow"` + `width: "default"`.
+Rendered from `examples/single-choice-request.json`. With 3 options (or any label wider than 20 visual units) buttons stack as direct `width: "fill"` Card 2.0 `button` elements with no `column_set`, so Feishu Desktop and Mobile both show full, untruncated labels.
 
 ```json
 {
@@ -204,121 +204,92 @@ Rendered from `examples/single-choice-request.json`. Buttons use responsive `fle
         ]
       },
       {
-        "tag": "column_set",
-        "flex_mode": "flow",
-        "horizontal_align": "left",
-        "horizontal_spacing": "8px",
-        "columns": [
+        "tag": "button",
+        "text": {
+          "tag": "plain_text",
+          "content": "方案 A"
+        },
+        "type": "primary",
+        "width": "fill",
+        "value": {
+          "protocol": "agent_hitl_v1",
+          "request_id": "req_example_choice_001",
+          "choice_id": "plan_a",
+          "source_bot": "assistant",
+          "item_id": 2,
+          "goal_id": "goal_example_rollout"
+        },
+        "behaviors": [
           {
-            "tag": "column",
-            "width": "auto",
-            "vertical_align": "center",
-            "elements": [
-              {
-                "tag": "button",
-                "text": {
-                  "tag": "plain_text",
-                  "content": "方案 A"
-                },
-                "type": "primary",
-                "width": "default",
-                "value": {
-                  "protocol": "agent_hitl_v1",
-                  "request_id": "req_example_choice_001",
-                  "choice_id": "plan_a",
-                  "source_bot": "assistant",
-                  "item_id": 2,
-                  "goal_id": "goal_example_rollout"
-                },
-                "behaviors": [
-                  {
-                    "type": "callback",
-                    "value": {
-                      "protocol": "agent_hitl_v1",
-                      "request_id": "req_example_choice_001",
-                      "choice_id": "plan_a",
-                      "source_bot": "assistant",
-                      "item_id": 2,
-                      "goal_id": "goal_example_rollout"
-                    }
-                  }
-                ]
-              }
-            ]
-          },
+            "type": "callback",
+            "value": {
+              "protocol": "agent_hitl_v1",
+              "request_id": "req_example_choice_001",
+              "choice_id": "plan_a",
+              "source_bot": "assistant",
+              "item_id": 2,
+              "goal_id": "goal_example_rollout"
+            }
+          }
+        ]
+      },
+      {
+        "tag": "button",
+        "text": {
+          "tag": "plain_text",
+          "content": "方案 B"
+        },
+        "type": "default",
+        "width": "fill",
+        "value": {
+          "protocol": "agent_hitl_v1",
+          "request_id": "req_example_choice_001",
+          "choice_id": "plan_b",
+          "source_bot": "assistant",
+          "item_id": 2,
+          "goal_id": "goal_example_rollout"
+        },
+        "behaviors": [
           {
-            "tag": "column",
-            "width": "auto",
-            "vertical_align": "center",
-            "elements": [
-              {
-                "tag": "button",
-                "text": {
-                  "tag": "plain_text",
-                  "content": "方案 B"
-                },
-                "type": "default",
-                "width": "default",
-                "value": {
-                  "protocol": "agent_hitl_v1",
-                  "request_id": "req_example_choice_001",
-                  "choice_id": "plan_b",
-                  "source_bot": "assistant",
-                  "item_id": 2,
-                  "goal_id": "goal_example_rollout"
-                },
-                "behaviors": [
-                  {
-                    "type": "callback",
-                    "value": {
-                      "protocol": "agent_hitl_v1",
-                      "request_id": "req_example_choice_001",
-                      "choice_id": "plan_b",
-                      "source_bot": "assistant",
-                      "item_id": 2,
-                      "goal_id": "goal_example_rollout"
-                    }
-                  }
-                ]
-              }
-            ]
-          },
+            "type": "callback",
+            "value": {
+              "protocol": "agent_hitl_v1",
+              "request_id": "req_example_choice_001",
+              "choice_id": "plan_b",
+              "source_bot": "assistant",
+              "item_id": 2,
+              "goal_id": "goal_example_rollout"
+            }
+          }
+        ]
+      },
+      {
+        "tag": "button",
+        "text": {
+          "tag": "plain_text",
+          "content": "方案 C"
+        },
+        "type": "default",
+        "width": "fill",
+        "value": {
+          "protocol": "agent_hitl_v1",
+          "request_id": "req_example_choice_001",
+          "choice_id": "plan_c",
+          "source_bot": "assistant",
+          "item_id": 2,
+          "goal_id": "goal_example_rollout"
+        },
+        "behaviors": [
           {
-            "tag": "column",
-            "width": "auto",
-            "vertical_align": "center",
-            "elements": [
-              {
-                "tag": "button",
-                "text": {
-                  "tag": "plain_text",
-                  "content": "方案 C"
-                },
-                "type": "default",
-                "width": "default",
-                "value": {
-                  "protocol": "agent_hitl_v1",
-                  "request_id": "req_example_choice_001",
-                  "choice_id": "plan_c",
-                  "source_bot": "assistant",
-                  "item_id": 2,
-                  "goal_id": "goal_example_rollout"
-                },
-                "behaviors": [
-                  {
-                    "type": "callback",
-                    "value": {
-                      "protocol": "agent_hitl_v1",
-                      "request_id": "req_example_choice_001",
-                      "choice_id": "plan_c",
-                      "source_bot": "assistant",
-                      "item_id": 2,
-                      "goal_id": "goal_example_rollout"
-                    }
-                  }
-                ]
-              }
-            ]
+            "type": "callback",
+            "value": {
+              "protocol": "agent_hitl_v1",
+              "request_id": "req_example_choice_001",
+              "choice_id": "plan_c",
+              "source_bot": "assistant",
+              "item_id": 2,
+              "goal_id": "goal_example_rollout"
+            }
           }
         ]
       }
@@ -744,6 +715,159 @@ Rendered by `renderExpiredDecisionCard()` for expired or already-invalid decisio
       {
         "tag": "markdown",
         "content": "**⚠️ 该决策已处理或已失效**\n\n已超过决策有效期 · 2026-12-16 12:00 UTC"
+      }
+    ]
+  }
+}
+```
+
+## 8. single_choice（4 个长中文选项 → 垂直堆叠全宽按钮）
+
+4-option decision card with 15–25 CJK character labels as seen on Feishu Desktop. Because there are > 2 options and every label exceeds 20 visual width units, all 4 options render as direct `width: "fill"` buttons (zero `column_set`), each preserving the complete `agent_hitl_v1` callback value and `behaviors`. All identifiers and labels are synthetic.
+
+```json
+{
+  "schema": "2.0",
+  "config": {
+    "wide_screen_mode": true,
+    "update_multi": true
+  },
+  "header": {
+    "title": {
+      "tag": "plain_text",
+      "content": "[待决策 · assistant] 选择 v1.2.2 发布方案"
+    },
+    "template": "blue"
+  },
+  "body": {
+    "elements": [
+      {
+        "tag": "markdown",
+        "content": "**Goal** `goal_example_release_122` · **Item #5** · 🔖 `req_example_choice4_001`"
+      },
+      {
+        "tag": "markdown",
+        "content": "四个长中文选项在飞书桌面端与移动端均按全宽按钮垂直堆叠，避免并排挤压截断。"
+      },
+      {
+        "tag": "button",
+        "text": {
+          "tag": "plain_text",
+          "content": "⭐ 方案 1：合入 #223 并停在中期 Gate 发 v1.2.2"
+        },
+        "type": "primary",
+        "width": "fill",
+        "value": {
+          "protocol": "agent_hitl_v1",
+          "request_id": "req_example_choice4_001",
+          "choice_id": "opt_stop_at_gate",
+          "source_bot": "assistant",
+          "item_id": 5,
+          "goal_id": "goal_example_release_122"
+        },
+        "behaviors": [
+          {
+            "type": "callback",
+            "value": {
+              "protocol": "agent_hitl_v1",
+              "request_id": "req_example_choice4_001",
+              "choice_id": "opt_stop_at_gate",
+              "source_bot": "assistant",
+              "item_id": 5,
+              "goal_id": "goal_example_release_122"
+            }
+          }
+        ]
+      },
+      {
+        "tag": "button",
+        "text": {
+          "tag": "plain_text",
+          "content": "🚀 方案 2：合入 #223 后继续完整发布 v1.2.2"
+        },
+        "type": "default",
+        "width": "fill",
+        "value": {
+          "protocol": "agent_hitl_v1",
+          "request_id": "req_example_choice4_001",
+          "choice_id": "opt_full_release",
+          "source_bot": "assistant",
+          "item_id": 5,
+          "goal_id": "goal_example_release_122"
+        },
+        "behaviors": [
+          {
+            "type": "callback",
+            "value": {
+              "protocol": "agent_hitl_v1",
+              "request_id": "req_example_choice4_001",
+              "choice_id": "opt_full_release",
+              "source_bot": "assistant",
+              "item_id": 5,
+              "goal_id": "goal_example_release_122"
+            }
+          }
+        ]
+      },
+      {
+        "tag": "button",
+        "text": {
+          "tag": "plain_text",
+          "content": "🧪 方案 3：仅合入代码，暂不打包发布 v1.2.2"
+        },
+        "type": "default",
+        "width": "fill",
+        "value": {
+          "protocol": "agent_hitl_v1",
+          "request_id": "req_example_choice4_001",
+          "choice_id": "opt_merge_only",
+          "source_bot": "assistant",
+          "item_id": 5,
+          "goal_id": "goal_example_release_122"
+        },
+        "behaviors": [
+          {
+            "type": "callback",
+            "value": {
+              "protocol": "agent_hitl_v1",
+              "request_id": "req_example_choice4_001",
+              "choice_id": "opt_merge_only",
+              "source_bot": "assistant",
+              "item_id": 5,
+              "goal_id": "goal_example_release_122"
+            }
+          }
+        ]
+      },
+      {
+        "tag": "button",
+        "text": {
+          "tag": "plain_text",
+          "content": "⏸️ 方案 4：暂缓合入，等待补充回归测试"
+        },
+        "type": "danger",
+        "width": "fill",
+        "value": {
+          "protocol": "agent_hitl_v1",
+          "request_id": "req_example_choice4_001",
+          "choice_id": "opt_hold",
+          "source_bot": "assistant",
+          "item_id": 5,
+          "goal_id": "goal_example_release_122"
+        },
+        "behaviors": [
+          {
+            "type": "callback",
+            "value": {
+              "protocol": "agent_hitl_v1",
+              "request_id": "req_example_choice4_001",
+              "choice_id": "opt_hold",
+              "source_bot": "assistant",
+              "item_id": 5,
+              "goal_id": "goal_example_release_122"
+            }
+          }
+        ]
       }
     ]
   }

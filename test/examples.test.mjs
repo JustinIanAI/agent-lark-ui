@@ -52,12 +52,21 @@ test('examples demonstrate every Card 2.0 control variant', () => {
   );
   assert.equal(collectByTag(approval, 'input').length, 1);
   assert.equal(collectByTag(approval, 'button').length, 2);
+  assert.equal(collectByTag(approval, 'column_set').length, 1);
 
   const choice = renderDecisionCard(
     normalizeDecisionRequest(loadExample('single-choice-request.json')),
   );
-  assert.equal(collectByTag(choice, 'column_set').length, 1);
-  assert.equal(collectByTag(choice, 'button').length, 3);
+  assert.equal(collectByTag(choice, 'column_set').length, 0);
+  const choiceButtons = collectByTag(choice, 'button');
+  assert.equal(choiceButtons.length, 3);
+  for (const button of choiceButtons) {
+    assert.equal(button.width, 'fill');
+  }
+  assert.equal(
+    choice.body.elements.filter((el) => el.tag === 'button').length,
+    3,
+  );
 
   const dropdown = renderDecisionCard(
     normalizeDecisionRequest(loadExample('select-dropdown-request.json')),
@@ -93,7 +102,14 @@ test('agent-lark-send --dry-run --json works against the single-choice example',
   assert.equal(parsed.card_schema, '2.0');
   assert.equal(parsed.card.schema, '2.0');
   assert.equal(parsed.card.header.template, 'blue');
-  assert.equal(parsed.card.body.elements.some((el) => el.tag === 'column_set'), true);
+  assert.equal(parsed.card.body.elements.some((el) => el.tag === 'column_set'), false);
+  const choiceButtons = parsed.card.body.elements.filter(
+    (el) => el.tag === 'button',
+  );
+  assert.equal(choiceButtons.length, 3);
+  for (const button of choiceButtons) {
+    assert.equal(button.width, 'fill');
+  }
 });
 
 test('CLI entrypoints expose --help with exit code 0', () => {

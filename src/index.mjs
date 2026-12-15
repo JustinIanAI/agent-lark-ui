@@ -27,6 +27,10 @@ export {
 export { HitlRequestStore, HitlStoreError, STORE_VERSION } from './hitl-store.mjs';
 
 export {
+  HORIZONTAL_BUTTON_MAX_COUNT,
+  HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH,
+  measureVisualWidth,
+  shouldStackButtonsVertically,
   headerTemplateFor,
   formatClock,
   renderDecisionCard,

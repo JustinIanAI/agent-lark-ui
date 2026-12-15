@@ -156,7 +156,7 @@ test('forwardWebhook posts JSON with adapter formatting and a timeout signal', a
   assert.equal(calls[0].url, 'https://agent.example.com/hook/token');
   assert.equal(calls[0].options.method, 'POST');
   assert.equal(calls[0].options.headers['content-type'], 'application/json');
-  assert.equal(calls[0].options.headers['user-agent'], 'agent-lark-ui/0.1.1');
+  assert.equal(calls[0].options.headers['user-agent'], 'agent-lark-ui/0.2.0');
   const sent = JSON.parse(calls[0].options.body);
   assert.equal(sent.message_id, 'om_msg');
   assert.equal(sent.chat_id, 'oc_chat');
@@ -219,4 +219,55 @@ test('forwardWebhook maps TimeoutError to a clear message', async () => {
     (error) =>
       error instanceof WebhookError && /timed out or was aborted/.test(error.message),
   );
+});
+
+test('buildIncomingMessagePayload includes attachments only when present', () => {
+  const attachment = {
+    type: 'image',
+    image_key: 'img_1',
+    path: '/tmp/media/om_msg_img_1.png',
+    bytes: 68,
+    ext: 'png',
+  };
+  const payload = buildIncomingMessagePayload({
+    message: MESSAGE,
+    senderOpenId: 'ou_user',
+    text: 'hello\n[image: /tmp/media/om_msg_img_1.png]',
+    receivedAt: '2026-01-01T00:00:00.000Z',
+    attachments: [attachment],
+  });
+
+  assert.deepEqual(payload.attachments, [attachment]);
+  assert.equal(payload.message_type, 'text');
+});
+
+test('orca-inbound formatter keeps downloaded attachments and image path text', () => {
+  const formatted = formatWebhookPayload(
+    {
+      event_type: 'im.message.receive_v1',
+      chat_id: 'oc_1',
+      chat_type: 'p2p',
+      message_id: 'om_1',
+      root_id: '',
+      parent_id: '',
+      sender_open_id: 'ou_user',
+      message_type: 'image',
+      text: '[image: /tmp/media/om_1_img_1.png]',
+      received_at: '2026-01-01T00:00:00.000Z',
+      attachments: [
+        {
+          type: 'image',
+          image_key: 'img_1',
+          path: '/tmp/media/om_1_img_1.png',
+          bytes: 68,
+          ext: 'png',
+        },
+      ],
+    },
+    'orca-inbound',
+  );
+
+  assert.equal(formatted.text, '[image: /tmp/media/om_1_img_1.png]');
+  assert.equal(formatted.attachments.length, 1);
+  assert.equal(formatted.attachments[0].path, '/tmp/media/om_1_img_1.png');
 });

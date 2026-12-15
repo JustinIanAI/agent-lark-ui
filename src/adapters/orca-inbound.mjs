@@ -32,7 +32,7 @@ export function buildCardActionText(payload) {
  */
 export function formatOrcaInboundPayload(payload, context = {}) {
   if (payload?.event_type === 'im.message.receive_v1') {
-    return {
+    const formatted = {
       chat_id: payload.chat_id ?? '',
       chat_type: payload.chat_type ?? '',
       message_id: payload.message_id ?? '',
@@ -43,6 +43,10 @@ export function formatOrcaInboundPayload(payload, context = {}) {
       text: payload.text ?? '',
       received_at: payload.received_at ?? '',
     };
+    if (Array.isArray(payload.attachments) && payload.attachments.length > 0) {
+      formatted.attachments = payload.attachments;
+    }
+    return formatted;
   }
 
   const messageId = context.messageId ?? payload?.message_id ?? '';

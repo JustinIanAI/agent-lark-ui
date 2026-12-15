@@ -15,6 +15,7 @@
 import { DedupeCache } from './dedupe.mjs';
 import { createCardActionHandler } from './hitl-callback.mjs';
 import { HitlRequestStore } from './hitl-store.mjs';
+import { downloadMessageImage } from './media.mjs';
 import { extractMessageText, hasBotMention } from './messages.mjs';
 import {
   buildIncomingMessagePayload,
@@ -44,6 +45,8 @@ export function dedupeKeysForEvent(data) {
  * @param {DedupeCache} [params.dedupe]
  * @param {typeof fetch} [params.fetchImpl]
  * @param {null | ((args: {messageId: string, emoji: string}) => Promise<unknown>)} [params.ackReaction]
+ * @param {object} [params.client] Feishu SDK client used for image downloads
+ * @param {null | ((args: {messageId: string, imageKey: string}) => Promise<object>)} [params.downloadImage]
  * @param {() => string} [params.now]
  */
 export function createIncomingHandler({
@@ -52,6 +55,8 @@ export function createIncomingHandler({
   dedupe = new DedupeCache(),
   fetchImpl = globalThis.fetch,
   ackReaction = null,
+  client = null,
+  downloadImage = null,
   now = () => new Date().toISOString(),
 }) {
   return async function handleFeishuEvent(data) {
@@ -84,7 +89,8 @@ export function createIncomingHandler({
     }
 
     const extracted = extractMessageText(message);
-    const text = extracted.text;
+    let text = extracted.text;
+    const attachments = [];
 
     if (config.allowedOpenIds.length === 0) {
       logger.warn(
@@ -141,6 +147,55 @@ export function createIncomingHandler({
       });
     }
 
+    // Media download happens only after every access-control gate (allowlists,
+    // chat allowlist and group mention requirement) has passed.
+    const mediaEnabled = config.mediaEnabled !== false;
+    if (mediaEnabled && Array.isArray(extracted.images) && extracted.images.length > 0) {
+      const notes = [];
+      for (const image of extracted.images) {
+        try {
+          let downloaded;
+          if (typeof downloadImage === 'function') {
+            downloaded = await downloadImage({
+              messageId: message.message_id,
+              imageKey: image.imageKey,
+            });
+          } else if (client) {
+            downloaded = await downloadMessageImage({
+              client,
+              messageId: message.message_id,
+              imageKey: image.imageKey,
+              mediaDir: config.mediaDir,
+              maxBytes: config.mediaMaxBytes,
+              ttlMs: config.mediaTtlMs,
+              maxFiles: config.mediaMaxFiles,
+              logger,
+            });
+          } else {
+            throw new Error('image downloader is not configured');
+          }
+          attachments.push(downloaded);
+          notes.push(`[image: ${downloaded.path}]`);
+        } catch (error) {
+          const reason = String(error?.message ?? error ?? 'unknown error')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 200);
+          notes.push(
+            `[image download failed: ${image.imageKey} — ${reason || 'unknown error'}]`,
+          );
+          logger.warn('Feishu image download failed (non-fatal)', {
+            message_id: message.message_id,
+            image_key: image.imageKey,
+            error,
+          });
+        }
+      }
+      if (notes.length > 0) {
+        text = text ? `${text}\n${notes.join('\n')}` : notes.join('\n');
+      }
+    }
+
     if (config.ackEmoji && typeof ackReaction === 'function') {
       try {
         await ackReaction({
@@ -161,6 +216,7 @@ export function createIncomingHandler({
       senderOpenId,
       text,
       receivedAt: now(),
+      attachments,
     });
 
     try {
@@ -231,6 +287,7 @@ export async function startBridge({
     dedupe: new DedupeCache(),
     fetchImpl,
     ackReaction,
+    client,
   });
 
   // Durable `agent_hitl_v1` state. A null path keeps tests fully in memory.

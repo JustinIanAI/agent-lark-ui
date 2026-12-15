@@ -174,6 +174,19 @@ function parseList(raw) {
   );
 }
 
+function parsePositiveInt(raw, fallback, label) {
+  const value = String(raw ?? '').trim();
+  if (value === '') return fallback;
+  if (!/^\d+$/.test(value)) {
+    throw new ConfigError(`${label} must be a positive integer.`);
+  }
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new ConfigError(`${label} must be a positive integer.`);
+  }
+  return parsed;
+}
+
 /**
  * Load and validate configuration.
  *
@@ -298,6 +311,36 @@ export function loadConfig({
 
   const targetLabel = raw('AGENT_TARGET_LABEL').trim() || 'Agent';
 
+  // --- Bidirectional image/media channel -----------------------------------
+  const mediaEnabled = parseBoolean(
+    getAny(['AGENT_MEDIA_ENABLED', 'MEDIA_ENABLED']),
+    true,
+  );
+  const mediaDirRaw = getAny(['AGENT_MEDIA_DIR', 'MEDIA_DIR']).trim();
+  const mediaDir = path.resolve(
+    mediaDirRaw || path.join(packageRoot, '.runtime', 'media'),
+  );
+  const mediaMaxBytes = parsePositiveInt(
+    getAny(['AGENT_MEDIA_MAX_BYTES', 'MEDIA_MAX_BYTES']),
+    10 * 1024 * 1024,
+    'AGENT_MEDIA_MAX_BYTES (or MEDIA_MAX_BYTES)',
+  );
+  const mediaUploadMaxBytes = parsePositiveInt(
+    getAny(['AGENT_MEDIA_UPLOAD_MAX_BYTES', 'MEDIA_UPLOAD_MAX_BYTES']),
+    10 * 1024 * 1024,
+    'AGENT_MEDIA_UPLOAD_MAX_BYTES (or MEDIA_UPLOAD_MAX_BYTES)',
+  );
+  const mediaTtlMs = parsePositiveInt(
+    getAny(['AGENT_MEDIA_TTL_MS', 'MEDIA_TTL_MS']),
+    24 * 60 * 60 * 1000,
+    'AGENT_MEDIA_TTL_MS (or MEDIA_TTL_MS)',
+  );
+  const mediaMaxFiles = parsePositiveInt(
+    getAny(['AGENT_MEDIA_MAX_FILES', 'MEDIA_MAX_FILES']),
+    200,
+    'AGENT_MEDIA_MAX_FILES (or MEDIA_MAX_FILES)',
+  );
+
   return Object.freeze({
     appId,
     appSecret,
@@ -315,6 +358,12 @@ export function loadConfig({
     hitlStorePath,
     targetLabel,
     webhookTimeoutMs: 15_000,
+    mediaEnabled,
+    mediaDir,
+    mediaMaxBytes,
+    mediaUploadMaxBytes,
+    mediaTtlMs,
+    mediaMaxFiles,
   });
 }
 
@@ -334,5 +383,10 @@ export function describeConfig(config) {
     log_level: config.logLevel,
     target_label: config.targetLabel ?? 'Agent',
     hitl_store: config.hitlStorePath ?? '(in-memory)',
+    media_enabled: config.mediaEnabled !== false,
+    media_dir: config.mediaDir ?? '(none)',
+    media_max_bytes: config.mediaMaxBytes ?? null,
+    media_ttl_ms: config.mediaTtlMs ?? null,
+    media_max_files: config.mediaMaxFiles ?? null,
   };
 }

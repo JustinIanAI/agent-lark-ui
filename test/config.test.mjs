@@ -336,3 +336,77 @@ test('describeConfig never exposes secrets', (t) => {
   assert.equal(summary.includes('https://agent.example.com/...'), true);
   assert.equal(summary.includes('"webhook_format":"generic"'), true);
 });
+
+test('media configuration defaults are safe and configurable', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(dir, BASE_ENV);
+  const defaults = loadConfig({ env: {}, envFile });
+
+  assert.equal(defaults.mediaEnabled, true);
+  assert.match(defaults.mediaDir, /\.runtime[\\/]media$/);
+  assert.equal(defaults.mediaMaxBytes, 10 * 1024 * 1024);
+  assert.equal(defaults.mediaUploadMaxBytes, 10 * 1024 * 1024);
+  assert.equal(defaults.mediaTtlMs, 24 * 60 * 60 * 1000);
+  assert.equal(defaults.mediaMaxFiles, 200);
+
+  const customDir = path.join(dir, 'custom-media');
+  const custom = loadConfig({
+    env: {
+      AGENT_MEDIA_ENABLED: 'false',
+      AGENT_MEDIA_DIR: customDir,
+      AGENT_MEDIA_MAX_BYTES: '2048',
+      AGENT_MEDIA_TTL_MS: '60000',
+      AGENT_MEDIA_MAX_FILES: '7',
+      AGENT_MEDIA_UPLOAD_MAX_BYTES: '4096',
+    },
+    envFile,
+  });
+  assert.equal(custom.mediaEnabled, false);
+  assert.equal(custom.mediaDir, path.resolve(customDir));
+  assert.equal(custom.mediaMaxBytes, 2048);
+  assert.equal(custom.mediaTtlMs, 60000);
+  assert.equal(custom.mediaMaxFiles, 7);
+  assert.equal(custom.mediaUploadMaxBytes, 4096);
+});
+
+test('media configuration accepts legacy MEDIA_* names and rejects invalid numbers', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(dir, BASE_ENV);
+  const legacy = loadConfig({
+    env: {
+      MEDIA_MAX_BYTES: '1024',
+      MEDIA_TTL_MS: '120000',
+      MEDIA_MAX_FILES: '3',
+    },
+    envFile,
+  });
+  assert.equal(legacy.mediaMaxBytes, 1024);
+  assert.equal(legacy.mediaTtlMs, 120000);
+  assert.equal(legacy.mediaMaxFiles, 3);
+
+  for (const [key, value] of [
+    ['AGENT_MEDIA_MAX_BYTES', '0'],
+    ['AGENT_MEDIA_MAX_BYTES', 'abc'],
+    ['AGENT_MEDIA_TTL_MS', '-5'],
+    ['AGENT_MEDIA_MAX_FILES', '1.5'],
+    ['AGENT_MEDIA_UPLOAD_MAX_BYTES', 'nope'],
+  ]) {
+    assert.throws(
+      () => loadConfig({ env: { [key]: value }, envFile }),
+      (error) => error instanceof ConfigError,
+      `${key}=${value}`,
+    );
+  }
+});
+
+test('describeConfig reports media settings without secrets', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(dir, BASE_ENV);
+  const config = loadConfig({ env: {}, envFile });
+  const summary = describeConfig(config);
+  assert.equal(summary.media_enabled, true);
+  assert.equal(summary.media_max_bytes, 10 * 1024 * 1024);
+  assert.equal(summary.media_ttl_ms, 24 * 60 * 60 * 1000);
+  assert.equal(summary.media_max_files, 200);
+  assert.equal(JSON.stringify(summary).includes('super-secret-value'), false);
+});

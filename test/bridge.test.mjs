@@ -289,14 +289,15 @@ test('unsupported message types forward a placeholder', async () => {
   const result = await handler(
     makeEvent({
       message: {
-        message_type: 'image',
-        content: JSON.stringify({ image_key: 'img_1' }),
+        message_type: 'audio',
+        content: JSON.stringify({ file_key: 'file_1' }),
       },
     }),
   );
 
   assert.equal(result.status, 'forwarded');
-  assert.equal(calls[0].body.text, '[unsupported Feishu message_type: image]');
+  assert.equal(calls[0].body.text, '[unsupported Feishu message_type: audio]');
+  assert.equal('attachments' in calls[0].body, false);
 });
 
 test('ack emoji is best-effort and never blocks forwarding', async () => {
@@ -467,4 +468,220 @@ test('startBridge registers card.action.trigger alongside im.message.receive_v1'
   assert.equal(typeof instances.ws.dispatcher.handlers['card.action.trigger'], 'function');
   assert.ok(bridge.hitlStore);
   assert.equal(typeof bridge.cardActionHandler, 'function');
+});
+
+test('inbound image message downloads the image and forwards attachments and local path text', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const downloads = [];
+  const handler = createIncomingHandler({
+    config: makeConfig(),
+    logger,
+    fetchImpl,
+    downloadImage: async (args) => {
+      downloads.push(args);
+      return {
+        type: 'image',
+        image_key: args.imageKey,
+        path: '/tmp/media/om_1_img_v2_2.png',
+        bytes: 68,
+        ext: 'png',
+      };
+    },
+  });
+
+  const result = await handler(
+    makeEvent({
+      message: {
+        message_type: 'image',
+        content: JSON.stringify({ image_key: 'img_v2_2' }),
+      },
+    }),
+  );
+
+  assert.equal(result.status, 'forwarded');
+  assert.deepEqual(downloads, [{ messageId: 'om_1', imageKey: 'img_v2_2' }]);
+  assert.equal(result.payload.text, '[image: /tmp/media/om_1_img_v2_2.png]');
+  assert.equal(calls[0].body.text, '[image: /tmp/media/om_1_img_v2_2.png]');
+  assert.deepEqual(calls[0].body.attachments, [
+    {
+      type: 'image',
+      image_key: 'img_v2_2',
+      path: '/tmp/media/om_1_img_v2_2.png',
+      bytes: 68,
+      ext: 'png',
+    },
+  ]);
+});
+
+test('inbound post message with text and multiple images appends one path line per image', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({
+    config: makeConfig(),
+    logger,
+    fetchImpl,
+    downloadImage: async ({ imageKey }) => ({
+      type: 'image',
+      image_key: imageKey,
+      path: `/tmp/media/${imageKey}.png`,
+      bytes: 10,
+      ext: 'png',
+    }),
+  });
+
+  const result = await handler(
+    makeEvent({
+      message: {
+        message_type: 'post',
+        content: JSON.stringify({
+          title: 'Report',
+          content: [
+            [
+              { tag: 'text', text: 'see ' },
+              { tag: 'img', image_key: 'img_a' },
+            ],
+            [{ tag: 'img', image_key: 'img_b', alt: 'chart' }],
+          ],
+        }),
+      },
+    }),
+  );
+
+  assert.equal(result.status, 'forwarded');
+  assert.equal(
+    calls[0].body.text,
+    'Report\nsee\n[image: /tmp/media/img_a.png]\n[image: /tmp/media/img_b.png]',
+  );
+  assert.equal(calls[0].body.attachments.length, 2);
+  assert.deepEqual(
+    calls[0].body.attachments.map((entry) => entry.image_key),
+    ['img_a', 'img_b'],
+  );
+});
+
+test('image download failure emits an explicit note and still forwards the event', async () => {
+  const { lines, logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({
+    config: makeConfig(),
+    logger,
+    fetchImpl,
+    downloadImage: async () => {
+      throw new Error('permission denied (im:resource)');
+    },
+  });
+
+  const result = await handler(
+    makeEvent({
+      message: {
+        message_type: 'image',
+        content: JSON.stringify({ image_key: 'img_bad' }),
+      },
+    }),
+  );
+
+  assert.equal(result.status, 'forwarded');
+  assert.equal(
+    calls[0].body.text,
+    '[image download failed: img_bad — permission denied (im:resource)]',
+  );
+  assert.equal('attachments' in calls[0].body, false);
+  assert.match(lines.join('\n'), /image download failed/i);
+});
+
+test('group image messages without a bot mention are ignored before downloading', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  let downloads = 0;
+  const handler = createIncomingHandler({
+    config: makeConfig(),
+    logger,
+    fetchImpl,
+    downloadImage: async () => {
+      downloads += 1;
+      return { type: 'image', image_key: 'img_x', path: '/tmp/x.png', bytes: 1, ext: 'png' };
+    },
+  });
+
+  const result = await handler(
+    makeEvent({
+      message: {
+        chat_type: 'group',
+        message_type: 'image',
+        content: JSON.stringify({ image_key: 'img_secret' }),
+        mentions: [],
+      },
+    }),
+  );
+
+  assert.equal(result.status, 'ignored_no_mention');
+  assert.equal(downloads, 0);
+  assert.equal(calls.length, 0);
+});
+
+test('AGENT_MEDIA_ENABLED=false skips image downloads', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  let downloads = 0;
+  const handler = createIncomingHandler({
+    config: makeConfig({ mediaEnabled: false }),
+    logger,
+    fetchImpl,
+    downloadImage: async () => {
+      downloads += 1;
+      return { type: 'image', image_key: 'img_x', path: '/tmp/x.png', bytes: 1, ext: 'png' };
+    },
+  });
+
+  const result = await handler(
+    makeEvent({
+      message: {
+        message_type: 'image',
+        content: JSON.stringify({ image_key: 'img_off' }),
+      },
+    }),
+  );
+
+  assert.equal(result.status, 'forwarded');
+  assert.equal(downloads, 0);
+  assert.equal(calls[0].body.text, '');
+  assert.equal('attachments' in calls[0].body, false);
+});
+
+test('orca-inbound image forwarding carries the downloaded attachment paths', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({
+    config: makeConfig({ webhookFormat: 'orca-inbound' }),
+    logger,
+    fetchImpl,
+    downloadImage: async ({ imageKey }) => ({
+      type: 'image',
+      image_key: imageKey,
+      path: '/tmp/media/om_1_img_1.png',
+      bytes: 68,
+      ext: 'png',
+    }),
+  });
+
+  await handler(
+    makeEvent({
+      message: {
+        message_type: 'image',
+        content: JSON.stringify({ image_key: 'img_1' }),
+      },
+    }),
+  );
+
+  assert.equal(calls[0].body.text, '[image: /tmp/media/om_1_img_1.png]');
+  assert.deepEqual(calls[0].body.attachments, [
+    {
+      type: 'image',
+      image_key: 'img_1',
+      path: '/tmp/media/om_1_img_1.png',
+      bytes: 68,
+      ext: 'png',
+    },
+  ]);
 });

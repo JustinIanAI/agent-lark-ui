@@ -17,6 +17,7 @@ test('extracts text messages and strips @_user_N placeholders', () => {
     messageType: 'text',
     text: '帮我看下本周计划',
     supported: true,
+    images: [],
   });
 });
 
@@ -65,12 +66,95 @@ test('post extraction falls back to href when link text is missing', () => {
 
 test('unsupported message types become an explicit placeholder', () => {
   const result = extractMessageText({
-    message_type: 'image',
-    content: JSON.stringify({ image_key: 'img_x' }),
+    message_type: 'audio',
+    content: JSON.stringify({ file_key: 'file_x' }),
   });
 
   assert.equal(result.supported, false);
-  assert.equal(result.text, '[unsupported Feishu message_type: image]');
+  assert.equal(result.text, '[unsupported Feishu message_type: audio]');
+  assert.deepEqual(result.images, []);
+});
+
+test('image messages extract image_key and are supported', () => {
+  const result = extractMessageText({
+    message_type: 'image',
+    content: JSON.stringify({ image_key: 'img_v2_abc123' }),
+  });
+
+  assert.deepEqual(result, {
+    messageType: 'image',
+    text: '',
+    supported: true,
+    images: [{ imageKey: 'img_v2_abc123' }],
+  });
+});
+
+test('image messages with a missing or invalid image_key fail closed', () => {
+  for (const content of [
+    '{}',
+    JSON.stringify({ image_key: '' }),
+    JSON.stringify({ image_key: '   ' }),
+    JSON.stringify({ image_key: 42 }),
+    JSON.stringify({ image_key: '../evil' }),
+    JSON.stringify({ image_key: 'img_ok/extra' }),
+    '{bad',
+    'null',
+  ]) {
+    const result = extractMessageText({ message_type: 'image', content });
+    assert.equal(result.supported, false, `content=${content}`);
+    assert.equal(result.messageType, 'image');
+    assert.equal(result.text, '[unsupported Feishu message_type: image]');
+    assert.deepEqual(result.images, []);
+  }
+});
+
+test('post messages collect img nodes in order and dedupe exact duplicate keys', () => {
+  const content = JSON.stringify({
+    title: '截图',
+    content: [
+      [
+        { tag: 'text', text: '第一张 ' },
+        { tag: 'img', image_key: 'img_a' },
+        { tag: 'img', image_key: 'img_b', alt: '图表 B' },
+      ],
+      [
+        { tag: 'img', image_key: 'img_a' },
+        { tag: 'img', image_key: 'img_c' },
+        { tag: 'img' },
+        { tag: 'text', text: ' 完成' },
+      ],
+    ],
+  });
+
+  const result = extractMessageText({ message_type: 'post', content });
+
+  assert.equal(result.supported, true);
+  assert.equal(result.messageType, 'post');
+  assert.equal(result.text, '截图\n第一张\n完成');
+  assert.deepEqual(result.images, [
+    { imageKey: 'img_a' },
+    { imageKey: 'img_b', alt: '图表 B' },
+    { imageKey: 'img_c' },
+  ]);
+});
+
+test('post messages without img nodes return an empty images array', () => {
+  const content = JSON.stringify({
+    content: [[{ tag: 'text', text: 'hello' }]],
+  });
+  const result = extractMessageText({ message_type: 'post', content });
+  assert.deepEqual(result.images, []);
+});
+
+test('locale-wrapped post payloads also collect img nodes', () => {
+  const content = JSON.stringify({
+    zh_cn: {
+      title: '',
+      content: [[{ tag: 'img', image_key: 'img_locale' }]],
+    },
+  });
+  const result = extractMessageText({ message_type: 'post', content });
+  assert.deepEqual(result.images, [{ imageKey: 'img_locale' }]);
 });
 
 test('malformed content does not throw', () => {
@@ -78,6 +162,7 @@ test('malformed content does not throw', () => {
     messageType: 'text',
     text: '',
     supported: true,
+    images: [],
   });
   assert.equal(
     extractMessageText({ message_type: 'post', content: 'null' }).text,

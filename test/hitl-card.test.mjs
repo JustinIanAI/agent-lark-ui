@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  buildImageElement,
   headerTemplateFor,
   measureVisualWidth,
   HORIZONTAL_BUTTON_MAX_COUNT,
@@ -1171,4 +1172,100 @@ test('locked cards stay free of interactive controls for 4 long row_split option
   });
   assert.equal(interactiveNodes(expired).length, 0);
   assert.equal(collectByTag(expired, 'column_set').length, 0);
+});
+
+test('buildImageElement produces a strict Card 2.0 img element', () => {
+  assert.deepEqual(buildImageElement({ img_key: 'img_v2_shot', alt: 'Chart' }), {
+    tag: 'img',
+    img_key: 'img_v2_shot',
+    alt: { tag: 'plain_text', content: 'Chart' },
+    mode: 'fit_horizontal',
+    preview: true,
+  });
+
+  assert.deepEqual(
+    buildImageElement({
+      img_key: 'img_v2_large',
+      alt: '  Big chart  ',
+      mode: 'large',
+      preview: false,
+    }),
+    {
+      tag: 'img',
+      img_key: 'img_v2_large',
+      alt: { tag: 'plain_text', content: 'Big chart' },
+      mode: 'large',
+      preview: false,
+    },
+  );
+
+  assert.deepEqual(buildImageElement({ img_key: 'img_plain' }), {
+    tag: 'img',
+    img_key: 'img_plain',
+    alt: { tag: 'plain_text', content: 'image' },
+    mode: 'fit_horizontal',
+    preview: true,
+  });
+
+  assert.equal(publicApi.buildImageElement, buildImageElement);
+});
+
+test('buildImageElement rejects invalid img_key values', () => {
+  for (const imgKey of ['', 'not_img', 'img_', 'img_x/y', '../img_x', null, 42]) {
+    assert.throws(() => buildImageElement({ img_key: imgKey }), RangeError);
+  }
+});
+
+test('renderDecisionCard embeds request images above the decision controls', () => {
+  const request = normalizeDecisionRequest({
+    request_id: 'req_img_1',
+    source_bot: 'reporter',
+    kind: 'approval',
+    title: 'Approve deploy',
+    summary: 'Screenshot attached.',
+    images: [
+      { img_key: 'img_v2_shot_1', alt: 'Dashboard' },
+      { img_key: 'img_v2_shot_2' },
+    ],
+  });
+
+  const card = renderDecisionCard(request);
+  const tags = card.body.elements.map((element) => element.tag);
+  const firstImg = tags.indexOf('img');
+  const firstControl = tags.findIndex((tag) =>
+    ['button', 'form', 'column_set', 'select_static'].includes(tag),
+  );
+  assert.notEqual(firstImg, -1);
+  assert.notEqual(firstControl, -1);
+  assert.ok(firstImg < firstControl, 'img elements must appear above controls');
+
+  const images = collectByTag(card, 'img');
+  assert.equal(images.length, 2);
+  assert.deepEqual(images[0], {
+    tag: 'img',
+    img_key: 'img_v2_shot_1',
+    alt: { tag: 'plain_text', content: 'Dashboard' },
+    mode: 'fit_horizontal',
+    preview: true,
+  });
+  assert.equal(images[1].alt.content, 'image');
+  assert.equal(interactiveNodes(card).length > 0, true);
+});
+
+test('locked cards carry images without adding any interactive controls', () => {
+  const request = normalizeDecisionRequest({
+    request_id: 'req_img_2',
+    source_bot: 'reporter',
+    kind: 'approval',
+    title: 'Approve deploy',
+    summary: 'Screenshot attached.',
+    images: [{ img_key: 'img_v2_shot_3', alt: 'Chart' }],
+  });
+
+  const resolved = renderResolvedDecisionCard(request, {
+    choice_id: 'approve',
+    resolved_at: '2026-12-15T14:32:05.000Z',
+  });
+  assert.equal(collectByTag(resolved, 'img').length, 1);
+  assert.equal(interactiveNodes(resolved).length, 0);
 });

@@ -7,6 +7,7 @@
  */
 
 const UNSUPPORTED_PREFIX = '[unsupported Feishu message_type:';
+const SAFE_IMAGE_KEY_RE = /^[A-Za-z0-9._-]{1,128}$/;
 
 function safeJsonParse(raw) {
   if (typeof raw !== 'string' || raw === '') return null;
@@ -15,6 +16,23 @@ function safeJsonParse(raw) {
   } catch {
     return null;
   }
+}
+
+function isValidImageKey(value) {
+  return (
+    typeof value === 'string' &&
+    SAFE_IMAGE_KEY_RE.test(value) &&
+    value !== '.' &&
+    !value.includes('..')
+  );
+}
+
+function imageEntry(imageKey, alt) {
+  const entry = { imageKey };
+  if (typeof alt === 'string' && alt.trim() !== '') {
+    entry.alt = alt.trim();
+  }
+  return entry;
 }
 
 function renderPostNode(node, out) {
@@ -31,14 +49,18 @@ function renderPostNode(node, out) {
       return out;
     case 'emotion':
       return out;
+    case 'img':
+      // Image nodes are collected separately from the plain text.
+      return out;
     default:
       return out + (typeof node.text === 'string' ? node.text : '');
   }
 }
 
 function parsePostContent(raw) {
+  const empty = { text: '', images: [] };
   let payload = safeJsonParse(raw);
-  if (!payload || typeof payload !== 'object') return '';
+  if (!payload || typeof payload !== 'object') return empty;
 
   // Some payloads are locale-wrapped: { zh_cn: { title, content } }.
   if (!Array.isArray(payload.content)) {
@@ -55,19 +77,27 @@ function parsePostContent(raw) {
   }
 
   const lines = [];
+  const images = [];
+  const seenImageKeys = new Set();
   for (const paragraph of Array.isArray(payload.content) ? payload.content : []) {
     if (!Array.isArray(paragraph)) continue;
-    const line = paragraph.reduce(
-      (out, node) => renderPostNode(node, out),
-      '',
-    );
-    lines.push(line);
+    const line = paragraph.reduce((out, node) => {
+      if (node && typeof node === 'object' && node.tag === 'img') {
+        if (isValidImageKey(node.image_key) && !seenImageKeys.has(node.image_key)) {
+          seenImageKeys.add(node.image_key);
+          images.push(imageEntry(node.image_key, node.alt));
+        }
+        return out;
+      }
+      return renderPostNode(node, out);
+    }, '');
+    lines.push(line.trim());
   }
 
   const title = typeof payload.title === 'string' ? payload.title.trim() : '';
   const body = lines.join('\n').trim();
-  if (title && body) return `${title}\n${body}`;
-  return title || body;
+  const text = title && body ? `${title}\n${body}` : title || body;
+  return { text, images };
 }
 
 /**
@@ -94,7 +124,7 @@ export function stripMentions(text) {
  * Extract readable text from a Feishu `message` object.
  *
  * @param {object} message event.message
- * @returns {{messageType: string, text: string, supported: boolean}}
+ * @returns {{messageType: string, text: string, supported: boolean, images: Array<{imageKey: string, alt?: string}>}}
  */
 export function extractMessageText(message) {
   const messageType =
@@ -103,14 +133,40 @@ export function extractMessageText(message) {
   if (messageType === 'text') {
     const payload = safeJsonParse(message?.content);
     const raw = payload && typeof payload.text === 'string' ? payload.text : '';
-    return { messageType, text: stripMentions(raw), supported: true };
+    return {
+      messageType,
+      text: stripMentions(raw),
+      supported: true,
+      images: [],
+    };
+  }
+
+  if (messageType === 'image') {
+    const payload = safeJsonParse(message?.content);
+    const imageKey = payload?.image_key;
+    if (!isValidImageKey(imageKey)) {
+      return {
+        messageType,
+        text: `${UNSUPPORTED_PREFIX} ${messageType}]`,
+        supported: false,
+        images: [],
+      };
+    }
+    return {
+      messageType,
+      text: '',
+      supported: true,
+      images: [imageEntry(imageKey)],
+    };
   }
 
   if (messageType === 'post') {
+    const { text, images } = parsePostContent(message?.content);
     return {
       messageType,
-      text: stripMentions(parsePostContent(message?.content)),
+      text: stripMentions(text),
       supported: true,
+      images,
     };
   }
 
@@ -118,6 +174,7 @@ export function extractMessageText(message) {
     messageType,
     text: `${UNSUPPORTED_PREFIX} ${messageType}]`,
     supported: false,
+    images: [],
   };
 }
 

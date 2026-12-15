@@ -307,3 +307,82 @@ test('protocol rejects invalid option description and button_label values', () =
     ),
   );
 });
+
+test('DecisionRequest images are validated, normalized and default to []', () => {
+  const bare = normalizeDecisionRequest(approval());
+  assert.deepEqual(bare.images, []);
+
+  const withImages = normalizeDecisionRequest(
+    approval({
+      images: [
+        { img_key: 'img_v2_shot_1' },
+        { img_key: 'img_v2_shot_2', alt: 'Release dashboard' },
+      ],
+    }),
+  );
+  assert.deepEqual(withImages.images, [
+    { img_key: 'img_v2_shot_1' },
+    { img_key: 'img_v2_shot_2', alt: 'Release dashboard' },
+  ]);
+  assert.deepEqual(
+    normalizeDecisionRequest(approval({ images: [] })).images,
+    [],
+  );
+});
+
+test('DecisionRequest images fail closed on bad keys, unknown fields and limits', () => {
+  const make = (images) => validateDecisionRequest(approval({ images }));
+
+  const notArray = make('img_v2_shot');
+  assert.equal(notArray.ok, false);
+  assert.ok(notArray.errors.some((entry) => entry.path === '$.images'));
+
+  const tooMany = make(
+    Array.from({ length: 6 }, (_, index) => ({ img_key: `img_${index}` })),
+  );
+  assert.equal(tooMany.ok, false);
+  assert.ok(
+    tooMany.errors.some(
+      (entry) => entry.code === 'INVALID_LENGTH' && entry.path === '$.images',
+    ),
+  );
+  assert.equal(
+    make(Array.from({ length: 5 }, (_, index) => ({ img_key: `img_${index}` }))).ok,
+    true,
+  );
+
+  for (const badKey of [
+    '',
+    'img_',
+    'pic_123',
+    'img_v2_/etc/passwd',
+    'img_v2_..',
+    'img v2',
+    'img_' + 'a'.repeat(256),
+    42,
+  ]) {
+    const result = make([{ img_key: badKey }]);
+    assert.equal(result.ok, false, `img_key=${JSON.stringify(badKey)}`);
+  }
+
+  const missingKey = make([{}]);
+  assert.equal(missingKey.ok, false);
+  assert.ok(
+    missingKey.errors.some((entry) => entry.path === '$.images[0].img_key'),
+  );
+
+  const unknownField = make([{ img_key: 'img_ok', caption: 'nope' }]);
+  assert.equal(unknownField.ok, false);
+  assert.ok(
+    unknownField.errors.some(
+      (entry) =>
+        entry.code === 'UNKNOWN_FIELD' &&
+        entry.path === '$.images[0].caption',
+    ),
+  );
+
+  assert.equal(make([{ img_key: 'img_ok', alt: '' }]).ok, false);
+  assert.equal(make([{ img_key: 'img_ok', alt: 'a'.repeat(201) }]).ok, false);
+  assert.equal(make([{ img_key: 'img_ok', alt: 'bad\u0007alt' }]).ok, false);
+  assert.equal(make([null]).ok, false);
+});

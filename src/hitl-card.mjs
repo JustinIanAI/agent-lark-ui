@@ -41,6 +41,46 @@ export const HORIZONTAL_BUTTON_MAX_COUNT = 2;
 export const HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH = 20;
 export const MOBILE_BUTTON_MAX_VISUAL_WIDTH = 28;
 const ROW_SPLIT_INDEX_LABELS = Object.freeze(['①', '②', '③', '④']);
+const IMAGE_KEY_RE = /^img_[A-Za-z0-9._-]+$/;
+
+/**
+ * Build a strict Card 2.0 `img` element.
+ *
+ * @param {object} params
+ * @param {string} params.img_key Feishu uploaded image key (`img_...`)
+ * @param {string} [params.alt] plain_text alt/accessibility text
+ * @param {string} [params.mode] `fit_horizontal` (default), `large`, ...
+ * @param {boolean} [params.preview]
+ * @returns {{tag: 'img', img_key: string, alt: {tag: 'plain_text', content: string}, mode: string, preview: boolean}}
+ */
+export function buildImageElement({
+  img_key: imgKey,
+  alt,
+  mode = 'fit_horizontal',
+  preview = true,
+} = {}) {
+  if (
+    typeof imgKey !== 'string' ||
+    !IMAGE_KEY_RE.test(imgKey) ||
+    imgKey.includes('..') ||
+    imgKey.length > 256
+  ) {
+    throw new RangeError(
+      'buildImageElement requires a valid img_key starting with "img_" (allowed: [A-Za-z0-9._-], max 256 chars).',
+    );
+  }
+  if (typeof mode !== 'string' || !/^[A-Za-z0-9_-]+$/.test(mode)) {
+    throw new RangeError('buildImageElement requires a valid img mode string.');
+  }
+  const altText = typeof alt === 'string' && alt.trim() !== '' ? alt.trim() : 'image';
+  return {
+    tag: 'img',
+    img_key: imgKey,
+    alt: { tag: 'plain_text', content: altText },
+    mode,
+    preview: preview !== false,
+  };
+}
 
 /**
  * Count visual width units: ASCII printable code points (<= 0x7F) are 1 unit,
@@ -376,6 +416,16 @@ function baseCard({ request, titlePrefix, template, extraElements, notice }) {
     { tag: 'markdown', content: metadataMarkdown(request) },
     { tag: 'markdown', content: request.summary },
   ];
+  if (Array.isArray(request.images)) {
+    for (const image of request.images) {
+      elements.push(
+        buildImageElement({
+          img_key: image.img_key,
+          alt: image.alt,
+        }),
+      );
+    }
+  }
   if (typeof notice === 'string' && notice.trim() !== '') {
     elements.push({ tag: 'markdown', content: notice.trim() });
   }

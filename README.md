@@ -88,8 +88,10 @@ node bin/agent-lark-bridge.mjs
 4. Under **Events & Callbacks → Callback Configuration**, add the **card
    callback interaction** (`card.action.trigger`) and choose **receive callbacks
    over long connection**. One `WSClient` handles both.
-5. Under **Permissions**, grant `im:message:readonly` plus the send/reply
-   permissions used by `agent-lark-reply`.
+5. Under **Permissions**, grant `im:message:readonly`, the send/reply
+   permissions used by `agent-lark-reply`, and `im:resource` if you use the
+   bidirectional image channel (download inbound message images and upload
+   outbound images).
 6. Create and publish an app version so the event/callback configuration takes
    effect.
 7. Send a message to the bot, copy the logged `sender_open_id`, and add it to
@@ -119,6 +121,49 @@ printf 'deploy finished' | agent-lark-reply --chat-id oc_example_chat_001 --text
 Options: `--message-id <om_...>` or `--chat-id <oc_...>`, `--text` or
 `--text-file <path|->`, `--format <text|card>`, `--env-file`, `--json`, `--help`.
 Oversized text is chunked safely on line boundaries.
+
+### `agent-lark-image` — upload and send an image or Card 2.0 `img` embed
+
+```sh
+# Standalone image message (msg_type: "image")
+agent-lark-image --image ./report.png --chat-id oc_example_chat_001 --json
+
+# Reply with a Card 2.0 img component + header + Markdown caption
+agent-lark-image --image ./chart.png --message-id om_example_msg_001 \
+  --mode card --title "Nightly build" --caption "**All green**" --json
+
+# Validate and inspect the planned payload without calling Feishu
+agent-lark-image --image ./report.png --chat-id oc_example_chat_001 --dry-run --json
+```
+
+Options: `--image <path>` (required; PNG/JPEG/GIF/WebP/BMP, ≤ 10 MB),
+`--chat-id <oc_...>` or `--message-id <om_...>`, `--mode <image|card>`,
+`--title <string>`, `--caption <string>`, `--env-file`, `--dry-run`, `--json`.
+Images are validated by magic bytes before upload and rejected fail-closed.
+
+#### Bidirectional image channel
+
+- **Inbound**: the bridge parses `image` messages (`{ image_key }`) and `post`
+  rich-text `img` nodes. After every access-control gate (user allowlist, chat
+  allowlist and group mention requirement) passes, each image is downloaded via
+  `im.messageResource.get`, written atomically with mode `0o600` to
+  `<AGENT_MEDIA_DIR>/<message_id>_<image_key>.<ext>` (extension sniffed from
+  magic bytes; unknown bytes use `.bin`), and pruned by TTL / max file count.
+  Forwarded `text` gets one `[image: /abs/path]` line per image (or
+  `[image download failed: <image_key> — <reason>]` on failure) and the webhook
+  payload carries `attachments: [{ type: "image", image_key, path, bytes, ext }]`
+  for both `generic` and `orca-inbound`.
+- **Outbound**: `uploadImage()` uploads a local image via `im.image.create`
+  (size and magic-byte validated) and returns its `image_key`;
+  `sendImageMessage()` sends either a standalone `image` message or a Card 2.0
+  message with `buildImageElement({ img_key, alt, mode: "fit_horizontal", preview: true })`.
+- **Decision cards**: `DecisionRequest` accepts an optional `images` array
+  (≤ 5 × `{ img_key: "img_...", alt? }`, unknown fields rejected fail-closed)
+  rendered above the decision buttons on live and locked cards.
+- **Safety**: `message_id` / `image_key` are strictly allowlisted
+  (`[A-Za-z0-9._-]`, no `..`), downloads are capped by `AGENT_MEDIA_MAX_BYTES`
+  (default 10 MB) while streaming, and `AGENT_MEDIA_TTL_MS` (default 24h) /
+  `AGENT_MEDIA_MAX_FILES` (default 200) bound the media cache on disk.
 
 ### `agent-lark-bridge` — resident long-connection bridge
 
@@ -159,7 +204,13 @@ Key exports:
   `validateDecisionRequest`, `assertValidDecisionRequest`,
   `normalizeDecisionRequest`, `buildActionValue`, `parseActionValue`
 - Rendering: `renderDecisionCard`, `renderProcessingDecisionCard`,
-  `renderResolvedDecisionCard`, `renderExpiredDecisionCard`, `headerTemplateFor`
+  `renderResolvedDecisionCard`, `renderExpiredDecisionCard`, `headerTemplateFor`,
+  `buildImageElement`
+- Image channel: `detectImageExtension`, `sanitizeMediaSegment`,
+  `downloadMessageImage`, `pruneMediaDir`, `inspectImageFile`, `uploadImage`,
+  `sendImageMessage`, `buildImageCard`, `parseImageSendArgs`, `MediaError`,
+  `ImageSendError`, `DEFAULT_MEDIA_MAX_BYTES`, `MAX_UPLOAD_BYTES`,
+  `DEFAULT_MEDIA_TTL_MS`, `DEFAULT_MEDIA_MAX_FILES`
 - Adaptive button layout: `measureVisualWidth`, `resolveButtonLayoutMode`
   (`'horizontal' | 'vertical' | 'row_split'`), `shouldStackButtonsVertically`,
   `HORIZONTAL_BUTTON_MAX_COUNT` (`2`),
@@ -185,6 +236,9 @@ Set `AGENT_WEBHOOK_FORMAT`:
   `message_id`, `root_id` and a readable `text` summary, and maps incoming
   messages to the flat pick-field shape. All structured `agent_hitl_v1` fields
   remain present.
+- Inbound messages with downloaded images include `attachments: [{ type,
+  image_key, path, bytes, ext }]` alongside `text` lines like
+  `[image: /abs/path/file.png]`; both formats carry them.
 
 ## Configuration
 
@@ -200,6 +254,12 @@ Set `AGENT_WEBHOOK_FORMAT`:
 | `AGENT_ACK_EMOJI` | Optional best-effort acknowledgement reaction. |
 | `AGENT_TARGET_LABEL` | Target label on processing / retry cards (default `Agent`). |
 | `AGENT_HITL_STORE` | Decision store path (default `.runtime/hitl-requests.json`). |
+| `AGENT_MEDIA_ENABLED` | Download inbound message images (default `true`). |
+| `AGENT_MEDIA_DIR` | Media cache directory (default `.runtime/media`). |
+| `AGENT_MEDIA_MAX_BYTES` / `MEDIA_MAX_BYTES` | Max inbound download size in bytes (default `10485760` = 10 MB). |
+| `AGENT_MEDIA_UPLOAD_MAX_BYTES` | Max outbound upload size in bytes (default `10485760` = 10 MB). |
+| `AGENT_MEDIA_TTL_MS` / `MEDIA_TTL_MS` | Media cache TTL in ms (default `86400000` = 24h). |
+| `AGENT_MEDIA_MAX_FILES` / `MEDIA_MAX_FILES` | Max cached media files (default `200`). |
 | `AGENT_ENV_FILE` | Explicit env file path (legacy `FEISHU_BRIDGE_ENV_FILE` / `FEISHU_ENV_FILE` accepted). |
 | `LOG_LEVEL` | `debug` \| `info` \| `warn` \| `error` \| `silent`. |
 
@@ -209,15 +269,18 @@ Set `AGENT_WEBHOOK_FORMAT`:
 agent-lark-ui/
 ├── bin/
 │   ├── agent-lark-bridge.mjs     # resident WSClient bridge
+│   ├── agent-lark-image.mjs      # upload + send image / Card 2.0 img CLI
 │   ├── agent-lark-reply.mjs      # text / Markdown card reply CLI
 │   └── agent-lark-send.mjs       # send a DecisionRequest as Card 2.0
 ├── src/
 │   ├── hitl-protocol.mjs         # agent_hitl_v1 schema + legacy alias
-│   ├── hitl-card.mjs             # Card 2.0 adaptive renderer
+│   ├── hitl-card.mjs             # Card 2.0 adaptive renderer + img helper
 │   ├── hitl-store.mjs            # atomic cross-process hot-sync store
 │   ├── hitl-callback.mjs         # fast-ACK card.action.trigger engine
 │   ├── decision-send.mjs         # send CLI implementation
 │   ├── reply.mjs                 # reply CLI implementation
+│   ├── media.mjs                 # image sniffing, download, upload, cache prune
+│   ├── image-send.mjs            # image CLI implementation + Card 2.0 img card
 │   ├── bridge.mjs                # WSClient wiring + inbound handler
 │   ├── config.mjs                # .env parsing + validation
 │   ├── messages.mjs / dedupe.mjs / logger.mjs / sdk.mjs
@@ -251,7 +314,11 @@ labels; A1 `row_split` left-markdown/right-short-button rows for any
 `description` or labels > 28u; `select_static` for `> 4`), atomic store
 transitions and cross-process hot-sync, fast-ACK timing (<200ms against a 5s
 webhook), rollback/retry, strict Feishu callback responses, webhook adapters,
-both CLIs and all examples (including `examples/long-options-row-split.json`).
+both CLIs, the bidirectional image channel (magic-byte sniffing, path-traversal
+rejection, download caps, TTL/max-file pruning, inbound `image` / `post` `img`
+parsing, attachment forwarding, `DecisionRequest.images[]`, `agent-lark-image`
+dry-run and Card 2.0 `img` send) and all examples (including
+`examples/long-options-row-split.json`).
 
 ## License
 

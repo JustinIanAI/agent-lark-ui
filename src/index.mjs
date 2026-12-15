@@ -33,6 +33,7 @@ export {
   measureVisualWidth,
   resolveButtonLayoutMode,
   shouldStackButtonsVertically,
+  buildImageElement,
   headerTemplateFor,
   formatClock,
   renderDecisionCard,
@@ -79,6 +80,29 @@ export {
 export { DedupeCache } from './dedupe.mjs';
 export { createLogger, LOG_LEVELS } from './logger.mjs';
 export { extractMessageText, hasBotMention, stripMentions } from './messages.mjs';
+
+export {
+  DEFAULT_MEDIA_MAX_BYTES,
+  MAX_UPLOAD_BYTES,
+  DEFAULT_MEDIA_TTL_MS,
+  DEFAULT_MEDIA_MAX_FILES,
+  SUPPORTED_IMAGE_EXTENSIONS,
+  MediaError,
+  detectImageExtension,
+  sanitizeMediaSegment,
+  pruneMediaDir,
+  downloadMessageImage,
+  inspectImageFile,
+  uploadImage,
+} from './media.mjs';
+
+export {
+  IMAGE_SEND_USAGE,
+  ImageSendError,
+  parseImageSendArgs,
+  buildImageCard,
+  sendImageMessage,
+} from './image-send.mjs';
 
 export {
   WEBHOOK_TIMEOUT_MS,

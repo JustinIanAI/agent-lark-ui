@@ -39,8 +39,9 @@ export function buildIncomingMessagePayload({
   senderOpenId,
   text,
   receivedAt = new Date().toISOString(),
+  attachments = [],
 }) {
-  return {
+  const payload = {
     event_type: 'im.message.receive_v1',
     sender_open_id: senderOpenId ?? '',
     chat_id: message?.chat_id ?? '',
@@ -52,6 +53,10 @@ export function buildIncomingMessagePayload({
     text: text ?? '',
     received_at: receivedAt,
   };
+  if (Array.isArray(attachments) && attachments.length > 0) {
+    payload.attachments = attachments;
+  }
+  return payload;
 }
 
 const ADAPTERS = new Map([
@@ -173,7 +178,7 @@ export async function forwardWebhook({
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'user-agent': 'agent-lark-ui/0.1.1',
+        'user-agent': 'agent-lark-ui/0.2.0',
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),

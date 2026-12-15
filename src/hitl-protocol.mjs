@@ -47,6 +47,7 @@ const REQUEST_FIELDS = Object.freeze([
   'expires_at',
   'allow_input',
   'options',
+  'images',
 ]);
 
 const OPTION_FIELDS = Object.freeze([
@@ -57,13 +58,16 @@ const OPTION_FIELDS = Object.freeze([
   'description',
   'button_label',
 ]);
+const IMAGE_FIELDS = Object.freeze(['img_key', 'alt']);
 const MAX_OPTIONS = 10;
 const MAX_APPROVAL_OPTIONS = 4;
+const MAX_IMAGES = 5;
 
 const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const ISO_8601_RE =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+const IMAGE_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
 
 const LIMITS = Object.freeze({
   source_bot: 64,
@@ -74,6 +78,8 @@ const LIMITS = Object.freeze({
   optionLabel: 200,
   optionDescription: 1000,
   optionButtonLabel: 32,
+  imageKey: 256,
+  imageAlt: 200,
 });
 
 export class HitlProtocolError extends Error {
@@ -263,6 +269,84 @@ function normalizeOptions(errors, request) {
 }
 
 /**
+ * Validate and normalize optional Card 2.0 image references.
+ *
+ * @param {object[]} errors
+ * @param {object} input
+ * @returns {Array<{img_key: string, alt?: string}>}
+ */
+function normalizeImages(errors, input) {
+  if (
+    !('images' in input) ||
+    input.images === null ||
+    input.images === undefined
+  ) {
+    return [];
+  }
+
+  const images = input.images;
+  if (!Array.isArray(images)) {
+    errors.push(issue('INVALID_TYPE', '$.images', 'must be an array'));
+    return [];
+  }
+  if (images.length > MAX_IMAGES) {
+    errors.push(
+      issue('INVALID_LENGTH', '$.images', `must contain at most ${MAX_IMAGES} images`),
+    );
+  }
+
+  const normalized = [];
+  images.forEach((image, index) => {
+    const path = `$.images[${index}]`;
+    if (!isPlainObject(image)) {
+      errors.push(issue('INVALID_TYPE', path, 'must be an object'));
+      return;
+    }
+    for (const key of Object.keys(image)) {
+      if (!IMAGE_FIELDS.includes(key)) {
+        errors.push(
+          issue(
+            'UNKNOWN_FIELD',
+            `${path}.${key}`,
+            `is not part of ${PROTOCOL_VERSION}`,
+          ),
+        );
+      }
+    }
+
+    if (!('img_key' in image)) {
+      errors.push(issue('MISSING_FIELD', `${path}.img_key`, 'is required'));
+    } else {
+      const validString = checkString(errors, image.img_key, `${path}.img_key`, {
+        max: LIMITS.imageKey,
+      });
+      if (
+        validString &&
+        (!IMAGE_KEY_RE.test(image.img_key) || image.img_key.includes('..'))
+      ) {
+        errors.push(
+          issue(
+            'INVALID_IMAGE_KEY',
+            `${path}.img_key`,
+            'must start with "img_" and contain only [A-Za-z0-9._-] (no "..")',
+          ),
+        );
+      }
+    }
+
+    if (image.alt !== undefined) {
+      checkString(errors, image.alt, `${path}.alt`, { max: LIMITS.imageAlt });
+    }
+
+    const entry = { img_key: image.img_key };
+    if (image.alt !== undefined) entry.alt = image.alt;
+    normalized.push(entry);
+  });
+
+  return normalized;
+}
+
+/**
  * Validate and normalize one DecisionRequest.
  *
  * Approval requests may omit `options` (defaults to approve/reject); every
@@ -381,6 +465,8 @@ export function validateDecisionRequest(input) {
     normalizeOptions(errors, input);
   }
 
+  normalizeImages(errors, input);
+
   if (errors.length > 0) {
     errors.sort(
       (left, right) =>
@@ -403,6 +489,7 @@ export function validateDecisionRequest(input) {
     allow_input:
       input.allow_input ?? (input.kind === 'approval' ? true : false),
     options: normalizeOptions([], input),
+    images: normalizeImages([], input),
   };
 
   return { ok: true, errors: [], request };

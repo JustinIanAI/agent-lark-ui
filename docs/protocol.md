@@ -45,6 +45,7 @@ working; new cards, action values and forwarded events emit `agent_hitl_v1`.
 | `expires_at` | no | ISO-8601 timestamp with timezone. |
 | `allow_input` | no | Boolean. Defaults to `true` for `approval`, otherwise `false`. |
 | `options` | per kind | `Array<{ id, label, style?, payload?, description?, button_label? }>`, unique ids, `style` ∈ `primary` \| `danger` \| `default`. |
+| `images` | no | Optional `Array<{ img_key, alt? }>`, max 5. `img_key` must start with `img_` (`[A-Za-z0-9._-]`, ≤ 256 chars, no `..`); `alt` is an optional non-empty string ≤ 200 chars. Rendered as Card 2.0 `img` elements above the decision controls. |
 
 Option rules:
 
@@ -66,6 +67,14 @@ Option rules:
   - `button_label?: string` — trimmed non-empty string, ≤ 32 chars. Explicit
     short trigger text for the right button in A1 `row_split` (defaults to
     `⭐ 选 ①` for `style: "primary"`, otherwise `选 ①`).
+- Optional `images?: Array<{ img_key: string, alt?: string }>` (max 5,
+  backward-compatible): each `img_key` must start with `img_`, contain only
+  `[A-Za-z0-9._-]`, be ≤ 256 chars and contain no `..`; `alt` is an optional
+  non-empty string ≤ 200 chars. Unknown per-image fields fail closed. Cards
+  render each entry with `buildImageElement()` as
+  `{ tag: "img", img_key, alt: { tag: "plain_text", content }, mode: "fit_horizontal", preview: true }`
+  directly above the decision controls (and on locked cards without adding any
+  interactive component).
 - When `kind === "approval"` and `allow_input !== false`, approve/reject buttons
   live in a `form` with an optional `remark` input, so routine approve/reject is
   still one click and a remark rides along in the same submit.
@@ -82,7 +91,8 @@ Unknown fields are rejected (fail-closed).
   - `approval` or `urgency === "warning"` → `"orange"`
   - `single_choice` / default → `"blue"`
 - Body: metadata line (`Goal`, `Item #n`, short `request_id`) + `summary`
-  markdown, optional `collapsible_panel` detail, then controls.
+  markdown, optional `img` elements from `request.images` (see `buildImageElement`),
+  optional `collapsible_panel` detail, then controls.
 - **Three-tier adaptive button layout** (Feishu Desktop + Mobile, owner-selected
   Pattern A1):
   1. **`row_split` (Pattern A1)** — when any option has a non-empty
@@ -325,6 +335,58 @@ node bin/agent-lark-send.mjs --chat-id oc_example_chat_001 \
 The delivered request is persisted into `HitlRequestStore` so the
 `card.action.trigger` callback can match it by `request_id`.
 
+### Sending images (`agent-lark-image`)
+
+Requires the `im:resource` scope (plus the bot capability). Standalone image
+messages use `msg_type: "image"`; `--mode card` builds a Card 2.0 message with
+an `img` component (`mode: "fit_horizontal"`, `preview: true`) and optional
+header title + Markdown caption.
+
+```sh
+# Standalone image message
+node bin/agent-lark-image.mjs \
+  --image ./report.png --chat-id oc_example_chat_001 --json
+
+# Card 2.0 img component sent as a reply
+node bin/agent-lark-image.mjs \
+  --image ./chart.png --message-id om_example_msg_001 \
+  --mode card --title "Nightly build" --caption "**All green**" --json
+
+# Dry-run: validate the local file (magic bytes + ≤ 10 MB) without uploading
+node bin/agent-lark-image.mjs \
+  --image ./report.png --chat-id oc_example_chat_001 --dry-run --json
+```
+
+`uploadImage()` validates regular-file status, size (`AGENT_MEDIA_UPLOAD_MAX_BYTES`,
+default 10 MB) and magic bytes (PNG/JPEG/GIF/WebP/BMP) before calling
+`client.im.image.create({ data: { image_type, image } })` and returns a validated
+`img_...` key. `sendImageMessage()` then calls `im.message.reply` /
+`im.message.create`.
+
+### Inbound image attachments
+
+`extractMessageText()` parses `message_type: "image"` (`{ image_key }`) and
+collects `img` nodes from `post` rich text (ordered, deduplicated). After all
+access-control gates pass, the bridge downloads each image via
+`client.im.messageResource.get({ path: { message_id, file_key }, params: { type: "image" } })`.
+SDK 1.77.0 returns `{ writeFile, getReadableStream, headers }`; both the
+readable stream (streamed under a hard `AGENT_MEDIA_MAX_BYTES` cap) and the
+`writeFile` fallback are supported.
+
+- Files are written atomically to
+  `<AGENT_MEDIA_DIR>/<message_id>_<image_key>.<ext>` with mode `0o600`; both
+  identifiers are allowlist-validated (`[A-Za-z0-9._-]`, no `..`).
+- `.ext` comes from magic-byte sniffing (`.png`, `.jpg`, `.gif`, `.webp`,
+  `.bmp`, fallback `.bin`).
+- `pruneMediaDir()` removes files older than `AGENT_MEDIA_TTL_MS` (default 24h)
+  and trims the oldest beyond `AGENT_MEDIA_MAX_FILES` (default 200) after every
+  download.
+- Forwarded payloads add `attachments: [{ type: "image", image_key, path, bytes, ext }]`
+  and append `[image: /abs/path]` lines to `text` (both `generic` and
+  `orca-inbound` keep these). A failed download still forwards the message with
+  `[image download failed: <image_key> — <reason>]`.
+- `AGENT_MEDIA_ENABLED=false` disables downloads entirely.
+
 ## 5. Webhook adapters
 
 Set `AGENT_WEBHOOK_FORMAT` to choose how outbound payloads are shaped before
@@ -333,7 +395,11 @@ POSTing to `AGENT_WEBHOOK_URL`:
 | Format | Behavior |
 | --- | --- |
 | `generic` (default) | Sends the clean structured `agent_hitl_v1` JSON event as-is, both for inbound messages (`event_type: "im.message.receive_v1"`) and card decisions (`event_type: "card.action.trigger"`). |
-| `orca-inbound` | Augments card-action payloads with `sender_open_id` (mirrors `operator_open_id`), `chat_id`, `message_id`, `root_id` (same as `message_id`) and a human-readable `text` summary while keeping all structured `agent_hitl_v1` fields. Inbound messages are mapped to the flat `chat_id`/`chat_type`/`message_id`/`root_id`/`parent_id`/`sender_open_id`/`message_type`/`text`/`received_at` shape expected by pick-field automations. |
+| `orca-inbound` | Augments card-action payloads with `sender_open_id` (mirrors `operator_open_id`), `chat_id`, `message_id`, `root_id` (same as `message_id`) and a human-readable `text` summary while keeping all structured `agent_hitl_v1` fields. Inbound messages are mapped to the flat `chat_id`/`chat_type`/`message_id`/`root_id`/`parent_id`/`sender_open_id`/`message_type`/`text`/`received_at` shape expected by pick-field automations (plus `attachments` when images were downloaded). |
+
+Inbound messages with downloaded images include
+`attachments: [{ type: "image", image_key, path, bytes, ext }]` and
+`[image: /abs/path]` lines appended to `text` in both formats.
 
 The adapter can also be used programmatically:
 
@@ -349,9 +415,11 @@ In the Feishu/Lark Open Platform console for the bridge app:
    interaction** (`card.action.trigger`) callback and choose **receive
    callbacks over long connection**. Keep `im.message.receive_v1` on the long
    connection as well so one `WSClient` receives both events.
-2. **Permissions**: grant `im:message:readonly` (read message content) and the
-   send/reply permissions used by `agent-lark-reply`. Card callback delivery
-   does not need a public webhook URL.
+2. **Permissions**: grant `im:message:readonly` (read message content), the
+   send/reply permissions used by `agent-lark-reply`, and `im:resource`
+   (download inbound message images via `im.messageResource.get` and upload
+   outbound images via `im.image.create`) when using the bidirectional image
+   channel. Card callback delivery does not need a public webhook URL.
 3. **Version Management & Release**: create and publish a new app version so
    the callback configuration takes effect.
 4. `ALLOWED_USER_IDS` must contain the operator's `ou_...` open_id — card

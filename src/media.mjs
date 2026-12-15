@@ -573,6 +573,7 @@ export function inspectImageFile(
  * @param {string} params.filePath
  * @param {'message'|'avatar'} [params.imageType]
  * @param {number} [params.maxBytes]
+ * @param {(path: string) => import('node:stream').Readable} [params.createReadStream]
  * @returns {Promise<{ok: true, image_key: string, bytes: number, ext: string}>}
  */
 export async function uploadImage({
@@ -580,6 +581,7 @@ export async function uploadImage({
   filePath,
   imageType = 'message',
   maxBytes = MAX_UPLOAD_BYTES,
+  createReadStream = fs.createReadStream,
 } = {}) {
   if (imageType !== 'message' && imageType !== 'avatar') {
     throw new MediaError(
@@ -596,18 +598,68 @@ export async function uploadImage({
       { code: 'MEDIA_CLIENT_UNAVAILABLE' },
     );
   }
+  if (typeof createReadStream !== 'function') {
+    throw new MediaError('createReadStream must be a function.', {
+      code: 'MEDIA_UPLOAD_FAILED',
+    });
+  }
 
   let stream;
   let response;
+
+  // A Readable that emits `error` without a listener crashes the process.
+  // Convert stream failures into a controlled rejection and keep the listener
+  // attached after settle so a late error is contained rather than thrown.
+  let rejectStreamError;
+  const streamFailure = new Promise((_, reject) => {
+    rejectStreamError = reject;
+  });
+  streamFailure.catch(() => {
+    // The race below observes this promise; swallow late rejections too.
+  });
+  const onStreamError = (error) => {
+    rejectStreamError(
+      new MediaError(
+        `Failed to upload image ${info.path}: ${error?.message ?? error}`,
+        { code: 'MEDIA_UPLOAD_FAILED', cause: error },
+      ),
+    );
+  };
+
   try {
-    stream = fs.createReadStream(info.path);
-    response = await client.im.image.create({
-      data: {
-        image_type: imageType,
-        image: stream,
-      },
-    });
+    stream = createReadStream(info.path);
+    if (
+      !stream ||
+      typeof stream.on !== 'function' ||
+      (typeof stream[Symbol.asyncIterator] !== 'function' &&
+        typeof stream.pipe !== 'function')
+    ) {
+      throw new MediaError(
+        `Failed to upload image ${info.path}: createReadStream did not return a readable stream.`,
+        { code: 'MEDIA_UPLOAD_FAILED' },
+      );
+    }
+    stream.on('error', onStreamError);
+
+    // Promise.resolve().then keeps synchronous SDK throws inside the race.
+    const upload = Promise.resolve().then(() =>
+      client.im.image.create({
+        data: {
+          image_type: imageType,
+          image: stream,
+        },
+      }),
+    );
+    response = await Promise.race([upload, streamFailure]);
   } catch (error) {
+    throw error instanceof MediaError
+      ? error
+      : new MediaError(
+          `Failed to upload image ${info.path}: ${error?.message ?? error}`,
+          { code: 'MEDIA_UPLOAD_FAILED', cause: error },
+        );
+  } finally {
+    // Release the file descriptor on both success and failure paths.
     if (stream && typeof stream.destroy === 'function') {
       try {
         stream.destroy();
@@ -615,10 +667,6 @@ export async function uploadImage({
         // Best-effort stream cleanup.
       }
     }
-    throw new MediaError(
-      `Failed to upload image ${info.path}: ${error?.message ?? error}`,
-      { code: 'MEDIA_UPLOAD_FAILED', cause: error },
-    );
   }
 
   if (response && typeof response.code === 'number' && response.code !== 0) {

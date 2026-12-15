@@ -334,12 +334,17 @@ function normalizeImages(errors, input) {
       }
     }
 
-    if (image.alt !== undefined) {
-      checkString(errors, image.alt, `${path}.alt`, { max: LIMITS.imageAlt });
-    }
-
     const entry = { img_key: image.img_key };
-    if (image.alt !== undefined) entry.alt = image.alt;
+    if (image.alt !== undefined) {
+      // Normalize exactly like the renderer: trim first, then validate and
+      // store the trimmed value so `normalizeDecisionRequest()` and
+      // `buildImageElement()` always agree.
+      const altValue =
+        typeof image.alt === 'string' ? image.alt.trim() : image.alt;
+      if (checkString(errors, altValue, `${path}.alt`, { max: LIMITS.imageAlt })) {
+        entry.alt = altValue;
+      }
+    }
     normalized.push(entry);
   });
 

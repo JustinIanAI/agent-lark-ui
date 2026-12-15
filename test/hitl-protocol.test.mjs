@@ -386,3 +386,45 @@ test('DecisionRequest images fail closed on bad keys, unknown fields and limits'
   assert.equal(make([{ img_key: 'img_ok', alt: 'bad\u0007alt' }]).ok, false);
   assert.equal(make([null]).ok, false);
 });
+
+test('image alt is trimmed before validation and storage', () => {
+  const request = normalizeDecisionRequest(
+    approval({ images: [{ img_key: 'img_ok', alt: '  Chart  ' }] }),
+  );
+  assert.equal(request.images[0].alt, 'Chart');
+
+  const padded199 = `  ${'a'.repeat(199)}  `;
+  const padded = normalizeDecisionRequest(
+    approval({ images: [{ img_key: 'img_ok', alt: padded199 }] }),
+  );
+  assert.equal(padded.images[0].alt, 'a'.repeat(199));
+  assert.equal(padded.images[0].alt.length, 199);
+
+  // The 200-character limit applies to the trimmed value.
+  const atLimit = normalizeDecisionRequest(
+    approval({ images: [{ img_key: 'img_ok', alt: `  ${'a'.repeat(200)}  ` }] }),
+  );
+  assert.equal(atLimit.images[0].alt.length, 200);
+
+  const overLimit = validateDecisionRequest(
+    approval({ images: [{ img_key: 'img_ok', alt: `  ${'a'.repeat(201)}  ` }] }),
+  );
+  assert.equal(overLimit.ok, false);
+  assert.ok(
+    overLimit.errors.some(
+      (entry) =>
+        entry.code === 'INVALID_LENGTH' && entry.path === '$.images[0].alt',
+    ),
+  );
+
+  const whitespaceOnly = validateDecisionRequest(
+    approval({ images: [{ img_key: 'img_ok', alt: '   ' }] }),
+  );
+  assert.equal(whitespaceOnly.ok, false);
+  assert.ok(
+    whitespaceOnly.errors.some(
+      (entry) =>
+        entry.code === 'INVALID_CONTENT' && entry.path === '$.images[0].alt',
+    ),
+  );
+});

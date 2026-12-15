@@ -556,3 +556,65 @@ test('inspectImageFile reports size and sniffed extension without uploading', (t
     (error) => error instanceof MediaError && error.code === 'UNSUPPORTED_IMAGE_FORMAT',
   );
 });
+
+test('uploadImage converts a mid-stream error into a controlled MediaError', { timeout: 3000 }, async (t) => {
+  const file = writeTempImage(
+    t,
+    'stream-error.png',
+    Buffer.concat([PNG_HEADER, Buffer.from('stream-body')]),
+  );
+  let stream;
+  const client = {
+    im: {
+      image: {
+        // Never resolves: only the stream error can settle the upload.
+        create: () => new Promise(() => {}),
+      },
+    },
+  };
+  const createReadStream = () => {
+    stream = new Readable({ read() {} });
+    setImmediate(() => stream.destroy(new Error('simulated disk read failure')));
+    return stream;
+  };
+
+  await assert.rejects(
+    () => uploadImage({ client, filePath: file, createReadStream }),
+    (error) =>
+      error instanceof MediaError &&
+      error.code === 'MEDIA_UPLOAD_FAILED' &&
+      /simulated disk read failure/.test(error.message),
+  );
+  assert.equal(stream.destroyed, true);
+});
+
+test('uploadImage contains late stream errors after a resolved upload', { timeout: 3000 }, async (t) => {
+  const file = writeTempImage(
+    t,
+    'late-stream-error.png',
+    Buffer.concat([PNG_HEADER, Buffer.from('late-body')]),
+  );
+  let stream;
+  const createReadStream = () => {
+    stream = new Readable({ read() {} });
+    return stream;
+  };
+  const client = {
+    im: {
+      image: {
+        // Resolve without consuming the stream, then error it afterwards.
+        create: async () => ({ image_key: 'img_late_ok' }),
+      },
+    },
+  };
+
+  const result = await uploadImage({ client, filePath: file, createReadStream });
+  assert.equal(result.ok, true);
+  assert.equal(result.image_key, 'img_late_ok');
+  assert.ok(stream.listenerCount('error') > 0);
+
+  // An emitted 'error' without a listener would crash the process.
+  stream.emit('error', new Error('late disk failure'));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(stream.destroyed, true);
+});

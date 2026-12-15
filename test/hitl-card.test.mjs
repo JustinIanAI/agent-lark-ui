@@ -1269,3 +1269,32 @@ test('locked cards carry images without adding any interactive controls', () => 
   assert.equal(collectByTag(resolved, 'img').length, 1);
   assert.equal(interactiveNodes(resolved).length, 0);
 });
+
+test('normalized image alt and buildImageElement render identical text', () => {
+  const request = normalizeDecisionRequest({
+    request_id: 'req_img_alt_1',
+    source_bot: 'reporter',
+    kind: 'approval',
+    title: 'Approve deploy',
+    summary: 'Screenshot attached.',
+    images: [
+      { img_key: 'img_v2_shot_alt_1', alt: '  Chart  ' },
+      { img_key: 'img_v2_shot_alt_2', alt: 'a'.repeat(200) },
+      { img_key: 'img_v2_shot_alt_3' },
+    ],
+  });
+
+  assert.deepEqual(
+    request.images.map((image) => image.alt),
+    ['Chart', 'a'.repeat(200), undefined],
+  );
+
+  const card = renderDecisionCard(request);
+  const rendered = collectByTag(card, 'img');
+  assert.equal(rendered.length, 3);
+  request.images.forEach((image, index) => {
+    const direct = buildImageElement({ img_key: image.img_key, alt: image.alt });
+    assert.equal(rendered[index].alt.content, direct.alt.content);
+    assert.deepEqual(rendered[index], direct);
+  });
+});

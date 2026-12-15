@@ -45,7 +45,7 @@ working; new cards, action values and forwarded events emit `agent_hitl_v1`.
 | `expires_at` | no | ISO-8601 timestamp with timezone. |
 | `allow_input` | no | Boolean. Defaults to `true` for `approval`, otherwise `false`. |
 | `options` | per kind | `Array<{ id, label, style?, payload?, description?, button_label? }>`, unique ids, `style` ∈ `primary` \| `danger` \| `default`. |
-| `images` | no | Optional `Array<{ img_key, alt? }>`, max 5. `img_key` must start with `img_` (`[A-Za-z0-9._-]`, ≤ 256 chars, no `..`); `alt` is an optional non-empty string ≤ 200 chars. Rendered as Card 2.0 `img` elements above the decision controls. |
+| `images` | no | Optional `Array<{ img_key, alt? }>`, max 5. `img_key` must start with `img_` (`[A-Za-z0-9._-]`, ≤ 256 chars, no `..`); `alt` is an optional trimmed non-empty string ≤ 200 chars (surrounding whitespace is stripped before validation and storage). Rendered as Card 2.0 `img` elements above the decision controls. |
 
 Option rules:
 
@@ -70,7 +70,9 @@ Option rules:
 - Optional `images?: Array<{ img_key: string, alt?: string }>` (max 5,
   backward-compatible): each `img_key` must start with `img_`, contain only
   `[A-Za-z0-9._-]`, be ≤ 256 chars and contain no `..`; `alt` is an optional
-  non-empty string ≤ 200 chars. Unknown per-image fields fail closed. Cards
+  trimmed non-empty string ≤ 200 chars (normalized identically by
+  `normalizeDecisionRequest` and `buildImageElement`). Unknown per-image fields
+  fail closed. Cards
   render each entry with `buildImageElement()` as
   `{ tag: "img", img_key, alt: { tag: "plain_text", content }, mode: "fit_horizontal", preview: true }`
   directly above the decision controls (and on locked cards without adding any

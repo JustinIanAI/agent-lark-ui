@@ -1,0 +1,57 @@
+{
+  "name": "agent-lark-ui",
+  "version": "0.1.0",
+  "description": "Feishu/Lark Agent Decision UI toolkit: adaptive Card 2.0 human-in-the-loop decision cards, mobile-friendly flow buttons, fast-ACK anti-200672 callback loop, cross-process hot-sync store, CLI senders and a WebSocket bridge. 面向飞书/Lark AI Agent 的人机决策 UI 工具包：自适应 Card 2.0 决策卡片、移动端流式按钮布局、fast-ACK 杜绝 200672 回调超时、跨进程热同步状态存储、CLI 与长连接桥接。",
+  "type": "module",
+  "license": "MIT",
+  "author": "JustinIanAI",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/JustinIanAI/agent-lark-ui.git"
+  },
+  "homepage": "https://github.com/JustinIanAI/agent-lark-ui#readme",
+  "bugs": {
+    "url": "https://github.com/JustinIanAI/agent-lark-ui/issues"
+  },
+  "keywords": [
+    "feishu",
+    "lark",
+    "card-2.0",
+    "hitl",
+    "human-in-the-loop",
+    "agent",
+    "decision-ui",
+    "websocket",
+    "cli"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./adapters/orca-inbound": "./src/adapters/orca-inbound.mjs"
+  },
+  "bin": {
+    "agent-lark-send": "./bin/agent-lark-send.mjs",
+    "agent-lark-reply": "./bin/agent-lark-reply.mjs",
+    "agent-lark-bridge": "./bin/agent-lark-bridge.mjs"
+  },
+  "files": [
+    "src",
+    "bin",
+    "docs",
+    "examples",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check:leaks": "node scripts/check-leaks.mjs",
+    "send": "node bin/agent-lark-send.mjs",
+    "reply": "node bin/agent-lark-reply.mjs",
+    "start": "node bin/agent-lark-bridge.mjs"
+  },
+  "dependencies": {
+    "@larksuiteoapi/node-sdk": "^1.46.0"
+  }
+}

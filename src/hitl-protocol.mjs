@@ -1,0 +1,422 @@
+/**
+ * `agent_hitl_v1` — the unified human-in-the-loop decision protocol.
+ *
+ * One canonical `DecisionRequest` is produced by any AI agent runtime,
+ * rendered into a Feishu/Lark Card 2.0, and answered through a
+ * `card.action.trigger` callback carrying a structured `action_value`.
+ *
+ * Outbound cards and events emit `agent_hitl_v1` by default. Incoming
+ * callbacks accept both `agent_hitl_v1` and the legacy `orca_hitl_v1` alias so
+ * existing cards keep working.
+ *
+ * Pure functions only: no I/O, no credentials.
+ */
+
+export const PROTOCOL_VERSION = 'agent_hitl_v1';
+export const LEGACY_PROTOCOL_VERSION = 'orca_hitl_v1';
+export const HITL_PROTOCOL = PROTOCOL_VERSION;
+export const SUPPORTED_PROTOCOLS = new Set([
+  PROTOCOL_VERSION,
+  LEGACY_PROTOCOL_VERSION,
+]);
+
+export const DECISION_KINDS = Object.freeze([
+  'approval',
+  'single_choice',
+  'action_trigger',
+]);
+
+export const URGENCIES = Object.freeze(['normal', 'warning', 'critical']);
+export const BUTTON_STYLES = Object.freeze(['primary', 'danger', 'default']);
+
+export const DEFAULT_APPROVAL_OPTIONS = Object.freeze([
+  Object.freeze({ id: 'approve', label: '✅ 批准', style: 'primary' }),
+  Object.freeze({ id: 'reject', label: '❌ 拒绝', style: 'danger' }),
+]);
+
+const REQUEST_FIELDS = Object.freeze([
+  'request_id',
+  'source_bot',
+  'goal_id',
+  'item_id',
+  'kind',
+  'title',
+  'summary',
+  'detail_markdown',
+  'urgency',
+  'expires_at',
+  'allow_input',
+  'options',
+]);
+
+const OPTION_FIELDS = Object.freeze(['id', 'label', 'style', 'payload']);
+const MAX_OPTIONS = 10;
+const MAX_APPROVAL_OPTIONS = 4;
+
+const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const ISO_8601_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
+const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+
+const LIMITS = Object.freeze({
+  source_bot: 64,
+  title: 200,
+  summary: 4000,
+  detail: 20_000,
+  optionId: 64,
+  optionLabel: 200,
+});
+
+export class HitlProtocolError extends Error {
+  /**
+   * @param {{code: string, path: string, message: string}[]} errors
+   */
+  constructor(errors) {
+    super(
+      `${PROTOCOL_VERSION} validation failed: ${errors
+        .map((entry) => `${entry.code}@${entry.path}`)
+        .join(', ')}`,
+    );
+    this.name = 'HitlProtocolError';
+    this.errors = errors;
+  }
+}
+
+function isPlainObject(value) {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.getPrototypeOf(value) === Object.prototype
+  );
+}
+
+function issue(code, path, message) {
+  return { code, path, message };
+}
+
+function checkString(errors, value, path, { max, allowEmpty = false } = {}) {
+  if (typeof value !== 'string') {
+    errors.push(issue('INVALID_TYPE', path, 'must be a string'));
+    return false;
+  }
+  if (!allowEmpty && value.trim() === '') {
+    errors.push(issue('INVALID_CONTENT', path, 'must not be blank'));
+    return false;
+  }
+  if (max && value.length > max) {
+    errors.push(issue('INVALID_LENGTH', path, `must be at most ${max} characters`));
+    return false;
+  }
+  if (CONTROL_CHAR_RE.test(value)) {
+    errors.push(issue('INVALID_CONTENT', path, 'must not contain control characters'));
+    return false;
+  }
+  return true;
+}
+
+function isIsoTimestamp(value) {
+  if (typeof value !== 'string' || !ISO_8601_RE.test(value)) return false;
+  return Number.isFinite(Date.parse(value));
+}
+
+function normalizeOptions(errors, request) {
+  const { kind, options } = request;
+
+  if (options === undefined || options === null) {
+    if (kind === 'approval') {
+      return DEFAULT_APPROVAL_OPTIONS.map((option) => ({ ...option }));
+    }
+    errors.push(
+      issue(
+        'MISSING_OPTIONS',
+        '$.options',
+        `options is required when kind is ${kind}`,
+      ),
+    );
+    return [];
+  }
+
+  if (!Array.isArray(options)) {
+    errors.push(issue('INVALID_TYPE', '$.options', 'must be an array'));
+    return [];
+  }
+  if (options.length === 0) {
+    errors.push(issue('INVALID_LENGTH', '$.options', 'must contain at least one option'));
+    return [];
+  }
+  const max = kind === 'approval' ? MAX_APPROVAL_OPTIONS : MAX_OPTIONS;
+  if (options.length > max) {
+    errors.push(
+      issue('INVALID_LENGTH', '$.options', `must contain at most ${max} options`),
+    );
+  }
+  if (kind === 'approval' && options.length < 2) {
+    errors.push(
+      issue('INVALID_LENGTH', '$.options', 'approval requires at least two options'),
+    );
+  }
+
+  const seen = new Set();
+  const normalized = [];
+  options.forEach((option, index) => {
+    const path = `$.options[${index}]`;
+    if (!isPlainObject(option)) {
+      errors.push(issue('INVALID_TYPE', path, 'must be an object'));
+      return;
+    }
+    for (const key of Object.keys(option)) {
+      if (!OPTION_FIELDS.includes(key)) {
+        errors.push(
+          issue('UNKNOWN_FIELD', `${path}.${key}`, `is not part of ${PROTOCOL_VERSION}`),
+        );
+      }
+    }
+    const idValid = checkString(errors, option.id, `${path}.id`, {
+      max: LIMITS.optionId,
+    });
+    if (idValid && option.id.trim() !== option.id) {
+      errors.push(issue('INVALID_CONTENT', `${path}.id`, 'must not have surrounding spaces'));
+    }
+    if (idValid) {
+      if (seen.has(option.id)) {
+        errors.push(
+          issue('DUPLICATE_OPTION_ID', `${path}.id`, `duplicate option id "${option.id}"`),
+        );
+      }
+      seen.add(option.id);
+    }
+    checkString(errors, option.label, `${path}.label`, {
+      max: LIMITS.optionLabel,
+    });
+    if (option.style !== undefined && !BUTTON_STYLES.includes(option.style)) {
+      errors.push(
+        issue(
+          'INVALID_OPTION_STYLE',
+          `${path}.style`,
+          `must be one of ${BUTTON_STYLES.join(', ')}`,
+        ),
+      );
+    }
+
+    const entry = {
+      id: option.id,
+      label: option.label,
+      style: option.style ?? 'default',
+    };
+    if (option.payload !== undefined) entry.payload = option.payload;
+    normalized.push(entry);
+  });
+
+  return normalized;
+}
+
+/**
+ * Validate and normalize one DecisionRequest.
+ *
+ * Approval requests may omit `options` (defaults to approve/reject); every
+ * other kind requires an explicit non-empty options array.
+ *
+ * @param {unknown} input
+ * @returns {{ok: boolean, errors: object[], request: object|null}}
+ */
+export function validateDecisionRequest(input) {
+  const errors = [];
+  if (!isPlainObject(input)) {
+    return {
+      ok: false,
+      errors: [issue('INVALID_TYPE', '$', 'DecisionRequest must be a plain object')],
+      request: null,
+    };
+  }
+
+  for (const key of Object.keys(input)) {
+    if (!REQUEST_FIELDS.includes(key)) {
+      errors.push(issue('UNKNOWN_FIELD', `$.${key}`, `is not part of ${PROTOCOL_VERSION}`));
+    }
+  }
+
+  if (!('request_id' in input)) {
+    errors.push(issue('MISSING_FIELD', '$.request_id', 'is required'));
+  } else if (
+    typeof input.request_id !== 'string' ||
+    !REQUEST_ID_RE.test(input.request_id)
+  ) {
+    errors.push(
+      issue(
+        'INVALID_REQUEST_ID',
+        '$.request_id',
+        'must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric',
+      ),
+    );
+  }
+
+  if (!('source_bot' in input)) {
+    errors.push(issue('MISSING_FIELD', '$.source_bot', 'is required'));
+  } else {
+    checkString(errors, input.source_bot, '$.source_bot', {
+      max: LIMITS.source_bot,
+    });
+  }
+
+  if ('goal_id' in input && input.goal_id !== null && input.goal_id !== undefined) {
+    if (typeof input.goal_id !== 'string' || input.goal_id.trim() === '') {
+      errors.push(issue('INVALID_TYPE', '$.goal_id', 'must be a non-empty string or null'));
+    }
+  }
+
+  if ('item_id' in input && input.item_id !== null && input.item_id !== undefined) {
+    if (typeof input.item_id !== 'string' && typeof input.item_id !== 'number') {
+      errors.push(issue('INVALID_TYPE', '$.item_id', 'must be a string, number or null'));
+    }
+  }
+
+  if (!('kind' in input)) {
+    errors.push(issue('MISSING_FIELD', '$.kind', 'is required'));
+  } else if (!DECISION_KINDS.includes(input.kind)) {
+    errors.push(
+      issue('INVALID_KIND', '$.kind', `must be one of ${DECISION_KINDS.join(', ')}`),
+    );
+  }
+
+  if (!('title' in input)) {
+    errors.push(issue('MISSING_FIELD', '$.title', 'is required'));
+  } else {
+    checkString(errors, input.title, '$.title', { max: LIMITS.title });
+  }
+
+  if (!('summary' in input)) {
+    errors.push(issue('MISSING_FIELD', '$.summary', 'is required'));
+  } else {
+    checkString(errors, input.summary, '$.summary', { max: LIMITS.summary });
+  }
+
+  if (
+    'detail_markdown' in input &&
+    input.detail_markdown !== null &&
+    input.detail_markdown !== undefined
+  ) {
+    checkString(errors, input.detail_markdown, '$.detail_markdown', {
+      max: LIMITS.detail,
+      allowEmpty: true,
+    });
+  }
+
+  if ('urgency' in input && !URGENCIES.includes(input.urgency)) {
+    errors.push(
+      issue('INVALID_URGENCY', '$.urgency', `must be one of ${URGENCIES.join(', ')}`),
+    );
+  }
+
+  if (
+    'expires_at' in input &&
+    input.expires_at !== null &&
+    input.expires_at !== undefined &&
+    !isIsoTimestamp(input.expires_at)
+  ) {
+    errors.push(
+      issue('INVALID_TIMESTAMP', '$.expires_at', 'must be an ISO-8601 timestamp'),
+    );
+  }
+
+  if ('allow_input' in input && typeof input.allow_input !== 'boolean') {
+    errors.push(issue('INVALID_TYPE', '$.allow_input', 'must be a boolean'));
+  }
+
+  if (
+    DECISION_KINDS.includes(input.kind) &&
+    (errors.length === 0 || !errors.some((entry) => entry.path === '$.kind'))
+  ) {
+    normalizeOptions(errors, input);
+  }
+
+  if (errors.length > 0) {
+    errors.sort(
+      (left, right) =>
+        left.path.localeCompare(right.path) || left.code.localeCompare(right.code),
+    );
+    return { ok: false, errors, request: null };
+  }
+
+  const request = {
+    request_id: input.request_id,
+    source_bot: input.source_bot,
+    goal_id: input.goal_id ?? null,
+    item_id: input.item_id ?? null,
+    kind: input.kind,
+    title: input.title,
+    summary: input.summary,
+    detail_markdown: input.detail_markdown ?? null,
+    urgency: input.urgency ?? 'normal',
+    expires_at: input.expires_at ?? null,
+    allow_input:
+      input.allow_input ?? (input.kind === 'approval' ? true : false),
+    options: normalizeOptions([], input),
+  };
+
+  return { ok: true, errors: [], request };
+}
+
+/**
+ * @param {unknown} input
+ * @returns {object} normalized DecisionRequest
+ * @throws {HitlProtocolError}
+ */
+export function assertValidDecisionRequest(input) {
+  const result = validateDecisionRequest(input);
+  if (!result.ok) throw new HitlProtocolError(result.errors);
+  return result.request;
+}
+
+/**
+ * @param {unknown} input
+ * @returns {object} normalized DecisionRequest
+ */
+export function normalizeDecisionRequest(input) {
+  return assertValidDecisionRequest(input);
+}
+
+/**
+ * Structured callback value embedded in every button.
+ *
+ * @param {object} request normalized DecisionRequest
+ * @param {string} choiceId
+ */
+export function buildActionValue(request, choiceId) {
+  const value = {
+    protocol: HITL_PROTOCOL,
+    request_id: request.request_id,
+    choice_id: choiceId,
+    source_bot: request.source_bot,
+  };
+  if (request.item_id !== null && request.item_id !== undefined) {
+    value.item_id = request.item_id;
+  }
+  if (request.goal_id) value.goal_id = request.goal_id;
+  return value;
+}
+
+/**
+ * Parse an inbound card action value. Returns null when it is not ours.
+ *
+ * @param {unknown} value
+ * @returns {null | {protocol: string, request_id: string, choice_id: string, source_bot: string, item_id: any, goal_id: any}}
+ */
+export function parseActionValue(value) {
+  if (!isPlainObject(value)) return null;
+  if (!SUPPORTED_PROTOCOLS.has(value.protocol)) return null;
+  if (typeof value.request_id !== 'string' || value.request_id.trim() === '') {
+    return null;
+  }
+  if (typeof value.choice_id !== 'string' || value.choice_id.trim() === '') {
+    return null;
+  }
+  return {
+    protocol: value.protocol,
+    request_id: value.request_id,
+    choice_id: value.choice_id,
+    source_bot: typeof value.source_bot === 'string' ? value.source_bot : '',
+    item_id: value.item_id ?? null,
+    goal_id: value.goal_id ?? null,
+  };
+}

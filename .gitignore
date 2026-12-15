@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Local secrets
+.env
+.env.*
+!.env.example
+
+# Runtime state
+.runtime/
+logs/
+*.log
+*.pid
+
+# OS / editor noise
+.DS_Store

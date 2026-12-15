@@ -1,0 +1,470 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  createIncomingHandler,
+  dedupeKeysForEvent,
+  startBridge,
+} from '../src/bridge.mjs';
+import { createLogger } from '../src/logger.mjs';
+
+const WEBHOOK_URL = 'https://agent.example.com/api/hooks/lark/top-secret-token';
+
+function makeConfig(overrides = {}) {
+  return {
+    appId: 'cli_test',
+    appSecret: 'app-secret-value',
+    webhookUrl: WEBHOOK_URL,
+    webhookDisplay: 'https://agent.example.com/...',
+    webhookFormat: 'generic',
+    webhookTimeoutMs: 15_000,
+    allowedOpenIds: ['ou_user'],
+    allowedChatIds: [],
+    groupRequireMention: true,
+    ackEmoji: '',
+    logLevel: 'debug',
+    targetLabel: 'Agent',
+    envFile: null,
+    ...overrides,
+  };
+}
+
+function captureLogger() {
+  const lines = [];
+  const push = (line) => lines.push(line);
+  const logger = createLogger({
+    level: 'debug',
+    now: () => '2026-01-01T00:00:00.000Z',
+    // Match production wiring: secret and full webhook URL are scrubbed.
+    secrets: ['app-secret-value', WEBHOOK_URL],
+    sink: { debug: push, info: push, warn: push, error: push },
+  });
+  return { lines, logger };
+}
+
+function makeEvent({ message: messageOverrides = {}, sender: senderOverrides = {}, ...rest } = {}) {
+  return {
+    event_id: 'evt_1',
+    ...rest,
+    sender: {
+      sender_type: 'user',
+      sender_id: { open_id: 'ou_user' },
+      ...senderOverrides,
+    },
+    message: {
+      message_id: 'om_1',
+      chat_id: 'oc_1',
+      chat_type: 'p2p',
+      message_type: 'text',
+      content: JSON.stringify({ text: 'hello world' }),
+      mentions: [],
+      ...messageOverrides,
+    },
+  };
+}
+
+function makeFetch() {
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options, body: JSON.parse(options.body) });
+    return { ok: true, status: 202, text: async () => '' };
+  };
+  return { calls, fetchImpl };
+}
+
+test('dedupeKeysForEvent uses both event_id and message_id', () => {
+  assert.deepEqual(dedupeKeysForEvent(makeEvent()), ['event:evt_1', 'message:om_1']);
+  assert.deepEqual(dedupeKeysForEvent({ message: { message_id: 'om_1' } }), ['message:om_1']);
+});
+
+test('empty allowlist rejects the message and logs an open_id discovery line', async () => {
+  const { lines, logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({
+    config: makeConfig({ allowedOpenIds: [] }),
+    logger,
+    fetchImpl,
+    now: () => 't',
+  });
+
+  const result = await handler(makeEvent());
+
+  assert.equal(result.status, 'rejected_no_allowlist');
+  assert.equal(calls.length, 0);
+  const output = lines.join('\n');
+  assert.match(output, /ALLOWED_USER_IDS is empty/);
+  assert.match(output, /sender_open_id=ou_user/);
+  assert.match(output, /ALLOWED_USER_IDS=ou_user/);
+});
+
+test('allowlist mismatch drops the message with a concise warning', async () => {
+  const { lines, logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({
+    config: makeConfig({ allowedOpenIds: ['ou_someone_else'] }),
+    logger,
+    fetchImpl,
+  });
+
+  const result = await handler(makeEvent());
+
+  assert.equal(result.status, 'rejected_not_allowlisted');
+  assert.equal(calls.length, 0);
+  assert.match(lines.join('\n'), /not in ALLOWED_USER_IDS/);
+});
+
+test('allowlisted p2p message is forwarded with the clean generic payload', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({
+    config: makeConfig(),
+    logger,
+    fetchImpl,
+    now: () => '2026-01-01T00:00:00.000Z',
+  });
+
+  const result = await handler(
+    makeEvent({
+      message: {
+        message_id: 'om_1',
+        chat_id: 'oc_1',
+        chat_type: 'p2p',
+        message_type: 'text',
+        content: JSON.stringify({ text: '@_user_1 你好' }),
+        mentions: [{ key: '@_user_1' }],
+      },
+    }),
+  );
+
+  assert.equal(result.status, 'forwarded');
+  assert.equal(result.httpStatus, 202);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, WEBHOOK_URL);
+  assert.deepEqual(calls[0].body, {
+    event_type: 'im.message.receive_v1',
+    sender_open_id: 'ou_user',
+    chat_id: 'oc_1',
+    chat_type: 'p2p',
+    message_id: 'om_1',
+    root_id: '',
+    parent_id: '',
+    message_type: 'text',
+    text: '你好',
+    received_at: '2026-01-01T00:00:00.000Z',
+  });
+});
+
+test('webhookFormat=orca-inbound adds Feishu Inbound pick fields', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({
+    config: makeConfig({ webhookFormat: 'orca-inbound' }),
+    logger,
+    fetchImpl,
+    now: () => '2026-01-01T00:00:00.000Z',
+  });
+
+  const result = await handler(makeEvent());
+
+  assert.equal(result.status, 'forwarded');
+  assert.deepEqual(calls[0].body, {
+    chat_id: 'oc_1',
+    chat_type: 'p2p',
+    message_id: 'om_1',
+    root_id: '',
+    parent_id: '',
+    sender_open_id: 'ou_user',
+    message_type: 'text',
+    text: 'hello world',
+    received_at: '2026-01-01T00:00:00.000Z',
+  });
+});
+
+test('ALLOWED_CHAT_IDS restricts forwarding to listed chats when non-empty', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({
+    config: makeConfig({ allowedChatIds: ['oc_allowed'] }),
+    logger,
+    fetchImpl,
+  });
+
+  const blocked = await handler(makeEvent());
+  assert.equal(blocked.status, 'rejected_chat_not_allowlisted');
+  assert.equal(calls.length, 0);
+
+  const allowed = await handler(
+    makeEvent({
+      event_id: 'evt_2',
+      message: { message_id: 'om_2', chat_id: 'oc_allowed' },
+    }),
+  );
+  assert.equal(allowed.status, 'forwarded');
+  assert.equal(calls.length, 1);
+});
+
+test('group messages require a mention by default', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({
+    config: makeConfig(),
+    logger,
+    fetchImpl,
+  });
+
+  const withoutMention = await handler(
+    makeEvent({ message: { chat_type: 'group', mentions: [] } }),
+  );
+  assert.equal(withoutMention.status, 'ignored_no_mention');
+  assert.equal(calls.length, 0);
+
+  const withMention = await handler(
+    makeEvent({
+      event_id: 'evt_2',
+      message: {
+        message_id: 'om_2',
+        chat_type: 'group',
+        content: JSON.stringify({ text: '@_user_1 处理一下' }),
+        mentions: [{ key: '@_user_1' }],
+      },
+    }),
+  );
+  assert.equal(withMention.status, 'forwarded');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.text, '处理一下');
+});
+
+test('groupRequireMention=false forwards unmentioned group messages', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({
+    config: makeConfig({ groupRequireMention: false }),
+    logger,
+    fetchImpl,
+  });
+
+  const result = await handler(
+    makeEvent({ message: { chat_type: 'group', mentions: [] } }),
+  );
+
+  assert.equal(result.status, 'forwarded');
+  assert.equal(calls.length, 1);
+});
+
+test('non-user senders are ignored before any forwarding', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({ config: makeConfig(), logger, fetchImpl });
+
+  const event = makeEvent();
+  event.sender.sender_type = 'app';
+  const result = await handler(event);
+
+  assert.equal(result.status, 'ignored_non_user');
+  assert.equal(calls.length, 0);
+});
+
+test('redelivered events are deduplicated by message_id and event_id', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({ config: makeConfig(), logger, fetchImpl });
+
+  const first = await handler(makeEvent());
+  const second = await handler(makeEvent());
+  const third = await handler(
+    makeEvent({ event_id: 'evt_new', message: { message_id: 'om_1' } }),
+  );
+
+  assert.equal(first.status, 'forwarded');
+  assert.equal(second.status, 'duplicate');
+  assert.equal(third.status, 'duplicate');
+  assert.equal(calls.length, 1);
+});
+
+test('unsupported message types forward a placeholder', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({ config: makeConfig(), logger, fetchImpl });
+
+  const result = await handler(
+    makeEvent({
+      message: {
+        message_type: 'image',
+        content: JSON.stringify({ image_key: 'img_1' }),
+      },
+    }),
+  );
+
+  assert.equal(result.status, 'forwarded');
+  assert.equal(calls[0].body.text, '[unsupported Feishu message_type: image]');
+});
+
+test('ack emoji is best-effort and never blocks forwarding', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const reactions = [];
+  const handler = createIncomingHandler({
+    config: makeConfig({ ackEmoji: 'OK' }),
+    logger,
+    fetchImpl,
+    ackReaction: async ({ messageId, emoji }) => {
+      reactions.push({ messageId, emoji });
+      throw new Error('reaction API unavailable');
+    },
+  });
+
+  const result = await handler(makeEvent());
+
+  assert.equal(result.status, 'forwarded');
+  assert.deepEqual(reactions, [{ messageId: 'om_1', emoji: 'OK' }]);
+  assert.equal(calls.length, 1);
+});
+
+test('webhook failure is reported without throwing', async () => {
+  const { lines, logger } = captureLogger();
+  const fetchImpl = async () => {
+    throw new Error('network down');
+  };
+  const handler = createIncomingHandler({
+    config: makeConfig(),
+    logger,
+    fetchImpl,
+  });
+
+  const result = await handler(makeEvent());
+
+  assert.equal(result.status, 'forward_failed');
+  assert.match(lines.join('\n'), /Failed to forward Feishu message to webhook/);
+});
+
+test('logs never contain the app secret or full webhook URL', async () => {
+  const { lines, logger } = captureLogger();
+  const { fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({
+    config: makeConfig(),
+    logger,
+    fetchImpl,
+  });
+
+  await handler(makeEvent());
+  await handler(makeEvent({ event_id: 'evt_2', message: { message_id: 'om_2' } }));
+
+  const output = lines.join('\n');
+  assert.equal(output.includes('app-secret-value'), false);
+  assert.equal(output.includes('top-secret-token'), false);
+  assert.equal(output.includes('https://agent.example.com/...'), true);
+});
+
+test('startBridge wires the domestic WSClient to im.message.receive_v1', async () => {
+  const instances = {};
+
+  class FakeClient {
+    constructor(options) {
+      this.options = options;
+      this.im = {
+        messageReaction: { create: async () => ({ code: 0 }) },
+      };
+    }
+  }
+  class FakeEventDispatcher {
+    constructor(options) {
+      this.options = options;
+    }
+    register(handlers) {
+      this.handlers = handlers;
+      return this;
+    }
+  }
+  class FakeWSClient {
+    constructor(options) {
+      this.options = options;
+      instances.ws = this;
+    }
+    async start({ eventDispatcher }) {
+      this.dispatcher = eventDispatcher;
+      this.started = true;
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+
+  const sdk = {
+    Client: FakeClient,
+    EventDispatcher: FakeEventDispatcher,
+    WSClient: FakeWSClient,
+    Domain: { Feishu: 0 },
+    LoggerLevel: { fatal: 0, error: 1, warn: 2, info: 3, debug: 4, trace: 5 },
+  };
+  const { logger } = captureLogger();
+
+  const bridge = await startBridge({
+    config: makeConfig(),
+    logger,
+    sdk,
+    fetchImpl: makeFetch().fetchImpl,
+  });
+
+  assert.equal(instances.ws.started, true);
+  assert.equal(instances.ws.options.domain, 0);
+  assert.equal(instances.ws.options.autoReconnect, true);
+  assert.equal(typeof instances.ws.dispatcher.handlers['im.message.receive_v1'], 'function');
+  assert.equal(bridge.client.options.appId, 'cli_test');
+  assert.equal(bridge.client.options.domain, 0);
+});
+
+test('startBridge registers card.action.trigger alongside im.message.receive_v1', async () => {
+  const instances = {};
+
+  class FakeClient {
+    constructor(options) {
+      this.options = options;
+      this.im = {
+        messageReaction: { create: async () => ({ code: 0 }) },
+        message: { patch: async () => ({ code: 0 }) },
+      };
+    }
+  }
+  class FakeEventDispatcher {
+    constructor(options) {
+      this.options = options;
+    }
+    register(handlers) {
+      this.handlers = handlers;
+      return this;
+    }
+  }
+  class FakeWSClient {
+    constructor(options) {
+      this.options = options;
+      instances.ws = this;
+    }
+    async start({ eventDispatcher }) {
+      this.dispatcher = eventDispatcher;
+      this.started = true;
+    }
+  }
+  const sdk = {
+    Client: FakeClient,
+    EventDispatcher: FakeEventDispatcher,
+    WSClient: FakeWSClient,
+    Domain: { Feishu: 0 },
+    LoggerLevel: { fatal: 0, error: 1, warn: 2, info: 3, debug: 4, trace: 5 },
+  };
+  const { logger } = captureLogger();
+
+  const bridge = await startBridge({
+    config: makeConfig({
+      allowedSenderOpenIds: ['ou_user'],
+      hitlStorePath: null,
+    }),
+    logger,
+    sdk,
+    fetchImpl: makeFetch().fetchImpl,
+  });
+
+  assert.equal(typeof instances.ws.dispatcher.handlers['im.message.receive_v1'], 'function');
+  assert.equal(typeof instances.ws.dispatcher.handlers['card.action.trigger'], 'function');
+  assert.ok(bridge.hitlStore);
+  assert.equal(typeof bridge.cardActionHandler, 'function');
+});

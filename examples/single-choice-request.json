@@ -1,0 +1,16 @@
+{
+  "request_id": "req_example_choice_001",
+  "source_bot": "assistant",
+  "goal_id": "goal_example_rollout",
+  "item_id": 2,
+  "kind": "single_choice",
+  "title": "选择本周发布方案",
+  "summary": "请从三个方案中选择一个，卡片会回传结构化选项。",
+  "detail_markdown": "- **方案 A**：灰度 10% 流量\n- **方案 B**：全量发布\n- **方案 C**：仅夜间窗口发布",
+  "urgency": "normal",
+  "options": [
+    { "id": "plan_a", "label": "方案 A", "style": "primary" },
+    { "id": "plan_b", "label": "方案 B", "style": "default" },
+    { "id": "plan_c", "label": "方案 C", "style": "default" }
+  ]
+}

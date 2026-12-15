@@ -1,0 +1,91 @@
+/**
+ * Public surface of agent-lark-ui.
+ *
+ * Includes the unified HITL decision protocol (`agent_hitl_v1`, plus the
+ * legacy `orca_hitl_v1` callback alias): request validation, durable state,
+ * Card 2.0 rendering, the fast-ACK callback handler, outbound CLIs, the
+ * WebSocket bridge and pluggable webhook adapters.
+ */
+
+export {
+  PROTOCOL_VERSION,
+  LEGACY_PROTOCOL_VERSION,
+  HITL_PROTOCOL,
+  SUPPORTED_PROTOCOLS,
+  DECISION_KINDS,
+  URGENCIES,
+  BUTTON_STYLES,
+  DEFAULT_APPROVAL_OPTIONS,
+  HitlProtocolError,
+  validateDecisionRequest,
+  assertValidDecisionRequest,
+  normalizeDecisionRequest,
+  buildActionValue,
+  parseActionValue,
+} from './hitl-protocol.mjs';
+
+export { HitlRequestStore, HitlStoreError, STORE_VERSION } from './hitl-store.mjs';
+
+export {
+  headerTemplateFor,
+  formatClock,
+  renderDecisionCard,
+  renderProcessingDecisionCard,
+  renderResolvedDecisionCard,
+  renderExpiredDecisionCard,
+} from './hitl-card.mjs';
+
+export { createCardActionHandler } from './hitl-callback.mjs';
+
+export {
+  sendDecisionRequest,
+  parseDecisionSendArgs,
+  DECISION_SEND_USAGE,
+  DEFAULT_STORE_PATH,
+} from './decision-send.mjs';
+
+export {
+  deliverReply,
+  chunkText,
+  buildCardContent,
+  buildTextContent,
+  parseReplyArgs,
+  REPLY_USAGE,
+  MAX_MESSAGE_CHARS,
+} from './reply.mjs';
+
+export {
+  ConfigError,
+  loadConfig,
+  parseEnvFile,
+  resolveEnvFilePath,
+  redactUrl,
+  describeConfig,
+  PACKAGE_ROOT,
+} from './config.mjs';
+
+export {
+  createIncomingHandler,
+  startBridge,
+  dedupeKeysForEvent,
+} from './bridge.mjs';
+
+export { DedupeCache } from './dedupe.mjs';
+export { createLogger, LOG_LEVELS } from './logger.mjs';
+export { extractMessageText, hasBotMention, stripMentions } from './messages.mjs';
+
+export {
+  WEBHOOK_TIMEOUT_MS,
+  WEBHOOK_FORMATS,
+  WebhookError,
+  buildIncomingMessagePayload,
+  resolveWebhookAdapter,
+  formatWebhookPayload,
+  forwardWebhook,
+} from './adapters/webhook.mjs';
+
+export {
+  formatOrcaInboundPayload,
+  buildCardActionText,
+  orcaInboundAdapter,
+} from './adapters/orca-inbound.mjs';

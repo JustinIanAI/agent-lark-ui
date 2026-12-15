@@ -1,0 +1,751 @@
+# agent_hitl_v1 Card 2.0 Previews
+
+Generated from the shared renderer `src/hitl-card.mjs`.
+Every block below is the exact JSON object sent to `im.message.create` (`msg_type: "interactive"`).
+All identifiers are synthetic examples (`req_example_*`, `oc_example_chat_001`, `om_example_msg_001`).
+
+## 1. approval（默认双按钮 + 备注输入 + 折叠详情）
+
+Rendered from `examples/approval-request.json` via `renderDecisionCard()`.
+
+```json
+{
+  "schema": "2.0",
+  "config": {
+    "wide_screen_mode": true,
+    "update_multi": true
+  },
+  "header": {
+    "title": {
+      "tag": "plain_text",
+      "content": "[待决策 · assistant] 批准发布 v1.2.0"
+    },
+    "template": "orange"
+  },
+  "body": {
+    "elements": [
+      {
+        "tag": "markdown",
+        "content": "**Goal** `goal_example_release` · **Item #1** · 🔖 `req_example_approval_001`"
+      },
+      {
+        "tag": "markdown",
+        "content": "发布前检查已通过，等待你的批准。"
+      },
+      {
+        "tag": "collapsible_panel",
+        "element_id": "detail_panel",
+        "expanded": false,
+        "header": {
+          "title": {
+            "tag": "markdown",
+            "content": "**查看完整方案 / Diff 详情**"
+          },
+          "vertical_align": "center",
+          "icon": {
+            "tag": "standard_icon",
+            "token": "down-small-ccm_outlined",
+            "size": "16px 16px"
+          },
+          "icon_position": "right",
+          "icon_expanded_angle": -180
+        },
+        "border": {
+          "color": "grey",
+          "corner_radius": "5px"
+        },
+        "elements": [
+          {
+            "tag": "markdown",
+            "content": "### 变更摘要\n\n- 新增决策卡片渲染器\n- 修复移动端按钮挤压\n\n### 测试\n\n- 242 tests passed"
+          }
+        ]
+      },
+      {
+        "tag": "markdown",
+        "content": "> 一键批准/拒绝；也可填写备注后点击按钮提交。"
+      },
+      {
+        "tag": "form",
+        "name": "approval_form",
+        "elements": [
+          {
+            "tag": "input",
+            "name": "remark",
+            "placeholder": {
+              "tag": "plain_text",
+              "content": "可选：填写修改意见 / 备注"
+            },
+            "max_length": 500,
+            "width": "fill"
+          },
+          {
+            "tag": "column_set",
+            "flex_mode": "flow",
+            "horizontal_align": "left",
+            "horizontal_spacing": "8px",
+            "columns": [
+              {
+                "tag": "column",
+                "width": "auto",
+                "vertical_align": "center",
+                "elements": [
+                  {
+                    "tag": "button",
+                    "text": {
+                      "tag": "plain_text",
+                      "content": "✅ 批准"
+                    },
+                    "type": "primary",
+                    "width": "default",
+                    "value": {
+                      "protocol": "agent_hitl_v1",
+                      "request_id": "req_example_approval_001",
+                      "choice_id": "approve",
+                      "source_bot": "assistant",
+                      "item_id": 1,
+                      "goal_id": "goal_example_release"
+                    },
+                    "name": "choice_approve",
+                    "form_action_type": "submit"
+                  }
+                ]
+              },
+              {
+                "tag": "column",
+                "width": "auto",
+                "vertical_align": "center",
+                "elements": [
+                  {
+                    "tag": "button",
+                    "text": {
+                      "tag": "plain_text",
+                      "content": "❌ 拒绝"
+                    },
+                    "type": "danger",
+                    "width": "default",
+                    "value": {
+                      "protocol": "agent_hitl_v1",
+                      "request_id": "req_example_approval_001",
+                      "choice_id": "reject",
+                      "source_bot": "assistant",
+                      "item_id": 1,
+                      "goal_id": "goal_example_release"
+                    },
+                    "name": "choice_reject",
+                    "form_action_type": "submit"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+## 2. single_choice（3 选 1 按钮行）
+
+Rendered from `examples/single-choice-request.json`. Buttons use responsive `flex_mode: "flow"` + `width: "default"`.
+
+```json
+{
+  "schema": "2.0",
+  "config": {
+    "wide_screen_mode": true,
+    "update_multi": true
+  },
+  "header": {
+    "title": {
+      "tag": "plain_text",
+      "content": "[待决策 · assistant] 选择本周发布方案"
+    },
+    "template": "blue"
+  },
+  "body": {
+    "elements": [
+      {
+        "tag": "markdown",
+        "content": "**Goal** `goal_example_rollout` · **Item #2** · 🔖 `req_example_choice_001`"
+      },
+      {
+        "tag": "markdown",
+        "content": "请从三个方案中选择一个，卡片会回传结构化选项。"
+      },
+      {
+        "tag": "collapsible_panel",
+        "element_id": "detail_panel",
+        "expanded": false,
+        "header": {
+          "title": {
+            "tag": "markdown",
+            "content": "**查看完整方案 / Diff 详情**"
+          },
+          "vertical_align": "center",
+          "icon": {
+            "tag": "standard_icon",
+            "token": "down-small-ccm_outlined",
+            "size": "16px 16px"
+          },
+          "icon_position": "right",
+          "icon_expanded_angle": -180
+        },
+        "border": {
+          "color": "grey",
+          "corner_radius": "5px"
+        },
+        "elements": [
+          {
+            "tag": "markdown",
+            "content": "- **方案 A**：灰度 10% 流量\n- **方案 B**：全量发布\n- **方案 C**：仅夜间窗口发布"
+          }
+        ]
+      },
+      {
+        "tag": "column_set",
+        "flex_mode": "flow",
+        "horizontal_align": "left",
+        "horizontal_spacing": "8px",
+        "columns": [
+          {
+            "tag": "column",
+            "width": "auto",
+            "vertical_align": "center",
+            "elements": [
+              {
+                "tag": "button",
+                "text": {
+                  "tag": "plain_text",
+                  "content": "方案 A"
+                },
+                "type": "primary",
+                "width": "default",
+                "value": {
+                  "protocol": "agent_hitl_v1",
+                  "request_id": "req_example_choice_001",
+                  "choice_id": "plan_a",
+                  "source_bot": "assistant",
+                  "item_id": 2,
+                  "goal_id": "goal_example_rollout"
+                },
+                "behaviors": [
+                  {
+                    "type": "callback",
+                    "value": {
+                      "protocol": "agent_hitl_v1",
+                      "request_id": "req_example_choice_001",
+                      "choice_id": "plan_a",
+                      "source_bot": "assistant",
+                      "item_id": 2,
+                      "goal_id": "goal_example_rollout"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "column",
+            "width": "auto",
+            "vertical_align": "center",
+            "elements": [
+              {
+                "tag": "button",
+                "text": {
+                  "tag": "plain_text",
+                  "content": "方案 B"
+                },
+                "type": "default",
+                "width": "default",
+                "value": {
+                  "protocol": "agent_hitl_v1",
+                  "request_id": "req_example_choice_001",
+                  "choice_id": "plan_b",
+                  "source_bot": "assistant",
+                  "item_id": 2,
+                  "goal_id": "goal_example_rollout"
+                },
+                "behaviors": [
+                  {
+                    "type": "callback",
+                    "value": {
+                      "protocol": "agent_hitl_v1",
+                      "request_id": "req_example_choice_001",
+                      "choice_id": "plan_b",
+                      "source_bot": "assistant",
+                      "item_id": 2,
+                      "goal_id": "goal_example_rollout"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "column",
+            "width": "auto",
+            "vertical_align": "center",
+            "elements": [
+              {
+                "tag": "button",
+                "text": {
+                  "tag": "plain_text",
+                  "content": "方案 C"
+                },
+                "type": "default",
+                "width": "default",
+                "value": {
+                  "protocol": "agent_hitl_v1",
+                  "request_id": "req_example_choice_001",
+                  "choice_id": "plan_c",
+                  "source_bot": "assistant",
+                  "item_id": 2,
+                  "goal_id": "goal_example_rollout"
+                },
+                "behaviors": [
+                  {
+                    "type": "callback",
+                    "value": {
+                      "protocol": "agent_hitl_v1",
+                      "request_id": "req_example_choice_001",
+                      "choice_id": "plan_c",
+                      "source_bot": "assistant",
+                      "item_id": 2,
+                      "goal_id": "goal_example_rollout"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+## 3. action_trigger（红色告警 + 快捷触发）
+
+Rendered from `examples/action-trigger-request.json`.
+
+```json
+{
+  "schema": "2.0",
+  "config": {
+    "wide_screen_mode": true,
+    "update_multi": true
+  },
+  "header": {
+    "title": {
+      "tag": "plain_text",
+      "content": "[待决策 · assistant] 重试失败的发布任务"
+    },
+    "template": "red"
+  },
+  "body": {
+    "elements": [
+      {
+        "tag": "markdown",
+        "content": "**Goal** `goal_example_recovery` · **Item #4** · 🔖 `req_example_action_001` · 🚨 **紧急**"
+      },
+      {
+        "tag": "markdown",
+        "content": "上一次发布任务因网络超时失败，可直接触发重试。"
+      },
+      {
+        "tag": "column_set",
+        "flex_mode": "flow",
+        "horizontal_align": "left",
+        "horizontal_spacing": "8px",
+        "columns": [
+          {
+            "tag": "column",
+            "width": "auto",
+            "vertical_align": "center",
+            "elements": [
+              {
+                "tag": "button",
+                "text": {
+                  "tag": "plain_text",
+                  "content": "🔁 重试"
+                },
+                "type": "primary",
+                "width": "default",
+                "value": {
+                  "protocol": "agent_hitl_v1",
+                  "request_id": "req_example_action_001",
+                  "choice_id": "retry",
+                  "source_bot": "assistant",
+                  "item_id": 4,
+                  "goal_id": "goal_example_recovery"
+                },
+                "behaviors": [
+                  {
+                    "type": "callback",
+                    "value": {
+                      "protocol": "agent_hitl_v1",
+                      "request_id": "req_example_action_001",
+                      "choice_id": "retry",
+                      "source_bot": "assistant",
+                      "item_id": 4,
+                      "goal_id": "goal_example_recovery"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "column",
+            "width": "auto",
+            "vertical_align": "center",
+            "elements": [
+              {
+                "tag": "button",
+                "text": {
+                  "tag": "plain_text",
+                  "content": "忽略"
+                },
+                "type": "danger",
+                "width": "default",
+                "value": {
+                  "protocol": "agent_hitl_v1",
+                  "request_id": "req_example_action_001",
+                  "choice_id": "dismiss",
+                  "source_bot": "assistant",
+                  "item_id": 4,
+                  "goal_id": "goal_example_recovery"
+                },
+                "behaviors": [
+                  {
+                    "type": "callback",
+                    "value": {
+                      "protocol": "agent_hitl_v1",
+                      "request_id": "req_example_action_001",
+                      "choice_id": "dismiss",
+                      "source_bot": "assistant",
+                      "item_id": 4,
+                      "goal_id": "goal_example_recovery"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+## 4. single_choice（> 4 选项，select_static 下拉 + 确认）
+
+Rendered from `examples/select-dropdown-request.json`. The sole submit button keeps `width: "fill"`.
+
+```json
+{
+  "schema": "2.0",
+  "config": {
+    "wide_screen_mode": true,
+    "update_multi": true
+  },
+  "header": {
+    "title": {
+      "tag": "plain_text",
+      "content": "[待决策 · assistant] 选择发布环境"
+    },
+    "template": "blue"
+  },
+  "body": {
+    "elements": [
+      {
+        "tag": "markdown",
+        "content": "**Goal** `goal_example_env` · **Item #3** · 🔖 `req_example_dropdown_001`"
+      },
+      {
+        "tag": "markdown",
+        "content": "超过 4 个选项时自动切换为 select_static 下拉 + 确认按钮。"
+      },
+      {
+        "tag": "form",
+        "name": "choice_form",
+        "elements": [
+          {
+            "tag": "select_static",
+            "name": "selected_choice",
+            "placeholder": {
+              "tag": "plain_text",
+              "content": "请选择一个方案"
+            },
+            "options": [
+              {
+                "text": {
+                  "tag": "plain_text",
+                  "content": "环境 dev"
+                },
+                "value": "env_1"
+              },
+              {
+                "text": {
+                  "tag": "plain_text",
+                  "content": "环境 staging"
+                },
+                "value": "env_2"
+              },
+              {
+                "text": {
+                  "tag": "plain_text",
+                  "content": "环境 canary-1"
+                },
+                "value": "env_3"
+              },
+              {
+                "text": {
+                  "tag": "plain_text",
+                  "content": "环境 canary-2"
+                },
+                "value": "env_4"
+              },
+              {
+                "text": {
+                  "tag": "plain_text",
+                  "content": "环境 prod-east"
+                },
+                "value": "env_5"
+              },
+              {
+                "text": {
+                  "tag": "plain_text",
+                  "content": "环境 prod-west"
+                },
+                "value": "env_6"
+              }
+            ],
+            "width": "fill"
+          },
+          {
+            "tag": "button",
+            "name": "submit_choice",
+            "form_action_type": "submit",
+            "text": {
+              "tag": "plain_text",
+              "content": "确认选择"
+            },
+            "type": "primary",
+            "width": "fill",
+            "value": {
+              "protocol": "agent_hitl_v1",
+              "request_id": "req_example_dropdown_001",
+              "source_bot": "assistant",
+              "kind": "single_choice",
+              "select_field": "selected_choice"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+## 5. 处理中锁定卡片（fast-ACK，零交互组件）
+
+Rendered by `renderProcessingDecisionCard()` while background delivery is in flight.
+
+```json
+{
+  "schema": "2.0",
+  "config": {
+    "wide_screen_mode": true,
+    "update_multi": true
+  },
+  "header": {
+    "title": {
+      "tag": "plain_text",
+      "content": "[处理中 · assistant] 选择本周发布方案"
+    },
+    "template": "blue"
+  },
+  "body": {
+    "elements": [
+      {
+        "tag": "markdown",
+        "content": "**Goal** `goal_example_rollout` · **Item #2** · 🔖 `req_example_choice_001`"
+      },
+      {
+        "tag": "markdown",
+        "content": "请从三个方案中选择一个，卡片会回传结构化选项。"
+      },
+      {
+        "tag": "collapsible_panel",
+        "element_id": "detail_panel",
+        "expanded": false,
+        "header": {
+          "title": {
+            "tag": "markdown",
+            "content": "**查看完整方案 / Diff 详情**"
+          },
+          "vertical_align": "center",
+          "icon": {
+            "tag": "standard_icon",
+            "token": "down-small-ccm_outlined",
+            "size": "16px 16px"
+          },
+          "icon_position": "right",
+          "icon_expanded_angle": -180
+        },
+        "border": {
+          "color": "grey",
+          "corner_radius": "5px"
+        },
+        "elements": [
+          {
+            "tag": "markdown",
+            "content": "- **方案 A**：灰度 10% 流量\n- **方案 B**：全量发布\n- **方案 C**：仅夜间窗口发布"
+          }
+        ]
+      },
+      {
+        "tag": "markdown",
+        "content": "**⏳ 已提交：方案 B**\n\n14:32 · 正在通知 Agent…"
+      }
+    ]
+  }
+}
+```
+
+## 6. 已决策锁定卡片（零交互组件）
+
+Rendered by `renderResolvedDecisionCard()` after delivery is confirmed.
+
+```json
+{
+  "schema": "2.0",
+  "config": {
+    "wide_screen_mode": true,
+    "update_multi": true
+  },
+  "header": {
+    "title": {
+      "tag": "plain_text",
+      "content": "[已决策 · assistant] 选择本周发布方案"
+    },
+    "template": "green"
+  },
+  "body": {
+    "elements": [
+      {
+        "tag": "markdown",
+        "content": "**Goal** `goal_example_rollout` · **Item #2** · 🔖 `req_example_choice_001`"
+      },
+      {
+        "tag": "markdown",
+        "content": "请从三个方案中选择一个，卡片会回传结构化选项。"
+      },
+      {
+        "tag": "collapsible_panel",
+        "element_id": "detail_panel",
+        "expanded": false,
+        "header": {
+          "title": {
+            "tag": "markdown",
+            "content": "**查看完整方案 / Diff 详情**"
+          },
+          "vertical_align": "center",
+          "icon": {
+            "tag": "standard_icon",
+            "token": "down-small-ccm_outlined",
+            "size": "16px 16px"
+          },
+          "icon_position": "right",
+          "icon_expanded_angle": -180
+        },
+        "border": {
+          "color": "grey",
+          "corner_radius": "5px"
+        },
+        "elements": [
+          {
+            "tag": "markdown",
+            "content": "- **方案 A**：灰度 10% 流量\n- **方案 B**：全量发布\n- **方案 C**：仅夜间窗口发布"
+          }
+        ]
+      },
+      {
+        "tag": "markdown",
+        "content": "**✅ 已选择：方案 B**\n\n14:32 · 由你确认\n\n💬 备注：按方案 B 全量发布，注意观察错误率。"
+      }
+    ]
+  }
+}
+```
+
+## 7. 已失效锁定卡片（零交互组件）
+
+Rendered by `renderExpiredDecisionCard()` for expired or already-invalid decisions.
+
+```json
+{
+  "schema": "2.0",
+  "config": {
+    "wide_screen_mode": true,
+    "update_multi": true
+  },
+  "header": {
+    "title": {
+      "tag": "plain_text",
+      "content": "[已失效 · assistant] 批准发布 v1.2.0"
+    },
+    "template": "grey"
+  },
+  "body": {
+    "elements": [
+      {
+        "tag": "markdown",
+        "content": "**Goal** `goal_example_release` · **Item #1** · 🔖 `req_example_approval_001`"
+      },
+      {
+        "tag": "markdown",
+        "content": "发布前检查已通过，等待你的批准。"
+      },
+      {
+        "tag": "collapsible_panel",
+        "element_id": "detail_panel",
+        "expanded": false,
+        "header": {
+          "title": {
+            "tag": "markdown",
+            "content": "**查看完整方案 / Diff 详情**"
+          },
+          "vertical_align": "center",
+          "icon": {
+            "tag": "standard_icon",
+            "token": "down-small-ccm_outlined",
+            "size": "16px 16px"
+          },
+          "icon_position": "right",
+          "icon_expanded_angle": -180
+        },
+        "border": {
+          "color": "grey",
+          "corner_radius": "5px"
+        },
+        "elements": [
+          {
+            "tag": "markdown",
+            "content": "### 变更摘要\n\n- 新增决策卡片渲染器\n- 修复移动端按钮挤压\n\n### 测试\n\n- 242 tests passed"
+          }
+        ]
+      },
+      {
+        "tag": "markdown",
+        "content": "**⚠️ 该决策已处理或已失效**\n\n已超过决策有效期 · 2026-12-16 12:00 UTC"
+      }
+    ]
+  }
+}
+```

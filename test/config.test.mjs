@@ -1,0 +1,338 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  ConfigError,
+  describeConfig,
+  loadConfig,
+  parseEnvFile,
+  redactUrl,
+  resolveEnvFilePath,
+} from '../src/config.mjs';
+
+function tempDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-config-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function writeEnv(dir, contents) {
+  const file = path.join(dir, '.env');
+  fs.writeFileSync(file, contents, 'utf8');
+  return file;
+}
+
+const BASE_ENV = `LARK_APP_ID=cli_test_app
+LARK_APP_SECRET=super-secret-value
+AGENT_WEBHOOK_URL=https://agent.example.com/api/hooks/lark/very-secret-token
+`;
+
+test('parseEnvFile handles comments, quotes, export and CRLF', () => {
+  const parsed = parseEnvFile(
+    [
+      '# comment',
+      '',
+      'export LARK_APP_ID=cli_123',
+      'LARK_APP_SECRET="line1\\nline2"',
+      "AGENT_ACK_EMOJI='OK'",
+      'LOG_LEVEL=warn # inline comment',
+      'INVALID LINE',
+      '1BAD=value',
+    ].join('\r\n'),
+  );
+
+  assert.equal(parsed.LARK_APP_ID, 'cli_123');
+  assert.equal(parsed.LARK_APP_SECRET, 'line1\nline2');
+  assert.equal(parsed.AGENT_ACK_EMOJI, 'OK');
+  assert.equal(parsed.LOG_LEVEL, 'warn');
+  assert.equal(parsed['INVALID LINE'], undefined);
+  assert.equal(parsed['1BAD'], undefined);
+});
+
+test('parseEnvFile keeps # inside quoted values', () => {
+  const parsed = parseEnvFile('A="value # not a comment"\nB=value#part\n');
+  assert.equal(parsed.A, 'value # not a comment');
+  assert.equal(parsed.B, 'value#part');
+});
+
+test('resolveEnvFilePath prefers explicit path and rejects missing explicit file', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(dir, BASE_ENV);
+
+  assert.equal(resolveEnvFilePath({ explicitPath: envFile, env: {} }), envFile);
+  assert.throws(
+    () => resolveEnvFilePath({ explicitPath: path.join(dir, 'missing.env'), env: {} }),
+    (error) => error instanceof ConfigError && /not found/.test(error.message),
+  );
+});
+
+test('resolveEnvFilePath uses AGENT_ENV_FILE, legacy vars, then package .env', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(dir, BASE_ENV);
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-root-'));
+  t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(rootDir, '.env'), 'X=1\n');
+
+  assert.equal(
+    resolveEnvFilePath({
+      env: { AGENT_ENV_FILE: envFile },
+      packageRoot: rootDir,
+    }),
+    envFile,
+  );
+  assert.equal(
+    resolveEnvFilePath({
+      env: { FEISHU_BRIDGE_ENV_FILE: envFile },
+      packageRoot: rootDir,
+    }),
+    envFile,
+  );
+  assert.equal(
+    resolveEnvFilePath({
+      env: { AGENT_ENV_FILE: path.join(dir, 'nope.env') },
+      packageRoot: rootDir,
+    }),
+    path.join(rootDir, '.env'),
+  );
+});
+
+test('loadConfig loads required values and generic defaults', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(dir, BASE_ENV);
+  const config = loadConfig({ env: {}, envFile });
+
+  assert.equal(config.appId, 'cli_test_app');
+  assert.equal(config.appSecret, 'super-secret-value');
+  assert.equal(config.webhookUrl, 'https://agent.example.com/api/hooks/lark/very-secret-token');
+  assert.equal(config.webhookDisplay, 'https://agent.example.com/...');
+  assert.equal(config.webhookFormat, 'generic');
+  assert.deepEqual(config.allowedOpenIds, []);
+  assert.deepEqual(config.allowedChatIds, []);
+  assert.equal(config.groupRequireMention, true);
+  assert.equal(config.ackEmoji, '');
+  assert.equal(config.logLevel, 'info');
+  assert.equal(config.targetLabel, 'Agent');
+  assert.equal(config.webhookTimeoutMs, 15_000);
+  assert.equal(config.envFile, envFile);
+  assert.match(config.hitlStorePath, /\.runtime[\\/]hitl-requests\.json$/);
+});
+
+test('FEISHU_* variables remain backward-compatible fallbacks', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(
+    dir,
+    `FEISHU_APP_ID=cli_legacy
+FEISHU_APP_SECRET=legacy-secret
+AGENT_WEBHOOK_URL=https://agent.example.com/hook/token
+FEISHU_ALLOWED_OPEN_IDS=ou_a,ou_b
+FEISHU_GROUP_REQUIRE_MENTION=false
+FEISHU_ACK_EMOJI=OK
+FEISHU_HITL_STORE=${path.join(dir, 'legacy-store.json')}
+`,
+  );
+  const config = loadConfig({ env: {}, envFile });
+
+  assert.equal(config.appId, 'cli_legacy');
+  assert.equal(config.appSecret, 'legacy-secret');
+  assert.deepEqual(config.allowedOpenIds, ['ou_a', 'ou_b']);
+  assert.equal(config.groupRequireMention, false);
+  assert.equal(config.ackEmoji, 'OK');
+  assert.equal(config.hitlStorePath, path.join(dir, 'legacy-store.json'));
+});
+
+test('process environment overrides env-file values', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(dir, BASE_ENV);
+  const config = loadConfig({
+    env: {
+      LARK_APP_ID: 'cli_from_env',
+      LARK_APP_SECRET: 'env-secret',
+      AGENT_WEBHOOK_URL: 'https://env.example.com/hook/token',
+    },
+    envFile,
+  });
+
+  assert.equal(config.appId, 'cli_from_env');
+  assert.equal(config.appSecret, 'env-secret');
+  assert.equal(config.webhookDisplay, 'https://env.example.com/...');
+});
+
+test('empty process environment values fall back to the env file', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(dir, BASE_ENV);
+  const config = loadConfig({
+    env: { LARK_APP_ID: '', LARK_APP_SECRET: '   ' },
+    envFile,
+  });
+
+  assert.equal(config.appId, 'cli_test_app');
+  assert.equal(config.appSecret, 'super-secret-value');
+});
+
+test('loadConfig parses webhook format, target label and allowlists', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(
+    dir,
+    `${BASE_ENV}AGENT_WEBHOOK_FORMAT=orca-inbound
+AGENT_TARGET_LABEL=My Agent
+ALLOWED_USER_IDS=ou_a, ou_b ,,ou_a
+ALLOWED_CHAT_IDS=oc_chat_1, oc_chat_2
+`,
+  );
+  const config = loadConfig({ env: {}, envFile });
+
+  assert.equal(config.webhookFormat, 'orca-inbound');
+  assert.equal(config.targetLabel, 'My Agent');
+  assert.deepEqual(config.allowedOpenIds, ['ou_a', 'ou_b']);
+  assert.deepEqual(config.allowedChatIds, ['oc_chat_1', 'oc_chat_2']);
+});
+
+test('loadConfig fails closed on missing or invalid required values', (t) => {
+  const dir = tempDir(t);
+
+  const missingAppId = writeEnv(
+    dir,
+    'LARK_APP_SECRET=s\nAGENT_WEBHOOK_URL=https://x.example/hook\n',
+  );
+  assert.throws(
+    () => loadConfig({ env: {}, envFile: missingAppId }),
+    (error) =>
+      error instanceof ConfigError &&
+      /LARK_APP_ID|FEISHU_APP_ID/.test(error.message),
+  );
+
+  const missingSecret = writeEnv(
+    dir,
+    'LARK_APP_ID=cli_x\nAGENT_WEBHOOK_URL=https://x.example/hook\n',
+  );
+  assert.throws(
+    () => loadConfig({ env: {}, envFile: missingSecret }),
+    (error) =>
+      error instanceof ConfigError &&
+      /LARK_APP_SECRET|FEISHU_APP_SECRET/.test(error.message),
+  );
+
+  const missingWebhook = writeEnv(dir, 'LARK_APP_ID=cli_x\nLARK_APP_SECRET=s\n');
+  assert.throws(
+    () => loadConfig({ env: {}, envFile: missingWebhook }),
+    (error) => error instanceof ConfigError && /AGENT_WEBHOOK_URL/.test(error.message),
+  );
+
+  const malformedWebhook = writeEnv(
+    dir,
+    'LARK_APP_ID=cli_x\nLARK_APP_SECRET=s\nAGENT_WEBHOOK_URL=not-a-url\n',
+  );
+  assert.throws(
+    () => loadConfig({ env: {}, envFile: malformedWebhook }),
+    (error) => error instanceof ConfigError && /valid absolute URL/.test(error.message),
+  );
+
+  const wrongProtocol = writeEnv(
+    dir,
+    'LARK_APP_ID=cli_x\nLARK_APP_SECRET=s\nAGENT_WEBHOOK_URL=ftp://x.example/hook\n',
+  );
+  assert.throws(
+    () => loadConfig({ env: {}, envFile: wrongProtocol }),
+    (error) =>
+      error instanceof ConfigError && /http:\/\/ or https:\/\//.test(error.message),
+  );
+
+  const badFormat = writeEnv(
+    dir,
+    `${BASE_ENV}AGENT_WEBHOOK_FORMAT=unknown\n`,
+  );
+  assert.throws(
+    () => loadConfig({ env: {}, envFile: badFormat }),
+    (error) =>
+      error instanceof ConfigError && /AGENT_WEBHOOK_FORMAT must be one of/.test(error.message),
+  );
+});
+
+test('config errors never include the secret or full webhook URL', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(
+    dir,
+    'LARK_APP_ID=cli_x\nLARK_APP_SECRET=do-not-leak-me\nAGENT_WEBHOOK_URL=bad-url-with-token\n',
+  );
+  try {
+    loadConfig({ env: {}, envFile });
+    assert.fail('expected ConfigError');
+  } catch (error) {
+    assert.ok(error instanceof ConfigError);
+    assert.equal(error.message.includes('do-not-leak-me'), false);
+    assert.equal(error.message.includes('bad-url-with-token'), false);
+  }
+});
+
+test('AGENT_GROUP_REQUIRE_MENTION parsing fails closed', (t) => {
+  const dir = tempDir(t);
+  const cases = [
+    ['', true],
+    ['true', true],
+    ['TRUE', true],
+    ['1', true],
+    ['false', false],
+    ['0', false],
+    ['no', false],
+    ['off', false],
+    ['unexpected', true],
+  ];
+
+  for (const [value, expected] of cases) {
+    const envFile = writeEnv(
+      dir,
+      `${BASE_ENV}AGENT_GROUP_REQUIRE_MENTION=${value}\n`,
+    );
+    const config = loadConfig({ env: {}, envFile });
+    assert.equal(config.groupRequireMention, expected, `value=${value}`);
+  }
+});
+
+test('LOG_LEVEL and ack emoji are validated/normalized', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(
+    dir,
+    `${BASE_ENV}AGENT_ACK_EMOJI= OnIt \nLOG_LEVEL= DEBUG \nAGENT_ENV_FILE=/tmp/ignored\n`,
+  );
+  const config = loadConfig({ env: {}, envFile });
+  assert.equal(config.ackEmoji, 'OnIt');
+  assert.equal(config.logLevel, 'debug');
+
+  const badLog = writeEnv(dir, `${BASE_ENV}LOG_LEVEL=verbose\n`);
+  assert.throws(
+    () => loadConfig({ env: {}, envFile: badLog }),
+    (error) =>
+      error instanceof ConfigError && /LOG_LEVEL must be one of/.test(error.message),
+  );
+});
+
+test('requireWebhook=false allows outbound CLIs to omit AGENT_WEBHOOK_URL', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(dir, 'LARK_APP_ID=cli_x\nLARK_APP_SECRET=s\n');
+  const config = loadConfig({ env: {}, envFile, requireWebhook: false });
+  assert.equal(config.webhookUrl, '');
+  assert.equal(config.webhookDisplay, '');
+});
+
+test('redactUrl keeps only the origin', () => {
+  assert.equal(
+    redactUrl('https://open.feishu.cn/open-apis/bot/v2/hook/abc?token=1#frag'),
+    'https://open.feishu.cn/...',
+  );
+  assert.equal(redactUrl('not a url'), '[invalid-url]');
+});
+
+test('describeConfig never exposes secrets', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(dir, BASE_ENV);
+  const config = loadConfig({ env: {}, envFile });
+  const summary = JSON.stringify(describeConfig(config));
+
+  assert.equal(summary.includes('super-secret-value'), false);
+  assert.equal(summary.includes('very-secret-token'), false);
+  assert.equal(summary.includes('https://agent.example.com/...'), true);
+  assert.equal(summary.includes('"webhook_format":"generic"'), true);
+});

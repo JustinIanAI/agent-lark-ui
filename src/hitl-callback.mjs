@@ -1,0 +1,456 @@
+/**
+ * Universal `card.action.trigger` handler for `agent_hitl_v1` (and the legacy
+ * `orca_hitl_v1` alias).
+ *
+ * Feishu enforces a hard ~3s response deadline on card callbacks; missing it
+ * surfaces as error `200672`. The handler therefore runs a fast-ACK design:
+ *
+ *   synchronous (<50ms): allowlist -> dedupe -> state check -> atomic
+ *   `processing` reservation -> return a locked "submitted" card.
+ *
+ *   background: forward to the configured webhook, then atomically commit
+ *   `resolved` (or roll back to `pending` on failure) and patch the card.
+ *
+ * Every return value is a strict Feishu callback object `{ toast?, card? }`;
+ * custom keys such as `status` are never serialized back to Feishu.
+ */
+
+import {
+  parseActionValue,
+  PROTOCOL_VERSION,
+  SUPPORTED_PROTOCOLS,
+} from './hitl-protocol.mjs';
+import {
+  renderDecisionCard,
+  renderExpiredDecisionCard,
+  renderProcessingDecisionCard,
+  renderResolvedDecisionCard,
+} from './hitl-card.mjs';
+
+const MAX_INPUT_CHARS = 2000;
+
+function str(value) {
+  return typeof value === 'string' ? value : '';
+}
+
+function allowlistFor(config) {
+  if (Array.isArray(config?.allowedSenderOpenIds)) {
+    return config.allowedSenderOpenIds;
+  }
+  if (Array.isArray(config?.allowedOpenIds)) return config.allowedOpenIds;
+  return [];
+}
+
+function toast(type, content) {
+  return { toast: { type, content } };
+}
+
+function rawCard(card) {
+  return { type: 'raw', data: card };
+}
+
+function extractChoiceId(value, action) {
+  if (typeof value?.choice_id === 'string' && value.choice_id.trim() !== '') {
+    return value.choice_id.trim();
+  }
+  const formValue =
+    action?.form_value && typeof action.form_value === 'object'
+      ? action.form_value
+      : null;
+  if (formValue) {
+    const field =
+      typeof value?.select_field === 'string' && value.select_field
+        ? value.select_field
+        : 'selected_choice';
+    const selected = formValue[field];
+    if (typeof selected === 'string' && selected.trim() !== '') {
+      return selected.trim();
+    }
+    if (
+      typeof formValue.selected_choice === 'string' &&
+      formValue.selected_choice.trim() !== ''
+    ) {
+      return formValue.selected_choice.trim();
+    }
+  }
+  if (typeof action?.option === 'string' && action.option.trim() !== '') {
+    return action.option.trim();
+  }
+  if (Array.isArray(action?.options)) {
+    const first = action.options.find(
+      (entry) => typeof entry === 'string' && entry.trim() !== '',
+    );
+    if (first) return first.trim();
+  }
+  return '';
+}
+
+function extractInputText(action) {
+  const formValue =
+    action?.form_value && typeof action.form_value === 'object'
+      ? action.form_value
+      : null;
+  let raw = '';
+  if (formValue && typeof formValue.remark === 'string') {
+    raw = formValue.remark;
+  } else if (typeof action?.input_value === 'string') {
+    raw = action.input_value;
+  }
+  return raw.trim().slice(0, MAX_INPUT_CHARS);
+}
+
+function resolvedResponse(record, content) {
+  return {
+    toast: { type: 'warning', content },
+    card: rawCard(renderResolvedDecisionCard(record.request, record.resolution)),
+  };
+}
+
+function expiredResponse(record, content, at) {
+  return {
+    toast: { type: 'warning', content },
+    card: rawCard(
+      renderExpiredDecisionCard(record.request, {
+        reason: record.expired_reason ?? '该决策已超过有效期',
+        at,
+      }),
+    ),
+  };
+}
+
+function processingResponse(request, processing, content) {
+  return {
+    toast: { type: 'info', content },
+    card: rawCard(
+      renderProcessingDecisionCard(request, {
+        choice_label: processing?.choice_label ?? '所选项',
+        at: processing?.started_at,
+      }),
+    ),
+  };
+}
+
+/**
+ * @param {object} params
+ * @param {Readonly<object>} params.config
+ * @param {{checkAndAddMany?: Function}} [params.dedupe]
+ * @param {import('./hitl-store.mjs').HitlRequestStore} params.hitlStore
+ * @param {(payload: object) => Promise<{ok?: boolean, error?: string}>} params.forwardToWebhook
+ * @param {(args: {messageId: string, card: object}) => Promise<unknown>} [params.patchCard]
+ * @param {object} [params.logger]
+ * @param {() => string} [params.now]
+ */
+export function createCardActionHandler({
+  config,
+  dedupe,
+  hitlStore,
+  forwardToWebhook,
+  patchCard = null,
+  logger,
+  now = () => new Date().toISOString(),
+}) {
+  const pending = new Set();
+  let idleWaiters = [];
+
+  const settle = (task) => {
+    pending.delete(task);
+    if (pending.size === 0) {
+      const waiters = idleWaiters;
+      idleWaiters = [];
+      for (const resolve of waiters) resolve();
+    }
+  };
+
+  const track = (task) => {
+    pending.add(task);
+    task.then(
+      () => settle(task),
+      () => settle(task),
+    );
+    return task;
+  };
+
+  const safePatch = async (messageId, card) => {
+    if (typeof patchCard !== 'function' || !messageId) return;
+    try {
+      await patchCard({ messageId, card });
+    } catch (error) {
+      logger?.warn?.('Feishu card patch failed (non-fatal)', {
+        message_id: messageId,
+        error,
+      });
+    }
+  };
+
+  const targetLabel =
+    (typeof config?.targetLabel === 'string' && config.targetLabel.trim()) ||
+    'Agent';
+
+  const deliverInBackground = async ({
+    request,
+    option,
+    payload,
+    messageId,
+    chatId,
+    resolution,
+  }) => {
+    let delivery;
+    try {
+      delivery = await forwardToWebhook(payload, { messageId, chatId });
+    } catch (error) {
+      delivery = { ok: false, error: error?.message ?? String(error) };
+    }
+
+    if (!delivery || delivery.ok !== true) {
+      const rolled = hitlStore.rollbackPending(request.request_id, {
+        reason: delivery?.error ?? 'unknown delivery failure',
+      });
+      logger?.error?.(
+        'Failed to forward card action to webhook; request rolled back to pending',
+        {
+          request_id: request.request_id,
+          choice_id: option.id,
+          error: delivery?.error ?? 'unknown delivery failure',
+          rollback: rolled.ok ? 'pending' : rolled.reason,
+        },
+      );
+      if (rolled.ok) {
+        await safePatch(
+          messageId,
+          renderDecisionCard(request, {
+            notice: `⚠️ 投递 ${targetLabel} 失败，请点击重试`,
+          }),
+        );
+      }
+      return;
+    }
+
+    const committed = hitlStore.commitResolved(request.request_id, resolution);
+    if (!committed.ok) {
+      const record = committed.record ?? hitlStore.get(request.request_id);
+      logger?.warn?.('Card action webhook delivered but commit was refused', {
+        request_id: request.request_id,
+        reason: committed.reason,
+        status: record?.status ?? null,
+      });
+      if (record?.status === 'resolved' && record.resolution) {
+        await safePatch(
+          messageId,
+          renderResolvedDecisionCard(record.request, record.resolution),
+        );
+      } else if (record?.status === 'expired') {
+        await safePatch(
+          messageId,
+          renderExpiredDecisionCard(record.request, {
+            reason: record.expired_reason,
+            at: resolution.resolved_at,
+          }),
+        );
+      }
+      return;
+    }
+
+    logger?.info?.('Resolved agent_hitl_v1 decision', {
+      request_id: request.request_id,
+      choice_id: option.id,
+      operator_open_id: resolution.operator_id,
+      event_id: resolution.event_id,
+    });
+    await safePatch(
+      messageId,
+      renderResolvedDecisionCard(request, resolution),
+    );
+  };
+
+  async function handleCardAction(data) {
+    const event = data?.event ?? data ?? {};
+    const action = event.action ?? {};
+    const operatorOpenId = str(event.operator?.open_id);
+    const value = action.value ?? {};
+    const requestId = str(value.request_id);
+    const eventId = str(data?.header?.event_id) || str(data?.event_id) || '';
+
+    // 1. Fail-closed operator allowlist. Never touches the store or webhook.
+    const allowlist = allowlistFor(config);
+    if (
+      allowlist.length === 0 ||
+      !operatorOpenId ||
+      !allowlist.includes(operatorOpenId)
+    ) {
+      logger?.warn?.(
+        'Feishu card action rejected: operator is not in ALLOWED_USER_IDS',
+        {
+          operator_open_id: operatorOpenId || '(unknown)',
+          request_id: requestId || '(unknown)',
+          event_id: eventId || null,
+          reason: allowlist.length === 0 ? 'empty_allowlist' : 'not_allowlisted',
+        },
+      );
+      return toast('warning', '无权限操作此决策卡片');
+    }
+
+    // 2. Protocol validation (agent_hitl_v1 or legacy orca_hitl_v1).
+    const parsedValue = parseActionValue(value);
+    if (
+      !parsedValue &&
+      value &&
+      typeof value === 'object' &&
+      !SUPPORTED_PROTOCOLS.has(value.protocol)
+    ) {
+      logger?.warn?.('Feishu card action rejected: unsupported protocol', {
+        protocol: value.protocol ?? null,
+        request_id: requestId || '(unknown)',
+        operator_open_id: operatorOpenId,
+      });
+      return toast('error', '无法识别的决策协议');
+    }
+
+    const recordId = parsedValue?.request_id ?? requestId;
+    if (!recordId) return toast('error', '无法识别的决策协议');
+
+    // 3. Local state lookup and idempotency checks (all synchronous).
+    const record = hitlStore.get(recordId);
+    if (!record) {
+      logger?.warn?.('Feishu card action references an unknown request_id', {
+        request_id: recordId,
+        operator_open_id: operatorOpenId,
+        event_id: eventId || null,
+      });
+      return toast('error', '该决策不存在或已失效');
+    }
+
+    let duplicate = false;
+    if (dedupe && typeof dedupe.checkAndAddMany === 'function' && eventId) {
+      duplicate = !dedupe.checkAndAddMany([`card:${eventId}`]);
+    }
+
+    if (record.status === 'resolved') {
+      return resolvedResponse(record, '该决策已处理');
+    }
+    if (record.status === 'expired' || hitlStore.isExpired(record, now())) {
+      let current = record;
+      if (record.status !== 'expired') {
+        const marked = hitlStore.markExpired(recordId, '该决策已超过有效期');
+        if (marked.record) current = marked.record;
+      }
+      return expiredResponse(current, '该决策已处理或已失效', now());
+    }
+    if (record.status === 'processing') {
+      return processingResponse(
+        record.request,
+        record.processing,
+        '⏳ 正在处理中，请勿重复点击',
+      );
+    }
+    if (duplicate) {
+      return toast('warning', '该操作正在处理中，请稍候');
+    }
+
+    // 4. Parse the selected option from button or form payloads.
+    if (!parsedValue?.choice_id && !action?.form_value) {
+      return toast('error', '无法识别的决策协议');
+    }
+    const choiceId = extractChoiceId(parsedValue ?? value, action);
+    if (!choiceId) return toast('error', '请先选择一个选项');
+    const option = (record.request.options ?? []).find(
+      (entry) => entry.id === choiceId,
+    );
+    if (!option) {
+      logger?.warn?.('Feishu card action has an unknown choice_id', {
+        request_id: recordId,
+        choice_id: choiceId,
+        operator_open_id: operatorOpenId,
+      });
+      return toast('error', '选项无效，请刷新卡片后重试');
+    }
+
+    const inputText = extractInputText(action);
+    const triggeredAt = now();
+    const context = event.context ?? {};
+    const messageId =
+      str(context.open_message_id) || str(record.message_id) || '';
+    const chatId = str(context.open_chat_id) || str(record.chat_id) || '';
+    const request = record.request;
+
+    // 5. Atomic in-flight reservation. A second click can never double-deliver.
+    const begun = hitlStore.beginProcessing(recordId, {
+      operator_id: operatorOpenId,
+      event_id: eventId || null,
+      choice_id: option.id,
+      choice_label: option.label,
+      input_text: inputText,
+      started_at: triggeredAt,
+    });
+    if (!begun.ok) {
+      if (begun.reason === 'already_resolved' && begun.record) {
+        return resolvedResponse(begun.record, '该决策已处理');
+      }
+      if (begun.reason === 'expired' && begun.record) {
+        return expiredResponse(begun.record, '该决策已处理或已失效', triggeredAt);
+      }
+      if (begun.reason === 'already_processing' && begun.record) {
+        return processingResponse(
+          begun.record.request,
+          begun.record.processing,
+          '⏳ 正在处理中，请勿重复点击',
+        );
+      }
+      return toast('error', '该决策不存在或已失效');
+    }
+
+    const resolution = {
+      choice_id: option.id,
+      choice_label: option.label,
+      input_text: inputText,
+      operator_id: operatorOpenId,
+      resolved_at: triggeredAt,
+      event_id: eventId || null,
+    };
+    const payload = {
+      event_type: 'card.action.trigger',
+      protocol: PROTOCOL_VERSION,
+      request_id: request.request_id,
+      source_bot: request.source_bot,
+      goal_id: request.goal_id ?? null,
+      item_id: request.item_id ?? null,
+      choice_id: option.id,
+      choice_label: option.label,
+      choice_payload: option.payload ?? null,
+      input_text: inputText,
+      operator_open_id: operatorOpenId,
+      event_id: eventId,
+      triggered_at: triggeredAt,
+    };
+
+    // 6. Fast ACK: return a locked "submitted" card now, deliver in background.
+    track(
+      deliverInBackground({
+        request,
+        option,
+        payload,
+        messageId,
+        chatId,
+        resolution,
+      }),
+    );
+
+    return {
+      toast: { type: 'info', content: `已收到选择，正在同步至 ${targetLabel}…` },
+      card: rawCard(
+        renderProcessingDecisionCard(request, {
+          choice_label: option.label,
+          at: triggeredAt,
+          targetLabel,
+        }),
+      ),
+    };
+  }
+
+  handleCardAction.pending = pending;
+  handleCardAction.waitForIdle = async () => {
+    while (pending.size > 0) {
+      await Promise.allSettled([...pending]);
+    }
+  };
+  return handleCardAction;
+}

@@ -1,0 +1,18 @@
+{
+  "request_id": "req_example_dropdown_001",
+  "source_bot": "assistant",
+  "goal_id": "goal_example_env",
+  "item_id": 3,
+  "kind": "single_choice",
+  "title": "选择发布环境",
+  "summary": "超过 4 个选项时自动切换为 select_static 下拉 + 确认按钮。",
+  "urgency": "normal",
+  "options": [
+    { "id": "env_1", "label": "环境 dev" },
+    { "id": "env_2", "label": "环境 staging" },
+    { "id": "env_3", "label": "环境 canary-1" },
+    { "id": "env_4", "label": "环境 canary-2" },
+    { "id": "env_5", "label": "环境 prod-east" },
+    { "id": "env_6", "label": "环境 prod-west" }
+  ]
+}

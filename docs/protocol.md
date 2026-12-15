@@ -1,0 +1,339 @@
+# HITL Decision Card Protocol — `agent_hitl_v1`
+
+One protocol for every human decision card an AI agent sends to Feishu/Lark:
+the agent produces a `DecisionRequest`, `agent-lark-ui` renders it as a Feishu
+**Card 2.0**, and a click flows back through one `card.action.trigger` handler
+over a single WebSocket long connection.
+
+`agent_hitl_v1` is the primary wire protocol. Incoming button values using the
+legacy `orca_hitl_v1` identifier are accepted seamlessly so existing cards keep
+working; new cards, action values and forwarded events emit `agent_hitl_v1`.
+
+## 1. DecisionRequest schema
+
+```json
+{
+  "request_id": "req_example_approval_001",
+  "source_bot": "assistant",
+  "goal_id": "goal_example_release",
+  "item_id": 1,
+  "kind": "approval",
+  "title": "批准发布 v1.2.0",
+  "summary": "发布前检查已通过，等待你的批准。",
+  "detail_markdown": "### 变更摘要\n- ...",
+  "urgency": "normal",
+  "expires_at": "2026-12-16T12:00:00+08:00",
+  "allow_input": true,
+  "options": [
+    { "id": "approve", "label": "✅ 批准", "style": "primary" },
+    { "id": "reject", "label": "❌ 拒绝", "style": "danger" }
+  ]
+}
+```
+
+| Field | Required | Notes |
+| --- | --- | --- |
+| `request_id` | yes | Globally unique; `[A-Za-z0-9._:-]`, 1–128 chars, starts alphanumeric. Used for callback matching and idempotent dedupe. |
+| `source_bot` | yes | Free string identifying the producing agent (≤ 64 chars). |
+| `goal_id` | no | string \| null. |
+| `item_id` | no | string \| number \| null. |
+| `kind` | yes | `approval` \| `single_choice` \| `action_trigger`. |
+| `title` | yes | ≤ 200 chars. |
+| `summary` | yes | 3-second readable summary, ≤ 4000 chars. |
+| `detail_markdown` | no | Long spec/diff; folded into a Card 2.0 `collapsible_panel` (`expanded: false`). |
+| `urgency` | no | `normal` (default) \| `warning` \| `critical`. |
+| `expires_at` | no | ISO-8601 timestamp with timezone. |
+| `allow_input` | no | Boolean. Defaults to `true` for `approval`, otherwise `false`. |
+| `options` | per kind | `Array<{ id, label, style?, payload? }>`, unique ids, `style` ∈ `primary` \| `danger` \| `default`. |
+
+Option rules:
+
+- `approval`: `options` may be omitted → defaults to
+  `[{ id: "approve", label: "✅ 批准", style: "primary" },
+  { id: "reject", label: "❌ 拒绝", style: "danger" }]`.
+  A third button (e.g. `{ id: "revise", label: "✏️ 需修改" }`) is supported (2–4 options).
+- `single_choice`: non-empty `options` required. `≤ 4` → button row; `> 4` →
+  Card 2.0 `form` with `select_static` dropdown + confirm button.
+- `action_trigger`: non-empty `options` required → quick-trigger buttons.
+- When `kind === "approval"` and `allow_input !== false`, approve/reject buttons
+  live in a `form` with an optional `remark` input, so routine approve/reject is
+  still one click and a remark rides along in the same submit.
+
+Unknown fields are rejected (fail-closed).
+
+## 2. Card 2.0 rendering
+
+`renderDecisionCard(request)` produces `{ schema: "2.0", config, header, body }`:
+
+- Header title: `[待决策 · {source_bot}] {title}`.
+- Header `template`:
+  - `action_trigger` or `urgency === "critical"` → `"red"`
+  - `approval` or `urgency === "warning"` → `"orange"`
+  - `single_choice` / default → `"blue"`
+- Body: metadata line (`Goal`, `Item #n`, short `request_id`) + `summary`
+  markdown, optional `collapsible_panel` detail, then controls.
+- Button rows use `column_set` with `flex_mode: "flow"`,
+  `horizontal_align: "left"`, `horizontal_spacing: "8px"` and `width: "auto"`
+  columns; each button inside a row uses `width: "default"` so mobile narrow
+  screens wrap/flow instead of squeezing fixed-width columns. The sole submit
+  button inside the `> 4` option `select_static` form keeps `width: "fill"`.
+- Locked views (all with **zero** interactive components):
+  - `renderProcessingDecisionCard(request, { choice_label, at, targetLabel })` —
+    returned by the fast ACK while the webhook is in flight; banner
+    `⏳ 已提交：{choice_label}` and `{HH:MM} · 正在通知 {targetLabel}…`
+    (`targetLabel` defaults to `"Agent"`, configurable with
+    `AGENT_TARGET_LABEL`).
+  - `renderResolvedDecisionCard(request, resolution)` — header `green`
+    (or `grey` for reject/danger), banner
+    `✅ 已选择：{choice_label}` plus timestamp, `由你确认` and optional remark.
+  - `renderExpiredDecisionCard(request, { reason, at })` — header `grey`,
+    banner `⚠️ 该决策已处理或已失效`.
+  - `renderDecisionCard(request, { notice })` — live/clickable card with an
+    optional banner such as `⚠️ 投递 Agent 失败，请点击重试`.
+
+Generated JSON examples for all kinds, the `> 4` select variant, locked and
+expired variants live in [`card-previews.md`](./card-previews.md).
+
+### Action value embedded in every button
+
+```json
+{
+  "protocol": "agent_hitl_v1",
+  "request_id": "req_example_approval_001",
+  "choice_id": "approve",
+  "source_bot": "assistant",
+  "item_id": 1,
+  "goal_id": "goal_example_release"
+}
+```
+
+`item_id` / `goal_id` are omitted when absent. Outside a form the same object
+is attached both as `button.value` and `button.behaviors[{ type: "callback" }]`.
+Inside a form the submit button carries `name` + `form_action_type: "submit"`
+and `value`; the selected option arrives in
+`event.action.form_value.selected_choice` and the remark in
+`event.action.form_value.remark`.
+
+### Protocol compatibility
+
+`parseActionValue` accepts both:
+
+- `agent_hitl_v1` — primary protocol version emitted by this release;
+- `orca_hitl_v1` — legacy alias, accepted on inbound callbacks and form
+  submissions so cards sent by earlier versions resolve without re-rendering.
+
+## 3. Callback loop (`card.action.trigger`)
+
+Feishu enforces a hard **~3s** response deadline on `card.action.trigger`;
+missing it surfaces as error **`200672`**. The handler therefore uses a
+**fast-ACK + background delivery** architecture.
+
+`startBridge()` registers both `im.message.receive_v1` and
+`card.action.trigger` on the same `@larksuiteoapi/node-sdk` `WSClient` /
+`EventDispatcher` (one long connection).
+
+### Synchronous path (<50ms, never awaits the webhook or patch)
+
+1. **Operator allowlist** (`ALLOWED_USER_IDS`, exposed as
+   `config.allowedSenderOpenIds`): empty allowlist or unknown operator →
+   silently rejected with a strict Feishu response
+   `{ toast: { type: "warning", content: "无权限操作此决策卡片" } }` — no card
+   mutation, no webhook, no store write — plus a structured `warn` audit log
+   carrying `operator_open_id` + `request_id`.
+2. **Protocol validation**: `action.value.protocol` must be `agent_hitl_v1` or
+   the legacy `orca_hitl_v1`.
+3. **State lookup** (`HitlRequestStore` by `request_id`):
+   - `resolved` → webhook NOT called; returns locked resolved card + warning.
+   - expired → record marked expired; returns expired card + warning.
+   - `processing` → idempotent fast ACK: `⏳ 正在处理中，请勿重复点击` +
+     processing card. **No second webhook delivery, ever.**
+   - duplicate `event_id` while pending → warning toast only.
+   - unknown request / choice / protocol → error toast.
+4. **Atomic reservation**: `hitlStore.beginProcessing(...)` moves
+   `pending → processing` exactly once. A concurrent double click loses this
+   race and gets `already_processing` without touching the webhook.
+5. **Return immediately** with a legal Card 2.0 callback response:
+
+   ```json
+   {
+     "toast": { "type": "info", "content": "已收到选择，正在同步至 Agent…" },
+     "card": { "type": "raw", "data": { "...processing card, zero buttons..." } }
+   }
+   ```
+
+### Background delivery (tracked promise)
+
+The handler starts a tracked background task and exposes
+`handler.waitForIdle()` / `handler.pending` for tests and graceful shutdown.
+
+1. `forwardToWebhook(payload, { messageId, chatId })` runs in the background.
+2. On `ok: true`: `hitlStore.commitResolved(...)` atomically advances
+   `processing → resolved`, then `patchCard` updates the original message to the
+   final locked card.
+3. On failure/throw: `hitlStore.rollbackPending(...)` atomically returns
+   `processing → pending`, then `patchCard` restores the clickable card with
+   `⚠️ 投递 {targetLabel} 失败，请点击重试` so the operator can retry safely.
+
+### Strict Feishu response schema
+
+Every branch — allowed, processing, duplicate, expired, resolved, rejected,
+invalid protocol — returns **only** `{ toast?, card? }`. Custom keys such as
+`status` are never mixed into the value returned to the WSClient, so SDK
+serialization can never fail into `200672`.
+
+### Forwarded payload (default `generic` adapter)
+
+```json
+{
+  "event_type": "card.action.trigger",
+  "protocol": "agent_hitl_v1",
+  "request_id": "req_example_approval_001",
+  "source_bot": "assistant",
+  "goal_id": "goal_example_release",
+  "item_id": 1,
+  "choice_id": "approve",
+  "choice_label": "✅ 批准",
+  "choice_payload": null,
+  "input_text": "LGTM",
+  "operator_open_id": "ou_example_user_001",
+  "event_id": "evt_example_001",
+  "triggered_at": "2026-12-15T14:32:05.000Z"
+}
+```
+
+`messageId` and `chatId` are passed as adapter context rather than mixed into
+the generic payload. See §5 for the optional `orca-inbound` adapter.
+
+### Persistent request store
+
+`src/hitl-store.mjs` (`HitlRequestStore`) keeps a single JSON file (default
+`.runtime/hitl-requests.json`, override with `AGENT_HITL_STORE`). Writes are
+temp-file + `renameSync` atomic with mode `0600`. A corrupt store fails closed
+on startup instead of dropping state.
+
+Because the resident bridge daemon and one-shot senders (`agent-lark-send`,
+custom producers) are separate processes sharing the same file, every store
+entry point (`get`/`list`/`register`/`resolve`/`beginProcessing`/
+`commitResolved`/`rollbackPending`/`markExpired`) calls a hot-sync that stats
+the file (`ino`/`size`/`mtimeMs`). If the file was created or rewritten by
+another process, new `request_id`s are merged in. A local active `processing`
+reservation always wins; otherwise a terminal `resolved` record wins, and any
+remaining conflict resolves by newer `updated_at`. After each atomic persist the
+stat snapshot is refreshed so unchanged files cost only one `stat`.
+
+Record shape:
+
+```json
+{
+  "request_id": "req_example_approval_001",
+  "status": "pending | processing | resolved | expired",
+  "processing": {
+    "operator_id": "ou_example_user_001",
+    "event_id": "evt_example_001",
+    "choice_id": "approve",
+    "choice_label": "✅ 批准",
+    "input_text": "",
+    "started_at": "2026-12-15T14:32:05.000Z"
+  },
+  "last_error": null,
+  "request": { "...DecisionRequest snapshot..." },
+  "message_id": "om_example_msg_001",
+  "chat_id": "oc_example_chat_001",
+  "created_at": "2026-12-15T14:00:00.000Z",
+  "expires_at": "2026-12-16T12:00:00+08:00",
+  "resolution": {
+    "choice_id": "approve",
+    "choice_label": "✅ 批准",
+    "input_text": "LGTM",
+    "operator_id": "ou_example_user_001",
+    "resolved_at": "2026-12-15T14:32:05.000Z",
+    "event_id": "evt_example_001"
+  }
+}
+```
+
+## 4. Sending a decision card
+
+```sh
+# Send one DecisionRequest JSON file as Feishu/Lark Card 2.0
+node bin/agent-lark-send.mjs \
+  --chat-id oc_example_chat_001 \
+  --request examples/approval-request.json \
+  --json
+# -> {"ok":true,"request_id":"...","message_id":"om_...","card_schema":"2.0"}
+
+# Inspect the card JSON without calling Feishu
+node bin/agent-lark-send.mjs \
+  --request examples/single-choice-request.json \
+  --dry-run --json
+
+# Preview into an isolated store (production state untouched)
+node bin/agent-lark-send.mjs --chat-id oc_example_chat_001 \
+  --request examples/approval-request.json \
+  --store /tmp/hitl-preview-store.json --json
+```
+
+The delivered request is persisted into `HitlRequestStore` so the
+`card.action.trigger` callback can match it by `request_id`.
+
+## 5. Webhook adapters
+
+Set `AGENT_WEBHOOK_FORMAT` to choose how outbound payloads are shaped before
+POSTing to `AGENT_WEBHOOK_URL`:
+
+| Format | Behavior |
+| --- | --- |
+| `generic` (default) | Sends the clean structured `agent_hitl_v1` JSON event as-is, both for inbound messages (`event_type: "im.message.receive_v1"`) and card decisions (`event_type: "card.action.trigger"`). |
+| `orca-inbound` | Augments card-action payloads with `sender_open_id` (mirrors `operator_open_id`), `chat_id`, `message_id`, `root_id` (same as `message_id`) and a human-readable `text` summary while keeping all structured `agent_hitl_v1` fields. Inbound messages are mapped to the flat `chat_id`/`chat_type`/`message_id`/`root_id`/`parent_id`/`sender_open_id`/`message_type`/`text`/`received_at` shape expected by pick-field automations. |
+
+The adapter can also be used programmatically:
+
+```js
+import { formatOrcaInboundPayload } from 'agent-lark-ui/adapters/orca-inbound';
+```
+
+## 6. Feishu/Lark Developer Console prerequisites (one-time)
+
+In the Feishu/Lark Open Platform console for the bridge app:
+
+1. **Events & Callbacks → Callback Configuration**: add the **card callback
+   interaction** (`card.action.trigger`) callback and choose **receive
+   callbacks over long connection**. Keep `im.message.receive_v1` on the long
+   connection as well so one `WSClient` receives both events.
+2. **Permissions**: grant `im:message:readonly` (read message content) and the
+   send/reply permissions used by `agent-lark-reply`. Card callback delivery
+   does not need a public webhook URL.
+3. **Version Management & Release**: create and publish a new app version so
+   the callback configuration takes effect.
+4. `ALLOWED_USER_IDS` must contain the operator's `ou_...` open_id — card
+   actions share this allowlist (empty = fail-closed).
+
+## 7. Safe rollout checklist
+
+1. Copy `.env.example` to `.env`, set `LARK_APP_ID`, `LARK_APP_SECRET`,
+   `AGENT_WEBHOOK_URL` and `ALLOWED_USER_IDS`, then `chmod 600 .env`.
+2. Confirm the Feishu console prerequisites in §6 are published.
+3. Start the bridge with `node bin/agent-lark-bridge.mjs` (or your process
+   supervisor of choice). Verify `Feishu/Lark WebSocket connected` appears in
+   the logs.
+4. Send one preview card with an isolated `--store` path first; clicking it
+   should log `Resolved agent_hitl_v1 decision` and forward the structured JSON
+   to your webhook.
+5. Only after the preview card round-trips cleanly should production traffic
+   switch to `agent-lark-send.mjs`.
+
+## 8. Tests
+
+```sh
+npm test
+```
+
+Covers protocol validation (including `agent_hitl_v1` + legacy `orca_hitl_v1`
+compatibility), store atomicity/idempotency/expiry, cross-process hot-sync
+(`storeDaemon` + separate `storeSender`) and concurrent
+`beginProcessing`/`commitResolved`/`rollbackPending` transitions, Card 2.0
+rendering for every kind (including responsive flow button layout) and
+locked/processing view, cross-process card callback delivery, fast-ACK deadlines
+(<200ms against a 5s webhook) and background delivery, strict Feishu callback
+schema, allowlist/dedupe/expiry/rollback behavior, webhook adapters, the send
+and reply CLIs, and all shipped examples.

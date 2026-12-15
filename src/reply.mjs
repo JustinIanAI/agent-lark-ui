@@ -1,0 +1,481 @@
+/**
+ * Outbound replies to Feishu/Lark.
+ *
+ * Reuses the bridge's `.env` (`LARK_APP_ID` / `LARK_APP_SECRET` or the
+ * `FEISHU_*` fallbacks, Feishu domain) and supports both replying to a
+ * message (`im.message.reply`) and sending to a chat (`im.message.create`),
+ * as plain text or an interactive card with a Markdown block.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { loadConfig } from './config.mjs';
+import { createLogger } from './logger.mjs';
+import { createFeishuClient, loadSdk } from './sdk.mjs';
+
+/**
+ * Conservative per-message character cap. Feishu's content limit is about
+ * 30 KB; CJK characters can take 3 bytes each, so 8000 characters stays under
+ * the limit with room for JSON escaping and card markup.
+ */
+export const MAX_MESSAGE_CHARS = 8000;
+
+export class UsageError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'UsageError';
+  }
+}
+
+export class ReplyError extends Error {
+  constructor(message, { cause, delivered = 0, messageIds = [] } = {}) {
+    super(message);
+    this.name = 'ReplyError';
+    this.delivered = delivered;
+    this.messageIds = messageIds;
+    if (cause) this.cause = cause;
+  }
+}
+
+export const REPLY_USAGE = `Usage: agent-lark-reply.mjs (--message-id <om_...> | --chat-id <oc_...>) (--text <string> | --text-file <path|->) [options]
+
+Target (exactly one):
+  --message-id <om_...>   Reply to a Feishu message via im.message.reply
+  --chat-id <oc_...>      Send to a chat via im.message.create
+
+Content (exactly one):
+  --text <string>         Inline reply text
+  --text-file <path|->    Read reply text from a file, or "-" for stdin
+
+Options:
+  --format <text|card>    text (default) or an interactive card with Markdown
+  --env-file <path>       Override the .env file
+  --json                  Print a machine-readable delivery result
+  -h, --help              Show this help
+
+Examples:
+  node bin/agent-lark-reply.mjs --message-id om_xxx --text-file /tmp/reply.md --format card --json
+  printf 'hello' | node bin/agent-lark-reply.mjs --chat-id oc_xxx --text-file -`;
+
+const VALUE_FLAGS = new Set([
+  '--message-id',
+  '--chat-id',
+  '--text',
+  '--text-file',
+  '--format',
+  '--env-file',
+]);
+
+const BOOLEAN_FLAGS = new Set(['--json', '--help', '-h']);
+
+function assertTargetShape(type, id) {
+  const prefix = type === 'message' ? 'om_' : 'oc_';
+  const label = type === 'message' ? '--message-id' : '--chat-id';
+  if (!id.startsWith(prefix)) {
+    throw new UsageError(
+      `${label} must start with "${prefix}" (got "${id}").`,
+    );
+  }
+}
+
+/**
+ * Parse CLI arguments and validate required combinations.
+ *
+ * @param {string[]} argv
+ */
+export function parseReplyArgs(argv) {
+  const opts = {
+    messageId: '',
+    chatId: '',
+    text: undefined,
+    textFile: undefined,
+    format: 'text',
+    envFile: undefined,
+    json: false,
+    help: false,
+  };
+
+  const args = [...argv];
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index];
+    if (typeof token !== 'string' || token === '') {
+      throw new UsageError('Unexpected empty argument.');
+    }
+
+    if (BOOLEAN_FLAGS.has(token)) {
+      if (token === '--json') opts.json = true;
+      else opts.help = true;
+      continue;
+    }
+
+    if (!token.startsWith('--')) {
+      throw new UsageError(`Unexpected argument: ${token}`);
+    }
+
+    const eq = token.indexOf('=');
+    const flag = eq === -1 ? token : token.slice(0, eq);
+    let value = eq === -1 ? undefined : token.slice(eq + 1);
+
+    if (BOOLEAN_FLAGS.has(flag)) {
+      throw new UsageError(`Option ${flag} does not take a value.`);
+    }
+    if (!VALUE_FLAGS.has(flag)) {
+      throw new UsageError(`Unknown option: ${flag}`);
+    }
+
+    if (value === undefined) {
+      index += 1;
+      value = args[index];
+      if (value === undefined || BOOLEAN_FLAGS.has(value) || VALUE_FLAGS.has(value.split('=')[0])) {
+        throw new UsageError(`Missing value for ${flag}.`);
+      }
+    }
+    if (value === '') throw new UsageError(`Empty value for ${flag}.`);
+
+    switch (flag) {
+      case '--message-id':
+        opts.messageId = value;
+        break;
+      case '--chat-id':
+        opts.chatId = value;
+        break;
+      case '--text':
+        opts.text = value;
+        break;
+      case '--text-file':
+        opts.textFile = value;
+        break;
+      case '--format':
+        opts.format = value.toLowerCase();
+        break;
+      case '--env-file':
+        opts.envFile = value;
+        break;
+      default:
+        throw new UsageError(`Unknown option: ${flag}`);
+    }
+  }
+
+  if (opts.help) return opts;
+
+  if (!opts.messageId && !opts.chatId) {
+    throw new UsageError('One of --message-id or --chat-id is required.');
+  }
+  if (opts.messageId && opts.chatId) {
+    throw new UsageError('Use exactly one of --message-id or --chat-id.');
+  }
+  if (opts.messageId) assertTargetShape('message', opts.messageId);
+  if (opts.chatId) assertTargetShape('chat', opts.chatId);
+
+  if (opts.text === undefined && opts.textFile === undefined) {
+    throw new UsageError('One of --text or --text-file is required.');
+  }
+  if (opts.text !== undefined && opts.textFile !== undefined) {
+    throw new UsageError('Use exactly one of --text or --text-file.');
+  }
+
+  if (opts.format !== 'text' && opts.format !== 'card') {
+    throw new UsageError('--format must be "text" or "card".');
+  }
+
+  return opts;
+}
+
+/**
+ * Split text into chunks no longer than `maxChars` code points.
+ *
+ * Prefers line boundaries; a single overlong line is hard-split without
+ * breaking surrogate pairs.
+ *
+ * @param {string} text
+ * @param {number} [maxChars]
+ * @returns {string[]}
+ */
+export function chunkText(text, maxChars = MAX_MESSAGE_CHARS) {
+  if (!Number.isInteger(maxChars) || maxChars < 1) {
+    throw new RangeError('maxChars must be a positive integer.');
+  }
+
+  const normalized = String(text ?? '')
+    .replace(/\r\n/g, '\n')
+    .trim();
+  if (!normalized) return [];
+
+  const chunks = [];
+  let current = '';
+  const flush = () => {
+    if (current.trim() !== '') chunks.push(current.trimEnd());
+    current = '';
+  };
+
+  for (const line of normalized.split('\n')) {
+    let rest = line;
+    while (Array.from(rest).length > maxChars) {
+      flush();
+      const chars = Array.from(rest);
+      chunks.push(chars.slice(0, maxChars).join(''));
+      rest = chars.slice(maxChars).join('');
+    }
+
+    const candidate = current === '' ? rest : `${current}\n${rest}`;
+    if (Array.from(candidate).length <= maxChars) {
+      current = candidate;
+    } else {
+      flush();
+      current = rest;
+    }
+  }
+  flush();
+
+  return chunks;
+}
+
+export function buildTextContent(text) {
+  return JSON.stringify({ text });
+}
+
+/**
+ * Feishu interactive card (v1) with a single Markdown block.
+ */
+export function buildCardContent(markdown) {
+  return JSON.stringify({
+    config: { wide_screen_mode: true },
+    elements: [{ tag: 'markdown', content: markdown }],
+  });
+}
+
+async function readStream(stream) {
+  if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') {
+    throw new ReplyError('stdin is not available for --text-file -.');
+  }
+  let data = '';
+  if (typeof stream.setEncoding === 'function') stream.setEncoding('utf8');
+  for await (const chunk of stream) data += chunk;
+  return data;
+}
+
+/**
+ * Resolve reply text from --text, --text-file, or stdin.
+ */
+export async function resolveReplyText(
+  opts,
+  { stdin = process.stdin, readFile = fs.promises.readFile } = {},
+) {
+  let text;
+  try {
+    if (opts.text !== undefined) {
+      text = opts.text;
+    } else if (opts.textFile === '-') {
+      text = await readStream(stdin);
+    } else {
+      text = await readFile(path.resolve(opts.textFile), 'utf8');
+    }
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      throw new ReplyError(`Text file not found: ${opts.textFile}`);
+    }
+    if (error instanceof ReplyError) throw error;
+    throw new ReplyError(`Cannot read reply text: ${error?.message ?? error}`);
+  }
+
+  if (String(text).trim() === '') {
+    throw new ReplyError('Reply text is empty.');
+  }
+  return String(text);
+}
+
+function scrubSecrets(message, secrets) {
+  let value = String(message);
+  for (const secret of secrets) {
+    if (typeof secret === 'string' && secret.length > 0) {
+      value = value.split(secret).join('[redacted]');
+    }
+  }
+  return value;
+}
+
+async function sendChunk(client, target, msgType, content) {
+  if (target.type === 'message') {
+    return client.im.message.reply({
+      path: { message_id: target.id },
+      data: { msg_type: msgType, content },
+    });
+  }
+  return client.im.message.create({
+    params: { receive_id_type: 'chat_id' },
+    data: { receive_id: target.id, msg_type: msgType, content },
+  });
+}
+
+/**
+ * Send a reply, chunking oversized text.
+ *
+ * @param {object} params
+ * @param {object} params.client Feishu SDK client
+ * @param {{type: 'message'|'chat', id: string}} params.target
+ * @param {string} params.text
+ * @param {'text'|'card'} [params.format]
+ * @param {number} [params.maxChars]
+ * @param {object} [params.logger]
+ * @param {string[]} [params.secrets]
+ */
+export async function deliverReply({
+  client,
+  target,
+  text,
+  format = 'text',
+  maxChars = MAX_MESSAGE_CHARS,
+  logger,
+  secrets = [],
+}) {
+  if (!client?.im?.message?.reply || !client?.im?.message?.create) {
+    throw new ReplyError('Feishu SDK client is not available.');
+  }
+  if (!target || !['message', 'chat'].includes(target.type) || !target.id) {
+    throw new ReplyError('Invalid reply target.');
+  }
+  if (format !== 'text' && format !== 'card') {
+    throw new ReplyError('Invalid reply format.');
+  }
+
+  const chunks = chunkText(text, maxChars);
+  if (chunks.length === 0) throw new ReplyError('Reply text is empty.');
+
+  const msgType = format === 'card' ? 'interactive' : 'text';
+  const messageIds = [];
+
+  for (let index = 0; index < chunks.length; index += 1) {
+    const content =
+      format === 'card'
+        ? buildCardContent(chunks[index])
+        : buildTextContent(chunks[index]);
+
+    let response;
+    try {
+      response = await sendChunk(client, target, msgType, content);
+    } catch (error) {
+      throw new ReplyError(
+        scrubSecrets(
+          `Failed to send chunk ${index + 1}/${chunks.length}: ${error?.message ?? error}`,
+          secrets,
+        ),
+        { cause: error, delivered: index, messageIds },
+      );
+    }
+
+    if (!response || (typeof response.code === 'number' && response.code !== 0)) {
+      const code = response?.code ?? 'unknown';
+      const msg = scrubSecrets(response?.msg ?? 'unknown error', secrets);
+      throw new ReplyError(
+        `Feishu API rejected chunk ${index + 1}/${chunks.length}: code=${code} msg=${msg}`,
+        { delivered: index, messageIds },
+      );
+    }
+
+    const messageId = response?.data?.message_id;
+    if (typeof messageId === 'string' && messageId) messageIds.push(messageId);
+
+    logger?.debug?.('Sent Feishu reply chunk', {
+      chunk: index + 1,
+      total: chunks.length,
+      message_id: messageId ?? null,
+    });
+  }
+
+  return {
+    ok: true,
+    target: { type: target.type, id: target.id },
+    format,
+    chunks: chunks.length,
+    message_ids: messageIds,
+  };
+}
+
+/**
+ * CLI entry point. Returns the process exit code.
+ *
+ * @param {string[]} argv
+ * @param {object} [io] injectable streams/sdk/client for tests
+ */
+export async function main(argv = process.argv.slice(2), io = {}) {
+  const stdout = io.stdout ?? process.stdout;
+  const stderr = io.stderr ?? process.stderr;
+  const stderrWrite = (line) => stderr.write(`${line}\n`);
+
+  let opts;
+  try {
+    opts = parseReplyArgs(argv);
+  } catch (error) {
+    stderrWrite(`agent-lark-reply: ${error.message}`);
+    if (error instanceof UsageError) {
+      stderrWrite('Run with --help for usage.');
+    }
+    return 2;
+  }
+
+  if (opts.help) {
+    stdout.write(`${REPLY_USAGE}\n`);
+    return 0;
+  }
+
+  let config;
+  try {
+    config = loadConfig({
+      env: io.env ?? process.env,
+      envFile: opts.envFile,
+      requireWebhook: false,
+    });
+  } catch (error) {
+    stderrWrite(`agent-lark-reply: ${error.message}`);
+    return 2;
+  }
+
+  const logger = createLogger({
+    level: config.logLevel,
+    secrets: [config.appSecret],
+    sink: {
+      debug: stderrWrite,
+      info: stderrWrite,
+      warn: stderrWrite,
+      error: stderrWrite,
+    },
+  });
+
+  try {
+    const text = await resolveReplyText(opts, {
+      stdin: io.stdin ?? process.stdin,
+      readFile: io.readFile,
+    });
+
+    const sdk = io.sdk ?? (await loadSdk());
+    const client = io.client ?? createFeishuClient(sdk, config);
+    const target = opts.messageId
+      ? { type: 'message', id: opts.messageId }
+      : { type: 'chat', id: opts.chatId };
+
+    const result = await deliverReply({
+      client,
+      target,
+      text,
+      format: opts.format,
+      maxChars: io.maxChars,
+      logger,
+      secrets: [config.appSecret],
+    });
+
+    if (opts.json) {
+      stdout.write(`${JSON.stringify(result)}\n`);
+    } else {
+      const ids = result.message_ids.length
+        ? result.message_ids.join(', ')
+        : '(none returned)';
+      stdout.write(
+        `Sent ${result.chunks} ${result.format} message(s) to ${target.type} ${target.id}. message_ids: ${ids}\n`,
+      );
+    }
+    return 0;
+  } catch (error) {
+    stderrWrite(`agent-lark-reply: ${error.message}`);
+    return error instanceof UsageError ? 2 : 1;
+  }
+}

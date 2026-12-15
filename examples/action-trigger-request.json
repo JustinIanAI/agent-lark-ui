@@ -1,0 +1,14 @@
+{
+  "request_id": "req_example_action_001",
+  "source_bot": "assistant",
+  "goal_id": "goal_example_recovery",
+  "item_id": 4,
+  "kind": "action_trigger",
+  "title": "重试失败的发布任务",
+  "summary": "上一次发布任务因网络超时失败，可直接触发重试。",
+  "urgency": "critical",
+  "options": [
+    { "id": "retry", "label": "🔁 重试", "style": "primary" },
+    { "id": "dismiss", "label": "忽略", "style": "danger" }
+  ]
+}

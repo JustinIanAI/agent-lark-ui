@@ -1,0 +1,338 @@
+/**
+ * Configuration loading for agent-lark-ui.
+ *
+ * Zero external dependencies: a small .env parser keeps the toolkit easy to
+ * audit and avoids pulling in a second runtime dependency.
+ *
+ * Security rules enforced here:
+ *   - Required secrets are validated by presence only; their values never
+ *     appear in error messages.
+ *   - The webhook URL is validated but only exposed through `webhookDisplay`,
+ *     which is redacted to `origin/...`.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { WEBHOOK_FORMATS } from './adapters/webhook.mjs';
+
+/** Package root (`agent-lark-ui`). */
+export const PACKAGE_ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+);
+
+const LOG_LEVELS = new Set(['debug', 'info', 'warn', 'error', 'silent']);
+const FALSE_VALUES = new Set(['false', '0', 'no', 'off']);
+const TRUE_VALUES = new Set(['true', '1', 'yes', 'on']);
+
+export class ConfigError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'ConfigError';
+  }
+}
+
+/**
+ * Parse a dotenv-style file.
+ *
+ * Supports comments, blank lines, `export KEY=value`, single/double quotes,
+ * inline comments for unquoted values, and CRLF line endings.
+ *
+ * @param {string} contents
+ * @returns {Record<string, string>}
+ */
+export function parseEnvFile(contents) {
+  const result = {};
+  const lines = String(contents ?? '').split(/\r?\n/);
+
+  for (const rawLine of lines) {
+    let line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (line.startsWith('export ')) line = line.slice('export '.length).trim();
+
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+
+    const key = line.slice(0, eq).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+
+    let value = line.slice(eq + 1).trim();
+    const quoted =
+      value.length >= 2 &&
+      ((value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'")));
+
+    if (quoted) {
+      const quote = value[0];
+      value = value.slice(1, -1);
+      if (quote === '"') {
+        value = value
+          .replace(/\\n/g, '\n')
+          .replace(/\\r/g, '\r')
+          .replace(/\\t/g, '\t')
+          .replace(/\\"/g, '"')
+          .replace(/\\\\/g, '\\');
+      }
+    } else {
+      // A comment starts at a `#` preceded by whitespace.
+      const comment = value.search(/\s#/);
+      if (comment !== -1) value = value.slice(0, comment).trim();
+    }
+
+    result[key] = value;
+  }
+
+  return result;
+}
+
+/**
+ * Resolve which env file to load.
+ *
+ * Priority:
+ *   1. Explicit `--env-file` / `envFile` argument (must exist)
+ *   2. `AGENT_ENV_FILE`
+ *   3. `FEISHU_BRIDGE_ENV_FILE`
+ *   4. `FEISHU_ENV_FILE`
+ *   5. `<package>/.env`
+ *
+ * @returns {string|null} absolute path, or null when no optional file exists
+ */
+export function resolveEnvFilePath({
+  explicitPath,
+  env = process.env,
+  packageRoot = PACKAGE_ROOT,
+  existsSync = fs.existsSync,
+} = {}) {
+  if (explicitPath !== undefined && explicitPath !== null && explicitPath !== '') {
+    const resolved = path.resolve(String(explicitPath));
+    if (!existsSync(resolved)) {
+      throw new ConfigError(`Env file not found: ${resolved}`);
+    }
+    return resolved;
+  }
+
+  const candidates = [
+    env.AGENT_ENV_FILE,
+    env.FEISHU_BRIDGE_ENV_FILE,
+    env.FEISHU_ENV_FILE,
+    path.join(packageRoot, '.env'),
+  ].filter((candidate) => typeof candidate === 'string' && candidate.trim() !== '');
+
+  for (const candidate of candidates) {
+    const resolved = path.resolve(candidate);
+    if (existsSync(resolved)) return resolved;
+  }
+
+  return null;
+}
+
+/**
+ * Redact a URL to `origin/...` so webhook path/token never lands in logs.
+ *
+ * @param {string} raw
+ * @returns {string}
+ */
+export function redactUrl(raw) {
+  try {
+    const url = new URL(String(raw));
+    return `${url.origin}/...`;
+  } catch {
+    return '[invalid-url]';
+  }
+}
+
+function parseBoolean(raw, fallback) {
+  const value = String(raw ?? '').trim().toLowerCase();
+  if (value === '') return fallback;
+  if (FALSE_VALUES.has(value)) return false;
+  if (TRUE_VALUES.has(value)) return true;
+  // Unknown values fail closed to the safer default.
+  return fallback;
+}
+
+function parseLogLevel(raw) {
+  const value = String(raw ?? '').trim().toLowerCase();
+  if (value === '') return 'info';
+  if (!LOG_LEVELS.has(value)) {
+    throw new ConfigError(
+      'LOG_LEVEL must be one of: debug, info, warn, error, silent.',
+    );
+  }
+  return value;
+}
+
+function parseList(raw) {
+  return Array.from(
+    new Set(
+      String(raw ?? '')
+        .split(',')
+        .map((value) => value.trim())
+        .filter(Boolean),
+    ),
+  );
+}
+
+/**
+ * Load and validate configuration.
+ *
+ * Process environment values win over values from the env file, matching
+ * common dotenv behavior. Empty process-environment values are ignored so an
+ * empty exported variable cannot mask the file value.
+ *
+ * @param {object} [options]
+ * @param {Record<string, string|undefined>} [options.env]
+ * @param {string} [options.envFile] explicit env file path
+ * @param {string} [options.packageRoot]
+ * @param {boolean} [options.requireWebhook] false for the outbound CLI tools
+ * @param {typeof fs.existsSync} [options.existsSync]
+ * @param {(p: string, enc: string) => string} [options.readFileSync]
+ * @returns {Readonly<object>}
+ */
+export function loadConfig({
+  env = process.env,
+  envFile,
+  packageRoot = PACKAGE_ROOT,
+  requireWebhook = true,
+  existsSync = fs.existsSync,
+  readFileSync = fs.readFileSync,
+} = {}) {
+  const resolvedEnvFile = resolveEnvFilePath({
+    explicitPath: envFile,
+    env,
+    packageRoot,
+    existsSync,
+  });
+
+  const fileVars = resolvedEnvFile
+    ? parseEnvFile(readFileSync(resolvedEnvFile, 'utf8'))
+    : {};
+
+  const raw = (key) => {
+    const fromEnv = env[key];
+    if (fromEnv !== undefined && String(fromEnv).trim() !== '') {
+      return String(fromEnv);
+    }
+    return fileVars[key] ?? '';
+  };
+
+  const getAny = (keys) => {
+    for (const key of keys) {
+      const value = raw(key);
+      if (String(value).trim() !== '') return String(value);
+    }
+    return '';
+  };
+
+  const requireValue = (keys, label) => {
+    const value = getAny(keys).trim();
+    if (!value) {
+      throw new ConfigError(
+        `Missing required environment variable: ${label}. Copy .env.example to .env and fill it in.`,
+      );
+    }
+    return value;
+  };
+
+  const appId = requireValue(['LARK_APP_ID', 'FEISHU_APP_ID'], 'LARK_APP_ID (or FEISHU_APP_ID)');
+  const appSecret = requireValue(
+    ['LARK_APP_SECRET', 'FEISHU_APP_SECRET'],
+    'LARK_APP_SECRET (or FEISHU_APP_SECRET)',
+  );
+
+  let webhookUrl = '';
+  if (requireWebhook) {
+    webhookUrl = requireValue(['AGENT_WEBHOOK_URL'], 'AGENT_WEBHOOK_URL');
+    let parsed;
+    try {
+      parsed = new URL(webhookUrl);
+    } catch {
+      throw new ConfigError(
+        'AGENT_WEBHOOK_URL is not a valid absolute URL (expected http:// or https://).',
+      );
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new ConfigError('AGENT_WEBHOOK_URL must use http:// or https://.');
+    }
+  } else {
+    const rawWebhook = raw('AGENT_WEBHOOK_URL').trim();
+    if (rawWebhook) {
+      try {
+        const parsed = new URL(rawWebhook);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          webhookUrl = rawWebhook;
+        }
+      } catch {
+        // The outbound CLIs do not need the webhook; an invalid value is ignored.
+      }
+    }
+  }
+
+  const webhookFormat = (getAny(['AGENT_WEBHOOK_FORMAT', 'WEBHOOK_FORMAT']) || 'generic')
+    .trim()
+    .toLowerCase();
+  if (!WEBHOOK_FORMATS.includes(webhookFormat)) {
+    throw new ConfigError(
+      `AGENT_WEBHOOK_FORMAT must be one of: ${WEBHOOK_FORMATS.join(', ')}.`,
+    );
+  }
+
+  const allowedOpenIds = parseList(
+    getAny(['ALLOWED_USER_IDS', 'ALLOWED_OPEN_IDS', 'FEISHU_ALLOWED_OPEN_IDS']),
+  );
+  const allowedChatIds = parseList(getAny(['ALLOWED_CHAT_IDS']));
+
+  const groupRequireMention = parseBoolean(
+    getAny(['AGENT_GROUP_REQUIRE_MENTION', 'FEISHU_GROUP_REQUIRE_MENTION']),
+    true,
+  );
+
+  const ackEmoji = getAny(['AGENT_ACK_EMOJI', 'FEISHU_ACK_EMOJI']).trim();
+  const logLevel = parseLogLevel(raw('LOG_LEVEL'));
+
+  const hitlStoreRaw = getAny(['AGENT_HITL_STORE', 'FEISHU_HITL_STORE']).trim();
+  const hitlStorePath = path.resolve(
+    hitlStoreRaw || path.join(packageRoot, '.runtime', 'hitl-requests.json'),
+  );
+
+  const targetLabel = raw('AGENT_TARGET_LABEL').trim() || 'Agent';
+
+  return Object.freeze({
+    appId,
+    appSecret,
+    webhookUrl,
+    webhookDisplay: webhookUrl ? redactUrl(webhookUrl) : '',
+    webhookFormat,
+    allowedOpenIds: Object.freeze(allowedOpenIds),
+    // Card-action callbacks use the same operator allowlist.
+    allowedSenderOpenIds: Object.freeze([...allowedOpenIds]),
+    allowedChatIds: Object.freeze(allowedChatIds),
+    groupRequireMention,
+    ackEmoji,
+    logLevel,
+    envFile: resolvedEnvFile,
+    hitlStorePath,
+    targetLabel,
+    webhookTimeoutMs: 15_000,
+  });
+}
+
+/**
+ * Safe startup summary. Never includes secrets or the full webhook URL.
+ */
+export function describeConfig(config) {
+  return {
+    app_id: config.appId,
+    env_file: config.envFile ?? '(none)',
+    webhook: config.webhookDisplay || '(not configured)',
+    webhook_format: config.webhookFormat ?? 'generic',
+    allowed_open_ids: config.allowedOpenIds.length,
+    allowed_chat_ids: config.allowedChatIds?.length ?? 0,
+    group_require_mention: config.groupRequireMention,
+    ack_emoji: config.ackEmoji || '(disabled)',
+    log_level: config.logLevel,
+    target_label: config.targetLabel ?? 'Agent',
+    hitl_store: config.hitlStorePath ?? '(in-memory)',
+  };
+}

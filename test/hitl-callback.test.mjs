@@ -1,0 +1,571 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { performance } from 'node:perf_hooks';
+
+import { createCardActionHandler } from '../src/hitl-callback.mjs';
+import { createLogger } from '../src/logger.mjs';
+import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
+import { HitlRequestStore } from '../src/hitl-store.mjs';
+
+function tmpDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-callback-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function makeConfig(overrides = {}) {
+  return {
+    allowedSenderOpenIds: ['ou_owner'],
+    allowedOpenIds: ['ou_owner'],
+    ...overrides,
+  };
+}
+
+function captureLogger() {
+  const lines = [];
+  const push = (line) => lines.push(line);
+  const logger = createLogger({
+    level: 'debug',
+    now: () => '2026-12-15T00:00:00.000Z',
+    sink: { debug: push, info: push, warn: push, error: push },
+  });
+  return { lines, logger };
+}
+
+function hasInteractive(node) {
+  const tags = new Set(['button', 'form', 'input', 'select_static', 'select_person']);
+  if (Array.isArray(node)) return node.some(hasInteractive);
+  if (!node || typeof node !== 'object') return false;
+  if (tags.has(node.tag)) return true;
+  return Object.values(node).some(hasInteractive);
+}
+
+/**
+ * Feishu accepts only `{ toast?, card? }` from a card.action.trigger handler.
+ * Any custom key (notably `status`) risks a 200672 serialization failure.
+ */
+function assertStrictFeishuResponse(response) {
+  assert.ok(response && typeof response === 'object' && !Array.isArray(response));
+  const keys = Object.keys(response).sort();
+  assert.deepEqual(
+    keys.filter((key) => key !== 'toast' && key !== 'card'),
+    [],
+    `non-Feishu keys leaked: ${keys.join(',')}`,
+  );
+  assert.equal('status' in response, false);
+  assert.ok(keys.includes('toast'));
+  assert.ok(['success', 'info', 'warning', 'error'].includes(response.toast.type));
+  assert.equal(typeof response.toast.content, 'string');
+  assert.ok(response.toast.content.length > 0);
+  if ('card' in response) {
+    assert.equal(response.card.type, 'raw');
+    assert.equal(response.card.data.schema, '2.0');
+  }
+}
+
+function seedStore(t, requestOverrides = {}) {
+  const store = new HitlRequestStore({
+    filePath: path.join(tmpDir(t), 'requests.json'),
+    now: () => new Date('2026-12-15T14:30:00.000Z'),
+  });
+  const request = normalizeDecisionRequest({
+    request_id: 'req_choice_1',
+    source_bot: 'reporter',
+    kind: 'single_choice',
+    title: '选择发布方案',
+    summary: '请选择本周发布方案。',
+    item_id: 17,
+    goal_id: 'goal_feed',
+    options: [
+      { id: 'plan_a', label: '方案 A', style: 'primary' },
+      { id: 'plan_b', label: '方案 B', style: 'default', payload: { variant: 'b' } },
+      { id: 'plan_c', label: '方案 C', style: 'default' },
+    ],
+    ...requestOverrides,
+  });
+  store.register(request, { message_id: 'om_card_1', chat_id: 'oc_chat_1' });
+  return { store, request };
+}
+
+function cardActionEvent({
+  requestId = 'req_choice_1',
+  choiceId = 'plan_b',
+  eventId = 'evt_card_action_1',
+  operator = 'ou_owner',
+  formValue,
+  valueOverrides = {},
+  messageId = 'om_card_1',
+  chatId = 'oc_chat_1',
+} = {}) {
+  const value = {
+    protocol: 'agent_hitl_v1',
+    request_id: requestId,
+    source_bot: 'reporter',
+    ...(choiceId ? { choice_id: choiceId } : {}),
+    ...valueOverrides,
+  };
+  return {
+    schema: '2.0',
+    header: {
+      event_id: eventId,
+      event_type: 'card.action.trigger',
+      create_time: '1765809000000',
+    },
+    event: {
+      operator: { open_id: operator },
+      token: 'card-callback-token',
+      action: {
+        tag: 'button',
+        value,
+        ...(formValue ? { form_value: formValue } : {}),
+      },
+      context: {
+        open_message_id: messageId,
+        open_chat_id: chatId,
+      },
+    },
+  };
+}
+
+function setup(
+  t,
+  { configOverrides = {}, requestOverrides = {}, forwardImpl, patchImpl } = {},
+) {
+  const { store, request } = seedStore(t, requestOverrides);
+  const { lines, logger } = captureLogger();
+  const forwarded = [];
+  const patched = [];
+  const dedupeKeys = new Set();
+  const dedupe = {
+    checkAndAddMany(keys) {
+      const present = keys.filter(Boolean);
+      if (present.some((key) => dedupeKeys.has(key))) return false;
+      present.forEach((key) => dedupeKeys.add(key));
+      return true;
+    },
+  };
+  const forwardedContexts = [];
+  const forwardToWebhook =
+    forwardImpl ??
+    (async (payload, context) => {
+      forwarded.push(payload);
+      forwardedContexts.push(context);
+      return { ok: true };
+    });
+  const handler = createCardActionHandler({
+    config: makeConfig(configOverrides),
+    dedupe,
+    hitlStore: store,
+    forwardToWebhook,
+    patchCard:
+      patchImpl ??
+      (async (args) => {
+        patched.push(args);
+      }),
+    logger,
+    now: () => '2026-12-15T14:32:05.000Z',
+  });
+  return { handler, store, request, forwarded, forwardedContexts, patched, lines, logger };
+}
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+test('fast-ACK: a 5s webhook returns a locked processing card in <200ms', async (t) => {
+  const gate = deferred();
+  const forwarded = [];
+  const patched = [];
+  const { handler, store } = setup(t, {
+    forwardImpl: async (payload) => {
+      forwarded.push(payload);
+      return gate.promise;
+    },
+    patchImpl: async (args) => {
+      patched.push(args);
+    },
+  });
+
+  const started = performance.now();
+  const response = await handler(cardActionEvent());
+  const elapsed = performance.now() - started;
+
+  assert.ok(elapsed < 200, `sync ACK took ${elapsed.toFixed(1)}ms (must be <200ms)`);
+  assertStrictFeishuResponse(response);
+  assert.equal(response.toast.type, 'info');
+  assert.match(response.toast.content, /正在同步至 Agent/);
+  assert.equal(hasInteractive(response.card.data), false);
+  assert.match(JSON.stringify(response.card.data), /⏳ 已提交：方案 B/);
+  assert.equal(forwarded.length, 1);
+  assert.equal(store.get('req_choice_1').status, 'processing');
+  assert.equal(patched.length, 0);
+
+  // A second click while the webhook is still in flight must not re-deliver.
+  const second = await handler(cardActionEvent({ eventId: 'evt_second_click' }));
+  assertStrictFeishuResponse(second);
+  assert.equal(second.toast.type, 'info');
+  assert.match(second.toast.content, /正在处理中|请勿重复点击/);
+  assert.equal(hasInteractive(second.card.data), false);
+  assert.equal(forwarded.length, 1);
+
+  gate.resolve({ ok: true });
+  await handler.waitForIdle();
+
+  const record = store.get('req_choice_1');
+  assert.equal(record.status, 'resolved');
+  assert.equal(record.resolution.choice_id, 'plan_b');
+  assert.equal(record.resolution.choice_label, '方案 B');
+  assert.equal(record.resolution.operator_id, 'ou_owner');
+  assert.equal(record.resolution.event_id, 'evt_card_action_1');
+  assert.equal(record.resolution.resolved_at, '2026-12-15T14:32:05.000Z');
+
+  assert.equal(patched.length, 1);
+  assert.equal(patched[0].messageId, 'om_card_1');
+  assert.equal(patched[0].card.schema, '2.0');
+  assert.equal(hasInteractive(patched[0].card), false);
+  assert.match(JSON.stringify(patched[0].card), /✅ 已选择：方案 B/);
+});
+
+test('fast-ACK payload carries every agent_hitl_v1 field and passes message context', async (t) => {
+  const { handler, forwarded, forwardedContexts } = setup(t);
+  await handler(cardActionEvent());
+  await handler.waitForIdle();
+
+  assert.equal(forwarded.length, 1);
+  assert.deepEqual(forwarded[0], {
+    event_type: 'card.action.trigger',
+    protocol: 'agent_hitl_v1',
+    request_id: 'req_choice_1',
+    source_bot: 'reporter',
+    goal_id: 'goal_feed',
+    item_id: 17,
+    choice_id: 'plan_b',
+    choice_label: '方案 B',
+    choice_payload: { variant: 'b' },
+    input_text: '',
+    operator_open_id: 'ou_owner',
+    event_id: 'evt_card_action_1',
+    triggered_at: '2026-12-15T14:32:05.000Z',
+  });
+  assert.deepEqual(forwardedContexts[0], {
+    messageId: 'om_card_1',
+    chatId: 'oc_chat_1',
+  });
+});
+
+test('legacy orca_hitl_v1 button values are still accepted and resolved', async (t) => {
+  const { handler, forwarded, store } = setup(t);
+  const response = await handler(
+    cardActionEvent({ valueOverrides: { protocol: 'orca_hitl_v1' } }),
+  );
+  assertStrictFeishuResponse(response);
+  await handler.waitForIdle();
+
+  assert.equal(forwarded.length, 1);
+  assert.equal(forwarded[0].protocol, 'agent_hitl_v1');
+  assert.equal(forwarded[0].choice_id, 'plan_b');
+  assert.equal(store.get('req_choice_1').status, 'resolved');
+  assert.equal(store.get('req_choice_1').resolution.choice_id, 'plan_b');
+});
+
+test('processing and retry copy use the configurable target label', async (t) => {
+  let attempts = 0;
+  const { handler, patched } = setup(t, {
+    configOverrides: { targetLabel: 'MyAgent' },
+    forwardImpl: async () => {
+      attempts += 1;
+      return attempts === 1
+        ? { ok: false, error: 'down' }
+        : { ok: true };
+    },
+    patchImpl: async (args) => {
+      patched.push(args);
+    },
+  });
+
+  const response = await handler(cardActionEvent({ eventId: 'evt_label_1' }));
+  assertStrictFeishuResponse(response);
+  assert.match(response.toast.content, /正在同步至 MyAgent/);
+  assert.match(JSON.stringify(response.card.data), /正在通知 MyAgent/);
+  await handler.waitForIdle();
+  assert.match(JSON.stringify(patched[0].card), /⚠️ 投递 MyAgent 失败，请点击重试/);
+});
+
+test('form submit includes the remark in input_text and legacy protocol value', async (t) => {
+  const { handler, forwarded, store } = setup(t, {
+    requestOverrides: { kind: 'approval', options: undefined, allow_input: true },
+  });
+  const response = await handler(
+    cardActionEvent({
+      choiceId: null,
+      valueOverrides: {
+        protocol: 'orca_hitl_v1',
+        request_id: 'req_choice_1',
+        source_bot: 'reporter',
+        select_field: 'selected_choice',
+      },
+      formValue: { selected_choice: 'approve', remark: '同意，注意回滚' },
+    }),
+  );
+  assertStrictFeishuResponse(response);
+  await handler.waitForIdle();
+
+  assert.equal(forwarded.length, 1);
+  assert.equal(forwarded[0].choice_id, 'approve');
+  assert.equal(forwarded[0].choice_label, '✅ 批准');
+  assert.equal(forwarded[0].protocol, 'agent_hitl_v1');
+  assert.equal(forwarded[0].input_text, '同意，注意回滚');
+  assert.equal(store.get('req_choice_1').resolution.input_text, '同意，注意回滚');
+});
+
+test('a redelivered event after resolution returns the locked card once', async (t) => {
+  const { handler, forwarded } = setup(t);
+  await handler(cardActionEvent());
+  await handler.waitForIdle();
+  const second = await handler(cardActionEvent());
+
+  assertStrictFeishuResponse(second);
+  assert.equal(second.toast.type, 'warning');
+  assert.equal(hasInteractive(second.card.data), false);
+  assert.match(JSON.stringify(second.card.data), /✅ 已选择：方案 B/);
+  assert.equal(forwarded.length, 1);
+});
+
+test('a new event on an already-resolved request never re-triggers the webhook', async (t) => {
+  const { handler, forwarded } = setup(t);
+  await handler(cardActionEvent({ eventId: 'evt_first' }));
+  await handler.waitForIdle();
+  const second = await handler(
+    cardActionEvent({ eventId: 'evt_second', choiceId: 'plan_a' }),
+  );
+
+  assertStrictFeishuResponse(second);
+  assert.equal(second.toast.type, 'warning');
+  assert.equal(hasInteractive(second.card.data), false);
+  assert.match(JSON.stringify(second.card.data), /✅ 已选择：方案 B/);
+  assert.equal(forwarded.length, 1);
+});
+
+test('an expired request returns the expired card and never calls the webhook', async (t) => {
+  const { handler, forwarded, store } = setup(t, {
+    requestOverrides: { expires_at: '2026-12-15T14:31:00.000Z' },
+  });
+  const response = await handler(cardActionEvent());
+
+  assertStrictFeishuResponse(response);
+  assert.equal(forwarded.length, 0);
+  assert.equal(response.toast.type, 'warning');
+  assert.equal(hasInteractive(response.card.data), false);
+  assert.match(JSON.stringify(response.card.data), /⚠️ 该决策已处理或已失效/);
+  assert.equal(store.get('req_choice_1').status, 'expired');
+});
+
+test('a non-allowlisted operator gets a strict silent toast plus an audit log', async (t) => {
+  const { handler, forwarded, store, lines } = setup(t);
+  const response = await handler(cardActionEvent({ operator: 'ou_stranger' }));
+
+  assertStrictFeishuResponse(response);
+  assert.deepEqual(Object.keys(response), ['toast']);
+  assert.equal(response.toast.type, 'warning');
+  assert.match(response.toast.content, /无权限/);
+  assert.equal(forwarded.length, 0);
+  assert.equal(store.get('req_choice_1').status, 'pending');
+  assert.equal(JSON.stringify(response).includes('ou_stranger'), false);
+
+  const output = lines.join('\n');
+  assert.match(output, /not in ALLOWED_USER_IDS/);
+  assert.match(output, /ou_stranger/);
+  assert.match(output, /req_choice_1/);
+});
+
+test('an empty allowlist rejects every card action with a strict toast', async (t) => {
+  const { handler, forwarded, store } = setup(t, {
+    configOverrides: { allowedSenderOpenIds: [], allowedOpenIds: [] },
+  });
+  const response = await handler(cardActionEvent());
+  assertStrictFeishuResponse(response);
+  assert.deepEqual(Object.keys(response), ['toast']);
+  assert.equal(forwarded.length, 0);
+  assert.equal(store.get('req_choice_1').status, 'pending');
+});
+
+test('webhook failure rolls back to pending, restores a clickable card and allows retry', async (t) => {
+  let attempts = 0;
+  const forwarded = [];
+  const patched = [];
+  const { handler, store } = setup(t, {
+    forwardImpl: async (payload) => {
+      attempts += 1;
+      if (attempts === 1) return { ok: false, error: 'webhook down' };
+      forwarded.push(payload);
+      return { ok: true };
+    },
+    patchImpl: async (args) => {
+      patched.push(args);
+    },
+  });
+
+  const failed = await handler(cardActionEvent({ eventId: 'evt_fail' }));
+  assertStrictFeishuResponse(failed);
+  assert.equal(failed.toast.type, 'info');
+
+  await handler.waitForIdle();
+  assert.equal(store.get('req_choice_1').status, 'pending');
+  assert.equal(patched.length, 1);
+  assert.equal(hasInteractive(patched[0].card), true);
+  assert.match(JSON.stringify(patched[0].card), /⚠️ 投递 Agent 失败，请点击重试/);
+
+  const retry = await handler(cardActionEvent({ eventId: 'evt_retry' }));
+  assertStrictFeishuResponse(retry);
+  await handler.waitForIdle();
+  assert.equal(forwarded.length, 1);
+  assert.equal(store.get('req_choice_1').status, 'resolved');
+});
+
+test('a throwing webhook is contained and rolls back to pending', async (t) => {
+  const { handler, store } = setup(t, {
+    forwardImpl: async () => {
+      throw new Error('socket hang up');
+    },
+  });
+  const response = await handler(cardActionEvent());
+  assertStrictFeishuResponse(response);
+  await handler.waitForIdle();
+  assert.equal(store.get('req_choice_1').status, 'pending');
+});
+
+test('invalid protocol, unknown request and unknown choice stay strict and side-effect free', async (t) => {
+  const { handler, forwarded, store } = setup(t);
+
+  const badProtocol = await handler(
+    cardActionEvent({
+      eventId: 'evt_bad_protocol',
+      valueOverrides: { protocol: 'legacy_v0' },
+    }),
+  );
+  assertStrictFeishuResponse(badProtocol);
+  assert.equal(badProtocol.toast.type, 'error');
+
+  const missing = await handler(
+    cardActionEvent({ eventId: 'evt_missing', requestId: 'req_missing' }),
+  );
+  assertStrictFeishuResponse(missing);
+  assert.equal(missing.toast.type, 'error');
+
+  const badChoice = await handler(
+    cardActionEvent({ eventId: 'evt_bad_choice', choiceId: 'plan_z' }),
+  );
+  assertStrictFeishuResponse(badChoice);
+  assert.equal(badChoice.toast.type, 'error');
+
+  assert.equal(forwarded.length, 0);
+  assert.equal(store.get('req_choice_1').status, 'pending');
+});
+
+test('every handler branch returns only Feishu toast/card keys', async (t) => {
+  const { handler, store } = setup(t, {
+    forwardImpl: async () => ({ ok: true }),
+  });
+  const branches = [
+    await handler(cardActionEvent({ operator: 'ou_stranger' })),
+    await handler(
+      cardActionEvent({ eventId: 'evt_p', valueOverrides: { protocol: 'x' } }),
+    ),
+    await handler(cardActionEvent({ eventId: 'evt_m', requestId: 'req_missing' })),
+    await handler(cardActionEvent({ eventId: 'evt_c', choiceId: 'nope' })),
+    await handler(cardActionEvent({ eventId: 'evt_ok' })),
+    await handler(cardActionEvent({ eventId: 'evt_ok_dup' })),
+  ];
+  for (const response of branches) assertStrictFeishuResponse(response);
+  await handler.waitForIdle();
+  assert.equal(store.get('req_choice_1').status, 'resolved');
+});
+
+test('patchCard failure is non-fatal after a successful resolution', async (t) => {
+  const { store } = seedStore(t);
+  const { lines, logger } = captureLogger();
+  const handler = createCardActionHandler({
+    config: makeConfig(),
+    dedupe: { checkAndAddMany: () => true },
+    hitlStore: store,
+    forwardToWebhook: async () => ({ ok: true }),
+    patchCard: async () => {
+      throw new Error('patch unavailable');
+    },
+    logger,
+    now: () => '2026-12-15T14:32:05.000Z',
+  });
+  const response = await handler(cardActionEvent());
+  assertStrictFeishuResponse(response);
+  await handler.waitForIdle();
+  assert.equal(store.get('req_choice_1').status, 'resolved');
+  assert.match(lines.join('\n'), /patch/i);
+});
+
+test('a daemon store resolves a card registered by a separate sender process', async (t) => {
+  const file = path.join(tmpDir(t), 'requests.json');
+  const now = () => new Date('2026-12-15T14:30:00.000Z');
+
+  // The long-running bridge process opened the store before any file existed.
+  const daemonStore = new HitlRequestStore({ filePath: file, now });
+  // A later `agent-lark-send.mjs` process writes the request.
+  const senderStore = new HitlRequestStore({ filePath: file, now });
+  const request = normalizeDecisionRequest({
+    request_id: 'req_cross_proc_1',
+    source_bot: 'router',
+    kind: 'approval',
+    title: '跨进程决策',
+    summary: '由另一个进程写入的请求。',
+    item_id: 17,
+  });
+  senderStore.register(request, {
+    message_id: 'om_cross_1',
+    chat_id: 'oc_cross_1',
+  });
+
+  const forwarded = [];
+  const patched = [];
+  const handler = createCardActionHandler({
+    config: makeConfig(),
+    dedupe: { checkAndAddMany: () => true },
+    hitlStore: daemonStore,
+    forwardToWebhook: async (payload) => {
+      forwarded.push(payload);
+      return { ok: true };
+    },
+    patchCard: async (args) => {
+      patched.push(args);
+    },
+    logger: captureLogger().logger,
+    now: () => '2026-12-15T14:32:05.000Z',
+  });
+
+  const response = await handler(
+    cardActionEvent({
+      requestId: 'req_cross_proc_1',
+      choiceId: 'approve',
+      messageId: 'om_cross_1',
+      chatId: 'oc_cross_1',
+    }),
+  );
+  assertStrictFeishuResponse(response);
+  assert.equal(response.toast.type, 'info', JSON.stringify(response));
+  await handler.waitForIdle();
+
+  assert.equal(forwarded.length, 1);
+  assert.equal(forwarded[0].request_id, 'req_cross_proc_1');
+  assert.equal(forwarded[0].choice_id, 'approve');
+  assert.equal(daemonStore.get('req_cross_proc_1').status, 'resolved');
+  assert.equal(senderStore.get('req_cross_proc_1').status, 'resolved');
+  assert.equal(patched.length, 1);
+  assert.match(JSON.stringify(patched[0].card), /✅ 已选择：✅ 批准/);
+});

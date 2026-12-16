@@ -1,0 +1,855 @@
+/**
+ * Lightweight zero-dependency local stdio MCP server for `agent-lark-ui`.
+ *
+ * Transport: newline-delimited JSON-RPC 2.0 over stdin/stdout. Supported
+ * methods: initialize, notifications/initialized, ping, tools/list, tools/call.
+ *
+ * Tools:
+ *   - list_decision_templates
+ *   - get_decision_template_schema
+ *   - get_ui_blocks_schema
+ *   - send_decision_card
+ */
+
+import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+
+import { BLOCKS_SCHEMA } from './blocks.mjs';
+import { createFeishuChannel } from './channels/feishu.mjs';
+import { loadConfig } from './config.mjs';
+import { DEFAULT_STORE_PATH } from './decision-send.mjs';
+import { renderDecisionCard } from './hitl-card.mjs';
+import { validateDecisionRequest } from './hitl-protocol.mjs';
+import { createFeishuClient, loadSdk } from './sdk.mjs';
+import { getTemplate, listTemplates } from './templates/index.mjs';
+
+export const MCP_SERVER_NAME = 'agent-lark-ui';
+export const MCP_SERVER_VERSION = '0.5.1';
+
+const EMPTY_ARGUMENTS_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  properties: {},
+});
+
+const SEND_DECISION_CARD_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    template: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 64,
+      description:
+        'Registered template name, e.g. "pr-review". Omit to send a raw agent_hitl_v1 DecisionRequest.',
+    },
+    input: {
+      type: 'object',
+      description:
+        'Template input JSON (or raw DecisionRequest when template is omitted). Provide exactly one of input/request.',
+    },
+    request: {
+      type: 'object',
+      description:
+        'Alias for input. Provide exactly one of input/request.',
+    },
+    chat_id: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      description:
+        'Feishu chat id (oc_...) required when dry_run is false. Ignored on dry-run previews.',
+    },
+    dry_run: {
+      type: 'boolean',
+      default: false,
+      description:
+        'When true, compile and render the Card 2.0 without loading credentials or calling Feishu.',
+    },
+    store_path: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 1024,
+      description:
+        'Optional HitlRequestStore file path for live sends (defaults to .runtime/hitl-requests.json).',
+    },
+  },
+  oneOf: [{ required: ['input'] }, { required: ['request'] }],
+});
+
+export const MCP_TOOLS = Object.freeze([
+  Object.freeze({
+    name: 'list_decision_templates',
+    description:
+      'List registered decision card templates (name, version, description).',
+    inputSchema: EMPTY_ARGUMENTS_SCHEMA,
+  }),
+  Object.freeze({
+    name: 'get_decision_template_schema',
+    description:
+      'Return the self-describing JSON Schema and minimal example for a registered decision template.',
+    inputSchema: Object.freeze({
+      type: 'object',
+      additionalProperties: false,
+      required: ['template'],
+      properties: {
+        template: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 64,
+          description: 'Registered template name, e.g. "pr-review".',
+        },
+      },
+    }),
+  }),
+  Object.freeze({
+    name: 'get_ui_blocks_schema',
+    description:
+      'Return the safe semantic blocks[] JSON Schema catalog used by all card templates.',
+    inputSchema: EMPTY_ARGUMENTS_SCHEMA,
+  }),
+  Object.freeze({
+    name: 'send_decision_card',
+    description:
+      'Compile a template input (or raw agent_hitl_v1 DecisionRequest) into a Card 2.0 and send it, or preview with dry_run:true without credentials. Missing template evidence returns structured MISSING_REQUIRED_EVIDENCE.',
+    inputSchema: SEND_DECISION_CARD_SCHEMA,
+  }),
+]);
+
+function isPlainObject(value) {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (Object.getPrototypeOf(value) === Object.prototype ||
+      Object.getPrototypeOf(value) === null)
+  );
+}
+
+function normalizeSecrets(values) {
+  return [...new Set(
+    values.filter((value) => typeof value === 'string' && value.length > 0),
+  )];
+}
+
+function collectSecrets(env, config, extra = []) {
+  const values = [config?.appSecret, config?.appId, config?.webhookUrl];
+  const envKeys = [
+    'LARK_APP_SECRET',
+    'FEISHU_APP_SECRET',
+    'LARK_APP_ID',
+    'FEISHU_APP_ID',
+    'AGENT_WEBHOOK_URL',
+  ];
+  if (isPlainObject(env)) {
+    for (const key of envKeys) values.push(env[key]);
+  }
+  if (Array.isArray(extra)) values.push(...extra);
+  else values.push(extra);
+  return normalizeSecrets(values);
+}
+
+function scrubText(value, secrets) {
+  let text = String(value);
+  for (const secret of secrets) {
+    text = text.split(secret).join('[REDACTED]');
+  }
+  return text;
+}
+
+function validateSchema(schema, value, pathName, errors) {
+  if (!schema || typeof schema !== 'object') return errors;
+
+  if (schema.type !== undefined) {
+    const typeOk =
+      (schema.type === 'object' && isPlainObject(value)) ||
+      (schema.type === 'array' && Array.isArray(value)) ||
+      (schema.type === 'string' && typeof value === 'string') ||
+      (schema.type === 'boolean' && typeof value === 'boolean') ||
+      (schema.type === 'number' &&
+        typeof value === 'number' &&
+        Number.isFinite(value)) ||
+      (schema.type === 'integer' && Number.isInteger(value)) ||
+      (schema.type === 'null' && value === null);
+    if (!typeOk) {
+      errors.push({
+        path: pathName,
+        why: `must be of type ${schema.type}`,
+      });
+      return errors;
+    }
+  }
+
+  if (typeof value === 'string') {
+    if (
+      typeof schema.minLength === 'number' &&
+      value.length < schema.minLength
+    ) {
+      errors.push({
+        path: pathName,
+        why: `must be at least ${schema.minLength} characters`,
+      });
+    }
+    if (
+      typeof schema.maxLength === 'number' &&
+      value.length > schema.maxLength
+    ) {
+      errors.push({
+        path: pathName,
+        why: `must be at most ${schema.maxLength} characters`,
+      });
+    }
+    if (typeof schema.pattern === 'string') {
+      let pattern;
+      try {
+        pattern = new RegExp(schema.pattern);
+      } catch {
+        pattern = null;
+      }
+      if (pattern && !pattern.test(value)) {
+        errors.push({
+          path: pathName,
+          why: 'does not match the required pattern',
+        });
+      }
+    }
+  }
+
+  if (isPlainObject(value)) {
+    const properties = isPlainObject(schema.properties)
+      ? schema.properties
+      : {};
+    if (Array.isArray(schema.required)) {
+      for (const field of schema.required) {
+        if (!Object.prototype.hasOwnProperty.call(value, field)) {
+          errors.push({
+            path: `${pathName}.${field}`,
+            why: 'is required',
+          });
+        }
+      }
+    }
+    if (schema.additionalProperties === false) {
+      for (const key of Object.keys(value)) {
+        if (!Object.prototype.hasOwnProperty.call(properties, key)) {
+          errors.push({
+            path: `${pathName}.${key}`,
+            why: 'is not allowed',
+          });
+        }
+      }
+    }
+    for (const [key, propertySchema] of Object.entries(properties)) {
+      if (Object.prototype.hasOwnProperty.call(value, key)) {
+        validateSchema(
+          propertySchema,
+          value[key],
+          `${pathName}.${key}`,
+          errors,
+        );
+      }
+    }
+  }
+
+  if (Array.isArray(value) && schema.type === 'array') {
+    if (
+      typeof schema.minItems === 'number' &&
+      value.length < schema.minItems
+    ) {
+      errors.push({
+        path: pathName,
+        why: `must contain at least ${schema.minItems} items`,
+      });
+    }
+    if (
+      typeof schema.maxItems === 'number' &&
+      value.length > schema.maxItems
+    ) {
+      errors.push({
+        path: pathName,
+        why: `must contain at most ${schema.maxItems} items`,
+      });
+    }
+    if (schema.items) {
+      for (let index = 0; index < value.length; index += 1) {
+        validateSchema(
+          schema.items,
+          value[index],
+          `${pathName}[${index}]`,
+          errors,
+        );
+      }
+    }
+  }
+
+  if (Array.isArray(schema.oneOf)) {
+    const matches = schema.oneOf.filter((candidate) =>
+      validateSchema(candidate, value, pathName, []).length === 0,
+    ).length;
+    if (matches !== 1) {
+      errors.push({
+        path: pathName,
+        why: 'must satisfy exactly one of the allowed shapes',
+      });
+    }
+  }
+  if (Array.isArray(schema.anyOf)) {
+    const matches = schema.anyOf.some(
+      (candidate) => validateSchema(candidate, value, pathName, []).length === 0,
+    );
+    if (!matches) {
+      errors.push({
+        path: pathName,
+        why: 'must satisfy at least one of the allowed shapes',
+      });
+    }
+  }
+  return errors;
+}
+
+function rpcError(id, code, message, data) {
+  return {
+    jsonrpc: '2.0',
+    id: id === undefined ? null : id,
+    error: {
+      code,
+      message,
+      ...(data !== undefined ? { data } : {}),
+    },
+  };
+}
+
+function toolResult(payload, isError) {
+  const text = JSON.stringify(payload);
+  return {
+    content: [{ type: 'text', text }],
+    structuredContent: payload,
+    isError: isError === undefined ? payload?.ok === false : Boolean(isError),
+  };
+}
+
+function invalidToolArguments(tool, errors) {
+  return {
+    ok: false,
+    code: 'INVALID_TOOL_ARGUMENTS',
+    tool,
+    errors,
+  };
+}
+
+function compileFailure(template, error) {
+  const firstLine = (value, fallback) => {
+    const text =
+      typeof value === 'string' && value.trim() !== '' ? value : fallback;
+    return text.split('\n')[0];
+  };
+  const entries =
+    Array.isArray(error?.errors) && error.errors.length > 0
+      ? error.errors.map((entry) => ({
+          field: typeof entry?.path === 'string' ? entry.path : '$',
+          code:
+            typeof entry?.code === 'string' && entry.code.length > 0
+              ? entry.code
+              : 'COMPILE_ERROR',
+          why: firstLine(entry?.message, 'template compilation failed'),
+          hint: 'Fix template input or template output to satisfy the safe semantic blocks contract.',
+        }))
+      : [
+          {
+            field: '$',
+            code: 'TEMPLATE_COMPILE_ERROR',
+            why: firstLine(error?.message, 'template compilation failed'),
+            hint: 'Fix template input or template output to satisfy the safe semantic blocks contract.',
+          },
+        ];
+  return {
+    ok: false,
+    code: 'TEMPLATE_COMPILE_ERROR',
+    template,
+    missing: [],
+    errors: entries,
+  };
+}
+
+/**
+ * Create an MCP server bound to injectable options. `handleLine(line)` parses
+ * one JSON-RPC line and returns a response object (or null for notifications).
+ */
+export function createMcpServer(options = {}) {
+  const serverOptions = isPlainObject(options) ? options : {};
+  const env = serverOptions.env ?? process.env;
+
+  const listTemplatesPayload = () => ({
+    ok: true,
+    templates: listTemplates().map((name) => {
+      const template = getTemplate(name);
+      return {
+        name,
+        version: template?.version ?? null,
+        description: template?.description ?? '',
+      };
+    }),
+  });
+
+  const getTemplateSchema = (args) => {
+    const name = args.template;
+    const template = getTemplate(name);
+    if (!template) {
+      return {
+        ok: false,
+        code: 'UNKNOWN_TEMPLATE',
+        template: name,
+        available_templates: listTemplates(),
+      };
+    }
+    if (typeof template.getSchema !== 'function') {
+      return {
+        ok: false,
+        code: 'TEMPLATE_SCHEMA_UNAVAILABLE',
+        template: name,
+      };
+    }
+    try {
+      const schema = template.getSchema();
+      if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
+        return {
+          ok: false,
+          code: 'TEMPLATE_SCHEMA_UNAVAILABLE',
+          template: name,
+        };
+      }
+      return { ok: true, ...schema };
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'TEMPLATE_SCHEMA_ERROR',
+        template: name,
+        message: scrubText(
+          error?.message ?? 'template schema generation failed',
+          collectSecrets(env),
+        ).split('\n')[0],
+      };
+    }
+  };
+
+  const getBlocksSchema = () => ({
+    ok: true,
+    blocks_schema: BLOCKS_SCHEMA,
+  });
+
+  const sendDecisionCard = async (args) => {
+    const templateName = args.template;
+    const payload = hasOwnInput(args) ? args.input : args.request;
+
+    let compiled;
+    if (templateName !== undefined) {
+      const template = getTemplate(templateName);
+      if (!template) {
+        return {
+          ok: false,
+          code: 'UNKNOWN_TEMPLATE',
+          template: templateName,
+          available_templates: listTemplates(),
+        };
+      }
+      try {
+        compiled = template.compile(payload);
+      } catch (error) {
+        return compileFailure(templateName, error);
+      }
+      if (
+        !compiled ||
+        typeof compiled !== 'object' ||
+        Array.isArray(compiled)
+      ) {
+        return {
+          ok: false,
+          code: 'TEMPLATE_COMPILE_ERROR',
+          template: templateName,
+          missing: [],
+          errors: [
+            {
+              field: '$',
+              code: 'INVALID_TEMPLATE_RESULT',
+              why: 'template compile() must return a result object',
+              hint: 'Return { ok: true, request, card, blocks } or a structured { ok: false, code, template, missing } object.',
+            },
+          ],
+        };
+      }
+      if (compiled.ok === false) return compiled;
+      if (
+        compiled.ok !== true ||
+        !compiled.request ||
+        !compiled.card
+      ) {
+        return {
+          ok: false,
+          code: 'TEMPLATE_COMPILE_ERROR',
+          template: templateName,
+          missing: [],
+          errors: [
+            {
+              field: '$',
+              code: 'INVALID_TEMPLATE_RESULT',
+              why: 'template compile() did not return request and card',
+              hint: 'Successful template compiles must include request and card objects.',
+            },
+          ],
+        };
+      }
+    } else {
+      const validated = validateDecisionRequest(payload);
+      if (!validated.ok) {
+        return {
+          ok: false,
+          code: 'INVALID_DECISION_REQUEST',
+          template: null,
+          missing: [],
+          errors: validated.errors.map((entry) => {
+            const field =
+              typeof entry.path === 'string' && entry.path.startsWith('$.')
+                ? entry.path.slice(2)
+                : entry.path;
+            return {
+              field,
+              code: entry.code,
+              why: entry.message,
+              hint: 'Fix the agent_hitl_v1 DecisionRequest field.',
+            };
+          }),
+        };
+      }
+      compiled = {
+        ok: true,
+        request: validated.request,
+        card: renderDecisionCard(validated.request),
+      };
+    }
+
+    const templateField = templateName ?? null;
+    if (args.dry_run === true) {
+      const preview = {
+        ok: true,
+        dry_run: true,
+        template: templateField,
+        request_id: compiled.request.request_id,
+        card_schema: '2.0',
+        request: compiled.request,
+        card: compiled.card,
+      };
+      if (compiled.blocks !== undefined) preview.blocks = compiled.blocks;
+      return preview;
+    }
+
+    const chatId = args.chat_id;
+    if (
+      typeof chatId !== 'string' ||
+      !/^oc_[A-Za-z0-9_-]{3,}$/.test(chatId)
+    ) {
+      return invalidToolArguments('send_decision_card', [
+        {
+          path: 'arguments.chat_id',
+          why: 'must be a Feishu chat id (oc_...) when dry_run is false',
+        },
+      ]);
+    }
+
+    const baseSecrets = collectSecrets(env, null, serverOptions.secrets);
+    let config;
+    try {
+      config = loadConfig({
+        env,
+        envFile: serverOptions.envFile,
+        requireWebhook: false,
+      });
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'CONFIG_ERROR',
+        template: templateField,
+        message: scrubText(
+          error?.message ?? 'configuration error',
+          baseSecrets,
+        ).split('\n')[0],
+      };
+    }
+
+    const secrets = collectSecrets(env, config, serverOptions.secrets);
+    let channel;
+    try {
+      const sdk = serverOptions.sdk ?? (await loadSdk());
+      const client =
+        serverOptions.client ?? createFeishuClient(sdk, config);
+      channel = createFeishuChannel({ client, secrets });
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'CHANNEL_INIT_ERROR',
+        template: templateField,
+        message: scrubText(
+          error?.message ?? 'channel initialization failed',
+          secrets,
+        ).split('\n')[0],
+      };
+    }
+
+    const storePath =
+      args.store_path ??
+      serverOptions.storePath ??
+      DEFAULT_STORE_PATH;
+    try {
+      const result = await channel.sendDecisionCard({
+        request: compiled.request,
+        chatId,
+        storePath: path.resolve(storePath),
+        card: compiled.card,
+        now: serverOptions.now,
+      });
+      if (!result || result.ok !== true) {
+        const apiError = result?.error ?? {};
+        const code =
+          typeof apiError.code === 'string' && apiError.code.length > 0
+            ? apiError.code
+            : 'SEND_FAILED';
+        return {
+          ok: false,
+          code,
+          template: templateField,
+          request_id: compiled.request.request_id,
+          message: scrubText(
+            apiError.message ?? 'Feishu send failed',
+            secrets,
+          ).split('\n')[0],
+        };
+      }
+      return {
+        ok: true,
+        dry_run: false,
+        template: templateField,
+        request_id: result.request_id ?? compiled.request.request_id,
+        message_id: result.message_id,
+        card_schema: '2.0',
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'SEND_FAILED',
+        template: templateField,
+        request_id: compiled.request.request_id,
+        message: scrubText(
+          error?.message ?? 'Feishu send failed',
+          secrets,
+        ).split('\n')[0],
+      };
+    }
+  };
+
+  const toolHandlers = {
+    list_decision_templates: async () => listTemplatesPayload(),
+    get_decision_template_schema: async (args) => getTemplateSchema(args),
+    get_ui_blocks_schema: async () => getBlocksSchema(),
+    send_decision_card: async (args) => sendDecisionCard(args),
+  };
+
+  const handleMessage = async (message) => {
+    if (!isPlainObject(message)) {
+      return rpcError(null, -32600, 'Invalid Request');
+    }
+    const hasId = Object.prototype.hasOwnProperty.call(message, 'id');
+    const id = hasId ? message.id : undefined;
+    if (
+      hasId &&
+      !(
+        typeof id === 'string' ||
+        typeof id === 'number' ||
+        id === null
+      )
+    ) {
+      return rpcError(null, -32600, 'Invalid Request');
+    }
+    if (
+      message.jsonrpc !== '2.0' ||
+      typeof message.method !== 'string' ||
+      message.method === ''
+    ) {
+      return rpcError(hasId ? id : null, -32600, 'Invalid Request');
+    }
+    if (!hasId) {
+      // All supported methods except notifications/initialized are requests;
+      // JSON-RPC notifications never receive a response.
+      return null;
+    }
+
+    const { method, params } = message;
+    if (method === 'notifications/initialized') {
+      return { jsonrpc: '2.0', id, result: {} };
+    }
+    if (method === 'initialize') {
+      if (params !== undefined && !isPlainObject(params)) {
+        return rpcError(id, -32602, 'Invalid params');
+      }
+      const protocolVersion =
+        typeof params?.protocolVersion === 'string' &&
+        params.protocolVersion.trim() !== ''
+          ? params.protocolVersion
+          : '2024-11-05';
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion,
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: {
+            name: MCP_SERVER_NAME,
+            version: MCP_SERVER_VERSION,
+          },
+          instructions:
+            'Call list_decision_templates/get_decision_template_schema/get_ui_blocks_schema before send_decision_card. Use template "pr-review" for PR Review cards, dry_run:true for credential-free previews, and retry with the return of MISSING_REQUIRED_EVIDENCE. Default allow_input is false.',
+        },
+      };
+    }
+    if (method === 'ping') {
+      return { jsonrpc: '2.0', id, result: {} };
+    }
+    if (method === 'tools/list') {
+      if (params !== undefined && !isPlainObject(params)) {
+        return rpcError(id, -32602, 'Invalid params');
+      }
+      return { jsonrpc: '2.0', id, result: { tools: MCP_TOOLS } };
+    }
+    if (method === 'tools/call') {
+      if (!isPlainObject(params) || typeof params.name !== 'string') {
+        return rpcError(id, -32602, 'Invalid params');
+      }
+      const tool = MCP_TOOLS.find((entry) => entry.name === params.name);
+      if (!tool) {
+        return rpcError(id, -32602, `Unknown tool: ${params.name}`, {
+          code: 'UNKNOWN_TOOL',
+          available_tools: MCP_TOOLS.map((entry) => entry.name),
+        });
+      }
+      const args =
+        params.arguments === undefined ? {} : params.arguments;
+      if (!isPlainObject(args)) {
+        return rpcError(id, -32602, 'Invalid params: arguments must be an object');
+      }
+      const argErrors = validateSchema(tool.inputSchema, args, 'arguments', []);
+      if (argErrors.length > 0) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: toolResult(invalidToolArguments(tool.name, argErrors), true),
+        };
+      }
+      let payload;
+      try {
+        payload = await toolHandlers[tool.name](args);
+      } catch (error) {
+        payload = {
+          ok: false,
+          code: 'INTERNAL_ERROR',
+          tool: tool.name,
+          message: scrubText(
+            error?.message ?? 'internal error',
+            collectSecrets(env, null, serverOptions.secrets),
+          ).split('\n')[0],
+        };
+      }
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        payload = {
+          ok: false,
+          code: 'INTERNAL_ERROR',
+          tool: tool.name,
+          message: 'tool returned an invalid result',
+        };
+      }
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: toolResult(payload),
+      };
+    }
+    return rpcError(id, -32601, 'Method not found');
+  };
+
+  const handleLine = async (line) => {
+    let parsed;
+    try {
+      parsed = JSON.parse(typeof line === 'string' ? line : String(line));
+    } catch {
+      return rpcError(null, -32700, 'Parse error');
+    }
+    return handleMessage(parsed);
+  };
+
+  return Object.freeze({
+    handleMessage,
+    handleLine,
+    tools: MCP_TOOLS,
+    serverInfo: Object.freeze({
+      name: MCP_SERVER_NAME,
+      version: MCP_SERVER_VERSION,
+    }),
+  });
+}
+
+function hasOwnInput(args) {
+  return Object.prototype.hasOwnProperty.call(args, 'input');
+}
+
+/**
+ * Run the lightweight MCP server over newline-delimited stdio.
+ * Handles partial chunks, CRLF, malformed JSON lines and a final EOF line.
+ */
+export async function runMcpStdio(options = {}) {
+  const {
+    stdin = process.stdin,
+    stdout = process.stdout,
+    ...serverOptions
+  } = options;
+  const server = createMcpServer(serverOptions);
+  if (!stdin || typeof stdin[Symbol.asyncIterator] !== 'function') {
+    return 1;
+  }
+
+  const decoder = new StringDecoder('utf8');
+  let buffer = '';
+  const writeResponse = (response) => {
+    if (response === null || response === undefined) return;
+    stdout.write(`${JSON.stringify(response)}\n`);
+  };
+  const processLine = async (rawLine) => {
+    const line = rawLine.endsWith('\r')
+      ? rawLine.slice(0, -1)
+      : rawLine;
+    if (line.trim() === '') return;
+    writeResponse(await server.handleLine(line));
+  };
+
+  try {
+    for await (const chunk of stdin) {
+      if (typeof chunk === 'string') {
+        buffer += chunk;
+      } else {
+        buffer += decoder.write(
+          Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk),
+        );
+      }
+      let newlineIndex = buffer.indexOf('\n');
+      while (newlineIndex !== -1) {
+        const line = buffer.slice(0, newlineIndex);
+        buffer = buffer.slice(newlineIndex + 1);
+        await processLine(line);
+        newlineIndex = buffer.indexOf('\n');
+      }
+    }
+    buffer += decoder.end();
+    if (buffer.trim() !== '') {
+      await processLine(buffer);
+    }
+    return 0;
+  } catch {
+    return 1;
+  }
+}

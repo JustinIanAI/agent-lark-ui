@@ -200,3 +200,24 @@ export {
   buildCardActionText,
   orcaInboundAdapter,
 } from './adapters/orca-inbound.mjs';
+
+export {
+  CHANNEL_INTERFACE_VERSION,
+  CHANNEL_SLOTS,
+  CHANNEL_REQUIRED_METHODS,
+  CHANNEL_REQUIRED_FEATURES,
+  ChannelAdapterError,
+  defineChannelAdapter,
+  assertChannelAdapter,
+  listChannelSlots,
+  createChannelRegistry,
+  createFeishuChannel,
+} from './channels/index.mjs';
+
+export {
+  MCP_SERVER_NAME,
+  MCP_SERVER_VERSION,
+  MCP_TOOLS,
+  createMcpServer,
+  runMcpStdio,
+} from './mcp-server.mjs';

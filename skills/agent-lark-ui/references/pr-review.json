@@ -1,0 +1,321 @@
+{
+  "template": "pr-review",
+  "schema_version": "1.0",
+  "json_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://agent-lark-ui.dev/schemas/pr-review-v1.json",
+    "title": "agent-lark-ui pr-review template input",
+    "description": "PR Review / Gate 2 approval template. Required evidence: request_id, source_bot (or source_agent), pr metadata, verdict_summary and ci_status. Optional slots enrich the card via safe semantic blocks.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "request_id",
+      "pr",
+      "verdict_summary",
+      "ci_status"
+    ],
+    "anyOf": [
+      {
+        "required": [
+          "source_bot"
+        ]
+      },
+      {
+        "required": [
+          "source_agent"
+        ]
+      }
+    ],
+    "properties": {
+      "request_id": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      },
+      "source_bot": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "source_agent": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "description": "Alias for source_bot."
+      },
+      "goal_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "item_id": {
+        "type": [
+          "string",
+          "number",
+          "null"
+        ]
+      },
+      "pr": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "repo",
+          "number",
+          "title",
+          "url",
+          "head_sha"
+        ],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "number": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 2000
+          },
+          "head_sha": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{7,40}$"
+          }
+        }
+      },
+      "verdict_summary": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4000,
+        "description": "Concise 1-3 line review conclusion for the approver."
+      },
+      "ci_status": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "state",
+          "summary"
+        ],
+        "properties": {
+          "state": {
+            "enum": [
+              "passed",
+              "failed",
+              "pending",
+              "unknown"
+            ]
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          }
+        }
+      },
+      "options": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 4,
+        "default": [
+          {
+            "id": "approve_merge",
+            "label": "✅ 批准合并",
+            "style": "primary"
+          },
+          {
+            "id": "hold",
+            "label": "⏸️ 暂缓合并",
+            "style": "danger"
+          }
+        ],
+        "description": "Optional approval options following agent_hitl_v1 rules. Omit options to use the default two approval buttons [approve_merge, hold]; explicit invalid options fail closed.",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "label"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "style": {
+              "enum": [
+                "primary",
+                "danger",
+                "default"
+              ]
+            },
+            "payload": {},
+            "description": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            },
+            "button_label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            }
+          }
+        }
+      },
+      "review": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "enum": [
+              "approved",
+              "changes_requested",
+              "commented",
+              "pending"
+            ]
+          },
+          "reviewer": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 2000
+          }
+        }
+      },
+      "checks": {
+        "type": "array",
+        "maxItems": 50,
+        "description": "Checks rendered through a table block (three-tier adaptive table).",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "status"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "status": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "detail": {
+              "type": "string",
+              "maxLength": 2000
+            }
+          }
+        }
+      },
+      "risks": {
+        "type": "array",
+        "maxItems": 20,
+        "description": "Risk strings rendered in a warning callout block.",
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        }
+      },
+      "diff_summary": {
+        "type": "string",
+        "maxLength": 20000,
+        "description": "Rendered inside a collapsed collapsible block."
+      },
+      "evidence_markdown": {
+        "type": "string",
+        "maxLength": 20000,
+        "description": "Rendered inside a collapsed collapsible block."
+      },
+      "images": {
+        "type": "array",
+        "maxItems": 5,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "img_key"
+          ],
+          "properties": {
+            "img_key": {
+              "type": "string",
+              "pattern": "^img_[A-Za-z0-9._-]{1,252}$",
+              "maxLength": 256
+            },
+            "alt": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        }
+      },
+      "tables": {
+        "type": "array",
+        "maxItems": 3,
+        "items": {
+          "type": "object"
+        }
+      },
+      "urgency": {
+        "enum": [
+          "normal",
+          "warning",
+          "critical"
+        ]
+      },
+      "expires_at": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "allow_input": {
+        "type": "boolean",
+        "default": false,
+        "description": "Defaults to false (one-click mobile approval buttons); true opts into the remark form on desktop."
+      }
+    }
+  },
+  "minimal_example": {
+    "request_id": "req_pr_review_example_001",
+    "source_bot": "pr-reviewer",
+    "pr": {
+      "repo": "JustinIanAI/agent-lark-ui",
+      "number": 1,
+      "title": "Add safe semantic blocks renderer and pr-review template",
+      "url": "https://github.com/JustinIanAI/agent-lark-ui/pull/1",
+      "head_sha": "0123456789abcdef0123456789abcdef01234567"
+    },
+    "verdict_summary": "建议合并：变更范围清晰，测试全部通过，无阻塞风险。",
+    "ci_status": {
+      "state": "passed",
+      "summary": "所有必需检查已通过（unit / lint / pack）。"
+    }
+  }
+}

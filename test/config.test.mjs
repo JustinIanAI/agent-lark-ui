@@ -6,6 +6,8 @@ import path from 'node:path';
 
 import {
   ConfigError,
+  DEFAULT_ACK_EMOJI,
+  DEFAULT_DONE_EMOJI,
   describeConfig,
   loadConfig,
   parseEnvFile,
@@ -112,7 +114,10 @@ test('loadConfig loads required values and generic defaults', (t) => {
   assert.deepEqual(config.allowedOpenIds, []);
   assert.deepEqual(config.allowedChatIds, []);
   assert.equal(config.groupRequireMention, true);
-  assert.equal(config.ackEmoji, '');
+  assert.equal(DEFAULT_ACK_EMOJI, 'OnIt');
+  assert.equal(DEFAULT_DONE_EMOJI, 'DONE');
+  assert.equal(config.ackEmoji, 'OnIt');
+  assert.equal(config.doneEmoji, 'DONE');
   assert.equal(config.logLevel, 'info');
   assert.equal(config.targetLabel, 'Agent');
   assert.equal(config.webhookTimeoutMs, 15_000);
@@ -307,6 +312,59 @@ test('LOG_LEVEL and ack emoji are validated/normalized', (t) => {
     (error) =>
       error instanceof ConfigError && /LOG_LEVEL must be one of/.test(error.message),
   );
+});
+
+test('reaction emoji defaults, opt-outs and fail-closed validation', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(dir, BASE_ENV);
+
+  const defaults = loadConfig({ env: {}, envFile });
+  assert.equal(defaults.ackEmoji, 'OnIt');
+  assert.equal(defaults.doneEmoji, 'DONE');
+  assert.equal(describeConfig(defaults).ack_emoji, 'OnIt');
+  assert.equal(describeConfig(defaults).done_emoji, 'DONE');
+
+  const custom = loadConfig({
+    env: { FEISHU_ACK_EMOJI: 'THUMBSUP', FEISHU_DONE_EMOJI: ' CheckMark ' },
+    envFile,
+  });
+  assert.equal(custom.ackEmoji, 'THUMBSUP');
+  assert.equal(custom.doneEmoji, 'CheckMark');
+
+  const emptyValues = loadConfig({
+    env: { FEISHU_ACK_EMOJI: '', FEISHU_DONE_EMOJI: '   ' },
+    envFile,
+  });
+  assert.equal(emptyValues.ackEmoji, 'OnIt');
+  assert.equal(emptyValues.doneEmoji, 'DONE');
+
+  for (const disabled of ['none', 'NONE', 'off', 'Off', 'false', 'FALSE']) {
+    const config = loadConfig({
+      env: { FEISHU_ACK_EMOJI: disabled, FEISHU_DONE_EMOJI: disabled },
+      envFile,
+    });
+    assert.equal(config.ackEmoji, '', `ack=${disabled}`);
+    assert.equal(config.doneEmoji, '', `done=${disabled}`);
+    assert.equal(describeConfig(config).ack_emoji, '(disabled)');
+    assert.equal(describeConfig(config).done_emoji, '(disabled)');
+  }
+
+  const legacy = loadConfig({
+    env: { AGENT_ACK_EMOJI: 'OK', AGENT_DONE_EMOJI: 'DONE' },
+    envFile,
+  });
+  assert.equal(legacy.ackEmoji, 'OK');
+  assert.equal(legacy.doneEmoji, 'DONE');
+
+  for (const invalid of ['On It', 'OnIt!', '👍', 'a\tb', 'a'.repeat(65), 'bad/type']) {
+    for (const key of ['FEISHU_ACK_EMOJI', 'FEISHU_DONE_EMOJI']) {
+      assert.throws(
+        () => loadConfig({ env: { [key]: invalid }, envFile }),
+        (error) => error instanceof ConfigError,
+        `${key}=${JSON.stringify(invalid)}`,
+      );
+    }
+  }
 });
 
 test('requireWebhook=false allows outbound CLIs to omit AGENT_WEBHOOK_URL', (t) => {

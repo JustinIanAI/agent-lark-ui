@@ -66,13 +66,23 @@ export {
 
 export {
   ConfigError,
+  DEFAULT_ACK_EMOJI,
+  DEFAULT_DONE_EMOJI,
   loadConfig,
   parseEnvFile,
   resolveEnvFilePath,
+  resolveReactionEmoji,
   redactUrl,
   describeConfig,
   PACKAGE_ROOT,
 } from './config.mjs';
+
+export {
+  addMessageReaction,
+  removeMessageReaction,
+  listMessageReactions,
+  completeMessageReaction,
+} from './reactions.mjs';
 
 export {
   createIncomingHandler,

@@ -424,3 +424,206 @@ test('CLI main sends with injected client and prints a JSON result', async (t) =
   assert.equal(result.image_key, 'img_v2_uploaded');
   assert.equal(result.message_id, 'om_create_1');
 });
+
+function attachReactionMock(client, { listError } = {}) {
+  const reactionCalls = { lists: [], adds: [], deletes: [] };
+  client.im.messageReaction = {
+    list: async (params) => {
+      reactionCalls.lists.push(params);
+      if (listError) throw listError;
+      return {
+        code: 0,
+        data: {
+          items: [
+            { reaction_id: 'app_reaction_1', operator: { operator_type: 'app' } },
+            { reaction_id: 'user_reaction_1', operator: { operator_type: 'user' } },
+          ],
+        },
+      };
+    },
+    create: async (params) => {
+      reactionCalls.adds.push(params);
+      return { code: 0, data: { reaction_id: 'done_1' } };
+    },
+    delete: async (params) => {
+      reactionCalls.deletes.push(params);
+      return { code: 0 };
+    },
+  };
+  return reactionCalls;
+}
+
+function writeImageEnv(t) {
+  const dir = tempDir(t);
+  const envFile = path.join(dir, '.env');
+  fs.writeFileSync(envFile, 'FEISHU_APP_ID=cli_x\nFEISHU_APP_SECRET=secret\n');
+  return envFile;
+}
+
+test('parseImageSendArgs supports --no-reaction and --done-emoji', () => {
+  const opts = parseImageSendArgs([
+    '--image',
+    '/tmp/a.png',
+    '--message-id',
+    'om_msg_1',
+    '--no-reaction',
+    '--done-emoji',
+    'THUMBSUP',
+  ]);
+  assert.equal(opts.noReaction, true);
+  assert.equal(opts.doneEmoji, 'THUMBSUP');
+  assert.equal(
+    parseImageSendArgs(['--image', '/tmp/a.png', '--message-id', 'om_msg_1', '--done-emoji', 'none'])
+      .doneEmoji,
+    '',
+  );
+  assert.throws(
+    () =>
+      parseImageSendArgs([
+        '--image',
+        '/tmp/a.png',
+        '--message-id',
+        'om_msg_1',
+        '--done-emoji',
+        'bad emoji!',
+      ]),
+    (error) => error instanceof UsageError && /--done-emoji/.test(error.message),
+  );
+});
+
+test('CLI main --message-id image send replaces app working reaction with DONE', async (t) => {
+  const file = writePng(t);
+  const envFile = writeImageEnv(t);
+  const { client, calls } = makeClient();
+  const reactionCalls = attachReactionMock(client);
+  const stdout = capture();
+  const stderr = capture();
+
+  const code = await main(
+    [
+      '--image',
+      file,
+      '--message-id',
+      'om_parent_1',
+      '--mode',
+      'card',
+      '--title',
+      'Shot',
+      '--json',
+      '--env-file',
+      envFile,
+    ],
+    { stdout, stderr, env: {}, client, sdk: {} },
+  );
+
+  assert.equal(code, 0, stderr.text);
+  assert.equal(stderr.text, '');
+  assert.equal(calls.replies.length, 1);
+  const result = JSON.parse(stdout.text);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.reaction, { ok: true, removed: 1, added: 1, errors: [] });
+  assert.deepEqual(reactionCalls.lists, [
+    { path: { message_id: 'om_parent_1' }, params: { reaction_type: 'OnIt', page_size: 50 } },
+  ]);
+  assert.deepEqual(reactionCalls.deletes, [
+    { path: { message_id: 'om_parent_1', reaction_id: 'app_reaction_1' } },
+  ]);
+  assert.deepEqual(reactionCalls.adds, [
+    { path: { message_id: 'om_parent_1' }, data: { reaction_type: { emoji_type: 'DONE' } } },
+  ]);
+});
+
+test('CLI main skips reaction transition for chat target, --no-reaction and --done-emoji none', async (t) => {
+  const file = writePng(t);
+  const envFile = writeImageEnv(t);
+
+  const chat = makeClient();
+  const chatReactions = attachReactionMock(chat.client);
+  const chatCode = await main(
+    ['--image', file, '--chat-id', 'oc_chat_1', '--json', '--env-file', envFile],
+    {
+      stdout: capture(),
+      stderr: capture(),
+      env: {},
+      client: chat.client,
+      sdk: {},
+    },
+  );
+  assert.equal(chatCode, 0);
+  assert.equal(chatReactions.lists.length, 0);
+  assert.equal(chatReactions.adds.length, 0);
+
+  const noReaction = makeClient();
+  const noReactionCalls = attachReactionMock(noReaction.client);
+  const noReactionCode = await main(
+    [
+      '--image',
+      file,
+      '--message-id',
+      'om_parent_1',
+      '--no-reaction',
+      '--json',
+      '--env-file',
+      envFile,
+    ],
+    {
+      stdout: capture(),
+      stderr: capture(),
+      env: {},
+      client: noReaction.client,
+      sdk: {},
+    },
+  );
+  assert.equal(noReactionCode, 0);
+  assert.equal(noReactionCalls.lists.length, 0);
+  assert.equal(noReactionCalls.deletes.length, 0);
+  assert.equal(noReactionCalls.adds.length, 0);
+
+  const noDone = makeClient();
+  const noDoneCalls = attachReactionMock(noDone.client);
+  const noDoneCode = await main(
+    [
+      '--image',
+      file,
+      '--message-id',
+      'om_parent_1',
+      '--done-emoji',
+      'none',
+      '--json',
+      '--env-file',
+      envFile,
+    ],
+    {
+      stdout: capture(),
+      stderr: capture(),
+      env: {},
+      client: noDone.client,
+      sdk: {},
+    },
+  );
+  assert.equal(noDoneCode, 0);
+  assert.equal(noDoneCalls.deletes.length, 1);
+  assert.equal(noDoneCalls.adds.length, 0);
+});
+
+test('CLI main image send succeeds when the reaction API fails', async (t) => {
+  const file = writePng(t);
+  const envFile = writeImageEnv(t);
+  const { client, calls } = makeClient();
+  attachReactionMock(client, { listError: new Error('reaction API unavailable') });
+  const stdout = capture();
+  const stderr = capture();
+
+  const code = await main(
+    ['--image', file, '--message-id', 'om_parent_1', '--json', '--env-file', envFile],
+    { stdout, stderr, env: {}, client, sdk: {} },
+  );
+
+  assert.equal(code, 0);
+  const result = JSON.parse(stdout.text);
+  assert.equal(result.ok, true);
+  assert.equal(calls.replies.length, 1);
+  assert.equal(result.reaction.ok, false);
+  assert.equal(result.reaction.added, 1);
+  assert.match(stderr.text, /reaction/i);
+});

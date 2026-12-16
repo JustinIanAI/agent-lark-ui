@@ -556,7 +556,55 @@ In the Feishu/Lark Open Platform console for the bridge app:
 5. Only after the preview card round-trips cleanly should production traffic
    switch to `agent-lark-send.mjs`.
 
-## 8. Tests
+## 8. Unified reaction lifecycle (`OnIt` → `DONE`)
+
+An accepted inbound message gets one visual cue, and the matching reply consumes
+it:
+
+1. **Inbound working reaction** — the bridge (`createIncomingHandler`) adds
+   `FEISHU_ACK_EMOJI` (default `OnIt`) immediately after every access-control
+   gate passes. It is best-effort and never blocks webhook forwarding.
+2. **Outbound completion transition** — `agent-lark-reply` and
+   `agent-lark-image` reply to `--message-id <om_...>`, and after delivery
+   succeeds they call `completeMessageReaction()`:
+   - list reactions of type `workingEmoji` on that message (`page_size: 50`);
+   - delete **only** reactions where `operator.operator_type === 'app'` — human
+     reactions are never removed;
+   - add `doneEmoji` (`FEISHU_DONE_EMOJI`, default `DONE`).
+
+Configuration (`loadConfig()`):
+
+| Variable | Unset / empty | Opt-out (`none`, `off`, `false`, case-insensitive) | Invalid |
+| --- | --- | --- | --- |
+| `FEISHU_ACK_EMOJI` (`AGENT_ACK_EMOJI` alias) | `OnIt` | `''` (disabled) | `ConfigError`, fail-closed |
+| `FEISHU_DONE_EMOJI` (`AGENT_DONE_EMOJI` alias) | `DONE` | `''` (disabled) | `ConfigError`, fail-closed |
+
+A non-empty emoji type must be 1–64 characters from `[A-Za-z0-9_-]` (no
+whitespace or control characters). The CLI exits `2` on an invalid
+`--done-emoji` value.
+
+CLI overrides and skip rules:
+
+- `--done-emoji <type|none>` overrides `FEISHU_DONE_EMOJI` for one call;
+  `none`/`off`/`false` means "remove the working reaction, add nothing".
+- `--no-reaction` skips the entire transition.
+- The transition never runs for `--chat-id`, `--dry-run`, or when the outbound
+  send itself fails.
+- It is best-effort: every reaction API call is wrapped in `try/catch`, failures
+  are logged via `logger.warn` and returned as
+  `{ ok, removed, added, errors }` (also surfaced as `result.reaction` in
+  `--json` output), and the outbound command still exits `0`.
+
+Programmatic surface (`src/reactions.mjs`, re-exported from `src/index.mjs`):
+
+```js
+addMessageReaction(client, messageId, emojiType);
+removeMessageReaction(client, messageId, reactionId);
+listMessageReactions(client, messageId, emojiType); // -> items[]
+completeMessageReaction(client, { messageId, workingEmoji, doneEmoji, logger });
+```
+
+## 9. Tests
 
 ```sh
 npm test
@@ -578,6 +626,8 @@ and reply CLIs, the bidirectional image channel, the fail-closed three-tier
 adaptive table renderer (`TableSpec` validation, `native_table` with colored
 `options` pills, `kv_cards` zero-scroll summaries, `wide_fallback` notice and
 zoomable `wide_image`, `DecisionRequest.tables[]`, and the `agent-lark-table`
-CLI), and all shipped examples (including
+CLI), the unified reaction lifecycle (default `OnIt` → `DONE`, opt-out and
+fail-closed emoji validation, app-only reaction removal, best-effort failures
+never breaking delivery), and all shipped examples (including
 `examples/long-options-row-split.json` and the three `examples/table-*.json`
 specs).

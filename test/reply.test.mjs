@@ -382,3 +382,224 @@ test('bin/agent-lark-reply.mjs runs --help as an executable module', () => {
   assert.match(result.stdout, /Usage: agent-lark-reply\.mjs/);
   assert.equal(result.stderr, '');
 });
+
+function mockReactionClient({ listItems = [], listError, addError } = {}) {
+  const reactionCalls = { lists: [], adds: [], deletes: [] };
+  const { client, calls } = mockClient();
+  client.im.messageReaction = {
+    list: async (params) => {
+      reactionCalls.lists.push(params);
+      if (listError) throw listError;
+      return {
+        code: 0,
+        data: {
+          items:
+            listItems.length > 0
+              ? listItems
+              : [
+                  { reaction_id: 'app_reaction_1', operator: { operator_type: 'app' } },
+                  { reaction_id: 'user_reaction_1', operator: { operator_type: 'user' } },
+                ],
+        },
+      };
+    },
+    create: async (params) => {
+      reactionCalls.adds.push(params);
+      if (addError) throw addError;
+      return { code: 0, data: { reaction_id: 'done_1' } };
+    },
+    delete: async (params) => {
+      reactionCalls.deletes.push(params);
+      return { code: 0 };
+    },
+  };
+  return { client, calls, reactionCalls };
+}
+
+function writeReplyEnv(t) {
+  const dir = tempDir(t);
+  const envFile = path.join(dir, '.env');
+  fs.writeFileSync(envFile, 'FEISHU_APP_ID=cli_x\nFEISHU_APP_SECRET=secret\n');
+  return envFile;
+}
+
+test('parseReplyArgs supports --no-reaction and --done-emoji', () => {
+  const opts = parseReplyArgs([
+    '--message-id',
+    'om_target',
+    '--text',
+    'hi',
+    '--no-reaction',
+    '--done-emoji',
+    'THUMBSUP',
+  ]);
+  assert.equal(opts.noReaction, true);
+  assert.equal(opts.doneEmoji, 'THUMBSUP');
+
+  assert.equal(
+    parseReplyArgs(['--message-id', 'om_target', '--text', 'hi', '--done-emoji', 'none']).doneEmoji,
+    '',
+  );
+  assert.equal(
+    parseReplyArgs(['--message-id', 'om_target', '--text', 'hi', '--done-emoji=OFF']).doneEmoji,
+    '',
+  );
+  assert.equal(
+    parseReplyArgs(['--message-id', 'om_target', '--text', 'hi', '--done-emoji', 'false']).doneEmoji,
+    '',
+  );
+  assert.throws(
+    () => parseReplyArgs(['--message-id', 'om_target', '--text', 'hi', '--done-emoji', 'bad emoji!']),
+    (error) => error instanceof UsageError && /--done-emoji/.test(error.message),
+  );
+  assert.throws(
+    () => parseReplyArgs(['--message-id', 'om_target', '--text', 'hi', '--no-reaction=true']),
+    /does not take a value/,
+  );
+});
+
+test('main --message-id live reply replaces app working reaction with DONE', async (t) => {
+  const envFile = writeReplyEnv(t);
+  const { client, reactionCalls } = mockReactionClient();
+  const stdout = capture();
+  const stderr = capture();
+
+  const code = await main(
+    ['--message-id', 'om_target', '--text', 'done', '--json', '--env-file', envFile],
+    { env: {}, client, stdout: stdout.stream, stderr: stderr.stream },
+  );
+
+  assert.equal(code, 0, stderr.read());
+  assert.equal(stderr.read(), '');
+  const result = JSON.parse(stdout.read());
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.reaction, { ok: true, removed: 1, added: 1, errors: [] });
+  assert.deepEqual(reactionCalls.lists, [
+    { path: { message_id: 'om_target' }, params: { reaction_type: 'OnIt', page_size: 50 } },
+  ]);
+  assert.deepEqual(reactionCalls.deletes, [
+    { path: { message_id: 'om_target', reaction_id: 'app_reaction_1' } },
+  ]);
+  assert.deepEqual(reactionCalls.adds, [
+    { path: { message_id: 'om_target' }, data: { reaction_type: { emoji_type: 'DONE' } } },
+  ]);
+});
+
+test('main --message-id honors FEISHU_DONE_EMOJI and --done-emoji overrides', async (t) => {
+  const envFile = writeReplyEnv(t);
+
+  const override = mockReactionClient();
+  const code = await main(
+    [
+      '--message-id',
+      'om_target',
+      '--text',
+      'done',
+      '--done-emoji',
+      'THUMBSUP',
+      '--json',
+      '--env-file',
+      envFile,
+    ],
+    { env: {}, client: override.client, stdout: capture().stream, stderr: capture().stream },
+  );
+  assert.equal(code, 0);
+  assert.equal(override.reactionCalls.adds[0].data.reaction_type.emoji_type, 'THUMBSUP');
+
+  const disabledDone = mockReactionClient();
+  const code2 = await main(
+    [
+      '--message-id',
+      'om_target',
+      '--text',
+      'done',
+      '--done-emoji',
+      'none',
+      '--json',
+      '--env-file',
+      envFile,
+    ],
+    { env: {}, client: disabledDone.client, stdout: capture().stream, stderr: capture().stream },
+  );
+  assert.equal(code2, 0);
+  assert.equal(disabledDone.reactionCalls.adds.length, 0);
+  assert.equal(disabledDone.reactionCalls.deletes.length, 1);
+
+  const envConfig = mockReactionClient();
+  const code3 = await main(
+    ['--message-id', 'om_target', '--text', 'done', '--json', '--env-file', envFile],
+    {
+      env: { FEISHU_DONE_EMOJI: 'CheckMark' },
+      client: envConfig.client,
+      stdout: capture().stream,
+      stderr: capture().stream,
+    },
+  );
+  assert.equal(code3, 0);
+  assert.equal(envConfig.reactionCalls.adds[0].data.reaction_type.emoji_type, 'CheckMark');
+});
+
+test('main skips reaction transition for --chat-id, --dry-run and --no-reaction', async (t) => {
+  const envFile = writeReplyEnv(t);
+
+  const chat = mockReactionClient();
+  const chatCode = await main(
+    ['--chat-id', 'oc_target', '--text', 'hi', '--json', '--env-file', envFile],
+    { env: {}, client: chat.client, stdout: capture().stream, stderr: capture().stream },
+  );
+  assert.equal(chatCode, 0);
+  assert.equal(chat.reactionCalls.lists.length, 0);
+  assert.equal(chat.reactionCalls.adds.length, 0);
+
+  const noReaction = mockReactionClient();
+  const noReactionCode = await main(
+    [
+      '--message-id',
+      'om_target',
+      '--text',
+      'hi',
+      '--no-reaction',
+      '--json',
+      '--env-file',
+      envFile,
+    ],
+    { env: {}, client: noReaction.client, stdout: capture().stream, stderr: capture().stream },
+  );
+  assert.equal(noReactionCode, 0);
+  assert.equal(noReaction.reactionCalls.lists.length, 0);
+  assert.equal(noReaction.reactionCalls.adds.length, 0);
+  assert.equal(noReaction.reactionCalls.deletes.length, 0);
+
+  const dry = mockReactionClient();
+  const dryCode = await main(
+    ['--message-id', 'om_target', '--text', 'hi', '--dry-run', '--json'],
+    { env: {}, client: dry.client, stdout: capture().stream, stderr: capture().stream },
+  );
+  assert.equal(dryCode, 0);
+  assert.equal(dry.reactionCalls.lists.length, 0);
+  assert.equal(dry.reactionCalls.adds.length, 0);
+  assert.equal(dry.calls.length, 0);
+});
+
+test('main --message-id still succeeds when the reaction API fails', async (t) => {
+  const envFile = writeReplyEnv(t);
+  const { client, calls } = mockReactionClient({
+    listError: new Error('reaction API unavailable'),
+  });
+  const stdout = capture();
+  const stderr = capture();
+
+  const code = await main(
+    ['--message-id', 'om_target', '--text', 'hi', '--json', '--env-file', envFile],
+    { env: {}, client, stdout: stdout.stream, stderr: stderr.stream },
+  );
+
+  assert.equal(code, 0);
+  const result = JSON.parse(stdout.read());
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.message_ids, ['om_reply_1']);
+  assert.equal(result.reaction.ok, false);
+  assert.equal(result.reaction.added, 1);
+  assert.equal(calls.length, 1);
+  assert.match(stderr.read(), /reaction/i);
+});

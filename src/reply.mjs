@@ -15,8 +15,14 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadConfig } from './config.mjs';
+import {
+  DEFAULT_ACK_EMOJI,
+  DEFAULT_DONE_EMOJI,
+  loadConfig,
+  resolveReactionEmoji,
+} from './config.mjs';
 import { createLogger } from './logger.mjs';
+import { completeMessageReaction } from './reactions.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 import { renderTableElements } from './table-card.mjs';
 
@@ -83,6 +89,8 @@ Options:
   --title <string>        Optional Card 2.0 header title (card format only)
   --template <color>      Card 2.0 header color (card format + --title only; default blue)
   --env-file <path>       Override the .env file
+  --no-reaction           Skip the working→done reaction transition
+  --done-emoji <type|none> Override FEISHU_DONE_EMOJI for this reply ("none" removes the working reaction without adding a done icon)
   --dry-run               Validate and print rendered payload JSON without Feishu
   --json                  Print a machine-readable delivery result
   -h, --help              Show this help
@@ -101,9 +109,27 @@ const VALUE_FLAGS = new Set([
   '--title',
   '--template',
   '--env-file',
+  '--done-emoji',
 ]);
 
-const BOOLEAN_FLAGS = new Set(['--dry-run', '--json', '--help', '-h']);
+const BOOLEAN_FLAGS = new Set([
+  '--dry-run',
+  '--json',
+  '--no-reaction',
+  '--help',
+  '-h',
+]);
+
+function parseDoneEmojiFlag(value, { label = '--done-emoji' } = {}) {
+  if (String(value ?? '').trim() === '') {
+    throw new UsageError(`${label} must not be blank.`);
+  }
+  try {
+    return resolveReactionEmoji(value, '', label);
+  } catch (error) {
+    throw new UsageError(error.message);
+  }
+}
 
 function assertTargetShape(type, id) {
   const prefix = type === 'message' ? 'om_' : 'oc_';
@@ -193,6 +219,8 @@ export function parseReplyArgs(argv) {
     title: undefined,
     template: undefined,
     envFile: undefined,
+    noReaction: false,
+    doneEmoji: undefined,
     dryRun: false,
     json: false,
     help: false,
@@ -208,6 +236,7 @@ export function parseReplyArgs(argv) {
     if (BOOLEAN_FLAGS.has(token)) {
       if (token === '--json') opts.json = true;
       else if (token === '--dry-run') opts.dryRun = true;
+      else if (token === '--no-reaction') opts.noReaction = true;
       else opts.help = true;
       continue;
     }
@@ -260,6 +289,9 @@ export function parseReplyArgs(argv) {
         break;
       case '--env-file':
         opts.envFile = value;
+        break;
+      case '--done-emoji':
+        opts.doneEmoji = parseDoneEmojiFlag(value);
         break;
       default:
         throw new UsageError(`Unknown option: ${flag}`);
@@ -963,6 +995,22 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       logger,
       secrets: [config.appSecret],
     });
+
+    // Reaction lifecycle: only a live reply to a specific message replaces the
+    // bridge's working reaction with the done reaction. Best-effort only —
+    // `completeMessageReaction` never throws and never fails delivery.
+    if (target.type === 'message' && !opts.noReaction) {
+      const doneEmoji =
+        opts.doneEmoji !== undefined
+          ? opts.doneEmoji
+          : (config.doneEmoji ?? DEFAULT_DONE_EMOJI);
+      result.reaction = await completeMessageReaction(client, {
+        messageId: target.id,
+        workingEmoji: config.ackEmoji ?? DEFAULT_ACK_EMOJI,
+        doneEmoji,
+        logger,
+      });
+    }
 
     if (opts.json) {
       stdout.write(`${JSON.stringify(result)}\n`);

@@ -27,6 +27,15 @@ const LOG_LEVELS = new Set(['debug', 'info', 'warn', 'error', 'silent']);
 const FALSE_VALUES = new Set(['false', '0', 'no', 'off']);
 const TRUE_VALUES = new Set(['true', '1', 'yes', 'on']);
 
+/** Default reaction added by the bridge when a message is accepted. */
+export const DEFAULT_ACK_EMOJI = 'OnIt';
+/** Default reaction added after an outbound reply replaces the working icon. */
+export const DEFAULT_DONE_EMOJI = 'DONE';
+
+const EMOJI_OPT_OUT_VALUES = new Set(['none', 'off', 'false']);
+const EMOJI_TYPE_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const MAX_EMOJI_TYPE_LENGTH = 64;
+
 export class ConfigError extends Error {
   constructor(message) {
     super(message);
@@ -150,6 +159,34 @@ function parseBoolean(raw, fallback) {
   if (TRUE_VALUES.has(value)) return true;
   // Unknown values fail closed to the safer default.
   return fallback;
+}
+
+/**
+ * Resolve a Feishu reaction emoji type setting fail-closed.
+ *
+ * Unset/empty values use `fallback`. The explicit opt-out values
+ * `none` / `off` / `false` (case-insensitive) normalize to `''` (disabled).
+ * Anything else must be a Feishu emoji type: 1–64 characters from
+ * `[A-Za-z0-9_-]`, with no whitespace or control characters.
+ *
+ * @param {unknown} raw
+ * @param {string} fallback
+ * @param {string} label
+ * @returns {string}
+ */
+export function resolveReactionEmoji(raw, fallback = '', label = 'reaction emoji') {
+  const value = String(raw ?? '').trim();
+  if (value === '') return fallback;
+  if (EMOJI_OPT_OUT_VALUES.has(value.toLowerCase())) return '';
+  if (
+    value.length > MAX_EMOJI_TYPE_LENGTH ||
+    !EMOJI_TYPE_PATTERN.test(value)
+  ) {
+    throw new ConfigError(
+      `${label} must be a Feishu emoji type of 1-${MAX_EMOJI_TYPE_LENGTH} characters (letters, digits, underscore or hyphen), or "none" to disable.`,
+    );
+  }
+  return value;
 }
 
 function parseLogLevel(raw) {
@@ -301,7 +338,16 @@ export function loadConfig({
     true,
   );
 
-  const ackEmoji = getAny(['AGENT_ACK_EMOJI', 'FEISHU_ACK_EMOJI']).trim();
+  const ackEmoji = resolveReactionEmoji(
+    getAny(['AGENT_ACK_EMOJI', 'FEISHU_ACK_EMOJI']),
+    DEFAULT_ACK_EMOJI,
+    'FEISHU_ACK_EMOJI (or AGENT_ACK_EMOJI)',
+  );
+  const doneEmoji = resolveReactionEmoji(
+    getAny(['AGENT_DONE_EMOJI', 'FEISHU_DONE_EMOJI']),
+    DEFAULT_DONE_EMOJI,
+    'FEISHU_DONE_EMOJI (or AGENT_DONE_EMOJI)',
+  );
   const logLevel = parseLogLevel(raw('LOG_LEVEL'));
 
   const hitlStoreRaw = getAny(['AGENT_HITL_STORE', 'FEISHU_HITL_STORE']).trim();
@@ -353,6 +399,7 @@ export function loadConfig({
     allowedChatIds: Object.freeze(allowedChatIds),
     groupRequireMention,
     ackEmoji,
+    doneEmoji,
     logLevel,
     envFile: resolvedEnvFile,
     hitlStorePath,
@@ -380,6 +427,7 @@ export function describeConfig(config) {
     allowed_chat_ids: config.allowedChatIds?.length ?? 0,
     group_require_mention: config.groupRequireMention,
     ack_emoji: config.ackEmoji || '(disabled)',
+    done_emoji: config.doneEmoji || '(disabled)',
     log_level: config.logLevel,
     target_label: config.targetLabel ?? 'Agent',
     hitl_store: config.hitlStorePath ?? '(in-memory)',

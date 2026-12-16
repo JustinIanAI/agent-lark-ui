@@ -17,6 +17,7 @@ import { createCardActionHandler } from './hitl-callback.mjs';
 import { HitlRequestStore } from './hitl-store.mjs';
 import { downloadMessageImage } from './media.mjs';
 import { extractMessageText, hasBotMention } from './messages.mjs';
+import { addMessageReaction } from './reactions.mjs';
 import {
   buildIncomingMessagePayload,
   forwardWebhook,
@@ -272,13 +273,7 @@ export async function startBridge({
   });
 
   const ackReaction = async ({ messageId, emoji }) => {
-    const response = await client.im.messageReaction.create({
-      path: { message_id: messageId },
-      data: { reaction_type: { emoji_type: emoji } },
-    });
-    if (response && typeof response.code === 'number' && response.code !== 0) {
-      throw new Error(`reaction API returned code ${response.code}`);
-    }
+    await addMessageReaction(client, messageId, emoji);
   };
 
   const handler = createIncomingHandler({

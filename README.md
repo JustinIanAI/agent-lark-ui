@@ -13,6 +13,7 @@
 - Single WebSocket long connection for both `im.message.receive_v1` and `card.action.trigger`
 - Fail-closed allowlists by default
 - Wire protocol `agent_hitl_v1` (legacy `orca_hitl_v1` callback values accepted)
+- Unified reaction lifecycle: bridge adds `OnIt` on accepted messages; outbound replies replace the bot's own working reaction with `DONE`
 - MIT licensed
 
 ## Why `agent-lark-ui` exists
@@ -139,9 +140,19 @@ printf 'deploy finished' | agent-lark-reply --chat-id oc_example_chat_001 --text
 
 Options: `--message-id <om_...>` or `--chat-id <oc_...>` (optional with
 `--dry-run`), `--text` or `--text-file <path|->`, `--format <text|card>`,
-`--title <string>`, `--template <color>`, `--env-file`, `--dry-run`, `--json`,
-`--help`. Oversized text is chunked safely on line boundaries; a titled
-multi-chunk card appends `(1/N)` to each chunk's header.
+`--title <string>`, `--template <color>`, `--env-file`, `--no-reaction`,
+`--done-emoji <type|none>`, `--dry-run`, `--json`, `--help`. Oversized text is
+chunked safely on line boundaries; a titled multi-chunk card appends `(1/N)` to
+each chunk's header.
+
+**Reaction lifecycle** (v0.5.0): when replying to a specific message
+(`--message-id`) live, after the reply succeeds the CLI removes the bot's own
+working reaction (`FEISHU_ACK_EMOJI`, default `OnIt`) and adds the completion
+reaction (`FEISHU_DONE_EMOJI`, default `DONE`). Human reactions are never
+removed. The transition is best-effort: a reaction API failure logs a warning
+but the reply still exits 0. It is skipped for `--chat-id`, `--dry-run`,
+`--no-reaction`, and disabled done emoji (`--done-emoji none` removes the
+working reaction without adding a new one).
 
 `--format card` always emits **Feishu Card 2.0** (`schema: "2.0"`,
 `config: { wide_screen_mode: true, update_multi: true }`) — there is no Card
@@ -176,8 +187,11 @@ agent-lark-image --image ./report.png --chat-id oc_example_chat_001 --dry-run --
 
 Options: `--image <path>` (required; PNG/JPEG/GIF/WebP/BMP, ≤ 10 MB),
 `--chat-id <oc_...>` or `--message-id <om_...>`, `--mode <image|card>`,
-`--title <string>`, `--caption <string>`, `--env-file`, `--dry-run`, `--json`.
+`--title <string>`, `--caption <string>`, `--env-file`, `--no-reaction`,
+`--done-emoji <type|none>`, `--dry-run`, `--json`.
 Images are validated by magic bytes before upload and rejected fail-closed.
+Image replies to `--message-id` run the same best-effort working→done reaction
+transition as `agent-lark-reply` (see above).
 
 #### Bidirectional image channel
 
@@ -341,7 +355,8 @@ Set `AGENT_WEBHOOK_FORMAT`:
 | `ALLOWED_USER_IDS` | Fail-closed comma-separated operator `open_id` allowlist (`FEISHU_ALLOWED_OPEN_IDS` fallback). |
 | `ALLOWED_CHAT_IDS` | Optional chat allowlist; empty allows all chats. |
 | `AGENT_GROUP_REQUIRE_MENTION` | Group messages must mention the bot (default `true`). |
-| `AGENT_ACK_EMOJI` | Optional best-effort acknowledgement reaction. |
+| `FEISHU_ACK_EMOJI` / `AGENT_ACK_EMOJI` | Working reaction added by the bridge on accepted messages (default `OnIt`; `none`/`off`/`false` disables). |
+| `FEISHU_DONE_EMOJI` / `AGENT_DONE_EMOJI` | Completion reaction after a `--message-id` reply (default `DONE`; `none`/`off`/`false` disables). |
 | `AGENT_TARGET_LABEL` | Target label on processing / retry cards (default `Agent`). |
 | `AGENT_HITL_STORE` | Decision store path (default `.runtime/hitl-requests.json`). |
 | `AGENT_MEDIA_ENABLED` | Download inbound message images (default `true`). |
@@ -374,6 +389,7 @@ agent-lark-ui/
 │   ├── reply.mjs                 # reply CLI implementation
 │   ├── media.mjs                 # image sniffing, download, upload, cache prune
 │   ├── image-send.mjs            # image CLI implementation + Card 2.0 img card
+│   ├── reactions.mjs             # best-effort working→done reaction helpers
 │   ├── bridge.mjs                # WSClient wiring + inbound handler
 │   ├── config.mjs                # .env parsing + validation
 │   ├── messages.mjs / dedupe.mjs / logger.mjs / sdk.mjs

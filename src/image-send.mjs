@@ -6,7 +6,12 @@
  * Reuses the bridge `.env` (`LARK_APP_ID` / `LARK_APP_SECRET` or `FEISHU_*`).
  */
 
-import { loadConfig } from './config.mjs';
+import {
+  DEFAULT_ACK_EMOJI,
+  DEFAULT_DONE_EMOJI,
+  loadConfig,
+  resolveReactionEmoji,
+} from './config.mjs';
 import { buildImageElement } from './hitl-card.mjs';
 import { createLogger } from './logger.mjs';
 import {
@@ -15,6 +20,7 @@ import {
   inspectImageFile,
   uploadImage,
 } from './media.mjs';
+import { completeMessageReaction } from './reactions.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 
 export const IMAGE_SEND_USAGE = `Usage: agent-lark-image.mjs --image <path> (--chat-id <oc_...> | --message-id <om_...>) [options]
@@ -32,6 +38,9 @@ Options:
   --title <string>          Card 2.0 header title (card mode)
   --caption <string>        Markdown caption under the image (card mode)
   --env-file <path>         Override the agent-lark-ui .env file
+  --no-reaction             Skip the working→done reaction transition
+  --done-emoji <type|none>  Override FEISHU_DONE_EMOJI for this image ("none"
+                            removes the working reaction without adding done)
   --dry-run                 Validate and print the planned payload without calling Feishu
   --json                    Machine-readable result
   -h, --help                Show this help
@@ -49,8 +58,26 @@ const VALUE_FLAGS = new Set([
   '--title',
   '--caption',
   '--env-file',
+  '--done-emoji',
 ]);
-const BOOLEAN_FLAGS = new Set(['--dry-run', '--json', '--help', '-h']);
+const BOOLEAN_FLAGS = new Set([
+  '--dry-run',
+  '--json',
+  '--no-reaction',
+  '--help',
+  '-h',
+]);
+
+function parseDoneEmojiFlag(value) {
+  if (String(value ?? '').trim() === '') {
+    throw new UsageError('--done-emoji must not be blank.');
+  }
+  try {
+    return resolveReactionEmoji(value, '', '--done-emoji');
+  } catch (error) {
+    throw new UsageError(error.message);
+  }
+}
 
 export class UsageError extends Error {
   constructor(message) {
@@ -94,6 +121,8 @@ export function parseImageSendArgs(argv = []) {
     title: undefined,
     caption: undefined,
     envFile: undefined,
+    noReaction: false,
+    doneEmoji: undefined,
     dryRun: false,
     json: false,
     help: false,
@@ -109,6 +138,7 @@ export function parseImageSendArgs(argv = []) {
     if (BOOLEAN_FLAGS.has(token)) {
       if (token === '--json') opts.json = true;
       else if (token === '--dry-run') opts.dryRun = true;
+      else if (token === '--no-reaction') opts.noReaction = true;
       else opts.help = true;
       continue;
     }
@@ -162,6 +192,9 @@ export function parseImageSendArgs(argv = []) {
         break;
       case '--env-file':
         opts.envFile = value;
+        break;
+      case '--done-emoji':
+        opts.doneEmoji = parseDoneEmojiFlag(value);
         break;
       default:
         throw new UsageError(`Unknown option: ${flag}`);
@@ -494,6 +527,22 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       logger,
       secrets: [config.appSecret],
     });
+
+    // Reaction lifecycle: only a live reply (--message-id) replaces the
+    // bridge's working reaction with the done reaction. Best-effort only —
+    // `completeMessageReaction` never throws and never fails delivery.
+    if (target.type === 'message' && !opts.noReaction) {
+      const doneEmoji =
+        opts.doneEmoji !== undefined
+          ? opts.doneEmoji
+          : (config.doneEmoji ?? DEFAULT_DONE_EMOJI);
+      result.reaction = await completeMessageReaction(client, {
+        messageId: target.id,
+        workingEmoji: config.ackEmoji ?? DEFAULT_ACK_EMOJI,
+        doneEmoji,
+        logger,
+      });
+    }
 
     if (opts.json) {
       stdout.write(`${JSON.stringify(result)}\n`);

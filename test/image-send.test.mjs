@@ -579,16 +579,46 @@ test('CLI main skips reaction transition for chat target, --no-reaction and --do
   assert.equal(noReactionCalls.deletes.length, 0);
   assert.equal(noReactionCalls.adds.length, 0);
 
-  const noDone = makeClient();
-  const noDoneCalls = attachReactionMock(noDone.client);
-  const noDoneCode = await main(
+  for (const disabled of ['none', 'off', 'false']) {
+    const noDone = makeClient();
+    const noDoneCalls = attachReactionMock(noDone.client);
+    const noDoneOut = capture();
+    const noDoneCode = await main(
+      [
+        '--image',
+        file,
+        '--message-id',
+        'om_parent_1',
+        '--done-emoji',
+        disabled,
+        '--json',
+        '--env-file',
+        envFile,
+      ],
+      {
+        stdout: noDoneOut,
+        stderr: capture(),
+        env: {},
+        client: noDone.client,
+        sdk: {},
+      },
+    );
+    assert.equal(noDoneCode, 0);
+    assert.equal(noDoneCalls.lists.length, 0, disabled);
+    assert.equal(noDoneCalls.deletes.length, 0, disabled);
+    assert.equal(noDoneCalls.adds.length, 0, disabled);
+    assert.equal(JSON.parse(noDoneOut.text).reaction, undefined, disabled);
+  }
+
+  // A disabled config value still removes the bridge's working reaction.
+  const envOff = makeClient();
+  const envOffCalls = attachReactionMock(envOff.client);
+  const envOffCode = await main(
     [
       '--image',
       file,
       '--message-id',
       'om_parent_1',
-      '--done-emoji',
-      'none',
       '--json',
       '--env-file',
       envFile,
@@ -596,14 +626,14 @@ test('CLI main skips reaction transition for chat target, --no-reaction and --do
     {
       stdout: capture(),
       stderr: capture(),
-      env: {},
-      client: noDone.client,
+      env: { FEISHU_DONE_EMOJI: 'off' },
+      client: envOff.client,
       sdk: {},
     },
   );
-  assert.equal(noDoneCode, 0);
-  assert.equal(noDoneCalls.deletes.length, 1);
-  assert.equal(noDoneCalls.adds.length, 0);
+  assert.equal(envOffCode, 0);
+  assert.equal(envOffCalls.deletes.length, 1);
+  assert.equal(envOffCalls.adds.length, 0);
 });
 
 test('CLI main image send succeeds when the reaction API fails', async (t) => {

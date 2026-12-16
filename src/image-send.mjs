@@ -39,8 +39,8 @@ Options:
   --caption <string>        Markdown caption under the image (card mode)
   --env-file <path>         Override the agent-lark-ui .env file
   --no-reaction             Skip the working→done reaction transition
-  --done-emoji <type|none>  Override FEISHU_DONE_EMOJI for this image ("none"
-                            removes the working reaction without adding done)
+  --done-emoji <type|none>  Override FEISHU_DONE_EMOJI for this image ("none"/
+                            "off"/"false" skips the entire reaction transition)
   --dry-run                 Validate and print the planned payload without calling Feishu
   --json                    Machine-readable result
   -h, --help                Show this help
@@ -531,7 +531,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     // Reaction lifecycle: only a live reply (--message-id) replaces the
     // bridge's working reaction with the done reaction. Best-effort only —
     // `completeMessageReaction` never throws and never fails delivery.
-    if (target.type === 'message' && !opts.noReaction) {
+    if (target.type === 'message' && !opts.noReaction && opts.doneEmoji !== '') {
       const doneEmoji =
         opts.doneEmoji !== undefined
           ? opts.doneEmoji

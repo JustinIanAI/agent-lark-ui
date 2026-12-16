@@ -241,3 +241,285 @@ test('src/index.mjs re-exports the reaction helpers', () => {
   assert.equal(publicSurface.listMessageReactions, listMessageReactions);
   assert.equal(publicSurface.completeMessageReaction, completeMessageReaction);
 });
+
+test('listMessageReactions follows has_more/page_token pagination across all pages', async () => {
+  const pages = [
+    {
+      code: 0,
+      data: {
+        items: [{ reaction_id: 'r1', operator: { operator_type: 'app' } }],
+        has_more: true,
+        page_token: 'page_2',
+      },
+    },
+    {
+      code: 0,
+      data: {
+        items: [{ reaction_id: 'r2', operator: { operator_type: 'app' } }],
+        has_more: false,
+        page_token: '',
+      },
+    },
+  ];
+  const listCalls = [];
+  const client = {
+    im: {
+      messageReaction: {
+        list: async (payload) => {
+          listCalls.push(payload);
+          return pages[listCalls.length - 1] ?? { code: 0, data: { items: [] } };
+        },
+      },
+    },
+  };
+
+  const items = await listMessageReactions(client, 'om_paged', 'OnIt');
+  assert.deepEqual(
+    items.map((item) => item.reaction_id),
+    ['r1', 'r2'],
+  );
+  assert.equal(listCalls.length, 2);
+  assert.deepEqual(listCalls[0].params, { reaction_type: 'OnIt', page_size: 50 });
+  assert.deepEqual(listCalls[1].params, {
+    reaction_type: 'OnIt',
+    page_size: 50,
+    page_token: 'page_2',
+  });
+});
+
+test('listMessageReactions stops on repeated page_token and at the page cap', async () => {
+  const repeatedCalls = [];
+  const repeatedClient = {
+    im: {
+      messageReaction: {
+        list: async (payload) => {
+          repeatedCalls.push(payload);
+          return {
+            code: 0,
+            data: {
+              items: [{ reaction_id: `r${repeatedCalls.length}`, operator: { operator_type: 'app' } }],
+              has_more: true,
+              page_token: 'stuck_token',
+            },
+          };
+        },
+      },
+    },
+  };
+  const repeatedItems = await listMessageReactions(repeatedClient, 'om_repeat', 'OnIt');
+  assert.equal(repeatedCalls.length, 2);
+  assert.equal(repeatedItems.length, 2);
+
+  let counter = 0;
+  const cappedCalls = [];
+  const cappedClient = {
+    im: {
+      messageReaction: {
+        list: async (payload) => {
+          cappedCalls.push(payload);
+          counter += 1;
+          return {
+            code: 0,
+            data: {
+              items: [],
+              has_more: true,
+              page_token: `token_${counter}`,
+            },
+          };
+        },
+      },
+    },
+  };
+  await listMessageReactions(cappedClient, 'om_capped', 'OnIt');
+  assert.equal(cappedCalls.length, publicSurface.MAX_REACTION_LIST_PAGES);
+  assert.ok(cappedCalls.length <= 100);
+});
+
+test('completeMessageReaction removes app reactions found on later pages', async () => {
+  const pages = [
+    {
+      code: 0,
+      data: {
+        items: [
+          { reaction_id: 'app_page1', operator: { operator_type: 'app' } },
+          { reaction_id: 'user_page1', operator: { operator_type: 'user' } },
+        ],
+        has_more: true,
+        page_token: 'next',
+      },
+    },
+    {
+      code: 0,
+      data: {
+        items: [
+          { reaction_id: 'app_page2', operator: { operator_type: 'app' } },
+          { reaction_id: 'user_page2', operator: { operator_type: 'user' } },
+        ],
+        has_more: false,
+      },
+    },
+  ];
+  const listCalls = [];
+  const deletes = [];
+  const adds = [];
+  const client = {
+    im: {
+      messageReaction: {
+        list: async (payload) => {
+          listCalls.push(payload);
+          return pages[listCalls.length - 1];
+        },
+        delete: async (payload) => {
+          deletes.push(payload);
+          return { code: 0 };
+        },
+        create: async (payload) => {
+          adds.push(payload);
+          return { code: 0 };
+        },
+      },
+    },
+  };
+
+  const result = await completeMessageReaction(client, {
+    messageId: 'om_paged',
+    workingEmoji: 'OnIt',
+    doneEmoji: 'DONE',
+  });
+
+  assert.deepEqual(result, { ok: true, removed: 2, added: 1, errors: [] });
+  assert.equal(listCalls.length, 2);
+  assert.deepEqual(
+    deletes.map((call) => call.path.reaction_id),
+    ['app_page1', 'app_page2'],
+  );
+  assert.equal(adds.length, 1);
+});
+
+test('completeMessageReaction keeps one existing app reaction when workingEmoji === doneEmoji', async () => {
+  const { client, calls } = makeReactionClient({
+    items: [
+      { reaction_id: 'app_1', operator: { operator_type: 'app' } },
+      { reaction_id: 'user_1', operator: { operator_type: 'user' } },
+      { reaction_id: 'app_2', operator: { operator_type: 'app' } },
+      { reaction_id: 'app_3', operator: { operator_type: 'app' } },
+    ],
+  });
+
+  const result = await completeMessageReaction(client, {
+    messageId: 'om_same',
+    workingEmoji: 'DONE',
+    doneEmoji: 'DONE',
+  });
+
+  assert.deepEqual(result, { ok: true, removed: 2, added: 0, errors: [] });
+  assert.deepEqual(
+    calls.deletes.map((call) => call.path.reaction_id),
+    ['app_2', 'app_3'],
+  );
+  assert.equal(calls.adds.length, 0);
+});
+
+test('completeMessageReaction with workingEmoji === doneEmoji leaves a single reaction untouched', async () => {
+  const { client, calls } = makeReactionClient({
+    items: [{ reaction_id: 'app_1', operator: { operator_type: 'app' } }],
+    addError: new Error('create must not be called'),
+  });
+
+  const result = await completeMessageReaction(client, {
+    messageId: 'om_same',
+    workingEmoji: 'OnIt',
+    doneEmoji: 'OnIt',
+  });
+
+  assert.deepEqual(result, { ok: true, removed: 0, added: 0, errors: [] });
+  assert.equal(calls.lists.length, 1);
+  assert.equal(calls.deletes.length, 0);
+  assert.equal(calls.adds.length, 0);
+});
+
+test('completeMessageReaction with workingEmoji === doneEmoji adds only when none exists', async () => {
+  const { client, calls } = makeReactionClient({
+    items: [{ reaction_id: 'user_1', operator: { operator_type: 'user' } }],
+  });
+
+  const result = await completeMessageReaction(client, {
+    messageId: 'om_same',
+    workingEmoji: 'OnIt',
+    doneEmoji: 'OnIt',
+  });
+
+  assert.deepEqual(result, { ok: true, removed: 0, added: 1, errors: [] });
+  assert.equal(calls.deletes.length, 0);
+  assert.deepEqual(calls.adds, [
+    {
+      path: { message_id: 'om_same' },
+      data: { reaction_type: { emoji_type: 'OnIt' } },
+    },
+  ]);
+
+  const addFail = makeReactionClient({ items: [], addError: new Error('create boom') });
+  const failed = await completeMessageReaction(addFail.client, {
+    messageId: 'om_same',
+    workingEmoji: 'OnIt',
+    doneEmoji: 'OnIt',
+  });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.added, 0);
+  assert.equal(failed.errors.length, 1);
+  assert.equal(addFail.calls.adds.length, 1);
+});
+
+test('completeMessageReaction never rejects when logger.warn throws', async () => {
+  const throwingLogger = {
+    warn() {
+      throw new Error('logger exploded');
+    },
+  };
+  const listFail = makeReactionClient({ listError: new Error('list boom') });
+  const listResult = await completeMessageReaction(listFail.client, {
+    messageId: 'om_log',
+    workingEmoji: 'OnIt',
+    doneEmoji: 'DONE',
+    logger: throwingLogger,
+  });
+  assert.equal(listResult.ok, false);
+  assert.equal(listResult.added, 1);
+  assert.ok(listResult.errors.length >= 1);
+
+  const addFail = makeReactionClient({ addError: new Error('add boom') });
+  const addResult = await completeMessageReaction(addFail.client, {
+    messageId: 'om_log',
+    workingEmoji: '',
+    doneEmoji: 'DONE',
+    logger: throwingLogger,
+  });
+  assert.equal(addResult.ok, false);
+  assert.equal(addResult.added, 0);
+
+  const deleteFail = makeReactionClient({
+    items: [{ reaction_id: 'app_1', operator: { operator_type: 'app' } }],
+    deleteError: new Error('delete boom'),
+  });
+  const deleteResult = await completeMessageReaction(deleteFail.client, {
+    messageId: 'om_log',
+    workingEmoji: 'OnIt',
+    doneEmoji: '',
+    logger: throwingLogger,
+  });
+  assert.equal(deleteResult.ok, false);
+  assert.equal(deleteResult.removed, 0);
+
+  const getterLogger = {
+    get warn() {
+      throw new Error('warn getter exploded');
+    },
+  };
+  const getterResult = await completeMessageReaction(listFail.client, {
+    messageId: 'om_log',
+    workingEmoji: 'OnIt',
+    doneEmoji: 'DONE',
+    logger: getterLogger,
+  });
+  assert.equal(getterResult.ok, false);
+});

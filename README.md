@@ -149,10 +149,14 @@ each chunk's header.
 (`--message-id`) live, after the reply succeeds the CLI removes the bot's own
 working reaction (`FEISHU_ACK_EMOJI`, default `OnIt`) and adds the completion
 reaction (`FEISHU_DONE_EMOJI`, default `DONE`). Human reactions are never
-removed. The transition is best-effort: a reaction API failure logs a warning
-but the reply still exits 0. It is skipped for `--chat-id`, `--dry-run`,
-`--no-reaction`, and disabled done emoji (`--done-emoji none` removes the
-working reaction without adding a new one).
+removed. The transition is best-effort: a reaction API failure (or a throwing
+logger) never rejects and the reply still exits 0. It is skipped for
+`--chat-id`, `--dry-run`, `--no-reaction`, and an explicit `--done-emoji`
+`none`/`off`/`false` (same skip semantics as `--no-reaction`). Setting
+`FEISHU_DONE_EMOJI=none` in config instead removes the working reaction without
+adding a done icon. When `workingEmoji === doneEmoji`, one existing app
+reaction is kept and only duplicates are removed (a new one is added only when
+none exists).
 
 `--format card` always emits **Feishu Card 2.0** (`schema: "2.0"`,
 `config: { wide_screen_mode: true, update_multi: true }`) — there is no Card

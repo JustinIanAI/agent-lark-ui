@@ -468,3 +468,30 @@ test('describeConfig reports media settings without secrets', (t) => {
   assert.equal(summary.media_max_files, 200);
   assert.equal(JSON.stringify(summary).includes('super-secret-value'), false);
 });
+
+test('resolveReactionEmoji requires strings and rejects control characters before trimming', async () => {
+  const { resolveReactionEmoji } = await import('../src/config.mjs');
+
+  assert.equal(resolveReactionEmoji(undefined, 'OnIt'), 'OnIt');
+  assert.equal(resolveReactionEmoji(null, 'OnIt'), 'OnIt');
+  assert.equal(resolveReactionEmoji('', 'OnIt'), 'OnIt');
+  assert.equal(resolveReactionEmoji('   ', 'OnIt'), 'OnIt');
+  assert.equal(resolveReactionEmoji(' DONE ', 'OnIt'), 'DONE');
+  assert.equal(resolveReactionEmoji('none', 'OnIt'), '');
+
+  for (const invalid of [123, 0, true, false, {}, [], ['DONE'], Symbol('DONE')]) {
+    assert.throws(
+      () => resolveReactionEmoji(invalid, 'OnIt'),
+      (error) => error instanceof ConfigError && /must be a string/.test(error.message),
+      `value=${String(invalid)}`,
+    );
+  }
+
+  for (const control of ['DONE\n', 'DONE\r', '\tDONE', 'DO\u0000NE', 'DONE\u0007', 'DONE\u007f', 'none\n']) {
+    assert.throws(
+      () => resolveReactionEmoji(control, 'OnIt'),
+      (error) => error instanceof ConfigError && /control characters/.test(error.message),
+      `value=${JSON.stringify(control)}`,
+    );
+  }
+});

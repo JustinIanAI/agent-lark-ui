@@ -90,7 +90,7 @@ Options:
   --template <color>      Card 2.0 header color (card format + --title only; default blue)
   --env-file <path>       Override the .env file
   --no-reaction           Skip the working→done reaction transition
-  --done-emoji <type|none> Override FEISHU_DONE_EMOJI for this reply ("none" removes the working reaction without adding a done icon)
+  --done-emoji <type|none> Override FEISHU_DONE_EMOJI for this reply ("none"/"off"/"false" skips the entire reaction transition)
   --dry-run               Validate and print rendered payload JSON without Feishu
   --json                  Print a machine-readable delivery result
   -h, --help              Show this help
@@ -999,7 +999,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     // Reaction lifecycle: only a live reply to a specific message replaces the
     // bridge's working reaction with the done reaction. Best-effort only —
     // `completeMessageReaction` never throws and never fails delivery.
-    if (target.type === 'message' && !opts.noReaction) {
+    if (target.type === 'message' && !opts.noReaction && opts.doneEmoji !== '') {
       const doneEmoji =
         opts.doneEmoji !== undefined
           ? opts.doneEmoji

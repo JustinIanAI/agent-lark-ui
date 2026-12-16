@@ -78,6 +78,7 @@ export {
 } from './config.mjs';
 
 export {
+  MAX_REACTION_LIST_PAGES,
   addMessageReaction,
   removeMessageReaction,
   listMessageReactions,

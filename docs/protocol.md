@@ -567,10 +567,15 @@ it:
 2. **Outbound completion transition** — `agent-lark-reply` and
    `agent-lark-image` reply to `--message-id <om_...>`, and after delivery
    succeeds they call `completeMessageReaction()`:
-   - list reactions of type `workingEmoji` on that message (`page_size: 50`);
-   - delete **only** reactions where `operator.operator_type === 'app'` — human
-     reactions are never removed;
+   - list **all** reactions of type `workingEmoji` on that message
+     (`page_size: 50`, following `has_more` / `page_token` until the last page
+     with a repeated-token guard and a `MAX_REACTION_LIST_PAGES = 50` cap);
+   - collect every `reaction_id` where `operator.operator_type === 'app'`
+     first, then delete them — human reactions are never removed;
    - add `doneEmoji` (`FEISHU_DONE_EMOJI`, default `DONE`).
+   - When `workingEmoji === doneEmoji`, one existing app reaction is kept,
+     only duplicate app reactions are removed, and a new one is added only when
+     zero app reactions exist, so a failing `create` cannot drop the icon.
 
 Configuration (`loadConfig()`):
 
@@ -579,21 +584,27 @@ Configuration (`loadConfig()`):
 | `FEISHU_ACK_EMOJI` (`AGENT_ACK_EMOJI` alias) | `OnIt` | `''` (disabled) | `ConfigError`, fail-closed |
 | `FEISHU_DONE_EMOJI` (`AGENT_DONE_EMOJI` alias) | `DONE` | `''` (disabled) | `ConfigError`, fail-closed |
 
-A non-empty emoji type must be 1–64 characters from `[A-Za-z0-9_-]` (no
-whitespace or control characters). The CLI exits `2` on an invalid
-`--done-emoji` value.
+A non-empty emoji type must be a string of 1–64 characters from
+`[A-Za-z0-9_-]`. Non-string values fail closed, and C0/DEL control characters
+(e.g. `"DONE\n"`) are rejected before trimming so they never normalize to a
+valid emoji. The CLI exits `2` on an invalid `--done-emoji` value.
 
 CLI overrides and skip rules:
 
-- `--done-emoji <type|none>` overrides `FEISHU_DONE_EMOJI` for one call;
-  `none`/`off`/`false` means "remove the working reaction, add nothing".
+- `--done-emoji <type>` overrides `FEISHU_DONE_EMOJI` for one call.
+- Explicit `--done-emoji none` / `off` / `false` skips the entire reaction
+  transition (exactly like `--no-reaction`). Config-level
+  `FEISHU_DONE_EMOJI=none` still removes the working reaction and adds
+  nothing.
 - `--no-reaction` skips the entire transition.
 - The transition never runs for `--chat-id`, `--dry-run`, or when the outbound
   send itself fails.
-- It is best-effort: every reaction API call is wrapped in `try/catch`, failures
-  are logged via `logger.warn` and returned as
-  `{ ok, removed, added, errors }` (also surfaced as `result.reaction` in
-  `--json` output), and the outbound command still exits `0`.
+- It is best-effort: every reaction API call is wrapped in `try/catch`, a
+  throwing `logger.warn` is swallowed via a `safeWarn` wrapper plus an outer
+  catch-all guard so `completeMessageReaction()` never rejects, failures are
+  logged and returned as `{ ok, removed, added, errors }` (also surfaced as
+  `result.reaction` in `--json` output), and the outbound command still exits
+  `0`.
 
 Programmatic surface (`src/reactions.mjs`, re-exported from `src/index.mjs`):
 
@@ -627,7 +638,9 @@ adaptive table renderer (`TableSpec` validation, `native_table` with colored
 `options` pills, `kv_cards` zero-scroll summaries, `wide_fallback` notice and
 zoomable `wide_image`, `DecisionRequest.tables[]`, and the `agent-lark-table`
 CLI), the unified reaction lifecycle (default `OnIt` → `DONE`, opt-out and
-fail-closed emoji validation, app-only reaction removal, best-effort failures
-never breaking delivery), and all shipped examples (including
+fail-closed emoji validation including non-string and control-character
+rejection, paginated app-only reaction removal, same-emoji preservation,
+never-rejecting behavior under API/logger failures, CLI skip semantics for
+`--no-reaction` and `--done-emoji none/off/false`), and all shipped examples (including
 `examples/long-options-row-split.json` and the three `examples/table-*.json`
 specs).

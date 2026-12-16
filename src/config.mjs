@@ -164,10 +164,11 @@ function parseBoolean(raw, fallback) {
 /**
  * Resolve a Feishu reaction emoji type setting fail-closed.
  *
- * Unset/empty values use `fallback`. The explicit opt-out values
- * `none` / `off` / `false` (case-insensitive) normalize to `''` (disabled).
- * Anything else must be a Feishu emoji type: 1–64 characters from
- * `[A-Za-z0-9_-]`, with no whitespace or control characters.
+ * Unset/empty values (`undefined`, `null`, `''` or whitespace) use `fallback`.
+ * The explicit opt-out values `none` / `off` / `false` (case-insensitive)
+ * normalize to `''` (disabled). Non-string values fail closed, and C0/DEL
+ * control characters are rejected before trimming. Anything else must be a
+ * Feishu emoji type: 1–64 characters from `[A-Za-z0-9_-]`.
  *
  * @param {unknown} raw
  * @param {string} fallback
@@ -175,7 +176,15 @@ function parseBoolean(raw, fallback) {
  * @returns {string}
  */
 export function resolveReactionEmoji(raw, fallback = '', label = 'reaction emoji') {
-  const value = String(raw ?? '').trim();
+  if (raw === undefined || raw === null) return fallback;
+  if (typeof raw !== 'string') {
+    throw new ConfigError(`${label} must be a string Feishu emoji type.`);
+  }
+  // Reject control characters before trimming so "DONE\n" never normalizes to "DONE".
+  if (/[\u0000-\u001f\u007f]/.test(raw)) {
+    throw new ConfigError(`${label} must not contain control characters.`);
+  }
+  const value = raw.trim();
   if (value === '') return fallback;
   if (EMOJI_OPT_OUT_VALUES.has(value.toLowerCase())) return '';
   if (

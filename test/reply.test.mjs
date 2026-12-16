@@ -506,24 +506,44 @@ test('main --message-id honors FEISHU_DONE_EMOJI and --done-emoji overrides', as
   assert.equal(code, 0);
   assert.equal(override.reactionCalls.adds[0].data.reaction_type.emoji_type, 'THUMBSUP');
 
-  const disabledDone = mockReactionClient();
-  const code2 = await main(
-    [
-      '--message-id',
-      'om_target',
-      '--text',
-      'done',
-      '--done-emoji',
-      'none',
-      '--json',
-      '--env-file',
-      envFile,
-    ],
-    { env: {}, client: disabledDone.client, stdout: capture().stream, stderr: capture().stream },
+  for (const disabled of ['none', 'off', 'false']) {
+    const disabledDone = mockReactionClient();
+    const out = capture();
+    const code2 = await main(
+      [
+        '--message-id',
+        'om_target',
+        '--text',
+        'done',
+        '--done-emoji',
+        disabled,
+        '--json',
+        '--env-file',
+        envFile,
+      ],
+      { env: {}, client: disabledDone.client, stdout: out.stream, stderr: capture().stream },
+    );
+    assert.equal(code2, 0);
+    assert.equal(disabledDone.reactionCalls.lists.length, 0, disabled);
+    assert.equal(disabledDone.reactionCalls.deletes.length, 0, disabled);
+    assert.equal(disabledDone.reactionCalls.adds.length, 0, disabled);
+    assert.equal(JSON.parse(out.read()).reaction, undefined, disabled);
+  }
+
+  // A disabled config value still removes the bridge's working reaction.
+  const envConfigOff = mockReactionClient();
+  const codeOff = await main(
+    ['--message-id', 'om_target', '--text', 'done', '--json', '--env-file', envFile],
+    {
+      env: { FEISHU_DONE_EMOJI: 'none' },
+      client: envConfigOff.client,
+      stdout: capture().stream,
+      stderr: capture().stream,
+    },
   );
-  assert.equal(code2, 0);
-  assert.equal(disabledDone.reactionCalls.adds.length, 0);
-  assert.equal(disabledDone.reactionCalls.deletes.length, 1);
+  assert.equal(codeOff, 0);
+  assert.equal(envConfigOff.reactionCalls.deletes.length, 1);
+  assert.equal(envConfigOff.reactionCalls.adds.length, 0);
 
   const envConfig = mockReactionClient();
   const code3 = await main(

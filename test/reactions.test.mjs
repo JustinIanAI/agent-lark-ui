@@ -523,3 +523,217 @@ test('completeMessageReaction never rejects when logger.warn throws', async () =
   });
   assert.equal(getterResult.ok, false);
 });
+
+test('same-emoji transition never adds or returns ok when list throws', async () => {
+  const creates = [];
+  const deletes = [];
+  const client = {
+    im: {
+      messageReaction: {
+        list: async () => {
+          throw new Error('list network failure');
+        },
+        create: async (payload) => {
+          creates.push(payload);
+          return { code: 0 };
+        },
+        delete: async (payload) => {
+          deletes.push(payload);
+          return { code: 0 };
+        },
+      },
+    },
+  };
+  const { entries, logger } = captureLogger();
+
+  const result = await completeMessageReaction(client, {
+    messageId: 'om_same_list_fail',
+    workingEmoji: 'OnIt',
+    doneEmoji: 'OnIt',
+    logger,
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.removed, 0);
+  assert.equal(result.added, 0);
+  assert.ok(result.errors.length >= 1);
+  assert.equal(creates.length, 0);
+  assert.equal(deletes.length, 0);
+  assert.equal(entries.some((entry) => entry.level === 'warn'), true);
+});
+
+test('same-emoji transition skips all mutations when pagination has_more lacks page_token', async () => {
+  const listCalls = [];
+  const creates = [];
+  const deletes = [];
+  const client = {
+    im: {
+      messageReaction: {
+        list: async (payload) => {
+          listCalls.push(payload);
+          return {
+            code: 0,
+            data: {
+              items: [{ reaction_id: 'app_1', operator: { operator_type: 'app' } }],
+              has_more: true,
+            },
+          };
+        },
+        create: async (payload) => {
+          creates.push(payload);
+          return { code: 0 };
+        },
+        delete: async (payload) => {
+          deletes.push(payload);
+          return { code: 0 };
+        },
+      },
+    },
+  };
+
+  const result = await completeMessageReaction(client, {
+    messageId: 'om_stalled_missing',
+    workingEmoji: 'DONE',
+    doneEmoji: 'DONE',
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.removed, 0);
+  assert.equal(result.added, 0);
+  assert.equal(listCalls.length, 1);
+  assert.equal(creates.length, 0);
+  assert.equal(deletes.length, 0);
+  assert.ok(result.errors.some((entry) => entry.step === 'list'));
+});
+
+test('same-emoji transition skips all mutations when pagination page_token repeats', async () => {
+  const listCalls = [];
+  const creates = [];
+  const deletes = [];
+  const client = {
+    im: {
+      messageReaction: {
+        list: async (payload) => {
+          listCalls.push(payload);
+          return {
+            code: 0,
+            data: {
+              items: [{ reaction_id: 'app_1', operator: { operator_type: 'app' } }],
+              has_more: true,
+              page_token: 'stuck',
+            },
+          };
+        },
+        create: async (payload) => {
+          creates.push(payload);
+          return { code: 0 };
+        },
+        delete: async (payload) => {
+          deletes.push(payload);
+          return { code: 0 };
+        },
+      },
+    },
+  };
+
+  const result = await completeMessageReaction(client, {
+    messageId: 'om_stalled_repeat',
+    workingEmoji: 'OnIt',
+    doneEmoji: 'OnIt',
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.removed, 0);
+  assert.equal(result.added, 0);
+  assert.equal(listCalls.length, 2);
+  assert.equal(creates.length, 0);
+  assert.equal(deletes.length, 0);
+  assert.ok(result.errors.some((entry) => entry.step === 'list'));
+});
+
+test('same-emoji transition skips all mutations when page cap truncates pagination', async () => {
+  let page = 0;
+  const listCalls = [];
+  const creates = [];
+  const deletes = [];
+  const client = {
+    im: {
+      messageReaction: {
+        list: async (payload) => {
+          listCalls.push(payload);
+          page += 1;
+          return {
+            code: 0,
+            data: {
+              items: [
+                {
+                  reaction_id: `app_page_${page}`,
+                  operator: { operator_type: 'app' },
+                },
+              ],
+              has_more: true,
+              page_token: `token_${page}`,
+            },
+          };
+        },
+        create: async (payload) => {
+          creates.push(payload);
+          return { code: 0 };
+        },
+        delete: async (payload) => {
+          deletes.push(payload);
+          return { code: 0 };
+        },
+      },
+    },
+  };
+
+  const result = await completeMessageReaction(client, {
+    messageId: 'om_page_cap',
+    workingEmoji: 'OnIt',
+    doneEmoji: 'OnIt',
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.removed, 0);
+  assert.equal(result.added, 0);
+  assert.equal(listCalls.length, publicSurface.MAX_REACTION_LIST_PAGES);
+  assert.equal(creates.length, 0);
+  assert.equal(deletes.length, 0);
+  assert.ok(result.errors.some((entry) => entry.step === 'list'));
+});
+
+test('incomplete pagination never reports ok: true for differing emojis either', async () => {
+  const creates = [];
+  const deletes = [];
+  const client = {
+    im: {
+      messageReaction: {
+        list: async () => ({
+          code: 0,
+          data: {
+            items: [{ reaction_id: 'app_1', operator: { operator_type: 'app' } }],
+            has_more: true,
+          },
+        }),
+        create: async (payload) => {
+          creates.push(payload);
+          return { code: 0 };
+        },
+        delete: async (payload) => {
+          deletes.push(payload);
+          return { code: 0 };
+        },
+      },
+    },
+  };
+
+  const result = await completeMessageReaction(client, {
+    messageId: 'om_incomplete_diff',
+    workingEmoji: 'OnIt',
+    doneEmoji: 'DONE',
+  });
+
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.some((entry) => entry.step === 'list'));
+});

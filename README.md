@@ -156,7 +156,10 @@ logger) never rejects and the reply still exits 0. It is skipped for
 `FEISHU_DONE_EMOJI=none` in config instead removes the working reaction without
 adding a done icon. When `workingEmoji === doneEmoji`, one existing app
 reaction is kept and only duplicates are removed (a new one is added only when
-none exists).
+none exists, and only after a complete paginated listing). If pagination
+fails, stalls on a missing/repeated `page_token`, or hits the page cap, the
+transition reports `ok: false`; in the same-emoji case it performs no delete or
+add.
 
 `--format card` always emits **Feishu Card 2.0** (`schema: "2.0"`,
 `config: { wide_screen_mode: true, update_multi: true }`) — there is no Card

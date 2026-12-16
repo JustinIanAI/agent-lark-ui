@@ -75,17 +75,20 @@ export async function removeMessageReaction(client, messageId, reactionId) {
 }
 
 /**
- * List all reactions of one emoji type on a message, following
- * `has_more` / `page_token` pagination. Returns a defensive array even when a
- * page omits `items`. Loop guards stop on a missing/repeated `page_token` or
- * after `MAX_REACTION_LIST_PAGES` pages.
+ * Enumerate reactions with an explicit completeness flag.
+ *
+ * Returns `{ items, complete, reason?, error? }`. API/transport failures throw
+ * (matching the public `listMessageReactions()` contract); a syntactically
+ * successful response that cannot be paginated to the last page is reported
+ * as `complete: false` with a `reason` and a human-readable `error` so callers
+ * never mistake a truncated listing for a confirmed complete result.
  *
  * @param {object} client Feishu SDK client
  * @param {string} messageId
  * @param {string} emojiType
- * @returns {Promise<object[]>}
+ * @returns {Promise<{items: object[], complete: boolean, reason?: string, error?: string}>}
  */
-export async function listMessageReactions(client, messageId, emojiType) {
+async function enumerateMessageReactions(client, messageId, emojiType) {
   const api = reactionApi(client);
   if (typeof api?.list !== 'function') {
     throw new Error('Feishu messageReaction.list is not available.');
@@ -110,16 +113,50 @@ export async function listMessageReactions(client, messageId, emojiType) {
     if (Array.isArray(pageItems)) items.push(...pageItems);
 
     const data = response?.data;
-    if (!data || !data.has_more) break;
+    if (!data || !data.has_more) return { items, complete: true };
     const nextToken = typeof data.page_token === 'string' ? data.page_token : '';
-    if (!nextToken || nextToken === pageToken || seenPageTokens.has(nextToken)) {
-      break;
+    if (!nextToken) {
+      return {
+        items,
+        complete: false,
+        reason: 'missing_page_token',
+        error: 'reaction list returned has_more=true without a page_token; pagination truncated',
+      };
+    }
+    if (nextToken === pageToken || seenPageTokens.has(nextToken)) {
+      return {
+        items,
+        complete: false,
+        reason: 'repeated_page_token',
+        error: 'reaction list returned a repeated page_token; pagination stalled',
+      };
     }
     seenPageTokens.add(nextToken);
     pageToken = nextToken;
   }
 
-  return items;
+  return {
+    items,
+    complete: false,
+    reason: 'page_cap_reached',
+    error: `reaction list reached MAX_REACTION_LIST_PAGES (${MAX_REACTION_LIST_PAGES}); pagination truncated`,
+  };
+}
+
+/**
+ * List reactions of one emoji type on a message. Returns a defensive array
+ * even when the response omits `items` or pagination is truncated; callers
+ * that must distinguish a complete listing from a truncated one should use
+ * `completeMessageReaction()`, which records an error for truncation.
+ *
+ * @param {object} client Feishu SDK client
+ * @param {string} messageId
+ * @param {string} emojiType
+ * @returns {Promise<object[]>}
+ */
+export async function listMessageReactions(client, messageId, emojiType) {
+  const result = await enumerateMessageReactions(client, messageId, emojiType);
+  return result.items;
 }
 
 function collectAppReactionIds(items) {
@@ -146,7 +183,10 @@ function collectAppReactionIds(items) {
  *
  * When `workingEmoji === doneEmoji`, one existing app reaction is kept (only
  * duplicate app reactions are removed) and a new reaction is added only when
- * none exists, so a failing `create` can never drop the existing icon.
+ * none exists, so a failing `create` can never drop the existing icon. If the
+ * paginated reaction listing fails or is incomplete (missing/repeated
+ * `page_token` or page-cap truncation), a `list` error is recorded and the
+ * same-emoji branch performs no delete and no add.
  *
  * @param {object} client Feishu SDK client
  * @param {object} [options]
@@ -240,24 +280,53 @@ export async function completeMessageReaction(client, options = {}) {
     const sameEmoji = workingEmoji !== '' && workingEmoji === doneEmoji;
 
     // Collect all app-owned reaction IDs across every page before deleting.
+    // `listComplete` stays false on any failure/truncation so an incomplete
+    // listing is never mistaken for "confirmed zero app reactions".
     let appWorkingReactionIds = [];
+    let listComplete = false;
     if (workingEmoji) {
-      let items = null;
       if (typeof api?.list !== 'function') {
         errors.push({
           step: 'list',
           message_id: messageId,
           emoji: workingEmoji,
+          reason: 'list_unavailable',
           error: 'Feishu messageReaction.list is not available.',
         });
       } else {
         try {
-          items = await listMessageReactions(client, messageId, workingEmoji);
+          const listed = await enumerateMessageReactions(
+            client,
+            messageId,
+            workingEmoji,
+          );
+          const listedItems = Array.isArray(listed?.items) ? listed.items : [];
+          appWorkingReactionIds = collectAppReactionIds(listedItems);
+          if (listed?.complete === true) {
+            listComplete = true;
+          } else {
+            const reason = listed?.reason ?? 'incomplete';
+            const detail = listed?.error ?? 'reaction list pagination incomplete';
+            errors.push({
+              step: 'list',
+              message_id: messageId,
+              emoji: workingEmoji,
+              reason,
+              error: detail,
+            });
+            safeWarn('Failed to list complete Feishu message reactions (non-fatal)', {
+              message_id: messageId,
+              emoji: workingEmoji,
+              reason,
+              error: detail,
+            });
+          }
         } catch (error) {
           errors.push({
             step: 'list',
             message_id: messageId,
             emoji: workingEmoji,
+            reason: 'list_failed',
             error: errorMessage(error),
           });
           safeWarn('Failed to list Feishu message reactions (non-fatal)', {
@@ -267,18 +336,18 @@ export async function completeMessageReaction(client, options = {}) {
           });
         }
       }
-      if (Array.isArray(items)) {
-        appWorkingReactionIds = collectAppReactionIds(items);
-      }
     }
 
     if (sameEmoji) {
-      // Keep one existing app reaction; remove only duplicates. Only add when
-      // no app reaction of this emoji exists, so create failures cannot lose it.
-      for (const reactionId of appWorkingReactionIds.slice(1)) {
-        await removeReaction(reactionId);
+      // Keep one existing app reaction; remove only duplicates. Only mutate
+      // when the enumeration is complete: a truncated/failed listing must not
+      // be treated as "confirmed zero existing reactions".
+      if (listComplete) {
+        for (const reactionId of appWorkingReactionIds.slice(1)) {
+          await removeReaction(reactionId);
+        }
+        if (appWorkingReactionIds.length === 0) await addDone();
       }
-      if (appWorkingReactionIds.length === 0) await addDone();
     } else {
       for (const reactionId of appWorkingReactionIds) {
         await removeReaction(reactionId);

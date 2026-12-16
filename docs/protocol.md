@@ -576,6 +576,12 @@ it:
    - When `workingEmoji === doneEmoji`, one existing app reaction is kept,
      only duplicate app reactions are removed, and a new one is added only when
      zero app reactions exist, so a failing `create` cannot drop the icon.
+   - Internal enumeration returns `{ items, complete }`. A list API failure, a
+     `has_more: true` page missing or repeating `page_token`, or hitting
+     `MAX_REACTION_LIST_PAGES` records a `list` error (`ok: false`). In the
+     `workingEmoji === doneEmoji` branch an incomplete listing performs no
+     delete and no `create` — it is never mistaken for "confirmed zero app
+     reactions".
 
 Configuration (`loadConfig()`):
 

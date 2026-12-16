@@ -34,7 +34,7 @@ test('protocol constants: agent_hitl_v1 primary with orca_hitl_v1 legacy alias',
   assert.equal(SUPPORTED_PROTOCOLS.has('legacy_v0'), false);
 });
 
-test('approval defaults to two buttons and remark input enabled', () => {
+test('approval defaults to two buttons and allow_input=false (plain mobile buttons)', () => {
   const result = validateDecisionRequest(approval());
   assert.equal(result.ok, true);
   const request = result.request;
@@ -46,12 +46,18 @@ test('approval defaults to two buttons and remark input enabled', () => {
     request.options.map((option) => option.label),
     DEFAULT_APPROVAL_OPTIONS.map((option) => option.label),
   );
-  assert.equal(request.allow_input, true);
+  assert.equal(request.allow_input, false);
   assert.equal(request.urgency, 'normal');
   assert.equal(request.detail_markdown, null);
   assert.equal(request.goal_id, null);
   assert.equal(request.item_id, null);
   assert.equal(request.expires_at, null);
+});
+
+test('approval honors explicit allow_input=true for the desktop remark form', () => {
+  const result = validateDecisionRequest(approval({ allow_input: true }));
+  assert.equal(result.ok, true);
+  assert.equal(result.request.allow_input, true);
 });
 
 test('approval keeps a provided third option and explicit allow_input=false', () => {

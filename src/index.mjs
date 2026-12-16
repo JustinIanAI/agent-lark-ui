@@ -36,6 +36,7 @@ export {
   buildImageElement,
   headerTemplateFor,
   formatClock,
+  renderDecisionControls,
   renderDecisionCard,
   renderProcessingDecisionCard,
   renderResolvedDecisionCard,
@@ -43,6 +44,44 @@ export {
 } from './hitl-card.mjs';
 
 export { createCardActionHandler } from './hitl-callback.mjs';
+
+export {
+  BLOCK_TYPES,
+  CALLOUT_TONES,
+  MAX_BLOCK_DEPTH,
+  MAX_BLOCKS,
+  BLOCKS_SCHEMA,
+  BlocksValidationError,
+  validateBlocks,
+  renderBlocksToElements,
+} from './blocks.mjs';
+
+export {
+  TEMPLATE_NAME_RE,
+  TemplateRegistryError,
+  registerTemplate,
+  getTemplate,
+  listTemplates,
+  compileTemplate,
+} from './templates/index.mjs';
+
+export {
+  PR_REVIEW_TEMPLATE,
+  PR_REVIEW_SCHEMA_VERSION,
+  PR_CI_STATES,
+  PR_REVIEW_STATES,
+  DEFAULT_PR_REVIEW_OPTIONS,
+  PR_REVIEW_JSON_SCHEMA,
+  PR_REVIEW_MINIMAL_EXAMPLE,
+  TemplateValidationError,
+  prReviewTemplate,
+  validateTemplateInput,
+  assertValidTemplateInput,
+  compilePrReviewInput,
+  getPrReviewSchema,
+  getSchema,
+  prReviewHeaderTemplate,
+} from './templates/pr-review.mjs';
 
 export {
   sendDecisionRequest,

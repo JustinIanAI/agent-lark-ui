@@ -345,6 +345,18 @@ function buildButtonElements(options, { request, inForm }) {
   );
 }
 
+/**
+ * Render the interactive decision controls for one DecisionRequest using the
+ * shared three-tier adaptive button renderer (horizontal / vertical / A1
+ * row_split / select_static form).
+ *
+ * @param {object} request DecisionRequest (raw or normalized)
+ * @returns {object[]} Card 2.0 elements
+ */
+export function renderDecisionControls(request) {
+  return controlsFor(normalizeDecisionRequest(request));
+}
+
 function controlsFor(request) {
   const elements = [];
 

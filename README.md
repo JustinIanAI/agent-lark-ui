@@ -122,6 +122,34 @@ agent-lark-send --request examples/single-choice-request.json --dry-run --json
 Options: `--request <path|->`, `--chat-id <oc_...>`, `--store <path>`,
 `--env-file <path>`, `--dry-run`, `--json`, `--help`.
 
+**Templates & safe blocks** (`--template`, `--schema`, `--blocks-schema`):
+
+```sh
+# Compile and preview a first-class pr-review (Gate 2) Card 2.0 without credentials
+agent-lark-send --template pr-review --request examples/pr-review-request.json --dry-run --json
+
+# Self-describing template JSON Schema + minimal example (no credentials)
+agent-lark-send --template pr-review --schema
+
+# 7-block safe semantic blocks catalog JSON Schema (no credentials)
+agent-lark-send --blocks-schema
+```
+
+- `--template <name>` validates/pr-review input fail-closed; missing required
+  evidence prints structured `{ "ok": false, "code": "MISSING_REQUIRED_EVIDENCE",
+  "template": "pr-review", "missing": [{ "field", "why", "hint" }] }` JSON and
+  exits non-zero so an agent can retry with the right evidence. The template
+  compiles to safe semantic `blocks[]` (`summary`, `table`, `callout`,
+  `collapsible`, `image`, `divider`, `actions`) and a `DecisionRequest`
+  compatible with `HitlRequestStore` and the live callback handler.
+- `--schema` (with `--template <name>`) prints `{ template, schema_version,
+  json_schema, minimal_example }` as JSON and exits 0.
+- `--blocks-schema` prints the `BLOCKS_SCHEMA` JSON Schema for the 7 safe block
+  types and exits 0.
+- `approval` cards now default to `allow_input: false` (plain one-click
+  callback buttons on mobile); pass `allow_input: true` explicitly to opt into
+  the remark `form`.
+
 ### `agent-lark-reply` — send or reply with text / Card 2.0 Markdown
 
 ```sh

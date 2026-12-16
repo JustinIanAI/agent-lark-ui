@@ -555,8 +555,9 @@ export function validateDecisionRequest(input) {
     detail_markdown: input.detail_markdown ?? null,
     urgency: input.urgency ?? 'normal',
     expires_at: input.expires_at ?? null,
-    allow_input:
-      input.allow_input ?? (input.kind === 'approval' ? true : false),
+    // Path 1 default: plain one-click approval buttons on mobile. Callers
+    // that want the remark `form` must opt in with `allow_input: true`.
+    allow_input: input.allow_input ?? false,
     options: normalizeOptions([], input),
     images: normalizeImages([], input),
     tables: normalizeTables([], input),

@@ -13,12 +13,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { BLOCKS_SCHEMA } from './blocks.mjs';
 import { PACKAGE_ROOT, loadConfig } from './config.mjs';
 import { renderDecisionCard } from './hitl-card.mjs';
 import { assertValidDecisionRequest } from './hitl-protocol.mjs';
 import { HitlRequestStore } from './hitl-store.mjs';
 import { createLogger } from './logger.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
+import { getTemplate, listTemplates } from './templates/index.mjs';
 
 export const DEFAULT_STORE_PATH = path.join(
   PACKAGE_ROOT,
@@ -30,9 +32,17 @@ export const DECISION_SEND_USAGE = `Usage: agent-lark-send.mjs --request <path|-
 
 Required:
   --request <path|->       DecisionRequest JSON file, or "-" for stdin
+                           (not required with --schema or --blocks-schema)
 
 Send target:
   --chat-id <oc_...>       Feishu chat to send the card to (required unless --dry-run)
+
+Template options:
+  --template <name>        Compile input JSON with a registered template (e.g. pr-review)
+  --schema                 With --template: print the template's self-describing
+                           JSON Schema + minimal example JSON and exit 0
+  --blocks-schema          Print the safe semantic blocks catalog JSON Schema
+                           and exit 0
 
 Options:
   --store <path>           HitlRequestStore file (default .runtime/hitl-requests.json)
@@ -43,10 +53,26 @@ Options:
 
 Examples:
   node bin/agent-lark-send.mjs --chat-id oc_xxx --request /tmp/decision.json --json
-  node bin/agent-lark-send.mjs --request /tmp/decision.json --dry-run --json`;
+  node bin/agent-lark-send.mjs --request /tmp/decision.json --dry-run --json
+  node bin/agent-lark-send.mjs --template pr-review --schema
+  node bin/agent-lark-send.mjs --blocks-schema
+  node bin/agent-lark-send.mjs --template pr-review --request examples/pr-review-request.json --dry-run --json`;
 
-const VALUE_FLAGS = new Set(['--request', '--chat-id', '--store', '--env-file']);
-const BOOLEAN_FLAGS = new Set(['--dry-run', '--json', '--help', '-h']);
+const VALUE_FLAGS = new Set([
+  '--request',
+  '--chat-id',
+  '--store',
+  '--env-file',
+  '--template',
+]);
+const BOOLEAN_FLAGS = new Set([
+  '--dry-run',
+  '--json',
+  '--help',
+  '-h',
+  '--schema',
+  '--blocks-schema',
+]);
 const CHAT_ID_RE = /^oc_[A-Za-z0-9_-]{3,}$/;
 
 export class UsageError extends Error {
@@ -62,9 +88,12 @@ export function parseDecisionSendArgs(argv = []) {
     chatId: undefined,
     store: DEFAULT_STORE_PATH,
     envFile: undefined,
+    template: undefined,
     dryRun: false,
     json: false,
     help: false,
+    schema: false,
+    blocksSchema: false,
   };
   const args = [...argv];
   for (let index = 0; index < args.length; index += 1) {
@@ -75,6 +104,8 @@ export function parseDecisionSendArgs(argv = []) {
     if (BOOLEAN_FLAGS.has(token)) {
       if (token === '--dry-run') options.dryRun = true;
       else if (token === '--json') options.json = true;
+      else if (token === '--schema') options.schema = true;
+      else if (token === '--blocks-schema') options.blocksSchema = true;
       else options.help = true;
       continue;
     }
@@ -112,12 +143,22 @@ export function parseDecisionSendArgs(argv = []) {
       case '--env-file':
         options.envFile = value;
         break;
+      case '--template':
+        options.template = value;
+        break;
       default:
         throw new UsageError(`Unknown option: ${flag}`);
     }
   }
 
   if (options.help) return options;
+  if (options.blocksSchema) return options;
+  if (options.schema) {
+    if (!options.template) {
+      throw new UsageError('--schema requires --template <name>.');
+    }
+    return options;
+  }
   if (!options.request) throw new UsageError('--request <path|-> is required.');
   if (!options.dryRun) {
     if (!options.chatId) throw new UsageError('--chat-id <oc_...> is required to send.');
@@ -141,7 +182,7 @@ async function readRequestFile(file, stdin) {
   return fs.readFileSync(path.resolve(file), 'utf8');
 }
 
-async function readRequest(options, io) {
+async function readJsonRequest(options, io) {
   let raw;
   try {
     raw = await readRequestFile(options.request, io.stdin ?? process.stdin);
@@ -152,12 +193,14 @@ async function readRequest(options, io) {
         : `Cannot read request: ${error?.message ?? error}`,
     );
   }
-  let parsed;
   try {
-    parsed = JSON.parse(raw);
+    return JSON.parse(raw);
   } catch (error) {
     throw new UsageError(`Request file is not valid JSON: ${error?.message ?? error}`);
   }
+}
+
+function normalizeOrThrow(parsed) {
   try {
     return assertValidDecisionRequest(parsed);
   } catch (error) {
@@ -191,9 +234,10 @@ export async function sendDecisionRequest({
   request,
   chatId,
   storePath,
+  card: prebuiltCard = null,
   now = () => new Date().toISOString(),
 }) {
-  const card = renderDecisionCard(request);
+  const card = prebuiltCard ?? renderDecisionCard(request);
   const response = await client.im.message.create({
     params: { receive_id_type: 'chat_id' },
     data: {
@@ -259,23 +303,84 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     return 0;
   }
 
-  let request;
+  if (options.blocksSchema) {
+    stdout.write(`${JSON.stringify(BLOCKS_SCHEMA, null, 2)}\n`);
+    return 0;
+  }
+
+  if (options.schema) {
+    const template = getTemplate(options.template);
+    if (!template) {
+      stderrWrite(
+        `agent-lark-send: unknown template "${options.template}" (available: ${listTemplates().join(', ')}).`,
+      );
+      return 2;
+    }
+    if (typeof template.getSchema !== 'function') {
+      stderrWrite(
+        `agent-lark-send: template "${options.template}" does not provide getSchema().`,
+      );
+      return 2;
+    }
+    stdout.write(`${JSON.stringify(template.getSchema(), null, 2)}\n`);
+    return 0;
+  }
+
+  let parsed;
   try {
-    request = await readRequest(options, io);
+    parsed = await readJsonRequest(options, io);
   } catch (error) {
     stderrWrite(`agent-lark-send: ${error.message}`);
     return 2;
   }
 
-  const card = renderDecisionCard(request);
+  let request;
+  let compiled = null;
+  if (options.template !== undefined) {
+    const template = getTemplate(options.template);
+    if (!template) {
+      stderrWrite(
+        `agent-lark-send: unknown template "${options.template}" (available: ${listTemplates().join(', ')}).`,
+      );
+      return 2;
+    }
+    compiled = template.compile(parsed);
+    if (!compiled || !compiled.ok) {
+      stdout.write(`${JSON.stringify(compiled)}\n`);
+      stderrWrite(
+        `agent-lark-send: template "${options.template}" validation failed (${compiled?.code ?? 'INVALID_TEMPLATE_INPUT'}).`,
+      );
+      return 2;
+    }
+    if (!compiled.request || !compiled.card) {
+      stderrWrite(
+        `agent-lark-send: template "${options.template}" did not return a request and card.`,
+      );
+      return 2;
+    }
+    request = compiled.request;
+  } else {
+    try {
+      request = normalizeOrThrow(parsed);
+    } catch (error) {
+      stderrWrite(`agent-lark-send: ${error.message}`);
+      return 2;
+    }
+  }
+
+  const card = compiled?.card ?? renderDecisionCard(request);
   if (options.dryRun) {
     const result = {
       ok: true,
       dry_run: true,
       request_id: request.request_id,
       card_schema: '2.0',
-      card,
     };
+    if (compiled) {
+      result.template = options.template;
+      result.blocks = compiled.blocks;
+    }
+    result.card = card;
     if (options.json) stdout.write(`${JSON.stringify(result)}\n`);
     else {
       stdout.write(
@@ -318,6 +423,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       request,
       chatId: options.chatId,
       storePath: path.resolve(options.store),
+      card: compiled?.card ?? null,
       now,
     });
 

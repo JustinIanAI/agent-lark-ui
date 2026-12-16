@@ -1,0 +1,1396 @@
+/**
+ * `pr-review` — first-class PR Review / Gate 2 approval template.
+ *
+ * This module is the single source of truth for the PR Review card contract:
+ *   - required evidence (PR identity, verdict, CI state) and optional evidence
+ *     slots (review, checks, risks, diff/evidence markdown, images, tables)
+ *   - fail-closed, self-healing validation that returns structured
+ *     `MISSING_REQUIRED_EVIDENCE` JSON so an agent knows exactly what to gather
+ *   - compilation to the safe semantic `blocks[]` IR and a Card 2.0 with the
+ *     shared three-tier adaptive button renderer
+ *   - a normalized `DecisionRequest` compatible with `HitlRequestStore` and
+ *     the existing `agent_hitl_v1` callback handler
+ *   - a self-describing JSON Schema + minimal example via `getSchema()`
+ */
+
+import { renderBlocksToElements } from '../blocks.mjs';
+import { headerTemplateFor } from '../hitl-card.mjs';
+import {
+  HITL_PROTOCOL,
+  validateDecisionRequest,
+} from '../hitl-protocol.mjs';
+
+export const PR_REVIEW_TEMPLATE = 'pr-review';
+export const PR_REVIEW_SCHEMA_VERSION = '1.0';
+
+export const PR_CI_STATES = Object.freeze([
+  'passed',
+  'failed',
+  'pending',
+  'unknown',
+]);
+export const PR_REVIEW_STATES = Object.freeze([
+  'approved',
+  'changes_requested',
+  'commented',
+  'pending',
+]);
+
+export const DEFAULT_PR_REVIEW_OPTIONS = Object.freeze([
+  Object.freeze({ id: 'approve_merge', label: '✅ 批准合并', style: 'primary' }),
+  Object.freeze({ id: 'hold', label: '⏸️ 暂缓合并', style: 'danger' }),
+]);
+
+const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const HEAD_SHA_RE = /^[0-9a-fA-F]{7,40}$/;
+const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+
+const MAX_VERDICT_SUMMARY = 4000;
+const MAX_PR_TITLE = 300;
+const MAX_URL = 2000;
+const MAX_CI_SUMMARY = 1000;
+const MAX_REVIEW_SUMMARY = 2000;
+const MAX_CHECK_NAME = 200;
+const MAX_CHECK_STATUS = 64;
+const MAX_CHECK_DETAIL = 2000;
+const MAX_CHECKS = 50;
+const MAX_RISKS = 20;
+const MAX_RISK_TEXT = 2000;
+const MAX_EVIDENCE = 20_000;
+const MAX_IMAGES = 5;
+const MAX_TABLES = 3;
+
+const TOP_LEVEL_FIELDS = Object.freeze([
+  'request_id',
+  'source_bot',
+  'source_agent',
+  'goal_id',
+  'item_id',
+  'pr',
+  'verdict_summary',
+  'ci_status',
+  'options',
+  'review',
+  'checks',
+  'risks',
+  'diff_summary',
+  'evidence_markdown',
+  'images',
+  'tables',
+  'urgency',
+  'expires_at',
+  'allow_input',
+]);
+
+const TOP_LEVEL_HINT = `Allowed fields: ${TOP_LEVEL_FIELDS.join(', ')}.`;
+
+const CI_TONES = Object.freeze({
+  passed: 'success',
+  failed: 'danger',
+  pending: 'warning',
+  unknown: 'info',
+});
+
+const REVIEW_TONES = Object.freeze({
+  approved: 'success',
+  changes_requested: 'danger',
+  commented: 'info',
+  pending: 'warning',
+});
+
+export class TemplateValidationError extends Error {
+  constructor(result) {
+    const detail = Array.isArray(result?.missing) && result.missing.length > 0
+      ? result.missing
+          .map((entry) => `${entry.field}: ${entry.why}`)
+          .join('; ')
+      : Array.isArray(result?.errors)
+        ? result.errors.map((entry) => `${entry.field}: ${entry.why}`).join('; ')
+        : 'invalid template input';
+    super(
+      `${PR_REVIEW_TEMPLATE} template validation failed (${result?.code ?? 'INVALID_TEMPLATE_INPUT'}): ${detail}`,
+    );
+    this.name = 'TemplateValidationError';
+    this.code = result?.code ?? 'INVALID_TEMPLATE_INPUT';
+    this.template = result?.template ?? PR_REVIEW_TEMPLATE;
+    this.missing = result?.missing ?? [];
+    this.errors = result?.errors ?? [];
+    this.result = result;
+  }
+}
+
+function isPlainObject(value) {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.getPrototypeOf(value) === Object.prototype
+  );
+}
+
+function missingEntry(field, why, hint) {
+  return { field, why, hint };
+}
+
+function errorEntry(field, code, why, hint) {
+  return { field, code, why, hint };
+}
+
+function hasControlChar(value) {
+  return typeof value === 'string' && CONTROL_CHAR_RE.test(value);
+}
+
+function truncateText(text, max) {
+  if (text.length <= max) return text;
+  return `${text.slice(0, max - 1)}…`;
+}
+
+function isHttpUrl(value) {
+  if (typeof value !== 'string') return false;
+  if (value.trim() === '' || value.length > MAX_URL || hasControlChar(value)) {
+    return false;
+  }
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function checkRequiredString(missing, value, field, { max, hint }) {
+  if (value === undefined || value === null) {
+    missing.push(missingEntry(field, 'is required', hint));
+    return null;
+  }
+  if (typeof value !== 'string') {
+    missing.push(missingEntry(field, 'must be a string', hint));
+    return null;
+  }
+  if (value.trim() === '') {
+    missing.push(missingEntry(field, 'must not be blank', hint));
+    return null;
+  }
+  if (value.length > max) {
+    missing.push(missingEntry(field, `must be at most ${max} characters`, hint));
+    return null;
+  }
+  if (hasControlChar(value)) {
+    missing.push(
+      missingEntry(field, 'must not contain control characters', hint),
+    );
+    return null;
+  }
+  return value.trim();
+}
+
+function checkOptionalString(
+  errors,
+  value,
+  field,
+  { max, hint, allowEmpty = true },
+) {
+  if (typeof value !== 'string') {
+    errors.push(errorEntry(field, 'INVALID_TYPE', 'must be a string', hint));
+    return null;
+  }
+  if (!allowEmpty && value.trim() === '') {
+    errors.push(errorEntry(field, 'INVALID_CONTENT', 'must not be blank', hint));
+    return null;
+  }
+  if (value.length > max) {
+    errors.push(
+      errorEntry(
+        field,
+        'INVALID_LENGTH',
+        `must be at most ${max} characters`,
+        hint,
+      ),
+    );
+    return null;
+  }
+  if (hasControlChar(value)) {
+    errors.push(
+      errorEntry(
+        field,
+        'INVALID_CONTENT',
+        'must not contain control characters',
+        hint,
+      ),
+    );
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed === '' ? null : trimmed;
+}
+
+function protocolHint(field) {
+  switch (field) {
+    case 'options':
+      return 'Provide 2-4 approval options with unique ids, non-blank labels and style primary|danger|default.';
+    case 'images':
+      return 'Provide at most 5 images as { img_key: "img_...", alt? } (img_key pattern [A-Za-z0-9._-], no "..").';
+    case 'tables':
+      return 'Provide at most 3 valid TableSpec objects (columns[], rows[], optional title).';
+    case 'expires_at':
+      return 'Use an ISO-8601 timestamp with timezone, e.g. 2026-12-16T12:00:00+08:00.';
+    case 'urgency':
+      return 'Use one of normal, warning, critical.';
+    case 'goal_id':
+      return 'Use a non-empty string or null.';
+    case 'item_id':
+      return 'Use a string, number or null.';
+    case 'allow_input':
+      return 'Use a boolean; true opts into the remark form on desktop.';
+    default:
+      return `Fix the field to satisfy ${HITL_PROTOCOL}.`;
+  }
+}
+
+function validatePr(pr, missing, errors) {
+  if (pr === undefined || pr === null) {
+    missing.push(
+      missingEntry(
+        'pr',
+        'is required',
+        'Provide pr: { repo, number, title, url, head_sha }.',
+      ),
+    );
+    return null;
+  }
+  if (!isPlainObject(pr)) {
+    missing.push(
+      missingEntry(
+        'pr',
+        'must be a plain object',
+        'Provide pr: { repo, number, title, url, head_sha }.',
+      ),
+    );
+    return null;
+  }
+  const allowed = ['repo', 'number', 'title', 'url', 'head_sha'];
+  for (const key of Object.keys(pr)) {
+    if (!allowed.includes(key)) {
+      errors.push(
+        errorEntry(
+          `pr.${key}`,
+          'UNKNOWN_FIELD',
+          'is not part of pr-review.pr',
+          `Allowed pr fields: ${allowed.join(', ')}.`,
+        ),
+      );
+    }
+  }
+
+  const repo = checkRequiredString(missing, pr.repo, 'pr.repo', {
+    max: 200,
+    hint: 'Provide the repository as "owner/name", e.g. "acme/service".',
+  });
+  let number = null;
+  if (pr.number === undefined || pr.number === null) {
+    missing.push(
+      missingEntry(
+        'pr.number',
+        'is required',
+        'Provide the pull request number as a positive integer.',
+      ),
+    );
+  } else if (
+    typeof pr.number !== 'number' ||
+    !Number.isInteger(pr.number) ||
+    pr.number < 1
+  ) {
+    missing.push(
+      missingEntry(
+        'pr.number',
+        'must be a positive integer',
+        'Provide the pull request number, e.g. 123.',
+      ),
+    );
+  } else {
+    number = pr.number;
+  }
+  const title = checkRequiredString(missing, pr.title, 'pr.title', {
+    max: MAX_PR_TITLE,
+    hint: 'Provide the pull request title.',
+  });
+  let url = null;
+  if (pr.url === undefined || pr.url === null) {
+    missing.push(
+      missingEntry(
+        'pr.url',
+        'is required',
+        'Provide the full https:// URL of the pull request.',
+      ),
+    );
+  } else if (!isHttpUrl(pr.url)) {
+    missing.push(
+      missingEntry(
+        'pr.url',
+        'must be an http(s) URL',
+        'Provide the full https:// URL of the pull request.',
+      ),
+    );
+  } else {
+    url = pr.url.trim();
+  }
+  let headSha = null;
+  if (pr.head_sha === undefined || pr.head_sha === null) {
+    missing.push(
+      missingEntry(
+        'pr.head_sha',
+        'is required',
+        'Provide the 7-40 character hex commit SHA at the PR head.',
+      ),
+    );
+  } else if (typeof pr.head_sha !== 'string' || !HEAD_SHA_RE.test(pr.head_sha)) {
+    missing.push(
+      missingEntry(
+        'pr.head_sha',
+        'must be a 7-40 character hex commit SHA',
+        'Provide the commit SHA at the PR head, e.g. "8b2a3eb".',
+      ),
+    );
+  } else {
+    headSha = pr.head_sha;
+  }
+
+  if (
+    repo === null ||
+    number === null ||
+    title === null ||
+    url === null ||
+    headSha === null
+  ) {
+    return null;
+  }
+  return { repo, number, title, url, headSha };
+}
+
+function validateSourceBot(input, missing) {
+  const hasSourceBot = input.source_bot !== undefined;
+  const raw = hasSourceBot ? input.source_bot : input.source_agent;
+  const field = hasSourceBot ? 'source_bot' : 'source_agent';
+  if (raw === undefined || raw === null) {
+    missing.push(
+      missingEntry(
+        'source_bot',
+        'is required',
+        'Provide source_bot (or the source_agent alias) identifying the producing bot/agent.',
+      ),
+    );
+    return null;
+  }
+  if (typeof raw !== 'string') {
+    missing.push(
+      missingEntry(
+        field,
+        'must be a string',
+        'Provide source_bot (or the source_agent alias) as a non-empty string.',
+      ),
+    );
+    return null;
+  }
+  if (raw.trim() === '') {
+    missing.push(
+      missingEntry(
+        field,
+        'must not be blank',
+        'Provide source_bot (or the source_agent alias) as a non-empty string.',
+      ),
+    );
+    return null;
+  }
+  if (raw.length > 64) {
+    missing.push(
+      missingEntry(
+        field,
+        'must be at most 64 characters',
+        'Use a short bot/agent identifier such as "pr-reviewer".',
+      ),
+    );
+    return null;
+  }
+  if (hasControlChar(raw)) {
+    missing.push(
+      missingEntry(
+        field,
+        'must not contain control characters',
+        'Use a plain bot/agent identifier.',
+      ),
+    );
+    return null;
+  }
+  return raw.trim();
+}
+
+function validateCiStatus(ci, missing, errors) {
+  if (ci === undefined || ci === null) {
+    missing.push(
+      missingEntry(
+        'ci_status',
+        'is required',
+        'Provide ci_status: { state: "passed"|"failed"|"pending"|"unknown", summary: string }.',
+      ),
+    );
+    return null;
+  }
+  if (!isPlainObject(ci)) {
+    missing.push(
+      missingEntry(
+        'ci_status',
+        'must be a plain object',
+        'Provide ci_status: { state, summary }.',
+      ),
+    );
+    return null;
+  }
+  const allowed = ['state', 'summary'];
+  for (const key of Object.keys(ci)) {
+    if (!allowed.includes(key)) {
+      errors.push(
+        errorEntry(
+          `ci_status.${key}`,
+          'UNKNOWN_FIELD',
+          'is not part of ci_status',
+          'Allowed ci_status fields: state, summary.',
+        ),
+      );
+    }
+  }
+  let state = null;
+  if (ci.state === undefined || ci.state === null) {
+    missing.push(
+      missingEntry(
+        'ci_status.state',
+        'is required',
+        `Provide ci_status.state as one of ${PR_CI_STATES.join('|')}.`,
+      ),
+    );
+  } else if (typeof ci.state !== 'string' || !PR_CI_STATES.includes(ci.state)) {
+    missing.push(
+      missingEntry(
+        'ci_status.state',
+        `must be one of ${PR_CI_STATES.join(', ')}`,
+        `Provide ci_status.state as one of ${PR_CI_STATES.join('|')}.`,
+      ),
+    );
+  } else {
+    state = ci.state;
+  }
+  const summary = checkRequiredString(missing, ci.summary, 'ci_status.summary', {
+    max: MAX_CI_SUMMARY,
+    hint: 'Summarize the current CI status in one concise line.',
+  });
+  if (state === null || summary === null) return null;
+  return { state, summary };
+}
+
+function validateReview(review, errors) {
+  if (review === undefined || review === null) return null;
+  if (!isPlainObject(review)) {
+    errors.push(
+      errorEntry(
+        'review',
+        'INVALID_TYPE',
+        'must be a plain object',
+        'Provide review: { status, reviewer?, summary?, url? }.',
+      ),
+    );
+    return null;
+  }
+  const allowed = ['status', 'reviewer', 'summary', 'url'];
+  for (const key of Object.keys(review)) {
+    if (!allowed.includes(key)) {
+      errors.push(
+        errorEntry(
+          `review.${key}`,
+          'UNKNOWN_FIELD',
+          'is not part of review',
+          `Allowed review fields: ${allowed.join(', ')}.`,
+        ),
+      );
+    }
+  }
+  let valid = true;
+  let status = null;
+  if (typeof review.status !== 'string' || !PR_REVIEW_STATES.includes(review.status)) {
+    errors.push(
+      errorEntry(
+        'review.status',
+        'INVALID_REVIEW_STATUS',
+        `must be one of ${PR_REVIEW_STATES.join(', ')}`,
+        'Provide review.status as one of approved|changes_requested|commented|pending.',
+      ),
+    );
+    valid = false;
+  } else {
+    status = review.status;
+  }
+
+  let reviewer;
+  if (review.reviewer !== undefined && review.reviewer !== null) {
+    if (typeof review.reviewer !== 'string') {
+      errors.push(
+        errorEntry(
+          'review.reviewer',
+          'INVALID_TYPE',
+          'must be a string',
+          'Provide the reviewer login/name, e.g. "octocat".',
+        ),
+      );
+      valid = false;
+    } else if (review.reviewer.trim() !== '') {
+      const value = checkOptionalString(errors, review.reviewer, 'review.reviewer', {
+        max: 64,
+        hint: 'Provide the reviewer login/name (max 64 chars).',
+      });
+      if (value === null) valid = false;
+      else reviewer = value;
+    }
+  }
+
+  let summary;
+  if (review.summary !== undefined && review.summary !== null) {
+    if (typeof review.summary !== 'string') {
+      errors.push(
+        errorEntry(
+          'review.summary',
+          'INVALID_TYPE',
+          'must be a string',
+          'Provide a concise review summary.',
+        ),
+      );
+      valid = false;
+    } else {
+      const value = checkOptionalString(errors, review.summary, 'review.summary', {
+        max: MAX_REVIEW_SUMMARY,
+        hint: 'Provide a concise review summary (max 2000 chars).',
+      });
+      if (value === null && review.summary.trim() !== '') valid = false;
+      else if (value !== null) summary = value;
+    }
+  }
+
+  let url;
+  if (review.url !== undefined && review.url !== null) {
+    if (typeof review.url !== 'string') {
+      errors.push(
+        errorEntry(
+          'review.url',
+          'INVALID_TYPE',
+          'must be a string',
+          'Provide the review URL as an http(s) URL.',
+        ),
+      );
+      valid = false;
+    } else if (review.url.trim() !== '' && !isHttpUrl(review.url)) {
+      errors.push(
+        errorEntry(
+          'review.url',
+          'INVALID_URL',
+          'must be an http(s) URL',
+          'Provide the full https:// URL of the review.',
+        ),
+      );
+      valid = false;
+    } else if (review.url.trim() !== '') {
+      url = review.url.trim();
+    }
+  }
+
+  if (!valid || status === null) return null;
+  const normalized = { status };
+  if (reviewer !== undefined) normalized.reviewer = reviewer;
+  if (summary !== undefined) normalized.summary = summary;
+  if (url !== undefined) normalized.url = url;
+  return normalized;
+}
+
+function validateChecks(checks, errors) {
+  if (checks === undefined || checks === null) return [];
+  if (!Array.isArray(checks)) {
+    errors.push(
+      errorEntry(
+        'checks',
+        'INVALID_TYPE',
+        'must be an array',
+        'Provide checks as an array of { name, status, detail? }.',
+      ),
+    );
+    return [];
+  }
+  if (checks.length > MAX_CHECKS) {
+    errors.push(
+      errorEntry(
+        'checks',
+        'INVALID_LENGTH',
+        `must contain at most ${MAX_CHECKS} checks`,
+        'Summarize the most important checks.',
+      ),
+    );
+  }
+  const normalized = [];
+  checks.forEach((check, index) => {
+    const prefix = `checks[${index}]`;
+    if (!isPlainObject(check)) {
+      errors.push(
+        errorEntry(
+          prefix,
+          'INVALID_TYPE',
+          'must be a plain object',
+          'Provide each check as { name, status, detail? }.',
+        ),
+      );
+      return;
+    }
+    const allowed = ['name', 'status', 'detail'];
+    for (const key of Object.keys(check)) {
+      if (!allowed.includes(key)) {
+        errors.push(
+          errorEntry(
+            `${prefix}.${key}`,
+            'UNKNOWN_FIELD',
+            'is not part of a check',
+            `Allowed check fields: ${allowed.join(', ')}.`,
+          ),
+        );
+      }
+    }
+    let name = null;
+    if (typeof check.name !== 'string' || check.name.trim() === '') {
+      errors.push(
+        errorEntry(
+          `${prefix}.name`,
+          'MISSING_FIELD',
+          'must be a non-blank string',
+          'Provide the check name, e.g. "unit-tests".',
+        ),
+      );
+    } else if (check.name.length > MAX_CHECK_NAME || hasControlChar(check.name)) {
+      errors.push(
+        errorEntry(
+          `${prefix}.name`,
+          'INVALID_CONTENT',
+          `must be at most ${MAX_CHECK_NAME} chars without control characters`,
+          'Use a short check name.',
+        ),
+      );
+    } else {
+      name = check.name.trim();
+    }
+    let status = null;
+    if (typeof check.status !== 'string' || check.status.trim() === '') {
+      errors.push(
+        errorEntry(
+          `${prefix}.status`,
+          'MISSING_FIELD',
+          'must be a non-blank string',
+          'Provide the check status, e.g. "passed" or "failed".',
+        ),
+      );
+    } else if (
+      check.status.length > MAX_CHECK_STATUS ||
+      hasControlChar(check.status)
+    ) {
+      errors.push(
+        errorEntry(
+          `${prefix}.status`,
+          'INVALID_CONTENT',
+          `must be at most ${MAX_CHECK_STATUS} chars without control characters`,
+          'Use a short status label.',
+        ),
+      );
+    } else {
+      status = check.status.trim();
+    }
+    let detail;
+    if (check.detail !== undefined && check.detail !== null) {
+      if (typeof check.detail !== 'string') {
+        errors.push(
+          errorEntry(
+            `${prefix}.detail`,
+            'INVALID_TYPE',
+            'must be a string',
+            'Provide a short detail string.',
+          ),
+        );
+      } else if (check.detail.length > MAX_CHECK_DETAIL || hasControlChar(check.detail)) {
+        errors.push(
+          errorEntry(
+            `${prefix}.detail`,
+            'INVALID_CONTENT',
+            `must be at most ${MAX_CHECK_DETAIL} chars without control characters`,
+            'Shorten the check detail.',
+          ),
+        );
+      } else if (check.detail.trim() !== '') {
+        detail = check.detail.trim();
+      }
+    }
+    if (name !== null && status !== null) {
+      const entry = { name, status };
+      if (detail !== undefined) entry.detail = detail;
+      normalized.push(entry);
+    }
+  });
+  return normalized;
+}
+
+function validateRisks(risks, errors) {
+  if (risks === undefined || risks === null) return [];
+  if (!Array.isArray(risks)) {
+    errors.push(
+      errorEntry(
+        'risks',
+        'INVALID_TYPE',
+        'must be an array of strings',
+        'Provide risks as an array of short warning strings.',
+      ),
+    );
+    return [];
+  }
+  if (risks.length > MAX_RISKS) {
+    errors.push(
+      errorEntry(
+        'risks',
+        'INVALID_LENGTH',
+        `must contain at most ${MAX_RISKS} risks`,
+        'Keep only the most important risks.',
+      ),
+    );
+  }
+  const normalized = [];
+  risks.forEach((risk, index) => {
+    const field = `risks[${index}]`;
+    if (typeof risk !== 'string' || risk.trim() === '') {
+      errors.push(
+        errorEntry(
+          field,
+          'INVALID_CONTENT',
+          'must be a non-blank string',
+          'Provide each risk as a concise string.',
+        ),
+      );
+    } else if (risk.length > MAX_RISK_TEXT || hasControlChar(risk)) {
+      errors.push(
+        errorEntry(
+          field,
+          'INVALID_CONTENT',
+          `must be at most ${MAX_RISK_TEXT} chars without control characters`,
+          'Shorten the risk description.',
+        ),
+      );
+    } else {
+      normalized.push(risk.trim());
+    }
+  });
+  return normalized;
+}
+
+function validateTextSlot(value, field, errors, { hint }) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') {
+    errors.push(errorEntry(field, 'INVALID_TYPE', 'must be a string', hint));
+    return null;
+  }
+  if (value.length > MAX_EVIDENCE) {
+    errors.push(
+      errorEntry(
+        field,
+        'INVALID_LENGTH',
+        `must be at most ${MAX_EVIDENCE} characters`,
+        hint,
+      ),
+    );
+    return null;
+  }
+  if (hasControlChar(value)) {
+    errors.push(
+      errorEntry(
+        field,
+        'INVALID_CONTENT',
+        'must not contain control characters',
+        hint,
+      ),
+    );
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed === '' ? null : value.trim();
+}
+
+function validateInternal(input) {
+  const missing = [];
+  const errors = [];
+
+  if (!isPlainObject(input)) {
+    const hint =
+      'Provide a JSON object with request_id, source_bot (or source_agent), pr, verdict_summary and ci_status.';
+    return {
+      ok: false,
+      code: 'MISSING_REQUIRED_EVIDENCE',
+      template: PR_REVIEW_TEMPLATE,
+      missing: [
+        missingEntry('request_id', 'template input must be a plain object', hint),
+        missingEntry('source_bot', 'template input must be a plain object', hint),
+        missingEntry('pr', 'template input must be a plain object', hint),
+        missingEntry('verdict_summary', 'template input must be a plain object', hint),
+        missingEntry('ci_status', 'template input must be a plain object', hint),
+      ],
+    };
+  }
+
+  for (const key of Object.keys(input)) {
+    if (!TOP_LEVEL_FIELDS.includes(key)) {
+      errors.push(
+        errorEntry(
+          key,
+          'UNKNOWN_FIELD',
+          'is not part of pr-review',
+          TOP_LEVEL_HINT,
+        ),
+      );
+    }
+  }
+
+  let requestId = null;
+  if (input.request_id === undefined || input.request_id === null) {
+    missing.push(
+      missingEntry(
+        'request_id',
+        'is required',
+        'Generate a unique request_id (1-128 chars of [A-Za-z0-9._:-], starting alphanumeric), e.g. "req_pr_review_123".',
+      ),
+    );
+  } else if (
+    typeof input.request_id !== 'string' ||
+    !REQUEST_ID_RE.test(input.request_id)
+  ) {
+    missing.push(
+      missingEntry(
+        'request_id',
+        'must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric',
+        'Generate a unique request_id, e.g. "req_pr_review_123".',
+      ),
+    );
+  } else {
+    requestId = input.request_id;
+  }
+
+  const sourceBot = validateSourceBot(input, missing);
+  const pr = validatePr(input.pr, missing, errors);
+  const verdictSummary = checkRequiredString(
+    missing,
+    input.verdict_summary,
+    'verdict_summary',
+    {
+      max: MAX_VERDICT_SUMMARY,
+      hint: 'Provide a concise 1-3 line review conclusion for the approver.',
+    },
+  );
+  const ciStatus = validateCiStatus(input.ci_status, missing, errors);
+
+  // Validate optional slots even when required fields are missing so the
+  // caller gets one complete self-healing report.
+  const review = validateReview(input.review, errors);
+  const checks = validateChecks(input.checks, errors);
+  const risks = validateRisks(input.risks, errors);
+  const diffSummary = validateTextSlot(
+    input.diff_summary,
+    'diff_summary',
+    errors,
+    { hint: 'Provide a markdown diff summary (max 20000 chars).' },
+  );
+  const evidenceMarkdown = validateTextSlot(
+    input.evidence_markdown,
+    'evidence_markdown',
+    errors,
+    { hint: 'Provide markdown evidence (max 20000 chars).' },
+  );
+
+  if (missing.length > 0) {
+    const result = {
+      ok: false,
+      code: 'MISSING_REQUIRED_EVIDENCE',
+      template: PR_REVIEW_TEMPLATE,
+      missing,
+    };
+    if (errors.length > 0) result.errors = errors;
+    return result;
+  }
+
+  if (errors.length > 0) {
+    return {
+      ok: false,
+      code: 'INVALID_TEMPLATE_INPUT',
+      template: PR_REVIEW_TEMPLATE,
+      missing: [],
+      errors,
+    };
+  }
+
+  const detailParts = [];
+  if (diffSummary !== null) detailParts.push(diffSummary);
+  if (evidenceMarkdown !== null) detailParts.push(evidenceMarkdown);
+  let detailMarkdown = detailParts.join('\n\n---\n\n');
+  if (detailMarkdown.length > MAX_EVIDENCE) {
+    detailMarkdown = `${detailMarkdown.slice(0, MAX_EVIDENCE - 1)}…`;
+  }
+  if (detailMarkdown.trim() === '') detailMarkdown = null;
+
+  const options =
+    input.options !== undefined && input.options !== null
+      ? input.options
+      : DEFAULT_PR_REVIEW_OPTIONS.map((option) => ({ ...option }));
+
+  const candidate = {
+    request_id: requestId,
+    source_bot: sourceBot,
+    kind: 'approval',
+    title: truncateText(
+      `${pr.repo}#${pr.number}: ${pr.title}`,
+      200,
+    ),
+    summary: verdictSummary,
+    options,
+    allow_input: input.allow_input !== undefined ? input.allow_input : false,
+  };
+  if (detailMarkdown !== null) candidate.detail_markdown = detailMarkdown;
+  if (input.goal_id !== undefined) candidate.goal_id = input.goal_id;
+  if (input.item_id !== undefined) candidate.item_id = input.item_id;
+  if (input.urgency !== undefined) candidate.urgency = input.urgency;
+  if (input.expires_at !== undefined) candidate.expires_at = input.expires_at;
+  if (input.images !== undefined) candidate.images = input.images;
+  if (input.tables !== undefined) candidate.tables = input.tables;
+
+  const protocolResult = validateDecisionRequest(candidate);
+  if (!protocolResult.ok) {
+    return {
+      ok: false,
+      code: 'INVALID_TEMPLATE_INPUT',
+      template: PR_REVIEW_TEMPLATE,
+      missing: [],
+      errors: protocolResult.errors.map((entry) => {
+        const field =
+          typeof entry.path === 'string' && entry.path.startsWith('$.')
+            ? entry.path.slice(2)
+            : entry.path;
+        return errorEntry(
+          field,
+          entry.code,
+          entry.message,
+          protocolHint(field.split('.')[0].split('[')[0]),
+        );
+      }),
+    };
+  }
+
+  return {
+    ok: true,
+    prepared: {
+      pr,
+      verdictSummary,
+      ciStatus,
+      review,
+      checks,
+      risks,
+      diffSummary,
+      evidenceMarkdown,
+      request: protocolResult.request,
+    },
+  };
+}
+
+/**
+ * Validate a pr-review template input with structured, self-healing output.
+ *
+ * @param {unknown} input
+ * @returns {{ok: true, template: string, schema_version: string} | {ok: false, code: string, template: string, missing: object[], errors?: object[]}}
+ */
+export function validateTemplateInput(input) {
+  const result = validateInternal(input);
+  if (!result.ok) return result;
+  return {
+    ok: true,
+    template: PR_REVIEW_TEMPLATE,
+    schema_version: PR_REVIEW_SCHEMA_VERSION,
+  };
+}
+
+/**
+ * @param {unknown} input
+ * @returns {object}
+ * @throws {TemplateValidationError}
+ */
+export function assertValidTemplateInput(input) {
+  const result = validateTemplateInput(input);
+  if (!result.ok) throw new TemplateValidationError(result);
+  return result;
+}
+
+function buildChecksTable(checks) {
+  const hasDetail = checks.some((check) => check.detail !== undefined);
+  const columns = [
+    { name: 'name', display_name: '检查项' },
+    { name: 'status', display_name: '状态' },
+  ];
+  if (hasDetail) columns.push({ name: 'detail', display_name: '详情' });
+  const rows = checks.map((check) => {
+    const row = { name: check.name, status: check.status };
+    if (hasDetail) row.detail = check.detail ?? '';
+    return row;
+  });
+  return {
+    title: 'Checks',
+    columns,
+    rows,
+  };
+}
+
+function buildBlocks(prepared) {
+  const {
+    pr,
+    verdictSummary,
+    ciStatus,
+    review,
+    checks,
+    risks,
+    diffSummary,
+    evidenceMarkdown,
+    request,
+  } = prepared;
+  const blocks = [];
+
+  blocks.push({
+    type: 'summary',
+    markdown: [
+      `**PR · ${pr.repo}#${pr.number}** — ${pr.title}`,
+      `[查看 PR](${pr.url}) · \`${pr.headSha.slice(0, 12)}\``,
+      '',
+      verdictSummary,
+    ].join('\n'),
+  });
+
+  blocks.push({
+    type: 'callout',
+    tone: CI_TONES[ciStatus.state] ?? 'info',
+    title: `CI 状态 · ${ciStatus.state}`,
+    markdown: ciStatus.summary,
+  });
+
+  if (review !== null) {
+    const lines = [];
+    if (review.summary !== undefined) lines.push(review.summary);
+    if (review.url !== undefined) lines.push(`[查看 Review](${review.url})`);
+    if (lines.length === 0) lines.push(`Review 状态：${review.status}`);
+    const titleParts = ['Review', review.status];
+    if (review.reviewer !== undefined) titleParts.push(review.reviewer);
+    blocks.push({
+      type: 'callout',
+      tone: REVIEW_TONES[review.status] ?? 'info',
+      title: titleParts.join(' · '),
+      markdown: lines.join('\n\n'),
+    });
+  }
+
+  if (checks.length > 0) {
+    blocks.push({ type: 'table', table: buildChecksTable(checks) });
+  }
+
+  if (risks.length > 0) {
+    blocks.push({
+      type: 'callout',
+      tone: 'warning',
+      title: '风险提示',
+      markdown: risks.map((risk) => `- ${risk}`).join('\n'),
+    });
+  }
+
+  const evidenceParts = [];
+  if (diffSummary !== null) {
+    evidenceParts.push(`### Diff 摘要\n\n${diffSummary}`);
+  }
+  if (evidenceMarkdown !== null) {
+    evidenceParts.push(`### 完整证据\n\n${evidenceMarkdown}`);
+  }
+  if (evidenceParts.length > 0) {
+    blocks.push({
+      type: 'collapsible',
+      title: '查看 Diff 摘要 / 完整证据',
+      expanded: false,
+      markdown: evidenceParts.join('\n\n'),
+    });
+  }
+
+  for (const image of request.images) {
+    const block = { type: 'image', img_key: image.img_key };
+    if (image.alt !== undefined) block.alt = image.alt;
+    blocks.push(block);
+  }
+
+  for (const table of request.tables) {
+    blocks.push({ type: 'table', table });
+  }
+
+  blocks.push({ type: 'actions', request });
+  return blocks;
+}
+
+/**
+ * Header colour precedence for PR review cards:
+ *   critical urgency or CI failed -> red
+ *   warning urgency or CI pending -> orange
+ *   CI passed (normal urgency)    -> green
+ *   otherwise fall back to the standard DecisionRequest header (orange approval)
+ */
+export function prReviewHeaderTemplate(request, ciState) {
+  const urgency = request?.urgency ?? 'normal';
+  if (urgency === 'critical' || ciState === 'failed') return 'red';
+  if (urgency === 'warning' || ciState === 'pending') return 'orange';
+  if (ciState === 'passed' && urgency === 'normal') return 'green';
+  return headerTemplateFor(request);
+}
+
+function buildReviewCard(request, prepared, blocks) {
+  const elements = renderBlocksToElements(blocks);
+  return {
+    schema: '2.0',
+    config: { wide_screen_mode: true, update_multi: true },
+    header: {
+      title: {
+        tag: 'plain_text',
+        content: truncateText(
+          `[PR Review · ${request.source_bot}] ${request.title}`,
+          200,
+        ),
+      },
+      template: prReviewHeaderTemplate(request, prepared.ciStatus.state),
+    },
+    body: { elements },
+  };
+}
+
+/**
+ * Compile a pr-review input into blocks[], a normalized DecisionRequest and a
+ * complete Card 2.0. Returns structured JSON errors when evidence is missing.
+ *
+ * @param {unknown} input
+ * @returns {object}
+ */
+export function compilePrReviewInput(input) {
+  const validated = validateInternal(input);
+  if (!validated.ok) return validated;
+  const { prepared } = validated;
+  const blocks = buildBlocks(prepared);
+  const card = buildReviewCard(prepared.request, prepared, blocks);
+  return {
+    ok: true,
+    template: PR_REVIEW_TEMPLATE,
+    schema_version: PR_REVIEW_SCHEMA_VERSION,
+    request: prepared.request,
+    blocks,
+    elements: card.body.elements,
+    card,
+  };
+}
+
+export const PR_REVIEW_JSON_SCHEMA = Object.freeze({
+  $schema: 'https://json-schema.org/draft/2020-12/schema',
+  $id: 'https://agent-lark-ui.dev/schemas/pr-review-v1.json',
+  title: 'agent-lark-ui pr-review template input',
+  description:
+    'PR Review / Gate 2 approval template. Required evidence: request_id, source_bot (or source_agent), pr metadata, verdict_summary and ci_status. Optional slots enrich the card via safe semantic blocks.',
+  type: 'object',
+  additionalProperties: false,
+  required: ['request_id', 'pr', 'verdict_summary', 'ci_status'],
+  anyOf: [{ required: ['source_bot'] }, { required: ['source_agent'] }],
+  properties: {
+    request_id: {
+      type: 'string',
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
+    },
+    source_bot: { type: 'string', minLength: 1, maxLength: 64 },
+    source_agent: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 64,
+      description: 'Alias for source_bot.',
+    },
+    goal_id: { type: ['string', 'null'] },
+    item_id: { type: ['string', 'number', 'null'] },
+    pr: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['repo', 'number', 'title', 'url', 'head_sha'],
+      properties: {
+        repo: { type: 'string', minLength: 1, maxLength: 200 },
+        number: { type: 'integer', minimum: 1 },
+        title: { type: 'string', minLength: 1, maxLength: MAX_PR_TITLE },
+        url: { type: 'string', format: 'uri', maxLength: MAX_URL },
+        head_sha: {
+          type: 'string',
+          pattern: '^[0-9a-fA-F]{7,40}$',
+        },
+      },
+    },
+    verdict_summary: {
+      type: 'string',
+      minLength: 1,
+      maxLength: MAX_VERDICT_SUMMARY,
+      description: 'Concise 1-3 line review conclusion for the approver.',
+    },
+    ci_status: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['state', 'summary'],
+      properties: {
+        state: { enum: [...PR_CI_STATES] },
+        summary: { type: 'string', minLength: 1, maxLength: MAX_CI_SUMMARY },
+      },
+    },
+    options: {
+      type: 'array',
+      minItems: 2,
+      maxItems: 4,
+      description:
+        'Optional approval options following agent_hitl_v1 rules; defaults to [approve_merge, hold].',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id', 'label'],
+        properties: {
+          id: { type: 'string', minLength: 1, maxLength: 64 },
+          label: { type: 'string', minLength: 1, maxLength: 200 },
+          style: { enum: ['primary', 'danger', 'default'] },
+          payload: {},
+          description: { type: 'string', minLength: 1, maxLength: 1000 },
+          button_label: { type: 'string', minLength: 1, maxLength: 32 },
+        },
+      },
+    },
+    review: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['status'],
+      properties: {
+        status: { enum: [...PR_REVIEW_STATES] },
+        reviewer: { type: 'string', maxLength: 64 },
+        summary: { type: 'string', maxLength: MAX_REVIEW_SUMMARY },
+        url: { type: 'string', format: 'uri', maxLength: MAX_URL },
+      },
+    },
+    checks: {
+      type: 'array',
+      maxItems: MAX_CHECKS,
+      description: 'Checks rendered through a table block (three-tier adaptive table).',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name', 'status'],
+        properties: {
+          name: { type: 'string', minLength: 1, maxLength: MAX_CHECK_NAME },
+          status: {
+            type: 'string',
+            minLength: 1,
+            maxLength: MAX_CHECK_STATUS,
+          },
+          detail: { type: 'string', maxLength: MAX_CHECK_DETAIL },
+        },
+      },
+    },
+    risks: {
+      type: 'array',
+      maxItems: MAX_RISKS,
+      description: 'Risk strings rendered in a warning callout block.',
+      items: { type: 'string', minLength: 1, maxLength: MAX_RISK_TEXT },
+    },
+    diff_summary: {
+      type: 'string',
+      maxLength: MAX_EVIDENCE,
+      description: 'Rendered inside a collapsed collapsible block.',
+    },
+    evidence_markdown: {
+      type: 'string',
+      maxLength: MAX_EVIDENCE,
+      description: 'Rendered inside a collapsed collapsible block.',
+    },
+    images: {
+      type: 'array',
+      maxItems: MAX_IMAGES,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['img_key'],
+        properties: {
+          img_key: {
+            type: 'string',
+            pattern: '^img_[A-Za-z0-9._-]{1,252}$',
+            maxLength: 256,
+          },
+          alt: { type: 'string', maxLength: 200 },
+        },
+      },
+    },
+    tables: {
+      type: 'array',
+      maxItems: MAX_TABLES,
+      items: { type: 'object' },
+    },
+    urgency: { enum: ['normal', 'warning', 'critical'] },
+    expires_at: { type: 'string', format: 'date-time' },
+    allow_input: {
+      type: 'boolean',
+      default: false,
+      description:
+        'Defaults to false (one-click mobile approval buttons); true opts into the remark form on desktop.',
+    },
+  },
+});
+
+export const PR_REVIEW_MINIMAL_EXAMPLE = Object.freeze({
+  request_id: 'req_pr_review_example_001',
+  source_bot: 'pr-reviewer',
+  pr: {
+    repo: 'JustinIanAI/agent-lark-ui',
+    number: 1,
+    title: 'Add safe semantic blocks renderer and pr-review template',
+    url: 'https://github.com/JustinIanAI/agent-lark-ui/pull/1',
+    head_sha: '0123456789abcdef0123456789abcdef01234567',
+  },
+  verdict_summary: '建议合并：变更范围清晰，测试全部通过，无阻塞风险。',
+  ci_status: {
+    state: 'passed',
+    summary: '所有必需检查已通过（unit / lint / pack）。',
+  },
+});
+
+/**
+ * Self-describing schema for the `pr-review` template.
+ *
+ * @returns {{template: string, schema_version: string, json_schema: object, minimal_example: object}}
+ */
+export function getPrReviewSchema() {
+  return {
+    template: PR_REVIEW_TEMPLATE,
+    schema_version: PR_REVIEW_SCHEMA_VERSION,
+    json_schema: JSON.parse(JSON.stringify(PR_REVIEW_JSON_SCHEMA)),
+    minimal_example: JSON.parse(JSON.stringify(PR_REVIEW_MINIMAL_EXAMPLE)),
+  };
+}
+
+/** Alias matching the template `getSchema()` method name. */
+export const getSchema = getPrReviewSchema;
+
+/**
+ * Built-in template definition registered by `src/templates/index.mjs`.
+ */
+export const prReviewTemplate = Object.freeze({
+  name: PR_REVIEW_TEMPLATE,
+  version: PR_REVIEW_SCHEMA_VERSION,
+  description:
+    'PR Review / Gate 2 approval template with self-healing evidence validation and Card 2.0 blocks rendering.',
+  validate: validateTemplateInput,
+  compile: compilePrReviewInput,
+  getSchema: getPrReviewSchema,
+});

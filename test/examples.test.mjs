@@ -51,9 +51,29 @@ test('examples demonstrate every Card 2.0 control variant', () => {
   const approval = renderDecisionCard(
     normalizeDecisionRequest(loadExample('approval-request.json')),
   );
-  assert.equal(collectByTag(approval, 'input').length, 1);
+  assert.equal(collectByTag(approval, 'form').length, 0);
+  assert.equal(collectByTag(approval, 'input').length, 0);
   assert.equal(collectByTag(approval, 'button').length, 2);
   assert.equal(collectByTag(approval, 'column_set').length, 1);
+  for (const button of collectByTag(approval, 'button')) {
+    assert.deepEqual(button.behaviors, [
+      { type: 'callback', value: button.value },
+    ]);
+  }
+  const approvalWithForm = renderDecisionCard(
+    normalizeDecisionRequest({
+      ...loadExample('approval-request.json'),
+      allow_input: true,
+    }),
+  );
+  assert.equal(collectByTag(approvalWithForm, 'input').length, 1);
+  assert.equal(collectByTag(approvalWithForm, 'form').length, 1);
+  for (const button of collectByTag(approvalWithForm, 'button')) {
+    assert.equal(button.form_action_type, 'submit');
+    assert.deepEqual(button.behaviors, [
+      { type: 'callback', value: button.value },
+    ]);
+  }
 
   const choice = renderDecisionCard(
     normalizeDecisionRequest(loadExample('single-choice-request.json')),

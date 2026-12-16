@@ -21,6 +21,14 @@ const TERMINAL_STATUSES = new Set([
   'expired',
 ]);
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
+const LOCK_RETRY_MS = 5;
+const LOCK_TIMEOUT_MS = 2000;
+const LOCK_STALE_MS = 10_000;
+const LOCK_SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms) {
+  Atomics.wait(LOCK_SLEEP_ARRAY, 0, 0, ms);
+}
 
 export class HitlStoreError extends Error {
   constructor(message, { cause } = {}) {
@@ -124,6 +132,157 @@ export class HitlRequestStore {
     return this.#processingLeaseMs;
   }
 
+  /**
+   * Synchronous, dependency-free cross-process write lock. Writers create a
+   * sibling `<store>.lock` with O_EXCL (`wx`) and retry briefly; a lock older
+   * than LOCK_STALE_MS (by mtime or recorded acquisition time) is reclaimed.
+   */
+  #acquireFileLock() {
+    fs.mkdirSync(path.dirname(this.#filePath), { recursive: true });
+    const lockPath = `${this.#filePath}.lock`;
+    const token = randomUUID();
+    const deadline = Date.now() + LOCK_TIMEOUT_MS;
+    for (;;) {
+      let fd;
+      try {
+        fd = fs.openSync(lockPath, 'wx', 0o600);
+      } catch (error) {
+        if (error?.code !== 'EEXIST') {
+          throw new HitlStoreError(
+            `Unable to acquire HITL request store lock (${lockPath}).`,
+            { cause: error },
+          );
+        }
+        if (this.#reclaimStaleFileLock(lockPath)) continue;
+        if (Date.now() >= deadline) {
+          throw new HitlStoreError(
+            `Timed out waiting for HITL request store lock (${lockPath}).`,
+          );
+        }
+        sleepSync(LOCK_RETRY_MS);
+        continue;
+      }
+      try {
+        const payload = JSON.stringify({
+          pid: process.pid,
+          token,
+          acquired_at: new Date().toISOString(),
+        });
+        fs.writeSync(fd, payload, null, 'utf8');
+      } catch (error) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // ignore close failure
+        }
+        try {
+          fs.unlinkSync(lockPath);
+        } catch {
+          // ignore unlink failure
+        }
+        throw new HitlStoreError(
+          `Unable to initialize HITL request store lock (${lockPath}).`,
+          { cause: error },
+        );
+      }
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close failure after the lock is recorded
+      }
+      return { lockPath, token };
+    }
+  }
+
+  #reclaimStaleFileLock(lockPath) {
+    let stat;
+    try {
+      stat = fs.statSync(lockPath);
+    } catch (error) {
+      return error?.code === 'ENOENT';
+    }
+    const nowMs = Date.now();
+    let stale = nowMs - stat.mtimeMs >= LOCK_STALE_MS;
+    if (!stale) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+        const raw =
+          parsed?.acquired_at ?? parsed?.created_at ?? parsed?.timestamp;
+        const acquired = typeof raw === 'number' ? raw : Date.parse(String(raw ?? ''));
+        if (Number.isFinite(acquired) && nowMs - acquired >= LOCK_STALE_MS) {
+          stale = true;
+        }
+      } catch {
+        // A fresh unreadable lock is treated as live until mtime expires.
+      }
+    }
+    if (!stale) return false;
+    try {
+      fs.unlinkSync(lockPath);
+      return true;
+    } catch (error) {
+      return error?.code === 'ENOENT';
+    }
+  }
+
+  #releaseFileLock(lock) {
+    if (!lock) return;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(lock.lockPath, 'utf8'));
+      if (parsed?.token === lock.token) {
+        fs.unlinkSync(lock.lockPath);
+      }
+    } catch (error) {
+      if (error?.code === 'ENOENT') return;
+      try {
+        fs.unlinkSync(lock.lockPath);
+      } catch {
+        // ignore release failure; stale-lock recovery handles leftovers
+      }
+    }
+  }
+
+  /**
+   * Run a write operation as a single critical section:
+   * lock -> #syncFromDisk(now) -> snapshot -> mutate/persist -> unlock.
+   * If persistence throws, the in-memory map and stat snapshot are restored so
+   * memory never diverges from the unchanged on-disk store.
+   */
+  #withWriteLock(now, fn) {
+    const run = () => {
+      const operationNow = now ?? this.#now();
+      this.#syncFromDisk(operationNow);
+      const snapshot = new Map();
+      for (const [requestId, record] of this.#records.entries()) {
+        snapshot.set(requestId, structuredClone(record));
+      }
+      const statSnapshot = this.#statSnapshot;
+      try {
+        return fn(operationNow);
+      } catch (error) {
+        this.#records = snapshot;
+        this.#statSnapshot = statSnapshot;
+        throw error;
+      }
+    };
+    if (!this.#filePath) return run();
+    const lock = this.#acquireFileLock();
+    try {
+      return run();
+    } finally {
+      this.#releaseFileLock(lock);
+    }
+  }
+
+  #leaseMatches(record, expectedLeaseId) {
+    const currentLeaseId = record?.processing?.lease_id;
+    if (currentLeaseId !== undefined && currentLeaseId !== null) {
+      return expectedLeaseId === currentLeaseId;
+    }
+    // Historical v0.5.1 records have no lease_id; only omission is accepted.
+    return expectedLeaseId === undefined;
+  }
+
   #parseStore(text) {
     let parsed;
     try {
@@ -172,7 +331,7 @@ export class HitlRequestStore {
    * expired local processing leases always adopt the disk record. Remaining
    * conflicts resolve by terminal precedence and newer `updated_at`.
    */
-  #syncFromDisk() {
+  #syncFromDisk(now = this.#now()) {
     if (!this.#filePath) return;
     let stat;
     try {
@@ -208,7 +367,7 @@ export class HitlRequestStore {
       }
       const diskTerminal = TERMINAL_STATUSES.has(diskRecord.status);
       if (local.status === 'processing') {
-        if (diskTerminal || this.isProcessingStale(local, this.#now())) {
+        if (diskTerminal || this.isProcessingStale(local, now)) {
           merged.set(requestId, diskRecord);
         }
         continue;
@@ -239,12 +398,21 @@ export class HitlRequestStore {
         ),
       ),
     };
-    const temporary = `${this.#filePath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(temporary, `${JSON.stringify(payload, null, 2)}\n`, {
-      encoding: 'utf8',
-      mode: 0o600,
-    });
-    fs.renameSync(temporary, this.#filePath);
+    const temporary = `${this.#filePath}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(temporary, `${JSON.stringify(payload, null, 2)}\n`, {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
+      fs.renameSync(temporary, this.#filePath);
+    } catch (error) {
+      try {
+        fs.unlinkSync(temporary);
+      } catch {
+        // ignore temporary cleanup failure
+      }
+      throw error;
+    }
     try {
       this.#statSnapshot = statFingerprint(fs.statSync(this.#filePath));
     } catch {
@@ -270,30 +438,31 @@ export class HitlRequestStore {
    * @param {object} request normalized DecisionRequest
    * @param {{message_id?: string, chat_id?: string, created_at?: string}} [meta]
    */
-  register(request, meta = {}) {
-    this.#syncFromDisk();
-    const requestId = request?.request_id;
-    if (typeof requestId !== 'string' || requestId === '') {
-      throw new HitlStoreError('register requires a request with a request_id.');
-    }
-    const existing = this.#records.get(requestId);
-    if (existing) return { ok: true, created: false, record: existing };
+  register(request, meta = {}, options = {}) {
+    return this.#withWriteLock(options?.now, () => {
+      const requestId = request?.request_id;
+      if (typeof requestId !== 'string' || requestId === '') {
+        throw new HitlStoreError('register requires a request with a request_id.');
+      }
+      const existing = this.#records.get(requestId);
+      if (existing) return { ok: true, created: false, record: existing };
 
-    const createdAt = meta.created_at ? nowIso(meta.created_at) : nowIso(this.#now());
-    const record = {
-      request_id: requestId,
-      status: 'pending',
-      request,
-      message_id: meta.message_id ?? null,
-      chat_id: meta.chat_id ?? null,
-      created_at: createdAt,
-      expires_at: request.expires_at ?? null,
-      resolution: null,
-      updated_at: createdAt,
-    };
-    this.#records.set(requestId, record);
-    this.#persist();
-    return { ok: true, created: true, record };
+      const createdAt = meta.created_at ? nowIso(meta.created_at) : nowIso(this.#now());
+      const record = {
+        request_id: requestId,
+        status: 'pending',
+        request,
+        message_id: meta.message_id ?? null,
+        chat_id: meta.chat_id ?? null,
+        created_at: createdAt,
+        expires_at: request.expires_at ?? null,
+        resolution: null,
+        updated_at: createdAt,
+      };
+      this.#records.set(requestId, record);
+      this.#persist();
+      return { ok: true, created: true, record };
+    });
   }
 
   /**
@@ -306,69 +475,71 @@ export class HitlRequestStore {
    * @param {{now?: Date|string|number, reason?: string}} [options]
    * @returns {{ok: boolean, created: boolean, record: object, superseded: object[]}}
    */
-  registerAndSupersede(request, meta = {}, { now, reason } = {}) {
-    this.#syncFromDisk();
-    const requestId = request?.request_id;
-    if (typeof requestId !== 'string' || requestId === '') {
-      throw new HitlStoreError('register requires a request with a request_id.');
-    }
-    const existing = this.#records.get(requestId);
-    if (existing) {
-      return {
-        ok: true,
-        created: false,
-        record: existing,
-        superseded: [],
+  registerAndSupersede(request, meta = {}, options = {}) {
+    const { now, reason } = options ?? {};
+    return this.#withWriteLock(now, () => {
+      const requestId = request?.request_id;
+      if (typeof requestId !== 'string' || requestId === '') {
+        throw new HitlStoreError('register requires a request with a request_id.');
+      }
+      const existing = this.#records.get(requestId);
+      if (existing) {
+        return {
+          ok: true,
+          created: false,
+          record: existing,
+          superseded: [],
+        };
+      }
+      const createdAt = meta.created_at
+        ? nowIso(meta.created_at)
+        : nowIso(this.#now());
+      const at = now ?? createdAt;
+      const reasonValue = cleanSingleLine(reason, 'reason', '对象版本已更新');
+      const subject = cleanSingleLine(
+        request.subject_id,
+        'subject_id',
+      );
+      const revision = cleanSingleLine(
+        request.subject_revision,
+        'subject_revision',
+      );
+      let superseded = [];
+      if (subject !== null && revision !== null) {
+        superseded = this.#applySuperseding({
+          subject,
+          revision,
+          supersededBy: requestId,
+          reason: reasonValue,
+          atIso: nowIso(at),
+          excludeId: requestId,
+        });
+      }
+      const record = {
+        request_id: requestId,
+        status: 'pending',
+        request,
+        message_id: meta.message_id ?? null,
+        chat_id: meta.chat_id ?? null,
+        created_at: createdAt,
+        expires_at: request.expires_at ?? null,
+        resolution: null,
+        updated_at: createdAt,
       };
-    }
-    const createdAt = meta.created_at
-      ? nowIso(meta.created_at)
-      : nowIso(this.#now());
-    const at = now ?? createdAt;
-    const reasonValue = cleanSingleLine(reason, 'reason', '对象版本已更新');
-    const subject = cleanSingleLine(
-      request.subject_id,
-      'subject_id',
-    );
-    const revision = cleanSingleLine(
-      request.subject_revision,
-      'subject_revision',
-    );
-    let superseded = [];
-    if (subject !== null && revision !== null) {
-      superseded = this.#applySuperseding({
-        subject,
-        revision,
-        supersededBy: requestId,
-        reason: reasonValue,
-        atIso: nowIso(at),
-        excludeId: requestId,
-      });
-    }
-    const record = {
-      request_id: requestId,
-      status: 'pending',
-      request,
-      message_id: meta.message_id ?? null,
-      chat_id: meta.chat_id ?? null,
-      created_at: createdAt,
-      expires_at: request.expires_at ?? null,
-      resolution: null,
-      updated_at: createdAt,
-    };
-    this.#records.set(requestId, record);
-    this.#persist();
-    return { ok: true, created: true, record, superseded };
+      this.#records.set(requestId, record);
+      this.#persist();
+      return { ok: true, created: true, record, superseded };
+    });
   }
 
   get(requestId) {
-    this.#syncFromDisk();
+    this.#syncFromDisk(this.#now());
     const record = this.#records.get(requestId);
     return record ? structuredClone(record) : null;
   }
 
   list() {
-    this.#syncFromDisk();
+    this.#syncFromDisk(this.#now());
     return [...this.#records.values()].map((record) => structuredClone(record));
   }
 
@@ -392,33 +563,34 @@ export class HitlRequestStore {
    * @param {object} resolution
    * @returns {{ok: boolean, reason?: string, record: object|null}}
    */
-  resolve(requestId, resolution) {
-    this.#syncFromDisk();
-    const record = this.#records.get(requestId);
-    if (!record) return { ok: false, reason: 'not_found', record: null };
+  resolve(requestId, resolution, now = this.#now()) {
+    return this.#withWriteLock(now, (operationNow) => {
+      const record = this.#records.get(requestId);
+      if (!record) return { ok: false, reason: 'not_found', record: null };
 
-    if (record.status === 'resolved') {
-      return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
-    }
-    if (record.status === 'invalidated' || record.status === 'cancelled') {
-      return { ok: false, reason: record.status, record: structuredClone(record) };
-    }
-
-    if (this.isExpired(record)) {
-      if (record.status !== 'expired') {
-        record.status = 'expired';
-        record.expired_reason = 'expires_at passed before resolution';
-        record.updated_at = nowIso(this.#now());
-        this.#persist();
+      if (record.status === 'resolved') {
+        return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
       }
-      return { ok: false, reason: 'expired', record: structuredClone(record) };
-    }
+      if (record.status === 'invalidated' || record.status === 'cancelled') {
+        return { ok: false, reason: record.status, record: structuredClone(record) };
+      }
 
-    record.status = 'resolved';
-    record.resolution = resolution ?? null;
-    record.updated_at = nowIso(this.#now());
-    this.#persist();
-    return { ok: true, record: structuredClone(record) };
+      if (this.isExpired(record, operationNow)) {
+        if (record.status !== 'expired') {
+          record.status = 'expired';
+          record.expired_reason = 'expires_at passed before resolution';
+          record.updated_at = nowIso(operationNow);
+          this.#persist();
+        }
+        return { ok: false, reason: 'expired', record: structuredClone(record) };
+      }
+
+      record.status = 'resolved';
+      record.resolution = resolution ?? null;
+      record.updated_at = nowIso(operationNow);
+      this.#persist();
+      return { ok: true, record: structuredClone(record) };
+    });
   }
 
   /**
@@ -455,20 +627,21 @@ export class HitlRequestStore {
   reclaimStaleProcessing(now = this.#now(), { leaseMs } = {}) {
     const lease =
       leaseMs === undefined ? this.#processingLeaseMs : validateLeaseMs(leaseMs);
-    this.#syncFromDisk();
-    const at = nowIso(now);
-    const reclaimed = [];
-    for (const [requestId, record] of this.#records.entries()) {
-      if (!record || record.status !== 'processing') continue;
-      if (!this.isProcessingStale(record, now, lease)) continue;
-      record.status = 'pending';
-      record.processing = null;
-      record.last_recovered_at = at;
-      record.updated_at = at;
-      reclaimed.push(requestId);
-    }
-    if (reclaimed.length > 0) this.#persist();
-    return reclaimed;
+    return this.#withWriteLock(now, () => {
+      const at = nowIso(now);
+      const reclaimed = [];
+      for (const [requestId, record] of this.#records.entries()) {
+        if (!record || record.status !== 'processing') continue;
+        if (!this.isProcessingStale(record, now, lease)) continue;
+        record.status = 'pending';
+        record.processing = null;
+        record.last_recovered_at = at;
+        record.updated_at = at;
+        reclaimed.push(requestId);
+      }
+      if (reclaimed.length > 0) this.#persist();
+      return reclaimed;
+    });
   }
 
   /**
@@ -508,52 +681,53 @@ export class HitlRequestStore {
   }
 
   #lockWithStatus(requestId, targetStatus, { reason, supersededBy, now }) {
-    this.#syncFromDisk();
-    const record = this.#records.get(requestId);
-    if (!record) return { ok: false, reason: 'not_found', record: null };
-    if (record.status === 'resolved') {
-      return {
-        ok: false,
-        reason: 'already_resolved',
-        record: structuredClone(record),
-      };
-    }
-    if (record.status === targetStatus) {
-      return { ok: true, record: structuredClone(record) };
-    }
-    if (
-      record.status === 'invalidated' ||
-      record.status === 'cancelled' ||
-      record.status === 'expired'
-    ) {
-      return {
-        ok: false,
-        reason: record.status,
-        record: structuredClone(record),
-      };
-    }
-    const at = now ?? this.#now();
-    if (record.status === 'processing' && !this.isProcessingStale(record, at)) {
-      return {
-        ok: false,
-        reason: 'processing',
-        record: structuredClone(record),
-      };
-    }
+    return this.#withWriteLock(now, (operationNow) => {
+      const record = this.#records.get(requestId);
+      if (!record) return { ok: false, reason: 'not_found', record: null };
+      if (record.status === 'resolved') {
+        return {
+          ok: false,
+          reason: 'already_resolved',
+          record: structuredClone(record),
+        };
+      }
+      if (record.status === targetStatus) {
+        return { ok: true, record: structuredClone(record) };
+      }
+      if (
+        record.status === 'invalidated' ||
+        record.status === 'cancelled' ||
+        record.status === 'expired'
+      ) {
+        return {
+          ok: false,
+          reason: record.status,
+          record: structuredClone(record),
+        };
+      }
+      const at = operationNow;
+      if (record.status === 'processing' && !this.isProcessingStale(record, at)) {
+        return {
+          ok: false,
+          reason: 'processing',
+          record: structuredClone(record),
+        };
+      }
 
-    record.status = targetStatus;
-    record.processing = null;
-    if (targetStatus === 'invalidated') {
-      record.invalidated_at = nowIso(at);
-      record.invalidated_reason = reason;
-      record.superseded_by = supersededBy;
-    } else {
-      record.cancelled_at = nowIso(at);
-      record.cancelled_reason = reason;
-    }
-    record.updated_at = nowIso(at);
-    this.#persist();
-    return { ok: true, record: structuredClone(record) };
+      record.status = targetStatus;
+      record.processing = null;
+      if (targetStatus === 'invalidated') {
+        record.invalidated_at = nowIso(at);
+        record.invalidated_reason = reason;
+        record.superseded_by = supersededBy;
+      } else {
+        record.cancelled_at = nowIso(at);
+        record.cancelled_reason = reason;
+      }
+      record.updated_at = nowIso(at);
+      this.#persist();
+      return { ok: true, record: structuredClone(record) };
+    });
   }
 
   /**
@@ -570,29 +744,30 @@ export class HitlRequestStore {
     currentRevision,
     { superseded_by: supersededBy, reason, now } = {},
   ) {
-    this.#syncFromDisk();
-    const reasonValue = cleanSingleLine(reason, 'reason', 'superseded');
-    const supersededByValue = cleanSingleLine(
-      supersededBy,
-      'superseded_by',
-    );
-    if (typeof subjectId !== 'string' || subjectId.trim() === '') return [];
-    if (typeof currentRevision !== 'string' || currentRevision.trim() === '') {
-      return [];
-    }
-    const subject = subjectId.trim();
-    const revision = currentRevision.trim();
-    const at = now ?? this.#now();
-    const invalidated = this.#applySuperseding({
-      subject,
-      revision,
-      supersededBy: supersededByValue,
-      reason: reasonValue,
-      atIso: nowIso(at),
-      excludeId: supersededByValue,
+    return this.#withWriteLock(now, () => {
+      const reasonValue = cleanSingleLine(reason, 'reason', 'superseded');
+      const supersededByValue = cleanSingleLine(
+        supersededBy,
+        'superseded_by',
+      );
+      if (typeof subjectId !== 'string' || subjectId.trim() === '') return [];
+      if (typeof currentRevision !== 'string' || currentRevision.trim() === '') {
+        return [];
+      }
+      const subject = subjectId.trim();
+      const revision = currentRevision.trim();
+      const at = now ?? this.#now();
+      const invalidated = this.#applySuperseding({
+        subject,
+        revision,
+        supersededBy: supersededByValue,
+        reason: reasonValue,
+        atIso: nowIso(at),
+        excludeId: supersededByValue,
+      });
+      if (invalidated.length > 0) this.#persist();
+      return invalidated;
     });
-    if (invalidated.length > 0) this.#persist();
-    return invalidated;
   }
 
   #applySuperseding({
@@ -651,111 +826,120 @@ export class HitlRequestStore {
    * @returns {{ok: boolean, reason?: string, record: object|null}}
    */
   beginProcessing(requestId, processing = {}, now = this.#now()) {
-    this.#syncFromDisk();
-    const record = this.#records.get(requestId);
-    if (!record) return { ok: false, reason: 'not_found', record: null };
-    if (record.status === 'resolved') {
-      return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
-    }
-    if (record.status === 'invalidated' || record.status === 'cancelled') {
-      return { ok: false, reason: record.status, record: structuredClone(record) };
-    }
-    if (record.status === 'expired' || this.isExpired(record, now)) {
-      if (record.status !== 'expired') {
-        record.status = 'expired';
-        record.expired_reason = 'expires_at passed before processing';
-        record.updated_at = nowIso(this.#now());
-        this.#persist();
+    return this.#withWriteLock(now, (operationNow) => {
+      const record = this.#records.get(requestId);
+      if (!record) return { ok: false, reason: 'not_found', record: null };
+      if (record.status === 'resolved') {
+        return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
       }
-      return { ok: false, reason: 'expired', record: structuredClone(record) };
-    }
-    if (record.status === 'processing') {
-      if (this.isProcessingStale(record, now)) {
-        record.status = 'pending';
-        record.processing = null;
-        record.last_recovered_at = nowIso(now);
-      } else {
-        return {
-          ok: false,
-          reason: 'already_processing',
-          record: structuredClone(record),
-        };
+      if (record.status === 'invalidated' || record.status === 'cancelled') {
+        return { ok: false, reason: record.status, record: structuredClone(record) };
       }
-    }
+      if (record.status === 'expired' || this.isExpired(record, operationNow)) {
+        if (record.status !== 'expired') {
+          record.status = 'expired';
+          record.expired_reason = 'expires_at passed before processing';
+          record.updated_at = nowIso(operationNow);
+          this.#persist();
+        }
+        return { ok: false, reason: 'expired', record: structuredClone(record) };
+      }
+      if (record.status === 'processing') {
+        if (this.isProcessingStale(record, operationNow)) {
+          record.status = 'pending';
+          record.processing = null;
+          record.last_recovered_at = nowIso(operationNow);
+        } else {
+          return {
+            ok: false,
+            reason: 'already_processing',
+            record: structuredClone(record),
+          };
+        }
+      }
 
-    record.status = 'processing';
-    record.processing = {
-      lease_id: randomUUID(),
-      operator_id: processing.operator_id ?? null,
-      event_id: processing.event_id ?? null,
-      choice_id: processing.choice_id ?? null,
-      choice_label: processing.choice_label ?? null,
-      input_text: processing.input_text ?? '',
-      started_at: processing.started_at
-        ? nowIso(processing.started_at)
-        : nowIso(now),
-    };
-    record.last_error = null;
-    record.updated_at = nowIso(now);
-    this.#persist();
-    return { ok: true, record: structuredClone(record) };
+      record.status = 'processing';
+      record.processing = {
+        lease_id: randomUUID(),
+        operator_id: processing.operator_id ?? null,
+        event_id: processing.event_id ?? null,
+        choice_id: processing.choice_id ?? null,
+        choice_label: processing.choice_label ?? null,
+        input_text: processing.input_text ?? '',
+        started_at: processing.started_at
+          ? nowIso(processing.started_at)
+          : nowIso(operationNow),
+      };
+      record.last_error = null;
+      record.updated_at = nowIso(operationNow);
+      this.#persist();
+      return { ok: true, record: structuredClone(record) };
+    });
   }
 
   /**
    * Atomically finalize an in-flight request after the webhook confirmed
-   * delivery. Only `processing` can become `resolved`.
+   * delivery. Only `processing` can become `resolved`. When the record carries
+   * `processing.lease_id`, callers must pass the matching lease id; missing or
+   * mismatched ids fail closed with `lease_mismatch` and zero writes.
    *
    * @param {string} requestId
    * @param {object} resolution
+   * @param {{lease_id?: string, now?: Date|string|number}|string} [options]
    * @returns {{ok: boolean, reason?: string, record: object|null}}
    */
   commitResolved(requestId, resolution, options = {}) {
     const expectedLeaseId = leaseIdFrom(options);
-    this.#syncFromDisk();
-    const record = this.#records.get(requestId);
-    if (!record) return { ok: false, reason: 'not_found', record: null };
-    if (
-      expectedLeaseId !== undefined &&
-      record.processing?.lease_id !== expectedLeaseId
-    ) {
-      return {
-        ok: false,
-        reason: 'lease_mismatch',
-        record: structuredClone(record),
-      };
-    }
-    if (record.status === 'resolved') {
-      return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
-    }
-    if (record.status !== 'processing') {
-      return { ok: false, reason: 'not_processing', record: structuredClone(record) };
-    }
+    const optionNow =
+      options && typeof options === 'object' ? options.now : undefined;
+    return this.#withWriteLock(optionNow, (operationNow) => {
+      const record = this.#records.get(requestId);
+      if (!record) return { ok: false, reason: 'not_found', record: null };
+      if (!this.#leaseMatches(record, expectedLeaseId)) {
+        return {
+          ok: false,
+          reason: 'lease_mismatch',
+          record: structuredClone(record),
+        };
+      }
+      if (record.status === 'resolved') {
+        return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
+      }
+      if (record.status !== 'processing') {
+        return { ok: false, reason: 'not_processing', record: structuredClone(record) };
+      }
 
-    record.status = 'resolved';
-    record.resolution = resolution ?? null;
-    record.processing = null;
-    record.updated_at = nowIso(this.#now());
-    this.#persist();
-    return { ok: true, record: structuredClone(record) };
+      record.status = 'resolved';
+      record.resolution = resolution ?? null;
+      record.processing = null;
+      record.updated_at = nowIso(optionNow ?? operationNow);
+      this.#persist();
+      return { ok: true, record: structuredClone(record) };
+    });
   }
 
   /**
    * Atomically roll an in-flight request back to `pending` after a failed
-   * webhook delivery so the operator can click again safely.
+   * webhook delivery so the operator can click again safely. Lease fencing
+   * matches `commitResolved`: a record carrying `processing.lease_id` requires
+   * the matching `lease_id`.
    *
    * @param {string} requestId
-   * @param {{reason?: string}} [options]
+   * @param {{reason?: string, lease_id?: string, now?: Date|string|number}|string} [options]
    * @returns {{ok: boolean, reason?: string, record: object|null}}
    */
   rollbackPending(requestId, options = {}, extra = {}) {
     let reason = null;
     let expectedLeaseId;
+    let optionNow;
     if (typeof options === 'string') {
       expectedLeaseId = options;
       reason = extra?.reason ?? null;
+      optionNow = extra?.now;
     } else {
       const normalized = options ?? {};
       reason = normalized.reason ?? null;
+      optionNow = normalized.now;
       if (Object.prototype.hasOwnProperty.call(normalized, 'lease_id')) {
         expectedLeaseId = normalized.lease_id;
       } else if (typeof extra === 'string') {
@@ -768,32 +952,30 @@ export class HitlRequestStore {
         expectedLeaseId = extra.lease_id;
       }
     }
-    this.#syncFromDisk();
-    const record = this.#records.get(requestId);
-    if (!record) return { ok: false, reason: 'not_found', record: null };
-    if (
-      expectedLeaseId !== undefined &&
-      record.processing?.lease_id !== expectedLeaseId
-    ) {
-      return {
-        ok: false,
-        reason: 'lease_mismatch',
-        record: structuredClone(record),
-      };
-    }
-    if (record.status === 'resolved') {
-      return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
-    }
-    if (record.status !== 'processing') {
-      return { ok: false, reason: 'not_processing', record: structuredClone(record) };
-    }
+    return this.#withWriteLock(optionNow, (operationNow) => {
+      const record = this.#records.get(requestId);
+      if (!record) return { ok: false, reason: 'not_found', record: null };
+      if (!this.#leaseMatches(record, expectedLeaseId)) {
+        return {
+          ok: false,
+          reason: 'lease_mismatch',
+          record: structuredClone(record),
+        };
+      }
+      if (record.status === 'resolved') {
+        return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
+      }
+      if (record.status !== 'processing') {
+        return { ok: false, reason: 'not_processing', record: structuredClone(record) };
+      }
 
-    record.status = 'pending';
-    record.processing = null;
-    record.last_error = reason;
-    record.updated_at = nowIso(this.#now());
-    this.#persist();
-    return { ok: true, record: structuredClone(record) };
+      record.status = 'pending';
+      record.processing = null;
+      record.last_error = reason;
+      record.updated_at = nowIso(optionNow ?? operationNow);
+      this.#persist();
+      return { ok: true, record: structuredClone(record) };
+    });
   }
 
   /**
@@ -802,29 +984,30 @@ export class HitlRequestStore {
    * @param {string} requestId
    * @param {string} [reason]
    */
-  markExpired(requestId, reason = 'expired') {
-    this.#syncFromDisk();
-    const record = this.#records.get(requestId);
-    if (!record) return { ok: false, reason: 'not_found', record: null };
-    if (record.status === 'resolved') {
-      return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
-    }
-    if (
-      record.status === 'invalidated' ||
-      record.status === 'cancelled' ||
-      record.status === 'expired'
-    ) {
-      return {
-        ok: false,
-        reason:
-          record.status === 'expired' ? 'already_expired' : record.status,
-        record: structuredClone(record),
-      };
-    }
-    record.status = 'expired';
-    record.expired_reason = reason;
-    record.updated_at = nowIso(this.#now());
-    this.#persist();
-    return { ok: true, record: structuredClone(record) };
+  markExpired(requestId, reason = 'expired', now = this.#now()) {
+    return this.#withWriteLock(now, (operationNow) => {
+      const record = this.#records.get(requestId);
+      if (!record) return { ok: false, reason: 'not_found', record: null };
+      if (record.status === 'resolved') {
+        return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
+      }
+      if (
+        record.status === 'invalidated' ||
+        record.status === 'cancelled' ||
+        record.status === 'expired'
+      ) {
+        return {
+          ok: false,
+          reason:
+            record.status === 'expired' ? 'already_expired' : record.status,
+          record: structuredClone(record),
+        };
+      }
+      record.status = 'expired';
+      record.expired_reason = reason;
+      record.updated_at = nowIso(operationNow);
+      this.#persist();
+      return { ok: true, record: structuredClone(record) };
+    });
   }
 }

@@ -790,6 +790,9 @@ export function createMcpServer(options = {}) {
       if (result.superseded_request_ids !== undefined) {
         payload.superseded_request_ids = result.superseded_request_ids;
       }
+      if (result.superseded_patch_errors !== undefined) {
+        payload.superseded_patch_errors = result.superseded_patch_errors;
+      }
       return payload;
     } catch (error) {
       return {

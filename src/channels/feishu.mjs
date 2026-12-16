@@ -254,6 +254,7 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
         storePath,
         card: card ?? null,
         ...(typeof now === 'function' ? { now } : {}),
+        secrets: secretList,
       });
     } catch (error) {
       throw wrapActionError('sendDecisionCard', error);

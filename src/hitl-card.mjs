@@ -179,7 +179,7 @@ function shortRequestId(requestId) {
 function escapeMarkdownText(value) {
   return String(value)
     .replace(/[\r\n\t\u2028\u2029]+/g, ' ')
-    .replace(/([\\`*\[\]()<>!|~])/g, '\\$1');
+    .replace(/([\\`*_\[\]()<>#|!~])/g, '\\$1');
 }
 
 function metadataMarkdown(request) {
@@ -596,7 +596,7 @@ export function renderExpiredDecisionCard(request, info = {}) {
   const at = info.at ?? new Date().toISOString();
   const stamp = Number.isFinite(Date.parse(at))
     ? `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`
-    : String(at);
+    : escapeMarkdownText(String(at));
   const lines = [
     '**⚠️ 该决策已处理或已失效**',
     '',

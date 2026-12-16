@@ -277,10 +277,22 @@ function normalizeOrThrow(parsed) {
 
 function scrubSecrets(message, secrets) {
   let text = String(message);
-  for (const secret of secrets) {
-    if (typeof secret === 'string' && secret.length > 0) {
-      text = text.split(secret).join('[REDACTED]');
+  const list = Array.isArray(secrets) ? secrets : [secrets];
+  const variants = new Set();
+  for (const secret of list) {
+    if (typeof secret !== 'string' || secret.length === 0) continue;
+    variants.add(secret);
+    try {
+      const encoded = encodeURIComponent(secret);
+      if (encoded !== secret) variants.add(encoded);
+    } catch {
+      // Ignore malformed lone surrogates; the raw secret is still scrubbed.
     }
+  }
+  for (const secret of [...variants].sort(
+    (left, right) => right.length - left.length,
+  )) {
+    text = text.split(secret).join('[REDACTED]');
   }
   return text;
 }
@@ -496,6 +508,7 @@ export async function sendDecisionRequest({
   storePath,
   card: prebuiltCard = null,
   now = () => new Date().toISOString(),
+  secrets = [],
 }) {
   const card = prebuiltCard ?? renderDecisionCard(request);
   const response = await client.im.message.create({
@@ -540,6 +553,7 @@ export async function sendDecisionRequest({
   );
   const hasSubject = Boolean(request.subject_id && request.subject_revision);
   const supersededRequestIds = [];
+  const supersededPatchErrors = [];
   if (hasSubject) {
     for (const entry of registered.superseded ?? []) {
       supersededRequestIds.push(entry.request_id);
@@ -549,7 +563,18 @@ export async function sendDecisionRequest({
         superseded_by: entry.record.superseded_by,
         at: entry.record.invalidated_at,
       });
-      await patchDecisionCard(client, entry.message_id, supersededCard);
+      const patchOutcome = await patchDecisionCard(
+        client,
+        entry.message_id,
+        supersededCard,
+      );
+      if (!patchOutcome.ok) {
+        supersededPatchErrors.push({
+          request_id: entry.request_id,
+          message_id: entry.message_id,
+          error: scrubSecrets(patchOutcome.error ?? 'patch failed', secrets),
+        });
+      }
     }
   }
   const result = {
@@ -558,7 +583,10 @@ export async function sendDecisionRequest({
     message_id: messageId,
     card_schema: '2.0',
   };
-  if (hasSubject) result.superseded_request_ids = supersededRequestIds;
+  if (hasSubject) {
+    result.superseded_request_ids = supersededRequestIds;
+    result.superseded_patch_errors = supersededPatchErrors;
+  }
   return result;
 }
 
@@ -925,6 +953,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       storePath: path.resolve(options.store),
       card: compiled?.card ?? null,
       now,
+      secrets: [config.appSecret],
     });
 
     if (!result.ok) {

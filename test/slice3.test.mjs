@@ -496,7 +496,7 @@ test('renderInvalidatedDecisionCard is locked, orange and shows reason + superse
   const text = JSON.stringify(parsed.body);
   assert.match(text, /该决策已失效（对象版本已更新）/);
   assert.match(text, /对象版本已更新/);
-  assert.match(text, /req_new/);
+  assert.match(text, /req\\\\_new/);
   assert.match(text, /2026-12-17/);
 });
 
@@ -561,7 +561,7 @@ test('callback handler returns locked invalidated card with zero webhook calls',
   assert.equal(response.toast.content, '该决策已失效（对象版本已更新）');
   assert.equal(response.card.type, 'raw');
   assert.equal(interactiveNodes(response.card.data), false);
-  assert.match(JSON.stringify(response.card.data), /req_new/);
+  assert.match(JSON.stringify(response.card.data), /req\\\\_new/);
   assert.equal(forwarded.length, 0);
 });
 
@@ -720,7 +720,7 @@ test('sendDecisionRequest supersedes older revisions and patches old cards best-
   assert.equal(patched[0].path.message_id, 'om_rev1');
   const patchedCard = JSON.parse(patched[0].data.content);
   assert.equal(patchedCard.header.template, 'orange');
-  assert.match(JSON.stringify(patchedCard.body), /req_rev2/);
+  assert.match(JSON.stringify(patchedCard.body), /req\\\\_rev2/);
   assert.equal(interactiveNodes(patchedCard), false);
 
   const reopened = new HitlRequestStore({ filePath: storePath });

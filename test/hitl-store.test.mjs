@@ -198,12 +198,13 @@ test('commitResolved only advances a processing request, once', (t) => {
   assert.equal(early.ok, false);
   assert.equal(early.reason, 'not_processing');
 
-  store.beginProcessing('req_store_1', {
+  const begun = store.beginProcessing('req_store_1', {
     operator_id: 'ou_owner',
     event_id: 'evt_1',
     choice_id: 'approve',
     choice_label: '✅ 批准',
   });
+  const leaseId = begun.record.processing.lease_id;
   const resolution = {
     choice_id: 'approve',
     choice_label: '✅ 批准',
@@ -211,7 +212,9 @@ test('commitResolved only advances a processing request, once', (t) => {
     resolved_at: '2026-12-15T14:32:05.000Z',
     event_id: 'evt_1',
   };
-  const first = store.commitResolved('req_store_1', resolution);
+  const first = store.commitResolved('req_store_1', resolution, {
+    lease_id: leaseId,
+  });
   assert.equal(first.ok, true);
   assert.equal(first.record.status, 'resolved');
   assert.deepEqual(first.record.resolution, resolution);
@@ -225,14 +228,18 @@ test('commitResolved only advances a processing request, once', (t) => {
 test('rollbackPending turns a failed processing click back into a retryable pending request', (t) => {
   const store = new HitlRequestStore({ filePath: path.join(tmpDir(t), 'r.json') });
   store.register(request(), { message_id: 'om_1', chat_id: 'oc_1' });
-  store.beginProcessing('req_store_1', {
+  const begun = store.beginProcessing('req_store_1', {
     operator_id: 'ou_owner',
     event_id: 'evt_1',
     choice_id: 'approve',
     choice_label: '✅ 批准',
   });
+  const leaseId = begun.record.processing.lease_id;
 
-  const rolled = store.rollbackPending('req_store_1', { reason: 'webhook down' });
+  const rolled = store.rollbackPending('req_store_1', {
+    reason: 'webhook down',
+    lease_id: leaseId,
+  });
   assert.equal(rolled.ok, true);
   assert.equal(rolled.record.status, 'pending');
   assert.equal(rolled.record.processing, null);
@@ -285,17 +292,22 @@ test('concurrent beginProcessing calls produce exactly one in-flight winner', as
     24,
   );
   assert.equal(store.get('req_store_1').status, 'processing');
+  const winnerLease = attempts.find((entry) => entry.ok).record.processing.lease_id;
 
   const commits = await Promise.all(
     Array.from({ length: 10 }, async () => {
       await Promise.resolve();
-      return store.commitResolved('req_store_1', {
-        choice_id: 'approve',
-        choice_label: '✅ 批准',
-        operator_id: 'ou_owner',
-        resolved_at: '2026-12-15T14:32:05.000Z',
-        event_id: 'evt_winner',
-      });
+      return store.commitResolved(
+        'req_store_1',
+        {
+          choice_id: 'approve',
+          choice_label: '✅ 批准',
+          operator_id: 'ou_owner',
+          resolved_at: '2026-12-15T14:32:05.000Z',
+          event_id: 'evt_winner',
+        },
+        { lease_id: winnerLease },
+      );
     }),
   );
   assert.equal(commits.filter((entry) => entry.ok).length, 1);
@@ -341,12 +353,13 @@ test('disk hot-sync never erases an active local processing reservation', (t) =>
   const now = () => new Date('2026-12-15T14:30:00.000Z');
   const storeDaemon = new HitlRequestStore({ filePath: file, now });
   storeDaemon.register(request(), { message_id: 'om_1', chat_id: 'oc_1' });
-  storeDaemon.beginProcessing('req_store_1', {
+  const daemonBegun = storeDaemon.beginProcessing('req_store_1', {
     operator_id: 'ou_owner',
     event_id: 'evt_1',
     choice_id: 'approve',
     choice_label: '✅ 批准',
   });
+  const daemonLease = daemonBegun.record.processing.lease_id;
 
   // Another process writes a new request while our reservation is live.
   const storeSender = new HitlRequestStore({ filePath: file, now });
@@ -359,13 +372,17 @@ test('disk hot-sync never erases an active local processing reservation', (t) =>
   assert.equal(storeDaemon.get('req_other_proc').status, 'pending');
   assert.equal(storeDaemon.get('req_store_1').status, 'processing');
 
-  const committed = storeDaemon.commitResolved('req_store_1', {
-    choice_id: 'approve',
-    choice_label: '✅ 批准',
-    operator_id: 'ou_owner',
-    resolved_at: '2026-12-15T14:32:05.000Z',
-    event_id: 'evt_1',
-  });
+  const committed = storeDaemon.commitResolved(
+    'req_store_1',
+    {
+      choice_id: 'approve',
+      choice_label: '✅ 批准',
+      operator_id: 'ou_owner',
+      resolved_at: '2026-12-15T14:32:05.000Z',
+      event_id: 'evt_1',
+    },
+    { lease_id: daemonLease },
+  );
   assert.equal(committed.ok, true);
   const final = JSON.parse(fs.readFileSync(file, 'utf8')).requests;
   assert.equal(final.req_store_1.status, 'resolved');
@@ -379,19 +396,23 @@ test('hot-sync picks up terminal resolutions written by the owning process', (t)
   const observer = new HitlRequestStore({ filePath: file });
   assert.equal(observer.get('req_store_1').status, 'pending');
 
-  storeOwner.beginProcessing('req_store_1', {
+  const ownerBegun = storeOwner.beginProcessing('req_store_1', {
     operator_id: 'ou_owner',
     event_id: 'evt_1',
     choice_id: 'approve',
     choice_label: '✅ 批准',
   });
-  storeOwner.commitResolved('req_store_1', {
-    choice_id: 'approve',
-    choice_label: '✅ 批准',
-    operator_id: 'ou_owner',
-    resolved_at: '2026-12-15T14:32:05.000Z',
-    event_id: 'evt_1',
-  });
+  storeOwner.commitResolved(
+    'req_store_1',
+    {
+      choice_id: 'approve',
+      choice_label: '✅ 批准',
+      operator_id: 'ou_owner',
+      resolved_at: '2026-12-15T14:32:05.000Z',
+      event_id: 'evt_1',
+    },
+    { lease_id: ownerBegun.record.processing.lease_id },
+  );
 
   assert.equal(observer.get('req_store_1').status, 'resolved');
   assert.equal(observer.get('req_store_1').resolution.choice_id, 'approve');

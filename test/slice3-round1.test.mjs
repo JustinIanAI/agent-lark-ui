@@ -398,7 +398,7 @@ test('P1-3 daemon hot-sync adopts disk terminal states over its local processing
       now: () => new Date(t0),
     });
     daemon.register(normalized(), { message_id: 'om_r1', chat_id: 'oc_chat_r1' });
-    daemon.beginProcessing(
+    const daemonBegun = daemon.beginProcessing(
       'req_r1',
       { choice_id: 'approve', started_at: t0 },
       t0,
@@ -411,7 +411,11 @@ test('P1-3 daemon hot-sync adopts disk terminal states over its local processing
     });
     if (terminal === 'resolved') {
       assert.equal(
-        other.commitResolved('req_r1', { choice_id: 'approve' }).ok,
+        other.commitResolved(
+          'req_r1',
+          { choice_id: 'approve' },
+          { lease_id: daemonBegun.record.processing.lease_id },
+        ).ok,
         true,
       );
     } else if (terminal === 'invalidated') {

@@ -313,9 +313,7 @@ export async function startBridge({
   const forwardCardAction = async (payload, context = {}) => {
     const fallbackIdempotencyKey =
       typeof payload?.request_id === 'string' && payload.request_id
-        ? typeof payload.event_id === 'string' && payload.event_id
-          ? `card.action.trigger:${payload.request_id}:${payload.event_id}`
-          : `card.action.trigger:${payload.request_id}`
+        ? `hitl:${payload.request_id}`
         : undefined;
     const idempotencyKey =
       typeof context?.idempotencyKey === 'string' &&

@@ -304,10 +304,11 @@ The handler starts a tracked background task and exposes
 `handler.waitForIdle()` / `handler.pending` for tests and graceful shutdown.
 
 1. `forwardToWebhook(payload, { messageId, chatId, idempotencyKey })` runs in
-   the background. The stable `idempotencyKey` is
-   `card.action.trigger:{request_id}:{event_id}` (or
-   `card.action.trigger:{request_id}` when `event_id` is absent) and is sent as
-   the `Idempotency-Key` header on every retry attempt.
+   the background. The stable `idempotencyKey` is the logical decision
+   identity `hitl:{request_id}` (never `event_id`) and is sent as the
+   `Idempotency-Key` header on every retry attempt. A retry click after
+   rollback to `pending` — even with a new `event_id` — therefore sends the
+   exact same key so upstream side effects are not repeated.
 2. On `ok: true`: `hitlStore.commitResolved(...)` atomically advances
    `processing → resolved`, then `patchCard` updates the original message to the
    final locked card.
@@ -544,10 +545,10 @@ lost may already have been processed upstream, and the next retry (or a later
 Feishu redelivery) can arrive again. Every attempt for the same logical event
 carries the same stable `Idempotency-Key` request header:
 
-| Event | `Idempotency-Key` source |
+| Event | `Idempotency-Key` value |
 | --- | --- |
 | Inbound message (`im.message.receive_v1`) | `message_id` (falling back to `event_id`), e.g. `im.message.receive_v1:om_...` |
-| HITL card decision (`card.action.trigger`) | `request_id` + `event_id`, e.g. `card.action.trigger:req_...:evt_...` (falls back to `request_id` alone) |
+| HITL card decision (`card.action.trigger`) | strict logical decision identity `hitl:<request_id>`, e.g. `hitl:req_...` (no `event_id`; a retry click after rollback reuses the same key) |
 
 Receivers MUST deduplicate on `Idempotency-Key` to make side effects
 idempotent. When all inbound retries are exhausted without acknowledgement, the
@@ -558,7 +559,11 @@ Error messages and retry logs never include the full webhook URL, credentials,
 or secrets echoed in response bodies. The complete response body is scrubbed
 before the 300-character error snippet is truncated; redaction covers the full
 URL, every path fragment and query parameter value (including short tokens and
-raw/decoded percent-encoded forms), and URL userinfo username/password.
+raw/decoded percent-encoded forms), URL userinfo username/password, and
+equivalent encoding variants (percent hex case such as `%2f`/`%2F`,
+`encodeURIComponent(decoded)`, `+`/`%20`/space interchange). Raw fetch errors
+are never attached as `WebhookError.cause`; thrown `WebhookError` instances and
+their `cause` (if any) contain only redacted text.
 
 The adapter can also be used programmatically:
 

@@ -259,11 +259,11 @@ test('fast-ACK payload carries every agent_hitl_v1 field and passes message cont
   assert.deepEqual(forwardedContexts[0], {
     messageId: 'om_card_1',
     chatId: 'oc_chat_1',
-    idempotencyKey: 'card.action.trigger:req_choice_1:evt_card_action_1',
+    idempotencyKey: 'hitl:req_choice_1',
   });
 });
 
-test('card action context falls back to request_id when event_id is absent', async (t) => {
+test('card action idempotency key stays hitl:<request_id> when event_id is absent', async (t) => {
   const { handler, forwardedContexts } = setup(t);
   const response = await handler(cardActionEvent({ eventId: '' }));
   assertStrictFeishuResponse(response);
@@ -272,8 +272,39 @@ test('card action context falls back to request_id when event_id is absent', asy
   assert.deepEqual(forwardedContexts[0], {
     messageId: 'om_card_1',
     chatId: 'oc_chat_1',
-    idempotencyKey: 'card.action.trigger:req_choice_1',
+    idempotencyKey: 'hitl:req_choice_1',
   });
+});
+
+test('retry click after rollback sends the same Idempotency-Key with a new event_id', async (t) => {
+  const payloads = [];
+  const contexts = [];
+  let attempts = 0;
+  const { handler, store } = setup(t, {
+    forwardImpl: async (payload, context) => {
+      attempts += 1;
+      payloads.push(payload);
+      contexts.push(context);
+      if (attempts === 1) return { ok: false, error: 'webhook down' };
+      return { ok: true };
+    },
+  });
+
+  await handler(cardActionEvent({ eventId: 'evt_fail_1' }));
+  await handler.waitForIdle();
+  assert.equal(store.get('req_choice_1').status, 'pending');
+
+  const retry = await handler(cardActionEvent({ eventId: 'evt_retry_2' }));
+  assertStrictFeishuResponse(retry);
+  assert.equal(retry.toast.type, 'info');
+  await handler.waitForIdle();
+
+  assert.equal(attempts, 2);
+  assert.equal(store.get('req_choice_1').status, 'resolved');
+  assert.notEqual(payloads[0].event_id, payloads[1].event_id);
+  assert.equal(contexts[0].idempotencyKey, 'hitl:req_choice_1');
+  assert.equal(contexts[1].idempotencyKey, 'hitl:req_choice_1');
+  assert.equal(contexts[0].idempotencyKey, contexts[1].idempotencyKey);
 });
 
 test('legacy orca_hitl_v1 button values are still accepted and resolved', async (t) => {

@@ -196,10 +196,10 @@ export function createCardActionHandler({
   }) => {
     let delivery;
     try {
-      const idempotencyKey =
-        typeof payload?.event_id === 'string' && payload.event_id
-          ? `card.action.trigger:${payload.request_id}:${payload.event_id}`
-          : `card.action.trigger:${payload.request_id}`;
+      // Strict logical decision identity: a retry click after rollback gets a
+      // new event_id but must reuse the same key so upstream side effects are
+      // not repeated.
+      const idempotencyKey = `hitl:${payload?.request_id ?? request.request_id}`;
       delivery = await forwardToWebhook(payload, {
         messageId,
         chatId,

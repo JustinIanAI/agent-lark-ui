@@ -142,26 +142,128 @@ function scrub(text, secrets) {
   return value;
 }
 
-function addSecretForms(secrets, value) {
-  if (typeof value !== 'string' || value === '') return;
-  secrets.push(value);
-  try {
-    const decoded = decodeURIComponent(value);
-    if (decoded && decoded !== value) secrets.push(decoded);
-  } catch {
-    // Malformed percent-encoding: the raw form is still scrubbed.
+/**
+ * Expand every percent escape (`%XX`) into all lowercase/uppercase hex-case
+ * combinations, so `%2f` and `%2F` (and mixed forms) are all covered.
+ */
+function expandPercentHexCase(value) {
+  const parts = [];
+  let last = 0;
+  const re = /%[0-9a-fA-F]{2}/g;
+  let match;
+  while ((match = re.exec(value)) !== null) {
+    parts.push(value.slice(last, match.index));
+    parts.push(match[0]);
+    last = match.index + match[0].length;
   }
+  parts.push(value.slice(last));
+  const escapeCount = (parts.length - 1) / 2;
+  if (escapeCount === 0) return [value];
+  if (escapeCount > 6) {
+    return Array.from(
+      new Set([
+        value,
+        parts.map((p, i) => (i % 2 === 1 ? p.toLowerCase() : p)).join(''),
+        parts.map((p, i) => (i % 2 === 1 ? p.toUpperCase() : p)).join(''),
+      ]),
+    );
+  }
+  let arrays = [parts];
+  for (let index = 1; index < parts.length; index += 2) {
+    const next = [];
+    for (const arr of arrays) {
+      const lower = arr.slice();
+      lower[index] = lower[index].toLowerCase();
+      next.push(lower);
+      const upper = arr.slice();
+      upper[index] = upper[index].toUpperCase();
+      next.push(upper);
+    }
+    arrays = next;
+  }
+  return Array.from(new Set(arrays.map((arr) => arr.join(''))));
 }
 
-function addQuerySecret(secrets, rawValue) {
-  if (typeof rawValue !== 'string' || rawValue === '') return;
-  secrets.push(rawValue);
-  try {
-    const decoded = decodeURIComponent(rawValue.replace(/\+/g, ' '));
-    if (decoded && decoded !== rawValue) secrets.push(decoded);
-  } catch {
-    // Malformed percent-encoding: the raw form is still scrubbed.
+/**
+ * Generate equivalent encoding forms of a secret: raw, decoded (URI and
+ * form `+`-as-space), `encodeURIComponent(decoded)`, URLSearchParams form
+ * encoding, percent hex-case variants, and `+` / `%20` / `%2B` / space
+ * interchange variants.
+ */
+function generateEncodingForms(seed) {
+  const forms = new Set();
+  const queue = [];
+  const MAX_FORMS = 512;
+  const add = (value) => {
+    if (
+      typeof value !== 'string' ||
+      value === '' ||
+      value.length > 4096 ||
+      forms.size >= MAX_FORMS ||
+      forms.has(value)
+    ) {
+      return;
+    }
+    forms.add(value);
+    queue.push(value);
+  };
+
+  add(seed);
+  while (queue.length > 0) {
+    const current = queue.shift();
+    for (const cased of expandPercentHexCase(current)) add(cased);
+
+    const decodedCandidates = [];
+    try {
+      decodedCandidates.push(decodeURIComponent(current));
+    } catch {
+      // Malformed percent-encoding; keep raw/case forms only.
+    }
+    try {
+      const formDecoded = decodeURIComponent(current.replace(/\+/g, ' '));
+      if (!decodedCandidates.includes(formDecoded)) {
+        decodedCandidates.push(formDecoded);
+      }
+    } catch {
+      // Malformed percent-encoding; keep raw/case forms only.
+    }
+    for (const decoded of decodedCandidates) {
+      add(decoded);
+      let encoded = null;
+      try {
+        encoded = encodeURIComponent(decoded);
+      } catch {
+        encoded = null;
+      }
+      if (encoded) {
+        add(encoded);
+        add(encoded.replace(/%20/g, '+'));
+        try {
+          add(new URLSearchParams({ k: decoded }).toString().slice(2));
+        } catch {
+          // Ignore exotic strings URLSearchParams cannot encode.
+        }
+      }
+    }
+
+    if (current.includes('+')) {
+      add(current.replace(/\+/g, '%20'));
+      add(current.replace(/\+/g, ' '));
+      add(current.replace(/\+/g, '%2B'));
+    }
+    if (/%20/i.test(current)) {
+      add(current.replace(/%20/gi, '+'));
+      add(current.replace(/%20/gi, ' '));
+    }
+    if (/%2b/i.test(current)) {
+      add(current.replace(/%2b/gi, '+'));
+    }
+    if (current.includes(' ')) {
+      add(current.replace(/ /g, '+'));
+      add(current.replace(/ /g, '%20'));
+    }
   }
+  return forms;
 }
 
 /**
@@ -170,16 +272,20 @@ function addQuerySecret(secrets, rawValue) {
  *   - every non-empty path fragment (raw and decoded);
  *   - every query parameter value, including short tokens (<6 chars), in
  *     raw, percent-encoded and decoded forms;
- *   - URL userinfo username / password (raw and decoded).
+ *   - URL userinfo username / password (raw and decoded);
+ *   - equivalent encoding variants (hex case, encodeURIComponent, +/%20).
  */
 function redactionSecrets(url) {
   const rawUrl = String(url);
-  const secrets = [];
-  if (rawUrl !== '') secrets.push(rawUrl);
+  const seeds = new Set();
+  const addSeed = (value) => {
+    if (typeof value === 'string' && value !== '') seeds.add(value);
+  };
+  addSeed(rawUrl);
   try {
     const parsed = new URL(rawUrl);
-    addSecretForms(secrets, parsed.username);
-    addSecretForms(secrets, parsed.password);
+    addSeed(parsed.username);
+    addSeed(parsed.password);
 
     // Raw userinfo from the original URL so percent-encoded forms are covered.
     const authorityMatch = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]*)/.exec(rawUrl);
@@ -190,27 +296,27 @@ function redactionSecrets(url) {
         const userinfo = authority.slice(0, at);
         const colon = userinfo.indexOf(':');
         if (colon === -1) {
-          addSecretForms(secrets, userinfo);
+          addSeed(userinfo);
         } else {
-          addSecretForms(secrets, userinfo.slice(0, colon));
-          addSecretForms(secrets, userinfo.slice(colon + 1));
+          addSeed(userinfo.slice(0, colon));
+          addSeed(userinfo.slice(colon + 1));
         }
       }
     }
 
     // Path fragments: both the URL parser's pathname and the raw path slice.
     for (const segment of parsed.pathname.split('/')) {
-      addSecretForms(secrets, segment);
+      addSeed(segment);
     }
     const rawPathMatch =
       /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*(\/[^?#]*)?/.exec(rawUrl);
     if (rawPathMatch && rawPathMatch[1]) {
       for (const segment of rawPathMatch[1].split('/')) {
-        addSecretForms(secrets, segment);
+        addSeed(segment);
       }
     }
 
-    // Query parameter values: raw pair values (with % and + forms) + parsed.
+    // Query parameter values: raw pair values + parsed (decoded) values.
     const queryStart = rawUrl.indexOf('?');
     if (queryStart !== -1) {
       const hashIndex = rawUrl.indexOf('#', queryStart);
@@ -222,17 +328,21 @@ function redactionSecrets(url) {
         if (!pair) continue;
         const eq = pair.indexOf('=');
         if (eq === -1) continue;
-        addQuerySecret(secrets, pair.slice(eq + 1));
+        addSeed(pair.slice(eq + 1));
       }
     }
     for (const value of parsed.searchParams.values()) {
-      if (value !== '') secrets.push(value);
+      addSeed(value);
     }
   } catch {
     // Non-URL strings are still scrubbed as a whole.
   }
 
-  return Array.from(new Set(secrets))
+  const forms = new Set();
+  for (const seed of seeds) {
+    for (const form of generateEncodingForms(seed)) forms.add(form);
+  }
+  return Array.from(forms)
     .filter((secret) => secret.length > 0)
     .sort((a, b) => b.length - a.length);
 }
@@ -317,9 +427,9 @@ export async function forwardWebhook({
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
-      const failure = new WebhookError(describeFetchError(error, secrets), {
-        cause: error,
-      });
+      // Never attach the raw fetch error as `cause`: its message/stack/cause
+      // can contain the unredacted webhook URL or credentials.
+      const failure = new WebhookError(describeFetchError(error, secrets));
       if (isLastAttempt) throw failure;
       const delayMs = retryDelayMsFor(baseDelayMs, attempt);
       logger?.warn?.('Webhook request failed with a transient error; retrying', {

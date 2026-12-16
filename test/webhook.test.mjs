@@ -617,6 +617,133 @@ test('forwardWebhook sends the same Idempotency-Key header on every retry attemp
   }
 });
 
+test('forwardWebhook scrubs equivalent percent-encoding hex-case and +/%20 variants', async () => {
+  const url =
+    'https://agent.example.com/hook?token=a%2Fb%3Dc&q=hello%20world';
+  const variants = [
+    'a%2Fb%3Dc',
+    'a%2fb%3dc',
+    'a%2fb%3Dc',
+    'a%2Fb%3dc',
+    'a/b=c',
+    'hello%20world',
+    'hello+world',
+    'hello world',
+  ];
+  await assert.rejects(
+    forwardWebhook({
+      url,
+      payload: {},
+      maxRetries: 0,
+      fetchImpl: async () => errorResponse(400, `echo ${variants.join(' | ')}`),
+    }),
+    (error) => {
+      assert.ok(error instanceof WebhookError);
+      for (const leaked of variants) {
+        assert.equal(
+          error.message.includes(leaked),
+          false,
+          `leaked ${leaked}: ${error.message}`,
+        );
+      }
+      return true;
+    },
+  );
+});
+
+test('forwardWebhook scrubs encoded forms of an originally decoded token and + as space', async () => {
+  const url = 'https://agent.example.com/hook?token=a/b=c&q=hello+world';
+  const variants = [
+    'a%2Fb%3Dc',
+    'a%2fb%3dc',
+    'a/b=c',
+    'hello+world',
+    'hello%20world',
+    'hello%2Bworld',
+    'hello world',
+  ];
+  await assert.rejects(
+    forwardWebhook({
+      url,
+      payload: {},
+      maxRetries: 0,
+      fetchImpl: async () => errorResponse(500, `echo ${variants.join(' | ')}`),
+    }),
+    (error) => {
+      assert.ok(error instanceof WebhookError);
+      for (const leaked of variants) {
+        assert.equal(
+          error.message.includes(leaked),
+          false,
+          `leaked ${leaked}: ${error.message}`,
+        );
+      }
+      return true;
+    },
+  );
+});
+
+test('WebhookError never exposes the raw fetch error via cause or nested fields', async () => {
+  const url =
+    'https://user42:pass99@agent.example.com/hook/token?token=a%2Fb%3Dc&q=hello%20world';
+  const rawError = new Error(`connect failed for ${url} token=a%2fb%3dc q=hello+world`);
+  rawError.name = 'TypeError';
+  rawError.code = 'ECONNRESET';
+  rawError.cause = new Error(`inner failure ${url} user42 pass99`);
+  rawError.url = url;
+
+  await assert.rejects(
+    forwardWebhook({
+      url,
+      payload: {},
+      maxRetries: 0,
+      fetchImpl: async () => {
+        throw rawError;
+      },
+    }),
+    (error) => {
+      assert.ok(error instanceof WebhookError);
+      assert.equal(error.status, undefined);
+      const serialized = JSON.stringify({
+        message: error.message,
+        name: error.name,
+        stack: error.stack,
+        cause: error.cause,
+      });
+      for (const leaked of [
+        url,
+        'user42',
+        'pass99',
+        'a%2Fb%3Dc',
+        'a%2fb%3dc',
+        'a/b=c',
+        'hello%20world',
+        'hello+world',
+        'inner failure',
+      ]) {
+        assert.equal(
+          serialized.includes(leaked),
+          false,
+          `leaked ${leaked} in ${serialized}`,
+        );
+      }
+      if (error.cause !== undefined) {
+        assert.equal(error.cause instanceof Error, true);
+        const causeSerialized = JSON.stringify({
+          message: error.cause.message,
+          name: error.cause.name,
+          code: error.cause.code,
+          stack: error.cause.stack,
+        });
+        for (const leaked of ['user42', 'pass99', 'a%2Fb%3Dc', url]) {
+          assert.equal(causeSerialized.includes(leaked), false, leaked);
+        }
+      }
+      return true;
+    },
+  );
+});
+
 test('forwardWebhook omits Idempotency-Key when no key is provided', async () => {
   const headersSeen = [];
   await forwardWebhook({

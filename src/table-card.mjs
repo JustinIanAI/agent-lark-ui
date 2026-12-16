@@ -83,7 +83,7 @@ const COLUMN_FIELDS = Object.freeze([
 const PILL_FIELDS = Object.freeze(['text', 'color']);
 const WIDE_IMAGE_FIELDS = Object.freeze(['img_key', 'alt']);
 
-const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 const IMAGE_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
 
 const HEADER_TEMPLATES = Object.freeze([

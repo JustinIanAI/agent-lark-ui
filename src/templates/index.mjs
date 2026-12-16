@@ -18,6 +18,83 @@ export class TemplateRegistryError extends Error {
 }
 
 const registry = new Map();
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function cloneTemplateValue(value, seen, path) {
+  if (
+    value === null ||
+    typeof value === 'function' ||
+    typeof value !== 'object'
+  ) {
+    return value;
+  }
+  if (seen.has(value)) return seen.get(value);
+
+  if (Array.isArray(value)) {
+    if (Object.getPrototypeOf(value) !== Array.prototype) {
+      throw new TemplateRegistryError(
+        `Template definition array at ${path} must be a plain array.`,
+      );
+    }
+    const cloned = [];
+    seen.set(value, cloned);
+    for (let index = 0; index < value.length; index += 1) {
+      if (!Object.prototype.hasOwnProperty.call(value, index)) {
+        throw new TemplateRegistryError(
+          `Template definition array at ${path} must not be sparse.`,
+        );
+      }
+      cloned.push(
+        cloneTemplateValue(value[index], seen, `${path}[${index}]`),
+      );
+    }
+    return cloned;
+  }
+
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new TemplateRegistryError(
+      `Template definition value at ${path} must be a plain object.`,
+    );
+  }
+  const cloned = prototype === null ? Object.create(null) : {};
+  seen.set(value, cloned);
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key === 'symbol') {
+      throw new TemplateRegistryError(
+        `Template definition contains an unsupported symbol key at ${path}.`,
+      );
+    }
+    if (FORBIDDEN_KEYS.has(key)) {
+      throw new TemplateRegistryError(
+        `Template definition contains forbidden key "${key}" at ${path}.`,
+      );
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor || !('value' in descriptor)) {
+      throw new TemplateRegistryError(
+        `Template definition property "${path}.${key}" must be a data property.`,
+      );
+    }
+    Object.defineProperty(cloned, key, {
+      value: cloneTemplateValue(descriptor.value, seen, `${path}.${key}`),
+      enumerable: descriptor.enumerable,
+      configurable: true,
+      writable: true,
+    });
+  }
+  return cloned;
+}
+
+function deepFreezeValue(value, seen = new WeakSet()) {
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value)) return value;
+  seen.add(value);
+  for (const key of Reflect.ownKeys(value)) {
+    deepFreezeValue(value[key], seen);
+  }
+  return Object.freeze(value);
+}
 
 /**
  * Register a template definition.
@@ -41,28 +118,28 @@ export function registerTemplate(templateDef) {
   ) {
     throw new TemplateRegistryError('Template definition must be an object.');
   }
-  const { name } = templateDef;
+  const cloned = deepFreezeValue(
+    cloneTemplateValue(templateDef, new WeakMap(), 'template'),
+  );
+  const { name } = cloned;
   if (typeof name !== 'string' || !TEMPLATE_NAME_RE.test(name)) {
     throw new TemplateRegistryError(
       'Template name must match /^[a-z0-9][a-z0-9-]{0,63}$/.',
     );
   }
-  if (typeof templateDef.compile !== 'function') {
+  if (typeof cloned.compile !== 'function') {
     throw new TemplateRegistryError(
       `Template "${name}" must provide a compile(input) function.`,
     );
   }
-  if (
-    templateDef.validate !== undefined &&
-    typeof templateDef.validate !== 'function'
-  ) {
+  if (cloned.validate !== undefined && typeof cloned.validate !== 'function') {
     throw new TemplateRegistryError(
       `Template "${name}" validate must be a function when provided.`,
     );
   }
   if (
-    templateDef.getSchema !== undefined &&
-    typeof templateDef.getSchema !== 'function'
+    cloned.getSchema !== undefined &&
+    typeof cloned.getSchema !== 'function'
   ) {
     throw new TemplateRegistryError(
       `Template "${name}" getSchema must be a function when provided.`,
@@ -71,8 +148,8 @@ export function registerTemplate(templateDef) {
   if (registry.has(name)) {
     throw new TemplateRegistryError(`Template "${name}" is already registered.`);
   }
-  registry.set(name, templateDef);
-  return templateDef;
+  registry.set(name, cloned);
+  return cloned;
 }
 
 /**

@@ -285,6 +285,49 @@ export async function sendDecisionRequest({
  * @param {string[]} argv
  * @param {object} [io] injectable streams/sdk/client/clock for tests
  */
+function unknownTemplateResult(template) {
+  return {
+    ok: false,
+    code: 'UNKNOWN_TEMPLATE',
+    template,
+    available_templates: listTemplates(),
+  };
+}
+
+function compileThrowResult(template, error) {
+  const firstLine = (value, fallback) => {
+    const text =
+      typeof value === 'string' && value.trim() !== '' ? value : fallback;
+    return text.split('\n')[0];
+  };
+  const entries =
+    Array.isArray(error?.errors) && error.errors.length > 0
+      ? error.errors.map((entry) => ({
+          field: typeof entry?.path === 'string' ? entry.path : '$',
+          code:
+            typeof entry?.code === 'string' && entry.code.length > 0
+              ? entry.code
+              : 'COMPILE_ERROR',
+          why: firstLine(entry?.message, 'template compilation failed'),
+          hint: 'Fix template input or template output to satisfy the safe semantic blocks contract.',
+        }))
+      : [
+          {
+            field: '$',
+            code: 'TEMPLATE_COMPILE_ERROR',
+            why: firstLine(error?.message, 'template compilation failed'),
+            hint: 'Fix template input or template output to satisfy the safe semantic blocks contract.',
+          },
+        ];
+  return {
+    ok: false,
+    code: 'TEMPLATE_COMPILE_ERROR',
+    template,
+    missing: [],
+    errors: entries,
+  };
+}
+
 export async function main(argv = process.argv.slice(2), io = {}) {
   const stdout = io.stdout ?? process.stdout;
   const stderr = io.stderr ?? process.stderr;
@@ -311,9 +354,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   if (options.schema) {
     const template = getTemplate(options.template);
     if (!template) {
-      stderrWrite(
-        `agent-lark-send: unknown template "${options.template}" (available: ${listTemplates().join(', ')}).`,
-      );
+      stdout.write(`${JSON.stringify(unknownTemplateResult(options.template))}\n`);
       return 2;
     }
     if (typeof template.getSchema !== 'function') {
@@ -322,8 +363,17 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       );
       return 2;
     }
-    stdout.write(`${JSON.stringify(template.getSchema(), null, 2)}\n`);
-    return 0;
+    try {
+      stdout.write(`${JSON.stringify(template.getSchema(), null, 2)}\n`);
+      return 0;
+    } catch (error) {
+      const failure = compileThrowResult(options.template, error);
+      stdout.write(`${JSON.stringify(failure)}\n`);
+      stderrWrite(
+        `agent-lark-send: template "${options.template}" schema generation failed (${failure.code}).`,
+      );
+      return 2;
+    }
   }
 
   let parsed;
@@ -339,22 +389,86 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   if (options.template !== undefined) {
     const template = getTemplate(options.template);
     if (!template) {
+      stdout.write(`${JSON.stringify(unknownTemplateResult(options.template))}\n`);
+      return 2;
+    }
+    try {
+      compiled = template.compile(parsed);
+    } catch (error) {
+      const failure = compileThrowResult(options.template, error);
+      stdout.write(`${JSON.stringify(failure)}\n`);
       stderrWrite(
-        `agent-lark-send: unknown template "${options.template}" (available: ${listTemplates().join(', ')}).`,
+        `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
       );
       return 2;
     }
-    compiled = template.compile(parsed);
-    if (!compiled || !compiled.ok) {
+    if (!compiled || typeof compiled !== 'object' || Array.isArray(compiled)) {
+      const failure = {
+        ok: false,
+        code: 'TEMPLATE_COMPILE_ERROR',
+        template: options.template,
+        missing: [],
+        errors: [
+          {
+            field: '$',
+            code: 'INVALID_TEMPLATE_RESULT',
+            why: 'template compile() must return a result object',
+            hint: 'Return { ok: true, request, card, blocks } or a structured { ok: false, code, template, missing } object.',
+          },
+        ],
+      };
+      stdout.write(`${JSON.stringify(failure)}\n`);
+      stderrWrite(
+        `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
+      );
+      return 2;
+    }
+    if (compiled.ok === false) {
       stdout.write(`${JSON.stringify(compiled)}\n`);
       stderrWrite(
         `agent-lark-send: template "${options.template}" validation failed (${compiled?.code ?? 'INVALID_TEMPLATE_INPUT'}).`,
       );
       return 2;
     }
-    if (!compiled.request || !compiled.card) {
+    if (compiled.ok !== true) {
+      const failure = {
+        ok: false,
+        code: 'TEMPLATE_COMPILE_ERROR',
+        template: options.template,
+        missing: [],
+        errors: [
+          {
+            field: '$',
+            code: 'INVALID_TEMPLATE_RESULT',
+            why: 'template compile() result must include ok: true or ok: false',
+            hint: 'Return { ok: true, request, card, blocks } or a structured { ok: false, code, template, missing } object.',
+          },
+        ],
+      };
+      stdout.write(`${JSON.stringify(failure)}\n`);
       stderrWrite(
-        `agent-lark-send: template "${options.template}" did not return a request and card.`,
+        `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
+      );
+      return 2;
+    }
+    if (!compiled.request || !compiled.card) {
+      const failure = {
+        ok: false,
+        code: 'TEMPLATE_COMPILE_ERROR',
+        template: options.template,
+        missing: [],
+        errors: [
+          {
+            field: '$',
+            code: 'INVALID_TEMPLATE_RESULT',
+            why: 'template did not return a request and card',
+            hint: 'Successful template compiles must include request and card objects.',
+          },
+        ],
+      };
+      stdout.write(`${JSON.stringify(failure)}\n`);
+      stderrWrite(
+        `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
       );
       return 2;
     }

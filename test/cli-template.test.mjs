@@ -75,7 +75,12 @@ test('--schema requires --template and unknown templates fail cleanly', () => {
 
   const unknown = runCli(['--template', 'nope', '--schema']);
   assert.notEqual(unknown.status, 0);
-  assert.match(unknown.stderr, /unknown template/);
+  assert.deepEqual(JSON.parse(unknown.stdout), {
+    ok: false,
+    code: 'UNKNOWN_TEMPLATE',
+    template: 'nope',
+    available_templates: ['pr-review'],
+  });
 });
 
 test('--blocks-schema prints the 7-block catalog schema with no credentials', () => {

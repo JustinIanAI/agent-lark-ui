@@ -13,7 +13,7 @@
  *   - a self-describing JSON Schema + minimal example via `getSchema()`
  */
 
-import { renderBlocksToElements } from '../blocks.mjs';
+import { MAX_BLOCK_MARKDOWN, renderBlocksToElements } from '../blocks.mjs';
 import { headerTemplateFor } from '../hitl-card.mjs';
 import {
   HITL_PROTOCOL,
@@ -43,7 +43,9 @@ export const DEFAULT_PR_REVIEW_OPTIONS = Object.freeze([
 
 const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const HEAD_SHA_RE = /^[0-9a-fA-F]{7,40}$/;
-const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+const UNSAFE_MARKDOWN_URL_RE = /[\s()[\]<>`]/;
+const BLOCK_MARKDOWN_CHUNK = MAX_BLOCK_MARKDOWN - 256;
 
 const MAX_VERDICT_SUMMARY = 4000;
 const MAX_PR_TITLE = 300;
@@ -145,9 +147,54 @@ function truncateText(text, max) {
   return `${text.slice(0, max - 1)}…`;
 }
 
+function deepFreeze(value, seen = new WeakSet()) {
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value)) return value;
+  seen.add(value);
+  for (const key of Reflect.ownKeys(value)) {
+    deepFreeze(value[key], seen);
+  }
+  return Object.freeze(value);
+}
+
+function chunkMarkdown(text, limit) {
+  if (text.length <= limit) return [text];
+  const chunks = [];
+  let start = 0;
+  while (start < text.length) {
+    let end = Math.min(start + limit, text.length);
+    if (end < text.length) {
+      const previous = text.charCodeAt(end - 1);
+      const next = text.charCodeAt(end);
+      if (
+        previous >= 0xd800 &&
+        previous <= 0xdbff &&
+        next >= 0xdc00 &&
+        next <= 0xdfff
+      ) {
+        end -= 1;
+      }
+      if (end <= start) end = start + 1;
+      const newline = text.lastIndexOf('\n', end - 1);
+      if (newline >= start + Math.floor(limit / 2)) {
+        end = newline + 1;
+      }
+    }
+    chunks.push(text.slice(start, end));
+    start = end;
+  }
+  return chunks;
+}
+
 function isHttpUrl(value) {
   if (typeof value !== 'string') return false;
-  if (value.trim() === '' || value.length > MAX_URL || hasControlChar(value)) {
+  if (
+    value.trim() === '' ||
+    value.trim() !== value ||
+    value.length > MAX_URL ||
+    hasControlChar(value) ||
+    UNSAFE_MARKDOWN_URL_RE.test(value)
+  ) {
     return false;
   }
   try {
@@ -631,8 +678,20 @@ function validateChecks(checks, errors) {
     );
   }
   const normalized = [];
-  checks.forEach((check, index) => {
-    const prefix = `checks[${index}]`;
+  for (let checkIndex = 0; checkIndex < checks.length; checkIndex += 1) {
+    const prefix = `checks[${checkIndex}]`;
+    if (!Object.prototype.hasOwnProperty.call(checks, checkIndex)) {
+      errors.push(
+        errorEntry(
+          prefix,
+          'SPARSE_ARRAY',
+          'sparse array holes are not allowed',
+          'Provide a dense checks array with no empty slots.',
+        ),
+      );
+      continue;
+    }
+    const check = checks[checkIndex];
     if (!isPlainObject(check)) {
       errors.push(
         errorEntry(
@@ -733,7 +792,7 @@ function validateChecks(checks, errors) {
       if (detail !== undefined) entry.detail = detail;
       normalized.push(entry);
     }
-  });
+  }
   return normalized;
 }
 
@@ -761,8 +820,20 @@ function validateRisks(risks, errors) {
     );
   }
   const normalized = [];
-  risks.forEach((risk, index) => {
-    const field = `risks[${index}]`;
+  for (let riskIndex = 0; riskIndex < risks.length; riskIndex += 1) {
+    const field = `risks[${riskIndex}]`;
+    if (!Object.prototype.hasOwnProperty.call(risks, riskIndex)) {
+      errors.push(
+        errorEntry(
+          field,
+          'SPARSE_ARRAY',
+          'sparse array holes are not allowed',
+          'Provide a dense risks array with no empty slots.',
+        ),
+      );
+      continue;
+    }
+    const risk = risks[riskIndex];
     if (typeof risk !== 'string' || risk.trim() === '') {
       errors.push(
         errorEntry(
@@ -784,7 +855,7 @@ function validateRisks(risks, errors) {
     } else {
       normalized.push(risk.trim());
     }
-  });
+  }
   return normalized;
 }
 
@@ -909,6 +980,47 @@ function validateInternal(input) {
     { hint: 'Provide markdown evidence (max 20000 chars).' },
   );
 
+  if (input.options !== undefined) {
+    if (!Array.isArray(input.options)) {
+      missing.push(
+        missingEntry(
+          'options',
+          'must be an array of 2-4 options when provided; omit options to use the defaults',
+          protocolHint('options'),
+        ),
+      );
+    } else {
+      for (let index = 0; index < input.options.length; index += 1) {
+        if (!Object.prototype.hasOwnProperty.call(input.options, index)) {
+          missing.push(
+            missingEntry(
+              `options[${index}]`,
+              'sparse array holes are not allowed',
+              protocolHint('options'),
+            ),
+          );
+        }
+      }
+    }
+  }
+
+  for (const field of ['images', 'tables']) {
+    const value = input[field];
+    if (!Array.isArray(value)) continue;
+    for (let index = 0; index < value.length; index += 1) {
+      if (!Object.prototype.hasOwnProperty.call(value, index)) {
+        errors.push(
+          errorEntry(
+            `${field}[${index}]`,
+            'SPARSE_ARRAY',
+            'sparse array holes are not allowed',
+            `Provide a dense ${field} array with no empty slots.`,
+          ),
+        );
+      }
+    }
+  }
+
   if (missing.length > 0) {
     const result = {
       ok: false,
@@ -918,16 +1030,6 @@ function validateInternal(input) {
     };
     if (errors.length > 0) result.errors = errors;
     return result;
-  }
-
-  if (errors.length > 0) {
-    return {
-      ok: false,
-      code: 'INVALID_TEMPLATE_INPUT',
-      template: PR_REVIEW_TEMPLATE,
-      missing: [],
-      errors,
-    };
   }
 
   const detailParts = [];
@@ -940,7 +1042,7 @@ function validateInternal(input) {
   if (detailMarkdown.trim() === '') detailMarkdown = null;
 
   const options =
-    input.options !== undefined && input.options !== null
+    input.options !== undefined
       ? input.options
       : DEFAULT_PR_REVIEW_OPTIONS.map((option) => ({ ...option }));
 
@@ -964,25 +1066,50 @@ function validateInternal(input) {
   if (input.images !== undefined) candidate.images = input.images;
   if (input.tables !== undefined) candidate.tables = input.tables;
 
+  const priorErrors = errors.splice(0, errors.length);
   const protocolResult = validateDecisionRequest(candidate);
+  const protocolMissing = [];
+  const protocolErrors = [];
   if (!protocolResult.ok) {
+    for (const entry of protocolResult.errors) {
+      const field =
+        typeof entry.path === 'string' && entry.path.startsWith('$.')
+          ? entry.path.slice(2)
+          : entry.path;
+      if (
+        field === 'options' ||
+        (typeof field === 'string' &&
+          (field.startsWith('options.') || field.startsWith('options[')))
+      ) {
+        protocolMissing.push(
+          missingEntry(field, entry.message, protocolHint('options')),
+        );
+      } else {
+        const topField =
+          typeof field === 'string' ? field.split('.')[0].split('[')[0] : field;
+        protocolErrors.push(
+          errorEntry(field, entry.code, entry.message, protocolHint(topField)),
+        );
+      }
+    }
+  }
+  const allErrors = [...priorErrors, ...protocolErrors];
+  if (protocolMissing.length > 0) {
+    return {
+      ok: false,
+      code: 'MISSING_REQUIRED_EVIDENCE',
+      template: PR_REVIEW_TEMPLATE,
+      missing: protocolMissing,
+      ...(allErrors.length > 0 ? { errors: allErrors } : {}),
+    };
+  }
+  if (allErrors.length > 0) {
     return {
       ok: false,
       code: 'INVALID_TEMPLATE_INPUT',
       template: PR_REVIEW_TEMPLATE,
       missing: [],
-      errors: protocolResult.errors.map((entry) => {
-        const field =
-          typeof entry.path === 'string' && entry.path.startsWith('$.')
-            ? entry.path.slice(2)
-            : entry.path;
-        return errorEntry(
-          field,
-          entry.code,
-          entry.message,
-          protocolHint(field.split('.')[0].split('[')[0]),
-        );
-      }),
+      errors: allErrors,
     };
   }
 
@@ -1099,11 +1226,20 @@ function buildBlocks(prepared) {
   }
 
   if (risks.length > 0) {
-    blocks.push({
-      type: 'callout',
-      tone: 'warning',
-      title: '风险提示',
-      markdown: risks.map((risk) => `- ${risk}`).join('\n'),
+    const riskChunks = chunkMarkdown(
+      risks.map((risk) => `- ${risk}`).join('\n'),
+      BLOCK_MARKDOWN_CHUNK,
+    );
+    riskChunks.forEach((markdown, index) => {
+      blocks.push({
+        type: 'callout',
+        tone: 'warning',
+        title:
+          riskChunks.length === 1
+            ? '风险提示'
+            : `风险提示 (${index + 1}/${riskChunks.length})`,
+        markdown,
+      });
     });
   }
 
@@ -1115,11 +1251,20 @@ function buildBlocks(prepared) {
     evidenceParts.push(`### 完整证据\n\n${evidenceMarkdown}`);
   }
   if (evidenceParts.length > 0) {
-    blocks.push({
-      type: 'collapsible',
-      title: '查看 Diff 摘要 / 完整证据',
-      expanded: false,
-      markdown: evidenceParts.join('\n\n'),
+    const evidenceChunks = chunkMarkdown(
+      evidenceParts.join('\n\n'),
+      BLOCK_MARKDOWN_CHUNK,
+    );
+    evidenceChunks.forEach((markdown, index) => {
+      blocks.push({
+        type: 'collapsible',
+        title:
+          evidenceChunks.length === 1
+            ? '查看 Diff 摘要 / 完整证据'
+            : `查看 Diff 摘要 / 完整证据 (${index + 1}/${evidenceChunks.length})`,
+        expanded: false,
+        markdown,
+      });
     });
   }
 
@@ -1179,23 +1324,42 @@ function buildReviewCard(request, prepared, blocks) {
  * @returns {object}
  */
 export function compilePrReviewInput(input) {
-  const validated = validateInternal(input);
-  if (!validated.ok) return validated;
-  const { prepared } = validated;
-  const blocks = buildBlocks(prepared);
-  const card = buildReviewCard(prepared.request, prepared, blocks);
-  return {
-    ok: true,
-    template: PR_REVIEW_TEMPLATE,
-    schema_version: PR_REVIEW_SCHEMA_VERSION,
-    request: prepared.request,
-    blocks,
-    elements: card.body.elements,
-    card,
-  };
+  try {
+    const validated = validateInternal(input);
+    if (!validated.ok) return validated;
+    const { prepared } = validated;
+    const blocks = buildBlocks(prepared);
+    const card = buildReviewCard(prepared.request, prepared, blocks);
+    return {
+      ok: true,
+      template: PR_REVIEW_TEMPLATE,
+      schema_version: PR_REVIEW_SCHEMA_VERSION,
+      request: prepared.request,
+      blocks,
+      elements: card.body.elements,
+      card,
+    };
+  } catch (error) {
+    const why =
+      error instanceof Error ? error.message : 'template compilation failed';
+    return {
+      ok: false,
+      code: 'TEMPLATE_COMPILE_ERROR',
+      template: PR_REVIEW_TEMPLATE,
+      missing: [],
+      errors: [
+        errorEntry(
+          '$',
+          error?.code ?? 'COMPILE_ERROR',
+          why,
+          'Fix template input so it compiles within the safe semantic blocks limits.',
+        ),
+      ],
+    };
+  }
 }
 
-export const PR_REVIEW_JSON_SCHEMA = Object.freeze({
+export const PR_REVIEW_JSON_SCHEMA = deepFreeze({
   $schema: 'https://json-schema.org/draft/2020-12/schema',
   $id: 'https://agent-lark-ui.dev/schemas/pr-review-v1.json',
   title: 'agent-lark-ui pr-review template input',
@@ -1253,8 +1417,9 @@ export const PR_REVIEW_JSON_SCHEMA = Object.freeze({
       type: 'array',
       minItems: 2,
       maxItems: 4,
+      default: DEFAULT_PR_REVIEW_OPTIONS.map((option) => ({ ...option })),
       description:
-        'Optional approval options following agent_hitl_v1 rules; defaults to [approve_merge, hold].',
+        'Optional approval options following agent_hitl_v1 rules. Omit options to use the default two approval buttons [approve_merge, hold]; explicit invalid options fail closed.',
       items: {
         type: 'object',
         additionalProperties: false,
@@ -1348,7 +1513,7 @@ export const PR_REVIEW_JSON_SCHEMA = Object.freeze({
   },
 });
 
-export const PR_REVIEW_MINIMAL_EXAMPLE = Object.freeze({
+export const PR_REVIEW_MINIMAL_EXAMPLE = deepFreeze({
   request_id: 'req_pr_review_example_001',
   source_bot: 'pr-reviewer',
   pr: {

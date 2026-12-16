@@ -403,8 +403,8 @@ test('custom options follow agent_hitl_v1 rules and invalid input fails closed',
     }),
   );
   assert.equal(tooMany.ok, false);
-  assert.equal(tooMany.code, 'INVALID_TEMPLATE_INPUT');
-  assert.ok(tooMany.errors.some((entry) => entry.field === 'options'));
+  assert.equal(tooMany.code, 'MISSING_REQUIRED_EVIDENCE');
+  assert.ok(tooMany.missing.some((entry) => entry.field === 'options'));
 
   const badUnknown = compilePrReviewInput(baseInput({ extra: 'nope' }));
   assert.equal(badUnknown.ok, false);

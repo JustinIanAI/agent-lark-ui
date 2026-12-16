@@ -36,7 +36,7 @@ export const MAX_BLOCK_TITLE = 200;
 export const MAX_BLOCK_ALT = 200;
 export const MAX_BLOCK_IMAGE_KEY = 256;
 
-const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 const IMAGE_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
 
 const BLOCK_FIELDS = Object.freeze({
@@ -253,9 +253,24 @@ function validateBlock(errors, block, path, depth) {
               ),
             );
           }
-          block.blocks.forEach((child, index) =>
-            validateBlock(errors, child, `${path}.blocks[${index}]`, depth + 1),
-          );
+          for (let index = 0; index < block.blocks.length; index += 1) {
+            if (!Object.prototype.hasOwnProperty.call(block.blocks, index)) {
+              errors.push(
+                issue(
+                  'SPARSE_ARRAY',
+                  `${path}.blocks[${index}]`,
+                  'sparse array holes are not allowed',
+                ),
+              );
+              continue;
+            }
+            validateBlock(
+              errors,
+              block.blocks[index],
+              `${path}.blocks[${index}]`,
+              depth + 1,
+            );
+          }
         }
       }
       const hasMarkdown =
@@ -338,9 +353,15 @@ export function validateBlocks(blocks) {
       issue('INVALID_LENGTH', '$', `must contain at most ${MAX_BLOCKS} blocks`),
     );
   }
-  blocks.forEach((block, index) =>
-    validateBlock(errors, block, `$[${index}]`, 0),
-  );
+  for (let index = 0; index < blocks.length; index += 1) {
+    if (!Object.prototype.hasOwnProperty.call(blocks, index)) {
+      errors.push(
+        issue('SPARSE_ARRAY', `$[${index}]`, 'sparse array holes are not allowed'),
+      );
+      continue;
+    }
+    validateBlock(errors, blocks[index], `$[${index}]`, 0);
+  }
   if (errors.length > 0) {
     errors.sort(
       (left, right) =>
@@ -457,7 +478,17 @@ const stringSchema = (maxLength) => ({
   maxLength,
 });
 
-export const BLOCKS_SCHEMA = Object.freeze({
+function deepFreeze(value, seen = new WeakSet()) {
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value)) return value;
+  seen.add(value);
+  for (const key of Reflect.ownKeys(value)) {
+    deepFreeze(value[key], seen);
+  }
+  return Object.freeze(value);
+}
+
+export const BLOCKS_SCHEMA = deepFreeze({
   $schema: 'https://json-schema.org/draft/2020-12/schema',
   $id: 'https://agent-lark-ui.dev/schemas/blocks-v1.json',
   title: 'agent-lark-ui Safe Semantic Blocks',
@@ -562,30 +593,58 @@ export const BLOCKS_SCHEMA = Object.freeze({
     },
     tableSpec: {
       type: 'object',
+      additionalProperties: false,
       required: ['columns', 'rows'],
       properties: {
-        title: stringSchema(MAX_BLOCK_TITLE),
+        title: stringSchema(200),
         columns: {
           type: 'array',
           minItems: 1,
           items: {
             type: 'object',
+            additionalProperties: false,
             required: ['name', 'display_name'],
             properties: {
-              name: { type: 'string' },
-              display_name: { type: 'string' },
+              name: { type: 'string', minLength: 1, maxLength: 64 },
+              display_name: { type: 'string', minLength: 1, maxLength: 200 },
               data_type: {
                 enum: ['text', 'number', 'markdown', 'options'],
               },
-              width: { type: 'string' },
+              width: { type: 'string', minLength: 1, maxLength: 32 },
               horizontal_align: { enum: ['left', 'center', 'right'] },
             },
           },
         },
-        rows: { type: 'array', items: { type: 'object' } },
-        page_size: { type: 'integer', minimum: 1, maximum: 10 },
-        row_height: { enum: ['low', 'medium', 'high'] },
-        mode: { enum: ['auto', 'native_table', 'kv_cards', 'wide_fallback'] },
+        rows: {
+          type: 'array',
+          items: {
+            type: 'object',
+            description:
+              'Row keys must match columns[].name; cell values follow the column data_type.',
+          },
+        },
+        page_size: { type: 'integer', minimum: 1, maximum: 10, default: 5 },
+        row_height: {
+          enum: ['low', 'medium', 'high'],
+          default: 'low',
+        },
+        mode: {
+          enum: ['auto', 'native_table', 'kv_cards', 'wide_fallback'],
+          default: 'auto',
+        },
+        wide_image: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['img_key'],
+          properties: {
+            img_key: {
+              type: 'string',
+              pattern: '^img_[A-Za-z0-9._-]{1,252}$',
+              maxLength: MAX_BLOCK_IMAGE_KEY,
+            },
+            alt: { type: 'string', maxLength: MAX_BLOCK_ALT },
+          },
+        },
       },
     },
   },

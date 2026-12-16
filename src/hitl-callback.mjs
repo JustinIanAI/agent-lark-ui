@@ -340,7 +340,7 @@ export function createCardActionHandler({
     );
   };
 
-  async function runCardAction(data) {
+  async function runCardAction(data, state = { dedupeKey: null }) {
     const event = data?.event ?? data ?? {};
     const action = event.action ?? {};
     const operatorOpenId = str(event.operator?.open_id);
@@ -399,7 +399,10 @@ export function createCardActionHandler({
 
     let duplicate = false;
     if (dedupe && typeof dedupe.checkAndAddMany === 'function' && eventId) {
-      duplicate = !dedupe.checkAndAddMany([`card:${eventId}`]);
+      const dedupeKey = `card:${eventId}`;
+      const added = dedupe.checkAndAddMany([dedupeKey]);
+      duplicate = !added;
+      if (added) state.dedupeKey = dedupeKey;
     }
 
     if (record.status === 'resolved') {
@@ -582,12 +585,29 @@ export function createCardActionHandler({
   }
 
   async function handleCardAction(data) {
+    const state = { dedupeKey: null };
     try {
-      return await runCardAction(data);
+      return await runCardAction(data, state);
     } catch (error) {
       if (isStoreBusyError(error)) {
+        if (state.dedupeKey && dedupe) {
+          if (typeof dedupe.deleteMany === 'function') {
+            try {
+              dedupe.deleteMany([state.dedupeKey]);
+            } catch {
+              // Dedupe release is best-effort during busy degradation.
+            }
+          } else if (typeof dedupe.remove === 'function') {
+            try {
+              dedupe.remove(state.dedupeKey);
+            } catch {
+              // Dedupe release is best-effort during busy degradation.
+            }
+          }
+        }
         logger?.warn?.('Feishu card action deferred: HITL store busy', {
           error: error?.message ?? String(error),
+          dedupe_released: Boolean(state.dedupeKey),
         });
         return toast('warning', '系统繁忙，请稍后重试');
       }

@@ -136,8 +136,9 @@ export class HitlRequestStore {
    * Synchronous, dependency-free cross-process write lock. Writers create a
    * sibling `<store>.lock` with O_EXCL (`wx`) and retry briefly; a lock older
    * than LOCK_STALE_MS (by mtime or recorded acquisition time) is reclaimed
-   * under a second O_EXCL `<lock>.reclaim` mutex so two reclaimers can never
-   * delete a fresh lock created after their stale check.
+   * only under the shared `<lock>.reclaim` O_EXCL mutex. Both normal release
+   * and stale reclaim hold that mutex across their stat/inode/token check and
+   * unlink, so a successor process's fresh lock can never be deleted.
    */
   #tryCreateLockFile(lockPath) {
     let fd;
@@ -186,18 +187,104 @@ export class HitlRequestStore {
     return { lockPath, token, ino };
   }
 
-  #isFileLockStale(lockPath, stat, nowMs = Date.now()) {
-    if (nowMs - stat.mtimeMs >= LOCK_STALE_MS) return true;
+  #readLockPayload(lockPath) {
     try {
       const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-      const raw =
-        parsed?.acquired_at ?? parsed?.created_at ?? parsed?.timestamp;
-      const acquired =
-        typeof raw === 'number' ? raw : Date.parse(String(raw ?? ''));
-      return Number.isFinite(acquired) && nowMs - acquired >= LOCK_STALE_MS;
+      return parsed && typeof parsed === 'object' ? parsed : null;
     } catch {
-      // A fresh unreadable lock is treated as live until its mtime expires.
+      return null;
+    }
+  }
+
+  #isFileLockStale(lockPath, stat, nowMs = Date.now()) {
+    if (nowMs - stat.mtimeMs >= LOCK_STALE_MS) return true;
+    const parsed = this.#readLockPayload(lockPath);
+    if (!parsed) return false;
+    const raw = parsed.acquired_at ?? parsed.created_at ?? parsed.timestamp;
+    const acquired =
+      typeof raw === 'number' ? raw : Date.parse(String(raw ?? ''));
+    return Number.isFinite(acquired) && nowMs - acquired >= LOCK_STALE_MS;
+  }
+
+  /**
+   * true: owner pid is alive; false: process.kill(pid, 0) confirmed ESRCH;
+   * null: payload has no usable pid.
+   */
+  #lockOwnerIsAlive(lockPath) {
+    const parsed = this.#readLockPayload(lockPath);
+    if (!parsed) return null;
+    const pid = parsed.pid;
+    if (!Number.isInteger(pid) || pid <= 0) return null;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      if (error?.code === 'ESRCH') return false;
+      return true;
+    }
+  }
+
+  #unlinkOwnedLock(lock) {
+    if (!lock) return false;
+    let parsed;
+    let stat;
+    try {
+      parsed = JSON.parse(fs.readFileSync(lock.lockPath, 'utf8'));
+      stat = fs.statSync(lock.lockPath);
+    } catch {
+      // Missing or unreadable: never unlink a path we cannot prove we own.
       return false;
+    }
+    if (stat.ino !== lock.ino || parsed?.token !== lock.token) return false;
+    try {
+      fs.unlinkSync(lock.lockPath);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  #tryClearStaleReclaimLock(reclaimPath) {
+    let stat;
+    try {
+      stat = fs.statSync(reclaimPath);
+    } catch {
+      return false;
+    }
+    if (!this.#isFileLockStale(reclaimPath, stat)) return false;
+    if (this.#lockOwnerIsAlive(reclaimPath) === true) return false;
+    const payload = this.#readLockPayload(reclaimPath);
+    const token = typeof payload?.token === 'string' ? payload.token : null;
+    let recheck;
+    try {
+      recheck = fs.statSync(reclaimPath);
+    } catch {
+      return false;
+    }
+    if (recheck.ino !== stat.ino) return false;
+    if (token !== null) {
+      const fresh = this.#readLockPayload(reclaimPath);
+      if ((typeof fresh?.token === 'string' ? fresh.token : null) !== token) {
+        return false;
+      }
+    }
+    try {
+      fs.unlinkSync(reclaimPath);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  #acquireReclaimLock(lockPath, timeoutMs = LOCK_TIMEOUT_MS) {
+    const reclaimPath = `${lockPath}.reclaim`;
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const reclaimLock = this.#tryCreateLockFile(reclaimPath);
+      if (reclaimLock) return { ...reclaimLock, reclaim: true };
+      if (this.#tryClearStaleReclaimLock(reclaimPath)) continue;
+      if (Date.now() >= deadline) return null;
+      sleepSync(LOCK_RETRY_MS);
     }
   }
 
@@ -226,30 +313,14 @@ export class HitlRequestStore {
       return error?.code === 'ENOENT';
     }
     if (!this.#isFileLockStale(lockPath, initialStat)) return false;
+    if (this.#lockOwnerIsAlive(lockPath) === true) return false;
     const observedIno = initialStat.ino;
-    let observedToken = null;
-    try {
-      const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-      observedToken = typeof parsed?.token === 'string' ? parsed.token : null;
-    } catch {
-      observedToken = null;
-    }
+    const initialPayload = this.#readLockPayload(lockPath);
+    const observedToken =
+      typeof initialPayload?.token === 'string' ? initialPayload.token : null;
 
-    const reclaimPath = `${lockPath}.reclaim`;
-    const reclaimLock = this.#tryCreateLockFile(reclaimPath);
-    if (!reclaimLock) {
-      // Another reclaimer is active; clear only a long-dead reclaim marker.
-      try {
-        const reclaimStat = fs.statSync(reclaimPath);
-        if (this.#isFileLockStale(reclaimPath, reclaimStat)) {
-          const recheck = fs.statSync(reclaimPath);
-          if (recheck.ino === reclaimStat.ino) fs.unlinkSync(reclaimPath);
-        }
-      } catch {
-        // ignore reclaim-lock contention handling failures
-      }
-      return false;
-    }
+    const reclaimLock = this.#acquireReclaimLock(lockPath, 0);
+    if (!reclaimLock) return false;
 
     try {
       let freshStat;
@@ -260,14 +331,11 @@ export class HitlRequestStore {
       }
       if (freshStat.ino !== observedIno) return false;
       if (!this.#isFileLockStale(lockPath, freshStat)) return false;
+      if (this.#lockOwnerIsAlive(lockPath) === true) return false;
       if (observedToken !== null) {
-        let freshToken = null;
-        try {
-          const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-          freshToken = typeof parsed?.token === 'string' ? parsed.token : null;
-        } catch {
-          freshToken = null;
-        }
+        const freshPayload = this.#readLockPayload(lockPath);
+        const freshToken =
+          typeof freshPayload?.token === 'string' ? freshPayload.token : null;
         if (freshToken !== observedToken) return false;
       }
       try {
@@ -277,26 +345,28 @@ export class HitlRequestStore {
         return error?.code === 'ENOENT';
       }
     } finally {
-      this.#releaseFileLock(reclaimLock);
+      this.#unlinkOwnedLock(reclaimLock);
     }
   }
 
   #releaseFileLock(lock) {
     if (!lock) return;
-    let parsed;
-    let stat;
-    try {
-      parsed = JSON.parse(fs.readFileSync(lock.lockPath, 'utf8'));
-      stat = fs.statSync(lock.lockPath);
-    } catch {
-      // Missing or unreadable: never unlink a path we cannot prove we own.
+    if (lock.reclaim) {
+      this.#unlinkOwnedLock(lock);
       return;
     }
-    if (stat.ino !== lock.ino || parsed?.token !== lock.token) return;
+    let reclaimLock = null;
     try {
-      fs.unlinkSync(lock.lockPath);
+      reclaimLock = this.#acquireReclaimLock(lock.lockPath);
     } catch {
-      // ignore release failure; stale-lock recovery handles leftovers
+      // Never throw from a finally release path; stale recovery is the fallback.
+      return;
+    }
+    if (!reclaimLock) return;
+    try {
+      this.#unlinkOwnedLock(lock);
+    } finally {
+      this.#unlinkOwnedLock(reclaimLock);
     }
   }
 

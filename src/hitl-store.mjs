@@ -23,6 +23,7 @@ const TERMINAL_STATUSES = new Set([
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const LOCK_RETRY_MS = 5;
 const LOCK_TIMEOUT_MS = 2000;
+const RELEASE_RECLAIM_TIMEOUT_MS = 500;
 const LOCK_STALE_MS = 10_000;
 const LOCK_SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
 
@@ -252,7 +253,8 @@ export class HitlRequestStore {
       return false;
     }
     if (!this.#isFileLockStale(reclaimPath, stat)) return false;
-    if (this.#lockOwnerIsAlive(reclaimPath) === true) return false;
+    // Only reclaim a dead reclaim mutex on an explicit ESRCH for a valid pid.
+    if (this.#lockOwnerIsAlive(reclaimPath) !== false) return false;
     const payload = this.#readLockPayload(reclaimPath);
     const token = typeof payload?.token === 'string' ? payload.token : null;
     let recheck;
@@ -313,7 +315,9 @@ export class HitlRequestStore {
       return error?.code === 'ENOENT';
     }
     if (!this.#isFileLockStale(lockPath, initialStat)) return false;
-    if (this.#lockOwnerIsAlive(lockPath) === true) return false;
+    // Missing, empty, partial or non-positive-integer pids are never "dead":
+    // a freshly O_EXCL-created lock may not have written its payload yet.
+    if (this.#lockOwnerIsAlive(lockPath) !== false) return false;
     const observedIno = initialStat.ino;
     const initialPayload = this.#readLockPayload(lockPath);
     const observedToken =
@@ -331,7 +335,7 @@ export class HitlRequestStore {
       }
       if (freshStat.ino !== observedIno) return false;
       if (!this.#isFileLockStale(lockPath, freshStat)) return false;
-      if (this.#lockOwnerIsAlive(lockPath) === true) return false;
+      if (this.#lockOwnerIsAlive(lockPath) !== false) return false;
       if (observedToken !== null) {
         const freshPayload = this.#readLockPayload(lockPath);
         const freshToken =
@@ -357,12 +361,23 @@ export class HitlRequestStore {
     }
     let reclaimLock = null;
     try {
-      reclaimLock = this.#acquireReclaimLock(lock.lockPath);
+      // Retry briefly for the shared reclaim mutex; a dead expired .reclaim
+      // owned by a confirmed ESRCH pid is reclaimed by #acquireReclaimLock.
+      reclaimLock = this.#acquireReclaimLock(
+        lock.lockPath,
+        RELEASE_RECLAIM_TIMEOUT_MS,
+      );
     } catch {
-      // Never throw from a finally release path; stale recovery is the fallback.
+      reclaimLock = null;
+    }
+    if (!reclaimLock) {
+      // If .reclaim remains unavailable after bounded retries (external
+      // anomaly), still release our own main lock after verifying that its
+      // inode and token still match this acquisition. Never throw from a
+      // finally release path and never leave a live process self-deadlocked.
+      this.#unlinkOwnedLock(lock);
       return;
     }
-    if (!reclaimLock) return;
     try {
       this.#unlinkOwnedLock(lock);
     } finally {

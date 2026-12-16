@@ -107,6 +107,19 @@ Rendered from `examples/approval-request.json` via `renderDecisionCard()`.
                       "item_id": 1,
                       "goal_id": "goal_example_release"
                     },
+                    "behaviors": [
+                      {
+                        "type": "callback",
+                        "value": {
+                          "protocol": "agent_hitl_v1",
+                          "request_id": "req_example_approval_001",
+                          "choice_id": "approve",
+                          "source_bot": "assistant",
+                          "item_id": 1,
+                          "goal_id": "goal_example_release"
+                        }
+                      }
+                    ],
                     "name": "choice_approve",
                     "form_action_type": "submit"
                   }
@@ -133,6 +146,19 @@ Rendered from `examples/approval-request.json` via `renderDecisionCard()`.
                       "item_id": 1,
                       "goal_id": "goal_example_release"
                     },
+                    "behaviors": [
+                      {
+                        "type": "callback",
+                        "value": {
+                          "protocol": "agent_hitl_v1",
+                          "request_id": "req_example_approval_001",
+                          "choice_id": "reject",
+                          "source_bot": "assistant",
+                          "item_id": 1,
+                          "goal_id": "goal_example_release"
+                        }
+                      }
+                    ],
                     "name": "choice_reject",
                     "form_action_type": "submit"
                   }
@@ -515,7 +541,19 @@ Rendered from `examples/select-dropdown-request.json`. The sole submit button ke
               "source_bot": "assistant",
               "kind": "single_choice",
               "select_field": "selected_choice"
-            }
+            },
+            "behaviors": [
+              {
+                "type": "callback",
+                "value": {
+                  "protocol": "agent_hitl_v1",
+                  "request_id": "req_example_dropdown_001",
+                  "source_bot": "assistant",
+                  "kind": "single_choice",
+                  "select_field": "selected_choice"
+                }
+              }
+            ]
           }
         ]
       }

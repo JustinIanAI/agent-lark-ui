@@ -350,6 +350,10 @@ Set `AGENT_WEBHOOK_FORMAT`:
 - Inbound messages with downloaded images include `attachments: [{ type,
   image_key, path, bytes, ext }]` alongside `text` lines like
   `[image: /abs/path/file.png]`; both formats carry them.
+- Transient delivery failures (network/transport errors, HTTP `429` and HTTP
+  `5xx`) are retried with bounded exponential backoff (`WEBHOOK_MAX_RETRIES`,
+  default `2` → up to 3 attempts). Other `4xx` responses fail immediately
+  without retry.
 
 ## Configuration
 
@@ -359,6 +363,7 @@ Set `AGENT_WEBHOOK_FORMAT`:
 | `LARK_APP_SECRET` / `FEISHU_APP_SECRET` | App Secret. |
 | `AGENT_WEBHOOK_URL` | Required for the bridge; POST target for events and decisions. |
 | `AGENT_WEBHOOK_FORMAT` | `generic` (default) or `orca-inbound`. |
+| `WEBHOOK_MAX_RETRIES` | Retries for transient webhook failures (network errors, HTTP `429`/`5xx`); integer `0..5`, default `2` (0 disables retries). |
 | `ALLOWED_USER_IDS` | Fail-closed comma-separated operator `open_id` allowlist (`FEISHU_ALLOWED_OPEN_IDS` fallback). |
 | `ALLOWED_CHAT_IDS` | Optional chat allowlist; empty allows all chats. |
 | `AGENT_GROUP_REQUIRE_MENTION` | Group messages must mention the bot (default `true`). |

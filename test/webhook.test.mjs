@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  DEFAULT_WEBHOOK_MAX_RETRIES,
+  MAX_WEBHOOK_MAX_RETRIES,
   WEBHOOK_FORMATS,
+  WEBHOOK_RETRY_BASE_DELAY_MS,
   WebhookError,
   buildIncomingMessagePayload,
   formatWebhookPayload,
@@ -176,6 +179,7 @@ test('forwardWebhook throws WebhookError on a non-2xx response and scrubs tokens
       url: 'https://agent.example.com/hook/top-secret-token',
       payload: {},
       fetchImpl,
+      sleep: async () => {},
     }),
     (error) => {
       assert.ok(error instanceof WebhookError);
@@ -197,7 +201,7 @@ test('forwardWebhook redacts the webhook URL from network errors', async () => {
   };
 
   await assert.rejects(
-    forwardWebhook({ url, payload: {}, fetchImpl }),
+    forwardWebhook({ url, payload: {}, fetchImpl, sleep: async () => {} }),
     (error) => {
       assert.ok(error instanceof WebhookError);
       assert.equal(error.message.includes('secret-token'), false);
@@ -215,7 +219,12 @@ test('forwardWebhook maps TimeoutError to a clear message', async () => {
   };
 
   await assert.rejects(
-    forwardWebhook({ url: 'https://x.example/hook', payload: {}, fetchImpl }),
+    forwardWebhook({
+      url: 'https://x.example/hook',
+      payload: {},
+      fetchImpl,
+      sleep: async () => {},
+    }),
     (error) =>
       error instanceof WebhookError && /timed out or was aborted/.test(error.message),
   );
@@ -270,4 +279,224 @@ test('orca-inbound formatter keeps downloaded attachments and image path text', 
   assert.equal(formatted.text, '[image: /tmp/media/om_1_img_1.png]');
   assert.equal(formatted.attachments.length, 1);
   assert.equal(formatted.attachments[0].path, '/tmp/media/om_1_img_1.png');
+});
+
+function okResponse(status = 200) {
+  return { ok: true, status, text: async () => '' };
+}
+
+function errorResponse(status, body = '') {
+  return { ok: false, status, text: async () => body };
+}
+
+test('webhook retry defaults and bounds are exported', () => {
+  assert.equal(DEFAULT_WEBHOOK_MAX_RETRIES, 2);
+  assert.equal(MAX_WEBHOOK_MAX_RETRIES, 5);
+  assert.equal(WEBHOOK_RETRY_BASE_DELAY_MS, 500);
+});
+
+test('forwardWebhook retries transient network errors and succeeds on attempt 2', async () => {
+  let attempts = 0;
+  const delays = [];
+  const fetchImpl = async () => {
+    attempts += 1;
+    if (attempts === 1) throw new Error('fetch failed');
+    return okResponse(204);
+  };
+
+  const result = await forwardWebhook({
+    url: 'https://agent.example.com/hook/secret-token',
+    payload: CARD_ACTION,
+    fetchImpl,
+    sleep: async (ms) => delays.push(ms),
+  });
+
+  assert.deepEqual(result, { status: 204, body: '' });
+  assert.equal(attempts, 2);
+  assert.deepEqual(delays, [WEBHOOK_RETRY_BASE_DELAY_MS]);
+});
+
+test('forwardWebhook retries HTTP 503 and succeeds on retry', async () => {
+  let attempts = 0;
+  const delays = [];
+  const fetchImpl = async () => {
+    attempts += 1;
+    return attempts === 1 ? errorResponse(503, 'temporarily unavailable') : okResponse(200);
+  };
+
+  const result = await forwardWebhook({
+    url: 'https://agent.example.com/hook/token',
+    payload: {},
+    fetchImpl,
+    sleep: async (ms) => delays.push(ms),
+  });
+
+  assert.equal(result.status, 200);
+  assert.equal(attempts, 2);
+  assert.equal(delays.length, 1);
+});
+
+test('forwardWebhook retries HTTP 429 and succeeds on retry', async () => {
+  let attempts = 0;
+  const delays = [];
+  const fetchImpl = async () => {
+    attempts += 1;
+    return attempts === 1 ? errorResponse(429, 'rate limited') : okResponse(202);
+  };
+
+  const result = await forwardWebhook({
+    url: 'https://agent.example.com/hook/token',
+    payload: {},
+    fetchImpl,
+    sleep: async (ms) => delays.push(ms),
+  });
+
+  assert.equal(result.status, 202);
+  assert.equal(attempts, 2);
+  assert.equal(delays.length, 1);
+});
+
+test('forwardWebhook never retries HTTP 400, 401, 403 or 404', async () => {
+  for (const status of [400, 401, 403, 404]) {
+    let attempts = 0;
+    const delays = [];
+    await assert.rejects(
+      forwardWebhook({
+        url: 'https://agent.example.com/hook/token',
+        payload: {},
+        fetchImpl: async () => {
+          attempts += 1;
+          return errorResponse(status, `client error ${status}`);
+        },
+        sleep: async (ms) => delays.push(ms),
+      }),
+      (error) => {
+        assert.ok(error instanceof WebhookError, `HTTP ${status}`);
+        assert.equal(error.status, status, `HTTP ${status}`);
+        assert.match(error.message, new RegExp(`HTTP ${status}`));
+        return true;
+      },
+    );
+    assert.equal(attempts, 1, `HTTP ${status}`);
+    assert.deepEqual(delays, [], `HTTP ${status}`);
+  }
+});
+
+test('forwardWebhook exhausts bounded retries and throws WebhookError', async () => {
+  let attempts = 0;
+  const delays = [];
+  await assert.rejects(
+    forwardWebhook({
+      url: 'https://agent.example.com/hook/token',
+      payload: {},
+      fetchImpl: async () => {
+        attempts += 1;
+        return errorResponse(503, 'still down');
+      },
+      sleep: async (ms) => delays.push(ms),
+    }),
+    (error) => {
+      assert.ok(error instanceof WebhookError);
+      assert.equal(error.status, 503);
+      assert.match(error.message, /HTTP 503/);
+      assert.match(error.message, /still down/);
+      return true;
+    },
+  );
+  assert.equal(attempts, 3);
+  assert.deepEqual(delays, [500, 1000]);
+});
+
+test('forwardWebhook with maxRetries=0 performs exactly one attempt', async () => {
+  let attempts = 0;
+  const delays = [];
+  await assert.rejects(
+    forwardWebhook({
+      url: 'https://agent.example.com/hook/token',
+      payload: {},
+      fetchImpl: async () => {
+        attempts += 1;
+        return errorResponse(503, 'down');
+      },
+      maxRetries: 0,
+      sleep: async (ms) => delays.push(ms),
+    }),
+    (error) => error instanceof WebhookError && error.status === 503,
+  );
+  assert.equal(attempts, 1);
+  assert.deepEqual(delays, []);
+});
+
+test('forwardWebhook backoff is exponential and uses custom base delay', async () => {
+  let attempts = 0;
+  const delays = [];
+  await assert.rejects(
+    forwardWebhook({
+      url: 'https://agent.example.com/hook/token',
+      payload: {},
+      fetchImpl: async () => {
+        attempts += 1;
+        throw new Error('ECONNRESET');
+      },
+      maxRetries: 4,
+      retryDelayMs: 25,
+      sleep: async (ms) => delays.push(ms),
+    }),
+    (error) => error instanceof WebhookError && /ECONNRESET/.test(error.message),
+  );
+  assert.equal(attempts, 5);
+  assert.deepEqual(delays, [25, 50, 100, 200]);
+});
+
+test('forwardWebhook rejects invalid maxRetries fail-closed', async () => {
+  for (const value of [-1, 6, 1.5, '2', NaN]) {
+    let attempts = 0;
+    await assert.rejects(
+      forwardWebhook({
+        url: 'https://agent.example.com/hook/token',
+        payload: {},
+        fetchImpl: async () => {
+          attempts += 1;
+          return okResponse(200);
+        },
+        maxRetries: value,
+        sleep: async () => {},
+      }),
+      (error) =>
+        error instanceof WebhookError && /maxRetries/.test(error.message),
+      `maxRetries=${String(value)}`,
+    );
+    assert.equal(attempts, 0, `maxRetries=${String(value)}`);
+  }
+});
+
+test('webhook retry logs never leak the webhook URL or token', async () => {
+  const url = 'https://agent.example.com/hook/super-secret-webhook-token';
+  const warns = [];
+  const logger = {
+    warn: (...args) => warns.push(args),
+    info: () => {},
+    error: () => {},
+    debug: () => {},
+  };
+  let attempts = 0;
+  await assert.rejects(
+    forwardWebhook({
+      url,
+      payload: {},
+      logger,
+      fetchImpl: async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error(`connect ECONNRESET ${url}`);
+        return errorResponse(503, `echo ${url} secret=app-secret-value`);
+      },
+      sleep: async () => {},
+    }),
+  );
+  assert.equal(attempts, 3);
+  assert.ok(warns.length >= 2);
+  const serialized = JSON.stringify(warns);
+  assert.equal(serialized.includes('super-secret-webhook-token'), false);
+  assert.equal(serialized.includes(url), false);
+  assert.equal(serialized.includes('app-secret-value'), false);
 });

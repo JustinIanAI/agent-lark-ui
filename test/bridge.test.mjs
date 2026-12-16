@@ -330,12 +330,36 @@ test('webhook failure is reported without throwing', async () => {
     config: makeConfig(),
     logger,
     fetchImpl,
+    sleep: async () => {},
   });
 
   const result = await handler(makeEvent());
 
   assert.equal(result.status, 'forward_failed');
   assert.match(lines.join('\n'), /Failed to forward Feishu message to webhook/);
+});
+
+test('incoming handler retries a transient webhook failure before forwarding', async () => {
+  const { logger } = captureLogger();
+  let attempts = 0;
+  const delays = [];
+  const fetchImpl = async () => {
+    attempts += 1;
+    if (attempts === 1) throw new Error('fetch failed');
+    return { ok: true, status: 202, text: async () => '' };
+  };
+  const handler = createIncomingHandler({
+    config: makeConfig({ webhookMaxRetries: 2 }),
+    logger,
+    fetchImpl,
+    sleep: async (ms) => delays.push(ms),
+  });
+
+  const result = await handler(makeEvent());
+
+  assert.equal(result.status, 'forwarded');
+  assert.equal(attempts, 2);
+  assert.deepEqual(delays, [500]);
 });
 
 test('logs never contain the app secret or full webhook URL', async () => {

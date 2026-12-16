@@ -145,6 +145,9 @@ export {
 
 export {
   WEBHOOK_TIMEOUT_MS,
+  WEBHOOK_RETRY_BASE_DELAY_MS,
+  DEFAULT_WEBHOOK_MAX_RETRIES,
+  MAX_WEBHOOK_MAX_RETRIES,
   WEBHOOK_FORMATS,
   WebhookError,
   buildIncomingMessagePayload,

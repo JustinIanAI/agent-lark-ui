@@ -246,12 +246,13 @@ function optionButton(
     type: mapButtonType(option.style),
     width,
     value,
+    // Card 2.0 (`schema: "2.0"`) dispatches callbacks from `behaviors`;
+    // `value` alone is ignored and arrives as an empty `action.value: {}`.
+    behaviors: [{ type: 'callback', value }],
   };
   if (inForm) {
     button.name = buttonName('choice', option.id);
     button.form_action_type = 'submit';
-  } else {
-    button.behaviors = [{ type: 'callback', value }];
   }
   return button;
 }
@@ -358,6 +359,13 @@ function controlsFor(request) {
       })),
       width: 'fill',
     };
+    const submitValue = {
+      protocol: HITL_PROTOCOL,
+      request_id: request.request_id,
+      source_bot: request.source_bot,
+      kind: 'single_choice',
+      select_field: 'selected_choice',
+    };
     const submit = {
       tag: 'button',
       name: 'submit_choice',
@@ -365,13 +373,8 @@ function controlsFor(request) {
       text: { tag: 'plain_text', content: '确认选择' },
       type: 'primary',
       width: 'fill',
-      value: {
-        protocol: HITL_PROTOCOL,
-        request_id: request.request_id,
-        source_bot: request.source_bot,
-        kind: 'single_choice',
-        select_field: 'selected_choice',
-      },
+      value: submitValue,
+      behaviors: [{ type: 'callback', value: submitValue }],
     };
     elements.push({
       tag: 'form',

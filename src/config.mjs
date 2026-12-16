@@ -15,7 +15,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { WEBHOOK_FORMATS } from './adapters/webhook.mjs';
+import {
+  DEFAULT_WEBHOOK_MAX_RETRIES,
+  MAX_WEBHOOK_MAX_RETRIES,
+  WEBHOOK_FORMATS,
+} from './adapters/webhook.mjs';
 
 /** Package root (`agent-lark-ui`). */
 export const PACKAGE_ROOT = path.resolve(
@@ -233,6 +237,23 @@ function parsePositiveInt(raw, fallback, label) {
   return parsed;
 }
 
+function parseBoundedInt(raw, fallback, { min, max, label }) {
+  const value = String(raw ?? '').trim();
+  if (value === '') return fallback;
+  if (!/^\d+$/.test(value)) {
+    throw new ConfigError(
+      `${label} must be an integer between ${min} and ${max}.`,
+    );
+  }
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    throw new ConfigError(
+      `${label} must be an integer between ${min} and ${max}.`,
+    );
+  }
+  return parsed;
+}
+
 /**
  * Load and validate configuration.
  *
@@ -359,6 +380,16 @@ export function loadConfig({
   );
   const logLevel = parseLogLevel(raw('LOG_LEVEL'));
 
+  const webhookMaxRetries = parseBoundedInt(
+    raw('WEBHOOK_MAX_RETRIES'),
+    DEFAULT_WEBHOOK_MAX_RETRIES,
+    {
+      min: 0,
+      max: MAX_WEBHOOK_MAX_RETRIES,
+      label: 'WEBHOOK_MAX_RETRIES',
+    },
+  );
+
   const hitlStoreRaw = getAny(['AGENT_HITL_STORE', 'FEISHU_HITL_STORE']).trim();
   const hitlStorePath = path.resolve(
     hitlStoreRaw || path.join(packageRoot, '.runtime', 'hitl-requests.json'),
@@ -414,6 +445,7 @@ export function loadConfig({
     hitlStorePath,
     targetLabel,
     webhookTimeoutMs: 15_000,
+    webhookMaxRetries,
     mediaEnabled,
     mediaDir,
     mediaMaxBytes,
@@ -432,6 +464,8 @@ export function describeConfig(config) {
     env_file: config.envFile ?? '(none)',
     webhook: config.webhookDisplay || '(not configured)',
     webhook_format: config.webhookFormat ?? 'generic',
+    webhook_max_retries:
+      config.webhookMaxRetries ?? DEFAULT_WEBHOOK_MAX_RETRIES,
     allowed_open_ids: config.allowedOpenIds.length,
     allowed_chat_ids: config.allowedChatIds?.length ?? 0,
     group_require_mention: config.groupRequireMention,

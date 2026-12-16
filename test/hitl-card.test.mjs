@@ -243,6 +243,127 @@ test('single_choice with > 4 options uses a select_static form and submit button
     kind: 'single_choice',
     select_field: 'selected_choice',
   });
+  assert.deepEqual(buttons[0].behaviors, [
+    { type: 'callback', value: buttons[0].value },
+  ]);
+});
+
+test('every interactive button carries a Card 2.0 callback behavior value', () => {
+  const cards = [
+    {
+      name: 'approval allow_input=true horizontal',
+      card: renderDecisionCard(makeRequest({ allow_input: true })),
+      inForm: true,
+    },
+    {
+      name: 'approval allow_input=true vertical (3 options)',
+      card: renderDecisionCard(
+        makeRequest({
+          allow_input: true,
+          options: [
+            { id: 'approve', label: '✅ 批准', style: 'primary' },
+            { id: 'reject', label: '❌ 拒绝', style: 'danger' },
+            { id: 'revise', label: '✏️ 需修改', style: 'default' },
+          ],
+        }),
+      ),
+      inForm: true,
+    },
+    {
+      name: 'approval allow_input=true row_split (description)',
+      card: renderDecisionCard(
+        makeRequest({
+          allow_input: true,
+          options: [
+            {
+              id: 'approve',
+              label: '✅ 批准',
+              style: 'primary',
+              description: '按当前方案执行。',
+            },
+            {
+              id: 'reject',
+              label: '❌ 拒绝',
+              style: 'danger',
+              description: '回滚并通知作者。',
+            },
+          ],
+        }),
+      ),
+      inForm: true,
+    },
+    {
+      name: 'approval allow_input=false',
+      card: renderDecisionCard(makeRequest({ allow_input: false })),
+      inForm: false,
+    },
+    {
+      name: 'single_choice <= 4 buttons',
+      card: renderDecisionCard(
+        makeRequest({
+          kind: 'single_choice',
+          options: [
+            { id: 'opt_a', label: '方案 A', style: 'primary' },
+            { id: 'opt_b', label: '方案 B' },
+            { id: 'opt_c', label: '方案 C' },
+          ],
+        }),
+      ),
+      inForm: false,
+    },
+    {
+      name: 'single_choice > 4 select_static submit',
+      card: renderDecisionCard(
+        makeRequest({
+          kind: 'single_choice',
+          options: Array.from({ length: 5 }, (_, index) => ({
+            id: `opt_${index + 1}`,
+            label: `方案 ${index + 1}`,
+          })),
+        }),
+      ),
+      inForm: true,
+    },
+    {
+      name: 'action_trigger',
+      card: renderDecisionCard(
+        makeRequest({
+          kind: 'action_trigger',
+          options: [
+            { id: 'retry', label: '🔁 重试', style: 'primary' },
+            { id: 'skip', label: '跳过', style: 'danger' },
+          ],
+        }),
+      ),
+      inForm: false,
+    },
+  ];
+
+  for (const { name, card, inForm } of cards) {
+    const buttons = collectByTag(card, 'button');
+    assert.ok(buttons.length > 0, name);
+    for (const button of buttons) {
+      assert.deepEqual(
+        button.behaviors,
+        [{ type: 'callback', value: button.value }],
+        name,
+      );
+      assert.equal(button.behaviors[0].value.request_id, 'req_card_1', name);
+      assert.equal(button.behaviors[0].value.protocol, 'agent_hitl_v1', name);
+      assert.ok(
+        button.behaviors[0].value.choice_id ||
+          button.behaviors[0].value.kind === 'single_choice',
+        name,
+      );
+      if (inForm) {
+        assert.equal(button.form_action_type, 'submit', name);
+        assert.ok(
+          typeof button.name === 'string' && button.name.length > 0,
+          name,
+        );
+      }
+    }
+  }
 });
 
 test('action_trigger uses a red header and quick-trigger buttons', () => {
@@ -991,7 +1112,9 @@ test('approval form keeps 2 short buttons horizontal but stacks >= 3 or long lab
     assert.equal(button.width, 'fill');
     assert.equal(button.form_action_type, 'submit');
     assert.ok(button.name.startsWith('choice_'));
-    assert.equal(button.behaviors, undefined);
+    assert.deepEqual(button.behaviors, [
+      { type: 'callback', value: button.value },
+    ]);
     assert.equal(button.value.protocol, 'agent_hitl_v1');
     assert.equal(button.value.request_id, 'req_card_1');
     assert.equal(button.value.source_bot, 'router');
@@ -1028,7 +1151,9 @@ test('approval form keeps 2 short buttons horizontal but stacks >= 3 or long lab
     assert.equal(button.width, 'default');
     assert.equal(button.form_action_type, 'submit');
     assert.ok(button.name.startsWith('choice_'));
-    assert.equal(button.behaviors, undefined);
+    assert.deepEqual(button.behaviors, [
+      { type: 'callback', value: button.value },
+    ]);
     assert.equal(button.value.protocol, 'agent_hitl_v1');
     assert.equal(button.value.request_id, 'req_card_1');
     assert.equal(button.value.source_bot, 'router');
@@ -1102,7 +1227,9 @@ test('approval form row_split keeps submit payloads for description-driven A1 ro
     assert.equal(button.width, 'default');
     assert.equal(button.form_action_type, 'submit');
     assert.ok(button.name.startsWith('choice_'));
-    assert.equal(button.behaviors, undefined);
+    assert.deepEqual(button.behaviors, [
+      { type: 'callback', value: button.value },
+    ]);
   }
 });
 

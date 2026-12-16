@@ -49,6 +49,7 @@ export function dedupeKeysForEvent(data) {
  * @param {object} [params.client] Feishu SDK client used for image downloads
  * @param {null | ((args: {messageId: string, imageKey: string}) => Promise<object>)} [params.downloadImage]
  * @param {() => string} [params.now]
+ * @param {(ms: number) => Promise<void> | void} [params.sleep] injectable webhook retry delay
  */
 export function createIncomingHandler({
   config,
@@ -59,6 +60,7 @@ export function createIncomingHandler({
   client = null,
   downloadImage = null,
   now = () => new Date().toISOString(),
+  sleep,
 }) {
   return async function handleFeishuEvent(data) {
     const message = data?.message;
@@ -226,7 +228,9 @@ export function createIncomingHandler({
         payload,
         format: config.webhookFormat ?? 'generic',
         timeoutMs: config.webhookTimeoutMs,
+        maxRetries: config.webhookMaxRetries,
         fetchImpl,
+        sleep,
         logger,
       });
       logger.info('Forwarded Feishu message to webhook', {
@@ -298,6 +302,7 @@ export async function startBridge({
         format: config.webhookFormat ?? 'generic',
         context,
         timeoutMs: config.webhookTimeoutMs,
+        maxRetries: config.webhookMaxRetries,
         fetchImpl,
         logger,
       });
@@ -364,6 +369,7 @@ export async function startBridge({
     app_id: config.appId,
     webhook: config.webhookDisplay,
     webhook_format: config.webhookFormat ?? 'generic',
+    webhook_max_retries: config.webhookMaxRetries ?? 2,
     allowed_open_ids: config.allowedOpenIds.length,
     allowed_chat_ids: config.allowedChatIds?.length ?? 0,
     group_require_mention: config.groupRequireMention,

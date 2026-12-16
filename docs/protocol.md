@@ -239,12 +239,14 @@ expired variants live in [`card-previews.md`](./card-previews.md).
 }
 ```
 
-`item_id` / `goal_id` are omitted when absent. Outside a form the same object
-is attached both as `button.value` and `button.behaviors[{ type: "callback" }]`.
-Inside a form the submit button carries `name` + `form_action_type: "submit"`
-and `value`; the selected option arrives in
-`event.action.form_value.selected_choice` and the remark in
-`event.action.form_value.remark`.
+`item_id` / `goal_id` are omitted when absent. Every button — standalone or
+inside a Card 2.0 `form` — carries the same object both as `button.value` and
+as `button.behaviors[{ type: "callback", value }]`; Feishu Card 2.0 requires
+`behaviors` to dispatch the callback, otherwise `action.value` arrives empty
+(`protocol: null`). Inside a form the submit button additionally carries
+`name` + `form_action_type: "submit"` and `value` for backward compatibility;
+the selected option arrives in `event.action.form_value.selected_choice` and
+the remark in `event.action.form_value.remark`.
 
 ### Protocol compatibility
 

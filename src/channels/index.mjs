@@ -69,6 +69,50 @@ function fail(message) {
   throw new ChannelAdapterError(message);
 }
 
+const canonicalAdapters = new WeakSet();
+
+function freezeMethod(fn) {
+  return Object.freeze(function (...args) {
+    return fn.apply(this, args);
+  });
+}
+
+function cloneFrozenValue(value, seen = new WeakMap()) {
+  if (typeof value === 'function') return freezeMethod(value);
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value)) return seen.get(value);
+  if (Array.isArray(value)) {
+    const cloned = [];
+    seen.set(value, cloned);
+    for (let index = 0; index < value.length; index += 1) {
+      if (!Object.prototype.hasOwnProperty.call(value, index)) continue;
+      cloned[index] = cloneFrozenValue(value[index], seen);
+    }
+    return Object.freeze(cloned);
+  }
+  if (isPlainObject(value)) {
+    const cloned = {};
+    seen.set(value, cloned);
+    for (const key of Object.keys(value)) {
+      if (
+        key === '__proto__' ||
+        key === 'constructor' ||
+        key === 'prototype'
+      ) {
+        continue;
+      }
+      Object.defineProperty(cloned, key, {
+        value: cloneFrozenValue(value[key], seen),
+        enumerable: true,
+        configurable: false,
+        writable: false,
+      });
+    }
+    return Object.freeze(cloned);
+  }
+  return value;
+}
+
 function normalizeCapabilities(id, capabilities) {
   if (!isPlainObject(capabilities)) {
     fail(`Channel "${id}" capabilities must be a plain object.`);
@@ -129,13 +173,13 @@ function normalizeCapabilities(id, capabilities) {
   for (const key of Object.keys(capabilities.features).sort()) {
     features[key] = capabilities.features[key];
   }
-  return Object.freeze({
+  return cloneFrozenValue({
     channel: capabilities.channel,
     display_name: capabilities.display_name,
     interface_version: capabilities.interface_version,
     card_schema: capabilities.card_schema,
-    protocols: Object.freeze([...capabilities.protocols]),
-    features: Object.freeze(features),
+    protocols: [...capabilities.protocols],
+    features,
   });
 }
 
@@ -153,19 +197,50 @@ export function defineChannelAdapter(definition) {
     }
   }
   const capabilities = normalizeCapabilities(id, definition.capabilities);
-  return Object.freeze({
-    ...definition,
-    id,
-    capabilities,
+  const normalized = {};
+  for (const key of Object.keys(definition)) {
+    if (key === 'id' || key === 'capabilities') continue;
+    if (
+      key === '__proto__' ||
+      key === 'constructor' ||
+      key === 'prototype'
+    ) {
+      continue;
+    }
+    const value = definition[key];
+    const safeValue = CHANNEL_REQUIRED_METHODS.includes(key)
+      ? freezeMethod(value)
+      : cloneFrozenValue(value);
+    Object.defineProperty(normalized, key, {
+      value: safeValue,
+      enumerable: true,
+      configurable: false,
+      writable: false,
+    });
+  }
+  Object.defineProperty(normalized, 'id', {
+    value: id,
+    enumerable: true,
+    configurable: false,
+    writable: false,
   });
+  Object.defineProperty(normalized, 'capabilities', {
+    value: capabilities,
+    enumerable: true,
+    configurable: false,
+    writable: false,
+  });
+  const frozen = Object.freeze(normalized);
+  canonicalAdapters.add(frozen);
+  return frozen;
 }
 
 export function assertChannelAdapter(adapter) {
   if (!isPlainObject(adapter)) {
     fail('Channel adapter must be a plain object.');
   }
-  const normalized = defineChannelAdapter(adapter);
-  return adapter;
+  if (canonicalAdapters.has(adapter)) return adapter;
+  return defineChannelAdapter(adapter);
 }
 
 export function listChannelSlots() {
@@ -178,43 +253,36 @@ export function createChannelRegistry(initialAdapters = []) {
   }
   const adapters = new Map();
 
-  const register = (adapter) => {
-    if (
-      !isPlainObject(adapter) ||
-      !Object.isFrozen(adapter) ||
-      !Object.isFrozen(adapter.capabilities) ||
-      !Object.isFrozen(adapter.capabilities.features)
-    ) {
-      const normalized = defineChannelAdapter(adapter);
-      if (adapters.has(normalized.id)) {
-        fail(`Channel "${normalized.id}" is already registered.`);
-      }
-      adapters.set(normalized.id, normalized);
-      return normalized;
+  const register = freezeMethod((adapter) => {
+    // Always normalize through a defensive deep clone so a shallow-frozen
+    // attacker cannot smuggle mutable protocols or method properties into the
+    // registry. Canonical adapters from defineChannelAdapter() are already
+    // deeply cloned, method-wrapped and frozen, so they can be stored as-is.
+    const normalized = canonicalAdapters.has(adapter)
+      ? adapter
+      : defineChannelAdapter(adapter);
+    if (adapters.has(normalized.id)) {
+      fail(`Channel "${normalized.id}" is already registered.`);
     }
-    const validated = assertChannelAdapter(adapter);
-    if (adapters.has(validated.id)) {
-      fail(`Channel "${validated.id}" is already registered.`);
-    }
-    adapters.set(validated.id, validated);
-    return validated;
-  };
+    adapters.set(normalized.id, normalized);
+    return normalized;
+  });
 
   for (const adapter of initialAdapters) register(adapter);
 
   return Object.freeze({
     register,
-    has(id) {
+    has: freezeMethod((id) => {
       return typeof id === 'string' && adapters.has(id);
-    },
-    get(id) {
+    }),
+    get: freezeMethod((id) => {
       if (typeof id !== 'string') return null;
       return adapters.get(id) ?? null;
-    },
-    list() {
+    }),
+    list: freezeMethod(() => {
       return [...adapters.keys()].sort();
-    },
-    capabilities(id) {
+    }),
+    capabilities: freezeMethod((id) => {
       if (id === undefined) {
         return Object.freeze(
           Object.fromEntries(
@@ -226,7 +294,7 @@ export function createChannelRegistry(initialAdapters = []) {
       }
       if (typeof id !== 'string') return null;
       return adapters.get(id)?.capabilities ?? null;
-    },
+    }),
   });
 }
 

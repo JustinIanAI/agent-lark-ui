@@ -12,7 +12,6 @@
  */
 
 import path from 'node:path';
-import { StringDecoder } from 'node:string_decoder';
 
 import { BLOCKS_SCHEMA } from './blocks.mjs';
 import { createFeishuChannel } from './channels/feishu.mjs';
@@ -25,6 +24,7 @@ import { getTemplate, listTemplates } from './templates/index.mjs';
 
 export const MCP_SERVER_NAME = 'agent-lark-ui';
 export const MCP_SERVER_VERSION = '0.5.1';
+export const MAX_MCP_LINE_BYTES = 1024 * 1024;
 
 const EMPTY_ARGUMENTS_SCHEMA = Object.freeze({
   type: 'object',
@@ -129,7 +129,7 @@ function isPlainObject(value) {
 function normalizeSecrets(values) {
   return [...new Set(
     values.filter((value) => typeof value === 'string' && value.length > 0),
-  )];
+  )].sort((left, right) => right.length - left.length);
 }
 
 function collectSecrets(env, config, extra = []) {
@@ -151,10 +151,79 @@ function collectSecrets(env, config, extra = []) {
 
 function scrubText(value, secrets) {
   let text = String(value);
+  const variants = new Set();
   for (const secret of secrets) {
+    if (typeof secret !== 'string' || secret.length === 0) continue;
+    variants.add(secret);
+    try {
+      const encoded = encodeURIComponent(secret);
+      if (encoded !== secret) variants.add(encoded);
+    } catch {
+      // Ignore malformed lone surrogates; the raw secret is still scrubbed.
+    }
+  }
+  for (const secret of [...variants].sort(
+    (left, right) => right.length - left.length,
+  )) {
     text = text.split(secret).join('[REDACTED]');
   }
   return text;
+}
+
+function sanitizeDeepValue(
+  value,
+  secrets,
+  { singleLine = false, omitStack = false } = {},
+  seen = new WeakMap(),
+) {
+  if (typeof value === 'string') {
+    const scrubbed = scrubText(value, secrets);
+    return singleLine ? scrubbed.split(/\r?\n/)[0] : scrubbed;
+  }
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value)) return seen.get(value);
+  if (value instanceof Error) {
+    return {
+      name: value.name || 'Error',
+      message: singleLine
+        ? scrubText(value.message ?? 'error', secrets).split(/\r?\n/)[0]
+        : scrubText(value.message ?? 'error', secrets),
+    };
+  }
+  if (Array.isArray(value)) {
+    const cloned = [];
+    seen.set(value, cloned);
+    for (const item of value) {
+      cloned.push(sanitizeDeepValue(item, secrets, { singleLine, omitStack }, seen));
+    }
+    return cloned;
+  }
+  if (isPlainObject(value)) {
+    const cloned = {};
+    seen.set(value, cloned);
+    for (const [key, item] of Object.entries(value)) {
+      const safeKey = String(key);
+      if (omitStack && (safeKey === 'stack' || safeKey === 'cause')) continue;
+      const scrubbedKey = singleLine
+        ? scrubText(safeKey, secrets).split(/\r?\n/)[0]
+        : scrubText(safeKey, secrets);
+      Object.defineProperty(cloned, scrubbedKey, {
+        value: sanitizeDeepValue(item, secrets, { singleLine, omitStack }, seen),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+    return cloned;
+  }
+  return value;
+}
+
+function lineTooLargeError() {
+  return rpcError(null, -32600, 'Invalid Request: message line is too large', {
+    code: 'LINE_TOO_LARGE',
+    max_bytes: MAX_MCP_LINE_BYTES,
+  });
 }
 
 function validateSchema(schema, value, pathName, errors) {
@@ -378,6 +447,37 @@ function compileFailure(template, error) {
 export function createMcpServer(options = {}) {
   const serverOptions = isPlainObject(options) ? options : {};
   const env = serverOptions.env ?? process.env;
+  const configuredConfig = isPlainObject(serverOptions.config)
+    ? serverOptions.config
+    : null;
+  const discoveredSecrets = new Set(
+    collectSecrets(env, configuredConfig, serverOptions.secrets),
+  );
+  const rememberConfig = (config) => {
+    for (const secret of collectSecrets(
+      env,
+      config,
+      serverOptions.secrets,
+    )) {
+      discoveredSecrets.add(secret);
+    }
+  };
+  const activeSecrets = () =>
+    normalizeSecrets([
+      ...discoveredSecrets,
+      ...collectSecrets(env, configuredConfig, serverOptions.secrets),
+    ]);
+  const sanitizeToolPayload = (payload, isError) =>
+    sanitizeDeepValue(
+      payload,
+      activeSecrets(),
+      isError ? { singleLine: true, omitStack: true } : {},
+    );
+  const sanitizeRpcError = (error) =>
+    sanitizeDeepValue(error, activeSecrets(), {
+      singleLine: true,
+      omitStack: true,
+    });
 
   const listTemplatesPayload = () => ({
     ok: true,
@@ -426,7 +526,7 @@ export function createMcpServer(options = {}) {
         template: name,
         message: scrubText(
           error?.message ?? 'template schema generation failed',
-          collectSecrets(env),
+          activeSecrets(),
         ).split('\n')[0],
       };
     }
@@ -555,14 +655,17 @@ export function createMcpServer(options = {}) {
       ]);
     }
 
-    const baseSecrets = collectSecrets(env, null, serverOptions.secrets);
+    const baseSecrets = activeSecrets();
     let config;
     try {
-      config = loadConfig({
-        env,
-        envFile: serverOptions.envFile,
-        requireWebhook: false,
-      });
+      config =
+        configuredConfig ??
+        loadConfig({
+          env,
+          envFile: serverOptions.envFile,
+          requireWebhook: false,
+        });
+      rememberConfig(config);
     } catch (error) {
       return {
         ok: false,
@@ -575,7 +678,7 @@ export function createMcpServer(options = {}) {
       };
     }
 
-    const secrets = collectSecrets(env, config, serverOptions.secrets);
+    const secrets = activeSecrets();
     let channel;
     try {
       const sdk = serverOptions.sdk ?? (await loadSdk());
@@ -652,7 +755,7 @@ export function createMcpServer(options = {}) {
     send_decision_card: async (args) => sendDecisionCard(args),
   };
 
-  const handleMessage = async (message) => {
+  const rawHandleMessage = async (message) => {
     if (!isPlainObject(message)) {
       return rpcError(null, -32600, 'Invalid Request');
     }
@@ -675,15 +778,17 @@ export function createMcpServer(options = {}) {
     ) {
       return rpcError(hasId ? id : null, -32600, 'Invalid Request');
     }
-    if (!hasId) {
-      // All supported methods except notifications/initialized are requests;
-      // JSON-RPC notifications never receive a response.
-      return null;
-    }
 
     const { method, params } = message;
     if (method === 'notifications/initialized') {
-      return { jsonrpc: '2.0', id, result: {} };
+      if (params !== undefined && !isPlainObject(params)) {
+        return rpcError(hasId ? id : null, -32602, 'Invalid params');
+      }
+      return hasId ? { jsonrpc: '2.0', id, result: {} } : null;
+    }
+    if (!hasId) {
+      // JSON-RPC notifications never receive a response.
+      return null;
     }
     if (method === 'initialize') {
       if (params !== undefined && !isPlainObject(params)) {
@@ -710,6 +815,9 @@ export function createMcpServer(options = {}) {
       };
     }
     if (method === 'ping') {
+      if (params !== undefined && !isPlainObject(params)) {
+        return rpcError(id, -32602, 'Invalid params');
+      }
       return { jsonrpc: '2.0', id, result: {} };
     }
     if (method === 'tools/list') {
@@ -739,7 +847,13 @@ export function createMcpServer(options = {}) {
         return {
           jsonrpc: '2.0',
           id,
-          result: toolResult(invalidToolArguments(tool.name, argErrors), true),
+          result: toolResult(
+            sanitizeToolPayload(
+              invalidToolArguments(tool.name, argErrors),
+              true,
+            ),
+            true,
+          ),
         };
       }
       let payload;
@@ -752,7 +866,7 @@ export function createMcpServer(options = {}) {
           tool: tool.name,
           message: scrubText(
             error?.message ?? 'internal error',
-            collectSecrets(env, null, serverOptions.secrets),
+            activeSecrets(),
           ).split('\n')[0],
         };
       }
@@ -764,19 +878,54 @@ export function createMcpServer(options = {}) {
           message: 'tool returned an invalid result',
         };
       }
+      const isError = payload?.ok === false;
+      const safePayload = sanitizeToolPayload(payload, isError);
       return {
         jsonrpc: '2.0',
         id,
-        result: toolResult(payload),
+        result: toolResult(safePayload, isError),
       };
     }
     return rpcError(id, -32601, 'Method not found');
   };
 
+  const handleMessage = async (message) => {
+    try {
+      const response = await rawHandleMessage(message);
+      if (!response || typeof response !== 'object') return response;
+      if (response.error && typeof response.error === 'object') {
+        return { ...response, error: sanitizeRpcError(response.error) };
+      }
+      return response;
+    } catch (error) {
+      const hasValidId =
+        isPlainObject(message) &&
+        Object.prototype.hasOwnProperty.call(message, 'id') &&
+        (typeof message.id === 'string' ||
+          typeof message.id === 'number' ||
+          message.id === null);
+      return {
+        jsonrpc: '2.0',
+        id: hasValidId ? message.id : null,
+        error: sanitizeRpcError({
+          code: -32603,
+          message: `Internal error: ${scrubText(
+            error?.message ?? 'unexpected failure',
+            activeSecrets(),
+          ).split(/\r?\n/)[0]}`,
+        }),
+      };
+    }
+  };
+
   const handleLine = async (line) => {
+    const text = typeof line === 'string' ? line : String(line);
+    if (Buffer.byteLength(text, 'utf8') > MAX_MCP_LINE_BYTES) {
+      return lineTooLargeError();
+    }
     let parsed;
     try {
-      parsed = JSON.parse(typeof line === 'string' ? line : String(line));
+      parsed = JSON.parse(text);
     } catch {
       return rpcError(null, -32700, 'Parse error');
     }
@@ -813,40 +962,73 @@ export async function runMcpStdio(options = {}) {
     return 1;
   }
 
-  const decoder = new StringDecoder('utf8');
-  let buffer = '';
+  let parts = [];
+  let bufferedBytes = 0;
+  let discarding = false;
   const writeResponse = (response) => {
     if (response === null || response === undefined) return;
     stdout.write(`${JSON.stringify(response)}\n`);
   };
-  const processLine = async (rawLine) => {
-    const line = rawLine.endsWith('\r')
-      ? rawLine.slice(0, -1)
-      : rawLine;
+  const resetLine = () => {
+    parts = [];
+    bufferedBytes = 0;
+  };
+  const processCompleteLine = async (lineBytes) => {
+    let line = lineBytes.toString('utf8');
+    if (line.endsWith('\r')) line = line.slice(0, -1);
     if (line.trim() === '') return;
     writeResponse(await server.handleLine(line));
   };
 
   try {
     for await (const chunk of stdin) {
-      if (typeof chunk === 'string') {
-        buffer += chunk;
-      } else {
-        buffer += decoder.write(
-          Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk),
-        );
-      }
-      let newlineIndex = buffer.indexOf('\n');
-      while (newlineIndex !== -1) {
-        const line = buffer.slice(0, newlineIndex);
-        buffer = buffer.slice(newlineIndex + 1);
-        await processLine(line);
-        newlineIndex = buffer.indexOf('\n');
+      const buffer =
+        typeof chunk === 'string'
+          ? Buffer.from(chunk, 'utf8')
+          : Buffer.isBuffer(chunk)
+            ? chunk
+            : Buffer.from(chunk);
+      let offset = 0;
+      while (offset < buffer.length) {
+        const newlineIndex = buffer.indexOf(0x0a, offset);
+        const segmentEnd = newlineIndex === -1 ? buffer.length : newlineIndex;
+        const segment = buffer.subarray(offset, segmentEnd);
+        if (!discarding) {
+          if (bufferedBytes + segment.length > MAX_MCP_LINE_BYTES) {
+            // Discard the oversized frame immediately instead of retaining an
+            // unbounded line; keep consuming until its newline terminator.
+            discarding = true;
+            resetLine();
+          } else if (segment.length > 0) {
+            // Copy the bounded segment so a small pending line never pins a
+            // much larger incoming chunk buffer in memory.
+            parts.push(Buffer.from(segment));
+            bufferedBytes += segment.length;
+          }
+        }
+        if (newlineIndex === -1) break;
+        if (discarding) {
+          writeResponse(lineTooLargeError());
+          discarding = false;
+          resetLine();
+        } else {
+          const lineBytes =
+            parts.length === 1
+              ? parts[0]
+              : Buffer.concat(parts, bufferedBytes);
+          resetLine();
+          await processCompleteLine(lineBytes);
+        }
+        offset = newlineIndex + 1;
       }
     }
-    buffer += decoder.end();
-    if (buffer.trim() !== '') {
-      await processLine(buffer);
+    if (discarding) {
+      writeResponse(lineTooLargeError());
+    } else if (bufferedBytes > 0 || parts.length > 0) {
+      const lineBytes =
+        parts.length === 1 ? parts[0] : Buffer.concat(parts, bufferedBytes);
+      resetLine();
+      await processCompleteLine(lineBytes);
     }
     return 0;
   } catch {

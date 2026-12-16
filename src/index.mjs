@@ -217,6 +217,7 @@ export {
 export {
   MCP_SERVER_NAME,
   MCP_SERVER_VERSION,
+  MAX_MCP_LINE_BYTES,
   MCP_TOOLS,
   createMcpServer,
   runMcpStdio,

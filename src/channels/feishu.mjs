@@ -35,17 +35,61 @@ function fail(message) {
 }
 
 function normalizeSecrets(values) {
-  return values.filter(
-    (value) => typeof value === 'string' && value.length > 0,
-  );
+  return [
+    ...new Set(
+      values.filter(
+        (value) => typeof value === 'string' && value.length > 0,
+      ),
+    ),
+  ].sort((left, right) => right.length - left.length);
 }
 
 function scrubText(value, secrets) {
   let text = String(value);
+  const variants = new Set();
   for (const secret of secrets) {
+    if (typeof secret !== 'string' || secret.length === 0) continue;
+    variants.add(secret);
+    try {
+      const encoded = encodeURIComponent(secret);
+      if (encoded !== secret) variants.add(encoded);
+    } catch {
+      // Ignore malformed lone surrogates; the raw secret is still scrubbed.
+    }
+  }
+  for (const secret of [...variants].sort(
+    (left, right) => right.length - left.length,
+  )) {
     text = text.split(secret).join('[REDACTED]');
   }
   return text;
+}
+
+function scrubValue(value, scrub, seen = new WeakMap()) {
+  if (typeof value === 'string') return scrub(value);
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value)) return seen.get(value);
+  if (value instanceof Error) {
+    const cloned = new Error(scrub(value.message ?? 'error'));
+    cloned.name = value.name || 'Error';
+    seen.set(value, cloned);
+    return cloned;
+  }
+  if (Array.isArray(value)) {
+    const cloned = [];
+    seen.set(value, cloned);
+    for (const item of value) cloned.push(scrubValue(item, scrub, seen));
+    return cloned;
+  }
+  if (isPlainObject(value)) {
+    const cloned = {};
+    seen.set(value, cloned);
+    for (const [key, item] of Object.entries(value)) {
+      cloned[key] = scrubValue(item, scrub, seen);
+    }
+    return cloned;
+  }
+  return value;
 }
 
 function assertString(value, label) {
@@ -83,9 +127,25 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
   const secretList = normalizeSecrets([
     ...(Array.isArray(secrets) ? secrets : [secrets]),
     config?.appSecret,
+    config?.webhookUrl,
   ]);
 
   const scrub = (value) => scrubText(value, secretList);
+  const scrubDeep = (value) => scrubValue(value, scrub);
+  const wrapLogger = (logger) => {
+    if (
+      !logger ||
+      typeof logger !== 'object' ||
+      typeof logger.warn !== 'function'
+    ) {
+      return logger;
+    }
+    return {
+      warn(message, meta) {
+        return logger.warn.call(logger, scrubDeep(message), scrubDeep(meta));
+      },
+    };
+  };
   const wrapActionError = (action, error) => {
     const detail = error instanceof Error ? error.message : String(error);
     return new ChannelAdapterError(
@@ -203,16 +263,7 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
         'Feishu sendDecisionCard returned no result.',
       );
     }
-    if (result.ok === false && result.error?.message !== undefined) {
-      return {
-        ...result,
-        error: {
-          ...result.error,
-          message: scrub(result.error.message),
-        },
-      };
-    }
-    return result;
+    return scrubDeep(result);
   };
 
   const reply = async (options) => {
@@ -240,7 +291,7 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
       logger,
     } = options;
     try {
-      return await deliverReply({
+      const result = await deliverReply({
         client,
         target,
         text,
@@ -251,6 +302,7 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
         logger,
         secrets: secretList,
       });
+      return scrubDeep(result);
     } catch (error) {
       throw wrapActionError('reply', error);
     }
@@ -280,7 +332,18 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
     if (!isPlainObject(options)) {
       fail('Feishu channel completeReaction options must be a plain object.');
     }
-    return completeMessageReaction(client, options);
+    const wrappedLogger = wrapLogger(options.logger);
+    try {
+      const result = await completeMessageReaction(client, {
+        ...options,
+        ...(wrappedLogger !== undefined
+          ? { logger: wrappedLogger }
+          : {}),
+      });
+      return scrubDeep(result);
+    } catch (error) {
+      throw wrapActionError('completeReaction', error);
+    }
   };
 
   return defineChannelAdapter({

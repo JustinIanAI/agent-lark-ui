@@ -371,8 +371,8 @@ Set `AGENT_WEBHOOK_FORMAT`:
   or raw error-body secrets: the full response body is scrubbed before the
   300-character snippet is truncated, covering short query tokens,
   percent-encoded path/query forms, URL userinfo and equivalent encoding
-  variants (percent hex case, `encodeURIComponent(decoded)`, `+`/`%20`
-  interchange). Raw fetch errors are never attached as `WebhookError.cause`.
+  variants (any mixed percent hex case at arbitrary escape count, matched
+  linearly; `encodeURIComponent(decoded)`; `+`/`%20` interchange). Raw fetch errors are never attached as `WebhookError.cause`.
 
 ## Configuration
 

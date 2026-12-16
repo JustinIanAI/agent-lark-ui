@@ -683,6 +683,39 @@ test('forwardWebhook scrubs encoded forms of an originally decoded token and + a
   );
 });
 
+test('forwardWebhook scrubs mixed-case percent encodings beyond 6 escapes without combinatorial caps', async () => {
+  const rawToken = 'a%2Fb%3Dc%2Fe%3Df%2Fg%3Dh%2Fi%3Dj';
+  const url = `https://agent.example.com/hook?token=${rawToken}`;
+  const variants = [
+    rawToken,
+    'a%2fb%3dc%2fe%3df%2fg%3dh%2fi%3dj',
+    'a%2Fb%3Dc%2Fe%3Df%2Fg%3Dh%2Fi%3Dj',
+    // Mixed across all 8 escapes: neither all-lower nor all-upper.
+    'a%2fb%3dc%2Fe%3Df%2fg%3Dh%2Fi%3dj',
+    'a%2Fb%3dc%2Fe%3df%2Fg%3Dh%2Fi%3dj',
+    'a/b=c/e=f/g=h/i=j',
+  ];
+  await assert.rejects(
+    forwardWebhook({
+      url,
+      payload: {},
+      maxRetries: 0,
+      fetchImpl: async () => errorResponse(400, `echo ${variants.join(' | ')}`),
+    }),
+    (error) => {
+      assert.ok(error instanceof WebhookError);
+      for (const leaked of variants) {
+        assert.equal(
+          error.message.includes(leaked),
+          false,
+          `leaked ${leaked}: ${error.message}`,
+        );
+      }
+      return true;
+    },
+  );
+});
+
 test('WebhookError never exposes the raw fetch error via cause or nested fields', async () => {
   const url =
     'https://user42:pass99@agent.example.com/hook/token?token=a%2Fb%3Dc&q=hello%20world';

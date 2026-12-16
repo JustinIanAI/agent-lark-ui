@@ -41,7 +41,8 @@ should deduplicate on that key. Inbound dedupe keys are released after final
 forward failure so a later legitimate Feishu redelivery can recover the
 message. Retry logs and errors never expose the `appSecret`, full webhook URL,
 URL userinfo, short/percent-encoded query tokens, equivalent encoding variants
-(percent hex case, `encodeURIComponent(decoded)`, `+`/`%20` interchange) or
+(any mixed percent hex case at arbitrary escape count, matched linearly;
+`encodeURIComponent(decoded)`; `+`/`%20` interchange) or
 secrets crossing the 300-char error-snippet boundary (the full body is scrubbed
 before truncation); raw fetch errors are never attached as `WebhookError.cause`.
 `forwardWebhook` accepts injectable `sleep` / `retryDelayMs` / `maxRetries` for

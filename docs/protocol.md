@@ -560,8 +560,10 @@ or secrets echoed in response bodies. The complete response body is scrubbed
 before the 300-character error snippet is truncated; redaction covers the full
 URL, every path fragment and query parameter value (including short tokens and
 raw/decoded percent-encoded forms), URL userinfo username/password, and
-equivalent encoding variants (percent hex case such as `%2f`/`%2F`,
-`encodeURIComponent(decoded)`, `+`/`%20`/space interchange). Raw fetch errors
+equivalent encoding variants (percent hex case such as `%2f`/`%2F` at any
+escape count and in any mixed-case combination, matched linearly without
+combinatorial enumeration; `encodeURIComponent(decoded)`; `+`/`%20`/space
+interchange). Raw fetch errors
 are never attached as `WebhookError.cause`; thrown `WebhookError` instances and
 their `cause` (if any) contain only redacted text.
 

@@ -132,63 +132,49 @@ export function formatWebhookPayload(payload, format = 'generic', context = {}) 
   return resolveWebhookAdapter(format).format(payload, context);
 }
 
-function scrub(text, secrets) {
-  let value = String(text);
-  for (const secret of secrets) {
-    if (typeof secret === 'string' && secret.length > 0) {
-      value = value.split(secret).join('[redacted]');
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Build an exact literal matcher for a secret. Non-escape characters are
+ * regex-escaped; each `%XX` escape becomes a two-character pattern whose hex
+ * letters match either case (e.g. `%2f` -> `%2[fF]`). This covers arbitrary
+ * mixed-case percent encodings of any count in O(N) without enumerating 2^N
+ * case combinations. No `i` flag is used, so only hex escape case varies.
+ */
+function secretMatcher(secret) {
+  let pattern = '';
+  let lastIndex = 0;
+  const escapeRe = /%[0-9a-fA-F]{2}/g;
+  let match;
+  while ((match = escapeRe.exec(secret)) !== null) {
+    pattern += escapeRegExp(secret.slice(lastIndex, match.index));
+    for (const ch of match[0]) {
+      const lower = ch.toLowerCase();
+      const upper = ch.toUpperCase();
+      pattern += lower === upper ? escapeRegExp(ch) : `[${lower}${upper}]`;
     }
+    lastIndex = match.index + match[0].length;
+  }
+  pattern += escapeRegExp(secret.slice(lastIndex));
+  return new RegExp(pattern, 'g');
+}
+
+function scrub(text, matchers) {
+  let value = String(text);
+  for (const matcher of matchers) {
+    value = value.replace(matcher, '[redacted]');
   }
   return value;
 }
 
 /**
- * Expand every percent escape (`%XX`) into all lowercase/uppercase hex-case
- * combinations, so `%2f` and `%2F` (and mixed forms) are all covered.
- */
-function expandPercentHexCase(value) {
-  const parts = [];
-  let last = 0;
-  const re = /%[0-9a-fA-F]{2}/g;
-  let match;
-  while ((match = re.exec(value)) !== null) {
-    parts.push(value.slice(last, match.index));
-    parts.push(match[0]);
-    last = match.index + match[0].length;
-  }
-  parts.push(value.slice(last));
-  const escapeCount = (parts.length - 1) / 2;
-  if (escapeCount === 0) return [value];
-  if (escapeCount > 6) {
-    return Array.from(
-      new Set([
-        value,
-        parts.map((p, i) => (i % 2 === 1 ? p.toLowerCase() : p)).join(''),
-        parts.map((p, i) => (i % 2 === 1 ? p.toUpperCase() : p)).join(''),
-      ]),
-    );
-  }
-  let arrays = [parts];
-  for (let index = 1; index < parts.length; index += 2) {
-    const next = [];
-    for (const arr of arrays) {
-      const lower = arr.slice();
-      lower[index] = lower[index].toLowerCase();
-      next.push(lower);
-      const upper = arr.slice();
-      upper[index] = upper[index].toUpperCase();
-      next.push(upper);
-    }
-    arrays = next;
-  }
-  return Array.from(new Set(arrays.map((arr) => arr.join(''))));
-}
-
-/**
  * Generate equivalent encoding forms of a secret: raw, decoded (URI and
  * form `+`-as-space), `encodeURIComponent(decoded)`, URLSearchParams form
- * encoding, percent hex-case variants, and `+` / `%20` / `%2B` / space
- * interchange variants.
+ * encoding, and `+` / `%20` / `%2B` / space interchange variants.
+ * Percent hex-case variants are not enumerated here; `secretMatcher` handles
+ * them for any escape count in linear time.
  */
 function generateEncodingForms(seed) {
   const forms = new Set();
@@ -211,7 +197,6 @@ function generateEncodingForms(seed) {
   add(seed);
   while (queue.length > 0) {
     const current = queue.shift();
-    for (const cased of expandPercentHexCase(current)) add(cased);
 
     const decodedCandidates = [];
     try {
@@ -273,7 +258,8 @@ function generateEncodingForms(seed) {
  *   - every query parameter value, including short tokens (<6 chars), in
  *     raw, percent-encoded and decoded forms;
  *   - URL userinfo username / password (raw and decoded);
- *   - equivalent encoding variants (hex case, encodeURIComponent, +/%20).
+ *   - equivalent encoding variants (hex case via linear regex classes,
+ *     encodeURIComponent, +/%20).
  */
 function redactionSecrets(url) {
   const rawUrl = String(url);
@@ -342,9 +328,19 @@ function redactionSecrets(url) {
   for (const seed of seeds) {
     for (const form of generateEncodingForms(seed)) forms.add(form);
   }
-  return Array.from(forms)
-    .filter((secret) => secret.length > 0)
-    .sort((a, b) => b.length - a.length);
+  // Longest forms first so full URLs/tokens are redacted before fragments.
+  // Mixed-case `%XX` variants are matched by `secretMatcher` in linear time.
+  const items = [];
+  const seenPatterns = new Set();
+  for (const form of forms) {
+    if (form.length === 0) continue;
+    const matcher = secretMatcher(form);
+    if (seenPatterns.has(matcher.source)) continue;
+    seenPatterns.add(matcher.source);
+    items.push({ length: form.length, matcher });
+  }
+  items.sort((a, b) => b.length - a.length);
+  return items.map((item) => item.matcher);
 }
 
 function describeFetchError(error, secrets) {

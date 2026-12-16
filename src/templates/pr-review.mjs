@@ -44,7 +44,7 @@ export const DEFAULT_PR_REVIEW_OPTIONS = Object.freeze([
 const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const HEAD_SHA_RE = /^[0-9a-fA-F]{7,40}$/;
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
-const UNSAFE_MARKDOWN_URL_RE = /[\s()[\]<>`]/;
+const UNSAFE_MARKDOWN_URL_RE = /[\s()[\]<>`\\]/;
 const BLOCK_MARKDOWN_CHUNK = MAX_BLOCK_MARKDOWN - 256;
 
 const MAX_VERDICT_SUMMARY = 4000;

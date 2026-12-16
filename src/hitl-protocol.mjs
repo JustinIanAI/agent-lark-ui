@@ -178,11 +178,18 @@ function normalizeOptions(errors, request) {
 
   const seen = new Set();
   const normalized = [];
-  options.forEach((option, index) => {
+  for (let index = 0; index < options.length; index += 1) {
     const path = `$.options[${index}]`;
+    if (!Object.prototype.hasOwnProperty.call(options, index)) {
+      errors.push(
+        issue('SPARSE_ARRAY', path, 'sparse array holes are not allowed'),
+      );
+      continue;
+    }
+    const option = options[index];
     if (!isPlainObject(option)) {
       errors.push(issue('INVALID_TYPE', path, 'must be an object'));
-      return;
+      continue;
     }
     for (const key of Object.keys(option)) {
       if (!OPTION_FIELDS.includes(key)) {
@@ -267,7 +274,7 @@ function normalizeOptions(errors, request) {
       entry.button_label = option.button_label;
     }
     normalized.push(entry);
-  });
+  }
 
   return normalized;
 }
@@ -300,11 +307,18 @@ function normalizeImages(errors, input) {
   }
 
   const normalized = [];
-  images.forEach((image, index) => {
+  for (let index = 0; index < images.length; index += 1) {
     const path = `$.images[${index}]`;
+    if (!Object.prototype.hasOwnProperty.call(images, index)) {
+      errors.push(
+        issue('SPARSE_ARRAY', path, 'sparse array holes are not allowed'),
+      );
+      continue;
+    }
+    const image = images[index];
     if (!isPlainObject(image)) {
       errors.push(issue('INVALID_TYPE', path, 'must be an object'));
-      return;
+      continue;
     }
     for (const key of Object.keys(image)) {
       if (!IMAGE_FIELDS.includes(key)) {
@@ -350,7 +364,7 @@ function normalizeImages(errors, input) {
       }
     }
     normalized.push(entry);
-  });
+  }
 
   return normalized;
 }
@@ -387,8 +401,15 @@ function normalizeTables(errors, input) {
   }
 
   const normalized = [];
-  tables.forEach((table, index) => {
+  for (let index = 0; index < tables.length; index += 1) {
     const prefix = `$.tables[${index}]`;
+    if (!Object.prototype.hasOwnProperty.call(tables, index)) {
+      errors.push(
+        issue('SPARSE_ARRAY', prefix, 'sparse array holes are not allowed'),
+      );
+      continue;
+    }
+    const table = tables[index];
     try {
       normalized.push(normalizeTableSpec(table));
     } catch (error) {
@@ -410,7 +431,7 @@ function normalizeTables(errors, input) {
         );
       }
     }
-  });
+  }
   return normalized;
 }
 
@@ -465,12 +486,23 @@ export function validateDecisionRequest(input) {
   if ('goal_id' in input && input.goal_id !== null && input.goal_id !== undefined) {
     if (typeof input.goal_id !== 'string' || input.goal_id.trim() === '') {
       errors.push(issue('INVALID_TYPE', '$.goal_id', 'must be a non-empty string or null'));
+    } else if (CONTROL_CHAR_RE.test(input.goal_id)) {
+      errors.push(
+        issue('INVALID_CONTENT', '$.goal_id', 'must not contain control characters'),
+      );
     }
   }
 
   if ('item_id' in input && input.item_id !== null && input.item_id !== undefined) {
     if (typeof input.item_id !== 'string' && typeof input.item_id !== 'number') {
       errors.push(issue('INVALID_TYPE', '$.item_id', 'must be a string, number or null'));
+    } else if (
+      typeof input.item_id === 'string' &&
+      CONTROL_CHAR_RE.test(input.item_id)
+    ) {
+      errors.push(
+        issue('INVALID_CONTENT', '$.item_id', 'must not contain control characters'),
+      );
     }
   }
 

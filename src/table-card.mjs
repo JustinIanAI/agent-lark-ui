@@ -266,10 +266,17 @@ function validateOptionsCell(errors, value, path) {
       return [];
     }
     const pills = [];
-    value.forEach((item, index) => {
-      const pill = normalizePill(errors, item, `${path}[${index}]`);
+    for (let index = 0; index < value.length; index += 1) {
+      const pillPath = `${path}[${index}]`;
+      if (!Object.prototype.hasOwnProperty.call(value, index)) {
+        errors.push(
+          issue('SPARSE_ARRAY', pillPath, 'sparse array holes are not allowed'),
+        );
+        continue;
+      }
+      const pill = normalizePill(errors, value[index], pillPath);
       if (pill) pills.push(pill);
-    });
+    }
     return pills;
   }
   errors.push(
@@ -451,11 +458,18 @@ export function validateTableSpec(input) {
       issue('INVALID_LENGTH', '$.columns', 'must contain at least one column'),
     );
   } else {
-    input.columns.forEach((column, index) => {
+    for (let index = 0; index < input.columns.length; index += 1) {
       const path = `$.columns[${index}]`;
+      if (!Object.prototype.hasOwnProperty.call(input.columns, index)) {
+        errors.push(
+          issue('SPARSE_ARRAY', path, 'sparse array holes are not allowed'),
+        );
+        continue;
+      }
+      const column = input.columns[index];
       if (!isPlainObject(column)) {
         errors.push(issue('INVALID_TYPE', path, 'must be an object'));
-        return;
+        continue;
       }
       for (const key of Object.keys(column)) {
         if (!COLUMN_FIELDS.includes(key)) {
@@ -614,7 +628,7 @@ export function validateTableSpec(input) {
         }
         normalizedColumns.push(normalized);
       }
-    });
+    }
   }
 
   // Rows
@@ -623,11 +637,18 @@ export function validateTableSpec(input) {
   if (!Array.isArray(input.rows)) {
     errors.push(issue('INVALID_TYPE', '$.rows', 'must be an array'));
   } else {
-    input.rows.forEach((row, rowIndex) => {
+    for (let rowIndex = 0; rowIndex < input.rows.length; rowIndex += 1) {
       const rowPath = `$.rows[${rowIndex}]`;
+      if (!Object.prototype.hasOwnProperty.call(input.rows, rowIndex)) {
+        errors.push(
+          issue('SPARSE_ARRAY', rowPath, 'sparse array holes are not allowed'),
+        );
+        continue;
+      }
+      const row = input.rows[rowIndex];
       if (!isPlainObject(row)) {
         errors.push(issue('INVALID_TYPE', rowPath, 'must be an object'));
-        return;
+        continue;
       }
       for (const key of Object.keys(row)) {
         if (!knownNames.has(key)) {
@@ -658,7 +679,7 @@ export function validateTableSpec(input) {
         }
       }
       normalizedRows.push(normalizedRow);
-    });
+    }
   }
 
   if (errors.length > 0) {
@@ -866,6 +887,11 @@ export function renderTableCard(
     if (typeof title !== 'string') {
       throw new RangeError('renderTableCard title must be a string.');
     }
+    if (CONTROL_CHAR_RE.test(title)) {
+      throw new RangeError(
+        'renderTableCard title must not contain control characters.',
+      );
+    }
     const trimmed = title.trim();
     if (trimmed.length > MAX_TITLE_LENGTH) {
       throw new RangeError(
@@ -892,6 +918,11 @@ export function renderTableCard(
   if (subtitle !== undefined) {
     if (typeof subtitle !== 'string') {
       throw new RangeError('renderTableCard subtitle must be a string.');
+    }
+    if (CONTROL_CHAR_RE.test(subtitle)) {
+      throw new RangeError(
+        'renderTableCard subtitle must not contain control characters.',
+      );
     }
     const trimmed = subtitle.trim();
     if (trimmed !== '') elements.push({ tag: 'markdown', content: trimmed });

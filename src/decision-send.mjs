@@ -376,6 +376,15 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     }
   }
 
+  let selectedTemplate = null;
+  if (options.template !== undefined) {
+    selectedTemplate = getTemplate(options.template);
+    if (!selectedTemplate) {
+      stdout.write(`${JSON.stringify(unknownTemplateResult(options.template))}\n`);
+      return 2;
+    }
+  }
+
   let parsed;
   try {
     parsed = await readJsonRequest(options, io);
@@ -387,11 +396,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   let request;
   let compiled = null;
   if (options.template !== undefined) {
-    const template = getTemplate(options.template);
-    if (!template) {
-      stdout.write(`${JSON.stringify(unknownTemplateResult(options.template))}\n`);
-      return 2;
-    }
+    const template = selectedTemplate;
     try {
       compiled = template.compile(parsed);
     } catch (error) {

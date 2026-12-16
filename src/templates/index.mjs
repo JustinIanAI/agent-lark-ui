@@ -21,11 +21,13 @@ const registry = new Map();
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function cloneTemplateValue(value, seen, path) {
-  if (
-    value === null ||
-    typeof value === 'function' ||
-    typeof value !== 'object'
-  ) {
+  if (typeof value === 'function') {
+    if (seen.has(value)) return seen.get(value);
+    const wrapped = Object.freeze((...args) => value(...args));
+    seen.set(value, wrapped);
+    return wrapped;
+  }
+  if (value === null || typeof value !== 'object') {
     return value;
   }
   if (seen.has(value)) return seen.get(value);

@@ -538,19 +538,38 @@ export async function sendDecisionRequest({
       },
     };
   }
-  const store = new HitlRequestStore({ filePath: storePath, now });
-  const registered = store.registerAndSupersede(
-    request,
-    {
+  let registered;
+  try {
+    const store = new HitlRequestStore({ filePath: storePath, now });
+    registered = store.registerAndSupersede(
+      request,
+      {
+        message_id: messageId,
+        chat_id: chatId,
+        created_at: now(),
+      },
+      {
+        now: now(),
+        reason: '对象版本已更新',
+      },
+    );
+  } catch (error) {
+    const detail =
+      error?.message ??
+      (typeof error === 'string' ? error : 'Failed to persist decision request');
+    const message = scrubSecrets(detail, secrets);
+    return {
+      ok: false,
+      request_id: request.request_id,
       message_id: messageId,
       chat_id: chatId,
-      created_at: now(),
-    },
-    {
-      now: now(),
-      reason: '对象版本已更新',
-    },
-  );
+      persisted: false,
+      error: {
+        code: 'STORE_PERSIST_FAILED',
+        message,
+      },
+    };
+  }
   const hasSubject = Boolean(request.subject_id && request.subject_revision);
   const supersededRequestIds = [];
   const supersededPatchErrors = [];
@@ -958,8 +977,11 @@ export async function main(argv = process.argv.slice(2), io = {}) {
 
     if (!result.ok) {
       stderrWrite(
-        `agent-lark-send: ${scrubSecrets(result.error.message, [config.appSecret])}`,
+        `agent-lark-send: ${scrubSecrets(result.error?.message ?? 'send failed', [config.appSecret])}`,
       );
+      if (options.json && result.persisted === false) {
+        stdout.write(`${JSON.stringify(result)}\n`);
+      }
       return 1;
     }
 

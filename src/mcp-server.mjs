@@ -768,16 +768,29 @@ export function createMcpServer(options = {}) {
           typeof apiError.code === 'string' && apiError.code.length > 0
             ? apiError.code
             : 'SEND_FAILED';
-        return {
+        const failure = {
           ok: false,
           code,
           template: templateField,
-          request_id: compiled.request.request_id,
+          request_id:
+            typeof result?.request_id === 'string'
+              ? result.request_id
+              : compiled.request.request_id,
           message: scrubText(
             apiError.message ?? 'Feishu send failed',
             secrets,
           ).split('\n')[0],
         };
+        if (result?.persisted === false) {
+          failure.persisted = false;
+          if (typeof result.message_id === 'string') {
+            failure.message_id = result.message_id;
+          }
+          if (typeof result.chat_id === 'string') {
+            failure.chat_id = result.chat_id;
+          }
+        }
+        return failure;
       }
       const payload = {
         ok: true,

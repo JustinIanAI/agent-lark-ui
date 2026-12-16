@@ -135,110 +135,168 @@ export class HitlRequestStore {
   /**
    * Synchronous, dependency-free cross-process write lock. Writers create a
    * sibling `<store>.lock` with O_EXCL (`wx`) and retry briefly; a lock older
-   * than LOCK_STALE_MS (by mtime or recorded acquisition time) is reclaimed.
+   * than LOCK_STALE_MS (by mtime or recorded acquisition time) is reclaimed
+   * under a second O_EXCL `<lock>.reclaim` mutex so two reclaimers can never
+   * delete a fresh lock created after their stale check.
    */
-  #acquireFileLock() {
-    fs.mkdirSync(path.dirname(this.#filePath), { recursive: true });
-    const lockPath = `${this.#filePath}.lock`;
+  #tryCreateLockFile(lockPath) {
+    let fd;
+    try {
+      fd = fs.openSync(lockPath, 'wx', 0o600);
+    } catch (error) {
+      if (error?.code === 'EEXIST') return null;
+      throw new HitlStoreError(
+        `Unable to acquire HITL request store lock (${lockPath}).`,
+        { cause: error },
+      );
+    }
     const token = randomUUID();
-    const deadline = Date.now() + LOCK_TIMEOUT_MS;
-    for (;;) {
-      let fd;
-      try {
-        fd = fs.openSync(lockPath, 'wx', 0o600);
-      } catch (error) {
-        if (error?.code !== 'EEXIST') {
-          throw new HitlStoreError(
-            `Unable to acquire HITL request store lock (${lockPath}).`,
-            { cause: error },
-          );
-        }
-        if (this.#reclaimStaleFileLock(lockPath)) continue;
-        if (Date.now() >= deadline) {
-          throw new HitlStoreError(
-            `Timed out waiting for HITL request store lock (${lockPath}).`,
-          );
-        }
-        sleepSync(LOCK_RETRY_MS);
-        continue;
-      }
-      try {
-        const payload = JSON.stringify({
-          pid: process.pid,
-          token,
-          acquired_at: new Date().toISOString(),
-        });
-        fs.writeSync(fd, payload, null, 'utf8');
-      } catch (error) {
-        try {
-          fs.closeSync(fd);
-        } catch {
-          // ignore close failure
-        }
-        try {
-          fs.unlinkSync(lockPath);
-        } catch {
-          // ignore unlink failure
-        }
-        throw new HitlStoreError(
-          `Unable to initialize HITL request store lock (${lockPath}).`,
-          { cause: error },
-        );
-      }
+    let ino;
+    try {
+      ino = fs.fstatSync(fd).ino;
+      const payload = JSON.stringify({
+        pid: process.pid,
+        token,
+        ino,
+        inode: ino,
+        acquired_at: new Date().toISOString(),
+      });
+      fs.writeSync(fd, payload, null, 'utf8');
+    } catch (error) {
       try {
         fs.closeSync(fd);
       } catch {
-        // ignore close failure after the lock is recorded
+        // ignore close failure
       }
-      return { lockPath, token };
+      try {
+        fs.unlinkSync(lockPath);
+      } catch {
+        // ignore unlink failure
+      }
+      throw new HitlStoreError(
+        `Unable to initialize HITL request store lock (${lockPath}).`,
+        { cause: error },
+      );
+    }
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // ignore close failure after the lock is recorded
+    }
+    return { lockPath, token, ino };
+  }
+
+  #isFileLockStale(lockPath, stat, nowMs = Date.now()) {
+    if (nowMs - stat.mtimeMs >= LOCK_STALE_MS) return true;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+      const raw =
+        parsed?.acquired_at ?? parsed?.created_at ?? parsed?.timestamp;
+      const acquired =
+        typeof raw === 'number' ? raw : Date.parse(String(raw ?? ''));
+      return Number.isFinite(acquired) && nowMs - acquired >= LOCK_STALE_MS;
+    } catch {
+      // A fresh unreadable lock is treated as live until its mtime expires.
+      return false;
+    }
+  }
+
+  #acquireFileLock() {
+    fs.mkdirSync(path.dirname(this.#filePath), { recursive: true });
+    const lockPath = `${this.#filePath}.lock`;
+    const deadline = Date.now() + LOCK_TIMEOUT_MS;
+    for (;;) {
+      const lock = this.#tryCreateLockFile(lockPath);
+      if (lock) return lock;
+      if (this.#reclaimStaleFileLock(lockPath)) continue;
+      if (Date.now() >= deadline) {
+        throw new HitlStoreError(
+          `Timed out waiting for HITL request store lock (${lockPath}).`,
+        );
+      }
+      sleepSync(LOCK_RETRY_MS);
     }
   }
 
   #reclaimStaleFileLock(lockPath) {
-    let stat;
+    let initialStat;
     try {
-      stat = fs.statSync(lockPath);
+      initialStat = fs.statSync(lockPath);
     } catch (error) {
       return error?.code === 'ENOENT';
     }
-    const nowMs = Date.now();
-    let stale = nowMs - stat.mtimeMs >= LOCK_STALE_MS;
-    if (!stale) {
+    if (!this.#isFileLockStale(lockPath, initialStat)) return false;
+    const observedIno = initialStat.ino;
+    let observedToken = null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+      observedToken = typeof parsed?.token === 'string' ? parsed.token : null;
+    } catch {
+      observedToken = null;
+    }
+
+    const reclaimPath = `${lockPath}.reclaim`;
+    const reclaimLock = this.#tryCreateLockFile(reclaimPath);
+    if (!reclaimLock) {
+      // Another reclaimer is active; clear only a long-dead reclaim marker.
       try {
-        const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-        const raw =
-          parsed?.acquired_at ?? parsed?.created_at ?? parsed?.timestamp;
-        const acquired = typeof raw === 'number' ? raw : Date.parse(String(raw ?? ''));
-        if (Number.isFinite(acquired) && nowMs - acquired >= LOCK_STALE_MS) {
-          stale = true;
+        const reclaimStat = fs.statSync(reclaimPath);
+        if (this.#isFileLockStale(reclaimPath, reclaimStat)) {
+          const recheck = fs.statSync(reclaimPath);
+          if (recheck.ino === reclaimStat.ino) fs.unlinkSync(reclaimPath);
         }
       } catch {
-        // A fresh unreadable lock is treated as live until mtime expires.
+        // ignore reclaim-lock contention handling failures
       }
+      return false;
     }
-    if (!stale) return false;
+
     try {
-      fs.unlinkSync(lockPath);
-      return true;
-    } catch (error) {
-      return error?.code === 'ENOENT';
+      let freshStat;
+      try {
+        freshStat = fs.statSync(lockPath);
+      } catch (error) {
+        return error?.code === 'ENOENT';
+      }
+      if (freshStat.ino !== observedIno) return false;
+      if (!this.#isFileLockStale(lockPath, freshStat)) return false;
+      if (observedToken !== null) {
+        let freshToken = null;
+        try {
+          const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+          freshToken = typeof parsed?.token === 'string' ? parsed.token : null;
+        } catch {
+          freshToken = null;
+        }
+        if (freshToken !== observedToken) return false;
+      }
+      try {
+        fs.unlinkSync(lockPath);
+        return true;
+      } catch (error) {
+        return error?.code === 'ENOENT';
+      }
+    } finally {
+      this.#releaseFileLock(reclaimLock);
     }
   }
 
   #releaseFileLock(lock) {
     if (!lock) return;
+    let parsed;
+    let stat;
     try {
-      const parsed = JSON.parse(fs.readFileSync(lock.lockPath, 'utf8'));
-      if (parsed?.token === lock.token) {
-        fs.unlinkSync(lock.lockPath);
-      }
-    } catch (error) {
-      if (error?.code === 'ENOENT') return;
-      try {
-        fs.unlinkSync(lock.lockPath);
-      } catch {
-        // ignore release failure; stale-lock recovery handles leftovers
-      }
+      parsed = JSON.parse(fs.readFileSync(lock.lockPath, 'utf8'));
+      stat = fs.statSync(lock.lockPath);
+    } catch {
+      // Missing or unreadable: never unlink a path we cannot prove we own.
+      return;
+    }
+    if (stat.ino !== lock.ino || parsed?.token !== lock.token) return;
+    try {
+      fs.unlinkSync(lock.lockPath);
+    } catch {
+      // ignore release failure; stale-lock recovery handles leftovers
     }
   }
 

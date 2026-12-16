@@ -28,7 +28,7 @@ import {
   renderProcessingDecisionCard,
   renderResolvedDecisionCard,
 } from './hitl-card.mjs';
-import { DEFAULT_PROCESSING_LEASE_MS } from './hitl-store.mjs';
+import { DEFAULT_PROCESSING_LEASE_MS, HitlStoreError } from './hitl-store.mjs';
 
 const MAX_INPUT_CHARS = 2000;
 
@@ -46,6 +46,18 @@ function allowlistFor(config) {
 
 function toast(type, content) {
   return { toast: { type, content } };
+}
+
+function isStoreBusyError(error) {
+  if (!error) return false;
+  if (error instanceof HitlStoreError || error?.name === 'HitlStoreError') {
+    return true;
+  }
+  if (error?.code === 'ELOCKTIMEOUT') return true;
+  const message = String(error?.message ?? '');
+  return /HITL request store lock|HITL store lock|lock timed out|lock timeout|timed out .*lock/i.test(
+    message,
+  );
 }
 
 function rawCard(card) {
@@ -328,7 +340,7 @@ export function createCardActionHandler({
     );
   };
 
-  async function handleCardAction(data) {
+  async function runCardAction(data) {
     const event = data?.event ?? data ?? {};
     const action = event.action ?? {};
     const operatorOpenId = str(event.operator?.open_id);
@@ -567,6 +579,20 @@ export function createCardActionHandler({
         }),
       ),
     };
+  }
+
+  async function handleCardAction(data) {
+    try {
+      return await runCardAction(data);
+    } catch (error) {
+      if (isStoreBusyError(error)) {
+        logger?.warn?.('Feishu card action deferred: HITL store busy', {
+          error: error?.message ?? String(error),
+        });
+        return toast('warning', '系统繁忙，请稍后重试');
+      }
+      throw error;
+    }
   }
 
   handleCardAction.pending = pending;

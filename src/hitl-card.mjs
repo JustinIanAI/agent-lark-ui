@@ -600,7 +600,7 @@ export function renderExpiredDecisionCard(request, info = {}) {
   const lines = [
     '**⚠️ 该决策已处理或已失效**',
     '',
-    `${reason} · ${stamp}`,
+    `${escapeMarkdownText(reason)} · ${stamp}`,
   ];
   return baseCard({
     request: normalized,
@@ -614,7 +614,7 @@ function infoStamp(info) {
   const at = info.at ?? info.invalidated_at ?? info.cancelled_at ?? new Date().toISOString();
   return Number.isFinite(Date.parse(at))
     ? `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`
-    : String(at);
+    : escapeMarkdownText(String(at));
 }
 
 /**

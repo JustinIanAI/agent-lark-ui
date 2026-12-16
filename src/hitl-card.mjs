@@ -176,9 +176,21 @@ function shortRequestId(requestId) {
   return requestId.length <= 32 ? requestId : `${requestId.slice(0, 31)}…`;
 }
 
+function escapeMarkdownText(value) {
+  return String(value)
+    .replace(/[\r\n\t\u2028\u2029]+/g, ' ')
+    .replace(/([\\`*\[\]()<>!|~])/g, '\\$1');
+}
+
 function metadataMarkdown(request) {
   const parts = [];
   if (request.goal_id) parts.push(`**Goal** \`${request.goal_id}\``);
+  if (request.subject_id) {
+    parts.push(`**Subject** ${escapeMarkdownText(request.subject_id)}`);
+  }
+  if (request.subject_revision) {
+    parts.push(`**Rev** ${escapeMarkdownText(request.subject_revision)}`);
+  }
   if (request.item_id !== null && request.item_id !== undefined) {
     parts.push(`**Item #${request.item_id}**`);
   }
@@ -623,10 +635,13 @@ export function renderInvalidatedDecisionCard(request, info = {}) {
       ? info.superseded_by.trim()
       : null;
   const lines = ['**🚫 该决策已失效（对象版本已更新）**', ''];
+  const safeReason = escapeMarkdownText(reason);
   if (supersededBy !== null) {
-    lines.push(`失效原因：${reason} · 已被 \`${supersededBy}\` 取代 · ${infoStamp(info)}`);
+    lines.push(
+      `失效原因：${safeReason} · 已被 ${escapeMarkdownText(supersededBy)} 取代 · ${infoStamp(info)}`,
+    );
   } else {
-    lines.push(`失效原因：${reason} · ${infoStamp(info)}`);
+    lines.push(`失效原因：${safeReason} · ${infoStamp(info)}`);
   }
   return baseCard({
     request: normalized,
@@ -652,7 +667,7 @@ export function renderCancelledDecisionCard(request, info = {}) {
   const lines = [
     '**🚫 该决策已取消**',
     '',
-    `取消原因：${reason} · ${infoStamp(info)}`,
+    `取消原因：${escapeMarkdownText(reason)} · ${infoStamp(info)}`,
   ];
   return baseCard({
     request: normalized,

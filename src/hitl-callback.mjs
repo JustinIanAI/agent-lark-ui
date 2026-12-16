@@ -230,6 +230,7 @@ export function createCardActionHandler({
     messageId,
     chatId,
     resolution,
+    leaseId,
   }) => {
     let delivery;
     try {
@@ -249,6 +250,7 @@ export function createCardActionHandler({
     if (!delivery || delivery.ok !== true) {
       const rolled = hitlStore.rollbackPending(request.request_id, {
         reason: delivery?.error ?? 'unknown delivery failure',
+        lease_id: leaseId,
       });
       logger?.error?.(
         'Failed to forward card action to webhook; request rolled back to pending',
@@ -270,7 +272,9 @@ export function createCardActionHandler({
       return;
     }
 
-    const committed = hitlStore.commitResolved(request.request_id, resolution);
+    const committed = hitlStore.commitResolved(request.request_id, resolution, {
+      lease_id: leaseId,
+    });
     if (!committed.ok) {
       const record = committed.record ?? hitlStore.get(request.request_id);
       logger?.warn?.('Card action webhook delivered but commit was refused', {
@@ -399,11 +403,12 @@ export function createCardActionHandler({
     if (record.status === 'cancelled') {
       return cancelledResponse(record, '该决策已取消', now());
     }
-    if (
-      parsedValue?.subject_revision &&
-      record.request?.subject_revision &&
-      parsedValue.subject_revision !== record.request.subject_revision
-    ) {
+    const storedRevision =
+      typeof record.request?.subject_revision === 'string' &&
+      record.request.subject_revision.trim() !== ''
+        ? record.request.subject_revision.trim()
+        : null;
+    if (storedRevision !== null && parsedValue?.subject_revision !== storedRevision) {
       logger?.warn?.('Feishu card action rejected: subject_revision mismatch', {
         request_id: recordId,
         operator_open_id: operatorOpenId,
@@ -537,6 +542,8 @@ export function createCardActionHandler({
       triggered_at: triggeredAt,
     };
 
+    const leaseId = begun.record?.processing?.lease_id ?? null;
+
     // 6. Fast ACK: return a locked "submitted" card now, deliver in background.
     track(
       deliverInBackground({
@@ -546,6 +553,7 @@ export function createCardActionHandler({
         messageId,
         chatId,
         resolution,
+        leaseId,
       }),
     );
 

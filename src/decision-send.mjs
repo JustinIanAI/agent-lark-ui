@@ -90,7 +90,7 @@ const BOOLEAN_FLAGS = new Set([
 ]);
 const CHAT_ID_RE = /^oc_[A-Za-z0-9_-]{3,}$/;
 const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 export class UsageError extends Error {
   constructor(message) {
@@ -343,6 +343,18 @@ export async function updateDecisionLifecycle({
   if (action !== 'invalidate' && action !== 'cancel') {
     throw new UsageError('action must be "invalidate" or "cancel".');
   }
+  if (reason !== undefined) {
+    if (
+      typeof reason !== 'string' ||
+      reason.trim() === '' ||
+      reason.length > 500 ||
+      CONTROL_CHAR_RE.test(reason)
+    ) {
+      throw new UsageError(
+        'reason must be a non-blank string of at most 500 characters without C0/C1 control characters.',
+      );
+    }
+  }
   const store = new HitlRequestStore({ filePath: storePath, now });
   const current = store.get(requestId);
   if (!current) {
@@ -514,24 +526,22 @@ export async function sendDecisionRequest({
     };
   }
   const store = new HitlRequestStore({ filePath: storePath, now });
-  store.register(request, {
-    message_id: messageId,
-    chat_id: chatId,
-    created_at: now(),
-  });
+  const registered = store.registerAndSupersede(
+    request,
+    {
+      message_id: messageId,
+      chat_id: chatId,
+      created_at: now(),
+    },
+    {
+      now: now(),
+      reason: '对象版本已更新',
+    },
+  );
   const hasSubject = Boolean(request.subject_id && request.subject_revision);
   const supersededRequestIds = [];
   if (hasSubject) {
-    const invalidated = store.invalidateSuperseded(
-      request.subject_id,
-      request.subject_revision,
-      {
-        superseded_by: request.request_id,
-        reason: '对象版本已更新',
-        now: now(),
-      },
-    );
-    for (const entry of invalidated) {
+    for (const entry of registered.superseded ?? []) {
       supersededRequestIds.push(entry.request_id);
       if (!entry.message_id) continue;
       const supersededCard = renderInvalidatedDecisionCard(entry.request, {

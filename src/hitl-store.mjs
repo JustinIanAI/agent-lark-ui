@@ -7,13 +7,20 @@
  * register/resolve atomic within the bridge process (Node's single thread).
  */
 
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
 export const STORE_VERSION = 1;
 export const DEFAULT_PROCESSING_LEASE_MS = 120_000;
 const COMPACT_AFTER_RECORDS = 2000;
-const TERMINAL_STATUSES = new Set(['resolved', 'invalidated', 'cancelled']);
+const TERMINAL_STATUSES = new Set([
+  'resolved',
+  'invalidated',
+  'cancelled',
+  'expired',
+]);
+const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 export class HitlStoreError extends Error {
   constructor(message, { cause } = {}) {
@@ -55,10 +62,30 @@ function validateLeaseMs(value) {
   return value;
 }
 
-function cleanReason(value, fallback = null) {
-  if (typeof value !== 'string') return fallback;
+function cleanSingleLine(value, field, fallback = null) {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== 'string') {
+    throw new HitlStoreError(`${field} must be a string.`);
+  }
+  if (SINGLE_LINE_CONTROL_RE.test(value)) {
+    throw new HitlStoreError(
+      `${field} must not contain C0/C1 control characters.`,
+    );
+  }
   const trimmed = value.trim();
   return trimmed === '' ? fallback : trimmed;
+}
+
+function leaseIdFrom(options) {
+  if (typeof options === 'string') return options;
+  if (
+    options &&
+    typeof options === 'object' &&
+    Object.prototype.hasOwnProperty.call(options, 'lease_id')
+  ) {
+    return options.lease_id;
+  }
+  return undefined;
 }
 
 function statFingerprint(stat) {
@@ -139,10 +166,11 @@ export class HitlRequestStore {
    * each hold a store instance pointing at the same file. A cheap stat check
    * (inode/size/mtime) skips I/O when nothing changed; when the file was
    * created or rewritten by another process, new request_ids are merged in.
-   * A local active `processing` reservation always wins over disk state so a
-   * background delivery can never lose its in-flight claim; otherwise a
-   * terminal `resolved` record wins, and remaining conflicts resolve by newer
-   * `updated_at`.
+   * A local processing reservation that is still within its lease wins over
+   * non-terminal disk state so a background delivery cannot lose its claim;
+   * however terminal disk states (resolved/invalidated/cancelled/expired) and
+   * expired local processing leases always adopt the disk record. Remaining
+   * conflicts resolve by terminal precedence and newer `updated_at`.
    */
   #syncFromDisk() {
     if (!this.#filePath) return;
@@ -178,9 +206,14 @@ export class HitlRequestStore {
         merged.set(requestId, diskRecord);
         continue;
       }
-      if (local.status === 'processing') continue;
-      const localTerminal = TERMINAL_STATUSES.has(local.status);
       const diskTerminal = TERMINAL_STATUSES.has(diskRecord.status);
+      if (local.status === 'processing') {
+        if (diskTerminal || this.isProcessingStale(local, this.#now())) {
+          merged.set(requestId, diskRecord);
+        }
+        continue;
+      }
+      const localTerminal = TERMINAL_STATUSES.has(local.status);
       if (localTerminal !== diskTerminal) {
         if (diskTerminal) merged.set(requestId, diskRecord);
         continue;
@@ -263,6 +296,71 @@ export class HitlRequestStore {
     return { ok: true, created: true, record };
   }
 
+  /**
+   * Atomically register a new request and invalidate older pending revisions
+   * of the same subject in a single persist (one temp-file rename). Prevents a
+   * crash between the two writes from leaving two pending cards for one subject.
+   *
+   * @param {object} request normalized DecisionRequest
+   * @param {{message_id?: string, chat_id?: string, created_at?: string}} [meta]
+   * @param {{now?: Date|string|number, reason?: string}} [options]
+   * @returns {{ok: boolean, created: boolean, record: object, superseded: object[]}}
+   */
+  registerAndSupersede(request, meta = {}, { now, reason } = {}) {
+    this.#syncFromDisk();
+    const requestId = request?.request_id;
+    if (typeof requestId !== 'string' || requestId === '') {
+      throw new HitlStoreError('register requires a request with a request_id.');
+    }
+    const existing = this.#records.get(requestId);
+    if (existing) {
+      return {
+        ok: true,
+        created: false,
+        record: existing,
+        superseded: [],
+      };
+    }
+    const createdAt = meta.created_at
+      ? nowIso(meta.created_at)
+      : nowIso(this.#now());
+    const at = now ?? createdAt;
+    const reasonValue = cleanSingleLine(reason, 'reason', '对象版本已更新');
+    const subject = cleanSingleLine(
+      request.subject_id,
+      'subject_id',
+    );
+    const revision = cleanSingleLine(
+      request.subject_revision,
+      'subject_revision',
+    );
+    let superseded = [];
+    if (subject !== null && revision !== null) {
+      superseded = this.#applySuperseding({
+        subject,
+        revision,
+        supersededBy: requestId,
+        reason: reasonValue,
+        atIso: nowIso(at),
+        excludeId: requestId,
+      });
+    }
+    const record = {
+      request_id: requestId,
+      status: 'pending',
+      request,
+      message_id: meta.message_id ?? null,
+      chat_id: meta.chat_id ?? null,
+      created_at: createdAt,
+      expires_at: request.expires_at ?? null,
+      resolution: null,
+      updated_at: createdAt,
+    };
+    this.#records.set(requestId, record);
+    this.#persist();
+    return { ok: true, created: true, record, superseded };
+  }
+
   get(requestId) {
     this.#syncFromDisk();
     const record = this.#records.get(requestId);
@@ -343,7 +441,7 @@ export class HitlRequestStore {
     if (!Number.isFinite(startedAt)) return true;
     const nowMs = isoMs(now, Date.now());
     if (!Number.isFinite(nowMs)) return true;
-    return nowMs - startedAt > lease;
+    return nowMs - startedAt >= lease;
   }
 
   /**
@@ -381,9 +479,14 @@ export class HitlRequestStore {
    * @param {{reason?: string, superseded_by?: string|null, now?: Date|string|number}} [options]
    */
   invalidate(requestId, { reason, superseded_by: supersededBy, now } = {}) {
-    return this.#lockWithStatus(requestId, 'invalidated', {
-      reason,
+    const reasonValue = cleanSingleLine(reason, 'reason');
+    const supersededByValue = cleanSingleLine(
       supersededBy,
+      'superseded_by',
+    );
+    return this.#lockWithStatus(requestId, 'invalidated', {
+      reason: reasonValue,
+      supersededBy: supersededByValue,
       now,
     });
   }
@@ -396,8 +499,9 @@ export class HitlRequestStore {
    * @param {{reason?: string, now?: Date|string|number}} [options]
    */
   cancel(requestId, { reason, now } = {}) {
+    const reasonValue = cleanSingleLine(reason, 'reason');
     return this.#lockWithStatus(requestId, 'cancelled', {
-      reason,
+      reason: reasonValue,
       supersededBy: null,
       now,
     });
@@ -441,11 +545,11 @@ export class HitlRequestStore {
     record.processing = null;
     if (targetStatus === 'invalidated') {
       record.invalidated_at = nowIso(at);
-      record.invalidated_reason = cleanReason(reason);
-      record.superseded_by = cleanReason(supersededBy);
+      record.invalidated_reason = reason;
+      record.superseded_by = supersededBy;
     } else {
       record.cancelled_at = nowIso(at);
-      record.cancelled_reason = cleanReason(reason);
+      record.cancelled_reason = reason;
     }
     record.updated_at = nowIso(at);
     this.#persist();
@@ -467,6 +571,11 @@ export class HitlRequestStore {
     { superseded_by: supersededBy, reason, now } = {},
   ) {
     this.#syncFromDisk();
+    const reasonValue = cleanSingleLine(reason, 'reason', 'superseded');
+    const supersededByValue = cleanSingleLine(
+      supersededBy,
+      'superseded_by',
+    );
     if (typeof subjectId !== 'string' || subjectId.trim() === '') return [];
     if (typeof currentRevision !== 'string' || currentRevision.trim() === '') {
       return [];
@@ -474,15 +583,31 @@ export class HitlRequestStore {
     const subject = subjectId.trim();
     const revision = currentRevision.trim();
     const at = now ?? this.#now();
-    const atIso = nowIso(at);
-    const supersededByValue = cleanReason(supersededBy);
-    const reasonValue = cleanReason(reason, 'superseded');
-    const invalidated = [];
-    let changed = false;
+    const invalidated = this.#applySuperseding({
+      subject,
+      revision,
+      supersededBy: supersededByValue,
+      reason: reasonValue,
+      atIso: nowIso(at),
+      excludeId: supersededByValue,
+    });
+    if (invalidated.length > 0) this.#persist();
+    return invalidated;
+  }
 
+  #applySuperseding({
+    subject,
+    revision,
+    supersededBy,
+    reason,
+    atIso,
+    excludeId = null,
+  }) {
+    const invalidated = [];
     for (const [requestId, record] of this.#records.entries()) {
       if (!record || typeof record !== 'object') continue;
-      if (supersededByValue && requestId === supersededByValue) continue;
+      if (excludeId && requestId === excludeId) continue;
+      if (supersededBy && requestId === supersededBy) continue;
       if (record.request?.subject_id !== subject) continue;
       const recordRevision =
         typeof record.request?.subject_revision === 'string'
@@ -492,16 +617,18 @@ export class HitlRequestStore {
       if (record.status !== 'pending' && record.status !== 'processing') {
         continue;
       }
-      if (record.status === 'processing' && !this.isProcessingStale(record, at)) {
+      if (
+        record.status === 'processing' &&
+        !this.isProcessingStale(record, atIso)
+      ) {
         continue;
       }
       record.status = 'invalidated';
       record.processing = null;
       record.invalidated_at = atIso;
-      record.invalidated_reason = reasonValue;
-      record.superseded_by = supersededByValue;
+      record.invalidated_reason = reason;
+      record.superseded_by = supersededBy;
       record.updated_at = atIso;
-      changed = true;
       invalidated.push({
         request_id: requestId,
         message_id: record.message_id ?? null,
@@ -510,7 +637,6 @@ export class HitlRequestStore {
         record: structuredClone(record),
       });
     }
-    if (changed) this.#persist();
     return invalidated;
   }
 
@@ -559,6 +685,7 @@ export class HitlRequestStore {
 
     record.status = 'processing';
     record.processing = {
+      lease_id: randomUUID(),
       operator_id: processing.operator_id ?? null,
       event_id: processing.event_id ?? null,
       choice_id: processing.choice_id ?? null,
@@ -582,10 +709,21 @@ export class HitlRequestStore {
    * @param {object} resolution
    * @returns {{ok: boolean, reason?: string, record: object|null}}
    */
-  commitResolved(requestId, resolution) {
+  commitResolved(requestId, resolution, options = {}) {
+    const expectedLeaseId = leaseIdFrom(options);
     this.#syncFromDisk();
     const record = this.#records.get(requestId);
     if (!record) return { ok: false, reason: 'not_found', record: null };
+    if (
+      expectedLeaseId !== undefined &&
+      record.processing?.lease_id !== expectedLeaseId
+    ) {
+      return {
+        ok: false,
+        reason: 'lease_mismatch',
+        record: structuredClone(record),
+      };
+    }
     if (record.status === 'resolved') {
       return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
     }
@@ -609,10 +747,40 @@ export class HitlRequestStore {
    * @param {{reason?: string}} [options]
    * @returns {{ok: boolean, reason?: string, record: object|null}}
    */
-  rollbackPending(requestId, { reason = null } = {}) {
+  rollbackPending(requestId, options = {}, extra = {}) {
+    let reason = null;
+    let expectedLeaseId;
+    if (typeof options === 'string') {
+      expectedLeaseId = options;
+      reason = extra?.reason ?? null;
+    } else {
+      const normalized = options ?? {};
+      reason = normalized.reason ?? null;
+      if (Object.prototype.hasOwnProperty.call(normalized, 'lease_id')) {
+        expectedLeaseId = normalized.lease_id;
+      } else if (typeof extra === 'string') {
+        expectedLeaseId = extra;
+      } else if (
+        extra &&
+        typeof extra === 'object' &&
+        Object.prototype.hasOwnProperty.call(extra, 'lease_id')
+      ) {
+        expectedLeaseId = extra.lease_id;
+      }
+    }
     this.#syncFromDisk();
     const record = this.#records.get(requestId);
     if (!record) return { ok: false, reason: 'not_found', record: null };
+    if (
+      expectedLeaseId !== undefined &&
+      record.processing?.lease_id !== expectedLeaseId
+    ) {
+      return {
+        ok: false,
+        reason: 'lease_mismatch',
+        record: structuredClone(record),
+      };
+    }
     if (record.status === 'resolved') {
       return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
     }

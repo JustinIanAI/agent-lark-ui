@@ -73,6 +73,7 @@ const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const ISO_8601_RE =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+const SINGLE_LINE_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const IMAGE_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
 
 const LIMITS = Object.freeze({
@@ -445,7 +446,7 @@ function normalizeSubjectField(errors, value, path, max) {
     errors.push(issue('INVALID_TYPE', path, 'must be a string'));
     return undefined;
   }
-  if (CONTROL_CHAR_RE.test(value)) {
+  if (SINGLE_LINE_CONTROL_CHAR_RE.test(value)) {
     errors.push(
       issue('INVALID_CONTENT', path, 'must not contain control characters'),
     );

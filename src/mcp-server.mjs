@@ -530,7 +530,7 @@ export function createMcpServer(options = {}) {
     typeof serverOptions.now === 'function'
       ? serverOptions.now
       : () => new Date().toISOString();
-  const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+  const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
   const listTemplatesPayload = () => ({
     ok: true,
@@ -779,7 +779,7 @@ export function createMcpServer(options = {}) {
           ).split('\n')[0],
         };
       }
-      return {
+      const payload = {
         ok: true,
         dry_run: false,
         template: templateField,
@@ -787,6 +787,10 @@ export function createMcpServer(options = {}) {
         message_id: result.message_id,
         card_schema: '2.0',
       };
+      if (result.superseded_request_ids !== undefined) {
+        payload.superseded_request_ids = result.superseded_request_ids;
+      }
+      return payload;
     } catch (error) {
       return {
         ok: false,

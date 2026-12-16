@@ -122,6 +122,26 @@ agent-lark-send --request examples/single-choice-request.json --dry-run --json
 Options: `--request <path|->`, `--chat-id <oc_...>`, `--store <path>`,
 `--env-file <path>`, `--dry-run`, `--json`, `--help`.
 
+**Lifecycle & revision staleness**:
+
+```sh
+# Lock a pending decision as invalidated/cancelled and patch its card in place
+agent-lark-send --invalidate req_old --reason "superseded by rev 2" --store .runtime/hitl-requests.json --json
+agent-lark-send --cancel req_old --reason "withdrawn" --dry-run --json
+```
+
+- `DecisionRequest` supports optional `subject_id` and `subject_revision`
+  (the `pr-review` template auto-populates `pr:<repo>#<number>` and the PR
+  `head_sha`). Sending a new revision invalidates older pending requests for
+  the same subject, best-effort patches their cards to a locked invalidated
+  view, and reports `superseded_request_ids` in `--json` output.
+- Lifecycle states: `pending` → `processing` → `resolved` | `expired` |
+  `invalidated` | `cancelled`. Resolved decisions are never overwritten, and
+  `invalidated` / `cancelled` cards carry zero interactive controls.
+- A `processing` reservation carries a crash-recovery lease
+  (`DEFAULT_PROCESSING_LEASE_MS = 120000`); stale reservations are reclaimed
+  back to `pending` automatically so a bridge restart never strands a card.
+
 **Templates & safe blocks** (`--template`, `--schema`, `--blocks-schema`):
 
 ```sh
@@ -158,14 +178,18 @@ agent-lark-mcp
 node bin/agent-lark-mcp.mjs
 
 # Example tools: list_decision_templates, get_decision_template_schema,
-# get_ui_blocks_schema, send_decision_card ({ template, input, chat_id, dry_run })
+# get_ui_blocks_schema, send_decision_card ({ template, input, chat_id, dry_run }),
+# invalidate_decision_card, cancel_decision_card ({ request_id, reason, store_path, dry_run })
 ```
 
 `send_decision_card` accepts a registered `--template` input or a raw
 `agent_hitl_v1` `request`. Set `dry_run: true` for a zero-credential Card 2.0
 preview; missing template evidence returns structured
 `MISSING_REQUIRED_EVIDENCE`, and live sends scrub app secrets from errors/logs.
-Tool arguments are validated fail-closed (`INVALID_TOOL_ARGUMENTS`).
+`invalidate_decision_card` / `cancel_decision_card` lock pending decisions and
+best-effort patch their cards; both support `dry_run: true` and never overwrite
+a resolved decision. Tool arguments are validated fail-closed
+(`INVALID_TOOL_ARGUMENTS`).
 
 ## Progressive-disclosure Skill
 
@@ -391,7 +415,9 @@ Key exports:
   (`'native_table' | 'kv_cards' | 'wide_fallback'`), `renderTableElements`,
   `renderTableCard`, `sendTableCard`, `parseTableSendArgs`, `TableSpecError`,
   `TableSendError`, `TABLE_MODES`, `TABLE_OPTION_COLORS`
-- State: `HitlRequestStore`
+- State: `HitlRequestStore` (lifecycle states, `invalidate` / `cancel` /
+  `invalidateSuperseded`, `DEFAULT_PROCESSING_LEASE_MS`, stale-processing
+  recovery)
 - Callback: `createCardActionHandler`
 - Bridge & config: `startBridge`, `createIncomingHandler`, `loadConfig`,
   `describeConfig`

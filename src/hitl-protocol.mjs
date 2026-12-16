@@ -51,6 +51,8 @@ const REQUEST_FIELDS = Object.freeze([
   'options',
   'images',
   'tables',
+  'subject_id',
+  'subject_revision',
 ]);
 
 const OPTION_FIELDS = Object.freeze([
@@ -84,6 +86,8 @@ const LIMITS = Object.freeze({
   optionButtonLabel: 32,
   imageKey: 256,
   imageAlt: 200,
+  subjectId: 200,
+  subjectRevision: 200,
 });
 
 export class HitlProtocolError extends Error {
@@ -435,6 +439,32 @@ function normalizeTables(errors, input) {
   return normalized;
 }
 
+function normalizeSubjectField(errors, value, path, max) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') {
+    errors.push(issue('INVALID_TYPE', path, 'must be a string'));
+    return undefined;
+  }
+  if (CONTROL_CHAR_RE.test(value)) {
+    errors.push(
+      issue('INVALID_CONTENT', path, 'must not contain control characters'),
+    );
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (trimmed === '') {
+    errors.push(issue('INVALID_CONTENT', path, 'must not be blank'));
+    return undefined;
+  }
+  if (trimmed.length > max) {
+    errors.push(
+      issue('INVALID_LENGTH', path, `must be at most ${max} characters`),
+    );
+    return undefined;
+  }
+  return trimmed;
+}
+
 /**
  * Validate and normalize one DecisionRequest.
  *
@@ -568,6 +598,19 @@ export function validateDecisionRequest(input) {
   normalizeImages(errors, input);
   normalizeTables(errors, input);
 
+  const subjectId = normalizeSubjectField(
+    errors,
+    input.subject_id,
+    '$.subject_id',
+    LIMITS.subjectId,
+  );
+  const subjectRevision = normalizeSubjectField(
+    errors,
+    input.subject_revision,
+    '$.subject_revision',
+    LIMITS.subjectRevision,
+  );
+
   if (errors.length > 0) {
     errors.sort(
       (left, right) =>
@@ -594,6 +637,10 @@ export function validateDecisionRequest(input) {
     images: normalizeImages([], input),
     tables: normalizeTables([], input),
   };
+  if (subjectId !== undefined) request.subject_id = subjectId;
+  if (subjectRevision !== undefined) {
+    request.subject_revision = subjectRevision;
+  }
 
   return { ok: true, errors: [], request };
 }
@@ -634,6 +681,9 @@ export function buildActionValue(request, choiceId) {
     value.item_id = request.item_id;
   }
   if (request.goal_id) value.goal_id = request.goal_id;
+  if (request.subject_revision) {
+    value.subject_revision = request.subject_revision;
+  }
   return value;
 }
 
@@ -652,7 +702,7 @@ export function parseActionValue(value) {
   if (typeof value.choice_id !== 'string' || value.choice_id.trim() === '') {
     return null;
   }
-  return {
+  const parsed = {
     protocol: value.protocol,
     request_id: value.request_id,
     choice_id: value.choice_id,
@@ -660,4 +710,11 @@ export function parseActionValue(value) {
     item_id: value.item_id ?? null,
     goal_id: value.goal_id ?? null,
   };
+  if (
+    typeof value.subject_revision === 'string' &&
+    value.subject_revision.trim() !== ''
+  ) {
+    parsed.subject_revision = value.subject_revision.trim();
+  }
+  return parsed;
 }

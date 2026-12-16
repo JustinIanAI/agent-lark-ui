@@ -105,8 +105,10 @@ test('MCP server handles initialize, notifications, ping and tools/list', async 
   );
   const names = listed.result.tools.map((tool) => tool.name).sort();
   assert.deepEqual(names, [
+    'cancel_decision_card',
     'get_decision_template_schema',
     'get_ui_blocks_schema',
+    'invalidate_decision_card',
     'list_decision_templates',
     'send_decision_card',
   ]);
@@ -480,6 +482,6 @@ test('MCP bin is wired in package metadata and works over real stdio', () => {
   assert.equal(responses.length, 3);
   assert.equal(responses[0].result.serverInfo.name, MCP_SERVER_NAME);
   assert.deepEqual(responses[1].result, {});
-  assert.equal(responses[2].result.tools.length, 4);
+  assert.equal(responses[2].result.tools.length, 6);
   assert.equal(/\n\s+at\s/.test(result.stderr), false);
 });

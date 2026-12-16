@@ -20,10 +20,12 @@ Progressive disclosure index: read only the reference for the task at hand.
 - **CLI**: `node bin/agent-lark-send.mjs --template pr-review --schema` prints the
   template schema; `--blocks-schema` prints the safe blocks catalog. Compile
   with `--template pr-review --request input.json --dry-run --json`, then
-  optionally `--chat-id oc_...` to send.
+  optionally `--chat-id oc_...` to send. Lock stale decisions with
+  `--invalidate <request_id>` / `--cancel <request_id>` (plus optional `--reason`).
 - **Local MCP (stdio)**: `agent-lark-mcp` or
   `node bin/agent-lark-mcp.mjs`. Tools: `list_decision_templates`,
-  `get_decision_template_schema`, `get_ui_blocks_schema`, `send_decision_card`.
+  `get_decision_template_schema`, `get_ui_blocks_schema`, `send_decision_card`,
+  `invalidate_decision_card`, `cancel_decision_card`.
   Always call `send_decision_card` with `dry_run: true` before a live send.
 
 ## Guardrails

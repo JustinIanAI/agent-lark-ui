@@ -9,6 +9,8 @@
  *   - get_decision_template_schema
  *   - get_ui_blocks_schema
  *   - send_decision_card
+ *   - invalidate_decision_card
+ *   - cancel_decision_card
  */
 
 import path from 'node:path';
@@ -16,7 +18,7 @@ import path from 'node:path';
 import { BLOCKS_SCHEMA } from './blocks.mjs';
 import { createFeishuChannel } from './channels/feishu.mjs';
 import { loadConfig } from './config.mjs';
-import { DEFAULT_STORE_PATH } from './decision-send.mjs';
+import { DEFAULT_STORE_PATH, updateDecisionLifecycle } from './decision-send.mjs';
 import { renderDecisionCard } from './hitl-card.mjs';
 import { validateDecisionRequest } from './hitl-protocol.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
@@ -77,6 +79,40 @@ const SEND_DECISION_CARD_SCHEMA = Object.freeze({
   oneOf: [{ required: ['input'] }, { required: ['request'] }],
 });
 
+const LIFECYCLE_CARD_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  required: ['request_id'],
+  properties: {
+    request_id: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
+      description: 'Decision request_id to lock as invalidated/cancelled.',
+    },
+    reason: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 500,
+      description: 'Optional human-readable reason shown on the locked card.',
+    },
+    store_path: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 1024,
+      description:
+        'Optional HitlRequestStore file path (defaults to .runtime/hitl-requests.json).',
+    },
+    dry_run: {
+      type: 'boolean',
+      default: false,
+      description:
+        'When true, preview the locked Card 2.0 without mutating the store, loading credentials or calling Feishu.',
+    },
+  },
+});
+
 export const MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'list_decision_templates',
@@ -113,6 +149,18 @@ export const MCP_TOOLS = Object.freeze([
     description:
       'Compile a template input (or raw agent_hitl_v1 DecisionRequest) into a Card 2.0 and send it, or preview with dry_run:true without credentials. Missing template evidence returns structured MISSING_REQUIRED_EVIDENCE.',
     inputSchema: SEND_DECISION_CARD_SCHEMA,
+  }),
+  Object.freeze({
+    name: 'invalidate_decision_card',
+    description:
+      'Lock a pending decision as invalidated in HitlRequestStore and best-effort patch its Feishu card to a locked invalidated Card 2.0. Resolved decisions are never overwritten. Use dry_run:true for a credential-free preview.',
+    inputSchema: LIFECYCLE_CARD_SCHEMA,
+  }),
+  Object.freeze({
+    name: 'cancel_decision_card',
+    description:
+      'Lock a pending decision as cancelled in HitlRequestStore and best-effort patch its Feishu card to a locked cancelled Card 2.0. Resolved decisions are never overwritten. Use dry_run:true for a credential-free preview.',
+    inputSchema: LIFECYCLE_CARD_SCHEMA,
   }),
 ]);
 
@@ -478,6 +526,11 @@ export function createMcpServer(options = {}) {
       singleLine: true,
       omitStack: true,
     });
+  const clock =
+    typeof serverOptions.now === 'function'
+      ? serverOptions.now
+      : () => new Date().toISOString();
+  const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 
   const listTemplatesPayload = () => ({
     ok: true,
@@ -748,11 +801,134 @@ export function createMcpServer(options = {}) {
     }
   };
 
+  const runLifecycleTool = async (toolName, action, args) => {
+    const requestId = args.request_id;
+    const reason = args.reason;
+    if (reason !== undefined) {
+      if (
+        typeof reason !== 'string' ||
+        reason.trim() === '' ||
+        reason.length > 500 ||
+        CONTROL_CHAR_RE.test(reason)
+      ) {
+        return invalidToolArguments(toolName, [
+          {
+            path: 'arguments.reason',
+            why: 'must be a non-blank string of at most 500 characters without control characters',
+          },
+        ]);
+      }
+    }
+    const storePath = path.resolve(
+      args.store_path ?? serverOptions.storePath ?? DEFAULT_STORE_PATH,
+    );
+    if (args.dry_run === true) {
+      try {
+        const preview = await updateDecisionLifecycle({
+          client: null,
+          storePath,
+          requestId,
+          action,
+          reason,
+          dryRun: true,
+          now: clock,
+        });
+        return { tool: toolName, ...preview };
+      } catch (error) {
+        return {
+          ok: false,
+          code: 'STORE_ERROR',
+          tool: toolName,
+          request_id: requestId,
+          message: scrubText(
+            error?.message ?? 'decision store error',
+            activeSecrets(),
+          ).split('\n')[0],
+        };
+      }
+    }
+
+    const baseSecrets = activeSecrets();
+    let config;
+    try {
+      config =
+        configuredConfig ??
+        loadConfig({
+          env,
+          envFile: serverOptions.envFile,
+          requireWebhook: false,
+        });
+      rememberConfig(config);
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'CONFIG_ERROR',
+        tool: toolName,
+        request_id: requestId,
+        message: scrubText(
+          error?.message ?? 'configuration error',
+          baseSecrets,
+        ).split('\n')[0],
+      };
+    }
+
+    const secrets = activeSecrets();
+    let client;
+    try {
+      const sdk = serverOptions.sdk ?? (await loadSdk());
+      client = serverOptions.client ?? createFeishuClient(sdk, config);
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'CHANNEL_INIT_ERROR',
+        tool: toolName,
+        request_id: requestId,
+        message: scrubText(
+          error?.message ?? 'channel initialization failed',
+          secrets,
+        ).split('\n')[0],
+      };
+    }
+
+    try {
+      const result = await updateDecisionLifecycle({
+        client,
+        storePath,
+        requestId,
+        action,
+        reason,
+        dryRun: false,
+        now: clock,
+      });
+      if (typeof result?.patch_error === 'string') {
+        result.patch_error = scrubText(result.patch_error, secrets).split(
+          '\n',
+        )[0];
+      }
+      return { tool: toolName, ...result };
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'LIFECYCLE_FAILED',
+        tool: toolName,
+        request_id: requestId,
+        message: scrubText(
+          error?.message ?? 'decision lifecycle update failed',
+          secrets,
+        ).split('\n')[0],
+      };
+    }
+  };
+
   const toolHandlers = {
     list_decision_templates: async () => listTemplatesPayload(),
     get_decision_template_schema: async (args) => getTemplateSchema(args),
     get_ui_blocks_schema: async () => getBlocksSchema(),
     send_decision_card: async (args) => sendDecisionCard(args),
+    invalidate_decision_card: async (args) =>
+      runLifecycleTool('invalidate_decision_card', 'invalidate', args),
+    cancel_decision_card: async (args) =>
+      runLifecycleTool('cancel_decision_card', 'cancel', args),
   };
 
   const rawHandleMessage = async (message) => {
@@ -810,7 +986,7 @@ export function createMcpServer(options = {}) {
             version: MCP_SERVER_VERSION,
           },
           instructions:
-            'Call list_decision_templates/get_decision_template_schema/get_ui_blocks_schema before send_decision_card. Use template "pr-review" for PR Review cards, dry_run:true for credential-free previews, and retry with the return of MISSING_REQUIRED_EVIDENCE. Default allow_input is false.',
+            'Call list_decision_templates/get_decision_template_schema/get_ui_blocks_schema before send_decision_card. Use template "pr-review" for PR Review cards, dry_run:true for credential-free previews, and retry with the return of MISSING_REQUIRED_EVIDENCE. Default allow_input is false. Use invalidate_decision_card / cancel_decision_card to lock superseded or withdrawn pending decisions.',
         },
       };
     }

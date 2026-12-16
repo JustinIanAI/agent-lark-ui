@@ -11,7 +11,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const STORE_VERSION = 1;
+export const DEFAULT_PROCESSING_LEASE_MS = 120_000;
 const COMPACT_AFTER_RECORDS = 2000;
+const TERMINAL_STATUSES = new Set(['resolved', 'invalidated', 'cancelled']);
 
 export class HitlStoreError extends Error {
   constructor(message, { cause } = {}) {
@@ -39,6 +41,26 @@ function isoMs(value, fallback = NaN) {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+function validateLeaseMs(value) {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    !Number.isInteger(value) ||
+    value <= 0
+  ) {
+    throw new HitlStoreError(
+      'processingLeaseMs must be a positive finite integer.',
+    );
+  }
+  return value;
+}
+
+function cleanReason(value, fallback = null) {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  return trimmed === '' ? fallback : trimmed;
+}
+
 function statFingerprint(stat) {
   return `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
 }
@@ -46,6 +68,7 @@ function statFingerprint(stat) {
 export class HitlRequestStore {
   #filePath;
   #now;
+  #processingLeaseMs;
   #records = new Map();
   #statSnapshot = null;
 
@@ -53,15 +76,25 @@ export class HitlRequestStore {
    * @param {object} [options]
    * @param {string|null} [options.filePath] null keeps an in-memory store
    * @param {() => (Date|string|number)} [options.now]
+   * @param {number} [options.processingLeaseMs] positive integer lease for processing reservations
    */
-  constructor({ filePath = null, now = () => new Date() } = {}) {
+  constructor({
+    filePath = null,
+    now = () => new Date(),
+    processingLeaseMs = DEFAULT_PROCESSING_LEASE_MS,
+  } = {}) {
     this.#filePath = filePath ? path.resolve(filePath) : null;
     this.#now = now;
+    this.#processingLeaseMs = validateLeaseMs(processingLeaseMs);
     this.#load();
   }
 
   get filePath() {
     return this.#filePath;
+  }
+
+  get processingLeaseMs() {
+    return this.#processingLeaseMs;
   }
 
   #parseStore(text) {
@@ -146,10 +179,10 @@ export class HitlRequestStore {
         continue;
       }
       if (local.status === 'processing') continue;
-      const localResolved = local.status === 'resolved';
-      const diskResolved = diskRecord.status === 'resolved';
-      if (localResolved !== diskResolved) {
-        if (diskResolved) merged.set(requestId, diskRecord);
+      const localTerminal = TERMINAL_STATUSES.has(local.status);
+      const diskTerminal = TERMINAL_STATUSES.has(diskRecord.status);
+      if (localTerminal !== diskTerminal) {
+        if (diskTerminal) merged.set(requestId, diskRecord);
         continue;
       }
       const diskMs = isoMs(diskRecord.updated_at, -Infinity);
@@ -269,6 +302,9 @@ export class HitlRequestStore {
     if (record.status === 'resolved') {
       return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
     }
+    if (record.status === 'invalidated' || record.status === 'cancelled') {
+      return { ok: false, reason: record.status, record: structuredClone(record) };
+    }
 
     if (this.isExpired(record)) {
       if (record.status !== 'expired') {
@@ -288,6 +324,197 @@ export class HitlRequestStore {
   }
 
   /**
+   * A `processing` record is stale when its reservation lease has expired or
+   * its `started_at` is missing/invalid (e.g. after a bridge crash/restart).
+   *
+   * @param {object|null} record
+   * @param {Date|string|number} [now]
+   * @param {number} [leaseMs]
+   */
+  isProcessingStale(
+    record,
+    now = this.#now(),
+    leaseMs = this.#processingLeaseMs,
+  ) {
+    const lease = validateLeaseMs(leaseMs);
+    if (!record || typeof record !== 'object') return false;
+    if (record.status !== 'processing') return false;
+    const startedAt = isoMs(record.processing?.started_at);
+    if (!Number.isFinite(startedAt)) return true;
+    const nowMs = isoMs(now, Date.now());
+    if (!Number.isFinite(nowMs)) return true;
+    return nowMs - startedAt > lease;
+  }
+
+  /**
+   * Move every stale `processing` reservation back to `pending`, persist once
+   * and return the reclaimed request ids. Active reservations stay untouched.
+   *
+   * @param {Date|string|number} [now]
+   * @param {{leaseMs?: number}} [options]
+   * @returns {string[]}
+   */
+  reclaimStaleProcessing(now = this.#now(), { leaseMs } = {}) {
+    const lease =
+      leaseMs === undefined ? this.#processingLeaseMs : validateLeaseMs(leaseMs);
+    this.#syncFromDisk();
+    const at = nowIso(now);
+    const reclaimed = [];
+    for (const [requestId, record] of this.#records.entries()) {
+      if (!record || record.status !== 'processing') continue;
+      if (!this.isProcessingStale(record, now, lease)) continue;
+      record.status = 'pending';
+      record.processing = null;
+      record.last_recovered_at = at;
+      record.updated_at = at;
+      reclaimed.push(requestId);
+    }
+    if (reclaimed.length > 0) this.#persist();
+    return reclaimed;
+  }
+
+  /**
+   * Invalidate a pending (or stale processing) request. Never overwrites a
+   * resolved decision; idempotent when already invalidated.
+   *
+   * @param {string} requestId
+   * @param {{reason?: string, superseded_by?: string|null, now?: Date|string|number}} [options]
+   */
+  invalidate(requestId, { reason, superseded_by: supersededBy, now } = {}) {
+    return this.#lockWithStatus(requestId, 'invalidated', {
+      reason,
+      supersededBy,
+      now,
+    });
+  }
+
+  /**
+   * Cancel a pending (or stale processing) request. Never overwrites a
+   * resolved decision; idempotent when already cancelled.
+   *
+   * @param {string} requestId
+   * @param {{reason?: string, now?: Date|string|number}} [options]
+   */
+  cancel(requestId, { reason, now } = {}) {
+    return this.#lockWithStatus(requestId, 'cancelled', {
+      reason,
+      supersededBy: null,
+      now,
+    });
+  }
+
+  #lockWithStatus(requestId, targetStatus, { reason, supersededBy, now }) {
+    this.#syncFromDisk();
+    const record = this.#records.get(requestId);
+    if (!record) return { ok: false, reason: 'not_found', record: null };
+    if (record.status === 'resolved') {
+      return {
+        ok: false,
+        reason: 'already_resolved',
+        record: structuredClone(record),
+      };
+    }
+    if (record.status === targetStatus) {
+      return { ok: true, record: structuredClone(record) };
+    }
+    if (
+      record.status === 'invalidated' ||
+      record.status === 'cancelled' ||
+      record.status === 'expired'
+    ) {
+      return {
+        ok: false,
+        reason: record.status,
+        record: structuredClone(record),
+      };
+    }
+    const at = now ?? this.#now();
+    if (record.status === 'processing' && !this.isProcessingStale(record, at)) {
+      return {
+        ok: false,
+        reason: 'processing',
+        record: structuredClone(record),
+      };
+    }
+
+    record.status = targetStatus;
+    record.processing = null;
+    if (targetStatus === 'invalidated') {
+      record.invalidated_at = nowIso(at);
+      record.invalidated_reason = cleanReason(reason);
+      record.superseded_by = cleanReason(supersededBy);
+    } else {
+      record.cancelled_at = nowIso(at);
+      record.cancelled_reason = cleanReason(reason);
+    }
+    record.updated_at = nowIso(at);
+    this.#persist();
+    return { ok: true, record: structuredClone(record) };
+  }
+
+  /**
+   * Invalidate every pending (or stale processing) request that targets the
+   * same subject but an older/different revision. Persists once atomically.
+   *
+   * @param {string} subjectId
+   * @param {string} currentRevision
+   * @param {{superseded_by?: string|null, reason?: string, now?: Date|string|number}} [options]
+   * @returns {Array<{request_id: string, message_id: string|null, chat_id: string|null, request: object, record: object}>}
+   */
+  invalidateSuperseded(
+    subjectId,
+    currentRevision,
+    { superseded_by: supersededBy, reason, now } = {},
+  ) {
+    this.#syncFromDisk();
+    if (typeof subjectId !== 'string' || subjectId.trim() === '') return [];
+    if (typeof currentRevision !== 'string' || currentRevision.trim() === '') {
+      return [];
+    }
+    const subject = subjectId.trim();
+    const revision = currentRevision.trim();
+    const at = now ?? this.#now();
+    const atIso = nowIso(at);
+    const supersededByValue = cleanReason(supersededBy);
+    const reasonValue = cleanReason(reason, 'superseded');
+    const invalidated = [];
+    let changed = false;
+
+    for (const [requestId, record] of this.#records.entries()) {
+      if (!record || typeof record !== 'object') continue;
+      if (supersededByValue && requestId === supersededByValue) continue;
+      if (record.request?.subject_id !== subject) continue;
+      const recordRevision =
+        typeof record.request?.subject_revision === 'string'
+          ? record.request.subject_revision.trim()
+          : null;
+      if (recordRevision === revision) continue;
+      if (record.status !== 'pending' && record.status !== 'processing') {
+        continue;
+      }
+      if (record.status === 'processing' && !this.isProcessingStale(record, at)) {
+        continue;
+      }
+      record.status = 'invalidated';
+      record.processing = null;
+      record.invalidated_at = atIso;
+      record.invalidated_reason = reasonValue;
+      record.superseded_by = supersededByValue;
+      record.updated_at = atIso;
+      changed = true;
+      invalidated.push({
+        request_id: requestId,
+        message_id: record.message_id ?? null,
+        chat_id: record.chat_id ?? null,
+        request: structuredClone(record.request),
+        record: structuredClone(record),
+      });
+    }
+    if (changed) this.#persist();
+    return invalidated;
+  }
+
+  /**
    * Atomically reserve a request for in-flight webhook delivery.
    *
    * Only one caller can move pending -> processing. Duplicate clicks get
@@ -297,14 +524,17 @@ export class HitlRequestStore {
    * @param {{operator_id?: string, event_id?: string|null, choice_id?: string, choice_label?: string, input_text?: string, started_at?: string}} [processing]
    * @returns {{ok: boolean, reason?: string, record: object|null}}
    */
-  beginProcessing(requestId, processing = {}) {
+  beginProcessing(requestId, processing = {}, now = this.#now()) {
     this.#syncFromDisk();
     const record = this.#records.get(requestId);
     if (!record) return { ok: false, reason: 'not_found', record: null };
     if (record.status === 'resolved') {
       return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
     }
-    if (record.status === 'expired' || this.isExpired(record)) {
+    if (record.status === 'invalidated' || record.status === 'cancelled') {
+      return { ok: false, reason: record.status, record: structuredClone(record) };
+    }
+    if (record.status === 'expired' || this.isExpired(record, now)) {
       if (record.status !== 'expired') {
         record.status = 'expired';
         record.expired_reason = 'expires_at passed before processing';
@@ -314,11 +544,17 @@ export class HitlRequestStore {
       return { ok: false, reason: 'expired', record: structuredClone(record) };
     }
     if (record.status === 'processing') {
-      return {
-        ok: false,
-        reason: 'already_processing',
-        record: structuredClone(record),
-      };
+      if (this.isProcessingStale(record, now)) {
+        record.status = 'pending';
+        record.processing = null;
+        record.last_recovered_at = nowIso(now);
+      } else {
+        return {
+          ok: false,
+          reason: 'already_processing',
+          record: structuredClone(record),
+        };
+      }
     }
 
     record.status = 'processing';
@@ -330,10 +566,10 @@ export class HitlRequestStore {
       input_text: processing.input_text ?? '',
       started_at: processing.started_at
         ? nowIso(processing.started_at)
-        : nowIso(this.#now()),
+        : nowIso(now),
     };
     record.last_error = null;
-    record.updated_at = nowIso(this.#now());
+    record.updated_at = nowIso(now);
     this.#persist();
     return { ok: true, record: structuredClone(record) };
   }
@@ -404,6 +640,18 @@ export class HitlRequestStore {
     if (!record) return { ok: false, reason: 'not_found', record: null };
     if (record.status === 'resolved') {
       return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
+    }
+    if (
+      record.status === 'invalidated' ||
+      record.status === 'cancelled' ||
+      record.status === 'expired'
+    ) {
+      return {
+        ok: false,
+        reason:
+          record.status === 'expired' ? 'already_expired' : record.status,
+        record: structuredClone(record),
+      };
     }
     record.status = 'expired';
     record.expired_reason = reason;

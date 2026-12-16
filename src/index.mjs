@@ -24,7 +24,12 @@ export {
   parseActionValue,
 } from './hitl-protocol.mjs';
 
-export { HitlRequestStore, HitlStoreError, STORE_VERSION } from './hitl-store.mjs';
+export {
+  HitlRequestStore,
+  HitlStoreError,
+  STORE_VERSION,
+  DEFAULT_PROCESSING_LEASE_MS,
+} from './hitl-store.mjs';
 
 export {
   HORIZONTAL_BUTTON_MAX_COUNT,
@@ -41,6 +46,8 @@ export {
   renderProcessingDecisionCard,
   renderResolvedDecisionCard,
   renderExpiredDecisionCard,
+  renderInvalidatedDecisionCard,
+  renderCancelledDecisionCard,
 } from './hitl-card.mjs';
 
 export { createCardActionHandler } from './hitl-callback.mjs';
@@ -85,6 +92,7 @@ export {
 
 export {
   sendDecisionRequest,
+  updateDecisionLifecycle,
   parseDecisionSendArgs,
   DECISION_SEND_USAGE,
   DEFAULT_STORE_PATH,

@@ -280,9 +280,17 @@ missing it surfaces as error **`200672`**. The handler therefore uses a
    the legacy `orca_hitl_v1`.
 3. **State lookup** (`HitlRequestStore` by `request_id`):
    - `resolved` → webhook NOT called; returns locked resolved card + warning.
+   - `invalidated` → webhook NOT called; returns locked invalidated card +
+     toast `该决策已失效（对象版本已更新）`.
+   - `cancelled` → webhook NOT called; returns locked cancelled card + toast
+     `该决策已取消`.
+   - `subject_revision` mismatch between button value and stored request →
+     fail closed with a locked invalidated card, zero webhook calls.
    - expired → record marked expired; returns expired card + warning.
-   - `processing` → idempotent fast ACK: `⏳ 正在处理中，请勿重复点击` +
-     processing card. Concurrent clicks never start a second logical delivery;
+   - `processing` → stale reservations (older than `processingLeaseMs`, default
+     `DEFAULT_PROCESSING_LEASE_MS = 120000`) are reclaimed to `pending` first so a
+     bridge crash never strands a card; active ones return idempotent fast ACK
+     `⏳ 正在处理中，请勿重复点击` + processing card. Concurrent clicks never start a second logical delivery;
      transport-level retries of the already-started background delivery may
      resend the same logical event with the same `Idempotency-Key`
      (at-least-once, see §5).
@@ -361,19 +369,27 @@ on startup instead of dropping state.
 Because the resident bridge daemon and one-shot senders (`agent-lark-send`,
 custom producers) are separate processes sharing the same file, every store
 entry point (`get`/`list`/`register`/`resolve`/`beginProcessing`/
-`commitResolved`/`rollbackPending`/`markExpired`) calls a hot-sync that stats
+`commitResolved`/`rollbackPending`/`markExpired`/`invalidate`/`cancel`/
+`invalidateSuperseded`/`reclaimStaleProcessing`) calls a hot-sync that stats
 the file (`ino`/`size`/`mtimeMs`). If the file was created or rewritten by
 another process, new `request_id`s are merged in. A local active `processing`
 reservation always wins; otherwise a terminal `resolved` record wins, and any
 remaining conflict resolves by newer `updated_at`. After each atomic persist the
 stat snapshot is refreshed so unchanged files cost only one `stat`.
 
+Optional `DecisionRequest.subject_id` / `subject_revision` bind a card to an
+object revision (the `pr-review` template fills `pr:<repo>#<number>` and the PR
+`head_sha`). Sending a fresh revision calls `invalidateSuperseded(...)` to lock
+older pending revisions as `invalidated` and best-effort patch their cards.
+`invalidated` / `cancelled` records are terminal and never overwritten by
+`resolve`; a `resolved` record is never overwritten by `invalidate` or `cancel`.
+
 Record shape:
 
 ```json
 {
   "request_id": "req_example_approval_001",
-  "status": "pending | processing | resolved | expired",
+  "status": "pending | processing | resolved | expired | invalidated | cancelled",
   "processing": {
     "operator_id": "ou_example_user_001",
     "event_id": "evt_example_001",

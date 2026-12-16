@@ -1055,6 +1055,8 @@ function validateInternal(input) {
       200,
     ),
     summary: verdictSummary,
+    subject_id: `pr:${pr.repo}#${pr.number}`,
+    subject_revision: pr.headSha,
     options,
     allow_input: input.allow_input !== undefined ? input.allow_input : false,
   };

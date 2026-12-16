@@ -240,6 +240,9 @@ function optionButton(
     value.item_id = request.item_id;
   }
   if (request.goal_id) value.goal_id = request.goal_id;
+  if (request.subject_revision) {
+    value.subject_revision = request.subject_revision;
+  }
   const button = {
     tag: 'button',
     text: { tag: 'plain_text', content: label },
@@ -378,6 +381,13 @@ function controlsFor(request) {
       kind: 'single_choice',
       select_field: 'selected_choice',
     };
+    if (request.item_id !== null && request.item_id !== undefined) {
+      submitValue.item_id = request.item_id;
+    }
+    if (request.goal_id) submitValue.goal_id = request.goal_id;
+    if (request.subject_revision) {
+      submitValue.subject_revision = request.subject_revision;
+    }
     const submit = {
       tag: 'button',
       name: 'submit_choice',
@@ -583,6 +593,70 @@ export function renderExpiredDecisionCard(request, info = {}) {
   return baseCard({
     request: normalized,
     titlePrefix: `[已失效 · ${normalized.source_bot}] `,
+    template: HEADER_TEMPLATES.grey,
+    extraElements: [{ tag: 'markdown', content: lines.join('\n') }],
+  });
+}
+
+function infoStamp(info) {
+  const at = info.at ?? info.invalidated_at ?? info.cancelled_at ?? new Date().toISOString();
+  return Number.isFinite(Date.parse(at))
+    ? `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`
+    : String(at);
+}
+
+/**
+ * Locked card shown when a pending decision was invalidated (e.g. a newer
+ * subject revision superseded it). Never contains interactive controls.
+ *
+ * @param {object} request
+ * @param {{reason?: string, superseded_by?: string|null, at?: string, invalidated_at?: string}} [info]
+ */
+export function renderInvalidatedDecisionCard(request, info = {}) {
+  const normalized = normalizeDecisionRequest(request);
+  const reason =
+    typeof info.reason === 'string' && info.reason.trim() !== ''
+      ? info.reason.trim()
+      : '对象版本已更新，该决策已失效。';
+  const supersededBy =
+    typeof info.superseded_by === 'string' && info.superseded_by.trim() !== ''
+      ? info.superseded_by.trim()
+      : null;
+  const lines = ['**🚫 该决策已失效（对象版本已更新）**', ''];
+  if (supersededBy !== null) {
+    lines.push(`失效原因：${reason} · 已被 \`${supersededBy}\` 取代 · ${infoStamp(info)}`);
+  } else {
+    lines.push(`失效原因：${reason} · ${infoStamp(info)}`);
+  }
+  return baseCard({
+    request: normalized,
+    titlePrefix: `[已失效 · ${normalized.source_bot}] `,
+    template: HEADER_TEMPLATES.orange,
+    extraElements: [{ tag: 'markdown', content: lines.join('\n') }],
+  });
+}
+
+/**
+ * Locked card shown when a pending decision was cancelled before resolution.
+ * Never contains interactive controls.
+ *
+ * @param {object} request
+ * @param {{reason?: string, at?: string, cancelled_at?: string}} [info]
+ */
+export function renderCancelledDecisionCard(request, info = {}) {
+  const normalized = normalizeDecisionRequest(request);
+  const reason =
+    typeof info.reason === 'string' && info.reason.trim() !== ''
+      ? info.reason.trim()
+      : '该决策已被取消。';
+  const lines = [
+    '**🚫 该决策已取消**',
+    '',
+    `取消原因：${reason} · ${infoStamp(info)}`,
+  ];
+  return baseCard({
+    request: normalized,
+    titlePrefix: `[已取消 · ${normalized.source_bot}] `,
     template: HEADER_TEMPLATES.grey,
     extraElements: [{ tag: 'markdown', content: lines.join('\n') }],
   });

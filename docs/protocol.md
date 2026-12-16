@@ -280,7 +280,10 @@ missing it surfaces as error **`200672`**. The handler therefore uses a
    - `resolved` → webhook NOT called; returns locked resolved card + warning.
    - expired → record marked expired; returns expired card + warning.
    - `processing` → idempotent fast ACK: `⏳ 正在处理中，请勿重复点击` +
-     processing card. **No second webhook delivery, ever.**
+     processing card. Concurrent clicks never start a second logical delivery;
+     transport-level retries of the already-started background delivery may
+     resend the same logical event with the same `Idempotency-Key`
+     (at-least-once, see §5).
    - duplicate `event_id` while pending → warning toast only.
    - unknown request / choice / protocol → error toast.
 4. **Atomic reservation**: `hitlStore.beginProcessing(...)` moves
@@ -300,13 +303,20 @@ missing it surfaces as error **`200672`**. The handler therefore uses a
 The handler starts a tracked background task and exposes
 `handler.waitForIdle()` / `handler.pending` for tests and graceful shutdown.
 
-1. `forwardToWebhook(payload, { messageId, chatId })` runs in the background.
+1. `forwardToWebhook(payload, { messageId, chatId, idempotencyKey })` runs in
+   the background. The stable `idempotencyKey` is
+   `card.action.trigger:{request_id}:{event_id}` (or
+   `card.action.trigger:{request_id}` when `event_id` is absent) and is sent as
+   the `Idempotency-Key` header on every retry attempt.
 2. On `ok: true`: `hitlStore.commitResolved(...)` atomically advances
    `processing → resolved`, then `patchCard` updates the original message to the
    final locked card.
-3. On failure/throw: `hitlStore.rollbackPending(...)` atomically returns
-   `processing → pending`, then `patchCard` restores the clickable card with
-   `⚠️ 投递 {targetLabel} 失败，请点击重试` so the operator can retry safely.
+3. On failure/throw after all retries: `hitlStore.rollbackPending(...)`
+   atomically returns `processing → pending`, then `patchCard` restores the
+   clickable card with `⚠️ 投递 {targetLabel} 失败，请点击重试` so the operator
+   can retry safely. Delivery is **at-least-once**: any attempt whose response
+   was lost may have been processed upstream, so receivers deduplicate on
+   `Idempotency-Key`.
 
 ### Strict Feishu response schema
 
@@ -519,6 +529,36 @@ POSTing to `AGENT_WEBHOOK_URL`:
 Inbound messages with downloaded images include
 `attachments: [{ type: "image", image_key, path, bytes, ext }]` and
 `[image: /abs/path]` lines appended to `text` in both formats.
+
+### Retry delivery semantics (at-least-once + `Idempotency-Key`)
+
+`forwardWebhook()` retries transient failures — network/transport errors, HTTP
+`429` and HTTP `5xx` — up to `WEBHOOK_MAX_RETRIES` times (default `2` → up to
+3 total attempts; `0` disables retries; accepted values are the single digits
+`0..5`, enforced fail-closed at config load without trimming). Other `4xx`
+responses fail immediately without retry. Backoff is bounded exponential
+(`500ms * 2^attempt`, capped at `8s`).
+
+Delivery is **at-least-once**, not exactly-once: a request whose response was
+lost may already have been processed upstream, and the next retry (or a later
+Feishu redelivery) can arrive again. Every attempt for the same logical event
+carries the same stable `Idempotency-Key` request header:
+
+| Event | `Idempotency-Key` source |
+| --- | --- |
+| Inbound message (`im.message.receive_v1`) | `message_id` (falling back to `event_id`), e.g. `im.message.receive_v1:om_...` |
+| HITL card decision (`card.action.trigger`) | `request_id` + `event_id`, e.g. `card.action.trigger:req_...:evt_...` (falls back to `request_id` alone) |
+
+Receivers MUST deduplicate on `Idempotency-Key` to make side effects
+idempotent. When all inbound retries are exhausted without acknowledgement, the
+bridge releases that delivery's inbound dedupe keys so a later legitimate
+Feishu redelivery can still recover the message.
+
+Error messages and retry logs never include the full webhook URL, credentials,
+or secrets echoed in response bodies. The complete response body is scrubbed
+before the 300-character error snippet is truncated; redaction covers the full
+URL, every path fragment and query parameter value (including short tokens and
+raw/decoded percent-encoded forms), and URL userinfo username/password.
 
 The adapter can also be used programmatically:
 

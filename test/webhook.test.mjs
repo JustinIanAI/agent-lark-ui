@@ -500,3 +500,133 @@ test('webhook retry logs never leak the webhook URL or token', async () => {
   assert.equal(serialized.includes(url), false);
   assert.equal(serialized.includes('app-secret-value'), false);
 });
+
+test('forwardWebhook scrubs short query tokens (<6 chars) from echoed bodies', async () => {
+  const url = 'https://agent.example.com/hook?token=abc&sig=z9';
+  await assert.rejects(
+    forwardWebhook({
+      url,
+      payload: {},
+      maxRetries: 0,
+      fetchImpl: async () => errorResponse(400, 'echo abc and z9'),
+    }),
+    (error) => {
+      assert.ok(error instanceof WebhookError);
+      assert.equal(error.message.includes('abc'), false);
+      assert.equal(error.message.includes('z9'), false);
+      assert.match(error.message, /\[redacted\]/);
+      return true;
+    },
+  );
+});
+
+test('forwardWebhook scrubs raw and decoded percent-encoded query and path secrets', async () => {
+  const url =
+    'https://agent.example.com/api/hooks/secret%20path?token=a%2Fb%3Dc';
+  await assert.rejects(
+    forwardWebhook({
+      url,
+      payload: {},
+      maxRetries: 0,
+      fetchImpl: async () =>
+        errorResponse(
+          400,
+          'raw=a%2Fb%3Dc decoded=a/b=c pathraw=secret%20path pathdecoded=secret path',
+        ),
+    }),
+    (error) => {
+      assert.ok(error instanceof WebhookError);
+      for (const leaked of [
+        'a%2Fb%3Dc',
+        'a/b=c',
+        'secret%20path',
+        'secret path',
+      ]) {
+        assert.equal(
+          error.message.includes(leaked),
+          false,
+          `leaked ${leaked}`,
+        );
+      }
+      return true;
+    },
+  );
+});
+
+test('forwardWebhook scrubs URL userinfo username and password', async () => {
+  const url = 'https://user42:pass99@agent.example.com/hook/token';
+  await assert.rejects(
+    forwardWebhook({
+      url,
+      payload: {},
+      maxRetries: 0,
+      fetchImpl: async () => errorResponse(400, 'echo user42 and pass99'),
+    }),
+    (error) => {
+      assert.ok(error instanceof WebhookError);
+      assert.equal(error.message.includes('user42'), false);
+      assert.equal(error.message.includes('pass99'), false);
+      return true;
+    },
+  );
+});
+
+test('forwardWebhook scrubs secrets before truncating the 300-char error snippet', async () => {
+  const token = 'abcdefghijklmnop';
+  const url = `https://agent.example.com/hook?token=${token}`;
+  const body = `${'x'.repeat(295)}${token}tail`;
+  await assert.rejects(
+    forwardWebhook({
+      url,
+      payload: {},
+      maxRetries: 0,
+      fetchImpl: async () => errorResponse(500, body),
+    }),
+    (error) => {
+      assert.ok(error instanceof WebhookError);
+      // Truncating first would leave the "abcde" prefix of the token.
+      assert.equal(error.message.includes('abcde'), false);
+      assert.equal(error.message.includes(token), false);
+      return true;
+    },
+  );
+});
+
+test('forwardWebhook sends the same Idempotency-Key header on every retry attempt', async () => {
+  const headerSnapshots = [];
+  let attempts = 0;
+  const fetchImpl = async (url, options) => {
+    attempts += 1;
+    headerSnapshots.push({ ...options.headers });
+    if (attempts < 3) return errorResponse(503, 'down');
+    return okResponse(200);
+  };
+
+  const result = await forwardWebhook({
+    url: 'https://agent.example.com/hook/token',
+    payload: CARD_ACTION,
+    idempotencyKey: 'im.message.receive_v1:om_1',
+    fetchImpl,
+    sleep: async () => {},
+  });
+
+  assert.equal(result.status, 200);
+  assert.equal(headerSnapshots.length, 3);
+  for (const headers of headerSnapshots) {
+    assert.equal(headers['Idempotency-Key'], 'im.message.receive_v1:om_1');
+  }
+});
+
+test('forwardWebhook omits Idempotency-Key when no key is provided', async () => {
+  const headersSeen = [];
+  await forwardWebhook({
+    url: 'https://agent.example.com/hook/token',
+    payload: {},
+    fetchImpl: async (url, options) => {
+      headersSeen.push(options.headers);
+      return okResponse(200);
+    },
+  });
+  assert.equal(headersSeen.length, 1);
+  assert.equal('Idempotency-Key' in headersSeen[0], false);
+});

@@ -142,24 +142,99 @@ function scrub(text, secrets) {
   return value;
 }
 
+function addSecretForms(secrets, value) {
+  if (typeof value !== 'string' || value === '') return;
+  secrets.push(value);
+  try {
+    const decoded = decodeURIComponent(value);
+    if (decoded && decoded !== value) secrets.push(decoded);
+  } catch {
+    // Malformed percent-encoding: the raw form is still scrubbed.
+  }
+}
+
+function addQuerySecret(secrets, rawValue) {
+  if (typeof rawValue !== 'string' || rawValue === '') return;
+  secrets.push(rawValue);
+  try {
+    const decoded = decodeURIComponent(rawValue.replace(/\+/g, ' '));
+    if (decoded && decoded !== rawValue) secrets.push(decoded);
+  } catch {
+    // Malformed percent-encoding: the raw form is still scrubbed.
+  }
+}
+
 /**
- * Values that must never be echoed: the full URL plus token-like path
- * segments and query values, so a server echoing a token alone is scrubbed.
+ * Values that must never be echoed:
+ *   - the full URL and its raw percent-encoded forms;
+ *   - every non-empty path fragment (raw and decoded);
+ *   - every query parameter value, including short tokens (<6 chars), in
+ *     raw, percent-encoded and decoded forms;
+ *   - URL userinfo username / password (raw and decoded).
  */
 function redactionSecrets(url) {
-  const secrets = [String(url)];
+  const rawUrl = String(url);
+  const secrets = [];
+  if (rawUrl !== '') secrets.push(rawUrl);
   try {
-    const parsed = new URL(url);
+    const parsed = new URL(rawUrl);
+    addSecretForms(secrets, parsed.username);
+    addSecretForms(secrets, parsed.password);
+
+    // Raw userinfo from the original URL so percent-encoded forms are covered.
+    const authorityMatch = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]*)/.exec(rawUrl);
+    if (authorityMatch) {
+      const authority = authorityMatch[1];
+      const at = authority.lastIndexOf('@');
+      if (at !== -1) {
+        const userinfo = authority.slice(0, at);
+        const colon = userinfo.indexOf(':');
+        if (colon === -1) {
+          addSecretForms(secrets, userinfo);
+        } else {
+          addSecretForms(secrets, userinfo.slice(0, colon));
+          addSecretForms(secrets, userinfo.slice(colon + 1));
+        }
+      }
+    }
+
+    // Path fragments: both the URL parser's pathname and the raw path slice.
     for (const segment of parsed.pathname.split('/')) {
-      if (segment.length >= 6) secrets.push(segment);
+      addSecretForms(secrets, segment);
+    }
+    const rawPathMatch =
+      /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*(\/[^?#]*)?/.exec(rawUrl);
+    if (rawPathMatch && rawPathMatch[1]) {
+      for (const segment of rawPathMatch[1].split('/')) {
+        addSecretForms(secrets, segment);
+      }
+    }
+
+    // Query parameter values: raw pair values (with % and + forms) + parsed.
+    const queryStart = rawUrl.indexOf('?');
+    if (queryStart !== -1) {
+      const hashIndex = rawUrl.indexOf('#', queryStart);
+      const rawQuery = rawUrl.slice(
+        queryStart + 1,
+        hashIndex === -1 ? undefined : hashIndex,
+      );
+      for (const pair of rawQuery.split('&')) {
+        if (!pair) continue;
+        const eq = pair.indexOf('=');
+        if (eq === -1) continue;
+        addQuerySecret(secrets, pair.slice(eq + 1));
+      }
     }
     for (const value of parsed.searchParams.values()) {
-      if (value.length >= 6) secrets.push(value);
+      if (value !== '') secrets.push(value);
     }
   } catch {
     // Non-URL strings are still scrubbed as a whole.
   }
-  return secrets;
+
+  return Array.from(new Set(secrets))
+    .filter((secret) => secret.length > 0)
+    .sort((a, b) => b.length - a.length);
 }
 
 function describeFetchError(error, secrets) {
@@ -188,6 +263,7 @@ function describeFetchError(error, secrets) {
  * @param {number} [params.maxRetries] bounded retries for transient failures (0..5, default 2)
  * @param {number} [params.retryDelayMs] base backoff delay (default 500ms, exponential)
  * @param {(ms: number) => Promise<void> | void} [params.sleep] injectable delay for tests
+ * @param {string} [params.idempotencyKey] stable key sent as Idempotency-Key on every attempt
  * @param {typeof fetch} [params.fetchImpl]
  * @param {object} [params.logger]
  * @returns {Promise<{status: number, body: string}>}
@@ -201,6 +277,7 @@ export async function forwardWebhook({
   maxRetries,
   retryDelayMs,
   sleep = defaultSleep,
+  idempotencyKey,
   fetchImpl = globalThis.fetch,
   logger,
 }) {
@@ -218,6 +295,15 @@ export async function forwardWebhook({
   const body = formatWebhookPayload(payload, format, context);
   const serializedBody = JSON.stringify(body);
   const secrets = redactionSecrets(url);
+  const headers = {
+    'content-type': 'application/json',
+    'user-agent': 'agent-lark-ui/0.2.0',
+  };
+  const normalizedIdempotencyKey =
+    typeof idempotencyKey === 'string' ? idempotencyKey.trim() : '';
+  if (normalizedIdempotencyKey !== '') {
+    headers['Idempotency-Key'] = normalizedIdempotencyKey;
+  }
 
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     const isLastAttempt = attempt === retries;
@@ -226,10 +312,7 @@ export async function forwardWebhook({
     try {
       response = await fetchImpl(url, {
         method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'user-agent': 'agent-lark-ui/0.2.0',
-        },
+        headers,
         body: serializedBody,
         signal: AbortSignal.timeout(timeoutMs),
       });
@@ -258,10 +341,11 @@ export async function forwardWebhook({
       } catch {
         rawBody = '';
       }
-      const snippet = scrub(
-        String(rawBody).replace(/\s+/g, ' ').slice(0, MAX_ERROR_BODY),
-        secrets,
-      );
+      // Scrub the complete body BEFORE truncating so a secret crossing the
+      // 300-char boundary cannot leak a prefix.
+      const snippet = scrub(String(rawBody), secrets)
+        .replace(/\s+/g, ' ')
+        .slice(0, MAX_ERROR_BODY);
       const suffix = snippet ? `: ${snippet}` : '';
       const failure = new WebhookError(
         `Webhook returned HTTP ${status || 'unknown'}${suffix}`,

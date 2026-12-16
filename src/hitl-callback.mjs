@@ -196,7 +196,15 @@ export function createCardActionHandler({
   }) => {
     let delivery;
     try {
-      delivery = await forwardToWebhook(payload, { messageId, chatId });
+      const idempotencyKey =
+        typeof payload?.event_id === 'string' && payload.event_id
+          ? `card.action.trigger:${payload.request_id}:${payload.event_id}`
+          : `card.action.trigger:${payload.request_id}`;
+      delivery = await forwardToWebhook(payload, {
+        messageId,
+        chatId,
+        idempotencyKey,
+      });
     } catch (error) {
       delivery = { ok: false, error: error?.message ?? String(error) };
     }

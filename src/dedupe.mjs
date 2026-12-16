@@ -93,6 +93,28 @@ export class DedupeCache {
     return true;
   }
 
+  /**
+   * Remove a remembered key so a legitimate later redelivery is accepted.
+   * Returns true when a key was actually removed.
+   */
+  remove(key) {
+    if (typeof key !== 'string' || key === '') return false;
+    return this.#entries.delete(key);
+  }
+
+  /**
+   * Remove several keys (e.g. event_id + message_id after a failed forward).
+   * Returns the number of removed keys.
+   */
+  deleteMany(keys) {
+    if (!Array.isArray(keys)) return 0;
+    let removed = 0;
+    for (const key of keys) {
+      if (this.remove(key)) removed += 1;
+    }
+    return removed;
+  }
+
   clear() {
     this.#entries.clear();
   }

@@ -517,20 +517,64 @@ test('WEBHOOK_MAX_RETRIES defaults to 2 and accepts integers 0..5', (t) => {
     assert.equal(config.webhookMaxRetries, expected, raw);
   }
 
-  const blank = loadConfig({ env: { WEBHOOK_MAX_RETRIES: '   ' }, envFile });
-  assert.equal(blank.webhookMaxRetries, 2);
+  const empty = loadConfig({ env: { WEBHOOK_MAX_RETRIES: '' }, envFile });
+  assert.equal(empty.webhookMaxRetries, 2);
 });
 
-test('WEBHOOK_MAX_RETRIES rejects invalid, negative and excessive values fail-closed', (t) => {
+test('WEBHOOK_MAX_RETRIES rejects invalid, negative, excessive and whitespace-padded values fail-closed', (t) => {
   const dir = tempDir(t);
   const envFile = writeEnv(dir, BASE_ENV);
 
-  for (const raw of ['-1', '6', '100', 'abc', '1.5', '2x', '+2', '1e2']) {
+  for (const raw of [
+    '-1',
+    '6',
+    '100',
+    'abc',
+    '1.5',
+    '2x',
+    '+2',
+    '1e2',
+    '   ',
+    '\t',
+    ' 2 ',
+    '2 ',
+    ' 2',
+    '02',
+    '2\n',
+  ]) {
     assert.throws(
       () => loadConfig({ env: { WEBHOOK_MAX_RETRIES: raw }, envFile }),
       (error) =>
         error instanceof ConfigError && /WEBHOOK_MAX_RETRIES/.test(error.message),
-      `WEBHOOK_MAX_RETRIES=${raw}`,
+      `WEBHOOK_MAX_RETRIES=${JSON.stringify(raw)}`,
     );
   }
+
+  for (const fileContents of [
+    `${BASE_ENV}WEBHOOK_MAX_RETRIES= 2 \n`,
+    `${BASE_ENV}WEBHOOK_MAX_RETRIES=   \n`,
+    `${BASE_ENV}WEBHOOK_MAX_RETRIES= 02\n`,
+  ]) {
+    const file = writeEnv(dir, fileContents);
+    assert.throws(
+      () => loadConfig({ env: {}, envFile: file }),
+      (error) =>
+        error instanceof ConfigError && /WEBHOOK_MAX_RETRIES/.test(error.message),
+      JSON.stringify(fileContents),
+    );
+  }
+
+  const blankFile = writeEnv(dir, `${BASE_ENV}WEBHOOK_MAX_RETRIES=\n`);
+  assert.equal(
+    loadConfig({ env: {}, envFile: blankFile }).webhookMaxRetries,
+    2,
+  );
+  const commentedFile = writeEnv(
+    dir,
+    `${BASE_ENV}WEBHOOK_MAX_RETRIES=3 # retries\n`,
+  );
+  assert.equal(
+    loadConfig({ env: {}, envFile: commentedFile }).webhookMaxRetries,
+    3,
+  );
 });

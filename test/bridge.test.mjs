@@ -362,6 +362,64 @@ test('incoming handler retries a transient webhook failure before forwarding', a
   assert.deepEqual(delays, [500]);
 });
 
+test('incoming handler sends the same Idempotency-Key based on message_id on every retry', async () => {
+  const { logger } = captureLogger();
+  const headers = [];
+  let attempts = 0;
+  const fetchImpl = async (url, options) => {
+    attempts += 1;
+    headers.push({ ...options.headers });
+    if (attempts === 1) {
+      return { ok: false, status: 503, text: async () => 'down' };
+    }
+    return { ok: true, status: 202, text: async () => '' };
+  };
+  const handler = createIncomingHandler({
+    config: makeConfig({ webhookMaxRetries: 2 }),
+    logger,
+    fetchImpl,
+    sleep: async () => {},
+  });
+
+  const result = await handler(makeEvent());
+
+  assert.equal(result.status, 'forwarded');
+  assert.equal(headers.length, 2);
+  assert.equal(headers[0]['Idempotency-Key'], headers[1]['Idempotency-Key']);
+  assert.match(headers[0]['Idempotency-Key'], /om_1/);
+});
+
+test('incoming handler releases dedupe keys after final forward failure so redelivery recovers', async () => {
+  const { logger } = captureLogger();
+  let attempts = 0;
+  const fetchImpl = async () => {
+    attempts += 1;
+    if (attempts <= 2) {
+      return { ok: false, status: 503, text: async () => 'down' };
+    }
+    return { ok: true, status: 202, text: async () => '' };
+  };
+  const handler = createIncomingHandler({
+    config: makeConfig({ webhookMaxRetries: 1 }),
+    logger,
+    fetchImpl,
+    sleep: async () => {},
+  });
+
+  const first = await handler(makeEvent());
+  assert.equal(first.status, 'forward_failed');
+  assert.equal(attempts, 2);
+
+  // Feishu redelivers the same message under a new event_id.
+  const second = await handler(makeEvent({ event_id: 'evt_2' }));
+  assert.equal(second.status, 'forwarded');
+  assert.equal(attempts, 3);
+
+  const third = await handler(makeEvent({ event_id: 'evt_2' }));
+  assert.equal(third.status, 'duplicate');
+  assert.equal(attempts, 3);
+});
+
 test('logs never contain the app secret or full webhook URL', async () => {
   const { lines, logger } = captureLogger();
   const { fetchImpl } = makeFetch();

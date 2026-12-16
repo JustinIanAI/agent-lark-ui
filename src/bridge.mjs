@@ -222,6 +222,13 @@ export function createIncomingHandler({
       attachments,
     });
 
+    const inboundIdempotencyKey =
+      typeof payload.message_id === 'string' && payload.message_id
+        ? `im.message.receive_v1:${payload.message_id}`
+        : typeof data?.event_id === 'string' && data.event_id
+          ? `im.message.receive_v1:${data.event_id}`
+          : undefined;
+
     try {
       const result = await forwardWebhook({
         url: config.webhookUrl,
@@ -229,6 +236,7 @@ export function createIncomingHandler({
         format: config.webhookFormat ?? 'generic',
         timeoutMs: config.webhookTimeoutMs,
         maxRetries: config.webhookMaxRetries,
+        idempotencyKey: inboundIdempotencyKey,
         fetchImpl,
         sleep,
         logger,
@@ -244,6 +252,14 @@ export function createIncomingHandler({
       });
       return { status: 'forwarded', payload, httpStatus: result.status };
     } catch (error) {
+      // Every retry was exhausted without acknowledgement. Release this
+      // delivery's dedupe keys so Feishu's legitimate redelivery can recover
+      // the message instead of silently dropping it forever.
+      if (typeof dedupe?.deleteMany === 'function') {
+        dedupe.deleteMany(dedupeKeys);
+      } else if (typeof dedupe?.remove === 'function') {
+        for (const key of dedupeKeys) dedupe.remove(key);
+      }
       logger.error('Failed to forward Feishu message to webhook', {
         error,
         message_id: payload.message_id,
@@ -295,6 +311,17 @@ export async function startBridge({
   });
 
   const forwardCardAction = async (payload, context = {}) => {
+    const fallbackIdempotencyKey =
+      typeof payload?.request_id === 'string' && payload.request_id
+        ? typeof payload.event_id === 'string' && payload.event_id
+          ? `card.action.trigger:${payload.request_id}:${payload.event_id}`
+          : `card.action.trigger:${payload.request_id}`
+        : undefined;
+    const idempotencyKey =
+      typeof context?.idempotencyKey === 'string' &&
+      context.idempotencyKey.trim() !== ''
+        ? context.idempotencyKey
+        : fallbackIdempotencyKey;
     try {
       await forwardWebhook({
         url: config.webhookUrl,
@@ -303,6 +330,7 @@ export async function startBridge({
         context,
         timeoutMs: config.webhookTimeoutMs,
         maxRetries: config.webhookMaxRetries,
+        idempotencyKey,
         fetchImpl,
         logger,
       });

@@ -259,6 +259,20 @@ test('fast-ACK payload carries every agent_hitl_v1 field and passes message cont
   assert.deepEqual(forwardedContexts[0], {
     messageId: 'om_card_1',
     chatId: 'oc_chat_1',
+    idempotencyKey: 'card.action.trigger:req_choice_1:evt_card_action_1',
+  });
+});
+
+test('card action context falls back to request_id when event_id is absent', async (t) => {
+  const { handler, forwardedContexts } = setup(t);
+  const response = await handler(cardActionEvent({ eventId: '' }));
+  assertStrictFeishuResponse(response);
+  await handler.waitForIdle();
+
+  assert.deepEqual(forwardedContexts[0], {
+    messageId: 'om_card_1',
+    chatId: 'oc_chat_1',
+    idempotencyKey: 'card.action.trigger:req_choice_1',
   });
 });
 

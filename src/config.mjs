@@ -17,7 +17,6 @@ import { fileURLToPath } from 'node:url';
 
 import {
   DEFAULT_WEBHOOK_MAX_RETRIES,
-  MAX_WEBHOOK_MAX_RETRIES,
   WEBHOOK_FORMATS,
 } from './adapters/webhook.mjs';
 
@@ -237,21 +236,60 @@ function parsePositiveInt(raw, fallback, label) {
   return parsed;
 }
 
-function parseBoundedInt(raw, fallback, { min, max, label }) {
-  const value = String(raw ?? '').trim();
-  if (value === '') return fallback;
-  if (!/^\d+$/.test(value)) {
+function parseWebhookMaxRetries(raw) {
+  if (raw === '') return DEFAULT_WEBHOOK_MAX_RETRIES;
+  if (!/^[0-5]$/.test(raw)) {
     throw new ConfigError(
-      `${label} must be an integer between ${min} and ${max}.`,
+      'WEBHOOK_MAX_RETRIES must be an integer between 0 and 5 (single digit 0-5, no surrounding whitespace).',
     );
   }
-  const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
-    throw new ConfigError(
-      `${label} must be an integer between ${min} and ${max}.`,
-    );
+  return Number(raw);
+}
+
+/**
+ * Read a key's value straight from the env file text without trimming, so
+ * strict validators can reject whitespace-padded values (e.g. " 2 ").
+ * Inline comments and matching quotes follow parseEnvFile semantics.
+ */
+function readRawEnvFileValue(contents, targetKey) {
+  let found;
+  for (const rawLine of String(contents ?? '').split(/\r?\n/)) {
+    let line = rawLine.replace(/^\s+/, '');
+    if (!line || line.trim() === '' || line.startsWith('#')) continue;
+    if (line.startsWith('export ')) {
+      line = line.slice('export '.length).replace(/^\s+/, '');
+    }
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    if (line.slice(0, eq).trim() !== targetKey) continue;
+    let value = line.slice(eq + 1);
+    const startTrimmed = value.replace(/^\s+/, '');
+    const endTrimmed = startTrimmed.replace(/\s+$/, '');
+    const quoted =
+      endTrimmed.length >= 2 &&
+      ((endTrimmed.startsWith('"') && endTrimmed.endsWith('"')) ||
+        (endTrimmed.startsWith("'") && endTrimmed.endsWith("'")));
+    if (quoted) {
+      value = endTrimmed.slice(1, -1);
+    } else {
+      const comment = value.search(/\s#/);
+      if (comment !== -1) value = value.slice(0, comment);
+    }
+    found = value;
   }
-  return parsed;
+  return found;
+}
+
+function resolveWebhookMaxRetries(env, fileContents) {
+  const envValue = env.WEBHOOK_MAX_RETRIES;
+  if (envValue !== undefined && String(envValue) !== '') {
+    return parseWebhookMaxRetries(String(envValue));
+  }
+  const fileValue = readRawEnvFileValue(fileContents, 'WEBHOOK_MAX_RETRIES');
+  if (fileValue === undefined || fileValue === '') {
+    return DEFAULT_WEBHOOK_MAX_RETRIES;
+  }
+  return parseWebhookMaxRetries(fileValue);
 }
 
 /**
@@ -285,9 +323,10 @@ export function loadConfig({
     existsSync,
   });
 
-  const fileVars = resolvedEnvFile
-    ? parseEnvFile(readFileSync(resolvedEnvFile, 'utf8'))
-    : {};
+  const fileContents = resolvedEnvFile
+    ? readFileSync(resolvedEnvFile, 'utf8')
+    : '';
+  const fileVars = fileContents ? parseEnvFile(fileContents) : {};
 
   const raw = (key) => {
     const fromEnv = env[key];
@@ -380,15 +419,7 @@ export function loadConfig({
   );
   const logLevel = parseLogLevel(raw('LOG_LEVEL'));
 
-  const webhookMaxRetries = parseBoundedInt(
-    raw('WEBHOOK_MAX_RETRIES'),
-    DEFAULT_WEBHOOK_MAX_RETRIES,
-    {
-      min: 0,
-      max: MAX_WEBHOOK_MAX_RETRIES,
-      label: 'WEBHOOK_MAX_RETRIES',
-    },
-  );
+  const webhookMaxRetries = resolveWebhookMaxRetries(env, fileContents);
 
   const hitlStoreRaw = getAny(['AGENT_HITL_STORE', 'FEISHU_HITL_STORE']).trim();
   const hitlStorePath = path.resolve(

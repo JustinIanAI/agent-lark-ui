@@ -29,13 +29,20 @@ the message immediately on a transient network blip (`fetch failed`,
 
 **What.** `forwardWebhook()` now retries transient failures up to
 `WEBHOOK_MAX_RETRIES` times (default `2`, i.e. 3 total attempts; `0` disables
-retries; accepted range `0..5`, invalid values fail closed at config load).
-Backoff is bounded exponential (`500ms * 2^attempt`, capped at `8s`).
+retries; accepted digits `0..5` with strict no-whitespace validation at config
+load). Backoff is bounded exponential (`500ms * 2^attempt`, capped at `8s`).
 Network/transport errors, HTTP `429`, and HTTP `5xx` are retried; other `4xx`
 responses (`400`, `401`, `403`, `404`, ...) fail immediately without retry.
-Retry logs include the scrubbed error and HTTP status only — never the
-`appSecret` or the full webhook URL. `forwardWebhook` accepts injectable
-`sleep` / `retryDelayMs` / `maxRetries` for deterministic tests.
+Delivery is at-least-once: every attempt for the same logical event carries a
+stable `Idempotency-Key` header (inbound messages from `message_id`/`event_id`;
+HITL card decisions from `request_id`/`event_id`), so receivers should
+deduplicate on that key. Inbound dedupe keys are released after final forward
+failure so a later legitimate Feishu redelivery can recover the message.
+Retry logs and errors never expose the `appSecret`, full webhook URL, URL
+userinfo, short/percent-encoded query tokens or secrets crossing the 300-char
+error-snippet boundary (the full body is scrubbed before truncation).
+`forwardWebhook` accepts injectable `sleep` / `retryDelayMs` / `maxRetries` for
+deterministic tests.
 
 ### Tests
 

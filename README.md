@@ -27,7 +27,7 @@ inside Feishu/Lark chat is still painful in practice:
 | **Squashed desktop & mobile buttons** — side-by-side columns clip long labels on desktop, and Mobile buttons ellipsize single-line text after ~14–16 CJK chars. | Three-tier adaptive layout: A1 `row_split` whenever any option has a `description` or a label > 28 visual units (left multi-line markdown `weight: 4` + right short `width: "default"` button, `hr` separated); otherwise `<= 2` short labels (`<= 20` units) use one horizontal flow `column_set`; `3–4` options or labels 21–28 units stack as direct `width: "fill"` buttons; `> 4` options use a `select_static` form. |
 | **Wide / long tables** — Card 2.0 tables overflow horizontally on Mobile, and long explanations get truncated or cramped. | Fail-closed `TableSpec` renderer with three tiers: `native_table` for `<= 5` columns whose cells are all `<= 32` visual units with no newline (authentic Card 2.0 `table` + colored `options` pills); `kv_cards` for long/newline cells (per-row markdown blocks separated by `hr`, zero horizontal scroll, zero truncation); `wide_fallback` for `> 5` columns (optional pre-uploaded zoomable `wide_image` + metadata note, or an honest notice followed by full per-row summaries). |
 | **`200672` callback timeouts** — Feishu kills card callbacks after ~3s if the handler awaits slow work. | The callback handler **fast-ACKs synchronously** (<50ms) with a locked processing card and delivers to your webhook in the background. |
-| **Double clicks & duplicate deliveries** — race conditions cause duplicate actions. | Atomic store transitions (`pending → processing → resolved / pending`), event dedupe and a single-winner `beginProcessing` guarantee one delivery per decision. |
+| **Double clicks, duplicates & transient delivery failures** — race conditions cause duplicate actions, and network blips can drop or duplicate webhook delivery. | Atomic store transitions (`pending → processing → resolved / pending`), event dedupe and a single-winner `beginProcessing` prevent duplicate decision submissions. Transport retries are **at-least-once** with a stable `Idempotency-Key` header (derived from `message_id`/`event_id` for inbound messages and `request_id`/`event_id` for card decisions), so your webhook can deduplicate safely. |
 | **CLI / bridge state desync** — a one-shot CLI sends a card, the resident bridge never sees it. | `HitlRequestStore` hot-syncs from disk using an inode/size/mtime fingerprint, merging requests written by other processes. |
 | **Agent-runtime lock-in** | Generic structured webhook payloads by default, with an optional `orca-inbound` adapter for pick-field automations. |
 
@@ -350,10 +350,25 @@ Set `AGENT_WEBHOOK_FORMAT`:
 - Inbound messages with downloaded images include `attachments: [{ type,
   image_key, path, bytes, ext }]` alongside `text` lines like
   `[image: /abs/path/file.png]`; both formats carry them.
-- Transient delivery failures (network/transport errors, HTTP `429` and HTTP
-  `5xx`) are retried with bounded exponential backoff (`WEBHOOK_MAX_RETRIES`,
-  default `2` → up to 3 attempts). Other `4xx` responses fail immediately
-  without retry.
+- **At-least-once delivery with retries**: transient failures (network/transport
+  errors, HTTP `429` and HTTP `5xx`) are retried with bounded exponential
+  backoff (`WEBHOOK_MAX_RETRIES`, default `2` → up to 3 total attempts; `0`
+  disables retries, accepted range `0..5`). Other `4xx` responses fail
+  immediately without retry.
+- Every attempt for the same logical event carries the same stable
+  `Idempotency-Key` request header — inbound messages derive it from
+  `message_id`/`event_id`; HITL card actions derive it from
+  `request_id`/`event_id`. Because a retry is sent after an unacknowledged
+  attempt, a logical event may be delivered more than once; receivers MUST
+  deduplicate on `Idempotency-Key`.
+- Inbound `im.message.receive_v1` dedupe keys are released when all retries are
+  exhausted without acknowledgement, so a subsequent legitimate Feishu
+  redelivery can still recover the message. Card-action failures roll the
+  request back to `pending` and restore a retryable card.
+- Error messages and retry logs never include the full webhook URL, credentials
+  or raw error-body secrets: the full response body is scrubbed before the
+  300-character snippet is truncated, covering short query tokens,
+  percent-encoded path/query forms and URL userinfo.
 
 ## Configuration
 

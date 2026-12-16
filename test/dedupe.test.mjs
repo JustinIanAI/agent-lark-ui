@@ -63,3 +63,21 @@ test('constructor rejects invalid bounds', () => {
   assert.throws(() => new DedupeCache({ maxEntries: 0 }), RangeError);
   assert.throws(() => new DedupeCache({ maxEntries: 1.5 }), RangeError);
 });
+
+test('remove and deleteMany release recorded keys without touching others', () => {
+  const dedupe = new DedupeCache({ now: () => 0 });
+
+  assert.equal(dedupe.checkAndAddMany(['event:evt_1', 'message:om_1']), true);
+  assert.equal(dedupe.checkAndAddMany(['event:evt_2', 'message:om_2']), true);
+
+  assert.equal(dedupe.remove('event:evt_1'), true);
+  assert.equal(dedupe.remove('event:missing'), false);
+  assert.equal(dedupe.has('event:evt_1'), false);
+  // The sibling message key is still recorded until explicitly deleted.
+  assert.equal(dedupe.checkAndAddMany(['message:om_1']), false);
+
+  assert.equal(dedupe.deleteMany(['message:om_1', 'none', '', null]), 1);
+  assert.equal(dedupe.checkAndAddMany(['event:evt_1', 'message:om_1']), true);
+  // Unrelated keys remain deduplicated.
+  assert.equal(dedupe.checkAndAddMany(['event:evt_2', 'message:om_2']), false);
+});

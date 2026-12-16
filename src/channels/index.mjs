@@ -140,16 +140,26 @@ function normalizeCapabilities(id, capabilities) {
   ) {
     fail(`Channel "${id}" capabilities.card_schema must be a non-empty string.`);
   }
-  if (
-    !Array.isArray(capabilities.protocols) ||
-    capabilities.protocols.length === 0 ||
-    capabilities.protocols.some(
-      (protocol) => typeof protocol !== 'string' || protocol.trim() === '',
-    )
-  ) {
+  const protocols = capabilities.protocols;
+  if (!Array.isArray(protocols) || protocols.length === 0) {
     fail(
       `Channel "${id}" capabilities.protocols must be a non-empty string array.`,
     );
+  }
+  const normalizedProtocols = [];
+  for (let index = 0; index < protocols.length; index += 1) {
+    if (!Object.prototype.hasOwnProperty.call(protocols, index)) {
+      fail(
+        `Channel "${id}" capabilities.protocols must not contain sparse holes.`,
+      );
+    }
+    const protocol = protocols[index];
+    if (typeof protocol !== 'string' || protocol.trim() === '') {
+      fail(
+        `Channel "${id}" capabilities.protocols must contain non-empty strings only.`,
+      );
+    }
+    normalizedProtocols.push(protocol);
   }
   if (!isPlainObject(capabilities.features)) {
     fail(`Channel "${id}" capabilities.features must be a plain object.`);
@@ -178,7 +188,7 @@ function normalizeCapabilities(id, capabilities) {
     display_name: capabilities.display_name,
     interface_version: capabilities.interface_version,
     card_schema: capabilities.card_schema,
-    protocols: [...capabilities.protocols],
+    protocols: normalizedProtocols,
     features,
   });
 }

@@ -18,9 +18,17 @@ import {
   HITL_PROTOCOL,
   validateDecisionRequest,
 } from '../hitl-protocol.mjs';
+import {
+  generateCandidate,
+  isSafeHttpUrlValue,
+  pickCandidate,
+  pickSafeUrl,
+  safeText,
+} from './example-safe.mjs';
 import { TemplateValidationError } from './pr-review.mjs';
 import {
   normalizeTemplateSecrets,
+  sanitizeProtocolDiagnostic,
   sanitizeTemplateDiagnostic,
   sanitizeTemplatePayload,
   sanitizeTemplateText,
@@ -1141,14 +1149,18 @@ function validateInternal(rawInput, secrets = []) {
   const probeResult = validateDecisionRequest(probe);
   if (!probeResult.ok) {
     for (const entry of probeResult.errors) {
-      const field =
-        typeof entry.path === 'string' && entry.path.startsWith('$.')
-          ? entry.path.slice(2)
-          : entry.path;
+      const diagnostic = sanitizeProtocolDiagnostic(entry);
       const topField =
-        typeof field === 'string' ? field.split('.')[0].split('[')[0] : field;
+        diagnostic.field === '$'
+          ? '$'
+          : diagnostic.field.split('.')[0].split('[')[0];
       errors.push(
-        errorEntry(field, entry.code, entry.message, protocolHint(topField)),
+        errorEntry(
+          diagnostic.field,
+          diagnostic.code,
+          diagnostic.why,
+          protocolHint(topField),
+        ),
       );
     }
   }
@@ -1201,14 +1213,18 @@ function validateInternal(rawInput, secrets = []) {
   if (!protocolResult.ok) {
     const protocolErrors = [];
     for (const entry of protocolResult.errors) {
-      const field =
-        typeof entry.path === 'string' && entry.path.startsWith('$.')
-          ? entry.path.slice(2)
-          : entry.path;
+      const diagnostic = sanitizeProtocolDiagnostic(entry);
       const topField =
-        typeof field === 'string' ? field.split('.')[0].split('[')[0] : field;
+        diagnostic.field === '$'
+          ? '$'
+          : diagnostic.field.split('.')[0].split('[')[0];
       protocolErrors.push(
-        errorEntry(field, entry.code, entry.message, protocolHint(topField)),
+        errorEntry(
+          diagnostic.field,
+          diagnostic.code,
+          diagnostic.why,
+          protocolHint(topField),
+        ),
       );
     }
     return {
@@ -1745,17 +1761,386 @@ export const TECH_DECISION_MINIMAL_EXAMPLE = deepFreeze({
   ],
 });
 
+function safeTechIdentifier(secrets, seeds, pattern, maxLength, prefix) {
+  return (
+    pickCandidate(seeds, secrets, { pattern, maxLength }) ??
+    generateCandidate(
+      {
+        pattern,
+        alphabet: 'abcdefghijklmnopqrstuvwxyz0123456789',
+        length: Math.min(24, maxLength),
+        minLength: 1,
+        maxLength,
+        prefix,
+      },
+      secrets,
+    ) ??
+    seeds[0]
+  );
+}
+
+function ensureTechText(container, field, max, secrets, candidates) {
+  const value = container[field];
+  if (
+    typeof value === 'string' &&
+    value.trim() !== '' &&
+    value.length <= max &&
+    !CONTROL_CHAR_RE.test(value)
+  ) {
+    return;
+  }
+  const safe = safeText(secrets, candidates);
+  if (safe) container[field] = safe.slice(0, max);
+  else if (typeof value === 'string') container[field] = value.slice(0, max);
+}
+
+function safeAlternativeName(secrets, used, index) {
+  const seeds = [
+    `Alternative ${String.fromCharCode(65 + (index % 26))}`,
+    `Option ${String.fromCharCode(65 + (index % 26))}`,
+  ];
+  for (const seed of seeds) {
+    if (
+      seed.trim() !== '' &&
+      seed.length <= MAX_ALT_NAME &&
+      !SINGLE_LINE_CONTROL_RE.test(seed) &&
+      !used.has(seed.trim()) &&
+      pickCandidate([seed], secrets, { maxLength: MAX_ALT_NAME }) !== null
+    ) {
+      return seed.trim();
+    }
+  }
+  const generated =
+    generateCandidate(
+      {
+        alphabet: 'abcdefghijklmnopqrstuvwxyz',
+        length: Math.min(16, MAX_ALT_NAME),
+        minLength: 1,
+        maxLength: MAX_ALT_NAME,
+      },
+      secrets,
+    ) ?? `Option${index + 1}`;
+  let candidate = generated;
+  let suffix = 1;
+  while (used.has(candidate) && candidate.length < MAX_ALT_NAME) {
+    candidate = `${generated.slice(0, MAX_ALT_NAME - String(suffix).length)}${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
+}
+
+function repairTechStringList(container, field, maxItems, maxItem, secrets, fallbackText) {
+  let list = container[field];
+  if (!Array.isArray(list) || list.length === 0) {
+    list = [safeText(secrets, [fallbackText, 'Safe detail.']) ?? 'Safe detail.'];
+  }
+  const repaired = [];
+  for (let index = 0; index < list.length && repaired.length < maxItems; index += 1) {
+    const item = list[index];
+    if (
+      typeof item === 'string' &&
+      item.trim() !== '' &&
+      item.length <= maxItem &&
+      !SINGLE_LINE_CONTROL_RE.test(item)
+    ) {
+      repaired.push(item);
+    } else {
+      const safe =
+        safeText(secrets, [fallbackText, 'Safe detail.']) ?? 'Safe detail.';
+      repaired.push(safe.slice(0, maxItem));
+    }
+  }
+  if (repaired.length === 0) {
+    const safe =
+      safeText(secrets, [fallbackText, 'Safe detail.']) ?? 'Safe detail.';
+    repaired.push(safe.slice(0, maxItem));
+  }
+  container[field] = repaired;
+}
+
+function ensureTechOptionalText(container, field, max, secrets) {
+  if (container[field] === undefined) return;
+  const value = container[field];
+  if (
+    typeof value === 'string' &&
+    value.trim() !== '' &&
+    value.length <= max &&
+    !SINGLE_LINE_CONTROL_RE.test(value)
+  ) {
+    return;
+  }
+  const safe = safeText(secrets, ['Sanitized detail.', 'Safe detail.', 'Details omitted.']);
+  if (safe) container[field] = safe.slice(0, max);
+  else delete container[field];
+}
+
+function buildFallbackTechExample(secrets) {
+  const first = safeAlternativeName(secrets, new Set(), 0);
+  const second = safeAlternativeName(secrets, new Set([first]), 1);
+  return {
+    request_id: safeTechIdentifier(
+      secrets,
+      ['req_safe_example', 'req_example_001', 'req_tech_example'],
+      REQUEST_ID_RE,
+      MAX_REQUEST_ID,
+      'req',
+    ),
+    source_bot:
+      safeText(secrets, ['tech-lead', 'safe-bot', 'review-bot']) ?? 'bot',
+    decision: {
+      id: safeTechIdentifier(
+        secrets,
+        ['TD-001', 'TD-101', 'TD-EXAMPLE', 'DECISION-001'],
+        REQUEST_ID_RE,
+        MAX_DECISION_ID,
+        'TD',
+      ),
+      title:
+        safeText(secrets, [
+          'Sanitized design decision',
+          'Technical decision approval',
+          'Safe decision title',
+        ]) ?? 'Design decision',
+      revision: safeTechIdentifier(
+        secrets,
+        ['v1.0', 'rev-1', 'revision-1'],
+        REQUEST_ID_RE,
+        MAX_DECISION_REVISION,
+        'rev',
+      ),
+    },
+    problem_statement:
+      safeText(secrets, [
+        'Sanitized problem statement.',
+        'Safe problem statement.',
+        'Details omitted.',
+      ]) ?? 'Safe content.',
+    alternatives: [
+      {
+        name: first,
+        summary:
+          safeText(secrets, ['Sanitized summary.', 'Safe summary.']) ??
+          'Safe summary.',
+        pros: [
+          safeText(secrets, ['Safe benefit.', 'Sanitized benefit.']) ??
+            'Safe detail.',
+        ],
+        cons: [
+          safeText(secrets, ['Safe trade-off.', 'Sanitized trade-off.']) ??
+            'Safe detail.',
+        ],
+      },
+      {
+        name: second,
+        summary:
+          safeText(secrets, ['Sanitized summary.', 'Safe summary.']) ??
+          'Safe summary.',
+        pros: [
+          safeText(secrets, ['Safe benefit.', 'Sanitized benefit.']) ??
+            'Safe detail.',
+        ],
+        cons: [
+          safeText(secrets, ['Safe trade-off.', 'Sanitized trade-off.']) ??
+            'Safe detail.',
+        ],
+      },
+    ],
+    recommended_option: first,
+    recommendation_rationale:
+      safeText(secrets, [
+        'Sanitized recommendation rationale.',
+        'Safe rationale.',
+        'Details omitted.',
+      ]) ?? 'Safe content.',
+    reversibility:
+      safeText(secrets, [
+        'Sanitized reversibility statement.',
+        'Safe reversibility.',
+        'Details omitted.',
+      ]) ?? 'Safe content.',
+  };
+}
+
+function repairTechDecisionExample(sanitized, secrets) {
+  if (!isPlainObject(sanitized)) return buildFallbackTechExample(secrets);
+  if (
+    typeof sanitized.request_id !== 'string' ||
+    !REQUEST_ID_RE.test(sanitized.request_id) ||
+    SINGLE_LINE_CONTROL_RE.test(sanitized.request_id)
+  ) {
+    sanitized.request_id = safeTechIdentifier(
+      secrets,
+      ['req_safe_example', 'req_example_001', 'req_tech_example'],
+      REQUEST_ID_RE,
+      MAX_REQUEST_ID,
+      'req',
+    );
+  }
+  if (!isPlainObject(sanitized.decision)) return buildFallbackTechExample(secrets);
+  const decision = sanitized.decision;
+  if (
+    typeof decision.id !== 'string' ||
+    !REQUEST_ID_RE.test(decision.id) ||
+    SINGLE_LINE_CONTROL_RE.test(decision.id)
+  ) {
+    decision.id = safeTechIdentifier(
+      secrets,
+      ['TD-001', 'TD-101', 'TD-EXAMPLE', 'DECISION-001'],
+      REQUEST_ID_RE,
+      MAX_DECISION_ID,
+      'TD',
+    );
+  }
+  if (
+    typeof decision.title !== 'string' ||
+    decision.title.trim() === '' ||
+    decision.title.length > MAX_DECISION_TITLE ||
+    SINGLE_LINE_CONTROL_RE.test(decision.title)
+  ) {
+    decision.title =
+      safeText(secrets, [
+        'Sanitized design decision',
+        'Technical decision approval',
+        'Safe decision title',
+      ]) ?? 'Design decision';
+  }
+  if (decision.revision !== undefined) {
+    if (
+      typeof decision.revision !== 'string' ||
+      !REQUEST_ID_RE.test(decision.revision) ||
+      SINGLE_LINE_CONTROL_RE.test(decision.revision)
+    ) {
+      decision.revision = safeTechIdentifier(
+        secrets,
+        ['v1.0', 'rev-1', 'revision-1'],
+        REQUEST_ID_RE,
+        MAX_DECISION_REVISION,
+        'rev',
+      );
+    }
+  }
+  if (decision.url !== undefined && !isSafeHttpUrlValue(decision.url, secrets)) {
+    const safeUrl = pickSafeUrl(secrets);
+    if (safeUrl) decision.url = safeUrl;
+    else delete decision.url;
+  }
+
+  ensureTechText(
+    sanitized,
+    'problem_statement',
+    MAX_PROBLEM,
+    secrets,
+    ['Sanitized problem statement.', 'Safe problem statement.', 'Details omitted.'],
+  );
+
+  if (!Array.isArray(sanitized.alternatives)) {
+    return buildFallbackTechExample(secrets);
+  }
+  const usedNames = new Set();
+  sanitized.alternatives.forEach((alt, index) => {
+    if (!isPlainObject(alt)) return;
+    let name = alt.name;
+    if (
+      typeof name !== 'string' ||
+      name.trim() === '' ||
+      name.length > MAX_ALT_NAME ||
+      SINGLE_LINE_CONTROL_RE.test(name)
+    ) {
+      name = safeAlternativeName(secrets, usedNames, index);
+    } else {
+      const trimmed = name.trim();
+      if (usedNames.has(trimmed)) {
+        name = safeAlternativeName(secrets, usedNames, index);
+      } else {
+        name = trimmed;
+      }
+    }
+    alt.name = name;
+    usedNames.add(name);
+    repairTechStringList(
+      alt,
+      'pros',
+      MAX_ALT_ITEMS,
+      MAX_ALT_ITEM,
+      secrets,
+      'Safe benefit.',
+    );
+    repairTechStringList(
+      alt,
+      'cons',
+      MAX_ALT_ITEMS,
+      MAX_ALT_ITEM,
+      secrets,
+      'Safe trade-off.',
+    );
+    ensureTechOptionalText(alt, 'summary', MAX_ALT_SUMMARY, secrets);
+    ensureTechOptionalText(alt, 'cost', MAX_ALT_RISK_COST, secrets);
+    ensureTechOptionalText(alt, 'risk', MAX_ALT_RISK_COST, secrets);
+  });
+
+  const names = sanitized.alternatives
+    .filter((alt) => isPlainObject(alt) && typeof alt.name === 'string')
+    .map((alt) => alt.name.trim());
+  const currentRecommendation =
+    typeof sanitized.recommended_option === 'string'
+      ? sanitized.recommended_option.trim()
+      : '';
+  if (
+    typeof sanitized.recommended_option !== 'string' ||
+    sanitized.recommended_option.length > MAX_ALT_NAME ||
+    SINGLE_LINE_CONTROL_RE.test(sanitized.recommended_option) ||
+    currentRecommendation === '' ||
+    !names.includes(currentRecommendation)
+  ) {
+    sanitized.recommended_option = names[0] ?? 'Alternative A';
+  } else {
+    sanitized.recommended_option = currentRecommendation;
+  }
+
+  ensureTechText(
+    sanitized,
+    'recommendation_rationale',
+    MAX_RECOMMENDATION,
+    secrets,
+    ['Sanitized recommendation rationale.', 'Safe rationale.', 'Details omitted.'],
+  );
+  ensureTechText(
+    sanitized,
+    'reversibility',
+    MAX_REVERSIBILITY,
+    secrets,
+    ['Sanitized reversibility statement.', 'Safe reversibility.', 'Details omitted.'],
+  );
+  return sanitized;
+}
+
+function sanitizeTechDecisionExample(example, secrets) {
+  const secretList = normalizeTemplateSecrets(secrets);
+  let sanitized = sanitizeTemplatePayload(
+    JSON.parse(JSON.stringify(example)),
+    secretList,
+  );
+  sanitized = repairTechDecisionExample(sanitized, secretList);
+  if (validateInternal(sanitized, []).ok) return sanitized;
+  const fallback = buildFallbackTechExample(secretList);
+  if (validateInternal(fallback, []).ok) return fallback;
+  return sanitized;
+}
+
 export function getTechDecisionSchema(context = {}) {
   const secrets = contextSecrets(context);
-  return sanitizeTemplatePayload(
-    {
-      template: TECH_DECISION_TEMPLATE,
-      schema_version: TECH_DECISION_SCHEMA_VERSION,
-      json_schema: JSON.parse(JSON.stringify(TECH_DECISION_JSON_SCHEMA)),
-      minimal_example: JSON.parse(JSON.stringify(TECH_DECISION_MINIMAL_EXAMPLE)),
-    },
-    secrets,
-  );
+  return {
+    template: sanitizeTemplateText(TECH_DECISION_TEMPLATE, secrets),
+    schema_version: sanitizeTemplateText(TECH_DECISION_SCHEMA_VERSION, secrets),
+    json_schema: sanitizeTemplatePayload(
+      JSON.parse(JSON.stringify(TECH_DECISION_JSON_SCHEMA)),
+      secrets,
+    ),
+    minimal_example: sanitizeTechDecisionExample(
+      JSON.parse(JSON.stringify(TECH_DECISION_MINIMAL_EXAMPLE)),
+      secrets,
+    ),
+  };
 }
 
 export const techDecisionTemplate = Object.freeze({

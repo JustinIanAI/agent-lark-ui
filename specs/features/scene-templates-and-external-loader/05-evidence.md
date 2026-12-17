@@ -3,8 +3,10 @@
 - **Feature**: `scene-templates-and-external-loader`
 - **Status**: Phase 0 spec-anchor evidence captured (Round 3 exact-head review
   revision committed); **Slice 1 built-in scene templates implemented and
-  verified (PR #8)**; Slice 2 external loader **NOT STARTED**; frozen
-  00-context..04-contract capsule remains byte-identical to `origin/main`
+  verified (PR #8)**; PR #8 Round 1 review findings F1–F4 **fixed and verified
+  on `feat/scene-templates-slice1-builtins`**; Slice 2 external loader
+  **NOT STARTED**; frozen 00-context..04-contract capsule remains
+  byte-identical to `origin/main`
 - **Branch (Phase 0 historical)**: `feat/scene-templates-external-loader-spec`
 - **Branch (Slice 1)**: `feat/scene-templates-slice1-builtins` (base
   `a1c861efe172e7031ca8b464461e8cd9aa377268` = `origin/main` after PR #7)
@@ -291,3 +293,65 @@ These results were observed on the staged Slice 1 working tree before the PR #8
 commit; the exact pushed `headRefOid` is recorded in the PR #8 body and the
 `worker_done` report (a file cannot contain its own commit object hash). Slice 2
 verification remains pending; no Slice 2 commands or claims are made here.
+
+### 5.2 PR #8 Round 1 exact-head review fixes (F1–F4)
+
+Codex Round 1 review of `df0b67a71bf041e0941aa76c50bee5010740c537`
+(`#issuecomment-7812583798`) returned `REQUEST_CHANGES` with four findings.
+All four were closed via strict TDD: `test/template-round1-review.test.mjs`
+was added first and failed red before the implementation changes, then passed
+green after them (4/4 tests).
+
+- **F1 (P1) — structured URL secret re-emission**: `sanitizeTemplateUrl`
+  now runs a bounded configured-secret reconciliation after every URL
+  serialization and after converting `[REDACTED]` to URL-safe `REDACTED`
+  (`reconcileUrlSecrets`). If no secret-free legal URL representation is
+  stable, it fails closed to a secret-free non-URL marker instead of emitting
+  a value containing an active secret. Control-character early returns also
+  re-check marker overlap and fail closed.
+- **F2 (P2) — C0/C1 bypass through URL canonicalization**: controls are
+  checked after configured-secret scrubbing and before any URL parsing
+  (`sanitizeTemplateUrl` and `parseHttpUrlStrict`), so CR/LF/TAB are not
+  stripped, NUL/C1 are not percent-encoded into clean URLs, and the value
+  remains rejectable by downstream single-line validation. Covered for
+  `contract.url`, `decision.url`, `pr.url`, and `review.url`.
+- **F3 (P2) — protocol diagnostic echo**: `sanitizeProtocolDiagnostic`
+  normalizes protocol paths against the declared schema grammar, folds
+  unknown/raw nested key suffixes and dynamic row cell names to the
+  containing declared object path (`images[0]`, `options[0]`, `tables[0]`,
+  `tables[0].columns[0]`, `tables[0].rows[0]`, `tables[0].wide_image`), and
+  replaces value-derived messages (`DUPLICATE_OPTION_ID`,
+  `DUPLICATE_COLUMN_NAME`, `INVALID_TABLE`/TableSpec, `MISSING_OPTIONS`)
+  with fixed value-free diagnostics. Wired into `contract-change`,
+  `tech-decision`, and `pr-review`; `pr-review` nested template unknown-key
+  diagnostics now also report only the containing object path.
+- **F4 (P2) — secret-sanitized `getSchema()` examples failed compile**:
+  built-in `getSchema()` sanitizes wrapper fields/JSON Schema/example
+  component-wise (so active secrets matching wrapper key names such as
+  `example` cannot remove `minimal_example`) and repairs constrained
+  `minimal_example` fields with schema/validator-legal secret-free
+  placeholders (`src/templates/example-safe.mjs` plus per-template repair
+  and fallback builders), verifying the sanitized example compiles. Tests
+  cover `contract-change`, `tech-decision`, and `pr-review` across 11
+  realistic secret cases plus compile with and without the active-secret
+  context; clean `getSchema()` outputs remain byte-identical (Skill drift
+  tests pass).
+
+Round 1 final verification results observed on the staged fixed tree:
+
+| Check | Command | Observed result | Status |
+|---|---|---|---|
+| Full test suite | `npm test` | exit `0`; `tests 595`, `suites 0`, `pass 595`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0` | PASS |
+| Leak scan | `npm run check:leaks` | exit `0`; `123 files scanned, 123 tracked, 0 findings` | PASS |
+| Pack contents | `npm pack --dry-run --json` | exit `0`; `agent-lark-ui-0.6.1.tgz`, `61` files, `specs/` entries `0`; includes `src/templates/example-safe.mjs`; tests excluded | PASS |
+| LoopX doctor | `/private/tmp/loopx-flow-v124/bin/loopx-flow doctor` | exit `0`; 1 non-blocking `branch_protection_check_v0` warning; `[i] Doctor 完成（1 项环境告警）` | PASS |
+| LoopX L0 pre-review | `/private/tmp/loopx-flow-v124/bin/loopx-flow pre-review --l0-only --json` | exit `0`; `ok: true`, `status: "passed"`, `affected: ["packaging-and-onboarding"]`, `violations: []` | PASS |
+| Frozen 00-04 zero diff | `git diff --exit-code origin/main -- specs/features/scene-templates-and-external-loader/{00-context,01-decisions,02-design,03-tasks,04-contract}.md` | exit `0`, empty diff | PASS |
+| Contract hash | `shasum -a 256 specs/features/scene-templates-and-external-loader/04-contract.md` | `d8d084a62e7bf0ece7abfc5db5d431bb2ee2c9e7b6b1b06966e579090c11c0c4` | PASS |
+| Registry integrity | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` | PASS |
+| Version invariants | `package.json`, `package-lock.json`, `MCP_SERVER_VERSION` | all `0.6.1` | PASS |
+| Slice 2 boundary | source/CLI/MCP diff review | no external loader, `--template-file`, `--templates-dir`, or `AGENT_LARK_TEMPLATES_DIR` implementation added | PASS |
+
+The pushed exact `headRefOid` for these Round 1 fixes is recorded in the
+PR #8 body and the `worker_done` report (a file cannot contain its own commit
+object hash). Slice 2 remains unimplemented and unverified.

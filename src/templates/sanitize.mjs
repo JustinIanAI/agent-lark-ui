@@ -81,6 +81,10 @@ function splitPair(pair) {
 
 function parseHttpUrlStrict(value) {
   if (typeof value !== 'string' || value.length === 0) return null;
+  // WHATWG URL silently strips CR/LF/TAB and percent-encodes some controls.
+  // Reject any single-line control before parsing so malformed values can
+  // never canonicalize into apparently clean URLs.
+  if (SINGLE_LINE_CONTROL_RE.test(value)) return null;
   if (value.trim() !== value) return null;
   try {
     const url = new URL(value);
@@ -272,6 +276,64 @@ export function sanitizeTemplateText(value, secrets) {
   return text;
 }
 
+const FAIL_CLOSED_URL_MARKERS = Object.freeze([
+  REDACTED,
+  '[REMOVED]',
+  '[FILTERED]',
+  '[BLOCKED]',
+  '[MASKED]',
+  '[X]',
+  '#',
+]);
+
+function safeFailClosedUrlMarker(secretList) {
+  for (const candidate of FAIL_CLOSED_URL_MARKERS) {
+    if (!SINGLE_LINE_CONTROL_RE.test(candidate) &&
+        scrubConfiguredSecrets(candidate, secretList) === candidate) {
+      return candidate;
+    }
+  }
+  for (const char of ['#', '*', '-', '_', '~']) {
+    if (scrubConfiguredSecrets(char, secretList) === char) return char;
+  }
+  return '#';
+}
+
+function reconcileUrlSecrets(text, secretList, initiallyTouched) {
+  let current = text;
+  let sawSecretEffect = initiallyTouched === true;
+  for (let pass = 0; pass < 5; pass += 1) {
+    const scrubbed = scrubConfiguredSecrets(current, secretList);
+    if (scrubbed !== current) {
+      sawSecretEffect = true;
+      current = scrubbed;
+      continue;
+    }
+    if (sawSecretEffect && current.includes(REDACTED)) {
+      const converted = current.split(REDACTED).join(URL_SAFE_REDACTED);
+      if (scrubConfiguredSecrets(converted, secretList) === converted) {
+        return { ok: true, value: converted };
+      }
+      current = converted;
+      continue;
+    }
+    return { ok: true, value: current };
+  }
+  return { ok: false, value: current };
+}
+
+function failClosedUrlValue(original, secretList) {
+  const fallback = sanitizeTemplateText(original, secretList);
+  if (
+    fallback.length > 0 &&
+    !SINGLE_LINE_CONTROL_RE.test(fallback) &&
+    scrubConfiguredSecrets(fallback, secretList) === fallback
+  ) {
+    return fallback;
+  }
+  return safeFailClosedUrlMarker(secretList);
+}
+
 /**
  * Structured URL domain sanitizer. Only valid http:// or https:// values stay
  * in this domain; anything else falls back to the full free-text pipeline.
@@ -280,18 +342,50 @@ export function sanitizeTemplateUrl(value, secrets) {
   const secretList = normalizeTemplateSecrets(secrets);
   const original = asText(value);
   const configured = scrubConfiguredSecrets(original, secretList);
-  const safeMarker =
-    configured === original
-      ? configured
-      : configured.split(REDACTED).join(URL_SAFE_REDACTED);
-  const parsed = parseHttpUrlStrict(safeMarker);
-  if (!parsed || parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+  // Inspect controls after the configured-secret scrub and before any URL
+  // parsing/serialization so canonicalization cannot strip or encode them into
+  // an apparently clean value. Returning the scrubbed value keeps the control
+  // visible to downstream single-line validation, which rejects it fail-closed.
+  if (SINGLE_LINE_CONTROL_RE.test(configured)) {
+    // Scrubbing may itself have inserted a marker that contains a configured
+    // secret (for example secret "RED" inside "[REDACTED]"). Fail closed to a
+    // secret-free marker rather than re-emitting that value.
+    if (scrubConfiguredSecrets(configured, secretList) !== configured) {
+      return safeFailClosedUrlMarker(secretList);
+    }
+    return configured;
+  }
+  const initiallyTouched = configured !== original;
+  const prepared = reconcileUrlSecrets(
+    configured,
+    secretList,
+    initiallyTouched,
+  );
+  if (!prepared.ok) return failClosedUrlValue(original, secretList);
+  const parsed = parseHttpUrlStrict(prepared.value);
+  if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
     return sanitizeTemplateText(original, secretList);
   }
-  if (!urlContainsUnsafe(safeMarker, 1)) {
-    return safeMarker;
+  if (!urlContainsUnsafe(prepared.value, 1)) {
+    if (scrubConfiguredSecrets(prepared.value, secretList) !== prepared.value) {
+      return failClosedUrlValue(original, secretList);
+    }
+    return prepared.value;
   }
-  return sanitizeHttpUrl(safeMarker, 1);
+  const rewritten = sanitizeHttpUrl(prepared.value, 1);
+  const finalized = reconcileUrlSecrets(
+    rewritten,
+    secretList,
+    initiallyTouched,
+  );
+  if (!finalized.ok) return failClosedUrlValue(original, secretList);
+  if (
+    !parseHttpUrlStrict(finalized.value) ||
+    scrubConfiguredSecrets(finalized.value, secretList) !== finalized.value
+  ) {
+    return failClosedUrlValue(original, secretList);
+  }
+  return finalized.value;
 }
 
 /**
@@ -350,6 +444,191 @@ export function sanitizeTemplateDiagnostic(
   text = text.replace(ALL_CONTROL_RE, ' ').trim();
   if (text.length > limit) text = truncateSafely(text, limit);
   return text;
+}
+
+const PROTOCOL_ROOT_FIELDS = Object.freeze({
+  request_id: 'scalar',
+  source_bot: 'scalar',
+  goal_id: 'scalar',
+  item_id: 'scalar',
+  kind: 'scalar',
+  title: 'scalar',
+  summary: 'scalar',
+  detail_markdown: 'scalar',
+  urgency: 'scalar',
+  expires_at: 'scalar',
+  allow_input: 'scalar',
+  options: 'optionsArray',
+  images: 'imagesArray',
+  tables: 'tablesArray',
+  subject_id: 'scalar',
+  subject_revision: 'scalar',
+});
+const PROTOCOL_OPTION_FIELDS = Object.freeze({
+  id: 'scalar',
+  label: 'scalar',
+  style: 'scalar',
+  payload: 'scalar',
+  description: 'scalar',
+  button_label: 'scalar',
+});
+const PROTOCOL_IMAGE_FIELDS = Object.freeze({
+  img_key: 'scalar',
+  alt: 'scalar',
+});
+const PROTOCOL_TABLE_FIELDS = Object.freeze({
+  title: 'scalar',
+  page_size: 'scalar',
+  row_height: 'scalar',
+  mode: 'scalar',
+  wide_image: 'wideImage',
+  columns: 'columnsArray',
+  rows: 'rowsArray',
+});
+const PROTOCOL_WIDE_IMAGE_FIELDS = Object.freeze({
+  img_key: 'scalar',
+  alt: 'scalar',
+});
+const PROTOCOL_COLUMN_FIELDS = Object.freeze({
+  name: 'scalar',
+  display_name: 'scalar',
+  data_type: 'scalar',
+  width: 'scalar',
+  horizontal_align: 'scalar',
+});
+const PROTOCOL_ARRAY_FIELDS = Object.freeze({
+  options: { targetState: 'optionsItem', targetFields: PROTOCOL_OPTION_FIELDS },
+  images: { targetState: 'imagesItem', targetFields: PROTOCOL_IMAGE_FIELDS },
+  tables: { targetState: 'tablesItem', targetFields: PROTOCOL_TABLE_FIELDS },
+  columns: { targetState: 'columnItem', targetFields: PROTOCOL_COLUMN_FIELDS },
+  rows: { targetState: 'rowItem', targetFields: null },
+});
+const PROTOCOL_OBJECT_FIELDS = Object.freeze({
+  wideImage: PROTOCOL_WIDE_IMAGE_FIELDS,
+});
+
+function protocolFieldSpec(value) {
+  if (value === 'scalar') return { scalar: true };
+  if (value.endsWith('Array')) return { array: true };
+  return { fields: PROTOCOL_OBJECT_FIELDS[value] ?? null };
+}
+
+/**
+ * Fold a protocol diagnostic path to the longest declared schema prefix.
+ * Unknown/raw key segments (including arbitrary strings containing dots or
+ * punctuation) are dropped rather than echoed; dynamic table row cell column
+ * names collapse to the containing row object.
+ */
+function normalizeProtocolDiagnosticPath(path) {
+  if (typeof path !== 'string' || !path.startsWith('$.')) return '$';
+  const source = path.slice(2);
+  const rootMatch = /^[A-Za-z_][A-Za-z0-9_]*/.exec(source);
+  if (!rootMatch) return '$';
+  const rootField = rootMatch[0];
+  if (!Object.prototype.hasOwnProperty.call(PROTOCOL_ROOT_FIELDS, rootField)) {
+    return '$';
+  }
+  let output = rootField;
+  let lastFieldContainer = '$';
+  let lastTokenWasField = false;
+  let pos = rootMatch[0].length;
+  let fields = null;
+  let pendingArray = null;
+  let pendingScalar = false;
+  let spec = protocolFieldSpec(PROTOCOL_ROOT_FIELDS[rootField]);
+  if (spec.scalar) {
+    pendingScalar = true;
+  } else if (spec.array) {
+    pendingArray = rootField;
+  } else {
+    fields = spec.fields;
+  }
+  while (pos < source.length) {
+    if (source[pos] === '.') {
+      if (!fields) break;
+      const match = /^\.([A-Za-z_][A-Za-z0-9_]*)/.exec(source.slice(pos));
+      if (!match) break;
+      const name = match[1];
+      if (!Object.prototype.hasOwnProperty.call(fields, name)) break;
+      lastFieldContainer = output;
+      lastTokenWasField = true;
+      const fieldSpec = protocolFieldSpec(fields[name]);
+      if (fieldSpec.scalar) {
+        pendingScalar = true;
+        fields = null;
+        pendingArray = null;
+      } else if (fieldSpec.array) {
+        pendingArray = name;
+        fields = null;
+        pendingScalar = false;
+      } else {
+        fields = fieldSpec.fields;
+        pendingArray = null;
+        pendingScalar = false;
+      }
+      output += `.${name}`;
+      pos += match[0].length;
+      continue;
+    }
+    if (source[pos] === '[') {
+      if (!pendingArray) break;
+      const match = /^\[(\d+)\]/.exec(source.slice(pos));
+      if (!match) break;
+      const arraySpec = PROTOCOL_ARRAY_FIELDS[pendingArray];
+      output += `[${match[1]}]`;
+      pos += match[0].length;
+      pendingArray = null;
+      pendingScalar = false;
+      lastTokenWasField = false;
+      fields = arraySpec?.targetFields ?? null;
+      continue;
+    }
+    break;
+  }
+  if (
+    pos < source.length &&
+    lastTokenWasField &&
+    lastFieldContainer !== '$'
+  ) {
+    // A remaining suffix means a raw key that began with a declared field
+    // name (for example `alt.private`); fold back to its containing object.
+    output = lastFieldContainer;
+  }
+  return pendingScalar || output.length > 0 ? output : '$';
+}
+
+function safeProtocolDiagnosticMessage(entry) {
+  const code = typeof entry?.code === 'string' ? entry.code : '';
+  const message = typeof entry?.message === 'string' ? entry.message : '';
+  // Only protocol messages that interpolate raw input appear here; replace
+  // them with fixed value-free diagnostics.
+  if (code === 'DUPLICATE_OPTION_ID' || code === 'DUPLICATE_COLUMN_NAME') {
+    return 'must be unique';
+  }
+  if (code === 'INVALID_TABLE' || message.startsWith('TableSpec validation failed:')) {
+    return 'is not a valid TableSpec';
+  }
+  if (code === 'MISSING_OPTIONS') {
+    return 'options is required for this kind';
+  }
+  return message.length > 0 ? message : 'is invalid';
+}
+
+/**
+ * Convert a `validateDecisionRequest`/TableSpec diagnostic into a no-echo
+ * template diagnostic fragment. The returned `field` has no leading `$.`.
+ */
+export function sanitizeProtocolDiagnostic(entry) {
+  const field = normalizeProtocolDiagnosticPath(entry?.path);
+  const code =
+    typeof entry?.code === 'string' && entry.code.length > 0
+      ? entry.code
+      : 'INVALID_TEMPLATE_INPUT';
+  return {
+    field,
+    code,
+    why: safeProtocolDiagnosticMessage(entry),
+  };
 }
 
 function isPlainPayloadObject(value) {

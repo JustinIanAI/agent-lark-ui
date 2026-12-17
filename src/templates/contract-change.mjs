@@ -18,9 +18,17 @@ import {
   HITL_PROTOCOL,
   validateDecisionRequest,
 } from '../hitl-protocol.mjs';
+import {
+  generateCandidate,
+  isSafeHttpUrlValue,
+  pickCandidate,
+  pickSafeUrl,
+  safeText,
+} from './example-safe.mjs';
 import { TemplateValidationError } from './pr-review.mjs';
 import {
   normalizeTemplateSecrets,
+  sanitizeProtocolDiagnostic,
   sanitizeTemplateDiagnostic,
   sanitizeTemplatePayload,
   sanitizeTemplateText,
@@ -849,14 +857,18 @@ function validateInternal(rawInput, secrets = []) {
   const probeResult = validateDecisionRequest(probe);
   if (!probeResult.ok) {
     for (const entry of probeResult.errors) {
-      const field =
-        typeof entry.path === 'string' && entry.path.startsWith('$.')
-          ? entry.path.slice(2)
-          : entry.path;
+      const diagnostic = sanitizeProtocolDiagnostic(entry);
       const topField =
-        typeof field === 'string' ? field.split('.')[0].split('[')[0] : field;
+        diagnostic.field === '$'
+          ? '$'
+          : diagnostic.field.split('.')[0].split('[')[0];
       errors.push(
-        errorEntry(field, entry.code, entry.message, protocolHint(topField)),
+        errorEntry(
+          diagnostic.field,
+          diagnostic.code,
+          diagnostic.why,
+          protocolHint(topField),
+        ),
       );
     }
   }
@@ -910,14 +922,18 @@ function validateInternal(rawInput, secrets = []) {
   if (!protocolResult.ok) {
     const protocolErrors = [];
     for (const entry of protocolResult.errors) {
-      const field =
-        typeof entry.path === 'string' && entry.path.startsWith('$.')
-          ? entry.path.slice(2)
-          : entry.path;
+      const diagnostic = sanitizeProtocolDiagnostic(entry);
       const topField =
-        typeof field === 'string' ? field.split('.')[0].split('[')[0] : field;
+        diagnostic.field === '$'
+          ? '$'
+          : diagnostic.field.split('.')[0].split('[')[0];
       protocolErrors.push(
-        errorEntry(field, entry.code, entry.message, protocolHint(topField)),
+        errorEntry(
+          diagnostic.field,
+          diagnostic.code,
+          diagnostic.why,
+          protocolHint(topField),
+        ),
       );
     }
     return {
@@ -1363,17 +1379,233 @@ export const CONTRACT_CHANGE_MINIMAL_EXAMPLE = deepFreeze({
     'Revert the Slice 1 template registration and docs commit; no store migration is required.',
 });
 
+function safeContractIdentifier(secrets, seeds, pattern, maxLength, prefix) {
+  return (
+    pickCandidate(seeds, secrets, { pattern, maxLength }) ??
+    generateCandidate(
+      {
+        pattern,
+        alphabet: 'abcdefghijklmnopqrstuvwxyz0123456789',
+        length: Math.min(24, maxLength),
+        minLength: 1,
+        maxLength,
+        prefix,
+      },
+      secrets,
+    ) ??
+    seeds[0]
+  );
+}
+
+function safeContractRevision(secrets) {
+  return safeContractIdentifier(
+    secrets,
+    [
+      '0123456789abcdef0123456789abcdef',
+      'fedcba9876543210fedcba9876543210',
+      'abcdefabcdefabcdefabcdefabcdefab',
+    ],
+    REVISION_RE,
+    64,
+    'abc123',
+  );
+}
+
+function ensureContractExampleText(container, field, max, secrets, candidates) {
+  const value = container[field];
+  if (
+    typeof value === 'string' &&
+    value.trim() !== '' &&
+    value.length <= max &&
+    !CONTROL_CHAR_RE.test(value)
+  ) {
+    return;
+  }
+  const safe = safeText(secrets, candidates);
+  if (safe) {
+    container[field] = safe.slice(0, max);
+  } else if (typeof value === 'string') {
+    container[field] = value.slice(0, max);
+  }
+}
+
+function buildFallbackContractExample(secrets) {
+  return {
+    request_id: safeContractIdentifier(
+      secrets,
+      ['req_safe_example', 'req_example_001', 'req_contract_example'],
+      REQUEST_ID_RE,
+      MAX_REQUEST_ID,
+      'req',
+    ),
+    source_bot:
+      safeText(secrets, ['contract-writer', 'safe-bot', 'review-bot']) ??
+      'bot',
+    contract: {
+      project: safeContractIdentifier(
+        secrets,
+        [
+          'example/project',
+          'sample/project',
+          'repo/service',
+          'acme/service',
+        ],
+        PROJECT_RE,
+        MAX_PROJECT,
+        'example/',
+      ),
+      feature: safeContractIdentifier(
+        secrets,
+        ['example-feature', 'sample-feature', 'feature', 'sample'],
+        FEATURE_RE,
+        MAX_FEATURE,
+        'feature',
+      ),
+      title:
+        safeText(secrets, [
+          'Sanitized contract change',
+          'Contract change approval',
+          'Safe contract title',
+        ]) ?? 'Contract title',
+      revision: safeContractRevision(secrets),
+    },
+    locked_decisions:
+      safeText(secrets, [
+        'Sanitized minimal example.',
+        'Safe approved decisions.',
+        'Details omitted.',
+      ]) ?? 'Safe content.',
+    scope_impact:
+      safeText(secrets, [
+        'Sanitized scope impact.',
+        'No unsafe impact details.',
+        'Safe scope.',
+      ]) ?? 'Safe content.',
+  };
+}
+
+function repairContractChangeExample(sanitized, secrets) {
+  if (!isPlainObject(sanitized)) return buildFallbackContractExample(secrets);
+  if (
+    typeof sanitized.request_id !== 'string' ||
+    SINGLE_LINE_CONTROL_RE.test(sanitized.request_id) ||
+    !REQUEST_ID_RE.test(sanitized.request_id)
+  ) {
+    sanitized.request_id = safeContractIdentifier(
+      secrets,
+      ['req_safe_example', 'req_example_001', 'req_contract_example'],
+      REQUEST_ID_RE,
+      MAX_REQUEST_ID,
+      'req',
+    );
+  }
+  if (!isPlainObject(sanitized.contract)) return buildFallbackContractExample(secrets);
+  const contract = sanitized.contract;
+  if (
+    typeof contract.project !== 'string' ||
+    SINGLE_LINE_CONTROL_RE.test(contract.project) ||
+    !PROJECT_RE.test(contract.project)
+  ) {
+    contract.project = safeContractIdentifier(
+      secrets,
+      ['example/project', 'sample/project', 'repo/service', 'acme/service'],
+      PROJECT_RE,
+      MAX_PROJECT,
+      'example/',
+    );
+  }
+  if (
+    typeof contract.feature !== 'string' ||
+    SINGLE_LINE_CONTROL_RE.test(contract.feature) ||
+    !FEATURE_RE.test(contract.feature)
+  ) {
+    contract.feature = safeContractIdentifier(
+      secrets,
+      ['example-feature', 'sample-feature', 'feature', 'sample'],
+      FEATURE_RE,
+      MAX_FEATURE,
+      'feature',
+    );
+  }
+  if (
+    typeof contract.title !== 'string' ||
+    contract.title.trim() === '' ||
+    contract.title.length > MAX_TITLE ||
+    SINGLE_LINE_CONTROL_RE.test(contract.title)
+  ) {
+    contract.title =
+      safeText(secrets, [
+        'Sanitized contract change',
+        'Contract change approval',
+        'Safe contract title',
+      ]) ?? 'Contract title';
+  }
+  if (
+    typeof contract.revision !== 'string' ||
+    SINGLE_LINE_CONTROL_RE.test(contract.revision) ||
+    !REVISION_RE.test(contract.revision)
+  ) {
+    contract.revision = safeContractRevision(secrets);
+  }
+  if (contract.path !== undefined) {
+    if (
+      typeof contract.path !== 'string' ||
+      contract.path.trim() === '' ||
+      contract.path.length > MAX_PATH ||
+      SINGLE_LINE_CONTROL_RE.test(contract.path)
+    ) {
+      delete contract.path;
+    }
+  }
+  if (contract.url !== undefined && !isSafeHttpUrlValue(contract.url, secrets)) {
+    const safeUrl = pickSafeUrl(secrets);
+    if (safeUrl) contract.url = safeUrl;
+    else delete contract.url;
+  }
+  ensureContractExampleText(
+    sanitized,
+    'locked_decisions',
+    MAX_LOCKED_DECISIONS,
+    secrets,
+    ['Sanitized minimal example.', 'Safe approved decisions.', 'Details omitted.'],
+  );
+  ensureContractExampleText(
+    sanitized,
+    'scope_impact',
+    MAX_SCOPE_IMPACT,
+    secrets,
+    ['Sanitized scope impact.', 'No unsafe impact details.', 'Safe scope.'],
+  );
+  return sanitized;
+}
+
+function sanitizeContractChangeExample(example, secrets) {
+  const secretList = normalizeTemplateSecrets(secrets);
+  let sanitized = sanitizeTemplatePayload(
+    JSON.parse(JSON.stringify(example)),
+    secretList,
+  );
+  sanitized = repairContractChangeExample(sanitized, secretList);
+  if (validateInternal(sanitized, []).ok) return sanitized;
+  const fallback = buildFallbackContractExample(secretList);
+  if (validateInternal(fallback, []).ok) return fallback;
+  return sanitized;
+}
+
 export function getContractChangeSchema(context = {}) {
   const secrets = contextSecrets(context);
-  return sanitizeTemplatePayload(
-    {
-      template: CONTRACT_CHANGE_TEMPLATE,
-      schema_version: CONTRACT_CHANGE_SCHEMA_VERSION,
-      json_schema: JSON.parse(JSON.stringify(CONTRACT_CHANGE_JSON_SCHEMA)),
-      minimal_example: JSON.parse(JSON.stringify(CONTRACT_CHANGE_MINIMAL_EXAMPLE)),
-    },
-    secrets,
-  );
+  return {
+    template: sanitizeTemplateText(CONTRACT_CHANGE_TEMPLATE, secrets),
+    schema_version: sanitizeTemplateText(CONTRACT_CHANGE_SCHEMA_VERSION, secrets),
+    json_schema: sanitizeTemplatePayload(
+      JSON.parse(JSON.stringify(CONTRACT_CHANGE_JSON_SCHEMA)),
+      secrets,
+    ),
+    minimal_example: sanitizeContractChangeExample(
+      JSON.parse(JSON.stringify(CONTRACT_CHANGE_MINIMAL_EXAMPLE)),
+      secrets,
+    ),
+  };
 }
 
 export const contractChangeTemplate = Object.freeze({

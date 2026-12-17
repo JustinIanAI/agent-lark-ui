@@ -20,7 +20,15 @@ import {
   validateDecisionRequest,
 } from '../hitl-protocol.mjs';
 import {
+  generateCandidate,
+  isSafeHttpUrlValue,
+  pickCandidate,
+  pickSafeUrl,
+  safeText,
+} from './example-safe.mjs';
+import {
   normalizeTemplateSecrets,
+  sanitizeProtocolDiagnostic,
   sanitizeTemplateDiagnostic,
   sanitizeTemplatePayload,
   sanitizeTemplateText,
@@ -425,7 +433,7 @@ function validatePr(pr, missing, errors) {
     if (!allowed.includes(key)) {
       errors.push(
         errorEntry(
-          `pr.${key}`,
+          'pr',
           'UNKNOWN_FIELD',
           'is not part of pr-review.pr',
           `Allowed pr fields: ${allowed.join(', ')}.`,
@@ -604,7 +612,7 @@ function validateCiStatus(ci, missing, errors) {
     if (!allowed.includes(key)) {
       errors.push(
         errorEntry(
-          `ci_status.${key}`,
+          'ci_status',
           'UNKNOWN_FIELD',
           'is not part of ci_status',
           'Allowed ci_status fields: state, summary.',
@@ -658,7 +666,7 @@ function validateReview(review, errors) {
     if (!allowed.includes(key)) {
       errors.push(
         errorEntry(
-          `review.${key}`,
+          'review',
           'UNKNOWN_FIELD',
           'is not part of review',
           `Allowed review fields: ${allowed.join(', ')}.`,
@@ -816,7 +824,7 @@ function validateChecks(checks, errors) {
       if (!allowed.includes(key)) {
         errors.push(
           errorEntry(
-            `${prefix}.${key}`,
+            prefix,
             'UNKNOWN_FIELD',
             'is not part of a check',
             `Allowed check fields: ${allowed.join(', ')}.`,
@@ -1183,23 +1191,26 @@ function validateInternal(rawInput, secrets = []) {
   const protocolErrors = [];
   if (!protocolResult.ok) {
     for (const entry of protocolResult.errors) {
-      const field =
-        typeof entry.path === 'string' && entry.path.startsWith('$.')
-          ? entry.path.slice(2)
-          : entry.path;
+      const diagnostic = sanitizeProtocolDiagnostic(entry);
+      const field = diagnostic.field;
       if (
         field === 'options' ||
-        (typeof field === 'string' &&
-          (field.startsWith('options.') || field.startsWith('options[')))
+        field.startsWith('options.') ||
+        field.startsWith('options[')
       ) {
         protocolMissing.push(
-          missingEntry(field, entry.message, protocolHint('options')),
+          missingEntry(field, diagnostic.why, protocolHint('options')),
         );
       } else {
         const topField =
-          typeof field === 'string' ? field.split('.')[0].split('[')[0] : field;
+          field === '$' ? '$' : field.split('.')[0].split('[')[0];
         protocolErrors.push(
-          errorEntry(field, entry.code, entry.message, protocolHint(topField)),
+          errorEntry(
+            field,
+            diagnostic.code,
+            diagnostic.why,
+            protocolHint(topField),
+          ),
         );
       }
     }
@@ -1647,6 +1658,225 @@ export const PR_REVIEW_MINIMAL_EXAMPLE = deepFreeze({
   },
 });
 
+function safePrIdentifier(secrets, seeds, pattern, maxLength, prefix) {
+  return (
+    pickCandidate(seeds, secrets, { pattern, maxLength }) ??
+    generateCandidate(
+      {
+        pattern,
+        alphabet: 'abcdefghijklmnopqrstuvwxyz0123456789',
+        length: Math.min(24, maxLength),
+        minLength: 1,
+        maxLength,
+        prefix,
+      },
+      secrets,
+    ) ??
+    seeds[0]
+  );
+}
+
+function safePrHeadSha(secrets) {
+  const pattern = HEAD_SHA_RE;
+  return (
+    pickCandidate(
+      [
+        '0123456789abcdef0123456789abcdef01234567',
+        'fedcba9876543210fedcba9876543210fedcba98',
+        'abcdef0123456789abcdef0123456789abcdef01',
+      ],
+      secrets,
+      { pattern, maxLength: 40 },
+    ) ??
+    generateCandidate(
+      {
+        pattern,
+        alphabet: '0123456789abcdef',
+        length: 40,
+        minLength: 7,
+        maxLength: 40,
+      },
+      secrets,
+    ) ??
+    '0123456789abcdef0123456789abcdef01234567'
+  );
+}
+
+function ensurePrText(
+  container,
+  field,
+  max,
+  secrets,
+  candidates,
+  { singleLine = true } = {},
+) {
+  const value = container[field];
+  const controlRe = singleLine ? SINGLE_LINE_CONTROL_RE : CONTROL_CHAR_RE;
+  if (
+    typeof value === 'string' &&
+    value.trim() !== '' &&
+    value.length <= max &&
+    !controlRe.test(value)
+  ) {
+    return;
+  }
+  const safe = safeText(secrets, candidates);
+  if (safe) container[field] = safe.slice(0, max);
+  else if (typeof value === 'string') container[field] = value.slice(0, max);
+}
+
+function safePrCiState(secrets) {
+  return (
+    pickCandidate(PR_CI_STATES, secrets, { maxLength: 32 }) ?? 'failed'
+  );
+}
+
+function buildFallbackPrExample(secrets) {
+  return {
+    request_id: safePrIdentifier(
+      secrets,
+      ['req_safe_example', 'req_example_001', 'req_pr_example'],
+      REQUEST_ID_RE,
+      128,
+      'req',
+    ),
+    source_bot:
+      safeText(secrets, ['pr-reviewer', 'safe-bot', 'review-bot']) ?? 'bot',
+    pr: {
+      repo:
+        safeText(secrets, [
+          'example/repository',
+          'sample/project',
+          'repo/service',
+          'owner/name',
+        ]) ?? 'example/repository',
+      number: 1,
+      title:
+        safeText(secrets, [
+          'Sanitized pull request review',
+          'Pull request approval',
+          'Safe review title',
+        ]) ?? 'Review title',
+      url: pickSafeUrl(secrets) ?? 'https://example.test/pull/1',
+      head_sha: safePrHeadSha(secrets),
+    },
+    verdict_summary:
+      safeText(secrets, [
+        'Sanitized review summary.',
+        'Safe review summary.',
+        'Details omitted.',
+      ]) ?? 'Safe content.',
+    ci_status: {
+      state: safePrCiState(secrets),
+      summary:
+        safeText(secrets, [
+          'Sanitized CI status summary.',
+          'Safe CI summary.',
+          'Details omitted.',
+        ]) ?? 'Safe content.',
+    },
+  };
+}
+
+function repairPrReviewExample(sanitized, secrets) {
+  if (!isPlainObject(sanitized)) return buildFallbackPrExample(secrets);
+  if (
+    typeof sanitized.request_id !== 'string' ||
+    !REQUEST_ID_RE.test(sanitized.request_id) ||
+    SINGLE_LINE_CONTROL_RE.test(sanitized.request_id)
+  ) {
+    sanitized.request_id = safePrIdentifier(
+      secrets,
+      ['req_safe_example', 'req_example_001', 'req_pr_example'],
+      REQUEST_ID_RE,
+      128,
+      'req',
+    );
+  }
+  if (
+    typeof sanitized.source_bot !== 'string' ||
+    sanitized.source_bot.trim() === '' ||
+    sanitized.source_bot.length > 64 ||
+    SINGLE_LINE_CONTROL_RE.test(sanitized.source_bot)
+  ) {
+    sanitized.source_bot =
+      safeText(secrets, ['pr-reviewer', 'safe-bot', 'review-bot']) ?? 'bot';
+  }
+  if (!isPlainObject(sanitized.pr)) return buildFallbackPrExample(secrets);
+  const pr = sanitized.pr;
+  if (
+    typeof pr.repo !== 'string' ||
+    pr.repo.trim() === '' ||
+    pr.repo.length > 200 ||
+    SINGLE_LINE_CONTROL_RE.test(pr.repo)
+  ) {
+    pr.repo =
+      safeText(secrets, [
+        'example/repository',
+        'sample/project',
+        'repo/service',
+        'owner/name',
+      ]) ?? 'example/repository';
+  }
+  if (typeof pr.number !== 'number' || !Number.isInteger(pr.number) || pr.number < 1) {
+    pr.number = 1;
+  }
+  if (
+    typeof pr.title !== 'string' ||
+    pr.title.trim() === '' ||
+    pr.title.length > MAX_PR_TITLE ||
+    SINGLE_LINE_CONTROL_RE.test(pr.title)
+  ) {
+    pr.title =
+      safeText(secrets, [
+        'Sanitized pull request review',
+        'Pull request approval',
+        'Safe review title',
+      ]) ?? 'Review title';
+  }
+  if (!isSafeHttpUrlValue(pr.url, secrets)) {
+    pr.url = pickSafeUrl(secrets) ?? pr.url;
+  }
+  if (typeof pr.head_sha !== 'string' || !HEAD_SHA_RE.test(pr.head_sha)) {
+    pr.head_sha = safePrHeadSha(secrets);
+  }
+  ensurePrText(
+    sanitized,
+    'verdict_summary',
+    MAX_VERDICT_SUMMARY,
+    secrets,
+    ['Sanitized review summary.', 'Safe review summary.', 'Details omitted.'],
+    { singleLine: false },
+  );
+  if (!isPlainObject(sanitized.ci_status)) return buildFallbackPrExample(secrets);
+  const ci = sanitized.ci_status;
+  if (typeof ci.state !== 'string' || !PR_CI_STATES.includes(ci.state)) {
+    ci.state = safePrCiState(secrets);
+  }
+  ensurePrText(
+    ci,
+    'summary',
+    MAX_CI_SUMMARY,
+    secrets,
+    ['Sanitized CI status summary.', 'Safe CI summary.', 'Details omitted.'],
+    { singleLine: false },
+  );
+  return sanitized;
+}
+
+function sanitizePrReviewExample(example, secrets) {
+  const secretList = normalizeTemplateSecrets(secrets);
+  let sanitized = sanitizeTemplatePayload(
+    JSON.parse(JSON.stringify(example)),
+    secretList,
+  );
+  sanitized = repairPrReviewExample(sanitized, secretList);
+  if (validateInternal(sanitized, []).ok) return sanitized;
+  const fallback = buildFallbackPrExample(secretList);
+  if (validateInternal(fallback, []).ok) return fallback;
+  return sanitized;
+}
+
 /**
  * Self-describing schema for the `pr-review` template.
  *
@@ -1654,15 +1884,18 @@ export const PR_REVIEW_MINIMAL_EXAMPLE = deepFreeze({
  */
 export function getPrReviewSchema(context = {}) {
   const secrets = contextSecrets(context);
-  return sanitizeTemplatePayload(
-    {
-      template: PR_REVIEW_TEMPLATE,
-      schema_version: PR_REVIEW_SCHEMA_VERSION,
-      json_schema: JSON.parse(JSON.stringify(PR_REVIEW_JSON_SCHEMA)),
-      minimal_example: JSON.parse(JSON.stringify(PR_REVIEW_MINIMAL_EXAMPLE)),
-    },
-    secrets,
-  );
+  return {
+    template: sanitizeTemplateText(PR_REVIEW_TEMPLATE, secrets),
+    schema_version: sanitizeTemplateText(PR_REVIEW_SCHEMA_VERSION, secrets),
+    json_schema: sanitizeTemplatePayload(
+      JSON.parse(JSON.stringify(PR_REVIEW_JSON_SCHEMA)),
+      secrets,
+    ),
+    minimal_example: sanitizePrReviewExample(
+      JSON.parse(JSON.stringify(PR_REVIEW_MINIMAL_EXAMPLE)),
+      secrets,
+    ),
+  };
 }
 
 /** Alias matching the template `getSchema()` method name. */

@@ -692,23 +692,30 @@ test('S2-T1.4 scrub-before-validate applies built-in redaction and injected scru
 
   // Built-in token redaction expansion also rejects after scrubbing:
   // 491 x's + "token=abc" (9) = 500 raw, becomes 491 + "[REDACTED]" (10) = 501.
-  const builtinExpand = store.recordExecution(requestId, {
+  const builtinCase = seedResolved(t, {}, { requestId: 'req_builtin_expand' });
+  const builtinExpand = builtinCase.store.recordExecution('req_builtin_expand', {
     outcome: 'applied',
     summary: `${'x'.repeat(491)}token=abc`,
     now: NOW_ISO,
   });
   assert.equal(builtinExpand.ok, false);
   assert.equal(builtinExpand.reason, 'invalid_execution');
-  assert.equal(store.get(requestId).status, 'applied');
+  assert.equal(builtinCase.store.get('req_builtin_expand').status, 'resolved');
 
   // Control chars are rejected even after scrubbing runs.
-  const controlAfterScrub = store.recordExecution(requestId, {
-    outcome: 'applied',
-    summary: 'ok\u0007SECRET',
-    now: NOW_ISO,
-  });
+  const controlCase = seedResolved(t, {}, { requestId: 'req_control_after_scrub' });
+  const controlAfterScrub = controlCase.store.recordExecution(
+    'req_control_after_scrub',
+    {
+      outcome: 'applied',
+      summary: 'ok\u0007SECRET',
+      now: NOW_ISO,
+    },
+  );
   assert.equal(controlAfterScrub.ok, false);
   assert.equal(controlAfterScrub.reason, 'invalid_execution');
+  assert.equal(controlCase.store.get('req_control_after_scrub').status, 'resolved');
+  assert.equal(revFiles(controlCase.file, 'req_control_after_scrub').length, 1);
   assert.equal(revFiles(file, requestId).length, 2);
 });
 
@@ -884,4 +891,170 @@ test('S2-T1.1 barrier: concurrent applied vs failed reports have exactly one win
   assert.equal(revisions.length, 2);
   const store = new HitlRequestStore({ filePath: file, now: () => new Date(NOW_ISO) });
   assert.equal(store.get(requestId).status, finalStatus);
+});
+
+test('R1-F1 guard order: existence and terminal guards precede malformed input', (t) => {
+  const now = () => new Date(NOW_ISO);
+  const malformedExecs = [
+    ['bad outcome', { outcome: 'done' }],
+    ['bad summary type', { outcome: 'applied', summary: 42 }],
+    ['bad summary newline', { outcome: 'applied', summary: 'bad\n' }],
+    ['bad execution id', { outcome: 'applied', execution_id: 'bad space' }],
+    ['bad reported_by', { outcome: 'applied', reported_by: 'bad\u0001' }],
+  ];
+
+  // Missing id: existence guard wins before any input validation (no throw).
+  const missingFile = path.join(tmpDir(t), 'requests.json');
+  const missingStore = new HitlRequestStore({ filePath: missingFile, now });
+  for (const [label, exec] of malformedExecs) {
+    const recorded = missingStore.recordExecution('req_missing', {
+      ...exec,
+      now: NOW_ISO,
+    });
+    assert.equal(recorded.ok, false, `missing recordExecution ${label}`);
+    assert.equal(recorded.reason, 'not_found', `missing recordExecution ${label}`);
+  }
+  for (const exec of ['not-object', { summary: 'bad\n' }, { execution_id: 'bad space' }]) {
+    const applied = missingStore.markApplied('req_missing', exec);
+    const failed = missingStore.markFailed('req_missing', exec);
+    assert.equal(applied.reason, 'not_found', `missing markApplied ${JSON.stringify(exec)}`);
+    assert.equal(failed.reason, 'not_found', `missing markFailed ${JSON.stringify(exec)}`);
+  }
+  const missingInvalidate = missingStore.invalidate('req_missing', { reason: 'bad\n' });
+  const missingCancel = missingStore.cancel('req_missing', { reason: 'bad\n' });
+  assert.equal(missingInvalidate.reason, 'not_found');
+  assert.equal(missingCancel.reason, 'not_found');
+  assert.equal(fs.existsSync(storeDir(missingFile)), false);
+
+  // Compacted tombstone: fails closed with compacted before any input validation.
+  const compactFile = path.join(tmpDir(t), 'requests.json');
+  const compactId = 'req_compacted_r1';
+  writeRawRevision(
+    compactFile,
+    compactId,
+    1,
+    rawRecord(compactId, 'compacted', { compacted_at: PAST_ISO }),
+  );
+  const compactStore = new HitlRequestStore({ filePath: compactFile, now });
+  const compactBefore = snapshotDir(compactFile);
+  const compactCalls = [
+    ['recordExecution', () => compactStore.recordExecution(compactId, { outcome: 'applied', summary: 'bad\n', now: NOW_ISO })],
+    ['markApplied', () => compactStore.markApplied(compactId, 'not-object')],
+    ['markFailed', () => compactStore.markFailed(compactId, { summary: 42 })],
+    ['invalidate', () => compactStore.invalidate(compactId, { reason: 'bad\n' })],
+    ['cancel', () => compactStore.cancel(compactId, { reason: 'bad\n' })],
+  ];
+  for (const [name, call] of compactCalls) {
+    const result = call();
+    assert.equal(result.ok, false, name);
+    assert.equal(result.reason, 'compacted', name);
+  }
+  assert.deepEqual(snapshotDir(compactFile), compactBefore);
+
+  // 9-status matrix with malformed input.
+  for (const status of ['resolved', 'applied', 'failed', 'expired', 'invalidated', 'cancelled']) {
+    const { store, file, requestId } = seedTerminal(t, status);
+    const before = snapshotDir(file);
+
+    if (status === 'resolved') {
+      for (const [label, exec] of malformedExecs) {
+        const result = store.recordExecution(requestId, { ...exec, now: NOW_ISO });
+        assert.equal(result.ok, false, `resolved ${label}`);
+        assert.equal(result.reason, 'invalid_execution', `resolved ${label}`);
+      }
+      assert.equal(store.markApplied(requestId, 'not-object').reason, 'invalid_execution');
+      assert.equal(store.markFailed(requestId, { summary: 'bad\n' }).reason, 'invalid_execution');
+      const inv = store.invalidate(requestId, { reason: 'bad\n' });
+      const can = store.cancel(requestId, { reason: 'bad\n' });
+      assert.equal(inv.reason, 'already_resolved');
+      assert.equal(can.reason, 'already_resolved');
+      assert.deepEqual(snapshotDir(file), before);
+      continue;
+    }
+
+    if (status === 'applied' || status === 'failed') {
+      const expectedTerminal = status === 'applied' ? 'already_applied' : 'already_failed';
+      // Exception (b) idempotent replay ignores malformed unused free text.
+      const replay = store.recordExecution(requestId, {
+        outcome: status,
+        summary: 'bad\n',
+        reported_by: 'bad\u0001',
+        now: NOW_ISO,
+      });
+      assert.equal(replay.ok, true, `${status} idempotent malformed summary`);
+      assert.equal(replay.idempotent, true);
+      assert.equal(replay.already, true);
+      // Same outcome, unequal (malformed) execution_id -> truth-table conflict.
+      const conflict = store.recordExecution(requestId, {
+        outcome: status,
+        execution_id: 'bad space',
+        summary: 'bad\n',
+        now: NOW_ISO,
+      });
+      assert.equal(conflict.reason, 'execution_conflict', `${status} malformed id`);
+      // Wrong/missing outcome defaults to terminal rejection before validation.
+      for (const badOutcome of ['done', undefined]) {
+        const terminalDefault = store.recordExecution(requestId, {
+          outcome: badOutcome,
+          summary: 'bad\n',
+          now: NOW_ISO,
+        });
+        assert.equal(terminalDefault.reason, expectedTerminal, `${status} outcome ${badOutcome}`);
+      }
+      const opposite = store.recordExecution(requestId, {
+        outcome: status === 'applied' ? 'failed' : 'applied',
+        summary: 'bad\n',
+        now: NOW_ISO,
+      });
+      assert.equal(opposite.reason, expectedTerminal, `${status} opposite malformed`);
+
+      const sameMethod = status === 'applied' ? 'markApplied' : 'markFailed';
+      const otherMethod = status === 'applied' ? 'markFailed' : 'markApplied';
+      const sameWrapper = store[sameMethod](requestId, { summary: 'bad\n' });
+      assert.equal(sameWrapper.ok, true, `${status} ${sameMethod} malformed summary`);
+      assert.equal(sameWrapper.idempotent, true);
+      const otherWrapper = store[otherMethod](requestId, { summary: 'bad\n' });
+      assert.equal(otherWrapper.reason, expectedTerminal, `${status} ${otherMethod}`);
+      assert.equal(store[sameMethod](requestId, 'not-object').reason, expectedTerminal);
+
+      const inv = store.invalidate(requestId, { reason: 'bad\n' });
+      const can = store.cancel(requestId, { reason: 'bad\n' });
+      assert.equal(inv.reason, TERMINAL_REASONS[status]);
+      assert.equal(can.reason, TERMINAL_REASONS[status]);
+      assert.deepEqual(snapshotDir(file), before);
+      continue;
+    }
+
+    for (const [label, exec] of malformedExecs) {
+      const result = store.recordExecution(requestId, { ...exec, now: NOW_ISO });
+      assert.equal(result.reason, 'not_resolved', `${status} recordExecution ${label}`);
+    }
+    assert.equal(store.markApplied(requestId, 'not-object').reason, 'not_resolved');
+    assert.equal(store.markFailed(requestId, { summary: 'bad\n' }).reason, 'not_resolved');
+    const inv = store.invalidate(requestId, { reason: 'bad\n' });
+    const can = store.cancel(requestId, { reason: 'bad\n' });
+    if (status === 'invalidated') assert.equal(inv.ok, true);
+    else assert.equal(inv.reason, TERMINAL_REASONS[status]);
+    if (status === 'cancelled') assert.equal(can.ok, true);
+    else assert.equal(can.reason, TERMINAL_REASONS[status]);
+    assert.deepEqual(snapshotDir(file), before);
+  }
+
+  // Non-terminal pending/processing: malformed input validation runs after guards.
+  for (const status of ['pending', 'processing']) {
+    const file = path.join(tmpDir(t), 'requests.json');
+    const requestId = `req_${status}_r1`;
+    writeRawRevision(file, requestId, 1, rawRecord(requestId, status));
+    const store = new HitlRequestStore({ filePath: file, now });
+    const before = snapshotDir(file);
+    assert.equal(
+      store.recordExecution(requestId, { outcome: 'applied', summary: 'bad\n', now: NOW_ISO }).reason,
+      'not_resolved',
+    );
+    assert.equal(store.markApplied(requestId, 'not-object').reason, 'not_resolved');
+    assert.equal(store.markFailed(requestId, { summary: 42 }).reason, 'not_resolved');
+    assert.throws(() => store.invalidate(requestId, { reason: 'bad\n' }), /C0\/C1/);
+    assert.throws(() => store.cancel(requestId, { reason: 'bad\n' }), /C0\/C1/);
+    assert.deepEqual(snapshotDir(file), before);
+  }
 });

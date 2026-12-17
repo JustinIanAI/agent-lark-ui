@@ -1098,3 +1098,203 @@ test('S2-T4/T5 getDecisionStatus and CLI --status are pure-read zero-write and c
   assert.equal(compactResult.found, false);
   assert.deepEqual(snapshotTree(compactDir), compactBefore);
 });
+
+test('R1-F2 all C0/C1 controls are normalized in patch_error and persisted metadata', async (t) => {
+  const { storePath, id } = seedReceiptStore(t);
+  const controlClient = makePatchClient({
+    failWith: new Error('first\u0001second\u0002tail\u007f\u009fend'),
+  });
+  const result = await updateDecisionExecution({
+    client: controlClient,
+    storePath,
+    requestId: id,
+    action: 'apply',
+    summary: 'done',
+    executionId: 'exec-r1-f2',
+    now: () => RECEIPT_NOW,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.patched, false);
+  assert.match(result.patch_error, /first/);
+  assert.match(result.patch_error, /second/);
+  assert.match(result.patch_error, /tail/);
+  assert.match(result.patch_error, /end/);
+  assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(result.patch_error), false);
+  assert.equal(JSON.stringify(result).includes('\\u0001'), false);
+  const stored = new HitlRequestStore({ filePath: storePath }).get(id);
+  assert.equal(stored.status, 'applied');
+  assert.equal(stored.execution.card_patched_at, null);
+  assert.equal(stored.execution.card_patch_error, result.patch_error);
+  assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(stored.execution.card_patch_error), false);
+
+  // CLI path: returned JSON and persisted metadata match with no controls.
+  const cliSeed = seedReceiptStore(t, { id: 'req_r1_f2_cli' });
+  const io = captureIo();
+  const code = await main(
+    ['--fail', cliSeed.id, '--store', cliSeed.storePath, '--json'],
+    {
+      env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
+      client: makePatchClient({
+        failWith: new Error('alpha\u0001beta\u0002gamma\u0003delta\u0007omega'),
+      }),
+      stdout: io.stdout,
+      stderr: io.stderr,
+      now: () => RECEIPT_NOW,
+    },
+  );
+  assert.equal(code, 0, io.err);
+  const cliResult = JSON.parse(io.out);
+  assert.equal(cliResult.ok, true);
+  assert.equal(cliResult.patched, false);
+  assert.match(cliResult.patch_error, /alpha/);
+  assert.match(cliResult.patch_error, /omega/);
+  assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(cliResult.patch_error), false);
+  const cliStored = new HitlRequestStore({ filePath: cliSeed.storePath }).get(cliSeed.id);
+  assert.equal(cliStored.execution.card_patched_at, null);
+  assert.equal(cliStored.execution.card_patch_error, cliResult.patch_error);
+  assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(cliStored.execution.card_patch_error), false);
+});
+
+test('R1-F3 equivalent percent-encoded secret variants are scrubbed in service, CLI and storage', async (t) => {
+  const { dir, storePath, id } = seedReceiptStore(t);
+  const secret = 'abc/def?x=1 y';
+  const variants = [
+    'abc%2fdef%3fx%3d1%20y',
+    'abc%2Fdef%3Fx%3D1%20y',
+    'abc%2fdef%3Fx%3D1+y',
+    'abc%2Fdef%3Fx%3D1+y',
+    '%61bc%2fdef%3fx%3d1%20y',
+  ];
+  const client = makePatchClient();
+  const result = await updateDecisionExecution({
+    client,
+    storePath,
+    requestId: id,
+    action: 'apply',
+    summary: `leak ${variants.join(' | ')} end`,
+    reportedBy: `bot ${variants[0]}`,
+    secrets: [secret],
+    now: () => RECEIPT_NOW,
+  });
+  assert.equal(result.ok, true);
+  assert.match(result.execution.summary, /\[REDACTED\]/);
+  assert.match(result.execution.reported_by, /\[REDACTED\]/);
+  assert.equal(JSON.stringify(result).toLowerCase().includes('abc%2fdef'), false);
+  for (const variant of variants) {
+    assert.equal(result.execution.summary.toLowerCase().includes(variant.toLowerCase()), false);
+  }
+  const cardContent = client.calls[0].data.content;
+  assert.equal(cardContent.toLowerCase().includes('abc%2fdef'), false);
+  assert.match(cardContent, /REDACTED/);
+  const stored = new HitlRequestStore({ filePath: storePath }).get(id);
+  assert.equal(JSON.stringify(stored).toLowerCase().includes('abc%2fdef'), false);
+  assert.match(stored.execution.summary, /\[REDACTED\]/);
+  const rawStore = snapshotTree(dir).map((entry) => entry.content).join('\n').toLowerCase();
+  assert.equal(rawStore.includes('abc%2fdef'), false);
+  assert.equal(rawStore.includes('abc%2Fdef'.toLowerCase()), false);
+
+  // Encoded secret shrinks under the 500 limit before length validation.
+  const shrinkSeed = seedReceiptStore(t, { id: 'req_r1_f3_shrink' });
+  const longSecret = 'abc/def?x=1&y=2&z=3&w=4&q=5';
+  const encodedLong = encodeURIComponent(longSecret);
+  const rawLong = `${'x'.repeat(470)}${encodedLong}`;
+  assert.ok(rawLong.length > 500);
+  const shrunk = await updateDecisionExecution({
+    client: makePatchClient(),
+    storePath: shrinkSeed.storePath,
+    requestId: shrinkSeed.id,
+    action: 'apply',
+    summary: rawLong,
+    secrets: [longSecret],
+    now: () => RECEIPT_NOW,
+  });
+  assert.equal(shrunk.ok, true);
+  assert.ok(shrunk.execution.summary.length <= 500);
+  assert.equal(shrunk.execution.summary.toLowerCase().includes(encodedLong.toLowerCase()), false);
+  assert.match(shrunk.execution.summary, /\[REDACTED\]/);
+
+  // CLI live path with encoded variant in summary.
+  const cliSeed = seedReceiptStore(t, { id: 'req_r1_f3_cli' });
+  const cliClient = makePatchClient();
+  const io = captureIo();
+  const code = await main(
+    [
+      '--apply',
+      cliSeed.id,
+      '--summary',
+      'leak abc%2fdef and %61bc%2Fdef',
+      '--reported-by',
+      'bot abc%2Fdef',
+      '--store',
+      cliSeed.storePath,
+      '--json',
+    ],
+    {
+      env: { LARK_APP_ID: 'cli_test', LARK_APP_SECRET: 'abc/def' },
+      client: cliClient,
+      stdout: io.stdout,
+      stderr: io.stderr,
+      now: () => RECEIPT_NOW,
+    },
+  );
+  assert.equal(code, 0, io.err);
+  assert.equal(io.out.toLowerCase().includes('abc%2fdef'), false);
+  assert.equal(io.out.includes('abc/def'), false);
+  assert.match(io.out, /\[REDACTED\]/);
+  assert.equal(cliClient.calls[0].data.content.toLowerCase().includes('abc%2fdef'), false);
+  const cliStored = new HitlRequestStore({ filePath: cliSeed.storePath }).get(cliSeed.id);
+  assert.equal(JSON.stringify(cliStored).toLowerCase().includes('abc%2fdef'), false);
+  assert.equal(cliStored.execution.summary.includes('abc/def'), false);
+  assert.match(cliStored.execution.summary, /\[REDACTED\]/);
+});
+
+test('R1-F4 CLI client initialization failure persists scrubbed card_patch_error metadata', async (t) => {
+  const { storePath, id } = seedReceiptStore(t);
+  const io = captureIo();
+  const code = await main(
+    ['--apply', id, '--store', storePath, '--json'],
+    {
+      env: { LARK_APP_ID: 'cli_test', LARK_APP_SECRET: 'init_secret_123' },
+      get sdk() {
+        throw new Error('sdk init failed init_secret_123\n    at stack (/tmp/init.mjs:1:1)');
+      },
+      stdout: io.stdout,
+      stderr: io.stderr,
+      now: () => RECEIPT_NOW,
+    },
+  );
+  assert.equal(code, 0, io.err);
+  const result = JSON.parse(io.out);
+  assert.equal(result.ok, true);
+  assert.equal(result.status, 'applied');
+  assert.equal(result.patched, false);
+  assert.equal(typeof result.patch_error, 'string');
+  assert.match(result.patch_error, /Feishu client unavailable/);
+  assert.match(result.patch_error, /\[REDACTED\]/);
+  assert.equal(result.patch_error.includes('init_secret_123'), false);
+  assert.equal(result.patch_error.includes('\n'), false);
+  assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(result.patch_error), false);
+  const record = new HitlRequestStore({ filePath: storePath }).get(id);
+  assert.equal(record.status, 'applied');
+  assert.equal(record.execution.card_patched_at, null);
+  assert.equal(record.execution.card_patch_error, result.patch_error);
+  assert.equal(record.execution.card_patch_error.includes('init_secret_123'), false);
+  assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(record.execution.card_patch_error), false);
+
+  // Empty environment (config error path) also persists the patch failure.
+  const second = seedReceiptStore(t, { id: 'req_r1_f4_empty_env' });
+  const io2 = captureIo();
+  const code2 = await main(
+    ['--fail', second.id, '--store', second.storePath, '--json'],
+    { env: {}, stdout: io2.stdout, stderr: io2.stderr, now: () => RECEIPT_NOW },
+  );
+  assert.equal(code2, 0, io2.err);
+  const result2 = JSON.parse(io2.out);
+  assert.equal(result2.ok, true);
+  assert.equal(result2.status, 'failed');
+  assert.equal(result2.patched, false);
+  assert.match(result2.patch_error, /Feishu client unavailable/);
+  const record2 = new HitlRequestStore({ filePath: second.storePath }).get(second.id);
+  assert.equal(record2.execution.card_patched_at, null);
+  assert.equal(record2.execution.card_patch_error, result2.patch_error);
+});

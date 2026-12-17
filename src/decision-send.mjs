@@ -23,7 +23,11 @@ import {
   renderInvalidatedDecisionCard,
 } from './hitl-card.mjs';
 import { assertValidDecisionRequest } from './hitl-protocol.mjs';
-import { HitlRequestStore, redactSensitiveText } from './hitl-store.mjs';
+import {
+  HitlRequestStore,
+  redactSensitiveText,
+  scrubConfiguredSecrets,
+} from './hitl-store.mjs';
 import { createLogger } from './logger.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 import { getTemplate, listTemplates } from './templates/index.mjs';
@@ -405,25 +409,7 @@ function normalizeOrThrow(parsed) {
 }
 
 function scrubSecrets(message, secrets) {
-  let text = String(message);
-  const list = Array.isArray(secrets) ? secrets : [secrets];
-  const variants = new Set();
-  for (const secret of list) {
-    if (typeof secret !== 'string' || secret.length === 0) continue;
-    variants.add(secret);
-    try {
-      const encoded = encodeURIComponent(secret);
-      if (encoded !== secret) variants.add(encoded);
-    } catch {
-      // Ignore malformed lone surrogates; the raw secret is still scrubbed.
-    }
-  }
-  for (const secret of [...variants].sort(
-    (left, right) => right.length - left.length,
-  )) {
-    text = text.split(secret).join('[REDACTED]');
-  }
-  return text;
+  return scrubConfiguredSecrets(message, secrets);
 }
 
 async function patchDecisionCard(client, messageId, card) {
@@ -703,10 +689,10 @@ export function validateDecisionExecutionInput(
 
 function normalizeServicePatchError(value, secrets = []) {
   let text = String(value ?? 'card patch failed');
-  text = text.split(/\r?\n/)[0];
+  text = text.split(/\r\n|[\r\n\u2028\u2029]/)[0];
   text = scrubSecrets(text, secrets);
   text = redactSensitiveText(text);
-  text = text.replace(CONTROL_CHAR_RE, ' ').trim();
+  text = text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
   if (text.length > 500) text = text.slice(0, 500);
   return text === '' ? 'card patch failed' : text;
 }
@@ -779,6 +765,7 @@ export async function updateDecisionExecution({
   dryRun = false,
   now = () => new Date().toISOString(),
   secrets = [],
+  patchUnavailableError = null,
 } = {}) {
   if (action !== 'apply' && action !== 'fail') {
     throw new UsageError('action must be "apply" or "fail".');
@@ -954,17 +941,27 @@ export async function updateDecisionExecution({
   let patchError = null;
   const patchedAlready = record.execution?.card_patched_at != null;
   const shouldPatch =
-    (changed || (idempotent && !patchedAlready)) &&
-    Boolean(client) &&
-    Boolean(record.message_id);
+    (changed || (idempotent && !patchedAlready)) && Boolean(record.message_id);
 
   if (shouldPatch) {
-    const card = renderExecutionReceiptCard(record, record.execution);
-    const patchResult = await patchDecisionCard(
-      client,
-      record.message_id,
-      card,
-    );
+    let patchResult;
+    if (client) {
+      const card = renderExecutionReceiptCard(record, record.execution);
+      patchResult = await patchDecisionCard(
+        client,
+        record.message_id,
+        card,
+      );
+    } else {
+      patchResult = {
+        ok: false,
+        error:
+          typeof patchUnavailableError === 'string' &&
+          patchUnavailableError !== ''
+            ? `Feishu client unavailable: ${patchUnavailableError}`
+            : 'Feishu client unavailable.',
+      };
+    }
     patched = patchResult.ok;
     if (!patchResult.ok) {
       patchError = normalizeServicePatchError(patchResult.error, secrets);
@@ -972,7 +969,7 @@ export async function updateDecisionExecution({
     try {
       const metadata = store.recordExecutionPatch(requestId, {
         ok: patchResult.ok,
-        error: patchError ?? patchResult.error,
+        error: patchResult.ok ? null : patchError,
         now: now(),
       });
       if (metadata?.ok && metadata.record) {
@@ -1366,6 +1363,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         dryRun: false,
         now,
         secrets,
+        patchUnavailableError: initError,
       });
     } catch (error) {
       stderrWrite(
@@ -1373,14 +1371,18 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       );
       return error instanceof UsageError ? 2 : 1;
     }
-    if (initError !== null && result.ok) {
+    if (
+      initError !== null &&
+      result.ok &&
+      result.message_id != null &&
+      result.execution?.card_patched_at == null &&
+      !result.patch_error
+    ) {
       result.patched = false;
-      if (!result.patch_error) {
-        result.patch_error = normalizeServicePatchError(
-          `Feishu client unavailable: ${initError}`,
-          secrets,
-        );
-      }
+      result.patch_error = normalizeServicePatchError(
+        `Feishu client unavailable: ${initError}`,
+        secrets,
+      );
     }
     if (typeof result.patch_error === 'string') {
       result.patch_error = normalizeServicePatchError(

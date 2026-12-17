@@ -76,6 +76,60 @@ export function redactSensitiveText(value) {
   return text;
 }
 
+const SECRET_MATCHER_CACHE = new Map();
+
+function escapeRegExpLiteral(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function percentBytePattern(byte) {
+  const hex = byte.toString(16).padStart(2, '0');
+  return `%${[...hex]
+    .map((ch) =>
+      /[a-f]/.test(ch) ? `[${ch}${ch.toUpperCase()}]` : ch,
+    )
+    .join('')}`;
+}
+
+function configuredSecretMatcher(secret) {
+  const cached = SECRET_MATCHER_CACHE.get(secret);
+  if (cached) return cached;
+  let pattern = '';
+  for (const char of secret) {
+    const alternatives = [];
+    const bytes = Buffer.from(char, 'utf8');
+    if (bytes.length > 0) {
+      alternatives.push([...bytes].map(percentBytePattern).join(''));
+    }
+    if (char === ' ') alternatives.push('\\+');
+    alternatives.push(escapeRegExpLiteral(char));
+    pattern += `(?:${alternatives.join('|')})`;
+  }
+  const matcher = new RegExp(pattern, 'g');
+  if (SECRET_MATCHER_CACHE.size > 256) SECRET_MATCHER_CACHE.clear();
+  SECRET_MATCHER_CACHE.set(secret, matcher);
+  return matcher;
+}
+
+/**
+ * Redact configured service secrets and all linear percent-encoded variants
+ * (mixed-case hex, unreserved percent escapes, and query-form `+` spaces)
+ * before any length/control validation or persistence (F9 / ADR-TRI-010).
+ */
+export function scrubConfiguredSecrets(value, secrets) {
+  let text = String(value);
+  const list = (Array.isArray(secrets) ? secrets : [secrets]).filter(
+    (secret) => typeof secret === 'string' && secret.length > 0,
+  );
+  const ordered = [...new Set(list)].sort(
+    (left, right) => right.length - left.length,
+  );
+  for (const secret of ordered) {
+    text = text.replace(configuredSecretMatcher(secret), REDACTED);
+  }
+  return text;
+}
+
 function sha256Hex(value) {
   return createHash('sha256').update(String(value), 'utf8').digest('hex');
 }
@@ -1917,8 +1971,6 @@ export class HitlRequestStore {
   }
 
   invalidate(requestId, { reason, superseded_by: supersededBy, now } = {}) {
-    const reasonValue = cleanSingleLine(reason, 'reason');
-    const supersededByValue = cleanSingleLine(supersededBy, 'superseded_by');
     return this.#runWrite(now, (opNow) =>
       this.#mutateRequest(requestId, opNow, (state) => {
         if (!state.found) {
@@ -1926,6 +1978,9 @@ export class HitlRequestStore {
         }
         const terminal = terminalGuard('invalidate', state.record);
         if (terminal) return { result: terminal };
+        // Input validation runs only after existence/terminal guards (REQ-TRI-003).
+        const reasonValue = cleanSingleLine(reason, 'reason');
+        const supersededByValue = cleanSingleLine(supersededBy, 'superseded_by');
         if (
           state.record.status === 'processing' &&
           !this.#isStaleInternal(state.record, opNow)
@@ -1951,7 +2006,6 @@ export class HitlRequestStore {
   }
 
   cancel(requestId, { reason, now } = {}) {
-    const reasonValue = cleanSingleLine(reason, 'reason');
     return this.#runWrite(now, (opNow) =>
       this.#mutateRequest(requestId, opNow, (state) => {
         if (!state.found) {
@@ -1959,6 +2013,8 @@ export class HitlRequestStore {
         }
         const terminal = terminalGuard('cancel', state.record);
         if (terminal) return { result: terminal };
+        // Input validation runs only after existence/terminal guards (REQ-TRI-003).
+        const reasonValue = cleanSingleLine(reason, 'reason');
         if (
           state.record.status === 'processing' &&
           !this.#isStaleInternal(state.record, opNow)
@@ -2306,19 +2362,83 @@ export class HitlRequestStore {
     if (typeof requestId !== 'string' || requestId === '') {
       return { ok: false, reason: 'not_found', record: null };
     }
-    const validated = this.#validateExecution(execution);
-    if (!validated.ok) {
-      return { ok: false, reason: 'invalid_execution', record: null };
-    }
-    const { outcome, summary, execution_id, reported_by } = validated.value;
-    return this.#runWrite(execution?.now, (opNow) =>
+    const executionNow =
+      execution && typeof execution === 'object' && !Array.isArray(execution)
+        ? execution.now
+        : undefined;
+    return this.#runWrite(executionNow, (opNow) =>
       this.#mutateRequest(requestId, opNow, (state) => {
         if (!state.found) {
           return { result: { ok: false, reason: 'not_found', record: null } };
         }
         const current = state.record;
         const status = current.status;
+        if (status === 'applied' || status === 'failed') {
+          const existingId = current.execution?.execution_id ?? null;
+          const raw =
+            execution &&
+            typeof execution === 'object' &&
+            !Array.isArray(execution)
+              ? execution
+              : null;
+          const rawOutcome = raw ? raw.outcome : undefined;
+          const rawId =
+            raw && raw.execution_id !== undefined && raw.execution_id !== null
+              ? raw.execution_id
+              : null;
+          if (rawOutcome === 'applied' || rawOutcome === 'failed') {
+            if (rawOutcome !== status) {
+              return {
+                result: {
+                  ok: false,
+                  reason:
+                    status === 'applied' ? 'already_applied' : 'already_failed',
+                  record: normalizeRecord(current),
+                },
+              };
+            }
+            if (rawId === existingId) {
+              return {
+                result: {
+                  ok: true,
+                  idempotent: true,
+                  already: true,
+                  record: normalizeRecord(current),
+                },
+              };
+            }
+            return {
+              result: {
+                ok: false,
+                reason: 'execution_conflict',
+                record: normalizeRecord(current),
+              },
+            };
+          }
+          return {
+            result: {
+              ok: false,
+              reason:
+                status === 'applied' ? 'already_applied' : 'already_failed',
+              record: normalizeRecord(current),
+            },
+          };
+        }
         if (status === 'resolved') {
+          // Exception (a) needs input validation; existence/terminal guards
+          // already ran above (REQ-TRI-003).
+          const validated = this.#validateExecution(execution);
+          if (!validated.ok) {
+            return {
+              result: {
+                ok: false,
+                reason: 'invalid_execution',
+                record: normalizeRecord(current),
+              },
+            };
+          }
+          const { outcome, summary, execution_id, reported_by } =
+            validated.value;
           const next = structuredClone(current);
           next.status = outcome;
           next.execution = {
@@ -2340,36 +2460,6 @@ export class HitlRequestStore {
             }),
           };
         }
-        if (status === 'applied' || status === 'failed') {
-          const existingId = current.execution?.execution_id ?? null;
-          if (status !== outcome) {
-            return {
-              result: {
-                ok: false,
-                reason:
-                  status === 'applied' ? 'already_applied' : 'already_failed',
-                record: normalizeRecord(current),
-              },
-            };
-          }
-          if (existingId === execution_id) {
-            return {
-              result: {
-                ok: true,
-                idempotent: true,
-                already: true,
-                record: normalizeRecord(current),
-              },
-            };
-          }
-          return {
-            result: {
-              ok: false,
-              reason: 'execution_conflict',
-              record: normalizeRecord(current),
-            },
-          };
-        }
         return {
           result: {
             ok: false,
@@ -2384,13 +2474,14 @@ export class HitlRequestStore {
   markApplied(requestId, execution = {}, options = {}) {
     const exec =
       execution === undefined || execution === null ? {} : execution;
-    if (!exec || typeof exec !== 'object' || Array.isArray(exec)) {
-      return { ok: false, reason: 'invalid_execution', record: null };
-    }
     const opts =
       options && typeof options === 'object' && !Array.isArray(options)
         ? options
         : {};
+    if (!exec || typeof exec !== 'object' || Array.isArray(exec)) {
+      // Defer malformed-input rejection until after existence/terminal guards.
+      return this.recordExecution(requestId, { now: opts.now });
+    }
     return this.recordExecution(requestId, {
       outcome: 'applied',
       summary: exec.summary,
@@ -2403,13 +2494,14 @@ export class HitlRequestStore {
   markFailed(requestId, execution = {}, options = {}) {
     const exec =
       execution === undefined || execution === null ? {} : execution;
-    if (!exec || typeof exec !== 'object' || Array.isArray(exec)) {
-      return { ok: false, reason: 'invalid_execution', record: null };
-    }
     const opts =
       options && typeof options === 'object' && !Array.isArray(options)
         ? options
         : {};
+    if (!exec || typeof exec !== 'object' || Array.isArray(exec)) {
+      // Defer malformed-input rejection until after existence/terminal guards.
+      return this.recordExecution(requestId, { now: opts.now });
+    }
     return this.recordExecution(requestId, {
       outcome: 'failed',
       summary: exec.summary,

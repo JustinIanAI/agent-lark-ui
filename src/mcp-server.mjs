@@ -27,7 +27,10 @@ import {
 } from './decision-send.mjs';
 import { renderDecisionCard } from './hitl-card.mjs';
 import { validateDecisionRequest } from './hitl-protocol.mjs';
-import { redactSensitiveText } from './hitl-store.mjs';
+import {
+  redactSensitiveText,
+  scrubConfiguredSecrets,
+} from './hitl-store.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 import { getTemplate, listTemplates } from './templates/index.mjs';
 
@@ -301,24 +304,7 @@ function collectSecrets(env, config, extra = []) {
 }
 
 function scrubText(value, secrets) {
-  let text = String(value);
-  const variants = new Set();
-  for (const secret of secrets) {
-    if (typeof secret !== 'string' || secret.length === 0) continue;
-    variants.add(secret);
-    try {
-      const encoded = encodeURIComponent(secret);
-      if (encoded !== secret) variants.add(encoded);
-    } catch {
-      // Ignore malformed lone surrogates; the raw secret is still scrubbed.
-    }
-  }
-  for (const secret of [...variants].sort(
-    (left, right) => right.length - left.length,
-  )) {
-    text = text.split(secret).join('[REDACTED]');
-  }
-  return text;
+  return scrubConfiguredSecrets(value, secrets);
 }
 
 function sanitizeDeepValue(

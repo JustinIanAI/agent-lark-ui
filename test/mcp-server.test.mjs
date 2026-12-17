@@ -851,3 +851,46 @@ test('S2-T6.1 MCP get_decision_status is pure-read zero-write and credential/net
   assert.equal(empty.payload.code, 'NOT_FOUND');
   assert.deepEqual(fs.readdirSync(emptyDir), []);
 });
+
+test('R1-F2/F3 MCP receipt response and persisted metadata contain no controls or percent-encoded secrets', async (t) => {
+  const { dir, storePath, id } = seedResolvedStore(t);
+  const client = {
+    im: {
+      message: {
+        patch: async () => {
+          throw new Error('first\u0001second\u0002tail\u0003end abc%2fdef');
+        },
+      },
+    },
+  };
+  const server = createMcpServer({
+    env: { LARK_APP_ID: 'app_test', LARK_APP_SECRET: 'abc/def' },
+    client,
+    storePath,
+    now: () => '2026-12-17T12:00:00.000Z',
+  });
+  const marked = await callTool(server, 1, 'mark_decision_applied', {
+    request_id: id,
+    summary: 'leak abc%2fdef and %61bc%2Fdef',
+    reported_by: 'bot abc%2Fdef',
+  });
+  assert.equal(marked.result.isError, false);
+  assert.equal(marked.payload.ok, true);
+  assert.equal(marked.payload.patched, false);
+  assert.match(marked.payload.patch_error, /first/);
+  assert.match(marked.payload.patch_error, /end/);
+  assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(marked.payload.patch_error), false);
+  assert.equal(JSON.stringify(marked.response).toLowerCase().includes('abc%2fdef'), false);
+  assert.equal(marked.payload.patch_error.toLowerCase().includes('abc%2fdef'), false);
+  assert.equal(marked.payload.execution.summary.toLowerCase().includes('abc%2fdef'), false);
+  assert.equal(marked.payload.execution.reported_by.toLowerCase().includes('abc%2fdef'), false);
+  assert.match(marked.payload.execution.summary, /\[REDACTED\]/);
+  assert.match(marked.payload.execution.reported_by, /\[REDACTED\]/);
+  const rawStore = snapshotDir(dir).map((entry) => entry.content).join('\n').toLowerCase();
+  assert.equal(rawStore.includes('abc%2fdef'), false);
+  const stored = new HitlRequestStore({ filePath: storePath }).get(id);
+  assert.equal(stored.execution.card_patched_at, null);
+  assert.equal(stored.execution.card_patch_error, marked.payload.patch_error);
+  assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(stored.execution.card_patch_error), false);
+  assert.equal(JSON.stringify(stored).toLowerCase().includes('abc%2fdef'), false);
+});

@@ -93,15 +93,31 @@ environment is not usable; the exported copy is the working v1.2.4 binary).
   plan, dependency order, risks/review points.
 - `05-evidence.md` — this evidence file.
 
-## 4. Final committed-tree verification
+## 4. Final committed-tree verification (capsule commit `b2af574`)
 
-Post-commit verification results are recorded in an evidence-only follow-up
-commit on this branch after the capsule commit; `04-contract.md` is not edited
-by that follow-up (its raw SHA-256 remains
-`d0a4b34cf009fe4c6d7e9928cfc375fb5067b71483e5b7e2d2e528d8c9cfc6dc`). The
-follow-up records the committed HEAD SHA, `git diff --name-only
-origin/main...HEAD` (exactly six files), test/leak/pack/LoopX outputs, and
-registry hash. Final-HEAD re-run confirmation is reported in `worker_done`.
+The six-file capsule was committed on `feat/scene-templates-external-loader-spec`
+as commit `b2af57429fe29c20e7c04e19a212a8d2c9e68fbd` (parent `89f670bf` base).
+The commands below were run against that committed tree; this §4 update is an
+evidence-only follow-up touching only `05-evidence.md`. `04-contract.md` is
+unchanged (raw SHA-256 remains
+`d0a4b34cf009fe4c6d7e9928cfc375fb5067b71483e5b7e2d2e528d8c9cfc6dc`).
+
+| Check | Command | Observed result | Status |
+|---|---|---|---|
+| Committed HEAD | `git rev-parse HEAD` (capsule commit) | `b2af57429fe29c20e7c04e19a212a8d2c9e68fbd` | RECORDED |
+| Diff scope | `git diff --name-only origin/main...HEAD` | exactly 6 files: `specs/features/scene-templates-and-external-loader/{00-context.md,01-decisions.md,02-design.md,03-tasks.md,04-contract.md,05-evidence.md}` (`diff_count=6`) | PASS |
+| Working tree | `git status --porcelain` | empty at capsule commit | PASS |
+| Tests | `npm test` | `tests 549`, `suites 0`, `pass 549`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, duration `3785.728667ms` | PASS |
+| Leak scan | `npm run check:leaks` | `check:leaks passed: 110 files scanned, 110 tracked, 0 findings` | PASS |
+| Pack contents | `npm pack --dry-run --json` | `53` files, `specs/` entries `[]`, filename `agent-lark-ui-0.6.1.tgz` | PASS |
+| Registry integrity | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged) | PASS |
+| Contract hash | `shasum -a 256 specs/features/scene-templates-and-external-loader/04-contract.md` | `d0a4b34cf009fe4c6d7e9928cfc375fb5067b71483e5b7e2d2e528d8c9cfc6dc` | RECORDED |
+| LoopX doctor | `/private/tmp/loopx-flow-v124/bin/loopx-flow doctor` | exit `0`; 1 non-blocking environment warning (`branch_protection_check_v0` missing for `single_owner`); `[i] Doctor 完成（1 项环境告警）` | PASS (exit 0, warning noted) |
+| LoopX L0 pre-review | `/private/tmp/loopx-flow-v124/bin/loopx-flow pre-review --l0-only --json` | exit `0`; `{"ok": true, "status": "passed", "violations": []}` | PASS |
+| Contract structure | `verifyContractSpec` (`contract-spec.js verify`) | `ok: true`, `goal_id: "PENDING-GATE1-REGISTRATION"`, `story_ids: []`, `zero_story: true`, `allowed_write_scopes_declared: true`, `errors: []`, `scope_count: 39` | PASS |
+
+Final-HEAD re-run confirmation after this evidence-only follow-up is reported
+in the `worker_done` message.
 
 ## 5. Slice 1 / Slice 2 implementation evidence
 

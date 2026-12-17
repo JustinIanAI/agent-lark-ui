@@ -481,7 +481,13 @@ Requests may carry `subject_id` and `subject_revision` (for example
   completed_at }`) is written atomically via temp + `renameSync`; marker
   failure or corruption never affects reads. `store.migrate()` performs this
   explicitly and returns `{ ok: true, imported, skipped, legacy_found }`;
-  repeated calls are idempotent.
+  repeated calls are idempotent. Every imported rev 1 goes through the same
+  `linkSync` CAS and mandatory post-link highest-revision/tombstone re-scan as
+  normal publishes: if a higher revision or `compacted` tombstone dominates the
+  linked slot, migration fails closed with `{ ok: false, reason: 'compacted' |
+  'revision_conflict', imported, skipped, legacy_found: true }`, never counts
+  the dominated import as imported, leaves the tombstone intact, and writes no
+  success marker.
 - **Clean cutover runbook (no concurrent v1/v2 processes):**
   1. Stop/drain: drain in-flight callbacks until `processing` is empty, then
      stop the old bridge and any one-shot sender processes using the legacy
@@ -528,9 +534,12 @@ Requests may carry `subject_id` and `subject_revision` (for example
   `{ ok: false, reason: 'compacted' }` with zero writes. A lagging writer that
   recreates a lower slot (`<= k`) after unlink may win `linkSync`, but the
   mandatory post-link re-scan sees the higher tombstone and fails closed
-  `compacted`. A one-time crash-cleanup scan on the next write path unlinks
-  enumerated revisions `< tombstoneRev` when a crash occurred between the
-  tombstone publish and unlink. Orphan `.tmp-*` files older than 10 minutes are
+  `compacted`. A one-time crash-cleanup scan on the next write path validates
+  the tombstone's full envelope AND filename hash / `record.request_id`
+  binding (and every lower group member) before unlinking any enumerated
+  revision `< tombstoneRev` when a crash occurred between the tombstone
+  publish and unlink; a corrupt or hash-mismatched highest file fails closed
+  `corrupt` with zero deletions. Orphan `.tmp-*` files older than 10 minutes are
   removed only on the write path; pure reads ignore and never delete them.
 
 Record shape (same fields persisted inside revision envelopes):

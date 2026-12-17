@@ -166,6 +166,20 @@ fail-closed reconciliation and crash-safe subject supersede.
   tombstone aborts, lagging writers, crash cleanup, modes, and kill-before-link
   recovery; adapted baseline lock/layout tests accordingly.
 
+### Round 1 review hardening (R4-F1, R4-F2)
+
+- Crash-cleanup compaction now validates the full tombstone envelope plus the
+  filename-hash / `record.request_id` binding for the highest revision and
+  every lower member of the group before unlinking any old revision; a corrupt
+  or hash-mismatched tombstone fails closed `corrupt` with zero deletions.
+- Legacy migration rev 1 import now publishes through the unified
+  temp+`linkSync` path with the mandatory post-link highest-revision/tombstone
+  re-scan; a dominated import returns `{ ok: false, reason: 'compacted' |
+  'revision_conflict', imported, skipped, legacy_found: true }`, is never
+  counted as imported, leaves the tombstone intact, and writes no success
+  marker. Regression tests `R4-F1` / `R4-F2` added in
+  `test/hitl-store-v2.test.mjs`.
+
 ### `loopx-flow` v1.2.4 workflow onboarding (PR #1, `7bde8afe`)
 
 **Why.** The repository needed an explicit single-owner review workflow and

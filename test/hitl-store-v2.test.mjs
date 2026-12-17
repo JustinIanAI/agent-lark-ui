@@ -1861,3 +1861,91 @@ test('S1-T8 docs/protocol.md documents v2 layout, bound-only Gmax, compaction an
     /v2/,
   );
 });
+
+// ---------------------------------------------------------------------------
+// Round 1 Codex closure (R4-F1, R4-F2)
+// ---------------------------------------------------------------------------
+
+test('R4-F1 crash cleanup validates tombstone filename hash before unlinking valid lower revisions', (t) => {
+  const file = path.join(tmpDir(t), 'requests.json');
+  const victim = 'req_victim';
+  writeRawRevision(file, victim, 1, rawRecord(victim, 'pending'));
+  const r1 = revPath(file, victim, 1);
+  const r2 = revPath(file, victim, 2);
+  // Craft a highest revision under req_victim's filename hash whose payload
+  // claims a different request_id and status compacted.
+  fs.writeFileSync(
+    r2,
+    JSON.stringify({
+      store_version: 2,
+      revision: 2,
+      write_id: 'crafted-tombstone',
+      record: {
+        request_id: 'different_request',
+        status: COMPACTED_STATUS,
+        compacted_at: NOW_ISO,
+      },
+    }),
+    { encoding: 'utf8', mode: 0o600 },
+  );
+  const r1Before = fs.readFileSync(r1, 'utf8');
+  const r1StatBefore = fs.statSync(r1);
+  const store = new HitlRequestStore({ filePath: file, now: () => new Date(NOW_ISO) });
+  assert.throws(
+    () => store.cancel(victim, { reason: 'should fail closed' }),
+    (error) => error instanceof HitlStoreError && /corrupt/i.test(error.message),
+  );
+  assert.equal(fs.existsSync(r1), true, 'valid lower revision must not be deleted');
+  assert.equal(fs.readFileSync(r1, 'utf8'), r1Before);
+  assert.equal(fs.statSync(r1).ino, r1StatBefore.ino);
+  assert.equal(fs.statSync(r1).mtimeMs, r1StatBefore.mtimeMs);
+  assert.equal(fs.existsSync(r2), true);
+});
+
+test('R4-F2 migration rev1 post-link re-scan fails closed when a higher tombstone dominates', (t) => {
+  const file = path.join(tmpDir(t), 'requests.json');
+  const legacyId = 'req_legacy_dominated';
+  writeLegacyFile(file, { [legacyId]: rawRecord(legacyId, 'pending') });
+  const target = revPath(file, legacyId, 1);
+  const tombstonePath = revPath(file, legacyId, 2);
+  const legacyBefore = fs.readFileSync(file, 'utf8');
+  const originalLink = fs.linkSync;
+  let injected = false;
+  fs.linkSync = (temp, destination) => {
+    if (path.resolve(String(destination)) === path.resolve(target) && !injected) {
+      injected = true;
+      // Another writer publishes a valid compacted tombstone at r000002 in the
+      // window after migration's scan and before its r000001 linkSync.
+      writeRawRevision(file, legacyId, 2, {
+        request_id: legacyId,
+        status: COMPACTED_STATUS,
+        compacted_at: NOW_ISO,
+      });
+    }
+    return originalLink(temp, destination);
+  };
+  let result;
+  try {
+    const store = new HitlRequestStore({ filePath: file, now: () => new Date(NOW_ISO) });
+    result = store.migrate();
+  } finally {
+    fs.linkSync = originalLink;
+  }
+  assert.equal(injected, true);
+  assert.ok(result && typeof result === 'object');
+  assert.notEqual(result.ok, true, 'dominated import must not report ok:true');
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'compacted');
+  assert.notEqual(result.imported, 1);
+  assert.equal(result.imported, 0);
+  assert.equal(fs.existsSync(tombstonePath), true, 'tombstone must remain intact');
+  const tomb = readEnvelope(tombstonePath);
+  assert.equal(tomb.revision, 2);
+  assert.equal(tomb.record.status, COMPACTED_STATUS);
+  assert.equal(tomb.record.request_id, legacyId);
+  const markerPath = path.join(storeDir(file), '.migration-v2.json');
+  assert.equal(fs.existsSync(markerPath), false, 'no success migration marker');
+  assert.equal(fs.readFileSync(file, 'utf8'), legacyBefore);
+  const reader = new HitlRequestStore({ filePath: file });
+  assert.equal(reader.get(legacyId), null);
+});

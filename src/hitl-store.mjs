@@ -819,20 +819,37 @@ export class HitlRequestStore {
       if (!groups.has(match[1])) groups.set(match[1], []);
       groups.get(match[1]).push({ name, revision: Number(match[2]) });
     }
-    for (const files of groups.values()) {
+    for (const [groupHash, files] of groups.entries()) {
       if (files.length < 2) continue;
       files.sort((a, b) => a.revision - b.revision);
       const highest = files[files.length - 1];
       const file = path.join(this.#storeDirPath, highest.name);
       const text = this.#readText(file);
       if (text === null) continue;
+      // Validate the full tombstone envelope AND filename/payload hash binding
+      // before touching any lower revision.
       const parsed = this.#parseRevisionText(text, file, {
         expectedRevision: highest.revision,
+        expectedHash: groupHash,
       });
       if (parsed.record.status !== COMPACTED_STATUS) continue;
+      const tombstoneRequestId = parsed.record.request_id;
+      const toUnlink = [];
+      // Validate every lower revision in the group before any unlink so a
+      // corrupt/mismatched member fails closed with zero deletions.
       for (const item of files) {
         if (item.revision >= highest.revision) continue;
         const lower = path.join(this.#storeDirPath, item.name);
+        const lowerText = this.#readText(lower);
+        if (lowerText === null) continue;
+        this.#parseRevisionText(lowerText, lower, {
+          expectedRevision: item.revision,
+          expectedHash: groupHash,
+          requestedId: tombstoneRequestId,
+        });
+        toUnlink.push(lower);
+      }
+      for (const lower of toUnlink) {
         try {
           fs.unlinkSync(lower);
         } catch (error) {
@@ -968,6 +985,7 @@ export class HitlRequestStore {
     const legacy = this.#readLegacyFile();
     let imported = 0;
     let skipped = 0;
+    let failureReason = null;
     if (!legacy) {
       return { ok: true, imported: 0, skipped: 0, legacy_found: false };
     }
@@ -977,7 +995,6 @@ export class HitlRequestStore {
       const match = REVISION_FILE_RE.exec(name);
       if (match) existingHashes.add(match[1]);
     }
-    let wroteMarker = false;
     for (const [legacyId, raw] of Object.entries(legacy.requests)) {
       if (!raw || typeof raw !== 'object') continue;
       const requestId =
@@ -991,50 +1008,36 @@ export class HitlRequestStore {
       }
       const record = normalizeLegacyRecord(raw, requestId);
       record.request_id = requestId;
-      const target = revisionPath(this.#storeDirPath, requestId, 1);
-      if (!wroteMarker) {
-        this.#ensureStoreDir();
-        wroteMarker = true;
-      }
-      const envelope = {
-        store_version: STORE_VERSION,
-        revision: 1,
-        write_id: randomUUID(),
+      // Reuse the unified publish path: wx temp + linkSync CAS + mandatory
+      // post-link highest-revision/tombstone re-scan (never report dominated
+      // rev 1 as an imported success).
+      const pub = this.#publishRevision(
+        requestId,
+        1,
         record,
-      };
-      const temp = this.#writeTempFile(
-        JSON.stringify(envelope),
         isoMs(opNow, Date.now()),
       );
-      let published = false;
-      try {
-        fs.linkSync(temp, target);
-        published = true;
-      } catch (error) {
-        if (error?.code !== 'EEXIST') {
-          try {
-            fs.unlinkSync(temp);
-          } catch {
-            // ignore
-          }
-          throw new HitlStoreError(
-            `Unable to publish imported HITL revision (${target}): ${error?.message ?? error}`,
-            { cause: error },
-          );
-        }
-      } finally {
-        try {
-          fs.unlinkSync(temp);
-        } catch {
-          // ignore
-        }
-      }
-      if (published) {
+      if (pub.ok) {
         imported += 1;
         existingHashes.add(hash);
-      } else {
+      } else if (pub.conflict) {
         skipped += 1;
+      } else {
+        if (failureReason === null) {
+          failureReason = pub.reason ?? 'revision_conflict';
+        }
+        // Avoid retrying the same legacy id later in this pass.
+        existingHashes.add(hash);
       }
+    }
+    if (failureReason !== null) {
+      return {
+        ok: false,
+        reason: failureReason,
+        imported,
+        skipped,
+        legacy_found: true,
+      };
     }
     const markerPath = path.join(this.#storeDirPath, '.migration-v2.json');
     if (imported > 0 || !fs.existsSync(markerPath)) {

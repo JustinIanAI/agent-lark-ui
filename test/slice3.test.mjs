@@ -483,11 +483,15 @@ test('renderInvalidatedDecisionCard is locked, orange and shows reason + superse
     subject_id: 'pr:acme/service#7',
     subject_revision: 'rev2',
   });
-  const card = renderInvalidatedDecisionCard(request, {
-    reason: '对象版本已更新',
-    superseded_by: 'req_new',
-    at: '2026-12-17T06:00:00.000Z',
-  });
+  const card = renderInvalidatedDecisionCard(
+    request,
+    {
+      reason: '对象版本已更新',
+      superseded_by: 'req_new',
+      at: '2026-12-17T06:00:00.000Z',
+    },
+    { timeZone: 'UTC' },
+  );
   const parsed = JSON.parse(JSON.stringify(card));
   assert.equal(parsed.schema, '2.0');
   assert.equal(parsed.header.template, 'orange');

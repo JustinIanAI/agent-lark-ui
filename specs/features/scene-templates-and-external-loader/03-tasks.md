@@ -28,12 +28,17 @@
 7. Both slices are independently reviewable. **Slice 2 must not begin until
    Slice 1 tasks `S1-T1`..`S1-T5` are complete and Slice 1 verification is
    green** (no earlier parallel start; locked dependency).
-8. All template inputs/static strings are scrubbed with
-   `sanitizeTemplateText` before validation; all rendered outputs,
-   descriptors, schemas, dry-run/live-send payloads, errors and diagnostics are
-   scrubbed and C0/C1-normalized at template and CLI/MCP outward boundaries
-   (ADR-STL-012). `sanitizeTemplateDiagnostic` single-line-normalizes every
-   `why`/`hint`/stderr message (all C0/C1→space, ≤300 chars).
+8. All template inputs/static strings use the domain-separated sanitizer
+   BEFORE validation: configured secrets (`scrubConfiguredSecrets`, exact +
+   mixed-case/percent/`+` variants) are always scrubbed FIRST, then built-in
+   generic regexes run only in free-text/diagnostic domains (never over
+   structured URL or `$schema`/`$id` fields); clean URLs and
+   `https://json-schema.org/draft/2020-12/schema` stay exact. All rendered
+   outputs, descriptors, schemas, dry-run/live-send payloads, errors and
+   diagnostics are domain-sanitized and C0/C1-normalized at template and
+   CLI/MCP outward boundaries (ADR-STL-012). `sanitizeTemplateDiagnostic`
+   single-line-normalizes every `why`/`hint`/stderr message (configured-first,
+   all C0/C1→space, ≤300 chars).
 
 ## Baseline (from Phase 0 evidence)
 
@@ -77,36 +82,66 @@ check:leaks`, pack dry run, and code review approve Slice 1 before merge.
 ### TDD steps
 
 - [ ] **RED — write failing tests** for:
-  - [ ] `sanitizeTemplateText(value, secrets)` applies built-in
-    `redactSensitiveText` then `scrubConfiguredSecrets` (configured secrets
-    win), handles empty/invalid secrets list deterministically, never mutates
-    inputs/secrets;
-  - [ ] `sanitizeTemplateDiagnostic(value, secrets, max=300)` scrubs, replaces
-    every C0/C1 (`\u0000-\u001f\u007f-\u009f`) including CR/LF/tab with one
-    space, trims, truncates safely to ≤300 code units, re-scrubs; no raw
-    secret/key/OS text leaks;
-  - [ ] `sanitizeTemplatePayload(value, secrets)` deep-copies plain objects/
-    arrays bounded depth ≤16, scrubs every string leaf, normalizes CRLF/CR→LF,
-    replaces disallowed C0/C1 with space while preserving `\t`/`\n`, rejects/
-    sanitizes unsupported values fail-closed, never mutates source or returns
-    aliases;
+  - [ ] `sanitizeTemplateText(value, secrets)` (free-text domain) runs
+    `scrubConfiguredSecrets` FIRST (exact + mixed-case/percent/`+` variants),
+    then built-in Bearer/assignment regexes on the scrubbed value (no blanket
+    `https?://\\S+` redaction), scans embedded `https?://\\S+` tokens
+    preserving valid clean http(s) URLs byte-identical while replacing tokens
+    with userinfo/sensitive query params/unparseable URL text wholly with
+    `[REDACTED]`, then final `scrubConfiguredSecrets`; handles
+    empty/invalid/missing secrets deterministically, never mutates
+    inputs/secrets; regression `prefixSecret token=abc suffixSecret` with
+    secrets `['prefixSecret','suffixSecret']` becomes `[REDACTED]` with no
+    configured-secret fragment (including encoded variants), not fragmented by
+    the built-in assignment regex;
+  - [ ] `sanitizeTemplateUrl(value, secrets)` (structured URL domain for
+    `url`/`*_url` keys): configured-first scrub with `[REDACTED]` marker
+    converted to URL-safe literal `REDACTED`; parses URL, clears
+    username/password, removes query params whose decoded name matches
+    `/token|secret|password|passwd|authorization|api[_-]?key|signature/i`,
+    returns clean http(s) URLs (`pr.url`, `review.url`, `contract.url`,
+    `decision.url`) byte-identical, invalid/non-http(s) returns scrubbed
+    string for later validation rejection; never applies Bearer/assignment/
+    blanket URL regex;
+  - [ ] `sanitizeTemplateSchemaLiteral(value, secrets)` (structural literal
+    for `$schema`/`$id`): configured-secret scrub only; clean
+    `https://json-schema.org/draft/2020-12/schema` stays byte-identical;
+  - [ ] `sanitizeTemplateDiagnostic(value, secrets, max=300)` scrubs configured
+    secrets FIRST then `redactSensitiveText`, replaces every C0/C1
+    (`\u0000-\u001f\u007f-\u009f`) including CR/LF/tab with one space, trims,
+    truncates safely to ≤300 code units, re-scrubs configured secrets and
+    re-normalizes controls; no raw secret/key/OS text leaks;
+  - [ ] `sanitizeTemplatePayload(value, secrets)` domain-aware deep-copies
+    plain objects/arrays bounded depth ≤16: `$schema`/`$id` keys use
+    schema-literal domain, keys named `url` or ending `_url` use URL domain,
+    other strings use free-text domain; normalizes CRLF/CR→LF, replaces
+    disallowed C0/C1 with space while preserving `\t`/`\n`, rejects/sanitizes
+    unsupported values fail-closed, never mutates source or returns aliases;
   - [ ] `assertSingleLineClean` rejects all C0/C1; `assertMultilineClean`
     requires CRLF/CR already normalized and rejects
     `[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]` while allowing
     tab/LF;
   - [ ] `pr-review` compatibility: exports (`TemplateValidationError`,
     `prReviewTemplate`, validate/assert/compile/getSchema helpers) unchanged;
-    ordinary-input compile result, blocks, card, schema and
-    `skills/agent-lark-ui/references/pr-review.json` unchanged; optional
-    `{secrets}` context scrubs secrets before validation and in title/summary/
-    blocks/card/options/errors/missing hints; built-in redaction + C0/C1
-    sanitization applies even with `secrets:[]`; `assertValidTemplateInput`
-    still throws shared `TemplateValidationError` with `.result`;
+    clean-input compile result, blocks, card, schema (`$schema` exact) and
+    `skills/agent-lark-ui/references/pr-review.json` byte-identical; clean
+    `pr.url` fixture `https://github.com/acme/service/pull/7` and summary
+    `[查看 PR](...)` link preserved; optional `{secrets}` context scrubs
+    secrets before validation and in title/summary/blocks/card/options/errors/
+    missing hints; `secrets:[]` and unrelated configured secrets preserve
+    byte-identical output; C0/C1 sanitization applies even with `secrets:[]`;
+    `assertValidTemplateInput` still throws shared `TemplateValidationError`
+    with `.result`;
   - [ ] source audit: sanitize module and updated pr-review module contain no
-    eval/new Function/vm/dynamic import/require/child_process/user RegExp.
+    eval/new Function/vm/dynamic import/require/child_process/user RegExp and
+    no blanket `redactSensitiveText` call on URL/schema payload domains.
 - [ ] Run focused tests; capture RED evidence.
-- [ ] **GREEN — implement** `sanitize.mjs` and wire `pr-review.mjs` methods to
-  optional `context={secrets}` + shared sanitizer while preserving ordinary
+- [ ] **GREEN — implement** `sanitize.mjs` with the locked domain functions
+  (`sanitizeTemplateText`, `sanitizeTemplateUrl`,
+  `sanitizeTemplateSchemaLiteral`, `sanitizeTemplatePayload`,
+  `sanitizeTemplateDiagnostic`, `assertSingleLineClean`,
+  `assertMultilineClean`) and wire `pr-review.mjs` methods to optional
+  `context={secrets}` + domain-aware sanitization while preserving clean-input
   output/schema/reference compatibility.
 - [ ] **REFACTOR**; run focused + full `npm test`.
 
@@ -187,15 +222,20 @@ check:leaks`, pack dry run, and code review approve Slice 1 before merge.
   - [ ] `validate()` returns success shape without card building on valid input
     and same failure envelopes on invalid input; optional `{secrets}` context
     accepted by `validate`/`compile`/`getSchema`;
-  - [ ] scrub-before-validate/output coverage (ADR-STL-012): active secrets
-    (`LARK_APP_SECRET`, bearer-token etc. and built-in `redactSensitiveText`
-    patterns) in any input string/list item/title/summary/options/table/image
-    are redacted before validation/length/control checks and never appear in
+  - [ ] scrub-before-validate/output coverage (ADR-STL-012): configured secrets
+    are scrubbed FIRST, then built-in Bearer/assignment patterns on free-text
+    domains; active secrets (`LARK_APP_SECRET`, bearer-token etc.) in any
+    input free-text string/list item/title/summary/options/table/image are
+    redacted before validation/length/control checks and never appear in
     compiled request, blocks, card, schema, missing `why`/`hint` or error
-    envelopes; secrets split across static text + field are covered; post-scrub
-    bounds re-checked fail-closed; all diagnostics are single-line ≤300 with
-    C0/C1 replaced by spaces; outward payload strings CRLF/CR→LF and disallowed
-    C0/C1 replaced per sanitizer;
+    envelopes; configured secret overlapping built-in assignment/bearer text
+    (e.g. secrets `['prefixSecret','suffixSecret']` around `token=abc`) is
+    redacted whole with no fragment; `contract.url` uses URL-domain sanitizer
+    (clean `https://github.com/...` preserved byte-identical, userinfo/
+    sensitive query params removed); secrets split across static text + field
+    are covered; post-scrub bounds re-checked fail-closed; all diagnostics are
+    single-line ≤300 with C0/C1 replaced by spaces; outward payloads
+    domain-aware, CRLF/CR→LF and disallowed C0/C1 replaced per sanitizer;
   - [ ] controls: multiline fields always normalize CRLF/CR→LF then allow
     only `\n`/`\t`, rejecting other C0/C1 (`\u0000-\u0008`, `\u000b`,
     `\u000c`, `\u000e-\u001f`, `\u007f-\u009f`); single-line
@@ -278,11 +318,16 @@ check:leaks`, pack dry run, and code review approve Slice 1 before merge.
     `TemplateValidationError` with `.result`; controls handled per locked
     field-class matrix (multiline CRLF/CR→LF allowed tab/LF; single-line/list
     reject all C0/C1);
-  - [ ] scrub-before-validate/output coverage (ADR-STL-012): secrets/built-in
-    redaction in any input string/list item/alternative/table/image/option are
-    scrubbed before validation and never appear in compiled request, blocks,
-    card, schema, missing/error diagnostics; all diagnostics single-line
-    sanitized; outward payloads C0/C1-normalized; post-scrub bounds rechecked.
+  - [ ] scrub-before-validate/output coverage (ADR-STL-012): configured secrets
+    are scrubbed FIRST then built-in Bearer/assignment patterns on free-text
+    domains; active secrets in any input free-text string/list item/
+    alternative/table/image/option are scrubbed before validation and never
+    appear in compiled request, blocks, card, schema, missing/error
+    diagnostics; configured-secret overlap with built-in patterns is redacted
+    whole; `decision.url` uses URL-domain sanitizer preserving clean URLs
+    byte-identical and stripping userinfo/sensitive query params; all
+    diagnostics single-line sanitized; outward payloads domain-aware and
+    C0/C1-normalized; post-scrub bounds rechecked.
 - [ ] Run focused test file; capture RED evidence.
 - [ ] **GREEN — implement** `src/templates/tech-decision.mjs` per design §5
   using shared sanitizer and shared `TemplateValidationError`; export from
@@ -571,19 +616,31 @@ existing behavior/backward compatibility tests pass.
     `FORBIDDEN_BLOCK_TYPE`, `table`/custom → `UNKNOWN_BLOCK_TYPE`); block
     leaf keys/static fields validated; `img_key` pattern/no `..`; callout tone
     enum; expanded boolean; block count 1–32;
-  - [ ] static declaration sanitization at load: loader secrets + built-in
-    redaction applied to `description`, field `description`/`hint`, template
-    literal segments, option strings, static block values, and
-    `minimal_example` before bounds/protocol validation; stored frozen
-    declaration view contains no raw secrets; post-scrub bounds/controls
-    revalidated fail-closed;
+  - [ ] static declaration sanitization at load: configured secrets scrubbed
+    FIRST then free-text domain built-in scan (Bearer/assignment; clean URLs
+    preserved) applied to `description`, field `description`/`hint`, template
+    literal segments, option strings, static block values; `minimal_example`
+    sanitized through domain-aware `sanitizeTemplatePayload` (clean URL fields
+    preserved byte-identical, `$schema`/`$id` configured-only structural) before
+    bounds/protocol validation; stored frozen declaration view contains no raw
+    secrets; post-scrub bounds/controls revalidated fail-closed; no blanket
+    `redactSensitiveText` over URL/schema fields;
   - [ ] `minimal_example` required object; scrubbed/normalized copy stored
-    (loader secrets redacted, CRLF/CR→LF); example failing compile (missing
-    field, output bound, hidden/control) wraps exactly as loader error
+    (configured secrets redacted configured-first, clean URLs/`$schema`
+    preserved, CRLF/CR→LF); example failing compile (missing field, output
+    bound, hidden/control) wraps exactly as loader error
     `{code:'INVALID_EXTERNAL_TEMPLATE', detail_code:'INVALID_EXAMPLE',
     field:'minimal_example', why:'minimal_example did not compile (<compile
     code>)', hint:'Fix minimal_example so it compiles against this template.'}`
     with no raw values/template built;
+  - [ ] domain sanitizer regressions: configured secrets take precedence over
+    built-in patterns in free text (`prefixSecret token=abc suffixSecret`
+    becomes `[REDACTED]`, no secret fragment including mixed-case/percent/`+`
+    forms); clean `https://...` URLs in free-text markdown and `url`/`*_url`
+    fields stay byte-identical; URL fields strip userinfo/sensitive query
+    params; `$schema: 'https://json-schema.org/draft/2020-12/schema'` stays
+    exact through `getSchema()` and payload sanitization; schema example still
+    compiles;
   - [ ] definition validation returns all errors for a declaration (sorted
     deterministic order), all `why`/`hint` passed through
     `sanitizeTemplateDiagnostic` with secrets (single-line ≤300, C0/C1→space),
@@ -638,17 +695,21 @@ existing behavior/backward compatibility tests pass.
     deep copy/scrubbed; mutating returned schema/example does not alter
     template; repeated calls deterministic; input/definition not mutated;
   - [ ] full scrubbing coverage (ADR-STL-012): compile with `{secrets:[...]}`
-    scrubs all input strings/common fields/list items before validation/
+    scrubs configured secrets FIRST (exact + mixed-case/percent/`+` variants)
+    in all input free-text strings/common fields/list items before validation/
     length/controls; rendered title/summary/subject/all block leaves/header/
-    card/options (including default approval options) scrubbed; static
+    card/options (including default approval options) domain-sanitized; static
     description/hints/labels/button labels/template literals/example/schema
-    contain no declared or active secrets; built-in `redactSensitiveText`
-    patterns (bearer tokens, assignments, URLs) redacted too; secret in an
-    error-triggering value never appears in `why`/`hint`/errors/missing;
-    diagnostics single-line ≤300 with C0/C1→space; outward payload deep
-    sanitization normalizes CRLF/CR→LF and replaces disallowed C0/C1 while
-    preserving tab/LF in valid multiline content; active secret list not
-    mutated; compiled/template objects frozen and not mutated;
+    contain no declared or active secrets; built-in Bearer/assignment patterns
+    redacted on free-text after configured-first but clean `https://` URLs
+    preserved; structured `url`/`*_url` fields use URL domain; `$schema`/`$id`
+    configured-only structural; `secrets:[]` and unrelated secrets yield
+    byte-identical clean outputs; secret in an error-triggering value never
+    appears in `why`/`hint`/errors/missing; diagnostics single-line ≤300 with
+    C0/C1→space (configured-first, may use generic URL redaction); outward
+    payload domain-aware sanitization normalizes CRLF/CR→LF and replaces
+    disallowed C0/C1 while preserving tab/LF in valid multiline content; active
+    secret list not mutated; compiled/template objects frozen and not mutated;
   - [ ] C0/C1 matrix: multiline fields normalize CRLF/CR→LF and allow tab/LF;
     reject U+0000–0008, U+000B, U+000C, U+000E–001F, U+007F–009F in text;
     single-line fields/outputs/list items reject all C0/C1 including CR/LF/tab;
@@ -708,39 +769,68 @@ existing behavior/backward compatibility tests pass.
     explicit file/dir option → structured `TEMPLATE_PATH_UNSAFE`; nonexistent/
     non-regular root file/dir → `TEMPLATE_IO_ERROR`/`TEMPLATE_PATH_UNSAFE` (no
     absolute path in error);
-  - [ ] symlink safety:
+  - [ ] platform capability gate + non-Linux fail-closed (always runs):
+    - [ ] with any external source configured (file/dir/env) on non-Linux or
+      when required `O_NOFOLLOW`/`O_NONBLOCK`/`O_DIRECTORY`/`O_CLOEXEC` or
+      `/proc/self/fd` self-probe is unavailable, `loadExternalTemplates`
+      returns the exact envelope
+      `{ok:false, code:'TEMPLATE_PATH_UNSAFE', errors:[{code:'TEMPLATE_PATH_UNSAFE',
+      source:<first configured source kind 'file'|'dir'|'env'>, basename:null,
+      why:'fd-relative directory opening is unavailable on this platform',
+      hint:'Run external template loading on Linux with /proc/self/fd support
+      or remove external template sources.'}]}` BEFORE any user-path access
+      (instrument/spy `fs` confirms zero `openSync`/`readdirSync`/`opendirSync`/
+      `statSync`/`lstatSync`/`realpathSync`/`readFileSync` on user paths; source
+      `'env'` when env-only configured);
+    - [ ] zero configured sources returns `{ok:true, templates:[],
+      sources:{file_count:0, dir_count:0}}` without platform probe or path
+      access even on non-Linux;
+    - [ ] Linux-only positive tests: mark below loader/fd-walk/race/FIFO tests
+      Linux-positive (`process.platform === 'linux'` and `/proc/self/fd`
+      available; otherwise skip with explicit message); CI acceptance evidence
+      requires a Linux runner. Non-Linux runs only the fail-closed assertions.
+  - [ ] symlink/path safety (Linux positive):
     - [ ] explicit file symlink (to valid json outside or inside) rejected
       `TEMPLATE_PATH_UNSAFE` without loading target;
-    - [ ] explicit dir final component symlink rejected; directory containing
-      matching-name symlink entry to outside/inside file rejected; symlink to
-      directory named `x.json` rejected; non-matching symlink named `README`
-      ignored (never read);
+    - [ ] explicit dir final component symlink rejected; any symlinked parent
+      component in file/dir path rejected by component fd-walk
+      `TEMPLATE_PATH_UNSAFE` (including symlink to valid directory; no
+      `realpath` resolution);
+    - [ ] directory containing matching-name symlink entry to outside/inside
+      file rejected; symlink to directory named `x.json` rejected; non-matching
+      symlink named `README` ignored (never read);
+    - [ ] `.`/`..` path components and empty path rejected
+      `TEMPLATE_PATH_UNSAFE`;
     - [ ] hardlink is regular file (allowed if content valid);
-    - [ ] descriptor/TOCTOU semantics: explicit file and dir entry are opened
-      once with `O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC` and read only via
-      that fd; `fstat` `isFile()` and size cap checked on fd; content never
-      read with `readFileSync(path)`/`readFile(path)`/second path open
-      (source audit + spy tests); directory root opened once with
-      `O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC` and `dirFd` `fstat`
-      `isDirectory()`/`dev`/`ino` verified; Linux fd-relative
-      `/proc/self/fd/<dirFd>/<basename>` open used when supported; macOS/
-      fallback path performs before/after root/parent/entry `dev`/`ino`
-      identity checks and fails closed `TEMPLATE_PATH_UNSAFE` on mismatch;
-      platform missing `O_NOFOLLOW`/`O_NONBLOCK`/`O_DIRECTORY` fails closed;
-      realpath containment check (`entryReal === root + sep + basename`) with
-      canonicalRoot;
-    - [ ] race tests: repeated adversarial swap attempts (symlink swapped in
-      after lstat before open, directory entry replaced, root directory
-      renamed/replaced during scan/open/read) never parse/load outside content;
-      observable swaps fail closed `TEMPLATE_PATH_UNSAFE`; on Linux fd-relative
-      open is race-free; on macOS fallback residual parent-rename window is
-      documented and tested for fail-closed detection as far as Node permits;
-      never overclaim atomic guarantee on fallback;
-  - [ ] special files: FIFO/directory named `bad.json` in dir rejected
-    `TEMPLATE_PATH_UNSAFE`; directory named `file.json` explicit rejected;
-    FIFO explicit rejected without hanging (POSIX test uses `mkfifo` with
-    timeout guard; skip FIFO subtest only on platforms lacking `mkfifo`, and
-    always run directory/socket stand-in rejection);
+  - [ ] descriptor/fd-walk/TOCTOU semantics (Linux positive):
+    - [ ] source audit: `external-loader.mjs` performs zero user-path pathname
+      `openSync`/`readdirSync`/`opendirSync`/`statSync`/`lstatSync`/
+      `realpathSync`/`readFileSync`; all user path binding uses
+      `/proc/self/fd/<parentFd>/<component>` with
+      `O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC` component-wise from `/`;
+      explicit file opened once via `/proc/self/fd/<parentFd>/<basename>` with
+      `O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC`; directories enumerated only
+      via `/proc/self/fd/<dirFd>`; candidates opened via
+      `/proc/self/fd/<dirFd>/<basename>`; read only from opened fd in 64 KiB
+      chunks bounded at cap+1 with re-`fstat` same fd; no `lstat`/`realpath`/
+      dev-ino path fallback branch;
+    - [ ] spy/fd tests assert the above open flags/fd-relative paths and that
+      content is never read with `readFileSync(path)`/`readFile(path)`/second
+      path open; `fstat` `isFile()` and size cap checked on fd; directory root
+      opened once with `O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC` and `dirFd` `fstat`
+      `isDirectory()`;
+    - [ ] race tests: repeated adversarial parent directory rename/swap-and-
+      restore before/during/after fd-walk/open/read never redirects to outside
+      content (explicit file parent swap, directory candidate parent swap,
+      symlink swapped in after enumeration before candidate open); observable
+      swaps fail closed `TEMPLATE_PATH_UNSAFE`; a directory rename/swap-and-
+      restore cannot redirect open/read because every open is fd-relative to
+      the pinned parent; no residual fallback or residual race claim;
+  - [ ] special files (Linux positive): FIFO/directory named `bad.json` in dir
+    rejected `TEMPLATE_PATH_UNSAFE`; directory named `file.json` explicit
+    rejected; FIFO explicit rejected without hanging (`O_NONBLOCK` + `fstat`
+    `isFile()`; POSIX test uses `mkfifo` with timeout guard, always runs
+    directory/socket stand-in rejection);
   - [ ] size/limits:
     - [ ] file exactly 262144 bytes valid (or structured content under cap)
       loads; 262145 bytes → `TEMPLATE_FILE_TOO_LARGE`; sparse/growing file test
@@ -773,20 +863,25 @@ existing behavior/backward compatibility tests pass.
     charset/truncated ≤80 and scrubbed; unsafe basename reported `null`;
     source `'file'|'dir'|'env'` correct; OS error mapping doesn't leak raw
     message/path; injected loader secrets scrub diagnostics (including static
-    declaration view/options/hints/example); every `why`/`hint` passes
-    `sanitizeTemplateDiagnostic` (single-line ≤300, C0/C1→space); outward
-    loader payloads deep-sanitized;
+    declaration view/options/hints/example) configured-first; every
+    `why`/`hint` passes `sanitizeTemplateDiagnostic` (single-line ≤300,
+    C0/C1→space); outward loader payloads pass domain-aware
+    `sanitizeTemplatePayload` (clean URLs/`$schema` preserved);
   - [ ] atomic/fail-fast: directory with one valid + one invalid file returns
     `ok:false` and zero templates; sorted deterministic first error; no global
     registry mutation (`listTemplates()` unchanged after load success/failure);
     loader result templates frozen and sorted.
 - [ ] Run focused tests; capture RED evidence.
-- [ ] **GREEN — implement** source resolution, single-fd `O_NOFOLLOW`/
-  `O_NONBLOCK`/`fstat` bounded-read helpers, `O_DIRECTORY` pinned directory
-  scanner with dev/ino verification and Linux fd-relative open when supported
-  (explicit macOS/fallback residual risk), parser integration, definition/
-  builder integration with shared sanitizer, scrubbed error mapping,
-  deterministic fail-fast.
+- [ ] **GREEN — implement** Linux-only capability gate + `/proc/self/fd`
+  self-probe with exact fail-closed envelope before user-path access, no
+  user-path pathname calls, component-wise fd-walk from `/` via
+  `/proc/self/fd/<parentFd>/<component>`, explicit file single open via
+  `/proc/self/fd/<parentFd>/<basename>`, directory enumeration only via
+  `/proc/self/fd/<dirFd>`, candidate opens via
+  `/proc/self/fd/<dirFd>/<basename>`, fd-only bounded `fstat`/read/re-`fstat`
+  helpers, no pathname fallback/residual branch, parser integration,
+  definition/builder integration with shared domain sanitizer, scrubbed error
+  mapping, deterministic fail-fast.
 - [ ] **REFACTOR**; run focused + full `npm test`.
 
 ## S2-T4 — Catalog collision/isolation & registry integration
@@ -835,7 +930,8 @@ existing behavior/backward compatibility tests pass.
 - [ ] **GREEN — implement** catalog overlay/collision checks/export wiring;
   loader directly checks reserved/built-in/base-registry names and incremental
   duplicate external names (no circular dependency on catalog helper);
-  descriptors/results/errors sanitized via shared sanitizer.
+  descriptors/results/errors passed through domain-aware sanitization
+  (configured-first; clean URLs/`$schema` preserved).
 - [ ] **REFACTOR**; full `npm test`.
 
 ## S2-T5 — CLI external template loading & modes
@@ -885,13 +981,19 @@ existing behavior/backward compatibility tests pass.
     loader diagnostics and every template compile/validate/getSchema
     (`pr-review` included) context from `io.env`; test secret in template
     declaration/example/options/labels/hints/input/error never appears in
-    stdout/stderr/JSON; test C0/C1 in diagnostics replaced single-line;
-    `--list-templates`, `--schema`, dry-run success (including `blocks`/`card`/
-    `elements`), live-send request/card, loader failure JSON and error envelopes
-    are deep-sanitized via `sanitizeTemplatePayload` (CRLF/CR→LF, disallowed
-    C0/C1→space, bound recheck fail-closed) and stderr via
-    `sanitizeTemplateDiagnostic`; spy confirms live transport receives only
-    sanitized request/card;
+    stdout/stderr/JSON; configured secrets scrubbed configured-first; C0/C1 in
+    diagnostics replaced single-line; clean URLs and `$schema` preserved in
+    `--schema`/dry-run/list output; `--list-templates`, `--schema`, dry-run
+    success (including `blocks`/`card`/`elements`), live-send request/card,
+    loader failure JSON and error envelopes pass through domain-aware
+    `sanitizeTemplatePayload` (CRLF/CR→LF, disallowed C0/C1→space, bound
+    recheck fail-closed) and stderr via `sanitizeTemplateDiagnostic`; spy
+    confirms live transport receives only sanitized request/card;
+  - [ ] platform behavior: positive external CLI loading tests require Linux
+    (skip with explicit reason on non-Linux); on non-Linux the configured
+    source path returns exact `TEMPLATE_PATH_UNSAFE` fail-closed envelope with
+    no user-path access (spy); env ignored modes never call loader on any
+    platform;
   - [ ] existing CLI tests for template/lifecycle/receipt/raw remain passing
     (update only expected usage/help text tokens or available lists documented).
 - [ ] Run focused tests; RED evidence.
@@ -944,14 +1046,20 @@ existing behavior/backward compatibility tests pass.
     path args/input fields added; input schemas for all 9 tools remain
     byte/structurally equal to baseline; server does not expose any tool to
     reload templates at runtime;
-  - [ ] active secrets from MCP env redact secret values and normalize C0/C1
-    in EVERY output: external/built-in compile results, dry-run blocks/card/
-    elements, live-send request/card, `get_decision_template_schema`,
+  - [ ] active secrets from MCP env redact secret values (configured-first) and
+    normalize C0/C1 in EVERY domain-aware output: external/built-in compile
+    results, dry-run blocks/card/elements, live-send request/card,
+    `get_decision_template_schema` (`$schema` preserved exact),
     `list_decision_templates` descriptors, unknown-template error, all tool
     results/errors/missing hints and server startup stderr; compile/validate/
     getSchema receive `{secrets: activeSecrets()}` for all templates including
     `pr-review`/`contract-change`/`tech-decision`; post-sanitize bounds/card
     failure is fail-closed `INTERNAL_ERROR`;
+  - [ ] platform behavior: positive external MCP loading tests require Linux
+    (skip with explicit reason on non-Linux); on non-Linux configured external
+    sources throw `ExternalTemplateLoadError` with `.cause_code=
+    'TEMPLATE_PATH_UNSAFE'` and exact fail-closed envelope without user-path
+    access; zero sources starts normally;
   - [ ] `runMcpStdio` startup failure message uses `sanitizeTemplateDiagnostic`
     with env secrets (single-line ≤300, all C0/C1→space); stdout remains empty
     of JSON-RPC bytes;
@@ -996,11 +1104,17 @@ existing behavior/backward compatibility tests pass.
     `CHANGELOG.md` has Slice 2 entry; no dependency/version changes;
   - [ ] consolidated security tests (cross-surface): prototype pollution
     payloads in JSON, nested input/options/blocks/example unknown keys do not
-    pollute `Object.prototype`; secrets never appear in CLI stdout/stderr/JSON
-    (list/schema/dry-run/live payload), MCP results/errors/startup stderr,
-    schema/list output, loader errors, built-in outputs; symlink, FIFO and
-    directory-swap race attempts rejected CLI + loader + MCP; TOCTOU
-    descriptor checks/no-reopen assertions; amplification limits enforce
+    pollute `Object.prototype`; configured-first secrets never appear in CLI
+    stdout/stderr/JSON (list/schema/dry-run/live payload), MCP results/errors/
+    startup stderr, schema/list output, loader errors, built-in outputs; clean
+    URLs/`$schema` preserved and URL userinfo/sensitive query params stripped;
+    configured-secret overlap with built-in Bearer/assignment patterns redacted
+    whole; symlink, FIFO and directory rename/swap-and-restore race attempts
+    rejected on Linux (CLI + loader + MCP); source audit confirms zero
+    user-path pathname `open`/`lstat`/`realpath`/`readdir`/`readFile` and no
+    pathname fallback in loader, fd-relative `/proc/self/fd` opens only,
+    fd-only bounded read/re-`fstat`; non-Linux tests assert exact fail-closed
+    envelope without touching user paths; amplification limits enforce
     pre-join budget; no eval/Function/vm/dynamic import/require/
     child_process/RegExp constructor in
     `src/templates/{sanitize,pr-review,contract-change,tech-decision,strict-json,external-template,external-loader,index}.mjs`;
@@ -1038,8 +1152,10 @@ existing behavior/backward compatibility tests pass.
   evidence.
 - [ ] Run code review; address findings; re-run full verification.
 - [ ] Capture final evidence (test counts, leak scan, pack file count, diff
-  scope) for the Slice 2 PR; merge/release/registry updates only per LoopX
-  gates and human approval.
+  scope) for the Slice 2 PR; positive external loader/fd-walk/race/FIFO tests
+  and Slice 2 acceptance evidence run on a Linux runner (non-Linux runs only
+  fail-closed envelope assertions); merge/release/registry updates only per
+  LoopX gates and human approval.
 
 ---
 

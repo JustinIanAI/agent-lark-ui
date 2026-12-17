@@ -3,6 +3,125 @@
 All notable changes to `agent-lark-ui` are documented here. Each release
 leads with **Why** the change exists and **What** changed for users.
 
+## v0.6.0 — 2026-12-17
+
+**Why v0.6.0 exists.** `agent-lark-ui` is being upgraded from basic HITL cards to
+a self-describing, AI-native Decision UI toolkit: agents can now emit safe
+semantic blocks and reusable templates (including a first-class `pr-review`
+Gate 2 template) without hand-authoring Card 2.0 JSON, discover those
+capabilities progressively through a concise Skill and a zero-dependency stdio
+MCP server, and rely on a crash-safe decision lifecycle that locks stale
+revisions and never strands a card in `processing`.
+
+### Safe semantic blocks and reusable `pr-review` template (Slice 1)
+
+**Why.** Raw `agent_hitl_v1` requests forced every agent to hand-author Card 2.0
+JSON, and nothing prevented an approval card from being sent without the
+evidence a reviewer needs to decide.
+
+**What.**
+
+- Added a fail-closed 7-block semantic IR (`src/blocks.mjs`): `summary`, `table`,
+  `callout` (`info` / `warning` / `danger` / `success`), `collapsible`, `image`,
+  `divider`, and `actions`. Unknown block types/fields, control characters,
+  and nesting deeper than 2 are rejected; rendering emits only allowlisted
+  Card 2.0 elements (no raw HTML or scripts). Exports `BLOCKS_SCHEMA`,
+  `validateBlocks`, and `renderBlocksToElements`.
+- Added a pluggable template registry (`src/templates/index.mjs`) with
+  `registerTemplate`, `getTemplate`, `listTemplates`, and `compileTemplate`;
+  unknown templates return structured `UNKNOWN_TEMPLATE` with the available
+  names.
+- Added the built-in `pr-review` v1.0 template (`src/templates/pr-review.mjs`)
+  for PR Review / Gate 2 approvals. Required evidence (PR repo/number/`head_sha`,
+  `verdict_summary`, `ci_status.state`) fails closed with structured
+  `MISSING_REQUIRED_EVIDENCE` (`{ field, why, hint }`) so an agent can collect
+  the missing evidence instead of inventing it. It compiles to safe blocks and
+  a normalized `DecisionRequest` compatible with `HitlRequestStore` and the
+  existing callback handler, auto-populates `subject_id` (`pr:<repo>#<number>`)
+  and `subject_revision` (`head_sha`), and offers `approve_merge` / `hold`
+  defaults plus a self-describing JSON Schema + minimal example.
+- `agent-lark-send` now supports `--template <name>`, `--schema` (with
+  `--template`), and `--blocks-schema`; all three work without credentials.
+- `allow_input` now defaults to `false` for every card kind (including
+  `approval`), so mobile approvals stay plain one-click callbacks without an
+  input modal. Pass `allow_input: true` explicitly to opt into the desktop
+  remark `form`.
+
+### Progressive-disclosure Skill, local stdio MCP server, and channel seam (Slice 2)
+
+**Why.** Agents previously had to read a long README to learn how to send a
+card, had no machine-discoverable tool interface, and were hard-wired to the
+Feishu transport.
+
+**What.**
+
+- Added `skills/agent-lark-ui/SKILL.md` as a concise task-routing index, with
+  two drift-locked references (`references/pr-review.json` and
+  `references/blocks-schema.json`) generated from the runtime schemas.
+- Added `agent-lark-mcp` (`bin/agent-lark-mcp.mjs`, `src/mcp-server.mjs`): a
+  zero-dependency newline-delimited JSON-RPC 2.0 stdio server exposing
+  `list_decision_templates`, `get_decision_template_schema`,
+  `get_ui_blocks_schema`, `send_decision_card`, `invalidate_decision_card`, and
+  `cancel_decision_card`. Tool arguments are validated fail-closed
+  (`INVALID_TOOL_ARGUMENTS`), requests are capped at 1 MiB per line,
+  `dry_run: true` renders Card 2.0 without credentials, and logs/errors scrub
+  app secrets. `serverInfo.version` now reports `0.6.0`.
+- Added the fail-closed `ChannelAdapter` contract (`src/channels/index.mjs`,
+  `CHANNEL_INTERFACE_VERSION = '1.0'`) covering `sendCard`, `patchCard`,
+  `reply`, `addReaction`, `removeReaction`, and `completeReaction`, plus
+  `defineChannelAdapter`, `assertChannelAdapter`, `createChannelRegistry`, and
+  reserved `wecom` / `dingtalk` slots. `createFeishuChannel()` wraps the
+  existing Feishu send/patch/reply/reaction APIs without changing behavior.
+
+### Crash-safe decision lifecycle: revisions, terminal states, and lease (Slice 3)
+
+**Why.** A newer PR revision left older pending cards clickable, stale or
+withdrawn decisions could still be acted on, and a bridge crash during
+`processing` stranded a card permanently.
+
+**What.**
+
+- `DecisionRequest` accepts optional `subject_id` **and** `subject_revision`.
+  Sending a new revision for the same subject invalidates older pending
+  requests (`invalidateSuperseded`), best-effort patches their cards to locked
+  invalidated views, and reports `superseded_request_ids` in `--json` output.
+- Lifecycle states are now `pending` → `processing` → `resolved` | `expired` |
+  `invalidated` | `cancelled`. `invalidated` and `cancelled` are terminal,
+  render zero interactive controls, and are never overwritten by `resolve`;
+  a `resolved` record is never overwritten by `invalidate` or `cancel`.
+  Callbacks against `invalidated`, `cancelled`, or a `subject_revision`
+  mismatch fail closed and never call the webhook.
+- A `processing` reservation carries a crash-recovery `lease_id` with
+  `DEFAULT_PROCESSING_LEASE_MS = 120000`. Reservations older than the lease
+  are reclaimed back to `pending` (including crash-left file locks), while
+  active reservations keep the idempotent fast-ACK behavior. Historical v0.5.1
+  store records without a `lease_id` remain readable.
+- `agent-lark-send` adds `--invalidate <request_id>`, `--cancel <request_id>`,
+  and optional `--reason <text>`; the MCP server exposes matching
+  `invalidate_decision_card` / `cancel_decision_card` tools. Cross-process
+  hot-sync now also covers the new lifecycle mutations.
+
+### `loopx-flow` v1.2.4 workflow onboarding (PR #1, `7bde8afe`)
+
+**Why.** The repository needed an explicit single-owner review workflow and
+runtime-ignore guardrails before cutting releases.
+
+**What.** Added `loopx-workflow.config.json`
+(`schema_version: "loopx_workflow_config_v0"`, `authorization_mode: "single_owner"`,
+`review.max_rounds: 3`, recorded `single_owner_risk_acceptance`) and
+`.gitignore` entries for generated workflow state (`.loopx/`, `qa-acceptance/`,
+`.cache/`, `*.tmp`, `*.swp`).
+
+### Packaging and verification
+
+- Bumped `package.json`, `package-lock.json`, and `MCP_SERVER_VERSION` from
+  `0.5.1` to `0.6.0`; the lockfile now records the `agent-lark-mcp` binary
+  already declared in `package.json`, and the `skills` directory is included in
+  the published package.
+- `npm test`: 480/480 passing; `npm run check:leaks`: 0 findings;
+  `agent-lark-ui-0.6.0.tgz` packs cleanly with no governance, test, or dotfile
+  assets.
+
 ## v0.5.1 — 2026-12-16
 
 ### Card 2.0 `inForm` buttons now send their callback payload

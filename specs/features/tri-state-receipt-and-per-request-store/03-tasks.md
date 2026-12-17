@@ -1,7 +1,7 @@
 # 03 — Tasks & Slice Plan
 
 - **Feature**: `tri-state-receipt-and-per-request-store`
-- **Status**: PLANNED (implementation blocked on Gate 1 approval of `04-contract.md`)
+- **Status**: PLANNED (implementation blocked on Gate 1 approval of `04-contract.md`; Round 1 F1–F10 reflected)
 - **Branch base**: `ffb251f80716eb9cbd67b5674bf31ce92fcb1eaf` (`v0.6.0`)
 - **Phase 0 scope**: this capsule only; all tasks below are **unchecked / not started**.
 
@@ -9,302 +9,321 @@
 
 | Slice | Goal | Entry criteria | Exit criteria |
 |---|---|---|---|
-| **Slice 1** | Per-request atomic store, lock/`.reclaim` removal, legacy lazy migration, supersede scan, compaction/cleanup | Gate 1 approved; Phase 0 spec merged | All 480 baseline behaviours preserved (layout tests updated intentionally); new per-request/migration/concurrency/crash tests green; no `.lock`/`.reclaim` in source or runtime artifacts; leak scan 0; pack 52 files; L0 pre-review clean |
-| **Slice 2** | Tri-state `resolved → applied \| failed` lifecycle, execution receipt, second card patch, CLI + MCP tools + read-only status, docs/SKILL sync | Slice 1 merged or stacked on Slice 1 branch | All Slice 1 + baseline tests green; new receipt/CLI/MCP/card/scrub tests green; leak scan 0; pack 52 files; L0 pre-review clean |
+| **Slice 1** | Immutable monotonic per-request revision store, sha256 hex filenames, kernel-atomic `linkSync` CAS, subject generation supersede, clean-cutover import + pure-read path, reverified compaction, lock/`.reclaim` removal | Gate 1 approved; Phase 0 spec merged | All 480 baseline behaviours preserved (layout tests updated intentionally); new revision/CAS/barrier/subject-generation/pure-read/migration/compaction tests green; no `.lock`/`.reclaim`/`.claim` in source or runtime artifacts; leak scan 0; pack 52 files no `specs/`; L0 pre-review clean |
+| **Slice 2** | Tri-state `resolved → applied \| failed` lifecycle, execution receipt (execution_id truth table), unified terminal guard order, second card patch, CLI + MCP tools + pure-read status, scrubbing boundary/order, docs/SKILL sync | Slice 1 merged or stacked on Slice 1 branch | All Slice 1 + baseline tests green; new receipt/guard-matrix/CLI/MCP/card/scrub tests green; leak scan 0; pack 52 files; L0 pre-review clean |
 
-Hard rule for both slices: **TDD first** — add failing tests for the AC
-behaviour before implementation; each task lists its red test before its green
-implementation. Every test assertion written for `v0.6.0` baseline behavior
-must be preserved unless the storage layout (Slice 1) or MCP tool count
-(Slice 2) intentionally changed, in which case the behavioral intent stays and
-only the physical expectation changes.
+Rule for both slices: **TDD first** — add failing tests for each AC behaviour
+before implementation. Baseline assertions from `v0.6.0` are preserved unless
+the physical layout (Slice 1) or additive MCP tool count (Slice 2) intentionally
+changes; behavioral intent must stay intact.
 
 ---
 
-## Slice 1 — Per-Request Atomic Store + Legacy Migration + Lock Removal
+## Slice 1 — Immutable Per-Request Revision Store + Clean Cutover + Lock Removal
 
-### S1-T1 — Locking tests first: per-request files and absence of shared locks
+### S1-T1 — Revision-file layout, sha256 names, no locks (F1/F2/F3)
 
-- [ ] **S1-T1.1 (RED)** Add tests in `test/hitl-store.test.mjs` /
-  `test/hitl-store-v2.test.mjs` that:
-  - register two requests (`req_a`, `req_b`) on the same store path and assert
-    two distinct files under `<filePath>.d/` with canonical `r-<base64url>.json`
-    names, each `store_version: 2`, `revision: 1`;
-  - assert no `*.lock` or `*.reclaim` file exists after register/resolve/
-    invalidate/cancel sequences;
-  - assert `get(req_a)` reads only `req_a`'s file and that mutating `req_a` does
-    not change `req_b`'s file mtime/content (proves disjoint cards);
-  - assert `get`/`list` return the same public record shape as v0.6.0.
-- [ ] **S1-T1.2 (GREEN)** Implement storage path derivation, base64url filename
-  encoding/decoding with canonical round-trip validation, envelope read/write,
-  and per-request cache. Keep `HitlRequestStore` constructor signature and
-  public methods unchanged.
+- [ ] **S1-T1.1 (RED)** Tests in `test/hitl-store-v2.test.mjs`:
+  - register `req_a` / `req_b`: create `r-<sha256_hex>.r000001.json` per
+    request (`store_version: 2`, `revision: 1`, unique `write_id`), distinct
+    hash prefixes/files; mutating `req_a` never touches `req_b` files;
+  - `STORE_VERSION === 2` exported and envelope clamped to 2;
+  - filename regex `^r-[0-9a-f]{64}\.r\d{6}\.json$`; filename is lowercase hex
+    only; readers verify `sha256(record.request_id)` matches prefix;
+  - **case-folding pair test (F2)**: request ids `aaa` vs `aaG` (and
+    `req_abc` vs `req_abC`) map to distinct files; a crafted file with
+    mismatched `record.request_id` is rejected as `corrupt`;
+  - after register/resolve/beginProcessing/commit/rollback/invalidate/cancel,
+    store dir contains zero `*.lock`, `*.reclaim`, `*.claim`;
+  - static source assertion: `src/hitl-store.mjs` contains no
+    `tryCreateLockFile`, `acquireReclaimLock`, `releaseFileLock`, `.reclaim`,
+    `Atomics.wait`, `renameSync` onto a revision path, or `.claim`.
+- [ ] **S1-T1.2 (GREEN)** Implement path derivation (sha256 hex lower-case,
+  6-digit padded rev), immutable revision envelope read/validate, temp `wx`
+  write (`0600`), `fs.linkSync(temp, targetRev)` publish, best-effort temp
+  unlink.
 
-### S1-T2 — Core existing operations over per-request files
+### S1-T2 — Kernel-atomic CAS over existing operations (F1/F3)
 
-- [ ] **S1-T2.1 (RED)** Port/adapt existing store test scenarios to assert
-  behavior over the new layout: `register` idempotency, `resolve` state rules,
-  `beginProcessing` single-winner + `already_processing`, `commitResolved`
-  lease fencing, `rollbackPending`, `markExpired`, `invalidate`, `cancel`,
-  `isExpired`, `isProcessingStale`, `reclaimStaleProcessing`, in-memory
-  (`filePath: null`) mode.
-- [ ] **S1-T2.2 (GREEN)** Implement CAS mutation helper (retry up to 5,
-  fail-closed `HitlStoreError` on exhausted conflict), atomic temp+rename
-  writes, no-clobber create via temp + `linkSync`, mode `0600` files /
-  `0700` directory.
+- [ ] **S1-T2.1 (RED)** Port existing store scenarios to new layout:
+  `register` idempotency, `resolve` rules, `beginProcessing` single winner +
+  `already_processing` + lease fields (`lease_id`, `started_at`,
+  `lease_expires_at`), `commitResolved` / `rollbackPending` lease fencing,
+  `markExpired`, `invalidate`, `cancel`, `isExpired`, `isProcessingStale`,
+  `reclaimStaleProcessing`, in-memory (`filePath: null`) mode;
+  - every transition produces rev `k+1` file; old revision files may be pruned
+    only for `rev <= latest - 2` (latest and previous retained);
+  - on `EEXIST` loser re-reads and returns state-derived result / `conflict`;
+    it never overwrites and never reports `changed:true`.
+- [ ] **S1-T2.2 (GREEN)** Implement `publishRevision` (temp+`linkSync`, no
+  rename onto rev path), guard evaluation with single publish attempt, `EEXIST`
+  re-read mapping, no retry loop, opportunistic old-rev pruning, `write_id`,
+  temp `0600`/dir `0700`.
 - [ ] **S1-T2.3** Update existing tests that asserted a literal single
-  `requests.json` file to assert the per-request layout while retaining every
-  behavioral assertion (`register`/`resolve`/lease semantics).
+  `requests.json` file to assert revision-file layout/count while keeping all
+  behavioral assertions.
 
-### S1-T3 — Processing claim without `.lock` / `.reclaim`
+### S1-T3 — Processing lease without separate claim file (F1/F3)
 
 - [ ] **S1-T3.1 (RED)** Tests:
-  - two processes/instances calling `beginProcessing(req)` sequentially: first
-    `ok:true`, second `already_processing`; claim file shape validated;
-  - crash simulation: orphan claim file left behind; after lease expiry, a new
-    `beginProcessing` replaces it and succeeds; stale `commitResolved` from old
-    `lease_id` returns `lease_mismatch`;
-  - `rollbackPending`/`commitResolved` release behavior; no `.reclaim` file
-    ever created; no `Atomics.wait` / lock artifacts in store source (static
-    source assertion test);
-  - corrupt/partial claim content is tolerated as stale after threshold, never
-    parsed into a false active lease.
-- [ ] **S1-T3.2 (GREEN)** Implement claim publish via temp + `linkSync` (`wx`
-  temp), read-back verification, stale replacement via atomic rename, and
-  lease-bound commit/rollback. Delete `#tryCreateLockFile`,
-  `#acquireReclaimLock`, `#releaseFileLock`, `#withWriteLock` lock behavior and
-  `.reclaim` handling from the shared-file path.
+  - marker-barrier child-process test: N children call `beginProcessing` on
+    the same request simultaneously from a shared start signal (barrier);
+    assert strictly 1 `ok:true` and N-1 `already_processing`; exactly one rev2
+    `processing` file exists; zero `.claim`/`.lock`/`.reclaim`;
+  - stale lease fixture (old `lease_expires_at`): new `beginProcessing` CAS
+    rev `k+1` succeeds; old `lease_id` `commitResolved` returns
+    `lease_mismatch`; no claim file involved;
+  - crash simulation: orphan `.tmp-*` ignored by readers; rev file never
+    partially parsed; reopen reads highest valid revision.
+- [ ] **S1-T3.2 (GREEN)** Implement `beginProcessing`/`commitResolved`/
+  `rollbackPending`/`reclaimStaleProcessing` purely as revision CAS with
+  in-record `processing.lease_expires_at`; remove claim-path design and all
+  lock/reclaim helpers.
 
-### S1-T4 — Legacy lazy one-shot migration + rolling coexistence
+### S1-T4 — Pure-read path vs write-path clean-cutover migration (F5/F7)
 
-- [ ] **S1-T4.1 (RED)** Tests using a v1 `hitl-requests.json` fixture:
-  - opening a v2 store imports all legacy records exactly once into
-    `.d/r-*.json` with `execution: null` and preserves unknown fields/statuses;
-  - re-opening/re-running migration is idempotent (no duplicate files, no
-    overwrite of newer per-request record);
-  - legacy file content and mtime/inode are unchanged after migration and
-    after v2 writes;
-  - an old writer updates the legacy file after migration (simulate rewrite):
-    new v2 store adopts newer/terminal legacy record by merge rules, while a
-    v2 `applied` receipt is never downgraded by a legacy record;
-  - crash between import steps (simulate by deleting marker/partial dir)
-    re-runs safely without data loss;
-  - corrupt legacy file fails closed with `HitlStoreError` `/corrupt/i` before
-    any write or partial import.
-- [ ] **S1-T4.2 (GREEN)** Implement read-only legacy parse gated by stat
-  fingerprint, idempotent temp+`linkSync` import, reconciliation merge rules,
-  `.migration-v2.json` marker (non-authoritative), and corrupt fail-closed
-  handling.
+- [ ] **S1-T4.1 (RED)** Tests:
+  - **zero-write reads**: constructor/get/list/getStatus/`--status`/MCP
+    `get_decision_status` never create `<store>.d/`, never write temp/marker,
+    never import legacy, never compact. Assert directory listing/mtimes and
+    nonexistence of `.d`/marker before/after reads on (a) legacy-only store,
+    (b) empty store path, (c) v2 store;
+  - legacy v1 fixture read via pure reads returns records merged in memory
+    with `execution:null`; no v2 files created;
+  - write path (e.g. `register`/`recordExecution`) triggers lazy import of all
+    missing legacy records to rev1 with `store_version:2`, preserving fields
+    and not overwriting existing revision files; re-run idempotent;
+  - explicit `migrate()` returns `{ok:true, imported, skipped, legacy_found}`
+    and writes marker atomically (non-authoritative); pure reads ignore
+    marker;
+  - legacy file content, inode and mtime unchanged after import and v2 writes;
+  - corrupt legacy file fails closed (`corrupt`) on read and write paths
+    before any import/overwrite;
+  - cutover doc fixture assertion: docs state clean cutover (stop/drain v0.6.0
+    writers), no concurrent v1/v2 writer support, rollback/downgrade caveat.
+- [ ] **S1-T4.2 (GREEN)** Split read/write paths: pure read merge (revision
+  authoritative for same id, legacy-only read-only); `ensureMigratedForWrite()`
+  + `migrate()`; marker writing only on write/migrate; zero disk writes on
+  read/constructor.
 
-### S1-T5 — Subject supersede across per-request files
+### S1-T5 — Deterministic same-subject supersede via generations (F4)
 
 - [ ] **S1-T5.1 (RED)** Tests:
-  - sending a newer revision (`subject_id` + different `subject_revision`)
-    invalidates all older pending/processing files for that subject (across
-    multiple files) and leaves other subjects untouched;
-  - supersede skips records already `resolved` / `applied` / `failed` /
-    `invalidated` / `cancelled` / `expired`;
-  - crash mid-scan (simulate by pre-creating new request file with old pending
-    files) converges on retry without duplicating or losing records;
-  - supersede scan merges legacy pending records not yet imported.
-- [ ] **S1-T5.2 (GREEN)** Implement scan-based `invalidateSuperseded` /
-  `registerAndSupersede` flow: create new request first, then per-record CAS
-  invalidation with full result list for existing card-patch loop in
-  `decision-send.mjs`.
+  - subject generation files `s-<subject_sha256_hex>.g<6digit>.json` allocated
+    atomically via `linkSync`; sequential sends get `G`, `G+1`; record carries
+    `subject_generation`;
+  - newer subject revision invalidates pending/processing records with
+    `subject_generation < Gmax` only; never touches `>= Gmax`; legacy records
+    treated as generation 0;
+  - **barrier test (F4)**: two child processes concurrently send same
+    `subject_id` with different revisions behind a start barrier; assert
+    strictly one pending record (highest generation `G2`) and one invalidated
+    record (`G1`, `superseded_by` = G2 request), never both invalidated, never
+    both pending;
+  - late-registering lower generation sees `Gmax > G` and self-invalidates;
+  - crash mid-supersede (new req exists, old pending remain) converges on
+    retry without duplication/loss.
+- [ ] **S1-T5.2 (GREEN)** Implement generation allocation (bounded retry on
+  `EEXIST`), `subject_generation` in record, self-supersede + scan-invalidate
+  `generation < Gmax`, `superseded_by`/`invalidated_reason`/`invalidated_at`
+  updates, result list for existing card patch loop.
 
-### S1-T6 — Compaction, cleanup, corruption, and permissions
+### S1-T6 — Reverified compaction, cleanup, corruption, permissions (F10)
 
 - [ ] **S1-T6.1 (RED)** Tests:
-  - > 2000 terminal records trigger compaction deleting oldest terminal
-    records; newest 2000 remain; pending/processing records never deleted;
-  - orphan `.tmp-*` older than threshold removed; fresh temps retained;
-    orphan stale claims removed only when safe;
-  - corrupted per-request file throws `HitlStoreError` `/corrupt/i` on
-    `get`/mutation/`list`; unrelated healthy records remain intact on disk and
-    are never overwritten;
-  - file mode `0600` and directory mode `0700` on POSIX (skip mode assertions
-    on platforms where not applicable).
-- [ ] **S1-T6.2 (GREEN)** Implement compaction/cleanup pass, fail-closed
-  corrupt handling, and mode enforcement (`mkdirSync(..., {mode:0o700})`,
-  `openSync(...,'wx',0o600)`).
+  - > 2000 terminal records trigger write-path compaction pruning oldest
+    terminal records to 2000; pending/processing never deleted;
+  - **grace window**: terminal record updated within `COMPACT_MIN_AGE_MS`
+    (60s) is never pruned even if oldest;
+  - **re-verify race (F10)**: between ranking and deletion, candidate is
+    updated (new terminal rev) or becomes non-terminal via injected hook →
+    compaction re-read detects changed highest rev/status/`updated_at` and
+    skips unlink (zero over-pruning/resurrection);
+  - revision files of pruned record removed; non-pruned latest revisions never
+    removed;
+  - orphan `.tmp-*` >10 min removed during write cleanup only (read path
+    leaves them untouched); no `.claim` artifacts;
+  - corrupt revision file throws `HitlStoreError` `/corrupt/i` on read/mutation/
+    list; no fallback to lower rev;
+  - POSIX modes: file `0600`, dir `0700`.
+- [ ] **S1-T6.2 (GREEN)** Implement compaction snapshot → re-read verify
+  (terminal, `updated_at` unchanged, highest rev unchanged) → unlink rev files,
+  grace window, temp cleanup on write only, fail-closed corruption, modes.
 
-### S1-T7 — Multi-process and crash-safety tests
+### S1-T7 — Multi-process barriers, crash safety, no lock artifacts (F1/F3/F4)
 
-- [ ] **S1-T7.1 (RED)** Spawn real child Node processes against a temp store:
-  - N children concurrently register/resolve different request ids → every
-    update preserved, zero lost updates (would previously contend on one lock);
-  - K children concurrently click/`beginProcessing` the **same** request →
-    exactly one gets `ok:true`, all others get `already_processing`/conflict;
-  - concurrent `applied` vs `failed` reports (after Slice 2 method exists or
-    via store fixture + CAS helper in Slice 1) → exactly one terminal receipt
-    wins, other gets conflict;
-  - kill a child mid-write (or simulate orphan temp) → store reopens clean and
-    reads previous complete record;
-  - assert store directory contains zero `*.lock` / `*.reclaim` artifacts after
-    all runs.
-- [ ] **S1-T7.2 (GREEN)** Harden any races surfaced; cap retries; ensure
-  errors are `HitlStoreError` and do not corrupt unrelated records.
+- [ ] **S1-T7.1 (RED)** Spawn real child processes:
+  - concurrent register/resolve on **different** request ids → all preserved,
+    zero lost updates;
+  - barrier concurrent `beginProcessing` on **same** id → exactly one winner;
+  - barrier concurrent `applied` vs `failed` receipts (fixture/store helper if
+    Slice 2 methods absent; or moved/duplicated in Slice 2) → exactly one
+    terminal winner, loser `already_*`/`execution_conflict`/conflict;
+  - kill child mid-publish / leave orphan temp → reopen reads previous or new
+    complete rev, never corrupt/partial;
+  - after all runs: store directory has zero `*.lock`, `*.reclaim`, `*.claim`.
+- [ ] **S1-T7.2 (GREEN)** Harden races surfaced; ensure losers never overwrite
+  or patch; errors are `HitlStoreError`; unrelated records intact.
 
-### S1-T8 — Slice 1 integration and docs
+### S1-T8 — Slice 1 exports, docs, and verification (F5/F10)
 
-- [ ] **S1-T8.1** Update `src/index.mjs` exports (`isDecisionResolved` if added
-  in Slice 1; STORE_VERSION handling: export value `2` or keep constant and
-  document envelope version — decide and test; legacy fixture parsing must not
-  break existing exports).
+- [ ] **S1-T8.1** Lock and export `STORE_VERSION = 2` in `src/index.mjs` and
+  `src/hitl-store.mjs`; export `isDecisionResolved` if added in Slice 1; legacy
+  v1 single-file parser remains read-only-import compatible only (no v1 write
+  path).
 - [ ] **S1-T8.2** Verify `src/bridge.mjs`, `src/hitl-callback.mjs`,
   `src/decision-send.mjs`, `src/mcp-server.mjs` work unchanged against new
-  store (existing tests remain green; no receipt features in Slice 1).
-- [ ] **S1-T8.3** Update `docs/protocol.md` §3 store section (layout, atomic
-  writes, no lockfile, migration, compaction, record shape), `README.md`
-  architecture/state lines, and add a `CHANGELOG.md` entry. Keep wording free
-  of operational identifiers banned by `scripts/check-leaks.mjs`.
-- [ ] **S1-T8.4** Verification gate: `npm test` (baseline + new tests all
-  pass), `npm run check:leaks` (0 findings), `npm pack --dry-run --json`
-  (expected 52 files, no `specs/`), `loopx-flow pre-review --l0-only --json`
-  (exit 0, 0 violations), and a simulated zero-downtime migration check on a
-  temp copy of a v1 store (no real runtime state touched).
+  store (existing tests stay green; no receipt API yet in Slice 1).
+- [ ] **S1-T8.3** Update `docs/protocol.md` §3 store section (immutable revision
+  files, sha256 filenames, generation files, pure-read path, clean cutover
+  runbook, rollback caveat, reverified compaction), `README.md`, and
+  `CHANGELOG.md`. Include cutover procedure with stop/drain of legacy bridge
+  (e.g. `launchctl kickstart -k` after drain) and explicit no-concurrent-v1/v2
+  statement.
+- [ ] **S1-T8.4** Verification gate: `npm test` (baseline + new tests pass),
+  `npm run check:leaks` (0 findings), `npm pack --dry-run --json` (52 files, no
+  `specs/`), `loopx-flow doctor` (exit 0), `loopx-flow pre-review --l0-only
+  --json` (exit 0, 0 violations), and a temp-fixture clean-cutover migration
+  check (legacy copy imported once; legacy untouched; no real runtime state).
 
 ---
 
-## Slice 2 — Tri-State Receipt, Second Card Patch, CLI + MCP + Docs
+## Slice 2 — Tri-State Receipt, Guard Matrix, Second Patch, CLI + MCP + Docs
 
-### S2-T1 — State machine tests first
+### S2-T1 — State machine, terminal guard order, execution_id truth table (F6/F8)
 
-- [ ] **S2-T1.1 (RED)** Add `test/hitl-receipt.test.mjs` covering the full
-  matrix in `02-design.md` §4.3:
+- [ ] **S2-T1.1 (RED)** Add `test/hitl-receipt.test.mjs`:
   - `resolved → applied`, `resolved → failed`;
-  - idempotent same outcome (same/absent `execution_id`) → `ok:true,
-    idempotent:true`, no revision bump/no write;
-  - same outcome different `execution_id` → `already_applied` /
-    `already_failed`;
-  - opposite outcome → conflict, existing receipt untouched;
-  - `pending`/`processing`/`expired`/`invalidated`/`cancelled` → `not_resolved`;
-  - unknown id → `not_found`;
-  - `invalidate`/`cancel`/`markExpired`/`beginProcessing`/`commitResolved`
-    after `applied`/`failed` never overwrite;
-  - legacy record without `execution` reads as `execution: null` and can be
-    marked applied;
-  - validation failures (overlong summary, control chars/newlines, bad
-    `execution_id`, bad types) → `invalid_execution`, no write.
+  - repeat truth table: same outcome + equal `execution_id` (including both
+    `null`) → `{ok:true,idempotent:true,already:true}` no write/no rev bump;
+    same outcome + not equal (incl. `null` vs `"exec-1"`) →
+    `{ok:false,reason:'execution_conflict'}` no write; opposite outcome →
+    `already_applied`/`already_failed` no write;
+  - **full 9-status × mutation-method guard matrix (F6)** including
+    `applied`/`failed` with `expires_at` in the past: every method
+    (`resolve`, `beginProcessing`, `commitResolved`, `rollbackPending`,
+    `markExpired`, `invalidate`, `cancel`, `recordExecution`,
+    `recordExecutionPatch`, `reclaimStaleProcessing`) rejects terminal status
+    by terminal reason BEFORE expiry/lease; terminal record never becomes
+    `expired`, never mutates;
+  - `pending`/`processing`/`expired`/`invalidated`/`cancelled` receipt reports →
+    `not_resolved`; unknown id → `not_found`;
+  - validation failures (bad types, bad `execution_id`, overlong, control
+    chars/newlines) → `invalid_execution`, no write;
+  - legacy record without `execution` reads `execution:null` and can be
+    marked;
+  - barrier child processes concurrent `applied` vs `failed` on same
+    `resolved` record → exactly one winner, other gets conflict, one rev
+    published.
 - [ ] **S2-T1.2 (GREEN)** Implement `recordExecution`, `markApplied`,
   `markFailed`, `recordExecutionPatch`, `getStatus`, `isDecisionResolved`,
-  extended `TERMINAL_STATUSES` / status checks in `src/hitl-store.mjs`.
+  unified guard-order helper, extended terminal set, reasons
+  `execution_conflict` etc.
 
 ### S2-T2 — Card renderers
 
 - [ ] **S2-T2.1 (RED)** Extend `test/hitl-card.test.mjs`:
-  - `renderAppliedDecisionCard`: title prefix `[已执行 · <bot>] `, locked
-    (no buttons/form), contains `✅ 已执行`, escaped summary/choice, timestamp;
-  - `renderFailedDecisionCard`: title prefix `[执行失败 · <bot>] `, locked,
-    contains `⚠️ 执行失败`, default fallback text when summary absent, escaped
-    summary, red styling;
-  - markdown injection attempts (`**`, `<at>`, links, raw HTML) are escaped;
-  - summary > 500 chars truncated safely; no stack traces present.
-- [ ] **S2-T2.2 (GREEN)** Implement both renderers in `src/hitl-card.mjs`,
-  reusing existing base card/metadata/escape helpers; export from
-  `src/index.mjs`.
+  - `renderAppliedDecisionCard` / `renderFailedDecisionCard`: title prefixes,
+    locked (no buttons/forms), `✅ 已执行` / `⚠️ 执行失败`, choice label,
+    escaped/truncated summary (≤500), fallback failure text, timestamps;
+  - markdown/HTML injection escaped; CR/LF stripped; no stack traces;
+    deterministic given `info.at`.
+- [ ] **S2-T2.2 (GREEN)** Implement renderers reusing existing helpers; export
+  from `src/index.mjs`.
 
 ### S2-T3 — Callback handler receipt awareness
 
 - [ ] **S2-T3.1 (RED)** Extend `test/hitl-callback.test.mjs`:
-  - clicking a card whose record is already `applied` returns locked applied
-    card + toast without store write, webhook forward, or dedupe side effects;
-  - same for `failed`;
-  - late background `commitResolved` refusal when record became `applied`/
-    `failed` renders the receipt card, not the resolved card;
-  - existing duplicate-click `resolved`, invalidated, cancelled, expired,
-    revision mismatch, processing lease tests unchanged.
-- [ ] **S2-T3.2 (GREEN)** Update `src/hitl-callback.mjs` terminal branches and
-  commit-refusal rendering.
+  - click on `applied`/`failed` record returns matching locked card + toast
+    with zero store write, zero webhook forward, zero dedupe entry;
+  - late background `commitResolved` refusal when record became
+    `applied`/`failed` renders receipt card;
+  - existing callback tests unchanged.
+- [ ] **S2-T3.2 (GREEN)** Update terminal branches + commit-refusal rendering.
 
-### S2-T4 — Shared service layer for execution receipt + scrubbing
+### S2-T4 — Service layer, scrubbing boundary/order (F9)
 
-- [ ] **S2-T4.1 (RED)** Add tests in `test/decision-send.test.mjs`:
-  - `updateDecisionExecution` transitions resolved record, patches card
-    best-effort, returns scrubbed patch errors, records
-    `card_patched_at`/`card_patch_error`;
-  - dry-run previews card/execution without credentials, store mutation, or
-    network;
-  - idempotent retry with prior patch failure attempts repatch; successful
-    prior patch does not re-patch;
-  - secrets in summary/patch error are scrubbed (`[REDACTED]`) in store,
-    result JSON, and card; multiline error reduced to single line;
-  - `getDecisionStatus` read-only projection for all statuses, missing record
-    not-found envelope, no credential/sdk usage.
-- [ ] **S2-T4.2 (GREEN)** Implement `updateDecisionExecution` and
-  `getDecisionStatus` in `src/decision-send.mjs`; reuse/extend existing
-  `scrubSecrets` / `patchDecisionCard` helpers.
+- [ ] **S2-T4.1 (RED)** Tests in `test/decision-send.test.mjs`:
+  - `updateDecisionExecution` transitions, best-effort patch, dry-run preview,
+    idempotent repair repatch, metadata updates;
+  - **scrub-before-validate (F9)** at both layers:
+    - direct `HitlRecordStore` calls with `Bearer xyz`, `token=abc`,
+      `https://...` URL, injected `scrubber` secrets → persisted value is
+      `[REDACTED]`; scrub happens before length/control check: long secret
+      shrinking under 500 accepted, short expansion (`[REDACTED]`) pushing over
+      500 rejected, multiline/control char rejected after scrubbing;
+    - service layer with loaded config secrets scrubs `summary`,
+      `reported_by`, `patch_error` before store;
+    - patch error single-line normalization then scrub; result JSON/state/card
+      contain no raw secret/token/URL/stack;
+  - `getDecisionStatus` pure-read projection: zero disk writes (no mkdir/
+    import/marker/compaction) even on legacy-only store; missing record
+    envelope; no credential/sdk calls.
+- [ ] **S2-T4.2 (GREEN)** Implement `updateDecisionExecution`,
+  `getDecisionStatus`, scrubbing pipeline (service + store `scrubber`
+  injection + built-in redaction), first-line patch error handling.
 
-### S2-T5 — CLI flags (`--apply`, `--fail`, `--status`, `--summary`)
+### S2-T5 — CLI flags (`--apply`, `--fail`, `--status`, `--summary`, etc.)
 
-- [ ] **S2-T5.1 (RED)** Extend `test/decision-send.test.mjs` CLI tests:
-  - argument parsing for new flags, mutual exclusion matrix with
-    `--request`/`--template`/`--invalidate`/`--cancel`/`--schema`,
-    `--summary`/`--execution-id`/`--reported-by` only with `--apply`/`--fail`;
-  - validation: blank/overlong/control-char summary, invalid execution id,
-    invalid request id → exit 2;
-  - `--apply`/`--fail` live JSON output success/idempotent/conflict/not-found/
-    not-resolved exit codes;
-  - `--dry-run` mark returns preview card and no store mutation;
-  - `--status` JSON/human output, found/not-found exits, no env/credentials
-    load (assert injected loader not called);
+- [ ] **S2-T5.1 (RED)** Extend CLI tests:
+  - parsing + mutual exclusion matrix; `--summary`/`--execution-id`/
+    `--reported-by` only with `--apply`/`--fail`;
+  - validation exit 2 (blank/overlong/control chars/bad id); scrub-before-
+    validate length order test;
+  - `--apply`/`--fail` live JSON success/idempotent/conflict
+    (`EXECUTION_CONFLICT`)/not-found/not-resolved exit codes;
+  - `--dry-run` preview card, zero store mutation/credentials;
+  - `--status` pure-read pure output, found/not-found exits, injected env/sdk
+    loaders NOT called, zero filesystem writes;
   - `DECISION_SEND_USAGE` includes new flags.
-- [ ] **S2-T5.2 (GREEN)** Implement parsing/validation/main branches in
-  `src/decision-send.mjs`; update `DECISION_SEND_USAGE`.
+- [ ] **S2-T5.2 (GREEN)** Implement parsing/validation/main branches and usage.
 
 ### S2-T6 — MCP tools (`mark_decision_applied`, `mark_decision_failed`, `get_decision_status`)
 
 - [ ] **S2-T6.1 (RED)** Extend `test/mcp-server.test.mjs`:
-  - tools/list returns 9 tools including exact new names and schemas with
-    `additionalProperties:false` and required `request_id`;
-  - mark applied/failed success, idempotent, conflict, not-resolved, not-found
-    envelopes with `tool` name and scrubbed single-line messages;
+  - `tools/list` = 9 tools, exact names, strict schemas
+    (`additionalProperties:false`, required `request_id`);
+  - mark applied/failed success/idempotent/conflict incl
+    `EXECUTION_CONFLICT`/not-found/not-resolved envelopes, scrubbed
+    single-line messages, extra-field rejection;
   - `dry_run:true` credential-free preview;
-  - validation rejects extra fields, bad summary, bad execution_id;
-  - `get_decision_status` works with no credentials, reports all statuses,
-    not-found error envelope;
-  - secret scrubbing in summary and patch errors across JSON-RPC response and
-    persisted store.
-- [ ] **S2-T6.2 (GREEN)** Implement schemas, `MCP_TOOLS` entries, handler
-  wiring, error mapping, and updated `initialize` instructions in
-  `src/mcp-server.mjs`; update `MCP_SERVER_VERSION` only if required by
-  existing convention/tests (no version bump in spec phase).
+  - `get_decision_status` zero-credential, zero-network, zero-disk-write read;
+  - secret scrubbing in summary/patch error in JSON-RPC response and persisted
+    store; existing 6 tools unchanged.
+- [ ] **S2-T6.2 (GREEN)** Implement schemas, `MCP_TOOLS`, handlers, error
+  mapping, updated `initialize` instructions.
 
-### S2-T7 — Docs, Skill, and drift sync
+### S2-T7 — Docs, Skill, drift sync
 
-- [ ] **S2-T7.1** Update `docs/protocol.md`: receipt lifecycle section, state
-  enum, `execution` shape, duplicate-click behavior, CLI flags, MCP tools,
-  scrubbing rules, read-only query.
-- [ ] **S2-T7.2** Update `README.md` (feature bullets, CLI examples, MCP tool
-  list/table, states, env/store notes) and `CHANGELOG.md` (new release entry
-  pending version bump at release time; if unreleased, use `Unreleased` section
-  per existing convention).
-- [ ] **S2-T7.3** Update `skills/agent-lark-ui/SKILL.md` progressive-disclosure
-  routing for receipt reporting/query; ensure `test/skill-drift.test.mjs`
-  passes and any generated references remain in sync.
-- [ ] **S2-T7.4** Ensure `scripts/check-leaks.mjs` remains at 0 findings and
-  docs contain no banned operational identifiers.
+- [ ] **S2-T7.1** Update `docs/protocol.md`: receipt lifecycle, status enum,
+  `execution` shape, `execution_id` truth table + non-fencing statement,
+  scrubbing order, clean cutover reference, CLI flags, MCP tools, pure-read
+  status.
+- [ ] **S2-T7.2** Update `README.md` feature bullets/CLI examples/MCP tools/
+  store notes and `CHANGELOG.md` entry.
+- [ ] **S2-T7.3** Update `skills/agent-lark-ui/SKILL.md` routes; keep
+  `test/skill-drift.test.mjs` green.
+- [ ] **S2-T7.4** `npm run check:leaks` 0 findings; docs free of banned
+  operational identifiers.
 
 ### S2-T8 — Slice 2 integration verification
 
-- [ ] **S2-T8.1** Full regression + new tests: `npm test` (all tests pass;
-  report exact count and diff from 480 baseline).
+- [ ] **S2-T8.1** `npm test` all green (report exact count vs 480 baseline).
 - [ ] **S2-T8.2** `npm run check:leaks` → 0 findings.
-- [ ] **S2-T8.3** `npm pack --dry-run --json` → 52 files, zero `specs/` paths
-  (unless a future release intentionally adds docs; still zero `specs/`).
-- [ ] **S2-T8.4** `loopx-flow doctor` exit 0 and
-  `loopx-flow pre-review --l0-only --json` exit 0, 0 violations on the slice
-  branch.
-- [ ] **S2-T8.5** Manual/automated end-to-end smoke in a temp store:
-  send card → simulated click → webhook 2xx → resolved → `--fail`/`--apply`
-  → second card patch rendered; verify no `.lock`/`.reclaim` artifacts.
+- [ ] **S2-T8.3** `npm pack --dry-run --json` → 52 files, zero `specs/`.
+- [ ] **S2-T8.4** `loopx-flow doctor` exit 0; `loopx-flow pre-review
+  --l0-only --json` exit 0, 0 violations.
+- [ ] **S2-T8.5** End-to-end temp-store smoke: send → click → webhook 2xx →
+  resolved → `--fail`/`--apply` → second patch card; verify no
+  `.lock`/`.reclaim`/`.claim` artifacts and pure-read `--status` before/after
+  performs zero writes.
 
 ---
 
 ## Dependency order (within and across slices)
 
 ```
-Slice 0 (this Phase 0 PR): 00..05 spec capsule (no production code)
+Phase 0 (this spec PR): 00..05 capsule (no production code)
 Slice 1:
   S1-T1 → S1-T2 → S1-T3 → S1-T5
             └────→ S1-T4
@@ -329,15 +348,11 @@ Slice 2:
 `src/mcp-server.mjs`, `src/index.mjs`, `bin/agent-lark-send.mjs`,
 `test/**`, `docs/**`, `skills/**`, `README.md`, `CHANGELOG.md`
 
-(Per-feature contract Allowed Write Scope in `04-contract.md` is the union of
-the above and remains the authoritative Gate 1 check.)
-
 ## Phase 0 checklist (this PR)
 
-- [x] Created branch `feat/tri-state-receipt-per-request-store-spec` from
+- [x] Branch `feat/tri-state-receipt-per-request-store-spec` from
   `origin/main` (`ffb251f`).
-- [x] Wrote the 6-file capsule under
-  `specs/features/tri-state-receipt-and-per-request-store/`.
+- [x] 6-file capsule under `specs/features/tri-state-receipt-and-per-request-store/`.
 - [x] Zero production code changes (`src/`, `bin/`, `test/`, `package.json`,
   `skills/`, `README.md` untouched).
 - [x] No registry, version, Gate approval, or merge side effects.

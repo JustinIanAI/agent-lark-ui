@@ -3,6 +3,7 @@
 - **Status**: DRAFT (Pending Human Approval — Gate 1 not requested in Phase 0)
 - **Feature**: `tri-state-receipt-and-per-request-store`
 - **Base**: `agent-lark-ui` `v0.6.0` (`ffb251f80716eb9cbd67b5674bf31ce92fcb1eaf`)
+- **Revision**: addresses Codex Round 1 findings F1–F10
 
 All decisions below are proposals for the two implementation slices. IDs are
 stable and referenced by `04-contract.md`.
@@ -36,90 +37,131 @@ stable and referenced by `04-contract.md`.
        "card_patch_error": null
      }
      ```
-     Legacy and `pending`/`processing`/`resolved` records have `execution: null`
-     (missing is equivalent to `null` on read).
+     Records before receipt reporting (including legacy imports) expose
+     `execution: null`; a missing key is normalized to `null` on read.
   4. A helper predicate `isDecisionResolved(record)` is true for `resolved`,
      `applied`, and `failed`; consumers that only need “did the human decide”
      use it instead of `status === 'resolved'`.
   5. Existing `record.resolution` is preserved byte-for-byte across
      `resolved → applied | failed`.
 - **Consequences**:
-  - Additive change to persisted records; old per-request files without
-    `execution` read cleanly.
-  - Code checking strict `status === 'resolved'` will treat `applied`/`failed`
-    as not-resolved; this is intentional (new state) and documented in
-    `docs/protocol.md`. Callback duplicate-click handling, lifecycle lock
-    checks, and supersede checks are updated to treat `applied`/`failed` as
-    resolved terminals.
-  - `wo`-style consumers that only render `resolved` keep working because
-    `resolved` is never auto-promoted; promotion requires an explicit report.
+  - Additive change to persisted records; old records without `execution`
+    read cleanly.
+  - Code checking strict `status === 'resolved'` treats `applied`/`failed` as
+    not-resolved; intentional and documented in `docs/protocol.md`.
+  - Callback duplicate-click handling, lifecycle lock checks, supersede, and
+    query projections treat `applied`/`failed` as resolved terminals.
 - **Alternatives rejected**:
   - Keeping `status: 'resolved'` and adding only `execution_status`: hides
-    receipt state from status filters and `get_decision_status`; forces every
-    consumer to read two fields.
-  - Separate execution event log: extra storage/migration surface for a
-    single small receipt.
+    receipt state from status filters and `get_decision_status`.
+  - Separate execution event log: extra storage/migration surface for a single
+    small receipt.
   - Asking the webhook to synchronously wait for execution: breaks the <50ms
     fast ACK and risks Feishu 200672 callback timeouts.
 
 ---
 
-## ADR-TRI-002 — Strict transition graph, idempotency, fencing, and terminal precedence
+## ADR-TRI-002 — Strict transition graph, idempotency truth table, terminal guard order, and fencing
 
 - **Status**: PROPOSED
 - **Context**: A single decision card may be clicked, reported, retried, or
   raced by multiple processes. The receipt must never be overwritten or
-  double-applied inconsistently.
+  double-applied inconsistently, and guard evaluation order must be uniform
+  across every mutation method (Round 1 F6/F8).
 - **Decision**:
   1. **Transition table**:
      | From | Trigger | To | Guard / result |
      |---|---|---|---|
      | `resolved` | report `applied` | `applied` | allowed |
      | `resolved` | report `failed` | `failed` | allowed |
-     | `applied` | report `applied` | `applied` | idempotent `{ok:true, idempotent:true, already:true}`; accepted only when `execution_id` is absent on either side or equal; otherwise `{ok:false, reason:'already_applied'}` |
-     | `failed` | report `failed` | `failed` | same idempotency rule; `already_failed` on mismatch |
+     | `applied` | report `applied` | `applied` | idempotent ONLY when `existing.execution_id === incoming.execution_id` (both `null` matches); else `{ok:false, reason:'execution_conflict'}` |
+     | `failed` | report `failed` | `failed` | same rule; mismatch → `execution_conflict` |
      | `applied` | report `failed` | `applied` | rejected `{ok:false, reason:'already_applied'}` |
      | `failed` | report `applied` | `failed` | rejected `{ok:false, reason:'already_failed'}` |
-     | any non-`resolved` non-terminal status | report | unchanged | `{ok:false, reason:'not_resolved'}` (`pending`, `processing`, `expired`, `invalidated`, `cancelled`) |
+     | any non-terminal or non-`resolved` terminal status | report | unchanged | `{ok:false, reason:'not_resolved'}` (`pending`, `processing`, `expired`, `invalidated`, `cancelled`) |
      | unknown id | report | — | `{ok:false, reason:'not_found'}` |
-  2. **No automatic downgrade**: Once `applied` or `failed`, no
-     `invalidate`/`cancel`/`markExpired`/`beginProcessing`/`rollbackPending`/
-     `commitResolved` can modify the status. Existing lifecycle methods treat
-     `applied`/`failed` like `resolved`: they return `{ok:false}` with
-     `already_resolved` (or the more specific `already_applied` /
-     `already_failed` where the method already discriminates terminal status)
-     and write nothing.
-  3. **Fencing**: `execution_id` is an optional caller-supplied opaque token
-     (same pattern as `request_id`, max 128 chars). It is persisted in
-     `execution.execution_id`. Repeated reports:
-     - same outcome + same `execution_id` (or both absent) → idempotent;
-     - same outcome + different `execution_id` → `already_applied` /
-       `already_failed` (records current receipt, no write);
-     - opposite outcome → `already_applied` / `already_failed` (no write).
-  4. **Single winner under races**: concurrent `applied` vs `applied`,
-     `failed` vs `failed`, or `applied` vs `failed` are serialized by the
-     per-request optimistic `revision` CAS (ADR-TRI-006). Exactly one report
-     performs the transition and the card patch; losers receive a conflict
-     and must not patch the card.
-  5. **No transition out of `applied`/`failed`**: retrying an execution in the
-     real world requires a new `DecisionRequest` (new `request_id`), keeping
-     audit state immutable. If operators later need retry-in-place, it is a
-     separate feature with explicit audit events.
-  6. **Backward-compatible reasons**: existing reasons `not_found`,
-     `not_processing`, `already_resolved`, `lease_mismatch`, `expired`,
-     `invalidated`, `cancelled` keep their meaning. New reasons are
-     `not_resolved`, `already_applied`, `already_failed`, `invalid_execution`,
-     and `conflict`.
+  2. **`execution_id` truth table (F8)**: `execution_id` is an optional
+     **receipt deduplication / correlation ID** persisted in
+     `execution.execution_id`. It is NOT an execution-authorization or
+     fencing token; local filesystem permissions (`0700` dir / `0600` files)
+     are the authorization boundary, and webhook delivery is fenced only by
+     `processing.lease_id`. Repeat receipt truth table:
+     | Current status | Incoming outcome | `existing.execution_id` vs `incoming.execution_id` | Result |
+     |---|---|---|---|
+     | `applied` | `applied` | equal (including both `null`) | `{ok:true, idempotent:true, already:true}`, zero writes |
+     | `applied` | `applied` | not equal (including `null` vs `"exec-1"`) | `{ok:false, reason:'execution_conflict'}`, zero writes |
+     | `failed` | `failed` | equal (including both `null`) | `{ok:true, idempotent:true, already:true}`, zero writes |
+     | `failed` | `failed` | not equal (including `null` vs `"exec-1"`) | `{ok:false, reason:'execution_conflict'}`, zero writes |
+     | `applied` | `failed` | any | `{ok:false, reason:'already_applied'}`, zero writes |
+     | `failed` | `applied` | any | `{ok:false, reason:'already_failed'}`, zero writes |
+  3. **Unified terminal guard order (F6)**: EVERY mutation method —
+     `resolve`, `beginProcessing`, `commitResolved`, `rollbackPending`,
+     `markExpired`, `invalidate`, `cancel`, `recordExecution`,
+     `recordExecutionPatch` (and `reclaimStaleProcessing`'s per-record pass) —
+     evaluates guards in this fixed order:
+     1. existence → `not_found`;
+     2. **terminal status guard first**, BEFORE evaluating `expires_at`,
+        `processing.lease_id`, revision, or input-specific rules:
+        - `resolved` → `already_resolved` (except `recordExecution`, which may
+          transition `resolved → applied|failed`; `invalidate`/`cancel` on
+          `resolved` return `already_resolved`);
+        - `applied` → `already_applied` (except `recordExecution` repeat rules
+          above and `recordExecutionPatch` metadata-only updates);
+        - `failed` → `already_failed` (same exceptions);
+        - `expired` → `expired` (`markExpired` on `expired` returns
+          `already_expired`);
+        - `invalidated` → `invalidated` (`invalidate` already-target is the
+          existing idempotent `{ok:true}` no-write case only when the method's
+          own contract allows it; it still precedes `expires_at`/lease checks);
+        - `cancelled` → `cancelled` (same already-target note);
+     3. for non-terminal `pending`/`processing` only, evaluate method-specific
+        rules: `expires_at` (for `resolve`, `beginProcessing`, `markExpired`),
+        `processing.lease_id` match (`commitResolved`, `rollbackPending`),
+        then status/state guard (`not_processing`, etc.).
+     Invariant: a terminal record whose `expires_at` is in the past MUST be
+     rejected by its terminal reason, never converted to `expired` and never
+     treated as an active/expirable record. A full 9-status × method matrix
+     (including `applied` past `expires_at`) is a mandatory test.
+  4. **Lease fencing**: `processing.lease_id` is generated on
+     `pending/stale-processing → processing`; `commitResolved` /
+     `rollbackPending` require the matching lease id against the record's
+     current revision. Missing/mismatched lease fails closed with
+     `lease_mismatch` and zero writes.
+  5. **Single winner under races**: every transition publishes an immutable
+     revision file via `fs.linkSync(tmp, r-<hash>.r<k+1>.json)` (ADR-TRI-005/006).
+     The kernel guarantees at most one creator for `(request_id, k+1)`; all
+     contenders that lose with `EEXIST` re-read the highest valid revision and
+     return the state-derived result (`already_processing`,
+     `already_resolved`, `already_applied`, `already_failed`,
+     `execution_conflict`, `lease_mismatch`, `not_processing`) or fail closed
+     with `conflict`; they never overwrite an existing revision.
+  6. **`recordExecutionPatch` concurrency**: metadata-only update on terminal
+     `applied`/`failed`; if CAS publish loses (`EEXIST`), re-read current
+     highest rev; re-apply metadata only if status still matches and persist as
+     the next revision (bounded to one fresh attempt), otherwise return the
+     current state result / `conflict`. Status/outcome never change.
+  7. **No automatic downgrade / no retry-in-place**: Once `applied` or
+     `failed`, `invalidate`/`cancel`/`markExpired`/`beginProcessing`/
+     `rollbackPending`/`commitResolved` never modify status; they return the
+     terminal reason in step 3. Retrying an execution in the real world requires
+     a new `DecisionRequest` (new `request_id`).
+  8. **Backward-compatible reasons**: existing `not_found`, `not_processing`,
+     `already_resolved`, `lease_mismatch`, `expired`, `invalidated`,
+     `cancelled` keep their meaning. New reasons: `not_resolved`,
+     `already_applied`, `already_failed`, `execution_conflict`,
+     `invalid_execution`, `conflict`.
 - **Consequences**:
   - Deterministic, auditable receipts; duplicate reports from retried CLI/MCP
-    calls are safe.
+    calls are safe; race losers cannot corrupt state or double-patch cards.
   - Callback duplicate clicks on `applied`/`failed` cards return a locked card
     and never re-forward the webhook.
 - **Alternatives rejected**:
-  - Allow `failed → applied` retry in place: loses the failure history and
-    makes idempotency ambiguous without an event log.
-  - Last-writer-wins: a late duplicate could flip a successful receipt to
-    failed or vice versa.
+  - Allow `failed → applied` retry in place: loses failure history and makes
+    idempotency ambiguous.
+  - Treat `null` vs non-null `execution_id` as idempotent: hides conflicting
+    duplicate reporters; rejected in Round 1 F8.
+  - Check `expires_at` before terminal status: lets a stale clock expiry rewrite
+    or misreport an `applied` receipt; rejected in Round 1 F6.
 
 ---
 
@@ -132,47 +174,60 @@ stable and referenced by `04-contract.md`.
   1. Add two locked, non-interactive Card 2.0 renderers in
      `src/hitl-card.mjs`:
      - `renderAppliedDecisionCard(request, info)` — title prefix
-       `[已执行 · <source_bot>] `, green header template, body shows
-       `✅ 已执行`, the resolved choice label (when present), the scrubbed
-       summary (when present), and timestamp.
+       `[已执行 · <source_bot>] `, green header, body shows `✅ 已执行`, the
+       resolved choice label (when present), the scrubbed summary (when
+       present), and timestamp.
      - `renderFailedDecisionCard(request, info)` — title prefix
-       `[执行失败 · <source_bot>] `, red/orange header template, body shows
-       `⚠️ 执行失败`, the resolved choice label, scrubbed failure summary, and
-       timestamp. No stack traces, no raw error objects, no interactive controls.
+       `[执行失败 · <source_bot>] `, red/orange header, body shows
+       `⚠️ 执行失败`, resolved choice label, scrubbed failure summary, and
+       timestamp. No stack traces, raw error objects, or interactive controls.
   2. Both renderers reuse existing `escapeMarkdownText`, metadata/detail
-     helpers, and `baseCard`; summary is truncated to 500 characters at the
-     input boundary and escaped again at render time.
+     helpers, and `baseCard`; summary is validated/scrubbed before storage and
+     escaped again at render time. Renderer defensively truncates to ≤500
+     characters and strips CR/LF (should already be none).
   3. **Patch flow**: after a successful state transition (or an idempotent
      retry whose previous patch did not succeed), if `record.message_id` is
-     present and a Feishu client is available, call
-     `client.im.message.patch` once (best-effort, same helper used by
-     `updateDecisionLifecycle` / `patchDecisionCard`). HTTP/network/API errors
-     become `{patch: {attempted:true, ok:false, error:<scrubbed single-line>}}`
-     and never roll back the committed state or fail the CLI exit code.
-  4. **Scrubbing invariants**: summary is validated (UTF-8 string, trimmed
-     non-empty optional, ≤ 500 code units, no C0/C1 control characters, no
-     newlines) and scrubbed of every active secret (config app id/secret,
-     webhook URL, env `LARK_*` / `FEISHU_*` / `AGENT_WEBHOOK_URL`, plus
-     percent-encoded variants) using the existing `scrubSecrets` / `scrubText`
-     approach before persisting, logging, JSON output, and card rendering.
-     Stack traces cannot enter because newlines/control chars are rejected and
-     the service layer takes only the first line.
+     present and a Feishu client is available, call `client.im.message.patch`
+     once (best-effort). HTTP/network/API errors become
+     `{patched:false, patch_error:<scrubbed single-line>}` and never roll back
+     the committed receipt or change the CLI exit code. Patch error text is
+     normalized to its first line, scrubbed, then validated (≤500, no control
+     chars) before `recordExecutionPatch`.
+  4. **Scrubbing boundary and order (F9)**:
+     - All free-text fields (`summary`, `reported_by`, `patch_error`) are
+       scrubbed **before** length (`≤500` / `≤128`) and control-char validation.
+     - **Service layer** (CLI/MCP): scrubs with loaded config/env secrets first
+       (`LARK_*`, `FEISHU_*`, `AGENT_WEBHOOK_URL`, `appSecret`, `appId`,
+       `webhookUrl`, plus percent-encoded variants) replacing with
+       `[REDACTED]`.
+     - **Store layer**: applies its built-in token/URL redaction (e.g.
+       `Bearer <token>`, `token|secret|password|authorization|api_key` key/value
+       assignments, `https?://...` URLs) plus an optional injected `scrubber`
+       callback (the service layer's secret scrubber) **before** disk write and
+       before length/control-char validation. Validation therefore runs on the
+       scrubbed text: `[REDACTED]` expansion can push a value over the limit
+       (rejected), while a long secret can shrink under the limit (accepted).
+     - Control-char validation then rejects any remaining C0/C1 characters
+       (`\u0000-\u001f`, `\u007f-\u009f`), including newlines; raw multi-line
+       stack traces cannot be persisted or rendered.
+     - Tests must cover direct store calls, CLI, MCP, logs, JSON outputs, and
+       card patch payloads: no raw secret/token/URL/stack appears anywhere.
   5. Store patch metadata (`execution.card_patched_at`,
-     `execution.card_patch_error`) via `recordExecutionPatch(requestId,
-     { ok, error, now })`; this is a metadata-only update allowed on terminal
-     `applied`/`failed` records and does not alter status or outcome.
-  6. `dry_run` (CLI and MCP) previews the exact card JSON and transition result
+     `execution.card_patch_error`) is persisted via `recordExecutionPatch`
+     (metadata-only, terminal `applied`/`failed` only).
+  6. `dry_run` (CLI/MCP) previews the exact card JSON and transition result
      without reading credentials, mutating the store, or calling Feishu.
 - **Consequences**:
-  - Cards stay useful when patch fails (CLI/MCP JSON reports `patched:false` +
-    scrubbed `patch_error`; retry can repatch without changing state).
-  - No new interactive elements on terminal cards.
+  - Cards stay useful when patch fails; retry can repatch without changing
+    state.
+  - Scrubbing is defense-in-depth at both layers; no raw error text on disk.
 - **Alternatives rejected**:
-  - New message instead of patching: spams the chat and splits the decision
-    thread.
-  - Patch-before-commit: could show `applied` on the card when persistence
-    failed.
-  - Persisting raw error objects: leaks secrets/stacks into disk state.
+  - New message instead of patching: spams chat and splits the decision thread.
+  - Patch-before-commit: could show `applied` when persistence failed.
+  - Scrubbing only in renderer/CLI: persisted state and MCP JSON would still
+    leak secrets.
+  - Validate length/control chars before scrubbing: rejected in Round 1 F9
+    because redaction changes length and may remove/leave newlines.
 
 ---
 
@@ -186,31 +241,33 @@ stable and referenced by `04-contract.md`.
      flags:
      - `--apply <request_id>` — report successful execution (`applied`).
      - `--fail <request_id>` — report failed execution (`failed`).
-     - `--status <request_id>` — read-only status query; never loads
-       credentials, never calls Feishu, never mutates the store.
+     - `--status <request_id>` — read-only status query; pure-read path: never
+       loads credentials, never calls Feishu, never creates directories/writes
+       files/imports/compacts.
      - `--summary <text>` — optional, only with `--apply` / `--fail`; ≤ 500
-       chars, no control characters.
-     - `--execution-id <id>` — optional idempotency/fencing token, only with
-       `--apply` / `--fail`.
-     - `--reported-by <label>` — optional actor label, only with
-       `--apply` / `--fail` (≤ 128 chars, no control characters).
+       chars after scrubbing, no control characters.
+     - `--execution-id <id>` — optional receipt deduplication/correlation ID,
+       only with `--apply` / `--fail` (same pattern as `request_id`).
+     - `--reported-by <label>` — optional reporter label, only with
+       `--apply` / `--fail` (≤ 128 chars after scrubbing, no control chars).
      `--apply`, `--fail`, `--status`, `--invalidate`, `--cancel` are mutually
      exclusive; `--request` is not required for these modes and is rejected
      when combined with them. `--dry-run` previews `--apply`/`--fail` without
      mutation or Feishu; `--status` is inherently read-only.
-     Exit codes follow existing conventions: `0` success/idempotent/found,
-     `1` lifecycle/conflict/not-found/store failure, `2` usage/validation
-     failure. `--json` emits a single JSON object.
+     Exit codes: `0` success/idempotent/found; `1` lifecycle/conflict/not-found
+     /store failure; `2` usage/validation failure. `--json` emits one JSON
+     object.
   2. **MCP (`src/mcp-server.mjs`)** registers three new tools in `MCP_TOOLS`
      with `additionalProperties: false` schemas:
      - `mark_decision_applied` — `{ request_id, summary?, execution_id?,
        reported_by?, store_path?, dry_run? }`.
      - `mark_decision_failed` — same shape.
-     - `get_decision_status` — `{ request_id, store_path? }`; read-only; no
-       credentials required.
-     Error envelopes follow existing tool style:
+     - `get_decision_status` — `{ request_id, store_path? }`; strict pure-read,
+       no credentials, no network, no disk writes.
+     Error envelopes follow existing style:
      `{ ok:false, code, tool, request_id, message }` with secrets scrubbed and
-     messages reduced to one line.
+     messages reduced to one line. Conflict codes include
+     `EXECUTION_CONFLICT` (mapped from `execution_conflict`).
   3. **Read-only projection** (`getDecisionStatus` service + store
      `getStatus`):
      ```json
@@ -230,16 +287,15 @@ stable and referenced by `04-contract.md`.
      }
      ```
      Not-found returns `{ok:false, code:'NOT_FOUND', found:false, ...}` for
-     CLI/MCP consistent with lifecycle behavior; store `getStatus` itself
-     returns `{found:false, status:null, ...}`.
+     CLI/MCP consistent with lifecycle behavior; store `getStatus` returns
+     `{found:false, status:null, ...}`.
   4. **Dry-run matrix**: `--apply`/`--fail` and MCP mark tools support
      `dry_run: true` (credential-free card preview, `dry_run: true` in output);
-     `--status`/`get_decision_status` are always credential-free.
+     `--status`/`get_decision_status` are always credential-free pure reads.
 - **Consequences**:
   - `DECISION_SEND_USAGE` and `skills/agent-lark-ui/SKILL.md` must be updated
-    in Slice 2; MCP README tool list updated.
-  - Existing `mcp-server.test.mjs` assertions on tool count/names need
-    additive updates (6 → 9 tools).
+    in Slice 2; README tool list updated. Existing `mcp-server.test.mjs`
+    assertions on tool count/names need additive updates (6 → 9 tools).
 - **Alternatives rejected**:
   - Separate new binaries for receipts: fragments CLI discoverability and
     packaging.
@@ -248,258 +304,282 @@ stable and referenced by `04-contract.md`.
 
 ---
 
-## ADR-TRI-005 — Per-request atomic files under a sibling directory
+## ADR-TRI-005 — Immutable monotonic per-request revision files (kernel-atomic CAS)
 
 - **Status**: PROPOSED
-- **Context**: The single shared JSON file is the contention point. Data is
-  naturally partitioned by `request_id`.
+- **Context**: The single shared JSON file is the contention point, and
+  check-then-rename or separate mutable claim files have TOCTOU races across
+  processes (Round 1 F1/F2/F3).
 - **Decision**:
-  1. **Layout**: For a configured store path `filePath` (for example
+  1. **Layout**: For a configured store path `filePath` (e.g.
      `.runtime/hitl-requests.json`), per-request records live in the sibling
-     directory
-     `<dirname(filePath)>/<basename(filePath)>.d/`
-     (default: `.runtime/hitl-requests.json.d/`). Each request is exactly one
-     file:
-     `r-<base64url(UTF-8(request_id))>.json`.
-     Example: `req_pr_42` → `r-cmVxX3ByXzQy.json`.
-  2. **Filename safety**: `base64url` (`A–Z a–z 0–9 - _`, no padding) is
-     injective, length-bounded (≤ 128-byte `request_id` → ≤ 171 chars), safe on
-     POSIX and Windows, and cannot contain `/`, `\`, `..`, `:`, or NUL. Readers
-     decode the filename, validate the decoded id against the existing
-     `request_id` regex (`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`) and re-encode
-     equality; any unrecognised filename is ignored (except stale temp cleanup).
-  3. **File envelope**:
+     directory `<dirname(filePath)>/<basename(filePath)>.d/`
+     (default: `.runtime/hitl-requests.json.d/`). Each state transition writes
+     one immutable revision file:
+     ```
+     r-<sha256_hex(request_id)>.r<6-digit-revision>.json
+     ```
+     Example: `r-7f...e2.r000001.json`, `r-7f...e2.r000002.json`. The hash is
+     64 **lowercase** hex chars of SHA-256 over the UTF-8 `request_id`
+     (80-character total filename, immune to macOS APFS / Windows NTFS
+     case-folding collisions). Readers verify
+     `record.request_id` hashes to the filename prefix and matches the expected
+     id.
+  2. **Envelope**:
      ```json
      {
        "store_version": 2,
        "revision": 3,
-       "record": {
-         "request_id": "req_...",
-         "status": "applied",
-         "request": { "...DecisionRequest snapshot..." },
-         "message_id": "om_...",
-         "chat_id": "oc_...",
-         "created_at": "...",
-         "expires_at": "...",
-         "processing": null,
-         "last_error": null,
-         "resolution": { "...": "..." },
-         "execution": { "...": "..." },
-         "updated_at": "..."
-       }
+       "write_id": "b3f1c2d4-...",
+       "record": { "request_id": "req_...", "status": "processing", "...": "..." }
      }
      ```
-     The public `record` shape returned by `get()` / `list()` is unchanged
-     except for the additive `execution` field. `revision` is store-internal
-     (per-request monotonic integer starting at 1). `store_version` is 2;
-     readers treat a missing envelope version on a per-request file as invalid
-     and fail closed.
-  4. **Atomic write**: write full JSON to a unique sibling temp file
-     `.tmp-<pid>-<uuid>` with `flag: 'wx'`, `mode: 0o600`, then
-     `fs.renameSync(temp, target)`. Temp files live in the same directory so
-     rename is atomic on the same filesystem. On write error, unlink the temp
-     file (best-effort) and surface a `HitlStoreError`. Directory created with
-     `mode: 0o700`; parent directories created recursively only if missing.
-  5. **Lookup**: `get(requestId)` computes the filename directly (O(1)); no
-     directory scan needed. `list()` and subject-supersede scans read the
-     directory once and reuse per-file stat fingerprints to skip re-parsing
-     unchanged files.
+     `STORE_VERSION = 2` is locked (F10). `revision` is a monotonic integer
+     starting at 1 that MUST equal the filename revision and `write_id` is a
+     unique UUID per publish.
+  3. **Publish algorithm (the only CAS primitive)**:
+     1. Read the highest valid revision `k` for the request (0 if none).
+     2. Compute next record and write a unique sibling temp file
+        `.tmp-<pid>-<uuid>` (`wx`, mode `0600`) containing
+        `{store_version:2, revision:k+1, write_id, record}`; close it.
+     3. Publish with `fs.linkSync(temp, r-<hash>.r<k+1 padded to 6>.json)`,
+        then best-effort `unlinkSync(temp)`.
+     4. The kernel's link atomicity guarantees **EXACTLY ONE** writer succeeds
+        for `(request_id, k+1)`; every other contender gets `EEXIST`.
+     5. On `EEXIST`, the loser NEVER overwrites and NEVER treats itself as
+        winner: it re-reads from the current highest valid revision and returns
+        the state-derived conflict/idempotent result (or `conflict`), and must
+        not patch a card it did not win.
+  4. **No rename overwrite, no separate claim file (F3)**: no `renameSync` onto
+     a rev path; there is no `.claim` path at all. `beginProcessing` is a normal
+     immutable revision transition to `status:'processing'` carrying
+     `processing.lease_id`, `processing.started_at`, and
+     `processing.lease_expires_at`; concurrent clicks race on rev `k+1` and
+     lose deterministically with `already_processing`.
+  5. **Reader semantics**:
+     - Read all `r-<hash>.rNNNNNN.json` for the request and select the highest
+       valid revision (validate envelope version, revision matches filename,
+       sha256(record.request_id) matches prefix, JSON complete). Corrupt files
+       fail closed (`HitlStoreError` containing `corrupt`), never silently
+       skipped to a lower rev.
+     - Orphan temp files (`.tmp-*`) and non-matching names are ignored by
+       readers.
+     - Superseded revisions (`rev ≤ latest - 2`) may be opportunistically
+       unlinked after the higher revision is durable; the latest and the
+       immediately preceding revision are retained (safe concurrency and
+       diagnostics; never delete the latest revision of a live record).
+     - A directory scan groups files by hash prefix and validates each parsed
+       record; filename hash collisions are cryptographically negligible and
+       additionally guarded by `record.request_id` verification.
+  6. **Filename safety tests (F2)**: case-folding pair `aaa` vs `aaG` (and
+     `req_abc` vs `req_abC`) must map to distinct SHA-256 hex prefixes and
+     distinct files; a crafted file whose `record.request_id` hashes to a
+     different prefix must be rejected as corrupt.
 - **Consequences**:
-  - Disjoint cards mutate disjoint files; cross-card lost updates are
-    structurally impossible.
-  - A crash can leave at most one orphan temp file, never a half-written
-    target file; cleanup handles orphans.
-  - Existing store tests that assert a single `requests.json` file must be
-    updated in Slice 1 (documented in `03-tasks.md`).
+  - Cross-card writes touch disjoint hash prefixes/files; no shared lock.
+  - Every state transition has a single kernel-enforced winner; crash at any
+    point leaves complete immutable files plus at most an orphan temp.
+  - Existing store tests that assert a literal single `requests.json` file are
+    updated in Slice 1 while preserving behavioral intent; revision-file count
+    tests replace the old rewrite assertions.
 - **Alternatives rejected**:
-  - SQLite or embedded DB: new dependency and native binary surface; violates
+  - Check-revision-then-`renameSync` optimistic CAS: TOCTOU race where two
+    writers both pass the check and the later rename overwrites the winner
+    (Round 1 F1).
+  - Separate `.claim` file overwritten via `renameSync`: racy reclaim with two
+    winners (Round 1 F3).
+  - `base64url(request_id)` filenames: case-insensitive filesystem collisions
+    possible for IDs differing only by case (Round 1 F2).
+  - SQLite/embedded DB or `flock`: new dependency / native surface; violates
     zero-dependency constraint.
-  - Sharded JSON files by hash prefix: still shares files between cards and
-    reintroduces locking.
-  - Request-id as raw filename: unsafe on Windows and path-traversal-prone for
-    `:`/`.` edge cases.
+  - Request-id as raw filename: unsafe on Windows and path-traversal-prone.
 
 ---
 
-## ADR-TRI-006 — Delete userland lockfile/`.reclaim`; use per-request optimistic CAS + atomic claims
+## ADR-TRI-006 — Delete userland lockfile/`.reclaim`; no shared lock or sleep loops
 
 - **Status**: PROPOSED
 - **Context**: The existing `.lock` + `.reclaim` protocol is the most complex
-  and failure-prone code in `hitl-store.mjs`. With per-request files, global
-  serialization is unnecessary.
+  and failure-prone code in `hitl-store.mjs`. With immutable per-request
+  revision files the kernel enforces CAS directly.
 - **Decision**:
-  1. **Remove all shared lockfile logic from the per-request write path.** The
-     new `HitlRequestStore` implementation must contain no `.lock`, `.reclaim`,
-     `#tryCreateLockFile`, `#acquireReclaimLock`, `#releaseFileLock`, or
-     `Atomics.wait` sleep loops. Cross-card operations never coordinate.
-  2. **Same-request writes (optimistic CAS)**:
-     - Read the target file, note `revision = r`, compute the next record in
-       memory, write temp with `revision = r + 1`.
-     - Re-read the target's revision immediately before `renameSync`; if it is
-       no longer `r`, discard the temp and retry from a fresh read (bounded,
-       e.g. 5 attempts), then fail closed with `HitlStoreError` /
-       `reason:'conflict'`.
-     - After rename, re-read to confirm `revision === r + 1` and the intended
-       record is on disk; if another writer published a higher revision, retry
-       or report conflict.
-     - Within one Node process, mutations are synchronous, so CAS retries
-       occur only under genuine multi-process contention on the **same**
-       request id.
-  3. **Processing claim (`beginProcessing`)**:
-     - A per-request claim file `<target>.claim` is published atomically with
-       `fs.linkSync(temp, claimPath)` (fails `EEXIST` if claimed) carrying
-       `{lease_id, request_id, started_at, expires_at}`; the temp file is fully
-       written before linking so readers never see partial claims. Only the
-       winner of the atomic link proceeds to write `processing` and forward
-       the webhook.
-     - A claim whose `started_at` is missing/invalid or older than the lease
-       is stale. A stale-claim contender writes a new unique candidate and
-       atomically `renameSync`s it over `<target>.claim`, then reads back to
-       confirm its `lease_id`. On the extremely narrow overlap where two stale
-       reclaimers both observe their own lease, the record's
-       `processing.lease_id` + `commitResolved` lease fencing plus the
-       existing upstream idempotency key (`hitl:<request_id>`) guarantee at
-       most one persisted resolution and at most one side-effect execution.
-     - Claim files are NOT reclaimed via a shared `.reclaim` mutex and are
-       never unlinked blindly; release relies on record status + lease expiry,
-       with stale claim cleanup bounded by the cleanup pass. Verification of
-       unlink ownership (read claim, check `lease_id`, only then unlink) is
-       optional best-effort and must never block or throw on release.
-  4. **Crash safety**: crash points (before rename, after temp write, after
-     rename, after claim link, during claim replace) leave either the old
-     complete target, the new complete target, an orphan temp, or a claim that
-     expires by lease. Recovery needs no repair mutex.
-  5. **Fail-closed**: corrupt target record file, unreadable directory, or
-     exhausted CAS retries raise `HitlStoreError`; no partially written target
-     is ever parsed as valid.
+  1. **Remove all shared lockfile logic from the store write path.** The new
+     `HitlRequestStore` implementation must contain no `.lock`, `.reclaim`,
+     `#tryCreateLockFile`, `#acquireReclaimLock`, `#releaseFileLock`,
+     `Atomics.wait` sleep loops, and no separate `.claim` files. Cross-card
+     operations never coordinate.
+  2. **Single-writer semantics per revision** come exclusively from
+     `fs.linkSync(temp, targetRev)` (`EEXIST` for losers) as defined in
+     ADR-TRI-005. No retries that could overwrite: losers re-read and map to
+     conflict/idempotent results; `recordExecutionPatch` may make at most one
+     fresh CAS attempt as a metadata-only update.
+  3. **Crash safety**: crash before link leaves at most an orphan temp; crash
+     after link leaves the new complete immutable revision. Readers ignore
+     temps and pick the highest valid revision. Orphan `.tmp-*` older than
+     10 minutes are removed only during write-path cleanup.
+  4. **Fail-closed**: corrupt target revision, unreadable directory, or
+     permission errors raise `HitlStoreError`; no partially written temp is
+     ever parsed (`wx` + full write before link).
 - **Consequences**:
-  - Eliminates cross-card lock timeouts and the `.reclaim` double-crash
-    regression class entirely.
-  - Slice 1 tests must simulate orphan temp files, stale claims, concurrent
-    child processes writing different cards and the same card, and assert no
-    `*.lock` / `*.reclaim` artifacts exist.
+  - Eliminates cross-card lock timeouts, shared `.lock`/`.reclaim` files, the
+    `.reclaim` double-crash regression class, and separate claim races.
+  - Slice 1 tests must spawn real child processes and assert strictly one
+    winner for concurrent `beginProcessing` on one request and concurrent
+    `applied` vs `failed`, zero `*.lock`/`*.reclaim`/`*.claim` artifacts, and
+    no `Atomics.wait`/lock code in store source.
 - **Alternatives rejected**:
-  - Keeping one global lock around the directory: preserves the bottleneck and
-    the `.reclaim` hazard.
-  - Per-request lockfile with `O_EXCL` + stale reclaim: smaller blast radius but
-    repeats the exact crash-reclaim hazard per card; explicit anti-goal.
-  - `flock`/`fcntl` bindings: not available in dependency-free Node.js without
-    native addons and not portable.
+  - Per-request lockfile with stale reclaim: repeats the crash-reclaim hazard.
+  - `flock`/`fcntl` bindings: not dependency-free/portable.
 
 ---
 
-## ADR-TRI-007 — Lazy, idempotent, read-only migration from legacy `hitl-requests.json`
+## ADR-TRI-007 — Clean cutover upgrade with read-only legacy fallback (no concurrent v0.6 writers)
 
 - **Status**: PROPOSED
 - **Context**: Live installations already hold records in the single legacy
-  file and may be running during an upgrade. Migration must not lose records,
-  block startup, or require downtime.
+  file. Claiming zero-downtime rolling coexistence with concurrent v0.6.0
+  writers is unsupported: old writers only know the legacy file and cannot
+  merge immutable v2 revisions (Round 1 F5).
 - **Decision**:
-  1. On store construction and before sync/write operations, if the legacy
-     file exists, the store reads it as **read-only** and imports every record
-     into `r-<base64url>.json` **only if the per-request file does not already
-     exist**. Imports publish via temp + `linkSync(temp, target)` (atomic
-     no-clobber; `EEXIST` means another process already imported or a newer
-     record exists) followed by temp unlink. Re-running migration is always
-     safe.
-  2. Imports are wrapped with `store_version: 2`, `revision: 1`, and
-     `execution: existing ?? null`; the record payload is preserved exactly
-     (including unknown future fields) aside from the additive `execution:null`.
-  3. **Dual-read conflict resolution**: while the legacy file still exists,
-     both sources are merged by the same deterministic rules already used by
-     hot-sync, extended for new statuses:
-     - `applied`/`failed` are terminal and beat `resolved`; `resolved` beats
-       `pending`/`processing`; terminal beats non-terminal.
-     - `applied` vs `failed` conflict: per-request file wins (it is the newer
-       store authority).
-     - Otherwise compare `updated_at` (ISO ms); newer wins; tie → per-request
-       file wins.
-     - A local active `processing` lease still wins over non-terminal disk
-       state until lease expiry.
-     When the legacy source wins a conflict, the store reconciles by
-     publishing the merged record to the per-request file (CAS/revision bump),
-     so subsequent reads converge and a subsequent old-writer update can still
-     be adopted.
-  4. **Marker file** `<storeDir>/.migration-v2.json` records
-     `{version:2, legacy_fingerprint, imported_count, completed_at}` after a
-     full import pass. It is an optimization/observability artifact only; if it
-     is missing or corrupt, the store re-runs the idempotent scan. The legacy
-     file's stat fingerprint (`ino:size:mtimeMs`) gates re-scanning so steady
-     state costs one `stat`.
-  5. **Legacy file is never modified, truncated, renamed, or deleted** by the
-     v2 store. Rolling upgrade coexistence: an old v0.6.0 process can keep
-     writing the legacy file; the v2 store adopts newer legacy records on its
-     next sync. New v2 writes are not mirrored into the legacy file (that
-     would reintroduce shared-file locking). Rollback caveat documented: after
-     downgrade to v0.6.0, records created only in the v2 directory are not
-     visible to the old binary until re-upgrade.
-  6. **Corrupt legacy file**: fail closed on construction/sync with
-     `HitlStoreError` (`corrupt`), matching current behavior, before any
-     import or overwrite. Corrupt per-request file: that request fails closed;
-     `get`/mutation of it throws, and `list`/supersede fail closed rather than
-     silently omitting state.
+  1. **Clean Cutover is the supported upgrade protocol**:
+     1. Stop the legacy v0.6.0 bridge daemon and drain in-flight webhook
+        deliveries / callbacks (e.g. stop the resident service and wait for
+        pending handlers to settle; on macOS use the service manager, e.g.
+        `launchctl kickstart -k <service>` / bootout after drain).
+     2. Verify no legacy v0.6.0 CLI/MCP/one-shot writer is running.
+     3. Deploy/start v2 (bridge/CLI/MCP).
+     4. First v2 write path or explicit `migrate()` imports missing legacy
+        records into immutable revision files (`r-<hash>.r000001.json`).
+     5. Verify status/read APIs; keep the legacy file untouched as rollback
+        snapshot.
+     Concurrent v1 and v2 writers are explicitly unsupported and forbidden.
+  2. **Legacy file is read-only to v2**: never modified, truncated, renamed,
+     or deleted; v2 writes are never mirrored back to legacy.
+  3. **Lazy import on write path or explicit `migrate()` only**: constructor
+     and pure-read paths NEVER import or create files (see ADR-TRI-008/F7).
+     When a write path runs, it scans legacy read-only and imports every
+     absent request as revision 1 (`store_version:2, revision:1,
+     write_id, record:{...legacyRecord, execution: existing ?? null}`) via
+     temp + `fs.linkSync(temp, r-<hash>.r000001.json)` (no-clobber; `EEXIST`
+     means already imported/present, keep existing). Import is idempotent and
+     crash-safe; re-running imports only missing records.
+  4. **Pure-read merge**: read APIs merge immutable per-request revisions and
+     the legacy file purely in memory: for a `request_id` present in both, the
+     per-request revision file is authoritative (v2 state), and legacy-only
+     ids are surfaced as read-only records with `execution:null`; no write
+     reconciliation occurs on reads.
+  5. **Import marker**: `<storeDir>/.migration-v2.json`
+     `{version:2, legacy_fingerprint, imported_count, completed_at}` is written
+     ONLY by write-path import or explicit `migrate()` as a non-authoritative
+     optimization/observability artifact (missing/corrupt marker → idempotent
+     re-scan on next write/migrate; read path ignores marker and never writes).
+  6. **Corrupt legacy file**: fail closed with `HitlStoreError` containing
+     `corrupt` on both read and write paths before any import/overwrite.
+     Corrupt per-request revision fails closed on read/mutation.
+  7. **Rollback/downgrade**: stop v2 before restarting v0.6.0; legacy file
+     remains intact. Records created only in v2 remain on disk but are
+     invisible to v0.6.0 until re-upgrade. Documented in `docs/protocol.md`
+     and `README.md`.
 - **Consequences**:
-  - Zero-downtime upgrade and rollback-safe legacy data.
-  - Idempotent migration tests can kill/restart between import steps without
-    data loss.
+  - Honest upgrade story; zero data loss; no unsupported coexistence claims.
+  - Read paths are side-effect-free; migration only happens on mutation or
+    explicit `migrate()`.
 - **Alternatives rejected**:
-  - Eager rename/delete of legacy file: breaks rollback and can lose records on
-    crash between rename and import.
-  - Offline CLI migration step: violates zero-downtime live upgrade.
-  - Mirroring every v2 write back to legacy file: reintroduces contention and
-    dual-write inconsistency.
+  - Dual-write/mirroring v2 writes into legacy: reintroduces shared-file
+    contention and corruption.
+  - Eager import in constructor/reads: violates pure-read query contract and
+    makes read-only tools write to disk (Round 1 F7).
+  - Offline migration CLI requirement: handled by explicit `migrate()`/first
+    write after clean cutover without requiring a separate downtime tool.
 
 ---
 
-## ADR-TRI-008 — Directory scans, subject supersede across files, and bounded compaction/cleanup
+## ADR-TRI-008 — Pure-read path, deterministic subject generations, and reverified bounded compaction
 
 - **Status**: PROPOSED
-- **Context**: Without a shared index, `list()` and `subject_id` supersede must
-  find candidate records across per-request files. Unbounded growth must stay
-  bounded like the old 2000-record compaction.
+- **Context**: Round 1 findings require (F7) strict zero-write read paths,
+  (F4) race-free same-subject supersede, and (F10) safe compaction that cannot
+  resurrect or over-prune.
 - **Decision**:
-  1. **Scanning**: `list()` reads `readdirSync(storeDir)` and loads files
-     matching `^r-[A-Za-z0-9_-]+\.json$`. Per-file stat fingerprints
-     (`ino:size:mtimeMs`) skip parsing unchanged files in-process. `get(id)`
-     never scans.
-  2. **Subject supersede**: `registerAndSupersede` writes the new request's
-     per-request file first (atomic), then scans the directory for records
-     with the same `subject_id`, `status` in `{pending, processing}`, a
-     different `request_id`, and a different/non-matching `subject_revision`;
-     each old record is invalidated in its own file via the normal CAS path
-     (`status: 'invalidated'`, `invalidated_reason`, `superseded_by`,
-     `invalidated_at`). Per-record atomicity means a crash mid-scan leaves a
-     subset invalidated; because the new request already exists and the scan
-     is retried/repeated by later sends/reads (or by calling
-     `invalidateSuperseded`), convergence is idempotent. There is intentionally
-     no multi-file transaction: cross-file all-or-nothing is impossible without
-     a global lock, and individually locked old cards are safe regardless.
-  3. **Compaction**: keep the existing threshold (`COMPACT_AFTER_RECORDS =
-     2000`). When the per-request directory holds more than 2000 records, on a
-     write/sync pass count records and unlink the oldest **terminal** records
-     (`resolved`, `applied`, `failed`, `expired`, `invalidated`, `cancelled`)
-     sorted by `updated_at` ascending until ≤ 2000 remain. Non-terminal
-     records are never deleted. Active `processing` records are non-terminal.
-     Unlink failures other than `ENOENT` are non-fatal for the write path
-     (logged/ignored) and retried next pass.
-  4. **Orphan cleanup**: temp files matching `^\..*\.tmp$` older than 10
-     minutes, and stale claim files whose lease expired and whose record is
-     not `processing` (or whose `lease_id` no longer matches the record), are
-     removed during cleanup. Claim cleanup verifies ownership defensively and
-     ignores `ENOENT`.
-  5. **Performance target**: a single card write is O(1) in the number of
-     cards (one read + one write + one rename). `get` is O(1). `list` is O(N)
-     `stat` with parse only on change. Supersede scan is O(N) only for sends
-     carrying `subject_id` + `subject_revision`.
+  1. **Pure-read path (F7)**: `getStatus()`, `get()`, `list()`, CLI `--status`,
+     and MCP `get_decision_status` are pure reads:
+     - merge `r-<hash>.rNNNNNN.json` (highest valid rev per request) and legacy
+       `hitl-requests.json` in memory;
+     - NEVER create `<store>.d/`, NEVER write markers/temps, NEVER import
+       legacy records, NEVER compact, NEVER unlink.
+     The constructor also performs zero disk writes. Legacy import/migration
+     occurs only on write paths or explicit `migrate()`.
+  2. **Deterministic same-subject supersede via generations (F4)**:
+     - Generation files: `s-<sha256_hex(subject_id)>.g<6-digit-generation>.json`
+       with `{store_version:2, generation, subject_id, request_id,
+       subject_revision, created_at}`.
+     - `registerAndSupersede` (when both `subject_id` and
+       `subject_revision` are set):
+       1. Read highest valid generation `G-1` for the subject; publish
+          generation `G = G-1 + 1` via temp + `fs.linkSync(tmp, s-<hash>.g<G>.json)`;
+          on `EEXIST` re-read highest and retry allocation (bounded).
+          Concurrent sends get distinct generations `G1 < G2`.
+       2. Register the request as `r-...r000001.json` with
+          `subject_id`, `subject_revision`, `subject_generation: G`,
+          `status: 'pending'`.
+       3. Re-read the highest allocated generation `Gmax` for the subject. If
+          `Gmax > G` (a newer generation allocated concurrently), self-supersede:
+          publish own next revision with `status:'invalidated'`,
+          `superseded_by:<request_id of Gmax>`, `invalidated_reason:'对象版本已更新'`.
+          Then scan all pending/processing records for the subject and
+          invalidate ONLY records whose `subject_generation < Gmax` (legacy
+          records without generation count as 0). Never invalidate a record
+          whose `subject_generation >= Gmax`.
+     - Invariant: the request owning the highest generation `Gmax` stays
+       `pending` (unless it is superseded by an even higher generation); no
+       two concurrent same-subject sends mutually invalidate each other
+       (`G1` never invalidates `G2`; `G2` may invalidate `G1`; a late
+       registering `G1` sees `Gmax=G2` and invalidates itself). After both
+       sends settle, strictly the highest generation survives pending.
+     - Barrier test required: two concurrent same-subject sends converge to
+       exactly one pending highest-generation record and one invalidated lower
+       record, never both invalidated and never both pending.
+     - Generation files are immutable; retain the highest generation file per
+       subject (it is the monotonic counter source); older generation files
+       may be pruned only below the highest durable generation.
+  3. **Compaction (F10)**: keep threshold `COMPACT_AFTER_RECORDS = 2000` and
+     prune only on write paths:
+     - Candidate set: records whose current highest valid revision is terminal
+       (`resolved`, `applied`, `failed`, `expired`, `invalidated`, `cancelled`),
+       `updated_at` is at least `COMPACT_MIN_AGE_MS = 60_000` ms old (recently
+       updated records are never pruned), ordered oldest `updated_at` first;
+       excess = terminal_count - 2000; consider only excess oldest candidates.
+     - Before unlinking a candidate: re-read its current highest valid revision
+       and verify (a) it is still terminal, (b) `updated_at` equals the ranked
+       snapshot value, and (c) its revision set is unchanged (no new rev
+       appeared). If any check differs, skip it (recheck next pass).
+     - Unlink all revision files of verified candidates (`r-<hash>.r*.json`)
+       best-effort (ignore `ENOENT`); non-terminal records are never deleted;
+       the latest revision of any retained record is never deleted.
+     - Zero resurrection/over-pruning: a record updated between ranking and
+       deletion fails the re-verify and survives; new pending/processing
+       records are never candidates.
+  4. **Orphan cleanup (write paths only)**: remove `.tmp-*` older than 10
+     minutes; ignore `.claim` (never created). All cleanup errors non-fatal
+     for the ongoing write except permission/corrupt failures on the target
+     request.
+  5. **Performance**: get/write O(1) in card count (read few revision files of
+     one hash prefix + link one file); `list` O(N) stat/parse with process-local
+     cache keyed by filename/mtime; supersede scans only generated subject
+     records on sends carrying `subject_id` + `subject_revision`; compaction
+     amortized after writes.
 - **Consequences**:
-  - Equivalent retention bound to v0.6.0 without a shared file.
-  - Directory scans are acceptable for hundreds of cards; compaction prevents
-    unbounded stat cost.
+  - Concurrent same-subject sends never mutually invalidate; highest
+    generation deterministically wins.
+  - Read-only tools are truly side-effect-free.
+  - Compaction cannot delete a record that changed since ranking.
 - **Alternatives rejected**:
-  - Separate index/manifest file: becomes a new shared contention point and
-    requires locking or rebuild.
-  - Time-based expiry deletion: could delete still-needed pending records;
-    terminal-only cap matches existing semantics.
+  - Invalidating `generation <= G`: mutual invalidation between concurrent
+    same-subject sends (Round 1 F4).
+  - Compaction by snapshot list without re-verify: could delete a record that
+    just received a terminal receipt or resurrect an invalidated pending card.
+  - Read-time lazy import/compaction: violates pure-read query contract
+    (Round 1 F7).
 
 ---
 
@@ -509,30 +589,29 @@ stable and referenced by `04-contract.md`.
 - **Context**: Storage engine replacement and receipt feature are independent
   enough to land sequentially, each with a smaller review blast radius.
 - **Decision**:
-  1. **Slice 1 — Per-request atomic store + migration + lock removal**:
-     `src/hitl-store.mjs` rewrite, `src/bridge.mjs` wiring compatibility if
-     needed, `src/index.mjs` exports for new helpers (`isDecisionResolved` etc.),
-     store/migration/compaction tests, `docs/protocol.md` store section,
-     README state description, CHANGELOG entry fragment. No new statuses, CLI
-     flags, MCP tools, or card renderers.
-  2. **Slice 2 — Tri-state receipt + card patch + CLI/MCP + docs**:
-     state machine additions, `execution` receipt, renderers, callback
-     handling, `decision-send` service/CLI, MCP tools/schemas, SKILL/README/
+  1. **Slice 1 — Immutable per-request revision store + clean-cutover
+     migration + lock removal**: `src/hitl-store.mjs` rewrite (revision files,
+     sha256 filenames, kernel linkSync CAS, subject generations, pure-read
+     path vs write-path import, reverified compaction, `STORE_VERSION = 2`),
+     `src/index.mjs` exports, store/migration/concurrency/crash tests,
+     `docs/protocol.md` store + cutover section, README, CHANGELOG. No new
+     statuses, CLI flags, MCP tools, or card renderers.
+  2. **Slice 2 — Tri-state receipt + card patch + CLI/MCP + docs**: state
+     machine additions, `execution` receipt, unified terminal guard order,
+     `execution_id` truth table, renderers, callback handling, `decision-send`
+     service/CLI, MCP tools/schemas, scrubbing boundary/order, SKILL/README/
      protocol/CHANGELOG sync, tests.
-  3. Each slice must keep the entire test suite green (`npm test`), leak scan
-     at 0 findings, pack dry-run at 52 files with zero `specs/`, and pass L0
-     pre-review before opening a PR. Existing 480 tests from `v0.6.0` are the
-     regression baseline; tests may only be adjusted where the physical storage
-     layout (Slice 1) or tool count (Slice 2) intentionally changes, and every
-     such adjustment must preserve the original behavioral assertion.
-  4. Gate 1 contract approval must precede implementation; Gate 2 (release
-     authorization) precedes merge. Phase 0 does not self-approve either.
+  3. Each slice keeps the full suite green, leak scan 0 findings, pack dry-run
+     52 files with zero `specs/`, and L0 pre-review clean before opening a PR.
+     Existing 480 tests are the regression baseline; tests may change only
+     physical layout assertions (Slice 1) or additive tool count (Slice 2)
+     while preserving behavioral intent.
+  4. Gate 1 contract approval precedes implementation; Gate 2 precedes merge.
+     Phase 0 does not self-approve either.
 - **Consequences**:
-  - Two reviewable PRs; Slice 2 depends on Slice 1 (same branch or stacked).
-  - Failure in Slice 1 never exposes a half-implemented receipt API.
+  - Two reviewable PRs; Slice 2 depends on Slice 1.
 - **Alternatives rejected**:
-  - One monolithic PR: mixes storage-engine rewrite with protocol API changes
-    and doubles review risk.
+  - One monolithic PR mixing storage rewrite and protocol API changes.
 
 ---
 
@@ -540,40 +619,50 @@ stable and referenced by `04-contract.md`.
 
 - **Status**: PROPOSED
 - **Context**: Summaries are free text from agents; filenames derive from
-  request ids; multiple local users/processes may touch the store directory.
+  request/subject ids; multiple local processes may touch the store directory.
 - **Decision**:
-  1. Summary/reported_by/execution_id validation happens at the store boundary
-     (structural: type, length, single-line, no control chars) and at the
-     service boundary (secret scrubbing). Never persist raw stack traces, raw
-     Error objects, authorization headers, app secrets, webhook URLs, or env
-     secrets.
-  2. Secret values are collected from the same sources as existing MCP/CLI
-     code (`LARK_APP_SECRET`, `FEISHU_APP_SECRET`, `LARK_APP_ID`,
-     `FEISHU_APP_ID`, `AGENT_WEBHOOK_URL`, loaded config `appSecret` / `appId`
-     / `webhookUrl`) plus percent-encoded variants; replacement is
-     `[REDACTED]`. Scrubbing is applied to persisted summaries, patch errors,
-     log fields, JSON output, and rendered card markdown.
-  3. Card markdown escapes all user/agent-derived text via existing
-     `escapeMarkdownText`; truncation occurs before escaping and output stays
-     within Card 2.0 limits.
-  4. Request-id regex is enforced before path construction; filenames are
-     base64url-encoded and round-trip validated; reads never follow paths
-     derived from directory listing without decode validation. Target reads
-     and writes stay inside the store directory. Symlinks are not created;
-     temp files use `wx` (exclusive create) and mode `0600`; store directory
+  1. **Validation & scrubbing order (F9)**: all free-text fields (`summary`,
+     `reported_by`, `patch_error`) pass through scrubbing FIRST, then length
+     limits (`summary`/`patch_error` ≤500 code units; `reported_by`/`execution_id`
+     ≤128), then control-char rejection (`\u0000-\u001f`, `\u007f-\u009f`).
+     Scrubbing is enforced at both service layer (loaded config/env secrets)
+     and store layer (built-in token/URL redaction + optional injected
+     scrubber). Never persist raw stack traces, raw Error objects,
+     authorization headers, app secrets, webhook URLs, or env secrets.
+  2. **Secrets**: service scrubs `LARK_APP_SECRET`, `FEISHU_APP_SECRET`,
+     `LARK_APP_ID`, `FEISHU_APP_ID`, `AGENT_WEBHOOK_URL`, loaded config
+     `appSecret` / `appId` / `webhookUrl`, percent-encoded variants, replacing
+     with `[REDACTED]`. Store built-in redaction covers `Bearer <token>`,
+     key/value assignments (`token|secret|password|authorization|api[_-]?key`),
+     and `https?://...` URLs. Optional store `scrubber` callback is applied
+     before persistence and before length/control checks.
+  3. **Card markdown**: `escapeMarkdownText` escapes all user/agent-derived text;
+     truncation occurs before wrapping; no raw error/stack content.
+  4. **Path handling (F2)**: request ids validated against
+     `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$` before hashing; filenames use
+     lowercase SHA-256 hex + 6-digit revision (`r-<64hex>.rNNNNNN.json`) or
+     subject generation (`s-<64hex>.gNNNNNN.json`); readers verify the parsed
+     `record.request_id` / generation payload against the hash prefix and
+     revision/generation field. Store paths stay under `storeDir`; no symlinks
+     are created; temps opened exclusively (`wx`, mode `0600`); store dir
      `0700`.
-  5. Error messages returned over CLI/MCP are scrubbed and reduced to a single
-     line; internal paths may appear only in local stderr diagnostics, never
-     in persisted records.
-  6. `get_decision_status` exposes only decision/execution metadata already
-     stored in the record; it performs no network calls and requires no
-     credentials.
+  5. **Authorization boundary (F8)**: local store directory/file permissions
+     (`0700`/`0600`) are the authorization boundary; `execution_id` is only a
+     receipt deduplication/correlation ID and MUST NOT be described or
+     implemented as execution fencing/authorization. `processing.lease_id`
+     fences webhook delivery state transitions only.
+  6. **Error output**: CLI/MCP messages are scrubbed and single-line; internal
+     paths appear only in local stderr diagnostics, never in persisted records.
+  7. **Query privacy**: `get_decision_status` exposes only stored
+     decision/execution metadata; no network call and no credential loading.
 - **Consequences**:
-  - Defense in depth for secret leakage and path traversal.
-  - Tests include secret scrubbing in summary/patch error, control-char
-    rejection, path traversal attempt rejection, and permission mode checks
-    (where the platform reports POSIX modes).
+  - Defense-in-depth against secret leakage, path traversal, case-folding
+    collisions, and misleading authorization claims.
+  - Tests include direct store scrub/length/control order, CLI/MCP/log/card
+    leak checks, case-folding pairs `aaa`/`aaG`, and POSIX permission checks.
 - **Alternatives rejected**:
-  - Relying only on the renderer to escape: persisted state and JSON outputs
-    would still leak secrets.
-  - Accepting arbitrary error strings: leaks tokens and stacks.
+  - Renderer-only escaping: persisted state/JSON would leak secrets.
+  - Store-only redaction with a fixed regex list: misses configured secrets;
+    service layer passes them explicitly.
+  - Treating `execution_id` as auth/fencing: misleading and not enforceable
+    without caller identity (Round 1 F8).

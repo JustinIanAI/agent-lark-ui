@@ -1,16 +1,39 @@
 # 05 — Quality & Verification Evidence
 
 - **Feature**: `tri-state-receipt-and-per-request-store`
-- **Status**: Phase 0 spec-anchor evidence captured; Slice 1 and Slice 2 implementation evidence **PENDING_EXECUTION**
+- **Status**: Phase 0 spec-anchor evidence captured (Round 1 findings F1–F10 closed); Slice 1 and Slice 2 implementation evidence **PENDING_EXECUTION**
 - **Branch**: `feat/tri-state-receipt-per-request-store-spec`
 - **Base**: `ffb251f80716eb9cbd67b5674bf31ce92fcb1eaf` (`v0.6.0`)
 - **Date**: 2026-12-17
-- **04-contract.md raw SHA-256**: `86c32d3a5581b97b48d9ac8a271384ffb18eeb75a958863b2a131db76b113ee3`
+- **04-contract.md raw SHA-256**: `a1c3f665efc12b274b7bf1e2064c7caaed46d1a089aeb453b8d42c99bdabde4d`
 
 This file records only commands actually executed and their observed output.
 Unrun Slice 1/2 evidence is explicitly marked `PENDING` / `NOT_RUN` and must be
 replaced with real captured command output during implementation. No Gate 1 or
 Gate 2 approval is claimed here.
+
+## 0. Round 1 review closure (F1–F10, `#issuecomment-7798914519`)
+
+Spec revision committed on the existing PR #3 branch (new commit, no amend,
+no production code changes, no registry mutation). All ten findings addressed
+in the capsule:
+
+| Finding | Severity | Closure in revised capsule |
+|---|---|---|
+| **F1** racy check-then-rename CAS + separate claim file | P0 | Replaced with immutable monotonic revision files `r-<sha256_hex>.r000001.json`, published atomically via unique `wx` temp + `fs.linkSync(tmp, targetRev)` (kernel-exactly-one writer per `(request_id, k+1)`); losers get `EEXIST`, re-read, derive state result; no check-then-rename, no claim file (`REQ-TRI-011/012`, `02-design.md` §8.3–8.4, `03-tasks.md` S1-T1/S1-T2/S1-T3/S1-T7). |
+| **F2** base64url case-folding ambiguity | P1 | Filenames now lowercase SHA-256 hex `r-<64-hex>.r<6digit>.json`; readers verify `sha256_hex(record.request_id)` matches prefix; explicit `aaa` vs `aaG` and `req_abc` vs `req_abC` tests (`REQ-TRI-011`, S1-T1.1, AC-5). |
+| **F3** `.lock`/`.reclaim` + claim removal | P1 | Zero lock/reclaim/claim files or helpers; lease state stored in revision record; processing claim via revision CAS; barrier tests for concurrent `beginProcessing` and applied-vs-failed (`REQ-TRI-012`, S1-T3, S1-T7, AC-3/AC-8). |
+| **F4** same-subject supersede nondeterminism | P1 | Immutable subject generation files `s-<sha256_hex(subject_id)>.g<6digit>.json`; request carries `subject_generation: G`; invalidate only `subject_generation < Gmax` (never `>= Gmax`); self-invalidate if `Gmax > G`; concurrent same-subject barrier test (`REQ-TRI-014`, `02-design.md` §8.5, S1-T5, AC-6). |
+| **F5** unsupported rolling coexisting v0.6 writers claim | P1 | Locked **Clean Cutover**: stop/drain legacy v0.6.0 bridge/CLI/MCP writers before v2 runs; v2 reads legacy read-only and never writes back; cutover procedure + rollback caveat documented (`REQ-TRI-017/018`, `01-decisions.md` ADR-TRI-007, `02-design.md` §9/§12, S1-T4/S1-T8, AC-19). |
+| **F6** inconsistent terminal-before-expiry guard | P2 | Unified guard order across all mutation methods incl. `resolve`: existence → terminal-state rejection BEFORE `expires_at`/`lease_id` → non-terminal preconditions → validation; full 9-state × method matrix incl. `applied` past `expires_at` (`REQ-TRI-003`, `02-design.md` §4.2, S2-T1, AC-9). |
+| **F7** pure-read path writes disk | P2 | Constructor + read paths do ZERO disk writes (no `.d/` creation, markers, import, compaction); legacy merged in memory; import only on write paths or `migrate()` (`REQ-TRI-005/016`, `02-design.md` §8.2/§8.7, S1-T4, S2-T4/S2-T5/S2-T6, AC-4). |
+| **F8** `execution_id` idempotency truth table | P2 | Unified truth table: idempotent only when status matches AND `execution_id` equal (both `null` equals); `null` vs `"exec-1"` → `execution_conflict`; `execution_id` is receipt dedup/correlation ID, not fencing/auth; file permissions are authorization boundary (`REQ-TRI-004`, `02-design.md` §4.3, S2-T1, AC-10). |
+| **F9** scrub-before-validate boundary & order | P2 | Scrub `summary`/`reported_by`/`patch_error` BEFORE length (≤500/≤128) and control-char validation at service layer (config secrets) and store layer (injected scrubber + built-in token/URL redaction); leak tests across direct store, CLI, MCP, logs, card (`REQ-TRI-007`, `02-design.md` §3.3, S2-T4, AC-17). |
+| **F10** compaction safety + locked `STORE_VERSION = 2` | P2 | Compaction re-verifies candidate current highest revision still terminal and unchanged (`updated_at`, revision) after selection; 60s grace; skips changed/non-terminal/recent; write paths only; `STORE_VERSION = 2` locked in S1-T8.1 (`REQ-TRI-015`, `02-design.md` §8.6, S1-T6, S1-T8, AC-7). |
+
+Round 1 capsule files rewritten: `00-context.md`, `01-decisions.md`,
+`02-design.md`, `03-tasks.md`, `04-contract.md`, `05-evidence.md` (only these
+six files; unchanged production tree).
 
 ## 1. Phase 0 (Spec Anchor) — observed evidence
 
@@ -18,51 +41,34 @@ Environment: macOS (darwin 24.3.0), Node.js `v26.3.0`, npm `11.16.0`.
 
 | Check | Command | Observed result | Status |
 |---|---|---|---|
-| Baseline tests | `npm test` | `tests 480`, `pass 480`, `fail 0` (on base commit `ffb251f`) | PASS (baseline) |
-| Leak scan | `npm run check:leaks` | `check:leaks passed: 93 files scanned, 93 tracked, 0 findings` on base; `check:leaks passed: 99 files scanned, 99 tracked, 0 findings` after adding the 6-file capsule | PASS |
+| Baseline tests | `npm test` | `tests 480`, `pass 480`, `fail 0` (base commit `ffb251f`; re-verified on Round 1 working state) | PASS (baseline) |
+| Leak scan | `npm run check:leaks` | `check:leaks passed: 99 files scanned, 99 tracked, 0 findings` (Round 1 revised capsule) | PASS |
 | Pack contents | `npm pack --dry-run --json` | `52` files; `0` entries starting with `specs/` | PASS |
-| Registry without mutation | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` before; `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` after (byte-identical) | PASS |
-| LoopX doctor | `loopx-flow doctor` | exit `0`; preflight/health/capability checks pass; 1 non-blocking environment warning: branch protection missing for `single_owner` (`branch_protection_check_v0.ok=false`) | PASS (exit 0, warning noted) |
-| LoopX L0 pre-review | `loopx-flow pre-review --l0-only --json` | exit `0`; `ok: true`, `status: "passed"`, `violations: []`; L0 `syntax-and-hygiene`, `arch-layer-boundary`, `adr-and-context-index`, `write-scope-guard`, `pr-structured-consistency` all `ok: true`; source-repo-only L0 guards skipped as `external-target-repo` | PASS |
-| Contract structure | LoopX `verifyContractSpec` against `04-contract.md` | `ok: true`, `errors: []`, `allowed_write_scopes_declared: true`, `zero_story: true` | PASS |
-| Write-scope guard (simulated changed paths = 6 capsule files) | LoopX `buildCheckVerdict` | `ok: true`, `path_violations: []`, `slice_violations: []` | PASS |
-| Production tree untouched | `git diff --name-only origin/main...HEAD` + `git status --porcelain` | only `specs/features/tri-state-receipt-and-per-request-store/*.md`; working tree clean after commit | see §1.2 |
+| Registry without mutation | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` before; same after Round 1 revision (byte-identical) | PASS |
+| LoopX doctor | `loopx-flow doctor` (exported v1.2.4 copy) | exit `0`; 1 non-blocking environment warning: branch protection missing for `single_owner` (`branch_protection_check_v0.ok=false`) | PASS (exit 0, warning noted) |
+| LoopX L0 pre-review | `loopx-flow pre-review --l0-only --json` (exported v1.2.4 copy) | PENDING_FINAL_HEAD — captured after Round 1 commits (see §1.2) | PENDING |
+| Contract structure | LoopX `verifyContractSpec` against `04-contract.md` | PENDING_FINAL_HEAD — captured after Round 1 commits | PENDING |
+| Production tree untouched | `git diff --name-status origin/main...HEAD` + `git status --porcelain` | only the 6 `specs/features/tri-state-receipt-and-per-request-store/*.md` files; working tree clean after commit (see §1.2) | see §1.2 |
 | Capsule file count | `find specs/features/tri-state-receipt-and-per-request-store -type f` | 6 files: `00-context.md`, `01-decisions.md`, `02-design.md`, `03-tasks.md`, `04-contract.md`, `05-evidence.md` | PASS |
-
-Phase 0 commands executed:
-
-```sh
-git fetch origin main
-git switch -c feat/tri-state-receipt-per-request-store-spec origin/main
-git rev-parse HEAD                      # ffb251f80716eb9cbd67b5674bf31ce92fcb1eaf
-npm test                                # 480 pass / 0 fail (baseline, specs excluded from tests)
-npm run check:leaks
-npm pack --dry-run --json
-loopx-flow doctor
-loopx-flow pre-review --l0-only --json
-shasum -a 256 specs/features/tri-state-receipt-and-per-request-store/04-contract.md
-shasum -a 256 ~/.loopx/registry.global.json
-```
 
 ### 1.1 Registry integrity
 
 - Before Phase 0: `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`
-- After Phase 0 verification: `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`
-  (byte-identical; `loopx-flow doctor` and `loopx-flow pre-review` are read-only
-  for this project and were run from an exported v1.2.4 copy)
+- After Phase 0 (Round 0) verification:
+  `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`
+- After Round 1 revision verification:
+  `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`
+  (byte-identical; `loopx-flow doctor`/`pre-review` are read-only for this
+  project and run from an exported v1.2.4 copy)
 
-### 1.2 Final branch verification (captured before PR creation)
+### 1.2 Final branch verification
 
-- `git status --porcelain`: empty after final commit (see final verification
-  report)
-- `git diff --name-only origin/main...HEAD`: exactly the 6 capsule files under
-  `specs/features/tri-state-receipt-and-per-request-store/`
-- `npm test`: `tests 480`, `pass 480`, `fail 0`, exit `0`
-- `npm run check:leaks`: `check:leaks passed: 99 files scanned, 99 tracked, 0 findings`, exit `0`
-- `npm pack --dry-run --json`: `52` files, `0` files starting with `specs/`
-- `loopx-flow doctor`: exit `0` (1 non-blocking branch-protection warning)
-- `loopx-flow pre-review --l0-only --json`: exit `0`, `ok: true`,
-  `status: "passed"`, `violations: []`
+Captured in §1.3 after the Round 1 commits are pushed. Placeholders here
+must not be read as PASS; only §1.3 entries with observed output are final.
+
+### 1.3 Round 1 final-HEAD captured verification
+
+PENDING_CAPTURE — written from commands executed on the final committed HEAD.
 
 ## 2. Slice 1 — planned verification evidence (NOT_RUN)
 
@@ -70,14 +76,14 @@ Status: `PENDING_EXECUTION` — implementation has not started (blocked on Gate 
 
 | AC | Verification method | Expected observed fact | Result |
 |---|---|---|---|
-| AC-1 | `npm test` new `hitl-store-v2` layout tests | 2 cards → 2 distinct `r-*.json` files; disjoint mutation | NOT_RUN |
-| AC-2 | Store tests + temp file injection | complete envelope via `wx` temp + rename; mode 0600/0700 | NOT_RUN |
-| AC-3 | Static source assertion + runtime directory listing + concurrent `beginProcessing` children | no `.lock`/`.reclaim`; exactly one `ok:true` claim | NOT_RUN |
-| AC-4 | Legacy v1 fixture migration tests | all records imported once, legacy bytes/inode/mtime unchanged | NOT_RUN |
-| AC-5 | Rolling coexistence + corrupt fixture tests | merge rules respected; corrupt fails closed with zero writes | NOT_RUN |
-| AC-6 | Multi-subject supersede + crash-mid-scan fixture | older pending invalidated across files; retry converges | NOT_RUN |
-| AC-7 | 2001+ terminal record fixture + orphan temp/claim fixtures | oldest terminal trimmed to 2000; non-terminal preserved | NOT_RUN |
-| AC-8 | Child-process concurrency harness | no lost cross-card updates; one same-request winner; losers conflict | NOT_RUN |
+| AC-1 | `npm test` new revision-layout tests | `r-<64hex>.r000001.json` per request; rev k+1 per transition; disjoint mutation; immutable targets | NOT_RUN |
+| AC-2 | Store tests + temp file injection | `wx` temp + `fs.linkSync` no-clobber; EEXIST loser re-reads; mode 0600/0700 | NOT_RUN |
+| AC-3 | Static source assertion + runtime directory listing + barrier `beginProcessing` children | no `.lock`/`.reclaim`/`.claim`; exactly one `ok:true` winner; lease in revision | NOT_RUN |
+| AC-4 | Pure-read zero-write tests + legacy v1 fixture migration tests | reads create no `.d/`/markers/import; write/migrate imports once; legacy bytes/inode/mtime unchanged | NOT_RUN |
+| AC-5 | Case-folding pair + tampered payload tests | `aaa`/`aaG`, `req_abc`/`req_abC` distinct; hash mismatch → `corrupt`, zero writes | NOT_RUN |
+| AC-6 | Subject-generation + concurrent same-subject barrier fixture | G1 invalidated, G2 pending; no mutual invalidation; crash retry converges | NOT_RUN |
+| AC-7 | 2001+ terminal fixture + injected re-verify race fixture | trim to 2000; changed/recent/non-terminal skipped; write-path-only cleanup | NOT_RUN |
+| AC-8 | Child-process barrier harness | no lost cross-id updates; one `beginProcessing` winner; one applied-vs-failed winner | NOT_RUN |
 | AC-20 | `npm pack --dry-run --json`; `git diff --stat` | 52 files, no `specs/`; deps unchanged | NOT_RUN |
 | AC-21 | `npm run check:leaks` | 0 findings | NOT_RUN |
 | AC-22 | `loopx-flow doctor` / `loopx-flow pre-review --l0-only --json` | exit 0, 0 violations | NOT_RUN |
@@ -89,17 +95,17 @@ and Slice 1).
 
 | AC | Verification method | Expected observed fact | Result |
 |---|---|---|---|
-| AC-9 | `test/hitl-receipt.test.mjs` transition matrix | resolved→applied/failed succeed; invalid sources rejected | NOT_RUN |
-| AC-10 | Idempotency/fencing tests | same outcome idempotent no-write; opposite/different id conflict | NOT_RUN |
+| AC-9 | `test/hitl-receipt.test.mjs` 9-state × method guard matrix | resolved→applied/failed succeed; terminal rejected before expiry/lease incl. applied past `expires_at` | NOT_RUN |
+| AC-10 | Idempotency truth-table tests | equal `execution_id` idempotent no-write; unequal (null vs "exec-1") → `execution_conflict`; opposite → `already_*` | NOT_RUN |
 | AC-11 | Legacy record + projection + full regression | `execution:null` compat; `isDecisionResolved`; baseline green | NOT_RUN |
 | AC-12 | `test/hitl-card.test.mjs` renderer tests | locked cards, escaped/truncated summaries, no stacks/controls | NOT_RUN |
 | AC-13 | Service patch tests with failing/succeeding fake client | commit survives patch error; scrubbed error; retry repatches | NOT_RUN |
-| AC-14 | CLI tests in `test/decision-send.test.mjs` | flags/exit codes/dry-run/read-only status verified | NOT_RUN |
-| AC-15 | `test/mcp-server.test.mjs` | 9 tools listed; strict schemas; envelopes/scrub; no-credential query | NOT_RUN |
+| AC-14 | CLI tests in `test/decision-send.test.mjs` | flags/exit codes/`EXECUTION_CONFLICT`/dry-run/pure-read status verified | NOT_RUN |
+| AC-15 | `test/mcp-server.test.mjs` | 9 tools listed; strict schemas; envelopes/scrub; pure-read query no writes | NOT_RUN |
 | AC-16 | `test/hitl-callback.test.mjs` duplicate clicks | applied/failed locked response, zero webhook re-forward | NOT_RUN |
-| AC-17 | Security tests | path traversal rejected; secrets `[REDACTED]`; permissions | NOT_RUN |
+| AC-17 | Security/scrub tests across store/CLI/MCP/log/card | path traversal rejected; scrub-before-validate; secrets `[REDACTED]`; permissions | NOT_RUN |
 | AC-18 | Existing callback/protocol regression tests | `agent_hitl_v1` + `orca_hitl_v1` payloads unchanged | NOT_RUN |
-| AC-19 | Docs diff + `test/skill-drift.test.mjs` | docs/SKILL synced and drift test green | NOT_RUN |
+| AC-19 | Docs diff + `test/skill-drift.test.mjs` | docs/SKILL synced (incl. clean cutover, revision layout) and drift test green | NOT_RUN |
 | AC-20 | `npm pack --dry-run --json` | 52 files, no `specs/`, no new deps | NOT_RUN |
 | AC-21 | `npm run check:leaks` | 0 findings | NOT_RUN |
 | AC-22 | Full test suite + doctor + pre-review | all green, 0 violations, registry untouched | NOT_RUN |

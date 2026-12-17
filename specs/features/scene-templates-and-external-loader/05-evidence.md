@@ -1,0 +1,116 @@
+# 05 — Quality & Verification Evidence
+
+- **Feature**: `scene-templates-and-external-loader`
+- **Status**: Phase 0 spec-anchor evidence captured — DRAFT contract pending
+  human Gate 1; Slice 1 and Slice 2 implementation **NOT STARTED**
+- **Branch**: `feat/scene-templates-external-loader-spec`
+- **Base**: `89f670bf621644acbc282c9d232226fd5a532462` (`origin/main`, `v0.6.1`)
+- **Date**: 2026-12-17
+- **04-contract.md raw SHA-256**:
+  `d0a4b34cf009fe4c6d7e9928cfc375fb5067b71483e5b7e2d2e528d8c9cfc6dc`
+
+This file records only commands actually executed in this worktree and their
+observed output. No production code, dependency/version change, registry
+write, Gate 1 approval, merge, or release is claimed or performed in Phase 0.
+
+## 1. Phase 0 scope boundary
+
+- **Allowed files (this PR)**: exactly the six Feature Capsule files under
+  `specs/features/scene-templates-and-external-loader/`:
+  `00-context.md`, `01-decisions.md`, `02-design.md`, `03-tasks.md`,
+  `04-contract.md`, `05-evidence.md`.
+- **Zero production changes**: no edits to `src/`, `bin/`, `test/`, `skills/`,
+  `examples/`, `docs/`, `README.md`, `CHANGELOG.md`, `package.json`,
+  `package-lock.json`, or `~/.loopx/registry.global.json`.
+- **Gate discipline**: contract status remains `DRAFT`; LoopX goal remains
+  `PENDING-GATE1-REGISTRATION`; `03-tasks.md` checkboxes remain unchecked;
+  Gate 1/Gate 2 are not self-approved; PR is opened Ready for human review
+  (`isDraft: false`) without merge or registry mutation.
+- **Direction**: Direction A — Slice 1 built-in PRD v2 scene templates
+  (`contract-change`, `tech-decision`) and Slice 2 safe external declarative
+  template loader (zero-code JSON extension).
+
+## 2. Baseline evidence (pre-Phase 0, committed base `89f670b`)
+
+Environment: macOS (darwin 24.3.0), Node.js `v26.3.0`, npm `11.16.0`; LoopX
+flow v1.2.4 executed from the read-only exported copy at
+`/private/tmp/loopx-flow-v124/bin/loopx-flow` (the global symlink in this
+environment is not usable; the exported copy is the working v1.2.4 binary).
+
+| Check | Command | Observed result | Status |
+|---|---|---|---|
+| Base commit | `git rev-parse origin/main` | `89f670bf621644acbc282c9d232226fd5a532462` | PASS |
+| Feature branch | `git branch --show-current` | `feat/scene-templates-external-loader-spec` | PASS |
+| Baseline tests | `npm test` | `tests 549`, `pass 549`, `fail 0`, exit `0` | PASS (baseline) |
+| Baseline leak scan | `npm run check:leaks` | `check:leaks passed: 104 files scanned, 104 tracked, 0 findings` | PASS (baseline) |
+| Baseline pack contents | `npm pack --dry-run --json` | `53` files, `0` entries starting with `specs/` | PASS (baseline) |
+| Registry before | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` | RECORDED |
+| Baseline LoopX doctor | `/private/tmp/loopx-flow-v124/bin/loopx-flow doctor` | exit `0`; 1 non-blocking environment warning (`branch_protection_check_v0` missing for `single_owner`, `reasons:["protection_missing"]`); no blocking error | PASS (exit 0, warning noted) |
+| Baseline LoopX L0 pre-review | `/private/tmp/loopx-flow-v124/bin/loopx-flow pre-review --l0-only --json` | exit `0`; `ok: true`, `status: "passed"`, `violations: []` | PASS |
+
+## 3. Phase 0 capsule verification (observed)
+
+| Check | Command | Observed result | Status |
+|---|---|---|---|
+| Contract structure | `node /private/tmp/loopx-flow-v124/lib/contract-spec.js verify --contract specs/features/scene-templates-and-external-loader/04-contract.md --json` | `ok: true`, `goal_id: "PENDING-GATE1-REGISTRATION"`, `story_ids: []`, `zero_story: true`, `allowed_write_scopes_declared: true`, `errors: []`, 39 allowed write scope tokens | PASS |
+| Contract raw hash | `shasum -a 256 specs/features/scene-templates-and-external-loader/04-contract.md` | `d0a4b34cf009fe4c6d7e9928cfc375fb5067b71483e5b7e2d2e528d8c9cfc6dc` | RECORDED |
+| Tests (no production changes) | `npm test` | `tests 549`, `suites 0`, `pass 549`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0` (exit `0`) | PASS |
+| Leak scan (capsule added, pre-commit) | `npm run check:leaks` | `check:leaks passed: 110 files scanned, 104 tracked, 0 findings` with all six capsule files present before commit (`109 files scanned, 104 tracked, 0 findings` before `05-evidence.md` existed) | PASS |
+| Pack contents | `npm pack --dry-run --json` | `53` files, `specs/` entries `[]`, filename `agent-lark-ui-0.6.1.tgz` | PASS |
+| Registry after | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (byte-identical to baseline) | PASS |
+| LoopX doctor | `/private/tmp/loopx-flow-v124/bin/loopx-flow doctor` | exit `0`; `[i] Doctor 完成（1 项环境告警）`; warning: branch protection missing for `single_owner` (`branch_protection_check_v0.ok=false`, `reasons:["protection_missing"]`); non-blocking | PASS (exit 0, warning noted) |
+| LoopX L0 pre-review | `/private/tmp/loopx-flow-v124/bin/loopx-flow pre-review --l0-only --json` | exit `0`; `{"ok": true, "status": "passed", "violations": []}`; keys `affected, l0, lines, ok, skipped_l0, status, violations` | PASS |
+| Working tree scope | `git status --porcelain` | only untracked `specs/features/scene-templates-and-external-loader/` capsule files; no production/config/deps changes | PASS |
+
+### 3.1 Registry integrity
+
+- Before Phase 0:
+  `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`
+- After Phase 0 capsule verification:
+  `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`
+- `loopx-flow doctor` and `pre-review` are read-only for this workflow and run
+  from the exported v1.2.4 copy; the registry file is byte-identical.
+
+### 3.2 Capsule contents captured
+
+- `00-context.md` — context, verified baseline facts, source anchors, goals/
+  non-goals, actors, glossary, Direction A description, Phase 0 boundary.
+- `01-decisions.md` — ADR-STL-001..015 (two slices, template field/blocks/card
+  designs, registry/catalog/collision isolation, external declarative JSON v1
+  format, strict JSON parser, filesystem safety/limits, compile pipeline,
+  secret scrubbing/C0/C1, structured error model, CLI/MCP integration,
+  compatibility/docs/Phase 0 boundary).
+- `02-design.md` — architecture overview, module responsibilities, exact
+  built-in field/block/card tables, external v1 format tables, parser/loader/
+  compiler/catalog algorithms, error/CLI/MCP contracts, threat model table,
+  compatibility matrix, slice dependencies/rollout.
+- `03-tasks.md` — Gate rules, baseline, Slice 1 tasks `S1-T1..S1-T5`, Slice 2
+  tasks `S2-T1..S2-T8`, TDD RED→GREEN→REFACTOR checklists (all unchecked/not
+  started), write scopes, dependencies, AC mappings, traceability summary.
+- `04-contract.md` — DRAFT contract with 22 structured requirements
+  `REQ-STL-001..022`, Feature-level AC matrix `AC-01..AC-28`, scope/non-goals,
+  allowed write scope, interface contracts (built-in/API/CLI/MCP), verification
+  plan, dependency order, risks/review points.
+- `05-evidence.md` — this evidence file.
+
+## 4. Final committed-tree verification
+
+Post-commit verification results are recorded in an evidence-only follow-up
+commit on this branch after the capsule commit; `04-contract.md` is not edited
+by that follow-up (its raw SHA-256 remains
+`d0a4b34cf009fe4c6d7e9928cfc375fb5067b71483e5b7e2d2e528d8c9cfc6dc`). The
+follow-up records the committed HEAD SHA, `git diff --name-only
+origin/main...HEAD` (exactly six files), test/leak/pack/LoopX outputs, and
+registry hash. Final-HEAD re-run confirmation is reported in `worker_done`.
+
+## 5. Slice 1 / Slice 2 implementation evidence
+
+**NOT STARTED** — pending human Gate 1 approval of this DRAFT contract.
+
+- No implementation commands, tests for new behavior, dependency changes,
+  source edits, registry writes, merges, or releases were performed.
+- `03-tasks.md` checklists are intentionally all unchecked.
+- Post-approval verification plan for each slice is specified in
+  `04-contract.md` §7.2 and `03-tasks.md` (`S1-T5`, `S2-T8`), including RED
+  evidence capture, full `npm test`, `npm run check:leaks`, `npm pack --dry-run
+  --json`, diff scope checks, and code/security reviews.

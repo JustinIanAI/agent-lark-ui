@@ -81,7 +81,6 @@ Environment: macOS (darwin 24.3.0), Node.js `v26.3.0`, npm `11.16.0`.
 - After Round 2 revision verification:
   `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`
 - After Round 3 revision verification:
-  (captured on final Round 3 HEAD below; expected unchanged)
   `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`
   (byte-identical; `loopx-flow doctor`/`pre-review` are read-only for this
   project and run from an exported v1.2.4 copy)
@@ -137,6 +136,34 @@ Round 2 capsule commit: `0b690dd60d52f1e3b2b67e172cfd9fe92c3658c7` on
 - `04-contract.md` raw SHA-256: `013322da6c2ebb84186684636b72a38a484132bba7330ca030eebfaa459c947f`
 - `shasum -a 256 ~/.loopx/registry.global.json`: `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged)
 - `git status --porcelain`: empty after commit
+
+### 1.5 Round 3 final-HEAD captured verification
+
+Round 3 capsule commit: `27f83445a9c81c6fa49b19e63ca75b81bb203330` on
+`feat/tri-state-receipt-per-request-store-spec` (parent
+`ec38e26c01ae2e363c5528ab73effb47a2f28e08`, base `origin/main`
+`ffb251f80716eb9cbd67b5674bf31ce92fcb1eaf`).
+
+- `git diff --name-status origin/main...HEAD`: exactly six `A` entries under
+  `specs/features/tri-state-receipt-and-per-request-store/` (`00-context.md`,
+  `01-decisions.md`, `02-design.md`, `03-tasks.md`, `04-contract.md`,
+  `05-evidence.md`); no production files
+- `npm test`: `tests 480`, `pass 480`, `fail 0` (exit 0)
+- `npm run check:leaks`: `check:leaks passed: 99 files scanned, 99 tracked, 0 findings` (exit 0)
+- `npm pack --dry-run --json`: `52` files, `0` entries starting with `specs/`
+- `loopx-flow doctor`: exit `0` (1 non-blocking branch-protection warning)
+- `loopx-flow pre-review --l0-only --json`: exit `0`, `ok: true`,
+  `status: "passed"`, `violations: []`
+- `verifyContractSpec(04-contract.md)`: `ok: true`, `errors: []`,
+  `allowed_write_scopes_declared: true`, `zero_story: true`
+- `04-contract.md` raw SHA-256: `91efd6d4bfe29ce5f8cfbd08fe7e76a1131580854c60cb00d82b887dacfe9f44`
+- `shasum -a 256 ~/.loopx/registry.global.json`: `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged)
+- `git status --porcelain`: empty after commit
+
+This evidence follow-up records the captured outputs without changing
+`04-contract.md` (its raw SHA-256 remains
+`91efd6d4bfe29ce5f8cfbd08fe7e76a1131580854c60cb00d82b887dacfe9f44`).
+Final-HEAD re-run confirmation is reported in the `worker_done` message.
 
 ## 2. Slice 1 — planned verification evidence (NOT_RUN)
 

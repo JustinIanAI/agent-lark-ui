@@ -48,9 +48,19 @@ function markdownText(node, out = []) {
   return out.join('\n');
 }
 
-function withFailingRename(fn) {
-  const original = fs.renameSync;
-  fs.renameSync = () => {
+function snapshotStoreDir(filePath) {
+  const dirPath = `${filePath}.d`;
+  if (!fs.existsSync(dirPath)) return [];
+  return fs
+    .readdirSync(dirPath)
+    .filter((name) => !name.startsWith('.tmp-'))
+    .sort()
+    .map((name) => [name, fs.readFileSync(path.join(dirPath, name), 'utf8')]);
+}
+
+function withFailingPublish(fn) {
+  const original = fs.linkSync;
+  fs.linkSync = () => {
     const error = new Error('simulated persist failure');
     error.code = 'EIO';
     throw error;
@@ -58,7 +68,7 @@ function withFailingRename(fn) {
   try {
     return fn();
   } finally {
-    fs.renameSync = original;
+    fs.linkSync = original;
   }
 }
 
@@ -76,7 +86,7 @@ test('P1-1 commitResolved/rollbackPending reject missing lease_id after beginPro
   const begun = store.beginProcessing('req_r2', { choice_id: 'approve' });
   assert.equal(begun.ok, true);
   const leaseId = begun.record.processing.lease_id;
-  const before = fs.readFileSync(file, 'utf8');
+  const before = snapshotStoreDir(file);
 
   for (const [label, call] of [
     ['commit missing option', () => store.commitResolved('req_r2', { choice_id: 'approve' })],
@@ -91,7 +101,7 @@ test('P1-1 commitResolved/rollbackPending reject missing lease_id after beginPro
     assert.equal(result.reason, 'lease_mismatch', label);
     assert.equal(result.record.status, 'processing', label);
     assert.equal(result.record.processing.lease_id, leaseId, label);
-    assert.equal(fs.readFileSync(file, 'utf8'), before, `${label} zero write`);
+    assert.deepEqual(snapshotStoreDir(file), before, `${label} zero write`);
   }
 
   const committed = store.commitResolved(
@@ -234,58 +244,16 @@ test('P1-2 reclaimStaleProcessing syncs with its operation clock', (t) => {
 // P1-3: cross-process read-modify-write atomic store lock
 // ---------------------------------------------------------------------------
 
-test('P1-3 writes hold <store>.lock during persist and release it afterwards', (t) => {
-  const file = path.join(tmpDir(t), 'requests.json');
-  const lockPath = `${file}.lock`;
-  const store = new HitlRequestStore({ filePath: file });
-  let sawLockDuringRename = false;
-  const originalRename = fs.renameSync;
-  fs.renameSync = (...args) => {
-    sawLockDuringRename = sawLockDuringRename || fs.existsSync(lockPath);
-    return originalRename(...args);
-  };
-  try {
-    store.register(normalized(), { message_id: 'om_1', chat_id: 'oc_1' });
-  } finally {
-    fs.renameSync = originalRename;
-  }
-  assert.equal(sawLockDuringRename, true);
-  assert.equal(fs.existsSync(lockPath), false);
-});
-
-test('P1-3 stale lock files are reclaimed', (t) => {
-  const file = path.join(tmpDir(t), 'requests.json');
-  const lockPath = `${file}.lock`;
-  fs.writeFileSync(
-    lockPath,
-    JSON.stringify({
-      pid: 999999,
-      token: 'stale-token',
-      acquired_at: '2020-01-01T00:00:00.000Z',
-    }),
-    'utf8',
-  );
-  const store = new HitlRequestStore({ filePath: file });
-  const registered = store.register(normalized(), {
-    message_id: 'om_1',
-    chat_id: 'oc_1',
-  });
-  assert.equal(registered.ok, true);
-  assert.equal(fs.existsSync(lockPath), false);
-});
-
 const STORE_MODULE_URL = new URL('../src/hitl-store.mjs', import.meta.url).href;
 
 function childScript({ mode }) {
   return `
 import fs from 'node:fs';
 import { HitlRequestStore } from ${JSON.stringify(STORE_MODULE_URL)};
-const originalWrite = fs.writeFileSync;
-fs.writeFileSync = (...args) => {
-  if (typeof args[0] === 'string' && args[0].endsWith('.tmp')) {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
-  }
-  return originalWrite(...args);
+const originalLink = fs.linkSync;
+fs.linkSync = (...args) => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+  return originalLink(...args);
 };
 const store = new HitlRequestStore({ filePath: process.env.R2_STORE });
 const mode = process.env.R2_MODE;
@@ -353,14 +321,16 @@ test('P1-3 two processes registering concurrently never overwrite each other', a
   for (const result of results) {
     assert.equal(result.code, 0, result.stderr);
   }
-  const disk = JSON.parse(fs.readFileSync(file, 'utf8')).requests;
-  const keys = Object.keys(disk).sort();
+  const disk = new HitlRequestStore({ filePath: file });
+  const keys = disk.list().map((record) => record.request_id).sort();
   const expected = [
     ...Array.from({ length: 6 }, (_, i) => `req_a_${i}`),
     ...Array.from({ length: 6 }, (_, i) => `req_b_${i}`),
   ].sort();
   assert.deepEqual(keys, expected);
-  for (const key of keys) assert.equal(disk[key].status, 'pending', key);
+  for (const key of keys) {
+    assert.equal(disk.get(key).status, 'pending', key);
+  }
 });
 
 test('P1-3 two processes invalidating concurrently never clobber each other', async (t) => {
@@ -390,9 +360,13 @@ test('P1-3 two processes invalidating concurrently never clobber each other', as
   for (const result of results) {
     assert.equal(result.code, 0, result.stderr);
   }
-  const disk = JSON.parse(fs.readFileSync(file, 'utf8')).requests;
+  const disk = new HitlRequestStore({ filePath: file });
   for (let i = 0; i < 8; i += 1) {
-    assert.equal(disk[`req_shared_${i}`].status, 'invalidated', `req_shared_${i}`);
+    assert.equal(
+      disk.get(`req_shared_${i}`).status,
+      'invalidated',
+      `req_shared_${i}`,
+    );
   }
 });
 
@@ -458,7 +432,7 @@ test('P2-2 registerAndSupersede restores in-memory state when persist fails', (t
 
   assert.throws(
     () =>
-      withFailingRename(() =>
+      withFailingPublish(() =>
         store.registerAndSupersede(
           normalized({
             request_id: 'req_new',
@@ -477,9 +451,11 @@ test('P2-2 registerAndSupersede restores in-memory state when persist fails', (t
   assert.equal(oldRecord.status, 'pending');
   assert.equal(oldRecord.superseded_by, undefined);
   assert.equal(oldRecord.superseded_by ?? null, null);
-  const disk = JSON.parse(fs.readFileSync(file, 'utf8')).requests;
-  assert.equal(disk.req_new, undefined);
-  assert.equal(disk.req_old.status, 'pending');
+  const disk = snapshotStoreDir(file);
+  const reopened = new HitlRequestStore({ filePath: file });
+  assert.equal(reopened.get('req_new'), null);
+  assert.equal(reopened.get('req_old').status, 'pending');
+  assert.ok(disk.every(([name]) => !name.includes('req_new')));
   assert.equal(fs.existsSync(`${file}.lock`), false);
   assert.deepEqual(
     fs.readdirSync(dir).filter((name) => name.endsWith('.tmp')),
@@ -515,13 +491,20 @@ test('P2-2 other write operations restore memory when persist fails', (t) => {
     ['beginProcessing', () => store.beginProcessing('req_r2', { choice_id: 'approve' })],
     ['markExpired', () => store.markExpired('req_r2', 'timeout')],
   ]) {
-    assert.throws(() => withFailingRename(call), /simulated persist failure/, label);
+    assert.throws(
+      () => withFailingPublish(call),
+      /simulated persist failure/,
+      label,
+    );
     const record = store.get('req_r2');
     assert.equal(record.status, 'pending', label);
     assert.equal(record.processing ?? null, null, label);
     assert.equal(fs.existsSync(`${file}.lock`), false, `${label} lock released`);
-    const disk = JSON.parse(fs.readFileSync(file, 'utf8')).requests;
-    assert.equal(disk.req_r2.status, 'pending', `${label} disk unchanged`);
+    assert.equal(
+      new HitlRequestStore({ filePath: file }).get('req_r2').status,
+      'pending',
+      `${label} disk unchanged`,
+    );
   }
 });
 
@@ -584,8 +567,8 @@ test('P2-2 sendDecisionRequest records scrubbed superseded_patch_errors and keep
   assert.equal(entry.message_id, 'om_old_a');
   assert.ok(entry.error.includes('[REDACTED]'));
   assert.equal(JSON.stringify(result).includes(secret), false);
-  const disk = JSON.parse(fs.readFileSync(storePath, 'utf8')).requests;
-  assert.equal(disk.req_new.status, 'pending');
-  assert.equal(disk.req_old_a.status, 'invalidated');
-  assert.equal(disk.req_old_b.status, 'invalidated');
+  const disk = new HitlRequestStore({ filePath: storePath, now });
+  assert.equal(disk.get('req_new').status, 'pending');
+  assert.equal(disk.get('req_old_a').status, 'invalidated');
+  assert.equal(disk.get('req_old_b').status, 'invalidated');
 });

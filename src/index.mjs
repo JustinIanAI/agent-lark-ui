@@ -29,6 +29,11 @@ export {
   HitlStoreError,
   STORE_VERSION,
   DEFAULT_PROCESSING_LEASE_MS,
+  COMPACTED_STATUS,
+  COMPACT_AFTER_RECORDS,
+  COMPACT_MIN_AGE_MS,
+  RESOLVED_COMPACT_MIN_AGE_MS,
+  isDecisionResolved,
 } from './hitl-store.mjs';
 
 export {

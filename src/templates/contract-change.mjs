@@ -1586,9 +1586,9 @@ function sanitizeContractChangeExample(example, secrets) {
     secretList,
   );
   sanitized = repairContractChangeExample(sanitized, secretList);
-  if (validateInternal(sanitized, []).ok) return sanitized;
+  if (validateInternal(sanitized, secretList).ok) return sanitized;
   const fallback = buildFallbackContractExample(secretList);
-  if (validateInternal(fallback, []).ok) return fallback;
+  if (validateInternal(fallback, secretList).ok) return fallback;
   return sanitized;
 }
 

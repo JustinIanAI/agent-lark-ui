@@ -1033,7 +1033,7 @@ function validateInternal(rawInput, secrets = []) {
     if (!TOP_LEVEL_FIELDS.includes(key)) {
       errors.push(
         errorEntry(
-          key,
+          '$',
           'UNKNOWN_FIELD',
           'is not part of pr-review',
           TOP_LEVEL_HINT,
@@ -1732,6 +1732,7 @@ function safePrCiState(secrets) {
 }
 
 function buildFallbackPrExample(secrets) {
+  const safeUrl = pickSafeUrl(secrets);
   return {
     request_id: safePrIdentifier(
       secrets,
@@ -1757,7 +1758,7 @@ function buildFallbackPrExample(secrets) {
           'Pull request approval',
           'Safe review title',
         ]) ?? 'Review title',
-      url: pickSafeUrl(secrets) ?? 'https://example.test/pull/1',
+      url: safeUrl ?? '',
       head_sha: safePrHeadSha(secrets),
     },
     verdict_summary:
@@ -1835,7 +1836,7 @@ function repairPrReviewExample(sanitized, secrets) {
       ]) ?? 'Review title';
   }
   if (!isSafeHttpUrlValue(pr.url, secrets)) {
-    pr.url = pickSafeUrl(secrets) ?? pr.url;
+    pr.url = pickSafeUrl(secrets) ?? '';
   }
   if (typeof pr.head_sha !== 'string' || !HEAD_SHA_RE.test(pr.head_sha)) {
     pr.head_sha = safePrHeadSha(secrets);
@@ -1871,9 +1872,9 @@ function sanitizePrReviewExample(example, secrets) {
     secretList,
   );
   sanitized = repairPrReviewExample(sanitized, secretList);
-  if (validateInternal(sanitized, []).ok) return sanitized;
+  if (validateInternal(sanitized, secretList).ok) return sanitized;
   const fallback = buildFallbackPrExample(secretList);
-  if (validateInternal(fallback, []).ok) return fallback;
+  if (validateInternal(fallback, secretList).ok) return fallback;
   return sanitized;
 }
 

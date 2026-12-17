@@ -2121,9 +2121,9 @@ function sanitizeTechDecisionExample(example, secrets) {
     secretList,
   );
   sanitized = repairTechDecisionExample(sanitized, secretList);
-  if (validateInternal(sanitized, []).ok) return sanitized;
+  if (validateInternal(sanitized, secretList).ok) return sanitized;
   const fallback = buildFallbackTechExample(secretList);
-  if (validateInternal(fallback, []).ok) return fallback;
+  if (validateInternal(fallback, secretList).ok) return fallback;
   return sanitized;
 }
 

@@ -12,7 +12,11 @@
  * later redaction. Clean URLs and schema literals are preserved byte-identical.
  */
 
-import { redactSensitiveText, scrubConfiguredSecrets } from '../hitl-store.mjs';
+import {
+  redactSensitiveText,
+  replaceConfiguredSecrets,
+  scrubConfiguredSecrets,
+} from '../hitl-store.mjs';
 
 export const MAX_DIAGNOSTIC_CHARS = 300;
 export const MAX_TEMPLATE_PAYLOAD_DEPTH = 16;
@@ -49,6 +53,14 @@ export function normalizeTemplateSecrets(secrets) {
     normalized.push(secret);
   }
   return normalized;
+}
+
+function isSecretFreeText(text, secretList) {
+  return (
+    typeof text === 'string' &&
+    !secretList.some((secret) => text.includes(secret)) &&
+    scrubConfiguredSecrets(text, secretList) === text
+  );
 }
 
 function asText(value) {
@@ -233,70 +245,121 @@ function sanitizeHttpUrl(raw, depth) {
   return changed ? parsed.toString() : raw;
 }
 
-function applyBuiltInFreeText(text) {
+function applyBuiltInFreeText(text, marker = REDACTED) {
+  const replacement = () => marker;
   let current = text;
   for (let pass = 0; pass < 3; pass += 1) {
     const next = current
-      .replace(BUILTIN_BEARER_RE, REDACTED)
-      .replace(BUILTIN_ASSIGNMENT_RE, REDACTED);
+      .replace(BUILTIN_BEARER_RE, replacement)
+      .replace(BUILTIN_ASSIGNMENT_RE, replacement);
     if (next === current) break;
     current = next;
   }
   return current;
 }
 
-function sanitizeEmbeddedUrlTokens(text) {
+function sanitizeEmbeddedUrlTokens(text, marker = REDACTED) {
   const withSafeUrls = text.replace(EMBEDDED_URL_RE, (token) => {
     // Unsafe/unparseable URL tokens fail closed before built-in patterns can
     // split them. Safe URLs remain in place so Bearer/assignment redaction
     // still applies to their contents, then the URL scan validates the result.
     const parsed = parseHttpUrlStrict(token);
     if (parsed && !urlContainsUnsafe(token, 1)) return token;
-    return REDACTED;
+    return marker;
   });
-  const result = applyBuiltInFreeText(withSafeUrls);
+  const result = applyBuiltInFreeText(withSafeUrls, marker);
   return result.replace(EMBEDDED_URL_RE, (token) => {
     const parsed = parseHttpUrlStrict(token);
-    if (!parsed || urlContainsUnsafe(token, 1)) return REDACTED;
+    if (!parsed || urlContainsUnsafe(token, 1)) return marker;
     return token;
   });
+}
+
+const SAFE_MARKER_CANDIDATES = Object.freeze([
+  REDACTED,
+  '[REMOVED]',
+  '[FILTERED]',
+  '[BLOCKED]',
+  '[MASKED]',
+  '[HIDDEN]',
+  '[OMITTED]',
+  '[X]',
+  '***',
+  '###',
+  '___',
+  '~~~',
+  '---',
+]);
+
+function markerIsClean(marker, secretList) {
+  return (
+    typeof marker === 'string' &&
+    marker.length > 0 &&
+    !SINGLE_LINE_CONTROL_RE.test(marker) &&
+    isSecretFreeText(marker, secretList)
+  );
+}
+
+function markerCandidatesFor(secretList) {
+  const candidates = [];
+  const push = (marker) => {
+    if (!markerIsClean(marker, secretList)) return;
+    if (!candidates.includes(marker)) candidates.push(marker);
+  };
+  for (const marker of SAFE_MARKER_CANDIDATES) push(marker);
+  for (const base of ['#', '*', '-', '_', '~', '+', '=', ':', '.', 'x', 'X', '0', 'z', 'Z']) {
+    push(base);
+    push(base.repeat(3));
+  }
+  return candidates;
+}
+
+function sanitizeWithSafeMarker(original, secretList, transform) {
+  const candidates =
+    secretList.length > 0 ? markerCandidatesFor(secretList) : [REDACTED];
+  for (const marker of candidates) {
+    const result = transform(marker);
+    if (isSecretFreeText(result, secretList)) {
+      return result;
+    }
+  }
+  // Fail closed: never return text that still matches a configured secret.
+  return candidates.length > 0 ? candidates[0] : '';
+}
+
+function transformFreeText(original, secretList, marker) {
+  let text = original;
+  if (marker !== REDACTED) {
+    text = text.split(REDACTED).join(marker);
+  }
+  text = replaceConfiguredSecrets(text, secretList, marker);
+  text = sanitizeEmbeddedUrlTokens(text, marker);
+  text = replaceConfiguredSecrets(text, secretList, marker);
+  return text;
 }
 
 /**
  * Free-text domain sanitizer. Configured secrets first, then built-in
  * Bearer/assignment patterns (never blanket URL redaction), then embedded URL
  * token scanning preserving clean http(s) URLs, then final configured scrub.
+ * When a configured secret collides with the default marker (for example
+ * "RED" inside "[REDACTED]"), a non-colliding marker is selected and the
+ * result is reconciled until no configured secret remains.
  */
 export function sanitizeTemplateText(value, secrets) {
   const secretList = normalizeTemplateSecrets(secrets);
   const original = asText(value);
-  let text = scrubConfiguredSecrets(original, secretList);
-  text = sanitizeEmbeddedUrlTokens(text);
-  text = scrubConfiguredSecrets(text, secretList);
-  return text;
+  return sanitizeWithSafeMarker(original, secretList, (marker) =>
+    transformFreeText(original, secretList, marker),
+  );
 }
 
-const FAIL_CLOSED_URL_MARKERS = Object.freeze([
-  REDACTED,
-  '[REMOVED]',
-  '[FILTERED]',
-  '[BLOCKED]',
-  '[MASKED]',
-  '[X]',
-  '#',
-]);
-
 function safeFailClosedUrlMarker(secretList) {
-  for (const candidate of FAIL_CLOSED_URL_MARKERS) {
-    if (!SINGLE_LINE_CONTROL_RE.test(candidate) &&
-        scrubConfiguredSecrets(candidate, secretList) === candidate) {
-      return candidate;
-    }
+  const candidates = markerCandidatesFor(secretList);
+  for (const candidate of candidates) {
+    if (!SINGLE_LINE_CONTROL_RE.test(candidate)) return candidate;
   }
-  for (const char of ['#', '*', '-', '_', '~']) {
-    if (scrubConfiguredSecrets(char, secretList) === char) return char;
-  }
-  return '#';
+  return '';
 }
 
 function reconcileUrlSecrets(text, secretList, initiallyTouched) {
@@ -311,7 +374,7 @@ function reconcileUrlSecrets(text, secretList, initiallyTouched) {
     }
     if (sawSecretEffect && current.includes(REDACTED)) {
       const converted = current.split(REDACTED).join(URL_SAFE_REDACTED);
-      if (scrubConfiguredSecrets(converted, secretList) === converted) {
+      if (isSecretFreeText(converted, secretList)) {
         return { ok: true, value: converted };
       }
       current = converted;
@@ -327,7 +390,8 @@ function failClosedUrlValue(original, secretList) {
   if (
     fallback.length > 0 &&
     !SINGLE_LINE_CONTROL_RE.test(fallback) &&
-    scrubConfiguredSecrets(fallback, secretList) === fallback
+    !/^(?:https?):\/\//i.test(fallback) &&
+    isSecretFreeText(fallback, secretList)
   ) {
     return fallback;
   }
@@ -350,7 +414,7 @@ export function sanitizeTemplateUrl(value, secrets) {
     // Scrubbing may itself have inserted a marker that contains a configured
     // secret (for example secret "RED" inside "[REDACTED]"). Fail closed to a
     // secret-free marker rather than re-emitting that value.
-    if (scrubConfiguredSecrets(configured, secretList) !== configured) {
+    if (!isSecretFreeText(configured, secretList)) {
       return safeFailClosedUrlMarker(secretList);
     }
     return configured;
@@ -367,7 +431,7 @@ export function sanitizeTemplateUrl(value, secrets) {
     return sanitizeTemplateText(original, secretList);
   }
   if (!urlContainsUnsafe(prepared.value, 1)) {
-    if (scrubConfiguredSecrets(prepared.value, secretList) !== prepared.value) {
+    if (!isSecretFreeText(prepared.value, secretList)) {
       return failClosedUrlValue(original, secretList);
     }
     return prepared.value;
@@ -381,7 +445,7 @@ export function sanitizeTemplateUrl(value, secrets) {
   if (!finalized.ok) return failClosedUrlValue(original, secretList);
   if (
     !parseHttpUrlStrict(finalized.value) ||
-    scrubConfiguredSecrets(finalized.value, secretList) !== finalized.value
+    !isSecretFreeText(finalized.value, secretList)
   ) {
     return failClosedUrlValue(original, secretList);
   }
@@ -394,7 +458,15 @@ export function sanitizeTemplateUrl(value, secrets) {
  */
 export function sanitizeTemplateSchemaLiteral(value, secrets) {
   const secretList = normalizeTemplateSecrets(secrets);
-  return scrubConfiguredSecrets(asText(value), secretList);
+  const original = asText(value);
+  if (isSecretFreeText(original, secretList)) {
+    return original;
+  }
+  return sanitizeWithSafeMarker(original, secretList, (marker) => {
+    const prepared =
+      marker !== REDACTED ? original.split(REDACTED).join(marker) : original;
+    return replaceConfiguredSecrets(prepared, secretList, marker);
+  });
 }
 
 function normalizePayloadText(value) {
@@ -435,15 +507,19 @@ export function sanitizeTemplateDiagnostic(
   const limit =
     Number.isInteger(max) && max > 0 ? max : MAX_DIAGNOSTIC_CHARS;
   const original = asText(value);
-  let text = scrubConfiguredSecrets(original, secretList);
-  text = redactSensitiveText(text);
-  text = scrubConfiguredSecrets(text, secretList);
-  text = text.replace(ALL_CONTROL_RE, ' ').trim();
-  text = truncateSafely(text, limit);
-  text = scrubConfiguredSecrets(text, secretList);
-  text = text.replace(ALL_CONTROL_RE, ' ').trim();
-  if (text.length > limit) text = truncateSafely(text, limit);
-  return text;
+  return sanitizeWithSafeMarker(original, secretList, (marker) => {
+    let text =
+      marker !== REDACTED ? original.split(REDACTED).join(marker) : original;
+    text = replaceConfiguredSecrets(text, secretList, marker);
+    text = redactSensitiveText(text, marker);
+    text = replaceConfiguredSecrets(text, secretList, marker);
+    text = text.replace(ALL_CONTROL_RE, ' ').trim();
+    text = truncateSafely(text, limit);
+    text = replaceConfiguredSecrets(text, secretList, marker);
+    text = text.replace(ALL_CONTROL_RE, ' ').trim();
+    if (text.length > limit) text = truncateSafely(text, limit);
+    return text;
+  });
 }
 
 const PROTOCOL_ROOT_FIELDS = Object.freeze({

@@ -3,8 +3,9 @@
 - **Feature**: `scene-templates-and-external-loader`
 - **Status**: Phase 0 spec-anchor evidence captured (Round 3 exact-head review
   revision committed); **Slice 1 built-in scene templates implemented and
-  verified (PR #8)**; PR #8 Round 1 review findings F1–F4 **fixed and verified
-  on `feat/scene-templates-slice1-builtins`**; Slice 2 external loader
+  verified (PR #8)**; PR #8 Round 1 findings F1–F4 **fixed and verified** and
+  Round 2 residual edges R2-1/R2-2/R2-3 **fixed and verified on
+  `feat/scene-templates-slice1-builtins`**; Slice 2 external loader
   **NOT STARTED**; frozen 00-context..04-contract capsule remains
   byte-identical to `origin/main`
 - **Branch (Phase 0 historical)**: `feat/scene-templates-external-loader-spec`
@@ -353,5 +354,61 @@ Round 1 final verification results observed on the staged fixed tree:
 | Slice 2 boundary | source/CLI/MCP diff review | no external loader, `--template-file`, `--templates-dir`, or `AGENT_LARK_TEMPLATES_DIR` implementation added | PASS |
 
 The pushed exact `headRefOid` for these Round 1 fixes is recorded in the
+PR #8 body and the `worker_done` report (a file cannot contain its own commit
+object hash). Slice 2 remains unimplemented and unverified.
+
+### 5.3 PR #8 Round 2 residual review fixes (R2-1, R2-2, R2-3)
+
+Codex Round 2 review of `ce172d2320f17f8761652c06e4e73aab3d11ce94`
+(`#issuecomment-7813427108`) confirmed F2 and the primary F1/F3/F4 fixes and
+isolated three residual edges. All three were closed via strict TDD:
+`test/template-round2-review.test.mjs` was added first and failed red on all
+three tests before the implementation changes, then passed green.
+
+- **R2-1 (F4 residual) — `getSchema()` with scheme-overlapping secrets**:
+  `pickSafeUrl` now searches `https`/`http` and case variants plus multiple
+  secret-free hosts/paths and generated hosts, and never falls back to a
+  hard-coded constant URL. `pr-review` fallback/repair no longer retains an
+  invalid/leaking URL, and all three built-in `sanitize*Example` paths
+  validate with the active secret context (`validateInternal(..., secretList)`)
+  before returning. `getPrReviewSchema({secrets:['https']})`,
+  `getContractChangeSchema`, and `getTechDecisionSchema` emit no active
+  secret and produce minimal examples that validate and compile with and
+  without the secret context (also checked for `http`).
+- **R2-2 (F1 residual) — free-text/diagnostic marker re-entry**:
+  `hitl-store.mjs` exposes marker-parameter `replaceConfiguredSecrets` and
+  `redactSensitiveText(value, marker)` while keeping default behavior
+  unchanged. `sanitize.mjs` selects a non-colliding secret-free marker
+  (`[REDACTED]`, `[REMOVED]`, ... or generated fallback), applies it across
+  free text, built-in redaction, embedded URLs, diagnostics, payload strings,
+  schema literals, and URL fail-closed fallbacks, and verifies the result is
+  stable and secret-free (no raw literal or percent-encoded match). Secrets
+  overlapping `[REDACTED]` (for example `RED`, `REDACTED`, `[REDACTED]`,
+  `ACTED]`), built-in `Bearer`/URL markers, boundary-adjacent text, and
+  compiled contract-change output now contain no configured secret.
+- **R2-3 (F3 residual) — `pr-review` top-level unknown key echo**:
+  top-level `UNKNOWN_FIELD` diagnostics in `pr-review` now report
+  `field:"$"` with a fixed `is not part of pr-review` reason and hint, matching
+  `contract-change` and `tech-decision`; the prior compatibility assertion
+  was updated and a no-echo regression added. CLI/MCP inherit the same
+  `$` result.
+
+Round 2 final verification results observed on the staged fixed tree:
+
+| Check | Command | Observed result | Status |
+|---|---|---|---|
+| Full test suite | `npm test` | exit `0`; `tests 598`, `suites 0`, `pass 598`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0` | PASS |
+| Leak scan | `npm run check:leaks` | exit `0`; `124 files scanned, 124 tracked, 0 findings` | PASS |
+| Pack contents | `npm pack --dry-run --json` | exit `0`; `agent-lark-ui-0.6.1.tgz`, `61` files, `specs/` entries `0`; includes `src/templates/example-safe.mjs`; tests excluded | PASS |
+| LoopX doctor | `/private/tmp/loopx-flow-v124/bin/loopx-flow doctor` | exit `0`; 1 non-blocking `branch_protection_check_v0` warning; `[i] Doctor 完成（1 项环境告警）` | PASS |
+| LoopX L0 pre-review | `/private/tmp/loopx-flow-v124/bin/loopx-flow pre-review --l0-only --json` | exit `0`; `ok: true`, `status: "passed"`, `affected: ["packaging-and-onboarding"]`, `violations: []` | PASS |
+| Frozen 00-04 zero diff | `git diff --exit-code origin/main -- specs/features/scene-templates-and-external-loader/{00-context,01-decisions,02-design,03-tasks,04-contract}.md` | exit `0`, empty diff | PASS |
+| Contract hash | `shasum -a 256 specs/features/scene-templates-and-external-loader/04-contract.md` | `d8d084a62e7bf0ece7abfc5db5d431bb2ee2c9e7b6b1b06966e579090c11c0c4` | PASS |
+| Registry integrity | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` | PASS |
+| Version invariants | `package.json`, `package-lock.json`, `MCP_SERVER_VERSION` | all `0.6.1` | PASS |
+| Skill references | drift tests + no-secret `--schema` comparison | all three `skills/agent-lark-ui/references/*.json` remain byte-identical to live no-secret schema output | PASS |
+| Slice 2 boundary | source/CLI/MCP diff review | no external loader, `--template-file`, `--templates-dir`, or `AGENT_LARK_TEMPLATES_DIR` implementation added | PASS |
+
+The pushed exact `headRefOid` for these Round 2 fixes is recorded in the
 PR #8 body and the `worker_done` report (a file cannot contain its own commit
 object hash). Slice 2 remains unimplemented and unverified.

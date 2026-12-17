@@ -413,9 +413,10 @@ test('custom options follow agent_hitl_v1 rules and invalid input fails closed',
   assert.equal(badUnknown.code, 'INVALID_TEMPLATE_INPUT');
   assert.ok(
     badUnknown.errors.some(
-      (entry) => entry.field === 'extra' && entry.code === 'UNKNOWN_FIELD',
+      (entry) => entry.field === '$' && entry.code === 'UNKNOWN_FIELD',
     ),
   );
+  assert.equal(JSON.stringify(badUnknown).includes('extra'), false);
 
   const badChecks = compilePrReviewInput(baseInput({ checks: 'nope' }));
   assert.equal(badChecks.ok, false);

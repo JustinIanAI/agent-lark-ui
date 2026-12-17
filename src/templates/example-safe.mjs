@@ -15,7 +15,10 @@ const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const UNSAFE_URL_MARKDOWN_RE = /[\s()[\]<>`\\]/;
 
 function isClean(value, secretList) {
-  return scrubConfiguredSecrets(value, secretList) === value;
+  return (
+    !secretList.some((secret) => value.includes(secret)) &&
+    scrubConfiguredSecrets(value, secretList) === value
+  );
 }
 
 export function safeText(secretList, candidates) {
@@ -127,20 +130,43 @@ export function isSafeHttpUrlValue(value, secretList) {
 
 export function pickSafeUrl(secretList) {
   const secrets = normalizeTemplateSecrets(secretList);
-  const candidates = [
-    'https://example.test/resource',
-    'https://sample.test/resource',
-    'https://placeholder.test/resource',
-    'https://resource.local/',
-    'https://resource.internal/',
-    'https://resource.invalid/',
-    'https://p1.local/',
-    'https://a1.localhost/',
+  const schemes = [
+    'https://',
+    'http://',
+    'HTTPS://',
+    'HTTP://',
+    'Https://',
+    'Http://',
+    'hTTPS://',
+    'hTTP://',
   ];
-  for (const candidate of candidates) {
-    if (isSafeHttpUrlValue(candidate, secrets)) return candidate;
+  const hosts = [
+    'example.test',
+    'sample.test',
+    'placeholder.test',
+    'resource.local',
+    'resource.internal',
+    'resource.invalid',
+    'p1.local',
+    'a1.localhost',
+    'service.local',
+    'host.local',
+    'localhost',
+    'localhost.localdomain',
+  ];
+  const paths = ['/resource', '/', '/pull/1', '/r/1'];
+  const tryCandidate = (candidate) =>
+    isSafeHttpUrlValue(candidate, secrets) ? candidate : null;
+
+  for (const scheme of schemes) {
+    for (const host of hosts) {
+      for (const pathSuffix of paths) {
+        const match = tryCandidate(`${scheme}${host}${pathSuffix}`);
+        if (match) return match;
+      }
+    }
   }
-  for (const suffix of ['local', 'internal', 'invalid', 'example', 'test']) {
+  for (const suffix of ['local', 'internal', 'invalid', 'domain']) {
     const host = generateCandidate(
       {
         alphabet: 'abcdefghijklmnopqrstuvwxyz0123456789',
@@ -151,8 +177,36 @@ export function pickSafeUrl(secretList) {
       secrets,
     );
     if (!host) continue;
-    const candidate = `https://${host}.${suffix}/`;
-    if (isSafeHttpUrlValue(candidate, secrets)) return candidate;
+    for (const scheme of schemes) {
+      const withSuffix = tryCandidate(`${scheme}${host}.${suffix}/`);
+      if (withSuffix) return withSuffix;
+      const bare = tryCandidate(`${scheme}${host}/`);
+      if (bare) return bare;
+    }
+  }
+  // Last resort: construct a mixed-case scheme that avoids scheme-like
+  // secrets, paired with a generated secret-free host.
+  const host =
+    generateCandidate(
+      {
+        alphabet: 'abcdefghijklmnopqrstuvwxyz0123456789',
+        length: 12,
+        minLength: 1,
+        maxLength: 40,
+      },
+      secrets,
+    ) ?? '';
+  if (host.length > 0) {
+    const letters = ['h', 't', 't', 'p'];
+    for (let mask = 0; mask < 16; mask += 1) {
+      const scheme = letters
+        .map((ch, index) => ((mask >> index) & 1 ? ch.toUpperCase() : ch))
+        .join('');
+      for (const suffix of ['://', 's://']) {
+        const match = tryCandidate(`${scheme}${suffix}${host}/`);
+        if (match) return match;
+      }
+    }
   }
   return null;
 }

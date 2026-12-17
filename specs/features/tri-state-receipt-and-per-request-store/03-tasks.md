@@ -1,7 +1,7 @@
 # 03 — Tasks & Slice Plan
 
 - **Feature**: `tri-state-receipt-and-per-request-store`
-- **Status**: PLANNED (implementation blocked on Gate 1 approval of `04-contract.md`; Round 1 F1–F10 and Round 2 R2-F1..R2-F5 reflected)
+- **Status**: PLANNED (implementation blocked on Gate 1 approval of `04-contract.md`; Round 1 F1–F10, Round 2 R2-F1..R2-F5, and Round 3 edges — post-link highest-revision re-scan; duplicate-unbound-`r000001` race + no generation pruning — reflected)
 - **Branch base**: `ffb251f80716eb9cbd67b5674bf31ce92fcb1eaf` (`v0.6.0`)
 - **Phase 0 scope**: this capsule only; all tasks below are **unchecked / not started**.
 
@@ -9,7 +9,7 @@
 
 | Slice | Goal | Entry criteria | Exit criteria |
 |---|---|---|---|
-| **Slice 1** | Immutable monotonic per-request revision store (all active revision slots retained), sha256 hex filenames, kernel-atomic `linkSync` CAS, register-first subject-generation supersede with bound-only `Gmax`, clean-cutover import + pure-read path, tombstone-fenced reverified compaction, lock/`.reclaim` removal | Gate 1 approved; Phase 0 spec merged | All 480 baseline behaviours preserved (layout tests updated intentionally); new revision/CAS/barrier/register-first/crash-point/subject-generation/pure-read/migration/tombstone-compaction tests green; no `.lock`/`.reclaim`/`.claim` in source or runtime artifacts; leak scan 0; pack 52 files no `specs/`; L0 pre-review clean |
+| **Slice 1** | Immutable monotonic per-request revision store (all active revision slots retained), sha256 hex filenames, kernel-atomic `linkSync` CAS with mandatory post-link highest-revision re-scan, register-first subject-generation supersede with bound-only `Gmax` (never-pruned generation files), clean-cutover import + pure-read path, tombstone-fenced reverified compaction, lock/`.reclaim` removal | Gate 1 approved; Phase 0 spec merged | All 480 baseline behaviours preserved (layout tests updated intentionally); new revision/CAS/barrier/post-link-rescan/register-first/duplicate-unbound-race/no-generation-pruning/crash-point/subject-generation/pure-read/migration/tombstone-compaction tests green; no `.lock`/`.reclaim`/`.claim` in source or runtime artifacts; leak scan 0; pack 52 files no `specs/`; L0 pre-review clean |
 | **Slice 2** | Tri-state `resolved → applied \| failed` lifecycle, execution receipt (execution_id truth table), unified terminal guard order, second card patch, CLI + MCP tools + pure-read status, scrubbing boundary/order, docs/SKILL sync | Slice 1 merged or stacked on Slice 1 branch | All Slice 1 + baseline tests green; new receipt/guard-matrix/CLI/MCP/card/scrub tests green; leak scan 0; pack 52 files; L0 pre-review clean |
 
 Rule for both slices: **TDD first** — add failing tests for each AC behaviour
@@ -56,11 +56,22 @@ changes; behavioral intent must stay intact.
     or slot-recycling unlink; R2-F1); lagging writer target always yields
     `EEXIST` (never `ENOENT`), readers never see a missing active slot;
   - on `EEXIST` loser re-reads and returns state-derived result / `conflict`;
-    it never overwrites and never reports `changed:true`.
+    it never overwrites and never reports `changed:true`;
+  - **post-link highest-revision re-scan (Round 3)**: after any successful
+    `fs.linkSync(tmp, r-<hash>.r<target>.json)`, writer immediately re-scans
+    `r-<hash>.r*.json`; if `max_rev === target` (no `compacted` tombstone `>
+    target`) it may return `ok:true`; if a higher revision or `compacted`
+    tombstone exists (simulated via injected hook/lagging fixture), it MUST
+    return `{ok:false, reason:'compacted'}` (highest is tombstone) or
+    `{ok:false, reason:'revision_conflict'}` (higher active rev) — never
+    `ok:true`, no `changed:true`, no card patch; dominating revision intact;
+    MAY unlink only its own just-linked `r<target>` after verifying
+    `max_rev > target`, or leave it dominated.
 - [ ] **S1-T2.2 (GREEN)** Implement `publishRevision` (temp+`linkSync`, no
-  rename onto rev path), guard evaluation with single publish attempt, `EEXIST`
-  re-read mapping, no retry loop, no active-revision unlinking, `write_id`,
-  temp `0600`/dir `0700`.
+  rename onto rev path) with mandatory post-link highest-revision re-scan,
+  guard evaluation with single publish attempt, `EEXIST`
+  re-read mapping, dominated-publish fail-closed mapping, no retry loop, no
+  active-revision unlinking, `write_id`, temp `0600`/dir `0700`.
 - [ ] **S1-T2.3** Update existing tests that asserted a literal single
   `requests.json` file to assert revision-file layout/count while keeping all
   behavioral assertions.
@@ -139,6 +150,19 @@ Scope note (R2-F5): Slice 1 only exercises `HitlRequestStore` pure reads
     `registerAndSupersede` with the SAME `request_id`/subject behind a
     barrier; exactly one `r000001` creator, only one generation file bound,
     no extra generation files allocated by losers, exactly one pending record;
+  - **duplicate unbound-`r000001` race (Round 3)**: barrier test with two (or
+    N) concurrent duplicate `registerAndSupersede` callers hitting an unbound
+    `r000001` (`subject_generation:null`, e.g. CP1 state): both may allocate
+    distinct `s-*.g*` files, but **exactly one** wins `linkSync` on
+    `r000002.json` (binding `G_winner`); every loser receives `EEXIST` on
+    `r000002.json`, re-reads `r000002.json`, adopts `G_winner` to run
+    idempotent reconciliation, and leaves its unreferenced `g` file as an
+    inert orphan; assert the orphan file still exists untouched, is ignored
+    by bound-only `Gmax`, and causes no false invalidation;
+  - **no generation pruning (Round 3)**: no code path or write cleanup ever
+    deletes any `s-<subjectHash>.g*.json` file (snapshot generation filenames
+    before/after writes, compaction, cleanup, and orphan scenarios — identical
+    set); generation numbers are never reused;
   - **3 crash-point fixtures (R2-F2)**:
     - CP1: rev 1 exists with `subject_generation:null` (crash before
       generation/bind) → retry allocates/binds one generation and reconciles;
@@ -153,10 +177,13 @@ Scope note (R2-F5): Slice 1 only exercises `HitlRequestStore` pure reads
 - [ ] **S1-T5.2 (GREEN)** Implement register-first rev1 publish → on EEXIST
   read existing (bound → reconcile older/idempotent; null → recover); allocate
   generation (candidate from highest filename generation +1, bounded retry on
-  `EEXIST`), bind via rev 2 (or next rev) `linkSync`, bound-only `Gmax`
-  computation, self-supersede + scan-invalidate strictly older bound
-  generations, `superseded_by`/`invalidated_reason`/`invalidated_at` updates,
-  result list for existing card patch loop.
+  `EEXIST`), bind via rev 2 (or next rev) `linkSync` (with post-link re-scan),
+  on `r000002.json` `EEXIST` adopt the winner's bound `G_winner` for
+  idempotent reconciliation leaving own orphan `g` file untouched (never
+  pruned), bound-only `Gmax` computation, self-supersede + scan-invalidate
+  strictly older bound generations, `superseded_by`/`invalidated_reason`/
+  `invalidated_at` updates, result list for existing card patch loop; no
+  generation deletion or pruning anywhere.
 
 ### S1-T6 — Tombstone-fenced compaction, cleanup, corruption, permissions (F10/R2-F3)
 
@@ -190,6 +217,23 @@ Scope note (R2-F5): Slice 1 only exercises `HitlRequestStore` pure reads
     - **lagging writer race**: after tombstone `r<k+1>` wins, a writer that
       computed old `k` and tries to publish `k+1` gets `EEXIST`, re-reads
       `status:'compacted'`, fails closed (`compacted`), zero resurrection;
+    - **post-link re-scan for tombstone publish (Round 3)**: after tombstone
+      `linkSync` succeeds, compaction re-scans and verifies `max_rev ===
+      k+1`; if a higher revision exists it aborts without unlinking old revs
+      and reports fail-closed;
+    - **lagging lower-slot writer after compaction (Round 3)**: after
+      tombstone `r<k+1>` is published and `r000001..r<k>` unlinked, a lagging
+      writer that had computed an older target `≤ k` (slot now free) may win
+      `linkSync` on that lower slot; assert its mandatory post-link re-scan
+      sees `max_rev = k+1` (`compacted`) `> target` and returns `{ok:false,
+      reason:'compacted'}`, NEVER `ok:true`/`changed:true`, leaves the
+      `r<k+1>` tombstone intact, does not patch a card, and may unlink only
+      its own just-linked `r<target>` after verifying `max_rev > target` (or
+      leave it dominated since readers strictly pick `max_rev`); readers
+      still treat the request as absent;
+    - **no generation pruning (Round 3)**: snapshot all `s-*.g*.json`
+      generation files before/after compaction, cleanup, and orphan scenarios
+      → exact same set on disk; generation numbers never reused;
     - **crash between tombstone and unlink**: reopen/read treats record as
       absent (compacted); next write-path cleanup unlinks enumerated revs
       `< tombstoneRev`, never tombstone; no resurrection;
@@ -201,12 +245,13 @@ Scope note (R2-F5): Slice 1 only exercises `HitlRequestStore` pure reads
     list; no fallback to lower rev;
   - POSIX modes: file `0600`, dir `0700`.
 - [ ] **S1-T6.2 (GREEN)** Implement terminalCount threshold, eligible/grace
-  ranking, re-read verification, tombstone envelope + temp + `linkSync` FIRST,
-  `EEXIST` abort, exact enumerated `r000001..r<k>` unlink (no wildcard),
-  retained tombstone, write-only orphan temp cleanup, fail-closed corruption,
-  modes.
+  ranking, re-read verification, tombstone envelope + temp + `linkSync` FIRST
+  + post-link re-scan (abort before unlink if not highest), `EEXIST` abort,
+  exact enumerated `r000001..r<k>` unlink (no wildcard), retained tombstone,
+  write-only orphan temp cleanup (never generation files), fail-closed
+  corruption, modes, dominated lower-slot fail-closed mapping.
 
-### S1-T7 — Multi-process barriers, crash safety, no lock artifacts (F1/F3/F4/R2-F1/R2-F3)
+### S1-T7 — Multi-process barriers, crash safety, no lock artifacts (F1/F3/F4/R2-F1/R2-F3/Round 3)
 
 - [ ] **S1-T7.1 (RED)** Spawn real child processes:
   - concurrent register/resolve on **different** request ids → all preserved,
@@ -214,7 +259,9 @@ Scope note (R2-F5): Slice 1 only exercises `HitlRequestStore` pure reads
   - barrier concurrent `beginProcessing` on **same** id → exactly one winner;
   - barrier concurrent duplicate `request_id` `registerAndSupersede` on same
     subject → exactly one `r000001` creator and one bound generation, losers
-    idempotent;
+    idempotent; plus barrier concurrent duplicate `registerAndSupersede` on an
+    unbound `r000001` → exactly one wins `r000002.json` (`G_winner`), losers
+    adopt `G_winner`, loser orphan `g` files never pruned;
   - barrier concurrent `applied` vs `failed` receipts (fixture/store helper if
     Slice 2 methods absent; or moved/duplicated in Slice 2) → exactly one
     terminal winner, loser `already_*`/`execution_conflict`/conflict;
@@ -222,6 +269,10 @@ Scope note (R2-F5): Slice 1 only exercises `HitlRequestStore` pure reads
     the same slot `k+1` → exactly one publisher wins: receipt wins ⇒
     compaction aborts (zero lost receipts); tombstone wins ⇒ receipt fails
     closed `compacted` (zero resurrection);
+  - barrier lagging lower-slot writer after compaction tombstone `r<k+1>` and
+    `r1..rk` unlink → lower-slot `linkSync` may succeed, but post-link
+    re-scan returns `{ok:false, reason:'compacted'}` (never `ok:true`),
+    tombstone intact, readers see absent;
   - kill child mid-publish / leave orphan temp → reopen reads previous or new
     complete rev, never corrupt/partial; all active revision slots still
     present;
@@ -239,10 +290,12 @@ Scope note (R2-F5): Slice 1 only exercises `HitlRequestStore` pure reads
   `src/decision-send.mjs`, `src/mcp-server.mjs` work unchanged against new
   store (existing tests stay green; no receipt API yet in Slice 1).
 - [ ] **S1-T8.3** Update `docs/protocol.md` §3 store section (immutable revision
-  files retained `r000001..r(k)` for active lifecycle, sha256 filenames,
-  register-first generation files + bound-only `Gmax`, pure-read path, clean
-  cutover runbook, rollback caveat, terminal-threshold tombstone-fenced
-  compaction), `README.md`, and `CHANGELOG.md`. Include cutover procedure with
+  files retained `r000001..r(k)` for active lifecycle, mandatory post-link
+  highest-revision re-scan and dominated-publish `compacted`/`revision_conflict`,
+  sha256 filenames, register-first generation files + bound-only `Gmax`,
+  duplicate unbound-`r000001` race, generation files never deleted/pruned,
+  pure-read path, clean cutover runbook, rollback caveat, terminal-threshold
+  tombstone-fenced compaction), `README.md`, and `CHANGELOG.md`. Include cutover procedure with
   stop/drain of legacy bridge (e.g. `launchctl kickstart -k` after drain) and
   explicit no-concurrent-v1/v2 statement.
 - [ ] **S1-T8.4** Verification gate: `npm test` (baseline + new tests pass),

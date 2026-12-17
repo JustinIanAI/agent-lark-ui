@@ -7,7 +7,7 @@
 - **Base Commit**: `ffb251f80716eb9cbd67b5674bf31ce92fcb1eaf` (`v0.6.0`)
 - **Protocol Versions**: `agent_hitl_v1` (primary), `orca_hitl_v1` (legacy callback alias, unchanged)
 - **Spec Anchors**: `REQ-TRI-001..022`, `ADR-TRI-001..010`
-- **Revision**: Round 2 revised — closes review findings R2-F1..R2-F5 (never recycle active CAS slots; register-first idempotency + bound-only `Gmax`; terminal-threshold atomic tombstone-fenced compaction; explicit terminal-guard exceptions/reason codes; Slice 1/2 task alignment) on top of Round 1 F1–F10 (immutable revisions, sha256 hex filenames, no claim file, subject generations, clean cutover, pure-read zero-write path, `execution_id` truth table, scrub-before-validate, locked `STORE_VERSION = 2`)
+- **Revision**: Round 3 revised — closes the final 2 Codex Round 3 edges (mandatory post-`linkSync` highest-revision re-scan so a lagging lower-slot writer never reports false `ok:true`; explicit duplicate unbound-`r000001` race with exactly one `r000002` winner + complete removal of generation pruning) on top of Round 2 R2-F1..R2-F5 and Round 1 F1–F10 (immutable revisions, sha256 hex filenames, no claim file, subject generations, clean cutover, pure-read zero-write path, `execution_id` truth table, scrub-before-validate, locked `STORE_VERSION = 2`)
 
 > **Freeze rule.** This contract is DRAFT in Phase 0. It must not be marked
 > FROZEN or APPROVED, and Gate 1/Gate 2 must not be self-approved, by the
@@ -172,27 +172,53 @@
   `processing.lease_expires_at`). Normal transitions never unlink any
   revision file; only write-path compaction may unlink old revisions
   `r000001..r<k>` after publishing its tombstone revision (REQ-TRI-015).
+  **Mandatory post-link highest-revision re-scan (Round 3)**: after ANY
+  mutation succeeds at `fs.linkSync(tmp, r-<hash>.r<target>.json)` (every
+  write method and the compaction tombstone publish), the writer MUST
+  immediately re-scan `r-<hash>.r*.json` and verify that `<target>` is
+  strictly the highest revision (`max_rev === target` and no `compacted`
+  tombstone exists at `> target`). If a higher revision `> target` or a
+  `compacted` tombstone exists at `> target` (e.g. a lagging writer recreated
+  a lower slot `≤ k` after compaction published `r<k+1>` `compacted` and
+  unlinked `r1..rk`), the writer MUST NOT report `ok:true`: it returns
+  `{ok:false, reason:'compacted'}` when the highest revision is a `compacted`
+  tombstone, or `{ok:false, reason:'revision_conflict'}` for a higher active
+  revision, and leaves the dominating revision/tombstone intact. The writer
+  MAY unlink ONLY its own just-linked `r<target>` file after verifying
+  `max_rev > target`, or leave it dominated because readers strictly pick
+  `max_rev`; it never unlinks a higher revision/tombstone. Generation-file
+  publishes (`s-*.gG.json`) have no revision ordering and are not re-scanned.
   Directory mode `0700`, files `0600`.
-- **REQ-TRI-013 (Crash safety, tombstone fence & corruption — F1/F3/R2-F3)** —
+- **REQ-TRI-013 (Crash safety, tombstone fence & corruption — F1/F3/R2-F3/Round 3)** —
   Any single crash point leaves either the previous complete revision or the
   new complete revision, plus at most an orphan temp/partial file that readers
   ignore; published revision files are never modified after publication and
   are never parsed while partially written. Compaction publishes its
   immutable `status:'compacted'` tombstone revision `r<k+1>` via
-  `fs.linkSync` FIRST; a lagging writer targeting `k+1` gets `EEXIST` and
-  sees `status:'compacted'` (zero resurrection); a concurrent receipt/patch
-  writer winning `k+1` makes compaction abort (`EEXIST`, zero lost receipts);
-  only after the tombstone is durable are exact enumerated old files
-  `r000001..r<k>` unlinked (never wildcard `r*.json`; tombstone retained).
-  Corrupt legacy or revision files fail closed with `HitlStoreError`
-  containing `corrupt`; no silent overwrite, fallback to a lower revision, or
-  omission.
+  `fs.linkSync` FIRST; after a successful linkSync it runs the mandatory
+  post-link re-scan (REQ-TRI-012) and aborts without unlinking if a higher
+  revision exists. A lagging writer targeting `k+1` gets `EEXIST` and sees
+  `status:'compacted'` (zero resurrection); a lagging writer that recreated a
+  lower slot `≤ k` after compaction unlinked `r1..rk` may win its own
+  `linkSync`, but its mandatory post-link re-scan sees `max_rev = k+1`
+  (`compacted`) `> target` and returns `{ok:false, reason:'compacted'}`
+  (never `ok:true`), leaving the tombstone intact (optional cleanup of only
+  its own just-linked `r<target>` file after verifying `max_rev > target`, or
+  leaving it dominated since readers strictly pick `max_rev`); a concurrent
+  receipt/patch writer winning `k+1` makes compaction abort (`EEXIST`, zero
+  lost receipts); only after the tombstone is durable and re-scan confirms it
+  is the highest are exact enumerated old files `r000001..r<k>` unlinked
+  (never wildcard `r*.json`; tombstone retained). Corrupt legacy or revision
+  files fail closed with `HitlStoreError` containing `corrupt`; no silent
+  overwrite, fallback to a lower revision, or omission.
 - **REQ-TRI-014 (Register-first subject-generation supersede + bound-only
-  Gmax — F4/R2-F2)** — Allocate subject generations via immutable files
+  Gmax — F4/R2-F2/Round 3)** — Allocate subject generations via immutable files
   `s-<sha256_hex(subject_id)>.g<6-digit-generation>.json` containing
   `{store_version:2, generation, subject_id, request_id, subject_revision,
   created_at}`, published with the same kernel-atomic `fs.linkSync` no-clobber
-  pattern. `registerAndSupersede` is register-first:
+  pattern. **Generation files are NEVER deleted or pruned (no pruning path
+  exists), so generation numbers can never be reused.** `registerAndSupersede`
+  is register-first:
   1. publish `r-<hash>.r000001.json` (pending, `subject_generation:null`) via
      `linkSync` FIRST; if `EEXIST`, do NOT allocate a new generation — read the
      existing record; if it already has a bound `subject_generation`, reconcile
@@ -203,11 +229,19 @@
      via `linkSync` (candidate G from highest existing generation filename + 1,
      bounded retry on `EEXIST`), then bind `subject_generation:G` via the next
      revision (`r000002.json` at the normal/CP2 crash point; next `k+1` if
-     higher revisions exist) via `linkSync`;
+     higher revisions exist) via `linkSync` (subject to the mandatory post-link
+     re-scan, REQ-TRI-012). **Duplicate unbound `r000001` race**: even if two
+     concurrent duplicate `registerAndSupersede` calls both see `r000001` with
+     `subject_generation: null` and allocate distinct `s-*.g*` files, EXACTLY
+     ONE wins `linkSync` on `r000002.json` (binding `G_winner`). The loser
+     receives `EEXIST` on `r000002.json`, re-reads `r000002.json`, adopts
+     `G_winner` to run idempotent reconciliation, and leaves its unreferenced
+     `g` file as an inert orphan (ignored by bound-only `Gmax`, never pruned);
   3. compute `Gmax` ONLY from generation files whose referenced request record
      exists and whose current highest revision has a matching bound
-     `subject_generation === G` (orphan/unreferenced `s-*.g*.json` from mid-crash
-     are ignored); if `Gmax > G` self-invalidate own record via next revision;
+     `subject_generation === G` (orphan/unreferenced `s-*.g*.json` from
+     mid-crash or a lost duplicate race are ignored and never pruned); if
+     `Gmax > G` self-invalidate own record via next revision;
      invalidate only same-subject pending/processing records with **bound**
      `subject_generation < Gmax` (never `>= Gmax`; legacy/null = 0).
   Concurrent sends obtain distinct bound `G1 < G2`; the higher bound generation
@@ -216,10 +250,13 @@
   records without bound generation are treated as 0. Already
   terminal/resolved/applied/failed/cancelled/invalidated/expired records are
   untouched. Required barrier/fixture tests cover concurrent duplicate
-  `request_id` and the 3 crash points (CP1 rev1 unbound; CP2 orphan generation
-  before rev2 bind; CP3 rev2 bound before older invalidation).
+  `request_id` (already-bound rev 1 and unbound `r000001` race with exactly
+  one `r000002` winner, loser adopts `G_winner`, inert orphan never pruned),
+  the 3 crash points (CP1 rev1 unbound; CP2 orphan generation before rev2
+  bind; CP3 rev2 bound before older invalidation), and a lagging lower-slot
+  writer after compaction (REQ-TRI-012/013).
 - **REQ-TRI-015 (Terminal-threshold tombstone-fenced compaction & cleanup —
-  F10/R2-F3)** — `COMPACT_AFTER_RECORDS = 2000` is the **terminal record**
+  F10/R2-F3/Round 3)** — `COMPACT_AFTER_RECORDS = 2000` is the **terminal record**
   retention threshold: compaction triggers only when `terminalCount > 2000`
   (terminalCount counts current highest-rev status in `resolved`, `applied`,
   `failed`, `expired`, `invalidated`, `cancelled`; e.g. `1500 pending + 1000
@@ -235,14 +272,19 @@
   immutable tombstone revision `r<k+1>.json` with
   `{status:'compacted', compacted_at}` via `fs.linkSync` FIRST — on `EEXIST`
   (concurrent `applied`/`recordExecutionPatch`) abort this request cleanly
-  with ZERO lost receipts; on success the tombstone fences lagging writers
-  (they get `EEXIST`, see `compacted`, fail closed, ZERO resurrection) and
-  compaction then unlinks ONLY exact enumerated old files `r000001..r<k>`
-  (never wildcard `r*.json`), retaining the tombstone. Pure reads treat
-  compacted requests as absent; writes return `compacted`. Orphan temp files
-  older than 10 minutes are removed during write-path cleanup only; cleanup
-  never touches the legacy file, revision files, generation files, or
-  tombstones.
+  with ZERO lost receipts; on success run the mandatory post-link re-scan
+  (REQ-TRI-012; abort without unlinking if not highest). The tombstone fences
+  lagging writers (they get `EEXIST`, see `compacted`, fail closed, ZERO
+  resurrection); a lagging writer recreating a lower slot `≤ k` after `r1..rk`
+  were unlinked fails closed `compacted` via its own post-link re-scan (never
+  `ok:true`). Compaction then unlinks ONLY exact enumerated old files
+  `r000001..r<k>` (never wildcard `r*.json`), retaining the tombstone. Pure
+  reads treat compacted requests as absent; writes return `compacted`. Orphan
+  temp files older than 10 minutes are removed during write-path cleanup only;
+  cleanup never touches the legacy file, revision files, tombstones, or
+  generation files. **Generation files `s-<subjectHash>.g*.json` are NEVER
+  deleted or pruned** (no pruning path; generation numbers are never reused;
+  orphan generations stay inert and ignored by bound-only `Gmax`).
 - **REQ-TRI-016 (Legacy lazy import & pure-read legacy fallback — F7)** — The
   v2 store reads a legacy `hitl-requests.json` read-only when present and
   merges its records in memory for read queries. Legacy import (writing v2 rev
@@ -436,13 +478,13 @@ imported_count, completed_at }`.
 | AC | Requirement | 可核验断言 (before → after) |
 |---|---|---|
 | AC-1 | REQ-TRI-011, REQ-TRI-012, REQ-TRI-003 | Before: one shared `hitl-requests.json` for all cards. After: registering `req_a` and `req_b` creates `r-<sha256_hex>.r000001.json` files with distinct lowercase 64-hex names, `store_version:2`, unique `write_id`; every transition publishes rev `k+1`; **all revisions `r000001..r(k)` remain intact for the active lifecycle** (no active slot recycling/unlink); mutating `req_a` never touches `req_b` files; revision files are immutable after publish (`open` write does not overwrite target). |
-| AC-2 | REQ-TRI-011, REQ-TRI-013 | Before: whole-file rewrite via one temp. After: each publish writes unique `wx` temp (0600) then `fs.linkSync(tmp, targetRev)` (atomic no-clobber) and unlinks temp; dir mode `0700`; readers use highest valid revision and ignore incomplete temps; a losing writer gets `EEXIST` and re-reads without overwriting; because active slots are never unlinked, a lagging writer targeting `r(k)` always gets `EEXIST` and never `ENOENT`, and readers never hit `ENOENT` on active requests. |
+| AC-2 | REQ-TRI-011, REQ-TRI-012, REQ-TRI-013 | Before: whole-file rewrite via one temp. After: each publish writes unique `wx` temp (0600) then `fs.linkSync(tmp, targetRev)` (atomic no-clobber), unlinks temp, and immediately re-scans `r-*.json` verifying `max_rev === target` with no `compacted` tombstone above target; dir mode `0700`; readers use highest valid revision and ignore incomplete temps; a losing writer gets `EEXIST` and re-reads without overwriting; because active slots are never unlinked, a lagging writer targeting `r(k)` always gets `EEXIST` and never `ENOENT`, and readers never hit `ENOENT` on active requests; a dominated lower-slot publish (`linkSync` succeeded but re-scan finds `max_rev > target`) NEVER reports `ok:true` — returns `{ok:false, reason:'compacted'}` (highest is tombstone) or `'revision_conflict'` (higher active rev), leaves the dominating revision intact, and optionally unlinks only its own just-linked `r<target>` after verifying `max_rev > target`. |
 | AC-3 | REQ-TRI-012, REQ-TRI-011 | Before: `.lock` + `.reclaim` O_EXCL polling, separate `.claim`. After: after register/resolve/beginProcessing/commit/rollback/crash simulation, store dir contains zero `*.lock`/`*.reclaim`/`*.claim`; source contains no lock/reclaim/claim helpers and no check-then-rename CAS; concurrent `beginProcessing` on one request yields exactly one `ok:true` and others `already_processing`; lease lives in revision record (`lease_id`, `lease_expires_at`). |
 | AC-4 | REQ-TRI-016, REQ-TRI-005 | Before: records only in v1 `hitl-requests.json`; constructor/read may write. After: store pure reads (`new`, `get`, `list`, `getStatus`; Slice 1) and CLI `--status`/MCP `get_decision_status` (Slice 2, tests in S2-T4/T5/T6) perform zero disk writes — no `<store>.d/`, no markers, no import, no compaction; write path or `migrate()` imports each legacy record once to rev 1 with `execution:null`, preserves fields, is idempotent, and legacy file content/inode/mtime is unchanged; corrupt legacy fails closed before any overwrite. |
 | AC-5 | REQ-TRI-011, REQ-TRI-013 | Before: single-writer base64url/existing file check. After: case-folding pair `aaa` vs `aaG` (and `req_abc` vs `req_abC`) map to distinct sha256 hex files; a revision file whose `record.request_id` does not hash to its filename prefix is rejected as `corrupt` with zero writes; no rename-over-revision path. |
-| AC-6 | REQ-TRI-014 | Before: supersede scans one shared map with `>=` ambiguity; generation allocated before request create. After: register-first publishes `r000001` (`subject_generation:null`) FIRST; on `EEXIST` duplicate request returns idempotently without allocating a new generation and reconciles only bound generations `< G_existing`; only new/unbound rev 1 allocates `s-<sha256_hex(subject_id)>.g<6digit>.json` via `linkSync` and binds `subject_generation:G` at rev 2; bound-only `Gmax` counts only generation files whose referenced request has matching bound `subject_generation === G` (orphans ignored); concurrent distinct same-subject sends behind a barrier get bound `G1 < G2`, `G2` stays pending and `G1` is invalidated (`bound < Gmax` only); concurrent duplicate `request_id` barrier has one creator/one bound generation; CP1/CP2/CP3 crash fixtures converge with no loss/duplication; resolved/applied/failed/cancelled/invalidated/expired untouched; zero mutual invalidation. |
-| AC-7 | REQ-TRI-015 | Before: compaction trims single file at 2000 with no re-verification. After: `2000` is the terminal record retention threshold (`terminalCount > 2000`); mixed `1500 pending + 1000 terminal` fixture triggers NO compaction/tombstones; write-path compaction selects oldest eligible truly-final terminal candidates (`applied`/`failed`/`invalidated`/`cancelled`/`expired`; `resolved` only past 24h long grace; all >60s age); candidates changed between selection and tombstone are re-verified and skipped; publishes immutable tombstone `r<k+1>` (`status:'compacted'`, `compacted_at`) via `fs.linkSync` FIRST — `EEXIST` from a concurrent receipt/patch aborts cleanly (zero lost receipts), success fences lagging writers (they see `compacted`, fail closed, zero resurrection) — then unlinks ONLY exact enumerated `r000001..r<k>` (never wildcard `r*.json`), retaining the tombstone; pure reads treat compacted as absent; pending/processing/recent/within-grace never deleted; orphan temp cleanup only on write paths; legacy untouched. |
-| AC-8 | REQ-TRI-012, REQ-TRI-014, REQ-TRI-015 | Before: shared lock serializes writes. After: concurrent children updating different ids lose zero updates; barrier concurrent `beginProcessing` on same id → exactly one winner; barrier concurrent `applied` vs `failed` → exactly one terminal winner, loser `conflict`/`already_*`/`execution_conflict`; barrier compaction tombstone vs receipt/patch on same slot `k+1` → exactly one publisher (receipt wins ⇒ compaction aborts, tombstone wins ⇒ writer `compacted`); zero partial/corrupt files. |
+| AC-6 | REQ-TRI-014 | Before: supersede scans one shared map with `>=` ambiguity; generation allocated before request create. After: register-first publishes `r000001` (`subject_generation:null`) FIRST; on `EEXIST` duplicate request returns idempotently without allocating a new generation and reconciles only bound generations `< G_existing`; only new/unbound rev 1 allocates `s-<sha256_hex(subject_id)>.g<6digit>.json` via `linkSync` and binds `subject_generation:G` at rev 2; bound-only `Gmax` counts only generation files whose referenced request has matching bound `subject_generation === G` (orphans ignored); concurrent distinct same-subject sends behind a barrier get bound `G1 < G2`, `G2` stays pending and `G1` is invalidated (`bound < Gmax` only); concurrent duplicate `request_id` barrier has one creator/one bound generation; **duplicate unbound-`r000001` race barrier**: both concurrent callers may allocate distinct `s-*.g*`, but EXACTLY ONE wins `linkSync` on `r000002.json` (`G_winner`), loser `EEXIST` re-reads `r000002.json`, adopts `G_winner` to run idempotent reconciliation, and leaves its unreferenced `g` file as an inert orphan (ignored by bound-only `Gmax`, never pruned; generation files never deleted so numbers never reused); CP1/CP2/CP3 crash fixtures converge with no loss/duplication; resolved/applied/failed/cancelled/invalidated/expired untouched; zero mutual invalidation. |
+| AC-7 | REQ-TRI-015 | Before: compaction trims single file at 2000 with no re-verification. After: `2000` is the terminal record retention threshold (`terminalCount > 2000`); mixed `1500 pending + 1000 terminal` fixture triggers NO compaction/tombstones; write-path compaction selects oldest eligible truly-final terminal candidates (`applied`/`failed`/`invalidated`/`cancelled`/`expired`; `resolved` only past 24h long grace; all >60s age); candidates changed between selection and tombstone are re-verified and skipped; publishes immutable tombstone `r<k+1>` (`status:'compacted'`, `compacted_at`) via `fs.linkSync` FIRST, then mandatory post-link re-scan before any unlink — `EEXIST` from a concurrent receipt/patch aborts cleanly (zero lost receipts), success fences lagging writers (they see `compacted`, fail closed, zero resurrection), and a lagging writer recreating a lower slot `≤ k` after `r1..rk` unlink fails closed via its own post-link re-scan (`max_rev = k+1` tombstone → `{ok:false, reason:'compacted'}`, never `ok:true`, tombstone intact) — then unlinks ONLY exact enumerated `r000001..r<k>` (never wildcard `r*.json`), retaining the tombstone; pure reads treat compacted as absent; pending/processing/recent/within-grace never deleted; orphan temp cleanup only on write paths; generation files `s-*.g*.json` NEVER deleted/pruned; legacy untouched. |
+| AC-8 | REQ-TRI-012, REQ-TRI-014, REQ-TRI-015 | Before: shared lock serializes writes. After: concurrent children updating different ids lose zero updates; barrier concurrent `beginProcessing` on same id → exactly one winner; barrier concurrent `applied` vs `failed` → exactly one terminal winner, loser `conflict`/`already_*`/`execution_conflict`; barrier compaction tombstone vs receipt/patch on same slot `k+1` → exactly one publisher (receipt wins ⇒ compaction aborts, tombstone wins ⇒ writer `compacted`); **barrier lagging lower-slot writer after compaction** (slot `≤ k` recreated after `r1..rk` unlinked → linkSync may succeed, post-link re-scan → `{ok:false, reason:'compacted'}`, never `ok:true`, tombstone intact, zero resurrection); **barrier concurrent duplicate `registerAndSupersede` on unbound `r000001`** (both may allocate `s-*`, exactly one wins `r000002.json` binding `G_winner`, loser adopts `G_winner`, inert orphan never pruned); zero partial/corrupt files. |
 | AC-9 | REQ-TRI-001, REQ-TRI-003 | Before: status set has 6 values and no receipt. After: `resolved → applied` and `resolved → failed` succeed; reports from `pending`/`processing`/`expired`/`invalidated`/`cancelled` return `not_resolved`; unknown id returns `not_found`; full 9-state × method matrix **default-rejects ALL terminal statuses before `expires_at`/lease** (including `applied` past `expires_at`) with **ONLY THREE explicit exceptions** — (a) `recordExecution` `resolved → applied|failed`, (b) `recordExecution` idempotent replay matching `(status, execution_id)`, (c) `recordExecutionPatch` metadata update on `applied`/`failed` — and asserts exact per-method reason codes (`already_resolved`/`already_applied`/`already_failed`/`expired`/`already_expired`/`invalidated`/`cancelled`/`not_resolved`; same-target `invalidate`/`cancel` no-ops zero-write; `reclaimStaleProcessing` skips terminal; `compacted` rejects all with `compacted`), zero writes. |
 | AC-10 | REQ-TRI-004, REQ-TRI-002 | After: repeat same outcome + equal `execution_id` (both `null` equals) → `{ok:true,idempotent:true,already:true}` with no revision bump; same outcome + unequal `execution_id` (incl. `null` vs `"exec-1"`) → `execution_conflict`; opposite outcome → `already_applied`/`already_failed`; `resolution` bytes unchanged; `execution_id` not treated as fencing/auth. |
 | AC-11 | REQ-TRI-002, REQ-TRI-005, REQ-TRI-019 | After: legacy record without `execution` reads as `execution:null` and supports receipt report; `isDecisionResolved` true only for `resolved`/`applied`/`failed`; `getStatus` pure projection with no credentials/network/writes; all 480 baseline behaviors remain green (only intentional layout/tool-count test updates). |
@@ -501,7 +543,7 @@ Phase 0 actual diff scope (must remain exactly):
 |---|---|
 | **Surface** | `HitlRequestStore` API, Card 2.0 renderers, `agent-lark-send` CLI, stdio MCP server (`tools/list`, `tools/call`), `docs/protocol.md`/`README.md`/`SKILL.md`, npm tarball contents |
 | **Run** | `npm test` (`node --test test/*.test.mjs`); new store/migration/revision/barrier/receipt/card/CLI/MCP tests; `npm run check:leaks`; `npm pack --dry-run --json` |
-| **Drive** | Real child-process barrier harness (shared start signal) on temp store directories for concurrent `beginProcessing`, concurrent `applied` vs `failed`, concurrent duplicate `request_id` register-first supersede, concurrent same-subject generations, and compaction-tombstone vs receipt/patch on the same slot; CP1/CP2/CP3 crash fixtures; legacy v1 fixtures; CLI subprocess/in-process `main()` invocations; MCP JSON-RPC loopback with injected fake client/sdk and injected scrubber |
+| **Drive** | Real child-process barrier harness (shared start signal) on temp store directories for concurrent `beginProcessing`, concurrent `applied` vs `failed`, concurrent duplicate `request_id` register-first supersede (already-bound and unbound-`r000001` race), concurrent same-subject generations, compaction-tombstone vs receipt/patch on the same slot, and a lagging lower-slot writer racing compaction's tombstone+unlink (post-link re-scan); CP1/CP2/CP3 crash fixtures; legacy v1 fixtures; CLI subprocess/in-process `main()` invocations; MCP JSON-RPC loopback with injected fake client/sdk and injected scrubber |
 | **Observe** | Exact assertion results per AC matrix in `05-evidence.md`; store directory listings (revision files, zero `.lock`/`.reclaim`/`.claim`, no `.d/` created by pure reads); legacy file inode/mtime unchanged; `[REDACTED]` output; exit codes and JSON envelopes |
 | **Isolate** | All tests/fixtures use temporary directories under OS temp root; no writes to real `.runtime/`, no live Feishu calls, no `.loopx/` or `~/.loopx/registry.global.json` mutation; `specs/` absent from pack |
 
@@ -520,7 +562,8 @@ Anti-regression gates:
   in pack, registry SHA-256 unchanged, L0 pre-review 0 violations.
 - Slice 1: baseline behavioral tests preserved (only layout assertions
   adapted); new revision-retention/sha256/barrier/register-first/bound-only-Gmax/
-  crash-point/pure-read/migration/tombstone-compaction tests green; zero
+  crash-point/post-link-rescan/duplicate-unbound-race/no-generation-pruning/
+  pure-read/migration/tombstone-compaction tests green; zero
   `.lock`/`.reclaim`/`.claim` artifacts or source references; pack still 52
   files.
 - Slice 2: Slice 1 tests green; new receipt/guard-matrix/CLI/MCP/card/scrub
@@ -540,12 +583,12 @@ Anti-regression gates:
 
 ## 6. 任务清单 (Tasks)
 
-- [ ] 【Slice 1】t1: Immutable revision-file layout (all active slots retained), sha256 hex names, case-folding tests, atomic publish (`S1-T1`, `S1-T2`).
+- [ ] 【Slice 1】t1: Immutable revision-file layout (all active slots retained), sha256 hex names, case-folding tests, atomic publish + mandatory post-link highest-revision re-scan (`S1-T1`, `S1-T2`).
 - [ ] 【Slice 1】t2: Processing lease via revision CAS without `.lock`/`.reclaim`/`.claim` + barrier tests (`S1-T3`).
 - [ ] 【Slice 1】t3: Store pure-read zero-write path + clean-cutover lazy import/`migrate()` (`S1-T4`; CLI `--status`/MCP `get_decision_status` RED tests in S2-T4/T5/T6).
-- [ ] 【Slice 1】t4: Register-first subject-generation supersede + bound-only `Gmax` + duplicate-request/CP1–CP3/same-subject barrier tests (`S1-T5`).
-- [ ] 【Slice 1】t5: Terminal-threshold tombstone-fenced compaction, 1500+1000 test, grace windows, cleanup, corruption, permissions (`S1-T6`).
-- [ ] 【Slice 1】t6: Multi-process barriers/tombstone-vs-receipt/crash tests; locked `STORE_VERSION = 2`; Slice 1 docs/cutover runbook/verification (`S1-T7`, `S1-T8`).
+- [ ] 【Slice 1】t4: Register-first subject-generation supersede + bound-only `Gmax` + duplicate-request (incl. unbound-`r000001` race)/CP1–CP3/same-subject barrier tests; no generation pruning (`S1-T5`).
+- [ ] 【Slice 1】t5: Terminal-threshold tombstone-fenced compaction with post-link re-scan + lagging lower-slot writer barrier, 1500+1000 test, grace windows, cleanup, corruption, permissions (`S1-T6`).
+- [ ] 【Slice 1】t6: Multi-process barriers/tombstone-vs-receipt/lagging-lower-slot/post-link-rescan/crash tests; locked `STORE_VERSION = 2`; Slice 1 docs/cutover runbook/verification (`S1-T7`, `S1-T8`).
 - [ ] 【Slice 2】t7: Receipt state machine, unified terminal guard 9×method matrix with 3 explicit exceptions/reason codes, `execution_id` truth table (`S2-T1`).
 - [ ] 【Slice 2】t8: Applied/failed cards + callback receipt handling (`S2-T2`, `S2-T3`).
 - [ ] 【Slice 2】t9: Service layer, scrub-before-validate, CLI (incl. pure-read `--status` tests moved from S1), MCP (incl. `get_decision_status` tests moved from S1) (`S2-T4`, `S2-T5`, `S2-T6`).

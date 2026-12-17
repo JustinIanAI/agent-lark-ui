@@ -1,7 +1,7 @@
 # 02 — Technical Design
 
 - **Feature**: `tri-state-receipt-and-per-request-store`
-- **Status**: DRAFT (design for Slice 1 + Slice 2, pending Gate 1 approval; Round 1 F1–F10 and Round 2 R2-F1..R2-F5 applied)
+- **Status**: DRAFT (design for Slice 1 + Slice 2, pending Gate 1 approval; Round 1 F1–F10, Round 2 R2-F1..R2-F5, and Round 3 edges — post-link highest-revision re-scan; duplicate-unbound-`r000001` race + no generation pruning — applied)
 - **Anchors**: `REQ-TRI-001..022`, ADR-TRI-001..010
 
 ## 1. Architecture overview
@@ -14,6 +14,8 @@ Send path (agent-lark-send / MCP send_decision_card) — WRITE PATH
        │    └─ EEXIST → no new generation; if existing bound, reconcile strictly older; idempotent return
        ├─ allocate subject generation G (atomic linkSync s-<subject_sha>.g<G>.json)
        ├─ bind rev2 r-<req_sha>.r000002.json (linkSync, subject_generation:G)
+       │    └─ duplicate unbound rev1 race: exactly one r000002 publisher binds G_winner;
+       │       loser EEXIST re-reads r000002, adopts G_winner; loser's s-* stays inert orphan (never pruned)
        └─ bound-only Gmax: self-supersede if Gmax>G; invalidate pending/processing with bound gen < Gmax
 
 Click path (bridge card.action.trigger, fast ACK) — WRITE PATH
@@ -38,7 +40,13 @@ Compaction (write paths only, after a publish) — ATOMIC TOMBSTONE FENCE
   └─ terminalCount > 2000 → rank oldest eligible terminal candidates
        └─ tombstone r-<hash>.r<k+1>.json {status:'compacted', compacted_at} via linkSync FIRST
             ├─ EEXIST → abort candidate (concurrent receipt/patch wins, zero lost receipts)
-            └─ success → unlink exact enumerated r000001..r<k> (never wildcard; keep tombstone)
+            └─ success → post-link re-scan, then unlink exact enumerated r000001..r<k> (never wildcard; keep tombstone)
+
+Every revision publish (all write paths) — POST-LINK HIGHEST-REVISION RE-SCAN (Round 3)
+  └─ after fs.linkSync(tmp, r-<hash>.r<target>.json) succeeds: re-scan r-<hash>.r*.json
+       ├─ max_rev === target and no compacted tombstone at > target → ok:true
+       └─ max_rev > target → NEVER ok:true: highest is compacted tombstone → reason 'compacted';
+            higher active rev → reason 'revision_conflict'; dominating revision left intact
 
 Pure-read path — ZERO DISK WRITES
   └─ HitlRequestStore constructor / get / list / getStatus
@@ -222,7 +230,10 @@ Validation: `store_version === 2`, `generation === filenameGeneration`,
 supersede bound `Gmax` ONLY when its referenced `request_id` record exists and
 its current highest revision has a matching bound `subject_generation ===
 generation`; orphan/unreferenced generation files from a mid-crash are ignored
-(R2-F2).
+(R2-F2). Generation files are **NEVER deleted or pruned** (no generation
+pruning path exists; Round 3), so generation numbers can never be reused;
+unreferenced generation files from a mid-crash or a lost duplicate race remain
+permanently inert and are ignored by bound-only `Gmax`.
 
 Temp files: `.tmp-<pid>-<uuid>` in store directory (`wx`, mode `0600`),
 removed after link (best-effort). Orphan `.tmp-*` older than 10 minutes are
@@ -258,6 +269,22 @@ tombstone: pure reads treat the request as absent (`get` → `null`, `getStatus`
 `found:false`, omitted from `list`); writes fail closed with `compacted`; no
 older revision is ever read or resurrected. The tombstone is retained (never
 unlinked by cleanup/compaction).
+
+**Post-link highest-revision re-scan (Round 3)**: after ANY mutation succeeds
+at `fs.linkSync(tmp, r-<hash>.r<target>.json)` (every write method and the
+compaction tombstone publish), the writer MUST immediately re-scan
+`r-<hash>.r*.json` and verify that `<target>` is strictly the highest revision
+(`max_rev === target` and no `compacted` tombstone exists at `> target`). If a
+higher revision `> target` or a `compacted` tombstone exists at `> target`
+(e.g. a lagging writer recreated a lower slot `≤ k` after compaction published
+`r<k+1>` `compacted` and unlinked `r1..rk`), the writer MUST NOT report
+`ok:true`: it returns `{ok:false, reason:'compacted'}` when the highest
+revision is a `compacted` tombstone, or `{ok:false, reason:'revision_conflict'}`
+for a higher active revision, and leaves the dominating revision/tombstone
+intact. The writer MAY unlink ONLY its own just-linked `r<target>` file after
+verifying `max_rev > target`, or leave it dominated because readers strictly
+pick `max_rev`. It never unlinks any higher revision or tombstone. Generation
+file publishes (`s-*.gG.json`) have no revision ordering and are not re-scanned.
 
 ## 4. State machine
 
@@ -478,7 +505,8 @@ with the same state machine and lease semantics; no file IO.
 Reasons: `not_found`, `not_resolved`, `already_applied`, `already_failed`,
 `execution_conflict`, `invalid_execution`, `conflict`, `already_resolved`,
 `not_processing`, `lease_mismatch`, `expired`, `already_expired`,
-`invalidated`, `cancelled`, `compacted`. Thrown `HitlStoreError` for corrupt
+`invalidated`, `cancelled`, `compacted`, `revision_conflict`. Thrown
+`HitlStoreError` for corrupt
 files, IO errors, permission errors.
 
 ## 7. CLI and MCP contracts
@@ -600,7 +628,18 @@ publishRevision(requestId, expectedRev k, nextRecord, writeId):
        if error.code === 'EEXIST': return { ok:false, conflict:true }
        throw error
   5. unlink temp (best-effort)
-  6. return { ok:true, revision:k+1, path:target }
+  6. **Post-link re-scan (Round 3)**: re-scan `r-<hash>.r*.json` and compute
+     `max_rev` (highest valid revision; fail closed on corrupt).
+     - `max_rev === k+1` and no `compacted` tombstone at `> k+1`:
+       return { ok:true, revision:k+1, path:target }
+     - `max_rev > k+1`: NEVER return ok:true. If the highest revision is a
+       `compacted` tombstone return
+       { ok:false, dominated:true, reason:'compacted' }; otherwise return
+       { ok:false, dominated:true, reason:'revision_conflict' }. Leave the
+       dominating higher revision/tombstone intact. MAY unlink ONLY its own
+       just-linked `r<target>` file after verifying max_rev > target, or
+       leave it dominated (readers strictly pick max_rev); never unlink a
+       higher revision/tombstone.
 ```
 
 Every writer:
@@ -618,8 +657,15 @@ Every writer:
      `not_processing`, `expired`, etc.);
    - else return `{ok:false, reason:'conflict'}` (fail closed, zero overwrite,
      no retry loop).
-5. Only the publishing winner returns `ok:true, changed:true` and triggers
-   card patch (unless service-level idempotent repair).
+5. Only a publishing winner whose post-link re-scan yields `max_rev === target`
+   (no `compacted` tombstone above target) returns `ok:true, changed:true` and
+   triggers card patch (unless service-level idempotent repair). A dominated
+   lower-slot publish (linkSync succeeded but re-scan found `max_rev > target`,
+   e.g. a tombstone published/unlinked while this writer was lagging) MUST NOT
+   report `ok:true`: it returns `{ok:false, reason:'compacted'}` (highest is
+   `compacted`) or `{ok:false, reason:'revision_conflict'}` (higher active
+   rev), leaves the dominating revision/tombstone intact, and never patches a
+   card. Generation-file publishes (`s-*.gG.json`) are not re-scanned.
 6. Retain ALL revision files `r000001..r(k+1)` intact — never unlink or
    recycle an active slot (R2-F1), so a lagging writer targeting any slot
    `≤ k` always gets `EEXIST`. After publish, trigger write-path orphan-temp
@@ -675,20 +721,32 @@ No `renameSync` onto revision paths; no `.lock`/`.reclaim`; no `.claim`.
    2. **Allocate generation + bind** (only newly created rev 1 or unbound CP1
       recovery): scan all `s-<subjectHash>.g*.json` filenames; candidate `G` =
       highest generation number among filenames + 1 (so orphan files never
-      collide). Write temp generation envelope; `fs.linkSync` to
-      `s-<subjectHash>.g<G>.json`; on `EEXIST` increment candidate and retry
-      (bounded e.g. 8 attempts, then `HitlStoreError`/conflict). Then bind
-      `subject_generation: G` by publishing the next revision via temp +
-      `fs.linkSync` (`r-...r000002.json` at the normal/CP2 crash point; next
-      `k+1` if a higher revision already exists at CP3 retry). On `EEXIST`,
-      re-read the highest valid revision: if it already has a bound
-      `subject_generation`, adopt that bound; otherwise fail closed after
-      bounded retry. Never overwrite an existing bound revision.
+      collide; generation filenames are NEVER deleted/pruned, so generation
+      numbers can never be reused). Write temp generation envelope;
+      `fs.linkSync` to `s-<subjectHash>.g<G>.json`; on `EEXIST` increment
+      candidate and retry (bounded e.g. 8 attempts, then
+      `HitlStoreError`/conflict). Then bind `subject_generation: G` by
+      publishing the next revision via temp + `fs.linkSync` (`r-...r000002.json`
+      at the normal/CP2 crash point; next `k+1` if a higher revision already
+      exists at CP3 retry); this publish is subject to the post-link re-scan
+      (§8.3). On `EEXIST`, re-read the highest valid revision: if it already
+      has a bound `subject_generation` (`G_winner`), adopt that bound and run
+      idempotent reconciliation; otherwise fail closed after bounded retry.
+      Never overwrite an existing bound revision.
+      - **Duplicate unbound `r000001` race (Round 3)**: even if two concurrent
+        duplicate `registerAndSupersede` calls both see `r000001` with
+        `subject_generation: null` (e.g. CP1 recovery) and allocate distinct
+        `s-*.g*` files, **EXACTLY ONE** wins `fs.linkSync` on `r000002.json`,
+        binding `G_winner`. The loser receives `EEXIST` on `r000002.json`,
+        re-reads `r000002.json`, adopts `G_winner` to run idempotent
+        reconciliation, and leaves its unreferenced `g` file as an inert
+        orphan (ignored by bound-only `Gmax`, never pruned).
    3. **Bound-only `Gmax`**: scan `s-<subjectHash>.g*.json` and count ONLY
       generation files whose referenced `request_id` record exists and whose
       current highest valid revision has a matching bound
       `subject_generation === G`. Orphan/unreferenced generation files from a
-      mid-crash (CP2) are ignored. `Gmax` = highest such bound generation
+      mid-crash (CP2) or lost duplicate race are ignored and never pruned;
+      generation numbers are never reused. `Gmax` = highest such bound generation
       (0 if none).
       - If `Gmax > G` (a newer bound generation was allocated concurrently):
         self-supersede own record via next revision with
@@ -708,10 +766,17 @@ No `renameSync` onto revision paths; no `.lock`/`.reclaim`; no `.claim`.
      is `pending` and `G1` is `invalidated` (whether `G2`'s scan saw `G1` or
      `G1`'s post-bind re-read saw bound `Gmax = G2`); barrier test asserts
      zero mutual invalidation;
-   - concurrent duplicate `request_id` barrier: exactly one process creates
-     `r000001`; only that creator (or CP1 recovery) allocates/binds one
-     generation; all duplicate losers return idempotently and never allocate
-     new generations;
+   - concurrent duplicate `request_id` barrier: for an already-bound rev 1,
+     exactly one process creates `r000001` and only that creator (or CP1
+     recovery) allocates/binds one generation, all duplicate losers return
+     idempotently and never allocate new generations; when duplicate callers
+     race on an **unbound `r000001`** (`subject_generation: null`), both may
+     allocate distinct `s-*.g*` files but **EXACTLY ONE** wins `linkSync` on
+     `r000002.json` (binding `G_winner`); the loser receives `EEXIST` on
+     `r000002.json`, re-reads `r000002.json`, adopts `G_winner` to run
+     idempotent reconciliation, and leaves its unreferenced `g` file as an
+     inert orphan (ignored by bound-only `Gmax`, never pruned); no generation
+     file is ever deleted/pruned so generation numbers can never be reused;
    - 3 crash points: CP1 crash after rev 1 before generation/bind (retry sees
      unbound rev 1, allocates/binds, reconciles); CP2 crash after
      `s-*.gG.json` before rev 2 bind (orphan ignored by bound-only `Gmax`;
@@ -752,9 +817,18 @@ No `renameSync` onto revision paths; no `.lock`/`.reclaim`; no `.claim`.
        - On `EEXIST` (a concurrent writer published `k+1`, e.g. `applied` or
          `recordExecutionPatch`): abort compaction for that request cleanly
          (zero lost receipts).
-       - On success: the tombstone is the atomic fence. Any lagging writer
-         targeting `k+1` gets `EEXIST`, re-reads, sees `status ===
+       - On success: run the mandatory post-link re-scan (§8.3) before any
+         unlink; abort without unlinking if `max_rev > k+1` (higher revision
+         exists). Otherwise the tombstone is the atomic fence. Any lagging
+         writer targeting `k+1` gets `EEXIST`, re-reads, sees `status ===
          'compacted'`, and fails closed with `compacted` (zero resurrection).
+         A lagging writer that recreated a lower slot `≤ k` after the old
+         files were unlinked may have won its own `linkSync`, but its
+         mandatory post-link re-scan sees `max_rev = k+1` (`compacted`) `>
+         target` and returns `{ok:false, reason:'compacted'}` (never
+         `ok:true`); the tombstone stays intact; it may unlink only its own
+         just-linked `r<target>` after verifying `max_rev > target`, or leave
+         it dominated since readers strictly pick `max_rev`.
        - Then unlink ONLY the exact enumerated old files
          `r-<hash>.r000001.json .. r-<hash>.r<k>.json` (computed by revision
          number; best-effort ignore `ENOENT`; never wildcard `r*.json`, never a
@@ -767,9 +841,11 @@ No `renameSync` onto revision paths; no `.lock`/`.reclaim`; no `.claim`.
      compaction). Pure reads treat compacted requests as absent (`get` null,
      `getStatus found:false`, omitted from `list`); writes fail closed with
      `compacted`.
-  5. Never delete `s-*` highest bound generation files; optional pruning of
-     unbound/orphan `s-*` files may happen only on write paths, ignoring
-     errors (bound-only `Gmax` already ignores orphans).
+  5. **Never delete or prune any `s-<subjectHash>.g*.json` generation file**
+     (Round 3): optional orphan-generation pruning is removed completely, so
+     generation numbers can NEVER be reused. Unreferenced generations from a
+     mid-crash or a lost duplicate unbound-`r000001` race stay inert on disk
+     and are ignored by bound-only `Gmax`.
   6. Remove `.tmp-*` older than 10 minutes on write paths. No `.claim` cleanup
      (none exist). Orphan `.tmp-*` cleanup never touches `r-*.json` revision
      files or `s-*.json` generation files.
@@ -818,6 +894,9 @@ ensureMigratedForWrite():
 | Highest revision is tombstone `compacted` | Pure reads treat request as absent; writes fail closed `compacted`; tombstone retained, zero resurrection |
 | Compaction races receipt/patch writer on `k+1` | Compaction tombstone `linkSync` gets `EEXIST` → abort candidate, receipt wins, zero lost receipts |
 | Active request revisions | All `r000001..r(k)` retained (no recycling); only tombstone-fenced compaction unlinks exact enumerated old revs |
+| Duplicate unbound `r000001` race | Both may allocate distinct `s-*.g*`; exactly one wins `r000002.json` (`G_winner`); loser `EEXIST` re-reads `r000002`, adopts `G_winner` for idempotent reconciliation; loser's `g` stays inert orphan (never pruned, ignored by bound-only `Gmax`) |
+| Generation files | `s-*.g*.json` NEVER deleted/pruned (no pruning path); generation numbers never reused; orphan generations ignored by bound-only `Gmax` |
+| Lagging writer recreates lower slot `≤ k` after compaction unlinked `r1..rk` | `linkSync` on the lower slot may succeed, but mandatory post-link re-scan sees `max_rev = k+1` `compacted` → `{ok:false, reason:'compacted'}`, never `ok:true`; tombstone intact; optional cleanup of own just-linked file only after verifying `max_rev > target` |
 | NPM tarball | `package.json files` unchanged; 52 files, zero `specs/` |
 
 ## 10. Security & failure analysis
@@ -830,21 +909,34 @@ ensureMigratedForWrite():
 - **Path traversal/case folding (F2)**: regex-validated ids → lowercase sha256
   hex filenames; parsed payload must hash to filename prefix; no filename
   decode trust.
-- **Atomicity/crash windows (F1/F3/R2-F1/R2-F3)**: crash before `linkSync`
-  leaves orphan temp (cleaned later); crash after link leaves complete
-  immutable revision; readers pick highest valid rev; losers of `EEXIST` never
-  overwrite. Active revision slots `r000001..r(k)` are never unlinked/recycled,
-  so a lagging writer always gets `EEXIST` (never `ENOENT`/recreation).
-  Compaction publishes the tombstone `r<k+1>` with `linkSync` FIRST; a
-  concurrent receipt/patch wins via `EEXIST`, and a lagging writer meets the
-  tombstone and fails closed (zero resurrection). Old revisions are unlinked
-  only after the tombstone is durable and only by exact enumerated filename
-  `r000001..r<k>` (no wildcard).
-- **Register-first supersede crash points (R2-F2)**: CP1 (rev 1 unbound) →
-  retry allocates/binds; CP2 (orphan `s-*.gG.json` before rev 2 bind) →
+- **Atomicity/crash windows (F1/F3/R2-F1/R2-F3/Round 3)**: crash before
+  `linkSync` leaves orphan temp (cleaned later); crash after link leaves
+  complete immutable revision; readers pick highest valid rev; losers of
+  `EEXIST` never overwrite. Active revision slots `r000001..r(k)` are never
+  unlinked/recycled, so a lagging writer targeting an active slot always gets
+  `EEXIST` (never `ENOENT`/recreation). **After every successful revision
+  `linkSync`, the writer immediately re-scans `r-*.json` and verifies
+  `max_rev === target` with no `compacted` tombstone above it; a dominated
+  lower-slot publish never reports `ok:true`** — it fails closed with
+  `compacted` (or `revision_conflict` for a higher active rev) and leaves the
+  dominating revision intact. Compaction publishes the tombstone `r<k+1>`
+  with `linkSync` FIRST and re-scans before unlinking; a concurrent
+  receipt/patch wins via `EEXIST`, and a lagging writer meets the tombstone
+  and fails closed (zero resurrection); a lagging writer that recreates a
+  lower slot `≤ k` after compaction unlinked `r1..rk` is caught by its own
+  post-link re-scan (`max_rev = k+1` tombstone → `compacted`). Old revisions
+  are unlinked only after the tombstone is durable and only by exact
+  enumerated filename `r000001..r<k>` (no wildcard).
+- **Register-first supersede crash points (R2-F2/Round 3)**: CP1 (rev 1
+  unbound) → retry allocates/binds; concurrent duplicate callers at unbound
+  `r000001` may both allocate `s-*.g*`, but exactly one wins `linkSync` on
+  `r000002.json` (`G_winner`), the loser adopts it on `EEXIST` and leaves its
+  `g` as an inert orphan; CP2 (orphan `s-*.gG.json` before rev 2 bind) →
   bound-only `Gmax` ignores orphan and retry binds fresh `G`; CP3 (rev 2 bound
   before older invalidation) → idempotent retry reconciles strictly older
-  pending cards. Duplicate `request_id` retries never allocate generations.
+  pending cards. Duplicate `request_id` retries never allocate generations
+  once bound, and generation files are never deleted/pruned so generation
+  numbers are never reused.
 - **Lease fencing**: `commitResolved`/`rollbackPending` match
   `processing.lease_id`; stale lease reclaim and commit races resolve to a
   single published commit. `execution_id` is never auth/fencing (F8).

@@ -4,7 +4,7 @@
 - **Repository**: `JustinIanAI/agent-lark-ui`
 - **Base commit**: `ffb251f80716eb9cbd67b5674bf31ce92fcb1eaf` (`v0.6.0`)
 - **Spec branch**: `feat/tri-state-receipt-and-per-request-store-spec`
-- **Phase**: Phase 0 — Spec Anchor (DRAFT; Gate 1 human approval pending; Round 1 findings F1–F10 and Round 2 findings R2-F1..R2-F5 addressed)
+- **Phase**: Phase 0 — Spec Anchor (DRAFT; Gate 1 human approval pending; Round 1 findings F1–F10, Round 2 findings R2-F1..R2-F5, and final 2 Round 3 edges — post-link highest-revision re-scan; duplicate-unbound-`r000001` race + no generation pruning — addressed)
 - **Date**: 2026-12-17
 - **Owner approval reference**: Feishu messages `om_x100b7d0c0fb034a4dd1bafec72c934d` and `om_x100b7d0ccf4830a8dc14d11c7ff0f37` (approved moving to Step ③ immediately after `v0.6.0` went live)
 
@@ -180,15 +180,19 @@ Relevant source anchors on `ffb251f`:
 - **Tri-state receipt**: the post-click lifecycle `resolved → applied | failed`
   (three observable receipt states after forwarding: resolved, applied, failed).
 - **Revision file**: an immutable JSON file `r-<sha256_hex>.r<6-digit-rev>.json`
-  published with `fs.linkSync(temp, targetRev)`. Readers derive current state
-  from the highest valid revision; the kernel allows only one creator per
-  `(request_id, revision)`.
+  published with `fs.linkSync(temp, targetRev)`; after every successful link
+  the writer immediately re-scans `r-<hash>.r*.json` and only reports success
+  if `max_rev === target` (no higher revision or `compacted` tombstone above
+  it). Readers derive current state from the highest valid revision; the
+  kernel allows only one creator per `(request_id, revision)`.
 - **Subject generation file**: an immutable JSON file
   `s-<subject_sha256_hex>.g<6-digit-gen>.json` allocated atomically per
-  `subject_id`; supersede only invalidates records whose bound
+  `subject_id` and NEVER deleted or pruned (generation numbers can never be
+  reused); supersede only invalidates records whose bound
   `subject_generation < bound Gmax`. `Gmax` counts only generation files whose
   referenced request has a matching bound `subject_generation === G`; orphan
-  generation files from mid-crash are ignored.
+  generation files from mid-crash or a lost duplicate race remain inert and
+  are ignored.
 - **Tombstone revision**: an immutable final revision
   `r-<hash>.r<k+1>.json` with `{status:'compacted', compacted_at}` published
   via `linkSync` before compaction unlinks the enumerated old revision files

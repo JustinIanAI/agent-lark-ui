@@ -1,15 +1,15 @@
 # 05 — Quality & Verification Evidence
 
 - **Feature**: `tri-state-receipt-and-per-request-store`
-- **Status**: Phase 0 spec-anchor evidence captured (Round 1 F1–F10, Round 2 R2-F1..R2-F5, and final 2 Round 3 edges closed); Slice 1 and Slice 2 implementation evidence **PENDING_EXECUTION**
+- **Status**: Phase 0 spec-anchor evidence captured (Round 1 F1–F10, Round 2 R2-F1..R2-F5, and final 2 Round 3 edges closed); Slice 1 implementation evidence **CAPTURED**; PR #4 Codex Round 1 closure R4-F1/R4-F2 **CAPTURED**; Slice 2 implementation evidence **PENDING_EXECUTION**
 - **Branch**: `feat/tri-state-receipt-per-request-store-spec`
 - **Base**: `ffb251f80716eb9cbd67b5674bf31ce92fcb1eaf` (`v0.6.0`)
 - **Date**: 2026-12-17
 - **04-contract.md raw SHA-256**: `91efd6d4bfe29ce5f8cfbd08fe7e76a1131580854c60cb00d82b887dacfe9f44`
 
 This file records only commands actually executed and their observed output.
-Unrun Slice 1/2 evidence is explicitly marked `PENDING` / `NOT_RUN` and must be
-replaced with real captured command output during implementation. No Gate 1 or
+Unrun Slice 2 evidence is explicitly marked `PENDING` / `NOT_RUN` and must
+be replaced with real captured command output during implementation. No Gate 1 or
 Gate 2 approval is claimed here.
 
 ## 0.1 Round 2 review closure (R2-F1..R2-F5, `#issuecomment-7799568152`)
@@ -165,23 +165,110 @@ This evidence follow-up records the captured outputs without changing
 `91efd6d4bfe29ce5f8cfbd08fe7e76a1131580854c60cb00d82b887dacfe9f44`).
 Final-HEAD re-run confirmation is reported in the `worker_done` message.
 
-## 2. Slice 1 — planned verification evidence (NOT_RUN)
+## 2. Slice 1 — verification evidence (CAPTURED)
 
-Status: `PENDING_EXECUTION` — implementation has not started (blocked on Gate 1).
+Status: `CAPTURED` — implementation, docs, and tests committed on
+`feat/tri-state-slice1-per-request-store` (`baa42a7` implementation commit
+before this evidence update). All rows below are measured from commands run
+in this worktree against the committed tree.
 
 | AC | Verification method | Expected observed fact | Result |
 |---|---|---|---|
-| AC-1 | `npm test` new revision-layout tests | `r-<64hex>.r000001.json` per request; rev k+1 per transition; all active revisions `r000001..r(k)` retained (no recycling); disjoint mutation; immutable targets | NOT_RUN |
-| AC-2 | Store tests + temp file injection + simulated higher-rev/tombstone | `wx` temp + `fs.linkSync` no-clobber + mandatory post-link re-scan (`max_rev === target`); EEXIST loser re-reads; lagging writer always EEXIST never ENOENT; dominated lower-slot publish returns `{ok:false, reason:'compacted'|'revision_conflict'}`, never `ok:true`; mode 0600/0700 | NOT_RUN |
-| AC-3 | Static source assertion + runtime directory listing + barrier `beginProcessing` children | no `.lock`/`.reclaim`/`.claim`; exactly one `ok:true` winner; lease in revision | NOT_RUN |
-| AC-4 | Store pure-read zero-write tests + legacy v1 fixture migration tests | reads create no `.d/`/markers/import; write/migrate imports once; legacy bytes/inode/mtime unchanged | NOT_RUN |
-| AC-5 | Case-folding pair + tampered payload tests | `aaa`/`aaG`, `req_abc`/`req_abC` distinct; hash mismatch → `corrupt`, zero writes | NOT_RUN |
-| AC-6 | Register-first + bound-only `Gmax` + duplicate-request (incl. unbound-`r000001` race)/CP1–CP3/same-subject barrier fixtures + no-generation-pruning assertion | one `r000001` creator; on unbound `r000001` both may allocate `s-*` but exactly one wins `r000002.json` (`G_winner`), loser adopts `G_winner`, inert orphan never pruned; orphan gen ignored; G1 invalidated, G2 pending; crash retries converge; generation file set never shrinks | NOT_RUN |
-| AC-7 | terminalCount mixed fixture + >2000 fixture + tombstone race/re-verify + post-link re-scan + lagging lower-slot writer barrier | 1500 pending + 1000 terminal → no compaction; tombstone `r<k+1>` linkSync first then re-scan, EEXIST aborts zero lost receipts; lagging lower-slot writer recreating `≤k` after unlink gets `{ok:false, reason:'compacted'}` (never `ok:true`), tombstone intact; exact enumerated unlink, no wildcard; 24h resolved grace; generation files never pruned | NOT_RUN |
-| AC-8 | Child-process barrier harness | no lost cross-id updates; one `beginProcessing` winner; one applied-vs-failed winner; tombstone-vs-receipt one publisher; lagging lower-slot writer post-link re-scan fail-closed; unbound-`r000001` duplicate race one `r000002` winner | NOT_RUN |
-| AC-20 | `npm pack --dry-run --json`; `git diff --stat` | 52 files, no `specs/`; deps unchanged | NOT_RUN |
-| AC-21 | `npm run check:leaks` | 0 findings | NOT_RUN |
-| AC-22 | `loopx-flow doctor` / `loopx-flow pre-review --l0-only --json` | exit 0, 0 violations | NOT_RUN |
+| AC-1 | `npm test` new revision-layout tests | `r-<64hex>.r000001.json` per request; rev k+1 per transition; all active revisions `r000001..r(k)` retained (no recycling); disjoint mutation; immutable targets | PASS (`test/hitl-store-v2.test.mjs` S1-T1.1/S1-T1.2/S1-T2.1; tests 507, pass 507, fail 0) |
+| AC-2 | Store tests + temp file injection + simulated higher-rev/tombstone | `wx` temp + `fs.linkSync` no-clobber + mandatory post-link re-scan (`max_rev === target`); EEXIST loser re-reads; lagging writer always EEXIST never ENOENT; dominated lower-slot publish returns `{ok:false, reason:'compacted'|'revision_conflict'}`, never `ok:true`; mode 0600/0700 | PASS (S1-T1.1/T1.2/T2.2/T6.1 modes/corrupt/EEXIST/dominated; 507/507) |
+| AC-3 | Static source assertion + runtime directory listing + barrier `beginProcessing` children | no `.lock`/`.reclaim`/`.claim`; exactly one `ok:true` winner; lease in revision | PASS (S1-T1.3 static/runtime, S1-T3.1 8-child barrier 1 winner / 7 `already_processing`, lease fencing; 507/507) |
+| AC-4 | Store pure-read zero-write tests + legacy v1 fixture migration tests | reads create no `.d/`/markers/import; write/migrate imports once; legacy bytes/inode/mtime unchanged | PASS (S1-T4.1 legacy-only/empty/v2 zero-write; lazy + explicit migrate idempotent; temp-fixture cutover: readOnly dirCreated=false, first imported 2, second skipped 2, legacyUnchanged=true, revFiles 2; 507/507) |
+| AC-5 | Case-folding pair + tampered payload tests | `aaa`/`aaG`, `req_abc`/`req_abC` distinct; hash mismatch → `corrupt`, zero writes | PASS (S1-T1.2; S1-T6.1 store_version/mismatched payload corrupt fail-closed; 507/507) |
+| AC-6 | Register-first + bound-only `Gmax` + duplicate-request (incl. unbound-`r000001` race)/CP1–CP3/same-subject barrier fixtures + no-generation-pruning assertion | one `r000001` creator; on unbound `r000001` both may allocate `s-*` but exactly one wins `r000002.json` (`G_winner`), loser adopts `G_winner`, inert orphan never pruned; orphan gen ignored; G1 invalidated, G2 pending; crash retries converge; generation file set never shrinks | PASS (S1-T5.1 sequential/CP1–CP3/bound-only Gmax/orphan never pruned/same-subject barrier G2 pending + G1 invalidated/duplicate bound no new gen/unbound race 1 rev2 winner/orphan snapshot unchanged; 507/507) |
+| AC-7 | terminalCount mixed fixture + >2000 fixture + tombstone race/re-verify + post-link re-scan + lagging lower-slot writer barrier | 1500 pending + 1000 terminal → no compaction; tombstone `r<k+1>` linkSync first then re-scan, EEXIST aborts zero lost receipts; lagging lower-slot writer recreating `≤k` after unlink gets `{ok:false, reason:'compacted'}` (never `ok:true`), tombstone intact; exact enumerated unlink, no wildcard; 24h resolved grace; generation files never pruned | PASS (S1-T6.1 mixed 1500+1000 no tombstones; >2000 eligibility/exact 5 tombstones; re-verify skip; EEXIST receipt race abort; higher-rev re-scan abort; lagging lower-slot `compacted`; crash cleanup; orphan `.tmp-*` write-only; generation/stray untouched; 507/507) |
+| AC-8 | Child-process barrier harness | no lost cross-id updates; one `beginProcessing` winner; one applied-vs-failed winner; tombstone-vs-receipt one publisher; lagging lower-slot writer post-link re-scan fail-closed; unbound-`r000001` duplicate race one `r000002` winner | PASS for Slice 1 surface (S1-T3.1/S1-T5.1/S1-T7.1 child-process barriers: 4-process disjoint register+resolve, 8-process beginProcessing, same-subject, duplicate bound/unbound, resolve-vs-invalidate one winner, kill-before-link recovery; receipt applied-vs-failed and tombstone-vs-receipt Slice 2 methods deferred per task conditional; deterministic EEXIST/post-link injections in S1-T6.1; zero lock artifacts) |
+| AC-20 | `npm pack --dry-run --json`; `git diff --stat` | 52 files, no `specs/`; deps unchanged | PASS (`npm pack --dry-run --json`: 52 files, 0 `specs/`; `package.json`/lock unchanged, version 0.6.0) |
+| AC-21 | `npm run check:leaks` | 0 findings | PASS (`check:leaks passed: 100 files scanned, 99 tracked, 0 findings`) |
+| AC-22 | `loopx-flow doctor` / `loopx-flow pre-review --l0-only --json` | exit 0, 0 violations | PASS (`loopx-flow doctor` exit 0, 1 non-blocking branch-protection warning; `pre-review --l0-only --json` exit 0, ok true, status passed, violations []; registry SHA-256 unchanged `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`) |
+
+### Slice 1 measured verification summary
+
+- `npm test`: `tests 507`, `pass 507`, `fail 0` (exit 0; repeated 5× green).
+  Net count vs Phase 0 `480`: 9 obsolete lock/reclaim/reclaim-race tests were
+  intentionally removed with the deleted lock/reclaim/claim implementation;
+  the remaining 471 baseline behavioral tests were preserved/adapted to
+  revision-file layout and 36 new tests were added in
+  `test/hitl-store-v2.test.mjs` (471 + 36 = 507).
+- `npm run check:leaks`: exit 0, `100 files scanned, 99 tracked, 0 findings`.
+- `npm pack --dry-run --json`: `52` files, `0` entries under `specs/`.
+- `loopx-flow doctor`: exit 0 (2 preflight warnings, 1 non-blocking branch
+  protection warning; no blocking errors).
+- `loopx-flow pre-review --l0-only --json`: exit 0, `ok: true`,
+  `status: "passed"`, `violations: []`.
+- Temp-fixture clean-cutover migration check (isolated `os.tmpdir()` copy;
+  no real runtime state): read-only pass `records 2`, `legacyExecution null`,
+  `dirCreated false`; `migrate()` first `{ok:true,imported:2,skipped:0,legacy_found:true}`,
+  second `{ok:true,imported:0,skipped:2,legacy_found:true}`; legacy file
+  hash/inode/mtime unchanged; 2 revision files; marker
+  `{version:2,legacy_fingerprint,imported_count:2,completed_at}`; imported
+  `execution:null`.
+- `src/index.mjs` exports `STORE_VERSION = 2`, `COMPACTED_STATUS`,
+  `COMPACT_AFTER_RECORDS`, `COMPACT_MIN_AGE_MS`, `RESOLVED_COMPACT_MIN_AGE_MS`,
+  `isDecisionResolved`, `HitlRequestStore`, `HitlStoreError`,
+  `DEFAULT_PROCESSING_LEASE_MS`; `src/bridge.mjs`, `src/hitl-callback.mjs`,
+  `src/decision-send.mjs`, `src/mcp-server.mjs`, `bin/`, `skills/`,
+  `README.md`, and `package.json.version` (`0.6.0`) untouched per task
+  guardrails (README intentionally not modified despite S1-T8.3).
+- `~/.loopx/registry.global.json` SHA-256:
+  `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`
+  unchanged; no live daemon, original repo, workflow, registry, or external
+  service side effects.
+
+### Slice 1 PR #4 — Codex Round 1 closure (`R4-F1`, `R4-F2`) — HEAD `a3af4b937f37e2961466b024bea0c617e84bc111`
+
+Codex Round 1 reviewed exact head `2d6241d2460ecefd1ea2f5168bf6dd32b7c074a2`
+(`#issuecomment-7802067468`) and raised two P1 fail-closed findings, both
+closed via TDD red→green in commit
+`a3af4b937f37e2961466b024bea0c617e84bc111`:
+
+- **R4-F1 — hash-validated crash cleanup before any unlink.** `#cleanupCompactedLeftovers`
+  now passes `expectedHash` (the filename group hash) into `#parseRevisionText`
+  for the highest revision, verifies the full tombstone envelope and
+  `sha256(record.request_id) === groupHash`, then validates every lower group
+  member (same hash + same `request_id`) before collecting/unlinking any old
+  revision. Corrupt or hash-mismatched highest file throws `HitlStoreError`
+  `/corrupt/i` with zero deletions.
+  - Regression test `R4-F1 crash cleanup validates tombstone filename hash before unlinking valid lower revisions`:
+    valid `r000001` for `req_victim` + crafted `r000002` with
+    `record.request_id:"different_request"` and `status:"compacted"` →
+    `cancel("req_victim")` throws `corrupt`; `r000001` still exists with
+    byte-identical content, same inode and same mtime; crafted `r000002` remains.
+    (Verified RED before fix: lower revision deleted.)
+- **R4-F2 — legacy migration rev 1 post-link highest-revision re-scan.**
+  `#migrateWritePath` now publishes rev 1 through the unified
+  `#publishRevision(requestId, 1, record, stampMs)` path (temp + `linkSync` CAS
+  + mandatory post-link highest-revision/tombstone re-scan). On domination
+  migration fails closed with
+  `{ ok: false, reason: 'compacted' | 'revision_conflict', imported, skipped, legacy_found: true }`,
+  does not increment `imported`, leaves the tombstone intact, and writes no
+  `.migration-v2.json` success marker.
+  - Regression test `R4-F2 migration rev1 post-link re-scan fails closed when a higher tombstone dominates`:
+    injects a valid `r000002` `compacted` tombstone via `fs.linkSync` hook right
+    before migration links `r000001` → `migrate()` returns `{ok:false,
+    reason:'compacted', imported:0, ...}`, never `ok:true`/`imported:1`;
+    tombstone file intact (`revision:2`, `status:'compacted'`, matching
+    `req_legacy_dominated`); no `.migration-v2.json` marker; legacy file bytes
+    unchanged; reader `get` returns `null`. (Verified RED before fix:
+    `{ok:true, imported:1}`.)
+- **Round 1 verification (measured on `a3af4b9`):**
+  - `npm test`: `tests 509`, `pass 509`, `fail 0` (exit 0; 507 prior + 2 new
+    regression tests).
+  - `npm run check:leaks`: `check:leaks passed: 100 files scanned, 100 tracked, 0 findings`.
+  - `npm pack --dry-run --json`: `52` files, `0` entries under `specs/`.
+  - `loopx-flow doctor`: exit 0 (same non-blocking environment/branch-protection warnings).
+  - `loopx-flow pre-review --l0-only --json`: exit 0, `ok: true`,
+    `status: "passed"`, `violations: []`.
+  - `~/.loopx/registry.global.json` SHA-256 unchanged:
+    `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`.
+  - Changed files for Round 1: `src/hitl-store.mjs`,
+    `test/hitl-store-v2.test.mjs`, `docs/protocol.md`, `CHANGELOG.md`, this
+    evidence file; frozen `01`–`04` and files outside Slice 1 scope untouched.
+    Final PR head after this evidence commit is reported in `worker_done`.
 
 ## 3. Slice 2 — planned verification evidence (NOT_RUN)
 

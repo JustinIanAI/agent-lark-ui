@@ -101,6 +101,85 @@ withdrawn decisions could still be acted on, and a bridge crash during
   `invalidate_decision_card` / `cancel_decision_card` tools. Cross-process
   hot-sync now also covers the new lifecycle mutations.
 
+### Lock-free per-request atomic store — Slice 1 (`STORE_VERSION = 2`)
+
+**Why.** The v0.6.0 store kept all requests in one JSON file guarded by lock
+files and whole-file rewrites; a crash or stale lock could block writers, and
+concurrent lifecycle transitions raced on the same file. Revision slots per
+request make every state transition an immutable, kernel-atomic publish with
+fail-closed reconciliation and crash-safe subject supersede.
+
+**What.**
+
+- `HitlRequestStore` (`src/hitl-store.mjs`) now stores each request as
+  immutable revision files `<file>.d/r-<sha256(request_id)>.r<6-digit>.json`
+  (`STORE_VERSION = 2`, mode `0600`, dir `0700`) published with temp file +
+  `linkSync` CAS. Every publish performs a mandatory post-link highest-revision
+  re-scan: a dominated lower slot returns `{ ok: false, reason:
+  'compacted' | 'revision_conflict' }` and never `ok: true`. Normal active
+  lifecycle writes retain all revision slots (`r000001..r(k)`); corrupt or
+  mismatched revision files fail closed with `HitlStoreError` (`/corrupt/i`).
+- Removed all lock/reclaim/claim files and helpers. Processing reservations are
+  inline in each `processing` record with `lease_id`, `started_at`, and
+  `lease_expires_at` (`DEFAULT_PROCESSING_LEASE_MS = 120000`); stale leases can
+  be reclaimed by a CAS revision, active leases return `already_processing`, and
+  `commitResolved` / `rollbackPending` strictly fence on the current lease.
+- Subject supersede is register-first with `subject_generation`. A new subject
+  publishes unbound revision 1, allocates `s-<sha256(subject_id)>.g<6-digit>.json`
+  via temp + `linkSync`, and binds the generation on a later revision. Bound-only
+  `Gmax` ignores orphan/mismatched generation files; only records bound below
+  the chosen threshold are invalidated (`invalidated`, `superseded_by`).
+  Duplicate bound sends allocate no generation; duplicate unbound `r000001`
+  races converge on one rev2 winner, losers adopt `G_winner`, and generation
+  files are never pruned or reused. Crash-point retries (CP1/CP2/CP3) are
+  idempotent.
+- `get` / `list` / `getStatus` are pure-read zero-write (no directory, marker,
+  import, temp, or compaction writes). The legacy single-file v1 format remains
+  read-only-import compatible only and is never modified; the first write lazily
+  imports missing records as revision 1 with `execution: null` and writes a
+  non-authoritative `.migration-v2.json` marker. `migrate()` returns
+  `{ ok, imported, skipped, legacy_found }`. Corrupt legacy data fails closed
+  before any import.
+- Terminal-threshold compaction (`COMPACT_AFTER_RECORDS = 2000`) runs after a
+  successful write only when distinct revision groups exceed 2000 and
+  `terminalCount > 2000` (1500 pending + 1000 terminal does not compact).
+  `COMPACT_MIN_AGE_MS = 60000`; `resolved` additionally requires 24h
+  (`RESOLVED_COMPACT_MIN_AGE_MS = 86400000`). Candidates are re-verified before
+  publishing a `compacted` tombstone at the next revision; only after a
+  successful tombstone CAS are exact enumerated old slots `r000001..r<k>`
+  unlinked. EEXIST/higher-revision races abort without unlink; readers treat
+  tombstones as absent and mutations return `compacted`; lagging writers
+  recreating lower slots fail closed via the post-link re-scan. Orphan `.tmp-*`
+  files older than 10 minutes are removed on write paths only, and a one-time
+  crash cleanup unlinks enumerated revisions below a published tombstone.
+- Exports added in `src/index.mjs`: `COMPACTED_STATUS`, `COMPACT_AFTER_RECORDS`,
+  `COMPACT_MIN_AGE_MS`, `RESOLVED_COMPACT_MIN_AGE_MS`, `isDecisionResolved`,
+  alongside `STORE_VERSION = 2`, `HitlRequestStore`, `HitlStoreError`, and
+  `DEFAULT_PROCESSING_LEASE_MS`. `docs/protocol.md` §3 documents the layout,
+  algorithms, compaction fences, and clean-cutover/rollback runbook
+  (`README.md` intentionally unchanged for this slice).
+- Tests: added `test/hitl-store-v2.test.mjs` covering layout/sha256/case
+  collision/static no-lock invariants, EEXIST/post-link re-scan, child-process
+  beginProcessing and terminal-winner barriers, zero-write pure reads, lazy and
+  explicit migration, generation/CP1-CP3 and duplicate unbound races, bound-only
+  `Gmax`, mixed-threshold and eligibility compaction, re-verify/EEXIST/higher-rev
+  tombstone aborts, lagging writers, crash cleanup, modes, and kill-before-link
+  recovery; adapted baseline lock/layout tests accordingly.
+
+### Round 1 review hardening (R4-F1, R4-F2)
+
+- Crash-cleanup compaction now validates the full tombstone envelope plus the
+  filename-hash / `record.request_id` binding for the highest revision and
+  every lower member of the group before unlinking any old revision; a corrupt
+  or hash-mismatched tombstone fails closed `corrupt` with zero deletions.
+- Legacy migration rev 1 import now publishes through the unified
+  temp+`linkSync` path with the mandatory post-link highest-revision/tombstone
+  re-scan; a dominated import returns `{ ok: false, reason: 'compacted' |
+  'revision_conflict', imported, skipped, legacy_found: true }`, is never
+  counted as imported, leaves the tombstone intact, and writes no success
+  marker. Regression tests `R4-F1` / `R4-F2` added in
+  `test/hitl-store-v2.test.mjs`.
+
 ### `loopx-flow` v1.2.4 workflow onboarding (PR #1, `7bde8afe`)
 
 **Why.** The repository needed an explicit single-owner review workflow and

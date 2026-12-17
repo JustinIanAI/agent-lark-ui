@@ -359,32 +359,190 @@ serialization can never fail into `200672`.
 `messageId` and `chatId` are passed as adapter context rather than mixed into
 the generic payload. See §5 for the optional `orca-inbound` adapter.
 
-### Persistent request store
+### Persistent request store (lock-free per-request atomic store, `STORE_VERSION = 2`)
 
-`src/hitl-store.mjs` (`HitlRequestStore`) keeps a single JSON file (default
-`.runtime/hitl-requests.json`, override with `AGENT_HITL_STORE`). Writes are
-temp-file + `renameSync` atomic with mode `0600`. A corrupt store fails closed
-on startup instead of dropping state.
+`src/hitl-store.mjs` (`HitlRequestStore`) evolves the single JSON file
+(default `.runtime/hitl-requests.json`, override with `AGENT_HITL_STORE`) into
+an immutable, monotonic, per-request revision directory
+`<file>.d/` (mode `0700`). **No lock, reclaim, or claim files are ever
+created**; every cross-process mutation is a kernel-atomic `linkSync` CAS
+(`O_EXCL`, no-clobber) on a fresh revision slot.
 
-Because the resident bridge daemon and one-shot senders (`agent-lark-send`,
-custom producers) are separate processes sharing the same file, every store
-entry point (`get`/`list`/`register`/`resolve`/`beginProcessing`/
-`commitResolved`/`rollbackPending`/`markExpired`/`invalidate`/`cancel`/
-`invalidateSuperseded`/`reclaimStaleProcessing`) calls a hot-sync that stats
-the file (`ino`/`size`/`mtimeMs`). If the file was created or rewritten by
-another process, new `request_id`s are merged in. A local active `processing`
-reservation always wins; otherwise a terminal `resolved` record wins, and any
-remaining conflict resolves by newer `updated_at`. After each atomic persist the
-stat snapshot is refreshed so unchanged files cost only one `stat`.
+#### Revision layout and envelope
 
-Optional `DecisionRequest.subject_id` / `subject_revision` bind a card to an
-object revision (the `pr-review` template fills `pr:<repo>#<number>` and the PR
-`head_sha`). Sending a fresh revision calls `invalidateSuperseded(...)` to lock
-older pending revisions as `invalidated` and best-effort patch their cards.
-`invalidated` / `cancelled` records are terminal and never overwritten by
-`resolve`; a `resolved` record is never overwritten by `invalidate` or `cancel`.
+- Each request id maps to its own files named
+  `r-<sha256>.r<6-digit>.json` where `<sha256>` is the **lowercase hex sha256**
+  of the UTF-8 `request_id` (`r-<sha256>.r000001.json`, `r-<sha256>.r000002.json`,
+  …). Case-distinct ids (`aaa` vs `aaG`) therefore never collide, and one
+  request's files are never shared with another.
+- Every file is written to a fresh `.tmp-<pid>-<uuid>` (mode `0600`) and
+  published with `linkSync(temp, target)`; the temp is unlinked afterwards.
+  Final revision files are mode `0600`. `linkSync` is the CAS: an existing
+  `target` returns `EEXIST` without modifying it.
+- Envelope: `{ store_version: 2, revision, write_id, record }`. `write_id` is a
+  fresh per-write id; `record` is the normalized request record including
+  `status`, `processing`, `resolution`, `execution`, timestamps,
+  `subject_generation`, etc.
+- **Active lifecycle writes never delete prior revision slots.** Normal
+  transitions advance `r000001..r(k)` monotonically, so readers and lagging
+  writers can always reconcile against the highest revision. Only
+  tombstone-fenced compaction (§ below) unlinks exact enumerated old slots.
+- **Mandatory post-link highest-revision re-scan:** after `linkSync` succeeds,
+  the publisher re-reads the request's revision directory and requires
+  `maxRev === target`. If a higher revision exists — active (`revision_conflict`)
+  or a tombstone (`compacted`) — the publish returns `{ ok: false, reason }` and
+  never `ok: true`, even though this writer's lower file linked successfully.
+  The dominated lower file is inert because readers always select the highest
+  valid revision; a compacted tombstone hides it permanently.
+- On `EEXIST` (concurrent writer won the slot), the store re-reads the winning
+  state once and maps the result from that state (idempotent success, terminal
+  guard reason, `already_*`, etc.) or reports `conflict`; it never blindly
+  retries a stale payload.
 
-Record shape:
+#### Processing lease
+
+A `processing` record holds the reservation inline:
+`processing: { lease_id, operator_id, event_id, choice_id, choice_label, input_text, started_at, lease_expires_at }`
+with `lease_expires_at = started_at + processingLeaseMs` (default
+`DEFAULT_PROCESSING_LEASE_MS = 120000`). There is no separate claim/lock file.
+`beginProcessing` is a kernel CAS on the next revision: one concurrent caller
+wins; active leases return `already_processing`, while a stale lease (now past
+`lease_expires_at`) is taken over by publishing a new revision with a fresh
+lease. `commitResolved` / `rollbackPending` require the current lease id (strict
+fencing); legacy records without `lease_id` remain readable.
+
+#### Terminal guards
+
+Terminal statuses are `resolved`, `applied`, `failed`, `expired`,
+`invalidated`, `cancelled` (plus the compacted tombstone). The terminal guard
+runs **before** expiry or lease checks: `resolve` / `beginProcessing` /
+`commitResolved` / `rollbackPending` on a terminal record return the
+state-derived reason (`already_resolved`, `already_applied`, `already_failed`,
+`expired`, `invalidated`, `cancelled`); `markExpired` on `expired` returns
+`already_expired`; `invalidate` on `invalidated` and `cancel` on `cancelled`
+return an idempotent `{ ok: true }` no-op with zero writes. Other terminal
+statuses map per the same table. A compacted tombstone rejects every method
+with `{ ok: false, reason: 'compacted' }` and zero writes.
+
+#### Register-first subject supersede (`subject_generation` / bound-only `Gmax`)
+
+Requests may carry `subject_id` and `subject_revision` (for example
+`pr:<repo>#<number>` and `head_sha`). Sending a new revision uses
+**register-first** semantics:
+
+1. Publish revision 1 immediately with `subject_generation: null` (unbound).
+   The pending card exists before any generation bookkeeping, so a crash cannot
+   lose it.
+2. Allocate a generation by publishing a generation file
+   `s-<sha256(subject_id)>.g<6-digit>.json` (envelope `{ store_version: 2,
+   generation, subject_id, request_id, subject_revision, created_at }`) via
+   temp + `linkSync` (bounded retries on `EEXIST`), then bind it by publishing a
+   new revision whose `record.subject_generation = G` (retrying up to 3 times
+   if the record is still unbound). A duplicate send for an already-bound
+   request allocates **no** new generation: it returns idempotently bound to
+   the existing generation and only reconciles older bound generations.
+3. Compute **bound-only `Gmax`**: scan the subject's generation files and count
+   only those `g` whose referenced request's highest valid revision has
+   `record.subject_generation === g`. Orphan generation files (referencing an
+   unbound/missing request or a mismatched generation, e.g. crash between
+   generation allocation and bind) are ignored for `Gmax`.
+4. If `Gmax > chosen`, the chosen record self-invalidates (a later generation
+   is bound). Otherwise invalidate every same-subject pending/processing record
+   bound to a generation strictly `< threshold` (`Gmax` or `chosen`; unbound
+   `null`/missing generation treated as `0`). Never invalidate a record bound
+   `>= Gmax`; superseded entries report
+   `{ request_id, message_id, chat_id, request, record }`.
+5. **Generation files are never deleted, never pruned** and generation numbers
+   are never reused. Crash-recovery retries (CP1 unbound rev1, CP2 orphan
+   generation, CP3 bound rev2 with older pending cards) converge idempotently.
+   The duplicate unbound `r000001` race (multiple senders see unbound rev1 and
+   bind concurrently) has exactly one rev2 winner; losers adopt `G_winner` on
+   `EEXIST`/bind conflict without publishing another revision, and any orphan
+   generation files allocated by losers remain on disk untouched for bound-only
+   `Gmax` and future allocation numbering.
+
+#### Pure-read zero-write path and clean cutover migration
+
+- `get`, `list`, and `getStatus` are **pure-read zero-write**: they never
+  create directories, temp files, markers, imports, or compaction output. A
+  v2 store merges its highest revision files with the legacy single JSON file
+  read-only (revision files are authoritative; a compacted tombstone hides the
+  legacy record). Legacy-only records read as `execution: null`. On a
+  nonexistent store path, reads touch nothing.
+- The legacy v1 single-file parser remains **read-only-import compatible only**
+  (no v1 write path). Corrupt legacy or v2 data fails closed with
+  `HitlStoreError` (`/corrupt/i`) on read and before any write, never falling
+  back to lower revisions or dropping state.
+- The first **write** lazily migrates the legacy file at `<file>` (never
+  modifying it): each missing legacy request is imported as revision 1 with
+  `store_version: 2`, `revision: 1`, all fields preserved and `execution: null`;
+  ids that already have revision files are skipped. A non-authoritative marker
+  `.migration-v2.json` (`{ version: 2, legacy_fingerprint, imported_count,
+  completed_at }`) is written atomically via temp + `renameSync`; marker
+  failure or corruption never affects reads. `store.migrate()` performs this
+  explicitly and returns `{ ok: true, imported, skipped, legacy_found }`;
+  repeated calls are idempotent. Every imported rev 1 goes through the same
+  `linkSync` CAS and mandatory post-link highest-revision/tombstone re-scan as
+  normal publishes: if a higher revision or `compacted` tombstone dominates the
+  linked slot, migration fails closed with `{ ok: false, reason: 'compacted' |
+  'revision_conflict', imported, skipped, legacy_found: true }`, never counts
+  the dominated import as imported, leaves the tombstone intact, and writes no
+  success marker.
+- **Clean cutover runbook (no concurrent v1/v2 processes):**
+  1. Stop/drain: drain in-flight callbacks until `processing` is empty, then
+     stop the old bridge and any one-shot sender processes using the legacy
+     single-file store. On macOS restart via `launchctl kickstart -k` only
+     **after** drain; on Linux stop/restart the service unit after drain.
+  2. Upgrade to the v2 release and start the new bridge on the same store
+     path. Do **not** run old (v1 single-file writer) and new (v2 revision
+     store) processes concurrently against the same file; migration reads the
+     legacy file once and old writers would not see v2 revisions.
+  3. Perform one write (for example sending a card) or call `migrate()`; verify
+     `<file>.d/r-<sha256>.r000001.json` entries and `.migration-v2.json`
+     exist while the original legacy file is untouched (same bytes/inode/mtime).
+  4. Exercise one preview card round-trip before switching production traffic.
+- **Rollback / downgrade caveat:** revisions written by v2 (`<file>.d/`) are
+  not understood by pre-v2 builds. Rolling back to a pre-v2 release after
+  cutover requires first stopping all v2 processes and restoring the legacy
+  single file from backup (the v2 migration never mutates it, so the original
+  file remains the downgrade snapshot); do not point v1 at a live v2 store.
+
+#### Terminal-threshold tombstone-fenced compaction
+
+- After a successful write, if the number of distinct request revision groups
+  exceeds `COMPACT_AFTER_RECORDS = 2000` and the count of **terminal** records
+  (`terminalCount` over `resolved`, `applied`, `failed`, `expired`,
+  `invalidated`, `cancelled`) is `> 2000`, compaction removes at most
+  `excess = terminalCount - 2000` records. A mixed store of 1500 pending +
+  1000 terminal has `terminalCount = 1000` and does **not** compact.
+- Only records older than `COMPACT_MIN_AGE_MS = 60000` are eligible; `resolved`
+  additionally requires `age >= RESOLVED_COMPACT_MIN_AGE_MS = 86400000` (24h);
+  `applied`, `failed`, `invalidated`, `cancelled`, `expired` need only the 60s
+  grace. Candidates are chosen oldest `updated_at` first up to `excess`.
+- Each candidate is re-read before publishing: if its status, `updated_at`,
+  revision, or revision set changed since ranking, it is skipped (no
+  over-pruning). The compaction publishes a **tombstone** as the next revision
+  with `record = { request_id, status: 'compacted', compacted_at }` using the
+  same `linkSync` CAS and mandatory post-link re-scan. If a concurrent writer
+  won that slot (`EEXIST`) or a higher revision exists, compaction aborts with
+  no unlink. Only after a successful tombstone publish does it unlink the
+  exact enumerated old slots `r000001..r<k>` for that request id — never
+  wildcards, never generation files, never non-enumerated files, and the
+  tombstone itself is retained forever.
+- Readers treat a highest-revision `compacted` tombstone as absent: `get`
+  returns `null`, `list`/`getStatus` omit it, and every mutation returns
+  `{ ok: false, reason: 'compacted' }` with zero writes. A lagging writer that
+  recreates a lower slot (`<= k`) after unlink may win `linkSync`, but the
+  mandatory post-link re-scan sees the higher tombstone and fails closed
+  `compacted`. A one-time crash-cleanup scan on the next write path validates
+  the tombstone's full envelope AND filename hash / `record.request_id`
+  binding (and every lower group member) before unlinking any enumerated
+  revision `< tombstoneRev` when a crash occurred between the tombstone
+  publish and unlink; a corrupt or hash-mismatched highest file fails closed
+  `corrupt` with zero deletions. Orphan `.tmp-*` files older than 10 minutes are
+  removed only on the write path; pure reads ignore and never delete them.
+
+Record shape (same fields persisted inside revision envelopes):
 
 ```json
 {

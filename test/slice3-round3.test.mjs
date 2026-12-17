@@ -87,100 +87,6 @@ async function callTool(server, id, name, args) {
 }
 
 // ---------------------------------------------------------------------------
-// P1: stale lock reclaim race safety (inode/token ownership + reclaim lock)
-// ---------------------------------------------------------------------------
-
-test('P1 lock release never unlinks a replacement lock created by another process', (t) => {
-  const file = path.join(tmpDir(t), 'requests.json');
-  const lockPath = `${file}.lock`;
-  const store = new HitlRequestStore({ filePath: file });
-  let replacementIno = null;
-  const originalRename = fs.renameSync;
-  fs.renameSync = (...args) => {
-    if (args[1] === file && !replacementIno) {
-      try {
-        fs.unlinkSync(lockPath);
-      } catch {
-        // ignore
-      }
-      // Another writer just won O_EXCL and has not written its payload yet.
-      fs.writeFileSync(lockPath, '', 'utf8');
-      replacementIno = fs.statSync(lockPath).ino;
-    }
-    return originalRename(...args);
-  };
-  try {
-    store.register(normalized(), { message_id: 'om_r3', chat_id: 'oc_chat_r3' });
-  } finally {
-    fs.renameSync = originalRename;
-  }
-  assert.ok(replacementIno !== null);
-  assert.equal(fs.existsSync(lockPath), true);
-  assert.equal(fs.statSync(lockPath).ino, replacementIno);
-});
-
-test('P1 stale lock reclaim does not delete a fresh lock replacing the stale inode', (t) => {
-  const file = path.join(tmpDir(t), 'requests.json');
-  const lockPath = `${file}.lock`;
-  const reclaimPath = `${lockPath}.reclaim`;
-  fs.writeFileSync(
-    lockPath,
-    JSON.stringify({
-      pid: 999999,
-      token: 'stale-token',
-      acquired_at: '2020-01-01T00:00:00.000Z',
-    }),
-    'utf8',
-  );
-  const staleIno = fs.statSync(lockPath).ino;
-
-  const originalOpen = fs.openSync;
-  let mainAttempts = 0;
-  let replaced = false;
-  fs.openSync = (target, flags, mode) => {
-    const resolved = path.resolve(String(target));
-    if (resolved === lockPath && flags === 'wx') {
-      mainAttempts += 1;
-      if (mainAttempts === 2) {
-        // The fresh lock must still belong to its owner when we retry.
-        const current = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-        assert.equal(current.token, 'fresh-race-token');
-        fs.unlinkSync(lockPath);
-      }
-    } else if (resolved === reclaimPath && flags === 'wx' && !replaced) {
-      replaced = true;
-      fs.unlinkSync(lockPath);
-      fs.writeFileSync(
-        lockPath,
-        JSON.stringify({
-          pid: process.pid,
-          token: 'fresh-race-token',
-          acquired_at: new Date().toISOString(),
-        }),
-        'utf8',
-      );
-      const freshIno = fs.statSync(lockPath).ino;
-      assert.notEqual(freshIno, staleIno);
-    }
-    return originalOpen(target, flags, mode);
-  };
-  let result;
-  try {
-    result = new HitlRequestStore({ filePath: file }).register(normalized(), {
-      message_id: 'om_r3',
-      chat_id: 'oc_chat_r3',
-    });
-  } finally {
-    fs.openSync = originalOpen;
-  }
-  assert.equal(replaced, true);
-  assert.equal(result.ok, true);
-  assert.ok(mainAttempts >= 2);
-  assert.equal(fs.existsSync(lockPath), false);
-  assert.equal(fs.existsSync(reclaimPath), false);
-});
-
-// ---------------------------------------------------------------------------
 // P2-1: handleCardAction degrades safely on store lock/busy errors
 // ---------------------------------------------------------------------------
 
@@ -294,8 +200,8 @@ test('P2-3 sendDecisionRequest returns scrubbed partial result when store persis
       },
     },
   };
-  const originalRename = fs.renameSync;
-  fs.renameSync = () => {
+  const originalLink = fs.linkSync;
+  fs.linkSync = () => {
     const error = new Error(`persist failed while handling ${secret}`);
     error.code = 'EIO';
     throw error;
@@ -311,7 +217,7 @@ test('P2-3 sendDecisionRequest returns scrubbed partial result when store persis
       secrets: [secret],
     });
   } finally {
-    fs.renameSync = originalRename;
+    fs.linkSync = originalLink;
   }
   assert.equal(result.ok, false);
   assert.equal(result.persisted, false);
@@ -343,8 +249,8 @@ test('P2-3 MCP send_decision_card preserves partial result fields and scrubs sec
     client,
     storePath,
   });
-  const originalRename = fs.renameSync;
-  fs.renameSync = () => {
+  const originalLink = fs.linkSync;
+  fs.linkSync = () => {
     const error = new Error(`persist failed while handling ${secret}`);
     error.code = 'EIO';
     throw error;
@@ -362,7 +268,7 @@ test('P2-3 MCP send_decision_card preserves partial result fields and scrubs sec
       chat_id: 'oc_chat_r3',
     }));
   } finally {
-    fs.renameSync = originalRename;
+    fs.linkSync = originalLink;
   }
   assert.equal(payload.ok, false);
   assert.equal(payload.persisted, false);

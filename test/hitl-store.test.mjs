@@ -51,9 +51,15 @@ test('register persists a request across store instances', (t) => {
     'reject',
   ]);
 
-  const files = fs.readdirSync(path.dirname(file));
-  assert.deepEqual(files, ['requests.json']);
-  assert.doesNotThrow(() => JSON.parse(fs.readFileSync(file, 'utf8')));
+  const dirPath = path.join(path.dirname(file), `${path.basename(file)}.d`);
+  const files = fs.readdirSync(dirPath);
+  assert.equal(files.length, 1);
+  assert.match(files[0], /^r-[0-9a-f]{64}\.r000001\.json$/);
+  const envelope = JSON.parse(fs.readFileSync(path.join(dirPath, files[0]), 'utf8'));
+  assert.equal(envelope.store_version, 2);
+  assert.equal(envelope.revision, 1);
+  assert.equal(envelope.record.status, 'pending');
+  assert.equal(fs.existsSync(file), false);
 });
 
 test('register is idempotent for the same request_id', (t) => {
@@ -340,11 +346,11 @@ test('a daemon store sees requests registered later by another process', (t) => 
     message_id: 'om_daemon_2',
     chat_id: 'oc_cross_1',
   });
-  const onDisk = JSON.parse(fs.readFileSync(file, 'utf8'));
-  assert.deepEqual(Object.keys(onDisk.requests).sort(), [
-    'req_cross_proc_1',
-    'req_daemon_2',
-  ]);
+  const onDisk = new HitlRequestStore({ filePath: file, now });
+  assert.deepEqual(
+    onDisk.list().map((record) => record.request_id).sort(),
+    ['req_cross_proc_1', 'req_daemon_2'],
+  );
   assert.ok(storeSender.get('req_daemon_2'));
 });
 
@@ -384,9 +390,9 @@ test('disk hot-sync never erases an active local processing reservation', (t) =>
     { lease_id: daemonLease },
   );
   assert.equal(committed.ok, true);
-  const final = JSON.parse(fs.readFileSync(file, 'utf8')).requests;
-  assert.equal(final.req_store_1.status, 'resolved');
-  assert.equal(final.req_other_proc.status, 'pending');
+  const final = new HitlRequestStore({ filePath: file, now });
+  assert.equal(final.get('req_store_1').status, 'resolved');
+  assert.equal(final.get('req_other_proc').status, 'pending');
 });
 
 test('hot-sync picks up terminal resolutions written by the owning process', (t) => {

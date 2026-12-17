@@ -237,9 +237,15 @@ test('P1-2 beginProcessing issues a unique lease_id and fences commitResolved/ro
   assert.equal(wrongRollback.reason, 'lease_mismatch');
   assert.equal(store.get('req_r1').status, 'processing');
   assert.equal(store.get('req_r1').last_error, null);
+  const storeDir = `${file}.d`;
+  assert.ok(
+    fs
+      .readdirSync(storeDir)
+      .some((name) => /^r-[0-9a-f]{64}\.r000002\.json$/.test(name)),
+  );
   assert.equal(
-    JSON.parse(fs.readFileSync(file, 'utf8')).requests.req_r1.status,
-    'processing',
+    fs.readdirSync(storeDir).filter((name) => name.endsWith('.json')).length,
+    2,
   );
 
   const goodRollback = store.rollbackPending('req_r1', {
@@ -660,7 +666,7 @@ test('P2-3 lease boundary at now - started_at === lease is stale everywhere', (t
 // P2-4: atomic register + supersede in a single persist
 // ---------------------------------------------------------------------------
 
-test('P2-4 registerAndSupersede persists new record and superseded invalidations in one rename', (t) => {
+test('P2-4 registerAndSupersede persists new record and superseded invalidations as newer revisions', (t) => {
   const file = path.join(tmpDir(t), 'requests.json');
   const store = new HitlRequestStore({
     filePath: file,
@@ -683,27 +689,15 @@ test('P2-4 registerAndSupersede persists new record and superseded invalidations
     { message_id: 'om_same', chat_id: 'oc_chat_r1' },
   );
 
-  const originalRename = fs.renameSync;
-  let renames = 0;
-  fs.renameSync = (...args) => {
-    renames += 1;
-    return originalRename(...args);
-  };
-  let result;
-  try {
-    result = store.registerAndSupersede(
-      normalized({
-        request_id: 'req_new',
-        subject_id: 'pr:acme/service#7',
-        subject_revision: 'rev3',
-      }),
-      { message_id: 'om_new', chat_id: 'oc_chat_r1' },
-      { now: '2026-12-17T14:00:01.000Z' },
-    );
-  } finally {
-    fs.renameSync = originalRename;
-  }
-  assert.equal(renames, 1);
+  const result = store.registerAndSupersede(
+    normalized({
+      request_id: 'req_new',
+      subject_id: 'pr:acme/service#7',
+      subject_revision: 'rev3',
+    }),
+    { message_id: 'om_new', chat_id: 'oc_chat_r1' },
+    { now: '2026-12-17T14:00:01.000Z' },
+  );
   assert.equal(result.ok, true);
   assert.equal(result.created, true);
   assert.equal(result.record.status, 'pending');
@@ -714,15 +708,15 @@ test('P2-4 registerAndSupersede persists new record and superseded invalidations
   assert.equal(result.superseded[0].record.status, 'invalidated');
   assert.equal(result.superseded[0].message_id, 'om_old');
 
-  const disk = JSON.parse(fs.readFileSync(file, 'utf8')).requests;
-  assert.equal(disk.req_new.status, 'pending');
-  assert.equal(disk.req_old.status, 'invalidated');
-  assert.equal(disk.req_old.superseded_by, 'req_new');
-  assert.equal(disk.req_same.status, 'invalidated');
-  assert.equal(disk.req_same.superseded_by, 'req_new');
+  const disk = new HitlRequestStore({ filePath: file });
+  assert.equal(disk.get('req_new').status, 'pending');
+  assert.equal(disk.get('req_old').status, 'invalidated');
+  assert.equal(disk.get('req_old').superseded_by, 'req_new');
+  assert.equal(disk.get('req_same').status, 'invalidated');
+  assert.equal(disk.get('req_same').superseded_by, 'req_new');
 });
 
-test('P2-4 sendDecisionRequest uses a single atomic store persist when superseding', async (t) => {
+test('P2-4 sendDecisionRequest uses atomic revisions when superseding', async (t) => {
   const dir = tmpDir(t);
   const storePath = path.join(dir, 'store.json');
   const now = () => '2026-12-17T14:00:01.000Z';
@@ -747,35 +741,23 @@ test('P2-4 sendDecisionRequest uses a single atomic store persist when supersedi
       },
     },
   };
-  const originalRename = fs.renameSync;
-  let renames = 0;
-  fs.renameSync = (...args) => {
-    renames += 1;
-    return originalRename(...args);
-  };
-  let result;
-  try {
-    result = await sendDecisionRequest({
-      client,
-      request: normalized({
-        request_id: 'req_new',
-        subject_id: 'pr:acme/service#7',
-        subject_revision: 'rev2',
-      }),
-      chatId: 'oc_chat_r1',
-      storePath,
-      now,
-    });
-  } finally {
-    fs.renameSync = originalRename;
-  }
+  const result = await sendDecisionRequest({
+    client,
+    request: normalized({
+      request_id: 'req_new',
+      subject_id: 'pr:acme/service#7',
+      subject_revision: 'rev2',
+    }),
+    chatId: 'oc_chat_r1',
+    storePath,
+    now,
+  });
   assert.equal(result.ok, true);
   assert.deepEqual(result.superseded_request_ids, ['req_old']);
-  assert.equal(renames, 1);
   assert.equal(patched.length, 1);
-  const disk = JSON.parse(fs.readFileSync(storePath, 'utf8')).requests;
-  assert.equal(disk.req_new.status, 'pending');
-  assert.equal(disk.req_old.status, 'invalidated');
+  const disk = new HitlRequestStore({ filePath: storePath, now });
+  assert.equal(disk.get('req_new').status, 'pending');
+  assert.equal(disk.get('req_old').status, 'invalidated');
 });
 
 // ---------------------------------------------------------------------------

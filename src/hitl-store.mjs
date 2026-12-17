@@ -1,34 +1,55 @@
 /**
- * Durable, atomic request state for `agent_hitl_v1`.
+ * Lock-free, immutable per-request revision store for `agent_hitl_v1`.
  *
- * A single JSON file holds every decision request. Writes go to a sibling
- * temporary file and are renamed into place, so a crash can never leave a
- * half-written store. All mutations are synchronous, which makes
- * register/resolve atomic within the bridge process (Node's single thread).
+ * State lives under `<dirname(filePath)>/<basename(filePath)>.d/` as one
+ * immutable file per request revision:
+ * `r-<sha256_hex(request_id)>.r<6-digit-revision>.json`.
+ * Writers publish by hard-linking a complete, fully written temp file into
+ * place (`fs.linkSync`), which the kernel resolves atomically without
+ * clobbering an existing revision. There are no external lock files, no
+ * reclaim mutex and no claim files.
+ *
+ * Pure reads (`get`, `list`, `getStatus`) never write to disk: they merge the
+ * highest valid revision files with the read-only legacy single-file store in
+ * memory. Legacy import is lazy on write paths or via explicit `migrate()`.
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const STORE_VERSION = 1;
+export const STORE_VERSION = 2;
 export const DEFAULT_PROCESSING_LEASE_MS = 120_000;
-const COMPACT_AFTER_RECORDS = 2000;
+export const COMPACT_AFTER_RECORDS = 2000;
+export const COMPACT_MIN_AGE_MS = 60_000;
+export const RESOLVED_COMPACT_MIN_AGE_MS = 86_400_000;
+export const COMPACTED_STATUS = 'compacted';
+
 const TERMINAL_STATUSES = new Set([
   'resolved',
+  'applied',
+  'failed',
+  'expired',
+  'invalidated',
+  'cancelled',
+]);
+const COMPACTION_STATUSES = new Set([
+  'applied',
+  'failed',
   'invalidated',
   'cancelled',
   'expired',
+  'resolved',
 ]);
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
-const LOCK_RETRY_MS = 5;
-const LOCK_TIMEOUT_MS = 2000;
-const RELEASE_RECLAIM_TIMEOUT_MS = 500;
-const LOCK_STALE_MS = 10_000;
-const LOCK_SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
+const REVISION_FILE_RE = /^r-([0-9a-f]{64})\.r(\d{6})\.json$/;
+const SUBJECT_GEN_FILE_RE = /^s-([0-9a-f]{64})\.g(\d{6})\.json$/;
+const TMP_FILE_PREFIX = '.tmp-';
+const ORPHAN_TMP_MAX_AGE_MS = 10 * 60_000;
+const GENERATION_ALLOC_ATTEMPTS = 8;
 
-function sleepSync(ms) {
-  Atomics.wait(LOCK_SLEEP_ARRAY, 0, 0, ms);
+function sha256Hex(value) {
+  return createHash('sha256').update(String(value), 'utf8').digest('hex');
 }
 
 export class HitlStoreError extends Error {
@@ -97,32 +118,120 @@ function leaseIdFrom(options) {
   return undefined;
 }
 
-function statFingerprint(stat) {
-  return `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+function normalizeRecord(record) {
+  const next = structuredClone(record);
+  if (next.execution === undefined) next.execution = null;
+  if (next.processing === undefined) next.processing = null;
+  if (next.resolution === undefined) next.resolution = null;
+  return next;
+}
+
+function normalizeLegacyRecord(raw, key) {
+  const next = structuredClone(raw);
+  if (typeof next.request_id !== 'string' || next.request_id === '') {
+    next.request_id = key;
+  }
+  if (next.execution === undefined) next.execution = null;
+  return next;
+}
+
+function tempOwnerAlive(name) {
+  const match = /^\.tmp-(\d+)-/.exec(name);
+  if (!match) return false;
+  const pid = Number(match[1]);
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === 'EPERM';
+  }
+}
+
+function revisionPath(storeDir, requestId, revision) {
+  const hash = sha256Hex(requestId);
+  const padded = String(revision).padStart(6, '0');
+  return path.join(storeDir, `r-${hash}.r${padded}.json`);
+}
+
+function subjectGenPath(storeDir, subjectId, generation) {
+  const hash = sha256Hex(subjectId);
+  const padded = String(generation).padStart(6, '0');
+  return path.join(storeDir, `s-${hash}.g${padded}.json`);
+}
+
+function terminalGuard(method, record) {
+  if (!record || !TERMINAL_STATUSES.has(record.status)) return null;
+  const status = record.status;
+  const cloned = () => structuredClone(record);
+  if (method === 'invalidate' && status === 'invalidated') {
+    return { ok: true, record: cloned() };
+  }
+  if (method === 'cancel' && status === 'cancelled') {
+    return { ok: true, record: cloned() };
+  }
+  let reason;
+  if (method === 'markExpired' && status === 'expired') {
+    reason = 'already_expired';
+  } else if (status === 'resolved') {
+    reason = 'already_resolved';
+  } else if (status === 'applied') {
+    reason = 'already_applied';
+  } else if (status === 'failed') {
+    reason = 'already_failed';
+  } else {
+    reason = status;
+  }
+  return { ok: false, reason, record: cloned() };
+}
+
+export function isDecisionResolved(record) {
+  return Boolean(
+    record &&
+      (record.status === 'resolved' ||
+        record.status === 'applied' ||
+        record.status === 'failed'),
+  );
 }
 
 export class HitlRequestStore {
   #filePath;
+  #storeDirPath;
   #now;
   #processingLeaseMs;
-  #records = new Map();
-  #statSnapshot = null;
+  #memory = new Map();
+  #memoryGeneration = new Map();
+  #crashCleanupDone = false;
 
   /**
    * @param {object} [options]
    * @param {string|null} [options.filePath] null keeps an in-memory store
    * @param {() => (Date|string|number)} [options.now]
-   * @param {number} [options.processingLeaseMs] positive integer lease for processing reservations
+   * @param {number} [options.processingLeaseMs]
+   * @param {(text: string) => string} [options.scrubber]
    */
   constructor({
     filePath = null,
     now = () => new Date(),
     processingLeaseMs = DEFAULT_PROCESSING_LEASE_MS,
+    scrubber = null,
   } = {}) {
     this.#filePath = filePath ? path.resolve(filePath) : null;
+    this.#storeDirPath = this.#filePath
+      ? path.join(
+          path.dirname(this.#filePath),
+          `${path.basename(this.#filePath)}.d`,
+        )
+      : null;
     this.#now = now;
     this.#processingLeaseMs = validateLeaseMs(processingLeaseMs);
-    this.#load();
+    if (scrubber !== null && typeof scrubber !== 'function') {
+      throw new HitlStoreError('scrubber must be a function.');
+    }
+    if (this.#filePath) {
+      // Constructor is read-only, but a corrupt legacy store still fails closed.
+      this.#readLegacyFile();
+    }
   }
 
   get filePath() {
@@ -133,557 +242,353 @@ export class HitlRequestStore {
     return this.#processingLeaseMs;
   }
 
-  /**
-   * Synchronous, dependency-free cross-process write lock. Writers create a
-   * sibling `<store>.lock` with O_EXCL (`wx`) and retry briefly; a lock older
-   * than LOCK_STALE_MS (by mtime or recorded acquisition time) is reclaimed
-   * only under the shared `<lock>.reclaim` O_EXCL mutex. Both normal release
-   * and stale reclaim hold that mutex across their stat/inode/token check and
-   * unlink, so a successor process's fresh lock can never be deleted.
-   */
-  #tryCreateLockFile(lockPath) {
-    let fd;
+  // -------------------------------------------------------------------------
+  // Low-level read helpers (pure, zero writes)
+  // -------------------------------------------------------------------------
+
+  #readdirSafe(dir) {
     try {
-      fd = fs.openSync(lockPath, 'wx', 0o600);
+      return fs.readdirSync(dir);
     } catch (error) {
-      if (error?.code === 'EEXIST') return null;
-      throw new HitlStoreError(
-        `Unable to acquire HITL request store lock (${lockPath}).`,
-        { cause: error },
-      );
-    }
-    const token = randomUUID();
-    let ino;
-    try {
-      ino = fs.fstatSync(fd).ino;
-      const payload = JSON.stringify({
-        pid: process.pid,
-        token,
-        ino,
-        inode: ino,
-        acquired_at: new Date().toISOString(),
+      if (error?.code === 'ENOENT') return null;
+      throw new HitlStoreError(`Unable to read HITL store directory (${dir}).`, {
+        cause: error,
       });
-      fs.writeSync(fd, payload, null, 'utf8');
+    }
+  }
+
+  #readText(file) {
+    try {
+      return fs.readFileSync(file, 'utf8');
     } catch (error) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // ignore close failure
-      }
-      try {
-        fs.unlinkSync(lockPath);
-      } catch {
-        // ignore unlink failure
-      }
+      if (error?.code === 'ENOENT') return null;
+      throw new HitlStoreError(`Unable to read HITL store file (${file}).`, {
+        cause: error,
+      });
+    }
+  }
+
+  #readLegacyFile() {
+    if (!this.#filePath) return null;
+    let raw;
+    try {
+      raw = fs.readFileSync(this.#filePath, 'utf8');
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null;
       throw new HitlStoreError(
-        `Unable to initialize HITL request store lock (${lockPath}).`,
+        `Unable to read legacy HITL request store (${this.#filePath}).`,
         { cause: error },
       );
     }
-    try {
-      fs.closeSync(fd);
-    } catch {
-      // ignore close failure after the lock is recorded
-    }
-    return { lockPath, token, ino };
-  }
-
-  #readLockPayload(lockPath) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-      return parsed && typeof parsed === 'object' ? parsed : null;
-    } catch {
-      return null;
-    }
-  }
-
-  #isFileLockStale(lockPath, stat, nowMs = Date.now()) {
-    if (nowMs - stat.mtimeMs >= LOCK_STALE_MS) return true;
-    const parsed = this.#readLockPayload(lockPath);
-    if (!parsed) return false;
-    const raw = parsed.acquired_at ?? parsed.created_at ?? parsed.timestamp;
-    const acquired =
-      typeof raw === 'number' ? raw : Date.parse(String(raw ?? ''));
-    return Number.isFinite(acquired) && nowMs - acquired >= LOCK_STALE_MS;
-  }
-
-  /**
-   * true: owner pid is alive; false: process.kill(pid, 0) confirmed ESRCH;
-   * null: payload has no usable pid.
-   */
-  #lockOwnerIsAlive(lockPath) {
-    const parsed = this.#readLockPayload(lockPath);
-    if (!parsed) return null;
-    const pid = parsed.pid;
-    if (!Number.isInteger(pid) || pid <= 0) return null;
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch (error) {
-      if (error?.code === 'ESRCH') return false;
-      return true;
-    }
-  }
-
-  #unlinkOwnedLock(lock) {
-    if (!lock) return false;
     let parsed;
-    let stat;
     try {
-      parsed = JSON.parse(fs.readFileSync(lock.lockPath, 'utf8'));
-      stat = fs.statSync(lock.lockPath);
-    } catch {
-      // Missing or unreadable: never unlink a path we cannot prove we own.
-      return false;
-    }
-    if (stat.ino !== lock.ino || parsed?.token !== lock.token) return false;
-    try {
-      fs.unlinkSync(lock.lockPath);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  #tryClearStaleReclaimLock(reclaimPath) {
-    let stat;
-    try {
-      stat = fs.statSync(reclaimPath);
-    } catch {
-      return false;
-    }
-    if (!this.#isFileLockStale(reclaimPath, stat)) return false;
-    // Only reclaim a dead reclaim mutex on an explicit ESRCH for a valid pid.
-    if (this.#lockOwnerIsAlive(reclaimPath) !== false) return false;
-    const payload = this.#readLockPayload(reclaimPath);
-    const token = typeof payload?.token === 'string' ? payload.token : null;
-    let recheck;
-    try {
-      recheck = fs.statSync(reclaimPath);
-    } catch {
-      return false;
-    }
-    if (recheck.ino !== stat.ino) return false;
-    if (token !== null) {
-      const fresh = this.#readLockPayload(reclaimPath);
-      if ((typeof fresh?.token === 'string' ? fresh.token : null) !== token) {
-        return false;
-      }
-    }
-    try {
-      fs.unlinkSync(reclaimPath);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  #acquireReclaimLock(lockPath, timeoutMs = LOCK_TIMEOUT_MS) {
-    const reclaimPath = `${lockPath}.reclaim`;
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      const reclaimLock = this.#tryCreateLockFile(reclaimPath);
-      if (reclaimLock) return { ...reclaimLock, reclaim: true };
-      if (this.#tryClearStaleReclaimLock(reclaimPath)) continue;
-      if (Date.now() >= deadline) return null;
-      sleepSync(LOCK_RETRY_MS);
-    }
-  }
-
-  #acquireFileLock() {
-    fs.mkdirSync(path.dirname(this.#filePath), { recursive: true });
-    const lockPath = `${this.#filePath}.lock`;
-    const deadline = Date.now() + LOCK_TIMEOUT_MS;
-    for (;;) {
-      const lock = this.#tryCreateLockFile(lockPath);
-      if (lock) return lock;
-      if (this.#reclaimStaleFileLock(lockPath)) continue;
-      if (Date.now() >= deadline) {
-        throw new HitlStoreError(
-          `Timed out waiting for HITL request store lock (${lockPath}).`,
-        );
-      }
-      sleepSync(LOCK_RETRY_MS);
-    }
-  }
-
-  #reclaimStaleFileLock(lockPath) {
-    let initialStat;
-    try {
-      initialStat = fs.statSync(lockPath);
+      parsed = JSON.parse(raw);
     } catch (error) {
-      return error?.code === 'ENOENT';
-    }
-    if (!this.#isFileLockStale(lockPath, initialStat)) return false;
-    // Missing, empty, partial or non-positive-integer pids are never "dead":
-    // a freshly O_EXCL-created lock may not have written its payload yet.
-    if (this.#lockOwnerIsAlive(lockPath) !== false) return false;
-    const observedIno = initialStat.ino;
-    const initialPayload = this.#readLockPayload(lockPath);
-    const observedToken =
-      typeof initialPayload?.token === 'string' ? initialPayload.token : null;
-
-    const reclaimLock = this.#acquireReclaimLock(lockPath, 0);
-    if (!reclaimLock) return false;
-
-    try {
-      let freshStat;
-      try {
-        freshStat = fs.statSync(lockPath);
-      } catch (error) {
-        return error?.code === 'ENOENT';
-      }
-      if (freshStat.ino !== observedIno) return false;
-      if (!this.#isFileLockStale(lockPath, freshStat)) return false;
-      if (this.#lockOwnerIsAlive(lockPath) !== false) return false;
-      if (observedToken !== null) {
-        const freshPayload = this.#readLockPayload(lockPath);
-        const freshToken =
-          typeof freshPayload?.token === 'string' ? freshPayload.token : null;
-        if (freshToken !== observedToken) return false;
-      }
-      try {
-        fs.unlinkSync(lockPath);
-        return true;
-      } catch (error) {
-        return error?.code === 'ENOENT';
-      }
-    } finally {
-      this.#unlinkOwnedLock(reclaimLock);
-    }
-  }
-
-  #releaseFileLock(lock) {
-    if (!lock) return;
-    if (lock.reclaim) {
-      this.#unlinkOwnedLock(lock);
-      return;
-    }
-    let reclaimLock = null;
-    try {
-      // Retry briefly for the shared reclaim mutex; a dead expired .reclaim
-      // owned by a confirmed ESRCH pid is reclaimed by #acquireReclaimLock.
-      reclaimLock = this.#acquireReclaimLock(
-        lock.lockPath,
-        RELEASE_RECLAIM_TIMEOUT_MS,
+      throw new HitlStoreError(
+        `HITL request store is corrupt (${this.#filePath}); refusing to read.`,
+        { cause: error },
       );
-    } catch {
-      reclaimLock = null;
     }
-    if (!reclaimLock) {
-      // If .reclaim remains unavailable after bounded retries (external
-      // anomaly), still release our own main lock after verifying that its
-      // inode and token still match this acquisition. Never throw from a
-      // finally release path and never leave a live process self-deadlocked.
-      this.#unlinkOwnedLock(lock);
-      return;
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !parsed.requests ||
+      typeof parsed.requests !== 'object' ||
+      Array.isArray(parsed.requests)
+    ) {
+      throw new HitlStoreError(
+        `HITL request store is corrupt (${this.#filePath}); expected {"requests": {...}}.`,
+      );
     }
-    try {
-      this.#unlinkOwnedLock(lock);
-    } finally {
-      this.#unlinkOwnedLock(reclaimLock);
-    }
-  }
-
-  /**
-   * Run a write operation as a single critical section:
-   * lock -> #syncFromDisk(now) -> snapshot -> mutate/persist -> unlock.
-   * If persistence throws, the in-memory map and stat snapshot are restored so
-   * memory never diverges from the unchanged on-disk store.
-   */
-  #withWriteLock(now, fn) {
-    const run = () => {
-      const operationNow = now ?? this.#now();
-      this.#syncFromDisk(operationNow);
-      const snapshot = new Map();
-      for (const [requestId, record] of this.#records.entries()) {
-        snapshot.set(requestId, structuredClone(record));
-      }
-      const statSnapshot = this.#statSnapshot;
-      try {
-        return fn(operationNow);
-      } catch (error) {
-        this.#records = snapshot;
-        this.#statSnapshot = statSnapshot;
-        throw error;
-      }
+    return {
+      raw,
+      fingerprint: sha256Hex(raw),
+      requests: parsed.requests,
     };
-    if (!this.#filePath) return run();
-    const lock = this.#acquireFileLock();
-    try {
-      return run();
-    } finally {
-      this.#releaseFileLock(lock);
-    }
   }
 
-  #leaseMatches(record, expectedLeaseId) {
-    const currentLeaseId = record?.processing?.lease_id;
-    if (currentLeaseId !== undefined && currentLeaseId !== null) {
-      return expectedLeaseId === currentLeaseId;
-    }
-    // Historical v0.5.1 records have no lease_id; only omission is accepted.
-    return expectedLeaseId === undefined;
-  }
-
-  #parseStore(text) {
+  #parseRevisionText(text, file, { expectedHash, expectedRevision, requestedId }) {
     let parsed;
     try {
       parsed = JSON.parse(text);
     } catch (error) {
       throw new HitlStoreError(
-        `HITL request store is corrupt (${this.#filePath}); refusing to start.`,
+        `HITL revision file is corrupt (${file}); refusing to read.`,
         { cause: error },
       );
     }
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.requests !== 'object') {
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      parsed.store_version !== STORE_VERSION ||
+      !Number.isInteger(parsed.revision) ||
+      parsed.revision < 1 ||
+      typeof parsed.write_id !== 'string' ||
+      parsed.write_id === '' ||
+      !parsed.record ||
+      typeof parsed.record !== 'object' ||
+      typeof parsed.record.request_id !== 'string' ||
+      parsed.record.request_id === '' ||
+      typeof parsed.record.status !== 'string' ||
+      parsed.record.status === ''
+    ) {
       throw new HitlStoreError(
-        `HITL request store is corrupt (${this.#filePath}); expected {"requests": {...}}.`,
+        `HITL revision file is corrupt (${file}); invalid envelope.`,
       );
     }
-    return parsed.requests;
-  }
-
-  #load() {
-    if (!this.#filePath) return;
-    let stat;
-    try {
-      stat = fs.statSync(this.#filePath);
-    } catch (error) {
-      if (error?.code === 'ENOENT') return;
-      throw error;
-    }
-    const requests = this.#parseStore(fs.readFileSync(this.#filePath, 'utf8'));
-    for (const [requestId, record] of Object.entries(requests)) {
-      if (!record || typeof record !== 'object') continue;
-      this.#records.set(requestId, record);
-    }
-    this.#statSnapshot = statFingerprint(stat);
-  }
-
-  /**
-   * Hot-sync the in-memory map with the shared store file.
-   *
-   * The bridge daemon and one-shot senders (agent-lark-send CLI, custom producers)
-   * each hold a store instance pointing at the same file. A cheap stat check
-   * (inode/size/mtime) skips I/O when nothing changed; when the file was
-   * created or rewritten by another process, new request_ids are merged in.
-   * A local processing reservation that is still within its lease wins over
-   * non-terminal disk state so a background delivery cannot lose its claim;
-   * however terminal disk states (resolved/invalidated/cancelled/expired) and
-   * expired local processing leases always adopt the disk record. Remaining
-   * conflicts resolve by terminal precedence and newer `updated_at`.
-   */
-  #syncFromDisk(now = this.#now()) {
-    if (!this.#filePath) return;
-    let stat;
-    try {
-      stat = fs.statSync(this.#filePath);
-    } catch (error) {
-      if (error?.code === 'ENOENT') return;
+    if (parsed.revision !== expectedRevision) {
       throw new HitlStoreError(
-        `Unable to stat HITL request store (${this.#filePath}).`,
-        { cause: error },
+        `HITL revision file is corrupt (${file}); revision mismatch.`,
       );
     }
-    const fingerprint = statFingerprint(stat);
-    if (fingerprint === this.#statSnapshot) return;
-
-    let requests;
-    try {
-      requests = this.#parseStore(fs.readFileSync(this.#filePath, 'utf8'));
-    } catch (error) {
-      if (error instanceof HitlStoreError) throw error;
+    const actualHash = sha256Hex(parsed.record.request_id);
+    if (expectedHash && actualHash !== expectedHash) {
       throw new HitlStoreError(
-        `HITL request store is corrupt (${this.#filePath}); refusing to sync.`,
-        { cause: error },
+        `HITL revision file is corrupt (${file}); request_id hash mismatch.`,
       );
     }
-
-    const merged = new Map(this.#records);
-    for (const [requestId, diskRecord] of Object.entries(requests)) {
-      if (!diskRecord || typeof diskRecord !== 'object') continue;
-      const local = merged.get(requestId);
-      if (!local) {
-        merged.set(requestId, diskRecord);
-        continue;
-      }
-      const diskTerminal = TERMINAL_STATUSES.has(diskRecord.status);
-      if (local.status === 'processing') {
-        if (diskTerminal || this.isProcessingStale(local, now)) {
-          merged.set(requestId, diskRecord);
-        }
-        continue;
-      }
-      const localTerminal = TERMINAL_STATUSES.has(local.status);
-      if (localTerminal !== diskTerminal) {
-        if (diskTerminal) merged.set(requestId, diskRecord);
-        continue;
-      }
-      const diskMs = isoMs(diskRecord.updated_at, -Infinity);
-      const localMs = isoMs(local.updated_at, -Infinity);
-      if (diskMs >= localMs) merged.set(requestId, diskRecord);
+    if (requestedId !== undefined && parsed.record.request_id !== requestedId) {
+      throw new HitlStoreError(
+        `HITL revision file is corrupt (${file}); request_id mismatch.`,
+      );
     }
-    this.#records = merged;
-    this.#statSnapshot = fingerprint;
-  }
-
-  #persist() {
-    if (!this.#filePath) return;
-    const directory = path.dirname(this.#filePath);
-    fs.mkdirSync(directory, { recursive: true });
-    const payload = {
-      version: STORE_VERSION,
-      updated_at: nowIso(this.#now()),
-      requests: Object.fromEntries(
-        [...this.#records.entries()].sort(([left], [right]) =>
-          left.localeCompare(right),
-        ),
-      ),
+    return {
+      revision: parsed.revision,
+      writeId: parsed.write_id,
+      record: parsed.record,
     };
-    const temporary = `${this.#filePath}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-      fs.writeFileSync(temporary, `${JSON.stringify(payload, null, 2)}\n`, {
-        encoding: 'utf8',
-        mode: 0o600,
+  }
+
+  #readRevisionEntriesForRequest(requestId) {
+    const hash = sha256Hex(requestId);
+    const dir = this.#storeDirPath;
+    const names = this.#readdirSafe(dir);
+    if (!names) return { hash, entries: [] };
+    const matched = [];
+    for (const name of names) {
+      const match = REVISION_FILE_RE.exec(name);
+      if (!match || match[1] !== hash) continue;
+      matched.push({ name, revision: Number(match[2]) });
+    }
+    matched.sort((a, b) => a.revision - b.revision);
+    const entries = [];
+    for (const item of matched) {
+      const file = path.join(dir, item.name);
+      const text = this.#readText(file);
+      if (text === null) continue;
+      const parsed = this.#parseRevisionText(text, file, {
+        expectedHash: hash,
+        expectedRevision: item.revision,
+        requestedId: requestId,
       });
-      fs.renameSync(temporary, this.#filePath);
-    } catch (error) {
-      try {
-        fs.unlinkSync(temporary);
-      } catch {
-        // ignore temporary cleanup failure
-      }
-      throw error;
+      entries.push({ ...parsed, file });
     }
-    try {
-      this.#statSnapshot = statFingerprint(fs.statSync(this.#filePath));
-    } catch {
-      this.#statSnapshot = null;
+    return { hash, entries };
+  }
+
+  #readAllRevisionGroups() {
+    const dir = this.#storeDirPath;
+    const names = this.#readdirSafe(dir);
+    const groups = new Map();
+    if (!names) return new Map();
+    for (const name of names) {
+      if (name.startsWith(TMP_FILE_PREFIX)) continue;
+      const match = REVISION_FILE_RE.exec(name);
+      if (!match) continue;
+      const hash = match[1];
+      if (!groups.has(hash)) groups.set(hash, []);
+      groups.get(hash).push({ name, revision: Number(match[2]) });
     }
-    this.#compactIfNeeded();
-  }
-
-  #compactIfNeeded() {
-    if (this.#records.size <= COMPACT_AFTER_RECORDS) return;
-    const ordered = [...this.#records.entries()].sort(
-      ([, left], [, right]) =>
-        isoMs(right.created_at, 0) - isoMs(left.created_at, 0),
-    );
-    const keep = ordered.slice(0, COMPACT_AFTER_RECORDS);
-    this.#records = new Map(keep);
-  }
-
-  /**
-   * Record a freshly sent request. Re-registering the same request_id is
-   * idempotent and never overwrites an existing message_id or resolution.
-   *
-   * @param {object} request normalized DecisionRequest
-   * @param {{message_id?: string, chat_id?: string, created_at?: string}} [meta]
-   */
-  register(request, meta = {}, options = {}) {
-    return this.#withWriteLock(options?.now, () => {
-      const requestId = request?.request_id;
-      if (typeof requestId !== 'string' || requestId === '') {
-        throw new HitlStoreError('register requires a request with a request_id.');
-      }
-      const existing = this.#records.get(requestId);
-      if (existing) return { ok: true, created: false, record: existing };
-
-      const createdAt = meta.created_at ? nowIso(meta.created_at) : nowIso(this.#now());
-      const record = {
-        request_id: requestId,
-        status: 'pending',
-        request,
-        message_id: meta.message_id ?? null,
-        chat_id: meta.chat_id ?? null,
-        created_at: createdAt,
-        expires_at: request.expires_at ?? null,
-        resolution: null,
-        updated_at: createdAt,
-      };
-      this.#records.set(requestId, record);
-      this.#persist();
-      return { ok: true, created: true, record };
-    });
-  }
-
-  /**
-   * Atomically register a new request and invalidate older pending revisions
-   * of the same subject in a single persist (one temp-file rename). Prevents a
-   * crash between the two writes from leaving two pending cards for one subject.
-   *
-   * @param {object} request normalized DecisionRequest
-   * @param {{message_id?: string, chat_id?: string, created_at?: string}} [meta]
-   * @param {{now?: Date|string|number, reason?: string}} [options]
-   * @returns {{ok: boolean, created: boolean, record: object, superseded: object[]}}
-   */
-  registerAndSupersede(request, meta = {}, options = {}) {
-    const { now, reason } = options ?? {};
-    return this.#withWriteLock(now, () => {
-      const requestId = request?.request_id;
-      if (typeof requestId !== 'string' || requestId === '') {
-        throw new HitlStoreError('register requires a request with a request_id.');
-      }
-      const existing = this.#records.get(requestId);
-      if (existing) {
-        return {
-          ok: true,
-          created: false,
-          record: existing,
-          superseded: [],
-        };
-      }
-      const createdAt = meta.created_at
-        ? nowIso(meta.created_at)
-        : nowIso(this.#now());
-      const at = now ?? createdAt;
-      const reasonValue = cleanSingleLine(reason, 'reason', '对象版本已更新');
-      const subject = cleanSingleLine(
-        request.subject_id,
-        'subject_id',
-      );
-      const revision = cleanSingleLine(
-        request.subject_revision,
-        'subject_revision',
-      );
-      let superseded = [];
-      if (subject !== null && revision !== null) {
-        superseded = this.#applySuperseding({
-          subject,
-          revision,
-          supersededBy: requestId,
-          reason: reasonValue,
-          atIso: nowIso(at),
-          excludeId: requestId,
+    const result = new Map();
+    for (const [hash, files] of groups.entries()) {
+      files.sort((a, b) => a.revision - b.revision);
+      const entries = [];
+      for (const item of files) {
+        const file = path.join(dir, item.name);
+        const text = this.#readText(file);
+        if (text === null) continue;
+        const parsed = this.#parseRevisionText(text, file, {
+          expectedHash: hash,
+          expectedRevision: item.revision,
         });
+        entries.push({ ...parsed, file });
       }
-      const record = {
-        request_id: requestId,
-        status: 'pending',
-        request,
-        message_id: meta.message_id ?? null,
-        chat_id: meta.chat_id ?? null,
-        created_at: createdAt,
-        expires_at: request.expires_at ?? null,
-        resolution: null,
-        updated_at: createdAt,
-      };
-      this.#records.set(requestId, record);
-      this.#persist();
-      return { ok: true, created: true, record, superseded };
-    });
+      if (entries.length === 0) continue;
+      const highest = entries[entries.length - 1];
+      const id = highest.record.request_id;
+      for (const entry of entries) {
+        if (entry.record.request_id !== id) {
+          throw new HitlStoreError(
+            `HITL revision file is corrupt (${entry.file}); mixed request_id in group.`,
+          );
+        }
+      }
+      const compacted = highest.record.status === COMPACTED_STATUS;
+      result.set(id, {
+        found: true,
+        compacted,
+        revision: highest.revision,
+        record: compacted ? null : highest.record,
+        tombstone: compacted ? highest.record : null,
+        revisionSet: entries.map((entry) => entry.revision),
+      });
+    }
+    return result;
   }
+
+  #readMemoryState(requestId) {
+    const entry = this.#memory.get(requestId);
+    if (!entry) {
+      return {
+        found: false,
+        compacted: false,
+        revision: 0,
+        record: null,
+        revisionSet: [],
+      };
+    }
+    const compacted = entry.record.status === COMPACTED_STATUS;
+    return {
+      found: true,
+      compacted,
+      revision: entry.revision,
+      record: compacted ? null : structuredClone(entry.record),
+      tombstone: compacted ? structuredClone(entry.record) : null,
+      revisionSet: [entry.revision],
+    };
+  }
+
+  #readState(requestId) {
+    if (!this.#filePath) return this.#readMemoryState(requestId);
+    const { entries } = this.#readRevisionEntriesForRequest(requestId);
+    if (entries.length === 0) {
+      return {
+        found: false,
+        compacted: false,
+        revision: 0,
+        record: null,
+        revisionSet: [],
+      };
+    }
+    const highest = entries[entries.length - 1];
+    const compacted = highest.record.status === COMPACTED_STATUS;
+    return {
+      found: true,
+      compacted,
+      revision: highest.revision,
+      record: compacted ? null : highest.record,
+      tombstone: compacted ? highest.record : null,
+      revisionSet: entries.map((entry) => entry.revision),
+    };
+  }
+
+  #readAllActiveStates() {
+    if (!this.#filePath) {
+      const map = new Map();
+      for (const [id] of this.#memory.entries()) {
+        const state = this.#readMemoryState(id);
+        if (state.found && !state.compacted) map.set(id, state);
+      }
+      return map;
+    }
+    const all = this.#readAllRevisionGroups();
+    const map = new Map();
+    for (const [id, state] of all.entries()) {
+      if (!state.compacted) map.set(id, state);
+    }
+    return map;
+  }
+
+  #mergedReadMap() {
+    if (!this.#filePath) {
+      const map = new Map();
+      for (const [id] of this.#memory.entries()) {
+        const state = this.#readMemoryState(id);
+        if (state.found && !state.compacted) {
+          map.set(id, normalizeRecord(state.record));
+        }
+      }
+      return map;
+    }
+    const revisions = this.#readAllRevisionGroups();
+    const merged = new Map();
+    for (const [id, state] of revisions.entries()) {
+      if (state.compacted) continue;
+      merged.set(id, normalizeRecord(state.record));
+    }
+    const legacy = this.#readLegacyFile();
+    if (legacy) {
+      for (const [id, raw] of Object.entries(legacy.requests)) {
+        if (revisions.has(id)) continue;
+        if (!raw || typeof raw !== 'object') continue;
+        merged.set(id, normalizeLegacyRecord(raw, id));
+      }
+    }
+    return merged;
+  }
+
+  // -------------------------------------------------------------------------
+  // Pure-read public API (zero disk writes)
+  // -------------------------------------------------------------------------
 
   get(requestId) {
-    this.#syncFromDisk(this.#now());
-    const record = this.#records.get(requestId);
-    return record ? structuredClone(record) : null;
+    if (typeof requestId !== 'string' || requestId === '') return null;
+    if (!this.#filePath) {
+      const state = this.#readMemoryState(requestId);
+      return state.found && !state.compacted
+        ? normalizeRecord(state.record)
+        : null;
+    }
+    const state = this.#readState(requestId);
+    const legacy = this.#readLegacyFile();
+    if (state.compacted) return null;
+    if (state.found) return normalizeRecord(state.record);
+    if (!legacy) return null;
+    const raw = legacy.requests[requestId];
+    if (!raw || typeof raw !== 'object') return null;
+    return normalizeLegacyRecord(raw, requestId);
   }
 
   list() {
-    this.#syncFromDisk(this.#now());
-    return [...this.#records.values()].map((record) => structuredClone(record));
+    const merged = this.#mergedReadMap();
+    return [...merged.entries()]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([, record]) => record);
+  }
+
+  getStatus(requestId) {
+    const record =
+      typeof requestId === 'string' && requestId !== ''
+        ? this.get(requestId)
+        : null;
+    if (!record) {
+      return {
+        found: false,
+        request_id: requestId ?? null,
+        status: null,
+        decision_resolved: false,
+        resolution: null,
+        execution: null,
+        message_id: null,
+        chat_id: null,
+        created_at: null,
+        expires_at: null,
+        updated_at: null,
+      };
+    }
+    return {
+      found: true,
+      request_id: record.request_id,
+      status: record.status,
+      decision_resolved: isDecisionResolved(record),
+      resolution: record.resolution ?? null,
+      execution: record.execution ?? null,
+      message_id: record.message_id ?? null,
+      chat_id: record.chat_id ?? null,
+      created_at: record.created_at ?? null,
+      expires_at: record.expires_at ?? null,
+      updated_at: record.updated_at ?? null,
+    };
   }
 
   /**
@@ -699,200 +604,1323 @@ export class HitlRequestStore {
     return expiresAt <= isoMs(now, Date.now());
   }
 
-  /**
-   * Idempotent pending -> resolved (or pending -> expired) transition.
-   *
-   * @param {string} requestId
-   * @param {object} resolution
-   * @returns {{ok: boolean, reason?: string, record: object|null}}
-   */
-  resolve(requestId, resolution, now = this.#now()) {
-    return this.#withWriteLock(now, (operationNow) => {
-      const record = this.#records.get(requestId);
-      if (!record) return { ok: false, reason: 'not_found', record: null };
-
-      if (record.status === 'resolved') {
-        return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
-      }
-      if (record.status === 'invalidated' || record.status === 'cancelled') {
-        return { ok: false, reason: record.status, record: structuredClone(record) };
-      }
-
-      if (this.isExpired(record, operationNow)) {
-        if (record.status !== 'expired') {
-          record.status = 'expired';
-          record.expired_reason = 'expires_at passed before resolution';
-          record.updated_at = nowIso(operationNow);
-          this.#persist();
-        }
-        return { ok: false, reason: 'expired', record: structuredClone(record) };
-      }
-
-      record.status = 'resolved';
-      record.resolution = resolution ?? null;
-      record.updated_at = nowIso(operationNow);
-      this.#persist();
-      return { ok: true, record: structuredClone(record) };
-    });
+  #isStaleInternal(record, nowValue, leaseOverride) {
+    if (!record || typeof record !== 'object') return false;
+    if (record.status !== 'processing') return false;
+    const nowMs = isoMs(nowValue, Date.now());
+    if (!Number.isFinite(nowMs)) return true;
+    if (leaseOverride !== undefined) {
+      const lease = validateLeaseMs(leaseOverride);
+      const startedAt = isoMs(record.processing?.started_at);
+      if (!Number.isFinite(startedAt)) return true;
+      return nowMs - startedAt >= lease;
+    }
+    const leaseExpires = isoMs(record.processing?.lease_expires_at);
+    if (Number.isFinite(leaseExpires)) return nowMs >= leaseExpires;
+    const startedAt = isoMs(record.processing?.started_at);
+    if (!Number.isFinite(startedAt)) return true;
+    return nowMs - startedAt >= this.#processingLeaseMs;
   }
 
   /**
    * A `processing` record is stale when its reservation lease has expired or
-   * its `started_at` is missing/invalid (e.g. after a bridge crash/restart).
-   *
-   * @param {object|null} record
-   * @param {Date|string|number} [now]
-   * @param {number} [leaseMs]
+   * its bounds are missing/invalid. Explicit `leaseMs` overrides the stored
+   * `lease_expires_at` for legacy callers.
    */
-  isProcessingStale(
-    record,
-    now = this.#now(),
-    leaseMs = this.#processingLeaseMs,
-  ) {
-    const lease = validateLeaseMs(leaseMs);
-    if (!record || typeof record !== 'object') return false;
-    if (record.status !== 'processing') return false;
-    const startedAt = isoMs(record.processing?.started_at);
-    if (!Number.isFinite(startedAt)) return true;
-    const nowMs = isoMs(now, Date.now());
-    if (!Number.isFinite(nowMs)) return true;
-    return nowMs - startedAt >= lease;
+  isProcessingStale(record, now = this.#now(), leaseMs) {
+    if (leaseMs === undefined) return this.#isStaleInternal(record, now);
+    return this.#isStaleInternal(record, now, leaseMs);
+  }
+
+  // -------------------------------------------------------------------------
+  // Write-path helpers
+  // -------------------------------------------------------------------------
+
+  #ensureStoreDir() {
+    fs.mkdirSync(this.#storeDirPath, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(this.#storeDirPath, 0o700);
+    } catch {
+      // best effort mode hardening
+    }
+  }
+
+  #writeTempFile(text, stampMs = null) {
+    this.#ensureStoreDir();
+    const temp = path.join(
+      this.#storeDirPath,
+      `${TMP_FILE_PREFIX}${process.pid}-${randomUUID()}`,
+    );
+    let fd = null;
+    try {
+      fd = fs.openSync(temp, 'wx', 0o600);
+      fs.writeFileSync(fd, text, 'utf8');
+      fs.closeSync(fd);
+      fd = null;
+      if (Number.isFinite(stampMs)) {
+        try {
+          const at = new Date(stampMs);
+          fs.utimesSync(temp, at, at);
+        } catch {
+          // best-effort logical mtime stamp for orphan-temp age checks
+        }
+      }
+      return temp;
+    } catch (error) {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // ignore close failure
+        }
+      }
+      try {
+        fs.unlinkSync(temp);
+      } catch {
+        // ignore cleanup failure
+      }
+      throw new HitlStoreError(
+        `Unable to write HITL store temp file (${temp}): ${error?.message ?? error}`,
+        { cause: error },
+      );
+    }
+  }
+
+  #publishRevision(requestId, nextRevision, nextRecord, stampMs = null) {
+    if (!this.#filePath) {
+      this.#memory.set(requestId, {
+        revision: nextRevision,
+        record: structuredClone(nextRecord),
+      });
+      return { ok: true, revision: nextRevision };
+    }
+    const target = revisionPath(this.#storeDirPath, requestId, nextRevision);
+    const envelope = {
+      store_version: STORE_VERSION,
+      revision: nextRevision,
+      write_id: randomUUID(),
+      record: nextRecord,
+    };
+    const temp = this.#writeTempFile(JSON.stringify(envelope), stampMs);
+    try {
+      fs.linkSync(temp, target);
+    } catch (error) {
+      try {
+        fs.unlinkSync(temp);
+      } catch {
+        // ignore temp cleanup failure
+      }
+      if (error?.code === 'EEXIST') return { ok: false, conflict: true };
+      throw new HitlStoreError(
+        `Unable to publish HITL revision (${target}): ${error?.message ?? error}`,
+        { cause: error },
+      );
+    }
+    try {
+      fs.unlinkSync(temp);
+    } catch {
+      // ignore temp cleanup failure
+    }
+    // Mandatory post-link highest-revision re-scan.
+    const state = this.#readState(requestId);
+    if (state.found && state.revision === nextRevision) {
+      return { ok: true, revision: nextRevision, path: target };
+    }
+    if (state.revision > nextRevision) {
+      return {
+        ok: false,
+        dominated: true,
+        revision: nextRevision,
+        maxRevision: state.revision,
+        reason: state.compacted ? 'compacted' : 'revision_conflict',
+      };
+    }
+    return {
+      ok: false,
+      dominated: true,
+      revision: nextRevision,
+      reason: 'revision_conflict',
+    };
+  }
+
+  #mutateRequest(requestId, opNow, evaluate) {
+    if (typeof requestId !== 'string' || requestId === '') {
+      return { ok: false, reason: 'not_found', record: null };
+    }
+    if (!this.#filePath) {
+      const state = this.#readMemoryState(requestId);
+      if (state.compacted) return { ok: false, reason: 'compacted', record: null };
+      const decision = evaluate(state, opNow);
+      if (decision.result !== undefined) return decision.result;
+      const nextRevision = state.revision + 1;
+      this.#publishRevision(requestId, nextRevision, decision.nextRecord);
+      return decision.afterSuccess
+        ? decision.afterSuccess(decision.nextRecord)
+        : { ok: true, record: structuredClone(decision.nextRecord) };
+    }
+    const state = this.#readState(requestId);
+    if (state.compacted) return { ok: false, reason: 'compacted', record: null };
+    const decision = evaluate(state, opNow);
+    if (decision.result !== undefined) return decision.result;
+    const nextRevision = (state.found ? state.revision : 0) + 1;
+    const stampMs = isoMs(opNow, Date.now());
+    const pub = this.#publishRevision(requestId, nextRevision, decision.nextRecord, stampMs);
+    if (pub.ok) {
+      this.#afterWrite(opNow);
+      return decision.afterSuccess
+        ? decision.afterSuccess(decision.nextRecord)
+        : { ok: true, record: structuredClone(decision.nextRecord) };
+    }
+    if (pub.conflict) {
+      const reread = this.#readState(requestId);
+      if (reread.compacted) {
+        return { ok: false, reason: 'compacted', record: null };
+      }
+      if (!reread.found) {
+        return { ok: false, reason: 'conflict', record: null };
+      }
+      const second = evaluate(reread, opNow);
+      if (second.result !== undefined) return second.result;
+      return {
+        ok: false,
+        reason: 'conflict',
+        record: structuredClone(reread.record),
+      };
+    }
+    if (pub.dominated) {
+      return { ok: false, reason: pub.reason ?? 'revision_conflict', record: null };
+    }
+    return { ok: false, reason: 'conflict', record: null };
+  }
+
+  #buildInitialRecord(request, meta, requestId, createdAt, extra = {}) {
+    return {
+      request_id: requestId,
+      status: 'pending',
+      request: structuredClone(request),
+      message_id: meta.message_id ?? null,
+      chat_id: meta.chat_id ?? null,
+      created_at: createdAt,
+      expires_at: request?.expires_at ?? null,
+      processing: null,
+      last_error: null,
+      resolution: null,
+      execution: null,
+      ...extra,
+      updated_at: createdAt,
+    };
+  }
+
+  #cleanupCompactedLeftovers(names) {
+    const groups = new Map();
+    for (const name of names) {
+      const match = REVISION_FILE_RE.exec(name);
+      if (!match) continue;
+      if (!groups.has(match[1])) groups.set(match[1], []);
+      groups.get(match[1]).push({ name, revision: Number(match[2]) });
+    }
+    for (const [groupHash, files] of groups.entries()) {
+      if (files.length < 2) continue;
+      files.sort((a, b) => a.revision - b.revision);
+      const highest = files[files.length - 1];
+      const file = path.join(this.#storeDirPath, highest.name);
+      const text = this.#readText(file);
+      if (text === null) continue;
+      // Validate the full tombstone envelope AND filename/payload hash binding
+      // before touching any lower revision.
+      const parsed = this.#parseRevisionText(text, file, {
+        expectedRevision: highest.revision,
+        expectedHash: groupHash,
+      });
+      if (parsed.record.status !== COMPACTED_STATUS) continue;
+      const tombstoneRequestId = parsed.record.request_id;
+      const toUnlink = [];
+      // Validate every lower revision in the group before any unlink so a
+      // corrupt/mismatched member fails closed with zero deletions.
+      for (const item of files) {
+        if (item.revision >= highest.revision) continue;
+        const lower = path.join(this.#storeDirPath, item.name);
+        const lowerText = this.#readText(lower);
+        if (lowerText === null) continue;
+        this.#parseRevisionText(lowerText, lower, {
+          expectedRevision: item.revision,
+          expectedHash: groupHash,
+          requestedId: tombstoneRequestId,
+        });
+        toUnlink.push(lower);
+      }
+      for (const lower of toUnlink) {
+        try {
+          fs.unlinkSync(lower);
+        } catch (error) {
+          if (error?.code !== 'ENOENT') {
+            // best-effort cleanup on write path
+          }
+        }
+      }
+    }
+  }
+
+  #afterWrite(opNow) {
+    if (!this.#filePath) return;
+    const names = this.#readdirSafe(this.#storeDirPath);
+    if (!names) return;
+    const realNowMs = Date.now();
+    const nowMs = isoMs(opNow, realNowMs);
+    for (const name of names) {
+      if (!name.startsWith(TMP_FILE_PREFIX)) continue;
+      const file = path.join(this.#storeDirPath, name);
+      try {
+        const stat = fs.statSync(file);
+        // Never delete a temp whose owning process is still alive based only on
+        // a skewed logical clock; require real-wall age too in that case.
+        const ownerAlive = tempOwnerAlive(name);
+        const staleLogically = nowMs - stat.mtimeMs > ORPHAN_TMP_MAX_AGE_MS;
+        const staleReally = realNowMs - stat.mtimeMs > ORPHAN_TMP_MAX_AGE_MS;
+        if (staleLogically && (staleReally || !ownerAlive)) {
+          fs.unlinkSync(file);
+        }
+      } catch (error) {
+        if (error?.code !== 'ENOENT') {
+          // ignore cleanup errors on write path
+        }
+      }
+    }
+    if (!this.#crashCleanupDone) {
+      this.#crashCleanupDone = true;
+      this.#cleanupCompactedLeftovers(names);
+    }
+    this.#maybeCompact(nowMs, opNow);
+  }
+
+  #maybeCompact(nowMs, opNow) {
+    const groups = new Map();
+    const names = this.#readdirSafe(this.#storeDirPath);
+    if (!names) return;
+    for (const name of names) {
+      const match = REVISION_FILE_RE.exec(name);
+      if (!match) continue;
+      if (!groups.has(match[1])) groups.set(match[1], true);
+    }
+    if (groups.size <= COMPACT_AFTER_RECORDS) return;
+    const active = this.#readAllActiveStates();
+    let terminalCount = 0;
+    for (const state of active.values()) {
+      if (TERMINAL_STATUSES.has(state.record.status)) terminalCount += 1;
+    }
+    if (terminalCount <= COMPACT_AFTER_RECORDS) return;
+    const candidates = [];
+    for (const [id, state] of active.entries()) {
+      const record = state.record;
+      if (!COMPACTION_STATUSES.has(record.status)) continue;
+      const updatedMs = isoMs(record.updated_at, NaN);
+      if (!Number.isFinite(updatedMs)) continue;
+      const age = nowMs - updatedMs;
+      if (age < COMPACT_MIN_AGE_MS) continue;
+      if (record.status === 'resolved' && age < RESOLVED_COMPACT_MIN_AGE_MS) {
+        continue;
+      }
+      candidates.push({ id, state, updatedMs });
+    }
+    candidates.sort(
+      (left, right) =>
+        left.updatedMs - right.updatedMs ||
+        left.id.localeCompare(right.id),
+    );
+    const excess = terminalCount - COMPACT_AFTER_RECORDS;
+    for (const candidate of candidates.slice(0, excess)) {
+      const current = this.#readState(candidate.id);
+      if (!current.found || current.compacted) continue;
+      if (current.record.status !== candidate.state.record.status) continue;
+      if (current.record.updated_at !== candidate.state.record.updated_at) {
+        continue;
+      }
+      if (current.revision !== candidate.state.revision) continue;
+      if (
+        current.revisionSet.length !== candidate.state.revisionSet.length ||
+        current.revisionSet.some(
+          (value, index) => value !== candidate.state.revisionSet[index],
+        )
+      ) {
+        continue;
+      }
+      const tombstone = {
+        request_id: candidate.id,
+        status: COMPACTED_STATUS,
+        compacted_at: nowIso(opNow),
+      };
+      const pub = this.#publishRevision(
+        candidate.id,
+        current.revision + 1,
+        tombstone,
+        nowMs,
+      );
+      if (!pub.ok) continue;
+      const hash = sha256Hex(candidate.id);
+      for (let rev = 1; rev <= current.revision; rev += 1) {
+        const padded = String(rev).padStart(6, '0');
+        const oldPath = path.join(
+          this.#storeDirPath,
+          `r-${hash}.r${padded}.json`,
+        );
+        try {
+          fs.unlinkSync(oldPath);
+        } catch (error) {
+          if (error?.code !== 'ENOENT') {
+            // best-effort exact-enumerated cleanup
+          }
+        }
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Legacy clean-cutover migration (write paths / explicit migrate)
+  // -------------------------------------------------------------------------
+
+  #migrateWritePath(opNow) {
+    if (!this.#filePath) {
+      return { ok: true, imported: 0, skipped: 0, legacy_found: false };
+    }
+    const legacy = this.#readLegacyFile();
+    let imported = 0;
+    let skipped = 0;
+    let failureReason = null;
+    if (!legacy) {
+      return { ok: true, imported: 0, skipped: 0, legacy_found: false };
+    }
+    const names = this.#readdirSafe(this.#storeDirPath) ?? [];
+    const existingHashes = new Set();
+    for (const name of names) {
+      const match = REVISION_FILE_RE.exec(name);
+      if (match) existingHashes.add(match[1]);
+    }
+    for (const [legacyId, raw] of Object.entries(legacy.requests)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const requestId =
+        typeof raw.request_id === 'string' && raw.request_id !== ''
+          ? raw.request_id
+          : legacyId;
+      const hash = sha256Hex(requestId);
+      if (existingHashes.has(hash)) {
+        skipped += 1;
+        continue;
+      }
+      const record = normalizeLegacyRecord(raw, requestId);
+      record.request_id = requestId;
+      // Reuse the unified publish path: wx temp + linkSync CAS + mandatory
+      // post-link highest-revision/tombstone re-scan (never report dominated
+      // rev 1 as an imported success).
+      const pub = this.#publishRevision(
+        requestId,
+        1,
+        record,
+        isoMs(opNow, Date.now()),
+      );
+      if (pub.ok) {
+        imported += 1;
+        existingHashes.add(hash);
+      } else if (pub.conflict) {
+        skipped += 1;
+      } else {
+        if (failureReason === null) {
+          failureReason = pub.reason ?? 'revision_conflict';
+        }
+        // Avoid retrying the same legacy id later in this pass.
+        existingHashes.add(hash);
+      }
+    }
+    if (failureReason !== null) {
+      return {
+        ok: false,
+        reason: failureReason,
+        imported,
+        skipped,
+        legacy_found: true,
+      };
+    }
+    const markerPath = path.join(this.#storeDirPath, '.migration-v2.json');
+    if (imported > 0 || !fs.existsSync(markerPath)) {
+      this.#writeMigrationMarker(legacy, imported, opNow);
+    }
+    return { ok: true, imported, skipped, legacy_found: true };
+  }
+
+  #writeMigrationMarker(legacy, importedCount, opNow) {
+    try {
+      this.#ensureStoreDir();
+      const markerPath = path.join(this.#storeDirPath, '.migration-v2.json');
+      const temp = path.join(
+        this.#storeDirPath,
+        `${TMP_FILE_PREFIX}${process.pid}-${randomUUID()}`,
+      );
+      const payload = {
+        version: STORE_VERSION,
+        legacy_fingerprint: legacy.fingerprint,
+        imported_count: importedCount,
+        completed_at: nowIso(opNow),
+      };
+      let fd = null;
+      try {
+        fd = fs.openSync(temp, 'wx', 0o600);
+        fs.writeFileSync(fd, JSON.stringify(payload), 'utf8');
+        fs.closeSync(fd);
+        fd = null;
+        try {
+          const at = new Date(isoMs(opNow, Date.now()));
+          fs.utimesSync(temp, at, at);
+        } catch {
+          // best effort
+        }
+        fs.renameSync(temp, markerPath);
+      } catch {
+        if (fd !== null) {
+          try {
+            fs.closeSync(fd);
+          } catch {
+            // ignore
+          }
+        }
+        try {
+          fs.unlinkSync(temp);
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // marker is non-authoritative and non-fatal
+    }
   }
 
   /**
-   * Move every stale `processing` reservation back to `pending`, persist once
-   * and return the reclaimed request ids. Active reservations stay untouched.
-   *
-   * @param {Date|string|number} [now]
-   * @param {{leaseMs?: number}} [options]
-   * @returns {string[]}
+   * Explicit clean-cutover migration. Write path; never modifies legacy file.
    */
-  reclaimStaleProcessing(now = this.#now(), { leaseMs } = {}) {
-    const lease =
-      leaseMs === undefined ? this.#processingLeaseMs : validateLeaseMs(leaseMs);
-    return this.#withWriteLock(now, () => {
-      const at = nowIso(now);
-      const reclaimed = [];
-      for (const [requestId, record] of this.#records.entries()) {
-        if (!record || record.status !== 'processing') continue;
-        if (!this.isProcessingStale(record, now, lease)) continue;
-        record.status = 'pending';
-        record.processing = null;
-        record.last_recovered_at = at;
-        record.updated_at = at;
-        reclaimed.push(requestId);
+  migrate() {
+    if (!this.#filePath) {
+      return { ok: true, imported: 0, skipped: 0, legacy_found: false };
+    }
+    return this.#migrateWritePath(this.#now());
+  }
+
+  #runWrite(nowValue, fn) {
+    const opNow = nowValue ?? this.#now();
+    if (this.#filePath) {
+      this.#migrateWritePath(opNow);
+      if (!this.#crashCleanupDone) {
+        this.#crashCleanupDone = true;
+        const names = this.#readdirSafe(this.#storeDirPath);
+        if (names) this.#cleanupCompactedLeftovers(names);
       }
-      if (reclaimed.length > 0) this.#persist();
+    }
+    return fn(opNow);
+  }
+
+  // -------------------------------------------------------------------------
+  // Existing write API (immutable revision CAS)
+  // -------------------------------------------------------------------------
+
+  register(request, meta = {}, options = {}) {
+    const requestId = request?.request_id;
+    if (typeof requestId !== 'string' || requestId === '') {
+      throw new HitlStoreError('register requires a request with a request_id.');
+    }
+    const createdAt = meta.created_at
+      ? nowIso(meta.created_at)
+      : nowIso(this.#now());
+    return this.#runWrite(options?.now, (opNow) => {
+      const result = this.#mutateRequest(requestId, opNow, (state) => {
+        if (!state.found) {
+          const record = this.#buildInitialRecord(
+            request,
+            meta,
+            requestId,
+            createdAt,
+          );
+          return {
+            nextRecord: record,
+            afterSuccess: (next) => ({
+              ok: true,
+              created: true,
+              record: structuredClone(next),
+            }),
+          };
+        }
+        return {
+          result: {
+            ok: true,
+            created: false,
+            record: normalizeRecord(state.record),
+          },
+        };
+      });
+      if (result.created === undefined) result.created = false;
+      return result;
+    });
+  }
+
+  #allocateSubjectGeneration(subject, requestId, revision, atIso) {
+    const subjectHash = sha256Hex(subject);
+    for (let attempt = 0; attempt < GENERATION_ALLOC_ATTEMPTS; attempt += 1) {
+      const names = this.#readdirSafe(this.#storeDirPath) ?? [];
+      let highest = 0;
+      for (const name of names) {
+        const match = SUBJECT_GEN_FILE_RE.exec(name);
+        if (!match || match[1] !== subjectHash) continue;
+        const gen = Number(match[2]);
+        if (gen > highest) highest = gen;
+      }
+      const generation = highest + 1;
+      if (generation > 999999) {
+        throw new HitlStoreError('Subject generation limit exceeded.');
+      }
+      const target = subjectGenPath(this.#storeDirPath, subject, generation);
+      const envelope = {
+        store_version: STORE_VERSION,
+        generation,
+        subject_id: subject,
+        request_id: requestId,
+        subject_revision: revision,
+        created_at: atIso,
+      };
+      const temp = this.#writeTempFile(
+        JSON.stringify(envelope),
+        isoMs(atIso, Date.now()),
+      );
+      try {
+        fs.linkSync(temp, target);
+        try {
+          fs.unlinkSync(temp);
+        } catch {
+          // ignore
+        }
+        return generation;
+      } catch (error) {
+        try {
+          fs.unlinkSync(temp);
+        } catch {
+          // ignore
+        }
+        if (error?.code === 'EEXIST') continue;
+        throw new HitlStoreError(
+          `Unable to publish subject generation (${target}): ${error?.message ?? error}`,
+          { cause: error },
+        );
+      }
+    }
+    throw new HitlStoreError(
+      'Unable to allocate a unique subject generation after bounded retries.',
+    );
+  }
+
+  #parseSubjectGenerationFile(file) {
+    const text = this.#readText(file);
+    if (text === null) return null;
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch (error) {
+      throw new HitlStoreError(
+        `HITL subject generation file is corrupt (${file}); refusing to read.`,
+        { cause: error },
+      );
+    }
+    const basename = path.basename(file);
+    const match = SUBJECT_GEN_FILE_RE.exec(basename);
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      parsed.store_version !== STORE_VERSION ||
+      !match ||
+      !Number.isInteger(parsed.generation) ||
+      parsed.generation !== Number(match[2]) ||
+      typeof parsed.subject_id !== 'string' ||
+      sha256Hex(parsed.subject_id) !== match[1] ||
+      typeof parsed.request_id !== 'string' ||
+      parsed.request_id === ''
+    ) {
+      throw new HitlStoreError(
+        `HITL subject generation file is corrupt (${file}); invalid envelope.`,
+      );
+    }
+    return parsed;
+  }
+
+  #computeBoundGmax(subject) {
+    const subjectHash = sha256Hex(subject);
+    const names = this.#readdirSafe(this.#storeDirPath) ?? [];
+    let generation = 0;
+    let requestId = null;
+    for (const name of names) {
+      const match = SUBJECT_GEN_FILE_RE.exec(name);
+      if (!match || match[1] !== subjectHash) continue;
+      const file = path.join(this.#storeDirPath, name);
+      const envelope = this.#parseSubjectGenerationFile(file);
+      if (!envelope) continue;
+      if (envelope.subject_id !== subject) continue;
+      const state = this.#readState(envelope.request_id);
+      if (!state.found || state.compacted) continue;
+      if (state.record.subject_generation !== envelope.generation) continue;
+      const recordSubject =
+        state.record.subject_id ?? state.record.request?.subject_id ?? null;
+      if (recordSubject !== subject) continue;
+      if (envelope.generation > generation) {
+        generation = envelope.generation;
+        requestId = state.record.request_id;
+      }
+    }
+    return { generation, requestId };
+  }
+
+  #invalidateOlderGenerations(subject, gmax, excludeRequestId, supersededBy, reason, atIso) {
+    if (!Number.isInteger(gmax) || gmax <= 0) return [];
+    const active = this.#readAllActiveStates();
+    const invalidated = [];
+    const ordered = [...active.entries()].sort(([left], [right]) =>
+      left.localeCompare(right),
+    );
+    for (const [id, initialState] of ordered) {
+      if (id === excludeRequestId) continue;
+      let state = initialState;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (!state || !state.found || state.compacted) break;
+        const record = state.record;
+        if (id === excludeRequestId || record.request_id === excludeRequestId) {
+          break;
+        }
+        const recordSubject = record.subject_id ?? record.request?.subject_id;
+        if (recordSubject !== subject) break;
+        if (record.status !== 'pending' && record.status !== 'processing') break;
+        const bound = Number.isInteger(record.subject_generation)
+          ? record.subject_generation
+          : 0;
+        if (bound >= gmax) break;
+        const next = structuredClone(record);
+        next.status = 'invalidated';
+        next.processing = null;
+        next.invalidated_at = atIso;
+        next.invalidated_reason = reason;
+        next.superseded_by = supersededBy;
+        next.updated_at = atIso;
+        const pub = this.#publishRevision(
+          id,
+          state.revision + 1,
+          next,
+          isoMs(atIso, Date.now()),
+        );
+        if (pub.ok) {
+          invalidated.push({
+            request_id: id,
+            message_id: record.message_id ?? null,
+            chat_id: record.chat_id ?? null,
+            request: structuredClone(record.request),
+            record: structuredClone(next),
+          });
+          break;
+        }
+        if (pub.dominated) break;
+        state = this.#readState(id);
+      }
+    }
+    return invalidated;
+  }
+
+  #finalRecord(requestId, fallback) {
+    const state = this.#readState(requestId);
+    if (state.found && !state.compacted) return normalizeRecord(state.record);
+    return fallback ? structuredClone(fallback) : null;
+  }
+
+  #registerAndSupersedeMemory({
+    requestId,
+    request,
+    meta,
+    subject,
+    revision,
+    createdAt,
+    atIso,
+    reasonValue,
+  }) {
+    let state = this.#readMemoryState(requestId);
+    let created = false;
+    if (state.compacted) {
+      return { ok: false, reason: 'compacted', created: false, record: null, superseded: [] };
+    }
+    if (state.found) {
+      if (Number.isInteger(state.record.subject_generation)) {
+        const G = state.record.subject_generation;
+        const superseded = this.#memoryInvalidateOlder(
+          subject,
+          G,
+          requestId,
+          state.record.request_id,
+          reasonValue,
+          atIso,
+        );
+        return {
+          ok: true,
+          created: false,
+          record: structuredClone(state.record),
+          superseded,
+        };
+      }
+      if (state.record.subject_generation !== null && state.record.subject_generation !== undefined) {
+        return { ok: true, created: false, record: structuredClone(state.record), superseded: [] };
+      }
+      if (state.record.status !== 'pending' && state.record.status !== 'processing') {
+        return { ok: true, created: false, record: structuredClone(state.record), superseded: [] };
+      }
+    } else {
+      const initial = this.#buildInitialRecord(request, meta, requestId, createdAt, {
+        subject_id: subject,
+        subject_generation: null,
+      });
+      this.#memory.set(requestId, { revision: 1, record: structuredClone(initial) });
+      state = this.#readMemoryState(requestId);
+      created = true;
+    }
+    const previous = this.#memoryGeneration.get(subject) ?? 0;
+    const G = previous + 1;
+    this.#memoryGeneration.set(subject, G);
+    const bound = structuredClone(state.record);
+    bound.subject_generation = G;
+    bound.updated_at = atIso;
+    this.#memory.set(requestId, { revision: state.revision + 1, record: bound });
+    let gmax = 0;
+    let gmaxRequestId = null;
+    for (const [id] of this.#memory.entries()) {
+      const candidate = this.#readMemoryState(id);
+      if (!candidate.found || candidate.compacted) continue;
+      if (!Number.isInteger(candidate.record.subject_generation)) continue;
+      const candidateSubject =
+        candidate.record.subject_id ?? candidate.record.request?.subject_id;
+      if (candidateSubject !== subject) continue;
+      if (candidate.record.subject_generation > gmax) {
+        gmax = candidate.record.subject_generation;
+        gmaxRequestId = candidate.record.request_id;
+      }
+    }
+    let finalRecord = bound;
+    if (gmax > G) {
+      const current = this.#readMemoryState(requestId);
+      if (
+        current.found &&
+        (current.record.status === 'pending' ||
+          current.record.status === 'processing')
+      ) {
+        const next = structuredClone(current.record);
+        next.status = 'invalidated';
+        next.processing = null;
+        next.invalidated_at = atIso;
+        next.invalidated_reason = reasonValue;
+        next.superseded_by = gmaxRequestId;
+        next.updated_at = atIso;
+        this.#memory.set(requestId, {
+          revision: current.revision + 1,
+          record: next,
+        });
+        finalRecord = next;
+      }
+    }
+    const threshold = gmax > 0 ? gmax : G;
+    const superseded = this.#memoryInvalidateOlder(
+      subject,
+      threshold,
+      requestId,
+      gmaxRequestId ?? requestId,
+      reasonValue,
+      atIso,
+    );
+    const latest = this.#readMemoryState(requestId);
+    return {
+      ok: true,
+      created,
+      record: latest.found ? structuredClone(latest.record) : structuredClone(finalRecord),
+      superseded,
+    };
+  }
+
+  #memoryInvalidateOlder(subject, gmax, excludeRequestId, supersededBy, reason, atIso) {
+    const invalidated = [];
+    const ids = [...this.#memory.keys()].sort((a, b) => a.localeCompare(b));
+    for (const id of ids) {
+      if (id === excludeRequestId) continue;
+      const state = this.#readMemoryState(id);
+      if (!state.found || state.compacted) continue;
+      const record = state.record;
+      if (record.request_id === excludeRequestId) continue;
+      const recordSubject = record.subject_id ?? record.request?.subject_id;
+      if (recordSubject !== subject) continue;
+      if (record.status !== 'pending' && record.status !== 'processing') continue;
+      const bound = Number.isInteger(record.subject_generation)
+        ? record.subject_generation
+        : 0;
+      if (bound >= gmax) continue;
+      const next = structuredClone(record);
+      next.status = 'invalidated';
+      next.processing = null;
+      next.invalidated_at = atIso;
+      next.invalidated_reason = reason;
+      next.superseded_by = supersededBy;
+      next.updated_at = atIso;
+      this.#memory.set(id, { revision: state.revision + 1, record: next });
+      invalidated.push({
+        request_id: id,
+        message_id: record.message_id ?? null,
+        chat_id: record.chat_id ?? null,
+        request: structuredClone(record.request),
+        record: structuredClone(next),
+      });
+    }
+    return invalidated;
+  }
+
+  #registerAndSupersedeDisk({
+    requestId,
+    request,
+    meta,
+    subject,
+    revision,
+    createdAt,
+    atIso,
+    opNow,
+    reasonValue,
+  }) {
+    let created = false;
+    let currentState;
+    const initial = this.#buildInitialRecord(request, meta, requestId, createdAt, {
+      subject_id: subject,
+      subject_generation: null,
+    });
+    const stampMs = isoMs(opNow, Date.now());
+    const pub1 = this.#publishRevision(requestId, 1, initial, stampMs);
+    if (pub1.ok) {
+      created = true;
+      currentState = {
+        found: true,
+        compacted: false,
+        revision: 1,
+        record: initial,
+        revisionSet: [1],
+      };
+    } else if (pub1.conflict) {
+      const st = this.#readState(requestId);
+      if (st.compacted) {
+        this.#afterWrite(opNow);
+        return { ok: false, reason: 'compacted', created: false, record: null, superseded: [] };
+      }
+      if (!st.found) {
+        return { ok: false, reason: 'conflict', created: false, record: null, superseded: [] };
+      }
+      if (Number.isInteger(st.record.subject_generation)) {
+        const GExisting = st.record.subject_generation;
+        const superseded = this.#invalidateOlderGenerations(
+          subject,
+          GExisting,
+          requestId,
+          st.record.request_id,
+          reasonValue,
+          atIso,
+        );
+        this.#afterWrite(opNow);
+        return {
+          ok: true,
+          created: false,
+          record: this.#finalRecord(requestId, st.record),
+          superseded,
+        };
+      }
+      if (
+        st.record.subject_generation === null ||
+        st.record.subject_generation === undefined
+      ) {
+        if (st.record.status !== 'pending' && st.record.status !== 'processing') {
+          return {
+            ok: true,
+            created: false,
+            record: normalizeRecord(st.record),
+            superseded: [],
+          };
+        }
+        currentState = st;
+      } else {
+        return {
+          ok: false,
+          reason: 'conflict',
+          created: false,
+          record: normalizeRecord(st.record),
+          superseded: [],
+        };
+      }
+    } else {
+      return {
+        ok: false,
+        reason: pub1.reason ?? 'revision_conflict',
+        created: false,
+        record: null,
+        superseded: [],
+      };
+    }
+
+    const generation = this.#allocateSubjectGeneration(
+      subject,
+      requestId,
+      revision,
+      atIso,
+    );
+    let bindRecord = currentState.record;
+    let bindRevision = currentState.revision;
+    let chosenGeneration = null;
+    let boundRecord = null;
+    let adoptedExisting = false;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const next = structuredClone(bindRecord);
+      next.subject_generation = generation;
+      next.updated_at = atIso;
+      const pubBind = this.#publishRevision(
+        requestId,
+        bindRevision + 1,
+        next,
+        stampMs,
+      );
+      if (pubBind.ok) {
+        chosenGeneration = generation;
+        boundRecord = next;
+        break;
+      }
+      if (pubBind.dominated) {
+        this.#afterWrite(opNow);
+        return {
+          ok: false,
+          reason: pubBind.reason ?? 'revision_conflict',
+          created,
+          record: null,
+          superseded: [],
+        };
+      }
+      const st = this.#readState(requestId);
+      if (st.compacted) {
+        this.#afterWrite(opNow);
+        return { ok: false, reason: 'compacted', created, record: null, superseded: [] };
+      }
+      if (!st.found) {
+        return { ok: false, reason: 'conflict', created, record: null, superseded: [] };
+      }
+      if (Number.isInteger(st.record.subject_generation)) {
+        chosenGeneration = st.record.subject_generation;
+        boundRecord = st.record;
+        adoptedExisting = true;
+        break;
+      }
+      bindRecord = st.record;
+      bindRevision = st.revision;
+    }
+    if (chosenGeneration === null) {
+      const st = this.#readState(requestId);
+      return {
+        ok: false,
+        reason: 'conflict',
+        created,
+        record: st.found && !st.compacted ? normalizeRecord(st.record) : null,
+        superseded: [],
+      };
+    }
+    if (adoptedExisting) {
+      const superseded = this.#invalidateOlderGenerations(
+        subject,
+        chosenGeneration,
+        requestId,
+        boundRecord.request_id,
+        reasonValue,
+        atIso,
+      );
+      this.#afterWrite(opNow);
+      return {
+        ok: true,
+        created,
+        record: this.#finalRecord(requestId, boundRecord),
+        superseded,
+      };
+    }
+
+    const gmaxInfo = this.#computeBoundGmax(subject);
+    const Gmax = gmaxInfo.generation;
+    const gmaxRequestId = gmaxInfo.requestId;
+    if (Gmax > chosenGeneration) {
+      const selfState = this.#readState(requestId);
+      if (
+        selfState.found &&
+        !selfState.compacted &&
+        (selfState.record.status === 'pending' ||
+          selfState.record.status === 'processing')
+      ) {
+        const nextSelf = structuredClone(selfState.record);
+        nextSelf.status = 'invalidated';
+        nextSelf.processing = null;
+        nextSelf.invalidated_at = atIso;
+        nextSelf.invalidated_reason = reasonValue;
+        nextSelf.superseded_by = gmaxRequestId;
+        nextSelf.updated_at = atIso;
+        const pubSelf = this.#publishRevision(
+          requestId,
+          selfState.revision + 1,
+          nextSelf,
+          stampMs,
+        );
+        if (pubSelf.ok) {
+          boundRecord = nextSelf;
+        } else {
+          const reread = this.#readState(requestId);
+          if (reread.found && !reread.compacted) {
+            boundRecord = reread.record;
+          }
+        }
+      }
+    }
+    const threshold = Gmax > 0 ? Gmax : chosenGeneration;
+    const superseded = this.#invalidateOlderGenerations(
+      subject,
+      threshold,
+      requestId,
+      gmaxRequestId ?? requestId,
+      reasonValue,
+      atIso,
+    );
+    this.#afterWrite(opNow);
+    return {
+      ok: true,
+      created,
+      record: this.#finalRecord(requestId, boundRecord),
+      superseded,
+    };
+  }
+
+  /**
+   * Register-first subject supersede with bound-only `Gmax`.
+   *
+   * @param {object} request normalized DecisionRequest
+   * @param {{message_id?: string, chat_id?: string, created_at?: string}} [meta]
+   * @param {{now?: Date|string|number, reason?: string}} [options]
+   * @returns {{ok: boolean, created: boolean, record: object|null, superseded: object[]}}
+   */
+  registerAndSupersede(request, meta = {}, options = {}) {
+    const { now, reason } = options ?? {};
+    const requestId = request?.request_id;
+    if (typeof requestId !== 'string' || requestId === '') {
+      throw new HitlStoreError('register requires a request with a request_id.');
+    }
+    const createdAt = meta.created_at
+      ? nowIso(meta.created_at)
+      : nowIso(this.#now());
+    const reasonValue = cleanSingleLine(reason, 'reason', '对象版本已更新');
+    const subject = cleanSingleLine(request.subject_id, 'subject_id');
+    const revision = cleanSingleLine(
+      request.subject_revision,
+      'subject_revision',
+    );
+    const atIso = nowIso(now ?? createdAt);
+    return this.#runWrite(now, (opNow) => {
+      if (subject === null || revision === null) {
+        const result = this.#mutateRequest(requestId, opNow, (state) => {
+          if (!state.found) {
+            const record = this.#buildInitialRecord(
+              request,
+              meta,
+              requestId,
+              createdAt,
+            );
+            return {
+              nextRecord: record,
+              afterSuccess: (next) => ({
+                ok: true,
+                created: true,
+                record: structuredClone(next),
+              }),
+            };
+          }
+          return {
+            result: {
+              ok: true,
+              created: false,
+              record: normalizeRecord(state.record),
+            },
+          };
+        });
+        return {
+          ok: result.ok,
+          ...(result.reason ? { reason: result.reason } : {}),
+          created: result.created === true,
+          record: result.record ?? null,
+          superseded: [],
+        };
+      }
+      if (!this.#filePath) {
+        return this.#registerAndSupersedeMemory({
+          requestId,
+          request,
+          meta,
+          subject,
+          revision,
+          createdAt,
+          atIso,
+          reasonValue,
+        });
+      }
+      return this.#registerAndSupersedeDisk({
+        requestId,
+        request,
+        meta,
+        subject,
+        revision,
+        createdAt,
+        atIso,
+        opNow,
+        reasonValue,
+      });
+    });
+  }
+
+  resolve(requestId, resolution, now = this.#now()) {
+    return this.#runWrite(now, (opNow) =>
+      this.#mutateRequest(requestId, opNow, (state) => {
+        if (!state.found) {
+          return { result: { ok: false, reason: 'not_found', record: null } };
+        }
+        const terminal = terminalGuard('resolve', state.record);
+        if (terminal) return { result: terminal };
+        if (this.isExpired(state.record, opNow)) {
+          const next = structuredClone(state.record);
+          next.status = 'expired';
+          next.expired_reason = 'expires_at passed before resolution';
+          next.updated_at = nowIso(opNow);
+          return {
+            nextRecord: next,
+            afterSuccess: (record) => ({
+              ok: false,
+              reason: 'expired',
+              record: structuredClone(record),
+            }),
+          };
+        }
+        const next = structuredClone(state.record);
+        next.status = 'resolved';
+        next.resolution = resolution ?? null;
+        next.updated_at = nowIso(opNow);
+        return { nextRecord: next };
+      }),
+    );
+  }
+
+  reclaimStaleProcessing(now = this.#now(), { leaseMs } = {}) {
+    const explicitLease =
+      leaseMs === undefined ? undefined : validateLeaseMs(leaseMs);
+    return this.#runWrite(now, (opNow) => {
+      const active = this.#readAllActiveStates();
+      const at = nowIso(opNow);
+      const ids = [...active.keys()].sort((a, b) => a.localeCompare(b));
+      const reclaimed = [];
+      for (const id of ids) {
+        let state = active.get(id);
+        if (!state || !state.found || state.compacted) continue;
+        if (state.record.status !== 'processing') continue;
+        const isStale =
+          explicitLease === undefined
+            ? this.#isStaleInternal(state.record, opNow)
+            : this.#isStaleInternal(state.record, opNow, explicitLease);
+        if (!isStale) continue;
+        const next = structuredClone(state.record);
+        next.status = 'pending';
+        next.processing = null;
+        next.last_recovered_at = at;
+        next.updated_at = at;
+        const pub = this.#publishRevision(
+          id,
+          state.revision + 1,
+          next,
+          isoMs(opNow, Date.now()),
+        );
+        if (pub.ok) {
+          reclaimed.push(id);
+        }
+      }
+      if (reclaimed.length > 0) this.#afterWrite(opNow);
       return reclaimed;
     });
   }
 
-  /**
-   * Invalidate a pending (or stale processing) request. Never overwrites a
-   * resolved decision; idempotent when already invalidated.
-   *
-   * @param {string} requestId
-   * @param {{reason?: string, superseded_by?: string|null, now?: Date|string|number}} [options]
-   */
   invalidate(requestId, { reason, superseded_by: supersededBy, now } = {}) {
     const reasonValue = cleanSingleLine(reason, 'reason');
-    const supersededByValue = cleanSingleLine(
-      supersededBy,
-      'superseded_by',
+    const supersededByValue = cleanSingleLine(supersededBy, 'superseded_by');
+    return this.#runWrite(now, (opNow) =>
+      this.#mutateRequest(requestId, opNow, (state) => {
+        if (!state.found) {
+          return { result: { ok: false, reason: 'not_found', record: null } };
+        }
+        const terminal = terminalGuard('invalidate', state.record);
+        if (terminal) return { result: terminal };
+        if (
+          state.record.status === 'processing' &&
+          !this.#isStaleInternal(state.record, opNow)
+        ) {
+          return {
+            result: {
+              ok: false,
+              reason: 'processing',
+              record: normalizeRecord(state.record),
+            },
+          };
+        }
+        const next = structuredClone(state.record);
+        next.status = 'invalidated';
+        next.processing = null;
+        next.invalidated_at = nowIso(opNow);
+        next.invalidated_reason = reasonValue;
+        next.superseded_by = supersededByValue;
+        next.updated_at = nowIso(opNow);
+        return { nextRecord: next };
+      }),
     );
-    return this.#lockWithStatus(requestId, 'invalidated', {
-      reason: reasonValue,
-      supersededBy: supersededByValue,
-      now,
-    });
   }
 
-  /**
-   * Cancel a pending (or stale processing) request. Never overwrites a
-   * resolved decision; idempotent when already cancelled.
-   *
-   * @param {string} requestId
-   * @param {{reason?: string, now?: Date|string|number}} [options]
-   */
   cancel(requestId, { reason, now } = {}) {
     const reasonValue = cleanSingleLine(reason, 'reason');
-    return this.#lockWithStatus(requestId, 'cancelled', {
-      reason: reasonValue,
-      supersededBy: null,
-      now,
-    });
+    return this.#runWrite(now, (opNow) =>
+      this.#mutateRequest(requestId, opNow, (state) => {
+        if (!state.found) {
+          return { result: { ok: false, reason: 'not_found', record: null } };
+        }
+        const terminal = terminalGuard('cancel', state.record);
+        if (terminal) return { result: terminal };
+        if (
+          state.record.status === 'processing' &&
+          !this.#isStaleInternal(state.record, opNow)
+        ) {
+          return {
+            result: {
+              ok: false,
+              reason: 'processing',
+              record: normalizeRecord(state.record),
+            },
+          };
+        }
+        const next = structuredClone(state.record);
+        next.status = 'cancelled';
+        next.processing = null;
+        next.cancelled_at = nowIso(opNow);
+        next.cancelled_reason = reasonValue;
+        next.updated_at = nowIso(opNow);
+        return { nextRecord: next };
+      }),
+    );
   }
 
-  #lockWithStatus(requestId, targetStatus, { reason, supersededBy, now }) {
-    return this.#withWriteLock(now, (operationNow) => {
-      const record = this.#records.get(requestId);
-      if (!record) return { ok: false, reason: 'not_found', record: null };
-      if (record.status === 'resolved') {
-        return {
-          ok: false,
-          reason: 'already_resolved',
-          record: structuredClone(record),
-        };
-      }
-      if (record.status === targetStatus) {
-        return { ok: true, record: structuredClone(record) };
-      }
-      if (
-        record.status === 'invalidated' ||
-        record.status === 'cancelled' ||
-        record.status === 'expired'
-      ) {
-        return {
-          ok: false,
-          reason: record.status,
-          record: structuredClone(record),
-        };
-      }
-      const at = operationNow;
-      if (record.status === 'processing' && !this.isProcessingStale(record, at)) {
-        return {
-          ok: false,
-          reason: 'processing',
-          record: structuredClone(record),
-        };
-      }
-
-      record.status = targetStatus;
-      record.processing = null;
-      if (targetStatus === 'invalidated') {
-        record.invalidated_at = nowIso(at);
-        record.invalidated_reason = reason;
-        record.superseded_by = supersededBy;
-      } else {
-        record.cancelled_at = nowIso(at);
-        record.cancelled_reason = reason;
-      }
-      record.updated_at = nowIso(at);
-      this.#persist();
-      return { ok: true, record: structuredClone(record) };
-    });
-  }
-
-  /**
-   * Invalidate every pending (or stale processing) request that targets the
-   * same subject but an older/different revision. Persists once atomically.
-   *
-   * @param {string} subjectId
-   * @param {string} currentRevision
-   * @param {{superseded_by?: string|null, reason?: string, now?: Date|string|number}} [options]
-   * @returns {Array<{request_id: string, message_id: string|null, chat_id: string|null, request: object, record: object}>}
-   */
   invalidateSuperseded(
     subjectId,
     currentRevision,
     { superseded_by: supersededBy, reason, now } = {},
   ) {
-    return this.#withWriteLock(now, () => {
+    return this.#runWrite(now, (opNow) => {
       const reasonValue = cleanSingleLine(reason, 'reason', 'superseded');
-      const supersededByValue = cleanSingleLine(
-        supersededBy,
-        'superseded_by',
-      );
+      const supersededByValue = cleanSingleLine(supersededBy, 'superseded_by');
       if (typeof subjectId !== 'string' || subjectId.trim() === '') return [];
       if (typeof currentRevision !== 'string' || currentRevision.trim() === '') {
         return [];
@@ -900,177 +1928,174 @@ export class HitlRequestStore {
       const subject = subjectId.trim();
       const revision = currentRevision.trim();
       const at = now ?? this.#now();
-      const invalidated = this.#applySuperseding({
-        subject,
-        revision,
-        supersededBy: supersededByValue,
-        reason: reasonValue,
-        atIso: nowIso(at),
-        excludeId: supersededByValue,
-      });
-      if (invalidated.length > 0) this.#persist();
+      const atIso = nowIso(at);
+      const active = this.#readAllActiveStates();
+      const ordered = [...active.entries()].sort(([left], [right]) =>
+        left.localeCompare(right),
+      );
+      const invalidated = [];
+      for (const [id, initialState] of ordered) {
+        if (supersededByValue && id === supersededByValue) continue;
+        let state = initialState;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          if (!state || !state.found || state.compacted) break;
+          const record = state.record;
+          if (supersededByValue && record.request_id === supersededByValue) break;
+          if (record.request?.subject_id !== subject) break;
+          const recordRevision =
+            typeof record.request?.subject_revision === 'string'
+              ? record.request.subject_revision.trim()
+              : null;
+          if (recordRevision === revision) break;
+          if (record.status !== 'pending' && record.status !== 'processing') break;
+          if (
+            record.status === 'processing' &&
+            !this.#isStaleInternal(record, at)
+          ) {
+            break;
+          }
+          const next = structuredClone(record);
+          next.status = 'invalidated';
+          next.processing = null;
+          next.invalidated_at = atIso;
+          next.invalidated_reason = reasonValue;
+          next.superseded_by = supersededByValue ?? null;
+          next.updated_at = atIso;
+          const pub = this.#publishRevision(
+            id,
+            state.revision + 1,
+            next,
+            isoMs(at, Date.now()),
+          );
+          if (pub.ok) {
+            invalidated.push({
+              request_id: id,
+              message_id: record.message_id ?? null,
+              chat_id: record.chat_id ?? null,
+              request: structuredClone(record.request),
+              record: structuredClone(next),
+            });
+            break;
+          }
+          if (pub.dominated) break;
+          state = this.#readState(id);
+        }
+      }
+      if (invalidated.length > 0) this.#afterWrite(opNow);
       return invalidated;
     });
   }
 
-  #applySuperseding({
-    subject,
-    revision,
-    supersededBy,
-    reason,
-    atIso,
-    excludeId = null,
-  }) {
-    const invalidated = [];
-    for (const [requestId, record] of this.#records.entries()) {
-      if (!record || typeof record !== 'object') continue;
-      if (excludeId && requestId === excludeId) continue;
-      if (supersededBy && requestId === supersededBy) continue;
-      if (record.request?.subject_id !== subject) continue;
-      const recordRevision =
-        typeof record.request?.subject_revision === 'string'
-          ? record.request.subject_revision.trim()
-          : null;
-      if (recordRevision === revision) continue;
-      if (record.status !== 'pending' && record.status !== 'processing') {
-        continue;
-      }
-      if (
-        record.status === 'processing' &&
-        !this.isProcessingStale(record, atIso)
-      ) {
-        continue;
-      }
-      record.status = 'invalidated';
-      record.processing = null;
-      record.invalidated_at = atIso;
-      record.invalidated_reason = reason;
-      record.superseded_by = supersededBy;
-      record.updated_at = atIso;
-      invalidated.push({
-        request_id: requestId,
-        message_id: record.message_id ?? null,
-        chat_id: record.chat_id ?? null,
-        request: structuredClone(record.request),
-        record: structuredClone(record),
-      });
-    }
-    return invalidated;
-  }
-
-  /**
-   * Atomically reserve a request for in-flight webhook delivery.
-   *
-   * Only one caller can move pending -> processing. Duplicate clicks get
-   * `already_processing` without touching the webhook.
-   *
-   * @param {string} requestId
-   * @param {{operator_id?: string, event_id?: string|null, choice_id?: string, choice_label?: string, input_text?: string, started_at?: string}} [processing]
-   * @returns {{ok: boolean, reason?: string, record: object|null}}
-   */
   beginProcessing(requestId, processing = {}, now = this.#now()) {
-    return this.#withWriteLock(now, (operationNow) => {
-      const record = this.#records.get(requestId);
-      if (!record) return { ok: false, reason: 'not_found', record: null };
-      if (record.status === 'resolved') {
-        return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
-      }
-      if (record.status === 'invalidated' || record.status === 'cancelled') {
-        return { ok: false, reason: record.status, record: structuredClone(record) };
-      }
-      if (record.status === 'expired' || this.isExpired(record, operationNow)) {
-        if (record.status !== 'expired') {
-          record.status = 'expired';
-          record.expired_reason = 'expires_at passed before processing';
-          record.updated_at = nowIso(operationNow);
-          this.#persist();
+    return this.#runWrite(now, (opNow) =>
+      this.#mutateRequest(requestId, opNow, (state) => {
+        if (!state.found) {
+          return { result: { ok: false, reason: 'not_found', record: null } };
         }
-        return { ok: false, reason: 'expired', record: structuredClone(record) };
-      }
-      if (record.status === 'processing') {
-        if (this.isProcessingStale(record, operationNow)) {
-          record.status = 'pending';
-          record.processing = null;
-          record.last_recovered_at = nowIso(operationNow);
-        } else {
+        const terminal = terminalGuard('beginProcessing', state.record);
+        if (terminal) return { result: terminal };
+        if (
+          state.record.status === 'expired' ||
+          this.isExpired(state.record, opNow)
+        ) {
+          const next = structuredClone(state.record);
+          next.status = 'expired';
+          next.expired_reason = 'expires_at passed before processing';
+          next.updated_at = nowIso(opNow);
           return {
-            ok: false,
-            reason: 'already_processing',
-            record: structuredClone(record),
+            nextRecord: next,
+            afterSuccess: (record) => ({
+              ok: false,
+              reason: 'expired',
+              record: structuredClone(record),
+            }),
           };
         }
-      }
-
-      record.status = 'processing';
-      record.processing = {
-        lease_id: randomUUID(),
-        operator_id: processing.operator_id ?? null,
-        event_id: processing.event_id ?? null,
-        choice_id: processing.choice_id ?? null,
-        choice_label: processing.choice_label ?? null,
-        input_text: processing.input_text ?? '',
-        started_at: processing.started_at
+        if (
+          state.record.status === 'processing' &&
+          !this.#isStaleInternal(state.record, opNow)
+        ) {
+          return {
+            result: {
+              ok: false,
+              reason: 'already_processing',
+              record: normalizeRecord(state.record),
+            },
+          };
+        }
+        const startedAt = processing.started_at
           ? nowIso(processing.started_at)
-          : nowIso(operationNow),
-      };
-      record.last_error = null;
-      record.updated_at = nowIso(operationNow);
-      this.#persist();
-      return { ok: true, record: structuredClone(record) };
-    });
+          : nowIso(opNow);
+        const startedAtMs = isoMs(startedAt, isoMs(opNow, Date.now()));
+        const leaseExpiresAt = new Date(
+          startedAtMs + this.#processingLeaseMs,
+        ).toISOString();
+        const next = structuredClone(state.record);
+        next.status = 'processing';
+        next.processing = {
+          lease_id: randomUUID(),
+          operator_id: processing.operator_id ?? null,
+          event_id: processing.event_id ?? null,
+          choice_id: processing.choice_id ?? null,
+          choice_label: processing.choice_label ?? null,
+          input_text: processing.input_text ?? '',
+          started_at: startedAt,
+          lease_expires_at: leaseExpiresAt,
+        };
+        next.last_error = null;
+        next.updated_at = nowIso(opNow);
+        return { nextRecord: next };
+      }),
+    );
   }
 
-  /**
-   * Atomically finalize an in-flight request after the webhook confirmed
-   * delivery. Only `processing` can become `resolved`. When the record carries
-   * `processing.lease_id`, callers must pass the matching lease id; missing or
-   * mismatched ids fail closed with `lease_mismatch` and zero writes.
-   *
-   * @param {string} requestId
-   * @param {object} resolution
-   * @param {{lease_id?: string, now?: Date|string|number}|string} [options]
-   * @returns {{ok: boolean, reason?: string, record: object|null}}
-   */
+  #leaseMatches(record, expectedLeaseId) {
+    const currentLeaseId = record?.processing?.lease_id;
+    if (currentLeaseId !== undefined && currentLeaseId !== null) {
+      return expectedLeaseId === currentLeaseId;
+    }
+    return expectedLeaseId === undefined;
+  }
+
   commitResolved(requestId, resolution, options = {}) {
     const expectedLeaseId = leaseIdFrom(options);
     const optionNow =
       options && typeof options === 'object' ? options.now : undefined;
-    return this.#withWriteLock(optionNow, (operationNow) => {
-      const record = this.#records.get(requestId);
-      if (!record) return { ok: false, reason: 'not_found', record: null };
-      if (!this.#leaseMatches(record, expectedLeaseId)) {
-        return {
-          ok: false,
-          reason: 'lease_mismatch',
-          record: structuredClone(record),
-        };
-      }
-      if (record.status === 'resolved') {
-        return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
-      }
-      if (record.status !== 'processing') {
-        return { ok: false, reason: 'not_processing', record: structuredClone(record) };
-      }
-
-      record.status = 'resolved';
-      record.resolution = resolution ?? null;
-      record.processing = null;
-      record.updated_at = nowIso(optionNow ?? operationNow);
-      this.#persist();
-      return { ok: true, record: structuredClone(record) };
-    });
+    return this.#runWrite(optionNow, (opNow) =>
+      this.#mutateRequest(requestId, opNow, (state) => {
+        if (!state.found) {
+          return { result: { ok: false, reason: 'not_found', record: null } };
+        }
+        const terminal = terminalGuard('commitResolved', state.record);
+        if (terminal) return { result: terminal };
+        if (state.record.status !== 'processing') {
+          return {
+            result: {
+              ok: false,
+              reason: 'not_processing',
+              record: normalizeRecord(state.record),
+            },
+          };
+        }
+        if (!this.#leaseMatches(state.record, expectedLeaseId)) {
+          return {
+            result: {
+              ok: false,
+              reason: 'lease_mismatch',
+              record: normalizeRecord(state.record),
+            },
+          };
+        }
+        const next = structuredClone(state.record);
+        next.status = 'resolved';
+        next.resolution = resolution ?? null;
+        next.processing = null;
+        next.updated_at = nowIso(optionNow ?? opNow);
+        return { nextRecord: next };
+      }),
+    );
   }
 
-  /**
-   * Atomically roll an in-flight request back to `pending` after a failed
-   * webhook delivery so the operator can click again safely. Lease fencing
-   * matches `commitResolved`: a record carrying `processing.lease_id` requires
-   * the matching `lease_id`.
-   *
-   * @param {string} requestId
-   * @param {{reason?: string, lease_id?: string, now?: Date|string|number}|string} [options]
-   * @returns {{ok: boolean, reason?: string, record: object|null}}
-   */
   rollbackPending(requestId, options = {}, extra = {}) {
     let reason = null;
     let expectedLeaseId;
@@ -1095,62 +2120,55 @@ export class HitlRequestStore {
         expectedLeaseId = extra.lease_id;
       }
     }
-    return this.#withWriteLock(optionNow, (operationNow) => {
-      const record = this.#records.get(requestId);
-      if (!record) return { ok: false, reason: 'not_found', record: null };
-      if (!this.#leaseMatches(record, expectedLeaseId)) {
-        return {
-          ok: false,
-          reason: 'lease_mismatch',
-          record: structuredClone(record),
-        };
-      }
-      if (record.status === 'resolved') {
-        return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
-      }
-      if (record.status !== 'processing') {
-        return { ok: false, reason: 'not_processing', record: structuredClone(record) };
-      }
-
-      record.status = 'pending';
-      record.processing = null;
-      record.last_error = reason;
-      record.updated_at = nowIso(optionNow ?? operationNow);
-      this.#persist();
-      return { ok: true, record: structuredClone(record) };
-    });
+    return this.#runWrite(optionNow, (opNow) =>
+      this.#mutateRequest(requestId, opNow, (state) => {
+        if (!state.found) {
+          return { result: { ok: false, reason: 'not_found', record: null } };
+        }
+        const terminal = terminalGuard('rollbackPending', state.record);
+        if (terminal) return { result: terminal };
+        if (state.record.status !== 'processing') {
+          return {
+            result: {
+              ok: false,
+              reason: 'not_processing',
+              record: normalizeRecord(state.record),
+            },
+          };
+        }
+        if (!this.#leaseMatches(state.record, expectedLeaseId)) {
+          return {
+            result: {
+              ok: false,
+              reason: 'lease_mismatch',
+              record: normalizeRecord(state.record),
+            },
+          };
+        }
+        const next = structuredClone(state.record);
+        next.status = 'pending';
+        next.processing = null;
+        next.last_error = reason;
+        next.updated_at = nowIso(optionNow ?? opNow);
+        return { nextRecord: next };
+      }),
+    );
   }
 
-  /**
-   * Lock a pending request without a user decision.
-   *
-   * @param {string} requestId
-   * @param {string} [reason]
-   */
   markExpired(requestId, reason = 'expired', now = this.#now()) {
-    return this.#withWriteLock(now, (operationNow) => {
-      const record = this.#records.get(requestId);
-      if (!record) return { ok: false, reason: 'not_found', record: null };
-      if (record.status === 'resolved') {
-        return { ok: false, reason: 'already_resolved', record: structuredClone(record) };
-      }
-      if (
-        record.status === 'invalidated' ||
-        record.status === 'cancelled' ||
-        record.status === 'expired'
-      ) {
-        return {
-          ok: false,
-          reason:
-            record.status === 'expired' ? 'already_expired' : record.status,
-          record: structuredClone(record),
-        };
-      }
-      record.status = 'expired';
-      record.expired_reason = reason;
-      record.updated_at = nowIso(operationNow);
-      this.#persist();
-      return { ok: true, record: structuredClone(record) };
-    });
+    return this.#runWrite(now, (opNow) =>
+      this.#mutateRequest(requestId, opNow, (state) => {
+        if (!state.found) {
+          return { result: { ok: false, reason: 'not_found', record: null } };
+        }
+        const terminal = terminalGuard('markExpired', state.record);
+        if (terminal) return { result: terminal };
+        const next = structuredClone(state.record);
+        next.status = 'expired';
+        next.expired_reason = reason;
+        next.updated_at = nowIso(opNow);
+        return { nextRecord: next };
+      }),
+    );
   }
 }

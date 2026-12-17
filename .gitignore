@@ -14,3 +14,12 @@ logs/
 
 # OS / editor noise
 .DS_Store
+
+# >>> loopx-workflow >>>
+# LoopX runtime state (managed by loopx-workflow)
+/.loopx/
+qa-acceptance/
+.cache/
+*.tmp
+*.swp
+# <<< loopx-workflow <<<

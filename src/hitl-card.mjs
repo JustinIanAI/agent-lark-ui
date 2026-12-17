@@ -676,3 +676,92 @@ export function renderCancelledDecisionCard(request, info = {}) {
     extraElements: [{ tag: 'markdown', content: lines.join('\n') }],
   });
 }
+
+const RECEIPT_INLINE_MAX_CHARS = 500;
+
+function receiptInlineText(value, maxLength = RECEIPT_INLINE_MAX_CHARS) {
+  if (typeof value !== 'string') return '';
+  let text = value
+    .replace(/[\r\n\t\u2028\u2029]+/g, ' ')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .trim();
+  if (text.length > maxLength) text = text.slice(0, maxLength);
+  return escapeMarkdownText(text);
+}
+
+function receiptInfo(info) {
+  const source = info && typeof info === 'object' ? info : {};
+  const exec =
+    source.execution && typeof source.execution === 'object'
+      ? source.execution
+      : source;
+  const pick = (key) =>
+    source[key] !== undefined ? source[key] : exec[key];
+  return {
+    summary: pick('summary'),
+    choiceLabel: pick('choice_label'),
+    reportedBy: pick('reported_by'),
+    executionId: pick('execution_id'),
+    at: source.at ?? exec.reported_at ?? exec.at ?? null,
+  };
+}
+
+/**
+ * Locked receipt card shown after execution success (`resolved -> applied`).
+ * Never contains interactive controls, stacks or raw errors.
+ *
+ * @param {object} request DecisionRequest
+ * @param {object} [info] execution receipt / display info (injectable `at`)
+ */
+export function renderAppliedDecisionCard(request, info = {}) {
+  const normalized = normalizeDecisionRequest(request);
+  const receipt = receiptInfo(info);
+  const lines = ['**✅ 已执行**'];
+  const choice = receiptInlineText(receipt.choiceLabel);
+  const summary = receiptInlineText(receipt.summary);
+  if (choice !== '') lines.push(`选择：${choice}`);
+  if (summary !== '') lines.push(`结果：${summary}`);
+  const reportedBy = receiptInlineText(receipt.reportedBy, 128);
+  if (reportedBy !== '') lines.push(`报告人：${reportedBy}`);
+  const executionId = receiptInlineText(receipt.executionId, 128);
+  if (executionId !== '') lines.push(`回执 ID：${executionId}`);
+  lines.push(`回执时间：${formatClock(receipt.at ?? new Date().toISOString())}`);
+  return baseCard({
+    request: normalized,
+    titlePrefix: `[已执行 · ${normalized.source_bot}] `,
+    template: HEADER_TEMPLATES.green,
+    extraElements: [{ tag: 'markdown', content: lines.join('\n') }],
+  });
+}
+
+/**
+ * Locked receipt card shown after execution failure (`resolved -> failed`).
+ * Never contains interactive controls, stacks or raw errors.
+ *
+ * @param {object} request DecisionRequest
+ * @param {object} [info] execution receipt / display info (injectable `at`)
+ */
+export function renderFailedDecisionCard(request, info = {}) {
+  const normalized = normalizeDecisionRequest(request);
+  const receipt = receiptInfo(info);
+  const lines = ['**⚠️ 执行失败**'];
+  const choice = receiptInlineText(receipt.choiceLabel);
+  const summary = receiptInlineText(receipt.summary);
+  if (choice !== '') lines.push(`选择：${choice}`);
+  const reason =
+    summary !== ''
+      ? summary
+      : '执行未成功完成，请联系发起方确认。';
+  lines.push(`原因：${reason}`);
+  const reportedBy = receiptInlineText(receipt.reportedBy, 128);
+  if (reportedBy !== '') lines.push(`报告人：${reportedBy}`);
+  const executionId = receiptInlineText(receipt.executionId, 128);
+  if (executionId !== '') lines.push(`回执 ID：${executionId}`);
+  lines.push(`回执时间：${formatClock(receipt.at ?? new Date().toISOString())}`);
+  return baseCard({
+    request: normalized,
+    titlePrefix: `[执行失败 · ${normalized.source_bot}] `,
+    template: HEADER_TEMPLATES.red,
+    extraElements: [{ tag: 'markdown', content: lines.join('\n') }],
+  });
+}

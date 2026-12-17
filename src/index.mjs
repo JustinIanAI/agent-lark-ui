@@ -53,6 +53,8 @@ export {
   renderExpiredDecisionCard,
   renderInvalidatedDecisionCard,
   renderCancelledDecisionCard,
+  renderAppliedDecisionCard,
+  renderFailedDecisionCard,
 } from './hitl-card.mjs';
 
 export { createCardActionHandler } from './hitl-callback.mjs';
@@ -98,6 +100,8 @@ export {
 export {
   sendDecisionRequest,
   updateDecisionLifecycle,
+  updateDecisionExecution,
+  getDecisionStatus,
   parseDecisionSendArgs,
   DECISION_SEND_USAGE,
   DEFAULT_STORE_PATH,

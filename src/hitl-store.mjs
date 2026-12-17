@@ -48,6 +48,88 @@ const TMP_FILE_PREFIX = '.tmp-';
 const ORPHAN_TMP_MAX_AGE_MS = 10 * 60_000;
 const GENERATION_ALLOC_ATTEMPTS = 8;
 
+const SUMMARY_MAX_CHARS = 500;
+const REPORTED_BY_MAX_CHARS = 128;
+const EXECUTION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const EXECUTION_OUTCOMES = new Set(['applied', 'failed']);
+const BUILTIN_BEARER_RE = /\bBearer\s+\S+/gi;
+const BUILTIN_ASSIGNMENT_RE =
+  /(?:token|secret|password|authorization|api[_-]?key)\s*[:=]\s*\S+/gi;
+const BUILTIN_URL_RE = /https?:\/\/[^\s]+/gi;
+const REDACTED = '[REDACTED]';
+
+/**
+ * Store-layer built-in token/URL redaction (F9). Service layers may run their
+ * own configured-secret scrubber before calling the store; the store always
+ * applies this built-in redaction before length/control validation and writes.
+ */
+export function redactSensitiveText(value) {
+  let text = String(value);
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = text
+      .replace(BUILTIN_BEARER_RE, REDACTED)
+      .replace(BUILTIN_ASSIGNMENT_RE, REDACTED)
+      .replace(BUILTIN_URL_RE, REDACTED);
+    if (next === text) break;
+    text = next;
+  }
+  return text;
+}
+
+const SECRET_MATCHER_CACHE = new Map();
+
+function escapeRegExpLiteral(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function percentBytePattern(byte) {
+  const hex = byte.toString(16).padStart(2, '0');
+  return `%${[...hex]
+    .map((ch) =>
+      /[a-f]/.test(ch) ? `[${ch}${ch.toUpperCase()}]` : ch,
+    )
+    .join('')}`;
+}
+
+function configuredSecretMatcher(secret) {
+  const cached = SECRET_MATCHER_CACHE.get(secret);
+  if (cached) return cached;
+  let pattern = '';
+  for (const char of secret) {
+    const alternatives = [];
+    const bytes = Buffer.from(char, 'utf8');
+    if (bytes.length > 0) {
+      alternatives.push([...bytes].map(percentBytePattern).join(''));
+    }
+    if (char === ' ') alternatives.push('\\+');
+    alternatives.push(escapeRegExpLiteral(char));
+    pattern += `(?:${alternatives.join('|')})`;
+  }
+  const matcher = new RegExp(pattern, 'g');
+  if (SECRET_MATCHER_CACHE.size > 256) SECRET_MATCHER_CACHE.clear();
+  SECRET_MATCHER_CACHE.set(secret, matcher);
+  return matcher;
+}
+
+/**
+ * Redact configured service secrets and all linear percent-encoded variants
+ * (mixed-case hex, unreserved percent escapes, and query-form `+` spaces)
+ * before any length/control validation or persistence (F9 / ADR-TRI-010).
+ */
+export function scrubConfiguredSecrets(value, secrets) {
+  let text = String(value);
+  const list = (Array.isArray(secrets) ? secrets : [secrets]).filter(
+    (secret) => typeof secret === 'string' && secret.length > 0,
+  );
+  const ordered = [...new Set(list)].sort(
+    (left, right) => right.length - left.length,
+  );
+  for (const secret of ordered) {
+    text = text.replace(configuredSecretMatcher(secret), REDACTED);
+  }
+  return text;
+}
+
 function sha256Hex(value) {
   return createHash('sha256').update(String(value), 'utf8').digest('hex');
 }
@@ -199,6 +281,7 @@ export class HitlRequestStore {
   #storeDirPath;
   #now;
   #processingLeaseMs;
+  #scrubber;
   #memory = new Map();
   #memoryGeneration = new Map();
   #crashCleanupDone = false;
@@ -228,6 +311,7 @@ export class HitlRequestStore {
     if (scrubber !== null && typeof scrubber !== 'function') {
       throw new HitlStoreError('scrubber must be a function.');
     }
+    this.#scrubber = scrubber;
     if (this.#filePath) {
       // Constructor is read-only, but a corrupt legacy store still fails closed.
       this.#readLegacyFile();
@@ -743,7 +827,7 @@ export class HitlRequestStore {
     };
   }
 
-  #mutateRequest(requestId, opNow, evaluate) {
+  #mutateRequest(requestId, opNow, evaluate, { retryOnConflict = false } = {}) {
     if (typeof requestId !== 'string' || requestId === '') {
       return { ok: false, reason: 'not_found', record: null };
     }
@@ -781,6 +865,45 @@ export class HitlRequestStore {
       }
       const second = evaluate(reread, opNow);
       if (second.result !== undefined) return second.result;
+      if (retryOnConflict) {
+        // Bounded single fresh attempt for metadata-only patch updates; status
+        // and outcome never change on this path.
+        const retryRev = reread.revision + 1;
+        const retryPub = this.#publishRevision(
+          requestId,
+          retryRev,
+          second.nextRecord,
+          stampMs,
+        );
+        if (retryPub.ok) {
+          this.#afterWrite(opNow);
+          return second.afterSuccess
+            ? second.afterSuccess(second.nextRecord)
+            : { ok: true, record: structuredClone(second.nextRecord) };
+        }
+        if (retryPub.dominated) {
+          return {
+            ok: false,
+            reason: retryPub.reason ?? 'revision_conflict',
+            record: null,
+          };
+        }
+        if (retryPub.conflict) {
+          const third = this.#readState(requestId);
+          if (third.compacted) {
+            return { ok: false, reason: 'compacted', record: null };
+          }
+          if (third.found) {
+            const last = evaluate(third, opNow);
+            if (last.result !== undefined) return last.result;
+            return {
+              ok: false,
+              reason: 'conflict',
+              record: normalizeRecord(third.record),
+            };
+          }
+        }
+      }
       return {
         ok: false,
         reason: 'conflict',
@@ -1848,8 +1971,6 @@ export class HitlRequestStore {
   }
 
   invalidate(requestId, { reason, superseded_by: supersededBy, now } = {}) {
-    const reasonValue = cleanSingleLine(reason, 'reason');
-    const supersededByValue = cleanSingleLine(supersededBy, 'superseded_by');
     return this.#runWrite(now, (opNow) =>
       this.#mutateRequest(requestId, opNow, (state) => {
         if (!state.found) {
@@ -1857,6 +1978,9 @@ export class HitlRequestStore {
         }
         const terminal = terminalGuard('invalidate', state.record);
         if (terminal) return { result: terminal };
+        // Input validation runs only after existence/terminal guards (REQ-TRI-003).
+        const reasonValue = cleanSingleLine(reason, 'reason');
+        const supersededByValue = cleanSingleLine(supersededBy, 'superseded_by');
         if (
           state.record.status === 'processing' &&
           !this.#isStaleInternal(state.record, opNow)
@@ -1882,7 +2006,6 @@ export class HitlRequestStore {
   }
 
   cancel(requestId, { reason, now } = {}) {
-    const reasonValue = cleanSingleLine(reason, 'reason');
     return this.#runWrite(now, (opNow) =>
       this.#mutateRequest(requestId, opNow, (state) => {
         if (!state.found) {
@@ -1890,6 +2013,8 @@ export class HitlRequestStore {
         }
         const terminal = terminalGuard('cancel', state.record);
         if (terminal) return { result: terminal };
+        // Input validation runs only after existence/terminal guards (REQ-TRI-003).
+        const reasonValue = cleanSingleLine(reason, 'reason');
         if (
           state.record.status === 'processing' &&
           !this.#isStaleInternal(state.record, opNow)
@@ -2169,6 +2294,312 @@ export class HitlRequestStore {
         next.updated_at = nowIso(opNow);
         return { nextRecord: next };
       }),
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Slice 2: tri-state execution receipts (resolved -> applied | failed)
+  // -------------------------------------------------------------------------
+
+  #scrubFreeText(value, maxLength) {
+    if (value === undefined || value === null) {
+      return { ok: true, value: null };
+    }
+    if (typeof value !== 'string') return { ok: false };
+    // Scrub BEFORE any length or control-character validation (F9).
+    let text = redactSensitiveText(value);
+    if (this.#scrubber) {
+      let candidate;
+      try {
+        candidate = this.#scrubber(text);
+      } catch {
+        return { ok: false };
+      }
+      if (typeof candidate !== 'string') return { ok: false };
+      text = candidate;
+    }
+    if (text.length > maxLength) return { ok: false };
+    if (SINGLE_LINE_CONTROL_RE.test(text)) return { ok: false };
+    const trimmed = text.trim();
+    if (trimmed === '') return { ok: false };
+    return { ok: true, value: trimmed };
+  }
+
+  #validateExecution(execution) {
+    if (!execution || typeof execution !== 'object' || Array.isArray(execution)) {
+      return { ok: false };
+    }
+    if (!EXECUTION_OUTCOMES.has(execution.outcome)) return { ok: false };
+    const summary = this.#scrubFreeText(execution.summary, SUMMARY_MAX_CHARS);
+    if (!summary.ok) return { ok: false };
+    const reportedBy = this.#scrubFreeText(
+      execution.reported_by,
+      REPORTED_BY_MAX_CHARS,
+    );
+    if (!reportedBy.ok) return { ok: false };
+    let executionId = null;
+    if (execution.execution_id !== undefined && execution.execution_id !== null) {
+      if (
+        typeof execution.execution_id !== 'string' ||
+        !EXECUTION_ID_RE.test(execution.execution_id)
+      ) {
+        return { ok: false };
+      }
+      executionId = execution.execution_id;
+    }
+    return {
+      ok: true,
+      value: {
+        outcome: execution.outcome,
+        summary: summary.value,
+        execution_id: executionId,
+        reported_by: reportedBy.value,
+      },
+    };
+  }
+
+  recordExecution(requestId, execution = {}) {
+    if (typeof requestId !== 'string' || requestId === '') {
+      return { ok: false, reason: 'not_found', record: null };
+    }
+    const executionNow =
+      execution && typeof execution === 'object' && !Array.isArray(execution)
+        ? execution.now
+        : undefined;
+    return this.#runWrite(executionNow, (opNow) =>
+      this.#mutateRequest(requestId, opNow, (state) => {
+        if (!state.found) {
+          return { result: { ok: false, reason: 'not_found', record: null } };
+        }
+        const current = state.record;
+        const status = current.status;
+        if (status === 'applied' || status === 'failed') {
+          const existingId = current.execution?.execution_id ?? null;
+          const raw =
+            execution &&
+            typeof execution === 'object' &&
+            !Array.isArray(execution)
+              ? execution
+              : null;
+          const rawOutcome = raw ? raw.outcome : undefined;
+          const rawId =
+            raw && raw.execution_id !== undefined && raw.execution_id !== null
+              ? raw.execution_id
+              : null;
+          if (rawOutcome === 'applied' || rawOutcome === 'failed') {
+            if (rawOutcome !== status) {
+              return {
+                result: {
+                  ok: false,
+                  reason:
+                    status === 'applied' ? 'already_applied' : 'already_failed',
+                  record: normalizeRecord(current),
+                },
+              };
+            }
+            if (rawId === existingId) {
+              return {
+                result: {
+                  ok: true,
+                  idempotent: true,
+                  already: true,
+                  record: normalizeRecord(current),
+                },
+              };
+            }
+            return {
+              result: {
+                ok: false,
+                reason: 'execution_conflict',
+                record: normalizeRecord(current),
+              },
+            };
+          }
+          return {
+            result: {
+              ok: false,
+              reason:
+                status === 'applied' ? 'already_applied' : 'already_failed',
+              record: normalizeRecord(current),
+            },
+          };
+        }
+        if (status === 'resolved') {
+          // Exception (a) needs input validation; existence/terminal guards
+          // already ran above (REQ-TRI-003).
+          const validated = this.#validateExecution(execution);
+          if (!validated.ok) {
+            return {
+              result: {
+                ok: false,
+                reason: 'invalid_execution',
+                record: normalizeRecord(current),
+              },
+            };
+          }
+          const { outcome, summary, execution_id, reported_by } =
+            validated.value;
+          const next = structuredClone(current);
+          next.status = outcome;
+          next.execution = {
+            outcome,
+            summary,
+            execution_id,
+            reported_by,
+            reported_at: nowIso(opNow),
+            card_patched_at: null,
+            card_patch_error: null,
+          };
+          next.updated_at = nowIso(opNow);
+          return {
+            nextRecord: next,
+            afterSuccess: (record) => ({
+              ok: true,
+              changed: true,
+              record: normalizeRecord(record),
+            }),
+          };
+        }
+        return {
+          result: {
+            ok: false,
+            reason: 'not_resolved',
+            record: normalizeRecord(current),
+          },
+        };
+      }),
+    );
+  }
+
+  markApplied(requestId, execution = {}, options = {}) {
+    const exec =
+      execution === undefined || execution === null ? {} : execution;
+    const opts =
+      options && typeof options === 'object' && !Array.isArray(options)
+        ? options
+        : {};
+    if (!exec || typeof exec !== 'object' || Array.isArray(exec)) {
+      // Defer malformed-input rejection until after existence/terminal guards.
+      return this.recordExecution(requestId, { now: opts.now });
+    }
+    return this.recordExecution(requestId, {
+      outcome: 'applied',
+      summary: exec.summary,
+      execution_id: exec.execution_id,
+      reported_by: exec.reported_by,
+      now: opts.now ?? exec.now,
+    });
+  }
+
+  markFailed(requestId, execution = {}, options = {}) {
+    const exec =
+      execution === undefined || execution === null ? {} : execution;
+    const opts =
+      options && typeof options === 'object' && !Array.isArray(options)
+        ? options
+        : {};
+    if (!exec || typeof exec !== 'object' || Array.isArray(exec)) {
+      // Defer malformed-input rejection until after existence/terminal guards.
+      return this.recordExecution(requestId, { now: opts.now });
+    }
+    return this.recordExecution(requestId, {
+      outcome: 'failed',
+      summary: exec.summary,
+      execution_id: exec.execution_id,
+      reported_by: exec.reported_by,
+      now: opts.now ?? exec.now,
+    });
+  }
+
+  recordExecutionPatch(requestId, patch = {}) {
+    if (typeof requestId !== 'string' || requestId === '') {
+      return { ok: false, reason: 'not_found', record: null };
+    }
+    const nowValue =
+      patch && typeof patch === 'object' && !Array.isArray(patch)
+        ? patch.now
+        : undefined;
+    return this.#runWrite(nowValue, (opNow) =>
+      this.#mutateRequest(
+        requestId,
+        opNow,
+        (state) => {
+          if (!state.found) {
+            return { result: { ok: false, reason: 'not_found', record: null } };
+          }
+          const current = state.record;
+          if (current.status !== 'applied' && current.status !== 'failed') {
+            return {
+              result: {
+                ok: false,
+                reason: 'not_resolved',
+                record: normalizeRecord(current),
+              },
+            };
+          }
+          if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+            return {
+              result: {
+                ok: false,
+                reason: 'invalid_execution',
+                record: normalizeRecord(current),
+              },
+            };
+          }
+          if (typeof patch.ok !== 'boolean') {
+            return {
+              result: {
+                ok: false,
+                reason: 'invalid_execution',
+                record: normalizeRecord(current),
+              },
+            };
+          }
+          let patchError = null;
+          if (patch.ok !== true) {
+            if (patch.error === undefined || patch.error === null) {
+              patchError = 'card patch failed';
+            } else {
+              const validatedError = this.#scrubFreeText(
+                patch.error,
+                SUMMARY_MAX_CHARS,
+              );
+              if (!validatedError.ok) {
+                return {
+                  result: {
+                    ok: false,
+                    reason: 'invalid_execution',
+                    record: normalizeRecord(current),
+                  },
+                };
+              }
+              patchError = validatedError.value;
+            }
+          }
+          const next = structuredClone(current);
+          const existing =
+            next.execution &&
+            typeof next.execution === 'object' &&
+            !Array.isArray(next.execution)
+              ? next.execution
+              : {
+                  outcome: current.status,
+                  summary: null,
+                  execution_id: null,
+                  reported_by: null,
+                  reported_at: current.updated_at ?? nowIso(opNow),
+                  card_patched_at: null,
+                  card_patch_error: null,
+                };
+          existing.card_patched_at =
+            patch.ok === true ? nowIso(opNow) : null;
+          existing.card_patch_error = patch.ok === true ? null : patchError;
+          next.execution = existing;
+          next.updated_at = nowIso(opNow);
+          return { nextRecord: next };
+        },
+        { retryOnConflict: true },
+      ),
     );
   }
 }

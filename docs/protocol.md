@@ -280,6 +280,12 @@ missing it surfaces as error **`200672`**. The handler therefore uses a
    the legacy `orca_hitl_v1`.
 3. **State lookup** (`HitlRequestStore` by `request_id`):
    - `resolved` → webhook NOT called; returns locked resolved card + warning.
+   - `applied` → webhook NOT called; returns locked receipt card
+     (`[已执行 · ...]` / `✅ 已执行`) + toast `该决策已执行`; zero store writes,
+     zero webhook forwards, zero dedupe entries.
+   - `failed` → webhook NOT called; returns locked failure receipt card
+     (`[执行失败 · ...]` / `⚠️ 执行失败`) + toast `该决策执行失败`; zero store
+     writes, zero webhook forwards, zero dedupe entries.
    - `invalidated` → webhook NOT called; returns locked invalidated card +
      toast `该决策已失效（对象版本已更新）`.
    - `cancelled` → webhook NOT called; returns locked cancelled card + toast
@@ -321,7 +327,9 @@ The handler starts a tracked background task and exposes
    exact same key so upstream side effects are not repeated.
 2. On `ok: true`: `hitlStore.commitResolved(...)` atomically advances
    `processing → resolved`, then `patchCard` updates the original message to the
-   final locked card.
+   final locked card. If a concurrent execution receipt already moved the
+   record to `applied`/`failed`, the refused late `commitResolved` patches the
+   matching locked receipt card instead of the resolved card.
 3. On failure/throw after all retries: `hitlStore.rollbackPending(...)`
    atomically returns `processing → pending`, then `patchCard` restores the
    clickable card with `⚠️ 投递 {targetLabel} 失败，请点击重试` so the operator
@@ -422,7 +430,81 @@ state-derived reason (`already_resolved`, `already_applied`, `already_failed`,
 `already_expired`; `invalidate` on `invalidated` and `cancel` on `cancelled`
 return an idempotent `{ ok: true }` no-op with zero writes. Other terminal
 statuses map per the same table. A compacted tombstone rejects every method
-with `{ ok: false, reason: 'compacted' }` and zero writes.
+with `{ ok: false, reason: 'compacted' }` and zero writes. The only terminal
+mutation exceptions are: (a) `recordExecution` advances `resolved` to
+`applied` or `failed`; (b) an idempotent replay with the same outcome and
+matching `execution_id` returns `{ ok: true, idempotent: true, already: true }`
+with zero writes; (c) `recordExecutionPatch` updates only card-patch metadata
+on `applied`/`failed` without changing status.
+
+#### Tri-state execution receipts (`resolved → applied | failed`)
+
+A `resolved` record means the operator chose; **`resolved` is not execution
+success**. The worker/service reports the actual outcome as a tri-state
+execution receipt:
+
+- Status enum: `pending`, `processing`, `resolved`, `applied`, `failed`,
+  `expired`, `invalidated`, `cancelled` (plus internal `compacted` tombstone).
+  Terminal statuses are `resolved`, `applied`, `failed`, `expired`,
+  `invalidated`, `cancelled`; `isDecisionResolved` and
+  `decision_resolved` are true for `resolved`/`applied`/`failed`.
+- `execution` shape (nullable = `null` before a receipt or on legacy records):
+
+```json
+{
+  "outcome": "applied | failed",
+  "summary": "deployed to staging | null",
+  "execution_id": "deploy-20261217-1 | null",
+  "reported_by": "ci-bot | null",
+  "reported_at": "2026-12-17T12:00:00.000Z",
+  "card_patched_at": "2026-12-17T12:00:01.000Z | null",
+  "card_patch_error": "single-line scrubbed error | null"
+}
+```
+
+- `recordExecution(requestId, { outcome, summary?, execution_id?,
+  reported_by?, now? })` is the core transition; `markApplied` /
+  `markFailed` wrap it. `record.resolution` is never modified and only
+  `card_patched_at` / `card_patch_error` change after receipt creation.
+  `pending`/`processing` receipt reports return `not_resolved`, and unknown ids
+  return `not_found`.
+- `execution_id` truth table (deduplication/correlation only — **non-fencing**:
+  it is never an authentication token, lock, or fencing lease and may be
+  reused across different request ids):
+
+| Existing status/outcome | `execution_id` comparison | Result |
+| --- | --- | --- |
+| not resolved | any | `not_resolved` |
+| same outcome (`applied` or `failed`) | equal (both `null` equal) | `{ ok: true, idempotent: true, already: true }`, zero writes |
+| same outcome | unequal | `{ ok: false, reason: 'execution_conflict' }` → `EXECUTION_CONFLICT` |
+| opposite outcome | any | `already_applied` / `already_failed` |
+
+- **Scrub-before-validate order (F9):** all free-text fields (`summary`,
+  `reported_by`, `patch_error`) are typed, then scrubbed at the service layer
+  with active config/env secrets (`appSecret`/`appId`/`webhookUrl` and
+  `LARK_*`/`FEISHU_*`/`AGENT_WEBHOOK_URL`, including percent-encoded variants),
+  then redacted at the store layer by built-in bearer/token/password/
+  authorization/API-key assignment and `http(s)://` URL patterns plus the
+  optional injected `scrubber`, and only **after** scrubbing checked for length
+  (`summary`/`patch_error` ≤ 500 code units, `reported_by` ≤ 128) and rejected
+  for control characters (`\u0000-\u001f`, `\u007f-\u009f`, including CR/LF)
+  and blank/whitespace values. `execution_id` is 1–128 chars matching
+  `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`. Multi-line error objects are reduced
+  to their first line and scrubbed before metadata submission.
+- **Second card patch (REQ-TRI-006):** after committing `applied`/`failed` (or
+  repairing an idempotent retry whose prior patch failed), the service
+  best-effort calls `im.message.patch` with a locked Card 2.0 receipt
+  (`✅ 已执行` / `⚠️ 执行失败`, title `[已执行 · <bot>] ` / `[执行失败 · <bot>] `,
+  no interactive controls, escaped/truncated text ≤ 500). Patch failure is
+  non-fatal: state remains committed, output reports `patched: false` and a
+  single-line scrubbed `patch_error`, and `card_patched_at`/`card_patch_error`
+  metadata is recorded.
+- **Pure-read status:** `getStatus(requestId)`, CLI `--status <id>`, and MCP
+  `get_decision_status` merge v2 revision files and the legacy single JSON in
+  memory, create no `<store>.d/` or temp/marker files, perform no legacy
+  import or compaction, and never load credentials, open a network socket, or
+  call Feishu. Legacy-only records report `execution: null`; the pure-read path
+  is the same clean-cutover-safe read path (`get`/`list` also never write).
 
 #### Register-first subject supersede (`subject_generation` / bound-only `Gmax`)
 
@@ -547,7 +629,7 @@ Record shape (same fields persisted inside revision envelopes):
 ```json
 {
   "request_id": "req_example_approval_001",
-  "status": "pending | processing | resolved | expired | invalidated | cancelled",
+  "status": "pending | processing | resolved | applied | failed | expired | invalidated | cancelled",
   "processing": {
     "operator_id": "ou_example_user_001",
     "event_id": "evt_example_001",
@@ -569,9 +651,13 @@ Record shape (same fields persisted inside revision envelopes):
     "operator_id": "ou_example_user_001",
     "resolved_at": "2026-12-15T14:32:05.000Z",
     "event_id": "evt_example_001"
-  }
+  },
+  "execution": null
 }
 ```
+
+`execution` is `null` until an execution receipt is recorded, then holds the
+tri-state receipt object shown above; `resolution` remains immutable.
 
 ## 4. Sending a decision card
 
@@ -592,10 +678,44 @@ node bin/agent-lark-send.mjs \
 node bin/agent-lark-send.mjs --chat-id oc_example_chat_001 \
   --request examples/approval-request.json \
   --store /tmp/hitl-preview-store.json --json
+
+# Record a resolved choice's execution receipt (resolved -> applied | failed)
+node bin/agent-lark-send.mjs --apply req_example_approval_001 \
+  --summary "deployed" --execution-id deploy-1 --reported-by ci-bot \
+  --store .runtime/hitl-requests.json --json
+node bin/agent-lark-send.mjs --fail req_example_approval_001 \
+  --summary "deploy failed" --json
+
+# Pure-read status (no credentials, no Feishu call, zero disk writes)
+node bin/agent-lark-send.mjs --status req_example_approval_001 \
+  --store .runtime/hitl-requests.json --json
 ```
 
 The delivered request is persisted into `HitlRequestStore` so the
-`card.action.trigger` callback can match it by `request_id`.
+`card.action.trigger` callback can match it by `request_id`. Receipt flags:
+`--apply <id>` / `--fail <id>` (mutually exclusive with
+`--invalidate`/`--cancel`/`--status` and with `--request`), optional
+`--summary <text>`, `--execution-id <id>`, `--reported-by <label>`, and
+`--dry-run` (previews the receipt card without store mutation or credentials).
+`--status <id>` reports found `{ok:true, found:true, request_id, status,
+decision_resolved, resolution, execution, message_id, chat_id, created_at,
+expires_at, updated_at}` or `{ok:false, code:'NOT_FOUND', found:false,
+request_id, message}` with exit 1. CLI exit codes: `0` success/idempotent/
+found; `1` conflict/not-found/not-resolved/store error; `2` usage/validation.
+Error codes include `NOT_FOUND`, `NOT_RESOLVED`, `ALREADY_APPLIED`,
+`ALREADY_FAILED`, `EXECUTION_CONFLICT`, `STORE_ERROR`.
+
+MCP (`agent-lark-mcp`) exposes the same surface additively: the original six
+tools (`list_decision_templates`, `get_decision_template_schema`,
+`get_ui_blocks_schema`, `send_decision_card`, `invalidate_decision_card`,
+`cancel_decision_card`) plus `mark_decision_applied`,
+`mark_decision_failed`, and `get_decision_status` (9 tools total), all with
+`additionalProperties: false` schemas. Mark tools accept `request_id`,
+optional `summary`, `execution_id`, `reported_by`, `store_path`, `dry_run`;
+`get_decision_status` accepts `request_id` and optional `store_path` and is
+always pure-read, credential-free, network-free and zero-write. MCP errors use
+the same vocabulary (including `EXECUTION_CONFLICT`) with single-line scrubbed
+messages.
 
 ### Sending Card 2.0 Markdown replies (`agent-lark-reply`)
 

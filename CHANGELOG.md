@@ -166,6 +166,50 @@ fail-closed reconciliation and crash-safe subject supersede.
   tombstone aborts, lagging writers, crash cleanup, modes, and kill-before-link
   recovery; adapted baseline lock/layout tests accordingly.
 
+### Tri-state execution receipts — Slice 2 (`resolved → applied | failed`)
+
+**Why.** A resolved choice only means the operator clicked; downstream work can
+still succeed or fail. Recording the real execution outcome lets cards,
+callbacks, status queries, and webhooks distinguish "chosen" from "executed".
+
+**What.**
+
+- Extended lifecycle states with `applied` and `failed` while keeping
+  `resolution` immutable and `decision_resolved` true for
+  `resolved`/`applied`/`failed`. `HitlRequestStore` adds `recordExecution` /
+  `markApplied` / `markFailed` / `recordExecutionPatch` and exposes `execution`
+  (`outcome`, `summary`, `execution_id`, `reported_by`, `reported_at`,
+  `card_patched_at`, `card_patch_error`; `null` before a receipt or on legacy
+  records). Same-outcome matching `(status, execution_id)` retries are
+  idempotent with zero writes; unequal ids return `execution_conflict`;
+  opposite outcomes return `already_applied`/`already_failed`; non-resolved
+  targets return `not_resolved`. `execution_id` is deduplication/correlation
+  only (non-fencing). Scrub-before-validate redacts service config/env secrets
+  and built-in token/URL patterns before length/control-char checks.
+- Added locked `renderAppliedDecisionCard` / `renderFailedDecisionCard`
+  (`✅ 已执行` / `⚠️ 执行失败`, `[已执行 · <bot>] ` / `[执行失败 · <bot>] `, no
+  controls, escaped/truncated text ≤ 500). Callback clicks on `applied`/`failed`
+  records return the matching locked receipt card + toast with zero store
+  writes, webhook forwards, or dedupe entries; late `commitResolved` refusals
+  patch the receipt card instead of a resolved card.
+- Added service `updateDecisionExecution` / `getDecisionStatus` and CLI flags
+  `--apply <id>`, `--fail <id>`, `--status <id>`, `--summary <text>`,
+  `--execution-id <id>`, `--reported-by <label>` (mutual exclusions, `--dry-run`
+  credential-free preview, `EXECUTION_CONFLICT` mapping, exit codes 0/1/2,
+  pure-read zero-write `--status`). After commit (or idempotent retry repair),
+  best-effort `im.message.patch` updates the card; patch failure is non-fatal
+  and recorded as scrubbed metadata.
+- MCP `agent-lark-mcp` now lists 9 tools: added `mark_decision_applied`,
+  `mark_decision_failed`, and pure-read `get_decision_status` with strict
+  `additionalProperties: false` schemas, credential-free `dry_run: true`,
+  scrubbed single-line error envelopes, and updated `initialize` instructions
+  noting that `resolved` is not execution success.
+- Updated `docs/protocol.md`, `README.md`, and `skills/agent-lark-ui/SKILL.md`
+  (kept within the 35–50 line Skill budget) plus `test/hitl-receipt.test.mjs`,
+  card/callback/CLI/MCP tests including a multi-process applied-vs-failed
+  barrier. No package version bump, runtime registry change, or live
+  deployment side effects.
+
 ### Round 1 review hardening (R4-F1, R4-F2)
 
 - Crash-cleanup compaction now validates the full tombstone envelope plus the

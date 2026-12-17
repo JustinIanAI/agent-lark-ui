@@ -14,6 +14,8 @@ import {
   renderExpiredDecisionCard,
   renderProcessingDecisionCard,
   renderResolvedDecisionCard,
+  renderAppliedDecisionCard,
+  renderFailedDecisionCard,
 } from '../src/hitl-card.mjs';
 import * as publicApi from '../src/index.mjs';
 import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
@@ -1547,4 +1549,157 @@ test('locked decision cards with tables stay free of interactive elements', () =
     assert.equal(collectByTag(card, 'markdown').some((entry) => entry.content === '**发布指标**'), true);
     assert.equal(interactiveNodes(card).length, 0);
   }
+});
+
+// ---------------------------------------------------------------------------
+// S2-T2 — applied / failed receipt cards
+// ---------------------------------------------------------------------------
+
+function markdownOf(card) {
+  return collectByTag(card, 'markdown')
+    .map((entry) => entry.content)
+    .join('\n');
+}
+
+test('S2-T2.1 renderAppliedDecisionCard renders a locked green receipt card', () => {
+  const request = makeRequest();
+  const card = renderAppliedDecisionCard(request, {
+    choice_label: '批准',
+    summary: '已合并并完成发布',
+    execution_id: 'exec-1',
+    reported_by: 'deploy-bot',
+    at: '2026-12-17T08:15:00.000Z',
+  });
+  assert.equal(card.header.title.content, '[已执行 · router] 是否合并 feat/hitl-card-protocol');
+  assert.equal(card.header.template, 'green');
+  const markdown = markdownOf(card);
+  assert.match(markdown, /\*\*✅ 已执行\*\*/);
+  assert.match(markdown, /选择：批准/);
+  assert.match(markdown, /结果：已合并并完成发布/);
+  assert.match(markdown, /回执时间：08:15/);
+  assert.match(markdown, /exec-1/);
+  assert.match(markdown, /deploy-bot/);
+  assert.equal(interactiveNodes(card).length, 0);
+  assert.deepEqual(card, renderAppliedDecisionCard(request, {
+    choice_label: '批准',
+    summary: '已合并并完成发布',
+    execution_id: 'exec-1',
+    reported_by: 'deploy-bot',
+    at: '2026-12-17T08:15:00.000Z',
+  }));
+  assert.equal(JSON.stringify(card), JSON.stringify(card));
+  const later = renderAppliedDecisionCard(request, {
+    choice_label: '批准',
+    summary: '已合并并完成发布',
+    execution_id: 'exec-1',
+    reported_by: 'deploy-bot',
+    at: '2026-12-17T09:45:00.000Z',
+  });
+  assert.notEqual(JSON.stringify(card), JSON.stringify(later));
+  assert.match(markdownOf(later), /回执时间：09:45/);
+});
+
+test('S2-T2.1 renderAppliedDecisionCard omits optional lines when absent', () => {
+  const card = renderAppliedDecisionCard(makeRequest(), {
+    at: '2026-12-17T08:15:00.000Z',
+  });
+  const markdown = markdownOf(card);
+  assert.match(markdown, /\*\*✅ 已执行\*\*/);
+  assert.equal(markdown.includes('选择：'), false);
+  assert.equal(markdown.includes('结果：'), false);
+  assert.equal(markdown.includes('报告人：'), false);
+  assert.equal(interactiveNodes(card).length, 0);
+});
+
+test('S2-T2.1 renderFailedDecisionCard renders red header, reason and fallback text', () => {
+  const request = makeRequest();
+  const withReason = renderFailedDecisionCard(request, {
+    choice_label: '批准',
+    summary: '构建失败',
+    at: '2026-12-17T08:15:00.000Z',
+  });
+  assert.equal(
+    withReason.header.title.content,
+    '[执行失败 · router] 是否合并 feat/hitl-card-protocol',
+  );
+  assert.equal(withReason.header.template, 'red');
+  const markdown = markdownOf(withReason);
+  assert.match(markdown, /\*\*⚠️ 执行失败\*\*/);
+  assert.match(markdown, /选择：批准/);
+  assert.match(markdown, /原因：构建失败/);
+  assert.match(markdown, /回执时间：08:15/);
+  assert.equal(interactiveNodes(withReason).length, 0);
+
+  const fallback = renderFailedDecisionCard(request, {
+    summary: null,
+    at: '2026-12-17T08:15:00.000Z',
+  });
+  assert.match(
+    markdownOf(fallback),
+    /原因：执行未成功完成，请联系发起方确认。/,
+  );
+  const blank = renderFailedDecisionCard(request, {
+    summary: '   ',
+    at: '2026-12-17T08:15:00.000Z',
+  });
+  assert.match(
+    markdownOf(blank),
+    /原因：执行未成功完成，请联系发起方确认。/,
+  );
+});
+
+test('S2-T2.1 receipt renderers escape markdown/HTML injection and strip controls', () => {
+  const request = makeRequest();
+  const injection =
+    '*bold* <at user_id="all">@all</at> [link](https://evil.example) **x** `code` #tag';
+  const applied = renderAppliedDecisionCard(request, {
+    choice_label: '**批准** <at id="all">',
+    summary: injection,
+    reported_by: '<script>alert(1)</script>',
+    execution_id: 'exec-safe',
+    at: '2026-12-17T08:15:00.000Z',
+  });
+  const appliedMarkdown = markdownOf(applied);
+  assert.ok(appliedMarkdown.includes('\\<at '));
+  assert.ok(appliedMarkdown.includes('\\<script\\>'));
+  assert.ok(appliedMarkdown.includes('\\*\\*批准\\*\\*'));
+  assert.equal(appliedMarkdown.includes('**批准**'), false);
+  assert.ok(appliedMarkdown.includes('\\[link\\]'));
+  assert.ok(appliedMarkdown.includes('\\*bold\\*'));
+  const failed = renderFailedDecisionCard(request, {
+    choice_label: 'normal',
+    summary: 'boom\r\nsecond line\u0001\u0007 token=abc',
+    at: '2026-12-17T08:15:00.000Z',
+  });
+  const failedMarkdown = markdownOf(failed);
+  assert.equal(failedMarkdown.includes('\u0001'), false);
+  assert.equal(failedMarkdown.includes('\u0007'), false);
+  assert.match(failedMarkdown, /boom second line/);
+  assert.equal(/at .*:\d+:\d+/.test(failedMarkdown), false);
+});
+
+test('S2-T2.1 receipt renderers truncate summary and choice to 500 characters', () => {
+  const request = makeRequest();
+  const summary = `${'S'.repeat(520)}TAIL_MARKER`;
+  const choice = `${'C'.repeat(520)}CHOICE_TAIL`;
+  const applied = renderAppliedDecisionCard(request, {
+    choice_label: choice,
+    summary,
+    at: '2026-12-17T08:15:00.000Z',
+  });
+  const markdown = markdownOf(applied);
+  assert.equal(markdown.includes('TAIL_MARKER'), false);
+  assert.equal(markdown.includes('CHOICE_TAIL'), false);
+  assert.ok(markdown.includes(`结果：${'S'.repeat(500)}`));
+  assert.ok(markdown.includes(`选择：${'C'.repeat(500)}`));
+  assert.equal(markdown.includes('S'.repeat(501)), false);
+  assert.equal(markdown.includes('C'.repeat(501)), false);
+
+  const failed = renderFailedDecisionCard(request, {
+    summary: 'F'.repeat(700),
+    at: '2026-12-17T08:15:00.000Z',
+  });
+  const failedMarkdown = markdownOf(failed);
+  assert.ok(failedMarkdown.includes(`原因：${'F'.repeat(500)}`));
+  assert.equal(failedMarkdown.includes('F'.repeat(501)), false);
 });

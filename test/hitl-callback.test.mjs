@@ -168,7 +168,7 @@ function setup(
     logger,
     now: () => '2026-12-15T14:32:05.000Z',
   });
-  return { handler, store, request, forwarded, forwardedContexts, patched, lines, logger };
+  return { handler, store, request, forwarded, forwardedContexts, patched, lines, logger, dedupeKeys };
 }
 
 function deferred() {
@@ -613,4 +613,213 @@ test('a daemon store resolves a card registered by a separate sender process', a
   assert.equal(senderStore.get('req_cross_proc_1').status, 'resolved');
   assert.equal(patched.length, 1);
   assert.match(JSON.stringify(patched[0].card), /✅ 已选择：✅ 批准/);
+});
+
+// ---------------------------------------------------------------------------
+// S2-T3 — callback receipt awareness
+// ---------------------------------------------------------------------------
+
+function snapshotStoreDir(store) {
+  const dir = `${store.filePath}.d`;
+  if (!fs.existsSync(dir)) return { exists: false, entries: [] };
+  return {
+    exists: true,
+    entries: fs
+      .readdirSync(dir)
+      .sort()
+      .map((name) => {
+        const full = path.join(dir, name);
+        const stat = fs.statSync(full);
+        return {
+          name,
+          ino: stat.ino,
+          mtimeMs: stat.mtimeMs,
+          content: fs.readFileSync(full, 'utf8'),
+        };
+      }),
+  };
+}
+
+function seedReceipt(t, outcome) {
+  const { store, request } = seedStore(t);
+  const resolved = store.resolve('req_choice_1', {
+    choice_id: 'plan_b',
+    choice_label: '方案 B',
+    operator_id: 'ou_owner',
+    resolved_at: '2026-12-15T14:30:00.000Z',
+    event_id: 'evt_seed',
+  });
+  assert.equal(resolved.ok, true);
+  const marked = store.recordExecution('req_choice_1', {
+    outcome,
+    summary: outcome === 'applied' ? '已部署方案 B' : '部署脚本失败',
+    execution_id: 'exec-1',
+    reported_by: 'deploy-bot',
+  });
+  assert.equal(marked.ok, true);
+  return { store, request };
+}
+
+test('S2-T3.1 clicking an applied record returns the locked receipt card with zero writes/webhooks/dedupe', async (t) => {
+  const { store } = seedReceipt(t, 'applied');
+  const { lines, logger } = captureLogger();
+  const forwarded = [];
+  const patched = [];
+  const dedupeKeys = new Set();
+  const dedupe = {
+    checkAndAddMany(keys) {
+      const present = keys.filter(Boolean);
+      if (present.some((key) => dedupeKeys.has(key))) return false;
+      present.forEach((key) => dedupeKeys.add(key));
+      return true;
+    },
+  };
+  const handler = createCardActionHandler({
+    config: makeConfig(),
+    dedupe,
+    hitlStore: store,
+    forwardToWebhook: async (payload) => {
+      forwarded.push(payload);
+      return { ok: true };
+    },
+    patchCard: async (args) => {
+      patched.push(args);
+    },
+    logger,
+    now: () => '2026-12-15T14:32:05.000Z',
+  });
+
+  const before = snapshotStoreDir(store);
+  const response = await handler(
+    cardActionEvent({ eventId: 'evt_receipt_click', choiceId: 'plan_a' }),
+  );
+  assertStrictFeishuResponse(response);
+  assert.equal(response.toast.type, 'warning');
+  assert.equal(response.toast.content, '该决策已执行');
+  assert.equal(hasInteractive(response.card.data), false);
+  assert.equal(
+    response.card.data.header.title.content,
+    '[已执行 · reporter] 选择发布方案',
+  );
+  const rendered = JSON.stringify(response.card.data);
+  assert.match(rendered, /✅ 已执行/);
+  assert.match(rendered, /方案 B/);
+  assert.match(rendered, /已部署方案 B/);
+  assert.equal(rendered.includes('已选择：'), false);
+  assert.equal(forwarded.length, 0);
+  assert.equal(patched.length, 0);
+  assert.equal(dedupeKeys.size, 0);
+  assert.deepEqual(snapshotStoreDir(store), before);
+  assert.equal(store.get('req_choice_1').status, 'applied');
+});
+
+test('S2-T3.1 clicking a failed record returns the locked failed receipt card with zero side effects', async (t) => {
+  const { store } = seedReceipt(t, 'failed');
+  const { logger } = captureLogger();
+  const forwarded = [];
+  const dedupeKeys = new Set();
+  const dedupe = {
+    checkAndAddMany(keys) {
+      keys.filter(Boolean).forEach((key) => dedupeKeys.add(key));
+      return true;
+    },
+  };
+  const handler = createCardActionHandler({
+    config: makeConfig(),
+    dedupe,
+    hitlStore: store,
+    forwardToWebhook: async (payload) => {
+      forwarded.push(payload);
+      return { ok: true };
+    },
+    logger,
+    now: () => '2026-12-15T14:32:05.000Z',
+  });
+  const before = snapshotStoreDir(store);
+  const response = await handler(
+    cardActionEvent({ eventId: 'evt_failed_click', choiceId: 'plan_a' }),
+  );
+  assertStrictFeishuResponse(response);
+  assert.equal(response.toast.type, 'warning');
+  assert.equal(response.toast.content, '该决策执行失败');
+  assert.equal(hasInteractive(response.card.data), false);
+  assert.equal(
+    response.card.data.header.title.content,
+    '[执行失败 · reporter] 选择发布方案',
+  );
+  const rendered = JSON.stringify(response.card.data);
+  assert.match(rendered, /⚠️ 执行失败/);
+  assert.match(rendered, /原因：部署脚本失败/);
+  assert.match(rendered, /方案 B/);
+  assert.equal(forwarded.length, 0);
+  assert.equal(dedupeKeys.size, 0);
+  assert.deepEqual(snapshotStoreDir(store), before);
+});
+
+async function lateCommitReceipt(t, outcome) {
+  const gate = deferred();
+  const captured = [];
+  const { handler, store, forwarded } = setup(t, {
+    forwardImpl: async (payload) => {
+      forwarded.push(payload);
+      return gate.promise;
+    },
+    patchImpl: async (args) => {
+      captured.push(args);
+    },
+  });
+  const ack = await handler(cardActionEvent({ eventId: `evt_late_${outcome}` }));
+  assertStrictFeishuResponse(ack);
+  const processingRecord = store.get('req_choice_1');
+  assert.equal(processingRecord.status, 'processing');
+  const committed = store.commitResolved(
+    'req_choice_1',
+    {
+      choice_id: 'plan_b',
+      choice_label: '方案 B',
+      operator_id: 'ou_owner',
+      resolved_at: '2026-12-15T14:32:05.000Z',
+      event_id: `evt_late_${outcome}`,
+    },
+    { lease_id: processingRecord.processing.lease_id },
+  );
+  assert.equal(committed.ok, true);
+  const marked = store.recordExecution('req_choice_1', {
+    outcome,
+    summary: outcome === 'applied' ? '已部署' : '部署失败',
+    execution_id: `exec-${outcome}`,
+  });
+  assert.equal(marked.ok, true);
+  gate.resolve({ ok: true });
+  await handler.waitForIdle();
+  assert.equal(forwarded.length, 1);
+  assert.equal(captured.length, 1);
+  const card = captured[0].card;
+  assert.equal(hasInteractive(card), false);
+  const rendered = JSON.stringify(card);
+  if (outcome === 'applied') {
+    assert.equal(
+      card.header.title.content,
+      '[已执行 · reporter] 选择发布方案',
+    );
+    assert.match(rendered, /✅ 已执行/);
+    assert.match(rendered, /已部署/);
+  } else {
+    assert.equal(
+      card.header.title.content,
+      '[执行失败 · reporter] 选择发布方案',
+    );
+    assert.match(rendered, /⚠️ 执行失败/);
+    assert.match(rendered, /部署失败/);
+  }
+  assert.equal(rendered.includes('已选择：'), false);
+  assert.equal(store.get('req_choice_1').status, outcome);
+}
+
+test('S2-T3.1 late background commit refusal renders the applied receipt card', async (t) => {
+  await lateCommitReceipt(t, 'applied');
+});
+
+test('S2-T3.1 late background commit refusal renders the failed receipt card', async (t) => {
+  await lateCommitReceipt(t, 'failed');
 });

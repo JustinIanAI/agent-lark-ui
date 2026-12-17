@@ -1,0 +1,246 @@
+# 05 — Quality & Verification Evidence
+
+- **Feature**: `scene-templates-and-external-loader`
+- **Status**: Phase 0 spec-anchor evidence captured (Round 3 exact-head review
+  revision committed) — DRAFT contract pending human Gate 1; Slice 1 and
+  Slice 2 implementation **NOT STARTED**
+- **Branch**: `feat/scene-templates-external-loader-spec`
+- **Base**: `89f670bf621644acbc282c9d232226fd5a532462` (`origin/main`, `v0.6.1`)
+- **Reviewed HEAD (Round 3 exact-head review)**: `0cacfb94c39b574783f7ed1060b567a30e69bdbe`
+- **Prior reviewed HEAD (Round 2, historical)**: `347dd968f8e207020582e53aaad57b2ddd04eef1`
+- **Prior reviewed HEAD (Round 1, historical)**: `ebb99feaea0e60c4260263e7e27e73606887f0f1`
+- **Date**: 2026-12-17
+- **04-contract.md raw SHA-256 (final Round 3 revision)**:
+  `d8d084a62e7bf0ece7abfc5db5d431bb2ee2c9e7b6b1b06966e579090c11c0c4`
+- **Prior Round 2 hash (historical, superseded)**:
+  `884ca1b851bc01314635c3a58f5ce5838f4e6a1c989c26761f11775c7516711f`
+- **Prior Round 1 hash (historical, superseded)**:
+  `bdde98547d1085ba932ea1529ab75696c9c6ba54ce728a77dea972215bba3d7c`
+
+This file records only commands actually executed in this worktree and their
+observed output. No production code, dependency/version change, registry
+write, Gate 1 approval, merge, or release is claimed or performed in Phase 0.
+
+## 1. Phase 0 scope boundary
+
+- **Allowed files (this PR)**: exactly the six Feature Capsule files under
+  `specs/features/scene-templates-and-external-loader/`:
+  `00-context.md`, `01-decisions.md`, `02-design.md`, `03-tasks.md`,
+  `04-contract.md`, `05-evidence.md`.
+- **Zero production changes**: no edits to `src/`, `bin/`, `test/`, `skills/`,
+  `examples/`, `docs/`, `README.md`, `CHANGELOG.md`, `package.json`,
+  `package-lock.json`, or `~/.loopx/registry.global.json`.
+- **Gate discipline**: contract status remains `DRAFT`; LoopX goal remains
+  `PENDING-GATE1-REGISTRATION`; `03-tasks.md` checkboxes remain unchecked;
+  Gate 1/Gate 2 are not self-approved; PR is opened Ready for human review
+  (`isDraft: false`) without merge or registry mutation.
+- **Direction**: Direction A — Slice 1 built-in PRD v2 scene templates
+  (`contract-change`, `tech-decision`) and Slice 2 safe external declarative
+  template loader (zero-code JSON extension).
+
+## 2. Baseline evidence (pre-Phase 0, committed base `89f670b`)
+
+Environment: macOS (darwin 24.3.0), Node.js `v26.3.0`, npm `11.16.0`; LoopX
+flow v1.2.4 executed from the read-only exported copy at
+`/private/tmp/loopx-flow-v124/bin/loopx-flow` (the global symlink in this
+environment is not usable; the exported copy is the working v1.2.4 binary).
+
+| Check | Command | Observed result | Status |
+|---|---|---|---|
+| Base commit | `git rev-parse origin/main` | `89f670bf621644acbc282c9d232226fd5a532462` | PASS |
+| Feature branch | `git branch --show-current` | `feat/scene-templates-external-loader-spec` | PASS |
+| Baseline tests | `npm test` | `tests 549`, `pass 549`, `fail 0`, exit `0` | PASS (baseline) |
+| Baseline leak scan | `npm run check:leaks` | `check:leaks passed: 104 files scanned, 104 tracked, 0 findings` | PASS (baseline) |
+| Baseline pack contents | `npm pack --dry-run --json` | `53` files, `0` entries starting with `specs/` | PASS (baseline) |
+| Registry before | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` | RECORDED |
+| Baseline LoopX doctor | `/private/tmp/loopx-flow-v124/bin/loopx-flow doctor` | exit `0`; 1 non-blocking environment warning (`branch_protection_check_v0` missing for `single_owner`, `reasons:["protection_missing"]`); no blocking error | PASS (exit 0, warning noted) |
+| Baseline LoopX L0 pre-review | `/private/tmp/loopx-flow-v124/bin/loopx-flow pre-review --l0-only --json` | exit `0`; `ok: true`, `status: "passed"`, `violations: []` | PASS |
+
+## 3. Phase 0 capsule verification (historical initial draft observation, superseded by §4)
+
+| Check | Command | Observed result | Status |
+|---|---|---|---|
+| Contract structure | `node /private/tmp/loopx-flow-v124/lib/contract-spec.js verify --contract specs/features/scene-templates-and-external-loader/04-contract.md --json` | `ok: true`, `goal_id: "PENDING-GATE1-REGISTRATION"`, `story_ids: []`, `zero_story: true`, `allowed_write_scopes_declared: true`, `errors: []`, 39 allowed write scope tokens | PASS |
+| Contract raw hash | `shasum -a 256 specs/features/scene-templates-and-external-loader/04-contract.md` | `d0a4b34cf009fe4c6d7e9928cfc375fb5067b71483e5b7e2d2e528d8c9cfc6dc` | RECORDED |
+| Tests (no production changes) | `npm test` | `tests 549`, `suites 0`, `pass 549`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0` (exit `0`) | PASS |
+| Leak scan (capsule added, pre-commit) | `npm run check:leaks` | `check:leaks passed: 110 files scanned, 104 tracked, 0 findings` with all six capsule files present before commit (`109 files scanned, 104 tracked, 0 findings` before `05-evidence.md` existed) | PASS |
+| Pack contents | `npm pack --dry-run --json` | `53` files, `specs/` entries `[]`, filename `agent-lark-ui-0.6.1.tgz` | PASS |
+| Registry after | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (byte-identical to baseline) | PASS |
+| LoopX doctor | `/private/tmp/loopx-flow-v124/bin/loopx-flow doctor` | exit `0`; `[i] Doctor 完成（1 项环境告警）`; warning: branch protection missing for `single_owner` (`branch_protection_check_v0.ok=false`, `reasons:["protection_missing"]`); non-blocking | PASS (exit 0, warning noted) |
+| LoopX L0 pre-review | `/private/tmp/loopx-flow-v124/bin/loopx-flow pre-review --l0-only --json` | exit `0`; `{"ok": true, "status": "passed", "violations": []}`; keys `affected, l0, lines, ok, skipped_l0, status, violations` | PASS |
+| Working tree scope | `git status --porcelain` | only untracked `specs/features/scene-templates-and-external-loader/` capsule files; no production/config/deps changes | PASS |
+
+### 3.1 Registry integrity
+
+- Before Phase 0:
+  `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`
+- After Phase 0 capsule verification:
+  `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`
+- `loopx-flow doctor` and `pre-review` are read-only for this workflow and run
+  from the exported v1.2.4 copy; the registry file is byte-identical.
+
+### 3.2 Capsule contents captured
+
+- `00-context.md` — context, verified baseline facts, source anchors, goals/
+  non-goals, actors, glossary, Direction A description, Phase 0 boundary.
+- `01-decisions.md` — ADR-STL-001..015 (two slices, template field/blocks/card
+  designs, registry/catalog/collision isolation, external declarative JSON v1
+  format, strict JSON parser, filesystem safety/limits, compile pipeline,
+  secret scrubbing/C0/C1, structured error model, CLI/MCP integration,
+  compatibility/docs/Phase 0 boundary).
+- `02-design.md` — architecture overview, module responsibilities, exact
+  built-in field/block/card tables, external v1 format tables, parser/loader/
+  compiler/catalog algorithms, error/CLI/MCP contracts, threat model table,
+  compatibility matrix, slice dependencies/rollout.
+- `03-tasks.md` — Gate rules, baseline, Slice 1 tasks `S1-T0` (shared
+  sanitizer + `pr-review` compatibility) and `S1-T1..S1-T5`, Slice 2 tasks
+  `S2-T1..S2-T8`, TDD RED→GREEN→REFACTOR checklists (all unchecked/not
+  started), write scopes, dependencies, AC mappings, traceability summary.
+- `04-contract.md` — DRAFT contract with 22 structured requirements
+  `REQ-STL-001..022`, Feature-level AC matrix `AC-01..AC-28`, scope/non-goals,
+  allowed write scope, interface contracts (built-in/API/CLI/MCP), verification
+  plan, dependency order, risks/review points.
+- `05-evidence.md` — this evidence file.
+
+## 4. Round 1 exact-head review and revision closure
+
+> Historical/superseded: Round 1 and Round 2 designs (including the
+> Linux-only `/proc/self/fd` loader and old sanitizer URL domain) were
+> superseded by Round 3 closure (§4.3).
+
+Codex Round 1 adversarial review at exact HEAD
+`ebb99feaea0e60c4260263e7e27e73606887f0f1` (`04-contract.md` raw SHA-256 at
+that HEAD:
+`d0a4b34cf009fe4c6d7e9928cfc375fb5067b71483e5b7e2d2e528d8c9cfc6dc`)
+returned `REQUEST_CHANGES` with 3 P1 and 4 P2 findings. All seven findings
+were closed by revising only the six capsule files; no production code,
+dependency/version, or registry change was made. The final contract hash is
+`bdde98547d1085ba932ea1529ab75696c9c6ba54ce728a77dea972215bba3d7c`.
+
+| Finding | Closure (capsule changes) |
+|---|---|
+| P1-1 pre-join interpolation / `string_list` amplification | ADR-STL-007/008/010, design §7/§9.2/§9.3, tasks S2-T2/T3, REQ-STL-008/011/021/022: lock `MAX_EXTERNAL_LIST_ITEMS=20` fixed, raw template strings ≤20000 code units and ≤64 placeholders, raw input total `MAX_EXTERNAL_INPUT_CHARS=262144` checked before scrubbing/copy, single-pass non-recursive saturation budget computed on lengths before allocating pieces/joined output, per-leaf and cumulative `MAX_EXTERNAL_RENDERED_CHARS=262144` pre-join rejection, post-scrub recheck fail-closed; tests cover amplification/repeated placeholders/list boundary 20 vs 21. |
+| P1-2 pathname TOCTOU | ADR-STL-010, design §9.3, tasks S2-T3, REQ-STL-010/021: require `O_NOFOLLOW`/`O_NONBLOCK`/`O_DIRECTORY` (fail closed `TEMPLATE_PATH_UNSAFE`, no `O_RDONLY` fallback); open file exactly once, `fstat` `isFile()`/size/dev/ino on the descriptor, read only from that fd in bounded chunks (64KiB, ≤cap+1), re-fstat same fd after read, never `readFileSync(path)`/reopen-by-path; pinned parent/root dirfd with Linux fd-relative open when available and explicit macOS/fallback before/after dev/ino identity checks; residual parent-directory rename window documented honestly and race-tested (not overclaimed atomic). |
+| P1-3 secret-scrubbing coverage | ADR-STL-012 (and ADR-STL-001/002/006/008), design §2/§3/§6/§9, tasks S1-T0/S1-T1..T3/S2-T2..T7, REQ-STL-001..003/011/012/015/016/019/020/022: new shared `src/templates/sanitize.mjs` with `sanitizeTemplateText(value, secrets) = scrubConfiguredSecrets(redactSensitiveText(value), secrets)`, `sanitizeTemplateDiagnostic` (all C0/C1→single space, ≤300, re-scrub), `sanitizeTemplatePayload` (bounded deep scrub, CRLF/CR→LF, preserve tab/LF); scrub-before-validate for all built-in/external inputs and frozen static declaration view; all rendered leaves/options/default approval options/card/header/schema/example/descriptors/loader results/dry-run/live-send/CLI/MCP payloads/errors/diagnostics sanitized with active secrets for all templates including `pr-review` (exports/ordinary output/schema/reference unchanged; optional `{secrets}` context). |
+| P2-1 `kind`/`options`/`allow_input` protocol alignment | ADR-STL-007/008/013, design §7/§9.1/§9.2, tasks S2-T2, REQ-STL-008/011/012: `kind` exact `DECISION_KINDS` default `approval`; `approval` options omitted (compiler omits so `validateDecisionRequest` injects two `DEFAULT_APPROVAL_OPTIONS`) or dense 2–4; `single_choice`/`action_trigger` require dense 1–10 (omission/failure `INVALID_OPTION`); allowed option keys exactly `id,label,style,description,button_label` (`payload`/placeholders/unknown keys fail); `allow_input` runtime input boolean default false emitted explicitly; card remark form only `approval && allow_input !== false`. |
+| P2-2 forbidden/reserved/unknown keys | ADR-STL-007/008/009, design §7/§8/§9.1/§9.2, tasks S1-T1/T2, S2-T1/T2, REQ-STL-008/009/012/021: exact `FORBIDDEN_KEYS=["__proto__","constructor","prototype"]` own-key scan at every object depth in strict parser/direct validators/input/example/payloads before unknown checks (`FORBIDDEN_KEY`); unknown keys at any level fail `UNKNOWN_FIELD` at containing object path with no raw key echo; exact `RESERVED_FIELD_NAMES` set for field declarations (`RESERVED_FIELD_NAME`); parser path segments only `^[A-Za-z0-9_.:-]{1,64}$` else `[?]`. |
+| P2-3 unresolved task choices | ADR-STL-004/007/008/010/012/013, design §6/§9/§10/§12/§13, tasks execution rules/S1/S2, REQ-STL-002/008/010/011/012/014/015/016/020/021/022: locked every prior A/B ambiguity — multiline CRLF/CR→LF then reject disallowed C0/C1; single-line/list reject all C0/C1; diagnostics single-line C0/C1→space; CLI repeated value flags last-wins, missing/empty value `UsageError` exit 2; duplicate tech-decision alternative exact `INVALID_TEMPLATE_INPUT` `{field:'alternatives[i].name', code:'DUPLICATE_ALTERNATIVE_NAME', why:'alternative names must be unique', hint:'Give each alternative a unique name.'}`; block `table`/unrecognized `UNKNOWN_BLOCK_TYPE`, `actions` `FORBIDDEN_BLOCK_TYPE`, nested collapsible `blocks` `UNKNOWN_FIELD`; exact `minimal_example` loader wrapper `INVALID_EXTERNAL_TEMPLATE`/`detail_code:'INVALID_EXAMPLE'`/`field:'minimal_example'`; Slice 2 starts only after Slice 1 S1-T1..S1-T5 complete and verified; `bin/agent-lark-mcp.mjs` verify-only unchanged; CHANGELOG `[Unreleased]`. |
+| P2-4 exact-HEAD evidence sync | Replaced prior final-evidence deferral: this §4 records the actual reviewed HEAD and old hash, final `04-contract.md` raw hash and observed verification results on the revised six-file tree. The revision commit (six capsule files only) is pushed to `feat/scene-templates-external-loader-spec`; PR #7 body is updated via `gh pr edit` with the new exact `headRefOid`, new 04 hash, and closure summary so evidence, contract hash and pushed HEAD agree. |
+
+### 4.1 Final revised-tree verification (observed)
+
+| Check | Command | Observed result | Status |
+|---|---|---|---|
+| Diff scope | `git diff --name-only origin/main...HEAD` / working tree diff | exactly 6 files under `specs/features/scene-templates-and-external-loader/` (`00-context.md`, `01-decisions.md`, `02-design.md`, `03-tasks.md`, `04-contract.md`, `05-evidence.md`); zero production/config/dep changes | PASS |
+| Contract structure | `node /private/tmp/loopx-flow-v124/lib/contract-spec.js verify --contract specs/features/scene-templates-and-external-loader/04-contract.md --json` | `ok: true`, `goal_id: "PENDING-GATE1-REGISTRATION"`, `story_ids: []`, `zero_story: true`, `allowed_write_scopes_declared: true`, `errors: []`, `42` allowed write scope tokens | PASS |
+| Contract raw hash | `shasum -a 256 specs/features/scene-templates-and-external-loader/04-contract.md` | `bdde98547d1085ba932ea1529ab75696c9c6ba54ce728a77dea972215bba3d7c` | RECORDED |
+| Tests (zero production changes) | `npm test` | `tests 549`, `suites 0`, `pass 549`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0` (exit `0`) | PASS |
+| Leak scan | `npm run check:leaks` | `check:leaks passed: 110 files scanned, 110 tracked, 0 findings` | PASS |
+| Pack contents | `npm pack --dry-run --json` | `53` files, `specs/` entries `0` | PASS |
+| Registry integrity | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (byte-identical to baseline) | PASS |
+| LoopX doctor | `/private/tmp/loopx-flow-v124/bin/loopx-flow doctor` | exit `0`; 1 non-blocking environment warning (`branch_protection_check_v0` missing for `single_owner`, `reasons:["protection_missing"]`); `[i] Doctor 完成（1 项环境告警）` | PASS (exit 0, warning noted) |
+| LoopX L0 pre-review | `/private/tmp/loopx-flow-v124/bin/loopx-flow pre-review --l0-only --json` | exit `0`; `ok: true`, `status: "passed"`, `violations: []` | PASS |
+| Working tree / exact HEAD | `git status --porcelain`, `git rev-parse HEAD`, `gh pr view 7` | clean after revision commit; pushed `feat/scene-templates-external-loader-spec`; exact pushed `headRefOid` recorded in PR #7 body and `worker_done` | PASS |
+
+These results were re-run on the clean committed tree after the revision
+commit; counts and hashes are identical to the six-file working tree above.
+This evidence file records the observed final contract hash and verification
+outputs; the pushed commit's exact `headRefOid` is recorded in PR #7 body and
+the `worker_done` report (a file cannot contain its own commit object hash).
+Round 1 closure above is historical and superseded by Round 2 (§4.2), which
+also supersedes the Round 1 sanitizer ordering (`redactSensitiveText` before
+configured secrets) and macOS pathname-fallback design noted in §4.
+
+## 4.2 Round 2 exact-head review and revision closure
+
+> Historical/superseded by Round 3 closure (§4.3): the Round 2 Linux-only
+> `/proc/self/fd` fd-walk loader and URL-domain-for-any-`url`-key sanitizer
+> were replaced by the cross-platform macOS+Linux loader and fragment/
+> non-URL-fallback sanitizer below.
+
+Codex Round 2 exact-head review of PR #7 at HEAD
+`347dd968f8e207020582e53aaad57b2ddd04eef1` (`04-contract.md` raw SHA-256 at
+that HEAD:
+`bdde98547d1085ba932ea1529ab75696c9c6ba54ce728a77dea972215bba3d7c`)
+confirmed P1-1 and all four prior P2s closed, leaving three P1 design issues
+in issue comment `#issuecomment-7808645138`. All three were closed by revising
+only the six capsule files; no production code, dependency/version, or
+registry change was made. The final contract hash is
+`884ca1b851bc01314635c3a58f5ce5838f4e6a1c989c26761f11775c7516711f`.
+
+| Finding | Closure (capsule changes) |
+|---|---|
+| P1-A pathname fallback swap-and-restore TOCTOU | ADR-STL-010, design §9.3/§11/§12/§13, tasks S2-T3/T5/T6/T7/T8, REQ-STL-010/021/022, AC-11/AC-17/AC-23/AC-24/AC-25/AC-27, context §3/glossary: eliminated the macOS/Node pathname fallback and dev-ino/lstat/realpath path checks. Loader now requires `process.platform === "linux"`, `O_NOFOLLOW`/`O_NONBLOCK`/`O_DIRECTORY`/`O_CLOEXEC`, and a startup `/proc/self/fd` self-probe; any configured source on non-Linux/missing capability fails closed `TEMPLATE_PATH_UNSAFE` with the locked exact envelope (`why:"fd-relative directory opening is unavailable on this platform"`, `hint:"Run external template loading on Linux with /proc/self/fd support or remove external template sources."`, `source` first configured kind, `basename:null`) before any user-path access. Zero configured sources returns empty success without platform probe. User paths use zero pathname `openSync`/`readdirSync`/`opendirSync`/`statSync`/`lstatSync`/`realpathSync`/`readFileSync`; all binding is component-wise fd-walk from `/` via `/proc/self/fd/<parentFd>/<component>` with `O_DIRECTORY|O_NOFOLLOW` rejecting every symlink component, explicit file opened once via `/proc/self/fd/<parentFd>/<basename>`, directory enumerated only via `/proc/self/fd/<dirFd>`, candidates opened via `/proc/self/fd/<dirFd>/<basename>`, fd-only 64 KiB bounded read/re-fstat same fd, close in `finally`. No fallback and no residual race claim; parent rename/swap-and-restore cannot redirect. Positive loader/fd-walk/race/FIFO tests require a Linux run; non-Linux tests assert the exact fail-closed envelope without touching paths. |
+| P1-B sanitizer domain separation | ADR-STL-012 (and ADR-STL-001/002/006/008), design §2/§3/§6/§9/§11/§12, tasks execution rule 8/S1-T0/S1-T1/T2/S2-T2/T5/T6/T7, REQ-STL-001/002/003/008/011/012/015/016/019/020/021/022, AC-05/AC-08/AC-10/AC-11/AC-12/AC-13/AC-14/AC-15/AC-16/AC-18/AC-19/AC-22/AC-23, context active-secrets glossary: replaced blanket `redactSensitiveText` URL redaction with four explicit domains — `sanitizeTemplateText` free-text (configured-first, built-in Bearer/assignment only, scan embedded `https?://\\S+` tokens preserving valid clean URLs and redacting userinfo/sensitive-query/unparseable tokens), `sanitizeTemplateUrl` structured URL fields (`url`/`*_url`: configured-first with URL-safe `REDACTED`, parse, clear username/password, remove sensitive query params, preserve clean `pr.url`/`review.url`/`contract.url`/`decision.url` byte-identical), `sanitizeTemplateSchemaLiteral` (`$schema`/`$id` configured-only so `https://json-schema.org/draft/2020-12/schema` stays exact), and `sanitizeTemplatePayload` domain-aware outward payload (`$schema`/`$id` literal, `url`/`*_url` URL, other strings free-text) plus `sanitizeTemplateDiagnostic` configured-first then existing redaction for diagnostics only. `pr-review` clean outputs/URL fixtures/schema/reference JSON stay byte-identical; `secrets:[]`/unrelated secrets preserve outputs; schema minimal example still compiles. |
+| P1-C configured secrets must be scrubbed BEFORE built-in patterns | ADR-STL-008/012, design §2/§3/§9/§11/§12, tasks execution rule 8/S1-T0/S1-T1/T2/S2-T2/T5/T6/T7, REQ-STL-011/012/015/016/019/020/021/022, context active-secrets glossary: every domain runs `scrubConfiguredSecrets` (existing exact + mixed-case/percent/`+` variants) FIRST so built-in Bearer/assignment regexes cannot fragment a configured secret; free-text then built-in in ≤3 bounded passes then final configured re-scrub; URL domain configured-first then URL-safe marker; schema literal configured-only; diagnostics configured-first then existing redaction then configured re-scrub. Removed the old "configured secrets win via later matching" framing; regression test locks configured secrets with spaces overlapping built-in assignment/bearer text (e.g. `prefixSecret token=abc suffixSecret` → `[REDACTED]`, no `prefixSecret`/`suffixSecret` fragment including encoded variants). |
+
+### 4.2.1 Round 2 revised-tree verification (observed)
+
+| Check | Command | Observed result | Status |
+|---|---|---|---|
+| Diff scope | `git diff --name-only origin/main...HEAD` / working tree diff | exactly 6 files under `specs/features/scene-templates-and-external-loader/` (`00-context.md`, `01-decisions.md`, `02-design.md`, `03-tasks.md`, `04-contract.md`, `05-evidence.md`); zero production/config/dep changes | PASS |
+| Contract structure | `node /private/tmp/loopx-flow-v124/lib/contract-spec.js verify --contract specs/features/scene-templates-and-external-loader/04-contract.md --json` | `ok: true`, `goal_id: "PENDING-GATE1-REGISTRATION"`, `story_ids: []`, `zero_story: true`, `allowed_write_scopes_declared: true`, `errors: []`, `42` allowed write scope tokens | PASS |
+| Contract raw hash | `shasum -a 256 specs/features/scene-templates-and-external-loader/04-contract.md` | `884ca1b851bc01314635c3a58f5ce5838f4e6a1c989c26761f11775c7516711f` | RECORDED |
+| Tests (zero production changes) | `npm test` | `tests 549`, `suites 0`, `pass 549`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0` (exit `0`) | PASS |
+| Leak scan | `npm run check:leaks` | `check:leaks passed: 110 files scanned, 110 tracked, 0 findings` | PASS |
+| Pack contents | `npm pack --dry-run --json` | `53` files (`agent-lark-ui-0.6.1.tgz`), `specs/` entries `0` | PASS |
+| Registry integrity | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (byte-identical to baseline) | PASS |
+| LoopX doctor | `/private/tmp/loopx-flow-v124/bin/loopx-flow doctor` | exit `0`; 1 non-blocking environment warning (`branch_protection_check_v0` missing for `single_owner`, `reasons:["protection_missing"]`); `[i] Doctor 完成（1 项环境告警）` | PASS (exit 0, warning noted) |
+| LoopX L0 pre-review | `/private/tmp/loopx-flow-v124/bin/loopx-flow pre-review --l0-only --json` | exit `0`; `ok: true`, `status: "passed"`, `violations: []` | PASS |
+| Working tree / exact HEAD | `git status --porcelain`, `git rev-parse HEAD`, `gh pr view 7` | clean after Round 2 revision commit; pushed `feat/scene-templates-external-loader-spec`; exact pushed `headRefOid` recorded in PR #7 body and `worker_done` | PASS |
+
+These results were re-run on the clean committed tree after the Round 2
+revision commit; counts and hashes match the six-file working tree above.
+This evidence file records the observed final contract hash and verification
+outputs; the pushed commit's exact `headRefOid` is recorded in PR #7 body and
+the `worker_done` report (a file cannot contain its own commit object hash).
+
+## 4.3 Round 3 exact-head review and revision closure
+
+Codex Round 3 exact-head review of PR #7 at HEAD
+`0cacfb94c39b574783f7ed1060b567a30e69bdbe` (`04-contract.md` raw SHA-256 at
+that HEAD:
+`884ca1b851bc01314635c3a58f5ce5838f4e6a1c989c26761f11775c7516711f`)
+confirmed all prior fixes passed and isolated the final two P1 issues in
+issue comment `#issuecomment-7809386773`. Both were closed by revising only
+the six capsule files; no production code, dependency/version, or registry
+change was made. The final contract hash is
+`d8d084a62e7bf0ece7abfc5db5d431bb2ee2c9e7b6b1b06966e579090c11c0c4`.
+
+| Finding | Closure (capsule changes) |
+|---|---|
+| Final P1-1 cross-platform macOS + Linux external template loading with honest threat model | ADR-STL-010, ADR-STL-008, context §3/glossary, design §§2/3/9.3/11/12/13, tasks execution rule 8/S2-T3/T5/T6/T7/T8, REQ-STL-010/021/022, AC-11/AC-12/AC-18/AC-23, contract assumptions/§6.2/§7.2/§9: reversed Round 2 Linux-only `/proc/self/fd` fd-walk and non-Linux fail-closed envelope. External declarative JSON templates now load **natively on macOS (primary local host) and Linux** with one cross-platform contract: reject `..`/path escape/NUL/C0; canonicalize configured root via `realpathSync`; reject final root/leaf symlink and symlinks along relative segments via `lstatSync`; symlink loops `TEMPLATE_PATH_UNSAFE`; open leaf/candidate exactly once with `fs.openSync(resolvedPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)`; verify `fstatSync(fd).isFile()` and size ≤ `MAX_TEMPLATE_FILE_BYTES`; read strictly from that opened fd in 64 KiB chunks bounded cap+1 with re-`fstatSync` same fd and close in `finally` (never `readFileSync(path)`/reopen by path); list directories via `readdirSync(canonicalRoot, {withFileTypes:true})` direct entries with entry/file caps and deterministic sorted basenames; no `O_CLOEXEC`/`O_DIRECTORY` requirement; required `O_NOFOLLOW`/`O_NONBLOCK` fail closed only if unavailable on an unsupported platform. Honest local single-user threat model locked in ADR-STL-010/design §9.3/§11/contract: `agent-lark-ui` is a local single-user CLI/stdio MCP tool defending path traversal, symlinks outside configured root, symlink loops, non-regular files (FIFO/device/socket), oversized files, prototype pollution, arbitrary code execution, and secret leakage; same-UID concurrent attacker parent-directory swap-and-restore races on macOS (Node.js lacks `openat(2)` bindings) are explicitly documented as out-of-scope residual risk rather than claiming impossible or disabling macOS. Zero configured sources returns empty success without path access; positive loader tests run natively on macOS and Linux and assert observable fail-closed conditions (no impossible atomic race guarantee test). |
+| Final P1-2 URL sanitizer fragment & non-URL field bypasses | ADR-STL-012 (and ADR-STL-001/002/006/008), context §3/glossary, design §§2/3/6/9/11/12, tasks execution rule 8/S1-T0/S1-T1/T2/S2-T2/T5/T6/T7, REQ-STL-001/002/003/008/011/012/016/019/020/021/022, AC-05/AC-10/AC-15/AC-23, contract §6.3/§6.4/§9: `sanitizeTemplateText` embedded-URL token scan now redacts userinfo, sensitive query params, sensitive `#fragment` params (e.g. `#access_token=`, `#id_token=`, `#signature=`), nested unsafe http(s) redirect URL param values, and unparseable http(s) tokens wholly `[REDACTED]` while preserving clean harmless URLs (including harmless `#section`). `sanitizeTemplateUrl` applies URL-domain preservation ONLY to explicit schema-confirmed URL fields (`pr.url`, `review.url`, `contract.url`, `decision.url`) or string values parsing as valid `http://`/`https://` URLs; for valid http(s) it clears userinfo, removes query params with sensitive decoded name, parses `#fragment` `&`-separated pairs and removes sensitive-name entries (clears empty hash), and recursively sanitizes remaining query/fragment param values that parse as valid http(s) redirect URLs (depth ≤3); ANY value that is not a valid `http(s)://` URL — including arbitrary external fields named `url`/`*_url` — delegates to full free-text `sanitizeTemplateText` pipeline (configured-first `scrubConfiguredSecrets` then full built-in Bearer/assignment patterns), so e.g. minimal_example arbitrary `url` field value `token=literal-secret` becomes `[REDACTED]` and never leaks in stored example/schema/declaration view. `sanitizeTemplatePayload` uses URL domain for generic `url`/`*_url` keys ONLY when value is a valid http(s) URL, otherwise full free-text fallback; clean URLs/schema literals preserved; `$schema`/`$id` remain configured-only structural literals. |
+
+### 4.3.1 Round 3 revised-tree verification (observed)
+
+| Check | Command | Observed result | Status |
+|---|---|---|---|
+| Diff scope | `git diff --name-only origin/main...HEAD` / working tree diff | exactly 6 files under `specs/features/scene-templates-and-external-loader/` (`00-context.md`, `01-decisions.md`, `02-design.md`, `03-tasks.md`, `04-contract.md`, `05-evidence.md`); zero production/config/dep changes | PASS |
+| Contract structure | `node /private/tmp/loopx-flow-v124/lib/contract-spec.js verify --contract specs/features/scene-templates-and-external-loader/04-contract.md --json` | `ok: true`, `goal_id: "PENDING-GATE1-REGISTRATION"`, `story_ids: []`, `zero_story: true`, `allowed_write_scopes_declared: true`, `errors: []`, `42` allowed write scope tokens | PASS |
+| Contract raw hash | `shasum -a 256 specs/features/scene-templates-and-external-loader/04-contract.md` | `d8d084a62e7bf0ece7abfc5db5d431bb2ee2c9e7b6b1b06966e579090c11c0c4` | RECORDED |
+| Tests (zero production changes) | `npm test` | `tests 549`, `suites 0`, `pass 549`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0` (exit `0`) | PASS |
+| Leak scan | `npm run check:leaks` | `check:leaks passed: 110 files scanned, 110 tracked, 0 findings` | PASS |
+| Pack contents | `npm pack --dry-run --json` | `53` files (`agent-lark-ui-0.6.1.tgz`), `specs/` entries `0` | PASS |
+| Registry integrity | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (byte-identical to baseline) | PASS |
+| LoopX doctor | `/private/tmp/loopx-flow-v124/bin/loopx-flow doctor` | exit `0`; 1 non-blocking environment warning (`branch_protection_check_v0` missing for `single_owner`, `reasons:["protection_missing"]`); `[i] Doctor 完成（1 项环境告警）` | PASS (exit 0, warning noted) |
+| LoopX L0 pre-review | `/private/tmp/loopx-flow-v124/bin/loopx-flow pre-review --l0-only --json` | exit `0`; `ok: true`, `status: "passed"`, `violations: []` | PASS |
+| Working tree / exact HEAD | `git status --porcelain`, `git rev-parse HEAD`, `gh pr view 7` | clean after Round 3 revision commit; pushed `feat/scene-templates-external-loader-spec`; exact pushed `headRefOid` recorded in PR #7 body and `worker_done` | PASS |
+
+These results were re-run on the clean committed tree after the Round 3
+revision commit; counts and hashes match the six-file working tree above.
+This evidence file records the observed final contract hash and verification
+outputs; the pushed commit's exact `headRefOid` is recorded in PR #7 body and
+the `worker_done` report (a file cannot contain its own commit object hash).
+
+## 5. Slice 1 / Slice 2 implementation evidence
+
+**NOT STARTED** — pending human Gate 1 approval of this DRAFT contract.
+
+- No implementation commands, tests for new behavior, dependency changes,
+  source edits, registry writes, merges, or releases were performed.
+- `03-tasks.md` checklists are intentionally all unchecked.
+- Post-approval verification plan for each slice is specified in
+  `04-contract.md` §7.2 and `03-tasks.md` (`S1-T5`, `S2-T8`), including RED
+  evidence capture, full `npm test`, `npm run check:leaks`, `npm pack --dry-run
+  --json`, diff scope checks, and code/security reviews.

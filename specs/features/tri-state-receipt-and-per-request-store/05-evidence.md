@@ -46,9 +46,9 @@ Environment: macOS (darwin 24.3.0), Node.js `v26.3.0`, npm `11.16.0`.
 | Pack contents | `npm pack --dry-run --json` | `52` files; `0` entries starting with `specs/` | PASS |
 | Registry without mutation | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` before; same after Round 1 revision (byte-identical) | PASS |
 | LoopX doctor | `loopx-flow doctor` (exported v1.2.4 copy) | exit `0`; 1 non-blocking environment warning: branch protection missing for `single_owner` (`branch_protection_check_v0.ok=false`) | PASS (exit 0, warning noted) |
-| LoopX L0 pre-review | `loopx-flow pre-review --l0-only --json` (exported v1.2.4 copy) | PENDING_FINAL_HEAD — captured after Round 1 commits (see §1.2) | PENDING |
-| Contract structure | LoopX `verifyContractSpec` against `04-contract.md` | PENDING_FINAL_HEAD — captured after Round 1 commits | PENDING |
-| Production tree untouched | `git diff --name-status origin/main...HEAD` + `git status --porcelain` | only the 6 `specs/features/tri-state-receipt-and-per-request-store/*.md` files; working tree clean after commit (see §1.2) | see §1.2 |
+| LoopX L0 pre-review | `loopx-flow pre-review --l0-only --json` (exported v1.2.4 copy) | exit `0`; `ok: true`, `status: "passed"`, `violations: []` | PASS |
+| Contract structure | LoopX `verifyContractSpec` against `04-contract.md` | `ok: true`, `errors: []`, `allowed_write_scopes_declared: true`, `zero_story: true` | PASS |
+| Production tree untouched | `git diff --name-status origin/main...HEAD` + `git status --porcelain` | only the 6 `specs/features/tri-state-receipt-and-per-request-store/*.md` files; working tree clean after commit (see §1.2/§1.3) | PASS |
 | Capsule file count | `find specs/features/tri-state-receipt-and-per-request-store -type f` | 6 files: `00-context.md`, `01-decisions.md`, `02-design.md`, `03-tasks.md`, `04-contract.md`, `05-evidence.md` | PASS |
 
 ### 1.1 Registry integrity
@@ -63,12 +63,32 @@ Environment: macOS (darwin 24.3.0), Node.js `v26.3.0`, npm `11.16.0`.
 
 ### 1.2 Final branch verification
 
-Captured in §1.3 after the Round 1 commits are pushed. Placeholders here
-must not be read as PASS; only §1.3 entries with observed output are final.
+Round 1 capsule commit: `86c2aabc3803d7457ff92f84bcae8520654aee47` on
+`feat/tri-state-receipt-per-request-store-spec` (parent `7888bd0a04d2a2e4335715036f5c9f2c072e82be`,
+base `origin/main` `ffb251f80716eb9cbd67b5674bf31ce92fcb1eaf`).
+
+- `git diff --name-status origin/main...HEAD`: exactly six `M` entries under
+  `specs/features/tri-state-receipt-and-per-request-store/` (`00-context.md`,
+  `01-decisions.md`, `02-design.md`, `03-tasks.md`, `04-contract.md`,
+  `05-evidence.md`)
+- `npm test`: `tests 480`, `pass 480`, `fail 0` (exit 0)
+- `npm run check:leaks`: `check:leaks passed: 99 files scanned, 99 tracked, 0 findings` (exit 0)
+- `npm pack --dry-run --json`: `52` files, `0` entries starting with `specs/`
+- `loopx-flow doctor`: exit `0` (1 non-blocking branch-protection warning)
+- `loopx-flow pre-review --l0-only --json`: exit `0`, `ok: true`,
+  `status: "passed"`, `violations: []`
+- `verifyContractSpec(04-contract.md)`: `ok: true`, `errors: []`,
+  `allowed_write_scopes_declared: true`, `zero_story: true`
+- `04-contract.md` raw SHA-256: `a1c3f665efc12b274b7bf1e2064c7caaed46d1a089aeb453b8d42c99bdabde4d`
+- `shasum -a 256 ~/.loopx/registry.global.json`: `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged)
 
 ### 1.3 Round 1 final-HEAD captured verification
 
-PENDING_CAPTURE — written from commands executed on the final committed HEAD.
+Commands above were executed on the final branch HEAD (Round 1 capsule commit
+`86c2aabc` plus this evidence follow-up); the follow-up records those observed
+outputs without changing `04-contract.md` (its raw SHA-256 remains
+`a1c3f665efc12b274b7bf1e2064c7caaed46d1a089aeb453b8d42c99bdabde4d`).
+Final-HEAD re-run confirmation is reported in the `worker_done` message.
 
 ## 2. Slice 1 — planned verification evidence (NOT_RUN)
 

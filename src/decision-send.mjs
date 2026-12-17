@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { BLOCKS_SCHEMA } from './blocks.mjs';
+import { BLOCKS_SCHEMA, validateBlocks } from './blocks.mjs';
 import { PACKAGE_ROOT, loadConfig } from './config.mjs';
 import {
   renderAppliedDecisionCard,
@@ -22,7 +22,10 @@ import {
   renderFailedDecisionCard,
   renderInvalidatedDecisionCard,
 } from './hitl-card.mjs';
-import { assertValidDecisionRequest } from './hitl-protocol.mjs';
+import {
+  assertValidDecisionRequest,
+  validateDecisionRequest,
+} from './hitl-protocol.mjs';
 import {
   HitlRequestStore,
   redactSensitiveText,
@@ -30,7 +33,16 @@ import {
 } from './hitl-store.mjs';
 import { createLogger } from './logger.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
-import { getTemplate, listTemplates } from './templates/index.mjs';
+import {
+  createTemplateCatalog,
+  getTemplate,
+  listTemplates,
+} from './templates/index.mjs';
+import {
+  normalizeTemplateSecrets,
+  sanitizeTemplateDiagnostic,
+  sanitizeTemplatePayload,
+} from './templates/sanitize.mjs';
 
 export const DEFAULT_STORE_PATH = path.join(
   PACKAGE_ROOT,
@@ -63,9 +75,11 @@ Execution receipt options:
   --reported-by <label>     Optional reporter label for --apply / --fail (<= 128 chars)
 
 Template options:
-  --template <name>        Compile input JSON with a registered template (e.g. pr-review)
+  --template <name>        Compile input JSON with a registered template
+                           (pr-review, contract-change or tech-decision)
   --schema                 With --template: print the template's self-describing
                            JSON Schema + minimal example JSON and exit 0
+  --list-templates         Print registered template descriptors as JSON and exit 0
   --blocks-schema          Print the safe semantic blocks catalog JSON Schema
                            and exit 0
 
@@ -80,6 +94,9 @@ Examples:
   node bin/agent-lark-send.mjs --chat-id oc_xxx --request /tmp/decision.json --json
   node bin/agent-lark-send.mjs --request /tmp/decision.json --dry-run --json
   node bin/agent-lark-send.mjs --template pr-review --schema
+  node bin/agent-lark-send.mjs --template contract-change --schema
+  node bin/agent-lark-send.mjs --template tech-decision --schema
+  node bin/agent-lark-send.mjs --list-templates
   node bin/agent-lark-send.mjs --blocks-schema
   node bin/agent-lark-send.mjs --template pr-review --request examples/pr-review-request.json --dry-run --json
   node bin/agent-lark-send.mjs --invalidate req_old --reason "superseded" --store .runtime/hitl-requests.json --json
@@ -110,6 +127,7 @@ const BOOLEAN_FLAGS = new Set([
   '--help',
   '-h',
   '--schema',
+  '--list-templates',
   '--blocks-schema',
 ]);
 const CHAT_ID_RE = /^oc_[A-Za-z0-9_-]{3,}$/;
@@ -144,6 +162,7 @@ export function parseDecisionSendArgs(argv = []) {
     json: false,
     help: false,
     schema: false,
+    listTemplates: false,
     blocksSchema: false,
     invalidate: undefined,
     cancel: undefined,
@@ -165,6 +184,7 @@ export function parseDecisionSendArgs(argv = []) {
       if (token === '--dry-run') options.dryRun = true;
       else if (token === '--json') options.json = true;
       else if (token === '--schema') options.schema = true;
+      else if (token === '--list-templates') options.listTemplates = true;
       else if (token === '--blocks-schema') options.blocksSchema = true;
       else options.help = true;
       continue;
@@ -239,6 +259,25 @@ export function parseDecisionSendArgs(argv = []) {
   }
 
   if (options.help) return options;
+
+  if (options.listTemplates) {
+    if (
+      options.request !== undefined ||
+      options.template !== undefined ||
+      options.schema ||
+      options.blocksSchema ||
+      options.invalidate !== undefined ||
+      options.cancel !== undefined ||
+      options.apply !== undefined ||
+      options.fail !== undefined ||
+      options.status !== undefined
+    ) {
+      throw new UsageError(
+        '--list-templates is standalone and cannot be combined with --request, --template, --schema, --blocks-schema, --invalidate, --cancel, --apply, --fail or --status.',
+      );
+    }
+    return options;
+  }
 
   const modes = [];
   if (options.request !== undefined) modes.push('request');
@@ -1182,28 +1221,36 @@ export async function sendDecisionRequest({
  * @param {string[]} argv
  * @param {object} [io] injectable streams/sdk/client/clock for tests
  */
-function unknownTemplateResult(template) {
-  return {
-    ok: false,
-    code: 'UNKNOWN_TEMPLATE',
-    template,
-    available_templates: listTemplates(),
-  };
+function unknownTemplateResult(template, secrets = [], available = listTemplates()) {
+  const safeTemplate = sanitizeTemplateDiagnostic(template, secrets, 128);
+  return sanitizeTemplatePayload(
+    {
+      ok: false,
+      code: 'UNKNOWN_TEMPLATE',
+      template: safeTemplate,
+      available_templates: available,
+    },
+    secrets,
+  );
 }
 
-function compileThrowResult(template, error) {
-  const firstLine = (value, fallback) => {
-    const text =
-      typeof value === 'string' && value.trim() !== '' ? value : fallback;
-    return text.split('\n')[0];
-  };
+function compileThrowResult(template, error, secrets = []) {
+  const firstLine = (value, fallback) =>
+    sanitizeTemplateDiagnostic(
+      typeof value === 'string' && value.trim() !== '' ? value : fallback,
+      secrets,
+    );
+  const safeTemplate = sanitizeTemplateDiagnostic(template, secrets, 128);
   const entries =
     Array.isArray(error?.errors) && error.errors.length > 0
       ? error.errors.map((entry) => ({
-          field: typeof entry?.path === 'string' ? entry.path : '$',
+          field:
+            typeof entry?.path === 'string'
+              ? sanitizeTemplateDiagnostic(entry.path, secrets, 400)
+              : '$',
           code:
             typeof entry?.code === 'string' && entry.code.length > 0
-              ? entry.code
+              ? sanitizeTemplateDiagnostic(entry.code, secrets, 128)
               : 'COMPILE_ERROR',
           why: firstLine(entry?.message, 'template compilation failed'),
           hint: 'Fix template input or template output to satisfy the safe semantic blocks contract.',
@@ -1216,13 +1263,37 @@ function compileThrowResult(template, error) {
             hint: 'Fix template input or template output to satisfy the safe semantic blocks contract.',
           },
         ];
-  return {
-    ok: false,
-    code: 'TEMPLATE_COMPILE_ERROR',
-    template,
-    missing: [],
-    errors: entries,
-  };
+  return sanitizeTemplatePayload(
+    {
+      ok: false,
+      code: 'TEMPLATE_COMPILE_ERROR',
+      template: safeTemplate,
+      missing: [],
+      errors: entries,
+    },
+    secrets,
+  );
+}
+
+function sanitizedCompileFailure(template, secrets, code, why) {
+  const safeTemplate = sanitizeTemplateDiagnostic(template, secrets, 128);
+  return sanitizeTemplatePayload(
+    {
+      ok: false,
+      code: 'TEMPLATE_COMPILE_ERROR',
+      template: safeTemplate,
+      missing: [],
+      errors: [
+        {
+          field: '$',
+          code: sanitizeTemplateDiagnostic(code, secrets, 128),
+          why: sanitizeTemplateDiagnostic(why, secrets),
+          hint: 'Fix template input or output so the sanitized payload satisfies the safe semantic blocks and agent_hitl_v1 bounds.',
+        },
+      ],
+    },
+    secrets,
+  );
 }
 
 export async function main(argv = process.argv.slice(2), io = {}) {
@@ -1512,26 +1583,61 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     return 0;
   }
 
+  const templateMode = options.listTemplates || options.schema || options.template !== undefined;
+  const templateSecrets = templateMode
+    ? collectServiceSecrets(io.env ?? process.env, null)
+    : [];
+  const templateDiagnostic = (value, max) =>
+    sanitizeTemplateDiagnostic(value, templateSecrets, max);
+  const templateCatalog = templateMode ? createTemplateCatalog() : null;
+
+  if (options.listTemplates) {
+    const descriptors = templateCatalog.listTemplateDescriptors({
+      secrets: templateSecrets,
+    });
+    const payload = sanitizeTemplatePayload(
+      { ok: true, templates: descriptors },
+      templateSecrets,
+    );
+    stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+    return 0;
+  }
+
   if (options.schema) {
-    const template = getTemplate(options.template);
+    const templateName = options.template;
+    const template = templateCatalog.getTemplate(templateName);
     if (!template) {
-      stdout.write(`${JSON.stringify(unknownTemplateResult(options.template))}\n`);
+      stdout.write(
+        `${JSON.stringify(
+          unknownTemplateResult(
+            templateName,
+            templateSecrets,
+            templateCatalog.listTemplates(),
+          ),
+        )}\n`,
+      );
       return 2;
     }
     if (typeof template.getSchema !== 'function') {
       stderrWrite(
-        `agent-lark-send: template "${options.template}" does not provide getSchema().`,
+        templateDiagnostic(
+          `agent-lark-send: template "${templateName}" does not provide getSchema().`,
+        ),
       );
       return 2;
     }
     try {
-      stdout.write(`${JSON.stringify(template.getSchema(), null, 2)}\n`);
+      const schema = template.getSchema({ secrets: templateSecrets });
+      const sanitized = sanitizeTemplatePayload(schema, templateSecrets);
+      stdout.write(`${JSON.stringify(sanitized, null, 2)}\n`);
       return 0;
     } catch (error) {
-      const failure = compileThrowResult(options.template, error);
+      const failure = compileThrowResult(templateName, error, templateSecrets);
       stdout.write(`${JSON.stringify(failure)}\n`);
       stderrWrite(
-        `agent-lark-send: template "${options.template}" schema generation failed (${failure.code}).`,
+        templateDiagnostic(
+          `agent-lark-send: template "${templateName}" schema generation failed (${failure.code}).`,
+        ),
       );
       return 2;
     }
@@ -1539,9 +1645,17 @@ export async function main(argv = process.argv.slice(2), io = {}) {
 
   let selectedTemplate = null;
   if (options.template !== undefined) {
-    selectedTemplate = getTemplate(options.template);
+    selectedTemplate = templateCatalog.getTemplate(options.template);
     if (!selectedTemplate) {
-      stdout.write(`${JSON.stringify(unknownTemplateResult(options.template))}\n`);
+      stdout.write(
+        `${JSON.stringify(
+          unknownTemplateResult(
+            options.template,
+            templateSecrets,
+            templateCatalog.listTemplates(),
+          ),
+        )}\n`,
+      );
       return 2;
     }
   }
@@ -1550,7 +1664,11 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   try {
     parsed = await readJsonRequest(options, io);
   } catch (error) {
-    stderrWrite(`agent-lark-send: ${error.message}`);
+    stderrWrite(
+      templateMode
+        ? templateDiagnostic(`agent-lark-send: ${error.message}`)
+        : `agent-lark-send: ${error.message}`,
+    );
     return 2;
   }
 
@@ -1558,83 +1676,153 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   let compiled = null;
   if (options.template !== undefined) {
     const template = selectedTemplate;
+    let rawCompiled;
     try {
-      compiled = template.compile(parsed);
+      rawCompiled = template.compile(parsed, { secrets: templateSecrets });
     } catch (error) {
-      const failure = compileThrowResult(options.template, error);
+      const failure = compileThrowResult(options.template, error, templateSecrets);
       stdout.write(`${JSON.stringify(failure)}\n`);
       stderrWrite(
-        `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
+        templateDiagnostic(
+          `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
+        ),
+      );
+      return 2;
+    }
+    try {
+      compiled = sanitizeTemplatePayload(rawCompiled, templateSecrets);
+    } catch (error) {
+      const failure = sanitizedCompileFailure(
+        options.template,
+        templateSecrets,
+        'SANITIZED_BOUNDS_ERROR',
+        error instanceof Error ? error.message : 'template result sanitization failed',
+      );
+      stdout.write(`${JSON.stringify(failure)}\n`);
+      stderrWrite(
+        templateDiagnostic(
+          `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
+        ),
       );
       return 2;
     }
     if (!compiled || typeof compiled !== 'object' || Array.isArray(compiled)) {
-      const failure = {
-        ok: false,
-        code: 'TEMPLATE_COMPILE_ERROR',
-        template: options.template,
-        missing: [],
-        errors: [
-          {
-            field: '$',
-            code: 'INVALID_TEMPLATE_RESULT',
-            why: 'template compile() must return a result object',
-            hint: 'Return { ok: true, request, card, blocks } or a structured { ok: false, code, template, missing } object.',
-          },
-        ],
-      };
+      const failure = sanitizedCompileFailure(
+        options.template,
+        templateSecrets,
+        'INVALID_TEMPLATE_RESULT',
+        'template compile() must return a result object',
+      );
       stdout.write(`${JSON.stringify(failure)}\n`);
       stderrWrite(
-        `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
+        templateDiagnostic(
+          `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
+        ),
       );
       return 2;
     }
     if (compiled.ok === false) {
       stdout.write(`${JSON.stringify(compiled)}\n`);
       stderrWrite(
-        `agent-lark-send: template "${options.template}" validation failed (${compiled?.code ?? 'INVALID_TEMPLATE_INPUT'}).`,
+        templateDiagnostic(
+          `agent-lark-send: template "${options.template}" validation failed (${compiled?.code ?? 'INVALID_TEMPLATE_INPUT'}).`,
+        ),
       );
       return 2;
     }
     if (compiled.ok !== true) {
-      const failure = {
-        ok: false,
-        code: 'TEMPLATE_COMPILE_ERROR',
-        template: options.template,
-        missing: [],
-        errors: [
-          {
-            field: '$',
-            code: 'INVALID_TEMPLATE_RESULT',
-            why: 'template compile() result must include ok: true or ok: false',
-            hint: 'Return { ok: true, request, card, blocks } or a structured { ok: false, code, template, missing } object.',
-          },
-        ],
-      };
+      const failure = sanitizedCompileFailure(
+        options.template,
+        templateSecrets,
+        'INVALID_TEMPLATE_RESULT',
+        'template compile() result must include ok: true or ok: false',
+      );
       stdout.write(`${JSON.stringify(failure)}\n`);
       stderrWrite(
-        `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
+        templateDiagnostic(
+          `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
+        ),
       );
       return 2;
     }
     if (!compiled.request || !compiled.card) {
-      const failure = {
-        ok: false,
-        code: 'TEMPLATE_COMPILE_ERROR',
-        template: options.template,
-        missing: [],
-        errors: [
-          {
-            field: '$',
-            code: 'INVALID_TEMPLATE_RESULT',
-            why: 'template did not return a request and card',
-            hint: 'Successful template compiles must include request and card objects.',
-          },
-        ],
-      };
+      const failure = sanitizedCompileFailure(
+        options.template,
+        templateSecrets,
+        'INVALID_TEMPLATE_RESULT',
+        'template did not return a request and card',
+      );
       stdout.write(`${JSON.stringify(failure)}\n`);
       stderrWrite(
-        `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
+        templateDiagnostic(
+          `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
+        ),
+      );
+      return 2;
+    }
+    let requestForCheck = compiled.request;
+    if (
+      requestForCheck &&
+      typeof requestForCheck === 'object' &&
+      !Array.isArray(requestForCheck) &&
+      requestForCheck.protocol === 'agent_hitl_v1'
+    ) {
+      requestForCheck = { ...requestForCheck };
+      delete requestForCheck.protocol;
+    }
+    const requestCheck = validateDecisionRequest(requestForCheck);
+    if (!requestCheck.ok) {
+      const failure = sanitizedCompileFailure(
+        options.template,
+        templateSecrets,
+        'SANITIZED_BOUNDS_ERROR',
+        'sanitized template request violates agent_hitl_v1 bounds',
+      );
+      stdout.write(`${JSON.stringify(failure)}\n`);
+      stderrWrite(
+        templateDiagnostic(
+          `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
+        ),
+      );
+      return 2;
+    }
+    if (compiled.blocks !== undefined) {
+      const blocksCheck = validateBlocks(compiled.blocks);
+      if (!blocksCheck.ok) {
+        const failure = sanitizedCompileFailure(
+          options.template,
+          templateSecrets,
+          'SANITIZED_BOUNDS_ERROR',
+          'sanitized template blocks violate safe semantic blocks bounds',
+        );
+        stdout.write(`${JSON.stringify(failure)}\n`);
+        stderrWrite(
+          templateDiagnostic(
+            `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
+          ),
+        );
+        return 2;
+      }
+    }
+    if (
+      !compiled.card ||
+      typeof compiled.card !== 'object' ||
+      Array.isArray(compiled.card) ||
+      compiled.card.schema !== '2.0' ||
+      (typeof compiled.card.header?.title?.content === 'string' &&
+        compiled.card.header.title.content.length > 200)
+    ) {
+      const failure = sanitizedCompileFailure(
+        options.template,
+        templateSecrets,
+        'SANITIZED_BOUNDS_ERROR',
+        'sanitized template card violates Card 2.0 bounds',
+      );
+      stdout.write(`${JSON.stringify(failure)}\n`);
+      stderrWrite(
+        templateDiagnostic(
+          `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
+        ),
       );
       return 2;
     }
@@ -1643,7 +1831,11 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     try {
       request = normalizeOrThrow(parsed);
     } catch (error) {
-      stderrWrite(`agent-lark-send: ${error.message}`);
+      stderrWrite(
+        templateMode
+          ? templateDiagnostic(`agent-lark-send: ${error.message}`)
+          : `agent-lark-send: ${error.message}`,
+      );
       return 2;
     }
   }
@@ -1661,12 +1853,15 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       result.blocks = compiled.blocks;
     }
     result.card = card;
-    if (options.json) stdout.write(`${JSON.stringify(result)}\n`);
+    const outputResult = templateMode
+      ? sanitizeTemplatePayload(result, templateSecrets)
+      : result;
+    if (options.json) stdout.write(`${JSON.stringify(outputResult)}\n`);
     else {
       stdout.write(
         `agent-lark-send: [dry-run] ${request.request_id} -> ${request.kind} Card 2.0\n`,
       );
-      stdout.write(`${JSON.stringify(card, null, 2)}\n`);
+      stdout.write(`${JSON.stringify(outputResult.card, null, 2)}\n`);
     }
     return 0;
   }
@@ -1679,13 +1874,66 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       requireWebhook: false,
     });
   } catch (error) {
-    stderrWrite(`agent-lark-send: ${error.message}`);
+    stderrWrite(
+      templateMode
+        ? templateDiagnostic(`agent-lark-send: ${error.message}`, 300)
+        : `agent-lark-send: ${error.message}`,
+    );
     return 2;
+  }
+
+  const liveSecrets = templateMode
+    ? normalizeTemplateSecrets([...templateSecrets, config.appSecret])
+    : [config.appSecret];
+  let outboundRequest = request;
+  let outboundCard = compiled?.card ?? null;
+  if (templateMode) {
+    try {
+      outboundRequest = sanitizeTemplatePayload(request, liveSecrets);
+      if (outboundCard !== null) {
+        outboundCard = sanitizeTemplatePayload(outboundCard, liveSecrets);
+      }
+    } catch (error) {
+      stderrWrite(
+        sanitizeTemplateDiagnostic(
+          `agent-lark-send: ${error instanceof Error ? error.message : 'template payload sanitization failed'}`,
+          liveSecrets,
+        ),
+      );
+      return 2;
+    }
+    let liveCheckRequest = outboundRequest;
+    if (
+      liveCheckRequest &&
+      typeof liveCheckRequest === 'object' &&
+      !Array.isArray(liveCheckRequest) &&
+      liveCheckRequest.protocol === 'agent_hitl_v1'
+    ) {
+      liveCheckRequest = { ...liveCheckRequest };
+      delete liveCheckRequest.protocol;
+    }
+    if (
+      !validateDecisionRequest(liveCheckRequest).ok ||
+      !outboundCard ||
+      typeof outboundCard !== 'object' ||
+      Array.isArray(outboundCard) ||
+      outboundCard.schema !== '2.0' ||
+      (typeof outboundCard.header?.title?.content === 'string' &&
+        outboundCard.header.title.content.length > 200)
+    ) {
+      stderrWrite(
+        sanitizeTemplateDiagnostic(
+          'agent-lark-send: live template payload violates sanitized bounds.',
+          liveSecrets,
+        ),
+      );
+      return 2;
+    }
   }
 
   const logger = createLogger({
     level: config.logLevel,
-    secrets: [config.appSecret],
+    secrets: liveSecrets,
     sink: {
       debug: stderrWrite,
       info: stderrWrite,
@@ -1700,40 +1948,54 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     const client = io.client ?? createFeishuClient(sdk, config);
     const result = await sendDecisionRequest({
       client,
-      request,
+      request: outboundRequest,
       chatId: options.chatId,
       storePath: path.resolve(options.store),
-      card: compiled?.card ?? null,
+      card: outboundCard,
       now,
-      secrets: [config.appSecret],
+      secrets: liveSecrets,
     });
+    const outwardResult = templateMode
+      ? sanitizeTemplatePayload(result, liveSecrets)
+      : result;
 
-    if (!result.ok) {
+    if (!outwardResult.ok) {
       stderrWrite(
-        `agent-lark-send: ${scrubSecrets(result.error?.message ?? 'send failed', [config.appSecret])}`,
+        templateMode
+          ? sanitizeTemplateDiagnostic(
+              `agent-lark-send: ${outwardResult.error?.message ?? 'send failed'}`,
+              liveSecrets,
+            )
+          : `agent-lark-send: ${scrubSecrets(result.error?.message ?? 'send failed', [config.appSecret])}`,
       );
-      if (options.json && result.persisted === false) {
-        stdout.write(`${JSON.stringify(result)}\n`);
+      if (options.json && outwardResult.persisted === false) {
+        stdout.write(`${JSON.stringify(outwardResult)}\n`);
       }
       return 1;
     }
 
     logger.info('Sent agent_hitl_v1 decision card', {
-      request_id: result.request_id,
-      message_id: result.message_id,
+      request_id: outwardResult.request_id,
+      message_id: outwardResult.message_id,
       chat_id: options.chatId,
       store: path.resolve(options.store),
     });
-    if (options.json) stdout.write(`${JSON.stringify(result)}\n`);
+    if (options.json) stdout.write(`${JSON.stringify(outwardResult)}\n`);
     else {
+      const line = `Sent decision card ${outwardResult.request_id} to ${options.chatId} (message_id: ${outwardResult.message_id}, card_schema: 2.0)`;
       stdout.write(
-        `Sent decision card ${result.request_id} to ${options.chatId} (message_id: ${result.message_id}, card_schema: 2.0)\n`,
+        `${templateMode ? sanitizeTemplateDiagnostic(line, liveSecrets) : line}\n`,
       );
     }
     return 0;
   } catch (error) {
     stderrWrite(
-      `agent-lark-send: ${scrubSecrets(error?.message ?? error, [config.appSecret])}`,
+      templateMode
+        ? sanitizeTemplateDiagnostic(
+            `agent-lark-send: ${error?.message ?? error}`,
+            liveSecrets,
+          )
+        : `agent-lark-send: ${scrubSecrets(error?.message ?? error, [config.appSecret])}`,
     );
     return 1;
   }

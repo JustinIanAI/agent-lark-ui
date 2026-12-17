@@ -188,33 +188,68 @@ agent-lark-send --apply req_example --dry-run --json
   returns its locked receipt card and toast with zero store writes, webhook
   forwards, or dedupe entries.
 
-**Templates & safe blocks** (`--template`, `--schema`, `--blocks-schema`):
+**Templates & safe blocks** (`--template`, `--schema`, `--list-templates`, `--blocks-schema`):
 
 ```sh
-# Compile and preview a first-class pr-review (Gate 2) Card 2.0 without credentials
+# Discover built-in templates (no credentials/network)
+agent-lark-send --list-templates
+
+# Compile and preview pr-review (Gate 2) / contract-change (Gate 1) / tech-decision
 agent-lark-send --template pr-review --request examples/pr-review-request.json --dry-run --json
+agent-lark-send --template contract-change --request examples/contract-change-request.json --dry-run --json
+agent-lark-send --template tech-decision --request examples/tech-decision-request.json --dry-run --json
 
 # Self-describing template JSON Schema + minimal example (no credentials)
 agent-lark-send --template pr-review --schema
+agent-lark-send --template contract-change --schema
+agent-lark-send --template tech-decision --schema
 
 # 7-block safe semantic blocks catalog JSON Schema (no credentials)
 agent-lark-send --blocks-schema
 ```
 
-- `--template <name>` validates/pr-review input fail-closed; missing required
+Built-in templates share `{ name, version: "1.0", description, validate,
+compile, getSchema }` and compile to safe semantic `blocks[]` plus a
+`DecisionRequest` for `HitlRequestStore` and the live callback handler:
+
+- `pr-review` — PR Review / Gate 2 approval; defaults to two buttons
+  (`approve_merge`, `hold`) and `allow_input: false`.
+- `contract-change` — Contract Change / Gate 1 approval for PRD v2 contract
+  revisions; defaults to `approve_contract` / `revise_contract` /
+  `reject_contract` and `allow_input: false`.
+- `tech-decision` — Tech Decision approval with alternatives comparison table,
+  recommendation callout and reversibility/constraint callouts; defaults to
+  `approve_decision` / `revise_decision` / `reject_decision` and
+  `allow_input: false`.
+
+- `--list-templates` prints 2-space pretty JSON `{ "ok": true, "templates":
+  [{ "name", "version", "description", "source": "builtin" }] }` sorted by
+  name, with no credentials/network; it is standalone and cannot be combined
+  with `--request`, `--template`, `--schema`, `--blocks-schema`,
+  `--invalidate`, `--cancel`, `--apply`, `--fail` or `--status`.
+- `--template <name>` validates template input fail-closed; missing required
   evidence prints structured `{ "ok": false, "code": "MISSING_REQUIRED_EVIDENCE",
-  "template": "pr-review", "missing": [{ "field", "why", "hint" }] }` JSON and
-  exits non-zero so an agent can retry with the right evidence. The template
-  compiles to safe semantic `blocks[]` (`summary`, `table`, `callout`,
-  `collapsible`, `image`, `divider`, `actions`) and a `DecisionRequest`
-  compatible with `HitlRequestStore` and the live callback handler.
+  "template": "<name>", "missing": [{ "field", "why", "hint" }] }` JSON and
+  exits non-zero so an agent can retry with the right evidence. Unknown
+  templates return structured `UNKNOWN_TEMPLATE` with sorted
+  `available_templates`. All three templates emit a neutral Card 2.0 with the
+  7 safe block types (`summary`, `table`, `callout`, `collapsible`, `image`,
+  `divider`, `actions`) and never raw Card JSON.
 - `--schema` (with `--template <name>`) prints `{ template, schema_version,
   json_schema, minimal_example }` as JSON and exits 0.
 - `--blocks-schema` prints the `BLOCKS_SCHEMA` JSON Schema for the 7 safe block
   types and exits 0.
-- `approval` cards now default to `allow_input: false` (plain one-click
-  callback buttons on mobile); pass `allow_input: true` explicitly to opt into
-  the remark `form`.
+- `approval` cards default to `allow_input: false` (plain one-click callback
+  buttons on mobile); pass `allow_input: true` explicitly to opt into the
+  remark `form`.
+- **Scrub & control policy:** template results, descriptors, schemas and
+  diagnostics are sanitized with active configured secrets before output;
+  configured secrets are scrubbed first, built-in Bearer/token/credential
+  patterns are redacted, clean `http(s)` URLs and `$schema`/`$id` literals are
+  preserved byte-identical, sensitive URL query/fragment parameters and
+  userinfo are removed, and CRLF/CR are normalized. Control characters are
+  rejected by validation or normalized in diagnostics/payloads so emitted
+  cards and errors stay single-line-safe and never leak credentials.
 
 ### `agent-lark-mcp` — local zero-dependency stdio MCP server
 

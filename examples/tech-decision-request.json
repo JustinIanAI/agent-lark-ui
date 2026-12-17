@@ -1,0 +1,46 @@
+{
+  "request_id": "req_tech_decision_example_001",
+  "source_bot": "tech-lead",
+  "decision": {
+    "id": "TD-001",
+    "title": "Adopt the shared domain-separated template sanitizer",
+    "revision": "v1.0",
+    "url": "https://github.com/JustinIanAI/agent-lark-ui/blob/main/specs/features/scene-templates-and-external-loader/02-design.md"
+  },
+  "problem_statement": "Template inputs, outputs and diagnostics must not leak credentials or control characters, while clean URLs and schema literals remain byte-identical.",
+  "alternatives": [
+    {
+      "name": "Domain-separated sanitizer",
+      "summary": "Separate free-text, URL, schema-literal and diagnostic domains.",
+      "pros": [
+        "Preserves clean URLs and $schema literals byte-identical",
+        "Scrubs configured secrets before built-in patterns"
+      ],
+      "cons": [
+        "Requires every template and external boundary to pass active secrets"
+      ],
+      "risk": "A missed call site could emit an unsanitized payload",
+      "cost": "One shared module plus wiring across templates, CLI and MCP"
+    },
+    {
+      "name": "Single blanket redactor",
+      "summary": "Apply the existing redactor to every string.",
+      "pros": [
+        "Simplest implementation"
+      ],
+      "cons": [
+        "Destroys valid PR and schema URLs",
+        "Cannot preserve clean pr-review output compatibility"
+      ],
+      "risk": "Breaks legitimate links in cards",
+      "cost": "Low initial effort, high compatibility cost"
+    }
+  ],
+  "recommended_option": "Domain-separated sanitizer",
+  "recommendation_rationale": "It keeps clean outputs byte-compatible while closing leak channels at all template boundaries and gives each domain precise rules.",
+  "reversibility": "Revert the sanitizer wiring commit and restore the previous template modules; no protocol or stored request migration is required.",
+  "constraints": [
+    "Maintain unchanged pr-review exports and reference JSON schema",
+    "Do not change package version or protocol fields"
+  ]
+}

@@ -555,7 +555,7 @@ test('P2-5: unknown --template returns structured UNKNOWN_TEMPLATE JSON for sche
       ok: false,
       code: 'UNKNOWN_TEMPLATE',
       template: 'ghost',
-      available_templates: ['pr-review'],
+      available_templates: ['contract-change', 'pr-review', 'tech-decision'],
     });
     assert.equal(/\n\s+at\s/.test(`${result.stdout}\n${result.stderr}`), false);
   }

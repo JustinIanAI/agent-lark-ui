@@ -63,13 +63,14 @@ const REDACTED = '[REDACTED]';
  * own configured-secret scrubber before calling the store; the store always
  * applies this built-in redaction before length/control validation and writes.
  */
-export function redactSensitiveText(value) {
+export function redactSensitiveText(value, marker = REDACTED) {
+  const replacement = () => String(marker);
   let text = String(value);
   for (let pass = 0; pass < 3; pass += 1) {
     const next = text
-      .replace(BUILTIN_BEARER_RE, REDACTED)
-      .replace(BUILTIN_ASSIGNMENT_RE, REDACTED)
-      .replace(BUILTIN_URL_RE, REDACTED);
+      .replace(BUILTIN_BEARER_RE, replacement)
+      .replace(BUILTIN_ASSIGNMENT_RE, replacement)
+      .replace(BUILTIN_URL_RE, replacement);
     if (next === text) break;
     text = next;
   }
@@ -116,7 +117,7 @@ function configuredSecretMatcher(secret) {
  * (mixed-case hex, unreserved percent escapes, and query-form `+` spaces)
  * before any length/control validation or persistence (F9 / ADR-TRI-010).
  */
-export function scrubConfiguredSecrets(value, secrets) {
+export function replaceConfiguredSecrets(value, secrets, marker = REDACTED) {
   let text = String(value);
   const list = (Array.isArray(secrets) ? secrets : [secrets]).filter(
     (secret) => typeof secret === 'string' && secret.length > 0,
@@ -124,10 +125,15 @@ export function scrubConfiguredSecrets(value, secrets) {
   const ordered = [...new Set(list)].sort(
     (left, right) => right.length - left.length,
   );
+  const replacement = () => String(marker);
   for (const secret of ordered) {
-    text = text.replace(configuredSecretMatcher(secret), REDACTED);
+    text = text.replace(configuredSecretMatcher(secret), replacement);
   }
   return text;
+}
+
+export function scrubConfiguredSecrets(value, secrets) {
+  return replaceConfiguredSecrets(value, secrets, REDACTED);
 }
 
 function sha256Hex(value) {

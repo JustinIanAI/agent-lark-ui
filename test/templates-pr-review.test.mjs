@@ -56,7 +56,7 @@ function baseInput(overrides = {}) {
 }
 
 test('template registry exposes built-in pr-review and supports custom templates', () => {
-  assert.deepEqual(listTemplates(), ['pr-review']);
+  assert.deepEqual(listTemplates(), ['contract-change', 'pr-review', 'tech-decision']);
   assert.equal(getTemplate('pr-review').name, prReviewTemplate.name);
   assert.notEqual(getTemplate('pr-review').compile, prReviewTemplate.compile);
   assert.equal(Object.isFrozen(getTemplate('pr-review').compile), true);
@@ -413,9 +413,10 @@ test('custom options follow agent_hitl_v1 rules and invalid input fails closed',
   assert.equal(badUnknown.code, 'INVALID_TEMPLATE_INPUT');
   assert.ok(
     badUnknown.errors.some(
-      (entry) => entry.field === 'extra' && entry.code === 'UNKNOWN_FIELD',
+      (entry) => entry.field === '$' && entry.code === 'UNKNOWN_FIELD',
     ),
   );
+  assert.equal(JSON.stringify(badUnknown).includes('extra'), false);
 
   const badChecks = compilePrReviewInput(baseInput({ checks: 'nope' }));
   assert.equal(badChecks.ok, false);

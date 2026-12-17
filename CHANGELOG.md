@@ -3,6 +3,51 @@
 All notable changes to `agent-lark-ui` are documented here. Each release
 leads with **Why** the change exists and **What** changed for users.
 
+## [Unreleased]
+
+### Slice 1 — Built-in scene templates and shared template sanitizer
+
+**Why.** `pr-review` was the only built-in template, so high-frequency
+Gate 1 contract approvals and architecture decisions still required agents to
+assemble raw `agent_hitl_v1` requests or hand-built Card JSON. Template inputs,
+outputs and diagnostics also needed one domain-aware scrub/control policy so
+secrets cannot leak while clean URLs and JSON Schema literals stay unchanged.
+
+**What.**
+
+- Added built-in `contract-change` (Gate 1 contract revision approval, default
+  options `approve_contract` / `revise_contract` / `reject_contract`) and
+  `tech-decision` (alternatives comparison table, recommendation and
+  reversibility/constraints callouts, default options `approve_decision` /
+  `revise_decision` / `reject_decision`) single-source template modules with
+  frozen `{ name, version: "1.0", description, validate, compile, getSchema }`,
+  structured `MISSING_REQUIRED_EVIDENCE` / `INVALID_TEMPLATE_INPUT`
+  self-healing diagnostics, Card 2.0 safe semantic blocks, and `allow_input:
+  false` by default.
+- Added the shared domain-separated sanitizer (`src/templates/sanitize.mjs`) and
+  wired it through `pr-review`, both new built-ins, the registry and CLI/MCP
+  boundaries: active secrets are scrubbed first, free text preserves clean URLs
+  while redacting unsafe URL tokens, structured URLs strip userinfo/sensitive
+  query and fragment parameters and nested unsafe redirects, schema literals
+  preserve `$schema`/`$id`, diagnostics are single-line and bounded, and
+  payloads are depth-bounded/non-mutating with disallowed control normalization
+  and forbidden-key rejection.
+- Registry now exposes sorted `BUILTIN_TEMPLATE_NAMES` (`contract-change`,
+  `pr-review`, `tech-decision`) with `TEMPLATE_NAME_CONFLICT` on duplicate
+  names, plus a frozen per-invocation `createTemplateCatalog()` overlay with
+  `source: builtin|custom|external` descriptors for CLI/MCP use.
+- CLI supports standalone `--list-templates` and schema/compile/dry-run/live
+  send for all built-ins with sanitized diagnostic and outward payloads; MCP
+  keeps its 9 tools/input schemas while descriptors gain `source`, schemas and
+  compile results are sanitized, and post-sanitize request/blocks/card bounds
+  fail closed (`INTERNAL_ERROR` with scrubbed message).
+- Added runtime-generated drift-locked references
+  (`skills/agent-lark-ui/references/contract-change.json`,
+  `tech-decision.json`), updated `SKILL.md` progressive disclosure, added
+  `examples/contract-change-request.json` / `examples/tech-decision-request.json`,
+  and documented both templates in `README.md` / `docs/protocol.md`. Package
+  version remains `0.6.1` in this Unreleased slice.
+
 ## v0.6.1 — 2026-12-17
 
 **Why v0.6.1 exists.** Two production limitations remained after v0.6.0.

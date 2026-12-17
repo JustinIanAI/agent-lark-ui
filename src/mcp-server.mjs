@@ -15,7 +15,7 @@
 
 import path from 'node:path';
 
-import { BLOCKS_SCHEMA } from './blocks.mjs';
+import { BLOCKS_SCHEMA, validateBlocks } from './blocks.mjs';
 import { createFeishuChannel } from './channels/feishu.mjs';
 import { loadConfig } from './config.mjs';
 import {
@@ -32,7 +32,11 @@ import {
   scrubConfiguredSecrets,
 } from './hitl-store.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
-import { getTemplate, listTemplates } from './templates/index.mjs';
+import { createTemplateCatalog } from './templates/index.mjs';
+import {
+  sanitizeTemplateDiagnostic,
+  sanitizeTemplatePayload,
+} from './templates/sanitize.mjs';
 
 export const MCP_SERVER_NAME = 'agent-lark-ui';
 export const MCP_SERVER_VERSION = '0.6.1';
@@ -310,10 +314,11 @@ function scrubText(value, secrets) {
 function sanitizeDeepValue(
   value,
   secrets,
-  { singleLine = false, omitStack = false } = {},
+  { singleLine = false, omitStack = false, diagnostic = false } = {},
   seen = new WeakMap(),
 ) {
   if (typeof value === 'string') {
+    if (diagnostic) return sanitizeTemplateDiagnostic(value, secrets);
     const scrubbed = scrubText(value, secrets);
     return singleLine ? scrubbed.split(/\r?\n/)[0] : scrubbed;
   }
@@ -322,16 +327,18 @@ function sanitizeDeepValue(
   if (value instanceof Error) {
     return {
       name: value.name || 'Error',
-      message: singleLine
-        ? scrubText(value.message ?? 'error', secrets).split(/\r?\n/)[0]
-        : scrubText(value.message ?? 'error', secrets),
+      message: diagnostic
+        ? sanitizeTemplateDiagnostic(value.message ?? 'error', secrets)
+        : singleLine
+          ? scrubText(value.message ?? 'error', secrets).split(/\r?\n/)[0]
+          : scrubText(value.message ?? 'error', secrets),
     };
   }
   if (Array.isArray(value)) {
     const cloned = [];
     seen.set(value, cloned);
     for (const item of value) {
-      cloned.push(sanitizeDeepValue(item, secrets, { singleLine, omitStack }, seen));
+      cloned.push(sanitizeDeepValue(item, secrets, { singleLine, omitStack, diagnostic }, seen));
     }
     return cloned;
   }
@@ -345,7 +352,7 @@ function sanitizeDeepValue(
         ? scrubText(safeKey, secrets).split(/\r?\n/)[0]
         : scrubText(safeKey, secrets);
       Object.defineProperty(cloned, scrubbedKey, {
-        value: sanitizeDeepValue(item, secrets, { singleLine, omitStack }, seen),
+        value: sanitizeDeepValue(item, secrets, { singleLine, omitStack, diagnostic }, seen),
         enumerable: true,
         configurable: true,
         writable: true,
@@ -608,76 +615,194 @@ export function createMcpServer(options = {}) {
     sanitizeDeepValue(
       payload,
       activeSecrets(),
-      isError ? { singleLine: true, omitStack: true } : {},
+      isError
+        ? { singleLine: true, omitStack: true, diagnostic: true }
+        : {},
     );
   const sanitizeRpcError = (error) =>
     sanitizeDeepValue(error, activeSecrets(), {
       singleLine: true,
       omitStack: true,
+      diagnostic: true,
     });
+  const currentCatalog = () => createTemplateCatalog();
   const clock =
     typeof serverOptions.now === 'function'
       ? serverOptions.now
       : () => new Date().toISOString();
   const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
-  const listTemplatesPayload = () => ({
-    ok: true,
-    templates: listTemplates().map((name) => {
-      const template = getTemplate(name);
+  const safeTemplateName = (name, secrets = activeSecrets()) =>
+    sanitizeTemplateDiagnostic(
+      typeof name === 'string' ? name : String(name ?? ''),
+      secrets,
+      128,
+    );
+
+  const sanitizeTemplateOutward = (payload, secrets = activeSecrets()) =>
+    sanitizeTemplatePayload(payload, secrets);
+
+  const sanitizeTemplateErrorEnvelope = (result, secrets = activeSecrets()) => {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) {
+      return result;
+    }
+    const next = { ...result };
+    if (typeof next.template === 'string') {
+      next.template = safeTemplateName(next.template, secrets);
+    }
+    if (typeof next.message === 'string') {
+      next.message = sanitizeTemplateDiagnostic(next.message, secrets);
+    }
+    if (Array.isArray(next.missing)) {
+      next.missing = next.missing.map((entry) => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          return entry;
+        }
+        const copy = { ...entry };
+        for (const key of ['field', 'why', 'hint']) {
+          if (typeof copy[key] === 'string') {
+            copy[key] = sanitizeTemplateDiagnostic(copy[key], secrets);
+          }
+        }
+        return copy;
+      });
+    }
+    if (Array.isArray(next.errors)) {
+      next.errors = next.errors.map((entry) => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          return entry;
+        }
+        const copy = { ...entry };
+        for (const key of ['field', 'code', 'why', 'hint', 'message']) {
+          if (typeof copy[key] === 'string') {
+            copy[key] = sanitizeTemplateDiagnostic(copy[key], secrets);
+          }
+        }
+        return copy;
+      });
+    }
+    try {
+      return sanitizeTemplatePayload(next, secrets);
+    } catch {
       return {
-        name,
-        version: template?.version ?? null,
-        description: template?.description ?? '',
+        ok: false,
+        code: 'TEMPLATE_COMPILE_ERROR',
+        template: typeof next.template === 'string' ? next.template : null,
+        missing: [],
+        errors: [
+          {
+            field: '$',
+            code: 'SANITIZED_BOUNDS_ERROR',
+            why: 'template error payload failed sanitization bounds',
+            hint: 'Return diagnostics within the template sanitization bounds.',
+          },
+        ],
       };
-    }),
+    }
+  };
+
+
+  const checkTemplateDecisionRequest = (request) => {
+    if (
+      isPlainObject(request) &&
+      request.protocol === 'agent_hitl_v1'
+    ) {
+      const legacy = { ...request };
+      delete legacy.protocol;
+      return validateDecisionRequest(legacy);
+    }
+    return validateDecisionRequest(request);
+  };
+
+  const isValidTemplateCard = (card) => {
+    if (!card || typeof card !== 'object' || Array.isArray(card)) return false;
+    if (card.schema !== '2.0') return false;
+    const titleContent = card.header?.title?.content;
+    if (
+      typeof titleContent === 'string' &&
+      titleContent.length > 200
+    ) {
+      return false;
+    }
+    return true;
+  };
+
+  const failClosedInternal = (message) => ({
+    ok: false,
+    code: 'INTERNAL_ERROR',
+    tool: 'send_decision_card',
+    message: sanitizeTemplateDiagnostic(message, activeSecrets()),
   });
+
+  const listTemplatesPayload = () => {
+    const secrets = activeSecrets();
+    const catalog = currentCatalog();
+    const payload = {
+      ok: true,
+      templates: catalog.listTemplateDescriptors({ secrets }),
+    };
+    return sanitizeTemplateOutward(payload, secrets);
+  };
 
   const getTemplateSchema = (args) => {
     const name = args.template;
-    const template = getTemplate(name);
+    const secrets = activeSecrets();
+    const catalog = currentCatalog();
+    const template = catalog.getTemplate(name);
     if (!template) {
-      return {
-        ok: false,
-        code: 'UNKNOWN_TEMPLATE',
-        template: name,
-        available_templates: listTemplates(),
-      };
+      return sanitizeTemplateOutward(
+        {
+          ok: false,
+          code: 'UNKNOWN_TEMPLATE',
+          template: safeTemplateName(name, secrets),
+          available_templates: catalog.listTemplates(),
+        },
+        secrets,
+      );
     }
     if (typeof template.getSchema !== 'function') {
       return {
         ok: false,
         code: 'TEMPLATE_SCHEMA_UNAVAILABLE',
-        template: name,
+        template: safeTemplateName(name, secrets),
       };
     }
     try {
-      const schema = template.getSchema();
+      const schema = template.getSchema({ secrets });
       if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
         return {
           ok: false,
           code: 'TEMPLATE_SCHEMA_UNAVAILABLE',
-          template: name,
+          template: safeTemplateName(name, secrets),
         };
       }
-      return { ok: true, ...schema };
+      return sanitizeTemplateOutward({ ok: true, ...schema }, secrets);
     } catch (error) {
-      return {
-        ok: false,
-        code: 'TEMPLATE_SCHEMA_ERROR',
-        template: name,
-        message: scrubText(
-          error?.message ?? 'template schema generation failed',
-          activeSecrets(),
-        ).split('\n')[0],
-      };
+      return sanitizeTemplateOutward(
+        {
+          ok: false,
+          code: 'TEMPLATE_SCHEMA_ERROR',
+          template: safeTemplateName(name, secrets),
+          message: sanitizeTemplateDiagnostic(
+            error?.message ?? 'template schema generation failed',
+            secrets,
+          ),
+        },
+        secrets,
+      );
     }
   };
 
-  const getBlocksSchema = () => ({
-    ok: true,
-    blocks_schema: BLOCKS_SCHEMA,
-  });
+  const getBlocksSchema = () => {
+    const secrets = activeSecrets();
+    return sanitizeTemplateOutward(
+      {
+        ok: true,
+        blocks_schema: BLOCKS_SCHEMA,
+      },
+      secrets,
+    );
+  };
 
   const sendDecisionCard = async (args) => {
     const templateName = args.template;
@@ -685,60 +810,123 @@ export function createMcpServer(options = {}) {
 
     let compiled;
     if (templateName !== undefined) {
-      const template = getTemplate(templateName);
+      const secrets = activeSecrets();
+      const safeName = safeTemplateName(templateName, secrets);
+      const catalog = currentCatalog();
+      const template = catalog.getTemplate(templateName);
       if (!template) {
-        return {
-          ok: false,
-          code: 'UNKNOWN_TEMPLATE',
-          template: templateName,
-          available_templates: listTemplates(),
-        };
+        return sanitizeTemplateOutward(
+          {
+            ok: false,
+            code: 'UNKNOWN_TEMPLATE',
+            template: safeName,
+            available_templates: catalog.listTemplates(),
+          },
+          secrets,
+        );
+      }
+      let rawCompiled;
+      try {
+        rawCompiled = template.compile(payload, { secrets });
+      } catch (error) {
+        return sanitizeTemplateErrorEnvelope(
+          compileFailure(safeName, error),
+          secrets,
+        );
       }
       try {
-        compiled = template.compile(payload);
+        compiled = sanitizeTemplateOutward(rawCompiled, secrets);
       } catch (error) {
-        return compileFailure(templateName, error);
+        return sanitizeTemplateErrorEnvelope(
+          {
+            ok: false,
+            code: 'TEMPLATE_COMPILE_ERROR',
+            template: safeName,
+            missing: [],
+            errors: [
+              {
+                field: '$',
+                code: 'SANITIZED_BOUNDS_ERROR',
+                why: sanitizeTemplateDiagnostic(
+                  error instanceof Error
+                    ? error.message
+                    : 'template result sanitization failed',
+                  secrets,
+                ),
+                hint: 'Fix template output so it stays within sanitizable bounds.',
+              },
+            ],
+          },
+          secrets,
+        );
       }
       if (
         !compiled ||
         typeof compiled !== 'object' ||
         Array.isArray(compiled)
       ) {
-        return {
-          ok: false,
-          code: 'TEMPLATE_COMPILE_ERROR',
-          template: templateName,
-          missing: [],
-          errors: [
-            {
-              field: '$',
-              code: 'INVALID_TEMPLATE_RESULT',
-              why: 'template compile() must return a result object',
-              hint: 'Return { ok: true, request, card, blocks } or a structured { ok: false, code, template, missing } object.',
-            },
-          ],
-        };
+        return sanitizeTemplateErrorEnvelope(
+          {
+            ok: false,
+            code: 'TEMPLATE_COMPILE_ERROR',
+            template: safeName,
+            missing: [],
+            errors: [
+              {
+                field: '$',
+                code: 'INVALID_TEMPLATE_RESULT',
+                why: 'template compile() must return a result object',
+                hint: 'Return { ok: true, request, card, blocks } or a structured { ok: false, code, template, missing } object.',
+              },
+            ],
+          },
+          secrets,
+        );
       }
-      if (compiled.ok === false) return compiled;
+      if (compiled.ok === false) {
+        return sanitizeTemplateErrorEnvelope(compiled, secrets);
+      }
       if (
         compiled.ok !== true ||
         !compiled.request ||
         !compiled.card
       ) {
-        return {
-          ok: false,
-          code: 'TEMPLATE_COMPILE_ERROR',
-          template: templateName,
-          missing: [],
-          errors: [
-            {
-              field: '$',
-              code: 'INVALID_TEMPLATE_RESULT',
-              why: 'template compile() did not return request and card',
-              hint: 'Successful template compiles must include request and card objects.',
-            },
-          ],
-        };
+        return sanitizeTemplateErrorEnvelope(
+          {
+            ok: false,
+            code: 'TEMPLATE_COMPILE_ERROR',
+            template: safeName,
+            missing: [],
+            errors: [
+              {
+                field: '$',
+                code: 'INVALID_TEMPLATE_RESULT',
+                why: 'template compile() did not return request and card',
+                hint: 'Successful template compiles must include request and card objects.',
+              },
+            ],
+          },
+          secrets,
+        );
+      }
+      const requestCheck = checkTemplateDecisionRequest(compiled.request);
+      if (!requestCheck.ok) {
+        return failClosedInternal(
+          'sanitized template request violates agent_hitl_v1 bounds',
+        );
+      }
+      if (compiled.blocks !== undefined) {
+        const blocksCheck = validateBlocks(compiled.blocks);
+        if (!blocksCheck.ok) {
+          return failClosedInternal(
+            'sanitized template blocks violate safe semantic blocks bounds',
+          );
+        }
+      }
+      if (!isValidTemplateCard(compiled.card)) {
+        return failClosedInternal(
+          'sanitized template card violates Card 2.0 bounds',
+        );
       }
     } else {
       const validated = validateDecisionRequest(payload);
@@ -781,7 +969,13 @@ export function createMcpServer(options = {}) {
         card: compiled.card,
       };
       if (compiled.blocks !== undefined) preview.blocks = compiled.blocks;
-      return preview;
+      try {
+        return sanitizeTemplateOutward(preview, activeSecrets());
+      } catch {
+        return failClosedInternal(
+          'sanitized template preview violates outward payload bounds',
+        );
+      }
     }
 
     const chatId = args.chat_id;
@@ -812,15 +1006,50 @@ export function createMcpServer(options = {}) {
       return {
         ok: false,
         code: 'CONFIG_ERROR',
-        template: templateField,
-        message: scrubText(
+        template:
+          templateField === null
+            ? null
+            : safeTemplateName(templateField, baseSecrets),
+        message: sanitizeTemplateDiagnostic(
           error?.message ?? 'configuration error',
           baseSecrets,
-        ).split('\n')[0],
+        ),
       };
     }
 
     const secrets = activeSecrets();
+    let outboundRequest;
+    let outboundCard;
+    let outboundBlocks;
+    try {
+      outboundRequest = sanitizeTemplatePayload(compiled.request, secrets);
+      outboundCard = sanitizeTemplatePayload(compiled.card, secrets);
+      if (compiled.blocks !== undefined) {
+        outboundBlocks = sanitizeTemplatePayload(compiled.blocks, secrets);
+      }
+    } catch {
+      return failClosedInternal(
+        'sanitized template payload violates outward bounds',
+      );
+    }
+    if (!checkTemplateDecisionRequest(outboundRequest).ok) {
+      return failClosedInternal(
+        'sanitized template request violates agent_hitl_v1 bounds',
+      );
+    }
+    if (
+      outboundBlocks !== undefined &&
+      !validateBlocks(outboundBlocks).ok
+    ) {
+      return failClosedInternal(
+        'sanitized template blocks violate safe semantic blocks bounds',
+      );
+    }
+    if (!isValidTemplateCard(outboundCard)) {
+      return failClosedInternal(
+        'sanitized template card violates Card 2.0 bounds',
+      );
+    }
     let channel;
     try {
       const sdk = serverOptions.sdk ?? (await loadSdk());
@@ -831,11 +1060,14 @@ export function createMcpServer(options = {}) {
       return {
         ok: false,
         code: 'CHANNEL_INIT_ERROR',
-        template: templateField,
-        message: scrubText(
+        template:
+          templateField === null
+            ? null
+            : safeTemplateName(templateField, secrets),
+        message: sanitizeTemplateDiagnostic(
           error?.message ?? 'channel initialization failed',
           secrets,
-        ).split('\n')[0],
+        ),
       };
     }
 
@@ -845,10 +1077,10 @@ export function createMcpServer(options = {}) {
       DEFAULT_STORE_PATH;
     try {
       const result = await channel.sendDecisionCard({
-        request: compiled.request,
+        request: outboundRequest,
         chatId,
         storePath: path.resolve(storePath),
-        card: compiled.card,
+        card: outboundCard,
         now: serverOptions.now,
       });
       if (!result || result.ok !== true) {
@@ -860,15 +1092,18 @@ export function createMcpServer(options = {}) {
         const failure = {
           ok: false,
           code,
-          template: templateField,
+          template:
+            templateField === null
+              ? null
+              : safeTemplateName(templateField, secrets),
           request_id:
             typeof result?.request_id === 'string'
               ? result.request_id
-              : compiled.request.request_id,
-          message: scrubText(
+              : outboundRequest.request_id,
+          message: sanitizeTemplateDiagnostic(
             apiError.message ?? 'Feishu send failed',
             secrets,
-          ).split('\n')[0],
+          ),
         };
         if (result?.persisted === false) {
           failure.persisted = false;
@@ -885,7 +1120,7 @@ export function createMcpServer(options = {}) {
         ok: true,
         dry_run: false,
         template: templateField,
-        request_id: result.request_id ?? compiled.request.request_id,
+        request_id: result.request_id ?? outboundRequest.request_id,
         message_id: result.message_id,
         card_schema: '2.0',
       };
@@ -900,12 +1135,15 @@ export function createMcpServer(options = {}) {
       return {
         ok: false,
         code: 'SEND_FAILED',
-        template: templateField,
-        request_id: compiled.request.request_id,
-        message: scrubText(
+        template:
+          templateField === null
+            ? null
+            : safeTemplateName(templateField, secrets),
+        request_id: outboundRequest.request_id,
+        message: sanitizeTemplateDiagnostic(
           error?.message ?? 'Feishu send failed',
           secrets,
-        ).split('\n')[0],
+        ),
       };
     }
   };

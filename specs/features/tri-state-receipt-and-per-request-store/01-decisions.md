@@ -3,7 +3,7 @@
 - **Status**: DRAFT (Pending Human Approval — Gate 1 not requested in Phase 0)
 - **Feature**: `tri-state-receipt-and-per-request-store`
 - **Base**: `agent-lark-ui` `v0.6.0` (`ffb251f80716eb9cbd67b5674bf31ce92fcb1eaf`)
-- **Revision**: addresses Codex Round 1 findings F1–F10
+- **Revision**: addresses Codex Round 1 findings F1–F10 and Round 2 findings R2-F1..R2-F5
 
 All decisions below are proposals for the two implementation slices. IDs are
 stable and referenced by `04-contract.md`.
@@ -94,26 +94,41 @@ stable and referenced by `04-contract.md`.
      | `failed` | `failed` | not equal (including `null` vs `"exec-1"`) | `{ok:false, reason:'execution_conflict'}`, zero writes |
      | `applied` | `failed` | any | `{ok:false, reason:'already_applied'}`, zero writes |
      | `failed` | `applied` | any | `{ok:false, reason:'already_failed'}`, zero writes |
-  3. **Unified terminal guard order (F6)**: EVERY mutation method —
+  3. **Unified terminal guard order (F6/R2-F4)**: EVERY mutation method —
      `resolve`, `beginProcessing`, `commitResolved`, `rollbackPending`,
      `markExpired`, `invalidate`, `cancel`, `recordExecution`,
-     `recordExecutionPatch` (and `reclaimStaleProcessing`'s per-record pass) —
+     `recordExecutionPatch`, and each record in `reclaimStaleProcessing` —
      evaluates guards in this fixed order:
-     1. existence → `not_found`;
+     1. existence → `not_found` (an internal `compacted` tombstone read by a
+        write path fails closed with `compacted`);
      2. **terminal status guard first**, BEFORE evaluating `expires_at`,
-        `processing.lease_id`, revision, or input-specific rules:
-        - `resolved` → `already_resolved` (except `recordExecution`, which may
-          transition `resolved → applied|failed`; `invalidate`/`cancel` on
-          `resolved` return `already_resolved`);
-        - `applied` → `already_applied` (except `recordExecution` repeat rules
-          above and `recordExecutionPatch` metadata-only updates);
-        - `failed` → `already_failed` (same exceptions);
-        - `expired` → `expired` (`markExpired` on `expired` returns
-          `already_expired`);
-        - `invalidated` → `invalidated` (`invalidate` already-target is the
-          existing idempotent `{ok:true}` no-write case only when the method's
-          own contract allows it; it still precedes `expires_at`/lease checks);
-        - `cancelled` → `cancelled` (same already-target note);
+        `processing.lease_id`, revision, or input-specific rules. The default
+        is to reject ALL terminal statuses (`resolved`, `applied`, `failed`,
+        `expired`, `invalidated`, `cancelled`) with zero writes. There are
+        **ONLY THREE explicit exceptions** that can succeed with a change:
+        (a) `recordExecution` transitioning `resolved → applied|failed`;
+        (b) `recordExecution` idempotent replay when `(status, execution_id)`
+        matches (both `null` equal) returning `{ok:true, idempotent:true,
+        already:true}` with zero writes; (c) `recordExecutionPatch` updating
+        patch metadata (`card_patched_at` / `card_patch_error`) only on
+        `applied`/`failed`. Exact expected reason codes per method:
+        | Method | `resolved` | `applied` | `failed` | `expired` | `invalidated` | `cancelled` |
+        |---|---|---|---|---|---|---|
+        | `resolve` | `already_resolved` | `already_applied` | `already_failed` | `expired` | `invalidated` | `cancelled` |
+        | `beginProcessing` | `already_resolved` | `already_applied` | `already_failed` | `expired` | `invalidated` | `cancelled` |
+        | `commitResolved` | `already_resolved` | `already_applied` | `already_failed` | `expired` | `invalidated` | `cancelled` |
+        | `rollbackPending` | `already_resolved` | `already_applied` | `already_failed` | `expired` | `invalidated` | `cancelled` |
+        | `markExpired` | `already_resolved` | `already_applied` | `already_failed` | `already_expired` | `invalidated` | `cancelled` |
+        | `invalidate` | `already_resolved` | `already_applied` | `already_failed` | `expired` | `{ok:true}` existing no-op, zero writes | `cancelled` |
+        | `cancel` | `already_resolved` | `already_applied` | `already_failed` | `expired` | `invalidated` | `{ok:true}` existing no-op, zero writes |
+        | `recordExecution` | exception (a): transition `applied`/`failed` | exception (b) truth table; else `already_applied`/`execution_conflict` | exception (b) truth table; else `already_failed`/`execution_conflict` | `not_resolved` | `not_resolved` | `not_resolved` |
+        | `recordExecutionPatch` | `not_resolved` | exception (c): metadata-only update allowed | exception (c): metadata-only update allowed | `not_resolved` | `not_resolved` | `not_resolved` |
+        | `reclaimStaleProcessing` | skip, zero writes | skip, zero writes | skip, zero writes | skip, zero writes | skip, zero writes | skip, zero writes |
+        The two existing same-target no-ops (`invalidate` on `invalidated`,
+        `cancel` on `cancelled`) are read-only idempotent responses, not
+        transitions; no terminal record is ever mutated except exceptions
+        (a)–(c). An internal `compacted` tombstone rejects every method with
+        `compacted` (zero writes, no resurrection).
      3. for non-terminal `pending`/`processing` only, evaluate method-specific
         rules: `expires_at` (for `resolve`, `beginProcessing`, `markExpired`),
         `processing.lease_id` match (`commitResolved`, `rollbackPending`),
@@ -309,7 +324,9 @@ stable and referenced by `04-contract.md`.
 - **Status**: PROPOSED
 - **Context**: The single shared JSON file is the contention point, and
   check-then-rename or separate mutable claim files have TOCTOU races across
-  processes (Round 1 F1/F2/F3).
+  processes (Round 1 F1/F2/F3). Recycling an active revision slot (unlinking
+  an old `r(k)` while a lagging writer might still target it) would turn a
+  guaranteed `EEXIST` into `ENOENT`/recreation and break CAS (Round 2 R2-F1).
 - **Decision**:
   1. **Layout**: For a configured store path `filePath` (e.g.
      `.runtime/hitl-requests.json`), per-request records live in the sibling
@@ -356,7 +373,17 @@ stable and referenced by `04-contract.md`.
      `processing.lease_id`, `processing.started_at`, and
      `processing.lease_expires_at`; concurrent clicks race on rev `k+1` and
      lose deterministically with `already_processing`.
-  5. **Reader semantics**:
+  5. **Never recycle active CAS slots (R2-F1)**: ALL published revision files
+     `r000001..r(k)` remain intact for the entire active lifecycle of a
+     request (roughly 3–6 small ~1 KB files per request). No revision file is
+     opportunistically unlinked during normal transitions; a lagging writer
+     targeting any slot `≤ k` is 100% guaranteed to receive `EEXIST`, and
+     readers never observe `ENOENT`/a missing slot on an active request.
+     Compaction (ADR-TRI-008) is the only path that removes old revision files,
+     and only after publishing an immutable `status:'compacted'` tombstone
+     revision `r<k+1>.json` and unlinking exact enumerated `r000001..r<k>`
+     files; the tombstone itself is retained.
+  6. **Reader semantics**:
      - Read all `r-<hash>.rNNNNNN.json` for the request and select the highest
        valid revision (validate envelope version, revision matches filename,
        sha256(record.request_id) matches prefix, JSON complete). Corrupt files
@@ -364,14 +391,14 @@ stable and referenced by `04-contract.md`.
        skipped to a lower rev.
      - Orphan temp files (`.tmp-*`) and non-matching names are ignored by
        readers.
-     - Superseded revisions (`rev ≤ latest - 2`) may be opportunistically
-       unlinked after the higher revision is durable; the latest and the
-       immediately preceding revision are retained (safe concurrency and
-       diagnostics; never delete the latest revision of a live record).
+     - A highest revision with `status:'compacted'` is an internal tombstone:
+       pure reads treat the request as absent (`get` → `null`, `getStatus`
+       `found:false`, excluded from `list`); writes fail closed with
+       `compacted`; no lower revision is ever resurrected.
      - A directory scan groups files by hash prefix and validates each parsed
        record; filename hash collisions are cryptographically negligible and
        additionally guarded by `record.request_id` verification.
-  6. **Filename safety tests (F2)**: case-folding pair `aaa` vs `aaG` (and
+  7. **Filename safety tests (F2)**: case-folding pair `aaa` vs `aaG` (and
      `req_abc` vs `req_abC`) must map to distinct SHA-256 hex prefixes and
      distinct files; a crafted file whose `record.request_id` hashes to a
      different prefix must be rejected as corrupt.
@@ -499,7 +526,9 @@ stable and referenced by `04-contract.md`.
 - **Status**: PROPOSED
 - **Context**: Round 1 findings require (F7) strict zero-write read paths,
   (F4) race-free same-subject supersede, and (F10) safe compaction that cannot
-  resurrect or over-prune.
+  resurrect or over-prune. Round 2 adds (R2-F1) never recycling active CAS
+  revision slots, (R2-F2) register-first idempotency with bound-only `Gmax`,
+  and (R2-F3) an atomic tombstone fence for compaction.
 - **Decision**:
   1. **Pure-read path (F7)**: `getStatus()`, `get()`, `list()`, CLI `--status`,
      and MCP `get_decision_status` are pure reads:
@@ -509,56 +538,112 @@ stable and referenced by `04-contract.md`.
        legacy records, NEVER compact, NEVER unlink.
      The constructor also performs zero disk writes. Legacy import/migration
      occurs only on write paths or explicit `migrate()`.
-  2. **Deterministic same-subject supersede via generations (F4)**:
+  2. **Register-first supersede with bound-only `Gmax` (F4/R2-F2)**:
      - Generation files: `s-<sha256_hex(subject_id)>.g<6-digit-generation>.json`
        with `{store_version:2, generation, subject_id, request_id,
        subject_revision, created_at}`.
      - `registerAndSupersede` (when both `subject_id` and
        `subject_revision` are set):
-       1. Read highest valid generation `G-1` for the subject; publish
-          generation `G = G-1 + 1` via temp + `fs.linkSync(tmp, s-<hash>.g<G>.json)`;
-          on `EEXIST` re-read highest and retry allocation (bounded).
-          Concurrent sends get distinct generations `G1 < G2`.
-       2. Register the request as `r-...r000001.json` with
-          `subject_id`, `subject_revision`, `subject_generation: G`,
-          `status: 'pending'`.
-       3. Re-read the highest allocated generation `Gmax` for the subject. If
-          `Gmax > G` (a newer generation allocated concurrently), self-supersede:
-          publish own next revision with `status:'invalidated'`,
-          `superseded_by:<request_id of Gmax>`, `invalidated_reason:'对象版本已更新'`.
-          Then scan all pending/processing records for the subject and
-          invalidate ONLY records whose `subject_generation < Gmax` (legacy
-          records without generation count as 0). Never invalidate a record
-          whose `subject_generation >= Gmax`.
-     - Invariant: the request owning the highest generation `Gmax` stays
-       `pending` (unless it is superseded by an even higher generation); no
+       1. **Publish rev 1 first**: build the pending record with
+          `subject_generation: null` (unbound) and publish
+          `r-<hash>.r000001.json` via temp + `fs.linkSync` **FIRST**.
+          - On `EEXIST`: do **NOT** allocate a new subject generation. Read
+            the existing record (current highest valid revision for that
+            `request_id`). If it already carries a bound
+            `subject_generation: G_existing` (non-null), reconcile by
+            invalidating same-subject pending/processing records with bound
+            `subject_generation < G_existing` (strictly older bound
+            generations only), then return idempotently
+            (`created:false`, existing record) without modifying the existing
+            request. If the existing record has `subject_generation: null`
+            (crash point CP1: rev 1 created before bind), continue to step 2.
+       2. **Allocate + bind only for newly created or unbound rev 1**:
+          allocate `s-<subjectHash>.g<G>.json` via temp + `fs.linkSync`.
+          Candidate `G` starts at the highest generation number among
+          existing `s-...g*.json` filenames + 1 (so orphan files never
+          collide); on `EEXIST` increment the candidate and retry (bounded).
+          Then bind `subject_generation: G` by publishing the next revision
+          (`r000002.json` at the normal/CP2 crash point; next `k+1` if higher
+          revisions already exist for a CP3 retry) via `fs.linkSync`. On
+          `EEXIST`, re-read the highest revision; if it is already bound,
+          adopt its `subject_generation`; otherwise fail closed with bounded
+          retry/conflict.
+       3. **Bound-only `Gmax`**: compute `Gmax` ONLY over generation files
+          `s-<subjectHash>.g<G>.json` whose referenced request record exists
+          and whose current highest revision has a matching bound
+          `subject_generation === G`. Orphan/unreferenced/mismatched
+          generation files from mid-crash are ignored. If `Gmax > G`,
+          self-supersede the own record via the next revision with
+          `status:'invalidated'`, `superseded_by:<request_id of Gmax>`,
+          `invalidated_reason:'对象版本已更新'`; then invalidate ONLY
+          same-subject pending/processing records whose bound
+          `subject_generation < Gmax` (legacy records without a bound
+          generation count as 0; never invalidate `subject_generation >=
+          Gmax`).
+     - Invariant: the request owning the highest bound generation `Gmax` stays
+       `pending` (unless superseded by an even higher bound generation); no
        two concurrent same-subject sends mutually invalidate each other
        (`G1` never invalidates `G2`; `G2` may invalidate `G1`; a late
        registering `G1` sees `Gmax=G2` and invalidates itself). After both
-       sends settle, strictly the highest generation survives pending.
-     - Barrier test required: two concurrent same-subject sends converge to
-       exactly one pending highest-generation record and one invalidated lower
-       record, never both invalidated and never both pending.
-     - Generation files are immutable; retain the highest generation file per
-       subject (it is the monotonic counter source); older generation files
-       may be pruned only below the highest durable generation.
-  3. **Compaction (F10)**: keep threshold `COMPACT_AFTER_RECORDS = 2000` and
-     prune only on write paths:
-     - Candidate set: records whose current highest valid revision is terminal
-       (`resolved`, `applied`, `failed`, `expired`, `invalidated`, `cancelled`),
-       `updated_at` is at least `COMPACT_MIN_AGE_MS = 60_000` ms old (recently
-       updated records are never pruned), ordered oldest `updated_at` first;
-       excess = terminal_count - 2000; consider only excess oldest candidates.
-     - Before unlinking a candidate: re-read its current highest valid revision
-       and verify (a) it is still terminal, (b) `updated_at` equals the ranked
-       snapshot value, and (c) its revision set is unchanged (no new rev
-       appeared). If any check differs, skip it (recheck next pass).
-     - Unlink all revision files of verified candidates (`r-<hash>.r*.json`)
-       best-effort (ignore `ENOENT`); non-terminal records are never deleted;
-       the latest revision of any retained record is never deleted.
-     - Zero resurrection/over-pruning: a record updated between ranking and
-       deletion fails the re-verify and survives; new pending/processing
-       records are never candidates.
+       sends settle, strictly the highest bound generation survives pending.
+     - Generation files are immutable; orphan `s-*` files are ignored by
+       bound-only `Gmax` and never referenced; the highest bound generation
+       file per subject is retained as the monotonic counter source.
+     - Required tests (R2-F2): point-to-point barrier for concurrent duplicate
+       `request_id` (exactly one `r000001` creator, one bound generation,
+       losers idempotent without allocating a new generation) and the three
+       crash-point fixtures: CP1 crash after rev 1 before generation/bind;
+       CP2 crash after `s-*.gG.json` before rev 2 bind (orphan ignored by
+       bound-only `Gmax`; retry binds a fresh `G`); CP3 crash after rev 2 bind
+       before older-pending invalidation (idempotent retry reconciles strictly
+       older pending cards). Also keep the same-subject barrier test below.
+  3. **Compaction terminal threshold + atomic tombstone fence (F10/R2-F3)**:
+     - Threshold `COMPACT_AFTER_RECORDS = 2000` is the **terminal record**
+       retention threshold: compaction triggers only when `terminalCount >
+       2000`, where `terminalCount` counts records whose current highest
+       revision status is terminal (`resolved`, `applied`, `failed`,
+       `expired`, `invalidated`, `cancelled`). A mixed `1500 pending + 1000
+       terminal` store has `terminalCount = 1000` and MUST NOT compact or
+       publish tombstones. Runs on write paths only.
+     - Candidates: `excess = terminalCount - 2000`; eligible truly-final
+       statuses are `applied`, `failed`, `invalidated`, `cancelled`,
+       `expired` — NOT `resolved` unless past a long grace window
+       `RESOLVED_COMPACT_MIN_AGE_MS = 86_400_000` (24 h). Every candidate must
+       also have `now - updated_at >= COMPACT_MIN_AGE_MS = 60_000`. Order
+       oldest `updated_at` first; take up to `excess` candidates.
+     - For each candidate:
+       1. Re-read current highest valid revision `k`; re-verify status is
+          still the same eligible terminal, `updated_at` is unchanged from
+          ranking, and the current highest revision/revision set is unchanged.
+          If any differs → skip (no write).
+       2. Publish an immutable **tombstone** revision
+          `r-<hash>.r<k+1>.json` containing
+          `{store_version:2, revision:k+1, write_id,
+          record:{request_id, status:'compacted', compacted_at}}` via temp +
+          `fs.linkSync` **FIRST**.
+          - On `EEXIST` (a concurrent writer published `k+1`, e.g. `applied`
+            or `recordExecutionPatch`): cleanly abort compaction for that
+            request; ZERO lost receipts.
+          - On success: the tombstone is the atomic fence. Any lagging writer
+            targeting `k+1` receives `EEXIST`, re-reads, sees
+            `status === 'compacted'`, and fails closed (`compacted`) — ZERO
+            resurrection ever.
+       3. Only after the tombstone is durable, unlink ONLY the exact
+          enumerated old files `r-<hash>.r000001.json .. r-<hash>.r<k>.json`
+          (computed by revision number, best-effort `ENOENT`; **never**
+          wildcard `r*.json`, never a glob), keeping the tiny ~80-byte
+          `r<k+1>` tombstone. Crash between tombstone and unlink leaves the
+          tombstone authoritative; the next write-path cleanup unlinks
+          enumerated revisions `< tombstoneRev` and never the tombstone.
+     - `status:'compacted'` is internal tombstone state, never exposed in
+       `DecisionStatus` projections; pure reads treat the request as absent
+       and never resurrect lower revisions. Tombstones are retained (never
+       unlinked by cleanup/compaction).
+     - Zero resurrection/over-pruning: a record updated/changed between
+       ranking and tombstone fails re-verify and survives; non-terminal,
+       recent (`< 60 s`), and `resolved` within the long grace window are
+       never tombstoned; old files are unlinked only after the tombstone fence
+       succeeds.
   4. **Orphan cleanup (write paths only)**: remove `.tmp-*` older than 10
      minutes; ignore `.claim` (never created). All cleanup errors non-fatal
      for the ongoing write except permission/corrupt failures on the target
@@ -569,13 +654,26 @@ stable and referenced by `04-contract.md`.
      records on sends carrying `subject_id` + `subject_revision`; compaction
      amortized after writes.
 - **Consequences**:
-  - Concurrent same-subject sends never mutually invalidate; highest
-    generation deterministically wins.
+  - Concurrent same-subject sends never mutually invalidate; the highest
+    bound generation deterministically wins; duplicate `request_id` retries
+    never allocate extra generations (register-first).
+  - No active revision slot is ever recycled, so winners/losers always meet
+    at a guaranteed `EEXIST`, never `ENOENT`; each active request costs only
+    a handful of ~1 KB revision files.
   - Read-only tools are truly side-effect-free.
-  - Compaction cannot delete a record that changed since ranking.
+  - Compaction uses an atomic tombstone fence: a concurrent receipt wins via
+    `EEXIST` (zero lost receipts) and a lagging writer meets the tombstone
+    (zero resurrection); old files are unlinked only by exact enumeration.
 - **Alternatives rejected**:
   - Invalidating `generation <= G`: mutual invalidation between concurrent
     same-subject sends (Round 1 F4).
+  - Allocating a generation before checking `r000001`: duplicate retries burn
+    generations and orphan `s-*` files skew `Gmax` (Round 2 R2-F2).
+  - Pruning active revision files `≤ latest - 2`: a lagging writer targeting
+    a recycled slot could recreate/overwrite a compacted slot (Round 2 R2-F1).
+  - Compaction by wildcard `r-<hash>.r*.json` deletion: races with a
+    concurrent receipt writer and can delete the winning revision
+    (Round 2 R2-F3).
   - Compaction by snapshot list without re-verify: could delete a record that
     just received a terminal receipt or resurrect an invalidated pending card.
   - Read-time lazy import/compaction: violates pure-read query contract

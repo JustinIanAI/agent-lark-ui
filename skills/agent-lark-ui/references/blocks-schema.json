@@ -1,0 +1,309 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-lark-ui.dev/schemas/blocks-v1.json",
+  "title": "agent-lark-ui Safe Semantic Blocks",
+  "description": "Fail-closed UI block IR for agent-lark-ui Card 2.0 templates. Unknown types/fields, control characters and nesting deeper than 2 are rejected. Never emits raw HTML or script elements.",
+  "type": "array",
+  "maxItems": 64,
+  "items": {
+    "$ref": "#/$defs/block"
+  },
+  "$defs": {
+    "block": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/summary"
+        },
+        {
+          "$ref": "#/$defs/table"
+        },
+        {
+          "$ref": "#/$defs/callout"
+        },
+        {
+          "$ref": "#/$defs/collapsible"
+        },
+        {
+          "$ref": "#/$defs/image"
+        },
+        {
+          "$ref": "#/$defs/divider"
+        },
+        {
+          "$ref": "#/$defs/actions"
+        }
+      ]
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "markdown"
+      ],
+      "properties": {
+        "type": {
+          "const": "summary"
+        },
+        "markdown": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000
+        }
+      }
+    },
+    "table": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "table"
+      ],
+      "properties": {
+        "type": {
+          "const": "table"
+        },
+        "table": {
+          "$ref": "#/$defs/tableSpec"
+        }
+      }
+    },
+    "callout": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "markdown"
+      ],
+      "properties": {
+        "type": {
+          "const": "callout"
+        },
+        "tone": {
+          "enum": [
+            "info",
+            "warning",
+            "danger",
+            "success"
+          ],
+          "default": "info"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "markdown": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000
+        }
+      }
+    },
+    "collapsible": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "title"
+      ],
+      "properties": {
+        "type": {
+          "const": "collapsible"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "expanded": {
+          "type": "boolean",
+          "default": false
+        },
+        "blocks": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/block"
+          },
+          "description": "Nested blocks; maximum nesting depth is 2."
+        },
+        "markdown": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "blocks"
+          ]
+        },
+        {
+          "required": [
+            "markdown"
+          ]
+        }
+      ]
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "img_key"
+      ],
+      "properties": {
+        "type": {
+          "const": "image"
+        },
+        "img_key": {
+          "type": "string",
+          "pattern": "^img_[A-Za-z0-9._-]{1,252}$",
+          "maxLength": 256
+        },
+        "alt": {
+          "type": "string",
+          "maxLength": 200
+        }
+      }
+    },
+    "divider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "divider"
+        }
+      }
+    },
+    "actions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "request"
+      ],
+      "properties": {
+        "type": {
+          "const": "actions"
+        },
+        "request": {
+          "type": "object",
+          "description": "Normalized agent_hitl_v1 DecisionRequest rendered with the shared adaptive button renderer."
+        }
+      }
+    },
+    "tableSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "columns",
+        "rows"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "display_name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "display_name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "data_type": {
+                "enum": [
+                  "text",
+                  "number",
+                  "markdown",
+                  "options"
+                ]
+              },
+              "width": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32
+              },
+              "horizontal_align": {
+                "enum": [
+                  "left",
+                  "center",
+                  "right"
+                ]
+              }
+            }
+          }
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "Row keys must match columns[].name; cell values follow the column data_type."
+          }
+        },
+        "page_size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 5
+        },
+        "row_height": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "low"
+        },
+        "mode": {
+          "enum": [
+            "auto",
+            "native_table",
+            "kv_cards",
+            "wide_fallback"
+          ],
+          "default": "auto"
+        },
+        "wide_image": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "img_key"
+          ],
+          "properties": {
+            "img_key": {
+              "type": "string",
+              "pattern": "^img_[A-Za-z0-9._-]{1,252}$",
+              "maxLength": 256
+            },
+            "alt": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        }
+      }
+    }
+  }
+}

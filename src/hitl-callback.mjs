@@ -21,11 +21,14 @@ import {
   SUPPORTED_PROTOCOLS,
 } from './hitl-protocol.mjs';
 import {
+  renderCancelledDecisionCard,
   renderDecisionCard,
   renderExpiredDecisionCard,
+  renderInvalidatedDecisionCard,
   renderProcessingDecisionCard,
   renderResolvedDecisionCard,
 } from './hitl-card.mjs';
+import { DEFAULT_PROCESSING_LEASE_MS, HitlStoreError } from './hitl-store.mjs';
 
 const MAX_INPUT_CHARS = 2000;
 
@@ -43,6 +46,18 @@ function allowlistFor(config) {
 
 function toast(type, content) {
   return { toast: { type, content } };
+}
+
+function isStoreBusyError(error) {
+  if (!error) return false;
+  if (error instanceof HitlStoreError || error?.name === 'HitlStoreError') {
+    return true;
+  }
+  if (error?.code === 'ELOCKTIMEOUT') return true;
+  const message = String(error?.message ?? '');
+  return /HITL request store lock|HITL store lock|lock timed out|lock timeout|timed out .*lock/i.test(
+    message,
+  );
 }
 
 function rawCard(card) {
@@ -118,6 +133,31 @@ function expiredResponse(record, content, at) {
   };
 }
 
+function invalidatedResponse(record, content, at) {
+  return {
+    toast: { type: 'warning', content },
+    card: rawCard(
+      renderInvalidatedDecisionCard(record.request, {
+        reason: record.invalidated_reason ?? '对象版本已更新',
+        superseded_by: record.superseded_by ?? null,
+        at: record.invalidated_at ?? at,
+      }),
+    ),
+  };
+}
+
+function cancelledResponse(record, content, at) {
+  return {
+    toast: { type: 'warning', content },
+    card: rawCard(
+      renderCancelledDecisionCard(record.request, {
+        reason: record.cancelled_reason ?? '该决策已取消',
+        at: record.cancelled_at ?? at,
+      }),
+    ),
+  };
+}
+
 function processingResponse(request, processing, content) {
   return {
     toast: { type: 'info', content },
@@ -148,7 +188,16 @@ export function createCardActionHandler({
   patchCard = null,
   logger,
   now = () => new Date().toISOString(),
+  processingLeaseMs = DEFAULT_PROCESSING_LEASE_MS,
 }) {
+  if (
+    typeof processingLeaseMs !== 'number' ||
+    !Number.isFinite(processingLeaseMs) ||
+    !Number.isInteger(processingLeaseMs) ||
+    processingLeaseMs <= 0
+  ) {
+    throw new TypeError('processingLeaseMs must be a positive finite integer.');
+  }
   const pending = new Set();
   let idleWaiters = [];
 
@@ -193,6 +242,7 @@ export function createCardActionHandler({
     messageId,
     chatId,
     resolution,
+    leaseId,
   }) => {
     let delivery;
     try {
@@ -212,6 +262,7 @@ export function createCardActionHandler({
     if (!delivery || delivery.ok !== true) {
       const rolled = hitlStore.rollbackPending(request.request_id, {
         reason: delivery?.error ?? 'unknown delivery failure',
+        lease_id: leaseId,
       });
       logger?.error?.(
         'Failed to forward card action to webhook; request rolled back to pending',
@@ -233,7 +284,9 @@ export function createCardActionHandler({
       return;
     }
 
-    const committed = hitlStore.commitResolved(request.request_id, resolution);
+    const committed = hitlStore.commitResolved(request.request_id, resolution, {
+      lease_id: leaseId,
+    });
     if (!committed.ok) {
       const record = committed.record ?? hitlStore.get(request.request_id);
       logger?.warn?.('Card action webhook delivered but commit was refused', {
@@ -254,6 +307,23 @@ export function createCardActionHandler({
             at: resolution.resolved_at,
           }),
         );
+      } else if (record?.status === 'invalidated') {
+        await safePatch(
+          messageId,
+          renderInvalidatedDecisionCard(record.request, {
+            reason: record.invalidated_reason,
+            superseded_by: record.superseded_by,
+            at: record.invalidated_at,
+          }),
+        );
+      } else if (record?.status === 'cancelled') {
+        await safePatch(
+          messageId,
+          renderCancelledDecisionCard(record.request, {
+            reason: record.cancelled_reason,
+            at: record.cancelled_at,
+          }),
+        );
       }
       return;
     }
@@ -270,7 +340,7 @@ export function createCardActionHandler({
     );
   };
 
-  async function handleCardAction(data) {
+  async function runCardAction(data, state = { dedupeKey: null }) {
     const event = data?.event ?? data ?? {};
     const action = event.action ?? {};
     const operatorOpenId = str(event.operator?.open_id);
@@ -317,7 +387,7 @@ export function createCardActionHandler({
     if (!recordId) return toast('error', '无法识别的决策协议');
 
     // 3. Local state lookup and idempotency checks (all synchronous).
-    const record = hitlStore.get(recordId);
+    let record = hitlStore.get(recordId);
     if (!record) {
       logger?.warn?.('Feishu card action references an unknown request_id', {
         request_id: recordId,
@@ -329,11 +399,45 @@ export function createCardActionHandler({
 
     let duplicate = false;
     if (dedupe && typeof dedupe.checkAndAddMany === 'function' && eventId) {
-      duplicate = !dedupe.checkAndAddMany([`card:${eventId}`]);
+      const dedupeKey = `card:${eventId}`;
+      const added = dedupe.checkAndAddMany([dedupeKey]);
+      duplicate = !added;
+      if (added) state.dedupeKey = dedupeKey;
     }
 
     if (record.status === 'resolved') {
       return resolvedResponse(record, '该决策已处理');
+    }
+    if (record.status === 'invalidated') {
+      return invalidatedResponse(
+        record,
+        '该决策已失效（对象版本已更新）',
+        now(),
+      );
+    }
+    if (record.status === 'cancelled') {
+      return cancelledResponse(record, '该决策已取消', now());
+    }
+    const storedRevision =
+      typeof record.request?.subject_revision === 'string' &&
+      record.request.subject_revision.trim() !== ''
+        ? record.request.subject_revision.trim()
+        : null;
+    if (storedRevision !== null && parsedValue?.subject_revision !== storedRevision) {
+      logger?.warn?.('Feishu card action rejected: subject_revision mismatch', {
+        request_id: recordId,
+        operator_open_id: operatorOpenId,
+        event_id: eventId || null,
+      });
+      return {
+        toast: { type: 'warning', content: '该决策已失效（对象版本已更新）' },
+        card: rawCard(
+          renderInvalidatedDecisionCard(record.request, {
+            reason: '对象版本已更新',
+            at: now(),
+          }),
+        ),
+      };
     }
     if (record.status === 'expired' || hitlStore.isExpired(record, now())) {
       let current = record;
@@ -342,6 +446,15 @@ export function createCardActionHandler({
         if (marked.record) current = marked.record;
       }
       return expiredResponse(current, '该决策已处理或已失效', now());
+    }
+    if (record.status === 'processing') {
+      const checkNow = now();
+      if (hitlStore.isProcessingStale(record, checkNow, processingLeaseMs)) {
+        hitlStore.reclaimStaleProcessing(checkNow, {
+          leaseMs: processingLeaseMs,
+        });
+        record = hitlStore.get(recordId) ?? record;
+      }
     }
     if (record.status === 'processing') {
       return processingResponse(
@@ -381,14 +494,18 @@ export function createCardActionHandler({
     const request = record.request;
 
     // 5. Atomic in-flight reservation. A second click can never double-deliver.
-    const begun = hitlStore.beginProcessing(recordId, {
-      operator_id: operatorOpenId,
-      event_id: eventId || null,
-      choice_id: option.id,
-      choice_label: option.label,
-      input_text: inputText,
-      started_at: triggeredAt,
-    });
+    const begun = hitlStore.beginProcessing(
+      recordId,
+      {
+        operator_id: operatorOpenId,
+        event_id: eventId || null,
+        choice_id: option.id,
+        choice_label: option.label,
+        input_text: inputText,
+        started_at: triggeredAt,
+      },
+      triggeredAt,
+    );
     if (!begun.ok) {
       if (begun.reason === 'already_resolved' && begun.record) {
         return resolvedResponse(begun.record, '该决策已处理');
@@ -402,6 +519,16 @@ export function createCardActionHandler({
           begun.record.processing,
           '⏳ 正在处理中，请勿重复点击',
         );
+      }
+      if (begun.reason === 'invalidated' && begun.record) {
+        return invalidatedResponse(
+          begun.record,
+          '该决策已失效（对象版本已更新）',
+          triggeredAt,
+        );
+      }
+      if (begun.reason === 'cancelled' && begun.record) {
+        return cancelledResponse(begun.record, '该决策已取消', triggeredAt);
       }
       return toast('error', '该决策不存在或已失效');
     }
@@ -430,6 +557,8 @@ export function createCardActionHandler({
       triggered_at: triggeredAt,
     };
 
+    const leaseId = begun.record?.processing?.lease_id ?? null;
+
     // 6. Fast ACK: return a locked "submitted" card now, deliver in background.
     track(
       deliverInBackground({
@@ -439,6 +568,7 @@ export function createCardActionHandler({
         messageId,
         chatId,
         resolution,
+        leaseId,
       }),
     );
 
@@ -452,6 +582,37 @@ export function createCardActionHandler({
         }),
       ),
     };
+  }
+
+  async function handleCardAction(data) {
+    const state = { dedupeKey: null };
+    try {
+      return await runCardAction(data, state);
+    } catch (error) {
+      if (isStoreBusyError(error)) {
+        if (state.dedupeKey && dedupe) {
+          if (typeof dedupe.deleteMany === 'function') {
+            try {
+              dedupe.deleteMany([state.dedupeKey]);
+            } catch {
+              // Dedupe release is best-effort during busy degradation.
+            }
+          } else if (typeof dedupe.remove === 'function') {
+            try {
+              dedupe.remove(state.dedupeKey);
+            } catch {
+              // Dedupe release is best-effort during busy degradation.
+            }
+          }
+        }
+        logger?.warn?.('Feishu card action deferred: HITL store busy', {
+          error: error?.message ?? String(error),
+          dedupe_released: Boolean(state.dedupeKey),
+        });
+        return toast('warning', '系统繁忙，请稍后重试');
+      }
+      throw error;
+    }
   }
 
   handleCardAction.pending = pending;

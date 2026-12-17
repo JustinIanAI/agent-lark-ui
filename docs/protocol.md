@@ -23,7 +23,6 @@ working; new cards, action values and forwarded events emit `agent_hitl_v1`.
   "detail_markdown": "### 变更摘要\n- ...",
   "urgency": "normal",
   "expires_at": "2026-12-16T12:00:00+08:00",
-  "allow_input": true,
   "options": [
     { "id": "approve", "label": "✅ 批准", "style": "primary" },
     { "id": "reject", "label": "❌ 拒绝", "style": "danger" }
@@ -43,7 +42,7 @@ working; new cards, action values and forwarded events emit `agent_hitl_v1`.
 | `detail_markdown` | no | Long spec/diff; folded into a Card 2.0 `collapsible_panel` (`expanded: false`). |
 | `urgency` | no | `normal` (default) \| `warning` \| `critical`. |
 | `expires_at` | no | ISO-8601 timestamp with timezone. |
-| `allow_input` | no | Boolean. Defaults to `true` for `approval`, otherwise `false`. |
+| `allow_input` | no | Boolean. Defaults to `false` for all kinds (including `approval`). Set `true` explicitly to opt into the desktop remark `form`. |
 | `options` | per kind | `Array<{ id, label, style?, payload?, description?, button_label? }>`, unique ids, `style` ∈ `primary` \| `danger` \| `default`. |
 | `images` | no | Optional `Array<{ img_key, alt? }>`, max 5. `img_key` must start with `img_` (`[A-Za-z0-9._-]`, ≤ 256 chars, no `..`); `alt` is an optional trimmed non-empty string ≤ 200 chars (surrounding whitespace is stripped before validation and storage). Rendered as Card 2.0 `img` elements above the decision controls. |
 | `tables` | no | Optional `Array<TableSpec>`, max 3 (staying well under Feishu's 5-table card limit). Each `TableSpec` is validated fail-closed via `normalizeTableSpec()` (unknown fields rejected). Rendered with the three-tier adaptive table renderer after `summary` / `images` and above the decision controls; locked cards render the same tables with zero interactive components. |
@@ -78,9 +77,12 @@ Option rules:
   `{ tag: "img", img_key, alt: { tag: "plain_text", content }, mode: "fit_horizontal", preview: true }`
   directly above the decision controls (and on locked cards without adding any
   interactive component).
-- When `kind === "approval"` and `allow_input !== false`, approve/reject buttons
-  live in a `form` with an optional `remark` input, so routine approve/reject is
-  still one click and a remark rides along in the same submit.
+- By default `allow_input` is `false`: `approval` cards render plain one-click
+  callback buttons (no `form`, no `input`) so mobile Feishu never pops an
+  awkward half-screen input modal. Explicitly passing `allow_input: true` opts
+  into the desktop remark `form` with an optional `remark` input, where
+  approve/reject buttons live in the `form` and a remark rides along in the
+  same submit; every button still carries `behaviors`.
 
 Unknown fields are rejected (fail-closed).
 
@@ -278,9 +280,17 @@ missing it surfaces as error **`200672`**. The handler therefore uses a
    the legacy `orca_hitl_v1`.
 3. **State lookup** (`HitlRequestStore` by `request_id`):
    - `resolved` → webhook NOT called; returns locked resolved card + warning.
+   - `invalidated` → webhook NOT called; returns locked invalidated card +
+     toast `该决策已失效（对象版本已更新）`.
+   - `cancelled` → webhook NOT called; returns locked cancelled card + toast
+     `该决策已取消`.
+   - `subject_revision` mismatch between button value and stored request →
+     fail closed with a locked invalidated card, zero webhook calls.
    - expired → record marked expired; returns expired card + warning.
-   - `processing` → idempotent fast ACK: `⏳ 正在处理中，请勿重复点击` +
-     processing card. Concurrent clicks never start a second logical delivery;
+   - `processing` → stale reservations (older than `processingLeaseMs`, default
+     `DEFAULT_PROCESSING_LEASE_MS = 120000`) are reclaimed to `pending` first so a
+     bridge crash never strands a card; active ones return idempotent fast ACK
+     `⏳ 正在处理中，请勿重复点击` + processing card. Concurrent clicks never start a second logical delivery;
      transport-level retries of the already-started background delivery may
      resend the same logical event with the same `Idempotency-Key`
      (at-least-once, see §5).
@@ -359,19 +369,27 @@ on startup instead of dropping state.
 Because the resident bridge daemon and one-shot senders (`agent-lark-send`,
 custom producers) are separate processes sharing the same file, every store
 entry point (`get`/`list`/`register`/`resolve`/`beginProcessing`/
-`commitResolved`/`rollbackPending`/`markExpired`) calls a hot-sync that stats
+`commitResolved`/`rollbackPending`/`markExpired`/`invalidate`/`cancel`/
+`invalidateSuperseded`/`reclaimStaleProcessing`) calls a hot-sync that stats
 the file (`ino`/`size`/`mtimeMs`). If the file was created or rewritten by
 another process, new `request_id`s are merged in. A local active `processing`
 reservation always wins; otherwise a terminal `resolved` record wins, and any
 remaining conflict resolves by newer `updated_at`. After each atomic persist the
 stat snapshot is refreshed so unchanged files cost only one `stat`.
 
+Optional `DecisionRequest.subject_id` / `subject_revision` bind a card to an
+object revision (the `pr-review` template fills `pr:<repo>#<number>` and the PR
+`head_sha`). Sending a fresh revision calls `invalidateSuperseded(...)` to lock
+older pending revisions as `invalidated` and best-effort patch their cards.
+`invalidated` / `cancelled` records are terminal and never overwritten by
+`resolve`; a `resolved` record is never overwritten by `invalidate` or `cancel`.
+
 Record shape:
 
 ```json
 {
   "request_id": "req_example_approval_001",
-  "status": "pending | processing | resolved | expired",
+  "status": "pending | processing | resolved | expired | invalidated | cancelled",
   "processing": {
     "operator_id": "ou_example_user_001",
     "event_id": "evt_example_001",

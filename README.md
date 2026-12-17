@@ -122,6 +122,94 @@ agent-lark-send --request examples/single-choice-request.json --dry-run --json
 Options: `--request <path|->`, `--chat-id <oc_...>`, `--store <path>`,
 `--env-file <path>`, `--dry-run`, `--json`, `--help`.
 
+**Lifecycle & revision staleness**:
+
+```sh
+# Lock a pending decision as invalidated/cancelled and patch its card in place
+agent-lark-send --invalidate req_old --reason "superseded by rev 2" --store .runtime/hitl-requests.json --json
+agent-lark-send --cancel req_old --reason "withdrawn" --dry-run --json
+```
+
+- `DecisionRequest` supports optional `subject_id` and `subject_revision`
+  (the `pr-review` template auto-populates `pr:<repo>#<number>` and the PR
+  `head_sha`). Sending a new revision invalidates older pending requests for
+  the same subject, best-effort patches their cards to a locked invalidated
+  view, and reports `superseded_request_ids` in `--json` output.
+- Lifecycle states: `pending` → `processing` → `resolved` | `expired` |
+  `invalidated` | `cancelled`. Resolved decisions are never overwritten, and
+  `invalidated` / `cancelled` cards carry zero interactive controls.
+- A `processing` reservation carries a crash-recovery lease
+  (`DEFAULT_PROCESSING_LEASE_MS = 120000`); stale reservations are reclaimed
+  back to `pending` automatically so a bridge restart never strands a card.
+
+**Templates & safe blocks** (`--template`, `--schema`, `--blocks-schema`):
+
+```sh
+# Compile and preview a first-class pr-review (Gate 2) Card 2.0 without credentials
+agent-lark-send --template pr-review --request examples/pr-review-request.json --dry-run --json
+
+# Self-describing template JSON Schema + minimal example (no credentials)
+agent-lark-send --template pr-review --schema
+
+# 7-block safe semantic blocks catalog JSON Schema (no credentials)
+agent-lark-send --blocks-schema
+```
+
+- `--template <name>` validates/pr-review input fail-closed; missing required
+  evidence prints structured `{ "ok": false, "code": "MISSING_REQUIRED_EVIDENCE",
+  "template": "pr-review", "missing": [{ "field", "why", "hint" }] }` JSON and
+  exits non-zero so an agent can retry with the right evidence. The template
+  compiles to safe semantic `blocks[]` (`summary`, `table`, `callout`,
+  `collapsible`, `image`, `divider`, `actions`) and a `DecisionRequest`
+  compatible with `HitlRequestStore` and the live callback handler.
+- `--schema` (with `--template <name>`) prints `{ template, schema_version,
+  json_schema, minimal_example }` as JSON and exits 0.
+- `--blocks-schema` prints the `BLOCKS_SCHEMA` JSON Schema for the 7 safe block
+  types and exits 0.
+- `approval` cards now default to `allow_input: false` (plain one-click
+  callback buttons on mobile); pass `allow_input: true` explicitly to opt into
+  the remark `form`.
+
+### `agent-lark-mcp` — local zero-dependency stdio MCP server
+
+```sh
+# Launch over stdio (newline-delimited JSON-RPC 2.0); no extra npm deps
+agent-lark-mcp
+node bin/agent-lark-mcp.mjs
+
+# Example tools: list_decision_templates, get_decision_template_schema,
+# get_ui_blocks_schema, send_decision_card ({ template, input, chat_id, dry_run }),
+# invalidate_decision_card, cancel_decision_card ({ request_id, reason, store_path, dry_run })
+```
+
+`send_decision_card` accepts a registered `--template` input or a raw
+`agent_hitl_v1` `request`. Set `dry_run: true` for a zero-credential Card 2.0
+preview; missing template evidence returns structured
+`MISSING_REQUIRED_EVIDENCE`, and live sends scrub app secrets from errors/logs.
+`invalidate_decision_card` / `cancel_decision_card` lock pending decisions and
+best-effort patch their cards; both support `dry_run: true` and never overwrite
+a resolved decision. Tool arguments are validated fail-closed
+(`INVALID_TOOL_ARGUMENTS`).
+
+## Progressive-disclosure Skill
+
+`skills/agent-lark-ui/SKILL.md` is a concise routing index. It only points to
+task-specific references: `references/pr-review.json` (generated from
+`getTemplate('pr-review').getSchema()` via `--template pr-review --schema`) and
+`references/blocks-schema.json` (generated from `BLOCKS_SCHEMA` via
+`--blocks-schema`). A drift-lock test asserts the on-disk references strictly
+deep-equal the runtime exports.
+
+## Channel adapters
+
+`src/channels/index.mjs` defines a thin fail-closed `ChannelAdapter` contract
+(`CHANNEL_INTERFACE_VERSION = '1.0'`): required methods `sendCard`, `patchCard`,
+`reply`, `addReaction`, `removeReaction`, `completeReaction`, plus frozen
+capability descriptors. `createFeishuChannel()` wraps the existing Feishu
+send/patch/reply/reaction APIs; `CHANNEL_SLOTS` reserves `wecom` and `dingtalk`
+extension slots, and `createChannelRegistry()` registers additional adapters
+without changing existing behavior.
+
 ### `agent-lark-reply` — send or reply with text / Card 2.0 Markdown
 
 ```sh
@@ -327,13 +415,22 @@ Key exports:
   (`'native_table' | 'kv_cards' | 'wide_fallback'`), `renderTableElements`,
   `renderTableCard`, `sendTableCard`, `parseTableSendArgs`, `TableSpecError`,
   `TableSendError`, `TABLE_MODES`, `TABLE_OPTION_COLORS`
-- State: `HitlRequestStore`
+- State: `HitlRequestStore` (lifecycle states, `invalidate` / `cancel` /
+  `invalidateSuperseded`, `DEFAULT_PROCESSING_LEASE_MS`, stale-processing
+  recovery)
 - Callback: `createCardActionHandler`
 - Bridge & config: `startBridge`, `createIncomingHandler`, `loadConfig`,
   `describeConfig`
 - Webhook adapters: `forwardWebhook`, `formatWebhookPayload`,
   `resolveWebhookAdapter`, `buildIncomingMessagePayload`, plus the
   `agent-lark-ui/adapters/orca-inbound` subpath
+- Safe blocks & templates: `BLOCKS_SCHEMA`, `validateBlocks`,
+  `renderBlocksToElements`, `registerTemplate`, `getTemplate`,
+  `listTemplates`, `compileTemplate`
+- Channels: `CHANNEL_INTERFACE_VERSION`, `CHANNEL_SLOTS`,
+  `defineChannelAdapter`, `assertChannelAdapter`, `createChannelRegistry`,
+  `createFeishuChannel`
+- Local MCP: `MCP_TOOLS`, `createMcpServer`, `runMcpStdio`
 
 ## Webhook adapters
 
@@ -408,8 +505,16 @@ agent-lark-ui/
 │   ├── agent-lark-image.mjs      # upload + send image / Card 2.0 img CLI
 │   ├── agent-lark-reply.mjs      # text / Card 2.0 Markdown reply CLI
 │   ├── agent-lark-send.mjs       # send a DecisionRequest as Card 2.0
+│   ├── agent-lark-mcp.mjs        # local stdio MCP server entrypoint
 │   └── agent-lark-table.mjs      # three-tier adaptive table Card 2.0 CLI
+├── skills/agent-lark-ui/
+│   ├── SKILL.md                  # concise progressive-disclosure index
+│   └── references/               # drift-locked pr-review + blocks schemas
 ├── src/
+│   ├── mcp-server.mjs            # zero-dependency stdio JSON-RPC MCP server
+│   ├── channels/
+│   │   ├── index.mjs             # thin ChannelAdapter contract + registry
+│   │   └── feishu.mjs            # Feishu implementation of channel methods
 │   ├── hitl-protocol.mjs         # agent_hitl_v1 schema + legacy alias
 │   ├── hitl-card.mjs             # Card 2.0 adaptive renderer + img helper
 │   ├── table-card.mjs            # three-tier adaptive TableSpec renderer
@@ -466,7 +571,10 @@ dry-run/send flows, the Card 2.0 reply Markdown segmenter (fenced code blocks,
 fallback, escaped pipes, alignment, duplicate + CJK headers, malformed blocks,
 `--title`/`--template` fail-closed validation and `--dry-run`) and all examples
 (including `examples/long-options-row-split.json`, the three
-`examples/table-*.json` specs and `examples/reply-card2-markdown.md`).
+`examples/table-*.json` specs and `examples/reply-card2-markdown.md`). Slice 2
+adds local stdio MCP server tests (initialize/ping/tools, strict argument
+validation, partial-chunk framing, secret scrubbing), the progressive-disclosure
+Skill drift-lock test, and channel adapter contract/Feishu wrapper tests.
 
 ## License
 

@@ -1,0 +1,48 @@
+{
+  "request_id": "req_pr_review_example_001",
+  "source_bot": "pr-reviewer",
+  "goal_id": "goal_pr_123",
+  "item_id": 123,
+  "pr": {
+    "repo": "JustinIanAI/agent-lark-ui",
+    "number": 42,
+    "title": "feat: add safe semantic blocks and pr-review template",
+    "url": "https://github.com/JustinIanAI/agent-lark-ui/pull/42",
+    "head_sha": "0123456789abcdef0123456789abcdef01234567"
+  },
+  "verdict_summary": "建议合并：变更集中且向后兼容，单测与泄漏检查全部通过。",
+  "ci_status": {
+    "state": "passed",
+    "summary": "全部必需检查通过（unit / lint / pack）。"
+  },
+  "review": {
+    "status": "approved",
+    "reviewer": "codex-reviewer",
+    "summary": "实现清晰，已覆盖失败闭合与向后兼容边界。",
+    "url": "https://github.com/JustinIanAI/agent-lark-ui/pull/42#pullrequestreview-1"
+  },
+  "checks": [
+    {
+      "name": "npm test",
+      "status": "passed",
+      "detail": "338+ tests passed"
+    },
+    {
+      "name": "check:leaks",
+      "status": "passed",
+      "detail": "0 findings"
+    },
+    {
+      "name": "npm pack --dry-run",
+      "status": "passed",
+      "detail": "clean package"
+    }
+  ],
+  "risks": [
+    "approval 卡片默认不再弹出备注输入框；需要桌面备注的调用方需显式传 allow_input: true。"
+  ],
+  "diff_summary": "- 新增 src/blocks.mjs 安全语义块渲染器\n- 新增 src/templates/{index,pr-review}.mjs 模板与注册表\n- CLI 支持 --template / --schema / --blocks-schema",
+  "evidence_markdown": "### 验证结果\n\n- `npm test`：全部通过\n- `npm run check:leaks`：0 findings\n- `npm pack --dry-run`：包内容干净",
+  "urgency": "normal",
+  "allow_input": false
+}

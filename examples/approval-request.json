@@ -8,6 +8,5 @@
   "summary": "发布前检查已通过，等待你的批准。",
   "detail_markdown": "### 变更摘要\n\n- 新增决策卡片渲染器\n- 修复移动端按钮挤压\n\n### 测试\n\n- 242 tests passed",
   "urgency": "normal",
-  "expires_at": "2026-12-16T12:00:00+08:00",
-  "allow_input": true
+  "expires_at": "2026-12-16T12:00:00+08:00"
 }

@@ -24,7 +24,12 @@ export {
   parseActionValue,
 } from './hitl-protocol.mjs';
 
-export { HitlRequestStore, HitlStoreError, STORE_VERSION } from './hitl-store.mjs';
+export {
+  HitlRequestStore,
+  HitlStoreError,
+  STORE_VERSION,
+  DEFAULT_PROCESSING_LEASE_MS,
+} from './hitl-store.mjs';
 
 export {
   HORIZONTAL_BUTTON_MAX_COUNT,
@@ -36,16 +41,58 @@ export {
   buildImageElement,
   headerTemplateFor,
   formatClock,
+  renderDecisionControls,
   renderDecisionCard,
   renderProcessingDecisionCard,
   renderResolvedDecisionCard,
   renderExpiredDecisionCard,
+  renderInvalidatedDecisionCard,
+  renderCancelledDecisionCard,
 } from './hitl-card.mjs';
 
 export { createCardActionHandler } from './hitl-callback.mjs';
 
 export {
+  BLOCK_TYPES,
+  CALLOUT_TONES,
+  MAX_BLOCK_DEPTH,
+  MAX_BLOCKS,
+  BLOCKS_SCHEMA,
+  BlocksValidationError,
+  validateBlocks,
+  renderBlocksToElements,
+} from './blocks.mjs';
+
+export {
+  TEMPLATE_NAME_RE,
+  TemplateRegistryError,
+  registerTemplate,
+  getTemplate,
+  listTemplates,
+  compileTemplate,
+} from './templates/index.mjs';
+
+export {
+  PR_REVIEW_TEMPLATE,
+  PR_REVIEW_SCHEMA_VERSION,
+  PR_CI_STATES,
+  PR_REVIEW_STATES,
+  DEFAULT_PR_REVIEW_OPTIONS,
+  PR_REVIEW_JSON_SCHEMA,
+  PR_REVIEW_MINIMAL_EXAMPLE,
+  TemplateValidationError,
+  prReviewTemplate,
+  validateTemplateInput,
+  assertValidTemplateInput,
+  compilePrReviewInput,
+  getPrReviewSchema,
+  getSchema,
+  prReviewHeaderTemplate,
+} from './templates/pr-review.mjs';
+
+export {
   sendDecisionRequest,
+  updateDecisionLifecycle,
   parseDecisionSendArgs,
   DECISION_SEND_USAGE,
   DEFAULT_STORE_PATH,
@@ -161,3 +208,25 @@ export {
   buildCardActionText,
   orcaInboundAdapter,
 } from './adapters/orca-inbound.mjs';
+
+export {
+  CHANNEL_INTERFACE_VERSION,
+  CHANNEL_SLOTS,
+  CHANNEL_REQUIRED_METHODS,
+  CHANNEL_REQUIRED_FEATURES,
+  ChannelAdapterError,
+  defineChannelAdapter,
+  assertChannelAdapter,
+  listChannelSlots,
+  createChannelRegistry,
+  createFeishuChannel,
+} from './channels/index.mjs';
+
+export {
+  MCP_SERVER_NAME,
+  MCP_SERVER_VERSION,
+  MAX_MCP_LINE_BYTES,
+  MCP_TOOLS,
+  createMcpServer,
+  runMcpStdio,
+} from './mcp-server.mjs';

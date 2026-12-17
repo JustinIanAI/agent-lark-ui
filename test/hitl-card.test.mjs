@@ -121,7 +121,7 @@ test('renderDecisionCard emits valid Feishu Card 2.0 JSON with orange approval h
 });
 
 test('approval with allow_input renders one-click buttons inside a remark form', () => {
-  const card = renderDecisionCard(makeRequest({ item_id: 17 }));
+  const card = renderDecisionCard(makeRequest({ item_id: 17, allow_input: true }));
   const forms = collectByTag(card, 'form');
   assert.equal(forms.length, 1);
   assert.equal(forms[0].tag, 'form');
@@ -150,6 +150,20 @@ test('approval with allow_input renders one-click buttons inside a remark form',
   assert.equal(reject.value.item_id, 17);
 });
 
+test('approval defaults to allow_input=false: plain callback buttons, no form', () => {
+  const request = makeRequest();
+  assert.equal(request.allow_input, false);
+  const card = renderDecisionCard(request);
+  assert.equal(collectByTag(card, 'form').length, 0);
+  assert.equal(collectByTag(card, 'input').length, 0);
+  const buttons = collectByTag(card, 'button');
+  assert.equal(buttons.length, 2);
+  assert.deepEqual(buttons[0].behaviors, [
+    { type: 'callback', value: buttons[0].value },
+  ]);
+  assert.equal(buttons[1].behaviors[0].value.choice_id, 'reject');
+});
+
 test('approval with allow_input=false renders plain callback buttons', () => {
   const card = renderDecisionCard(makeRequest({ allow_input: false }));
   assert.equal(collectByTag(card, 'form').length, 0);
@@ -159,6 +173,20 @@ test('approval with allow_input=false renders plain callback buttons', () => {
     { type: 'callback', value: buttons[0].value },
   ]);
   assert.equal(buttons[1].behaviors[0].value.choice_id, 'reject');
+});
+
+test('approval with explicit allow_input=true renders the remark form with behaviors', () => {
+  const card = renderDecisionCard(makeRequest({ allow_input: true }));
+  assert.equal(collectByTag(card, 'form').length, 1);
+  assert.equal(collectByTag(card, 'input').length, 1);
+  const buttons = collectByTag(card, 'button');
+  assert.equal(buttons.length, 2);
+  for (const button of buttons) {
+    assert.equal(button.form_action_type, 'submit');
+    assert.deepEqual(button.behaviors, [
+      { type: 'callback', value: button.value },
+    ]);
+  }
 });
 
 test('approval supports a third button and folds detail_markdown', () => {
@@ -538,7 +566,7 @@ test('short <= 2 button rows use responsive flow layout instead of squeezed fixe
   }
 
   // Approval-with-remark keeps the same flow row inside its form.
-  const approval = renderDecisionCard(makeRequest());
+  const approval = renderDecisionCard(makeRequest({ allow_input: true }));
   const approvalRow = collectByTag(approval, 'column_set')[0];
   assert.equal(approvalRow.flex_mode, 'flow');
   assert.equal(approvalRow.horizontal_align, 'left');

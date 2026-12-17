@@ -38,13 +38,15 @@
     "agent-lark-reply": "./bin/agent-lark-reply.mjs",
     "agent-lark-bridge": "./bin/agent-lark-bridge.mjs",
     "agent-lark-image": "./bin/agent-lark-image.mjs",
-    "agent-lark-table": "./bin/agent-lark-table.mjs"
+    "agent-lark-table": "./bin/agent-lark-table.mjs",
+    "agent-lark-mcp": "./bin/agent-lark-mcp.mjs"
   },
   "files": [
     "src",
     "bin",
     "docs",
     "examples",
+    "skills",
     "CHANGELOG.md",
     "README.md",
     "LICENSE"

@@ -34,9 +34,10 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
 - **Consequences**:
   - Slice 1 can merge independently and improves the common PRD v2 workflow
     immediately; Slice 2 stacks on the Slice 1 registry/catalog.
-  - Duplication of small validation helpers between built-in template modules
-    is acceptable to avoid refactoring `pr-review.mjs` (whose behavior and
-    public API must stay byte-compatible).
+  - Shared sanitization lives in `src/templates/sanitize.mjs` and is used by
+    all built-in and external templates; `pr-review.mjs` public API, error
+    shapes, ordinary-input output and reference schema remain backward
+    compatible while gaining the same secret/control sanitization.
   - Every template—built-in or external—shares the same evidence error shape,
     `allow_input: false` default, safe blocks validation, and protocol check.
 - **Alternatives rejected**:
@@ -61,11 +62,17 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
   1. Add single-source module `src/templates/contract-change.mjs` exporting:
      `CONTRACT_CHANGE_TEMPLATE = 'contract-change'`,
      `CONTRACT_CHANGE_SCHEMA_VERSION = '1.0'`, `DEFAULT_CONTRACT_CHANGE_OPTIONS`,
-     `ContractChangeValidationError` (or shared
-     `TemplateValidationError`-compatible error shape), `contractChangeTemplate`,
+     shared `TemplateValidationError` (imported/reused from
+     `src/templates/pr-review.mjs`, not a new error class), `contractChangeTemplate`,
      `validateContractChangeInput`, `assertValidContractChangeInput`,
      `compileContractChangeInput`, `CONTRACT_CHANGE_JSON_SCHEMA`,
      `CONTRACT_CHANGE_MINIMAL_EXAMPLE`, `getContractChangeSchema`.
+     Both `assertValidContractChangeInput` and
+     `assertValidTechDecisionInput` are exported and throw
+     `TemplateValidationError` (with `.result` set to the structured failure
+     result) exactly like `assertValidTemplateInput`. `validate(input,
+     context?)`/`compile(input, context?)`/`getSchema(context?)` accept the
+     optional `{secrets}` context defined in ADR-STL-012.
      Its module-local `getSchema` alias is attached to the template object but
      not re-exported as a conflicting name from `src/index.mjs`.
   2. Required evidence:
@@ -203,7 +210,13 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
        keys;
      - `recommended_option` (1–120 chars) that must equal one trimmed
        `alternatives[].name` (case-sensitive); mismatch is a self-healing
-       `MISSING_REQUIRED_EVIDENCE` entry on `recommended_option`;
+       `MISSING_REQUIRED_EVIDENCE` entry on `recommended_option`; duplicate
+       trimmed alternative names fail `INVALID_TEMPLATE_INPUT` with error
+       `{field:'alternatives[i].name', code:'DUPLICATE_ALTERNATIVE_NAME',
+       why, hint}` (locked code);
+     - source alias precedence matches `pr-review`: if `source_bot` is an own
+       input property it is used; `source_agent` is consulted only when
+       `source_bot` is absent; both/aliases are never merged;
      - `recommendation_rationale` (1–4000 chars);
      - `reversibility` (1–2000 chars).
   3. Optional evidence: `constraints` (dense string array ≤ 20, each 1–1000
@@ -323,7 +336,7 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
      returns sorted descriptors with additive `source` (`builtin` | `external` |
      `custom`); `get_decision_template_schema` and `send_decision_card` resolve
      all catalog templates; `available_templates` lists all sorted names;
-     instructions mention the new built-ins/external discovery if needed while
+     instructions document the new built-ins/external discovery while
      preserving existing receipt-tool guidance.
   5. Skill/docs drift:
      - generate and commit `skills/agent-lark-ui/references/contract-change.json`
@@ -369,29 +382,56 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
        `^[0-9A-Za-z][0-9A-Za-z._-]{0,31}$`.
      - `description`: required 1–200 chars single-line.
      - `kind`: optional enum `approval|single_choice|action_trigger` (default
-       `approval`).
+       `approval`), exactly the `DECISION_KINDS` accepted by
+       `validateDecisionRequest()`.
      - `title_template`, `summary_template`: required template strings (see
        placeholder grammar) producing the DecisionRequest title (≤ 200) and
-       summary (≤ 4000).
+       summary (≤ 4000). Every raw template string is bounded to
+       `MAX_EXTERNAL_TEMPLATE_STRING_CHARS = 20000` UTF-16 code units and at
+       most `MAX_EXTERNAL_PLACEHOLDERS_PER_STRING = 64` placeholders.
      - `fields`: required dense array of 1–32 field definitions, allowed keys
        `name`, `type`, `required`, `max_length`, `single_line`, `description`,
        `hint`:
        - `name` required matching `^[a-z][a-z0-9_]{0,39}$`; unique; must not be
-         a reserved common input name (`request_id`, `source_bot`,
-         `source_agent`, `goal_id`, `item_id`, `urgency`, `expires_at`,
-         `allow_input`);
-       - `type` required enum `string|string_list`;
+         a reserved name. `RESERVED_FIELD_NAMES` is the exact locked set
+         `{__proto__, constructor, prototype, request_id, source_bot,
+         source_agent, goal_id, item_id, kind, title, summary,
+         detail_markdown, urgency, expires_at, allow_input, options, images,
+         tables, subject_id, subject_revision}`; the first three are globally
+         forbidden keys and the rest are protocol/common input fields;
+         violation is `RESERVED_FIELD_NAME`;
+       - `type` required enum `string|string_list`; `string_list` enforces at
+         most `MAX_EXTERNAL_LIST_ITEMS = 20` items (`max_items` is fixed to 20
+         in v1, not author-configurable);
        - `required` optional boolean (default `false`);
        - `max_length` optional integer: for `string` default 2000, range
          1–20000; for `string_list` item limit default 200, range 1–2000;
        - `single_line` optional boolean (default `false`) for `string`; list
-         items are always single-line;
+         items are always single-line; setting `single_line` on `string_list`
+         fails `INVALID_CONTENT` (not ignored);
        - `description` optional 0–200 chars; `hint` optional 0–300 chars.
-     - `options`: optional static array of 2–4 `agent_hitl_v1` option objects
-       (allowed static fields `id`, `label`, `style`, `description`,
-       `button_label`; no placeholders; `payload` forbidden in external v1);
-       omit to use protocol default approval options. Validation passes through
-       protocol option rules.
+     - `options`: static `agent_hitl_v1` option objects aligned exactly with
+       `validateDecisionRequest()`/`src/hitl-card.mjs`, with per-kind rules:
+       - `kind:'approval'`: `options` is optional. Omitted means the compiler
+         omits `options` from the candidate request so
+         `validateDecisionRequest()` injects the two
+         `DEFAULT_APPROVAL_OPTIONS`; when present it must be a dense array of
+         2–4 options (protocol `MAX_APPROVAL_OPTIONS = 4`, approval minimum 2).
+       - `kind:'single_choice'` or `'action_trigger'`: `options` is REQUIRED
+         and must be a dense array of 1–10 options (protocol `MAX_OPTIONS =
+         10`); omission fails `INVALID_OPTION` on `options`.
+       - Allowed static fields are exactly `id`, `label`, `style`,
+         `description`, `button_label` (protocol option fields minus
+         `payload`); `payload` and unknown option keys fail `INVALID_OPTION`.
+         No placeholders are allowed in any option string. All options pass
+         through the protocol option rules at declaration load; any protocol
+         rejection fails `INVALID_OPTION`.
+       - `allow_input` is a runtime input field, not a declaration option: it
+         is optional boolean, defaults to `false`, is passed to
+         `validateDecisionRequest()` for every kind, and the compiler always
+         emits an explicit boolean. `src/hitl-card.mjs` renders the remark form
+         only for `kind:'approval' && allow_input !== false`; no new
+         `allow_input` behavior is introduced for other kinds.
      - `subject`: optional object with allowed keys `id_template`,
        `revision_template` (both template strings, no unknown keys); rendered
        trimmed non-empty values become `subject_id` / `subject_revision` (≤ 200
@@ -413,16 +453,29 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
          string.
      - `minimal_example`: required plain input object that compiles `ok:true`
        against the declaration at load time (validated after template build);
-       returned by `getSchema()`.
+       returned by `getSchema()` as a sanitized defensive copy.
+     - **Exact key policy (all objects)**: `FORBIDDEN_KEYS = ['__proto__',
+       'constructor', 'prototype']` are rejected at every object depth in
+       strict JSON, direct definition validation, `minimal_example`, schema
+       generation inputs, external compile input (including nested values), and
+       all template payloads, before unknown-key checks; violation code
+       `FORBIDDEN_KEY`. Unknown keys at any object level fail closed with
+       `UNKNOWN_FIELD` (no raw key text echoed). Prototypes are never read or
+       mutated.
+     - Parsed/null-prototype values are never copied with generic spreads or
+       `deepClone`; only explicitly allowlisted own fields are copied into
+       fresh plain objects after validation.
   2. **Placeholder grammar v1**: exact `{{field_name}}` where `field_name`
      matches a declared field name (`^[a-z][a-z0-9_]{0,39}$`). No whitespace,
      expressions, filters, dot paths, indexing, conditionals, loops, or function
      calls. Any `{{` in a template string that does not form a complete valid
      placeholder is `INVALID_PLACEHOLDER_SYNTAX`; any placeholder naming an
      undeclared field is `UNKNOWN_PLACEHOLDER`; placeholders in static/
-     structural fields or `when_field` are `PLACEHOLDER_NOT_ALLOWED`. Literal
-     text may contain single `{` or `}`; writers needing literal `{{` must
-     avoid it (documented limitation; fail closed rather than partial parsing).
+     structural fields or `when_field` are `PLACEHOLDER_NOT_ALLOWED`. A stray
+     `}}` outside a placeholder is also `INVALID_PLACEHOLDER_SYNTAX`. Literal
+     text may contain single `{` or `}`; literal `{{`/`}}` escapes are not
+     supported in v1 (writers must avoid them; fail closed rather than partial
+     parsing).
   3. Placeholder interpolation is allowed only in leaf text fields explicitly
      listed above (`title_template`, `summary_template`,
      `subject.*_template`, block `markdown`/`title`/`alt`). Block `type`,
@@ -430,17 +483,24 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
      options are static literals; no placeholder can alter structure, enum
      values, option ids, image keys, or field names.
   4. Input evidence fields for external templates are flat top-level keys only:
-     the common implicit fields (`request_id`, `source_bot`/`source_agent`,
-     `goal_id`, `item_id`, `urgency`, `expires_at`, `allow_input`) plus declared
-     `fields`. External templates do not accept `options`, `images`, `tables`,
-     or nested/unknown fields as runtime input in v1; compiler emits protocol
-     `images: []`, `tables: []` (normalized by protocol).
+     the exact common implicit allowlist (`request_id`, `source_bot`,
+     `source_agent`, `goal_id`, `item_id`, `urgency`, `expires_at`,
+     `allow_input`) plus declared `fields`. External templates never accept
+     `options`, `images`, `tables`, `kind`, `title`, `summary`, other protocol
+     request fields, nested objects, or unknown keys as runtime input in v1;
+     compiler emits protocol `images: []`, `tables: []` (normalized by
+     protocol). Any forbidden key anywhere in the input fails `FORBIDDEN_KEY`;
+     any unknown top-level key fails `UNKNOWN_FIELD` with `field:'$'` and no
+     echo of the key; any non-string/list value for a declared field fails
+     `INVALID_TYPE`.
   5. Optional-field semantics: absent/blank/empty `string` or `string_list`
      substitutes the empty string `""`; `string_list` renders as `- item`
-     bullet lines joined with `\n`; block-level `when_field` omits the block
-     when the referenced field is absent/blank/empty. A block that becomes
-     blank/invalid after substitution fails closed with a structured compile
-     error (never silently dropped unless `when_field` omitted it).
+     bullet lines joined with `\n` (each item max_length, at most 20 items);
+     block-level `when_field` omits the block when the referenced field is
+     absent/blank/empty. A block that becomes blank/invalid after substitution
+     fails closed with a structured compile error (never silently dropped
+     unless `when_field` omitted it). Rendered output is bounded before join by
+     saturated length arithmetic (ADR-STL-008).
   6. No user-supplied regex, no arbitrary format/pattern validation, no code,
      no network, no includes/partials, no remote loading. Declarative v1 is
      intentionally small; future versions may add types only with a new
@@ -473,81 +533,133 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
   replacement-pattern surprises, output blowup, or bypassing blocks/protocol
   validation.
 - **Decision**:
-  1. **Declaration load pipeline** (once per template):
-     1. strict JSON parse (ADR-STL-010) producing null-prototype containers;
-     2. validate declaration shape/types/bounds/static strings/placeholders/
-        `when_field`/blocks/options/subject against allowlists, rejecting
-        forbidden/unknown keys and control characters; scrub diagnostics with
-        active secrets + built-in redaction;
+  1. **Declaration load pipeline** (once per template, with loader `secrets`):
+     1. strict JSON parse (ADR-STL-009) producing null-prototype containers;
+     2. reject forbidden keys (`__proto__`, `constructor`, `prototype`) at
+        every object depth, then validate declaration shape/types/bounds/
+        static strings/placeholders/`when_field`/blocks/options/subject
+        against allowlists, rejecting unknown keys and control characters;
+        static declaration strings are scrubbed with loader secrets + built-in
+        redaction (ADR-STL-012) into a frozen sanitized declaration view
+        before length/control/protocol validation; diagnostics use the same
+        sanitization;
      3. parse every template string into an immutable token array
         `[{kind:'literal', text} | {kind:'field', name}]` in a linear scan;
-        validate placeholder names against declared fields and allowed leaf
-        positions; reject malformed/stray `{{`; reject placeholder strings in
-        structural/static positions;
-     4. build a frozen template object with `name`, `version`, `description`,
-        `source:'external'`, `validate(input, context?)`,
-        `compile(input, context?)`, `getSchema()`;
-     5. validate `minimal_example` by compiling it with the loader's scrubber
-        (must yield `ok:true`; scrubbed/normalized copy stored for schema
-        output), otherwise fail load closed with `INVALID_EXTERNAL_TEMPLATE`
-        error on `minimal_example`.
+        enforce raw string ≤ `MAX_EXTERNAL_TEMPLATE_STRING_CHARS` (20000) and
+        placeholder count ≤ `MAX_EXTERNAL_PLACEHOLDERS_PER_STRING` (64);
+        scrub literal segments with loader secrets and normalize multiline
+        CRLF/CR→LF before validation; validate placeholder names against
+        declared fields and allowed leaf positions; reject malformed/stray
+        `{{`/`}}`; reject placeholder strings in structural/static positions;
+     4. build a frozen template object with `name`, `version`, sanitized
+        `description`, `source:'external'`, `validate(input, context?)`,
+        `compile(input, context?)`, `getSchema(context?)`; only the sanitized
+        declaration view is stored (raw loader secrets are never retained);
+     5. validate `minimal_example` by recursively scrubbing/normalizing its
+        strings with loader secrets, rejecting forbidden keys, and compiling
+        the scrubbed copy with `{secrets}`; it must yield `ok:true`, and the
+        scrubbed copy is stored for schema output; otherwise fail load closed
+        with loader error `INVALID_EXTERNAL_TEMPLATE` + detail code
+        `INVALID_EXAMPLE` (single generic reason naming the failing compile
+        code, never raw values).
   2. **Input compile pipeline** (per call; order matters):
-     1. require plain input object; reject own forbidden keys
-        (`__proto__`, `constructor`, `prototype`) and unknown fields
-        (common + declared allowlist; never echo unsafe/arbitrary keys);
-     2. validate `request_id` and `source_bot`/`source_agent` with the same
-        rules/hints as built-ins;
-     3. for each declared field, read via own-property check only; scrub
-        string values with active secrets (`scrubConfiguredSecrets` then
-        `redactSensitiveText`) **before** normalization/length/control checks;
-        normalize multiline CRLF/CR → LF; reject remaining C0/C1 controls;
+     1. require plain/null-prototype input object (not array/class instance);
+        recursively reject own `FORBIDDEN_KEYS` at every depth (`FORBIDDEN_KEY`)
+        and verify own string keys only; validate top-level allowlist (common
+        implicit keys + declared fields); unknown top-level keys return
+        `UNKNOWN_FIELD` at `field:'$'` without echoing key text; non-string/
+        non-list values for declared fields are `INVALID_TYPE`; never read
+        inherited properties;
+     2. enforce the raw input budget **before any scrubbing/trimming**:
+        sum the UTF-16 code-unit lengths of all accepted common string values,
+        declared string values, and declared list item strings (only values
+        that are actually strings; malformed types fail type validation without
+        stringification); if total > `MAX_EXTERNAL_INPUT_CHARS` (262144),
+        return `INVALID_TEMPLATE_INPUT` error `INVALID_LENGTH` field `$` before
+        allocating scrubbed copies; this total budget is re-checked after
+        scrubbing;
+     3. sanitize **before any validation** using the shared helper
+        `sanitizeTemplateText(value, secrets) = scrubConfiguredSecrets(
+        redactSensitiveText(value), secrets)` for every string input (common
+        `request_id`/`source_bot`/`source_agent`/`goal_id`/`item_id`/
+        `expires_at`, declared strings, list items); then validate common
+        patterns/lengths and declared fields on the sanitized strings:
+        normalize multiline CRLF/CR → LF; reject remaining disallowed C0/C1;
         single-line/list items reject all C0/C1 including CR/LF/tab; trim;
-        enforce `required`, `max_length`, list `max_items`; collect missing
-        required entries (`{field,why,hint}`, hints falling back to field
-        `hint`/`description`/generic) and optional errors separately;
+        enforce `required`, `max_length`, and `MAX_EXTERNAL_LIST_ITEMS = 20`;
+        collect missing required entries and optional errors separately;
      4. if any required missing → return
         `{ok:false, code:'MISSING_REQUIRED_EVIDENCE', template,
         missing, errors?}`; else if any errors → `{ok:false,
-        code:'INVALID_TEMPLATE_INPUT', template, missing:[], errors}`;
-     5. evaluate template strings (`title_template`, `summary_template`,
-        subject templates) from validated prepared values; absent optional →
-        `""`; single-pass token join; scrub combined output; normalize/validate
-        outputs (title ≤ 200 non-blank single-line; summary ≤ 4000 non-blank
-        text; subject fields ≤ 200 single-line non-blank when non-empty); reject
-        overflow/blank/control as structured `INVALID_TEMPLATE_INPUT` errors
-        (no silent truncation);
-     6. assemble candidate DecisionRequest from explicit allowlisted fields
-        only: `request_id`, `source_bot`, `kind` (declaration kind),
-        `title`, `summary`, `subject_id`/`subject_revision` when rendered
-        non-empty, `options` from declaration if present, common optional
-        fields, `allow_input` defaulting to `false`; no prototypes or spreads
-        of untrusted objects; run `validateDecisionRequest(candidate)` and map
-        errors to missing/errors envelopes; use normalized `request` (which
-        carries protocol-normalized options/defaults/arrays) for actions;
-     7. build blocks by cloning only allowed static block fields per type and
-        substituting template tokens for allowed leaf fields, skipping
-        `when_field`-gated blocks when the field is absent/blank/empty; scrub
-        and normalize leaf outputs; enforce leaf bounds (markdown ≤ 20000,
-        title ≤ 200, alt ≤ 200; static `img_key` already validated; `divider`
-        empty); append `{type:'actions', request}`; fail closed if block count
-        > `MAX_BLOCKS`;
+        code:'INVALID_TEMPLATE_INPUT', template, missing:[], errors}`; all
+        diagnostic text is scrubbed and single-line normalized;
+     5. render template strings (`title_template`, `summary_template`,
+        `subject.*_template`) with a **pre-join length budget**: prepared
+        values are already sanitized/bounded; before constructing any piece
+        array or joined string, compute saturated piece lengths
+        (`literal.length`; string value `.length`; `string_list` rendered
+        length = empty `0`, otherwise `sum(item.length + 2) + (count - 1)`
+        without allocating `- item` strings) and saturating sums capped at
+        `limit + 1`; reject with structured `INVALID_TEMPLATE_INPUT`
+        `INVALID_LENGTH` on the template path **before allocation** if the
+        predicted leaf length exceeds its target limit (title 200, summary
+        4000, subject each 200) or the cumulative rendered budget
+        (`MAX_EXTERNAL_RENDERED_CHARS = 262144` across title, summary,
+        subject fields, and every block leaf) would be exceeded; only after
+        the budget passes, build the output with a single-pass token append
+        (`pieces.push` + `join('')`), then sanitize combined output with
+        active `context.secrets` + built-in redaction, normalize/validate
+        controls and blank/non-blank rules, and re-check both per-leaf and
+        cumulative rendered budgets **after scrubbing** (fail closed if
+        scrubbing grew output past a cap); no silent truncation, no recursive
+        expansion, values never re-scanned for placeholders;
+     6. assemble candidate DecisionRequest from explicit allowlisted own fields
+        only into a fresh plain object: `request_id`, `source_bot`, `kind`
+        (declaration kind), `title`, `summary`, `subject_id`/
+        `subject_revision` only when rendered non-empty, sanitized static
+        `options` **only when the declaration provides them** (for
+        `approval` omitted/null input means omit so protocol injects
+        `DEFAULT_APPROVAL_OPTIONS`; for `single_choice`/`action_trigger`
+        options are required by declaration validation), common optional
+        `goal_id`/`item_id`/`urgency`/`expires_at`, and explicit
+        `allow_input` boolean defaulting to `false`; never spread/copy
+        untrusted objects; run `validateDecisionRequest(candidate)`, map
+        errors to missing/errors envelopes, and use normalized `request`
+        (which carries protocol-normalized options/defaults/`images:[]`/
+        `tables:[]`) for actions;
+     7. build blocks from the sanitized declaration view in declaration order,
+        skipping `when_field`-gated blocks when the referenced prepared field
+        is absent/blank/empty; each template leaf uses the same pre-join
+        budget + single-pass render + post-scrub validation, with leaf limits
+        markdown ≤ 20000, callout/collapsible title ≤ 200, image alt ≤ 200;
+        apply the cumulative `MAX_EXTERNAL_RENDERED_CHARS` budget across block
+        leaves too; append `{type:'actions', request}`; fail closed if block
+        count > `MAX_BLOCKS`;
      8. call `validateBlocks(blocks)` and `renderBlocksToElements(blocks)`
         (fail closed on any blocks error; map to structured template errors
         referencing `blocks[i].<field>`); construct card with `schema:'2.0'`,
         shared config, header title
         `truncateText("[<template name> · <source_bot>] <request.title>", 200)`
-        and `headerTemplateFor(request)`;
+        and `headerTemplateFor(request)`; apply the shared outward payload
+        sanitizer (active secrets + C0/C1 normalization) to the complete
+        result, then re-check leaf/card bounds and fail closed with
+        `TEMPLATE_COMPILE_ERROR` if sanitization ever violates them;
      9. return `{ok:true, template, schema_version:'1.0', source:'external',
-        request, blocks, elements, card}`; `validate()` returns the same
-        validation result without blocks/card, plus `{ok:true, template,
+        request, blocks, elements, card}`; `validate(input, context?)` runs
+        steps 1–5/6 validation only and returns `{ok:true, template,
         schema_version:'1.0', source:'external'}` on success.
-  3. **Interpolation implementation**: tokenize at load, then at compile build
-     `pieces[]` by iterating tokens and pushing literal text or field value and
-     `pieces.join('')`. Never call `String.prototype.replace(pattern, value)`
-     with an untrusted replacement string (which interprets `$&`, `$1`, `$'`),
-     and never re-scan replaced output for `{{...}}`. Values containing
-     `{{other}}` remain literal text and are never expanded. All scanning is
-     linear; no user regex.
+  3. **Interpolation implementation**: tokenize at load; at compile, first
+     compute the saturated budget for every token piece/list rendering and
+     cumulative output budget, then build `pieces[]` in one pass by iterating
+     immutable tokens and pushing literal text or the prebuilt sanitized field
+     value, followed by `pieces.join('')` once. Never call
+     `String.prototype.replace(pattern, value)` with an untrusted replacement
+     string (which interprets `$&`, `$1`, `$'`), never use regex to substitute,
+     never re-scan rendered/interpolated output for `{{...}}`, and never
+     expand placeholder values recursively. Values containing `{{other}}`
+     remain literal text. All scanning is linear; no user regex; repeated
+     placeholders are capped at 64 per template string and total rendered
+     characters are capped.
   4. **Escaping/content model**: output is only the allowlisted block IR and
      card elements produced by `renderBlocksToElements()`; no raw HTML, script,
      raw Card JSON, or structure-injection surface exists because interpolated
@@ -557,14 +669,20 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
      scrubbing and C0/C1 normalization. Single-line outputs (`title`, subject,
      list items, callout/collapsible titles) reject controls including newlines
      so they cannot break card structure or single-line diagnostics.
-  5. **Generated schema**: `getSchema()` returns defensive deep copies of
-     `{template, schema_version:'1.0', json_schema, minimal_example}` built
-     deterministically from the declaration: draft 2020-12 object schema with
-     `$schema`, `title`, `description`, `additionalProperties:false`, common
-     input properties + declared field properties (`string` with
-     `minLength:1/maxLength`, `string_list` arrays with `minItems/maxItems`,
-     items `maxLength`), `required`, `anyOf` source_bot/source_agent;
-     `schema_version` is the external format version `'1.0'`.
+  5. **Generated schema**: `getSchema(context?)` returns defensive deep copies
+     of `{template, schema_version:'1.0', json_schema, minimal_example}` built
+     deterministically from the sanitized declaration view and scrubbed with
+     `context?.secrets`: draft 2020-12 object schema with `$schema`, `title`,
+     sanitized `description`, `additionalProperties:false`, common input
+     properties + declared field properties (`string` with
+     `minLength:1/maxLength`, `string_list` arrays with `minItems` and
+     `maxItems: MAX_EXTERNAL_LIST_ITEMS = 20`, items `maxLength`), `required`,
+     `anyOf` source_bot/source_agent, and per-kind `kind`/`options`/`allow_input`
+     semantics (`allow_input` boolean default `false`; `options` omitted only
+     for approval default); `minimal_example` is the stored sanitized copy;
+     all returned strings pass the outward payload sanitizer; caller mutation
+     of returned values never affects the template; `schema_version` is the
+     external format version `'1.0'`.
 - **Consequences**:
   - Both built-in and external compilation converge on identical safe rendering
     and protocol validation boundaries.
@@ -601,8 +719,10 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
      - malformed JSON, trailing data, comments, unescaped controls, leading
        zeros, invalid escapes/numbers;
      - objects with duplicate keys at any level (`DUPLICATE_KEY`);
-     - forbidden keys `__proto__`, `constructor`, `prototype` at any object
-       level (`FORBIDDEN_KEY`);
+     - forbidden keys `__proto__`, `constructor`, `prototype` at every object
+       level (`FORBIDDEN_KEY`); `FORBIDDEN_KEYS` is the exact locked list
+       `['__proto__', 'constructor', 'prototype']` matched by exact own-key
+       equality at every object depth;
      - nesting depth > `maxDepth` (`MAX_DEPTH`);
      - invalid/unpaired UTF-16 surrogates in strings (`INVALID_UNICODE`);
      - non-standard/unsafe values; output contains only JSON primitives, dense
@@ -613,10 +733,21 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
   4. Definition validator and compiler use own-property reads
      (`Object.prototype.hasOwnProperty.call`) and safe sets/maps for allowed
      keys; all field names, option ids, block types, tones, placeholder names,
-     and template names are allowlisted regex/enums. Never spread or deep-clone
-     untrusted objects generically into runtime behavior.
+     and template names are allowlisted regex/enums. Before any unknown-key or
+     type check, direct validators recursively scan every supplied object
+     (declaration, `fields[]`, `subject`, `blocks[]`, `options[]`, `payloads`,
+     `minimal_example`, compile input, and any nested value up to depth 32)
+     with `Object.getOwnPropertyNames` for exact `FORBIDDEN_KEYS` and reject
+     `FORBIDDEN_KEY`; unknown keys at any object level fail `UNKNOWN_FIELD`
+     with the containing object path (never echoing raw unknown key text).
+     `RESERVED_FIELD_NAMES` (locked in ADR-STL-007) is enforced for declared
+     field names with `RESERVED_FIELD_NAME`. Never spread or deep-clone
+     untrusted objects generically into runtime behavior; only allowlisted own
+     fields are copied into fresh plain objects.
   5. `Object.prototype` must remain untouched after parsing/validation/compile
-     tests containing `__proto__`, `constructor`, `prototype` payloads.
+     tests containing `__proto__`, `constructor`, `prototype` payloads at every
+     level, including declared fields, options, blocks, payloads, input values
+     and committed examples/schema outputs.
 - **Consequences**:
   - Ambiguous duplicate-key definitions cannot hide a second value from auditors
     or validators.
@@ -650,41 +781,98 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
      `MAX_TEMPLATE_DIR_ENTRIES = 1024`;
      `MAX_TEMPLATE_FILES = 64`;
      `MAX_EXTERNAL_FIELDS = 32`; `MAX_EXTERNAL_BLOCKS = 32`;
+     `MAX_EXTERNAL_LIST_ITEMS = 20`;
+     `MAX_EXTERNAL_TEMPLATE_STRING_CHARS = 20000`;
+     `MAX_EXTERNAL_PLACEHOLDERS_PER_STRING = 64`;
+     `MAX_EXTERNAL_INPUT_CHARS = 262144`;
+     `MAX_EXTERNAL_RENDERED_CHARS = 262144`;
+     `MAX_DIAGNOSTIC_CHARS = 300`;
+     `TEMPLATE_BASENAME_DIAG_MAX = 80`;
      template filename pattern `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.json$` (no
      dotfiles/hidden/unicode/path separators; exact lowercase `.json`).
-  2. **Explicit file loading** (`--template-file` or MCP `templateFile`):
-     - value must be a non-empty string without NUL/C0 control characters
-       (reject `TEMPLATE_PATH_UNSAFE`); resolve via `path.resolve`;
-     - reject if the final component is a symlink (`lstat.isSymbolicLink()`) or
-       not a regular file (`TEMPLATE_PATH_UNSAFE`);
-     - open with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` where the platform
-       exposes these constants (fallback `O_RDONLY`), so a swapped symlink or
-       FIFO cannot be followed/block; `fstatSync(fd)` must report `isFile()`;
-     - reject `size > MAX_TEMPLATE_FILE_BYTES` (`TEMPLATE_FILE_TOO_LARGE`);
-     - read through the open fd in bounded chunks accumulating at most
-       `MAX_TEMPLATE_FILE_BYTES + 1` bytes; if actual bytes exceed the cap (file
-       grew after fstat) reject `TEMPLATE_FILE_TOO_LARGE`; close fd in
-       `finally`;
+     The loader requires platform `fs.constants.O_NOFOLLOW`,
+     `O_NONBLOCK` and `O_DIRECTORY`; if any is unavailable it fails closed
+     `TEMPLATE_PATH_UNSAFE` rather than falling back to descriptor-unsafe
+     `O_RDONLY` path reads.
+  2. **Descriptor-based regular-file open/read (locked, no reopen-by-path)**:
+     - path values must be non-empty strings without NUL/C0 controls
+       (`TEMPLATE_PATH_UNSAFE`); resolve with `path.resolve`;
+     - `lstatSync` on the final component rejects symlink or non-regular file
+       as an early fail (`TEMPLATE_PATH_UNSAFE`), but this is only advisory;
+       all authoritative checks use the opened descriptor;
+     - open the file exactly once with
+       `fd = fs.openSync(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)`
+       (`O_CLOEXEC` added when available); on `ELOOP`/non-regular errors map to
+       `TEMPLATE_PATH_UNSAFE`. A FIFO or device swapped in opens without
+       blocking due to `O_NONBLOCK` and is then rejected;
+     - `st = fs.fstatSync(fd)` must satisfy `st.isFile()`; reject
+       `st.size > MAX_TEMPLATE_FILE_BYTES` (`TEMPLATE_FILE_TOO_LARGE`);
+       capture `st.dev`/`st.ino`;
+     - **pinning/verification**: open the canonical parent directory with
+       `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` and `fstat` it; after opening the
+       file, verify the parent path still resolves to the same parent
+       `dev`/`ino`, the canonical file path's `lstat` `dev`/`ino` equals the
+       opened file `dev`/`ino`, and (on platforms supporting fd-relative open,
+       i.e. Linux `/proc/self/fd/<parentFd>/<basename>`) open the file through
+       the pinned parent fd with `O_NOFOLLOW | O_NONBLOCK`. On platforms
+       without fd-relative open (macOS Node has no `openat`), use the pinned
+       parent identity checks before open, after open, and after read and fail
+       closed `TEMPLATE_PATH_UNSAFE` on any `dev`/`ino` mismatch;
+     - **read exclusively from the opened fd**: loop `fs.readSync(fd, buffer,
+       0, 65536, null)` in 64 KiB chunks accumulating at most
+       `MAX_TEMPLATE_FILE_BYTES + 1` bytes; if total bytes exceed the cap
+       (file grew) reject `TEMPLATE_FILE_TOO_LARGE`; re-`fstat` the same fd
+       after reading and require it is still a regular file with the same
+       `dev`/`ino` and bounded size; close all fds in `finally`. Never call
+       `fs.readFileSync(path)`, `fs.readFile(path)`, `fs.openSync(path)` again
+       for reading, or any stat-then-read-by-path sequence; a swap after the
+       single open cannot change which inode is read;
      - one file contains exactly one template definition (object).
   3. **Directory loading** (`--templates-dir` or MCP `templatesDir`):
-     - value validation as above; reject final-component symlink
-       (`TEMPLATE_PATH_UNSAFE`); canonical root = `fs.realpathSync(path.resolve(dir))`;
-       `statSync(root)` must be a directory; open/iterate with bounded streaming
-       so scanning stops after `MAX_TEMPLATE_DIR_ENTRIES` entries
-       (`TEMPLATE_DIR_TOO_MANY_ENTRIES`);
+     - path validation as above; reject final-component symlink
+       (`TEMPLATE_PATH_UNSAFE`); `canonicalRoot =
+       fs.realpathSync(path.resolve(dir))`;
+     - open the root directory exactly once with
+       `dirFd = fs.openSync(canonicalRoot, O_RDONLY | O_DIRECTORY |
+       O_NOFOLLOW | O_CLOEXEC)`, `fstatSync(dirFd).isDirectory()` true, capture
+       root `dev`/`ino`; verify `lstatSync(canonicalRoot)` has the same
+       `dev`/`ino`;
+     - enumerate using the pinned dirfd when supported (`/proc/self/fd/<dirFd>`)
+       or `canonicalRoot` with streamed `opendirSync` otherwise; count every
+       direct entry and fail closed after `MAX_TEMPLATE_DIR_ENTRIES` (1024)
+       entries (`TEMPLATE_DIR_TOO_MANY_ENTRIES`); count matching candidates
+       and fail after `MAX_TEMPLATE_FILES` (64)
+       (`TEMPLATE_DIR_TOO_MANY_FILES`); zero matching candidates →
+       `TEMPLATE_DIR_EMPTY`; verify root `dev`/`ino` (both `dirFd` and
+       `canonicalRoot` path) is unchanged after enumeration before opening any
+       candidate;
      - no recursion: only direct entries; entries whose basename does not match
        the `.json` filename pattern are ignored (ordinary files/dirs/dotfiles);
        any matching-name entry that is a symlink or non-regular file (directory,
        FIFO, socket, device) fails closed `TEMPLATE_PATH_UNSAFE`;
-     - each candidate must `lstat` as regular non-symlink, its canonical
-       `realpathSync` must remain inside the canonical root
-       (`entryReal === root + path.sep + basename`, no `..`, no escape), and is
-       opened with the same no-follow/nonblock/fstat/bounded-read rules as file
-       loading;
-     - candidate count > `MAX_TEMPLATE_FILES` (64) →
-       `TEMPLATE_DIR_TOO_MANY_FILES`; zero matching candidates →
-       `TEMPLATE_DIR_EMPTY`; directory is processed in deterministic sorted
-       basename order (byte/code-unit lexicographic order).
+     - open each candidate through the pinned parent when fd-relative open is
+       available (`/proc/self/fd/<dirFd>/<basename>` with `O_RDONLY |
+       O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`); otherwise verify the entry is not
+       a symlink via `lstat`, open with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+       O_CLOEXEC`, then verify opened-file `dev`/`ino` equals the entry
+       `lstat` `dev`/`ino` and the root path identity still equals `dirFd`
+       before and after read; any mismatch fails closed
+       `TEMPLATE_PATH_UNSAFE`; never reopen by path; apply the same `fstat`
+       `isFile()`/size/bounded-fd-read rules as explicit files, close both
+       `fileFd` and `dirFd` in `finally`;
+     - directory is processed in deterministic sorted basename order
+       (byte/code-unit lexicographic order).
+     - **Residual risk statement**: On platforms/Node versions offering no
+       fd-relative open (notably macOS), Node cannot atomically bind an entry
+       open to a pinned directory fd. The loader eliminates stat→readFile
+       symlink swaps and pathname content re-reads by reading only from the
+       single `O_NOFOLLOW` file descriptor and fails closed on all detectable
+       parent/root/entry `dev`/`ino` changes, but an adversary with local write
+       access who races a parent-directory rename/replacement in the narrow
+       window between pathname resolution and fd open is outside the full
+       atomic guarantee on that fallback; Linux fd-relative open closes that
+       window. This limitation is documented and covered by race tests, not
+       claimed as impossible.
   4. **Source resolution & precedence**:
      - CLI flags `--template-file <path>` and `--templates-dir <dir>` may each
        be supplied; when both are supplied order is file first, then directory
@@ -825,65 +1013,129 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
   `scrubConfiguredSecrets` and `redactSensitiveText`. External templates add
   interpolation and file diagnostics, which must not become leak channels.
 - **Decision**:
-  1. **Active secrets resolution**:
+  1. **Shared sanitization module** (`src/templates/sanitize.mjs`, used by all
+     template modules, catalog, CLI and MCP):
+     - `sanitizeTemplateText(value, secrets) = scrubConfiguredSecrets(
+       redactSensitiveText(value), secrets)` (built-in redaction first, then
+       configured-secret scrubbing so configured secrets always win);
+     - `sanitizeTemplateDiagnostic(value, secrets, max = MAX_DIAGNOSTIC_CHARS)`:
+       scrub first, replace every C0/C1 control
+       (`[\u0000-\u001f\u007f-\u009f]`, including CR/LF/tab) with one space,
+       trim, truncate safely to ≤ max code units, re-scrub; used for every
+       `why`/`hint`/stderr/startup diagnostic;
+     - `sanitizeTemplatePayload(value, secrets)`: bounded recursive deep copy
+       (plain objects/arrays/primitives only, depth ≤ 16) that scrubs every
+       string leaf with `sanitizeTemplateText`, normalizes CRLF/CR to `\n`, and
+       replaces remaining disallowed C0/C1
+       (`[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]`) with a space
+       while preserving allowed `\t`/`\n`; single-line leaves are already
+       control-free; never mutates compiled/frozen objects;
+     - validators `assertSingleLineClean`, `assertMultilineClean` run on
+       already-scrubbed strings; bounds are re-checked after every scrub and
+       sanitization step, failing closed on overflow/control violation.
+     - All built-in template modules (`src/templates/pr-review.mjs`,
+       `contract-change`, `tech-decision`), the external compiler/schema, the
+       catalog, CLI and MCP use this shared module; ignoring `context.secrets`
+       is never compliant behavior.
+  2. **Active secrets resolution & context**:
      - CLI template modes collect service secrets from `io.env ?? process.env`
-       using the existing env-secret keys (`LARK_APP_SECRET`, `FEISHU_APP_SECRET`,
-       `LARK_APP_ID`, `FEISHU_APP_ID`, `AGENT_WEBHOOK_URL`, and any configured
-       app secret if available) without loading credentials for template
-       listing/schema/dry-run compilation; no network calls.
-     - MCP uses its existing `activeSecrets()` collection (discovered env/config
-       secrets) and passes it to external template load/compile/schema paths via
-       context.
-  2. **Scrub-before-normalize/validate**: For every external template input
-     string and list item: apply `scrubConfiguredSecrets(value, secrets)` then
-     `redactSensitiveText(value)`, **then** normalize/trim/control-check/length-
-     check. Length limits are evaluated on the scrubbed value (consistent with
-     the existing receipt contract); if a secret is replaced with
-     `[REDACTED]`, it is never echoed back or persisted in outputs/cards.
-     Static declaration templates are full of author text but outputs are still
-     scrubbed at compile time; diagnostics are scrubbed with the same secrets.
-  3. **Compiled leaf scrub**: After single-pass interpolation, scrub the final
-     rendered title, summary, subject values, block markdown/title/alt (and
-     static card/header strings) again with active secrets and built-in
-     redaction before final normalization/control/length validation. This covers
-     secrets split across static text + placeholder boundaries.
-  4. **C0/C1 normalization**:
-     - multiline text fields (`string` with `single_line:false`, `summary` output,
-       block `markdown` leaves): normalize `\r\n` and bare `\r` to `\n`, reject
-       remaining controls matching
-       `[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]` (tab and newline
-       allowed, consistent with existing built-in regex);
+       using existing env-secret keys (`LARK_APP_SECRET`, `FEISHU_APP_SECRET`,
+       `LARK_APP_ID`, `FEISHU_APP_ID`, `AGENT_WEBHOOK_URL`, plus configured app
+       secrets when present) without loading credentials for listing/schema/
+       dry-run compilation or making network calls.
+     - MCP uses existing `activeSecrets()` collection and passes `{secrets}` to
+       load/validate/compile/getSchema/list descriptors.
+     - Every template API (`validate(input, context?)`, `compile(input,
+       context?)`, `getSchema(context?)`) accepts optional `{secrets}`; missing
+       context means `secrets: []` but built-in redaction + C0/C1 policy still
+       applies. External load also uses loader `secrets` for declarations and
+       examples.
+  3. **Scrub-before-validate (all inputs and static declarations)**:
+     - Every external input string/list item and common string field is
+       scrubbed with `sanitizeTemplateText` **before** pattern, normalization,
+       trim, control, required/blank and length checks; raw input budget is
+       checked before scrubbing (ADR-STL-008).
+     - External declaration load builds a frozen **sanitized declaration
+       view** using loader secrets: `description`, field `description`/`hint`,
+       every template literal segment (scrubbed then CRLF→LF normalized for
+       multiline and control-checked), static option fields (`id`, `label`,
+       `style`, `description`, `button_label`), block static literals
+       (`img_key`, validated after scrub) and all strings in `minimal_example`
+       are sanitized before final validation/storage; template `name` and
+       `version` remain validated identifier literals. Protocol option
+       validation runs on the sanitized option view; any post-scrub bound/
+       control/schema failure fails closed at load with scrubbed diagnostics.
+     - Built-in template inputs and `pr-review` inputs use the same
+       scrub-before-validate path when invoked through `compile`/`validate`
+       (including `request_id`, `source_bot`/`source_agent`, all text fields,
+       list items, tables, images and option-associated strings); existing
+       `pr-review` exports and ordinary-input output remain backward
+       compatible, while security sanitization now applies uniformly.
+  4. **Complete rendered-output coverage**:
+     - After pre-join budgeted single-pass interpolation, scrub title, summary,
+       subject id/revision, every block markdown/title/alt, and every static
+       card/header/footer string with active `context.secrets` + built-in
+       redaction; then normalize/check controls, blank rules, per-leaf bounds
+       and cumulative `MAX_EXTERNAL_RENDERED_CHARS`, failing closed if scrub
+       growth exceeds a bound.
+     - Option ids/labels/descriptions/button labels (including protocol
+       `DEFAULT_APPROVAL_OPTIONS` and built-in options), `kind`, request
+       fields, card header/template text, blocks, elements and table/image/alt
+       content are covered by the same sanitizer before results are returned
+       or sent. Outward payloads (compile result, dry-run blocks/card/elements,
+       live-send request/card, schema, list descriptors, loader result,
+       MCP JSON-RPC results and errors, CLI stdout JSON) pass through
+       `sanitizeTemplatePayload` with active secrets before emission/network
+       send; a post-sanitize bounds/card validation failure fails closed
+       (`TEMPLATE_COMPILE_ERROR` / MCP `INTERNAL_ERROR` with scrubbed message),
+       never emitting raw data.
+     - Template schemas (`getSchema`) are generated from the sanitized
+       declaration view and passed through `sanitizeTemplatePayload` with
+       active secrets every call; `minimal_example` and descriptor
+       `name`/`version`/`description` are sanitized at load and again outward.
+       Live send never sends an unsanitized request/card.
+  5. **C0/C1 normalization (locked, no silent stripping of compile inputs)**:
+     - multiline text fields (`string` with `single_line:false`, `summary`
+       output, block `markdown` leaves): after scrubbing normalize `\r\n` and
+       bare `\r` to `\n`, then reject remaining controls matching
+       `[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]` (tab and
+       newline allowed);
      - single-line fields (`single_line:true`, all `string_list` items, compiled
-       `title`, subject renders, callout/collapsible titles, option ids/labels
-       via protocol): reject all C0/C1 controls including `\t`, `\r`, `\n`
-       (`[\u0000-\u001f\u007f-\u009f]`);
-     - declaration static strings: validate control characters at load time with
-       the same rules by target leaf (single-line title/description/hint/option
-       strings vs multiline markdown templates); normalize CRLF in static
-       multiline templates before interpolation.
-  5. **Diagnostics**:
-     - error envelopes contain only structured fields/codes, generic `why`/`hint`
-       text, declared field names (safe regex by construction), sanitized
-       basenames (≤ 80 chars, safe charset, scrubbed), and counts; never raw
-       input values, declaration content, absolute paths, env values, secrets, or
-       stack traces;
-     - unknown input field names are echoed only if they match a safe identifier
-       pattern (`^[A-Za-z0-9_.:-]{1,64}$`?) — to be strict, **do not echo
-       arbitrary unknown keys at all**: report `field:'$'` with code
-       `UNKNOWN_FIELD` and generic why `contains an unknown field`; declared
-       field errors use the validated declared field name;
-     - loader/definition/compile error `why` strings are filtered to a single
-       line, scrubbed with active secrets + built-in redaction, and truncated
-       (≤ 300 chars);
-     - CLI stderr diagnostics in template modes are scrubbed and single-line;
-       MCP tool error sanitization already scrubs payloads and receives the same
-       scrubbed structures.
-  6. **Schema/example safety**: `minimal_example` and generated schema returned
-     by `getSchema()` are deep copies; example strings are normalized and
-     scrubbed with loader secrets at template build time so schema output cannot
-     reintroduce an active secret from a declaration example. Placeholder hints
-     and field descriptions are static declaration strings validated at load
-     time (and scrubbed for diagnostics).
+       `title`, subject renders, callout/collapsible titles, option strings,
+       descriptions, hints, request_id/source_bot): reject all C0/C1 controls
+       including `\t`, `\r`, `\n` (`[\u0000-\u001f\u007f-\u009f]`);
+     - declaration static strings follow the same target-leaf rules at load;
+       multiline static template literals normalize CRLF/CR→LF before
+       interpolation; `minimal_example` copy is scrubbed and CRLF→LF
+       normalized;
+     - diagnostics, `why`/`hint`, CLI/MCP stderr, loader errors and thrown
+       messages use `sanitizeTemplateDiagnostic` (all C0/C1 including line
+       breaks replaced with spaces, single-line ≤ 300 after scrub); outward
+       JSON payload strings use `sanitizeTemplatePayload` (CR normalized,
+       disallowed C0/C1 replaced, allowed LF/tab preserved). No ambiguity/open
+       alternative remains: compilation rejects controls, diagnostics
+       normalize all controls to single-line spaces.
+  6. **Diagnostics & error hygiene**:
+     - error envelopes contain only structured fields/codes, generic
+       `why`/`hint` text, declared safe field names, sanitized basenames
+       (≤ `TEMPLATE_BASENAME_DIAG_MAX = 80`, safe charset, scrubbed), and
+       counts; never raw input values, declaration content, absolute paths, env
+       values, secrets, stack traces, or OS messages;
+     - unknown input keys are never echoed: report `field:'$'`, code
+       `UNKNOWN_FIELD`, generic why; unknown declaration keys report the
+       containing object path with `UNKNOWN_FIELD` and no raw key text;
+       forbidden keys report `FORBIDDEN_KEY` code/path only;
+     - every generated diagnostic (loader/definition/compile/missing hints/
+       CLI stderr/MCP stderr and tool error content) is passed through
+       `sanitizeTemplateDiagnostic` with active secrets before return/write;
+       template names echoed in unknown-template errors are sanitized with
+       active secrets and controls too.
+  7. **Schema/example safety**: `minimal_example` and generated schema returned
+     by `getSchema(context?)` are deep copies; example strings are scrubbed and
+     normalized with loader secrets at load and re-sanitized with active
+     secrets on every call so schema output cannot reintroduce a secret from a
+     declaration, label, option, hint or example; returned mutable objects
+     never alias template internals.
 - **Consequences**:
   - Secrets never appear in rendered cards, CLI/MCP structured errors, stderr
     diagnostics, or schema/list outputs through interpolation or validation
@@ -922,6 +1174,14 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
        `UNKNOWN_PLACEHOLDER`, `PLACEHOLDER_NOT_ALLOWED`, `INVALID_WHEN_FIELD`,
        `UNKNOWN_BLOCK_TYPE`, `FORBIDDEN_BLOCK_TYPE`, `INVALID_OPTION`,
        `INVALID_EXAMPLE`, `FORBIDDEN_KEY`.
+       Built-in `tech-decision` compile uses `DUPLICATE_ALTERNATIVE_NAME` in
+       `INVALID_TEMPLATE_INPUT` `errors[]` at `alternatives[i].name`.
+       An external `minimal_example` compile failure is wrapped at load as one
+       loader error entry `{code:'INVALID_EXTERNAL_TEMPLATE',
+       detail_code:'INVALID_EXAMPLE', field:'minimal_example', why:
+       'minimal_example did not compile (<compile code>)', hint:'Fix
+       minimal_example so it compiles against this template.'}` with no raw
+       values; top-level loader code is `INVALID_EXTERNAL_TEMPLATE`.
      - Strict JSON parse failure (direct parser):
        `{ok:false, code, field, why}` with parser-internal `code` in
        `{INVALID_JSON, DUPLICATE_KEY, FORBIDDEN_KEY, MAX_DEPTH,

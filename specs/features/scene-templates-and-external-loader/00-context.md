@@ -140,8 +140,9 @@ Relevant source anchors on `89f670b`:
      alternatives, recommended option consistency validation, rationale,
      reversibility/constraints, comparison table, default
      approve/revise/reject options, and drift-locked schema/reference.
-2. Register both built-ins without changing `pr-review` behavior, expose them
-   through the registry, CLI (`--template <name> --schema`, `--list-templates`,
+2. Register both built-ins and wire a shared sanitization module into
+   `pr-review` (exports, schema, reference JSON and ordinary behavior remain
+   compatible), expose them through the registry, CLI (`--template <name> --schema`, `--list-templates`,
    compile/send dry-run), MCP (`list_decision_templates`,
    `get_decision_template_schema`, `send_decision_card`), and update the Skill
    progressive disclosure index + drift-locked references.
@@ -156,8 +157,9 @@ Relevant source anchors on `89f670b`:
      `DecisionRequest` schema.
    - Fail-closed security envelope: declarative JSON only, no dynamic code
      execution, strict JSON parser (depth/duplicate/forbidden keys/UTF-8),
-     prototype-pollution immunity, realpath + no-symlink + regular-file +
-     bounded-size/count checks, atomic all-or-nothing loading, built-in and
+     prototype-pollution immunity, realpath + no-symlink + single-descriptor
+     `O_NOFOLLOW|O_NONBLOCK` reads with `fstat` identity checks and bounded
+     size/count, atomic all-or-nothing loading, built-in and
      registered-name collision rejection (`TEMPLATE_NAME_CONFLICT`), per-
      invocation/per-server catalog isolation, secret scrubbing before
      length/control validation and in all diagnostics, C0/C1 normalization,

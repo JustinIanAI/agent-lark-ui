@@ -1,13 +1,15 @@
 # 05 — Quality & Verification Evidence
 
 - **Feature**: `scene-templates-and-external-loader`
-- **Status**: Phase 0 spec-anchor evidence captured — DRAFT contract pending
-  human Gate 1; Slice 1 and Slice 2 implementation **NOT STARTED**
+- **Status**: Phase 0 spec-anchor evidence captured (Round 1 review revision
+  committed) — DRAFT contract pending human Gate 1; Slice 1 and Slice 2
+  implementation **NOT STARTED**
 - **Branch**: `feat/scene-templates-external-loader-spec`
 - **Base**: `89f670bf621644acbc282c9d232226fd5a532462` (`origin/main`, `v0.6.1`)
+- **Reviewed HEAD (Round 1 REQUEST_CHANGES)**: `ebb99feaea0e60c4260263e7e27e73606887f0f1`
 - **Date**: 2026-12-17
-- **04-contract.md raw SHA-256**:
-  `d0a4b34cf009fe4c6d7e9928cfc375fb5067b71483e5b7e2d2e528d8c9cfc6dc`
+- **04-contract.md raw SHA-256 (final Round 1 revision)**:
+  `bdde98547d1085ba932ea1529ab75696c9c6ba54ce728a77dea972215bba3d7c`
 
 This file records only commands actually executed in this worktree and their
 observed output. No production code, dependency/version change, registry
@@ -48,7 +50,7 @@ environment is not usable; the exported copy is the working v1.2.4 binary).
 | Baseline LoopX doctor | `/private/tmp/loopx-flow-v124/bin/loopx-flow doctor` | exit `0`; 1 non-blocking environment warning (`branch_protection_check_v0` missing for `single_owner`, `reasons:["protection_missing"]`); no blocking error | PASS (exit 0, warning noted) |
 | Baseline LoopX L0 pre-review | `/private/tmp/loopx-flow-v124/bin/loopx-flow pre-review --l0-only --json` | exit `0`; `ok: true`, `status: "passed"`, `violations: []` | PASS |
 
-## 3. Phase 0 capsule verification (observed)
+## 3. Phase 0 capsule verification (historical initial draft observation, superseded by §4)
 
 | Check | Command | Observed result | Status |
 |---|---|---|---|
@@ -84,8 +86,9 @@ environment is not usable; the exported copy is the working v1.2.4 binary).
   built-in field/block/card tables, external v1 format tables, parser/loader/
   compiler/catalog algorithms, error/CLI/MCP contracts, threat model table,
   compatibility matrix, slice dependencies/rollout.
-- `03-tasks.md` — Gate rules, baseline, Slice 1 tasks `S1-T1..S1-T5`, Slice 2
-  tasks `S2-T1..S2-T8`, TDD RED→GREEN→REFACTOR checklists (all unchecked/not
+- `03-tasks.md` — Gate rules, baseline, Slice 1 tasks `S1-T0` (shared
+  sanitizer + `pr-review` compatibility) and `S1-T1..S1-T5`, Slice 2 tasks
+  `S2-T1..S2-T8`, TDD RED→GREEN→REFACTOR checklists (all unchecked/not
   started), write scopes, dependencies, AC mappings, traceability summary.
 - `04-contract.md` — DRAFT contract with 22 structured requirements
   `REQ-STL-001..022`, Feature-level AC matrix `AC-01..AC-28`, scope/non-goals,
@@ -93,31 +96,47 @@ environment is not usable; the exported copy is the working v1.2.4 binary).
   plan, dependency order, risks/review points.
 - `05-evidence.md` — this evidence file.
 
-## 4. Final committed-tree verification (capsule commit `b2af574`)
+## 4. Round 1 exact-head review and revision closure
 
-The six-file capsule was committed on `feat/scene-templates-external-loader-spec`
-as commit `b2af57429fe29c20e7c04e19a212a8d2c9e68fbd` (parent `89f670bf` base).
-The commands below were run against that committed tree; this §4 update is an
-evidence-only follow-up touching only `05-evidence.md`. `04-contract.md` is
-unchanged (raw SHA-256 remains
-`d0a4b34cf009fe4c6d7e9928cfc375fb5067b71483e5b7e2d2e528d8c9cfc6dc`).
+Codex Round 1 adversarial review at exact HEAD
+`ebb99feaea0e60c4260263e7e27e73606887f0f1` (`04-contract.md` raw SHA-256 at
+that HEAD:
+`d0a4b34cf009fe4c6d7e9928cfc375fb5067b71483e5b7e2d2e528d8c9cfc6dc`)
+returned `REQUEST_CHANGES` with 3 P1 and 4 P2 findings. All seven findings
+were closed by revising only the six capsule files; no production code,
+dependency/version, or registry change was made. The final contract hash is
+`bdde98547d1085ba932ea1529ab75696c9c6ba54ce728a77dea972215bba3d7c`.
+
+| Finding | Closure (capsule changes) |
+|---|---|
+| P1-1 pre-join interpolation / `string_list` amplification | ADR-STL-007/008/010, design §7/§9.2/§9.3, tasks S2-T2/T3, REQ-STL-008/011/021/022: lock `MAX_EXTERNAL_LIST_ITEMS=20` fixed, raw template strings ≤20000 code units and ≤64 placeholders, raw input total `MAX_EXTERNAL_INPUT_CHARS=262144` checked before scrubbing/copy, single-pass non-recursive saturation budget computed on lengths before allocating pieces/joined output, per-leaf and cumulative `MAX_EXTERNAL_RENDERED_CHARS=262144` pre-join rejection, post-scrub recheck fail-closed; tests cover amplification/repeated placeholders/list boundary 20 vs 21. |
+| P1-2 pathname TOCTOU | ADR-STL-010, design §9.3, tasks S2-T3, REQ-STL-010/021: require `O_NOFOLLOW`/`O_NONBLOCK`/`O_DIRECTORY` (fail closed `TEMPLATE_PATH_UNSAFE`, no `O_RDONLY` fallback); open file exactly once, `fstat` `isFile()`/size/dev/ino on the descriptor, read only from that fd in bounded chunks (64KiB, ≤cap+1), re-fstat same fd after read, never `readFileSync(path)`/reopen-by-path; pinned parent/root dirfd with Linux fd-relative open when available and explicit macOS/fallback before/after dev/ino identity checks; residual parent-directory rename window documented honestly and race-tested (not overclaimed atomic). |
+| P1-3 secret-scrubbing coverage | ADR-STL-012 (and ADR-STL-001/002/006/008), design §2/§3/§6/§9, tasks S1-T0/S1-T1..T3/S2-T2..T7, REQ-STL-001..003/011/012/015/016/019/020/022: new shared `src/templates/sanitize.mjs` with `sanitizeTemplateText(value, secrets) = scrubConfiguredSecrets(redactSensitiveText(value), secrets)`, `sanitizeTemplateDiagnostic` (all C0/C1→single space, ≤300, re-scrub), `sanitizeTemplatePayload` (bounded deep scrub, CRLF/CR→LF, preserve tab/LF); scrub-before-validate for all built-in/external inputs and frozen static declaration view; all rendered leaves/options/default approval options/card/header/schema/example/descriptors/loader results/dry-run/live-send/CLI/MCP payloads/errors/diagnostics sanitized with active secrets for all templates including `pr-review` (exports/ordinary output/schema/reference unchanged; optional `{secrets}` context). |
+| P2-1 `kind`/`options`/`allow_input` protocol alignment | ADR-STL-007/008/013, design §7/§9.1/§9.2, tasks S2-T2, REQ-STL-008/011/012: `kind` exact `DECISION_KINDS` default `approval`; `approval` options omitted (compiler omits so `validateDecisionRequest` injects two `DEFAULT_APPROVAL_OPTIONS`) or dense 2–4; `single_choice`/`action_trigger` require dense 1–10 (omission/failure `INVALID_OPTION`); allowed option keys exactly `id,label,style,description,button_label` (`payload`/placeholders/unknown keys fail); `allow_input` runtime input boolean default false emitted explicitly; card remark form only `approval && allow_input !== false`. |
+| P2-2 forbidden/reserved/unknown keys | ADR-STL-007/008/009, design §7/§8/§9.1/§9.2, tasks S1-T1/T2, S2-T1/T2, REQ-STL-008/009/012/021: exact `FORBIDDEN_KEYS=["__proto__","constructor","prototype"]` own-key scan at every object depth in strict parser/direct validators/input/example/payloads before unknown checks (`FORBIDDEN_KEY`); unknown keys at any level fail `UNKNOWN_FIELD` at containing object path with no raw key echo; exact `RESERVED_FIELD_NAMES` set for field declarations (`RESERVED_FIELD_NAME`); parser path segments only `^[A-Za-z0-9_.:-]{1,64}$` else `[?]`. |
+| P2-3 unresolved task choices | ADR-STL-004/007/008/010/012/013, design §6/§9/§10/§12/§13, tasks execution rules/S1/S2, REQ-STL-002/008/010/011/012/014/015/016/020/021/022: locked every prior A/B ambiguity — multiline CRLF/CR→LF then reject disallowed C0/C1; single-line/list reject all C0/C1; diagnostics single-line C0/C1→space; CLI repeated value flags last-wins, missing/empty value `UsageError` exit 2; duplicate tech-decision alternative exact `INVALID_TEMPLATE_INPUT` `{field:'alternatives[i].name', code:'DUPLICATE_ALTERNATIVE_NAME', why:'alternative names must be unique', hint:'Give each alternative a unique name.'}`; block `table`/unrecognized `UNKNOWN_BLOCK_TYPE`, `actions` `FORBIDDEN_BLOCK_TYPE`, nested collapsible `blocks` `UNKNOWN_FIELD`; exact `minimal_example` loader wrapper `INVALID_EXTERNAL_TEMPLATE`/`detail_code:'INVALID_EXAMPLE'`/`field:'minimal_example'`; Slice 2 starts only after Slice 1 S1-T1..S1-T5 complete and verified; `bin/agent-lark-mcp.mjs` verify-only unchanged; CHANGELOG `[Unreleased]`. |
+| P2-4 exact-HEAD evidence sync | Replaced prior final-evidence deferral: this §4 records the actual reviewed HEAD and old hash, final `04-contract.md` raw hash and observed verification results on the revised six-file tree. The revision commit (six capsule files only) is pushed to `feat/scene-templates-external-loader-spec`; PR #7 body is updated via `gh pr edit` with the new exact `headRefOid`, new 04 hash, and closure summary so evidence, contract hash and pushed HEAD agree. |
+
+### 4.1 Final revised-tree verification (observed)
 
 | Check | Command | Observed result | Status |
 |---|---|---|---|
-| Committed HEAD | `git rev-parse HEAD` (capsule commit) | `b2af57429fe29c20e7c04e19a212a8d2c9e68fbd` | RECORDED |
-| Diff scope | `git diff --name-only origin/main...HEAD` | exactly 6 files: `specs/features/scene-templates-and-external-loader/{00-context.md,01-decisions.md,02-design.md,03-tasks.md,04-contract.md,05-evidence.md}` (`diff_count=6`) | PASS |
-| Working tree | `git status --porcelain` | empty at capsule commit | PASS |
-| Tests | `npm test` | `tests 549`, `suites 0`, `pass 549`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, duration `3785.728667ms` | PASS |
+| Diff scope | `git diff --name-only origin/main...HEAD` / working tree diff | exactly 6 files under `specs/features/scene-templates-and-external-loader/` (`00-context.md`, `01-decisions.md`, `02-design.md`, `03-tasks.md`, `04-contract.md`, `05-evidence.md`); zero production/config/dep changes | PASS |
+| Contract structure | `node /private/tmp/loopx-flow-v124/lib/contract-spec.js verify --contract specs/features/scene-templates-and-external-loader/04-contract.md --json` | `ok: true`, `goal_id: "PENDING-GATE1-REGISTRATION"`, `story_ids: []`, `zero_story: true`, `allowed_write_scopes_declared: true`, `errors: []`, `42` allowed write scope tokens | PASS |
+| Contract raw hash | `shasum -a 256 specs/features/scene-templates-and-external-loader/04-contract.md` | `bdde98547d1085ba932ea1529ab75696c9c6ba54ce728a77dea972215bba3d7c` | RECORDED |
+| Tests (zero production changes) | `npm test` | `tests 549`, `suites 0`, `pass 549`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0` (exit `0`) | PASS |
 | Leak scan | `npm run check:leaks` | `check:leaks passed: 110 files scanned, 110 tracked, 0 findings` | PASS |
-| Pack contents | `npm pack --dry-run --json` | `53` files, `specs/` entries `[]`, filename `agent-lark-ui-0.6.1.tgz` | PASS |
-| Registry integrity | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged) | PASS |
-| Contract hash | `shasum -a 256 specs/features/scene-templates-and-external-loader/04-contract.md` | `d0a4b34cf009fe4c6d7e9928cfc375fb5067b71483e5b7e2d2e528d8c9cfc6dc` | RECORDED |
-| LoopX doctor | `/private/tmp/loopx-flow-v124/bin/loopx-flow doctor` | exit `0`; 1 non-blocking environment warning (`branch_protection_check_v0` missing for `single_owner`); `[i] Doctor 完成（1 项环境告警）` | PASS (exit 0, warning noted) |
-| LoopX L0 pre-review | `/private/tmp/loopx-flow-v124/bin/loopx-flow pre-review --l0-only --json` | exit `0`; `{"ok": true, "status": "passed", "violations": []}` | PASS |
-| Contract structure | `verifyContractSpec` (`contract-spec.js verify`) | `ok: true`, `goal_id: "PENDING-GATE1-REGISTRATION"`, `story_ids: []`, `zero_story: true`, `allowed_write_scopes_declared: true`, `errors: []`, `scope_count: 39` | PASS |
+| Pack contents | `npm pack --dry-run --json` | `53` files, `specs/` entries `0` | PASS |
+| Registry integrity | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (byte-identical to baseline) | PASS |
+| LoopX doctor | `/private/tmp/loopx-flow-v124/bin/loopx-flow doctor` | exit `0`; 1 non-blocking environment warning (`branch_protection_check_v0` missing for `single_owner`, `reasons:["protection_missing"]`); `[i] Doctor 完成（1 项环境告警）` | PASS (exit 0, warning noted) |
+| LoopX L0 pre-review | `/private/tmp/loopx-flow-v124/bin/loopx-flow pre-review --l0-only --json` | exit `0`; `ok: true`, `status: "passed"`, `violations: []` | PASS |
+| Working tree / exact HEAD | `git status --porcelain`, `git rev-parse HEAD`, `gh pr view 7` | clean after revision commit; pushed `feat/scene-templates-external-loader-spec`; exact pushed `headRefOid` recorded in PR #7 body and `worker_done` | PASS |
 
-Final-HEAD re-run confirmation after this evidence-only follow-up is reported
-in the `worker_done` message.
+These results were re-run on the clean committed tree after the revision
+commit; counts and hashes are identical to the six-file working tree above.
+This evidence file records the observed final contract hash and verification
+outputs; the pushed commit's exact `headRefOid` is recorded in PR #7 body and
+the `worker_done` report (a file cannot contain its own commit object hash).
 
 ## 5. Slice 1 / Slice 2 implementation evidence
 

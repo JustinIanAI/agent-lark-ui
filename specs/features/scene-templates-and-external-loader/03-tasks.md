@@ -25,9 +25,15 @@
    single-line and scrubbed.
 6. Each task lists exact write scope; do not touch files outside it without
    updating the task/contract through review.
-7. Both slices are independently reviewable. Slice 2 stacks on Slice 1 and must
-   not begin before Slice 1 tasks `S1-T1`..`S1-T5` are complete or explicitly
-   approved for parallel work after `S1-T3` establishes `BUILTIN_TEMPLATE_NAMES`.
+7. Both slices are independently reviewable. **Slice 2 must not begin until
+   Slice 1 tasks `S1-T1`..`S1-T5` are complete and Slice 1 verification is
+   green** (no earlier parallel start; locked dependency).
+8. All template inputs/static strings are scrubbed with
+   `sanitizeTemplateText` before validation; all rendered outputs,
+   descriptors, schemas, dry-run/live-send payloads, errors and diagnostics are
+   scrubbed and C0/C1-normalized at template and CLI/MCP outward boundaries
+   (ADR-STL-012). `sanitizeTemplateDiagnostic` single-line-normalizes every
+   `why`/`hint`/stderr message (all C0/C1→space, ≤300 chars).
 
 ## Baseline (from Phase 0 evidence)
 
@@ -41,13 +47,16 @@
 # Slice 1 — Built-in PRD v2 scene templates (`contract-change`, `tech-decision`)
 
 **Slice write scope**:
+`src/templates/sanitize.mjs`, `src/templates/pr-review.mjs` (shared sanitization
++ optional `{secrets}` context; exports/ordinary behavior unchanged),
 `src/templates/contract-change.mjs`, `src/templates/tech-decision.mjs`,
 `src/templates/index.mjs`, `src/index.mjs`, `src/decision-send.mjs`,
 `src/mcp-server.mjs`, `skills/agent-lark-ui/SKILL.md`,
 `skills/agent-lark-ui/references/contract-change.json`,
 `skills/agent-lark-ui/references/tech-decision.json`,
 `examples/contract-change-request.json`, `examples/tech-decision-request.json`,
-`README.md`, `docs/protocol.md`, `CHANGELOG.md`, `test/contract-change-template.test.mjs`,
+`README.md`, `docs/protocol.md`, `CHANGELOG.md`,
+`test/template-sanitization.test.mjs`, `test/contract-change-template.test.mjs`,
 `test/tech-decision-template.test.mjs`, `test/template-registry.test.mjs`,
 `test/cli-template.test.mjs`, `test/mcp-server.test.mjs`,
 `test/skill-drift.test.mjs`, `test/examples.test.mjs` (new/updated tests).
@@ -56,12 +65,57 @@
 portion), AC-25 (built-in portion), AC-28; full `npm test`, `npm run
 check:leaks`, pack dry run, and code review approve Slice 1 before merge.
 
+## S1-T0 — Shared sanitization module and `pr-review` context wiring
+
+- **Status**: [ ] Not started
+- **Requirements**: REQ-STL-019, REQ-STL-020, REQ-STL-021, REQ-STL-022
+- **ACs**: AC-13 (shared helpers), AC-14, AC-22 (pr-review compatibility), AC-23, AC-24, AC-25
+- **Depends on**: Gate 1 approval
+- **Write scope**: `src/templates/sanitize.mjs`,
+  `src/templates/pr-review.mjs`, `test/template-sanitization.test.mjs`
+
+### TDD steps
+
+- [ ] **RED — write failing tests** for:
+  - [ ] `sanitizeTemplateText(value, secrets)` applies built-in
+    `redactSensitiveText` then `scrubConfiguredSecrets` (configured secrets
+    win), handles empty/invalid secrets list deterministically, never mutates
+    inputs/secrets;
+  - [ ] `sanitizeTemplateDiagnostic(value, secrets, max=300)` scrubs, replaces
+    every C0/C1 (`\u0000-\u001f\u007f-\u009f`) including CR/LF/tab with one
+    space, trims, truncates safely to ≤300 code units, re-scrubs; no raw
+    secret/key/OS text leaks;
+  - [ ] `sanitizeTemplatePayload(value, secrets)` deep-copies plain objects/
+    arrays bounded depth ≤16, scrubs every string leaf, normalizes CRLF/CR→LF,
+    replaces disallowed C0/C1 with space while preserving `\t`/`\n`, rejects/
+    sanitizes unsupported values fail-closed, never mutates source or returns
+    aliases;
+  - [ ] `assertSingleLineClean` rejects all C0/C1; `assertMultilineClean`
+    requires CRLF/CR already normalized and rejects
+    `[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]` while allowing
+    tab/LF;
+  - [ ] `pr-review` compatibility: exports (`TemplateValidationError`,
+    `prReviewTemplate`, validate/assert/compile/getSchema helpers) unchanged;
+    ordinary-input compile result, blocks, card, schema and
+    `skills/agent-lark-ui/references/pr-review.json` unchanged; optional
+    `{secrets}` context scrubs secrets before validation and in title/summary/
+    blocks/card/options/errors/missing hints; built-in redaction + C0/C1
+    sanitization applies even with `secrets:[]`; `assertValidTemplateInput`
+    still throws shared `TemplateValidationError` with `.result`;
+  - [ ] source audit: sanitize module and updated pr-review module contain no
+    eval/new Function/vm/dynamic import/require/child_process/user RegExp.
+- [ ] Run focused tests; capture RED evidence.
+- [ ] **GREEN — implement** `sanitize.mjs` and wire `pr-review.mjs` methods to
+  optional `context={secrets}` + shared sanitizer while preserving ordinary
+  output/schema/reference compatibility.
+- [ ] **REFACTOR**; run focused + full `npm test`.
+
 ## S1-T1 — `contract-change` single-source template module
 
 - **Status**: [ ] Not started
 - **Requirements**: REQ-STL-001, REQ-STL-021, REQ-STL-022
 - **ACs**: AC-01, AC-02, AC-22 (pr-review unaffected), AC-24, AC-25
-- **Depends on**: Gate 1 approval
+- **Depends on**: Gate 1 approval, S1-T0 (shared sanitization)
 - **Write scope**: `src/templates/contract-change.mjs`,
   `src/index.mjs` (add exports only),
   `test/contract-change-template.test.mjs`
@@ -74,8 +128,9 @@ check:leaks`, pack dry run, and code review approve Slice 1 before merge.
     `DEFAULT_CONTRACT_CHANGE_OPTIONS` (3 options: approve primary, revise
     default, reject danger), `CONTRACT_CHANGE_JSON_SCHEMA`,
     `CONTRACT_CHANGE_MINIMAL_EXAMPLE`, `contractChangeTemplate`,
-    `validateContractChangeInput`, `assertValidContractChangeInput` (if
-    exported), `compileContractChangeInput`, `getContractChangeSchema`;
+    `validateContractChangeInput`, `assertValidContractChangeInput` (exact
+    required export), `compileContractChangeInput`,
+    `getContractChangeSchema`;
   - [ ] registry-contract shape: frozen template `{name, version, description,
     validate, compile, getSchema}`; `getSchema()` deep copy (mutating result
     does not change later calls); `minimal_example` compiles `ok:true`; schema
@@ -90,12 +145,14 @@ check:leaks`, pack dry run, and code review approve Slice 1 before merge.
     `MISSING_REQUIRED_EVIDENCE` with `template:'contract-change'` and
     `missing[]` `{field, why, hint}` entries pointing at the exact nested field
     (e.g. `contract.revision`);
-  - [ ] `source_agent` alias maps to `source_bot`; `source_bot` wins when both
-    present (or explicit rule tested consistently); both missing → missing
-    `source_bot`;
+  - [ ] `source_agent` alias maps to `source_bot`; locked precedence:
+    `source_bot` own-property presence wins when both present (exact
+    `pr-review` behavior); both missing → missing `source_bot`;
   - [ ] validation failure on optional/unknown fields: unknown top-level key →
-    `INVALID_TEMPLATE_INPUT` `errors[]` with `UNKNOWN_FIELD`; unknown nested
-    `contract` key → error; sparse arrays (`breaking_changes`, `risks`,
+    `INVALID_TEMPLATE_INPUT` `errors[]` with `UNKNOWN_FIELD` at `field:'$'` and
+    no raw key echo; unknown nested `contract` key → error at `contract` with
+    no raw key echo; forbidden keys `__proto__`/`constructor`/`prototype` at
+    any depth → `FORBIDDEN_KEY`; sparse arrays (`breaking_changes`, `risks`,
     `images`, `tables`, `options`) → `SPARSE_ARRAY`; wrong optional types/too
     many items/over-length/blank items/bad `contract.url`/bad `options` → errors
     structured, no crash;
@@ -123,21 +180,36 @@ check:leaks`, pack dry run, and code review approve Slice 1 before merge.
     `[Contract Change · <source_bot>] <title>` ≤200, header template from
     `headerTemplateFor` (approval orange, critical red);
   - [ ] input object is not mutated; compile is deterministic across repeated
-    calls; `assertValidContractChangeInput` throws
-    `TemplateValidationError`-compatible error with `result` on invalid input
-    and returns validation result on valid input;
+    calls; `assertValidContractChangeInput` is exported and throws shared
+    `TemplateValidationError` (imported from `src/templates/pr-review.mjs`)
+    with `.result` on invalid input and returns validation result on valid
+    input;
   - [ ] `validate()` returns success shape without card building on valid input
-    and same failure envelopes on invalid input;
-  - [ ] controls: multiline fields permit `\n`/`\t` and normalize CRLF/CR→LF
-    (or reject CR per slice-consistent implementation — tests lock behavior per
-    ADR-STL-012), reject other C0/C1; single-line `contract.title`/`revision`/
-    `path`/project/feature reject all C0/C1.
+    and same failure envelopes on invalid input; optional `{secrets}` context
+    accepted by `validate`/`compile`/`getSchema`;
+  - [ ] scrub-before-validate/output coverage (ADR-STL-012): active secrets
+    (`LARK_APP_SECRET`, bearer-token etc. and built-in `redactSensitiveText`
+    patterns) in any input string/list item/title/summary/options/table/image
+    are redacted before validation/length/control checks and never appear in
+    compiled request, blocks, card, schema, missing `why`/`hint` or error
+    envelopes; secrets split across static text + field are covered; post-scrub
+    bounds re-checked fail-closed; all diagnostics are single-line ≤300 with
+    C0/C1 replaced by spaces; outward payload strings CRLF/CR→LF and disallowed
+    C0/C1 replaced per sanitizer;
+  - [ ] controls: multiline fields always normalize CRLF/CR→LF then allow
+    only `\n`/`\t`, rejecting other C0/C1 (`\u0000-\u0008`, `\u000b`,
+    `\u000c`, `\u000e-\u001f`, `\u007f-\u009f`); single-line
+    `contract.title`/`revision`/`path`/project/feature reject all C0/C1;
+    locked behavior, no alternate "reject CR" branch.
 - [ ] Run focused test file; capture failing output as RED evidence in PR/notes.
 - [ ] **GREEN — implement** `src/templates/contract-change.mjs` following
-  `src/templates/pr-review.mjs` pattern and design §4. Export from
-  `src/index.mjs` (no other index changes).
-- [ ] **REFACTOR**: share local helpers only where already available; do not
-  alter `pr-review.mjs`.
+  `src/templates/pr-review.mjs` pattern and design §4, using shared
+  `sanitizeTemplateText`/`sanitizeTemplatePayload`/`sanitizeTemplateDiagnostic`
+  and shared `TemplateValidationError`. Export from `src/index.mjs` (no other
+  index changes).
+- [ ] **REFACTOR**: reuse shared helpers from `src/templates/sanitize.mjs`; do
+  not change `pr-review.mjs` exports, ordinary rendering, or schema/reference
+  output (its Slice 1 sanitization changes are owned by S1-T0).
 - [ ] Run `node --test test/contract-change-template.test.mjs
   test/templates-pr-review.test.mjs` and `npm test` — all pass.
 
@@ -146,7 +218,7 @@ check:leaks`, pack dry run, and code review approve Slice 1 before merge.
 - **Status**: [ ] Not started
 - **Requirements**: REQ-STL-002, REQ-STL-021, REQ-STL-022
 - **ACs**: AC-03, AC-04, AC-22 (pr-review unaffected), AC-24, AC-25
-- **Depends on**: Gate 1 approval (can run in parallel with S1-T1)
+- **Depends on**: Gate 1 approval, S1-T0 (can run in parallel with S1-T1)
 - **Write scope**: `src/templates/tech-decision.mjs`,
   `src/index.mjs` (add exports only),
   `test/tech-decision-template.test.mjs`
@@ -169,10 +241,13 @@ check:leaks`, pack dry run, and code review approve Slice 1 before merge.
     `alternatives[i].name`, `.pros` (missing/empty/non-array), `.cons`,
     `recommended_option`, `recommendation_rationale`, `reversibility`; nested
     field paths exact;
-  - [ ] alternative rules: trimmed unique names; duplicate name error
-    `DUPLICATE_ALTERNATIVE_NAME` or documented code; `pros`/`cons` each 1–10
-    strings each 1–500; optional `summary` 1–1000, `cost` 1–500, `risk` 1–500;
-    unknown keys inside `decision` or `alternatives[i]` rejected; sparse
+  - [ ] alternative rules: trimmed unique names; duplicate trimmed name fails
+    `INVALID_TEMPLATE_INPUT` with locked error
+    `{field:'alternatives[i].name', code:'DUPLICATE_ALTERNATIVE_NAME', ...}`;
+    `pros`/`cons` each 1–10 strings each 1–500; optional `summary` 1–1000,
+    `cost` 1–500, `risk` 1–500; unknown keys inside `decision` or
+    `alternatives[i]` rejected at containing path with no raw key echo;
+    forbidden keys rejected `FORBIDDEN_KEY`; sparse
     `alternatives`/`pros`/`cons` rejected; wrong types/over-length/blank items
     structured errors;
   - [ ] `recommended_option` must exactly match a trimmed alternative name;
@@ -199,12 +274,21 @@ check:leaks`, pack dry run, and code review approve Slice 1 before merge.
     `renderBlocksToElements`;
   - [ ] card schema/header title `[Tech Decision · <source_bot>] <title>` ≤200
     and `headerTemplateFor` template; deterministic, non-mutating;
-  - [ ] `assertValidTechDecisionInput` throws validation error shape; controls
-    handled per field class.
+  - [ ] `assertValidTechDecisionInput` is exported and throws shared
+    `TemplateValidationError` with `.result`; controls handled per locked
+    field-class matrix (multiline CRLF/CR→LF allowed tab/LF; single-line/list
+    reject all C0/C1);
+  - [ ] scrub-before-validate/output coverage (ADR-STL-012): secrets/built-in
+    redaction in any input string/list item/alternative/table/image/option are
+    scrubbed before validation and never appear in compiled request, blocks,
+    card, schema, missing/error diagnostics; all diagnostics single-line
+    sanitized; outward payloads C0/C1-normalized; post-scrub bounds rechecked.
 - [ ] Run focused test file; capture RED evidence.
-- [ ] **GREEN — implement** `src/templates/tech-decision.mjs` per design §5;
-  export from `src/index.mjs`.
-- [ ] **REFACTOR**; keep `pr-review.mjs` untouched.
+- [ ] **GREEN — implement** `src/templates/tech-decision.mjs` per design §5
+  using shared sanitizer and shared `TemplateValidationError`; export from
+  `src/index.mjs`.
+- [ ] **REFACTOR**; preserve `pr-review.mjs` exports/ordinary behavior/schema
+  reference (sanitization wiring already owned by S1-T0).
 - [ ] Run focused tests + `npm test` — all pass.
 
 ## S1-T3 — Registry built-ins, catalog base, CLI & MCP discovery/schema integration
@@ -212,8 +296,7 @@ check:leaks`, pack dry run, and code review approve Slice 1 before merge.
 - **Status**: [ ] Not started
 - **Requirements**: REQ-STL-003, REQ-STL-004, REQ-STL-005, REQ-STL-018 (catalog foundation)
 - **ACs**: AC-05, AC-06, AC-07, AC-22 (intentional list updates), AC-24, AC-25
-- **Depends on**: S1-T1, S1-T2 (for full tests; registry scaffolding can start
-  after both modules exist)
+- **Depends on**: S1-T1, S1-T2 (both complete before this task starts)
 - **Write scope**: `src/templates/index.mjs`, `src/index.mjs`,
   `src/decision-send.mjs`, `src/mcp-server.mjs`,
   `test/template-registry.test.mjs`, `test/cli-template.test.mjs`,
@@ -259,21 +342,30 @@ check:leaks`, pack dry run, and code review approve Slice 1 before merge.
     template `available_templates` updated sorted;
   - [ ] `send_decision_card` dry-run for new templates returns valid card/blocks
     and live-send path compiles via registered template; missing-evidence tool
-    error shape preserved.
+    error shape preserved; pr-review invoked through registry/CLI/MCP also
+    applies shared sanitization;
+  - [ ] sanitization outward boundaries: CLI `--list-templates` descriptors,
+    `--schema`, dry-run blocks/card/elements, live-send request/card, error
+    payloads and stderr, MCP list descriptors/schema/tool results/errors all
+    pass `sanitizeTemplatePayload`/`sanitizeTemplateDiagnostic` with active
+    secrets; C0/C1 normalized; post-sanitize bounds fail-closed.
 - [ ] Run focused tests; capture RED evidence.
 - [ ] **GREEN — implement** registrations/catalog in `src/templates/index.mjs`;
-  CLI `--list-templates` + catalog resolution in `src/decision-send.mjs`; MCP
-  descriptor `source` + catalog use in `src/mcp-server.mjs` (keep 9 tools and
-  schemas); update `src/index.mjs` exports; update intentional existing test
-  expectations for built-in/available lists.
-- [ ] **REFACTOR**; confirm `src/templates/pr-review.mjs` diff is empty.
+  CLI `--list-templates` + catalog resolution + full payload sanitization in
+  `src/decision-send.mjs`; MCP descriptor `source` + catalog use + payload
+  sanitization in `src/mcp-server.mjs` (keep 9 tools and schemas); update
+  `src/index.mjs` exports; update intentional existing test expectations for
+  built-in/available lists.
+- [ ] **REFACTOR**; confirm `src/templates/pr-review.mjs` exports, ordinary
+  output and reference schema are unchanged by this task (shared sanitization
+  changes are from S1-T0).
 - [ ] Run focused tests + `npm test` — all pass.
 
 ## S1-T4 — Skill references, SKILL progressive disclosure, examples, docs
 
 - **Status**: [ ] Not started
 - **Requirements**: REQ-STL-006, REQ-STL-007 (Slice 1 docs), REQ-STL-022 (Slice 1)
-- **ACs**: AC-08, AC-22 (pr-review reference unchanged), AC-26 (Slice 1 portion, if referenced)
+- **ACs**: AC-08, AC-22 (pr-review reference unchanged), AC-26 (Slice 1 portion)
 - **Depends on**: S1-T1, S1-T2, S1-T3
 - **Write scope**: `skills/agent-lark-ui/SKILL.md`,
   `skills/agent-lark-ui/references/contract-change.json`,
@@ -300,16 +392,19 @@ check:leaks`, pack dry run, and code review approve Slice 1 before merge.
     dry-run if existing example tests cover examples); no secrets/control chars;
   - [ ] docs assertions/manual checks: `README.md` documents both templates
     (purpose, `--schema`, `--list-templates`, default options/allow_input false,
-    `MISSING_REQUIRED_EVIDENCE`), `docs/protocol.md` references scene templates
-    and links to template schemas/Skill without breaking existing contract
-    headings/tests, `CHANGELOG.md` `[Unreleased]` (or repo convention) has
-    Slice 1 entry; no dependency/version edits.
+    `MISSING_REQUIRED_EVIDENCE`, scrub/control policy), `docs/protocol.md`
+    references scene templates and links to template schemas/Skill without
+    breaking existing contract headings/tests, `CHANGELOG.md` adds the Slice 1
+    entry under the existing `[Unreleased]` section; no dependency/version
+    edits.
 - [ ] Run `node --test test/skill-drift.test.mjs test/examples.test.mjs` —
   confirm fail (RED).
 - [ ] **GREEN**:
   - generate `skills/agent-lark-ui/references/contract-change.json` and
-    `tech-decision.json` from runtime schemas (script or Node one-liner writing
-    exact formatted output);
+    `tech-decision.json` from runtime schemas with a deterministic Node
+    command importing `getContractChangeSchema`/`getTechDecisionSchema` and
+    writing `JSON.stringify(schema, null, 2) + '\n'` (command recorded in PR
+    notes);
   - rewrite `skills/agent-lark-ui/SKILL.md` tersely within 35–50 lines:
     existing framing + route table/rows for all three templates with
     `--template <name> --schema`, `--list-templates`, references paths,
@@ -324,9 +419,9 @@ check:leaks`, pack dry run, and code review approve Slice 1 before merge.
 ## S1-T5 — Slice 1 verification & review gate
 
 - **Status**: [ ] Not started
-- **Requirements**: all Slice 1 requirements (REQ-STL-001..007, 018, 021, 022)
-- **ACs**: AC-01..AC-08, AC-22 (Slice 1), AC-24, AC-25, AC-28
-- **Depends on**: S1-T1..S1-T4
+- **Requirements**: all Slice 1 requirements (REQ-STL-001..007, 018, 019..022)
+- **ACs**: AC-01..AC-08, AC-13, AC-14, AC-22 (Slice 1), AC-24, AC-25, AC-28
+- **Depends on**: S1-T0, S1-T1..S1-T4
 - **Write scope**: no production file changes expected (verification/evidence
   only in PR description or follow-up review notes; do not edit this capsule
   without contract update)
@@ -337,13 +432,15 @@ check:leaks`, pack dry run, and code review approve Slice 1 before merge.
   no unexpected new files outside documented Slice 1 deliverables.
 - [ ] Verify `git diff --name-only origin/main...HEAD` matches Slice 1 write
   scope only; `skills/agent-lark-ui/references/pr-review.json` unchanged;
-  `src/templates/pr-review.mjs` unchanged; `package.json`/`package-lock.json`
-  unchanged.
+  `src/templates/pr-review.mjs` changes limited to shared sanitization/context
+  wiring with exports/ordinary output unchanged; `package.json`/
+  `package-lock.json` unchanged.
 - [ ] Run code review (`/code-review` or repo equivalent) + security review for
   new templates/blocks/scrubbing; address findings with tests.
 - [ ] Capture Slice 1 evidence and open/merge Slice 1 PR per approved workflow.
-  Do not merge Slice 2 before Slice 1 approval unless explicitly approved in a
-  combined plan.
+  Slice 2 work must not begin until Slice 1 through S1-T5 is complete, merged
+  per approved workflow, and verification green (locked dependency; no parallel
+  start exception).
 
 ---
 
@@ -351,16 +448,20 @@ check:leaks`, pack dry run, and code review approve Slice 1 before merge.
 
 **Slice write scope**:
 `src/templates/strict-json.mjs`, `src/templates/external-template.mjs`,
-`src/templates/external-loader.mjs`, `src/templates/index.mjs`, `src/index.mjs`,
-`src/decision-send.mjs`, `src/mcp-server.mjs`, `bin/agent-lark-mcp.mjs` (only
-if exit-code plumbing requires an update), `skills/agent-lark-ui/SKILL.md`,
-`README.md`, `docs/protocol.md`, `CHANGELOG.md`,
+`src/templates/external-loader.mjs`, `src/templates/index.mjs`,
+`src/templates/sanitize.mjs` (shared helper extensions if required),
+`src/index.mjs`, `src/decision-send.mjs`, `src/mcp-server.mjs`,
+`skills/agent-lark-ui/SKILL.md`, `README.md`, `docs/protocol.md`,
+`CHANGELOG.md`, `test/template-sanitization.test.mjs` (Slice 2 additions),
 `test/strict-json.test.mjs`, `test/external-template-format.test.mjs`,
 `test/external-loader.test.mjs`, `test/external-template-compile.test.mjs`,
 `test/template-catalog.test.mjs`, `test/cli-external-template.test.mjs`,
 `test/mcp-external-template.test.mjs`, `test/security-external-template.test.mjs`,
 `test/skill-drift.test.mjs` (Slice 2 token additions),
 `test/cli-template.test.mjs`, `test/mcp-server.test.mjs` (intentional updates).
+`bin/agent-lark-mcp.mjs` is verify-only (existing exit-code propagation; no
+change). `src/templates/pr-review.mjs` remains as completed in S1-T0 (no
+Slice 2 edits).
 
 **Slice gate**: AC-09..AC-28, full `npm test`, `npm run check:leaks`, pack dry
 run, security-focused review (adversarial checklist in design §11), and all
@@ -371,7 +472,7 @@ existing behavior/backward compatibility tests pass.
 - **Status**: [ ] Not started
 - **Requirements**: REQ-STL-009
 - **ACs**: AC-09, AC-23, AC-24, AC-27
-- **Depends on**: Slice 1 completion or approved start after S1-T3
+- **Depends on**: Slice 1 complete through `S1-T5` (locked; no earlier start)
 - **Write scope**: `src/templates/strict-json.mjs`, `src/index.mjs` (export
   only), `test/strict-json.test.mjs`
 
@@ -397,9 +498,11 @@ existing behavior/backward compatibility tests pass.
     code units → `INVALID_UNICODE`; valid surrogate pair decodes correctly;
   - [ ] number edge cases (negative, exponent, fractional, `-0`, huge finite
     overflow → `INVALID_JSON`); strings with all escapes decode correctly;
-  - [ ] field paths never echo unsafe/secret-looking key content: use safe
-    charset keys in path or sanitized segment; test secret-looking key does not
-    appear in error `field`/`why`;
+  - [ ] field paths never echo unsafe/secret-looking key content: segments use
+    a key only if it matches `^[A-Za-z0-9_.:-]{1,64}$`, otherwise fixed `[?]`
+    segment preserving indices; test secret-looking key does not appear in
+    error `field`/`why`; exact `FORBIDDEN_KEYS` `['__proto__','constructor',
+    'prototype']` at every object depth;
   - [ ] parser never invokes getters/proxies: input is string, output plain
     data; does not throw for any malformed input in a small deterministic
     fuzz/mutation set;
@@ -434,71 +537,124 @@ existing behavior/backward compatibility tests pass.
     rejected with structured `{ok:false, code:'INVALID_EXTERNAL_TEMPLATE',
     template, errors:[{field,code,why,hint}]}`;
   - [ ] field definitions: 1–32 fields, unique names, valid name regex,
-    reserved common names rejected (`RESERVED_FIELD_NAME`), type only
+    exact locked `RESERVED_FIELD_NAMES` (`__proto__`, `constructor`,
+    `prototype`, `request_id`, `source_bot`, `source_agent`, `goal_id`,
+    `item_id`, `kind`, `title`, `summary`, `detail_markdown`, `urgency`,
+    `expires_at`, `allow_input`, `options`, `images`, `tables`, `subject_id`,
+    `subject_revision`) rejected `RESERVED_FIELD_NAME`; type only
     `string|string_list`, `required` boolean, `max_length` defaults/ranges,
-    `single_line` boolean only for string (reject on string_list), description/
-    hint bounds; >32 fields rejected; unknown field def key rejected;
+    `single_line` boolean only for string (reject on string_list
+    `INVALID_CONTENT`), description/hint bounds; >32 fields rejected; unknown
+    field def key `UNKNOWN_FIELD` no key echo; forbidden keys at every object
+    depth rejected `FORBIDDEN_KEY` in definition/fields/subject/blocks/options/
+    minimal_example/payloads before unknown-key checks;
   - [ ] placeholder parsing: `{{name}}` with declared fields tokenizes; unknown
     placeholder → `UNKNOWN_PLACEHOLDER`; malformed `{{`, `{{ name }}`, `}}`
     stray, `{{not-valid}}` → `INVALID_PLACEHOLDER_SYNTAX`; placeholder in
     disallowed leaf (`when_field`, `tone`, `expanded`, `img_key`, field defs,
     options) → `PLACEHOLDER_NOT_ALLOWED`; stray single braces literal allowed;
-  - [ ] options static: 2–4 options valid via protocol, invalid style/id/label/
-    description/button_label/payload/placeholders rejected `INVALID_OPTION`;
-    omitted allowed (defaults); `when_field` must name declared field
-    (`INVALID_WHEN_FIELD`) and reject placeholders; unknown/forbidden block
-    types (`actions`, `table`, custom) rejected; block leaf keys/static fields
-    validated; `img_key` pattern/no `..`; callout tone enum; expanded boolean;
-    block count 1–32;
-  - [ ] `minimal_example` required object; scrubbed copy applied (secret strings
-    redacted with provided `secrets`); example failing compile (missing field,
-    invalid placeholder output bound, over-length template output) → load
-    failure with `INVALID_EXAMPLE` detail or wrapped error, no template built;
+    raw template string length 20000 accepted / 20001 rejected
+    `INVALID_LENGTH`; 64 placeholders accepted / 65 rejected `INVALID_LENGTH`
+    per template string;
+  - [ ] options aligned to protocol per kind: `kind` default `approval`; for
+    `approval`, omitted options allowed (compile omits so protocol injects
+    `DEFAULT_APPROVAL_OPTIONS`), explicit dense 2–4 accepted (4 ok, 5/1/0
+    rejected `INVALID_OPTION`); for `single_choice` and `action_trigger`,
+    omitted options rejected `INVALID_OPTION`, dense 1–10 accepted (10 ok,
+    0/11 rejected), non-dense/sparse rejected; static option keys exactly
+    `id,label,style,description,button_label` (`payload`/unknown rejected
+    `INVALID_OPTION`); no placeholders; protocol validation on sanitized
+    option view; `allow_input` is input boolean default `false` explicit for
+    all kinds and card renderer behavior matches `src/hitl-card.mjs`
+    (approval-only remark form); invalid `when_field` →
+    `INVALID_WHEN_FIELD`; unknown/forbidden block types (`actions` →
+    `FORBIDDEN_BLOCK_TYPE`, `table`/custom → `UNKNOWN_BLOCK_TYPE`); block
+    leaf keys/static fields validated; `img_key` pattern/no `..`; callout tone
+    enum; expanded boolean; block count 1–32;
+  - [ ] static declaration sanitization at load: loader secrets + built-in
+    redaction applied to `description`, field `description`/`hint`, template
+    literal segments, option strings, static block values, and
+    `minimal_example` before bounds/protocol validation; stored frozen
+    declaration view contains no raw secrets; post-scrub bounds/controls
+    revalidated fail-closed;
+  - [ ] `minimal_example` required object; scrubbed/normalized copy stored
+    (loader secrets redacted, CRLF/CR→LF); example failing compile (missing
+    field, output bound, hidden/control) wraps exactly as loader error
+    `{code:'INVALID_EXTERNAL_TEMPLATE', detail_code:'INVALID_EXAMPLE',
+    field:'minimal_example', why:'minimal_example did not compile (<compile
+    code>)', hint:'Fix minimal_example so it compiles against this template.'}`
+    with no raw values/template built;
   - [ ] definition validation returns all errors for a declaration (sorted
-    deterministic order) and never mutates input or prototype.
+    deterministic order), all `why`/`hint` passed through
+    `sanitizeTemplateDiagnostic` with secrets (single-line ≤300, C0/C1→space),
+    and never mutates input or prototype.
 - [ ] **RED — write failing tests (compile pipeline)** for:
   - [ ] valid compile: `ok:true`, `source:'external'`, `schema_version:'1.0'`,
     `request` normalized by `validateDecisionRequest`, `blocks` include
     declared blocks in order + final actions, all pass `validateBlocks`/
     `renderBlocksToElements`, card schema 2.0/header title
     `[<template> · <source_bot>] <title>` ≤200/`headerTemplateFor`;
-  - [ ] interpolation: single pass; values containing `{{other}}`, `$&`, `$1`,
-    `$'`, `\\` remain literal; string_list joins `- item` lines; missing
-    optional string → `''`; missing optional string_list → `''`; `when_field`
-    omits block for absent/blank/empty-list field, keeps otherwise; `divider`
-    output; static image with alt template; empty optional subject id/revision
-    omitted, present rendered trimmed ≤200; kind/options defaults & explicit
-    static options normalized; implicit common fields validation + alias
-    `source_agent`;
+  - [ ] interpolation: single pass no recursion; values containing
+    `{{other}}`, `$&`, `$1`, `$'`, `\\` remain literal; string_list joins
+    `- item` lines; missing optional string → `''`; missing optional
+    string_list → `''`; `when_field` omits block for absent/blank/empty-list
+    field, keeps otherwise; `divider` output; static image with alt template;
+    empty optional subject id/revision omitted, present rendered trimmed ≤200;
+    kind/options defaults & explicit static options per-kind matrix
+    (approval omitted → protocol default; single_choice/action_trigger
+    required explicit); implicit common fields validation + exact
+    `source_agent` alias precedence; `allow_input` explicit boolean default
+    `false`;
+  - [ ] pre-join budget / amplification controls (locked): raw input total
+    >262144 rejected `INVALID_LENGTH` before any scrub/allocation (262144
+    accepted subject to per-field caps); `string_list` max 20 items accepted,
+    21 rejected required-missing/optional-INVALID_LENGTH per kind; 64 repeated
+    max-length placeholders rejected `INVALID_LENGTH` on template path before
+    join/pieces allocation; predicted leaf bounds (title 200, summary 4000,
+    subject 200, markdown 20000, block titles/alt 200) and cumulative rendered
+    cap 262144 enforced before allocation; post-scrub growth beyond cap fails
+    closed `INVALID_LENGTH`; no partial output/allocation and no truncation;
   - [ ] input validation: required missing/blank/wrong-type/null/over-length/
     disallowed-control → `MISSING_REQUIRED_EVIDENCE` self-healing entries with
     declaration hint/generic hint; optional wrong type/over-length/blank item/
     sparse array → `INVALID_TEMPLATE_INPUT` `errors[]`; unknown top-level input
     key → single anonymized `UNKNOWN_FIELD` error `field:'$'` (does not echo
-    unknown key); forbidden input keys rejected/no pollution; unknown template
-    field types (object/number for string) rejected;
+    unknown key); forbidden keys at any input depth rejected `FORBIDDEN_KEY`
+    no pollution; unknown template field types (object/number for string)
+    rejected `INVALID_TYPE`;
   - [ ] compiled output errors: `title_template` output blank/over 200/newline
     → structured `INVALID_TEMPLATE_INPUT` on `title_template`; summary output
     blank/over 4000/disallowed controls → structured error; subject output
     over 200/blank control reject; block markdown/title/alt blank/over limits
-    reject; block count >64 reject; no truncation; protocol validation failure
-    mapping returns structured envelopes;
+    reject; block count >64 reject; render errors field path exact; no
+    truncation; protocol validation failure mapping returns structured
+    envelopes; post-sanitize bounds/card failure returns
+    `TEMPLATE_COMPILE_ERROR`;
   - [ ] `validate()` returns success without blocks/card and failure envelopes
-    matching compile; `getSchema()` generated draft 2020-12 schema: strict
-    object, required + declared field properties and limits, source_bot/
-    source_agent anyOf, common fields, description; `minimal_example` deep
-    copy/scrubbed; mutating returned schema/example does not alter template;
-    repeated calls deterministic; input/definition not mutated;
-  - [ ] scrubbing: compile with `{secrets:[...]}` redacts secret values/variants
-    before validation/length/controls in input, rendered leaves, title/summary/
-    subject, errors/missing `why`/`hint`; built-in `redactSensitiveText`
+    matching compile; `getSchema(context?)` generated draft 2020-12 schema:
+    strict object, required + declared field properties/limits,
+    `string_list` `maxItems:20`, source_bot/source_agent anyOf, common fields
+    (`allow_input` default false), sanitized description; `minimal_example`
+    deep copy/scrubbed; mutating returned schema/example does not alter
+    template; repeated calls deterministic; input/definition not mutated;
+  - [ ] full scrubbing coverage (ADR-STL-012): compile with `{secrets:[...]}`
+    scrubs all input strings/common fields/list items before validation/
+    length/controls; rendered title/summary/subject/all block leaves/header/
+    card/options (including default approval options) scrubbed; static
+    description/hints/labels/button labels/template literals/example/schema
+    contain no declared or active secrets; built-in `redactSensitiveText`
     patterns (bearer tokens, assignments, URLs) redacted too; secret in an
-    error-triggering value not echoed; secret in declaration example scrubbed
-    from schema; active secret list not mutated;
+    error-triggering value never appears in `why`/`hint`/errors/missing;
+    diagnostics single-line ≤300 with C0/C1→space; outward payload deep
+    sanitization normalizes CRLF/CR→LF and replaces disallowed C0/C1 while
+    preserving tab/LF in valid multiline content; active secret list not
+    mutated; compiled/template objects frozen and not mutated;
   - [ ] C0/C1 matrix: multiline fields normalize CRLF/CR→LF and allow tab/LF;
     reject U+0000–0008, U+000B, U+000C, U+000E–001F, U+007F–009F in text;
     single-line fields/outputs/list items reject all C0/C1 including CR/LF/tab;
-    rejects occur with structured errors, not silent stripping;
+    rejects occur with structured errors, not silent stripping; diagnostics
+    replace all controls (incl newline/tab) with spaces, outward payload
+    sanitizer replaces disallowed C0/C1 and normalizes CR;
   - [ ] no code execution / raw escape: external compiler rejects unknown
     keys/types that could carry raw blocks/card/options payload; source audit
     test no eval/Function/import/require/vm/child_process/RegExp constructor;
@@ -529,7 +685,12 @@ existing behavior/backward compatibility tests pass.
   - [ ] constants exported exactly (`AGENT_LARK_TEMPLATES_ENV`,
     `MAX_TEMPLATE_FILE_BYTES=262144`, `MAX_TEMPLATE_JSON_DEPTH=32`,
     `MAX_TEMPLATE_DIR_ENTRIES=1024`, `MAX_TEMPLATE_FILES=64`,
-    `MAX_EXTERNAL_FIELDS=32`, `MAX_EXTERNAL_BLOCKS=32`, filename regex, etc.);
+    `MAX_EXTERNAL_FIELDS=32`, `MAX_EXTERNAL_BLOCKS=32`,
+    `MAX_EXTERNAL_LIST_ITEMS=20`, `MAX_EXTERNAL_TEMPLATE_STRING_CHARS=20000`,
+    `MAX_EXTERNAL_PLACEHOLDERS_PER_STRING=64`,
+    `MAX_EXTERNAL_INPUT_CHARS=262144`, `MAX_EXTERNAL_RENDERED_CHARS=262144`,
+    `MAX_DIAGNOSTIC_CHARS=300`, `FORBIDDEN_KEYS`, `RESERVED_FIELD_NAMES`,
+    filename regex, etc.);
   - [ ] explicit file load valid declaration returns `{ok:true,
     templates:[externalTemplate], sources:{file_count:1,dir_count:0}}`; sorted
     names; template source external; minimal example scrubbed;
@@ -554,14 +715,32 @@ existing behavior/backward compatibility tests pass.
       matching-name symlink entry to outside/inside file rejected; symlink to
       directory named `x.json` rejected; non-matching symlink named `README`
       ignored (never read);
-    - [ ] hardlink is regular file (allowed if content valid — document
-      expected);
-    - [ ] realpath containment check: entry canonical path equals
-      `root + sep + basename`; test with nested/junction setup where feasible;
+    - [ ] hardlink is regular file (allowed if content valid);
+    - [ ] descriptor/TOCTOU semantics: explicit file and dir entry are opened
+      once with `O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC` and read only via
+      that fd; `fstat` `isFile()` and size cap checked on fd; content never
+      read with `readFileSync(path)`/`readFile(path)`/second path open
+      (source audit + spy tests); directory root opened once with
+      `O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC` and `dirFd` `fstat`
+      `isDirectory()`/`dev`/`ino` verified; Linux fd-relative
+      `/proc/self/fd/<dirFd>/<basename>` open used when supported; macOS/
+      fallback path performs before/after root/parent/entry `dev`/`ino`
+      identity checks and fails closed `TEMPLATE_PATH_UNSAFE` on mismatch;
+      platform missing `O_NOFOLLOW`/`O_NONBLOCK`/`O_DIRECTORY` fails closed;
+      realpath containment check (`entryReal === root + sep + basename`) with
+      canonicalRoot;
+    - [ ] race tests: repeated adversarial swap attempts (symlink swapped in
+      after lstat before open, directory entry replaced, root directory
+      renamed/replaced during scan/open/read) never parse/load outside content;
+      observable swaps fail closed `TEMPLATE_PATH_UNSAFE`; on Linux fd-relative
+      open is race-free; on macOS fallback residual parent-rename window is
+      documented and tested for fail-closed detection as far as Node permits;
+      never overclaim atomic guarantee on fallback;
   - [ ] special files: FIFO/directory named `bad.json` in dir rejected
     `TEMPLATE_PATH_UNSAFE`; directory named `file.json` explicit rejected;
-    FIFO explicit rejected without hanging (guard test with timeout/platform
-    check with `mkfifo` if available; otherwise directory/socket stand-in);
+    FIFO explicit rejected without hanging (POSIX test uses `mkfifo` with
+    timeout guard; skip FIFO subtest only on platforms lacking `mkfifo`, and
+    always run directory/socket stand-in rejection);
   - [ ] size/limits:
     - [ ] file exactly 262144 bytes valid (or structured content under cap)
       loads; 262145 bytes → `TEMPLATE_FILE_TOO_LARGE`; sparse/growing file test
@@ -582,20 +761,31 @@ existing behavior/backward compatibility tests pass.
   - [ ] definition validation failure in loaded file: loader result
     `{ok:false, code:'INVALID_EXTERNAL_TEMPLATE', errors:[...]}` with each
     declaration error wrapped `{code:'INVALID_EXTERNAL_TEMPLATE', source,
-    basename?, field, detail_code:<specific>, why, hint}`; minimal_example
-    failure wrapped similarly; no templates returned;
+    basename, field, detail_code:<specific>, why, hint}`; minimal_example
+    compile failure wrapped as exactly one entry
+    `{code:'INVALID_EXTERNAL_TEMPLATE', source, basename,
+    detail_code:'INVALID_EXAMPLE', field:'minimal_example',
+    why:'minimal_example did not compile (<compile code>)',
+    hint:'Fix minimal_example so it compiles against this template.'}` (no raw
+    values); no templates returned;
   - [ ] diagnostics safety: errors never contain absolute paths, env value,
     file content, or secret values; sanitized `basename` only when matching safe
-    charset/truncated ≤80 and scrubbed; unsafe basename reported `null`/omitted;
+    charset/truncated ≤80 and scrubbed; unsafe basename reported `null`;
     source `'file'|'dir'|'env'` correct; OS error mapping doesn't leak raw
-    message/path; injected loader secrets scrub diagnostics;
+    message/path; injected loader secrets scrub diagnostics (including static
+    declaration view/options/hints/example); every `why`/`hint` passes
+    `sanitizeTemplateDiagnostic` (single-line ≤300, C0/C1→space); outward
+    loader payloads deep-sanitized;
   - [ ] atomic/fail-fast: directory with one valid + one invalid file returns
     `ok:false` and zero templates; sorted deterministic first error; no global
     registry mutation (`listTemplates()` unchanged after load success/failure);
     loader result templates frozen and sorted.
 - [ ] Run focused tests; capture RED evidence.
-- [ ] **GREEN — implement** source resolution, safe read helper, directory
-  scanner, parser integration, definition/builder integration, error mapping,
+- [ ] **GREEN — implement** source resolution, single-fd `O_NOFOLLOW`/
+  `O_NONBLOCK`/`fstat` bounded-read helpers, `O_DIRECTORY` pinned directory
+  scanner with dev/ino verification and Linux fd-relative open when supported
+  (explicit macOS/fallback residual risk), parser integration, definition/
+  builder integration with shared sanitizer, scrubbed error mapping,
   deterministic fail-fast.
 - [ ] **REFACTOR**; run focused + full `npm test`.
 
@@ -629,18 +819,23 @@ existing behavior/backward compatibility tests pass.
     first conflict);
   - [ ] built-ins never shadowed by external regardless of flag/order/env;
     catalog base snapshot isolated from later global `registerTemplate` calls
-    (or documented snapshot semantics tested); per-catalog isolation: two
-    catalogs with different external names do not see each other, global
+    (locked snapshot semantics; tested); per-catalog isolation: two catalogs
+    with different external names do not see each other, global
     `getTemplate`/`listTemplates` never includes externals;
   - [ ] `registerTemplate` duplicate `.code='TEMPLATE_NAME_CONFLICT'` (existing
     registry behavior preserved); invalid definitions still fail existing
     validations;
   - [ ] deterministic driven tests: two loads same dir produce same template
     descriptors/names; catalog descriptors mutation doesn't affect future
-    descriptors.
+    descriptors; `listTemplateDescriptors({secrets})` and
+    `compileTemplate(name,input,{secrets})` sanitize descriptors/results/errors
+    with active secrets and C0/C1 normalization; post-sanitize bounds failure
+    fails closed.
 - [ ] Run focused tests; RED evidence.
 - [ ] **GREEN — implement** catalog overlay/collision checks/export wiring;
-  integrate collision checks in loader (or loader via catalog helper).
+  loader directly checks reserved/built-in/base-registry names and incremental
+  duplicate external names (no circular dependency on catalog helper);
+  descriptors/results/errors sanitized via shared sanitizer.
 - [ ] **REFACTOR**; full `npm test`.
 
 ## S2-T5 — CLI external template loading & modes
@@ -657,8 +852,9 @@ existing behavior/backward compatibility tests pass.
 
 - [ ] **RED — write failing tests** for:
   - [ ] parser supports `--template-file <path>`, `--templates-dir <dir>`;
-    missing value usage error; repeated flag behavior deterministic (last or
-    usage error — lock with test, prefer existing parser style); allowed only
+    repeated flag occurrences take the **last occurrence** (locked to existing
+    value-flag parser style, test both flags); missing value (next token starts
+    with `--` or end) or empty value throws `UsageError` (exit 2); allowed only
     with `--template` (compile/send), `--schema`, or `--list-templates`;
     disallowed with raw `--request` without template, lifecycle/receipt modes,
     `--blocks-schema`, `--help` → UsageError exit 2, no file read (spy);
@@ -685,9 +881,17 @@ existing behavior/backward compatibility tests pass.
     `INVALID_EXTERNAL_TEMPLATE`, `TEMPLATE_FILE_TOO_LARGE`;
   - [ ] unknown external-unavailable template error lists sorted
     `available_templates` including external names + builtins with no duplicate;
-  - [ ] CLI active secret scrubbing: env secret values passed to loader
-    diagnostics and external compile context from `io.env`; test secret in
-    template example/input/error path never appears in stdout/stderr/JSON;
+  - [ ] CLI active secret + C0/C1 sanitization: env secret values passed to
+    loader diagnostics and every template compile/validate/getSchema
+    (`pr-review` included) context from `io.env`; test secret in template
+    declaration/example/options/labels/hints/input/error never appears in
+    stdout/stderr/JSON; test C0/C1 in diagnostics replaced single-line;
+    `--list-templates`, `--schema`, dry-run success (including `blocks`/`card`/
+    `elements`), live-send request/card, loader failure JSON and error envelopes
+    are deep-sanitized via `sanitizeTemplatePayload` (CRLF/CR→LF, disallowed
+    C0/C1→space, bound recheck fail-closed) and stderr via
+    `sanitizeTemplateDiagnostic`; spy confirms live transport receives only
+    sanitized request/card;
   - [ ] existing CLI tests for template/lifecycle/receipt/raw remain passing
     (update only expected usage/help text tokens or available lists documented).
 - [ ] Run focused tests; RED evidence.
@@ -703,18 +907,17 @@ existing behavior/backward compatibility tests pass.
 - **Requirements**: REQ-STL-016, REQ-STL-017, REQ-STL-019, REQ-STL-020, REQ-STL-021
 - **ACs**: AC-15 (MCP secrets), AC-19, AC-20, AC-21 (MCP isolation), AC-22, AC-24
 - **Depends on**: S2-T3, S2-T4
-- **Write scope**: `src/mcp-server.mjs`, `bin/agent-lark-mcp.mjs` (only if
-  exit plumbing needed), `test/mcp-external-template.test.mjs`,
+- **Write scope**: `src/mcp-server.mjs`, `test/mcp-external-template.test.mjs`,
   `test/mcp-server.test.mjs` (intentional updates only),
-  `test/security-external-template.test.mjs` (MCP leaks section)
+  `test/security-external-template.test.mjs` (MCP leaks section);
+  `bin/agent-lark-mcp.mjs` verify-only no change.
 
 ### TDD steps
 
 - [ ] **RED — write failing tests** for:
   - [ ] `createMcpServer({templateFile})`, `{templatesDir}`, and env
-    `scriptOptions.env.AGENT_LARK_TEMPLATES_DIR` / `process.env` (test with
-    injected env, avoid real process env mutation if possible) load external
-    templates; explicit options override env; empty env no externals; multiple
+    `agent-lark-mcp` subprocess for `process.env` path) load external
+    templates; tests never mutate `process.env` directly. explicit options override env; empty env no externals; multiple
     servers with different configs are isolated catalogs; global registry
     `listTemplates()` never includes externals;
   - [ ] `list_decision_templates` returns sorted entries with
@@ -735,15 +938,23 @@ existing behavior/backward compatibility tests pass.
     not constructed;
   - [ ] `runMcpStdio` with failing external config writes one scrubbed
     single-line diagnostic to stderr only, writes nothing to stdout (no JSON-RPC
-    bytes), returns 1; success path unchanged (existing tests); `bin` wrapper
-    exit propagation verified by existing/added test if feasible;
+    bytes), returns 1; success path unchanged (existing tests); `bin`
+    wrapper exit propagation locked by an added subprocess test;
   - [ ] tool surface unchanged: existing 9 tool names exactly, no new tool
     path args/input fields added; input schemas for all 9 tools remain
     byte/structurally equal to baseline; server does not expose any tool to
     reload templates at runtime;
-  - [ ] active secrets from MCP env redact secret values in external compiled
-    card/blocks/errors/unknown-template error/list descriptors; server startup
-    error diagnostics scrubbed with env secrets as well.
+  - [ ] active secrets from MCP env redact secret values and normalize C0/C1
+    in EVERY output: external/built-in compile results, dry-run blocks/card/
+    elements, live-send request/card, `get_decision_template_schema`,
+    `list_decision_templates` descriptors, unknown-template error, all tool
+    results/errors/missing hints and server startup stderr; compile/validate/
+    getSchema receive `{secrets: activeSecrets()}` for all templates including
+    `pr-review`/`contract-change`/`tech-decision`; post-sanitize bounds/card
+    failure is fail-closed `INTERNAL_ERROR`;
+  - [ ] `runMcpStdio` startup failure message uses `sanitizeTemplateDiagnostic`
+    with env secrets (single-line ≤300, all C0/C1→space); stdout remains empty
+    of JSON-RPC bytes;
 - [ ] Run focused tests; RED evidence.
 - [ ] **GREEN — implement** construction-time loader call with options/env
   precedence, `ExternalTemplateLoadError` export/throw, `runMcpStdio` catch &
@@ -766,9 +977,12 @@ existing behavior/backward compatibility tests pass.
 ### TDD steps
 
 - [ ] **RED — write failing tests** for:
-  - [ ] public exports from `src/index.mjs`: all Slice 2 names in design §9.5
-    exist and are functions/constants/classes with expected types; existing
-    exports unchanged; no duplicate/ambiguous names;
+  - [ ] public exports from `src/index.mjs`: all Slice 1/2 names in design
+    §9.5 exist and are functions/constants/classes with expected types
+    (including `assertValidContractChangeInput`,
+    `assertValidTechDecisionInput`, new `MAX_EXTERNAL_*`/`MAX_DIAGNOSTIC_CHARS`/
+    `FORBIDDEN_KEYS`/`RESERVED_FIELD_NAMES` constants); existing exports
+    preserved; no duplicate/ambiguous names;
   - [ ] skill drift Slice 2 tokens: `SKILL.md` 35–50 lines; includes
     `--template-file`, `--templates-dir`, `AGENT_LARK_TEMPLATES_DIR`,
     `TEMPLATE_NAME_CONFLICT`, external JSON v1/external templates route and
@@ -781,14 +995,16 @@ existing behavior/backward compatibility tests pass.
     compilation into DecisionRequest/blocks/Card 2.0 without raw card bypass;
     `CHANGELOG.md` has Slice 2 entry; no dependency/version changes;
   - [ ] consolidated security tests (cross-surface): prototype pollution
-    payloads in JSON, nested input, unknown keys do not pollute
-    `Object.prototype`; secrets never appear in CLI stdout/stderr/JSON, MCP
-    results/errors/startup stderr, schema/list output, loader errors; symlink
-    and traversal attempts rejected CLI + loader + MCP; no eval/Function/vm/
-    dynamic import/require/child_process/RegExp constructor in
-    `src/templates/{strict-json,external-template,external-loader}.mjs` (and
-    new template modules have no eval); `package.json` files filter still
-    excludes `specs/`.
+    payloads in JSON, nested input/options/blocks/example unknown keys do not
+    pollute `Object.prototype`; secrets never appear in CLI stdout/stderr/JSON
+    (list/schema/dry-run/live payload), MCP results/errors/startup stderr,
+    schema/list output, loader errors, built-in outputs; symlink, FIFO and
+    directory-swap race attempts rejected CLI + loader + MCP; TOCTOU
+    descriptor checks/no-reopen assertions; amplification limits enforce
+    pre-join budget; no eval/Function/vm/dynamic import/require/
+    child_process/RegExp constructor in
+    `src/templates/{sanitize,pr-review,contract-change,tech-decision,strict-json,external-template,external-loader,index}.mjs`;
+    `package.json` files filter still excludes `specs/`.
 - [ ] Run security/skill tests; RED evidence.
 - [ ] **GREEN**: complete exports; update `SKILL.md` within 35–50 lines with
   terse external loading route/flags/env/security/collision guidance; update
@@ -809,10 +1025,12 @@ existing behavior/backward compatibility tests pass.
 - [ ] Run `npm pack --dry-run --json` — 0 `specs/` entries and no unexpected
   packaged files/package.json changes.
 - [ ] Run `git diff --name-only origin/main...HEAD` — matches Slice 2 write
-  scope; verify `src/templates/pr-review.mjs`,
-  `skills/agent-lark-ui/references/*.json` (except any expected none),
-  `skills/agent-lark-ui/references/pr-review.json`, protocol/store/receipt/
-  lifecycle files, `package.json`, `package-lock.json` unchanged.
+  scope plus completed Slice 1 files; verify
+  `src/templates/pr-review.mjs` has only S1-T0 shared sanitization/context
+  wiring with exports/ordinary behavior/reference schema unchanged,
+  `skills/agent-lark-ui/references/pr-review.json` unchanged, protocol/store/
+  receipt/lifecycle files, `package.json`, `package-lock.json` unchanged, and
+  `bin/agent-lark-mcp.mjs` unchanged.
 - [ ] Run security review against design §11 adversarial checklist (path/
   symlink/FIFO, prototype pollution, JSON ambiguity, injection, scrubbing,
   control chars, raw card escape, resource limits, no code exec, MCP path
@@ -847,7 +1065,7 @@ existing behavior/backward compatibility tests pass.
 | REQ-STL-016 | S2-T6 | AC-19 |
 | REQ-STL-017 | S2-T6 | AC-20 |
 | REQ-STL-018 | S1-T3, S2-T4 | AC-05, AC-21 |
-| REQ-STL-019 | S2-T2, S2-T3, S2-T5, S2-T6 | AC-15, AC-18, AC-19 |
-| REQ-STL-020 | S2-T2, S2-T3, S2-T5, S2-T6 | AC-16 |
-| REQ-STL-021 | S2-T1..S2-T7, S1-T1, S1-T2, S1-T3 | AC-23, AC-24, AC-25, AC-27 |
-| REQ-STL-022 | S1-T4, S1-T5, S2-T7, S2-T8 | AC-22, AC-26, AC-28 |
+| REQ-STL-019 | S1-T0, S1-T1, S1-T2, S1-T3, S2-T2, S2-T3, S2-T4, S2-T5, S2-T6 | AC-13, AC-15, AC-18, AC-19 |
+| REQ-STL-020 | S1-T0, S1-T1, S1-T2, S2-T2, S2-T3, S2-T5, S2-T6 | AC-14, AC-16 |
+| REQ-STL-021 | S2-T1..S2-T7, S1-T0, S1-T1, S1-T2, S1-T3 | AC-23, AC-24, AC-25, AC-27 |
+| REQ-STL-022 | S1-T0, S1-T4, S1-T5, S2-T7, S2-T8 | AC-22, AC-26, AC-28 |

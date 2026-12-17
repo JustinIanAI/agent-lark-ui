@@ -3,6 +3,126 @@
 All notable changes to `agent-lark-ui` are documented here. Each release
 leads with **Why** the change exists and **What** changed for users.
 
+## v0.6.1 — 2026-12-17
+
+**Why v0.6.1 exists.** Two production limitations remained after v0.6.0.
+First, `HitlRequestStore` serialized every request through one JSON file
+guarded by POSIX userland lock/reclaim files and whole-file rewrites, so a
+crash or stale lock could block writers and concurrent lifecycle transitions
+could race. Second, a `resolved` decision only proved that an operator
+clicked; cards, callbacks, status queries, and webhooks could not distinguish
+"chosen" from "actually executed", and a downstream failure looked the same
+as success. This architectural patch release eliminates POSIX userland
+file-lock contention and races by moving to kernel-atomic per-request storage
+(`STORE_VERSION = 2`), and closes the "clicked vs actually applied/failed"
+feedback loop with tri-state execution receipts (`resolved → applied | failed`).
+The release-prep change itself touches only package metadata, documentation,
+and the spec capsule archive; no dependency set or production behavior is
+changed outside these hardening slices.
+
+### Lock-free per-request atomic store (`STORE_VERSION = 2`)
+
+**Why.** POSIX userland lock, reclaim, and claim files were the source of
+contention and stale-lock hazards, and a single whole-file write made
+concurrent lifecycle mutations race.
+
+**What.**
+
+- `HitlRequestStore` (`src/hitl-store.mjs`) now stores each request as
+  immutable revision files `<file>.d/r-<sha256(request_id)>.r<6-digit>.json`
+  (mode `0600`, directory `0700`) published with temp file + `linkSync` CAS.
+  Every publish performs a mandatory post-link highest-revision re-scan: a
+  dominated lower slot returns `{ ok: false, reason: 'compacted' |
+  'revision_conflict' }` and never `ok: true`. Active lifecycle writes retain
+  revision slots (`r000001..r(k)`); corrupt or mismatched revisions fail closed
+  with `HitlStoreError` (`/corrupt/i`).
+- Removed all lock/reclaim/claim files and helpers. `processing` reservations
+  are inline in the record with `lease_id`, `started_at`, and
+  `lease_expires_at` (`DEFAULT_PROCESSING_LEASE_MS = 120000`); stale leases
+  are reclaimed by a CAS revision, active leases return `already_processing`,
+  and `commitResolved` / `rollbackPending` strictly fence on the current lease.
+- Subject supersede is register-first with `subject_generation`. A new subject
+  publishes unbound revision 1, allocates
+  `s-<sha256(subject_id)>.g<6-digit>.json` via temp + `linkSync`, then binds
+  the generation on a later revision. Bound-only `Gmax` ignores
+  orphan/mismatched generation files, invalidates only records bound below the
+  chosen threshold (`invalidated`, `superseded_by`), and crash-point retries
+  are idempotent.
+- `get` / `list` / `getStatus` are pure-read zero-write. The legacy single-file
+  v1 format is read-only-import compatible and never modified; the first write
+  lazily imports missing records as revision 1 with `execution: null` and
+  writes a non-authoritative `.migration-v2.json` marker (`migrate()` returns
+  `{ ok, imported, skipped, legacy_found }`). Corrupt legacy data fails closed
+  before any import, and a dominated migration import is never counted as
+  imported.
+- Terminal-threshold compaction (`COMPACT_AFTER_RECORDS = 2000`;
+  `COMPACT_MIN_AGE_MS = 60000`; `RESOLVED_COMPACT_MIN_AGE_MS = 86400000`)
+  publishes a tombstone as the next revision and only then unlinks exact
+  enumerated old slots. Tombstones are validated (envelope, filename hash,
+  `record.request_id`, and group members) before any crash-cleanup unlink.
+- Added exports: `COMPACTED_STATUS`, `COMPACT_AFTER_RECORDS`,
+  `COMPACT_MIN_AGE_MS`, `RESOLVED_COMPACT_MIN_AGE_MS`, `isDecisionResolved`,
+  alongside `STORE_VERSION = 2`, `HitlRequestStore`, `HitlStoreError`, and
+  `DEFAULT_PROCESSING_LEASE_MS`.
+
+### Tri-state execution receipts (`resolved → applied | failed`)
+
+**Why.** A resolved decision only means the operator clicked. Downstream work
+can still succeed or fail, and operators, callbacks, status queries, and
+webhooks need to see the real execution outcome instead of treating every
+click as success.
+
+**What.**
+
+- Lifecycle states are now `pending`, `processing`, `resolved`, `applied`,
+  `failed`, `expired`, `invalidated`, and `cancelled`. `resolution` stays
+  immutable and `decision_resolved` is true for `resolved`, `applied`, and
+  `failed`.
+- `HitlRequestStore` adds `recordExecution`, `markApplied`, `markFailed`, and
+  `recordExecutionPatch`, and exposes `execution` (`outcome`, `summary`,
+  `execution_id`, `reported_by`, `reported_at`, `card_patched_at`,
+  `card_patch_error`; `null` before a receipt or on legacy records).
+  Same-outcome matching `(status, execution_id)` retries are idempotent with
+  zero writes; unequal ids return `execution_conflict`; opposite outcomes
+  return `already_applied` / `already_failed`; non-resolved targets return
+  `not_resolved`. `execution_id` is for deduplication/correlation only, not an
+  authorization fence.
+- Secrets are scrubbed before validation, so configured service secrets and
+  built-in token/URL patterns are redacted before length or control-character
+  checks.
+- Added locked `renderAppliedDecisionCard` / `renderFailedDecisionCard`
+  (`✅ 已执行` / `⚠️ 执行失败`, `[已执行 · <bot>] ` / `[执行失败 · <bot>] `,
+  no controls, escaped/truncated text ≤ 500). Callback clicks on
+  `applied` / `failed` records return the matching locked receipt card and
+  toast with zero store writes, webhook forwards, or dedupe entries; late
+  `commitResolved` refusals patch the receipt card instead of a resolved card.
+- Added service `updateDecisionExecution` / `getDecisionStatus` and CLI flags
+  `--apply <id>`, `--fail <id>`, `--status <id>`, `--summary <text>`,
+  `--execution-id <id>`, and `--reported-by <label>` (with `--dry-run`
+  credential-free preview, `EXECUTION_CONFLICT` mapping, and pure-read
+  zero-write `--status`).
+- `agent-lark-mcp` now exposes nine tools, adding `mark_decision_applied`,
+  `mark_decision_failed`, and pure-read `get_decision_status` with strict
+  `additionalProperties: false` schemas, credential-free `dry_run: true`, and
+  scrubbed single-line error envelopes. `serverInfo.version` reports `0.6.1`.
+
+### Release packaging and capsule archive
+
+- Archived the completed `tri-state-receipt-and-per-request-store` spec
+  capsule from `specs/features/` to `specs/archive/` as a byte-identical pure
+  rename (six files, `04-contract.md` SHA-256
+  `91efd6d4bfe29ce5f8cfbd08fe7e76a1131580854c60cb00d82b887dacfe9f44`), and
+  added `specs/features/.gitkeep` so the active features directory stays
+  tracked and empty.
+- Bumped `package.json`, `package-lock.json`, and `MCP_SERVER_VERSION` from
+  `0.6.0` to `0.6.1`. No runtime behavior, store logic, card rendering logic,
+  dependency set, tags, or GitHub Release were changed by this release-prep
+  change.
+- Verified: `npm test` 549/549 passing, `npm run check:leaks` 0 findings,
+  `npm pack --dry-run --json` clean with no `specs/` entries, `loopx-flow
+  doctor` exit 0, and `loopx-flow pre-review --l0-only --json` exit 0 with 0
+  violations.
+
 ## v0.6.0 — 2026-12-17
 
 **Why v0.6.0 exists.** `agent-lark-ui` is being upgraded from basic HITL cards to
@@ -100,129 +220,6 @@ withdrawn decisions could still be acted on, and a bridge crash during
   and optional `--reason <text>`; the MCP server exposes matching
   `invalidate_decision_card` / `cancel_decision_card` tools. Cross-process
   hot-sync now also covers the new lifecycle mutations.
-
-### Lock-free per-request atomic store — Slice 1 (`STORE_VERSION = 2`)
-
-**Why.** The v0.6.0 store kept all requests in one JSON file guarded by lock
-files and whole-file rewrites; a crash or stale lock could block writers, and
-concurrent lifecycle transitions raced on the same file. Revision slots per
-request make every state transition an immutable, kernel-atomic publish with
-fail-closed reconciliation and crash-safe subject supersede.
-
-**What.**
-
-- `HitlRequestStore` (`src/hitl-store.mjs`) now stores each request as
-  immutable revision files `<file>.d/r-<sha256(request_id)>.r<6-digit>.json`
-  (`STORE_VERSION = 2`, mode `0600`, dir `0700`) published with temp file +
-  `linkSync` CAS. Every publish performs a mandatory post-link highest-revision
-  re-scan: a dominated lower slot returns `{ ok: false, reason:
-  'compacted' | 'revision_conflict' }` and never `ok: true`. Normal active
-  lifecycle writes retain all revision slots (`r000001..r(k)`); corrupt or
-  mismatched revision files fail closed with `HitlStoreError` (`/corrupt/i`).
-- Removed all lock/reclaim/claim files and helpers. Processing reservations are
-  inline in each `processing` record with `lease_id`, `started_at`, and
-  `lease_expires_at` (`DEFAULT_PROCESSING_LEASE_MS = 120000`); stale leases can
-  be reclaimed by a CAS revision, active leases return `already_processing`, and
-  `commitResolved` / `rollbackPending` strictly fence on the current lease.
-- Subject supersede is register-first with `subject_generation`. A new subject
-  publishes unbound revision 1, allocates `s-<sha256(subject_id)>.g<6-digit>.json`
-  via temp + `linkSync`, and binds the generation on a later revision. Bound-only
-  `Gmax` ignores orphan/mismatched generation files; only records bound below
-  the chosen threshold are invalidated (`invalidated`, `superseded_by`).
-  Duplicate bound sends allocate no generation; duplicate unbound `r000001`
-  races converge on one rev2 winner, losers adopt `G_winner`, and generation
-  files are never pruned or reused. Crash-point retries (CP1/CP2/CP3) are
-  idempotent.
-- `get` / `list` / `getStatus` are pure-read zero-write (no directory, marker,
-  import, temp, or compaction writes). The legacy single-file v1 format remains
-  read-only-import compatible only and is never modified; the first write lazily
-  imports missing records as revision 1 with `execution: null` and writes a
-  non-authoritative `.migration-v2.json` marker. `migrate()` returns
-  `{ ok, imported, skipped, legacy_found }`. Corrupt legacy data fails closed
-  before any import.
-- Terminal-threshold compaction (`COMPACT_AFTER_RECORDS = 2000`) runs after a
-  successful write only when distinct revision groups exceed 2000 and
-  `terminalCount > 2000` (1500 pending + 1000 terminal does not compact).
-  `COMPACT_MIN_AGE_MS = 60000`; `resolved` additionally requires 24h
-  (`RESOLVED_COMPACT_MIN_AGE_MS = 86400000`). Candidates are re-verified before
-  publishing a `compacted` tombstone at the next revision; only after a
-  successful tombstone CAS are exact enumerated old slots `r000001..r<k>`
-  unlinked. EEXIST/higher-revision races abort without unlink; readers treat
-  tombstones as absent and mutations return `compacted`; lagging writers
-  recreating lower slots fail closed via the post-link re-scan. Orphan `.tmp-*`
-  files older than 10 minutes are removed on write paths only, and a one-time
-  crash cleanup unlinks enumerated revisions below a published tombstone.
-- Exports added in `src/index.mjs`: `COMPACTED_STATUS`, `COMPACT_AFTER_RECORDS`,
-  `COMPACT_MIN_AGE_MS`, `RESOLVED_COMPACT_MIN_AGE_MS`, `isDecisionResolved`,
-  alongside `STORE_VERSION = 2`, `HitlRequestStore`, `HitlStoreError`, and
-  `DEFAULT_PROCESSING_LEASE_MS`. `docs/protocol.md` §3 documents the layout,
-  algorithms, compaction fences, and clean-cutover/rollback runbook
-  (`README.md` intentionally unchanged for this slice).
-- Tests: added `test/hitl-store-v2.test.mjs` covering layout/sha256/case
-  collision/static no-lock invariants, EEXIST/post-link re-scan, child-process
-  beginProcessing and terminal-winner barriers, zero-write pure reads, lazy and
-  explicit migration, generation/CP1-CP3 and duplicate unbound races, bound-only
-  `Gmax`, mixed-threshold and eligibility compaction, re-verify/EEXIST/higher-rev
-  tombstone aborts, lagging writers, crash cleanup, modes, and kill-before-link
-  recovery; adapted baseline lock/layout tests accordingly.
-
-### Tri-state execution receipts — Slice 2 (`resolved → applied | failed`)
-
-**Why.** A resolved choice only means the operator clicked; downstream work can
-still succeed or fail. Recording the real execution outcome lets cards,
-callbacks, status queries, and webhooks distinguish "chosen" from "executed".
-
-**What.**
-
-- Extended lifecycle states with `applied` and `failed` while keeping
-  `resolution` immutable and `decision_resolved` true for
-  `resolved`/`applied`/`failed`. `HitlRequestStore` adds `recordExecution` /
-  `markApplied` / `markFailed` / `recordExecutionPatch` and exposes `execution`
-  (`outcome`, `summary`, `execution_id`, `reported_by`, `reported_at`,
-  `card_patched_at`, `card_patch_error`; `null` before a receipt or on legacy
-  records). Same-outcome matching `(status, execution_id)` retries are
-  idempotent with zero writes; unequal ids return `execution_conflict`;
-  opposite outcomes return `already_applied`/`already_failed`; non-resolved
-  targets return `not_resolved`. `execution_id` is deduplication/correlation
-  only (non-fencing). Scrub-before-validate redacts service config/env secrets
-  and built-in token/URL patterns before length/control-char checks.
-- Added locked `renderAppliedDecisionCard` / `renderFailedDecisionCard`
-  (`✅ 已执行` / `⚠️ 执行失败`, `[已执行 · <bot>] ` / `[执行失败 · <bot>] `, no
-  controls, escaped/truncated text ≤ 500). Callback clicks on `applied`/`failed`
-  records return the matching locked receipt card + toast with zero store
-  writes, webhook forwards, or dedupe entries; late `commitResolved` refusals
-  patch the receipt card instead of a resolved card.
-- Added service `updateDecisionExecution` / `getDecisionStatus` and CLI flags
-  `--apply <id>`, `--fail <id>`, `--status <id>`, `--summary <text>`,
-  `--execution-id <id>`, `--reported-by <label>` (mutual exclusions, `--dry-run`
-  credential-free preview, `EXECUTION_CONFLICT` mapping, exit codes 0/1/2,
-  pure-read zero-write `--status`). After commit (or idempotent retry repair),
-  best-effort `im.message.patch` updates the card; patch failure is non-fatal
-  and recorded as scrubbed metadata.
-- MCP `agent-lark-mcp` now lists 9 tools: added `mark_decision_applied`,
-  `mark_decision_failed`, and pure-read `get_decision_status` with strict
-  `additionalProperties: false` schemas, credential-free `dry_run: true`,
-  scrubbed single-line error envelopes, and updated `initialize` instructions
-  noting that `resolved` is not execution success.
-- Updated `docs/protocol.md`, `README.md`, and `skills/agent-lark-ui/SKILL.md`
-  (kept within the 35–50 line Skill budget) plus `test/hitl-receipt.test.mjs`,
-  card/callback/CLI/MCP tests including a multi-process applied-vs-failed
-  barrier. No package version bump, runtime registry change, or live
-  deployment side effects.
-
-### Round 1 review hardening (R4-F1, R4-F2)
-
-- Crash-cleanup compaction now validates the full tombstone envelope plus the
-  filename-hash / `record.request_id` binding for the highest revision and
-  every lower member of the group before unlinking any old revision; a corrupt
-  or hash-mismatched tombstone fails closed `corrupt` with zero deletions.
-- Legacy migration rev 1 import now publishes through the unified
-  temp+`linkSync` path with the mandatory post-link highest-revision/tombstone
-  re-scan; a dominated import returns `{ ok: false, reason: 'compacted' |
-  'revision_conflict', imported, skipped, legacy_found: true }`, is never
-  counted as imported, leaves the tombstone intact, and writes no success
-  marker. Regression tests `R4-F1` / `R4-F2` added in
-  `test/hitl-store-v2.test.mjs`.
 
 ### `loopx-flow` v1.2.4 workflow onboarding (PR #1, `7bde8afe`)
 

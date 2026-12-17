@@ -35,7 +35,7 @@ import { createFeishuClient, loadSdk } from './sdk.mjs';
 import { getTemplate, listTemplates } from './templates/index.mjs';
 
 export const MCP_SERVER_NAME = 'agent-lark-ui';
-export const MCP_SERVER_VERSION = '0.6.0';
+export const MCP_SERVER_VERSION = '0.6.1';
 export const MAX_MCP_LINE_BYTES = 1024 * 1024;
 
 const EMPTY_ARGUMENTS_SCHEMA = Object.freeze({

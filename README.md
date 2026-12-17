@@ -120,7 +120,9 @@ agent-lark-send --request examples/single-choice-request.json --dry-run --json
 ```
 
 Options: `--request <path|->`, `--chat-id <oc_...>`, `--store <path>`,
-`--env-file <path>`, `--dry-run`, `--json`, `--help`.
+`--env-file <path>`, `--dry-run`, `--json`, `--help`, plus the lifecycle flags
+`--invalidate`, `--cancel`, `--reason` and receipt flags `--apply`, `--fail`,
+`--status`, `--summary`, `--execution-id`, `--reported-by` described below.
 
 **Lifecycle & revision staleness**:
 
@@ -136,11 +138,55 @@ agent-lark-send --cancel req_old --reason "withdrawn" --dry-run --json
   the same subject, best-effort patches their cards to a locked invalidated
   view, and reports `superseded_request_ids` in `--json` output.
 - Lifecycle states: `pending` → `processing` → `resolved` | `expired` |
-  `invalidated` | `cancelled`. Resolved decisions are never overwritten, and
+  `invalidated` | `cancelled`, with execution receipts extending `resolved`
+  to `applied` | `failed`. Resolved decisions are never overwritten, and
   `invalidated` / `cancelled` cards carry zero interactive controls.
 - A `processing` reservation carries a crash-recovery lease
   (`DEFAULT_PROCESSING_LEASE_MS = 120000`); stale reservations are reclaimed
   back to `pending` automatically so a bridge restart never strands a card.
+
+**Tri-state execution receipts (`resolved → applied | failed`)**:
+
+```sh
+# Report that the operator's resolved choice actually executed
+agent-lark-send --apply req_example --summary "deployed" \
+  --execution-id deploy-20261217-1 --reported-by ci-bot --json
+# Report failure (non-fatal if the second card patch fails)
+agent-lark-send --fail req_example --summary "deploy failed" --json
+# Pure-read status: prints status, resolution and execution receipt
+agent-lark-send --status req_example --json
+# Credential-free preview of the locked receipt card
+agent-lark-send --apply req_example --dry-run --json
+```
+
+- **`resolved` is not execution success.** `--apply <request_id>` /
+  `--fail <request_id>` (and MCP `mark_decision_applied` /
+  `mark_decision_failed`) record a nullable `execution` receipt
+  (`outcome`, `summary`, `execution_id`, `reported_by`, `reported_at`,
+  `card_patched_at`, `card_patch_error`) while leaving `resolution` immutable.
+  Same-outcome retries with the same `execution_id` (both `null` counts as
+  equal) are idempotent; a different `execution_id` returns
+  `EXECUTION_CONFLICT`; an opposite outcome returns `ALREADY_APPLIED` /
+  `ALREADY_FAILED`. `execution_id` is deduplication/correlation only and is
+  never an authentication or fencing token.
+- After committing `applied`/`failed`, the existing card is best-effort patched
+  to a locked receipt Card 2.0 (`✅ 已执行` / `⚠️ 执行失败`, title
+  `[已执行 · <bot>] ` / `[执行失败 · <bot>] `, no buttons). Patch failure is
+  non-fatal: the state remains committed, metadata is recorded, and output
+  reports `patched: false` plus a single-line scrubbed `patch_error`.
+- `--summary`, `--execution-id`, and `--reported-by` are valid only with
+  `--apply`/`--fail`; `--apply`/`--fail`/`--status`/`--invalidate`/`--cancel`
+  are mutually exclusive and do not require `--request`. CLI exit codes are
+  `0` success/idempotent/found, `1` conflict/not-found/not-resolved/store
+  error, and `2` usage/validation error. Free-text fields (`summary`,
+  `reported_by`, `patch_error`) are scrubbed with loaded config/env secrets and
+  built-in token/URL redaction **before** length (≤500/≤128) and control-char
+  validation.
+- `--status <request_id>` and MCP `get_decision_status` are pure reads: they
+  never write to disk, load credentials, or call Feishu; legacy-only records
+  report `execution: null`. Clicking a card already in `applied`/`failed`
+  returns its locked receipt card and toast with zero store writes, webhook
+  forwards, or dedupe entries.
 
 **Templates & safe blocks** (`--template`, `--schema`, `--blocks-schema`):
 
@@ -177,9 +223,11 @@ agent-lark-send --blocks-schema
 agent-lark-mcp
 node bin/agent-lark-mcp.mjs
 
-# Example tools: list_decision_templates, get_decision_template_schema,
+# Example tools (9): list_decision_templates, get_decision_template_schema,
 # get_ui_blocks_schema, send_decision_card ({ template, input, chat_id, dry_run }),
-# invalidate_decision_card, cancel_decision_card ({ request_id, reason, store_path, dry_run })
+# invalidate_decision_card, cancel_decision_card ({ request_id, reason, store_path, dry_run }),
+# mark_decision_applied, mark_decision_failed ({ request_id, summary, execution_id,
+# reported_by, store_path, dry_run }), get_decision_status ({ request_id, store_path })
 ```
 
 `send_decision_card` accepts a registered `--template` input or a raw
@@ -188,8 +236,13 @@ preview; missing template evidence returns structured
 `MISSING_REQUIRED_EVIDENCE`, and live sends scrub app secrets from errors/logs.
 `invalidate_decision_card` / `cancel_decision_card` lock pending decisions and
 best-effort patch their cards; both support `dry_run: true` and never overwrite
-a resolved decision. Tool arguments are validated fail-closed
-(`INVALID_TOOL_ARGUMENTS`).
+a resolved decision. `mark_decision_applied` / `mark_decision_failed` record
+the execution receipt after a resolved choice (`resolved` is not execution
+success), return `EXECUTION_CONFLICT` on conflicting `execution_id`, and support
+credential-free `dry_run: true`. `get_decision_status` is always pure-read,
+credential-free, network-free and zero-write. Tool arguments are validated
+fail-closed (`INVALID_TOOL_ARGUMENTS`) with strict `additionalProperties: false`
+schemas, and error envelopes scrub secrets to single-line messages.
 
 ## Progressive-disclosure Skill
 

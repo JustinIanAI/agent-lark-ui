@@ -18,9 +18,16 @@ import path from 'node:path';
 import { BLOCKS_SCHEMA } from './blocks.mjs';
 import { createFeishuChannel } from './channels/feishu.mjs';
 import { loadConfig } from './config.mjs';
-import { DEFAULT_STORE_PATH, updateDecisionLifecycle } from './decision-send.mjs';
+import {
+  DEFAULT_STORE_PATH,
+  getDecisionStatus,
+  updateDecisionExecution,
+  updateDecisionLifecycle,
+  validateDecisionExecutionInput,
+} from './decision-send.mjs';
 import { renderDecisionCard } from './hitl-card.mjs';
 import { validateDecisionRequest } from './hitl-protocol.mjs';
+import { redactSensitiveText } from './hitl-store.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 import { getTemplate, listTemplates } from './templates/index.mjs';
 
@@ -113,6 +120,78 @@ const LIFECYCLE_CARD_SCHEMA = Object.freeze({
   },
 });
 
+const EXECUTION_CARD_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  required: ['request_id'],
+  properties: {
+    request_id: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
+      description: 'Resolved decision request_id to record an execution receipt for.',
+    },
+    summary: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 500,
+      description:
+        'Optional concise execution summary (at most 500 characters after secret redaction).',
+    },
+    execution_id: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
+      description:
+        'Optional idempotency/correlation id (not an authorization fence).',
+    },
+    reported_by: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      description:
+        'Optional reporter label (at most 128 characters after secret redaction).',
+    },
+    store_path: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 1024,
+      description:
+        'Optional HitlRequestStore file path (defaults to .runtime/hitl-requests.json).',
+    },
+    dry_run: {
+      type: 'boolean',
+      default: false,
+      description:
+        'When true, preview the receipt Card 2.0 without mutating the store, loading credentials or calling Feishu.',
+    },
+  },
+});
+
+const DECISION_STATUS_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  required: ['request_id'],
+  properties: {
+    request_id: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
+      description: 'Decision request_id to query.',
+    },
+    store_path: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 1024,
+      description:
+        'Optional HitlRequestStore file path (defaults to .runtime/hitl-requests.json).',
+    },
+  },
+});
+
 export const MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'list_decision_templates',
@@ -162,6 +241,24 @@ export const MCP_TOOLS = Object.freeze([
       'Lock a pending decision as cancelled in HitlRequestStore and best-effort patch its Feishu card to a locked cancelled Card 2.0. Resolved decisions are never overwritten. Use dry_run:true for a credential-free preview.',
     inputSchema: LIFECYCLE_CARD_SCHEMA,
   }),
+  Object.freeze({
+    name: 'mark_decision_applied',
+    description:
+      'Record a resolved decision execution receipt as applied (resolved is not execution success) and best-effort patch its Feishu card to a locked receipt Card 2.0. Same-outcome matching execution_id retries are idempotent; conflicts return EXECUTION_CONFLICT. Use dry_run:true for a credential-free preview.',
+    inputSchema: EXECUTION_CARD_SCHEMA,
+  }),
+  Object.freeze({
+    name: 'mark_decision_failed',
+    description:
+      'Record a resolved decision execution receipt as failed and best-effort patch its Feishu card to a locked failure receipt Card 2.0. Same-outcome matching execution_id retries are idempotent; conflicts return EXECUTION_CONFLICT. Use dry_run:true for a credential-free preview.',
+    inputSchema: EXECUTION_CARD_SCHEMA,
+  }),
+  Object.freeze({
+    name: 'get_decision_status',
+    description:
+      'Pure-read status of one decision request (status, decision_resolved, resolution, execution receipt). Never writes to disk, loads credentials or calls Feishu.',
+    inputSchema: DECISION_STATUS_SCHEMA,
+  }),
 ]);
 
 function isPlainObject(value) {
@@ -190,7 +287,13 @@ function collectSecrets(env, config, extra = []) {
     'AGENT_WEBHOOK_URL',
   ];
   if (isPlainObject(env)) {
-    for (const key of envKeys) values.push(env[key]);
+    for (const key of envKeys) {
+      try {
+        values.push(env[key]);
+      } catch {
+        // Inaccessible env entries cannot be used as scrubbing secrets.
+      }
+    }
   }
   if (Array.isArray(extra)) values.push(...extra);
   else values.push(extra);
@@ -940,6 +1043,161 @@ export function createMcpServer(options = {}) {
     }
   };
 
+  const runExecutionTool = async (toolName, action, args) => {
+    const requestId = args.request_id;
+    const validation = validateDecisionExecutionInput(
+      {
+        summary: args.summary,
+        executionId: args.execution_id,
+        reportedBy: args.reported_by,
+      },
+      activeSecrets(),
+    );
+    if (!validation.ok) {
+      const field = validation.error.startsWith('summary')
+        ? 'summary'
+        : validation.error.startsWith('reported_by')
+          ? 'reported_by'
+          : 'execution_id';
+      return {
+        ...invalidToolArguments(toolName, [
+          { path: `arguments.${field}`, why: validation.error },
+        ]),
+        request_id: requestId,
+        message: validation.error,
+      };
+    }
+    const storePath = path.resolve(
+      args.store_path ?? serverOptions.storePath ?? DEFAULT_STORE_PATH,
+    );
+    if (args.dry_run === true) {
+      try {
+        const preview = await updateDecisionExecution({
+          client: null,
+          storePath,
+          requestId,
+          action,
+          summary: args.summary,
+          executionId: args.execution_id,
+          reportedBy: args.reported_by,
+          dryRun: true,
+          now: clock,
+          secrets: activeSecrets(),
+        });
+        return { tool: toolName, ...preview };
+      } catch (error) {
+        return {
+          ok: false,
+          code: 'STORE_ERROR',
+          tool: toolName,
+          request_id: requestId,
+          message: scrubText(
+            error?.message ?? 'decision store error',
+            activeSecrets(),
+          ).split(/\r?\n/)[0],
+        };
+      }
+    }
+
+    const baseSecrets = activeSecrets();
+    let config = null;
+    try {
+      config =
+        configuredConfig ??
+        loadConfig({
+          env,
+          envFile: serverOptions.envFile,
+          requireWebhook: false,
+        });
+      rememberConfig(config);
+    } catch (error) {
+      if (!serverOptions.client) {
+        return {
+          ok: false,
+          code: 'CONFIG_ERROR',
+          tool: toolName,
+          request_id: requestId,
+          message: scrubText(
+            error?.message ?? 'configuration error',
+            baseSecrets,
+          ).split(/\r?\n/)[0],
+        };
+      }
+    }
+
+    const secrets = activeSecrets();
+    let client;
+    try {
+      const sdk = serverOptions.sdk ?? (await loadSdk());
+      client = serverOptions.client ?? createFeishuClient(sdk, config);
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'CHANNEL_INIT_ERROR',
+        tool: toolName,
+        request_id: requestId,
+        message: scrubText(
+          error?.message ?? 'channel initialization failed',
+          secrets,
+        ).split(/\r?\n/)[0],
+      };
+    }
+
+    try {
+      const result = await updateDecisionExecution({
+        client,
+        storePath,
+        requestId,
+        action,
+        summary: args.summary,
+        executionId: args.execution_id,
+        reportedBy: args.reported_by,
+        dryRun: false,
+        now: clock,
+        secrets,
+      });
+      if (typeof result?.patch_error === 'string') {
+        result.patch_error = scrubText(result.patch_error, secrets).split(
+          /\r?\n/,
+        )[0];
+      }
+      return { tool: toolName, ...result };
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'STORE_ERROR',
+        tool: toolName,
+        request_id: requestId,
+        message: scrubText(
+          error?.message ?? 'decision execution update failed',
+          secrets,
+        ).split(/\r?\n/)[0],
+      };
+    }
+  };
+
+  const runStatusTool = async (args) => {
+    const requestId = args.request_id;
+    const storePath = path.resolve(
+      args.store_path ?? serverOptions.storePath ?? DEFAULT_STORE_PATH,
+    );
+    try {
+      const result = getDecisionStatus({ storePath, requestId, now: clock });
+      return { tool: 'get_decision_status', ...result };
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'STORE_ERROR',
+        tool: 'get_decision_status',
+        request_id: requestId,
+        message: scrubText(
+          error?.message ?? 'decision store error',
+          activeSecrets(),
+        ).split(/\r?\n/)[0],
+      };
+    }
+  };
+
   const toolHandlers = {
     list_decision_templates: async () => listTemplatesPayload(),
     get_decision_template_schema: async (args) => getTemplateSchema(args),
@@ -949,6 +1207,11 @@ export function createMcpServer(options = {}) {
       runLifecycleTool('invalidate_decision_card', 'invalidate', args),
     cancel_decision_card: async (args) =>
       runLifecycleTool('cancel_decision_card', 'cancel', args),
+    mark_decision_applied: async (args) =>
+      runExecutionTool('mark_decision_applied', 'apply', args),
+    mark_decision_failed: async (args) =>
+      runExecutionTool('mark_decision_failed', 'fail', args),
+    get_decision_status: async (args) => runStatusTool(args),
   };
 
   const rawHandleMessage = async (message) => {
@@ -1006,7 +1269,7 @@ export function createMcpServer(options = {}) {
             version: MCP_SERVER_VERSION,
           },
           instructions:
-            'Call list_decision_templates/get_decision_template_schema/get_ui_blocks_schema before send_decision_card. Use template "pr-review" for PR Review cards, dry_run:true for credential-free previews, and retry with the return of MISSING_REQUIRED_EVIDENCE. Default allow_input is false. Use invalidate_decision_card / cancel_decision_card to lock superseded or withdrawn pending decisions.',
+            'Call list_decision_templates/get_decision_template_schema/get_ui_blocks_schema before send_decision_card. Use template "pr-review" for PR Review cards, dry_run:true for credential-free previews, and retry with the return of MISSING_REQUIRED_EVIDENCE. Default allow_input is false. Use invalidate_decision_card / cancel_decision_card to lock superseded or withdrawn pending decisions. A resolved decision is not execution success: use mark_decision_applied / mark_decision_failed to record the applied/failed execution receipt (idempotent with execution_id, dry_run:true previews without credentials), and get_decision_status for pure-read status.',
         },
       };
     }
@@ -1038,16 +1301,45 @@ export function createMcpServer(options = {}) {
       if (!isPlainObject(args)) {
         return rpcError(id, -32602, 'Invalid params: arguments must be an object');
       }
-      const argErrors = validateSchema(tool.inputSchema, args, 'arguments', []);
+      let schemaArgs = args;
+      if (
+        tool.name === 'mark_decision_applied' ||
+        tool.name === 'mark_decision_failed'
+      ) {
+        const scrubForSchema = (value) =>
+          typeof value === 'string'
+            ? redactSensitiveText(scrubText(value, activeSecrets()))
+            : value;
+        const summary = scrubForSchema(args.summary);
+        const reportedBy = scrubForSchema(args.reported_by);
+        if (summary !== args.summary || reportedBy !== args.reported_by) {
+          schemaArgs = { ...args };
+          if (Object.prototype.hasOwnProperty.call(args, 'summary')) {
+            schemaArgs.summary = summary;
+          }
+          if (Object.prototype.hasOwnProperty.call(args, 'reported_by')) {
+            schemaArgs.reported_by = reportedBy;
+          }
+        }
+      }
+      const argErrors = validateSchema(tool.inputSchema, schemaArgs, 'arguments', []);
       if (argErrors.length > 0) {
+        const invalid = invalidToolArguments(tool.name, argErrors);
+        if (
+          tool.name === 'mark_decision_applied' ||
+          tool.name === 'mark_decision_failed' ||
+          tool.name === 'get_decision_status'
+        ) {
+          if (typeof args.request_id === 'string') {
+            invalid.request_id = args.request_id;
+          }
+          invalid.message = 'Invalid tool arguments.';
+        }
         return {
           jsonrpc: '2.0',
           id,
           result: toolResult(
-            sanitizeToolPayload(
-              invalidToolArguments(tool.name, argErrors),
-              true,
-            ),
+            sanitizeToolPayload(invalid, true),
             true,
           ),
         };

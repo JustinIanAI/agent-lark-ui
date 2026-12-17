@@ -21,9 +21,11 @@ import {
   SUPPORTED_PROTOCOLS,
 } from './hitl-protocol.mjs';
 import {
+  renderAppliedDecisionCard,
   renderCancelledDecisionCard,
   renderDecisionCard,
   renderExpiredDecisionCard,
+  renderFailedDecisionCard,
   renderInvalidatedDecisionCard,
   renderProcessingDecisionCard,
   renderResolvedDecisionCard,
@@ -154,6 +156,42 @@ function cancelledResponse(record, content, at) {
         reason: record.cancelled_reason ?? '该决策已取消',
         at: record.cancelled_at ?? at,
       }),
+    ),
+  };
+}
+
+function receiptInfoForRecord(record, fallbackAt) {
+  const execution =
+    record?.execution && typeof record.execution === 'object'
+      ? record.execution
+      : {};
+  return {
+    ...execution,
+    choice_label: record?.resolution?.choice_label ?? null,
+    at: execution.reported_at ?? fallbackAt,
+  };
+}
+
+function appliedResponse(record, content, fallbackAt) {
+  return {
+    toast: { type: 'warning', content },
+    card: rawCard(
+      renderAppliedDecisionCard(
+        record.request,
+        receiptInfoForRecord(record, fallbackAt),
+      ),
+    ),
+  };
+}
+
+function failedResponse(record, content, fallbackAt) {
+  return {
+    toast: { type: 'warning', content },
+    card: rawCard(
+      renderFailedDecisionCard(
+        record.request,
+        receiptInfoForRecord(record, fallbackAt),
+      ),
     ),
   };
 }
@@ -324,6 +362,22 @@ export function createCardActionHandler({
             at: record.cancelled_at,
           }),
         );
+      } else if (record?.status === 'applied') {
+        await safePatch(
+          messageId,
+          renderAppliedDecisionCard(
+            record.request,
+            receiptInfoForRecord(record, resolution.resolved_at),
+          ),
+        );
+      } else if (record?.status === 'failed') {
+        await safePatch(
+          messageId,
+          renderFailedDecisionCard(
+            record.request,
+            receiptInfoForRecord(record, resolution.resolved_at),
+          ),
+        );
       }
       return;
     }
@@ -395,6 +449,16 @@ export function createCardActionHandler({
         event_id: eventId || null,
       });
       return toast('error', '该决策不存在或已失效');
+    }
+
+    // Receipt states are terminal and locked: return the matching receipt
+    // card before dedupe registration so repeated clicks never pollute the
+    // dedupe cache, write to the store or forward a webhook.
+    if (record.status === 'applied') {
+      return appliedResponse(record, '该决策已执行', now());
+    }
+    if (record.status === 'failed') {
+      return failedResponse(record, '该决策执行失败', now());
     }
 
     let duplicate = false;
@@ -529,6 +593,12 @@ export function createCardActionHandler({
       }
       if (begun.reason === 'cancelled' && begun.record) {
         return cancelledResponse(begun.record, '该决策已取消', triggeredAt);
+      }
+      if (begun.reason === 'already_applied' && begun.record) {
+        return appliedResponse(begun.record, '该决策已执行', triggeredAt);
+      }
+      if (begun.reason === 'already_failed' && begun.record) {
+        return failedResponse(begun.record, '该决策执行失败', triggeredAt);
       }
       return toast('error', '该决策不存在或已失效');
     }

@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 
 import { BLOCKS_SCHEMA } from '../src/blocks.mjs';
 import { getTemplate } from '../src/index.mjs';
+import { HitlRequestStore } from '../src/hitl-store.mjs';
+import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
 import {
   MCP_SERVER_NAME,
   MCP_TOOLS,
@@ -106,10 +108,13 @@ test('MCP server handles initialize, notifications, ping and tools/list', async 
   const names = listed.result.tools.map((tool) => tool.name).sort();
   assert.deepEqual(names, [
     'cancel_decision_card',
+    'get_decision_status',
     'get_decision_template_schema',
     'get_ui_blocks_schema',
     'invalidate_decision_card',
     'list_decision_templates',
+    'mark_decision_applied',
+    'mark_decision_failed',
     'send_decision_card',
   ]);
   assert.deepEqual(
@@ -482,6 +487,367 @@ test('MCP bin is wired in package metadata and works over real stdio', () => {
   assert.equal(responses.length, 3);
   assert.equal(responses[0].result.serverInfo.name, MCP_SERVER_NAME);
   assert.deepEqual(responses[1].result, {});
-  assert.equal(responses[2].result.tools.length, 6);
+  assert.equal(responses[2].result.tools.length, 9);
   assert.equal(/\n\s+at\s/.test(result.stderr), false);
+});
+
+function makeReceiptRequest(id) {
+  return normalizeDecisionRequest({
+    request_id: id,
+    source_bot: 'router',
+    kind: 'approval',
+    title: 'MCP execution receipt test',
+    summary: 'Verify MCP receipt tools.',
+  });
+}
+
+function seedResolvedStore(t, id = 'req_mcp_receipt') {
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'store.json');
+  const store = new HitlRequestStore({
+    filePath: storePath,
+    now: () => new Date('2026-12-17T12:00:00.000Z'),
+  });
+  store.register(makeReceiptRequest(id), {
+    message_id: `om_${id}`,
+    chat_id: 'oc_mcp_receipt',
+  });
+  store.resolve(id, {
+    choice_id: 'approve',
+    choice_label: '批准',
+    operator_id: 'ou_mcp_operator',
+    resolved_at: '2026-12-17T11:59:00.000Z',
+    event_id: 'evt_mcp_seed',
+  });
+  return { dir, storePath, id };
+}
+
+function snapshotDir(dir) {
+  const out = [];
+  const walk = (current) => {
+    for (const name of fs.readdirSync(current).sort()) {
+      const full = path.join(current, name);
+      const stat = fs.statSync(full);
+      if (stat.isDirectory()) walk(full);
+      else {
+        out.push({
+          rel: path.relative(dir, full),
+          ino: stat.ino,
+          mtimeMs: stat.mtimeMs,
+          content: fs.readFileSync(full, 'utf8'),
+        });
+      }
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+function mockPatchClient() {
+  const calls = [];
+  return {
+    calls,
+    client: {
+      im: {
+        message: {
+          patch: async (args) => {
+            calls.push(args);
+            return { code: 0 };
+          },
+        },
+      },
+    },
+  };
+}
+
+test('S2-T6.1 MCP registers 9 tools with strict receipt schemas and updated instructions', async () => {
+  const server = createMcpServer({ env: {} });
+  const listed = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/list',
+  });
+  assert.equal(listed.result.tools.length, 9);
+  const byName = new Map(listed.result.tools.map((tool) => [tool.name, tool]));
+  for (const name of ['mark_decision_applied', 'mark_decision_failed']) {
+    const tool = byName.get(name);
+    assert.ok(tool, name);
+    assert.equal(tool.inputSchema.additionalProperties, false);
+    assert.deepEqual(tool.inputSchema.required, ['request_id']);
+    for (const key of [
+      'request_id',
+      'summary',
+      'execution_id',
+      'reported_by',
+      'store_path',
+      'dry_run',
+    ]) {
+      assert.ok(tool.inputSchema.properties[key], `${name}.${key}`);
+    }
+    assert.equal(tool.inputSchema.properties.dry_run.type, 'boolean');
+  }
+  const statusTool = byName.get('get_decision_status');
+  assert.ok(statusTool);
+  assert.equal(statusTool.inputSchema.additionalProperties, false);
+  assert.deepEqual(statusTool.inputSchema.required, ['request_id']);
+  assert.deepEqual(Object.keys(statusTool.inputSchema.properties).sort(), [
+    'request_id',
+    'store_path',
+  ]);
+
+  const init = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'initialize',
+  });
+  const instructions = init.result.instructions;
+  assert.match(instructions, /mark_decision_applied/);
+  assert.match(instructions, /mark_decision_failed/);
+  assert.match(instructions, /get_decision_status/);
+  assert.match(instructions, /not execution success/i);
+});
+
+test('S2-T6.1 MCP mark receipt tools transition, patch idempotently and map conflicts', async (t) => {
+  const { storePath, id } = seedResolvedStore(t);
+  const { client, calls } = mockPatchClient();
+  const server = createMcpServer({
+    env: { LARK_APP_ID: 'app_test', LARK_APP_SECRET: 'secret_test' },
+    client,
+    storePath,
+    now: () => '2026-12-17T12:00:00.000Z',
+  });
+
+  const applied = await callTool(server, 1, 'mark_decision_applied', {
+    request_id: id,
+    summary: '部署完成',
+    execution_id: 'exec-mcp-1',
+    reported_by: 'ci-bot',
+  });
+  assert.equal(applied.result.isError, false);
+  assert.equal(applied.payload.ok, true);
+  assert.equal(applied.payload.action, 'apply');
+  assert.equal(applied.payload.request_id, id);
+  assert.equal(applied.payload.status, 'applied');
+  assert.equal(applied.payload.patched, true);
+  assert.equal(applied.payload.execution.outcome, 'applied');
+  assert.equal(applied.payload.execution.summary, '部署完成');
+  assert.equal(applied.payload.execution.execution_id, 'exec-mcp-1');
+  assert.equal(applied.payload.execution.reported_by, 'ci-bot');
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].data.content, /已执行/);
+  const stored = new HitlRequestStore({ filePath: storePath }).get(id);
+  assert.equal(stored.status, 'applied');
+  assert.equal(stored.execution.card_patched_at, '2026-12-17T12:00:00.000Z');
+
+  const replay = await callTool(server, 2, 'mark_decision_applied', {
+    request_id: id,
+    summary: '部署完成',
+    execution_id: 'exec-mcp-1',
+    reported_by: 'ci-bot',
+  });
+  assert.equal(replay.result.isError, false);
+  assert.equal(replay.payload.ok, true);
+  assert.equal(replay.payload.idempotent, true);
+  assert.equal(replay.payload.already, true);
+  assert.equal(replay.payload.patched, false);
+  assert.equal(calls.length, 1);
+
+  const conflict = await callTool(server, 3, 'mark_decision_applied', {
+    request_id: id,
+    execution_id: 'exec-mcp-2',
+  });
+  assert.equal(conflict.result.isError, true);
+  assert.equal(conflict.payload.ok, false);
+  assert.equal(conflict.payload.code, 'EXECUTION_CONFLICT');
+  assert.equal(conflict.payload.tool, 'mark_decision_applied');
+  assert.equal(conflict.payload.request_id, id);
+
+  const opposite = await callTool(server, 4, 'mark_decision_failed', {
+    request_id: id,
+    summary: 'would fail',
+  });
+  assert.equal(opposite.result.isError, true);
+  assert.equal(opposite.payload.code, 'ALREADY_APPLIED');
+  assert.equal(opposite.payload.tool, 'mark_decision_failed');
+
+  const missing = await callTool(server, 5, 'mark_decision_failed', {
+    request_id: 'req_missing',
+  });
+  assert.equal(missing.result.isError, true);
+  assert.equal(missing.payload.code, 'NOT_FOUND');
+
+  const pendingDir = tmpDir(t);
+  const pendingPath = path.join(pendingDir, 'store.json');
+  const pendingStore = new HitlRequestStore({ filePath: pendingPath });
+  pendingStore.register(makeReceiptRequest('req_mcp_pending'), {
+    message_id: 'om_pending',
+    chat_id: 'oc_mcp_receipt',
+  });
+  const pendingServer = createMcpServer({
+    env: { LARK_APP_ID: 'app_test', LARK_APP_SECRET: 'secret_test' },
+    client,
+    storePath: pendingPath,
+    now: () => '2026-12-17T12:00:00.000Z',
+  });
+  const pending = await callTool(pendingServer, 6, 'mark_decision_applied', {
+    request_id: 'req_mcp_pending',
+  });
+  assert.equal(pending.result.isError, true);
+  assert.equal(pending.payload.code, 'NOT_RESOLVED');
+  assert.equal(pending.payload.status, 'pending');
+});
+
+test('S2-T6.1 MCP mark tools reject invalid args, support credential-free dry_run and scrub secrets', async (t) => {
+  const { dir, storePath, id } = seedResolvedStore(t);
+  const invalidServer = createMcpServer({ env: {}, storePath });
+  for (const [label, name, args] of [
+    ['missing request_id', 'mark_decision_applied', {}],
+    ['extra key', 'mark_decision_applied', { request_id: id, extra: true }],
+    ['bad request_id', 'mark_decision_failed', { request_id: '!bad!' }],
+    ['wrong dry_run type', 'mark_decision_applied', { request_id: id, dry_run: 'true' }],
+    ['blank summary', 'mark_decision_applied', { request_id: id, summary: '   ' }],
+    ['control summary', 'mark_decision_failed', { request_id: id, summary: 'a\u0001b' }],
+    ['bad execution_id', 'mark_decision_applied', { request_id: id, execution_id: 'bad id!' }],
+    ['too long reported_by', 'mark_decision_applied', { request_id: id, reported_by: 'x'.repeat(129) }],
+    ['extra status key', 'get_decision_status', { request_id: id, extra: true }],
+  ]) {
+    const called = await callTool(invalidServer, 1, name, args);
+    assert.equal(called.result.isError, true, label);
+    assert.equal(called.payload.ok, false, label);
+    assert.equal(called.payload.code, 'INVALID_TOOL_ARGUMENTS', label);
+  }
+
+  const options = { env: {}, storePath };
+  Object.defineProperty(options, 'sdk', {
+    enumerable: true,
+    get() {
+      throw new Error('sdk should not be loaded for dry_run');
+    },
+  });
+  const dryServer = createMcpServer(options);
+  const preview = await callTool(dryServer, 1, 'mark_decision_applied', {
+    request_id: id,
+    summary: 'dry run summary',
+    execution_id: 'exec-dry',
+    reported_by: 'dry-bot',
+    dry_run: true,
+  });
+  assert.equal(preview.result.isError, false);
+  assert.equal(preview.payload.ok, true);
+  assert.equal(preview.payload.dry_run, true);
+  assert.equal(preview.payload.action, 'apply');
+  assert.equal(preview.payload.status, 'applied');
+  assert.equal(preview.payload.card.header.template, 'green');
+  assert.match(JSON.stringify(preview.payload.card), /已执行/);
+  assert.equal(new HitlRequestStore({ filePath: storePath }).get(id).status, 'resolved');
+
+  const secret = 'mcp-receipt-secret-123';
+  const failingClient = {
+    im: {
+      message: {
+        patch: async () => {
+          throw new Error(`patch failed ${secret}\n    at stack (/tmp/stack.mjs:1:1)`);
+        },
+      },
+    },
+  };
+  const secretServer = createMcpServer({
+    env: { LARK_APP_ID: 'app_test', LARK_APP_SECRET: secret },
+    client: failingClient,
+    storePath,
+    now: () => '2026-12-17T12:00:00.000Z',
+  });
+  const marked = await callTool(secretServer, 2, 'mark_decision_failed', {
+    request_id: id,
+    summary: `failed because ${secret}`,
+    reported_by: `bot ${secret}`,
+  });
+  assert.equal(marked.result.isError, false);
+  assert.equal(marked.payload.ok, true);
+  assert.equal(marked.payload.status, 'failed');
+  assert.equal(marked.payload.patched, false);
+  assert.match(marked.payload.patch_error, /\[REDACTED\]/);
+  assert.equal(marked.payload.patch_error.includes('\n'), false);
+  assert.equal(JSON.stringify(marked.response).includes(secret), false);
+  const rawStore = snapshotDir(dir).map((entry) => entry.content).join('\n');
+  assert.equal(rawStore.includes(secret), false);
+  const stored = new HitlRequestStore({ filePath: storePath }).get(id);
+  assert.equal(stored.status, 'failed');
+  assert.match(stored.execution.summary, /\[REDACTED\]/);
+  assert.match(stored.execution.reported_by, /\[REDACTED\]/);
+  assert.equal(stored.execution.card_patched_at, null);
+  assert.match(stored.execution.card_patch_error, /\[REDACTED\]/);
+});
+
+test('S2-T6.1 MCP get_decision_status is pure-read zero-write and credential/network free', async (t) => {
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'store.json');
+  const store = new HitlRequestStore({
+    filePath: storePath,
+    now: () => new Date('2026-12-17T12:00:00.000Z'),
+  });
+  store.register(makeReceiptRequest('req_mcp_status'), {
+    message_id: 'om_status',
+    chat_id: 'oc_mcp_status',
+  });
+  store.resolve('req_mcp_status', {
+    choice_id: 'approve',
+    choice_label: '批准',
+    operator_id: 'ou_mcp_operator',
+    resolved_at: '2026-12-17T11:59:00.000Z',
+    event_id: 'evt_mcp_status',
+  });
+  assert.equal(
+    store.recordExecution('req_mcp_status', {
+      outcome: 'applied',
+      summary: 'done',
+      execution_id: 'exec-status-1',
+      reported_by: 'status-bot',
+      now: '2026-12-17T12:00:00.000Z',
+    }).ok,
+    true,
+  );
+  const before = snapshotDir(dir);
+  const options = { env: {}, storePath };
+  Object.defineProperty(options, 'sdk', {
+    enumerable: true,
+    get() {
+      throw new Error('sdk should not be loaded for status');
+    },
+  });
+  const server = createMcpServer(options);
+  const found = await callTool(server, 1, 'get_decision_status', {
+    request_id: 'req_mcp_status',
+  });
+  assert.equal(found.result.isError, false);
+  assert.equal(found.payload.ok, true);
+  assert.equal(found.payload.found, true);
+  assert.equal(found.payload.request_id, 'req_mcp_status');
+  assert.equal(found.payload.status, 'applied');
+  assert.equal(found.payload.decision_resolved, true);
+  assert.equal(found.payload.execution.outcome, 'applied');
+  assert.equal(found.payload.execution.execution_id, 'exec-status-1');
+  assert.equal(found.payload.message_id, 'om_status');
+  assert.equal(found.payload.chat_id, 'oc_mcp_status');
+  assert.deepEqual(snapshotDir(dir), before);
+
+  const missing = await callTool(server, 2, 'get_decision_status', {
+    request_id: 'req_mcp_no_such',
+  });
+  assert.equal(missing.result.isError, true);
+  assert.equal(missing.payload.ok, false);
+  assert.equal(missing.payload.code, 'NOT_FOUND');
+  assert.equal(missing.payload.tool, 'get_decision_status');
+  assert.equal(missing.payload.request_id, 'req_mcp_no_such');
+  assert.equal(typeof missing.payload.message, 'string');
+  assert.deepEqual(snapshotDir(dir), before);
+
+  const emptyDir = tmpDir(t);
+  const emptyPath = path.join(emptyDir, 'empty-store.json');
+  const emptyServer = createMcpServer({ env: {}, storePath: emptyPath });
+  const empty = await callTool(emptyServer, 3, 'get_decision_status', {
+    request_id: 'req_missing',
+  });
+  assert.equal(empty.payload.code, 'NOT_FOUND');
+  assert.deepEqual(fs.readdirSync(emptyDir), []);
 });

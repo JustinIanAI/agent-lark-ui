@@ -20,13 +20,15 @@ Progressive disclosure index: read only the reference for the task at hand.
 - **CLI**: `node bin/agent-lark-send.mjs --template pr-review --schema` prints the
   template schema; `--blocks-schema` prints the safe blocks catalog. Compile
   with `--template pr-review --request input.json --dry-run --json`, then
-  optionally `--chat-id oc_...` to send. Lock stale decisions with
-  `--invalidate <request_id>` / `--cancel <request_id>` (plus optional `--reason`).
-- **Local MCP (stdio)**: `agent-lark-mcp` or
-  `node bin/agent-lark-mcp.mjs`. Tools: `list_decision_templates`,
-  `get_decision_template_schema`, `get_ui_blocks_schema`, `send_decision_card`,
-  `invalidate_decision_card`, `cancel_decision_card`.
-  Always call `send_decision_card` with `dry_run: true` before a live send.
+  optionally `--chat-id oc_...` to send. Lock stale pending decisions with
+  `--invalidate <request_id>` / `--cancel <request_id>` (optional `--reason`);
+  record outcomes with `--apply <id>` / `--fail <id>` (`--summary`,
+  `--execution-id`, `--reported-by`) and query with pure-read `--status <id>`.
+- **Local MCP (stdio)**: `agent-lark-mcp` or `node bin/agent-lark-mcp.mjs`.
+  Tools: `list_decision_templates`, `get_decision_template_schema`,
+  `get_ui_blocks_schema`, `send_decision_card`, `invalidate_decision_card`,
+  `cancel_decision_card`, `mark_decision_applied`, `mark_decision_failed`,
+  `get_decision_status`. Call `send_decision_card` with `dry_run: true` before any live send.
 
 ## Guardrails
 
@@ -37,14 +39,12 @@ Progressive disclosure index: read only the reference for the task at hand.
 - Raw `agent_hitl_v1` requests keep protocol compatibility; `allow_input`
   defaults to `false` (plain one-click callbacks on mobile), set it `true`
   only when a deliberate free-text/input control is needed.
-- Missing template names return structured `UNKNOWN_TEMPLATE` plus
-  available templates.
-- Live sends need Feishu credentials in env; `dry_run: true` needs none.
-- Errors, logs, and tool output never include app secrets or webhook URLs.
-
+- Missing templates return structured `UNKNOWN_TEMPLATE` plus available templates.
+- `resolved` is not execution success: report actual outcomes with
+  `mark_decision_applied` / `mark_decision_failed` (or CLI `--apply` /
+  `--fail`); conflicting `execution_id` returns `EXECUTION_CONFLICT`.
+- Live sends/receipts need Feishu credentials; `dry_run: true` needs none;
+  errors/logs never include app secrets or webhook URLs.
 ## References
 
-- `references/pr-review.json`: runtime-generated schema for the built-in
-  `pr-review` template (drift-locked by `test/skill-drift.test.mjs`).
-- `references/blocks-schema.json`: runtime-generated safe blocks JSON Schema
-  (drift-locked by `test/skill-drift.test.mjs`).
+- `references/pr-review.json` / `references/blocks-schema.json`: runtime generated, drift-locked by `test/skill-drift.test.mjs`.

@@ -1,7 +1,7 @@
 # 05 — Quality & Verification Evidence
 
 - **Feature**: `tri-state-receipt-and-per-request-store`
-- **Status**: Phase 0 spec-anchor evidence captured (Round 1 F1–F10, Round 2 R2-F1..R2-F5, and final 2 Round 3 edges closed); Slice 1 implementation evidence **CAPTURED**; Slice 2 implementation evidence **PENDING_EXECUTION**
+- **Status**: Phase 0 spec-anchor evidence captured (Round 1 F1–F10, Round 2 R2-F1..R2-F5, and final 2 Round 3 edges closed); Slice 1 implementation evidence **CAPTURED**; PR #4 Codex Round 1 closure R4-F1/R4-F2 **CAPTURED**; Slice 2 implementation evidence **PENDING_EXECUTION**
 - **Branch**: `feat/tri-state-receipt-per-request-store-spec`
 - **Base**: `ffb251f80716eb9cbd67b5674bf31ce92fcb1eaf` (`v0.6.0`)
 - **Date**: 2026-12-17
@@ -218,6 +218,57 @@ in this worktree against the committed tree.
   `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`
   unchanged; no live daemon, original repo, workflow, registry, or external
   service side effects.
+
+### Slice 1 PR #4 — Codex Round 1 closure (`R4-F1`, `R4-F2`) — HEAD `a3af4b937f37e2961466b024bea0c617e84bc111`
+
+Codex Round 1 reviewed exact head `2d6241d2460ecefd1ea2f5168bf6dd32b7c074a2`
+(`#issuecomment-7802067468`) and raised two P1 fail-closed findings, both
+closed via TDD red→green in commit
+`a3af4b937f37e2961466b024bea0c617e84bc111`:
+
+- **R4-F1 — hash-validated crash cleanup before any unlink.** `#cleanupCompactedLeftovers`
+  now passes `expectedHash` (the filename group hash) into `#parseRevisionText`
+  for the highest revision, verifies the full tombstone envelope and
+  `sha256(record.request_id) === groupHash`, then validates every lower group
+  member (same hash + same `request_id`) before collecting/unlinking any old
+  revision. Corrupt or hash-mismatched highest file throws `HitlStoreError`
+  `/corrupt/i` with zero deletions.
+  - Regression test `R4-F1 crash cleanup validates tombstone filename hash before unlinking valid lower revisions`:
+    valid `r000001` for `req_victim` + crafted `r000002` with
+    `record.request_id:"different_request"` and `status:"compacted"` →
+    `cancel("req_victim")` throws `corrupt`; `r000001` still exists with
+    byte-identical content, same inode and same mtime; crafted `r000002` remains.
+    (Verified RED before fix: lower revision deleted.)
+- **R4-F2 — legacy migration rev 1 post-link highest-revision re-scan.**
+  `#migrateWritePath` now publishes rev 1 through the unified
+  `#publishRevision(requestId, 1, record, stampMs)` path (temp + `linkSync` CAS
+  + mandatory post-link highest-revision/tombstone re-scan). On domination
+  migration fails closed with
+  `{ ok: false, reason: 'compacted' | 'revision_conflict', imported, skipped, legacy_found: true }`,
+  does not increment `imported`, leaves the tombstone intact, and writes no
+  `.migration-v2.json` success marker.
+  - Regression test `R4-F2 migration rev1 post-link re-scan fails closed when a higher tombstone dominates`:
+    injects a valid `r000002` `compacted` tombstone via `fs.linkSync` hook right
+    before migration links `r000001` → `migrate()` returns `{ok:false,
+    reason:'compacted', imported:0, ...}`, never `ok:true`/`imported:1`;
+    tombstone file intact (`revision:2`, `status:'compacted'`, matching
+    `req_legacy_dominated`); no `.migration-v2.json` marker; legacy file bytes
+    unchanged; reader `get` returns `null`. (Verified RED before fix:
+    `{ok:true, imported:1}`.)
+- **Round 1 verification (measured on `a3af4b9`):**
+  - `npm test`: `tests 509`, `pass 509`, `fail 0` (exit 0; 507 prior + 2 new
+    regression tests).
+  - `npm run check:leaks`: `check:leaks passed: 100 files scanned, 100 tracked, 0 findings`.
+  - `npm pack --dry-run --json`: `52` files, `0` entries under `specs/`.
+  - `loopx-flow doctor`: exit 0 (same non-blocking environment/branch-protection warnings).
+  - `loopx-flow pre-review --l0-only --json`: exit 0, `ok: true`,
+    `status: "passed"`, `violations: []`.
+  - `~/.loopx/registry.global.json` SHA-256 unchanged:
+    `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`.
+  - Changed files for Round 1: `src/hitl-store.mjs`,
+    `test/hitl-store-v2.test.mjs`, `docs/protocol.md`, `CHANGELOG.md`, this
+    evidence file; frozen `01`–`04` and files outside Slice 1 scope untouched.
+    Final PR head after this evidence commit is reported in `worker_done`.
 
 ## 3. Slice 2 — planned verification evidence (NOT_RUN)
 

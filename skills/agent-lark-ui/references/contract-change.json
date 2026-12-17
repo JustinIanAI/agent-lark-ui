@@ -1,0 +1,266 @@
+{
+  "template": "contract-change",
+  "schema_version": "1.0",
+  "json_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://agent-lark-ui.dev/schemas/contract-change-v1.json",
+    "title": "agent-lark-ui contract-change template input",
+    "description": "Contract Change / Gate 1 approval template for PRD v2 high-frequency scene approval. Required evidence: request_id, source_bot (or source_agent), contract { project, feature, title, revision, path?, url? }, locked_decisions and scope_impact. Defaults to approval buttons [approve_contract, revise_contract, reject_contract] and allow_input=false.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "request_id",
+      "contract",
+      "locked_decisions",
+      "scope_impact"
+    ],
+    "anyOf": [
+      {
+        "required": [
+          "source_bot"
+        ]
+      },
+      {
+        "required": [
+          "source_agent"
+        ]
+      }
+    ],
+    "properties": {
+      "request_id": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      },
+      "source_bot": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "source_agent": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "description": "Alias for source_bot."
+      },
+      "goal_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "item_id": {
+        "type": [
+          "string",
+          "number",
+          "null"
+        ]
+      },
+      "contract": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "project",
+          "feature",
+          "title",
+          "revision"
+        ],
+        "properties": {
+          "project": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$"
+          },
+          "feature": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{7,64}$"
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400,
+            "description": "Optional single-line repository path."
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 2000
+          }
+        }
+      },
+      "locked_decisions": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4000,
+        "description": "Summary of locked decisions; used as request.summary."
+      },
+      "scope_impact": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000,
+        "description": "Scope boundaries plus breaking and non-breaking impact."
+      },
+      "breaking_changes": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "risks": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "rollback_notes": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000
+      },
+      "evidence_markdown": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 20000,
+        "description": "Rendered inside a collapsed collapsible block."
+      },
+      "images": {
+        "type": "array",
+        "maxItems": 5,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "img_key"
+          ],
+          "properties": {
+            "img_key": {
+              "type": "string",
+              "pattern": "^img_[A-Za-z0-9._-]{1,252}$",
+              "maxLength": 256
+            },
+            "alt": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        }
+      },
+      "tables": {
+        "type": "array",
+        "maxItems": 3,
+        "items": {
+          "type": "object"
+        }
+      },
+      "options": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 4,
+        "default": [
+          {
+            "id": "approve_contract",
+            "label": "✅ 批准契约",
+            "style": "primary"
+          },
+          {
+            "id": "revise_contract",
+            "label": "✏️ 退回修订",
+            "style": "default"
+          },
+          {
+            "id": "reject_contract",
+            "label": "❌ 拒绝契约",
+            "style": "danger"
+          }
+        ],
+        "description": "Optional approval options following agent_hitl_v1 rules. Omit options to use the default three buttons [approve_contract, revise_contract, reject_contract]; explicit invalid options fail closed. allow_input defaults to false.",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "label"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "style": {
+              "enum": [
+                "primary",
+                "danger",
+                "default"
+              ]
+            },
+            "payload": {},
+            "description": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            },
+            "button_label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            }
+          }
+        }
+      },
+      "urgency": {
+        "enum": [
+          "normal",
+          "warning",
+          "critical"
+        ]
+      },
+      "expires_at": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "allow_input": {
+        "type": "boolean",
+        "default": false,
+        "description": "Defaults to false (one-click mobile approval buttons); true opts into the remark form on desktop."
+      }
+    }
+  },
+  "minimal_example": {
+    "request_id": "req_contract_change_example_001",
+    "source_bot": "contract-writer",
+    "contract": {
+      "project": "JustinIanAI/agent-lark-ui",
+      "feature": "scene-templates",
+      "title": "Add built-in contract-change and tech-decision scene templates",
+      "revision": "d8d084a62e7bf0ece7abfc5db5d431bb2ee2c9e7b6b1b06966e579090c11c0c4",
+      "path": "specs/features/scene-templates-and-external-loader/04-contract.md",
+      "url": "https://github.com/JustinIanAI/agent-lark-ui/blob/main/specs/features/scene-templates-and-external-loader/04-contract.md"
+    },
+    "locked_decisions": "Adopt the frozen Slice 1 capsule contract: built-in scene templates, shared domain-separated sanitizer, and unchanged agent_hitl_v1 protocol semantics.",
+    "scope_impact": "Adds built-in templates and template discovery/schema integration. Existing pr-review behavior and protocol fields remain backward compatible.",
+    "rollback_notes": "Revert the Slice 1 template registration and docs commit; no store migration is required."
+  }
+}

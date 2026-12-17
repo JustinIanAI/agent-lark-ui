@@ -2,9 +2,12 @@
 
 - **Feature**: `scene-templates-and-external-loader`
 - **Status**: Phase 0 spec-anchor evidence captured (Round 3 exact-head review
-  revision committed) — DRAFT contract pending human Gate 1; Slice 1 and
-  Slice 2 implementation **NOT STARTED**
-- **Branch**: `feat/scene-templates-external-loader-spec`
+  revision committed); **Slice 1 built-in scene templates implemented and
+  verified (PR #8)**; Slice 2 external loader **NOT STARTED**; frozen
+  00-context..04-contract capsule remains byte-identical to `origin/main`
+- **Branch (Phase 0 historical)**: `feat/scene-templates-external-loader-spec`
+- **Branch (Slice 1)**: `feat/scene-templates-slice1-builtins` (base
+  `a1c861efe172e7031ca8b464461e8cd9aa377268` = `origin/main` after PR #7)
 - **Base**: `89f670bf621644acbc282c9d232226fd5a532462` (`origin/main`, `v0.6.1`)
 - **Reviewed HEAD (Round 3 exact-head review)**: `0cacfb94c39b574783f7ed1060b567a30e69bdbe`
 - **Prior reviewed HEAD (Round 2, historical)**: `347dd968f8e207020582e53aaad57b2ddd04eef1`
@@ -18,8 +21,11 @@
   `bdde98547d1085ba932ea1529ab75696c9c6ba54ce728a77dea972215bba3d7c`
 
 This file records only commands actually executed in this worktree and their
-observed output. No production code, dependency/version change, registry
-write, Gate 1 approval, merge, or release is claimed or performed in Phase 0.
+observed output. Phase 0 made no production code, dependency/version change,
+registry write, Gate 1 approval, merge, or release. Slice 1 (PR #8) implements
+only built-in templates under the frozen contract; no dependency/version
+change, registry write, Gate 1 self-approval, merge, release, or Slice 2
+external loader is claimed or performed.
 
 ## 1. Phase 0 scope boundary
 
@@ -235,12 +241,53 @@ the `worker_done` report (a file cannot contain its own commit object hash).
 
 ## 5. Slice 1 / Slice 2 implementation evidence
 
-**NOT STARTED** — pending human Gate 1 approval of this DRAFT contract.
+### 5.1 Slice 1 — built-in `contract-change` and `tech-decision` templates (PR #8)
 
-- No implementation commands, tests for new behavior, dependency changes,
-  source edits, registry writes, merges, or releases were performed.
-- `03-tasks.md` checklists are intentionally all unchecked.
-- Post-approval verification plan for each slice is specified in
-  `04-contract.md` §7.2 and `03-tasks.md` (`S1-T5`, `S2-T8`), including RED
-  evidence capture, full `npm test`, `npm run check:leaks`, `npm pack --dry-run
-  --json`, diff scope checks, and code/security reviews.
+- **Implemented scope**: built-in `contract-change` and `tech-decision`
+  single-source modules, shared domain-separated `src/templates/sanitize.mjs`,
+  `pr-review` sanitizer/context wiring, frozen built-in registry and
+  per-invocation catalog (`BUILTIN_TEMPLATE_NAMES`, `createTemplateCatalog`),
+  CLI `--list-templates`/`--schema`/template compile+dry-run/live-send
+  integration, MCP discovery/schema/template compile integration with
+  fail-closed post-sanitize checks, root API exports, generated drift-locked
+  Skill references, examples, README/protocol/CHANGELOG updates, and TDD tests.
+- **Out of scope (not implemented)**: Slice 2 external declarative JSON loader
+  (`--template-file`, `--templates-dir`, `AGENT_LARK_TEMPLATES_DIR`, strict-json
+  and external template/loader modules) was not started.
+- **Frozen capsule**: `git diff --exit-code origin/main --` for
+  `00-context.md`, `01-decisions.md`, `02-design.md`, `03-tasks.md`,
+  `04-contract.md` exited `0` (zero diff); only this `05-evidence.md` was
+  updated in the capsule.
+- **Contract hash unchanged**:
+  `shasum -a 256 specs/features/scene-templates-and-external-loader/04-contract.md`
+  → `d8d084a62e7bf0ece7abfc5db5d431bb2ee2c9e7b6b1b06966e579090c11c0c4`.
+- **Version/registry invariants**: `package.json`, `package-lock.json`
+  (root package) and `src/mcp-server.mjs` `MCP_SERVER_VERSION` remain `0.6.1`;
+  `shasum -a 256 ~/.loopx/registry.global.json` →
+  `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`
+  (byte-identical to baseline; untouched).
+
+| Check | Command | Observed result | Status |
+|---|---|---|---|
+| Full test suite (TDD) | `npm test` | exit `0`; `tests 591`, `suites 0`, `pass 591`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0` | PASS |
+| Leak scan (staged Slice 1 tree) | `npm run check:leaks` | exit `0`; `check:leaks passed: 121 files scanned, 121 tracked, 0 findings` | PASS |
+| Pack contents | `npm pack --dry-run --json` | exit `0`; `agent-lark-ui-0.6.1.tgz`, `60` files, `specs/` entries `0`; includes `src/templates/sanitize.mjs`, `src/templates/contract-change.mjs`, `src/templates/tech-decision.mjs`, `skills/agent-lark-ui/references/contract-change.json`, `skills/agent-lark-ui/references/tech-decision.json` | PASS |
+| LoopX doctor | `/private/tmp/loopx-flow-v124/bin/loopx-flow doctor` | exit `0`; 1 non-blocking environment warning (`branch_protection_check_v0` missing for `single_owner`); `[i] Doctor 完成（1 项环境告警）` | PASS (exit 0, warning noted) |
+| LoopX L0 pre-review | `/private/tmp/loopx-flow-v124/bin/loopx-flow pre-review --l0-only --json` | exit `0`; `ok: true`, `status: "passed"`, `affected: []`, `violations: []`; non-applicable L0 checks skipped for external target repo | PASS |
+| Frozen 00-04 zero diff | `git diff --exit-code origin/main -- specs/features/scene-templates-and-external-loader/{00-context,01-decisions,02-design,03-tasks,04-contract}.md` | exit `0`, empty diff | PASS |
+| Registry integrity | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` | PASS |
+| Version invariants | `node -e "..."` + `grep MCP_SERVER_VERSION` | `package.json` `0.6.1`; `package-lock.json` root `0.6.1`; `MCP_SERVER_VERSION = '0.6.1'` | PASS |
+
+**Slice 1 tests added/updated**:
+`test/template-sanitization.test.mjs`, `test/contract-change-template.test.mjs`,
+`test/tech-decision-template.test.mjs`, `test/template-registry.test.mjs`,
+extended `test/cli-template.test.mjs`, `test/mcp-server.test.mjs`,
+`test/skill-drift.test.mjs`, `test/examples.test.mjs`, plus intentional
+`available_templates`/`listTemplates()` expectation updates in
+`test/review-round1.test.mjs`, `test/review-round2.test.mjs`, and
+`test/templates-pr-review.test.mjs`.
+
+These results were observed on the staged Slice 1 working tree before the PR #8
+commit; the exact pushed `headRefOid` is recorded in the PR #8 body and the
+`worker_done` report (a file cannot contain its own commit object hash). Slice 2
+verification remains pending; no Slice 2 commands or claims are made here.

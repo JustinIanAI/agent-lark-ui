@@ -1,0 +1,410 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  BUILTIN_TEMPLATE_NAMES,
+  TemplateRegistryError,
+  compileTemplate,
+  contractChangeTemplate,
+  createTemplateCatalog,
+  getContractChangeSchema,
+  getTechDecisionSchema,
+  getTemplate,
+  listTemplates,
+  prReviewTemplate,
+  registerTemplate,
+  techDecisionTemplate,
+} from '../src/index.mjs';
+
+test('built-in template names and global registry expose three built-ins', () => {
+  assert.equal(Object.isFrozen(BUILTIN_TEMPLATE_NAMES), true);
+  assert.deepEqual(BUILTIN_TEMPLATE_NAMES, [
+    'contract-change',
+    'pr-review',
+    'tech-decision',
+  ]);
+  assert.deepEqual(listTemplates(), [
+    'contract-change',
+    'pr-review',
+    'tech-decision',
+  ]);
+
+  for (const [name, moduleTemplate, version] of [
+    ['pr-review', prReviewTemplate, undefined],
+    ['contract-change', contractChangeTemplate, '1.0'],
+    ['tech-decision', techDecisionTemplate, '1.0'],
+  ]) {
+    const template = getTemplate(name);
+    assert.ok(template);
+    assert.equal(template.name, name);
+    if (version) assert.equal(template.version, version);
+    assert.equal(Object.isFrozen(template), true);
+    assert.equal(typeof template.compile, 'function');
+    assert.equal(typeof template.validate, 'function');
+    assert.equal(typeof template.getSchema, 'function');
+    assert.notEqual(template.compile, moduleTemplate.compile);
+    assert.notEqual(template.getSchema, moduleTemplate.getSchema);
+  }
+  assert.equal(getTemplate('missing-template'), null);
+  assert.equal(getTemplate(123), null);
+});
+
+test('built-in schemas are available through registry and direct helpers', () => {
+  const contract = getTemplate('contract-change').getSchema();
+  assert.equal(contract.template, 'contract-change');
+  assert.deepEqual(contract, getContractChangeSchema());
+  assert.equal(getTemplate('contract-change').compile(contract.minimal_example).ok, true);
+
+  const tech = getTemplate('tech-decision').getSchema();
+  assert.equal(tech.template, 'tech-decision');
+  assert.deepEqual(tech, getTechDecisionSchema());
+  assert.equal(getTemplate('tech-decision').compile(tech.minimal_example).ok, true);
+  assert.equal(getTemplate('pr-review').getSchema().template, 'pr-review');
+});
+
+test('compileTemplate handles unknown names and sanitizes diagnostics', () => {
+  const secret = 'unknown-template-secret';
+  const unknown = compileTemplate(`missing-${secret}`, {}, { secrets: [secret] });
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.code, 'UNKNOWN_TEMPLATE');
+  assert.ok(unknown.errors.some((e) => e.code === 'UNKNOWN_TEMPLATE'));
+  assert.match(unknown.errors[0].hint, /contract-change, pr-review, tech-decision/);
+  assert.equal(JSON.stringify(unknown).includes(secret), false);
+
+  const builtin = compileTemplate('contract-change', {}, { secrets: [secret] });
+  assert.equal(builtin.ok, false);
+  assert.equal(builtin.code, 'MISSING_REQUIRED_EVIDENCE');
+  assert.equal(builtin.template, 'contract-change');
+});
+
+test('registerTemplate duplicate name conflict and invalid definitions', () => {
+  for (const name of BUILTIN_TEMPLATE_NAMES) {
+    assert.throws(
+      () => registerTemplate({ name, compile: () => ({ ok: true }) }),
+      (error) => {
+        assert.ok(error instanceof TemplateRegistryError);
+        assert.equal(error.name, 'TemplateRegistryError');
+        assert.equal(error.code, 'TEMPLATE_NAME_CONFLICT');
+        assert.match(error.message, /already registered/);
+        return true;
+      },
+    );
+  }
+
+  assert.throws(
+    () => registerTemplate({ name: 'Bad Name', compile: () => ({ ok: true }) }),
+    TemplateRegistryError,
+  );
+  assert.throws(() => registerTemplate({ name: 'no-compile' }), TemplateRegistryError);
+  assert.throws(
+    () => registerTemplate({ name: 'bad-validate', compile: () => {}, validate: 1 }),
+    TemplateRegistryError,
+  );
+  assert.throws(
+    () => registerTemplate({ name: 'bad-schema', compile: () => {}, getSchema: 1 }),
+    TemplateRegistryError,
+  );
+  assert.throws(
+    () => registerTemplate({ name: 'sparse', compile: () => {}, list: [1, , 3] }),
+    /sparse/,
+  );
+  const sparse = { name: 'sparse2', compile: () => {} };
+  sparse.arr = new Array(2);
+  assert.throws(() => registerTemplate(sparse), /sparse/);
+  assert.throws(
+    () => registerTemplate({ name: 'forbidden', compile: () => {}, ['__proto__']: {} }),
+    /forbidden/i,
+  );
+});
+
+test('programmatic custom template is compiled and post-sanitized fail-closed', () => {
+  const custom = registerTemplate({
+    name: 'registry-test-custom',
+    version: '0.9',
+    description: 'Custom template for registry tests',
+    validate(input) {
+      return { ok: true };
+    },
+    getSchema() {
+      return {
+        template: 'registry-test-custom',
+        schema_version: '1.0',
+        json_schema: { type: 'object' },
+        minimal_example: {},
+      };
+    },
+    compile(input, context) {
+      if (input?.throwSecret) {
+        throw new Error(`boom pok-secret-token ${input.throwSecret}`);
+      }
+      if (input?.badRequest) {
+        return { ok: true, request: { kind: 'approval' } };
+      }
+      if (input?.badBlocks) {
+        return { ok: true, blocks: [{ type: 'html', html: '<b>x</b>' }] };
+      }
+      if (input?.badCard) {
+        return { ok: true, card: { schema: '1.0' } };
+      }
+      if (input?.conflict) {
+        return {
+          ok: true,
+          request: {
+            request_id: 'req_custom_1',
+            protocol: 'agent_hitl_v1',
+            source_bot: 'custom-bot',
+            kind: 'approval',
+            title: 'Legacy protocol template',
+            summary: 'Custom summary',
+            subject_id: 'custom:subject',
+            options: [
+              { id: 'a', label: 'Approve', style: 'primary' },
+              { id: 'b', label: 'Reject', style: 'danger' },
+            ],
+          },
+          blocks: [
+            { type: 'summary', markdown: input.markdown ?? 'custom body' },
+            {
+              type: 'actions',
+              request: {
+                request_id: 'req_custom_1',
+                source_bot: 'custom-bot',
+                kind: 'approval',
+                title: 'Legacy protocol template',
+                summary: 'Custom summary',
+                subject_id: 'custom:subject',
+                options: [
+                  { id: 'a', label: 'Approve', style: 'primary' },
+                  { id: 'b', label: 'Reject', style: 'danger' },
+                ],
+              },
+            },
+          ],
+          card: {
+            schema: '2.0',
+            header: { title: { tag: 'plain_text', content: 'Custom' } },
+            body: { elements: [{ tag: 'markdown', content: 'custom' }] },
+          },
+          extra: input.extra,
+        };
+      }
+      return { ok: true };
+    },
+  });
+
+  assert.equal(custom.name, 'registry-test-custom');
+  assert.ok(listTemplates().includes('registry-test-custom'));
+  assert.equal(getTemplate('registry-test-custom'), custom);
+
+  const secret = 'registry-secret-value';
+  const conflicted = compileTemplate(
+    'registry-test-custom',
+    {
+      conflict: true,
+      markdown: `body token=abc ${secret}`,
+      extra: { token: `Bearer ${secret}`, url: 'https://user:pass@x.test/a?token=abc' },
+    },
+    { secrets: [secret] },
+  );
+  assert.equal(conflicted.ok, true);
+  assert.equal(JSON.stringify(conflicted).includes(secret), false);
+  assert.equal(JSON.stringify(conflicted).includes('token=abc'), false);
+  assert.equal(conflicted.extra.url.includes('user:pass'), false);
+
+  const failRequest = compileTemplate('registry-test-custom', { badRequest: true });
+  assert.equal(failRequest.ok, false);
+  assert.equal(failRequest.code, 'TEMPLATE_COMPILE_ERROR');
+  assert.equal(failRequest.errors[0].code, 'SANITIZED_BOUNDS_ERROR');
+
+  const failBlocks = compileTemplate('registry-test-custom', { badBlocks: true });
+  assert.equal(failBlocks.code, 'TEMPLATE_COMPILE_ERROR');
+  assert.equal(failBlocks.errors[0].code, 'SANITIZED_BOUNDS_ERROR');
+
+  const failCard = compileTemplate('registry-test-custom', { badCard: true });
+  assert.equal(failCard.code, 'TEMPLATE_COMPILE_ERROR');
+  assert.equal(failCard.errors[0].code, 'SANITIZED_BOUNDS_ERROR');
+
+  const thrown = compileTemplate(
+    'registry-test-custom',
+    { throwSecret: secret },
+    { secrets: [secret] },
+  );
+  assert.equal(thrown.ok, false);
+  assert.equal(thrown.code, 'TEMPLATE_COMPILE_ERROR');
+  assert.equal(JSON.stringify(thrown).includes(secret), false);
+
+  const invalidDef = registerTemplate({
+    name: 'registry-test-invalid-result',
+    compile() {
+      return [];
+    },
+  });
+  const invalidResult = compileTemplate(invalidDef.name, {});
+  assert.equal(invalidResult.ok, false);
+  assert.equal(invalidResult.code, 'TEMPLATE_COMPILE_ERROR');
+  assert.equal(invalidResult.errors[0].code, 'INVALID_TEMPLATE_RESULT');
+});
+
+test('createTemplateCatalog lists descriptors, layers externals and sanitizes', () => {
+  const descriptors = createTemplateCatalog().listTemplateDescriptors();
+  assert.deepEqual(descriptors, [
+    {
+      name: 'contract-change',
+      version: '1.0',
+      description: contractChangeTemplate.description,
+      source: 'builtin',
+    },
+    {
+      name: 'pr-review',
+      version: prReviewTemplate.version,
+      description: prReviewTemplate.description,
+      source: 'builtin',
+    },
+    {
+      name: 'registry-test-custom',
+      version: '0.9',
+      description: 'Custom template for registry tests',
+      source: 'custom',
+    },
+    {
+      name: 'registry-test-invalid-result',
+      version: null,
+      description: '',
+      source: 'custom',
+    },
+    {
+      name: 'tech-decision',
+      version: '1.0',
+      description: techDecisionTemplate.description,
+      source: 'builtin',
+    },
+  ]);
+  assert.equal(createTemplateCatalog().listTemplates().includes('registry-test-custom'), true);
+
+  const secret = 'external-secret-value';
+  const externalTemplate = {
+    name: 'registry-test-external',
+    version: '2.0',
+    description: `External token=abc ${secret}`,
+    compile(input, context) {
+      return {
+        ok: true,
+        template: 'registry-test-external',
+        echo: input.echo,
+        schema: { $schema: 'https://example.test/schema.json', $id: 'urn:x' },
+        url: 'https://user:pass@example.test/a?token=abc#frag',
+        secrets: context?.secrets,
+      };
+    },
+    getSchema() {
+      return { template: 'registry-test-external' };
+    },
+  };
+  const catalog = createTemplateCatalog({ external: [externalTemplate] });
+  const withExternal = catalog.listTemplateDescriptors({ secrets: [secret] });
+  assert.deepEqual(
+    withExternal.map((d) => [d.name, d.source]),
+    [
+      ['contract-change', 'builtin'],
+      ['pr-review', 'builtin'],
+      ['registry-test-custom', 'custom'],
+      ['registry-test-external', 'external'],
+      ['registry-test-invalid-result', 'custom'],
+      ['tech-decision', 'builtin'],
+    ],
+  );
+  const extDescriptor = withExternal.find((d) => d.name === 'registry-test-external');
+  assert.equal(extDescriptor.version, '2.0');
+  assert.equal(extDescriptor.description.includes(secret), false);
+  assert.equal(extDescriptor.description.includes('token=abc'), false);
+  assert.deepEqual(
+    createTemplateCatalog({ external: [externalTemplate] })
+      .listTemplateDescriptors()
+      .find((d) => d.name === 'registry-test-external').version,
+    '2.0',
+  );
+
+  assert.equal(catalog.getTemplate('registry-test-external'), externalTemplate);
+  assert.equal(catalog.getTemplate('missing'), null);
+
+  const compiled = catalog.compileTemplate(
+    'registry-test-external',
+    {
+      echo: `echo ${secret} token=abc`,
+      cleanUrl: 'https://example.test/path?view=1#ok',
+    },
+    { secrets: [secret] },
+  );
+  assert.equal(compiled.ok, true);
+  assert.equal(JSON.stringify(compiled).includes(secret), false);
+  assert.equal(JSON.stringify(compiled).includes('token=abc'), false);
+  assert.equal(compiled.schema.$schema, 'https://example.test/schema.json');
+  assert.equal(compiled.url.includes('user:pass'), false);
+  assert.equal(compiled.url.includes('token=abc'), false);
+
+  const unknown = catalog.compileTemplate(`missing-${secret}`, {}, { secrets: [secret] });
+  assert.equal(unknown.code, 'UNKNOWN_TEMPLATE');
+  assert.match(unknown.errors[0].hint, /registry-test-external/);
+  assert.equal(JSON.stringify(unknown).includes(secret), false);
+});
+
+test('createTemplateCatalog collision checks and snapshot behavior', () => {
+  const externalTemplate = (name) => ({ name, compile: () => ({ ok: true }) });
+
+  for (const name of ['contract-change', 'pr-review', 'registry-test-custom']) {
+    assert.throws(
+      () => createTemplateCatalog({ external: [externalTemplate(name)] }),
+      (error) => {
+        assert.ok(error instanceof TemplateRegistryError);
+        assert.equal(error.code, 'TEMPLATE_NAME_CONFLICT');
+        assert.equal(error.errors[0].field, 'external[0].name');
+        assert.equal(error.errors[0].code, 'TEMPLATE_NAME_CONFLICT');
+        return true;
+      },
+    );
+  }
+
+  assert.throws(
+    () =>
+      createTemplateCatalog({
+        external: [externalTemplate('registry-test-dup'), externalTemplate('registry-test-dup')],
+      }),
+    (error) => {
+      assert.equal(error.code, 'TEMPLATE_NAME_CONFLICT');
+      assert.equal(error.errors[0].field, 'external[1].name');
+      return true;
+    },
+  );
+  assert.throws(
+    () => createTemplateCatalog({ external: 'not-array' }),
+    TemplateRegistryError,
+  );
+  assert.throws(
+    () => createTemplateCatalog({ external: [{ name: 'Bad', compile: () => {} }] }),
+    TemplateRegistryError,
+  );
+  assert.throws(
+    () => createTemplateCatalog({ external: [{ name: 'no-compile' }] }),
+    TemplateRegistryError,
+  );
+  const sparseExternal = [externalTemplate('sparse-ext')];
+  delete sparseExternal[0];
+  assert.throws(
+    () => createTemplateCatalog({ external: sparseExternal }),
+    /sparse/i,
+  );
+
+  const snapshot = createTemplateCatalog();
+  registerTemplate({
+    name: 'registry-test-late',
+    version: '1.0',
+    compile: () => ({ ok: true }),
+  });
+  assert.equal(snapshot.listTemplates().includes('registry-test-late'), false);
+  assert.equal(snapshot.getTemplate('registry-test-late'), null);
+  assert.equal(listTemplates().includes('registry-test-late'), true);
+  assert.equal(
+    createTemplateCatalog().listTemplates().includes('registry-test-late'),
+    true,
+  );
+});

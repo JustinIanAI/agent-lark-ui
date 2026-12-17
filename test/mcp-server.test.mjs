@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { BLOCKS_SCHEMA } from '../src/blocks.mjs';
-import { getTemplate } from '../src/index.mjs';
+import { getTemplate, registerTemplate } from '../src/index.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
 import {
@@ -166,7 +166,7 @@ test('MCP schema tools expose templates and blocks from single sources', async (
   assert.equal(unknown.payload.ok, false);
   assert.equal(unknown.payload.code, 'UNKNOWN_TEMPLATE');
   assert.equal(unknown.payload.template, 'ghost');
-  assert.deepEqual(unknown.payload.available_templates, ['pr-review']);
+  assert.deepEqual(unknown.payload.available_templates, ['contract-change', 'pr-review', 'tech-decision']);
 
   const blocks = await callTool(server, 4, 'get_ui_blocks_schema', {});
   assert.equal(blocks.result.isError, false);
@@ -245,7 +245,7 @@ test('MCP send_decision_card returns structured MISSING_REQUIRED_EVIDENCE and un
   assert.equal(unknown.payload.ok, false);
   assert.equal(unknown.payload.code, 'UNKNOWN_TEMPLATE');
   assert.equal(unknown.payload.template, 'ghost');
-  assert.deepEqual(unknown.payload.available_templates, ['pr-review']);
+  assert.deepEqual(unknown.payload.available_templates, ['contract-change', 'pr-review', 'tech-decision']);
 });
 
 test('MCP tool arguments fail closed and JSON-RPC errors are structured', async () => {
@@ -893,4 +893,191 @@ test('R1-F2/F3 MCP receipt response and persisted metadata contain no controls o
   assert.equal(stored.execution.card_patch_error, marked.payload.patch_error);
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(stored.execution.card_patch_error), false);
   assert.equal(JSON.stringify(stored).toLowerCase().includes('abc%2fdef'), false);
+});
+
+test('MCP built-in contract-change and tech-decision schemas and dry-run previews', async () => {
+  const server = createMcpServer({ env: {} });
+  const lists = await callTool(server, 1, 'list_decision_templates', {});
+  assert.equal(lists.result.isError, false);
+  assert.deepEqual(
+    lists.payload.templates.map((entry) => [entry.name, entry.source]),
+    [
+      ['contract-change', 'builtin'],
+      ['pr-review', 'builtin'],
+      ['tech-decision', 'builtin'],
+    ],
+  );
+
+  for (const [id, name, optionId] of [
+    [2, 'contract-change', 'approve_contract'],
+    [3, 'tech-decision', 'approve_decision'],
+  ]) {
+    const schema = await callTool(server, id, 'get_decision_template_schema', {
+      template: name,
+    });
+    assert.equal(schema.result.isError, false, name);
+    assert.equal(schema.payload.ok, true, name);
+    assert.deepEqual(schema.payload.json_schema, getTemplate(name).getSchema().json_schema);
+    assert.deepEqual(schema.payload.minimal_example, getTemplate(name).getSchema().minimal_example);
+    assert.equal(getTemplate(name).compile(schema.payload.minimal_example).ok, true);
+
+    const preview = await callTool(server, id + 10, 'send_decision_card', {
+      template: name,
+      input: schema.payload.minimal_example,
+      dry_run: true,
+    });
+    assert.equal(preview.result.isError, false, name);
+    assert.equal(preview.payload.ok, true, name);
+    assert.equal(preview.payload.dry_run, true, name);
+    assert.equal(preview.payload.template, name, name);
+    assert.equal(preview.payload.card.schema, '2.0', name);
+    assert.equal(preview.payload.request.allow_input, false, name);
+    assert.equal(preview.payload.request.options[0].id, optionId, name);
+    assert.ok(Array.isArray(preview.payload.blocks), name);
+  }
+});
+
+test('MCP custom template catalog source, schema errors and fail-closed bounds scrub secrets', async () => {
+  const secret = 'mcp-custom-secret-value';
+  const env = { LARK_APP_SECRET: secret };
+  const validRequest = {
+    request_id: 'req_mcp_custom_1',
+    source_bot: 'mcp-custom-bot',
+    kind: 'approval',
+    title: 'Custom MCP decision',
+    summary: 'Custom summary',
+    options: [
+      { id: 'approve', label: 'Approve', style: 'primary' },
+      { id: 'reject', label: 'Reject', style: 'danger' },
+    ],
+  };
+  const validCard = {
+    schema: '2.0',
+    header: { title: { tag: 'plain_text', content: 'Custom card' } },
+    body: { elements: [] },
+  };
+  registerTemplate({
+    name: 'mcp-s1-custom',
+    version: '1.2',
+    description: `Custom description ${secret} token=abc`,
+    getSchema(context) {
+      if (context?.secrets?.includes(secret)) {
+        return {
+          template: 'mcp-s1-custom',
+          schema_version: '1.0',
+          json_schema: {
+            $schema: 'https://example.test/custom-schema.json',
+            type: 'object',
+            description: `schema ${secret} token=abc`,
+          },
+          minimal_example: {},
+        };
+      }
+      throw new Error(`schema missing secrets ${secret}`);
+    },
+    compile(input, context) {
+      if (input?.mode === 'throw') {
+        throw new Error(`custom compile boom ${secret}\n    at leak (/tmp/x.mjs:1:1)`);
+      }
+      if (input?.mode === 'bad-request') {
+        return { ok: true, request: { kind: 'approval' }, card: validCard };
+      }
+      if (input?.mode === 'bad-blocks') {
+        return { ok: true, request: validRequest, card: validCard, blocks: { bad: true } };
+      }
+      if (input?.mode === 'bad-card-title') {
+        return {
+          ok: true,
+          request: validRequest,
+          blocks: [{ type: 'summary', markdown: 'ok' }],
+          card: {
+            ...validCard,
+            header: { title: { tag: 'plain_text', content: 'X'.repeat(201) } },
+          },
+        };
+      }
+      return {
+        ok: true,
+        template: 'mcp-s1-custom',
+        request: {
+          ...validRequest,
+          summary: `Custom summary ${secret} token=abc Bearer bearer-extra`,
+        },
+        blocks: [{ type: 'summary', markdown: `Summary ${secret} token=abc ${context.secrets?.length ?? 0}` }],
+        card: validCard,
+        extra: {
+          echo: `echo ${secret}`,
+          url: 'https://user:pass@example.test/a?token=abc#frag',
+          schema: { $schema: 'https://example.test/custom-schema.json', $id: 'urn:x' },
+        },
+      };
+    },
+  });
+
+  const server = createMcpServer({ env });
+  const lists = await callTool(server, 1, 'list_decision_templates', {});
+  assert.equal(lists.result.isError, false);
+  const custom = lists.payload.templates.find((entry) => entry.name === 'mcp-s1-custom');
+  assert.ok(custom);
+  assert.equal(custom.source, 'custom');
+  assert.equal(custom.version, '1.2');
+  assert.equal(JSON.stringify(lists.payload).includes(secret), false);
+  assert.equal(JSON.stringify(lists.payload).includes('token=abc'), false);
+
+  const schema = await callTool(server, 2, 'get_decision_template_schema', {
+    template: 'mcp-s1-custom',
+  });
+  assert.equal(schema.result.isError, false);
+  assert.equal(schema.payload.ok, true);
+  assert.equal(schema.payload.json_schema.$schema, 'https://example.test/custom-schema.json');
+  assert.equal(JSON.stringify(schema.payload).includes(secret), false);
+  assert.equal(JSON.stringify(schema.payload).includes('token=abc'), false);
+
+  const preview = await callTool(server, 3, 'send_decision_card', {
+    template: 'mcp-s1-custom',
+    input: {},
+    dry_run: true,
+  });
+  assert.equal(preview.result.isError, false);
+  assert.equal(preview.payload.ok, true);
+  assert.equal(JSON.stringify(preview.payload).includes(secret), false);
+  assert.equal(JSON.stringify(preview.payload).includes('token=abc'), false);
+  assert.equal(JSON.stringify(preview.payload).includes('user:pass'), false);
+  assert.equal(JSON.stringify(preview.payload).includes('bearer-extra'), false);
+  assert.equal(preview.payload.extra, undefined);
+  assert.match(preview.payload.blocks[0].markdown, /\[REDACTED\]/);
+  assert.match(preview.payload.request.summary, /\[REDACTED\]/);
+  assert.equal(JSON.stringify(preview.response).includes(secret), false);
+
+  for (const [id, mode] of [
+    [4, 'bad-request'],
+    [5, 'bad-blocks'],
+    [6, 'bad-card-title'],
+    [7, 'throw'],
+  ]) {
+    const response = await callTool(server, id, 'send_decision_card', {
+      template: 'mcp-s1-custom',
+      input: { mode },
+      dry_run: true,
+    });
+    assert.equal(response.result.isError, true, mode);
+    assert.equal(response.payload.ok, false, mode);
+    assert.ok(
+      response.payload.code === 'INTERNAL_ERROR' ||
+        response.payload.code === 'TEMPLATE_COMPILE_ERROR',
+      `${mode}: ${response.payload.code}`,
+    );
+    const text = JSON.stringify(response.response);
+    assert.equal(text.includes(secret), false, mode);
+    assert.equal(/\n\s+at\s/.test(text), false, mode);
+    assert.equal(text.includes('\n'), false, mode);
+  }
+
+  const unknown = await callTool(server, 8, 'get_decision_template_schema', {
+    template: `ghost-${secret}`,
+  });
+  assert.equal(unknown.result.isError, true);
+  assert.equal(unknown.payload.code, 'UNKNOWN_TEMPLATE');
+  assert.equal(JSON.stringify(unknown.response).includes(secret), false);
+  assert.equal(/\n/.test(unknown.payload.template), false);
 });

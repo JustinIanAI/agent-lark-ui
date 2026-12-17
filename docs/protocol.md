@@ -717,6 +717,33 @@ always pure-read, credential-free, network-free and zero-write. MCP errors use
 the same vocabulary (including `EXECUTION_CONFLICT`) with single-line scrubbed
 messages.
 
+### Scene templates (safe semantic blocks)
+
+Alongside raw `agent_hitl_v1` requests, `agent-lark-send --template <name>` and
+MCP `send_decision_card` compile structured evidence with built-in templates to
+safe semantic `blocks[]` and Card 2.0 (`summary`, `table`, `callout`,
+`collapsible`, `image`, `divider`, `actions`), never raw Card JSON:
+
+- `pr-review` — PR Review / Gate 2 approval (`approve_merge`, `hold`).
+- `contract-change` — Contract Change / Gate 1 approval
+  (`approve_contract`, `revise_contract`, `reject_contract`).
+- `tech-decision` — architecture decision approval with comparison table
+  (`approve_decision`, `revise_decision`, `reject_decision`).
+
+Discover them with `agent-lark-send --list-templates` or MCP
+`list_decision_templates`; inspect a schema with `--template <name> --schema`
+or MCP `get_decision_template_schema`. Runtime schemas are drift-locked in
+[`contract-change.json`](../skills/agent-lark-ui/references/contract-change.json),
+[`tech-decision.json`](../skills/agent-lark-ui/references/tech-decision.json),
+and [`pr-review.json`](../skills/agent-lark-ui/references/pr-review.json); see
+the [`agent-lark-ui` Skill](../skills/agent-lark-ui/SKILL.md) and
+[`blocks-schema.json`](../skills/agent-lark-ui/references/blocks-schema.json).
+Templates fail closed with structured `MISSING_REQUIRED_EVIDENCE`, default
+`allow_input: false`, scrub configured secrets before built-in patterns, reject
+or normalize control characters, preserve clean URLs and `$schema`/`$id`
+literals, and keep `agent_hitl_v1` protocol compatibility for the compiled
+request.
+
 ### Sending Card 2.0 Markdown replies (`agent-lark-reply`)
 
 `--format card` emits Feishu Card 2.0 (`schema: "2.0"`) with

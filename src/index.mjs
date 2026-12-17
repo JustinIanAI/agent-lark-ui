@@ -72,11 +72,13 @@ export {
 
 export {
   TEMPLATE_NAME_RE,
+  BUILTIN_TEMPLATE_NAMES,
   TemplateRegistryError,
   registerTemplate,
   getTemplate,
   listTemplates,
   compileTemplate,
+  createTemplateCatalog,
 } from './templates/index.mjs';
 
 export {
@@ -96,6 +98,32 @@ export {
   getSchema,
   prReviewHeaderTemplate,
 } from './templates/pr-review.mjs';
+
+export {
+  CONTRACT_CHANGE_TEMPLATE,
+  CONTRACT_CHANGE_SCHEMA_VERSION,
+  DEFAULT_CONTRACT_CHANGE_OPTIONS,
+  CONTRACT_CHANGE_JSON_SCHEMA,
+  CONTRACT_CHANGE_MINIMAL_EXAMPLE,
+  contractChangeTemplate,
+  validateContractChangeInput,
+  assertValidContractChangeInput,
+  compileContractChangeInput,
+  getContractChangeSchema,
+} from './templates/contract-change.mjs';
+
+export {
+  TECH_DECISION_TEMPLATE,
+  TECH_DECISION_SCHEMA_VERSION,
+  DEFAULT_TECH_DECISION_OPTIONS,
+  TECH_DECISION_JSON_SCHEMA,
+  TECH_DECISION_MINIMAL_EXAMPLE,
+  techDecisionTemplate,
+  validateTechDecisionInput,
+  assertValidTechDecisionInput,
+  compileTechDecisionInput,
+  getTechDecisionSchema,
+} from './templates/tech-decision.mjs';
 
 export {
   sendDecisionRequest,

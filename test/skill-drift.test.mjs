@@ -20,8 +20,13 @@ test('Skill index is minimal progressive disclosure and references match runtime
 
   for (const required of [
     'references/pr-review.json',
+    'references/contract-change.json',
+    'references/tech-decision.json',
     'references/blocks-schema.json',
     '--template pr-review --schema',
+    '--template contract-change --schema',
+    '--template tech-decision --schema',
+    '--list-templates',
     '--blocks-schema',
     'agent_hitl_v1',
     'MISSING_REQUIRED_EVIDENCE',
@@ -52,4 +57,28 @@ test('Skill index is minimal progressive disclosure and references match runtime
 
   assert.deepEqual(prReviewDisk, getTemplate('pr-review').getSchema());
   assert.deepEqual(blocksDisk, BLOCKS_SCHEMA);
+
+  for (const name of ['contract-change', 'tech-decision']) {
+    const filePath = path.join(
+      ROOT,
+      'skills',
+      'agent-lark-ui',
+      'references',
+      `${name}.json`,
+    );
+    const raw = fs.readFileSync(filePath, 'utf8');
+    assert.equal(raw.endsWith('\n'), true, `${name}.json must end with newline`);
+    const disk = JSON.parse(raw);
+    assert.deepEqual(disk, getTemplate(name).getSchema());
+    assert.equal(raw, `${JSON.stringify(getTemplate(name).getSchema(), null, 2)}\n`);
+  }
+  const prReviewRaw = fs.readFileSync(
+    path.join(ROOT, 'skills', 'agent-lark-ui', 'references', 'pr-review.json'),
+    'utf8',
+  );
+  assert.equal(prReviewRaw.endsWith('\n'), true);
+  assert.equal(
+    prReviewRaw,
+    `${JSON.stringify(getTemplate('pr-review').getSchema(), null, 2)}\n`,
+  );
 });

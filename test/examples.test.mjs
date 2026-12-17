@@ -7,6 +7,10 @@ import { fileURLToPath } from 'node:url';
 
 import { renderDecisionCard } from '../src/hitl-card.mjs';
 import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
+import {
+  compileContractChangeInput,
+  compileTechDecisionInput,
+} from '../src/index.mjs';
 
 const ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -202,6 +206,57 @@ test('agent-lark-send --dry-run --json works against the single-choice example',
   assert.equal(choiceButtons.length, 3);
   for (const button of choiceButtons) {
     assert.equal(button.width, 'fill');
+  }
+});
+
+test('scene template examples compile, render and show no secrets/controls', () => {
+  for (const [name, compile] of [
+    ['contract-change-request.json', compileContractChangeInput],
+    ['tech-decision-request.json', compileTechDecisionInput],
+  ]) {
+    const filePath = path.join(ROOT, 'examples', name);
+    const raw = fs.readFileSync(filePath, 'utf8');
+    assert.equal(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(raw), false, name);
+    assert.equal(/Bearer\s+[A-Za-z0-9._-]{4,}|token=[A-Za-z0-9._-]{4,}/i.test(raw), false, name);
+    const input = loadExample(name);
+    const compiled = compile(input);
+    assert.equal(compiled.ok, true, name);
+    assert.equal(compiled.template, name.replace('-request.json', ''));
+    assert.equal(compiled.card.schema, '2.0', name);
+    assert.ok(Array.isArray(compiled.blocks), name);
+    assert.ok(Array.isArray(compiled.card.body.elements), name);
+  }
+});
+
+test('agent-lark-send --dry-run --json works against scene template examples', () => {
+  const bin = path.join(ROOT, 'bin', 'agent-lark-send.mjs');
+  for (const [template, requestId] of [
+    ['contract-change', 'req_contract_change_example_001'],
+    ['tech-decision', 'req_tech_decision_example_001'],
+  ]) {
+    const result = spawnSync(
+      process.execPath,
+      [
+        bin,
+        '--template',
+        template,
+        '--request',
+        `examples/${template}-request.json`,
+        '--dry-run',
+        '--json',
+      ],
+      { cwd: ROOT, encoding: 'utf8' },
+    );
+    assert.equal(result.status, 0, `${template}: ${result.stderr}`);
+    const parsed = JSON.parse(result.stdout);
+    assert.equal(parsed.ok, true, template);
+    assert.equal(parsed.dry_run, true, template);
+    assert.equal(parsed.template, template);
+    assert.equal(parsed.request_id, requestId);
+    assert.equal(parsed.card_schema, '2.0');
+    assert.equal(parsed.card.schema, '2.0');
+    assert.ok(Array.isArray(parsed.blocks));
+    assert.ok(parsed.blocks.some((block) => block.type === 'actions'));
   }
 });
 

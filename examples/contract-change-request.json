@@ -1,0 +1,15 @@
+{
+  "request_id": "req_contract_change_example_001",
+  "source_bot": "contract-writer",
+  "contract": {
+    "project": "JustinIanAI/agent-lark-ui",
+    "feature": "scene-templates",
+    "title": "Add built-in contract-change and tech-decision scene templates",
+    "revision": "d8d084a62e7bf0ece7abfc5db5d431bb2ee2c9e7b6b1b06966e579090c11c0c4",
+    "path": "specs/features/scene-templates-and-external-loader/04-contract.md",
+    "url": "https://github.com/JustinIanAI/agent-lark-ui/blob/main/specs/features/scene-templates-and-external-loader/04-contract.md"
+  },
+  "locked_decisions": "Adopt the frozen Slice 1 capsule contract: built-in scene templates, shared domain-separated sanitizer, and unchanged agent_hitl_v1 protocol semantics.",
+  "scope_impact": "Adds built-in templates and template discovery/schema integration. Existing pr-review behavior and protocol fields remain backward compatible.",
+  "rollback_notes": "Revert the Slice 1 template registration and docs commit; no store migration is required."
+}

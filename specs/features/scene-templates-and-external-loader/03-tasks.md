@@ -30,10 +30,22 @@
    green** (no earlier parallel start; locked dependency).
 8. All template inputs/static strings use the domain-separated sanitizer
    BEFORE validation: configured secrets (`scrubConfiguredSecrets`, exact +
-   mixed-case/percent/`+` variants) are always scrubbed FIRST, then built-in
-   generic regexes run only in free-text/diagnostic domains (never over
-   structured URL or `$schema`/`$id` fields); clean URLs and
-   `https://json-schema.org/draft/2020-12/schema` stay exact. All rendered
+   mixed-case/percent/`+` variants) are always scrubbed FIRST. Built-in
+   generic regexes (Bearer/assignment) run only in free-text/diagnostic
+   domains. URL-domain preservation applies ONLY to explicit schema-confirmed
+   URL fields (`pr.url`, `review.url`, `contract.url`, `decision.url`) or
+   string values that parse as valid `http://`/`https://` URLs, and it strips
+   userinfo, sensitive query parameters and sensitive `#fragment` parameters
+   (recursively for nested http(s) redirect URL parameter values); ANY value
+   that is not a valid `http://`/`https://` URL — including arbitrary
+   external fields named `url`/`*_url` — falls back to the full free-text
+   pipeline (configured-first scrub then full built-in secret patterns) so
+   validation can reject it. `$schema`/`$id` are configured-only structural
+   literals; `https://json-schema.org/draft/2020-12/schema` stays exact and
+   clean harmless URLs stay byte-identical. External template loading is
+   cross-platform (macOS + Linux) with the honest local single-user threat
+   model locked in ADR-STL-010; never gate positive loading on Linux or
+   `/proc/self/fd`. All rendered
    outputs, descriptors, schemas, dry-run/live-send payloads, errors and
    diagnostics are domain-sanitized and C0/C1-normalized at template and
    CLI/MCP outward boundaries (ADR-STL-012). `sanitizeTemplateDiagnostic`
@@ -87,22 +99,36 @@ check:leaks`, pack dry run, and code review approve Slice 1 before merge.
     then built-in Bearer/assignment regexes on the scrubbed value (no blanket
     `https?://\\S+` redaction), scans embedded `https?://\\S+` tokens
     preserving valid clean http(s) URLs byte-identical while replacing tokens
-    with userinfo/sensitive query params/unparseable URL text wholly with
-    `[REDACTED]`, then final `scrubConfiguredSecrets`; handles
-    empty/invalid/missing secrets deterministically, never mutates
-    inputs/secrets; regression `prefixSecret token=abc suffixSecret` with
-    secrets `['prefixSecret','suffixSecret']` becomes `[REDACTED]` with no
+    with userinfo/sensitive query params/sensitive `#fragment` params (e.g.
+    `#access_token=`, `#id_token=`, `#signature=`)/nested unsafe http(s)
+    redirect URL params/unparseable URL text wholly with `[REDACTED]`, then
+    final `scrubConfiguredSecrets`; handles empty/invalid/missing secrets
+    deterministically, never mutates inputs/secrets; regression
+    `prefixSecret token=abc suffixSecret` with secrets
+    `['prefixSecret','suffixSecret']` becomes `[REDACTED]` with no
     configured-secret fragment (including encoded variants), not fragmented by
-    the built-in assignment regex;
-  - [ ] `sanitizeTemplateUrl(value, secrets)` (structured URL domain for
-    `url`/`*_url` keys): configured-first scrub with `[REDACTED]` marker
-    converted to URL-safe literal `REDACTED`; parses URL, clears
-    username/password, removes query params whose decoded name matches
-    `/token|secret|password|passwd|authorization|api[_-]?key|signature/i`,
-    returns clean http(s) URLs (`pr.url`, `review.url`, `contract.url`,
-    `decision.url`) byte-identical, invalid/non-http(s) returns scrubbed
-    string for later validation rejection; never applies Bearer/assignment/
-    blanket URL regex;
+    the built-in assignment regex; free-text URL `https://x.test/a#access_token=abc`
+    becomes `[REDACTED]`; clean harmless
+    `https://example.test/path?a=1#section-2` stays byte-identical;
+  - [ ] `sanitizeTemplateUrl(value, secrets)` (structured URL domain ONLY for
+    explicit schema-confirmed URL fields `pr.url`, `review.url`, `contract.url`,
+    `decision.url` or values parsing as valid `http://`/`https://` URLs):
+    configured-first scrub with `[REDACTED]` marker converted to URL-safe
+    literal `REDACTED`; parses URL; invalid/NON-http(s) values delegate to full
+    free-text `sanitizeTemplateText(value, secrets)` (configured-first then
+    full built-in secret patterns) so validation rejects them with no leak
+    (regression external field named `url` / `*_url` value
+    `token=literal-secret` becomes `[REDACTED]`, not preserved); for valid
+    http(s) URLs clears username/password, removes query params whose decoded
+    name matches `/token|secret|password|passwd|authorization|api[_-]?key|signature/i`,
+    parses `#fragment` as `&`-separated name/value pairs and removes entries
+    whose decoded name matches the same sensitive regex (clearing `hash` when
+    empty), recursively sanitizes remaining query/fragment parameter values
+    that parse as valid http(s) redirect URLs (same userinfo/query/fragment
+    rules, depth ≤3), returns clean harmless http(s) URLs byte-identical
+    (including non-sensitive `#section-2`), unchanged original byte-identical;
+    never applies Bearer/assignment/blanket URL regex to valid URL-domain
+    values;
   - [ ] `sanitizeTemplateSchemaLiteral(value, secrets)` (structural literal
     for `$schema`/`$id`): configured-secret scrub only; clean
     `https://json-schema.org/draft/2020-12/schema` stays byte-identical;
@@ -113,8 +139,10 @@ check:leaks`, pack dry run, and code review approve Slice 1 before merge.
     re-normalizes controls; no raw secret/key/OS text leaks;
   - [ ] `sanitizeTemplatePayload(value, secrets)` domain-aware deep-copies
     plain objects/arrays bounded depth ≤16: `$schema`/`$id` keys use
-    schema-literal domain, keys named `url` or ending `_url` use URL domain,
-    other strings use free-text domain; normalizes CRLF/CR→LF, replaces
+    schema-literal (configured-only) domain, explicit URL fields and generic
+    keys named `url` or ending `_url` use URL domain ONLY when the string value
+    parses as valid `http://`/`https://` URL (otherwise full free-text
+    fallback), other strings use free-text domain; normalizes CRLF/CR→LF, replaces
     disallowed C0/C1 with space while preserving `\t`/`\n`, rejects/sanitizes
     unsupported values fail-closed, never mutates source or returns aliases;
   - [ ] `assertSingleLineClean` rejects all C0/C1; `assertMultilineClean`
@@ -232,7 +260,9 @@ check:leaks`, pack dry run, and code review approve Slice 1 before merge.
     (e.g. secrets `['prefixSecret','suffixSecret']` around `token=abc`) is
     redacted whole with no fragment; `contract.url` uses URL-domain sanitizer
     (clean `https://github.com/...` preserved byte-identical, userinfo/
-    sensitive query params removed); secrets split across static text + field
+    sensitive query params and sensitive `#fragment` params removed); any
+    invalid/non-http(s) value falls back to full free-text pipeline; secrets
+    split across static text + field
     are covered; post-scrub bounds re-checked fail-closed; all diagnostics are
     single-line ≤300 with C0/C1 replaced by spaces; outward payloads
     domain-aware, CRLF/CR→LF and disallowed C0/C1 replaced per sanitizer;
@@ -325,7 +355,9 @@ check:leaks`, pack dry run, and code review approve Slice 1 before merge.
     appear in compiled request, blocks, card, schema, missing/error
     diagnostics; configured-secret overlap with built-in patterns is redacted
     whole; `decision.url` uses URL-domain sanitizer preserving clean URLs
-    byte-identical and stripping userinfo/sensitive query params; all
+    byte-identical and stripping userinfo/sensitive query params and sensitive
+    `#fragment` params, invalid/non-http(s) values fall back to full free-text
+    pipeline; all
     diagnostics single-line sanitized; outward payloads domain-aware and
     C0/C1-normalized; post-scrub bounds rechecked.
 - [ ] Run focused test file; capture RED evidence.
@@ -618,16 +650,25 @@ existing behavior/backward compatibility tests pass.
     enum; expanded boolean; block count 1–32;
   - [ ] static declaration sanitization at load: configured secrets scrubbed
     FIRST then free-text domain built-in scan (Bearer/assignment; clean URLs
-    preserved) applied to `description`, field `description`/`hint`, template
-    literal segments, option strings, static block values; `minimal_example`
-    sanitized through domain-aware `sanitizeTemplatePayload` (clean URL fields
-    preserved byte-identical, `$schema`/`$id` configured-only structural) before
-    bounds/protocol validation; stored frozen declaration view contains no raw
-    secrets; post-scrub bounds/controls revalidated fail-closed; no blanket
+    preserved; sensitive `#fragment` and sensitive query params on valid
+    embedded http(s) URLs redacted) applied to `description`, field
+    `description`/`hint`, template literal segments, option strings, static
+    block values; `minimal_example` sanitized through domain-aware
+    `sanitizeTemplatePayload` (explicit URL fields/valid http(s) values keep
+    URL domain strips userinfo/sensitive query/sensitive fragment; clean URL
+    fields preserved byte-identical; arbitrary `url`/`*_url` values that are
+    not valid http(s) URLs fall back to full free-text pipeline; `$schema`/
+    `$id` configured-only structural) before bounds/protocol validation;
+    stored frozen declaration view contains no raw secrets; post-scrub
+    bounds/controls revalidated fail-closed; no blanket
     `redactSensitiveText` over URL/schema fields;
   - [ ] `minimal_example` required object; scrubbed/normalized copy stored
     (configured secrets redacted configured-first, clean URLs/`$schema`
-    preserved, CRLF/CR→LF); example failing compile (missing field, output
+    preserved, valid http(s) URL fragments sanitized, arbitrary
+    `url`/`*_url` invalid/non-http(s) values full free-text fallback,
+    CRLF/CR→LF); regression `minimal_example` field arbitrarily named `url`
+    with value `token=literal-secret` becomes `[REDACTED]` (no leak in
+    stored example/schema/static declaration view); example failing compile (missing field, output
     bound, hidden/control) wraps exactly as loader error
     `{code:'INVALID_EXTERNAL_TEMPLATE', detail_code:'INVALID_EXAMPLE',
     field:'minimal_example', why:'minimal_example did not compile (<compile
@@ -636,10 +677,16 @@ existing behavior/backward compatibility tests pass.
   - [ ] domain sanitizer regressions: configured secrets take precedence over
     built-in patterns in free text (`prefixSecret token=abc suffixSecret`
     becomes `[REDACTED]`, no secret fragment including mixed-case/percent/`+`
-    forms); clean `https://...` URLs in free-text markdown and `url`/`*_url`
-    fields stay byte-identical; URL fields strip userinfo/sensitive query
-    params; `$schema: 'https://json-schema.org/draft/2020-12/schema'` stays
-    exact through `getSchema()` and payload sanitization; schema example still
+    forms); clean harmless `https://...` URLs in free-text markdown (incl.
+    harmless `#section`) and valid http(s) `url`/`*_url` fields stay
+    byte-identical; URL fields strip userinfo/sensitive query params and
+    sensitive `#fragment` params (`#access_token=`, `#id_token=`,
+    `#signature=`); nested http(s) redirect URL query/fragment param values
+    sanitized recursively (depth ≤3); non-URL values in arbitrary external
+    fields named `url`/`*_url` (e.g. `token=literal-secret`) fall back to
+    full free-text pipeline -> `[REDACTED]`;
+    `$schema: 'https://json-schema.org/draft/2020-12/schema'` stays exact
+    through `getSchema()` and payload sanitization; schema example still
     compiles;
   - [ ] definition validation returns all errors for a declaration (sorted
     deterministic order), all `why`/`hint` passed through
@@ -702,8 +749,10 @@ existing behavior/backward compatibility tests pass.
     description/hints/labels/button labels/template literals/example/schema
     contain no declared or active secrets; built-in Bearer/assignment patterns
     redacted on free-text after configured-first but clean `https://` URLs
-    preserved; structured `url`/`*_url` fields use URL domain; `$schema`/`$id`
-    configured-only structural; `secrets:[]` and unrelated secrets yield
+    preserved; structured explicit URL fields/valid http(s) values use URL
+    domain (strip userinfo/sensitive query/sensitive fragment, nested redirect
+    sanitized) and invalid/non-http(s) `url`/`*_url` values fall back to full
+    free-text; `$schema`/`$id` configured-only structural; `secrets:[]` and unrelated secrets yield
     byte-identical clean outputs; secret in an error-triggering value never
     appears in `why`/`hint`/errors/missing; diagnostics single-line ≤300 with
     C0/C1→space (configured-first, may use generic URL redaction); outward
@@ -769,68 +818,74 @@ existing behavior/backward compatibility tests pass.
     explicit file/dir option → structured `TEMPLATE_PATH_UNSAFE`; nonexistent/
     non-regular root file/dir → `TEMPLATE_IO_ERROR`/`TEMPLATE_PATH_UNSAFE` (no
     absolute path in error);
-  - [ ] platform capability gate + non-Linux fail-closed (always runs):
-    - [ ] with any external source configured (file/dir/env) on non-Linux or
-      when required `O_NOFOLLOW`/`O_NONBLOCK`/`O_DIRECTORY`/`O_CLOEXEC` or
-      `/proc/self/fd` self-probe is unavailable, `loadExternalTemplates`
-      returns the exact envelope
-      `{ok:false, code:'TEMPLATE_PATH_UNSAFE', errors:[{code:'TEMPLATE_PATH_UNSAFE',
-      source:<first configured source kind 'file'|'dir'|'env'>, basename:null,
-      why:'fd-relative directory opening is unavailable on this platform',
-      hint:'Run external template loading on Linux with /proc/self/fd support
-      or remove external template sources.'}]}` BEFORE any user-path access
-      (instrument/spy `fs` confirms zero `openSync`/`readdirSync`/`opendirSync`/
-      `statSync`/`lstatSync`/`realpathSync`/`readFileSync` on user paths; source
-      `'env'` when env-only configured);
+  - [ ] cross-platform positive loading (macOS + Linux, runs natively):
+    - [ ] explicit file load valid declaration works on macOS and Linux
+      (`process.platform` macOS/linux) — no Linux-only gate, no
+      `/proc/self/fd` dependency, no non-Linux fail-closed envelope; required
+      open flags use `fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK` (no
+      `O_CLOEXEC`/`O_DIRECTORY` requirement) and if `O_NOFOLLOW`/`O_NONBLOCK`
+      are unavailable on an unsupported platform fail closed
+      `TEMPLATE_PATH_UNSAFE` without dropping flags;
+    - [ ] directory load valid declarations works on macOS and Linux (same
+      native test run; CI acceptance records macOS primary + Linux);
     - [ ] zero configured sources returns `{ok:true, templates:[],
-      sources:{file_count:0, dir_count:0}}` without platform probe or path
-      access even on non-Linux;
-    - [ ] Linux-only positive tests: mark below loader/fd-walk/race/FIFO tests
-      Linux-positive (`process.platform === 'linux'` and `/proc/self/fd`
-      available; otherwise skip with explicit message); CI acceptance evidence
-      requires a Linux runner. Non-Linux runs only the fail-closed assertions.
-  - [ ] symlink/path safety (Linux positive):
-    - [ ] explicit file symlink (to valid json outside or inside) rejected
-      `TEMPLATE_PATH_UNSAFE` without loading target;
-    - [ ] explicit dir final component symlink rejected; any symlinked parent
-      component in file/dir path rejected by component fd-walk
-      `TEMPLATE_PATH_UNSAFE` (including symlink to valid directory; no
-      `realpath` resolution);
-    - [ ] directory containing matching-name symlink entry to outside/inside
-      file rejected; symlink to directory named `x.json` rejected; non-matching
-      symlink named `README` ignored (never read);
-    - [ ] `.`/`..` path components and empty path rejected
-      `TEMPLATE_PATH_UNSAFE`;
-    - [ ] hardlink is regular file (allowed if content valid);
-  - [ ] descriptor/fd-walk/TOCTOU semantics (Linux positive):
-    - [ ] source audit: `external-loader.mjs` performs zero user-path pathname
-      `openSync`/`readdirSync`/`opendirSync`/`statSync`/`lstatSync`/
-      `realpathSync`/`readFileSync`; all user path binding uses
-      `/proc/self/fd/<parentFd>/<component>` with
-      `O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC` component-wise from `/`;
-      explicit file opened once via `/proc/self/fd/<parentFd>/<basename>` with
-      `O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC`; directories enumerated only
-      via `/proc/self/fd/<dirFd>`; candidates opened via
-      `/proc/self/fd/<dirFd>/<basename>`; read only from opened fd in 64 KiB
-      chunks bounded at cap+1 with re-`fstat` same fd; no `lstat`/`realpath`/
-      dev-ino path fallback branch;
-    - [ ] spy/fd tests assert the above open flags/fd-relative paths and that
-      content is never read with `readFileSync(path)`/`readFile(path)`/second
-      path open; `fstat` `isFile()` and size cap checked on fd; directory root
-      opened once with `O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC` and `dirFd` `fstat`
-      `isDirectory()`;
-    - [ ] race tests: repeated adversarial parent directory rename/swap-and-
-      restore before/during/after fd-walk/open/read never redirects to outside
-      content (explicit file parent swap, directory candidate parent swap,
-      symlink swapped in after enumeration before candidate open); observable
-      swaps fail closed `TEMPLATE_PATH_UNSAFE`; a directory rename/swap-and-
-      restore cannot redirect open/read because every open is fd-relative to
-      the pinned parent; no residual fallback or residual race claim;
-  - [ ] special files (Linux positive): FIFO/directory named `bad.json` in dir
-    rejected `TEMPLATE_PATH_UNSAFE`; directory named `file.json` explicit
-    rejected; FIFO explicit rejected without hanging (`O_NONBLOCK` + `fstat`
-    `isFile()`; POSIX test uses `mkfifo` with timeout guard, always runs
-    directory/socket stand-in rejection);
+      sources:{file_count:0, dir_count:0}}` without platform probe or any
+      path access;
+    - [ ] canonical root & path safety (same on macOS + Linux):
+      `path.resolve` then reject non-string/empty/NUL/C0 and any `..` path
+      segment or path escape via `path.relative` containment
+      (`TEMPLATE_PATH_UNSAFE`); directory source rejects final root symlink
+      (`lstatSync`), `canonicalRoot = realpathSync(resolvedDir)`; explicit
+      file rejects final leaf symlink (`lstatSync`), `canonicalRoot =
+      realpathSync(dirname(resolved))`, `resolvedPath =
+      join(canonicalRoot, basename)` with containment check (system ancestor
+      canonicalization such as macOS `/var -> /private/var` allowed);
+    - [ ] symlink/path safety: explicit file symlink (to valid json outside or
+      inside) rejected `TEMPLATE_PATH_UNSAFE` without loading target; explicit
+      dir final component symlink rejected; any symlink along relative path
+      segments from canonical root (intermediate ancestor or leaf) rejected
+      by `lstatSync` check `TEMPLATE_PATH_UNSAFE` without following target
+      (canonicalizing a system ancestor like `/var` is allowed, user-supplied
+      symlinks are not); directory containing matching-name symlink entry to
+      outside/inside file rejected; symlink to directory named `x.json`
+      rejected; non-matching symlink named `README` ignored (never read);
+      symlink loops (`a -> b`, `b -> a`) rejected `TEMPLATE_PATH_UNSAFE`;
+      `.`/`..` path components and empty path rejected
+      `TEMPLATE_PATH_UNSAFE`; hardlink is regular file (allowed if content
+      valid);
+    - [ ] descriptor/TOCTOU semantics (cross-platform): source audit
+      `external-loader.mjs` uses `realpathSync` only to canonicalize the
+      configured root/parent and `lstatSync` only for the documented
+      symlink/non-regular checks; leaf file and every directory candidate is
+      opened exactly once with
+      `fs.openSync(resolvedPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)`
+      (`ELOOP`/`ENOTDIR`/`EISDIR` -> `TEMPLATE_PATH_UNSAFE`,
+      `ENOENT`/`EACCES` -> `TEMPLATE_IO_ERROR`); `fstatSync(fd)` verifies
+      `isFile()` and `size <= MAX_TEMPLATE_FILE_BYTES`; content is read ONLY
+      from that opened fd in 64 KiB chunks bounded at cap+1 with re-`fstat`
+      on the same fd (same dev/ino/regular/size), closed in `finally`, never
+      reopened by path; spy/fd tests assert the flags and that content is
+      never read with `readFileSync(path)`/`readFile(path)`/second path open;
+      directory root opened once with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`,
+      `fstatSync(rootFd).isDirectory()` verified, entries enumerated via
+      `readdirSync(canonicalRoot, {withFileTypes:true})` (direct entries only,
+      no recursion, ≤1024 entries `TEMPLATE_DIR_TOO_MANY_ENTRIES`, ≤64
+      matching candidates `TEMPLATE_DIR_TOO_MANY_FILES`, deterministic sorted
+      basenames, non-matching ignored), each candidate lstat/containment/
+      single open/fstat/bounded read/close;
+    - [ ] honest threat model / residual risk tests: tests assert observable
+      fail-closed conditions (symlinks, FIFO, directory named `*.json`,
+      traversal, oversized, symlink swap before open) and do NOT assert an
+      impossible atomic guarantee against same-UID concurrent attacker
+      parent-directory swap-and-restore on macOS (Node lacks `openat(2)`
+      bindings); swap attempts observable during enumeration/open fail closed
+      where detectable; source audit documents the residual risk rather than
+      claiming it impossible or disabling macOS;
+  - [ ] special files (macOS + Linux positive): FIFO/directory named
+    `bad.json` in dir rejected `TEMPLATE_PATH_UNSAFE`; directory named
+    `file.json` explicit rejected; FIFO explicit rejected without hanging
+    (`O_NONBLOCK` + `fstatSync(fd).isFile()`; POSIX test uses `mkfifo` with
+    timeout guard, always runs directory/socket stand-in rejection);
   - [ ] size/limits:
     - [ ] file exactly 262144 bytes valid (or structured content under cap)
       loads; 262145 bytes → `TEMPLATE_FILE_TOO_LARGE`; sparse/growing file test
@@ -872,14 +927,18 @@ existing behavior/backward compatibility tests pass.
     registry mutation (`listTemplates()` unchanged after load success/failure);
     loader result templates frozen and sorted.
 - [ ] Run focused tests; capture RED evidence.
-- [ ] **GREEN — implement** Linux-only capability gate + `/proc/self/fd`
-  self-probe with exact fail-closed envelope before user-path access, no
-  user-path pathname calls, component-wise fd-walk from `/` via
-  `/proc/self/fd/<parentFd>/<component>`, explicit file single open via
-  `/proc/self/fd/<parentFd>/<basename>`, directory enumeration only via
-  `/proc/self/fd/<dirFd>`, candidate opens via
-  `/proc/self/fd/<dirFd>/<basename>`, fd-only bounded `fstat`/read/re-`fstat`
-  helpers, no pathname fallback/residual branch, parser integration,
+- [ ] **GREEN — implement** cross-platform path/open helpers (macOS + Linux):
+  `hasPathControl`, `rejectTraversal` (`..` segment + `path.relative`
+  containment), canonical root via `realpathSync`, `lstatSync` checks
+  rejecting symlinks along relative segments and final root/leaf symlinks,
+  single `fs.openSync(resolvedPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)` leaf
+  and directory candidate opens, `fstatSync` `isFile()`/size cap/directory
+  check, fd-only 64 KiB bounded read/`read`/re-`fstat`/close in `finally`,
+  directory enumeration via `readdirSync(canonicalRoot, {withFileTypes:true})`
+  with entry/file caps and sorted basenames; no Linux-only platform gate, no
+  `/proc/self/fd` dependency, no `O_CLOEXEC`/`O_DIRECTORY` requirement, no
+  `readFileSync(path)`/path reopen; document honest local single-user threat
+  model + macOS same-UID parent swap residual risk; parser integration,
   definition/builder integration with shared domain sanitizer, scrubbed error
   mapping, deterministic fail-fast.
 - [ ] **REFACTOR**; run focused + full `npm test`.
@@ -989,11 +1048,13 @@ existing behavior/backward compatibility tests pass.
     `sanitizeTemplatePayload` (CRLF/CR→LF, disallowed C0/C1→space, bound
     recheck fail-closed) and stderr via `sanitizeTemplateDiagnostic`; spy
     confirms live transport receives only sanitized request/card;
-  - [ ] platform behavior: positive external CLI loading tests require Linux
-    (skip with explicit reason on non-Linux); on non-Linux the configured
-    source path returns exact `TEMPLATE_PATH_UNSAFE` fail-closed envelope with
-    no user-path access (spy); env ignored modes never call loader on any
-    platform;
+  - [ ] platform behavior: positive external CLI loading tests run natively
+    on both macOS and Linux (no Linux-only skip/gate, no non-Linux fail-closed
+    envelope); configured valid template files/dirs load on macOS primary host
+    and Linux; env ignored modes never call loader on any platform; invalid
+    traversal/symlink/non-regular/oversized inputs fail closed on both
+    platforms; URL fragment/free-text fallback behavior covered at CLI output
+    boundaries;
   - [ ] existing CLI tests for template/lifecycle/receipt/raw remain passing
     (update only expected usage/help text tokens or available lists documented).
 - [ ] Run focused tests; RED evidence.
@@ -1055,11 +1116,13 @@ existing behavior/backward compatibility tests pass.
     getSchema receive `{secrets: activeSecrets()}` for all templates including
     `pr-review`/`contract-change`/`tech-decision`; post-sanitize bounds/card
     failure is fail-closed `INTERNAL_ERROR`;
-  - [ ] platform behavior: positive external MCP loading tests require Linux
-    (skip with explicit reason on non-Linux); on non-Linux configured external
-    sources throw `ExternalTemplateLoadError` with `.cause_code=
-    'TEMPLATE_PATH_UNSAFE'` and exact fail-closed envelope without user-path
-    access; zero sources starts normally;
+  - [ ] platform behavior: positive external MCP loading tests run natively
+    on both macOS and Linux (no Linux-only skip/gate, no non-Linux
+    fail-closed); configured valid external sources load and serve
+    list/schema/send on macOS primary host and Linux; invalid configured
+    sources throw `ExternalTemplateLoadError` with structured scrubbed
+    errors; zero sources starts normally; URL fragment/fallback scrubbing
+    covered in MCP outward results;
   - [ ] `runMcpStdio` startup failure message uses `sanitizeTemplateDiagnostic`
     with env secrets (single-line ≤300, all C0/C1→space); stdout remains empty
     of JSON-RPC bytes;
@@ -1107,14 +1170,22 @@ existing behavior/backward compatibility tests pass.
     pollute `Object.prototype`; configured-first secrets never appear in CLI
     stdout/stderr/JSON (list/schema/dry-run/live payload), MCP results/errors/
     startup stderr, schema/list output, loader errors, built-in outputs; clean
-    URLs/`$schema` preserved and URL userinfo/sensitive query params stripped;
+    URLs/`$schema` preserved, valid http(s) URL userinfo/sensitive query/
+    sensitive fragment params stripped, nested redirect params sanitized,
+    arbitrary non-URL `url`/`*_url` values full free-text fallback;
     configured-secret overlap with built-in Bearer/assignment patterns redacted
-    whole; symlink, FIFO and directory rename/swap-and-restore race attempts
-    rejected on Linux (CLI + loader + MCP); source audit confirms zero
-    user-path pathname `open`/`lstat`/`realpath`/`readdir`/`readFile` and no
-    pathname fallback in loader, fd-relative `/proc/self/fd` opens only,
-    fd-only bounded read/re-`fstat`; non-Linux tests assert exact fail-closed
-    envelope without touching user paths; amplification limits enforce
+    whole; symlink (leaf/intermediate/entry/candidate/loop), FIFO, directory
+    named `*.json` and observable swap attempts rejected `TEMPLATE_PATH_UNSAFE`
+    on macOS and Linux (CLI + loader + MCP); source audit confirms loader uses
+    `realpathSync` only to canonicalize root/parent and `lstatSync` only for
+    documented symlink/non-regular checks, single `fs.openSync(resolvedPath,
+    O_RDONLY|O_NOFOLLOW|O_NONBLOCK)` for leaf/candidates, `fstatSync`
+    `isFile()`/size, fd-only bounded chunk read/re-`fstat`/close, zero
+    `readFileSync(path)`/path reopen, no Linux-only platform gate, no
+    `/proc/self/fd` dependency, no `O_CLOEXEC`/`O_DIRECTORY` requirement;
+    honest local single-user threat model documents macOS same-UID concurrent
+    parent-directory swap-and-restore as out-of-scope residual risk (tests do
+    not assert an impossible atomic guarantee); amplification limits enforce
     pre-join budget; no eval/Function/vm/dynamic import/require/
     child_process/RegExp constructor in
     `src/templates/{sanitize,pr-review,contract-change,tech-decision,strict-json,external-template,external-loader,index}.mjs`;
@@ -1152,10 +1223,14 @@ existing behavior/backward compatibility tests pass.
   evidence.
 - [ ] Run code review; address findings; re-run full verification.
 - [ ] Capture final evidence (test counts, leak scan, pack file count, diff
-  scope) for the Slice 2 PR; positive external loader/fd-walk/race/FIFO tests
-  and Slice 2 acceptance evidence run on a Linux runner (non-Linux runs only
-  fail-closed envelope assertions); merge/release/registry updates only per
-  LoopX gates and human approval.
+  scope) for the Slice 2 PR; positive external loader tests (explicit file,
+  directory, symlink/FIFO/traversal/size fail-closed, single-open/fd-only
+  read source audit, hardlink, canonical ancestor) run natively on
+  macOS (primary host) and Linux; acceptance evidence records both platforms
+  (no Linux-only runner requirement, no non-Linux fail-closed envelope);
+  honest local single-user threat model + macOS same-UID parent swap residual
+  risk documented; URL fragment/non-URL fallback tests included; merge/
+  release/registry updates only per LoopX gates and human approval.
 
 ---
 

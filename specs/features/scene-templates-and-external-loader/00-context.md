@@ -142,10 +142,13 @@ Relevant source anchors on `89f670b`:
      approve/revise/reject options, and drift-locked schema/reference.
 2. Register both built-ins and wire a shared domain-separated sanitization
    module into `pr-review` (configured secrets scrubbed FIRST, then built-in
-   generic scan only on free-text/diagnostic domains; structured URL fields
-   preserve clean URLs; `$schema`/`$id` configured-only structural; exports,
-   schema, reference JSON and ordinary output remain byte-compatible for clean
-   inputs), expose them through the registry, CLI (`--template <name> --schema`, `--list-templates`,
+   generic scan only on free-text/diagnostic domains; structured URL domain
+   applies only to schema-confirmed URL fields or valid `http(s)://` URL
+   values, strips userinfo/sensitive query params/sensitive `#fragment` params,
+   and otherwise falls back to the full configured-first free-text pipeline;
+   `$schema`/`$id` configured-only structural; exports, schema, reference JSON
+   and ordinary output remain byte-compatible for clean inputs), expose them
+   through the registry, CLI (`--template <name> --schema`, `--list-templates`,
    compile/send dry-run), MCP (`list_decision_templates`,
    `get_decision_template_schema`, `send_decision_card`), and update the Skill
    progressive disclosure index + drift-locked references.
@@ -158,23 +161,32 @@ Relevant source anchors on `89f670b`:
      single-pass `{{field}}` placeholders, required `minimal_example`),
      compiled exclusively into the existing allowlisted `blocks[]` IR and
      `DecisionRequest` schema.
-   - Fail-closed security envelope: declarative JSON only, no dynamic code
-     execution, strict JSON parser (depth/duplicate/forbidden keys/UTF-8),
-     prototype-pollution immunity, Linux-only loader requiring
-     `O_NOFOLLOW|O_NONBLOCK|O_DIRECTORY|O_CLOEXEC` + accessible
-     `/proc/self/fd` self-probe (non-Linux/missing capability fails closed
-     `TEMPLATE_PATH_UNSAFE` before any user-path access with no pathname
-     fallback), component-wise fd-walk from `/` via `/proc/self/fd` rejecting
-     every symlink component, explicit file opened once via
-     `/proc/self/fd/<parentFd>/<basename>`, directories enumerated only via
-     `/proc/self/fd/<dirFd>`, candidate opens via `/proc/self/fd/<dirFd>/<basename>`,
-     fd-only bounded `fstat`/read/re-`fstat` with zero user-path pathname
-     `open`/`lstat`/`realpath`/`readdir`/`readFile`, bounded size/count, atomic
-     all-or-nothing loading, built-in and registered-name collision rejection
-     (`TEMPLATE_NAME_CONFLICT`), per-invocation/per-server catalog isolation,
-     configured-first secret scrubbing with URL/`$schema` domain preservation
-     before length/control validation and in all diagnostics, C0/C1
-     normalization, bounded output, and structured errors.
+   - Fail-closed security envelope and honest local threat model: declarative
+     JSON only, no dynamic code execution, strict JSON parser
+     (depth/duplicate/forbidden keys/UTF-8), prototype-pollution immunity,
+     cross-platform loader working natively on **macOS and Linux** (no
+     `/proc/self/fd` or Linux-only gate): canonicalize the configured root
+     with `realpathSync`, reject `..`/path escape and symlinks along relative
+     path segments (`lstatSync` check), open a leaf file once with
+     `O_RDONLY|O_NOFOLLOW|O_NONBLOCK` via `fs.openSync(resolvedPath, ...)`,
+     verify `fstatSync(fd)` (`isFile()`, size ≤ `MAX_TEMPLATE_FILE_BYTES`),
+     read strictly from that opened fd, and close in `finally`; reject
+     non-regular files (FIFO/device/socket/directory), oversized files, and
+     traversal/reopen-by-path. Threat model is a **local single-user CLI /
+     stdio MCP tool**: defenses cover misconfigured path traversal, symlinks
+     escaping the configured root, symlink loops, non-regular files, size/
+     count caps, prototype pollution, arbitrary code execution, and secret
+     leakage; same-UID concurrent attacker parent-directory swap-and-restore
+     races on macOS (where Node.js lacks `openat(2)` fd-relative bindings) are
+     explicitly documented **out-of-scope residual risk**, not claimed
+     impossible and not a reason to disable macOS. Bounded size/count/entries,
+     atomic all-or-nothing loading, built-in and registered-name collision
+     rejection (`TEMPLATE_NAME_CONFLICT`), per-invocation/per-server catalog
+     isolation, configured-first domain-separated secret scrubbing (URL domain
+     only for valid http(s) URL fields/values with fragment stripping; full
+     free-text fallback for invalid/non-URL values) before length/control
+     validation and in all diagnostics, C0/C1 normalization, bounded output,
+     and structured errors.
 4. Provide two cohesive vertical slices with TDD/AC coverage:
    - **Slice 1** — Built-in PRD v2 high-frequency scene templates
      (`contract-change`, `tech-decision`), registry/CLI/MCP/schema/Skill
@@ -260,9 +272,12 @@ Relevant source anchors on `89f670b`:
   `AGENT_WEBHOOK_URL`, etc.) scrubbed FIRST via `scrubConfiguredSecrets` exact
   and mixed-case percent-encoded/`+` variants; built-in bearer/assignment
   patterns apply only after configured scrubbing and only in free-text/
-  diagnostic domains (structured URL and `$schema` fields use their own
-  sanitization domains; clean URLs are preserved; diagnostics may also apply
-  generic URL redaction after configured-first scrub).
+  diagnostic domains. Structured URL domain is used only for schema-confirmed
+  URL fields or values that parse as valid `http(s)://` URLs, clears userinfo,
+  removes sensitive query params and sensitive `#fragment` params, and falls
+  back to the full free-text pipeline for invalid/non-http(s) values; `$schema`/
+  `$id` use configured-only structural scrub; clean URLs are preserved;
+  diagnostics may also apply generic URL redaction after configured-first scrub.
 - **Atomic external load** — parse, validate, compile-check examples, and
   collision-check every source before returning any template; any error yields
   `{ok:false}` and zero usable external templates.

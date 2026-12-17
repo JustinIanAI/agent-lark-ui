@@ -1,15 +1,18 @@
 # 05 — Quality & Verification Evidence
 
 - **Feature**: `scene-templates-and-external-loader`
-- **Status**: Phase 0 spec-anchor evidence captured (Round 2 exact-head review
+- **Status**: Phase 0 spec-anchor evidence captured (Round 3 exact-head review
   revision committed) — DRAFT contract pending human Gate 1; Slice 1 and
   Slice 2 implementation **NOT STARTED**
 - **Branch**: `feat/scene-templates-external-loader-spec`
 - **Base**: `89f670bf621644acbc282c9d232226fd5a532462` (`origin/main`, `v0.6.1`)
-- **Reviewed HEAD (Round 2 exact-head review)**: `347dd968f8e207020582e53aaad57b2ddd04eef1`
+- **Reviewed HEAD (Round 3 exact-head review)**: `0cacfb94c39b574783f7ed1060b567a30e69bdbe`
+- **Prior reviewed HEAD (Round 2, historical)**: `347dd968f8e207020582e53aaad57b2ddd04eef1`
 - **Prior reviewed HEAD (Round 1, historical)**: `ebb99feaea0e60c4260263e7e27e73606887f0f1`
 - **Date**: 2026-12-17
-- **04-contract.md raw SHA-256 (final Round 2 revision)**:
+- **04-contract.md raw SHA-256 (final Round 3 revision)**:
+  `d8d084a62e7bf0ece7abfc5db5d431bb2ee2c9e7b6b1b06966e579090c11c0c4`
+- **Prior Round 2 hash (historical, superseded)**:
   `884ca1b851bc01314635c3a58f5ce5838f4e6a1c989c26761f11775c7516711f`
 - **Prior Round 1 hash (historical, superseded)**:
   `bdde98547d1085ba932ea1529ab75696c9c6ba54ce728a77dea972215bba3d7c`
@@ -101,6 +104,10 @@ environment is not usable; the exported copy is the working v1.2.4 binary).
 
 ## 4. Round 1 exact-head review and revision closure
 
+> Historical/superseded: Round 1 and Round 2 designs (including the
+> Linux-only `/proc/self/fd` loader and old sanitizer URL domain) were
+> superseded by Round 3 closure (§4.3).
+
 Codex Round 1 adversarial review at exact HEAD
 `ebb99feaea0e60c4260263e7e27e73606887f0f1` (`04-contract.md` raw SHA-256 at
 that HEAD:
@@ -146,6 +153,11 @@ configured secrets) and macOS pathname-fallback design noted in §4.
 
 ## 4.2 Round 2 exact-head review and revision closure
 
+> Historical/superseded by Round 3 closure (§4.3): the Round 2 Linux-only
+> `/proc/self/fd` fd-walk loader and URL-domain-for-any-`url`-key sanitizer
+> were replaced by the cross-platform macOS+Linux loader and fragment/
+> non-URL-fallback sanitizer below.
+
 Codex Round 2 exact-head review of PR #7 at HEAD
 `347dd968f8e207020582e53aaad57b2ddd04eef1` (`04-contract.md` raw SHA-256 at
 that HEAD:
@@ -178,6 +190,44 @@ registry change was made. The final contract hash is
 | Working tree / exact HEAD | `git status --porcelain`, `git rev-parse HEAD`, `gh pr view 7` | clean after Round 2 revision commit; pushed `feat/scene-templates-external-loader-spec`; exact pushed `headRefOid` recorded in PR #7 body and `worker_done` | PASS |
 
 These results were re-run on the clean committed tree after the Round 2
+revision commit; counts and hashes match the six-file working tree above.
+This evidence file records the observed final contract hash and verification
+outputs; the pushed commit's exact `headRefOid` is recorded in PR #7 body and
+the `worker_done` report (a file cannot contain its own commit object hash).
+
+## 4.3 Round 3 exact-head review and revision closure
+
+Codex Round 3 exact-head review of PR #7 at HEAD
+`0cacfb94c39b574783f7ed1060b567a30e69bdbe` (`04-contract.md` raw SHA-256 at
+that HEAD:
+`884ca1b851bc01314635c3a58f5ce5838f4e6a1c989c26761f11775c7516711f`)
+confirmed all prior fixes passed and isolated the final two P1 issues in
+issue comment `#issuecomment-7809386773`. Both were closed by revising only
+the six capsule files; no production code, dependency/version, or registry
+change was made. The final contract hash is
+`d8d084a62e7bf0ece7abfc5db5d431bb2ee2c9e7b6b1b06966e579090c11c0c4`.
+
+| Finding | Closure (capsule changes) |
+|---|---|
+| Final P1-1 cross-platform macOS + Linux external template loading with honest threat model | ADR-STL-010, ADR-STL-008, context §3/glossary, design §§2/3/9.3/11/12/13, tasks execution rule 8/S2-T3/T5/T6/T7/T8, REQ-STL-010/021/022, AC-11/AC-12/AC-18/AC-23, contract assumptions/§6.2/§7.2/§9: reversed Round 2 Linux-only `/proc/self/fd` fd-walk and non-Linux fail-closed envelope. External declarative JSON templates now load **natively on macOS (primary local host) and Linux** with one cross-platform contract: reject `..`/path escape/NUL/C0; canonicalize configured root via `realpathSync`; reject final root/leaf symlink and symlinks along relative segments via `lstatSync`; symlink loops `TEMPLATE_PATH_UNSAFE`; open leaf/candidate exactly once with `fs.openSync(resolvedPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)`; verify `fstatSync(fd).isFile()` and size ≤ `MAX_TEMPLATE_FILE_BYTES`; read strictly from that opened fd in 64 KiB chunks bounded cap+1 with re-`fstatSync` same fd and close in `finally` (never `readFileSync(path)`/reopen by path); list directories via `readdirSync(canonicalRoot, {withFileTypes:true})` direct entries with entry/file caps and deterministic sorted basenames; no `O_CLOEXEC`/`O_DIRECTORY` requirement; required `O_NOFOLLOW`/`O_NONBLOCK` fail closed only if unavailable on an unsupported platform. Honest local single-user threat model locked in ADR-STL-010/design §9.3/§11/contract: `agent-lark-ui` is a local single-user CLI/stdio MCP tool defending path traversal, symlinks outside configured root, symlink loops, non-regular files (FIFO/device/socket), oversized files, prototype pollution, arbitrary code execution, and secret leakage; same-UID concurrent attacker parent-directory swap-and-restore races on macOS (Node.js lacks `openat(2)` bindings) are explicitly documented as out-of-scope residual risk rather than claiming impossible or disabling macOS. Zero configured sources returns empty success without path access; positive loader tests run natively on macOS and Linux and assert observable fail-closed conditions (no impossible atomic race guarantee test). |
+| Final P1-2 URL sanitizer fragment & non-URL field bypasses | ADR-STL-012 (and ADR-STL-001/002/006/008), context §3/glossary, design §§2/3/6/9/11/12, tasks execution rule 8/S1-T0/S1-T1/T2/S2-T2/T5/T6/T7, REQ-STL-001/002/003/008/011/012/016/019/020/021/022, AC-05/AC-10/AC-15/AC-23, contract §6.3/§6.4/§9: `sanitizeTemplateText` embedded-URL token scan now redacts userinfo, sensitive query params, sensitive `#fragment` params (e.g. `#access_token=`, `#id_token=`, `#signature=`), nested unsafe http(s) redirect URL param values, and unparseable http(s) tokens wholly `[REDACTED]` while preserving clean harmless URLs (including harmless `#section`). `sanitizeTemplateUrl` applies URL-domain preservation ONLY to explicit schema-confirmed URL fields (`pr.url`, `review.url`, `contract.url`, `decision.url`) or string values parsing as valid `http://`/`https://` URLs; for valid http(s) it clears userinfo, removes query params with sensitive decoded name, parses `#fragment` `&`-separated pairs and removes sensitive-name entries (clears empty hash), and recursively sanitizes remaining query/fragment param values that parse as valid http(s) redirect URLs (depth ≤3); ANY value that is not a valid `http(s)://` URL — including arbitrary external fields named `url`/`*_url` — delegates to full free-text `sanitizeTemplateText` pipeline (configured-first `scrubConfiguredSecrets` then full built-in Bearer/assignment patterns), so e.g. minimal_example arbitrary `url` field value `token=literal-secret` becomes `[REDACTED]` and never leaks in stored example/schema/declaration view. `sanitizeTemplatePayload` uses URL domain for generic `url`/`*_url` keys ONLY when value is a valid http(s) URL, otherwise full free-text fallback; clean URLs/schema literals preserved; `$schema`/`$id` remain configured-only structural literals. |
+
+### 4.3.1 Round 3 revised-tree verification (observed)
+
+| Check | Command | Observed result | Status |
+|---|---|---|---|
+| Diff scope | `git diff --name-only origin/main...HEAD` / working tree diff | exactly 6 files under `specs/features/scene-templates-and-external-loader/` (`00-context.md`, `01-decisions.md`, `02-design.md`, `03-tasks.md`, `04-contract.md`, `05-evidence.md`); zero production/config/dep changes | PASS |
+| Contract structure | `node /private/tmp/loopx-flow-v124/lib/contract-spec.js verify --contract specs/features/scene-templates-and-external-loader/04-contract.md --json` | `ok: true`, `goal_id: "PENDING-GATE1-REGISTRATION"`, `story_ids: []`, `zero_story: true`, `allowed_write_scopes_declared: true`, `errors: []`, `42` allowed write scope tokens | PASS |
+| Contract raw hash | `shasum -a 256 specs/features/scene-templates-and-external-loader/04-contract.md` | `d8d084a62e7bf0ece7abfc5db5d431bb2ee2c9e7b6b1b06966e579090c11c0c4` | RECORDED |
+| Tests (zero production changes) | `npm test` | `tests 549`, `suites 0`, `pass 549`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0` (exit `0`) | PASS |
+| Leak scan | `npm run check:leaks` | `check:leaks passed: 110 files scanned, 110 tracked, 0 findings` | PASS |
+| Pack contents | `npm pack --dry-run --json` | `53` files (`agent-lark-ui-0.6.1.tgz`), `specs/` entries `0` | PASS |
+| Registry integrity | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (byte-identical to baseline) | PASS |
+| LoopX doctor | `/private/tmp/loopx-flow-v124/bin/loopx-flow doctor` | exit `0`; 1 non-blocking environment warning (`branch_protection_check_v0` missing for `single_owner`, `reasons:["protection_missing"]`); `[i] Doctor 完成（1 项环境告警）` | PASS (exit 0, warning noted) |
+| LoopX L0 pre-review | `/private/tmp/loopx-flow-v124/bin/loopx-flow pre-review --l0-only --json` | exit `0`; `ok: true`, `status: "passed"`, `violations: []` | PASS |
+| Working tree / exact HEAD | `git status --porcelain`, `git rev-parse HEAD`, `gh pr view 7` | clean after Round 3 revision commit; pushed `feat/scene-templates-external-loader-spec`; exact pushed `headRefOid` recorded in PR #7 body and `worker_done` | PASS |
+
+These results were re-run on the clean committed tree after the Round 3
 revision commit; counts and hashes match the six-file working tree above.
 This evidence file records the observed final contract hash and verification
 outputs; the pushed commit's exact `headRefOid` is recorded in PR #7 body and

@@ -580,7 +580,9 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
         scrubbing;
      3. sanitize **before any validation** using the shared free-text helper
         (configured secrets first, then built-in Bearer/assignment/unsafe-URL
-        scan, final configured re-scrub; clean URLs preserved; see ADR-STL-012)
+        scan including sensitive fragment tokens, final configured re-scrub;
+        clean URLs preserved; invalid/non-http(s) URL-named fields fall back to
+        this full free-text pipeline; see ADR-STL-012)
         for every string input (common
         `request_id`/`source_bot`/`source_agent`/`goal_id`/`item_id`/
         `expires_at`, declared strings, list items); then validate common
@@ -771,10 +773,15 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
 
 - **Status**: PROPOSED
 - **Context**: Loading template files from paths is an untrusted filesystem
-  boundary. Risks include symlink/path traversal to unintended files, FIFO/
-  device blocking, TOCTOU swaps, oversized files, huge directories,
-  non-regular files, partial registration from mixed invalid dirs, and
-  environment-variable surprises in unrelated CLI modes.
+  boundary. `agent-lark-ui` is a local single-user CLI / stdio MCP tool, and
+  external templates must work natively on both macOS (primary local host) and
+  Linux. Risks include symlink/path traversal to unintended files, FIFO/
+  device blocking, oversized files, huge directories, non-regular files,
+  partial registration from mixed invalid dirs, and environment-variable
+  surprises in unrelated CLI modes. Same-UID concurrent attacker
+  parent-directory swap-and-restore races on macOS (Node.js lacks `openat(2)`
+  fd-relative bindings) are explicitly out of scope rather than handled by
+  disabling macOS.
 - **Decision**:
   1. **Limits (locked constants)**:
      `MAX_TEMPLATE_FILE_BYTES = 262144` (256 KiB);
@@ -791,46 +798,46 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
      `TEMPLATE_BASENAME_DIAG_MAX = 80`;
      template filename pattern `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.json$` (no
      dotfiles/hidden/unicode/path separators; exact lowercase `.json`).
-     The loader's platform contract is **Linux only**:
-     `process.platform === "linux"`, `fs.constants.O_NOFOLLOW`,
-     `O_NONBLOCK`, `O_DIRECTORY`, `O_CLOEXEC`, and an accessible
-     `/proc/self/fd` directory confirmed by a startup self-probe (open
-     `/proc/self/fd` with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`,
-     fstat `isDirectory()`, close). When any external source is configured and
-     any requirement is unavailable (including macOS/darwin/Windows), the
-     loader fails closed **before touching any user path** with
-     `{ok:false, code:'TEMPLATE_PATH_UNSAFE', errors:[{code:
-     'TEMPLATE_PATH_UNSAFE', source:<first configured source kind
-     'file'|'dir'|'env'>, basename:null, why:'fd-relative directory opening is
-     unavailable on this platform', hint:'Run external template loading on
-     Linux with /proc/self/fd support or remove external template sources.'}]}`.
-     There is **no pathname fallback**, no lstat/dev-ino best-effort path
-     open, and no `O_RDONLY` path fallback. With zero configured sources the
-     loader returns `{ok:true,templates:[],sources:{file_count:0,dir_count:0}}`
-     without probing the platform.
-  2. **Descriptor-only fd-walk (locked, no pathname fallback)**:
+     The loader is **cross-platform and must work natively on both macOS and
+     Linux** (no Linux-only platform gate and no `/proc/self/fd` dependency).
+     `fs.constants.O_NOFOLLOW` and `fs.constants.O_NONBLOCK` are required for
+     every explicit file and directory-candidate open (both are available on
+     macOS and Linux); if unavailable on an unsupported platform, fail closed
+     `TEMPLATE_PATH_UNSAFE` rather than dropping flags. With zero configured
+     sources the loader returns `{ok:true,templates:[],sources:{file_count:0,
+     dir_count:0}}` without touching any path.
+     **Honest local single-user threat model**: `agent-lark-ui` is a local
+     single-user CLI / stdio MCP tool. The loader defends against misconfigured
+     path traversal (`..`), symlinks pointing outside the configured root,
+     symlink loops, non-regular files (FIFO/device/socket/directory), oversized
+     files, prototype pollution, arbitrary code execution, and secret leakage.
+     Same-UID concurrent attacker parent-directory swap-and-restore races on
+     macOS (where Node.js lacks `openat(2)` fd-relative bindings) are explicitly
+     documented as **out-of-scope residual risk**, rather than claiming an
+     impossible guarantee or disabling macOS; the cross-platform open contract
+     below applies identically on macOS and Linux.
+  2. **Cross-platform path binding and single-fd open (locked)**:
      - path values must be non-empty strings without NUL/C0 controls
-       (`TEMPLATE_PATH_UNSAFE`); resolve to absolute form with `path.resolve`;
-     - **never** call `openSync(path)`, `readdirSync(path)`,
-       `opendirSync(path)`, `statSync(path)`, `lstatSync(path)`,
-       `realpathSync(path)`, or `readFileSync(path)` on any user path; all
-       authority comes from descriptor-relative operations through
-       `/proc/self/fd/<dirFd>/<component>`;
-     - begin at pinned root
-       `rootFd = fs.openSync('/', O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-       O_CLOEXEC)`, fstat `isDirectory()`; walk each directory component of
-       the resolved path by opening
-       `/proc/self/fd/<parentFd>/<component>` with
-       `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`, fstat
-       `isDirectory()`, closing the previous fd after the next is open. Any
-       intermediate symlink or non-directory fails closed
-       `TEMPLATE_PATH_UNSAFE` (configured paths must use real directory
-       components only; no `realpath` normalization);
-     - open the final file component exactly once via
-       `/proc/self/fd/<parentFd>/<basename>` with
-       `O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`; map `ELOOP`/`ENOTDIR`/
-       `EISDIR` to `TEMPLATE_PATH_UNSAFE`, `ENOENT`/`EACCES` to
-       `TEMPLATE_IO_ERROR`. `st = fs.fstatSync(fd)` must satisfy
+       (`TEMPLATE_PATH_UNSAFE`); reject any `..` path segment and any resolved
+       path escape outside the canonical configured root (`path.relative`
+       containment check) with `TEMPLATE_PATH_UNSAFE`; resolve to absolute form
+       with `path.resolve`;
+     - canonicalize the configured root with `realpathSync`: for a directory
+       source reject a symlink final component via `lstatSync` and use
+       `canonicalRoot = realpathSync(resolvedDir)`; for an explicit file reject
+       a symlink final leaf via `lstatSync` and use
+       `canonicalRoot = realpathSync(path.dirname(resolvedFile))` with leaf
+       `resolvedPath = path.join(canonicalRoot, basename)`; canonicalizing
+       system ancestors such as macOS `/var → /private/var` is allowed;
+     - `lstatSync` checks reject symlinks along relative path segments from the
+       canonical root (including the leaf/candidate basename): any symlink
+       component or symlink loop fails closed `TEMPLATE_PATH_UNSAFE`; relative
+       segments must resolve inside `canonicalRoot`, and matching directory
+       entries use single basename components only (no separators, no escape);
+     - open the leaf/candidate file **exactly once** with
+       `fs.openSync(resolvedPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)`; map
+       `ELOOP`/`ENOTDIR`/`EISDIR` to `TEMPLATE_PATH_UNSAFE`, `ENOENT`/`EACCES`
+       to `TEMPLATE_IO_ERROR`. `st = fs.fstatSync(fd)` must satisfy
        `st.isFile()`; reject `st.size > MAX_TEMPLATE_FILE_BYTES`
        (`TEMPLATE_FILE_TOO_LARGE`); capture `st.dev`/`st.ino`;
      - **read exclusively from the opened fd**: loop `fs.readSync(fd, buffer,
@@ -838,44 +845,49 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
        `MAX_TEMPLATE_FILE_BYTES + 1` bytes; if total bytes exceed the cap
        (file grew) reject `TEMPLATE_FILE_TOO_LARGE`; re-`fstat` the same fd
        after reading and require it is still a regular file with the same
-       `dev`/`ino`; close all fds in `finally`. A path swap-and-restore after
-       any open cannot change which inode is opened/enumerated/read because no
-       pathname based open or directory enumeration occurs;
+       `dev`/`ino`; close the fd in `finally`; never call `readFileSync(path)`
+       or reopen the leaf by path;
+     - **Residual risk (documented, out of scope)**: Node.js does not expose
+       `openat(2)`/fd-relative directory bindings on macOS; a same-UID
+       concurrent attacker racing a parent-directory rename/swap-and-restore
+       between the `lstatSync`/path checks and the single `openSync`/read is
+       outside the local single-user threat model and is not claimed impossible
+       or caught by a fallback. The loader still fails closed on all
+       observable symlink/non-regular/traversal/size conditions; Linux uses the
+       same cross-platform contract.
      - one file contains exactly one template definition (object).
   3. **Directory loading** (`--templates-dir` or MCP `templatesDir`):
-     - validate path and open the root directory using the same
-       component-walk fd chain ending with
-       `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`; fstat
-       `isDirectory()` true;
-     - enumerate direct entries only through the pinned descriptor path
-       `/proc/self/fd/<dirFd>` (`fs.readdirSync('/proc/self/fd/<dirFd>',
-       {withFileTypes:true})` or streamed `opendirSync('/proc/self/fd/<dirFd>')`);
-       count every direct entry and fail closed after
-       `MAX_TEMPLATE_DIR_ENTRIES` (1024) entries
+     - validate path, reject `..`/escape, reject a symlink final root component
+       via `lstatSync`; canonicalize root with
+       `canonicalRoot = realpathSync(resolvedDir)`; verify root is a real
+       directory (`lstatSync(canonicalRoot).isDirectory()`), open it once with
+       `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` and verify `fstatSync(fd)
+       .isDirectory()`;
+     - enumerate direct entries under `canonicalRoot` (`readdirSync(
+       canonicalRoot, {withFileTypes:true})`), count every direct entry and
+       fail closed after `MAX_TEMPLATE_DIR_ENTRIES` (1024) entries
        (`TEMPLATE_DIR_TOO_MANY_ENTRIES`); matching names >
        `MAX_TEMPLATE_FILES` (64) → `TEMPLATE_DIR_TOO_MANY_FILES`; zero
-       matching → `TEMPLATE_DIR_EMPTY`; root-directory rename/replacement
-       cannot change which directory fd candidates are relative to, so no path
-       identity re-check or residual race exists;
+       matching → `TEMPLATE_DIR_EMPTY`;
      - no recursion: only direct entries; entries whose basename does not match
        the `.json` filename pattern are ignored (ordinary files/dirs/dotfiles);
-       matching candidate names are opened via
-       `/proc/self/fd/<dirFd>/<basename>` with
-       `O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`; do not trust Dirent
-       type; `fstat(fd).isFile()` rejects symlink (`ELOOP`) or any non-regular
-       entry (directory/FIFO/socket/device) with `TEMPLATE_PATH_UNSAFE`; apply
-       the same `fstat` size/bounded-fd-read/re-fstat rules as explicit files;
-       close `fileFd` and all directory fds in `finally`;
-     - directory is processed in deterministic sorted basename code-unit order.
-     - **Platform invariant**: Node has no `openat`/fd-relative directory open
-       on macOS/darwin, so macOS and all non-Linux platforms fail closed
-       `TEMPLATE_PATH_UNSAFE` before any user-path access whenever external
-       sources are configured; there is no pathname fallback, no swap-and-restore
-       alternate path, and no "residual race" claim. On Linux the component
-       fd-walk via `/proc/self/fd` binds every open/enumeration/read to pinned
-       descriptors, eliminating parent/root swap-and-restore TOCTOU; positive
-       loader/race evidence requires a Linux capability-probe run and non-Linux
-       tests assert fail-closed.
+       for each matching candidate construct `entryPath =
+       path.join(canonicalRoot, basename)`, verify `path.dirname(entryPath) ===
+       canonicalRoot` (path-escape check) and `lstatSync(entryPath)` reject a
+       symlink/non-regular entry (directory/FIFO/socket/device) with
+       `TEMPLATE_PATH_UNSAFE`; do not trust Dirent type; open the candidate
+       once with `fs.openSync(entryPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)`,
+       verify `fstatSync(fd).isFile()`, apply the same size/bounded-fd-read/
+       re-fstat rules as explicit files, and close in `finally`;
+     - directory is processed in deterministic sorted basename code-unit order;
+     - **Residual risk (same as explicit file)**: on macOS where Node.js lacks
+       `openat(2)` fd-relative bindings, a same-UID concurrent attacker
+       parent-directory swap-and-restore race during candidate validation/open
+       is out-of-scope residual risk and is documented rather than claiming an
+       impossible guarantee; symlink candidates and observable swaps fail closed
+       `TEMPLATE_PATH_UNSAFE` via `lstatSync`/`O_NOFOLLOW`/`fstat.isFile()`.
+       macOS and Linux share this exact contract; there is no Linux-only gate or
+       fail-closed macOS disablement.
   4. **Source resolution & precedence**:
      - CLI flags `--template-file <path>` and `--templates-dir <dir>` may each
        be supplied; when both are supplied order is file first, then directory
@@ -913,13 +925,27 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
      codes map to `TEMPLATE_IO_ERROR`/`TEMPLATE_PATH_UNSAFE` without leaking
      raw system paths.
 - **Consequences**:
-  - Paths outside the explicitly selected root cannot be reached via symlinks or
-    traversal entries; special files cannot block/execute.
+  - Paths outside the explicitly selected canonical root cannot be reached via
+    `..`, path escape, or symlink entries; symlink loops, special files,
+    oversized files, and observable swaps fail closed (`TEMPLATE_PATH_UNSAFE`/
+    `TEMPLATE_FILE_TOO_LARGE`) without blocking.
+  - macOS and Linux both load external templates natively using the same
+    canonical-root/`lstatSync`/`O_NOFOLLOW|O_NONBLOCK`/fd-only-read contract;
+    no `/proc/self/fd` or Linux-only gate exists. Same-UID concurrent
+    parent-directory swap-and-restore on macOS remains documented out-of-scope
+    residual risk (no impossible guarantee claimed).
   - Mixed valid/invalid directories never partially register templates.
   - Environment configuration never surprises non-template CLI modes.
 - **Alternatives rejected**:
   - `fs.readFileSync()` + `JSON.parse()`: follows symlinks, can block on FIFOs,
-    has no size cap/TOCTOU hardening, and loader errors leak absolute paths.
+    has no size cap, reopens/reads by path, and loader errors leak absolute
+    paths.
+  - Linux-only `/proc/self/fd` component fd-walk with fail-closed macOS: makes
+    external templates unusable on the primary macOS host; rejected in favor
+    of the cross-platform open contract plus honest local threat-model scope.
+  - macOS pathname open without `realpathSync`/lstat/`O_NOFOLLOW|O_NONBLOCK`/fd-
+    only read or silent admission of concurrent same-UID parent swaps: overclaims
+    guarantees or leaves leaf-symlink/FIFO/reopen hazards; rejected.
   - Recursive directory walking: expands attack surface/count unpredictably; v1
     is direct files only.
   - Skipping invalid `.json` files in a directory and loading the rest: violates
@@ -1036,26 +1062,41 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
        `(?:token|secret|password|authorization|api[_-]?key)\s*[:=]\s*\S+`
        (case-insensitive) → `[REDACTED]`; **no blanket `https?://\S+` URL
        redaction**; (3) scan embedded `https?://\S+` tokens: valid http(s) URL
-       with no userinfo and no sensitive query-parameter name stays
-       byte-identical; token with userinfo, decoded query-parameter name
-       matching `/token|secret|password|passwd|authorization|api[_-]?key|signature/i`
-       (case-insensitive), or unparseable http(s) token is replaced wholly with
-       `[REDACTED]`; (4) final `scrubConfiguredSecrets(..., secrets)` re-scrub.
-       Clean URLs in narrative text are preserved.
-     - `sanitizeTemplateUrl(value, secrets)` — **structured URL domain** for
-       validated http(s) URL fields (`pr-review` `pr.url`/`review.url`,
-       `contract-change` `contract.url`, `tech-decision` `decision.url`, and
-       payload keys named `url` or ending `_url` such as `pr_url`/`diff_url`):
+       with no userinfo, no sensitive query-parameter name, and no sensitive
+       fragment-parameter name stays byte-identical; token with userinfo,
+       query-parameter/fragment-parameter decoded name matching
+       `/token|secret|password|passwd|authorization|api[_-]?key|signature/i`
+       (case-insensitive; fragment pairs split on `&`), nested unsafe http(s)
+       redirect URL parameter value, or unparseable http(s) token is replaced
+       wholly with `[REDACTED]`; (4) final `scrubConfiguredSecrets(...,
+       secrets)` re-scrub. Clean URLs in narrative text are preserved.
+     - `sanitizeTemplateUrl(value, secrets)` — **structured URL domain,
+       applied only when the field is schema-confirmed URL-typed
+       (`pr-review` `pr.url`/`review.url`, `contract-change` `contract.url`,
+       `tech-decision` `decision.url`) or the value parses as a valid
+       `http://`/`https://` URL**:
        (1) `scrubConfiguredSecrets(value, secrets)` first then replace inserted
        `[REDACTED]` marker with URL-safe `REDACTED`; (2) parse with URL parser;
-       invalid/non-http(s) returns scrubbed string so validation rejects;
-       (3) for valid http(s), clear `username`/`password` and remove query
-       parameters whose decoded name matches the sensitive-name regex above;
-       (4) unchanged input returns original byte-identical; configured-only
-       change returns URL-safe scrubbed string; structural removal returns
-       serialized URL. No Bearer/assignment/blanket URL regex runs on URL fields.
-       Clean `https://github.com/acme/service/pull/7` and harmless parameterized
-       URLs remain byte-identical with `secrets:[]` or unrelated secrets.
+       **if invalid/non-http(s), fall back to the full free-text pipeline
+       (`sanitizeTemplateText`: configured-first, full built-in Bearer/
+       assignment/URL-token scan, final configured re-scrub) and return that
+       scrubbed string** so field validation rejects it deterministically
+       (never preserve unredacted non-URL text merely because a field/key is
+       named `url`/`*_url`); (3) for valid http(s), clear `username`/
+       `password`, remove query parameters whose decoded name matches the
+       sensitive-name regex above, parse the `#fragment` as `&`-separated
+       parameter pairs and remove/drop fragment entries whose decoded name
+       matches the same sensitive-name regex (e.g. `access_token`, `id_token`,
+       `token`, `signature`; clear `hash` when no fragment entries remain), and
+       recursively sanitize any remaining query/fragment parameter value that
+       itself parses as an `http(s)://` URL (clear userinfo, sensitive query
+       and sensitive fragment params; bounded depth ≤3); (4) unchanged input
+       returns original byte-identical; configured-only change returns
+       URL-safe scrubbed string; userinfo/query/fragment/nested-URL removal
+       returns serialized URL. No Bearer/assignment/blanket URL regex runs on
+       valid URL-domain values. Clean `https://github.com/acme/service/pull/7`
+       and harmlessly parameterized/fragmented URLs remain byte-identical with
+       `secrets:[]` or unrelated secrets.
      - `sanitizeTemplateSchemaLiteral(value, secrets)` — **structural schema/
        literal domain** for `$schema`/`$id` and fixed schema keyword values:
        only `scrubConfiguredSecrets(value, secrets)`, no built-in regex/URL
@@ -1071,11 +1112,15 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
      - `sanitizeTemplatePayload(value, secrets)` — **domain-aware outward
        payload** bounded recursive deep copy (plain objects/arrays/primitives
        only, depth ≤ 16): keys `$schema`/`$id` use structural schema-literal
-       domain; keys named `url` or ending `_url` use structured URL domain;
-       every other string leaf uses free-text domain; normalizes CRLF/CR to
-       `\n` and replaces remaining disallowed C0/C1
-       (`[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]`) with a space
-       while preserving allowed `\t`/`\n`; single-line leaves are already
+       domain; schema-confirmed URL fields use structured URL domain; generic
+       keys named `url` or ending `_url` use structured URL domain **only when
+       the value is a string parsing as a valid `http://`/`https://` URL**,
+       otherwise they fall back to the full free-text pipeline; every other
+       string leaf uses free-text domain (so external fields arbitrarily named
+       `url`/`*_url` containing `token=literal-secret` etc. get built-in
+       redaction); normalizes CRLF/CR to `\n` and replaces remaining disallowed
+       C0/C1 (`[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]`) with a
+       space while preserving allowed `\t`/`\n`; single-line leaves are already
        control-free; never mutates compiled/frozen objects;
      - validators `assertSingleLineClean`, `assertMultilineClean` run on
        already-scrubbed strings; bounds are re-checked after every scrub and
@@ -1116,8 +1161,9 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
        multiline and control-checked), static option fields (`id`, `label`,
        `style`, `description`, `button_label`), block static literals
        (`img_key`, validated after scrub) and all strings in `minimal_example`
-       are domain-sanitized (`url`/`*_url` keys URL domain, `$schema`/`$id`
-       structural literal, other strings free-text) before final
+       are domain-sanitized (`url`/`*_url` keys URL domain only if value is a
+       valid http(s) URL else full free-text pipeline; `$schema`/`$id`
+       structural literal; other strings free-text) before final
        validation/storage; template `name` and `version` remain validated
        identifier literals. Protocol option validation runs on the sanitized
        option view; any post-scrub bound/control/schema failure fails closed at
@@ -1134,8 +1180,10 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
        summary, subject id/revision, every block markdown/title/alt, and every
        static card/header/footer string with active secrets using the
        domain-appropriate sanitizer (free-text domain for narrative/card/
-       option strings; URL domain for any `url`/`*_url` payload field;
-       schema-literal domain for `$schema`/`$id`); then normalize/check controls,
+       option strings; schema-confirmed URL fields or valid `http(s)://` URL
+       values use URL domain, invalid/non-http(s) `url`/`*_url` values use the
+       full free-text pipeline; schema-literal domain for `$schema`/`$id`); then
+       normalize/check controls,
        blank rules, per-leaf bounds and cumulative `MAX_EXTERNAL_RENDERED_CHARS`,
        failing closed if scrub growth exceeds a bound.
      - Option ids/labels/descriptions/button labels (including protocol
@@ -1205,8 +1253,11 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
     built-in regexes can fragment them; no fragment leak in cards, CLI/MCP
     structured errors, stderr diagnostics, or schema/list outputs.
   - Clean valid URLs (`pr.url`, `diff_url`, schema `$schema`), schema examples,
-    and `secrets:[]` ordinary `pr-review` outputs remain compatible; URL
-    fields still strip userinfo, sensitive query tokens and configured secrets.
+    and `secrets:[]` ordinary `pr-review` outputs remain compatible; valid URL
+    fields strip userinfo, sensitive query tokens, sensitive fragment tokens,
+    nested unsafe redirect URLs, and configured secrets. Invalid/non-http(s)
+    values in arbitrary external fields named `url`/`*_url` receive full
+    configured-first free-text redaction instead of URL-domain bypass.
   - Control-character handling is explicit and testable per field class.
   - Scrub-before-length means redacted secret length does not mask over-limit
     input (matches existing receipt behavior).
@@ -1214,6 +1265,15 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
   - Blanket `redactSensitiveText` over every string: redacts all clean URLs
     (breaks `pr.url` validation and `$schema`) and can split configured secrets
     before their matcher; domain separation is required.
+  - URL-domain preservation for arbitrary field names or non-URL text: lets an
+    external field named `url`/`*_url` bypass built-in assignment redaction when
+    its value is invalid/non-http(s); URL domain applies only to schema-confirmed
+    URL fields or values parsing as valid `http(s)://` URLs, with full free-text
+    fallback otherwise.
+  - Keeping only userinfo/query stripping without fragment checks: leaks OAuth
+    implicit/redirect tokens carried in `#access_token=...`, `#id_token=...`,
+    `#signature=...`; fragment parameters are checked/removed like query params
+    and nested redirect URLs are sanitized.
   - Built-in-first order with a later configured scrub: fragments
     configured secrets containing spaces at assignment/bearer boundaries and
     leaks surrounding fragments; configured-first order is required.

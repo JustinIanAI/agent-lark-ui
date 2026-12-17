@@ -574,6 +574,7 @@ Set `AGENT_WEBHOOK_FORMAT`:
 | `FEISHU_ACK_EMOJI` / `AGENT_ACK_EMOJI` | Working reaction added by the bridge on accepted messages (default `OnIt`; `none`/`off`/`false` disables). |
 | `FEISHU_DONE_EMOJI` / `AGENT_DONE_EMOJI` | Completion reaction after a `--message-id` reply (default `DONE`; `none`/`off`/`false` disables). |
 | `AGENT_TARGET_LABEL` | Target label on processing / retry cards (default `Agent`). |
+| `AGENT_LARK_TIMEZONE` | Optional IANA timezone for timestamps displayed on decision cards (e.g. `Asia/Shanghai`); defaults to the host local timezone. Persisted store timestamps stay UTC ISO-8601; invalid values fall back to host local time. |
 | `AGENT_HITL_STORE` | Decision store path (default `.runtime/hitl-requests.json`). |
 | `AGENT_MEDIA_ENABLED` | Download inbound message images (default `true`). |
 | `AGENT_MEDIA_DIR` | Media cache directory (default `.runtime/media`). |

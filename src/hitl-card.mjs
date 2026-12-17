@@ -163,12 +163,160 @@ export function headerTemplateFor(request) {
   return HEADER_TEMPLATES.blue;
 }
 
-export function formatClock(timestamp) {
-  const date = timestamp ? new Date(timestamp) : new Date();
-  if (!Number.isFinite(date.getTime())) return '--:--';
-  const hours = String(date.getUTCHours()).padStart(2, '0');
-  const minutes = String(date.getUTCMinutes()).padStart(2, '0');
-  return `${hours}:${minutes}`;
+const UTC_TIME_ZONE_NAMES = new Set(['utc', 'etc/utc', 'gmt', 'etc/gmt']);
+const HOST_TIME_ZONE_FALLBACK = Object.freeze({ timeZone: 'UTC', utc: true });
+
+function normalizeTimeZoneOption(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed === '' ? null : trimmed;
+}
+
+function isValidTimeZone(timeZone) {
+  if (typeof timeZone !== 'string' || timeZone === '') return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone }).format(new Date(0));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function timeZoneInfo(timeZone) {
+  return {
+    timeZone,
+    utc: UTC_TIME_ZONE_NAMES.has(timeZone.toLowerCase()),
+  };
+}
+
+function resolveHostLocalTimeZone() {
+  try {
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const normalized = normalizeTimeZoneOption(timeZone);
+    if (normalized !== null && isValidTimeZone(normalized)) {
+      return timeZoneInfo(normalized);
+    }
+  } catch {
+    // fall through to UTC
+  }
+  return HOST_TIME_ZONE_FALLBACK;
+}
+
+/**
+ * Resolve the display timezone for card timestamps.
+ * Order: explicit `options.timeZone` -> `AGENT_LARK_TIMEZONE` -> host local
+ * timezone -> UTC. Invalid values never throw; they fall back to the host
+ * local timezone.
+ */
+function resolveDisplayTimeZone(options) {
+  const explicit = normalizeTimeZoneOption(options?.timeZone);
+  if (explicit !== null) {
+    if (isValidTimeZone(explicit)) return timeZoneInfo(explicit);
+    return resolveHostLocalTimeZone();
+  }
+  const envZone = normalizeTimeZoneOption(process.env.AGENT_LARK_TIMEZONE);
+  if (envZone !== null && isValidTimeZone(envZone)) {
+    return timeZoneInfo(envZone);
+  }
+  return resolveHostLocalTimeZone();
+}
+
+function parseDisplayDate(timestamp) {
+  if (timestamp instanceof Date) {
+    const copy = new Date(timestamp.getTime());
+    return Number.isFinite(copy.getTime()) ? copy : null;
+  }
+  try {
+    const date = new Date(timestamp);
+    return Number.isFinite(date.getTime()) ? date : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatDateParts(date, timeZone) {
+  const formatter = new Intl.DateTimeFormat('en-GB', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+  const parts = {};
+  for (const part of formatter.formatToParts(date)) {
+    if (part.type !== 'literal') parts[part.type] = part.value;
+  }
+  let hour = Number(parts.hour);
+  if (!Number.isFinite(hour)) throw new RangeError('unformattable hour');
+  // Some ICU builds emit "24" for midnight even with hourCycle h23; normalize.
+  if (hour === 24) hour = 0;
+  if (hour < 0 || hour > 23) throw new RangeError('invalid hour');
+  return {
+    date: `${String(parts.year).padStart(4, '0')}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`,
+    time: `${String(hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`,
+  };
+}
+
+function localDateParts(date) {
+  return {
+    date: `${String(date.getFullYear()).padStart(4, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`,
+    time: `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`,
+  };
+}
+
+function utcDateParts(date) {
+  return {
+    date: `${String(date.getUTCFullYear()).padStart(4, '0')}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`,
+    time: `${String(date.getUTCHours()).padStart(2, '0')}:${String(date.getUTCMinutes()).padStart(2, '0')}`,
+  };
+}
+
+function fallbackDisplayParts(date, zone) {
+  if (!zone.utc) {
+    try {
+      return { parts: localDateParts(date), utc: false };
+    } catch {
+      // fall through to UTC
+    }
+  }
+  return { parts: utcDateParts(date), utc: true };
+}
+
+export function formatClock(timestamp, options = {}) {
+  const date = timestamp ? parseDisplayDate(timestamp) : new Date();
+  if (date === null) return '--:--';
+  const zone = resolveDisplayTimeZone(options);
+  try {
+    const parts = formatDateParts(date, zone.timeZone);
+    return zone.utc ? `${parts.time} UTC` : parts.time;
+  } catch {
+    const fallback = fallbackDisplayParts(date, zone);
+    return fallback.utc
+      ? `${fallback.parts.time} UTC`
+      : fallback.parts.time;
+  }
+}
+
+function formatStamp(timestamp, options = {}) {
+  const date = parseDisplayDate(timestamp);
+  if (date === null) return null;
+  const zone = resolveDisplayTimeZone(options);
+  try {
+    const parts = formatDateParts(date, zone.timeZone);
+    return `${parts.date} ${parts.time}${zone.utc ? ' UTC' : ''}`;
+  } catch {
+    const fallback = fallbackDisplayParts(date, zone);
+    return `${fallback.parts.date} ${fallback.parts.time}${fallback.utc ? ' UTC' : ''}`;
+  }
+}
+
+function safeTimestampFallback(value) {
+  const text = String(value)
+    .replace(/[\r\n\t\u2028\u2029]+/g, ' ')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
+  return escapeMarkdownText(text);
 }
 
 function shortRequestId(requestId) {
@@ -514,8 +662,9 @@ export function renderDecisionCard(request, { notice } = {}) {
  *
  * @param {object} request
  * @param {{choice_label?: string, at?: string, targetLabel?: string, target_label?: string}} [info]
+ * @param {{timeZone?: string}} [options]
  */
-export function renderProcessingDecisionCard(request, info = {}) {
+export function renderProcessingDecisionCard(request, info = {}, options = {}) {
   const normalized = normalizeDecisionRequest(request);
   const label =
     typeof info.choice_label === 'string' && info.choice_label.trim() !== ''
@@ -525,7 +674,7 @@ export function renderProcessingDecisionCard(request, info = {}) {
     (typeof info.targetLabel === 'string' && info.targetLabel.trim()) ||
     (typeof info.target_label === 'string' && info.target_label.trim()) ||
     'Agent';
-  const clock = formatClock(info.at);
+  const clock = formatClock(info.at, options);
   const lines = [
     `**⏳ 已提交：${label}**`,
     '',
@@ -555,15 +704,16 @@ function isNegativeChoice(request, resolution) {
  *
  * @param {object} request
  * @param {{choice_id: string, choice_label?: string, input_text?: string|null, operator_id?: string, resolved_at?: string, event_id?: string}} resolution
+ * @param {{timeZone?: string}} [options]
  */
-export function renderResolvedDecisionCard(request, resolution) {
+export function renderResolvedDecisionCard(request, resolution, options = {}) {
   const normalized = normalizeDecisionRequest(request);
   const option = resolutionOption(normalized, resolution);
   const label =
     resolution?.choice_label ?? option?.label ?? resolution?.choice_id ?? '已处理';
   const negative = isNegativeChoice(normalized, resolution);
   const icon = negative ? '❌' : '✅';
-  const clock = formatClock(resolution?.resolved_at);
+  const clock = formatClock(resolution?.resolved_at, options);
   const lines = [
     `**${icon} 已选择：${label}**`,
     '',
@@ -586,17 +736,16 @@ export function renderResolvedDecisionCard(request, resolution) {
  *
  * @param {object} request
  * @param {{reason?: string, at?: string}} [info]
+ * @param {{timeZone?: string}} [options]
  */
-export function renderExpiredDecisionCard(request, info = {}) {
+export function renderExpiredDecisionCard(request, info = {}, options = {}) {
   const normalized = normalizeDecisionRequest(request);
   const reason =
     typeof info.reason === 'string' && info.reason.trim() !== ''
       ? info.reason.trim()
       : '该决策已超过有效期或已被处理。';
   const at = info.at ?? new Date().toISOString();
-  const stamp = Number.isFinite(Date.parse(at))
-    ? `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`
-    : escapeMarkdownText(String(at));
+  const stamp = formatStamp(at, options) ?? safeTimestampFallback(at);
   const lines = [
     '**⚠️ 该决策已处理或已失效**',
     '',
@@ -610,11 +759,9 @@ export function renderExpiredDecisionCard(request, info = {}) {
   });
 }
 
-function infoStamp(info) {
+function infoStamp(info, options = {}) {
   const at = info.at ?? info.invalidated_at ?? info.cancelled_at ?? new Date().toISOString();
-  return Number.isFinite(Date.parse(at))
-    ? `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`
-    : escapeMarkdownText(String(at));
+  return formatStamp(at, options) ?? safeTimestampFallback(at);
 }
 
 /**
@@ -623,8 +770,9 @@ function infoStamp(info) {
  *
  * @param {object} request
  * @param {{reason?: string, superseded_by?: string|null, at?: string, invalidated_at?: string}} [info]
+ * @param {{timeZone?: string}} [options]
  */
-export function renderInvalidatedDecisionCard(request, info = {}) {
+export function renderInvalidatedDecisionCard(request, info = {}, options = {}) {
   const normalized = normalizeDecisionRequest(request);
   const reason =
     typeof info.reason === 'string' && info.reason.trim() !== ''
@@ -638,10 +786,10 @@ export function renderInvalidatedDecisionCard(request, info = {}) {
   const safeReason = escapeMarkdownText(reason);
   if (supersededBy !== null) {
     lines.push(
-      `失效原因：${safeReason} · 已被 ${escapeMarkdownText(supersededBy)} 取代 · ${infoStamp(info)}`,
+      `失效原因：${safeReason} · 已被 ${escapeMarkdownText(supersededBy)} 取代 · ${infoStamp(info, options)}`,
     );
   } else {
-    lines.push(`失效原因：${safeReason} · ${infoStamp(info)}`);
+    lines.push(`失效原因：${safeReason} · ${infoStamp(info, options)}`);
   }
   return baseCard({
     request: normalized,
@@ -657,8 +805,9 @@ export function renderInvalidatedDecisionCard(request, info = {}) {
  *
  * @param {object} request
  * @param {{reason?: string, at?: string, cancelled_at?: string}} [info]
+ * @param {{timeZone?: string}} [options]
  */
-export function renderCancelledDecisionCard(request, info = {}) {
+export function renderCancelledDecisionCard(request, info = {}, options = {}) {
   const normalized = normalizeDecisionRequest(request);
   const reason =
     typeof info.reason === 'string' && info.reason.trim() !== ''
@@ -667,7 +816,7 @@ export function renderCancelledDecisionCard(request, info = {}) {
   const lines = [
     '**🚫 该决策已取消**',
     '',
-    `取消原因：${escapeMarkdownText(reason)} · ${infoStamp(info)}`,
+    `取消原因：${escapeMarkdownText(reason)} · ${infoStamp(info, options)}`,
   ];
   return baseCard({
     request: normalized,
@@ -712,8 +861,9 @@ function receiptInfo(info) {
  *
  * @param {object} request DecisionRequest
  * @param {object} [info] execution receipt / display info (injectable `at`)
+ * @param {{timeZone?: string}} [options]
  */
-export function renderAppliedDecisionCard(request, info = {}) {
+export function renderAppliedDecisionCard(request, info = {}, options = {}) {
   const normalized = normalizeDecisionRequest(request);
   const receipt = receiptInfo(info);
   const lines = ['**✅ 已执行**'];
@@ -725,7 +875,7 @@ export function renderAppliedDecisionCard(request, info = {}) {
   if (reportedBy !== '') lines.push(`报告人：${reportedBy}`);
   const executionId = receiptInlineText(receipt.executionId, 128);
   if (executionId !== '') lines.push(`回执 ID：${executionId}`);
-  lines.push(`回执时间：${formatClock(receipt.at ?? new Date().toISOString())}`);
+  lines.push(`回执时间：${formatClock(receipt.at ?? new Date().toISOString(), options)}`);
   return baseCard({
     request: normalized,
     titlePrefix: `[已执行 · ${normalized.source_bot}] `,
@@ -740,8 +890,9 @@ export function renderAppliedDecisionCard(request, info = {}) {
  *
  * @param {object} request DecisionRequest
  * @param {object} [info] execution receipt / display info (injectable `at`)
+ * @param {{timeZone?: string}} [options]
  */
-export function renderFailedDecisionCard(request, info = {}) {
+export function renderFailedDecisionCard(request, info = {}, options = {}) {
   const normalized = normalizeDecisionRequest(request);
   const receipt = receiptInfo(info);
   const lines = ['**⚠️ 执行失败**'];
@@ -757,7 +908,7 @@ export function renderFailedDecisionCard(request, info = {}) {
   if (reportedBy !== '') lines.push(`报告人：${reportedBy}`);
   const executionId = receiptInlineText(receipt.executionId, 128);
   if (executionId !== '') lines.push(`回执 ID：${executionId}`);
-  lines.push(`回执时间：${formatClock(receipt.at ?? new Date().toISOString())}`);
+  lines.push(`回执时间：${formatClock(receipt.at ?? new Date().toISOString(), options)}`);
   return baseCard({
     request: normalized,
     titlePrefix: `[执行失败 · ${normalized.source_bot}] `,

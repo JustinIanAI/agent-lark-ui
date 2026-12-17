@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   buildImageElement,
+  formatClock,
   headerTemplateFor,
   measureVisualWidth,
   HORIZONTAL_BUTTON_MAX_COUNT,
@@ -12,6 +13,8 @@ import {
   shouldStackButtonsVertically,
   renderDecisionCard,
   renderExpiredDecisionCard,
+  renderCancelledDecisionCard,
+  renderInvalidatedDecisionCard,
   renderProcessingDecisionCard,
   renderResolvedDecisionCard,
   renderAppliedDecisionCard,
@@ -430,14 +433,18 @@ test('renderResolvedDecisionCard locks every interactive component', () => {
     ],
     kind: 'single_choice',
   });
-  const card = renderResolvedDecisionCard(request, {
-    choice_id: 'opt_b',
-    choice_label: '方案 B',
-    input_text: '按 B 执行，周一上线',
-    operator_id: 'ou_owner',
-    resolved_at: '2026-12-15T14:32:05.000Z',
-    event_id: 'evt_1',
-  });
+  const card = renderResolvedDecisionCard(
+    request,
+    {
+      choice_id: 'opt_b',
+      choice_label: '方案 B',
+      input_text: '按 B 执行，周一上线',
+      operator_id: 'ou_owner',
+      resolved_at: '2026-12-15T14:32:05.000Z',
+      event_id: 'evt_1',
+    },
+    { timeZone: 'UTC' },
+  );
   const parsed = JSON.parse(JSON.stringify(card));
 
   assert.equal(parsed.schema, '2.0');
@@ -468,10 +475,14 @@ test('renderResolvedDecisionCard uses a grey header for a reject choice', () => 
 });
 
 test('renderExpiredDecisionCard replaces controls with a warning banner', () => {
-  const card = renderExpiredDecisionCard(makeRequest(), {
-    reason: '已超过决策有效期',
-    at: '2026-12-16T00:00:00.000Z',
-  });
+  const card = renderExpiredDecisionCard(
+    makeRequest(),
+    {
+      reason: '已超过决策有效期',
+      at: '2026-12-16T00:00:00.000Z',
+    },
+    { timeZone: 'UTC' },
+  );
   const parsed = JSON.parse(JSON.stringify(card));
   assert.equal(parsed.schema, '2.0');
   assert.equal(parsed.header.template, 'grey');
@@ -516,10 +527,14 @@ test('renderProcessingDecisionCard shows a locked in-flight banner', () => {
       { id: 'opt_b', label: '方案 B' },
     ],
   });
-  const card = renderProcessingDecisionCard(request, {
-    choice_label: '方案 B',
-    at: '2026-12-15T14:32:05.000Z',
-  });
+  const card = renderProcessingDecisionCard(
+    request,
+    {
+      choice_label: '方案 B',
+      at: '2026-12-15T14:32:05.000Z',
+    },
+    { timeZone: 'UTC' },
+  );
   const parsed = JSON.parse(JSON.stringify(card));
   assert.equal(parsed.schema, '2.0');
   assert.equal(interactiveNodes(parsed).length, 0);
@@ -1563,12 +1578,15 @@ function markdownOf(card) {
 
 test('S2-T2.1 renderAppliedDecisionCard renders a locked green receipt card', () => {
   const request = makeRequest();
-  const card = renderAppliedDecisionCard(request, {
+  const appliedInfo = {
     choice_label: '批准',
     summary: '已合并并完成发布',
     execution_id: 'exec-1',
     reported_by: 'deploy-bot',
     at: '2026-12-17T08:15:00.000Z',
+  };
+  const card = renderAppliedDecisionCard(request, appliedInfo, {
+    timeZone: 'UTC',
   });
   assert.equal(card.header.title.content, '[已执行 · router] 是否合并 feat/hitl-card-protocol');
   assert.equal(card.header.template, 'green');
@@ -1580,21 +1598,22 @@ test('S2-T2.1 renderAppliedDecisionCard renders a locked green receipt card', ()
   assert.match(markdown, /exec-1/);
   assert.match(markdown, /deploy-bot/);
   assert.equal(interactiveNodes(card).length, 0);
-  assert.deepEqual(card, renderAppliedDecisionCard(request, {
-    choice_label: '批准',
-    summary: '已合并并完成发布',
-    execution_id: 'exec-1',
-    reported_by: 'deploy-bot',
-    at: '2026-12-17T08:15:00.000Z',
-  }));
+  assert.deepEqual(
+    card,
+    renderAppliedDecisionCard(request, appliedInfo, { timeZone: 'UTC' }),
+  );
   assert.equal(JSON.stringify(card), JSON.stringify(card));
-  const later = renderAppliedDecisionCard(request, {
-    choice_label: '批准',
-    summary: '已合并并完成发布',
-    execution_id: 'exec-1',
-    reported_by: 'deploy-bot',
-    at: '2026-12-17T09:45:00.000Z',
-  });
+  const later = renderAppliedDecisionCard(
+    request,
+    {
+      choice_label: '批准',
+      summary: '已合并并完成发布',
+      execution_id: 'exec-1',
+      reported_by: 'deploy-bot',
+      at: '2026-12-17T09:45:00.000Z',
+    },
+    { timeZone: 'UTC' },
+  );
   assert.notEqual(JSON.stringify(card), JSON.stringify(later));
   assert.match(markdownOf(later), /回执时间：09:45/);
 });
@@ -1613,11 +1632,15 @@ test('S2-T2.1 renderAppliedDecisionCard omits optional lines when absent', () =>
 
 test('S2-T2.1 renderFailedDecisionCard renders red header, reason and fallback text', () => {
   const request = makeRequest();
-  const withReason = renderFailedDecisionCard(request, {
-    choice_label: '批准',
-    summary: '构建失败',
-    at: '2026-12-17T08:15:00.000Z',
-  });
+  const withReason = renderFailedDecisionCard(
+    request,
+    {
+      choice_label: '批准',
+      summary: '构建失败',
+      at: '2026-12-17T08:15:00.000Z',
+    },
+    { timeZone: 'UTC' },
+  );
   assert.equal(
     withReason.header.title.content,
     '[执行失败 · router] 是否合并 feat/hitl-card-protocol',
@@ -1630,18 +1653,26 @@ test('S2-T2.1 renderFailedDecisionCard renders red header, reason and fallback t
   assert.match(markdown, /回执时间：08:15/);
   assert.equal(interactiveNodes(withReason).length, 0);
 
-  const fallback = renderFailedDecisionCard(request, {
-    summary: null,
-    at: '2026-12-17T08:15:00.000Z',
-  });
+  const fallback = renderFailedDecisionCard(
+    request,
+    {
+      summary: null,
+      at: '2026-12-17T08:15:00.000Z',
+    },
+    { timeZone: 'UTC' },
+  );
   assert.match(
     markdownOf(fallback),
     /原因：执行未成功完成，请联系发起方确认。/,
   );
-  const blank = renderFailedDecisionCard(request, {
-    summary: '   ',
-    at: '2026-12-17T08:15:00.000Z',
-  });
+  const blank = renderFailedDecisionCard(
+    request,
+    {
+      summary: '   ',
+      at: '2026-12-17T08:15:00.000Z',
+    },
+    { timeZone: 'UTC' },
+  );
   assert.match(
     markdownOf(blank),
     /原因：执行未成功完成，请联系发起方确认。/,
@@ -1702,4 +1733,246 @@ test('S2-T2.1 receipt renderers truncate summary and choice to 500 characters', 
   const failedMarkdown = markdownOf(failed);
   assert.ok(failedMarkdown.includes(`原因：${'F'.repeat(500)}`));
   assert.equal(failedMarkdown.includes('F'.repeat(501)), false);
+});
+
+// ---------------------------------------------------------------------------
+// UX-002 — local timezone display for locked decision cards
+// ---------------------------------------------------------------------------
+
+function withEnv(t, key, value) {
+  const previous = process.env[key];
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
+  t.after(() => {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  });
+}
+
+const UTC_ZONE_NAMES_FOR_TEST = new Set(['utc', 'etc/utc', 'gmt', 'etc/gmt']);
+
+function hostLocalExpected(iso) {
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const parts = {};
+  for (const part of new Intl.DateTimeFormat('en-GB', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(iso))) {
+    if (part.type !== 'literal') parts[part.type] = part.value;
+  }
+  const hour = String(Number(parts.hour) === 24 ? 0 : Number(parts.hour)).padStart(2, '0');
+  const clock = `${hour}:${parts.minute}`;
+  const stamp = `${parts.year}-${parts.month}-${parts.day} ${clock}`;
+  const isUtc = UTC_ZONE_NAMES_FOR_TEST.has(String(timeZone).toLowerCase());
+  return {
+    clock: isUtc ? `${clock} UTC` : clock,
+    stamp: isUtc ? `${stamp} UTC` : stamp,
+  };
+}
+
+test('UX-002 formatClock formats Asia/Shanghai time without a UTC suffix', () => {
+  assert.equal(
+    formatClock('2026-12-17T15:18:00.000Z', { timeZone: 'Asia/Shanghai' }),
+    '23:18',
+  );
+});
+
+test('UX-002 formatClock handles America/New_York across day and DST boundaries', () => {
+  assert.equal(
+    formatClock('2026-12-18T02:30:00.000Z', { timeZone: 'America/New_York' }),
+    '21:30',
+  );
+  assert.equal(
+    formatClock('2026-07-04T02:30:00.000Z', { timeZone: 'America/New_York' }),
+    '22:30',
+  );
+  assert.equal(
+    formatClock('2026-12-18T02:30:00.000Z', { timeZone: 'Asia/Shanghai' }),
+    '10:30',
+  );
+});
+
+test('UX-002 midnight renders as 00:xx and never 24:xx', () => {
+  const clock = formatClock('2026-12-17T16:05:00.000Z', {
+    timeZone: 'Asia/Shanghai',
+  });
+  assert.equal(clock, '00:05');
+  assert.equal(clock.includes('24:'), false);
+
+  const card = renderExpiredDecisionCard(
+    makeRequest(),
+    { at: '2026-12-17T16:05:00.000Z' },
+    { timeZone: 'Asia/Shanghai' },
+  );
+  const markdown = markdownOf(card);
+  assert.match(markdown, /2026-12-18 00:05/);
+  assert.equal(markdown.includes('24:05'), false);
+});
+
+test('UX-002 AGENT_LARK_TIMEZONE drives formatClock and locked card clocks', (t) => {
+  withEnv(t, 'AGENT_LARK_TIMEZONE', 'Asia/Shanghai');
+  assert.equal(formatClock('2026-12-17T15:18:00.000Z'), '23:18');
+
+  const request = makeRequest();
+  const resolved = renderResolvedDecisionCard(request, {
+    choice_id: 'approve',
+    choice_label: '批准',
+    resolved_at: '2026-12-17T15:18:00.000Z',
+  });
+  const resolvedMarkdown = markdownOf(resolved);
+  assert.match(resolvedMarkdown, /23:18/);
+  assert.equal(resolvedMarkdown.includes('15:18'), false);
+  assert.equal(resolvedMarkdown.includes('23:18 UTC'), false);
+
+  const processing = renderProcessingDecisionCard(request, {
+    choice_label: '批准',
+    at: '2026-12-17T15:18:00.000Z',
+  });
+  assert.match(markdownOf(processing), /23:18 · 正在通知/);
+
+  const applied = renderAppliedDecisionCard(request, {
+    at: '2026-12-17T15:18:00.000Z',
+  });
+  assert.match(markdownOf(applied), /回执时间：23:18/);
+
+  const failed = renderFailedDecisionCard(request, {
+    at: '2026-12-17T15:18:00.000Z',
+  });
+  assert.match(markdownOf(failed), /回执时间：23:18/);
+});
+
+test('UX-002 expired, invalidated and cancelled cards show local YYYY-MM-DD HH:MM stamps', () => {
+  const request = makeRequest();
+  const expired = renderExpiredDecisionCard(
+    request,
+    { reason: '过期', at: '2026-12-17T15:18:00.000Z' },
+    { timeZone: 'Asia/Shanghai' },
+  );
+  const expiredText = markdownOf(expired);
+  assert.match(expiredText, /2026-12-17 23:18/);
+  assert.equal(expiredText.includes('15:18'), false);
+  assert.equal(expiredText.includes(' UTC'), false);
+
+  const invalidated = renderInvalidatedDecisionCard(
+    request,
+    { reason: '版本更新', at: '2026-12-17T15:18:00.000Z' },
+    { timeZone: 'Asia/Shanghai' },
+  );
+  assert.match(markdownOf(invalidated), /2026-12-17 23:18/);
+
+  const cancelled = renderCancelledDecisionCard(
+    request,
+    { reason: '撤回', cancelled_at: '2026-12-17T15:18:00.000Z' },
+    { timeZone: 'America/New_York' },
+  );
+  assert.match(markdownOf(cancelled), /2026-12-17 10:18/);
+
+  const crossDay = renderInvalidatedDecisionCard(
+    request,
+    { reason: '版本更新', invalidated_at: '2026-12-18T02:30:00.000Z' },
+    { timeZone: 'America/New_York' },
+  );
+  assert.match(markdownOf(crossDay), /2026-12-17 21:30/);
+});
+
+test('UX-002 explicit UTC appends the UTC label and options override env', (t) => {
+  withEnv(t, 'AGENT_LARK_TIMEZONE', 'UTC');
+  assert.equal(formatClock('2026-12-17T15:18:00.000Z'), '15:18 UTC');
+
+  const request = makeRequest();
+  const resolved = renderResolvedDecisionCard(request, {
+    choice_id: 'approve',
+    resolved_at: '2026-12-17T15:18:00.000Z',
+  });
+  assert.match(markdownOf(resolved), /15:18 UTC/);
+
+  const expired = renderExpiredDecisionCard(request, {
+    reason: '过期',
+    at: '2026-12-17T15:18:00.000Z',
+  });
+  assert.match(markdownOf(expired), /2026-12-17 15:18 UTC/);
+
+  const cancelled = renderCancelledDecisionCard(request, {
+    reason: '撤回',
+    at: '2026-12-17T15:18:00.000Z',
+  });
+  assert.match(markdownOf(cancelled), /2026-12-17 15:18 UTC/);
+
+  assert.equal(
+    formatClock('2026-12-17T15:18:00.000Z', { timeZone: 'Asia/Shanghai' }),
+    '23:18',
+  );
+  for (const utcName of ['Etc/UTC', 'GMT']) {
+    assert.equal(
+      formatClock('2026-12-17T15:18:00.000Z', { timeZone: utcName }),
+      '15:18 UTC',
+    );
+  }
+});
+
+test('UX-002 invalid AGENT_LARK_TIMEZONE falls back to host local timezone without throwing', (t) => {
+  withEnv(t, 'AGENT_LARK_TIMEZONE', 'Invalid/Zone');
+  const iso = '2026-12-17T15:18:00.000Z';
+  const expected = hostLocalExpected(iso);
+  assert.equal(formatClock(iso), expected.clock);
+  const expired = renderExpiredDecisionCard(makeRequest(), {
+    reason: '过期',
+    at: iso,
+  });
+  assert.ok(markdownOf(expired).includes(expected.stamp));
+
+  const invalidOption = hostLocalExpected(iso);
+  assert.equal(formatClock(iso, { timeZone: 'Invalid/Zone' }), invalidOption.clock);
+  assert.doesNotThrow(() =>
+    renderResolvedDecisionCard(
+      makeRequest(),
+      { choice_id: 'approve', resolved_at: iso },
+      { timeZone: 'Not/A_Zone' },
+    ),
+  );
+});
+
+test('UX-002 non-parseable timestamps fall back safely and remain escaped', () => {
+  assert.equal(
+    formatClock('not-a-timestamp', { timeZone: 'Asia/Shanghai' }),
+    '--:--',
+  );
+  assert.equal(formatClock('not-a-timestamp', { timeZone: 'UTC' }), '--:--');
+
+  const bad = 'bad\u0001stamp\u0007 [click](https://evil.example) <b>';
+  const card = renderExpiredDecisionCard(
+    makeRequest(),
+    { reason: '过期', at: bad },
+    { timeZone: 'Asia/Shanghai' },
+  );
+  const text = markdownOf(card);
+  assert.equal(text.includes('](https://evil.example)'), false);
+  assert.equal(text.includes('<b>'), false);
+  assert.equal(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(text), false);
+  assert.ok(text.includes('\\[click\\]'));
+
+  const cancelled = renderCancelledDecisionCard(
+    makeRequest(),
+    { reason: '撤回', cancelled_at: bad },
+    { timeZone: 'Asia/Shanghai' },
+  );
+  const cancelledText = markdownOf(cancelled);
+  assert.equal(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(cancelledText), false);
+  assert.ok(cancelledText.includes('\\[click\\]'));
+});
+
+test('UX-002 rendering never mutates persisted UTC ISO timestamps', () => {
+  const resolution = {
+    choice_id: 'approve',
+    resolved_at: '2026-12-17T15:18:00.000Z',
+  };
+  renderResolvedDecisionCard(makeRequest(), resolution, {
+    timeZone: 'Asia/Shanghai',
+  });
+  assert.equal(resolution.resolved_at, '2026-12-17T15:18:00.000Z');
 });

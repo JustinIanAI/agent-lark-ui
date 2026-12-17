@@ -1,16 +1,15 @@
 # 05 — Quality & Verification Evidence
 
 - **Feature**: `tri-state-receipt-and-per-request-store`
-- **Status**: Phase 0 spec-anchor evidence captured (Round 1 F1–F10, Round 2 R2-F1..R2-F5, and final 2 Round 3 edges closed); Slice 1 implementation evidence **CAPTURED**; PR #4 Codex Round 1 closure R4-F1/R4-F2 **CAPTURED**; Slice 2 implementation evidence **PENDING_EXECUTION**
-- **Branch**: `feat/tri-state-receipt-per-request-store-spec`
-- **Base**: `ffb251f80716eb9cbd67b5674bf31ce92fcb1eaf` (`v0.6.0`)
+- **Status**: Phase 0 spec-anchor evidence captured (Round 1 F1–F10, Round 2 R2-F1..R2-F5, and final 2 Round 3 edges closed); Slice 1 implementation evidence **CAPTURED**; PR #4 Codex Round 1 closure R4-F1/R4-F2 **CAPTURED**; Slice 2 implementation evidence **CAPTURED**
+- **Branch**: `feat/tri-state-slice2-execution-receipt`
+- **Base**: `397e3e27921458e6e08d0b7a618c82c662e3f9c0` (`origin/main`, after Slice 1 PR #4)
 - **Date**: 2026-12-17
 - **04-contract.md raw SHA-256**: `91efd6d4bfe29ce5f8cfbd08fe7e76a1131580854c60cb00d82b887dacfe9f44`
 
 This file records only commands actually executed and their observed output.
-Unrun Slice 2 evidence is explicitly marked `PENDING` / `NOT_RUN` and must
-be replaced with real captured command output during implementation. No Gate 1 or
-Gate 2 approval is claimed here.
+Slice 2 evidence was captured from real commands run on the implementation
+commit; no Gate 1 or Gate 2 approval is claimed here.
 
 ## 0.1 Round 2 review closure (R2-F1..R2-F5, `#issuecomment-7799568152`)
 
@@ -270,27 +269,31 @@ closed via TDD red→green in commit
     evidence file; frozen `01`–`04` and files outside Slice 1 scope untouched.
     Final PR head after this evidence commit is reported in `worker_done`.
 
-## 3. Slice 2 — planned verification evidence (NOT_RUN)
+## 3. Slice 2 — observed verification evidence
 
-Status: `PENDING_EXECUTION` — implementation has not started (blocked on Gate 1
-and Slice 1).
+Status: `CAPTURED` — implementation, docs, tests and e2e smoke committed at
+`3315019d0b9e82c1feddae52e53a151ce464dd8a` on
+`feat/tri-state-slice2-execution-receipt` (base `origin/main`
+`397e3e27921458e6e08d0b7a618c82c662e3f9c0`, after Slice 1 PR #4). Final PR #5
+head after this evidence commit is reported in `worker_done`.
 
-| AC | Verification method | Expected observed fact | Result |
+| AC | Verification method | Observed result | Result |
 |---|---|---|---|
-| AC-9 | `test/hitl-receipt.test.mjs` 9-state × method guard matrix | resolved→applied/failed succeed; terminal rejected before expiry/lease incl. applied past `expires_at`; only 3 explicit exceptions + exact per-method reason codes; compacted rejects all | NOT_RUN |
-| AC-10 | Idempotency truth-table tests | equal `execution_id` idempotent no-write; unequal (null vs "exec-1") → `execution_conflict`; opposite → `already_*` | NOT_RUN |
-| AC-11 | Legacy record + projection + full regression | `execution:null` compat; `isDecisionResolved`; baseline green | NOT_RUN |
-| AC-12 | `test/hitl-card.test.mjs` renderer tests | locked cards, escaped/truncated summaries, no stacks/controls | NOT_RUN |
-| AC-13 | Service patch tests with failing/succeeding fake client | commit survives patch error; scrubbed error; retry repatches | NOT_RUN |
-| AC-14 | CLI tests in `test/decision-send.test.mjs` | flags/exit codes/`EXECUTION_CONFLICT`/dry-run; pure-read `--status` zero disk writes (RED tests moved from S1 to S2-T5) | NOT_RUN |
-| AC-15 | `test/mcp-server.test.mjs` | 9 tools listed; strict schemas; envelopes/scrub; pure-read `get_decision_status` no writes (RED tests moved from S1 to S2-T6) | NOT_RUN |
-| AC-16 | `test/hitl-callback.test.mjs` duplicate clicks | applied/failed locked response, zero webhook re-forward | NOT_RUN |
-| AC-17 | Security/scrub tests across store/CLI/MCP/log/card | path traversal rejected; scrub-before-validate; secrets `[REDACTED]`; permissions | NOT_RUN |
-| AC-18 | Existing callback/protocol regression tests | `agent_hitl_v1` + `orca_hitl_v1` payloads unchanged | NOT_RUN |
-| AC-19 | Docs diff + `test/skill-drift.test.mjs` | docs/SKILL synced (incl. clean cutover, revision layout) and drift test green | NOT_RUN |
-| AC-20 | `npm pack --dry-run --json` | 52 files, no `specs/`, no new deps | NOT_RUN |
-| AC-21 | `npm run check:leaks` | 0 findings | NOT_RUN |
-| AC-22 | Full test suite + doctor + pre-review | all green, 0 violations, registry untouched | NOT_RUN |
+| AC-9 | `node --test test/hitl-receipt.test.mjs` 9-state × method guard matrix | `tests 11, pass 11, fail 0`; resolved→applied/failed succeed; terminal rejected before expiry/lease including applied/failed with past `expires_at`; only the three explicit exceptions `(a)` `recordExecution`, `(b)` matching `(status, execution_id)` idempotent replay, `(c)` `recordExecutionPatch` metadata; exact per-method reason codes; compacted tombstone rejects all with `compacted` and zero writes; pending/processing/terminal receipt reports `not_resolved`; unknown id `not_found`; validation failures `invalid_execution` zero writes | PASS |
+| AC-10 | Idempotency truth-table tests | equal `execution_id` (both `null` equal) same-outcome replay returns `{ok:true,idempotent:true,already:true}` zero writes; unequal (null vs `"exec-1"`) → `execution_conflict`; opposite outcome → `already_applied`/`already_failed`; `execution_id` regex/128-char validation | PASS |
+| AC-11 | Legacy record + projection + full regression | legacy records normalize to `execution:null` and can be marked; `getStatus`/`isDecisionResolved` true for `resolved`/`applied`/`failed`; full `npm test` green | PASS |
+| AC-12 | `node --test test/hitl-card.test.mjs` renderer tests | `tests 46, pass 46, fail 0`; `renderAppliedDecisionCard`/`renderFailedDecisionCard` locked (no buttons/forms), `✅ 已执行` / `⚠️ 执行失败`, title prefixes `[已执行 · <bot>] ` / `[执行失败 · <bot>] `, fallback failure text, escaped markdown/HTML injection, CR/LF stripped, summary/choice truncated ≤500, deterministic fixed `info.at` | PASS |
+| AC-13 | Service patch tests with failing/succeeding fake client (`test/decision-send.test.mjs`) | commit survives patch error (non-fatal), result `patched:false` + scrubbed single-line `patch_error`, stored `card_patched_at:null`/`card_patch_error` scrubbed, idempotent retry repatches and records `card_patched_at`; dry-run preview zero writes/client calls; service scrub-before-validate shrink accepted / expansion rejected | PASS |
+| AC-14 | `node --test test/decision-send.test.mjs` CLI tests | `tests 14, pass 14, fail 0`; parser mutual-exclusion matrix, validation exit 2, `--apply`/`--fail` live JSON/exit codes including `EXECUTION_CONFLICT`, `ALREADY_APPLIED`, `NOT_RESOLVED`, `NOT_FOUND`, `--dry-run` credential-free preview, pure-read `--status` zero disk writes with env/sdk proxies not loaded, legacy-only/empty stores untouched, compacted tombstone not found, usage flags present | PASS |
+| AC-15 | `node --test test/mcp-server.test.mjs` | `tests 12, pass 12, fail 0`; `tools/list` = 9 exact tool names, strict `additionalProperties:false` receipt schemas, `initialize` instructions mention receipt tools and resolved not execution success; mark success/idempotent/conflict/not-found/not-resolved envelopes including `EXECUTION_CONFLICT`; extra-field rejection; credential-free `dry_run:true`; `get_decision_status` pure-read zero-write/zero-credential/zero-network with compacted tombstone not found; secret scrub in JSON-RPC response/store/card; existing 6 tools unchanged | PASS |
+| AC-16 | `node --test test/hitl-callback.test.mjs` | `tests 22, pass 22, fail 0`; applied click toast `该决策已执行` + locked green receipt card, failed click toast `该决策执行失败` + locked red receipt card, zero forwarded/patched/store writes/dedupe keys; late `commitResolved` refusal patches matching receipt card | PASS |
+| AC-17 | Security/scrub tests across store/CLI/MCP/card (`test/hitl-receipt.test.mjs`, `test/decision-send.test.mjs`, `test/mcp-server.test.mjs`) | free-text scrubbed by service config/env secrets (raw + percent-encoded) and store built-in bearer/token/password/auth/api-key/URL redaction before length/control checks; long secret shrink accepted, short secret expansion rejected; persisted store/CLI/MCP/card/log outputs contain `[REDACTED]` and no raw secret/token/URL/newline/stack; `creation`/directory/file permissions checked by existing store tests | PASS |
+| AC-18 | Existing callback/protocol regression tests + full suite | `npm test`: `tests 544, pass 544, fail 0` (exit 0; Phase 0 baseline `480`; Slice 1 + Slice 2 add tests intentionally, no drops); existing `agent_hitl_v1`/`orca_hitl_v1` callback tests remain green | PASS |
+| AC-19 | Docs diff + `node --test test/skill-drift.test.mjs test/hitl-store-v2.test.mjs` | `tests 39, pass 39, fail 0`; `docs/protocol.md` documents receipt lifecycle, status enum, `execution` shape, `execution_id` truth table + non-fencing, scrub-before-validate order, CLI flags, 9 MCP tools, pure-read status, and retains Slice 1 layout/Gmax/tombstone/clean-cutover needles; `README.md`/`CHANGELOG.md`/Skill synced; Skill is 50 lines (35–50) with required refs/strings | PASS |
+| AC-20 | `npm pack --dry-run --json` | `entryCount 52`, `files 52`, `0` entries under `specs/`; no new dependencies/version bump (`package.json`/`package-lock.json` untouched at `0.6.0`) | PASS |
+| AC-21 | `npm run check:leaks` | `check:leaks passed: 102 files scanned, 102 tracked, 0 findings` (exit 0) | PASS |
+| AC-22 | Full test suite + doctor + pre-review + integrity hashes | `npm test`: `tests 544, pass 544, fail 0` (exit 0); `PATH=/tmp/loopx-flow-v124/bin:$PATH loopx-flow doctor`: exit `0` (1 non-blocking branch-protection warning); `loopx-flow pre-review --l0-only --json`: exit `0`, `ok:true`, `status:"passed"`, `violations:[]`; `04-contract.md` raw SHA-256 unchanged `91efd6d4bfe29ce5f8cfbd08fe7e76a1131580854c60cb00d82b887dacfe9f44`; frozen `00`–`04` byte-identical to `origin/main`; `~/.loopx/registry.global.json` SHA-256 unchanged `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` | PASS |
+| S2-T8.5 | `node --test test/hitl-receipt-e2e.test.mjs` end-to-end temp store smoke | `tests 1, pass 1, fail 0`; CLI send → callback click → webhook 2xx → `resolved` → `--apply`/`--fail` → second patch card (applied green / failed red, no buttons) → pure-read `--status` before/after with unchanged directory snapshot; no `.lock`/`.reclaim`/`.claim` artifacts | PASS |
 
 ## 4. Anti-false-green checklist
 

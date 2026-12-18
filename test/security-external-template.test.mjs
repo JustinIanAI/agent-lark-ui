@@ -495,7 +495,7 @@ test('S2-T7 source audit: loader security contract, no forbidden imports, packag
   assert.equal(/\brequire\s*\(/.test(loader), false);
 
   const pkg = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '0.6.1');
+  assert.equal(pkg.version, '0.7.0');
   assert.equal(Array.isArray(pkg.files), true);
   assert.equal(
     pkg.files.some((entry) => typeof entry === 'string' && entry.startsWith('specs')),
@@ -506,9 +506,9 @@ test('S2-T7 source audit: loader security contract, no forbidden imports, packag
   const lock = JSON.parse(
     readFileSync(path.join(rootDir, 'package-lock.json'), 'utf8'),
   );
-  assert.equal(lock.version, '0.6.1');
-  assert.equal(lock.packages?.['']?.version, '0.6.1');
-  assert.equal(rootApi.MCP_SERVER_VERSION, '0.6.1');
+  assert.equal(lock.version, '0.7.0');
+  assert.equal(lock.packages?.['']?.version, '0.7.0');
+  assert.equal(rootApi.MCP_SERVER_VERSION, '0.7.0');
   const mcpBin = readFileSync(
     path.join(rootDir, 'bin', 'agent-lark-mcp.mjs'),
     'utf8',
@@ -595,8 +595,8 @@ test('S2-T7 docs and Skill sync cover Slice 2 external format, flags, env, secur
   ]) {
     assert.equal(protocol.includes(token), true, `protocol missing ${token}`);
   }
-  const unreleased = changelog.slice(
-    changelog.indexOf('## [Unreleased]'),
+  const releaseSection = changelog.slice(
+    changelog.indexOf('## v0.7.0'),
     changelog.indexOf('## v0.6.1'),
   );
   for (const token of [
@@ -608,7 +608,7 @@ test('S2-T7 docs and Skill sync cover Slice 2 external format, flags, env, secur
     'AGENT_LARK_TEMPLATES_DIR',
     'O_NOFOLLOW',
   ]) {
-    assert.equal(unreleased.includes(token), true, `CHANGELOG [Unreleased] missing ${token}`);
+    assert.equal(releaseSection.includes(token), true, `CHANGELOG v0.7.0 missing ${token}`);
   }
 });
 

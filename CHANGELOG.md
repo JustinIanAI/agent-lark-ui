@@ -3,9 +3,63 @@
 All notable changes to `agent-lark-ui` are documented here. Each release
 leads with **Why** the change exists and **What** changed for users.
 
-## [Unreleased]
+## v0.7.0 — 2026-12-18
 
-### Slice 2 — Safe external declarative JSON template loader (zero-code extension)
+**Why v0.7.0 exists.** `agent-lark-ui` had one built-in `pr-review` template,
+forced agents to hand-assemble Gate 1 contract approvals and multi-option
+technical decisions, and rendered locked-card timestamps in UTC only. This
+minor release expands the package into a multi-scene decision UI toolkit:
+built-in PRD v2 high-frequency scene templates (`contract-change` and
+`tech-decision`), a safe zero-code external declarative JSON template loader
+for both macOS and Linux, and host-local timezone display for locked decision
+cards (`UX-002`) while persisted timestamps stay UTC ISO-8601. The release-prep
+change itself touches only package metadata, documentation, and the spec
+capsule archive; no runtime behavior, store logic, template logic, or card
+rendering logic is changed.
+
+### Built-in PRD v2 high-frequency scene templates and shared sanitizer (Slice 1)
+
+**Why.** `pr-review` was the only built-in template, so high-frequency
+Gate 1 contract approvals and architecture decisions still required agents to
+assemble raw `agent_hitl_v1` requests or hand-built Card JSON. Template inputs,
+outputs and diagnostics also needed one domain-aware scrub/control policy so
+secrets cannot leak while clean URLs and JSON Schema literals stay unchanged.
+
+**What.**
+
+- Added built-in `contract-change` (Gate 1 contract revision approval, default
+  options `approve_contract` / `revise_contract` / `reject_contract`) and
+  `tech-decision` (multi-option technical trade-offs: alternatives comparison
+  table, recommendation and reversibility/constraints callouts, default options
+  `approve_decision` / `revise_decision` / `reject_decision`) single-source
+  template modules with frozen `{ name, version: "1.0", description, validate,
+  compile, getSchema }`, structured `MISSING_REQUIRED_EVIDENCE` /
+  `INVALID_TEMPLATE_INPUT` self-healing diagnostics, Card 2.0 safe semantic
+  blocks, and `allow_input: false` by default.
+- Added the shared domain-separated sanitizer (`src/templates/sanitize.mjs`) and
+  wired it through `pr-review`, both new built-ins, the registry and CLI/MCP
+  boundaries: active configured secrets are scrubbed first, free text preserves
+  clean URLs while redacting unsafe URL tokens, structured URLs strip
+  userinfo/sensitive query and fragment parameters and nested unsafe redirects,
+  schema literals preserve `$schema`/`$id`, diagnostics are single-line and
+  bounded, and payloads are depth-bounded/non-mutating with disallowed control
+  normalization and forbidden-key rejection.
+- Registry now exposes sorted `BUILTIN_TEMPLATE_NAMES` (`contract-change`,
+  `pr-review`, `tech-decision`) with `TEMPLATE_NAME_CONFLICT` on duplicate
+  names, plus a frozen per-invocation `createTemplateCatalog()` overlay with
+  `source: builtin|custom|external` descriptors for CLI/MCP use.
+- CLI supports standalone `--list-templates` and schema/compile/dry-run/live
+  send for all built-ins with sanitized diagnostic and outward payloads; MCP
+  keeps its 9 tools/input schemas while descriptors gain `source`, schemas and
+  compile results are sanitized, and post-sanitize request/blocks/card bounds
+  fail closed (`INTERNAL_ERROR` with scrubbed message).
+- Added runtime-generated drift-locked references
+  (`skills/agent-lark-ui/references/contract-change.json`,
+  `tech-decision.json`) and `SKILL.md` progressive-disclosure sync, added
+  `examples/contract-change-request.json` / `examples/tech-decision-request.json`,
+  and documented both templates in `README.md` / `docs/protocol.md`.
+
+### Cross-platform safe external declarative JSON template loader (Slice 2 — zero-code extension)
 
 **Why.** Operators and agents needed to add approval-card templates without
 shipping JavaScript or hand-building raw Card JSON. Loading arbitrary files
@@ -23,7 +77,7 @@ collisions, and the same secret/control sanitization policy as built-ins.
   `subject`, `minimal_example` compile gate, draft 2020-12 JSON Schema output,
   and compilation only into validated `agent_hitl_v1` `DecisionRequest` +
   allowlisted `src/blocks.mjs` + Card 2.0 (default `allow_input: false`,
-  self-healing `MISSING_REQUIRED_EVIDENCE`).
+  self-healing `MISSING_REQUIRED_EVIDENCE`) with zero code execution.
 - Added strict JSON parser (`parseStrictJson`, no comments/trailing commas/
   duplicate keys/BOM/unpaired surrogates, null-prototype containers, depth 32,
   forbidden-key rejection) and cross-platform safe loader
@@ -46,55 +100,51 @@ collisions, and the same secret/control sanitization policy as built-ins.
   schemas remain unchanged (9 tools); descriptors add `source: "external"`;
   all templates including `pr-review` compile/getSchema with active secrets and
   domain-aware sanitization.
-- Exported Slice 2 public APIs/constants from `src/index.mjs`, updated
+- Exported external-loader public APIs/constants from `src/index.mjs`, updated
   `SKILL.md` within 35–50 lines with external loader tokens, and documented
   external format, flags/env, limits, security/residual risk, collision
   behavior, errors, sanitization and MCP startup in `README.md` and
-  `docs/protocol.md`. Package version remains `0.6.1` in this Unreleased
-  slice.
+  `docs/protocol.md`.
 
-### Slice 1 — Built-in scene templates and shared template sanitizer
+### Host-local timezone display for locked decision cards (UX-002)
 
-**Why.** `pr-review` was the only built-in template, so high-frequency
-Gate 1 contract approvals and architecture decisions still required agents to
-assemble raw `agent_hitl_v1` requests or hand-built Card JSON. Template inputs,
-outputs and diagnostics also needed one domain-aware scrub/control policy so
-secrets cannot leak while clean URLs and JSON Schema literals stay unchanged.
+**Why.** Locked decision cards displayed timestamps in UTC only, so operators
+in local timezones had to convert decision and expiry times mentally and could
+misread when a decision was locked.
 
 **What.**
 
-- Added built-in `contract-change` (Gate 1 contract revision approval, default
-  options `approve_contract` / `revise_contract` / `reject_contract`) and
-  `tech-decision` (alternatives comparison table, recommendation and
-  reversibility/constraints callouts, default options `approve_decision` /
-  `revise_decision` / `reject_decision`) single-source template modules with
-  frozen `{ name, version: "1.0", description, validate, compile, getSchema }`,
-  structured `MISSING_REQUIRED_EVIDENCE` / `INVALID_TEMPLATE_INPUT`
-  self-healing diagnostics, Card 2.0 safe semantic blocks, and `allow_input:
-  false` by default.
-- Added the shared domain-separated sanitizer (`src/templates/sanitize.mjs`) and
-  wired it through `pr-review`, both new built-ins, the registry and CLI/MCP
-  boundaries: active secrets are scrubbed first, free text preserves clean URLs
-  while redacting unsafe URL tokens, structured URLs strip userinfo/sensitive
-  query and fragment parameters and nested unsafe redirects, schema literals
-  preserve `$schema`/`$id`, diagnostics are single-line and bounded, and
-  payloads are depth-bounded/non-mutating with disallowed control normalization
-  and forbidden-key rejection.
-- Registry now exposes sorted `BUILTIN_TEMPLATE_NAMES` (`contract-change`,
-  `pr-review`, `tech-decision`) with `TEMPLATE_NAME_CONFLICT` on duplicate
-  names, plus a frozen per-invocation `createTemplateCatalog()` overlay with
-  `source: builtin|custom|external` descriptors for CLI/MCP use.
-- CLI supports standalone `--list-templates` and schema/compile/dry-run/live
-  send for all built-ins with sanitized diagnostic and outward payloads; MCP
-  keeps its 9 tools/input schemas while descriptors gain `source`, schemas and
-  compile results are sanitized, and post-sanitize request/blocks/card bounds
-  fail closed (`INTERNAL_ERROR` with scrubbed message).
-- Added runtime-generated drift-locked references
-  (`skills/agent-lark-ui/references/contract-change.json`,
-  `tech-decision.json`), updated `SKILL.md` progressive disclosure, added
-  `examples/contract-change-request.json` / `examples/tech-decision-request.json`,
-  and documented both templates in `README.md` / `docs/protocol.md`. Package
-  version remains `0.6.1` in this Unreleased slice.
+- Card timestamp formatting (`formatClock` and `formatStamp` in
+  `src/hitl-card.mjs`) now resolves the display timezone in order: explicit
+  `options.timeZone` → `AGENT_LARK_TIMEZONE` → host local timezone → UTC.
+- Display uses `HH:MM` or `YYYY-MM-DD HH:MM` with `hourCycle: "h23"`
+  (`00`–`23`, with ICU midnight `24` normalized to `00`); ` UTC` is appended
+  only when the resolved zone is UTC, so locked cards default to host-local
+  time without a suffix.
+- Invalid timezones and non-parseable timestamps fail safe without throwing
+  (fall back to host local time, or `--:--` for invalid input). Persisted
+  store timestamps remain UTC ISO-8601; only card display changes.
+- Documented `AGENT_LARK_TIMEZONE` in `.env.example` and `README.md`, and
+  added timezone tests independent of the host timezone.
+
+### Release packaging and capsule archive
+
+- Archived the completed `scene-templates-and-external-loader` spec capsule
+  from `specs/features/` to `specs/archive/` as a byte-identical pure R100
+  rename of all six files (`00-context.md`, `01-decisions.md`, `02-design.md`,
+  `03-tasks.md`, `04-contract.md`, `05-evidence.md`); `04-contract.md` keeps
+  raw SHA-256 `d8d084a62e7bf0ece7abfc5db5d431bb2ee2c9e7b6b1b06966e579090c11c0c4`.
+  `specs/features/` stays tracked with only `.gitkeep`.
+- Bumped `package.json`, `package-lock.json`, and `MCP_SERVER_VERSION` in
+  `src/mcp-server.mjs` from `0.6.1` to `0.7.0`, and aligned version assertions
+  in `test/security-external-template.test.mjs`. No dependency changes (sole
+  dependency `@larksuiteoapi/node-sdk ^1.46.0`, no devDependencies), no runtime
+  behavior changes, no tags, and no GitHub Release.
+- Verified: `TZ=UTC npm test` and `TZ=Asia/Shanghai npm test` 100% passing,
+  `npm run check:leaks` 0 findings, `npm pack --dry-run --json` reports
+  `agent-lark-ui-0.7.0.tgz` with zero `specs/` entries, `loopx-flow doctor`
+  exit 0, and `loopx-flow pre-review --l0-only --json` exit 0 with 0
+  violations.
 
 ## v0.6.1 — 2026-12-17
 

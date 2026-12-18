@@ -179,6 +179,24 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
      DecisionRequest passes `validateDecisionRequest()`; block count over
      `MAX_BLOCKS` fails closed with `TEMPLATE_COMPILE_ERROR` (never
      truncates evidence).
+  3b. **Comparison-table aggregate length limit (locked)**: for each
+     `unblock_options[]` option, the `pros` cell is
+     `pros.map((item) => `- ${item}`).join('\n')` and the `cons` cell is
+     `cons.map((item) => `- ${item}`).join('\n')`. At the locked maximum
+     (10 items × 500 chars each) a single cell is ~5,029 chars — below
+     `MAX_CELL_TEXT_LENGTH = 10_000`, so per-cell `TableSpec` validation
+     will NOT fire. The binding guard is therefore the **aggregate check**,
+     exactly mirroring `tech-decision.mjs` (`MAX_TABLE_CELL_CHARS = 10_000`):
+     during **input validation** (before block compilation), compute
+     `prosCell.length + consCell.length` per option; if it exceeds 10,000,
+     emit `INVALID_TEMPLATE_INPUT` error
+     `{field:'unblock_options', code:'INVALID_LENGTH',
+     why:'comparison table cells exceed safe table limits',
+     hint:'Shorten unblock_options[].pros/cons values so the comparison
+     table fits TableSpec limits.'}`. This fails closed at the input-
+     validation stage — never at compile stage, never silently truncated;
+     render-stage `TableSpec` errors remain a fail-closed backstop for
+     pathological cases.
   4. `getExecutionBlockedSchema()` returns a fresh defensive copy of
      `{template:'execution-blocked', schema_version:'1.0', json_schema,
      minimal_example}`; schema is JSON Schema draft 2020-12 with
@@ -651,6 +669,15 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
   3. Block construction passes through `renderBlocksToElements()`; request
      passes `validateDecisionRequest()`; block count over `MAX_BLOCKS` fails
      closed `TEMPLATE_COMPILE_ERROR`.
+  3b. **Comparison-table aggregate length limit (locked)**: identical to
+     ADR-RST-003 §3b, applied to `allocation_options[]`: per option,
+     `prosCell.length + consCell.length > 10_000` during **input
+     validation** (before block compilation) emits `INVALID_TEMPLATE_INPUT`
+     error `{field:'allocation_options', code:'INVALID_LENGTH',
+     why:'comparison table cells exceed safe table limits',
+     hint:'Shorten allocation_options[].pros/cons values so the comparison
+     table fits TableSpec limits.'}` — never compile stage, never silently
+     truncated.
   4. `getResourceCoordinationSchema()` returns a defensive copy of
      `{template:'resource-coordination', schema_version:'1.0', json_schema,
      minimal_example}`; minimal example compiles `ok:true`.
@@ -782,7 +809,7 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
      returned minimal example compiles `ok:true` and contains no secret
      fragment; a full fallback example is used when repair fails.
   3. Bounded string/list lengths match v0.7.0 caps: request identifiers
-     ≤ 128, titles ≤ 300, single-line text fields per-field ≤ 64–4000
+     ≤ 128, titles ≤ 300, single-line text fields per-field ≤ 64–1000
      (exact per-field bounds are locked in `02-design.md` §4.1/§5.1/§6.1/
      §7.1/§8.1 — e.g. `blocked_stage` ≤ 300, `target_scope` ≤ 500,
      `requested_resource` ≤ 300, `owning_team` ≤ 120, `urgency_note` ≤ 1000,

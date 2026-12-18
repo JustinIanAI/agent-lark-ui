@@ -121,8 +121,9 @@ built-in conventions.
   `[Execution Blocked · <source_bot>] <title>` ≤200,
   `headerTemplateFor(request)` tone.
 - **Comparison-table aggregate length limit (locked)**: per
-  `unblock_options[]` option, `prosCell = pros.map((item) => `- ${item}`)
-  .join('\n')` and `consCell = cons.map((item) => `- ${item}`).join('\n')`;
+  `unblock_options[]` option, `prosCell` is the joined line list
+  `pros.map((item) => "- ${item}").join("\\n")` and `consCell` is the
+  joined line list `cons.map((item) => "- ${item}").join("\\n")`;
   at the locked maximum (10 items × 500 chars) a single cell is ~5,029 chars
   — below `MAX_CELL_TEXT_LENGTH = 10_000`, so per-cell `TableSpec`
   validation will not fire. The binding guard is the aggregate check
@@ -522,21 +523,23 @@ Slice 2 final sync)
 
 ## 5. Allowed write scope (implementation slices)
 
-- **Intentional built-in list expectation updates**: five existing test
-  files hardcode the exact three-name built-in list and must be updated so
-  full `npm test` stays green without write-scope violations:
-  `test/templates-pr-review.test.mjs`, `test/template-catalog.test.mjs`,
-  `test/mcp-external-template.test.mjs`, `test/review-round1.test.mjs`,
-  `test/review-round2.test.mjs`. **Slice 1** updates them to the six-name
-  list; **Slice 2** updates them to the eight-name list. Updates are limited
-  to built-in list / `available_templates` expectations; every other
-  assertion in those files stays intact.
-- **CLI/MCP sync scope (locked)**: `src/decision-send.mjs` and
-  `src/mcp-server.mjs` are in the write scope of **both** slices. Slice 1
-  updates usage text and MCP descriptor guidance for the first three new
-  templates; Slice 2 performs the final sync covering all five. No
-  functional CLI/MCP behavior changes — only discovery content and usage
-  text grow.
+> **Intentional built-in list expectation updates**: five existing test
+> files hardcode the exact three-name built-in list and must be updated so
+> full `npm test` stays green without write-scope violations:
+> `test/templates-pr-review.test.mjs`, `test/template-catalog.test.mjs`,
+> `test/mcp-external-template.test.mjs`, `test/review-round1.test.mjs`,
+> `test/review-round2.test.mjs`. **Slice 1** updates them to the six-name
+> list; **Slice 2** updates them to the eight-name list. Updates are limited
+> to built-in list / `available_templates` expectations; every other
+> assertion in those files stays intact.
+>
+> **CLI/MCP sync scope (locked)**: `src/decision-send.mjs` and
+> `src/mcp-server.mjs` are in the write scope of **both** slices. Slice 1
+> updates usage text and MCP descriptor guidance for the first three new
+> templates; Slice 2 performs the final sync covering all five. No
+> functional CLI/MCP behavior changes — only discovery content and usage
+> text grow.
+
 - Slice 1: `src/templates/execution-blocked.mjs`,
   `src/templates/risk-authorization.mjs`,
   `src/templates/release-approval.mjs`, `src/templates/index.mjs`,
@@ -598,9 +601,17 @@ Slice 1 is green.
 - **Card block-count limits**: five templates add conditional callouts;
   oversized optional evidence must fail closed (`TEMPLATE_COMPILE_ERROR`),
   never truncate.
-- **Table cell limits**: comparison tables (unblock/allocation options) can
-  exceed `TableSpec` limits with maximum-length inputs; render errors map to
-  structured errors on the option array.
+- **Comparison-table aggregate length limit (locked)**: comparison-table
+  cells (unblock/allocation option pros/cons) cannot exceed TableSpec
+  limits with maximum-length inputs — per-cell `TableSpec` validation
+  will not fire because a single cell is ~5,029 chars at the locked
+  maximum, below `MAX_CELL_TEXT_LENGTH = 10_000`. The binding guard is
+  the aggregate check mirroring `tech-decision.mjs`
+  (`MAX_TABLE_CELL_CHARS = 10_000`): during **input validation**, if
+  `prosCell.length + consCell.length > 10_000`, fail closed with
+  `INVALID_TEMPLATE_INPUT` (`INVALID_LENGTH`) on the option array —
+  never at compile stage, never silently truncated; render-stage
+  `TableSpec` errors remain a fail-closed backstop.
 - **Path 1 semantics**: `info-request` must not default `allow_input` to
   `true`; tests lock the default and the explicit opt-in.
 - **Secret overlap**: minimal examples must stay compilable under secrets

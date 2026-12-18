@@ -4,16 +4,20 @@
 - **Status**: Phase 0 spec-anchor evidence captured; **Round 1 revision
   committed** (closing Codex Round 1 findings P1 write-scope/test conflict,
   P2 subject_id bounds, P2 REQ traceability, P2 comparison-table aggregate
-  limit, P3 Slice 2 CLI/MCP sync scope); **no implementation performed**
-  (Gate 1 pending)
+  limit, P3 Slice 2 CLI/MCP sync scope); **Round 2 revision committed**
+  (closing Codex Round 2 findings: Slice 2 overview write scope sync,
+  comparison-table aggregate rule in ADRs + TDD tests, REQ-RST-011 gate AC
+  alignment, ﾧ5 prose cleanup); **no implementation performed** (Gate 1 pending)
 - **Branch**: `feat/remaining-scene-templates-spec`
 - **Base**: `ec5778d24f39ce74cffe1febab776cd0f48cef6d` (`origin/main`,
   `v0.7.0`)
 - **Date**: 2026-12-18
-- **04-contract.md raw SHA-256 (Round 1 revision)**:
-  `aa2a84f11aa27fe76435ea2c1bce006f688cc9dcdb64ada234cafd3f65ea55cc`
+- **04-contract.md raw SHA-256 (Round 2 revision)**:
+  `a52f1fbfe8e368980ce4ab3223969a3b15b76bfed3d25db22f352f2565f96dd8`
 - **Prior Phase 0 hash (superseded)**:
   `0ae6fdb1a5a5f9a70680edf6e1c71083a8f0d8f6eaad146291016f21c480545d`
+- **Round 1 revision hash (superseded)**:
+  `aa2a84f11aa27fe76435ea2c1bce006f688cc9dcdb64ada234cafd3f65ea55cc`
 
 This file records only commands actually executed in this worktree and their
 observed output. Phase 0 made no production code, dependency/version change,
@@ -109,7 +113,19 @@ returned `REQUEST_CHANGES`; all findings closed in this revision:
 | P2 — REQ traceability | `02-design.md`/`03-tasks.md` anchors corrected to `REQ-RST-001..012` (nonexistent 013/014 citations removed). `03-tasks.md` traceability summary now maps `REQ-RST-009..012`: REQ-RST-009/010 owned by S1-T4 (Slice 1 portion) and S2-T3 (final sync); REQ-RST-011/012 declared cross-cutting binding invariants of every template task and both verification gates. |
 | P2 — comparison-table aggregate limit | Locked in `01-decisions.md` (ADR-RST-003/011), `02-design.md` §4.3/§8.3, and `04-contract.md` REQ-RST-001/REQ-RST-008: per option, `prosCell.length + consCell.length > MAX_TABLE_CELL_CHARS (10_000)` fails closed with `INVALID_TEMPLATE_INPUT` `{field:'unblock_options'\|'allocation_options', code:'INVALID_LENGTH'}` **during input validation** (not compile stage), mirroring `tech-decision.mjs`; per-cell ~5,029 chars at maximum input stays below `MAX_CELL_TEXT_LENGTH = 10_000`, so the aggregate check is the binding guard. |
 | P3 — Slice 2 CLI/MCP sync scope | `src/decision-send.mjs` and `src/mcp-server.mjs` are now in the write scope of **both** slices (locked in ADR-RST-012 §9, `02-design.md` §9.2/§9.3, `03-tasks.md` S1-T4/S2-T3, `04-contract.md` §5): Slice 1 writes usage text/descriptor guidance for the first three templates; Slice 2 performs the final sync covering all five; no functional CLI/MCP behavior changes. |
-| P3 — wording tightening | ADR-RST-013 §3 now defers exact per-field bounds to the `02-design.md` field tables (single-line ≤ 64–4000, multiline ≤ 1000–20000 per field; only `evidence_markdown` is 20000); `00-context.md` glossary uses the locked field name `operation.id`. |
+| P3 — wording tightening | ADR-RST-013 §3 now defers exact per-field bounds to the `02-design.md` field tables (single-line ≤ 64–1000, multiline ≤ 1000–20000 per field; only `evidence_markdown` is 20000); `00-context.md` glossary uses the locked field name `operation.id`. |
+
+## 4b. Round 2 revision closure (Codex findings)
+
+Codex Round 2 exact-head review returned 4 findings; all closed in this
+revision:
+
+| Finding | Closure |
+|---|---|
+| Slice 2 overview write scope stale | `03-tasks.md` Slice 2 overview now lists `src/decision-send.mjs` (final usage-text sync) and `src/mcp-server.mjs` (final descriptor-guidance sync) plus the five hardcoded-list test files, matching S2-T3 and `04-contract.md` §5 exactly. |
+| Comparison-table aggregate rule missing/inconsistent | Locked in `01-decisions.md` (ADR-RST-003 §3b and ADR-RST-011 §3b), `02-design.md` §4.3/§8.3, and `04-contract.md` REQ-RST-001/REQ-RST-008 + §8: per option, `prosCell.length + consCell.length > MAX_TABLE_CELL_CHARS (10_000)` fails closed with `INVALID_TEMPLATE_INPUT` `{field:'unblock_options'\|'allocation_options', code:'INVALID_LENGTH'}` **during input validation** (not compile stage), mirroring `tech-decision.mjs`; the contradictory §8 render-error bullet was replaced. TDD failure-path tests added to S1-T1 and S2-T2 RED checklists. |
+| REQ-RST-011 gate AC misalignment | Both slice gates now list AC-13/AC-14 (`03-tasks.md` Slice 1 gate: AC-01..AC-14, AC-19, AC-20; Slice 2 gate: AC-11, AC-12, AC-13, AC-14, AC-21..AC-24), matching the cross-cutting claim in the traceability summary and `04-contract.md` AC matrix ("all" slices for AC-13/AC-14). |
+| ﾧ5 prose pollutes contract-spec scopes | `04-contract.md` §5 prose converted to blockquote lines (parser skips `>`-prefixed lines); `contract-spec.js verify` now extracts exactly **32** real scope tokens (Slice 1 + Slice 2 real paths only), zero prose-polluted entries; `ok: true`. Nested-backtick rendering fixed in `02-design.md` §4.3 and `04-contract.md` REQ-RST-001. |
 
 ## 5. Hardened invariants locked for Codex R2
 
@@ -143,8 +159,8 @@ returned `REQUEST_CHANGES`; all findings closed in this revision:
 
 | Check | Command | Observed result | Status |
 |---|---|---|---|
-| Contract structure | `node /private/tmp/loopx-flow-v124/lib/contract-spec.js verify --contract specs/features/remaining-scene-templates/04-contract.md --json` | `ok: true`, `goal_id: "PENDING-GATE1-REGISTRATION"`, `story_ids: []`, `zero_story: true`, `allowed_write_scopes_declared: true`, `errors: []`, 42 allowed write scope tokens | PASS |
-| Contract raw hash | `shasum -a 256 specs/features/remaining-scene-templates/04-contract.md` | `aa2a84f11aa27fe76435ea2c1bce006f688cc9dcdb64ada234cafd3f65ea55cc` | RECORDED |
+| Contract structure | `node /private/tmp/loopx-flow-v124/lib/contract-spec.js verify --contract specs/features/remaining-scene-templates/04-contract.md --json` | `ok: true`, `goal_id: "PENDING-GATE1-REGISTRATION"`, `story_ids: []`, `zero_story: true`, `allowed_write_scopes_declared: true`, `errors: []`, 42 allowed write scope tokens | PASS (Round 1) |
+| Contract raw hash | `shasum -a 256 specs/features/remaining-scene-templates/04-contract.md` | `aa2a84f11aa27fe76435ea2c1bce006f688cc9dcdb64ada234cafd3f65ea55cc` | RECORDED (superseded by ﾧ7) |
 | Tests (UTC) | `TZ=UTC npm test` | `tests 704`, `pass 704`, `fail 0` (exit `0`) | PASS |
 | Tests (Shanghai) | `TZ=Asia/Shanghai npm test` | `tests 704`, `pass 704`, `fail 0` (exit `0`) | PASS |
 | Leak scan | `npm run check:leaks` | 0 findings | PASS |
@@ -155,5 +171,24 @@ returned `REQUEST_CHANGES`; all findings closed in this revision:
 | Working tree scope | `git diff --name-only origin/main...HEAD` (after commit) | exactly the six capsule files under `specs/features/remaining-scene-templates/` | PASS |
 
 Registry integrity holds across the Round 1 revision: before, during, and after
+all capsule edits the registry SHA-256 remains
+`9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`.
+
+## 7. Round 2 revision verification (clean final tree)
+
+| Check | Command | Observed result | Status |
+|---|---|---|---|
+| Contract structure | `node /private/tmp/loopx-flow-v124/lib/contract-spec.js verify --contract specs/features/remaining-scene-templates/04-contract.md --json` | `ok: true`, `goal_id: "PENDING-GATE1-REGISTRATION"`, `story_ids: []`, `zero_story: true`, `allowed_write_scopes_declared: true`, `errors: []`, **32** allowed write scope tokens (zero prose-polluted entries) | PASS |
+| Contract raw hash | `shasum -a 256 specs/features/remaining-scene-templates/04-contract.md` | `a52f1fbfe8e368980ce4ab3223969a3b15b76bfed3d25db22f352f2565f96dd8` | RECORDED |
+| Tests (UTC) | `TZ=UTC npm test` | `tests 704`, `pass 704`, `fail 0` (exit `0`) | PASS |
+| Tests (Shanghai) | `TZ=Asia/Shanghai npm test` | `tests 704`, `pass 704`, `fail 0` (exit `0`) | PASS |
+| Leak scan | `npm run check:leaks` | 0 findings | PASS |
+| Pack contents | `npm pack --dry-run --json` | 65 files, 0 `specs/` entries | PASS |
+| Registry after revision | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (byte-identical to baseline) | PASS |
+| LoopX doctor | `/private/tmp/loopx-flow-v124/bin/loopx-flow doctor` | exit `0`; 1 non-blocking branch-protection warning; no blocking error | PASS (exit 0, warning noted) |
+| LoopX L0 pre-review | `/private/tmp/loopx-flow-v124/bin/loopx-flow pre-review --l0-only --json` | exit `0`; `{"ok": true, "status": "passed", "violations": []}` | PASS |
+| Working tree scope | `git diff --name-only origin/main...HEAD` (after commit) | exactly the six capsule files under `specs/features/remaining-scene-templates/` | PASS |
+
+Registry integrity holds across the Round 2 revision: before, during, and after
 all capsule edits the registry SHA-256 remains
 `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`.

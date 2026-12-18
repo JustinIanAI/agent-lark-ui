@@ -86,7 +86,7 @@ stays intact): `test/templates-pr-review.test.mjs`,
 `test/review-round1.test.mjs`, `test/review-round2.test.mjs`
 (new/updated tests).
 
-**Slice gate**: AC-01..AC-12, AC-19, AC-20; full `npm test`,
+**Slice gate**: AC-01..AC-14, AC-19, AC-20; full `npm test`,
 `npm run check:leaks`, pack dry run, and code review approve Slice 1 before
 merge.
 
@@ -124,6 +124,13 @@ merge.
     `execution-blocked:<decision.id>` (+ optional revision); blocks match the
     §4.3 order; card header `[Execution Blocked · <source_bot>]`;
     `getSchema()` deep copies and minimal example compiles `ok:true`;
+  - [ ] comparison-table aggregate length limit: an `unblock_options` option
+    whose `pros`/`cons` joined cells exceed 10,000 chars total
+    (`prosCell.length + consCell.length > 10_000` at max-length inputs —
+    per-cell ~5,029 chars stays below `MAX_CELL_TEXT_LENGTH = 10_000`, so
+    `TableSpec` per-cell validation does NOT fire) → `INVALID_TEMPLATE_INPUT`
+    `{field:'unblock_options', code:'INVALID_LENGTH'}` at **input
+    validation** stage — not at compile stage, not silently truncated;
   - [ ] input object never mutated; `source_bot` own-property precedence over
     `source_agent` alias.
 - [ ] **GREEN — implement** `src/templates/execution-blocked.mjs` mirroring
@@ -278,6 +285,8 @@ merge.
 **Slice write scope**:
 `src/templates/info-request.mjs`, `src/templates/resource-coordination.mjs`,
 `src/templates/index.mjs`, `src/index.mjs`,
+`src/decision-send.mjs` (final usage-text sync),
+`src/mcp-server.mjs` (final descriptor-guidance sync),
 `skills/agent-lark-ui/SKILL.md` (final rewrite for all five),
 `skills/agent-lark-ui/references/{info-request,resource-coordination}.json`,
 `examples/{info-request,resource-coordination}-request.json`,
@@ -286,11 +295,16 @@ merge.
 `test/resource-coordination-template.test.mjs`,
 `test/template-registry.test.mjs`, `test/cli-template.test.mjs`,
 `test/mcp-server.test.mjs`, `test/skill-drift.test.mjs`,
-`test/examples.test.mjs`.
+`test/examples.test.mjs`,
+**plus the five existing test files that hardcode the three-name built-in
+list** (intentional list-expectation updates only; every other assertion
+stays intact): `test/templates-pr-review.test.mjs`,
+`test/template-catalog.test.mjs`, `test/mcp-external-template.test.mjs`,
+`test/review-round1.test.mjs`, `test/review-round2.test.mjs`.
 
-**Slice gate**: AC-11, AC-12, AC-21, AC-22, AC-23, AC-24; full `npm test`,
-`npm run check:leaks`, pack dry run, and code review approve Slice 2 before
-merge.
+**Slice gate**: AC-11, AC-12, AC-13, AC-14, AC-21, AC-22, AC-23, AC-24;
+full `npm test`, `npm run check:leaks`, pack dry run, and code review approve
+Slice 2 before merge.
 
 ## S2-T1 — `info-request` single-source template module
 
@@ -354,6 +368,13 @@ merge.
     `resource-coordination:<decision.id>`; allocation comparison table;
     blocks match §8.3 order; header `[Resource Coordination · <source_bot>]`;
     `getSchema()` + minimal example compile `ok:true`;
+  - [ ] comparison-table aggregate length limit: an `allocation_options`
+    option whose `pros`/`cons` joined cells exceed 10,000 chars total
+    (`prosCell.length + consCell.length > 10_000` at max-length inputs —
+    per-cell ~5,029 chars stays below `MAX_CELL_TEXT_LENGTH = 10_000`, so
+    `TableSpec` per-cell validation does NOT fire) → `INVALID_TEMPLATE_INPUT`
+    `{field:'allocation_options', code:'INVALID_LENGTH'}` at **input
+    validation** stage — not at compile stage, not silently truncated;
   - [ ] input never mutated; alias precedence locked.
 - [ ] **GREEN — implement** `src/templates/resource-coordination.mjs`
   mirroring S1-T1 structure with the §8 field contract.

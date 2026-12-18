@@ -14,7 +14,7 @@
  * (`.2` <- `.1` <- active) with fsync on append.
  */
 
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -580,13 +580,115 @@ export function createAuditLog({
    * fstatSync(fd).ino === statSync(filePath).ino is verified so no event is
    * ever written to a rotated-out (stale) inode.
    */
+  /**
+   * Cross-process atomic rotation (BLOCK-1 + R4): 3-generation rotation
+   * (.2 <- .1 <- active) is coordinated via an exclusive claim file
+   * (${resolvedPath}.rotate) created with O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW
+   * (mode 0o600). Claim contents are JSON { pid, token, created_at } — the
+   * token is a unique fence per acquisition.
+   *
+   * R4 fencing protocol:
+   *  - A claim is only stolen when its age exceeds ROTATE_CLAIM_TTL_MS AND
+   *    its pid is dead (process.kill(pid, 0) throws ESRCH) — never steal a
+   *    claim belonging to a live process on this host. If the pid is alive,
+   *    contenders back off; only after ROTATE_CLAIM_HARD_CAP_MS do we steal
+   *    the claim atomically (write-to-temp + rename over it) as a last resort.
+   *  - Before EACH rename step the winner verifies (a) the claim still holds
+   *    its exact token and (b) statSync(active).ino === activeIno captured at
+   *    claim time. Any mismatch aborts rotation immediately — zero renames,
+   *    zero data loss.
+   *  - Release only unlinks the claim if its current contents still match our
+   *    exact token — a new owner's claim is never unlinked.
+   */
   const ROTATE_CLAIM_TTL_MS = 5_000;
+  const ROTATE_CLAIM_HARD_CAP_MS = 60_000;
 
-  function isStaleClaim(claimPath) {
+  function readRotateClaim(claimPath) {
+    try {
+      const raw = fs.readFileSync(claimPath, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        typeof parsed.pid === 'number' &&
+        typeof parsed.token === 'string' &&
+        parsed.token !== '' &&
+        typeof parsed.created_at === 'number'
+      ) {
+        return parsed;
+      }
+    } catch {
+      // malformed/unreadable claim: treat as a foreign (unstealable) claim
+    }
+    return null;
+  }
+
+  function claimAgeMs(claimPath) {
     try {
       const stat = fs.statSync(claimPath);
-      return Date.now() - stat.mtimeMs > ROTATE_CLAIM_TTL_MS;
+      return Date.now() - stat.mtimeMs;
     } catch {
+      return Infinity;
+    }
+  }
+
+  function isClaimPidDead(claim) {
+    if (!claim || typeof claim.pid !== 'number' || !Number.isFinite(claim.pid)) {
+      // A claim we cannot attribute to a pid must not be stolen blindly.
+      return false;
+    }
+    if (claim.pid <= 0) return true; // not a real pid (e.g. -1) — dead
+    try {
+      process.kill(claim.pid, 0);
+      return false; // pid exists: live process on this host
+    } catch (error) {
+      return error?.code === 'ESRCH' || error?.code === 'EPERM' ? true : false;
+    }
+  }
+
+  function isStaleClaim(claimPath) {
+    const claim = readRotateClaim(claimPath);
+    if (!claim) return false;
+    const age = claimAgeMs(claimPath);
+    if (age <= ROTATE_CLAIM_TTL_MS) return false;
+    // Never steal a claim whose pid is alive, unless the claim is ancient.
+    if (!isClaimPidDead(claim)) return age > ROTATE_CLAIM_HARD_CAP_MS;
+    return true;
+  }
+
+  /**
+   * True when a live process currently owns the claim (its pid answers to
+   * signal 0 and the claim is younger than the hard dead-man cap). While
+   * that holds, rotation is impossible for us — waiting cannot change it,
+   * so callers must stop retrying instead of burning the backoff window.
+   */
+  function isLiveOwnedClaim(claimPath) {
+    const claim = readRotateClaim(claimPath);
+    if (!claim) return false;
+    if (isClaimPidDead(claim)) return false;
+    return claimAgeMs(claimPath) <= ROTATE_CLAIM_HARD_CAP_MS;
+  }
+
+  function stealClaimAtomically(claimPath, claim) {
+    // Last-resort dead-man reclaim: replace the claim atomically via
+    // write-to-temp + rename so we never leave a window where no claim exists.
+    const tmp = `${claimPath}.reclaim-${process.pid}-${randomUUID().slice(0, 8)}`;
+    try {
+      const fd = fs.openSync(tmp, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
+      try {
+        fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token: randomUUID(), created_at: Date.now() }), 'utf8');
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(tmp, claimPath);
+      return true;
+    } catch {
+      try {
+        fs.unlinkSync(tmp);
+      } catch {
+        // best-effort
+      }
       return false;
     }
   }
@@ -596,18 +698,29 @@ export function createAuditLog({
     if (typeof fs.constants.O_NOFOLLOW === 'number') {
       flags |= fs.constants.O_NOFOLLOW;
     }
+    let claim = null;
     try {
       const fd = fs.openSync(claimPath, flags, 0o600);
       try {
-        fs.writeFileSync(fd, String(process.pid), 'utf8');
+        const token = randomUUID();
+        fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token, created_at: Date.now() }), 'utf8');
         fs.fsyncSync(fd);
+        claim = { pid: process.pid, token };
       } finally {
         fs.closeSync(fd);
       }
-      return true;
+      return claim;
     } catch (error) {
-      if (error?.code === 'EEXIST' && isStaleClaim(claimPath)) {
-        // Stale claim from a crashed writer: steal it.
+      if (error?.code !== 'EEXIST') return null;
+      if (isStaleClaim(claimPath)) {
+        const foreign = readRotateClaim(claimPath);
+        if (foreign && !isClaimPidDead(foreign)) {
+          // Live owner: only the hard dead-man cap allows a steal, and even
+          // then atomically (never a blind unlink+create window).
+          if (claimAgeMs(claimPath) <= ROTATE_CLAIM_HARD_CAP_MS) return null;
+          return stealClaimAtomically(claimPath, foreign) ? readRotateClaim(claimPath) : null;
+        }
+        // Dead owner (or unscoped claim past TTL): steal it directly.
         try {
           fs.unlinkSync(claimPath);
         } catch {
@@ -615,13 +728,18 @@ export function createAuditLog({
         }
         return acquireRotateClaim(claimPath);
       }
-      return false;
+      return null;
     }
   }
 
-  function releaseRotateClaim(claimPath) {
+  /** Only unlink the claim if it still holds our exact token. */
+  function releaseRotateClaim(claimPath, token) {
+    if (!token) return;
     try {
-      fs.unlinkSync(claimPath);
+      const current = readRotateClaim(claimPath);
+      if (current && current.token === token) {
+        fs.unlinkSync(claimPath);
+      }
     } catch {
       // best-effort
     }
@@ -653,10 +771,10 @@ export function createAuditLog({
     const claimPath = `${resolvedPath}.rotate`;
     const second = `${resolvedPath}.2`;
     const first = `${resolvedPath}.1`;
-    let claimed = false;
-    for (let attempt = 0; attempt < 100 && !claimed; attempt += 1) {
-      claimed = acquireRotateClaim(claimPath);
-      if (!claimed) {
+    let claim = null;
+    for (let attempt = 0; attempt < 100 && !claim; attempt += 1) {
+      claim = acquireRotateClaim(claimPath);
+      if (!claim) {
         // Another process is rotating: bounded backoff. Re-check after the
         // claim TTL so a crashed claim cannot wedge rotation forever.
         if (isStaleClaim(claimPath)) {
@@ -667,12 +785,16 @@ export function createAuditLog({
           }
           continue;
         }
+        // A LIVE process owns the claim (never steal it): rotation is
+        // impossible until it releases or the hard dead-man cap passes —
+        // stop retrying now instead of burning the backoff window.
+        if (isLiveOwnedClaim(claimPath)) break;
         // Short sleep: 20ms * attempt, capped at 200ms.
         const sleepMs = Math.min(200, 20 * (attempt + 1));
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, sleepMs);
       }
     }
-    if (!claimed) {
+    if (!claim) {
       // Unresolvable contention after the bounded retry window: re-check
       // whether the active file still needs rotation; if another writer
       // already rotated it (now below maxFileBytes), appending is safe.
@@ -681,8 +803,35 @@ export function createAuditLog({
     try {
       // Re-stat: another writer may have rotated while we waited.
       if (currentFileSize() < maxFileBytes) return;
+      // R4 pre-step fencing: the active inode at claim time must still be the
+      // active inode right now — if a faster rotator rotated the files after
+      // our claim, we must abort WITHOUT renaming (zero data loss).
+      let activeIno = null;
+      try {
+        activeIno = fs.statSync(resolvedPath).ino;
+      } catch {
+        activeIno = null;
+      }
+      const token = claim.token;
+      const stillOurs = () => {
+        const current = readRotateClaim(claimPath);
+        if (!current || current.token !== token) return false;
+        try {
+          return fs.statSync(resolvedPath).ino === activeIno;
+        } catch {
+          return false;
+        }
+      };
+      if (!stillOurs()) return;
       shiftRename(first, second);
+      if (!stillOurs()) {
+        // Superseded between the .1 -> .2 shift and the active -> .1 shift:
+        // we already moved .1 -> .2, which is harmless (bounded window), but
+        // we must NOT touch the active file from here on.
+        return;
+      }
       shiftRename(resolvedPath, first);
+      if (!stillOurs()) return;
       // Fresh empty active file for the winner's append.
       try {
         const fd = fs.openSync(resolvedPath, fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_TRUNC, 0o600);
@@ -692,7 +841,7 @@ export function createAuditLog({
       }
       fsyncDir(auditDir);
     } finally {
-      releaseRotateClaim(claimPath);
+      releaseRotateClaim(claimPath, claim.token);
     }
   }
 

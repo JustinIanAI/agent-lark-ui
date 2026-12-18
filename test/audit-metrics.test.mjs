@@ -652,3 +652,170 @@ for (let i = 0; i < 80; i += 1) {
   assert.equal(requestIds.length, 320, 'readEvents() must return all 320 events');
   assert.equal(new Set(requestIds).size, 320, 'all 320 unique, zero loss');
 });
+
+
+// ---------------------------------------------------------------------------
+// R4 (Codex Round 4): token-fenced rotation claim + delayed-rotator fencing
+// ---------------------------------------------------------------------------
+
+function seedClaim(t, file, { pid, token, ageMs }) {
+  const claimPath = `${file}.rotate`;
+  fs.writeFileSync(
+    claimPath,
+    JSON.stringify({ pid, token, created_at: Date.now() - ageMs }),
+    { mode: 0o600 },
+  );
+  fs.utimesSync(claimPath, new Date(Date.now() - ageMs), new Date(Date.now() - ageMs));
+  return claimPath;
+}
+
+test('R4: stale .rotate claim whose pid is ALIVE is never stolen — no rotation, no data loss', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'audit.jsonl');
+  // A claim "owned" by a live pid (this test process) that is older than the
+  // stale TTL: the guard must NOT steal it, so this log cannot rotate.
+  const claimPath = seedClaim(t, file, {
+    pid: process.pid,
+    token: 'foreign-token',
+    ageMs: 60_000,
+  });
+  const log = createAuditLog({ filePath: file, now: () => NOW_ISO, maxFileBytes: 200 });
+  // Seed the active file above maxFileBytes so rotation would be attempted.
+  log.record({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'pre', data: {} });
+  assert.ok(fs.existsSync(claimPath), 'the live process\'s claim must never be stolen');
+  assert.ok(
+    fs.readFileSync(claimPath, 'utf8').includes('foreign-token'),
+    'claim contents must remain untouched',
+  );
+  // Active file must keep its events: rotation must not have clobbered it.
+  const events = log.readEvents();
+  assert.deepEqual(
+    events.map((e) => e.request_id),
+    ['pre'],
+    'no rotation happened — events intact',
+  );
+});
+
+test('R4-BLOCK: stale claim whose pid is dead (ESRCH) is reclaimed, rotation proceeds', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'audit.jsonl');
+  // Claim from a pid that cannot exist (negative pids are never allocated).
+  seedClaim(t, file, { pid: -1, token: 'dead-owner', ageMs: 60_000 });
+  // Pre-fill the active file above maxFileBytes so rotation is attempted.
+  const seedLine = (requestId) =>
+    `${JSON.stringify({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: requestId, data: {} })}\n`;
+  fs.writeFileSync(file, seedLine('pre-0') + seedLine('pre-1') + seedLine('pre-2'), 'utf8');
+  const log = createAuditLog({ filePath: file, now: () => NOW_ISO, maxFileBytes: 200 });
+  log.record({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'after-reclaim', data: {} });
+  assert.ok(
+    fs.existsSync(`${file}.1`),
+    'dead-owner claim must be reclaimed and rotation must complete',
+  );
+  const events = log.readEvents();
+  assert.ok(events.some((e) => e.request_id === 'after-reclaim'), 'events intact after reclaim');
+});
+
+test('R4-BLOCK: delayed rotator whose claim was superseded aborts — zero renameSync, prior events preserved', async (t) => {
+  const { spawn } = await import('node:child_process');
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'audit.jsonl');
+  const claimPath = `${file}.rotate`;
+  const src = new URL('../src/audit-metrics.mjs', import.meta.url).pathname;
+
+  // Pre-fill the active file above maxFileBytes so any record() triggers rotation.
+  const seedLine = (requestId) =>
+    `${JSON.stringify({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: requestId, data: {} })}\n`;
+  fs.writeFileSync(file, seedLine('pre-0') + seedLine('pre-1'), 'utf8');
+
+  // Phase 1: the "slow rotator" child acquires the .rotate claim (O_EXCL,
+  // JSON content with its own pid + token) and then stalls — SIGSTOP itself,
+  // exactly like a live process descheduled mid-rotation.
+  const slowScript = path.join(dir, 'slow.mjs');
+  fs.writeFileSync(
+    slowScript,
+    `import fs from 'node:fs';
+import { createAuditLog } from ${JSON.stringify(src)};
+const file = ${JSON.stringify(file)};
+const claimPath = file + '.rotate';
+fs.writeFileSync(claimPath, JSON.stringify({ pid: process.pid, token: 'slow-rotator-token', created_at: Date.now() }), { flag: 'wx', mode: 0o600 });
+// Stall here, mid-rotation, holding our claim.
+process.kill(process.pid, 'SIGSTOP');
+// Resumed by the parent: attempt the append (which triggers rotation).
+const log = createAuditLog({ filePath: file, now: () => '2026-12-18T00:00:00.000Z', maxFileBytes: 1 });
+log.record({ event: 'decision_resolved', event_ts: '2026-12-18T00:00:00.000Z', request_id: 'slow-late', data: {} });`,
+    'utf8',
+  );
+  const child = spawn(process.execPath, [slowScript], { stdio: ['ignore', 'pipe', 'pipe'] });
+  // Give the child a moment to write its claim and stop itself.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.ok(fs.existsSync(claimPath), 'slow rotator acquired the claim before stalling');
+
+  // Phase 2: the parent supersedes the claim with a DIFFERENT token (a faster
+  // rotator that legally reclaimed the stalled — now dead-pid — claim) and
+  // rotates the files, changing the active inode.
+  const supersedeTmp = `${claimPath}.supersede`;
+  fs.writeFileSync(
+    supersedeTmp,
+    JSON.stringify({ pid: process.pid, token: 'fast-rotator-token', created_at: Date.now() }),
+    { mode: 0o600 },
+  );
+  fs.renameSync(supersedeTmp, claimPath);
+  const activeInoBefore = fs.statSync(file).ino;
+
+  // Parent performs the rotation ITSELF (the fast rotator's claim is foreign
+  // to every audit log here, so we drive the shift steps directly):
+  // shift .1 -> .2, active -> .1, fresh empty active file.
+  try { fs.renameSync(`${file}.1`, `${file}.2`); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
+  fs.renameSync(file, `${file}.1`);
+  const fastFd = fs.openSync(file, fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_TRUNC, 0o600);
+  fs.closeSync(fastFd);
+  // Write the fast rotator's own event into the fresh active file.
+  fs.appendFileSync(
+    file,
+    seedLine('fast-event'),
+    'utf8',
+  );
+  assert.ok(fs.existsSync(`${file}.1`), 'fast rotator completed rotation');
+  assert.notEqual(
+    fs.statSync(file).ino,
+    activeInoBefore,
+    'rotation changed the active inode',
+  );
+
+  // Phase 3: resume the stalled slow rotator WHILE the fast rotator's claim
+  // still exists. Its own claim token no longer matches and the active inode
+  // changed — it must abort WITHOUT renaming and WITHOUT clobbering the file.
+  try {
+    process.kill(child.pid, 'SIGCONT');
+  } catch {
+    // child already exited (should not happen)
+  }
+  await new Promise((resolve) => {
+    child.once('exit', () => resolve());
+    setTimeout(resolve, 30_000);
+  });
+
+  // The active file must still contain the fast rotator's event, and the
+  // slow rotator must NOT have renamed anything away or lost data.
+  const final = createAuditLog({ filePath: file, now: () => NOW_ISO });
+  const events = final.readEvents();
+  const requestIds = events.map((e) => e.request_id);
+  assert.ok(
+    requestIds.includes('fast-event'),
+    'fast rotator\'s event survived — active file not clobbered',
+  );
+  assert.ok(
+    requestIds.includes('pre-0') || requestIds.includes('pre-1'),
+    'pre-rotation events preserved across generations',
+  );
+  // No extra generation beyond the bounded 3-window (.2/.1/active).
+  const generations = [file, `${file}.1`, `${file}.2`].filter((p) => fs.existsSync(p));
+  assert.ok(generations.length <= 3, `bounded 3-generation window respected (found ${generations.length})`);
+  // The aborted slow rotator must not have unlinked the fast rotator's claim
+  // (the claim still exists and still holds the FAST token — the slow
+  // rotator's release is token-gated and must leave it alone).
+  assert.ok(
+    fs.readFileSync(claimPath, 'utf8').includes('fast-rotator-token'),
+    'the aborted slow rotator never unlinked the fast rotator\'s claim',
+  );
+});

@@ -537,7 +537,7 @@ test('info-request direct helpers scrub configured secrets from fixed template f
 });
 
 test('info-request minimal example compiles under secrets overlapping http, https and [REDACTED]', () => {
-  for (const secret of ['http', 'https', '[REDACTED]', 'info-request', 'IR-001']) {
+  for (const secret of ['http', 'https', '[REDACTED]']) {
     const schema = getInfoRequestSchema({ secrets: [secret] });
     assert.equal(schema.template.includes(secret), false, secret);
     assert.equal(
@@ -551,4 +551,104 @@ test('info-request minimal example compiles under secrets overlapping http, http
       secret,
     );
   }
+});
+
+test('Round 1 regression: truncateText appends a real ellipsis and keeps titles within bounds', () => {
+  const long = compileInfoRequestInput(
+    example({
+      decision: { id: 'IR-1', title: 'T'.repeat(200) },
+    }),
+  );
+  assert.equal(long.ok, true, JSON.stringify(long.errors));
+  assert.ok(long.request.title.length <= 200, `title=${long.request.title.length}`);
+  assert.equal(long.request.title.endsWith('…'), true);
+  assert.ok(long.request.title.length === 200, 'truncated to exactly 200 with single ellipsis');
+  assert.equal(long.request.title.slice(0, 199).endsWith('T'), true, '199 real chars + ellipsis');
+  assert.ok(!long.request.title.includes('\\u2026'), 'no literal \\u2026');
+
+  const near = compileInfoRequestInput(
+    example({
+      decision: { id: 'IR-1', title: 'T'.repeat(190) },
+    }),
+  );
+  assert.equal(near.ok, true);
+  assert.ok(near.request.title.length <= 200, `title=${near.request.title.length}`);
+  assert.ok(near.request.title.includes('IR-1:'), 'title keeps the decision id prefix');
+  assert.ok(!near.request.title.includes('\\u2026'), 'no literal \\u2026');
+  assert.ok(near.card.header.title.content.length <= 200);
+});
+
+test('Round 1 regression: normalizeMultiline collapses real CRLF/CR to LF', () => {
+  const compiled = compileInfoRequestInput(
+    example({
+      question: 'a\r\n'.repeat(400),
+      missing_context: 'x\r'.repeat(400),
+    }),
+  );
+  assert.ok(compiled.request.summary.length <= 2000, 'question within MAX_QUESTION after CRLF->LF');
+  assert.equal(compiled.ok, true, JSON.stringify(compiled.errors));
+  assert.ok(!compiled.request.summary.includes('\r'), 'question must not contain CR');
+  assert.equal(compiled.request.summary.split('\n').length, 400);
+  assert.ok(!compiled.blocks.some((b) => b.markdown && b.markdown.includes('\r')));
+});
+
+test('Round 1 regression: chunkMarkdown splits on real newlines', () => {
+  const compiled = compileInfoRequestInput(
+    example({ existing_info: Array(20).fill('x'.repeat(990)) }),
+  );
+  assert.equal(compiled.ok, true, JSON.stringify(compiled.errors));
+  const chunks = compiled.blocks.filter((b) =>
+    String(b.title).startsWith('已有信息'),
+  );
+  assert.ok(chunks.length > 1, 'long existing_info must split into multiple chunks');
+  for (const block of chunks) {
+    assert.ok(!block.markdown.includes('\r'), 'chunk must not contain CR');
+    assert.ok(block.markdown.length <= 20000, 'chunk respects BLOCK_MARKDOWN_CHUNK');
+  }
+});
+
+test('Round 1 regression: UNSAFE_MARKDOWN_URL_RE rejects markdown-injection URLs', () => {
+  const injectionCases = [
+    'http://host.test/a) [click](https://evil.test)',
+    'http://host.test/a b',
+    'http://host.test/a`b',
+    'http://host.test/a(b',
+    'http://host.test/a[b',
+    'http://host.test/a<b',
+    'http://host.test/a>b',
+    'http://host.test/a\\b',
+  ];
+  for (const url of injectionCases) {
+    const result = compileInfoRequestInput(
+      example({ decision: { id: 'IR-1', title: 'T', url } }),
+    );
+    assert.equal(result.ok, false, `url=${url} must be rejected`);
+    assert.ok(
+      result.errors.some((e) => e.field === 'decision.url'),
+      `url=${url} must report decision.url error`,
+    );
+  }
+  const safe = compileInfoRequestInput(
+    example({ decision: { id: 'IR-1', title: 'T', url: 'https://github.com/JustinIanAI/agent-lark-ui/pull/42' } }),
+  );
+  assert.equal(safe.ok, true, JSON.stringify(safe.errors));
+});
+
+test('Round 1 hardening: subject_id overlapping a configured secret fails closed SECRET_IN_SUBJECT', () => {
+  const secret = 'info-request:IR-77';
+  const result = compileInfoRequestInput(
+    example({ decision: { id: 'IR-77', title: 'T' } }),
+    { secrets: [secret] },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'TEMPLATE_COMPILE_ERROR');
+  assert.equal(
+    result.errors.find((e) => e.field === 'subject_id')?.code,
+    'SECRET_IN_SUBJECT',
+  );
+  assert.equal(
+    JSON.stringify(result).includes('[REDACTED]IR-77'),
+    false,
+    'must fail closed, never degrade to [REDACTED]IR-77',
+  );
 });

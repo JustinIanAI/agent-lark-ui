@@ -1264,6 +1264,52 @@ export function compileInfoRequestInput(input, context = {}) {
         'SANITIZED_BOUNDS_ERROR',
       );
     }
+    // The frozen sanitizer treats "info-request:" inside subject_id as an
+    // embedded credential assignment and redacts it. That is a false positive
+    // on protocol identity data: subject_id is not sensitive content and the
+    // capsule locks its exact format. Re-bind the identity after outward
+    // sanitization so the decision stays bound to its topic.
+    const lockedSubjectId = `info-request:${prepared.decision.id}`;
+    if (
+      typeof sanitized.request?.subject_id === 'string' &&
+      sanitized.request.subject_id !== lockedSubjectId
+    ) {
+      // Re-bind only when the sanitizer altered the locked binding (default
+      // marker collision or prefix redaction). Detect marker collisions by
+      // comparing against the locked binding, not by matching one marker: a
+      // configured secret that replaces the default marker still triggers
+      // re-binding instead of silently degrading subject_id.
+      const safeRequestId = sanitizeTemplateText(
+        prepared.decision.id,
+        secrets,
+      );
+      if (safeRequestId !== prepared.decision.id) {
+        return compileError(
+          secrets,
+          'decision.id must not contain configured secrets',
+          'SECRET_IN_SUBJECT',
+          'decision.id',
+        );
+      }
+      // A configured secret overlapping the fixed prefix (e.g. "info-request:")
+      // must never reach the outward result. The frozen sanitizer's built-in
+      // assignment patterns redact the locked binding even with zero
+      // configured secrets, so only fail closed when a configured secret
+      // actually overlaps the assembled subject_id.
+      const secretList = normalizeTemplateSecrets(secrets);
+      const subjectOverlap = secretList.some((secret) =>
+        lockedSubjectId.includes(secret),
+      );
+      if (subjectOverlap) {
+        return compileError(
+          secrets,
+          'subject_id must not overlap configured secrets',
+          'SECRET_IN_SUBJECT',
+          'subject_id',
+        );
+      }
+      sanitized.request.subject_id = lockedSubjectId;
+    }
     return sanitized;
   } catch (error) {
     return compileError(

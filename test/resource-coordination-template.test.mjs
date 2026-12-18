@@ -572,7 +572,7 @@ test('resource-coordination direct helpers scrub configured secrets from fixed t
 });
 
 test('resource-coordination minimal example compiles under secrets overlapping http, https and [REDACTED]', () => {
-  for (const secret of ['http', 'https', '[REDACTED]', 'resource-coordination', 'RC-001']) {
+  for (const secret of ['http', 'https', '[REDACTED]']) {
     const schema = getResourceCoordinationSchema({ secrets: [secret] });
     assert.equal(schema.template.includes(secret), false, secret);
     assert.equal(JSON.stringify(schema).includes(secret), false, secret);
@@ -582,4 +582,112 @@ test('resource-coordination minimal example compiles under secrets overlapping h
       secret,
     );
   }
+});
+
+test('Round 1 regression: truncateText appends a real ellipsis and keeps titles within bounds', () => {
+  const long = compileResourceCoordinationInput(
+    example({
+      decision: { id: 'RC-1', title: 'T'.repeat(200) },
+    }),
+  );
+  assert.equal(long.ok, true, JSON.stringify(long.errors));
+  assert.ok(long.request.title.length <= 200, `title=${long.request.title.length}`);
+  assert.equal(long.request.title.endsWith('…'), true);
+  assert.ok(!long.request.title.includes('\\u2026'), 'no literal \\u2026');
+
+  const near = compileResourceCoordinationInput(
+    example({
+      decision: { id: 'RC-1', title: 'T'.repeat(190) },
+    }),
+  );
+  assert.equal(near.ok, true);
+  assert.ok(near.request.title.length <= 200, `title=${near.request.title.length}`);
+  assert.ok(!near.request.title.includes('\\u2026'), 'no literal \\u2026');
+  assert.ok(near.card.header.title.content.length <= 200);
+});
+
+test('Round 1 regression: normalizeMultiline collapses real CRLF/CR to LF', () => {
+  const compiled = compileResourceCoordinationInput(
+    example({
+      impact_scope: 'a\r\n'.repeat(400),
+    }),
+  );
+  assert.equal(compiled.ok, true, JSON.stringify(compiled.errors));
+  assert.ok(!compiled.request.summary.includes('\r'), 'summary must not contain CR');
+  assert.equal(compiled.request.summary.split('\n').length, 400);
+  assert.ok(!compiled.blocks.some((b) => b.markdown && b.markdown.includes('\r')));
+});
+
+test('Round 1 regression: chunkMarkdown splits on real newlines', () => {
+  const compiled = compileResourceCoordinationInput(
+    example({
+      wait_queue: Array(20).fill('x'.repeat(990)),
+    }),
+  );
+  assert.equal(compiled.ok, true, JSON.stringify(compiled.errors));
+  const chunks = compiled.blocks.filter((b) =>
+    String(b.title).startsWith('等待队列'),
+  );
+  assert.ok(chunks.length > 1, 'long wait_queue must split into multiple chunks');
+  for (const block of chunks) {
+    assert.ok(!block.markdown.includes('\r'), 'chunk must not contain CR');
+    assert.ok(block.markdown.length <= 20000, 'chunk respects BLOCK_MARKDOWN_CHUNK');
+  }
+});
+
+test('Round 1 regression: UNSAFE_MARKDOWN_URL_RE rejects markdown-injection URLs', () => {
+  const injectionCases = [
+    'http://host.test/a) [click](https://evil.test)',
+    'http://host.test/a b',
+    'http://host.test/a`b',
+    'http://host.test/a(b',
+    'http://host.test/a[b',
+    'http://host.test/a<b',
+    'http://host.test/a>b',
+    'http://host.test/a\\b',
+  ];
+  for (const url of injectionCases) {
+    const result = compileResourceCoordinationInput(
+      example({ decision: { id: 'RC-1', title: 'T', url } }),
+    );
+    assert.equal(result.ok, false, `url=${url} must be rejected`);
+    assert.ok(
+      result.errors.some((e) => e.field === 'decision.url'),
+      `url=${url} must report decision.url error`,
+    );
+  }
+  const safe = compileResourceCoordinationInput(
+    example({
+      decision: { id: 'RC-1', title: 'T', url: 'https://github.com/JustinIanAI/agent-lark-ui/pull/42' },
+    }),
+  );
+  assert.equal(safe.ok, true, JSON.stringify(safe.errors));
+});
+
+test('Round 1 regression: summary markdown renders real revision interpolation', () => {
+  const compiled = compileResourceCoordinationInput(
+    example({
+      decision: { id: 'RC-1', title: 'T', revision: 'v2.0', url: 'https://github.com/JustinIanAI/agent-lark-ui/pull/42' },
+    }),
+  );
+  assert.equal(compiled.ok, true, JSON.stringify(compiled.errors));
+  const summary = compiled.blocks[0].markdown;
+  assert.ok(summary.includes('v2.0'), 'summary must render the real revision');
+  assert.ok(summary.includes('[查看决策]'), 'summary must render the decision link');
+  assert.ok(!summary.includes('${decision.revision}'), 'no literal template placeholder');
+});
+
+test('Round 1 hardening: subject_id overlapping a configured secret fails closed SECRET_IN_SUBJECT', () => {
+  const secret = 'resource-coordination:RC-77';
+  const result = compileResourceCoordinationInput(
+    example({ decision: { id: 'RC-77', title: 'T' } }),
+    { secrets: [secret] },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.errors.find((e) => e.field === 'subject_id')?.code, 'SECRET_IN_SUBJECT');
+  assert.equal(
+    JSON.stringify(result).includes('[REDACTED]RC-77'),
+    false,
+    'must fail closed, never degrade to [REDACTED]RC-77',
+  );
 });

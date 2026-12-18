@@ -253,9 +253,6 @@ compile, getSchema }` and compile to safe semantic `blocks[]` plus a
   resource, owning team, urgency note and allocation options comparison table
   (pros/cons/risk); defaults to `approve_allocation` / `propose_alternative` /
   `defer_allocation` and `allow_input: false`.
-- `risk-authorization` — Risk Authorization approval for high-impact production
-  operations (risk level, blast radius, rollback plan, compliance); defaults to
-  `approve_scoped` / `deny_operation` / `defer_decision` and `allow_input: false`.
 - `release-approval` — Release Approval with verification gate table, breaking
   changes disclosure, rollout/rollback plans and acceptance evidence; defaults to
   `approve_release` / `hold_release` / `rollback_release` and `allow_input: false`.
@@ -398,7 +395,8 @@ schemas, and error envelopes scrub secrets to single-line messages.
 `skills/agent-lark-ui/SKILL.md` is a concise routing index. It only points to
 task-specific references: `references/pr-review.json`,
 `references/contract-change.json`, `references/tech-decision.json`,
-`references/execution-blocked.json`, `references/risk-authorization.json`,
+`references/execution-blocked.json`, `references/info-request.json`,
+`references/resource-coordination.json`, `references/risk-authorization.json`,
 `references/release-approval.json` (generated from each template's
 `getSchema()` via `--template <name> --schema`), and
 `references/blocks-schema.json` (generated from `BLOCKS_SCHEMA` via
@@ -716,7 +714,7 @@ agent-lark-ui/
 │   └── agent-lark-table.mjs      # three-tier adaptive table Card 2.0 CLI
 ├── skills/agent-lark-ui/
 │   ├── SKILL.md                  # concise progressive-disclosure index
-│   └── references/               # drift-locked 6 template + blocks schemas
+│   └── references/               # drift-locked 8 template + blocks schemas
 ├── src/
 │   ├── mcp-server.mjs            # zero-dependency stdio JSON-RPC MCP server
 │   ├── channels/

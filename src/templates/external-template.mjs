@@ -796,7 +796,7 @@ function validateExternalDeclaration(rawInput, secrets) {
         }
       }
 
-      let maxLength = fieldType === 'string_list' ? 2000 : 2000;
+      let maxLength = fieldType === 'string_list' ? 200 : 2000;
       let maxLengthExplicit = false;
       if (hasOwn(values, 'max_length')) {
         if (typeof values.max_length !== 'number' || !Number.isInteger(values.max_length)) {
@@ -2426,15 +2426,15 @@ function compileWithPrepared(prepared, input, secrets) {
   if (!finalProtocol.ok) {
     return {
       ok: false,
-      code: 'INVALID_TEMPLATE_INPUT',
+      code: 'TEMPLATE_COMPILE_ERROR',
       template: prepared.name,
       missing: [],
       errors: [
         errorEntry(
           '$',
-          'INVALID_CONTENT',
+          'TEMPLATE_COMPILE_ERROR',
           'compiled request failed post-sanitization validation',
-          'Adjust template definitions so sanitized output remains valid.',
+          'Adjust template definitions and try again.',
         ),
       ],
     };

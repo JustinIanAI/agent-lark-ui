@@ -957,3 +957,46 @@ test('input, definition, secrets and compiled outputs are not mutated', () => {
   assert.equal(Object.isFrozen(validated.definition.minimal_example), true);
   assert.equal(Object.isFrozen(template.getSchema()), false);
 });
+
+
+test('string_list omitted max_length defaults to 200 in validation and schema; explicit 2000 accepted', () => {
+  const defaultList = makeTemplate((raw) => {
+    delete raw.fields[3].max_length;
+  });
+  const schema = defaultList.getSchema();
+  assert.equal(schema.json_schema.properties.risks.items.maxLength, 200);
+  const ok = defaultList.compile(exampleInput({ risks: ['r'.repeat(200)] }));
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  const tooLong = defaultList.compile(exampleInput({ risks: ['r'.repeat(201)] }));
+  assert.equal(tooLong.ok, false);
+  assert.equal(tooLong.code, 'INVALID_TEMPLATE_INPUT');
+  assert.equal(tooLong.errors[0].field, 'risks[0]');
+  assert.equal(tooLong.errors[0].code, 'INVALID_LENGTH');
+  assert.equal(tooLong.errors[0].why, 'must be at most 200 characters');
+
+  const defaultString = makeTemplate((raw) => {
+    delete raw.fields[0].max_length;
+  });
+  assert.equal(defaultString.getSchema().json_schema.properties.service.maxLength, 2000);
+
+  const explicitList = makeTemplate((raw) => {
+    raw.fields[3].max_length = 2000;
+  });
+  assert.equal(explicitList.getSchema().json_schema.properties.risks.items.maxLength, 2000);
+  assert.equal(explicitList.compile(exampleInput({ risks: ['r'.repeat(500)] })).ok, true);
+  const explicitTooLong = explicitList.compile(exampleInput({ risks: ['r'.repeat(2001)] }));
+  assert.equal(explicitTooLong.ok, false);
+  assert.equal(explicitTooLong.errors[0].code, 'INVALID_LENGTH');
+  assert.equal(explicitTooLong.errors[0].why, 'must be at most 2000 characters');
+});
+
+test('post-sanitization protocol failure fails closed as TEMPLATE_COMPILE_ERROR', () => {
+  const template = makeTemplate();
+  const result = template.compile(exampleInput(), { secrets: ['approval'] });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'TEMPLATE_COMPILE_ERROR');
+  assert.equal(result.template, 'release-readiness');
+  assert.equal(result.errors[0].field, '$');
+  assert.equal(result.errors[0].code, 'TEMPLATE_COMPILE_ERROR');
+  assert.equal(JSON.stringify(result).includes('approval'), false);
+});

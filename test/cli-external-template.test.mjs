@@ -18,9 +18,9 @@ const ROOT = path.resolve(
 );
 const BIN = path.join(ROOT, 'bin', 'agent-lark-send.mjs');
 
-function runCli(args, env = {}) {
+function runCli(args, env = {}, cwd = ROOT) {
   return spawnSync(process.execPath, [BIN, ...args], {
-    cwd: ROOT,
+    cwd,
     encoding: 'utf8',
     env,
   });
@@ -467,4 +467,47 @@ test('two loads of the same directory produce deterministic template descriptors
   assert.equal(first.status, 0, first.stderr);
   assert.equal(second.status, 0, second.stderr);
   assert.equal(first.stdout, second.stdout);
+});
+
+
+test('relative ./ loader paths work for flags and env while .. stays rejected', (t) => {
+  const dir = tmpDir(t);
+  writeDefinition(path.join(dir, 't.json'));
+  fs.mkdirSync(path.join(dir, 'templates'));
+  writeDefinition(path.join(dir, 'templates', 'rel.json'), {
+    template: 'rel-template',
+  });
+
+  const file = runCli(['--list-templates', '--template-file', './t.json', '--json'], {}, dir);
+  assert.equal(file.status, 0, file.stderr);
+  assert.equal(
+    JSON.parse(file.stdout).templates.some((entry) => entry.name === 'release-readiness'),
+    true,
+  );
+
+  const dirRes = runCli(['--list-templates', '--templates-dir', './templates', '--json'], {}, dir);
+  assert.equal(dirRes.status, 0, dirRes.stderr);
+  assert.equal(
+    JSON.parse(dirRes.stdout).templates.some((entry) => entry.name === 'rel-template'),
+    true,
+  );
+
+  const envRes = runCli(
+    ['--list-templates', '--json'],
+    { AGENT_LARK_TEMPLATES_DIR: './templates' },
+    dir,
+  );
+  assert.equal(envRes.status, 0, envRes.stderr);
+  assert.equal(
+    JSON.parse(envRes.stdout).templates.some((entry) => entry.name === 'rel-template'),
+    true,
+  );
+
+  const trav = runCli(
+    ['--list-templates', '--template-file', './templates/../t.json', '--json'],
+    {},
+    dir,
+  );
+  assert.equal(trav.status, 2);
+  assert.equal(JSON.parse(trav.stdout).code, 'TEMPLATE_PATH_UNSAFE');
 });

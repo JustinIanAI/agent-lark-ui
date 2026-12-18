@@ -85,7 +85,7 @@ function hasPathControl(value) {
 
 function rejectTraversal(rawPath) {
   const segments = rawPath.split(/[\\/]+/);
-  return !segments.some((segment) => segment === '..' || segment === '.');
+  return !segments.some((segment) => segment === '..');
 }
 
 function lockedFlagsAvailable() {

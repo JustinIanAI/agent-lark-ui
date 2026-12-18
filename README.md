@@ -294,8 +294,12 @@ import, or raw Card JSON. Load them in template modes only (`--list-templates`,
 - Loader security & limits: strict JSON parser (no comments, trailing commas,
   duplicate keys, or BOM; fatal UTF-8 decode); ≤262144 bytes per file, JSON
   depth ≤32, ≤1024 directory entries, ≤64 matching files. Paths reject
-  NUL/C0/C1 controls, `..`/path escapes, symlinks (leaf/intermediate/entry/
-  candidates), FIFOs/devices/sockets, and directories named `*.json`. The canonical root is resolved with `realpathSync`, entries
+  NUL/C0/DEL controls (U+0000–U+001F, U+007F), `..` segments and path
+  escapes, final leaf/root/candidate symlinks, FIFOs/devices/sockets, and
+  directories named `*.json`; benign `.` segments such as `./templates` are
+  allowed, intermediate symlinks in an explicit file's parent path are
+  canonicalized with `realpathSync(path.dirname(...))` rather than rejected,
+  and C1 controls (U+0080–U+009F) are not rejected as path characters. The canonical root is resolved with `realpathSync`, entries
   checked with `lstatSync`, and each candidate opened once with
   `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`; size/type are checked with `fstatSync`,
   reads use bounded 64 KiB chunks from that fd only, fstat is re-checked, and

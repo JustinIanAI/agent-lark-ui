@@ -298,7 +298,6 @@ test('explicit file and dir option validation rejects bad types, empty, controls
   }
   for (const badPath of [
     `${dir}/sub/../valid.json`,
-    `${dir}/./valid.json`,
     '.',
     '..',
     `${dir}/bad\u0000name.json`,
@@ -314,6 +313,36 @@ test('explicit file and dir option validation rejects bad types, empty, controls
     assert.equal(entry.basename === null || /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(entry.basename), true);
   }
   assert.equal(loadExternalTemplates({ file }).ok, true);
+});
+
+test('benign "." segments load while ".." traversal stays rejected', () => {
+  const dir = makeTempDir();
+  writeTemplate(dir, 'valid.json', definition({ template: 'dot-segment-template' }));
+  const dottedFile = `${dir}/./valid.json`;
+  const result = loadExternalTemplates({ file: dottedFile });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.templates[0].name, 'dot-segment-template');
+
+  const templatesDir = path.join(dir, 'templates');
+  fs.mkdirSync(templatesDir);
+  writeTemplate(templatesDir, 'tpl.json', definition({ template: 'dot-dir-template' }));
+  const dottedDir = `${dir}/./templates`;
+  const dirResult = loadExternalTemplates({ dir: dottedDir });
+  assert.equal(dirResult.ok, true, JSON.stringify(dirResult));
+  assert.equal(dirResult.templates[0].name, 'dot-dir-template');
+
+  const envResult = loadExternalTemplates({
+    env: { [AGENT_LARK_TEMPLATES_ENV]: dottedDir },
+  });
+  assert.equal(envResult.ok, true, JSON.stringify(envResult));
+  assert.equal(envResult.templates[0].name, 'dot-dir-template');
+
+  const traversal = loadExternalTemplates({ file: `${dir}/templates/../valid.json` });
+  assertLoaderFailure(traversal, 'TEMPLATE_PATH_UNSAFE', 'file');
+  const envTraversal = loadExternalTemplates({
+    env: { [AGENT_LARK_TEMPLATES_ENV]: `${dir}/templates/../templates` },
+  });
+  assertLoaderFailure(envTraversal, 'TEMPLATE_PATH_UNSAFE', 'env');
 });
 
 test('nonexistent paths and directory/file mismatch map to structured errors', () => {

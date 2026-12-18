@@ -540,6 +540,16 @@ test('S2-T7 docs and Skill sync cover Slice 2 external format, flags, env, secur
   ]) {
     assert.equal(skill.includes(token), true, `SKILL missing ${token}`);
   }
+  assert.equal(
+    readme.includes('NUL/C0/C1'),
+    false,
+    'README must not overstate C1 control rejection',
+  );
+  assert.equal(
+    readme.includes('NUL/C0/DEL'),
+    true,
+    'README must state actual NUL/C0/DEL control scope',
+  );
   for (const token of [
     'contract-change',
     'tech-decision',

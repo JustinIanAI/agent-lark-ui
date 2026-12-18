@@ -800,3 +800,14 @@ test('validation does not mutate input or prototype and returns deterministic so
   const sorted = [...keys].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   assert.deepEqual(keys, sorted);
 });
+
+
+test('default max_length is 200 for string_list and 2000 for string in validated definitions', () => {
+  const raw = releaseReadinessDefinition();
+  delete raw.fields[0].max_length;
+  delete raw.fields[3].max_length;
+  const result = validate(raw);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.definition.fields[0].max_length, 2000);
+  assert.equal(result.definition.fields[3].max_length, 200);
+});

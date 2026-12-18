@@ -436,15 +436,22 @@ printf 'deploy finished' | agent-lark-reply --chat-id oc_example_chat_001 --text
 
 Options: `--message-id <om_...>` or `--chat-id <oc_...>` (optional with
 `--dry-run`), `--text` or `--text-file <path|->`, `--format <text|card>`,
-`--title <string>`, `--template <color>`, `--no-header`, `--env-file`,
-`--no-reaction`, `--done-emoji <type|none>`, `--dry-run`, `--json`, `--help`.
-Oversized text is chunked safely on line boundaries; a titled multi-chunk card
-appends `(1/N)` to each chunk's header. `--format card` never silently degrades
-to a headerless card: without `--title`, a leading `#`/`##`/`###` heading is
-auto-promoted into `header.title` (and stripped from the body whenever body
-content remains; for heading-only messages the original heading line is kept
-as body text so the card always has a non-empty body), `--no-header` explicitly
-opts out, otherwise the CLI fails closed with `MISSING_CARD_TITLE`.
+`--title <string>`, `--template <color>`, `--no-header`, `--strict`,
+`--env-file`, `--no-reaction`, `--done-emoji <type|none>`, `--dry-run`,
+`--json`, `--help`. Oversized text is chunked safely on line boundaries; a
+titled multi-chunk card appends `(1/N)` to each chunk's header.
+
+`--format card` never silently degrades to a headerless card and never blocks a
+real reply: without `--title`, a leading `#`/`##`/`###` heading is auto-promoted
+into `header.title` (and stripped from the body whenever body content remains;
+for heading-only messages the original heading line is kept as body text so
+the card always has a non-empty body), `--no-header` explicitly opts out, and
+otherwise (Strategy B never-block fallback) a fallback header title is derived
+from the first prose line so delivery succeeds — the result carries a
+structured `warnings: [{ code: 'IMPLICIT_TITLE_FALLBACK', ... }]` (printed as a
+non-fatal `[warn]` line on stderr) so the calling Agent learns what happened and
+can fix its reply habits. Pass `--strict` to restore the old fail-closed
+`MISSING_CARD_TITLE` contract (rejects `--format text` / `--no-header`).
 `--no-header` rejects `--title`/`--template`; `--template` is allowed with an
 auto-promoted heading.
 

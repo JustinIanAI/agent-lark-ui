@@ -71,7 +71,7 @@ test('card format honors --template on an auto-promoted heading', async () => {
   assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: 'body' }]);
 });
 
-test('card format fails closed with MISSING_CARD_TITLE when there is no promotable leading heading', async () => {
+test('card format fails closed with MISSING_CARD_TITLE under --strict when there is no promotable leading heading', async () => {
   for (const text of ['plain paragraph only', '```\n# Heading\n```\nbody', '~~~\n# Heading\n~~~\nbody']) {
     await assert.rejects(
       (async () => {
@@ -81,6 +81,7 @@ test('card format fails closed with MISSING_CARD_TITLE when there is no promotab
           target: { type: 'chat', id: 'oc_target' },
           text,
           format: 'card',
+          strict: true,
         });
       })(),
       (error) =>
@@ -269,8 +270,15 @@ test('buildReplyPayloads applies the same fail-closed header contract', () => {
   const card = JSON.parse(payloads[0].content);
   assert.equal(card.header.title.content, 'Heading');
 
+  // Default (Strategy B): never-block fallback with a structured warning.
+  const fallback = buildReplyPayloads({ text: 'body', format: 'card' });
+  assert.equal(payloads.length, 1);
+  const fallbackCard = JSON.parse(fallback[0].content);
+  assert.equal(fallbackCard.header.title.content, 'body');
+  assert.equal(fallbackCard.header.template, 'blue');
+
   assert.throws(
-    () => buildReplyPayloads({ text: 'body', format: 'card' }),
+    () => buildReplyPayloads({ text: 'body', format: 'card', strict: true }),
     (error) => error instanceof UsageError && /MISSING_CARD_TITLE/.test(error.message),
   );
 
@@ -298,10 +306,22 @@ test('main --dry-run applies auto-promotion and rejects untitled card format', a
   assert.equal(card.header.title.content, '周报');
   assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: 'body' }]);
 
+  // Strategy B default: unheaded prose succeeds with a fallback + warning.
+  const fallback = capture();
+  const fallbackErr = capture();
+  const fallbackCode = await main(
+    ['--chat-id', 'oc_example', '--format', 'card', '--text', 'plain body', '--dry-run', '--json'],
+    { env: {}, stdout: fallback.stream, stderr: fallbackErr.stream },
+  );
+  assert.equal(fallbackCode, 0);
+  assert.match(fallbackErr.read(), /\[warn\]/);
+  assert.equal(JSON.parse(fallback.read()).warnings.length, 1);
+
+  // --strict: fail closed with MISSING_CARD_TITLE (exit 2).
   const fail = capture();
   const failErr = capture();
   const failCode = await main(
-    ['--chat-id', 'oc_example', '--format', 'card', '--text', 'plain body', '--dry-run', '--json'],
+    ['--chat-id', 'oc_example', '--format', 'card', '--text', 'plain body', '--strict', '--dry-run', '--json'],
     { env: {}, stdout: fail.stream, stderr: failErr.stream },
   );
   assert.equal(failCode, 2);
@@ -739,4 +759,190 @@ test('R3 F4-1: emphasis wrapping a literal token strips cleanly', () => {
     extractLeadingCardHeading('# **foo \\& bar**\n\nbody').title,
     'foo & bar',
   );
+});
+
+// --- Strategy B: never-block fallback + warnings[] + --strict -------------
+
+test('Strategy B: default card format never blocks on unheaded prose', async () => {
+  const { client, calls } = mockClient();
+  const result = await deliverReply({
+    client,
+    target: { type: 'chat', id: 'oc_target' },
+    text: '部署完成，全部测试通过',
+    format: 'card',
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.warnings, [
+    {
+      code: 'IMPLICIT_TITLE_FALLBACK',
+      message: 'Card 2.0 reply had no --title and no leading Markdown heading; derived a fallback header title so delivery was not blocked.',
+      suggestion: 'Pass --title "<title>" --template <color> (or start the Markdown with a #/## heading) to control the card header explicitly.',
+    },
+  ]);
+  const card = JSON.parse(calls[0].params.data.content);
+  assert.deepEqual(card.header, {
+    template: 'blue',
+    title: { tag: 'plain_text', content: '部署完成，全部测试通过' },
+  });
+  // Full body intact — the first prose sentence is NOT stripped.
+  assert.deepEqual(card.body.elements, [
+    { tag: 'markdown', content: '部署完成，全部测试通过' },
+  ]);
+});
+
+test('Strategy B: fallback title is UTF-16-safe truncated to <=40 units with …', () => {
+  const longFirst = `${'😀'.repeat(30)} 这是很长的一行部署说明文字`;
+  const payloads = buildReplyPayloads({ text: longFirst, format: 'card' });
+  const title = JSON.parse(payloads[0].content).header.title.content;
+  assert.ok(title.length <= 40, `title ${title.length} > 40`);
+  assert.ok(title.endsWith('…'));
+  assertNoUnpairedSurrogates(title, 'fallback title');
+  assert.equal(title.startsWith('😀'), true);
+});
+
+test('Strategy B: fallback strips list/quote markers and inline Markdown', () => {
+  const payloads = buildReplyPayloads({
+    text: '- **部署完成**：*全部*测试通过\n\nmore body',
+    format: 'card',
+  });
+  const card = JSON.parse(payloads[0].content);
+  assert.equal(card.header.title.content, '部署完成：全部测试通过');
+  assert.deepEqual(card.body.elements, [
+    { tag: 'markdown', content: '- **部署完成**：*全部*测试通过\n\nmore body' },
+  ]);
+});
+
+test('Strategy B: code-block-only first line falls back to 通知', () => {
+  const payloads = buildReplyPayloads({
+    text: '```js\nconst x = 1;\n```\n\nbody text',
+    format: 'card',
+  });
+  const card = JSON.parse(payloads[0].content);
+  assert.equal(card.header.title.content, '通知');
+  assert.deepEqual(card.body.elements, [
+    { tag: 'markdown', content: '```js\nconst x = 1;\n```\n\nbody text' },
+  ]);
+});
+
+test('Strategy B: AGENT_LARK_DEFAULT_TITLE overrides the fallback default', () => {
+  const payloads = buildReplyPayloads({
+    text: '```js\ncode\n```\n\nbody',
+    format: 'card',
+    env: { AGENT_LARK_DEFAULT_TITLE: '自定义标题' },
+  });
+  assert.equal(
+    JSON.parse(payloads[0].content).header.title.content,
+    '自定义标题',
+  );
+});
+
+test('Strategy B: strict mode fails closed on unheaded prose', () => {
+  assert.throws(
+    () => buildReplyPayloads({ text: '部署完成', format: 'card', strict: true }),
+    (error) =>
+      error instanceof UsageError && /MISSING_CARD_TITLE/.test(error.message),
+  );
+});
+
+test('Strategy B: explicit title and promoted headings emit zero warnings', async () => {
+  const explicit = mockClient();
+  const explicitResult = await deliverReply({
+    client: explicit.client,
+    target: { type: 'chat', id: 'oc_target' },
+    text: '# Heading\n\nbody',
+    format: 'card',
+    title: 'Other',
+  });
+  assert.deepEqual(explicitResult.warnings, []);
+  assert.equal(
+    JSON.parse(explicit.calls[0].params.data.content).header.title.content,
+    'Other',
+  );
+
+  const promoted = mockClient();
+  const promotedResult = await deliverReply({
+    client: promoted.client,
+    target: { type: 'chat', id: 'oc_target' },
+    text: '# Heading\n\nbody',
+    format: 'card',
+  });
+  assert.deepEqual(promotedResult.warnings, []);
+  assert.equal(
+    JSON.parse(promoted.calls[0].params.data.content).header.title.content,
+    'Heading',
+  );
+});
+
+test('Strategy B: --no-header emits a headerless card with zero warnings', async () => {
+  const { client, calls } = mockClient();
+  const result = await deliverReply({
+    client,
+    target: { type: 'chat', id: 'oc_target' },
+    text: 'plain body',
+    format: 'card',
+    noHeader: true,
+  });
+  assert.deepEqual(result.warnings, []);
+  assert.equal('header' in JSON.parse(calls[0].params.data.content), false);
+});
+
+test('Strategy B: --strict rejects --no-header and --format text', () => {
+  assert.throws(
+    () => parseReplyArgs([
+      '--chat-id', 'oc_x', '--text', 'x', '--format', 'card',
+      '--no-header', '--strict',
+    ]),
+    (error) => error instanceof UsageError && /--strict/.test(error.message),
+  );
+  assert.throws(
+    () => parseReplyArgs([
+      '--chat-id', 'oc_x', '--text', 'x', '--format', 'text', '--strict',
+    ]),
+    (error) => error instanceof UsageError && /--strict/.test(error.message),
+  );
+});
+
+test('Strategy B: CLI --strict with unheaded prose exits 2; default exits 0 with warnings', async () => {
+  const strictErr = capture();
+  const strictCode = await main(
+    ['--chat-id', 'oc_x', '--text', '部署完成', '--format', 'card', '--strict', '--dry-run'],
+    { env: {}, stdout: capture().stream, stderr: strictErr.stream },
+  );
+  assert.equal(strictCode, 2);
+  assert.match(strictErr.read(), /MISSING_CARD_TITLE/);
+
+  const fallbackOut = capture();
+  const fallbackErr = capture();
+  const fallbackCode = await main(
+    ['--chat-id', 'oc_x', '--text', '部署完成，全部测试通过', '--format', 'card', '--dry-run', '--json'],
+    { env: {}, stdout: fallbackOut.stream, stderr: fallbackErr.stream },
+  );
+  assert.equal(fallbackCode, 0);
+  const result = JSON.parse(fallbackOut.read());
+  assert.equal(result.ok, true);
+  assert.equal(result.warnings.length, 1);
+  assert.equal(result.warnings[0].code, 'IMPLICIT_TITLE_FALLBACK');
+  // Non-json stderr also carries the [warn] line.
+  assert.match(fallbackErr.read(), /\[warn\]/);
+});
+
+test('Strategy B: CLI --json surfaces warnings on live delivery', async () => {
+  const { client } = mockClient();
+  const out = capture();
+  const err = capture();
+  const code = await main(
+    ['--message-id', 'om_target', '--text', '部署完成，全部测试通过', '--format', 'card', '--json'],
+    {
+      env: { FEISHU_APP_ID: 'cli_x', FEISHU_APP_SECRET: 'secret' },
+      client,
+      stdout: out.stream,
+      stderr: err.stream,
+    },
+  );
+  assert.equal(code, 0);
+  const result = JSON.parse(out.read());
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.warnings.map((w) => w.code), ['IMPLICIT_TITLE_FALLBACK']);
+  assert.match(err.read(), /\[warn\] IMPLICIT_TITLE_FALLBACK/);
 });

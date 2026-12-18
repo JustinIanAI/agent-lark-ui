@@ -140,6 +140,7 @@ test('deliverReply replies to a message with text content', async () => {
     format: 'text',
     chunks: 1,
     message_ids: ['om_reply_1'],
+    warnings: [],
   });
   assert.equal(calls[0].kind, 'reply');
   assert.equal(calls[0].params.path.message_id, 'om_target');

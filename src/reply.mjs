@@ -315,7 +315,86 @@ export function extractLeadingCardHeading(markdown) {
  * @param {{title?: string, noHeader?: boolean, headerTemplate?: string}} [options]
  * @returns {{text: string, title: string|undefined}}
  */
-function resolveCardHeader(markdown, { title, noHeader, headerTemplate } = {}) {
+export const FALLBACK_CARD_TITLE = '通知';
+const MAX_FALLBACK_TITLE_UNITS = 40;
+
+const IMPLICIT_TITLE_FALLBACK_WARNING = {
+  code: 'IMPLICIT_TITLE_FALLBACK',
+  message:
+    'Card 2.0 reply had no --title and no leading Markdown heading; derived a fallback header title so delivery was not blocked.',
+  suggestion:
+    'Pass --title "<title>" --template <color> (or start the Markdown with a #/## heading) to control the card header explicitly.',
+};
+
+/**
+ * Derive a clean fallback Card 2.0 header title from the first non-empty
+ * plain-text line of the body (Strategy B never-block fallback):
+ * strip inline Markdown, collapse whitespace, strip leading list/quote
+ * markers, scrub control chars, UTF-16-safe truncate to <= 40 units with a
+ * single `…`. Falls back to AGENT_LARK_DEFAULT_TITLE (if valid) or
+ * FALLBACK_CARD_TITLE when the first line is inside a fenced code block or
+ * yields empty after stripping.
+ *
+ * @param {string} markdown
+ * @param {{env?: Record<string, string|undefined>}} [options]
+ * @returns {string}
+ */
+function deriveFallbackCardTitle(markdown, { env = process.env } = {}) {
+  const source = String(markdown ?? '').replace(/\r\n?/g, '\n');
+  const lines = source.split('\n');
+  let index = 0;
+  while (index < lines.length && lines[index].trim() === '') index += 1;
+
+  let candidate = index < lines.length ? lines[index] : '';
+  // A first line that opens a fenced code block is not plain prose — the
+  // whole message is effectively a code dump; fall back to the default.
+  if (matchOpeningFence(candidate)) {
+    candidate = '';
+  } else {
+    candidate = stripInlineMarkdown(candidate);
+    candidate = candidate
+      .replace(/^(?:[-*+>])[ \t]+/, '')
+      .replace(/^#{1,6}[ \t]+/, '')
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+      .trim()
+      .replace(/\s+/g, ' ');
+  }
+
+  if (candidate !== '') {
+    const budget = MAX_FALLBACK_TITLE_UNITS - 1;
+    if (candidate.length <= budget) return candidate;
+    return truncateTitleUtf16Safe(candidate, budget) + '…';
+  }
+
+  const configured = String(env?.AGENT_LARK_DEFAULT_TITLE ?? '').trim();
+  if (configured !== '') {
+    try {
+      const validated = validateReplyTitle(configured);
+      if (validated !== undefined) return validated;
+    } catch {
+      // Invalid configured title: fall through to the built-in default.
+    }
+  }
+  return FALLBACK_CARD_TITLE;
+}
+
+/**
+ * Resolve the Card 2.0 header contract for a card reply text.
+ *
+ * Product-level guardrail (UX-004, Strategy B): `--format card` must never
+ * silently degrade AND never block a real Agent interaction. Priority:
+ * explicit `title` → auto-promoted leading ATX heading → never-block
+ * fallback (derive a title from the first prose line + structured
+ * `IMPLICIT_TITLE_FALLBACK` warning), unless `strict` opts into the old
+ * fail-closed `MISSING_CARD_TITLE` contract. `noHeader: true` builds a
+ * genuinely headerless card.
+ *
+ * @param {string} markdown
+ * @param {{title?: string, noHeader?: boolean, headerTemplate?: string, strict?: boolean, env?: Record<string, string|undefined>}} [options]
+ * @returns {{text: string, title: string|undefined, headerSource: 'explicit'|'promoted'|'fallback'|'none', warnings: object[]}}
+ */
+function resolveCardHeader(markdown, { title, noHeader, headerTemplate, strict = false, env = process.env } = {}) {
+  const warnings = [];
   if (noHeader === true && (title !== undefined || headerTemplate !== undefined)) {
     throw new UsageError(
       '--no-header cannot be combined with --title or --template.',
@@ -333,7 +412,7 @@ function resolveCardHeader(markdown, { title, noHeader, headerTemplate } = {}) {
     }
     const explicitTitle = normalized === undefined ? undefined : normalized;
     if (explicitTitle === undefined) {
-      return { text: String(markdown ?? ''), title: undefined };
+      return { text: String(markdown ?? ''), title: undefined, headerSource: 'none', warnings };
     }
     const extracted = extractLeadingCardHeading(String(markdown ?? ''));
     // extracted.title is ALREADY visible plain text (extractLeadingCardHeading
@@ -341,13 +420,15 @@ function resolveCardHeader(markdown, { title, noHeader, headerTemplate } = {}) {
     // never run stripInlineMarkdown a second time.
     if (extracted && normalizePlainText(extracted.title) === normalizePlainText(explicitTitle)) {
       // Never strip into an empty body: keep the original body verbatim.
-      if (extracted.body.trim() !== '') return { text: extracted.body, title: explicitTitle };
+      if (extracted.body.trim() !== '') {
+        return { text: extracted.body, title: explicitTitle, headerSource: 'explicit', warnings };
+      }
     }
-    return { text: String(markdown ?? ''), title: explicitTitle };
+    return { text: String(markdown ?? ''), title: explicitTitle, headerSource: 'explicit', warnings };
   }
 
   if (noHeader === true) {
-    return { text: String(markdown ?? ''), title: undefined };
+    return { text: String(markdown ?? ''), title: undefined, headerSource: 'none', warnings };
   }
 
   const extracted = extractLeadingCardHeading(String(markdown ?? ''));
@@ -369,16 +450,30 @@ function resolveCardHeader(markdown, { title, noHeader, headerTemplate } = {}) {
           'Pass --title, start the Markdown with a #/##/### heading, or pass --no-header explicitly.',
       );
     }
-    if (extracted.body.trim() !== '') return { text: extracted.body, title: promotedTitle };
+    if (extracted.body.trim() !== '') {
+      return { text: extracted.body, title: promotedTitle, headerSource: 'promoted', warnings };
+    }
     // Heading-only message: promote the title but keep a minimal non-empty
     // body so the card is never stripped into emptiness.
-    return { text: String(markdown ?? ''), title: promotedTitle };
+    return { text: String(markdown ?? ''), title: promotedTitle, headerSource: 'promoted', warnings };
   }
 
-  throw new UsageError(
-    'MISSING_CARD_TITLE: --format card requires a card title. ' +
-      'Pass --title, start the Markdown with a #/##/### heading, or pass --no-header explicitly.',
-  );
+  if (strict === true) {
+    throw new UsageError(
+      'MISSING_CARD_TITLE: --format card requires a card title. ' +
+        'Pass --title, start the Markdown with a #/##/### heading, or pass --no-header explicitly.',
+    );
+  }
+
+  // Strategy B never-block fallback: derive a title from the first prose
+  // line and surface a structured warning; the full body stays intact.
+  const fallbackTitle = deriveFallbackCardTitle(String(markdown ?? ''), { env });
+  return {
+    text: String(markdown ?? ''),
+    title: fallbackTitle,
+    headerSource: 'fallback',
+    warnings: [ { ...IMPLICIT_TITLE_FALLBACK_WARNING } ],
+  };
 }
 
 export class UsageError extends Error {
@@ -417,6 +512,12 @@ Options:
                           may be used with an auto-promoted heading)
   --no-header             Card 2.0 without a header (card format only; rejects
                           --title/--template)
+  --strict                Fail closed with MISSING_CARD_TITLE when a card has no
+                          --title and no leading heading (card format only;
+                          rejects --format text / --no-header). Default (without
+                          --strict) derives a fallback header title and reports
+                          an IMPLICIT_TITLE_FALLBACK warning so delivery is
+                          never blocked.
   --env-file <path>       Override the .env file
   --no-reaction           Skip the working→done reaction transition
   --done-emoji <type|none> Override FEISHU_DONE_EMOJI for this reply ("none"/"off"/"false" skips the entire reaction transition)
@@ -447,6 +548,7 @@ const BOOLEAN_FLAGS = new Set([
   '--json',
   '--no-reaction',
   '--no-header',
+  '--strict',
   '--help',
   '-h',
 ]);
@@ -550,6 +652,7 @@ export function parseReplyArgs(argv) {
     title: undefined,
     template: undefined,
     noHeader: false,
+    strict: false,
     envFile: undefined,
     noReaction: false,
     doneEmoji: undefined,
@@ -570,6 +673,7 @@ export function parseReplyArgs(argv) {
       else if (token === '--dry-run') opts.dryRun = true;
       else if (token === '--no-reaction') opts.noReaction = true;
       else if (token === '--no-header') opts.noHeader = true;
+      else if (token === '--strict') opts.strict = true;
       else opts.help = true;
       continue;
     }
@@ -663,6 +767,13 @@ export function parseReplyArgs(argv) {
     if (opts.noHeader) {
       throw new UsageError('--no-header is only supported with --format card.');
     }
+    if (opts.strict) {
+      throw new UsageError('--strict is only supported with --format card.');
+    }
+  }
+
+  if (opts.strict && opts.noHeader) {
+    throw new UsageError('--strict cannot be combined with --no-header.');
   }
 
   if (opts.noHeader && opts.title !== undefined) {
@@ -1026,6 +1137,8 @@ export function buildReplyPayloads({
   title,
   headerTemplate,
   noHeader = false,
+  strict = false,
+  env = process.env,
   maxChars = MAX_MESSAGE_CHARS,
 }) {
   if (format !== 'text' && format !== 'card') {
@@ -1039,9 +1152,13 @@ export function buildReplyPayloads({
   if (format === 'text' && noHeader) {
     throw new ReplyError('Reply --no-header is only supported with --format card.');
   }
+  if (format === 'text' && strict) {
+    throw new ReplyError('Reply --strict is only supported with --format card.');
+  }
 
   let resolvedHeader;
   let effectiveText = text;
+  let warnings = [];
   if (format === 'card') {
     try {
       resolvedHeader = normalizeHeaderOptions({ title, headerTemplate });
@@ -1049,8 +1166,11 @@ export function buildReplyPayloads({
         title: resolvedHeader.title,
         noHeader,
         headerTemplate,
+        strict,
+        env,
       });
       effectiveText = resolved.text;
+      warnings = resolved.warnings;
       if (resolved.title !== undefined) resolvedHeader = { ...resolvedHeader, title: resolved.title };
     } catch (error) {
       throw error instanceof UsageError ? error : new ReplyError(error.message, { cause: error });
@@ -1060,7 +1180,7 @@ export function buildReplyPayloads({
   const chunks = chunkText(effectiveText, maxChars);
   if (chunks.length === 0) throw new ReplyError('Reply text is empty.');
 
-  return chunks.map((chunk, index) => {
+  const payloads = chunks.map((chunk, index) => {
     if (format === 'text') {
       return { msg_type: 'text', content: buildTextContent(chunk) };
     }
@@ -1079,6 +1199,10 @@ export function buildReplyPayloads({
       }),
     };
   });
+  // Structured non-blocking feedback for calling Agents (empty unless the
+  // Strategy B implicit-title fallback triggered).
+  payloads.warnings = warnings;
+  return payloads;
 }
 
 async function readStream(stream) {
@@ -1166,6 +1290,8 @@ export async function deliverReply({
   title,
   headerTemplate,
   noHeader = false,
+  strict = false,
+  env = process.env,
   maxChars = MAX_MESSAGE_CHARS,
   logger,
   secrets = [],
@@ -1186,6 +1312,8 @@ export async function deliverReply({
     title,
     headerTemplate,
     noHeader,
+    strict,
+    env,
     maxChars,
   });
   const messageIds = [];
@@ -1230,6 +1358,7 @@ export async function deliverReply({
     format,
     chunks: payloads.length,
     message_ids: messageIds,
+    warnings: payloads.warnings ?? [],
   };
   if (format === 'card') result.card_schema = '2.0';
   return result;
@@ -1274,6 +1403,8 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         title: opts.title,
         headerTemplate: opts.template,
         noHeader: opts.noHeader,
+        strict: opts.strict,
+        env: io.env ?? process.env,
         maxChars: io.maxChars,
       });
       const target = opts.messageId
@@ -1287,9 +1418,13 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         target,
         format: opts.format,
         chunks: payloads.length,
+        warnings: payloads.warnings ?? [],
       };
       if (opts.format === 'card') result.card_schema = '2.0';
       result.payloads = payloads;
+      for (const warning of result.warnings) {
+        stderrWrite(`[warn] ${warning.code}: ${warning.message}`);
+      }
       stdout.write(
         opts.json
           ? `${JSON.stringify(result)}\n`
@@ -1345,10 +1480,15 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       title: opts.title,
       headerTemplate: opts.template,
       noHeader: opts.noHeader,
+      strict: opts.strict,
+      env: io.env ?? process.env,
       maxChars: io.maxChars,
       logger,
       secrets: [config.appSecret],
     });
+    for (const warning of result.warnings ?? []) {
+      stderrWrite(`[warn] ${warning.code}: ${warning.message}`);
+    }
 
     // Reaction lifecycle: only a live reply to a specific message replaces the
     // bridge's working reaction with the done reaction. Best-effort only —

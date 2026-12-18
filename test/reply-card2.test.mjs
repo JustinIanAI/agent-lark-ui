@@ -495,18 +495,29 @@ test('deliverReply sends Card 2.0 with header and multi-chunk title suffix', asy
     ['Report (1/3)', 'Report (2/3)', 'Report (3/3)'],
   );
 
+  // Strategy B default: untitled card succeeds via the never-block fallback.
   const untitled = mockClient();
-  await assert.rejects(
-    deliverReply({
-      client: untitled.client,
-      target: { type: 'message', id: 'om_target' },
-      text: 'aaaa\nbbbb',
-      format: 'card',
-      maxChars: 4,
-    }),
-    (error) =>
-      error instanceof UsageError && /MISSING_CARD_TITLE/.test(error.message),
+  const untitledResult = await deliverReply({
+    client: untitled.client,
+    target: { type: 'message', id: 'om_target' },
+    text: 'aaaa\nbbbb',
+    format: 'card',
+    maxChars: 4,
+  });
+  assert.deepEqual(untitledResult.warnings.map((w) => w.code), [
+    'IMPLICIT_TITLE_FALLBACK',
+  ]);
+  assert.equal(untitled.calls.length, 2);
+  // Strategy B never blocks: each chunk derives its own fallback title,
+  // and multi-chunk titles keep the existing (i/N) suffix behavior.
+  // Each chunk's own first line is derived as its fallback title.
+  assert.deepEqual(
+    untitled.calls.map((call) => JSON.parse(call.params.data.content).header.title.content),
+    ['aaaa (1/2)', 'aaaa (2/2)'],
   );
+  for (const call of untitled.calls) {
+    assert.equal(JSON.parse(call.params.data.content).schema, '2.0');
+  }
 });
 
 test('deliverReply rejects invalid header options and title with text format', async () => {

@@ -910,12 +910,23 @@ Segmenter rules (pure, zero I/O):
   whenever body content remains; for heading-only messages where stripping
   would leave an empty body, the original heading line is kept as body text
   so Feishu Card 2.0 always has a non-empty body),
-  or `--no-header` builds a genuinely headerless card; otherwise `--format card`
-  fails closed with `MISSING_CARD_TITLE` (pass `--title`, start the Markdown
-  with a heading, or pass `--no-header`). `--template` is allowed with an
-  auto-promoted heading. When `--title` matches the leading heading (after
+  or `--no-header` builds a genuinely headerless card; otherwise the Strategy B
+  never-block fallback derives a fallback title (see below) unless `--strict`
+  is passed, which fails closed with `MISSING_CARD_TITLE`.
+  `--template` is allowed with an auto-promoted heading. When `--title` matches the leading heading (after
   whitespace/emphasis normalization), that duplicate heading is stripped from
   the body. Multi-chunk cards append ` (i/N)` to the title.
+
+Strategy B never-block fallback: when neither `--title` nor a leading heading
+exists, the CLI derives a clean fallback title from the first prose line
+(stripped inline Markdown, leading list/quote markers removed, control chars
+scrubbed, UTF-16-safe truncated to ≤ 40 units with `…`; a fenced-code-block
+first line or `AGENT_LARK_DEFAULT_TITLE` (valid) / `通知` otherwise) and keeps
+the full body intact — delivery succeeds and the result carries
+`warnings: [{ code: 'IMPLICIT_TITLE_FALLBACK', message, suggestion }]`
+(printed as a non-fatal `[warn]` line on stderr, exit code unchanged). Pass
+`--strict` (card format only; rejects `--format text` / `--no-header`) to
+restore the fail-closed `MISSING_CARD_TITLE` contract instead.
 
 ### Sending images (`agent-lark-image`)
 

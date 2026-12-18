@@ -5,7 +5,10 @@
   evidence captured (2026-12-18) closing Codex findings BLOCK-1..6 + NB-1..3
   at exact HEAD `e196e14c8ec9a4b14144931593785a05cedf5f3f`; Round 2 revision
   evidence captured (2026-12-18) closing residual blockers B-01..B-06 +
-  NB-1/NB-2 at exact reviewed HEAD `0288e90`; no implementation exists yet,
+  NB-1/NB-2 at reviewed head `0288e90`; Round 3 revision evidence captured
+  (2026-12-18) closing doc-sync blockers BLOCK-A/B/C + 3 notes at reviewed
+  head `457c5a0674e3fa5bff15fb78c8313b99cae6b08a`; no implementation exists
+  yet,
   so all runtime evidence is the Phase 0 baseline verification of the
   six-file capsule against the shipped `v0.7.1` tree
 - **Branch**: `feat/v080-reliability-audit-governance-spec`
@@ -46,12 +49,26 @@ notes remained. Each is closed in this revision:
 |---|---|---|
 | **B-01** Slice 1 scope omits two required test files | Blocker | `test/outbox-concurrency.test.mjs` (S1-T3, the BLOCK-2 concurrency/crash suite) and `test/config.test.mjs` (bridge/config opt-in wiring) are now enumerated in `04-contract.md` §5 Slice 1 scope; `contract-spec.js verify` re-run records the exact entry count |
 | **B-02** poison bound only at `recover()`, not at `claimNext()` | Blocker | REQ-RA-001 locks the bound at BOTH recovery points: `recover()` transitions an expired-lease entry at `attempts >= max_attempts` directly to `dead_letter` (reason `max_attempts_exceeded_after_crash`, never back to `pending`), and `claimNext()` dead-letters a still-`pending` entry already at the bound BEFORE claiming (zero further delivery attempt); S1-T3 adds the 3-consecutive-crash test (claim → crash → reclaim → crash → reclaim → crash → `dead_letter`, `markFailed` never called) |
-| **B-03** `closed_loop_rate` formula ambiguous; audit rotation reader order unspecified; "indefinite retention" contradicts rotation | Blocker | REQ-RA-006 / `02-design.md` §4.3 lock the exact set formula `eligible_resolved_set = { unique request_id \| decision_resolved OR post-resolution terminal }`, `resolved_count` INCLUDES requests that subsequently applied/failed, latest outcome wins per request, `null` on zero denominator, plus worked truth-table examples (`resolved→applied` = 1.0, `resolved→failed` = 1.0, duplicates = 1.0, `resolved` only = 0.0, `applied→failed` conflict = 1.0, no events = null); audit rotation is `50MB → .1 → .2` with the reader reading `[.2, .1, current]` chronologically (newest first); the "indefinite retention" contradiction is removed — retention is bounded rotation with older files pruned |
+| **B-03** `closed_loop_rate` formula ambiguous; audit rotation reader order unspecified; "indefinite retention" contradicts rotation | Blocker | REQ-RA-006 / `02-design.md` §4.3 lock the exact set formula `eligible_resolved_set = { unique request_id \| decision_resolved OR post-resolution terminal }`, `resolved_count` INCLUDES requests that subsequently applied/failed, latest outcome wins per request, `null` on zero denominator, plus worked truth-table examples (`resolved→applied` = 1.0, `resolved→failed` = 1.0, duplicates = 1.0, `resolved` only = 0.0, `applied→failed` conflict = 1.0, no events = null); audit rotation is `50MB → .1 → .2` with `AuditStore.readEvents()` reading `[.2, .1, current]` strictly oldest-to-newest (`.2` oldest, `current` newest) and processing lines top-to-bottom so later-read terminal outcomes overwrite earlier ones; the "indefinite retention" contradiction is removed — retention is bounded rotation with older files pruned |
 | **B-04** `<storePath>.audit.jsonl` implicit default contradicts opt-in policy | Blocker | REQ-RA-005 removes the implicit path derivation; the policy is ONE strictly opt-in rule across ALL entrypoints (`createCardActionHandler`, `sendDecisionRequest`, `updateDecisionExecution`, `updateDecisionLifecycle`, CLI, MCP, bridge): audit persists ONLY when `auditStore` / `auditPath` / `AGENT_LARK_AUDIT_PATH` is set; omitted means zero new audit files on disk |
 | **B-05** priority bypass predicate narrower than the real guard | Blocker | REQ-RA-012 / `02-design.md` §2.4 restore the full 4-condition predicate `priority === 'approval' \|\| priority === 'critical' \|\| urgency === 'critical' \|\| eventType === 'approval'`; S2-T3 requires tests for EACH of the 4 inputs independently |
 | **B-06** MCP schema change under-specified; execution order mismatches real `sendDecisionRequest` | Blocker | REQ-RA-011/AC-21 allow exactly ONE additive optional top-level `allowed_approvers` on `SEND_DECISION_CARD_SCHEMA` (8 frozen template schemas untouched); execution order corrected to match the real `sendDecisionRequest`: compile → attach & validate → render → send to Feishu → persist → enforce → audit |
 | **NB-1** duplicate Slice 1 text; stale `renameSync` mention in `00-context.md` | Non-blocking | The duplicated Slice 1 paragraph in `00-context.md` is collapsed to one; the stale `renameSync` phrasing is corrected to "ZERO `fs.renameSync`" |
 | **NB-2** evidence counts and heads stale; rotation/retention semantics undocumented | Non-blocking | Slice 1 scope count in §4 matches §5 reality (18 entries incl. the two B-01 files); this file records BOTH the prior reviewed head `0288e90` and the new head; rotation reader order and feed-guard bounded retention are documented in the closure table above |
+
+## 0c. Round 3 review closure (BLOCK-A/B/C + 3 non-blocking notes)
+
+Codex Round 3 confirmed B-02, B-04, B-05 closed and left only 3 doc-sync
+blockers (+ 3 small notes). Each is closed in this revision:
+
+| Finding | Severity | Closure in revised capsule |
+|---|---|---|
+| **BLOCK-A** evidence counts + PR body wrong; prior head misstated | Blocker | `contract-spec.js verify` re-run on the final tree records the EXACT real count: **34 unique scopes** — Slice 1 = 18, Slice 2 = 21, 5 shared (18 + 21 − 5 = 34; the verifier enumerates the union); the §4 heading now reads "Slice 2 (21)"; this file records the prior reviewed head `457c5a0674e3fa5bff15fb78c8313b99cae6b08a` accurately; the PR #17 body carries the same corrected counts and heads |
+| **BLOCK-B** `02-design.md` §3.5/§3.6 stale vs contract/decisions | Blocker | §3.6 rewritten to match REQ-RA-011 verbatim: the 8 existing MCP tool schemas remain unchanged while `SEND_DECISION_CARD_SCHEMA` gains exactly ONE additive OPTIONAL top-level `allowed_approvers` property, plus the verification item asserting the 8 frozen built-in template schemas stay deep-equal (byte-identical); the locked order is now compile → attach/validate → render → Feishu send (obtain `message_id`) → persist → callback enforcement; the revision header (line 5) is Round 3 |
+| **BLOCK-C** reversed "(newest first)" phrase; reader order unstated in contract | Blocker | The "(newest first)" phrase is deleted from §0b here; REQ-RA-005 now locks that `AuditStore.readEvents()` reads `[.2, .1, current]` **strictly oldest-to-newest** (`.2` oldest, `current` newest) and processes lines **top-to-bottom** so later-read terminal outcomes overwrite earlier ones for the same `request_id` |
+| **(a)** revision header stale | Non-blocking | `02-design.md` line 5 now reads "Round 3 (2026-12-18) closing Codex Round 3 findings BLOCK-A/B/C + 3 non-blocking notes" |
+| **(b)** feed-guard compaction unspecified | Non-blocking | `02-design.md` §2.4 + REQ-RA-012/retention lock compaction cleanly: compaction publishes revision `r(k+1)` carrying the FULL active-window snapshot (`type: 'snapshot'`) via `linkSync` CAS **before** unlinking `r1..rk`; a concurrent reservation racing compaction hits EEXIST and re-reads `r(k+1)` without ever losing active cooldown/burst state; S2-T3 adds the dual-process compaction race test |
+| **(c)** stale prose counts in §5 | Non-blocking | The "four interact" prose in `04-contract.md` §5 is replaced with explicit filenames: `test/mcp-server.test.mjs` (9 → 10 tool names), `test/decision-send.test.mjs`, `test/hitl-protocol.test.mjs`, `test/reply.test.mjs` (appended cases only) |
 
 ## 1. Grounding reads (executed before writing the capsule)
 
@@ -90,24 +107,24 @@ node /tmp/loopx-flow-v124/lib/contract-spec.js verify \
   --contract specs/features/reliability-audit-and-governance/04-contract.md --json
 ```
 
-Observed (Round 2 revision):
+Observed (Round 3 revision):
 
 ```json
 {"ok":true,
  "goal_id":"PENDING-GATE1-REGISTRATION",
  "story_ids":[],
  "zero_story":true,
- "allowed_write_scopes":[ <38 real file paths: 18 Slice 1 + 20 Slice 2,
- listed in §4> ],
+ "allowed_write_scopes":[ <34 unique real file paths: 18 Slice 1 +
+ 21 Slice 2, 5 shared, listed in §4> ],
  "allowed_write_scopes_declared":true,
  "errors":[]}
 ```
 
-`ok: true`, `0 errors`, exactly **38** write-scope entries (Slice 1 = 18,
-Slice 2 = 20 — `test/outbox-concurrency.test.mjs` and `test/config.test.mjs`
-added per B-01), every entry a real repo-relative file path (verified
-programmatically: zero entries outside `src/`, `test/`, `README.md`,
-`docs/`, `skills/`, `CHANGELOG.md`).
+`ok: true`, `0 errors`, exactly **34** unique write-scope entries — Slice 1
+= 18, Slice 2 = 21, with 5 files shared between slices (18 + 21 − 5 =
+34; the verifier enumerates the union), every entry a real repo-relative
+file path (verified programmatically: zero entries outside `src/`, `test/`,
+`README.md`, `docs/`, `skills/`, `CHANGELOG.md`).
 
 ## 4. Write-scope integrity (revised §5, all real paths)
 
@@ -120,7 +137,7 @@ Slice 1 (18): `src/outbox-store.mjs`, `src/outbox-worker.mjs`,
 `test/bridge.test.mjs`, `test/config.test.mjs`,
 `test/reply-card-consistency.test.mjs`, `test/decision-send.test.mjs`.
 
-Slice 2 (19): `src/hitl-protocol.mjs`, `src/hitl-card.mjs`,
+Slice 2 (21): `src/hitl-protocol.mjs`, `src/hitl-card.mjs`,
 `src/hitl-callback.mjs`, `src/feed-dedup.mjs`, `src/mcp-server.mjs`,
 `src/decision-send.mjs`, `src/reply.mjs`, `src/config.mjs`,
 `src/index.mjs`, `README.md`, `docs/protocol.md`,
@@ -128,14 +145,16 @@ Slice 2 (19): `src/hitl-protocol.mjs`, `src/hitl-card.mjs`,
 `test/allowed-approvers.test.mjs`, `test/authorization.test.mjs`,
 `test/feed-dedup.test.mjs`, `test/hitl-protocol.test.mjs`,
 `test/hitl-card.test.mjs`, `test/mcp-server.test.mjs`,
-`test/skill-drift.test.mjs`, `test/reply.test.mjs`.
+`test/skill-drift.test.mjs`, `test/security-external-template.test.mjs`,
+`test/reply.test.mjs`.
 
 No wildcards, no brace-expansion phantom paths, no paths outside what
 each slice will actually touch. `test/mcp-server.test.mjs` changes
 intentionally (9 → 10 tool names in Slice 2); `test/decision-send.test.mjs`,
-`test/hitl-protocol.test.mjs`, and the reply tests only gain appended
-cases; `test/security-external-template.test.mjs` needs no change (it
-asserts the versions the slices must not bump).
+`test/hitl-protocol.test.mjs`, `test/skill-drift.test.mjs`,
+`test/security-external-template.test.mjs`, and `test/reply.test.mjs`
+only gain appended cases; `test/security-external-template.test.mjs`
+asserts the versions the slices must not bump.
 
 ## 5. Character hygiene (executed on the revised capsule, Round 2)
 
@@ -160,10 +179,10 @@ NUL/C0/C1 control bytes other than `\n`/`\t`.
 shasum -a 256 specs/features/reliability-audit-and-governance/04-contract.md
 ```
 
-Observed (Round 2 revision, recorded after the final write):
+Observed (Round 3 revision, recorded after the final write):
 
 ```
-7a8b4c75f1ff4adf71339d57a822d433b028cf4b4fa012f0864edc35cd184372
+ec07077afdd83cbc37841af87d8044c3cf3bef3c74aaa7659138de1fef3e6a9e
 ```
 
 ## 7. Phase 0 diff discipline (to be re-verified on the committed tree)
@@ -175,7 +194,7 @@ Observed (Round 2 revision, recorded after the final write):
 - `MCP_SERVER_VERSION` stays `0.7.1`; `~/.loopx/registry.global.json`
   SHA-256 stays `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`.
 
-## 8. Final committed-tree verification (executed after the Round 2 revision commit)
+## 8. Final committed-tree verification (executed after the Round 3 revision commit)
 
 | Check | Command | Observed | Verdict |
 |---|---|---|---|

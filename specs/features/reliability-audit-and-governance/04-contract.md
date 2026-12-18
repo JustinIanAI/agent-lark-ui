@@ -266,9 +266,12 @@ Provide `src/audit-metrics.mjs` exporting `createAuditLog`,
   when `.1` exists), and a fresh active file is created — **single
   writer per path** (the rotating writer is the only process that
   renames; concurrent writers fail closed on rotation and retry against
-  the new active file). The reader reads `[.2, .1, current]` in
-  chronological order, skipping any missing rotated file and any
-  corrupt line, so metrics span all three generations.
+  the new active file). `AuditStore.readEvents()` reads `[.2, .1,
+  current]` **strictly oldest-to-newest** (`.2` is the oldest generation,
+  `current` the newest) and processes lines **top-to-bottom**, so
+  later-read terminal outcomes overwrite earlier ones for the same
+  `request_id` — skipping any missing rotated file and any corrupt line,
+  metrics span all three generations.
 - **Strictly opt-in audit policy across ALL entrypoints (B-04 lock)** —
   ONE uniform policy for `bridge`, CLI, MCP, `sendDecisionRequest`,
   `updateDecisionExecution`, `updateDecisionLifecycle`, and
@@ -511,6 +514,14 @@ Provide `src/feed-dedup.mjs` exporting `createFeedDedup` and
   concurrent processes cannot both read stale window state and
   double-send; the loser of the CAS re-reads and sees the winner's
   window.
+- **Compaction (Round 3 note)**: compaction publishes revision `r(k+1)`
+  carrying the **full active-window snapshot** (`type: 'snapshot'`)
+  via the same `linkSync` CAS **before** unlinking `r1..rk`; any
+  concurrent reservation racing compaction hits EEXIST, re-reads
+  `r(k+1)`, and never loses active cooldown/burst state. A
+  dual-process compaction race test pins this: two `createFeedDedup`
+  instances compacting the same path — exactly one snapshot revision
+  survives, the loser re-reads it.
 - Every `suppress`/`coalesce` decision causes the caller to emit one
   `feed_suppressed` audit event and to surface a non-blocking
   `warnings[]` entry: `suppress` → `{ code: 'FEED_SUPPRESSED', reason,
@@ -561,10 +572,14 @@ Provide `src/feed-dedup.mjs` exporting `createFeedDedup` and
   terminal entries compact after `OUTBOX_COMPACT_AFTER_MS` (default 24h)
   with the tombstone fence; the audit log rotates at
   `AUDIT_MAX_FILE_BYTES = 50_000_000` (active → `.1`, `.1` → `.2`,
-  older generations pruned) and readers span `[.2, .1, current]` in
-  chronological order; feed-guard revision files retain the active-window
-  snapshot and compact older revisions after 24h behind the same
-  tombstone fence. Nothing grows unbounded.
+  older generations pruned) and `AuditStore.readEvents()` processes
+  `[.2, .1, current]` strictly oldest-to-newest, top-to-bottom (later-
+  read terminal outcomes overwrite earlier ones); feed-guard revision
+  files compact by publishing a full active-window `type: 'snapshot'`
+  revision `r(k+1)` via `linkSync` CAS before unlinking `r1..rk`, so a
+  concurrent reservation racing compaction hits EEXIST and re-reads
+  `r(k+1)` without ever losing active cooldown/burst state. Nothing grows
+  unbounded.
 - `specs/` excluded from the npm tarball (`npm pack --dry-run --json`
   shows 0 `specs/` entries); leak scan 0 findings.
 - Phase 0 adds exactly the six capsule files under
@@ -616,10 +631,11 @@ Provide `src/feed-dedup.mjs` exporting `createFeedDedup` and
 
 ## 5. Allowed write scope (implementation slices)
 
-> Note on existing test files: four interact with this scope. The first
-> grows its sorted tool-list assertion from 9 names to 10 names in Slice 2.
-> The second and third only ever gain appended test cases. The fourth needs
-> no change.
+> Note on existing test files: `test/mcp-server.test.mjs`,
+> `test/decision-send.test.mjs`, `test/hitl-protocol.test.mjs`, and
+> `test/reply.test.mjs` interact with this scope. The first grows its
+> sorted tool-list assertion from 9 names to 10 names in Slice 2. The
+> second, third, and fourth only ever gain appended test cases.
 
 - Slice 1: `src/outbox-store.mjs`, `src/outbox-worker.mjs`,
   `src/audit-metrics.mjs`, `src/hitl-callback.mjs`, `src/bridge.mjs`,
@@ -637,7 +653,7 @@ Provide `src/feed-dedup.mjs` exporting `createFeedDedup` and
   `test/allowed-approvers.test.mjs`, `test/authorization.test.mjs`,
   `test/feed-dedup.test.mjs`, `test/hitl-protocol.test.mjs`,
   `test/hitl-card.test.mjs`, `test/mcp-server.test.mjs`,
-  `test/skill-drift.test.mjs`, `test/reply.test.mjs`.
+  `test/skill-drift.test.mjs`, `test/reply.test.mjs`,
 
 ## 6. Verification plan
 

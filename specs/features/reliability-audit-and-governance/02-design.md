@@ -3,7 +3,8 @@
 - **Feature**: `reliability-audit-and-governance`
 - **Base**: `a2f70ae65bc5ec3f5db97086c500698b7e225b65` (`v0.7.1`)
 - **Slices**: Slice 1 (outbox + audit/metrics), Slice 2 (authorization + feed guard + final sync)
-- **Revision**: Round 1 (2026-12-18) closing Codex BLOCK-1..6 + NB-1..3
+- **Revision**: Round 3 (2026-12-18) closing Codex Round 3 findings
+  BLOCK-A/B/C + 3 non-blocking notes (doc-sync pass)
 
 ## 1. Architecture overview
 
@@ -187,6 +188,13 @@ Append-only JSONL audit log + pure aggregation:
   versioned revision file `f-<hash>-r<6-digit-rev>.json` published with the
   same `wx` temp + `fsync` + `linkSync` CAS protocol as the outbox —
   concurrent processes cannot double-send.
+- **Compaction (Round 3 note)**: compaction publishes revision `r(k+1)`
+  carrying the FULL active-window snapshot (`type: 'snapshot'`) via the
+  same `linkSync` CAS **before** unlinking `r1..rk`; any concurrent
+  reservation racing compaction hits EEXIST, re-reads `r(k+1)`, and never
+  loses active cooldown/burst state. A dual-process compaction race test
+  pins this (two `createFeedDedup` instances compacting the same path —
+  exactly one snapshot revision survives, the loser re-reads it).
 - Suppression/coalesce → one `feed_suppressed` audit event + a
   non-blocking `warnings[]` entry (`FEED_SUPPRESSED` for suppress,
   `FEED_COALESCED` for coalesce).
@@ -263,17 +271,24 @@ schemas. Tool count becomes 10 — the one existing test that deep-equals
 the sorted 9-name list (`test/mcp-server.test.mjs`) is updated to the
 10-name list.
 
-### 3.6 Template compatibility (Slice 2, BLOCK-6)
+### 3.6 Template compatibility (Slice 2, BLOCK-6 / B-06 lock)
 
 `allowed_approvers` is protocol-level, not template-level. The 8 frozen
 built-in template schemas are **untouched**; the orthogonal attach happens
 post-compilation: `sendDecisionRequest`, CLI `--allowed-approvers`, and
 MCP `send_decision_card` accept the array separately, validate it with
 the REQ-RA-008 rules, and attach it onto the compiled
-`DecisionRequest` **before** persistence and rendering. Locked order:
-compile template → attach & validate orthogonal `allowed_approvers` →
-persist in `HitlRequestStore` → render card indicator → enforce
-fail-closed in `hitl-callback` → audit `unauthorized_attempt`. Supersede
+`DecisionRequest` **before** rendering and persistence. On the MCP path
+`SEND_DECISION_CARD_SCHEMA` gains exactly ONE additive OPTIONAL
+top-level `allowed_approvers` property (additionalProperties: false
+elsewhere unchanged) while the other 8 existing MCP tool schemas remain
+unchanged; verification asserts the 8 frozen built-in template schemas
+in `skills/agent-lark-ui/references/*.json` stay deep-equal (byte-
+identical). Locked execution order matching the real
+`sendDecisionRequest` flow: **compile template → attach & validate
+orthogonal `allowed_approvers` → render Card 2.0 → send to Feishu
+(obtain `message_id`) → persist in `HitlRequestStore` → enforce
+fail-closed in `hitl-callback` → audit `unauthorized_attempt`**. Supersede
 semantics: every revision declares its own field; omitted on a
 superseding card means open-chat approval (no silent inheritance).
 

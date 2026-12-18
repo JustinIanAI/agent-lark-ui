@@ -15,6 +15,14 @@
   policy across ALL entrypoints (B-04); 4-condition priority bypass with
   per-input tests (B-05); additive optional `allowed_approvers` on the MCP
   schema + corrected execution order (B-06).
+- **Revision**: Round 3 (2026-12-18) — doc-sync pass closing BLOCK-A/B/C +
+  3 notes: evidence counts corrected to 34 unique scopes (18 + 21 − 5);
+  `02-design.md` §3.5/§3.6 synced to REQ-RA-011 verbatim (8 MCP tool
+  schemas unchanged, one additive optional `allowed_approvers` property,
+  order compile → attach/validate → render → Feishu send → persist →
+  enforcement); audit reader order locked oldest-to-newest top-to-bottom;
+  feed-guard compaction publishes a full `type: 'snapshot'` revision
+  before unlinking (dual-process race test).
 
 ## Slice 1 — Persistent Outbox Compensation Queue + Structured Decision Audit & Metrics
 
@@ -268,6 +276,12 @@
   - file-backed: a second `createFeedDedup` on the same path sees the
     recorded window (survives restart); concurrent instances cannot
     double-send (CAS reservation);
+  - **dual-process compaction race (Round 3 note)**: two
+    `createFeedDedup` instances compacting the same path — compaction
+    publishes `r(k+1)` carrying the full active-window snapshot
+    (`type: 'snapshot'`) via `linkSync` CAS before unlinking `r1..rk`;
+    exactly one snapshot revision survives, the loser hits EEXIST and
+    re-reads it — zero lost cooldown/burst state;
   - `coalesce` is returned (never silent) and the caller emits
     `feed_suppressed` + a `FEED_COALESCED` warning; `suppress` yields
     `FEED_SUPPRESSED`.

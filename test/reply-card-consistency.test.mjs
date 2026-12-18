@@ -631,3 +631,112 @@ test('R2 F4: explicit title is compared as plain text (no markdown stripping)', 
   assert.equal(combinedCard.header.title.content, 'Release v1');
   assert.deepEqual(combinedCard.body.elements, [{ tag: 'markdown', content: 'body' }]);
 });
+
+// --- R3 F4-1/F4-3: zero-sentinel token scanner ---------------------------
+
+test('R3 F4-1: NUL characters survive the scanner (no sentinel collision)', () => {
+  const extracted = extractLeadingCardHeading('# x\u00000\u0000y\n\nbody');
+  assert.ok(extracted, 'heading should be promotable');
+  assert.equal(extracted.title, 'x\u00000\u0000y');
+  // A control char fails closed at the validation contract.
+  assert.throws(
+    () => buildReplyPayloads({ text: '# x\u00000\u0000y\n\nbody', format: 'card' }),
+    (error) => error instanceof UsageError && /--title/i.test(error.message),
+  );
+  // Escaped punctuation is never substituted into a NUL slot.
+  const escaped = extractLeadingCardHeading('# \\*z\\* x\u00000\u0000y\n\nbody');
+  assert.equal(escaped.title, '*z* x\u00000\u0000y');
+});
+
+test('R3 F4-2: explicit-title dedup is single-pass (no double stripping)', async () => {
+  // Visible heading is **literal** (code span protected) !== 'literal'.
+  const noDedup1 = mockClient();
+  await deliverReply({
+    client: noDedup1.client,
+    target: { type: 'chat', id: 'oc_target' },
+    text: '# `**literal**`\n\nbody',
+    format: 'card',
+    title: 'literal',
+  });
+  assert.deepEqual(
+    JSON.parse(noDedup1.calls[0].params.data.content).body.elements,
+    [{ tag: 'markdown', content: '# `**literal**`\n\nbody' }],
+  );
+
+  // Visible heading is *literal* (escape unescaped) !== 'literal'.
+  const noDedup2 = mockClient();
+  await deliverReply({
+    client: noDedup2.client,
+    target: { type: 'chat', id: 'oc_target' },
+    text: '# \\*literal\\*\n\nbody',
+    format: 'card',
+    title: 'literal',
+  });
+  assert.deepEqual(
+    JSON.parse(noDedup2.calls[0].params.data.content).body.elements,
+    [{ tag: 'markdown', content: '# \\*literal\\*\n\nbody' }],
+  );
+
+  // Visible heading is **literal** === '**literal**' -> DOES dedup.
+  const dedup = mockClient();
+  await deliverReply({
+    client: dedup.client,
+    target: { type: 'chat', id: 'oc_target' },
+    text: '# `**literal**`\n\nbody',
+    format: 'card',
+    title: '**literal**',
+  });
+  assert.deepEqual(
+    JSON.parse(dedup.calls[0].params.data.content).body.elements,
+    [{ tag: 'markdown', content: 'body' }],
+  );
+});
+
+test('R3 F4-1: multi-backtick code spans match by exact length', () => {
+  assert.equal(
+    extractLeadingCardHeading('# ``code ` tick``\n\nbody').title,
+    'code ` tick',
+  );
+  // A lone backtick run with no matching close stays literal.
+  assert.equal(
+    extractLeadingCardHeading('# `unclosed\n\nbody').title,
+    '`unclosed',
+  );
+});
+
+test('R3 F4-1: full CommonMark ASCII punctuation escapes unescape', () => {
+  assert.equal(
+    extractLeadingCardHeading('# A \\& B \\? C \\: D \\/ E\n\nbody').title,
+    'A & B ? C : D / E',
+  );
+});
+
+test('R3 F4-1: Unicode-aware intraword underscore flanking', () => {
+  assert.equal(
+    extractLeadingCardHeading('# 中文_foo_中文\n\nbody').title,
+    '中文_foo_中文',
+  );
+  assert.equal(
+    extractLeadingCardHeading('# 中文 _foo_ 中文\n\nbody').title,
+    '中文 foo 中文',
+  );
+  assert.equal(
+    extractLeadingCardHeading('# a__b__c\n\nbody').title,
+    'a__b__c',
+  );
+});
+
+test('R3 F4-1: emphasis wrapping a literal token strips cleanly', () => {
+  assert.equal(
+    extractLeadingCardHeading('# **Release** `v1`\n\nbody').title,
+    'Release v1',
+  );
+  assert.equal(
+    extractLeadingCardHeading('# **`v1`**\n\nbody').title,
+    'v1',
+  );
+  assert.equal(
+    extractLeadingCardHeading('# **foo \\& bar**\n\nbody').title,
+    'foo & bar',
+  );
+});

@@ -83,45 +83,178 @@ function truncateTitleUtf16Safe(title, maxUtf16Units) {
   return cut;
 }
 
+const COMMONMARK_ESCAPABLE = new Set(
+  '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~'.split(''),
+);
+
+const WORD_EDGE_RE = /[\p{L}\p{N}_]/u;
+
 /**
  * Strip common inline Markdown wrappers so a promoted heading becomes
  * visible plain text for Feishu Card 2.0 `plain_text` header content:
  * `**bold**`, `__bold__`, `*italic*`, `_italic_`, `` `code` ``, `~~strike~~`.
  *
- * Markdown-aware: inline code spans and backslash escapes are protected via
- * opaque placeholders so their literal inner text is NEVER mangled, and
- * intraword underscores (`foo_bar_baz`, `a__b__c`) are left completely
- * untouched per CommonMark flanking rules.
+ * Zero-sentinel token scanner (no placeholder strings at all): the raw text
+ * is lexed left-to-right into typed segments — matching-length backtick
+ * code spans (CommonMark: inner leading/trailing space stripped when the
+ * content is not all spaces) and full CommonMark ASCII punctuation backslash
+ * escapes become opaque `literal` segments; everything else is `text`. A
+ * delimiter matcher then runs over an atomic unit array where each literal
+ * segment is ONE opaque unit that can never open or close emphasis, so
+ * emphasis wrapping literals (`**\`code\`**`) is handled cleanly. `_`/`__`
+ * flanking is Unicode-aware (intraword `中文_foo_中文` is never stripped).
  */
 function stripInlineMarkdown(raw) {
   const text = String(raw ?? '');
-  const placeholders = [];
-  const stash = (literal) => {
-    placeholders.push(literal);
-    return `\u0000${placeholders.length - 1}\u0000`;
+  const segments = [];
+  let i = 0;
+  const n = text.length;
+  let textBuf = '';
+
+  const pushText = () => {
+    if (textBuf !== '') {
+      segments.push({ type: 'text', value: textBuf });
+      textBuf = '';
+    }
+  };
+  const pushLiteral = (value) => {
+    pushText();
+    segments.push({ type: 'literal', value });
   };
 
-  // 1. Inline code spans (single- or multi-backtick): outer backticks
-  // stripped, inner text untouched.
-  let out = text.replace(/`+([^`]+?)`+/g, (match, inner) => stash(inner));
-  // 2. Backslash-escaped ASCII punctuation: store the literal unescaped char.
-  out = out.replace(/\\([\\`*_{}[\]()#+\-.!~])/g, (_match, char) => stash(char));
-  // 3. Emphasis / strong / strikethrough on the remaining text.
-  out = out
-    .replace(/\*\*[^*]+?\*\*/g, (_m, _g, offset) => {
-      // `**...**` — content must not contain `*`; already handled by regex.
-      return _m.replace(/\*\*/g, '');
-    })
-    .replace(/~~[^~]+?~~/g, (_m) => _m.replace(/~~/g, ''))
-    .replace(/\*[^*]+?\*/g, (_m) => _m.slice(1, -1));
-  // Underscores: CommonMark intraword flanking rules — never match when
-  // immediately preceded OR followed by [A-Za-z0-9_].
-  out = out
-    .replace(/(?<![A-Za-z0-9_])__([^_]+?)__(?![A-Za-z0-9_])/g, '$1')
-    .replace(/(?<![A-Za-z0-9_])_([^_]+?)_(?![A-Za-z0-9_])/g, '$1');
-  // 4. Restore protected literals verbatim.
-  out = out.replace(/\u0000(\d+)\u0000/g, (_match, index) => placeholders[Number(index)]);
-  return out;
+  while (i < n) {
+    const ch = text[i];
+    if (ch === '\\' && i + 1 < n && COMMONMARK_ESCAPABLE.has(text[i + 1])) {
+      pushLiteral(text[i + 1]);
+      i += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let run = 0;
+      while (i + run < n && text[i + run] === '`') run += 1;
+      // Scan forward for the next exact run of `run` backticks that is not
+      // part of a longer run.
+      let j = i + run;
+      let close = -1;
+      while (j < n) {
+        if (text[j] === '`') {
+          let k = 0;
+          while (j + k < n && text[j + k] === '`') k += 1;
+          if (k === run) {
+            close = j;
+            break;
+          }
+          j += k;
+        } else {
+          j += 1;
+        }
+      }
+      if (close === -1) {
+        pushLiteral('`'.repeat(run));
+        i += run;
+        continue;
+      }
+      let inner = text.slice(i + run, close);
+      if (inner.length >= 2 && inner[0] === ' ' && inner[inner.length - 1] === ' '
+          && inner.trim() !== '') {
+        inner = inner.slice(1, -1);
+      }
+      pushLiteral(inner);
+      i = close + run;
+      continue;
+    }
+    textBuf += ch;
+    i += 1;
+  }
+  pushText();
+
+  // Atomic units: each literal segment is ONE opaque unit that never
+  // matches a delimiter; each text char is its own unit.
+  const units = [];
+  for (const segment of segments) {
+    if (segment.type === 'literal') {
+      units.push({ text: segment.value, literal: true });
+    } else {
+      for (const ch of segment.value) {
+        units.push({ text: ch, literal: false });
+      }
+    }
+  }
+
+  const output = [];
+  const isDelimiter = (index, run) => {
+    if (index + run > units.length) return false;
+    for (let k = 0; k < run; k += 1) {
+      const unit = units[index + k];
+      if (unit.literal || unit.text !== '*' && unit.text !== '_' && unit.text !== '~') {
+        return false;
+      }
+      if (unit.text !== units[index].text) return false;
+    }
+    return true;
+  };
+
+  let u = 0;
+  while (u < units.length) {
+    const unit = units[u];
+    if (unit.literal) {
+      output.push(unit.text);
+      u += 1;
+      continue;
+    }
+    if (unit.text === '*' || unit.text === '_' || unit.text === '~') {
+      const run = isDelimiter(u, 2) ? 2 : 1;
+      // `_` / `__` flanking (Unicode-aware CommonMark intraword rules):
+      // never open when immediately preceded by a word char, never close
+      // when immediately followed by a word char — so `foo_bar_baz`,
+      // `a__b__c` and `中文_foo_中文` stay completely untouched.
+      if (unit.text === '_') {
+        const prevWord = u > 0 && !units[u - 1].literal && WORD_EDGE_RE.test(units[u - 1].text);
+        if (prevWord) {
+          output.push(unit.text);
+          u += 1;
+          continue;
+        }
+      }
+      // Find the next matching delimiter run of the same run length.
+      let v = u + run;
+      let close = -1;
+      while (v < units.length) {
+        if (!isDelimiter(v, run)) {
+          v += 1;
+          continue;
+        }
+        if (units[v].text === '_') {
+          const nextWord =
+            v + run < units.length &&
+            !units[v + run].literal &&
+            WORD_EDGE_RE.test(units[v + run].text);
+          if (nextWord) {
+            v += 1;
+            continue;
+          }
+        }
+        close = v;
+        break;
+      }
+      if (close === -1) {
+        output.push(unit.text);
+        u += 1;
+        continue;
+      }
+      const content = units
+        .slice(u + run, close)
+        .map((inner) => inner.text)
+        .join('');
+      if (content !== '') output.push(content);
+      u = close + run;
+      continue;
+    }
+    output.push(unit.text);
+    u += 1;
+  }
+
+  return output.join('');
 }
 
 /** Collapse whitespace and trim a plain-text (already unformatted) value. */
@@ -129,14 +262,6 @@ function normalizePlainText(value) {
   return String(value ?? '')
     .trim()
     .replace(/\s+/g, ' ');
-}
-
-/**
- * Normalize a Markdown heading line for comparison: strip inline Markdown
- * to its visible plain text, then collapse whitespace.
- */
-function normalizeMarkdownTitle(value) {
-  return normalizePlainText(stripInlineMarkdown(value));
 }
 
 /**
@@ -211,10 +336,10 @@ function resolveCardHeader(markdown, { title, noHeader, headerTemplate } = {}) {
       return { text: String(markdown ?? ''), title: undefined };
     }
     const extracted = extractLeadingCardHeading(String(markdown ?? ''));
-    // The heading line is Markdown: normalize it to visible plain text. The
-    // explicit --title is already plain_text: normalize whitespace only,
-    // never run stripInlineMarkdown on it.
-    if (extracted && normalizeMarkdownTitle(extracted.title) === normalizePlainText(explicitTitle)) {
+    // extracted.title is ALREADY visible plain text (extractLeadingCardHeading
+    // strips inline Markdown once) — compare whitespace-normalized ONLY,
+    // never run stripInlineMarkdown a second time.
+    if (extracted && normalizePlainText(extracted.title) === normalizePlainText(explicitTitle)) {
       // Never strip into an empty body: keep the original body verbatim.
       if (extracted.body.trim() !== '') return { text: extracted.body, title: explicitTitle };
     }

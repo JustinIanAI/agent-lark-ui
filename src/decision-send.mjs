@@ -38,6 +38,7 @@ import {
   getTemplate,
   listTemplates,
 } from './templates/index.mjs';
+import { loadExternalTemplates } from './templates/external-loader.mjs';
 import {
   normalizeTemplateSecrets,
   sanitizeTemplateDiagnostic,
@@ -76,10 +77,14 @@ Execution receipt options:
 
 Template options:
   --template <name>        Compile input JSON with a registered template
-                           (pr-review, contract-change or tech-decision)
+                           (built-in or loaded external declarative template)
   --schema                 With --template: print the template's self-describing
                            JSON Schema + minimal example JSON and exit 0
   --list-templates         Print registered template descriptors as JSON and exit 0
+  --template-file <path>   Load one external declarative JSON template file
+                           (valid only with --template, --schema or --list-templates)
+  --templates-dir <dir>    Load direct .json template definitions from a directory
+                           (valid only with --template, --schema or --list-templates)
   --blocks-schema          Print the safe semantic blocks catalog JSON Schema
                            and exit 0
 
@@ -97,6 +102,8 @@ Examples:
   node bin/agent-lark-send.mjs --template contract-change --schema
   node bin/agent-lark-send.mjs --template tech-decision --schema
   node bin/agent-lark-send.mjs --list-templates
+  node bin/agent-lark-send.mjs --list-templates --template-file /tmp/template.json
+  node bin/agent-lark-send.mjs --template release-readiness --schema --templates-dir /tmp/templates
   node bin/agent-lark-send.mjs --blocks-schema
   node bin/agent-lark-send.mjs --template pr-review --request examples/pr-review-request.json --dry-run --json
   node bin/agent-lark-send.mjs --invalidate req_old --reason "superseded" --store .runtime/hitl-requests.json --json
@@ -111,6 +118,8 @@ const VALUE_FLAGS = new Set([
   '--store',
   '--env-file',
   '--template',
+  '--template-file',
+  '--templates-dir',
   '--invalidate',
   '--cancel',
   '--reason',
@@ -158,6 +167,8 @@ export function parseDecisionSendArgs(argv = []) {
     store: DEFAULT_STORE_PATH,
     envFile: undefined,
     template: undefined,
+    templateFile: undefined,
+    templatesDir: undefined,
     dryRun: false,
     json: false,
     help: false,
@@ -226,6 +237,12 @@ export function parseDecisionSendArgs(argv = []) {
       case '--template':
         options.template = value;
         break;
+      case '--template-file':
+        options.templateFile = value;
+        break;
+      case '--templates-dir':
+        options.templatesDir = value;
+        break;
       case '--invalidate':
         options.invalidate = value;
         break;
@@ -258,7 +275,17 @@ export function parseDecisionSendArgs(argv = []) {
     }
   }
 
-  if (options.help) return options;
+  const usesLoaderFlags =
+    options.templateFile !== undefined || options.templatesDir !== undefined;
+  const loaderFlagsUsageError = () =>
+    new UsageError(
+      '--template-file and --templates-dir are valid only with --template, --schema or --list-templates.',
+    );
+
+  if (options.help) {
+    if (usesLoaderFlags) throw loaderFlagsUsageError();
+    return options;
+  }
 
   if (options.listTemplates) {
     if (
@@ -329,8 +356,12 @@ export function parseDecisionSendArgs(argv = []) {
     }
     return options;
   }
-  if (options.blocksSchema) return options;
+  if (options.blocksSchema) {
+    if (usesLoaderFlags) throw loaderFlagsUsageError();
+    return options;
+  }
   if (receiptMode !== null) {
+    if (usesLoaderFlags) throw loaderFlagsUsageError();
     if (
       options.request !== undefined ||
       options.template !== undefined ||
@@ -364,6 +395,7 @@ export function parseDecisionSendArgs(argv = []) {
   }
 
   if (options.invalidate !== undefined || options.cancel !== undefined) {
+    if (usesLoaderFlags) throw loaderFlagsUsageError();
     const lifecycleId = options.invalidate ?? options.cancel;
     if (
       options.request !== undefined ||
@@ -394,6 +426,9 @@ export function parseDecisionSendArgs(argv = []) {
   }
   if (options.reason !== undefined) {
     throw new UsageError('--reason requires --invalidate or --cancel.');
+  }
+  if (options.template === undefined && usesLoaderFlags) {
+    throw loaderFlagsUsageError();
   }
   if (!options.request) throw new UsageError('--request <path|-> is required.');
   if (!options.dryRun) {
@@ -1589,7 +1624,68 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     : [];
   const templateDiagnostic = (value, max) =>
     sanitizeTemplateDiagnostic(value, templateSecrets, max);
-  const templateCatalog = templateMode ? createTemplateCatalog() : null;
+  let externalTemplates = [];
+  if (templateMode) {
+    let loaded;
+    try {
+      loaded = loadExternalTemplates({
+        file: options.templateFile,
+        dir: options.templatesDir,
+        env: io.env ?? process.env,
+        secrets: templateSecrets,
+      });
+    } catch {
+      loaded = {
+        ok: false,
+        code: 'TEMPLATE_IO_ERROR',
+        errors: [
+          {
+            code: 'TEMPLATE_IO_ERROR',
+            source: 'file',
+            basename: null,
+            why: 'template source could not be read',
+            hint: 'Verify the configured path exists and is readable.',
+          },
+        ],
+      };
+    }
+    if (!loaded || loaded.ok !== true) {
+      let safeLoaderResult;
+      try {
+        safeLoaderResult = sanitizeTemplatePayload(loaded, templateSecrets);
+      } catch {
+        safeLoaderResult = {
+          ok: false,
+          code: 'TEMPLATE_IO_ERROR',
+          errors: [
+            {
+              code: 'TEMPLATE_IO_ERROR',
+              source: 'file',
+              basename: null,
+              why: 'template source could not be read',
+              hint: 'Verify the configured path exists and is readable.',
+            },
+          ],
+        };
+      }
+      stdout.write(`${JSON.stringify(safeLoaderResult)}\n`);
+      const loadCode =
+        typeof safeLoaderResult?.code === 'string' && safeLoaderResult.code.length > 0
+          ? safeLoaderResult.code
+          : 'TEMPLATE_IO_ERROR';
+      stderrWrite(
+        templateDiagnostic(
+          `agent-lark-send: external template load failed (${loadCode}).`,
+          300,
+        ),
+      );
+      return 2;
+    }
+    externalTemplates = Array.isArray(loaded.templates) ? loaded.templates : [];
+  }
+  const templateCatalog = templateMode
+    ? createTemplateCatalog({ external: externalTemplates })
+    : null;
 
   if (options.listTemplates) {
     const descriptors = templateCatalog.listTemplateDescriptors({

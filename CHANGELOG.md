@@ -5,6 +5,54 @@ leads with **Why** the change exists and **What** changed for users.
 
 ## [Unreleased]
 
+### Slice 2 — Safe external declarative JSON template loader (zero-code extension)
+
+**Why.** Operators and agents needed to add approval-card templates without
+shipping JavaScript or hand-building raw Card JSON. Loading arbitrary files
+safely requires a strict declarative format, bounded filesystem/TOCTOU
+handling on both macOS and Linux, isolated per-call catalogs, fail-closed
+collisions, and the same secret/control sanitization policy as built-ins.
+
+**What.**
+
+- Added a pure declarative JSON v1 external template format
+  (`template_schema_version: "1.0"`) and compiler: `fields` (`string` /
+  `string_list`), template strings with single-pass non-recursive `{{field}}`
+  interpolation and pre-join saturated budgets, declarative `summary` /
+  `callout` / `collapsible` / `divider` / `image` blocks, static options,
+  `subject`, `minimal_example` compile gate, draft 2020-12 JSON Schema output,
+  and compilation only into validated `agent_hitl_v1` `DecisionRequest` +
+  allowlisted `src/blocks.mjs` + Card 2.0 (default `allow_input: false`,
+  self-healing `MISSING_REQUIRED_EVIDENCE`).
+- Added strict JSON parser (`parseStrictJson`, no comments/trailing commas/
+  duplicate keys/BOM/unpaired surrogates, null-prototype containers, depth 32,
+  forbidden-key rejection) and cross-platform safe loader
+  (`loadExternalTemplates`) for `--template-file` / `--templates-dir` /
+  `AGENT_LARK_TEMPLATES_DIR`: canonical `realpathSync` root, `lstatSync`
+  symlink/non-regular rejection, single `openSync(resolvedPath,
+  O_RDONLY|O_NOFOLLOW|O_NONBLOCK)`, `fstatSync` type/size checks, bounded
+  64 KiB fd-only reads with re-fstat and `finally` close, caps (262144 bytes
+  per file, 32 depth, 1024 dir entries, 64 files), sorted basenames, atomic
+  fail-fast loads, and structured scrubbed diagnostics (no absolute paths/env/
+  content/secrets). Built-ins are never shadowed; collisions return
+  `TEMPLATE_NAME_CONFLICT` with zero templates; catalogs are isolated.
+- Wired CLI and MCP: `agent-lark-send --list-templates/--schema/--template`
+  accept loader flags/env with explicit-flag precedence, last-wins repeats,
+  template-mode-only guards, compact JSON loader failure output, scrubbed
+  stderr line and exit 2; MCP `createMcpServer({ templateFile, templatesDir,
+  env })` loads once into a per-server catalog, throws exported
+  `ExternalTemplateLoadError` on fail-closed startup, and `runMcpStdio` writes
+  one scrubbed stderr diagnostic with zero stdout and exit 1. Tool names/input
+  schemas remain unchanged (9 tools); descriptors add `source: "external"`;
+  all templates including `pr-review` compile/getSchema with active secrets and
+  domain-aware sanitization.
+- Exported Slice 2 public APIs/constants from `src/index.mjs`, updated
+  `SKILL.md` within 35–50 lines with external loader tokens, and documented
+  external format, flags/env, limits, security/residual risk, collision
+  behavior, errors, sanitization and MCP startup in `README.md` and
+  `docs/protocol.md`. Package version remains `0.6.1` in this Unreleased
+  slice.
+
 ### Slice 1 — Built-in scene templates and shared template sanitizer
 
 **Why.** `pr-review` was the only built-in template, so high-frequency

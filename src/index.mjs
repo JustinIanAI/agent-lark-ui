@@ -82,6 +82,33 @@ export {
 } from './templates/index.mjs';
 
 export {
+  loadExternalTemplates,
+  AGENT_LARK_TEMPLATES_ENV,
+  MAX_TEMPLATE_FILE_BYTES,
+  MAX_TEMPLATE_JSON_DEPTH,
+  MAX_TEMPLATE_DIR_ENTRIES,
+  MAX_TEMPLATE_FILES,
+  MAX_EXTERNAL_FIELDS,
+  MAX_EXTERNAL_BLOCKS,
+  MAX_EXTERNAL_LIST_ITEMS,
+  MAX_EXTERNAL_TEMPLATE_STRING_CHARS,
+  MAX_EXTERNAL_PLACEHOLDERS_PER_STRING,
+  MAX_EXTERNAL_INPUT_CHARS,
+  MAX_EXTERNAL_RENDERED_CHARS,
+  MAX_DIAGNOSTIC_CHARS,
+  FORBIDDEN_KEYS,
+  RESERVED_FIELD_NAMES,
+} from './templates/external-loader.mjs';
+
+export {
+  EXTERNAL_TEMPLATE_SCHEMA_VERSION,
+  validateExternalTemplateDefinition,
+  buildExternalTemplate,
+} from './templates/external-template.mjs';
+
+export { parseStrictJson } from './templates/strict-json.mjs';
+
+export {
   PR_REVIEW_TEMPLATE,
   PR_REVIEW_SCHEMA_VERSION,
   PR_CI_STATES,
@@ -264,6 +291,7 @@ export {
   MCP_SERVER_VERSION,
   MAX_MCP_LINE_BYTES,
   MCP_TOOLS,
+  ExternalTemplateLoadError,
   createMcpServer,
   runMcpStdio,
 } from './mcp-server.mjs';

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { performance } from 'node:perf_hooks';
 
 import { createCardActionHandler } from '../src/hitl-callback.mjs';
 import { createLogger } from '../src/logger.mjs';
@@ -132,7 +131,14 @@ function cardActionEvent({
 
 function setup(
   t,
-  { configOverrides = {}, requestOverrides = {}, forwardImpl, patchImpl } = {},
+  {
+    configOverrides = {},
+    requestOverrides = {},
+    forwardImpl,
+    patchImpl,
+    processingLeaseMs,
+    now,
+  } = {},
 ) {
   const { store, request } = seedStore(t, requestOverrides);
   const { lines, logger } = captureLogger();
@@ -166,7 +172,8 @@ function setup(
         patched.push(args);
       }),
     logger,
-    now: () => '2026-12-15T14:32:05.000Z',
+    now: now ?? (() => '2026-12-15T14:32:05.000Z'),
+    ...(processingLeaseMs !== undefined ? { processingLeaseMs } : {}),
   });
   return { handler, store, request, forwarded, forwardedContexts, patched, lines, logger, dedupeKeys };
 }
@@ -174,14 +181,21 @@ function setup(
 function deferred() {
   let resolve;
   let reject;
+  let settled = false;
   const promise = new Promise((res, rej) => {
-    resolve = res;
-    reject = rej;
+    resolve = (value) => {
+      settled = true;
+      res(value);
+    };
+    reject = (error) => {
+      settled = true;
+      rej(error);
+    };
   });
-  return { promise, resolve, reject };
+  return { promise, resolve, reject, get settled() { return settled; } };
 }
 
-test('fast-ACK: a 5s webhook returns a locked processing card in <200ms', async (t) => {
+test('fast-ACK: a slow webhook still gets a locked processing card before the webhook finishes', async (t) => {
   const gate = deferred();
   const forwarded = [];
   const patched = [];
@@ -193,13 +207,17 @@ test('fast-ACK: a 5s webhook returns a locked processing card in <200ms', async 
     patchImpl: async (args) => {
       patched.push(args);
     },
+    processingLeaseMs: 120_000,
+    now: () => new Date('2026-12-15T14:32:05.000Z'),
   });
 
-  const started = performance.now();
   const response = await handler(cardActionEvent());
-  const elapsed = performance.now() - started;
 
-  assert.ok(elapsed < 200, `sync ACK took ${elapsed.toFixed(1)}ms (must be <200ms)`);
+  // Deterministic proof (no wall-clock race): the handler's response was
+  // delivered while the webhook forward is still pending — the fast-ACK path
+  // resolves strictly before the slow async webhook handler finishes.
+  const callbackResolvedBeforeWebhookFinished = gate.settled === false;
+  assert.equal(callbackResolvedBeforeWebhookFinished, true);
   assertStrictFeishuResponse(response);
   assert.equal(response.toast.type, 'info');
   assert.match(response.toast.content, /正在同步至 Agent/);

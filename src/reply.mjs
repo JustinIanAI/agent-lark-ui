@@ -56,6 +56,97 @@ const CELL_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 const MAX_TABLE_DISPLAY_NAME_LENGTH = 200;
 const MAX_TABLE_CELL_LENGTH = 10_000;
 
+/**
+ * Single-line ATX heading: 1-3 leading `#` followed by non-empty text.
+ * `####+` deep headings are not promoted (they stay body Markdown).
+ */
+const ATX_HEADING_RE = /^( {0,3})(#{1,3})[ \t]+(.+?)[ \t]*#*[ \t]*$/;
+
+/** Strip emphasis wrappers and collapse whitespace for title comparison. */
+function normalizeTitleText(value) {
+  return String(value ?? '')
+    .trim()
+    .replace(/\*\*/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * Inspect the first non-empty line of `markdown`.
+ *
+ * If it is a single-line ATX heading outside any fenced code block, return
+ * `{ title, body }` with the heading text promoted into `title` and the
+ * heading line plus any immediately following blank line stripped from the
+ * body. Returns `null` when there is no promotable leading heading (including
+ * when the first non-empty line opens a fenced code block).
+ */
+export function extractLeadingCardHeading(markdown) {
+  const source = String(markdown ?? '').replace(/\r\n?/g, '\n');
+  const lines = source.split('\n');
+  let index = 0;
+  while (index < lines.length && lines[index].trim() === '') index += 1;
+  if (index >= lines.length) return null;
+
+  const first = lines[index];
+  const match = ATX_HEADING_RE.exec(first);
+  if (!match) return null;
+  // A heading line can never open a fence, so no fence tracking is needed
+  // for the first line; fenced blocks later in the body are untouched.
+  const title = match[3].trim();
+  if (title === '') return null;
+
+  const bodyLines = lines.slice(index + 1);
+  if (bodyLines[0]?.trim() === '') bodyLines.shift();
+  return { title, body: bodyLines.join('\n') };
+}
+
+/**
+ * Resolve the Card 2.0 header contract for a card reply text.
+ *
+ * Product-level guardrail (UX-004): `--format card` must never silently
+ * degrade to a headerless card. When no explicit title is given, a leading
+ * single-line ATX heading is auto-promoted into `header.title`; otherwise the
+ * call fails closed with a `UsageError` carrying `MISSING_CARD_TITLE` unless
+ * `noHeader` explicitly opts out. When an explicit title IS given, a duplicate
+ * leading heading matching the title is stripped from the body (unless that
+ * would leave the body empty).
+ *
+ * @param {string} markdown
+ * @param {{title?: string, noHeader?: boolean}} [options]
+ * @returns {{text: string, title: string|undefined}}
+ */
+function resolveCardHeader(markdown, { title, noHeader } = {}) {
+  if (title !== undefined) {
+    const normalized = validateReplyTitle(title);
+    const explicitTitle = normalized === undefined ? undefined : normalized;
+    if (explicitTitle === undefined) {
+      return { text: String(markdown ?? ''), title: undefined };
+    }
+    const extracted = extractLeadingCardHeading(String(markdown ?? ''));
+    if (extracted && normalizeTitleText(extracted.title) === normalizeTitleText(explicitTitle)) {
+      // Never strip into an empty body: keep the original body verbatim.
+      if (extracted.body.trim() !== '') return { text: extracted.body, title: explicitTitle };
+    }
+    return { text: String(markdown ?? ''), title: explicitTitle };
+  }
+
+  if (noHeader === true) {
+    return { text: String(markdown ?? ''), title: undefined };
+  }
+
+  const extracted = extractLeadingCardHeading(String(markdown ?? ''));
+  if (extracted) {
+    if (extracted.body.trim() !== '') return { text: extracted.body, title: extracted.title };
+    // Heading-only message: promote the title but keep a minimal non-empty
+    // body so the card is never stripped into emptiness.
+    return { text: String(markdown ?? ''), title: extracted.title };
+  }
+
+  throw new UsageError(
+    'MISSING_CARD_TITLE: --format card requires a card title. ' +
+      'Pass --title, start the Markdown with a #/##/### heading, or pass --no-header explicitly.',
+  );
+}
+
 export class UsageError extends Error {
   constructor(message) {
     super(message);
@@ -86,8 +177,12 @@ Content (exactly one):
 Options:
   --format <text|card>    text (default) or a Card 2.0 interactive card (Markdown
                           with auto pipe-table rendering and --- horizontal rules)
-  --title <string>        Optional Card 2.0 header title (card format only)
-  --template <color>      Card 2.0 header color (card format + --title only; default blue)
+  --title <string>        Card 2.0 header title (card format only; optional — a
+                          leading #/##/### Markdown heading is auto-promoted)
+  --template <color>      Card 2.0 header color (card format only; default blue;
+                          may be used with an auto-promoted heading)
+  --no-header             Card 2.0 without a header (card format only; rejects
+                          --title/--template)
   --env-file <path>       Override the .env file
   --no-reaction           Skip the working→done reaction transition
   --done-emoji <type|none> Override FEISHU_DONE_EMOJI for this reply ("none"/"off"/"false" skips the entire reaction transition)
@@ -97,7 +192,8 @@ Options:
 
 Examples:
   node bin/agent-lark-reply.mjs --message-id om_xxx --text-file /tmp/reply.md --format card --json
-  node bin/agent-lark-reply.mjs --chat-id oc_example --format card --title "Demo" --text-file examples/reply-card2-markdown.md --dry-run --json
+  node bin/agent-lark-reply.mjs --chat-id oc_example --format card \
+    --text-file examples/reply-card2-markdown.md --dry-run --json
   printf 'hello' | node bin/agent-lark-reply.mjs --chat-id oc_xxx --text-file -`;
 
 const VALUE_FLAGS = new Set([
@@ -116,6 +212,7 @@ const BOOLEAN_FLAGS = new Set([
   '--dry-run',
   '--json',
   '--no-reaction',
+  '--no-header',
   '--help',
   '-h',
 ]);
@@ -218,6 +315,7 @@ export function parseReplyArgs(argv) {
     format: 'text',
     title: undefined,
     template: undefined,
+    noHeader: false,
     envFile: undefined,
     noReaction: false,
     doneEmoji: undefined,
@@ -237,6 +335,7 @@ export function parseReplyArgs(argv) {
       if (token === '--json') opts.json = true;
       else if (token === '--dry-run') opts.dryRun = true;
       else if (token === '--no-reaction') opts.noReaction = true;
+      else if (token === '--no-header') opts.noHeader = true;
       else opts.help = true;
       continue;
     }
@@ -327,6 +426,16 @@ export function parseReplyArgs(argv) {
     if (opts.template !== undefined) {
       throw new UsageError('--template is only supported with --format card.');
     }
+    if (opts.noHeader) {
+      throw new UsageError('--no-header is only supported with --format card.');
+    }
+  }
+
+  if (opts.noHeader && opts.title !== undefined) {
+    throw new UsageError('--no-header cannot be combined with --title.');
+  }
+  if (opts.noHeader && opts.template !== undefined) {
+    throw new UsageError('--no-header cannot be combined with --template.');
   }
 
   if (opts.title !== undefined) {
@@ -349,9 +458,6 @@ export function parseReplyArgs(argv) {
       throw new UsageError(
         error.message.replace(/^header_template\b/, '--template'),
       );
-    }
-    if (opts.title === undefined) {
-      throw new UsageError('--template requires --title.');
     }
   }
 
@@ -653,11 +759,12 @@ function segmentsToElements(segments) {
  * Build a Feishu Card 2.0 (`schema: "2.0"`) payload string.
  *
  * @param {string} markdown
- * @param {{title?: string, headerTemplate?: string, header_template?: string}} [options]
+ * @param {{title?: string, headerTemplate?: string, header_template?: string, noHeader?: boolean}} [options]
  * @returns {string} JSON string
  */
 export function buildCardContent(markdown, options) {
   const { title, headerTemplate } = normalizeHeaderOptions(options);
+  const noHeader = options === null || options === undefined ? false : options.noHeader === true;
   const source = String(markdown ?? '');
   const elements = segmentsToElements(parseMarkdownSegments(source));
   if (elements.length === 0) {
@@ -669,7 +776,7 @@ export function buildCardContent(markdown, options) {
     schema: '2.0',
     config: { wide_screen_mode: true, update_multi: true },
   };
-  if (title !== undefined) {
+  if (title !== undefined && !noHeader) {
     card.header = {
       template: headerTemplate,
       title: { tag: 'plain_text', content: title },
@@ -679,11 +786,12 @@ export function buildCardContent(markdown, options) {
   return JSON.stringify(card);
 }
 
-function buildReplyPayloads({
+export function buildReplyPayloads({
   text,
   format = 'text',
   title,
   headerTemplate,
+  noHeader = false,
   maxChars = MAX_MESSAGE_CHARS,
 }) {
   if (format !== 'text' && format !== 'card') {
@@ -694,17 +802,27 @@ function buildReplyPayloads({
       'Reply --title and --template are only supported with --format card.',
     );
   }
+  if (format === 'text' && noHeader) {
+    throw new ReplyError('Reply --no-header is only supported with --format card.');
+  }
 
   let resolvedHeader;
+  let effectiveText = text;
   if (format === 'card') {
     try {
       resolvedHeader = normalizeHeaderOptions({ title, headerTemplate });
+      const resolved = resolveCardHeader(text, {
+        title: resolvedHeader.title,
+        noHeader,
+      });
+      effectiveText = resolved.text;
+      if (resolved.title !== undefined) resolvedHeader = { ...resolvedHeader, title: resolved.title };
     } catch (error) {
-      throw new ReplyError(error.message, { cause: error });
+      throw error instanceof UsageError ? error : new ReplyError(error.message, { cause: error });
     }
   }
 
-  const chunks = chunkText(text, maxChars);
+  const chunks = chunkText(effectiveText, maxChars);
   if (chunks.length === 0) throw new ReplyError('Reply text is empty.');
 
   return chunks.map((chunk, index) => {
@@ -726,6 +844,7 @@ function buildReplyPayloads({
       content: buildCardContent(chunk, {
         title: chunkTitle,
         headerTemplate: resolvedHeader.headerTemplate,
+        noHeader: resolvedHeader.title === undefined,
       }),
     };
   });
@@ -815,6 +934,7 @@ export async function deliverReply({
   format = 'text',
   title,
   headerTemplate,
+  noHeader = false,
   maxChars = MAX_MESSAGE_CHARS,
   logger,
   secrets = [],
@@ -834,6 +954,7 @@ export async function deliverReply({
     format,
     title,
     headerTemplate,
+    noHeader,
     maxChars,
   });
   const messageIds = [];
@@ -921,6 +1042,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         format: opts.format,
         title: opts.title,
         headerTemplate: opts.template,
+        noHeader: opts.noHeader,
         maxChars: io.maxChars,
       });
       const target = opts.messageId
@@ -991,6 +1113,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       format: opts.format,
       title: opts.title,
       headerTemplate: opts.template,
+      noHeader: opts.noHeader,
       maxChars: io.maxChars,
       logger,
       secrets: [config.appSecret],

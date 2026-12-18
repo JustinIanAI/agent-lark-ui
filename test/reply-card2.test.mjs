@@ -393,8 +393,16 @@ test('parseReplyArgs supports --title, --template and --dry-run with fail-closed
       /--template must be one of/,
     ],
     [
-      ['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--template', 'green'],
-      /--template requires --title/,
+      ['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--no-header', '--title', 'Demo'],
+      /--no-header/,
+    ],
+    [
+      ['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--no-header', '--template', 'green'],
+      /--no-header/,
+    ],
+    [
+      ['--chat-id', 'oc_x', '--text', 'x', '--format', 'text', '--no-header'],
+      /--no-header is only supported with --format card/,
     ],
     [
       ['--chat-id', 'oc_x', '--text', 'x', '--title', 'Demo'],
@@ -440,6 +448,13 @@ test('parseReplyArgs supports --title, --template and --dry-run with fail-closed
       `argv=${JSON.stringify(argv)}`,
     );
   }
+
+  // --template without --title is allowed: a leading heading may be auto-promoted.
+  const promotedTemplate = parseReplyArgs([
+    '--chat-id', 'oc_x', '--text', '# Heading', '--format', 'card', '--template', 'green',
+  ]);
+  assert.equal(promotedTemplate.template, 'green');
+  assert.equal(promotedTemplate.title, undefined);
 });
 
 test('deliverReply sends Card 2.0 with header and multi-chunk title suffix', async () => {
@@ -481,18 +496,17 @@ test('deliverReply sends Card 2.0 with header and multi-chunk title suffix', asy
   );
 
   const untitled = mockClient();
-  await deliverReply({
-    client: untitled.client,
-    target: { type: 'message', id: 'om_target' },
-    text: 'aaaa\nbbbb',
-    format: 'card',
-    maxChars: 4,
-  });
-  for (const call of untitled.calls) {
-    const card = JSON.parse(call.params.data.content);
-    assert.equal('header' in card, false);
-    assert.equal(card.schema, '2.0');
-  }
+  await assert.rejects(
+    deliverReply({
+      client: untitled.client,
+      target: { type: 'message', id: 'om_target' },
+      text: 'aaaa\nbbbb',
+      format: 'card',
+      maxChars: 4,
+    }),
+    (error) =>
+      error instanceof UsageError && /MISSING_CARD_TITLE/.test(error.message),
+  );
 });
 
 test('deliverReply rejects invalid header options and title with text format', async () => {

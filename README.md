@@ -417,25 +417,34 @@ without changing existing behavior.
 ### `agent-lark-reply` — send or reply with text / Card 2.0 Markdown
 
 ```sh
-# Card 2.0 reply with an optional header, auto pipe-table rendering and --- rules
+# Card 2.0 reply: a leading "# 周报" heading is auto-promoted into the header
 agent-lark-reply --message-id om_example_msg_001 \
   --text-file examples/reply-card2-markdown.md \
-  --format card --title "发布周报" --template blue --json
+  --format card --template blue --json
 
 # Inspect the rendered Card 2.0 payload JSON without .env or network access
 agent-lark-reply --chat-id oc_example_chat_001 \
   --format card --title "Demo" \
   --text-file examples/reply-card2-markdown.md --dry-run --json
 
+# A genuinely headerless Card 2.0 (explicit opt-out)
+agent-lark-reply --chat-id oc_example_chat_001 \
+  --format card --no-header --text "plain body" --dry-run --json
+
 printf 'deploy finished' | agent-lark-reply --chat-id oc_example_chat_001 --text-file -
 ```
 
 Options: `--message-id <om_...>` or `--chat-id <oc_...>` (optional with
 `--dry-run`), `--text` or `--text-file <path|->`, `--format <text|card>`,
-`--title <string>`, `--template <color>`, `--env-file`, `--no-reaction`,
-`--done-emoji <type|none>`, `--dry-run`, `--json`, `--help`. Oversized text is
-chunked safely on line boundaries; a titled multi-chunk card appends `(1/N)` to
-each chunk's header.
+`--title <string>`, `--template <color>`, `--no-header`, `--env-file`,
+`--no-reaction`, `--done-emoji <type|none>`, `--dry-run`, `--json`, `--help`.
+Oversized text is chunked safely on line boundaries; a titled multi-chunk card
+appends `(1/N)` to each chunk's header. `--format card` never silently degrades
+to a headerless card: without `--title`, a leading `#`/`##`/`###` heading is
+auto-promoted into `header.title` (and stripped from the body), `--no-header`
+explicitly opts out, otherwise the CLI fails closed with `MISSING_CARD_TITLE`.
+`--no-header` rejects `--title`/`--template`; `--template` is allowed with an
+auto-promoted heading.
 
 **Reaction lifecycle** (v0.5.0): when replying to a specific message
 (`--message-id`) live, after the reply succeeds the CLI removes the bot's own

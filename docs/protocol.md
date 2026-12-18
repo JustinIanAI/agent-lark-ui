@@ -904,8 +904,15 @@ Segmenter rules (pure, zero I/O):
 - `--title <string>` adds a `header` with `plain_text` title and validated
   `--template` color (official Card 2.0 list; default `blue`). Invalid title or
   template fails closed with a usage error; `--title` / `--template` with
-  `--format text` are rejected, and `--template` requires `--title`. Multi-chunk
-  cards append ` (i/N)` to the title.
+  `--format text` are rejected. Without `--title`, a leading single-line ATX
+  heading (`#`/`##`/`###`, outside fenced code blocks) is auto-promoted into
+  `header.title` (stripped from the body so the title is never duplicated),
+  or `--no-header` builds a genuinely headerless card; otherwise `--format card`
+  fails closed with `MISSING_CARD_TITLE` (pass `--title`, start the Markdown
+  with a heading, or pass `--no-header`). `--template` is allowed with an
+  auto-promoted heading. When `--title` matches the leading heading (after
+  whitespace/emphasis normalization), that duplicate heading is stripped from
+  the body. Multi-chunk cards append ` (i/N)` to the title.
 
 ### Sending images (`agent-lark-image`)
 

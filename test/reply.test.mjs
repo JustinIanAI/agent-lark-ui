@@ -162,7 +162,7 @@ test('deliverReply sends to a chat with receive_id_type chat_id', async () => {
   assert.equal(calls[0].params.path, undefined);
 });
 
-test('card format builds a Card 2.0 interactive card with a Markdown block', async () => {
+test('card format auto-promotes a leading ATX heading into Card 2.0 header.title', async () => {
   const { client, calls } = mockClient();
   await deliverReply({
     client,
@@ -177,8 +177,12 @@ test('card format builds a Card 2.0 interactive card with a Markdown block', asy
   assert.equal(card.config.wide_screen_mode, true);
   assert.equal(card.config.update_multi, true);
   assert.equal(card.elements, undefined);
-  assert.equal(card.body.elements[0].tag, 'markdown');
-  assert.equal(card.body.elements[0].content, '# Release\n\n- item');
+  assert.deepEqual(card.header, {
+    template: 'blue',
+    title: { tag: 'plain_text', content: 'Release' },
+  });
+  // The promoted heading is stripped from the body so it is never duplicated.
+  assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: '- item' }]);
 });
 
 test('buildCardContent is valid JSON', () => {

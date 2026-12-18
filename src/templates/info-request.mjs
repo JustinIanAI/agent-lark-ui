@@ -60,7 +60,7 @@ export const DEFAULT_INFO_REQUEST_OPTIONS = Object.freeze([
 const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
-const UNSAFE_MARKDOWN_URL_RE = /[\\s()[\\]<>`\\\\]/;
+const UNSAFE_MARKDOWN_URL_RE = /[\s()[\]<>`\\]/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const BLOCK_MARKDOWN_CHUNK = MAX_BLOCK_MARKDOWN - 256;
 
@@ -140,7 +140,7 @@ function contextSecrets(context) {
 
 function truncateText(text, max) {
   if (text.length <= max) return text;
-  return `${text.slice(0, max - 1)}\\u2026`;
+  return `${text.slice(0, max - 1)}…`;
 }
 
 function deepFreeze(value, seen = new WeakSet()) {
@@ -169,7 +169,7 @@ function chunkMarkdown(text, limit) {
         end -= 1;
       }
       if (end <= start) end = start + 1;
-      const newline = text.lastIndexOf('\\n', end - 1);
+      const newline = text.lastIndexOf('\n', end - 1);
       if (newline >= start + Math.floor(limit / 2)) end = newline + 1;
     }
     chunks.push(text.slice(start, end));
@@ -227,7 +227,7 @@ function sanitizeInputValue(value, secrets) {
 
 function normalizeMultiline(value) {
   if (typeof value !== 'string') return value;
-  return value.replace(/\\r\\n/g, '\\n').replace(/\\r/g, '\\n');
+  return value.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 }
 
 function sanitizeInput(rawInput, secrets) {

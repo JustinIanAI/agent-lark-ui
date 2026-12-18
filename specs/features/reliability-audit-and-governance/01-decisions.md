@@ -66,8 +66,15 @@ entry that crashes mid-delivery every attempt reliably dead-letters), and
 every completion (`markDelivered`/`markFailed`) is fenced on
 `(outbox_id, lease_id, generation)` — a stale completion is rejected
 fail-closed, so a slow drainer can never resurrect a delivered or
-dead-lettered entry. An entry whose lease expired while `in_flight` is
-recovered on open by returning it to `pending` with attempt count intact.
+dead-lettered entry. **Poison-entry bound (B-02 lock)**: the bound is
+enforced at BOTH recovery points — `recover()` on an expired-lease
+`in_flight` entry whose `attempts >= max_attempts` publishes terminal
+`dead_letter` with `reason: 'max_attempts_exceeded_after_crash'` directly
+(rather than re-arming `pending`), and `claimNext()` refuses to claim a
+`pending` entry already at `max_attempts`, dead-lettering it first
+(`reason: 'max_attempts_exceeded_before_claim'`). An entry that has
+exhausted its bound can never be delivered again, no matter how many
+times it crashes before completing.
 
 **Rejected.** (a) Fire-and-forget retry on every drain pass: thundering-herd
 on a recovering Feishu endpoint. (b) Unbounded retry: a permanently
@@ -77,7 +84,9 @@ bound. (c) Delimiter-concatenated identity: protocol ids allow `:`, so
 `markFailed`: a process that crashes mid-delivery on every attempt never
 reaches `max_attempts` and retries forever. (e) Unfenced completions: a
 slow drainer whose lease expired could overwrite a delivered entry back
-to `pending`.
+to `pending`. (f) Recovering an at-bound entry to `pending`: the next
+claim would re-deliver a delivery that already exhausted its budget —
+the bound must be terminal at recovery, not advisory.
 
 **Consequence.** Delivery is at-least-once with a hard dead-letter bound;
 dedup at the consumer (webhook idempotency key `hitl:<request_id>`, already
@@ -115,7 +124,14 @@ Bearer/assignment patterns) before the line is written. `actor_hash` is
 HMAC-SHA256 keyed from `AGENT_LARK_AUDIT_SALT` or a `0600` persisted salt
 file, plus a bounded redacted display form — never the raw `open_id`. Any
 malformed line anywhere in the file (mid-file or trailing) is skipped, never
-crashing metrics, and `corrupt_lines_skipped` is surfaced.
+crashing metrics, and `corrupt_lines_skipped` is surfaced. **Rotation (B-03
+lock)**: at `AUDIT_MAX_FILE_BYTES` (50 MB) the single rotating writer moves
+the active file to `.1` (and `.1` to `.2` when it exists), and readers span
+`[.2, .1, current]` in chronological order. **Strictly opt-in (B-04 lock)**:
+audit persistence is enabled ONLY by an explicit `auditStore` / `auditPath` /
+`AGENT_LARK_AUDIT_PATH`; omitted means ZERO new audit files on disk and 100%
+`v0.7.1` backward compatibility — no implicit `<storePath>.audit.jsonl`
+derivation anywhere.
 
 **Rejected.** (a) Storing raw `open_id`s: the audit file would become a PII
 store requiring its own retention policy, and `check:leaks` semantics would
@@ -125,7 +141,9 @@ invariant. (c) Plain SHA-256 for the actor hash: unsalted hashes of
 low-entropy `open_id`s are rainbow-table recoverable; HMAC with a
 persisted secret is the minimum bar. (d) Failing the whole metrics read on
 one corrupt line: a crashed writer's torn line would blind operability
-entirely instead of degrading one record.
+entirely instead of degrading one record. (e) Implicit audit derivation from
+the store path: every existing CLI/MCP/send call would silently start
+writing new files, breaking the v0.7.1 no-surprise-disk contract.
 
 **Consequence.** The log is write-once, corrupt-line resilient, and safe to
 expose via `--metrics` JSON; `HitlRequestStore` remains the authoritative
@@ -136,15 +154,18 @@ source and `reconcileFromStore` can rebuild missing terminal events.
 **Decision.** Metrics are computed from the audit log (and, for outbox
 backlog, from the outbox store) by a pure function with no I/O of its own
 beyond the injectable readers: counts by decision state with **per-
-`request_id` unique terminal-state dedup** (each request contributes at most
-once to resolved/applied/failed — latest outcome wins), `closed_loop_rate =
-(applied_count + failed_count) / resolved_count` guarded to `0` when
-`resolved_count === 0` (so the rate is strictly within `[0, 1]`), response
-latency `created_at → resolved_at` and execution latency
-`resolved_at → reported_at` as p50/p95/avg ms using the exact nearest-rank
-formula `S[Math.ceil(p * N) - 1]` for both p50 (`p = 0.50`) and p95
-(`p = 0.95`), outbox backlog/dead-letter/corrupt counts, and unauthorized-
-attempt count. When a store commit succeeded but the audit append crashed,
+`request_id` unique terminal-state dedup** and the locked set formula
+(B-03): `eligible_resolved_set` = unique request ids having `decision_resolved`
+OR a post-resolution terminal (`decision_applied`/`decision_failed`);
+`resolved_count = |eligible_resolved_set|` (includes requests that
+subsequently applied/failed); per request, the latest terminal outcome
+wins for `applied_count`/`failed_count`; `closed_loop_rate =
+resolved_count === 0 ? null : (applied_count + failed_count) /
+resolved_count` — mathematically within `[0, 1]` (worked truth table in
+REQ-RA-006). Response latency `created_at → resolved_at` and execution
+latency `resolved_at → reported_at` use the exact nearest-rank formula
+`S[Math.ceil(p * N) - 1]` for both p50 (`p = 0.50`) and p95
+(`p = 0.95`). When a store commit succeeded but the audit append crashed,
 `reconcileFromStore({ store, auditLog, now })` backfills the missing
 terminal events idempotently so closed-loop metrics stay verifiable.
 
@@ -211,10 +232,12 @@ without disclosing *who* is authorized.
 ## ADR-RA-010 — Feed dedup is a deterministic file-backed guard with locked decide order, separate cooldown/burst windows, canonical keys, and atomic cross-process reservation
 
 **Decision.** `src/feed-dedup.mjs` decides, per outbound notification, in
-this EXACT order: (1) **priority bypass** — `priority === 'critical'` or
-`eventType === 'approval'` always returns `send` with reason
-`priority_bypass`, never suppressed or coalesced, and does NOT count
-against the non-priority burst cap (human decisions are not noise); (2)
+this EXACT order: (1) **priority bypass (B-05 lock)** — whenever ANY of
+`priority === 'approval'`, `priority === 'critical'`,
+`urgency === 'critical'`, or `eventType === 'approval'` always returns
+`send` with reason `priority_bypass`, never suppressed or coalesced (even
+under cooldown and even past the burst cap), and does NOT count against
+the non-priority burst cap (human decisions are not noise); (2)
 **canonical key normalization** — `chatId`/`dedupKey` trimmed, Unicode
 NFC, rejected when empty/control/over-length, case-sensitive (no folding),
 keyed by `sha256Hex(JSON.stringify([chatId, dedupKey]))`; (3) **cooldown** —
@@ -251,11 +274,14 @@ existing non-blocking surfaces.
 orthogonal `allowed_approvers` attaches **post-compilation**: `sendDecisionRequest`,
 CLI `--allowed-approvers ou_a,ou_b`, and MCP `send_decision_card` accept it
 as a separate parameter, validate it with the REQ-RA-008 rules, and attach
-it onto the compiled `DecisionRequest` before persistence and rendering —
-locked order: compile template → attach & validate orthogonal
-`allowed_approvers` → persist in `HitlRequestStore` → render card indicator →
-enforce fail-closed in `hitl-callback` → audit `unauthorized_attempt`.
-Supersede semantics are explicit: every new revision declares its OWN
+it onto the compiled `DecisionRequest` — locked execution order matching
+the real `sendDecisionRequest` flow: compile template → attach & validate
+orthogonal `allowed_approvers` → render Card 2.0 → send to Feishu (obtain
+`message_id`) → persist in `HitlRequestStore` → enforce fail-closed in
+`hitl-callback` → audit `unauthorized_attempt`. MCP attaches it as ONE
+additive top-level property on `SEND_DECISION_CARD_SCHEMA`; the other 8 tool
+schemas stay unchanged and the 8 frozen template reference JSONs stay
+byte-identical. Supersede semantics are explicit: every new revision declares its OWN
 `allowed_approvers`; a superseding card that omits the field does NOT
 inherit the old restrictions (it reverts to open-chat approval), and one
 that sets it may tighten or widen. Slice 2's final sync updates

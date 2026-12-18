@@ -126,18 +126,25 @@ Append-only JSONL audit log + pure aggregation:
 - **Corrupt-line resilience**: reading skips ANY malformed JSON line
   anywhere in the file (mid-file or trailing) and increments
   `corrupt_lines_skipped`; metrics never crash on a torn write.
+- **Rotation (B-03 lock)**: at `AUDIT_MAX_FILE_BYTES` (50 MB) the single
+  rotating writer moves the active file to `.1` (and `.1` → `.2` when
+  `.1` exists); readers read `[.2, .1, current]` in chronological order,
+  skipping missing rotated files and corrupt lines — metrics span all
+  three generations.
 - **actor_hash**: `HMAC-SHA256(salt, actor_open_id)`; salt from env
   `AGENT_LARK_AUDIT_SALT` or a `0600` persisted `.audit-salt` file in
   the audit dir (rotation changes hashes; loss re-creates the file).
-- **Injection across ALL entrypoints** (BLOCK-4): `auditPath =
-  <storePath>.audit.jsonl` convention — `createCardActionHandler`
+- **Strictly opt-in injection across ALL entrypoints (B-04 lock)**:
+  audit persistence is enabled ONLY by an explicit `auditStore` /
+  `auditPath` / `AGENT_LARK_AUDIT_PATH` — `createCardActionHandler`
   (`auditLog` injectable), `sendDecisionRequest`,
-  `updateDecisionExecution`, `updateDecisionLifecycle` (construct from
-  `storePath`), CLI, MCP, and `src/bridge.mjs` (constructed once at
-  startup). When a path cannot be derived, recording is skipped silently.
+  `updateDecisionExecution`, `updateDecisionLifecycle`, CLI
+  (`--audit-path`), MCP (`audit_path`), and `src/bridge.mjs`
+  (`config.auditPath`). Omitted means ZERO new audit files on disk —
+  100% `v0.7.1` backward compatible, no implicit path derivation.
 - `computeDecisionMetrics({ events, outboxStatus, now })` — pure
-  function, per-`request_id` terminal dedup (latest outcome wins), locked
-  output shape (see §4.3), nearest-rank percentiles.
+  function, per-`request_id` terminal dedup with the locked set formula
+  (see §4.3), nearest-rank percentiles.
 - `reconcileFromStore({ store, auditLog, now })` — `HitlRequestStore`
   is authoritative; backfills missing terminal events idempotently.
 
@@ -156,10 +163,12 @@ Append-only JSONL audit log + pure aggregation:
   next_allowed_at: '<ISO-8601>' | null }
 ```
 
-  1. **Priority bypass**: `priority === 'critical' || eventType ===
-     'approval'` → `{ action: 'send', reason: 'priority_bypass',
-     suppressed_count: 0, next_allowed_at: null }` — always sends, and
-     does NOT count against the non-priority burst cap (locked).
+  1. **Priority bypass (B-05 lock)**: whenever ANY of
+     `priority === 'approval'`, `priority === 'critical'`,
+     `urgency === 'critical'`, or `eventType === 'approval'` →
+     `{ action: 'send', reason: 'priority_bypass', suppressed_count: 0,
+     next_allowed_at: null }` — always sends, and does NOT count against
+     the non-priority burst cap (locked).
   2. **Canonical key normalization**: `chatId`/`dedupKey` trimmed, NFC,
      rejected empty/control/over-length (`FEED_CHAT_ID_MAX = 128`,
      `FEED_DEDUP_KEY_MAX = 512`), case-sensitive; canonical record key
@@ -226,13 +235,15 @@ and behavior is exactly today's. New config keys (`outboxPath`,
   `--status`; `--metrics --reconcile` writes only to the audit log).
 - Usage text documents the flags and the new `--allowed-approvers` flag.
 - `sendDecisionRequest`, `updateDecisionExecution`, and
-  `updateDecisionLifecycle` construct the audit log from `storePath`
-  (`<storePath>.audit.jsonl`) and record their events — injection covers
-  every entrypoint a caller can reach (BLOCK-4).
+  `updateDecisionLifecycle` accept an optional `auditPath` / `auditStore`
+  and record their events ONLY when explicitly configured (B-04 lock) —
+  no implicit path derivation, 100% backward compatible.
 - `--allowed-approvers ou_a,ou_b` (Slice 2) attaches and validates the
   orthogonal field post-compilation per REQ-RA-011.
-- When the store path is configured, the CLI constructs the outbox +
-  audit log alongside `HitlRequestStore` and wires them into the handler;
+- `--audit-path <path>` (or env `AGENT_LARK_AUDIT_PATH`) enables audit
+  recording; absent, nothing is written.
+- When the store path is configured, the CLI constructs the outbox
+  alongside `HitlRequestStore` and wires it into the handler;
   `--dry-run` never constructs them (zero credentials, zero disk writes).
 
 ### 3.4 `src/reply.mjs` (Slice 2, BLOCK-1 + BLOCK-5)
@@ -277,18 +288,29 @@ enqueueUnique ──► pending (r1)
       deliver fail ──► pending (r3: attempts intact, backoff)  OR
                        dead_letter (r3, attempts >= max)      [terminal]
    reclaimExpiredLease ──► pending (r(k+1), attempts intact)
+                        OR dead_letter (r(k+1), attempts >= max,
+                           reason 'max_attempts_exceeded_after_crash')
+   claimNext at bound ──► dead_letter (r(k+1), reason
+                           'max_attempts_exceeded_before_claim') —
+                           never claims an entry already at max
 compact ──► compacted tombstone (r(k+1)) then unlink r1..rk
 ```
 
 Crash safety: a process killed between `claimNext` and the completion
 leaves an `in_flight` revision with a lease; the next open recovers it to
-`pending`. A process killed between temp write and `linkSync` leaves only
-a temp file, which orphan cleanup (bounded age) removes. A slow drainer
-whose lease expired cannot complete: `markDelivered`/`markFailed` verify
+`pending` — unless it is already at `max_attempts`, in which case recovery
+publishes terminal `dead_letter` directly (B-02 lock: a crash-before-
+completion at the attempt bound must not re-arm delivery). A process killed
+between temp write and `linkSync` leaves only a temp file, which orphan
+cleanup (bounded age) removes. A slow drainer whose lease expired cannot
+complete: `markDelivered`/`markFailed` verify
 `(outbox_id, lease_id, generation)` against the current active revision
 and reject stale completions `STALE_LEASE` / `ALREADY_TERMINAL`.
-Poison entries (crash mid-delivery every attempt) increment attempts on
-claim and reliably dead-letter at `max_attempts`.
+Poison entries (crash mid-delivery every attempt, never reaching
+`markFailed`) increment attempts on claim and dead-letter at the bound —
+enforced at BOTH recovery points, so a 3-consecutive-crash entry with
+`max_attempts = 3` transitions straight to `dead_letter` with zero 4th
+delivery.
 
 ### 4.2 Concurrency & crash test requirements (BLOCK-2, locked)
 
@@ -304,13 +326,26 @@ claim and reliably dead-letter at `max_attempts`.
   `EEXIST` and aborts cleanly (zero lost receipts); the tombstone fences
   lagging writers.
 
-### 4.3 Metrics formula lock (BLOCK-4)
+### 4.3 Metrics formula lock (BLOCK-4 / B-03)
 
-- Per-`request_id` terminal dedup: each `request_id` contributes at most
-  once to `resolved_count` / `applied_count` / `failed_count` (latest
-  outcome wins); `closed_loop_rate = (applied_count + failed_count) /
-  resolved_count`, `0` when `resolved_count === 0` — strictly within
-  `[0, 1]`.
+- **`closed_loop_rate` set formula (B-03 lock)**:
+
+```
+eligible_resolved_set = { unique request_id | decision_resolved
+                                             OR post-resolution terminal
+                                             (decision_applied | decision_failed) }
+resolved_count = |eligible_resolved_set|      // includes requests that
+                                             // subsequently applied/failed
+applied_count  = |{ r in eligible_resolved_set | latest outcome of r is applied }|
+failed_count   = |{ r in eligible_resolved_set | latest outcome of r is failed }|
+closed_loop_rate = resolved_count === 0 ? null
+                   : (applied_count + failed_count) / resolved_count
+```
+
+  Worked truth-table examples (locked): `resolved→applied` = `1/1 = 1.0`;
+  `resolved→failed` = `1/1 = 1.0`; duplicate receipts = `1/1 = 1.0`;
+  `resolved` only = `0/1 = 0.0`; `applied→failed` conflict (latest wins) =
+  `1/1 = 1.0`; no events = `null`. Mathematically within `[0, 1]`.
 - Percentiles: sorted samples `S`, length `N`:
   `percentile(S, p) = S[Math.ceil(p * N) - 1]` — nearest-rank, identical
   for p50 (`p = 0.50`) and p95 (`p = 0.95`); `N === 0` → `null`.

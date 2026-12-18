@@ -94,15 +94,6 @@ Two independently reviewable vertical slices, each TDD, each gated by this
 contract:
 
 1. **Slice 1 — Persistent Outbox Compensation Queue + Structured Decision
-   Audit & Metrics.** A lock-free file-backed outbox (`pending` → `in_flight`
-   with crash-recovery lease → `delivered` | `dead_letter`) that enqueues
-   failed webhook deliveries and failed card patches when inline retries
-   exhaust, so zero callbacks or card patches are silently lost across
-   process restarts; plus an append-only JSONL audit log and read-only
-   `computeDecisionMetrics` aggregation (closed-loop rate, p50/p95/avg
-   latencies, backlog/dead-letter counts, unauthorized-attempt counts) with
-   mandatory secret scrubbing on every persisted event.
-2. **Slice 1 — Persistent Outbox Compensation Queue + Structured Decision
    Audit & Metrics.** A lock-free file-backed outbox using a versioned
    immutable revision-file CAS protocol (`pending` → `in_flight` with
    lease fencing → `delivered` | `dead_letter`) that enqueues failed webhook
@@ -112,7 +103,7 @@ contract:
    aggregation (closed-loop rate, p50/p95/avg latencies, backlog/dead-letter
    counts, unauthorized-attempt counts) with store reconciliation, mandatory
    secret scrubbing, and corrupt-line resilience on every persisted event.
-3. **Slice 2 — Direction B Governance.** Card-level `allowed_approvers`
+2. **Slice 2 — Direction B Governance.** Card-level `allowed_approvers`
    authorization (`string[]` of Feishu `open_id`s) enforced fail-closed in
    `src/hitl-callback.mjs` **before** any state mutation, card patch, or
    webhook dispatch, with a localized toast that never echoes the allowlist;
@@ -127,9 +118,11 @@ contract:
 
 - **Lock-free atomic storage.** Outbox persistence MUST reuse the exact
   `v0.6.1` pattern proven in `src/hitl-store.mjs`: complete `wx` temp file
-  (`0o600`) + `fs.linkSync`/`fs.renameSync` CAS into place, `0o700` store
-  dir, ZERO `.lock`/`.claim`/`.reclaim` files, crash-safe recovery by
-  re-scanning state on open. No lockfiles may be introduced by this feature.
+  (`0o600`) published via `fs.linkSync` CAS into place (ZERO
+  `fs.renameSync` — the outbox uses immutable versioned revision files,
+  not overwrites), `0o700` store dir, ZERO `.lock`/`.claim`/`.reclaim`
+  files, crash-safe recovery by re-scanning state on open. No lockfiles may
+  be introduced by this feature.
 - **Secret scrubbing everywhere.** Every persisted outbox error message,
   header, and payload, and every audit event, passes
   `scrubConfiguredSecrets` / `sanitize` before it touches disk. Raw tokens

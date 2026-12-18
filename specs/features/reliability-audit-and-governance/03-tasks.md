@@ -7,6 +7,14 @@
   Slice 1 tasks `S1-T1`..`S1-T5` are complete and green.
 - **Revision**: Round 1 (2026-12-18) — traceability corrected (NB-1), new
   concurrency/crash/reconciliation test requirements added per BLOCK-2/4/5.
+- **Revision**: Round 2 (2026-12-18) — closes residual blockers B-01..B-06
+  + NB-1/NB-2: Slice 1 scope gains `test/outbox-concurrency.test.mjs` +
+  `test/config.test.mjs` (B-01); poison bound locked at BOTH recovery
+  points with a 3-consecutive-crash test (B-02); `closed_loop_rate` set
+  formula + audit rotation reader semantics (B-03); strictly opt-in audit
+  policy across ALL entrypoints (B-04); 4-condition priority bypass with
+  per-input tests (B-05); additive optional `allowed_approvers` on the MCP
+  schema + corrected execution order (B-06).
 
 ## Slice 1 — Persistent Outbox Compensation Queue + Structured Decision Audit & Metrics
 
@@ -85,7 +93,17 @@
     compaction): recovery leaves a consistent, non-lost queue;
   - **compaction fence race**: a concurrent completion during compaction
     gets EEXIST and aborts cleanly — zero lost receipts; the tombstone
-    fences lagging writers.
+    fences lagging writers;
+  - **B-02 poison bound — 3 consecutive crashes**: an entry that crashes
+    delivery on every attempt is claimed, crashes, is reclaimed, crashes
+    again, reclaimed, crashes a third time — `attempts` reaches
+    `max_attempts` and the bound fires at BOTH recovery points:
+    `recover()` on an expired-lease entry at `attempts >= max_attempts`
+    transitions directly to `dead_letter` (reason
+    `max_attempts_exceeded_after_crash`, never back to `pending`);
+    `claimNext()` on a still-`pending` entry already at `attempts >=
+    max_attempts` transitions to `dead_letter` BEFORE claiming (zero
+    further delivery attempt is made).
 - [ ] **RED — confirm** failure.
 - [ ] **GREEN — implement** any store/worker gaps the suite exposes.
 - [ ] **Verify**: green.
@@ -109,9 +127,17 @@
     persisted;
   - `computeDecisionMetrics` on an empty event list: all counts `0`,
     `closed_loop_rate` `0`, latency objects all `null`;
-  - **dedup**: replayed receipt events for one `request_id` contribute at
-    most once to resolved/applied/failed (latest outcome wins);
-    `closed_loop_rate` stays within `[0, 1]`;
+  - **dedup (B-03 set formula)**: replayed receipt events for one
+    `request_id` contribute at most once to resolved/applied/failed
+    (latest outcome wins); the locked set formula is
+    `eligible_resolved_set = { unique request_id | decision_resolved OR
+    post-resolution terminal }`,
+    `closed_loop_rate = resolved_count === 0 ? null :
+    (applied_count + failed_count) / resolved_count` — worked
+    truth-table examples: `resolved→applied` = `1.0`,
+    `resolved→failed` = `1.0`, duplicate receipts = `1.0`,
+    `resolved` only = `0.0`, `applied→failed` conflict (latest wins) =
+    `1.0`, no events = `null`; rate stays within `[0, 1]`;
   - **exact percentiles**: p50/p95 use `S[Math.ceil(p*N)-1]` — a sample
     set with an even N pins the exact index, no "middle" ambiguity;
   - outbox counts injected via `outboxStatus`; `unauthorized_attempts`
@@ -219,10 +245,14 @@
 
 - **Depends on**: Slice 1 green (shares the audit log).
 - [ ] **RED — write** `test/feed-dedup.test.mjs` covering ALL of:
-  - decide order: priority bypass fires FIRST — `priority:'critical'` and
-    `eventType:'approval'` always return `{ action:'send', reason:
-    'priority_bypass' }` even inside cooldown and past the burst cap, and
-    do NOT count against the non-priority burst cap (locked);
+  - decide order: priority bypass fires FIRST — the locked 4-condition
+    predicate
+    `priority === 'approval' || priority === 'critical' ||
+    urgency === 'critical' || eventType === 'approval'` always returns
+    `{ action:'send', reason:'priority_bypass' }` even inside cooldown and
+    past the burst cap, and does NOT count against the non-priority burst
+    cap (B-05 lock; tests cover EACH of the 4 inputs independently, not
+    just one);
   - canonical key normalization: trim + NFC + case-sensitive — `ou_A` and
     `ou_a` are different keys; empty/control/over-length rejected;
   - first `decide()` for a key returns `send` (`within_burst_budget`) and
@@ -265,9 +295,11 @@
   allowedApprovers: ['ou_a'] })` attaches and validates the field
   post-compilation onto a compiled template request; CLI
   `--allowed-approvers ou_a,ou_b` does the same; MCP
-  `send_decision_card` accepts `allowed_approvers` on the template branch;
-  the 8 frozen template schemas are untouched (reference JSON deep-equal
-  unchanged);
+  `send_decision_card` accepts the ADDITIVE OPTIONAL top-level
+  `allowed_approvers` on the template branch — the frozen 8 template
+  schemas stay untouched (reference JSON deep-equal unchanged; the
+  schema gains exactly one additive optional property, nothing else
+  changes);
 - [ ] supersede semantics: a superseding card that omits the field reverts
   to open-chat approval (no silent inheritance); a superseding card that
   sets the field may tighten or widen; both restricted→restricted and

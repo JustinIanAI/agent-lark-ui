@@ -111,6 +111,12 @@ Provide `src/outbox-store.mjs` exporting `createOutboxStore`,
   a poison entry that crashes mid-delivery on every attempt reliably
   reaches `max_attempts`), and `lease_expires_at = now + leaseMs`
   (default 120000). Returns `null` when nothing is claimable.
+  **Poison-entry bound (B-02 lock)**: before claiming a `pending` entry,
+  if `entry.attempts >= entry.max_attempts`, `claimNext` does NOT claim —
+  it publishes `r(k+1)` with `state:'dead_letter'` and
+  `error:'max_attempts_exceeded_before_claim'` (terminal) and returns
+  `null`. An entry that has exhausted its bound can never be delivered
+  again, no matter how many times it crashes.
 - `markDelivered(outboxId, leaseId)` and `markFailed(outboxId, leaseId,
   error)` are **lease-fenced** (BLOCK-2): both MUST verify the CAS target
   is the current active `in_flight` revision for that `outbox_id` AND that
@@ -131,9 +137,11 @@ Provide `src/outbox-store.mjs` exporting `createOutboxStore`,
   small tombstone.
 - `recover()` runs on open: `in_flight` revisions whose lease expired
   return to `pending` via `r(k+1)` (attempts intact, `generation`
-  unchanged); corrupt entry files are quarantined (visible in
-  `status().corrupt`), never silently dropped; orphan temp files older
-  than 10 minutes are removed.
+  unchanged) — **except when `attempts >= max_attempts`**: recovery then
+  publishes `r(k+1)` directly with `state:'dead_letter'` and
+  `error:'max_attempts_exceeded_after_crash'` (terminal), because a
+  crash-before-completion at the attempt bound must not re-arm delivery.
+  The bound is enforced at BOTH recovery points (B-02 lock).
 - **Path hardening (NB-2)**: every path opening under the store dir uses
   `O_NOFOLLOW`; every read is `lstatSync` + `fstatSync().isFile()` +
   bounded size cap (`OUTBOX_MAX_ENTRY_BYTES = 256_000`) before
@@ -252,24 +260,40 @@ Provide `src/audit-metrics.mjs` exporting `createAuditLog`,
   never crashes metrics), and the reader increments `corrupt_lines_skipped`
   which is surfaced in metrics output. A torn write from a crashed
   writer is one corrupt line, not file-wide damage.
-- **Injection & path conventions across ALL entrypoints (BLOCK-4)** —
-  every entrypoint that can observe a decision constructs the audit log
-  from the SAME convention `auditPath = <storePath>.audit.jsonl`
-  (default when `auditPath` is not configured) and records through it:
-  - `createCardActionHandler` — optional `auditLog` injectable;
-  - `sendDecisionRequest` — constructs `createAuditLog` from
-    `storePath` and records `decision_sent`;
-  - `updateDecisionExecution` — constructs the log and records
-    `decision_applied` / `decision_failed`;
-  - `updateDecisionLifecycle` — constructs the log and records
-    `decision_cancelled` / `decision_invalidated`;
-  - CLI (`src/decision-send.mjs`) — the store path implies the audit
-    path; all write modes record;
-  - MCP (`src/mcp-server.mjs`) — tools that write construct the log the
-    same way;
-  - `src/bridge.mjs` — constructs the log once at startup and injects it.
-  When a path cannot be derived, recording is skipped silently (audit
-  is observability, never a failure mode for the decision itself).
+- **Rotation (B-03 lock)**: the active log is
+  `<auditPath>`; when it exceeds `AUDIT_MAX_FILE_BYTES` (50 MB) the
+  writer rotates: the active file is renamed to `.1` (or `.1` → `.2`
+  when `.1` exists), and a fresh active file is created — **single
+  writer per path** (the rotating writer is the only process that
+  renames; concurrent writers fail closed on rotation and retry against
+  the new active file). The reader reads `[.2, .1, current]` in
+  chronological order, skipping any missing rotated file and any
+  corrupt line, so metrics span all three generations.
+- **Strictly opt-in audit policy across ALL entrypoints (B-04 lock)** —
+  ONE uniform policy for `bridge`, CLI, MCP, `sendDecisionRequest`,
+  `updateDecisionExecution`, `updateDecisionLifecycle`, and
+  `createCardActionHandler`: audit persistence is enabled ONLY when an
+  audit store is explicitly configured — `auditStore` injectable,
+  `auditPath` option, or `AGENT_LARK_AUDIT_PATH` env. When none is
+  configured, ZERO new audit files are created on disk and no event is
+  written (100% backward-compatible with `v0.7.1` — no implicit
+  `<storePath>.audit.jsonl` derivation anywhere). Each entrypoint:
+  - `createCardActionHandler` — optional `auditLog` injectable only;
+  - `sendDecisionRequest` — optional `auditPath` / `auditStore`; records
+    `decision_sent` only when configured;
+  - `updateDecisionExecution` — optional `auditPath` / `auditStore`;
+    records `decision_applied` / `decision_failed` only when configured;
+  - `updateDecisionLifecycle` — optional `auditPath` / `auditStore`;
+    records `decision_cancelled` / `decision_invalidated` only when
+    configured;
+  - CLI (`src/decision-send.mjs`) — `--audit-path <path>` flag (or env)
+    enables recording; absent, nothing is written;
+  - MCP (`src/mcp-server.mjs`) — tools accept `audit_path`; absent, no
+    audit file is created;
+  - `src/bridge.mjs` — constructs the log once at startup only when
+    `config.auditPath` (or env) is set; unset means no audit file.
+  When not configured, recording is skipped silently (audit is
+  observability, never a failure mode for the decision itself).
 - **actor_hash key source (NB-2)**: `actor_hash = HMAC-SHA256(salt,
   actor_open_id)` where the salt comes from env `AGENT_LARK_AUDIT_SALT`
   (preferred) or a `0600` persisted salt file `.audit-salt` inside the
@@ -289,10 +313,32 @@ exact percentile formula, and store reconciliation (BLOCK-4)
   each `request_id` contributes at most ONCE to `resolved_count`,
   `applied_count`, and `failed_count` — terminal events are collapsed by
   `request_id` (latest `outcome` wins), so replayed or duplicate receipt
-  events can never inflate counts. `closed_loop_rate =
-  (applied_count + failed_count) / resolved_count`, guarded to `0` when
-  `resolved_count === 0`; with the dedup lock the rate is strictly
-  within `[0, 1]`.
+  events can never inflate counts. See the set formula below (B-03).
+- **`closed_loop_rate` set formula (B-03 lock)** — set-theoretic,
+  mathematically guaranteed within `[0, 1]`:
+
+```
+eligible_resolved_set = { unique request_id | event.decision_resolved
+                                             OR post-resolution terminal
+                                             (decision_applied | decision_failed) }
+resolved_count     = |eligible_resolved_set|        // includes requests that
+                                                    // subsequently applied/failed
+applied_count      = |{ r in eligible_resolved_set | latest outcome of r is applied }|
+failed_count       = |{ r in eligible_resolved_set | latest outcome of r is failed }|
+closed_loop_rate   = resolved_count === 0 ? null
+                     : (applied_count + failed_count) / resolved_count
+```
+
+  Worked truth-table examples (locked expectations):
+
+  | Event sequence for one `request_id` | resolved | applied | failed | rate |
+  |---|---|---|---|---|
+  | `resolved` → `applied` | 1 | 1 | 0 | `1/1 = 1.0` |
+  | `resolved` → `failed` | 1 | 0 | 1 | `1/1 = 1.0` |
+  | `resolved` → duplicate `applied` receipts | 1 | 1 | 0 | `1/1 = 1.0` |
+  | `resolved` only (no receipt) | 1 | 0 | 0 | `0/1 = 0.0` |
+  | `applied` → `failed` conflict (latest wins) | 1 | 0 | 1 | `1/1 = 1.0` |
+  | no events | 0 | 0 | 0 | `null` (zero-denominator guard) |
 - Output shape (locked):
 
 ```js
@@ -398,16 +444,20 @@ The 8 frozen built-in template schemas remain **untouched** (all 8
   `renderDecisionCard` / template compile produces the
   `DecisionRequest`, the orthogonal `allowedApprovers` array is
   validated with the REQ-RA-008 rules and attached onto the request
-  **before** `store.registerAndSupersede` and before card rendering;
+  **before** card rendering and persistence;
 - CLI `--allowed-approvers ou_a,ou_b` — parsed, validated, attached the
   same way on the request path;
-- MCP `send_decision_card` — an optional `allowed_approvers` array on
-  the tool input, attached post-compilation on the template branch and
+- MCP `send_decision_card` — an optional `allowed_approvers` array as ONE
+  additive top-level property on `SEND_DECISION_CARD_SCHEMA` (the other 8
+  existing MCP tool schemas remain unchanged; all 8 frozen built-in
+  template schemas in `skills/agent-lark-ui/references/*.json` remain
+  byte-identical), attached post-compilation on the template branch and
   validated on the raw branch;
-- locked order: **compile template → attach & validate orthogonal
-  `allowed_approvers` → persist in `HitlRequestStore` → render card
-  indicator → enforce fail-closed in `hitl-callback` → audit
-  `unauthorized_attempt`**;
+- locked execution order matching the real `sendDecisionRequest`
+  flow: **compile template → attach & validate orthogonal
+  `allowed_approvers` → render Card 2.0 → send to Feishu (obtain
+  `message_id`) → persist in `HitlRequestStore` → enforce fail-closed
+  in `hitl-callback` → audit `unauthorized_attempt`**;
 - **Supersede semantics (BLOCK-6 lock)**: every new `DecisionRequest`
   revision declares its OWN `allowed_approvers` — a superseding card
   that omits the field does NOT inherit the old card's restrictions
@@ -427,9 +477,11 @@ Provide `src/feed-dedup.mjs` exporting `createFeedDedup` and
   `burstWindowMs >= cooldownMs` is enforced at construction.
 - `decide({ chatId, dedupKey, priority, urgency, subjectId, eventType,
   at })` evaluates in this EXACT order:
-  1. **Priority bypass**: `priority === 'critical' || eventType ===
-     'approval'` → `{ action: 'send', reason: 'priority_bypass',
-     suppressed_count: 0, next_allowed_at: null }` — ALWAYS sends,
+  1. **Priority bypass (B-05 lock)**: whenever ANY of
+     `priority === 'approval' || priority === 'critical' ||
+     urgency === 'critical' || eventType === 'approval'` → `{ action:
+     'send', reason: 'priority_bypass', suppressed_count: 0,
+     next_allowed_at: null }` — ALWAYS sends,
      never suppressed or coalesced. **Locked**: priority-bypassed sends
      do NOT count against the non-priority burst cap (they are human
      decisions; the cap exists for noise, not for them).
@@ -505,13 +557,14 @@ Provide `src/feed-dedup.mjs` exporting `createFeedDedup` and
 - No new runtime dependency; no package version bump inside the feature
   slices (`MCP_SERVER_VERSION` and `package.json` stay `0.7.1` until the
   separate release-prep commit, mirroring `v0.7.1`).
-- **Retention & compaction policy (NB-2)**: outbox terminal entries
-  compact after `OUTBOX_COMPACT_AFTER_MS` (default 24h) with the
-  tombstone fence; the audit log retains terminal events indefinitely
-  (append-only, size-bounded by `AUDIT_MAX_FILE_BYTES = 50_000_000`
-  with rotation to `.1`/`.2` beyond that); feed-guard revision files
-  compact terminal revisions after 24h the same way. Nothing grows
-  unbounded.
+- **Retention & compaction policy (NB-2 / B-03 lock)**: outbox
+  terminal entries compact after `OUTBOX_COMPACT_AFTER_MS` (default 24h)
+  with the tombstone fence; the audit log rotates at
+  `AUDIT_MAX_FILE_BYTES = 50_000_000` (active → `.1`, `.1` → `.2`,
+  older generations pruned) and readers span `[.2, .1, current]` in
+  chronological order; feed-guard revision files retain the active-window
+  snapshot and compact older revisions after 24h behind the same
+  tombstone fence. Nothing grows unbounded.
 - `specs/` excluded from the npm tarball (`npm pack --dry-run --json`
   shows 0 `specs/` entries); leak scan 0 findings.
 - Phase 0 adds exactly the six capsule files under
@@ -525,25 +578,25 @@ Provide `src/feed-dedup.mjs` exporting `createFeedDedup` and
 |---|---|---|
 | AC-01 | Outbox persists via versioned immutable revision files (`o-<hash>-rNNNNNN.json`) published by `wx` temp + `fsync` + `linkSync` CAS; zero lock files; zero `renameSync`; `O_NOFOLLOW` + regular-file + bounded-read hardening on every path | 1 |
 | AC-02 | `enqueueUnique` is idempotent on the canonical SHA-256 tuple identity; webhook and card_patch tuples are kind-separated and never collide (`('req:foo',null)` vs `('req','foo')` distinct) | 1 |
-| AC-03 | `claimNext` increments `attempts` ON CLAIM, publishes `in_flight` with `lease_id` + bumped `generation`; a poison entry crashing mid-delivery every attempt reaches `dead_letter` at `max_attempts` | 1 |
+| AC-03 | `claimNext` increments `attempts` ON CLAIM, publishes `in_flight` with `lease_id` + bumped `generation`, and dead-letters a `pending` entry already at `max_attempts` before claiming; `recover()` dead-letters an expired-lease entry already at `max_attempts`; a 3-consecutive-crash poison entry (never calling `markFailed`) transitions straight to `dead_letter` with zero 4th delivery | 1 |
 | AC-04 | `markDelivered`/`markFailed` are lease-fenced: stale completion is rejected `STALE_LEASE`/`ALREADY_TERMINAL` fail-closed; a slow drainer can never resurrect a delivered/dead-lettered entry | 1 |
 | AC-05 | Compaction publishes a `compacted` tombstone revision via `linkSync` FIRST (concurrent completion aborts cleanly), then unlinks only exact enumerated revisions; expired-lease `in_flight` recovers to `pending` with attempts intact | 1 |
 | AC-06 | Every persisted outbox string field is scrubbed — configured secrets never reach disk in raw form | 1 |
 | AC-07 | Audit log appends one `<= 4KB` JSON line per event with locked top-level fields (`event_ts`, `request_id`, `subject_id`, `execution_id`, `created_at`, `resolved_at`, `reported_at`, `outcome`, `actor_hash`); torn/corrupt lines anywhere are skipped, never crashing; `corrupt_lines_skipped` is surfaced | 1 |
 | AC-08 | Audit events never persist raw `open_id` — `actor_hash` is HMAC-SHA256 keyed from `AGENT_LARK_AUDIT_SALT` or a `0600` persisted salt file; all string fields scrubbed at write | 1 |
-| AC-09 | `computeDecisionMetrics` dedups terminal states per `request_id` (latest outcome wins), so `closed_loop_rate` is strictly within `[0, 1]` with the zero-division guard; percentiles use the exact nearest-rank formula `S[Math.ceil(p*N)-1]` for both p50 and p95; empty samples → `null` | 1 |
+| AC-09 | `computeDecisionMetrics` dedups terminal states per `request_id` using the locked set formula (`eligible_resolved_set` includes resolved-or-later; latest outcome wins per request), so `closed_loop_rate` is mathematically within `[0, 1]` with `null` on zero denominator; percentiles use the exact nearest-rank formula `S[Math.ceil(p*N)-1]` for both p50 and p95; empty samples → `null` | 1 |
 | AC-10 | Callback + bridge integration: webhook failure enqueues `kind:'webhook'` AND keeps rollback-to-`pending` + repaint; card-patch failure enqueues `kind:'card_patch'` with `{ messageId, card, targetState, cardRevision }`; `src/bridge.mjs` wires the real outbox/audit when config keys are set; unconfigured paths create no outbox file and behave as v0.7.1 | 1 |
-| AC-11 | Audit injection covers ALL entrypoints (`createCardActionHandler`, `sendDecisionRequest`, `updateDecisionExecution`, `updateDecisionLifecycle`, CLI, MCP, bridge) with the `<storePath>.audit.jsonl` convention | 1 |
+| AC-11 | Audit persistence is strictly opt-in across ALL entrypoints (`createCardActionHandler`, `sendDecisionRequest`, `updateDecisionExecution`, `updateDecisionLifecycle`, CLI, MCP, bridge) — enabled only by `auditStore` / `auditPath` / `AGENT_LARK_AUDIT_PATH`; omitted means ZERO new audit files on disk (100% v0.7.1 backward compatible, no implicit path derivation) | 1 |
 | AC-12 | `reconcileFromStore` backfills missing terminal events from `HitlRequestStore` (the authoritative source) idempotently; `--metrics --reconcile` and MCP `reconcile:true` use it; closed-loop metrics remain verifiable after an audit crash | 1 |
 | AC-13 | CLI `--outbox-status` / `--metrics` are read-only JSON with exit 0; `--metrics --reconcile` writes only to the audit log; exclusions throw `UsageError` exactly like `--status`; `--dry-run` constructs no stores | 1 |
 | AC-14 | Slice 1 verification: both timezone runs green; leak scan 0; pack 0 `specs/`; doctor exit 0; pre-review 0 violations; registry SHA-256 unchanged; Slice 1 touches no authorization/feed surfaces | 1 |
 | AC-15 | `allowed_approvers` validation matches REQ-RA-008 exactly: `[]` fail-closed `INVALID_REQUEST`, strict `ou_` item pattern, count ≤ 32, deduplicated normalization, omitted field fully backward compatible | 2 |
 | AC-16 | Unauthorized actor (missing or non-member) gets the localized toast with zero HITL-store / card-patch / dedupe / webhook writes and exactly one `unauthorized_attempt` audit append; the check precedes ALL mutations so resolved cards also fail closed | 2 |
 | AC-17 | Card renders the fixed `🔒 限指定审批人操作` indicator and contains no raw `ou_` id anywhere | 2 |
-| AC-18 | Feed guard evaluates in the locked order (priority bypass → canonical key → cooldown → burst cap → send); priority bypass always sends and never counts against the burst cap; `burstWindowMs >= cooldownMs` enforced; canonical keys are NFC + case-sensitive + bounded | 2 |
+| AC-18 | Feed guard evaluates in the locked order (priority bypass → canonical key → cooldown → burst cap → send); priority bypass fires on ANY of `priority:'approval'`, `priority:'critical'`, `urgency:'critical'`, `eventType:'approval'` — always sends, never counts against the burst cap; `burstWindowMs >= cooldownMs` enforced; canonical keys are NFC + case-sensitive + bounded | 2 |
 | AC-19 | Feed guard reservation is atomic across processes (versioned revision CAS); suppression never advances the window; every suppression/coalesce yields `feed_suppressed` + a `FEED_SUPPRESSED`/`FEED_COALESCED` non-blocking `warnings[]` entry surfaced by `src/reply.mjs` and `src/decision-send.mjs` | 2 |
 | AC-20 | `allowed_approvers` attaches orthogonally post-compilation on `sendDecisionRequest`, CLI `--allowed-approvers`, and MCP `send_decision_card`; the 8 frozen template schemas stay untouched; supersede semantics verified (restricted→restricted, explicit change, restricted→omitted reverts to open-chat) | 2 |
-| AC-21 | MCP gains exactly one read-only `get_decision_metrics` tool (with `reconcile`); existing 9 tools keep names and input schemas; the one test deep-equaling the sorted tool list is updated to 10 names — the only intentional expectation-list update | 2 |
+| AC-21 | MCP gains exactly one read-only `get_decision_metrics` tool (with `reconcile`); the 8 other existing MCP tool schemas remain unchanged; `send_decision_card` gains only one additive backward-compatible top-level `allowed_approvers` property; all 8 frozen built-in template schemas (`skills/agent-lark-ui/references/*.json`) remain byte-identical; the one test deep-equaling the sorted tool list is updated to 10 names — the only intentional expectation-list update | 2 |
 | AC-22 | `src/index.mjs` re-exports the new API under distinct names; `README.md`, `docs/protocol.md`, `SKILL.md` (35–50 lines, drift tokens intact), and `CHANGELOG.md [Unreleased]` document the full new surface | 2 |
 | AC-23 | Slice 2 verification: both timezone runs green; leak scan 0; pack 0 `specs/`; doctor exit 0; pre-review 0 violations; registry SHA-256 unchanged; `git diff` lists exactly the Slice 2 write scope | 2 |
 
@@ -573,7 +626,8 @@ Provide `src/feed-dedup.mjs` exporting `createFeedDedup` and
   `src/decision-send.mjs`, `src/reply.mjs`, `src/config.mjs`,
   `src/index.mjs`, `test/outbox-store.test.mjs`,
   `test/outbox-worker.test.mjs`, `test/audit-metrics.test.mjs`,
-  `test/outbox-integration.test.mjs`, `test/bridge.test.mjs`,
+  `test/outbox-integration.test.mjs`, `test/outbox-concurrency.test.mjs`,
+  `test/bridge.test.mjs`, `test/config.test.mjs`,
   `test/reply-card-consistency.test.mjs`, `test/decision-send.test.mjs`.
 - Slice 2: `src/hitl-protocol.mjs`, `src/hitl-card.mjs`,
   `src/hitl-callback.mjs`, `src/feed-dedup.mjs`, `src/mcp-server.mjs`,

@@ -43,6 +43,43 @@ raw `agent_hitl_v1` requests or Card JSON.
   `examples/release-approval-request.json`, and documented all three templates
   in `README.md` / `docs/protocol.md`.
 
+### Built-in collaboration & coordination scene templates with 8-built-in registry (Slice 2)
+
+**Why.** Operators needed pre-built approval cards for information-gathering
+and cross-team resource-allocation decisions — the two most common collaboration
+requests — without hand-assembling raw `agent_hitl_v1` requests or Card JSON,
+and the built-in registry needed collision protection now that more names exist.
+
+**What.**
+
+- Added built-in `info-request` (question, missing context, usage purpose,
+  existing info, default assumption and candidate choices over
+  `choose_option_1` / `choose_option_2` / `reply_in_chat`) and
+  `resource-coordination` (requested resource, owning team, urgency note,
+  impact scope, allocation options comparison table and fallback plan over
+  `approve_allocation` / `propose_alternative` / `defer_allocation`) with
+  frozen `{ name, version: "1.0", description, validate, compile, getSchema }`,
+  structured `MISSING_REQUIRED_EVIDENCE` / `INVALID_TEMPLATE_INPUT`
+  self-healing diagnostics, Card 2.0 safe semantic blocks, and
+  `allow_input: false` by default.
+- Registry now exposes sorted `BUILTIN_TEMPLATE_NAMES` with all eight
+  built-ins (`contract-change`, `execution-blocked`, `info-request`,
+  `pr-review`, `release-approval`, `resource-coordination`,
+  `risk-authorization`, `tech-decision`); external templates still fail
+  closed with `TEMPLATE_NAME_CONFLICT` on any collision with the built-in
+  name space.
+- CLI usage and MCP server guidance list all eight built-ins; `--list-templates`,
+  `--template <name> --schema` and dry-run compile work for the two new
+  templates; MCP `list_decision_templates` descriptors gain the two new
+  `source: builtin` entries.
+- Added runtime-generated drift-locked references
+  (`skills/agent-lark-ui/references/info-request.json`,
+  `resource-coordination.json`) and `SKILL.md` progressive-disclosure sync
+  for eight built-ins, added
+  `examples/info-request-request.json` /
+  `examples/resource-coordination-request.json`, and documented both
+  templates in `README.md` / `docs/protocol.md`.
+
 ## v0.7.0 — 2026-12-18
 
 **Why v0.7.0 exists.** `agent-lark-ui` had one built-in `pr-review` template,

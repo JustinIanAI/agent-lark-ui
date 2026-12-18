@@ -10,7 +10,9 @@ import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
 import {
   compileContractChangeInput,
   compileExecutionBlockedInput,
+  compileInfoRequestInput,
   compileReleaseApprovalInput,
+  compileResourceCoordinationInput,
   compileRiskAuthorizationInput,
   compileTechDecisionInput,
 } from '../src/index.mjs';
@@ -218,7 +220,9 @@ test('scene template examples compile, render and show no secrets/controls', () 
     ['tech-decision-request.json', compileTechDecisionInput],
     ['execution-blocked-request.json', compileExecutionBlockedInput],
     ['release-approval-request.json', compileReleaseApprovalInput],
+    ['resource-coordination-request.json', compileResourceCoordinationInput],
     ['risk-authorization-request.json', compileRiskAuthorizationInput],
+    ['info-request-request.json', compileInfoRequestInput],
   ]) {
     const filePath = path.join(ROOT, 'examples', name);
     const raw = fs.readFileSync(filePath, 'utf8');
@@ -242,6 +246,8 @@ test('agent-lark-send --dry-run --json works against scene template examples', (
     ['execution-blocked', 'req_execution_blocked_example_001'],
     ['release-approval', 'req_release_approval_example_001'],
     ['risk-authorization', 'req_risk_authorization_example_001'],
+    ['resource-coordination', 'req_resource_coordination_example_001'],
+    ['info-request', 'req_info_request_example_001'],
   ]) {
     const result = spawnSync(
       process.execPath,

@@ -199,8 +199,10 @@ agent-lark-send --template pr-review --request examples/pr-review-request.json -
 agent-lark-send --template contract-change --request examples/contract-change-request.json --dry-run --json
 agent-lark-send --template tech-decision --request examples/tech-decision-request.json --dry-run --json
 
-# Compile and preview execution-blocked / risk-authorization / release-approval
+# Compile and preview execution-blocked / info-request / resource-coordination / risk-authorization / release-approval
 agent-lark-send --template execution-blocked --request examples/execution-blocked-request.json --dry-run --json
+agent-lark-send --template info-request --request examples/info-request-request.json --dry-run --json
+agent-lark-send --template resource-coordination --request examples/resource-coordination-request.json --dry-run --json
 agent-lark-send --template risk-authorization --request examples/risk-authorization-request.json --dry-run --json
 agent-lark-send --template release-approval --request examples/release-approval-request.json --dry-run --json
 
@@ -209,6 +211,8 @@ agent-lark-send --template pr-review --schema
 agent-lark-send --template contract-change --schema
 agent-lark-send --template tech-decision --schema
 agent-lark-send --template execution-blocked --schema
+agent-lark-send --template info-request --schema
+agent-lark-send --template resource-coordination --schema
 agent-lark-send --template risk-authorization --schema
 agent-lark-send --template release-approval --schema
 
@@ -239,6 +243,16 @@ compile, getSchema }` and compile to safe semantic `blocks[]` plus a
   stage, root cause, attempted recovery steps and an unblock options comparison
   table; defaults to `retry_execution` / `switch_approach` / `escalate_manual` /
   `abort_operation` and `allow_input: false`.
+- `risk-authorization` — Risk Authorization approval for high-impact production
+  operations (risk level, blast radius, rollback plan, compliance); defaults to
+  `approve_scoped` / `deny_operation` / `defer_decision` and `allow_input: false`.
+- `info-request` — Info Request approval for information gathering (question,
+  missing context, usage purpose, existing info and candidate choices); defaults to
+  `choose_option_1` / `choose_option_2` / `reply_in_chat` and `allow_input: false`.
+- `resource-coordination` — Resource Coordination approval with requested
+  resource, owning team, urgency note and allocation options comparison table
+  (pros/cons/risk); defaults to `approve_allocation` / `propose_alternative` /
+  `defer_allocation` and `allow_input: false`.
 - `risk-authorization` — Risk Authorization approval for high-impact production
   operations (risk level, blast radius, rollback plan, compliance); defaults to
   `approve_scoped` / `deny_operation` / `defer_decision` and `allow_input: false`.

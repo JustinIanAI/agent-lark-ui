@@ -13,6 +13,8 @@ import { executionBlockedTemplate } from './execution-blocked.mjs';
 import { prReviewTemplate } from './pr-review.mjs';
 import { releaseApprovalTemplate } from './release-approval.mjs';
 import { riskAuthorizationTemplate } from './risk-authorization.mjs';
+import { infoRequestTemplate } from './info-request.mjs';
+import { resourceCoordinationTemplate } from './resource-coordination.mjs';
 import {
   normalizeTemplateSecrets,
   sanitizeTemplateDiagnostic,
@@ -26,8 +28,10 @@ export const TEMPLATE_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const BUILTIN_TEMPLATE_NAMES = Object.freeze([
   'contract-change',
   'execution-blocked',
+  'info-request',
   'pr-review',
   'release-approval',
+  'resource-coordination',
   'risk-authorization',
   'tech-decision',
 ]);
@@ -571,3 +575,5 @@ registerTemplate(techDecisionTemplate);
 registerTemplate(executionBlockedTemplate);
 registerTemplate(releaseApprovalTemplate);
 registerTemplate(riskAuthorizationTemplate);
+registerTemplate(infoRequestTemplate);
+registerTemplate(resourceCoordinationTemplate);

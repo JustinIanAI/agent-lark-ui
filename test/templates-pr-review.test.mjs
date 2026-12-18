@@ -56,7 +56,7 @@ function baseInput(overrides = {}) {
 }
 
 test('template registry exposes built-in pr-review and supports custom templates', () => {
-  assert.deepEqual(listTemplates(), ['contract-change', 'execution-blocked', 'pr-review', 'release-approval', 'risk-authorization', 'tech-decision']);
+  assert.deepEqual(listTemplates(), ['contract-change', 'execution-blocked', 'info-request', 'pr-review', 'release-approval', 'resource-coordination', 'risk-authorization', 'tech-decision']);
   assert.equal(getTemplate('pr-review').name, prReviewTemplate.name);
   assert.notEqual(getTemplate('pr-review').compile, prReviewTemplate.compile);
   assert.equal(Object.isFrozen(getTemplate('pr-review').compile), true);

@@ -393,8 +393,16 @@ test('parseReplyArgs supports --title, --template and --dry-run with fail-closed
       /--template must be one of/,
     ],
     [
-      ['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--template', 'green'],
-      /--template requires --title/,
+      ['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--no-header', '--title', 'Demo'],
+      /--no-header/,
+    ],
+    [
+      ['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--no-header', '--template', 'green'],
+      /--no-header/,
+    ],
+    [
+      ['--chat-id', 'oc_x', '--text', 'x', '--format', 'text', '--no-header'],
+      /--no-header is only supported with --format card/,
     ],
     [
       ['--chat-id', 'oc_x', '--text', 'x', '--title', 'Demo'],
@@ -440,6 +448,13 @@ test('parseReplyArgs supports --title, --template and --dry-run with fail-closed
       `argv=${JSON.stringify(argv)}`,
     );
   }
+
+  // --template without --title is allowed: a leading heading may be auto-promoted.
+  const promotedTemplate = parseReplyArgs([
+    '--chat-id', 'oc_x', '--text', '# Heading', '--format', 'card', '--template', 'green',
+  ]);
+  assert.equal(promotedTemplate.template, 'green');
+  assert.equal(promotedTemplate.title, undefined);
 });
 
 test('deliverReply sends Card 2.0 with header and multi-chunk title suffix', async () => {
@@ -480,18 +495,28 @@ test('deliverReply sends Card 2.0 with header and multi-chunk title suffix', asy
     ['Report (1/3)', 'Report (2/3)', 'Report (3/3)'],
   );
 
+  // Strategy B default: untitled card succeeds via the never-block fallback.
   const untitled = mockClient();
-  await deliverReply({
+  const untitledResult = await deliverReply({
     client: untitled.client,
     target: { type: 'message', id: 'om_target' },
     text: 'aaaa\nbbbb',
     format: 'card',
     maxChars: 4,
   });
+  assert.deepEqual(untitledResult.warnings.map((w) => w.code), [
+    'IMPLICIT_TITLE_FALLBACK',
+  ]);
+  assert.equal(untitled.calls.length, 2);
+  // Strategy B never blocks: each chunk derives its own fallback title,
+  // and multi-chunk titles keep the existing (i/N) suffix behavior.
+  // Each chunk's own first line is derived as its fallback title.
+  assert.deepEqual(
+    untitled.calls.map((call) => JSON.parse(call.params.data.content).header.title.content),
+    ['aaaa (1/2)', 'aaaa (2/2)'],
+  );
   for (const call of untitled.calls) {
-    const card = JSON.parse(call.params.data.content);
-    assert.equal('header' in card, false);
-    assert.equal(card.schema, '2.0');
+    assert.equal(JSON.parse(call.params.data.content).schema, '2.0');
   }
 });
 

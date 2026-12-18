@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { performance } from 'node:perf_hooks';
 
 import { createCardActionHandler } from '../src/hitl-callback.mjs';
 import { createLogger } from '../src/logger.mjs';
@@ -132,7 +131,14 @@ function cardActionEvent({
 
 function setup(
   t,
-  { configOverrides = {}, requestOverrides = {}, forwardImpl, patchImpl } = {},
+  {
+    configOverrides = {},
+    requestOverrides = {},
+    forwardImpl,
+    patchImpl,
+    processingLeaseMs,
+    now,
+  } = {},
 ) {
   const { store, request } = seedStore(t, requestOverrides);
   const { lines, logger } = captureLogger();
@@ -166,7 +172,8 @@ function setup(
         patched.push(args);
       }),
     logger,
-    now: () => '2026-12-15T14:32:05.000Z',
+    now: now ?? (() => '2026-12-15T14:32:05.000Z'),
+    ...(processingLeaseMs !== undefined ? { processingLeaseMs } : {}),
   });
   return { handler, store, request, forwarded, forwardedContexts, patched, lines, logger, dedupeKeys };
 }
@@ -174,14 +181,21 @@ function setup(
 function deferred() {
   let resolve;
   let reject;
+  let settled = false;
   const promise = new Promise((res, rej) => {
-    resolve = res;
-    reject = rej;
+    resolve = (value) => {
+      settled = true;
+      res(value);
+    };
+    reject = (error) => {
+      settled = true;
+      rej(error);
+    };
   });
-  return { promise, resolve, reject };
+  return { promise, resolve, reject, get settled() { return settled; } };
 }
 
-test('fast-ACK: a 5s webhook returns a locked processing card in <200ms', async (t) => {
+test('fast-ACK: a slow webhook still gets a locked processing card before the webhook finishes', async (t) => {
   const gate = deferred();
   const forwarded = [];
   const patched = [];
@@ -193,46 +207,70 @@ test('fast-ACK: a 5s webhook returns a locked processing card in <200ms', async 
     patchImpl: async (args) => {
       patched.push(args);
     },
+    processingLeaseMs: 120_000,
+    now: () => new Date('2026-12-15T14:32:05.000Z'),
   });
 
-  const started = performance.now();
-  const response = await handler(cardActionEvent());
-  const elapsed = performance.now() - started;
+  let response;
+  let responseSettled = false;
+  try {
+    // Do NOT await the handler here: racing it against a deterministic
+    // setImmediate barrier proves the fast-ACK resolves without ever
+    // awaiting the pending webhook (zero wall-clock assertion).
+    handler(cardActionEvent()).then((value) => {
+      response = value;
+      responseSettled = true;
+    });
 
-  assert.ok(elapsed < 200, `sync ACK took ${elapsed.toFixed(1)}ms (must be <200ms)`);
-  assertStrictFeishuResponse(response);
-  assert.equal(response.toast.type, 'info');
-  assert.match(response.toast.content, /正在同步至 Agent/);
-  assert.equal(hasInteractive(response.card.data), false);
-  assert.match(JSON.stringify(response.card.data), /⏳ 已提交：方案 B/);
-  assert.equal(forwarded.length, 1);
-  assert.equal(store.get('req_choice_1').status, 'processing');
-  assert.equal(patched.length, 0);
+    // Barrier: every microtask and one macrotask tick. If the handler had
+    // awaited the slow webhook, responseSettled would still be false here.
+    await new Promise((resolve) => setImmediate(resolve));
 
-  // A second click while the webhook is still in flight must not re-deliver.
-  const second = await handler(cardActionEvent({ eventId: 'evt_second_click' }));
-  assertStrictFeishuResponse(second);
-  assert.equal(second.toast.type, 'info');
-  assert.match(second.toast.content, /正在处理中|请勿重复点击/);
-  assert.equal(hasInteractive(second.card.data), false);
-  assert.equal(forwarded.length, 1);
+    // Deterministic proof (no wall-clock race): the handler's response was
+    // delivered while the webhook forward is still pending.
+    const callbackResolvedBeforeWebhookFinished =
+      responseSettled === true && gate.settled === false;
+    assert.equal(callbackResolvedBeforeWebhookFinished, true);
+    assertStrictFeishuResponse(response);
+    assert.equal(response.toast.type, 'info');
+    assert.match(response.toast.content, /正在同步至 Agent/);
+    assert.equal(hasInteractive(response.card.data), false);
+    assert.match(JSON.stringify(response.card.data), /⏳ 已提交：方案 B/);
+    assert.equal(forwarded.length, 1);
+    assert.equal(store.get('req_choice_1').status, 'processing');
+    assert.equal(patched.length, 0);
 
-  gate.resolve({ ok: true });
-  await handler.waitForIdle();
+    // A second click while the webhook is still in flight must not re-deliver.
+    const second = await handler(cardActionEvent({ eventId: 'evt_second_click' }));
+    assertStrictFeishuResponse(second);
+    assert.equal(second.toast.type, 'info');
+    assert.match(second.toast.content, /正在处理中|请勿重复点击/);
+    assert.equal(hasInteractive(second.card.data), false);
+    assert.equal(forwarded.length, 1);
 
-  const record = store.get('req_choice_1');
-  assert.equal(record.status, 'resolved');
-  assert.equal(record.resolution.choice_id, 'plan_b');
-  assert.equal(record.resolution.choice_label, '方案 B');
-  assert.equal(record.resolution.operator_id, 'ou_owner');
-  assert.equal(record.resolution.event_id, 'evt_card_action_1');
-  assert.equal(record.resolution.resolved_at, '2026-12-15T14:32:05.000Z');
+    gate.resolve({ ok: true });
+    await handler.waitForIdle();
 
-  assert.equal(patched.length, 1);
-  assert.equal(patched[0].messageId, 'om_card_1');
-  assert.equal(patched[0].card.schema, '2.0');
-  assert.equal(hasInteractive(patched[0].card), false);
-  assert.match(JSON.stringify(patched[0].card), /✅ 已选择：方案 B/);
+    const record = store.get('req_choice_1');
+    assert.equal(record.status, 'resolved');
+    assert.equal(record.resolution.choice_id, 'plan_b');
+    assert.equal(record.resolution.choice_label, '方案 B');
+    assert.equal(record.resolution.operator_id, 'ou_owner');
+    assert.equal(record.resolution.event_id, 'evt_card_action_1');
+    assert.equal(record.resolution.resolved_at, '2026-12-15T14:32:05.000Z');
+
+    assert.equal(patched.length, 1);
+    assert.equal(patched[0].messageId, 'om_card_1');
+    assert.equal(patched[0].card.schema, '2.0');
+    assert.equal(hasInteractive(patched[0].card), false);
+    assert.match(JSON.stringify(patched[0].card), /✅ 已选择：方案 B/);
+  } finally {
+    // Fail-fast guard wrapping the ENTIRE gate lifetime: even a failing
+    // assertion above always resolves the gate cleanly, so a regression
+    // that awaits the webhook fails promptly instead of hanging until the
+    // test runner timeout.
+    if (gate.settled === false) gate.resolve({ ok: true });
+  }
 });
 
 test('fast-ACK payload carries every agent_hitl_v1 field and passes message context', async (t) => {

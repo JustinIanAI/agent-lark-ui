@@ -417,25 +417,48 @@ without changing existing behavior.
 ### `agent-lark-reply` — send or reply with text / Card 2.0 Markdown
 
 ```sh
-# Card 2.0 reply with an optional header, auto pipe-table rendering and --- rules
+# Card 2.0 reply: a leading "# 周报" heading is auto-promoted into the header
 agent-lark-reply --message-id om_example_msg_001 \
   --text-file examples/reply-card2-markdown.md \
-  --format card --title "发布周报" --template blue --json
+  --format card --template blue --json
 
 # Inspect the rendered Card 2.0 payload JSON without .env or network access
 agent-lark-reply --chat-id oc_example_chat_001 \
   --format card --title "Demo" \
   --text-file examples/reply-card2-markdown.md --dry-run --json
 
+# A genuinely headerless Card 2.0 (explicit opt-out)
+agent-lark-reply --chat-id oc_example_chat_001 \
+  --format card --no-header --text "plain body" --dry-run --json
+
 printf 'deploy finished' | agent-lark-reply --chat-id oc_example_chat_001 --text-file -
 ```
 
 Options: `--message-id <om_...>` or `--chat-id <oc_...>` (optional with
 `--dry-run`), `--text` or `--text-file <path|->`, `--format <text|card>`,
-`--title <string>`, `--template <color>`, `--env-file`, `--no-reaction`,
-`--done-emoji <type|none>`, `--dry-run`, `--json`, `--help`. Oversized text is
-chunked safely on line boundaries; a titled multi-chunk card appends `(1/N)` to
-each chunk's header.
+`--title <string>`, `--template <color>`, `--no-header`, `--strict`,
+`--env-file`, `--no-reaction`, `--done-emoji <type|none>`, `--dry-run`,
+`--json`, `--help`. Oversized text is chunked safely on line boundaries; a
+titled multi-chunk card appends `(1/N)` to each chunk's header.
+
+`--format card` never silently degrades to a headerless card and never blocks a
+real reply: without `--title`, a leading `#`/`##`/`###` heading is auto-promoted
+into `header.title` (and stripped from the body whenever body content remains;
+for heading-only messages the original heading line is kept as body text so
+the card always has a non-empty body), `--no-header` explicitly opts out, and
+otherwise (Strategy B never-block fallback) a fallback header title is derived
+from the first prose line so delivery succeeds — the result carries a
+structured `warnings: [{ code: 'IMPLICIT_TITLE_FALLBACK', ... }]` (printed as a
+non-fatal `[warn]` line on stderr) so the calling Agent learns what happened and
+can fix its reply habits. The fallback title comes from that first prose line
+(UTF-16-safe truncated to ≤ 40 units with `…`); when the first line is inside a
+fenced code block or yields empty after stripping, `AGENT_LARK_DEFAULT_TITLE`
+(default `通知`, resolved from `--env-file` / `AGENT_ENV_FILE` / the package
+root `.env` in that precedence; a non-empty process environment value
+overrides the file) is used instead. Pass `--strict` to
+restore the old fail-closed `MISSING_CARD_TITLE` contract (rejects `--format
+text` / `--no-header`). `AGENT_LARK_DEFAULT_TITLE` is documented in the
+Configuration table below.
 
 **Reaction lifecycle** (v0.5.0): when replying to a specific message
 (`--message-id`) live, after the reply succeeds the CLI removes the bot's own
@@ -691,6 +714,7 @@ Set `AGENT_WEBHOOK_FORMAT`:
 | `FEISHU_DONE_EMOJI` / `AGENT_DONE_EMOJI` | Completion reaction after a `--message-id` reply (default `DONE`; `none`/`off`/`false` disables). |
 | `AGENT_TARGET_LABEL` | Target label on processing / retry cards (default `Agent`). |
 | `AGENT_LARK_TIMEZONE` | Optional IANA timezone for timestamps displayed on decision cards (e.g. `Asia/Shanghai`); defaults to the host local timezone. Persisted store timestamps stay UTC ISO-8601; invalid values fall back to host local time. |
+| `AGENT_LARK_DEFAULT_TITLE` | Fallback Card 2.0 header title for `agent-lark-reply --format card` replies that have neither `--title` nor a leading heading (default `通知`); an invalid value falls through to `通知`.
 | `AGENT_HITL_STORE` | Decision store path (default `.runtime/hitl-requests.json`). |
 | `AGENT_MEDIA_ENABLED` | Download inbound message images (default `true`). |
 | `AGENT_MEDIA_DIR` | Media cache directory (default `.runtime/media`). |

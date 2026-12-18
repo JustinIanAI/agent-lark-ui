@@ -233,6 +233,7 @@ export {
   buildCardContent,
   buildTextContent,
   parseMarkdownSegments,
+  extractLeadingCardHeading,
   parseReplyArgs,
   REPLY_USAGE,
   REPLY_HEADER_TEMPLATES,

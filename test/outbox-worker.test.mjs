@@ -248,3 +248,50 @@ test('B1: worker backoff config governs store markFailed next_attempt_at', async
   assert.ok(entry, 'expected a pending entry after failure');
   assert.equal(entry.next_attempt_at, NOW_ISO);
 });
+
+// ============================================================
+// R2 regression tests (Codex Round 2 residual blockers)
+// ============================================================
+
+test('R2-B1: worker passes entry.generation on markDelivered and markFailed', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'outbox.json');
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+  store.enqueueUnique('webhook', { request_id: 'r2gen', execution_id: null });
+
+  const markDeliveredCalls = [];
+  const markFailedCalls = [];
+  const realMarkDelivered = store.markDelivered.bind(store);
+  store.markDelivered = (outboxId, leaseId, opts) => {
+    markDeliveredCalls.push(opts);
+    return realMarkDelivered(outboxId, leaseId, opts);
+  };
+  const realMarkFailed = store.markFailed.bind(store);
+  store.markFailed = (outboxId, leaseId, error, opts) => {
+    markFailedCalls.push(opts);
+    return realMarkFailed(outboxId, leaseId, error, opts);
+  };
+
+  let succeed = false;
+  let clockMs = NOW_MS;
+  const worker = createOutboxWorker({
+    store,
+    now: () => new Date(clockMs).toISOString(),
+    deliver: async () => (succeed ? { ok: true } : { ok: false, error: 'boom' }),
+  });
+  // First drain fails (markFailed with generation 1); advance the clock
+  // past the backoff so the second drain claims and succeeds.
+  await worker.drainAll();
+  clockMs += 60_000;
+  succeed = true;
+  await worker.drainAll();
+
+  assert.equal(markFailedCalls.length, 1);
+  assert.equal(markFailedCalls[0].generation, 1, 'markFailed must pass entry.generation');
+  assert.equal(typeof markFailedCalls[0].now, 'string');
+  assert.equal(markFailedCalls[0].baseBackoffMs, 1000);
+  assert.equal(markFailedCalls[0].maxBackoffMs, 60_000);
+  assert.equal(markDeliveredCalls.length, 1);
+  assert.equal(markDeliveredCalls[0].generation, 1, 'markDelivered must pass entry.generation');
+});

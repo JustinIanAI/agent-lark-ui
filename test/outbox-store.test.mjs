@@ -10,6 +10,7 @@ import {
   OutboxStoreError,
   OUTBOX_MAX_ENTRY_BYTES,
   OUTBOX_COMPACT_AFTER_MS,
+  ORPHAN_TMP_MAX_AGE_MS,
 } from '../src/outbox-store.mjs';
 
 const NOW_ISO = '2026-12-18T00:00:00.000Z';
@@ -457,7 +458,12 @@ test('B7: orphan .tmp-* files are cleaned up on recover()', async (t) => {
   store.enqueueUnique('webhook', { request_id: 'b7b', execution_id: null });
 
   const storeDir = `${file}.d`;
-  fs.writeFileSync(path.join(storeDir, '.tmp-9999-orphan.json'), '{}');
+  const orphan = path.join(storeDir, '.tmp-9999-orphan.json');
+  fs.writeFileSync(orphan, '{}', { flag: 'wx' });
+  // Age the orphan beyond the 10-minute gate (relative to the injected
+  // clock NOW_ISO) so recover() removes it.
+  const old = new Date(NOW_MS - ORPHAN_TMP_MAX_AGE_MS - 60_000);
+  fs.utimesSync(orphan, old, old);
   store.recover(NOW_ISO);
   const names = fs.readdirSync(storeDir);
   assert.ok(!names.some((n) => n.startsWith('.tmp-')), 'orphan temp files must be cleaned');
@@ -477,4 +483,98 @@ test('B7: symlink entry is rejected and counted as corrupt', async (t) => {
   // Re-register the symlink under a valid entry name so status() sees it.
   const stat = store.status();
   assert.ok(stat.corrupt >= 1, 'symlink must count as corrupt');
+});
+
+// ============================================================
+// R2 regression tests (Codex Round 2 residual blockers)
+// ============================================================
+
+test('R2-B1: worker maxAttempts is honored — effective bound = min(entry, worker)', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  const file = outboxFile(t);
+  // DEFAULT store bound (8): the worker's maxAttempts:1 must tighten it.
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+  store.enqueueUnique('webhook', { request_id: 'r2b1', execution_id: null });
+
+  const worker = createOutboxWorker({
+    store,
+    now: () => NOW_ISO,
+    maxAttempts: 1,
+    deliver: async () => ({ ok: false, error: 'boom' }),
+  });
+  await worker.drainAll();
+  const status = store.status();
+  assert.equal(status.dead_letter, 1, 'worker maxAttempts:1 must dead-letter on the 1st failure');
+  assert.equal(status.pending, 0);
+  // A later drain claims nothing.
+  const second = await worker.drainAll();
+  assert.equal(second.claimed, 0);
+});
+
+test('R2-B1: entry.identity survives claimNext, markFailed, recover, markDelivered', async (t) => {
+  const dir = tmpDir(t);
+  const file = outboxFile(t);
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+  const enqueued = store.enqueueUnique('card_patch', {
+    request_id: 'req_id',
+    message_id: 'om_1',
+    target_state: 'resolved',
+    card_revision: 'rev9',
+  });
+  assert.ok(enqueued.identity);
+
+  const claimed = store.claimNext(NOW_ISO);
+  assert.ok(claimed);
+  assert.deepEqual(claimed.identity, enqueued.identity, 'identity must survive claimNext');
+
+  const failed = store.markFailed(claimed.outbox_id, claimed.lease_id, 'boom');
+  assert.deepEqual(failed.identity, enqueued.identity, 'identity must survive markFailed');
+
+  const recovered = store.reclaimExpiredLease(claimed.outbox_id, NOW_MS + 999_999);
+  assert.deepEqual(recovered.identity, enqueued.identity, 'identity must survive reclaim');
+
+  const claimed2 = store.claimNext(new Date(NOW_MS + 999_999).toISOString());
+  assert.ok(claimed2);
+  assert.deepEqual(claimed2.identity, enqueued.identity, 'identity must survive re-claim');
+
+  const delivered = store.markDelivered(claimed2.outbox_id, claimed2.lease_id);
+  assert.deepEqual(delivered.identity, enqueued.identity, 'identity must survive markDelivered');
+});
+
+test('R2-B5: card_patch target_state "expired" is a valid enqueue identity', async (t) => {
+  const dir = tmpDir(t);
+  const file = outboxFile(t);
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+  const entry = store.enqueueUnique('card_patch', {
+    request_id: 'req_exp',
+    message_id: 'om_9',
+    target_state: 'expired',
+    card_revision: 'rev1',
+  });
+  assert.equal(entry.kind, 'card_patch');
+  assert.equal(entry.identity.target_state, 'expired');
+  assert.equal(store.status().pending, 1);
+});
+
+test('R2-B7: recover() preserves fresh .tmp-* files and deletes stale ones (10min age gate)', async (t) => {
+  const dir = tmpDir(t);
+  const file = outboxFile(t);
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+  store.enqueueUnique('webhook', { request_id: 'r2b7', execution_id: null });
+
+  const storeDir = `${file}.d`;
+  const fresh = path.join(storeDir, '.tmp-active.json');
+  const stale = path.join(storeDir, '.tmp-old.json');
+  // Stale: 11 minutes old relative to the injected clock NOW_ISO. Fresh:
+  // created "now" (the injected clock).
+  fs.writeFileSync(stale, '{}', { flag: 'wx' });
+  fs.writeFileSync(fresh, '{}', { flag: 'wx' });
+  const elevenMinAgo = new Date(NOW_MS - 11 * 60_000);
+  fs.utimesSync(stale, elevenMinAgo, elevenMinAgo);
+
+  store.recover(NOW_ISO);
+
+  assert.ok(fs.existsSync(fresh), 'fresh .tmp-* (age < 10 min) must be preserved');
+  assert.ok(!fs.existsSync(stale), 'stale .tmp-* (age > 10 min) must be deleted');
 });

@@ -599,3 +599,162 @@ test('B6: AGENT_OUTBOX_PATH env is respected for outbox path resolution', async 
   const parsed = JSON.parse(stdout.join(''));
   assert.equal(parsed.pending, 1);
 });
+
+// ============================================================
+// R2 regression tests (Codex Round 2 residual blockers B5, B6)
+// ============================================================
+
+test('R2-B5: store wired with auditLog emits outbox_enqueued with real top-level request_id', async (t) => {
+  const dir = tmpDir(t);
+  const outboxPath = path.join(dir, 'outbox.json');
+  const auditPath = path.join(dir, 'audit.jsonl');
+  const auditLog = createAuditLog({ filePath: auditPath, now: () => NOW_ISO });
+  const wired = createOutboxStore({
+    filePath: outboxPath,
+    now: () => NOW_ISO,
+    auditLog,
+  });
+  wired.enqueueUnique('webhook', { request_id: 'r2wired', execution_id: null });
+
+  const events = auditLog.readEvents();
+  const enqueued = events.find((e) => e.event === 'outbox_enqueued');
+  assert.ok(enqueued, 'expected outbox_enqueued');
+  assert.equal(enqueued.request_id, 'r2wired', 'top-level request_id must be the real id, never null');
+});
+
+test('R2-B5: temporary markFailed -> pending emits NO terminal audit event', async (t) => {
+  const dir = tmpDir(t);
+  const outboxPath = path.join(dir, 'outbox.json');
+  const auditPath = path.join(dir, 'audit.jsonl');
+  const auditLog = createAuditLog({ filePath: auditPath, now: () => NOW_ISO });
+  const store = createOutboxStore({
+    filePath: outboxPath,
+    now: () => NOW_ISO,
+    auditLog,
+  });
+  store.enqueueUnique('webhook', { request_id: 'r2temp', execution_id: null });
+  const claimed = store.claimNext(NOW_ISO);
+  assert.ok(claimed);
+  const failed = store.markFailed(claimed.outbox_id, claimed.lease_id, 'transient');
+  assert.equal(failed.state, 'pending');
+
+  const events = auditLog.readEvents();
+  assert.ok(!events.some((e) => e.event === 'outbox_dead_letter'), 'retry must not emit dead_letter');
+  assert.ok(!events.some((e) => e.event === 'outbox_delivered'), 'retry must not emit delivered');
+  const enqueued = events.find((e) => e.event === 'outbox_enqueued');
+  assert.equal(enqueued.request_id, 'r2temp');
+});
+
+test('R2-B6: --outbox-drain --dry-run creates ZERO new files/revisions', async (t) => {
+  const { main } = await import('../src/decision-send.mjs');
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'hitl.json');
+  const outboxPath = path.join(dir, 'outbox.json');
+  const outboxStore = createOutboxStore({ filePath: outboxPath, now: () => NOW_ISO });
+  outboxStore.enqueueUnique('webhook', { request_id: 'drydrain', execution_id: null });
+  const storeDir = `${outboxPath}.d`;
+  const beforeFiles = fs.readdirSync(storeDir);
+
+  const env = { ...process.env, AGENT_OUTBOX_PATH: outboxPath, AGENT_WEBHOOK_URL: '' };
+  const stdoutCapture = [];
+  const code = await main(['--outbox-drain', '--dry-run', '--store', storePath, '--json'], {
+    stdout: { write: (s) => stdoutCapture.push(s) },
+    stderr: { write: () => {} },
+    env,
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(fs.readdirSync(storeDir), beforeFiles, 'drain --dry-run must write nothing');
+  const status = outboxStore.status();
+  assert.equal(status.pending, 1, 'entry must remain pending');
+  assert.equal(status.delivered, 0);
+  assert.equal(status.dead_letter, 0);
+});
+
+test('R2-B6: --outbox-drain delivers card_patch via an injectable Feishu client', async (t) => {
+  const { main } = await import('../src/decision-send.mjs');
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'hitl.json');
+  const outboxPath = path.join(dir, 'outbox.json');
+  const outboxStore = createOutboxStore({ filePath: outboxPath, now: () => NOW_ISO });
+  outboxStore.enqueueUnique('card_patch', {
+    request_id: 'r2cp',
+    message_id: 'om_cp',
+    target_state: 'resolved',
+    card_revision: 'rev1',
+    payload: { messageId: 'om_cp', card: { request_id: 'r2cp' }, targetState: 'resolved', cardRevision: 'rev1' },
+  });
+
+  const patchCalls = [];
+  const fakeClient = {
+    im: {
+      message: {
+        patch: async ({ path: p, data }) => {
+          patchCalls.push({ path: p, data });
+          return { code: 0 };
+        },
+      },
+    },
+  };
+  const env = {
+    ...process.env,
+    AGENT_OUTBOX_PATH: outboxPath,
+    AGENT_WEBHOOK_URL: '',
+    LARK_APP_ID: 'cli_test',
+    LARK_APP_SECRET: 'sec_test',
+  };
+  const stdout = [];
+  const code = await main(['--outbox-drain', '--store', storePath, '--json'], {
+    stdout: { write: (s) => stdout.push(s) },
+    stderr: { write: () => {} },
+    env,
+    feishuClient: fakeClient,
+  });
+  assert.equal(code, 0);
+  assert.equal(patchCalls.length, 1, 'Feishu im.message.patch must be called once');
+  assert.equal(patchCalls[0].path.message_id, 'om_cp');
+  assert.equal(outboxStore.status().delivered, 1, 'card_patch must transition to delivered');
+});
+
+test('R2-B6: webhook drain forwards idempotencyKey hitl:<request_id>', async (t) => {
+  const { main } = await import('../src/decision-send.mjs');
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'hitl.json');
+  const outboxPath = path.join(dir, 'outbox.json');
+  const outboxStore = createOutboxStore({ filePath: outboxPath, now: () => NOW_ISO });
+  outboxStore.enqueueUnique('webhook', {
+    request_id: 'r2idem',
+    execution_id: null,
+    payload: { hello: 'world' },
+  });
+
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      seen.push({ url: req.url, headers: req.headers, body });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const env = {
+    ...process.env,
+    AGENT_OUTBOX_PATH: outboxPath,
+    AGENT_WEBHOOK_URL: `http://127.0.0.1:${port}/hook`,
+  };
+  try {
+    const code = await main(['--outbox-drain', '--store', storePath, '--json'], {
+      stdout: { write: () => {} },
+      stderr: { write: () => {} },
+      env,
+    });
+    assert.equal(code, 0);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].headers['idempotency-key'], 'hitl:r2idem');
+    assert.equal(outboxStore.status().delivered, 1);
+  } finally {
+    server.close();
+  }
+});

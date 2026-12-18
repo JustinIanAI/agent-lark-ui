@@ -801,7 +801,7 @@ function collectServiceSecrets(env, config, extra = []) {
  * missing endpoint/credentials or a failed call returns { ok: false, error }
  * so the worker records failure (markFailed -> retry / dead-letter).
  */
-function makeRealDeliver(env, config = null) {
+function makeRealDeliver(env, config = null, feishuClient = null) {
   const webhookUrl =
     (typeof env?.AGENT_WEBHOOK_URL === 'string' && env.AGENT_WEBHOOK_URL.trim() !== ''
       ? env.AGENT_WEBHOOK_URL.trim()
@@ -815,11 +815,14 @@ function makeRealDeliver(env, config = null) {
       }
       const { forwardWebhook } = await import('./adapters/webhook.mjs');
       try {
+        const requestId = entry.identity?.request_id ?? entry.payload?.request_id ?? null;
         const result = await forwardWebhook({
           url: webhookUrl,
           payload: entry.payload ?? {},
           format: 'generic',
           timeoutMs: 15_000,
+          // R2-B6: restore the stable webhook idempotency key.
+          idempotencyKey: requestId ? `hitl:${requestId}` : undefined,
         });
         // forwardWebhook resolves with { status, body } on HTTP success and
         // throws on failure; both are genuine delivery outcomes.
@@ -835,17 +838,39 @@ function makeRealDeliver(env, config = null) {
     if (entry.kind === 'card_patch') {
       const appId = env?.LARK_APP_ID ?? env?.FEISHU_APP_ID ?? config?.appId ?? '';
       const appSecret = env?.LARK_APP_SECRET ?? env?.FEISHU_APP_SECRET ?? config?.appSecret ?? '';
-      if (!appId || !appSecret) {
-        return { ok: false, error: 'Feishu credentials missing (LARK_APP_ID / LARK_APP_SECRET)' };
-      }
       const { messageId, card } = entry.payload ?? {};
       if (!messageId || !card) {
         return { ok: false, error: 'card_patch payload missing messageId/card' };
       }
-      // B6: card_patch delivery requires the Feishu client built from
-      // credentials; without an injectable client the CLI cannot deliver
-      // (fail cleanly, never fake success).
-      return { ok: false, error: 'card_patch delivery requires the Feishu client (not available in CLI drain mode)' };
+      // R2-B6: real Feishu im.message.patch delivery. An injectable
+      // client (io.feishuClient) wins for tests; otherwise build the SDK
+      // client from loaded credentials. Never fake { ok: false } when
+      // credentials exist — attempt the real patch.
+      let client = feishuClient;
+      if (!client) {
+        if (!appId || !appSecret) {
+          return { ok: false, error: 'Feishu credentials missing (LARK_APP_ID / LARK_APP_SECRET)' };
+        }
+        try {
+          const { loadSdk, createFeishuClient } = await import('./sdk.mjs');
+          const sdk = await loadSdk();
+          client = createFeishuClient(sdk, { appId, appSecret, logLevel: 'none' });
+        } catch (error) {
+          return { ok: false, error: error?.message ?? String(error) };
+        }
+      }
+      try {
+        const response = await client.im.message.patch({
+          path: { message_id: messageId },
+          data: { content: JSON.stringify(card) },
+        });
+        if (response && typeof response.code === 'number' && response.code !== 0) {
+          return { ok: false, error: `message patch API returned code ${response.code}` };
+        }
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: error?.message ?? String(error) };
+      }
     }
     return { ok: false, error: `unknown outbox kind: ${entry.kind}` };
   };
@@ -1607,8 +1632,9 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         ? env.AGENT_LARK_AUDIT_PATH
         : config?.auditPath ?? null);
 
-    // B6: --dry-run short-circuits BEFORE any store/salt/network write.
-    if (options.dryRun && !options.outboxDrain) {
+    // R2-B6: --dry-run short-circuits BEFORE any store/salt/network write —
+    // including --outbox-drain --dry-run (zero disk writes, zero claims).
+    if (options.dryRun) {
       stdout.write(`${JSON.stringify({ dry_run: true })}\n`);
       return 0;
     }
@@ -1616,10 +1642,17 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     // B6: pure read-only inspection for --outbox-status / --metrics —
     // never recover(), never mkdir, never write any file on disk.
     // --outbox-drain needs a writable store (it claims and marks outcomes).
+    const auditSecrets = collectServiceSecrets(env, config);
     const store = createOutboxStore({
       filePath: outboxPath,
       now,
       readOnly: !options.outboxDrain,
+      // R2-B5: CLI drain emits outbox audit events with the configured
+      // secret scrubber wired in.
+      auditLog: null,
+      scrubber: auditSecrets.length > 0
+        ? (text) => scrubConfiguredSecrets(text, auditSecrets)
+        : undefined,
     });
     if (options.outboxStatus) {
       const status = store.status();
@@ -1674,10 +1707,30 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     // --outbox-drain: drain with the real deliver path (webhook forwarder /
     // Feishu card patch). Never fake { ok: true }.
     if (options.outboxDrain) {
+      // R2-B5: when an audit path is configured, drain against a store
+      // wired with auditLog + the configured secret scrubber so every
+      // enqueue/delivery/dead-letter is audited with scrubbed text.
+      let drainStore = store;
+      if (auditPath) {
+        drainStore = createOutboxStore({
+          filePath: outboxPath,
+          now,
+          auditLog: auditPath
+            ? createAuditLog({
+                filePath: auditPath,
+                now,
+                scrubber: (text) => scrubConfiguredSecrets(text, auditSecrets),
+              })
+            : null,
+          scrubber: auditSecrets.length > 0
+            ? (text) => scrubConfiguredSecrets(text, auditSecrets)
+            : undefined,
+        });
+      }
       const { createOutboxWorker } = await import('./outbox-worker.mjs');
-      const deliver = makeRealDeliver(env, config);
+      const deliver = makeRealDeliver(env, config, io.feishuClient ?? null);
       const worker = createOutboxWorker({
-        store: store,
+        store: drainStore,
         deliver,
         now,
       });

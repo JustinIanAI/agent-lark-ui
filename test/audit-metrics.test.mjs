@@ -9,6 +9,7 @@ import {
   computeDecisionMetrics,
   reconcileFromStore,
   AuditLogError,
+  AUDIT_SALT_FILE,
 } from '../src/audit-metrics.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 
@@ -448,4 +449,109 @@ test('B4: readEventsWithStats propagates corrupt_lines_skipped into metrics', as
     outboxStatus: null,
   });
   assert.equal(metrics.outbox.corrupt_lines_skipped, 1);
+});
+
+// ============================================================
+// R2 regression tests (Codex Round 2 residual blockers B3 + polish)
+// ============================================================
+
+test('R2-B3: actor_hash and actor_open_id_display are scrubbed like every other field', async (t) => {
+  const dir = tmpDir(t);
+  const log = createAuditLog({
+    filePath: path.join(dir, 'audit.jsonl'),
+    now: () => NOW_ISO,
+    salt: 'r2salt',
+    scrubber: (text) => text.replace('r2secret', '[REDACTED]'),
+  });
+  log.record({
+    event: 'decision_resolved',
+    event_ts: NOW_ISO,
+    request_id: 'r2scrub',
+    actor_hash: 'r2secret',
+    actor_open_id_display: 'r2secret display',
+    data: {},
+  });
+  const [stored] = log.readEvents();
+  assert.equal(stored.actor_hash, '[REDACTED]', 'actor_hash must be scrubbed');
+  assert.ok(!stored.actor_open_id_display.includes('r2secret'), 'actor_open_id_display must be scrubbed');
+  assert.ok(stored.actor_open_id_display.includes('[REDACTED]'));
+});
+
+test('R2-B3: .audit-salt is created exclusively with a 64-hex CSPRNG value (mode 0o600)', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'audit.jsonl');
+  const log = createAuditLog({ filePath: file, now: () => NOW_ISO });
+  log.record({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'salt1', data: {} });
+
+  const saltFile = path.join(dir, AUDIT_SALT_FILE);
+  assert.ok(fs.existsSync(saltFile), 'salt file must exist after first record()');
+  const raw = fs.readFileSync(saltFile, 'utf8');
+  assert.match(raw, /^[0-9a-f]{64}$/, 'salt must be 64 hex chars from crypto.randomBytes');
+  const stat = fs.statSync(saltFile);
+  assert.equal(stat.mode & 0o777, 0o600, 'salt file must be mode 0600');
+  // Exclusive creation: a second record() must not rewrite the salt.
+  const before = raw;
+  log.record({ event: 'decision_applied', event_ts: NOW_ISO, request_id: 'salt1', data: {} });
+  assert.equal(fs.readFileSync(saltFile, 'utf8'), before, 'existing salt must be preserved atomically');
+});
+
+test('R2-B3: concurrent rotation + readback keeps every event exactly once', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'audit.jsonl');
+  // 8 events ≈ 1.8KB total; maxFileBytes 700 keeps everything inside the
+  // 3-generation window (.2 <- .1 <- active) while still forcing rotation.
+  const log1 = createAuditLog({ filePath: file, now: () => NOW_ISO, maxFileBytes: 700 });
+  const log2 = createAuditLog({ filePath: file, now: () => NOW_ISO, maxFileBytes: 700 });
+  for (let i = 0; i < 8; i += 1) {
+    const writer = i % 2 === 0 ? log1 : log2;
+    writer.record({
+      event: 'decision_resolved',
+      event_ts: NOW_ISO,
+      request_id: `conc${i}`,
+      actor_open_id: `ou_${i}`,
+      data: {},
+    });
+  }
+  // Readback via a third log instance: every event exactly once, no dupes.
+  const log3 = createAuditLog({ filePath: file, now: () => NOW_ISO, salt: 'rot-salt' });
+  const events = log3.readEvents();
+  const requestIds = events.map((e) => e.request_id);
+  assert.equal(requestIds.length, 8, 'all 8 events must survive rotation');
+  assert.equal(new Set(requestIds).size, 8, 'no duplicate events after rotation');
+});
+
+test('R2-polish: response_latency_ms dedupes strictly by request_id', async (t) => {
+  const metrics = computeDecisionMetrics({
+    events: [
+      event({ request_id: 'lat1' }),
+      event({ request_id: 'lat1', event: 'decision_applied', outcome: 'applied' }),
+      event({ request_id: 'lat1', execution_id: 'exec-1' }),
+    ],
+    outboxStatus: null,
+  });
+  assert.equal(metrics.response_latency_ms.samples, 1, 'resolved + applied for one request_id = 1 sample');
+});
+
+test('R2-polish: execution_latency_ms dedupes by (request_id, execution_id)', async (t) => {
+  const metrics = computeDecisionMetrics({
+    events: [
+      event({
+        request_id: 'exec1',
+        execution_id: 'exec-1',
+        reported_at: '2026-12-18T00:02:00.000Z',
+      }),
+      event({
+        request_id: 'exec1',
+        execution_id: 'exec-1',
+        reported_at: '2026-12-18T00:03:00.000Z',
+      }),
+      event({
+        request_id: 'exec1',
+        execution_id: 'exec-2',
+        reported_at: '2026-12-18T00:04:00.000Z',
+      }),
+    ],
+    outboxStatus: null,
+  });
+  assert.equal(metrics.execution_latency_ms.samples, 2);
 });

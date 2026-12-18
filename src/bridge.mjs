@@ -320,16 +320,17 @@ export async function startBridge({
   const configuredSecrets = [config.webhookUrl, config.appSecret, config.appId].filter(
     (value) => typeof value === 'string' && value.length > 0,
   );
-  const outboxStore = config.outboxPath
-    ? createOutboxStore({
-        filePath: config.outboxPath,
-        scrubber: (text) => scrubConfiguredSecrets(text, configuredSecrets),
-      })
-    : null;
   const auditLog = config.auditPath
     ? createAuditLog({
         filePath: config.auditPath,
         scrubber: (text) => scrubConfiguredSecrets(text, configuredSecrets),
+      })
+    : null;
+  const outboxStore = config.outboxPath
+    ? createOutboxStore({
+        filePath: config.outboxPath,
+        scrubber: (text) => scrubConfiguredSecrets(text, configuredSecrets),
+        auditLog,
       })
     : null;
 

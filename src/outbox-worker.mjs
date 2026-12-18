@@ -62,7 +62,9 @@ export function createOutboxWorker({
     try {
       const result = await deliver(entry);
       if (result && result.ok === true) {
-        store.markDelivered(entry.outbox_id, entry.lease_id);
+        // R2-B1: pass the claimed entry's generation so completion fencing
+        // is strict (never completes on a superseded generation).
+        store.markDelivered(entry.outbox_id, entry.lease_id, { generation: entry.generation });
         return 'delivered';
       }
       const error = result?.error ?? 'delivery failed';
@@ -71,10 +73,14 @@ export function createOutboxWorker({
         entry.lease_id,
         error,
         {
+          generation: entry.generation,
           now: nowFn(),
           baseBackoffMs,
           maxBackoffMs,
           backoffMs: backoffOverride,
+          // R2-B1: worker maxAttempts tightens the effective bound —
+          // min(entry.max_attempts, workerMaxAttempts).
+          maxAttempts: maxAttempts === undefined ? undefined : maxAttempts,
         },
       );
       return 'failed';
@@ -84,10 +90,12 @@ export function createOutboxWorker({
         entry.lease_id,
         error?.message ?? String(error),
         {
+          generation: entry.generation,
           now: nowFn(),
           baseBackoffMs,
           maxBackoffMs,
           backoffMs: backoffOverride,
+          maxAttempts: maxAttempts === undefined ? undefined : maxAttempts,
         },
       );
       return 'failed';

@@ -14,7 +14,7 @@
  * (`.2` <- `.1` <- active) with fsync on append.
  */
 
-import { createHmac } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -134,8 +134,9 @@ export function computeDecisionMetrics({ events, outboxStatus, now, corruptLines
   const closed_loop_rate =
     resolvedCount === 0 ? null : (appliedSet.size + failedSet.size) / resolvedCount;
 
-  // Latency samples: deduplicated strictly per unique request_id (or
-  // (request_id, execution_id)); never double-sampled.
+  // Latency samples: response latency dedupes STRICTLY by request_id
+  // (resolved + applied for one request_id = one sample); execution
+  // latency dedupes by (request_id, execution_id). Never double-sampled.
   const responseSamples = [];
   const executionSamples = [];
   const responseSeen = new Set();
@@ -146,7 +147,7 @@ export function computeDecisionMetrics({ events, outboxStatus, now, corruptLines
       const created = Date.parse(event.created_at);
       const resolved = Date.parse(event.resolved_at);
       if (Number.isFinite(created) && Number.isFinite(resolved)) {
-        const key = `${event.request_id ?? ''}|${event.execution_id ?? ''}`;
+        const key = `${event.request_id ?? ''}`;
         if (!responseSeen.has(key)) {
           responseSeen.add(key);
           responseSamples.push(resolved - created);
@@ -311,15 +312,57 @@ export function createAuditLog({
     return 'in-memory-salt';
   }
 
-  // Lazy salt: generated once on first write (record()), never during reads.
+  // Lazy salt: generated once on first write (record()) with a CSPRNG
+  // (crypto.randomBytes, never Math.random), created EXCLUSIVELY via
+  // O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW (mode 0o600); on EEXIST the
+  // existing salt is read atomically. Read-only --metrics never writes.
   let saltValue = null;
   function salt() {
     if (saltValue !== null) return saltValue;
-    saltValue = resolveSalt() ?? `${process.pid}-${Date.now()}-${Math.random()}`;
+    saltValue = resolveSalt() ?? randomBytes(32).toString('hex');
     if (resolvedPath && saltValue !== null && saltValue !== 'in-memory-salt') {
       try {
         fs.mkdirSync(auditDir, { recursive: true, mode: 0o700 });
-        fs.writeFileSync(path.join(auditDir, AUDIT_SALT_FILE), saltValue, { mode: 0o600 });
+        const saltFile = path.join(auditDir, AUDIT_SALT_FILE);
+        try {
+          // Exclusive create: fails with EEXIST if another writer won first.
+          let flags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY;
+          if (typeof fs.constants.O_NOFOLLOW === 'number') {
+            flags |= fs.constants.O_NOFOLLOW;
+          }
+          const fd = fs.openSync(saltFile, flags, 0o600);
+          fs.writeFileSync(fd, saltValue, 'utf8');
+          fs.fsyncSync(fd);
+          fs.closeSync(fd);
+        } catch (error) {
+          if (error?.code !== 'EEXIST') throw error;
+          // Another writer won the race: read the existing salt atomically.
+          let readFlags = fs.constants.O_RDONLY;
+          if (typeof fs.constants.O_NOFOLLOW === 'number') {
+            readFlags |= fs.constants.O_NOFOLLOW;
+          }
+          const readFd = fs.openSync(saltFile, readFlags);
+          try {
+            const stat = fs.fstatSync(readFd);
+            const chunks = [];
+            let total = 0;
+            while (total < stat.size) {
+              const chunk = Buffer.alloc(Math.min(64 * 1024, stat.size - total));
+              const read = fs.readSync(readFd, chunk, 0, chunk.length, total);
+              if (read === 0) break;
+              chunks.push(chunk.subarray(0, read));
+              total += read;
+            }
+            const persisted = Buffer.concat(chunks).toString('utf8').trim();
+            if (persisted !== '') saltValue = persisted;
+          } finally {
+            try {
+              fs.closeSync(readFd);
+            } catch {
+              // ignore
+            }
+          }
+        }
       } catch {
         // in-memory fallback
       }
@@ -347,8 +390,10 @@ export function createAuditLog({
     return value;
   }
 
-  // Scrub ALL string fields (top-level AND nested), then hash/mask the raw
-  // open_id at write time — the persisted record never carries it.
+  // Scrub ALL string fields (top-level AND nested) — no field may bypass
+  // the scrubber (actor_hash / actor_open_id_display included). Then
+  // hash/mask the raw open_id at write time — the persisted record never
+  // carries it.
   function normalizeEvent(input) {
     const event = input && typeof input === 'object' ? input : {};
     const record = {
@@ -361,8 +406,8 @@ export function createAuditLog({
       resolved_at: scrubValue(event.resolved_at) ?? null,
       reported_at: scrubValue(event.reported_at) ?? null,
       outcome: scrubValue(event.outcome) ?? null,
-      actor_hash: event.actor_hash ?? null,
-      actor_open_id_display: event.actor_open_id_display ?? null,
+      actor_hash: scrubValue(event.actor_hash) ?? null,
+      actor_open_id_display: scrubValue(event.actor_open_id_display) ?? null,
       kind: scrubValue(event.kind) ?? null,
       choice_id: scrubValue(event.choice_id) ?? null,
       data: scrubValue(event.data ?? {}),
@@ -489,29 +534,44 @@ export function createAuditLog({
 
   /**
    * Bounded 3-generation rotation: when the active file would exceed
-   * maxFileBytes, promote `.1` -> `.2`, active -> `.1`, then append fresh.
-   * Single-writer: rotate before append, fsync after.
+   * maxFileBytes, promote `.1` -> `.2` and active -> `.1` via atomic
+   * rename. Rotation I/O errors are NEVER silently swallowed — a failed
+   * rotation must not silently append to a rotated inode.
    */
   function rotateIfNeeded() {
     if (currentFileSize() >= maxFileBytes) {
       const second = `${resolvedPath}.2`;
       const first = `${resolvedPath}.1`;
-      try {
-        if (fs.existsSync(first)) {
+      if (fs.existsSync(first)) {
+        try {
           fs.renameSync(first, second);
+        } catch (error) {
+          throw new AuditLogError(`Unable to rotate audit file (${first} -> ${second}).`, { cause: error });
         }
-      } catch {
-        // best-effort rotation
       }
       try {
         fs.renameSync(resolvedPath, first);
+      } catch (error) {
+        throw new AuditLogError(`Unable to rotate audit file (${resolvedPath} -> ${first}).`, { cause: error });
+      }
+      // fsync the directory so the rename is durable.
+      try {
+        const dirFd = fs.openSync(auditDir, fs.constants.O_RDONLY);
+        try {
+          fs.fsyncSync(dirFd);
+        } finally {
+          fs.closeSync(dirFd);
+        }
       } catch {
-        // best-effort rotation
+        // best-effort directory fsync
       }
     }
   }
 
   function record(input) {
+    // R2-B3: the salt is materialized on the first WRITE (record()), so
+    // .audit-salt exists after any record() — reads never create it.
+    salt();
     const normalized = normalizeEvent(input);
     if (!activePath()) {
       memory.push(normalized);

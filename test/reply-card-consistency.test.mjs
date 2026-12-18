@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   MAX_REPLY_TITLE_LENGTH,
   UsageError,
+  extractLeadingCardHeading,
   buildCardContent,
   buildReplyPayloads,
   deliverReply,
@@ -517,4 +518,116 @@ test('F4: deduplication uses the same visible plain-text normalization', async (
   await run('Demo', '`Demo`');
   await run('Demo', '*Demo*');
   await run('Release v1', '**Release** `v1`');
+});
+
+// --- R2 F2: UTF-16 budget + surrogate-safe multi-chunk truncation ---------
+
+function assertNoUnpairedSurrogates(value, label) {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      assert.ok(
+        next >= 0xdc00 && next <= 0xdfff,
+        `${label}: unpaired high surrogate at ${i}`,
+      );
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      assert.fail(`${label}: lone low surrogate at ${i}`);
+    }
+  }
+}
+
+test('R2 F2: 100-emoji auto-promoted heading truncates surrogate-safely across 10 chunks', () => {
+  const emojiHeading = `# ${'😀'.repeat(100)}`;
+  const body = 'x'.repeat(100);
+  const payloads = buildReplyPayloads({
+    text: `${emojiHeading}\n\n${body}`,
+    format: 'card',
+    maxChars: 10,
+  });
+
+  assert.equal(payloads.length, 10);
+  for (let i = 0; i < payloads.length; i += 1) {
+    const title = JSON.parse(payloads[i].content).header.title.content;
+    assert.ok(title.length <= MAX_REPLY_TITLE_LENGTH, `chunk ${i}: title ${title.length} > 200`);
+    assert.ok(title.endsWith(` (${i + 1}/10)`), `chunk ${i}: title does not end with (${i + 1}/10)`);
+    assertNoUnpairedSurrogates(title, `chunk ${i}`);
+  }
+});
+
+test('R2 F2: 100-emoji explicit title truncates surrogate-safely across 10 chunks', () => {
+  const emojiTitle = '😀'.repeat(100);
+  // Short heading line + 90 body chars = exactly 10 chunks at maxChars 10.
+  const body = 'x'.repeat(90);
+  const payloads = buildReplyPayloads({
+    text: `# anything\n\n${body}`,
+    format: 'card',
+    title: emojiTitle,
+    maxChars: 10,
+  });
+
+  assert.equal(payloads.length, 10);
+  for (let i = 0; i < payloads.length; i += 1) {
+    const title = JSON.parse(payloads[i].content).header.title.content;
+    assert.ok(title.length <= MAX_REPLY_TITLE_LENGTH, `chunk ${i}: title ${title.length} > 200`);
+    assert.ok(title.endsWith(` (${i + 1}/10)`), `chunk ${i}: title does not end with (${i + 1}/10)`);
+    assertNoUnpairedSurrogates(title, `chunk ${i}`);
+  }
+});
+
+// --- R2 F4: markdown-aware stripper + plain-text title comparison ---------
+
+test('R2 F4: intraword underscores are never stripped (# foo_bar_baz)', () => {
+  assert.equal(extractLeadingCardHeading('# foo_bar_baz\n\nbody').title, 'foo_bar_baz');
+  assert.equal(extractLeadingCardHeading('# a__b__c\n\nbody').title, 'a__b__c');
+});
+
+test('R2 F4: code spans protect their literal inner text (# `**literal**`)', () => {
+  assert.equal(extractLeadingCardHeading('# `**literal**`\n\nbody').title, '**literal**');
+});
+
+test('R2 F4: escaped punctuation is unescaped, never emphasis-stripped (# \\*literal\\*)', () => {
+  assert.equal(extractLeadingCardHeading('# \\*literal\\*\n\nbody').title, '*literal*');
+  assert.equal(extractLeadingCardHeading('# C\\#\n\nbody').title, 'C#');
+});
+
+test('R2 F4: explicit title is compared as plain text (no markdown stripping)', async () => {
+  // `foo_bar_baz` explicit title vs `# foobarbaz` heading: NO dedup.
+  const noDedup = mockClient();
+  await deliverReply({
+    client: noDedup.client,
+    target: { type: 'chat', id: 'oc_target' },
+    text: '# foobarbaz\n\nbody',
+    format: 'card',
+    title: 'foo_bar_baz',
+  });
+  const noDedupCard = JSON.parse(noDedup.calls[0].params.data.content);
+  assert.deepEqual(noDedupCard.body.elements, [
+    { tag: 'markdown', content: '# foobarbaz\n\nbody' },
+  ]);
+
+  // `Demo` explicit title vs ``# `Demo` `` heading: DOES dedup.
+  const dedup = mockClient();
+  await deliverReply({
+    client: dedup.client,
+    target: { type: 'chat', id: 'oc_target' },
+    text: '# `Demo`\n\nbody',
+    format: 'card',
+    title: 'Demo',
+  });
+  const dedupCard = JSON.parse(dedup.calls[0].params.data.content);
+  assert.deepEqual(dedupCard.body.elements, [{ tag: 'markdown', content: 'body' }]);
+
+  // Combined inline markdown promotes to visible plain text.
+  const combined = mockClient();
+  await deliverReply({
+    client: combined.client,
+    target: { type: 'chat', id: 'oc_target' },
+    text: '# **Release** `v1`\n\nbody',
+    format: 'card',
+  });
+  const combinedCard = JSON.parse(combined.calls[0].params.data.content);
+  assert.equal(combinedCard.header.title.content, 'Release v1');
+  assert.deepEqual(combinedCard.body.elements, [{ tag: 'markdown', content: 'body' }]);
 });

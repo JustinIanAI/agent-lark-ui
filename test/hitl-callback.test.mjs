@@ -213,41 +213,41 @@ test('fast-ACK: a slow webhook still gets a locked processing card before the we
 
   let response;
   let responseSettled = false;
-  // Do NOT await the handler here: racing it against a deterministic
-  // setImmediate barrier proves the fast-ACK resolves without ever
-  // awaiting the pending webhook (zero wall-clock assertion).
-  handler(cardActionEvent()).then((value) => {
-    response = value;
-    responseSettled = true;
-  });
-
-  // Barrier: every microtask and one macrotask tick. If the handler had
-  // awaited the slow webhook, responseSettled would still be false here.
-  await new Promise((resolve) => setImmediate(resolve));
-
-  // Deterministic proof (no wall-clock race): the handler's response was
-  // delivered while the webhook forward is still pending.
-  const callbackResolvedBeforeWebhookFinished =
-    responseSettled === true && gate.settled === false;
-  assert.equal(callbackResolvedBeforeWebhookFinished, true);
-  assertStrictFeishuResponse(response);
-  assert.equal(response.toast.type, 'info');
-  assert.match(response.toast.content, /正在同步至 Agent/);
-  assert.equal(hasInteractive(response.card.data), false);
-  assert.match(JSON.stringify(response.card.data), /⏳ 已提交：方案 B/);
-  assert.equal(forwarded.length, 1);
-  assert.equal(store.get('req_choice_1').status, 'processing');
-  assert.equal(patched.length, 0);
-
-  // A second click while the webhook is still in flight must not re-deliver.
-  const second = await handler(cardActionEvent({ eventId: 'evt_second_click' }));
-  assertStrictFeishuResponse(second);
-  assert.equal(second.toast.type, 'info');
-  assert.match(second.toast.content, /正在处理中|请勿重复点击/);
-  assert.equal(hasInteractive(second.card.data), false);
-  assert.equal(forwarded.length, 1);
-
   try {
+    // Do NOT await the handler here: racing it against a deterministic
+    // setImmediate barrier proves the fast-ACK resolves without ever
+    // awaiting the pending webhook (zero wall-clock assertion).
+    handler(cardActionEvent()).then((value) => {
+      response = value;
+      responseSettled = true;
+    });
+
+    // Barrier: every microtask and one macrotask tick. If the handler had
+    // awaited the slow webhook, responseSettled would still be false here.
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // Deterministic proof (no wall-clock race): the handler's response was
+    // delivered while the webhook forward is still pending.
+    const callbackResolvedBeforeWebhookFinished =
+      responseSettled === true && gate.settled === false;
+    assert.equal(callbackResolvedBeforeWebhookFinished, true);
+    assertStrictFeishuResponse(response);
+    assert.equal(response.toast.type, 'info');
+    assert.match(response.toast.content, /正在同步至 Agent/);
+    assert.equal(hasInteractive(response.card.data), false);
+    assert.match(JSON.stringify(response.card.data), /⏳ 已提交：方案 B/);
+    assert.equal(forwarded.length, 1);
+    assert.equal(store.get('req_choice_1').status, 'processing');
+    assert.equal(patched.length, 0);
+
+    // A second click while the webhook is still in flight must not re-deliver.
+    const second = await handler(cardActionEvent({ eventId: 'evt_second_click' }));
+    assertStrictFeishuResponse(second);
+    assert.equal(second.toast.type, 'info');
+    assert.match(second.toast.content, /正在处理中|请勿重复点击/);
+    assert.equal(hasInteractive(second.card.data), false);
+    assert.equal(forwarded.length, 1);
+
     gate.resolve({ ok: true });
     await handler.waitForIdle();
 
@@ -265,8 +265,10 @@ test('fast-ACK: a slow webhook still gets a locked processing card before the we
     assert.equal(hasInteractive(patched[0].card), false);
     assert.match(JSON.stringify(patched[0].card), /✅ 已选择：方案 B/);
   } finally {
-    // Fail-fast guard: never leave the gate pending (which would hang
-    // later assertions until the test runner timeout on regression).
+    // Fail-fast guard wrapping the ENTIRE gate lifetime: even a failing
+    // assertion above always resolves the gate cleanly, so a regression
+    // that awaits the webhook fails promptly instead of hanging until the
+    // test runner timeout.
     if (gate.settled === false) gate.resolve({ ok: true });
   }
 });

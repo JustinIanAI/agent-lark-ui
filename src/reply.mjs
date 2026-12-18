@@ -65,50 +65,78 @@ const MAX_TABLE_CELL_LENGTH = 10_000;
  */
 const ATX_HEADING_RE = /^( {0,3})(#{1,3})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
 
-/** Unescape CommonMark backslash escapes inside heading content (`\#` -> `#`). */
-function unescapeAtxContent(value) {
-  return String(value).replace(/\\([!-/:-@\[-`{-~])/g, '$1');
+function isHighSurrogate(code) {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+/**
+ * Slice a title down to a UTF-16-unit budget without ever emitting an
+ * unpaired surrogate (a lone high surrogate before the ` (i/N)` suffix would
+ * render as U+FFFD in Feishu). The budget is counted in UTF-16 code units
+ * (a surrogate pair counts as 2); a trailing high surrogate is dropped.
+ */
+function truncateTitleUtf16Safe(title, maxUtf16Units) {
+  if (title.length <= maxUtf16Units) return title;
+  let cut = title.slice(0, maxUtf16Units);
+  const lastUnit = cut.charCodeAt(cut.length - 1);
+  if (isHighSurrogate(lastUnit)) cut = cut.slice(0, -1);
+  return cut;
 }
 
 /**
  * Strip common inline Markdown wrappers so a promoted heading becomes
  * visible plain text for Feishu Card 2.0 `plain_text` header content:
  * `**bold**`, `__bold__`, `*italic*`, `_italic_`, `` `code` ``, `~~strike~~`.
+ *
+ * Markdown-aware: inline code spans and backslash escapes are protected via
+ * opaque placeholders so their literal inner text is NEVER mangled, and
+ * intraword underscores (`foo_bar_baz`, `a__b__c`) are left completely
+ * untouched per CommonMark flanking rules.
  */
-function stripInlineMarkdown(value) {
-  return String(value ?? '')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, '$1')
-    .replace(/(?<!_)_([^_]+)_(?!_)/g, '$1')
-    .replace(/~~([^~]+)~~/g, '$1');
+function stripInlineMarkdown(raw) {
+  const text = String(raw ?? '');
+  const placeholders = [];
+  const stash = (literal) => {
+    placeholders.push(literal);
+    return `\u0000${placeholders.length - 1}\u0000`;
+  };
+
+  // 1. Inline code spans (single- or multi-backtick): outer backticks
+  // stripped, inner text untouched.
+  let out = text.replace(/`+([^`]+?)`+/g, (match, inner) => stash(inner));
+  // 2. Backslash-escaped ASCII punctuation: store the literal unescaped char.
+  out = out.replace(/\\([\\`*_{}[\]()#+\-.!~])/g, (_match, char) => stash(char));
+  // 3. Emphasis / strong / strikethrough on the remaining text.
+  out = out
+    .replace(/\*\*[^*]+?\*\*/g, (_m, _g, offset) => {
+      // `**...**` — content must not contain `*`; already handled by regex.
+      return _m.replace(/\*\*/g, '');
+    })
+    .replace(/~~[^~]+?~~/g, (_m) => _m.replace(/~~/g, ''))
+    .replace(/\*[^*]+?\*/g, (_m) => _m.slice(1, -1));
+  // Underscores: CommonMark intraword flanking rules — never match when
+  // immediately preceded OR followed by [A-Za-z0-9_].
+  out = out
+    .replace(/(?<![A-Za-z0-9_])__([^_]+?)__(?![A-Za-z0-9_])/g, '$1')
+    .replace(/(?<![A-Za-z0-9_])_([^_]+?)_(?![A-Za-z0-9_])/g, '$1');
+  // 4. Restore protected literals verbatim.
+  out = out.replace(/\u0000(\d+)\u0000/g, (_match, index) => placeholders[Number(index)]);
+  return out;
 }
 
-/** Strip emphasis wrappers and collapse whitespace for title comparison. */
-function normalizeTitleText(value) {
-  return stripInlineMarkdown(String(value ?? ''))
+/** Collapse whitespace and trim a plain-text (already unformatted) value. */
+function normalizePlainText(value) {
+  return String(value ?? '')
     .trim()
     .replace(/\s+/g, ' ');
 }
 
-function isHighSurrogate(code) {
-  return code >= 0xd800 && code <= 0xdbff;
-}
-
 /**
- * Slice a title down to `maxCodePoints` without ever emitting an unpaired
- * surrogate (a lone high surrogate before the ` (i/N)` suffix would render
- * as U+FFFD in Feishu). Backs off a trailing high surrogate instead.
+ * Normalize a Markdown heading line for comparison: strip inline Markdown
+ * to its visible plain text, then collapse whitespace.
  */
-function truncateTitleToCodePoints(title, maxCodePoints) {
-  const chars = Array.from(title);
-  if (chars.length <= maxCodePoints) return title;
-  let cut = chars.slice(0, maxCodePoints);
-  while (cut.length > 0 && isHighSurrogate(cut[cut.length - 1].charCodeAt(0))) {
-    cut.pop();
-  }
-  return cut.join('');
+function normalizeMarkdownTitle(value) {
+  return normalizePlainText(stripInlineMarkdown(value));
 }
 
 /**
@@ -133,7 +161,9 @@ export function extractLeadingCardHeading(markdown) {
   if (!match) return null;
   // A heading line can never open a fence, so no fence tracking is needed
   // for the first line; fenced blocks later in the body are untouched.
-  const title = stripInlineMarkdown(unescapeAtxContent(match[3])).trim();
+  // stripInlineMarkdown unescapes backslash escapes itself (protected via
+  // placeholders), so the raw ATX content goes straight in.
+  const title = stripInlineMarkdown(match[3]).trim();
   if (title === '') return null;
 
   const bodyLines = lines.slice(index + 1);
@@ -181,7 +211,10 @@ function resolveCardHeader(markdown, { title, noHeader, headerTemplate } = {}) {
       return { text: String(markdown ?? ''), title: undefined };
     }
     const extracted = extractLeadingCardHeading(String(markdown ?? ''));
-    if (extracted && normalizeTitleText(extracted.title) === normalizeTitleText(explicitTitle)) {
+    // The heading line is Markdown: normalize it to visible plain text. The
+    // explicit --title is already plain_text: normalize whitespace only,
+    // never run stripInlineMarkdown on it.
+    if (extracted && normalizeMarkdownTitle(extracted.title) === normalizePlainText(explicitTitle)) {
       // Never strip into an empty body: keep the original body verbatim.
       if (extracted.body.trim() !== '') return { text: extracted.body, title: explicitTitle };
     }
@@ -910,7 +943,7 @@ export function buildReplyPayloads({
     if (chunkTitle !== undefined && chunks.length > 1) {
       const suffix = ` (${index + 1}/${chunks.length})`;
       const maxBase = MAX_REPLY_TITLE_LENGTH - suffix.length;
-      chunkTitle = `${truncateTitleToCodePoints(chunkTitle, maxBase)}${suffix}`;
+      chunkTitle = `${truncateTitleUtf16Safe(chunkTitle, maxBase)}${suffix}`;
     }
     return {
       msg_type: 'interactive',

@@ -188,7 +188,7 @@ agent-lark-send --apply req_example --dry-run --json
   returns its locked receipt card and toast with zero store writes, webhook
   forwards, or dedupe entries.
 
-**Templates & safe blocks** (`--template`, `--schema`, `--list-templates`, `--blocks-schema`):
+**Templates & safe blocks** (`--template`, `--schema`, `--list-templates`, `--template-file`, `--templates-dir`, `--blocks-schema`):
 
 ```sh
 # Discover built-in templates (no credentials/network)
@@ -206,6 +206,12 @@ agent-lark-send --template tech-decision --schema
 
 # 7-block safe semantic blocks catalog JSON Schema (no credentials)
 agent-lark-send --blocks-schema
+
+# External declarative JSON v1 templates (one file or a directory of *.json)
+agent-lark-send --list-templates --template-file ./release-readiness.json
+agent-lark-send --list-templates --templates-dir ./templates
+AGENT_LARK_TEMPLATES_DIR=./templates agent-lark-send --template release-readiness --schema
+agent-lark-send --template release-readiness --request input.json --dry-run --json --template-file ./release-readiness.json
 ```
 
 Built-in templates share `{ name, version: "1.0", description, validate,
@@ -251,6 +257,78 @@ compile, getSchema }` and compile to safe semantic `blocks[]` plus a
   rejected by validation or normalized in diagnostics/payloads so emitted
   cards and errors stay single-line-safe and never leak credentials.
 
+**External declarative JSON v1 templates (zero-code extension).**
+
+External templates are pure declarative JSON — no JavaScript, `eval`, dynamic
+import, or raw Card JSON. Load them in template modes only (`--list-templates`,
+`--schema`, `--template`):
+
+- `--template-file <path>` loads one `.json` declaration; `--templates-dir
+  <dir>` loads direct regular `*.json` files sorted by basename. Both may be
+  combined (file first, then sorted directory entries). Explicit flags override
+  `AGENT_LARK_TEMPLATES_DIR`, which is used only when neither explicit flag is
+  present and only in template modes; empty env loads nothing and invalid env
+  fails closed. Loader flags outside template modes are `UsageError` exit 2
+  with no file reads; repeated flags are last-wins; missing/empty values are
+  `UsageError` exit 2.
+- Format v1 (`template_schema_version: "1.0"`) required keys: `template`
+  (lowercase slug), `version`, `description`, `title_template`,
+  `summary_template`, `fields` (1–32 `string` or `string_list` declarations,
+  unique non-reserved names), `blocks` (1–32 declarative `summary`/`callout`/
+  `collapsible`/`divider`/`image` templates), and `minimal_example` (a compact
+  compiling input object). Optional keys: `kind` (`approval` default,
+  `single_choice`, `action_trigger`), static `options` (`approval`: omitted
+  uses protocol defaults or 2–4; `single_choice`/`action_trigger`: required
+  1–10; allowed keys `id`, `label`, `style`, `description`, `button_label`
+  only — no `payload`), and `subject` (`id_template`,
+  `revision_template`). Placeholders are `{{field}}`; raw template strings are
+  ≤20000 UTF-16 code units and ≤64 placeholders, `string_list` max 20 items,
+  input/render caps 262144 chars. Unknown/forbidden keys (`__proto__`,
+  `constructor`, `prototype`), reserved input field names, raw `actions` /
+  `table` blocks, `payload` options, or raw Card/HTML bypasses fail closed
+  with structured `INVALID_EXTERNAL_TEMPLATE` errors. External templates
+  compile only through `validateDecisionRequest()` + allowlisted
+  `src/blocks.mjs` + existing Card 2.0 rendering, default `allow_input: false`,
+  and fail with self-healing `MISSING_REQUIRED_EVIDENCE` when evidence is
+  absent.
+- Loader security & limits: strict JSON parser (no comments, trailing commas,
+  duplicate keys, or BOM; fatal UTF-8 decode); ≤262144 bytes per file, JSON
+  depth ≤32, ≤1024 directory entries, ≤64 matching files. Paths reject
+  NUL/C0/C1 controls, `..`/path escapes, symlinks (leaf/intermediate/entry/
+  candidates), FIFOs/devices/sockets, and directories named `*.json`. The canonical root is resolved with `realpathSync`, entries
+  checked with `lstatSync`, and each candidate opened once with
+  `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`; size/type are checked with `fstatSync`,
+  reads use bounded 64 KiB chunks from that fd only, fstat is re-checked, and
+  the fd is closed in `finally` (never `readFileSync(path)`/path reopen).
+  Loads are atomic/fail-fast: collisions with built-ins, registered templates,
+  or duplicate external names return `TEMPLATE_NAME_CONFLICT` with zero
+  templates; built-ins are never shadowed. Structured error categories include
+  `TEMPLATE_PATH_UNSAFE`, `TEMPLATE_IO_ERROR`, `TEMPLATE_FILE_TOO_LARGE`,
+  `TEMPLATE_DIR_TOO_MANY_ENTRIES`, `TEMPLATE_DIR_TOO_MANY_FILES`,
+  `TEMPLATE_DIR_EMPTY`, `INVALID_JSON`, `FORBIDDEN_KEY`,
+  `INVALID_EXTERNAL_TEMPLATE`, and `TEMPLATE_NAME_CONFLICT`. Diagnostics never
+  contain absolute paths, env values, file contents, or raw secrets. A macOS same-UID concurrent
+  parent-directory swap-and-restore is documented residual risk for this local
+  single-user loader; Linux is supported natively without `/proc/self/fd`.
+- Failure and sanitization: CLI loader failure prints compact JSON loader
+  diagnostics to stdout, one scrubbed `agent-lark-send: external template load
+  failed (<code>).` line to stderr, and exits 2 (no credentials/network).
+  Unknown templates include sorted `available_templates` (built-ins +
+  externals). All descriptors, schemas, examples, compile results/errors,
+  loader errors and diagnostics are scrubbed with active secrets
+  configured-first and C0/C1 normalized; clean `http(s)` URLs and `$schema`
+  literals are preserved.
+- MCP startup: `createMcpServer({ templateFile, templatesDir, env })` (or
+  `AGENT_LARK_TEMPLATES_DIR` from `env`/`process.env` when no explicit option)
+  loads once at construction into a per-server isolated catalog; explicit
+  options override env. Load failure throws `ExternalTemplateLoadError`
+  (`.name="ExternalTemplateLoadError"`, `.code="EXTERNAL_TEMPLATE_LOAD_ERROR"`,
+  `.cause_code`, scrubbed `.errors`, single-line `.message`); `runMcpStdio`
+  writes one scrubbed diagnostic to stderr only, emits zero JSON-RPC stdout,
+  and returns exit code 1. The 9 tool names/input schemas are unchanged (no
+  runtime reload/path arguments); descriptors gain `source: "external"` and
+  all tools use active secrets.
+
 ### `agent-lark-mcp` — local zero-dependency stdio MCP server
 
 ```sh
@@ -282,11 +360,13 @@ schemas, and error envelopes scrub secrets to single-line messages.
 ## Progressive-disclosure Skill
 
 `skills/agent-lark-ui/SKILL.md` is a concise routing index. It only points to
-task-specific references: `references/pr-review.json` (generated from
-`getTemplate('pr-review').getSchema()` via `--template pr-review --schema`) and
+task-specific references: `references/pr-review.json`,
+`references/contract-change.json`, `references/tech-decision.json` (generated
+from each template's `getSchema()` via `--template <name> --schema`), and
 `references/blocks-schema.json` (generated from `BLOCKS_SCHEMA` via
 `--blocks-schema`). A drift-lock test asserts the on-disk references strictly
-deep-equal the runtime exports.
+deep-equal the runtime exports; `SKILL.md` stays a 35–50 line routing index
+including the external loader flags/env.
 
 ## Channel adapters
 

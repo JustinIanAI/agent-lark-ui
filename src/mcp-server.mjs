@@ -32,11 +32,73 @@ import {
   scrubConfiguredSecrets,
 } from './hitl-store.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
+import { loadExternalTemplates } from './templates/external-loader.mjs';
 import { createTemplateCatalog } from './templates/index.mjs';
 import {
   sanitizeTemplateDiagnostic,
   sanitizeTemplatePayload,
 } from './templates/sanitize.mjs';
+
+const LOADER_ERROR_STRING_KEYS = Object.freeze([
+  'code',
+  'source',
+  'basename',
+  'field',
+  'detail_code',
+  'why',
+  'hint',
+]);
+
+function sanitizeLoaderErrorEntries(errors, secrets) {
+  const sanitized = [];
+  if (Array.isArray(errors)) {
+    for (const entry of errors) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const copy = {};
+      for (const key of LOADER_ERROR_STRING_KEYS) {
+        if (!Object.prototype.hasOwnProperty.call(entry, key)) continue;
+        const value = entry[key];
+        if (value === null && key === 'basename') {
+          copy.basename = null;
+        } else if (typeof value === 'string') {
+          copy[key] = sanitizeTemplateDiagnostic(value, secrets);
+        }
+      }
+      if (Object.keys(copy).length > 0) sanitized.push(copy);
+    }
+  }
+  if (sanitized.length === 0) {
+    sanitized.push({
+      code: 'TEMPLATE_IO_ERROR',
+      source: 'file',
+      basename: null,
+      why: 'external template load failed',
+      hint: 'Check the configured external template file or directory.',
+    });
+  }
+  return sanitized;
+}
+
+/**
+ * Thrown by createMcpServer when configured external template sources fail to
+ * load. The error carries only scrubbed structured loader diagnostics.
+ */
+export class ExternalTemplateLoadError extends Error {
+  constructor(loaded, secrets = []) {
+    const causeCode =
+      loaded &&
+      typeof loaded === 'object' &&
+      typeof loaded.code === 'string' &&
+      loaded.code.length > 0
+        ? loaded.code
+        : 'TEMPLATE_IO_ERROR';
+    super(`external template load failed (${causeCode})`);
+    this.name = 'ExternalTemplateLoadError';
+    this.code = 'EXTERNAL_TEMPLATE_LOAD_ERROR';
+    this.cause_code = causeCode;
+    this.errors = sanitizeLoaderErrorEntries(loaded?.errors, secrets);
+  }
+}
 
 export const MCP_SERVER_NAME = 'agent-lark-ui';
 export const MCP_SERVER_VERSION = '0.6.1';
@@ -625,7 +687,24 @@ export function createMcpServer(options = {}) {
       omitStack: true,
       diagnostic: true,
     });
-  const currentCatalog = () => createTemplateCatalog();
+  const loadedExternal = loadExternalTemplates({
+    file: serverOptions.templateFile,
+    dir: serverOptions.templatesDir,
+    env,
+    secrets: activeSecrets(),
+  });
+  if (!loadedExternal || loadedExternal.ok !== true) {
+    throw new ExternalTemplateLoadError(loadedExternal, activeSecrets());
+  }
+  let currentCatalog;
+  if (loadedExternal.templates.length > 0) {
+    const catalog = createTemplateCatalog({ external: loadedExternal.templates });
+    currentCatalog = () => catalog;
+  } else {
+    // Unconfigured servers use the base registry view, picking up programmatic
+    // custom templates registered after construction (Slice 1 compatibility).
+    currentCatalog = () => createTemplateCatalog();
+  }
   const clock =
     typeof serverOptions.now === 'function'
       ? serverOptions.now
@@ -1667,9 +1746,39 @@ export async function runMcpStdio(options = {}) {
   const {
     stdin = process.stdin,
     stdout = process.stdout,
+    stderr = process.stderr,
     ...serverOptions
   } = options;
-  const server = createMcpServer(serverOptions);
+  let server;
+  try {
+    server = createMcpServer(serverOptions);
+  } catch (error) {
+    const env = serverOptions.env ?? process.env;
+    const configuredConfig = isPlainObject(serverOptions.config)
+      ? serverOptions.config
+      : null;
+    const secrets = normalizeSecrets(
+      collectSecrets(env, configuredConfig, serverOptions.secrets),
+    );
+    const rawMessage =
+      error instanceof ExternalTemplateLoadError
+        ? error.message
+        : error instanceof Error
+          ? error.message
+          : 'startup failed';
+    const line = sanitizeTemplateDiagnostic(
+      `agent-lark-mcp: ${rawMessage}`,
+      secrets,
+    );
+    if (stderr && typeof stderr.write === 'function') {
+      try {
+        stderr.write(`${line}\n`);
+      } catch {
+        // stderr write failure must not alter the non-zero startup result.
+      }
+    }
+    return 1;
+  }
   if (!stdin || typeof stdin[Symbol.asyncIterator] !== 'function') {
     return 1;
   }

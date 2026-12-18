@@ -5,9 +5,10 @@
   revision committed); **Slice 1 built-in scene templates implemented and
   verified (PR #8)**; PR #8 Round 1 findings F1–F4 **fixed and verified** and
   Round 2 residual edges R2-1/R2-2/R2-3 **fixed and verified on
-  `feat/scene-templates-slice1-builtins`**; Slice 2 external loader
-  **NOT STARTED**; frozen 00-context..04-contract capsule remains
-  byte-identical to `origin/main`
+  `feat/scene-templates-slice1-builtins`**; **Slice 2 external declarative
+  JSON loader implemented and verified on
+  `feat/scene-templates-slice2-external-loader`**; frozen
+  00-context..04-contract capsule remains byte-identical to `origin/main`
 - **Branch (Phase 0 historical)**: `feat/scene-templates-external-loader-spec`
 - **Branch (Slice 1)**: `feat/scene-templates-slice1-builtins` (base
   `a1c861efe172e7031ca8b464461e8cd9aa377268` = `origin/main` after PR #7)
@@ -412,3 +413,96 @@ Round 2 final verification results observed on the staged fixed tree:
 The pushed exact `headRefOid` for these Round 2 fixes is recorded in the
 PR #8 body and the `worker_done` report (a file cannot contain its own commit
 object hash). Slice 2 remains unimplemented and unverified.
+
+### 5.4 Slice 2 — safe cross-platform external declarative JSON template loader, CLI/MCP wiring & docs/SKILL sync
+
+- **Branch**: `feat/scene-templates-slice2-external-loader`, created from
+  `origin/main` at `9e09f3a5fdcba76f89142d2bd2ea6a7ec52febaa` (post PR #9).
+- **Implemented scope (S2-T1..S2-T7)**:
+  - `src/templates/strict-json.mjs` — dependency-free strict JSON parser
+    (null-prototype containers, BOM/UTF-8/invalid-surrogate rejection,
+    duplicate keys, recursive `FORBIDDEN_KEYS`, depth 32, never throws).
+  - `src/templates/external-template.mjs` — frozen declarative JSON v1
+    definition validator/compiler: `EXTERNAL_TEMPLATE_SCHEMA_VERSION`,
+    `FORBIDDEN_KEYS`, `RESERVED_FIELD_NAMES`, no-echo `UNKNOWN_FIELD`,
+    collision fail-closed `TEMPLATE_NAME_CONFLICT`, pre-join saturated budgets
+    (`string_list` max 20, raw template string ≤20000 / ≤64 placeholders,
+    input/render 262144 caps, post-scrub fail-closed recheck), single-pass
+    interpolation, allowlisted `blocks.mjs` IR, `validateDecisionRequest()`
+    with default `allow_input:false` and per-kind options, schema/metadata.
+  - `src/templates/external-loader.mjs` — cross-platform macOS + Linux
+    canonical-root loader (`path.resolve`, NUL/C0 and traversal rejection,
+    `path.relative` containment, `lstatSync` symlink/loop rejection,
+    `realpathSync` canonical root, single `openSync(resolvedPath,
+    O_RDONLY|O_NOFOLLOW|O_NONBLOCK)`, `fstatSync` `isFile()` + size cap,
+    64 KiB fd-only bounded read, re-`fstatSync`, close in `finally`, never
+    reopen/re-`readFileSync`; direct directory entries ≤1024 / matching files
+    ≤64, sorted basename code-unit order, fatal UTF-8 decode + BOM reject,
+    sanitized basenames via `sanitizeTemplateText` ≤80, diagnostics never echo
+    paths/content/env, same-UID macOS parent-swap residual risk documented;
+    no Linux-only gate, `/proc/self/fd`, `O_CLOEXEC`, or `O_DIRECTORY`).
+  - `src/templates/index.mjs` — `createTemplateCatalog({external})` overlay,
+    source attribution, frozen snapshot, scope delegation, atomic collision
+    handling; global registry untouched.
+  - `src/decision-send.mjs` — CLI `--template-file`, `--templates-dir`,
+    `AGENT_LARK_TEMPLATES_DIR` fallback/environment precedence, mode guards,
+    atomic loader failures (compact JSON stdout + scrubbed stderr, exit 2),
+    per-invocation catalog and sanitized template/schema/compile/dry-run/live
+    outputs.
+  - `src/mcp-server.mjs` — startup-only `templateFile`/`templatesDir`/env
+    loading, `ExternalTemplateLoadError` (`code`, `cause_code`, sanitized
+    `errors`), fixed per-server isolated catalog when external templates are
+    configured (unconfigured servers retain Slice 1 dynamic base-registry
+    compatibility), no runtime reload or path controls, tool surface
+    unchanged (9 tools), `runMcpStdio` stderr-only scrubbed startup error and
+    exit 1; `bin/agent-lark-mcp.mjs` verify-only unchanged.
+  - `src/index.mjs` — public exports for loader/parser/validator/compiler
+    constants and `ExternalTemplateLoadError`; existing exports preserved.
+  - Docs/Skill sync — `skills/agent-lark-ui/SKILL.md` (39 lines, external
+    route, flags/env, `TEMPLATE_NAME_CONFLICT`, `allow_input:false`,
+    `MISSING_REQUIRED_EVIDENCE`), `test/skill-drift.test.mjs`, `README.md`,
+    `docs/protocol.md`, `CHANGELOG.md` (`[Unreleased]` Slice 2 entry).
+- **Out of scope (not performed)**: no dependency, version, registry, host
+  service manager, `.env`, original-repo, tag, release, merge, or Gate approval
+  changes; no 00-context..04-contract edits.
+- **Frozen capsule**: `git diff --name-status origin/main -- specs/features/`
+  shows only `M specs/features/scene-templates-and-external-loader/05-evidence.md`
+  (zero diff for `00-context.md`..`04-contract.md`). `shasum -a 256
+  specs/features/scene-templates-and-external-loader/04-contract.md` →
+  `d8d084a62e7bf0ece7abfc5db5d431bb2ee2c9e7b6b1b06966e579090c11c0c4`.
+- **Version/registry invariants**: `package.json`, `package-lock.json` root
+  and `src/mcp-server.mjs` `MCP_SERVER_VERSION` remain `0.6.1`; sole runtime
+  dependency remains `@larksuiteoapi/node-sdk: ^1.46.0`, no devDependencies;
+  `shasum -a 256 ~/.loopx/registry.global.json` →
+  `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`
+  (byte-identical to baseline; untouched).
+
+| Check | Command | Observed result | Status |
+|---|---|---|---|
+| Full test suite (UTC) | `TZ=UTC npm test` | exit `0`; `tests 699`, `suites 0`, `pass 699`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0` | PASS |
+| Full test suite (Asia/Shanghai) | `TZ=Asia/Shanghai npm test` | exit `0`; `tests 699`, `suites 0`, `pass 699`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0` | PASS |
+| Leak scan (staged Slice 2 tree) | `npm run check:leaks` | exit `0`; `check:leaks passed: 135 files scanned, 124 tracked, 0 findings` | PASS |
+| Pack contents | `npm pack --dry-run --json` | exit `0`; `agent-lark-ui-0.6.1.tgz`, `version: 0.6.1`, `64` files, `specs/` entries `0`; includes `src/templates/external-loader.mjs`, `src/templates/external-template.mjs`, `src/templates/strict-json.mjs` | PASS |
+| LoopX doctor | repo-local `loopx-flow doctor` | exit `0`; 1 non-blocking environment warning (`branch_protection_check_v0` missing for `single_owner`, `reasons:["protection_missing"]`); `[i] Doctor 完成（1 项环境告警）` | PASS (exit 0, warning noted) |
+| LoopX L0 pre-review | repo-local `loopx-flow pre-review --l0-only --json` | exit `0`; `ok: true`, `status: "passed"`, `affected: []`, `violations: []`; non-applicable L0 checks skipped for external target repo | PASS |
+| Frozen 00-04 zero diff | `git diff --stat origin/main -- specs/.../0[0-4]-*.md` | empty output (zero diff); `git diff --name-status origin/main -- specs/features/scene-templates-and-external-loader/` only `M .../05-evidence.md` | PASS |
+| Contract hash | `shasum -a 256 specs/features/scene-templates-and-external-loader/04-contract.md` | `d8d084a62e7bf0ece7abfc5db5d431bb2ee2c9e7b6b1b06966e579090c11c0c4` | PASS |
+| Registry integrity | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` | PASS |
+| Version invariants | `package.json`, `package-lock.json`, `MCP_SERVER_VERSION` | all `0.6.1`; dependency set unchanged | PASS |
+
+**Slice 2 tests added** (focused counts observed):
+`test/strict-json.test.mjs` (12), `test/external-template-format.test.mjs`
+(11), `test/external-template-compile.test.mjs` (14),
+`test/security-external-template.test.mjs` (12, including source audit,
+public exports, docs/SKILL sync and cross-surface secret/C0/C1 scrubbing),
+`test/external-loader.test.mjs` (22, including FIFO/socket fail-closed,
+symlink/traversal, 262144/262145 size boundary, directory caps, fd-only
+bounded read audit, macOS residual-risk documentation),
+`test/cli-external-template.test.mjs` (10),
+`test/mcp-external-template.test.mjs` (7), `test/template-catalog.test.mjs`
+(4), plus extended `test/skill-drift.test.mjs`.
+
+These results were observed on the staged Slice 2 working tree before the
+PR #10 commit; the exact pushed `headRefOid` is recorded in the PR #10 body
+and the `worker_done` report (a file cannot contain its own commit object
+hash). No merge, release, tag, or Gate approval is claimed.

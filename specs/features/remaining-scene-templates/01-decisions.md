@@ -104,8 +104,9 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
      label:'⏹️ 终止当前操作', style:'default'}]`; `allow_input` defaults
      `false`.
   5. Subject auto-binding: `subject_id = execution-blocked:<decision.id>`
-     (≤ 154 chars) and `subject_revision = decision.revision` is set only
-     when `decision.revision` is provided (no fabricated revision).
+     (prefix `execution-blocked:` is 18 chars + decision.id ≤ 128 =
+     **≤ 146 < protocol limit 200**) and `subject_revision = decision.revision`
+     is set only when `decision.revision` is provided (no fabricated revision).
   6. Validation mirrors `tech-decision`: missing/blank/wrong-type/over-
      limit/control-invalid required evidence returns
      `{ok:false, code:'MISSING_REQUIRED_EVIDENCE', template,
@@ -241,8 +242,9 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
      label:'❌ 拒绝执行', style:'danger'}, {id:'defer_decision',
      label:'⏸️ 暂缓决定', style:'default'}]`; `allow_input` defaults `false`.
   5. Subject auto-binding: `subject_id = risk-authorization:<operation.id>`
-     (≤ 166 chars); `subject_revision = operation.revision` is set only
-     when `operation.revision` is provided.
+     (prefix `risk-authorization:` is 19 chars + operation.id ≤ 128 =
+     **≤ 147 < protocol limit 200**); `subject_revision = operation.revision`
+     is set only when `operation.revision` is provided.
   6. Validation mirrors ADR-RST-002 envelopes; `risk_level` wrong enum fails
      as a required `MISSING_REQUIRED_EVIDENCE` entry on `risk_level` with
      hint `Use one of low, medium, high, critical.` (semantic required
@@ -360,8 +362,9 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
      label:'⏸️ 暂缓发布', style:'default'}, {id:'rollback_release',
      label:'⏪ 回滚版本', style:'danger'}]`; `allow_input` defaults `false`.
   5. Subject auto-binding: `subject_id = release:<project>@<version>`
-     (9 + ≤120 + 1 + ≤64 = ≤ 194 < 200) and `subject_revision =
-     release.revision` (7–64 < 200). Both are always set (release identity
+     (prefix `release:` is 8 chars + project ≤ 120 + `@` 1 + version ≤ 64 =
+     **≤ 193 < protocol limit 200**) and `subject_revision = release.revision`
+     (7–64 < 200). Both are always set (release identity
      is required evidence, unlike optional `decision.revision`).
   6. Validation mirrors ADR-RST-002 envelopes; `verification_gates` wrong
      type or <2/>8 is a required structural failure on
@@ -480,9 +483,10 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
      `allow_input:false` the third button is a one-click callback whose
      option id signals free-text reply — no remark form is rendered on
      desktop.
-  5. Subject auto-binding: `subject_id = info-request:<decision.id>` (≤ 150
-     chars); `subject_revision = decision.revision` is set only when
-     `decision.revision` is provided.
+  5. Subject auto-binding: `subject_id = info-request:<decision.id>`
+     (prefix `info-request:` is 13 chars + decision.id ≤ 128 =
+     **≤ 141 < protocol limit 200**); `subject_revision = decision.revision`
+     is set only when `decision.revision` is provided.
   6. Validation mirrors ADR-RST-002 envelopes; the three default option
      ids are stable callback identifiers (the agent maps the clicked id to
      the chosen candidate or a free-text instruction); explicit `options`
@@ -597,8 +601,9 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
      label:'🔁 提出替代方案', style:'default'}, {id:'defer_allocation',
      label:'⏸️ 暂缓分配', style:'default'}]`; `allow_input` defaults `false`.
   5. Subject auto-binding: `subject_id = resource-coordination:<decision.id>`
-     (≤ 176 chars); `subject_revision = decision.revision` is set only when
-     `decision.revision` is provided.
+     (prefix `resource-coordination:` is 22 chars + decision.id ≤ 128 =
+     **≤ 150 < protocol limit 200**); `subject_revision = decision.revision`
+     is set only when `decision.revision` is provided.
   6. Validation mirrors ADR-RST-002 envelopes.
 - **Consequences**:
   - Resource decisions get stable supersede semantics keyed by decision id;
@@ -712,6 +717,24 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
        `examples/resource-coordination-request.json`).
   7. Existing three built-ins' behavior, errors, blocks, card output,
      schema, and reference JSON stay unchanged.
+  8. **Intentional built-in list expectation updates**: five existing test
+     files hardcode the exact three-name built-in list and must be updated
+     intentionally so full `npm test` stays green without write-scope
+     violations: `test/templates-pr-review.test.mjs`,
+     `test/template-catalog.test.mjs`, `test/mcp-external-template.test.mjs`,
+     `test/review-round1.test.mjs`, `test/review-round2.test.mjs`. All five
+     are added to the allowed write scope of both slices (Slice 1 updates
+     them to the six-name list; Slice 2 updates them to the eight-name
+     list). Their updates are limited to built-in list /
+     `available_templates` expectations; every other assertion in those files
+     stays intact.
+  9. **CLI/MCP sync scope (locked)**: `src/decision-send.mjs` and
+     `src/mcp-server.mjs` are in the write scope of **both** slices.
+     Slice 1 updates usage text/descriptors to document the first three new
+     templates; Slice 2 performs the final sync covering all five (usage
+     text, descriptor guidance, and docs describing the complete
+     eight-template surface). No functional CLI/MCP behavior changes — only
+     discovery content and usage text grow.
 - **Consequences**:
   - Agents discover all eight scene templates through existing
     schema/list/send flows.
@@ -759,10 +782,15 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
      returned minimal example compiles `ok:true` and contains no secret
      fragment; a full fallback example is used when repair fails.
   3. Bounded string/list lengths match v0.7.0 caps: request identifiers
-     ≤ 128, titles ≤ 300, single-line text ≤ 1000–4000 per field,
-     multiline text ≤ 20000, dense string arrays ≤ 20 items × ≤ 1000
-     chars, option arrays 2–4, images ≤ 5, tables ≤ 3. Oversized inputs
-     fail closed with `INVALID_LENGTH`/`MISSING_REQUIRED_EVIDENCE`.
+     ≤ 128, titles ≤ 300, single-line text fields per-field ≤ 64–4000
+     (exact per-field bounds are locked in `02-design.md` §4.1/§5.1/§6.1/
+     §7.1/§8.1 — e.g. `blocked_stage` ≤ 300, `target_scope` ≤ 500,
+     `requested_resource` ≤ 300, `owning_team` ≤ 120, `urgency_note` ≤ 1000,
+     `compliance_ref` ≤ 300), multiline text fields per-field ≤ 1000–20000
+     (exact per-field bounds locked; only `evidence_markdown` is 20000),
+     dense string arrays ≤ 20 items × ≤ 1000 chars, option arrays 2–4,
+     images ≤ 5, tables ≤ 3. Oversized inputs fail closed with
+     `INVALID_LENGTH`/`MISSING_REQUIRED_EVIDENCE`.
   4. Per-kind `options` alignment: omitting `options` uses the template's
      frozen default options (approval kinds only); explicit arrays are
      validated via `validateDecisionRequest()` rules (2–4 options, unique

@@ -14,8 +14,10 @@
   `01-decisions.md` (ADR-RST-001..014), `02-design.md`, `03-tasks.md`,
   `05-evidence.md`
 - **Revision**: Phase 0 initial draft (2026-12-18); Round 1 review revision
-  (2026-12-18) closing Codex findings with locked deterministic choices (no
-  unresolved alternatives)
+  (2026-12-18) closing Codex findings P1 (write scope vs green-test gate),
+  P2 (`subject_id` bounds, REQ traceability, comparison-table aggregate
+  limit), P3 (Slice 2 CLI/MCP sync scope, wording) with locked deterministic
+  choices (no unresolved alternatives)
 - **Freeze Rule**: This contract is DRAFT and non-binding for implementation
   until a human reviewer approves Gate 1. After approval, any change to
   requirements, acceptance criteria, public error codes/shapes, limits,
@@ -100,8 +102,9 @@ built-in conventions.
   domain-aware outward sanitization with active secrets + C0/C1
   normalization.
 - Mapping: `kind:"approval"`; `subject_id =
-  "execution-blocked:" + decision.id` (≤146); `subject_revision =
-  decision.revision` only when provided; `summary = blocker_summary`;
+  "execution-blocked:" + decision.id` (prefix 18 chars + id ≤ 128 =
+  **≤ 146 < protocol limit 200**); `subject_revision = decision.revision`
+  only when provided; `summary = blocker_summary`;
   `title = truncateText(decision.id + ": " + decision.title, 200)`;
   optional common fields passed through; input passes
   `validateDecisionRequest`.
@@ -117,6 +120,20 @@ built-in conventions.
   `{wide_screen_mode:true, update_multi:true}`, header title
   `[Execution Blocked · <source_bot>] <title>` ≤200,
   `headerTemplateFor(request)` tone.
+- **Comparison-table aggregate length limit (locked)**: per
+  `unblock_options[]` option, `prosCell = pros.map((item) => `- ${item}`)
+  .join('\n')` and `consCell = cons.map((item) => `- ${item}`).join('\n')`;
+  at the locked maximum (10 items × 500 chars) a single cell is ~5,029 chars
+  — below `MAX_CELL_TEXT_LENGTH = 10_000`, so per-cell `TableSpec`
+  validation will not fire. The binding guard is the aggregate check
+  mirroring `tech-decision.mjs` (`MAX_TABLE_CELL_CHARS = 10_000`): during
+  **input validation** (before block compilation), if
+  `prosCell.length + consCell.length > 10_000`, emit `INVALID_TEMPLATE_INPUT`
+  error `{field:'unblock_options', code:'INVALID_LENGTH',
+  why:'comparison table cells exceed safe table limits',
+  hint:'Shorten unblock_options[].pros/cons values so the comparison table
+  fits TableSpec limits.'}`. Fails closed at input validation — never at
+  compile stage, never silently truncated.
 - Schema/metadata: draft 2020-12 schema mirrors field rules with
   `additionalProperties:false`, required list
   `['request_id','decision','blocker_summary','blocked_stage','root_cause',
@@ -160,8 +177,9 @@ for the high-risk operation authorization template (§10.5).
   handling identical to REQ-RST-001; all inputs sanitized before validation;
   all outputs outward-sanitized.
 - Mapping: `kind:"approval"`; `subject_id =
-  "risk-authorization:" + operation.id` (≤147); `subject_revision =
-  operation.revision` only when provided; `summary = operation.summary`;
+  "risk-authorization:" + operation.id` (prefix 19 chars + id ≤ 128 =
+  **≤ 147 < protocol limit 200**); `subject_revision = operation.revision`
+  only when provided; `summary = operation.summary`;
   `title = truncateText(operation.id + ": " + operation.title, 200)`.
 - Blocks deterministic order §5.3 of `02-design.md`: summary; `风险等级`
   danger callout (`**<risk_level>**\n\n<blast_radius>`); `目标范围` info
@@ -214,7 +232,8 @@ for the release gating template (§10.6).
   `allow_input` (default `false`). Unknown/forbidden/sparse handling
   identical to REQ-RST-001; sanitization identical.
 - Mapping: `kind:"approval"`; `subject_id =
-  "release:" + project + "@" + version` (≤194); `subject_revision =
+  "release:" + project + "@" + version` (prefix 8 chars + project ≤ 120 +
+  `@` 1 + version ≤ 64 = **≤ 193 < protocol limit 200**); `subject_revision =
   release.revision` always set; `summary = release.summary`; `title =
   truncateText(project + "@" + version + ": " + title, 200)`.
 - Blocks deterministic order §6.3 of `02-design.md`: summary; `验证门禁`
@@ -312,8 +331,9 @@ the missing-information template (§10.7).
   replies, signaled by the `reply_in_chat` option id. Explicit
   `allow_input:true` opts into the desktop remark form.
 - Mapping: `kind:"approval"`; `subject_id =
-  "info-request:" + decision.id` (≤142); `subject_revision =
-  decision.revision` only when provided; `summary = question`; `title =
+  "info-request:" + decision.id` (prefix 13 chars + id ≤ 128 =
+  **≤ 141 < protocol limit 200**); `subject_revision = decision.revision`
+  only when provided; `summary = question`; `title =
   truncateText(decision.id + ": " + decision.title, 200)`.
 - Blocks deterministic order §7.3 of `02-design.md`: summary; `缺失信息`
   warning callout; `信息用途` info callout; conditional `已有信息` info
@@ -366,8 +386,9 @@ truth for the resource allocation/priority template (§10.8).
   `expires_at`, `allow_input` (default `false`). Unknown/forbidden/sparse
   handling identical to REQ-RST-001; sanitization identical.
 - Mapping: `kind:"approval"`; `subject_id =
-  "resource-coordination:" + decision.id` (≤150); `subject_revision =
-  decision.revision` only when provided; `summary = impact_scope`; `title =
+  "resource-coordination:" + decision.id` (prefix 22 chars + id ≤ 128 =
+  **≤ 150 < protocol limit 200**); `subject_revision = decision.revision`
+  only when provided; `summary = impact_scope`; `title =
   truncateText(decision.id + ": " + decision.title, 200)`.
 - Blocks deterministic order §8.3 of `02-design.md`: summary; `资源与归属`
   info callout (`requested_resource` + `\n\n归属团队/服务：<owning_team>` +
@@ -377,6 +398,14 @@ truth for the resource allocation/priority template (§10.8).
   `风险提示` warning callouts; conditional `查看完整证据` collapsible;
   image/table blocks; final `actions` block. Card header
   `[Resource Coordination · <source_bot>] <title>` ≤200.
+- **Comparison-table aggregate length limit (locked)**: identical to
+  REQ-RST-001's rule, applied to `allocation_options[]`: per option,
+  `prosCell.length + consCell.length > 10_000` during **input validation**
+  emits `INVALID_TEMPLATE_INPUT` error `{field:'allocation_options',
+  code:'INVALID_LENGTH', why:'comparison table cells exceed safe table
+  limits', hint:'Shorten allocation_options[].pros/cons values so the
+  comparison table fits TableSpec limits.'}` — never compile stage, never
+  silently truncated.
 - Schema/metadata: draft 2020-12 schema with required list
   `['request_id','decision','requested_resource','owning_team',
   'urgency_note','impact_scope','allocation_options']` +
@@ -493,11 +522,26 @@ Slice 2 final sync)
 
 ## 5. Allowed write scope (implementation slices)
 
+- **Intentional built-in list expectation updates**: five existing test
+  files hardcode the exact three-name built-in list and must be updated so
+  full `npm test` stays green without write-scope violations:
+  `test/templates-pr-review.test.mjs`, `test/template-catalog.test.mjs`,
+  `test/mcp-external-template.test.mjs`, `test/review-round1.test.mjs`,
+  `test/review-round2.test.mjs`. **Slice 1** updates them to the six-name
+  list; **Slice 2** updates them to the eight-name list. Updates are limited
+  to built-in list / `available_templates` expectations; every other
+  assertion in those files stays intact.
+- **CLI/MCP sync scope (locked)**: `src/decision-send.mjs` and
+  `src/mcp-server.mjs` are in the write scope of **both** slices. Slice 1
+  updates usage text and MCP descriptor guidance for the first three new
+  templates; Slice 2 performs the final sync covering all five. No
+  functional CLI/MCP behavior changes — only discovery content and usage
+  text grow.
 - Slice 1: `src/templates/execution-blocked.mjs`,
   `src/templates/risk-authorization.mjs`,
   `src/templates/release-approval.mjs`, `src/templates/index.mjs`,
-  `src/index.mjs`, `src/decision-send.mjs` (usage text only),
-  `src/mcp-server.mjs` (descriptor content only),
+  `src/index.mjs`, `src/decision-send.mjs`,
+  `src/mcp-server.mjs`,
   `skills/agent-lark-ui/SKILL.md`,
   `skills/agent-lark-ui/references/{execution-blocked,risk-authorization,release-approval}.json`,
   `examples/{execution-blocked,risk-authorization,release-approval}-request.json`,
@@ -507,10 +551,15 @@ Slice 2 final sync)
   `test/release-approval-template.test.mjs`,
   `test/template-registry.test.mjs`, `test/cli-template.test.mjs`,
   `test/mcp-server.test.mjs`, `test/skill-drift.test.mjs`,
-  `test/examples.test.mjs`.
+  `test/examples.test.mjs`,
+  `test/templates-pr-review.test.mjs`, `test/template-catalog.test.mjs`,
+  `test/mcp-external-template.test.mjs`, `test/review-round1.test.mjs`,
+  `test/review-round2.test.mjs`.
 - Slice 2: `src/templates/info-request.mjs`,
   `src/templates/resource-coordination.mjs`, `src/templates/index.mjs`,
-  `src/index.mjs`, `skills/agent-lark-ui/SKILL.md`,
+  `src/index.mjs`, `src/decision-send.mjs`,
+  `src/mcp-server.mjs`,
+  `skills/agent-lark-ui/SKILL.md`,
   `skills/agent-lark-ui/references/{info-request,resource-coordination}.json`,
   `examples/{info-request,resource-coordination}-request.json`,
   `README.md`, `docs/protocol.md`, `CHANGELOG.md`,
@@ -518,7 +567,10 @@ Slice 2 final sync)
   `test/resource-coordination-template.test.mjs`,
   `test/template-registry.test.mjs`, `test/cli-template.test.mjs`,
   `test/mcp-server.test.mjs`, `test/skill-drift.test.mjs`,
-  `test/examples.test.mjs`.
+  `test/examples.test.mjs`,
+  `test/templates-pr-review.test.mjs`, `test/template-catalog.test.mjs`,
+  `test/mcp-external-template.test.mjs`, `test/review-round1.test.mjs`,
+  `test/review-round2.test.mjs`.
 
 ## 6. Verification plan
 

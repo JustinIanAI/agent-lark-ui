@@ -210,11 +210,11 @@ Relevant source anchors on `ec5778d`:
 - **`TEMPLATE_COMPILE_ERROR`** — fail-closed compile-stage envelope when
   sanitized output violates block/protocol/card bounds.
 - **Subject auto-binding** — derived `subject_id` / `subject_revision` used by
-  the existing store supersede path: `execution-blocked:<decision.id>`,
-  `risk-authorization:<operation_id>`, `release:<project>@<version>` +
-  hex `revision`, `info-request:<decision.id>`,
-  `resource-coordination:<decision.id>` (plus optional `decision.revision`
-  where the template has one).
+  the existing store supersede path: `execution-blocked:<decision.id>` (≤146),
+  `risk-authorization:<operation.id>` (≤147), `release:<project>@<version>`
+  (≤193) + hex `revision`, `info-request:<decision.id>` (≤141),
+  `resource-coordination:<decision.id>` (≤150) (plus optional
+  `decision.revision`/`operation.revision` where the template has one).
 - **Path 1** — `allow_input: false` default: plain one-click approval buttons
   on mobile; free-text input only when a caller deliberately opts in with
   `allow_input: true`.

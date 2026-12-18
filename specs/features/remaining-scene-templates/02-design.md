@@ -2,7 +2,7 @@
 
 - **Feature**: `remaining-scene-templates`
 - **Status**: DRAFT (design for Slice 1 + Slice 2, pending Gate 1 approval)
-- **Anchors**: `REQ-RST-001..014`, `ADR-RST-001..014`
+- **Anchors**: `REQ-RST-001..012`, `ADR-RST-001..014`
 
 ## 1. Architecture overview
 
@@ -56,7 +56,7 @@ introduced; the five new modules are additive built-ins.
 | `skills/agent-lark-ui/references/<template>.json` × 5 | 1 + 2 | Generated, drift-locked `getSchema()` outputs |
 | `examples/<template>-request.json` × 5 | 1 + 2 | Minimal compiling request examples |
 | `README.md`, `docs/protocol.md`, `CHANGELOG.md` | 1 + 2 | Eight-template discovery docs (final sync in Slice 2) |
-| `test/*` | 1 + 2 | New template tests + intentional built-in list expectation updates |
+| `test/*` | 1 + 2 | New template tests per `03-tasks.md` **plus intentional updates to the five existing test files that hardcode the three-name built-in list** (`test/templates-pr-review.test.mjs`, `test/template-catalog.test.mjs`, `test/mcp-external-template.test.mjs`, `test/review-round1.test.mjs`, `test/review-round2.test.mjs`) so full `npm test` stays green without write-scope violations; updates are limited to built-in list / `available_templates` expectations |
 | `specs/features/remaining-scene-templates/*.md` | 0 | This 6-file capsule |
 
 Constraints across all modules:
@@ -140,7 +140,7 @@ sanitization before URL validation.
   kind: 'approval',
   title: truncateText(`${decision.id}: ${decision.title}`, 200),
   summary: blocker_summary,                       // 1..4000 => protocol-valid
-  subject_id: `execution-blocked:${decision.id}`, // 18 + <=128 = <=146 <= 200
+  subject_id: `execution-blocked:${decision.id}`, // 18 + <=128 = <=146 < 200
   ...(decision.revision ? { subject_revision: decision.revision } : {}),
   options: input.options ?? DEFAULT_EXECUTION_BLOCKED_OPTIONS,
   allow_input: input.allow_input ?? false,
@@ -179,9 +179,25 @@ Deterministic block order:
 | 12 | `actions` | always | `{type:'actions', request: normalizedRequest}` |
 
 If block count would exceed 64, compilation fails closed with
-`TEMPLATE_COMPILE_ERROR` rather than truncating evidence. Comparison table
-row cells exceeding `TableSpec` limits fail closed with a structured error on
-`unblock_options` (same pattern as `tech-decision` `alternatives`).
+`TEMPLATE_COMPILE_ERROR` rather than truncating evidence.
+
+**Comparison-table aggregate length limit (locked)**: for
+`unblock_options` (and identically for `allocation_options` in §8.3), each
+option's `pros` cell is `pros.map((item) => `- ${item}`).join('\n')` and
+each `cons` cell is `cons.map((item) => `- ${item}`).join('\n')`. At the
+locked maximum (10 items × 500 chars each), a single cell is ~5,029 chars —
+below `MAX_CELL_TEXT_LENGTH = 10_000`, so per-cell `TableSpec` validation
+will NOT fire. The binding guard is therefore the **aggregate check**, exactly
+mirroring `tech-decision.mjs` (`MAX_TABLE_CELL_CHARS = 10_000`): during
+**input validation** (before block compilation), compute
+`prosCell.length + consCell.length` per option; if it exceeds 10,000, emit
+`INVALID_TEMPLATE_INPUT` error `{field:'unblock_options', code:'INVALID_LENGTH',
+why:'comparison table cells exceed safe table limits', hint:'Shorten
+unblock_options[].pros/cons values so the comparison table fits TableSpec
+limits.'}` (same field/code/hint shape for `allocation_options`). This fails
+closed at the input-validation stage — never at compile stage, never
+silently truncated. Render-stage `TableSpec` errors remain a fail-closed
+backstop for pathological cases.
 
 ### 4.4 Schema
 
@@ -230,7 +246,7 @@ secrets.
   kind: 'approval',
   title: truncateText(`${operation.id}: ${operation.title}`, 200),
   summary: operation.summary,                    // 1..2000 => protocol-valid
-  subject_id: `risk-authorization:${operation.id}`, // 19 + <=128 = <=147 <= 200
+  subject_id: `risk-authorization:${operation.id}`, // 19 + <=128 = <=147 < 200
   ...(operation.revision ? { subject_revision: operation.revision } : {}),
   options: input.options ?? DEFAULT_RISK_AUTHORIZATION_OPTIONS,
   allow_input: input.allow_input ?? false,
@@ -310,7 +326,7 @@ compiles `ok:true`.
   kind: 'approval',
   title: truncateText(`${release.project}@${release.version}: ${release.title}`, 200),
   summary: release.summary,                       // 1..4000 => protocol-valid
-  subject_id: `release:${release.project}@${release.version}`, // <= 194 < 200
+  subject_id: `release:${release.project}@${release.version}`, // 8 + <=120 + 1 + <=64 = <=193 < 200
   subject_revision: release.revision,            // 7..64 <= 200
   options: input.options ?? DEFAULT_RELEASE_APPROVAL_OPTIONS,
   allow_input: input.allow_input ?? false,
@@ -385,7 +401,7 @@ compiles `ok:true`.
   kind: 'approval',
   title: truncateText(`${decision.id}: ${decision.title}`, 200),
   summary: question,                              // 1..2000 => protocol-valid
-  subject_id: `info-request:${decision.id}`,     // 14 + <=128 = <=142 <= 200
+  subject_id: `info-request:${decision.id}`,     // 13 + <=128 = <=141 < 200
   ...(decision.revision ? { subject_revision: decision.revision } : {}),
   options: input.options ?? DEFAULT_INFO_REQUEST_OPTIONS,
   allow_input: input.allow_input ?? false,       // Path 1: false default locked
@@ -468,7 +484,7 @@ deep clones + sanitizes; minimal example compiles `ok:true`.
   kind: 'approval',
   title: truncateText(`${decision.id}: ${decision.title}`, 200),
   summary: impact_scope,                          // 1..2000 => protocol-valid
-  subject_id: `resource-coordination:${decision.id}`, // 22 + <=128 = <=150 <= 200
+  subject_id: `resource-coordination:${decision.id}`, // 22 + <=128 = <=150 < 200
   ...(decision.revision ? { subject_revision: decision.revision } : {}),
   options: input.options ?? DEFAULT_RESOURCE_COORDINATION_OPTIONS,
   allow_input: input.allow_input ?? false,
@@ -499,6 +515,12 @@ deep clones + sanitizes; minimal example compiles `ok:true`.
 | 7 | `collapsible` | `evidence_markdown !== null` | title `查看完整证据` / `(i/n)`, `expanded:false` |
 | 8 | `image` × n, `table` × n, `actions` | as §4.3 | Rendered blocks + normalized request |
 
+The `分配方案对比` table applies the same locked aggregate length rule as
+§4.3: per option, `prosCell.length + consCell.length` must not exceed
+`MAX_TABLE_CELL_CHARS = 10_000`; violation emits `INVALID_TEMPLATE_INPUT`
+`{field:'allocation_options', code:'INVALID_LENGTH', ...}` during input
+validation (never compile stage, never silent truncation).
+
 ### 8.4 Schema
 
 `RESOURCE_COORDINATION_JSON_SCHEMA` mirrors §8.1 with nested `decision`/
@@ -527,20 +549,29 @@ compiles `ok:true`.
 
 ### 9.2 CLI template modes (`src/decision-send.mjs`)
 
-- No new flags. `--list-templates` prints all eight sorted descriptors;
+- No new flags. `--list-templates` prints all registered templates sorted
+  (six after Slice 1, eight after Slice 2) as descriptors;
   `--template <name> --schema` resolves all registered templates;
   compile/send dry-run resolves all registered templates.
 - Unknown template keeps the structured `UNKNOWN_TEMPLATE` envelope with
   sorted `available_templates` and exit 2.
-- Usage text and examples updated to document the five new templates.
+- Usage text and examples updated to document all five new templates:
+  **Slice 1** updates usage text for the first three; **Slice 2** performs
+  the final usage-text sync covering all five (both slices hold
+  `src/decision-send.mjs` in write scope; no functional CLI behavior
+  changes).
 
 ### 9.3 MCP integration (`src/mcp-server.mjs`)
 
 - 9 tool names and input schemas byte-compatible.
 - `list_decision_templates` returns sorted descriptors with `source`
-  (`builtin` for all eight built-ins).
+  (`builtin` for all built-ins: six after Slice 1, eight after Slice 2).
 - `get_decision_template_schema` / `send_decision_card` resolve catalog
   templates; `available_templates` lists all sorted names.
+- Descriptor guidance/instructions text updated to document all five new
+  templates: **Slice 1** updates for the first three; **Slice 2** performs
+  the final sync covering all five (both slices hold `src/mcp-server.mjs`
+  in write scope; no functional MCP behavior changes).
 
 ### 9.4 Skill & drift locks (final sync in Slice 2)
 

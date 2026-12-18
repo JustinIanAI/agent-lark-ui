@@ -1,13 +1,18 @@
 # 05 — Quality & Verification Evidence
 
 - **Feature**: `remaining-scene-templates`
-- **Status**: Phase 0 spec-anchor evidence captured; **no implementation
-  performed** (Gate 1 pending)
+- **Status**: Phase 0 spec-anchor evidence captured; **Round 1 revision
+  committed** (closing Codex Round 1 findings P1 write-scope/test conflict,
+  P2 subject_id bounds, P2 REQ traceability, P2 comparison-table aggregate
+  limit, P3 Slice 2 CLI/MCP sync scope); **no implementation performed**
+  (Gate 1 pending)
 - **Branch**: `feat/remaining-scene-templates-spec`
 - **Base**: `ec5778d24f39ce74cffe1febab776cd0f48cef6d` (`origin/main`,
   `v0.7.0`)
 - **Date**: 2026-12-18
-- **04-contract.md raw SHA-256 (Phase 0 revision)**:
+- **04-contract.md raw SHA-256 (Round 1 revision)**:
+  `aa2a84f11aa27fe76435ea2c1bce006f688cc9dcdb64ada234cafd3f65ea55cc`
+- **Prior Phase 0 hash (superseded)**:
   `0ae6fdb1a5a5f9a70680edf6e1c71083a8f0d8f6eaad146291016f21c480545d`
 
 This file records only commands actually executed in this worktree and their
@@ -47,7 +52,7 @@ flow v1.2.4 executed from the read-only exported copy at
 | Baseline LoopX doctor | `/private/tmp/loopx-flow-v124/bin/loopx-flow doctor` | exit `0`; 1 non-blocking environment warning (`branch_protection_check_v0` missing for `single_owner`, `reasons:["protection_missing"]`); no blocking error | PASS (exit 0, warning noted) |
 | Baseline LoopX L0 pre-review | `/private/tmp/loopx-flow-v124/bin/loopx-flow pre-review --l0-only --json` | exit `0`; `ok: true` | PASS |
 
-## 3. Phase 0 capsule verification
+## 3. Phase 0 capsule verification (initial draft, superseded by §4)
 
 | Check | Command | Observed result | Status |
 |---|---|---|---|
@@ -87,12 +92,26 @@ flow v1.2.4 executed from the read-only exported copy at
   traceability summary.
 - `04-contract.md` — DRAFT contract with 12 structured requirements
   `REQ-RST-001..012`, Feature-level AC matrix `AC-01..AC-24`, scope/non-goals,
-  allowed write scope, verification plan, dependency order, risks/review
-  points; raw SHA-256
-  `0ae6fdb1a5a5f9a70680edf6e1c71083a8f0d8f6eaad146291016f21c480545d`.
+  allowed write scope (including the five existing hardcoded-list test files
+  and both CLI/MCP files in both slices), verification plan, dependency order,
+  risks/review points; raw SHA-256 recorded in §4.
 - `05-evidence.md` — this evidence file.
 
-## 4. Hardened invariants locked for Codex R1
+## 4. Round 1 revision closure (Codex findings P1–P3)
+
+Codex Round 1 exact-head review (`9fab37714f0b2dc416419458f2f8548c0fd694c9`)
+returned `REQUEST_CHANGES`; all findings closed in this revision:
+
+| Finding | Closure |
+|---|---|
+| P1 — allowed write scope vs. green-test gate conflict | The five existing test files that hardcode the three-name built-in list (`test/templates-pr-review.test.mjs`, `test/template-catalog.test.mjs`, `test/mcp-external-template.test.mjs`, `test/review-round1.test.mjs`, `test/review-round2.test.mjs`) are added to the allowed write scope of **both** slices in `04-contract.md` §5 and `03-tasks.md` (Slice 1: three→six names; Slice 2: six→eight names; list-expectation updates only, all other assertions intact). `02-design.md` §2 module table now enumerates them explicitly instead of the vague `test/*`. |
+| P2 — `subject_id` bounds inconsistency | Unified across `01-decisions.md`, `02-design.md`, and `04-contract.md` with single exact values and derivations: `execution-blocked` ≤ **146** (18+128), `risk-authorization` ≤ **147** (19+128), `release` ≤ **193** (8+120+1+64), `info-request` ≤ **141** (13+128), `resource-coordination` ≤ **150** (22+128). `00-context.md` glossary synced. |
+| P2 — REQ traceability | `02-design.md`/`03-tasks.md` anchors corrected to `REQ-RST-001..012` (nonexistent 013/014 citations removed). `03-tasks.md` traceability summary now maps `REQ-RST-009..012`: REQ-RST-009/010 owned by S1-T4 (Slice 1 portion) and S2-T3 (final sync); REQ-RST-011/012 declared cross-cutting binding invariants of every template task and both verification gates. |
+| P2 — comparison-table aggregate limit | Locked in `01-decisions.md` (ADR-RST-003/011), `02-design.md` §4.3/§8.3, and `04-contract.md` REQ-RST-001/REQ-RST-008: per option, `prosCell.length + consCell.length > MAX_TABLE_CELL_CHARS (10_000)` fails closed with `INVALID_TEMPLATE_INPUT` `{field:'unblock_options'\|'allocation_options', code:'INVALID_LENGTH'}` **during input validation** (not compile stage), mirroring `tech-decision.mjs`; per-cell ~5,029 chars at maximum input stays below `MAX_CELL_TEXT_LENGTH = 10_000`, so the aggregate check is the binding guard. |
+| P3 — Slice 2 CLI/MCP sync scope | `src/decision-send.mjs` and `src/mcp-server.mjs` are now in the write scope of **both** slices (locked in ADR-RST-012 §9, `02-design.md` §9.2/§9.3, `03-tasks.md` S1-T4/S2-T3, `04-contract.md` §5): Slice 1 writes usage text/descriptor guidance for the first three templates; Slice 2 performs the final sync covering all five; no functional CLI/MCP behavior changes. |
+| P3 — wording tightening | ADR-RST-013 §3 now defers exact per-field bounds to the `02-design.md` field tables (single-line ≤ 64–4000, multiline ≤ 1000–20000 per field; only `evidence_markdown` is 20000); `00-context.md` glossary uses the locked field name `operation.id`. |
+
+## 5. Hardened invariants locked for Codex R2
 
 1. **100% sanitizer reuse**: all five templates route inputs, rendered cards,
    options, schemas, minimal examples, descriptors, and diagnostics through
@@ -119,3 +138,22 @@ flow v1.2.4 executed from the read-only exported copy at
    flags, max lengths, default options, `subject_id`/`subject_revision`
    binding rules, and error codes locked across `01-decisions.md`,
    `02-design.md`, `03-tasks.md`, and `04-contract.md`.
+
+## 6. Round 1 revision verification (clean final tree)
+
+| Check | Command | Observed result | Status |
+|---|---|---|---|
+| Contract structure | `node /private/tmp/loopx-flow-v124/lib/contract-spec.js verify --contract specs/features/remaining-scene-templates/04-contract.md --json` | `ok: true`, `goal_id: "PENDING-GATE1-REGISTRATION"`, `story_ids: []`, `zero_story: true`, `allowed_write_scopes_declared: true`, `errors: []`, 42 allowed write scope tokens | PASS |
+| Contract raw hash | `shasum -a 256 specs/features/remaining-scene-templates/04-contract.md` | `aa2a84f11aa27fe76435ea2c1bce006f688cc9dcdb64ada234cafd3f65ea55cc` | RECORDED |
+| Tests (UTC) | `TZ=UTC npm test` | `tests 704`, `pass 704`, `fail 0` (exit `0`) | PASS |
+| Tests (Shanghai) | `TZ=Asia/Shanghai npm test` | `tests 704`, `pass 704`, `fail 0` (exit `0`) | PASS |
+| Leak scan | `npm run check:leaks` | 0 findings | PASS |
+| Pack contents | `npm pack --dry-run --json` | 65 files, 0 `specs/` entries | PASS |
+| Registry after revision | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (byte-identical to baseline) | PASS |
+| LoopX doctor | `/private/tmp/loopx-flow-v124/bin/loopx-flow doctor` | exit `0`; 1 non-blocking branch-protection warning; no blocking error | PASS (exit 0, warning noted) |
+| LoopX L0 pre-review | `/private/tmp/loopx-flow-v124/bin/loopx-flow pre-review --l0-only --json` | exit `0`; `{"ok": true, "status": "passed", "violations": []}` | PASS |
+| Working tree scope | `git diff --name-only origin/main...HEAD` (after commit) | exactly the six capsule files under `specs/features/remaining-scene-templates/` | PASS |
+
+Registry integrity holds across the Round 1 revision: before, during, and after
+all capsule edits the registry SHA-256 remains
+`9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`.

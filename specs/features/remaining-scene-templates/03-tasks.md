@@ -3,7 +3,7 @@
 - **Feature**: `remaining-scene-templates`
 - **Status**: DRAFT — **NOT STARTED** (requires Gate 1 human approval of
   `04-contract.md`; do not implement before approval)
-- **Anchors**: `REQ-RST-001..014`, `AC-01..AC-24`, `ADR-RST-001..014`
+- **Anchors**: `REQ-RST-001..012`, `AC-01..AC-24`, `ADR-RST-001..014`
 - **Test runner**: `node --test` via `npm test`; all tasks follow RED → GREEN →
   REFACTOR and keep existing tests green (except explicitly listed intentional
   built-in list expectation updates).
@@ -78,7 +78,13 @@
 `test/release-approval-template.test.mjs`,
 `test/template-registry.test.mjs`, `test/cli-template.test.mjs`,
 `test/mcp-server.test.mjs`, `test/skill-drift.test.mjs`,
-`test/examples.test.mjs` (new/updated tests).
+`test/examples.test.mjs`,
+**plus the five existing test files that hardcode the three-name built-in
+list** (intentional list-expectation updates only; every other assertion
+stays intact): `test/templates-pr-review.test.mjs`,
+`test/template-catalog.test.mjs`, `test/mcp-external-template.test.mjs`,
+`test/review-round1.test.mjs`, `test/review-round2.test.mjs`
+(new/updated tests).
 
 **Slice gate**: AC-01..AC-12, AC-19, AC-20; full `npm test`,
 `npm run check:leaks`, pack dry run, and code review approve Slice 1 before
@@ -200,18 +206,24 @@ merge.
 ## S1-T4 — Registry, CLI, MCP, Skill, docs, examples integration (Slice 1)
 
 - **Status**: [ ] Not started
-- **Requirements**: REQ-RST-004, REQ-RST-005, REQ-RST-006 (Slice 1 portion)
+- **Requirements**: REQ-RST-004, REQ-RST-005, REQ-RST-006, REQ-RST-009 (Slice 1 portion), REQ-RST-010 (Slice 1 portion), REQ-RST-011 (cross-cutting), REQ-RST-012 (cross-cutting)
 - **ACs**: AC-08, AC-09, AC-10, AC-15, AC-16, AC-17, AC-18
 - **Depends on**: S1-T1, S1-T2, S1-T3
 - **Write scope**: `src/templates/index.mjs`, `src/index.mjs`,
-  `src/decision-send.mjs` (usage text), `src/mcp-server.mjs`,
+  `src/decision-send.mjs` (usage text for the first three new templates),
+  `src/mcp-server.mjs` (descriptor guidance for the first three new
+  templates),
   `skills/agent-lark-ui/SKILL.md`,
   `skills/agent-lark-ui/references/{execution-blocked,risk-authorization,release-approval}.json`,
   `examples/{execution-blocked,risk-authorization,release-approval}-request.json`,
   `README.md`, `docs/protocol.md`, `CHANGELOG.md`,
   `test/template-registry.test.mjs`, `test/cli-template.test.mjs`,
   `test/mcp-server.test.mjs`, `test/skill-drift.test.mjs`,
-  `test/examples.test.mjs`
+  `test/examples.test.mjs`,
+  **plus intentional built-in list updates in**
+  `test/templates-pr-review.test.mjs`, `test/template-catalog.test.mjs`,
+  `test/mcp-external-template.test.mjs`, `test/review-round1.test.mjs`,
+  `test/review-round2.test.mjs` (three-name → six-name expectations only)
 
 ### TDD steps
 
@@ -231,11 +243,16 @@ merge.
   - [ ] Skill drift: `SKILL.md` within 35–50 lines, required tokens include
     the three new reference paths + `--template <name> --schema` routes;
     references deep-equal runtime `getSchema()`;
-  - [ ] examples: all three example JSON files compile `ok:true`.
+  - [ ] examples: all three example JSON files compile `ok:true`;
+  - [ ] five existing hardcoded-list test files updated to the six-name
+    expectations (`templates-pr-review`, `template-catalog`,
+    `mcp-external-template`, `review-round1`, `review-round2`); all other
+    assertions in those files stay intact.
 - [ ] **GREEN — implement**: register the three templates in
   `src/templates/index.mjs`; re-export from `src/index.mjs`; update usage
-  text; generate reference JSON from `getSchema()`; add examples; update
-  drift test tokens; update docs.
+  text and MCP descriptor guidance; generate reference JSON from
+  `getSchema()`; add examples; update drift test tokens; update docs;
+  update the five existing test files' built-in list expectations.
 - [ ] **REFACTOR**: `npm test` green; intentional built-in list expectation
   updates reviewed.
 
@@ -345,18 +362,25 @@ merge.
 ## S2-T3 — Final registry, CLI, MCP, Skill/docs sync for all five templates
 
 - **Status**: [ ] Not started
-- **Requirements**: REQ-RST-004, REQ-RST-005, REQ-RST-006 (final sync)
+- **Requirements**: REQ-RST-004, REQ-RST-005, REQ-RST-006 (final sync), REQ-RST-009, REQ-RST-010
 - **ACs**: AC-08, AC-09, AC-10, AC-15, AC-16, AC-17, AC-18, AC-21, AC-22,
   AC-23
 - **Depends on**: S2-T1, S2-T2; Slice 1 green
 - **Write scope**: `src/templates/index.mjs`, `src/index.mjs`,
+  `src/decision-send.mjs` (final usage-text sync covering all five new
+  templates), `src/mcp-server.mjs` (final descriptor-guidance sync covering
+  all five new templates),
   `skills/agent-lark-ui/SKILL.md`,
   `skills/agent-lark-ui/references/{info-request,resource-coordination}.json`,
   `examples/{info-request,resource-coordination}-request.json`,
   `README.md`, `docs/protocol.md`, `CHANGELOG.md`,
   `test/template-registry.test.mjs`, `test/cli-template.test.mjs`,
   `test/mcp-server.test.mjs`, `test/skill-drift.test.mjs`,
-  `test/examples.test.mjs`
+  `test/examples.test.mjs`,
+  **plus intentional built-in list updates in**
+  `test/templates-pr-review.test.mjs`, `test/template-catalog.test.mjs`,
+  `test/mcp-external-template.test.mjs`, `test/review-round1.test.mjs`,
+  `test/review-round2.test.mjs` (six-name → eight-name expectations only)
 
 ### TDD steps
 
@@ -368,10 +392,16 @@ merge.
   - [ ] Skill drift: `SKILL.md` within 35–50 lines with all eight reference
     paths + route tokens; all eight references deep-equal runtime
     `getSchema()`;
-  - [ ] examples: both new example JSON files compile `ok:true`.
+  - [ ] examples: both new example JSON files compile `ok:true`;
+  - [ ] five existing hardcoded-list test files updated to the eight-name
+    expectations (`templates-pr-review`, `template-catalog`,
+    `mcp-external-template`, `review-round1`, `review-round2`); all other
+    assertions stay intact.
 - [ ] **GREEN — implement**: register the two templates; final `SKILL.md`
-  rewrite covering all eight templates within the line bound; generate the
-  two new references; add examples; update docs.
+  rewrite covering all eight templates within the line bound; final usage-text
+  and MCP descriptor-guidance sync covering all five new templates; generate
+  the two new references; add examples; update docs; update the five existing
+  test files' built-in list expectations to eight names.
 - [ ] **REFACTOR**: `npm test` green.
 
 ## S2-T4 — Slice 2 verification & review gate
@@ -397,9 +427,22 @@ merge.
 | S1-T1 | REQ-RST-001 | AC-01..AC-03, AC-13, AC-14 |
 | S1-T2 | REQ-RST-002 | AC-04, AC-05, AC-13, AC-14 |
 | S1-T3 | REQ-RST-003 | AC-06, AC-07, AC-13, AC-14 |
-| S1-T4 | REQ-RST-004..006 | AC-08..AC-10, AC-15..AC-18 |
+| S1-T4 | REQ-RST-004..006, REQ-RST-009 (Slice 1 portion), REQ-RST-010 (Slice 1 portion), REQ-RST-011 (cross-cutting), REQ-RST-012 (cross-cutting) | AC-08..AC-10, AC-15..AC-18 |
 | S1-T5 | — | AC-19, AC-20 |
 | S2-T1 | REQ-RST-007 | AC-11, AC-13, AC-14 |
 | S2-T2 | REQ-RST-008 | AC-12, AC-13, AC-14 |
-| S2-T3 | REQ-RST-004..006 | AC-08..AC-10, AC-15..AC-18, AC-21..AC-23 |
+| S2-T3 | REQ-RST-004..006 (final sync), REQ-RST-009, REQ-RST-010 | AC-08..AC-10, AC-15..AC-18, AC-21..AC-23 |
 | S2-T4 | — | AC-24 |
+
+**Cross-cutting requirements (no single owning task; enforced by every
+template task and both verification gates):**
+
+- **REQ-RST-011** (shared sanitizer reuse with zero regressions) is a
+  binding invariant of S1-T1..T3, S2-T1, S2-T2 (each template module must
+  route all inputs/outputs/diagnostics through `src/templates/sanitize.mjs`
+  and build minimal examples via `src/templates/example-safe.mjs`) and is
+  verified by AC-13/AC-14 in both slice gates.
+- **REQ-RST-012** (backward compatibility, packaging & Phase 0 discipline)
+  is a binding invariant of S1-T4, S2-T3 (existing outputs byte-compatible,
+  packaging clean) and is verified by AC-19/AC-24 plus the leak scan and
+  pack dry-run in both slice gates.

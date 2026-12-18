@@ -22,10 +22,16 @@ test('Skill index is minimal progressive disclosure and references match runtime
     'references/pr-review.json',
     'references/contract-change.json',
     'references/tech-decision.json',
+    'references/execution-blocked.json',
+    'references/release-approval.json',
+    'references/risk-authorization.json',
     'references/blocks-schema.json',
     '--template pr-review --schema',
     '--template contract-change --schema',
     '--template tech-decision --schema',
+    '--template execution-blocked --schema',
+    '--template release-approval --schema',
+    '--template risk-authorization --schema',
     '--list-templates',
     '--template-file',
     '--templates-dir',
@@ -63,7 +69,13 @@ test('Skill index is minimal progressive disclosure and references match runtime
   assert.deepEqual(prReviewDisk, getTemplate('pr-review').getSchema());
   assert.deepEqual(blocksDisk, BLOCKS_SCHEMA);
 
-  for (const name of ['contract-change', 'tech-decision']) {
+  for (const name of [
+    'contract-change',
+    'tech-decision',
+    'execution-blocked',
+    'release-approval',
+    'risk-authorization',
+  ]) {
     const filePath = path.join(
       ROOT,
       'skills',

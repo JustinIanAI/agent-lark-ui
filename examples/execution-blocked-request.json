@@ -1,0 +1,53 @@
+{
+  "request_id": "req_execution_blocked_example_001",
+  "source_bot": "deploy-bot",
+  "decision": {
+    "id": "EB-001",
+    "title": "Deploy pipeline blocked on missing database migration",
+    "revision": "v2.3.1",
+    "url": "https://github.com/JustinIanAI/agent-lark-ui/pull/42"
+  },
+  "blocker_summary": "The deploy pipeline fails at the database migration step: the migration file is missing from the release artifact, so the release cannot proceed.",
+  "blocked_stage": "Database migration / release deploy",
+  "root_cause": "The migration file was excluded from the release artifact by the build script; the pipeline aborts before applying migrations.",
+  "impact": "Two downstream services stay on the old schema; the release window closes in 4 hours; the staging environment is unaffected.",
+  "attempted_steps": [
+    "Re-ran the build twice and reproduced the same failure",
+    "Verified the migration file exists in the source tree but is absent from the artifact"
+  ],
+  "unblock_options": [
+    {
+      "name": "Rebuild artifact with migration",
+      "summary": "Fix the build script and rerun the pipeline",
+      "pros": [
+        "Restores the release in this window",
+        "Keeps the schema evolving on schedule"
+      ],
+      "cons": [
+        "Needs a build-script fix and re-verification"
+      ],
+      "risk": "New build may surface other missing files"
+    },
+    {
+      "name": "Roll back the release",
+      "summary": "Ship without the migration this cycle",
+      "pros": [
+        "Unblocks downstream consumers immediately",
+        "Zero new schema risk"
+      ],
+      "cons": [
+        "Breaks the release cadence",
+        "Tech debt accumulates"
+      ]
+    }
+  ],
+  "recommended_option": "Rebuild artifact with migration",
+  "reversibility": "Rolling back the release is fully reversible; the migration file can be re-added next cycle without data loss.",
+  "constraints": [
+    "Do not change the protocol or stored request schema",
+    "Keep the release window discipline"
+  ],
+  "risks": [
+    "A second missing file could block the rebuild"
+  ]
+}

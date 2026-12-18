@@ -166,7 +166,7 @@ test('MCP schema tools expose templates and blocks from single sources', async (
   assert.equal(unknown.payload.ok, false);
   assert.equal(unknown.payload.code, 'UNKNOWN_TEMPLATE');
   assert.equal(unknown.payload.template, 'ghost');
-  assert.deepEqual(unknown.payload.available_templates, ['contract-change', 'pr-review', 'tech-decision']);
+  assert.deepEqual(unknown.payload.available_templates, ['contract-change', 'execution-blocked', 'pr-review', 'release-approval', 'risk-authorization', 'tech-decision']);
 
   const blocks = await callTool(server, 4, 'get_ui_blocks_schema', {});
   assert.equal(blocks.result.isError, false);
@@ -245,7 +245,7 @@ test('MCP send_decision_card returns structured MISSING_REQUIRED_EVIDENCE and un
   assert.equal(unknown.payload.ok, false);
   assert.equal(unknown.payload.code, 'UNKNOWN_TEMPLATE');
   assert.equal(unknown.payload.template, 'ghost');
-  assert.deepEqual(unknown.payload.available_templates, ['contract-change', 'pr-review', 'tech-decision']);
+  assert.deepEqual(unknown.payload.available_templates, ['contract-change', 'execution-blocked', 'pr-review', 'release-approval', 'risk-authorization', 'tech-decision']);
 });
 
 test('MCP tool arguments fail closed and JSON-RPC errors are structured', async () => {
@@ -903,7 +903,10 @@ test('MCP built-in contract-change and tech-decision schemas and dry-run preview
     lists.payload.templates.map((entry) => [entry.name, entry.source]),
     [
       ['contract-change', 'builtin'],
+      ['execution-blocked', 'builtin'],
       ['pr-review', 'builtin'],
+      ['release-approval', 'builtin'],
+      ['risk-authorization', 'builtin'],
       ['tech-decision', 'builtin'],
     ],
   );

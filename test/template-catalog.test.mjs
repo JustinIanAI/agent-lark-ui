@@ -137,7 +137,10 @@ test('catalog overlays builtin/custom/external with sorted descriptors, snapshot
     'catalog-custom-one',
     'catalog-external-a',
     'contract-change',
+    'execution-blocked',
     'pr-review',
+    'release-approval',
+    'risk-authorization',
     'tech-decision',
   ]);
   namesA.push('mutated');
@@ -145,14 +148,20 @@ test('catalog overlays builtin/custom/external with sorted descriptors, snapshot
     'catalog-custom-one',
     'catalog-external-a',
     'contract-change',
+    'execution-blocked',
     'pr-review',
+    'release-approval',
+    'risk-authorization',
     'tech-decision',
   ]);
   assert.deepEqual(catalogB.listTemplates(), [
     'catalog-custom-one',
     'catalog-external-b',
     'contract-change',
+    'execution-blocked',
     'pr-review',
+    'release-approval',
+    'risk-authorization',
     'tech-decision',
   ]);
   assert.equal(catalogA.getTemplate('catalog-external-b'), null);
@@ -167,7 +176,10 @@ test('catalog overlays builtin/custom/external with sorted descriptors, snapshot
       ['catalog-custom-one', 'custom'],
       ['catalog-external-a', 'external'],
       ['contract-change', 'builtin'],
+      ['execution-blocked', 'builtin'],
       ['pr-review', 'builtin'],
+      ['release-approval', 'builtin'],
+      ['risk-authorization', 'builtin'],
       ['tech-decision', 'builtin'],
     ],
   );
@@ -344,7 +356,10 @@ test('repeated loads are deterministic and catalog descriptors/results sanitize 
       'catalog-alpha-det',
       'catalog-deterministic',
       'contract-change',
+      'execution-blocked',
       'pr-review',
+      'release-approval',
+      'risk-authorization',
       'tech-decision',
     ],
   );

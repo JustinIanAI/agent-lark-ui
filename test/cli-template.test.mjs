@@ -79,7 +79,7 @@ test('--schema requires --template and unknown templates fail cleanly', () => {
     ok: false,
     code: 'UNKNOWN_TEMPLATE',
     template: 'nope',
-    available_templates: ['contract-change', 'pr-review', 'tech-decision'],
+    available_templates: ['contract-change', 'execution-blocked', 'pr-review', 'release-approval', 'risk-authorization', 'tech-decision'],
   });
 });
 
@@ -245,9 +245,12 @@ test('--list-templates prints pretty sorted builtin descriptors without credenti
     assert.equal(payload.ok, true);
     assert.deepEqual(
       payload.templates.map((entry) => entry.name),
-      ['contract-change', 'pr-review', 'tech-decision'],
+      ['contract-change', 'execution-blocked', 'pr-review', 'release-approval', 'risk-authorization', 'tech-decision'],
     );
     assert.deepEqual(payload.templates.map((entry) => entry.source), [
+      'builtin',
+      'builtin',
+      'builtin',
       'builtin',
       'builtin',
       'builtin',
@@ -313,7 +316,7 @@ test('--template contract-change/tech-decision --schema matches runtime schema a
     ok: false,
     code: 'UNKNOWN_TEMPLATE',
     template: 'ghost',
-    available_templates: ['contract-change', 'pr-review', 'tech-decision'],
+    available_templates: ['contract-change', 'execution-blocked', 'pr-review', 'release-approval', 'risk-authorization', 'tech-decision'],
   });
 });
 
@@ -395,7 +398,10 @@ test('CLI new templates print MISSING_REQUIRED_EVIDENCE and exit non-zero', (t) 
   assert.equal(payload.code, 'UNKNOWN_TEMPLATE');
   assert.deepEqual(payload.available_templates, [
     'contract-change',
+    'execution-blocked',
     'pr-review',
+    'release-approval',
+    'risk-authorization',
     'tech-decision',
   ]);
 });

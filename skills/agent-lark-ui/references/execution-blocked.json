@@ -1,0 +1,373 @@
+{
+  "template": "execution-blocked",
+  "schema_version": "1.0",
+  "json_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://agent-lark-ui.dev/schemas/execution-blocked-v1.json",
+    "title": "agent-lark-ui execution-blocked template input",
+    "description": "Execution Blocked approval template for PRD v2 §10.4 engineering operations. Required evidence: request_id, source_bot (or source_agent), decision { id, title, revision?, url? }, blocker_summary, blocked_stage, root_cause, impact, attempted_steps, unblock_options (2-8 with pros/cons) and recommended_option (exact option name). Defaults to approval buttons [retry_execution, switch_approach, escalate_manual, abort_operation] and allow_input=false.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "request_id",
+      "decision",
+      "blocker_summary",
+      "blocked_stage",
+      "root_cause",
+      "impact",
+      "attempted_steps",
+      "unblock_options",
+      "recommended_option"
+    ],
+    "anyOf": [
+      {
+        "required": [
+          "source_bot"
+        ]
+      },
+      {
+        "required": [
+          "source_agent"
+        ]
+      }
+    ],
+    "properties": {
+      "request_id": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      },
+      "source_bot": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "source_agent": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "description": "Alias for source_bot."
+      },
+      "goal_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "item_id": {
+        "type": [
+          "string",
+          "number",
+          "null"
+        ]
+      },
+      "decision": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 2000
+          }
+        }
+      },
+      "blocker_summary": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4000,
+        "description": "Blocking problem summary; used as request.summary."
+      },
+      "blocked_stage": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 300
+      },
+      "root_cause": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4000
+      },
+      "impact": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000
+      },
+      "attempted_steps": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "unblock_options": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 8,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "pros",
+            "cons"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "pros": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 10,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              }
+            },
+            "cons": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 10,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              }
+            },
+            "summary": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            },
+            "risk": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            }
+          }
+        }
+      },
+      "recommended_option": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120,
+        "description": "Must exactly match one trimmed unblock_options[].name."
+      },
+      "reversibility": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000
+      },
+      "constraints": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "risks": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "evidence_markdown": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 20000,
+        "description": "Rendered inside a collapsed collapsible block."
+      },
+      "images": {
+        "type": "array",
+        "maxItems": 5,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "img_key"
+          ],
+          "properties": {
+            "img_key": {
+              "type": "string",
+              "pattern": "^img_[A-Za-z0-9._-]{1,252}$",
+              "maxLength": 256
+            },
+            "alt": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        }
+      },
+      "tables": {
+        "type": "array",
+        "maxItems": 3,
+        "items": {
+          "type": "object"
+        }
+      },
+      "options": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 4,
+        "default": [
+          {
+            "id": "retry_execution",
+            "label": "🔁 重试执行",
+            "style": "primary"
+          },
+          {
+            "id": "switch_approach",
+            "label": "🔀 更换方案",
+            "style": "default"
+          },
+          {
+            "id": "escalate_manual",
+            "label": "📞 转人工处理",
+            "style": "danger"
+          },
+          {
+            "id": "abort_operation",
+            "label": "⏹️ 终止当前操作",
+            "style": "default"
+          }
+        ],
+        "description": "Optional approval options following agent_hitl_v1 rules. Omit options to use the default four buttons [retry_execution, switch_approach, escalate_manual, abort_operation]; explicit invalid options fail closed. allow_input defaults to false.",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "label"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "style": {
+              "enum": [
+                "primary",
+                "danger",
+                "default"
+              ]
+            },
+            "payload": {},
+            "description": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            },
+            "button_label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            }
+          }
+        }
+      },
+      "urgency": {
+        "enum": [
+          "normal",
+          "warning",
+          "critical"
+        ]
+      },
+      "expires_at": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "allow_input": {
+        "type": "boolean",
+        "default": false,
+        "description": "Defaults to false (one-click mobile approval buttons); true opts into the remark form on desktop."
+      }
+    }
+  },
+  "minimal_example": {
+    "request_id": "req_execution_blocked_example_001",
+    "source_bot": "deploy-bot",
+    "decision": {
+      "id": "EB-001",
+      "title": "Deploy pipeline blocked on missing database migration",
+      "revision": "v2.3.1",
+      "url": "https://github.com/JustinIanAI/agent-lark-ui/pull/42"
+    },
+    "blocker_summary": "The deploy pipeline fails at the database migration step: the migration file is missing from the release artifact, so the release cannot proceed.",
+    "blocked_stage": "Database migration / release deploy",
+    "root_cause": "The migration file was excluded from the release artifact by the build script; the pipeline aborts before applying migrations.",
+    "impact": "Two downstream services stay on the old schema; the release window closes in 4 hours; the staging environment is unaffected.",
+    "attempted_steps": [
+      "Re-ran the build twice and reproduced the same failure",
+      "Verified the migration file exists in the source tree but is absent from the artifact"
+    ],
+    "unblock_options": [
+      {
+        "name": "Rebuild artifact with migration",
+        "summary": "Fix the build script and rerun the pipeline",
+        "pros": [
+          "Restores the release in this window",
+          "Keeps the schema evolving on schedule"
+        ],
+        "cons": [
+          "Needs a build-script fix and re-verification"
+        ],
+        "risk": "New build may surface other missing files"
+      },
+      {
+        "name": "Roll back the release",
+        "summary": "Ship without the migration this cycle",
+        "pros": [
+          "Unblocks downstream consumers immediately",
+          "Zero new schema risk"
+        ],
+        "cons": [
+          "Breaks the release cadence",
+          "Tech debt accumulates"
+        ]
+      }
+    ],
+    "recommended_option": "Rebuild artifact with migration",
+    "reversibility": "Rolling back the release is fully reversible; the migration file can be re-added next cycle without data loss.",
+    "constraints": [
+      "Do not change the protocol or stored request schema",
+      "Keep the release window discipline"
+    ],
+    "risks": [
+      "A second missing file could block the rebuild"
+    ]
+  }
+}

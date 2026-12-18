@@ -1,0 +1,29 @@
+{
+  "request_id": "req_risk_authorization_example_001",
+  "source_bot": "ops-lead",
+  "operation": {
+    "id": "RA-001",
+    "title": "Rotate database credentials across production clusters",
+    "revision": "v3.2",
+    "url": "https://github.com/JustinIanAI/agent-lark-ui/pull/55",
+    "summary": "Rotate the production database credentials across all three clusters during the low-traffic window; requires explicit human authorization because it touches every live service."
+  },
+  "target_scope": "Production database credentials across prod-cluster-{a,b,c}",
+  "risk_level": "high",
+  "blast_radius": "All production services authenticate through these credentials; a bad rotation can lock out every service for the duration of the rollout.",
+  "rollback_plan": "Keep the old credentials valid until every cluster verifies the new ones; if any cluster fails, restore the old credential immediately and report.",
+  "compliance_ref": "SOC2-2026-Q4-access-rotation",
+  "compliance_notes": "Rotation window recorded in the audit log before execution.",
+  "expected_result": "All clusters authenticate with the new credentials within the window.",
+  "not_executing_consequence": "Credentials age past policy limits; the next audit flags overdue rotation.",
+  "mitigations": [
+    "Rotate one cluster at a time",
+    "Verify each cluster before the next"
+  ],
+  "constraints": [
+    "Do not change the protocol or stored request schema"
+  ],
+  "risks": [
+    "A mistyped cluster name could lock out a live service"
+  ]
+}

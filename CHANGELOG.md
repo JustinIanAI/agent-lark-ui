@@ -5,6 +5,23 @@ leads with **Why** the change exists and **What** changed for users.
 
 ## Unreleased
 
+## [0.7.1] — 2026-12-18
+
+**Why v0.7.1 exists.** `agent-lark-ui` shipped three built-in scene
+templates in `v0.7.0` (`pr-review`, `contract-change`, `tech-decision`),
+but the operational middle of the agent–human loop still required agents
+to hand-assemble raw `agent_hitl_v1` requests or stretch existing
+templates into scenes they were not designed for. This minor release
+completes the built-in PRD v2 business scene template set with the five
+remaining templates — `execution-blocked`, `risk-authorization`,
+`release-approval`, `info-request`, and `resource-coordination` — so
+all eight built-in templates are first-class, externally shadowable
+names are protected, Skill references stay drift-locked, and subject
+binding fails closed when it overlaps a configured secret. The
+release-prep change itself touches only package metadata, documentation,
+and the spec capsule archive; no runtime behavior, store logic,
+template logic, or card rendering logic is changed.
+
 ### Built-in high-urgency engineering operations scene templates (Slice 1)
 
 **Why.** Operators needed pre-built approval cards for the three most
@@ -79,6 +96,54 @@ and the built-in registry needed collision protection now that more names exist.
   `examples/info-request-request.json` /
   `examples/resource-coordination-request.json`, and documented both
   templates in `README.md` / `docs/protocol.md`.
+
+### Product-level reply card output consistency (`UX-004`, PR #16)
+
+**Why.** `--format card` silently degraded to a headerless Card 2.0 reply
+when the caller supplied no `--title`, so product-level reply cards were
+inconsistent across agents and the fast-ACK callback test raced a
+load-sensitive `<200ms` wall-clock assertion that flaked under load.
+
+**What.**
+
+- `--format card` never silently degrades to a headerless card: an explicit
+  `--title` wins, a leading single-line ATX heading (`#`/`##`/`###`, outside
+  fenced code blocks) is auto-promoted into `header.title` and stripped from
+  the body, `--no-header` opts out explicitly, and otherwise the never-block
+  fallback derives a clean title from the first prose line (inline Markdown
+  stripped, list/quote markers and control chars removed, UTF-16-safe
+  truncation to ≤40 units with `…`; fenced-code first line or
+  `AGENT_LARK_DEFAULT_TITLE` / default `'通知'` otherwise) with the full body
+  intact.
+- Structured non-blocking `warnings[]` (`IMPLICIT_TITLE_FALLBACK` with
+  `message` + `suggestion`) feed upstream Agent memory and surface in
+  `buildReplyPayloads` / `deliverReply` / CLI `--json`; opt-in `--strict`
+  restores the old fail-closed `MISSING_CARD_TITLE` contract.
+- `--template` is allowed with an auto-promoted heading; an explicit
+  `--title` strips a duplicate matching leading heading (never stripping an
+  empty body); multi-chunk cards preserve the header with `(i/N)` suffixes.
+- Zero-sentinel CommonMark-aware inline Markdown scanner (`stripInlineMarkdown`)
+  with matching-length backtick code spans, full ASCII punctuation backslash
+  escapes, and Unicode-aware `_`/`__` flanking; UTF-16 surrogate-safe
+  multi-chunk title truncation never emits an unpaired surrogate.
+- `test/hitl-callback.test.mjs` de-flaked: the `<200ms` wall-clock race is
+  replaced by a deterministic callback-resolved-before-webhook-finished
+  barrier plus a full-lifetime `try/finally` gate proof.
+
+### Release packaging and capsule archive
+
+- Archived the completed `remaining-scene-templates` spec capsule from
+  `specs/features/` to `specs/archive/remaining-scene-templates/` as a
+  byte-identical pure R100 rename of all six files (`00-context.md`,
+  `01-decisions.md`, `02-design.md`, `03-tasks.md`, `04-contract.md`,
+  `05-evidence.md`); `04-contract.md` keeps raw SHA-256
+  `799bab4a03955d46603da757fb52f5a9708d8e327ddb700e064ef998861c81a6`.
+  `specs/features/` stays tracked with only `.gitkeep`.
+- Bumped `package.json`, `package-lock.json`, and `MCP_SERVER_VERSION` in
+  `src/mcp-server.mjs` from `0.7.0` to `0.7.1`, and aligned version assertions
+  in `test/security-external-template.test.mjs`. No dependency changes (sole
+  dependency `@larksuiteoapi/node-sdk ^1.46.0`, no devDependencies), no runtime
+  behavior changes, no tags, and no GitHub Release.
 
 ## v0.7.0 — 2026-12-18
 

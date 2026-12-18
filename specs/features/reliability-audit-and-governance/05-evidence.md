@@ -5,7 +5,7 @@
   Round 1 reviewed head: `e196e14` → Round 1 revision head: `0288e90`;
   Round 2 reviewed head: `0288e90` → Round 2 revision head: `457c5a0`;
   Round 3 reviewed head: `457c5a0` → Round 3 revision head: `0738045`;
-  Round 4 reviewed head: `0738045` → Round 4 revision head: <new_head>.
+  Round 4 reviewed head: `0738045` → Round 4 revision head: `bf5f8d376445076543fe8c96fb6db92e617ca54b`.
   Round 4 revision evidence (2026-12-18) closing the last 3 exact 1-line
   fixes (B1 evidence scope list, B2 unambiguous head labels, B3 stale
   "9 existing tools" lines); no implementation exists yet,

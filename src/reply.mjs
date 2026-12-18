@@ -329,13 +329,16 @@ const IMPLICIT_TITLE_FALLBACK_WARNING = {
 };
 
 /**
- * Resolve the configured fallback default title with the same standard
- * dotenv precedence `loadConfig` uses: a non-empty process-environment
- * value wins; otherwise an explicit `--env-file`, then `AGENT_ENV_FILE`,
- * then `FEISHU_BRIDGE_ENV_FILE` / `FEISHU_ENV_FILE`, then the package-root
- * `.env` (via `resolveEnvFilePath`). An empty process value is ignored so it
- * cannot mask the file. Never throws for a missing default file — an absent
- * `.env` simply proceeds with the built-in default.
+ * Resolve the configured fallback default title with the exact same
+ * single-authoritative-file semantics `loadConfig` uses: `resolveEnvFilePath`
+ * selects ONE env file (explicit `--env-file`, then `AGENT_ENV_FILE`, then
+ * `FEISHU_BRIDGE_ENV_FILE` / `FEISHU_ENV_FILE`, then the package-root `.env`),
+ * that file is read ONCE, and an omitted key falls straight through to the
+ * built-in default — there is NEVER a fallthrough to lower-priority files.
+ * Process environment values win over the selected file (empty process values
+ * are ignored so they cannot mask the file). A missing explicit
+ * `--env-file` or missing default `.env` behaves consistently without
+ * throwing here (loadConfig reports those).
  *
  * @param {Record<string, string|undefined>} env
  * @param {{envFile?: string, packageRoot?: string}} [options]
@@ -346,33 +349,25 @@ function resolveEnvDefaultTitle(env, { envFile, packageRoot } = {}) {
   if (fromEnv !== undefined && String(fromEnv).trim() !== '') {
     return String(fromEnv);
   }
-  const readFromFile = (filePath) => {
-    if (filePath === undefined || filePath === null || String(filePath).trim() === '') return undefined;
-    try {
-      const contents = fs.readFileSync(path.resolve(String(filePath)), 'utf8');
-      const fromFile = parseEnvFile(contents).AGENT_LARK_DEFAULT_TITLE;
-      if (fromFile !== undefined && String(fromFile).trim() !== '') {
-        return String(fromFile);
-      }
-    } catch {
-      // A missing/unreadable file is handled by loadConfig; the
-      // fallback-title lookup simply proceeds with the built-in default.
-    }
-    return undefined;
-  };
-  const explicit = readFromFile(envFile);
-  if (explicit !== undefined) return explicit;
+  let fileVars;
   try {
     const resolved = resolveEnvFilePath({
+      explicitPath: envFile,
       env,
       packageRoot,
     });
-    return readFromFile(resolved);
+    if (resolved === null) return undefined;
+    fileVars = parseEnvFile(fs.readFileSync(resolved, 'utf8'));
   } catch {
-    // An explicit --env-file that vanished is reported by loadConfig; here we
-    // just fall through to the built-in default.
+    // A missing/unreadable file is reported by loadConfig; the
+    // fallback-title lookup proceeds with the built-in default.
     return undefined;
   }
+  const fromFile = fileVars.AGENT_LARK_DEFAULT_TITLE;
+  if (fromFile !== undefined && String(fromFile).trim() !== '') {
+    return String(fromFile);
+  }
+  return undefined;
 }
 
 /**

@@ -1242,3 +1242,86 @@ test('R6: REPLY_USAGE documents the structured warnings[] JSON field', () => {
   assert.match(REPLY_USAGE, /warnings\[\]/);
   assert.match(REPLY_USAGE, /IMPLICIT_TITLE_FALLBACK/);
 });
+
+// --- Round 7: single authoritative env file, zero fallthrough
+
+test('R7: explicit --env-file omitting AGENT_LARK_DEFAULT_TITLE never falls through to AGENT_ENV_FILE', () => {
+  const explicitFile = path.join(
+    fs.realpathSync(os.tmpdir()),
+    `agent-lark-reply-r7-explicit-${process.pid}.env`,
+  );
+  const lowerFile = path.join(
+    fs.realpathSync(os.tmpdir()),
+    `agent-lark-reply-r7-lower-${process.pid}.env`,
+  );
+  fs.writeFileSync(explicitFile, 'FEISHU_APP_ID=cli_x\n');
+  fs.writeFileSync(lowerFile, 'AGENT_LARK_DEFAULT_TITLE=其他标题\n');
+  try {
+    const payloads = buildReplyPayloads({
+      text: '```js\ncode\n```\n\nbody',
+      format: 'card',
+      env: { AGENT_ENV_FILE: lowerFile },
+      envFile: explicitFile,
+    });
+    // Zero fallthrough: the explicit file omits the key, so the built-in
+    // default wins — the lower-priority AGENT_ENV_FILE value must NOT leak in.
+    assert.equal(
+      JSON.parse(payloads[0].content).header.title.content,
+      '通知',
+    );
+  } finally {
+    fs.rmSync(explicitFile, { force: true });
+    fs.rmSync(lowerFile, { force: true });
+  }
+});
+
+test('R7: explicit --env-file omitting the key never falls through to package-root .env', () => {
+  const explicitFile = path.join(
+    fs.realpathSync(os.tmpdir()),
+    `agent-lark-reply-r7-explicit-root-${process.pid}.env`,
+  );
+  const envDir = fs.mkdtempSync(
+    path.join(fs.realpathSync(os.tmpdir()), 'agent-lark-reply-r7-'),
+  );
+  fs.writeFileSync(explicitFile, 'FEISHU_APP_ID=cli_x\n');
+  fs.writeFileSync(path.join(envDir, '.env'), 'AGENT_LARK_DEFAULT_TITLE=其他标题\n');
+  try {
+    const payloads = buildReplyPayloads({
+      text: '```js\ncode\n```\n\nbody',
+      format: 'card',
+      env: {},
+      envFile: explicitFile,
+      packageRoot: envDir,
+    });
+    assert.equal(
+      JSON.parse(payloads[0].content).header.title.content,
+      '通知',
+    );
+  } finally {
+    fs.rmSync(explicitFile, { force: true });
+    fs.rmSync(envDir, { recursive: true, force: true });
+  }
+});
+
+test('R7: AGENT_ENV_FILE selecting the authoritative file omits the key -> no package-root fallthrough', () => {
+  const envDir = fs.mkdtempSync(
+    path.join(fs.realpathSync(os.tmpdir()), 'agent-lark-reply-r7-2-'),
+  );
+  const agentEnvFile = path.join(envDir, 'agent.env');
+  fs.writeFileSync(agentEnvFile, 'FEISHU_APP_ID=cli_x\n');
+  fs.writeFileSync(path.join(envDir, '.env'), 'AGENT_LARK_DEFAULT_TITLE=其他标题\n');
+  try {
+    const payloads = buildReplyPayloads({
+      text: '```js\ncode\n```\n\nbody',
+      format: 'card',
+      env: { AGENT_ENV_FILE: agentEnvFile },
+      packageRoot: envDir,
+    });
+    assert.equal(
+      JSON.parse(payloads[0].content).header.title.content,
+      '通知',
+    );
+  } finally {
+    fs.rmSync(envDir, { recursive: true, force: true });
+  }
+});

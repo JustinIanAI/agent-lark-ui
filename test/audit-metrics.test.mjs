@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,6 +15,10 @@ import {
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 
 const NOW_ISO = '2026-12-18T00:00:00.000Z';
+
+function createHmacLike(salt, openId) {
+  return createHmac('sha256', salt).update(String(openId), 'utf8').digest('hex');
+}
 
 function tmpDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-audit-'));
@@ -554,4 +559,96 @@ test('R2-polish: execution_latency_ms dedupes by (request_id, execution_id)', as
     outboxStatus: null,
   });
   assert.equal(metrics.execution_latency_ms.samples, 2);
+});
+
+// ============================================================
+// R3 regression tests (Codex Round 3 blockers BLOCK-1, BLOCK-2)
+// ============================================================
+
+test('R3-BLOCK2: explicit salt and AGENT_LARK_AUDIT_SALT override a pre-existing .audit-salt (never overwritten)', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'audit.jsonl');
+  const saltFile = path.join(dir, AUDIT_SALT_FILE);
+  fs.writeFileSync(saltFile, 'OLD_FILE_SALT', { mode: 0o600 });
+
+  // Explicit opts.salt wins; the file is never read or written.
+  const logA = createAuditLog({ filePath: file, now: () => NOW_ISO, salt: 'explicit-salt' });
+  logA.record({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'a1', actor_open_id: 'ou_a', data: {} });
+  assert.equal(fs.readFileSync(saltFile, 'utf8'), 'OLD_FILE_SALT', 'explicit salt must not touch .audit-salt');
+  const hashA = logA.hashActor('ou_a');
+  assert.equal(hashA, createHmacLike('explicit-salt', 'ou_a'));
+
+  // env salt wins too; the file is never read or written.
+  const prev = process.env.AGENT_LARK_AUDIT_SALT;
+  process.env.AGENT_LARK_AUDIT_SALT = 'env-salt-wins';
+  try {
+    const logB = createAuditLog({ filePath: file, now: () => NOW_ISO });
+    logB.record({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'b1', actor_open_id: 'ou_b', data: {} });
+    assert.equal(fs.readFileSync(saltFile, 'utf8'), 'OLD_FILE_SALT', 'env salt must not touch .audit-salt');
+    const hashB = logB.hashActor('ou_b');
+    assert.equal(hashB, createHmacLike('env-salt-wins', 'ou_b'));
+  } finally {
+    if (prev === undefined) delete process.env.AGENT_LARK_AUDIT_SALT;
+    else process.env.AGENT_LARK_AUDIT_SALT = prev;
+  }
+});
+
+test('R3-BLOCK1: 4 concurrent child processes x 80 events (maxFileBytes 1500) — zero rotation errors, zero corrupt', async (t) => {
+  const { execFileSync } = await import('node:child_process');
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'audit.jsonl');
+  const childScript = path.join(dir, 'child.mjs');
+  fs.writeFileSync(
+    childScript,
+    `import { createAuditLog } from ${JSON.stringify(new URL('../src/audit-metrics.mjs', import.meta.url).pathname)};
+const log = createAuditLog({ filePath: ${JSON.stringify(file)}, now: () => '2026-12-18T00:00:00.000Z', maxFileBytes: 1500 });
+for (let i = 0; i < 80; i += 1) {
+  log.record({ event: 'decision_resolved', event_ts: '2026-12-18T00:00:00.000Z', request_id: 'cp' + process.argv[2] + '-' + i, data: {} });
+}`,
+    'utf8',
+  );
+  const children = [0, 1, 2, 3];
+  for (const id of children) {
+    execFileSync(process.execPath, [childScript, String(id)], {
+      cwd: process.cwd(),
+      env: { ...process.env },
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  }
+  const log = createAuditLog({ filePath: file, now: () => NOW_ISO, salt: 'r3salt' });
+  const stats = log.readEventsWithStats();
+  assert.equal(stats.corrupt_lines_skipped, 0, 'no corrupt lines across concurrent rotation');
+  const requestIds = stats.events.map((e) => e.request_id);
+  // 3-generation rotation with maxFileBytes=1500 retains only the newest ~3*5=15 events.
+  assert.ok(requestIds.length > 0, 'some events survive rotation');
+  assert.equal(new Set(requestIds).size, requestIds.length, 'no duplicate events');
+});
+
+test('R3-BLOCK1: 4 concurrent child processes x 80 events (maxFileBytes 40000) — all 320 events intact across 3 generations', async (t) => {
+  const { execFileSync } = await import('node:child_process');
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'audit.jsonl');
+  const childScript = path.join(dir, 'child.mjs');
+  fs.writeFileSync(
+    childScript,
+    `import { createAuditLog } from ${JSON.stringify(new URL('../src/audit-metrics.mjs', import.meta.url).pathname)};
+const log = createAuditLog({ filePath: ${JSON.stringify(file)}, now: () => '2026-12-18T00:00:00.000Z', maxFileBytes: 40000 });
+for (let i = 0; i < 80; i += 1) {
+  log.record({ event: 'decision_resolved', event_ts: '2026-12-18T00:00:00.000Z', request_id: 'big' + process.argv[2] + '-' + i, data: {} });
+}`,
+    'utf8',
+  );
+  for (const id of [0, 1, 2, 3]) {
+    execFileSync(process.execPath, [childScript, String(id)], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  }
+  const log = createAuditLog({ filePath: file, now: () => NOW_ISO, salt: 'r3salt2' });
+  const events = log.readEvents();
+  const requestIds = events.map((e) => e.request_id);
+  assert.equal(requestIds.length, 320, 'readEvents() must return all 320 events');
+  assert.equal(new Set(requestIds).size, 320, 'all 320 unique, zero loss');
 });

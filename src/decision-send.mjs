@@ -1643,13 +1643,22 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     // never recover(), never mkdir, never write any file on disk.
     // --outbox-drain needs a writable store (it claims and marks outcomes).
     const auditSecrets = collectServiceSecrets(env, config);
+    // BLOCK-3: resolve the single auditLog (and scrubber) FIRST, then
+    // construct the writable store ONCE with { auditLog, scrubber } so
+    // recover() on startup emits outbox_dead_letter into the audit log.
+    // Never construct an unaudited writable store beforehand.
+    const auditLog = auditPath
+      ? createAuditLog({
+          filePath: auditPath,
+          now,
+          scrubber: (text) => scrubConfiguredSecrets(text, auditSecrets),
+        })
+      : null;
     const store = createOutboxStore({
       filePath: outboxPath,
       now,
       readOnly: !options.outboxDrain,
-      // R2-B5: CLI drain emits outbox audit events with the configured
-      // secret scrubber wired in.
-      auditLog: null,
+      auditLog,
       scrubber: auditSecrets.length > 0
         ? (text) => scrubConfiguredSecrets(text, auditSecrets)
         : undefined,
@@ -1665,15 +1674,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       return 0;
     }
     if (options.metrics) {
-    const auditSecrets = collectServiceSecrets(env, config);
-    const auditLog = auditPath
-      ? createAuditLog({
-          filePath: auditPath,
-          now,
-          scrubber: (text) => scrubConfiguredSecrets(text, auditSecrets),
-        })
-      : null;
-      let events = [];
+    let events = [];
       let corruptLinesSkipped = 0;
       if (auditLog) {
         const stats = auditLog.readEventsWithStats();
@@ -1705,32 +1706,14 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       return 0;
     }
     // --outbox-drain: drain with the real deliver path (webhook forwarder /
-    // Feishu card patch). Never fake { ok: true }.
+    // Feishu card patch). Never fake { ok: true }. The store was already
+    // constructed ONCE above with { auditLog, scrubber } wired in (BLOCK-3),
+    // so recover()'s dead-letter audit events land in the audit log.
     if (options.outboxDrain) {
-      // R2-B5: when an audit path is configured, drain against a store
-      // wired with auditLog + the configured secret scrubber so every
-      // enqueue/delivery/dead-letter is audited with scrubbed text.
-      let drainStore = store;
-      if (auditPath) {
-        drainStore = createOutboxStore({
-          filePath: outboxPath,
-          now,
-          auditLog: auditPath
-            ? createAuditLog({
-                filePath: auditPath,
-                now,
-                scrubber: (text) => scrubConfiguredSecrets(text, auditSecrets),
-              })
-            : null,
-          scrubber: auditSecrets.length > 0
-            ? (text) => scrubConfiguredSecrets(text, auditSecrets)
-            : undefined,
-        });
-      }
       const { createOutboxWorker } = await import('./outbox-worker.mjs');
       const deliver = makeRealDeliver(env, config, io.feishuClient ?? null);
       const worker = createOutboxWorker({
-        store: drainStore,
+        store,
         deliver,
         now,
       });

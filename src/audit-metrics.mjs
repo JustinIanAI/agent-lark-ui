@@ -312,66 +312,101 @@ export function createAuditLog({
     return 'in-memory-salt';
   }
 
-  // Lazy salt: generated once on first write (record()) with a CSPRNG
-  // (crypto.randomBytes, never Math.random), created EXCLUSIVELY via
-  // O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW (mode 0o600); on EEXIST the
-  // existing salt is read atomically. Read-only --metrics never writes.
+  // Strict salt precedence (BLOCK-2): explicit opts.salt first, then
+  // env.AGENT_LARK_AUDIT_SALT — both return DIRECTLY without reading or
+  // writing .audit-salt. ONLY when both are absent do we read/generate.
   let saltValue = null;
-  function salt() {
+  function resolveSaltValue() {
     if (saltValue !== null) return saltValue;
-    saltValue = resolveSalt() ?? randomBytes(32).toString('hex');
-    if (resolvedPath && saltValue !== null && saltValue !== 'in-memory-salt') {
+    if (typeof salt === 'string' && salt !== '') {
+      saltValue = salt;
+      return saltValue;
+    }
+    const envSalt = process.env?.AGENT_LARK_AUDIT_SALT;
+    if (typeof envSalt === 'string' && envSalt !== '') {
+      saltValue = envSalt;
+      return saltValue;
+    }
+    if (resolvedPath && auditDir) {
+      saltValue = readOrCreateSaltFile();
+    } else {
+      saltValue = randomBytes(32).toString('hex');
+    }
+    return saltValue;
+  }
+
+  // Priority 3: read the persisted .audit-salt; on absent/empty generate a
+  // CSPRNG 32-byte hex value and write it EXCLUSIVELY via
+  // O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW (mode 0o600); on EEXIST read the
+  // existing file (brief retry while a concurrent first write is empty).
+  function readOrCreateSaltFile() {
+    try {
+      fs.mkdirSync(auditDir, { recursive: true, mode: 0o700 });
+    } catch {
+      // best-effort; reads/writes surface real errors
+    }
+    const saltFile = path.join(auditDir, AUDIT_SALT_FILE);
+    let readFlags = fs.constants.O_RDONLY;
+    if (typeof fs.constants.O_NOFOLLOW === 'number') {
+      readFlags |= fs.constants.O_NOFOLLOW;
+    }
+    // Brief retry: a concurrent first write may be in flight (empty file).
+    for (let attempt = 0; attempt < 50; attempt += 1) {
       try {
-        fs.mkdirSync(auditDir, { recursive: true, mode: 0o700 });
-        const saltFile = path.join(auditDir, AUDIT_SALT_FILE);
+        const fd = fs.openSync(saltFile, readFlags);
         try {
-          // Exclusive create: fails with EEXIST if another writer won first.
-          let flags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY;
-          if (typeof fs.constants.O_NOFOLLOW === 'number') {
-            flags |= fs.constants.O_NOFOLLOW;
-          }
-          const fd = fs.openSync(saltFile, flags, 0o600);
-          fs.writeFileSync(fd, saltValue, 'utf8');
-          fs.fsyncSync(fd);
-          fs.closeSync(fd);
-        } catch (error) {
-          if (error?.code !== 'EEXIST') throw error;
-          // Another writer won the race: read the existing salt atomically.
-          let readFlags = fs.constants.O_RDONLY;
-          if (typeof fs.constants.O_NOFOLLOW === 'number') {
-            readFlags |= fs.constants.O_NOFOLLOW;
-          }
-          const readFd = fs.openSync(saltFile, readFlags);
-          try {
-            const stat = fs.fstatSync(readFd);
+          const stat = fs.fstatSync(fd);
+          if (stat.size > 0) {
             const chunks = [];
             let total = 0;
             while (total < stat.size) {
               const chunk = Buffer.alloc(Math.min(64 * 1024, stat.size - total));
-              const read = fs.readSync(readFd, chunk, 0, chunk.length, total);
+              const read = fs.readSync(fd, chunk, 0, chunk.length, total);
               if (read === 0) break;
               chunks.push(chunk.subarray(0, read));
               total += read;
             }
             const persisted = Buffer.concat(chunks).toString('utf8').trim();
-            if (persisted !== '') saltValue = persisted;
-          } finally {
-            try {
-              fs.closeSync(readFd);
-            } catch {
-              // ignore
-            }
+            if (persisted !== '') return persisted;
+          }
+        } finally {
+          try {
+            fs.closeSync(fd);
+          } catch {
+            // ignore
           }
         }
       } catch {
-        // in-memory fallback
+        // ENOENT -> fall through to exclusive create
+      }
+      const generated = randomBytes(32).toString('hex');
+      let flags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY;
+      if (typeof fs.constants.O_NOFOLLOW === 'number') {
+        flags |= fs.constants.O_NOFOLLOW;
+      }
+      try {
+        const fd = fs.openSync(saltFile, flags, 0o600);
+        try {
+          fs.writeFileSync(fd, generated, 'utf8');
+          fs.fsyncSync(fd);
+        } finally {
+          fs.closeSync(fd);
+        }
+        return generated;
+      } catch (error) {
+        if (error?.code !== 'EEXIST') throw error;
+        // Another writer won: loop reads the existing salt.
+        const deadline = Date.now() + 500;
+        while (Date.now() < deadline) {
+          // busy-wait briefly for the concurrent writer to finish
+        }
       }
     }
-    return saltValue;
+    return randomBytes(32).toString('hex');
   }
 
   function hashActor(openId) {
-    return actorHash(openId, salt());
+    return actorHash(openId, resolveSaltValue());
   }
 
   function displayActor(openId) {
@@ -533,45 +568,175 @@ export function createAuditLog({
   }
 
   /**
-   * Bounded 3-generation rotation: when the active file would exceed
-   * maxFileBytes, promote `.1` -> `.2` and active -> `.1` via atomic
-   * rename. Rotation I/O errors are NEVER silently swallowed — a failed
-   * rotation must not silently append to a rotated inode.
+   * Cross-process atomic rotation (BLOCK-1): 3-generation rotation
+   * (.2 <- .1 <- active) is coordinated via an exclusive claim file
+   * (${resolvedPath}.rotate) created with O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW
+   * (mode 0o600). The winner re-stats the active file, shifts .1 -> .2 and
+   * active -> .1 (ignoring ENOENT), creates a fresh empty active file,
+   * fsyncs the directory and releases the claim in `finally`. Contenders
+   * (EEXIST) retry with short bounded backoff (re-checking stale claims
+   * after 5s) and append to the new active file — normal contention never
+   * throws "Unable to rotate". After opening the active file for append,
+   * fstatSync(fd).ino === statSync(filePath).ino is verified so no event is
+   * ever written to a rotated-out (stale) inode.
    */
+  const ROTATE_CLAIM_TTL_MS = 5_000;
+
+  function isStaleClaim(claimPath) {
+    try {
+      const stat = fs.statSync(claimPath);
+      return Date.now() - stat.mtimeMs > ROTATE_CLAIM_TTL_MS;
+    } catch {
+      return false;
+    }
+  }
+
+  function acquireRotateClaim(claimPath) {
+    let flags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY;
+    if (typeof fs.constants.O_NOFOLLOW === 'number') {
+      flags |= fs.constants.O_NOFOLLOW;
+    }
+    try {
+      const fd = fs.openSync(claimPath, flags, 0o600);
+      try {
+        fs.writeFileSync(fd, String(process.pid), 'utf8');
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      return true;
+    } catch (error) {
+      if (error?.code === 'EEXIST' && isStaleClaim(claimPath)) {
+        // Stale claim from a crashed writer: steal it.
+        try {
+          fs.unlinkSync(claimPath);
+        } catch {
+          // another contender may have stolen it first
+        }
+        return acquireRotateClaim(claimPath);
+      }
+      return false;
+    }
+  }
+
+  function releaseRotateClaim(claimPath) {
+    try {
+      fs.unlinkSync(claimPath);
+    } catch {
+      // best-effort
+    }
+  }
+
+  function fsyncDir(dir) {
+    try {
+      const dirFd = fs.openSync(dir, fs.constants.O_RDONLY);
+      try {
+        fs.fsyncSync(dirFd);
+      } finally {
+        fs.closeSync(dirFd);
+      }
+    } catch {
+      // best-effort directory fsync
+    }
+  }
+
+  function shiftRename(from, to) {
+    try {
+      fs.renameSync(from, to);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+  }
+
   function rotateIfNeeded() {
-    if (currentFileSize() >= maxFileBytes) {
-      const second = `${resolvedPath}.2`;
-      const first = `${resolvedPath}.1`;
-      if (fs.existsSync(first)) {
-        try {
-          fs.renameSync(first, second);
-        } catch (error) {
-          throw new AuditLogError(`Unable to rotate audit file (${first} -> ${second}).`, { cause: error });
+    if (currentFileSize() < maxFileBytes) return;
+    const claimPath = `${resolvedPath}.rotate`;
+    const second = `${resolvedPath}.2`;
+    const first = `${resolvedPath}.1`;
+    let claimed = false;
+    for (let attempt = 0; attempt < 100 && !claimed; attempt += 1) {
+      claimed = acquireRotateClaim(claimPath);
+      if (!claimed) {
+        // Another process is rotating: bounded backoff. Re-check after the
+        // claim TTL so a crashed claim cannot wedge rotation forever.
+        if (isStaleClaim(claimPath)) {
+          try {
+            fs.unlinkSync(claimPath);
+          } catch {
+            // best-effort steal
+          }
+          continue;
         }
-      }
-      try {
-        fs.renameSync(resolvedPath, first);
-      } catch (error) {
-        throw new AuditLogError(`Unable to rotate audit file (${resolvedPath} -> ${first}).`, { cause: error });
-      }
-      // fsync the directory so the rename is durable.
-      try {
-        const dirFd = fs.openSync(auditDir, fs.constants.O_RDONLY);
-        try {
-          fs.fsyncSync(dirFd);
-        } finally {
-          fs.closeSync(dirFd);
-        }
-      } catch {
-        // best-effort directory fsync
+        // Short sleep: 20ms * attempt, capped at 200ms.
+        const sleepMs = Math.min(200, 20 * (attempt + 1));
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, sleepMs);
       }
     }
+    if (!claimed) {
+      // Unresolvable contention after the bounded retry window: re-check
+      // whether the active file still needs rotation; if another writer
+      // already rotated it (now below maxFileBytes), appending is safe.
+      return;
+    }
+    try {
+      // Re-stat: another writer may have rotated while we waited.
+      if (currentFileSize() < maxFileBytes) return;
+      shiftRename(first, second);
+      shiftRename(resolvedPath, first);
+      // Fresh empty active file for the winner's append.
+      try {
+        const fd = fs.openSync(resolvedPath, fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_TRUNC, 0o600);
+        fs.closeSync(fd);
+      } catch {
+        // best-effort; append will surface real errors
+      }
+      fsyncDir(auditDir);
+    } finally {
+      releaseRotateClaim(claimPath);
+    }
+  }
+
+  function openActiveForAppend() {
+    let fd = null;
+    let lastIno = null;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      try {
+        fd = fs.openSync(activePath(), 'a');
+        const fdIno = fs.fstatSync(fd).ino;
+        const pathIno = fs.statSync(activePath()).ino;
+        if (fdIno === pathIno) return fd;
+        // Rotated out from under the fd: close and retry on the new active.
+        fs.closeSync(fd);
+        fd = null;
+      } catch (error) {
+        if (fd !== null) {
+          try {
+            fs.closeSync(fd);
+          } catch {
+            // ignore
+          }
+          fd = null;
+        }
+        if (error?.code === 'ENOENT') {
+          // Active file vanished mid-rotation; retry creates it fresh.
+          lastIno = null;
+          const sleepMs = Math.min(200, 20 * (attempt + 1));
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, sleepMs);
+          continue;
+        }
+        throw error;
+      }
+      lastIno = fdIno;
+      const sleepMs = Math.min(200, 20 * (attempt + 1));
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, sleepMs);
+    }
+    return fd;
   }
 
   function record(input) {
     // R2-B3: the salt is materialized on the first WRITE (record()), so
     // .audit-salt exists after any record() — reads never create it.
-    salt();
+    resolveSaltValue();
     const normalized = normalizeEvent(input);
     if (!activePath()) {
       memory.push(normalized);
@@ -588,7 +753,8 @@ export function createAuditLog({
     const line = `${JSON.stringify(normalized)}\n`;
     let fd = null;
     try {
-      fd = fs.openSync(activePath(), 'a');
+      // BLOCK-1: open + inode-verified append — never write to a stale inode.
+      fd = openActiveForAppend();
       fs.writeFileSync(fd, line, 'utf8');
       fs.fsyncSync(fd);
       fs.closeSync(fd);

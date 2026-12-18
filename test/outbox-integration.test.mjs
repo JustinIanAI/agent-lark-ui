@@ -758,3 +758,38 @@ test('R2-B6: webhook drain forwards idempotencyKey hitl:<request_id>', async (t)
     server.close();
   }
 });
+
+// ============================================================
+// R3 regression tests (Codex Round 3 blocker BLOCK-3)
+// ============================================================
+
+test('R3-BLOCK3: --outbox-drain --audit-path audits recover() dead-letter into the audit log', async (t) => {
+  const { main } = await import('../src/decision-send.mjs');
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'hitl.json');
+  const outboxPath = path.join(dir, 'outbox.json');
+  const auditPath = path.join(dir, 'audit.jsonl');
+
+  // Seed an in-flight entry whose lease already expired at the bound
+  // (attempts=1 >= max_attempts=1) exactly like Codex's probe.
+  const seed = createOutboxStore({ filePath: outboxPath, now: () => NOW_ISO, maxAttempts: 1, leaseMs: 100 });
+  seed.enqueueUnique('webhook', { request_id: 'r3dl', execution_id: null });
+  const claimed = seed.claimNext(NOW_ISO);
+  assert.ok(claimed);
+  assert.equal(seed.status().in_flight, 1);
+
+  const env = { ...process.env, AGENT_OUTBOX_PATH: outboxPath, AGENT_WEBHOOK_URL: '' };
+  const code = await main(['--outbox-drain', '--store', storePath, '--audit-path', auditPath, '--json'], {
+    stdout: { write: () => {} },
+    stderr: { write: () => {} },
+    env,
+  });
+  assert.equal(code, 0);
+  const status = seed.status();
+  assert.equal(status.dead_letter, 1, 'recover() on store open must dead-letter the expired entry');
+  const auditLog = createAuditLog({ filePath: auditPath, now: () => NOW_ISO });
+  const events = auditLog.readEvents();
+  const deadLetters = events.filter((e) => e.event === 'outbox_dead_letter');
+  assert.equal(deadLetters.length, 1, 'recover() must emit outbox_dead_letter into the wired auditLog');
+  assert.equal(deadLetters[0].request_id, 'r3dl', 'audit event must carry the real request_id');
+});

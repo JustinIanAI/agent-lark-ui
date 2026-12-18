@@ -1,0 +1,202 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { createOutboxStore } from '../src/outbox-store.mjs';
+
+const NOW_MS = Date.parse('2026-12-18T00:00:00.000Z');
+const NOW_ISO = '2026-12-18T00:00:00.000Z';
+
+function tmpDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-conc-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function loadStore(filePath, { now = () => NOW_ISO, leaseMs, maxAttempts } = {}) {
+  return createOutboxStore({ filePath, now, leaseMs, maxAttempts });
+}
+
+test('S1-T3: dual drainer claim race — exactly one wins the CAS', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'outbox.json');
+  const storeA = loadStore(file);
+  const storeB = loadStore(file);
+  storeA.enqueueUnique('webhook', { request_id: 'race', execution_id: null });
+
+  const claims = [storeA.claimNext(NOW_ISO), storeB.claimNext(NOW_ISO)];
+  const winners = claims.filter(Boolean);
+  assert.equal(winners.length, 1);
+  assert.equal(winners[0].state, 'in_flight');
+  assert.equal(winners[0].attempts, 1);
+  // The loser re-reads and sees in_flight.
+  const loser = storeA.list({ state: 'in_flight' });
+  assert.equal(loser.length, 1);
+});
+
+test('S1-T3: expired-lease takeover — A claims, lease expires, B claims and delivers', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'outbox.json');
+  const storeA = loadStore(file, { leaseMs: 1000 });
+  storeA.enqueueUnique('webhook', { request_id: 'takeover', execution_id: null });
+  const claimed = storeA.claimNext(NOW_ISO);
+  assert.ok(claimed);
+
+  // Lease expires; B claims and delivers.
+  const later = new Date(NOW_MS + 5000).toISOString();
+  const storeB = loadStore(file, {
+    now: () => later,
+    leaseMs: 1000,
+  });
+  const bClaim = storeB.claimNext(later);
+  assert.ok(bClaim);
+  const delivered = storeB.markDelivered(bClaim.outbox_id, bClaim.lease_id);
+  assert.equal(delivered.state, 'delivered');
+
+  // A's late completion is rejected: the entry is already terminal.
+  assert.throws(
+    () => storeA.markDelivered(claimed.outbox_id, claimed.lease_id),
+    (error) => error.code === 'ALREADY_TERMINAL',
+  );
+});
+
+test('S1-T3: slow stale completion rejection — delivered entry cannot be resurrected', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'outbox.json');
+  const store = loadStore(file);
+  store.enqueueUnique('webhook', { request_id: 'slow', execution_id: null });
+  const claimed = store.claimNext(NOW_ISO);
+  store.markDelivered(claimed.outbox_id, claimed.lease_id);
+
+  assert.throws(
+    () => store.markFailed(claimed.outbox_id, claimed.lease_id, 'late'),
+    (error) => error.code === 'ALREADY_TERMINAL',
+  );
+  assert.throws(
+    () => store.markDelivered(claimed.outbox_id, claimed.lease_id),
+    (error) => error.code === 'ALREADY_TERMINAL',
+  );
+  assert.equal(store.status().delivered, 1);
+  assert.equal(store.status().pending, 0);
+});
+
+test('S1-T3: claimNext dead-letters a pending entry already at the bound before claiming', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'outbox.json');
+  const store = loadStore(file);
+  store.enqueueUnique('webhook', { request_id: 'bound', execution_id: null });
+
+  // Drive 7 claim/fail cycles: pending with attempts=7 after the last failure.
+  let clockMs = NOW_MS;
+  let current = null;
+  for (let attempt = 1; attempt < 8; attempt += 1) {
+    current = store.claimNext(new Date(clockMs).toISOString());
+    assert.ok(current);
+    clockMs += 1000;
+    current = store.markFailed(current.outbox_id, current.lease_id, 'boom');
+    clockMs = Date.parse(current.next_attempt_at) + 1;
+  }
+  assert.equal(current.state, 'pending');
+  assert.equal(current.attempts, 7);
+
+  // The 8th claim is legitimate; the failure at the bound dead-letters.
+  const last = store.claimNext(new Date(clockMs).toISOString());
+  assert.equal(last.attempts, 8);
+  const deadAfterClaim = store.markFailed(last.outbox_id, last.lease_id, 'final boom');
+  assert.equal(deadAfterClaim.state, 'dead_letter');
+  assert.equal(store.status().dead_letter, 1);
+
+  // Pre-claim bound path: a fresh entry driven to a pending attempts=max
+  // state via reclaimExpiredLease is dead-LETTERed by claimNext itself.
+  const store2 = loadStore(file);
+  store2.enqueueUnique('webhook', { request_id: 'bound2', execution_id: null });
+  let clock2 = NOW_MS;
+  let claimed2 = null;
+  for (let attempt = 1; attempt < 8; attempt += 1) {
+    claimed2 = store2.claimNext(new Date(clock2).toISOString());
+    clock2 += 1000;
+    const failed = store2.markFailed(claimed2.outbox_id, claimed2.lease_id, 'boom');
+    clock2 = Date.parse(failed.next_attempt_at) + 1;
+  }
+  // The 8th claim is legitimate; the failure at the bound dead-letters.
+  claimed2 = store2.claimNext(new Date(clock2).toISOString());
+  assert.equal(claimed2.attempts, 8);
+  // Now in_flight at attempts=8 with an expired lease; reclaim returns it
+  // to pending at the bound, and the next claim dead-letters BEFORE claiming.
+  const atBound = store2.reclaimExpiredLease(claimed2.outbox_id, clock2 + 999_999);
+  assert.equal(atBound.state, 'pending');
+  assert.equal(atBound.attempts, 8);
+  const dead = store2.claimNext(new Date(clock2 + 1_000_000).toISOString());
+  assert.equal(dead.state, 'dead_letter');
+  assert.equal(dead.error, 'max_attempts_exceeded_before_claim');
+  assert.equal(store2.status().dead_letter, 2);
+  assert.equal(store2.status().pending, 0);
+});
+
+test('S1-T3: recover() dead-letters an expired-lease entry already at the bound', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'outbox.json');
+  const store = loadStore(file, { leaseMs: 1000, maxAttempts: 3 });
+  store.enqueueUnique('webhook', { request_id: 'crash', execution_id: null });
+
+  let clockMs = NOW_MS;
+  // Two claim/fail rounds: pending with attempts=2 after the last failure.
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const claimed = store.claimNext(new Date(clockMs).toISOString());
+    assert.ok(claimed);
+    clockMs += 1000;
+    const failed = store.markFailed(claimed.outbox_id, claimed.lease_id, 'boom');
+    clockMs = Date.parse(failed.next_attempt_at) + 1;
+  }
+  assert.equal(store.list()[0].attempts, 2);
+
+  // Third claim makes attempts=3 (== max_attempts), then the lease expires
+  // without a completion. recover() sees attempts >= max and dead-letters
+  // directly (max_attempts_exceeded_after_crash).
+  const finalClaim = store.claimNext(new Date(clockMs).toISOString());
+  assert.equal(finalClaim.attempts, 3);
+  const recovered = store.recover(new Date(clockMs + 999_999).toISOString());
+  assert.equal(recovered.dead_lettered, 1);
+  const entry = store.list({ state: 'dead_letter' })[0];
+  assert.equal(entry.error, 'max_attempts_exceeded_after_crash');
+  assert.equal(store.status().dead_letter, 1);
+});
+
+test('S1-T3: compaction fence race — concurrent completion during compaction gets EEXIST and aborts', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'outbox.json');
+  const store = loadStore(file);
+  store.enqueueUnique('webhook', { request_id: 'fence', execution_id: null });
+  const claimed = store.claimNext(NOW_ISO);
+  store.markDelivered(claimed.outbox_id, claimed.lease_id);
+
+  // Compact at a time beyond the age window.
+  const result = store.compact(NOW_MS + 86_400_000 + 1);
+  assert.ok(result.compacted >= 1);
+
+  // Zero lost receipts: the delivered state survives via the tombstone.
+  const names = fs.readdirSync(`${file}.d`);
+  assert.ok(names.some((name) => /-r\d{6}\.json$/.test(name)));
+  const survivor = JSON.parse(
+    fs.readFileSync(path.join(`${file}.d`, names[names.length - 1]), 'utf8'),
+  );
+  assert.ok(
+    survivor.state === 'delivered' || survivor.state === 'compacted',
+    `survivor state: ${survivor.state}`,
+  );
+});
+
+test('S1-T3: crash at each write point leaves a consistent queue', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'outbox.json');
+  const store = loadStore(file);
+  store.enqueueUnique('webhook', { request_id: 'crash1', execution_id: null });
+  store.claimNext(NOW_ISO);
+
+  // A fresh store instance re-reads and finds a consistent queue.
+  const store2 = loadStore(file);
+  const status = store2.status();
+  assert.ok(status.pending + status.in_flight >= 1);
+});

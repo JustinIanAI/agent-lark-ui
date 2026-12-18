@@ -1,0 +1,291 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  createAuditLog,
+  computeDecisionMetrics,
+  reconcileFromStore,
+  AuditLogError,
+} from '../src/audit-metrics.mjs';
+import { HitlRequestStore } from '../src/hitl-store.mjs';
+
+const NOW_ISO = '2026-12-18T00:00:00.000Z';
+
+function tmpDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-audit-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function event(overrides = {}) {
+  return {
+    event: 'decision_resolved',
+    event_ts: NOW_ISO,
+    request_id: 'req_1',
+    subject_id: null,
+    execution_id: null,
+    created_at: '2026-12-17T00:00:00.000Z',
+    resolved_at: NOW_ISO,
+    reported_at: null,
+    outcome: null,
+    actor_hash: 'a'.repeat(64),
+    actor_open_id_display: 'ou_****abcd',
+    kind: 'approval',
+    choice_id: null,
+    data: {},
+    ...overrides,
+  };
+}
+
+test('S1-T4: record appends one JSON object per line; torn final line ignored', async (t) => {
+  const dir = tmpDir(t);
+  const log = createAuditLog({
+    filePath: path.join(dir, 'audit.jsonl'),
+    now: () => NOW_ISO,
+  });
+  log.record(event());
+  log.record(event({ event: 'decision_applied', outcome: 'applied' }));
+
+  const raw = fs.readFileSync(path.join(dir, 'audit.jsonl'), 'utf8');
+  const lines = raw.trimEnd().split('\n');
+  assert.equal(lines.length, 2);
+  assert.deepEqual(JSON.parse(lines[0]).event, 'decision_resolved');
+
+  // Torn final line is ignored.
+  fs.appendFileSync(path.join(dir, 'audit.jsonl'), '{"event":"decision_appl');
+  const events = log.readEvents();
+  assert.equal(events.length, 2);
+  assert.equal(events.corrupt_lines_skipped, 1);
+});
+
+test('S1-T4: mid-file corrupt line is skipped, not just trailing', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'audit.jsonl');
+  const log = createAuditLog({ filePath: file, now: () => NOW_ISO });
+  log.record(event());
+  log.record(event({ event: 'decision_applied', outcome: 'applied', request_id: 'req_2' }));
+
+  // Insert a corrupt line between two valid events.
+  const raw = fs.readFileSync(file, 'utf8');
+  const first = raw.split('\n')[0];
+  fs.writeFileSync(file, `${first}\nnot-json\n${raw.split('\n').slice(1).join('\n')}`);
+
+  const events = log.readEvents();
+  assert.equal(events.length, 2);
+  assert.equal(events.corrupt_lines_skipped, 1);
+  const metrics = computeDecisionMetrics({ events: events.filter((e) => typeof e === 'object'), outboxStatus: null });
+  assert.equal(metrics.counts_by_state.resolved, 1);
+});
+
+test('S1-T4: locked top-level fields present on every event', async (t) => {
+  const dir = tmpDir(t);
+  const log = createAuditLog({
+    filePath: path.join(dir, 'audit.jsonl'),
+    now: () => NOW_ISO,
+  });
+  log.record(event());
+  const [stored] = log.readEvents();
+  for (const field of [
+    'event_ts',
+    'request_id',
+    'subject_id',
+    'execution_id',
+    'created_at',
+    'resolved_at',
+    'reported_at',
+    'outcome',
+    'actor_hash',
+  ]) {
+    assert.ok(field in stored, `missing locked field: ${field}`);
+  }
+});
+
+test('S1-T4: string fields are scrubbed', async (t) => {
+  const dir = tmpDir(t);
+  const log = createAuditLog({
+    filePath: path.join(dir, 'audit.jsonl'),
+    now: () => NOW_ISO,
+    scrubber: (text) => text.replace('hunter2', '[REDACTED]'),
+  });
+  log.record(
+    event({
+      data: { error: 'secret hunter2 in data' },
+      outcome: 'failed',
+    }),
+  );
+  const [stored] = log.readEvents();
+  assert.equal(stored.data.error, 'secret [REDACTED] in data');
+});
+
+test('S1-T4: actor_hash is HMAC-SHA256 keyed from salt, never raw open_id', async (t) => {
+  const dir = tmpDir(t);
+  const log = createAuditLog({
+    filePath: path.join(dir, 'audit.jsonl'),
+    now: () => NOW_ISO,
+    salt: 'test-salt',
+  });
+  log.record(
+    event({ actor_open_id: 'ou_abcdefghijklmnop', actor_hash: null }),
+  );
+  const [stored] = log.readEvents();
+  assert.ok(stored.actor_hash);
+  assert.match(stored.actor_hash, /^[0-9a-f]{64}$/);
+  assert.notEqual(stored.actor_hash, 'ou_abcdefghijklmnop');
+  // Raw open_id never persisted: only the hash and a masked display form.
+  const rawText = fs.readFileSync(path.join(dir, 'audit.jsonl'), 'utf8');
+  assert.ok(!rawText.includes('ou_abcdefghijklmnop'));
+  assert.ok(rawText.includes('****'));
+});
+
+test('S1-T4: computeDecisionMetrics on empty events — zeros and null rate', async (t) => {
+  const metrics = computeDecisionMetrics({ events: [], outboxStatus: null });
+  assert.equal(metrics.counts_by_state.sent, 0);
+  assert.equal(metrics.counts_by_state.resolved, 0);
+  assert.equal(metrics.counts_by_state.applied, 0);
+  assert.equal(metrics.counts_by_state.failed, 0);
+  assert.equal(metrics.closed_loop_rate, null);
+  assert.equal(metrics.response_latency_ms.p50, null);
+  assert.equal(metrics.response_latency_ms.p95, null);
+  assert.equal(metrics.response_latency_ms.samples, 0);
+});
+
+test('S1-T4: closed_loop_rate set formula with worked truth-table examples', async (t) => {
+  const resolvedThenApplied = computeDecisionMetrics({
+    events: [
+      event({ request_id: 'r1' }),
+      event({ request_id: 'r1', event: 'decision_applied', outcome: 'applied', resolved_at: NOW_ISO, reported_at: '2026-12-18T01:00:00.000Z' }),
+    ],
+    outboxStatus: null,
+  });
+  assert.equal(resolvedThenApplied.counts_by_state.applied, 1);
+  assert.equal(resolvedThenApplied.closed_loop_rate, 1);
+
+  const resolvedThenFailed = computeDecisionMetrics({
+    events: [
+      event({ request_id: 'r2' }),
+      event({ request_id: 'r2', event: 'decision_failed', outcome: 'failed' }),
+    ],
+    outboxStatus: null,
+  });
+  assert.equal(resolvedThenFailed.closed_loop_rate, 1);
+
+  const duplicateReceipts = computeDecisionMetrics({
+    events: [
+      event({ request_id: 'r3' }),
+      event({ request_id: 'r3', event: 'decision_applied', outcome: 'applied' }),
+      event({ request_id: 'r3', event: 'decision_applied', outcome: 'applied' }),
+    ],
+    outboxStatus: null,
+  });
+  assert.equal(duplicateReceipts.counts_by_state.applied, 1);
+  assert.equal(duplicateReceipts.closed_loop_rate, 1);
+
+  const resolvedOnly = computeDecisionMetrics({
+    events: [event({ request_id: 'r4' })],
+    outboxStatus: null,
+  });
+  assert.equal(resolvedOnly.closed_loop_rate, 0);
+
+  const conflictLatestWins = computeDecisionMetrics({
+    events: [
+      event({ request_id: 'r5', event: 'decision_applied', outcome: 'applied' }),
+      event({ request_id: 'r5', event: 'decision_failed', outcome: 'failed' }),
+    ],
+    outboxStatus: null,
+  });
+  assert.equal(conflictLatestWins.counts_by_state.applied, 0);
+  assert.equal(conflictLatestWins.counts_by_state.failed, 1);
+  assert.equal(conflictLatestWins.closed_loop_rate, 1);
+});
+
+test('S1-T4: exact percentiles — nearest-rank S[ceil(p*N)-1]', async (t) => {
+  const events = [];
+  for (let i = 1; i <= 10; i += 1) {
+    events.push(
+      event({
+        request_id: `p${i}`,
+        created_at: `2026-12-18T00:00:${String(i).padStart(2, '0')}.000Z`,
+        resolved_at: `2026-12-18T00:01:${String(i).padStart(2, '0')}.000Z`,
+      }),
+    );
+  }
+  const metrics = computeDecisionMetrics({ events, outboxStatus: null });
+  // created_at 00:00:0i -> resolved_at 00:01:0i: latency = 60s for every sample.
+  assert.equal(metrics.response_latency_ms.samples, 10);
+  // p50: S[ceil(0.5*10)-1] = S[4] (0-based) = 5th smallest = 60000.
+  assert.equal(metrics.response_latency_ms.p50, 60_000);
+  // p95: S[ceil(0.95*10)-1] = S[9] = 10th smallest = 60000 (all equal).
+  assert.equal(metrics.response_latency_ms.p95, 60_000);
+});
+
+test('S1-T4: outbox counts injected; unmatched latency samples skipped', async (t) => {
+  const metrics = computeDecisionMetrics({
+    events: [
+      event({ request_id: 'u1' }),
+      event({ request_id: 'u2', created_at: null, resolved_at: null }),
+      event({ request_id: 'u3', event: 'unauthorized_attempt', created_at: null, resolved_at: null }),
+    ],
+    outboxStatus: {
+      pending: 2,
+      in_flight: 1,
+      delivered: 3,
+      dead_letter: 1,
+      compacted: 0,
+      corrupt: 0,
+      corrupt_lines_skipped: 0,
+    },
+  });
+  assert.equal(metrics.outbox.pending, 2);
+  assert.equal(metrics.outbox.backlog, 3);
+  assert.equal(metrics.unauthorized_attempts, 1);
+  // Only u1 has both created_at and resolved_at; u2 and u3 have neither.
+  assert.equal(metrics.response_latency_ms.samples, 1);
+});
+
+test('S1-T4: reconcileFromStore backfills missing terminal events idempotently', async (t) => {
+  const dir = tmpDir(t);
+  const storeFile = path.join(dir, 'hitl.json');
+  const auditFile = path.join(dir, 'audit.jsonl');
+  const store = new HitlRequestStore({
+    filePath: storeFile,
+    now: () => NOW_ISO,
+  });
+  const log = createAuditLog({ filePath: auditFile, now: () => NOW_ISO });
+
+  const request = {
+    request_id: 'rec_1',
+    source_bot: 'router',
+    kind: 'approval',
+    title: 'Reconcile',
+    summary: 'Backfill test',
+    options: [{ id: 'approve', label: 'Approve' }],
+  };
+  store.registerAndSupersede(request, {
+    message_id: 'om_1',
+    chat_id: 'oc_1',
+    created_at: NOW_ISO,
+  });
+  store.beginProcessing('rec_1', { choice_id: 'approve' });
+  store.commitResolved('rec_1', {
+    choice_id: 'approve',
+    choice_label: 'Approve',
+    operator_id: 'ou_x',
+    resolved_at: NOW_ISO,
+    event_id: 'ev_1',
+  }, { lease_id: store.get('rec_1').processing.lease_id });
+
+  // Audit has NO events yet; reconcileFromStore backfills resolved.
+  const result = reconcileFromStore({ store, auditLog: log, now: () => NOW_ISO });
+  assert.ok(result.backfilled >= 1);
+  const events = log.readEvents();
+  assert.equal(events.length, 1);
+  assert.equal(events[0].event, 'decision_resolved');
+
+  // A second run appends nothing.
+  const second = reconcileFromStore({ store, auditLog: log, now: () => NOW_ISO });
+  assert.equal(second.backfilled, 0);
+  assert.equal(log.readEvents().length, 1);
+});

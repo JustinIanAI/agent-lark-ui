@@ -1310,13 +1310,28 @@ export function compileRiskAuthorizationInput(input, context = {}) {
     // a false positive on protocol identity data: subject_id is not sensitive
     // content and the capsule locks its exact format. Re-bind the identity
     // after outward sanitization so the decision stays bound to its operation.
+    // The re-bound id is scrubbed against configured secrets first: an id
+    // containing a configured secret must never reach subject_id, so such
+    // input fails closed instead of leaking.
     if (
       typeof sanitized.request?.subject_id === 'string' &&
       sanitized.request.subject_id.includes('[REDACTED]')
     ) {
+      const safeOperationId = sanitizeTemplateText(
+        prepared.operation.id,
+        secrets,
+      );
+      if (safeOperationId !== prepared.operation.id) {
+        return compileError(
+          secrets,
+          'operation.id must not contain configured secrets',
+          'SECRET_IN_SUBJECT',
+          'operation.id',
+        );
+      }
       const boundRequest = {
         ...sanitized.request,
-        subject_id: `risk-authorization:${prepared.operation.id}`,
+        subject_id: `risk-authorization:${safeOperationId}`,
       };
       const requestCheck = validateDecisionRequest(boundRequest);
       if (!requestCheck.ok) {

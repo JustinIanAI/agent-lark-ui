@@ -437,3 +437,34 @@ test('risk-authorization sanitizes outputs, diagnostics and preserves clean URLs
   assert.equal(diagText.includes('Bearer tok'), false);
   assert.equal(diagText.includes('\n'), false);
 });
+
+test('risk-authorization subject_id re-binding never leaks configured secrets from operation.id', () => {
+  // Layer 1: an operation.id that contains a configured secret is scrubbed
+  // out by input sanitization before validation, so it fails closed at
+  // input validation and the secret never reaches compile or subject_id.
+  const secret = 'opsecret123';
+  const leaked = compileRiskAuthorizationInput(
+    example({ operation: { ...RISK_AUTHORIZATION_MINIMAL_EXAMPLE.operation, id: `RA.${secret}` } }),
+    { secrets: [secret] },
+  );
+  assert.equal(leaked.ok, false);
+  assert.equal(JSON.stringify(leaked).includes(secret), false);
+  assert.ok(
+    [...(leaked.missing ?? []), ...(leaked.errors ?? [])].some(
+      (e) => e.field === 'operation.id',
+    ),
+    'operation.id must be flagged',
+  );
+
+  // Layer 2: an id that survives validation (no configured secret inside it)
+  // but still collides with the frozen sanitizer's built-in assignment pattern
+  // inside the locked subject format "risk-authorization:<id>" re-binds cleanly.
+  const clean = compileRiskAuthorizationInput(
+    example({ operation: { ...RISK_AUTHORIZATION_MINIMAL_EXAMPLE.operation, id: 'RA-002' } }),
+    { secrets: ['op-secret-123'] },
+  );
+  assert.equal(clean.ok, true);
+  assert.equal(clean.request.subject_id, 'risk-authorization:RA-002');
+  const actionsBlock = clean.blocks.find((b) => b.type === 'actions');
+  assert.equal(actionsBlock.request.subject_id, 'risk-authorization:RA-002');
+});

@@ -255,6 +255,31 @@ test('release-approval duplicate gate error and structural errors', () => {
       (e) => e.field === 'breaking_changes[0]',
     ),
   );
+
+  const overLimit = rawExample();
+  overLimit.breaking_changes = Array(21).fill('x');
+  const overLimitResult = compileReleaseApprovalInput(overLimit);
+  assert.equal(overLimitResult.ok, false);
+  assert.equal(overLimitResult.code, 'MISSING_REQUIRED_EVIDENCE');
+  assert.ok(overLimitResult.missing.some((e) => e.field === 'breaking_changes'));
+
+  const blankItem = rawExample();
+  blankItem.breaking_changes = [''];
+  const blankItemResult = compileReleaseApprovalInput(blankItem);
+  assert.equal(blankItemResult.ok, false);
+  assert.equal(blankItemResult.code, 'MISSING_REQUIRED_EVIDENCE');
+  assert.ok(
+    blankItemResult.missing.some((e) => e.field === 'breaking_changes[0]'),
+  );
+
+  const nonStringItem = rawExample();
+  nonStringItem.breaking_changes = [123];
+  const nonStringItemResult = compileReleaseApprovalInput(nonStringItem);
+  assert.equal(nonStringItemResult.ok, false);
+  assert.equal(nonStringItemResult.code, 'MISSING_REQUIRED_EVIDENCE');
+  assert.ok(
+    nonStringItemResult.missing.some((e) => e.field === 'breaking_changes[0]'),
+  );
 });
 
 test('release-approval compile/card mapping and block order', () => {
@@ -507,4 +532,20 @@ test('release-approval sanitizes outputs, diagnostics and preserves clean URLs',
   assert.equal(diagText.includes('suffixSecret'), false);
   assert.equal(diagText.includes('Bearer tok'), false);
   assert.equal(diagText.includes('\n'), false);
+});
+
+test('release-approval direct helpers scrub configured secrets from fixed template fields', () => {
+  const secret = 'release';
+  const validateResult = validateReleaseApprovalInput(
+    example({ request_id: 'req_direct_helper_scrub_1' }),
+    { secrets: [secret] },
+  );
+  assert.equal(validateResult.ok, true);
+  assert.equal(JSON.stringify(validateResult).includes(secret), false);
+  assert.equal(validateResult.template, '[REDACTED]-approval');
+  assert.equal(validateResult.schema_version, '1.0');
+
+  const compileError = compileReleaseApprovalInput({}, { secrets: [secret] });
+  assert.equal(compileError.ok, false);
+  assert.equal(JSON.stringify(compileError).includes(secret), false);
 });

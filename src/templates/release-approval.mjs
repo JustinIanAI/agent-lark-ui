@@ -478,6 +478,55 @@ function optionalStringList(errors, value, field, options) {
   return normalized;
 }
 
+function requiredStringList(missing, errors, value, field, options) {
+  const { maxItems, maxItem, hint } = options;
+  if (!Array.isArray(value)) {
+    missing.push(missingEntry(field, 'must be an array', hint));
+    return [];
+  }
+  checkSparseArray(errors, value, field);
+  if (value.length > maxItems) {
+    missing.push(
+      missingEntry(
+        field,
+        `must contain at most ${maxItems} items`,
+        hint,
+      ),
+    );
+    return [];
+  }
+  const normalized = [];
+  for (let index = 0; index < value.length; index += 1) {
+    if (!Object.prototype.hasOwnProperty.call(value, index)) continue;
+    const item = value[index];
+    const itemField = `${field}[${index}]`;
+    if (typeof item !== 'string') {
+      missing.push(missingEntry(itemField, 'must be a string', hint));
+    } else if (item.trim() === '') {
+      missing.push(missingEntry(itemField, 'must not be blank', hint));
+    } else if (item.length > maxItem) {
+      missing.push(
+        missingEntry(
+          itemField,
+          `must be at most ${maxItem} characters`,
+          hint,
+        ),
+      );
+    } else if (SINGLE_LINE_CONTROL_RE.test(item)) {
+      missing.push(
+        missingEntry(
+          itemField,
+          'must not contain control characters',
+          hint,
+        ),
+      );
+    } else {
+      normalized.push(item.trim());
+    }
+  }
+  return normalized;
+}
+
 function validateSourceBot(input, missing) {
   const hasOwnSourceBot = Object.prototype.hasOwnProperty.call(
     input,
@@ -964,7 +1013,8 @@ function validateInternal(rawInput, secrets = []) {
       missingEntry('breaking_changes', 'must be an array', breakingHint),
     );
   } else {
-    breakingChanges = optionalStringList(
+    breakingChanges = requiredStringList(
+      missing,
       errors,
       input.breaking_changes,
       'breaking_changes',
@@ -1219,6 +1269,9 @@ function validateInternal(rawInput, secrets = []) {
 
 function sanitizeDiagnostics(result, secrets) {
   if (!result || typeof result !== 'object') return result;
+  if (typeof result.template === 'string') {
+    result.template = sanitizeTemplateDiagnostic(result.template, secrets, 128);
+  }
   if (Array.isArray(result.missing)) {
     result.missing = result.missing.map((entry) => ({
       ...entry,
@@ -1243,10 +1296,18 @@ export function validateReleaseApprovalInput(input, context = {}) {
   const secrets = contextSecrets(context);
   const result = validateInternal(input, secrets);
   if (!result.ok) return sanitizeDiagnostics(result, secrets);
+  const sanitized = sanitizeTemplatePayload(
+    {
+      ok: true,
+      template: RELEASE_APPROVAL_TEMPLATE,
+      schema_version: RELEASE_APPROVAL_SCHEMA_VERSION,
+    },
+    secrets,
+  );
   return {
     ok: true,
-    template: RELEASE_APPROVAL_TEMPLATE,
-    schema_version: RELEASE_APPROVAL_SCHEMA_VERSION,
+    template: sanitized.template,
+    schema_version: sanitized.schema_version,
   };
 }
 

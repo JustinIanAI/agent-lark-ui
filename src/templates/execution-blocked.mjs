@@ -448,6 +448,7 @@ function optionalStringList(errors, value, field, options) {
       ),
     );
   }
+  checkSparseArray(errors, value, field);
   const normalized = [];
   for (let index = 0; index < value.length; index += 1) {
     if (!Object.prototype.hasOwnProperty.call(value, index)) continue;
@@ -471,6 +472,55 @@ function optionalStringList(errors, value, field, options) {
         errorEntry(
           itemField,
           'INVALID_CONTENT',
+          'must not contain control characters',
+          hint,
+        ),
+      );
+    } else {
+      normalized.push(item.trim());
+    }
+  }
+  return normalized;
+}
+
+function requiredStringList(missing, errors, value, field, options) {
+  const { maxItems, maxItem, hint } = options;
+  if (!Array.isArray(value)) {
+    missing.push(missingEntry(field, 'must be an array', hint));
+    return [];
+  }
+  checkSparseArray(errors, value, field);
+  if (value.length > maxItems) {
+    missing.push(
+      missingEntry(
+        field,
+        `must contain at most ${maxItems} items`,
+        hint,
+      ),
+    );
+    return [];
+  }
+  const normalized = [];
+  for (let index = 0; index < value.length; index += 1) {
+    if (!Object.prototype.hasOwnProperty.call(value, index)) continue;
+    const item = value[index];
+    const itemField = `${field}[${index}]`;
+    if (typeof item !== 'string') {
+      missing.push(missingEntry(itemField, 'must be a string', hint));
+    } else if (item.trim() === '') {
+      missing.push(missingEntry(itemField, 'must not be blank', hint));
+    } else if (item.length > maxItem) {
+      missing.push(
+        missingEntry(
+          itemField,
+          `must be at most ${maxItem} characters`,
+          hint,
+        ),
+      );
+    } else if (SINGLE_LINE_CONTROL_RE.test(item)) {
+      missing.push(
+        missingEntry(
+          itemField,
           'must not contain control characters',
           hint,
         ),
@@ -1025,7 +1075,8 @@ function validateInternal(rawInput, secrets = []) {
       missingEntry('attempted_steps', 'must be an array', attemptedStepsHint),
     );
   } else {
-    attemptedSteps = optionalStringList(
+    attemptedSteps = requiredStringList(
+      missing,
       errors,
       input.attempted_steps,
       'attempted_steps',
@@ -1042,7 +1093,7 @@ function validateInternal(rawInput, secrets = []) {
       Array.isArray(input.attempted_steps) &&
       input.attempted_steps.length > 0
     ) {
-      // every item invalid: keep errors pushed by optionalStringList
+      // every item invalid: keep missing entries pushed by requiredStringList
     }
   }
 
@@ -1306,6 +1357,9 @@ function validateInternal(rawInput, secrets = []) {
 
 function sanitizeDiagnostics(result, secrets) {
   if (!result || typeof result !== 'object') return result;
+  if (typeof result.template === 'string') {
+    result.template = sanitizeTemplateDiagnostic(result.template, secrets, 128);
+  }
   if (Array.isArray(result.missing)) {
     result.missing = result.missing.map((entry) => ({
       ...entry,
@@ -1330,10 +1384,18 @@ export function validateExecutionBlockedInput(input, context = {}) {
   const secrets = contextSecrets(context);
   const result = validateInternal(input, secrets);
   if (!result.ok) return sanitizeDiagnostics(result, secrets);
+  const sanitized = sanitizeTemplatePayload(
+    {
+      ok: true,
+      template: EXECUTION_BLOCKED_TEMPLATE,
+      schema_version: EXECUTION_BLOCKED_SCHEMA_VERSION,
+    },
+    secrets,
+  );
   return {
     ok: true,
-    template: EXECUTION_BLOCKED_TEMPLATE,
-    schema_version: EXECUTION_BLOCKED_SCHEMA_VERSION,
+    template: sanitized.template,
+    schema_version: sanitized.schema_version,
   };
 }
 

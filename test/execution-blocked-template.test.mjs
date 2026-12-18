@@ -338,6 +338,29 @@ test('execution-blocked structural, unknown, forbidden and sparse errors', () =>
       (e) => e.field === 'attempted_steps[0]',
     ),
   );
+
+  const overLimit = rawExample();
+  overLimit.attempted_steps = Array(21).fill('x');
+  const overLimitResult = compileExecutionBlockedInput(overLimit);
+  assert.equal(overLimitResult.ok, false);
+  assert.equal(overLimitResult.code, 'MISSING_REQUIRED_EVIDENCE');
+  assert.ok(overLimitResult.missing.some((e) => e.field === 'attempted_steps'));
+
+  const blankItem = rawExample();
+  blankItem.attempted_steps = [''];
+  const blankItemResult = compileExecutionBlockedInput(blankItem);
+  assert.equal(blankItemResult.ok, false);
+  assert.equal(blankItemResult.code, 'MISSING_REQUIRED_EVIDENCE');
+  assert.ok(blankItemResult.missing.some((e) => e.field === 'attempted_steps[0]'));
+
+  const nonStringItem = rawExample();
+  nonStringItem.attempted_steps = [123];
+  const nonStringItemResult = compileExecutionBlockedInput(nonStringItem);
+  assert.equal(nonStringItemResult.ok, false);
+  assert.equal(nonStringItemResult.code, 'MISSING_REQUIRED_EVIDENCE');
+  assert.ok(
+    nonStringItemResult.missing.some((e) => e.field === 'attempted_steps[0]'),
+  );
 });
 
 test('execution-blocked comparison table aggregate limit fails closed at input validation', () => {
@@ -649,4 +672,20 @@ test('execution-blocked sanitizes outputs, diagnostics and preserves clean URLs'
   assert.equal(diagText.includes('suffixSecret'), false);
   assert.equal(diagText.includes('Bearer tok'), false);
   assert.equal(diagText.includes('\n'), false);
+});
+
+test('execution-blocked direct helpers scrub configured secrets from fixed template fields', () => {
+  const secret = 'execution';
+  const validateResult = validateExecutionBlockedInput(
+    example({ request_id: 'req_direct_helper_scrub_1' }),
+    { secrets: [secret] },
+  );
+  assert.equal(validateResult.ok, true);
+  assert.equal(JSON.stringify(validateResult).includes(secret), false);
+  assert.equal(validateResult.template, '[REDACTED]-blocked');
+  assert.equal(validateResult.schema_version, '1.0');
+
+  const compileError = compileExecutionBlockedInput({}, { secrets: [secret] });
+  assert.equal(compileError.ok, false);
+  assert.equal(JSON.stringify(compileError).includes(secret), false);
 });

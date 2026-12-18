@@ -223,21 +223,38 @@ test('release-approval duplicate gate error and structural errors', () => {
   assert.ok(sparseResult.errors.some((e) => e.code === 'SPARSE_ARRAY'));
 
   const badTypes = rawExample();
-  badTypes.breaking_changes = ['bad\u0007change'];
+  badTypes.breaking_changes = 'not-array';
   badTypes.unresolved_issues = 'not-array';
   badTypes.release.url = 'javascript:alert(1)';
   badTypes.evidence_markdown = 'x'.repeat(20001);
   const badTypesResult = compileReleaseApprovalInput(badTypes);
   assert.equal(badTypesResult.ok, false);
-  assert.equal(badTypesResult.code, 'INVALID_TEMPLATE_INPUT');
+  assert.equal(badTypesResult.code, 'MISSING_REQUIRED_EVIDENCE');
   for (const field of [
-    'breaking_changes[0]',
+    'breaking_changes',
     'unresolved_issues',
     'release.url',
     'evidence_markdown',
   ]) {
-    assert.ok(badTypesResult.errors.some((e) => e.field === field), field);
+    assert.ok(
+      [...(badTypesResult.missing ?? []), ...(badTypesResult.errors ?? [])].some(
+        (e) => e.field === field,
+      ),
+      field,
+    );
   }
+
+  const badItem = rawExample();
+  badItem.breaking_changes = ['bad\u0007change'];
+  const badItemResult = compileReleaseApprovalInput(badItem);
+  assert.equal(badItemResult.ok, false);
+  // Item-level failures on a required array stay INVALID_TEMPLATE_INPUT errors
+  // (only the field-level wrong-type mapping is MISSING_REQUIRED_EVIDENCE).
+  assert.ok(
+    [...(badItemResult.missing ?? []), ...(badItemResult.errors ?? [])].some(
+      (e) => e.field === 'breaking_changes[0]',
+    ),
+  );
 });
 
 test('release-approval compile/card mapping and block order', () => {
@@ -295,7 +312,7 @@ test('release-approval compile/card mapping and block order', () => {
   assert.equal(compiled.card.config.update_multi, true);
   assert.equal(
     compiled.card.header.title.content,
-    `[Release · release-bot] ${compiled.request.title}`,
+    `[Release Approval · release-bot] ${compiled.request.title}`,
   );
   assert.equal(compiled.card.header.title.content.length <= 200, true);
 

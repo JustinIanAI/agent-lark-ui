@@ -1061,6 +1061,9 @@ function validateInternal(rawInput, secrets = []) {
 
 function sanitizeDiagnostics(result, secrets) {
   if (!result || typeof result !== 'object') return result;
+  if (typeof result.template === 'string') {
+    result.template = sanitizeTemplateDiagnostic(result.template, secrets, 128);
+  }
   if (Array.isArray(result.missing)) {
     result.missing = result.missing.map((entry) => ({
       ...entry,
@@ -1085,10 +1088,18 @@ export function validateRiskAuthorizationInput(input, context = {}) {
   const secrets = contextSecrets(context);
   const result = validateInternal(input, secrets);
   if (!result.ok) return sanitizeDiagnostics(result, secrets);
+  const sanitized = sanitizeTemplatePayload(
+    {
+      ok: true,
+      template: RISK_AUTHORIZATION_TEMPLATE,
+      schema_version: RISK_AUTHORIZATION_SCHEMA_VERSION,
+    },
+    secrets,
+  );
   return {
     ok: true,
-    template: RISK_AUTHORIZATION_TEMPLATE,
-    schema_version: RISK_AUTHORIZATION_SCHEMA_VERSION,
+    template: sanitized.template,
+    schema_version: sanitized.schema_version,
   };
 }
 
@@ -1310,13 +1321,19 @@ export function compileRiskAuthorizationInput(input, context = {}) {
     // a false positive on protocol identity data: subject_id is not sensitive
     // content and the capsule locks its exact format. Re-bind the identity
     // after outward sanitization so the decision stays bound to its operation.
-    // The re-bound id is scrubbed against configured secrets first: an id
-    // containing a configured secret must never reach subject_id, so such
-    // input fails closed instead of leaking.
+    const lockedSubjectId = `risk-authorization:${prepared.operation.id}`;
     if (
       typeof sanitized.request?.subject_id === 'string' &&
-      sanitized.request.subject_id.includes('[REDACTED]')
+      sanitized.request.subject_id !== lockedSubjectId
     ) {
+      // Re-bind only when the sanitizer altered the locked binding (default
+      // marker collision or prefix redaction). Detect marker collisions by
+      // comparing against the locked binding, not by matching one marker: a
+      // configured secret that replaces the default marker still triggers
+      // re-binding instead of silently degrading subject_id.
+      // The re-bound id is scrubbed against configured secrets first: an id
+      // containing a configured secret must never reach subject_id, so such
+      // input fails closed instead of leaking.
       const safeOperationId = sanitizeTemplateText(
         prepared.operation.id,
         secrets,
@@ -1329,9 +1346,26 @@ export function compileRiskAuthorizationInput(input, context = {}) {
           'operation.id',
         );
       }
+      // A configured secret overlapping the fixed prefix (e.g.
+      // "risk-authorization:") must never reach the outward result. The
+      // frozen sanitizer's built-in assignment patterns redact the locked
+      // binding even with zero configured secrets, so only fail closed
+      // when a configured secret actually overlaps the assembled subject_id.
+      const secretList = normalizeTemplateSecrets(secrets);
+      const subjectOverlap = secretList.some((secret) =>
+        lockedSubjectId.includes(secret),
+      );
+      if (subjectOverlap) {
+        return compileError(
+          secrets,
+          'subject_id must not overlap configured secrets',
+          'SECRET_IN_SUBJECT',
+          'subject_id',
+        );
+      }
       const boundRequest = {
         ...sanitized.request,
-        subject_id: `risk-authorization:${safeOperationId}`,
+        subject_id: lockedSubjectId,
       };
       const requestCheck = validateDecisionRequest(boundRequest);
       if (!requestCheck.ok) {

@@ -468,3 +468,41 @@ test('risk-authorization subject_id re-binding never leaks configured secrets fr
   const actionsBlock = clean.blocks.find((b) => b.type === 'actions');
   assert.equal(actionsBlock.request.subject_id, 'risk-authorization:RA-002');
 });
+
+test('RA subject_id re-binding: prefix-overlapping secrets fail closed and marker collisions still rebind', () => {
+  // Finding 1a: a configured secret overlapping the fixed prefix must never
+  // reach the re-bound subject_id; compilation fails closed instead.
+  for (const secret of ['risk-authorization:', 'authorization:', 'risk-', 'risk']) {
+    const result = compileRiskAuthorizationInput(
+      example(),
+      { secrets: [secret] },
+    );
+    assert.equal(result.ok, false, `secret ${JSON.stringify(secret)} must fail closed`);
+    assert.equal(JSON.stringify(result).includes(secret), false, `secret ${JSON.stringify(secret)} must not leak`);
+  }
+
+  // Finding 1b: marker collisions (configured secret replaces the default
+  // marker) must not skip re-binding; clean ids still bind exactly.
+  for (const secret of ['RED', '[REDACTED]']) {
+    const result = compileRiskAuthorizationInput(
+      example({ operation: { ...RISK_AUTHORIZATION_MINIMAL_EXAMPLE.operation, id: 'RA-002' } }),
+      { secrets: [secret] },
+    );
+    assert.equal(result.ok, true, `marker collision ${JSON.stringify(secret)} must still rebind`);
+    assert.equal(result.request.subject_id, 'risk-authorization:RA-002');
+    const actionsBlock = result.blocks.find((b) => b.type === 'actions');
+    assert.equal(actionsBlock.request.subject_id, 'risk-authorization:RA-002');
+  }
+});
+
+test('RA validate success output scrubs configured secrets from fixed template fields', () => {
+  const result = validateRiskAuthorizationInput(
+    example(),
+    { secrets: ['risk-authorization'] },
+  );
+  assert.equal(result.ok, true);
+  const text = JSON.stringify(result);
+  assert.equal(text.includes('risk-authorization'), false);
+  assert.equal(result.template, 'risk-authorization'.replace('risk-authorization', '[REDACTED]'));
+  assert.equal(result.schema_version, '1.0');
+});

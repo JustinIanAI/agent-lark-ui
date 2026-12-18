@@ -310,7 +310,7 @@ test('execution-blocked structural, unknown, forbidden and sparse errors', () =>
   badTypes.evidence_markdown = 'x'.repeat(20001);
   const badTypesResult = compileExecutionBlockedInput(badTypes);
   assert.equal(badTypesResult.ok, false);
-  assert.equal(badTypesResult.code, 'INVALID_TEMPLATE_INPUT');
+  assert.equal(badTypesResult.code, 'MISSING_REQUIRED_EVIDENCE');
   for (const field of [
     'unblock_options[0].pros[1]',
     'unblock_options[0].pros[2]',
@@ -319,8 +319,25 @@ test('execution-blocked structural, unknown, forbidden and sparse errors', () =>
     'decision.url',
     'evidence_markdown',
   ]) {
-    assert.ok(badTypesResult.errors.some((e) => e.field === field), field);
+    assert.ok(
+      [...(badTypesResult.missing ?? []), ...(badTypesResult.errors ?? [])].some(
+        (e) => e.field === field,
+      ),
+      field,
+    );
   }
+
+  const badItem = rawExample();
+  badItem.attempted_steps = ['bad\u0007step'];
+  const badItemResult = compileExecutionBlockedInput(badItem);
+  assert.equal(badItemResult.ok, false);
+  // Item-level failures on a required array stay INVALID_TEMPLATE_INPUT errors
+  // (only the field-level wrong-type mapping is MISSING_REQUIRED_EVIDENCE).
+  assert.ok(
+    [...(badItemResult.missing ?? []), ...(badItemResult.errors ?? [])].some(
+      (e) => e.field === 'attempted_steps[0]',
+    ),
+  );
 });
 
 test('execution-blocked comparison table aggregate limit fails closed at input validation', () => {

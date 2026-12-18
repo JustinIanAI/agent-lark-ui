@@ -958,6 +958,11 @@ function validateInternal(rawInput, secrets = []) {
     missing.push(
       missingEntry('breaking_changes', 'is required', breakingHint),
     );
+  } else if (!Array.isArray(input.breaking_changes)) {
+    // Required array: wrong type is required evidence missing per frozen contract.
+    missing.push(
+      missingEntry('breaking_changes', 'must be an array', breakingHint),
+    );
   } else {
     breakingChanges = optionalStringList(
       errors,
@@ -1419,7 +1424,7 @@ function buildCard(request, blocks) {
       title: {
         tag: 'plain_text',
         content: truncateText(
-          `[Release · ${request.source_bot}] ${request.title}`,
+          `[Release Approval · ${request.source_bot}] ${request.title}`,
           200,
         ),
       },

@@ -1019,6 +1019,11 @@ function validateInternal(rawInput, secrets = []) {
     missing.push(
       missingEntry('attempted_steps', 'is required', attemptedStepsHint),
     );
+  } else if (!Array.isArray(input.attempted_steps)) {
+    // Required array: wrong type is required evidence missing per frozen contract.
+    missing.push(
+      missingEntry('attempted_steps', 'must be an array', attemptedStepsHint),
+    );
   } else {
     attemptedSteps = optionalStringList(
       errors,

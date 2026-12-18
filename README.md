@@ -441,8 +441,10 @@ Options: `--message-id <om_...>` or `--chat-id <oc_...>` (optional with
 Oversized text is chunked safely on line boundaries; a titled multi-chunk card
 appends `(1/N)` to each chunk's header. `--format card` never silently degrades
 to a headerless card: without `--title`, a leading `#`/`##`/`###` heading is
-auto-promoted into `header.title` (and stripped from the body), `--no-header`
-explicitly opts out, otherwise the CLI fails closed with `MISSING_CARD_TITLE`.
+auto-promoted into `header.title` (and stripped from the body whenever body
+content remains; for heading-only messages the original heading line is kept
+as body text so the card always has a non-empty body), `--no-header` explicitly
+opts out, otherwise the CLI fails closed with `MISSING_CARD_TITLE`.
 `--no-header` rejects `--title`/`--template`; `--template` is allowed with an
 auto-promoted heading.
 

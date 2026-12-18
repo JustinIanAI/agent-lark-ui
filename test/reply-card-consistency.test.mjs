@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  MAX_REPLY_TITLE_LENGTH,
   UsageError,
   buildCardContent,
   buildReplyPayloads,
@@ -304,4 +305,216 @@ test('main --dry-run applies auto-promotion and rejects untitled card format', a
   );
   assert.equal(failCode, 2);
   assert.match(failErr.read(), /MISSING_CARD_TITLE/);
+});
+
+// --- F1: programmatic noHeader mutual exclusion ----------------------------
+
+test('F1: buildReplyPayloads rejects noHeader combined with title or headerTemplate', () => {
+  assert.throws(
+    () => buildReplyPayloads({ text: 'body', format: 'card', noHeader: true, title: 'Demo' }),
+    (error) => error instanceof UsageError && /--no-header/.test(error.message),
+  );
+  assert.throws(
+    () => buildReplyPayloads({ text: 'body', format: 'card', noHeader: true, headerTemplate: 'green' }),
+    (error) => error instanceof UsageError && /--no-header/.test(error.message),
+  );
+});
+
+test('F1: deliverReply rejects noHeader combined with title or headerTemplate', async () => {
+  const { client } = mockClient();
+  await assert.rejects(
+    deliverReply({
+      client,
+      target: { type: 'chat', id: 'oc_target' },
+      text: 'body',
+      format: 'card',
+      noHeader: true,
+      title: 'Demo',
+    }),
+    (error) => error instanceof UsageError && /--no-header/.test(error.message),
+  );
+  await assert.rejects(
+    deliverReply({
+      client,
+      target: { type: 'chat', id: 'oc_target' },
+      text: 'body',
+      format: 'card',
+      noHeader: true,
+      headerTemplate: 'green',
+    }),
+    (error) => error instanceof UsageError && /--no-header/.test(error.message),
+  );
+});
+
+test('F1: noHeader: true never emits a header even with a promotable heading', async () => {
+  const { client, calls } = mockClient();
+  await deliverReply({
+    client,
+    target: { type: 'chat', id: 'oc_target' },
+    text: '# Heading\n\nbody',
+    format: 'card',
+    noHeader: true,
+  });
+  const card = JSON.parse(calls[0].params.data.content);
+  assert.equal('header' in card, false);
+  // No header is emitted; the heading simply stays body Markdown.
+  assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: '# Heading\n\nbody' }]);
+});
+
+// --- F2: centralized validation + surrogate-safe truncation ------------------
+
+test('F2: an over-long auto-promoted heading fails closed with UsageError', () => {
+  const longHeading = '# ' + 'a'.repeat(MAX_REPLY_TITLE_LENGTH + 1);
+  assert.throws(
+    () => buildReplyPayloads({ text: `${longHeading}\n\nbody`, format: 'card' }),
+    (error) =>
+      error instanceof UsageError && /--title/i.test(error.message),
+  );
+});
+
+test('F2: a heading with control characters (BEL) fails closed with UsageError, single- and multi-chunk', () => {
+  const belText = '# Heading\u0007\n\nbody';
+  assert.throws(
+    () => buildReplyPayloads({ text: belText, format: 'card' }),
+    (error) => error instanceof UsageError && /--title/i.test(error.message),
+  );
+  const longBel = '# ' + 'a'.repeat(215) + '\u0007';
+  assert.throws(
+    () => buildReplyPayloads({
+      text: `${longBel}\n\nbody`,
+      format: 'card',
+      maxChars: 8,
+    }),
+    (error) => error instanceof UsageError && /--title/i.test(error.message),
+  );
+});
+
+test('F2: multi-chunk title truncation is surrogate-pair-safe', async () => {
+  const emoji = '😀';
+  const { client, calls } = mockClient();
+  await deliverReply({
+    client,
+    target: { type: 'message', id: 'om_target' },
+    text: `# ${emoji.repeat(60)}\n\n${'x'.repeat(200)}`,
+    format: 'card',
+    maxChars: 12,
+  });
+
+  assert.ok(calls.length > 1);
+  for (const call of calls) {
+    const title = JSON.parse(call.params.data.content).header.title.content;
+    // No unpaired surrogates: every high surrogate is followed by its low half.
+    for (let i = 0; i < title.length; i += 1) {
+      const code = title.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = title.charCodeAt(i + 1);
+        assert.ok(next >= 0xdc00 && next <= 0xdfff, `unpaired high surrogate at ${i}`);
+        i += 1;
+      } else if (code >= 0xdc00 && code <= 0xdfff) {
+        assert.fail(`lone low surrogate at ${i}`);
+      }
+    }
+    assert.ok(Array.from(title).length <= MAX_REPLY_TITLE_LENGTH, `title too long: ${Array.from(title).length}`);
+  }
+});
+
+// --- F3: CommonMark-compliant ATX closing-hash parsing ----------------------
+
+test('F3: content hashes without preceding whitespace are preserved (# C#)', async () => {
+  const { client, calls } = mockClient();
+  await deliverReply({
+    client,
+    target: { type: 'chat', id: 'oc_target' },
+    text: '# C#\n\nbody',
+    format: 'card',
+  });
+  const card = JSON.parse(calls[0].params.data.content);
+  assert.equal(card.header.title.content, 'C#');
+  assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: 'body' }]);
+
+  // Deduplicates with an explicit title of the same visible text.
+  const dedup = mockClient();
+  await deliverReply({
+    client: dedup.client,
+    target: { type: 'chat', id: 'oc_target' },
+    text: '# C#\n\nbody',
+    format: 'card',
+    title: 'C#',
+  });
+  const dedupCard = JSON.parse(dedup.calls[0].params.data.content);
+  assert.equal(dedupCard.header.title.content, 'C#');
+  assert.deepEqual(dedupCard.body.elements, [{ tag: 'markdown', content: 'body' }]);
+});
+
+test('F3: a closing-hash sequence preceded by whitespace is stripped (# Title ###)', async () => {
+  const { client, calls } = mockClient();
+  await deliverReply({
+    client,
+    target: { type: 'chat', id: 'oc_target' },
+    text: '# Title ###\n\nbody',
+    format: 'card',
+  });
+  const card = JSON.parse(calls[0].params.data.content);
+  assert.equal(card.header.title.content, 'Title');
+  assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: 'body' }]);
+});
+
+test('F3: escaped hashes in a heading are unescaped (# C\\#)', async () => {
+  const { client, calls } = mockClient();
+  await deliverReply({
+    client,
+    target: { type: 'chat', id: 'oc_target' },
+    text: '# C\\#\n\nbody',
+    format: 'card',
+  });
+  const card = JSON.parse(calls[0].params.data.content);
+  assert.equal(card.header.title.content, 'C#');
+  assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: 'body' }]);
+});
+
+// --- F4: inline Markdown stripped for plain_text promotion & dedup ----------
+
+test('F4: inline Markdown wrappers are stripped when promoting a heading', async () => {
+  const cases = [
+    ['# **Release**\n\nbody', 'Release'],
+    ['# Release `v1`\n\nbody', 'Release v1'],
+    ['# *Release*\n\nbody', 'Release'],
+    ['# _Release_\n\nbody', 'Release'],
+    ['# __Release__\n\nbody', 'Release'],
+    ['# ~~Release~~\n\nbody', 'Release'],
+    ['# **Release** *and* `v1`\n\nbody', 'Release and v1'],
+  ];
+  for (const [text, expectedTitle] of cases) {
+    const { client, calls } = mockClient();
+    await deliverReply({
+      client,
+      target: { type: 'chat', id: 'oc_target' },
+      text,
+      format: 'card',
+    });
+    const card = JSON.parse(calls[0].params.data.content);
+    assert.equal(card.header.title.content, expectedTitle, `text=${JSON.stringify(text)}`);
+    assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: 'body' }]);
+  }
+});
+
+test('F4: deduplication uses the same visible plain-text normalization', async () => {
+  async function run(title, wrap) {
+    return (async () => {
+      const { client, calls } = mockClient();
+      await deliverReply({
+        client,
+        target: { type: 'chat', id: 'oc_target' },
+        text: `# ${wrap}\n\nbody`,
+        format: 'card',
+        title,
+      });
+      const card = JSON.parse(calls[0].params.data.content);
+      assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: 'body' }]);
+    })();
+  }
+  await run('Demo', '**Demo**');
+  await run('Demo', '`Demo`');
+  await run('Demo', '*Demo*');
+  await run('Release v1', '**Release** `v1`');
 });

@@ -211,12 +211,24 @@ test('fast-ACK: a slow webhook still gets a locked processing card before the we
     now: () => new Date('2026-12-15T14:32:05.000Z'),
   });
 
-  const response = await handler(cardActionEvent());
+  let response;
+  let responseSettled = false;
+  // Do NOT await the handler here: racing it against a deterministic
+  // setImmediate barrier proves the fast-ACK resolves without ever
+  // awaiting the pending webhook (zero wall-clock assertion).
+  handler(cardActionEvent()).then((value) => {
+    response = value;
+    responseSettled = true;
+  });
+
+  // Barrier: every microtask and one macrotask tick. If the handler had
+  // awaited the slow webhook, responseSettled would still be false here.
+  await new Promise((resolve) => setImmediate(resolve));
 
   // Deterministic proof (no wall-clock race): the handler's response was
-  // delivered while the webhook forward is still pending — the fast-ACK path
-  // resolves strictly before the slow async webhook handler finishes.
-  const callbackResolvedBeforeWebhookFinished = gate.settled === false;
+  // delivered while the webhook forward is still pending.
+  const callbackResolvedBeforeWebhookFinished =
+    responseSettled === true && gate.settled === false;
   assert.equal(callbackResolvedBeforeWebhookFinished, true);
   assertStrictFeishuResponse(response);
   assert.equal(response.toast.type, 'info');
@@ -235,22 +247,28 @@ test('fast-ACK: a slow webhook still gets a locked processing card before the we
   assert.equal(hasInteractive(second.card.data), false);
   assert.equal(forwarded.length, 1);
 
-  gate.resolve({ ok: true });
-  await handler.waitForIdle();
+  try {
+    gate.resolve({ ok: true });
+    await handler.waitForIdle();
 
-  const record = store.get('req_choice_1');
-  assert.equal(record.status, 'resolved');
-  assert.equal(record.resolution.choice_id, 'plan_b');
-  assert.equal(record.resolution.choice_label, '方案 B');
-  assert.equal(record.resolution.operator_id, 'ou_owner');
-  assert.equal(record.resolution.event_id, 'evt_card_action_1');
-  assert.equal(record.resolution.resolved_at, '2026-12-15T14:32:05.000Z');
+    const record = store.get('req_choice_1');
+    assert.equal(record.status, 'resolved');
+    assert.equal(record.resolution.choice_id, 'plan_b');
+    assert.equal(record.resolution.choice_label, '方案 B');
+    assert.equal(record.resolution.operator_id, 'ou_owner');
+    assert.equal(record.resolution.event_id, 'evt_card_action_1');
+    assert.equal(record.resolution.resolved_at, '2026-12-15T14:32:05.000Z');
 
-  assert.equal(patched.length, 1);
-  assert.equal(patched[0].messageId, 'om_card_1');
-  assert.equal(patched[0].card.schema, '2.0');
-  assert.equal(hasInteractive(patched[0].card), false);
-  assert.match(JSON.stringify(patched[0].card), /✅ 已选择：方案 B/);
+    assert.equal(patched.length, 1);
+    assert.equal(patched[0].messageId, 'om_card_1');
+    assert.equal(patched[0].card.schema, '2.0');
+    assert.equal(hasInteractive(patched[0].card), false);
+    assert.match(JSON.stringify(patched[0].card), /✅ 已选择：方案 B/);
+  } finally {
+    // Fail-fast guard: never leave the gate pending (which would hang
+    // later assertions until the test runner timeout on regression).
+    if (gate.settled === false) gate.resolve({ ok: true });
+  }
 });
 
 test('fast-ACK payload carries every agent_hitl_v1 field and passes message context', async (t) => {

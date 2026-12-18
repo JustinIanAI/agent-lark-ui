@@ -59,22 +59,64 @@ const MAX_TABLE_CELL_LENGTH = 10_000;
 /**
  * Single-line ATX heading: 1-3 leading `#` followed by non-empty text.
  * `####+` deep headings are not promoted (they stay body Markdown).
+ * Per CommonMark, a trailing `#` sequence is a closing sequence ONLY when
+ * preceded by whitespace — `# C#` keeps its content hash, `# Title ###`
+ * strips the closing ` ###`.
  */
-const ATX_HEADING_RE = /^( {0,3})(#{1,3})[ \t]+(.+?)[ \t]*#*[ \t]*$/;
+const ATX_HEADING_RE = /^( {0,3})(#{1,3})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
+
+/** Unescape CommonMark backslash escapes inside heading content (`\#` -> `#`). */
+function unescapeAtxContent(value) {
+  return String(value).replace(/\\([!-/:-@\[-`{-~])/g, '$1');
+}
+
+/**
+ * Strip common inline Markdown wrappers so a promoted heading becomes
+ * visible plain text for Feishu Card 2.0 `plain_text` header content:
+ * `**bold**`, `__bold__`, `*italic*`, `_italic_`, `` `code` ``, `~~strike~~`.
+ */
+function stripInlineMarkdown(value) {
+  return String(value ?? '')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, '$1')
+    .replace(/(?<!_)_([^_]+)_(?!_)/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1');
+}
 
 /** Strip emphasis wrappers and collapse whitespace for title comparison. */
 function normalizeTitleText(value) {
-  return String(value ?? '')
+  return stripInlineMarkdown(String(value ?? ''))
     .trim()
-    .replace(/\*\*/g, '')
     .replace(/\s+/g, ' ');
+}
+
+function isHighSurrogate(code) {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+/**
+ * Slice a title down to `maxCodePoints` without ever emitting an unpaired
+ * surrogate (a lone high surrogate before the ` (i/N)` suffix would render
+ * as U+FFFD in Feishu). Backs off a trailing high surrogate instead.
+ */
+function truncateTitleToCodePoints(title, maxCodePoints) {
+  const chars = Array.from(title);
+  if (chars.length <= maxCodePoints) return title;
+  let cut = chars.slice(0, maxCodePoints);
+  while (cut.length > 0 && isHighSurrogate(cut[cut.length - 1].charCodeAt(0))) {
+    cut.pop();
+  }
+  return cut.join('');
 }
 
 /**
  * Inspect the first non-empty line of `markdown`.
  *
  * If it is a single-line ATX heading outside any fenced code block, return
- * `{ title, body }` with the heading text promoted into `title` and the
+ * `{ title, body }` with the heading text promoted into `title` (escapes
+ * unescaped and inline Markdown stripped to visible plain text) and the
  * heading line plus any immediately following blank line stripped from the
  * body. Returns `null` when there is no promotable leading heading (including
  * when the first non-empty line opens a fenced code block).
@@ -91,7 +133,7 @@ export function extractLeadingCardHeading(markdown) {
   if (!match) return null;
   // A heading line can never open a fence, so no fence tracking is needed
   // for the first line; fenced blocks later in the body are untouched.
-  const title = match[3].trim();
+  const title = stripInlineMarkdown(unescapeAtxContent(match[3])).trim();
   if (title === '') return null;
 
   const bodyLines = lines.slice(index + 1);
@@ -104,19 +146,36 @@ export function extractLeadingCardHeading(markdown) {
  *
  * Product-level guardrail (UX-004): `--format card` must never silently
  * degrade to a headerless card. When no explicit title is given, a leading
- * single-line ATX heading is auto-promoted into `header.title`; otherwise the
- * call fails closed with a `UsageError` carrying `MISSING_CARD_TITLE` unless
- * `noHeader` explicitly opts out. When an explicit title IS given, a duplicate
- * leading heading matching the title is stripped from the body (unless that
- * would leave the body empty).
+ * single-line ATX heading is auto-promoted into `header.title` (validated
+ * through the exact same `validateReplyTitle` contract as an explicit
+ * `--title`, BEFORE chunking); otherwise the call fails closed with a
+ * `UsageError` carrying `MISSING_CARD_TITLE` unless `noHeader` explicitly
+ * opts out. `noHeader: true` combined with a `title` or `headerTemplate`
+ * is a `UsageError` and never emits a header. When an explicit title IS
+ * given, a duplicate leading heading matching the title (after visible
+ * plain-text normalization) is stripped from the body (unless that would
+ * leave the body empty).
  *
  * @param {string} markdown
- * @param {{title?: string, noHeader?: boolean}} [options]
+ * @param {{title?: string, noHeader?: boolean, headerTemplate?: string}} [options]
  * @returns {{text: string, title: string|undefined}}
  */
-function resolveCardHeader(markdown, { title, noHeader } = {}) {
+function resolveCardHeader(markdown, { title, noHeader, headerTemplate } = {}) {
+  if (noHeader === true && (title !== undefined || headerTemplate !== undefined)) {
+    throw new UsageError(
+      '--no-header cannot be combined with --title or --template.',
+    );
+  }
+
   if (title !== undefined) {
-    const normalized = validateReplyTitle(title);
+    let normalized;
+    try {
+      normalized = validateReplyTitle(title);
+    } catch (error) {
+      throw new UsageError(
+        error.message.replace(/^title\b/, '--title'),
+      );
+    }
     const explicitTitle = normalized === undefined ? undefined : normalized;
     if (explicitTitle === undefined) {
       return { text: String(markdown ?? ''), title: undefined };
@@ -135,10 +194,27 @@ function resolveCardHeader(markdown, { title, noHeader } = {}) {
 
   const extracted = extractLeadingCardHeading(String(markdown ?? ''));
   if (extracted) {
-    if (extracted.body.trim() !== '') return { text: extracted.body, title: extracted.title };
+    // Validate the promoted heading through the exact same contract as an
+    // explicit --title BEFORE chunking: a >200-char or control-char heading
+    // fails closed with UsageError, never as a raw RangeError mid-chunk.
+    let promotedTitle;
+    try {
+      promotedTitle = validateReplyTitle(extracted.title);
+    } catch (error) {
+      throw new UsageError(
+        error.message.replace(/^title\b/, '--title'),
+      );
+    }
+    if (promotedTitle === undefined) {
+      throw new UsageError(
+        'MISSING_CARD_TITLE: --format card requires a card title. ' +
+          'Pass --title, start the Markdown with a #/##/### heading, or pass --no-header explicitly.',
+      );
+    }
+    if (extracted.body.trim() !== '') return { text: extracted.body, title: promotedTitle };
     // Heading-only message: promote the title but keep a minimal non-empty
     // body so the card is never stripped into emptiness.
-    return { text: String(markdown ?? ''), title: extracted.title };
+    return { text: String(markdown ?? ''), title: promotedTitle };
   }
 
   throw new UsageError(
@@ -814,6 +890,7 @@ export function buildReplyPayloads({
       const resolved = resolveCardHeader(text, {
         title: resolvedHeader.title,
         noHeader,
+        headerTemplate,
       });
       effectiveText = resolved.text;
       if (resolved.title !== undefined) resolvedHeader = { ...resolvedHeader, title: resolved.title };
@@ -833,11 +910,7 @@ export function buildReplyPayloads({
     if (chunkTitle !== undefined && chunks.length > 1) {
       const suffix = ` (${index + 1}/${chunks.length})`;
       const maxBase = MAX_REPLY_TITLE_LENGTH - suffix.length;
-      const base =
-        chunkTitle.length > maxBase
-          ? chunkTitle.slice(0, maxBase).trimEnd()
-          : chunkTitle;
-      chunkTitle = `${base}${suffix}`;
+      chunkTitle = `${truncateTitleToCodePoints(chunkTitle, maxBase)}${suffix}`;
     }
     return {
       msg_type: 'interactive',

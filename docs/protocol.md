@@ -906,7 +906,10 @@ Segmenter rules (pure, zero I/O):
   template fails closed with a usage error; `--title` / `--template` with
   `--format text` are rejected. Without `--title`, a leading single-line ATX
   heading (`#`/`##`/`###`, outside fenced code blocks) is auto-promoted into
-  `header.title` (stripped from the body so the title is never duplicated),
+  `header.title` (stripped from the body so the title is never duplicated
+  whenever body content remains; for heading-only messages where stripping
+  would leave an empty body, the original heading line is kept as body text
+  so Feishu Card 2.0 always has a non-empty body),
   or `--no-header` builds a genuinely headerless card; otherwise `--format card`
   fails closed with `MISSING_CARD_TITLE` (pass `--title`, start the Markdown
   with a heading, or pass `--no-header`). `--template` is allowed with an

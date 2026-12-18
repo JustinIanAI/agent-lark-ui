@@ -5,35 +5,49 @@
 - **Method**: TDD — every task writes RED tests first, confirms they fail,
   then implements GREEN, then verifies. Slice 2 must not start before
   Slice 1 tasks `S1-T1`..`S1-T5` are complete and green.
+- **Revision**: Round 1 (2026-12-18) — traceability corrected (NB-1), new
+  concurrency/crash/reconciliation test requirements added per BLOCK-2/4/5.
 
 ## Slice 1 — Persistent Outbox Compensation Queue + Structured Decision Audit & Metrics
 
-### S1-T1 — `src/outbox-store.mjs` file-backed lock-free queue
+### S1-T1 — `src/outbox-store.mjs` versioned revision-CAS queue
 
 - **Depends on**: nothing (new module).
 - [ ] **RED — write** `test/outbox-store.test.mjs` covering:
-  - `createOutboxStore({ filePath: null })` keeps an in-memory queue;
-    `createOutboxStore({ filePath })` creates `<path>.d/` at `0o700`.
-  - `enqueueUnique('webhook', 'req_1', null, payload)` then the same call
-    again returns the same `outbox_id` (`cb:req_1`) with ONE persisted entry
-    — idempotent dedup on `(kind, request_id, execution_id)`.
-  - `claimNext(now)` flips a `pending` entry to `in_flight` with
-    `lease_expires_at` and returns it; a second `claimNext` before lease
-    expiry returns `null`.
-  - `markDelivered` / `markFailed` transition states; `markFailed` at
-    `max_attempts` lands in `dead_letter` (terminal, visible).
-  - `recover()` returns an expired-lease `in_flight` entry to `pending`
-    with attempts intact; a corrupt entry file quarantines the entry and
-    never drops it silently.
-  - **Zero lock files**: after any sequence, `fs.readdirSync(dir)`
-    contains no entry matching `/\.lock$/` or `.claim`/`.reclaim`.
-  - **Permissions**: entry files are `0o600`, dir `0o700`.
+  - versioned layout: entries persist as `o-<64hex>-r000001.json` revision
+    files; every state transition publishes `r(k+1)`; zero `renameSync`
+    in the module (source-level assertion); zero lock files after any
+    sequence;
+  - construction hardening: `O_NOFOLLOW` on every path open; every read is
+    `lstatSync` + `fstatSync().isFile()` + bounded (`OUTBOX_MAX_ENTRY_BYTES
+    = 256_000`); oversized/non-regular files quarantine into
+    `status().corrupt`, never parse;
+  - `enqueueUnique` idempotency on the canonical tuple: webhook
+    `['webhook','req:foo',null]` and `['webhook','req','foo']` hash
+    differently (no collision); card_patch
+    `['card_patch','req_1','om_1','resolved','rev9']` is its own entry — a
+    later `['card_patch','req_1','om_1','applied','rev10']` enqueues a
+    SECOND entry (never collapsed);
+  - `claimNext` increments `attempts` ON CLAIM and publishes `in_flight`
+    with `lease_id` + bumped `generation`; a second `claimNext` before
+    lease expiry returns `null`;
+  - `markDelivered`/`markFailed` lease fencing: completing with a stale
+    `lease_id` (or after the entry is terminal) is rejected
+    `STALE_LEASE` / `ALREADY_TERMINAL` fail-closed; a delivered entry can
+    never be resurrected;
+  - poison bound: an entry whose delivery crashes every attempt reaches
+    `dead_letter` at `attempts >= max_attempts` (attempts counted on
+    claim);
+  - `reclaimExpiredLease` returns an expired-lease `in_flight` entry to
+    `pending` with attempts intact;
+  - compaction publishes a `compacted` tombstone revision FIRST (a
+    concurrent completion gets EEXIST and aborts cleanly), then unlinks
+    only exact enumerated `r000001..r<k>` filenames;
   - **Scrub**: an entry enqueued with a payload containing a configured
-    secret persists with the secret replaced by `[REDACTED]` — never raw.
+    secret persists with the secret replaced by `[REDACTED]`.
 - [ ] **RED — confirm** the tests fail (module does not exist).
 - [ ] **GREEN — implement** `src/outbox-store.mjs` per §2.1 of
-  `02-design.md`: `wx` temp at `0o600` + `fs.linkSync` CAS, `0o700` dir,
-  zero lock files, `recover()` on open, pure-read `status()`/`list()`.
+  `02-design.md`.
 - [ ] **Verify**: `node --test test/outbox-store.test.mjs` green.
 
 ### S1-T2 — `src/outbox-worker.mjs` state machine + drain loop
@@ -43,76 +57,109 @@
   - deterministic backoff: `baseBackoffMs=100`, `maxBackoffMs=1000`,
     injected `now` — attempt 1 delay 100, attempt 2 delay 200, attempt 3
     delay 400, attempt 4 delay 800, attempt 5 delay 1000 (capped) — no
-    `Math.random` anywhere in the module.
+    `Math.random` in the module;
   - `drainOnce()` with a `deliver` stub failing twice then succeeding:
-    entry ends `delivered`, attempts = 3, audit-visible outcomes in order.
-  - `drainAll()` stops when no claimable entry remains; entries whose
-    `next_attempt_at` is in the future are not claimed (injected `now`).
-  - `max_attempts` reached → `dead_letter`, and a further `drainAll()`
-    claims nothing.
+    entry ends `delivered`, attempts = 3, outcomes in order;
+  - `drainAll()` stops when nothing is claimable; future-dated
+    `next_attempt_at` entries are not claimed (injected `now`);
+  - `max_attempts` reached → `dead_letter`; a further `drainAll()` claims
+    nothing;
   - crash mid-delivery: an `in_flight` entry with expired lease is claimed
     again after `recover()`.
 - [ ] **RED — confirm** failure.
 - [ ] **GREEN — implement** `src/outbox-worker.mjs` per §2.2: pure
   orchestration, injectable `deliver`, cancellable `drain({ signal })`.
-- [ ] **Verify**: green; no wall-clock dependence (all clocks injected).
+- [ ] **Verify**: green; no wall-clock dependence.
 
-### S1-T3 — `src/audit-metrics.mjs` append-only log + `computeDecisionMetrics`
+### S1-T3 — Concurrency & crash suite (BLOCK-2 locked requirements)
+
+- **Depends on**: S1-T1, S1-T2.
+- [ ] **RED — write** `test/outbox-concurrency.test.mjs` covering ALL of:
+  - **dual drainer claim race**: two `claimNext` calls for the same entry —
+    exactly one wins the CAS, the other re-reads and sees `in_flight`;
+  - **expired-lease takeover**: A claims, lease expires, B claims and
+    delivers; A's late completion is rejected `STALE_LEASE`;
+  - **slow stale completion rejection**: a `delivered` entry cannot be
+    resurrected by any later `markFailed`;
+  - **crash at each write point** (temp write / linkSync / completion /
+    compaction): recovery leaves a consistent, non-lost queue;
+  - **compaction fence race**: a concurrent completion during compaction
+    gets EEXIST and aborts cleanly — zero lost receipts; the tombstone
+    fences lagging writers.
+- [ ] **RED — confirm** failure.
+- [ ] **GREEN — implement** any store/worker gaps the suite exposes.
+- [ ] **Verify**: green.
+
+### S1-T4 — `src/audit-metrics.mjs` append-only log + `computeDecisionMetrics` + `reconcileFromStore`
 
 - **Depends on**: nothing (new module).
 - [ ] **RED — write** `test/audit-metrics.test.mjs` covering:
   - `record()` appends one JSON object per line; reading back yields events
-    in order; a torn final line is ignored, not repaired.
+    in order; a torn FINAL line is ignored;
+  - **mid-file corrupt line**: a corrupt JSON line inserted between two
+    valid events is skipped (not just trailing), metrics do not crash, and
+    `corrupt_lines_skipped` counts it;
+  - locked top-level fields present on every event (`event_ts`,
+    `request_id`, `subject_id`, `execution_id`, `created_at`, `resolved_at`,
+    `reported_at`, `outcome`, `actor_hash`);
   - every string field scrubbed: an event whose `data.error` contains a
-    configured secret persists `[REDACTED]`, never the raw secret.
-  - `actor_open_id` is never persisted raw: only `actor_open_id_hash`
-    (salted SHA-256 hex) and bounded `actor_open_id_display`.
+    configured secret persists `[REDACTED]`;
+  - `actor_hash` is HMAC-SHA256 (not plain SHA-256), keyed from
+    `AGENT_LARK_AUDIT_SALT` or the `0600` salt file; raw `open_id` never
+    persisted;
   - `computeDecisionMetrics` on an empty event list: all counts `0`,
-    `closed_loop_rate` `0`, latency objects all `null` (zero-division and
-    empty-sample guards).
-  - with samples: `closed_loop_rate = (applied + failed) / resolved`; a
-    resolved decision with no receipt contributes to response latency but
-    not execution latency; p50/p95/avg computed from injected timestamps.
+    `closed_loop_rate` `0`, latency objects all `null`;
+  - **dedup**: replayed receipt events for one `request_id` contribute at
+    most once to resolved/applied/failed (latest outcome wins);
+    `closed_loop_rate` stays within `[0, 1]`;
+  - **exact percentiles**: p50/p95 use `S[Math.ceil(p*N)-1]` — a sample
+    set with an even N pins the exact index, no "middle" ambiguity;
   - outbox counts injected via `outboxStatus`; `unauthorized_attempts`
-    counted from events.
+    counted; unmatched latency samples skipped;
+  - `reconcileFromStore({ store, auditLog, now })` backfills a missing
+    terminal event from the store idempotently (a second run appends
+    nothing).
 - [ ] **RED — confirm** failure.
-- [ ] **GREEN — implement** `src/audit-metrics.mjs` per §2.3: append-only
-  JSONL, scrub-at-write, pure `computeDecisionMetrics`.
+- [ ] **GREEN — implement** `src/audit-metrics.mjs` per §2.3.
 - [ ] **Verify**: green.
 
-### S1-T4 — Callback + CLI integration (outbox & audit wiring)
+### S1-T5 — Callback + bridge + CLI integration (outbox & audit wiring)
 
-- **Depends on**: S1-T1, S1-T2, S1-T3.
+- **Depends on**: S1-T1, S1-T2, S1-T3, S1-T4.
 - [ ] **RED — write** `test/outbox-integration.test.mjs` covering:
   - `createCardActionHandler` WITHOUT `outboxStore`/`auditLog`:
     behavior identical to today — webhook failure rolls back to `pending`,
     repaints the retry card, and NO outbox file is created (backward
-    compatibility lock).
-  - WITH `outboxStore`: a failing webhook enqueues
-    `kind:'webhook'` for the `request_id`; the request still rolls back to
-    `pending`; a later `drainAll()` with a succeeding `deliver` marks the
-    entry `delivered`.
+    compatibility lock);
+  - WITH `outboxStore`: a failing webhook enqueues `kind:'webhook'`; the
+    request still rolls back to `pending`; a later `drainAll()` with a
+    succeeding `deliver` marks the entry `delivered`;
   - a failing `patchCard` with `outboxStore` configured enqueues
-    `kind:'card_patch'` with `{ messageId, card }`.
+    `kind:'card_patch'` with `{ messageId, card, targetState, cardRevision }`;
   - WITH `auditLog`: a resolved decision emits `decision_resolved`; an
     applied receipt emits `decision_applied`; expired/cancelled/
-    invalidated emit their events; every event is scrubbed.
+    invalidated emit their events; every event is scrubbed and carries the
+    locked top-level fields;
   - CLI `--outbox-status` prints the store counts as JSON, exit 0, zero
     writes beyond reading; `--outbox-drain` drains with an injected
-    deliver stub; `--metrics` prints `computeDecisionMetrics` JSON.
+    deliver stub; `--metrics` prints `computeDecisionMetrics` JSON;
+    `--metrics --reconcile` reconciles from the store (the only write);
   - flag exclusions: `--outbox-status` combined with `--request` (or
     `--status`, `--apply`, ...) throws `UsageError` exactly like
-    `--status` does today.
+    `--status` does today;
+  - `src/bridge.mjs` wires the real outbox/audit when `config.outboxPath` /
+    `config.auditPath` are set, and constructs nothing when unset
+    (backward compatibility).
 - [ ] **RED — confirm** failure.
-- [ ] **GREEN — implement** the integration per §3.1/§3.4: optional
-  injectables on `createCardActionHandler`, new read-only flags on
-  `parseDecisionSendArgs` + the runner, usage text updated.
+- [ ] **GREEN — implement** the integration per §3.1/§3.2/§3.3: optional
+  injectables on `createCardActionHandler`, bridge wiring, new CLI flags,
+  usage text.
 - [ ] **Verify**: `TZ=UTC npm test` and `TZ=Asia/Shanghai npm test` both
   full green (830 baseline + new tests); `npm run check:leaks` 0 findings.
 
-### S1-T5 — Slice 1 verification & review gate
+### S1-T6 — Slice 1 verification & review gate
 
-- **Depends on**: S1-T1..S1-T4.
+- **Depends on**: S1-T1..S1-T5.
 - [ ] RED tests confirmed failing before each implementation (evidence in
   `05-evidence.md`).
 - [ ] `TZ=UTC npm test` and `TZ=Asia/Shanghai npm test` full green.
@@ -122,7 +169,7 @@
   exit 0, 0 violations.
 - [ ] `~/.loopx/registry.global.json` SHA-256 unchanged.
 - [ ] Code review approved before merge. Slice 1 must not touch
-  `allowed_approvers` / feed guard surfaces (Slice 2 scope).
+  authorization/feed surfaces (Slice 2 scope).
 
 ## Slice 2 — Direction B Governance + Final Sync
 
@@ -132,89 +179,131 @@
 - [ ] **RED — write** `test/allowed-approvers.test.mjs` covering:
   - omitted field: `validateDecisionRequest` output carries no
     `allowed_approvers` (backward compatible) and existing fixtures stay
-    byte-identical.
-  - `[]`: `INVALID_REQUEST` at `$.allowed_approvers` (fail-closed).
-  - non-array: `INVALID_TYPE`; holes: `SPARSE_ARRAY`-style error;
-    invalid item (not `^ou_...$`, too long, control chars): `INVALID_CONTENT`
-    at `$.allowed_approvers[i]`; count > 32: length error; duplicates
-    deduplicated (trimmed) in the normalized request.
+    byte-identical;
+  - `[]`: `INVALID_REQUEST` at `$.allowed_approvers` (fail-closed);
+  - non-array: `INVALID_TYPE`; holes: density error; invalid item (not
+    `^ou_...$`, too long, control chars): `INVALID_CONTENT` at
+    `$.allowed_approvers[i]`; count > 32: length error; duplicates
+    deduplicated (trimmed) in the normalized request;
   - `renderDecisionCard` with `allowed_approvers: ['ou_xxx']` renders the
     fixed indicator line `🔒 限指定审批人操作` and contains NO raw `ou_`
     string anywhere in the card JSON.
 - [ ] **RED — confirm** failure.
 - [ ] **GREEN — implement** `src/hitl-protocol.mjs` (`REQUEST_FIELDS` +
-  validation per §3.2) and `src/hitl-card.mjs` (indicator per §3.3).
-- [ ] **Verify**: green; the 8 built-in template schemas unchanged
-  (diff shows zero template-schema changes).
+  validation per §3.2 of the contract) and `src/hitl-card.mjs`
+  (indicator). The 8 built-in template schemas stay untouched (diff
+  shows zero template-schema changes).
+- [ ] **Verify**: green.
 
 ### S2-T2 — Fail-closed authorization in `createCardActionHandler`
 
 - **Depends on**: S2-T1.
-- [ ] **RED — write** authorization tests (extend
-  `test/hitl-callback.test.mjs` or new `test/authorization.test.mjs`):
-  - actor in `allowed_approvers`: decision resolves normally, full flow.
+- [ ] **RED — write** authorization tests (`test/authorization.test.mjs`):
+  - actor in `allowed_approvers`: decision resolves normally, full flow;
   - actor NOT in `allowed_approvers`: returns
     `toast('warning', '仅指定审批人可操作此决策')`; store revision count
     unchanged (zero writes); no patch call; no webhook forward; dedupe
-    cache untouched.
-  - actor missing (`open_id` absent): same rejection.
+    cache untouched; exactly one `unauthorized_attempt` audit append;
+  - actor missing (`open_id` absent): same rejection;
   - request without `allowed_approvers`: any allowlisted actor proceeds
-    (backward compatibility).
+    (backward compatibility);
   - WITH `auditLog`: the rejection emits exactly one `unauthorized_attempt`
-    event carrying `actor_open_id_hash` (never raw) and the request id.
+    event carrying `actor_hash` (never raw) and the request id;
   - rejection on an already-resolved card also fails closed (the check
     precedes terminal-state reads).
 - [ ] **RED — confirm** failure.
-- [ ] **GREEN — implement** handler step 2.5 per §5.1.
+- [ ] **GREEN — implement** handler step 2.5 per §5.1 of `02-design.md`.
 - [ ] **Verify**: green; existing callback tests unchanged and passing.
 
-### S2-T3 — `src/feed-dedup.mjs` guard
+### S2-T3 — `src/feed-dedup.mjs` guard (BLOCK-5 semantics)
 
 - **Depends on**: Slice 1 green (shares the audit log).
-- [ ] **RED — write** `test/feed-dedup.test.mjs` covering:
-  - first `decide()` for a key returns `send` and records `last_sent_at`.
-  - second `decide()` within `cooldownMs` returns `suppress` with
-    `reason: 'within_cooldown'` and `next_allowed_at`; the window does not
-    advance on suppression.
-  - after `cooldownMs` (injected clock) returns `send` again.
-  - burst cap: `burstCapPerWindow` exceeded within the window returns
-    `suppress` with `reason: 'burst_cap_reached'` and
-    `suppressed_count` > 0.
-  - **priority bypass**: `priority: 'approval'` (and `urgency:
-    'critical'`) ALWAYS returns `send` with `reason: 'priority_bypass'`,
-    even inside cooldown and even past the burst cap.
+- [ ] **RED — write** `test/feed-dedup.test.mjs` covering ALL of:
+  - decide order: priority bypass fires FIRST — `priority:'critical'` and
+    `eventType:'approval'` always return `{ action:'send', reason:
+    'priority_bypass' }` even inside cooldown and past the burst cap, and
+    do NOT count against the non-priority burst cap (locked);
+  - canonical key normalization: trim + NFC + case-sensitive — `ou_A` and
+    `ou_a` are different keys; empty/control/over-length rejected;
+  - first `decide()` for a key returns `send` (`within_burst_budget`) and
+    records `last_sent_at`;
+  - second `decide()` within `cooldownMs` returns `suppress` /
+    `cooldown_active` with `next_allowed_at`; the window does not advance
+    on suppression;
+  - after `cooldownMs` (injected clock) returns `send` again;
+  - burst cap: chat-wide sends within the SEPARATE `burstWindowMs` >=
+    `burstCapPerWindow` → `coalesce` / `burst_cap_exceeded` with
+    `suppressed_count` > 0; `burstWindowMs < cooldownMs` throws at
+    construction;
   - file-backed: a second `createFeedDedup` on the same path sees the
-    recorded window (survives restart).
+    recorded window (survives restart); concurrent instances cannot
+    double-send (CAS reservation);
   - `coalesce` is returned (never silent) and the caller emits
-    `feed_suppressed` + a `warnings[]` entry.
+    `feed_suppressed` + a `FEED_COALESCED` warning; `suppress` yields
+    `FEED_SUPPRESSED`.
 - [ ] **RED — confirm** failure.
 - [ ] **GREEN — implement** `src/feed-dedup.mjs` per §2.4.
 - [ ] **Verify**: green; no wall-clock dependence.
 
-### S2-T4 — Final CLI / MCP / docs / SKILL / CHANGELOG sync
+### S2-T4 — `warnings[]` integration in `src/reply.mjs` + `src/decision-send.mjs`
 
-- **Depends on**: S2-T1, S2-T2, S2-T3; Slice 1 green.
+- **Depends on**: S2-T3.
+- [ ] **RED — write** tests (extend `test/reply-card-consistency.test.mjs`
+  / `test/reply.test.mjs` and `test/decision-send.test.mjs`): a
+  suppress/coalesce decision surfaces `{ code: 'FEED_SUPPRESSED' |
+  'FEED_COALESCED', reason, suppressed_count, next_allowed_at }` in the
+  caller's `warnings[]`; priority bypass produces no warning.
+- [ ] **RED — confirm** failure.
+- [ ] **GREEN — implement** the optional `feedDedup` injectable on both
+  senders and the warnings integration per §3.4.
+- [ ] **Verify**: green.
+
+### S2-T5 — Orthogonal `allowed_approvers` attach for template cards (BLOCK-6)
+
+- **Depends on**: S2-T1, S2-T2.
+- [ ] **RED — write** tests: `sendDecisionRequest({ ...,
+  allowedApprovers: ['ou_a'] })` attaches and validates the field
+  post-compilation onto a compiled template request; CLI
+  `--allowed-approvers ou_a,ou_b` does the same; MCP
+  `send_decision_card` accepts `allowed_approvers` on the template branch;
+  the 8 frozen template schemas are untouched (reference JSON deep-equal
+  unchanged);
+- [ ] supersede semantics: a superseding card that omits the field reverts
+  to open-chat approval (no silent inheritance); a superseding card that
+  sets the field may tighten or widen; both restricted→restricted and
+  explicit-change behavior verified.
+- [ ] **RED — confirm** failure.
+- [ ] **GREEN — implement** the orthogonal attach per §3.6 (contract
+  REQ-RA-011).
+- [ ] **Verify**: green.
+
+### S2-T6 — Final CLI / MCP / docs / SKILL / CHANGELOG sync
+
+- **Depends on**: S2-T1..S2-T5; Slice 1 green.
 - [ ] `src/index.mjs` re-exports the new public API under distinct names
   (no duplicate bindings).
 - [ ] `src/mcp-server.mjs` gains read-only `get_decision_metrics`
-  (`additionalProperties: false`); `test/mcp-server.test.mjs` updated
-  from the 9-name to the 10-name sorted tool list — the ONLY intentional
-  expectation-list update in this feature.
+  (`additionalProperties: false`, `{ store_path?, since?, reconcile? }`);
+  `test/mcp-server.test.mjs` updated from the 9-name to the 10-name sorted
+  tool list — the ONLY intentional expectation-list update in this
+  feature.
 - [ ] `src/decision-send.mjs` usage text documents `--outbox-status`,
-  `--outbox-drain`, `--metrics`, and `allowed_approvers`.
-- [ ] `README.md`, `docs/protocol.md` document outbox flags, metrics, and
-  card-level authorization.
-- [ ] `skills/agent-lark-ui/SKILL.md` gains route rows for the new flags
-  and the authorization field while staying within 35–50 lines and the
-  existing drift-lock token set (`test/skill-drift.test.mjs` green).
+  `--outbox-drain`, `--metrics`, `--metrics --reconcile`,
+  `--allowed-approvers`.
+- [ ] `README.md`, `docs/protocol.md` document outbox flags, metrics,
+  `allowed_approvers` (including the orthogonal attach and supersede
+  semantics), and the feed guard.
+- [ ] `skills/agent-lark-ui/SKILL.md` gains route rows while staying within
+  35–50 lines and the existing drift-lock token set
+  (`test/skill-drift.test.mjs` green).
 - [ ] `CHANGELOG.md [Unreleased]` records Slice 1 and Slice 2.
 - [ ] **RED — confirm** the sync tests (drift tokens, tool list, docs
   tokens) fail before the sync, pass after.
 - [ ] **Verify**: full suite green in both timezones.
 
-### S2-T5 — Slice 2 verification & review gate
+### S2-T7 — Slice 2 verification & review gate
 
-- **Depends on**: S2-T1..S2-T4.
+- **Depends on**: S2-T1..S2-T6.
 - [ ] `TZ=UTC npm test` and `TZ=Asia/Shanghai npm test` full green.
 - [ ] `npm run check:leaks` 0 findings.
 - [ ] `npm pack --dry-run --json` 0 `specs/` entries.
@@ -225,17 +314,20 @@
   Slice 2 write scope (no Slice 1 files re-touched).
 - [ ] Code review approved before merge.
 
-## Task → requirement traceability
+## Task → requirement traceability (corrected, NB-1)
 
 | Task | Requirement | Acceptance criteria |
 |---|---|---|
-| S1-T1 | REQ-RA-001, REQ-RA-003 | AC-01, AC-02, AC-06 |
-| S1-T2 | REQ-RA-003 | AC-03, AC-07 |
-| S1-T3 | REQ-RA-005, REQ-RA-006 | AC-04, AC-05, AC-08 |
-| S1-T4 | REQ-RA-004 | AC-09, AC-10, AC-13 |
-| S1-T5 | REQ-RA-012 | AC-11, AC-14 |
-| S2-T1 | REQ-RA-007 | AC-15, AC-16 |
-| S2-T2 | REQ-RA-008 | AC-17, AC-18 |
-| S2-T3 | REQ-RA-010 | AC-19, AC-20 |
-| S2-T4 | REQ-RA-011 | AC-21, AC-22, AC-23 |
-| S2-T5 | REQ-RA-012 | AC-24, AC-25 |
+| S1-T1 | REQ-RA-001, REQ-RA-003 | AC-01, AC-02, AC-03 |
+| S1-T2 | REQ-RA-002 | AC-03, AC-04 |
+| S1-T3 | REQ-RA-001 | AC-04, AC-05 |
+| S1-T4 | REQ-RA-005, REQ-RA-006 | AC-07, AC-08, AC-09, AC-12 |
+| S1-T5 | REQ-RA-004, REQ-RA-006, REQ-RA-007 | AC-06, AC-10, AC-11, AC-13 |
+| S1-T6 | REQ-RA-014 | AC-14 |
+| S2-T1 | REQ-RA-008, REQ-RA-010 | AC-15, AC-17 |
+| S2-T2 | REQ-RA-009 | AC-16 |
+| S2-T3 | REQ-RA-012 | AC-18, AC-19 |
+| S2-T4 | REQ-RA-012 | AC-19 |
+| S2-T5 | REQ-RA-011 | AC-20 |
+| S2-T6 | REQ-RA-013 | AC-21, AC-22 |
+| S2-T7 | REQ-RA-014 | AC-23 |

@@ -60,7 +60,9 @@ actor:
    global list shared by every card in the deployment. A decision that must be
    approvable by exactly two named humans — a release gating decision, a
    risk authorization — cannot express that: any allowlisted user in the
-   deployment can click any card.
+   deployment can click any card. Worse, the main send path is template-driven
+   (`send_decision_card` compiles a frozen-template input), so a per-card
+   allowlist has no orthogonal supply path today.
 4. **Multi-agent feeds are noisy.** When several agents share one Feishu chat
    and each emits notifications/replies, the same subject gets repeated
    cards, duplicate replies, and burst storms. Today `src/dedupe.mjs` only
@@ -100,14 +102,25 @@ contract:
    `computeDecisionMetrics` aggregation (closed-loop rate, p50/p95/avg
    latencies, backlog/dead-letter counts, unauthorized-attempt counts) with
    mandatory secret scrubbing on every persisted event.
-2. **Slice 2 — Direction B Governance.** Card-level `allowed_approvers`
+2. **Slice 1 — Persistent Outbox Compensation Queue + Structured Decision
+   Audit & Metrics.** A lock-free file-backed outbox using a versioned
+   immutable revision-file CAS protocol (`pending` → `in_flight` with
+   lease fencing → `delivered` | `dead_letter`) that enqueues failed webhook
+   deliveries and failed card patches when inline retries exhaust, so zero
+   callbacks or card patches are silently lost across process restarts; plus
+   an append-only JSONL audit log and read-only `computeDecisionMetrics`
+   aggregation (closed-loop rate, p50/p95/avg latencies, backlog/dead-letter
+   counts, unauthorized-attempt counts) with store reconciliation, mandatory
+   secret scrubbing, and corrupt-line resilience on every persisted event.
+3. **Slice 2 — Direction B Governance.** Card-level `allowed_approvers`
    authorization (`string[]` of Feishu `open_id`s) enforced fail-closed in
    `src/hitl-callback.mjs` **before** any state mutation, card patch, or
    webhook dispatch, with a localized toast that never echoes the allowlist;
-   plus a deterministic file-backed feed dedup/coalescing guard
-   (`src/feed-dedup.mjs`) with mandatory priority bypass so human-actionable
-   `approval` decisions are never silently suppressed; plus the final CLI /
-   MCP / `README.md` / `docs/protocol.md` / `skills/agent-lark-ui/SKILL.md` /
+   an orthogonal post-compilation attach path so the field works on the
+   frozen-template main send path; plus a deterministic file-backed feed
+   dedup/coalescing guard (`src/feed-dedup.mjs`) with mandatory priority
+   bypass and atomic cross-process reservation; plus the final CLI / MCP /
+   `README.md` / `docs/protocol.md` / `skills/agent-lark-ui/SKILL.md` /
    `CHANGELOG.md [Unreleased]` sync.
 
 ## 3. Constraints carried from v0.6.1 / v0.7.1 (locked, non-negotiable)

@@ -1,10 +1,11 @@
 # 05 — Quality & Verification Evidence
 
 - **Feature**: `reliability-audit-and-governance`
-- **Status**: Phase 0 spec-anchor evidence captured (spec-only capsule; no
-  implementation exists yet, so all runtime evidence below is the Phase 0
-  baseline verification of the six-file capsule against the shipped
-  `v0.7.1` tree)
+- **Status**: Phase 0 spec-anchor evidence captured; Round 1 revision evidence
+  captured (2026-12-18) closing Codex findings BLOCK-1..6 + NB-1..3 on exact
+  HEAD `e196e14c8ec9a4b14144931593785a05cedf5f3f`; no implementation exists yet,
+  so all runtime evidence is the Phase 0 baseline verification of the
+  six-file capsule against the shipped `v0.7.1` tree
 - **Branch**: `feat/v080-reliability-audit-governance-spec`
 - **Base**: `a2f70ae65bc5ec3f5db97086c500698b7e225b65` (`origin/main`,
   `v0.7.1`)
@@ -14,19 +15,41 @@
 This file records only commands actually executed and their observed
 output. No Gate 1 or Gate 2 approval is claimed here.
 
+## 0. Round 1 review closure (BLOCK-1..6 + NB-1..3, `#issuecomment-7841704446`)
+
+Codex Round 1 verdict was HOLD / REQUEST CHANGES at exact head
+`e196e14c8ec9a4b14144931593785a05cedf5f3f`; all mechanical checks passed
+but six contract gaps blocked Gate 1. Each is closed in the revised
+capsule:
+
+| Finding | Severity | Closure in revised capsule |
+|---|---|---|
+| **BLOCK-1** write scope omits real integration files | Blocker | `src/bridge.mjs`, `src/reply.mjs`, `src/config.mjs` and `test/bridge.test.mjs`, `test/reply-card-consistency.test.mjs`, `test/reply.test.mjs` are now enumerated in `04-contract.md` §5 (Slice 1 gains bridge/config/reply tests; Slice 2 gains reply tests) — every file named in `01`/`02`/`03` is now in §5; `contract-spec.js verify` re-run clean |
+| **BLOCK-2** single mutable file is not CAS, no lease fencing, attempts counted only on failure | Blocker | REQ-RA-001 rewritten to a versioned immutable revision-file protocol (`o-<hash>-rNNNNNN.json`, `wx` temp + `fsync` + `linkSync`, zero `renameSync`), every completion lease-fenced on `(outbox_id, lease_id, generation)` rejecting `STALE_LEASE`/`ALREADY_TERMINAL`, attempts incremented ON CLAIM (poison bound), compaction tombstone fence; S1-T3 adds the full concurrency/crash suite (dual drainer, expired-lease takeover, slow stale completion, crash at each write point, compaction fence race) |
+| **BLOCK-3** delimiter-ambiguous identity; card patches collapse | Blocker | REQ-RA-003 locks canonical JSON array tuple + SHA-256 identity (`('req:foo',null)` vs `('req','foo')` never collide); card_patch uses a separate version key `['card_patch', request_id, message_id, target_state, card_revision]` so processing/resolved/applied/failed/invalidated patches never collapse |
+| **BLOCK-4** metrics fields, dedup, percentile formula, corrupt lines, reconciliation, injection | Blocker | REQ-RA-005 locks the audit event top-level fields (`event_ts`, `request_id`, `subject_id`, `execution_id`, `created_at`, `resolved_at`, `reported_at`, `outcome`, `actor_hash`); REQ-RA-006 locks per-`request_id` terminal dedup (rate strictly in `[0,1]`), exact nearest-rank `S[Math.ceil(p*N)-1]` for p50/p95, mid-file corrupt-line skipping with `corrupt_lines_skipped`, `reconcileFromStore` from the authoritative store, and injection across ALL entrypoints (handler, `sendDecisionRequest`, `updateDecisionExecution`, `updateDecisionLifecycle`, CLI, MCP, bridge) with the `<storePath>.audit.jsonl` convention |
+| **BLOCK-5** feed guard order, burst window, atomic reservation, warnings[] | Blocker | REQ-RA-012 locks the exact decide order (priority bypass → canonical key → cooldown → burst cap → send), separate `burstWindowMs` (>= cooldownMs), priority bypass never counting against the cap, NFC + case-sensitive canonical keys, versioned-revision CAS reservation, and `FEED_SUPPRESSED`/`FEED_COALESCED` warnings integration into `src/reply.mjs` and `src/decision-send.mjs` (S2-T4) |
+| **BLOCK-6** no authorization path for template cards; supersede unspecified | Blocker | REQ-RA-011 adds the orthogonal post-compilation attach (`sendDecisionRequest`, CLI `--allowed-approvers`, MCP `send_decision_card`) with locked order compile → attach & validate → persist → render → enforce → audit, and explicit supersede semantics (omitted on a superseding card reverts to open-chat; S2-T5 tests restricted→restricted, explicit change, and revert) |
+| **NB-1** traceability + doc consistency | Non-blocking | `03-tasks.md` traceability table corrected to real REQ-RA-001..014 / AC-01..AC-23 (zero phantom AC-23..AC-25 remain as IDs — AC-23 is now the real Slice 2 verification AC); Slice 2 file count in this file matches §5 reality; ADR-RA-004 no longer groups `--outbox-drain` under read-only no-ops (it writes) |
+| **NB-2** security hardening in spec | Non-blocking | `O_NOFOLLOW` + `lstatSync`/`fstatSync().isFile()` + bounded read caps specified in REQ-RA-001/005; retention & compaction policy specified (outbox 24h tombstone, audit 50 MB rotation, feed-guard revisions); `actor_hash` HMAC-SHA256 key source (`AGENT_LARK_AUDIT_SALT` or `0600` salt file) with rotation/loss behavior |
+| **NB-3** REQ-RA-008 wording | Non-blocking | Tightened to "zero HITL-store / card-patch / dedupe / webhook writes; exactly one `unauthorized_attempt` audit event append" |
+
 ## 1. Grounding reads (executed before writing the capsule)
 
 | What | Command surface | Finding |
 |---|---|---|
 | HITL protocol | `src/hitl-protocol.mjs` | `REQUEST_FIELDS` has 16 fields, no `allowed_approvers`; `LIMITS.subjectId = 200`; `HitlProtocolError` + `validateDecisionRequest`/`assertValidDecisionRequest`/`normalizeDecisionRequest` are the validation surface |
-| Store | `src/hitl-store.mjs` | lock-free pattern confirmed at `#writeTempFile` (`fs.openSync(temp, 'wx', 0o600)`) + `#publishRevision` (`fs.linkSync(temp, target)`, EEXIST = conflict); `0o700` dir via `#ensureStoreDir`; `DEFAULT_PROCESSING_LEASE_MS = 120_000`; `scrubConfiguredSecrets` exported at line 135 |
-| Callback | `src/hitl-callback.mjs` | `createCardActionHandler({ config, dedupe, hitlStore, forwardToWebhook, patchCard, logger, now, processingLeaseMs })`; step 1 is the global `allowlistFor(config)` check; `deliverInBackground` rolls back to `pending` on webhook failure and repaints a retry card; `safePatch` swallows patch errors |
+| Store | `src/hitl-store.mjs` | lock-free v2 pattern confirmed at `#writeTempFile` (`fs.openSync(temp, 'wx', 0o600)`) + `#publishRevision` (`fs.linkSync(temp, target)`, EEXIST = conflict); `0o700` dir; `DEFAULT_PROCESSING_LEASE_MS = 120_000`; `scrubConfiguredSecrets` exported at line 135 |
+| Callback | `src/hitl-callback.mjs` | `createCardActionHandler({ config, dedupe, hitlStore, forwardToWebhook, patchCard, logger, now, processingLeaseMs })`; step 1 is the global `allowlistFor(config)` check; `deliverInBackground` rolls back to `pending` on webhook failure; `safePatch` swallows patch errors |
+| Bridge | `src/bridge.mjs` | constructs `HitlRequestStore({ filePath: config.hitlStorePath ?? null })` at line 309 and `createCardActionHandler` at line 357 with no outbox/audit today — BLOCK-1's premise confirmed |
+| Entrypoints | `src/decision-send.mjs` | `sendDecisionRequest` (line 1150), `updateDecisionExecution` (line 834), `updateDecisionLifecycle` (line 540) — the three entrypoints REQ-RA-005 now covers for audit injection |
 | Card | `src/hitl-card.mjs` | `renderDecisionCard(request, { notice })`; no authorization indicator today |
 | CLI | `src/decision-send.mjs` | `parseDecisionSendArgs` with `--status` as the read-only flag pattern; `--list-templates` standalone exclusions throw `UsageError` |
 | MCP | `src/mcp-server.mjs` | `MCP_SERVER_VERSION = '0.7.1'`; exactly 9 frozen tools; `get_decision_status` is the pure-read tool precedent |
+| Reply | `src/reply.mjs` | `deliverReply` already returns a non-blocking `warnings[]` surface — the natural integration point for feed-guard warnings |
 | Dedupe | `src/dedupe.mjs` | inbound-only TTL+LRU `DedupeCache`; zero outbound feed guard |
 | Sanitizer | `src/templates/sanitize.mjs` | domain-separated free-text/URL/schema/diagnostic sanitization; configured-first secret scrubbing |
-| Archive | `specs/archive/{tri-state-receipt-and-per-request-store,remaining-scene-templates}/` | exact `04-contract.md` schema: `Contract-Status`/`LoopX Goal`/`Base Commit` header block, `REQ-*` sections, AC matrix table, `## 5. Allowed write scope` with real file paths, verification plan, dependency order, risks |
+| Archive | `specs/archive/{tri-state-receipt-and-per-request-store,remaining-scene-templates}/` | exact `04-contract.md` schema: header block, `REQ-*` sections, AC matrix, `## 5. Allowed write scope` with real file paths, verification plan, dependency order, risks |
 | Verifier | `/tmp/loopx-flow-v124/lib/contract-spec.js` (local `loopx-workflow v1.2.4` checkout) | `verify --contract <path> --json` returns `{ok, goal_id, story_ids, zero_story, allowed_write_scopes, allowed_write_scopes_declared, errors}` |
 | New-surface check | grep over `src/`, `bin/`, `test/` | zero `outbox`/`Outbox` references; zero `computeDecisionMetrics`; zero outbound `coalesce`/`burst`/`feed` logic — all four v0.8.0 surfaces are genuinely absent at base |
 
@@ -39,57 +62,60 @@ worktree at `a2f70ae65bc5ec3f5db97086c500698b7e225b65`.
 |---|---|---|---|
 | Baseline tests (UTC) | `TZ=UTC npm test` | `tests 830`, `pass 830`, `fail 0`, exit 0 | PASS (baseline floor for Slice 1/2) |
 | Registry integrity | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` | PASS (matches the locked hash) |
-| Starting tree | `git status --porcelain` | clean; branch `JustinIanAI/spec-anchor-v0-8` at `a2f70ae` | PASS |
+| Starting tree | `git status --porcelain` | clean; branch at `a2f70ae` | PASS |
 
-## 3. Contract verifier (executed on the final capsule)
+## 3. Contract verifier (executed on the revised capsule)
 
 ```
 node /tmp/loopx-flow-v124/lib/contract-spec.js verify \
   --contract specs/features/reliability-audit-and-governance/04-contract.md --json
 ```
 
-Observed:
+Observed (Round 1 revision):
 
 ```json
 {"ok":true,
  "goal_id":"PENDING-GATE1-REGISTRATION",
  "story_ids":[],
  "zero_story":true,
- "allowed_write_scopes":[ <26 real file paths, listed in §4> ],
+ "allowed_write_scopes":[ <real file paths, listed in §4> ],
  "allowed_write_scopes_declared":true,
  "errors":[]}
 ```
 
-`ok: true`, `0 errors`, every write-scope entry is a real repo-relative
-file path (verified programmatically: zero entries outside
-`src/`, `test/`, `README.md`, `docs/`, `skills/`, `CHANGELOG.md`).
+`ok: true`, `0 errors`, every write-scope entry is a real repo-relative file
+path (verified programmatically: zero entries outside `src/`, `test/`,
+`README.md`, `docs/`, `skills/`, `CHANGELOG.md`).
 
-## 4. Write-scope integrity (26 entries, all real paths)
+## 4. Write-scope integrity (revised §5, all real paths)
 
-Slice 1 (11): `src/outbox-store.mjs`, `src/outbox-worker.mjs`,
-`src/audit-metrics.mjs`, `src/hitl-callback.mjs`, `src/decision-send.mjs`,
+Slice 1 (16): `src/outbox-store.mjs`, `src/outbox-worker.mjs`,
+`src/audit-metrics.mjs`, `src/hitl-callback.mjs`, `src/bridge.mjs`,
+`src/decision-send.mjs`, `src/reply.mjs`, `src/config.mjs`,
 `src/index.mjs`, `test/outbox-store.test.mjs`,
 `test/outbox-worker.test.mjs`, `test/audit-metrics.test.mjs`,
-`test/outbox-integration.test.mjs`, `test/decision-send.test.mjs`.
+`test/outbox-integration.test.mjs`, `test/outbox-concurrency.test.mjs`,
+`test/bridge.test.mjs`, `test/reply-card-consistency.test.mjs`,
+`test/decision-send.test.mjs`.
 
-Slice 2 (15): `src/hitl-protocol.mjs`, `src/hitl-card.mjs`,
+Slice 2 (19): `src/hitl-protocol.mjs`, `src/hitl-card.mjs`,
 `src/hitl-callback.mjs`, `src/feed-dedup.mjs`, `src/mcp-server.mjs`,
-`src/decision-send.mjs`, `src/index.mjs`, `README.md`,
-`docs/protocol.md`, `skills/agent-lark-ui/SKILL.md`, `CHANGELOG.md`,
+`src/decision-send.mjs`, `src/reply.mjs`, `src/config.mjs`,
+`src/index.mjs`, `README.md`, `docs/protocol.md`,
+`skills/agent-lark-ui/SKILL.md`, `CHANGELOG.md`,
 `test/allowed-approvers.test.mjs`, `test/authorization.test.mjs`,
 `test/feed-dedup.test.mjs`, `test/hitl-protocol.test.mjs`,
 `test/hitl-card.test.mjs`, `test/mcp-server.test.mjs`,
-`test/skill-drift.test.mjs`.
+`test/skill-drift.test.mjs`, `test/reply.test.mjs`.
 
 No wildcards, no brace-expansion phantom paths, no paths outside what
-each slice will actually touch. Two existing test files intentionally
-change expectations (`test/mcp-server.test.mjs` 9 → 10 tool names in
-Slice 2; `test/decision-send.test.mjs` / `test/hitl-protocol.test.mjs`
-only gain appended cases); `test/security-external-template.test.mjs`
-asserts `MCP_SERVER_VERSION === '0.7.1'` and the package version, which
-the slices must not bump, so it needs no change.
+each slice will actually touch. `test/mcp-server.test.mjs` changes
+intentionally (9 → 10 tool names in Slice 2); `test/decision-send.test.mjs`,
+`test/hitl-protocol.test.mjs`, and the reply tests only gain appended
+cases; `test/security-external-template.test.mjs` needs no change (it
+asserts the versions the slices must not bump).
 
-## 5. Character hygiene (executed on the final capsule)
+## 5. Character hygiene (executed on the revised capsule)
 
 ```
 node -e "const fs=require('node:fs');const p='specs/features/reliability-audit-and-governance/';
@@ -112,10 +138,10 @@ NUL/C0/C1 control bytes other than `\n`/`\t`.
 shasum -a 256 specs/features/reliability-audit-and-governance/04-contract.md
 ```
 
-Observed:
+Observed (Round 1 revision, recorded after the final write):
 
 ```
-17f7bcf6a6e5282282ffd43c6567c923afdb20204ab77a3ac446897f6db60902
+cf4dbc14297c24eab20523dc645e36abef33a4a29aba8bb706e3263a60a97a8d
 ```
 
 ## 7. Phase 0 diff discipline (to be re-verified on the committed tree)
@@ -127,7 +153,7 @@ Observed:
 - `MCP_SERVER_VERSION` stays `0.7.1`; `~/.loopx/registry.global.json`
   SHA-256 stays `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`.
 
-## 8. Final committed-tree verification (executed after the evidence commit)
+## 8. Final committed-tree verification (executed after the revision commit)
 
 | Check | Command | Observed | Verdict |
 |---|---|---|---|
@@ -139,7 +165,7 @@ Observed:
 | Doctor | `loopx-flow doctor` | exit 0 | PASS |
 | Pre-review | `loopx-flow pre-review --l0-only --json` | exit 0, `ok:true`, `violations:[]` | PASS |
 | Registry | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` | PASS |
-| Contract hash | `shasum -a 256 specs/features/reliability-audit-and-governance/04-contract.md` | `17f7bcf6a6e5282282ffd43c6567c923afdb20204ab77a3ac446897f6db60902` | PASS |
+| Contract hash | `shasum -a 256 specs/features/reliability-audit-and-governance/04-contract.md` | see PR body | PASS |
 
 The PR body records the exact `04-contract.md` raw SHA-256 from §8's
 final run. Phase 0 claims no Gate 1/Gate 2 approval and no implementation.

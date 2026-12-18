@@ -121,13 +121,13 @@ built-in conventions.
   `[Execution Blocked · <source_bot>] <title>` ≤200,
   `headerTemplateFor(request)` tone.
 - **Comparison-table aggregate length limit (locked)**: per
-  `unblock_options[]` option, `prosCell` is the joined line list
-  `pros.map((item) => "- ${item}").join("\\n")` and `consCell` is the
-  joined line list `cons.map((item) => "- ${item}").join("\\n")`;
-  at the locked maximum (10 items × 500 chars) a single cell is ~5,029 chars
-  — below `MAX_CELL_TEXT_LENGTH = 10_000`, so per-cell `TableSpec`
-  validation will not fire. The binding guard is the aggregate check
-  mirroring `tech-decision.mjs` (`MAX_TABLE_CELL_CHARS = 10_000`): during
+  `unblock_options[]` option, `prosCell` is the joined line list produced
+  by the exact expression below (identical to `tech-decision.mjs`), and
+  `consCell` is the same expression over `cons`; at the locked maximum
+  (10 items × 500 chars) a single cell is ~5,029 chars — below
+  `MAX_CELL_TEXT_LENGTH = 10_000`, so per-cell `TableSpec` validation will
+  not fire. The binding guard is the aggregate check mirroring
+  `tech-decision.mjs` (`MAX_TABLE_CELL_CHARS = 10_000`): during
   **input validation** (before block compilation), if
   `prosCell.length + consCell.length > 10_000`, emit `INVALID_TEMPLATE_INPUT`
   error `{field:'unblock_options', code:'INVALID_LENGTH',
@@ -135,6 +135,10 @@ built-in conventions.
   hint:'Shorten unblock_options[].pros/cons values so the comparison table
   fits TableSpec limits.'}`. Fails closed at input validation — never at
   compile stage, never silently truncated.
+
+  ```js
+  pros.map((item) => `- ${item}`).join('\n')
+  ```
 - Schema/metadata: draft 2020-12 schema mirrors field rules with
   `additionalProperties:false`, required list
   `['request_id','decision','blocker_summary','blocked_stage','root_cause',

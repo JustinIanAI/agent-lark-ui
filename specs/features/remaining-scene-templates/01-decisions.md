@@ -180,9 +180,9 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
      `MAX_BLOCKS` fails closed with `TEMPLATE_COMPILE_ERROR` (never
      truncates evidence).
   3b. **Comparison-table aggregate length limit (locked)**: for each
-     `unblock_options[]` option, the `pros` cell is
-     `pros.map((item) => `- ${item}`).join('\n')` and the `cons` cell is
-     `cons.map((item) => `- ${item}`).join('\n')`. At the locked maximum
+     `unblock_options[]` option, the `pros` cell is produced by the exact
+     expression below (identical to `tech-decision.mjs`), and the `cons`
+     cell is the same expression over `cons` — at the locked maximum
      (10 items × 500 chars each) a single cell is ~5,029 chars — below
      `MAX_CELL_TEXT_LENGTH = 10_000`, so per-cell `TableSpec` validation
      will NOT fire. The binding guard is therefore the **aggregate check**,
@@ -197,6 +197,10 @@ stable and referenced by `02-design.md`, `03-tasks.md`, and `04-contract.md`.
      validation stage — never at compile stage, never silently truncated;
      render-stage `TableSpec` errors remain a fail-closed backstop for
      pathological cases.
+
+     ```js
+     pros.map((item) => `- ${item}`).join('\n')
+     ```
   4. `getExecutionBlockedSchema()` returns a fresh defensive copy of
      `{template:'execution-blocked', schema_version:'1.0', json_schema,
      minimal_example}`; schema is JSON Schema draft 2020-12 with

@@ -183,10 +183,16 @@ If block count would exceed 64, compilation fails closed with
 
 **Comparison-table aggregate length limit (locked)**: for
 `unblock_options` (and identically for `allocation_options` in §8.3), each
-option's `pros` cell is the joined line list
-`pros.map((item) => "- ${item}").join("\\n")` and each `cons` cell is the
-joined line list `cons.map((item) => "- ${item}").join("\\n")`. At the
-locked maximum (10 items × 500 chars each), a single cell is ~5,029 chars —
+option's `pros` cell is the joined line list produced by the exact
+expression below (identical to `tech-decision.mjs`), and each `cons` cell is
+the same expression over `cons`:
+
+```js
+pros.map((item) => `- ${item}`).join('\n')
+```
+
+At the locked maximum (10 items × 500 chars each), a single cell is ~5,029
+chars —
 below `MAX_CELL_TEXT_LENGTH = 10_000`, so per-cell `TableSpec` validation
 will NOT fire. The binding guard is therefore the **aggregate check**, exactly
 mirroring `tech-decision.mjs` (`MAX_TABLE_CELL_CHARS = 10_000`): during

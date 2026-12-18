@@ -187,3 +187,64 @@ test('S1-T2: drain is cancellable between attempts', async (t) => {
   const result = await promise;
   assert.ok(result.cancelled === true || result.delivered >= 0);
 });
+
+// ============================================================
+// R1 regression tests (Codex Round 1 blockers B1)
+// ============================================================
+
+test('B1: maxAttempts=1 claim -> expire -> recover -> drainOnce never delivers', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'outbox.json');
+  const store = createOutboxStore({
+    filePath: file,
+    now: () => NOW_ISO,
+    maxAttempts: 1,
+    leaseMs: 100,
+  });
+  store.enqueueUnique('webhook', { request_id: 'b1', execution_id: null });
+
+  const claimed = store.claimNext(NOW_ISO);
+  assert.ok(claimed);
+  assert.equal(claimed.attempts, 1);
+
+  // Lease expires; recover() dead-letters (attempts >= bound).
+  const recovered = store.recover(new Date(NOW_MS + 5000).toISOString());
+  assert.equal(recovered.dead_lettered, 1);
+
+  // A later drainOnce must NOT deliver the terminal entry.
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  let deliverCalls = 0;
+  const worker = createOutboxWorker({
+    store,
+    now: () => new Date(NOW_MS + 5000).toISOString(),
+    deliver: async () => { deliverCalls += 1; return { ok: true }; },
+  });
+  const result = await worker.drainOnce();
+  assert.equal(deliverCalls, 0);
+  assert.equal(result.claimed, 0);
+  assert.equal(store.status().dead_letter, 1);
+});
+
+test('B1: worker backoff config governs store markFailed next_attempt_at', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'outbox.json');
+  const store = createOutboxStore({
+    filePath: file,
+    now: () => NOW_ISO,
+    maxAttempts: 8,
+  });
+  store.enqueueUnique('webhook', { request_id: 'b1d', execution_id: null });
+
+  const worker = createOutboxWorker({
+    store,
+    now: () => NOW_ISO,
+    baseBackoffMs: 0,
+    maxBackoffMs: 0,
+    deliver: async () => ({ ok: false, error: 'boom' }),
+  });
+  await worker.drainOnce();
+  const entry = store.list({ state: 'pending' })[0];
+  assert.ok(entry, 'expected a pending entry after failure');
+  assert.equal(entry.next_attempt_at, NOW_ISO);
+});

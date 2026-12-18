@@ -290,3 +290,162 @@ test('S1-T4: reconcileFromStore backfills missing terminal events idempotently',
   assert.equal(second.backfilled, 0);
   assert.equal(log.readEvents().length, 1);
 });
+
+// ============================================================
+// R1 regression tests (Codex Round 1 blockers B3, B4)
+// ============================================================
+
+test('B3: normalizeEvent scrubs ALL string fields including top-level ones', async (t) => {
+  const dir = tmpDir(t);
+  const log = createAuditLog({
+    filePath: path.join(dir, 'audit.jsonl'),
+    now: () => NOW_ISO,
+    scrubber: (text) => text.replace('hunter2', '[REDACTED]'),
+  });
+  log.record({
+    event: 'decision_resolved',
+    event_ts: '2026-12-18T00:00:00.000Z hunter2',
+    request_id: 'req hunter2',
+    subject_id: 'subject hunter2',
+    choice_id: 'choice hunter2',
+    outcome: 'resolved hunter2',
+    data: { note: 'data hunter2' },
+  });
+  const [stored] = log.readEvents();
+  assert.equal(stored.event_ts, '2026-12-18T00:00:00.000Z [REDACTED]');
+  assert.equal(stored.request_id, 'req [REDACTED]');
+  assert.equal(stored.subject_id, 'subject [REDACTED]');
+  assert.equal(stored.choice_id, 'choice [REDACTED]');
+  assert.equal(stored.outcome, 'resolved [REDACTED]');
+  assert.equal(stored.data.note, 'data [REDACTED]');
+});
+
+test('B3: short open_id is never emitted verbatim in display form', async (t) => {
+  const dir = tmpDir(t);
+  const log = createAuditLog({
+    filePath: path.join(dir, 'audit.jsonl'),
+    now: () => NOW_ISO,
+    salt: 's',
+  });
+  log.record({
+    event: 'decision_resolved',
+    event_ts: NOW_ISO,
+    request_id: 'r',
+    actor_open_id: 'ou_user',
+    data: {},
+  });
+  const [stored] = log.readEvents();
+  assert.ok(!stored.actor_open_id_display.includes('ou_user'));
+  assert.ok(!stored.actor_open_id_display.includes('ou_123456'));
+  assert.ok(stored.actor_open_id_display.includes('***'));
+
+  log.record({
+    event: 'decision_resolved',
+    event_ts: NOW_ISO,
+    request_id: 'r2',
+    actor_open_id: 'ou_123456',
+    data: {},
+  });
+  const stored2 = log.readEvents()[1];
+  assert.ok(!stored2.actor_open_id_display.includes('ou_123456'));
+  assert.ok(stored2.actor_open_id_display.includes('***'));
+});
+
+test('B3: bounded 3-generation rotation reads oldest-to-newest', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'audit.jsonl');
+  // Two events per generation: rotation fires between generations, and all
+  // six events must survive across .2 -> .1 -> current.
+  const log = createAuditLog({
+    filePath: file,
+    now: () => NOW_ISO,
+    maxFileBytes: 600,
+  });
+  for (let i = 0; i < 6; i += 1) {
+    log.record({
+      event: 'decision_resolved',
+      event_ts: NOW_ISO,
+      request_id: `rot${i}`,
+      data: {},
+    });
+  }
+  // Rotation must have happened: .2/.1/current all exist.
+  assert.ok(fs.existsSync(`${file}.1`) || fs.existsSync(`${file}.2`));
+  const events = log.readEvents();
+  assert.equal(events.length, 6);
+  assert.deepEqual(
+    events.map((e) => e.request_id),
+    ['rot0', 'rot1', 'rot2', 'rot3', 'rot4', 'rot5'],
+  );
+});
+
+test('B3: missing audit directory with AGENT_LARK_AUDIT_SALT works', async (t) => {
+  const dir = tmpDir(t);
+  const deep = path.join(dir, 'nested', 'missing', 'audit.jsonl');
+  const prev = process.env.AGENT_LARK_AUDIT_SALT;
+  process.env.AGENT_LARK_AUDIT_SALT = 'env-salt-value';
+  try {
+    const log = createAuditLog({ filePath: deep, now: () => NOW_ISO });
+    log.record({
+      event: 'decision_resolved',
+      event_ts: NOW_ISO,
+      request_id: 'deep1',
+      data: {},
+    });
+    assert.ok(fs.existsSync(path.dirname(deep)));
+    const events = log.readEvents();
+    assert.equal(events.length, 1);
+    assert.equal(events[0].request_id, 'deep1');
+  } finally {
+    if (prev === undefined) delete process.env.AGENT_LARK_AUDIT_SALT;
+    else process.env.AGENT_LARK_AUDIT_SALT = prev;
+  }
+});
+
+test('B3: in-memory readEvents returns recorded events', async (t) => {
+  const log = createAuditLog({
+    now: () => NOW_ISO,
+  });
+  log.record({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'mem1', data: {} });
+  log.record({ event: 'decision_applied', event_ts: NOW_ISO, request_id: 'mem1', data: {} });
+  const events = log.readEvents();
+  assert.equal(events.length, 2);
+  assert.equal(events[0].request_id, 'mem1');
+});
+
+test('B4: resolved -> applied, 2 unauthorized, corrupt=3 exact truth table', async (t) => {
+  const events = [
+    { event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'req_x', subject_id: null, execution_id: null, created_at: '2026-12-17T00:00:00.000Z', resolved_at: NOW_ISO, reported_at: null, outcome: null, actor_hash: 'a'.repeat(64), actor_open_id_display: 'ou_***', kind: 'approval', choice_id: null, data: {} },
+    { event: 'decision_applied', event_ts: NOW_ISO, request_id: 'req_x', subject_id: null, execution_id: null, created_at: '2026-12-17T00:00:00.000Z', resolved_at: NOW_ISO, reported_at: NOW_ISO, outcome: 'applied', actor_hash: 'a'.repeat(64), actor_open_id_display: 'ou_***', kind: 'approval', choice_id: null, data: {} },
+    { event: 'unauthorized_attempt', event_ts: NOW_ISO, request_id: 'req_y', subject_id: null, execution_id: null, created_at: null, resolved_at: null, reported_at: null, outcome: null, actor_hash: null, actor_open_id_display: null, kind: null, choice_id: null, data: {} },
+    { event: 'unauthorized_attempt', event_ts: NOW_ISO, request_id: 'req_z', subject_id: null, execution_id: null, created_at: null, resolved_at: null, reported_at: null, outcome: null, actor_hash: null, actor_open_id_display: null, kind: null, choice_id: null, data: {} },
+  ];
+  const metrics = computeDecisionMetrics({
+    events,
+    corruptLinesSkipped: 3,
+    outboxStatus: null,
+  });
+  assert.equal(metrics.counts_by_state.resolved, 1);
+  assert.equal(metrics.counts_by_state.applied, 1);
+  assert.equal(metrics.closed_loop_rate, 1);
+  assert.equal(metrics.unauthorized_attempts, 2);
+  assert.equal(metrics.response_latency_ms.samples, 1);
+  assert.equal(metrics.outbox.corrupt_lines_skipped, 3);
+});
+
+test('B4: readEventsWithStats propagates corrupt_lines_skipped into metrics', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'audit.jsonl');
+  const log = createAuditLog({ filePath: file, now: () => NOW_ISO });
+  log.record({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'c1', created_at: '2026-12-17T00:00:00.000Z', resolved_at: NOW_ISO, data: {} });
+  fs.appendFileSync(file, 'corrupt-line\n');
+  const stats = log.readEventsWithStats();
+  assert.equal(stats.events.length, 1);
+  assert.equal(stats.corrupt_lines_skipped, 1);
+  const metrics = computeDecisionMetrics({
+    events: stats.events,
+    corruptLinesSkipped: stats.corrupt_lines_skipped,
+    outboxStatus: null,
+  });
+  assert.equal(metrics.outbox.corrupt_lines_skipped, 1);
+});

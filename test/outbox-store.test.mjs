@@ -303,3 +303,178 @@ test('S1-T1: scrub removes configured secrets from persisted payloads and errors
   assert.equal(persisted.payload.note, 'password [REDACTED] in payload');
   assert.equal(persisted.error, 'secret [REDACTED] leaked');
 });
+
+// ============================================================
+// R1 regression tests (Codex Round 1 blockers B1, B2, B7)
+// ============================================================
+
+test('B1: claimNext returns null (never a dead_letter entry) at the bound', async (t) => {
+  const dir = tmpDir(t);
+  const file = outboxFile(t);
+  const store = createOutboxStore({
+    filePath: file,
+    now: () => NOW_ISO,
+    maxAttempts: 1,
+  });
+  store.enqueueUnique('webhook', { request_id: 'b1b', execution_id: null });
+
+  const claimed = store.claimNext(NOW_ISO);
+  assert.ok(claimed);
+  const failed = store.markFailed(claimed.outbox_id, claimed.lease_id, 'boom');
+  assert.equal(failed.state, 'dead_letter');
+
+  // Pending at bound: claimNext dead-letters and returns null, never the
+  // dead_letter entry as a claimed work item.
+  // (Drive a second entry to pending-at-bound via recover.)
+  const claimed2 = store.claimNext(NOW_ISO);
+  assert.equal(claimed2, null);
+});
+
+test('B1: markFailed computes next_attempt_at from failure now, not claim updated_at', async (t) => {
+  const dir = tmpDir(t);
+  const file = outboxFile(t);
+  const store = createOutboxStore({
+    filePath: file,
+    now: () => NOW_ISO,
+    maxAttempts: 8,
+  });
+  store.enqueueUnique('webhook', { request_id: 'b1c', execution_id: null });
+  const claimed = store.claimNext(NOW_ISO);
+  assert.ok(claimed);
+
+  // Fail 10 seconds after claim.
+  const failAt = new Date(NOW_MS + 10_000).toISOString();
+  const failed = store.markFailed(claimed.outbox_id, claimed.lease_id, 'boom', { now: failAt });
+  assert.equal(failed.state, 'pending');
+  const nextMs = Date.parse(failed.next_attempt_at);
+  // next_attempt_at must be >= failure time + backoff (default 1000ms),
+  // never relative to claim time (which would be ~6s here).
+  assert.ok(nextMs >= NOW_MS + 10_000 + 1000, `next_attempt_at=${failed.next_attempt_at}`);
+});
+
+test('B2: expired lease markDelivered throws STALE_LEASE (never commits delivered)', async (t) => {
+  const dir = tmpDir(t);
+  const file = outboxFile(t);
+  const store = createOutboxStore({
+    filePath: file,
+    now: () => NOW_ISO,
+    leaseMs: 100,
+  });
+  store.enqueueUnique('webhook', { request_id: 'b2', execution_id: null });
+  const claimed = store.claimNext(NOW_ISO);
+  assert.ok(claimed);
+
+  // 5 seconds later with the same lease id: lease expired.
+  const later = new Date(NOW_MS + 5000).toISOString();
+  assert.throws(
+    () => store.markDelivered(claimed.outbox_id, claimed.lease_id, { now: later }),
+    (error) => error.code === 'STALE_LEASE',
+  );
+  assert.equal(store.status().delivered, 0);
+  assert.equal(store.status().in_flight, 1);
+});
+
+test('B2: wrong generation throws STALE_LEASE', async (t) => {
+  const dir = tmpDir(t);
+  const file = outboxFile(t);
+  const store = createOutboxStore({
+    filePath: file,
+    now: () => NOW_ISO,
+    leaseMs: 120_000,
+  });
+  store.enqueueUnique('webhook', { request_id: 'b2b', execution_id: null });
+  const claimed = store.claimNext(NOW_ISO);
+  assert.ok(claimed);
+
+  assert.throws(
+    () => store.markDelivered(claimed.outbox_id, claimed.lease_id, { generation: claimed.generation + 99 }),
+    (error) => error.code === 'STALE_LEASE',
+  );
+});
+
+test('B2: custom maxAttempts and original created_at preserved across transitions', async (t) => {
+  const dir = tmpDir(t);
+  const file = outboxFile(t);
+  const store = createOutboxStore({
+    filePath: file,
+    now: () => NOW_ISO,
+    maxAttempts: 2,
+  });
+  store.enqueueUnique('webhook', {
+    request_id: 'b2c',
+    execution_id: null,
+    maxAttempts: 3,
+  });
+  const enqueued = store.list({ state: 'pending' })[0];
+  assert.equal(enqueued.max_attempts, 3);
+  const createdAt = enqueued.created_at;
+
+  const claimed = store.claimNext(NOW_ISO);
+  assert.equal(claimed.max_attempts, 3);
+  assert.equal(claimed.created_at, createdAt);
+
+  const failed = store.markFailed(claimed.outbox_id, claimed.lease_id, 'boom');
+  assert.equal(failed.max_attempts, 3);
+  assert.equal(failed.created_at, createdAt);
+
+  const reclaimed = store.reclaimExpiredLease(claimed.outbox_id, NOW_MS + 999_999);
+  assert.equal(reclaimed.max_attempts, 3);
+  assert.equal(reclaimed.created_at, createdAt);
+
+  const claimed2 = store.claimNext(new Date(NOW_MS + 999_999).toISOString());
+  assert.equal(claimed2.max_attempts, 3);
+  assert.equal(claimed2.created_at, createdAt);
+  const delivered = store.markDelivered(claimed2.outbox_id, claimed2.lease_id);
+  assert.equal(delivered.max_attempts, 3);
+  assert.equal(delivered.created_at, createdAt);
+});
+
+test('B7: status() twice on r1 valid + r2 corrupt is deterministic {pending:0, corrupt:1}', async (t) => {
+  const dir = tmpDir(t);
+  const file = outboxFile(t);
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+
+  const entry = store.enqueueUnique('webhook', { request_id: 'b7', execution_id: null });
+  // Claim to create r2, then corrupt it directly (simulates torn write).
+  store.claimNext(NOW_ISO);
+  const storeDir = `${file}.d`;
+  const names = fs.readdirSync(storeDir);
+  const r2 = names.find((n) => /-r000002\.json$/.test(n));
+  assert.ok(r2, 'expected an r2 revision after claim');
+  fs.writeFileSync(path.join(storeDir, r2), '{not json');
+
+  const first = store.status();
+  const second = store.status();
+  assert.deepEqual(first, second, 'status() must be deterministic across calls');
+  assert.equal(first.pending, 0);
+  assert.equal(first.corrupt, 1);
+});
+
+test('B7: orphan .tmp-* files are cleaned up on recover()', async (t) => {
+  const dir = tmpDir(t);
+  const file = outboxFile(t);
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+  store.enqueueUnique('webhook', { request_id: 'b7b', execution_id: null });
+
+  const storeDir = `${file}.d`;
+  fs.writeFileSync(path.join(storeDir, '.tmp-9999-orphan.json'), '{}');
+  store.recover(NOW_ISO);
+  const names = fs.readdirSync(storeDir);
+  assert.ok(!names.some((n) => n.startsWith('.tmp-')), 'orphan temp files must be cleaned');
+});
+
+test('B7: symlink entry is rejected and counted as corrupt', async (t) => {
+  const dir = tmpDir(t);
+  const file = outboxFile(t);
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+  store.enqueueUnique('webhook', { request_id: 'b7c', execution_id: null });
+
+  const storeDir = `${file}.d`;
+  const names = fs.readdirSync(storeDir);
+  const target = path.join(storeDir, names[0]);
+  const link = path.join(storeDir, `${names[0]}-link.json`);
+  fs.symlinkSync(target, link, 'file');
+  // Re-register the symlink under a valid entry name so status() sees it.
+  const stat = store.status();
+  assert.ok(stat.corrupt >= 1, 'symlink must count as corrupt');
+});

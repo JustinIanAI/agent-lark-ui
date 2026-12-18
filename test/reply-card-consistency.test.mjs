@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import {
   MAX_REPLY_TITLE_LENGTH,
+  REPLY_USAGE,
   UsageError,
   extractLeadingCardHeading,
   buildCardContent,
@@ -11,6 +15,8 @@ import {
   main,
   parseReplyArgs,
 } from '../src/reply.mjs';
+
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 
 function mockClient() {
   const calls = [];
@@ -945,4 +951,173 @@ test('Strategy B: CLI --json surfaces warnings on live delivery', async () => {
   assert.equal(result.ok, true);
   assert.deepEqual(result.warnings.map((w) => w.code), ['IMPLICIT_TITLE_FALLBACK']);
   assert.match(err.read(), /\[warn\] IMPLICIT_TITLE_FALLBACK/);
+});
+
+// --- Round 5: F1 strict mutual exclusions + F2 boundary + F3/NB-1 docs/env-file
+
+test('R5 F1: buildReplyPayloads rejects noHeader + strict with UsageError', () => {
+  assert.throws(
+    () => buildReplyPayloads({
+      text: 'body', format: 'card', noHeader: true, strict: true,
+    }),
+    (error) => error instanceof UsageError && /--strict/.test(error.message),
+  );
+});
+
+test('R5 F1: deliverReply rejects noHeader + strict with UsageError and makes zero API calls', async () => {
+  const { client, calls } = mockClient();
+  await assert.rejects(
+    (async () => deliverReply({
+      client,
+      target: { type: 'chat', id: 'oc_target' },
+      text: 'body',
+      format: 'card',
+      noHeader: true,
+      strict: true,
+    }))(),
+    (error) => error instanceof UsageError && /--strict/.test(error.message),
+  );
+  assert.equal(calls.length, 0);
+});
+
+test('R5 F1: buildReplyPayloads rejects format text + strict with UsageError (not ReplyError)', () => {
+  assert.throws(
+    () => buildReplyPayloads({ text: 'body', format: 'text', strict: true }),
+    (error) =>
+      error instanceof UsageError && /--strict/.test(error.message),
+  );
+});
+
+test('R5 F1: deliverReply rejects format text + strict with UsageError and makes zero API calls', async () => {
+  const { client, calls } = mockClient();
+  await assert.rejects(
+    (async () => deliverReply({
+      client,
+      target: { type: 'chat', id: 'oc_target' },
+      text: 'body',
+      format: 'text',
+      strict: true,
+    }))(),
+    (error) => error instanceof UsageError && /--strict/.test(error.message),
+  );
+  assert.equal(calls.length, 0);
+});
+
+function fallbackTitleOf(text, extra = {}) {
+  const payloads = buildReplyPayloads({ text, format: 'card', ...extra });
+  return JSON.parse(payloads[0].content).header.title.content;
+}
+
+test('R5 F2: fallback title keeps 39 ASCII chars unchanged', () => {
+  assert.equal(fallbackTitleOf(`${'a'.repeat(39)}\n\nbody`), 'a'.repeat(39));
+});
+
+test('R5 F2: fallback title keeps 40 ASCII chars unchanged with no ellipsis', () => {
+  const title = fallbackTitleOf(`${'a'.repeat(40)}\n\nbody`);
+  assert.equal(title, 'a'.repeat(40));
+  assert.ok(!title.endsWith('…'));
+});
+
+test('R5 F2: fallback title truncates 41 ASCII chars to 39 + …', () => {
+  const title = fallbackTitleOf(`${'a'.repeat(41)}\n\nbody`);
+  assert.equal(title, `${'a'.repeat(39)}…`);
+  assert.equal(title.length, 40);
+});
+
+test('R5 F2: fallback title keeps 20 emojis (40 UTF-16 units) unchanged', () => {
+  const emojis = '😀'.repeat(20);
+  assert.equal(fallbackTitleOf(`${emojis}\n\nbody`), emojis);
+});
+
+test('R5 F2: fallback title truncates 21 emojis to 19 emojis + … with no unpaired surrogates', () => {
+  const title = fallbackTitleOf(`${'😀'.repeat(21)}\n\nbody`);
+  assert.equal(title, `${'😀'.repeat(19)}…`);
+  assert.equal(title.length, 39);
+  assertNoUnpairedSurrogates(title, 'emoji fallback title');
+});
+
+test('R5 F3: REPLY_USAGE documents AGENT_LARK_DEFAULT_TITLE and the structured warning', () => {
+  assert.match(REPLY_USAGE, /AGENT_LARK_DEFAULT_TITLE/);
+  assert.match(REPLY_USAGE, /IMPLICIT_TITLE_FALLBACK/);
+  assert.match(REPLY_USAGE, /通知/);
+});
+
+test('R5 F3: README.md documents AGENT_LARK_DEFAULT_TITLE in the Configuration table', () => {
+  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  assert.match(readme, /AGENT_LARK_DEFAULT_TITLE/);
+  const configTable = readme.slice(readme.indexOf('## Configuration'));
+  assert.match(configTable, /\| `AGENT_LARK_DEFAULT_TITLE` \|/);
+  assert.match(configTable, /通知/);
+});
+
+test('R5 F3: docs/protocol.md agrees on AGENT_LARK_DEFAULT_TITLE and the warning code', () => {
+  const protocol = fs.readFileSync(path.join(ROOT, 'docs/protocol.md'), 'utf8');
+  assert.match(protocol, /AGENT_LARK_DEFAULT_TITLE/);
+  assert.match(protocol, /IMPLICIT_TITLE_FALLBACK/);
+});
+
+test('R5 NB-1: --env-file AGENT_LARK_DEFAULT_TITLE drives the fallback title in live delivery', async () => {
+  const envFile = path.join(
+    fs.realpathSync(os.tmpdir()),
+    `agent-lark-reply-r5-${process.pid}-${Date.now()}.env`,
+  );
+  fs.writeFileSync(envFile, 'AGENT_LARK_DEFAULT_TITLE=部署通知\n');
+  try {
+    const { client, calls } = mockClient();
+    const out = capture();
+    const code = await main(
+      [
+        '--message-id', 'om_target',
+        '--text', '```js\nconst x = 1;\n```\n\nbody',
+        '--format', 'card', '--json', '--env-file', envFile,
+      ],
+      {
+        env: { FEISHU_APP_ID: 'cli_x', FEISHU_APP_SECRET: 'secret' },
+        client,
+        stdout: out.stream,
+        stderr: capture().stream,
+      },
+    );
+    assert.equal(code, 0);
+    const result = JSON.parse(out.read());
+    assert.deepEqual(result.warnings.map((w) => w.code), ['IMPLICIT_TITLE_FALLBACK']);
+    assert.equal(
+      JSON.parse(calls[0].params.data.content).header.title.content,
+      '部署通知',
+    );
+  } finally {
+    fs.rmSync(envFile, { force: true });
+  }
+});
+
+test('R5 NB-1: process env overrides --env-file for the fallback title', () => {
+  const envFile = path.join(
+    fs.realpathSync(os.tmpdir()),
+    `agent-lark-reply-r5-${process.pid}-${Date.now()}.env`,
+  );
+  fs.writeFileSync(envFile, 'AGENT_LARK_DEFAULT_TITLE=文件标题\n');
+  try {
+    const payloads = buildReplyPayloads({
+      text: '```js\ncode\n```\n\nbody',
+      format: 'card',
+      envFile,
+      env: { AGENT_LARK_DEFAULT_TITLE: '进程标题' },
+    });
+    assert.equal(
+      JSON.parse(payloads[0].content).header.title.content,
+      '进程标题',
+    );
+    const fromFile = buildReplyPayloads({
+      text: '```js\ncode\n```\n\nbody',
+      format: 'card',
+      envFile,
+      env: {},
+    });
+    assert.equal(
+      JSON.parse(fromFile[0].content).header.title.content,
+      '文件标题',
+    );
+  } finally {
+    fs.rmSync(envFile, { force: true });
+  }
 });

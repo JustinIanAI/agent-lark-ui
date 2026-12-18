@@ -920,7 +920,8 @@ Segmenter rules (pure, zero I/O):
 Strategy B never-block fallback: when neither `--title` nor a leading heading
 exists, the CLI derives a clean fallback title from the first prose line
 (stripped inline Markdown, leading list/quote markers removed, control chars
-scrubbed, UTF-16-safe truncated to ≤ 40 units with `…`; a fenced-code-block
+scrubbed, UTF-16-safe truncated to ≤ 40 units with `…`; an exactly-40-unit
+candidate stays unchanged, only > 40 gets truncated to 39 + `…`; a fenced-code-block
 first line or `AGENT_LARK_DEFAULT_TITLE` (valid) / `通知` otherwise) and keeps
 the full body intact — delivery succeeds and the result carries
 `warnings: [{ code: 'IMPLICIT_TITLE_FALLBACK', message, suggestion }]`

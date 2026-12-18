@@ -450,10 +450,14 @@ otherwise (Strategy B never-block fallback) a fallback header title is derived
 from the first prose line so delivery succeeds — the result carries a
 structured `warnings: [{ code: 'IMPLICIT_TITLE_FALLBACK', ... }]` (printed as a
 non-fatal `[warn]` line on stderr) so the calling Agent learns what happened and
-can fix its reply habits. Pass `--strict` to restore the old fail-closed
-`MISSING_CARD_TITLE` contract (rejects `--format text` / `--no-header`).
-`--no-header` rejects `--title`/`--template`; `--template` is allowed with an
-auto-promoted heading.
+can fix its reply habits. The fallback title comes from that first prose line
+(UTF-16-safe truncated to ≤ 40 units with `…`); when the first line is inside a
+fenced code block or yields empty after stripping, `AGENT_LARK_DEFAULT_TITLE`
+(default `通知`, settable in `.env` or via `--env-file`; a non-empty process
+environment value overrides the file) is used instead. Pass `--strict` to
+restore the old fail-closed `MISSING_CARD_TITLE` contract (rejects `--format
+text` / `--no-header`). `AGENT_LARK_DEFAULT_TITLE` is documented in the
+Configuration table below.
 
 **Reaction lifecycle** (v0.5.0): when replying to a specific message
 (`--message-id`) live, after the reply succeeds the CLI removes the bot's own
@@ -709,6 +713,7 @@ Set `AGENT_WEBHOOK_FORMAT`:
 | `FEISHU_DONE_EMOJI` / `AGENT_DONE_EMOJI` | Completion reaction after a `--message-id` reply (default `DONE`; `none`/`off`/`false` disables). |
 | `AGENT_TARGET_LABEL` | Target label on processing / retry cards (default `Agent`). |
 | `AGENT_LARK_TIMEZONE` | Optional IANA timezone for timestamps displayed on decision cards (e.g. `Asia/Shanghai`); defaults to the host local timezone. Persisted store timestamps stay UTC ISO-8601; invalid values fall back to host local time. |
+| `AGENT_LARK_DEFAULT_TITLE` | Fallback Card 2.0 header title for `agent-lark-reply --format card` replies that have neither `--title` nor a leading heading (default `通知`); an invalid value falls through to `通知`.
 | `AGENT_HITL_STORE` | Decision store path (default `.runtime/hitl-requests.json`). |
 | `AGENT_MEDIA_ENABLED` | Download inbound message images (default `true`). |
 | `AGENT_MEDIA_DIR` | Media cache directory (default `.runtime/media`). |

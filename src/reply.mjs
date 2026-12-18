@@ -19,6 +19,7 @@ import {
   DEFAULT_ACK_EMOJI,
   DEFAULT_DONE_EMOJI,
   loadConfig,
+  parseEnvFile,
   resolveReactionEmoji,
 } from './config.mjs';
 import { createLogger } from './logger.mjs';
@@ -327,6 +328,37 @@ const IMPLICIT_TITLE_FALLBACK_WARNING = {
 };
 
 /**
+ * Resolve the configured fallback default title with standard dotenv
+ * precedence: a non-empty process-environment value wins over the value
+ * parsed from an explicit `--env-file` (mirroring `loadConfig` in
+ * config.mjs); an empty process value is ignored so it cannot mask the file.
+ *
+ * @param {Record<string, string|undefined>} env
+ * @param {string} [envFile]
+ * @returns {string|undefined}
+ */
+function resolveEnvDefaultTitle(env, envFile) {
+  const fromEnv = env?.AGENT_LARK_DEFAULT_TITLE;
+  if (fromEnv !== undefined && String(fromEnv).trim() !== '') {
+    return String(fromEnv);
+  }
+  if (envFile === undefined || envFile === null || String(envFile).trim() === '') {
+    return undefined;
+  }
+  try {
+    const contents = fs.readFileSync(path.resolve(String(envFile)), 'utf8');
+    const fromFile = parseEnvFile(contents).AGENT_LARK_DEFAULT_TITLE;
+    if (fromFile !== undefined && String(fromFile).trim() !== '') {
+      return String(fromFile);
+    }
+  } catch {
+    // A missing/unreadable --env-file is handled by loadConfig; the
+    // fallback-title lookup simply proceeds with the built-in default.
+  }
+  return undefined;
+}
+
+/**
  * Derive a clean fallback Card 2.0 header title from the first non-empty
  * plain-text line of the body (Strategy B never-block fallback):
  * strip inline Markdown, collapse whitespace, strip leading list/quote
@@ -336,10 +368,10 @@ const IMPLICIT_TITLE_FALLBACK_WARNING = {
  * yields empty after stripping.
  *
  * @param {string} markdown
- * @param {{env?: Record<string, string|undefined>}} [options]
+ * @param {{env?: Record<string, string|undefined>, envFile?: string}} [options]
  * @returns {string}
  */
-function deriveFallbackCardTitle(markdown, { env = process.env } = {}) {
+function deriveFallbackCardTitle(markdown, { env = process.env, envFile } = {}) {
   const source = String(markdown ?? '').replace(/\r\n?/g, '\n');
   const lines = source.split('\n');
   let index = 0;
@@ -361,12 +393,14 @@ function deriveFallbackCardTitle(markdown, { env = process.env } = {}) {
   }
 
   if (candidate !== '') {
-    const budget = MAX_FALLBACK_TITLE_UNITS - 1;
-    if (candidate.length <= budget) return candidate;
-    return truncateTitleUtf16Safe(candidate, budget) + '…';
+    // Exact UTF-16 boundary: a candidate that already fits the 40-unit
+    // budget (including surrogate pairs) stays untouched; only an overlong
+    // one is truncated surrogate-safely to 39 units and gets a single `…`.
+    if (candidate.length <= MAX_FALLBACK_TITLE_UNITS) return candidate;
+    return truncateTitleUtf16Safe(candidate, MAX_FALLBACK_TITLE_UNITS - 1) + '…';
   }
 
-  const configured = String(env?.AGENT_LARK_DEFAULT_TITLE ?? '').trim();
+  const configured = String(resolveEnvDefaultTitle(env, envFile) ?? '').trim();
   if (configured !== '') {
     try {
       const validated = validateReplyTitle(configured);
@@ -390,11 +424,14 @@ function deriveFallbackCardTitle(markdown, { env = process.env } = {}) {
  * genuinely headerless card.
  *
  * @param {string} markdown
- * @param {{title?: string, noHeader?: boolean, headerTemplate?: string, strict?: boolean, env?: Record<string, string|undefined>}} [options]
+ * @param {{title?: string, noHeader?: boolean, headerTemplate?: string, strict?: boolean, env?: Record<string, string|undefined>, envFile?: string}} [options]
  * @returns {{text: string, title: string|undefined, headerSource: 'explicit'|'promoted'|'fallback'|'none', warnings: object[]}}
  */
-function resolveCardHeader(markdown, { title, noHeader, headerTemplate, strict = false, env = process.env } = {}) {
+function resolveCardHeader(markdown, { title, noHeader, headerTemplate, strict = false, env = process.env, envFile } = {}) {
   const warnings = [];
+  if (noHeader === true && strict === true) {
+    throw new UsageError('--strict cannot be combined with --no-header.');
+  }
   if (noHeader === true && (title !== undefined || headerTemplate !== undefined)) {
     throw new UsageError(
       '--no-header cannot be combined with --title or --template.',
@@ -467,7 +504,7 @@ function resolveCardHeader(markdown, { title, noHeader, headerTemplate, strict =
 
   // Strategy B never-block fallback: derive a title from the first prose
   // line and surface a structured warning; the full body stays intact.
-  const fallbackTitle = deriveFallbackCardTitle(String(markdown ?? ''), { env });
+  const fallbackTitle = deriveFallbackCardTitle(String(markdown ?? ''), { env, envFile });
   return {
     text: String(markdown ?? ''),
     title: fallbackTitle,
@@ -518,7 +555,10 @@ Options:
                           --strict) derives a fallback header title and reports
                           an IMPLICIT_TITLE_FALLBACK warning so delivery is
                           never blocked.
-  --env-file <path>       Override the .env file
+  --env-file <path>       Override the .env file. Variables inside it (e.g.
+                          AGENT_LARK_DEFAULT_TITLE, default '通知') feed the
+                          fallback header title; a non-empty process
+                          environment value still overrides the file.
   --no-reaction           Skip the working→done reaction transition
   --done-emoji <type|none> Override FEISHU_DONE_EMOJI for this reply ("none"/"off"/"false" skips the entire reaction transition)
   --dry-run               Validate and print rendered payload JSON without Feishu
@@ -1139,6 +1179,7 @@ export function buildReplyPayloads({
   noHeader = false,
   strict = false,
   env = process.env,
+  envFile,
   maxChars = MAX_MESSAGE_CHARS,
 }) {
   if (format !== 'text' && format !== 'card') {
@@ -1153,7 +1194,12 @@ export function buildReplyPayloads({
     throw new ReplyError('Reply --no-header is only supported with --format card.');
   }
   if (format === 'text' && strict) {
-    throw new ReplyError('Reply --strict is only supported with --format card.');
+    // UsageError (not ReplyError): a strict/format misuse is an operator
+    // contract violation that must fail closed BEFORE any Feishu API call.
+    throw new UsageError('Reply --strict is only supported with --format card.');
+  }
+  if (format === 'card' && noHeader && strict) {
+    throw new UsageError('--strict cannot be combined with --no-header.');
   }
 
   let resolvedHeader;
@@ -1168,6 +1214,7 @@ export function buildReplyPayloads({
         headerTemplate,
         strict,
         env,
+        envFile,
       });
       effectiveText = resolved.text;
       warnings = resolved.warnings;
@@ -1292,6 +1339,7 @@ export async function deliverReply({
   noHeader = false,
   strict = false,
   env = process.env,
+  envFile,
   maxChars = MAX_MESSAGE_CHARS,
   logger,
   secrets = [],
@@ -1314,6 +1362,7 @@ export async function deliverReply({
     noHeader,
     strict,
     env,
+    envFile,
     maxChars,
   });
   const messageIds = [];
@@ -1405,6 +1454,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         noHeader: opts.noHeader,
         strict: opts.strict,
         env: io.env ?? process.env,
+        envFile: opts.envFile,
         maxChars: io.maxChars,
       });
       const target = opts.messageId
@@ -1482,6 +1532,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       noHeader: opts.noHeader,
       strict: opts.strict,
       env: io.env ?? process.env,
+      envFile: opts.envFile,
       maxChars: io.maxChars,
       logger,
       secrets: [config.appSecret],

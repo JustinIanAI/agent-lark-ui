@@ -1,0 +1,289 @@
+{
+  "template": "info-request",
+  "schema_version": "1.0",
+  "json_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://agent-lark-ui.dev/schemas/info-request-v1.json",
+    "title": "agent-lark-ui info-request template input",
+    "description": "Info Request approval template for PRD v2 §10.7 information gathering. Required evidence: request_id, source_bot (or source_agent), decision { id, title, revision?, url? }, question, missing_context, usage_purpose and candidate_choices (2-8 with unique labels). Defaults to approval buttons [choose_option_1, choose_option_2, reply_in_chat] and allow_input=false.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "request_id",
+      "decision",
+      "question",
+      "missing_context",
+      "usage_purpose",
+      "candidate_choices"
+    ],
+    "anyOf": [
+      {
+        "required": [
+          "source_bot"
+        ]
+      },
+      {
+        "required": [
+          "source_agent"
+        ]
+      }
+    ],
+    "properties": {
+      "request_id": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      },
+      "source_bot": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "source_agent": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "description": "Alias for source_bot."
+      },
+      "goal_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "item_id": {
+        "type": [
+          "string",
+          "number",
+          "null"
+        ]
+      },
+      "decision": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 2000
+          }
+        }
+      },
+      "question": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000,
+        "description": "Concise question / missing-context summary; used as request.summary."
+      },
+      "missing_context": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000
+      },
+      "usage_purpose": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1000
+      },
+      "candidate_choices": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 8,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "label",
+            "when"
+          ],
+          "properties": {
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "when": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            }
+          }
+        }
+      },
+      "existing_info": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "default_assumption": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000
+      },
+      "evidence_markdown": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 20000,
+        "description": "Rendered inside a collapsed collapsible block."
+      },
+      "images": {
+        "type": "array",
+        "maxItems": 5,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "img_key"
+          ],
+          "properties": {
+            "img_key": {
+              "type": "string",
+              "pattern": "^img_[A-Za-z0-9._-]{1,252}$",
+              "maxLength": 256
+            },
+            "alt": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        }
+      },
+      "tables": {
+        "type": "array",
+        "maxItems": 3,
+        "items": {
+          "type": "object"
+        }
+      },
+      "options": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 4,
+        "default": [
+          {
+            "id": "choose_option_1",
+            "label": "💡 选择候选 1",
+            "style": "primary"
+          },
+          {
+            "id": "choose_option_2",
+            "label": "💡 选择候选 2",
+            "style": "default"
+          },
+          {
+            "id": "reply_in_chat",
+            "label": "💬 直接在聊天/语音回复",
+            "style": "default"
+          }
+        ],
+        "description": "Optional approval options following agent_hitl_v1 rules. Omit options to use the default three buttons [choose_option_1, choose_option_2, reply_in_chat]; explicit invalid options fail closed. allow_input defaults to false.",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "label"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "style": {
+              "enum": [
+                "primary",
+                "danger",
+                "default"
+              ]
+            },
+            "payload": {},
+            "description": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            },
+            "button_label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            }
+          }
+        }
+      },
+      "urgency": {
+        "enum": [
+          "normal",
+          "warning",
+          "critical"
+        ]
+      },
+      "expires_at": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "allow_input": {
+        "type": "boolean",
+        "default": false,
+        "description": "Defaults to false (Path 1: no remark form on desktop; free-text answers arrive through chat/voice via the reply_in_chat option); true opts into the remark form on desktop."
+      }
+    }
+  },
+  "minimal_example": {
+    "request_id": "req_info_request_example_001",
+    "source_bot": "ops-lead",
+    "decision": {
+      "id": "IR-001",
+      "title": "Confirm production traffic-shaping policy for the new edge nodes",
+      "revision": "v1.4",
+      "url": "https://github.com/JustinIanAI/agent-lark-ui/pull/71"
+    },
+    "question": "Which traffic-shaping policy should the new edge nodes run in production next quarter: strict rate limiting, adaptive shaping, or a staged rollout?",
+    "missing_context": "The policy choice needs the traffic forecast for the holiday window and the rollback runbook; both are unconfirmed and block the rollout plan.",
+    "usage_purpose": "The chosen policy drives the edge-node rollout plan and the capacity forecast for the holiday window.",
+    "candidate_choices": [
+      {
+        "label": "Strict rate limiting",
+        "when": "Traffic forecast shows sharp holiday spikes; safety over throughput."
+      },
+      {
+        "label": "Adaptive shaping",
+        "when": "Traffic is bursty but bounded; smooth shaping with feedback control."
+      },
+      {
+        "label": "Staged rollout",
+        "when": "Forecast is uncertain; validate on a slice of nodes first."
+      }
+    ],
+    "existing_info": [
+      "Capacity forecast v3 draft (pending holiday numbers)",
+      "Edge node rollout runbook v2"
+    ],
+    "default_assumption": "If no reply arrives before the freeze, the new nodes ship with adaptive shaping and a staged canary slice."
+  }
+}

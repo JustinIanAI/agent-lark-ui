@@ -370,7 +370,7 @@ test('Round2-5: unknown --template fails before reading request file or stdin', 
     ok: false,
     code: 'UNKNOWN_TEMPLATE',
     template: 'ghost',
-    available_templates: ['contract-change', 'execution-blocked', 'pr-review', 'release-approval', 'risk-authorization', 'tech-decision'],
+    available_templates: ['contract-change', 'execution-blocked', 'info-request', 'pr-review', 'release-approval', 'resource-coordination', 'risk-authorization', 'tech-decision'],
   };
 
   for (const args of [

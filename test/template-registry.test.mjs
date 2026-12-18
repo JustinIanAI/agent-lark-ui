@@ -15,25 +15,31 @@ import {
   prReviewTemplate,
   releaseApprovalTemplate,
   registerTemplate,
+  infoRequestTemplate,
+  resourceCoordinationTemplate,
   riskAuthorizationTemplate,
   techDecisionTemplate,
 } from '../src/index.mjs';
 
-test('built-in template names and global registry expose six built-ins', () => {
+test('built-in template names and global registry expose eight built-ins', () => {
   assert.equal(Object.isFrozen(BUILTIN_TEMPLATE_NAMES), true);
   assert.deepEqual(BUILTIN_TEMPLATE_NAMES, [
     'contract-change',
     'execution-blocked',
+    'info-request',
     'pr-review',
     'release-approval',
+    'resource-coordination',
     'risk-authorization',
     'tech-decision',
   ]);
   assert.deepEqual(listTemplates(), [
     'contract-change',
     'execution-blocked',
+    'info-request',
     'pr-review',
     'release-approval',
+    'resource-coordination',
     'risk-authorization',
     'tech-decision',
   ]);
@@ -45,6 +51,8 @@ test('built-in template names and global registry expose six built-ins', () => {
     ['execution-blocked', executionBlockedTemplate, '1.0'],
     ['release-approval', releaseApprovalTemplate, '1.0'],
     ['risk-authorization', riskAuthorizationTemplate, '1.0'],
+    ['info-request', infoRequestTemplate, '1.0'],
+    ['resource-coordination', resourceCoordinationTemplate, '1.0'],
   ]) {
     const template = getTemplate(name);
     assert.ok(template);
@@ -82,7 +90,7 @@ test('compileTemplate handles unknown names and sanitizes diagnostics', () => {
   assert.ok(unknown.errors.some((e) => e.code === 'UNKNOWN_TEMPLATE'));
   assert.match(
     unknown.errors[0].hint,
-    /contract-change, execution-blocked, pr-review, release-approval, risk-authorization, tech-decision/,
+    /contract-change, execution-blocked, info-request, pr-review, release-approval, resource-coordination, risk-authorization, tech-decision/,
   );
   assert.equal(JSON.stringify(unknown).includes(secret), false);
 
@@ -276,6 +284,12 @@ test('createTemplateCatalog lists descriptors, layers externals and sanitizes', 
       source: 'builtin',
     },
     {
+      name: 'info-request',
+      version: '1.0',
+      description: infoRequestTemplate.description,
+      source: 'builtin',
+    },
+    {
       name: 'pr-review',
       version: prReviewTemplate.version,
       description: prReviewTemplate.description,
@@ -297,6 +311,12 @@ test('createTemplateCatalog lists descriptors, layers externals and sanitizes', 
       name: 'release-approval',
       version: '1.0',
       description: releaseApprovalTemplate.description,
+      source: 'builtin',
+    },
+    {
+      name: 'resource-coordination',
+      version: '1.0',
+      description: resourceCoordinationTemplate.description,
       source: 'builtin',
     },
     {
@@ -340,11 +360,13 @@ test('createTemplateCatalog lists descriptors, layers externals and sanitizes', 
     [
       ['contract-change', 'builtin'],
       ['execution-blocked', 'builtin'],
+      ['info-request', 'builtin'],
       ['pr-review', 'builtin'],
       ['registry-test-custom', 'custom'],
       ['registry-test-external', 'external'],
       ['registry-test-invalid-result', 'custom'],
       ['release-approval', 'builtin'],
+      ['resource-coordination', 'builtin'],
       ['risk-authorization', 'builtin'],
       ['tech-decision', 'builtin'],
     ],

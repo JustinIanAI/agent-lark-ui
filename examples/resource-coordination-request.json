@@ -1,0 +1,51 @@
+{
+  "request_id": "req_resource_coordination_example_001",
+  "source_bot": "platform-bot",
+  "decision": {
+    "id": "RC-001",
+    "title": "Allocate GPU capacity for the training cluster",
+    "revision": "v3.2",
+    "url": "https://github.com/JustinIanAI/agent-lark-ui/pull/42"
+  },
+  "requested_resource": "8x A100 GPUs for the training cluster",
+  "owning_team": "ML Platform",
+  "urgency_note": "The training window closes on Friday; without allocation this week the release slips a full sprint.",
+  "impact_scope": "Two downstream model teams lose their staging environments for two weeks; the shared inference queue slows by an estimated 30%.",
+  "allocation_options": [
+    {
+      "name": "Full allocation",
+      "summary": "Grant all 8 GPUs to the training cluster",
+      "pros": [
+        "Unblocks the training window this week",
+        "No re-planning needed"
+      ],
+      "cons": [
+        "Steals capacity from the inference queue"
+      ],
+      "risk": "Inference latency rises 30% during the window"
+    },
+    {
+      "name": "Split allocation",
+      "summary": "Grant 5 GPUs now and 3 after the inference peak",
+      "pros": [
+        "Inference stays healthy",
+        "Training still starts this week"
+      ],
+      "cons": [
+        "Training finishes later",
+        "Needs a second approval"
+      ]
+    },
+    {
+      "name": "Defer allocation",
+      "summary": "Move the training window to next sprint",
+      "pros": [
+        "GPU capacity stays fully available to inference"
+      ],
+      "cons": [
+        "Release slips a full sprint"
+      ]
+    }
+  ],
+  "fallback_plan": "If no allocation is approved, the team trains on the batch cluster at 60% throughput and ships the model one sprint later."
+}

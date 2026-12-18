@@ -104,6 +104,8 @@ Examples:
   node bin/agent-lark-send.mjs --template execution-blocked --schema
   node bin/agent-lark-send.mjs --template risk-authorization --schema
   node bin/agent-lark-send.mjs --template release-approval --schema
+  node bin/agent-lark-send.mjs --template info-request --schema
+  node bin/agent-lark-send.mjs --template resource-coordination --schema
   node bin/agent-lark-send.mjs --list-templates
   node bin/agent-lark-send.mjs --list-templates --template-file /tmp/template.json
   node bin/agent-lark-send.mjs --template release-readiness --schema --templates-dir /tmp/templates

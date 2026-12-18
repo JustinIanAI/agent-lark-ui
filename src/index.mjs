@@ -191,6 +191,32 @@ export {
   getReleaseApprovalSchema,
 } from './templates/release-approval.mjs';
 
+
+export {
+  INFO_REQUEST_TEMPLATE,
+  INFO_REQUEST_SCHEMA_VERSION,
+  DEFAULT_INFO_REQUEST_OPTIONS,
+  INFO_REQUEST_JSON_SCHEMA,
+  INFO_REQUEST_MINIMAL_EXAMPLE,
+  infoRequestTemplate,
+  validateInfoRequestInput,
+  assertValidInfoRequestInput,
+  compileInfoRequestInput,
+  getInfoRequestSchema,
+} from './templates/info-request.mjs';
+
+export {
+  RESOURCE_COORDINATION_TEMPLATE,
+  RESOURCE_COORDINATION_SCHEMA_VERSION,
+  DEFAULT_RESOURCE_COORDINATION_OPTIONS,
+  RESOURCE_COORDINATION_JSON_SCHEMA,
+  RESOURCE_COORDINATION_MINIMAL_EXAMPLE,
+  resourceCoordinationTemplate,
+  validateResourceCoordinationInput,
+  assertValidResourceCoordinationInput,
+  compileResourceCoordinationInput,
+  getResourceCoordinationSchema,
+} from './templates/resource-coordination.mjs';
 export {
   sendDecisionRequest,
   updateDecisionLifecycle,

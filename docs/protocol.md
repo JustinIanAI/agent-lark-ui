@@ -732,6 +732,12 @@ safe semantic `blocks[]` and Card 2.0 (`summary`, `table`, `callout`,
 - `execution-blocked` — Execution Blocked / unblock plan approval with
   comparison table (`retry_execution`, `switch_approach`, `escalate_manual`,
   `abort_operation`).
+- `info-request` — Info Request approval for information gathering (question,
+  missing context, usage purpose, existing info, candidate choices)
+  (`choose_option_1`, `choose_option_2`, `reply_in_chat`).
+- `resource-coordination` — Resource Coordination approval with requested
+  resource, owning team, urgency note and allocation options comparison table
+  (`approve_allocation`, `propose_alternative`, `defer_allocation`).
 - `risk-authorization` — Risk Authorization approval for high-impact
   production operations (`approve_scoped`, `deny_operation`, `defer_decision`).
 - `release-approval` — Release Approval with verification gate table
@@ -743,6 +749,8 @@ or MCP `get_decision_template_schema`. Runtime schemas are drift-locked in
 [`contract-change.json`](../skills/agent-lark-ui/references/contract-change.json),
 [`tech-decision.json`](../skills/agent-lark-ui/references/tech-decision.json),
 [`execution-blocked.json`](../skills/agent-lark-ui/references/execution-blocked.json),
+[`info-request.json`](../skills/agent-lark-ui/references/info-request.json),
+[`resource-coordination.json`](../skills/agent-lark-ui/references/resource-coordination.json),
 [`risk-authorization.json`](../skills/agent-lark-ui/references/risk-authorization.json),
 [`release-approval.json`](../skills/agent-lark-ui/references/release-approval.json),
 and [`pr-review.json`](../skills/agent-lark-ui/references/pr-review.json); see

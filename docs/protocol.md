@@ -729,12 +729,22 @@ safe semantic `blocks[]` and Card 2.0 (`summary`, `table`, `callout`,
   (`approve_contract`, `revise_contract`, `reject_contract`).
 - `tech-decision` — architecture decision approval with comparison table
   (`approve_decision`, `revise_decision`, `reject_decision`).
+- `execution-blocked` — Execution Blocked / unblock plan approval with
+  comparison table (`retry_execution`, `switch_approach`, `escalate_manual`,
+  `abort_operation`).
+- `risk-authorization` — Risk Authorization approval for high-impact
+  production operations (`approve_scoped`, `deny_operation`, `defer_decision`).
+- `release-approval` — Release Approval with verification gate table
+  (`approve_release`, `hold_release`, `rollback_release`).
 
 Discover them with `agent-lark-send --list-templates` or MCP
 `list_decision_templates`; inspect a schema with `--template <name> --schema`
 or MCP `get_decision_template_schema`. Runtime schemas are drift-locked in
 [`contract-change.json`](../skills/agent-lark-ui/references/contract-change.json),
 [`tech-decision.json`](../skills/agent-lark-ui/references/tech-decision.json),
+[`execution-blocked.json`](../skills/agent-lark-ui/references/execution-blocked.json),
+[`risk-authorization.json`](../skills/agent-lark-ui/references/risk-authorization.json),
+[`release-approval.json`](../skills/agent-lark-ui/references/release-approval.json),
 and [`pr-review.json`](../skills/agent-lark-ui/references/pr-review.json); see
 the [`agent-lark-ui` Skill](../skills/agent-lark-ui/SKILL.md) and
 [`blocks-schema.json`](../skills/agent-lark-ui/references/blocks-schema.json).

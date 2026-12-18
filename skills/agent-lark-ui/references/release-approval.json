@@ -1,0 +1,352 @@
+{
+  "template": "release-approval",
+  "schema_version": "1.0",
+  "json_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://agent-lark-ui.dev/schemas/release-approval-v1.json",
+    "title": "agent-lark-ui release-approval template input",
+    "description": "Release Approval approval template for PRD v2 §10.6 release gating. Required evidence: request_id, source_bot (or source_agent), release { project, version, title, revision (7-64 hex), summary, path?, url? }, verification_gates (2-8 with status pass|fail|pending), rollout_plan and breaking_changes. subject_id auto-binds to release:<project>@<version> and subject_revision always binds revision. Defaults to approval buttons [approve_release, hold_release, rollback_release] and allow_input=false.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "request_id",
+      "release",
+      "verification_gates",
+      "rollout_plan",
+      "breaking_changes"
+    ],
+    "anyOf": [
+      {
+        "required": [
+          "source_bot"
+        ]
+      },
+      {
+        "required": [
+          "source_agent"
+        ]
+      }
+    ],
+    "properties": {
+      "request_id": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      },
+      "source_bot": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "source_agent": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "description": "Alias for source_bot."
+      },
+      "goal_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "item_id": {
+        "type": [
+          "string",
+          "number",
+          "null"
+        ]
+      },
+      "release": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "project",
+          "version",
+          "title",
+          "revision",
+          "summary"
+        ],
+        "properties": {
+          "project": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$"
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 7,
+            "maxLength": 64,
+            "pattern": "^[0-9a-fA-F]{7,64}$"
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 2000
+          }
+        }
+      },
+      "verification_gates": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 8,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "status"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "status": {
+              "enum": [
+                "pass",
+                "fail",
+                "pending"
+              ]
+            },
+            "evidence": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            }
+          }
+        }
+      },
+      "rollout_plan": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000
+      },
+      "breaking_changes": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "unresolved_issues": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "rollback_plan": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4000
+      },
+      "acceptance_evidence": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4000
+      },
+      "constraints": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "risks": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "evidence_markdown": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 20000,
+        "description": "Rendered inside a collapsed collapsible block."
+      },
+      "images": {
+        "type": "array",
+        "maxItems": 5,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "img_key"
+          ],
+          "properties": {
+            "img_key": {
+              "type": "string",
+              "pattern": "^img_[A-Za-z0-9._-]{1,252}$",
+              "maxLength": 256
+            },
+            "alt": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        }
+      },
+      "tables": {
+        "type": "array",
+        "maxItems": 3,
+        "items": {
+          "type": "object"
+        }
+      },
+      "options": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 4,
+        "default": [
+          {
+            "id": "approve_release",
+            "label": "✅ 放行发布",
+            "style": "primary"
+          },
+          {
+            "id": "hold_release",
+            "label": "⏸️ 暂缓发布",
+            "style": "default"
+          },
+          {
+            "id": "rollback_release",
+            "label": "⏪ 回滚版本",
+            "style": "danger"
+          }
+        ],
+        "description": "Optional approval options following agent_hitl_v1 rules. Omit options to use the default three buttons [approve_release, hold_release, rollback_release]; explicit invalid options fail closed. allow_input defaults to false.",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "label"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "style": {
+              "enum": [
+                "primary",
+                "danger",
+                "default"
+              ]
+            },
+            "payload": {},
+            "description": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            },
+            "button_label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            }
+          }
+        }
+      },
+      "urgency": {
+        "enum": [
+          "normal",
+          "warning",
+          "critical"
+        ]
+      },
+      "expires_at": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "allow_input": {
+        "type": "boolean",
+        "default": false,
+        "description": "Defaults to false (one-click mobile approval buttons); true opts into the remark form on desktop."
+      }
+    }
+  },
+  "minimal_example": {
+    "request_id": "req_release_approval_example_001",
+    "source_bot": "release-bot",
+    "release": {
+      "project": "agent-lark-ui",
+      "version": "0.8.0",
+      "title": "Add the three high-urgency engineering operations templates",
+      "revision": "a1b2c3d4e5f6",
+      "summary": "Slice 1 lands the execution-blocked, risk-authorization and release-approval built-in templates with drift-locked skill references and CLI/MCP discovery sync.",
+      "path": "src/templates/index.mjs",
+      "url": "https://github.com/JustinIanAI/agent-lark-ui/releases/tag/v0.8.0"
+    },
+    "verification_gates": [
+      {
+        "name": "CI pipeline",
+        "status": "pass",
+        "evidence": "All 704 tests green in both timezones"
+      },
+      {
+        "name": "Security scan",
+        "status": "pass",
+        "evidence": "142 files scanned, 0 findings"
+      },
+      {
+        "name": "Packaging check",
+        "status": "pending",
+        "evidence": "npm pack dry-run pending"
+      }
+    ],
+    "rollout_plan": "Merge Slice 1, tag v0.8.0, and roll docs/SKILL references to the six-template platform.",
+    "breaking_changes": [
+      "Safe disclosure."
+    ],
+    "unresolved_issues": [
+      "External template collision list grows from 3 to 6 reserved names"
+    ],
+    "rollback_plan": "Revert the merge; the three existing built-ins stay byte-compatible and the registry shrinks back to three names.",
+    "acceptance_evidence": "Slice 1 gate: both timezone test runs green, leak scan 0 findings.",
+    "constraints": [
+      "Do not change the protocol or stored request schema"
+    ],
+    "risks": [
+      "A stale hardcoded test list could fail full npm test"
+    ]
+  }
+}

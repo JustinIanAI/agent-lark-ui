@@ -153,6 +153,45 @@ export {
 } from './templates/tech-decision.mjs';
 
 export {
+  EXECUTION_BLOCKED_TEMPLATE,
+  EXECUTION_BLOCKED_SCHEMA_VERSION,
+  DEFAULT_EXECUTION_BLOCKED_OPTIONS,
+  EXECUTION_BLOCKED_JSON_SCHEMA,
+  EXECUTION_BLOCKED_MINIMAL_EXAMPLE,
+  executionBlockedTemplate,
+  validateExecutionBlockedInput,
+  assertValidExecutionBlockedInput,
+  compileExecutionBlockedInput,
+  getExecutionBlockedSchema,
+} from './templates/execution-blocked.mjs';
+
+export {
+  RISK_AUTHORIZATION_TEMPLATE,
+  RISK_AUTHORIZATION_SCHEMA_VERSION,
+  DEFAULT_RISK_AUTHORIZATION_OPTIONS,
+  RISK_AUTHORIZATION_JSON_SCHEMA,
+  RISK_AUTHORIZATION_MINIMAL_EXAMPLE,
+  riskAuthorizationTemplate,
+  validateRiskAuthorizationInput,
+  assertValidRiskAuthorizationInput,
+  compileRiskAuthorizationInput,
+  getRiskAuthorizationSchema,
+} from './templates/risk-authorization.mjs';
+
+export {
+  RELEASE_APPROVAL_TEMPLATE,
+  RELEASE_APPROVAL_SCHEMA_VERSION,
+  DEFAULT_RELEASE_APPROVAL_OPTIONS,
+  RELEASE_APPROVAL_JSON_SCHEMA,
+  RELEASE_APPROVAL_MINIMAL_EXAMPLE,
+  releaseApprovalTemplate,
+  validateReleaseApprovalInput,
+  assertValidReleaseApprovalInput,
+  compileReleaseApprovalInput,
+  getReleaseApprovalSchema,
+} from './templates/release-approval.mjs';
+
+export {
   sendDecisionRequest,
   updateDecisionLifecycle,
   updateDecisionExecution,

@@ -14,13 +14,16 @@ Progressive disclosure index: read only the reference for the task at hand.
 | PR Review / Gate 2 approval | `references/pr-review.json` | `--template pr-review --schema` |
 | Contract Change / Gate 1 approval | `references/contract-change.json` | `--template contract-change --schema` |
 | Tech Decision approval | `references/tech-decision.json` | `--template tech-decision --schema` |
+| Execution Blocked (unblock plan) | `references/execution-blocked.json` | `--template execution-blocked --schema` |
+| Risk Authorization (production risk) | `references/risk-authorization.json` | `--template risk-authorization --schema` |
+| Release Approval (gate + rollback) | `references/release-approval.json` | `--template release-approval --schema` |
 | External templates (declarative JSON v1) | `references/blocks-schema.json` + `README.md` format | `--list-templates --template-file <path>` |
 | Any other or custom card | `references/blocks-schema.json` | `--blocks-schema` |
 | Direct one-off decision | No reference | Raw `agent_hitl_v1` DecisionRequest |
 
 ## Two entrypoints
 
-- **CLI**: `node bin/agent-lark-send.mjs --list-templates` lists template descriptors; `--template contract-change --schema` and `--template tech-decision --schema` print template schemas (`--blocks-schema` prints the safe blocks catalog). Compile with `--template <name> --request input.json --dry-run --json`, then optionally `--chat-id oc_...` to send. Lock stale pending decisions with `--invalidate <request_id>` / `--cancel <request_id>` (optional `--reason`); record outcomes with `--apply <id>` / `--fail <id>` (`--summary`, `--execution-id`, `--reported-by`) and query with pure-read `--status <id>`. External templates: `--template-file <path>` / `--templates-dir <dir>` (or `AGENT_LARK_TEMPLATES_DIR` when neither flag is set) load declarative JSON v1 only in `--list-templates`, `--schema`, and `--template`; explicit flags override env, and name collisions fail closed `TEMPLATE_NAME_CONFLICT`.
+- **CLI**: `node bin/agent-lark-send.mjs --list-templates` lists six template descriptors; `--template contract-change --schema`, `--template tech-decision --schema`, `--template execution-blocked --schema`, `--template risk-authorization --schema`, and `--template release-approval --schema` print template schemas (`--blocks-schema` prints the safe blocks catalog). Compile with `--template <name> --request input.json --dry-run --json`, then optionally `--chat-id oc_...` to send. Lock stale pending decisions with `--invalidate <request_id>` / `--cancel <request_id>` (optional `--reason`); record outcomes with `--apply <id>` / `--fail <id>` (`--summary`, `--execution-id`, `--reported-by`) and query with pure-read `--status <id>`. External templates: `--template-file <path>` / `--templates-dir <dir>` (or `AGENT_LARK_TEMPLATES_DIR` when neither flag is set) load declarative JSON v1 only in `--list-templates`, `--schema`, and `--template`; explicit flags override env, and name collisions fail closed `TEMPLATE_NAME_CONFLICT`.
 - **Local MCP (stdio)**: `agent-lark-mcp` or `node bin/agent-lark-mcp.mjs`. Tools: `list_decision_templates`, `get_decision_template_schema`, `get_ui_blocks_schema`, `send_decision_card`, `invalidate_decision_card`, `cancel_decision_card`, `mark_decision_applied`, `mark_decision_failed`, `get_decision_status`. Call `send_decision_card` with `dry_run: true` before any live send.
 
 ## Guardrails
@@ -36,4 +39,4 @@ Progressive disclosure index: read only the reference for the task at hand.
 
 ## References
 
-- `references/pr-review.json`, `references/contract-change.json`, `references/tech-decision.json`, and `references/blocks-schema.json`: runtime generated, drift-locked by `test/skill-drift.test.mjs`.
+- `references/pr-review.json`, `references/contract-change.json`, `references/tech-decision.json`, `references/execution-blocked.json`, `references/risk-authorization.json`, `references/release-approval.json`, and `references/blocks-schema.json`: runtime generated, drift-locked by `test/skill-drift.test.mjs`.

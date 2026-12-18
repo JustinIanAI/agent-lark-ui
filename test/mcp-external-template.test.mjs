@@ -166,7 +166,10 @@ test('MCP external sources: explicit file/dir and env loading are isolated per s
     [
       ['alpha-release', 'external', '1.0.0'],
       ['contract-change', 'builtin', '1.0'],
+      ['execution-blocked', 'builtin', '1.0'],
       ['pr-review', 'builtin', '1.0'],
+      ['release-approval', 'builtin', '1.0'],
+      ['risk-authorization', 'builtin', '1.0'],
       ['tech-decision', 'builtin', '1.0'],
     ],
   );
@@ -181,32 +184,47 @@ test('MCP external sources: explicit file/dir and env loading are isolated per s
   assert.deepEqual((await listServer(betaServer)).map((entry) => entry.name), [
     'beta-release',
     'contract-change',
+    'execution-blocked',
     'pr-review',
+    'release-approval',
+    'risk-authorization',
     'tech-decision',
   ]);
   assert.deepEqual((await listServer(baseServer)).map((entry) => entry.name), [
     'contract-change',
+    'execution-blocked',
     'pr-review',
+    'release-approval',
+    'risk-authorization',
     'tech-decision',
   ]);
   assert.deepEqual((await listServer(envServer)).map((entry) => [entry.name, entry.source]), [
     ['contract-change', 'builtin'],
     ['env-release', 'external'],
+    ['execution-blocked', 'builtin'],
     ['pr-review', 'builtin'],
+    ['release-approval', 'builtin'],
+    ['risk-authorization', 'builtin'],
     ['tech-decision', 'builtin'],
   ]);
   assert.deepEqual((await listServer(overrideServer)).map((entry) => entry.name), [
     'alpha-release',
     'contract-change',
+    'execution-blocked',
     'pr-review',
+    'release-approval',
+    'risk-authorization',
     'tech-decision',
   ]);
   assert.deepEqual((await listServer(emptyEnvServer)).map((entry) => entry.name), [
     'contract-change',
+    'execution-blocked',
     'pr-review',
+    'release-approval',
+    'risk-authorization',
     'tech-decision',
   ]);
-  assert.deepEqual(listTemplates(), ['contract-change', 'pr-review', 'tech-decision']);
+  assert.deepEqual(listTemplates(), ['contract-change', 'execution-blocked', 'pr-review', 'release-approval', 'risk-authorization', 'tech-decision']);
   assert.equal(getTemplate('alpha-release'), null);
   assert.equal(getTemplate('env-release'), null);
 });
@@ -254,7 +272,10 @@ test('MCP external schema, dry-run, unknown-template availability and compile fa
     assert.deepEqual(unknown.payload.available_templates, [
       'alpha-release',
       'contract-change',
+      'execution-blocked',
       'pr-review',
+      'release-approval',
+      'risk-authorization',
       'tech-decision',
     ]);
   }
@@ -561,7 +582,10 @@ test('MCP bin propagates startup failure exit code and still loads valid env ext
     [
       ['alpha-release', 'external'],
       ['contract-change', 'builtin'],
+      ['execution-blocked', 'builtin'],
       ['pr-review', 'builtin'],
+      ['release-approval', 'builtin'],
+      ['risk-authorization', 'builtin'],
       ['tech-decision', 'builtin'],
     ],
   );

@@ -7,25 +7,34 @@ import {
   compileTemplate,
   contractChangeTemplate,
   createTemplateCatalog,
+  executionBlockedTemplate,
   getContractChangeSchema,
   getTechDecisionSchema,
   getTemplate,
   listTemplates,
   prReviewTemplate,
+  releaseApprovalTemplate,
   registerTemplate,
+  riskAuthorizationTemplate,
   techDecisionTemplate,
 } from '../src/index.mjs';
 
-test('built-in template names and global registry expose three built-ins', () => {
+test('built-in template names and global registry expose six built-ins', () => {
   assert.equal(Object.isFrozen(BUILTIN_TEMPLATE_NAMES), true);
   assert.deepEqual(BUILTIN_TEMPLATE_NAMES, [
     'contract-change',
+    'execution-blocked',
     'pr-review',
+    'release-approval',
+    'risk-authorization',
     'tech-decision',
   ]);
   assert.deepEqual(listTemplates(), [
     'contract-change',
+    'execution-blocked',
     'pr-review',
+    'release-approval',
+    'risk-authorization',
     'tech-decision',
   ]);
 
@@ -33,6 +42,9 @@ test('built-in template names and global registry expose three built-ins', () =>
     ['pr-review', prReviewTemplate, undefined],
     ['contract-change', contractChangeTemplate, '1.0'],
     ['tech-decision', techDecisionTemplate, '1.0'],
+    ['execution-blocked', executionBlockedTemplate, '1.0'],
+    ['release-approval', releaseApprovalTemplate, '1.0'],
+    ['risk-authorization', riskAuthorizationTemplate, '1.0'],
   ]) {
     const template = getTemplate(name);
     assert.ok(template);
@@ -68,7 +80,10 @@ test('compileTemplate handles unknown names and sanitizes diagnostics', () => {
   assert.equal(unknown.ok, false);
   assert.equal(unknown.code, 'UNKNOWN_TEMPLATE');
   assert.ok(unknown.errors.some((e) => e.code === 'UNKNOWN_TEMPLATE'));
-  assert.match(unknown.errors[0].hint, /contract-change, pr-review, tech-decision/);
+  assert.match(
+    unknown.errors[0].hint,
+    /contract-change, execution-blocked, pr-review, release-approval, risk-authorization, tech-decision/,
+  );
   assert.equal(JSON.stringify(unknown).includes(secret), false);
 
   const builtin = compileTemplate('contract-change', {}, { secrets: [secret] });
@@ -255,6 +270,12 @@ test('createTemplateCatalog lists descriptors, layers externals and sanitizes', 
       source: 'builtin',
     },
     {
+      name: 'execution-blocked',
+      version: '1.0',
+      description: executionBlockedTemplate.description,
+      source: 'builtin',
+    },
+    {
       name: 'pr-review',
       version: prReviewTemplate.version,
       description: prReviewTemplate.description,
@@ -271,6 +292,18 @@ test('createTemplateCatalog lists descriptors, layers externals and sanitizes', 
       version: null,
       description: '',
       source: 'custom',
+    },
+    {
+      name: 'release-approval',
+      version: '1.0',
+      description: releaseApprovalTemplate.description,
+      source: 'builtin',
+    },
+    {
+      name: 'risk-authorization',
+      version: '1.0',
+      description: riskAuthorizationTemplate.description,
+      source: 'builtin',
     },
     {
       name: 'tech-decision',
@@ -306,10 +339,13 @@ test('createTemplateCatalog lists descriptors, layers externals and sanitizes', 
     withExternal.map((d) => [d.name, d.source]),
     [
       ['contract-change', 'builtin'],
+      ['execution-blocked', 'builtin'],
       ['pr-review', 'builtin'],
       ['registry-test-custom', 'custom'],
       ['registry-test-external', 'external'],
       ['registry-test-invalid-result', 'custom'],
+      ['release-approval', 'builtin'],
+      ['risk-authorization', 'builtin'],
       ['tech-decision', 'builtin'],
     ],
   );

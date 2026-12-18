@@ -3,6 +3,46 @@
 All notable changes to `agent-lark-ui` are documented here. Each release
 leads with **Why** the change exists and **What** changed for users.
 
+## Unreleased
+
+### Built-in high-urgency engineering operations scene templates (Slice 1)
+
+**Why.** Operators needed pre-built approval cards for the three most
+time-critical engineering operations — a blocked execution needing an unblock
+plan, a high-impact production operation needing explicit risk authorization,
+and a release needing gate verification plus rollback — without hand-assembling
+raw `agent_hitl_v1` requests or Card JSON.
+
+**What.**
+
+- Added built-in `execution-blocked` (unblock plan comparison table over
+  `retry_execution` / `switch_approach` / `escalate_manual` / `abort_operation`),
+  `risk-authorization` (risk level, blast radius, rollback plan and compliance
+  evidence over `approve_scoped` / `deny_operation` / `defer_decision`), and
+  `release-approval` (verification gate table, breaking changes disclosure,
+  rollout/rollback plans and acceptance evidence over `approve_release` /
+  `hold_release` / `rollback_release`) single-source template modules with
+  frozen `{ name, version: "1.0", description, validate, compile, getSchema }`,
+  structured `MISSING_REQUIRED_EVIDENCE` / `INVALID_TEMPLATE_INPUT`
+  self-healing diagnostics, Card 2.0 safe semantic blocks, and
+  `allow_input: false` by default.
+- Registry now exposes sorted `BUILTIN_TEMPLATE_NAMES` with all six built-ins
+  (`contract-change`, `execution-blocked`, `pr-review`, `release-approval`,
+  `risk-authorization`, `tech-decision`); external templates still fail closed
+  with `TEMPLATE_NAME_CONFLICT` on any collision.
+- CLI usage and MCP server guidance list all six built-ins; `--list-templates`,
+  `--template <name> --schema` and dry-run compile work for the three new
+  templates; MCP `list_decision_templates` descriptors gain the three new
+  `source: builtin` entries.
+- Added runtime-generated drift-locked references
+  (`skills/agent-lark-ui/references/execution-blocked.json`,
+  `risk-authorization.json`, `release-approval.json`) and `SKILL.md`
+  progressive-disclosure sync, added
+  `examples/execution-blocked-request.json` /
+  `examples/risk-authorization-request.json` /
+  `examples/release-approval-request.json`, and documented all three templates
+  in `README.md` / `docs/protocol.md`.
+
 ## v0.7.0 — 2026-12-18
 
 **Why v0.7.0 exists.** `agent-lark-ui` had one built-in `pr-review` template,

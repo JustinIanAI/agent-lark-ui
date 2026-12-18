@@ -1,0 +1,309 @@
+{
+  "template": "risk-authorization",
+  "schema_version": "1.0",
+  "json_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://agent-lark-ui.dev/schemas/risk-authorization-v1.json",
+    "title": "agent-lark-ui risk-authorization template input",
+    "description": "Risk Authorization approval template for PRD v2 §10.5 high-risk operations. Required evidence: request_id, source_bot (or source_agent), operation { id, title, summary, revision?, url? }, target_scope, risk_level (low|medium|high|critical), blast_radius, rollback_plan and compliance_ref. Defaults to approval buttons [approve_scoped, deny_operation, defer_decision] and allow_input=false.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "request_id",
+      "operation",
+      "target_scope",
+      "risk_level",
+      "blast_radius",
+      "rollback_plan",
+      "compliance_ref"
+    ],
+    "anyOf": [
+      {
+        "required": [
+          "source_bot"
+        ]
+      },
+      {
+        "required": [
+          "source_agent"
+        ]
+      }
+    ],
+    "properties": {
+      "request_id": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      },
+      "source_bot": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "source_agent": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "description": "Alias for source_bot."
+      },
+      "goal_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "item_id": {
+        "type": [
+          "string",
+          "number",
+          "null"
+        ]
+      },
+      "operation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title",
+          "summary"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 2000
+          }
+        }
+      },
+      "target_scope": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+      },
+      "risk_level": {
+        "type": "string",
+        "enum": [
+          "low",
+          "medium",
+          "high",
+          "critical"
+        ]
+      },
+      "blast_radius": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000
+      },
+      "rollback_plan": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4000
+      },
+      "compliance_ref": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 300
+      },
+      "compliance_notes": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000
+      },
+      "expected_result": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000
+      },
+      "not_executing_consequence": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000
+      },
+      "mitigations": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "constraints": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "risks": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "evidence_markdown": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 20000,
+        "description": "Rendered inside a collapsed collapsible block."
+      },
+      "images": {
+        "type": "array",
+        "maxItems": 5,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "img_key"
+          ],
+          "properties": {
+            "img_key": {
+              "type": "string",
+              "pattern": "^img_[A-Za-z0-9._-]{1,252}$",
+              "maxLength": 256
+            },
+            "alt": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        }
+      },
+      "tables": {
+        "type": "array",
+        "maxItems": 3,
+        "items": {
+          "type": "object"
+        }
+      },
+      "options": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 4,
+        "default": [
+          {
+            "id": "approve_scoped",
+            "label": "✅ 批准（限定范围）",
+            "style": "primary"
+          },
+          {
+            "id": "deny_operation",
+            "label": "❌ 拒绝执行",
+            "style": "danger"
+          },
+          {
+            "id": "defer_decision",
+            "label": "⏸️ 暂缓决定",
+            "style": "default"
+          }
+        ],
+        "description": "Optional approval options following agent_hitl_v1 rules. Omit options to use the default three buttons [approve_scoped, deny_operation, defer_decision]; explicit invalid options fail closed. allow_input defaults to false.",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "label"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "style": {
+              "enum": [
+                "primary",
+                "danger",
+                "default"
+              ]
+            },
+            "payload": {},
+            "description": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            },
+            "button_label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            }
+          }
+        }
+      },
+      "urgency": {
+        "enum": [
+          "normal",
+          "warning",
+          "critical"
+        ]
+      },
+      "expires_at": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "allow_input": {
+        "type": "boolean",
+        "default": false,
+        "description": "Defaults to false (one-click mobile approval buttons); true opts into the remark form on desktop."
+      }
+    }
+  },
+  "minimal_example": {
+    "request_id": "req_risk_authorization_example_001",
+    "source_bot": "ops-lead",
+    "operation": {
+      "id": "RA-001",
+      "title": "Rotate database credentials across production clusters",
+      "revision": "v3.2",
+      "url": "https://github.com/JustinIanAI/agent-lark-ui/pull/55",
+      "summary": "Rotate the production database credentials across all three clusters during the low-traffic window; requires explicit human authorization because it touches every live service."
+    },
+    "target_scope": "Production database credentials across prod-cluster-{a,b,c}",
+    "risk_level": "high",
+    "blast_radius": "All production services authenticate through these credentials; a bad rotation can lock out every service for the duration of the rollout.",
+    "rollback_plan": "Keep the old credentials valid until every cluster verifies the new ones; if any cluster fails, restore the old credential immediately and report.",
+    "compliance_ref": "SOC2-2026-Q4-access-rotation",
+    "compliance_notes": "Rotation window recorded in the audit log before execution.",
+    "expected_result": "All clusters authenticate with the new credentials within the window.",
+    "not_executing_consequence": "Credentials age past policy limits; the next audit flags overdue rotation.",
+    "mitigations": [
+      "Rotate one cluster at a time",
+      "Verify each cluster before the next"
+    ],
+    "constraints": [
+      "Do not change the protocol or stored request schema"
+    ],
+    "risks": [
+      "A mistyped cluster name could lock out a live service"
+    ]
+  }
+}

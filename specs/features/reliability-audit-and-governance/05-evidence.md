@@ -1,14 +1,15 @@
 # 05 — Quality & Verification Evidence
 
 - **Feature**: `reliability-audit-and-governance`
-- **Status**: Phase 0 spec-anchor evidence captured. Audit chain heads:
-  Round 1 reviewed head: `e196e14` → Round 1 revision head: `0288e90`;
-  Round 2 reviewed head: `0288e90` → Round 2 revision head: `457c5a0`;
-  Round 3 reviewed head: `457c5a0` → Round 3 revision head: `0738045`;
-  Round 4 reviewed head: `0738045` → Round 4 revision head: `bf5f8d376445076543fe8c96fb6db92e617ca54b`.
-  Round 4 revision evidence (2026-12-18) closing the last 3 exact 1-line
-  fixes (B1 evidence scope list, B2 unambiguous head labels, B3 stale
-  "9 existing tools" lines); no implementation exists yet,
+- **Status**: Phase 0 spec-anchor evidence captured. Completed reviewed
+  heads: Round 1 reviewed: `e196e14`; Round 2 reviewed: `0288e90`;
+  Round 3 reviewed: `457c5a0`; Round 4 reviewed: `0738045`;
+  Round 5 reviewed: `c26065b` (the Round 4 revision commits `bf5f8d3` +
+  `c26065b` culminated in this reviewed head). The exact headRefOid of
+  this final revision commit is recorded in the PR #17 body (a Git
+  commit cannot embed its own SHA). Round 5 revision evidence
+  (2026-12-18) closing the B2 self-reference mismatch; no implementation
+  exists yet,
   so all runtime evidence is the Phase 0 baseline verification of the
   six-file capsule against the shipped `v0.7.1` tree
 - **Branch**: `feat/v080-reliability-audit-governance-spec`

@@ -506,3 +506,66 @@ These results were observed on the staged Slice 2 working tree before the
 PR #10 commit; the exact pushed `headRefOid` is recorded in the PR #10 body
 and the `worker_done` report (a file cannot contain its own commit object
 hash). No merge, release, tag, or Gate approval is claimed.
+
+### 5.5 PR #10 Round 1 exact-head review fixes (F1–F4)
+
+Codex Round 1 exact-head review of `0a0965294bb833e609a07ef180e4011dd142c91c`
+(`#issuecomment-7825837944`) returned `REQUEST_CHANGES` with four findings.
+All four were closed via strict TDD: regression assertions were added first
+and observed red, then the implementation/docs fixes were applied and observed
+green.
+
+- **F1 [P1] — benign `.` path segments rejected**: `rejectTraversal` in
+  `src/templates/external-loader.mjs` now rejects only `..` segments (plus
+  existing NUL/C0/DEL control, canonical-root, `path.relative` containment,
+  `lstatSync`, single fd open, and symlink/escape defenses). Benign relative
+  paths such as `./t.json`, `./templates`, and `AGENT_LARK_TEMPLATES_DIR=./templates`
+  load successfully through the loader and CLI; `..` traversal remains
+  `TEMPLATE_PATH_UNSAFE`. Tests: `test/external-loader.test.mjs` benign-dot
+  positive/traversal-negative test (existing bad list updated) and
+  `test/cli-external-template.test.mjs` relative flags/env subprocess test.
+- **F2 [P1] — wrong `string_list` default `max_length`**:
+  `validateExternalDeclaration` now defaults `string_list.max_length` to the
+  locked `200` (string remains `2000`), fixing both runtime validation and
+  generated `getSchema().json_schema.properties.<field>.items.maxLength`.
+  Regression tests in `test/external-template-format.test.mjs` (normalized
+  defaults) and `test/external-template-compile.test.mjs` (200 accepted,
+  201 rejected as `INVALID_LENGTH`/`must be at most 200 characters`, schema
+  `items.maxLength=200`, string default `2000`, explicit `max_length: 2000`
+  accepted with schema/validation at 2000 boundary).
+- **F3 [P2] — post-sanitization protocol failure code**:
+  `compileWithPrepared` now returns `TEMPLATE_COMPILE_ERROR` (top-level and
+  scrubbed error entry `$`) when post-sanitization `validateDecisionRequest`
+  fails, matching REQ-STL-011 and the other post-sanitize branches. Regression
+  test in `test/external-template-compile.test.mjs` using
+  `compile(exampleInput(), { secrets: ['approval'] })` asserts
+  `TEMPLATE_COMPILE_ERROR` and no secret echo.
+- **F4 [P3] — README overstatement**: `README.md` now states the implemented
+  path rejection accurately — NUL/C0/DEL controls (U+0000–U+001F, U+007F),
+  `..` segments/path escapes, final leaf/root/candidate symlinks,
+  FIFOs/devices/sockets, and `*.json` directories; benign `.` segments are
+  allowed; intermediate symlinks in an explicit file's parent path are
+  canonicalized via `realpathSync(path.dirname(...))` rather than rejected;
+  and C1 controls (U+0080–U+009F) are not rejected as path characters.
+  `test/security-external-template.test.mjs` docs sync test locks these
+  assertions.
+
+Clean-tree verification observed after the fixes (fix commit `5c4e999`, before
+the evidence-only commit; final pushed `headRefOid` is recorded in PR #10 body
+and the `worker_done` report):
+
+| Check | Command | Observed result | Status |
+|---|---|---|---|
+| Full test suite (UTC) | `TZ=UTC npm test` | exit `0`; `tests 704`, `suites 0`, `pass 704`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0` | PASS |
+| Full test suite (Asia/Shanghai) | `TZ=Asia/Shanghai npm test` | exit `0`; `tests 704`, `suites 0`, `pass 704`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0` | PASS |
+| Leak scan | `npm run check:leaks` | exit `0`; `check:leaks passed: 135 files scanned, 135 tracked, 0 findings` | PASS |
+| Pack contents | `npm pack --dry-run --json` | exit `0`; `agent-lark-ui-0.6.1.tgz`, `version: 0.6.1`, `64` files, `specs/` entries `0`; includes `external-loader.mjs`, `external-template.mjs`, `strict-json.mjs` | PASS |
+| LoopX doctor | repo-local `loopx-flow doctor` | exit `0`; 1 non-blocking `branch_protection_check_v0` warning; `[i] Doctor 完成（1 项环境告警）` | PASS (exit 0, warning noted) |
+| LoopX L0 pre-review | repo-local `loopx-flow pre-review --l0-only --json` | exit `0`; `ok: true`, `status: "passed"`, `affected: ["packaging-and-onboarding"]`, `violations: []` | PASS |
+| Frozen 00-04 zero diff | `git diff --stat origin/main -- specs/.../0[0-4]-*.md` | empty output; contract SHA-256 `d8d084a62e7bf0ece7abfc5db5d431bb2ee2c9e7b6b1b06966e579090c11c0c4` | PASS |
+| Registry integrity | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` | PASS |
+| Version/dependency invariants | `package.json`, `package-lock.json`, `MCP_SERVER_VERSION` | `0.6.1` all; sole dependency `@larksuiteoapi/node-sdk ^1.46.0`, no devDependencies | PASS |
+| Skill references | runtime comparison vs `getTemplate(...).getSchema()` | `pr-review`, `contract-change`, `tech-decision` references byte-identical | PASS |
+
+No merge, release, tag, Gate approval, dependency/version change, or registry
+write was performed.

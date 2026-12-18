@@ -17,6 +17,7 @@ import { createCardActionHandler } from './hitl-callback.mjs';
 import { HitlRequestStore } from './hitl-store.mjs';
 import { createAuditLog } from './audit-metrics.mjs';
 import { createOutboxStore } from './outbox-store.mjs';
+import { scrubConfiguredSecrets } from './hitl-store.mjs';
 import { downloadMessageImage } from './media.mjs';
 import { extractMessageText, hasBotMention } from './messages.mjs';
 import { addMessageReaction } from './reactions.mjs';
@@ -314,11 +315,22 @@ export async function startBridge({
 
   // v0.8.0: optional outbox + audit log. Strictly opt-in via config keys.
   // Unset means null — zero new disk files are created.
+  // B3: configured service secrets are scrubbed from every persisted
+  // payload/error/audit event (webhook URL + app credentials).
+  const configuredSecrets = [config.webhookUrl, config.appSecret, config.appId].filter(
+    (value) => typeof value === 'string' && value.length > 0,
+  );
   const outboxStore = config.outboxPath
-    ? createOutboxStore({ filePath: config.outboxPath })
+    ? createOutboxStore({
+        filePath: config.outboxPath,
+        scrubber: (text) => scrubConfiguredSecrets(text, configuredSecrets),
+      })
     : null;
   const auditLog = config.auditPath
-    ? createAuditLog({ filePath: config.auditPath })
+    ? createAuditLog({
+        filePath: config.auditPath,
+        scrubber: (text) => scrubConfiguredSecrets(text, configuredSecrets),
+      })
     : null;
 
   const forwardCardAction = async (payload, context = {}) => {

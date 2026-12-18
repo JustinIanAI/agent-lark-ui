@@ -58,7 +58,8 @@ test('S1-T4: record appends one JSON object per line; torn final line ignored', 
   fs.appendFileSync(path.join(dir, 'audit.jsonl'), '{"event":"decision_appl');
   const events = log.readEvents();
   assert.equal(events.length, 2);
-  assert.equal(events.corrupt_lines_skipped, 1);
+  const stats = log.readEventsWithStats();
+  assert.equal(stats.corrupt_lines_skipped, 1);
 });
 
 test('S1-T4: mid-file corrupt line is skipped, not just trailing', async (t) => {
@@ -75,8 +76,8 @@ test('S1-T4: mid-file corrupt line is skipped, not just trailing', async (t) => 
 
   const events = log.readEvents();
   assert.equal(events.length, 2);
-  assert.equal(events.corrupt_lines_skipped, 1);
-  const metrics = computeDecisionMetrics({ events: events.filter((e) => typeof e === 'object'), outboxStatus: null });
+  assert.equal(log.readEventsWithStats().corrupt_lines_skipped, 1);
+  const metrics = computeDecisionMetrics({ events, outboxStatus: null });
   assert.equal(metrics.counts_by_state.resolved, 1);
 });
 

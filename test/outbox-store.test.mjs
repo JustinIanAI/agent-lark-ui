@@ -103,8 +103,9 @@ test('S1-T1: O_NOFOLLOW hardening, bounded reads, quarantine oversized/non-regul
   // A non-regular file (directory) also quarantines: a phantom entry
   // directory for a never-published identity is quarantined on read.
   const phantomId = 'o-' + 'f'.repeat(64);
-  fs.mkdirSync(path.join(storeDir, `${phantomId.slice(2)}-r000001.json`));
+  fs.mkdirSync(path.join(storeDir, `o-${phantomId.slice(2)}-r000001.json`));
   const status2 = store.status();
+  // Both the overwritten oversized entry and the phantom directory count.
   assert.equal(status2.corrupt, 2);
 
   // status() is a pure read: no new files appear.

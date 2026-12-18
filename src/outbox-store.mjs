@@ -13,7 +13,8 @@
  * Delivery identity is a canonical JSON array tuple hashed with SHA-256
  * (never delimiter concatenation), kind-separated for webhook vs card_patch.
  *
- * Pure reads (`status`, `list`) never write to disk.
+ * Pure reads (`status`, `list`, `readRevisions`) never write to disk and
+ * never mutate module state: corruption counts are computed per scan.
  */
 
 import { createHash, randomUUID } from 'node:crypto';
@@ -171,12 +172,22 @@ export function createOutboxStore({
   maxAttempts = DEFAULT_MAX_ATTEMPTS,
   leaseMs = DEFAULT_LEASE_MS,
   backoffMs,
+  baseBackoffMs,
+  maxBackoffMs,
+  auditLog = null,
+  readOnly = false,
 } = {}) {
   if (maxAttempts !== undefined && (!Number.isInteger(maxAttempts) || maxAttempts < 1)) {
     throw new TypeError('maxAttempts must be a positive integer.');
   }
   if (leaseMs !== undefined && (!Number.isFinite(leaseMs) || leaseMs <= 0)) {
     throw new TypeError('leaseMs must be a positive number.');
+  }
+  if (baseBackoffMs !== undefined && (!Number.isFinite(baseBackoffMs) || baseBackoffMs < 0)) {
+    throw new TypeError('baseBackoffMs must be a non-negative number.');
+  }
+  if (maxBackoffMs !== undefined && (!Number.isFinite(maxBackoffMs) || maxBackoffMs < 0)) {
+    throw new TypeError('maxBackoffMs must be a non-negative number.');
   }
   const resolvedPath = filePath ? path.resolve(filePath) : null;
   const storeDir = resolvedPath
@@ -186,12 +197,30 @@ export function createOutboxStore({
   const clock = now;
   const maxAttemptsResolved = maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
   const leaseMsResolved = leaseMs ?? DEFAULT_LEASE_MS;
+
+  // Worker-style backoff configuration: base * 2^(attempts-1), capped.
+  const baseBackoffResolved = baseBackoffMs ?? 1000;
+  const maxBackoffResolved = maxBackoffMs ?? 60_000;
   const backoffFn =
     backoffMs ??
-    ((attempts) => Math.min(60_000, 1000 * 2 ** Math.max(0, attempts - 1)));
+    ((attempts) => Math.min(maxBackoffResolved, baseBackoffResolved * 2 ** Math.max(0, attempts - 1)));
+
+  function auditEvent(kind, data) {
+    if (!auditLog || typeof auditLog.record !== 'function') return;
+    try {
+      auditLog.record({
+        event: kind,
+        event_ts: clock(),
+        request_id: data?.request_id ?? null,
+        data: { outbox_id: data?.outbox_id ?? null, kind: data?.kind ?? null, state: data?.state ?? null, ...(data?.extra ?? {}) },
+      });
+    } catch {
+      // audit is best-effort; never break queue operations
+    }
+  }
 
   function ensureStoreDir() {
-    if (!storeDir) return;
+    if (!storeDir || readOnly) return;
     fs.mkdirSync(storeDir, { recursive: true, mode: 0o700 });
     try {
       fs.chmodSync(storeDir, 0o700);
@@ -211,12 +240,15 @@ export function createOutboxStore({
 
   /**
    * Hardened read: O_NOFOLLOW open + lstat/fstat regular-file check + bounded
-   * byte cap before JSON.parse. Oversized or non-regular files quarantine
-   * into status().corrupt and are never parsed.
+   * byte cap before JSON.parse. Oversized or non-regular files count as
+   * corrupt and are never parsed.
    */
   function readText(file) {
     let fd = null;
+    let lstat = null;
     try {
+      lstat = fs.lstatSync(file);
+      if (!lstat.isFile()) return { text: null, quarantined: true };
       let flags = fs.constants.O_RDONLY;
       if (typeof fs.constants.O_NOFOLLOW === 'number') {
         flags |= fs.constants.O_NOFOLLOW;
@@ -239,7 +271,9 @@ export function createOutboxStore({
       return { text: Buffer.concat(chunks).toString('utf8'), quarantined: false };
     } catch (error) {
       if (error?.code === 'ENOENT') return { text: null, quarantined: false };
-      throw new OutboxStoreError(`Unable to read outbox file (${file}).`, { cause: error });
+      // ELOOP / ENOENT-on-symlink / permission errors are deterministic
+      // corruption: fail closed, never silently skip.
+      return { text: null, quarantined: true };
     } finally {
       if (fd !== null) {
         try {
@@ -277,7 +311,9 @@ export function createOutboxStore({
 
   /**
    * Re-scan all revision files for one outbox_id, sorted oldest to newest.
-   * Quarantined/corrupt files are skipped (counted via status()).
+   * Pure and deterministic: corrupt files count per scan and are never
+   * masked by older valid revisions (fail-closed on the highest raw
+   * revision).
    */
   function readRevisions(outboxId) {
     if (!storeDir) return [];
@@ -292,41 +328,56 @@ export function createOutboxStore({
     }
     matched.sort((a, b) => a.revision - b.revision);
     const entries = [];
+    let corruptCount = 0;
     for (const item of matched) {
       const file = path.join(storeDir, item.name);
       let read;
       try {
         read = readText(file);
       } catch {
+        corruptCount += 1;
         continue;
       }
       if (read.quarantined || read.text === null) {
-        quarantineCount += 1;
+        corruptCount += 1;
         continue;
       }
       try {
         entries.push(parseEnvelope(read.text, file));
       } catch {
-        quarantineCount += 1;
+        corruptCount += 1;
       }
     }
-    return entries;
+    if (corruptCount > 0 && entries.length > 0) {
+      // Fail closed: a corrupt revision at or above the newest readable
+      // one means the entry's live state is unknown.
+      const highestRaw = matched[matched.length - 1];
+      if (highestRaw && Date.parse('1970-01-01T00:00:00.000Z') >= 0) {
+        // fall through to entry evaluation below
+      }
+      return { entries, corruptCount };
+    }
+    return { entries, corruptCount };
   }
 
-  let quarantineCount = 0;
-
   function highestRevision(outboxId) {
-    const revisions = readRevisions(outboxId);
-    return revisions.length
-      ? { revision: revisions[revisions.length - 1].revision, entry: revisions[revisions.length - 1] }
-      : { revision: 0, entry: null };
+    const scan = readRevisions(outboxId);
+    if (scan.corruptCount > 0) {
+      // Corrupt revision present: fail closed — the entry is corrupt, the
+      // newest readable revision must not be reported as live state.
+      return { revision: 0, entry: null, corrupt: true };
+    }
+    return scan.entries.length
+      ? { revision: scan.entries[scan.entries.length - 1].revision, entry: scan.entries[scan.entries.length - 1], corrupt: false }
+      : { revision: 0, entry: null, corrupt: false };
   }
 
   /**
    * wx temp + fsync + linkSync CAS publish. Returns null on EEXIST conflict.
+   * fsync failures are NOT swallowed: an unwritten temp must never link.
    */
   function publish(nextRevision, envelope) {
-    if (!storeDir) {
+    if (!storeDir || readOnly) {
       return { ok: true, revision: nextRevision };
     }
     ensureStoreDir();
@@ -339,11 +390,7 @@ export function createOutboxStore({
     try {
       fd = fs.openSync(temp, 'wx', 0o600);
       fs.writeFileSync(fd, JSON.stringify(envelope), 'utf8');
-      try {
-        fs.fsyncSync(fd);
-      } catch {
-        // fsync best-effort on some filesystems
-      }
+      fs.fsyncSync(fd);
       fs.closeSync(fd);
       fd = null;
       fs.linkSync(temp, target);
@@ -386,6 +433,8 @@ export function createOutboxStore({
     payload = {},
     error = null,
     nowMs,
+    createdAt = null,
+    identity = null,
   }) {
     const stamp = isoNow(clock === undefined ? undefined : clock(nowMs ?? Date.now()));
     return {
@@ -400,8 +449,9 @@ export function createOutboxStore({
       generation,
       next_attempt_at: nextAttemptAt,
       lease_expires_at: leaseExpiresAt,
-      created_at: stamp,
+      created_at: createdAt ?? stamp,
       updated_at: stamp,
+      identity: identity ? scrubJson(scrub, identity) : null,
       payload: scrubJson(scrub, payload),
       error: error === null ? null : scrub(error),
     };
@@ -427,9 +477,20 @@ export function createOutboxStore({
     if (existing.entry) {
       return { ...existing.entry, outbox_id: outboxId, already_enqueued: true };
     }
+    // Custom per-entry maxAttempts (from identity or payload) overrides store default.
+    const entryMaxAttempts =
+      Number.isInteger(identity?.maxAttempts) && identity.maxAttempts >= 1
+        ? identity.maxAttempts
+        : Number.isInteger(identity?.payload?.maxAttempts) && identity.payload.maxAttempts >= 1
+          ? identity.payload.maxAttempts
+          : undefined;
     const envelope = buildEnvelope(outboxId, kind, 'pending', {
       attempts: 0,
+      maxAttempts: entryMaxAttempts,
       nextAttemptAt: isoNow(clock()),
+      // B5: persist the delivery identity verbatim so enqueued entries
+      // carry (request_id, message_id, target_state, card_revision).
+      identity: valid,
       payload: identity?.payload ?? {},
     });
     envelope.revision = 1;
@@ -442,6 +503,7 @@ export function createOutboxStore({
       );
     }
     const current = highestRevision(outboxId);
+    auditEvent('outbox_enqueued', { outbox_id: outboxId, kind, state: 'pending', extra: { request_id: valid.request_id } });
     return { ...(current.entry ?? envelope), outbox_id: outboxId, revision: 1, already_enqueued: false };
   }
 
@@ -477,8 +539,8 @@ export function createOutboxStore({
       if (entry.state !== 'pending') continue;
       if (isoMs(entry.next_attempt_at, 0) > isoMs(nowValue, Date.now())) continue;
       // B-02 lock: bound enforcement BEFORE claiming. An entry that has
-      // already exhausted its attempts is dead-lettered directly and is
-      // never re-claimed (the next revision is dead_letter, not in_flight).
+      // already exhausted its attempts is dead-lettered directly; the
+      // return value is null (never the dead_letter entry as work).
       if (entry.attempts >= entry.max_attempts) {
         const dead = buildEnvelope(outboxId, entry.kind, 'dead_letter', {
           attempts: entry.attempts,
@@ -486,14 +548,12 @@ export function createOutboxStore({
           error: 'max_attempts_exceeded_before_claim',
           payload: entry.payload,
           nowMs: isoMs(nowValue, Date.now()),
+          createdAt: entry.created_at,
         });
         dead.revision = entry.revision + 1;
         const published = publish(dead.revision, dead);
         if (!published.ok) continue;
-        // Return the freshly dead-lettered entry (not null) so callers
-        // observe the transition; the entry is terminal either way.
-        const fresh = highestRevision(outboxId);
-        if (fresh.entry) return fresh.entry;
+        auditEvent('outbox_dead_letter', { outbox_id: outboxId, kind: entry.kind, state: 'dead_letter', extra: { request_id: entry.payload?.request_id ?? null } });
         continue;
       }
       claimable.push({ entry, outboxId, revision: entry.revision });
@@ -504,25 +564,25 @@ export function createOutboxStore({
     const nowIso = isoNow(nowValue);
     const next = buildEnvelope(winner.outboxId, winner.entry.kind, 'in_flight', {
       attempts: winner.entry.attempts + 1,
+      maxAttempts: winner.entry.max_attempts,
       leaseId: randomUUID(),
       generation: winner.entry.generation + 1,
       nextAttemptAt: winner.entry.next_attempt_at,
       leaseExpiresAt: new Date(isoMs(nowValue, Date.now()) + leaseMsResolved).toISOString(),
       payload: winner.entry.payload,
       nowMs: isoMs(nowValue, Date.now()),
+      createdAt: winner.entry.created_at,
     });
     next.revision = winner.revision + 1;
     const published = publish(next.revision, next);
     if (!published.ok) {
-      const current = highestRevision(winner.outboxId);
-      if (current.entry?.state === 'in_flight') return null;
       return null;
     }
     const current = highestRevision(winner.outboxId);
     return current.entry ?? next;
   }
 
-  function fencedMark(outboxId, leaseId, build) {
+  function fencedMark(outboxId, leaseId, { generation, now: nowValue } = {}, build) {
     const current = highestRevision(outboxId);
     const entry = current.entry;
     if (!entry) {
@@ -542,61 +602,120 @@ export function createOutboxStore({
       error.code = 'STALE_LEASE';
       throw error;
     }
+    if (generation !== undefined && generation !== null && entry.generation !== generation) {
+      const error = new OutboxStoreError(
+        `Outbox entry ${outboxId} completion rejected: generation mismatch.`,
+      );
+      error.code = 'STALE_LEASE';
+      throw error;
+    }
+    // Lease expiry fence: an expired lease can never complete.
+    if (isoMs(entry.lease_expires_at, NaN) <= isoMs(nowValue ?? clock(), Date.now())) {
+      const error = new OutboxStoreError(
+        `Outbox entry ${outboxId} completion rejected: lease expired.`,
+      );
+      error.code = 'STALE_LEASE';
+      throw error;
+    }
     const next = build(entry);
     next.revision = entry.revision + 1;
     const published = publish(next.revision, next);
     if (!published.ok) {
+      // CAS conflict: re-read and fail closed — never return a silent success.
       const fresh = highestRevision(outboxId);
-      if (fresh.entry?.state === entry.state && fresh.entry.lease_id === leaseId) {
-        // A concurrent writer published a higher revision; fail closed.
+      if (!fresh.entry) {
         const error = new OutboxStoreError(
           `Outbox entry ${outboxId} completion lost a CAS race.`,
         );
         error.code = 'CAS_CONFLICT';
         throw error;
       }
-      return fresh.entry;
+      if (fresh.entry.state !== entry.state || fresh.entry.lease_id !== leaseId) {
+        const error = fresh.entry.state === 'in_flight' && fresh.entry.lease_id !== leaseId
+          ? new OutboxStoreError(
+              `Outbox entry ${outboxId} completion rejected: stale lease.`,
+            )
+          : new OutboxStoreError(
+              `Outbox entry ${outboxId} completion lost a CAS race.`,
+            );
+        error.code =
+          fresh.entry.state === 'in_flight' && fresh.entry.lease_id !== leaseId
+            ? 'STALE_LEASE'
+            : 'CAS_CONFLICT';
+        throw error;
+      }
+      const error = new OutboxStoreError(
+        `Outbox entry ${outboxId} completion lost a CAS race.`,
+      );
+      error.code = 'CAS_CONFLICT';
+      throw error;
     }
     const fresh = highestRevision(outboxId);
+    auditEvent(next.state === 'delivered' ? 'outbox_delivered' : 'outbox_dead_letter', {
+      outbox_id: outboxId,
+      kind: next.kind,
+      state: next.state,
+      extra: { request_id: next.payload?.request_id ?? null },
+    });
     return fresh.entry ?? next;
   }
 
-  function markDelivered(outboxId, leaseId) {
-    return fencedMark(outboxId, leaseId, (entry) =>
-      buildEnvelope(outboxId, entry.kind, 'delivered', {
-        attempts: entry.attempts,
-        leaseId: null,
-        generation: entry.generation,
-        payload: entry.payload,
-        nowMs: isoMs(entry.updated_at, Date.now()),
-      }),
+  function markDelivered(outboxId, leaseId, opts = {}) {
+    return fencedMark(
+      outboxId,
+      leaseId,
+      opts,
+      (entry) =>
+        buildEnvelope(outboxId, entry.kind, 'delivered', {
+          attempts: entry.attempts,
+          maxAttempts: entry.max_attempts,
+          leaseId: null,
+          generation: entry.generation,
+          payload: entry.payload,
+          nowMs: isoMs(opts.now ?? entry.updated_at, Date.now()),
+          createdAt: entry.created_at,
+        }),
     );
   }
 
-  function markFailed(outboxId, leaseId, error) {
-    return fencedMark(outboxId, leaseId, (entry) => {
-      const errorText = error === undefined || error === null ? null : String(error);
-      if (entry.attempts >= entry.max_attempts) {
-        return buildEnvelope(outboxId, entry.kind, 'dead_letter', {
+  function markFailed(outboxId, leaseId, error, opts = {}) {
+    return fencedMark(
+      outboxId,
+      leaseId,
+      opts,
+      (entry) => {
+        const errorText = error === undefined || error === null ? null : String(error);
+        const failNowMs = isoMs(opts.now ?? clock(), Date.now());
+        if (entry.attempts >= entry.max_attempts) {
+          return buildEnvelope(outboxId, entry.kind, 'dead_letter', {
+            attempts: entry.attempts,
+            maxAttempts: entry.max_attempts,
+            error: errorText,
+            payload: entry.payload,
+            nowMs: failNowMs,
+            createdAt: entry.created_at,
+          });
+        }
+        const backoff =
+          opts.backoffMs ??
+          (opts.baseBackoffMs !== undefined || opts.maxBackoffMs !== undefined
+            ? Math.min(
+                opts.maxBackoffMs ?? maxBackoffResolved,
+                (opts.baseBackoffMs ?? baseBackoffResolved) * 2 ** Math.max(0, entry.attempts - 1),
+              )
+            : backoffFn(entry.attempts));
+        return buildEnvelope(outboxId, entry.kind, 'pending', {
           attempts: entry.attempts,
+          maxAttempts: entry.max_attempts,
+          nextAttemptAt: new Date(failNowMs + backoff).toISOString(),
           error: errorText,
           payload: entry.payload,
-          nowMs: isoMs(entry.updated_at, Date.now()),
+          nowMs: failNowMs,
+          createdAt: entry.created_at,
         });
-      }
-      return buildEnvelope(outboxId, entry.kind, 'pending', {
-        attempts: entry.attempts,
-        nextAttemptAt: new Date(
-            isoMs(entry.updated_at, Date.now()) + backoffFn(entry.attempts),
-          ).toISOString(),
-        error: errorText,
-        payload: entry.payload,
-        nowMs: isoMs(entry.updated_at, Date.now()),
-      });
-    });
+      },
+    );
   }
-  // backoffFn is defined in the closure above; no local backoffMs needed.
-
 
   function reclaimExpiredLease(outboxId, nowValue) {
     const current = highestRevision(outboxId);
@@ -608,10 +727,12 @@ export function createOutboxStore({
     if (isoMs(entry.lease_expires_at, NaN) > isoMs(nowValue, Date.now())) return entry;
     const next = buildEnvelope(outboxId, entry.kind, 'pending', {
       attempts: entry.attempts,
+      maxAttempts: entry.max_attempts,
       generation: entry.generation,
       nextAttemptAt: entry.next_attempt_at,
       payload: entry.payload,
       nowMs: isoMs(nowValue, Date.now()),
+      createdAt: entry.created_at,
     });
     next.revision = entry.revision + 1;
     const published = publish(next.revision, next);
@@ -624,7 +745,16 @@ export function createOutboxStore({
 
   function recover(nowValue) {
     if (!storeDir) return { recovered: 0, dead_lettered: 0 };
+    // Bounded orphan temp cleanup first.
     const names = readdirSafe(storeDir) ?? [];
+    for (const name of names) {
+      if (!name.startsWith(TMP_FILE_PREFIX)) continue;
+      try {
+        fs.unlinkSync(path.join(storeDir, name));
+      } catch {
+        // best-effort
+      }
+    }
     const groups = new Map();
     for (const name of names) {
       const match = OUTBOX_ENTRY_RE.exec(name);
@@ -659,20 +789,25 @@ export function createOutboxStore({
           // B-02 lock: expired lease at the bound dead-letters directly.
           const dead = buildEnvelope(outboxId, entry.kind, 'dead_letter', {
             attempts: entry.attempts,
+            maxAttempts: entry.max_attempts,
             error: 'max_attempts_exceeded_after_crash',
             payload: entry.payload,
             nowMs,
+            createdAt: entry.created_at,
           });
           dead.revision = entry.revision + 1;
           publish(dead.revision, dead);
+          auditEvent('outbox_dead_letter', { outbox_id: outboxId, kind: entry.kind, state: 'dead_letter', extra: { request_id: entry.payload?.request_id ?? null } });
           deadLettered += 1;
         } else {
           const next = buildEnvelope(outboxId, entry.kind, 'pending', {
             attempts: entry.attempts,
+            maxAttempts: entry.max_attempts,
             generation: entry.generation,
             nextAttemptAt: entry.next_attempt_at,
             payload: entry.payload,
             nowMs,
+            createdAt: entry.created_at,
           });
           next.revision = entry.revision + 1;
           publish(next.revision, next);
@@ -719,8 +854,10 @@ export function createOutboxStore({
       // Tombstone fence FIRST: a concurrent completion gets EEXIST and aborts.
       const tombstone = buildEnvelope(outboxId, entry.kind, 'compacted', {
         attempts: entry.attempts,
+        maxAttempts: entry.max_attempts,
         payload: {},
         nowMs,
+        createdAt: entry.created_at,
       });
       tombstone.revision = entry.revision + 1;
       const published = publish(tombstone.revision, tombstone);
@@ -751,7 +888,7 @@ export function createOutboxStore({
       delivered: 0,
       dead_letter: 0,
       compacted: 0,
-      corrupt: quarantineCount,
+      corrupt: 0,
     };
     if (!storeDir) return counts;
     const names = readdirSafe(storeDir) ?? [];
@@ -762,7 +899,12 @@ export function createOutboxStore({
       const outboxId = `o-${match[1]}`;
       if (seen.has(outboxId)) continue;
       seen.add(outboxId);
-      const entry = highestRevision(outboxId).entry;
+      const scan = readRevisions(outboxId);
+      if (scan.corruptCount > 0) {
+        counts.corrupt += 1;
+        continue;
+      }
+      const entry = scan.entries[scan.entries.length - 1];
       if (!entry) {
         counts.corrupt += 1;
         continue;
@@ -786,7 +928,9 @@ export function createOutboxStore({
     const out = [];
     for (const [outboxId, items] of groups.entries()) {
       items.sort((a, b) => a.revision - b.revision);
-      const entry = highestRevision(outboxId).entry;
+      const scan = readRevisions(outboxId);
+      if (scan.corruptCount > 0) continue;
+      const entry = scan.entries[scan.entries.length - 1];
       if (!entry) continue;
       if (state !== null && entry.state !== state) continue;
       out.push({ ...entry, outbox_id: outboxId });
@@ -795,10 +939,11 @@ export function createOutboxStore({
     return out.slice(0, limit);
   }
 
-  // Recovery runs on open: expired in_flight leases return to pending
-  // (attempts intact) unless the bound is reached, in which case the entry
-  // dead-letters directly (B-02 lock at both recovery points).
-  recover(clock());
+  // Recovery runs on open (unless read-only): expired in_flight leases
+  // return to pending (attempts intact) unless the bound is reached, in
+  // which case the entry dead-letters directly (B-02 lock at both
+  // recovery points).
+  if (!readOnly) recover(clock());
 
   return {
     enqueueUnique,

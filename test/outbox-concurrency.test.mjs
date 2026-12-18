@@ -129,8 +129,9 @@ test('S1-T3: claimNext dead-letters a pending entry already at the bound before 
   assert.equal(atBound.state, 'pending');
   assert.equal(atBound.attempts, 8);
   const dead = store2.claimNext(new Date(clock2 + 1_000_000).toISOString());
-  assert.equal(dead.state, 'dead_letter');
-  assert.equal(dead.error, 'max_attempts_exceeded_before_claim');
+  // B1: claimNext dead-letters the bound entry and returns null (never the
+  // dead_letter entry as claimed work).
+  assert.equal(dead, null);
   assert.equal(store2.status().dead_letter, 2);
   assert.equal(store2.status().pending, 0);
 });

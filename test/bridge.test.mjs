@@ -594,6 +594,21 @@ test('startBridge wires outboxStore + auditLog when config keys are set', async 
   assert.equal(typeof bridge.outboxStore.status, 'function');
   assert.equal(typeof bridge.auditLog.record, 'function');
 
+  // B3: configured secrets (webhook URL) are scrubbed from persisted payloads.
+  const entry = bridge.outboxStore.enqueueUnique('webhook', {
+    request_id: 'scrub_bridge',
+    execution_id: null,
+    payload: { note: `leaks ${WEBHOOK_URL} here` },
+  });
+  assert.ok(!JSON.stringify(entry.payload).includes('top-secret-token'));
+  const auditEvent = bridge.auditLog.record({
+    event: 'decision_resolved',
+    event_ts: '2026-12-18T00:00:00.000Z',
+    request_id: 'scrub_bridge_audit',
+    data: { note: `leaks ${WEBHOOK_URL} here` },
+  });
+  assert.ok(!JSON.stringify(auditEvent).includes('top-secret-token'));
+
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 

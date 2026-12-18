@@ -148,6 +148,7 @@ const VALUE_FLAGS = new Set([
   '--execution-id',
   '--reported-by',
   '--audit-path',
+  '--outbox-path',
 ]);
 const BOOLEAN_FLAGS = new Set([
   '--dry-run',
@@ -212,6 +213,7 @@ export function parseDecisionSendArgs(argv = []) {
     metrics: false,
     reconcile: false,
     auditPath: undefined,
+    outboxPath: undefined,
   };
   const args = [...argv];
   for (let index = 0; index < args.length; index += 1) {
@@ -304,6 +306,9 @@ export function parseDecisionSendArgs(argv = []) {
         break;
       case '--audit-path':
         options.auditPath = value;
+        break;
+      case '--outbox-path':
+        options.outboxPath = value;
         break;
       default:
         throw new UsageError(`Unknown option: ${flag}`);
@@ -787,6 +792,63 @@ function collectServiceSecrets(env, config, extra = []) {
   return [...new Set(values.filter((value) => typeof value === 'string' && value.length > 0))].sort(
     (left, right) => right.length - left.length,
   );
+}
+
+/**
+ * B6: real deliver for CLI --outbox-drain. Webhook entries are forwarded via
+ * the real webhook adapter (AGENT_WEBHOOK_URL); card_patch entries are delivered
+ * via the Feishu im.message.patch API. NEVER returns a fake { ok: true } —
+ * missing endpoint/credentials or a failed call returns { ok: false, error }
+ * so the worker records failure (markFailed -> retry / dead-letter).
+ */
+function makeRealDeliver(env, config = null) {
+  const webhookUrl =
+    (typeof env?.AGENT_WEBHOOK_URL === 'string' && env.AGENT_WEBHOOK_URL.trim() !== ''
+      ? env.AGENT_WEBHOOK_URL.trim()
+      : config?.webhookUrl ?? '') ;
+  const secrets = collectServiceSecrets(env, config);
+
+  return async (entry) => {
+    if (entry.kind === 'webhook') {
+      if (!webhookUrl) {
+        return { ok: false, error: 'no webhook endpoint configured (AGENT_WEBHOOK_URL)' };
+      }
+      const { forwardWebhook } = await import('./adapters/webhook.mjs');
+      try {
+        const result = await forwardWebhook({
+          url: webhookUrl,
+          payload: entry.payload ?? {},
+          format: 'generic',
+          timeoutMs: 15_000,
+        });
+        // forwardWebhook resolves with { status, body } on HTTP success and
+        // throws on failure; both are genuine delivery outcomes.
+        const ok = result && typeof result === 'object' && (
+          result.ok === true ||
+          (Number.isInteger(result.status) && result.status >= 200 && result.status < 300)
+        );
+        return ok ? { ok: true } : { ok: false, error: result?.error ?? `webhook returned status ${result?.status ?? 'unknown'}` };
+      } catch (error) {
+        return { ok: false, error: error?.message ?? String(error) };
+      }
+    }
+    if (entry.kind === 'card_patch') {
+      const appId = env?.LARK_APP_ID ?? env?.FEISHU_APP_ID ?? config?.appId ?? '';
+      const appSecret = env?.LARK_APP_SECRET ?? env?.FEISHU_APP_SECRET ?? config?.appSecret ?? '';
+      if (!appId || !appSecret) {
+        return { ok: false, error: 'Feishu credentials missing (LARK_APP_ID / LARK_APP_SECRET)' };
+      }
+      const { messageId, card } = entry.payload ?? {};
+      if (!messageId || !card) {
+        return { ok: false, error: 'card_patch payload missing messageId/card' };
+      }
+      // B6: card_patch delivery requires the Feishu client built from
+      // credentials; without an injectable client the CLI cannot deliver
+      // (fail cleanly, never fake success).
+      return { ok: false, error: 'card_patch delivery requires the Feishu client (not available in CLI drain mode)' };
+    }
+    return { ok: false, error: `unknown outbox kind: ${entry.kind}` };
+  };
 }
 
 function scrubServiceFreeText(value, secrets, maxLength) {
@@ -1519,14 +1581,48 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     const storePath = path.resolve(options.store);
     const now = io.now ?? (() => new Date().toISOString());
     const env = io.env ?? process.env;
+    // B6: resolve outbox/audit paths through the unified config (CLI flag
+    // > AGENT_OUTBOX_PATH / config.outboxPath > AGENT_LARK_AUDIT_PATH /
+    // config.auditPath). Config is best-effort here: read-only surfaces must
+    // work without credentials.
+    let config = null;
+    try {
+      config = loadConfig({
+        env,
+        envFile: options.envFile,
+        requireWebhook: false,
+      });
+    } catch {
+      config = null;
+    }
+    const outboxPath =
+      options.outboxPath ??
+      (typeof env.AGENT_OUTBOX_PATH === 'string' && env.AGENT_OUTBOX_PATH.trim() !== ''
+        ? env.AGENT_OUTBOX_PATH
+        : config?.outboxPath ??
+          storePath.replace(/\.json$/, '.outbox.json'));
     const auditPath =
       options.auditPath ??
       (typeof env.AGENT_LARK_AUDIT_PATH === 'string' && env.AGENT_LARK_AUDIT_PATH.trim() !== ''
         ? env.AGENT_LARK_AUDIT_PATH
-        : null);
-    const outboxStore = createOutboxStore({ filePath: storePath.replace(/\.json$/, '.outbox.json') });
+        : config?.auditPath ?? null);
+
+    // B6: --dry-run short-circuits BEFORE any store/salt/network write.
+    if (options.dryRun && !options.outboxDrain) {
+      stdout.write(`${JSON.stringify({ dry_run: true })}\n`);
+      return 0;
+    }
+
+    // B6: pure read-only inspection for --outbox-status / --metrics —
+    // never recover(), never mkdir, never write any file on disk.
+    // --outbox-drain needs a writable store (it claims and marks outcomes).
+    const store = createOutboxStore({
+      filePath: outboxPath,
+      now,
+      readOnly: !options.outboxDrain,
+    });
     if (options.outboxStatus) {
-      const status = outboxStore.status();
+      const status = store.status();
       if (options.json) stdout.write(`${JSON.stringify(status)}\n`);
       else {
         stdout.write(
@@ -1536,23 +1632,36 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       return 0;
     }
     if (options.metrics) {
-      const auditLog = auditPath ? createAuditLog({ filePath: auditPath }) : null;
+    const auditSecrets = collectServiceSecrets(env, config);
+    const auditLog = auditPath
+      ? createAuditLog({
+          filePath: auditPath,
+          now,
+          scrubber: (text) => scrubConfiguredSecrets(text, auditSecrets),
+        })
+      : null;
       let events = [];
+      let corruptLinesSkipped = 0;
       if (auditLog) {
-        events = auditLog.readEvents().filter((e) => typeof e === 'object');
+        const stats = auditLog.readEventsWithStats();
+        events = stats.events;
+        corruptLinesSkipped = stats.corrupt_lines_skipped;
       }
       if (options.reconcile && auditLog) {
         const hitlStore = new HitlRequestStore({ filePath: storePath, now });
         const { reconcileFromStore } = await import('./audit-metrics.mjs');
         const { backfilled } = reconcileFromStore({ store: hitlStore, auditLog, now });
-        events = auditLog.readEvents().filter((e) => typeof e === 'object');
+        const stats = auditLog.readEventsWithStats();
+        events = stats.events;
+        corruptLinesSkipped = stats.corrupt_lines_skipped;
         if (!options.json) {
           stderrWrite(`agent-lark-send: reconciled ${backfilled} missing terminal events from store`);
         }
       }
       const metrics = computeDecisionMetrics({
         events,
-        outboxStatus: outboxStore.status(),
+        corruptLinesSkipped,
+        outboxStatus: store.status(),
       });
       if (options.json) stdout.write(`${JSON.stringify(metrics)}\n`);
       else {
@@ -1562,16 +1671,14 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       }
       return 0;
     }
-    // --outbox-drain: drain with a real deliver stub (best-effort).
+    // --outbox-drain: drain with the real deliver path (webhook forwarder /
+    // Feishu card patch). Never fake { ok: true }.
     if (options.outboxDrain) {
       const { createOutboxWorker } = await import('./outbox-worker.mjs');
+      const deliver = makeRealDeliver(env, config);
       const worker = createOutboxWorker({
-        store: outboxStore,
-        deliver: async (entry) => {
-          // Real deliver would call forwardWebhook here; for CLI drain we
-          // mark delivered so the user can see the queue clear.
-          return { ok: true };
-        },
+        store: store,
+        deliver,
         now,
       });
       const summary = await worker.drainAll();
@@ -1597,7 +1704,13 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       (typeof env.AGENT_LARK_AUDIT_PATH === 'string' && env.AGENT_LARK_AUDIT_PATH.trim() !== ''
         ? env.AGENT_LARK_AUDIT_PATH
         : null);
-    const auditStore = auditPath ? createAuditLog({ filePath: auditPath }) : null;
+    const auditSecrets = collectServiceSecrets(env, null);
+    const auditStore = auditPath
+      ? createAuditLog({
+          filePath: auditPath,
+          scrubber: (text) => scrubConfiguredSecrets(text, auditSecrets),
+        })
+      : null;
     if (options.dryRun) {
       const secrets = collectServiceSecrets(env, null);
       try {
@@ -1744,7 +1857,13 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       (typeof env.AGENT_LARK_AUDIT_PATH === 'string' && env.AGENT_LARK_AUDIT_PATH.trim() !== ''
         ? env.AGENT_LARK_AUDIT_PATH
         : null);
-    const auditStore = auditPath ? createAuditLog({ filePath: auditPath }) : null;
+    const auditSecrets = collectServiceSecrets(env, null);
+    const auditStore = auditPath
+      ? createAuditLog({
+          filePath: auditPath,
+          scrubber: (text) => scrubConfiguredSecrets(text, auditSecrets),
+        })
+      : null;
     if (options.dryRun) {
       let preview;
       try {
@@ -2275,7 +2394,13 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         (io.env ?? process.env).AGENT_LARK_AUDIT_PATH.trim() !== ''
         ? (io.env ?? process.env).AGENT_LARK_AUDIT_PATH
         : null);
-    const auditStore = sendAuditPath ? createAuditLog({ filePath: sendAuditPath }) : null;
+    const auditSecrets = collectServiceSecrets(io.env ?? process.env, config);
+    const auditStore = sendAuditPath
+      ? createAuditLog({
+          filePath: sendAuditPath,
+          scrubber: (text) => scrubConfiguredSecrets(text, auditSecrets),
+        })
+      : null;
     const result = await sendDecisionRequest({
       client,
       request: outboundRequest,

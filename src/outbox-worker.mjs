@@ -3,6 +3,9 @@
  *
  * Pure orchestration over an `createOutboxStore` instance: `deliver` is the
  * injected Feishu call. No wall-clock reads outside the injected `now`.
+ * Worker backoff configuration (baseBackoffMs / maxBackoffMs / backoffMs /
+ * clock) is passed straight into `store.markFailed(...)` so it genuinely
+ * governs the scheduled `next_attempt_at`.
  */
 
 export class OutboxWorkerError extends Error {
@@ -23,6 +26,7 @@ export function createOutboxWorker({
   maxBackoffMs = 60_000,
   leaseMs,
   backoffMs: backoffOverride,
+  auditLog = null,
 } = {}) {
   if (!store || typeof store.claimNext !== 'function') {
     throw new OutboxWorkerError('store must expose claimNext().');
@@ -62,17 +66,40 @@ export function createOutboxWorker({
         return 'delivered';
       }
       const error = result?.error ?? 'delivery failed';
-      store.markFailed(entry.outbox_id, entry.lease_id, error);
+      store.markFailed(
+        entry.outbox_id,
+        entry.lease_id,
+        error,
+        {
+          now: nowFn(),
+          baseBackoffMs,
+          maxBackoffMs,
+          backoffMs: backoffOverride,
+        },
+      );
       return 'failed';
     } catch (error) {
-      store.markFailed(entry.outbox_id, entry.lease_id, error?.message ?? String(error));
+      store.markFailed(
+        entry.outbox_id,
+        entry.lease_id,
+        error?.message ?? String(error),
+        {
+          now: nowFn(),
+          baseBackoffMs,
+          maxBackoffMs,
+          backoffMs: backoffOverride,
+        },
+      );
       return 'failed';
     }
   }
 
   async function drainOnce() {
     const claimed = store.claimNext(nowFn());
-    if (!claimed) return { claimed: 0, delivered: 0, failed: 0 };
+    // B1 guard: never deliver a terminal (dead_letter) entry.
+    if (!claimed || claimed.state !== 'in_flight') {
+      return { claimed: 0, delivered: 0, failed: 0 };
+    }
     const outcome = await deliverEntry(claimed);
     return {
       claimed: 1,

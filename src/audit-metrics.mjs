@@ -8,6 +8,10 @@
  *
  * actor_hash is HMAC-SHA256(salt, open_id); the raw open_id is never
  * persisted — only the hash and a bounded display form.
+ *
+ * All string fields are scrubbed at write time; display forms never emit
+ * raw open_id of ANY length. Real bounded 3-generation rotation
+ * (`.2` <- `.1` <- active) with fsync on append.
  */
 
 import { createHmac } from 'node:crypto';
@@ -39,27 +43,18 @@ export class AuditLogError extends Error {
   }
 }
 
-function sha256Hex(value) {
-  return createHmac('sha256', 'audit').update(String(value), 'utf8').digest('hex');
-}
-
 function actorHash(openId, salt) {
   return createHmac('sha256', salt).update(String(openId), 'utf8').digest('hex');
 }
 
-function displayForm(openId) {
-  const text = String(openId ?? '');
-  if (text.length <= 10) return text;
-  return `${text.slice(0, 4)}****${text.slice(-4)}`;
-}
-
 /**
- * Masked display form derived from the raw open_id. The raw open_id is
- * never persisted — only this masked form and the HMAC hash.
+ * Masked display form derived from the raw open_id. NEVER emits the raw
+ * open_id verbatim — short ids get a fixed redaction mask.
  */
 function maskedDisplayForm(openId) {
   const text = String(openId ?? '');
-  if (text.length <= 10) return text;
+  if (text.length === 0) return '***';
+  if (text.length <= 10) return `***${text.slice(-2)}`;
   return `${text.slice(0, 4)}****${text.slice(-4)}`;
 }
 
@@ -67,7 +62,7 @@ function defaultScrubber(text) {
   return String(text);
 }
 
-export function computeDecisionMetrics({ events, outboxStatus, now } = {}) {
+export function computeDecisionMetrics({ events, outboxStatus, now, corruptLinesSkipped } = {}) {
   const list = Array.isArray(events) ? events : [];
   const counts = {
     sent: 0,
@@ -79,11 +74,32 @@ export function computeDecisionMetrics({ events, outboxStatus, now } = {}) {
     invalidated: 0,
     unauthorized_attempts: 0,
   };
-  const responseSamples = [];
-  const executionSamples = [];
 
-  // Latest event per request_id (file order = chronological within a file;
-  // multi-file reads concatenate oldest-to-newest so later files win).
+  // unauthorized_attempts: TOTAL count of ALL unauthorized_attempt events
+  // (never deduped per request, never overwritten by later events).
+  let unauthorizedTotal = 0;
+
+  // eligible_resolved_set: unique request_id with decision_resolved OR
+  // decision_applied OR decision_failed (set-theoretic formula).
+  const eligible = new Set();
+  for (const event of list) {
+    if (!event || typeof event !== 'object') continue;
+    if (event.event === 'decision_resolved') eligible.add(event.request_id);
+    if (event.event === 'decision_applied' || event.event === 'decision_failed') {
+      eligible.add(event.request_id);
+    }
+  }
+
+  // counts_by_state: resolved counts unique request_ids with ANY resolved
+  // event (set-theoretic: resolved -> applied yields resolved:1, applied:1);
+  // applied/failed count unique request_ids whose LATEST event is that state.
+  const resolvedSet = new Set();
+  for (const event of list) {
+    if (!event || typeof event !== 'object') continue;
+    if (event.event === 'decision_resolved') resolvedSet.add(event.request_id);
+  }
+  counts.resolved = resolvedSet.size;
+
   const latestByRequest = new Map();
   for (const event of list) {
     if (!event || typeof event !== 'object') continue;
@@ -93,38 +109,21 @@ export function computeDecisionMetrics({ events, outboxStatus, now } = {}) {
       latestByRequest.set(id, event);
     }
   }
-
-  // eligible_resolved_set: unique request_id with decision_resolved OR a
-  // post-resolution terminal event (decision_applied | decision_failed).
-  const eligible = new Set();
-  for (const event of list) {
-    if (!event || typeof event !== 'object') continue;
-    if (event.event === 'decision_resolved') {
-      eligible.add(event.request_id);
-    }
-  }
-  for (const event of list) {
-    if (!event || typeof event !== 'object') continue;
-    if (
-      (event.event === 'decision_applied' || event.event === 'decision_failed') &&
-      event.resolved_at
-    ) {
-      eligible.add(event.request_id);
-    }
+  for (const [id, latest] of latestByRequest.entries()) {
+    if (latest.event === 'decision_sent') counts.sent += 1;
+    else if (latest.event === 'decision_applied') counts.applied += 1;
+    else if (latest.event === 'decision_failed') counts.failed += 1;
+    else if (latest.event === 'decision_expired') counts.expired += 1;
+    else if (latest.event === 'decision_cancelled') counts.cancelled += 1;
+    else if (latest.event === 'decision_invalidated') counts.invalidated += 1;
   }
 
-  let appliedCount = 0;
-  let failedCount = 0;
   for (const event of list) {
     if (!event || typeof event !== 'object') continue;
-    if (!eligible.has(event.request_id)) continue;
-    if (event.event === 'decision_resolved') continue;
-    const latest = latestByRequest.get(event.request_id);
-    if (!latest) continue;
-    if (latest.event === 'decision_applied') appliedCount += 1;
-    else if (latest.event === 'decision_failed') failedCount += 1;
+    if (event.event === 'unauthorized_attempt') unauthorizedTotal += 1;
   }
-  // Each request contributes once: count unique requests by latest outcome.
+
+  const resolvedCount = eligible.size;
   const appliedSet = new Set();
   const failedSet = new Set();
   for (const [id, latest] of latestByRequest.entries()) {
@@ -132,47 +131,37 @@ export function computeDecisionMetrics({ events, outboxStatus, now } = {}) {
     if (latest.event === 'decision_applied') appliedSet.add(id);
     else if (latest.event === 'decision_failed') failedSet.add(id);
   }
-  const appliedCountFinal = appliedSet.size;
-  const failedCountFinal = failedSet.size;
-
-  // counts_by_state (deduped per request, resolved events count once).
-  for (const [id, latest] of latestByRequest.entries()) {
-    if (latest.event === 'decision_sent') counts.sent += 1;
-    else if (latest.event === 'decision_resolved') counts.resolved += 1;
-    else if (latest.event === 'decision_applied') counts.applied += 1;
-    else if (latest.event === 'decision_failed') counts.failed += 1;
-    else if (latest.event === 'decision_expired') counts.expired += 1;
-    else if (latest.event === 'decision_cancelled') counts.cancelled += 1;
-    else if (latest.event === 'decision_invalidated') counts.invalidated += 1;
-    else if (latest.event === 'unauthorized_attempt') counts.unauthorized_attempts += 1;
-  }
-
-  for (const event of list) {
-    if (!event || typeof event !== 'object') continue;
-    if (event.event === 'unauthorized_attempt') {
-      // counted once per event (not deduped) in counts_by_state above via
-      // latest map; keep per-event tally too for the top-level field.
-    }
-  }
-
-  const resolvedCount = eligible.size;
   const closed_loop_rate =
-    resolvedCount === 0 ? null : (appliedCountFinal + failedCountFinal) / resolvedCount;
+    resolvedCount === 0 ? null : (appliedSet.size + failedSet.size) / resolvedCount;
 
+  // Latency samples: deduplicated strictly per unique request_id (or
+  // (request_id, execution_id)); never double-sampled.
+  const responseSamples = [];
+  const executionSamples = [];
+  const responseSeen = new Set();
+  const executionSeen = new Set();
   for (const event of list) {
     if (!event || typeof event !== 'object') continue;
     if (typeof event.created_at === 'string' && typeof event.resolved_at === 'string') {
       const created = Date.parse(event.created_at);
       const resolved = Date.parse(event.resolved_at);
       if (Number.isFinite(created) && Number.isFinite(resolved)) {
-        responseSamples.push(resolved - created);
+        const key = `${event.request_id ?? ''}|${event.execution_id ?? ''}`;
+        if (!responseSeen.has(key)) {
+          responseSeen.add(key);
+          responseSamples.push(resolved - created);
+        }
       }
     }
     if (typeof event.resolved_at === 'string' && typeof event.reported_at === 'string') {
       const resolved = Date.parse(event.resolved_at);
       const reported = Date.parse(event.reported_at);
       if (Number.isFinite(resolved) && Number.isFinite(reported)) {
-        executionSamples.push(reported - resolved);
+        const key = `${event.request_id ?? ''}|${event.execution_id ?? ''}`;
+        if (!executionSeen.has(key)) {
+          executionSeen.add(key);
+          executionSamples.push(reported - resolved);
+        }
       }
     }
   }
@@ -182,13 +171,6 @@ export function computeDecisionMetrics({ events, outboxStatus, now } = {}) {
     const sorted = [...samples].sort((a, b) => a - b);
     return sorted[Math.ceil(p * sorted.length) - 1];
   }
-
-  const responseSorted = responseSamples.length
-    ? [...responseSamples].sort((a, b) => a - b)
-    : [];
-  const executionSorted = executionSamples.length
-    ? [...executionSamples].sort((a, b) => a - b)
-    : [];
 
   const avgOf = (samples) =>
     samples.length === 0 ? null : samples.reduce((sum, value) => sum + value, 0) / samples.length;
@@ -226,9 +208,9 @@ export function computeDecisionMetrics({ events, outboxStatus, now } = {}) {
       compacted: outbox.compacted ?? 0,
       corrupt: outbox.corrupt ?? 0,
       backlog: (outbox.pending ?? 0) + (outbox.in_flight ?? 0),
-      corrupt_lines_skipped: outbox.corrupt_lines_skipped ?? 0,
+      corrupt_lines_skipped: corruptLinesSkipped ?? outbox.corrupt_lines_skipped ?? 0,
     },
-    unauthorized_attempts: counts.unauthorized_attempts,
+    unauthorized_attempts: unauthorizedTotal,
   };
 }
 
@@ -301,6 +283,7 @@ export function createAuditLog({
   now = () => new Date().toISOString(),
   scrubber = null,
   salt,
+  maxFileBytes = AUDIT_MAX_FILE_BYTES,
 } = {}) {
   const resolvedPath = filePath ? path.resolve(filePath) : null;
   const auditDir = resolvedPath ? path.dirname(resolvedPath) : null;
@@ -319,28 +302,37 @@ export function createAuditLog({
           if (persisted !== '') return persisted;
         }
       } catch {
-        // fall through to generation
+        // fall through to lazy generation
       }
-      const generated = `${process.pid}-${Date.now()}-${Math.random()}`;
-      try {
-        fs.mkdirSync(auditDir, { recursive: true, mode: 0o700 });
-        fs.writeFileSync(saltFile, generated, { mode: 0o600 });
-      } catch {
-        // in-memory fallback
-      }
-      return generated;
+      // B6: the salt file is created lazily on first record() — read-only
+      // --metrics must never write it.
+      return null;
     }
     return 'in-memory-salt';
   }
 
-  const saltValue = resolvedPath ? resolveSalt() : 'in-memory-salt';
+  // Lazy salt: generated once on first write (record()), never during reads.
+  let saltValue = null;
+  function salt() {
+    if (saltValue !== null) return saltValue;
+    saltValue = resolveSalt() ?? `${process.pid}-${Date.now()}-${Math.random()}`;
+    if (resolvedPath && saltValue !== null && saltValue !== 'in-memory-salt') {
+      try {
+        fs.mkdirSync(auditDir, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(path.join(auditDir, AUDIT_SALT_FILE), saltValue, { mode: 0o600 });
+      } catch {
+        // in-memory fallback
+      }
+    }
+    return saltValue;
+  }
 
   function hashActor(openId) {
-    return actorHash(openId, saltValue);
+    return actorHash(openId, salt());
   }
 
   function displayActor(openId) {
-    return displayForm(openId);
+    return maskedDisplayForm(openId);
   }
 
   function scrubValue(value) {
@@ -355,26 +347,26 @@ export function createAuditLog({
     return value;
   }
 
+  // Scrub ALL string fields (top-level AND nested), then hash/mask the raw
+  // open_id at write time — the persisted record never carries it.
   function normalizeEvent(input) {
     const event = input && typeof input === 'object' ? input : {};
     const record = {
-      event: typeof event.event === 'string' ? event.event : 'unknown',
-      event_ts: typeof event.event_ts === 'string' ? event.event_ts : clock(),
-      request_id: event.request_id ?? null,
-      subject_id: event.subject_id ?? null,
-      execution_id: event.execution_id ?? null,
-      created_at: event.created_at ?? null,
-      resolved_at: event.resolved_at ?? null,
-      reported_at: event.reported_at ?? null,
-      outcome: event.outcome ?? null,
+      event: scrubValue(event.event) || 'unknown',
+      event_ts: scrubValue(event.event_ts) || clock(),
+      request_id: scrubValue(event.request_id) ?? null,
+      subject_id: scrubValue(event.subject_id) ?? null,
+      execution_id: scrubValue(event.execution_id) ?? null,
+      created_at: scrubValue(event.created_at) ?? null,
+      resolved_at: scrubValue(event.resolved_at) ?? null,
+      reported_at: scrubValue(event.reported_at) ?? null,
+      outcome: scrubValue(event.outcome) ?? null,
       actor_hash: event.actor_hash ?? null,
       actor_open_id_display: event.actor_open_id_display ?? null,
-      kind: event.kind ?? null,
-      choice_id: event.choice_id ?? null,
+      kind: scrubValue(event.kind) ?? null,
+      choice_id: scrubValue(event.choice_id) ?? null,
       data: scrubValue(event.data ?? {}),
     };
-    // Raw open_id (actor_open_id) is hashed + masked at write time; the
-    // persisted record carries only actor_hash + actor_open_id_display.
     if (record.actor_hash === null && event.actor_open_id) {
       record.actor_hash = hashActor(event.actor_open_id);
       record.actor_open_id_display = maskedDisplayForm(event.actor_open_id);
@@ -393,14 +385,41 @@ export function createAuditLog({
   }
 
   function readLines(file) {
-    let text;
+    let fd = null;
     try {
-      text = fs.readFileSync(file, 'utf8');
+      let flags = fs.constants.O_RDONLY;
+      if (typeof fs.constants.O_NOFOLLOW === 'number') {
+        flags |= fs.constants.O_NOFOLLOW;
+      }
+      fd = fs.openSync(file, flags);
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile()) return [];
+      if (stat.size > maxFileBytes * 4) {
+        // bounded read guard: a rotated-generation file must stay readable
+        throw new AuditLogError(`Audit file ${file} exceeds read bound.`);
+      }
+      const chunks = [];
+      let total = 0;
+      while (total < stat.size) {
+        const chunk = Buffer.alloc(Math.min(64 * 1024, stat.size - total));
+        const read = fs.readSync(fd, chunk, 0, chunk.length, total);
+        if (read === 0) break;
+        chunks.push(chunk.subarray(0, read));
+        total += read;
+      }
+      return Buffer.concat(chunks).toString('utf8').split('\n');
     } catch (error) {
       if (error?.code === 'ENOENT') return [];
       throw new AuditLogError(`Unable to read audit file (${file}).`, { cause: error });
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // ignore
+        }
+      }
     }
-    return text.split('\n');
   }
 
   function parseLine(line) {
@@ -416,24 +435,80 @@ export function createAuditLog({
   }
 
   function readEvents() {
+    if (!activePath()) {
+      // In-memory mode: return recorded events.
+      return memory.slice();
+    }
     const events = [];
     let corruptLinesSkipped = 0;
     const files = [...rotatedPaths(), activePath()].filter(Boolean);
     for (const file of files) {
       const lines = readLines(file);
       for (const line of lines) {
-          const parsed = parseLine(line);
-          if (parsed === undefined) {
-            corruptLinesSkipped += 1;
-            continue;
-          }
-          if (parsed === null) continue;
-          events.push(parsed);
+        const parsed = parseLine(line);
+        if (parsed === undefined) {
+          corruptLinesSkipped += 1;
+          continue;
         }
+        if (parsed === null) continue;
+        events.push(parsed);
+      }
     }
-    const result = events.filter((event) => event && typeof event === 'object');
-    result.corrupt_lines_skipped = corruptLinesSkipped;
-    return result;
+    return events.filter((event) => event && typeof event === 'object');
+  }
+
+  function readEventsWithStats() {
+    const events = [];
+    let corruptLinesSkipped = 0;
+    const files = [...rotatedPaths(), activePath()].filter(Boolean);
+    for (const file of files) {
+      const lines = readLines(file);
+      for (const line of lines) {
+        const parsed = parseLine(line);
+        if (parsed === undefined) {
+          corruptLinesSkipped += 1;
+          continue;
+        }
+        if (parsed === null) continue;
+        events.push(parsed);
+      }
+    }
+    return {
+      events: events.filter((event) => event && typeof event === 'object'),
+      corrupt_lines_skipped: corruptLinesSkipped,
+    };
+  }
+
+  function currentFileSize() {
+    try {
+      return fs.statSync(activePath()).size;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * Bounded 3-generation rotation: when the active file would exceed
+   * maxFileBytes, promote `.1` -> `.2`, active -> `.1`, then append fresh.
+   * Single-writer: rotate before append, fsync after.
+   */
+  function rotateIfNeeded() {
+    if (currentFileSize() >= maxFileBytes) {
+      const second = `${resolvedPath}.2`;
+      const first = `${resolvedPath}.1`;
+      try {
+        if (fs.existsSync(first)) {
+          fs.renameSync(first, second);
+        }
+      } catch {
+        // best-effort rotation
+      }
+      try {
+        fs.renameSync(resolvedPath, first);
+      } catch {
+        // best-effort rotation
+      }
+    }
   }
 
   function record(input) {
@@ -442,10 +517,30 @@ export function createAuditLog({
       memory.push(normalized);
       return normalized;
     }
-    const line = `${JSON.stringify(normalized)}\n`;
+    // Ensure the audit directory exists before any write (env-provided
+    // salt skips salt-file creation but the directory must still exist).
     try {
-      fs.appendFileSync(activePath(), line, { flag: 'a' });
+      fs.mkdirSync(auditDir, { recursive: true, mode: 0o700 });
+    } catch {
+      // best-effort; append will surface real errors
+    }
+    rotateIfNeeded();
+    const line = `${JSON.stringify(normalized)}\n`;
+    let fd = null;
+    try {
+      fd = fs.openSync(activePath(), 'a');
+      fs.writeFileSync(fd, line, 'utf8');
+      fs.fsyncSync(fd);
+      fs.closeSync(fd);
+      fd = null;
     } catch (error) {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // ignore
+        }
+      }
       throw new AuditLogError(`Unable to append audit event (${activePath()}).`, {
         cause: error,
       });
@@ -458,6 +553,7 @@ export function createAuditLog({
   return {
     record,
     readEvents,
+    readEventsWithStats,
     hashActor,
     displayActor,
     get filePath() {

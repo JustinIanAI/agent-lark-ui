@@ -1,14 +1,14 @@
 # 05 — Quality & Verification Evidence
 
 - **Feature**: `reliability-audit-and-governance`
-- **Status**: Phase 0 spec-anchor evidence captured; Round 1 revision
-  evidence captured (2026-12-18) closing Codex findings BLOCK-1..6 + NB-1..3
-  at exact HEAD `e196e14c8ec9a4b14144931593785a05cedf5f3f`; Round 2 revision
-  evidence captured (2026-12-18) closing residual blockers B-01..B-06 +
-  NB-1/NB-2 at reviewed head `0288e90`; Round 3 revision evidence captured
-  (2026-12-18) closing doc-sync blockers BLOCK-A/B/C + 3 notes at reviewed
-  head `457c5a0674e3fa5bff15fb78c8313b99cae6b08a`; no implementation exists
-  yet,
+- **Status**: Phase 0 spec-anchor evidence captured. Audit chain heads:
+  Round 1 reviewed head: `e196e14` → Round 1 revision head: `0288e90`;
+  Round 2 reviewed head: `0288e90` → Round 2 revision head: `457c5a0`;
+  Round 3 reviewed head: `457c5a0` → Round 3 revision head: `0738045`;
+  Round 4 reviewed head: `0738045` → Round 4 revision head: <new_head>.
+  Round 4 revision evidence (2026-12-18) closing the last 3 exact 1-line
+  fixes (B1 evidence scope list, B2 unambiguous head labels, B3 stale
+  "9 existing tools" lines); no implementation exists yet,
   so all runtime evidence is the Phase 0 baseline verification of the
   six-file capsule against the shipped `v0.7.1` tree
 - **Branch**: `feat/v080-reliability-audit-governance-spec`
@@ -34,7 +34,7 @@ capsule:
 | **BLOCK-3** delimiter-ambiguous identity; card patches collapse | Blocker | REQ-RA-003 locks canonical JSON array tuple + SHA-256 identity (`('req:foo',null)` vs `('req','foo')` never collide); card_patch uses a separate version key `['card_patch', request_id, message_id, target_state, card_revision]` so processing/resolved/applied/failed/invalidated patches never collapse |
 | **BLOCK-4** metrics fields, dedup, percentile formula, corrupt lines, reconciliation, injection | Blocker | REQ-RA-005 locks the audit event top-level fields (`event_ts`, `request_id`, `subject_id`, `execution_id`, `created_at`, `resolved_at`, `reported_at`, `outcome`, `actor_hash`); REQ-RA-006 locks per-`request_id` terminal dedup (rate strictly in `[0,1]`), exact nearest-rank `S[Math.ceil(p*N)-1]` for p50/p95, mid-file corrupt-line skipping with `corrupt_lines_skipped`, `reconcileFromStore` from the authoritative store, and injection across ALL entrypoints (handler, `sendDecisionRequest`, `updateDecisionExecution`, `updateDecisionLifecycle`, CLI, MCP, bridge) with the `<storePath>.audit.jsonl` convention |
 | **BLOCK-5** feed guard order, burst window, atomic reservation, warnings[] | Blocker | REQ-RA-012 locks the exact decide order (priority bypass → canonical key → cooldown → burst cap → send), separate `burstWindowMs` (>= cooldownMs), priority bypass never counting against the cap, NFC + case-sensitive canonical keys, versioned-revision CAS reservation, and `FEED_SUPPRESSED`/`FEED_COALESCED` warnings integration into `src/reply.mjs` and `src/decision-send.mjs` (S2-T4) |
-| **BLOCK-6** no authorization path for template cards; supersede unspecified | Blocker | REQ-RA-011 adds the orthogonal post-compilation attach (`sendDecisionRequest`, CLI `--allowed-approvers`, MCP `send_decision_card`) with locked order compile → attach & validate → persist → render → enforce → audit, and explicit supersede semantics (omitted on a superseding card reverts to open-chat; S2-T5 tests restricted→restricted, explicit change, and revert) |
+| **BLOCK-6** no authorization path for template cards; supersede unspecified | Blocker | (superseded by Round 3 — the locked order below was corrected to compile → attach & validate → render → send to Feishu → persist → enforce → audit) REQ-RA-011 adds the orthogonal post-compilation attach (`sendDecisionRequest`, CLI `--allowed-approvers`, MCP `send_decision_card`) with locked order compile → attach & validate → persist → render → enforce → audit, and explicit supersede semantics (omitted on a superseding card reverts to open-chat; S2-T5 tests restricted→restricted, explicit change, and revert) |
 | **NB-1** traceability + doc consistency | Non-blocking | `03-tasks.md` traceability table corrected to real REQ-RA-001..014 / AC-01..AC-23 (zero phantom AC-23..AC-25 remain as IDs — AC-23 is now the real Slice 2 verification AC); Slice 2 file count in this file matches §5 reality; ADR-RA-004 no longer groups `--outbox-drain` under read-only no-ops (it writes) |
 | **NB-2** security hardening in spec | Non-blocking | `O_NOFOLLOW` + `lstatSync`/`fstatSync().isFile()` + bounded read caps specified in REQ-RA-001/005; retention & compaction policy specified (outbox 24h tombstone, audit 50 MB rotation, feed-guard revisions); `actor_hash` HMAC-SHA256 key source (`AGENT_LARK_AUDIT_SALT` or `0600` salt file) with rotation/loss behavior |
 | **NB-3** REQ-RA-008 wording | Non-blocking | Tightened to "zero HITL-store / card-patch / dedupe / webhook writes; exactly one `unauthorized_attempt` audit event append" |
@@ -107,7 +107,7 @@ node /tmp/loopx-flow-v124/lib/contract-spec.js verify \
   --contract specs/features/reliability-audit-and-governance/04-contract.md --json
 ```
 
-Observed (Round 3 revision):
+Observed (Round 4 revision):
 
 ```json
 {"ok":true,
@@ -145,18 +145,15 @@ Slice 2 (21): `src/hitl-protocol.mjs`, `src/hitl-card.mjs`,
 `test/allowed-approvers.test.mjs`, `test/authorization.test.mjs`,
 `test/feed-dedup.test.mjs`, `test/hitl-protocol.test.mjs`,
 `test/hitl-card.test.mjs`, `test/mcp-server.test.mjs`,
-`test/skill-drift.test.mjs`, `test/security-external-template.test.mjs`,
-`test/reply.test.mjs`.
+`test/skill-drift.test.mjs`, `test/reply.test.mjs`.
 
 No wildcards, no brace-expansion phantom paths, no paths outside what
 each slice will actually touch. `test/mcp-server.test.mjs` changes
 intentionally (9 → 10 tool names in Slice 2); `test/decision-send.test.mjs`,
-`test/hitl-protocol.test.mjs`, `test/skill-drift.test.mjs`,
-`test/security-external-template.test.mjs`, and `test/reply.test.mjs`
-only gain appended cases; `test/security-external-template.test.mjs`
-asserts the versions the slices must not bump.
+`test/hitl-protocol.test.mjs`, `test/skill-drift.test.mjs`, and
+`test/reply.test.mjs` only gain appended cases.
 
-## 5. Character hygiene (executed on the revised capsule, Round 2)
+## 5. Character hygiene (executed on the revised capsule, Round 4)
 
 ```
 node -e "const fs=require('node:fs');const p='specs/features/reliability-audit-and-governance/';
@@ -182,7 +179,7 @@ shasum -a 256 specs/features/reliability-audit-and-governance/04-contract.md
 Observed (Round 3 revision, recorded after the final write):
 
 ```
-ec07077afdd83cbc37841af87d8044c3cf3bef3c74aaa7659138de1fef3e6a9e
+0ddd75b0c9b290f6bec7dd539a883a373190c9309ba7c36d84408364f055c610
 ```
 
 ## 7. Phase 0 diff discipline (to be re-verified on the committed tree)

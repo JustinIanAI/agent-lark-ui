@@ -546,8 +546,11 @@ Provide `src/feed-dedup.mjs` exporting `createFeedDedup` and
 - `src/mcp-server.mjs` gains exactly one new read-only tool
   `get_decision_metrics` with `additionalProperties: false` input
   schema (`{ store_path?: string, since?: string, reconcile?: boolean }`);
-  the 9 existing tools keep names and input schemas; the tool list
-  becomes 10.
+  the 8 other existing MCP tools keep identical names and input schemas
+  (deep-equal verified), while `send_decision_card`
+  (`SEND_DECISION_CARD_SCHEMA`) adds only one backward-compatible
+  optional top-level `allowed_approvers` property with `required`
+  unchanged; the tool list becomes 10.
 - `README.md`, `docs/protocol.md`, `skills/agent-lark-ui/SKILL.md`
   (within its 35–50 line bound and existing drift-lock token set), and
   `CHANGELOG.md [Unreleased]` document the outbox flags, metrics,

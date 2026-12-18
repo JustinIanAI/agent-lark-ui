@@ -266,10 +266,13 @@ Priority bypass never produces a warning.
 
 One new read-only tool `get_decision_metrics` (`{ store_path?, since?,
 reconcile? }` input, `additionalProperties: false`) returning the
-`computeDecisionMetrics` JSON. Existing 9 tools keep names and input
-schemas. Tool count becomes 10 — the one existing test that deep-equals
-the sorted 9-name list (`test/mcp-server.test.mjs`) is updated to the
-10-name list.
+`computeDecisionMetrics` JSON. The 8 other existing MCP tools keep
+identical names and input schemas (deep-equal verified), while
+`send_decision_card` (`SEND_DECISION_CARD_SCHEMA`) adds only one
+backward-compatible optional top-level `allowed_approvers` property
+with `required` unchanged. Tool count becomes 10 — the one existing
+test that deep-equals the sorted 9-name list (`test/mcp-server.test.mjs`)
+is updated to the 10-name list.
 
 ### 3.6 Template compatibility (Slice 2, BLOCK-6 / B-06 lock)
 

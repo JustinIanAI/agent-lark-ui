@@ -97,6 +97,39 @@ and the built-in registry needed collision protection now that more names exist.
   `examples/resource-coordination-request.json`, and documented both
   templates in `README.md` / `docs/protocol.md`.
 
+### Product-level reply card output consistency (`UX-004`, PR #16)
+
+**Why.** `--format card` silently degraded to a headerless Card 2.0 reply
+when the caller supplied no `--title`, so product-level reply cards were
+inconsistent across agents and the fast-ACK callback test raced a
+load-sensitive `<200ms` wall-clock assertion that flaked under load.
+
+**What.**
+
+- `--format card` never silently degrades to a headerless card: an explicit
+  `--title` wins, a leading single-line ATX heading (`#`/`##`/`###`, outside
+  fenced code blocks) is auto-promoted into `header.title` and stripped from
+  the body, `--no-header` opts out explicitly, and otherwise the never-block
+  fallback derives a clean title from the first prose line (inline Markdown
+  stripped, list/quote markers and control chars removed, UTF-16-safe
+  truncation to ≤40 units with `…`; fenced-code first line or
+  `AGENT_LARK_DEFAULT_TITLE` / default `'通知'` otherwise) with the full body
+  intact.
+- Structured non-blocking `warnings[]` (`IMPLICIT_TITLE_FALLBACK` with
+  `message` + `suggestion`) feed upstream Agent memory and surface in
+  `buildReplyPayloads` / `deliverReply` / CLI `--json`; opt-in `--strict`
+  restores the old fail-closed `MISSING_CARD_TITLE` contract.
+- `--template` is allowed with an auto-promoted heading; an explicit
+  `--title` strips a duplicate matching leading heading (never stripping an
+  empty body); multi-chunk cards preserve the header with `(i/N)` suffixes.
+- Zero-sentinel CommonMark-aware inline Markdown scanner (`stripInlineMarkdown`)
+  with matching-length backtick code spans, full ASCII punctuation backslash
+  escapes, and Unicode-aware `_`/`__` flanking; UTF-16 surrogate-safe
+  multi-chunk title truncation never emits an unpaired surrogate.
+- `test/hitl-callback.test.mjs` de-flaked: the `<200ms` wall-clock race is
+  replaced by a deterministic callback-resolved-before-webhook-finished
+  barrier plus a full-lifetime `try/finally` gate proof.
+
 ### Release packaging and capsule archive
 
 - Archived the completed `remaining-scene-templates` spec capsule from

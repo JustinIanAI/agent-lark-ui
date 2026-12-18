@@ -60,6 +60,32 @@ export {
 export { createCardActionHandler } from './hitl-callback.mjs';
 
 export {
+  createOutboxStore,
+  OutboxStoreError,
+  OutboxStoreConflictError,
+  OUTBOX_STORE_VERSION,
+  DEFAULT_MAX_ATTEMPTS,
+  DEFAULT_LEASE_MS,
+  OUTBOX_MAX_ENTRY_BYTES,
+  OUTBOX_COMPACT_AFTER_MS,
+} from './outbox-store.mjs';
+
+export {
+  createOutboxWorker,
+  OutboxWorkerError,
+} from './outbox-worker.mjs';
+
+export {
+  createAuditLog,
+  computeDecisionMetrics,
+  reconcileFromStore,
+  AuditLogError,
+  AUDIT_MAX_FILE_BYTES,
+  AUDIT_SALT_FILE,
+  AUDIT_EVENT_KINDS,
+} from './audit-metrics.mjs';
+
+export {
   BLOCK_TYPES,
   CALLOUT_TONES,
   MAX_BLOCK_DEPTH,

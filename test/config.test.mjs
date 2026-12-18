@@ -578,3 +578,46 @@ test('WEBHOOK_MAX_RETRIES rejects invalid, negative, excessive and whitespace-pa
     3,
   );
 });
+
+test('S1-T5: outboxPath / auditPath are strictly opt-in and default to null', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(dir, BASE_ENV);
+
+  // Unset: both are null (zero new disk files).
+  const defaults = loadConfig({ env: {}, envFile });
+  assert.equal(defaults.outboxPath, null);
+  assert.equal(defaults.auditPath, null);
+  assert.equal(describeConfig(defaults).outbox_store, '(disabled)');
+  assert.equal(describeConfig(defaults).audit_log, '(disabled)');
+
+  // AGENT_OUTBOX_PATH / AGENT_LARK_AUDIT_PATH set the paths.
+  const custom = loadConfig({
+    env: {
+      AGENT_OUTBOX_PATH: path.join(dir, 'outbox.json'),
+      AGENT_LARK_AUDIT_PATH: path.join(dir, 'audit.jsonl'),
+    },
+    envFile,
+  });
+  assert.equal(custom.outboxPath, path.join(dir, 'outbox.json'));
+  assert.equal(custom.auditPath, path.join(dir, 'audit.jsonl'));
+
+  // Legacy FEISHU_* names also work.
+  const legacy = loadConfig({
+    env: {
+      FEISHU_OUTBOX_PATH: path.join(dir, 'legacy-outbox.json'),
+      FEISHU_AUDIT_PATH: path.join(dir, 'legacy-audit.jsonl'),
+    },
+    envFile,
+  });
+  assert.equal(legacy.outboxPath, path.join(dir, 'legacy-outbox.json'));
+  assert.equal(legacy.auditPath, path.join(dir, 'legacy-audit.jsonl'));
+
+  // Env file values also work.
+  const fromFile = writeEnv(
+    dir,
+    `${BASE_ENV}AGENT_OUTBOX_PATH=${path.join(dir, 'file-outbox.json')}\nAGENT_LARK_AUDIT_PATH=${path.join(dir, 'file-audit.jsonl')}\n`,
+  );
+  const fileConfig = loadConfig({ env: {}, envFile: fromFile });
+  assert.equal(fileConfig.outboxPath, path.join(dir, 'file-outbox.json'));
+  assert.equal(fileConfig.auditPath, path.join(dir, 'file-audit.jsonl'));
+});

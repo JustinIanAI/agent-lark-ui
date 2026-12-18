@@ -1,0 +1,344 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { createCardActionHandler } from '../src/hitl-callback.mjs';
+import { HitlRequestStore } from '../src/hitl-store.mjs';
+import { createOutboxStore } from '../src/outbox-store.mjs';
+import { createAuditLog } from '../src/audit-metrics.mjs';
+
+const NOW_ISO = '2026-12-18T00:00:00.000Z';
+
+function tmpDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-int-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function makeConfig() {
+  return {
+    allowedSenderOpenIds: ['ou_user'],
+    targetLabel: 'Agent',
+  };
+}
+
+function makeStore(t, dir) {
+  return new HitlRequestStore({
+    filePath: path.join(dir, 'hitl.json'),
+    now: () => NOW_ISO,
+  });
+}
+
+function makeEvent({ requestId = 'req_1', choiceId = 'approve', operatorOpenId = 'ou_user', subjectRevision = 'rev1' } = {}) {
+  return {
+    event_id: 'evt_1',
+    operator: { open_id: operatorOpenId },
+    action: {
+      value: {
+        protocol: 'agent_hitl_v1',
+        request_id: requestId,
+        choice_id: choiceId,
+        subject_revision: subjectRevision,
+      },
+    },
+    context: { open_message_id: 'om_1', open_chat_id: 'oc_1' },
+  };
+}
+
+function registerRequest(store, requestId = 'req_1') {
+  store.registerAndSupersede({
+    request_id: requestId,
+    source_bot: 'router',
+    kind: 'approval',
+    title: 'Test',
+    summary: 'Integration test',
+    options: [
+      { id: 'approve', label: 'Approve' },
+      { id: 'reject', label: 'Reject' },
+    ],
+    subject_id: 'release:proj@v1',
+    subject_revision: 'rev1',
+  }, {
+    message_id: 'om_1',
+    chat_id: 'oc_1',
+    created_at: NOW_ISO,
+  });
+}
+
+test('S1-T5: createCardActionHandler WITHOUT outboxStore/auditLog — backward compat (zero outbox files)', async (t) => {
+  const dir = tmpDir(t);
+  const store = makeStore(t, dir);
+  registerRequest(store);
+
+  const handler = createCardActionHandler({
+    config: makeConfig(),
+    hitlStore: store,
+    forwardToWebhook: async () => ({ ok: false, error: 'webhook down' }),
+    patchCard: async () => {},
+    now: () => NOW_ISO,
+  });
+
+  const result = await handler(makeEvent());
+  assert.equal(result.toast.type, 'info');
+
+  // The request rolled back to pending (unchanged behavior).
+  const record = store.get('req_1');
+  assert.equal(record.status, 'pending');
+
+  // ZERO outbox files created — backward compatibility lock.
+  const outboxDir = path.join(dir, 'hitl.json.outbox.d');
+  assert.equal(fs.existsSync(outboxDir), false);
+});
+
+test('S1-T5: WITH outboxStore — failing webhook enqueues kind:webhook; drainAll delivers', async (t) => {
+  const dir = tmpDir(t);
+  const store = makeStore(t, dir);
+  registerRequest(store);
+
+  const outboxPath = path.join(dir, 'outbox.json');
+  const outboxStore = createOutboxStore({ filePath: outboxPath, now: () => NOW_ISO });
+  let deliverCalls = 0;
+  const handler = createCardActionHandler({
+    config: makeConfig(),
+    hitlStore: store,
+    forwardToWebhook: async () => ({ ok: false, error: 'webhook down' }),
+    patchCard: async () => {},
+    now: () => NOW_ISO,
+    outboxStore,
+  });
+
+  await handler(makeEvent());
+
+  // Request still rolled back to pending.
+  assert.equal(store.get('req_1').status, 'pending');
+
+  // Outbox has one webhook entry.
+  const status = outboxStore.status();
+  assert.equal(status.pending, 1);
+
+  // drainAll with a succeeding deliver marks it delivered.
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const worker = createOutboxWorker({
+    store: outboxStore,
+    deliver: async () => { deliverCalls += 1; return { ok: true }; },
+    now: () => NOW_ISO,
+  });
+  const summary = await worker.drainAll();
+  assert.equal(summary.delivered, 1);
+  assert.equal(deliverCalls, 1);
+  assert.equal(outboxStore.status().delivered, 1);
+});
+
+test('S1-T5: failing patchCard with outboxStore enqueues kind:card_patch', async (t) => {
+  const dir = tmpDir(t);
+  const store = makeStore(t, dir);
+  registerRequest(store);
+
+  const outboxPath = path.join(dir, 'outbox.json');
+  const outboxStore = createOutboxStore({ filePath: outboxPath, now: () => NOW_ISO });
+
+  // patchCard that always fails.
+  const patchCalls = [];
+  const handler = createCardActionHandler({
+    config: makeConfig(),
+    hitlStore: store,
+    forwardToWebhook: async () => ({ ok: true }),
+    patchCard: async ({ messageId, card }) => {
+      patchCalls.push({ messageId, card });
+      throw new Error('patch API down');
+    },
+    now: () => NOW_ISO,
+    outboxStore,
+  });
+
+  // First click resolves the decision (webhook succeeds, patch fails).
+  const result = await handler(makeEvent());
+  assert.equal(result.toast.type, 'info');
+
+  // The resolved decision should be in the store.
+  assert.equal(store.get('req_1').status, 'resolved');
+
+  // The outbox should have a card_patch entry for the failed patch.
+  assert.ok(patchCalls.length >= 1, 'expected at least one patch call');
+  const entries = outboxStore.list();
+  assert.ok(entries.length >= 1, `expected outbox entries, got ${entries.length}`);
+  const patchEntry = entries.find((e) => e.kind === 'card_patch');
+  assert.ok(patchEntry, 'expected a card_patch entry');
+  assert.equal(patchEntry.payload.messageId, 'om_1');
+  assert.equal(patchEntry.payload.targetState, 'resolved');
+});
+
+test('S1-T5: WITH auditLog — resolved decision emits decision_resolved', async (t) => {
+  const dir = tmpDir(t);
+  const store = makeStore(t, dir);
+  registerRequest(store);
+
+  const auditPath = path.join(dir, 'audit.jsonl');
+  const auditLog = createAuditLog({ filePath: auditPath, now: () => NOW_ISO });
+
+  const handler = createCardActionHandler({
+    config: makeConfig(),
+    hitlStore: store,
+    forwardToWebhook: async () => ({ ok: true }),
+    patchCard: async () => {},
+    now: () => NOW_ISO,
+    auditLog,
+  });
+
+  await handler(makeEvent());
+
+  const events = auditLog.readEvents();
+  assert.ok(events.length >= 1);
+  const resolved = events.find((e) => e.event === 'decision_resolved');
+  assert.ok(resolved, 'expected a decision_resolved event');
+  assert.equal(resolved.request_id, 'req_1');
+  assert.equal(resolved.outcome, 'resolved');
+  assert.ok(resolved.actor_hash);
+  assert.match(resolved.actor_hash, /^[0-9a-f]{64}$/);
+});
+
+test('S1-T5: CLI --outbox-status prints store counts as JSON, exit 0, zero writes', async (t) => {
+  const { main } = await import('../src/decision-send.mjs');
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'hitl.json');
+  const outboxPath = storePath.replace(/\.json$/, '.outbox.json');
+
+  // Seed the outbox with one pending entry.
+  const outboxStore = createOutboxStore({ filePath: outboxPath, now: () => NOW_ISO });
+  outboxStore.enqueueUnique('webhook', { request_id: 'req_cli', execution_id: null });
+
+  const stdout = [];
+  const code = await main(['--outbox-status', '--store', storePath, '--json'], {
+    stdout: { write: (s) => stdout.push(s) },
+    stderr: { write: () => {} },
+  });
+  assert.equal(code, 0);
+  const parsed = JSON.parse(stdout.join(''));
+  assert.equal(parsed.pending, 1);
+});
+
+test('S1-T5: CLI --metrics prints computeDecisionMetrics JSON, exit 0', async (t) => {
+  const { main } = await import('../src/decision-send.mjs');
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'hitl.json');
+  const auditPath = path.join(dir, 'audit.jsonl');
+
+  // Seed audit with one resolved event.
+  const auditLog = createAuditLog({ filePath: auditPath, now: () => NOW_ISO });
+  auditLog.record({
+    event: 'decision_resolved',
+    event_ts: NOW_ISO,
+    request_id: 'req_m',
+    subject_id: null,
+    execution_id: null,
+    created_at: '2026-12-17T00:00:00.000Z',
+    resolved_at: NOW_ISO,
+    reported_at: null,
+    outcome: 'resolved',
+    actor_open_id: 'ou_user',
+    kind: 'approval',
+    choice_id: 'approve',
+    data: {},
+  });
+
+  const stdout = [];
+  const code = await main(['--metrics', '--store', storePath, '--audit-path', auditPath, '--json'], {
+    stdout: { write: (s) => stdout.push(s) },
+    stderr: { write: () => {} },
+  });
+  assert.equal(code, 0);
+  const metrics = JSON.parse(stdout.join(''));
+  assert.equal(metrics.counts_by_state.resolved, 1);
+  assert.equal(metrics.closed_loop_rate, 0);
+});
+
+test('S1-T5: CLI flag exclusions — --outbox-status with --request throws UsageError', async (t) => {
+  const { parseDecisionSendArgs, UsageError } = await import('../src/decision-send.mjs');
+  assert.throws(
+    () => parseDecisionSendArgs(['--outbox-status', '--request', '/tmp/decision.json']),
+    (error) => error instanceof UsageError,
+  );
+  assert.throws(
+    () => parseDecisionSendArgs(['--metrics', '--status', 'req_1']),
+    (error) => error instanceof UsageError,
+  );
+  assert.throws(
+    () => parseDecisionSendArgs(['--outbox-drain', '--apply', 'req_1']),
+    (error) => error instanceof UsageError,
+  );
+});
+
+test('S1-T5: --dry-run never constructs outbox/audit stores', async (t) => {
+  const { main } = await import('../src/decision-send.mjs');
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'hitl.json');
+  const requestPath = path.join(dir, 'request.json');
+  fs.writeFileSync(requestPath, JSON.stringify({
+    request_id: 'req_dry',
+    source_bot: 'router',
+    kind: 'approval',
+    title: 'Dry',
+    summary: 'dry-run test',
+    options: [
+      { id: 'approve', label: 'Approve' },
+      { id: 'reject', label: 'Reject' },
+    ],
+  }), 'utf8');
+
+  const stdout = [];
+  const code = await main([
+    '--request', requestPath,
+    '--dry-run',
+    '--json',
+    '--store', storePath,
+  ], {
+    stdout: { write: (s) => stdout.push(s) },
+    stderr: { write: () => {} },
+  });
+  assert.equal(code, 0);
+  // Zero outbox/audit files created.
+  assert.equal(fs.existsSync(storePath.replace(/\.json$/, '.outbox.json')), false);
+});
+
+test('S1-T5: --metrics --reconcile reconciles from the store (the only write)', async (t) => {
+  const { main } = await import('../src/decision-send.mjs');
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'hitl.json');
+  const auditPath = path.join(dir, 'audit.jsonl');
+
+  // Seed the store with a resolved decision (no audit events yet).
+  const store = new HitlRequestStore({ filePath: storePath, now: () => NOW_ISO });
+  store.registerAndSupersede({
+    request_id: 'req_rec',
+    source_bot: 'router',
+    kind: 'approval',
+    title: 'Reconcile',
+    summary: 'Backfill',
+    options: [{ id: 'approve', label: 'Approve' }],
+  }, { message_id: 'om_1', chat_id: 'oc_1', created_at: NOW_ISO });
+  store.beginProcessing('req_rec', { choice_id: 'approve' });
+  store.commitResolved('req_rec', {
+    choice_id: 'approve',
+    choice_label: 'Approve',
+    operator_id: 'ou_user',
+    resolved_at: NOW_ISO,
+    event_id: 'ev_1',
+  }, { lease_id: store.get('req_rec').processing.lease_id });
+
+  const stdout = [];
+  const code = await main(['--metrics', '--reconcile', '--store', storePath, '--audit-path', auditPath, '--json'], {
+    stdout: { write: (s) => stdout.push(s) },
+    stderr: { write: () => {} },
+  });
+  assert.equal(code, 0);
+  const metrics = JSON.parse(stdout.join(''));
+  assert.equal(metrics.counts_by_state.resolved, 1);
+
+  // The audit file now has the backfilled event.
+  const auditLog = createAuditLog({ filePath: auditPath, now: () => NOW_ISO });
+  const events = auditLog.readEvents();
+  assert.ok(events.length >= 1);
+  assert.ok(events.some((e) => e.event === 'decision_resolved'));
+});

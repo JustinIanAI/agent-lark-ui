@@ -15,6 +15,8 @@
 import { DedupeCache } from './dedupe.mjs';
 import { createCardActionHandler } from './hitl-callback.mjs';
 import { HitlRequestStore } from './hitl-store.mjs';
+import { createAuditLog } from './audit-metrics.mjs';
+import { createOutboxStore } from './outbox-store.mjs';
 import { downloadMessageImage } from './media.mjs';
 import { extractMessageText, hasBotMention } from './messages.mjs';
 import { addMessageReaction } from './reactions.mjs';
@@ -310,6 +312,15 @@ export async function startBridge({
     filePath: config.hitlStorePath ?? null,
   });
 
+  // v0.8.0: optional outbox + audit log. Strictly opt-in via config keys.
+  // Unset means null — zero new disk files are created.
+  const outboxStore = config.outboxPath
+    ? createOutboxStore({ filePath: config.outboxPath })
+    : null;
+  const auditLog = config.auditPath
+    ? createAuditLog({ filePath: config.auditPath })
+    : null;
+
   const forwardCardAction = async (payload, context = {}) => {
     const fallbackIdempotencyKey =
       typeof payload?.request_id === 'string' && payload.request_id
@@ -361,6 +372,8 @@ export async function startBridge({
     forwardToWebhook: forwardCardAction,
     patchCard,
     logger,
+    outboxStore,
+    auditLog,
   });
 
   const eventDispatcher = new sdk.EventDispatcher({
@@ -404,5 +417,5 @@ export async function startBridge({
 
   await wsClient.start({ eventDispatcher });
 
-  return { wsClient, client, handler, hitlStore, cardActionHandler };
+  return { wsClient, client, handler, hitlStore, cardActionHandler, outboxStore, auditLog };
 }

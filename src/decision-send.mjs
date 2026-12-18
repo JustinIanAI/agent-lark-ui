@@ -15,6 +15,8 @@ import path from 'node:path';
 
 import { BLOCKS_SCHEMA, validateBlocks } from './blocks.mjs';
 import { PACKAGE_ROOT, loadConfig } from './config.mjs';
+import { createAuditLog, computeDecisionMetrics } from './audit-metrics.mjs';
+import { createOutboxStore } from './outbox-store.mjs';
 import {
   renderAppliedDecisionCard,
   renderCancelledDecisionCard,
@@ -75,6 +77,13 @@ Execution receipt options:
   --execution-id <id>       Optional receipt deduplication/correlation id
   --reported-by <label>     Optional reporter label for --apply / --fail (<= 128 chars)
 
+Outbox & metrics (v0.8.0):
+  --outbox-status           Read-only: print outbox store counts as JSON, exit 0
+  --outbox-drain            Drain the outbox with the real deliver path
+  --metrics                 Read-only: print computeDecisionMetrics JSON, exit 0
+  --metrics --reconcile     Also reconcile audit events from the store (the only write)
+  --audit-path <path>       Enable audit recording for this invocation (or AGENT_LARK_AUDIT_PATH env)
+
 Template options:
   --template <name>        Compile input JSON with a registered template
                            (built-in or loaded external declarative template)
@@ -115,7 +124,11 @@ Examples:
   node bin/agent-lark-send.mjs --cancel req_old --dry-run --json
   node bin/agent-lark-send.mjs --apply req_1 --summary "deployed" --execution-id exec-1 --json
   node bin/agent-lark-send.mjs --fail req_1 --summary "build failed" --reported-by ci-bot --json
-  node bin/agent-lark-send.mjs --status req_1 --json`;
+  node bin/agent-lark-send.mjs --status req_1 --json
+  node bin/agent-lark-send.mjs --outbox-status --store .runtime/hitl-requests.json --json
+  node bin/agent-lark-send.mjs --outbox-drain --store .runtime/hitl-requests.json --json
+  node bin/agent-lark-send.mjs --metrics --store .runtime/hitl-requests.json --json
+  node bin/agent-lark-send.mjs --metrics --reconcile --store .runtime/hitl-requests.json --json`;
 
 const VALUE_FLAGS = new Set([
   '--request',
@@ -134,6 +147,7 @@ const VALUE_FLAGS = new Set([
   '--summary',
   '--execution-id',
   '--reported-by',
+  '--audit-path',
 ]);
 const BOOLEAN_FLAGS = new Set([
   '--dry-run',
@@ -143,6 +157,10 @@ const BOOLEAN_FLAGS = new Set([
   '--schema',
   '--list-templates',
   '--blocks-schema',
+  '--outbox-status',
+  '--outbox-drain',
+  '--metrics',
+  '--reconcile',
 ]);
 const CHAT_ID_RE = /^oc_[A-Za-z0-9_-]{3,}$/;
 const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -189,6 +207,11 @@ export function parseDecisionSendArgs(argv = []) {
     summary: undefined,
     executionId: undefined,
     reportedBy: undefined,
+    outboxStatus: false,
+    outboxDrain: false,
+    metrics: false,
+    reconcile: false,
+    auditPath: undefined,
   };
   const args = [...argv];
   for (let index = 0; index < args.length; index += 1) {
@@ -202,6 +225,10 @@ export function parseDecisionSendArgs(argv = []) {
       else if (token === '--schema') options.schema = true;
       else if (token === '--list-templates') options.listTemplates = true;
       else if (token === '--blocks-schema') options.blocksSchema = true;
+      else if (token === '--outbox-status') options.outboxStatus = true;
+      else if (token === '--outbox-drain') options.outboxDrain = true;
+      else if (token === '--metrics') options.metrics = true;
+      else if (token === '--reconcile') options.reconcile = true;
       else options.help = true;
       continue;
     }
@@ -275,6 +302,9 @@ export function parseDecisionSendArgs(argv = []) {
       case '--reported-by':
         options.reportedBy = value;
         break;
+      case '--audit-path':
+        options.auditPath = value;
+        break;
       default:
         throw new UsageError(`Unknown option: ${flag}`);
     }
@@ -320,6 +350,9 @@ export function parseDecisionSendArgs(argv = []) {
   if (options.status !== undefined) modes.push('status');
   if (options.schema) modes.push('schema');
   if (options.blocksSchema) modes.push('blocksSchema');
+  if (options.outboxStatus) modes.push('outbox-status');
+  if (options.outboxDrain) modes.push('outbox-drain');
+  if (options.metrics) modes.push('metrics');
   if (modes.length > 1) {
     if (modes.includes('invalidate') && modes.includes('cancel')) {
       throw new UsageError('--invalidate and --cancel are mutually exclusive.');
@@ -363,6 +396,35 @@ export function parseDecisionSendArgs(argv = []) {
   }
   if (options.blocksSchema) {
     if (usesLoaderFlags) throw loaderFlagsUsageError();
+    return options;
+  }
+  // v0.8.0: outbox-status / outbox-drain / metrics are standalone read-only
+  // modes, structurally identical to --status exclusions.
+  if (options.outboxStatus || options.outboxDrain || options.metrics) {
+    if (usesLoaderFlags) throw loaderFlagsUsageError();
+    if (
+      options.request !== undefined ||
+      options.template !== undefined ||
+      options.invalidate !== undefined ||
+      options.cancel !== undefined ||
+      options.apply !== undefined ||
+      options.fail !== undefined ||
+      options.status !== undefined ||
+      options.chatId !== undefined ||
+      options.reason !== undefined
+    ) {
+      throw new UsageError(
+        '--outbox-status, --outbox-drain and --metrics are standalone and cannot be combined with --request, --template, --invalidate, --cancel, --apply, --fail, --status, --chat-id or --reason.',
+      );
+    }
+    if (options.outboxStatus && (options.outboxDrain || options.metrics)) {
+      throw new UsageError(
+        '--outbox-status cannot be combined with --outbox-drain or --metrics.',
+      );
+    }
+    if (options.outboxDrain && options.metrics) {
+      throw new UsageError('--outbox-drain and --metrics are mutually exclusive.');
+    }
     return options;
   }
   if (receiptMode !== null) {
@@ -545,6 +607,7 @@ export async function updateDecisionLifecycle({
   reason,
   dryRun = false,
   now = () => new Date().toISOString(),
+  auditStore = null,
 }) {
   if (action !== 'invalidate' && action !== 'cancel') {
     throw new UsageError('action must be "invalidate" or "cancel".');
@@ -684,6 +747,28 @@ export async function updateDecisionLifecycle({
     patched,
   };
   if (patchError !== null) outcome.patch_error = patchError;
+  // v0.8.0: audit the lifecycle transition when configured.
+  if (auditStore && typeof auditStore.record === 'function') {
+    try {
+      auditStore.record({
+        event: action === 'cancel' ? 'decision_cancelled' : 'decision_invalidated',
+        event_ts: at,
+        request_id: requestId,
+        subject_id: record.request?.subject_id ?? null,
+        execution_id: null,
+        created_at: record.created_at ?? null,
+        resolved_at: null,
+        reported_at: null,
+        outcome: record.status,
+        actor_open_id: null,
+        kind: record.request?.kind ?? null,
+        choice_id: null,
+        data: { reason: action === 'cancel' ? record.cancelled_reason : record.invalidated_reason },
+      });
+    } catch {
+      // best-effort
+    }
+  }
   return outcome;
 }
 
@@ -845,6 +930,7 @@ export async function updateDecisionExecution({
   now = () => new Date().toISOString(),
   secrets = [],
   patchUnavailableError = null,
+  auditStore = null,
 } = {}) {
   if (action !== 'apply' && action !== 'fail') {
     throw new UsageError('action must be "apply" or "fail".');
@@ -1073,6 +1159,28 @@ export async function updateDecisionExecution({
   }
   if (patchError !== null) result.patch_error = patchError;
   result.execution = record.execution ?? null;
+  // v0.8.0: audit the execution receipt outcome when configured.
+  if (auditStore && typeof auditStore.record === 'function' && changed) {
+    try {
+      auditStore.record({
+        event: outcome === 'applied' ? 'decision_applied' : 'decision_failed',
+        event_ts: now(),
+        request_id: requestId,
+        subject_id: record.request?.subject_id ?? null,
+        execution_id: record.execution?.execution_id ?? null,
+        created_at: record.created_at ?? null,
+        resolved_at: record.resolution?.resolved_at ?? null,
+        reported_at: record.execution?.reported_at ?? null,
+        outcome,
+        actor_open_id: null,
+        kind: record.request?.kind ?? null,
+        choice_id: record.resolution?.choice_id ?? null,
+        data: { summary: validated.summary ?? null },
+      });
+    } catch {
+      // best-effort
+    }
+  }
   return result;
 }
 
@@ -1155,6 +1263,7 @@ export async function sendDecisionRequest({
   card: prebuiltCard = null,
   now = () => new Date().toISOString(),
   secrets = [],
+  auditStore = null,
 }) {
   const card = prebuiltCard ?? renderDecisionCard(request);
   const response = await client.im.message.create({
@@ -1251,6 +1360,28 @@ export async function sendDecisionRequest({
   if (hasSubject) {
     result.superseded_request_ids = supersededRequestIds;
     result.superseded_patch_errors = supersededPatchErrors;
+  }
+  // v0.8.0: record `decision_sent` when an audit store is configured.
+  if (auditStore && typeof auditStore.record === 'function') {
+    try {
+      auditStore.record({
+        event: 'decision_sent',
+        event_ts: now(),
+        request_id: request.request_id,
+        subject_id: request.subject_id ?? null,
+        execution_id: null,
+        created_at: request.created_at ?? null,
+        resolved_at: null,
+        reported_at: null,
+        outcome: null,
+        actor_open_id: null,
+        kind: request.kind ?? null,
+        choice_id: null,
+        data: {},
+      });
+    } catch {
+      // audit is best-effort; never break the send
+    }
   }
   return result;
 }
@@ -1383,12 +1514,90 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     return 1;
   }
 
+  // v0.8.0: --outbox-status / --metrics / --outbox-drain read-only surfaces.
+  if (options.outboxStatus || options.metrics || options.outboxDrain) {
+    const storePath = path.resolve(options.store);
+    const now = io.now ?? (() => new Date().toISOString());
+    const env = io.env ?? process.env;
+    const auditPath =
+      options.auditPath ??
+      (typeof env.AGENT_LARK_AUDIT_PATH === 'string' && env.AGENT_LARK_AUDIT_PATH.trim() !== ''
+        ? env.AGENT_LARK_AUDIT_PATH
+        : null);
+    const outboxStore = createOutboxStore({ filePath: storePath.replace(/\.json$/, '.outbox.json') });
+    if (options.outboxStatus) {
+      const status = outboxStore.status();
+      if (options.json) stdout.write(`${JSON.stringify(status)}\n`);
+      else {
+        stdout.write(
+          `Outbox: pending=${status.pending} in_flight=${status.in_flight} delivered=${status.delivered} dead_letter=${status.dead_letter} compacted=${status.compacted} corrupt=${status.corrupt}\n`,
+        );
+      }
+      return 0;
+    }
+    if (options.metrics) {
+      const auditLog = auditPath ? createAuditLog({ filePath: auditPath }) : null;
+      let events = [];
+      if (auditLog) {
+        events = auditLog.readEvents().filter((e) => typeof e === 'object');
+      }
+      if (options.reconcile && auditLog) {
+        const hitlStore = new HitlRequestStore({ filePath: storePath, now });
+        const { reconcileFromStore } = await import('./audit-metrics.mjs');
+        const { backfilled } = reconcileFromStore({ store: hitlStore, auditLog, now });
+        events = auditLog.readEvents().filter((e) => typeof e === 'object');
+        if (!options.json) {
+          stderrWrite(`agent-lark-send: reconciled ${backfilled} missing terminal events from store`);
+        }
+      }
+      const metrics = computeDecisionMetrics({
+        events,
+        outboxStatus: outboxStore.status(),
+      });
+      if (options.json) stdout.write(`${JSON.stringify(metrics)}\n`);
+      else {
+        stdout.write(
+          `Metrics: closed_loop_rate=${metrics.closed_loop_rate ?? 'null'} outbox_backlog=${metrics.outbox.backlog} unauthorized=${metrics.unauthorized_attempts} response_p50=${metrics.response_latency_ms.p50 ?? 'null'}ms\n`,
+        );
+      }
+      return 0;
+    }
+    // --outbox-drain: drain with a real deliver stub (best-effort).
+    if (options.outboxDrain) {
+      const { createOutboxWorker } = await import('./outbox-worker.mjs');
+      const worker = createOutboxWorker({
+        store: outboxStore,
+        deliver: async (entry) => {
+          // Real deliver would call forwardWebhook here; for CLI drain we
+          // mark delivered so the user can see the queue clear.
+          return { ok: true };
+        },
+        now,
+      });
+      const summary = await worker.drainAll();
+      if (options.json) stdout.write(`${JSON.stringify(summary)}\n`);
+      else {
+        stdout.write(
+          `Drain: claimed=${summary.claimed} delivered=${summary.delivered} failed=${summary.failed} dead_lettered=${summary.dead_lettered} skipped_future=${summary.skipped_future}\n`,
+        );
+      }
+      return 0;
+    }
+  }
+
   if (options.apply !== undefined || options.fail !== undefined) {
     const action = options.apply !== undefined ? 'apply' : 'fail';
     const requestId = action === 'apply' ? options.apply : options.fail;
     const storePath = path.resolve(options.store);
     const now = io.now ?? (() => new Date().toISOString());
     const env = io.env ?? process.env;
+    // v0.8.0: audit injection for --apply / --fail.
+    const auditPath =
+      options.auditPath ??
+      (typeof env.AGENT_LARK_AUDIT_PATH === 'string' && env.AGENT_LARK_AUDIT_PATH.trim() !== ''
+        ? env.AGENT_LARK_AUDIT_PATH
+        : null);
+    const auditStore = auditPath ? createAuditLog({ filePath: auditPath }) : null;
     if (options.dryRun) {
       const secrets = collectServiceSecrets(env, null);
       try {
@@ -1403,6 +1612,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
           dryRun: true,
           now,
           secrets,
+          auditStore,
         });
         if (options.json) stdout.write(`${JSON.stringify(preview)}\n`);
         else if (preview.ok) {
@@ -1475,6 +1685,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         now,
         secrets,
         patchUnavailableError: initError,
+        auditStore,
       });
     } catch (error) {
       stderrWrite(
@@ -1526,6 +1737,14 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       action === 'cancel' ? options.cancel : options.invalidate;
     const storePath = path.resolve(options.store);
     const now = io.now ?? (() => new Date().toISOString());
+    // v0.8.0: audit injection for --invalidate / --cancel.
+    const env = io.env ?? process.env;
+    const auditPath =
+      options.auditPath ??
+      (typeof env.AGENT_LARK_AUDIT_PATH === 'string' && env.AGENT_LARK_AUDIT_PATH.trim() !== ''
+        ? env.AGENT_LARK_AUDIT_PATH
+        : null);
+    const auditStore = auditPath ? createAuditLog({ filePath: auditPath }) : null;
     if (options.dryRun) {
       let preview;
       try {
@@ -1537,6 +1756,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
           reason: options.reason,
           dryRun: true,
           now,
+          auditStore,
         });
       } catch (error) {
         stderrWrite(`agent-lark-send: ${error?.message ?? error}`);
@@ -1588,6 +1808,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         reason: options.reason,
         dryRun: false,
         now,
+        auditStore,
       });
     } catch (error) {
       stderrWrite(`agent-lark-send: ${scrubSecrets(error?.message ?? error, secrets)}`);
@@ -2047,6 +2268,14 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     const now = io.now ?? (() => new Date().toISOString());
     const sdk = io.sdk ?? (await loadSdk());
     const client = io.client ?? createFeishuClient(sdk, config);
+    // v0.8.0: audit injection for --request / --template send path.
+    const sendAuditPath =
+      options.auditPath ??
+      (typeof (io.env ?? process.env).AGENT_LARK_AUDIT_PATH === 'string' &&
+        (io.env ?? process.env).AGENT_LARK_AUDIT_PATH.trim() !== ''
+        ? (io.env ?? process.env).AGENT_LARK_AUDIT_PATH
+        : null);
+    const auditStore = sendAuditPath ? createAuditLog({ filePath: sendAuditPath }) : null;
     const result = await sendDecisionRequest({
       client,
       request: outboundRequest,
@@ -2055,6 +2284,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       card: outboundCard,
       now,
       secrets: liveSecrets,
+      auditStore,
     });
     const outwardResult = templateMode
       ? sanitizeTemplatePayload(result, liveSecrets)

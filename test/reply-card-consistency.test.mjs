@@ -1121,3 +1121,124 @@ test('R5 NB-1: process env overrides --env-file for the fallback title', () => {
     fs.rmSync(envFile, { force: true });
   }
 });
+
+// --- Round 6: default .env / AGENT_ENV_FILE lookup + REPLY_USAGE warnings[]
+
+test('R6: AGENT_ENV_FILE drives the fallback default title (buildReplyPayloads)', () => {
+  const envFile = path.join(
+    fs.realpathSync(os.tmpdir()),
+    `agent-lark-reply-r6-agent-env-file-${process.pid}.env`,
+  );
+  fs.writeFileSync(envFile, 'AGENT_LARK_DEFAULT_TITLE=环境文件标题\n');
+  try {
+    const payloads = buildReplyPayloads({
+      text: '```js\ncode\n```\n\nbody',
+      format: 'card',
+      env: {},
+    });
+    // Without AGENT_ENV_FILE wiring this yields 通知.
+    assert.equal(
+      JSON.parse(payloads[0].content).header.title.content,
+      '通知',
+    );
+
+    const withFile = buildReplyPayloads({
+      text: '```js\ncode\n```\n\nbody',
+      format: 'card',
+      env: { AGENT_ENV_FILE: envFile },
+    });
+    assert.equal(
+      JSON.parse(withFile[0].content).header.title.content,
+      '环境文件标题',
+    );
+  } finally {
+    fs.rmSync(envFile, { force: true });
+  }
+});
+
+test('R6: AGENT_ENV_FILE drives the fallback default title via main() live delivery', async () => {
+  const envFile = path.join(
+    fs.realpathSync(os.tmpdir()),
+    `agent-lark-reply-r6-agent-env-file-main-${process.pid}.env`,
+  );
+  fs.writeFileSync(envFile, 'AGENT_LARK_DEFAULT_TITLE=部署通知\n');
+  try {
+    const { client, calls } = mockClient();
+    const out = capture();
+    const code = await main(
+      [
+        '--message-id', 'om_target',
+        '--text', '```js\nconst x = 1;\n```\n\nbody',
+        '--format', 'card', '--json',
+      ],
+      {
+        env: {
+          FEISHU_APP_ID: 'cli_x',
+          FEISHU_APP_SECRET: 'secret',
+          AGENT_ENV_FILE: envFile,
+        },
+        client,
+        stdout: out.stream,
+        stderr: capture().stream,
+      },
+    );
+    assert.equal(code, 0);
+    const result = JSON.parse(out.read());
+    assert.deepEqual(result.warnings.map((w) => w.code), ['IMPLICIT_TITLE_FALLBACK']);
+    assert.equal(
+      JSON.parse(calls[0].params.data.content).header.title.content,
+      '部署通知',
+    );
+  } finally {
+    fs.rmSync(envFile, { force: true });
+  }
+});
+
+test('R6: default .env (package root) drives the fallback default title', () => {
+  const envDir = fs.mkdtempSync(
+    path.join(fs.realpathSync(os.tmpdir()), 'agent-lark-reply-r6-'),
+  );
+  try {
+    fs.writeFileSync(
+      path.join(envDir, '.env'),
+      'AGENT_LARK_DEFAULT_TITLE=默认标题\n',
+    );
+    const payloads = buildReplyPayloads({
+      text: '```js\ncode\n```\n\nbody',
+      format: 'card',
+      env: {},
+      packageRoot: envDir,
+    });
+    assert.equal(
+      JSON.parse(payloads[0].content).header.title.content,
+      '默认标题',
+    );
+  } finally {
+    fs.rmSync(envDir, { recursive: true, force: true });
+  }
+});
+
+test('R6: absent default .env never throws and falls back to 通知', () => {
+  const envDir = fs.mkdtempSync(
+    path.join(fs.realpathSync(os.tmpdir()), 'agent-lark-reply-r6-empty-'),
+  );
+  try {
+    const payloads = buildReplyPayloads({
+      text: '```js\ncode\n```\n\nbody',
+      format: 'card',
+      env: {},
+      packageRoot: envDir,
+    });
+    assert.equal(
+      JSON.parse(payloads[0].content).header.title.content,
+      '通知',
+    );
+  } finally {
+    fs.rmSync(envDir, { recursive: true, force: true });
+  }
+});
+
+test('R6: REPLY_USAGE documents the structured warnings[] JSON field', () => {
+  assert.match(REPLY_USAGE, /warnings\[\]/);
+  assert.match(REPLY_USAGE, /IMPLICIT_TITLE_FALLBACK/);
+});

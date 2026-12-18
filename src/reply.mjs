@@ -20,6 +20,7 @@ import {
   DEFAULT_DONE_EMOJI,
   loadConfig,
   parseEnvFile,
+  resolveEnvFilePath,
   resolveReactionEmoji,
 } from './config.mjs';
 import { createLogger } from './logger.mjs';
@@ -328,34 +329,50 @@ const IMPLICIT_TITLE_FALLBACK_WARNING = {
 };
 
 /**
- * Resolve the configured fallback default title with standard dotenv
- * precedence: a non-empty process-environment value wins over the value
- * parsed from an explicit `--env-file` (mirroring `loadConfig` in
- * config.mjs); an empty process value is ignored so it cannot mask the file.
+ * Resolve the configured fallback default title with the same standard
+ * dotenv precedence `loadConfig` uses: a non-empty process-environment
+ * value wins; otherwise an explicit `--env-file`, then `AGENT_ENV_FILE`,
+ * then `FEISHU_BRIDGE_ENV_FILE` / `FEISHU_ENV_FILE`, then the package-root
+ * `.env` (via `resolveEnvFilePath`). An empty process value is ignored so it
+ * cannot mask the file. Never throws for a missing default file — an absent
+ * `.env` simply proceeds with the built-in default.
  *
  * @param {Record<string, string|undefined>} env
- * @param {string} [envFile]
+ * @param {{envFile?: string, packageRoot?: string}} [options]
  * @returns {string|undefined}
  */
-function resolveEnvDefaultTitle(env, envFile) {
+function resolveEnvDefaultTitle(env, { envFile, packageRoot } = {}) {
   const fromEnv = env?.AGENT_LARK_DEFAULT_TITLE;
   if (fromEnv !== undefined && String(fromEnv).trim() !== '') {
     return String(fromEnv);
   }
-  if (envFile === undefined || envFile === null || String(envFile).trim() === '') {
+  const readFromFile = (filePath) => {
+    if (filePath === undefined || filePath === null || String(filePath).trim() === '') return undefined;
+    try {
+      const contents = fs.readFileSync(path.resolve(String(filePath)), 'utf8');
+      const fromFile = parseEnvFile(contents).AGENT_LARK_DEFAULT_TITLE;
+      if (fromFile !== undefined && String(fromFile).trim() !== '') {
+        return String(fromFile);
+      }
+    } catch {
+      // A missing/unreadable file is handled by loadConfig; the
+      // fallback-title lookup simply proceeds with the built-in default.
+    }
+    return undefined;
+  };
+  const explicit = readFromFile(envFile);
+  if (explicit !== undefined) return explicit;
+  try {
+    const resolved = resolveEnvFilePath({
+      env,
+      packageRoot,
+    });
+    return readFromFile(resolved);
+  } catch {
+    // An explicit --env-file that vanished is reported by loadConfig; here we
+    // just fall through to the built-in default.
     return undefined;
   }
-  try {
-    const contents = fs.readFileSync(path.resolve(String(envFile)), 'utf8');
-    const fromFile = parseEnvFile(contents).AGENT_LARK_DEFAULT_TITLE;
-    if (fromFile !== undefined && String(fromFile).trim() !== '') {
-      return String(fromFile);
-    }
-  } catch {
-    // A missing/unreadable --env-file is handled by loadConfig; the
-    // fallback-title lookup simply proceeds with the built-in default.
-  }
-  return undefined;
 }
 
 /**
@@ -368,10 +385,10 @@ function resolveEnvDefaultTitle(env, envFile) {
  * yields empty after stripping.
  *
  * @param {string} markdown
- * @param {{env?: Record<string, string|undefined>, envFile?: string}} [options]
+ * @param {{env?: Record<string, string|undefined>, envFile?: string, packageRoot?: string}} [options]
  * @returns {string}
  */
-function deriveFallbackCardTitle(markdown, { env = process.env, envFile } = {}) {
+function deriveFallbackCardTitle(markdown, { env = process.env, envFile, packageRoot } = {}) {
   const source = String(markdown ?? '').replace(/\r\n?/g, '\n');
   const lines = source.split('\n');
   let index = 0;
@@ -400,7 +417,7 @@ function deriveFallbackCardTitle(markdown, { env = process.env, envFile } = {}) 
     return truncateTitleUtf16Safe(candidate, MAX_FALLBACK_TITLE_UNITS - 1) + '…';
   }
 
-  const configured = String(resolveEnvDefaultTitle(env, envFile) ?? '').trim();
+  const configured = String(resolveEnvDefaultTitle(env, { envFile, packageRoot }) ?? '').trim();
   if (configured !== '') {
     try {
       const validated = validateReplyTitle(configured);
@@ -427,7 +444,7 @@ function deriveFallbackCardTitle(markdown, { env = process.env, envFile } = {}) 
  * @param {{title?: string, noHeader?: boolean, headerTemplate?: string, strict?: boolean, env?: Record<string, string|undefined>, envFile?: string}} [options]
  * @returns {{text: string, title: string|undefined, headerSource: 'explicit'|'promoted'|'fallback'|'none', warnings: object[]}}
  */
-function resolveCardHeader(markdown, { title, noHeader, headerTemplate, strict = false, env = process.env, envFile } = {}) {
+function resolveCardHeader(markdown, { title, noHeader, headerTemplate, strict = false, env = process.env, envFile, packageRoot } = {}) {
   const warnings = [];
   if (noHeader === true && strict === true) {
     throw new UsageError('--strict cannot be combined with --no-header.');
@@ -504,7 +521,7 @@ function resolveCardHeader(markdown, { title, noHeader, headerTemplate, strict =
 
   // Strategy B never-block fallback: derive a title from the first prose
   // line and surface a structured warning; the full body stays intact.
-  const fallbackTitle = deriveFallbackCardTitle(String(markdown ?? ''), { env, envFile });
+  const fallbackTitle = deriveFallbackCardTitle(String(markdown ?? ''), { env, envFile, packageRoot });
   return {
     text: String(markdown ?? ''),
     title: fallbackTitle,
@@ -562,7 +579,12 @@ Options:
   --no-reaction           Skip the working→done reaction transition
   --done-emoji <type|none> Override FEISHU_DONE_EMOJI for this reply ("none"/"off"/"false" skips the entire reaction transition)
   --dry-run               Validate and print rendered payload JSON without Feishu
-  --json                  Print a machine-readable delivery result
+  --json                  Print a machine-readable delivery result. --json /
+                          --dry-run --json results include a structured
+                          warnings[] field — e.g. [{ code:
+                          "IMPLICIT_TITLE_FALLBACK", message, suggestion }] —
+                          populated when the fallback header title derivation
+                          occurs (delivery still succeeds); empty otherwise.
   -h, --help              Show this help
 
 Examples:
@@ -1180,6 +1202,7 @@ export function buildReplyPayloads({
   strict = false,
   env = process.env,
   envFile,
+  packageRoot,
   maxChars = MAX_MESSAGE_CHARS,
 }) {
   if (format !== 'text' && format !== 'card') {
@@ -1215,6 +1238,7 @@ export function buildReplyPayloads({
         strict,
         env,
         envFile,
+        packageRoot,
       });
       effectiveText = resolved.text;
       warnings = resolved.warnings;
@@ -1340,6 +1364,7 @@ export async function deliverReply({
   strict = false,
   env = process.env,
   envFile,
+  packageRoot,
   maxChars = MAX_MESSAGE_CHARS,
   logger,
   secrets = [],
@@ -1363,6 +1388,7 @@ export async function deliverReply({
     strict,
     env,
     envFile,
+    packageRoot,
     maxChars,
   });
   const messageIds = [];
@@ -1455,6 +1481,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         strict: opts.strict,
         env: io.env ?? process.env,
         envFile: opts.envFile,
+        packageRoot: io.packageRoot,
         maxChars: io.maxChars,
       });
       const target = opts.messageId
@@ -1533,6 +1560,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       strict: opts.strict,
       env: io.env ?? process.env,
       envFile: opts.envFile,
+      packageRoot: io.packageRoot,
       maxChars: io.maxChars,
       logger,
       secrets: [config.appSecret],

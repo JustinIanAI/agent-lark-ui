@@ -204,7 +204,7 @@ returned `REQUEST_CHANGES`; all findings closed in this revision:
 |---|---|
 | P2 — locked aggregate formula written with broken expression in `02`/`04` | `02-design.md` §4.3 and `04-contract.md` REQ-RST-001 now state the exact expression as a fenced `js` code block matching `tech-decision.mjs` verbatim: ``pros.map((item) => `- ${item}`).join('\n')`` — template literal (interpolating) + single-backslash newline join; the double-quoted non-interpolating `"- ${item}"` and literal `"\\n"` (which produced 108 chars, not ~5,029) are gone. The ~5,029-char derivation is now explicitly tied to this exact expression. |
 | P3 — broken nested-backtick markup in `01` | `01-decisions.md` ADR-RST-003 §3b now uses the same fenced `js` code block for the expression instead of nested single backticks; identical expression across `01`/`02`/`04`. |
-| P3 — U+FFA7 encoding corruptions in `05` | All three `ﾧ` (U+FFA7 HALFWIDTH HANGUL LETTER TIKEUT) characters replaced with `§` (`05-evidence.md` status line, closure table, verification table); zero U+FFA7 chars remain across all six capsule files (verified by scan). |
+| P3 — U+FFA7 encoding corruptions in `05` | All three literal U+FFA7 (HALFWIDTH HANGUL LETTER TIKEUT) characters replaced with `§` (`05-evidence.md` status line, closure table, verification table); zero U+FFA7 chars remain across all six capsule files (verified by scan). |
 | P3 — stale R2 wording | §5 heading now reads "Hardened invariants (locked through Codex R3)". |
 
 ## 9. Round 3 revision verification (clean final tree)
@@ -213,7 +213,7 @@ returned `REQUEST_CHANGES`; all findings closed in this revision:
 |---|---|---|---|
 | Contract structure | `node /private/tmp/loopx-flow-v124/lib/contract-spec.js verify --contract specs/features/remaining-scene-templates/04-contract.md --json` | `ok: true`, `goal_id: "PENDING-GATE1-REGISTRATION"`, `story_ids: []`, `zero_story: true`, `allowed_write_scopes_declared: true`, `errors: []`, **32** allowed write scope tokens (zero prose-polluted entries) | PASS |
 | Contract raw hash | `shasum -a 256 specs/features/remaining-scene-templates/04-contract.md` | `799bab4a03955d46603da757fb52f5a9708d8e327ddb700e064ef998861c81a6` | RECORDED |
-| U+FFA7 scan | `grep -c $'ﾧ' specs/features/remaining-scene-templates/*.md` | 0 in all six files | PASS |
+| U+FFA7 scan | `node -e` check over all six capsule files (`s.includes("\uffa7")` per file) | `ZERO_UFFA7_OK` — 0 in all six files | PASS |
 | Tests (UTC) | `TZ=UTC npm test` | `tests 704`, `pass 704`, `fail 0` (exit `0`) | PASS |
 | Tests (Shanghai) | `TZ=Asia/Shanghai npm test` | `tests 704`, `pass 704`, `fail 0` (exit `0`) | PASS |
 | Leak scan | `npm run check:leaks` | 0 findings | PASS |
@@ -226,3 +226,14 @@ returned `REQUEST_CHANGES`; all findings closed in this revision:
 Registry integrity holds across the Round 3 revision: before, during, and after
 all capsule edits the registry SHA-256 remains
 `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`.
+
+## 10. Round 4 revision closure (Codex findings)
+
+Codex Round 4 exact-head review confirmed every technical fix passed, with
+one literal-character slip: two literal U+FFA7 characters remained in this
+file's prose (Round 3 closure table row and the U+FFA7 scan row). Closed:
+both descriptions now write U+FFA7 in ASCII; the literal codepoint is never
+embedded anywhere in the six capsule files. Verified:
+`node -e` scan over all six files prints `ZERO_UFFA7_OK`.
+`04-contract.md` untouched in this revision (raw SHA-256 unchanged:
+`799bab4a03955d46603da757fb52f5a9708d8e327ddb700e064ef998861c81a6`).

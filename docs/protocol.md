@@ -47,6 +47,8 @@ working; new cards, action values and forwarded events emit `agent_hitl_v1`.
 | `images` | no | Optional `Array<{ img_key, alt? }>`, max 5. `img_key` must start with `img_` (`[A-Za-z0-9._-]`, ≤ 256 chars, no `..`); `alt` is an optional trimmed non-empty string ≤ 200 chars (surrounding whitespace is stripped before validation and storage). Rendered as Card 2.0 `img` elements above the decision controls. |
 | `tables` | no | Optional `Array<TableSpec>`, max 3 (staying well under Feishu's 5-table card limit). Each `TableSpec` is validated fail-closed via `normalizeTableSpec()` (unknown fields rejected). Rendered with the three-tier adaptive table renderer after `summary` / `images` and above the decision controls; locked cards render the same tables with zero interactive components. |
 | `allowed_approvers` | no | Optional `Array<open_id>` (max 32, each `^ou_[A-Za-z0-9_-]{6,64}$`, trimmed + deduped). When present, ONLY listed users may act on the card; omitted means open-chat approval. Attached orthogonally post-compilation (CLI `--allowed-approvers`, MCP `send_decision_card.allowed_approvers`, `sendDecisionRequest({ allowedApprovers })`) before rendering/persistence; every revision declares its own value and a superseding card that omits it reverts to open-chat (no silent inheritance). |
+| `layout_hint` | no | `compact` \| `executive` \| `detailed` (default `detailed`). Card composition density for template compilation: `compact` folds evidence into the summary, `executive` folds review/risks/evidence into one collapsible, `detailed` reproduces the classic evidence-dense layout. CLI `--layout-hint`, MCP `send_decision_card.layout_hint`. |
+| `composer_adapter_name` | no | Optional string (≤ 64 chars) naming a `ComposerAdapter` registered programmatically at startup (`registerComposerAdapter({ name, compose })`). The wire carries the NAME only — MCP cannot carry JS functions. Unknown names fail closed with `UNKNOWN_COMPOSER_ADAPTER`; omitted runs the deterministic core composer with zero warnings. |
 
 Option rules:
 
@@ -785,9 +787,16 @@ messages.
 Alongside raw `agent_hitl_v1` requests, `agent-lark-send --template <name>` and
 MCP `send_decision_card` compile structured evidence with built-in templates to
 safe semantic `blocks[]` and Card 2.0 (`summary`, `table`, `callout`,
-`collapsible`, `image`, `divider`, `actions`), never raw Card JSON:
+`collapsible`, `image`, `divider`, `actions`, `metric_row`, `checklist`,
+`diff_summary`, `review_bug_matrix`), never raw Card JSON:
 
 - `pr-review` — PR Review / Gate 2 approval (`approve_merge`, `hold`).
+  Optional `review_bug_matrix` (`{ categories: [{ category, p0, p1, p2 }] }`)
+  renders a table with an auto-summed total column and total row; optional
+  `review_links` (`[{ label, url }]`) renders safe-protocol clickable links
+  beside the matrix (unsafe schemes dropped with a warning, labels preserved).
+  Card density is selectable: CLI `--layout-hint compact|executive|detailed`
+  (default `detailed`) or MCP `send_decision_card.layout_hint`.
 - `contract-change` — Contract Change / Gate 1 approval
   (`approve_contract`, `revise_contract`, `reject_contract`).
 - `tech-decision` — architecture decision approval with comparison table

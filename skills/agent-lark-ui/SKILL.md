@@ -11,7 +11,7 @@ Progressive disclosure index: read only the reference for the task at hand.
 
 | Scenario | Read this first | Emit / preview |
 | --- | --- | --- |
-| PR Review / Gate 2 approval | `references/pr-review.json` | `--template pr-review --schema` |
+| PR Review / Gate 2 approval | `references/pr-review.json` | `--template pr-review --schema` (optional `--layout-hint compact\|executive\|detailed`; input fields `review_bug_matrix`, `review_links`) |
 | Contract Change / Gate 1 approval | `references/contract-change.json` | `--template contract-change --schema` |
 | Tech Decision approval | `references/tech-decision.json` | `--template tech-decision --schema` |
 | Execution Blocked (unblock plan) | `references/execution-blocked.json` | `--template execution-blocked --schema` |

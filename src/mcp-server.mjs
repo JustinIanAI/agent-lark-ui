@@ -17,6 +17,7 @@ import path from 'node:path';
 
 import { BLOCKS_SCHEMA, validateBlocks } from './blocks.mjs';
 import { createFeishuChannel } from './channels/feishu.mjs';
+import { getRegisteredComposerAdapter } from './ui-composer.mjs';
 import { loadConfig } from './config.mjs';
 import {
   DEFAULT_STORE_PATH,
@@ -115,6 +116,9 @@ const EMPTY_ARGUMENTS_SCHEMA = Object.freeze({
   properties: {},
 });
 
+// Slice 2 (REQ-CU-012): closed layout enum shared with the composer.
+const LAYOUT_HINTS = Object.freeze(['compact', 'executive', 'detailed']);
+
 const SEND_DECISION_CARD_SCHEMA = Object.freeze({
   type: 'object',
   additionalProperties: false,
@@ -171,6 +175,23 @@ const SEND_DECISION_CARD_SCHEMA = Object.freeze({
         maxLength: 67,
         pattern: '^ou_[A-Za-z0-9_-]{6,64}$',
       },
+    },
+    // Slice 2 (REQ-CU-012): additive optional composer surface. layout_hint
+    // flows into template composition; composer_adapter_name names a
+    // programmatically registered adapter (the wire carries the NAME only —
+    // MCP cannot carry JS functions).
+    layout_hint: {
+      type: 'string',
+      enum: ['compact', 'executive', 'detailed'],
+      description:
+        'Optional card layout density for template compilation (compact | executive | detailed; default detailed).',
+    },
+    composer_adapter_name: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 64,
+      description:
+        'Optional name of a ComposerAdapter registered programmatically at server startup (registerComposerAdapter). Unknown names fail closed with UNKNOWN_COMPOSER_ADAPTER.',
     },
   },
   oneOf: [{ required: ['input'] }, { required: ['request'] }],
@@ -942,6 +963,30 @@ export function createMcpServer(options = {}) {
     const templateName = args.template;
     const payload = hasOwnInput(args) ? args.input : args.request;
 
+    // Slice 2 (REQ-CU-012): composer surface — layout_hint flows into the
+    // template compile context; composer_adapter_name resolves against the
+    // programmatic adapter registry (wire carries the NAME only).
+    const layoutHint = args.layout_hint;
+    if (layoutHint !== undefined && !LAYOUT_HINTS.includes(layoutHint)) {
+      return invalidToolArguments('send_decision_card', [
+        { path: 'arguments.layout_hint', why: 'must be one of compact, executive, detailed' },
+      ]);
+    }
+    const composerAdapterName = args.composer_adapter_name;
+    if (
+      composerAdapterName !== undefined &&
+      (typeof composerAdapterName !== 'string' ||
+        composerAdapterName.length === 0 ||
+        composerAdapterName.length > 64)
+    ) {
+      return invalidToolArguments('send_decision_card', [
+        {
+          path: 'arguments.composer_adapter_name',
+          why: 'must be a 1-64 character adapter name',
+        },
+      ]);
+    }
+
     // v0.8.0 Slice 2 (REQ-RA-011): orthogonal allowed_approvers attach —
     // validated with REQ-RA-008 rules and attached onto the compiled request
     // BEFORE rendering/persistence (template branch) and before the raw
@@ -982,6 +1027,23 @@ export function createMcpServer(options = {}) {
       }
     }
 
+    // Slice 2 (REQ-CU-012): resolve composer_adapter_name against the
+    // programmatic registry BEFORE compilation — an unknown name fails
+    // closed with UNKNOWN_COMPOSER_ADAPTER instead of silently degrading
+    // to the core path.
+    let resolvedAdapter = null;
+    if (composerAdapterName !== undefined) {
+      resolvedAdapter = getRegisteredComposerAdapter(composerAdapterName);
+      if (resolvedAdapter === null) {
+        return {
+          ok: false,
+          code: 'UNKNOWN_COMPOSER_ADAPTER',
+          message: `composer adapter "${String(composerAdapterName)}" is not registered`,
+          hint: 'Register the adapter programmatically at startup (registerComposerAdapter) or omit composer_adapter_name to use the deterministic core composer.',
+        };
+      }
+    }
+
     let compiled;
     if (templateName !== undefined) {
       const secrets = activeSecrets();
@@ -1001,7 +1063,11 @@ export function createMcpServer(options = {}) {
       }
       let rawCompiled;
       try {
-        rawCompiled = template.compile(payload, { secrets });
+        rawCompiled = template.compile(payload, {
+          secrets,
+          layoutHint,
+          adapter: resolvedAdapter,
+        });
       } catch (error) {
         return sanitizeTemplateErrorEnvelope(
           compileFailure(safeName, error),

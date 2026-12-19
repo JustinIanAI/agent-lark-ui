@@ -1436,3 +1436,116 @@ test('BLOCK-6: real read-only outbox counts flow into metrics', async () => {
   assert.equal(after.status().pending, pendingBefore, 'outbox untouched by metrics read');
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// ── Slice 2 (REQ-CU-012): composer MCP surface ──
+
+test('MCP send_decision_card layout_hint threads into template composition', async () => {
+  const richInput = baseInput({
+    review: { status: 'approved', reviewer: 'alice', summary: 'LGTM' },
+    risks: ['竞态窗口已关闭'],
+    diff_summary: '收敛锁顺序',
+    evidence_markdown: '## 证据\n\n- race 已修',
+  });
+  const server = createMcpServer({ env: {} });
+  const compact = await callTool(
+    server,
+    1,
+    'send_decision_card',
+    {
+      template: 'pr-review',
+      input: richInput,
+      dry_run: true,
+      layout_hint: 'compact',
+    },
+  );
+  assert.equal(compact.result.isError, false, JSON.stringify(compact.result));
+  assert.equal(compact.payload.ok, true);
+  assert.deepEqual(
+    compact.payload.blocks.map((block) => block.type),
+    ['summary', 'callout', 'actions'],
+  );
+
+  const executive = await callTool(
+    server,
+    2,
+    'send_decision_card',
+    {
+      template: 'pr-review',
+      input: richInput,
+      dry_run: true,
+      layout_hint: 'executive',
+    },
+  );
+  assert.equal(executive.result.isError, false);
+  assert.equal(executive.payload.ok, true);
+  assert.deepEqual(
+    executive.payload.blocks.map((block) => block.type),
+    ['summary', 'callout', 'collapsible', 'actions'],
+  );
+
+  const invalid = await callTool(
+    server,
+    3,
+    'send_decision_card',
+    {
+      template: 'pr-review',
+      input: baseInput(),
+      dry_run: true,
+      layout_hint: 'ultra',
+    },
+  );
+  assert.equal(invalid.result.isError, true);
+  assert.equal(invalid.payload.ok, false);
+  assert.equal(invalid.payload.code, 'INVALID_TOOL_ARGUMENTS');
+});
+
+test('MCP send_decision_card composer_adapter_name unknown fails closed UNKNOWN_COMPOSER_ADAPTER', async () => {
+  const server = createMcpServer({ env: {} });
+  const unknown = await callTool(
+    server,
+    1,
+    'send_decision_card',
+    {
+      template: 'pr-review',
+      input: baseInput(),
+      dry_run: true,
+      composer_adapter_name: 'ghost-adapter',
+    },
+  );
+  assert.equal(unknown.result.isError, true);
+  assert.equal(unknown.payload.ok, false);
+  assert.equal(unknown.payload.code, 'UNKNOWN_COMPOSER_ADAPTER');
+  assert.equal(unknown.payload.message.includes('ghost-adapter'), true);
+});
+
+test('MCP send_decision_card SEND_DECISION_CARD_SCHEMA gains exactly layout_hint + composer_adapter_name', async () => {
+  const server = createMcpServer({ env: {} });
+  const listed = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/list',
+  });
+  const sendTool = listed.result.tools.find(
+    (tool) => tool.name === 'send_decision_card',
+  );
+  assert.ok(sendTool, 'send_decision_card must be listed');
+  const properties = Object.keys(sendTool.inputSchema.properties).sort();
+  assert.deepEqual(properties, [
+    'allowed_approvers',
+    'chat_id',
+    'composer_adapter_name',
+    'dry_run',
+    'input',
+    'layout_hint',
+    'request',
+    'store_path',
+    'template',
+  ]);
+  assert.deepEqual(sendTool.inputSchema.properties.layout_hint.enum, [
+    'compact',
+    'executive',
+    'detailed',
+  ]);
+  assert.equal(sendTool.inputSchema.properties.composer_adapter_name.maxLength, 64);
+  assert.equal(listed.result.tools.length, 10, 'tool count stays 10');
+});

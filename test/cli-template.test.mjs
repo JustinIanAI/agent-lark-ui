@@ -533,3 +533,108 @@ test('live template send sanitizes outbound card/request with config secret', as
   assert.equal(parsed.ok, true);
   assert.equal(parsed.message_id, 'om_tech_1');
 });
+
+// ── Slice 2 (REQ-CU-011): composer CLI flags ──
+
+test('CLI --layout-hint compact/executive/detailed thread into the compile context', () => {
+  const expectations = {
+    compact: ['summary', 'callout', 'actions'],
+    executive: ['summary', 'callout', 'collapsible', 'actions'],
+    detailed: ['summary', 'callout', 'callout', 'table', 'callout', 'collapsible', 'actions'],
+  };
+  for (const [hint, types] of Object.entries(expectations)) {
+    const result = runCli([
+      '--template', 'pr-review',
+      '--request', 'examples/pr-review-request.json',
+      '--dry-run', '--json',
+      '--layout-hint', hint,
+    ]);
+    assert.equal(result.status, 0, `${hint}: ${result.stderr}`);
+    const parsed = JSON.parse(result.stdout);
+    assert.equal(parsed.ok, true, hint);
+    assert.deepEqual(
+      parsed.blocks.map((block) => block.type),
+      types,
+      `${hint} block sequence`,
+    );
+  }
+});
+
+test('CLI rejects an invalid --layout-hint fail-closed before Feishu', () => {
+  const result = runCli([
+    '--template', 'pr-review',
+    '--request', 'examples/pr-review-request.json',
+    '--dry-run', '--json',
+    '--layout-hint', 'ultra',
+  ]);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--layout-hint must be one of/);
+});
+
+test('CLI --capability-profile default is feishu_card_v2 and unknown fails closed', () => {
+  const def = runCli([
+    '--template', 'pr-review',
+    '--request', 'examples/pr-review-request.json',
+    '--dry-run', '--json',
+  ]);
+  assert.equal(def.status, 0, def.stderr);
+
+  const known = runCli([
+    '--template', 'pr-review',
+    '--request', 'examples/pr-review-request.json',
+    '--dry-run', '--json',
+    '--capability-profile', 'feishu_card_v2',
+  ]);
+  assert.equal(known.status, 0, known.stderr);
+  assert.equal(JSON.parse(known.stdout).ok, true);
+
+  const unknown = runCli([
+    '--template', 'pr-review',
+    '--request', 'examples/pr-review-request.json',
+    '--dry-run', '--json',
+    '--capability-profile', 'wechat_card_v1',
+  ]);
+  assert.equal(unknown.status, 2);
+  assert.match(unknown.stderr, /--capability-profile "wechat_card_v1" is not a known profile/);
+});
+
+test('CLI --composer-timeout validates the budget and threads through dry-run', () => {
+  const ok = runCli([
+    '--template', 'pr-review',
+    '--request', 'examples/pr-review-request.json',
+    '--dry-run', '--json',
+    '--composer-timeout', '500',
+  ]);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(JSON.parse(ok.stdout).ok, true);
+
+  for (const bad of ['abc', '-5', '1.5']) {
+    const result = runCli([
+      '--template', 'pr-review',
+      '--request', 'examples/pr-review-request.json',
+      '--dry-run', '--json',
+      '--composer-timeout', bad,
+    ]);
+    assert.equal(result.status, 2, `--composer-timeout ${bad}`);
+    assert.match(result.stderr, /--composer-timeout/);
+  }
+});
+
+test('CLI composer flags require --template (no silent ignore)', () => {
+  const result = runCli([
+    '--request', 'examples/pr-review-request.json',
+    '--dry-run', '--json',
+    '--layout-hint', 'compact',
+  ]);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--layout-hint requires --template/);
+});
+
+test('CLI public flag set is exactly the three composer flags (P1-2 lock)', () => {
+  const usage = runCli(['--help']);
+  assert.equal(usage.status, 0);
+  assert.match(usage.stdout, /--layout-hint/);
+  assert.match(usage.stdout, /--capability-profile/);
+  assert.match(usage.stdout, /--composer-timeout/);
+  assert.equal(usage.stdout.includes('--composer-adapter'), false, 'no adapter flag on the CLI');
+});

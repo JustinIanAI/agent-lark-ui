@@ -188,6 +188,17 @@ agent-lark-send --apply req_example --dry-run --json
   returns its locked receipt card and toast with zero store writes, webhook
   forwards, or dedupe entries.
 
+**Composer flags (Slice 2)**: `--layout-hint <compact|executive|detailed>`
+controls card composition density (default `detailed`; `compact` folds evidence
+into the summary, `executive` folds review/risks/evidence into one collapsible),
+`--capability-profile <name>` selects the capability profile the template
+compiles against (default `feishu_card_v2`; unknown names fail closed), and
+`--composer-timeout <ms>` bounds async adapter composition (default 250 ms,
+hard-capped at 10 000 ms). All three require `--template`, validate fail-closed
+(exit 2 before any Feishu call), and are CLI-only — the shipped CLI exposes no
+adapter flag (adapters are a programmatic JS/ESM seam, registered with
+`registerComposerAdapter` and passed by reference).
+
 **Templates & safe blocks** (`--template`, `--schema`, `--list-templates`, `--template-file`, `--templates-dir`, `--blocks-schema`):
 
 ```sh
@@ -231,7 +242,13 @@ compile, getSchema }` and compile to safe semantic `blocks[]` plus a
 `DecisionRequest` for `HitlRequestStore` and the live callback handler:
 
 - `pr-review` — PR Review / Gate 2 approval; defaults to two buttons
-  (`approve_merge`, `hold`) and `allow_input: false`.
+  (`approve_merge`, `hold`) and `allow_input: false`. Optional evidence slots:
+  `review_bug_matrix` (`{ categories: [{ category, p0, p1, p2 }] }` renders a
+  table with an auto-summed total column and total row) and `review_links`
+  (`[{ label, url }]` renders safe-protocol clickable links beside the matrix;
+  unsafe URL schemes are dropped with a warning and labels preserved. Card
+  density is selectable via `--layout-hint compact|executive|detailed`
+  (default `detailed` reproduces the classic evidence-dense layout).
 - `contract-change` — Contract Change / Gate 1 approval for PRD v2 contract
   revisions; defaults to `approve_contract` / `revise_contract` /
   `reject_contract` and `allow_input: false`.
@@ -267,9 +284,10 @@ compile, getSchema }` and compile to safe semantic `blocks[]` plus a
   "template": "<name>", "missing": [{ "field", "why", "hint" }] }` JSON and
   exits non-zero so an agent can retry with the right evidence. Unknown
   templates return structured `UNKNOWN_TEMPLATE` with sorted
-  `available_templates`. All three templates emit a neutral Card 2.0 with the
-  7 safe block types (`summary`, `table`, `callout`, `collapsible`, `image`,
-  `divider`, `actions`) and never raw Card JSON.
+  `available_templates`. All templates emit a neutral Card 2.0 with the 11
+  safe block types (`summary`, `table`, `callout`, `collapsible`, `image`,
+  `divider`, `actions`, `metric_row`, `checklist`, `diff_summary`,
+  `review_bug_matrix`) and never raw Card JSON.
 - `--schema` (with `--template <name>`) prints `{ template, schema_version,
   json_schema, minimal_example }` as JSON and exits 0.
 - `--blocks-schema` prints the `BLOCKS_SCHEMA` JSON Schema for the 7 safe block

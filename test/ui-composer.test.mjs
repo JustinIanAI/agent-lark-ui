@@ -1,0 +1,221 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+import {
+  BLOCK_TYPES,
+  validateBlocks,
+} from '../src/blocks.mjs';
+import {
+  FEISHU_CARD_V2_PROFILE,
+} from '../src/im-capability.mjs';
+import {
+  composeDecisionSurface,
+} from '../src/ui-composer.mjs';
+
+const modulePath = fileURLToPath(new URL('../src/ui-composer.mjs', import.meta.url));
+
+function representativeInput(overrides = {}) {
+  return {
+    pr: {
+      repo: 'acme/service',
+      number: 7,
+      title: 'Fix race condition',
+      url: 'https://github.com/acme/service/pull/7',
+      headSha: 'abcdef1234567890',
+    },
+    verdictSummary: '建议合并：已修复竞态，测试通过。',
+    ciStatus: { state: 'passed', summary: 'All checks passed.' },
+    review: {
+      status: 'approved',
+      reviewer: 'codex',
+      summary: 'Review 通过。',
+      url: 'https://github.com/acme/service/pull/7#review-1',
+    },
+    checks: [
+      { name: 'unit', status: 'passed', detail: '128 tests' },
+      { name: 'lint', status: 'passed' },
+    ],
+    risks: ['需要观察灰度指标', '回滚脚本尚未演练'],
+    diffSummary: '- 修改 src/a.mjs',
+    evidenceMarkdown: '### 证据\n\n日志片段',
+    metrics: [
+      { label: '通过率', value: '98%', delta: '+2pt', tone: 'success' },
+      { label: 'P95', value: '120ms', tone: 'info' },
+    ],
+    request: {
+      request_id: 'req_pr_test_1',
+      source_bot: 'pr-reviewer',
+      kind: 'approval',
+      title: 'acme/service#7: Fix race condition',
+      summary: '建议合并：已修复竞态，测试通过。',
+      subject_id: 'pr:acme/service#7',
+      subject_revision: 'abcdef1234567890',
+      options: [
+        { id: 'approve_merge', label: '✅ 批准合并', style: 'primary' },
+        { id: 'hold', label: '⏸️ 暂缓合并', style: 'danger' },
+      ],
+      allow_input: false,
+    },
+    ...overrides,
+  };
+}
+
+test('S2-T1: composeDecisionSurface with no options returns the detailed rule-table blocks', async () => {
+  const result = await composeDecisionSurface(representativeInput());
+  assert.equal(result.source, 'core');
+  assert.deepEqual(result.warnings, []);
+  assert.ok(Array.isArray(result.blocks));
+  assert.deepEqual(
+    result.blocks.map((block) => block.type),
+    [
+      'summary',
+      'callout',
+      'callout',
+      'table',
+      'callout',
+      'metric_row',
+      'collapsible',
+      'actions',
+    ],
+  );
+});
+
+test('S2-T1: detailed reproduces today pr-review buildBlocks order exactly', async () => {
+  const input = representativeInput();
+  const result = await composeDecisionSurface(input, { layoutHint: 'detailed' });
+  assert.deepEqual(
+    result.blocks.map((block) => block.type),
+    [
+      'summary',
+      'callout',
+      'callout',
+      'table',
+      'callout',
+      'metric_row',
+      'collapsible',
+      'actions',
+    ],
+  );
+});
+
+test('S2-T1: compact folds passive evidence and keeps summary/metric_row/actions', async () => {
+  const result = await composeDecisionSurface(representativeInput(), {
+    layoutHint: 'compact',
+  });
+  assert.deepEqual(
+    result.blocks.map((block) => block.type),
+    ['summary', 'callout', 'metric_row', 'actions'],
+  );
+});
+
+test('S2-T1: compact without KPI evidence keeps summary and actions only', async () => {
+  const input = representativeInput();
+  delete input.metrics;
+  const result = await composeDecisionSurface(input, { layoutHint: 'compact' });
+  assert.deepEqual(
+    result.blocks.map((block) => block.type),
+    ['summary', 'callout', 'actions'],
+  );
+});
+
+test('S2-T1: executive keeps summary, CI callout, metric_row and actions with one collapsible', async () => {
+  const result = await composeDecisionSurface(representativeInput(), {
+    layoutHint: 'executive',
+  });
+  assert.deepEqual(
+    result.blocks.map((block) => block.type),
+    [
+      'summary',
+      'callout',
+      'metric_row',
+      'collapsible',
+      'actions',
+    ],
+  );
+  assert.equal(result.blocks.filter((block) => block.type === 'callout').length, 1);
+  const panels = result.blocks.filter((block) => block.type === 'collapsible');
+  assert.equal(panels.length, 1);
+  assert.match(panels[0].title, /Review/);
+  assert.match(panels[0].title, /风险/);
+  assert.match(panels[0].title, /证据/);
+});
+
+test('S2-T1: invalid layoutHint fails closed with INVALID_LAYOUT_HINT', async () => {
+  // `undefined` is absent → the default 'detailed' applies (not an error).
+  for (const hint of ['bogus', '', 'COMPACT', null]) {
+    await assert.rejects(
+      () => composeDecisionSurface(representativeInput(), { layoutHint: hint }),
+      (error) => {
+        assert.equal(error.code, 'INVALID_LAYOUT_HINT');
+        return true;
+      },
+      `layoutHint ${JSON.stringify(hint)} must fail closed`,
+    );
+  }
+});
+
+test('S2-T1: core is deterministic — double compose is deep-equal', async () => {
+  const input = representativeInput();
+  const first = await composeDecisionSurface(input, { layoutHint: 'executive' });
+  const second = await composeDecisionSurface(input, { layoutHint: 'executive' });
+  assert.deepEqual(first, second);
+});
+
+test('S2-T1: core output passes validateBlocks and the profile allowlist', async () => {
+  for (const hint of ['compact', 'executive', 'detailed']) {
+    const result = await composeDecisionSurface(representativeInput(), {
+      layoutHint: hint,
+    });
+    const validation = validateBlocks(result.blocks);
+    assert.equal(validation.ok, true, `${hint}: ${JSON.stringify(validation.errors)}`);
+    for (const block of result.blocks) {
+      assert.ok(
+        FEISHU_CARD_V2_PROFILE.allowed_block_types.includes(block.type),
+        `disallowed block type ${block.type}`,
+      );
+    }
+  }
+});
+
+test('S2-T1: core output is stable across object identity (no input mutation, no aliasing)', async () => {
+  const input = representativeInput();
+  const snapshot = JSON.stringify(input);
+  await composeDecisionSurface(input, { layoutHint: 'detailed' });
+  assert.equal(JSON.stringify(input), snapshot);
+});
+
+test('S2-T1: composer core module has zero LLM/network/random/wall-clock', async () => {
+  const source = readFileSync(modulePath, 'utf8');
+  // Strip comments so prose like "zero Math.random" cannot false-positive.
+  const code = source
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '');
+  assert.equal(/fetch\s*\(/.test(code), false, 'no fetch calls');
+  assert.equal(/Math\.random/.test(code), false, 'no Math.random');
+  assert.equal(/new Date|Date\.now|performance\.now/.test(code), false, 'no wall-clock reads');
+  assert.equal(/import\s+.*from\s+['"]https?:/.test(code), false, 'no network imports');
+  assert.equal(/\bllm\b|openai|anthropic|gpt-/.test(code), false, 'no LLM references');
+});
+
+// ── Slice 2 (S2-T5b): public barrel re-exports ──
+
+test('public barrel re-exports the compositional-UI runtime surface', async () => {
+  const barrel = await import('../src/index.mjs');
+  assert.equal(typeof barrel.FEISHU_CARD_V2_PROFILE, 'object');
+  assert.equal(typeof barrel.createImCapabilityProfile, 'function');
+  assert.equal(typeof barrel.ImCapabilityProfile, 'function');
+  assert.equal(typeof barrel.measureCardBudget, 'function');
+  assert.equal(typeof barrel.fitsCardBudget, 'function');
+  assert.equal(typeof barrel.degradeCardBudget, 'function');
+  assert.equal(typeof barrel.normalizeMarkdownForCard, 'function');
+  assert.equal(typeof barrel.composeDecisionSurface, 'function');
+  assert.equal(typeof barrel.composeDecisionSurfaceSync, 'function');
+  assert.equal(typeof barrel.registerComposerAdapter, 'function');
+  assert.equal(typeof barrel.getRegisteredComposerAdapter, 'function');
+  // Existing surface stays intact (backward compatibility).
+  assert.equal(typeof barrel.validateDecisionRequest, 'function');
+  assert.equal(typeof barrel.HitlRequestStore, 'function');
+  assert.equal(typeof barrel.compilePrReviewInput, 'function');
+});

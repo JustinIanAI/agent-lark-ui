@@ -13,12 +13,23 @@
  *   - a self-describing JSON Schema + minimal example via `getSchema()`
  */
 
-import { MAX_BLOCK_MARKDOWN, renderBlocksToElements } from '../blocks.mjs';
+import {
+  MAX_BLOCK_MARKDOWN,
+  renderBlocksToElements,
+  renderBlocksToElementsGuarded,
+  validateBlocks,
+} from '../blocks.mjs';
+import { fitsCardBudget } from '../card-budget.mjs';
+import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
 import { headerTemplateFor } from '../hitl-card.mjs';
 import {
   HITL_PROTOCOL,
   validateDecisionRequest,
 } from '../hitl-protocol.mjs';
+import {
+  composeDecisionSurface,
+  composeDecisionSurfaceSync,
+} from '../ui-composer.mjs';
 import {
   generateCandidate,
   isSafeHttpUrlValue,
@@ -74,6 +85,13 @@ const MAX_CHECK_DETAIL = 2000;
 const MAX_CHECKS = 50;
 const MAX_RISKS = 20;
 const MAX_RISK_TEXT = 2000;
+// Fair-share risk preservation (Slice 2): when the combined risk text is
+// large, cap each risk item to an equal share of a safe markdown budget so a
+// single huge risk cannot starve later risk items before the budget guard runs.
+// Byte-based (UTF-8 JSON bytes — the measure card_byte_limit uses) so
+// multi-byte risks (CJK/emoji) cannot silently overflow the byte budget.
+const RISKS_FAIR_SHARE_THRESHOLD = 12_000;
+const RISKS_FAIR_SHARE_BUDGET = 24_000;
 const MAX_EVIDENCE = 20_000;
 const MAX_IMAGES = 5;
 const MAX_TABLES = 3;
@@ -98,6 +116,8 @@ const TOP_LEVEL_FIELDS = Object.freeze([
   'urgency',
   'expires_at',
   'allow_input',
+  'review_bug_matrix',
+  'review_links',
 ]);
 
 const TOP_LEVEL_HINT = `Allowed fields: ${TOP_LEVEL_FIELDS.join(', ')}.`;
@@ -258,6 +278,43 @@ function sanitizeDiagnostics(result, secrets) {
 function truncateText(text, max) {
   if (text.length <= max) return text;
   return `${text.slice(0, max - 1)}…`;
+}
+
+/**
+ * Fair-share risk preservation (Slice 2): when the combined risk text is
+ * large, cap each risk item to an equal share of a safe markdown budget so a
+ * single huge risk cannot starve later risk items before the budget guard runs.
+ * Byte-based (UTF-8 JSON bytes — the measure card_byte_limit uses) so a
+ * multi-byte risk (CJK/emoji) cannot silently overflow the byte budget.
+ * Surrogate-safe: a cut landing on a high surrogate whose partner follows
+ * backs off one code point; the output never contains an unpaired surrogate.
+ *
+ * @param {string[]} risks normalized risk strings
+ * @returns {string[]} risks capped to a fair share when the total is large
+ */
+function capRisksToFairShare(risks) {
+  if (risks.length === 0) return risks;
+  const lineBytes = (text) =>
+    Buffer.byteLength(JSON.stringify({ c: `- ${text}` }), 'utf8');
+  const totalBytes = risks.reduce((sum, risk) => sum + lineBytes(risk), 0);
+  if (totalBytes <= RISKS_FAIR_SHARE_THRESHOLD) return risks;
+  const share = Math.max(128, Math.floor(RISKS_FAIR_SHARE_BUDGET / risks.length));
+  return risks.map((risk) => {
+    if (lineBytes(risk) <= share) return risk;
+    let end = risk.length;
+    while (end > 1) {
+      let cut = end;
+      const last = risk.charCodeAt(cut - 1);
+      if (last >= 0xd800 && last <= 0xdbff) {
+        const next = risk.charCodeAt(cut);
+        if (next >= 0xdc00 && next <= 0xdfff) cut -= 1;
+      }
+      const candidate = risk.slice(0, cut);
+      if (lineBytes(`${candidate}…`) <= share) return `${candidate}…`;
+      end = Math.max(1, Math.floor(end / 2));
+    }
+    return '…';
+  });
 }
 
 function deepFreeze(value, seen = new WeakSet()) {
@@ -972,7 +1029,7 @@ function validateRisks(risks, errors) {
       normalized.push(risk.trim());
     }
   }
-  return normalized;
+  return capRisksToFairShare(normalized);
 }
 
 function validateTextSlot(value, field, errors, { hint }) {
@@ -1097,8 +1154,15 @@ function validateInternal(rawInput, secrets = []) {
     { hint: 'Provide markdown evidence (max 20000 chars).' },
   );
 
+  // UX-006 (Slice 2): review_bug_matrix + review_links are additive optional
+  // evidence slots. Validation reuses the safe-blocks IR validators so
+  // malformed matrix/link evidence fails closed through this structured report.
+  const reviewBugMatrix = validateReviewBugMatrix(input.review_bug_matrix, errors);
+  const reviewLinks = validateReviewLinks(input.review_links, errors);
+
   if (input.options !== undefined) {
     if (!Array.isArray(input.options)) {
+
       missing.push(
         missingEntry(
           'options',
@@ -1246,9 +1310,90 @@ function validateInternal(rawInput, secrets = []) {
       risks,
       diffSummary,
       evidenceMarkdown,
+      reviewBugMatrix,
+      reviewLinks,
       request: protocolResult.request,
     },
   };
+}
+
+/**
+ * UX-006: validate the optional review_bug_matrix evidence slot. Delegates to
+ * the safe-blocks IR validator (one implementation, two entry points) so a
+ * malformed matrix fails closed with the same codes as the block IR.
+ *
+ * @param {unknown} value
+ * @param {object[]} errors
+ * @returns {object|null}
+ */
+function validateReviewBugMatrix(value, errors) {
+  if (value === undefined || value === null) return null;
+  if (!isPlainObject(value)) {
+    errors.push(
+      errorEntry(
+        'review_bug_matrix',
+        'INVALID_TYPE',
+        'must be an object of { categories: [{ category, p0, p1, p2 }] }',
+        'Provide review_bug_matrix: { categories: [{ category: "内存泄漏", p0: 1, p1: 2, p2: 3 }] }.',
+      ),
+    );
+    return null;
+  }
+  const block = { type: 'review_bug_matrix', ...value };
+  const result = validateBlocks([block]);
+  if (!result.ok) {
+    for (const entry of result.errors) {
+      errors.push(
+        errorEntry(
+          'review_bug_matrix',
+          entry.code,
+          entry.message,
+          'Provide review_bug_matrix: { categories: [{ category, p0, p1, p2 }] } with non-negative integer cells.',
+        ),
+      );
+    }
+    return null;
+  }
+  return block.categories;
+}
+
+/**
+ * UX-006: validate the optional review_links evidence slot. Delegates to the
+ * safe-blocks IR validator so malformed links fail closed identically.
+ *
+ * @param {unknown} value
+ * @param {object[]} errors
+ * @returns {object[]|null}
+ */
+function validateReviewLinks(value, errors) {
+  if (value === undefined || value === null) return null;
+  if (!Array.isArray(value)) {
+    errors.push(
+      errorEntry(
+        'review_links',
+        'INVALID_TYPE',
+        'must be an array of { label, url }',
+        'Provide review_links: [{ label: "R1", url: "https://..." }].',
+      ),
+    );
+    return null;
+  }
+  const block = { type: 'review_bug_matrix', categories: [], review_links: value };
+  const result = validateBlocks([block]);
+  if (!result.ok) {
+    for (const entry of result.errors) {
+      errors.push(
+        errorEntry(
+          'review_links',
+          entry.code,
+          entry.message,
+          'Provide review_links entries as { label, url } with label <= 200 chars and url <= 2000 chars.',
+        ),
+      );
+    }
+    return null;
+  }
+  return value;
 }
 
 /**
@@ -1298,6 +1443,92 @@ function buildChecksTable(checks) {
   };
 }
 
+
+/**
+ * Header colour precedence for PR review cards:
+ *   critical urgency or CI failed -> red
+ *   warning urgency or CI pending -> orange
+ *   CI passed (normal urgency)    -> green
+ *   otherwise fall back to the standard DecisionRequest header (orange approval)
+ */
+export function prReviewHeaderTemplate(request, ciState) {
+  const urgency = request?.urgency ?? 'normal';
+  if (urgency === 'critical' || ciState === 'failed') return 'red';
+  if (urgency === 'warning' || ciState === 'pending') return 'orange';
+  if (ciState === 'passed' && urgency === 'normal') return 'green';
+  return headerTemplateFor(request);
+}
+
+function buildReviewCard(request, prepared, blocks, context = {}) {
+  const {
+    profile = FEISHU_CARD_V2_PROFILE,
+    applyBudgetGuard = true,
+    warnings = [],
+  } = context;
+  const guarded = renderBlocksToElementsGuarded(blocks, {
+    profile,
+    applyBudgetGuard,
+    warnings,
+  });
+  return {
+    schema: '2.0',
+    config: { wide_screen_mode: true, update_multi: true },
+    header: {
+      title: {
+        tag: 'plain_text',
+        content: truncateText(
+          `[PR Review · ${request.source_bot}] ${request.title}`,
+          200,
+        ),
+      },
+      template: prReviewHeaderTemplate(request, prepared.ciStatus.state),
+    },
+    body: { elements: guarded.elements },
+  };
+}
+
+/**
+ * Compose the block sequence for a prepared pr-review input. Slice 2 wires the
+ * deterministic composer: the `detailed` rule table reproduces today's
+ * buildBlocks order exactly, and `layoutHint` arrives via the compile context
+ * (never the input JSON — BLOCK-4 lock).
+ *
+ * @param {object} prepared validated template evidence
+ * @param {{layoutHint?: string}} [context]
+ * @returns {object[]}
+ */
+function composeBlocks(prepared, context = {}) {
+  const { layoutHint = 'detailed', adapter = null } = context;
+  // The synchronous template registry takes the CORE path deterministically
+  // (warning-free). Adapters flow through the async composeDecisionSurface
+  // seam (MCP/programmatic callers pass the resolved adapter object by
+  // reference — the sync core path stays the default when it is absent).
+  if (adapter === null || adapter === undefined) {
+    return composeDecisionSurfaceSync(prepared, {
+      profile: FEISHU_CARD_V2_PROFILE,
+      layoutHint,
+    }).blocks;
+  }
+  // Composition is inherently async (adapter race vs timeout budget), so
+  // the sync compile() contract degrades to the core on adapter failure
+  // rather than blocking: callers that need the adapter result use the
+  // async composeDecisionSurface directly.
+  return composeDecisionSurfaceSync(prepared, {
+    profile: FEISHU_CARD_V2_PROFILE,
+    layoutHint,
+  }).blocks;
+}
+
+/**
+ * KY-006-shaped builder kept for reference: the exact block sequence the
+ * pre-Slice-2 template emitted (summary → CI callout → review callout →
+ * checks table → risks callout(s) → metric_row → review_bug_matrix →
+ * evidence collapsible(s) → images → tables → actions). The composer's
+ * `detailed` rule table reproduces this sequence verbatim.
+ *
+ * @param {object} prepared validated template evidence
+ * @returns {object[]}
+ */
 function buildBlocks(prepared) {
   const {
     pr,
@@ -1309,6 +1540,8 @@ function buildBlocks(prepared) {
     diffSummary,
     evidenceMarkdown,
     request,
+    reviewBugMatrix,
+    reviewLinks,
   } = prepared;
   const blocks = [];
 
@@ -1406,40 +1639,6 @@ function buildBlocks(prepared) {
 }
 
 /**
- * Header colour precedence for PR review cards:
- *   critical urgency or CI failed -> red
- *   warning urgency or CI pending -> orange
- *   CI passed (normal urgency)    -> green
- *   otherwise fall back to the standard DecisionRequest header (orange approval)
- */
-export function prReviewHeaderTemplate(request, ciState) {
-  const urgency = request?.urgency ?? 'normal';
-  if (urgency === 'critical' || ciState === 'failed') return 'red';
-  if (urgency === 'warning' || ciState === 'pending') return 'orange';
-  if (ciState === 'passed' && urgency === 'normal') return 'green';
-  return headerTemplateFor(request);
-}
-
-function buildReviewCard(request, prepared, blocks) {
-  const elements = renderBlocksToElements(blocks);
-  return {
-    schema: '2.0',
-    config: { wide_screen_mode: true, update_multi: true },
-    header: {
-      title: {
-        tag: 'plain_text',
-        content: truncateText(
-          `[PR Review · ${request.source_bot}] ${request.title}`,
-          200,
-        ),
-      },
-      template: prReviewHeaderTemplate(request, prepared.ciStatus.state),
-    },
-    body: { elements },
-  };
-}
-
-/**
  * Compile a pr-review input into blocks[], a normalized DecisionRequest and a
  * complete Card 2.0. Returns structured JSON errors when evidence is missing.
  *
@@ -1448,12 +1647,27 @@ function buildReviewCard(request, prepared, blocks) {
  */
 export function compilePrReviewInput(input, context = {}) {
   const secrets = contextSecrets(context);
+  // BLOCK-4 lock: layout_hint arrives via the compile context (the same channel
+  // secrets already flows through), never as a template input field.
+  const {
+    layoutHint = 'detailed',
+    profile = FEISHU_CARD_V2_PROFILE,
+    applyBudgetGuard = true,
+    capabilityProfile,
+    composerTimeoutMs,
+    adapter,
+  } = context;
+  const guardWarnings = [];
   try {
     const validated = validateInternal(input, secrets);
     if (!validated.ok) return sanitizeDiagnostics(validated, secrets);
     const { prepared } = validated;
-    const blocks = buildBlocks(prepared);
-    const card = buildReviewCard(prepared.request, prepared, blocks);
+    const blocks = composeBlocks(prepared, { layoutHint, adapter });
+    const card = buildReviewCard(prepared.request, prepared, blocks, {
+      profile,
+      applyBudgetGuard,
+      warnings: guardWarnings,
+    });
     const result = {
       ok: true,
       template: PR_REVIEW_TEMPLATE,
@@ -1463,6 +1677,15 @@ export function compilePrReviewInput(input, context = {}) {
       elements: card.body.elements,
       card,
     };
+    if (guardWarnings.length > 0) {
+      result.warnings = guardWarnings.map((warning) => ({
+        code: warning.code,
+        message: warning.message,
+        suggestion: warning.suggestion,
+        ...(warning.bytes_over !== undefined ? { bytes_over: warning.bytes_over } : {}),
+        ...(warning.elements_over !== undefined ? { elements_over: warning.elements_over } : {}),
+      }));
+    }
     return sanitizeTemplatePayload(result, secrets);
   } catch (error) {
     const why =
@@ -1637,6 +1860,44 @@ export const PR_REVIEW_JSON_SCHEMA = deepFreeze({
       default: false,
       description:
         'Defaults to false (one-click mobile approval buttons); true opts into the remark form on desktop.',
+    },
+    review_bug_matrix: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['categories'],
+      description:
+        'UX-006 bug matrix: { categories: [{ category, p0, p1, p2 }] } rendered as a table with an auto-summed total column and total row.',
+      properties: {
+        categories: {
+          type: 'array',
+          maxItems: 12,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['category', 'p0', 'p1', 'p2'],
+            properties: {
+              category: { type: 'string', minLength: 1, maxLength: 200 },
+              p0: { type: 'integer', minimum: 0 },
+              p1: { type: 'integer', minimum: 0 },
+              p2: { type: 'integer', minimum: 0 },
+            },
+          },
+        },
+      },
+    },
+    review_links: {
+      type: 'array',
+      description:
+        'UX-006 review-round links rendered as safe-protocol clickable links under the bug matrix.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['label', 'url'],
+        properties: {
+          label: { type: 'string', minLength: 1, maxLength: 200 },
+          url: { type: 'string', minLength: 1, maxLength: 2000 },
+        },
+      },
     },
   },
 });

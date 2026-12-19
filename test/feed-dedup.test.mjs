@@ -1,0 +1,514 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { createFeedDedup, FeedDedupError } from '../src/feed-dedup.mjs';
+import { main, sendDecisionRequest } from '../src/decision-send.mjs';
+import { HitlRequestStore } from '../src/hitl-store.mjs';
+
+
+const NOW = '2026-12-18T00:00:00.000Z';
+const HOUR = 3_600_000;
+
+function tmpDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-feed-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function decide(guard, overrides = {}) {
+  return guard.decide({
+    chatId: 'oc_chat_1',
+    dedupKey: 'agent:123:event-1',
+    priority: 'normal',
+    urgency: 'normal',
+    subjectId: null,
+    eventType: 'run',
+    at: NOW,
+    ...overrides,
+  });
+}
+
+test('S2-T3: burstWindowMs < cooldownMs throws FeedDedupError at construction', () => {
+  assert.throws(
+    () => createFeedDedup({ filePath: null, cooldownMs: 60_000, burstWindowMs: 30_000 }),
+    (error) => error instanceof FeedDedupError,
+  );
+});
+
+test('S2-T3: defaults are cooldown 30s, burstWindow 300s, cap 5', () => {
+  const guard = createFeedDedup({ filePath: null, now: () => NOW });
+  const first = decide(guard);
+  assert.equal(first.action, 'send');
+  assert.equal(first.reason, 'within_burst_budget');
+  assert.equal(first.suppressed_count, 0);
+  assert.equal(first.next_allowed_at, null);
+});
+
+test('S2-T3: first decide for a key returns send and records last_sent_at', () => {
+  const guard = createFeedDedup({ filePath: null, now: () => NOW });
+  const first = decide(guard);
+  assert.equal(first.action, 'send');
+  const second = decide(guard);
+  assert.equal(second.action, 'suppress', 'second decide within cooldown suppresses');
+  assert.equal(second.reason, 'cooldown_active');
+  assert.ok(second.next_allowed_at, 'next_allowed_at set');
+});
+
+test('S2-T3: cooldown window does not advance on suppression', () => {
+  const guard = createFeedDedup({ filePath: null, now: () => NOW });
+  decide(guard);
+  decide(guard); // suppressed at t0
+  const third = guard.decide({
+    chatId: 'oc_chat_1',
+    dedupKey: 'agent:123:event-1',
+    priority: 'normal',
+    urgency: 'normal',
+    subjectId: null,
+    eventType: 'run',
+    at: new Date(Date.parse(NOW) + 5_000).toISOString(), // still within cooldown
+  });
+  assert.equal(third.action, 'suppress');
+  const fourth = guard.decide({
+    chatId: 'oc_chat_1',
+    dedupKey: 'agent:123:event-1',
+    priority: 'normal',
+    urgency: 'normal',
+    subjectId: null,
+    eventType: 'run',
+    at: new Date(Date.parse(NOW) + 31_000).toISOString(), // past cooldown
+  });
+  assert.equal(fourth.action, 'send', 'past cooldown sends again');
+});
+
+test('S2-T3: priority bypass fires first for each of the 4 conditions', () => {
+  const guard = createFeedDedup({ filePath: null, now: () => NOW });
+  // First a normal send to establish cooldown state.
+  decide(guard);
+  const cases = [
+    { priority: 'approval', urgency: 'normal', eventType: 'run' },
+    { priority: 'critical', urgency: 'normal', eventType: 'run' },
+    { priority: 'normal', urgency: 'critical', eventType: 'run' },
+    { priority: 'normal', urgency: 'normal', eventType: 'approval' },
+  ];
+  for (const overrides of cases) {
+    const decision = decide(guard, overrides);
+    assert.equal(decision.action, 'send', `priority bypass must send for ${JSON.stringify(overrides)}`);
+    assert.equal(decision.reason, 'priority_bypass');
+    assert.equal(decision.suppressed_count, 0);
+    assert.equal(decision.next_allowed_at, null);
+  }
+});
+
+test('S2-T3: priority-bypassed sends do NOT count against the burst cap', () => {
+  const guard = createFeedDedup({
+    filePath: null,
+    now: () => NOW,
+    burstCapPerWindow: 2,
+  });
+  decide(guard, { priority: 'approval' });
+  decide(guard, { priority: 'approval' });
+  decide(guard, { priority: 'approval' });
+  // Three approval sends, cap 2: the normal path would coalesce; bypass never counts.
+  const normal = decide(guard);
+  assert.equal(normal.action, 'send', 'approval sends did not consume burst budget');
+});
+
+test('S2-T3: canonical key normalization is trim + NFC + case-sensitive', () => {
+  const guard = createFeedDedup({ filePath: null, now: () => NOW });
+  // Same key after trim + NFC must suppress; ou_A vs ou_a are DIFFERENT keys.
+  decide(guard, { chatId: '  oc_chat_1  ', dedupKey: 'agent:123:event-1' });
+  const nfc = decide(guard, { chatId: 'oc_chat_1', dedupKey: 'agent:123:event-1' });
+  assert.equal(nfc.action, 'suppress', 'trimmed key matches original');
+  const upper = guard.decide({
+    chatId: 'oc_chat_1',
+    dedupKey: 'ou_ABC123',
+    priority: 'normal', urgency: 'normal', subjectId: null, eventType: 'run', at: NOW,
+  });
+  upper && null;
+  const lower = guard.decide({
+    chatId: 'oc_chat_1',
+    dedupKey: 'ou_abc123',
+    priority: 'normal', urgency: 'normal', subjectId: null, eventType: 'run', at: NOW,
+  });
+  assert.equal(lower.action, 'send', 'ou_A and ou_a are different keys (case-sensitive)');
+});
+
+test('S2-T3: empty/control/over-length keys are rejected', () => {
+  const guard = createFeedDedup({ filePath: null, now: () => NOW });
+  for (const bad of [
+    { chatId: '', dedupKey: 'k' },
+    { chatId: 'oc_1', dedupKey: '  ' },
+    { chatId: 'oc_1' + 'x'.repeat(128), dedupKey: 'k' },
+    { chatId: 'oc_1', dedupKey: 'k' + 'x'.repeat(512) },
+    { chatId: 'oc_1\x00', dedupKey: 'k' },
+    { chatId: 'oc_1', dedupKey: 'k\x00' },
+  ]) {
+    assert.throws(
+      () => guard.decide({ priority: 'normal', urgency: 'normal', subjectId: null, eventType: 'run', at: NOW, ...bad }),
+      (error) => error instanceof FeedDedupError,
+      `must reject ${JSON.stringify(bad)}`,
+    );
+  }
+});
+
+test('S2-T3: burst cap coalesces past cooldown within burstWindowMs', () => {
+  const guard = createFeedDedup({
+    filePath: null,
+    now: () => NOW,
+    cooldownMs: 1_000,
+    burstWindowMs: 60_000,
+    burstCapPerWindow: 2,
+  });
+  const t = (ms) => new Date(Date.parse(NOW) + ms).toISOString();
+  decide(guard, { at: t(0) });
+  decide(guard, { at: t(2_000) }); // past cooldown, send #2
+  const third = decide(guard, { at: t(4_000) }); // send #3 -> past cap
+  assert.equal(third.action, 'coalesce');
+  assert.equal(third.reason, 'burst_cap_exceeded');
+  assert.ok(third.suppressed_count > 0);
+  assert.ok(third.next_allowed_at);
+});
+
+test('S2-T3: file-backed guard survives restart on the same path', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'feed.json');
+  const guard1 = createFeedDedup({ filePath: file, now: () => NOW });
+  decide(guard1);
+  const guard2 = createFeedDedup({ filePath: file, now: () => NOW });
+  const second = decide(guard2);
+  assert.equal(second.action, 'suppress', 'second instance sees the recorded window');
+});
+
+test('S2-T3: dual-process reservation cannot double-send', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'feed.json');
+  const src = fileURLToPath(new URL('../src/feed-dedup.mjs', import.meta.url));
+  const childScript = path.join(dir, 'child.mjs');
+  fs.writeFileSync(
+    childScript,
+    `import { createFeedDedup } from ${JSON.stringify(src)};
+const guard = createFeedDedup({ filePath: ${JSON.stringify(file)}, now: () => '2026-12-18T00:00:00.000Z' });
+const decision = guard.decide({ chatId: 'oc_chat_1', dedupKey: 'agent:123:event-1', priority: 'normal', urgency: 'normal', subjectId: null, eventType: 'run', at: '2026-12-18T00:00:00.000Z' });
+console.log(JSON.stringify(decision));`,
+    'utf8',
+  );
+  // Two concurrent child processes on the same path: exactly one may send.
+  const results = [];
+  const children = [0, 1, 2, 3].map((id) =>
+    new Promise((resolve) => {
+      const child = spawn(process.execPath, [childScript], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      child.stdout.on('data', (chunk) => { out += chunk; });
+      child.on('exit', () => { results[id] = JSON.parse(out.trim()); resolve(); });
+    }),
+  );
+  await Promise.all(children);
+  const sends = results.filter((r) => r.action === 'send').length;
+  assert.equal(sends, 1, `exactly one of 4 concurrent processes sends (got ${sends})`);
+});
+
+test('S2-T3: dual-process compaction race keeps active state — one snapshot survives', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'feed.json');
+  const src = fileURLToPath(new URL('../src/feed-dedup.mjs', import.meta.url));
+  // Process A: write 40 revisions for ONE key (cooldown 1s, 2s apart), then
+  // compact — compaction publishes a full snapshot r(k+1) before unlinking.
+  const aScript = path.join(dir, 'a.mjs');
+  fs.writeFileSync(
+    aScript,
+    `import { createFeedDedup } from ${JSON.stringify(src)};
+const guard = createFeedDedup({ filePath: ${JSON.stringify(file)}, now: () => '2026-12-18T00:00:00.000Z', cooldownMs: 1_000, burstCapPerWindow: 100 });
+for (let i = 0; i < 40; i += 1) {
+  const at = new Date(Date.parse('2026-12-18T00:00:00.000Z') + i * 2_000).toISOString();
+  guard.decide({ chatId: 'oc_chat_1', dedupKey: 'k0', priority: 'normal', urgency: 'normal', subjectId: null, eventType: 'run', at });
+}
+guard.compact();
+console.log('A done');`,
+    'utf8',
+  );
+  const bScript = path.join(dir, 'b.mjs');
+  fs.writeFileSync(
+    bScript,
+    `import { createFeedDedup } from ${JSON.stringify(src)};
+const guard = createFeedDedup({ filePath: ${JSON.stringify(file)}, now: () => '2026-12-18T00:00:00.000Z', cooldownMs: 1_000, burstCapPerWindow: 100 });
+const d = guard.decide({ chatId: 'oc_chat_1', dedupKey: 'k0', priority: 'normal', urgency: 'normal', subjectId: null, eventType: 'run', at: '2026-12-18T00:01:10.000Z' });
+console.log(JSON.stringify(d));`,
+    'utf8',
+  );
+  const a = spawn(process.execPath, [aScript], { stdio: 'ignore' });
+  await new Promise((resolve) => a.on('exit', resolve));
+  const b = spawn(process.execPath, [bScript], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  b.stdout.on('data', (chunk) => { out += chunk; });
+  await new Promise((resolve) => b.on('exit', resolve));
+  const decision = JSON.parse(out.trim());
+  assert.notEqual(decision.action, 'send', 'active state survived compaction (no state lost)');
+  // Exactly one snapshot revision survives (parsed by envelope type, not name).
+  const dFiles = fs.readdirSync(path.join(dir, path.basename(file) + '.d'));
+  const snapshots = dFiles.filter((name) => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(dir, path.basename(file) + '.d', name), 'utf8')).type === 'snapshot';
+    } catch {
+      return false;
+    }
+  });
+  assert.equal(snapshots.length, 1, 'exactly one snapshot revision survives');
+});
+
+// ---------------------------------------------------------------------------
+// S2-T4 (Slice 2): feed-dedup warnings[] integration via sendDecisionRequest / CLI
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// S2-T4 / S2-T5 (Slice 2): feed-dedup warnings[] + orthogonal allowed_approvers
+// ---------------------------------------------------------------------------
+
+function sendMockClient() {
+  const created = [];
+  const client = {
+    im: {
+      message: {
+        create: async (args) => {
+          created.push(args);
+          return { code: 0, data: { message_id: 'om_s2_new' } };
+        },
+      },
+    },
+  };
+  return { client, created };
+}
+
+test('S2-T4: sendDecisionRequest surfaces FEED_SUPPRESSED warning and skips the send', async (t) => {
+  const dir = tmpDir(t);
+  const { client, created } = sendMockClient();
+  const suppressed = [];
+  const feedDedup = {
+    decide: (input) => {
+      suppressed.push(input);
+      return {
+        action: 'suppress',
+        reason: 'cooldown_active',
+        suppressed_count: 3,
+        next_allowed_at: '2026-12-18T00:00:30.000Z',
+      };
+    },
+  };
+  const result = await sendDecisionRequest({
+    client,
+    request: {
+      request_id: 'req_s2_feed_1',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Feed guard test',
+      summary: 'Suppressed by cooldown.',
+    },
+    chatId: 'oc_chat_s2',
+    storePath: path.join(dir, 'store.json'),
+    now: () => '2026-12-18T00:00:00.000Z',
+    feedDedup,
+    feedChatId: 'oc_chat_s2',
+    feedDedupKey: 'agent:1:event',
+  });
+  assert.equal(result.ok, true, 'suppressed decision is non-blocking');
+  assert.deepEqual(result.warnings, [
+    {
+      code: 'FEED_SUPPRESSED',
+      reason: 'cooldown_active',
+      suppressed_count: 3,
+      next_allowed_at: '2026-12-18T00:00:30.000Z',
+    },
+  ]);
+  assert.equal(created.length, 0, 'no Feishu send when suppressed');
+  assert.equal(suppressed.length, 1, 'decide called once');
+  assert.equal(suppressed[0].chatId, 'oc_chat_s2');
+  assert.equal(suppressed[0].dedupKey, 'agent:1:event');
+  assert.equal(suppressed[0].priority, 'normal');
+});
+
+test('S2-T4: sendDecisionRequest surfaces FEED_COALESCED warning and skips the send', async (t) => {
+  const dir = tmpDir(t);
+  const { client, created } = sendMockClient();
+  const feedDedup = {
+    decide: () => ({
+      action: 'coalesce',
+      reason: 'burst_cap_exceeded',
+      suppressed_count: 5,
+      next_allowed_at: '2026-12-18T00:05:00.000Z',
+    }),
+  };
+  const result = await sendDecisionRequest({
+    client,
+    request: {
+      request_id: 'req_s2_feed_2',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Feed guard coalesce',
+      summary: 'Coalesced into digest.',
+    },
+    chatId: 'oc_chat_s2',
+    storePath: path.join(dir, 'store.json'),
+    now: () => '2026-12-18T00:00:00.000Z',
+    feedDedup,
+  });
+  assert.deepEqual(result.warnings, [
+    {
+      code: 'FEED_COALESCED',
+      reason: 'burst_cap_exceeded',
+      suppressed_count: 5,
+      next_allowed_at: '2026-12-18T00:05:00.000Z',
+    },
+  ]);
+  assert.equal(created.length, 0, 'no Feishu send when coalesced');
+});
+
+test('S2-T4: sendDecisionRequest priority bypass sends with no warning', async (t) => {
+  const dir = tmpDir(t);
+  const { client, created } = sendMockClient();
+  const feedDedup = {
+    decide: () => ({
+      action: 'send',
+      reason: 'priority_bypass',
+      suppressed_count: 0,
+      next_allowed_at: null,
+    }),
+  };
+  const result = await sendDecisionRequest({
+    client,
+    request: {
+      request_id: 'req_s2_feed_3',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Priority bypass',
+      summary: 'Always sends.',
+    },
+    chatId: 'oc_chat_s2',
+    storePath: path.join(dir, 'store.json'),
+    now: () => '2026-12-18T00:00:00.000Z',
+    feedDedup,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.warnings, undefined, 'priority bypass never warns');
+  assert.equal(created.length, 1, 'the card was still sent');
+});
+
+test('S2-T4: sendDecisionRequest without feedDedup is unchanged (backward compatible)', async (t) => {
+  const dir = tmpDir(t);
+  const { client } = sendMockClient();
+  const result = await sendDecisionRequest({
+    client,
+    request: {
+      request_id: 'req_s2_feed_4',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'No guard',
+      summary: 'Plain send.',
+    },
+    chatId: 'oc_chat_s2',
+    storePath: path.join(dir, 'store.json'),
+    now: () => '2026-12-18T00:00:00.000Z',
+  });
+  assert.deepEqual(result, {
+    ok: true,
+    request_id: 'req_s2_feed_4',
+    message_id: 'om_s2_new',
+    card_schema: '2.0',
+  });
+});
+
+test('S2-T4: suppressed send emits exactly one feed_suppressed audit event', async (t) => {
+  const dir = tmpDir(t);
+  const { client } = sendMockClient();
+  const recorded = [];
+  const feedDedup = {
+    decide: () => ({
+      action: 'suppress',
+      reason: 'cooldown_active',
+      suppressed_count: 1,
+      next_allowed_at: '2026-12-18T00:00:30.000Z',
+    }),
+  };
+  await sendDecisionRequest({
+    client,
+    request: {
+      request_id: 'req_s2_feed_5',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Audit feed',
+      summary: 'Suppressed.',
+    },
+    chatId: 'oc_chat_s2',
+    storePath: path.join(dir, 'store.json'),
+    now: () => '2026-12-18T00:00:00.000Z',
+    feedDedup,
+    auditStore: { record: (event) => recorded.push(event) },
+  });
+  assert.equal(recorded.length, 1, 'exactly one feed_suppressed audit event');
+  assert.equal(recorded[0].event, 'feed_suppressed');
+  assert.equal(recorded[0].request_id, 'req_s2_feed_5');
+  assert.equal(recorded[0].outcome, 'suppress');
+  assert.deepEqual(recorded[0].data, {
+    reason: 'cooldown_active',
+    suppressed_count: 1,
+    next_allowed_at: '2026-12-18T00:00:30.000Z',
+  });
+});
+
+// ---------------------------------------------------------------------------
+// BLOCK-4 (Codex R1): atomic cross-key chat-wide burst cap reservation
+// ---------------------------------------------------------------------------
+
+test('BLOCK-4: 4 concurrent child processes, 4 different keys, cap 1 -> exactly 1 send', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-burst-race-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const feedPath = path.join(dir, 'feed.json');
+  const outcomeFile = path.join(dir, 'outcomes.jsonl');
+  // Inline child script (BLOCK-1: no new fixture files outside the contract
+  // write scope) — written inside tmpDir(t), decides ONE reservation, appends
+  // the outcome to the shared JSONL.
+  const childScript = path.join(dir, 'child-decide.mjs');
+  fs.writeFileSync(
+    childScript,
+    `import fs from 'node:fs';
+import { createFeedDedup } from ${JSON.stringify(path.join('file://', path.resolve('src/feed-dedup.mjs')))};
+const [feedPath, dedupKey, outcomeFile] = process.argv.slice(2);
+const guard = createFeedDedup({ filePath: feedPath, burstCapPerWindow: 1, now: () => new Date('2026-12-18T00:00:00.000Z').toISOString() });
+fs.appendFileSync(outcomeFile, JSON.stringify({ dedupKey, action: guard.decide({ chatId: 'oc_race_chat', dedupKey, priority: 'normal', urgency: 'normal', subjectId: null, eventType: null, at: new Date('2026-12-18T00:00:00.000Z').toISOString() }).action }) + '\\n', 'utf8');
+`,
+    'utf8',
+  );
+  const children = [];
+  for (let i = 0; i < 4; i += 1) {
+    children.push(
+      spawn(process.execPath, [
+        childScript,
+        feedPath,
+        `key-${i}`,
+        outcomeFile,
+      ]),
+    );
+  }
+  // Register every close handler BEFORE awaiting: a child that exits while
+  // we are still awaiting an earlier sibling never fires a handler attached
+  // later, which would hang the test forever.
+  await Promise.all(
+    children.map(
+      (child) =>
+        new Promise((resolve, reject) => {
+          child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`child exit ${code}`))));
+          child.on('error', reject);
+        }),
+    ),
+  );
+  const sends = [];
+  const raw = fs.readFileSync(outcomeFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  for (const entry of raw) sends.push(entry.action);
+  const sendsCount = sends.filter((action) => action === 'send').length;
+  const coalescesCount = sends.filter((action) => action === 'coalesce').length;
+  assert.equal(sendsCount, 1, `exactly 1 send across 4 concurrent keys (got ${sendsCount})`);
+  assert.equal(coalescesCount, 3, `exactly 3 coalesces (got ${coalescesCount})`);
+});

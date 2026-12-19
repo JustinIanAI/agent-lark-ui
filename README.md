@@ -358,9 +358,10 @@ import, or raw Card JSON. Load them in template modes only (`--list-templates`,
   (`.name="ExternalTemplateLoadError"`, `.code="EXTERNAL_TEMPLATE_LOAD_ERROR"`,
   `.cause_code`, scrubbed `.errors`, single-line `.message`); `runMcpStdio`
   writes one scrubbed diagnostic to stderr only, emits zero JSON-RPC stdout,
-  and returns exit code 1. The 9 tool names/input schemas are unchanged (no
-  runtime reload/path arguments); descriptors gain `source: "external"` and
-  all tools use active secrets.
+  and returns exit code 1. The 8 existing tool names/input schemas are
+  unchanged plus 1 additive pure-read tool (`get_decision_metrics`) — 10 tools
+  total (no runtime reload/path arguments); descriptors gain `source:
+  "external"` and all tools use active secrets.
 
 ### `agent-lark-mcp` — local zero-dependency stdio MCP server
 
@@ -369,17 +370,29 @@ import, or raw Card JSON. Load them in template modes only (`--list-templates`,
 agent-lark-mcp
 node bin/agent-lark-mcp.mjs
 
-# Example tools (9): list_decision_templates, get_decision_template_schema,
-# get_ui_blocks_schema, send_decision_card ({ template, input, chat_id, dry_run }),
+# Example tools (10 = 8 existing unchanged + 1 additive read-only):
+# list_decision_templates, get_decision_template_schema,
+# get_ui_blocks_schema, send_decision_card ({ template, input, request, chat_id, dry_run,
+# allowed_approvers }),
 # invalidate_decision_card, cancel_decision_card ({ request_id, reason, store_path, dry_run }),
 # mark_decision_applied, mark_decision_failed ({ request_id, summary, execution_id,
-# reported_by, store_path, dry_run }), get_decision_status ({ request_id, store_path })
+# reported_by, store_path, dry_run }), get_decision_status ({ request_id, store_path }),
+# get_decision_metrics ({ store_path, since, reconcile })
 ```
 
 `send_decision_card` accepts a registered `--template` input or a raw
-`agent_hitl_v1` `request`. Set `dry_run: true` for a zero-credential Card 2.0
-preview; missing template evidence returns structured
+`agent_hitl_v1` `request`, plus the optional post-compilation
+`allowed_approvers` open_id allowlist. Set `dry_run: true` for a zero-credential
+Card 2.0 preview; missing template evidence returns structured
 `MISSING_REQUIRED_EVIDENCE`, and live sends scrub app secrets from errors/logs.
+`get_decision_metrics` ({ store_path?, since?, reconcile? }) is pure-read: it
+computes counts_by_state, closed_loop_rate, latency percentiles, outbox backlog
+and unauthorized_attempts from the audit log, never loads credentials or calls
+Feishu, and `reconcile: true` backfills missing terminal events first. It
+validates ALL arguments before any side effect — invalid `since`/`reconcile`
+returns `INVALID_TOOL_ARGUMENTS` with zero disk writes — and when
+`AGENT_OUTBOX_PATH` is configured it reads REAL outbox counts via a pure
+read-only store (`createOutboxStore({ readOnly: true }).status()`).
 `invalidate_decision_card` / `cancel_decision_card` lock pending decisions and
 best-effort patch their cards; both support `dry_run: true` and never overwrite
 a resolved decision. `mark_decision_applied` / `mark_decision_failed` record

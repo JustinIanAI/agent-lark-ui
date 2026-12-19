@@ -435,6 +435,11 @@ export function loadConfig({
     getAny(['AGENT_LARK_AUDIT_PATH', 'FEISHU_AUDIT_PATH']).trim();
   const auditPath = auditRaw ? path.resolve(auditRaw) : null;
 
+  // Optional feed-dedup guard state (v0.8.0 Slice 2): strictly opt-in.
+  // Unset means null — zero new disk files are created anywhere.
+  const feedRaw = getAny(['AGENT_LARK_FEED_DEDUP_PATH', 'FEISHU_FEED_DEDUP_PATH']).trim();
+  const feedDedupPath = feedRaw ? path.resolve(feedRaw) : null;
+
   const targetLabel = raw('AGENT_TARGET_LABEL').trim() || 'Agent';
 
   // --- Bidirectional image/media channel -----------------------------------
@@ -494,6 +499,7 @@ export function loadConfig({
     mediaMaxFiles,
     outboxPath,
     auditPath,
+    feedDedupPath,
   });
 }
 
@@ -523,5 +529,6 @@ export function describeConfig(config) {
     media_max_files: config.mediaMaxFiles ?? null,
     outbox_store: config.outboxPath ?? '(disabled)',
     audit_log: config.auditPath ?? '(disabled)',
+    feed_dedup: config.feedDedupPath ?? '(disabled)',
   };
 }

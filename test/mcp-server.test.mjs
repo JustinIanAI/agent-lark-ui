@@ -10,6 +10,7 @@ import { BLOCKS_SCHEMA } from '../src/blocks.mjs';
 import { getTemplate, registerTemplate } from '../src/index.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
+import { createAuditLog } from '../src/audit-metrics.mjs';
 import {
   MCP_SERVER_NAME,
   MCP_TOOLS,
@@ -108,6 +109,7 @@ test('MCP server handles initialize, notifications, ping and tools/list', async 
   const names = listed.result.tools.map((tool) => tool.name).sort();
   assert.deepEqual(names, [
     'cancel_decision_card',
+    'get_decision_metrics',
     'get_decision_status',
     'get_decision_template_schema',
     'get_ui_blocks_schema',
@@ -487,7 +489,7 @@ test('MCP bin is wired in package metadata and works over real stdio', () => {
   assert.equal(responses.length, 3);
   assert.equal(responses[0].result.serverInfo.name, MCP_SERVER_NAME);
   assert.deepEqual(responses[1].result, {});
-  assert.equal(responses[2].result.tools.length, 9);
+  assert.equal(responses[2].result.tools.length, 10);
   assert.equal(/\n\s+at\s/.test(result.stderr), false);
 });
 
@@ -560,14 +562,14 @@ function mockPatchClient() {
   };
 }
 
-test('S2-T6.1 MCP registers 9 tools with strict receipt schemas and updated instructions', async () => {
+test('S2-T6.1 MCP registers 10 tools with strict receipt schemas and updated instructions', async () => {
   const server = createMcpServer({ env: {} });
   const listed = await server.handleMessage({
     jsonrpc: '2.0',
     id: 1,
     method: 'tools/list',
   });
-  assert.equal(listed.result.tools.length, 9);
+  assert.equal(listed.result.tools.length, 10);
   const byName = new Map(listed.result.tools.map((tool) => [tool.name, tool]));
   for (const name of ['mark_decision_applied', 'mark_decision_failed']) {
     const tool = byName.get(name);
@@ -1085,4 +1087,352 @@ test('MCP custom template catalog source, schema errors and fail-closed bounds s
   assert.equal(unknown.payload.code, 'UNKNOWN_TEMPLATE');
   assert.equal(JSON.stringify(unknown.response).includes(secret), false);
   assert.equal(/\n/.test(unknown.payload.template), false);
+});
+
+// ---------------------------------------------------------------------------
+// S2-T5 / S2-T6 (Slice 2): additive allowed_approvers + get_decision_metrics
+// ---------------------------------------------------------------------------
+
+test('S2-T5: SEND_DECISION_CARD_SCHEMA gains exactly one additive allowed_approvers property', () => {
+  const schema = MCP_TOOLS.find((tool) => tool.name === 'send_decision_card')
+    .inputSchema;
+  assert.equal(schema.additionalProperties, false);
+  assert.ok(schema.properties.allowed_approvers, 'additive property present');
+  assert.equal(schema.properties.allowed_approvers.type, 'array');
+  assert.equal(schema.properties.allowed_approvers.minItems, 1);
+  assert.equal(schema.properties.allowed_approvers.maxItems, 32);
+  // required unchanged
+  assert.deepEqual(schema.oneOf, [
+    { required: ['input'] },
+    { required: ['request'] },
+  ]);
+  // the other 8 schemas stay strict objects without the property
+  const others = MCP_TOOLS.filter((tool) => tool.name !== 'send_decision_card');
+  assert.equal(others.length, 9);
+  for (const tool of others) {
+    const properties = tool.inputSchema.properties ?? {};
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(properties, 'allowed_approvers'),
+      false,
+      `${tool.name} must not gain allowed_approvers`,
+    );
+  }
+});
+
+test('S2-T5: send_decision_card dry-run attaches allowed_approvers on the template branch', async () => {
+  const server = createMcpServer({ env: {} });
+  const result = await callTool(server, 1, 'send_decision_card', {
+    template: 'pr-review',
+    input: baseInput(),
+    allowed_approvers: ['ou_aaaa11', 'ou_bbbb22'],
+    dry_run: true,
+  });
+  assert.equal(result.result.isError, false);
+  const parsed = result.payload;
+  assert.ok(
+    Array.isArray(parsed.request?.allowed_approvers),
+    'dry-run preview carries the attached allowlist',
+  );
+  assert.deepEqual(parsed.request.allowed_approvers, ['ou_aaaa11', 'ou_bbbb22']);
+  const cardJson = JSON.stringify(parsed.card);
+  assert.ok(!/ou_[A-Za-z0-9_-]{6,64}/.test(cardJson), 'no raw open_id in card JSON');
+});
+
+test('S2-T5: send_decision_card rejects an empty allowed_approvers array', async () => {
+  const server = createMcpServer({ env: {} });
+  const result = await callTool(server, 1, 'send_decision_card', {
+    template: 'pr-review',
+    input: {
+      repo: 'acme/service',
+      number: 8,
+      title: 'Empty allowlist',
+      author: 'dev',
+      base: 'main',
+      head: 'feat/x',
+      body_markdown: 'x',
+      changed_files: [],
+      commits: [],
+      ci_status: 'success',
+      review_comments: [],
+      approvals: [],
+      requested_reviewers: [],
+    },
+    allowed_approvers: [],
+  });
+  assert.equal(result.result.isError, true);
+  const payload = result.payload;
+  assert.equal(payload.code, 'INVALID_TOOL_ARGUMENTS');
+  assert.ok(
+    payload.errors.some(
+      (entry) =>
+        typeof entry?.path === 'string' && entry.path.includes('allowed_approvers'),
+    ),
+    'error points at allowed_approvers',
+  );
+});
+
+test('S2-T5: send_decision_card rejects an invalid open_id in allowed_approvers', async () => {
+  const server = createMcpServer({ env: {} });
+  const result = await callTool(server, 1, 'send_decision_card', {
+    template: 'pr-review',
+    input: {
+      repo: 'acme/service',
+      number: 9,
+      title: 'Bad allowlist',
+      author: 'dev',
+      base: 'main',
+      head: 'feat/y',
+      body_markdown: 'x',
+      changed_files: [],
+      commits: [],
+      ci_status: 'success',
+      review_comments: [],
+      approvals: [],
+      requested_reviewers: [],
+    },
+    allowed_approvers: ['not-an-open-id'],
+  });
+  assert.equal(result.result.isError, true);
+  const payload = result.payload;
+  assert.equal(payload.code, 'INVALID_TOOL_ARGUMENTS');
+});
+
+test('S2-T6: get_decision_metrics returns the computeDecisionMetrics envelope read-only', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-metrics-'));
+  const auditPath = path.join(dir, 'audit.jsonl');
+  const storePath = path.join(dir, 'hitl-requests.json');
+  const audit = createAuditLog({ filePath: auditPath, salt: 'metrics-salt-1' });
+  audit.record({
+    event: 'unauthorized_attempt',
+    event_ts: '2026-12-18T00:00:05.000Z',
+    request_id: 'req_metrics_1',
+    subject_id: null,
+    execution_id: null,
+    created_at: null,
+    resolved_at: null,
+    reported_at: null,
+    outcome: 'rejected',
+    actor_open_id: 'ou_badactor1',
+    kind: 'approval',
+    choice_id: null,
+    data: {},
+  });
+  audit.record({
+    event: 'decision_sent',
+    event_ts: '2026-12-18T00:00:10.000Z',
+    request_id: 'req_metrics_1',
+    subject_id: null,
+    execution_id: null,
+    created_at: null,
+    resolved_at: null,
+    reported_at: null,
+    outcome: 'rejected',
+    actor_open_id: 'ou_badactor1',
+    kind: 'approval',
+    choice_id: null,
+    data: {},
+  });
+  const store = new HitlRequestStore({ filePath: storePath });
+  store.register(
+    normalizeDecisionRequest({
+      request_id: 'req_metrics_1',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Metrics test',
+      summary: 'Seed a store record for reconcile.',
+    }),
+    { message_id: 'om_metrics_1', chat_id: 'oc_metrics_chat' },
+  );
+
+  const server = createMcpServer({
+    env: { AGENT_LARK_AUDIT_PATH: auditPath },
+    storePath,
+    now: () => '2026-12-18T00:10:00.000Z',
+  });
+  const result = await callTool(server, 1, 'get_decision_metrics', {});
+  assert.equal(result.result.isError, false);
+  const payload = result.payload;
+  assert.equal(payload.tool, 'get_decision_metrics');
+  assert.equal(payload.counts_by_state.sent, 1);
+  assert.equal(payload.unauthorized_attempts, 1);
+  assert.equal(payload.outbox.backlog, 0);
+
+  // since: filters events below the bound (the sent event is at 00:00:10)
+  const filtered = await callTool(server, 2, 'get_decision_metrics', {
+    since: '2026-12-18T00:00:03.000Z',
+  });
+  const filteredPayload = filtered.payload;
+  assert.equal(filteredPayload.counts_by_state.sent, 1, 'sent event is after the bound');
+  assert.equal(filteredPayload.unauthorized_attempts, 1);
+  const none = await callTool(server, 3, 'get_decision_metrics', {
+    since: '2026-12-18T00:00:20.000Z',
+  });
+  assert.equal(none.payload.counts_by_state.sent, 0, 'no events after the bound');
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('S2-T6: get_decision_metrics rejects an unparseable since', async () => {
+  const server = createMcpServer({ env: {} });
+  const result = await callTool(server, 1, 'get_decision_metrics', {
+    since: 'not-a-timestamp',
+  });
+  assert.equal(result.result.isError, true);
+  const payload = result.payload;
+  assert.equal(payload.code, 'INVALID_TOOL_ARGUMENTS');
+  assert.ok(
+    payload.errors.some(
+      (entry) => typeof entry?.path === 'string' && entry.path.includes('since'),
+    ),
+    'error points at since',
+  );
+});
+
+test('S2-T6: get_decision_metrics reconcile backfills missing terminal events', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-reconcile-'));
+  const auditPath = path.join(dir, 'audit.jsonl');
+  const storePath = path.join(dir, 'hitl-requests.json');
+  const audit = createAuditLog({ filePath: auditPath, salt: 'reconcile-salt-1' });
+  const store = new HitlRequestStore({ filePath: storePath, now: () => '2026-12-18T00:00:00.000Z' });
+  store.register(
+    normalizeDecisionRequest({
+      request_id: 'req_reconcile_1',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Reconcile test',
+      summary: 'Resolved in store, missing from audit.',
+    }),
+    { message_id: 'om_reconcile_1', chat_id: 'oc_reconcile_chat' },
+  );
+  store.resolve('req_reconcile_1', {
+    choice_id: 'approve',
+    operator_id: 'ou_owner11',
+    operator_name: 'Owner',
+    at: '2026-12-18T00:00:10.000Z',
+  });
+
+  const server = createMcpServer({
+    env: { AGENT_LARK_AUDIT_PATH: auditPath },
+    storePath,
+    now: () => '2026-12-18T00:10:00.000Z',
+  });
+  const result = await callTool(server, 1, 'get_decision_metrics', {
+    reconcile: true,
+  });
+  assert.equal(result.result.isError, false);
+  const payload = result.payload;
+  assert.ok(payload.counts_by_state.resolved >= 1, 'reconciled resolved event counted');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// ---------------------------------------------------------------------------
+// BLOCK-6 (Codex R1): validate-before-side-effects + real read-only outbox
+// ---------------------------------------------------------------------------
+
+test('BLOCK-6: invalid since + reconcile fails BEFORE any disk write', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-blk6-'));
+  const auditPath = path.join(dir, 'audit.jsonl');
+  const storePath = path.join(dir, 'hitl-requests.json');
+  const audit = createAuditLog({ filePath: auditPath, salt: 'blk6-salt' });
+  audit.record({
+    event: 'decision_sent',
+    event_ts: '2026-12-18T00:00:10.000Z',
+    request_id: 'req_blk6_1',
+    subject_id: null,
+    execution_id: null,
+    created_at: null,
+    resolved_at: null,
+    reported_at: null,
+    outcome: 'sent',
+    actor_open_id: null,
+    kind: 'approval',
+    choice_id: null,
+    data: {},
+  });
+  const before = fs.statSync(auditPath).mtimeMs;
+  const server = createMcpServer({
+    env: { AGENT_LARK_AUDIT_PATH: auditPath },
+    storePath,
+    now: () => '2026-12-18T00:10:00.000Z',
+  });
+  const result = await callTool(server, 1, 'get_decision_metrics', {
+    since: 'bad-time',
+    reconcile: true,
+  });
+  assert.equal(result.result.isError, true);
+  const payload = result.payload;
+  assert.equal(payload.code, 'INVALID_TOOL_ARGUMENTS');
+  assert.ok(
+    payload.errors.some((e) => typeof e?.path === 'string' && e.path.includes('since')),
+    'error points at since',
+  );
+  // ZERO disk writes: the audit file mtime must not move, and reconcile must
+  // not have touched the store (no store file created).
+  const after = fs.statSync(auditPath).mtimeMs;
+  assert.equal(after, before, 'audit file untouched on invalid args');
+  assert.equal(fs.existsSync(storePath), false, 'store never opened');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('BLOCK-6: non-boolean reconcile is rejected before side effects', async () => {
+  const server = createMcpServer({ env: {} });
+  const result = await callTool(server, 1, 'get_decision_metrics', {
+    reconcile: 'yes',
+  });
+  assert.equal(result.result.isError, true);
+  const payload = result.payload;
+  assert.equal(payload.code, 'INVALID_TOOL_ARGUMENTS');
+  assert.ok(
+    payload.errors.some((e) => typeof e?.path === 'string' && e.path.includes('reconcile')),
+    'error points at reconcile',
+  );
+});
+
+test('BLOCK-6: real read-only outbox counts flow into metrics', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-blk6-out-'));
+  const auditPath = path.join(dir, 'audit.jsonl');
+  const outboxPath = path.join(dir, 'outbox.json');
+  const audit = createAuditLog({ filePath: auditPath, salt: 'blk6-out-salt' });
+  audit.record({
+    event: 'decision_sent',
+    event_ts: '2026-12-18T00:00:10.000Z',
+    request_id: 'req_blk6_out',
+    subject_id: null,
+    execution_id: null,
+    created_at: null,
+    resolved_at: null,
+    reported_at: null,
+    outcome: 'sent',
+    actor_open_id: null,
+    kind: 'approval',
+    choice_id: null,
+    data: {},
+  });
+  // Seed a REAL outbox store (Slice 1) with one pending entry.
+  const { createOutboxStore } = await import('../src/outbox-store.mjs');
+  const store = createOutboxStore({ filePath: outboxPath });
+  store.enqueueUnique('card_patch', {
+    request_id: 'req_blk6_out',
+    message_id: 'om_blk6_out',
+    target_state: 'invalidated',
+    card_revision: '1',
+  });
+  const pendingBefore = store.status().pending;
+  assert.ok(pendingBefore >= 1, 'seed produced a pending entry');
+
+  const server = createMcpServer({
+    env: { AGENT_LARK_AUDIT_PATH: auditPath, AGENT_OUTBOX_PATH: outboxPath },
+    now: () => '2026-12-18T00:10:00.000Z',
+  });
+  const result = await callTool(server, 1, 'get_decision_metrics', {});
+  assert.equal(result.result.isError, false);
+  const payload = result.payload;
+  assert.ok(
+    payload.outbox && payload.outbox.pending >= 1,
+    `real outbox pending count flows into metrics (got ${JSON.stringify(payload.outbox)})`,
+  );
+  // readOnly: the metrics read must NOT drain or modify the outbox.
+  const after = createOutboxStore({ filePath: outboxPath });
+  assert.equal(after.status().pending, pendingBefore, 'outbox untouched by metrics read');
+  fs.rmSync(dir, { recursive: true, force: true });
 });

@@ -1363,6 +1363,24 @@ export async function deliverReply({
   maxChars = MAX_MESSAGE_CHARS,
   logger,
   secrets = [],
+  // BLOCK-5 (Codex R1): injectable clock. Omitted unless the caller passes
+  // `now` — deliverReply never overwrites an injected feedDedup clock.
+  now,
+  // v0.8.0 Slice 2 (REQ-RA-012): optional feed-dedup guard. When supplied,
+  // decide() runs BEFORE any Feishu call: suppress/coalesce skips the send
+  // and surfaces a FEED_SUPPRESSED/FEED_COALESCED warning; priority bypass
+  // sends normally and never warns.
+  feedDedup = null,
+  chatId = null,
+  dedupKey = null,
+  priority = 'normal',
+  urgency = 'normal',
+  eventType = null,
+  subjectId = null,
+  // BLOCK-5 (Codex R1): optional audit sink. When supplied, every
+  // feed_suppressed outcome is recorded exactly once.
+  auditLog = null,
+  auditPath = null,
 }) {
   if (!client?.im?.message?.reply || !client?.im?.message?.create) {
     throw new ReplyError('Feishu SDK client is not available.');
@@ -1372,6 +1390,86 @@ export async function deliverReply({
   }
   if (format !== 'text' && format !== 'card') {
     throw new ReplyError('Invalid reply format.');
+  }
+
+  // Feed-dedup decision runs BEFORE any Feishu API call. BLOCK-5: the clock is
+  // NOT overwritten when the caller injects its own `now` (tests injecting a
+  // deterministic clock must see their own timestamps back).
+  const feedDecision = feedDedup
+    ? feedDedup.decide({
+        chatId: chatId ?? target.id,
+        dedupKey: dedupKey ?? text,
+        priority,
+        urgency,
+        subjectId,
+        eventType,
+        ...(now !== undefined ? { at: now() } : {}),
+      })
+    : null;
+  if (feedDecision && feedDecision.action !== 'send') {
+    if (auditLog && typeof auditLog.record === 'function') {
+      try {
+        auditLog.record({
+          event: 'feed_suppressed',
+          event_ts: now !== undefined ? now() : new Date().toISOString(),
+          request_id: null,
+          subject_id: subjectId ?? null,
+          execution_id: null,
+          created_at: null,
+          resolved_at: null,
+          reported_at: null,
+          outcome: feedDecision.action,
+          actor_open_id: null,
+          kind: null,
+          choice_id: null,
+          data: {
+            reason: feedDecision.reason,
+            suppressed_count: feedDecision.suppressed_count ?? 0,
+            next_allowed_at: feedDecision.next_allowed_at ?? null,
+          },
+        });
+      } catch { /* audit is best-effort */ }
+    } else if (auditPath) {
+      // No auditLog object: lazily create one from the path (best-effort).
+      try {
+        const { createAuditLog } = await import('./audit-metrics.mjs');
+        const audit = createAuditLog({ filePath: auditPath });
+        audit.record({
+          event: 'feed_suppressed',
+          event_ts: new Date().toISOString(),
+          request_id: null,
+          subject_id: subjectId ?? null,
+          execution_id: null,
+          created_at: null,
+          resolved_at: null,
+          reported_at: null,
+          outcome: feedDecision.action,
+          actor_open_id: null,
+          kind: null,
+          choice_id: null,
+          data: {
+            reason: feedDecision.reason,
+            suppressed_count: feedDecision.suppressed_count ?? 0,
+            next_allowed_at: feedDecision.next_allowed_at ?? null,
+          },
+        });
+      } catch { /* audit is best-effort */ }
+    }
+    return {
+      ok: true,
+      target: { type: target.type, id: target.id },
+      format,
+      chunks: 0,
+      message_ids: [],
+      warnings: [
+        {
+          code: feedDecision.action === 'suppress' ? 'FEED_SUPPRESSED' : 'FEED_COALESCED',
+          reason: feedDecision.reason,
+          suppressed_count: feedDecision.suppressed_count ?? 0,
+          next_allowed_at: feedDecision.next_allowed_at ?? null,
+        },
+      ],
+    };
   }
 
   const payloads = buildReplyPayloads({

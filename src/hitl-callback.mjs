@@ -34,6 +34,8 @@ import {
 import { DEFAULT_PROCESSING_LEASE_MS, HitlStoreError } from './hitl-store.mjs';
 
 const MAX_INPUT_CHARS = 2000;
+// BLOCK-2 (Codex R1): card-level allowlist entry shape — same as REQ-RA-008.
+const OPEN_ID_ALLOWLIST_RE = /^ou_[A-Za-z0-9_-]{6,64}$/;
 
 function str(value) {
   return typeof value === 'string' ? value : '';
@@ -518,6 +520,42 @@ export function createCardActionHandler({
     );
   };
 
+  /**
+   * v0.8.0 Slice 2 (REQ-RA-009): fail-closed card-level authorization —
+   * handler step 2.5. Runs AFTER the global allowlist and protocol parse and
+   * BEFORE any store mutation, card patch, dedupe write or webhook dispatch.
+   * Zero writes; exactly one `unauthorized_attempt` audit append when an
+   * auditLog is wired. The toast never echoes the allowlist.
+   */
+  const rejectUnauthorized = (recordId, actorOpenId) => {
+    logger?.warn?.('Feishu card action rejected: actor is not an allowed approver', {
+      request_id: recordId,
+      operator_open_id: actorOpenId || '(unknown)',
+    });
+    if (auditLog && typeof auditLog.record === 'function') {
+      try {
+        auditLog.record({
+          event: 'unauthorized_attempt',
+          event_ts: now(),
+          request_id: recordId,
+          subject_id: null,
+          execution_id: null,
+          created_at: null,
+          resolved_at: null,
+          reported_at: null,
+          outcome: null,
+          actor_open_id: actorOpenId ?? null,
+          kind: null,
+          choice_id: null,
+          data: {},
+        });
+      } catch {
+        // audit is best-effort; never break the callback response
+      }
+    }
+    return toast('warning', '仅指定审批人可操作此决策');
+  };
+
   async function runCardAction(data, state = { dedupeKey: null }) {
     const event = data?.event ?? data ?? {};
     const action = event.action ?? {};
@@ -573,6 +611,30 @@ export function createCardActionHandler({
         event_id: eventId || null,
       });
       return toast('error', '该决策不存在或已失效');
+    }
+
+    // 2.5 Card-level authorization (REQ-RA-009): fail-closed BEFORE any
+    // store mutation, card patch, dedupe write or webhook dispatch — and
+    // before the terminal-state reads below, so an unauthorized click on a
+    // resolved card also fails closed instead of leaking the resolution.
+    // BLOCK-2 (Codex R1/R2): ANY persisted value !== undefined — including
+    // malformed `null` / `[]` / non-array / invalid entries — fails closed
+    // immediately (zero writes, exactly one unauthorized_attempt audit event).
+    // A persisted `null` is NOT treated as omitted: only an absent field
+    // (undefined) means open-chat approval.
+    const allowedApprovers = record?.request?.allowed_approvers;
+    if (
+      allowedApprovers !== undefined &&
+      (!Array.isArray(allowedApprovers) ||
+        allowedApprovers.length === 0 ||
+        allowedApprovers.some(
+          (entry) =>
+            typeof entry !== 'string' ||
+            !OPEN_ID_ALLOWLIST_RE.test(entry),
+        ) ||
+        (!operatorOpenId || !allowedApprovers.includes(operatorOpenId)))
+    ) {
+      return rejectUnauthorized(recordId, operatorOpenId);
     }
 
     // Receipt states are terminal and locked: return the matching receipt

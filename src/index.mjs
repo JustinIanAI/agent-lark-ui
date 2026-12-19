@@ -76,6 +76,19 @@ export {
 } from './outbox-worker.mjs';
 
 export {
+  createFeedDedup,
+  FeedDedupError,
+  FEED_DEDUP_VERSION,
+  FEED_CHAT_ID_MAX,
+  FEED_DEDUP_KEY_MAX,
+  DEFAULT_COOLDOWN_MS,
+  DEFAULT_BURST_WINDOW_MS,
+  DEFAULT_BURST_CAP_PER_WINDOW,
+  FEED_MAX_ENTRY_BYTES,
+  FEED_COMPACT_AFTER_REVISIONS,
+} from './feed-dedup.mjs';
+
+export {
   createAuditLog,
   computeDecisionMetrics,
   reconcileFromStore,

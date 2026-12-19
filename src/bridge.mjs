@@ -26,6 +26,7 @@ import {
   DEFAULT_MERGE_FORWARD_MAX_MESSAGES,
   DEFAULT_MERGE_FORWARD_MAX_ITEM_CHARS,
   DEFAULT_MERGE_FORWARD_MAX_TOTAL_CHARS,
+  DEFAULT_MERGE_FORWARD_TIMEOUT_MS,
 } from './merge-forward.mjs';
 import { addMessageReaction } from './reactions.mjs';
 import {
@@ -33,6 +34,13 @@ import {
   forwardWebhook,
 } from './adapters/webhook.mjs';
 import { toSdkLoggerLevel } from './sdk.mjs';
+
+/** Service secrets that must never appear in an expansion failure reason. */
+function mergeForwardSecrets(config) {
+  return [config.webhookUrl, config.appSecret, config.appId].filter(
+    (value) => typeof value === 'string' && value.length > 0,
+  );
+}
 
 export function dedupeKeysForEvent(data) {
   const keys = [];
@@ -178,6 +186,11 @@ export function createIncomingHandler({
         maxMessages: config.mergeForwardMaxMessages ?? DEFAULT_MERGE_FORWARD_MAX_MESSAGES,
         maxItemChars: config.mergeForwardMaxItemChars ?? DEFAULT_MERGE_FORWARD_MAX_ITEM_CHARS,
         maxTotalChars: config.mergeForwardMaxTotalChars ?? DEFAULT_MERGE_FORWARD_MAX_TOTAL_CHARS,
+        timeoutMs: config.mergeForwardTimeoutMs ?? DEFAULT_MERGE_FORWARD_TIMEOUT_MS,
+        // Configured service secrets are scrubbed from API failure reasons so
+        // a credential-bearing SDK error can never reach the webhook payload.
+        redact: (text) =>
+          scrubConfiguredSecrets(text, mergeForwardSecrets(config)),
       });
       if (expansion.ok) {
         text = expansion.text;

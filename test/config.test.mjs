@@ -658,3 +658,27 @@ test('UX-003: merge_forward expansion bounds default to safe values and are conf
     (error) => error instanceof ConfigError,
   );
 });
+
+test('UX-003: AGENT_MERGE_FORWARD_TIMEOUT_MS defaults to 10000 and is configurable', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(dir, BASE_ENV);
+
+  const defaults = loadConfig({ env: {}, envFile });
+  assert.equal(defaults.mergeForwardTimeoutMs, 10_000);
+  assert.equal(describeConfig(defaults).merge_forward_timeout_ms, 10_000);
+
+  const custom = loadConfig({
+    env: { AGENT_MERGE_FORWARD_TIMEOUT_MS: '2500' },
+    envFile,
+  });
+  assert.equal(custom.mergeForwardTimeoutMs, 2500);
+
+  assert.throws(
+    () =>
+      loadConfig({
+        env: { AGENT_MERGE_FORWARD_TIMEOUT_MS: 'fast' },
+        envFile,
+      }),
+    (error) => error instanceof ConfigError,
+  );
+});

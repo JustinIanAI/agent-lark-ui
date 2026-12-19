@@ -536,15 +536,24 @@ transition as `agent-lark-reply` (see above).
   container's child messages into a clean chronological transcript:
   `[合并转发聊天记录 · N 条]` followed by `[i] <sender> (<type>): <text>` entries,
   with `[image]` / `[file]` / `[card]` placeholders for non-text children.
-  `im.message.get` is **never** called before the gates pass, and expansion
-  failures (API error, timeout, empty children) fail gracefully — the webhook
-  still delivers `[merge_forward: 展开失败 — <reason>]` instead of crashing.
+  The real `im.message.get` contract is honored: a flat `data.items` array
+  (root container + all descendants) whose items carry `msg_type`,
+  `body.content`, `sender.id` / `sender_type` and `upper_message_id`; the
+  tree is rebuilt from `upper_message_id` so depth is real and `maxDepth`
+  actually caps nesting. `im.message.get` is **never** called before the gates
+  pass, and expansion failures (API error, timeout, empty children) fail
+  gracefully — the webhook still delivers `[merge_forward: 展开失败 — <reason>]`
+  instead of crashing. Non-zero Feishu API codes are treated as errors, and
+  failure reasons are scrubbed of configured secrets before truncation.
 - **Safety bounds** (all configurable, fail-closed defaults):
   `AGENT_MERGE_FORWARD_MAX_DEPTH` (3), `AGENT_MERGE_FORWARD_MAX_MESSAGES` (50),
   `AGENT_MERGE_FORWARD_MAX_ITEM_CHARS` (2000),
-  `AGENT_MERGE_FORWARD_MAX_TOTAL_CHARS` (12000). A `visited` message-id set
-  guards cyclic references, and truncation is UTF-16-surrogate-safe with an
-  explicit `…[已截断]` footer.
+  `AGENT_MERGE_FORWARD_MAX_TOTAL_CHARS` (12000). The FINAL output string —
+  truncation footer included — never exceeds `MAX_TOTAL_CHARS` on any branch.
+  An ancestor guard terminates cyclic `upper_message_id` references, all API
+  calls share one finite total deadline (`AGENT_MERGE_FORWARD_TIMEOUT_MS`,
+  10000) with proper timer cleanup, and truncation is UTF-16-surrogate-safe
+  with an explicit `…[已截断]` footer.
 
 #### Bidirectional image channel
 
@@ -756,7 +765,8 @@ Set `AGENT_WEBHOOK_FORMAT`:
 | `AGENT_MERGE_FORWARD_MAX_DEPTH` | merge_forward nesting depth cap (default `3`). |
 | `AGENT_MERGE_FORWARD_MAX_MESSAGES` | Max expanded leaf messages (default `50`). |
 | `AGENT_MERGE_FORWARD_MAX_ITEM_CHARS` | Per-message char cap (default `2000`). |
-| `AGENT_MERGE_FORWARD_MAX_TOTAL_CHARS` | Whole transcript char cap (default `12000`). |
+| `AGENT_MERGE_FORWARD_MAX_TOTAL_CHARS` | Whole transcript char cap — the final delivered string, footer included, never exceeds it (default `12000`). |
+| `AGENT_MERGE_FORWARD_TIMEOUT_MS` | Total deadline shared by all expansion API calls (default `10000`). |
 | `AGENT_ENV_FILE` | Explicit env file path (legacy `FEISHU_BRIDGE_ENV_FILE` / `FEISHU_ENV_FILE` accepted). |
 | `LOG_LEVEL` | `debug` \| `info` \| `warn` \| `error` \| `silent`. |
 

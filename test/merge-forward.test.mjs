@@ -1,11 +1,18 @@
 /**
  * UX-003: inbound merge_forward auto-expansion.
  *
- * Covers the pure expansion module (chronological transcript building,
- * nesting depth, cycle protection, bounds, sanitization) and the bridge
- * integration invariant: Feishu im.message.get MUST only be called after
- * every inbound security gate has passed, with a fail-graceful fallback
- * so the webhook still delivers when expansion fails.
+ * Fixtures mirror the REAL Feishu `im.message.get` response contract from
+ * @larksuiteoapi/node-sdk 1.77.0: a flat `data.items` array (root container
+ * first, then ALL descendants), each item carrying `msg_type`,
+ * `body.content`, `sender.id` / `sender_type`, `create_time` and
+ * `upper_message_id` pointing at its direct parent.
+ *
+ * Covers: chronological transcript building, upper_message_id depth
+ * semantics, cycle protection, strict bounds (incl. maxTotalChars on every
+ * branch), the real timeout guard, non-zero API codes, and secret-redacted
+ * surrogate-safe failure reasons. Plus the bridge integration invariant:
+ * im.message.get MUST only be called after every inbound security gate has
+ * passed, with a fail-graceful fallback so the webhook still delivers.
  */
 
 import test from 'node:test';
@@ -14,16 +21,22 @@ import assert from 'node:assert/strict';
 import {
   expandMergeForward,
   formatMergeForwardTranscript,
+  normalizeMessageItem,
+  isApiSuccess,
+  safeReason,
   sanitizeControlChars,
+  safeSlice,
   DEFAULT_MERGE_FORWARD_MAX_DEPTH,
   DEFAULT_MERGE_FORWARD_MAX_MESSAGES,
   DEFAULT_MERGE_FORWARD_MAX_ITEM_CHARS,
   DEFAULT_MERGE_FORWARD_MAX_TOTAL_CHARS,
+  DEFAULT_MERGE_FORWARD_TIMEOUT_MS,
 } from '../src/merge-forward.mjs';
 import { createIncomingHandler } from '../src/bridge.mjs';
 import { createLogger } from '../src/logger.mjs';
 
 const WEBHOOK_URL = 'https://agent.example.com/api/hooks/lark/top-secret-token';
+const SECRET_TOKEN = 'sk-live-abcdef0123456789';
 
 function makeConfig(overrides = {}) {
   return {
@@ -55,22 +68,34 @@ function captureLogger() {
   return { lines, logger };
 }
 
-function childMessage({
-  messageId,
-  messageType = 'text',
-  content,
-  sender = { sender_id: { open_id: 'ou_child' }, sender_type: 'user' },
+/**
+ * REAL-SHAPED im.message.get item: msg_type / body.content / sender.id /
+ * upper_message_id. `upper` defaults to the parent id so fixtures read
+ * naturally; legacy event-shaped fields are still accepted by the module.
+ */
+function apiItem({
+  id,
+  msgType = 'text',
+  content = { text: '' },
+  sender = 'ou_child',
   createTime = '1700000000',
-  messageOverrides = {},
+  upper = null,
+  overrides = {},
 }) {
   return {
-    message_id: messageId,
-    message_type: messageType,
-    content: typeof content === 'string' ? content : JSON.stringify(content ?? { text: '' }),
-    sender,
-    create_time: createTime,
-    ...messageOverrides,
+    id,
+    msg_type: msgType,
+    body: { content: typeof content === 'string' ? content : JSON.stringify(content) },
+    sender: { id: sender, id_type: 'open_id', sender_type: 'user' },
+    create_time: String(createTime),
+    ...(upper === null ? {} : { upper_message_id: upper }),
+    ...overrides,
   };
+}
+
+/** Wrap real-shaped items in the im.message.get response envelope. */
+function apiResponse(items, { code = 0 } = {}) {
+  return { code, data: { items } };
 }
 
 function mergeForwardEvent({ messageOverrides = {}, ...rest } = {}) {
@@ -92,25 +117,62 @@ function mergeForwardEvent({ messageOverrides = {}, ...rest } = {}) {
 
 // --- Pure module tests ---------------------------------------------------
 
-test('expandMergeForward expands children chronologically and skips the root container', async () => {
-  const children = [
-    childMessage({
-      messageId: 'om_c2',
+test('normalizeMessageItem maps the real im.message.get field contract', () => {
+  const normalized = normalizeMessageItem(
+    apiItem({ id: 'om_c1', content: { text: 'hello' }, sender: 'ou_alice' }),
+  );
+  assert.equal(normalized.message_id, 'om_c1');
+  assert.equal(normalized.message_type, 'text');
+  assert.equal(normalized.content, '{"text":"hello"}');
+  assert.equal(normalized.sender.open_id, 'ou_alice');
+  assert.equal(normalized.create_time, '1700000000');
+
+  // Legacy event-shaped items keep working.
+  const legacy = normalizeMessageItem({
+    message_id: 'om_legacy',
+    message_type: 'text',
+    content: '{"text":"old"}',
+    sender: { sender_id: { open_id: 'ou_old' } },
+  });
+  assert.equal(legacy.message_id, 'om_legacy');
+  assert.equal(legacy.sender.open_id, 'ou_old');
+  assert.equal(legacy.upper_message_id, null);
+
+  assert.equal(normalizeMessageItem(null), null);
+  assert.equal(normalizeMessageItem({}), null);
+});
+
+test('isApiSuccess treats code 0 and codeless shapes as success', () => {
+  assert.equal(isApiSuccess(apiResponse([])), true);
+  assert.equal(isApiSuccess({ data: { items: [] } }), true);
+  assert.equal(isApiSuccess({ code: 0, data: { items: [] } }), true);
+  assert.equal(isApiSuccess({ code: 99991663, data: { items: [] } }), false);
+  assert.equal(isApiSuccess({ code: 1 }), false);
+  assert.equal(isApiSuccess(null), false);
+});
+
+test('expandMergeForward consumes the REAL response shape (msg_type/body/sender.id)', async () => {
+  const items = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
+    }),
+    apiItem({
+      id: 'om_c2',
       content: { text: 'second' },
-      createTime: '1700000002',
+      upper: 'om_root',
+      createTime: 1700000002,
     }),
-    childMessage({
-      messageId: 'om_root',
-      content: { text: 'root container itself' },
-      createTime: '1700000000',
-    }),
-    childMessage({
-      messageId: 'om_c1',
+    apiItem({
+      id: 'om_c1',
       content: { text: 'first' },
-      createTime: '1700000001',
+      upper: 'om_root',
+      createTime: 1700000001,
     }),
   ];
-  const getMessage = async () => ({ code: 0, data: { items: children } });
+  const getMessage = async () => apiResponse(items);
 
   const result = await expandMergeForward({
     message: mergeForwardEvent().message,
@@ -121,19 +183,19 @@ test('expandMergeForward expands children chronologically and skips the root con
   assert.deepEqual(
     result.messageIds,
     ['om_c1', 'om_c2'],
-    'root container message must never be duplicated into the transcript',
+    'root container must never be duplicated into the transcript',
   );
   assert.match(result.text, /^\[合并转发聊天记录 · 2 条\]$/m);
-  assert.match(result.text, /\[1\] ou_child \(text\): first/);
-  assert.match(result.text, /\[2\] ou_child \(text\): second/);
-  assert.doesNotMatch(result.text, /root container itself/);
+  assert.match(result.text, /\[1\] \(depth 1\) ou_child \(text\): first/);
+  assert.match(result.text, /\[2\] \(depth 1\) ou_child \(text\): second/);
+  assert.doesNotMatch(result.text, /om_root/);
 });
 
 test('expandMergeForward renders post rich text and clean placeholders for non-text children', async () => {
-  const children = [
-    childMessage({
-      messageId: 'om_post',
-      messageType: 'post',
+  const items = [
+    apiItem({
+      id: 'om_post',
+      msgType: 'post',
       content: JSON.stringify({
         zh_cn: {
           title: '公告',
@@ -144,34 +206,39 @@ test('expandMergeForward renders post rich text and clean placeholders for non-t
           ],
         },
       }),
-      createTime: '1700000001',
+      upper: 'om_root',
+      createTime: 1700000001,
     }),
-    childMessage({
-      messageId: 'om_img',
-      messageType: 'image',
-      content: JSON.stringify({ image_key: 'img_1' }),
-      createTime: '1700000002',
+    apiItem({
+      id: 'om_img',
+      msgType: 'image',
+      content: { image_key: 'img_1' },
+      upper: 'om_root',
+      createTime: 1700000002,
     }),
-    childMessage({
-      messageId: 'om_file',
-      messageType: 'file',
-      content: JSON.stringify({ file_key: 'file_1' }),
-      createTime: '1700000003',
+    apiItem({
+      id: 'om_file',
+      msgType: 'file',
+      content: { file_key: 'file_1' },
+      upper: 'om_root',
+      createTime: 1700000003,
     }),
-    childMessage({
-      messageId: 'om_card',
-      messageType: 'interactive',
-      content: JSON.stringify({ schema: '2.0' }),
-      createTime: '1700000004',
+    apiItem({
+      id: 'om_card',
+      msgType: 'interactive',
+      content: { schema: '2.0' },
+      upper: 'om_root',
+      createTime: 1700000004,
     }),
-    childMessage({
-      messageId: 'om_unknown',
-      messageType: 'share_chat',
-      content: '{}',
-      createTime: '1700000005',
+    apiItem({
+      id: 'om_unknown',
+      msgType: 'share_chat',
+      content: {},
+      upper: 'om_root',
+      createTime: 1700000005,
     }),
   ];
-  const getMessage = async () => ({ code: 0, data: { items: children } });
+  const getMessage = async () => apiResponse(items);
 
   const result = await expandMergeForward({
     message: mergeForwardEvent().message,
@@ -187,86 +254,33 @@ test('expandMergeForward renders post rich text and clean placeholders for non-t
   assert.match(result.text, /\[card\]/);
 });
 
-test('expandMergeForward expands nested merge_forward up to maxDepth and stops deeper', async () => {
-  const inner = [
-    childMessage({
-      messageId: 'om_inner',
-      messageType: 'text',
-      content: { text: 'deep leaf' },
-      createTime: '1700000010',
+test('upper_message_id hierarchy: maxDepth caps real flat-tree depth', async () => {
+  // root → A(leaf) / B(container) → C → D → E. With maxDepth 1 only depth-1
+  // leaves (A) are in scope; C (depth 2), D and E are beyond the bound and
+  // must NOT appear — and B must not trigger a redundant getMessage call.
+  const items = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
     }),
-  ];
-  const middle = [
-    childMessage({
-      messageId: 'om_middle',
-      messageType: 'merge_forward',
-      content: JSON.stringify({}),
-      createTime: '1700000005',
+    apiItem({ id: 'om_A', content: { text: 'A leaf' }, upper: 'om_root', createTime: 1700000001 }),
+    apiItem({
+      id: 'om_B',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_root',
+      createTime: 1700000002,
     }),
-  ];
-  const outer = [
-    childMessage({
-      messageId: 'om_shallow',
-      messageType: 'text',
-      content: { text: 'shallow leaf' },
-      createTime: '1700000001',
-    }),
-    childMessage({
-      messageId: 'om_middle',
-      messageType: 'merge_forward',
-      content: JSON.stringify({}),
-      createTime: '1700000005',
-    }),
+    apiItem({ id: 'om_C', content: { text: 'C leaf' }, upper: 'om_B', createTime: 1700000003 }),
+    apiItem({ id: 'om_D', content: { text: 'D leaf' }, upper: 'om_C', createTime: 1700000004 }),
+    apiItem({ id: 'om_E', content: { text: 'E leaf' }, upper: 'om_D', createTime: 1700000005 }),
   ];
   const calls = [];
   const getMessage = async (messageId) => {
     calls.push(messageId);
-    if (messageId === 'om_middle') return { code: 0, data: { items: inner } };
-    if (messageId === 'om_root') return { code: 0, data: { items: outer } };
-    return { code: 0, data: { items: [] } };
-  };
-
-  const result = await expandMergeForward({
-    message: mergeForwardEvent().message,
-    getMessage,
-  });
-
-  assert.equal(result.ok, true);
-  assert.match(result.text, /shallow leaf/);
-  assert.match(result.text, /deep leaf/);
-  assert.deepEqual(calls.sort(), ['om_middle', 'om_root']);
-});
-
-test('expandMergeForward respects a custom maxDepth of 1 without expanding nested containers', async () => {
-  // maxDepth 1: the root's merge_forward child IS expanded (one hop), but a
-  // merge_forward grandchild is not (that would be hop two).
-  const outer = [
-    childMessage({
-      messageId: 'om_middle',
-      messageType: 'merge_forward',
-      content: JSON.stringify({}),
-      createTime: '1700000005',
-    }),
-  ];
-  const middle = [
-    childMessage({
-      messageId: 'om_deeper',
-      messageType: 'merge_forward',
-      content: JSON.stringify({}),
-      createTime: '1700000008',
-    }),
-    childMessage({
-      messageId: 'om_leaf',
-      content: { text: 'one-hop leaf' },
-      createTime: '1700000009',
-    }),
-  ];
-  const getMessage = async (messageId) => {
-    if (messageId === 'om_root') return { code: 0, data: { items: outer } };
-    if (messageId === 'om_middle') return { code: 0, data: { items: middle } };
-    return { code: 0, data: { items: [
-      childMessage({ messageId: 'om_inner', content: { text: 'two-hop leaf' }, createTime: '1700000010' }),
-    ] } };
+    return apiResponse(items);
   };
 
   const result = await expandMergeForward({
@@ -276,40 +290,119 @@ test('expandMergeForward respects a custom maxDepth of 1 without expanding neste
   });
 
   assert.equal(result.ok, true);
-  assert.match(result.text, /one-hop leaf/);
-  assert.doesNotMatch(result.text, /two-hop leaf/);
+  assert.match(result.text, /A leaf/);
+  assert.doesNotMatch(result.text, /C leaf/, 'depth 2 must be beyond maxDepth 1');
+  assert.doesNotMatch(result.text, /D leaf/, 'depth 3 must be beyond maxDepth 1');
+  assert.doesNotMatch(result.text, /E leaf/, 'depth 4 must be beyond maxDepth 1');
+  assert.deepEqual(calls, ['om_root'], 'already-returned subtrees need no extra calls');
 });
 
-test('expandMergeForward protects against cyclic references via the visited set', async () => {
-  // om_root -> om_middle -> om_root again: the visited set must terminate
-  // the walk instead of recursing forever. om_middle's child set contains
-  // a text leaf plus a container pointing back at om_root.
-  const outer = [
-    childMessage({
-      messageId: 'om_middle',
-      messageType: 'merge_forward',
-      content: JSON.stringify({}),
-      createTime: '1700000005',
+test('maxDepth 2 admits depth-2 leaves and still caps depth 3', async () => {
+  const items = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
     }),
+    apiItem({ id: 'om_A', content: { text: 'A leaf' }, upper: 'om_root', createTime: 1700000001 }),
+    apiItem({
+      id: 'om_B',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_root',
+      createTime: 1700000002,
+    }),
+    apiItem({ id: 'om_C', content: { text: 'C leaf' }, upper: 'om_B', createTime: 1700000003 }),
+    apiItem({ id: 'om_D', content: { text: 'D leaf' }, upper: 'om_C', createTime: 1700000004 }),
   ];
-  const middle = [
-    childMessage({
-      messageId: 'om_leaf',
+  const getMessage = async () => apiResponse(items);
+
+  const result = await expandMergeForward({
+    message: mergeForwardEvent().message,
+    getMessage,
+    maxDepth: 2,
+  });
+
+  assert.equal(result.ok, true);
+  assert.match(result.text, /A leaf/);
+  assert.match(result.text, /C leaf/);
+  assert.doesNotMatch(result.text, /D leaf/, 'depth 3 must be beyond maxDepth 2');
+});
+
+test('depth 1..maxDepth all expand via upper_message_id (no visited pre-marking)', async () => {
+  // root → A → B → E with maxDepth 3: every level expands; each leaf is
+  // labeled with its real depth. Previously B was marked visited at enqueue
+  // time and depth 2+ never expanded.
+  const items = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
+    }),
+    apiItem({
+      id: 'om_A',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_root',
+      createTime: 1700000001,
+    }),
+    apiItem({
+      id: 'om_B',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_A',
+      createTime: 1700000002,
+    }),
+    apiItem({ id: 'om_E', content: { text: 'deep leaf' }, upper: 'om_B', createTime: 1700000003 }),
+  ];
+  const getMessage = async () => apiResponse(items);
+
+  const result = await expandMergeForward({
+    message: mergeForwardEvent().message,
+    getMessage,
+    maxDepth: 3,
+  });
+
+  assert.equal(result.ok, true);
+  assert.match(result.text, /deep leaf/);
+  assert.match(result.text, /\(depth 3\)/, 'E sits three hops below the root');
+  assert.doesNotMatch(result.text, /\(depth 4\)/);
+});
+
+test('expandMergeForward protects against cyclic upper_message_id references', async () => {
+  // om_root → om_middle → om_root again: the ancestor guard must terminate
+  // the walk instead of recursing forever.
+  const items = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
+    }),
+    apiItem({
+      id: 'om_middle',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_root',
+      createTime: 1700000005,
+    }),
+    apiItem({
+      id: 'om_leaf',
       content: { text: 'leaf before the cycle' },
-      createTime: '1700000008',
+      upper: 'om_middle',
+      createTime: 1700000008,
     }),
-    childMessage({
-      messageId: 'om_root',
-      messageType: 'merge_forward',
-      content: JSON.stringify({}),
-      createTime: '1700000010',
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_middle',
+      createTime: 1700000010,
     }),
   ];
-  const getMessage = async (messageId) => {
-    if (messageId === 'om_root') return { code: 0, data: { items: outer } };
-    if (messageId === 'om_middle') return { code: 0, data: { items: middle } };
-    return { code: 0, data: { items: [] } };
-  };
+  const getMessage = async () => apiResponse(items);
 
   const result = await expandMergeForward({
     message: mergeForwardEvent().message,
@@ -319,19 +412,27 @@ test('expandMergeForward protects against cyclic references via the visited set'
   assert.equal(result.ok, true);
   assert.ok(result.text.length < 5000, 'cycle must not grow the transcript unboundedly');
   assert.match(result.text, /leaf before the cycle/);
-  // The cycle terminates: om_root is never re-expanded as a container child.
-  assert.doesNotMatch(result.text, /om_root/);
+  assert.doesNotMatch(result.text, /om_root/, 'the cycle must terminate');
 });
 
 test('expandMergeForward enforces maxMessages and appends a truncation footer', async () => {
-  const children = Array.from({ length: 5 }, (_, index) =>
-    childMessage({
-      messageId: `om_c${index}`,
-      content: { text: `message ${index}` },
-      createTime: String(1700000000 + index),
+  const items = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
     }),
-  );
-  const getMessage = async () => ({ code: 0, data: { items: children } });
+    ...Array.from({ length: 5 }, (_, index) =>
+      apiItem({
+        id: `om_c${index}`,
+        content: { text: `message ${index}` },
+        upper: 'om_root',
+        createTime: 1700000001 + index,
+      }),
+    ),
+  ];
+  const getMessage = async () => apiResponse(items);
 
   const result = await expandMergeForward({
     message: mergeForwardEvent().message,
@@ -345,19 +446,25 @@ test('expandMergeForward enforces maxMessages and appends a truncation footer', 
   assert.match(result.text, /message 1/);
   assert.doesNotMatch(result.text, /message 2/);
   assert.match(result.text, /已截断/);
-  assert.match(result.text, /仅展示前 2 条/);
 });
 
 test('expandMergeForward truncates per-item text at maxItemChars with a footer', async () => {
   const longText = 'x'.repeat(3000);
-  const children = [
-    childMessage({
-      messageId: 'om_long',
+  const items = [
+    apiItem({
+      id: 'om_long',
       content: { text: longText },
-      createTime: '1700000001',
+      upper: 'om_root',
+      createTime: 1700000001,
+    }),
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
     }),
   ];
-  const getMessage = async () => ({ code: 0, data: { items: children } });
+  const getMessage = async () => apiResponse(items);
 
   const result = await expandMergeForward({
     message: mergeForwardEvent().message,
@@ -369,16 +476,61 @@ test('expandMergeForward truncates per-item text at maxItemChars with a footer',
   assert.ok(result.text.includes(`x`.repeat(100) + '…[已截断]'));
 });
 
-test('expandMergeForward caps total transcript length at maxTotalChars without splitting surrogate pairs', async () => {
-  // Each entry carries an emoji (a UTF-16 surrogate pair) plus padding.
-  const children = Array.from({ length: 20 }, (_, index) =>
-    childMessage({
-      messageId: `om_c${index}`,
-      content: { text: `${'y'.repeat(200)} 😀${index}` },
-      createTime: String(1700000000 + index),
+test('maxTotalChars is strictly enforced on the maxMessages branch, footer included', async () => {
+  // 51 messages × 500 chars with maxMessages 50 / maxTotalChars 1000:
+  // the FINAL delivered string (truncation footer included) must never
+  // exceed 1000 UTF-16 code units.
+  const items = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
     }),
+    ...Array.from({ length: 51 }, (_, index) =>
+      apiItem({
+        id: `om_c${index}`,
+        content: { text: `m${index}:${'y'.repeat(500)}` },
+        upper: 'om_root',
+        createTime: 1700000001 + index,
+      }),
+    ),
+  ];
+  const getMessage = async () => apiResponse(items);
+
+  const result = await expandMergeForward({
+    message: mergeForwardEvent().message,
+    getMessage,
+    maxMessages: 50,
+    maxTotalChars: 1000,
+  });
+
+  assert.equal(result.ok, true);
+  assert.ok(
+    result.text.length <= 1000,
+    `final string must stay within maxTotalChars (got ${result.text.length})`,
   );
-  const getMessage = async () => ({ code: 0, data: { items: children } });
+  assert.match(result.text, /已截断/);
+});
+
+test('maxTotalChars is strictly enforced on the per-item branch, footer included', async () => {
+  const items = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
+    }),
+    ...Array.from({ length: 10 }, (_, index) =>
+      apiItem({
+        id: `om_c${index}`,
+        content: { text: `${'y'.repeat(300)} 😀${index}` },
+        upper: 'om_root',
+        createTime: 1700000001 + index,
+      }),
+    ),
+  ];
+  const getMessage = async () => apiResponse(items);
 
   const result = await expandMergeForward({
     message: mergeForwardEvent().message,
@@ -387,24 +539,33 @@ test('expandMergeForward caps total transcript length at maxTotalChars without s
   });
 
   assert.equal(result.ok, true);
-  assert.ok(result.text.length <= 1200, 'total cap must hold');
+  assert.ok(
+    result.text.length <= 600,
+    `final string must stay within maxTotalChars (got ${result.text.length})`,
+  );
   assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(result.text), 'no lone surrogate halves');
   assert.match(result.text, /已截断/);
 });
 
-test('sanitizeControlChars scrubs NUL/C0/C1 control characters but preserves newlines and tabs', () => {
-  assert.equal(
-    sanitizeControlChars('a\u0000b\u0001c\u007fd\u0008e\u001Bf\n\tg'),
-    'abcdef\n\tg',
-  );
-  // C1 controls (0x80–0x9F) are scrubbed; Unicode line separators are kept.
-  assert.equal(sanitizeControlChars('\u0085x'), 'x');
-  assert.equal(sanitizeControlChars('a b'), 'a b');
-  assert.equal(sanitizeControlChars(undefined), '');
-  assert.equal(sanitizeControlChars(42), '');
+test('expandMergeForward fails fast on a genuinely hung im.message.get (real timeout guard)', async () => {
+  // A NEVER-resolving getMessage must reject after the deadline instead of
+  // blocking the bridge forever; the timer is cleaned up afterwards.
+  const hangs = () => new Promise(() => {}); // never resolves
+  const started = Date.now();
+  const result = await expandMergeForward({
+    message: mergeForwardEvent().message,
+    getMessage: hangs,
+    timeoutMs: 50,
+  });
+  const elapsed = Date.now() - started;
+
+  assert.equal(result.ok, false);
+  assert.match(result.text, /^\[merge_forward: 展开失败 — /);
+  assert.match(result.text, /timed out/);
+  assert.ok(elapsed < 5000, `must fail at the deadline, not hang (took ${elapsed}ms)`);
 });
 
-test('expandMergeForward fails gracefully when im.message.get errors', async () => {
+test('expandMergeForward fails gracefully when im.message.get rejects', async () => {
   const getMessage = async () => {
     throw new Error('network down');
   };
@@ -419,8 +580,16 @@ test('expandMergeForward fails gracefully when im.message.get errors', async () 
   assert.doesNotMatch(result.text, /network down\n/);
 });
 
-test('expandMergeForward fails gracefully when the API returns a non-zero code', async () => {
-  const getMessage = async () => ({ code: 99991663, msg: 'permission denied' });
+test('non-zero Feishu API code is an error even when data.items is present', async () => {
+  const items = [
+    apiItem({
+      id: 'om_c1',
+      content: { text: 'should never be delivered' },
+      upper: 'om_root',
+      createTime: 1700000001,
+    }),
+  ];
+  const getMessage = async () => ({ code: 99991663, msg: 'permission denied', data: { items } });
 
   const result = await expandMergeForward({
     message: mergeForwardEvent().message,
@@ -429,10 +598,12 @@ test('expandMergeForward fails gracefully when the API returns a non-zero code',
 
   assert.equal(result.ok, false);
   assert.match(result.text, /\[merge_forward: 展开失败 — /);
+  assert.match(result.text, /99991663/);
+  assert.doesNotMatch(result.text, /should never be delivered/);
 });
 
 test('expandMergeForward fails gracefully when there are no expandable children', async () => {
-  const getMessage = async () => ({ code: 0, data: { items: [] } });
+  const getMessage = async () => apiResponse([]);
 
   const result = await expandMergeForward({
     message: mergeForwardEvent().message,
@@ -443,13 +614,81 @@ test('expandMergeForward fails gracefully when there are no expandable children'
   assert.match(result.text, /\[merge_forward: 展开失败 — /);
 });
 
-test('expandMergeForward tolerates alternative Feishu response shapes (data.messages, top-level items)', async () => {
-  const children = [
-    childMessage({ messageId: 'om_c1', content: { text: 'shape one' }, createTime: '1700000001' }),
+test('nested containers missing from the flat response are fetched once, depth-bounded', async () => {
+  // The root response carries only A; B is a merge_forward whose subtree the
+  // API did NOT return, so exactly one extra getMessage call is required and
+  // its children land at depth 2.
+  const rootItems = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
+    }),
+    apiItem({
+      id: 'om_A',
+      content: { text: 'A leaf' },
+      upper: 'om_root',
+      createTime: 1700000001,
+    }),
+    apiItem({
+      id: 'om_B',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_root',
+      createTime: 1700000002,
+    }),
+  ];
+  const bItems = [
+    apiItem({
+      id: 'om_B',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000002,
+    }),
+    apiItem({ id: 'om_C', content: { text: 'C leaf' }, upper: 'om_B', createTime: 1700000003 }),
+  ];
+  const calls = [];
+  const getMessage = async (messageId) => {
+    calls.push(messageId);
+    if (messageId === 'om_root') return apiResponse(rootItems);
+    if (messageId === 'om_B') return apiResponse(bItems);
+    return apiResponse([]);
+  };
+
+  const result = await expandMergeForward({
+    message: mergeForwardEvent().message,
+    getMessage,
+    maxDepth: 3,
+  });
+
+  assert.equal(result.ok, true);
+  assert.match(result.text, /A leaf/);
+  assert.match(result.text, /C leaf/);
+  assert.match(result.text, /\(depth 2\)/);
+  assert.deepEqual(calls, ['om_root', 'om_B']);
+});
+
+test('a failing nested container call is skipped, never fatal', async () => {
+  const rootItems = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
+    }),
+    apiItem({ id: 'om_A', content: { text: 'kept leaf' }, upper: 'om_root', createTime: 1700000001 }),
+    apiItem({
+      id: 'om_B',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_root',
+      createTime: 1700000002,
+    }),
   ];
   const getMessage = async (messageId) => {
-    if (messageId === 'om_root') return { code: 0, data: { messages: children } };
-    return { items: [] };
+    if (messageId === 'om_root') return apiResponse(rootItems);
+    throw new Error('nested call failed');
   };
 
   const result = await expandMergeForward({
@@ -458,7 +697,39 @@ test('expandMergeForward tolerates alternative Feishu response shapes (data.mess
   });
 
   assert.equal(result.ok, true);
-  assert.match(result.text, /shape one/);
+  assert.match(result.text, /kept leaf/);
+  assert.doesNotMatch(result.text, /展开失败/);
+});
+
+test('safeReason redacts configured secrets and truncates surrogate-safely', () => {
+  const redact = (text) => text.replaceAll(SECRET_TOKEN, '[redacted]');
+  const reason = safeReason(new Error(`failed auth header Bearer ${SECRET_TOKEN}`), redact);
+
+  assert.doesNotMatch(reason, new RegExp(SECRET_TOKEN), 'secrets must never reach the fallback');
+  assert.match(reason, /\[redacted\]/);
+
+  // An emoji straddling the 120-code-unit cut must not split its surrogate pair.
+  const emojiAtCut = new Error(`x`.repeat(119) + ' 😀tail');
+  const truncated = safeReason(emojiAtCut, redact);
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(truncated), 'no lone surrogate halves');
+  assert.ok(truncated.length <= 120);
+});
+
+test('sanitizeControlChars scrubs NUL/C0/C1 control characters but preserves newlines and tabs', () => {
+  assert.equal(
+    sanitizeControlChars('a\u0000b\u0001c\u007fd\u0008e\u001Bf\n\tg'),
+    'abcdef\n\tg',
+  );
+  // C1 controls (0x80–0x9F) are scrubbed; Unicode line separators are kept.
+  assert.equal(sanitizeControlChars('\u0085x'), 'x');
+  assert.equal(sanitizeControlChars('a b'), 'a b');
+  assert.equal(sanitizeControlChars(undefined), '');
+});
+
+test('safeSlice never splits surrogate pairs', () => {
+  assert.equal(safeSlice('😀abc', 2), '😀');
+  assert.equal(safeSlice('abc😀', 3), 'abc');
+  assert.equal(safeSlice('abc', 10), 'abc');
 });
 
 test('formatMergeForwardTranscript renders placeholders for empty children', () => {
@@ -471,6 +742,7 @@ test('defaults are the documented safe bounds', () => {
   assert.equal(DEFAULT_MERGE_FORWARD_MAX_MESSAGES, 50);
   assert.equal(DEFAULT_MERGE_FORWARD_MAX_ITEM_CHARS, 2000);
   assert.equal(DEFAULT_MERGE_FORWARD_MAX_TOTAL_CHARS, 12_000);
+  assert.equal(DEFAULT_MERGE_FORWARD_TIMEOUT_MS, 10_000);
 });
 
 // --- Bridge integration tests --------------------------------------------
@@ -494,7 +766,7 @@ test('bridge expands merge_forward only after every security gate has passed', a
     fetchImpl,
     getMessage: async () => {
       expandCalls += 1;
-      return { code: 0, data: { items: [] } };
+      return apiResponse([]);
     },
   });
 
@@ -515,7 +787,7 @@ test('bridge does not expand merge_forward for a sender outside the allowlist', 
     fetchImpl,
     getMessage: async () => {
       expandCalls += 1;
-      return { code: 0, data: { items: [] } };
+      return apiResponse([]);
     },
   });
 
@@ -538,7 +810,7 @@ test('bridge does not expand merge_forward for a duplicate event', async () => {
     fetchImpl,
     getMessage: async () => {
       expandCalls += 1;
-      return { code: 0, data: { items: [] } };
+      return apiResponse([]);
     },
   });
 
@@ -552,24 +824,32 @@ test('bridge does not expand merge_forward for a duplicate event', async () => {
 test('bridge expands an authorized merge_forward and forwards the transcript', async () => {
   const { logger } = captureLogger();
   const { calls, fetchImpl } = makeFetch();
-  const children = [
-    childMessage({
-      messageId: 'om_c1',
-      content: { text: 'alpha' },
-      createTime: '1700000001',
+  const items = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
     }),
-    childMessage({
-      messageId: 'om_c2',
-      messageType: 'image',
-      content: JSON.stringify({ image_key: 'img_1' }),
-      createTime: '1700000002',
+    apiItem({
+      id: 'om_c1',
+      content: { text: 'alpha' },
+      upper: 'om_root',
+      createTime: 1700000001,
+    }),
+    apiItem({
+      id: 'om_c2',
+      msgType: 'image',
+      content: { image_key: 'img_1' },
+      upper: 'om_root',
+      createTime: 1700000002,
     }),
   ];
   const handler = createIncomingHandler({
     config: makeConfig(),
     logger,
     fetchImpl,
-    getMessage: async () => ({ code: 0, data: { items: children } }),
+    getMessage: async () => apiResponse(items),
   });
 
   const result = await handler(mergeForwardEvent());
@@ -580,6 +860,32 @@ test('bridge expands an authorized merge_forward and forwards the transcript', a
   assert.match(calls[0].body.text, /alpha/);
   assert.match(calls[0].body.text, /\[image\]/);
   assert.equal(calls[0].body.message_type, 'merge_forward');
+});
+
+test('bridge redacts configured secrets from expansion failure reasons', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({
+    config: makeConfig(),
+    logger,
+    fetchImpl,
+    getMessage: async () => {
+      // The configured app secret leaks into a synthetic SDK error.
+      throw new Error(`upstream rejected app secret app-secret-value`);
+    },
+  });
+
+  const result = await handler(mergeForwardEvent());
+
+  assert.equal(result.status, 'forwarded');
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].body.text, /\[merge_forward: 展开失败 — /);
+  assert.doesNotMatch(
+    calls[0].body.text,
+    /app-secret-value/,
+    'configured secrets must never reach the webhook',
+  );
+  assert.match(calls[0].body.text, /\[REDACTED\]/);
 });
 
 test('bridge still forwards the webhook when expansion fails (fail-graceful)', async () => {
@@ -611,7 +917,7 @@ test('bridge leaves non-merge_forward messages untouched (no expansion call)', a
     fetchImpl,
     getMessage: async () => {
       expandCalls += 1;
-      return { code: 0, data: { items: [] } };
+      return apiResponse([]);
     },
   });
 

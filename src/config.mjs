@@ -494,6 +494,11 @@ export function loadConfig({
     12_000,
     'AGENT_MERGE_FORWARD_MAX_TOTAL_CHARS',
   );
+  const mergeForwardTimeoutMs = parsePositiveInt(
+    getAny(['AGENT_MERGE_FORWARD_TIMEOUT_MS']),
+    10_000,
+    'AGENT_MERGE_FORWARD_TIMEOUT_MS',
+  );
 
   return Object.freeze({
     appId,
@@ -524,6 +529,7 @@ export function loadConfig({
     mergeForwardMaxMessages,
     mergeForwardMaxItemChars,
     mergeForwardMaxTotalChars,
+    mergeForwardTimeoutMs,
     outboxPath,
     auditPath,
     feedDedupPath,
@@ -561,5 +567,6 @@ export function describeConfig(config) {
     merge_forward_max_messages: config.mergeForwardMaxMessages ?? null,
     merge_forward_max_item_chars: config.mergeForwardMaxItemChars ?? null,
     merge_forward_max_total_chars: config.mergeForwardMaxTotalChars ?? null,
+    merge_forward_timeout_ms: config.mergeForwardTimeoutMs ?? null,
   };
 }

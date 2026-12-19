@@ -15,6 +15,9 @@ import {
 } from './hitl-card.mjs';
 import { validateDecisionRequest } from './hitl-protocol.mjs';
 import { renderTableElements, validateTableSpec } from './table-card.mjs';
+import { normalizeMarkdownForCard, foldedEntriesToPanelElements } from './markdown-normalize.mjs';
+import { FEISHU_CARD_V2_PROFILE } from './im-capability.mjs';
+import { degradeCardBudget } from './card-budget.mjs';
 
 export const BLOCK_TYPES = Object.freeze([
   'summary',
@@ -625,13 +628,14 @@ export function validateBlocks(blocks) {
   return { ok: true, errors: [] };
 }
 
-function renderBlock(block, depth) {
+function renderBlock(block, depth, options = {}) {
+  const { profile = FEISHU_CARD_V2_PROFILE, warnings = null } = options;
   switch (block.type) {
     case 'summary':
       return [{ tag: 'markdown', content: block.markdown }];
 
     case 'table':
-      return renderTableElements(block.table);
+      return renderTableElements(block.table, { profile, warnings: warnings ?? undefined });
 
     case 'callout': {
       const tone = block.tone ?? 'info';
@@ -653,7 +657,7 @@ function renderBlock(block, depth) {
         elements.push({ tag: 'markdown', content: block.markdown });
       }
       if (Array.isArray(block.blocks)) {
-        elements.push(...renderBlocks(block.blocks, depth + 1));
+        elements.push(...renderBlocks(block.blocks, depth + 1, options));
       }
       return [
         {
@@ -699,7 +703,10 @@ function renderBlock(block, depth) {
         return [{ tag: 'markdown', content: lines.join('\n') }];
       }
       const columns = block.items.map((item) => {
-        const text = { tag: 'markdown', content: `**${item.value}**` };
+        // P2-3: delta and tone travel with the value so a metric_row never
+        // silently drops the change indicator in column_set layout.
+        const delta = item.delta ? ` (${item.delta})` : '';
+        const text = { tag: 'markdown', content: `**${item.value}**${delta}` };
         return {
           tag: 'column',
           width: 'auto',
@@ -753,34 +760,37 @@ function renderBlock(block, depth) {
         lines.push('**关键文件**:');
         for (const file of block.key_files) lines.push(`- ${file}`);
       }
+      // P2-3: short details always render inline; only a near-maximal
+      // detail block collapses so the card stays readable.
       const elements = [{ tag: 'markdown', content: lines.join('\n') }];
-      if (
-        typeof block.details === 'string' &&
-        block.details.length >= MAX_BLOCK_MARKDOWN - 256
-      ) {
-        elements.push({
-          tag: 'collapsible_panel',
-          expanded: false,
-          header: {
-            title: { tag: 'markdown', content: `**展开 ${block.details.length} 字符**` },
-            vertical_align: 'center',
-            icon: {
-              tag: 'standard_icon',
-              token: 'down-small-ccm_outlined',
-              size: '16px 16px',
+      if (typeof block.details === 'string' && block.details.length > 0) {
+        if (block.details.length >= MAX_BLOCK_MARKDOWN - 256) {
+          elements.push({
+            tag: 'collapsible_panel',
+            expanded: false,
+            header: {
+              title: { tag: 'markdown', content: `**展开 ${block.details.length} 字符**` },
+              vertical_align: 'center',
+              icon: {
+                tag: 'standard_icon',
+                token: 'down-small-ccm_outlined',
+                size: '16px 16px',
+              },
+              icon_position: 'right',
+              icon_expanded_angle: -180,
             },
-            icon_position: 'right',
-            icon_expanded_angle: -180,
-          },
-          border: { color: 'grey', corner_radius: '5px' },
-          elements: [{ tag: 'markdown', content: block.details }],
-        });
+            border: { color: 'grey', corner_radius: '5px' },
+            elements: [{ tag: 'markdown', content: block.details }],
+          });
+        } else {
+          elements.push({ tag: 'markdown', content: block.details });
+        }
       }
       return elements;
     }
 
     case 'review_bug_matrix': {
-      return renderReviewBugMatrix(block);
+      return renderReviewBugMatrix(block, profile, warnings);
     }
 
     default:
@@ -791,7 +801,7 @@ function renderBlock(block, depth) {
   }
 }
 
-function renderReviewBugMatrix(block) {
+function renderReviewBugMatrix(block, profile = FEISHU_CARD_V2_PROFILE, warnings = null) {
   const categories = block.categories ?? [];
   const totalColumn = {
     name: 'total',
@@ -827,11 +837,22 @@ function renderReviewBugMatrix(block) {
     page_size: 5,
     row_height: 'low',
   };
-  const elements = renderTableElements(tableSpec);
+  const elements = renderTableElements(tableSpec, { profile, warnings: warnings ?? undefined });
   if (block.review_links !== undefined && Array.isArray(block.review_links)) {
+    // P2-5: never silently drop a link label — unsafe URLs render label-only
+    // and push a structured warning instead of vanishing.
     const links = block.review_links
-      .filter((link) => isHttpUrl(link.url))
-      .map((link) => `- [${link.label}](${link.url})`)
+      .map((link) => {
+        if (isHttpUrl(link.url)) return `- [${link.label}](${link.url})`;
+        if (Array.isArray(warnings)) {
+          warnings.push({
+            code: 'UNSAFE_REVIEW_LINK_REJECTED',
+            message: `Rejected unsafe review link URL "${String(link.url).slice(0, 64)}"`,
+            suggestion: 'Use an http:// or https:// URL in review_links.',
+          });
+        }
+        return `- ${link.label}`;
+      })
       .join('\n');
     if (links !== '') {
       elements.push({
@@ -843,7 +864,7 @@ function renderReviewBugMatrix(block) {
   return elements;
 }
 
-function renderBlocks(blocks, depth) {
+function renderBlocks(blocks, depth, options = {}) {
   if (depth > MAX_BLOCK_DEPTH) {
     throw new BlocksValidationError([
       issue(
@@ -855,7 +876,7 @@ function renderBlocks(blocks, depth) {
   }
   const elements = [];
   for (const block of blocks) {
-    elements.push(...renderBlock(block, depth));
+    elements.push(...renderBlock(block, depth, options));
   }
   return elements;
 }
@@ -871,6 +892,159 @@ export function renderBlocksToElements(blocks) {
   const result = validateBlocks(blocks);
   if (!result.ok) throw new BlocksValidationError(result.errors);
   return renderBlocks(blocks, 0);
+}
+
+/**
+ * Interpolate declared {{field}} placeholders inside a structured external
+ * block's string leaves (P2-7). Unknown placeholder names are left literal so
+ * pre-existing templates keep compiling; declared names resolve to the
+ * compiled input value (string_list values join with ", ").
+ *
+ * @param {object} raw raw structured block declaration
+ * @param {Record<string, string|string[]>} values compiled field values
+ * @param {Set<string>} fieldNames declared field names
+ * @returns {object} deep-cloned block with placeholders interpolated
+ */
+export function interpolateRawBlock(raw, values, fieldNames) {
+  const interpolateString = (text) =>
+    text.replace(/\{\{([a-z][a-z0-9_]{0,39})\}\}/g, (match, name) => {
+      if (!fieldNames.has(name)) return match;
+      const value = values[name];
+      if (typeof value === 'string') return value;
+      if (Array.isArray(value)) return value.join(', ');
+      return match;
+    });
+  const visit = (value) => {
+    if (typeof value === 'string') return interpolateString(value);
+    if (Array.isArray(value)) return value.map(visit);
+    if (value !== null && typeof value === 'object') {
+      const clone = {};
+      for (const key of Object.keys(value)) clone[key] = visit(value[key]);
+      return clone;
+    }
+    return value;
+  };
+  return visit(raw);
+}
+
+/**
+ * Guarded compile path (02 ﾧ3.2): render blocks, optionally normalize
+ * markdown first, then run the budget guard. Returns { card, warnings }.
+ *
+ * @param {unknown} blocks
+ * @param {{profile?: object, applyBudgetGuard?: boolean, warnings?: object[], folded?: object[]}} [options]
+ * @returns {{card: object, warnings: object[]}}
+ */
+export function renderBlocksToElementsGuarded(blocks, options = {}) {
+  const {
+    profile = FEISHU_CARD_V2_PROFILE,
+    applyBudgetGuard = true,
+    warnings = [],
+    folded = [],
+  } = options;
+
+  // When the caller pre-normalized block markdown and collected folded[]
+  // (e.g. external-template.mjs), use those entries directly — do NOT
+  // re-normalize (which would create duplicate folds).
+  const preFolded = Array.isArray(folded) && folded.length > 0 ? folded : null;
+
+  // Render blocks into elements
+  const elements = renderBlocks(blocks, 0, { profile, warnings });
+
+  // Build card wrapper
+  const card = { schema: '2.0', config: {}, header: {}, body: { elements } };
+
+  // Normalize + fold oversized markdown blocks (only when not pre-folded)
+  let normalizedFolded = [];
+  let newElements = elements;
+  if (!preFolded) {
+    normalizedFolded = [];
+    newElements = [];
+    for (const element of elements) {
+      if (element.tag === 'markdown') {
+        const normalized = normalizeMarkdownForCard(element.content, {
+          profile,
+          warnings,
+          folded: normalizedFolded,
+        });
+        newElements.push({ tag: 'markdown', content: normalized.text });
+      } else {
+        newElements.push(element);
+      }
+    }
+  } else {
+    normalizedFolded = preFolded;
+  }
+
+  // Substitute folded placeholders with collapsible_panel elements
+  const panels = foldedEntriesToPanelElements(normalizedFolded);
+  let panelIndex = 0;
+  const finalElements = [];
+  for (const element of newElements) {
+    if (element.tag === 'markdown' && panelIndex < panels.length) {
+      const lines = element.content.split('\n');
+      const output = [];
+      for (const line of lines) {
+        if (panelIndex < panels.length && line === normalizedFolded[panelIndex].placeholder) {
+          output.push(panels[panelIndex]);
+          panelIndex += 1;
+        } else {
+          output.push(line);
+        }
+      }
+      // Rejoin mixed strings and panel elements
+      const content = [];
+      let currentLines = [];
+      for (const item of output) {
+        if (item && typeof item === 'object' && item.tag === 'collapsible_panel') {
+          if (currentLines.length > 0) {
+            content.push({ tag: 'markdown', content: currentLines.join('\n') });
+            currentLines = [];
+          }
+          content.push(item);
+        } else {
+          currentLines.push(item);
+        }
+      }
+      if (currentLines.length > 0) {
+        content.push({ tag: 'markdown', content: currentLines.join('\n') });
+      }
+      finalElements.push(...content);
+    } else {
+      finalElements.push(element);
+    }
+  }
+
+  card.body.elements = finalElements;
+
+  // Run budget guard
+  if (applyBudgetGuard) {
+    const degraded = degradeCardBudget(card, profile);
+    card.body.elements = degraded.card.body.elements;
+    for (const w of degraded.warnings) warnings.push(w);
+  }
+
+  return { card, warnings };
+}
+
+/**
+ * Convert card body elements back to blocks for re-validation.
+ * Only handles the simple case: markdown → summary, table → table, etc.
+ */
+function finalElementsToBlocks(card) {
+  const blocks = [];
+  for (const el of card.body.elements) {
+    if (el.tag === 'markdown') {
+      blocks.push({ type: 'summary', markdown: el.content });
+    } else if (el.tag === 'hr') {
+      blocks.push({ type: 'divider' });
+    } else if (el.tag === 'collapsible_panel') {
+      blocks.push({ type: 'collapsible', title: '展开', blocks: [{ type: 'summary', markdown: el.elements?.[0]?.content ?? '' }] });
+    }
+    // table, column_set, image, etc. are skipped for re-validation
+    // (they are valid Card 2.0 elements that don't need block-level re-check)
+  }
+  return blocks;
 }
 
 const stringSchema = (maxLength) => ({

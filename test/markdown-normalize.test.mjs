@@ -161,3 +161,20 @@ test('empty input yields empty text and zero warnings', () => {
   assert.deepEqual(result.warnings, []);
   assert.deepEqual(result.folded, []);
 });
+
+// ── Codex Round 1 regression tests (moved from the frozen-scope test file) ──
+
+test('P2-2: interleaved WIDE/MALFORMED counts are attributed correctly', () => {
+  const text =
+    '| a | b | c | d | e | f |\n| --- |\n| x |\n\n' +
+    '| a | b | c | d | e | f |\n| --- |\n| x |\n';
+  const { warnings } = normalizeMarkdownForCard(text, {
+    profile: FEISHU_CARD_V2_PROFILE,
+  });
+  const wide = warnings.find((w) => w.code === 'WIDE_TABLE_DEGRADED');
+  const malformed = warnings.find((w) => w.code === 'MALFORMED_TABLE');
+  assert.ok(wide, 'WIDE_TABLE_DEGRADED present');
+  assert.ok(malformed, 'MALFORMED_TABLE present');
+  assert.equal(wide.count, 2, 'WIDE count = 2 (two wide tables)');
+  assert.equal(malformed.count, 2, 'MALFORMED count = 2 (two malformed rows)');
+});

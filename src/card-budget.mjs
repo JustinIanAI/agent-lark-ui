@@ -149,8 +149,45 @@ function isAppendixCollapsible(element) {
   return (
     isPlainObject(element) &&
     element.tag === 'collapsible_panel' &&
-    element.expanded !== true
+    element.expanded !== true &&
+    !elementContainsInteractiveControl(element)
   );
+}
+
+/**
+ * Recursively check whether an element subtree contains any interactive
+ * decision control (button, form, input, select_static).  Rung 1 must NEVER
+ * fold or drop a subtree that carries one — the button-preservation
+ * invariant is absolute.
+ *
+ * @param {unknown} element
+ * @returns {boolean}
+ */
+function elementContainsInteractiveControl(element) {
+  if (!isPlainObject(element)) return false;
+  if (
+    element.tag === 'button' ||
+    element.tag === 'form' ||
+    element.tag === 'input' ||
+    element.tag === 'select_static'
+  ) {
+    return true;
+  }
+  if (Array.isArray(element.elements)) {
+    for (const child of element.elements) {
+      if (elementContainsInteractiveControl(child)) return true;
+    }
+  }
+  if (Array.isArray(element.columns)) {
+    for (const column of element.columns) {
+      if (Array.isArray(column.elements)) {
+        for (const child of column.elements) {
+          if (elementContainsInteractiveControl(child)) return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function isNativeTable(element) {
@@ -160,6 +197,34 @@ function isNativeTable(element) {
     Array.isArray(element.columns) &&
     Array.isArray(element.rows)
   );
+}
+
+/**
+ * Measure the visual width of a table cell (CJK chars count as 2 units).
+ * Uses the same measureVisualWidth from hitl-card.mjs.
+ */
+function measureCellVisualWidth(value) {
+  // Inline implementation to avoid circular imports; matches hitl-card
+  // measureVisualWidth: ASCII = 1, CJK/fullwidth = 2, emoji = 2.
+  let width = 0;
+  for (const char of String(value)) {
+    const code = char.codePointAt(0);
+    if (
+      (code >= 0x1100 && code <= 0x115f) ||
+      (code >= 0x2e80 && code <= 0xa4cf) ||
+      (code >= 0xac00 && code <= 0xd7a3) ||
+      (code >= 0xf900 && code <= 0xfaff) ||
+      (code >= 0xfe30 && code <= 0xfe6f) ||
+      (code >= 0xff00 && code <= 0xff60) ||
+      (code >= 0xffe0 && code <= 0xffe6) ||
+      (code >= 0x1f300 && code <= 0x1f9ff)
+    ) {
+      width += 2;
+    } else {
+      width += 1;
+    }
+  }
+  return width;
 }
 
 /**
@@ -199,7 +264,13 @@ function degradeOversizedTables(elements, profile) {
     if (!isNativeTable(element)) return element;
     const overColumns = element.columns.length > profile.native_table_max_columns;
     const overRows = element.rows.length > profile.native_table_max_rows;
-    if (!overColumns && !overRows) return element;
+    const overCellWidth = element.rows.some((row) =>
+      element.columns.some((column) => {
+        const cell = row[column.name];
+        return cell != null && measureCellVisualWidth(cell) > profile.native_table_max_cell_visual_width;
+      }),
+    );
+    if (!overColumns && !overRows && !overCellWidth) return element;
     const lines = [
       element.columns
         .map((column) => String(column.display_name ?? column.name ?? ''))
@@ -242,17 +313,60 @@ function stripCodeFences(elements) {
 }
 
 /**
- * Rung 4: shrink passive body markdown text with a trailing ellipsis.
+ * Rung 4: shrink ALL passive markdown elements proportionally until the
+ * whole card fits the byte budget. Iterates: measure remaining budget, shrink
+ * each passive markdown element proportionally, re-measure, repeat until fit
+ * or no further shrinkage possible.
  *
  * @param {object[]} elements
- * @param {number} targetBytes
+ * @param {object} profile
  * @returns {object[]}
  */
-function shrinkPassiveMarkdownElements(elements, targetBytes) {
-  return elements.map((element) => {
-    if (!isPassiveMarkdown(element)) return element;
-    return { ...element, content: shrinkPassiveMarkdown(element.content, targetBytes) };
-  });
+function shrinkPassiveMarkdownElements(elements, profile) {
+  const targetBytes = profile.card_byte_limit;
+  const passiveElements = elements.filter(isPassiveMarkdown);
+  if (passiveElements.length === 0) return elements;
+
+  // Iteratively shrink: compute remaining budget after non-markdown overhead,
+  // then shrink each passive element proportionally until the card fits.
+  const working = elements.map((element) => ({ ...element }));
+  for (let iteration = 0; iteration < 10; iteration += 1) {
+    const measured = measureCardBudget({ body: { elements: working } }, profile);
+    if (!measured.over_budget) return working;
+
+    // Compute non-markdown bytes to know how much budget is left for markdown
+    const nonMarkdown = working.filter((el) => !isPassiveMarkdown(el));
+    const nonMarkdownBytes = Buffer.byteLength(
+      JSON.stringify({ body: { elements: nonMarkdown } }),
+      'utf8',
+    );
+    const markdownBudget = Math.max(
+      100,
+      targetBytes - nonMarkdownBytes - 50, // 50 for JSON wrapper overhead
+    );
+
+    // Proportionally shrink each passive markdown element
+    const totalMarkdownChars = passiveElements.reduce(
+      (sum, el) => sum + el.content.length,
+      0,
+    );
+    if (totalMarkdownChars === 0) break;
+
+    let changed = false;
+    for (let i = 0; i < working.length; i += 1) {
+      if (!isPassiveMarkdown(working[i])) continue;
+      const element = working[i];
+      const proportion = element.content.length / totalMarkdownChars;
+      const charBudget = Math.max(50, Math.floor(markdownBudget * proportion));
+      const shrunk = shrinkPassiveMarkdown(element.content, charBudget);
+      if (shrunk !== element.content) {
+        working[i] = { ...element, content: shrunk };
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  return working;
 }
 
 /**
@@ -280,21 +394,30 @@ export function degradeCardBudget(card, profile) {
     appliedRungs.push(name);
   };
 
+  // Only record a rung when it actually mutates the card
+  const tryRung = (name, transform) => {
+    const before = JSON.stringify(working.body.elements);
+    const next = transform(working.body.elements);
+    working.body.elements = next;
+    if (JSON.stringify(working.body.elements) !== before) {
+      appliedRungs.push(name);
+    }
+  };
+
   if (measureWorking().over_budget) {
-    rungPass('fold_appendix_collapsibles', foldTrailingAppendixPanels);
+    tryRung('fold_appendix_collapsibles', foldTrailingAppendixPanels);
   }
   if (measureWorking().over_budget) {
-    rungPass('degrade_oversized_tables', (elements) =>
+    tryRung('degrade_oversized_tables', (elements) =>
       degradeOversizedTables(elements, profile),
     );
   }
   if (measureWorking().over_budget) {
-    rungPass('strip_code_fences', stripCodeFences);
+    tryRung('strip_code_fences', stripCodeFences);
   }
   if (measureWorking().over_budget) {
-    const targetBytes = profile.card_byte_limit;
-    rungPass('shrink_passive_markdown', (elements) =>
-      shrinkPassiveMarkdownElements(elements, targetBytes),
+    tryRung('shrink_passive_markdown', (elements) =>
+      shrinkPassiveMarkdownElements(elements, profile),
     );
   }
 

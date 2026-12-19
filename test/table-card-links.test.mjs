@@ -1,8 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { renderTableElements } from '../src/table-card.mjs';
 import { FEISHU_CARD_V2_PROFILE, createImCapabilityProfile } from '../src/im-capability.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function markdownSpec(cells) {
   return {
@@ -155,4 +160,101 @@ test('absent options argument keeps today behavior byte-identical', () => {
   const oneArg = renderTableElements(spec);
   const twoArg = renderTableElements(spec, {});
   assert.deepEqual(oneArg, twoArg);
+});
+
+// ── Codex Round 1 regression tests (moved from the frozen-scope test file) ──
+
+test('P1-3: one-arg renderTableElements rejects javascript: in markdown cell', () => {
+  const els = renderTableElements({
+    columns: [{ name: 'c', display_name: 'C', data_type: 'markdown' }],
+    rows: [{ c: '[点我](javascript:alert(1))' }],
+    page_size: 5,
+    row_height: 'low',
+  });
+  const table = els.find((el) => el.tag === 'table');
+  assert.ok(table, 'native table expected');
+  assert.equal(
+    table.rows[0].c.includes('javascript:'),
+    false,
+    'unsafe scheme never renders',
+  );
+  assert.equal(table.rows[0].c.includes('点我'), true, 'label preserved');
+});
+
+test('P1-3: kv_cards path rejects javascript: and emits warning', () => {
+  const warnings = [];
+  const els = renderTableElements(
+    {
+      columns: [{ name: 'link', display_name: '链接', data_type: 'markdown' }],
+      rows: [
+        { link: '[查看 Review](javascript:alert(1))'.repeat(8) },
+      ],
+      page_size: 5,
+      row_height: 'low',
+    },
+    {
+      profile: FEISHU_CARD_V2_PROFILE,
+      warnings,
+    },
+  );
+  // kv_cards mode produces markdown elements, not a table
+  const markdownEls = els.filter((el) => el.tag === 'markdown');
+  const joined = markdownEls.map((el) => el.content).join('\n');
+  assert.equal(joined.includes('javascript:'), false, 'unsafe scheme never renders');
+  assert.equal(joined.includes('查看 Review'), true, 'label preserved');
+  assert.ok(
+    warnings.some((w) => w.code === 'UNSAFE_CELL_LINK_REJECTED'),
+    'warning emitted on kv_cards path',
+  );
+});
+
+test('P1-3: rejected link label is escaped (no raw markdown/HTML)', () => {
+  const warnings = [];
+  const els = renderTableElements(
+    {
+      columns: [{ name: 'c', display_name: 'C', data_type: 'markdown' }],
+      rows: [{ c: '[**bold** <b>html</b>](javascript:alert(1))' }],
+      page_size: 5,
+      row_height: 'low',
+    },
+    { profile: FEISHU_CARD_V2_PROFILE, warnings },
+  );
+  // The cell may render as native table or kv_cards depending on width;
+  // either way the unsafe URL must be dropped and the label escaped.
+  const allContent = els
+    .filter((el) => el.tag === 'markdown' || el.tag === 'table')
+    .map((el) => JSON.stringify(el))
+    .join(' ');
+  assert.equal(allContent.includes('javascript:'), false, 'unsafe URL dropped');
+  assert.equal(allContent.includes('**bold**'), false, 'no raw markdown bold');
+  assert.equal(allContent.includes('<b>html</b>'), false, 'no raw HTML');
+  assert.equal(allContent.includes('bold'), true, 'escaped label text preserved');
+});
+
+test('P1-7: table-card.mjs reads profile limits not hardcoded constants', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'table-card.mjs'), 'utf8');
+  // resolveNormalizedMode must read from profile, not NATIVE_TABLE_MAX_COLUMNS
+  const resolveMatch = src.match(
+    /function resolveNormalizedMode\(spec,?\s*profile\s*\)?\s*\{([\s\S]*?)\n\}/,
+  );
+  assert.ok(resolveMatch, 'resolveNormalizedMode must accept profile param');
+  const body = resolveMatch[1];
+  assert.equal(
+    body.includes('NATIVE_TABLE_MAX_COLUMNS'),
+    false,
+    'resolveNormalizedMode must not use hardcoded NATIVE_TABLE_MAX_COLUMNS',
+  );
+  assert.equal(
+    body.includes('NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH'),
+    false,
+    'resolveNormalizedMode must not use hardcoded NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH',
+  );
+  assert.ok(
+    body.includes('profile.native_table_max_columns'),
+    'must read profile.native_table_max_columns',
+  );
+  assert.ok(
+    body.includes('profile.native_table_max_cell_visual_width'),
+    'must read profile.native_table_max_cell_visual_width',
+  );
 });

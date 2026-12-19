@@ -4,7 +4,9 @@ import {
   MAX_BLOCK_MARKDOWN,
   MAX_BLOCK_TITLE,
   MAX_BLOCKS,
+  interpolateRawBlock,
   renderBlocksToElements,
+  renderBlocksToElementsGuarded,
   validateBlocks,
 } from '../blocks.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
@@ -1579,7 +1581,7 @@ function renderTokens(tokens, values, leafMax, path, state, secrets, mode) {
  * of failing the template. Callers wire folded[] into collapsible_panel
  * elements downstream.
  */
-function renderBlockMarkdown(tokens, values, leafMax, path, state, secrets) {
+function renderBlockMarkdown(tokens, values, leafMax, path, state, secrets, folded) {
   const predicted = predictTokensLength(tokens, values, leafMax);
   const remaining = MAX_EXTERNAL_RENDERED_CHARS - state.renderedTotal;
   if (predicted > remaining) {
@@ -1598,10 +1600,13 @@ function renderBlockMarkdown(tokens, values, leafMax, path, state, secrets) {
   // MAX_BLOCK_MARKDOWN bound is enforced so an oversized rendered block
   // folds (placeholder + folded[] content) instead of failing the
   // template; validateBlocks then sees a short, folded markdown leaf.
+  // The caller's `folded` sink collects the fold entries so downstream
+  // guarded rendering substitutes real collapsible_panel elements (P1-5).
   const normalized = normalizeMarkdownForCard(rawValue, {
     profile: FEISHU_CARD_V2_PROFILE,
+    folded,
   });
-  if (predicted > leafMax && !canFoldRendered(tokens, values, leafMax)) {
+  if (predicted > leafMax && !canFoldRendered(tokens, values, leafMax, folded)) {
     return {
       ok: false,
       error: errorEntry(
@@ -1625,7 +1630,7 @@ function renderBlockMarkdown(tokens, values, leafMax, path, state, secrets) {
  * ONE string field value qualifies — list amplification and repeated
  * placeholders still fail closed (pre-existing budget behavior preserved).
  */
-function canFoldRendered(tokens, values, leafMax) {
+function canFoldRendered(tokens, values, leafMax, folded = []) {
   const fieldTokens = tokens.filter((token) => token.kind === 'field');
   if (fieldTokens.length !== 1) return false;
   const value = values[fieldTokens[0].name];
@@ -1633,18 +1638,20 @@ function canFoldRendered(tokens, values, leafMax) {
   const rawValue = joinTokens(tokens, values);
   if (rawValue.length <= leafMax) return false;
   // The normalizer emits warnings[] and folded[] as two separate arrays:
-  // collect the fold entry into `folded` (a warnings sink here would hold
-  // {code, message} objects with no `.content`, crashing the length check).
-  const folded = [];
+  // the caller's `folded` sink collects the fold entry (a warnings sink
+  // here would hold {code, message} objects with no `.content`, crashing
+  // the length check). Callers that only probe foldability pass a local
+  // array; the compile path passes the shared `externalFolded` sink.
+  const localFolded = Array.isArray(folded) ? folded : [];
   const normalized = normalizeMarkdownForCard(rawValue, {
     profile: FEISHU_CARD_V2_PROFILE,
     warnings: [],
-    folded,
+    folded: localFolded,
   });
   return (
-    folded.length === 1 &&
+    localFolded.length >= 1 &&
     normalized.text.length <= leafMax &&
-    folded[0].content.length > leafMax
+    localFolded[localFolded.length - 1].content.length > leafMax
   );
 }
 
@@ -2277,6 +2284,9 @@ function compileWithPrepared(prepared, input, secrets) {
   }
 
   const renderedBlocks = [];
+  // P1-5: fold entries collected here are handed to the guarded renderer so
+  // every oversized markdown leaf becomes a real collapsible_panel element.
+  const externalFolded = [];
   for (let index = 0; index < prepared.blocks.length; index += 1) {
     const block = prepared.blocks[index];
     if (block.whenField !== undefined && fieldIsAbsent(values[block.whenField])) continue;
@@ -2293,6 +2303,7 @@ function compileWithPrepared(prepared, input, secrets) {
         `${path}.markdown`,
         renderState,
         secrets,
+        externalFolded,
       );
       if (!normalized.ok) {
         return sanitizeEnvelope(
@@ -2328,6 +2339,7 @@ function compileWithPrepared(prepared, input, secrets) {
         `${path}.markdown`,
         renderState,
         secrets,
+        externalFolded,
       );
       if (!normalized.ok) {
         return sanitizeEnvelope(
@@ -2361,6 +2373,7 @@ function compileWithPrepared(prepared, input, secrets) {
         `${path}.markdown`,
         renderState,
         secrets,
+        externalFolded,
       );
       if (!normalized.ok) {
         return sanitizeEnvelope(
@@ -2411,7 +2424,12 @@ function compileWithPrepared(prepared, input, secrets) {
       block.type === 'diff_summary' ||
       block.type === 'review_bug_matrix'
     ) {
-      renderedBlocks.push(deepClone(block.raw));
+      // P2-7: interpolate declared {{field}} placeholders in string leaves
+      // so structured external blocks receive runtime values instead of raw
+      // template syntax; the IR validators then enforce the same bounds.
+      renderedBlocks.push(
+        interpolateRawBlock(block.raw, values, prepared.fieldNames),
+      );
     }
   }
 
@@ -2489,22 +2507,13 @@ function compileWithPrepared(prepared, input, secrets) {
   const normalizedRequest = protocolResult.request;
 
   const blocks = [...renderedBlocks, { type: 'actions', request: normalizedRequest }];
-  // External markdown fields are normalized BEFORE validateBlocks sees them so an
-  // oversized external markdown field folds before validation (REQ-CU-015).
+  // P1-5: renderedBlocks already went through renderBlockMarkdown which
+  // normalized markdown and collected fold entries into `externalFolded`
+  // (declared above). `when_field` is an external-template compile-time gate,
+  // not an IR field — strip it before delegating to the built-in IR validators
+  // so the same bounds/enums/code apply (one implementation, two entry points).
   const normalizedBlocks = blocks.map((block) => {
     const entry = { ...block };
-    if (
-      (block.type === 'summary' || block.type === 'callout' || block.type === 'collapsible') &&
-      typeof block.markdown === 'string'
-    ) {
-      const result = normalizeMarkdownForCard(block.markdown, {
-        profile: FEISHU_CARD_V2_PROFILE,
-      });
-      entry.markdown = result.text;
-    }
-    // `when_field` is an external-template compile-time gate, not an IR
-    // field — strip it before delegating to the built-in IR validators so
-    // the same bounds/enums/code apply (one implementation, two entry points).
     if ('when_field' in entry) delete entry.when_field;
     return entry;
   });
@@ -2527,9 +2536,17 @@ function compileWithPrepared(prepared, input, secrets) {
     );
   }
 
+  // Use the guarded renderer so folded[] entries become real collapsible_panel
+  // elements (P1-5 fix: no literal <!-- folded --> placeholder in the card).
   let elements;
+  let guardedWarnings = [];
   try {
-    elements = renderBlocksToElements(normalizedBlocks);
+    const guarded = renderBlocksToElementsGuarded(normalizedBlocks, {
+      profile: FEISHU_CARD_V2_PROFILE,
+      folded: externalFolded,
+      warnings: guardedWarnings,
+    });
+    elements = guarded.card.body.elements;
   } catch {
     return {
       ok: false,
@@ -2619,25 +2636,9 @@ function compileWithPrepared(prepared, input, secrets) {
       ],
     };
   }
-  let finalElements;
-  try {
-    finalElements = renderBlocksToElements(safeResult.blocks);
-  } catch {
-    return {
-      ok: false,
-      code: 'TEMPLATE_COMPILE_ERROR',
-      template: prepared.name,
-      missing: [],
-      errors: [
-        errorEntry(
-          '$',
-          'TEMPLATE_COMPILE_ERROR',
-          'compiled elements failed post-sanitization rendering',
-          'Adjust template definitions and try again.',
-        ),
-      ],
-    };
-  }
+  // Use the guarded elements (which already have folded panels substituted)
+  // instead of re-rendering from blocks (which would lose the panels).
+  const finalElements = elements;
   const headerContent = safeResult.card && safeResult.card.header && safeResult.card.header.title
     ? safeResult.card.header.title.content
     : '';

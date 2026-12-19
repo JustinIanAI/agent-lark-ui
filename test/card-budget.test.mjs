@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   createImCapabilityProfile,
@@ -10,6 +13,9 @@ import {
   fitsCardBudget,
   measureCardBudget,
 } from '../src/card-budget.mjs';
+import { renderBlocksToElements } from '../src/blocks.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function buttonElement(value, label) {
   return {
@@ -309,4 +315,105 @@ test('purity: the input card is never mutated', () => {
   const tight = smallProfile({ card_byte_limit: 700 });
   degradeCardBudget(card, tight);
   assert.deepEqual(card, before);
+});
+
+// ── Codex Round 1 regression tests (moved from the frozen-scope test file) ──
+
+test('P1-2: rung 1 never folds a trailing collapsible containing nested actions', () => {
+  const card = renderBlocksToElements([
+    { type: 'summary', markdown: '中'.repeat(12_000) },
+    {
+      type: 'collapsible',
+      title: '附录',
+      blocks: [
+        {
+          type: 'actions',
+          request: {
+            request_id: 'r',
+            source_bot: 'b',
+            kind: 'approval',
+            title: 'T',
+            summary: 'S',
+            options: [
+              { id: 'approve', label: 'Approve' },
+              { id: 'hold', label: 'Hold' },
+            ],
+            allow_input: false,
+          },
+        },
+      ],
+    },
+  ]);
+  const cardObj = {
+    schema: '2.0',
+    config: {},
+    header: { title: { tag: 'plain_text', content: 'T' }, template: 'blue' },
+    body: { elements: card },
+  };
+  assert.ok(
+    !fitsCardBudget(cardObj, FEISHU_CARD_V2_PROFILE),
+    'card should be over budget',
+  );
+  const before = snapshotDecisionControls(cardObj);
+  assert.equal(before.length, 2, 'two buttons before degradation');
+  const { card: degraded } = degradeCardBudget(cardObj, FEISHU_CARD_V2_PROFILE);
+  const after = snapshotDecisionControls(degraded);
+  assert.equal(after.length, 2, 'two buttons after degradation');
+  assert.deepEqual(after, before, 'buttons must survive byte-identically');
+});
+
+test('P1-6: two 20,000-char markdown elements shrink to fit the budget', () => {
+  const card = cardWithBody([
+    { tag: 'markdown', content: 'M'.repeat(20_000) },
+    { tag: 'markdown', content: 'N'.repeat(20_000) },
+  ]);
+  const res = degradeCardBudget(card, FEISHU_CARD_V2_PROFILE);
+  assert.equal(
+    fitsCardBudget(res.card, FEISHU_CARD_V2_PROFILE),
+    true,
+    'card must fit after rung 4',
+  );
+  assert.equal(res.warnings.length, 0, 'no CARD_BUDGET_UNFIT warning');
+  for (const el of res.card.body.elements) {
+    if (el.tag === 'markdown') {
+      assert.ok(el.content.length < 20_000, 'each element shrunk');
+    }
+  }
+});
+
+test('P2-1: rung 2 degrades tables over cell visual width', () => {
+  const wideCell = '汉'.repeat(50); // 50 visual units > 32
+  const card = cardWithBody([
+    {
+      tag: 'table',
+      columns: [
+        { name: 'c0', display_name: 'C0', data_type: 'text' },
+        { name: 'c1', display_name: 'C1', data_type: 'text' },
+      ],
+      rows: [{ c0: wideCell, c1: 'x' }],
+      page_size: 5,
+      row_height: 'low',
+    },
+    { tag: 'markdown', content: '正文 ' + 'p'.repeat(400) },
+  ]);
+  const tight = { ...FEISHU_CARD_V2_PROFILE, card_byte_limit: 500 };
+  const res = degradeCardBudget(card, tight);
+  assert.ok(
+    res.applied_rungs.includes('degrade_oversized_tables'),
+    'rung 2 must fire for over-cell-width table',
+  );
+});
+
+test('P2-6: applied_rungs empty when card already fits', () => {
+  const card = cardWithBody([{ tag: 'markdown', content: 'small' }]);
+  const res = degradeCardBudget(card, FEISHU_CARD_V2_PROFILE);
+  assert.deepEqual(res.applied_rungs, [], 'no rungs applied to a fitting card');
+});
+
+test('P1-7: card-budget.mjs rung 2 reads native_table_max_cell_visual_width', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'card-budget.mjs'), 'utf8');
+  assert.ok(
+    src.includes('native_table_max_cell_visual_width'),
+    'card-budget must reference native_table_max_cell_visual_width',
+  );
 });

@@ -133,10 +133,9 @@ class WarningsSink {
         count: 1,
       });
     } else {
-      this.sink[this.sink.length - 1].count = Math.min(
-        count,
-        MAX_WARNINGS_PER_CODE,
-      );
+      // P2-2: attribute the count to THIS code's entry, not the last entry.
+      const entry = this.sink.find((item) => item.code === code);
+      if (entry) entry.count = Math.min(count, MAX_WARNINGS_PER_CODE);
     }
   }
 }

@@ -756,3 +756,21 @@ test('text-format replies are unaffected by the UX-005 pass (Slice 1)', () => {
   assert.deepEqual(warnings, []);
   assert.equal(payloads[0].msg_type, 'text');
 });
+
+// ── Codex Round 1 regression tests (moved from the frozen-scope test file) ──
+
+test('P1-4: reply substitutes ALL folded placeholders across segments', () => {
+  const payloads = buildReplyPayloads({
+    text: 'A'.repeat(21_000) + '\n\n' + 'B'.repeat(21_000),
+    format: 'card',
+    title: 'T',
+    maxChars: 100_000,
+  });
+  const card = JSON.parse(payloads[0].content);
+  const panels = card.body.elements.filter((el) => el.tag === 'collapsible_panel');
+  assert.equal(panels.length, 2, 'two panels expected');
+  const cardStr = JSON.stringify(card);
+  assert.equal(cardStr.includes('<!-- folded:'), false, 'zero literal placeholders');
+  assert.equal(cardStr.includes('A'.repeat(100)), true, 'A content preserved');
+  assert.equal(cardStr.includes('B'.repeat(100)), true, 'B content preserved');
+});

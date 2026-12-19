@@ -1041,3 +1041,64 @@ test('external markdown fields are normalized before validation', () => {
   assert.equal(markdown.includes('<!-- folded:'), true);
   assert.equal(markdown.length <= 20_000, true);
 });
+
+// ── Codex Round 1 regression tests (moved from the frozen-scope test file) ──
+
+test('P1-5: external-template 20,004-char summary emits real collapsible_panel', () => {
+  const raw = {
+    template_schema_version: '1.0',
+    template: 't',
+    version: '1.0',
+    description: 'x',
+    kind: 'approval',
+    title_template: 'T',
+    summary_template: 'S',
+    fields: [
+      { name: 'body', type: 'string', required: true, single_line: false, max_length: 20_000, hint: 'x' },
+    ],
+    subject: {},
+    blocks: [{ type: 'summary', markdown: 'PRE {{body}} trailing' }],
+    minimal_example: { request_id: 'x', source_bot: 'b', body: 'd' },
+  };
+  const t = buildExternalTemplate(raw);
+  const out = t.compile({ request_id: 'r', source_bot: 'b', body: 'Z'.repeat(20_000) });
+  assert.equal(out.ok, true, JSON.stringify(out.errors));
+  const cardStr = JSON.stringify(out.card);
+  assert.equal(cardStr.includes('<!-- folded:'), false, 'zero literal placeholder');
+  assert.equal(cardStr.includes('collapsible_panel'), true, 'real panel emitted');
+  assert.equal(cardStr.includes('Z'.repeat(1000)), true, 'content preserved');
+});
+
+test('P2-7: external-template metric_row supports {{placeholder}} interpolation', () => {
+  const raw = {
+    template_schema_version: '1.0',
+    template: 't',
+    version: '1.0',
+    description: 'x',
+    kind: 'approval',
+    title_template: 'T',
+    summary_template: 'S',
+    fields: [
+      { name: 'label1', type: 'string', required: true, max_length: 100, hint: 'x' },
+      { name: 'val1', type: 'string', required: true, max_length: 100, hint: 'x' },
+    ],
+    subject: {},
+    blocks: [
+      {
+        type: 'metric_row',
+        items: [
+          { label: '{{label1}}', value: '{{val1}}' },
+          { label: 'Fixed', value: '42' },
+        ],
+      },
+    ],
+    minimal_example: { request_id: 'x', source_bot: 'b', label1: 'L', val1: 'V' },
+  };
+  const t = buildExternalTemplate(raw);
+  const out = t.compile({ request_id: 'r', source_bot: 'b', label1: 'MyLabel', val1: '99' });
+  assert.equal(out.ok, true, JSON.stringify(out.errors));
+  const block = out.blocks.find((b) => b.type === 'metric_row');
+  assert.ok(block, 'metric_row block emitted');
+  assert.equal(block.items[0].label, 'MyLabel', 'placeholder interpolated');
+  assert.equal(block.items[0].value, '99', 'placeholder interpolated');
+});

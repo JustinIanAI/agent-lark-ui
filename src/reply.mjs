@@ -1173,9 +1173,9 @@ export function buildCardContent(markdown, options) {
   const segments = parseMarkdownSegments(source);
   // UX-005 folded[] → collapsible_panel wiring (§3.1): each folded entry's
   // placeholder is a single-line Markdown comment emitted by the normalizer
-  // inside the block it replaced. The placeholder line is located inside the
-  // segment stream and substituted by the native panel element at that exact
-  // position (order preserved, 1:1 match — every placeholder appears once).
+  // inside the block it replaced. We scan ALL segments for ALL placeholders
+  // sequentially — multiple oversized blocks in the same markdown segment
+  // (or across chunk boundaries) are each substituted 1:1.
   const panels = foldedEntriesToPanelElements(folded);
   let panelIndex = 0;
   const elements = [];
@@ -1188,23 +1188,36 @@ export function buildCardContent(markdown, options) {
       }
       continue;
     }
+    // Substitute ALL folded placeholders that appear in this segment
     const lines = segment.content.split('\n');
-    const hasPlaceholder = panelIndex < panels.length && lines.includes(folded[panelIndex].placeholder);
-    if (hasPlaceholder) {
-      const panel = panels[panelIndex];
-      panelIndex += 1;
-      const before = lines.slice(0, lines.indexOf(folded[panelIndex - 1].placeholder));
-      const after = lines.slice(lines.indexOf(folded[panelIndex - 1].placeholder) + 1);
-      if (before.length > 0) {
-        elements.push({ tag: 'markdown', content: before.join('\n') });
+    const output = [];
+    for (const line of lines) {
+      // Check if this line matches the current panel's placeholder
+      if (panelIndex < panels.length && line === folded[panelIndex].placeholder) {
+        output.push(panels[panelIndex]);
+        panelIndex += 1;
+      } else {
+        output.push(line);
       }
-      elements.push(panel);
-      if (after.length > 0) {
-        elements.push({ tag: 'markdown', content: after.join('\n') });
-      }
-      continue;
     }
-    elements.push({ tag: 'markdown', content: segment.content });
+    // Rejoin: mix of strings (markdown lines) and panel elements
+    const content = [];
+    let currentLines = [];
+    for (const item of output) {
+      if (item && typeof item === 'object' && item.tag === 'collapsible_panel') {
+        if (currentLines.length > 0) {
+          content.push({ tag: 'markdown', content: currentLines.join('\n') });
+          currentLines = [];
+        }
+        content.push(item);
+      } else {
+        currentLines.push(item);
+      }
+    }
+    if (currentLines.length > 0) {
+      content.push({ tag: 'markdown', content: currentLines.join('\n') });
+    }
+    elements.push(...content);
   }
   if (elements.length === 0) {
     // Whitespace-only input still yields a structurally valid Card 2.0 body.

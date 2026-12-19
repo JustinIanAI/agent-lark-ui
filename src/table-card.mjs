@@ -15,6 +15,7 @@
  */
 
 import { buildImageElement, measureVisualWidth } from './hitl-card.mjs';
+import { FEISHU_CARD_V2_PROFILE } from './im-capability.mjs';
 
 export const NATIVE_TABLE_MAX_COLUMNS = 5;
 export const NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH = 32;
@@ -758,14 +759,14 @@ function isSafeHttpUrl(value) {
  * a javascript: URL to reject. Unsafe schemes render label-only and push a
  * structured warning onto the caller's sink.
  */
-function resolveMarkdownCell(value, column, rowIndex, warnings, profile) {
+export function resolveMarkdownCell(value, column, rowIndex, warnings, profile) {
   const text = String(value ?? '');
   const match = LINK_SPAN_RE.exec(text);
   if (match === null) return text;
   const label = match[1];
   const url = match[2];
   if (profile && profile.markdown_cell_links_supported === false) {
-    return label;
+    return escapeMarkdownText(label);
   }
   if (!isSafeHttpUrl(url)) {
     if (Array.isArray(warnings)) {
@@ -776,20 +777,24 @@ function resolveMarkdownCell(value, column, rowIndex, warnings, profile) {
         cell_path: `$.rows[${rowIndex}].${column.name}`,
       });
     }
-    return label;
+    // Escape the label so raw markdown/HTML never reaches the rendered cell
+    return escapeMarkdownText(label);
   }
   return text;
 }
 
-function resolveNormalizedMode(spec) {
+function resolveNormalizedMode(spec, profile) {
   if (spec.mode !== 'auto') return spec.mode;
-  if (spec.columns.length > NATIVE_TABLE_MAX_COLUMNS) return 'wide_fallback';
+  // P1-7: the profile is the sole limit source — no hardcoded fallback.
+  const maxColumns = profile.native_table_max_columns;
+  const maxCellWidth = profile.native_table_max_cell_visual_width;
+  if (spec.columns.length > maxColumns) return 'wide_fallback';
   for (const row of spec.rows) {
     for (const column of spec.columns) {
       const text = cellToPlainText(column, row[column.name]);
       if (
         text.includes('\n') ||
-        measureVisualWidth(text) > NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH
+        measureVisualWidth(text) > maxCellWidth
       ) {
         return 'kv_cards';
       }
@@ -804,9 +809,9 @@ function resolveNormalizedMode(spec) {
  * @param {object} tableSpec TableSpec (raw or normalized)
  * @returns {'native_table' | 'kv_cards' | 'wide_fallback'}
  */
-export function resolveTableLayoutMode(tableSpec) {
+export function resolveTableLayoutMode(tableSpec, profile) {
   const spec = normalizeTableSpec(tableSpec);
-  return resolveNormalizedMode(spec);
+  return resolveNormalizedMode(spec, profile ?? FEISHU_CARD_V2_PROFILE);
 }
 
 function titleElement(spec) {
@@ -817,13 +822,25 @@ function titleElement(spec) {
 
 function buildKvRowElement(spec, row, index) {
   const [first, ...rest] = spec.columns;
-  const lines = [`**${index + 1}. ${cellToPlainText(first, row[first.name])}**`];
+  const lines = [`**${index + 1}. ${escapeMarkdownText(cellToPlainText(first, row[first.name]))}**`];
   for (const column of rest) {
     lines.push(
-      `- **${column.display_name}**：${cellToPlainText(column, row[column.name])}`,
+      `- **${column.display_name}**：${escapeMarkdownText(cellToPlainText(column, row[column.name]))}`,
     );
   }
   return { tag: 'markdown', content: lines.join('\n') };
+}
+
+/**
+ * Escape markdown/HTML special chars in a rejected link label so Feishu
+ * renders it as plain text, not raw markdown or HTML.
+ */
+function escapeMarkdownText(text) {
+  return String(text ?? '')
+    .replace(/\*\*/g, '')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/`/g, '');
 }
 
 function buildKvRowElements(spec) {
@@ -855,7 +872,7 @@ function buildNativeTableElement(spec, { profile, warnings } = {}) {
       output[column.name] =
         column.data_type === 'options'
           ? cell.map((pill) => ({ text: pill.text, color: pill.color }))
-          : column.data_type === 'markdown' && Array.isArray(warnings)
+          : column.data_type === 'markdown'
             ? resolveMarkdownCell(cell, column, rowIndex, warnings, profile)
             : cell;
     }
@@ -883,9 +900,9 @@ function buildNativeTableElement(spec, { profile, warnings } = {}) {
  * @param {object} tableSpec TableSpec (raw or normalized)
  * @returns {object[]} Card 2.0 elements
  */
-export function renderTableElements(tableSpec, { profile, warnings } = {}) {
+export function renderTableElements(tableSpec, { profile = FEISHU_CARD_V2_PROFILE, warnings } = {}) {
   const spec = normalizeTableSpec(tableSpec);
-  const mode = resolveNormalizedMode(spec);
+  const mode = resolveNormalizedMode(spec, profile);
   const elements = [];
   const title = titleElement(spec);
   if (title) elements.push(title);
@@ -896,11 +913,41 @@ export function renderTableElements(tableSpec, { profile, warnings } = {}) {
   }
 
   if (mode === 'kv_cards') {
-    elements.push(...buildKvRowElements(spec));
+    // kv_cards path: resolve markdown cells for unsafe links too
+    const resolvedRows = spec.rows.map((row, rowIndex) => {
+      const output = {};
+      for (const column of spec.columns) {
+        const cell = row[column.name];
+        if (column.data_type === 'markdown') {
+          output[column.name] = resolveMarkdownCell(cell, column, rowIndex, warnings, profile);
+        } else if (column.data_type === 'options') {
+          output[column.name] = cell;
+        } else {
+          output[column.name] = cell;
+        }
+      }
+      return output;
+    });
+    const kvSpec = { ...spec, rows: resolvedRows };
+    elements.push(...buildKvRowElements(kvSpec));
     return elements;
   }
 
-  // wide_fallback
+  // wide_fallback: also resolve markdown cells for unsafe links
+  const resolvedRows = spec.rows.map((row, rowIndex) => {
+    const output = {};
+    for (const column of spec.columns) {
+      const cell = row[column.name];
+      if (column.data_type === 'markdown') {
+        output[column.name] = resolveMarkdownCell(cell, column, rowIndex, warnings, profile);
+      } else {
+        output[column.name] = cell;
+      }
+    }
+    return output;
+  });
+  const resolvedSpec = { ...spec, rows: resolvedRows };
+
   if (spec.wide_image?.img_key) {
     elements.push(
       buildImageElement({
@@ -915,11 +962,12 @@ export function renderTableElements(tableSpec, { profile, warnings } = {}) {
     return elements;
   }
 
+  const maxColumns = profile.native_table_max_columns;
   elements.push({
     tag: 'markdown',
-    content: `⚠️ 表格共 ${spec.columns.length} 列（超过飞书原生表格建议列数 ${NATIVE_TABLE_MAX_COLUMNS}），已自动转为移动友好分条摘要`,
+    content: `⚠️ 表格共 ${spec.columns.length} 列（超过飞书原生表格建议列数 ${maxColumns}），已自动转为移动友好分条摘要`,
   });
-  elements.push(...buildKvRowElements(spec));
+  elements.push(...buildKvRowElements(resolvedSpec));
   return elements;
 }
 

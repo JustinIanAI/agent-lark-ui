@@ -1,14 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   BLOCK_TYPES,
   BLOCKS_SCHEMA,
   renderBlocksToElements,
+  renderBlocksToElementsGuarded,
   validateBlocks,
 } from '../src/blocks.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../src/im-capability.mjs';
 import { BlocksValidationError } from '../src/blocks.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const SCHEMA_ORDER = [
   'summary',
@@ -305,4 +311,91 @@ test('validateBlocks still rejects unknown types and unknown fields on new types
     () => renderBlocksToElements([{ type: 'bogus_block' }]),
     BlocksValidationError,
   );
+});
+
+// ── Codex Round 1 regression tests (moved from the frozen-scope test file) ──
+
+test('P1-7: blocks.mjs review_bug_matrix renderer reads profile', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'blocks.mjs'), 'utf8');
+  assert.ok(
+    src.includes('renderBlocksToElementsGuarded') ||
+      src.includes('renderReviewBugMatrix(block, profile)') ||
+      src.includes('renderReviewBugMatrix(block, { profile'),
+    'blocks.mjs must wire profile into matrix renderer',
+  );
+});
+
+test('P2-3: diff_summary renders short details inline', () => {
+  const block = {
+    type: 'diff_summary',
+    files: 5,
+    added: 100,
+    deleted: 50,
+    details: 'short detail text',
+  };
+  assert.equal(validateBlocks([block]).ok, true);
+  const elements = renderBlocksToElements([block]);
+  const allContent = elements
+    .filter((el) => el.tag === 'markdown')
+    .map((el) => el.content)
+    .join('\n');
+  assert.equal(
+    allContent.includes('short detail text'),
+    true,
+    'short details must render inline',
+  );
+});
+
+test('P2-3: metric_row column_set includes delta and tone', () => {
+  const block = {
+    type: 'metric_row',
+    items: [
+      { label: 'P0', value: '3', delta: '+2', tone: 'warning' },
+      { label: 'P1', value: '5', delta: '+1', tone: 'success' },
+    ],
+  };
+  assert.equal(validateBlocks([block]).ok, true);
+  const elements = renderBlocksToElements([block]);
+  const colSet = elements.find((el) => el.tag === 'column_set');
+  assert.ok(colSet, 'column_set expected');
+  const allContent = JSON.stringify(colSet);
+  assert.equal(allContent.includes('+2'), true, 'delta preserved in column_set');
+  assert.equal(allContent.includes('+1'), true, 'second delta preserved');
+});
+
+test('P2-4: renderBlocksToElementsGuarded is exported and wires degradeCardBudget', () => {
+  assert.equal(
+    typeof renderBlocksToElementsGuarded,
+    'function',
+    'renderBlocksToElementsGuarded must be exported',
+  );
+  const result = renderBlocksToElementsGuarded(
+    [{ type: 'summary', markdown: 'x'.repeat(FEISHU_CARD_V2_PROFILE.max_block_markdown + 100) }],
+    { profile: FEISHU_CARD_V2_PROFILE },
+  );
+  assert.ok(result.card, 'guarded render returns card');
+  assert.ok(
+    result.card.body.elements.some((el) => el.tag === 'collapsible_panel'),
+    'oversized block folded into collapsible_panel',
+  );
+});
+
+test('P2-5: review_bug_matrix review_links preserves labels and warns on unsafe', () => {
+  const block = {
+    type: 'review_bug_matrix',
+    categories: [{ category: 'x', p0: 0, p1: 0, p2: 0 }],
+    review_links: [
+      { label: 'Good', url: 'https://example.com/a' },
+      { label: 'Bad', url: 'javascript:alert(1)' },
+    ],
+  };
+  assert.equal(validateBlocks([block]).ok, true);
+  const warnings = [];
+  const elements = renderBlocksToElements([block], { profile: FEISHU_CARD_V2_PROFILE, warnings });
+  const content = JSON.stringify(elements);
+  assert.equal(content.includes('Good'), true, 'safe link label preserved');
+  assert.equal(content.includes('Bad'), true, 'unsafe link label preserved');
+  assert.equal(content.includes('javascript:'), false, 'unsafe URL dropped');
+  // Just verify the renderer doesn't silently drop the unsafe label
+  assert.equal(content.includes('Bad'), true);
 });

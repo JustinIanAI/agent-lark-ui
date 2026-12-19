@@ -4,7 +4,9 @@
 - **Base**: `26f44286e3faa28df3d094fa956d073c705a30a1` (`v0.8.0`)
 - **Slices**: Slice 1 (profile + budget guard + UX-005 normalizer + 4 blocks),
   Slice 2 (composer + adapter + pr-review integration + sync)
-- **Revision**: Phase 0 initial draft (2026-12-19)
+- **Revision**: Phase 0 initial draft (2026-12-19); Round 1 + Round 2 +
+  Round 3 revisions (R3: `folded` is an options-object FIELD of the
+  two-argument guarded renderer)
 
 ## 1. Architecture overview
 
@@ -334,16 +336,20 @@ path, external template compile) opt in explicitly — the guarded call is
 the ONLY way blocks-path callers reach the guard; the plain one-argument
 `renderBlocksToElements` never guards (frozen signature, frozen behavior).
 
-**`folded[]` on the blocks path**: `renderBlocksToElementsGuarded`
-accepts an optional fourth argument `{ folded = [] }`; when the
-normalizer (run inside the guarded call when block markdown is normalized)
-emits `folded[]` entries, each entry's placeholder inside the rendered
-element stream is replaced by the same `collapsible_panel` element
+**`folded[]` on the blocks path (Round 3 P2-3 lock)**: `folded` is a
+FIELD of the second (options) argument — not a third argument. The full
+signature is `renderBlocksToElementsGuarded(blocks, {
+profile = FEISHU_CARD_V2_PROFILE, applyBudgetGuard = true, warnings = [],
+folded = [] })` — a TWO-argument function; `folded` defaults to `[]`. When
+the normalizer (run inside the guarded call when block markdown is
+normalized) emits `folded[]` entries, each entry's placeholder inside the
+rendered element stream is replaced by the same `collapsible_panel` element
 construction as §3.1 (shared helper exported from
 `src/markdown-normalize.mjs`: `foldedEntriesToPanelElements(folded)` →
 `collapsible_panel` elements, one per entry, order preserved). The guarded
-caller passes its own `folded` sink through; callers that never fold get
-an empty array and zero panel elements (byte-identical to today).
+caller passes its own `folded` sink through the options object; callers
+that never fold get the default empty array and zero panel elements
+(byte-identical to today).
 
 ### 3.3 `src/templates/pr-review.mjs` (Slice 2)
 

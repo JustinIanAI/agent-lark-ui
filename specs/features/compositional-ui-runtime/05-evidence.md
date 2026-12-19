@@ -1,17 +1,18 @@
 # 05 — Quality & Verification Evidence
 
 - **Feature**: `compositional-ui-runtime`
-- **Status**: Phase 0 spec-anchor evidence captured (Round 1 + Round 2
-  reviews closed). No implementation exists yet, so all runtime evidence
-  is the Phase 0 baseline verification of the six-file capsule against
-  the shipped `v0.8.0` tree (base
+- **Status**: Phase 0 spec-anchor evidence captured (Round 1 + Round 2 +
+  Round 3 reviews closed). No implementation exists yet, so all runtime
+  evidence is the Phase 0 baseline verification of the six-file capsule
+  against the shipped `v0.8.0` tree (base
   `26f44286e3faa28df3d094fa956d073c705a30a1`).
 - **Branch**: `feat/v090-compositional-ui-runtime-spec`
 - **Base**: `26f44286e3faa28df3d094fa956d073c705a30a1` (`origin/main`,
   `v0.8.0`)
 - **Date**: 2026-12-19
-- **Prior reviewed heads**: R1 `0ac8c0010b3e7c4789e90c6f48e4ac751efb165d`,
-  R2 `6b01c81cc048d65691ab6dbc7eabad76b74d67e0` (both superseded by
+- **Prior reviewed heads (audit chain)**: R1 `0ac8c0010b3e7c4789e90c6f48e4ac751efb165d`,
+  R2 `6b01c81cc048d65691ab6dbc7eabad76b74d67e0`, R3
+  `893c074af226c12cc48493373fb4d345fc621f0f` (all superseded by
   this revision)
 - **04-contract.md raw SHA-256**: recorded in §6 after the final write
 
@@ -34,7 +35,7 @@ change accompanies this revision.
 | BLOCK-5 | Absent adapter must NOT emit `COMPOSER_ADAPTER_FALLBACK` | absent adapter is the normal path | 01 §ADR-CU-008 item 4, 02 §2.4 + §5.2, 03 S2-T2, 04 REQ-CU-009 + AC-18/AC-19 |
 | BLOCK-6 | UX-005 normalizer return shape & `OVERSIZED_BLOCK_FOLDED` handling underspecified | renderer owns `collapsible_panel`; normalizer must stay pure Markdown→Markdown | 01 §ADR-CU-004, 02 §2.3, 03 S1-T3, 04 REQ-CU-004: return `{ text, warnings: object[], folded: object[] }`; folded[] carries `{placeholder, content, chars}`; renderer emits the collapsible |
 | BLOCK-7 | URL/image detection regexes + warning channel alignment | `src/reply.mjs:1021-1028` `normalizeTableRow` merges surplus cells (never truncates) | 01 §ADR-CU-006, 02 §2.6, 03 S1-T5, 04 REQ-CU-006: span-first/tag-first detection, typed channel via `renderTableElements(tableSpec, {profile, warnings})` last param (first parameter is `tableSpec`, per 02 §2.6), `UNSAFE_CELL_LINK_REJECTED` |
-| P2 | Scope-count error (draft said 14 + 15, 0 shared) | real split has one shared file | 04 §5 + this file §3/§4: Slice 1 = 17, Slice 2 = 15, shared = 1 (`test/cli-template.test.mjs`), unique = 31 |
+| P2 | Scope-count error (draft said 14 + 15, 0 shared) | real split has one shared file | 04 §5 + this file §3/§4: Slice 1 = 17, Slice 2 = 16 (Round 3 adds `src/index.mjs` to Slice 2), shared = 1 (`test/cli-template.test.mjs`), unique = 32 |
 | P2 | MCP `composer_adapter` wire shape | `ComposerAdapter` is a programmatic JS/ESM API; JSON-RPC carries a name string | 01 §ADR-CU-010, 02 §3.5, 04 REQ-CU-011/REQ-CU-012: `composer_adapter_name` string; `registerComposerAdapter` for JS; MCP accepts `layout_hint` + `composer_adapter_name`; CLI accepts `layout_hint` / `capability-profile` / `composer-timeout` |
 | P2 | Budget-guard return API & default activation | guard must be ON by default | 01 §ADR-CU-012, 02 §3.2 + §3.3, 03 S2-T3, 04 REQ-CU-003/REQ-CU-010 + AC-26: `renderBlocksToElementsGuarded(blocks, {profile, applyBudgetGuard=true, warnings=[]})` → `{elements, warnings}`; `applyBudgetGuard: false` is raw-debug only; guard is card-level (reply path does not run it) |
 | P2 | `native_table_max_rows` unconsumed | profile field must gate the rows rung | 01 §ADR-CU-002/003 (rung 2 now three-way), 02 §2.2, 03 S1-T1/S1-T2, 04 REQ-CU-001/REQ-CU-003: range 1..10_000, consumed by rung 2 with residual `bytes_over`/`elements_over` warning (AC-04 pins it) |
@@ -53,14 +54,29 @@ in the named capsule file(s) only.
 |---|---|---|
 | P1-1 | external-template behavior existed only as an ADR paragraph — no design subsection, no task, no REQ/AC | 02 §2.7 (full external-template behavior contract: additive allowlist, identical field sets via delegated validation, `when_field` gating, `actions` FORBIDDEN, normalization-before-validation); 03 S1-T4b (RED/GREEN/Verify task); 04 REQ-CU-015 + AC-29 |
 | P1-2 | `--composer-adapter <name>` CLI flag asserted in ADR/REQ-CU-012 but absent from REQ-CU-011/AC-21/02 §3.4/03 S2-T4, contradicting "MCP/CLI accept layout_hint & profile only" | ONE consistent rule locked everywhere: `ComposerAdapter` is strictly a programmatic JS/ESM extension point — NO `--composer-adapter` CLI flag, NO MCP wire field carrying a function; CLI public flags are exactly `--layout-hint` / `--capability-profile` / `--composer-timeout`; MCP carries `composer_adapter_name` (name string only). Fixed in 01 §ADR-CU-010, 02 §3.4, 03 S2-T4, 04 REQ-CU-011/REQ-CU-012/AC-21, and this table |
-| P2-1 | `native_table_max_rows` omitted from ADR-CU-003 rung 2; AC-03/AC-11 mis-cited as pinning its consumption | 01 §ADR-CU-003 rung 2 now three-way (columns OR rows OR cell width); 04 REQ-CU-001 citation corrected to AC-04 (rung consumption) + REQ-CU-005/006 (matrix renderer reads the same profile field) |
+| P2-1 | `native_table_max_rows` omitted from ADR-CU-003 rung 2; AC-03/AC-11 mis-cited as pinning its consumption | 01 §ADR-CU-003 rung 2 now three-way (columns OR rows OR cell width); 04 REQ-CU-001 citation corrected to AC-04 (rung consumption) + REQ-CU-005/006 (matrix renderer reads `native_table_max_columns` — a DISTINCT field, per Round 3 P2-4) |
 | P2-2 | Field bounds existed only in 02 §2.5, missing from normative REQ-CU-005 | 04 REQ-CU-005 now carries every bound: `METRIC_ROW_LABEL_MAX=200`, `METRIC_ROW_VALUE_MAX=200`, `METRIC_ROW_DELTA_MAX=64`, `METRIC_ROW_VALUE_FALLBACK_VISUAL_WIDTH=32`, `CHECKLIST_ITEM_ID_MAX=64`, `CHECKLIST_ITEM_LABEL_MAX=200`, `DIFF_SUMMARY_KEY_FILE_MAX=200`, `MATRIX_CATEGORY_MAX=200`, `REVIEW_LINK_LABEL_MAX=200`, `REVIEW_LINK_URL_MAX=2000` |
-| P2-3 | 03 traceability cited nonexistent REQ-CU-015/AC-29 and mis-mapped S1-T6/S2-T3..T6 | 03 traceability table rebuilt: REQ-CU-001..015 and AC-01..AC-29 all exist in 04; S1-T6 → REQ-CU-007/AC-08+AC-14; S2-T3 → REQ-CU-010/AC-20+AC-26; S2-T4 → REQ-CU-011+012/AC-21+AC-22; S2-T5 → REQ-CU-013/AC-23+AC-25; S2-T6 → REQ-CU-014/AC-24+AC-27+AC-28; S1-T4b → REQ-CU-015/AC-29 |
+| P2-3 | 03 traceability cited nonexistent REQ-CU-015/AC-29 and mis-mapped S1-T6/S2-T3..T6 | 03 traceability table rebuilt: REQ-CU-001..015 and AC-01..AC-29 all exist in 04; S1-T6 → REQ-CU-007/AC-08+AC-14; S2-T3 → REQ-CU-010/AC-20+AC-26; S2-T4 → REQ-CU-011+012/AC-21+AC-22; S2-T5 → REQ-CU-013/AC-23+AC-27; S2-T6 → REQ-CU-014/AC-24+AC-27+AC-28; S1-T4b → REQ-CU-015/AC-29 (S2-T5/AC-25 and S1-T7/AC-24 corrections landed in Round 3, see §0.3) |
 | P2-4 | `00-context.md` still claimed malformed/>5-column tables are "passed through verbatim or rejected outright" (real v0.8.0 merges surplus cells and degrades wide tables) | 00 §1 item 3 rewritten to the real facts: `normalizeTableRow` merges surplus cells (`src/reply.mjs:1021-1028`), >5-column tables auto-degrade to `wide_fallback` (`src/table-card.mjs:734`), nothing emits structured warnings |
-| P2-5 | `folded[] → collapsible_panel` renderer wiring had no task/test/interface | 02 §3.1 (reply wiring: placeholder-segment substitution, position preserved, 1:1 ownership, no chunk-span) + §3.2 (blocks wiring: shared `foldedEntriesToPanelElements` helper, optional `{ folded }` fourth arg on the guarded call); 03 S1-T6 gains the oversized-branch test; 04 REQ-CU-007 carries the wiring contract |
+| P2-5 | `folded[] → collapsible_panel` renderer wiring had no task/test/interface | 02 §3.1 (reply wiring: placeholder-segment substitution, position preserved, 1:1 ownership, no chunk-span) + §3.2 (blocks wiring: shared `foldedEntriesToPanelElements` helper, `folded` as an OPTIONS-OBJECT FIELD of the two-argument guarded call — Round 3 P2-3); 03 S1-T6 gains the oversized-branch test; 04 REQ-CU-004 (helper export) + REQ-CU-007 + AC-08 (folded→panel assertion) carry the wiring contract |
 | P2-6 | 05-evidence closure-table citations wrong (02 §2.5/S1-T5 for BLOCK-1; S2-T4/AC-05 for BLOCK-5; S1-T4 for BLOCK-7; "MCP/CLI accept layout_hint & profile only"; AC-01..AC-26) | This table corrected: BLOCK-1 → 02 §Architecture (+ Round 2 §2.7/S1-T4b/REQ-CU-015/AC-29); BLOCK-5 → 03 S2-T2 + AC-18/AC-19; BLOCK-7 → 03 S1-T5 with the real `renderTableElements(tableSpec, …)` signature; CLI/MCP rule restated per P1-2; AC coverage is AC-01..AC-29 |
 | P2-7 | ADR-CU-008 timeoutMs sentence garbled; no explicit hard cap | 01 §ADR-CU-008 item 1 rewritten: `null` disables, non-positive/non-finite → default 250 ms, hard cap 10 000 ms (clamped); mirrored in 04 REQ-CU-009 and 03 S2-T2 tests |
-| P2-8 | Minor: locked-codes list missed `UNSAFE_CELL_LINK_REJECTED`; "REPLACACED" typo; "every v0.9.0 render path" over-claim; §2.6 signature unstated; `src/index.mjs` unclear | 02 §4.2 adds `UNSAFE_CELL_LINK_REJECTED`; 01 typo fixed; guard activation scoped to card-level render paths (reply path does not run the guard — 01 §ADR-CU-012); 02 §2.6 states `renderTableElements(tableSpec, { profile, warnings })`; 04 REQ-CU-014 records the `src/index.mjs` additive re-export decision |
+| P2-8 | Minor: locked-codes list missed `UNSAFE_CELL_LINK_REJECTED`; "REPLACACED" typo; "every v0.9.0 render path" over-claim; §2.6 signature unstated; `src/index.mjs` unclear | 02 §4.2 adds `UNSAFE_CELL_LINK_REJECTED`; 01 typo fixed; guard activation scoped to card-level render paths (reply path does not run the guard — 01 §ADR-CU-012); 02 §2.6 states `renderTableElements(tableSpec, { profile, warnings })`; 04 REQ-CU-014 records the `src/index.mjs` additive re-export decision (scope membership completed in Round 3, see §0.3) |
+
+## 0.3 Round 3 review closure (Codex, all 2 P1 + 4 P2 closed inside the capsule)
+
+Round 3 reviewed exact head `893c074af226c12cc48493373fb4d345fc621f0f`. All
+mechanical gates were already green; the findings were six tiny residuals.
+Each fix lands in the named capsule file(s) only.
+
+| ID | Finding (abridged) | Fix location |
+|---|---|---|
+| P1-1 | REQ-CU-014 required `src/index.mjs` re-exports but the file was outside the §5 allowed write scope (contradicting §8/AC-24/AC-25), with no task step for it | 04 §5 Slice 2 gains `src/index.mjs` (scope now 17 + 16 − 1 shared = 32 unique); 04 REQ-CU-014 rewritten to point at the scope membership + task; 03 gains task S2-T5b (RED/GREEN/Verify for the additive re-export block); 05 §3/§4 updated to 32 |
+| P1-2 | `00-context.md:150-153` and `04-contract.md:55-57` still claimed a "non-blocking warning on absent/timeout/error/invalid output", contradicting REQ-CU-009 / AC-18 / AC-19 (absent adapter → ZERO warnings) | Both summaries now read "a non-blocking warning on explicit-adapter timeout/error/invalid output (an absent adapter runs the deterministic composer with ZERO warnings)" |
+| P2-1 | ADR-CU-010 still claimed the CLI "resolves a named adapter against the same registry (unknown → exit 2)" despite no CLI adapter surface | 01 §ADR-CU-010 rewritten: the shipped CLI has NO adapter surface at all — no flag, no adapter-naming argument, no named-adapter resolution or exit-2 branch; the seam is library-host-only via `registerComposerAdapter` + by-reference |
+| P2-2 | 03 traceability mis-mapped S1-T7→AC-24 (Slice 2 verification) and S2-T5→AC-25 (write scope); 05-evidence:109 had a U+FFA7 glyph instead of § | 03: S1-T7 → AC-14/AC-15 (Slice 1 gate); S2-T5 → AC-23/AC-27; S2-T5b → AC-25; U+FFA7 replaced with the real UTF-8 § (glyph scan now 0 across all six files) |
+| P2-3 | 02 §3.2 called `folded` an "optional fourth argument" of a two-argument function; `foldedEntriesToPanelElements` and AC-08 folded coverage were missing from 04 | 02 §3.2: `folded` is a FIELD of the options object — full signature `renderBlocksToElementsGuarded(blocks, { profile, applyBudgetGuard, warnings, folded = [] })`; 04 REQ-CU-004 gains the shared-helper export contract; AC-08 gains the folded→collapsible_panel assertion |
+| P2-4 | REQ-CU-001/S1-T1 conflated `native_table_max_rows` with the matrix's column ceiling and cited S1-T5 for matrix tests | 04 REQ-CU-001: the matrix renderer reads `native_table_max_columns` (a distinct field); 03 S1-T1: rows consumed by the guard rung (S1-T2), matrix column ceiling via S1-T4; 05 §0.1 P2-1 row's "same profile field" wording corrected |
 
 ## 0.2 Base verification (executed before writing the capsule)
 
@@ -106,7 +122,7 @@ worktree at `26f44286e3faa28df3d094fa956d073c705a30a1`.
 ## 2.1 REQ/AC existence check (Round 2 P2-3 verification)
 
 Every REQ-CU-001..REQ-CU-015 and AC-01..AC-29 named in the corrected
-03-tasks.md traceability table and the Round 2 closure table (ﾧ0.1) was
+03-tasks.md traceability table and the Round 2 closure table (§0.1) was
 checked to exist as a real heading/row in `04-contract.md`:
 
 - REQ headings present: REQ-CU-001..REQ-CU-015 (15 headings, no gaps);
@@ -127,20 +143,21 @@ Observed:
  "goal_id":"PENDING-GATE1-REGISTRATION",
  "story_ids":[],
  "zero_story":true,
- "allowed_write_scopes":[ <31 unique real file paths: 17 Slice 1 +
- 15 Slice 2, 1 shared, listed in §4> ],
+ "allowed_write_scopes":[ <32 unique real file paths: 17 Slice 1 +
+ 16 Slice 2, 1 shared, listed in §4> ],
  "allowed_write_scopes_declared":true,
  "errors":[]}
 ```
 
-`ok: true`, `0 errors`, exactly **31** unique write-scope entries —
-Slice 1 = 17, Slice 2 = 15, with **1** file shared between slices
-(`test/cli-template.test.mjs`; 17 + 15 − 1 = 31; the verifier enumerates
+`ok: true`, `0 errors`, exactly **32** unique write-scope entries —
+Slice 1 = 17, Slice 2 = 16, with **1** file shared between slices
+(`test/cli-template.test.mjs`; 17 + 16 − 1 = 32; the verifier enumerates
 the union), every entry a real repo-relative file path (verified
 programmatically: zero entries outside `src/`, `test/`, `README.md`,
 `docs/`, `skills/`). The Round 1 scope-count correction (BLOCK-1 adds
 `src/templates/external-template.mjs` + `test/external-template-format.test.mjs`
-to Slice 1) is what produces the 17/15/1 split.
+to Slice 1) is what produced the 17/15/1 split; the Round 3 addition of
+`src/index.mjs` to Slice 2 produces the current 17/16/1 split.
 
 ## 4. Write-scope integrity (§5 of the contract, all real paths)
 
@@ -154,8 +171,8 @@ Slice 1 (17): `src/im-capability.mjs`, `src/card-budget.mjs`,
 `test/reply-card2.test.mjs`, `test/reply.test.mjs`,
 `test/external-template-format.test.mjs`.
 
-Slice 2 (15): `src/ui-composer.mjs`, `src/templates/pr-review.mjs`,
-`src/decision-send.mjs`, `src/mcp-server.mjs`,
+Slice 2 (16): `src/ui-composer.mjs`, `src/templates/pr-review.mjs`,
+`src/decision-send.mjs`, `src/mcp-server.mjs`, `src/index.mjs`,
 `skills/agent-lark-ui/SKILL.md`,
 `skills/agent-lark-ui/references/blocks-schema.json`,
 `skills/agent-lark-ui/references/pr-review.json`, `README.md`,
@@ -165,7 +182,9 @@ Slice 2 (15): `src/ui-composer.mjs`, `src/templates/pr-review.mjs`,
 `test/mcp-server.test.mjs`, `test/skill-drift.test.mjs`.
 
 Shared (1): `test/cli-template.test.mjs` (block-count expectation 7 → 11
-in Slice 1; v0.9.0 template-surface cases appended in Slice 2).
+in Slice 1; v0.9.0 template-surface cases appended in Slice 2). `src/index.mjs`
+is the public barrel: purely ADDITIVE re-exports of the new runtime modules
+(task S2-T5b), zero existing exports touched.
 
 No wildcards, no brace-expansion phantom paths. `test/blocks.test.mjs` and
 `test/cli-template.test.mjs` change expectations intentionally (7 → 11
@@ -191,12 +210,12 @@ zero `U+FFFD` and zero raw NUL/C0/C1 control bytes other than `\n`/`\t`.
 shasum -a 256 specs/features/compositional-ui-runtime/04-contract.md
 ```
 
-Observed (recorded after the final write of the Round 2 revision; the
-Round 1 revision's hash `48a482ecb5cd3e428b2eab870010e4c7703c9afffc9fa04233b9ce05abcbe735`
+Observed (recorded after the final write of the Round 3 revision; the
+Round 2 revision's hash `f7f118db0cff44aaa4d7c68e099d0b69c683fb76e2370d44d9abeef475c4e307`
 superseded):
 
 ```
-f7f118db0cff44aaa4d7c68e099d0b69c683fb76e2370d44d9abeef475c4e307
+33a4fda07a70c3fe585f4e5329312af35ddd65237d1e900f9935cb6ea83d0a27
 ```
 
 ## 7. Phase 0 diff discipline (to be re-verified on the committed tree)

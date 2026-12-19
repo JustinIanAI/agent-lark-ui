@@ -25,7 +25,13 @@
   collapsible_panel` wiring specified (§3.1/§3.2) with a task + test;
   traceability table fully corrected to real REQ/AC IDs; timeoutMs semantics
   and 10 000 ms hard cap locked; `renderTableElements(tableSpec, …)`
-  signature stated; `src/index.mjs` re-export decision recorded.
+  signature stated; `src/index.mjs` re-export decision recorded. Round 3
+  cleanup (2026-12-19): `src/index.mjs` added to the Slice 2 write scope
+  (task S2-T5b; scope now 17 + 16 − 1 shared = 32); traceability corrected
+  (S1-T7 → AC-14/AC-15, S2-T5 → AC-23/AC-27, S2-T5b → AC-25); S1-T1
+  matrix citation corrected to S1-T4 with the distinct
+  `native_table_max_columns` field; folded[] is an OPTIONS-OBJECT FIELD
+  of the two-argument guarded renderer, not a third argument.
 
 ## Slice 1 — ImCapabilityProfile + Budget Guard + UX-005 Normalization + 4 Semantic Blocks
 
@@ -44,8 +50,9 @@
   - `FEISHU_CARD_V2_PROFILE` pins the locked values: `card_byte_limit ===
     28672`, `element_limit === 200`, `native_table_max_columns === 5`,
     `native_table_max_rows === 100` (pinned per the Round 1 review; consumed
-    by the budget guard's table-row rung and the matrix renderer — see
-    S1-T2/S1-T5), `native_table_max_cell_visual_width === 32`,
+    by the budget guard's table-row rung — S1-T2; the matrix renderer reads
+    `native_table_max_columns` — its column ceiling — via S1-T4), 
+    `native_table_max_cell_visual_width === 32`,
     `max_block_markdown === 20000`, `max_blocks === 64`,
     `max_block_depth === 2`, `collapsible_supported === true`,
     `link_supported === true`, `button_supported === true`,
@@ -385,6 +392,24 @@
   after.
 - [ ] **Verify**: full suite green in both timezones.
 
+### S2-T5b — Public-barrel re-exports (`src/index.mjs`, Round 3 P1-1)
+
+- **Depends on**: S1-T1..S1-T7, S2-T1..S2-T5 (all new modules exist).
+- [ ] `src/index.mjs` gains ADDITIVE re-export entries for the new runtime
+  surface: `FEISHU_CARD_V2_PROFILE` / `createImCapabilityProfile` /
+  `ImCapabilityProfile` (from `src/im-capability.mjs`),
+  `measureCardBudget` / `fitsCardBudget` / `degradeCardBudget` (from
+  `src/card-budget.mjs`), `normalizeMarkdownForCard` (from
+  `src/markdown-normalize.mjs`), `composeDecisionSurface` /
+  `registerComposerAdapter` (from `src/ui-composer.mjs`). Every existing
+  export stays byte-for-byte unchanged (backward compatibility: existing
+  importers see no diff beyond the added lines).
+- [ ] **RED — confirm** a test importing the new names from `src/index.mjs`
+  fails before the edit, passes after (module surface assertion).
+- [ ] **GREEN — implement** the additive re-export block.
+- [ ] **Verify**: green; `git diff` of `src/index.mjs` is purely additive
+  (zero deletions of existing exports).
+
 ### S2-T6 — Slice 2 verification & review gate
 
 - **Depends on**: S2-T1..S2-T5.
@@ -410,10 +435,11 @@
 | S1-T4b | REQ-CU-015 | AC-29 |
 | S1-T5 | REQ-CU-006 | AC-12, AC-13 |
 | S1-T6 | REQ-CU-007 | AC-08, AC-14 |
-| S1-T7 | REQ-CU-014 | AC-15, AC-24 (Slice 1 gate) |
+| S1-T7 | REQ-CU-014 | AC-14, AC-15 (Slice 1 gate) |
 | S2-T1 | REQ-CU-008 | AC-16, AC-17 |
 | S2-T2 | REQ-CU-009 | AC-18, AC-19 |
 | S2-T3 | REQ-CU-010 | AC-20, AC-26 |
 | S2-T4 | REQ-CU-011, REQ-CU-012 | AC-21, AC-22 |
-| S2-T5 | REQ-CU-013 | AC-23, AC-25 |
+| S2-T5 | REQ-CU-013 | AC-23, AC-27 |
+| S2-T5b | REQ-CU-014 | AC-25 (public-barrel re-export) |
 | S2-T6 | REQ-CU-014 | AC-24, AC-27, AC-28 |

@@ -149,7 +149,9 @@ contract:
    interface (sync or async `compose(input, profile)` returning allowlisted
    `blocks[]`) with a strict timeout guard, allowlist schema validation, and
    100% lossless fallback to the deterministic composer plus a non-blocking
-   warning on absent/timeout/error/invalid output; the `pr-review` UX-006
+   warning on explicit-adapter timeout/error/invalid output (an absent
+   adapter runs the deterministic composer with ZERO warnings); the
+   `pr-review` UX-006
    integration (additive optional `review_bug_matrix` + `review_links`
    fields, backward compatible); and the final CLI / MCP / `SKILL.md` /
    references / docs / tests sync.

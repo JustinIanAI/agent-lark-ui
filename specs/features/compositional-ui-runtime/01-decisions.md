@@ -447,18 +447,19 @@ describe `compose`, and serializing one would be meaningless — so the MCP
 tool takes `composer_adapter_name: string` ONLY, and the server resolves the
 name against its registered adapter map: unknown name → fail-closed
 `UNKNOWN_COMPOSER_ADAPTER` structured error; no registry entry → the normal
-core path (zero warnings). The CLI behaves identically in KIND: it resolves a named adapter against
-the same registry (unknown → exit 2 before any Feishu call) — but ONLY when
-a host process has registered adapters programmatically at startup. In the
-shipped v0.9.0 CLI there is NO `--composer-adapter` flag (Round 2 P1-2 lock:
-arbitrary module loading from a command-line string is rejected outright —
-a flag would let any operator name any module path). The CLI's complete
-public flag set is exactly `--layout-hint`, `--capability-profile`, and
-`--composer-timeout`; the adapter seam is reachable from the CLI only by a
-host that embeds `agent-lark-ui` as a library and calls
-`registerComposerAdapter` before invoking `main`. Wire schemas therefore
-describe the NAME for MCP only; the function never crosses a process
-boundary.
+core path (zero warnings). **The shipped v0.9.0 CLI has NO adapter surface at
+all** (Round 2 P1-2 lock, Round 3 P2-1 cleanup): no `--composer-adapter` flag,
+no adapter-naming argument, and therefore no named-adapter resolution or
+exit-2 branch anywhere in the CLI — arbitrary module loading from a
+command-line string is rejected outright (a flag would let any operator name
+any module path). The CLI's complete public flag set is exactly
+`--layout-hint`, `--capability-profile`, and `--composer-timeout`. The
+adapter seam is reachable from the CLI only by a host that embeds
+`agent-lark-ui` as a library, registers adapters programmatically at startup
+(`registerComposerAdapter`), and passes them by reference into
+`composeDecisionSurface` — that host never goes through the CLI flag parser.
+Wire schemas therefore describe the NAME for MCP only; the function never
+crosses a process boundary.
 
 **Rejected.** (a) A new MCP tool `compose_decision_surface`: the surface is
 reachable through `send_decision_card` (which already owns template compile

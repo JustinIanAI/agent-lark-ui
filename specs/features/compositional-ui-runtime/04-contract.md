@@ -13,7 +13,9 @@
 - **Spec Anchors**: `specs/features/compositional-ui-runtime/00-context.md`,
   `01-decisions.md` (ADR-CU-001..012), `02-design.md`, `03-tasks.md`,
   `05-evidence.md`
-- **Revision**: Phase 0 initial draft (2026-12-19)
+- **Revision**: Phase 0 initial draft (2026-12-19); Round 1 + Round 2 + Round 3
+  revisions closing Codex review findings (R3: `src/index.mjs` added to the
+  Slice 2 write scope, absent-adapter wording unified, six tiny residuals closed)
 - **Freeze Rule**: This contract is DRAFT and non-binding for implementation
   until a human reviewer approves Gate 1. After approval, any change to
   requirements, acceptance criteria, public error codes/shapes, limits,
@@ -52,8 +54,10 @@ independently reviewable slices on top of `v0.8.0`:
    `ComposerAdapter` extension interface (sync or async `compose(input,
    profile)` returning allowlisted `blocks[]`) with strict timeout guard,
    allowlist schema validation, and 100% lossless fallback to the
-   deterministic composer plus a non-blocking warning on
-   absent/timeout/error/invalid output; the `pr-review` UX-006 integration
+   deterministic composer plus a non-blocking warning on explicit-adapter
+   timeout/error/invalid output (an absent adapter runs the deterministic
+   composer with ZERO warnings — REQ-CU-009 / AC-18 / AC-19); the
+   `pr-review` UX-006 integration
    (additive optional `review_bug_matrix` + `review_links` fields,
    backward compatible); and the final CLI / MCP / `SKILL.md` / references /
    docs / tests sync.
@@ -82,8 +86,9 @@ Provide `src/im-capability.mjs` exporting `ImCapabilityProfile`,
   `element_limit: 200`, `native_table_max_columns: 5`,
   `native_table_max_rows: 100` (consumed by the budget guard's table-row
   rung of REQ-CU-003 — AC-04 pins that consumption; the matrix renderer
-  reads the same profile field for its native-table column ceiling via
-  REQ-CU-005/REQ-CU-006),
+  reads `native_table_max_columns` for its native-table column ceiling via
+  REQ-CU-005/REQ-CU-006 — the two fields are distinct limits, not the
+  same one),
   `native_table_max_cell_visual_width: 32`,
   `max_block_markdown: 20_000`, `max_blocks: 64`, `max_block_depth: 2`,
   `collapsible_supported: true`, `link_supported: true`,
@@ -198,6 +203,12 @@ throwing on content:
 - Every fix emits a structured warning `{ code, message, suggestion,
   count }` deduped per code with bounded counts; warnings integrate into
   the existing non-blocking `warnings[]` surface of `src/reply.mjs`.
+- **Shared panel helper (Round 3 P2-3 lock)**: `src/markdown-normalize.mjs`
+  additionally exports `foldedEntriesToPanelElements(folded)` → one native
+  `collapsible_panel` element per `folded[]` entry (`{ placeholder, content,
+  chars }`), order preserved, `expanded: false`, header title reading the
+  folded char count, body carrying `content` verbatim. Both integration
+  paths (§3.1 reply / §3.2 blocks of 02-design) consume this single helper.
 - **Never blocks delivery**: the function returns text + warnings for any
   input; only pre-existing `UsageError` / `BlocksValidationError` /
   `ReplyError` contracts fail closed.
@@ -464,12 +475,11 @@ layoutHint = 'detailed', adapter = null, timeoutMs = 250 } = {})` returning
   surface and the modules must be importable by library hosts (the
   adapter seam's only realistic consumer). Re-exports are additive: every
   existing export is unchanged, so existing importers are unaffected. The
-  file is therefore part of BOTH slices' read surface but is written only
-  in Slice 2 (after all new modules exist) — it is NOT in the §5 write
-  scope because Phase 0 is spec-only and implementation slices derive from
-  the approved contract; the slices' implementers add these re-exports as
-  part of S1-T7/S2-T6 compile-time integration (a spec-level lock, not a
-  scope edit).
+  file is added to the Slice 2 write scope in §5 (Round 3 P1-1 lock: the
+  file IS a required source edit — it cannot live outside the allowed
+  write scope while §8 forbids touching any file outside it). The
+  re-export step is task S2-T5b in `03-tasks.md`; the module's existing
+  exports are byte-for-byte unchanged.
 - `specs/` excluded from the npm tarball (`npm pack --dry-run --json`
   shows 0 `specs/` entries); leak scan 0 findings.
 - Phase 0 adds exactly the six capsule files under
@@ -488,7 +498,7 @@ layoutHint = 'detailed', adapter = null, timeoutMs = 250 } = {})` returning
 | AC-05 | Button-preservation invariant: every rung preserves all `button`/`form`/`input`/`select_static` elements and exact `value`/`behaviors[].value` callback payloads byte-identically (deep-equal snapshot), including pathological inputs | 1 |
 | AC-06 | Zero unpaired UTF-16 surrogates and zero U+FFFD in degraded output (pair-aware trims asserted on CJK + emoji inputs); input card never mutated | 1 |
 | AC-07 | UX-005 normalizer emits all six locked warnings (`BACKTICKED_URL`, `MALFORMED_TABLE`, `WIDE_TABLE_DEGRADED`, `EXTERNAL_IMAGE_UNSUPPORTED`, `GFM_NORMALIZED`, `OVERSIZED_BLOCK_FOLDED`) with `{ code, message, suggestion, count }` entries, deduped and bounded | 1 |
-| AC-08 | Normalization never blocks delivery (returns text + warnings for any input) and integrates into `src/reply.mjs` `warnings[]` on every envelope; existing reply tests pass unchanged | 1 |
+| AC-08 | Normalization never blocks delivery (returns text + warnings for any input) and integrates into `src/reply.mjs` `warnings[]` on every envelope; an oversized single block folds — the reply payload's card contains a native `collapsible_panel` at the placeholder's position (header reads the folded char count, body carries the content verbatim) via the shared `foldedEntriesToPanelElements` helper; existing reply tests pass unchanged | 1 |
 | AC-09 | `BLOCK_TYPES`/`BLOCKS_SCHEMA` list exactly 11 types in schema order; the 7 existing types validate and render byte-for-byte unchanged; the three count-pinning tests are the only intentional expectation edits | 1 |
 | AC-10 | `metric_row` (2–4 items, column_set or Markdown fallback), `checklist` (4 states, hr separation > 4 items), `diff_summary` (summary + key_files + auto-fold details) validate fail-closed and render allowlisted elements only | 1 |
 | AC-11 | `review_bug_matrix` renders with auto-summed total column AND total row derived from validated cells (never caller-supplied); ≤ 12 categories; native table when ≤ profile columns else kv_cards | 1 |
@@ -550,7 +560,7 @@ layoutHint = 'detailed', adapter = null, timeoutMs = 250 } = {})` returning
   `test/reply-card2.test.mjs`, `test/reply.test.mjs`,
   `test/external-template-format.test.mjs`.
 - Slice 2: `src/ui-composer.mjs`, `src/templates/pr-review.mjs`,
-  `src/decision-send.mjs`, `src/mcp-server.mjs`,
+  `src/decision-send.mjs`, `src/mcp-server.mjs`, `src/index.mjs`,
   `skills/agent-lark-ui/SKILL.md`,
   `skills/agent-lark-ui/references/blocks-schema.json`,
   `skills/agent-lark-ui/references/pr-review.json`, `README.md`,
@@ -568,7 +578,7 @@ Each slice, before merge:
    pathological inputs), the surrogate-safety tests (CJK/emoji), the
    UX-005 six-code warning tests, the safe-link rejection tests
    (`javascript:`/`data:`/`vbscript:`), and the adapter fallback matrix
-   (absent/timeout/error/invalid).
+   (absent-zero-warnings, timeout/error/invalid_output).
 2. `TZ=UTC npm test` and `TZ=Asia/Shanghai npm test` full green.
 3. `npm run check:leaks` 0 findings.
 4. `npm pack --dry-run --json` 0 `specs/` entries.

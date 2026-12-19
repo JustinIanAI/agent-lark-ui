@@ -8,6 +8,7 @@ import {
 } from '../src/blocks.mjs';
 import {
   composeDecisionSurface,
+  composeDecisionSurfaceSync,
   registerComposerAdapter,
 } from '../src/ui-composer.mjs';
 
@@ -390,3 +391,56 @@ function requireProfile() {
     ],
   };
 }
+
+// ── Codex Round 1 review probes (P1-1, P1-2) ──
+
+test('P1-1: the adapter seam is live — an explicit adapter is invoked, not silently dropped', async () => {
+  const { registerComposerAdapter, composeDecisionSurface } = await import('../src/ui-composer.mjs');
+  registerComposerAdapter({
+    name: 'probe-live-seam',
+    compose: () => [{ type: 'summary', markdown: 'ADAPTER-PROBE-MARKER' }],
+  });
+  const result = await composeDecisionSurface(representativeInput(), {
+    adapter: 'probe-live-seam',
+  });
+  assert.equal(result.source, 'adapter');
+  assert.equal(result.blocks[0].markdown, 'ADAPTER-PROBE-MARKER');
+  assert.deepEqual(result.warnings, []);
+});
+
+test('P1-1: a throwing adapter falls back to core with exactly one COMPOSER_ADAPTER_FALLBACK warning', async () => {
+  const { registerComposerAdapter, composeDecisionSurface } = await import('../src/ui-composer.mjs');
+  registerComposerAdapter({
+    name: 'probe-throwing-seam',
+    compose: () => { throw new Error('adapter exploded'); },
+  });
+  const expected = composeDecisionSurfaceSync(representativeInput(), {
+    layoutHint: 'detailed',
+  }).blocks;
+  const result = await composeDecisionSurface(representativeInput(), {
+    adapter: 'probe-throwing-seam',
+  });
+  assert.equal(result.source, 'core');
+  assert.deepEqual(result.blocks, expected, 'fallback is byte-identical to core');
+  assert.deepEqual(result.warnings, [
+    { code: 'COMPOSER_ADAPTER_FALLBACK', reason: 'error', adapter: 'probe-throwing-seam' },
+  ]);
+});
+
+test('P1-2: timeoutMs 0 / negative / NaN fall back to the default 250 ms guard (never a zero budget)', async () => {
+  const { registerComposerAdapter, composeDecisionSurface } = await import('../src/ui-composer.mjs');
+  registerComposerAdapter({
+    name: 'probe-slow-seam',
+    compose: () => new Promise((resolve) =>
+      setTimeout(() => resolve([{ type: 'summary', markdown: 'LATE' }]), 330),
+    ),
+  });
+  for (const bad of [0, -5, NaN]) {
+    const result = await composeDecisionSurface(representativeInput(), {
+      adapter: 'probe-slow-seam',
+      timeoutMs: bad,
+    });
+    assert.equal(result.source, 'core', `timeoutMs ${bad} must not race a zero/negative budget`);
+    assert.equal(result.warnings[0]?.reason, 'timeout');
+  }
+});

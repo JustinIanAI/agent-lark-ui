@@ -618,7 +618,8 @@ test('S2-T3: layout_hint arrives via the compile context, not the input JSON', (
   assert.equal(compact.ok, true, JSON.stringify(compact));
   assert.deepEqual(
     compact.blocks.map((block) => block.type),
-    ['summary', 'callout', 'actions'],
+    ['summary', 'actions'],
+    'compact folds the CI callout away (ADR-CU-007 rule table)',
   );
 
   const detailed = compilePrReviewInput(input, { layoutHint: 'detailed' });
@@ -729,4 +730,49 @@ test('S2-T4: fair-share risk preservation — large risks keep every risk item v
     true,
     'fair-share capped card must fit the profile budget',
   );
+});
+
+test('S2-T5: header-aware budget — a near-limit card with the REAL header never silently overflows (P1-6)', async () => {
+  // 30 checks x 805 chars push the raw card to ~28,702 bytes — over the
+  // 28,672 budget ONLY when the real [PR Review · bot] header is measured.
+  // The default guard must degrade against the real envelope, never emit a
+  // silently over-limit card.
+  const overBudget = baseInput({
+    checks: Array.from({ length: 30 }, (_, index) => ({
+      name: `c${index}`,
+      status: 'passed',
+      detail: 'x'.repeat(805),
+    })),
+  });
+  const compiled = compilePrReviewInput(overBudget);
+  assert.equal(compiled.ok, true, JSON.stringify(compiled).slice(0, 500));
+  const { fitsCardBudget } = await import('../src/card-budget.mjs');
+  const { FEISHU_CARD_V2_PROFILE } = await import('../src/im-capability.mjs');
+  assert.equal(
+    fitsCardBudget(compiled.card, FEISHU_CARD_V2_PROFILE),
+    true,
+    'the default path must fit or warn — never emit a silently over-limit card',
+  );
+});
+
+test('S2-T6: review_bug_matrix type-override bypass fails closed (P1-8)', () => {
+  const smuggled = compilePrReviewInput(baseInput({
+    review_bug_matrix: { type: 'summary', markdown: 'SMUGGLED' },
+  }));
+  assert.equal(smuggled.ok, false, 'a type override must never bypass validation');
+  assert.ok(
+    smuggled.errors.some(
+      (entry) =>
+        entry.field === 'review_bug_matrix.type' && entry.code === 'UNKNOWN_FIELD',
+    ),
+    'the smuggled type key is reported as an unknown field',
+  );
+
+  const withReviewLinks = compilePrReviewInput(baseInput({
+    review_bug_matrix: {
+      categories: [{ category: 'x', p0: 0, p1: 0, p2: 0 }],
+      review_links: [{ label: 'X', url: 'https://example.com/x' }],
+    },
+  }));
+  assert.equal(withReviewLinks.ok, false, 'review_links inside the matrix must fail closed');
 });

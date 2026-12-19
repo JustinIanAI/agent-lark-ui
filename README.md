@@ -189,8 +189,10 @@ agent-lark-send --apply req_example --dry-run --json
   forwards, or dedupe entries.
 
 **Composer flags (Slice 2)**: `--layout-hint <compact|executive|detailed>`
-controls card composition density (default `detailed`; `compact` folds evidence
-into the summary, `executive` folds review/risks/evidence into one collapsible),
+controls card composition density (default `detailed`; `compact` folds
+callouts/tables/collapsibles away — summary → `metric_row` when KPI evidence is
+present → actions, `executive` folds review/risks/evidence into ordinated
+collapsibles),
 `--capability-profile <name>` selects the capability profile the template
 compiles against (default `feishu_card_v2`; unknown names fail closed), and
 `--composer-timeout <ms>` bounds async adapter composition (default 250 ms,
@@ -227,7 +229,7 @@ agent-lark-send --template resource-coordination --schema
 agent-lark-send --template risk-authorization --schema
 agent-lark-send --template release-approval --schema
 
-# 7-block safe semantic blocks catalog JSON Schema (no credentials)
+# 11-block safe semantic blocks catalog JSON Schema (no credentials)
 agent-lark-send --blocks-schema
 
 # External declarative JSON v1 templates (one file or a directory of *.json)
@@ -290,7 +292,7 @@ compile, getSchema }` and compile to safe semantic `blocks[]` plus a
   `review_bug_matrix`) and never raw Card JSON.
 - `--schema` (with `--template <name>`) prints `{ template, schema_version,
   json_schema, minimal_example }` as JSON and exits 0.
-- `--blocks-schema` prints the `BLOCKS_SCHEMA` JSON Schema for the 7 safe block
+- `--blocks-schema` prints the `BLOCKS_SCHEMA` JSON Schema for the 11 safe block
   types and exits 0.
 - `approval` cards default to `allow_input: false` (plain one-click callback
   buttons on mobile); pass `allow_input: true` explicitly to opt into the

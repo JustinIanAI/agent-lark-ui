@@ -106,7 +106,8 @@ test('S2-T1: compact folds passive evidence and keeps summary/metric_row/actions
   });
   assert.deepEqual(
     result.blocks.map((block) => block.type),
-    ['summary', 'callout', 'metric_row', 'actions'],
+    ['summary', 'metric_row', 'actions'],
+    'compact = summary → metric_row → actions, CI callout folded away',
   );
 });
 
@@ -116,7 +117,8 @@ test('S2-T1: compact without KPI evidence keeps summary and actions only', async
   const result = await composeDecisionSurface(input, { layoutHint: 'compact' });
   assert.deepEqual(
     result.blocks.map((block) => block.type),
-    ['summary', 'callout', 'actions'],
+    ['summary', 'actions'],
+    'no KPI evidence → summary → actions, still no CI callout',
   );
 });
 
@@ -218,4 +220,101 @@ test('public barrel re-exports the compositional-UI runtime surface', async () =
   assert.equal(typeof barrel.validateDecisionRequest, 'function');
   assert.equal(typeof barrel.HitlRequestStore, 'function');
   assert.equal(typeof barrel.compilePrReviewInput, 'function');
+});
+
+// ── Codex Round 1 review probes (P1-2..P1-5, P1-7) ──
+
+test('P1-2: timeoutMs null disables the guard for that invocation (a 330 ms adapter is adopted)', async () => {
+  const { registerComposerAdapter } = await import('../src/ui-composer.mjs');
+  registerComposerAdapter({
+    name: 'probe-null-timeout',
+    compose: () => new Promise((resolve) => setTimeout(() => {
+      resolve([{ type: 'summary', markdown: 'ADAPTER-OK' }]);
+    }, 330)),
+  });
+  const result = await composeDecisionSurface(representativeInput(), {
+    adapter: 'probe-null-timeout',
+    timeoutMs: null,
+  });
+  assert.equal(result.source, 'adapter', 'guard disabled by explicit null');
+  assert.equal(result.warnings.length, 0, 'no fallback warning');
+});
+
+test('P1-3: compact emits summary → metric_row (KPI) → actions with NO CI callout', async () => {
+  const result = await composeDecisionSurface(representativeInput(), {
+    layoutHint: 'compact',
+  });
+  assert.deepEqual(
+    result.blocks.map((block) => block.type),
+    ['summary', 'metric_row', 'actions'],
+    'compact must not emit a CI callout (ADR-CU-007 rule table)',
+  );
+});
+
+test('P1-3: compact without KPI evidence emits summary → actions only', async () => {
+  const input = representativeInput();
+  delete input.metrics;
+  const result = await composeDecisionSurface(input, { layoutHint: 'compact' });
+  assert.deepEqual(
+    result.blocks.map((block) => block.type),
+    ['summary', 'actions'],
+  );
+});
+
+test('P1-4: executive preserves ALL evidence chunks (20k diff + 20k evidence)', async () => {
+  const input = representativeInput({
+    diffSummary: 'D'.repeat(20_000),
+    evidenceMarkdown: 'E'.repeat(20_000),
+    review: null,
+  });
+  const result = await composeDecisionSurface(input, { layoutHint: 'executive' });
+  assert.equal(result.ok !== false, true);
+  const allMarkdown = result.blocks
+    .filter((block) => block.type === 'collapsible')
+    .map((block) => block.markdown)
+    .join('\n');
+  assert.ok(
+    allMarkdown.includes('D'.repeat(1000)),
+    'diff content preserved',
+  );
+  assert.ok(
+    allMarkdown.includes('E'.repeat(1000)),
+    'evidence content preserved (never silently dropped)',
+  );
+});
+
+test('P1-5: core composition respects profile.allowed_block_types (restricted profile)', async () => {
+  const { createImCapabilityProfile } = await import('../src/im-capability.mjs');
+  const restricted = createImCapabilityProfile({
+    ...FEISHU_CARD_V2_PROFILE,
+    allowed_block_types: ['summary'],
+  });
+  const result = await composeDecisionSurface(representativeInput(), {
+    profile: restricted,
+    layoutHint: 'detailed',
+  });
+  assert.ok(
+    result.blocks.every((block) => restricted.allowed_block_types.includes(block.type)),
+    'every emitted block must be allowlisted by the injected profile',
+  );
+});
+
+test('P1-7: a legal small max_block_markdown profile (100) never hangs chunking', async () => {
+  const { createImCapabilityProfile } = await import('../src/im-capability.mjs');
+  const tiny = createImCapabilityProfile({
+    ...FEISHU_CARD_V2_PROFILE,
+    max_block_markdown: 100,
+  });
+  const input = representativeInput({ risks: ['x'.repeat(300)] });
+  const worker = composeDecisionSurface(input, {
+    profile: tiny,
+    layoutHint: 'detailed',
+  });
+  const result = await Promise.race([
+    worker,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('P1-7: composer hung > 2s')), 2000),
+    ),
+  ]);
+  assert.ok(Array.isArray(result.blocks), 'composer returned blocks without hanging');
 });

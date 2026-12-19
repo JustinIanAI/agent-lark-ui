@@ -14,8 +14,6 @@
  */
 
 import {
-  MAX_BLOCK_MARKDOWN,
-  renderBlocksToElements,
   renderBlocksToElementsGuarded,
   validateBlocks,
 } from '../blocks.mjs';
@@ -72,7 +70,6 @@ const HEAD_SHA_RE = /^[0-9a-fA-F]{7,40}$/;
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const UNSAFE_MARKDOWN_URL_RE = /[\s()[\]<>`\\]/;
-const BLOCK_MARKDOWN_CHUNK = MAX_BLOCK_MARKDOWN - 256;
 
 const MAX_VERDICT_SUMMARY = 4000;
 const MAX_PR_TITLE = 300;
@@ -325,35 +322,6 @@ function deepFreeze(value, seen = new WeakSet()) {
     deepFreeze(value[key], seen);
   }
   return Object.freeze(value);
-}
-
-function chunkMarkdown(text, limit) {
-  if (text.length <= limit) return [text];
-  const chunks = [];
-  let start = 0;
-  while (start < text.length) {
-    let end = Math.min(start + limit, text.length);
-    if (end < text.length) {
-      const previous = text.charCodeAt(end - 1);
-      const next = text.charCodeAt(end);
-      if (
-        previous >= 0xd800 &&
-        previous <= 0xdbff &&
-        next >= 0xdc00 &&
-        next <= 0xdfff
-      ) {
-        end -= 1;
-      }
-      if (end <= start) end = start + 1;
-      const newline = text.lastIndexOf('\n', end - 1);
-      if (newline >= start + Math.floor(limit / 2)) {
-        end = newline + 1;
-      }
-    }
-    chunks.push(text.slice(start, end));
-    start = end;
-  }
-  return chunks;
 }
 
 function isHttpUrl(value) {
@@ -1339,7 +1307,23 @@ function validateReviewBugMatrix(value, errors) {
     );
     return null;
   }
-  const block = { type: 'review_bug_matrix', ...value };
+  // Whitelist construction: only `categories` may enter the block. A caller
+  // cannot override the block `type` (or smuggle `review_links` here) — the
+  // spread `{ type, ...value }` would let `value.type` win and bypass both the
+  // schema and the block validation (Codex P1-8).
+  for (const key of Object.keys(value)) {
+    if (key !== 'categories') {
+      errors.push(
+        errorEntry(
+          `review_bug_matrix.${key}`,
+          'UNKNOWN_FIELD',
+          'is not part of review_bug_matrix',
+          'Provide review_bug_matrix: { categories: [...] } — review_links is a separate top-level slot.',
+        ),
+      );
+    }
+  }
+  const block = { type: 'review_bug_matrix', categories: value.categories };
   const result = validateBlocks([block]);
   if (!result.ok) {
     for (const entry of result.errors) {
@@ -1424,26 +1408,6 @@ export function assertValidTemplateInput(input, context = {}) {
   return result;
 }
 
-function buildChecksTable(checks) {
-  const hasDetail = checks.some((check) => check.detail !== undefined);
-  const columns = [
-    { name: 'name', display_name: '检查项' },
-    { name: 'status', display_name: '状态' },
-  ];
-  if (hasDetail) columns.push({ name: 'detail', display_name: '详情' });
-  const rows = checks.map((check) => {
-    const row = { name: check.name, status: check.status };
-    if (hasDetail) row.detail = check.detail ?? '';
-    return row;
-  });
-  return {
-    title: 'Checks',
-    columns,
-    rows,
-  };
-}
-
-
 /**
  * Header colour precedence for PR review cards:
  *   critical urgency or CI failed -> red
@@ -1459,30 +1423,38 @@ export function prReviewHeaderTemplate(request, ciState) {
   return headerTemplateFor(request);
 }
 
-function buildReviewCard(request, prepared, blocks, context = {}) {
+function buildReviewCard(prepared, blocks, context = {}) {
+  const request = prepared.request;
   const {
     profile = FEISHU_CARD_V2_PROFILE,
     applyBudgetGuard = true,
     warnings = [],
   } = context;
+  const header = {
+    title: {
+      tag: 'plain_text',
+      content: truncateText(
+        `[PR Review · ${request.source_bot}] ${request.title}`,
+        200,
+      ),
+    },
+    template: prReviewHeaderTemplate(request, prepared.ciStatus.state),
+  };
+  const config = { wide_screen_mode: true, update_multi: true };
   const guarded = renderBlocksToElementsGuarded(blocks, {
     profile,
     applyBudgetGuard,
     warnings,
+    // P1-6: guard against the REAL header/config envelope (same fix the
+    // external-template path already applies) — a default-header synthetic
+    // card under-measures and the final card can silently overflow.
+    header,
+    config,
   });
   return {
     schema: '2.0',
-    config: { wide_screen_mode: true, update_multi: true },
-    header: {
-      title: {
-        tag: 'plain_text',
-        content: truncateText(
-          `[PR Review · ${request.source_bot}] ${request.title}`,
-          200,
-        ),
-      },
-      template: prReviewHeaderTemplate(request, prepared.ciStatus.state),
-    },
+    config,
+    header,
     body: { elements: guarded.elements },
   };
 }
@@ -1498,145 +1470,46 @@ function buildReviewCard(request, prepared, blocks, context = {}) {
  * @returns {object[]}
  */
 function composeBlocks(prepared, context = {}) {
-  const { layoutHint = 'detailed', adapter = null } = context;
-  // The synchronous template registry takes the CORE path deterministically
-  // (warning-free). Adapters flow through the async composeDecisionSurface
-  // seam (MCP/programmatic callers pass the resolved adapter object by
-  // reference — the sync core path stays the default when it is absent).
-  if (adapter === null || adapter === undefined) {
-    return composeDecisionSurfaceSync(prepared, {
-      profile: FEISHU_CARD_V2_PROFILE,
-      layoutHint,
-    }).blocks;
-  }
-  // Composition is inherently async (adapter race vs timeout budget), so
-  // the sync compile() contract degrades to the core on adapter failure
-  // rather than blocking: callers that need the adapter result use the
-  // async composeDecisionSurface directly.
-  return composeDecisionSurfaceSync(prepared, {
-    profile: FEISHU_CARD_V2_PROFILE,
-    layoutHint,
-  }).blocks;
-}
-
-/**
- * KY-006-shaped builder kept for reference: the exact block sequence the
- * pre-Slice-2 template emitted (summary → CI callout → review callout →
- * checks table → risks callout(s) → metric_row → review_bug_matrix →
- * evidence collapsible(s) → images → tables → actions). The composer's
- * `detailed` rule table reproduces this sequence verbatim.
- *
- * @param {object} prepared validated template evidence
- * @returns {object[]}
- */
-function buildBlocks(prepared) {
   const {
-    pr,
-    verdictSummary,
-    ciStatus,
-    review,
-    checks,
-    risks,
-    diffSummary,
-    evidenceMarkdown,
-    request,
-    reviewBugMatrix,
-    reviewLinks,
-  } = prepared;
-  const blocks = [];
-
-  blocks.push({
-    type: 'summary',
-    markdown: [
-      `**PR · ${pr.repo}#${pr.number}** — ${pr.title}`,
-      `[查看 PR](${pr.url}) · \`${pr.headSha.slice(0, 12)}\``,
-      '',
-      verdictSummary,
-    ].join('\n'),
-  });
-
-  blocks.push({
-    type: 'callout',
-    tone: CI_TONES[ciStatus.state] ?? 'info',
-    title: `CI 状态 · ${ciStatus.state}`,
-    markdown: ciStatus.summary,
-  });
-
-  if (review !== null) {
-    const lines = [];
-    if (review.summary !== undefined) lines.push(review.summary);
-    if (review.url !== undefined) lines.push(`[查看 Review](${review.url})`);
-    if (lines.length === 0) lines.push(`Review 状态：${review.status}`);
-    const titleParts = ['Review', review.status];
-    if (review.reviewer !== undefined) titleParts.push(review.reviewer);
-    blocks.push({
-      type: 'callout',
-      tone: REVIEW_TONES[review.status] ?? 'info',
-      title: titleParts.join(' · '),
-      markdown: lines.join('\n\n'),
-    });
-  }
-
-  if (checks.length > 0) {
-    blocks.push({ type: 'table', table: buildChecksTable(checks) });
-  }
-
-  if (risks.length > 0) {
-    const riskChunks = chunkMarkdown(
-      risks.map((risk) => `- ${risk}`).join('\n'),
-      BLOCK_MARKDOWN_CHUNK,
-    );
-    riskChunks.forEach((markdown, index) => {
-      blocks.push({
-        type: 'callout',
-        tone: 'warning',
-        title:
-          riskChunks.length === 1
-            ? '风险提示'
-            : `风险提示 (${index + 1}/${riskChunks.length})`,
-        markdown,
+    layoutHint = 'detailed',
+    adapter = null,
+    profile = FEISHU_CARD_V2_PROFILE,
+    timeoutMs,
+    warnings = [],
+  } = context;
+  const core = () =>
+    composeDecisionSurfaceSync(prepared, { profile, layoutHint }).blocks;
+  // Absent adapter is the NORMAL path: deterministic core, ZERO warnings.
+  if (adapter === null || adapter === undefined) return core();
+  // Explicit adapter: race it against the clamped timeout budget with a
+  // lossless fallback to the core (REQ-CU-009 / AC-18 / AC-26). The sync
+  // compile() contract stays unblocked: an adapter timeout/error/invalid
+  // output degrades to core + one structured COMPOSER_ADAPTER_FALLBACK
+  // warning delivered through the caller's warnings sink (the only channel
+  // a synchronous compile() has for async outcomes).
+  return composeDecisionSurface(prepared, {
+    profile,
+    layoutHint,
+    adapter,
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  }).then(
+    (result) => {
+      if (result.warnings.length > 0) warnings.push(...result.warnings);
+      return result.blocks;
+    },
+    (error) => {
+      warnings.push({
+        code: 'COMPOSER_ADAPTER_FALLBACK',
+        reason: 'error',
+        adapter:
+          typeof adapter === 'string' ? adapter : adapter?.name ?? 'adapter',
+        message: error instanceof Error ? error.message : 'adapter composition failed',
       });
-    });
-  }
-
-  const evidenceParts = [];
-  if (diffSummary !== null) {
-    evidenceParts.push(`### Diff 摘要\n\n${diffSummary}`);
-  }
-  if (evidenceMarkdown !== null) {
-    evidenceParts.push(`### 完整证据\n\n${evidenceMarkdown}`);
-  }
-  if (evidenceParts.length > 0) {
-    const evidenceChunks = chunkMarkdown(
-      evidenceParts.join('\n\n'),
-      BLOCK_MARKDOWN_CHUNK,
-    );
-    evidenceChunks.forEach((markdown, index) => {
-      blocks.push({
-        type: 'collapsible',
-        title:
-          evidenceChunks.length === 1
-            ? '查看 Diff 摘要 / 完整证据'
-            : `查看 Diff 摘要 / 完整证据 (${index + 1}/${evidenceChunks.length})`,
-        expanded: false,
-        markdown,
-      });
-    });
-  }
-
-  for (const image of request.images) {
-    const block = { type: 'image', img_key: image.img_key };
-    if (image.alt !== undefined) block.alt = image.alt;
-    blocks.push(block);
-  }
-
-  for (const table of request.tables) {
-    blocks.push({ type: 'table', table });
-  }
-
-  blocks.push({ type: 'actions', request });
-  return blocks;
+      return core();
+    },
+  );
 }
+
 
 /**
  * Compile a pr-review input into blocks[], a normalized DecisionRequest and a
@@ -1653,18 +1526,19 @@ export function compilePrReviewInput(input, context = {}) {
     layoutHint = 'detailed',
     profile = FEISHU_CARD_V2_PROFILE,
     applyBudgetGuard = true,
-    capabilityProfile,
     composerTimeoutMs,
     adapter,
   } = context;
+  // P1-5: an injected capability profile (CLI --capability-profile, host
+  // programmatic callers) overrides the built-in default — the composer and
+  // budget guard read limits/allowlist from THIS profile, never a hardcode.
+  const activeProfile =
+    context.capabilityProfile === undefined ? profile : context.capabilityProfile;
   const guardWarnings = [];
-  try {
-    const validated = validateInternal(input, secrets);
-    if (!validated.ok) return sanitizeDiagnostics(validated, secrets);
-    const { prepared } = validated;
-    const blocks = composeBlocks(prepared, { layoutHint, adapter });
-    const card = buildReviewCard(prepared.request, prepared, blocks, {
-      profile,
+  let prepared = null;
+  const buildResult = (blocks) => {
+    const card = buildReviewCard(prepared, blocks, {
+      profile: activeProfile,
       applyBudgetGuard,
       warnings: guardWarnings,
     });
@@ -1678,15 +1552,53 @@ export function compilePrReviewInput(input, context = {}) {
       card,
     };
     if (guardWarnings.length > 0) {
-      result.warnings = guardWarnings.map((warning) => ({
-        code: warning.code,
-        message: warning.message,
-        suggestion: warning.suggestion,
-        ...(warning.bytes_over !== undefined ? { bytes_over: warning.bytes_over } : {}),
-        ...(warning.elements_over !== undefined ? { elements_over: warning.elements_over } : {}),
-      }));
+      result.warnings = guardWarnings.map((warning) => {
+        // Guard warnings carry message/suggestion; COMPOSER_ADAPTER_FALLBACK
+        // carries reason/adapter instead — map each shape, omitting absent
+        // keys (the payload sanitizer rejects undefined values).
+        if (warning.code === 'COMPOSER_ADAPTER_FALLBACK') {
+          return {
+            code: warning.code,
+            ...(warning.reason !== undefined ? { reason: warning.reason } : {}),
+            ...(warning.adapter !== undefined ? { adapter: warning.adapter } : {}),
+          };
+        }
+        const entry = { code: warning.code };
+        if (warning.message !== undefined) entry.message = warning.message;
+        if (warning.suggestion !== undefined) entry.suggestion = warning.suggestion;
+        if (warning.bytes_over !== undefined) entry.bytes_over = warning.bytes_over;
+        if (warning.elements_over !== undefined) entry.elements_over = warning.elements_over;
+        return entry;
+      });
     }
-    return sanitizeTemplatePayload(result, secrets);
+    return result;
+  };
+  try {
+    const validated = validateInternal(input, secrets);
+    if (!validated.ok) return sanitizeDiagnostics(validated, secrets);
+    prepared = validated.prepared;
+    // Absent adapter is the NORMAL path: synchronous, deterministic, zero
+    // warnings (REQ-CU-009 / AC-18). An explicit adapter makes composition
+    // async (adapter race vs timeout budget): the caller receives a thenable
+    // that resolves the adapter blocks (or byte-identical core blocks plus one
+    // COMPOSER_ADAPTER_FALLBACK warning) — never a silently dropped adapter.
+    if (adapter === null || adapter === undefined) {
+      return sanitizeTemplatePayload(buildResult(composeBlocks(prepared, {
+        layoutHint,
+        adapter,
+        profile: activeProfile,
+        warnings: guardWarnings,
+      })), secrets);
+    }
+    return Promise.resolve(composeBlocks(prepared, {
+      layoutHint,
+      adapter,
+      profile: activeProfile,
+      timeoutMs: composerTimeoutMs,
+      warnings: guardWarnings,
+    })).then((blocks) =>
+      sanitizeTemplatePayload(buildResult(blocks), secrets),
+    );
   } catch (error) {
     const why =
       error instanceof Error ? error.message : 'template compilation failed';

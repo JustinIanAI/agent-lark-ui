@@ -102,17 +102,21 @@ function resolveAdapter(adapter) {
 }
 
 /**
- * Normalize the timeout budget: null disables the guard; any other
- * non-positive or non-finite value falls back to the default 250 ms; any
- * value above the 10 000 ms hard cap clamps down to the cap.
+ * Normalize the timeout budget (REQ-CU-009 Round 2 P2-7 lock):
+ *   - `null` DISABLES the guard for this invocation (returns null — the
+ *     adapter is awaited unbounded).
+ *   - `undefined` (absent) is treated as the default 250 ms.
+ *   - any other non-positive or non-finite value (0, negative, NaN) falls
+ *     back to the default 250 ms — a wedged adapter can never race a
+ *     zero/negative budget.
+ *   - any value above the 10 000 ms hard cap clamps down to the cap.
  *
  * @param {unknown} timeoutMs
- * @returns {number|null}
+ * @returns {number|null} null = guard disabled
  */
 function normalizeTimeoutMs(timeoutMs) {
-  if (timeoutMs === null || timeoutMs === undefined) {
-    return COMPOSER_DEFAULT_TIMEOUT_MS;
-  }
+  if (timeoutMs === null) return null;
+  if (timeoutMs === undefined) return COMPOSER_DEFAULT_TIMEOUT_MS;
   if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs)) {
     return COMPOSER_DEFAULT_TIMEOUT_MS;
   }
@@ -416,19 +420,25 @@ function executiveFoldBlock(input, chunkLimit) {
     parts.push(`### 证据\n\n${texts.join('\n\n')}`);
   }
   if (parts.length === 0) return null;
+  // P1-4: emit ONE collapsible per chunk — keeping only markdown[0] silently
+  // drops every later chunk (20k diff + 20k evidence lost all evidence).
+  // Every chunk keeps the ordinal title so nothing disappears silently.
   const markdown = chunkMarkdown(parts.join('\n\n'), chunkLimit);
-  return {
+  return markdown.map((content, index) => ({
     type: 'collapsible',
-    title: '查看 Review / 风险 / 证据',
+    title:
+      markdown.length === 1
+        ? '查看 Review / 风险 / 证据'
+        : `查看 Review / 风险 / 证据 (${index + 1}/${markdown.length})`,
     expanded: false,
-    markdown: markdown.length > 0 ? markdown[0] : '',
-  };
+    markdown: content,
+  }));
 }
 
 /**
  * Deterministic core rule tables per layoutHint (ADR-CU-007).
  *
- * `detailed` reproduces today's pr-review buildBlocks sequence exactly:
+ * `detailed` reproduces the pr-review block sequence exactly:
  * summary → CI callout → review callout → checks table → risks callout(s) →
  * metric_row → review_bug_matrix → evidence collapsible(s) → images →
  * tables → actions.
@@ -439,18 +449,24 @@ function executiveFoldBlock(input, chunkLimit) {
  * @returns {object[]}
  */
 function composeCoreBlocks(input, layoutHint, profile) {
-  const chunkLimit = profile.max_block_markdown - 256;
+  // P1-7: chunkLimit must stay a positive forward-progress bound for ANY
+  // legal profile (max_block_markdown 1..100_000). A raw subtraction goes
+  // negative below 256 and deadlocks chunkMarkdown's loop.
+  const chunkLimit = Math.max(1, profile.max_block_markdown - 256);
   const blocks = [];
 
   blocks.push(summaryBlock(input));
-  blocks.push(ciCalloutBlock(input));
 
+  // compact folds ALL callouts/tables/collapsibles away (ADR-CU-007 rule
+  // table): summary → metric_row (if KPI evidence) → actions — no CI callout.
   if (layoutHint === 'compact') {
     const metricRow = metricRowBlock(input);
     if (metricRow) blocks.push(metricRow);
     blocks.push({ type: 'actions', request: input.request });
     return blocks;
   }
+
+  blocks.push(ciCalloutBlock(input));
 
   if (input.review !== null && input.review !== undefined) {
     if (layoutHint === 'executive') {
@@ -480,7 +496,7 @@ function composeCoreBlocks(input, layoutHint, profile) {
 
   if (layoutHint === 'executive') {
     const fold = executiveFoldBlock(input, chunkLimit);
-    if (fold) blocks.push(fold);
+    if (fold) blocks.push(...fold);
     blocks.push({ type: 'actions', request: input.request });
     return blocks;
   }
@@ -490,6 +506,25 @@ function composeCoreBlocks(input, layoutHint, profile) {
   blocks.push(...tableBlocks(input));
   blocks.push({ type: 'actions', request: input.request });
   return blocks;
+}
+
+/**
+ * Drop blocks outside the profile's `allowed_block_types` allowlist (P1-5).
+ * The core rule tables emit a fixed sequence; when a host injects a
+ * restricted profile, every emitted block must still be allowlisted
+ * (REQ-CU-008 / AC-16). Dropping is the only lossless option — the actions
+ * block carries the decision controls and is always preserved.
+ *
+ * @param {object[]} blocks
+ * @param {object} profile
+ * @returns {object[]}
+ */
+function filterBlocksByAllowlist(blocks, profile) {
+  const allowed = Array.isArray(profile?.allowed_block_types)
+    ? profile.allowed_block_types
+    : null;
+  if (allowed === null) return blocks;
+  return blocks.filter((block) => allowed.includes(block.type));
 }
 
 /**
@@ -524,7 +559,7 @@ export function composeDecisionSurfaceSync(input, { profile, layoutHint = 'detai
   const hint = validateLayoutHint(layoutHint);
   const resolvedProfile = profile === undefined ? FEISHU_CARD_V2_PROFILE : profile;
   return {
-    blocks: composeCoreBlocks(input, hint, resolvedProfile),
+    blocks: filterBlocksByAllowlist(composeCoreBlocks(input, hint, resolvedProfile), resolvedProfile),
     warnings: [],
     source: 'core',
   };
@@ -570,7 +605,14 @@ export async function composeDecisionSurface(
     const result = resolvedAdapter.compose(input, profile);
     if (result && typeof result.then === 'function') {
       const budget = normalizeTimeoutMs(timeoutMs);
-      outcome = await awaitRace(result, budget);
+      // timeoutMs === null disables the guard for this invocation: await the
+      // adapter unbounded rather than racing it against a budget.
+      outcome = budget === null
+        ? await result.then(
+            (value) => ({ status: 'fulfilled', value }),
+            (error) => ({ status: 'rejected', error }),
+          )
+        : await awaitRace(result, budget);
     } else {
       outcome = { status: 'fulfilled', value: result };
     }

@@ -408,6 +408,21 @@ export function compileTemplate(name, input, context = {}) {
       error instanceof Error ? error.message : 'template compilation failed',
     );
   }
+  // P1-1: a template with an explicit adapter returns a thenable (async
+  // adapter race vs timeout budget). Await it so the registry stays correct
+  // for both the synchronous core path and the adapter path.
+  if (result && typeof result.then === 'function') {
+    return result.then(
+      (resolved) => finalizeCompileResult(resolved, template.name, secrets),
+      (error) =>
+        compileBoundsFailure(
+          template.name,
+          secrets,
+          error?.code ?? 'COMPILE_ERROR',
+          error instanceof Error ? error.message : 'template compilation failed',
+        ),
+    );
+  }
   return finalizeCompileResult(result, template.name, secrets);
 }
 

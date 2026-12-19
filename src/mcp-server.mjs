@@ -1063,11 +1063,18 @@ export function createMcpServer(options = {}) {
       }
       let rawCompiled;
       try {
-        rawCompiled = template.compile(payload, {
+        const compiledOrThenable = template.compile(payload, {
           secrets,
           layoutHint,
           adapter: resolvedAdapter,
         });
+        // P1-1: an explicit adapter makes composition async — await the
+        // thenable so the adapter result (or lossless core fallback plus a
+        // structured warning) reaches the MCP caller.
+        rawCompiled =
+          compiledOrThenable && typeof compiledOrThenable.then === 'function'
+            ? await compiledOrThenable
+            : compiledOrThenable;
       } catch (error) {
         return sanitizeTemplateErrorEnvelope(
           compileFailure(safeName, error),
@@ -1239,6 +1246,11 @@ export function createMcpServer(options = {}) {
         card: compiled.card,
       };
       if (compiled.blocks !== undefined) preview.blocks = compiled.blocks;
+      // P1-1: an explicit adapter fallback warning must reach the MCP caller —
+      // the wire carries the structured warning, never a silent core run.
+      if (Array.isArray(compiled.warnings) && compiled.warnings.length > 0) {
+        preview.warnings = compiled.warnings;
+      }
       try {
         return sanitizeTemplateOutward(preview, activeSecrets());
       } catch {

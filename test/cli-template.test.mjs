@@ -538,7 +538,7 @@ test('live template send sanitizes outbound card/request with config secret', as
 
 test('CLI --layout-hint compact/executive/detailed thread into the compile context', () => {
   const expectations = {
-    compact: ['summary', 'callout', 'actions'],
+    compact: ['summary', 'actions'],
     executive: ['summary', 'callout', 'collapsible', 'actions'],
     detailed: ['summary', 'callout', 'callout', 'table', 'callout', 'collapsible', 'actions'],
   };

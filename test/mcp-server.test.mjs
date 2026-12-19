@@ -1462,7 +1462,8 @@ test('MCP send_decision_card layout_hint threads into template composition', asy
   assert.equal(compact.payload.ok, true);
   assert.deepEqual(
     compact.payload.blocks.map((block) => block.type),
-    ['summary', 'callout', 'actions'],
+    ['summary', 'actions'],
+    'compact folds the CI callout away (ADR-CU-007 rule table)',
   );
 
   const executive = await callTool(
@@ -1548,4 +1549,63 @@ test('MCP send_decision_card SEND_DECISION_CARD_SCHEMA gains exactly layout_hint
   ]);
   assert.equal(sendTool.inputSchema.properties.composer_adapter_name.maxLength, 64);
   assert.equal(listed.result.tools.length, 10, 'tool count stays 10');
+});
+
+// ── Codex Round 1 review probes (P1-1) ──
+
+test('MCP composer_adapter_name resolves a registered adapter end-to-end (P1-1)', async () => {
+  const { createMcpServer: createServer } = await import('../src/mcp-server.mjs');
+  const { registerComposerAdapter } = await import('../src/ui-composer.mjs');
+  registerComposerAdapter({
+    name: 'probe-pr24-mcp-adapter',
+    compose: () => [{ type: 'summary', markdown: 'ADAPTER-PROBE-MARKER' }],
+  });
+  const server = createServer({ env: {} });
+  const probe = await callTool(
+    server,
+    90,
+    'send_decision_card',
+    {
+      template: 'pr-review',
+      input: baseInput(),
+      dry_run: true,
+      composer_adapter_name: 'probe-pr24-mcp-adapter',
+    },
+  );
+  assert.equal(probe.payload.ok, true);
+  const markerCard = JSON.stringify(probe.payload.card);
+  assert.ok(
+    markerCard.includes('ADAPTER-PROBE-MARKER'),
+    'the registered adapter output must reach the compiled card',
+  );
+});
+
+test('MCP adapter timeout falls back to core with a structured fallback warning (P1-1)', async () => {
+  const { createMcpServer: createServer } = await import('../src/mcp-server.mjs');
+  const { registerComposerAdapter } = await import('../src/ui-composer.mjs');
+  registerComposerAdapter({
+    name: 'probe-pr24-mcp-slow-adapter',
+    compose: () => new Promise((resolve) =>
+      setTimeout(() => resolve([{ type: 'summary', markdown: 'LATE' }]), 400),
+    ),
+  });
+  const server = createServer({ env: {} });
+  const probe = await callTool(
+    server,
+    91,
+    'send_decision_card',
+    {
+      template: 'pr-review',
+      input: baseInput(),
+      dry_run: true,
+      composer_adapter_name: 'probe-pr24-mcp-slow-adapter',
+    },
+  );
+  assert.equal(probe.payload.ok, true);
+  assert.ok(
+    probe.payload.warnings?.some(
+      (w) => w.code === 'COMPOSER_ADAPTER_FALLBACK' && w.reason === 'timeout',
+    ),
+    'an explicit adapter timeout must warn, never run core silently',
+  );
 });

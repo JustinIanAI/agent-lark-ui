@@ -2404,12 +2404,17 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         options.capabilityProfile === undefined
           ? undefined
           : resolveCapabilityProfile(options.capabilityProfile);
-      rawCompiled = template.compile(parsed, {
+      const compiledOrThenable = template.compile(parsed, {
         secrets: templateSecrets,
         layoutHint: options.layoutHint,
         capabilityProfile,
         composerTimeoutMs: options.composerTimeoutMs,
       });
+      // P1-1: an explicit adapter (programmatic host) makes composition async.
+      rawCompiled =
+        compiledOrThenable && typeof compiledOrThenable.then === 'function'
+          ? await compiledOrThenable
+          : compiledOrThenable;
     } catch (error) {
       if (error instanceof UsageError) {
         // Fail-closed profile/flag validation (Slice 2): report the usage

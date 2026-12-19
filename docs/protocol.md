@@ -47,8 +47,20 @@ working; new cards, action values and forwarded events emit `agent_hitl_v1`.
 | `images` | no | Optional `Array<{ img_key, alt? }>`, max 5. `img_key` must start with `img_` (`[A-Za-z0-9._-]`, ≤ 256 chars, no `..`); `alt` is an optional trimmed non-empty string ≤ 200 chars (surrounding whitespace is stripped before validation and storage). Rendered as Card 2.0 `img` elements above the decision controls. |
 | `tables` | no | Optional `Array<TableSpec>`, max 3 (staying well under Feishu's 5-table card limit). Each `TableSpec` is validated fail-closed via `normalizeTableSpec()` (unknown fields rejected). Rendered with the three-tier adaptive table renderer after `summary` / `images` and above the decision controls; locked cards render the same tables with zero interactive components. |
 | `allowed_approvers` | no | Optional `Array<open_id>` (max 32, each `^ou_[A-Za-z0-9_-]{6,64}$`, trimmed + deduped). When present, ONLY listed users may act on the card; omitted means open-chat approval. Attached orthogonally post-compilation (CLI `--allowed-approvers`, MCP `send_decision_card.allowed_approvers`, `sendDecisionRequest({ allowedApprovers })`) before rendering/persistence; every revision declares its own value and a superseding card that omits it reverts to open-chat (no silent inheritance). |
-| `layout_hint` | no | `compact` \| `executive` \| `detailed` (default `detailed`). Card composition density for template compilation: `compact` folds evidence into the summary, `executive` folds review/risks/evidence into one collapsible, `detailed` reproduces the classic evidence-dense layout. CLI `--layout-hint`, MCP `send_decision_card.layout_hint`. |
-| `composer_adapter_name` | no | Optional string (≤ 64 chars) naming a `ComposerAdapter` registered programmatically at startup (`registerComposerAdapter({ name, compose })`). The wire carries the NAME only — MCP cannot carry JS functions. Unknown names fail closed with `UNKNOWN_COMPOSER_ADAPTER`; omitted runs the deterministic core composer with zero warnings. |
+Compile-context knobs (NOT request JSON fields — BLOCK-4 lock):
+`layout_hint` (`compact` \| `executive` \| `detailed`, default `detailed`)
+arrives via CLI `--layout-hint` / MCP `send_decision_card.layout_hint` and
+selects card composition density: `compact` folds callouts/tables/collapsibles
+away (summary → `metric_row` when KPI evidence is present → actions),
+`executive` folds review/risks/evidence into ordinated collapsibles,
+`detailed` reproduces the classic evidence-dense layout.
+`composer_adapter_name` (optional, ≤ 64 chars) names a `ComposerAdapter`
+registered programmatically at startup (`registerComposerAdapter({ name,
+compose })`); the wire carries the NAME only — MCP cannot carry JS functions.
+Unknown names fail closed with `UNKNOWN_COMPOSER_ADAPTER`; omitted runs the
+deterministic core composer with zero warnings. An explicit adapter that
+times out, throws, or emits invalid blocks falls back losslessly to the core
+blocks plus one structured `COMPOSER_ADAPTER_FALLBACK` warning.
 
 Option rules:
 

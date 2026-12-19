@@ -767,12 +767,17 @@ MCP (`agent-lark-mcp`) exposes the same surface additively: the original six
 tools (`list_decision_templates`, `get_decision_template_schema`,
 `get_ui_blocks_schema`, `send_decision_card`, `invalidate_decision_card`,
 `cancel_decision_card`) plus `mark_decision_applied`,
-`mark_decision_failed`, and `get_decision_status` (9 tools total), all with
+`mark_decision_failed`, and `get_decision_status` (the 8 pre-existing tools
+unchanged), plus the additive 10th read-only tool `get_decision_metrics`
+(`since` ISO bound, `reconcile` backfill, `store_path`; reads real outbox
+counts via a read-only store when configured), all with
 `additionalProperties: false` schemas. Mark tools accept `request_id`,
 optional `summary`, `execution_id`, `reported_by`, `store_path`, `dry_run`;
 `get_decision_status` accepts `request_id` and optional `store_path` and is
-always pure-read, credential-free, network-free and zero-write. MCP errors use
-the same vocabulary (including `EXECUTION_CONFLICT`) with single-line scrubbed
+always pure-read, credential-free, network-free and zero-write. `get_decision_metrics`
+validates ALL arguments before any side effect — invalid arguments return
+`INVALID_TOOL_ARGUMENTS` with zero disk writes. MCP errors use the same
+vocabulary (including `EXECUTION_CONFLICT`) with single-line scrubbed
 messages.
 
 ### Scene templates (safe semantic blocks)

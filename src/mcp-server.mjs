@@ -167,9 +167,9 @@ const SEND_DECISION_CARD_SCHEMA = Object.freeze({
         'Optional open_id allowlist (ou_..., 6-64 chars each). Only listed users may act on the card; omitted means open-chat approval. Attached post-compilation; per-request, never inherited by superseding cards.',
       items: {
         type: 'string',
-        minLength: 8,
-        maxLength: 64,
-        pattern: '^ou_[A-Za-z0-9_-]{2,58}$',
+        minLength: 9,
+        maxLength: 67,
+        pattern: '^ou_[A-Za-z0-9_-]{6,64}$',
       },
     },
   },
@@ -1140,6 +1140,8 @@ export function createMcpServer(options = {}) {
       rawAllowedApprovers !== null &&
       compiled.request
     ) {
+      // BLOCK-3 (Codex R1): re-render the Card 2.0 from the updated request
+      // so the dry-run preview ALWAYS displays the 🔒 indicator.
       compiled = {
         ...compiled,
         request: {
@@ -1150,6 +1152,14 @@ export function createMcpServer(options = {}) {
             ),
           ],
         },
+        card: renderDecisionCard({
+          ...compiled.request,
+          allowed_approvers: [
+            ...new Set(
+              rawAllowedApprovers.map((entry) => entry.trim()),
+            ),
+          ],
+        }),
       };
     }
     if (args.dry_run === true) {
@@ -1271,11 +1281,29 @@ export function createMcpServer(options = {}) {
     // REQ-RA-011: attach the orthogonal allowlist onto the compiled request
     // (deduped, trimmed) before the channel send — the channel persists the
     // request it is handed, so the attached field lands in HitlRequestStore.
+    // BLOCK-3 (Codex R1): re-render the Card 2.0 from the updated request so
+    // the sent card ALWAYS displays the 🔒 indicator (never reuse the
+    // pre-attach compiled.card).
     if (rawAllowedApprovers !== undefined && rawAllowedApprovers !== null) {
       outboundRequest = {
         ...outboundRequest,
         allowed_approvers: [...new Set(rawAllowedApprovers.map((entry) => entry.trim()))],
       };
+      try {
+        outboundCard = sanitizeTemplatePayload(
+          renderDecisionCard(outboundRequest),
+          secrets,
+        );
+      } catch {
+        return failClosedInternal(
+          're-rendered card after allowed_approvers attach violates Card 2.0 bounds',
+        );
+      }
+      if (!isValidTemplateCard(outboundCard)) {
+        return failClosedInternal(
+          're-rendered card after allowed_approvers attach violates Card 2.0 bounds',
+        );
+      }
     }
     try {
       const result = await channel.sendDecisionCard({
@@ -1625,6 +1653,32 @@ export function createMcpServer(options = {}) {
   };
 
   const runMetricsTool = async (args) => {
+    // BLOCK-6 (Codex R1): validate ALL arguments FIRST — an invalid
+    // `{ since: 'bad-time', reconcile: true }` must fail with
+    // INVALID_TOOL_ARGUMENTS and ZERO disk writes (no audit load, no
+    // reconcile pass, no store open).
+    const sinceRaw =
+      typeof args.since === 'string' && args.since !== '' ? args.since : null;
+    const sinceMs = sinceRaw === null ? null : Date.parse(sinceRaw);
+    if (
+      sinceRaw !== null &&
+      (sinceMs === null || !Number.isFinite(sinceMs))
+    ) {
+      return invalidToolArguments('get_decision_metrics', [
+        {
+          path: 'arguments.since',
+          why: 'must be a parseable ISO timestamp',
+        },
+      ]);
+    }
+    if (args.reconcile !== undefined && typeof args.reconcile !== 'boolean') {
+      return invalidToolArguments('get_decision_metrics', [
+        {
+          path: 'arguments.reconcile',
+          why: 'must be a boolean',
+        },
+      ]);
+    }
     // Resolve the audit path like the CLI: env > config; absent means
     // metrics over an empty event set (never writes anything, never
     // loads credentials).
@@ -1691,18 +1745,6 @@ export function createMcpServer(options = {}) {
         events = stats.events;
         corruptLinesSkipped = stats.corrupt_lines_skipped;
       }
-      const sinceMs =
-        typeof args.since === 'string' && args.since !== ''
-          ? Date.parse(args.since)
-          : null;
-      if (sinceMs !== null && !Number.isFinite(sinceMs)) {
-        return invalidToolArguments('get_decision_metrics', [
-          {
-            path: 'arguments.since',
-            why: 'must be a parseable ISO timestamp',
-          },
-        ]);
-      }
       if (sinceMs !== null) {
         events = events.filter(
           (event) =>
@@ -1712,8 +1754,28 @@ export function createMcpServer(options = {}) {
             Date.parse(event.event_ts) >= sinceMs,
         );
       }
+      // BLOCK-6 (Codex R1): read REAL outbox counts via a pure read-only
+      // store (readOnly: true — zero writes) when AGENT_OUTBOX_PATH /
+      // config.outboxPath is configured, and pass them into computeDecisionMetrics.
+      let outboxStatus = null;
+      const outboxPath =
+        typeof env_.AGENT_OUTBOX_PATH === 'string' &&
+        env_.AGENT_OUTBOX_PATH.trim() !== ''
+          ? env_.AGENT_OUTBOX_PATH
+          : config?.outboxPath ?? null;
+      if (outboxPath) {
+        try {
+          const { createOutboxStore } = await import('./outbox-store.mjs');
+          const store = createOutboxStore({
+            filePath: outboxPath,
+            readOnly: true,
+          });
+          outboxStatus = store.status();
+        } catch { /* outbox unavailable — metrics proceed without it */ }
+      }
       const metrics = computeDecisionMetrics({
         events,
+        outboxStatus,
         corruptLinesSkipped,
       });
       return { tool: 'get_decision_metrics', ...metrics };

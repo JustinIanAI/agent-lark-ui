@@ -33,8 +33,12 @@ export const FEED_MAX_ENTRY_BYTES = 256_000;
 export const FEED_COMPACT_AFTER_REVISIONS = 32;
 
 const FEED_ENTRY_RE = /^f-([0-9a-f]{64})-r(\d{6})\.json$/;
+const FEED_CHAT_RE = /^chat-([0-9a-f]{64})-r(\d{6})\.json$/;
+const CHAT_TMP_PREFIX = '.chat-tmp-';
 const TMP_FILE_PREFIX = '.tmp-';
-const FEED_CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+// BLOCK-5 (Codex R1): reject ALL C0/C1 controls including \t \n \r —
+// any of these could smuggle a second record or break line-based feed files.
+const FEED_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 export class FeedDedupError extends Error {
   constructor(message, { cause } = {}) {
@@ -124,6 +128,9 @@ export function createFeedDedup({
   const clock = now;
   // In-memory window state (filePath omitted): same envelope shape as disk.
   const memoryWindows = new Map();
+  // Chat-wide burst-window reservations (BLOCK-4): one shared CAS revision
+  // per chat atomically serializes cross-key burst-cap admission.
+  const memoryChatWindows = new Map();
 
   function ensureStoreDir() {
     if (!storeDir) return;
@@ -215,6 +222,188 @@ export function createFeedDedup({
       storeDir,
       `f-${canonicalKey}-r${String(revision).padStart(6, '0')}.json`,
     );
+  }
+
+  function chatPath(chatHash, revision) {
+    return path.join(
+      storeDir,
+      `chat-${chatHash}-r${String(revision).padStart(6, '0')}.json`,
+    );
+  }
+
+  function chatHashOf(chat) {
+    return createHash('sha256').update(chat, 'utf8').digest('hex');
+  }
+
+  function parseChatEnvelope(text, file) {
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new FeedDedupError(`Feed chat file is corrupt (${file}); refusing to read.`);
+    }
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      parsed.store_version !== FEED_DEDUP_VERSION ||
+      !Number.isInteger(parsed.revision) ||
+      parsed.revision < 1 ||
+      typeof parsed.chat_hash !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(parsed.chat_hash)
+    ) {
+      throw new FeedDedupError(`Feed chat file is corrupt (${file}); invalid envelope.`);
+    }
+    return parsed;
+  }
+
+  function readChatRevisions(chat) {
+    if (!storeDir) return [];
+    const chatHash = chatHashOf(chat);
+    const names = readdirSafe(storeDir) ?? [];
+    const matched = [];
+    for (const name of names) {
+      const match = FEED_CHAT_RE.exec(name);
+      if (!match || match[1] !== chatHash) continue;
+      const revision = Number(match[2]);
+      if (!Number.isInteger(revision) || revision < 1) continue;
+      matched.push({ name, revision });
+    }
+    matched.sort((a, b) => a.revision - b.revision);
+    const entries = [];
+    for (const item of matched) {
+      const file = path.join(storeDir, item.name);
+      let read;
+      try {
+        read = readText(file);
+      } catch {
+        continue;
+      }
+      if (read.quarantined || read.text === null) continue;
+      try {
+        entries.push(parseChatEnvelope(read.text, file));
+      } catch {
+        // corrupt revision: skip
+      }
+    }
+    return entries;
+  }
+
+  function highestChatRevision(chat) {
+    if (!storeDir) {
+      const memory = memoryChatWindows.get(chatHashOf(chat));
+      return memory
+        ? { revision: memory.revision, entry: memory.entry }
+        : { revision: 0, entry: null };
+    }
+    const entries = readChatRevisions(chat);
+    return entries.length
+      ? { revision: entries[entries.length - 1].revision, entry: entries[entries.length - 1] }
+      : { revision: 0, entry: null };
+  }
+
+  function buildChatEnvelope(chatHash, revision, { chatId, window, type = 'chat' }) {
+    const stamp = isoNow(clock === undefined ? undefined : Date.parse(clock()));
+    return {
+      store_version: FEED_DEDUP_VERSION,
+      revision,
+      chat_hash: chatHash,
+      chat_id: chatId ?? null,
+      type,
+      window: Array.isArray(window) ? window : [],
+      created_at: stamp,
+      updated_at: stamp,
+    };
+  }
+
+  /**
+   * BLOCK-4: atomically reserve one non-priority send slot in the chat-wide
+   * burst window. The shared per-chat revision file (`chat-<hash>-rNNNNNN.json`)
+   * is published via the same wx + fsync + linkSync CAS protocol; a concurrent
+   * winner either already counted this key (we won the race) or holds a full
+   * window (we coalesce). Bounded retries reconcile against the winning revision.
+   */
+  function reserveChatWindow(chat, canonicalKey, atMs, subjectId) {
+    const chatHash = chatHashOf(chat);
+    const liveWindow = [];
+    const current = highestChatRevision(chat);
+    const window = current.entry?.window ?? [];
+    for (const item of window) {
+      if (Date.parse(item.at) > atMs - burstWindowMs) liveWindow.push(item);
+    }
+    if (liveWindow.length >= burstCapPerWindow) {
+      return { allowed: false, reason: 'burst_cap_exceeded' };
+    }
+    const candidate = buildChatEnvelope(chatHash, (current.revision || 0) + 1, {
+      chatId: chat,
+      window: [...liveWindow, { key: canonicalKey, at: isoNow(atMs), priority: 'normal', subject_id: subjectId ?? null }],
+    });
+    const published = publishChat(candidate);
+    if (published.ok) {
+      return { allowed: true, revision: published.revision };
+    }
+    // CAS conflict: reconcile against the winning revision (bounded).
+    const winner = highestChatRevision(chat);
+    const winnerWindow = winner.entry?.window ?? [];
+    const liveWinner = winnerWindow.filter(
+      (item) => Date.parse(item.at) > atMs - burstWindowMs,
+    );
+    for (const item of liveWinner) {
+      if (item.key === canonicalKey) {
+        return { allowed: true, revision: winner.revision };
+      }
+    }
+    if (liveWinner.length >= burstCapPerWindow) {
+      return { allowed: false, reason: 'burst_cap_exceeded' };
+    }
+    return reserveChatWindow(chat, canonicalKey, atMs, subjectId);
+  }
+
+  function publishChat(envelope) {
+    if (!storeDir) {
+      memoryChatWindows.set(envelope.chat_hash, {
+        revision: envelope.revision,
+        entry: envelope,
+      });
+      return { ok: true, revision: envelope.revision };
+    }
+    ensureStoreDir();
+    const target = chatPath(envelope.chat_hash, envelope.revision);
+    const temp = path.join(
+      storeDir,
+      `${CHAT_TMP_PREFIX}${process.pid}-${createHash('sha256').update(`chat:${envelope.revision}:${envelope.chat_hash}`).digest('hex').slice(0, 16)}`,
+    );
+    let fd = null;
+    try {
+      fd = fs.openSync(temp, 'wx', 0o600);
+      fs.writeFileSync(fd, JSON.stringify(envelope), 'utf8');
+      fs.fsyncSync(fd);
+      fs.closeSync(fd);
+      fd = null;
+      fs.linkSync(temp, target);
+    } catch (error) {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        fs.unlinkSync(temp);
+      } catch {
+        // ignore cleanup failure
+      }
+      if (error?.code === 'EEXIST') return { ok: false, conflict: true };
+      throw new FeedDedupError(`Unable to publish feed chat revision (${target}).`, {
+        cause: error,
+      });
+    }
+    try {
+      fs.unlinkSync(temp);
+    } catch {
+      // ignore cleanup failure
+    }
+    return { ok: true, revision: envelope.revision };
   }
 
   /**
@@ -371,7 +560,8 @@ export function createFeedDedup({
     const canonicalKey = sha256Hex(JSON.stringify([chat, key]));
     const atMs = Date.parse(at ?? clock());
 
-    // 3-5. Cooldown / burst cap / send — atomic reservation below.
+    // 3. Cooldown (read-only reporting; the atomic reservation below is the
+    // authority).
     const current = highestRevision(canonicalKey);
     const live = current.entry?.window?.filter((item) => Date.parse(item.at) > atMs - burstWindowMs) ?? [];
     const lastSent = live.length ? Math.max(...live.map((item) => Date.parse(item.at))) : null;
@@ -385,23 +575,30 @@ export function createFeedDedup({
       };
     }
 
-    const chatWide = countChatWideSends(chat, atMs);
-    if (chatWide >= burstCapPerWindow) {
+    // 4-5. BLOCK-4: atomically reserve the chat-wide burst slot BEFORE
+    // publishing the key envelope — two concurrent processes cannot both
+    // pass the burst cap with different keys. A non-allowed reservation
+    // (full chat window, or our key already reserved by a racing winner)
+    // coalesces; an allowed reservation then publishes the key envelope.
+    const preCount = countChatWideSends(chat, atMs);
+    const reservation = reserveChatWindow(chat, canonicalKey, atMs, subjectId);
+    if (!reservation.allowed) {
       return {
         action: 'coalesce',
         reason: 'burst_cap_exceeded',
-        suppressed_count: chatWide,
+        suppressed_count: Math.max(preCount, 1),
         next_allowed_at: isoNow(atMs + cooldownMs),
       };
     }
-
     const published = publish((current.revision || 0) + 1, buildEnvelope(canonicalKey, (current.revision || 0) + 1, {
       chatId: chat,
       lastSentAt: isoNow(atMs),
       window: [...live, { at: isoNow(atMs), priority: 'normal', subject_id: subjectId ?? null }],
     }));
     if (!published.ok) {
-      // CAS conflict: re-read and re-evaluate deterministically.
+      // CAS conflict on the key envelope: the winner published first —
+      // re-evaluate deterministically against the new state (its
+      // last_sent_at now enforces our cooldown, so this terminates).
       return decide({ chatId, dedupKey, priority, urgency, subjectId, eventType, at });
     }
     return {

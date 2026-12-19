@@ -49,11 +49,29 @@ deterministic feed dedup/coalescing guard.
 - **Feed dedup/coalescing guard** (`src/feed-dedup.mjs`): optional
   `createFeedDedup` guard with a locked decide order — priority bypass
   (`approval`/`critical`) always sends, canonical key normalization
-  (trim + NFC + case-sensitive), cooldown suppression, then chat-wide
-  burst cap coalescing; atomic cross-process reservation via the same
-  versioned `linkSync` CAS protocol, snapshot-first compaction, and
-  `FEED_SUPPRESSED` / `FEED_COALESCED` non-blocking `warnings[]` on
-  every suppress/coalesce (`feed_suppressed` audit event emitted).
+  (trim + NFC + case-sensitive, ALL C0/C1 controls including `\t` `\n`
+  `\r` rejected), cooldown suppression, then chat-wide burst cap
+  coalescing; atomic cross-process reservation via the same versioned
+  `linkSync` CAS protocol — a shared per-chat revision file
+  (`chat-<sha256>-rNNNNNN.json`) reserves one send slot for the whole
+  chat BEFORE the key envelope publishes, so 4 concurrent processes
+  with 4 different keys and `burstCapPerWindow: 1` yield exactly 1 send
+  + 3 coalesces; snapshot-first compaction, and `FEED_SUPPRESSED` /
+  `FEED_COALESCED` non-blocking `warnings[]` on every suppress/coalesce
+  (`feed_suppressed` audit event emitted; CLI suppressed sends never
+  claim "Sent" on stdout/log).
+- **CLI feed semantics** (`src/decision-send.mjs`): the CLI
+  `feedDedupKey` derives from real request semantics
+  (`subject_id` + `request_id` + `kind`), NOT the bare chatId;
+  `feedPriority` / `feedEventType` derive from `request.kind` so
+  `kind === 'approval'` always bypasses; `--allowed-approvers` rejects
+  empty segments like `ou_a,,ou_b`.
+- **MCP `get_decision_metrics` hardening** (`src/mcp-server.mjs`):
+  validates ALL arguments (`since`, `reconcile`) BEFORE any side effect —
+  invalid args return `INVALID_TOOL_ARGUMENTS` with zero disk writes — and
+  reads REAL outbox counts via a pure read-only
+  `createOutboxStore({ readOnly: true }).status()` when
+  `AGENT_OUTBOX_PATH` / `config.outboxPath` is configured.
 
 ## [0.7.1] — 2026-12-18
 

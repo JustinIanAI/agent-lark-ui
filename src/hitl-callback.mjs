@@ -34,6 +34,8 @@ import {
 import { DEFAULT_PROCESSING_LEASE_MS, HitlStoreError } from './hitl-store.mjs';
 
 const MAX_INPUT_CHARS = 2000;
+// BLOCK-2 (Codex R1): card-level allowlist entry shape — same as REQ-RA-008.
+const OPEN_ID_ALLOWLIST_RE = /^ou_[A-Za-z0-9_-]{6,64}$/;
 
 function str(value) {
   return typeof value === 'string' ? value : '';
@@ -615,11 +617,21 @@ export function createCardActionHandler({
     // store mutation, card patch, dedupe write or webhook dispatch — and
     // before the terminal-state reads below, so an unauthorized click on a
     // resolved card also fails closed instead of leaking the resolution.
+    // BLOCK-2 (Codex R1): ANY persisted value !== undefined — including
+    // malformed `null` / `[]` / non-array / invalid entries — fails closed
+    // immediately (zero writes, exactly one unauthorized_attempt audit event).
     const allowedApprovers = record?.request?.allowed_approvers;
     if (
-      Array.isArray(allowedApprovers) &&
-      allowedApprovers.length > 0 &&
-      (!operatorOpenId || !allowedApprovers.includes(operatorOpenId))
+      allowedApprovers !== undefined &&
+      allowedApprovers !== null &&
+      (!Array.isArray(allowedApprovers) ||
+        allowedApprovers.length === 0 ||
+        allowedApprovers.some(
+          (entry) =>
+            typeof entry !== 'string' ||
+            !OPEN_ID_ALLOWLIST_RE.test(entry),
+        ) ||
+        (!operatorOpenId || !allowedApprovers.includes(operatorOpenId)))
     ) {
       return rejectUnauthorized(recordId, operatorOpenId);
     }

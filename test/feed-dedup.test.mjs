@@ -7,6 +7,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createFeedDedup, FeedDedupError } from '../src/feed-dedup.mjs';
+import { main, sendDecisionRequest } from '../src/decision-send.mjs';
+import { HitlRequestStore } from '../src/hitl-store.mjs';
+
 
 const NOW = '2026-12-18T00:00:00.000Z';
 const HOUR = 3_600_000;
@@ -257,3 +260,243 @@ console.log(JSON.stringify(d));`,
   assert.equal(snapshots.length, 1, 'exactly one snapshot revision survives');
 });
 
+// ---------------------------------------------------------------------------
+// S2-T4 (Slice 2): feed-dedup warnings[] integration via sendDecisionRequest / CLI
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// S2-T4 / S2-T5 (Slice 2): feed-dedup warnings[] + orthogonal allowed_approvers
+// ---------------------------------------------------------------------------
+
+function sendMockClient() {
+  const created = [];
+  const client = {
+    im: {
+      message: {
+        create: async (args) => {
+          created.push(args);
+          return { code: 0, data: { message_id: 'om_s2_new' } };
+        },
+      },
+    },
+  };
+  return { client, created };
+}
+
+test('S2-T4: sendDecisionRequest surfaces FEED_SUPPRESSED warning and skips the send', async (t) => {
+  const dir = tmpDir(t);
+  const { client, created } = sendMockClient();
+  const suppressed = [];
+  const feedDedup = {
+    decide: (input) => {
+      suppressed.push(input);
+      return {
+        action: 'suppress',
+        reason: 'cooldown_active',
+        suppressed_count: 3,
+        next_allowed_at: '2026-12-18T00:00:30.000Z',
+      };
+    },
+  };
+  const result = await sendDecisionRequest({
+    client,
+    request: {
+      request_id: 'req_s2_feed_1',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Feed guard test',
+      summary: 'Suppressed by cooldown.',
+    },
+    chatId: 'oc_chat_s2',
+    storePath: path.join(dir, 'store.json'),
+    now: () => '2026-12-18T00:00:00.000Z',
+    feedDedup,
+    feedChatId: 'oc_chat_s2',
+    feedDedupKey: 'agent:1:event',
+  });
+  assert.equal(result.ok, true, 'suppressed decision is non-blocking');
+  assert.deepEqual(result.warnings, [
+    {
+      code: 'FEED_SUPPRESSED',
+      reason: 'cooldown_active',
+      suppressed_count: 3,
+      next_allowed_at: '2026-12-18T00:00:30.000Z',
+    },
+  ]);
+  assert.equal(created.length, 0, 'no Feishu send when suppressed');
+  assert.equal(suppressed.length, 1, 'decide called once');
+  assert.equal(suppressed[0].chatId, 'oc_chat_s2');
+  assert.equal(suppressed[0].dedupKey, 'agent:1:event');
+  assert.equal(suppressed[0].priority, 'normal');
+});
+
+test('S2-T4: sendDecisionRequest surfaces FEED_COALESCED warning and skips the send', async (t) => {
+  const dir = tmpDir(t);
+  const { client, created } = sendMockClient();
+  const feedDedup = {
+    decide: () => ({
+      action: 'coalesce',
+      reason: 'burst_cap_exceeded',
+      suppressed_count: 5,
+      next_allowed_at: '2026-12-18T00:05:00.000Z',
+    }),
+  };
+  const result = await sendDecisionRequest({
+    client,
+    request: {
+      request_id: 'req_s2_feed_2',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Feed guard coalesce',
+      summary: 'Coalesced into digest.',
+    },
+    chatId: 'oc_chat_s2',
+    storePath: path.join(dir, 'store.json'),
+    now: () => '2026-12-18T00:00:00.000Z',
+    feedDedup,
+  });
+  assert.deepEqual(result.warnings, [
+    {
+      code: 'FEED_COALESCED',
+      reason: 'burst_cap_exceeded',
+      suppressed_count: 5,
+      next_allowed_at: '2026-12-18T00:05:00.000Z',
+    },
+  ]);
+  assert.equal(created.length, 0, 'no Feishu send when coalesced');
+});
+
+test('S2-T4: sendDecisionRequest priority bypass sends with no warning', async (t) => {
+  const dir = tmpDir(t);
+  const { client, created } = sendMockClient();
+  const feedDedup = {
+    decide: () => ({
+      action: 'send',
+      reason: 'priority_bypass',
+      suppressed_count: 0,
+      next_allowed_at: null,
+    }),
+  };
+  const result = await sendDecisionRequest({
+    client,
+    request: {
+      request_id: 'req_s2_feed_3',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Priority bypass',
+      summary: 'Always sends.',
+    },
+    chatId: 'oc_chat_s2',
+    storePath: path.join(dir, 'store.json'),
+    now: () => '2026-12-18T00:00:00.000Z',
+    feedDedup,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.warnings, undefined, 'priority bypass never warns');
+  assert.equal(created.length, 1, 'the card was still sent');
+});
+
+test('S2-T4: sendDecisionRequest without feedDedup is unchanged (backward compatible)', async (t) => {
+  const dir = tmpDir(t);
+  const { client } = sendMockClient();
+  const result = await sendDecisionRequest({
+    client,
+    request: {
+      request_id: 'req_s2_feed_4',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'No guard',
+      summary: 'Plain send.',
+    },
+    chatId: 'oc_chat_s2',
+    storePath: path.join(dir, 'store.json'),
+    now: () => '2026-12-18T00:00:00.000Z',
+  });
+  assert.deepEqual(result, {
+    ok: true,
+    request_id: 'req_s2_feed_4',
+    message_id: 'om_s2_new',
+    card_schema: '2.0',
+  });
+});
+
+test('S2-T4: suppressed send emits exactly one feed_suppressed audit event', async (t) => {
+  const dir = tmpDir(t);
+  const { client } = sendMockClient();
+  const recorded = [];
+  const feedDedup = {
+    decide: () => ({
+      action: 'suppress',
+      reason: 'cooldown_active',
+      suppressed_count: 1,
+      next_allowed_at: '2026-12-18T00:00:30.000Z',
+    }),
+  };
+  await sendDecisionRequest({
+    client,
+    request: {
+      request_id: 'req_s2_feed_5',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Audit feed',
+      summary: 'Suppressed.',
+    },
+    chatId: 'oc_chat_s2',
+    storePath: path.join(dir, 'store.json'),
+    now: () => '2026-12-18T00:00:00.000Z',
+    feedDedup,
+    auditStore: { record: (event) => recorded.push(event) },
+  });
+  assert.equal(recorded.length, 1, 'exactly one feed_suppressed audit event');
+  assert.equal(recorded[0].event, 'feed_suppressed');
+  assert.equal(recorded[0].request_id, 'req_s2_feed_5');
+  assert.equal(recorded[0].outcome, 'suppress');
+  assert.deepEqual(recorded[0].data, {
+    reason: 'cooldown_active',
+    suppressed_count: 1,
+    next_allowed_at: '2026-12-18T00:00:30.000Z',
+  });
+});
+
+// ---------------------------------------------------------------------------
+// BLOCK-4 (Codex R1): atomic cross-key chat-wide burst cap reservation
+// ---------------------------------------------------------------------------
+
+test('BLOCK-4: 4 concurrent child processes, 4 different keys, cap 1 -> exactly 1 send', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-burst-race-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const feedPath = path.join(dir, 'feed.json');
+  const script = fileURLToPath(new URL('./fixtures/child-decide.mjs', import.meta.url));
+  const outcomeFile = path.join(dir, 'outcomes.jsonl');
+  const children = [];
+  for (let i = 0; i < 4; i += 1) {
+    children.push(
+      spawn(process.execPath, [
+        script,
+        feedPath,
+        `key-${i}`,
+        String(Math.floor(Math.random() * 1_000_000)),
+        outcomeFile,
+      ]),
+    );
+  }
+  // Register every close handler BEFORE awaiting: a child that exits while
+  // we are still awaiting an earlier sibling never fires a handler attached
+  // later, which would hang the test forever.
+  await Promise.all(
+    children.map(
+      (child) =>
+        new Promise((resolve, reject) => {
+          child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`child exit ${code}`))));
+          child.on('error', reject);
+        }),
+    ),
+  );
+  const sends = [];
+  const raw = fs.readFileSync(outcomeFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  for (const entry of raw) sends.push(entry.action);
+  const sendsCount = sends.filter((action) => action === 'send').length;
+  const coalescesCount = sends.filter((action) => action === 'coalesce').length;
+  assert.equal(sendsCount, 1, `exactly 1 send across 4 concurrent keys (got ${sendsCount})`);
+  assert.equal(coalescesCount, 3, `exactly 3 coalesces (got ${coalescesCount})`);
+});

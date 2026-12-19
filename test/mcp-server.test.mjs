@@ -1324,3 +1324,115 @@ test('S2-T6: get_decision_metrics reconcile backfills missing terminal events', 
   assert.ok(payload.counts_by_state.resolved >= 1, 'reconciled resolved event counted');
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// ---------------------------------------------------------------------------
+// BLOCK-6 (Codex R1): validate-before-side-effects + real read-only outbox
+// ---------------------------------------------------------------------------
+
+test('BLOCK-6: invalid since + reconcile fails BEFORE any disk write', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-blk6-'));
+  const auditPath = path.join(dir, 'audit.jsonl');
+  const storePath = path.join(dir, 'hitl-requests.json');
+  const audit = createAuditLog({ filePath: auditPath, salt: 'blk6-salt' });
+  audit.record({
+    event: 'decision_sent',
+    event_ts: '2026-12-18T00:00:10.000Z',
+    request_id: 'req_blk6_1',
+    subject_id: null,
+    execution_id: null,
+    created_at: null,
+    resolved_at: null,
+    reported_at: null,
+    outcome: 'sent',
+    actor_open_id: null,
+    kind: 'approval',
+    choice_id: null,
+    data: {},
+  });
+  const before = fs.statSync(auditPath).mtimeMs;
+  const server = createMcpServer({
+    env: { AGENT_LARK_AUDIT_PATH: auditPath },
+    storePath,
+    now: () => '2026-12-18T00:10:00.000Z',
+  });
+  const result = await callTool(server, 1, 'get_decision_metrics', {
+    since: 'bad-time',
+    reconcile: true,
+  });
+  assert.equal(result.result.isError, true);
+  const payload = result.payload;
+  assert.equal(payload.code, 'INVALID_TOOL_ARGUMENTS');
+  assert.ok(
+    payload.errors.some((e) => typeof e?.path === 'string' && e.path.includes('since')),
+    'error points at since',
+  );
+  // ZERO disk writes: the audit file mtime must not move, and reconcile must
+  // not have touched the store (no store file created).
+  const after = fs.statSync(auditPath).mtimeMs;
+  assert.equal(after, before, 'audit file untouched on invalid args');
+  assert.equal(fs.existsSync(storePath), false, 'store never opened');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('BLOCK-6: non-boolean reconcile is rejected before side effects', async () => {
+  const server = createMcpServer({ env: {} });
+  const result = await callTool(server, 1, 'get_decision_metrics', {
+    reconcile: 'yes',
+  });
+  assert.equal(result.result.isError, true);
+  const payload = result.payload;
+  assert.equal(payload.code, 'INVALID_TOOL_ARGUMENTS');
+  assert.ok(
+    payload.errors.some((e) => typeof e?.path === 'string' && e.path.includes('reconcile')),
+    'error points at reconcile',
+  );
+});
+
+test('BLOCK-6: real read-only outbox counts flow into metrics', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-blk6-out-'));
+  const auditPath = path.join(dir, 'audit.jsonl');
+  const outboxPath = path.join(dir, 'outbox.json');
+  const audit = createAuditLog({ filePath: auditPath, salt: 'blk6-out-salt' });
+  audit.record({
+    event: 'decision_sent',
+    event_ts: '2026-12-18T00:00:10.000Z',
+    request_id: 'req_blk6_out',
+    subject_id: null,
+    execution_id: null,
+    created_at: null,
+    resolved_at: null,
+    reported_at: null,
+    outcome: 'sent',
+    actor_open_id: null,
+    kind: 'approval',
+    choice_id: null,
+    data: {},
+  });
+  // Seed a REAL outbox store (Slice 1) with one pending entry.
+  const { createOutboxStore } = await import('../src/outbox-store.mjs');
+  const store = createOutboxStore({ filePath: outboxPath });
+  store.enqueueUnique('card_patch', {
+    request_id: 'req_blk6_out',
+    message_id: 'om_blk6_out',
+    target_state: 'invalidated',
+    card_revision: '1',
+  });
+  const pendingBefore = store.status().pending;
+  assert.ok(pendingBefore >= 1, 'seed produced a pending entry');
+
+  const server = createMcpServer({
+    env: { AGENT_LARK_AUDIT_PATH: auditPath, AGENT_OUTBOX_PATH: outboxPath },
+    now: () => '2026-12-18T00:10:00.000Z',
+  });
+  const result = await callTool(server, 1, 'get_decision_metrics', {});
+  assert.equal(result.result.isError, false);
+  const payload = result.payload;
+  assert.ok(
+    payload.outbox && payload.outbox.pending >= 1,
+    `real outbox pending count flows into metrics (got ${JSON.stringify(payload.outbox)})`,
+  );
+  // readOnly: the metrics read must NOT drain or modify the outbox.
+  const after = createOutboxStore({ filePath: outboxPath });
+  assert.equal(after.status().pending, pendingBefore, 'outbox untouched by metrics read');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

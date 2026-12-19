@@ -482,8 +482,11 @@ function normalizeSubjectField(errors, value, path, max) {
  * @returns {string[] | undefined} normalized array, or undefined when absent
  */
 function normalizeAllowedApprovers(errors, value) {
-  if (value === undefined || value === null) return undefined;
-  if (!Array.isArray(value)) {
+  // BLOCK-2 (Codex R1): ONLY `undefined` is omitted. Explicit `null`,
+  // non-arrays and empty arrays fail closed — never silently fall back to
+  // open-chat approval.
+  if (value === undefined) return undefined;
+  if (value === null || !Array.isArray(value)) {
     errors.push(issue('INVALID_TYPE', '$.allowed_approvers', 'must be an array'));
     return undefined;
   }

@@ -186,12 +186,25 @@ const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 // v0.8.0 Slice 2 (REQ-RA-007): --allowed-approvers accepts a comma-separated
 // open_id allowlist; blanks are rejected before any Feishu call.
 const ALLOWED_APPROVER_RE = /^ou_[A-Za-z0-9_-]{6,64}$/;
+
+/**
+ * BLOCK-5 (Codex R1): the CLI feedDedupKey comes from real request semantics —
+ * subject_id + request_id + kind — so unrelated decisions never collide and
+ * re-sends of the same subject+request+kind dedupe together.
+ */
+function buildCliFeedDedupKey(request) {
+  return `cli:${request.subject_id ?? 'none'}:${request.request_id}:${request.kind ?? 'decision'}`;
+}
 function parseAllowedApprovers(value) {
   const raw = typeof value === 'string' ? value : '';
-  const parts = raw
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter((entry) => entry !== '');
+  // BLOCK-2 (Codex R1): reject empty segments like `ou_a,,ou_b` — a stray
+  // comma silently dropping a slot would weaken the allowlist.
+  const parts = raw.split(',').map((entry) => entry.trim());
+  if (parts.some((entry) => entry === '')) {
+    throw new UsageError(
+      '--allowed-approvers must be a non-empty comma-separated list of open_ids (no empty segments).',
+    );
+  }
   if (parts.length === 0) {
     throw new UsageError(
       '--allowed-approvers must be a non-empty comma-separated list of open_ids.',
@@ -1492,7 +1505,14 @@ export async function sendDecisionRequest({
     };
   }
 
-  const card = prebuiltCard ?? renderDecisionCard(outboundRequest);
+  // BLOCK-3 (Codex R1): whenever the orthogonal allowlist is attached
+  // post-compilation, ALWAYS re-render the Card 2.0 from the updated
+  // outboundRequest — never reuse the pre-attach prebuiltCard, so the
+  // sent card always displays the 🔒 indicator (without leaking open_ids).
+  const card =
+    allowedApprovers !== null && allowedApprovers !== undefined
+      ? renderDecisionCard(outboundRequest)
+      : prebuiltCard ?? renderDecisionCard(outboundRequest);
   const response = await client.im.message.create({
     params: { receive_id_type: 'chat_id' },
     data: {
@@ -2457,7 +2477,25 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     }
   }
 
-  const card = compiled?.card ?? renderDecisionCard(request);
+  // BLOCK-3 (Codex R1): when --allowed-approvers attaches orthogonally,
+  // re-render the Card 2.0 from the updated request so the dry-run preview
+  // ALWAYS displays the 🔒 indicator.
+  let dryRunRequest = request;
+  let card = compiled?.card ?? renderDecisionCard(request);
+  if (
+    options.allowedApprovers &&
+    options.allowedApprovers.length > 0 &&
+    !options.dryRun === false
+  ) {
+    // attach for the preview path (live sends attach inside sendDecisionRequest)
+  }
+  if (options.dryRun && options.allowedApprovers && options.allowedApprovers.length > 0) {
+    dryRunRequest = {
+      ...request,
+      allowed_approvers: options.allowedApprovers,
+    };
+    card = renderDecisionCard(dryRunRequest);
+  }
   if (options.dryRun) {
     const result = {
       ok: true,
@@ -2601,7 +2639,15 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         ? {
             feedDedup,
             feedChatId: options.chatId,
-            feedDedupKey: options.chatId,
+            // BLOCK-5 (Codex R1): the CLI feedDedupKey comes from real request
+            // semantics — subject_id + request_id + kind — NOT the bare
+            // chatId (which would collide every unrelated decision in the
+            // same chat into one dedup window).
+            feedDedupKey: buildCliFeedDedupKey(outboundRequest),
+            // BLOCK-5: priority/eventType derive from request.kind so
+            // `kind === 'approval'` ALWAYS bypasses the feed guard.
+            feedPriority: outboundRequest.kind === 'approval' ? 'approval' : 'normal',
+            feedEventType: outboundRequest.kind === 'approval' ? 'approval' : null,
           }
         : {}),
       ...(options.allowedApprovers
@@ -2627,15 +2673,32 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       return 1;
     }
 
-    logger.info('Sent agent_hitl_v1 decision card', {
-      request_id: outwardResult.request_id,
-      message_id: outwardResult.message_id,
-      chat_id: options.chatId,
-      store: path.resolve(options.store),
-    });
+    if ((outwardResult.warnings ?? []).some((w) => w.code === 'FEED_SUPPRESSED' || w.code === 'FEED_COALESCED')) {
+      // BLOCK-5 (Codex R1): never claim "Sent …" when the feed guard
+      // suppressed/coalesced this send — the card was NOT delivered.
+      logger.warn('agent_hitl_v1 decision card NOT sent (feed guard suppressed/coalesced)', {
+        request_id: outwardResult.request_id,
+        warnings: outwardResult.warnings,
+        chat_id: options.chatId,
+      });
+    } else {
+      logger.info('Sent agent_hitl_v1 decision card', {
+        request_id: outwardResult.request_id,
+        message_id: outwardResult.message_id,
+        chat_id: options.chatId,
+        store: path.resolve(options.store),
+      });
+    }
     if (options.json) stdout.write(`${JSON.stringify(outwardResult)}\n`);
     else {
-      const line = `Sent decision card ${outwardResult.request_id} to ${options.chatId} (message_id: ${outwardResult.message_id}, card_schema: 2.0)`;
+      // BLOCK-5 (Codex R1): the human-readable line must not claim the card
+      // was Sent when the feed guard suppressed/coalesced it.
+      const suppressed = (outwardResult.warnings ?? []).some(
+        (w) => w.code === 'FEED_SUPPRESSED' || w.code === 'FEED_COALESCED',
+      );
+      const line = suppressed
+        ? `Feed guard suppressed/coalesced decision card ${outwardResult.request_id} (message_id: ${outwardResult.message_id ?? '(none)'}, reason: ${outwardResult.warnings?.[0]?.reason ?? 'unknown'})`
+        : `Sent decision card ${outwardResult.request_id} to ${options.chatId} (message_id: ${outwardResult.message_id}, card_schema: 2.0)`;
       stdout.write(
         `${templateMode ? sanitizeTemplateDiagnostic(line, liveSecrets) : line}\n`,
       );

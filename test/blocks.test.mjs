@@ -70,7 +70,7 @@ const sampleTable = {
   ],
 };
 
-test('BLOCK_TYPES and BLOCKS_SCHEMA describe exactly the 7 safe blocks', () => {
+test('BLOCK_TYPES and BLOCKS_SCHEMA describe exactly the 11 safe blocks', () => {
   assert.deepEqual([...BLOCK_TYPES], [
     'summary',
     'table',
@@ -79,6 +79,10 @@ test('BLOCK_TYPES and BLOCKS_SCHEMA describe exactly the 7 safe blocks', () => {
     'image',
     'divider',
     'actions',
+    'metric_row',
+    'checklist',
+    'diff_summary',
+    'review_bug_matrix',
   ]);
   assert.deepEqual([...CALLOUT_TONES], [
     'info',
@@ -89,7 +93,7 @@ test('BLOCK_TYPES and BLOCKS_SCHEMA describe exactly the 7 safe blocks', () => {
   const serialized = JSON.parse(JSON.stringify(BLOCKS_SCHEMA));
   assert.equal(serialized.type, 'array');
   assert.equal(serialized.items.$ref, '#/$defs/block');
-  assert.equal(serialized.$defs.block.oneOf.length, 7);
+  assert.equal(serialized.$defs.block.oneOf.length, 11);
   for (const type of BLOCK_TYPES) {
     assert.ok(serialized.$defs[type], `schema missing ${type}`);
     assert.equal(serialized.$defs[type].properties.type.const, type);

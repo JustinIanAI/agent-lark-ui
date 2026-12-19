@@ -1,0 +1,260 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { renderTableElements } from '../src/table-card.mjs';
+import { FEISHU_CARD_V2_PROFILE, createImCapabilityProfile } from '../src/im-capability.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function markdownSpec(cells) {
+  return {
+    columns: [{ name: 'link', display_name: '链接', data_type: 'markdown' }],
+    rows: cells.map((value) => ({ link: value })),
+    page_size: 5,
+    row_height: 'low',
+    mode: 'native_table',
+  };
+}
+
+function render(cells, options) {
+  return renderTableElements(markdownSpec(cells), options);
+}
+
+test('a safe [label](https://url) markdown cell renders native lark_md text', () => {
+  const warnings = [];
+  const elements = render(['[查看 Review](https://github.com/a/b/pull/1)'], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+  });
+  const table = elements.find((el) => el.tag === 'table');
+  assert.ok(table, 'native table expected');
+  const cell = table.rows[0].link;
+  assert.equal(typeof cell, 'string');
+  assert.equal(cell.includes('[查看 Review](https://github.com/a/b/pull/1)'), true);
+  assert.deepEqual(warnings, []);
+});
+
+test('javascript: URLs are rejected: label-only render + structured warning', () => {
+  const warnings = [];
+  const elements = renderTableElements(
+    {
+      columns: [{ name: 'link', display_name: '链接', data_type: 'markdown' }],
+      rows: [{ link: '[点我](javascript:alert(1))' }],
+      page_size: 5,
+      row_height: 'low',
+      mode: 'native_table',
+    },
+    { profile: FEISHU_CARD_V2_PROFILE, warnings },
+  );
+  const table = elements.find((el) => el.tag === 'table');
+  assert.ok(table);
+  const cell = table.rows[0].link;
+  assert.equal(cell.includes('javascript:'), false, 'unsafe scheme never renders');
+  assert.equal(cell.includes('点我'), true, 'label preserved');
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].code, 'UNSAFE_CELL_LINK_REJECTED');
+  assert.equal(typeof warnings[0].message, 'string');
+  assert.equal(typeof warnings[0].suggestion, 'string');
+  assert.equal(warnings[0].cell_path, '$.rows[0].link');
+});
+
+test('data: and vbscript: schemes are likewise rejected', () => {
+  for (const url of ['data:text/html,<script>', 'vbscript:msgbox']) {
+    const warnings = [];
+    const elements = render([`[x](${url})`], {
+      profile: FEISHU_CARD_V2_PROFILE,
+      warnings,
+    });
+    assert.equal(
+      elements.find((el) => el.tag === 'table').rows[0].link.includes(url),
+      false,
+    );
+    assert.equal(warnings[0].code, 'UNSAFE_CELL_LINK_REJECTED');
+  }
+});
+
+test('scheme-less //host/path and malformed URLs are rejected', () => {
+  const warnings = [];
+  const elements = render(['[x](//github.com/a/b)'], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+  });
+  assert.equal(
+    elements.find((el) => el.tag === 'table').rows[0].link.includes('//github.com'),
+    false,
+  );
+  assert.equal(warnings[0].code, 'UNSAFE_CELL_LINK_REJECTED');
+});
+
+test('over-2000-char, control-char, whitespace and backtick URLs are rejected', () => {
+  const cases = [
+    `[${'x'.repeat(64)}](${'https://example.com/' + 'a'.repeat(2100)})`,
+    '[x](https://example.com/a\nb)',
+    '[x](https://example.com/a b)',
+    '[x](https://example.com/`a`)',
+  ];
+  for (const cell of cases) {
+    const warnings = [];
+    const elements = render([cell], {
+      profile: FEISHU_CARD_V2_PROFILE,
+      warnings,
+    });
+    const rendered = JSON.stringify(
+      elements.find((el) => el.tag === 'table'),
+    );
+    if (cell.includes('a\nb') || cell.includes('a b')) {
+      assert.equal(rendered.includes('https://example.com/a'), false);
+    }
+    assert.equal(warnings[0]?.code ?? rendered.includes('javascript'), 'UNSAFE_CELL_LINK_REJECTED');
+  }
+});
+
+test('profile gating: markdown_cell_links_supported false renders plain text', () => {
+  const profile = createImCapabilityProfile({
+    ...FEISHU_CARD_V2_PROFILE,
+    profile_id: 'no-links',
+    markdown_cell_links_supported: false,
+  });
+  const warnings = [];
+  const elements = renderTableElements(
+    {
+      columns: [{ name: 'link', display_name: '链接', data_type: 'markdown' }],
+      rows: [{ link: '[x](https://example.com/a)' }],
+      page_size: 5,
+      row_height: 'low',
+      mode: 'native_table',
+    },
+    { profile, warnings },
+  );
+  const table = elements.find((el) => el.tag === 'table');
+  assert.equal(table.rows[0].link, 'x');
+  assert.deepEqual(warnings, []);
+});
+
+test('ordinary text cells and options pills are unchanged', () => {
+  const spec = {
+    columns: [
+      { name: 'a', display_name: 'A', data_type: 'text' },
+      { name: 'b', display_name: 'B', data_type: 'options' },
+    ],
+    rows: [{ a: 'plain text', b: { text: '正常', color: 'green' } }],
+    page_size: 5,
+    row_height: 'low',
+  };
+  const warnings = [];
+  const elements = renderTableElements(spec, {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+  });
+  const table = elements.find((el) => el.tag === 'table');
+  assert.equal(table.rows[0].a, 'plain text');
+  assert.deepEqual(table.rows[0].b, [{ text: '正常', color: 'green' }]);
+  assert.deepEqual(warnings, []);
+});
+
+test('absent options argument keeps today behavior byte-identical', () => {
+  const spec = markdownSpec(['[x](https://example.com/a)']);
+  const oneArg = renderTableElements(spec);
+  const twoArg = renderTableElements(spec, {});
+  assert.deepEqual(oneArg, twoArg);
+});
+
+// ── Codex Round 1 regression tests (moved from the frozen-scope test file) ──
+
+test('P1-3: one-arg renderTableElements rejects javascript: in markdown cell', () => {
+  const els = renderTableElements({
+    columns: [{ name: 'c', display_name: 'C', data_type: 'markdown' }],
+    rows: [{ c: '[点我](javascript:alert(1))' }],
+    page_size: 5,
+    row_height: 'low',
+  });
+  const table = els.find((el) => el.tag === 'table');
+  assert.ok(table, 'native table expected');
+  assert.equal(
+    table.rows[0].c.includes('javascript:'),
+    false,
+    'unsafe scheme never renders',
+  );
+  assert.equal(table.rows[0].c.includes('点我'), true, 'label preserved');
+});
+
+test('P1-3: kv_cards path rejects javascript: and emits warning', () => {
+  const warnings = [];
+  const els = renderTableElements(
+    {
+      columns: [{ name: 'link', display_name: '链接', data_type: 'markdown' }],
+      rows: [
+        { link: '[查看 Review](javascript:alert(1))'.repeat(8) },
+      ],
+      page_size: 5,
+      row_height: 'low',
+    },
+    {
+      profile: FEISHU_CARD_V2_PROFILE,
+      warnings,
+    },
+  );
+  // kv_cards mode produces markdown elements, not a table
+  const markdownEls = els.filter((el) => el.tag === 'markdown');
+  const joined = markdownEls.map((el) => el.content).join('\n');
+  assert.equal(joined.includes('javascript:'), false, 'unsafe scheme never renders');
+  assert.equal(joined.includes('查看 Review'), true, 'label preserved');
+  assert.ok(
+    warnings.some((w) => w.code === 'UNSAFE_CELL_LINK_REJECTED'),
+    'warning emitted on kv_cards path',
+  );
+});
+
+test('P1-3: rejected link label is escaped (no raw markdown/HTML)', () => {
+  const warnings = [];
+  const els = renderTableElements(
+    {
+      columns: [{ name: 'c', display_name: 'C', data_type: 'markdown' }],
+      rows: [{ c: '[**bold** <b>html</b>](javascript:alert(1))' }],
+      page_size: 5,
+      row_height: 'low',
+    },
+    { profile: FEISHU_CARD_V2_PROFILE, warnings },
+  );
+  // The cell may render as native table or kv_cards depending on width;
+  // either way the unsafe URL must be dropped and the label escaped.
+  const allContent = els
+    .filter((el) => el.tag === 'markdown' || el.tag === 'table')
+    .map((el) => JSON.stringify(el))
+    .join(' ');
+  assert.equal(allContent.includes('javascript:'), false, 'unsafe URL dropped');
+  assert.equal(allContent.includes('**bold**'), false, 'no raw markdown bold');
+  assert.equal(allContent.includes('<b>html</b>'), false, 'no raw HTML');
+  assert.equal(allContent.includes('bold'), true, 'escaped label text preserved');
+});
+
+test('P1-7: table-card.mjs reads profile limits not hardcoded constants', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'table-card.mjs'), 'utf8');
+  // resolveNormalizedMode must read from profile, not NATIVE_TABLE_MAX_COLUMNS
+  const resolveMatch = src.match(
+    /function resolveNormalizedMode\(spec,?\s*profile\s*\)?\s*\{([\s\S]*?)\n\}/,
+  );
+  assert.ok(resolveMatch, 'resolveNormalizedMode must accept profile param');
+  const body = resolveMatch[1];
+  assert.equal(
+    body.includes('NATIVE_TABLE_MAX_COLUMNS'),
+    false,
+    'resolveNormalizedMode must not use hardcoded NATIVE_TABLE_MAX_COLUMNS',
+  );
+  assert.equal(
+    body.includes('NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH'),
+    false,
+    'resolveNormalizedMode must not use hardcoded NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH',
+  );
+  assert.ok(
+    body.includes('profile.native_table_max_columns'),
+    'must read profile.native_table_max_columns',
+  );
+  assert.ok(
+    body.includes('profile.native_table_max_cell_visual_width'),
+    'must read profile.native_table_max_cell_visual_width',
+  );
+});

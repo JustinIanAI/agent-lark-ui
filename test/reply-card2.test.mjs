@@ -11,6 +11,7 @@ import {
   ReplyError,
   UsageError,
   buildCardContent,
+  buildReplyPayloads,
   deliverReply,
   main,
   parseMarkdownSegments,
@@ -700,4 +701,134 @@ test('src/index.mjs re-exports Card 2.0 reply helpers', () => {
   assert.equal(publicSurface.parseMarkdownSegments, parseMarkdownSegments);
   assert.equal(publicSurface.REPLY_HEADER_TEMPLATES, REPLY_HEADER_TEMPLATES);
   assert.equal(publicSurface.MAX_REPLY_TITLE_LENGTH, MAX_REPLY_TITLE_LENGTH);
+});
+
+test('card replies normalize UX-005 constructs before segment parsing (Slice 1)', () => {
+  const payloads = buildReplyPayloads({ text: 'See [`https://example.com/x`](https://example.com/x) and a bad table:\n\n| A | B |\n| --- |\n| a |\n\n<br/> line and - [x] done', format: 'card' });
+  const card = JSON.parse(payloads[0].content);
+  const markdownEl = card.body.elements.find((el) => el.tag === 'markdown');
+  assert.equal(markdownEl.content.includes('`https://example.com/x`'), false);
+  assert.equal(markdownEl.content.includes('<br/>'), false);
+  assert.equal(markdownEl.content.includes('- [x] done'), true);
+  assert.equal(markdownEl.content.includes('| A | B |'), true);
+  const warnings = payloads.warnings ?? [];
+  const codes = warnings.map((w) => w.code);
+  assert.ok(codes.includes('BACKTICKED_URL'), JSON.stringify(warnings));
+  assert.ok(codes.includes('MALFORMED_TABLE'), JSON.stringify(warnings));
+  assert.ok(codes.includes('GFM_NORMALIZED'), JSON.stringify(warnings));
+});
+
+test('card replies fold oversized blocks into collapsible_panel elements (Slice 1)', () => {
+  const huge = 'y'.repeat(20_001);
+  const payloads = buildReplyPayloads({
+    text: `intro\n\n${huge}\n\noutro`,
+    format: 'card',
+  });
+  const card = JSON.parse(payloads[0].content);
+  const panel = card.body.elements.find((el) => el.tag === 'collapsible_panel');
+  assert.ok(panel, JSON.stringify(card.body.elements.map((el) => el.tag)));
+  assert.equal(panel.expanded, false);
+  assert.equal(panel.header.title.content.includes('20001'), true);
+  const bodyMarkdown = panel.elements.find((el) => el.tag === 'markdown');
+  assert.equal(bodyMarkdown.content, huge);
+  const warnings = payloads.warnings ?? [];
+  assert.ok(
+    warnings.some((w) => w.code === 'OVERSIZED_BLOCK_FOLDED'),
+    JSON.stringify(warnings),
+  );
+});
+
+test('clean card text yields zero UX-005 warnings (Slice 1)', () => {
+  const payloads = buildReplyPayloads({
+    text: '# Title\n\n- a\n- b\n\n| A | B |\n| --- | --- |\n| 1 | 2 |',
+    format: 'card',
+  });
+  const warnings = payloads.warnings ?? [];
+  assert.deepEqual(warnings, []);
+});
+
+test('text-format replies are unaffected by the UX-005 pass (Slice 1)', () => {
+  const payloads = buildReplyPayloads({
+    text: '`https://example.com/x`\n\n| A |\n| a |',
+    format: 'text',
+  });
+  const warnings = payloads.warnings ?? [];
+  assert.deepEqual(warnings, []);
+  assert.equal(payloads[0].msg_type, 'text');
+});
+
+// ── Codex Round 1 regression tests (moved from the frozen-scope test file) ──
+
+test('P1-4: reply substitutes ALL folded placeholders across segments', () => {
+  const payloads = buildReplyPayloads({
+    text: 'A'.repeat(21_000) + '\n\n' + 'B'.repeat(21_000),
+    format: 'card',
+    title: 'T',
+    maxChars: 100_000,
+  });
+  const card = JSON.parse(payloads[0].content);
+  const panels = card.body.elements.filter((el) => el.tag === 'collapsible_panel');
+  assert.equal(panels.length, 2, 'two panels expected');
+  const cardStr = JSON.stringify(card);
+  assert.equal(cardStr.includes('<!-- folded:'), false, 'zero literal placeholders');
+  assert.equal(cardStr.includes('A'.repeat(100)), true, 'A content preserved');
+  assert.equal(cardStr.includes('B'.repeat(100)), true, 'B content preserved');
+});
+
+// ── Codex Round 2 regression tests ──
+
+test('R2-P1-1: multi-chunk reply substitutes both distinct-length folded blocks', () => {
+  const payloads = buildReplyPayloads({
+    text: 'A'.repeat(21_000) + '\n\n' + 'F'.repeat(9_000) + '\n\n' + 'B'.repeat(22_000),
+    format: 'card',
+    title: 'T',
+    maxChars: 8000,
+  });
+  let panels = 0;
+  let literal = 0;
+  let hasA = false;
+  let hasB = false;
+  for (const payload of payloads) {
+    if (payload.msg_type !== 'interactive') continue;
+    const card = JSON.parse(payload.content);
+    panels += card.body.elements.filter((el) => el.tag === 'collapsible_panel').length;
+    const cardStr = JSON.stringify(card);
+    if (cardStr.includes('<!-- folded:')) literal += 1;
+    if (cardStr.includes('A'.repeat(100))) hasA = true;
+    if (cardStr.includes('B'.repeat(100))) hasB = true;
+  }
+  assert.equal(literal, 0, 'zero literal placeholders across all chunks');
+  assert.ok(panels >= 2, `two panels expected, got ${panels}`);
+  assert.equal(hasA, true, 'block A content preserved');
+  assert.equal(hasB, true, 'block B content preserved');
+});
+
+test('R2-P1-1: multi-chunk reply substitutes both equal-length folded blocks distinctly', () => {
+  const payloads = buildReplyPayloads({
+    text: 'A'.repeat(21_000) + '\n\n' + 'B'.repeat(21_000),
+    format: 'card',
+    title: 'T',
+    maxChars: 8000,
+  });
+  let panels = 0;
+  let literal = 0;
+  let aPanels = 0;
+  let bPanels = 0;
+  for (const payload of payloads) {
+    if (payload.msg_type !== 'interactive') continue;
+    const card = JSON.parse(payload.content);
+    const cardPanels = card.body.elements.filter((el) => el.tag === 'collapsible_panel');
+    panels += cardPanels.length;
+    const cardStr = JSON.stringify(card);
+    if (cardStr.includes('<!-- folded:')) literal += 1;
+    for (const panel of cardPanels) {
+      const content = JSON.stringify(panel);
+      if (content.includes('A'.repeat(100))) aPanels += 1;
+      if (content.includes('B'.repeat(100))) bPanels += 1;
+    }
+  }
+  assert.equal(literal, 0, 'zero literal placeholders across all chunks');
+  assert.equal(panels, 2, `exactly two panels expected, got ${panels}`);
+  assert.equal(aPanels, 1, 'block A appears in exactly one panel (no duplicate A)');
+  assert.equal(bPanels, 1, 'block B appears in exactly one panel');
 });

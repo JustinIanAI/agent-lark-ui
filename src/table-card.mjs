@@ -15,9 +15,12 @@
  */
 
 import { buildImageElement, measureVisualWidth } from './hitl-card.mjs';
+import { FEISHU_CARD_V2_PROFILE } from './im-capability.mjs';
 
-export const NATIVE_TABLE_MAX_COLUMNS = 5;
-export const NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH = 32;
+// R2 P2-1: the built-in profile is the single source of these limits —
+// exported as derived views for back-compat, never as independent constants.
+export const NATIVE_TABLE_MAX_COLUMNS = FEISHU_CARD_V2_PROFILE.native_table_max_columns;
+export const NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH = FEISHU_CARD_V2_PROFILE.native_table_max_cell_visual_width;
 export const TABLE_MODES = Object.freeze([
   'auto',
   'native_table',
@@ -729,15 +732,71 @@ function cellToPlainText(column, value) {
   return String(value ?? '');
 }
 
-function resolveNormalizedMode(spec) {
+const LINK_SPAN_RE = /^\[([^\[\]]+)\]\((.*)\)$/s;
+const UNSAFE_URL_RE = /[\s()[\]<>`\\]/;
+
+function isSafeHttpUrl(value) {
+  if (typeof value !== 'string') return false;
+  if (
+    value.trim() === '' ||
+    value.trim() !== value ||
+    value.length > 2000 ||
+    UNSAFE_URL_RE.test(value) ||
+    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(value)
+  ) {
+    return false;
+  }
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve a markdown-typed cell value. The full [label](url) span is parsed
+ * FIRST (any scheme inside the parentheses), then the scheme is decided SECOND
+ * via the http(s) allowlist — a regex pre-filter for https?:// would never see
+ * a javascript: URL to reject. Unsafe schemes render label-only and push a
+ * structured warning onto the caller's sink.
+ */
+export function resolveMarkdownCell(value, column, rowIndex, warnings, profile) {
+  const text = String(value ?? '');
+  const match = LINK_SPAN_RE.exec(text);
+  if (match === null) return text;
+  const label = match[1];
+  const url = match[2];
+  if (profile && profile.markdown_cell_links_supported === false) {
+    return escapeMarkdownText(label);
+  }
+  if (!isSafeHttpUrl(url)) {
+    if (Array.isArray(warnings)) {
+      warnings.push({
+        code: 'UNSAFE_CELL_LINK_REJECTED',
+        message: `Rejected unsafe URL scheme in table cell "${url.slice(0, 64)}"`,
+        suggestion: 'Use an http:// or https:// URL in table cell links.',
+        cell_path: `$.rows[${rowIndex}].${column.name}`,
+      });
+    }
+    // Escape the label so raw markdown/HTML never reaches the rendered cell
+    return escapeMarkdownText(label);
+  }
+  return text;
+}
+
+function resolveNormalizedMode(spec, profile) {
   if (spec.mode !== 'auto') return spec.mode;
-  if (spec.columns.length > NATIVE_TABLE_MAX_COLUMNS) return 'wide_fallback';
+  // P1-7: the profile is the sole limit source — no hardcoded fallback.
+  const maxColumns = profile.native_table_max_columns;
+  const maxCellWidth = profile.native_table_max_cell_visual_width;
+  if (spec.columns.length > maxColumns) return 'wide_fallback';
   for (const row of spec.rows) {
     for (const column of spec.columns) {
       const text = cellToPlainText(column, row[column.name]);
       if (
         text.includes('\n') ||
-        measureVisualWidth(text) > NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH
+        measureVisualWidth(text) > maxCellWidth
       ) {
         return 'kv_cards';
       }
@@ -752,9 +811,9 @@ function resolveNormalizedMode(spec) {
  * @param {object} tableSpec TableSpec (raw or normalized)
  * @returns {'native_table' | 'kv_cards' | 'wide_fallback'}
  */
-export function resolveTableLayoutMode(tableSpec) {
+export function resolveTableLayoutMode(tableSpec, profile) {
   const spec = normalizeTableSpec(tableSpec);
-  return resolveNormalizedMode(spec);
+  return resolveNormalizedMode(spec, profile ?? FEISHU_CARD_V2_PROFILE);
 }
 
 function titleElement(spec) {
@@ -765,6 +824,9 @@ function titleElement(spec) {
 
 function buildKvRowElement(spec, row, index) {
   const [first, ...rest] = spec.columns;
+  // R2 P2-3 (AC-13 regression): ordinary text cells keep their raw bytes —
+  // only rejected markdown links were already escaped by resolveMarkdownCell
+  // before the resolved rows reached this builder.
   const lines = [`**${index + 1}. ${cellToPlainText(first, row[first.name])}**`];
   for (const column of rest) {
     lines.push(
@@ -772,6 +834,23 @@ function buildKvRowElement(spec, row, index) {
     );
   }
   return { tag: 'markdown', content: lines.join('\n') };
+}
+
+/**
+ * Escape markdown/HTML special chars in a rejected link label so Feishu
+ * renders it as plain text, not raw markdown or HTML. R2 P2-4: also
+ * neutralizes single `*`/`_` emphasis and `~~` so a rejected label can
+ * never re-enter Feishu's emphasis parser.
+ */
+function escapeMarkdownText(text) {
+  return String(text ?? '')
+    .replace(/\*\*/g, '')
+    .replace(/(?<!\*)\*(?!\*)/g, '')
+    .replace(/(?<!_)_(?!_)/g, '')
+    .replace(/~~/g, '')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/`/g, '');
 }
 
 function buildKvRowElements(spec) {
@@ -783,7 +862,7 @@ function buildKvRowElements(spec) {
   return elements;
 }
 
-function buildNativeTableElement(spec) {
+function buildNativeTableElement(spec, { profile, warnings } = {}) {
   const columns = spec.columns.map((column) => {
     const entry = {
       name: column.name,
@@ -796,14 +875,16 @@ function buildNativeTableElement(spec) {
     }
     return entry;
   });
-  const rows = spec.rows.map((row) => {
+  const rows = spec.rows.map((row, rowIndex) => {
     const output = {};
     for (const column of spec.columns) {
       const cell = row[column.name];
       output[column.name] =
         column.data_type === 'options'
           ? cell.map((pill) => ({ text: pill.text, color: pill.color }))
-          : cell;
+          : column.data_type === 'markdown'
+            ? resolveMarkdownCell(cell, column, rowIndex, warnings, profile)
+            : cell;
     }
     return output;
   });
@@ -829,24 +910,54 @@ function buildNativeTableElement(spec) {
  * @param {object} tableSpec TableSpec (raw or normalized)
  * @returns {object[]} Card 2.0 elements
  */
-export function renderTableElements(tableSpec) {
+export function renderTableElements(tableSpec, { profile = FEISHU_CARD_V2_PROFILE, warnings } = {}) {
   const spec = normalizeTableSpec(tableSpec);
-  const mode = resolveNormalizedMode(spec);
+  const mode = resolveNormalizedMode(spec, profile);
   const elements = [];
   const title = titleElement(spec);
   if (title) elements.push(title);
 
   if (mode === 'native_table') {
-    elements.push(buildNativeTableElement(spec));
+    elements.push(buildNativeTableElement(spec, { profile, warnings }));
     return elements;
   }
 
   if (mode === 'kv_cards') {
-    elements.push(...buildKvRowElements(spec));
+    // kv_cards path: resolve markdown cells for unsafe links too
+    const resolvedRows = spec.rows.map((row, rowIndex) => {
+      const output = {};
+      for (const column of spec.columns) {
+        const cell = row[column.name];
+        if (column.data_type === 'markdown') {
+          output[column.name] = resolveMarkdownCell(cell, column, rowIndex, warnings, profile);
+        } else if (column.data_type === 'options') {
+          output[column.name] = cell;
+        } else {
+          output[column.name] = cell;
+        }
+      }
+      return output;
+    });
+    const kvSpec = { ...spec, rows: resolvedRows };
+    elements.push(...buildKvRowElements(kvSpec));
     return elements;
   }
 
-  // wide_fallback
+  // wide_fallback: also resolve markdown cells for unsafe links
+  const resolvedRows = spec.rows.map((row, rowIndex) => {
+    const output = {};
+    for (const column of spec.columns) {
+      const cell = row[column.name];
+      if (column.data_type === 'markdown') {
+        output[column.name] = resolveMarkdownCell(cell, column, rowIndex, warnings, profile);
+      } else {
+        output[column.name] = cell;
+      }
+    }
+    return output;
+  });
+  const resolvedSpec = { ...spec, rows: resolvedRows };
+
   if (spec.wide_image?.img_key) {
     elements.push(
       buildImageElement({
@@ -861,11 +972,12 @@ export function renderTableElements(tableSpec) {
     return elements;
   }
 
+  const maxColumns = profile.native_table_max_columns;
   elements.push({
     tag: 'markdown',
-    content: `⚠️ 表格共 ${spec.columns.length} 列（超过飞书原生表格建议列数 ${NATIVE_TABLE_MAX_COLUMNS}），已自动转为移动友好分条摘要`,
+    content: `⚠️ 表格共 ${spec.columns.length} 列（超过飞书原生表格建议列数 ${maxColumns}），已自动转为移动友好分条摘要`,
   });
-  elements.push(...buildKvRowElements(spec));
+  elements.push(...buildKvRowElements(resolvedSpec));
   return elements;
 }
 

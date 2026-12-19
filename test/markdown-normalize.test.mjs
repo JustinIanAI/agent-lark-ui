@@ -1,0 +1,180 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  FEISHU_CARD_V2_PROFILE,
+} from '../src/im-capability.mjs';
+import {
+  foldedEntriesToPanelElements,
+  normalizeMarkdownForCard,
+} from '../src/markdown-normalize.mjs';
+
+function codes(warnings) {
+  return warnings.map((w) => w.code);
+}
+
+test('BACKTICKED_URL unwraps backticked http(s) URLs and warns', () => {
+  const sink = [];
+  const { text, warnings } = normalizeMarkdownForCard(
+    'See `https://example.com/a` for details.',
+    { profile: FEISHU_CARD_V2_PROFILE, warnings: sink },
+  );
+  assert.equal(text, 'See https://example.com/a for details.');
+  assert.deepEqual(codes(warnings), ['BACKTICKED_URL']);
+  assert.equal(warnings[0].code, 'BACKTICKED_URL');
+  assert.equal(typeof warnings[0].message, 'string');
+  assert.equal(typeof warnings[0].suggestion, 'string');
+  assert.equal(warnings[0].count, 1);
+  assert.deepEqual(sink, warnings);
+
+  const http = normalizeMarkdownForCard('x `http://example.com/b` y');
+  assert.equal(http.text, 'x http://example.com/b y');
+  assert.deepEqual(codes(http.warnings), ['BACKTICKED_URL']);
+
+  const nonUrl = normalizeMarkdownForCard('keep `not-a-url` verbatim');
+  assert.equal(nonUrl.text, 'keep `not-a-url` verbatim');
+  assert.deepEqual(codes(nonUrl.warnings), []);
+});
+
+test('MALFORMED_TABLE pads short rows and merges surplus cells', () => {
+  const { text, warnings } = normalizeMarkdownForCard(
+    '| a | b |\n| - | - |\n| 1 |',
+    { profile: FEISHU_CARD_V2_PROFILE },
+  );
+  assert.equal(text, '| a | b |\n| - | - |\n| 1 |  |');
+  assert.deepEqual(codes(warnings), ['MALFORMED_TABLE']);
+
+  const merged = normalizeMarkdownForCard(
+    '| a | b |\n| - | - |\n| 1 | 2 | 3 |',
+  );
+  assert.equal(merged.text, '| a | b |\n| - | - |\n| 1 | 2 | 3 |');
+  assert.deepEqual(codes(merged.warnings), ['MALFORMED_TABLE']);
+  assert.equal(merged.warnings[0].count, 1);
+});
+
+test('WIDE_TABLE_DEGRADED keeps wide tables as Markdown and warns', () => {
+  const header = Array.from({ length: 7 }, (_, i) => `c${i}`).join(' | ');
+  const row = Array.from({ length: 7 }, (_, i) => String(i)).join(' | ');
+  const { warnings } = normalizeMarkdownForCard(
+    `| ${header} |\n| ${Array.from({ length: 7 }, () => '-').join(' | ')} |\n| ${row} |`,
+    { profile: FEISHU_CARD_V2_PROFILE },
+  );
+  assert.deepEqual(codes(warnings), ['WIDE_TABLE_DEGRADED']);
+  assert.equal(warnings[0].count, 1);
+});
+
+test('EXTERNAL_IMAGE_UNSUPPORTED drops any <img> tag regardless of scheme', () => {
+  const cases = [
+    '<img src="https://x/y.png" alt="z">',
+    '<img src="data:image/png;base64,AAAA">',
+    '<img src="img_key">',
+    '<img src="/local/p.png">',
+  ];
+  for (const tag of cases) {
+    const { text, warnings } = normalizeMarkdownForCard(
+      `before ${tag} after`,
+      { profile: FEISHU_CARD_V2_PROFILE },
+    );
+    assert.equal(text.includes('<img'), false, `tag survived: ${tag}`);
+    assert.equal(text.includes('img_key') && tag.includes('img_key'), false);
+    assert.deepEqual(codes(warnings), ['EXTERNAL_IMAGE_UNSUPPORTED']);
+  }
+});
+
+test('GFM_NORMALIZED converts <br> and task-list markers', () => {
+  const { text, warnings } = normalizeMarkdownForCard(
+    'a<br>b<br/>c\n- [x] done\n- [ ] todo\n- plain item',
+    { profile: FEISHU_CARD_V2_PROFILE },
+  );
+  assert.equal(text, 'a\nb\nc\n- ✅ done\n- ⬜ todo\n- plain item');
+  assert.deepEqual(codes(warnings), ['GFM_NORMALIZED']);
+  assert.equal(warnings[0].count, 4);
+});
+
+test('OVERSIZED_BLOCK_FOLDED folds blocks over max_block_markdown', () => {
+  const huge = 'x'.repeat(FEISHU_CARD_V2_PROFILE.max_block_markdown + 10);
+  const { text, folded, warnings } = normalizeMarkdownForCard(
+    `intro\n\n${huge}\n\noutro`,
+    { profile: FEISHU_CARD_V2_PROFILE },
+  );
+  assert.deepEqual(codes(warnings), ['OVERSIZED_BLOCK_FOLDED']);
+  assert.equal(folded.length, 1);
+  assert.equal(folded[0].placeholder, `<!-- folded: ${huge.length} chars -->`);
+  assert.equal(folded[0].content, huge);
+  assert.equal(folded[0].chars, huge.length);
+  assert.equal(text.includes(huge), false);
+  assert.equal(text.includes(folded[0].placeholder), true);
+});
+
+test('foldedEntriesToPanelElements builds one collapsed panel per entry', () => {
+  const { folded } = normalizeMarkdownForCard(
+    'x'.repeat(FEISHU_CARD_V2_PROFILE.max_block_markdown + 5),
+    { profile: FEISHU_CARD_V2_PROFILE },
+  );
+  const panels = foldedEntriesToPanelElements(folded);
+  assert.equal(panels.length, 1);
+  assert.equal(panels[0].tag, 'collapsible_panel');
+  assert.equal(panels[0].expanded, false);
+  assert.equal(panels[0].header.title.content.includes(String(folded[0].chars)), true);
+  assert.deepEqual(panels[0].elements, [
+    { tag: 'markdown', content: folded[0].content },
+  ]);
+});
+
+test('never blocks: malformed markdown returns text + warnings without throwing', () => {
+  const inputs = [
+    'unclosed fence ```js',
+    'a | b\n- not a table',
+    'pipe || alone',
+    'crlf\r\nline\r\n',
+    'control\u0001char',
+    '',
+    '   ',
+  ];
+  for (const input of inputs) {
+    const result = normalizeMarkdownForCard(input, {
+      profile: FEISHU_CARD_V2_PROFILE,
+    });
+    assert.equal(typeof result.text, 'string');
+    assert.ok(Array.isArray(result.warnings));
+    assert.ok(Array.isArray(result.folded));
+  }
+});
+
+test('warnings are deduped per code with bounded counts', () => {
+  const many = Array.from({ length: 50 }, (_, i) =>
+    '`https://example.com/' + i + '`',
+  ).join('\n');
+  const { warnings } = normalizeMarkdownForCard(many, {
+    profile: FEISHU_CARD_V2_PROFILE,
+  });
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].code, 'BACKTICKED_URL');
+  assert.ok(warnings[0].count <= 50);
+});
+
+test('empty input yields empty text and zero warnings', () => {
+  const result = normalizeMarkdownForCard('', {
+    profile: FEISHU_CARD_V2_PROFILE,
+  });
+  assert.equal(result.text, '');
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(result.folded, []);
+});
+
+// ── Codex Round 1 regression tests (moved from the frozen-scope test file) ──
+
+test('P2-2: interleaved WIDE/MALFORMED counts are attributed correctly', () => {
+  const text =
+    '| a | b | c | d | e | f |\n| --- |\n| x |\n\n' +
+    '| a | b | c | d | e | f |\n| --- |\n| x |\n';
+  const { warnings } = normalizeMarkdownForCard(text, {
+    profile: FEISHU_CARD_V2_PROFILE,
+  });
+  const wide = warnings.find((w) => w.code === 'WIDE_TABLE_DEGRADED');
+  const malformed = warnings.find((w) => w.code === 'MALFORMED_TABLE');
+  assert.ok(wide, 'WIDE_TABLE_DEGRADED present');
+  assert.ok(malformed, 'MALFORMED_TABLE present');
+  assert.equal(wide.count, 2, 'WIDE count = 2 (two wide tables)');
+  assert.equal(malformed.count, 2, 'MALFORMED count = 2 (two malformed rows)');
+});

@@ -466,16 +466,28 @@ test('BLOCK-4: 4 concurrent child processes, 4 different keys, cap 1 -> exactly 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-burst-race-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const feedPath = path.join(dir, 'feed.json');
-  const script = fileURLToPath(new URL('./fixtures/child-decide.mjs', import.meta.url));
   const outcomeFile = path.join(dir, 'outcomes.jsonl');
+  // Inline child script (BLOCK-1: no new fixture files outside the contract
+  // write scope) — written inside tmpDir(t), decides ONE reservation, appends
+  // the outcome to the shared JSONL.
+  const childScript = path.join(dir, 'child-decide.mjs');
+  fs.writeFileSync(
+    childScript,
+    `import fs from 'node:fs';
+import { createFeedDedup } from ${JSON.stringify(path.join('file://', path.resolve('src/feed-dedup.mjs')))};
+const [feedPath, dedupKey, outcomeFile] = process.argv.slice(2);
+const guard = createFeedDedup({ filePath: feedPath, burstCapPerWindow: 1, now: () => new Date('2026-12-18T00:00:00.000Z').toISOString() });
+fs.appendFileSync(outcomeFile, JSON.stringify({ dedupKey, action: guard.decide({ chatId: 'oc_race_chat', dedupKey, priority: 'normal', urgency: 'normal', subjectId: null, eventType: null, at: new Date('2026-12-18T00:00:00.000Z').toISOString() }).action }) + '\\n', 'utf8');
+`,
+    'utf8',
+  );
   const children = [];
   for (let i = 0; i < 4; i += 1) {
     children.push(
       spawn(process.execPath, [
-        script,
+        childScript,
         feedPath,
         `key-${i}`,
-        String(Math.floor(Math.random() * 1_000_000)),
         outcomeFile,
       ]),
     );

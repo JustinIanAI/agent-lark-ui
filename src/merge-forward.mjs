@@ -231,113 +231,108 @@ export async function expandMergeForward({
     };
   }
 
-  const rootItems = sortByCreateTime(
-    (extractItems(response) ?? []).map(normalizeMessageItem).filter(Boolean),
-  );
+  const rootItems = (extractItems(response) ?? [])
+    .map(normalizeMessageItem)
+    .filter(Boolean);
   if (rootItems.length === 0) {
     return { ok: false, text: fallbackText('no expandable children'), messageIds: [] };
   }
 
-  // id -> normalized item; parent id -> child items (upper_message_id tree).
+  // Build the upper_message_id tree FIRST on the UNSORTED array so a parent
+  // that appears after its children in create_time still owns them; each
+  // parent's children are sorted chronologically only at traversal time.
+  // Pass 1 over the UNSORTED array: index every item. Parent-child edges are
+  // read off upper_message_id, so a parent that appears AFTER its children
+  // in create_time still owns them (the sort happens later, per parent).
   const byId = new Map();
+  for (const item of rootItems) byId.set(item.message_id, item);
+
+  // Pass 2: attach children to their parent. The root container's direct
+  // children, self-parented items and items whose parent is absent from the
+  // response hang off the root (depth 1) so nothing is silently dropped.
   const childrenOf = new Map();
   for (const item of rootItems) {
-    byId.set(item.message_id, item);
-    if (!item.upper_message_id || item.upper_message_id === rootId || item.upper_message_id === item.message_id) {
-      const siblings = childrenOf.get(rootId) ?? [];
-      siblings.push(item);
-      childrenOf.set(rootId, siblings);
-      continue;
-    }
-    if (!byId.has(item.upper_message_id) && !childrenOf.has(item.upper_message_id)) {
-      // Parent not (yet) present: attach to root as a depth-1 fallback so
-      // orphans are never silently dropped.
-      const siblings = childrenOf.get(rootId) ?? [];
-      siblings.push(item);
-      childrenOf.set(rootId, siblings);
-      continue;
-    }
-    const siblings = childrenOf.get(item.upper_message_id) ?? [];
+    if (item.message_id === rootId) continue; // root is never its own child
+    const parentId =
+      item.upper_message_id && byId.has(item.upper_message_id) && item.upper_message_id !== item.message_id
+        ? item.upper_message_id
+        : rootId;
+    const siblings = childrenOf.get(parentId) ?? [];
     siblings.push(item);
-    childrenOf.set(item.upper_message_id, siblings);
+    childrenOf.set(parentId, siblings);
   }
 
   const leaves = [];
-  // Containers whose subtree was NOT returned by the root call and still
-  // needs one im.message.get hop. Claimed (visited) at expansion time.
-  const fetchQueue = [];
-  const enqueued = new Set();
+  // Containers already fetched (claimed at fetch time, never before) so a
+  // cyclic or repeated API response can never loop.
   const fetched = new Set([rootId]);
-  // Ancestor chain guard: terminates upper_message_id cycles.
+  // Leaf messages discovered (containers never count): drives the honest
+  // "shown/total" header and truncation footer.
   let totalDiscovered = 0;
 
-  // Iterative DFS from the root carrying the real depth (root = 0).
-  const stack = [{ id: rootId, depth: 0, ancestors: new Set([rootId]) }];
-  while (stack.length > 0) {
-    const node = stack.pop();
+  /**
+   * Chronological pre-order traversal via an explicit FIFO queue: when a
+   * node is reached its whole subtree is processed (in time order) before
+   * the next sibling, so nested siblings and maxMessages-capped selection
+   * preserve exact chronological order. Containers whose subtree the API did
+   * not return are fetched inline, strictly within maxDepth, merged into
+   * the same tree, and their children re-enter the queue in time order.
+   */
+  const queue = [{ id: rootId, depth: 0, ancestors: new Set([rootId]) }];
+  while (queue.length > 0 && leaves.length < maxMessages) {
+    const node = queue.shift();
+    if (
+      node.id !== rootId &&
+      !fetched.has(node.id) &&
+      byId.get(node.id)?.message_type === 'merge_forward' &&
+      (childrenOf.get(node.id) ?? []).length === 0 &&
+      node.depth < maxDepth
+    ) {
+      // Subtree missing from the response: fetch it now, at expansion time.
+      fetched.add(node.id);
+      let childResponse;
+      try {
+        childResponse = await withDeadline(
+          Promise.resolve(getMessage(node.id)),
+          remainingMs(),
+        );
+      } catch {
+        continue; // a failing nested container is skipped, never fatal
+      }
+      if (!isApiSuccess(childResponse)) continue;
+      for (const item of (extractItems(childResponse) ?? [])
+        .map(normalizeMessageItem)
+        .filter(Boolean)) {
+        if (byId.has(item.message_id)) continue;
+        byId.set(item.message_id, item);
+        const parentId = item.upper_message_id || node.id;
+        const siblings = childrenOf.get(parentId) ?? [];
+        siblings.push(item);
+        childrenOf.set(parentId, siblings);
+      }
+    }
+
     const children = sortByCreateTime(childrenOf.get(node.id) ?? []);
     for (const child of children) {
       if (node.ancestors.has(child.message_id)) continue; // cycle guard
       const depth = node.depth + 1;
       if (depth > maxDepth) {
-        totalDiscovered += 1; // beyond the depth bound; counted, not shown
+        if (child.message_type !== 'merge_forward') {
+          totalDiscovered += 1; // beyond the depth bound; leaf, counted not shown
+        }
+        continue; // never expand children beyond maxDepth, on any path
+      }
+      if (child.message_type === 'merge_forward') {
+        // Containers never count toward maxMessages/counters; enqueue so
+        // their subtree is processed (and fetched if missing) in order.
+        const ancestors = new Set(node.ancestors);
+        ancestors.add(child.message_id);
+        queue.push({ id: child.message_id, depth, ancestors });
         continue;
       }
       totalDiscovered += 1;
-      if (child.message_type === 'merge_forward') {
-        const grandchildren = childrenOf.get(child.message_id) ?? [];
-        if (grandchildren.length > 0) {
-          // The flat response already carries this subtree: descend without
-          // any extra API call.
-          const ancestors = new Set(node.ancestors);
-          ancestors.add(child.message_id);
-          stack.push({ id: child.message_id, depth, ancestors });
-          continue;
-        }
-        // Subtree missing from the response: fetch it, but only while the
-        // children would still be within the depth bound.
-        if (depth < maxDepth && !enqueued.has(child.message_id)) {
-          enqueued.add(child.message_id);
-          fetchQueue.push({ id: child.message_id, depth });
-        }
-        continue;
-      }
       if (leaves.length < maxMessages) {
         leaves.push({ message: child, depth });
-      }
-    }
-    if (leaves.length >= maxMessages && fetchQueue.length === 0) break;
-  }
-
-  // Expand containers whose subtree the API did not return. Mark visited at
-  // expansion time (never at enqueue time) so depth 2+ keeps expanding.
-  while (fetchQueue.length > 0 && leaves.length < maxMessages) {
-    const task = fetchQueue.shift();
-    if (fetched.has(task.id)) continue;
-    fetched.add(task.id);
-    let childResponse;
-    try {
-      childResponse = await withDeadline(
-        Promise.resolve(getMessage(task.id)),
-        remainingMs(),
-      );
-    } catch {
-      continue; // a failing nested container is skipped, never fatal
-    }
-    if (!isApiSuccess(childResponse)) continue;
-    const childItems = sortByCreateTime(
-      (extractItems(childResponse) ?? []).map(normalizeMessageItem).filter(Boolean),
-    );
-    for (const item of childItems) {
-      if (byId.has(item.message_id)) continue;
-      byId.set(item.message_id, item);
-      const parentId = item.upper_message_id || task.id;
-      const siblings = childrenOf.get(parentId) ?? [];
-      siblings.push(item);
-      childrenOf.set(parentId, siblings);
-      totalDiscovered += 1;
-      if (item.message_type !== 'merge_forward' && leaves.length < maxMessages) {
-        leaves.push({ message: item, depth: task.depth + 1 });
       }
     }
   }
@@ -431,14 +426,25 @@ function buildTranscript(leaves, { maxItemChars, maxTotalChars, maxMessages, tot
     parts.push(`${label}: ${body}`);
   }
 
+  // Strict final bound: the delivered string never exceeds maxTotalChars,
+  // on every branch, even when the budget cannot hold the footer itself
+  // (budgets 1..5: no footer is appended, the safe prefix alone ships).
   let text = parts.join('\n');
-  if (shown < total) {
-    text = `${text}\n…（已截断：共 ${total} 条，仅展示前 ${shown} 条）`;
-  }
-  // Strict final bound: the truncation footer itself counts against the
-  // budget, on every branch, so the delivered string never exceeds it.
   if (text.length > maxTotalChars) {
-    text = `${safeSlice(text, maxTotalChars - TRUNCATION_FOOTER.length)}${TRUNCATION_FOOTER}`;
+    const body = safeSlice(text, Math.max(0, maxTotalChars - TRUNCATION_FOOTER.length));
+    text = body.length + TRUNCATION_FOOTER.length <= maxTotalChars
+      ? `${body}${TRUNCATION_FOOTER}`
+      : body;
+  } else if (shown < total) {
+    const footer = `\n…（已截断：共 ${total} 条，仅展示前 ${shown} 条）`;
+    if (text.length + footer.length <= maxTotalChars) {
+      text = `${text}${footer}`;
+    } else {
+      const body = safeSlice(text, Math.max(0, maxTotalChars - TRUNCATION_FOOTER.length));
+      text = body.length + TRUNCATION_FOOTER.length <= maxTotalChars
+        ? `${body}${TRUNCATION_FOOTER}`
+        : body;
+    }
   }
   return text;
 }

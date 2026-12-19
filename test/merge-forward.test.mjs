@@ -745,6 +745,245 @@ test('defaults are the documented safe bounds', () => {
   assert.equal(DEFAULT_MERGE_FORWARD_TIMEOUT_MS, 10_000);
 });
 
+test('Round 2 P1: a parent appearing AFTER its children keeps depth semantics', async () => {
+  // root → A(leaf, t1) / B(container, t100) → E(leaf, t2, upper=B). Sorted
+  // by time, E would precede B; the tree must be built FIRST on the
+  // unsorted array so E stays at depth 2 and maxDepth 1 hides it.
+  const items = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
+    }),
+    apiItem({ id: 'om_A', content: { text: 'A leaf' }, upper: 'om_root', createTime: 1700000001 }),
+    apiItem({
+      id: 'om_E',
+      content: { text: 'E leaf' },
+      upper: 'om_B',
+      createTime: 1700000002,
+    }),
+    apiItem({
+      id: 'om_B',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_root',
+      createTime: 1700000100,
+    }),
+  ];
+  const getMessage = async () => apiResponse(items);
+
+  const result = await expandMergeForward({
+    message: mergeForwardEvent().message,
+    getMessage,
+    maxDepth: 1,
+  });
+
+  assert.equal(result.ok, true);
+  assert.match(result.text, /A leaf/);
+  assert.doesNotMatch(result.text, /E leaf/, 'depth-2 leaf must be hidden by maxDepth 1');
+});
+
+test('Round 2 P1: nested sibling containers keep chronological order (pre-order)', async () => {
+  // root → A(t1), B(t2)→B1(t3), C(t4)→C1(t5). Chronological pre-order must
+  // emit A, B1, C1 — the LIFO reversal bug emitted A, C1, B1.
+  const items = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
+    }),
+    apiItem({ id: 'om_A', content: { text: 'A leaf' }, upper: 'om_root', createTime: 1700000001 }),
+    apiItem({
+      id: 'om_B',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_root',
+      createTime: 1700000002,
+    }),
+    apiItem({ id: 'om_B1', content: { text: 'B1 leaf' }, upper: 'om_B', createTime: 1700000003 }),
+    apiItem({
+      id: 'om_C',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_root',
+      createTime: 1700000004,
+    }),
+    apiItem({ id: 'om_C1', content: { text: 'C1 leaf' }, upper: 'om_C', createTime: 1700000005 }),
+  ];
+  const getMessage = async () => apiResponse(items);
+
+  const result = await expandMergeForward({
+    message: mergeForwardEvent().message,
+    getMessage,
+  });
+
+  assert.equal(result.ok, true);
+  const order = result.messageIds;
+  assert.deepEqual(order, ['om_A', 'om_B1', 'om_C1']);
+});
+
+test('Round 2 P1: maxMessages capping keeps the EARLIEST messages in order', async () => {
+  const items = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
+    }),
+    apiItem({ id: 'om_A', content: { text: 'A leaf' }, upper: 'om_root', createTime: 1700000001 }),
+    apiItem({
+      id: 'om_B',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_root',
+      createTime: 1700000002,
+    }),
+    apiItem({ id: 'om_B1', content: { text: 'B1 leaf' }, upper: 'om_B', createTime: 1700000003 }),
+    apiItem({
+      id: 'om_C',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_root',
+      createTime: 1700000004,
+    }),
+    apiItem({ id: 'om_C1', content: { text: 'C1 leaf' }, upper: 'om_C', createTime: 1700000005 }),
+  ];
+  const getMessage = async () => apiResponse(items);
+
+  const result = await expandMergeForward({
+    message: mergeForwardEvent().message,
+    getMessage,
+    maxMessages: 2,
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.messageIds, ['om_A', 'om_B1'], 'earliest messages win the cap');
+});
+
+test('Round 2 P1: fetch-path containers expand by real depth inside maxDepth', async () => {
+  // maxDepth 2: root response carries A(leaf) + B(container); fetching B
+  // yields C(container) → E(leaf). E's real depth is 3, so maxDepth 2 must
+  // hide it, and C must not be fetched further.
+  const rootItems = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
+    }),
+    apiItem({ id: 'om_A', content: { text: 'A leaf' }, upper: 'om_root', createTime: 1700000001 }),
+    apiItem({
+      id: 'om_B',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_root',
+      createTime: 1700000002,
+    }),
+  ];
+  const bItems = [
+    apiItem({
+      id: 'om_B',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000002,
+    }),
+    apiItem({
+      id: 'om_C',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_B',
+      createTime: 1700000003,
+    }),
+    apiItem({ id: 'om_E', content: { text: 'E leaf' }, upper: 'om_C', createTime: 1700000004 }),
+  ];
+  const calls = [];
+  const getMessage = async (messageId) => {
+    calls.push(messageId);
+    if (messageId === 'om_root') return apiResponse(rootItems);
+    if (messageId === 'om_B') return apiResponse(bItems);
+    return apiResponse([]);
+  };
+
+  const result = await expandMergeForward({
+    message: mergeForwardEvent().message,
+    getMessage,
+    maxDepth: 2,
+  });
+
+  assert.equal(result.ok, true);
+  assert.doesNotMatch(result.text, /E leaf/, 'real depth 3 must be hidden by maxDepth 2');
+  assert.deepEqual(calls, ['om_root', 'om_B'], 'each container fetched exactly once');
+});
+
+test('Round 2 P2: containers never count toward maxMessages or the truncation counter', async () => {
+  // root → B(container) → C(leaf): one real leaf message. The header must
+  // read "1 条" with NO truncation footer — containers are not messages.
+  const items = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
+    }),
+    apiItem({
+      id: 'om_B',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_root',
+      createTime: 1700000002,
+    }),
+    apiItem({ id: 'om_C', content: { text: 'C leaf' }, upper: 'om_B', createTime: 1700000003 }),
+  ];
+  const getMessage = async () => apiResponse(items);
+
+  const result = await expandMergeForward({
+    message: mergeForwardEvent().message,
+    getMessage,
+  });
+
+  assert.equal(result.ok, true);
+  assert.match(result.text, /\[合并转发聊天记录 · 1 条\]/);
+  assert.doesNotMatch(result.text, /已截断/, 'no truncation when nothing was capped');
+});
+
+test('Round 2 P2: tiny maxTotalChars 1..5 never exceeds the bound', async () => {
+  for (const budget of [1, 2, 3, 4, 5, 6]) {
+    const items = [
+      apiItem({
+        id: 'om_root',
+        msgType: 'merge_forward',
+        content: {},
+        createTime: 1700000000,
+      }),
+      apiItem({
+        id: 'om_c1',
+        content: { text: 'abcdefghij' },
+        upper: 'om_root',
+        createTime: 1700000001,
+      }),
+    ];
+    const getMessage = async () => apiResponse(items);
+
+    const result = await expandMergeForward({
+      message: mergeForwardEvent().message,
+      getMessage,
+      maxTotalChars: budget,
+    });
+
+    assert.equal(
+      result.ok,
+      true,
+      `budget ${budget} must still expand (leaf present)`,
+    );
+    assert.ok(
+      result.text.length <= budget,
+      `final length must never exceed maxTotalChars=${budget} (got ${result.text.length})`,
+    );
+  }
+});
+
 // --- Bridge integration tests --------------------------------------------
 
 function makeFetch() {

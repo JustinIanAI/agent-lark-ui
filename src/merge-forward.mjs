@@ -271,71 +271,86 @@ export async function expandMergeForward({
   let totalDiscovered = 0;
 
   /**
-   * Chronological pre-order traversal via an explicit FIFO queue: when a
-   * node is reached its whole subtree is processed (in time order) before
-   * the next sibling, so nested siblings and maxMessages-capped selection
-   * preserve exact chronological order. Containers whose subtree the API did
-   * not return are fetched inline, strictly within maxDepth, merged into
-   * the same tree, and their children re-enter the queue in time order.
+   * True recursive chronological pre-order DFS via an explicit stack: when a
+   * node is visited, its children are pushed in REVERSE time order, so the
+   * next pop is the earliest child — and a container child is expanded (its
+   * whole subtree emitted) before the following sibling is ever visited.
+   * Visiting [A, ContainerB, C] therefore emits [A, B1, C], never [A, C, B1].
+   * Containers whose subtree the API did not return are fetched inline,
+   * strictly within maxDepth, merged into the same tree, and their children
+   * re-enter the stack in time order.
    */
-  const queue = [{ id: rootId, depth: 0, ancestors: new Set([rootId]) }];
-  while (queue.length > 0 && leaves.length < maxMessages) {
-    const node = queue.shift();
+  /**
+   * True recursive chronological pre-order DFS. Visiting a node emits its
+   * children in time order; a container child is expanded (its whole subtree
+   * emitted) IMMEDIATELY, before the next sibling — so visiting
+   * [A, ContainerB, C] yields [A, B1, C], never [A, C, B1]. Depth is real,
+   * maxDepth is enforced on every path, and containers whose subtree the API
+   * did not return are fetched inline (claimed at fetch time) and merged.
+   */
+  const truncated = { value: false }; // set when a leaf is dropped by the cap
+  const visit = async (nodeId, depth, ancestors) => {
     if (
-      node.id !== rootId &&
-      !fetched.has(node.id) &&
-      byId.get(node.id)?.message_type === 'merge_forward' &&
-      (childrenOf.get(node.id) ?? []).length === 0 &&
-      node.depth < maxDepth
+      depth > 0 &&
+      !fetched.has(nodeId) &&
+      byId.get(nodeId)?.message_type === 'merge_forward' &&
+      (childrenOf.get(nodeId) ?? []).length === 0 &&
+      depth < maxDepth
     ) {
       // Subtree missing from the response: fetch it now, at expansion time.
-      fetched.add(node.id);
+      fetched.add(nodeId);
       let childResponse;
       try {
         childResponse = await withDeadline(
-          Promise.resolve(getMessage(node.id)),
+          Promise.resolve(getMessage(nodeId)),
           remainingMs(),
         );
       } catch {
-        continue; // a failing nested container is skipped, never fatal
+        return; // a failing nested container is skipped, never fatal
       }
-      if (!isApiSuccess(childResponse)) continue;
+      if (!isApiSuccess(childResponse)) return;
       for (const item of (extractItems(childResponse) ?? [])
         .map(normalizeMessageItem)
         .filter(Boolean)) {
         if (byId.has(item.message_id)) continue;
         byId.set(item.message_id, item);
-        const parentId = item.upper_message_id || node.id;
+        const parentId = item.upper_message_id || nodeId;
         const siblings = childrenOf.get(parentId) ?? [];
         siblings.push(item);
         childrenOf.set(parentId, siblings);
       }
     }
 
-    const children = sortByCreateTime(childrenOf.get(node.id) ?? []);
+    const children = sortByCreateTime(childrenOf.get(nodeId) ?? []);
     for (const child of children) {
-      if (node.ancestors.has(child.message_id)) continue; // cycle guard
-      const depth = node.depth + 1;
-      if (depth > maxDepth) {
+      if (ancestors.has(child.message_id)) continue; // cycle guard
+      const childDepth = depth + 1;
+      if (childDepth > maxDepth) {
         if (child.message_type !== 'merge_forward') {
           totalDiscovered += 1; // beyond the depth bound; leaf, counted not shown
         }
         continue; // never expand children beyond maxDepth, on any path
       }
       if (child.message_type === 'merge_forward') {
-        // Containers never count toward maxMessages/counters; enqueue so
-        // their subtree is processed (and fetched if missing) in order.
-        const ancestors = new Set(node.ancestors);
-        ancestors.add(child.message_id);
-        queue.push({ id: child.message_id, depth, ancestors });
+        // Containers never count toward maxMessages/counters; expand the
+        // subtree immediately, before the next sibling. When the cap is
+        // already full, still walk the subtree so its leaves are counted
+        // and the truncation footer stays honest.
+        const childAncestors = new Set(ancestors);
+        childAncestors.add(child.message_id);
+        await visit(child.message_id, childDepth, childAncestors);
         continue;
       }
       totalDiscovered += 1;
       if (leaves.length < maxMessages) {
-        leaves.push({ message: child, depth });
+        leaves.push({ message: child, depth: childDepth });
+      } else {
+        truncated.value = true; // a leaf was dropped by the cap
       }
     }
-  }
+  };
+
+  await visit(rootId, 0, new Set([rootId]));
 
   if (leaves.length === 0) {
     return { ok: false, text: fallbackText('no expandable children'), messageIds: [] };
@@ -348,6 +363,7 @@ export async function expandMergeForward({
       maxTotalChars,
       maxMessages,
       total: totalDiscovered,
+      truncated: truncated.value,
     }),
     messageIds: leaves.map((l) => l.message.message_id),
   };
@@ -402,9 +418,12 @@ export function formatMergeForwardTranscript(leaves, options = {}) {
   return buildTranscript(leaves, { maxItemChars, maxTotalChars, maxMessages });
 }
 
-function buildTranscript(leaves, { maxItemChars, maxTotalChars, maxMessages, total = leaves.length }) {
+function buildTranscript(leaves, { maxItemChars, maxTotalChars, maxMessages, total = leaves.length, truncated = false }) {
   const shown = Math.min(leaves.length, maxMessages);
-  const header = shown < total
+  // The truncation footer is shown whenever leaves were actually dropped —
+  // by the message cap (truncated) or by the total budget (shown < total).
+  const footerShown = truncated || shown < total;
+  const header = footerShown
     ? `${MERGE_FORWARD_HEADER_PREFIX} · ${shown}/${total} 条]`
     : `${MERGE_FORWARD_HEADER_PREFIX} · ${shown} 条]`;
 
@@ -435,7 +454,7 @@ function buildTranscript(leaves, { maxItemChars, maxTotalChars, maxMessages, tot
     text = body.length + TRUNCATION_FOOTER.length <= maxTotalChars
       ? `${body}${TRUNCATION_FOOTER}`
       : body;
-  } else if (shown < total) {
+  } else if (footerShown) {
     const footer = `\n…（已截断：共 ${total} 条，仅展示前 ${shown} 条）`;
     if (text.length + footer.length <= maxTotalChars) {
       text = `${text}${footer}`;

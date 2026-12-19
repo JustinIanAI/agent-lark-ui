@@ -862,6 +862,140 @@ test('Round 2 P1: maxMessages capping keeps the EARLIEST messages in order', asy
   assert.deepEqual(result.messageIds, ['om_A', 'om_B1'], 'earliest messages win the cap');
 });
 
+test('Round 3 P1: true recursive pre-order DFS — ContainerB expands before C', async () => {
+  // Visiting [A, ContainerB, C]: pre-order DFS must expand ContainerB's
+  // subtree (B1) IMMEDIATELY before visiting C, so output order is
+  // [A, B1, C] — BFS/FIFO would emit [A, C, B1].
+  const items = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
+    }),
+    apiItem({ id: 'om_A', content: { text: 'A leaf' }, upper: 'om_root', createTime: 1700000001 }),
+    apiItem({
+      id: 'om_B',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_root',
+      createTime: 1700000002,
+    }),
+    apiItem({ id: 'om_B1', content: { text: 'B1 leaf' }, upper: 'om_B', createTime: 1700000003 }),
+    apiItem({ id: 'om_C', content: { text: 'C leaf' }, upper: 'om_root', createTime: 1700000004 }),
+  ];
+  const getMessage = async () => apiResponse(items);
+
+  const result = await expandMergeForward({
+    message: mergeForwardEvent().message,
+    getMessage,
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.messageIds, ['om_A', 'om_B1', 'om_C'], 'pre-order: B1 before C');
+});
+
+test('Round 3 P1: maxMessages=2 on [A, ContainerB(B1), C] selects [A, B1], never [A, C, B1]', async () => {
+  const items = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
+    }),
+    apiItem({ id: 'om_A', content: { text: 'A leaf' }, upper: 'om_root', createTime: 1700000001 }),
+    apiItem({
+      id: 'om_B',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_root',
+      createTime: 1700000002,
+    }),
+    apiItem({ id: 'om_B1', content: { text: 'B1 leaf' }, upper: 'om_B', createTime: 1700000003 }),
+    apiItem({ id: 'om_C', content: { text: 'C leaf' }, upper: 'om_root', createTime: 1700000004 }),
+  ];
+  const getMessage = async () => apiResponse(items);
+
+  const result = await expandMergeForward({
+    message: mergeForwardEvent().message,
+    getMessage,
+    maxMessages: 2,
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.messageIds, ['om_A', 'om_B1'], 'cap must select A then B1');
+  assert.doesNotMatch(result.text, /C leaf/);
+});
+
+test('Round 3 P2: truncation footer appears when more leaves are dropped after the cap', async () => {
+  // 3 leaves with maxMessages 2: the third leaf (C) is dropped, so the
+  // truncation footer MUST appear even though leaves.length === maxMessages.
+  const items = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
+    }),
+    apiItem({ id: 'om_A', content: { text: 'A leaf' }, upper: 'om_root', createTime: 1700000001 }),
+    apiItem({
+      id: 'om_B',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_root',
+      createTime: 1700000002,
+    }),
+    apiItem({ id: 'om_B1', content: { text: 'B1 leaf' }, upper: 'om_B', createTime: 1700000003 }),
+    apiItem({ id: 'om_C', content: { text: 'C leaf' }, upper: 'om_root', createTime: 1700000004 }),
+  ];
+  const getMessage = async () => apiResponse(items);
+
+  const result = await expandMergeForward({
+    message: mergeForwardEvent().message,
+    getMessage,
+    maxMessages: 2,
+  });
+
+  assert.equal(result.ok, true);
+  assert.match(result.text, /已截断/, 'footer must not be omitted when leaves were dropped');
+  assert.match(result.text, /共 3 条/);
+});
+
+test('Round 3 P2: truncation footer counts leaves inside unvisited containers at cap', async () => {
+  // maxMessages 2, but ContainerB holds TWO leaves (B1, B2): after the cap
+  // is reached at B1, B2 is still dropped, so the footer must report 3 total.
+  const items = [
+    apiItem({
+      id: 'om_root',
+      msgType: 'merge_forward',
+      content: {},
+      createTime: 1700000000,
+    }),
+    apiItem({ id: 'om_A', content: { text: 'A leaf' }, upper: 'om_root', createTime: 1700000001 }),
+    apiItem({
+      id: 'om_B',
+      msgType: 'merge_forward',
+      content: {},
+      upper: 'om_root',
+      createTime: 1700000002,
+    }),
+    apiItem({ id: 'om_B1', content: { text: 'B1 leaf' }, upper: 'om_B', createTime: 1700000003 }),
+    apiItem({ id: 'om_B2', content: { text: 'B2 leaf' }, upper: 'om_B', createTime: 1700000004 }),
+  ];
+  const getMessage = async () => apiResponse(items);
+
+  const result = await expandMergeForward({
+    message: mergeForwardEvent().message,
+    getMessage,
+    maxMessages: 2,
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.messageIds, ['om_A', 'om_B1']);
+  assert.match(result.text, /已截断/, 'B2 was dropped; the footer must appear');
+  assert.match(result.text, /共 3 条/);
+});
+
 test('Round 2 P1: fetch-path containers expand by real depth inside maxDepth', async () => {
   // maxDepth 2: root response carries A(leaf) + B(container); fetching B
   // yields C(container) → E(leaf). E's real depth is 3, so maxDepth 2 must

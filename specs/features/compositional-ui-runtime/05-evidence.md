@@ -245,3 +245,4 @@ The PR body records the exact `04-contract.md` raw SHA-256 from §6's
 final run. Phase 0 claims no Gate 1/Gate 2 approval and no implementation.
 
 
+

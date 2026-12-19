@@ -154,6 +154,22 @@ function issue(code, path, message) {
   return { code, path, message };
 }
 
+/**
+ * R3 P1-3: a safe default header/config envelope reserved for callers that
+ * add a real header AFTER the guarded render (external-template.mjs). It is
+ * deliberately non-trivial (~150–250 bytes) so the degrade ladder reserves
+ * the same envelope bytes a real header would cost.
+ */
+function defaultHeaderEnvelope() {
+  return {
+    title: {
+      tag: 'plain_text',
+      content: 'Template card',
+    },
+    template: 'blue',
+  };
+}
+
 function checkString(errors, value, path, { max, allowEmpty = false } = {}) {
   if (typeof value !== 'string') {
     errors.push(issue('INVALID_TYPE', path, 'must be a string'));
@@ -1084,7 +1100,7 @@ function substituteFoldedNested(element, folded) {
  * contract, self-validating input blocks fail-closed.
  *
  * @param {unknown} blocks
- * @param {{profile?: object, applyBudgetGuard?: boolean, warnings?: object[], folded?: object[]}} [options]
+ * @param {{profile?: object, applyBudgetGuard?: boolean, warnings?: object[], folded?: object[], header?: object|null, config?: object|null}} [options]
  * @returns {{elements: object[], warnings: object[]}}
  */
 export function renderBlocksToElementsGuarded(blocks, options = {}) {
@@ -1093,6 +1109,8 @@ export function renderBlocksToElementsGuarded(blocks, options = {}) {
     applyBudgetGuard = true,
     warnings = [],
     folded = [],
+    header = null,
+    config = null,
   } = options;
 
   // R2 P2-7: self-validate input blocks fail-closed before rendering.
@@ -1107,8 +1125,16 @@ export function renderBlocksToElementsGuarded(blocks, options = {}) {
   // Render blocks into elements
   const elements = renderBlocks(blocks, 0, { profile, warnings });
 
-  // Build card wrapper (budget guard measures the real card shape)
-  const card = { schema: '2.0', config: {}, header: {}, body: { elements } };
+  // Build card wrapper (budget guard measures the real card shape). R3 P1-3:
+  // when the caller supplies the real header/config (external-template does),
+  // guard against that envelope; otherwise reserve a safe default header/config
+  // envelope so a caller-added header never silently overflows the budget.
+  const card = {
+    schema: '2.0',
+    config: isPlainObject(config) ? structuredClone(config) : { wide_screen_mode: true },
+    header: isPlainObject(header) ? structuredClone(header) : defaultHeaderEnvelope(),
+    body: { elements },
+  };
 
   // Normalize + fold oversized markdown blocks (only when not pre-folded).
   // R2 P2-5: descends into nested passive markdown inside collapsible_panel
@@ -1170,9 +1196,14 @@ export function renderBlocksToElementsGuarded(blocks, options = {}) {
       card.body.elements = degraded.card.body.elements;
       for (const w of degraded.warnings) warnings.push(w);
     }
-    // R2 P1-3: budget warnings propagate — never swallowed.
+    // R3 P2-1: exactly ONE CARD_BUDGET_UNFIT — degradeCardBudget already
+    // emits it when its own re-measure says unfittable; only backfill when
+    // the degrade ladder stayed silent (e.g. interactive-only overflow).
     const measure = measureCardBudget(card, profile);
-    if (measure.over_budget) {
+    const alreadyUnfit = warnings.some(
+      (w) => w.code === 'CARD_BUDGET_UNFIT',
+    );
+    if (measure.over_budget && !alreadyUnfit) {
       warnings.push({
         code: 'CARD_BUDGET_UNFIT',
         message: `card still exceeds the profile budget after degradation (${measure.byte_length} bytes / ${measure.element_count} elements)`,
@@ -1183,7 +1214,7 @@ export function renderBlocksToElementsGuarded(blocks, options = {}) {
     }
   }
 
-  // Frozen 02 3.2 return shape: { elements, warnings }.
+  // Frozen 02 3.2 return shape: { elements, warnings } — no invented keys.
   return { elements: card.body.elements, warnings };
 }
 

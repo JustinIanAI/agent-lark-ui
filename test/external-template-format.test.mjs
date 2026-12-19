@@ -13,6 +13,8 @@ import {
   RESERVED_FIELD_NAMES,
 } from '../src/templates/external-template.mjs';
 import { renderBlocksToElements } from '../src/blocks.mjs';
+import { fitsCardBudget } from '../src/card-budget.mjs';
+import { FEISHU_CARD_V2_PROFILE } from '../src/im-capability.mjs';
 
 export function releaseReadinessDefinition() {
   return {
@@ -1139,4 +1141,69 @@ test('R2-P1-2: two oversized external blocks produce distinct panels with zero c
   assert.equal(panelStr(panels[1]).includes('PB ' + 'B'.repeat(100)), true, 'panel 1 holds block B');
   assert.equal(panelStr(panels[1]).includes('PA ' + 'A'.repeat(100)), false, 'no duplicate A');
   assert.equal(cardStr.includes('<!-- folded:'), false, 'zero literal placeholders');
+});
+
+// ── Codex Round 3 regression tests ──
+
+test('R3-P1-3: two 13,800-char external summaries compile to a card that fits the budget', () => {
+  const raw = {
+    template_schema_version: '1.0',
+    template: 't',
+    version: '1.0',
+    description: 'x',
+    kind: 'approval',
+    title_template: 'T',
+    summary_template: 'S',
+    fields: [
+      { name: 'a', type: 'string', required: true, max_length: 13_800 },
+      { name: 'b', type: 'string', required: true, max_length: 13_800 },
+    ],
+    subject: {},
+    blocks: [
+      { type: 'summary', markdown: 'PA {{a}}' },
+      { type: 'summary', markdown: 'PB {{b}}' },
+    ],
+    minimal_example: { request_id: 'x', source_bot: 'b', a: 'd', b: 'd' },
+  };
+  const t = buildExternalTemplate(raw);
+  const out = t.compile({ request_id: 'r', source_bot: 'b', a: 'A'.repeat(13_800), b: 'B'.repeat(13_800) });
+  assert.equal(out.ok, true, JSON.stringify(out.errors));
+  assert.equal(
+    fitsCardBudget(out.card, FEISHU_CARD_V2_PROFILE),
+    true,
+    'compiled card with real header fits the budget (header-aware measurement)',
+  );
+});
+
+test('R3-P2-2: runtime javascript: review_link is non-blocking — compile ok + warning', () => {
+  const raw = {
+    template_schema_version: '1.0',
+    template: 't',
+    version: '1.0',
+    description: 'x',
+    kind: 'approval',
+    title_template: 'T',
+    summary_template: 'S',
+    fields: [{ name: 'u', type: 'string', required: true, max_length: 200 }],
+    subject: {},
+    blocks: [
+      {
+        type: 'review_bug_matrix',
+        categories: [{ category: 'x', p0: 0, p1: 0, p2: 0 }],
+        review_links: [{ label: 'Link', url: '{{u}}' }],
+      },
+    ],
+    minimal_example: { request_id: 'x', source_bot: 'b', u: 'https://example.com/a' },
+  };
+  const t = buildExternalTemplate(raw);
+  const out = t.compile({ request_id: 'r', source_bot: 'b', u: 'javascript:alert(1)' });
+  assert.equal(out.ok, true, 'non-blocking Strategy B: compilation succeeds');
+  assert.ok(
+    Array.isArray(out.warnings) &&
+      out.warnings.some((w) => w.code === 'UNSAFE_REVIEW_LINK_REJECTED'),
+    'warning propagated with the successful compile',
+  );
+  const elementsStr = JSON.stringify(out.elements);
+  assert.equal(elementsStr.includes('javascript:'), false, 'unsafe URL scrubbed');
+  assert.ok(elementsStr.includes('Link'), 'label preserved');
 });

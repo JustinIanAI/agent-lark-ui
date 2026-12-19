@@ -596,3 +596,66 @@ test('R2-P2-6: guarded single oversized summary is preserved, never folded to �
     'placeholder substituted with the panel',
   );
 });
+
+// ── Codex Round 3 regression tests ──
+
+test('R3-P2-1: guarded API emits exactly one CARD_BUDGET_UNFIT on an unfittable card', () => {
+  const tinyProfile = {
+    ...FEISHU_CARD_V2_PROFILE,
+    card_byte_limit: 500,
+    element_limit: 50,
+  };
+  const blocks = [
+    { type: 'summary', markdown: 'x'.repeat(19_000) },
+    { type: 'summary', markdown: 'y'.repeat(19_000) },
+    {
+      type: 'actions',
+      request: {
+        request_id: 'r',
+        source_bot: 'b',
+        kind: 'approval',
+        title: 'T',
+        summary: 'S',
+        options: [
+          { id: 'approve', label: 'Approve' },
+          { id: 'hold', label: 'Hold' },
+        ],
+        allow_input: false,
+      },
+    },
+  ];
+  const warnings = [];
+  renderBlocksToElementsGuarded(blocks, { profile: tinyProfile, warnings });
+  const unfits = warnings.filter((w) => w.code === 'CARD_BUDGET_UNFIT');
+  assert.equal(
+    unfits.length,
+    1,
+    'exactly one CARD_BUDGET_UNFIT (degrade warnings + re-measure must not duplicate)',
+  );
+});
+
+test('R3-P2-2: guarded API honors header/config envelope budget', () => {
+  // A caller-supplied header must be measured: the guard must reserve the
+  // header/config envelope so the assembled card fits after degradation.
+  const header = {
+    title: { tag: 'plain_text', content: 'A fairly long template title that costs real bytes' },
+    template: 'blue',
+  };
+  const blocks = [
+    { type: 'summary', markdown: 'x'.repeat(19_000) },
+    { type: 'summary', markdown: 'y'.repeat(19_000) },
+  ];
+  const warnings = [];
+  const result = renderBlocksToElementsGuarded(blocks, {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+    header,
+    config: { wide_screen_mode: true },
+  });
+  const card = { schema: '2.0', config: { wide_screen_mode: true }, header, body: { elements: result.elements } };
+  assert.equal(
+    fitsCardBudget(card, FEISHU_CARD_V2_PROFILE),
+    true,
+    'guarded render with caller header fits the budget',
+  );
+});

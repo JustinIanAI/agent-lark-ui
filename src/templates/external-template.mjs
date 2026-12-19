@@ -2572,13 +2572,24 @@ function compileWithPrepared(prepared, input, secrets) {
   // Use the guarded renderer so folded[] entries become real collapsible_panel
   // elements (P1-5 fix: no literal <!-- folded --> placeholder in the card).
   // R2 P1-4: the frozen guarded API returns { elements, warnings }.
+  // R3 P1-3: pass the real header/config envelope so the degrade ladder
+  // measures against the assembled card, not a synthetic envelope-less one.
   let elements;
   let guardedWarnings = [];
+  const headerTitle = truncateText(
+    `[${prepared.name} · ${normalizedRequest.source_bot}] ${normalizedRequest.title}`,
+    MAX_BLOCK_TITLE,
+  );
   try {
     const guarded = renderBlocksToElementsGuarded(normalizedBlocks, {
       profile: FEISHU_CARD_V2_PROFILE,
       folded: externalFolded,
       warnings: guardedWarnings,
+      header: {
+        title: { tag: 'plain_text', content: headerTitle },
+        template: headerTemplateFor(normalizedRequest),
+      },
+      config: { wide_screen_mode: true, update_multi: true },
     });
     elements = guarded.elements;
   } catch {
@@ -2597,27 +2608,16 @@ function compileWithPrepared(prepared, input, secrets) {
       ],
     };
   }
-  // R2 P1-3/P2-6: guarded budget warnings propagate — never swallowed.
-  const guardedWarningErrors = guardedWarnings.map((w) =>
+  // R3 P2-2: Strategy B non-blocking warning policy — guarded warnings
+  // (e.g. a runtime review_links value with a javascript: URL) must NOT
+  // turn compilation into a hard INVALID_TEMPLATE_INPUT error. The
+  // renderer already scrubbed the unsafe URL and preserved the label;
+  // the warnings travel with the successful compile envelope so callers
+  // can surface them alongside the card.
+  const warningEntries = guardedWarnings.map((w) =>
     errorEntry('blocks', w.code, w.message, w.suggestion),
   );
-  if (guardedWarningErrors.length > 0) {
-    return sanitizeEnvelope(
-      {
-        ok: false,
-        code: 'INVALID_TEMPLATE_INPUT',
-        template: prepared.name,
-        missing: [],
-        errors: guardedWarningErrors,
-      },
-      secrets,
-    );
-  }
 
-  const headerTitle = truncateText(
-    `[${prepared.name} · ${normalizedRequest.source_bot}] ${normalizedRequest.title}`,
-    MAX_BLOCK_TITLE,
-  );
   const card = {
     schema: '2.0',
     config: { wide_screen_mode: true, update_multi: true },
@@ -2718,6 +2718,7 @@ function compileWithPrepared(prepared, input, secrets) {
     blocks: safeResult.blocks,
     elements: finalElements,
     card: safeResult.card,
+    warnings: warningEntries,
   };
 }
 

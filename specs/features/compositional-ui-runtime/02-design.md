@@ -226,6 +226,10 @@ review_bug_matrix  table (native when ≤ profile.native_table_max_columns
 
 ### 2.6 `src/table-card.mjs` extension (Slice 1) — safe links + totals (ADR-CU-006)
 
+- Exact signature (Round 2 P2-8 lock): `renderTableElements(tableSpec,
+  { profile, warnings } = {})` — the first parameter is the `tableSpec`
+  (the existing name), NOT `blocks`; the optional last argument is
+  `{ profile, warnings }` (absent = today's behavior, byte-identical).
 - `markdown`-typed cells: match the FULL `[label](url)` span FIRST (any
   scheme inside the parentheses), then run the existing URL discipline
   (`new URL()`, http/https only, ≤ 2000, no
@@ -244,6 +248,42 @@ review_bug_matrix  table (native when ≤ profile.native_table_max_columns
   constants are now read from `FEISHU_CARD_V2_PROFILE` with the same
   values, so behavior is unchanged).
 
+### 2.7 `src/templates/external-template.mjs` extension (Slice 1) — four
+new external block types (ADR-CU-005 external-template lock, Round 2 P1-1)
+
+Real v0.8.0 hardcodes a 5-type allowlist; Slice 1 grows it additively:
+
+- `BLOCK_TYPES` gains the same four names in the same schema order as
+  `src/blocks.mjs` (`metric_row`, `checklist`, `diff_summary`,
+  `review_bug_matrix`); the existing 5 external types, their fields, and
+  their rendering are byte-for-byte unchanged.
+- `BLOCK_ALLOWED_KEYS` gains the four field sets, IDENTICAL to the
+  built-in IR field sets in §2.5 (same bounds, same enums, same
+  fail-closed codes) — external templates get exactly the same validation
+  the built-in IR gets, so a malicious external template cannot smuggle a
+  looser bound past the IR.
+- `actions` stays FORBIDDEN for external templates (external templates
+  never emit decision controls — the compiler generates the action row
+  after compile; this is unchanged by the four new types).
+- `when_field` gating: the four new types support `when_field` exactly
+  like the existing 5 external types (a block renders only when the named
+  top-level field is present and non-empty; absent → the block is
+  skipped, not an error).
+- Nested validation reuses the built-in validators from `src/blocks.mjs`
+  (the external module delegates per-type validation to the IR validators
+  — one implementation, two entry points) — so `metric_row` items, matrix
+  cells, and checklist states are validated by the SAME code that
+  validates them in the built-in path.
+- Compile-path wiring: external `markdown` fields are normalized by
+  `normalizeMarkdownForCard` BEFORE `validateBlocks` sees them (the
+  reachability note in §2.3); the four new types render through the same
+  allowlisted renderers as the built-in path.
+- Test surface: `test/external-template-format.test.mjs` appends acceptance
+  cases — each new type compiles from an external template (fields +
+  `when_field` gating), an unknown external type still fails closed
+  `UNKNOWN_BLOCK_TYPE`, and `actions` in an external block still fails
+  closed `FORBIDDEN_BLOCK_TYPE` (both existing assertions stay green).
+
 ## 3. Integration design
 
 ### 3.1 `src/reply.mjs` (Slice 1)
@@ -255,6 +295,27 @@ result envelope (payload, dry-run result, live result). Delivery is never
 blocked: the normalizer cannot throw on content; only pre-existing
 `UsageError`/`ReplyError` contracts still fail closed. The `warnings[]`
 shape stays `{ code, message, suggestion }` — UX-005 entries add `count`.
+
+**`folded[] → collapsible_panel` wiring (Round 2 P2-5 lock).** The
+reply path consumes the normalizer's `folded[]` entries as follows: after
+`normalizeMarkdownForCard` returns, `buildReplyPayloads` walks `folded[]`
+in order and, for each entry `{ placeholder, content, chars }`, replaces
+the `placeholder` line inside the already-split segment stream with a
+native `collapsible_panel` element (`{ tag: 'collapsible_panel',
+expanded: false, header: { title: { tag: 'plain_text',
+content: '展开 ' + chars + ' 字符' } }, elements: [ one `markdown`
+element carrying `content` ] }`) appended at the position where the
+placeholder segment sat. The placeholder is a Markdown comment, so
+`parseMarkdownSegments` emits it as a plain segment — the wire-up step
+finds each placeholder segment by exact string match and substitutes the
+element in place (order preserved: folded blocks appear where they were,
+not appended at the end). Placeholder-vs-folded ownership is 1:1: every
+`folded[]` entry's `placeholder` string appears exactly once in `text`,
+so the substitution is unambiguous and total. Chunk-span note: a
+placeholder never spans a chunk boundary because the normalizer emits it
+as a single line inside the block it replaced; `folded[]` entries belong
+to the segment that contained their placeholder, so a huge single block
+folds whole even when chunking later splits surrounding paragraphs.
 
 ### 3.2 `src/blocks.mjs` compile path (Slice 1)
 
@@ -269,7 +330,20 @@ normalizes block markdown first, then runs `degradeCardBudget` when
 `applyBudgetGuard` is true, collecting `CARD_BUDGET_*` / UX-005 /
 `UNSAFE_CELL_LINK_REJECTED` warnings into the returned array. Existing
 one-argument callers are untouched; guarded callers (the pr-review compile
-path, external template compile) opt in explicitly.
+path, external template compile) opt in explicitly — the guarded call is
+the ONLY way blocks-path callers reach the guard; the plain one-argument
+`renderBlocksToElements` never guards (frozen signature, frozen behavior).
+
+**`folded[]` on the blocks path**: `renderBlocksToElementsGuarded`
+accepts an optional fourth argument `{ folded = [] }`; when the
+normalizer (run inside the guarded call when block markdown is normalized)
+emits `folded[]` entries, each entry's placeholder inside the rendered
+element stream is replaced by the same `collapsible_panel` element
+construction as §3.1 (shared helper exported from
+`src/markdown-normalize.mjs`: `foldedEntriesToPanelElements(folded)` →
+`collapsible_panel` elements, one per entry, order preserved). The guarded
+caller passes its own `folded` sink through; callers that never fold get
+an empty array and zero panel elements (byte-identical to today).
 
 ### 3.3 `src/templates/pr-review.mjs` (Slice 2)
 
@@ -293,8 +367,15 @@ compile context returns the raw over-budget card for debugging).
 `src/decision-send.mjs`: `--layout-hint`, `--capability-profile`,
 `--composer-timeout <ms>` — validated fail-closed (exit 2 before any
 Feishu call), threaded into template compile; usage text documents all
-three. `bin/agent-lark-send.mjs` is the thin shim over `main` and needs no
-edit.
+three. **The CLI public flag set is EXACTLY these three (Round 2 P1-2
+lock)**: there is NO `--composer-adapter` flag — a CLI flag that names an
+adapter would be arbitrary module loading from a command-line string, and
+the `ComposerAdapter` seam is a programmatic JS/ESM extension point only
+(ADR-CU-010's adapter exposure boundary). A host that embeds
+`agent-lark-ui` as a library registers adapters via
+`registerComposerAdapter` at startup and passes them by reference; the
+shipped CLI binary exposes no adapter surface. `bin/agent-lark-send.mjs`
+is the thin shim over `main` and needs no edit.
 
 ### 3.5 MCP (Slice 2)
 
@@ -340,6 +421,7 @@ warning.
 
 `BACKTICKED_URL`, `MALFORMED_TABLE`, `WIDE_TABLE_DEGRADED`,
 `EXTERNAL_IMAGE_UNSUPPORTED`, `GFM_NORMALIZED`, `OVERSIZED_BLOCK_FOLDED`,
+`UNSAFE_CELL_LINK_REJECTED` (table-cell link rejection, REQ-CU-006),
 `CARD_BUDGET_UNFIT` (guard), `COMPOSER_ADAPTER_FALLBACK` (composer, Slice 2).
 Each entry: `{ code, message, suggestion, count? }`; deduped per code with a
 bounded per-code count; never blocks delivery.

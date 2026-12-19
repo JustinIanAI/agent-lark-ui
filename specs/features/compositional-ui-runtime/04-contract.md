@@ -81,7 +81,9 @@ Provide `src/im-capability.mjs` exporting `ImCapabilityProfile`,
   values: `profile_id: 'feishu_card_v2'`, `card_byte_limit: 28672`,
   `element_limit: 200`, `native_table_max_columns: 5`,
   `native_table_max_rows: 100` (consumed by the budget guard's table-row
-  rung and the matrix renderer — AC-03/AC-11 pin both consumptions),
+  rung of REQ-CU-003 — AC-04 pins that consumption; the matrix renderer
+  reads the same profile field for its native-table column ceiling via
+  REQ-CU-005/REQ-CU-006),
   `native_table_max_cell_visual_width: 32`,
   `max_block_markdown: 20_000`, `max_blocks: 64`, `max_block_depth: 2`,
   `collapsible_supported: true`, `link_supported: true`,
@@ -208,21 +210,30 @@ names first, then `metric_row`, `checklist`, `diff_summary`,
 rendering are byte-for-byte unchanged:
 
 - `metric_row`: `{ items: [{ label, value, delta?, tone? }] }`, 2–4 items
-  (`METRIC_ROW_MAX_ITEMS = 4`), label/value ≤ 200, delta ≤ 64,
-  `tone ∈ info|warning|danger|success`; renders one `column_set` flow row,
-  or a Markdown strip when a value is too long.
+  (`METRIC_ROW_MAX_ITEMS = 4`), label ≤ 200 (`METRIC_ROW_LABEL_MAX = 200`),
+  value ≤ 200 (`METRIC_ROW_VALUE_MAX = 200`), delta ≤ 64
+  (`METRIC_ROW_DELTA_MAX = 64`), `tone ∈ info|warning|danger|success`;
+  renders one `column_set` flow row, or a Markdown strip when a value
+  exceeds `METRIC_ROW_VALUE_FALLBACK_VISUAL_WIDTH = 32` visual units
+  (the strip fallback threshold — mirrored from 02 §2.5).
 - `checklist`: `{ items: [{ id, label, state }] }`, ≤ 20 items
-  (`CHECKLIST_MAX_ITEMS = 20`), label ≤ 200, `state ∈ pass|fail|warn|pending`;
+  (`CHECKLIST_MAX_ITEMS = 20`), `id ≤ 64`
+  (`CHECKLIST_ITEM_ID_MAX = 64`), `label ≤ 200`
+  (`CHECKLIST_ITEM_LABEL_MAX = 200`), `state ∈ pass|fail|warn|pending`;
   renders a Markdown list with ✅/❌/⚠️/⬜ prefixes and `hr` separation
   when > 4 items.
 - `diff_summary`: `{ files, added, deleted, key_files[], details? }`,
   counts non-negative integers, `key_files` ≤ 20
-  (`DIFF_SUMMARY_MAX_KEY_FILES = 20`); renders a summary line + key-files
+  (`DIFF_SUMMARY_MAX_KEY_FILES = 20`), each `key_files[].file ≤ 200`
+  (`DIFF_SUMMARY_KEY_FILE_MAX = 200`); renders a summary line + key-files
   list; `details` over the profile block budget auto-folds into a collapsed
   `collapsible_panel`.
 - `review_bug_matrix` (UX-006): `{ categories: [{ category, p0, p1, p2 }],
   review_links?: [{ label, url }] }`, ≤ 12 categories
-  (`REVIEW_BUG_MATRIX_MAX_CATEGORIES = 12`), cells non-negative integers;
+  (`REVIEW_BUG_MATRIX_MAX_CATEGORIES = 12`), `category ≤ 200`
+  (`MATRIX_CATEGORY_MAX = 200`), cells non-negative integers;
+  `review_links[].label ≤ 200` (`REVIEW_LINK_LABEL_MAX = 200`),
+  `review_links[].url ≤ 2000` (`REVIEW_LINK_URL_MAX = 2000`);
   renders a table (native when ≤ `profile.native_table_max_columns`, else
   kv_cards) with an **auto-summed total column** (Σ per severity) and
   **auto-summed total row** (Σ per category) derived from the validated
@@ -254,6 +265,9 @@ rendering are byte-for-byte unchanged:
   `profile.markdown_cell_links_supported === false` renders plain text even
   for safe URLs.
 - Ordinary `text` cells and `options` pills are unchanged.
+- Exact signature (Round 2 lock): `renderTableElements(tableSpec,
+  { profile, warnings } = {})` — the first parameter is the existing
+  `tableSpec`; the optional last argument carries `{ profile, warnings }`.
 
 ### REQ-CU-007 — UX-005 integration into `src/reply.mjs`
 
@@ -263,6 +277,13 @@ rendering are byte-for-byte unchanged:
   every result envelope (payload, dry-run result, live result).
 - Delivery is never blocked; the normalizer cannot throw on content.
 - Existing reply tests pass unchanged; only appended cases are added.
+- **`folded[] → collapsible_panel` wiring (Round 2 P2-5 lock)**: after
+  normalization, `buildReplyPayloads` substitutes each `folded[]` entry's
+  placeholder segment with a native `collapsible_panel` element
+  (`expanded: false`, header title reading the folded char count, body
+  carrying the content verbatim) at the placeholder's position in the
+  segment stream — order preserved, 1:1 placeholder↔entry, placeholders
+  never span chunk boundaries.
 
 ### REQ-CU-008 — Deterministic UI Composer core (`src/ui-composer.mjs`)
 
@@ -291,8 +312,13 @@ layoutHint = 'detailed', adapter = null, timeoutMs = 250 } = {})` returning
 
 - Adapter shape: `{ name: string (≤ 64), compose(input, profile) →
   blocks[] | Promise<blocks[]> }`; invoked ONLY when supplied.
-- **Timeout guard**: async adapters race `timeoutMs` (default 250 ms); on
-  timeout the core output is used; sync adapters run inline (not timed).
+- **Timeout guard**: async adapters race `timeoutMs` (default 250 ms);
+  on timeout the core output is used; sync adapters run inline (not timed).
+  Locked semantics (Round 2 P2-7): `timeoutMs === null` disables the guard
+  for that invocation; any other non-positive or non-finite value (`0`,
+  negative, `NaN`) is treated as the default 250 ms — a wedged adapter can
+  never race a zero/negative budget; the guard is hard-capped at
+  **10 000 ms** — any larger explicit value is clamped to the cap.
 - **Allowlist validation**: adapter output MUST pass `validateBlocks`, be
   non-empty, and contain only types in `profile.allowed_block_types`;
   otherwise the output is rejected.
@@ -342,7 +368,14 @@ layoutHint = 'detailed', adapter = null, timeoutMs = 250 } = {})` returning
   `--capability-profile <name>` (default `feishu_card_v2`;
   unknown names fail closed), `--composer-timeout <ms>` — validated
   fail-closed (exit 2 before any Feishu call) and threaded into template
-  compile; usage text documents all three.
+  compile; usage text documents all three. **The CLI public flag set is
+  EXACTLY these three (Round 2 P1-2 lock)**: there is NO
+  `--composer-adapter` flag — a flag naming an adapter would be arbitrary
+  module loading from a command-line string; the `ComposerAdapter` seam is
+  a programmatic JS/ESM extension point only (registerComposerAdapter at
+  startup, adapters passed by reference). A host embedding the library may
+  register adapters before invoking `main`; the shipped CLI binary exposes
+  no adapter surface.
 - `bin/agent-lark-send.mjs` is a thin shim over `main` and needs no edit.
 
 ### REQ-CU-012 — MCP exposure (`src/mcp-server.mjs`)
@@ -360,11 +393,38 @@ layoutHint = 'detailed', adapter = null, timeoutMs = 250 } = {})` returning
   the wire carries the NAME only: the server resolves `composer_adapter_name`
   against its registry — unknown name → fail-closed
   `UNKNOWN_COMPOSER_ADAPTER` structured error; absent → the normal core
-  path with zero warnings. The CLI behaves identically
-  (`--composer-adapter <name>`).
+  path with zero warnings. The CLI has NO adapter flag (P1-2 lock): a
+  named-adapter resolution surface exists only for host processes that
+  register adapters programmatically; the shipped CLI flag set is
+  `--layout-hint` / `--capability-profile` / `--composer-timeout` only.
 - `get_ui_blocks_schema` serializes `BLOCKS_SCHEMA` and therefore exposes
   the four new block defs automatically.
 - `dry_run` previews compose + guard without credentials.
+
+### REQ-CU-015 — External-template acceptance of the four new block types
+(`src/templates/external-template.mjs`, Slice 1; Round 2 P1-1 lock)
+
+- The module's hardcoded 5-type `BLOCK_TYPES` allowlist and
+  `BLOCK_ALLOWED_KEYS` map grow additively with the four new types — the
+  same names, same schema order, same fields, same bounds, same enums, and
+  same fail-closed codes as the built-in IR (REQ-CU-005), validated by
+  DELEGATING to the built-in per-type validators (one implementation, two
+  entry points — an external template cannot smuggle a looser bound past
+  the IR).
+- The four new types support `when_field` gating exactly like the
+  existing 5 external types (absent field → block skipped, not an error).
+- `actions` stays FORBIDDEN for external templates (external templates
+  never emit decision controls; the compiler generates the action row).
+- An unknown external block type still fails closed `UNKNOWN_BLOCK_TYPE`;
+  the existing `UNKNOWN_BLOCK_TYPE` / `FORBIDDEN_BLOCK_TYPE` assertions
+  stay green.
+- External `markdown` fields are normalized by
+  `normalizeMarkdownForCard` BEFORE `validateBlocks` sees them (an
+  oversized external markdown field folds before validation).
+- Test surface: `test/external-template-format.test.mjs` appends acceptance
+  cases (per-type compile, `when_field` gating, unknown field/type
+  rejection, `actions` still forbidden); the module's existing 5-type
+  behavior is byte-for-byte unchanged.
 
 ### REQ-CU-013 — Final docs / SKILL / references / tests sync (Slice 2)
 
@@ -395,7 +455,21 @@ layoutHint = 'detailed', adapter = null, timeoutMs = 250 } = {})` returning
   (`MCP_SERVER_VERSION` and `package.json` stay `0.8.0` until the separate
   release-prep commit).
 - Warnings are bounded (deduped per code, capped counts) and non-blocking;
-  adapter timeouts are hard-capped.
+  adapter timeouts are hard-capped at 10 000 ms (REQ-CU-009).
+- `src/index.mjs` (public barrel) re-exports the new runtime modules
+  additively — `FEISHU_CARD_V2_PROFILE` / `createImCapabilityProfile`,
+  `measureCardBudget` / `fitsCardBudget` / `degradeCardBudget`,
+  `normalizeMarkdownForCard`, `composeDecisionSurface` /
+  `registerComposerAdapter` — because that file is the published public
+  surface and the modules must be importable by library hosts (the
+  adapter seam's only realistic consumer). Re-exports are additive: every
+  existing export is unchanged, so existing importers are unaffected. The
+  file is therefore part of BOTH slices' read surface but is written only
+  in Slice 2 (after all new modules exist) — it is NOT in the §5 write
+  scope because Phase 0 is spec-only and implementation slices derive from
+  the approved contract; the slices' implementers add these re-exports as
+  part of S1-T7/S2-T6 compile-time integration (a spec-level lock, not a
+  scope edit).
 - `specs/` excluded from the npm tarball (`npm pack --dry-run --json`
   shows 0 `specs/` entries); leak scan 0 findings.
 - Phase 0 adds exactly the six capsule files under
@@ -427,7 +501,7 @@ layoutHint = 'detailed', adapter = null, timeoutMs = 250 } = {})` returning
 | AC-18 | Adapter seam: absent → core verbatim with ZERO warnings (the normal path); valid sync/async adapter output used; timeout → `reason: 'timeout'` fallback; throw → `reason: 'error'`; invalid/empty/disallowed → `reason: 'invalid_output'` — never merged or partial | 2 |
 | AC-19 | Fallback output is byte-identical to the no-adapter output (deep-equal) and carries exactly one `COMPOSER_ADAPTER_FALLBACK` warning (`reason: timeout\|error\|invalid_output` only — never `absent`); sync adapters run inline untimed | 2 |
 | AC-20 | pr-review UX-006: `review_bug_matrix` + `review_links` are additive optional input fields; absent → byte-identical compile; malformed evidence fails closed via the structured `errors` report; schema gains exactly +2 optional properties (`layout_hint` NOT among them — it arrives via the compile context), `required` unchanged | 2 |
-| AC-21 | CLI `--layout-hint` / `--capability-profile` / `--composer-timeout` validated fail-closed (exit 2 before Feishu) and threaded into the compile context; usage text documents all three | 2 |
+| AC-21 | CLI `--layout-hint` / `--capability-profile` / `--composer-timeout` validated fail-closed (exit 2 before Feishu) and threaded into the compile context; usage text documents all three; the CLI public flag set is EXACTLY these three — NO `--composer-adapter` flag (P1-2 lock: the ComposerAdapter seam is programmatic JS/ESM only) | 2 |
 | AC-22 | MCP `send_decision_card` gains exactly `layout_hint` + `composer_adapter_name` optional properties (the wire carries the adapter NAME — a JS function cannot cross JSON-RPC); other 9 tool schemas deep-equal unchanged; tool count stays 10; unknown adapter name → `UNKNOWN_COMPOSER_ADAPTER`; `get_ui_blocks_schema` exposes the four new block defs | 2 |
 | AC-23 | `SKILL.md` stays within 35–50 lines and its drift-lock token set; `references/blocks-schema.json` + `references/pr-review.json` regenerate drift-locked deep-equal; README/docs document the new surface | 2 |
 | AC-24 | Slice 2 verification: both timezone runs green; leak scan 0; pack 0 `specs/`; doctor exit 0; pre-review 0 violations; registry SHA-256 unchanged; `git diff` lists exactly the Slice 2 write scope | 2 |
@@ -435,6 +509,7 @@ layoutHint = 'detailed', adapter = null, timeoutMs = 250 } = {})` returning
 | AC-26 | Composer pipeline order locked: validate evidence → compose (core or validated adapter with lossless fallback on explicit-adapter failure only) → render → guard ON BY DEFAULT (`applyBudgetGuard: false` only for raw debug) → Card 2.0 | 2 |
 | AC-27 | No adapter + no `layout_hint` + no new input fields → byte-identical cards for every existing input (backward-compatibility proof via unedited suites) | 2 |
 | AC-28 | Phase 0 discipline: exactly six capsule files; nothing else moves; versions stay 0.8.0 | 0 |
+| AC-29 | External-template acceptance: the four new block types compile from external templates with the same fields/bounds/enums as the built-in IR (delegated validation), honor `when_field` gating, keep `actions` FORBIDDEN, keep the existing `UNKNOWN_BLOCK_TYPE`/`FORBIDDEN_BLOCK_TYPE` assertions green, and normalize external `markdown` before validation; `test/external-template-format.test.mjs` carries the appended cases; the module's existing 5-type behavior is byte-for-byte unchanged | 1 |
 
 ## 4. Scope & Non-goals
 

@@ -72,8 +72,11 @@ first rung that fits:
 1. fold trailing `collapsible_panel` appendix panels (last-first) into a
    single "附录已折叠" note — passive content only;
 2. degrade `table` elements with `columns.length >
-   profile.native_table_max_columns` (or over cell visual width) to a single
-   Markdown pipe-table rendering (the `kv_cards`-style plain text);
+   profile.native_table_max_columns` OR `rows.length >
+   profile.native_table_max_rows` (or over cell visual width) to a single
+   Markdown pipe-table rendering (the `kv_cards`-style plain text) — the
+   profile's `native_table_max_rows` IS consumed at this rung (Round 2
+   P2-1 lock: the rung condition is three-way, not two-way);
 3. strip code-fence wrapper lines (```-delimited fences) from Markdown
    content, keeping fenced body text inline;
 4. shrink passive body `markdown` text (proportional trim with ellipsis,
@@ -121,7 +124,7 @@ never-throwing-on-content pass that returns
   `{ code, message, suggestion, count }` (the caller's `warnings` sink
   array is filled in place AND returned, so both styles of caller work);
 - `folded` — a NEW locked field: when `OVERSIZED_BLOCK_FOLDED` fires, the
-  oversized Markdown chunk is REPLACACED in `text` by a placeholder line
+  oversized Markdown chunk is REPLACED in `text` by a placeholder line
   `<!-- folded: N chars -->` AND the full oversized content is returned in
   `folded[]` as `{ placeholder, content, chars }`. The renderer layer
   (`parseMarkdownSegments` consumers) turns each `folded[]` entry into a
@@ -233,11 +236,15 @@ external templates" therefore REQUIRES editing that module: its
 `metric_row`/`checklist`/`diff_summary`/`review_bug_matrix` accept the same
 fields the built-in IR accepts, minus `actions` which stays FORBIDDEN —
 external templates never emit decision controls, the compiler generates
-them). The module is added to the Slice 1 write scope in
-`04-contract.md` §5, alongside `test/external-template-format.test.mjs`
-(appended acceptance cases for the four new external block types; the
-existing `UNKNOWN_BLOCK_TYPE`/`FORBIDDEN_BLOCK_TYPE` assertions stay
-green).
+them). The full design (allowlisted fields per new type, `when_field`
+semantics, nested validation, and the module's compile-path wiring) is
+`02-design.md` §2.7 (Round 2 P1-1 lock — the ADR is the decision, §2.7 is
+the behavior contract); the task is S1-T4b in `03-tasks.md`; the REQ/AC
+live in REQ-CU-015 / AC-29 of `04-contract.md`. The module is added to the
+Slice 1 write scope in `04-contract.md` §5, alongside
+`test/external-template-format.test.mjs` (appended acceptance cases for the
+four new external block types; the existing
+`UNKNOWN_BLOCK_TYPE`/`FORBIDDEN_BLOCK_TYPE` assertions stay green).
 
 **Consequence.** The IR stays fail-closed and allowlisted; the four new
 types are first-class for built-in AND external templates; the three
@@ -324,8 +331,16 @@ composable with the budget guard (compose → render → guard, in that order).
 `composeDecisionSurface` invokes the adapter ONLY when one is supplied:
 
 1. **timeout guard** — an async adapter is raced against `timeoutMs`
-   (default 250 ms; `0`/absent disables only when explicitly `null`); on
-   timeout the core falls back;
+   (default 250 ms); on timeout the core falls back. The semantics are
+   locked (Round 2 P2-7): `timeoutMs === null` disables the guard for that
+   single invocation (the adapter's own latency is the caller's contract);
+   any other non-positive or non-finite value (`0`, negative, `NaN`,
+   absent-with-no-explicit-null) is treated as the default 250 ms — a
+   wedged adapter can never be raced with a zero/negative budget; sync
+   adapters always run inline and are never timed. The guard is hard-capped
+   at **10 000 ms**: any `timeoutMs` above the cap is clamped down to the
+   cap, so an explicit huge value cannot hold a send open indefinitely
+   (the cap is asserted in tests).
 2. **allowlist validation** — the adapter's returned `blocks[]` MUST pass
    `validateBlocks` (the same fail-closed IR validator) AND the block-type
    allowlist derived from the profile (`allowed_block_types` in the
@@ -432,10 +447,18 @@ describe `compose`, and serializing one would be meaningless — so the MCP
 tool takes `composer_adapter_name: string` ONLY, and the server resolves the
 name against its registered adapter map: unknown name → fail-closed
 `UNKNOWN_COMPOSER_ADAPTER` structured error; no registry entry → the normal
-core path (zero warnings). The CLI behaves identically
-(`--composer-adapter <name>` resolves against the same registry; unknown →
-exit 2 before any Feishu call). Wire schemas therefore describe the NAME,
-never the function; the function never crosses a process boundary.
+core path (zero warnings). The CLI behaves identically in KIND: it resolves a named adapter against
+the same registry (unknown → exit 2 before any Feishu call) — but ONLY when
+a host process has registered adapters programmatically at startup. In the
+shipped v0.9.0 CLI there is NO `--composer-adapter` flag (Round 2 P1-2 lock:
+arbitrary module loading from a command-line string is rejected outright —
+a flag would let any operator name any module path). The CLI's complete
+public flag set is exactly `--layout-hint`, `--capability-profile`, and
+`--composer-timeout`; the adapter seam is reachable from the CLI only by a
+host that embeds `agent-lark-ui` as a library and calls
+`registerComposerAdapter` before invoking `main`. Wire schemas therefore
+describe the NAME for MCP only; the function never crosses a process
+boundary.
 
 **Rejected.** (a) A new MCP tool `compose_decision_surface`: the surface is
 reachable through `send_decision_card` (which already owns template compile
@@ -511,16 +534,19 @@ warnings are bounded arrays, and adapter timeouts are hard-capped so a
 misbehaving extension cannot hold a send open.
 
 **Default guard activation (P2 lock).** The budget guard is ON by default
-on every v0.9.0 render path: `compilePrReviewInput` runs
-`degradeCardBudget(card, profile)` after rendering (the profile is always
-available — the built-in one), and the CLI/MCP template paths inherit that
-default; `--capability-profile <name>` selects the profile, it does not
-opt in/out of the guard. A caller that needs the RAW over-budget card
-(debugging) passes `applyBudgetGuard: false` in the compile context. The
-default is tested: a >28672-byte pr-review input is asserted to come back
-fitting (or carrying `CARD_BUDGET_UNFIT`) on the DEFAULT path, not only
-under an explicit opt-in — otherwise the guard would exist only in unit
-tests and never fire in production.
+on every v0.9.0 render path that renders a CARD: `compilePrReviewInput`
+runs `degradeCardBudget(card, profile)` after rendering (the profile is
+always available — the built-in one), and the CLI/MCP template paths
+inherit that default; `--capability-profile <name>` selects the profile,
+it does not opt in/out of the guard. The `src/reply.mjs` send path does
+NOT run the budget guard (it renders Markdown segments, not a measured
+Card 2.0 body — the normalizer's folding is its degradation surface; the
+guard is a card-level post-render pass, per ADR-CU-003). A caller that
+needs the RAW over-budget card (debugging) passes `applyBudgetGuard: false`
+in the compile context. The default is tested: a >28672-byte pr-review
+input is asserted to come back fitting (or carrying `CARD_BUDGET_UNFIT`)
+on the DEFAULT path, not only under an explicit opt-in — otherwise the
+guard would exist only in unit tests and never fire in production.
 
 **Rejected.** Touching production code during Phase 0 (specs must be
 reviewable before implementation exists), mutating the registry from any

@@ -69,12 +69,18 @@ silently break interactive controls, or silently assume one IM vendor's limits:
    invariant that the interactive decision buttons, form controls, and exact
    unmutated callback values survive every degradation step.
 3. **Markdown normalization is absent from the send path.** Raw Markdown that
-   Feishu renders poorly (a literal URL wrapped in backticks, a malformed or
-   >5-column pipe table, an external `<img>` tag, `<br>` tags, GFM task-list
-   checkboxes) is passed through verbatim or rejected outright. There is no
-   thin, non-blocking normalizer that emits structured warnings while never
-   blocking delivery (verified: zero `BACKTICKED_URL` / `MALFORMED_TABLE` /
-   `GFM_NORMALIZED` / `OVERSIZED_BLOCK_FOLDED` handling in `src/`).
+   Feishu renders poorly (a literal URL wrapped in backticks, a malformed
+   pipe table, an external `<img>` tag, `<br>` tags, GFM task-list checkboxes)
+   reaches the card with today's best-effort behavior: a malformed table's
+   surplus cells are MERGED into the last cell by `normalizeTableRow`
+   (`src/reply.mjs:1021-1028`, never truncated), a >5-column table is
+   auto-degraded to `wide_fallback` by `src/table-card.mjs:734` (not
+   rejected), and nothing unwraps backticked URLs, drops `<img>` tags, or
+   normalizes GFM checkboxes — and no step emits a structured warning for any
+   of it. There is no thin, non-blocking normalizer that emits structured
+   warnings while never blocking delivery (verified: zero `BACKTICKED_URL` /
+   `MALFORMED_TABLE` / `GFM_NORMALIZED` / `OVERSIZED_BLOCK_FOLDED` handling in
+   `src/`).
 4. **Four review-shaped semantic blocks are missing.** A PR review card cannot
    render a KPI strip (`metric_row`), a pass/fail verification list
    (`checklist`), a diff summary with auto-collapsible overflow

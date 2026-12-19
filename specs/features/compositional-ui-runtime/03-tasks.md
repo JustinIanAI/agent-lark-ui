@@ -15,7 +15,17 @@
   `{ text, warnings, folded }` with the renderer owning the panel (BLOCK-6);
   tag-first/scheme-second detection + the `UNSAFE_CELL_LINK_REJECTED`
   warning channel (BLOCK-7); traceability table corrected; scope counts
-  aligned to the verifier.
+  aligned to the verifier. Round 2 revision (2026-12-19) closing Codex
+  Round 2 findings: external-template behavior contract completed across
+  02 §2.7 / S1-T4b / REQ-CU-015 / AC-29 (P1-1); CLI adapter flag removed —
+  the ComposerAdapter seam is programmatic JS/ESM only, CLI public flags
+  are exactly `--layout-hint` / `--capability-profile` /
+  `--composer-timeout` (P1-2); `native_table_max_rows` added to ADR-CU-003
+  rung 2; field bounds mirrored into REQ-CU-005; `folded[] →
+  collapsible_panel` wiring specified (§3.1/§3.2) with a task + test;
+  traceability table fully corrected to real REQ/AC IDs; timeoutMs semantics
+  and 10 000 ms hard cap locked; `renderTableElements(tableSpec, …)`
+  signature stated; `src/index.mjs` re-export decision recorded.
 
 ## Slice 1 — ImCapabilityProfile + Budget Guard + UX-005 Normalization + 4 Semantic Blocks
 
@@ -157,6 +167,36 @@
 - [ ] **Verify**: green; the existing `test/blocks.test.mjs` 7-type
   assertions are updated to 11 (the only intentional edit in that file).
 
+### S1-T4b — Four new block types in the EXTERNAL template loader
+(`src/templates/external-template.mjs`, Round 2 P1-1)
+
+- **Depends on**: S1-T4.
+- [ ] **RED — write** appended cases in `test/external-template-format.test.mjs`
+  covering:
+  - an external template whose `blocks[]` uses `metric_row` /
+    `checklist` / `diff_summary` / `review_bug_matrix` compiles — the
+    rendered card contains the new block's allowlisted elements; each new
+    type honors `when_field` gating exactly like the existing 5 external
+    types (absent field → block skipped, not an error);
+  - the four new types accept the SAME fields as the built-in IR (§2.5
+    bounds/enums reused verbatim — one validator implementation, two entry
+    points); an unknown field on a new external type fails closed
+    `UNKNOWN_FIELD`; control chars fail closed `INVALID_CONTENT`;
+  - `actions` in an external block still fails closed
+    `FORBIDDEN_BLOCK_TYPE` (external templates never emit decision
+    controls) — the existing assertion stays green;
+  - an unknown external block type still fails closed
+    `UNKNOWN_BLOCK_TYPE` — the existing assertion stays green;
+  - external `markdown` fields are normalized by
+    `normalizeMarkdownForCard` BEFORE `validateBlocks` sees them (an
+    oversized external markdown field folds before validation).
+- [ ] **RED — confirm** failure.
+- [ ] **GREEN — implement** per §2.7: extend the module's `BLOCK_TYPES` /
+  `BLOCK_ALLOWED_KEYS` additively, delegate per-type validation to the
+  built-in IR validators, wire normalization before validation.
+- [ ] **Verify**: green; the module's existing 5-type behavior is
+  byte-for-byte unchanged.
+
 ### S1-T5 — Safe-protocol `lark_md` cell links in `src/table-card.mjs`
 
 - **Depends on**: S1-T1, S1-T4.
@@ -168,7 +208,9 @@
     text (label only), the URL never appears in the rendered output, and the
     rejection is pushed onto the caller's `warnings` sink as
     `{ code: 'UNSAFE_CELL_LINK_REJECTED', message, suggestion, cell_path }`
-    (the channel exists — BLOCK-7); `data:text/html,...` likewise;
+    (the channel exists — BLOCK-7; the renderer's first parameter is
+    `tableSpec` per §2.6 — the test calls
+    `renderTableElements(tableSpec, { profile, warnings })`); `data:text/html,...` likewise;
   - `vbscript:` and scheme-less `//host/path` likewise rejected;
   - a URL over 2000 chars, with control chars, whitespace, or backticks is
     rejected (label-only render);
@@ -190,7 +232,11 @@
   text contains a backticked URL + a malformed table + `<br>` + a GFM
   checkbox normalizes before segment parsing and returns the UX-005
   warnings in the payload/dry-run/live `warnings[]` envelopes; delivery
-  still succeeds (`ok: true`); a clean text yields zero UX-005 warnings.
+  still succeeds (`ok: true`); a clean text yields zero UX-005 warnings;
+  an oversized single block folds — the reply payload's card contains a
+  native `collapsible_panel` element at the placeholder's position whose
+  header reads the folded char count and whose body carries the content
+  verbatim (the `folded[] → collapsible_panel` wiring of §3.1).
 - [ ] **RED — confirm** failure.
 - [ ] **GREEN — implement** the normalization pass in
   `buildReplyPayloads` per §3.1 (warnings appended to every envelope).
@@ -253,7 +299,11 @@
   - fallback output is byte-identical to the no-adapter output
     (deep-equal);
   - `timeoutMs: 0` with a sync adapter still runs it inline (sync adapters
-    are not timed).
+    are not timed);
+  - async adapter with `timeoutMs: 0` / negative / `NaN` → treated as the
+    default 250 ms (a wedged adapter can never race a zero/negative
+    budget); `timeoutMs: null` disables the guard for that invocation;
+    `timeoutMs: 999_999` clamps to the 10 000 ms hard cap (asserted).
 - [ ] **RED — confirm** failure.
 - [ ] **GREEN — implement** the adapter seam per §2.4/§5.2.
 - [ ] **Verify**: green.
@@ -302,6 +352,11 @@
     context — the request JSON is unchanged); `--layout-hint bogus` exits 2
     before any Feishu call with a fail-closed message; `--capability-profile
     feishu_card_v2` accepted, unknown profile name fails closed;
+    `--composer-timeout 500` threaded into the compose call; the CLI flag
+    set is EXACTLY these three — `--composer-adapter` is NOT a flag
+    (P1-2 lock: no arbitrary module loading; the adapter seam is
+    programmatic JS/ESM only, exercised by `test/ui-composer-adapter.test.mjs`
+    through `registerComposerAdapter` + a by-reference adapter);
   - MCP `send_decision_card` accepts `layout_hint` (enum) and
     `composer_adapter_name` (string naming a programmatically registered
     adapter — the wire carries the NAME, never a JS function) as additive
@@ -344,7 +399,7 @@
   ones).
 - [ ] Code review approved before merge.
 
-## Task → requirement traceability (corrected per the Round 1 review)
+## Task → requirement traceability (fully corrected per the Round 2 review — every REQ/AC ID below exists in 04-contract.md)
 
 | Task | Requirement | Acceptance criteria |
 |---|---|---|
@@ -352,12 +407,13 @@
 | S1-T2 | REQ-CU-002, REQ-CU-003 | AC-03, AC-04, AC-05, AC-06 |
 | S1-T3 | REQ-CU-004 | AC-07, AC-08 |
 | S1-T4 | REQ-CU-005 | AC-09, AC-10, AC-11 |
+| S1-T4b | REQ-CU-015 | AC-29 |
 | S1-T5 | REQ-CU-006 | AC-12, AC-13 |
-| S1-T6 | REQ-CU-004, REQ-CU-007 | AC-14 |
-| S1-T7 | REQ-CU-014, REQ-CU-015 | AC-15, AC-29 |
+| S1-T6 | REQ-CU-007 | AC-08, AC-14 |
+| S1-T7 | REQ-CU-014 | AC-15, AC-24 (Slice 1 gate) |
 | S2-T1 | REQ-CU-008 | AC-16, AC-17 |
 | S2-T2 | REQ-CU-009 | AC-18, AC-19 |
-| S2-T3 | REQ-CU-010 | AC-20, AC-21, AC-22, AC-26 |
-| S2-T4 | REQ-CU-011, REQ-CU-012 | AC-23, AC-24 |
-| S2-T5 | REQ-CU-013 | AC-25, AC-27 |
-| S2-T6 | REQ-CU-014 | AC-28, AC-29 |
+| S2-T3 | REQ-CU-010 | AC-20, AC-26 |
+| S2-T4 | REQ-CU-011, REQ-CU-012 | AC-21, AC-22 |
+| S2-T5 | REQ-CU-013 | AC-23, AC-25 |
+| S2-T6 | REQ-CU-014 | AC-24, AC-27, AC-28 |

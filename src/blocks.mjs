@@ -8,7 +8,11 @@
  * output consists solely of allowlisted Card 2.0 elements.
  */
 
-import { buildImageElement, renderDecisionControls } from './hitl-card.mjs';
+import {
+  buildImageElement,
+  measureVisualWidth,
+  renderDecisionControls,
+} from './hitl-card.mjs';
 import { validateDecisionRequest } from './hitl-protocol.mjs';
 import { renderTableElements, validateTableSpec } from './table-card.mjs';
 
@@ -20,7 +24,31 @@ export const BLOCK_TYPES = Object.freeze([
   'image',
   'divider',
   'actions',
+  'metric_row',
+  'checklist',
+  'diff_summary',
+  'review_bug_matrix',
 ]);
+
+export const METRIC_ROW_MAX_ITEMS = 4;
+export const METRIC_ROW_LABEL_MAX = 200;
+export const METRIC_ROW_VALUE_MAX = 200;
+export const METRIC_ROW_DELTA_MAX = 64;
+export const METRIC_ROW_VALUE_FALLBACK_VISUAL_WIDTH = 32;
+export const METRIC_ROW_TONES = Object.freeze(['info', 'warning', 'danger', 'success']);
+
+export const CHECKLIST_MAX_ITEMS = 20;
+export const CHECKLIST_ITEM_ID_MAX = 64;
+export const CHECKLIST_ITEM_LABEL_MAX = 200;
+export const CHECKLIST_STATES = Object.freeze(['pass', 'fail', 'warn', 'pending']);
+
+export const DIFF_SUMMARY_MAX_KEY_FILES = 20;
+export const DIFF_SUMMARY_KEY_FILE_MAX = 200;
+
+export const REVIEW_BUG_MATRIX_MAX_CATEGORIES = 12;
+export const MATRIX_CATEGORY_MAX = 200;
+export const REVIEW_LINK_LABEL_MAX = 200;
+export const REVIEW_LINK_URL_MAX = 2000;
 
 export const CALLOUT_TONES = Object.freeze([
   'info',
@@ -37,6 +65,27 @@ export const MAX_BLOCK_ALT = 200;
 export const MAX_BLOCK_IMAGE_KEY = 256;
 
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+const UNSAFE_URL_RE = /[\s()[\]<>`\\]/;
+
+function isHttpUrl(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (
+    trimmed === '' ||
+    trimmed !== value ||
+    trimmed.length > 2000 ||
+    UNSAFE_URL_RE.test(trimmed) ||
+    CONTROL_CHAR_RE.test(trimmed)
+  ) {
+    return false;
+  }
+  try {
+    const url = new URL(trimmed);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
 const IMAGE_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
 
 const BLOCK_FIELDS = Object.freeze({
@@ -53,6 +102,17 @@ const BLOCK_FIELDS = Object.freeze({
   image: Object.freeze(['type', 'img_key', 'alt']),
   divider: Object.freeze(['type']),
   actions: Object.freeze(['type', 'request']),
+  metric_row: Object.freeze(['type', 'items']),
+  checklist: Object.freeze(['type', 'items']),
+  diff_summary: Object.freeze([
+    'type',
+    'files',
+    'added',
+    'deleted',
+    'key_files',
+    'details',
+  ]),
+  review_bug_matrix: Object.freeze(['type', 'categories', 'review_links']),
 });
 
 const CALLOUT_ICONS = Object.freeze({
@@ -329,6 +389,199 @@ function validateBlock(errors, block, path, depth) {
       break;
     }
 
+    case 'metric_row': {
+      if (!Array.isArray(block.items)) {
+        errors.push(issue('INVALID_TYPE', `${path}.items`, 'must be an array'));
+        break;
+      }
+      if (block.items.length < 2 || block.items.length > METRIC_ROW_MAX_ITEMS) {
+        errors.push(
+          issue(
+            'INVALID_LENGTH',
+            `${path}.items`,
+            `must contain between 2 and ${METRIC_ROW_MAX_ITEMS} items`,
+          ),
+        );
+      }
+      block.items.forEach((item, index) => {
+        const itemPath = `${path}.items[${index}]`;
+        if (!isPlainObject(item)) {
+          errors.push(issue('INVALID_TYPE', itemPath, 'must be a plain object'));
+          return;
+        }
+        for (const key of Object.keys(item)) {
+          if (!['label', 'value', 'delta', 'tone'].includes(key)) {
+            errors.push(issue('UNKNOWN_FIELD', `${itemPath}.${key}`, 'is not part of a metric item'));
+          }
+        }
+        checkString(errors, item.label, `${itemPath}.label`, { max: METRIC_ROW_LABEL_MAX });
+        checkString(errors, item.value, `${itemPath}.value`, { max: METRIC_ROW_VALUE_MAX });
+        if (item.delta !== undefined) {
+          checkString(errors, item.delta, `${itemPath}.delta`, { max: METRIC_ROW_DELTA_MAX });
+        }
+        if (item.tone !== undefined && !METRIC_ROW_TONES.includes(item.tone)) {
+          errors.push(
+            issue(
+              'INVALID_CONTENT',
+              `${itemPath}.tone`,
+              `must be one of ${METRIC_ROW_TONES.join(', ')}`,
+            ),
+          );
+        }
+      });
+      break;
+    }
+
+    case 'checklist': {
+      if (!Array.isArray(block.items)) {
+        errors.push(issue('INVALID_TYPE', `${path}.items`, 'must be an array'));
+        break;
+      }
+      if (block.items.length > CHECKLIST_MAX_ITEMS) {
+        errors.push(
+          issue(
+            'INVALID_LENGTH',
+            `${path}.items`,
+            `must contain at most ${CHECKLIST_MAX_ITEMS} items`,
+          ),
+        );
+      }
+      block.items.forEach((item, index) => {
+        const itemPath = `${path}.items[${index}]`;
+        if (!isPlainObject(item)) {
+          errors.push(issue('INVALID_TYPE', itemPath, 'must be a plain object'));
+          return;
+        }
+        for (const key of Object.keys(item)) {
+          if (!['id', 'label', 'state'].includes(key)) {
+            errors.push(issue('UNKNOWN_FIELD', `${itemPath}.${key}`, 'is not part of a checklist item'));
+          }
+        }
+        checkString(errors, item.id, `${itemPath}.id`, { max: CHECKLIST_ITEM_ID_MAX });
+        checkString(errors, item.label, `${itemPath}.label`, { max: CHECKLIST_ITEM_LABEL_MAX });
+        if (item.state === undefined) {
+          errors.push(issue('MISSING_FIELD', `${itemPath}.state`, 'is required'));
+        } else if (!CHECKLIST_STATES.includes(item.state)) {
+          errors.push(
+            issue(
+              'INVALID_CONTENT',
+              `${itemPath}.state`,
+              `must be one of ${CHECKLIST_STATES.join(', ')}`,
+            ),
+          );
+        }
+      });
+      break;
+    }
+
+    case 'diff_summary': {
+      for (const key of ['files', 'added', 'deleted']) {
+        const value = block[key];
+        if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+          errors.push(
+            issue(
+              'INVALID_CONTENT',
+              `${path}.${key}`,
+              'must be a non-negative integer',
+            ),
+          );
+        }
+      }
+      if (block.key_files !== undefined) {
+        if (!Array.isArray(block.key_files)) {
+          errors.push(issue('INVALID_TYPE', `${path}.key_files`, 'must be an array'));
+        } else if (block.key_files.length > DIFF_SUMMARY_MAX_KEY_FILES) {
+          errors.push(
+            issue(
+              'INVALID_LENGTH',
+              `${path}.key_files`,
+              `must contain at most ${DIFF_SUMMARY_MAX_KEY_FILES} files`,
+            ),
+          );
+        } else {
+          block.key_files.forEach((file, index) => {
+            checkString(errors, file, `${path}.key_files[${index}]`, {
+              max: DIFF_SUMMARY_KEY_FILE_MAX,
+            });
+          });
+        }
+      }
+      if (block.details !== undefined) {
+        checkString(errors, block.details, `${path}.details`, {
+          max: MAX_BLOCK_MARKDOWN,
+        });
+      }
+      break;
+    }
+
+    case 'review_bug_matrix': {
+      if (!Array.isArray(block.categories)) {
+        errors.push(issue('INVALID_TYPE', `${path}.categories`, 'must be an array'));
+        break;
+      }
+      if (block.categories.length > REVIEW_BUG_MATRIX_MAX_CATEGORIES) {
+        errors.push(
+          issue(
+            'INVALID_LENGTH',
+            `${path}.categories`,
+            `must contain at most ${REVIEW_BUG_MATRIX_MAX_CATEGORIES} categories`,
+          ),
+        );
+      }
+      block.categories.forEach((category, index) => {
+        const categoryPath = `${path}.categories[${index}]`;
+        if (!isPlainObject(category)) {
+          errors.push(issue('INVALID_TYPE', categoryPath, 'must be a plain object'));
+          return;
+        }
+        for (const key of Object.keys(category)) {
+          if (!['category', 'p0', 'p1', 'p2'].includes(key)) {
+            errors.push(issue('UNKNOWN_FIELD', `${categoryPath}.${key}`, 'is not part of a matrix category'));
+          }
+        }
+        checkString(errors, category.category, `${categoryPath}.category`, {
+          max: MATRIX_CATEGORY_MAX,
+        });
+        for (const key of ['p0', 'p1', 'p2']) {
+          const value = category[key];
+          if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+            errors.push(
+              issue(
+                'INVALID_CONTENT',
+                `${categoryPath}.${key}`,
+                'must be a non-negative integer',
+              ),
+            );
+          }
+        }
+      });
+      if (block.review_links !== undefined) {
+        if (!Array.isArray(block.review_links)) {
+          errors.push(issue('INVALID_TYPE', `${path}.review_links`, 'must be an array'));
+        } else {
+          block.review_links.forEach((link, index) => {
+            const linkPath = `${path}.review_links[${index}]`;
+            if (!isPlainObject(link)) {
+              errors.push(issue('INVALID_TYPE', linkPath, 'must be a plain object'));
+              return;
+            }
+            for (const key of Object.keys(link)) {
+              if (!['label', 'url'].includes(key)) {
+                errors.push(issue('UNKNOWN_FIELD', `${linkPath}.${key}`, 'is not part of a review link'));
+              }
+            }
+            checkString(errors, link.label, `${linkPath}.label`, {
+              max: REVIEW_LINK_LABEL_MAX,
+            });
+            checkString(errors, link.url, `${linkPath}.url`, {
+              max: REVIEW_LINK_URL_MAX,
+            });
+          });
+        }
+      }
+      break;
+    }
+
     default:
       break;
   }
@@ -434,12 +687,160 @@ function renderBlock(block, depth) {
     case 'actions':
       return renderDecisionControls(block.request);
 
+    case 'metric_row': {
+      const tooLong = block.items.some(
+        (item) => measureVisualWidth(item.value) > METRIC_ROW_VALUE_FALLBACK_VISUAL_WIDTH,
+      );
+      if (tooLong) {
+        const lines = block.items.map(
+          (item) =>
+            `**${item.label}**: ${item.value}${item.delta ? ` (${item.delta})` : ''}`,
+        );
+        return [{ tag: 'markdown', content: lines.join('\n') }];
+      }
+      const columns = block.items.map((item) => {
+        const text = { tag: 'markdown', content: `**${item.value}**` };
+        return {
+          tag: 'column',
+          width: 'auto',
+          vertical_align: 'center',
+          elements: [
+            {
+              tag: 'markdown',
+              content: `**${item.label}**`,
+            },
+            text,
+          ],
+        };
+      });
+      return [
+        {
+          tag: 'column_set',
+          flex_mode: 'flow',
+          horizontal_align: 'left',
+          horizontal_spacing: '8px',
+          columns,
+        },
+      ];
+    }
+
+    case 'checklist': {
+      const marks = {
+        pass: '✅',
+        fail: '❌',
+        warn: '⚠️',
+        pending: '⬜',
+      };
+      const elements = [];
+      block.items.forEach((item, index) => {
+        if (index > 0 && index % 4 === 0) {
+          elements.push({ tag: 'hr' });
+        }
+        elements.push({
+          tag: 'markdown',
+          content: `${marks[item.state]} ${item.label}`,
+        });
+      });
+      return elements;
+    }
+
+    case 'diff_summary': {
+      const lines = [
+        `**变更摘要**: ${block.files} 个文件，+${block.added} / -${block.deleted}`,
+      ];
+      if (Array.isArray(block.key_files) && block.key_files.length > 0) {
+        lines.push('');
+        lines.push('**关键文件**:');
+        for (const file of block.key_files) lines.push(`- ${file}`);
+      }
+      const elements = [{ tag: 'markdown', content: lines.join('\n') }];
+      if (
+        typeof block.details === 'string' &&
+        block.details.length >= MAX_BLOCK_MARKDOWN - 256
+      ) {
+        elements.push({
+          tag: 'collapsible_panel',
+          expanded: false,
+          header: {
+            title: { tag: 'markdown', content: `**展开 ${block.details.length} 字符**` },
+            vertical_align: 'center',
+            icon: {
+              tag: 'standard_icon',
+              token: 'down-small-ccm_outlined',
+              size: '16px 16px',
+            },
+            icon_position: 'right',
+            icon_expanded_angle: -180,
+          },
+          border: { color: 'grey', corner_radius: '5px' },
+          elements: [{ tag: 'markdown', content: block.details }],
+        });
+      }
+      return elements;
+    }
+
+    case 'review_bug_matrix': {
+      return renderReviewBugMatrix(block);
+    }
+
     default:
       // Unreachable after validation; fail closed anyway.
       throw new BlocksValidationError([
         issue('UNKNOWN_BLOCK_TYPE', '$', `unsupported block type "${block.type}"`),
       ]);
   }
+}
+
+function renderReviewBugMatrix(block) {
+  const categories = block.categories ?? [];
+  const totalColumn = {
+    name: 'total',
+    display_name: '合计',
+    data_type: 'number',
+  };
+  const columns = [
+    { name: 'category', display_name: '类别', data_type: 'text' },
+    { name: 'p0', display_name: 'P0', data_type: 'number' },
+    { name: 'p1', display_name: 'P1', data_type: 'number' },
+    { name: 'p2', display_name: 'P2', data_type: 'number' },
+    totalColumn,
+  ];
+  const rows = categories.map((category) => ({
+    category: category.category,
+    p0: category.p0,
+    p1: category.p1,
+    p2: category.p2,
+    total: category.p0 + category.p1 + category.p2,
+  }));
+  const totalRow = {
+    category: '合计',
+    p0: rows.reduce((sum, row) => sum + row.p0, 0),
+    p1: rows.reduce((sum, row) => sum + row.p1, 0),
+    p2: rows.reduce((sum, row) => sum + row.p2, 0),
+    total: rows.reduce((sum, row) => sum + row.total, 0),
+  };
+  rows.push(totalRow);
+
+  const tableSpec = {
+    columns,
+    rows,
+    page_size: 5,
+    row_height: 'low',
+  };
+  const elements = renderTableElements(tableSpec);
+  if (block.review_links !== undefined && Array.isArray(block.review_links)) {
+    const links = block.review_links
+      .filter((link) => isHttpUrl(link.url))
+      .map((link) => `- [${link.label}](${link.url})`)
+      .join('\n');
+    if (links !== '') {
+      elements.push({
+        tag: 'markdown',
+        content: `**评审链接**\n${links}`,
+      });
+    }
+  }
+  return elements;
 }
 
 function renderBlocks(blocks, depth) {
@@ -507,6 +908,10 @@ export const BLOCKS_SCHEMA = deepFreeze({
         { $ref: '#/$defs/image' },
         { $ref: '#/$defs/divider' },
         { $ref: '#/$defs/actions' },
+        { $ref: '#/$defs/metric_row' },
+        { $ref: '#/$defs/checklist' },
+        { $ref: '#/$defs/diff_summary' },
+        { $ref: '#/$defs/review_bug_matrix' },
       ],
     },
     summary: {
@@ -588,6 +993,104 @@ export const BLOCKS_SCHEMA = deepFreeze({
           type: 'object',
           description:
             'Normalized agent_hitl_v1 DecisionRequest rendered with the shared adaptive button renderer.',
+        },
+      },
+    },
+    metric_row: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'items'],
+      properties: {
+        type: { const: 'metric_row' },
+        items: {
+          type: 'array',
+          minItems: 2,
+          maxItems: METRIC_ROW_MAX_ITEMS,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['label', 'value'],
+            properties: {
+              label: stringSchema(METRIC_ROW_LABEL_MAX),
+              value: stringSchema(METRIC_ROW_VALUE_MAX),
+              delta: stringSchema(METRIC_ROW_DELTA_MAX),
+              tone: { enum: [...METRIC_ROW_TONES], default: 'info' },
+            },
+          },
+        },
+      },
+    },
+    checklist: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'items'],
+      properties: {
+        type: { const: 'checklist' },
+        items: {
+          type: 'array',
+          maxItems: CHECKLIST_MAX_ITEMS,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['id', 'label', 'state'],
+            properties: {
+              id: stringSchema(CHECKLIST_ITEM_ID_MAX),
+              label: stringSchema(CHECKLIST_ITEM_LABEL_MAX),
+              state: { enum: [...CHECKLIST_STATES] },
+            },
+          },
+        },
+      },
+    },
+    diff_summary: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'files', 'added', 'deleted'],
+      properties: {
+        type: { const: 'diff_summary' },
+        files: { type: 'integer', minimum: 0 },
+        added: { type: 'integer', minimum: 0 },
+        deleted: { type: 'integer', minimum: 0 },
+        key_files: {
+          type: 'array',
+          maxItems: DIFF_SUMMARY_MAX_KEY_FILES,
+          items: stringSchema(DIFF_SUMMARY_KEY_FILE_MAX),
+        },
+        details: stringSchema(MAX_BLOCK_MARKDOWN),
+      },
+    },
+    review_bug_matrix: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'categories'],
+      properties: {
+        type: { const: 'review_bug_matrix' },
+        categories: {
+          type: 'array',
+          maxItems: REVIEW_BUG_MATRIX_MAX_CATEGORIES,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['category', 'p0', 'p1', 'p2'],
+            properties: {
+              category: stringSchema(MATRIX_CATEGORY_MAX),
+              p0: { type: 'integer', minimum: 0 },
+              p1: { type: 'integer', minimum: 0 },
+              p2: { type: 'integer', minimum: 0 },
+            },
+          },
+        },
+        review_links: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['label', 'url'],
+            properties: {
+              label: stringSchema(REVIEW_LINK_LABEL_MAX),
+              url: stringSchema(REVIEW_LINK_URL_MAX),
+            },
+          },
         },
       },
     },

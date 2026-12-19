@@ -31,6 +31,18 @@
         },
         {
           "$ref": "#/$defs/actions"
+        },
+        {
+          "$ref": "#/$defs/metric_row"
+        },
+        {
+          "$ref": "#/$defs/checklist"
+        },
+        {
+          "$ref": "#/$defs/diff_summary"
+        },
+        {
+          "$ref": "#/$defs/review_bug_matrix"
         }
       ]
     },
@@ -195,6 +207,214 @@
         "request": {
           "type": "object",
           "description": "Normalized agent_hitl_v1 DecisionRequest rendered with the shared adaptive button renderer."
+        }
+      }
+    },
+    "metric_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "items"
+      ],
+      "properties": {
+        "type": {
+          "const": "metric_row"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label",
+              "value"
+            ],
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "value": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "delta": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "tone": {
+                "enum": [
+                  "info",
+                  "warning",
+                  "danger",
+                  "success"
+                ],
+                "default": "info"
+              }
+            }
+          }
+        }
+      }
+    },
+    "checklist": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "items"
+      ],
+      "properties": {
+        "type": {
+          "const": "checklist"
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "label",
+              "state"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "state": {
+                "enum": [
+                  "pass",
+                  "fail",
+                  "warn",
+                  "pending"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "diff_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "files",
+        "added",
+        "deleted"
+      ],
+      "properties": {
+        "type": {
+          "const": "diff_summary"
+        },
+        "files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "added": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "deleted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "key_files": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "details": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000
+        }
+      }
+    },
+    "review_bug_matrix": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "categories"
+      ],
+      "properties": {
+        "type": {
+          "const": "review_bug_matrix"
+        },
+        "categories": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "category",
+              "p0",
+              "p1",
+              "p2"
+            ],
+            "properties": {
+              "category": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "p0": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "p1": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "p2": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "review_links": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label",
+              "url"
+            ],
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              }
+            }
+          }
         }
       }
     },

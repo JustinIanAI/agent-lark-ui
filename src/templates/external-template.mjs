@@ -7,6 +7,8 @@ import {
   renderBlocksToElements,
   validateBlocks,
 } from '../blocks.mjs';
+import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
+import { normalizeMarkdownForCard } from '../markdown-normalize.mjs';
 import { headerTemplateFor } from '../hitl-card.mjs';
 import { DECISION_KINDS, validateDecisionRequest } from '../hitl-protocol.mjs';
 import { TemplateValidationError } from './pr-review.mjs';
@@ -56,7 +58,17 @@ export const RESERVED_FIELD_NAMES = Object.freeze([
 const FORBIDDEN_KEY_SET = new Set(FORBIDDEN_KEYS);
 const RESERVED_FIELD_SET = new Set(RESERVED_FIELD_NAMES);
 const DECLARED_FIELD_TYPES = Object.freeze(['string', 'string_list']);
-const BLOCK_TYPES = Object.freeze(['summary', 'callout', 'collapsible', 'divider', 'image']);
+const BLOCK_TYPES = Object.freeze([
+  'summary',
+  'callout',
+  'collapsible',
+  'divider',
+  'image',
+  'metric_row',
+  'checklist',
+  'diff_summary',
+  'review_bug_matrix',
+]);
 const FORBIDDEN_BLOCK_TYPES = Object.freeze(['actions']);
 const FIELD_DEF_KEYS = Object.freeze([
   'name',
@@ -98,6 +110,10 @@ const BLOCK_ALLOWED_KEYS = Object.freeze({
   collapsible: ['type', 'when_field', 'title', 'expanded', 'markdown'],
   divider: ['type', 'when_field'],
   image: ['type', 'when_field', 'img_key', 'alt'],
+  metric_row: ['type', 'when_field', 'items'],
+  checklist: ['type', 'when_field', 'items'],
+  diff_summary: ['type', 'when_field', 'files', 'added', 'deleted', 'key_files', 'details'],
+  review_bug_matrix: ['type', 'when_field', 'categories', 'review_links'],
 });
 const OPTION_ALLOWED_KEYS = Object.freeze(['id', 'label', 'style', 'description', 'button_label']);
 const OPTION_FORBIDDEN_KEYS = new Set(['payload']);
@@ -1282,6 +1298,17 @@ function validateExternalDeclaration(rawInput, secrets) {
           }
         }
         block.altTokens = readBlockTemplate('alt', false, false);
+      } else if (
+        blockType === 'metric_row' ||
+        blockType === 'checklist' ||
+        blockType === 'diff_summary' ||
+        blockType === 'review_bug_matrix'
+      ) {
+        // Structured blocks pass their raw JSON through; per-type validation is
+        // delegated to the built-in IR validators (one implementation, two entry
+        // points) at compile time so an external template cannot smuggle a
+        // looser bound past the IR.
+        block.raw = rawBlock;
       }
 
       if (!blockHasError) normalizedBlocks.push(block);
@@ -1397,6 +1424,7 @@ function validateExternalDeclaration(rawInput, secrets) {
         if (entry.markdownTokens) entry.markdownTokens = frozenTokens(entry.markdownTokens);
         if (entry.titleTokens) entry.titleTokens = frozenTokens(entry.titleTokens);
         if (entry.altTokens) entry.altTokens = frozenTokens(entry.altTokens);
+        if (entry.raw) entry.raw = deepClone(entry.raw);
         return Object.freeze(entry);
       }),
     ),
@@ -1541,9 +1569,112 @@ function predictTokensLength(tokens, values, leafMax) {
 }
 
 function renderTokens(tokens, values, leafMax, path, state, secrets, mode) {
+  return renderTokensRaw(tokens, values, leafMax, path, state, secrets, mode);
+}
+
+/**
+ * UX-005 block-markdown render (REQ-CU-015): the rendered leaf is
+ * normalized BEFORE the MAX_BLOCK_MARKDOWN bound is enforced so an
+ * oversized rendered block folds (placeholder + folded[] content) instead
+ * of failing the template. Callers wire folded[] into collapsible_panel
+ * elements downstream.
+ */
+function renderBlockMarkdown(tokens, values, leafMax, path, state, secrets) {
   const predicted = predictTokensLength(tokens, values, leafMax);
   const remaining = MAX_EXTERNAL_RENDERED_CHARS - state.renderedTotal;
-  if (predicted > leafMax) {
+  if (predicted > remaining) {
+    return {
+      ok: false,
+      error: errorEntry(
+        path,
+        'INVALID_LENGTH',
+        'rendered output exceeds the maximum total rendered length',
+        'Reduce template input text and list items so total rendered output stays within 262144 characters.',
+      ),
+    };
+  }
+  const rawValue = joinTokens(tokens, values);
+  // UX-005 (REQ-CU-015): the rendered leaf is normalized BEFORE the
+  // MAX_BLOCK_MARKDOWN bound is enforced so an oversized rendered block
+  // folds (placeholder + folded[] content) instead of failing the
+  // template; validateBlocks then sees a short, folded markdown leaf.
+  const normalized = normalizeMarkdownForCard(rawValue, {
+    profile: FEISHU_CARD_V2_PROFILE,
+  });
+  if (predicted > leafMax && !canFoldRendered(tokens, values, leafMax)) {
+    return {
+      ok: false,
+      error: errorEntry(
+        path,
+        'INVALID_LENGTH',
+        `rendered value must be at most ${leafMax} characters`,
+        `Shorten the input fields used in ${path} to stay within ${leafMax} characters.`,
+      ),
+    };
+  }
+  // Match renderTokensRaw's multiline contract: the leaf is trimmed.
+  const value = normalized.text.trim();
+  state.renderedTotal += value.length;
+  return { ok: true, value };
+}
+
+/**
+ * True when the rendered leaf is a single oversized block that the UX-005
+ * normalizer folds whole (one block over the budget folds into a
+ * placeholder, short enough to pass the bound). Only a leaf dominated by
+ * ONE string field value qualifies — list amplification and repeated
+ * placeholders still fail closed (pre-existing budget behavior preserved).
+ */
+function canFoldRendered(tokens, values, leafMax) {
+  const fieldTokens = tokens.filter((token) => token.kind === 'field');
+  if (fieldTokens.length !== 1) return false;
+  const value = values[fieldTokens[0].name];
+  if (typeof value !== 'string') return false;
+  const rawValue = joinTokens(tokens, values);
+  if (rawValue.length <= leafMax) return false;
+  // The normalizer emits warnings[] and folded[] as two separate arrays:
+  // collect the fold entry into `folded` (a warnings sink here would hold
+  // {code, message} objects with no `.content`, crashing the length check).
+  const folded = [];
+  const normalized = normalizeMarkdownForCard(rawValue, {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings: [],
+    folded,
+  });
+  return (
+    folded.length === 1 &&
+    normalized.text.length <= leafMax &&
+    folded[0].content.length > leafMax
+  );
+}
+
+function joinTokens(tokens, values) {
+  const pieces = [];
+  for (const token of tokens) {
+    if (token.kind === 'literal') {
+      pieces.push(token.text);
+    } else {
+      const value = values[token.name];
+      if (typeof value === 'string') {
+        pieces.push(value);
+      } else if (Array.isArray(value)) {
+        if (value.length === 0) pieces.push('');
+        else pieces.push(value.map((item) => `- ${item}`).join('\n'));
+      } else {
+        pieces.push('');
+      }
+    }
+  }
+  // No scrubbing here: renderTokensRaw applies sanitizeTemplateText with the
+  // real secrets AFTER the length prediction; scrubbing twice would double
+  // count and could grow the value past the bound.
+  return pieces.join('');
+}
+
+function renderTokensRaw(tokens, values, leafMax, path, state, secrets, mode) {
+  const predicted = predictTokensLength(tokens, values, leafMax);
+  const remaining = MAX_EXTERNAL_RENDERED_CHARS - state.renderedTotal;
+  if (predicted > leafMax && !canFoldRendered(tokens, values, leafMax)) {
     return {
       ok: false,
       error: errorEntry(
@@ -1714,6 +1845,10 @@ function renderTokens(tokens, values, leafMax, path, state, secrets, mode) {
   state.renderedTotal += finalValue.length;
   return { ok: true, value: finalValue };
 }
+
+// UX-005 wrapper kept separate so callers that pre-date the normalizer keep
+// the raw render; the guarded path above normalizes first.
+void renderTokensRaw;
 
 function fieldIsAbsent(value) {
   if (typeof value === 'string') return value.trim().length === 0;
@@ -2147,22 +2282,25 @@ function compileWithPrepared(prepared, input, secrets) {
     if (block.whenField !== undefined && fieldIsAbsent(values[block.whenField])) continue;
     const path = `blocks[${index}]`;
     if (block.type === 'summary') {
-      const rendered = renderTokens(
+      // UX-005 (REQ-CU-015): the rendered leaf is normalized BEFORE the
+      // MAX_BLOCK_MARKDOWN bound is enforced so an oversized rendered block
+      // folds (placeholder + folded[] content) instead of failing the
+      // template; validateBlocks then sees a short, folded markdown leaf.
+      const normalized = renderBlockMarkdown(
         block.markdownTokens,
         values,
         MAX_BLOCK_MARKDOWN,
         `${path}.markdown`,
         renderState,
         secrets,
-        'multiline',
       );
-      if (!rendered.ok) {
+      if (!normalized.ok) {
         return sanitizeEnvelope(
-          { ok: false, code: 'INVALID_TEMPLATE_INPUT', template: prepared.name, missing: [], errors: [rendered.error] },
+          { ok: false, code: 'INVALID_TEMPLATE_INPUT', template: prepared.name, missing: [], errors: [normalized.error] },
           secrets,
         );
       }
-      renderedBlocks.push({ type: 'summary', markdown: rendered.value });
+      renderedBlocks.push({ type: 'summary', markdown: normalized.value });
     } else if (block.type === 'callout') {
       let titleValue = null;
       if (block.titleTokens !== null) {
@@ -2183,22 +2321,21 @@ function compileWithPrepared(prepared, input, secrets) {
         }
         titleValue = rendered.value;
       }
-      const rendered = renderTokens(
+      const normalized = renderBlockMarkdown(
         block.markdownTokens,
         values,
         MAX_BLOCK_MARKDOWN,
         `${path}.markdown`,
         renderState,
         secrets,
-        'multiline',
       );
-      if (!rendered.ok) {
+      if (!normalized.ok) {
         return sanitizeEnvelope(
-          { ok: false, code: 'INVALID_TEMPLATE_INPUT', template: prepared.name, missing: [], errors: [rendered.error] },
+          { ok: false, code: 'INVALID_TEMPLATE_INPUT', template: prepared.name, missing: [], errors: [normalized.error] },
           secrets,
         );
       }
-      const callout = { type: 'callout', tone: block.tone, markdown: rendered.value };
+      const callout = { type: 'callout', tone: block.tone, markdown: normalized.value };
       if (titleValue !== null) callout.title = titleValue;
       renderedBlocks.push(callout);
     } else if (block.type === 'collapsible') {
@@ -2217,23 +2354,22 @@ function compileWithPrepared(prepared, input, secrets) {
           secrets,
         );
       }
-      const markdownRendered = renderTokens(
+      const normalized = renderBlockMarkdown(
         block.markdownTokens,
         values,
         MAX_BLOCK_MARKDOWN,
         `${path}.markdown`,
         renderState,
         secrets,
-        'multiline',
       );
-      if (!markdownRendered.ok) {
+      if (!normalized.ok) {
         return sanitizeEnvelope(
           {
             ok: false,
             code: 'INVALID_TEMPLATE_INPUT',
             template: prepared.name,
             missing: [],
-            errors: [markdownRendered.error],
+            errors: [normalized.error],
           },
           secrets,
         );
@@ -2242,7 +2378,7 @@ function compileWithPrepared(prepared, input, secrets) {
         type: 'collapsible',
         title: titleRendered.value,
         expanded: block.expanded,
-        markdown: markdownRendered.value,
+        markdown: normalized.value,
       });
     } else if (block.type === 'divider') {
       renderedBlocks.push({ type: 'divider' });
@@ -2269,8 +2405,16 @@ function compileWithPrepared(prepared, input, secrets) {
       const image = { type: 'image', img_key: block.imgKey };
       if (altValue !== null) image.alt = altValue;
       renderedBlocks.push(image);
+    } else if (
+      block.type === 'metric_row' ||
+      block.type === 'checklist' ||
+      block.type === 'diff_summary' ||
+      block.type === 'review_bug_matrix'
+    ) {
+      renderedBlocks.push(deepClone(block.raw));
     }
   }
+
 
   if (renderedBlocks.length + 1 > MAX_BLOCKS) {
     return sanitizeEnvelope(
@@ -2345,7 +2489,26 @@ function compileWithPrepared(prepared, input, secrets) {
   const normalizedRequest = protocolResult.request;
 
   const blocks = [...renderedBlocks, { type: 'actions', request: normalizedRequest }];
-  const blockCheck = validateBlocks(blocks);
+  // External markdown fields are normalized BEFORE validateBlocks sees them so an
+  // oversized external markdown field folds before validation (REQ-CU-015).
+  const normalizedBlocks = blocks.map((block) => {
+    const entry = { ...block };
+    if (
+      (block.type === 'summary' || block.type === 'callout' || block.type === 'collapsible') &&
+      typeof block.markdown === 'string'
+    ) {
+      const result = normalizeMarkdownForCard(block.markdown, {
+        profile: FEISHU_CARD_V2_PROFILE,
+      });
+      entry.markdown = result.text;
+    }
+    // `when_field` is an external-template compile-time gate, not an IR
+    // field — strip it before delegating to the built-in IR validators so
+    // the same bounds/enums/code apply (one implementation, two entry points).
+    if ('when_field' in entry) delete entry.when_field;
+    return entry;
+  });
+  const blockCheck = validateBlocks(normalizedBlocks);
   if (!blockCheck.ok) {
     const blockErrors = blockCheck.errors.map((entry) => {
       const field = mapBlockErrorPath(entry.path);
@@ -2366,7 +2529,7 @@ function compileWithPrepared(prepared, input, secrets) {
 
   let elements;
   try {
-    elements = renderBlocksToElements(blocks);
+    elements = renderBlocksToElements(normalizedBlocks);
   } catch {
     return {
       ok: false,
@@ -2401,7 +2564,7 @@ function compileWithPrepared(prepared, input, secrets) {
   let safeResult;
   try {
     safeResult = sanitizeTemplatePayload(
-      { request: normalizedRequest, blocks, elements, card },
+      { request: normalizedRequest, blocks: normalizedBlocks, elements, card },
       secrets,
     );
   } catch {

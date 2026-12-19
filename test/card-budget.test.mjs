@@ -1,0 +1,312 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  createImCapabilityProfile,
+  FEISHU_CARD_V2_PROFILE,
+} from '../src/im-capability.mjs';
+import {
+  degradeCardBudget,
+  fitsCardBudget,
+  measureCardBudget,
+} from '../src/card-budget.mjs';
+
+function buttonElement(value, label) {
+  return {
+    tag: 'button',
+    text: { tag: 'plain_text', content: label },
+    type: 'default',
+    value,
+    behaviors: [{ type: 'callback', value }],
+  };
+}
+
+function cardWithBody(elements) {
+  return { schema: '2.0', config: {}, header: {}, body: { elements } };
+}
+
+function smallProfile(overrides = {}) {
+  return createImCapabilityProfile({
+    ...FEISHU_CARD_V2_PROFILE,
+    profile_id: 'small',
+    card_byte_limit: 20_000,
+    element_limit: 50,
+    ...overrides,
+  });
+}
+
+function rawProfile(overrides = {}) {
+  return { ...FEISHU_CARD_V2_PROFILE, profile_id: 'raw', ...overrides };
+}
+
+function snapshotDecisionControls(card) {
+  const snapshot = [];
+  const visit = (value) => {
+    if (Array.isArray(value)) {
+      value.forEach(visit);
+      return;
+    }
+    if (value === null || typeof value !== 'object') return;
+    if (
+      value.tag === 'button' ||
+      value.tag === 'form' ||
+      value.tag === 'input' ||
+      value.tag === 'select_static'
+    ) {
+      snapshot.push(JSON.parse(JSON.stringify(value)));
+    }
+    for (const key of Object.keys(value)) {
+      visit(value[key]);
+    }
+  };
+  visit(card);
+  return snapshot;
+}
+
+function assertSurrogateSafe(text) {
+  assert.equal(text.includes('�'), false, 'no U+FFFD');
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(index + 1);
+      assert.ok(
+        next >= 0xdc00 && next <= 0xdfff,
+        `unpaired high surrogate at ${index}`,
+      );
+      index += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      assert.fail(`unpaired low surrogate at ${index}`);
+    }
+  }
+}
+
+test('measureCardBudget reports UTF-8 byte length and recursive element count', () => {
+  const card = cardWithBody([
+    { tag: 'markdown', content: 'hello' },
+    {
+      tag: 'column_set',
+      columns: [
+        { tag: 'column', elements: [buttonElement('a', 'Approve')] },
+        { tag: 'column', elements: [{ tag: 'markdown', content: 'x' }] },
+      ],
+    },
+    {
+      tag: 'collapsible_panel',
+      elements: [{ tag: 'markdown', content: 'folded' }],
+    },
+  ]);
+  const measured = measureCardBudget(card, FEISHU_CARD_V2_PROFILE);
+  assert.equal(
+    measured.byte_length,
+    Buffer.byteLength(JSON.stringify(card), 'utf8'),
+  );
+  // 3 body elements + button + markdown inside column_set + 1 inside collapsible = 6
+  assert.equal(measured.element_count, 6);
+  assert.equal(measured.over_budget, false);
+  assert.equal(measured.bytes_over, 0);
+  assert.equal(measured.elements_over, 0);
+});
+
+test('fitsCardBudget flips with a synthetic profile limit', () => {
+  const card = cardWithBody([{ tag: 'markdown', content: 'x'.repeat(500) }]);
+  assert.equal(fitsCardBudget(card, FEISHU_CARD_V2_PROFILE), true);
+  const tight = smallProfile({ card_byte_limit: 100 });
+  assert.equal(fitsCardBudget(card, tight), false);
+  assert.equal(measureCardBudget(card, tight).over_budget, true);
+  const elementTight = rawProfile({ element_limit: 0 });
+  assert.equal(fitsCardBudget(card, elementTight), false);
+  assert.equal(measureCardBudget(card, elementTight).elements_over > 0, true);
+});
+
+test('rung 1 folds trailing appendix collapsible panels into one note', () => {
+  const elements = [
+    { tag: 'markdown', content: '正文' },
+    {
+      tag: 'collapsible_panel',
+      expanded: false,
+      header: { title: { tag: 'plain_text', content: '附录 A' } },
+      elements: [{ tag: 'markdown', content: 'appendix one' }],
+    },
+    {
+      tag: 'collapsible_panel',
+      expanded: false,
+      header: { title: { tag: 'plain_text', content: '附录 B' } },
+      elements: [{ tag: 'markdown', content: 'appendix two' }],
+    },
+  ];
+  const card = cardWithBody(elements);
+  const tight = smallProfile({ card_byte_limit: 300 });
+  assert.equal(fitsCardBudget(card, tight), false);
+  const { card: degraded, applied_rungs } = degradeCardBudget(card, tight);
+  assert.ok(applied_rungs.includes('fold_appendix_collapsibles'));
+  assert.equal(fitsCardBudget(degraded, tight), true);
+  const panels = degraded.body.elements.filter((el) => el.tag === 'collapsible_panel');
+  assert.equal(panels.length, 0);
+  assert.equal(
+    degraded.body.elements.some((el) => el.tag === 'markdown' && el.content.includes('附录已折叠')),
+    true,
+  );
+});
+
+test('rung 2 degrades over-wide tables and over-long tables to Markdown', () => {
+  const wideColumns = Array.from({ length: 8 }, (_, i) => ({
+    name: `c${i}`,
+    display_name: `C${i}`,
+    data_type: 'text',
+  }));
+  const wideRows = [{ c0: 'a', c1: 'b', c2: 'c', c3: 'd', c4: 'e', c5: 'f', c6: 'g', c7: 'h' }];
+  const wideCard = cardWithBody([
+    { tag: 'table', columns: wideColumns, rows: wideRows, page_size: 5, row_height: 'low' },
+    { tag: 'markdown', content: '正文 ' + 'p'.repeat(400) },
+  ]);
+  const tight = smallProfile({ element_limit: 1, card_byte_limit: 500 });
+  const wideResult = degradeCardBudget(wideCard, tight);
+  assert.ok(wideResult.applied_rungs.includes('degrade_oversized_tables'));
+  assert.equal(
+    wideResult.card.body.elements.some((el) => el.tag === 'markdown'),
+    true,
+  );
+
+  const longRows = Array.from({ length: 120 }, (_, i) => ({ n: String(i) }));
+  const longCard = cardWithBody([
+    {
+      tag: 'table',
+      columns: [{ name: 'n', display_name: 'N', data_type: 'text' }],
+      rows: longRows,
+      page_size: 5,
+      row_height: 'low',
+    },
+    { tag: 'markdown', content: '正文 ' + 'p'.repeat(2000) },
+  ]);
+  const longTight = rawProfile({ card_byte_limit: 2000 });
+  assert.equal(fitsCardBudget(longCard, longTight), false);
+  const longResult = degradeCardBudget(longCard, longTight);
+  assert.ok(longResult.applied_rungs.includes('degrade_oversized_tables'));
+  assert.equal(
+    longResult.card.body.elements.some((el) => el.tag === 'markdown'),
+    true,
+  );
+});
+
+test('rung 3 strips code-fence wrapper lines keeping body text inline', () => {
+  const bigBody = 'x'.repeat(400);
+  const card = cardWithBody([
+    { tag: 'markdown', content: '```js\n' + bigBody + '\n```' },
+  ]);
+  const tight = smallProfile({ card_byte_limit: 500 });
+  assert.equal(fitsCardBudget(card, tight), false);
+  const { card: degraded, applied_rungs } = degradeCardBudget(card, tight);
+  assert.ok(applied_rungs.includes('strip_code_fences'));
+  const content = degraded.body.elements[0].content;
+  assert.equal(content.includes('```'), false);
+  assert.equal(content.includes(bigBody), true);
+});
+
+test('rung 4 shrinks passive markdown with a trailing ellipsis', () => {
+  const card = cardWithBody([{ tag: 'markdown', content: 'y'.repeat(2000) }]);
+  const tight = smallProfile({ card_byte_limit: 600 });
+  const { card: degraded, applied_rungs } = degradeCardBudget(card, tight);
+  assert.ok(applied_rungs.includes('shrink_passive_markdown'));
+  const content = degraded.body.elements[0].content;
+  assert.ok(content.endsWith('…'));
+  assert.ok(content.length < 2000);
+  assertSurrogateSafe(content);
+});
+
+test('button-preservation invariant holds for every rung and pathological inputs', () => {
+  const cards = [
+    // rung 1
+    cardWithBody([
+      { tag: 'markdown', content: '正文' },
+      {
+        tag: 'collapsible_panel',
+        expanded: false,
+        header: { title: { tag: 'plain_text', content: '附录' } },
+        elements: [{ tag: 'markdown', content: 'x'.repeat(300) }],
+      },
+      buttonElement('cb-1', '✅ 批准合并'),
+    ]),
+    // rung 2 (wide table + buttons)
+    cardWithBody([
+      {
+        tag: 'table',
+        columns: Array.from({ length: 8 }, (_, i) => ({
+          name: `c${i}`,
+          display_name: `C${i}`,
+          data_type: 'text',
+        })),
+        rows: [{ c0: 'a', c1: 'b', c2: 'c', c3: 'd', c4: 'e', c5: 'f', c6: 'g', c7: 'h' }],
+        page_size: 5,
+        row_height: 'low',
+      },
+      buttonElement('cb-2', '批准'),
+    ]),
+    // rung 3 (fenced body + buttons)
+    cardWithBody([
+      { tag: 'markdown', content: '```\n' + 'z'.repeat(300) + '\n```' },
+      buttonElement('cb-3', 'hold'),
+    ]),
+    // rung 4 (huge passive + buttons)
+    cardWithBody([
+      { tag: 'markdown', content: 'w'.repeat(5000) },
+      buttonElement('cb-4', '⏸️ 暂缓'),
+    ]),
+    // pathological: button label alone exceeds the byte budget
+    cardWithBody([
+      buttonElement('cb-pathological', '审'.repeat(4000)),
+      { tag: 'markdown', content: 'passive' },
+    ]),
+  ];
+  const tight = smallProfile({ card_byte_limit: 800, element_limit: 10 });
+  for (const card of cards) {
+    const before = snapshotDecisionControls(card);
+    const { card: degraded } = degradeCardBudget(card, tight);
+    const after = snapshotDecisionControls(degraded);
+    assert.deepEqual(after, before, 'decision controls must survive byte-identically');
+    for (const control of after) {
+      assert.equal(
+        JSON.stringify(control).includes('cb-'),
+        true,
+        'callback values preserved',
+      );
+    }
+  }
+});
+
+test('surrogate safety on CJK and emoji content', () => {
+  const emojiBody = '🎉'.repeat(300) + '审'.repeat(300);
+  const card = cardWithBody([{ tag: 'markdown', content: emojiBody }]);
+  const tight = smallProfile({ card_byte_limit: 600 });
+  const { card: degraded, warnings } = degradeCardBudget(card, tight);
+  for (const element of degraded.body.elements) {
+    if (element.tag === 'markdown') assertSurrogateSafe(element.content);
+  }
+  const unfitted = warnings.find((w) => w.code === 'CARD_BUDGET_UNFIT');
+  if (unfitted) assertSurrogateSafe(JSON.stringify(degraded));
+});
+
+test('unfit path returns closest fit plus exactly one CARD_BUDGET_UNFIT warning', () => {
+  const card = cardWithBody([
+    buttonElement('cb', '审'.repeat(4000)),
+    { tag: 'markdown', content: 'passive ' + 'p'.repeat(3000) },
+  ]);
+  const tight = smallProfile({ card_byte_limit: 700 });
+  const { card: degraded, warnings } = degradeCardBudget(card, tight);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].code, 'CARD_BUDGET_UNFIT');
+  assert.equal(typeof warnings[0].bytes_over, 'number');
+  assert.equal(typeof warnings[0].elements_over, 'number');
+  assert.equal(warnings[0].bytes_over > 0, true);
+  assert.equal(typeof warnings[0].suggestion, 'string');
+});
+
+test('purity: the input card is never mutated', () => {
+  const card = cardWithBody([
+    { tag: 'markdown', content: 'm'.repeat(3000) },
+    buttonElement('cb', 'ok'),
+  ]);
+  const before = structuredClone(card);
+  const tight = smallProfile({ card_byte_limit: 700 });
+  degradeCardBudget(card, tight);
+  assert.deepEqual(card, before);
+});

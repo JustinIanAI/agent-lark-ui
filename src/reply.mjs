@@ -27,6 +27,7 @@ import { createLogger } from './logger.mjs';
 import { completeMessageReaction } from './reactions.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 import { renderTableElements } from './table-card.mjs';
+import { foldedEntriesToPanelElements, normalizeMarkdownForCard } from './markdown-normalize.mjs';
 
 /**
  * Conservative per-message character cap. Feishu's content limit is about
@@ -1161,14 +1162,50 @@ function segmentsToElements(segments) {
  * Build a Feishu Card 2.0 (`schema: "2.0"`) payload string.
  *
  * @param {string} markdown
- * @param {{title?: string, headerTemplate?: string, header_template?: string, noHeader?: boolean}} [options]
+ * @param {{title?: string, headerTemplate?: string, header_template?: string, noHeader?: boolean, folded?: Array<{placeholder: string, content: string, chars: number}>}} [options]
  * @returns {string} JSON string
  */
 export function buildCardContent(markdown, options) {
   const { title, headerTemplate } = normalizeHeaderOptions(options);
   const noHeader = options === null || options === undefined ? false : options.noHeader === true;
+  const folded = options && Array.isArray(options.folded) ? options.folded : [];
   const source = String(markdown ?? '');
-  const elements = segmentsToElements(parseMarkdownSegments(source));
+  const segments = parseMarkdownSegments(source);
+  // UX-005 folded[] → collapsible_panel wiring (§3.1): each folded entry's
+  // placeholder is a single-line Markdown comment emitted by the normalizer
+  // inside the block it replaced. The placeholder line is located inside the
+  // segment stream and substituted by the native panel element at that exact
+  // position (order preserved, 1:1 match — every placeholder appears once).
+  const panels = foldedEntriesToPanelElements(folded);
+  let panelIndex = 0;
+  const elements = [];
+  for (const segment of segments) {
+    if (segment.type !== 'markdown') {
+      if (segment.type === 'hr') {
+        elements.push({ tag: 'hr' });
+      } else if (segment.type === 'table') {
+        elements.push(...renderTableElements(segment.spec));
+      }
+      continue;
+    }
+    const lines = segment.content.split('\n');
+    const hasPlaceholder = panelIndex < panels.length && lines.includes(folded[panelIndex].placeholder);
+    if (hasPlaceholder) {
+      const panel = panels[panelIndex];
+      panelIndex += 1;
+      const before = lines.slice(0, lines.indexOf(folded[panelIndex - 1].placeholder));
+      const after = lines.slice(lines.indexOf(folded[panelIndex - 1].placeholder) + 1);
+      if (before.length > 0) {
+        elements.push({ tag: 'markdown', content: before.join('\n') });
+      }
+      elements.push(panel);
+      if (after.length > 0) {
+        elements.push({ tag: 'markdown', content: after.join('\n') });
+      }
+      continue;
+    }
+    elements.push({ tag: 'markdown', content: segment.content });
+  }
   if (elements.length === 0) {
     // Whitespace-only input still yields a structurally valid Card 2.0 body.
     elements.push({ tag: 'markdown', content: source === '' ? ' ' : source });
@@ -1223,6 +1260,7 @@ export function buildReplyPayloads({
   let resolvedHeader;
   let effectiveText = text;
   let warnings = [];
+  let foldedEntries = [];
   if (format === 'card') {
     try {
       resolvedHeader = normalizeHeaderOptions({ title, headerTemplate });
@@ -1241,6 +1279,17 @@ export function buildReplyPayloads({
     } catch (error) {
       throw error instanceof UsageError ? error : new ReplyError(error.message, { cause: error });
     }
+    // UX-005 (Slice 1): normalize the effective card text BEFORE segment
+    // parsing so backticked URLs, malformed tables, <br>/GFM markers and
+    // oversized blocks are fixed up (and reported) in one pass. Delivery is
+    // never blocked — the normalizer cannot throw on content.
+    const normalized = normalizeMarkdownForCard(effectiveText);
+    effectiveText = normalized.text;
+    warnings = [...warnings, ...normalized.warnings];
+    // folded[] → collapsible_panel wiring (§3.1): the folded entries belong
+    // to the segment that contained their placeholder, so they are carried
+    // per-chunk (a placeholder never spans a chunk boundary).
+    foldedEntries = normalized.folded;
   }
 
   const chunks = chunkText(effectiveText, maxChars);
@@ -1262,6 +1311,7 @@ export function buildReplyPayloads({
         title: chunkTitle,
         headerTemplate: resolvedHeader.headerTemplate,
         noHeader: resolvedHeader.title === undefined,
+        folded: foldedEntries,
       }),
     };
   });

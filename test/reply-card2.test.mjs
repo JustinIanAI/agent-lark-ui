@@ -11,6 +11,7 @@ import {
   ReplyError,
   UsageError,
   buildCardContent,
+  buildReplyPayloads,
   deliverReply,
   main,
   parseMarkdownSegments,
@@ -700,4 +701,58 @@ test('src/index.mjs re-exports Card 2.0 reply helpers', () => {
   assert.equal(publicSurface.parseMarkdownSegments, parseMarkdownSegments);
   assert.equal(publicSurface.REPLY_HEADER_TEMPLATES, REPLY_HEADER_TEMPLATES);
   assert.equal(publicSurface.MAX_REPLY_TITLE_LENGTH, MAX_REPLY_TITLE_LENGTH);
+});
+
+test('card replies normalize UX-005 constructs before segment parsing (Slice 1)', () => {
+  const payloads = buildReplyPayloads({ text: 'See [`https://example.com/x`](https://example.com/x) and a bad table:\n\n| A | B |\n| --- |\n| a |\n\n<br/> line and - [x] done', format: 'card' });
+  const card = JSON.parse(payloads[0].content);
+  const markdownEl = card.body.elements.find((el) => el.tag === 'markdown');
+  assert.equal(markdownEl.content.includes('`https://example.com/x`'), false);
+  assert.equal(markdownEl.content.includes('<br/>'), false);
+  assert.equal(markdownEl.content.includes('- [x] done'), true);
+  assert.equal(markdownEl.content.includes('| A | B |'), true);
+  const warnings = payloads.warnings ?? [];
+  const codes = warnings.map((w) => w.code);
+  assert.ok(codes.includes('BACKTICKED_URL'), JSON.stringify(warnings));
+  assert.ok(codes.includes('MALFORMED_TABLE'), JSON.stringify(warnings));
+  assert.ok(codes.includes('GFM_NORMALIZED'), JSON.stringify(warnings));
+});
+
+test('card replies fold oversized blocks into collapsible_panel elements (Slice 1)', () => {
+  const huge = 'y'.repeat(20_001);
+  const payloads = buildReplyPayloads({
+    text: `intro\n\n${huge}\n\noutro`,
+    format: 'card',
+  });
+  const card = JSON.parse(payloads[0].content);
+  const panel = card.body.elements.find((el) => el.tag === 'collapsible_panel');
+  assert.ok(panel, JSON.stringify(card.body.elements.map((el) => el.tag)));
+  assert.equal(panel.expanded, false);
+  assert.equal(panel.header.title.content.includes('20001'), true);
+  const bodyMarkdown = panel.elements.find((el) => el.tag === 'markdown');
+  assert.equal(bodyMarkdown.content, huge);
+  const warnings = payloads.warnings ?? [];
+  assert.ok(
+    warnings.some((w) => w.code === 'OVERSIZED_BLOCK_FOLDED'),
+    JSON.stringify(warnings),
+  );
+});
+
+test('clean card text yields zero UX-005 warnings (Slice 1)', () => {
+  const payloads = buildReplyPayloads({
+    text: '# Title\n\n- a\n- b\n\n| A | B |\n| --- | --- |\n| 1 | 2 |',
+    format: 'card',
+  });
+  const warnings = payloads.warnings ?? [];
+  assert.deepEqual(warnings, []);
+});
+
+test('text-format replies are unaffected by the UX-005 pass (Slice 1)', () => {
+  const payloads = buildReplyPayloads({
+    text: '`https://example.com/x`\n\n| A |\n| a |',
+    format: 'text',
+  });
+  const warnings = payloads.warnings ?? [];
+  assert.deepEqual(warnings, []);
+  assert.equal(payloads[0].msg_type, 'text');
 });

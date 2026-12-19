@@ -729,6 +729,58 @@ function cellToPlainText(column, value) {
   return String(value ?? '');
 }
 
+const LINK_SPAN_RE = /^\[([^\[\]]+)\]\((.*)\)$/s;
+const UNSAFE_URL_RE = /[\s()[\]<>`\\]/;
+
+function isSafeHttpUrl(value) {
+  if (typeof value !== 'string') return false;
+  if (
+    value.trim() === '' ||
+    value.trim() !== value ||
+    value.length > 2000 ||
+    UNSAFE_URL_RE.test(value) ||
+    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(value)
+  ) {
+    return false;
+  }
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve a markdown-typed cell value. The full [label](url) span is parsed
+ * FIRST (any scheme inside the parentheses), then the scheme is decided SECOND
+ * via the http(s) allowlist — a regex pre-filter for https?:// would never see
+ * a javascript: URL to reject. Unsafe schemes render label-only and push a
+ * structured warning onto the caller's sink.
+ */
+function resolveMarkdownCell(value, column, rowIndex, warnings, profile) {
+  const text = String(value ?? '');
+  const match = LINK_SPAN_RE.exec(text);
+  if (match === null) return text;
+  const label = match[1];
+  const url = match[2];
+  if (profile && profile.markdown_cell_links_supported === false) {
+    return label;
+  }
+  if (!isSafeHttpUrl(url)) {
+    if (Array.isArray(warnings)) {
+      warnings.push({
+        code: 'UNSAFE_CELL_LINK_REJECTED',
+        message: `Rejected unsafe URL scheme in table cell "${url.slice(0, 64)}"`,
+        suggestion: 'Use an http:// or https:// URL in table cell links.',
+        cell_path: `$.rows[${rowIndex}].${column.name}`,
+      });
+    }
+    return label;
+  }
+  return text;
+}
+
 function resolveNormalizedMode(spec) {
   if (spec.mode !== 'auto') return spec.mode;
   if (spec.columns.length > NATIVE_TABLE_MAX_COLUMNS) return 'wide_fallback';
@@ -783,7 +835,7 @@ function buildKvRowElements(spec) {
   return elements;
 }
 
-function buildNativeTableElement(spec) {
+function buildNativeTableElement(spec, { profile, warnings } = {}) {
   const columns = spec.columns.map((column) => {
     const entry = {
       name: column.name,
@@ -796,14 +848,16 @@ function buildNativeTableElement(spec) {
     }
     return entry;
   });
-  const rows = spec.rows.map((row) => {
+  const rows = spec.rows.map((row, rowIndex) => {
     const output = {};
     for (const column of spec.columns) {
       const cell = row[column.name];
       output[column.name] =
         column.data_type === 'options'
           ? cell.map((pill) => ({ text: pill.text, color: pill.color }))
-          : cell;
+          : column.data_type === 'markdown' && Array.isArray(warnings)
+            ? resolveMarkdownCell(cell, column, rowIndex, warnings, profile)
+            : cell;
     }
     return output;
   });
@@ -829,7 +883,7 @@ function buildNativeTableElement(spec) {
  * @param {object} tableSpec TableSpec (raw or normalized)
  * @returns {object[]} Card 2.0 elements
  */
-export function renderTableElements(tableSpec) {
+export function renderTableElements(tableSpec, { profile, warnings } = {}) {
   const spec = normalizeTableSpec(tableSpec);
   const mode = resolveNormalizedMode(spec);
   const elements = [];
@@ -837,7 +891,7 @@ export function renderTableElements(tableSpec) {
   if (title) elements.push(title);
 
   if (mode === 'native_table') {
-    elements.push(buildNativeTableElement(spec));
+    elements.push(buildNativeTableElement(spec, { profile, warnings }));
     return elements;
   }
 

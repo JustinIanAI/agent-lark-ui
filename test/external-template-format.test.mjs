@@ -12,6 +12,7 @@ import {
   FORBIDDEN_KEYS,
   RESERVED_FIELD_NAMES,
 } from '../src/templates/external-template.mjs';
+import { renderBlocksToElements } from '../src/blocks.mjs';
 
 export function releaseReadinessDefinition() {
   return {
@@ -810,4 +811,233 @@ test('default max_length is 200 for string_list and 2000 for string in validated
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.definition.fields[0].max_length, 2000);
   assert.equal(result.definition.fields[3].max_length, 200);
+});
+
+test('the four new block types compile from external templates (Slice 1)', () => {
+  const withBlocks = (blocks) => {
+    const raw = releaseReadinessDefinition();
+    raw.blocks = blocks;
+    return raw;
+  };
+
+  const compiled = buildExternalTemplate(
+    withBlocks([
+      {
+        type: 'metric_row',
+        when_field: 'risks',
+        items: [
+          { label: '服务数', value: '4' },
+          { label: '风险数', value: '{{#risks}}'.length ? '2' : '0' },
+        ],
+      },
+      {
+        type: 'checklist',
+        when_field: 'risks',
+        items: [
+          { id: 'c1', label: '冒烟', state: 'pass' },
+          { id: 'c2', label: '泄漏', state: 'fail' },
+          { id: 'c3', label: '依赖', state: 'warn' },
+          { id: 'c4', label: '文档', state: 'pending' },
+          { id: 'c5', label: '性能', state: 'pass' },
+        ],
+      },
+      {
+        type: 'diff_summary',
+        files: 12,
+        added: 340,
+        deleted: 120,
+        key_files: ['src/a.mjs'],
+      },
+      {
+        type: 'review_bug_matrix',
+        categories: [{ category: '内存泄漏', p0: 1, p1: 2, p2: 3 }],
+        review_links: [
+          { label: 'R1', url: 'https://github.com/a/b/pull/1#review-1' },
+        ],
+      },
+    ]),
+  );
+
+  const compiledResult = compiled.compile({
+    request_id: 'req_ext_new_001',
+    source_bot: 'ext-bot',
+    service: 'lark-bridge',
+    version: 'v1.0',
+    release_summary: 'Summary',
+    risks: ['内存泄漏'],
+  });
+  assert.equal(compiledResult.ok, true, JSON.stringify(compiledResult.errors));
+  const elements = renderBlocksToElements(compiledResult.blocks);
+  const tags = elements.map((el) => el.tag);
+  assert.ok(tags.includes('column_set'), 'metric_row renders a column_set');
+  assert.ok(tags.includes('hr'), 'checklist renders separators');
+  assert.ok(tags.includes('table'), 'matrix renders a native table');
+  const table = elements.find((el) => el.tag === 'table');
+  assert.equal(table.rows[0].total, 6);
+  assert.equal(table.rows[1].category, '合计');
+});
+
+test('new external block types honor when_field gating', () => {
+  const withBlocks = (blocks) => {
+    const raw = releaseReadinessDefinition();
+    raw.blocks = blocks;
+    return raw;
+  };
+  const gatedTemplate = buildExternalTemplate(
+    withBlocks([
+      { type: 'metric_row', when_field: 'risks', items: [{ label: 'a', value: '1' }, { label: 'b', value: '2' }] },
+    ]),
+  );
+  const inputWithoutRisks = {
+    request_id: 'req_ext_gate_001',
+    source_bot: 'ext-bot',
+    service: 'lark-bridge',
+    version: 'v1.0',
+    release_summary: 'no risks',
+  };
+  const withoutRisks = gatedTemplate.compile(inputWithoutRisks);
+  assert.equal(withoutRisks.ok, true, JSON.stringify(withoutRisks.errors));
+  assert.deepEqual(
+    withoutRisks.blocks.map((block) => block.type),
+    ['actions'],
+  );
+  assert.deepEqual(
+    withoutRisks.blocks.length,
+    1,
+  );
+
+  const inputWithRisks = {
+    ...inputWithoutRisks,
+    risks: ['内存泄漏'],
+  };
+  const withRisks = gatedTemplate.compile(inputWithRisks);
+  assert.equal(withRisks.ok, true, JSON.stringify(withRisks.errors));
+  assert.deepEqual(
+    withRisks.blocks.map((block) => block.type),
+    ['metric_row', 'actions'],
+  );
+});
+
+test('new external block types validate identically to the built-in IR', () => {
+  const withBlocks = (blocks) => {
+    const raw = releaseReadinessDefinition();
+    raw.blocks = blocks;
+    return raw;
+  };
+  // Definition validation enforces the external surface (unknown keys, block
+  // type allow-list); every content bound lives in the built-in IR and is
+  // enforced at compile time through the same validators.
+  hasError(
+    validate(withBlocks([{ type: 'metric_row', items: [{ label: 'a', value: '1' }], bogus: 1 }])),
+    'UNKNOWN_FIELD',
+    'blocks[0]',
+  );
+  hasError(
+    validate(withBlocks([{ type: 'review_bug_matrix', categories: [], bogus: 1 }])),
+    'UNKNOWN_FIELD',
+    'blocks[0]',
+  );
+  hasError(
+    validate(withBlocks([{ type: 'checklist', items: [{ id: 'c1', label: 'x', state: 'bogus' }], bogus: 1 }])),
+    'UNKNOWN_FIELD',
+    'blocks[0]',
+  );
+  // Bounds and content rules are enforced at compile time via validateBlocks:
+  // the built-in IR rejects the same content the built-in path rejects. The
+  // blocks are gated on `risks` so the template's minimal_example (which omits
+  // risks) still compiles and buildExternalTemplate succeeds.
+  const gatedBlocks = [
+    { type: 'metric_row', when_field: 'risks', items: [{ label: 'a', value: '1' }] },
+    { type: 'diff_summary', when_field: 'risks', files: -1, added: 0, deleted: 0 },
+    { type: 'metric_row', when_field: 'risks', items: [{ label: 'a\0', value: '1' }] },
+  ];
+  assert.equal(
+    validate(withBlocks(gatedBlocks)).ok,
+    true,
+    JSON.stringify(validate(withBlocks(gatedBlocks)).errors),
+  );
+  const boundsTemplate = buildExternalTemplate(withBlocks(gatedBlocks));
+  const compileResult = boundsTemplate.compile({
+    ...releaseReadinessDefinition().minimal_example,
+    risks: ['triggers gated blocks'],
+  });
+  assert.equal(compileResult.ok, false);
+  const boundError = compileResult.errors.find(
+    (entry) => entry.code === 'INVALID_LENGTH' && entry.field === 'blocks[0].items',
+  );
+  assert.ok(boundError, JSON.stringify(compileResult.errors));
+  const contentError = compileResult.errors.find(
+    (entry) => entry.code === 'INVALID_CONTENT' && entry.field === 'blocks[1].files',
+  );
+  assert.ok(contentError, JSON.stringify(compileResult.errors));
+  const labelError = compileResult.errors.find(
+    (entry) =>
+      entry.code === 'INVALID_CONTENT' && entry.field === 'blocks[2].items[0].label',
+  );
+  assert.ok(labelError, JSON.stringify(compileResult.errors));
+});
+
+test('actions stays forbidden and unknown types stay unknown for external templates', () => {
+  const withBlocks = (blocks) => {
+    const raw = releaseReadinessDefinition();
+    raw.blocks = blocks;
+    return raw;
+  };
+  hasError(
+    validate(withBlocks([{ type: 'actions', request: {} }])),
+    'FORBIDDEN_BLOCK_TYPE',
+    'blocks[0].type',
+  );
+  hasError(
+    validate(withBlocks([{ type: 'bogus_block', markdown: 'x' }])),
+    'UNKNOWN_BLOCK_TYPE',
+    'blocks[0].type',
+  );
+});
+
+test('external markdown fields are normalized before validation', () => {
+  const withBlocks = (blocks) => {
+    const raw = releaseReadinessDefinition();
+    raw.blocks = blocks;
+    return raw;
+  };
+  // The declaration-level string bound still applies to the template source
+  // (a 20001-char declared string fails definition validation).
+  const huge = 'x'.repeat(20_001);
+  assert.equal(
+    validate(withBlocks([{ type: 'summary', markdown: `intro\n\n${huge}\n\noutro` }])).ok,
+    false,
+  );
+  // A short declaration whose RENDERED value exceeds the block budget folds
+  // at compile time before validateBlocks sees it (REQ-CU-015): the summary
+  // field declares the maximum 20000-char bound, the rendered block (with
+  // the surrounding literals) is 20011 chars and folds whole.
+  const longSummary = {
+    name: 'release_summary',
+    type: 'string',
+    required: true,
+    single_line: false,
+    max_length: 20_000,
+    description: '',
+    hint: 'Long summary.',
+  };
+  const raw = releaseReadinessDefinition();
+  raw.summary_template = 'S';
+  raw.fields[2] = longSummary;
+  // The rendered block (value + trailing literal) exceeds the 20000-char
+  // block budget, so the normalizer folds the whole block at compile time
+  // before validateBlocks enforces MAX_BLOCK_MARKDOWN.
+  raw.blocks = [{ type: 'summary', markdown: 'intro\n\n{{release_summary}} trailing' }];
+  const template = buildExternalTemplate(raw);
+  const compiled = template.compile({
+    request_id: 'req_ext_fold_001',
+    source_bot: 'ext-bot',
+    service: 'lark-bridge',
+    version: 'v1.0',
+    release_summary: 'r'.repeat(20_000),
+  });
+  assert.equal(compiled.ok, true, JSON.stringify(compiled.errors));
+  const markdown = compiled.blocks.find((block) => block.type === 'summary').markdown;
+  assert.equal(markdown.includes('<!-- folded:'), true);
+  assert.equal(markdown.length <= 20_000, true);
 });

@@ -5,7 +5,17 @@
 - **Method**: TDD — every task writes RED tests first, confirms they fail,
   then implements GREEN, then verifies. Slice 2 must not start before
   Slice 1 tasks `S1-T1`..`S1-T6` are complete and green.
-- **Revision**: Phase 0 initial draft (2026-12-19)
+- **Revision**: Phase 0 initial draft (2026-12-19); Round 1 revision
+  (2026-12-19) closing Codex Round 1 findings BLOCK-1..7 + P2s: external
+  template write scope added (BLOCK-1); `test/table-card.test.mjs` locked
+  zero-edit with all link cases in the new file (BLOCK-2); element counting
+  fixed to the real `column_set.columns[].elements` (BLOCK-3); `layout_hint`
+  moved to the compile context, out of the input schema (BLOCK-4); absent
+  adapter emits zero warnings (BLOCK-5); normalizer return shape locked to
+  `{ text, warnings, folded }` with the renderer owning the panel (BLOCK-6);
+  tag-first/scheme-second detection + the `UNSAFE_CELL_LINK_REJECTED`
+  warning channel (BLOCK-7); traceability table corrected; scope counts
+  aligned to the verifier.
 
 ## Slice 1 — ImCapabilityProfile + Budget Guard + UX-005 Normalization + 4 Semantic Blocks
 
@@ -17,12 +27,16 @@
     it; unknown fields rejected (`UNKNOWN_FIELD`); control chars rejected;
     each limit range-checked (`card_byte_limit` 1..1_000_000,
     `element_limit` 1..10_000, `native_table_max_columns` 1..20,
-    `native_table_max_cell_visual_width` 1..200, `max_block_markdown`
-    1..100_000, `max_blocks` 1..512, `max_block_depth` 1..4);
+    `native_table_max_rows` 1..10_000 (the range test the Round 1 review
+    flagged as missing), `native_table_max_cell_visual_width` 1..200,
+    `max_block_markdown` 1..100_000, `max_blocks` 1..512, `max_block_depth`
+    1..4);
   - `FEISHU_CARD_V2_PROFILE` pins the locked values: `card_byte_limit ===
     28672`, `element_limit === 200`, `native_table_max_columns === 5`,
-    `native_table_max_rows === 100`, `native_table_max_cell_visual_width
-    === 32`, `max_block_markdown === 20000`, `max_blocks === 64`,
+    `native_table_max_rows === 100` (pinned per the Round 1 review; consumed
+    by the budget guard's table-row rung and the matrix renderer — see
+    S1-T2/S1-T5), `native_table_max_cell_visual_width === 32`,
+    `max_block_markdown === 20000`, `max_blocks === 64`,
     `max_block_depth === 2`, `collapsible_supported === true`,
     `link_supported === true`, `button_supported === true`,
     `form_supported === true`, `markdown_cell_links_supported === true`,
@@ -51,7 +65,10 @@
     over budget folds the trailing passive panels into one note and fits;
   - **rung 2**: an over-wide native `table` (columns >
     `profile.native_table_max_columns`) degrades to a single Markdown
-    element and fits;
+    element and fits; an over-long native `table` (rows >
+    `profile.native_table_max_rows`) likewise degrades to Markdown and fits
+    (the profile's `native_table_max_rows` IS consumed — the Round 1 review
+    flagged it as orphaned; this rung test pins the consumption);
   - **rung 3**: fenced code (` ```js ` wrappers) in passive markdown is
     stripped (body text kept inline) and fits;
   - **rung 4**: passive markdown shrinks with a trailing `…` and fits;
@@ -62,8 +79,9 @@
   - **surrogate safety**: CJK + emoji content degrades to output with zero
     unpaired surrogates and zero U+FFFD (assert every code point pair);
   - **unfit path**: a card that cannot fit any rung returns the rung-4
-    output plus exactly one `CARD_BUDGET_UNFIT` warning, never an
-    over-limit card and never a silent pass;
+    (closest-fit) output plus exactly one `CARD_BUDGET_UNFIT` warning that
+    carries the residual `bytes_over`/`elements_over`, never an over-limit
+    card emitted silently and never a dropped card;
   - purity: the input card object is not mutated (deep-equal before/after).
 - [ ] **RED — confirm** failure.
 - [ ] **GREEN — implement** `src/card-budget.mjs` per §2.2.
@@ -78,21 +96,28 @@
     count }` emitted; `http://` variants behave identically; a backticked
     non-URL stays verbatim;
   - `MALFORMED_TABLE`: a pipe table whose body row has fewer cells than the
-    header pads to the header count; a body row with MORE cells truncates
-    to the header count; the table still parses as a table segment; one
-    warning per distinct repair;
+    header pads to the header count; a body row with MORE cells MERGES the
+    surplus into the last cell joined by ` | ` (today's `normalizeTableRow`
+    semantics, preserved — never truncate); the table still parses as a
+    table segment; one warning per distinct repair;
   - `WIDE_TABLE_DEGRADED`: a 7-column pipe table (over
     `profile.native_table_max_columns`) is kept as Markdown and warned;
-  - `EXTERNAL_IMAGE_UNSUPPORTED`: `<img src="https://x/y.png" alt="z">`
-    is dropped entirely; `<img src="img_key">` (non-http) also dropped with
-    the same warning; no `<img` remains in output;
+  - `EXTERNAL_IMAGE_UNSUPPORTED`: ANY `<img …>` tag is dropped entirely —
+    `<img src="https://x/y.png" alt="z">`, `<img src="data:...">`,
+    `<img src="img_key">` (non-http), and a scheme-less `<img src="/local/p.png">`
+    all drop with the same warning; no `<img` remains in output (tag-first
+    detection, scheme-independent);
   - `GFM_NORMALIZED`: `<br>` and `<br/>` → newline; `- [x] done` →
     `- ✅ done`; `- [ ] todo` → `- ⬜ todo`; plain `- item` untouched; one
     `GFM_NORMALIZED` warning covering both transforms;
   - `OVERSIZED_BLOCK_FOLDED`: a single block over
-    `profile.max_block_markdown` folds into a native collapsible_panel
-    structure with a warning; content preserved (not truncated);
-  - **never blocks**: every input returns `{ text, folded_blocks }` — no
+    `profile.max_block_markdown` folds — the return carries
+    `{ text, warnings, folded }` where `folded[0]` is
+    `{ placeholder, content, chars }`, the placeholder
+    `<!-- folded: N chars -->` replaces the block in `text`, and the content
+    is preserved verbatim (not truncated); the renderer layer turns the entry
+    into a native `collapsible_panel`;
+  - **never blocks**: every input returns `{ text, warnings, folded }` — no
     throw on any malformed Markdown (unclosed fence, lone pipe, CRLF,
     control chars pass through or are handled by existing contracts);
   - warnings are deduped per code with bounded counts; empty input yields
@@ -135,23 +160,27 @@
 ### S1-T5 — Safe-protocol `lark_md` cell links in `src/table-card.mjs`
 
 - **Depends on**: S1-T1, S1-T4.
-- [ ] **RED — write** `test/table-card-links.test.mjs` covering:
+- [ ] **RED — write** `test/table-card-links.test.mjs` (the NEW file —
+  `test/table-card.test.mjs` stays ZERO-edit per AC-13/BLOCK-2) covering:
   - a `markdown` cell `[查看 Review](https://github.com/a/b/pull/1)` renders
     native `lark_md` cell text with the link intact;
   - `javascript:alert(1)` in a cell is REJECTED: cell renders escaped plain
-    text (label only), the URL never appears in the rendered output, and a
-    structured rejection is recorded; `data:text/html,...` likewise;
+    text (label only), the URL never appears in the rendered output, and the
+    rejection is pushed onto the caller's `warnings` sink as
+    `{ code: 'UNSAFE_CELL_LINK_REJECTED', message, suggestion, cell_path }`
+    (the channel exists — BLOCK-7); `data:text/html,...` likewise;
   - `vbscript:` and scheme-less `//host/path` likewise rejected;
   - a URL over 2000 chars, with control chars, whitespace, or backticks is
     rejected (label-only render);
   - profile gating: a profile with `markdown_cell_links_supported: false`
     renders the cell as plain text even for a safe URL;
   - ordinary `text` cells and `options` pills are unchanged (backward
-    compatibility).
+    compatibility); existing `test/table-card.test.mjs` passes without a
+    single edit.
 - [ ] **RED — confirm** failure.
-- [ ] **GREEN — implement** cell link support + scheme rejection per §2.6.
-- [ ] **Verify**: green; existing `test/table-card.test.mjs` passes
-  unchanged.
+- [ ] **GREEN — implement** cell link support + scheme rejection + the
+  optional `{ profile, warnings }` last parameter per §2.6.
+- [ ] **Verify**: green.
 
 ### S1-T6 — UX-005 integration into `src/reply.mjs` send paths
 
@@ -239,17 +268,28 @@
     auto-summed total column and total row (asserted exact);
   - `review_links: [{ label: 'R1', url: 'https://github.com/a/b/pull/1#review-1' }]`
     renders clickable safe-protocol links; a `javascript:` link is dropped
-    at cell level with the label preserved;
+    at cell level with the label preserved and an `UNSAFE_CELL_LINK_REJECTED`
+    warning collected;
   - absent fields → neither block appears and the compiled blocks are
     byte-identical to today (the two existing sequence assertions still
     pass unchanged);
   - malformed matrix evidence (negative counts, 13 categories, unknown
     field) fails closed with the template's structured `errors` report;
-  - `PR_REVIEW_JSON_SCHEMA` gains exactly the two optional properties;
-    `required` unchanged; a minimal existing input validates identically.
+  - `PR_REVIEW_JSON_SCHEMA` gains exactly the two optional properties
+    (`review_bug_matrix`, `review_links`) — `layout_hint` is NOT among them
+    (BLOCK-4 lock: it arrives via the compile context, never the input
+    schema); `required` unchanged; a minimal existing input validates
+    identically;
+  - `layout_hint` via compile context: `compilePrReviewInput(input, {
+    layoutHint: 'compact' })` composes the compact surface while the input
+    JSON stays unchanged; default `detailed` reproduces today's order;
+  - default guard activation: an over-budget input comes back fitting or
+    carrying `CARD_BUDGET_UNFIT` on the DEFAULT path (no opt-in flag), and
+    `applyBudgetGuard: false` returns the raw over-budget card.
 - [ ] **RED — confirm** failure.
-- [ ] **GREEN — implement** per §3.3/§5.3: additive fields, composer
-  adoption with `detailed` reproducing today's order.
+- [ ] **GREEN — implement** per §3.3/§5.3: additive fields, composer adoption
+  with `detailed` reproducing today's order, layout hint via context, guard
+  on by default.
 - [ ] **Verify**: green; existing pr-review tests unchanged and passing.
 
 ### S2-T4 — CLI + MCP additive exposure
@@ -258,12 +298,16 @@
 - [ ] **RED — write** tests (extend `test/cli-template.test.mjs` and
   `test/mcp-server.test.mjs` with appended cases):
   - CLI `--layout-hint compact --template pr-review --request … --dry-run`
-    composes the compact surface; `--layout-hint bogus` exits 2 before any
-    Feishu call with a fail-closed message; `--capability-profile
+    composes the compact surface (the flag flows through the compile
+    context — the request JSON is unchanged); `--layout-hint bogus` exits 2
+    before any Feishu call with a fail-closed message; `--capability-profile
     feishu_card_v2` accepted, unknown profile name fails closed;
   - MCP `send_decision_card` accepts `layout_hint` (enum) and
-    `composer_adapter` (seam object) as additive optional top-level
-    properties; the other 9 tool schemas deep-equal unchanged; tool count
+    `composer_adapter_name` (string naming a programmatically registered
+    adapter — the wire carries the NAME, never a JS function) as additive
+    optional top-level properties; an unknown adapter name fails closed
+    `UNKNOWN_COMPOSER_ADAPTER`; absent → the normal core path with zero
+    warnings; the other 9 tool schemas deep-equal unchanged; tool count
     stays 10; `get_ui_blocks_schema` exposes the four new block defs.
 - [ ] **RED — confirm** failure.
 - [ ] **GREEN — implement** per §3.4/§3.5.
@@ -300,7 +344,7 @@
   ones).
 - [ ] Code review approved before merge.
 
-## Task → requirement traceability
+## Task → requirement traceability (corrected per the Round 1 review)
 
 | Task | Requirement | Acceptance criteria |
 |---|---|---|
@@ -309,11 +353,11 @@
 | S1-T3 | REQ-CU-004 | AC-07, AC-08 |
 | S1-T4 | REQ-CU-005 | AC-09, AC-10, AC-11 |
 | S1-T5 | REQ-CU-006 | AC-12, AC-13 |
-| S1-T6 | REQ-CU-004, REQ-CU-007 | AC-08, AC-14 |
-| S1-T7 | REQ-CU-014 | AC-15 |
+| S1-T6 | REQ-CU-004, REQ-CU-007 | AC-14 |
+| S1-T7 | REQ-CU-014, REQ-CU-015 | AC-15, AC-29 |
 | S2-T1 | REQ-CU-008 | AC-16, AC-17 |
-| S2-T2 | REQ-CU-009 | AC-18, AC-19, AC-20 |
-| S2-T3 | REQ-CU-010, REQ-CU-011 | AC-21, AC-22, AC-23 |
-| S2-T4 | REQ-CU-012 | AC-24, AC-25 |
-| S2-T5 | REQ-CU-013 | AC-26, AC-27 |
-| S2-T6 | REQ-CU-014 | AC-28 |
+| S2-T2 | REQ-CU-009 | AC-18, AC-19 |
+| S2-T3 | REQ-CU-010 | AC-20, AC-21, AC-22, AC-26 |
+| S2-T4 | REQ-CU-011, REQ-CU-012 | AC-23, AC-24 |
+| S2-T5 | REQ-CU-013 | AC-25, AC-27 |
+| S2-T6 | REQ-CU-014 | AC-28, AC-29 |

@@ -80,7 +80,9 @@ Provide `src/im-capability.mjs` exporting `ImCapabilityProfile`,
 - The single built-in profile is `FEISHU_CARD_V2_PROFILE` with the locked
   values: `profile_id: 'feishu_card_v2'`, `card_byte_limit: 28672`,
   `element_limit: 200`, `native_table_max_columns: 5`,
-  `native_table_max_rows: 100`, `native_table_max_cell_visual_width: 32`,
+  `native_table_max_rows: 100` (consumed by the budget guard's table-row
+  rung and the matrix renderer — AC-03/AC-11 pin both consumptions),
+  `native_table_max_cell_visual_width: 32`,
   `max_block_markdown: 20_000`, `max_blocks: 64`, `max_block_depth: 2`,
   `collapsible_supported: true`, `link_supported: true`,
   `button_supported: true`, `form_supported: true`,
@@ -105,7 +107,12 @@ profile)`:
   of the card (`Buffer.byteLength(JSON.stringify(card), 'utf8')` — bytes,
   not UTF-16 code units); `element_count` counts body elements recursively
   through `collapsible_panel.elements`, `form.elements`, and
-  `column_set.columns[].fields`.
+  `column_set.columns[].elements` — the real Card 2.0 `column_set` shape
+  that `buttonRow`/`buildRowSplitElements` in `src/hitl-card.mjs` emit
+  (`columns: [{ tag: 'column', elements: [...] }]`); there is no
+  `columns[].fields` anywhere in the shipped tree, and counting
+  `columns[].elements` is what makes the element_limit include the decision
+  buttons inside every `column_set`.
 - `fitsCardBudget(card, profile)` is `true` iff `byte_length <=
   profile.card_byte_limit && element_count <= profile.element_limit`.
 
@@ -118,10 +125,12 @@ applied_rungs: string[], warnings: object[] }`:
 - The ladder applies in order and STOPS at the first rung whose output
   satisfies `fitsCardBudget`: (1) fold trailing `collapsible_panel` appendix
   panels (passive content only) into one note; (2) degrade `table` elements
-  with `columns.length > profile.native_table_max_columns` (or over cell
-  visual width) to a single Markdown element; (3) strip code-fence wrapper
-  lines from Markdown content, keeping fenced body text inline; (4) shrink
-  passive body `markdown` text with a trailing `…`.
+  with `columns.length > profile.native_table_max_columns` OR
+  `rows.length > profile.native_table_max_rows` (or over cell visual width)
+  to a single Markdown element — the profile's `native_table_max_rows` IS
+  consumed here; (3) strip code-fence wrapper lines from Markdown content,
+  keeping fenced body text inline; (4) shrink passive body `markdown` text
+  with a trailing `…`.
 - **Hard invariant — button preservation**: at EVERY rung the decision
   surface is untouched: every `button`, `form`, `input`, `select_static`
   element and every `value` / `behaviors[].value` callback payload remains
@@ -130,8 +139,10 @@ applied_rungs: string[], warnings: object[] }`:
   alone exceed the byte budget).
 - **Postcondition**: the returned card satisfies `fitsCardBudget(card,
   profile) === true`, OR the result carries exactly one
-  `{ code: 'CARD_BUDGET_UNFIT', message, suggestion }` warning — an
-  over-limit card is never emitted silently.
+  `{ code: 'CARD_BUDGET_UNFIT', message, suggestion, bytes_over,
+  elements_over }` warning — the rung-4 output (the closest fit) is returned
+  with the residual overage stated in the warning; an over-limit card is
+  never emitted SILENTLY and never dropped.
 - **Surrogate safety**: every text trim is pair-aware — a cut boundary
   landing on a high surrogate (0xD800–0xDBFF) backs off one code point; the
   output contains zero unpaired UTF-16 surrogates and zero U+FFFD (asserted
@@ -143,24 +154,45 @@ applied_rungs: string[], warnings: object[] }`:
 (`src/markdown-normalize.mjs`)
 
 Provide `normalizeMarkdownForCard(markdown, { profile, warnings } = {})`
-returning `{ text, folded_blocks }` and never throwing on content:
+returning `{ text, warnings: object[], folded: object[] }` and never
+throwing on content:
 
+- Return shape (locked): `text` is the normalized Markdown (the function
+  is a Markdown→Markdown transform — it never produces Card JSON);
+  `warnings` is BOTH filled into the caller's `warnings` sink in place AND
+  returned; `folded` carries one `{ placeholder, content, chars }` per
+  oversized block — the placeholder `<!-- folded: N chars -->` replaces the
+  block in `text` and the renderer layer turns each entry into a native
+  `collapsible_panel` (the normalizer owns the decision and the content;
+  the renderer owns the element — this split keeps the normalizer pure and
+  reachable from both the reply path and the blocks path).
 - `BACKTICKED_URL`: a raw `https://`/`http://` URL wrapped in backticks
   (`` `https://x` ``) unwraps to the bare URL; backticked non-URLs stay
-  verbatim.
+  verbatim. Detection parses the backtick span FIRST and requires an
+  `http(s)://` URL inside SECOND.
 - `MALFORMED_TABLE`: pipe-table rows whose cell count differs from the
-  header row are repaired to the header count (pad with `''` / truncate) so
-  the table renders.
+  header row are repaired to the header count — short rows PAD with `''`;
+  long rows MERGE the surplus cells into the last cell joined by ` | `
+  (today's `normalizeTableRow` semantics in `src/reply.mjs`, preserved —
+  never truncate, so the reply path's table behavior does not silently
+  change); the warning records the malformation.
 - `WIDE_TABLE_DEGRADED`: a pipe table with more columns than
   `profile.native_table_max_columns` is kept as Markdown (warned) rather
   than rejected.
-- `EXTERNAL_IMAGE_UNSUPPORTED`: any `<img …>` tag is dropped entirely
-  (Feishu Card 2.0 embeds images only via `img_key` elements).
+- `EXTERNAL_IMAGE_UNSUPPORTED`: ANY `<img …>` tag is dropped entirely
+  (Feishu Card 2.0 embeds images only via `img_key` elements, so no
+  external image URL of ANY scheme can render). Detection matches the TAG
+  first (`<img\b[^>]*>`) — scheme-independent; the tag is dropped and the
+  warning records what was there.
 - `GFM_NORMALIZED`: `<br>` / `<br/>` → newline; `- [x]` → `- ✅ `; `- [ ]`
   → `- ⬜ `; plain list items untouched.
 - `OVERSIZED_BLOCK_FOLDED`: a single Markdown block over
-  `profile.max_block_markdown` folds into a native `collapsible_panel`
-  (passive content only, content preserved — never truncated).
+  `profile.max_block_markdown` folds — placeholder in `text`, content in
+  `folded[]` (content preserved — never truncated). Reachable by direct
+  call (tests call it with a >`max_block_markdown` string), on the reply
+  path (pre-chunk text with a huge single block), and on the blocks path
+  (external template `markdown` fields are normalized before
+  `validateBlocks` sees them).
 - Every fix emits a structured warning `{ code, message, suggestion,
   count }` deduped per code with bounded counts; warnings integrate into
   the existing non-blocking `warnings[]` surface of `src/reply.mjs`.
@@ -204,14 +236,20 @@ rendering are byte-for-byte unchanged:
 ### REQ-CU-006 — Safe-protocol `lark_md` table cell links
 (`src/table-card.mjs`)
 
-- A `markdown`-typed cell whose value is `[label](url)` renders as native
-  `lark_md` cell text ONLY when `url` passes the existing URL discipline:
+- A `markdown`-typed cell whose value matches the full `[label](url)`
+  span (any scheme inside the parentheses) renders as native `lark_md`
+  cell text ONLY when `url` passes the existing URL discipline:
   `new URL()` parse, scheme `http:`/`https:` only, trimmed, ≤ 2000 chars,
   no control characters, no whitespace/backtick/bracket characters.
+  Detection parses the span FIRST and decides the scheme SECOND — a
+  design that regex-filters for `https?://` first would never see a
+  `javascript:` URL to reject.
 - `javascript:`, `data:`, `vbscript:`, and any other scheme are REJECTED:
   the cell renders as escaped plain text (label only, URL dropped) and the
-  rejection is recorded as a structured warning; no unsafe scheme ever
-  reaches a rendered cell.
+  rejection is pushed onto the caller's `warnings` sink as
+  `{ code: 'UNSAFE_CELL_LINK_REJECTED', message, suggestion, cell_path }`
+  — the channel exists and is typed; no unsafe scheme ever reaches a
+  rendered cell.
 - Link rendering is gated on the profile:
   `profile.markdown_cell_links_supported === false` renders plain text even
   for safe URLs.
@@ -258,12 +296,16 @@ layoutHint = 'detailed', adapter = null, timeoutMs = 250 } = {})` returning
 - **Allowlist validation**: adapter output MUST pass `validateBlocks`, be
   non-empty, and contain only types in `profile.allowed_block_types`;
   otherwise the output is rejected.
-- **Lossless fallback**: on absent adapter, timeout, thrown error, or
-  invalid/empty output, the composer returns the deterministic core blocks
-  VERBATIM (byte-identical) plus exactly one non-blocking warning
-  `{ code: 'COMPOSER_ADAPTER_FALLBACK', reason: 'absent' | 'timeout' |
-  'error' | 'invalid_output', adapter }`. The fallback never merges,
-  reorders, or partially applies adapter output.
+- **Absent adapter is the NORMAL path (zero warnings)**: when no adapter
+  is supplied (the default for every existing caller), the composer runs
+  the deterministic core and returns `{ blocks, warnings: [], source:
+  'core' }` — no `COMPOSER_ADAPTER_FALLBACK`, no `adapter` field.
+- **Lossless fallback**: on timeout, thrown error, or invalid/empty output
+  from an EXPLICIT adapter, the composer returns the deterministic core
+  blocks VERBATIM (byte-identical) plus exactly one non-blocking warning
+  `{ code: 'COMPOSER_ADAPTER_FALLBACK', reason: 'timeout' | 'error' |
+  'invalid_output', adapter }`. The fallback never merges, reorders, or
+  partially applies adapter output.
 
 ### REQ-CU-010 — pr-review UX-006 integration (additive, backward compatible)
 
@@ -271,16 +313,28 @@ layoutHint = 'detailed', adapter = null, timeoutMs = 250 } = {})` returning
   two optional properties: `review_bug_matrix`
   (`{ categories: [{ category, p0, p1, p2 }] }`) and `review_links`
   (`[{ label, url }]`); `required` is unchanged; existing inputs validate
-  identically.
+  identically. `layout_hint` is NOT among them (BLOCK-4 lock): it never
+  enters the template input JSON or the schema — it arrives via the compile
+  context (`compilePrReviewInput(input, { layoutHint })` reusing the
+  existing second `context` argument, default `detailed`), because
+  `validateInternal` rejects unknown top-level keys today and an
+  input-field `layout_hint` would force a third schema property.
 - Malformed matrix/link evidence fails closed through the template's
   structured `errors` report (reusing the new block validators).
 - `buildBlocks` is replaced by `composeDecisionSurface(prepared, {
-  profile, layoutHint })` where `layoutHint` comes from a new optional
-  `layout_hint` input field (default `detailed`); the `detailed` rule table
-  reproduces today's block sequence exactly, so the two existing
-  block-sequence assertions in `test/templates-pr-review.test.mjs` pass
-  unchanged and existing inputs compile byte-identically.
+  profile, layoutHint })` where `layoutHint` comes from the compile
+  context (CLI `--layout-hint` / MCP `layout_hint` flow through it); the
+  `detailed` rule table reproduces today's block sequence exactly, so the
+  two existing block-sequence assertions in
+  `test/templates-pr-review.test.mjs` pass unchanged and existing inputs
+  compile byte-identically.
 - Absent `review_bug_matrix` / `review_links` → neither block appears.
+- **Default guard activation**: `compilePrReviewInput` runs
+  `degradeCardBudget` on the rendered card BY DEFAULT (`applyBudgetGuard`
+  defaults true; `applyBudgetGuard: false` in the compile context returns
+  the raw over-budget card for debugging). The default path is asserted by
+  tests — an over-budget input comes back fitting or carrying
+  `CARD_BUDGET_UNFIT` without any opt-in flag.
 
 ### REQ-CU-011 — CLI exposure (`src/decision-send.mjs`)
 
@@ -295,9 +349,19 @@ layoutHint = 'detailed', adapter = null, timeoutMs = 250 } = {})` returning
 
 - `SEND_DECISION_CARD_SCHEMA` gains exactly two additive optional
   top-level properties: `layout_hint` (enum of the three values) and
-  `composer_adapter` (object seam: `name` + `compose`, described as an
-  extension interface); the other 9 tool schemas stay unchanged; the tool
+  `composer_adapter_name` (string, max 64, naming a programmatically
+  registered adapter); the other 9 tool schemas stay unchanged; the tool
   count stays 10; no existing tool changes name, input shape, or behavior.
+- **Adapter exposure boundary**: the `ComposerAdapter` is a programmatic
+  JS/ESM extension point — hosts register adapters once at startup
+  (`registerComposerAdapter({ name, compose })` in
+  `src/ui-composer.mjs`) and pass them by reference. MCP over JSON-RPC
+  cannot carry JS functions (JSON Schema cannot describe `compose`), so
+  the wire carries the NAME only: the server resolves `composer_adapter_name`
+  against its registry — unknown name → fail-closed
+  `UNKNOWN_COMPOSER_ADAPTER` structured error; absent → the normal core
+  path with zero warnings. The CLI behaves identically
+  (`--composer-adapter <name>`).
 - `get_ui_blocks_schema` serializes `BLOCKS_SCHEMA` and therefore exposes
   the four new block defs automatically.
 - `dry_run` previews compose + guard without credentials.
@@ -343,10 +407,10 @@ layoutHint = 'detailed', adapter = null, timeoutMs = 250 } = {})` returning
 
 | AC | Criterion | Slice |
 |---|---|---|
-| AC-01 | `createImCapabilityProfile` validates/range-checks/freezes; `FEISHU_CARD_V2_PROFILE` pins `card_byte_limit 28672`, `element_limit 200`, `native_table_max_columns 5`, `native_table_max_cell_visual_width 32`, `max_block_markdown 20000`, `max_blocks 64`, `max_block_depth 2`, the five capability booleans true, and `allowed_block_types` = exactly 11 types; module import is I/O-free | 1 |
-| AC-02 | Every consuming module (normalizer, guard, table renderer, composer) reads limits from the injected profile — zero hardcoded magic numbers (source-level assertion) | 1 |
-| AC-03 | `measureCardBudget` reports UTF-8 byte length + recursive element count; `fitsCardBudget` flips with a synthetic profile limit (limits come from the profile) | 1 |
-| AC-04 | The degrade ladder stops at the first fitting rung (fold appendix collapsibles → degrade wide tables → strip code fences → shrink passive markdown) and never emits an over-limit card silently — `CARD_BUDGET_UNFIT` warning on the unfit path | 1 |
+| AC-01 | `createImCapabilityProfile` validates/range-checks/freezes (including `native_table_max_rows` 1..10_000); `FEISHU_CARD_V2_PROFILE` pins `card_byte_limit 28672`, `element_limit 200`, `native_table_max_columns 5`, `native_table_max_rows 100`, `native_table_max_cell_visual_width 32`, `max_block_markdown 20000`, `max_blocks 64`, `max_block_depth 2`, the five capability booleans true, and `allowed_block_types` = exactly 11 types; module import is I/O-free | 1 |
+| AC-02 | Every consuming module (normalizer, guard, table renderer, composer) reads the profile-governed limits from the injected profile — the source-level assertion covers the profile-governed table limits (`native_table_max_columns`, `native_table_max_rows`, `native_table_max_cell_visual_width`, `max_block_markdown`), not unrelated renderer constants such as `MAX_CELL_TEXT_LENGTH`/`MAX_PAGE_SIZE` | 1 |
+| AC-03 | `measureCardBudget` reports UTF-8 byte length + recursive element count through the real `column_set.columns[].elements` shape (decision buttons inside every `column_set` counted); `fitsCardBudget` flips with a synthetic profile limit (limits come from the profile) | 1 |
+| AC-04 | The degrade ladder stops at the first fitting rung (fold appendix collapsibles → degrade wide/over-long tables incl. `native_table_max_rows` → strip code fences → shrink passive markdown) and never emits an over-limit card silently — `CARD_BUDGET_UNFIT` warning (with residual `bytes_over`/`elements_over`) on the unfit path | 1 |
 | AC-05 | Button-preservation invariant: every rung preserves all `button`/`form`/`input`/`select_static` elements and exact `value`/`behaviors[].value` callback payloads byte-identically (deep-equal snapshot), including pathological inputs | 1 |
 | AC-06 | Zero unpaired UTF-16 surrogates and zero U+FFFD in degraded output (pair-aware trims asserted on CJK + emoji inputs); input card never mutated | 1 |
 | AC-07 | UX-005 normalizer emits all six locked warnings (`BACKTICKED_URL`, `MALFORMED_TABLE`, `WIDE_TABLE_DEGRADED`, `EXTERNAL_IMAGE_UNSUPPORTED`, `GFM_NORMALIZED`, `OVERSIZED_BLOCK_FOLDED`) with `{ code, message, suggestion, count }` entries, deduped and bounded | 1 |
@@ -360,15 +424,15 @@ layoutHint = 'detailed', adapter = null, timeoutMs = 250 } = {})` returning
 | AC-15 | Slice 1 write scope matches §5 exactly (verifier-clean) | 1 |
 | AC-16 | `composeDecisionSurface` core is deterministic (double-compose deep-equal), zero LLM/network/random/wall-clock, < 5 ms on a representative surface, output passes `validateBlocks` + profile allowlist | 2 |
 | AC-17 | `layoutHint` closed enum (`compact`/`executive`/`detailed`); invalid → `INVALID_LAYOUT_HINT`; `detailed` reproduces today's pr-review block sequence exactly | 2 |
-| AC-18 | Adapter seam: absent → core verbatim; valid sync/async adapter output used; timeout → `reason: 'timeout'` fallback; throw → `reason: 'error'`; invalid/empty/disallowed → `reason: 'invalid_output'` — never merged or partial | 2 |
-| AC-19 | Fallback output is byte-identical to the no-adapter output (deep-equal) and carries exactly one `COMPOSER_ADAPTER_FALLBACK` warning; sync adapters run inline untimed | 2 |
-| AC-20 | pr-review UX-006: `review_bug_matrix` + `review_links` are additive optional fields; absent → byte-identical compile; malformed evidence fails closed via the structured `errors` report; schema gains exactly +2 optional properties, `required` unchanged | 2 |
-| AC-21 | CLI `--layout-hint` / `--capability-profile` / `--composer-timeout` validated fail-closed (exit 2 before Feishu) and threaded into compile; usage text documents all three | 2 |
-| AC-22 | MCP `send_decision_card` gains exactly `layout_hint` + `composer_adapter` optional properties; other 9 tool schemas deep-equal unchanged; tool count stays 10; `get_ui_blocks_schema` exposes the four new block defs | 2 |
+| AC-18 | Adapter seam: absent → core verbatim with ZERO warnings (the normal path); valid sync/async adapter output used; timeout → `reason: 'timeout'` fallback; throw → `reason: 'error'`; invalid/empty/disallowed → `reason: 'invalid_output'` — never merged or partial | 2 |
+| AC-19 | Fallback output is byte-identical to the no-adapter output (deep-equal) and carries exactly one `COMPOSER_ADAPTER_FALLBACK` warning (`reason: timeout\|error\|invalid_output` only — never `absent`); sync adapters run inline untimed | 2 |
+| AC-20 | pr-review UX-006: `review_bug_matrix` + `review_links` are additive optional input fields; absent → byte-identical compile; malformed evidence fails closed via the structured `errors` report; schema gains exactly +2 optional properties (`layout_hint` NOT among them — it arrives via the compile context), `required` unchanged | 2 |
+| AC-21 | CLI `--layout-hint` / `--capability-profile` / `--composer-timeout` validated fail-closed (exit 2 before Feishu) and threaded into the compile context; usage text documents all three | 2 |
+| AC-22 | MCP `send_decision_card` gains exactly `layout_hint` + `composer_adapter_name` optional properties (the wire carries the adapter NAME — a JS function cannot cross JSON-RPC); other 9 tool schemas deep-equal unchanged; tool count stays 10; unknown adapter name → `UNKNOWN_COMPOSER_ADAPTER`; `get_ui_blocks_schema` exposes the four new block defs | 2 |
 | AC-23 | `SKILL.md` stays within 35–50 lines and its drift-lock token set; `references/blocks-schema.json` + `references/pr-review.json` regenerate drift-locked deep-equal; README/docs document the new surface | 2 |
 | AC-24 | Slice 2 verification: both timezone runs green; leak scan 0; pack 0 `specs/`; doctor exit 0; pre-review 0 violations; registry SHA-256 unchanged; `git diff` lists exactly the Slice 2 write scope | 2 |
 | AC-25 | Slice 2 write scope matches §5 exactly (verifier-clean) | 2 |
-| AC-26 | Composer pipeline order locked: validate evidence → compose (core or validated adapter with lossless fallback) → render → opt-in guard → Card 2.0 | 2 |
+| AC-26 | Composer pipeline order locked: validate evidence → compose (core or validated adapter with lossless fallback on explicit-adapter failure only) → render → guard ON BY DEFAULT (`applyBudgetGuard: false` only for raw debug) → Card 2.0 | 2 |
 | AC-27 | No adapter + no `layout_hint` + no new input fields → byte-identical cards for every existing input (backward-compatibility proof via unedited suites) | 2 |
 | AC-28 | Phase 0 discipline: exactly six capsule files; nothing else moves; versions stay 0.8.0 | 0 |
 
@@ -391,20 +455,25 @@ layoutHint = 'detailed', adapter = null, timeoutMs = 250 } = {})` returning
 
 > Note on existing test files: `test/blocks.test.mjs` and
 > `test/cli-template.test.mjs` grow their block-count assertions from 7 to
-> 11 in Slice 1 (the ONLY intentional expectation-list updates).
-> `test/reply-card2.test.mjs`, `test/reply.test.mjs`,
-> `test/templates-pr-review.test.mjs`, `test/mcp-server.test.mjs`, and
-> `test/table-card.test.mjs` only ever gain appended test cases.
-> `test/skill-drift.test.mjs` needs NO edit (references regenerate from
-> runtime sources and the drift test deep-equals them).
+> 11 in Slice 1 (the ONLY intentional expectation-list updates in Slice 1).
+> `test/reply-card2.test.mjs` and `test/reply.test.mjs` only ever gain
+> appended test cases. `test/table-card.test.mjs` is ZERO-edit (BLOCK-2
+> lock): every safe-link and rejection case lives in the NEW
+> `test/table-card-links.test.mjs`. `test/external-template-format.test.mjs`
+> gains appended acceptance cases for the four new external block types
+> (its existing `UNKNOWN_BLOCK_TYPE`/`FORBIDDEN_BLOCK_TYPE` assertions stay
+> green). `test/skill-drift.test.mjs` needs NO edit (references regenerate
+> from runtime sources and the drift test deep-equals them).
 
 - Slice 1: `src/im-capability.mjs`, `src/card-budget.mjs`,
   `src/markdown-normalize.mjs`, `src/blocks.mjs`, `src/table-card.mjs`,
-  `src/reply.mjs`, `test/im-capability.test.mjs`,
+  `src/reply.mjs`, `src/templates/external-template.mjs`,
+  `test/im-capability.test.mjs`,
   `test/card-budget.test.mjs`, `test/markdown-normalize.test.mjs`,
   `test/blocks-new-types.test.mjs`, `test/table-card-links.test.mjs`,
   `test/blocks.test.mjs`, `test/cli-template.test.mjs`,
-  `test/reply-card2.test.mjs`, `test/reply.test.mjs`.
+  `test/reply-card2.test.mjs`, `test/reply.test.mjs`,
+  `test/external-template-format.test.mjs`.
 - Slice 2: `src/ui-composer.mjs`, `src/templates/pr-review.mjs`,
   `src/decision-send.mjs`, `src/mcp-server.mjs`,
   `skills/agent-lark-ui/SKILL.md`,

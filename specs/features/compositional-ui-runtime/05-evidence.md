@@ -1,18 +1,44 @@
 # 05 — Quality & Verification Evidence
 
 - **Feature**: `compositional-ui-runtime`
-- **Status**: Phase 0 spec-anchor evidence captured. No implementation exists yet,
-  so all runtime evidence is the Phase 0 baseline verification of the
-  six-file capsule against the shipped `v0.8.0` tree (base
-  `26f44286e3faa28df3d094fa956d073c705a30a1`).
+- **Status**: Phase 0 spec-anchor evidence captured (Round 1 review closed).
+  No implementation exists yet, so all runtime evidence is the Phase 0
+  baseline verification of the six-file capsule against the shipped
+  `v0.8.0` tree (base `26f44286e3faa28df3d094fa956d073c705a30a1`).
 - **Branch**: `feat/v090-compositional-ui-runtime-spec`
 - **Base**: `26f44286e3faa28df3d094fa956d073c705a30a1` (`origin/main`,
   `v0.8.0`)
 - **Date**: 2026-12-19
+- **Prior reviewed head**: `0ac8c0010b3e7c4789e90c6f48e4ac751efb165d`
+  (Round 1 of Codex review; superseded by this revision)
 - **04-contract.md raw SHA-256**: recorded in §6 after the final write
 
 This file records only commands actually executed and their observed
 output. No Gate 1 or Gate 2 approval is claimed here.
+
+## 0. Round 1 review closure (Codex, all P1 + P2 closed inside the capsule)
+
+Every blocker and note below was verified against the real `v0.8.0` tree
+before the fix was written; each fix lands in the named capsule file(s)
+only. Zero `src/`, `bin/`, `test/`, `package.json`, `skills/`, or `README.md`
+change accompanies this revision.
+
+| ID | Finding (abridged) | Verified against | Fix location |
+|---|---|---|---|
+| BLOCK-1 | Missing write-scope path `src/templates/external-template.mjs` (its hardcoded 5-type `BLOCK_TYPES` allowlist must grow additively) | `src/templates/external-template.mjs:59` (`BLOCK_TYPES = ['summary','callout','collapsible','divider','image']`) and `:1120-1129` (fail-closed `UNKNOWN_BLOCK_TYPE`) — real | 01 §ADR-CU-005, 02 §Architecture + §2.5, 03 S1-T5, 04 §5 (Slice 1 gains the module + `test/external-template-format.test.mjs`) |
+| BLOCK-2 | `test/table-card.test.mjs` scope/edit rules contradictory (listed as append-only while new cases belong elsewhere) | real file exists; safe-link cases are new surface | 01 §ADR-CU-011, 03 S1-T5, 04 §5 note: `test/table-card.test.mjs` is ZERO-edit; all cases in new `test/table-card-links.test.mjs` |
+| BLOCK-3 | `column_set` schema said `columns[].fields`, real shape is `columns[].elements` | `src/hitl-card.mjs:432-441` (`buttonRow` → `columns: [{tag:'column', elements:[button]}]`) — real | 01 §ADR-CU-003, 02 §2.2, 04 REQ-CU-002 |
+| BLOCK-4 | `layout_hint` contradiction: third schema property vs "+2 properties only" | MCP/CLI carry `layout_hint` & `profile`; JSON-RPC cannot pass functions | 01 §ADR-CU-009, 02 §3.3, 03 S2-T3, 04 REQ-CU-010: `layout_hint` rides the compile CONTEXT arg (`compilePrReviewInput(input, {layoutHint})`), not the input schema |
+| BLOCK-5 | Absent adapter must NOT emit `COMPOSER_ADAPTER_FALLBACK` | absent adapter is the normal path | 01 §ADR-CU-008 item 4, 02 §2.4 + §5.2, 03 S2-T4, 04 REQ-CU-009 + AC-05 |
+| BLOCK-6 | UX-005 normalizer return shape & `OVERSIZED_BLOCK_FOLDED` handling underspecified | renderer owns `collapsible_panel`; normalizer must stay pure Markdown→Markdown | 01 §ADR-CU-004, 02 §2.3, 03 S1-T3, 04 REQ-CU-004: return `{ text, warnings: object[], folded: object[] }`; folded[] carries `{placeholder, content, chars}`; renderer emits the collapsible |
+| BLOCK-7 | URL/image detection regexes + warning channel alignment | `src/reply.mjs:1021-1028` `normalizeTableRow` merges surplus cells (never truncates) | 01 §ADR-CU-006, 02 §2.6, 03 S1-T4, 04 REQ-CU-006: span-first/tag-first detection, typed channel via `renderTableElements(blocks, {profile, warnings})` last param, `UNSAFE_CELL_LINK_REJECTED` |
+| P2 | Scope-count error (draft said 14 + 15, 0 shared) | real split has one shared file | 04 §5 + this file §3/§4: Slice 1 = 17, Slice 2 = 15, shared = 1 (`test/cli-template.test.mjs`), unique = 31 |
+| P2 | MCP `composer_adapter` wire shape | `ComposerAdapter` is a programmatic JS/ESM API; JSON-RPC carries a name string | 01 §ADR-CU-010, 02 §3.5, 04 REQ-CU-012: `composer_adapter_name` string; `registerComposerAdapter` for JS; MCP/CLI accept `layout_hint` & `profile` only |
+| P2 | Budget-guard return API & default activation | guard must be ON by default | 01 §ADR-CU-012, 02 §3.2 + §3.3, 03 S2-T3, 04 REQ-CU-003/010 + AC-26: `renderBlocksToElementsGuarded(blocks, {profile, applyBudgetGuard=true, warnings=[]})` → `{elements, warnings}`; `applyBudgetGuard: false` is raw-debug only |
+| P2 | `native_table_max_rows` unconsumed | profile field must gate the rows rung | 01 §ADR-CU-002/003, 02 §2.2, 03 S1-T1/S1-T2, 04 REQ-CU-001/003: range 1..10_000, consumed by rung 2 with residual `bytes_over`/`elements_over` warning |
+| P2 | Incomplete field bounds | bounds must be total | 02 §2.5: `CHECKLIST_ITEM_ID_MAX=64`, `METRIC_ROW_VALUE_FALLBACK_VISUAL_WIDTH=32`, full per-field bounds table |
+| P2 | AC traceability gaps | AC matrix must map to REQs | 04 §3: AC-01..AC-26 each traceable; traceability table corrected in 03 |
+| P2 | SKILL.md headroom | 47 lines, bound 35–50 | 01 §ADR-CU-011: merge strategy net delta ≤ +2, ceiling 49 lines |
 
 ## 0. Base verification (executed before writing the capsule)
 
@@ -69,27 +95,32 @@ Observed:
  "goal_id":"PENDING-GATE1-REGISTRATION",
  "story_ids":[],
  "zero_story":true,
- "allowed_write_scopes":[ <29 unique real file paths: 14 Slice 1 +
- 15 Slice 2, 0 shared, listed in §4> ],
+ "allowed_write_scopes":[ <31 unique real file paths: 17 Slice 1 +
+ 15 Slice 2, 1 shared, listed in §4> ],
  "allowed_write_scopes_declared":true,
  "errors":[]}
 ```
 
-`ok: true`, `0 errors`, exactly **29** unique write-scope entries —
-Slice 1 = 14, Slice 2 = 15, with 0 files shared between slices (14 + 15 =
-29; the verifier enumerates the union), every entry a real repo-relative
-file path (verified programmatically: zero entries outside `src/`,
-`test/`, `README.md`, `docs/`, `skills/`).
+`ok: true`, `0 errors`, exactly **31** unique write-scope entries —
+Slice 1 = 17, Slice 2 = 15, with **1** file shared between slices
+(`test/cli-template.test.mjs`; 17 + 15 − 1 = 31; the verifier enumerates
+the union), every entry a real repo-relative file path (verified
+programmatically: zero entries outside `src/`, `test/`, `README.md`,
+`docs/`, `skills/`). The Round 1 scope-count correction (BLOCK-1 adds
+`src/templates/external-template.mjs` + `test/external-template-format.test.mjs`
+to Slice 1) is what produces the 17/15/1 split.
 
 ## 4. Write-scope integrity (§5 of the contract, all real paths)
 
-Slice 1 (14): `src/im-capability.mjs`, `src/card-budget.mjs`,
+Slice 1 (17): `src/im-capability.mjs`, `src/card-budget.mjs`,
 `src/markdown-normalize.mjs`, `src/blocks.mjs`, `src/table-card.mjs`,
-`src/reply.mjs`, `test/im-capability.test.mjs`,
+`src/reply.mjs`, `src/templates/external-template.mjs`,
+`test/im-capability.test.mjs`,
 `test/card-budget.test.mjs`, `test/markdown-normalize.test.mjs`,
 `test/blocks-new-types.test.mjs`, `test/table-card-links.test.mjs`,
 `test/blocks.test.mjs`, `test/cli-template.test.mjs`,
-`test/reply-card2.test.mjs`, `test/reply.test.mjs`.
+`test/reply-card2.test.mjs`, `test/reply.test.mjs`,
+`test/external-template-format.test.mjs`.
 
 Slice 2 (15): `src/ui-composer.mjs`, `src/templates/pr-review.mjs`,
 `src/decision-send.mjs`, `src/mcp-server.mjs`,
@@ -101,13 +132,17 @@ Slice 2 (15): `src/ui-composer.mjs`, `src/templates/pr-review.mjs`,
 `test/templates-pr-review.test.mjs`, `test/cli-template.test.mjs`,
 `test/mcp-server.test.mjs`, `test/skill-drift.test.mjs`.
 
+Shared (1): `test/cli-template.test.mjs` (block-count expectation 7 → 11
+in Slice 1; v0.9.0 template-surface cases appended in Slice 2).
+
 No wildcards, no brace-expansion phantom paths. `test/blocks.test.mjs` and
 `test/cli-template.test.mjs` change expectations intentionally (7 → 11
 block types in Slice 1); `test/reply-card2.test.mjs`, `test/reply.test.mjs`,
-`test/templates-pr-review.test.mjs`, `test/mcp-server.test.mjs`,
-`test/table-card.test.mjs` (Slice 1 integration via appended cases), and
-`test/skill-drift.test.mjs` (Slice 2, no edit — references regenerate)
-only gain appended cases or need none.
+and `test/external-template-format.test.mjs` only gain appended cases;
+`test/table-card.test.mjs` is ZERO-edit (BLOCK-2 lock — all safe-link and
+rejection cases live in the new `test/table-card-links.test.mjs`);
+`test/skill-drift.test.mjs` needs no edit (references regenerate from
+runtime sources and the drift test deep-equals them).
 
 ## 5. Character hygiene (executed on the capsule)
 
@@ -115,8 +150,8 @@ only gain appended cases or need none.
 node <scratch>/hygiene.mjs   # scans specs/features/compositional-ui-runtime/*.md
 ```
 
-Observed: all six capsule files PASS — zero `U+FFFD` and zero raw
-NUL/C0/C1 control bytes other than `\n`/`\t`.
+Observed (re-run after the Round 1 revision): all six capsule files PASS —
+zero `U+FFFD` and zero raw NUL/C0/C1 control bytes other than `\n`/`\t`.
 
 ## 6. Contract hash
 
@@ -124,10 +159,10 @@ NUL/C0/C1 control bytes other than `\n`/`\t`.
 shasum -a 256 specs/features/compositional-ui-runtime/04-contract.md
 ```
 
-Observed (recorded after the final write):
+Observed (recorded after the final write of the Round 1 revision):
 
 ```
-05e5d64e32deb48fc3bdab46612aa49b01187ed34cc044e10d99106ef639817b
+48a482ecb5cd3e428b2eab870010e4c7703c9afffc9fa04233b9ce05abcbe735
 ```
 
 ## 7. Phase 0 diff discipline (to be re-verified on the committed tree)

@@ -42,7 +42,8 @@ metrics, so failures are retried and the loop becomes measurable.
   opt-in JSONL audit log with HMAC-hashed actor identity, bounded
   rotation at 50 MB, strict salt precedence, and `reconcileFromStore`;
   `--metrics [--reconcile]` prints counts, closed-loop rate and latency
-  percentiles. MCP gains the read-only `get_decision_metrics` tool.
+  percentiles. MCP gains the `get_decision_metrics` tool (read-only by
+  default; an explicit `reconcile: true` may append missing audit records).
 
 ### Card-level authorization & feed dedup guard (v0.8.0, Slice 2)
 

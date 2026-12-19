@@ -299,7 +299,43 @@ test('P1-5: core composition respects profile.allowed_block_types (restricted pr
   );
 });
 
-test('P1-7: a legal small max_block_markdown profile (100) never hangs chunking', async () => {
+test('P1-3: adapter fallback output is filtered by profile.allowed_block_types and byte-identical to no-adapter core', async () => {
+  const { createImCapabilityProfile } = await import('../src/im-capability.mjs');
+  const { registerComposerAdapter } = await import('../src/ui-composer.mjs');
+  const restricted = createImCapabilityProfile({
+    ...FEISHU_CARD_V2_PROFILE,
+    allowed_block_types: ['summary'],
+  });
+  registerComposerAdapter({
+    name: 'probe-r2-restricted-throw',
+    compose: () => { throw new Error('boom'); },
+  });
+  const noAdapter = await composeDecisionSurface(representativeInput(), {
+    profile: restricted,
+    layoutHint: 'detailed',
+  });
+  const fallback = await composeDecisionSurface(representativeInput(), {
+    profile: restricted,
+    layoutHint: 'detailed',
+    adapter: 'probe-r2-restricted-throw',
+  });
+  assert.equal(fallback.source, 'core');
+  assert.deepEqual(
+    fallback.blocks,
+    noAdapter.blocks,
+    'fallback must be byte-identical to the no-adapter core under a restricted profile',
+  );
+  assert.deepEqual(
+    fallback.blocks.map((block) => block.type),
+    ['summary'],
+    'fallback blocks must be allowlisted (no callout/actions smuggled in)',
+  );
+  assert.deepEqual(fallback.warnings, [
+    { code: 'COMPOSER_ADAPTER_FALLBACK', reason: 'error', adapter: 'probe-r2-restricted-throw' },
+  ]);
+});
+
+test('P1-4: max_block_markdown: 100 core output passes validateBlocks (never 305 invalid blocks)', async () => {
   const { createImCapabilityProfile } = await import('../src/im-capability.mjs');
   const tiny = createImCapabilityProfile({
     ...FEISHU_CARD_V2_PROFILE,
@@ -317,4 +353,18 @@ test('P1-7: a legal small max_block_markdown profile (100) never hangs chunking'
     ),
   ]);
   assert.ok(Array.isArray(result.blocks), 'composer returned blocks without hanging');
+  const validation = validateBlocks(result.blocks);
+  assert.equal(validation.ok, true, `tiny-profile blocks must be valid: ${JSON.stringify(validation.errors)}`);
+  assert.ok(
+    result.blocks.length <= 64,
+    `at most ${64} blocks (got ${result.blocks.length})`,
+  );
+  for (const block of result.blocks) {
+    if (typeof block.markdown === 'string') {
+      assert.ok(block.markdown.length > 0, 'no empty markdown blocks');
+    }
+  }
+  // A 100-char limit cannot hold even the minimal summary (CJK verdict) or a
+  // 300-char risk line; the composer merges them into valid non-empty blocks
+  // and the renderer truncates — content stays visible, output stays valid.
 });

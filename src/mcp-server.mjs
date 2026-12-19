@@ -41,6 +41,10 @@ import { createFeishuClient, loadSdk } from './sdk.mjs';
 import { loadExternalTemplates } from './templates/external-loader.mjs';
 import { createTemplateCatalog } from './templates/index.mjs';
 import {
+  PR_REVIEW_TEMPLATE,
+  compilePrReviewInputAsync,
+} from './templates/pr-review.mjs';
+import {
   sanitizeTemplateDiagnostic,
   sanitizeTemplatePayload,
 } from './templates/sanitize.mjs';
@@ -1063,18 +1067,23 @@ export function createMcpServer(options = {}) {
       }
       let rawCompiled;
       try {
-        const compiledOrThenable = template.compile(payload, {
-          secrets,
-          layoutHint,
-          adapter: resolvedAdapter,
-        });
-        // P1-1: an explicit adapter makes composition async — await the
-        // thenable so the adapter result (or lossless core fallback plus a
-        // structured warning) reaches the MCP caller.
-        rawCompiled =
-          compiledOrThenable && typeof compiledOrThenable.then === 'function'
-            ? await compiledOrThenable
-            : compiledOrThenable;
+        // P1-2: the pr-review template exposes an explicit async entry that
+        // awaits composeDecisionSurface so a registered ComposerAdapter
+        // actually runs (timeout race + lossless fallback). Other templates
+        // keep the synchronous registry contract.
+        if (template.name === PR_REVIEW_TEMPLATE && resolvedAdapter !== null) {
+          rawCompiled = await compilePrReviewInputAsync(payload, {
+            secrets,
+            layoutHint,
+            adapter: resolvedAdapter,
+          });
+        } else {
+          rawCompiled = template.compile(payload, {
+            secrets,
+            layoutHint,
+            adapter: resolvedAdapter,
+          });
+        }
       } catch (error) {
         return sanitizeTemplateErrorEnvelope(
           compileFailure(safeName, error),
@@ -1432,6 +1441,11 @@ export function createMcpServer(options = {}) {
         message_id: result.message_id,
         card_schema: '2.0',
       };
+      // P2-3c: an explicit adapter fallback warning must reach the LIVE send
+      // response too — not only the dry-run preview.
+      if (Array.isArray(compiled.warnings) && compiled.warnings.length > 0) {
+        payload.warnings = compiled.warnings;
+      }
       if (result.superseded_request_ids !== undefined) {
         payload.superseded_request_ids = result.superseded_request_ids;
       }

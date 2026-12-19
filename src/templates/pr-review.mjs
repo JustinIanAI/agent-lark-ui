@@ -25,6 +25,7 @@ import {
   validateDecisionRequest,
 } from '../hitl-protocol.mjs';
 import {
+  ComposerError,
   composeDecisionSurface,
   composeDecisionSurfaceSync,
 } from '../ui-composer.mjs';
@@ -1280,6 +1281,11 @@ function validateInternal(rawInput, secrets = []) {
       evidenceMarkdown,
       reviewBugMatrix,
       reviewLinks,
+      // P2-3b: review_links without review_bug_matrix are ignored by the
+      // composer (links render under the matrix); carry the flag so the
+      // compile pipeline can surface a warning instead of dropping silently.
+      reviewLinksWithoutMatrix:
+        reviewLinks !== null && reviewBugMatrix === null,
       request: protocolResult.request,
     },
   };
@@ -1466,10 +1472,14 @@ function buildReviewCard(prepared, blocks, context = {}) {
  * (never the input JSON — BLOCK-4 lock).
  *
  * @param {object} prepared validated template evidence
- * @param {{layoutHint?: string}} [context]
- * @returns {object[]}
+ * @param {{layoutHint?: string, adapter?: object|string|null}} [context]
+ * @returns {Promise<object[]>} always a thenable: without an adapter it
+ *   resolves the deterministic core blocks immediately; with an explicit
+ *   adapter it races the adapter against the clamped timeout budget with a
+ *   lossless fallback to the (profile-filtered) core (REQ-CU-009 / AC-18 /
+ *   AC-26) — never a silently dropped adapter.
  */
-function composeBlocks(prepared, context = {}) {
+async function composeBlocks(prepared, context = {}) {
   const {
     layoutHint = 'detailed',
     adapter = null,
@@ -1477,48 +1487,48 @@ function composeBlocks(prepared, context = {}) {
     timeoutMs,
     warnings = [],
   } = context;
-  const core = () =>
-    composeDecisionSurfaceSync(prepared, { profile, layoutHint }).blocks;
   // Absent adapter is the NORMAL path: deterministic core, ZERO warnings.
-  if (adapter === null || adapter === undefined) return core();
+  if (adapter === null || adapter === undefined) {
+    return composeDecisionSurfaceSync(prepared, { profile, layoutHint }).blocks;
+  }
   // Explicit adapter: race it against the clamped timeout budget with a
-  // lossless fallback to the core (REQ-CU-009 / AC-18 / AC-26). The sync
-  // compile() contract stays unblocked: an adapter timeout/error/invalid
-  // output degrades to core + one structured COMPOSER_ADAPTER_FALLBACK
-  // warning delivered through the caller's warnings sink (the only channel
-  // a synchronous compile() has for async outcomes).
-  return composeDecisionSurface(prepared, {
+  // lossless fallback to the core (REQ-CU-009 / AC-18 / AC-26). Any
+  // timeout/error/invalid output degrades to core blocks plus one structured
+  // COMPOSER_ADAPTER_FALLBACK warning delivered through the caller's warnings
+  // sink.
+  const result = await composeDecisionSurface(prepared, {
     profile,
     layoutHint,
     adapter,
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-  }).then(
-    (result) => {
-      if (result.warnings.length > 0) warnings.push(...result.warnings);
-      return result.blocks;
-    },
-    (error) => {
-      warnings.push({
-        code: 'COMPOSER_ADAPTER_FALLBACK',
-        reason: 'error',
-        adapter:
-          typeof adapter === 'string' ? adapter : adapter?.name ?? 'adapter',
-        message: error instanceof Error ? error.message : 'adapter composition failed',
-      });
-      return core();
-    },
-  );
+  });
+  if (result.warnings.length > 0) warnings.push(...result.warnings);
+  return result.blocks;
 }
 
+function adapterFallbackWarning(adapter, error) {
+  return {
+    code: 'COMPOSER_ADAPTER_FALLBACK',
+    reason: 'error',
+    adapter:
+      typeof adapter === 'string' ? adapter : adapter?.name ?? 'adapter',
+    message: error instanceof Error ? error.message : 'adapter composition failed',
+  };
+}
 
 /**
- * Compile a pr-review input into blocks[], a normalized DecisionRequest and a
- * complete Card 2.0. Returns structured JSON errors when evidence is missing.
+ * Shared compile pipeline. `sync` keeps the synchronous template registry
+ * contract (compilePrReviewInput — NEVER returns a thenable, so
+ * createTemplateCatalog().compileTemplate always succeeds synchronously);
+ * the async entry (compilePrReviewInputAsync) awaits composeDecisionSurface
+ * so a registered ComposerAdapter actually runs with timeout/fallback.
  *
  * @param {unknown} input
- * @returns {object}
+ * @param {object} context compile context
+ * @param {boolean} sync true = synchronous contract, false = async entry
+ * @returns {object|Promise<object>}
  */
-export function compilePrReviewInput(input, context = {}) {
+function compilePrReview(input, context, sync) {
   const secrets = contextSecrets(context);
   // BLOCK-4 lock: layout_hint arrives via the compile context (the same channel
   // secrets already flows through), never as a template input field.
@@ -1537,6 +1547,15 @@ export function compilePrReviewInput(input, context = {}) {
   const guardWarnings = [];
   let prepared = null;
   const buildResult = (blocks) => {
+    // P2-3b: review_links without review_bug_matrix are ignored by the
+    // composer — surface the drop instead of failing silently.
+    if (prepared?.reviewLinksWithoutMatrix === true) {
+      guardWarnings.push({
+        code: 'REVIEW_LINKS_WITHOUT_MATRIX',
+        message: 'review_links were provided without review_bug_matrix and are not rendered',
+        suggestion: 'Provide review_bug_matrix alongside review_links so the links render under the bug matrix table.',
+      });
+    }
     const card = buildReviewCard(prepared, blocks, {
       profile: activeProfile,
       applyBudgetGuard,
@@ -1573,53 +1592,125 @@ export function compilePrReviewInput(input, context = {}) {
     }
     return result;
   };
-  try {
-    const validated = validateInternal(input, secrets);
-    if (!validated.ok) return sanitizeDiagnostics(validated, secrets);
-    prepared = validated.prepared;
-    // Absent adapter is the NORMAL path: synchronous, deterministic, zero
-    // warnings (REQ-CU-009 / AC-18). An explicit adapter makes composition
-    // async (adapter race vs timeout budget): the caller receives a thenable
-    // that resolves the adapter blocks (or byte-identical core blocks plus one
-    // COMPOSER_ADAPTER_FALLBACK warning) — never a silently dropped adapter.
-    if (adapter === null || adapter === undefined) {
-      return sanitizeTemplatePayload(buildResult(composeBlocks(prepared, {
-        layoutHint,
-        adapter,
-        profile: activeProfile,
-        warnings: guardWarnings,
-      })), secrets);
+  if (sync) {
+    // Synchronous contract: NEVER returns a thenable — the template
+    // registry (createTemplateCatalog().compileTemplate) relies on compile()
+    // returning a result object synchronously. Validation runs inline; an
+    // explicit adapter cannot run here, so it degrades deterministically to
+    // the profile-filtered core plus one structured warning (the async entry
+    // is the only place an adapter result is delivered).
+    try {
+      const validated = validateInternal(input, secrets);
+      if (!validated.ok) return sanitizeDiagnostics(validated, secrets);
+      prepared = validated.prepared;
+    } catch (error) {
+      return sanitizeDiagnostics(
+        {
+          ok: false,
+          code: 'TEMPLATE_COMPILE_ERROR',
+          template: PR_REVIEW_TEMPLATE,
+          missing: [],
+          errors: [
+            errorEntry(
+              '$',
+              error?.code ?? 'COMPILE_ERROR',
+              error instanceof Error ? error.message : 'template compilation failed',
+              'Fix template input so it compiles within the safe semantic blocks limits.',
+            ),
+          ],
+        },
+        secrets,
+      );
     }
-    return Promise.resolve(composeBlocks(prepared, {
+    if (adapter !== null && adapter !== undefined) {
+      guardWarnings.push({
+        code: 'COMPOSER_ADAPTER_FALLBACK',
+        reason: 'error',
+        adapter:
+          typeof adapter === 'string' ? adapter : adapter?.name ?? 'adapter',
+        message: 'adapter composition is only delivered through compilePrReviewInputAsync',
+      });
+    }
+    const blocks = composeDecisionSurfaceSync(prepared, {
+      profile: activeProfile,
+      layoutHint,
+    }).blocks;
+    return sanitizeTemplatePayload(buildResult(blocks), secrets);
+  }
+  const run = (async () => {
+    const validated = validateInternal(input, secrets);
+    if (!validated.ok) return { __diagnostic: sanitizeDiagnostics(validated, secrets) };
+    prepared = validated.prepared;
+    return composeBlocks(prepared, {
       layoutHint,
       adapter,
       profile: activeProfile,
       timeoutMs: composerTimeoutMs,
       warnings: guardWarnings,
-    })).then((blocks) =>
-      sanitizeTemplatePayload(buildResult(blocks), secrets),
-    );
-  } catch (error) {
-    const why =
-      error instanceof Error ? error.message : 'template compilation failed';
-    return sanitizeDiagnostics(
-      {
-        ok: false,
-        code: 'TEMPLATE_COMPILE_ERROR',
-        template: PR_REVIEW_TEMPLATE,
-        missing: [],
-        errors: [
-          errorEntry(
-            '$',
-            error?.code ?? 'COMPILE_ERROR',
-            why,
-            'Fix template input so it compiles within the safe semantic blocks limits.',
-          ),
-        ],
-      },
-      secrets,
-    );
-  }
+    });
+  })();
+  return run.then(
+    (value) => {
+      if (value && value.__diagnostic) return value.__diagnostic;
+      return sanitizeTemplatePayload(buildResult(value), secrets);
+    },
+    (error) => {
+      // P2-3a: uniform async error contract — a ComposerError (e.g. an
+      // invalid layoutHint) rejects the async entry; only genuine compile
+      // failures degrade to the structured envelope.
+      if (error instanceof ComposerError) throw error;
+      const why =
+        error instanceof Error ? error.message : 'template compilation failed';
+      return sanitizeDiagnostics(
+        {
+          ok: false,
+          code: 'TEMPLATE_COMPILE_ERROR',
+          template: PR_REVIEW_TEMPLATE,
+          missing: [],
+          errors: [
+            errorEntry(
+              '$',
+              error?.code ?? 'COMPILE_ERROR',
+              why,
+              'Fix template input so it compiles within the safe semantic blocks limits.',
+            ),
+          ],
+        },
+        secrets,
+      );
+    },
+  );
+}
+
+/**
+ * Compile a pr-review input into blocks[], a normalized DecisionRequest and a
+ * complete Card 2.0. Returns structured JSON errors when evidence is missing.
+ *
+ * Strictly synchronous — NEVER returns a thenable — so
+ * createTemplateCatalog().compileTemplate and every sync caller succeed
+ * without TEMPLATE_COMPILE_ERROR. An explicit ComposerAdapter cannot run
+ * inline here; it degrades to the profile-filtered core plus one structured
+ * COMPOSER_ADAPTER_FALLBACK warning. Use compilePrReviewInputAsync to run a
+ * registered adapter (timeout race + lossless fallback).
+ *
+ * @param {unknown} input
+ * @returns {object}
+ */
+export function compilePrReviewInput(input, context = {}) {
+  return compilePrReview(input, context, true);
+}
+
+/**
+ * Async compile entry: awaits composeDecisionSurface so a registered
+ * ComposerAdapter actually runs (timeout race + lossless fallback to the
+ * profile-filtered core). Always returns a thenable, uniform with the async
+ * error contract (ComposerError rejects propagate to the caller).
+ *
+ * @param {unknown} input
+ * @returns {Promise<object>}
+ */
+export function compilePrReviewInputAsync(input, context = {}) {
+  return compilePrReview(input, context, false);
 }
 
 export const PR_REVIEW_JSON_SCHEMA = deepFreeze({

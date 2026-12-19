@@ -191,8 +191,9 @@ agent-lark-send --apply req_example --dry-run --json
 **Composer flags (Slice 2)**: `--layout-hint <compact|executive|detailed>`
 controls card composition density (default `detailed`; `compact` folds
 callouts/tables/collapsibles away — summary → `metric_row` when KPI evidence is
-present → actions, `executive` folds review/risks/evidence into ordinated
-collapsibles),
+present → actions, `executive` folds review/risks/evidence into one logical
+fold — a single collapsible, or per-chunk collapsibles when evidence exceeds
+one block's markdown limit),
 `--capability-profile <name>` selects the capability profile the template
 compiles against (default `feishu_card_v2`; unknown names fail closed), and
 `--composer-timeout <ms>` bounds async adapter composition (default 250 ms,

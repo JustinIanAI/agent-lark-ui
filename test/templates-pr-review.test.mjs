@@ -776,3 +776,20 @@ test('S2-T6: review_bug_matrix type-override bypass fails closed (P1-8)', () => 
   }));
   assert.equal(withReviewLinks.ok, false, 'review_links inside the matrix must fail closed');
 });
+
+test('S2-T3: review_links without review_bug_matrix warns instead of silently dropping (P2-3b)', () => {
+  const compiled = compilePrReviewInput(baseInput({
+    review_links: [{ label: 'R1', url: 'https://example.com/x' }],
+  }));
+  assert.equal(compiled.ok, true);
+  const warnings = compiled.warnings ?? [];
+  assert.ok(
+    warnings.some((entry) => entry.code === 'REVIEW_LINKS_WITHOUT_MATRIX'),
+    `expected a REVIEW_LINKS_WITHOUT_MATRIX warning, got ${JSON.stringify(warnings)}`,
+  );
+  assert.equal(
+    JSON.stringify(compiled.card).includes('example.com/x'),
+    false,
+    'the orphan link must not render',
+  );
+});

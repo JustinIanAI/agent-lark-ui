@@ -1609,3 +1609,48 @@ test('MCP adapter timeout falls back to core with a structured fallback warning 
     'an explicit adapter timeout must warn, never run core silently',
   );
 });
+
+// ── Codex Round 2 review probes (P2-3c) ──
+
+test('P2-3c: MCP live send response carries an explicit adapter fallback warning', async () => {
+  const { createMcpServer: createServer } = await import('../src/mcp-server.mjs');
+  const { registerComposerAdapter } = await import('../src/ui-composer.mjs');
+  registerComposerAdapter({
+    name: 'probe-r2-live-warning-adapter',
+    compose: () => { throw new Error('live adapter boom'); },
+  });
+  const created = [];
+  const client = {
+    im: {
+      message: {
+        create: async (args) => {
+          created.push(args);
+          return { code: 0, data: { message_id: 'om_live_warning' } };
+        },
+      },
+    },
+  };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-live-warning-'));
+  const storePath = path.join(dir, 'store.json');
+  const server = createServer({
+    env: { LARK_APP_ID: 'app_test', LARK_APP_SECRET: 'secret_test' },
+    client,
+    storePath,
+    now: () => '2026-12-20T00:00:00.000Z',
+  });
+  const probe = await callTool(server, 99, 'send_decision_card', {
+    template: 'pr-review',
+    input: baseInput(),
+    dry_run: false,
+    chat_id: 'oc_live_warning',
+    composer_adapter_name: 'probe-r2-live-warning-adapter',
+  });
+  assert.equal(probe.payload.ok, true, JSON.stringify(probe.payload).slice(0, 500));
+  assert.ok(
+    probe.payload.warnings?.some(
+      (entry) => entry.code === 'COMPOSER_ADAPTER_FALLBACK' && entry.reason === 'error',
+    ),
+    'the live send response must carry the adapter fallback warning',
+  );
+  fs.rmSync(dir, { recursive: true, force: true });
+});

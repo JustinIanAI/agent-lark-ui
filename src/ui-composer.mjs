@@ -12,13 +12,16 @@
  * adapter is the normal path and emits ZERO warnings.
  */
 
-import { validateBlocks } from './blocks.mjs';
+import { MAX_BLOCKS, validateBlocks } from './blocks.mjs';
 import { FEISHU_CARD_V2_PROFILE } from './im-capability.mjs';
 
 export const LAYOUT_HINTS = Object.freeze(['compact', 'executive', 'detailed']);
 export const COMPOSER_ADAPTER_MAX_NAME_LENGTH = 64;
 export const COMPOSER_DEFAULT_TIMEOUT_MS = 250;
 export const COMPOSER_MAX_TIMEOUT_MS = 10_000;
+// P1-4: chunking below this limit cannot produce valid non-blank blocks for
+// any realistic text (CJK headers, newlines, surrogate pairs) — merge instead.
+export const MIN_CHUNK_LIMIT = 16;
 
 /**
  * Fail-closed error for an invalid layoutHint (closed enum).
@@ -243,10 +246,24 @@ function checksTableBlock(input) {
  */
 function riskCalloutBlocks(input, chunkLimit) {
   if (!Array.isArray(input.risks) || input.risks.length === 0) return [];
-  const chunks = chunkMarkdown(
-    input.risks.map((risk) => `- ${risk}`).join('\n'),
-    chunkLimit,
-  );
+  // P1-4: keep whole risk ITEMS together — a tiny chunk limit must never slice
+  // a single "- risk" line into separate callouts (a slice boundary landing
+  // mid-line yields a blank or content-less markdown block that fails
+  // validateBlocks). When the profile limit is smaller than one risk line,
+  // merge ALL risks into ONE callout so the output stays valid (the renderer
+  // truncates over-long markdown); callouts never multiply past the schema.
+  const lines = input.risks.map((risk) => `- ${risk}`);
+  const minLine = lines.reduce((min, line) => Math.min(min, line.length), Infinity);
+  if (chunkLimit < minLine) {
+    const markdown = lines.join('\n');
+    return [{
+      type: 'callout',
+      tone: 'warning',
+      title: '风险提示',
+      markdown,
+    }];
+  }
+  const chunks = chunkMarkdown(lines.join('\n'), chunkLimit);
   return chunks.map((markdown, index) => ({
     type: 'callout',
     tone: 'warning',
@@ -296,6 +313,8 @@ function evidenceCollapsibleBlocks(input, chunkLimit) {
  */
 function reviewBugMatrixBlock(input) {
   const matrix = input.reviewBugMatrix;
+  // P2-3b: review_links render under the bug matrix — without a matrix the
+  // links would be silently dropped, so require the matrix to be present.
   if (!Array.isArray(matrix) || matrix.length === 0) return null;
   const block = { type: 'review_bug_matrix', categories: matrix };
   if (Array.isArray(input.reviewLinks) && input.reviewLinks.length > 0) {
@@ -365,6 +384,12 @@ function tableBlocks(input) {
  */
 function chunkMarkdown(text, limit) {
   if (text.length <= limit) return [text];
+  // P1-4: a profile limit below ~16 cannot slice ANY multi-byte/CJK text or
+  // even plain ASCII structure without producing blank or content-less chunks
+  // (validateBlocks rejects blank markdown). For such tiny limits, merge the
+  // whole text into ONE block — the renderer truncates over-long markdown,
+  // so content stays visible and the output stays valid.
+  if (limit < MIN_CHUNK_LIMIT) return [text];
   const chunks = [];
   let start = 0;
   while (start < text.length) {
@@ -385,6 +410,10 @@ function chunkMarkdown(text, limit) {
       if (newline >= start + Math.floor(limit / 2)) {
         end = newline + 1;
       }
+      // P1-4: never emit an empty chunk — if the newline snap-back collapses
+      // the slice to nothing, fall back to the hard limit so the loop always
+      // makes forward progress with non-empty content.
+      if (end <= start) end = start + 1;
     }
     chunks.push(text.slice(start, end));
     start = end;
@@ -528,6 +557,33 @@ function filterBlocksByAllowlist(blocks, profile) {
 }
 
 /**
+ * P1-4: cap the emitted block count at the schema limit (MAX_BLOCKS 64).
+ * A tiny profile limit (max_block_markdown 100) can slice evidence into far
+ * more chunks than BLOCKS_SCHEMA allows; merging the overflow chunk content
+ * keeps every block non-empty and the whole sequence valid. Applied AFTER
+ * the rule tables build the sequence and BEFORE allowlist filtering so both
+ * the fallback core and the sync core stay identical.
+ *
+ * @param {object[]} blocks
+ * @returns {object[]}
+ */
+function capBlocksAtSchemaLimit(blocks) {
+  if (blocks.length <= MAX_BLOCKS) return blocks;
+  const merged = blocks.slice(0, MAX_BLOCKS - 1);
+  merged.push({
+    type: 'collapsible',
+    title: '查看更多证据',
+    expanded: false,
+    markdown: blocks
+      .slice(MAX_BLOCKS - 1)
+      .map((block) => (typeof block.markdown === 'string' ? block.markdown : ''))
+      .filter((markdown) => markdown.length > 0)
+      .join('\n\n'),
+  });
+  return merged;
+}
+
+/**
  * Validate adapter output against the safe-blocks IR AND the profile
  * allowlist. Never merged, never partially applied: any failure rejects the
  * whole output.
@@ -559,7 +615,10 @@ export function composeDecisionSurfaceSync(input, { profile, layoutHint = 'detai
   const hint = validateLayoutHint(layoutHint);
   const resolvedProfile = profile === undefined ? FEISHU_CARD_V2_PROFILE : profile;
   return {
-    blocks: filterBlocksByAllowlist(composeCoreBlocks(input, hint, resolvedProfile), resolvedProfile),
+    blocks: filterBlocksByAllowlist(
+      capBlocksAtSchemaLimit(composeCoreBlocks(input, hint, resolvedProfile)),
+      resolvedProfile,
+    ),
     warnings: [],
     source: 'core',
   };
@@ -599,7 +658,14 @@ export async function composeDecisionSurface(
         ? resolvedAdapter.name
         : 'adapter';
 
-  const core = composeCoreBlocks(input, hint, profile);
+  // P1-3: the fallback core must pass through the SAME profile
+  // allowed_block_types filter as composeDecisionSurfaceSync, so a restricted
+  // profile keeps its allowlist and the fallback stays byte-identical to the
+  // no-adapter core (REQ-CU-008 / AC-16 / AC-19).
+  const core = filterBlocksByAllowlist(
+    capBlocksAtSchemaLimit(composeCoreBlocks(input, hint, profile)),
+    profile,
+  );
   let outcome;
   try {
     const result = resolvedAdapter.compose(input, profile);

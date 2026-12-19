@@ -12,7 +12,7 @@
  * adapter is the normal path and emits ZERO warnings.
  */
 
-import { MAX_BLOCKS, validateBlocks } from './blocks.mjs';
+import { MAX_BLOCKS, MAX_BLOCK_MARKDOWN, validateBlocks } from './blocks.mjs';
 import { FEISHU_CARD_V2_PROFILE } from './im-capability.mjs';
 
 export const LAYOUT_HINTS = Object.freeze(['compact', 'executive', 'detailed']);
@@ -91,6 +91,22 @@ export function getRegisteredComposerAdapter(name) {
 }
 
 /**
+ * Return the single adapter registered at host startup (the CLI host
+ * process resolves its own registered adapter by reference — there is no
+ * argv name on the wire). Returns null when nothing is registered, which is
+ * the normal path: the deterministic core runs with zero warnings.
+ *
+ * @returns {object|null}
+ */
+export function getHostRegisteredComposerAdapter() {
+  if (adapterRegistry.size === 0) return null;
+  // A host registers at most one adapter at startup; with a registry of
+  // several the FIRST registration wins deterministically (no wall-clock,
+  // no random — the registry preserves insertion order).
+  return adapterRegistry.values().next().value ?? null;
+}
+
+/**
  * Resolve an adapter supplied by reference or by registered name.
  *
  * @param {unknown} adapter
@@ -155,10 +171,16 @@ function isPlainObject(value) {
 /**
  * Build the summary block (identical shape to the pr-review template).
  *
+ * P1-1 (R3): the summary is caller-authored evidence — a tiny
+ * max_block_markdown profile cannot hold it. The composer hard-caps the
+ * markdown at the profile ∩ schema bound so validateBlocks ALWAYS returns
+ * true; the renderer keeps the first lines visible.
+ *
  * @param {object} input prepared template evidence
+ * @param {number} maxMarkdown per-block markdown cap (profile ∩ schema)
  * @returns {object}
  */
-function summaryBlock(input) {
+function summaryBlock(input, maxMarkdown) {
   const { pr, verdictSummary } = input;
   return {
     type: 'summary',
@@ -167,7 +189,9 @@ function summaryBlock(input) {
       `[查看 PR](${pr.url}) · \`${pr.headSha.slice(0, 12)}\``,
       '',
       verdictSummary,
-    ].join('\n'),
+    ]
+      .join('\n')
+      .slice(0, maxMarkdown),
   };
 }
 
@@ -175,15 +199,16 @@ function summaryBlock(input) {
  * CI callout (identical shape to the pr-review template).
  *
  * @param {object} input prepared template evidence
+ * @param {number} maxMarkdown per-block markdown cap (profile ∩ schema)
  * @returns {object}
  */
-function ciCalloutBlock(input) {
+function ciCalloutBlock(input, maxMarkdown) {
   const tones = { passed: 'success', failed: 'danger', pending: 'warning', unknown: 'info' };
   return {
     type: 'callout',
     tone: tones[input.ciStatus.state] ?? 'info',
     title: `CI 状态 · ${input.ciStatus.state}`,
-    markdown: input.ciStatus.summary,
+    markdown: String(input.ciStatus.summary ?? '').slice(0, maxMarkdown),
   };
 }
 
@@ -191,9 +216,10 @@ function ciCalloutBlock(input) {
  * Review callout (identical shape to the pr-review template).
  *
  * @param {object} input prepared template evidence
+ * @param {number} maxMarkdown per-block markdown cap (profile ∩ schema)
  * @returns {object}
  */
-function reviewCalloutBlock(input) {
+function reviewCalloutBlock(input, maxMarkdown) {
   const tones = {
     approved: 'success',
     changes_requested: 'danger',
@@ -211,7 +237,7 @@ function reviewCalloutBlock(input) {
     type: 'callout',
     tone: tones[review.status] ?? 'info',
     title: titleParts.join(' · '),
-    markdown: lines.join('\n\n'),
+    markdown: lines.join('\n\n').slice(0, maxMarkdown),
   };
 }
 
@@ -242,9 +268,10 @@ function checksTableBlock(input) {
  *
  * @param {object} input prepared template evidence
  * @param {number} chunkLimit markdown chunk limit
+ * @param {number} maxMarkdown per-block markdown cap (profile ∩ schema)
  * @returns {object[]}
  */
-function riskCalloutBlocks(input, chunkLimit) {
+function riskCalloutBlocks(input, chunkLimit, maxMarkdown) {
   if (!Array.isArray(input.risks) || input.risks.length === 0) return [];
   // P1-4: keep whole risk ITEMS together — a tiny chunk limit must never slice
   // a single "- risk" line into separate callouts (a slice boundary landing
@@ -252,10 +279,12 @@ function riskCalloutBlocks(input, chunkLimit) {
   // validateBlocks). When the profile limit is smaller than one risk line,
   // merge ALL risks into ONE callout so the output stays valid (the renderer
   // truncates over-long markdown); callouts never multiply past the schema.
+  // P1-1 (R3): the merged callout is hard-capped at maxMarkdown so a tiny
+  // profile never emits an over-limit block.
   const lines = input.risks.map((risk) => `- ${risk}`);
   const minLine = lines.reduce((min, line) => Math.min(min, line.length), Infinity);
   if (chunkLimit < minLine) {
-    const markdown = lines.join('\n');
+    const markdown = lines.join('\n').slice(0, maxMarkdown);
     return [{
       type: 'callout',
       tone: 'warning',
@@ -271,18 +300,24 @@ function riskCalloutBlocks(input, chunkLimit) {
       chunks.length === 1
         ? '风险提示'
         : `风险提示 (${index + 1}/${chunks.length})`,
-    markdown,
+    markdown: markdown.slice(0, maxMarkdown),
   }));
 }
 
 /**
  * Evidence collapsible(s) (identical shape to the pr-review template).
  *
+ * P1-1 (R3): every emitted collapsible's markdown is hard-capped at
+ * `Math.min(profile.max_block_markdown, MAX_BLOCK_MARKDOWN)` — a tiny profile
+ * limit must never produce a block over the schema/profile bound, no matter
+ * how long the evidence is.
+ *
  * @param {object} input prepared template evidence
  * @param {number} chunkLimit markdown chunk limit
+ * @param {number} maxMarkdown per-block markdown cap (profile ∩ schema)
  * @returns {object[]}
  */
-function evidenceCollapsibleBlocks(input, chunkLimit) {
+function evidenceCollapsibleBlocks(input, chunkLimit, maxMarkdown) {
   const evidenceParts = [];
   if (input.diffSummary !== null && input.diffSummary !== undefined) {
     evidenceParts.push(`### Diff 摘要\n\n${input.diffSummary}`);
@@ -291,7 +326,14 @@ function evidenceCollapsibleBlocks(input, chunkLimit) {
     evidenceParts.push(`### 完整证据\n\n${input.evidenceMarkdown}`);
   }
   if (evidenceParts.length === 0) return [];
-  const chunks = chunkMarkdown(evidenceParts.join('\n\n'), chunkLimit);
+  // P1-1: the chunk limit alone cannot guarantee per-block bounds when the
+  // profile limit is below MIN_CHUNK_LIMIT (chunkMarkdown merges the whole
+  // text into one block); derive a hard slice bound from the cap instead.
+  const hardLimit = Math.max(1, Math.min(chunkLimit, maxMarkdown));
+  const joined = evidenceParts.join('\n\n');
+  const chunks = joined.length <= hardLimit
+    ? [joined]
+    : chunkMarkdown(joined, hardLimit).map((chunk) => chunk.slice(0, maxMarkdown));
   return chunks.map((markdown, index) => ({
     type: 'collapsible',
     title:
@@ -427,9 +469,10 @@ function chunkMarkdown(text, limit) {
  *
  * @param {object} input prepared template evidence
  * @param {number} chunkLimit markdown chunk limit
- * @returns {object|null}
+ * @param {number} maxMarkdown per-block markdown cap (profile ∩ schema)
+ * @returns {object[]}
  */
-function executiveFoldBlock(input, chunkLimit) {
+function executiveFoldBlock(input, chunkLimit, maxMarkdown) {
   const parts = [];
   if (input.review !== null && input.review !== undefined) {
     const review = input.review;
@@ -443,7 +486,7 @@ function executiveFoldBlock(input, chunkLimit) {
   if (risks.length > 0) {
     parts.push(`### 风险提示\n\n${risks.map((risk) => risk.markdown).join('\n\n')}`);
   }
-  const evidence = evidenceCollapsibleBlocks(input, chunkLimit);
+  const evidence = evidenceCollapsibleBlocks(input, chunkLimit, maxMarkdown);
   if (evidence.length > 0) {
     const texts = evidence.map((block) => block.markdown);
     parts.push(`### 证据\n\n${texts.join('\n\n')}`);
@@ -452,7 +495,13 @@ function executiveFoldBlock(input, chunkLimit) {
   // P1-4: emit ONE collapsible per chunk — keeping only markdown[0] silently
   // drops every later chunk (20k diff + 20k evidence lost all evidence).
   // Every chunk keeps the ordinal title so nothing disappears silently.
-  const markdown = chunkMarkdown(parts.join('\n\n'), chunkLimit);
+  // P1-1: the hard slice bound guarantees EVERY chunk fits the cap even when
+  // the profile limit is below MIN_CHUNK_LIMIT (chunkMarkdown merges).
+  const hardLimit = Math.max(1, Math.min(chunkLimit, maxMarkdown));
+  const joined = parts.join('\n\n');
+  const markdown = joined.length <= hardLimit
+    ? [joined]
+    : chunkMarkdown(joined, hardLimit).map((chunk) => chunk.slice(0, maxMarkdown));
   return markdown.map((content, index) => ({
     type: 'collapsible',
     title:
@@ -481,10 +530,14 @@ function composeCoreBlocks(input, layoutHint, profile) {
   // P1-7: chunkLimit must stay a positive forward-progress bound for ANY
   // legal profile (max_block_markdown 1..100_000). A raw subtraction goes
   // negative below 256 and deadlocks chunkMarkdown's loop.
+  // P1-1 (R3): the effective per-block markdown cap is the profile limit
+  // intersected with the schema constant — every emitted block must fit
+  // Math.min(profile.max_block_markdown, MAX_BLOCK_MARKDOWN).
+  const maxMarkdown = Math.min(profile.max_block_markdown, MAX_BLOCK_MARKDOWN);
   const chunkLimit = Math.max(1, profile.max_block_markdown - 256);
   const blocks = [];
 
-  blocks.push(summaryBlock(input));
+  blocks.push(summaryBlock(input, maxMarkdown));
 
   // compact folds ALL callouts/tables/collapsibles away (ADR-CU-007 rule
   // table): summary → metric_row (if KPI evidence) → actions — no CI callout.
@@ -495,14 +548,14 @@ function composeCoreBlocks(input, layoutHint, profile) {
     return blocks;
   }
 
-  blocks.push(ciCalloutBlock(input));
+  blocks.push(ciCalloutBlock(input, maxMarkdown));
 
   if (input.review !== null && input.review !== undefined) {
     if (layoutHint === 'executive') {
       // executive keeps the CI callout but folds review into the single
       // collapsible below (ADR-CU-007 rule table).
     } else {
-      blocks.push(reviewCalloutBlock(input));
+      blocks.push(reviewCalloutBlock(input, maxMarkdown));
     }
   }
 
@@ -512,7 +565,7 @@ function composeCoreBlocks(input, layoutHint, profile) {
   // executive folds risks into the single collapsible below (ADR-CU-007);
   // detailed keeps the standalone risk callout(s).
   if (layoutHint === 'detailed') {
-    blocks.push(...riskCalloutBlocks(input, chunkLimit));
+    blocks.push(...riskCalloutBlocks(input, chunkLimit, maxMarkdown));
   }
 
   const metricRow = metricRowBlock(input);
@@ -524,13 +577,13 @@ function composeCoreBlocks(input, layoutHint, profile) {
   }
 
   if (layoutHint === 'executive') {
-    const fold = executiveFoldBlock(input, chunkLimit);
+    const fold = executiveFoldBlock(input, chunkLimit, maxMarkdown);
     if (fold) blocks.push(...fold);
     blocks.push({ type: 'actions', request: input.request });
     return blocks;
   }
 
-  blocks.push(...evidenceCollapsibleBlocks(input, chunkLimit));
+  blocks.push(...evidenceCollapsibleBlocks(input, chunkLimit, maxMarkdown));
   blocks.push(...imageBlocks(input));
   blocks.push(...tableBlocks(input));
   blocks.push({ type: 'actions', request: input.request });
@@ -557,29 +610,49 @@ function filterBlocksByAllowlist(blocks, profile) {
 }
 
 /**
- * P1-4: cap the emitted block count at the schema limit (MAX_BLOCKS 64).
- * A tiny profile limit (max_block_markdown 100) can slice evidence into far
- * more chunks than BLOCKS_SCHEMA allows; merging the overflow chunk content
- * keeps every block non-empty and the whole sequence valid. Applied AFTER
- * the rule tables build the sequence and BEFORE allowlist filtering so both
- * the fallback core and the sync core stay identical.
+ * P1-4 / P1-1 (R3): cap the emitted block count at the schema limit
+ * (MAX_BLOCKS 64). A tiny profile limit (max_block_markdown 100) can slice
+ * evidence into far more chunks than BLOCKS_SCHEMA allows; merging the
+ * overflow keeps every block non-empty and the whole sequence valid.
+ *
+ * P1-1 (R3): the merged tail NEVER drops the `actions` block — the decision
+ * controls must survive every cap. Non-markdown control blocks (actions /
+ * image / table / metric_row / ...) are appended verbatim after the merged
+ * markdown tail, and the tail markdown itself is hard-capped at maxMarkdown
+ * so validateBlocks ALWAYS returns true.
+ *
+ * Applied AFTER the rule tables build the sequence and BEFORE allowlist
+ * filtering so both the fallback core and the sync core stay identical.
  *
  * @param {object[]} blocks
+ * @param {number} maxMarkdown per-block markdown cap (profile ∩ schema)
  * @returns {object[]}
  */
-function capBlocksAtSchemaLimit(blocks) {
+function capBlocksAtSchemaLimit(blocks, maxMarkdown) {
   if (blocks.length <= MAX_BLOCKS) return blocks;
-  const merged = blocks.slice(0, MAX_BLOCKS - 1);
-  merged.push({
-    type: 'collapsible',
-    title: '查看更多证据',
-    expanded: false,
-    markdown: blocks
-      .slice(MAX_BLOCKS - 1)
-      .map((block) => (typeof block.markdown === 'string' ? block.markdown : ''))
-      .filter((markdown) => markdown.length > 0)
-      .join('\n\n'),
-  });
+  // P1-1: the actions decision block is ALWAYS preserved — pull it out of
+  // the sequence FIRST so the tail merge can never drop it.
+  const actionsBlock = blocks.find((block) => block.type === 'actions');
+  const markdownBlocks = blocks.filter((block) => block.type !== 'actions');
+  // Reserve TWO slots: one for the merged tail collapsible, one for the
+  // actions block — so the final count never exceeds MAX_BLOCKS.
+  const keep = markdownBlocks.slice(0, MAX_BLOCKS - 2);
+  const overflow = markdownBlocks.slice(MAX_BLOCKS - 2);
+  const markdownTail = overflow
+    .map((block) => (typeof block.markdown === 'string' ? block.markdown : ''))
+    .filter((markdown) => markdown.length > 0)
+    .join('\n\n')
+    .slice(0, maxMarkdown);
+  const merged = [
+    ...keep,
+    {
+      type: 'collapsible',
+      title: '查看更多证据',
+      expanded: false,
+      markdown: markdownTail,
+    },
+  ];
+  if (actionsBlock !== undefined) merged.push(actionsBlock);
   return merged;
 }
 
@@ -616,7 +689,10 @@ export function composeDecisionSurfaceSync(input, { profile, layoutHint = 'detai
   const resolvedProfile = profile === undefined ? FEISHU_CARD_V2_PROFILE : profile;
   return {
     blocks: filterBlocksByAllowlist(
-      capBlocksAtSchemaLimit(composeCoreBlocks(input, hint, resolvedProfile)),
+      capBlocksAtSchemaLimit(
+        composeCoreBlocks(input, hint, resolvedProfile),
+        Math.min(resolvedProfile.max_block_markdown, MAX_BLOCK_MARKDOWN),
+      ),
       resolvedProfile,
     ),
     warnings: [],
@@ -663,7 +739,10 @@ export async function composeDecisionSurface(
   // profile keeps its allowlist and the fallback stays byte-identical to the
   // no-adapter core (REQ-CU-008 / AC-16 / AC-19).
   const core = filterBlocksByAllowlist(
-    capBlocksAtSchemaLimit(composeCoreBlocks(input, hint, profile)),
+    capBlocksAtSchemaLimit(
+      composeCoreBlocks(input, hint, profile),
+      Math.min(profile.max_block_markdown, MAX_BLOCK_MARKDOWN),
+    ),
     profile,
   );
   let outcome;

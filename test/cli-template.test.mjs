@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { main } from '../src/decision-send.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { compilePrReviewInput } from '../src/templates/pr-review.mjs';
+import { registerComposerAdapter } from '../src/ui-composer.mjs';
 
 const ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -637,4 +638,76 @@ test('CLI public flag set is exactly the three composer flags (P1-2 lock)', () =
   assert.match(usage.stdout, /--capability-profile/);
   assert.match(usage.stdout, /--composer-timeout/);
   assert.equal(usage.stdout.includes('--composer-adapter'), false, 'no adapter flag on the CLI');
+});
+
+test('P1-2 (R3): main() invokes a programmatically registered ComposerAdapter through the CLI async path', async () => {
+  registerComposerAdapter({
+    name: 'probe-r3-cli-adapter',
+    compose: () => [{ type: 'summary', markdown: 'CLI-ADAPTER-MARKER' }],
+  });
+  const io = captureIo();
+  const code = await main(
+    [
+      '--template', 'pr-review',
+      '--request', 'examples/pr-review-request.json',
+      '--dry-run', '--json',
+      '--composer-timeout', '500',
+    ],
+    io,
+  );
+  assert.equal(code, 0, io.err);
+  const parsed = JSON.parse(io.out);
+  assert.equal(parsed.ok, true);
+  assert.ok(
+    JSON.stringify(parsed.card).includes('CLI-ADAPTER-MARKER'),
+    'a programmatically registered adapter must run through the CLI/main async path',
+  );
+  assert.deepEqual(
+    parsed.blocks.map((block) => block.type),
+    ['summary'],
+    'the adapter output replaces the core blocks on the CLI path',
+  );
+  assert.deepEqual(parsed.warnings ?? [], [], 'a valid adapter emits zero warnings');
+});
+
+test('P1-2 (R3): main() falls back to core with a warning when the registered adapter throws', async () => {
+  // Runs in a fresh child process so the throw adapter is the FIRST (and only)
+  // registration in that host — getHostRegisteredComposerAdapter resolves the
+  // first registration deterministically, which is the documented host
+  // contract (a host registers one adapter at startup).
+  const script = `
+    import { registerComposerAdapter } from './src/ui-composer.mjs';
+    import { main } from './src/decision-send.mjs';
+    registerComposerAdapter({
+      name: 'probe-r3-cli-throw',
+      compose: () => { throw new Error('boom'); },
+    });
+    await main([
+      '--template', 'pr-review',
+      '--request', 'examples/pr-review-request.json',
+      '--dry-run', '--json',
+    ]);
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: ROOT,
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  // main() writes exactly one JSON line on stdout — the LAST line is the
+  // result object (the child has no other stdout traffic in this path).
+  const lines = result.stdout.trim().split('\n');
+  const payload = JSON.parse(lines[lines.length - 1]);
+  assert.equal(payload.ok, true);
+  assert.deepEqual(payload.warnings ?? [], [
+    { code: 'COMPOSER_ADAPTER_FALLBACK', reason: 'error', adapter: 'probe-r3-cli-throw' },
+  ], 'the CLI path surfaces the adapter fallback warning');
+  assert.equal(
+    JSON.stringify(payload.card).includes('CLI-ADAPTER-MARKER'),
+    false,
+    'the throwing adapter output never reaches the card',
+  );
+  assert.ok(
+    payload.blocks.some((block) => block.type === 'actions'),
+    'the core actions decision block survives the fallback',
+  );
 });

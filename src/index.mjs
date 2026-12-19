@@ -427,4 +427,5 @@ export {
   composeDecisionSurfaceSync,
   registerComposerAdapter,
   getRegisteredComposerAdapter,
+  getHostRegisteredComposerAdapter,
 } from './ui-composer.mjs';

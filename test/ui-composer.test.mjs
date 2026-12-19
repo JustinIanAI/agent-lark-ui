@@ -12,6 +12,7 @@ import {
 } from '../src/im-capability.mjs';
 import {
   composeDecisionSurface,
+  composeDecisionSurfaceSync,
 } from '../src/ui-composer.mjs';
 
 const modulePath = fileURLToPath(new URL('../src/ui-composer.mjs', import.meta.url));
@@ -367,4 +368,152 @@ test('P1-4: max_block_markdown: 100 core output passes validateBlocks (never 305
   // A 100-char limit cannot hold even the minimal summary (CJK verdict) or a
   // 300-char risk line; the composer merges them into valid non-empty blocks
   // and the renderer truncates — content stays visible, output stays valid.
+});
+
+// ── Codex Round 3 review probes (P1-1: small max_block_markdown + long evidence) ──
+
+test('P1-1: max_block_markdown 100 + 20k diff produces blocks within the schema limit', async () => {
+  const { createImCapabilityProfile } = await import('../src/im-capability.mjs');
+  const tiny = createImCapabilityProfile({
+    ...FEISHU_CARD_V2_PROFILE,
+    max_block_markdown: 100,
+  });
+  const input = representativeInput({
+    diffSummary: 'D'.repeat(20_000),
+    evidenceMarkdown: null,
+    review: null,
+    risks: [],
+    checks: [],
+    metrics: undefined,
+  });
+  const result = await composeDecisionSurface(input, {
+    profile: tiny,
+    layoutHint: 'detailed',
+  });
+  assert.equal(result.source, 'core');
+  const validation = validateBlocks(result.blocks);
+  assert.equal(validation.ok, true, `tiny-profile blocks must be valid: ${JSON.stringify(validation.errors)}`);
+  assert.ok(result.blocks.length <= 64, `at most 64 blocks (got ${result.blocks.length})`);
+  assert.ok(
+    result.blocks.some((block) => block.type === 'actions'),
+    'the actions decision block must survive',
+  );
+  for (const block of result.blocks) {
+    if (typeof block.markdown === 'string') {
+      assert.ok(
+        block.markdown.length <= Math.min(tiny.max_block_markdown, 20_000),
+        `block markdown must fit the profile limit (got ${block.markdown.length})`,
+      );
+    }
+  }
+});
+
+test('P1-1: max_block_markdown 100 + 20k diff + 20k evidence stays valid', async () => {
+  const { createImCapabilityProfile } = await import('../src/im-capability.mjs');
+  const tiny = createImCapabilityProfile({
+    ...FEISHU_CARD_V2_PROFILE,
+    max_block_markdown: 100,
+  });
+  const input = representativeInput({
+    diffSummary: 'D'.repeat(20_000),
+    evidenceMarkdown: 'E'.repeat(20_000),
+    review: null,
+    risks: [],
+    checks: [],
+    metrics: undefined,
+  });
+  const result = await composeDecisionSurface(input, {
+    profile: tiny,
+    layoutHint: 'detailed',
+  });
+  assert.equal(result.source, 'core');
+  const validation = validateBlocks(result.blocks);
+  assert.equal(validation.ok, true, `tiny-profile blocks must be valid: ${JSON.stringify(validation.errors)}`);
+  assert.ok(result.blocks.length <= 64, `at most 64 blocks (got ${result.blocks.length})`);
+  assert.ok(
+    result.blocks.some((block) => block.type === 'actions'),
+    'the actions decision block must survive',
+  );
+  for (const block of result.blocks) {
+    if (typeof block.markdown === 'string') {
+      assert.ok(
+        block.markdown.length <= Math.min(tiny.max_block_markdown, 20_000),
+        `block markdown must fit the profile limit (got ${block.markdown.length})`,
+      );
+    }
+  }
+});
+
+test('P1-1: max_block_markdown 300/500 + 20k diff + 20k evidence never drops actions and stays valid', async () => {
+  const { createImCapabilityProfile } = await import('../src/im-capability.mjs');
+  for (const maxBlockMarkdown of [300, 500]) {
+    const profile = createImCapabilityProfile({
+      ...FEISHU_CARD_V2_PROFILE,
+      max_block_markdown: maxBlockMarkdown,
+    });
+    const input = representativeInput({
+      diffSummary: 'D'.repeat(20_000),
+      evidenceMarkdown: 'E'.repeat(20_000),
+      review: null,
+      risks: [],
+      checks: [],
+      metrics: undefined,
+    });
+    const result = await composeDecisionSurface(input, {
+      profile,
+      layoutHint: 'detailed',
+    });
+    assert.equal(result.source, 'core');
+    const validation = validateBlocks(result.blocks);
+    assert.equal(
+      validation.ok,
+      true,
+      `max_block_markdown ${maxBlockMarkdown}: ${JSON.stringify(validation.errors)}`,
+    );
+    assert.ok(result.blocks.length <= 64, `at most 64 blocks (got ${result.blocks.length})`);
+    assert.ok(
+      result.blocks.some((block) => block.type === 'actions'),
+      `max_block_markdown ${maxBlockMarkdown}: actions must never be dropped`,
+    );
+    for (const block of result.blocks) {
+      if (typeof block.markdown === 'string') {
+        assert.ok(
+          block.markdown.length <= Math.min(profile.max_block_markdown, 20_000),
+          `max_block_markdown ${maxBlockMarkdown}: block markdown must fit the profile limit (got ${block.markdown.length})`,
+        );
+      }
+    }
+  }
+});
+
+test('P1-1: sync core entry enforces the same limits for a tiny profile', async () => {
+  const { createImCapabilityProfile } = await import('../src/im-capability.mjs');
+  const tiny = createImCapabilityProfile({
+    ...FEISHU_CARD_V2_PROFILE,
+    max_block_markdown: 100,
+  });
+  const input = representativeInput({
+    diffSummary: 'D'.repeat(20_000),
+    evidenceMarkdown: 'E'.repeat(20_000),
+    review: null,
+    risks: [],
+    checks: [],
+    metrics: undefined,
+  });
+  const result = composeDecisionSurfaceSync(input, {
+    profile: tiny,
+    layoutHint: 'detailed',
+  });
+  const validation = validateBlocks(result.blocks);
+  assert.equal(validation.ok, true, `sync tiny-profile blocks must be valid: ${JSON.stringify(validation.errors)}`);
+  assert.ok(result.blocks.length <= 64);
+  assert.ok(result.blocks.some((block) => block.type === 'actions'));
+  for (const block of result.blocks) {
+    if (typeof block.markdown === 'string') {
+      assert.ok(
+        block.markdown.length <= Math.min(tiny.max_block_markdown, 20_000),
+        `sync block markdown must fit the profile limit (got ${block.markdown.length})`,
+      );
+    }
+  }
 });

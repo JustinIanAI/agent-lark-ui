@@ -42,6 +42,7 @@ import {
   listTemplates,
 } from './templates/index.mjs';
 import { PR_REVIEW_TEMPLATE, compilePrReviewInputAsync } from './templates/pr-review.mjs';
+import { getHostRegisteredComposerAdapter } from './ui-composer.mjs';
 import { loadExternalTemplates } from './templates/external-loader.mjs';
 import {
   normalizeTemplateSecrets,
@@ -2410,11 +2411,20 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       // actually runs (timeout race + lossless fallback). Other templates
       // keep the synchronous registry contract.
       if (template.name === PR_REVIEW_TEMPLATE) {
+        // P1-2 (R3): the CLI is a host process — adapters are registered
+        // programmatically at startup (registerComposerAdapter) and live in the
+        // same module registry, so main() resolves the REGISTERED adapter by
+        // reference here. There is deliberately no --composer-adapter argv flag
+        // (P1-2 lock): the wire never names an adapter, the host injects it.
+        // With nothing registered the async entry runs the deterministic core
+        // with zero warnings, and --composer-timeout still threads through.
+        const registeredAdapter = getHostRegisteredComposerAdapter();
         rawCompiled = await compilePrReviewInputAsync(parsed, {
           secrets: templateSecrets,
           layoutHint: options.layoutHint,
           capabilityProfile,
           composerTimeoutMs: options.composerTimeoutMs,
+          ...(registeredAdapter !== null ? { adapter: registeredAdapter } : {}),
         });
       } else {
         rawCompiled = template.compile(parsed, {
@@ -2614,6 +2624,12 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     if (compiled) {
       result.template = options.template;
       result.blocks = compiled.blocks;
+      // P2-3c (R2): the compiled warnings (adapter fallback, budget guard,
+      // review_links without matrix) surface through the dry-run result so a
+      // host never loses a non-blocking warning on the preview path.
+      if (Array.isArray(compiled.warnings) && compiled.warnings.length > 0) {
+        result.warnings = compiled.warnings;
+      }
     }
     result.card = card;
     const outputResult = templateMode

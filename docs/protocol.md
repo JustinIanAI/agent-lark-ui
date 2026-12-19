@@ -54,7 +54,7 @@ selects card composition density: `compact` folds callouts/tables/collapsibles
 away (summary → `metric_row` when KPI evidence is present → actions),
 `executive` folds review/risks/evidence into one logical fold — a single
 collapsible when it fits the profile limit, per-chunk collapsibles
-(ordinated titles) when the evidence exceeds one block's markdown limit,
+(ordinal titles) when the evidence exceeds one block's markdown limit,
 `detailed` reproduces the classic evidence-dense layout.
 `composer_adapter_name` (optional, ≤ 64 chars) names a `ComposerAdapter`
 registered programmatically at startup (`registerComposerAdapter({ name,

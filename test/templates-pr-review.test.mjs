@@ -898,3 +898,24 @@ test('P2-3a: compilePrReviewInputAsync rejects an invalid layoutHint with Compos
     'invalid layoutHint must reject with ComposerError, not a structured envelope',
   );
 });
+
+test('P2-2: compilePrReviewInput degrades an invalid layoutHint to the same structured envelope (uniform sync/async error contract)', () => {
+  const result = compilePrReviewInput(baseInput(), { layoutHint: 'bogus' });
+  assert.equal(typeof result.then, 'undefined', 'sync entry stays sync');
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'INVALID_LAYOUT_HINT');
+  assert.equal(result.template, 'pr-review');
+  assert.deepEqual(result.errors, [
+    {
+      field: '$',
+      code: 'INVALID_LAYOUT_HINT',
+      why: 'layout_hint must be one of compact | executive | detailed',
+      hint: 'Pass a valid layout_hint through the compile context (CLI --layout-hint / MCP send_decision_card.layout_hint).',
+    },
+  ]);
+  // The valid hints keep compiling synchronously.
+  for (const hint of ['compact', 'executive', 'detailed']) {
+    const compiled = compilePrReviewInput(baseInput(), { layoutHint: hint });
+    assert.equal(compiled.ok, true, hint);
+  }
+});

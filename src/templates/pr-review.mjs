@@ -1523,6 +1523,12 @@ function adapterFallbackWarning(adapter, error) {
  * the async entry (compilePrReviewInputAsync) awaits composeDecisionSurface
  * so a registered ComposerAdapter actually runs with timeout/fallback.
  *
+ * P2-2 (R3): the sync entry validates layoutHint INLINE against the closed
+ * enum and degrades an invalid hint to the SAME structured
+ * INVALID_LAYOUT_HINT envelope the async entry's rejection maps to, so both
+ * entry points share one error contract (a raw ComposerError throw from the
+ * sync path was the R3 residual).
+ *
  * @param {unknown} input
  * @param {object} context compile context
  * @param {boolean} sync true = synchronous contract, false = async entry
@@ -1599,6 +1605,33 @@ function compilePrReview(input, context, sync) {
     // explicit adapter cannot run here, so it degrades deterministically to
     // the profile-filtered core plus one structured warning (the async entry
     // is the only place an adapter result is delivered).
+    //
+    // P2-2 (R3): validate the closed layoutHint enum INLINE and degrade an
+    // invalid hint to the same structured INVALID_LAYOUT_HINT envelope the
+    // async entry's ComposerError rejection maps to — one error contract for
+    // both entries instead of a raw throw from the sync path.
+    if (
+      layoutHint !== undefined &&
+      (typeof layoutHint !== 'string' || !['compact', 'executive', 'detailed'].includes(layoutHint))
+    ) {
+      return sanitizeDiagnostics(
+        {
+          ok: false,
+          code: 'INVALID_LAYOUT_HINT',
+          template: PR_REVIEW_TEMPLATE,
+          missing: [],
+          errors: [
+            errorEntry(
+              '$',
+              'INVALID_LAYOUT_HINT',
+              `layout_hint must be one of compact | executive | detailed`,
+              'Pass a valid layout_hint through the compile context (CLI --layout-hint / MCP send_decision_card.layout_hint).',
+            ),
+          ],
+        },
+        secrets,
+      );
+    }
     try {
       const validated = validateInternal(input, secrets);
       if (!validated.ok) return sanitizeDiagnostics(validated, secrets);
@@ -1636,8 +1669,7 @@ function compilePrReview(input, context, sync) {
       layoutHint,
     }).blocks;
     return sanitizeTemplatePayload(buildResult(blocks), secrets);
-  }
-  const run = (async () => {
+  }  const run = (async () => {
     const validated = validateInternal(input, secrets);
     if (!validated.ok) return { __diagnostic: sanitizeDiagnostics(validated, secrets) };
     prepared = validated.prepared;

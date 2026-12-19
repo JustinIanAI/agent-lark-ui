@@ -18,6 +18,8 @@
 const ELLIPSIS = '…';
 const APPENDIX_FOLD_NOTE = '附录已折叠';
 
+import { measureVisualWidth } from './hitl-card.mjs';
+
 function isPlainObject(value) {
   return (
     typeof value === 'object' &&
@@ -145,13 +147,19 @@ function isPassiveMarkdown(element) {
   return isPlainObject(element) && element.tag === 'markdown';
 }
 
-function isAppendixCollapsible(element) {
-  return (
-    isPlainObject(element) &&
-    element.tag === 'collapsible_panel' &&
-    element.expanded !== true &&
-    !elementContainsInteractiveControl(element)
-  );
+function isAppendixCollapsible(element, preserveCollapsibles = null) {
+  if (
+    !isPlainObject(element) ||
+    element.tag !== 'collapsible_panel' ||
+    element.expanded === true ||
+    elementContainsInteractiveControl(element)
+  ) {
+    return false;
+  }
+  // R2 P2-6: primary panels (UX-005 normalizer output) are preserved.
+  if (preserveCollapsibles?.has(element)) return false;
+  if (element.__primaryPanel === true) return false;
+  return true;
 }
 
 /**
@@ -199,45 +207,25 @@ function isNativeTable(element) {
   );
 }
 
-/**
- * Measure the visual width of a table cell (CJK chars count as 2 units).
- * Uses the same measureVisualWidth from hitl-card.mjs.
- */
 function measureCellVisualWidth(value) {
-  // Inline implementation to avoid circular imports; matches hitl-card
-  // measureVisualWidth: ASCII = 1, CJK/fullwidth = 2, emoji = 2.
-  let width = 0;
-  for (const char of String(value)) {
-    const code = char.codePointAt(0);
-    if (
-      (code >= 0x1100 && code <= 0x115f) ||
-      (code >= 0x2e80 && code <= 0xa4cf) ||
-      (code >= 0xac00 && code <= 0xd7a3) ||
-      (code >= 0xf900 && code <= 0xfaff) ||
-      (code >= 0xfe30 && code <= 0xfe6f) ||
-      (code >= 0xff00 && code <= 0xff60) ||
-      (code >= 0xffe0 && code <= 0xffe6) ||
-      (code >= 0x1f300 && code <= 0x1f9ff)
-    ) {
-      width += 2;
-    } else {
-      width += 1;
-    }
-  }
-  return width;
+  return measureVisualWidth(value);
 }
 
 /**
  * Rung 1: fold trailing appendix collapsible panels (last-first, passive
- * content only) into one "附录已折叠" note.
+ * content only) into one "附录已折叠" note. R2 P2-6: panels listed in
+ * `preserveCollapsibles` are primary content (produced by the UX-005
+ * normalizer) and are NEVER folded away — rung 4 shrinks their inner
+ * markdown instead.
  *
  * @param {object[]} elements
+ * @param {Set<object>} [preserveCollapsibles]
  * @returns {object[]}
  */
-function foldTrailingAppendixPanels(elements) {
+function foldTrailingAppendixPanels(elements, preserveCollapsibles = null) {
   const folded = [];
   let index = elements.length - 1;
-  while (index >= 0 && isAppendixCollapsible(elements[index])) {
+  while (index >= 0 && isAppendixCollapsible(elements[index], preserveCollapsibles)) {
     folded.unshift(elements[index]);
     index -= 1;
   }
@@ -293,14 +281,15 @@ function degradeOversizedTables(elements, profile) {
 
 /**
  * Rung 3: strip code-fence wrapper lines from Markdown content, keeping the
- * fenced body text inline.
+ * fenced body text inline. R2 P2-5: descends into nested passive markdown
+ * inside collapsible_panel.elements and column_set columns.
  *
  * @param {object[]} elements
  * @returns {object[]}
  */
-function stripCodeFences(elements) {
-  return elements.map((element) => {
-    if (!isPassiveMarkdown(element)) return element;
+function stripCodeFencesElement(element) {
+  if (!isPlainObject(element)) return element;
+  if (isPassiveMarkdown(element)) {
     const lines = element.content.split('\n');
     const kept = [];
     for (let index = 0; index < lines.length; index += 1) {
@@ -309,7 +298,29 @@ function stripCodeFences(elements) {
       kept.push(line);
     }
     return { ...element, content: kept.join('\n') };
-  });
+  }
+  // Descend into collapsible_panel.elements and column_set columns
+  if (Array.isArray(element.elements)) {
+    return {
+      ...element,
+      elements: element.elements.map(stripCodeFencesElement),
+    };
+  }
+  if (Array.isArray(element.columns)) {
+    return {
+      ...element,
+      columns: element.columns.map((column) =>
+        Array.isArray(column?.elements)
+          ? { ...column, elements: column.elements.map(stripCodeFencesElement) }
+          : column,
+      ),
+    };
+  }
+  return element;
+}
+
+function stripCodeFences(elements) {
+  return elements.map(stripCodeFencesElement);
 }
 
 /**
@@ -318,49 +329,87 @@ function stripCodeFences(elements) {
  * each passive markdown element proportionally, re-measure, repeat until fit
  * or no further shrinkage possible.
  *
- * @param {object[]} elements
+ * R2 P1-3: the measurement uses the ACTUAL card — schema/config/header bytes
+ * and wrapper overhead are part of the budget, so a headered card never
+ * passes on a body-only measurement and silently overflows.
+ *
+ * @param {object} card the working card (mutated in place)
  * @param {object} profile
- * @returns {object[]}
+ * @returns {object} the same card with passive markdown shrunk
  */
-function shrinkPassiveMarkdownElements(elements, profile) {
-  const targetBytes = profile.card_byte_limit;
-  const passiveElements = elements.filter(isPassiveMarkdown);
-  if (passiveElements.length === 0) return elements;
+/**
+ * Collect every passive markdown element in the card, INCLUDING nested ones
+ * inside collapsible_panel.elements and column_set columns (R2 P2-5).
+ *
+ * @param {object} card
+ * @returns {Array<{card: object, path: string, element: object}>}
+ */
+function collectPassiveMarkdown(card) {
+  const found = [];
+  const visitElements = (elements, cardRef, pathPrefix) => {
+    if (!Array.isArray(elements)) return;
+    for (let i = 0; i < elements.length; i += 1) {
+      const element = elements[i];
+      if (!isPlainObject(element)) continue;
+      if (isPassiveMarkdown(element)) {
+        found.push({ card: cardRef, path: `${pathPrefix}[${i}]`, element });
+        continue;
+      }
+      if (Array.isArray(element.elements) && element.tag === 'collapsible_panel') {
+        visitElements(element.elements, cardRef, `${pathPrefix}[${i}].elements`);
+      }
+      if (Array.isArray(element.columns)) {
+        for (let c = 0; c < element.columns.length; c += 1) {
+          const column = element.columns[c];
+          if (Array.isArray(column?.elements)) {
+            visitElements(column.elements, cardRef, `${pathPrefix}[${i}].columns[${c}].elements`);
+          }
+        }
+      }
+    }
+  };
+  visitElements(card.body?.elements ?? [], card, 'body.elements');
+  return found;
+}
 
-  // Iteratively shrink: compute remaining budget after non-markdown overhead,
-  // then shrink each passive element proportionally until the card fits.
-  const working = elements.map((element) => ({ ...element }));
+/**
+ * Apply a content transform to every passive markdown element in the card,
+ * including nested ones (R2 P2-5). Returns a new card.
+ *
+ * @param {object} card
+ * @param {(content: string) => string} transform
+ * @returns {object}
+ */
+function shrinkPassiveMarkdownElements(card, profile) {
+  const targetBytes = profile.card_byte_limit;
+  const passive = collectPassiveMarkdown(card);
+  if (passive.length === 0) return card;
+
+  const working = deepClone(card);
   for (let iteration = 0; iteration < 10; iteration += 1) {
-    const measured = measureCardBudget({ body: { elements: working } }, profile);
+    const measured = measureCardBudget(working, profile);
     if (!measured.over_budget) return working;
 
-    // Compute non-markdown bytes to know how much budget is left for markdown
-    const nonMarkdown = working.filter((el) => !isPassiveMarkdown(el));
-    const nonMarkdownBytes = Buffer.byteLength(
-      JSON.stringify({ body: { elements: nonMarkdown } }),
-      'utf8',
-    );
-    const markdownBudget = Math.max(
-      100,
-      targetBytes - nonMarkdownBytes - 50, // 50 for JSON wrapper overhead
-    );
+    // Overhead = the card with every passive markdown content emptied —
+    // schema/config/header/element wrapper bytes stay, markdown leaves.
+    const overheadCard = deepClone(working);
+    for (const { element } of collectPassiveMarkdown(overheadCard)) {
+      element.content = '';
+    }
+    const overheadBytes = Buffer.byteLength(JSON.stringify(overheadCard), 'utf8');
+    const markdownBudget = Math.max(100, targetBytes - overheadBytes);
 
-    // Proportionally shrink each passive markdown element
-    const totalMarkdownChars = passiveElements.reduce(
-      (sum, el) => sum + el.content.length,
-      0,
-    );
+    // Proportionally shrink each passive markdown element (top-level and nested)
+    const totalMarkdownChars = passive.reduce((sum, entry) => sum + entry.element.content.length, 0);
     if (totalMarkdownChars === 0) break;
 
     let changed = false;
-    for (let i = 0; i < working.length; i += 1) {
-      if (!isPassiveMarkdown(working[i])) continue;
-      const element = working[i];
+    for (const { path, element } of collectPassiveMarkdown(working)) {
       const proportion = element.content.length / totalMarkdownChars;
       const charBudget = Math.max(50, Math.floor(markdownBudget * proportion));
       const shrunk = shrinkPassiveMarkdown(element.content, charBudget);
       if (shrunk !== element.content) {
-        working[i] = { ...element, content: shrunk };
+        setElementByPath(working, path, { ...element, content: shrunk });
         changed = true;
       }
     }
@@ -370,15 +419,40 @@ function shrinkPassiveMarkdownElements(elements, profile) {
 }
 
 /**
+ * Write a replacement element at a `body.elements[i].elements[j]`-style path
+ * produced by collectPassiveMarkdown (R2 P2-5).
+ *
+ * @param {object} card
+ * @param {string} path
+ * @param {object} replacement
+ */
+function setElementByPath(card, path, replacement) {
+  const parts = path.replace(/^body\.elements/, '').split(/\.|\[(\d+)\]/).filter(Boolean);
+  let cursor = card.body.elements;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    const part = parts[i];
+    const idx = Number.isInteger(Number(part)) ? Number(part) : undefined;
+    cursor = idx !== undefined ? cursor[idx] : cursor[part];
+  }
+  const lastPart = parts[parts.length - 1];
+  const lastIdx = Number.isInteger(Number(lastPart)) ? Number(lastPart) : undefined;
+  if (lastIdx !== undefined) cursor[lastIdx] = replacement;
+  else cursor[lastPart] = replacement;
+}
+
+/**
  * Apply the budget-aware degradation ladder, stopping at the first rung whose
  * output satisfies `fitsCardBudget`.
  *
  * @param {unknown} card rendered Card 2.0
  * @param {object} profile capability profile
+ * @param {{preserveCollapsibles?: Set<object>}} [options] primary panels that
+ *   rung 1 must never fold (R2 P2-6)
  * @returns {{card: object, applied_rungs: string[], warnings: object[]}}
  */
-export function degradeCardBudget(card, profile) {
-  const working = deepClone(card);
+export function degradeCardBudget(card, profile, options = {}) {
+  const { preserveCollapsibles = null } = options;
+  let working = deepClone(card);
   const appliedRungs = [];
   const warnings = [];
   if (!isPlainObject(working) || !Array.isArray(working.body?.elements)) {
@@ -388,36 +462,44 @@ export function degradeCardBudget(card, profile) {
   const measureWorking = () =>
     measureCardBudget(working, profile);
 
-  const rungPass = (name, transform) => {
-    const next = transform(working.body.elements);
-    working.body.elements = next;
-    appliedRungs.push(name);
-  };
-
-  // Only record a rung when it actually mutates the card
+  // Only record a rung when it actually mutates the card. Rung transforms
+  // receive the whole working card so rung 4 can measure the real header/
+  // config overhead (R2 P1-3).
   const tryRung = (name, transform) => {
-    const before = JSON.stringify(working.body.elements);
-    const next = transform(working.body.elements);
-    working.body.elements = next;
-    if (JSON.stringify(working.body.elements) !== before) {
+    const before = JSON.stringify(working);
+    const next = transform(working);
+    working = next;
+    if (JSON.stringify(working) !== before) {
       appliedRungs.push(name);
     }
   };
 
   if (measureWorking().over_budget) {
-    tryRung('fold_appendix_collapsibles', foldTrailingAppendixPanels);
+    tryRung('fold_appendix_collapsibles', (card) => ({
+      ...card,
+      body: {
+        elements: foldTrailingAppendixPanels(
+          card.body.elements,
+          preserveCollapsibles,
+        ),
+      },
+    }));
   }
   if (measureWorking().over_budget) {
-    tryRung('degrade_oversized_tables', (elements) =>
-      degradeOversizedTables(elements, profile),
-    );
+    tryRung('degrade_oversized_tables', (card) => ({
+      ...card,
+      body: { elements: degradeOversizedTables(card.body.elements, profile) },
+    }));
   }
   if (measureWorking().over_budget) {
-    tryRung('strip_code_fences', stripCodeFences);
+    tryRung('strip_code_fences', (card) => ({
+      ...card,
+      body: { elements: stripCodeFences(card.body.elements) },
+    }));
   }
   if (measureWorking().over_budget) {
-    tryRung('shrink_passive_markdown', (elements) =>
-      shrinkPassiveMarkdownElements(elements, profile),
+    tryRung('shrink_passive_markdown', (card) =>
+      shrinkPassiveMarkdownElements(card, profile),
     );
   }
 

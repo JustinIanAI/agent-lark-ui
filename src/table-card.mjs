@@ -17,8 +17,10 @@
 import { buildImageElement, measureVisualWidth } from './hitl-card.mjs';
 import { FEISHU_CARD_V2_PROFILE } from './im-capability.mjs';
 
-export const NATIVE_TABLE_MAX_COLUMNS = 5;
-export const NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH = 32;
+// R2 P2-1: the built-in profile is the single source of these limits —
+// exported as derived views for back-compat, never as independent constants.
+export const NATIVE_TABLE_MAX_COLUMNS = FEISHU_CARD_V2_PROFILE.native_table_max_columns;
+export const NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH = FEISHU_CARD_V2_PROFILE.native_table_max_cell_visual_width;
 export const TABLE_MODES = Object.freeze([
   'auto',
   'native_table',
@@ -822,10 +824,13 @@ function titleElement(spec) {
 
 function buildKvRowElement(spec, row, index) {
   const [first, ...rest] = spec.columns;
-  const lines = [`**${index + 1}. ${escapeMarkdownText(cellToPlainText(first, row[first.name]))}**`];
+  // R2 P2-3 (AC-13 regression): ordinary text cells keep their raw bytes —
+  // only rejected markdown links were already escaped by resolveMarkdownCell
+  // before the resolved rows reached this builder.
+  const lines = [`**${index + 1}. ${cellToPlainText(first, row[first.name])}**`];
   for (const column of rest) {
     lines.push(
-      `- **${column.display_name}**：${escapeMarkdownText(cellToPlainText(column, row[column.name]))}`,
+      `- **${column.display_name}**：${cellToPlainText(column, row[column.name])}`,
     );
   }
   return { tag: 'markdown', content: lines.join('\n') };
@@ -833,11 +838,16 @@ function buildKvRowElement(spec, row, index) {
 
 /**
  * Escape markdown/HTML special chars in a rejected link label so Feishu
- * renders it as plain text, not raw markdown or HTML.
+ * renders it as plain text, not raw markdown or HTML. R2 P2-4: also
+ * neutralizes single `*`/`_` emphasis and `~~` so a rejected label can
+ * never re-enter Feishu's emphasis parser.
  */
 function escapeMarkdownText(text) {
   return String(text ?? '')
     .replace(/\*\*/g, '')
+    .replace(/(?<!\*)\*(?!\*)/g, '')
+    .replace(/(?<!_)_(?!_)/g, '')
+    .replace(/~~/g, '')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/`/g, '');

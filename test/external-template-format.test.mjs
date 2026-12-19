@@ -1102,3 +1102,41 @@ test('P2-7: external-template metric_row supports {{placeholder}} interpolation'
   assert.equal(block.items[0].label, 'MyLabel', 'placeholder interpolated');
   assert.equal(block.items[0].value, '99', 'placeholder interpolated');
 });
+
+// ── Codex Round 2 regression tests ──
+
+function panelStr(panel) {
+  return JSON.stringify(panel);
+}
+
+test('R2-P1-2: two oversized external blocks produce distinct panels with zero content loss', () => {
+  const raw = {
+    template_schema_version: '1.0',
+    template: 't',
+    version: '1.0',
+    description: 'x',
+    kind: 'approval',
+    title_template: 'T',
+    summary_template: 'S',
+    fields: [
+      { name: 'a', type: 'string', required: true, max_length: 20_000 },
+      { name: 'b', type: 'string', required: true, max_length: 20_000 },
+    ],
+    subject: {},
+    blocks: [
+      { type: 'summary', markdown: 'PA {{a}}' },
+      { type: 'summary', markdown: 'PB {{b}}' },
+    ],
+    minimal_example: { request_id: 'x', source_bot: 'b', a: 'd', b: 'd' },
+  };
+  const t = buildExternalTemplate(raw);
+  const out = t.compile({ request_id: 'r', source_bot: 'b', a: 'A'.repeat(20_000), b: 'B'.repeat(20_000) });
+  assert.equal(out.ok, true, JSON.stringify(out.errors));
+  const cardStr = JSON.stringify(out.card);
+  const panels = out.card.body.elements.filter((el) => el.tag === 'collapsible_panel');
+  assert.equal(panels.length, 2, 'two panels expected');
+  assert.equal(panelStr(panels[0]).includes('PA ' + 'A'.repeat(100)), true, 'panel 0 holds block A');
+  assert.equal(panelStr(panels[1]).includes('PB ' + 'B'.repeat(100)), true, 'panel 1 holds block B');
+  assert.equal(panelStr(panels[1]).includes('PA ' + 'A'.repeat(100)), false, 'no duplicate A');
+  assert.equal(cardStr.includes('<!-- folded:'), false, 'zero literal placeholders');
+});

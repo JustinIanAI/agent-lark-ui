@@ -13,8 +13,13 @@ import {
 } from '../src/blocks.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../src/im-capability.mjs';
 import { BlocksValidationError } from '../src/blocks.mjs';
+import { degradeCardBudget, fitsCardBudget } from '../src/card-budget.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function cardWithBody(elements) {
+  return { schema: '2.0', config: {}, header: {}, body: { elements } };
+}
 
 const SCHEMA_ORDER = [
   'summary',
@@ -370,13 +375,23 @@ test('P2-4: renderBlocksToElementsGuarded is exported and wires degradeCardBudge
     'renderBlocksToElementsGuarded must be exported',
   );
   const result = renderBlocksToElementsGuarded(
-    [{ type: 'summary', markdown: 'x'.repeat(FEISHU_CARD_V2_PROFILE.max_block_markdown + 100) }],
+    [{ type: 'summary', markdown: 'x'.repeat(FEISHU_CARD_V2_PROFILE.max_block_markdown) }],
     { profile: FEISHU_CARD_V2_PROFILE },
   );
-  assert.ok(result.card, 'guarded render returns card');
+  assert.ok(Array.isArray(result.elements), 'guarded render returns frozen { elements, warnings } shape');
   assert.ok(
-    result.card.body.elements.some((el) => el.tag === 'collapsible_panel'),
-    'oversized block folded into collapsible_panel',
+    result.elements.some((el) => el.tag === 'markdown'),
+    'valid block renders to elements',
+  );
+  // R2 P2-7: guarded API self-validates — oversized input fails closed.
+  assert.throws(
+    () =>
+      renderBlocksToElementsGuarded(
+        [{ type: 'summary', markdown: 'x'.repeat(FEISHU_CARD_V2_PROFILE.max_block_markdown + 1) }],
+        { profile: FEISHU_CARD_V2_PROFILE },
+      ),
+    BlocksValidationError,
+    'oversized block rejected fail-closed by the guarded API',
   );
 });
 
@@ -398,4 +413,186 @@ test('P2-5: review_bug_matrix review_links preserves labels and warns on unsafe'
   assert.equal(content.includes('javascript:'), false, 'unsafe URL dropped');
   // Just verify the renderer doesn't silently drop the unsafe label
   assert.equal(content.includes('Bad'), true);
+});
+
+// ── Codex Round 2 regression tests ──
+
+test('R2-P1-4: guarded API returns { elements, warnings } frozen shape', () => {
+  const result = renderBlocksToElementsGuarded(
+    [{ type: 'summary', markdown: 'hello' }],
+    { profile: FEISHU_CARD_V2_PROFILE },
+  );
+  assert.deepEqual(
+    Object.keys(result).sort(),
+    ['elements', 'warnings'],
+    'frozen 02 3.2 return shape: { elements, warnings }',
+  );
+  assert.ok(Array.isArray(result.elements), 'elements is an array');
+  assert.ok(Array.isArray(result.warnings), 'warnings is an array');
+  assert.equal(result.elements.length > 0, true, 'elements rendered');
+});
+
+test('R2-P1-4: guarded API self-validates invalid blocks fail-closed', () => {
+  assert.throws(
+    () => renderBlocksToElementsGuarded([{ type: 'bogus_block' }]),
+    BlocksValidationError,
+    'guarded API must validate input blocks fail-closed',
+  );
+});
+
+test('R2-P2-2: metric_row renders tone visually', () => {
+  const block = {
+    type: 'metric_row',
+    items: [
+      { label: 'P0', value: '3', tone: 'warning' },
+      { label: 'P1', value: '5', tone: 'success' },
+    ],
+  };
+  const elements = renderBlocksToElements([block]);
+  const colSet = elements.find((el) => el.tag === 'column_set');
+  assert.ok(colSet, 'column_set expected');
+  const content = JSON.stringify(colSet);
+  assert.ok(
+    content.includes('warning') || content.includes('success'),
+    'tone is rendered visibly in the column_set',
+  );
+});
+
+test('R2-P2-4: review_bug_matrix escapes rejected link labels fully', () => {
+  const block = {
+    type: 'review_bug_matrix',
+    categories: [{ category: 'x', p0: 0, p1: 0, p2: 0 }],
+    review_links: [
+      { label: '**bad** <b>x</b>', url: 'javascript:alert(1)' },
+    ],
+  };
+  const warnings = [];
+  const elements = renderBlocksToElements([block], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+  });
+  const content = JSON.stringify(elements);
+  assert.equal(content.includes('javascript:'), false, 'unsafe URL dropped');
+  assert.equal(content.includes('**bad**'), false, 'no raw bold');
+  assert.equal(content.includes('<b>x</b>'), false, 'no raw HTML');
+  assert.equal(
+    warnings.some((w) => w.code === 'UNSAFE_REVIEW_LINK_REJECTED'),
+    true,
+    'warning emitted even via plain renderBlocksToElements options path',
+  );
+});
+
+test('R2-P2-5: guarded normalization descends into nested collapsible markdown', () => {
+  // The descent into collapsible_panel.elements must run the normalizer on
+  // nested markdown (GFM task markers converted, warnings collected). An
+  // oversized nested leaf folds into a real inner panel via the pre-folded
+  // path (the external-template flow), proving substitution happens inside
+  // nested containers, not only at the top level.
+  const blocks = [
+    {
+      type: 'collapsible',
+      title: 'C',
+      blocks: [{ type: 'summary', markdown: '- [ ] nested task\n' }],
+    },
+  ];
+  const warnings = [];
+  const result = renderBlocksToElementsGuarded(blocks, {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+  });
+  const outer = result.elements.find((el) => el.tag === 'collapsible_panel');
+  assert.ok(outer, 'outer collapsible_panel emitted');
+  const innerMarkdown = outer.elements.find((el) => el.tag === 'markdown');
+  assert.ok(
+    innerMarkdown && innerMarkdown.content.includes('⬜'),
+    'nested markdown normalized by the descent (GFM task marker converted)',
+  );
+  assert.equal(
+    warnings.some((w) => w.code === 'GFM_NORMALIZED'),
+    true,
+    'nested normalization warning surfaced',
+  );
+
+  // Pre-folded oversized content substitutes inside the nested panel too.
+  const placeholder = '<!-- folded: 21000 chars --> #0';
+  const foldedBlocks = [
+    {
+      type: 'collapsible',
+      title: 'C2',
+      blocks: [{ type: 'summary', markdown: `intro\n\n${placeholder}` }],
+    },
+  ];
+  const warnings2 = [];
+  const result2 = renderBlocksToElementsGuarded(foldedBlocks, {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings: warnings2,
+    folded: [{ placeholder, content: 'y'.repeat(21_000), chars: 21_000 }],
+  });
+  const outer2 = result2.elements.find((el) => el.tag === 'collapsible_panel');
+  const innerPanel = outer2?.elements.find((el) => el.tag === 'collapsible_panel');
+  assert.ok(
+    innerPanel,
+    'folded content substituted as an inner panel inside the nested container',
+  );
+  assert.equal(
+    JSON.stringify(result2.elements).includes('<!-- folded:'),
+    false,
+    'no literal placeholder remains',
+  );
+});
+
+test('R2-P2-5: rung 3/4 process nested passive markdown in collapsible panels', () => {
+  const card = cardWithBody([
+    {
+      tag: 'collapsible_panel',
+      expanded: false,
+      header: { title: { tag: 'plain_text', content: 'C' } },
+      elements: [{ tag: 'markdown', content: '```js\n' + 'z'.repeat(30_000) + '\n```' }],
+    },
+  ]);
+  const res = degradeCardBudget(card, FEISHU_CARD_V2_PROFILE);
+  const nested = JSON.stringify(res.card);
+  assert.equal(
+    nested.includes('```js'),
+    false,
+    'fence lines stripped from nested markdown (rung 3 descends)',
+  );
+  assert.equal(
+    fitsCardBudget(res.card, FEISHU_CARD_V2_PROFILE),
+    true,
+    'nested markdown shrunk by rung 4 until the card fits',
+  );
+});
+
+test('R2-P2-6: guarded single oversized summary is preserved, never folded to 附录已折叠', () => {
+  const warnings = [];
+  // Caller-pre-normalized path (external-template.mjs wires folded[]): a
+  // summary whose oversized paragraph was folded upstream into a panel.
+  // Rung 1 must treat that panel as primary content — never reduce it to
+  // "附录已折叠" (the Round 1 regression).
+  const placeholder = '<!-- folded: 21000 chars --> #0';
+  const block = {
+    type: 'summary',
+    markdown: `intro\n\n${placeholder}`,
+  };
+  const result = renderBlocksToElementsGuarded(
+    [block],
+    {
+      profile: FEISHU_CARD_V2_PROFILE,
+      warnings,
+      folded: [{ placeholder, content: 'q'.repeat(21_000), chars: 21_000 }],
+    },
+  );
+  const elements = result.elements;
+  assert.ok(
+    elements.some((el) => el.tag === 'collapsible_panel'),
+    'oversized paragraph folded into a real panel, not 附录已折叠',
+  );
+  const cardStr = JSON.stringify(elements);
+  assert.equal(cardStr.includes('附录已折叠'), false, 'primary summary not mis-folded');
+  assert.equal(
+    cardStr.includes('<!-- folded:'),
+    false,
+    'placeholder substituted with the panel',
+  );
 });

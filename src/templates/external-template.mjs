@@ -1582,6 +1582,10 @@ function renderTokens(tokens, values, leafMax, path, state, secrets, mode) {
  * elements downstream.
  */
 function renderBlockMarkdown(tokens, values, leafMax, path, state, secrets, folded) {
+  // R2 P1-2: each block normalizes ONCE per block. A shared sink passed to
+  // both this function and canFoldRendered (which normalizes again for the
+  // probe) would receive duplicate entries; instead this function owns the
+  // single normalization and the probe never writes into the sink.
   const predicted = predictTokensLength(tokens, values, leafMax);
   const remaining = MAX_EXTERNAL_RENDERED_CHARS - state.renderedTotal;
   if (predicted > remaining) {
@@ -1637,21 +1641,21 @@ function canFoldRendered(tokens, values, leafMax, folded = []) {
   if (typeof value !== 'string') return false;
   const rawValue = joinTokens(tokens, values);
   if (rawValue.length <= leafMax) return false;
-  // The normalizer emits warnings[] and folded[] as two separate arrays:
-  // the caller's `folded` sink collects the fold entry (a warnings sink
-  // here would hold {code, message} objects with no `.content`, crashing
-  // the length check). Callers that only probe foldability pass a local
-  // array; the compile path passes the shared `externalFolded` sink.
-  const localFolded = Array.isArray(folded) ? folded : [];
+  // The normalizer emits warnings[] and folded[] as two separate arrays.
+  // R2 P1-2: probe foldability with a LOCAL array — never write into the
+  // caller's shared sink (renderBlockMarkdown already collected the real
+  // fold entry there; a second normalize pass would push a duplicate entry
+  // and lose the other block's content).
+  const localFolded = [];
   const normalized = normalizeMarkdownForCard(rawValue, {
     profile: FEISHU_CARD_V2_PROFILE,
     warnings: [],
     folded: localFolded,
   });
   return (
-    localFolded.length >= 1 &&
+    localFolded.length === 1 &&
     normalized.text.length <= leafMax &&
-    localFolded[localFolded.length - 1].content.length > leafMax
+    localFolded[0].content.length > leafMax
   );
 }
 
@@ -2286,6 +2290,8 @@ function compileWithPrepared(prepared, input, secrets) {
   const renderedBlocks = [];
   // P1-5: fold entries collected here are handed to the guarded renderer so
   // every oversized markdown leaf becomes a real collapsible_panel element.
+  // R2 P1-2: renderBlockMarkdown normalizes each block exactly once into
+  // this sink (canFoldRendered probes with a local array, never this sink).
   const externalFolded = [];
   for (let index = 0; index < prepared.blocks.length; index += 1) {
     const block = prepared.blocks[index];
@@ -2311,7 +2317,16 @@ function compileWithPrepared(prepared, input, secrets) {
           secrets,
         );
       }
-      renderedBlocks.push({ type: 'summary', markdown: normalized.value });
+      // R2 P1-2: rewrite this block's placeholder to a unique indexed form.
+      let renderedValue = normalized.value;
+      const foldedBefore = externalFolded.length;
+      if (foldedBefore > 0) {
+        const entry = externalFolded[foldedBefore - 1];
+        const unique = `${entry.placeholder} #${foldedBefore - 1}`;
+        renderedValue = renderedValue.replace(entry.placeholder, unique);
+        externalFolded[foldedBefore - 1] = { ...entry, placeholder: unique };
+      }
+      renderedBlocks.push({ type: 'summary', markdown: renderedValue });
     } else if (block.type === 'callout') {
       let titleValue = null;
       if (block.titleTokens !== null) {
@@ -2347,7 +2362,16 @@ function compileWithPrepared(prepared, input, secrets) {
           secrets,
         );
       }
-      const callout = { type: 'callout', tone: block.tone, markdown: normalized.value };
+      // R2 P1-2: unique indexed placeholder for this block's fold entry.
+      let calloutValue = normalized.value;
+      const foldedBeforeCallout = externalFolded.length;
+      if (foldedBeforeCallout > 0) {
+        const entry = externalFolded[foldedBeforeCallout - 1];
+        const unique = `${entry.placeholder} #${foldedBeforeCallout - 1}`;
+        calloutValue = calloutValue.replace(entry.placeholder, unique);
+        externalFolded[foldedBeforeCallout - 1] = { ...entry, placeholder: unique };
+      }
+      const callout = { type: 'callout', tone: block.tone, markdown: calloutValue };
       if (titleValue !== null) callout.title = titleValue;
       renderedBlocks.push(callout);
     } else if (block.type === 'collapsible') {
@@ -2387,11 +2411,20 @@ function compileWithPrepared(prepared, input, secrets) {
           secrets,
         );
       }
+      // R2 P1-2: unique indexed placeholder for this block's fold entry.
+      let collapsibleValue = normalized.value;
+      const foldedBeforeCollapsible = externalFolded.length;
+      if (foldedBeforeCollapsible > 0) {
+        const entry = externalFolded[foldedBeforeCollapsible - 1];
+        const unique = `${entry.placeholder} #${foldedBeforeCollapsible - 1}`;
+        collapsibleValue = collapsibleValue.replace(entry.placeholder, unique);
+        externalFolded[foldedBeforeCollapsible - 1] = { ...entry, placeholder: unique };
+      }
       renderedBlocks.push({
         type: 'collapsible',
         title: titleRendered.value,
         expanded: block.expanded,
-        markdown: normalized.value,
+        markdown: collapsibleValue,
       });
     } else if (block.type === 'divider') {
       renderedBlocks.push({ type: 'divider' });
@@ -2538,6 +2571,7 @@ function compileWithPrepared(prepared, input, secrets) {
 
   // Use the guarded renderer so folded[] entries become real collapsible_panel
   // elements (P1-5 fix: no literal <!-- folded --> placeholder in the card).
+  // R2 P1-4: the frozen guarded API returns { elements, warnings }.
   let elements;
   let guardedWarnings = [];
   try {
@@ -2546,7 +2580,7 @@ function compileWithPrepared(prepared, input, secrets) {
       folded: externalFolded,
       warnings: guardedWarnings,
     });
-    elements = guarded.card.body.elements;
+    elements = guarded.elements;
   } catch {
     return {
       ok: false,
@@ -2562,6 +2596,22 @@ function compileWithPrepared(prepared, input, secrets) {
         ),
       ],
     };
+  }
+  // R2 P1-3/P2-6: guarded budget warnings propagate — never swallowed.
+  const guardedWarningErrors = guardedWarnings.map((w) =>
+    errorEntry('blocks', w.code, w.message, w.suggestion),
+  );
+  if (guardedWarningErrors.length > 0) {
+    return sanitizeEnvelope(
+      {
+        ok: false,
+        code: 'INVALID_TEMPLATE_INPUT',
+        template: prepared.name,
+        missing: [],
+        errors: guardedWarningErrors,
+      },
+      secrets,
+    );
   }
 
   const headerTitle = truncateText(

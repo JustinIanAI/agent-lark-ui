@@ -774,3 +774,61 @@ test('P1-4: reply substitutes ALL folded placeholders across segments', () => {
   assert.equal(cardStr.includes('A'.repeat(100)), true, 'A content preserved');
   assert.equal(cardStr.includes('B'.repeat(100)), true, 'B content preserved');
 });
+
+// ── Codex Round 2 regression tests ──
+
+test('R2-P1-1: multi-chunk reply substitutes both distinct-length folded blocks', () => {
+  const payloads = buildReplyPayloads({
+    text: 'A'.repeat(21_000) + '\n\n' + 'F'.repeat(9_000) + '\n\n' + 'B'.repeat(22_000),
+    format: 'card',
+    title: 'T',
+    maxChars: 8000,
+  });
+  let panels = 0;
+  let literal = 0;
+  let hasA = false;
+  let hasB = false;
+  for (const payload of payloads) {
+    if (payload.msg_type !== 'interactive') continue;
+    const card = JSON.parse(payload.content);
+    panels += card.body.elements.filter((el) => el.tag === 'collapsible_panel').length;
+    const cardStr = JSON.stringify(card);
+    if (cardStr.includes('<!-- folded:')) literal += 1;
+    if (cardStr.includes('A'.repeat(100))) hasA = true;
+    if (cardStr.includes('B'.repeat(100))) hasB = true;
+  }
+  assert.equal(literal, 0, 'zero literal placeholders across all chunks');
+  assert.ok(panels >= 2, `two panels expected, got ${panels}`);
+  assert.equal(hasA, true, 'block A content preserved');
+  assert.equal(hasB, true, 'block B content preserved');
+});
+
+test('R2-P1-1: multi-chunk reply substitutes both equal-length folded blocks distinctly', () => {
+  const payloads = buildReplyPayloads({
+    text: 'A'.repeat(21_000) + '\n\n' + 'B'.repeat(21_000),
+    format: 'card',
+    title: 'T',
+    maxChars: 8000,
+  });
+  let panels = 0;
+  let literal = 0;
+  let aPanels = 0;
+  let bPanels = 0;
+  for (const payload of payloads) {
+    if (payload.msg_type !== 'interactive') continue;
+    const card = JSON.parse(payload.content);
+    const cardPanels = card.body.elements.filter((el) => el.tag === 'collapsible_panel');
+    panels += cardPanels.length;
+    const cardStr = JSON.stringify(card);
+    if (cardStr.includes('<!-- folded:')) literal += 1;
+    for (const panel of cardPanels) {
+      const content = JSON.stringify(panel);
+      if (content.includes('A'.repeat(100))) aPanels += 1;
+      if (content.includes('B'.repeat(100))) bPanels += 1;
+    }
+  }
+  assert.equal(literal, 0, 'zero literal placeholders across all chunks');
+  assert.equal(panels, 2, `exactly two panels expected, got ${panels}`);
+  assert.equal(aPanels, 1, 'block A appears in exactly one panel (no duplicate A)');
+  assert.equal(bPanels, 1, 'block B appears in exactly one panel');
+});

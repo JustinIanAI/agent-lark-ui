@@ -29,6 +29,10 @@ import { createFeishuClient, loadSdk } from './sdk.mjs';
 import { renderTableElements } from './table-card.mjs';
 import { foldedEntriesToPanelElements, normalizeMarkdownForCard } from './markdown-normalize.mjs';
 
+// R2 P1-1: placeholders are rewritten to a unique indexed form per chunk so
+// two equal-length oversized blocks never collide across chunk boundaries.
+const FOLDED_PLACEHOLDER_GLOBAL_RE = /<!-- folded: (\d+) chars -->/g;
+
 /**
  * Conservative per-message character cap. Feishu's content limit is about
  * 30 KB; CJK characters can take 3 bytes each, so 8000 characters stays under
@@ -1177,7 +1181,10 @@ export function buildCardContent(markdown, options) {
   // sequentially — multiple oversized blocks in the same markdown segment
   // (or across chunk boundaries) are each substituted 1:1.
   const panels = foldedEntriesToPanelElements(folded);
-  let panelIndex = 0;
+  // R2 P1-1: placeholders are unique per entry (indexed suffix added before
+  // chunking), so each chunk substitutes the entries IT contains by exact
+  // placeholder match — never a sequential cursor that assumes chunk order.
+  const panelByPlaceholder = new Map(folded.map((entry, index) => [entry.placeholder, panels[index]]));
   const elements = [];
   for (const segment of segments) {
     if (segment.type !== 'markdown') {
@@ -1192,10 +1199,8 @@ export function buildCardContent(markdown, options) {
     const lines = segment.content.split('\n');
     const output = [];
     for (const line of lines) {
-      // Check if this line matches the current panel's placeholder
-      if (panelIndex < panels.length && line === folded[panelIndex].placeholder) {
-        output.push(panels[panelIndex]);
-        panelIndex += 1;
+      if (panelByPlaceholder.has(line)) {
+        output.push(panelByPlaceholder.get(line));
       } else {
         output.push(line);
       }
@@ -1303,6 +1308,23 @@ export function buildReplyPayloads({
     // to the segment that contained their placeholder, so they are carried
     // per-chunk (a placeholder never spans a chunk boundary).
     foldedEntries = normalized.folded;
+    // R2 P1-1: rewrite each placeholder to a unique indexed form BEFORE
+    // chunking so equal-length oversized blocks are substituted 1:1 even
+    // when chunks split the text — chunk N's placeholder can never be
+    // confused with chunk M's panel.
+    let foldCursor = 0;
+    effectiveText = effectiveText.replace(FOLDED_PLACEHOLDER_GLOBAL_RE, (match) => {
+      if (foldCursor < foldedEntries.length) {
+        const unique = `${foldedEntries[foldCursor].placeholder} #${foldCursor}`;
+        foldCursor += 1;
+        return unique;
+      }
+      return match;
+    });
+    foldedEntries = foldedEntries.map((entry, index) => ({
+      ...entry,
+      placeholder: `${entry.placeholder} #${index}`,
+    }));
   }
 
   const chunks = chunkText(effectiveText, maxChars);

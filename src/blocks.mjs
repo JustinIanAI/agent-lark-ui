@@ -13,6 +13,7 @@ import {
   measureVisualWidth,
   renderDecisionControls,
 } from './hitl-card.mjs';
+import { measureCardBudget } from './card-budget.mjs';
 import { validateDecisionRequest } from './hitl-protocol.mjs';
 import { renderTableElements, validateTableSpec } from './table-card.mjs';
 import { normalizeMarkdownForCard, foldedEntriesToPanelElements } from './markdown-normalize.mjs';
@@ -705,7 +706,15 @@ function renderBlock(block, depth, options = {}) {
       const columns = block.items.map((item) => {
         // P2-3: delta and tone travel with the value so a metric_row never
         // silently drops the change indicator in column_set layout.
+        // R2 P2-2: tone is rendered visibly (icon + word) instead of being
+        // validated-only.
         const delta = item.delta ? ` (${item.delta})` : '';
+        const toneEmoji = {
+          warning: '⚠️',
+          success: '✅',
+          danger: '🚨',
+          info: 'ℹ️',
+        }[item.tone] ?? '';
         const text = { tag: 'markdown', content: `**${item.value}**${delta}` };
         return {
           tag: 'column',
@@ -714,7 +723,9 @@ function renderBlock(block, depth, options = {}) {
           elements: [
             {
               tag: 'markdown',
-              content: `**${item.label}**`,
+              content: item.tone
+                ? `**${item.label}** ${toneEmoji} ${item.tone}`
+                : `**${item.label}**`,
             },
             text,
           ],
@@ -761,10 +772,12 @@ function renderBlock(block, depth, options = {}) {
         for (const file of block.key_files) lines.push(`- ${file}`);
       }
       // P2-3: short details always render inline; only a near-maximal
-      // detail block collapses so the card stays readable.
+      // detail block collapses so the card stays readable. R2 P2-1: the
+      // collapse threshold reads the profile limit, not a literal constant.
+      const detailCollapseThreshold = profile.max_block_markdown - 256;
       const elements = [{ tag: 'markdown', content: lines.join('\n') }];
       if (typeof block.details === 'string' && block.details.length > 0) {
-        if (block.details.length >= MAX_BLOCK_MARKDOWN - 256) {
+        if (block.details.length >= detailCollapseThreshold) {
           elements.push({
             tag: 'collapsible_panel',
             expanded: false,
@@ -799,6 +812,20 @@ function renderBlock(block, depth, options = {}) {
         issue('UNKNOWN_BLOCK_TYPE', '$', `unsupported block type "${block.type}"`),
       ]);
   }
+}
+
+/**
+ * R2 P2-4: fully escape a rejected link label so Feishu renders it as plain
+ * text — bold/italic/underline markers and HTML angle brackets are neutralized.
+ */
+function escapeRejectedLabel(text) {
+  return String(text ?? '')
+    .replace(/\*\*/g, '')
+    .replace(/(?<!\*)\*(?!\*)/g, '')
+    .replace(/(?<!_)_(?!_)/g, '')
+    .replace(/~~/g, '')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 }
 
 function renderReviewBugMatrix(block, profile = FEISHU_CARD_V2_PROFILE, warnings = null) {
@@ -840,7 +867,8 @@ function renderReviewBugMatrix(block, profile = FEISHU_CARD_V2_PROFILE, warnings
   const elements = renderTableElements(tableSpec, { profile, warnings: warnings ?? undefined });
   if (block.review_links !== undefined && Array.isArray(block.review_links)) {
     // P2-5: never silently drop a link label — unsafe URLs render label-only
-    // and push a structured warning instead of vanishing.
+    // and push a structured warning instead of vanishing. R2 P2-4: rejected
+    // labels are fully escaped (bold/italic/underline markers + HTML).
     const links = block.review_links
       .map((link) => {
         if (isHttpUrl(link.url)) return `- [${link.label}](${link.url})`;
@@ -851,7 +879,7 @@ function renderReviewBugMatrix(block, profile = FEISHU_CARD_V2_PROFILE, warnings
             suggestion: 'Use an http:// or https:// URL in review_links.',
           });
         }
-        return `- ${link.label}`;
+        return `- ${escapeRejectedLabel(link.label)}`;
       })
       .join('\n');
     if (links !== '') {
@@ -888,10 +916,11 @@ function renderBlocks(blocks, depth, options = {}) {
  * @returns {object[]} Card 2.0 elements
  * @throws {BlocksValidationError}
  */
-export function renderBlocksToElements(blocks) {
+export function renderBlocksToElements(blocks, options = {}) {
   const result = validateBlocks(blocks);
   if (!result.ok) throw new BlocksValidationError(result.errors);
-  return renderBlocks(blocks, 0);
+  const warnings = Array.isArray(options?.warnings) ? options.warnings : [];
+  return renderBlocks(blocks, 0, { profile: options?.profile, warnings });
 }
 
 /**
@@ -928,12 +957,135 @@ export function interpolateRawBlock(raw, values, fieldNames) {
 }
 
 /**
- * Guarded compile path (02 ﾧ3.2): render blocks, optionally normalize
- * markdown first, then run the budget guard. Returns { card, warnings }.
+ * Normalize one markdown content leaf, collecting fold entries into
+ * `foldedSink`. R2 P2-5: descends into nested passive markdown inside
+ * collapsible_panel.elements and column_set columns.
+ *
+ * @param {object} element a card element (markdown or container)
+ * @param {object} profile
+ * @param {object[]} warnings
+ * @param {object[]} foldedSink
+ * @returns {object} element with normalized markdown
+ */
+function normalizeMarkdownElement(element, profile, warnings, foldedSink) {
+  if (element === null || typeof element !== 'object') return element;
+  if (element.tag === 'markdown') {
+    const normalized = normalizeMarkdownForCard(element.content, {
+      profile,
+      warnings,
+      folded: foldedSink,
+    });
+    return { tag: 'markdown', content: normalized.text };
+  }
+  if (Array.isArray(element.elements) && element.tag === 'collapsible_panel') {
+    return {
+      ...element,
+      elements: element.elements.map((child) =>
+        normalizeMarkdownElement(child, profile, warnings, foldedSink),
+      ),
+    };
+  }
+  if (Array.isArray(element.columns)) {
+    return {
+      ...element,
+      columns: element.columns.map((column) =>
+        Array.isArray(column?.elements)
+          ? {
+              ...column,
+              elements: column.elements.map((child) =>
+                normalizeMarkdownElement(child, profile, warnings, foldedSink),
+              ),
+            }
+          : column,
+      ),
+    };
+  }
+  return element;
+}
+
+/**
+ * Substitute folded placeholders inside one markdown element's lines
+ * (R2 P1-1: exact placeholder match, not a cursor).
+ *
+ * @param {object} element markdown element
+ * @param {Array<{placeholder: string, content: string, chars: number}>} folded
+ * @returns {object[]} card elements (markdown + panels)
+ */
+function substituteFoldedInMarkdown(element, folded) {
+  const panels = foldedEntriesToPanelElements(folded);
+  const panelByPlaceholder = new Map(folded.map((entry, index) => [entry.placeholder, panels[index]]));
+  const lines = element.content.split('\n');
+  const output = [];
+  for (const line of lines) {
+    if (panelByPlaceholder.has(line)) {
+      output.push(panelByPlaceholder.get(line));
+    } else {
+      output.push(line);
+    }
+  }
+  const content = [];
+  let currentLines = [];
+  for (const item of output) {
+    if (item && typeof item === 'object' && item.tag === 'collapsible_panel') {
+      if (currentLines.length > 0) {
+        content.push({ tag: 'markdown', content: currentLines.join('\n') });
+        currentLines = [];
+      }
+      content.push(item);
+    } else {
+      currentLines.push(item);
+    }
+  }
+  if (currentLines.length > 0) {
+    content.push({ tag: 'markdown', content: currentLines.join('\n') });
+  }
+  return content;
+}
+
+/**
+ * Substitute folded placeholders inside a container element's nested
+ * markdown children (collapsible_panel.elements, column_set columns).
+ * Returns the element unchanged when nothing matches.
+ *
+ * @param {object} element a card element (container or leaf)
+ * @param {Array<{placeholder: string, content: string, chars: number}>} folded
+ * @returns {object} element with nested placeholders substituted
+ */
+function substituteFoldedNested(element, folded) {
+  if (element === null || typeof element !== 'object' || folded.length === 0) {
+    return element;
+  }
+  const substituteInArray = (items) =>
+    items.flatMap((item) => {
+      if (item === null || typeof item !== 'object') return [item];
+      if (item.tag === 'markdown') return substituteFoldedInMarkdown(item, folded);
+      return [substituteFoldedNested(item, folded)];
+    });
+  if (Array.isArray(element.elements)) {
+    return { ...element, elements: substituteInArray(element.elements) };
+  }
+  if (Array.isArray(element.columns)) {
+    return {
+      ...element,
+      columns: element.columns.map((column) =>
+        Array.isArray(column?.elements)
+          ? { ...column, elements: substituteInArray(column.elements) }
+          : column,
+      ),
+    };
+  }
+  return element;
+}
+
+/**
+ * Guarded compile path (02 3.2, frozen return shape): render blocks,
+ * optionally normalize markdown first, then run the budget guard.
+ * Returns { elements: object[], warnings: object[] } — the frozen
+ * contract, self-validating input blocks fail-closed.
  *
  * @param {unknown} blocks
  * @param {{profile?: object, applyBudgetGuard?: boolean, warnings?: object[], folded?: object[]}} [options]
- * @returns {{card: object, warnings: object[]}}
+ * @returns {{elements: object[], warnings: object[]}}
  */
 export function renderBlocksToElementsGuarded(blocks, options = {}) {
   const {
@@ -943,6 +1095,10 @@ export function renderBlocksToElementsGuarded(blocks, options = {}) {
     folded = [],
   } = options;
 
+  // R2 P2-7: self-validate input blocks fail-closed before rendering.
+  const validation = validateBlocks(blocks);
+  if (!validation.ok) throw new BlocksValidationError(validation.errors);
+
   // When the caller pre-normalized block markdown and collected folded[]
   // (e.g. external-template.mjs), use those entries directly — do NOT
   // re-normalize (which would create duplicate folds).
@@ -951,100 +1107,84 @@ export function renderBlocksToElementsGuarded(blocks, options = {}) {
   // Render blocks into elements
   const elements = renderBlocks(blocks, 0, { profile, warnings });
 
-  // Build card wrapper
+  // Build card wrapper (budget guard measures the real card shape)
   const card = { schema: '2.0', config: {}, header: {}, body: { elements } };
 
-  // Normalize + fold oversized markdown blocks (only when not pre-folded)
+  // Normalize + fold oversized markdown blocks (only when not pre-folded).
+  // R2 P2-5: descends into nested passive markdown inside collapsible_panel
+  // and column_set columns.
   let normalizedFolded = [];
   let newElements = elements;
   if (!preFolded) {
     normalizedFolded = [];
-    newElements = [];
-    for (const element of elements) {
-      if (element.tag === 'markdown') {
-        const normalized = normalizeMarkdownForCard(element.content, {
-          profile,
-          warnings,
-          folded: normalizedFolded,
-        });
-        newElements.push({ tag: 'markdown', content: normalized.text });
-      } else {
-        newElements.push(element);
-      }
-    }
+    newElements = elements.map((element) =>
+      normalizeMarkdownElement(element, profile, warnings, normalizedFolded),
+    );
   } else {
     normalizedFolded = preFolded;
   }
 
   // Substitute folded placeholders with collapsible_panel elements
-  const panels = foldedEntriesToPanelElements(normalizedFolded);
-  let panelIndex = 0;
+  // (exact placeholder match — never a sequential cursor). R2 P2-5: the
+  // substitution descends into nested containers (collapsible_panel.elements,
+  // column_set columns) so pre-folded content nested inside a block is also
+  // substituted, not left as a literal placeholder.
   const finalElements = [];
   for (const element of newElements) {
-    if (element.tag === 'markdown' && panelIndex < panels.length) {
-      const lines = element.content.split('\n');
-      const output = [];
-      for (const line of lines) {
-        if (panelIndex < panels.length && line === normalizedFolded[panelIndex].placeholder) {
-          output.push(panels[panelIndex]);
-          panelIndex += 1;
-        } else {
-          output.push(line);
-        }
-      }
-      // Rejoin mixed strings and panel elements
-      const content = [];
-      let currentLines = [];
-      for (const item of output) {
-        if (item && typeof item === 'object' && item.tag === 'collapsible_panel') {
-          if (currentLines.length > 0) {
-            content.push({ tag: 'markdown', content: currentLines.join('\n') });
-            currentLines = [];
-          }
-          content.push(item);
-        } else {
-          currentLines.push(item);
-        }
-      }
-      if (currentLines.length > 0) {
-        content.push({ tag: 'markdown', content: currentLines.join('\n') });
-      }
-      finalElements.push(...content);
+    if (element.tag === 'markdown' && normalizedFolded.length > 0) {
+      finalElements.push(...substituteFoldedInMarkdown(element, normalizedFolded));
     } else {
-      finalElements.push(element);
+      finalElements.push(substituteFoldedNested(element, normalizedFolded));
     }
   }
 
   card.body.elements = finalElements;
 
-  // Run budget guard
+  // Run budget guard. R2 P2-6: panels produced by the normalizer are the
+  // primary content, not an appendix — never fold them into "附录已折叠".
+  // Rung 4 shrinks their inner markdown instead (they stay in place).
+  const primaryPanels = finalElements.filter((el) => el.tag === 'collapsible_panel');
   if (applyBudgetGuard) {
-    const degraded = degradeCardBudget(card, profile);
-    card.body.elements = degraded.card.body.elements;
-    for (const w of degraded.warnings) warnings.push(w);
-  }
-
-  return { card, warnings };
-}
-
-/**
- * Convert card body elements back to blocks for re-validation.
- * Only handles the simple case: markdown → summary, table → table, etc.
- */
-function finalElementsToBlocks(card) {
-  const blocks = [];
-  for (const el of card.body.elements) {
-    if (el.tag === 'markdown') {
-      blocks.push({ type: 'summary', markdown: el.content });
-    } else if (el.tag === 'hr') {
-      blocks.push({ type: 'divider' });
-    } else if (el.tag === 'collapsible_panel') {
-      blocks.push({ type: 'collapsible', title: '展开', blocks: [{ type: 'summary', markdown: el.elements?.[0]?.content ?? '' }] });
+    if (primaryPanels.length > 0) {
+      // Lift normalizer panels out of rung 1's fold candidates only; rung 4
+      // still measures and shrinks the full card including them.
+      const candidate = {
+        ...card,
+        body: {
+          elements: finalElements.map((el) =>
+            el.tag === 'collapsible_panel' ? { ...el, __primaryPanel: true } : el,
+          ),
+        },
+      };
+      const degraded = degradeCardBudget(candidate, profile);
+      card.body.elements = degraded.card.body.elements.map((el) => {
+        if (el && typeof el === 'object' && el.__primaryPanel) {
+          const { __primaryPanel, ...panel } = el;
+          return panel;
+        }
+        return el;
+      });
+      for (const w of degraded.warnings) warnings.push(w);
+    } else {
+      const degraded = degradeCardBudget(card, profile);
+      card.body.elements = degraded.card.body.elements;
+      for (const w of degraded.warnings) warnings.push(w);
     }
-    // table, column_set, image, etc. are skipped for re-validation
-    // (they are valid Card 2.0 elements that don't need block-level re-check)
+    // R2 P1-3: budget warnings propagate — never swallowed.
+    const measure = measureCardBudget(card, profile);
+    if (measure.over_budget) {
+      warnings.push({
+        code: 'CARD_BUDGET_UNFIT',
+        message: `card still exceeds the profile budget after degradation (${measure.byte_length} bytes / ${measure.element_count} elements)`,
+        suggestion: 'Reduce passive card content (appendices, tables, code blocks) — interactive decision controls cannot be folded.',
+        bytes_over: measure.bytes_over,
+        elements_over: measure.elements_over,
+      });
+    }
   }
-  return blocks;
+
+  // Frozen 02 3.2 return shape: { elements, warnings }.
+  return { elements: card.body.elements, warnings };
 }
 
 const stringSchema = (maxLength) => ({

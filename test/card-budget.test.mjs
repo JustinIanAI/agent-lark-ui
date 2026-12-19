@@ -417,3 +417,45 @@ test('P1-7: card-budget.mjs rung 2 reads native_table_max_cell_visual_width', ()
     'card-budget must reference native_table_max_cell_visual_width',
   );
 });
+
+// ── Codex Round 2 regression tests ──
+
+test('R2-P1-3: headered card at 28,400 chars shrinks to fit (no CARD_BUDGET_UNFIT)', () => {
+  const card = {
+    schema: '2.0',
+    config: { wide_screen_mode: true, update_multi: true },
+    header: { title: { tag: 'plain_text', content: 'H'.repeat(200) }, template: 'blue' },
+    body: { elements: [{ tag: 'markdown', content: 'M'.repeat(28_400) }] },
+  };
+  const res = degradeCardBudget(card, FEISHU_CARD_V2_PROFILE);
+  assert.equal(
+    fitsCardBudget(res.card, FEISHU_CARD_V2_PROFILE),
+    true,
+    'headered 28,400-char card must fit after rung 4',
+  );
+  assert.deepEqual(
+    res.warnings.filter((w) => w.code === 'CARD_BUDGET_UNFIT'),
+    [],
+    'no CARD_BUDGET_UNFIT warning',
+  );
+});
+
+test('R2-P1-3: headered card at 28,500 chars shrinks to fit', () => {
+  const card = {
+    schema: '2.0',
+    config: { wide_screen_mode: true, update_multi: true },
+    header: { title: { tag: 'plain_text', content: 'H'.repeat(200) }, template: 'blue' },
+    body: { elements: [{ tag: 'markdown', content: 'M'.repeat(28_500) }] },
+  };
+  const res = degradeCardBudget(card, FEISHU_CARD_V2_PROFILE);
+  assert.equal(
+    fitsCardBudget(res.card, FEISHU_CARD_V2_PROFILE),
+    true,
+    'headered 28,500-char card must fit after rung 4',
+  );
+  assert.deepEqual(
+    res.warnings.filter((w) => w.code === 'CARD_BUDGET_UNFIT'),
+    [],
+    'no CARD_BUDGET_UNFIT warning',
+  );
+});

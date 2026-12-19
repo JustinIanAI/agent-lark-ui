@@ -46,6 +46,7 @@ working; new cards, action values and forwarded events emit `agent_hitl_v1`.
 | `options` | per kind | `Array<{ id, label, style?, payload?, description?, button_label? }>`, unique ids, `style` ∈ `primary` \| `danger` \| `default`. |
 | `images` | no | Optional `Array<{ img_key, alt? }>`, max 5. `img_key` must start with `img_` (`[A-Za-z0-9._-]`, ≤ 256 chars, no `..`); `alt` is an optional trimmed non-empty string ≤ 200 chars (surrounding whitespace is stripped before validation and storage). Rendered as Card 2.0 `img` elements above the decision controls. |
 | `tables` | no | Optional `Array<TableSpec>`, max 3 (staying well under Feishu's 5-table card limit). Each `TableSpec` is validated fail-closed via `normalizeTableSpec()` (unknown fields rejected). Rendered with the three-tier adaptive table renderer after `summary` / `images` and above the decision controls; locked cards render the same tables with zero interactive components. |
+| `allowed_approvers` | no | Optional `Array<open_id>` (max 32, each `^ou_[A-Za-z0-9_-]{6,64}$`, trimmed + deduped). When present, ONLY listed users may act on the card; omitted means open-chat approval. Attached orthogonally post-compilation (CLI `--allowed-approvers`, MCP `send_decision_card.allowed_approvers`, `sendDecisionRequest({ allowedApprovers })`) before rendering/persistence; every revision declares its own value and a superseding card that omits it reverts to open-chat (no silent inheritance). |
 
 Option rules:
 
@@ -276,6 +277,15 @@ missing it surfaces as error **`200672`**. The handler therefore uses a
    `{ toast: { type: "warning", content: "无权限操作此决策卡片" } }` — no card
    mutation, no webhook, no store write — plus a structured `warn` audit log
    carrying `operator_open_id` + `request_id`.
+1.5. **Card-level authorization** (`allowed_approvers`, v0.8.0 Slice 2):
+   when the stored request carries `allowed_approvers` and the actor's
+   `open_id` is missing or not in the list, the handler fails closed BEFORE
+   any state read: exactly one `unauthorized_attempt` audit event (actor
+   HMAC-hashed, raw open_id never persisted), zero store writes, zero card
+   patches, zero webhook forwards, dedupe cache untouched, and the fixed
+   toast `{ type: "warning", content: "仅指定审批人可操作此决策" }` (never echoes
+   the allowlist contents, ids, or count). Requests without the field keep
+   backward compatibility: any allowlisted actor proceeds.
 2. **Protocol validation**: `action.value.protocol` must be `agent_hitl_v1` or
    the legacy `orca_hitl_v1`.
 3. **State lookup** (`HitlRequestStore` by `request_id`):
@@ -689,10 +699,58 @@ node bin/agent-lark-send.mjs --fail req_example_approval_001 \
 # Pure-read status (no credentials, no Feishu call, zero disk writes)
 node bin/agent-lark-send.mjs --status req_example_approval_001 \
   --store .runtime/hitl-requests.json --json
+
+# Restrict a card to named approvers (post-compilation attach; exit 2 on
+# invalid open_ids before any Feishu call)
+node bin/agent-lark-send.mjs --chat-id oc_example_chat_001 \
+  --request examples/approval-request.json \
+  --allowed-approvers ou_owner11,ou_partner2 --json
+
+# Feed dedup/coalescing guard (opt-in; AGENT_LARK_FEED_DEDUP_PATH or
+# --feed-dedup-path; priority approval/critical always bypasses)
+node bin/agent-lark-send.mjs --chat-id oc_example_chat_001 \
+  --request examples/approval-request.json \
+  --feed-dedup-path .runtime/feed-dedup.json --json
 ```
 
 The delivered request is persisted into `HitlRequestStore` so the
-`card.action.trigger` callback can match it by `request_id`. Receipt flags:
+`card.action.trigger` callback can match it by `request_id`.
+
+**Feed dedup/coalescing guard (v0.8.0 Slice 2, `src/feed-dedup.mjs`).**
+Opt-in via `AGENT_LARK_FEED_DEDUP_PATH` / `FEISHU_FEED_DEDUP_PATH` env or
+`--feed-dedup-path <path>` (CLI) / `feedDedup` injectable (service). When
+configured, `decide({ chatId, dedupKey, priority, urgency, subjectId,
+eventType, at })` runs BEFORE any Feishu call in this locked order:
+
+1. **Priority bypass**: any of `priority === 'approval'`,
+   `priority === 'critical'`, `urgency === 'critical'`, or
+   `eventType === 'approval'` always sends
+   (`{ action: 'send', reason: 'priority_bypass' }`) — never suppressed or
+   coalesced, and never counts against the non-priority burst cap.
+2. **Canonical key**: `chatId` / `dedupKey` trimmed, NFC-normalized,
+   case-sensitive (`ou_A` ≠ `ou_a`), rejected when empty/control/over-length
+   (`FEED_CHAT_ID_MAX = 128`, `FEED_DEDUP_KEY_MAX = 512`); the record key is
+   `sha256Hex(JSON([chatId, dedupKey]))`.
+3. **Cooldown** (default `cooldownMs = 30000`): within cooldown of the last
+   send for the same key → `{ action: 'suppress', reason:
+   'cooldown_active', suppressed_count, next_allowed_at }`.
+4. **Burst cap** (separate `burstWindowMs = 300000`, `burstCapPerWindow = 5`,
+   chat-wide): past cooldown but ≥ cap sends in the window →
+   `{ action: 'coalesce', reason: 'burst_cap_exceeded', ... }`.
+5. Otherwise the send is recorded and `{ action: 'send', reason:
+   'within_burst_budget' }` returns.
+
+Every suppress/coalesce emits one `feed_suppressed` audit event and surfaces a
+non-blocking `warnings[]` entry on the caller's result envelope
+(`FEED_SUPPRESSED` / `FEED_COALESCED`, each `{ code, reason, suppressed_count,
+next_allowed_at }`); priority bypass never warns. The reservation is atomic
+across processes via the same versioned revision CAS protocol as the outbox
+(`f-<hash>-rNNNNNN.json`, `wx` temp + `fsync` + `linkSync`); compaction
+publishes a full active-window `type: 'snapshot'` revision `r(k+1)` via
+`linkSync` CAS **before** unlinking `r1..rk` (`FEED_COMPACT_AFTER_REVISIONS
+= 32`) so a racing reservation never loses active cooldown/burst state.
+
+Receipt flags:
 `--apply <id>` / `--fail <id>` (mutually exclusive with
 `--invalidate`/`--cancel`/`--status` and with `--request`), optional
 `--summary <text>`, `--execution-id <id>`, `--reported-by <label>`, and

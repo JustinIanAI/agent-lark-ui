@@ -1363,6 +1363,17 @@ export async function deliverReply({
   maxChars = MAX_MESSAGE_CHARS,
   logger,
   secrets = [],
+  // v0.8.0 Slice 2 (REQ-RA-012): optional feed-dedup guard. When supplied,
+  // decide() runs BEFORE any Feishu call: suppress/coalesce skips the send
+  // and surfaces a FEED_SUPPRESSED/FEED_COALESCED warning; priority bypass
+  // sends normally and never warns.
+  feedDedup = null,
+  chatId = null,
+  dedupKey = null,
+  priority = 'normal',
+  urgency = 'normal',
+  eventType = null,
+  subjectId = null,
 }) {
   if (!client?.im?.message?.reply || !client?.im?.message?.create) {
     throw new ReplyError('Feishu SDK client is not available.');
@@ -1372,6 +1383,36 @@ export async function deliverReply({
   }
   if (format !== 'text' && format !== 'card') {
     throw new ReplyError('Invalid reply format.');
+  }
+
+  // Feed-dedup decision runs BEFORE any Feishu API call.
+  const feedDecision = feedDedup
+    ? feedDedup.decide({
+        chatId: chatId ?? target.id,
+        dedupKey: dedupKey ?? text,
+        priority,
+        urgency,
+        subjectId,
+        eventType,
+        at: new Date().toISOString(),
+      })
+    : null;
+  if (feedDecision && feedDecision.action !== 'send') {
+    return {
+      ok: true,
+      target: { type: target.type, id: target.id },
+      format,
+      chunks: 0,
+      message_ids: [],
+      warnings: [
+        {
+          code: feedDecision.action === 'suppress' ? 'FEED_SUPPRESSED' : 'FEED_COALESCED',
+          reason: feedDecision.reason,
+          suppressed_count: feedDecision.suppressed_count ?? 0,
+          next_allowed_at: feedDecision.next_allowed_at ?? null,
+        },
+      ],
+    };
   }
 
   const payloads = buildReplyPayloads({

@@ -16,6 +16,7 @@ import path from 'node:path';
 import { BLOCKS_SCHEMA, validateBlocks } from './blocks.mjs';
 import { PACKAGE_ROOT, loadConfig } from './config.mjs';
 import { createAuditLog, computeDecisionMetrics } from './audit-metrics.mjs';
+import { createFeedDedup } from './feed-dedup.mjs';
 import { createOutboxStore } from './outbox-store.mjs';
 import {
   renderAppliedDecisionCard,
@@ -63,6 +64,15 @@ Required:
 
 Send target:
   --chat-id <oc_...>       Feishu chat to send the card to (required unless --dry-run)
+
+Authorization (v0.8.0 Slice 2):
+  --allowed-approvers <list>
+                           Comma-separated open_id allowlist (ou_..., 6-64
+                           chars each, max 32). Only listed users may act on
+                           the card; omitted means open-chat approval. Attached
+                           post-compilation; per-request, never inherited by a
+                           superseding card. Invalid values exit 2 before any
+                           Feishu call.
 
 Lifecycle options:
   --invalidate <request_id> Lock a pending decision as invalidated and patch its card
@@ -128,7 +138,9 @@ Examples:
   node bin/agent-lark-send.mjs --outbox-status --store .runtime/hitl-requests.json --json
   node bin/agent-lark-send.mjs --outbox-drain --store .runtime/hitl-requests.json --json
   node bin/agent-lark-send.mjs --metrics --store .runtime/hitl-requests.json --json
-  node bin/agent-lark-send.mjs --metrics --reconcile --store .runtime/hitl-requests.json --json`;
+  node bin/agent-lark-send.mjs --metrics --reconcile --store .runtime/hitl-requests.json --json
+  node bin/agent-lark-send.mjs --request /tmp/decision.json --chat-id oc_chat --store .runtime/hitl-requests.json \
+    --allowed-approvers ou_aaaa11,ou_bbbb22 --json`;
 
 const VALUE_FLAGS = new Set([
   '--request',
@@ -149,6 +161,8 @@ const VALUE_FLAGS = new Set([
   '--reported-by',
   '--audit-path',
   '--outbox-path',
+  '--allowed-approvers',
+  '--feed-dedup-path',
 ]);
 const BOOLEAN_FLAGS = new Set([
   '--dry-run',
@@ -169,6 +183,34 @@ const EXECUTION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const SUMMARY_MAX_CHARS = 500;
 const REPORTED_BY_MAX_CHARS = 128;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
+// v0.8.0 Slice 2 (REQ-RA-007): --allowed-approvers accepts a comma-separated
+// open_id allowlist; blanks are rejected before any Feishu call.
+const ALLOWED_APPROVER_RE = /^ou_[A-Za-z0-9_-]{6,64}$/;
+function parseAllowedApprovers(value) {
+  const raw = typeof value === 'string' ? value : '';
+  const parts = raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== '');
+  if (parts.length === 0) {
+    throw new UsageError(
+      '--allowed-approvers must be a non-empty comma-separated list of open_ids.',
+    );
+  }
+  if (parts.length > 32) {
+    throw new UsageError(
+      '--allowed-approvers supports at most 32 open_ids.',
+    );
+  }
+  for (const entry of parts) {
+    if (!ALLOWED_APPROVER_RE.test(entry)) {
+      throw new UsageError(
+        `--allowed-approvers entry "${entry}" is not a valid open_id (ou_…, 6-64 chars).`,
+      );
+    }
+  }
+  return [...new Set(parts)];
+}
 const SERVICE_SECRET_ENV_KEYS = [
   'LARK_APP_SECRET',
   'FEISHU_APP_SECRET',
@@ -214,6 +256,8 @@ export function parseDecisionSendArgs(argv = []) {
     reconcile: false,
     auditPath: undefined,
     outboxPath: undefined,
+    allowedApprovers: null,
+    feedDedupPath: undefined,
   };
   const args = [...argv];
   for (let index = 0; index < args.length; index += 1) {
@@ -309,6 +353,12 @@ export function parseDecisionSendArgs(argv = []) {
         break;
       case '--outbox-path':
         options.outboxPath = value;
+        break;
+      case '--allowed-approvers':
+        options.allowedApprovers = parseAllowedApprovers(value);
+        break;
+      case '--feed-dedup-path':
+        options.feedDedupPath = value;
         break;
       default:
         throw new UsageError(`Unknown option: ${flag}`);
@@ -1351,8 +1401,98 @@ export async function sendDecisionRequest({
   now = () => new Date().toISOString(),
   secrets = [],
   auditStore = null,
+  // v0.8.0 Slice 2 (REQ-RA-012): optional feed-dedup guard. When supplied,
+  // decide() runs BEFORE the Feishu send: suppress/coalesce skips the send
+  // and surfaces a FEED_SUPPRESSED/FEED_COALESCED warning on the result envelope.
+  feedDedup = null,
+  feedChatId = null,
+  feedDedupKey = null,
+  feedPriority = 'normal',
+  feedUrgency = 'normal',
+  feedSubjectId = null,
+  feedEventType = null,
+  // v0.8.0 Slice 2 (REQ-RA-011): orthogonal allowed_approvers attach —
+  // validated with REQ-RA-008 rules and attached onto the request BEFORE
+  // card rendering and persistence.
+  allowedApprovers = null,
 }) {
-  const card = prebuiltCard ?? renderDecisionCard(request);
+  // S2-T5: orthogonal allowed_approvers attach — validate then attach onto
+  // the request object before card rendering and persistence.
+  let outboundRequest = request;
+  if (allowedApprovers !== null && allowedApprovers !== undefined) {
+    const validation = validateDecisionRequest({
+      ...request,
+      allowed_approvers: allowedApprovers,
+    });
+    if (!validation.ok) {
+      return {
+        ok: false,
+        error: {
+          code: 'INVALID_ALLOWED_APPROVERS',
+          message: validation.errors
+            .map((e) => `${e.code}@${e.path}: ${e.message}`)
+            .join('; '),
+        },
+      };
+    }
+    outboundRequest = validation.request;
+  }
+
+  // S2-T4: feed-dedup decision runs BEFORE the Feishu send.
+  const feedDecision = feedDedup
+    ? feedDedup.decide({
+        chatId: feedChatId ?? chatId,
+        dedupKey: feedDedupKey ?? outboundRequest.request_id,
+        priority: feedPriority,
+        urgency: feedUrgency,
+        subjectId: feedSubjectId,
+        eventType: feedEventType,
+        at: now(),
+      })
+    : null;
+  if (feedDecision && feedDecision.action !== 'send') {
+    // REQ-RA-012: every suppress/coalesce emits exactly one `feed_suppressed`
+    // audit event when an audit store is configured, then surfaces the
+    // non-blocking warnings[] entry.
+    if (auditStore && typeof auditStore.record === 'function') {
+      try {
+        auditStore.record({
+          event: 'feed_suppressed',
+          event_ts: now(),
+          request_id: outboundRequest.request_id,
+          subject_id: outboundRequest.subject_id ?? null,
+          execution_id: null,
+          created_at: request.created_at ?? null,
+          resolved_at: null,
+          reported_at: null,
+          outcome: feedDecision.action,
+          actor_open_id: null,
+          kind: outboundRequest.kind ?? null,
+          choice_id: null,
+          data: {
+            reason: feedDecision.reason,
+            suppressed_count: feedDecision.suppressed_count ?? 0,
+            next_allowed_at: feedDecision.next_allowed_at ?? null,
+          },
+        });
+      } catch { /* audit is best-effort */ }
+    }
+    return {
+      ok: true,
+      request_id: outboundRequest.request_id,
+      warnings: [
+        {
+          code:
+            feedDecision.action === 'suppress' ? 'FEED_SUPPRESSED' : 'FEED_COALESCED',
+          reason: feedDecision.reason,
+          suppressed_count: feedDecision.suppressed_count ?? 0,
+          next_allowed_at: feedDecision.next_allowed_at ?? null,
+        },
+      ],
+    };
+  }
+
+  const card = prebuiltCard ?? renderDecisionCard(outboundRequest);
   const response = await client.im.message.create({
     params: { receive_id_type: 'chat_id' },
     data: {
@@ -1384,7 +1524,7 @@ export async function sendDecisionRequest({
   try {
     const store = new HitlRequestStore({ filePath: storePath, now });
     registered = store.registerAndSupersede(
-      request,
+      outboundRequest,
       {
         message_id: messageId,
         chat_id: chatId,
@@ -1402,7 +1542,7 @@ export async function sendDecisionRequest({
     const message = scrubSecrets(detail, secrets);
     return {
       ok: false,
-      request_id: request.request_id,
+      request_id: outboundRequest.request_id,
       message_id: messageId,
       chat_id: chatId,
       persisted: false,
@@ -1412,7 +1552,7 @@ export async function sendDecisionRequest({
       },
     };
   }
-  const hasSubject = Boolean(request.subject_id && request.subject_revision);
+  const hasSubject = Boolean(outboundRequest.subject_id && outboundRequest.subject_revision);
   const supersededRequestIds = [];
   const supersededPatchErrors = [];
   if (hasSubject) {
@@ -1440,7 +1580,7 @@ export async function sendDecisionRequest({
   }
   const result = {
     ok: true,
-    request_id: request.request_id,
+    request_id: outboundRequest.request_id,
     message_id: messageId,
     card_schema: '2.0',
   };
@@ -1454,15 +1594,15 @@ export async function sendDecisionRequest({
       auditStore.record({
         event: 'decision_sent',
         event_ts: now(),
-        request_id: request.request_id,
-        subject_id: request.subject_id ?? null,
+        request_id: outboundRequest.request_id,
+        subject_id: outboundRequest.subject_id ?? null,
         execution_id: null,
-        created_at: request.created_at ?? null,
+        created_at: outboundRequest.created_at ?? null,
         resolved_at: null,
         reported_at: null,
         outcome: null,
         actor_open_id: null,
-        kind: request.kind ?? null,
+        kind: outboundRequest.kind ?? null,
         choice_id: null,
         data: {},
       });
@@ -2437,6 +2577,17 @@ export async function main(argv = process.argv.slice(2), io = {}) {
           scrubber: (text) => scrubConfiguredSecrets(text, auditSecrets),
         })
       : null;
+    // v0.8.0 Slice 2 (REQ-RA-012): optional feed-dedup guard — constructed
+    // ONLY when the path is configured (zero disk writes when unset).
+    const feedDedupPath =
+      options.feedDedupPath ??
+      (typeof (io.env ?? process.env).AGENT_LARK_FEED_DEDUP_PATH === 'string' &&
+        (io.env ?? process.env).AGENT_LARK_FEED_DEDUP_PATH.trim() !== ''
+        ? (io.env ?? process.env).AGENT_LARK_FEED_DEDUP_PATH
+        : config.feedDedupPath ?? null);
+    const feedDedup = feedDedupPath
+      ? createFeedDedup({ filePath: feedDedupPath, now })
+      : null;
     const result = await sendDecisionRequest({
       client,
       request: outboundRequest,
@@ -2446,6 +2597,16 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       now,
       secrets: liveSecrets,
       auditStore,
+      ...(feedDedup
+        ? {
+            feedDedup,
+            feedChatId: options.chatId,
+            feedDedupKey: options.chatId,
+          }
+        : {}),
+      ...(options.allowedApprovers
+        ? { allowedApprovers: options.allowedApprovers }
+        : {}),
     });
     const outwardResult = templateMode
       ? sanitizeTemplatePayload(result, liveSecrets)

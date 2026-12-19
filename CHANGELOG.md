@@ -5,6 +5,56 @@ leads with **Why** the change exists and **What** changed for users.
 
 ## Unreleased
 
+### Reliability audit & governance (v0.8.0, Slice 1)
+
+**Why.** Every Feishu delivery previously lived or died inside one call: a
+webhook forward that threw lost the payload, a card patch without a retry
+could leave a decision stuck half-patched, and there was no durable record
+of what the loop actually did. Slice 1 adds a persistent, lock-free
+outbox compensation queue plus a structured decision audit trail with
+metrics, so failures are retried and the loop becomes measurable.
+
+- **Persistent lock-free outbox** (`src/outbox-store.mjs`): every webhook
+  forward and card patch enqueues as an immutable revision file
+  (`o-<hash>-rNNNNNN.json`) published by `wx` temp + `fsync` +
+  `linkSync` CAS — zero lock files, zero `renameSync`; `enqueueUnique`
+  is idempotent on the canonical SHA-256 tuple identity; `claimNext`
+  increments `attempts` on claim and dead-letters at `max_attempts`;
+  `--outbox-status` / `--outbox-drain` read and drain it.
+- **Structured decision audit & metrics** (`src/audit-metrics.mjs`):
+  opt-in JSONL audit log with HMAC-hashed actor identity, bounded
+  rotation at 50 MB, strict salt precedence, and `reconcileFromStore`;
+  `--metrics [--reconcile]` prints counts, closed-loop rate and latency
+  percentiles. MCP gains the read-only `get_decision_metrics` tool.
+
+### Card-level authorization & feed dedup guard (v0.8.0, Slice 2)
+
+**Why.** Some decisions must be decidable by exactly one named human
+(not anyone in the chat), and noisy non-priority notifications can
+flood a chat. Slice 2 adds a fail-closed card-level allowlist plus a
+deterministic feed dedup/coalescing guard.
+
+- **Card-level `allowed_approvers`** (`src/hitl-protocol.mjs`,
+  `src/hitl-card.mjs`, `src/hitl-callback.mjs`): an optional
+  `allowed_approvers` array of `ou_…` open_ids (max 32) attaches
+  orthogonally post-compilation — CLI `--allowed-approvers`, MCP
+  `send_decision_card.allowed_approvers`, and
+  `sendDecisionRequest({ allowedApprovers })` all attach it before
+  rendering/persistence; the 8 frozen template schemas stay untouched.
+  Fail-closed callback enforcement rejects any actor not on the list
+  with the fixed toast `仅指定审批人可操作此决策`, zero store writes, and
+  exactly one `unauthorized_attempt` audit event (actor HMAC-hashed).
+  Supersede semantics: every revision declares its own field; omitted
+  reverts to open-chat approval (no silent inheritance).
+- **Feed dedup/coalescing guard** (`src/feed-dedup.mjs`): optional
+  `createFeedDedup` guard with a locked decide order — priority bypass
+  (`approval`/`critical`) always sends, canonical key normalization
+  (trim + NFC + case-sensitive), cooldown suppression, then chat-wide
+  burst cap coalescing; atomic cross-process reservation via the same
+  versioned `linkSync` CAS protocol, snapshot-first compaction, and
+  `FEED_SUPPRESSED` / `FEED_COALESCED` non-blocking `warnings[]` on
+  every suppress/coalesce (`feed_suppressed` audit event emitted).
+
 ## [0.7.1] — 2026-12-18
 
 **Why v0.7.1 exists.** `agent-lark-ui` shipped three built-in scene

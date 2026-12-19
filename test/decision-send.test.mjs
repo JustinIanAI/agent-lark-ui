@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { main } from '../src/decision-send.mjs';
+import { main, sendDecisionRequest } from '../src/decision-send.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 
 function tmpDir(t) {
@@ -1297,4 +1297,420 @@ test('R1-F4 CLI client initialization failure persists scrubbed card_patch_error
   const record2 = new HitlRequestStore({ filePath: second.storePath }).get(second.id);
   assert.equal(record2.execution.card_patched_at, null);
   assert.equal(record2.execution.card_patch_error, result2.patch_error);
+});
+
+// ---------------------------------------------------------------------------
+// S2-T4 / S2-T5 (Slice 2): feed-dedup warnings[] + orthogonal allowed_approvers
+// ---------------------------------------------------------------------------
+
+function sendMockClient() {
+  const created = [];
+  const client = {
+    im: {
+      message: {
+        create: async (args) => {
+          created.push(args);
+          return { code: 0, data: { message_id: 'om_s2_new' } };
+        },
+      },
+    },
+  };
+  return { client, created };
+}
+
+test('S2-T4: sendDecisionRequest surfaces FEED_SUPPRESSED warning and skips the send', async (t) => {
+  const dir = tmpDir(t);
+  const { client, created } = sendMockClient();
+  const suppressed = [];
+  const feedDedup = {
+    decide: (input) => {
+      suppressed.push(input);
+      return {
+        action: 'suppress',
+        reason: 'cooldown_active',
+        suppressed_count: 3,
+        next_allowed_at: '2026-12-18T00:00:30.000Z',
+      };
+    },
+  };
+  const result = await sendDecisionRequest({
+    client,
+    request: {
+      request_id: 'req_s2_feed_1',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Feed guard test',
+      summary: 'Suppressed by cooldown.',
+    },
+    chatId: 'oc_chat_s2',
+    storePath: path.join(dir, 'store.json'),
+    now: () => '2026-12-18T00:00:00.000Z',
+    feedDedup,
+    feedChatId: 'oc_chat_s2',
+    feedDedupKey: 'agent:1:event',
+  });
+  assert.equal(result.ok, true, 'suppressed decision is non-blocking');
+  assert.deepEqual(result.warnings, [
+    {
+      code: 'FEED_SUPPRESSED',
+      reason: 'cooldown_active',
+      suppressed_count: 3,
+      next_allowed_at: '2026-12-18T00:00:30.000Z',
+    },
+  ]);
+  assert.equal(created.length, 0, 'no Feishu send when suppressed');
+  assert.equal(suppressed.length, 1, 'decide called once');
+  assert.equal(suppressed[0].chatId, 'oc_chat_s2');
+  assert.equal(suppressed[0].dedupKey, 'agent:1:event');
+  assert.equal(suppressed[0].priority, 'normal');
+});
+
+test('S2-T4: sendDecisionRequest surfaces FEED_COALESCED warning and skips the send', async (t) => {
+  const dir = tmpDir(t);
+  const { client, created } = sendMockClient();
+  const feedDedup = {
+    decide: () => ({
+      action: 'coalesce',
+      reason: 'burst_cap_exceeded',
+      suppressed_count: 5,
+      next_allowed_at: '2026-12-18T00:05:00.000Z',
+    }),
+  };
+  const result = await sendDecisionRequest({
+    client,
+    request: {
+      request_id: 'req_s2_feed_2',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Feed guard coalesce',
+      summary: 'Coalesced into digest.',
+    },
+    chatId: 'oc_chat_s2',
+    storePath: path.join(dir, 'store.json'),
+    now: () => '2026-12-18T00:00:00.000Z',
+    feedDedup,
+  });
+  assert.deepEqual(result.warnings, [
+    {
+      code: 'FEED_COALESCED',
+      reason: 'burst_cap_exceeded',
+      suppressed_count: 5,
+      next_allowed_at: '2026-12-18T00:05:00.000Z',
+    },
+  ]);
+  assert.equal(created.length, 0, 'no Feishu send when coalesced');
+});
+
+test('S2-T4: sendDecisionRequest priority bypass sends with no warning', async (t) => {
+  const dir = tmpDir(t);
+  const { client, created } = sendMockClient();
+  const feedDedup = {
+    decide: () => ({
+      action: 'send',
+      reason: 'priority_bypass',
+      suppressed_count: 0,
+      next_allowed_at: null,
+    }),
+  };
+  const result = await sendDecisionRequest({
+    client,
+    request: {
+      request_id: 'req_s2_feed_3',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Priority bypass',
+      summary: 'Always sends.',
+    },
+    chatId: 'oc_chat_s2',
+    storePath: path.join(dir, 'store.json'),
+    now: () => '2026-12-18T00:00:00.000Z',
+    feedDedup,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.warnings, undefined, 'priority bypass never warns');
+  assert.equal(created.length, 1, 'the card was still sent');
+});
+
+test('S2-T4: sendDecisionRequest without feedDedup is unchanged (backward compatible)', async (t) => {
+  const dir = tmpDir(t);
+  const { client } = sendMockClient();
+  const result = await sendDecisionRequest({
+    client,
+    request: {
+      request_id: 'req_s2_feed_4',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'No guard',
+      summary: 'Plain send.',
+    },
+    chatId: 'oc_chat_s2',
+    storePath: path.join(dir, 'store.json'),
+    now: () => '2026-12-18T00:00:00.000Z',
+  });
+  assert.deepEqual(result, {
+    ok: true,
+    request_id: 'req_s2_feed_4',
+    message_id: 'om_s2_new',
+    card_schema: '2.0',
+  });
+});
+
+test('S2-T4: suppressed send emits exactly one feed_suppressed audit event', async (t) => {
+  const dir = tmpDir(t);
+  const { client } = sendMockClient();
+  const recorded = [];
+  const feedDedup = {
+    decide: () => ({
+      action: 'suppress',
+      reason: 'cooldown_active',
+      suppressed_count: 1,
+      next_allowed_at: '2026-12-18T00:00:30.000Z',
+    }),
+  };
+  await sendDecisionRequest({
+    client,
+    request: {
+      request_id: 'req_s2_feed_5',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Audit feed',
+      summary: 'Suppressed.',
+    },
+    chatId: 'oc_chat_s2',
+    storePath: path.join(dir, 'store.json'),
+    now: () => '2026-12-18T00:00:00.000Z',
+    feedDedup,
+    auditStore: { record: (event) => recorded.push(event) },
+  });
+  assert.equal(recorded.length, 1, 'exactly one feed_suppressed audit event');
+  assert.equal(recorded[0].event, 'feed_suppressed');
+  assert.equal(recorded[0].request_id, 'req_s2_feed_5');
+  assert.equal(recorded[0].outcome, 'suppress');
+  assert.deepEqual(recorded[0].data, {
+    reason: 'cooldown_active',
+    suppressed_count: 1,
+    next_allowed_at: '2026-12-18T00:00:30.000Z',
+  });
+});
+
+test('S2-T5: sendDecisionRequest attaches allowedApprovers orthogonally and persists it', async (t) => {
+  const dir = tmpDir(t);
+  const { client } = sendMockClient();
+  const result = await sendDecisionRequest({
+    client,
+    request: {
+      request_id: 'req_s2_orth_1',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Orthogonal attach',
+      summary: 'Allowlist attached post-compilation.',
+    },
+    chatId: 'oc_chat_s2',
+    storePath: path.join(dir, 'store.json'),
+    now: () => '2026-12-18T00:00:00.000Z',
+    allowedApprovers: [' ou_aaaa11 ', 'ou_bbbb22', 'ou_aaaa11'],
+  });
+  assert.equal(result.ok, true);
+  const store = new HitlRequestStore({ filePath: path.join(dir, 'store.json') });
+  const record = store.get('req_s2_orth_1');
+  assert.deepEqual(record.request.allowed_approvers, ['ou_aaaa11', 'ou_bbbb22']);
+  const cardJson = JSON.stringify(result.card ?? {});
+  assert.ok(!cardJson.includes('ou_aaaa11'), 'raw open_id never in card JSON');
+});
+
+test('S2-T5: sendDecisionRequest rejects invalid allowedApprovers fail-closed', async (t) => {
+  const dir = tmpDir(t);
+  const { client, created } = sendMockClient();
+  const result = await sendDecisionRequest({
+    client,
+    request: {
+      request_id: 'req_s2_orth_2',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Bad allowlist',
+      summary: 'Rejected.',
+    },
+    chatId: 'oc_chat_s2',
+    storePath: path.join(dir, 'store.json'),
+    now: () => '2026-12-18T00:00:00.000Z',
+    allowedApprovers: ['not_an_open_id'],
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'INVALID_ALLOWED_APPROVERS');
+  assert.equal(created.length, 0, 'no Feishu call on validation failure');
+  assert.equal(
+    fs.existsSync(path.join(dir, 'store.json')),
+    false,
+    'zero store writes on validation failure',
+  );
+});
+
+test('S2-T5: CLI --allowed-approvers attaches the allowlist on the send path', async (t) => {
+  const dir = tmpDir(t);
+  const { file } = writeRequest(dir);
+  const storeFile = path.join(dir, 'store.json');
+  const created = [];
+  const client = {
+    im: {
+      message: {
+        create: async (args) => {
+          created.push(args);
+          return { code: 0, data: { message_id: 'om_cli_approvers' } };
+        },
+      },
+    },
+  };
+  const io = captureIo();
+  const code = await main(
+    [
+      '--request',
+      file,
+      '--chat-id',
+      'oc_cli_chat',
+      '--store',
+      storeFile,
+      '--allowed-approvers',
+      'ou_aaaa11, ou_bbbb22',
+      '--json',
+    ],
+    {
+      env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
+      client,
+      stdout: io.stdout,
+      stderr: io.stderr,
+      now: () => new Date('2026-12-18T00:00:00.000Z'),
+    },
+  );
+  assert.equal(code, 0, io.err);
+  const result = JSON.parse(io.out);
+  assert.equal(result.ok, true);
+  const store = new HitlRequestStore({ filePath: storeFile });
+  assert.deepEqual(store.get('req_cli_1').request.allowed_approvers, [
+    'ou_aaaa11',
+    'ou_bbbb22',
+  ]);
+});
+
+test('S2-T5: CLI --allowed-approvers with an invalid open_id exits 2 before any send', async (t) => {
+  const dir = tmpDir(t);
+  const { file } = writeRequest(dir);
+  const created = [];
+  const client = {
+    im: {
+      message: {
+        create: async (args) => {
+          created.push(args);
+          return { code: 0, data: { message_id: 'om_should_not_send' } };
+        },
+      },
+    },
+  };
+  const io = captureIo();
+  const code = await main(
+    [
+      '--request',
+      file,
+      '--chat-id',
+      'oc_cli_chat',
+      '--allowed-approvers',
+      'ou_short,ou_aaaa11',
+      '--json',
+    ],
+    {
+      env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
+      client,
+      stdout: io.stdout,
+      stderr: io.stderr,
+    },
+  );
+  assert.equal(code, 2, 'invalid allowlist exits 2');
+  assert.equal(created.length, 0, 'no Feishu call');
+  assert.match(io.err, /open_id/);
+});
+
+test('S2-T5: supersede semantics — omitted field reverts to open-chat, no inheritance', async (t) => {
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'store.json');
+  const now = () => '2026-12-18T00:00:00.000Z';
+  const store = new HitlRequestStore({ filePath: storePath, now });
+  store.register(
+    normalizeDecisionRequest({
+      request_id: 'req_s2_sup_1',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Restricted revision 1',
+      summary: 'Only ou_owner11 may act.',
+      subject_id: 'pr:acme/service#9',
+      subject_revision: 'rev1',
+      allowed_approvers: ['ou_owner11'],
+    }),
+    { message_id: 'om_sup_1', chat_id: 'oc_sup_chat' },
+  );
+
+  const { client } = sendMockClient();
+  const result = await sendDecisionRequest({
+    client,
+    request: normalizeDecisionRequest({
+      request_id: 'req_s2_sup_2',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Open revision 2',
+      summary: 'Allowlist omitted — open chat.',
+      subject_id: 'pr:acme/service#9',
+      subject_revision: 'rev2',
+    }),
+    chatId: 'oc_sup_chat',
+    storePath,
+    now,
+  });
+  assert.equal(result.ok, true);
+  const reopened = new HitlRequestStore({ filePath: storePath });
+  assert.equal(reopened.get('req_s2_sup_1').status, 'invalidated');
+  const fresh = reopened.get('req_s2_sup_2');
+  assert.equal(fresh.status, 'pending');
+  assert.equal('allowed_approvers' in fresh.request, false, 'omitted field is not inherited');
+});
+
+test('S2-T5: supersede semantics — explicit change widens the allowlist', async (t) => {
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'store.json');
+  const now = () => '2026-12-18T00:00:00.000Z';
+  const store = new HitlRequestStore({ filePath: storePath, now });
+  store.register(
+    normalizeDecisionRequest({
+      request_id: 'req_s2_sup_3',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Restricted revision 1',
+      summary: 'Only ou_owner11 may act.',
+      subject_id: 'pr:acme/service#10',
+      subject_revision: 'rev1',
+      allowed_approvers: ['ou_owner11'],
+    }),
+    { message_id: 'om_sup_3', chat_id: 'oc_sup_chat' },
+  );
+
+  const { client } = sendMockClient();
+  const result = await sendDecisionRequest({
+    client,
+    request: normalizeDecisionRequest({
+      request_id: 'req_s2_sup_4',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Widened revision 2',
+      summary: 'Two approvers now.',
+      subject_id: 'pr:acme/service#10',
+      subject_revision: 'rev2',
+      allowed_approvers: ['ou_owner11', 'ou_partner2'],
+    }),
+    chatId: 'oc_sup_chat',
+    storePath,
+    now,
+    allowedApprovers: ['ou_owner11', 'ou_partner2'],
+  });
+  assert.equal(result.ok, true);
+  const reopened = new HitlRequestStore({ filePath: storePath });
+  const fresh = reopened.get('req_s2_sup_4');
+  assert.deepEqual(fresh.request.allowed_approvers, ['ou_owner11', 'ou_partner2']);
+  assert.equal(reopened.get('req_s2_sup_3').status, 'invalidated');
 });

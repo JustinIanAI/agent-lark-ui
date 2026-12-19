@@ -628,3 +628,103 @@ test('main --message-id still succeeds when the reaction API fails', async (t) =
   assert.equal(calls.length, 1);
   assert.match(stderr.read(), /reaction/i);
 });
+
+// ---------------------------------------------------------------------------
+// S2-T4 (Slice 2): feed-dedup warnings[] integration (REQ-RA-012)
+// ---------------------------------------------------------------------------
+
+test('S2-T4: deliverReply appends FEED_SUPPRESSED warning when feedDedup suppresses', async () => {
+  const { client } = mockClient();
+  const suppressed = [];
+  const feedDedup = {
+    decide: (input) => {
+      suppressed.push(input);
+      return {
+        action: 'suppress',
+        reason: 'cooldown_active',
+        suppressed_count: 2,
+        next_allowed_at: '2026-12-18T00:00:30.000Z',
+      };
+    },
+  };
+  const result = await deliverReply({
+    client,
+    target: { type: 'chat', id: 'oc_chat_1' },
+    text: 'hello',
+    feedDedup,
+    chatId: 'oc_chat_1',
+    dedupKey: 'agent:1:event',
+  });
+  assert.equal(result.ok, true, 'suppressed decision still returns ok');
+  assert.deepEqual(result.warnings, [
+    {
+      code: 'FEED_SUPPRESSED',
+      reason: 'cooldown_active',
+      suppressed_count: 2,
+      next_allowed_at: '2026-12-18T00:00:30.000Z',
+    },
+  ]);
+  assert.equal(suppressed.length, 1, 'feedDedup.decide called once');
+  assert.equal(suppressed[0].chatId, 'oc_chat_1');
+  assert.equal(suppressed[0].dedupKey, 'agent:1:event');
+});
+
+test('S2-T4: deliverReply appends FEED_COALESCED warning when feedDedup coalesces', async () => {
+  const { client } = mockClient();
+  const feedDedup = {
+    decide: () => ({
+      action: 'coalesce',
+      reason: 'burst_cap_exceeded',
+      suppressed_count: 5,
+      next_allowed_at: '2026-12-18T00:05:00.000Z',
+    }),
+  };
+  const result = await deliverReply({
+    client,
+    target: { type: 'chat', id: 'oc_chat_1' },
+    text: 'hello',
+    feedDedup,
+    chatId: 'oc_chat_1',
+    dedupKey: 'agent:1:event',
+  });
+  assert.deepEqual(result.warnings, [
+    {
+      code: 'FEED_COALESCED',
+      reason: 'burst_cap_exceeded',
+      suppressed_count: 5,
+      next_allowed_at: '2026-12-18T00:05:00.000Z',
+    },
+  ]);
+});
+
+test('S2-T4: priority bypass via feedDedup produces NO warning', async () => {
+  const { client, calls } = mockClient();
+  const feedDedup = {
+    decide: () => ({
+      action: 'send',
+      reason: 'priority_bypass',
+      suppressed_count: 0,
+      next_allowed_at: null,
+    }),
+  };
+  const result = await deliverReply({
+    client,
+    target: { type: 'chat', id: 'oc_chat_1' },
+    text: 'hello',
+    feedDedup,
+    chatId: 'oc_chat_1',
+    dedupKey: 'agent:1:event',
+  });
+  assert.deepEqual(result.warnings, [], 'priority bypass never warns');
+  assert.equal(calls.length, 1, 'the message was still sent');
+});
+
+test('S2-T4: without feedDedup the result envelope is unchanged (backward compatible)', async () => {
+  const { client } = mockClient();
+  const result = await deliverReply({
+    client,
+    target: { type: 'chat', id: 'oc_chat_1' },
+    text: 'hello',
+  });
+  assert.deepEqual(result.warnings, []);
+});

@@ -330,6 +330,8 @@ function escapeMarkdownText(value) {
     .replace(/([\\`*_\[\]()<>#|!~])/g, '\\$1');
 }
 
+const AUTHORIZATION_INDICATOR = '🔒 限指定审批人操作';
+
 function metadataMarkdown(request) {
   const parts = [];
   if (request.goal_id) parts.push(`**Goal** \`${request.goal_id}\``);
@@ -347,6 +349,11 @@ function metadataMarkdown(request) {
     parts.push(
       request.urgency === 'critical' ? '🚨 **紧急**' : '⚠️ **需关注**',
     );
+  }
+  // REQ-RA-010: fixed indicator text, no ids/counts/names — the card is a
+  // public Feishu artifact and raw open_id would be an enumeration surface.
+  if (Array.isArray(request.allowed_approvers) && request.allowed_approvers.length > 0) {
+    parts.push(AUTHORIZATION_INDICATOR);
   }
   return parts.join(' · ');
 }

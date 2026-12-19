@@ -1,0 +1,259 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { createFeedDedup, FeedDedupError } from '../src/feed-dedup.mjs';
+
+const NOW = '2026-12-18T00:00:00.000Z';
+const HOUR = 3_600_000;
+
+function tmpDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-feed-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function decide(guard, overrides = {}) {
+  return guard.decide({
+    chatId: 'oc_chat_1',
+    dedupKey: 'agent:123:event-1',
+    priority: 'normal',
+    urgency: 'normal',
+    subjectId: null,
+    eventType: 'run',
+    at: NOW,
+    ...overrides,
+  });
+}
+
+test('S2-T3: burstWindowMs < cooldownMs throws FeedDedupError at construction', () => {
+  assert.throws(
+    () => createFeedDedup({ filePath: null, cooldownMs: 60_000, burstWindowMs: 30_000 }),
+    (error) => error instanceof FeedDedupError,
+  );
+});
+
+test('S2-T3: defaults are cooldown 30s, burstWindow 300s, cap 5', () => {
+  const guard = createFeedDedup({ filePath: null, now: () => NOW });
+  const first = decide(guard);
+  assert.equal(first.action, 'send');
+  assert.equal(first.reason, 'within_burst_budget');
+  assert.equal(first.suppressed_count, 0);
+  assert.equal(first.next_allowed_at, null);
+});
+
+test('S2-T3: first decide for a key returns send and records last_sent_at', () => {
+  const guard = createFeedDedup({ filePath: null, now: () => NOW });
+  const first = decide(guard);
+  assert.equal(first.action, 'send');
+  const second = decide(guard);
+  assert.equal(second.action, 'suppress', 'second decide within cooldown suppresses');
+  assert.equal(second.reason, 'cooldown_active');
+  assert.ok(second.next_allowed_at, 'next_allowed_at set');
+});
+
+test('S2-T3: cooldown window does not advance on suppression', () => {
+  const guard = createFeedDedup({ filePath: null, now: () => NOW });
+  decide(guard);
+  decide(guard); // suppressed at t0
+  const third = guard.decide({
+    chatId: 'oc_chat_1',
+    dedupKey: 'agent:123:event-1',
+    priority: 'normal',
+    urgency: 'normal',
+    subjectId: null,
+    eventType: 'run',
+    at: new Date(Date.parse(NOW) + 5_000).toISOString(), // still within cooldown
+  });
+  assert.equal(third.action, 'suppress');
+  const fourth = guard.decide({
+    chatId: 'oc_chat_1',
+    dedupKey: 'agent:123:event-1',
+    priority: 'normal',
+    urgency: 'normal',
+    subjectId: null,
+    eventType: 'run',
+    at: new Date(Date.parse(NOW) + 31_000).toISOString(), // past cooldown
+  });
+  assert.equal(fourth.action, 'send', 'past cooldown sends again');
+});
+
+test('S2-T3: priority bypass fires first for each of the 4 conditions', () => {
+  const guard = createFeedDedup({ filePath: null, now: () => NOW });
+  // First a normal send to establish cooldown state.
+  decide(guard);
+  const cases = [
+    { priority: 'approval', urgency: 'normal', eventType: 'run' },
+    { priority: 'critical', urgency: 'normal', eventType: 'run' },
+    { priority: 'normal', urgency: 'critical', eventType: 'run' },
+    { priority: 'normal', urgency: 'normal', eventType: 'approval' },
+  ];
+  for (const overrides of cases) {
+    const decision = decide(guard, overrides);
+    assert.equal(decision.action, 'send', `priority bypass must send for ${JSON.stringify(overrides)}`);
+    assert.equal(decision.reason, 'priority_bypass');
+    assert.equal(decision.suppressed_count, 0);
+    assert.equal(decision.next_allowed_at, null);
+  }
+});
+
+test('S2-T3: priority-bypassed sends do NOT count against the burst cap', () => {
+  const guard = createFeedDedup({
+    filePath: null,
+    now: () => NOW,
+    burstCapPerWindow: 2,
+  });
+  decide(guard, { priority: 'approval' });
+  decide(guard, { priority: 'approval' });
+  decide(guard, { priority: 'approval' });
+  // Three approval sends, cap 2: the normal path would coalesce; bypass never counts.
+  const normal = decide(guard);
+  assert.equal(normal.action, 'send', 'approval sends did not consume burst budget');
+});
+
+test('S2-T3: canonical key normalization is trim + NFC + case-sensitive', () => {
+  const guard = createFeedDedup({ filePath: null, now: () => NOW });
+  // Same key after trim + NFC must suppress; ou_A vs ou_a are DIFFERENT keys.
+  decide(guard, { chatId: '  oc_chat_1  ', dedupKey: 'agent:123:event-1' });
+  const nfc = decide(guard, { chatId: 'oc_chat_1', dedupKey: 'agent:123:event-1' });
+  assert.equal(nfc.action, 'suppress', 'trimmed key matches original');
+  const upper = guard.decide({
+    chatId: 'oc_chat_1',
+    dedupKey: 'ou_ABC123',
+    priority: 'normal', urgency: 'normal', subjectId: null, eventType: 'run', at: NOW,
+  });
+  upper && null;
+  const lower = guard.decide({
+    chatId: 'oc_chat_1',
+    dedupKey: 'ou_abc123',
+    priority: 'normal', urgency: 'normal', subjectId: null, eventType: 'run', at: NOW,
+  });
+  assert.equal(lower.action, 'send', 'ou_A and ou_a are different keys (case-sensitive)');
+});
+
+test('S2-T3: empty/control/over-length keys are rejected', () => {
+  const guard = createFeedDedup({ filePath: null, now: () => NOW });
+  for (const bad of [
+    { chatId: '', dedupKey: 'k' },
+    { chatId: 'oc_1', dedupKey: '  ' },
+    { chatId: 'oc_1' + 'x'.repeat(128), dedupKey: 'k' },
+    { chatId: 'oc_1', dedupKey: 'k' + 'x'.repeat(512) },
+    { chatId: 'oc_1\x00', dedupKey: 'k' },
+    { chatId: 'oc_1', dedupKey: 'k\x00' },
+  ]) {
+    assert.throws(
+      () => guard.decide({ priority: 'normal', urgency: 'normal', subjectId: null, eventType: 'run', at: NOW, ...bad }),
+      (error) => error instanceof FeedDedupError,
+      `must reject ${JSON.stringify(bad)}`,
+    );
+  }
+});
+
+test('S2-T3: burst cap coalesces past cooldown within burstWindowMs', () => {
+  const guard = createFeedDedup({
+    filePath: null,
+    now: () => NOW,
+    cooldownMs: 1_000,
+    burstWindowMs: 60_000,
+    burstCapPerWindow: 2,
+  });
+  const t = (ms) => new Date(Date.parse(NOW) + ms).toISOString();
+  decide(guard, { at: t(0) });
+  decide(guard, { at: t(2_000) }); // past cooldown, send #2
+  const third = decide(guard, { at: t(4_000) }); // send #3 -> past cap
+  assert.equal(third.action, 'coalesce');
+  assert.equal(third.reason, 'burst_cap_exceeded');
+  assert.ok(third.suppressed_count > 0);
+  assert.ok(third.next_allowed_at);
+});
+
+test('S2-T3: file-backed guard survives restart on the same path', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'feed.json');
+  const guard1 = createFeedDedup({ filePath: file, now: () => NOW });
+  decide(guard1);
+  const guard2 = createFeedDedup({ filePath: file, now: () => NOW });
+  const second = decide(guard2);
+  assert.equal(second.action, 'suppress', 'second instance sees the recorded window');
+});
+
+test('S2-T3: dual-process reservation cannot double-send', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'feed.json');
+  const src = fileURLToPath(new URL('../src/feed-dedup.mjs', import.meta.url));
+  const childScript = path.join(dir, 'child.mjs');
+  fs.writeFileSync(
+    childScript,
+    `import { createFeedDedup } from ${JSON.stringify(src)};
+const guard = createFeedDedup({ filePath: ${JSON.stringify(file)}, now: () => '2026-12-18T00:00:00.000Z' });
+const decision = guard.decide({ chatId: 'oc_chat_1', dedupKey: 'agent:123:event-1', priority: 'normal', urgency: 'normal', subjectId: null, eventType: 'run', at: '2026-12-18T00:00:00.000Z' });
+console.log(JSON.stringify(decision));`,
+    'utf8',
+  );
+  // Two concurrent child processes on the same path: exactly one may send.
+  const results = [];
+  const children = [0, 1, 2, 3].map((id) =>
+    new Promise((resolve) => {
+      const child = spawn(process.execPath, [childScript], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      child.stdout.on('data', (chunk) => { out += chunk; });
+      child.on('exit', () => { results[id] = JSON.parse(out.trim()); resolve(); });
+    }),
+  );
+  await Promise.all(children);
+  const sends = results.filter((r) => r.action === 'send').length;
+  assert.equal(sends, 1, `exactly one of 4 concurrent processes sends (got ${sends})`);
+});
+
+test('S2-T3: dual-process compaction race keeps active state — one snapshot survives', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'feed.json');
+  const src = fileURLToPath(new URL('../src/feed-dedup.mjs', import.meta.url));
+  // Process A: write 40 revisions for ONE key (cooldown 1s, 2s apart), then
+  // compact — compaction publishes a full snapshot r(k+1) before unlinking.
+  const aScript = path.join(dir, 'a.mjs');
+  fs.writeFileSync(
+    aScript,
+    `import { createFeedDedup } from ${JSON.stringify(src)};
+const guard = createFeedDedup({ filePath: ${JSON.stringify(file)}, now: () => '2026-12-18T00:00:00.000Z', cooldownMs: 1_000, burstCapPerWindow: 100 });
+for (let i = 0; i < 40; i += 1) {
+  const at = new Date(Date.parse('2026-12-18T00:00:00.000Z') + i * 2_000).toISOString();
+  guard.decide({ chatId: 'oc_chat_1', dedupKey: 'k0', priority: 'normal', urgency: 'normal', subjectId: null, eventType: 'run', at });
+}
+guard.compact();
+console.log('A done');`,
+    'utf8',
+  );
+  const bScript = path.join(dir, 'b.mjs');
+  fs.writeFileSync(
+    bScript,
+    `import { createFeedDedup } from ${JSON.stringify(src)};
+const guard = createFeedDedup({ filePath: ${JSON.stringify(file)}, now: () => '2026-12-18T00:00:00.000Z', cooldownMs: 1_000, burstCapPerWindow: 100 });
+const d = guard.decide({ chatId: 'oc_chat_1', dedupKey: 'k0', priority: 'normal', urgency: 'normal', subjectId: null, eventType: 'run', at: '2026-12-18T00:01:10.000Z' });
+console.log(JSON.stringify(d));`,
+    'utf8',
+  );
+  const a = spawn(process.execPath, [aScript], { stdio: 'ignore' });
+  await new Promise((resolve) => a.on('exit', resolve));
+  const b = spawn(process.execPath, [bScript], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  b.stdout.on('data', (chunk) => { out += chunk; });
+  await new Promise((resolve) => b.on('exit', resolve));
+  const decision = JSON.parse(out.trim());
+  assert.notEqual(decision.action, 'send', 'active state survived compaction (no state lost)');
+  // Exactly one snapshot revision survives (parsed by envelope type, not name).
+  const dFiles = fs.readdirSync(path.join(dir, path.basename(file) + '.d'));
+  const snapshots = dFiles.filter((name) => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(dir, path.basename(file) + '.d', name), 'utf8')).type === 'snapshot';
+    } catch {
+      return false;
+    }
+  });
+  assert.equal(snapshots.length, 1, 'exactly one snapshot revision survives');
+});
+

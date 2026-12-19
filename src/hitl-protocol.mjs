@@ -53,6 +53,7 @@ const REQUEST_FIELDS = Object.freeze([
   'tables',
   'subject_id',
   'subject_revision',
+  'allowed_approvers',
 ]);
 
 const OPTION_FIELDS = Object.freeze([
@@ -68,6 +69,8 @@ const MAX_OPTIONS = 10;
 const MAX_APPROVAL_OPTIONS = 4;
 const MAX_IMAGES = 5;
 const MAX_TABLES = 3;
+const MAX_ALLOWED_APPROVERS = 32;
+const OPEN_ID_RE = /^ou_[A-Za-z0-9_-]{6,64}$/;
 
 const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const ISO_8601_RE =
@@ -467,6 +470,76 @@ function normalizeSubjectField(errors, value, path, max) {
 }
 
 /**
+ * Validate and normalize the optional card-level `allowed_approvers`
+ * allowlist (REQ-RA-008). Omitted/`undefined` means open-chat approval (no
+ * field on the normalized request); an explicit `[]` is rejected
+ * fail-closed; items are trimmed, deduplicated, order of first occurrence
+ * preserved, bounded to MAX_ALLOWED_APPROVERS, each matching
+ * `^ou_[A-Za-z0-9_-]{6,64}$` and control-char free.
+ *
+ * @param {object[]} errors
+ * @param {unknown} value
+ * @returns {string[] | undefined} normalized array, or undefined when absent
+ */
+function normalizeAllowedApprovers(errors, value) {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) {
+    errors.push(issue('INVALID_TYPE', '$.allowed_approvers', 'must be an array'));
+    return undefined;
+  }
+  if (value.length === 0) {
+    errors.push(
+      issue(
+        'INVALID_REQUEST',
+        '$.allowed_approvers',
+        'must not be empty; omit the field to allow open-chat approval',
+      ),
+    );
+    return undefined;
+  }
+  if (value.length > MAX_ALLOWED_APPROVERS) {
+    errors.push(
+      issue(
+        'INVALID_LENGTH',
+        '$.allowed_approvers',
+        `must contain at most ${MAX_ALLOWED_APPROVERS} open ids`,
+      ),
+    );
+  }
+  const normalized = [];
+  const seen = new Set();
+  for (let index = 0; index < value.length; index += 1) {
+    const path = `$.allowed_approvers[${index}]`;
+    if (!Object.prototype.hasOwnProperty.call(value, index)) {
+      errors.push(
+        issue('SPARSE_ARRAY', path, 'sparse array holes are not allowed'),
+      );
+      continue;
+    }
+    const item = value[index];
+    if (typeof item !== 'string') {
+      errors.push(issue('INVALID_TYPE', path, 'must be a string'));
+      continue;
+    }
+    const trimmed = item.trim();
+    if (!OPEN_ID_RE.test(trimmed) || CONTROL_CHAR_RE.test(trimmed)) {
+      errors.push(
+        issue(
+          'INVALID_CONTENT',
+          path,
+          'must be a Feishu open_id matching ^ou_[A-Za-z0-9_-]{6,64}$',
+        ),
+      );
+      continue;
+    }
+    if (seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    normalized.push(trimmed);
+  }
+  return normalized;
+}
+
+/**
  * Validate and normalize one DecisionRequest.
  *
  * Approval requests may omit `options` (defaults to approve/reject); every
@@ -612,6 +685,8 @@ export function validateDecisionRequest(input) {
     LIMITS.subjectRevision,
   );
 
+  const allowedApprovers = normalizeAllowedApprovers(errors, input.allowed_approvers);
+
   if (errors.length > 0) {
     errors.sort(
       (left, right) =>
@@ -641,6 +716,9 @@ export function validateDecisionRequest(input) {
   if (subjectId !== undefined) request.subject_id = subjectId;
   if (subjectRevision !== undefined) {
     request.subject_revision = subjectRevision;
+  }
+  if (allowedApprovers !== undefined) {
+    request.allowed_approvers = allowedApprovers;
   }
 
   return { ok: true, errors: [], request };

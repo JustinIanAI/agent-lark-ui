@@ -28,6 +28,11 @@ import {
 import { renderDecisionCard } from './hitl-card.mjs';
 import { validateDecisionRequest } from './hitl-protocol.mjs';
 import {
+  computeDecisionMetrics,
+  createAuditLog,
+  reconcileFromStore,
+} from './audit-metrics.mjs';
+import {
   redactSensitiveText,
   scrubConfiguredSecrets,
 } from './hitl-store.mjs';
@@ -151,6 +156,22 @@ const SEND_DECISION_CARD_SCHEMA = Object.freeze({
       description:
         'Optional HitlRequestStore file path for live sends (defaults to .runtime/hitl-requests.json).',
     },
+    // v0.8.0 Slice 2 (REQ-RA-011): ONE additive optional top-level property.
+    // Attached orthogonally post-compilation; the 8 frozen template schemas
+    // are untouched.
+    allowed_approvers: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 32,
+      description:
+        'Optional open_id allowlist (ou_..., 6-64 chars each). Only listed users may act on the card; omitted means open-chat approval. Attached post-compilation; per-request, never inherited by superseding cards.',
+      items: {
+        type: 'string',
+        minLength: 8,
+        maxLength: 64,
+        pattern: '^ou_[A-Za-z0-9_-]{2,58}$',
+      },
+    },
   },
   oneOf: [{ required: ['input'] }, { required: ['request'] }],
 });
@@ -261,6 +282,34 @@ const DECISION_STATUS_SCHEMA = Object.freeze({
   },
 });
 
+// v0.8.0 Slice 2 (REQ-RA-013): read-only decision metrics surface.
+const DECISION_METRICS_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    store_path: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 1024,
+      description:
+        'Optional HitlRequestStore file path (defaults to .runtime/hitl-requests.json).',
+    },
+    since: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 64,
+      description:
+        'Optional ISO timestamp lower bound: only audit events with event_ts >= since are counted.',
+    },
+    reconcile: {
+      type: 'boolean',
+      default: false,
+      description:
+        'When true, backfill missing terminal events from the store first (writes to the audit log only when reconciliation actually backfills).',
+    },
+  },
+});
+
 export const MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'list_decision_templates',
@@ -327,6 +376,12 @@ export const MCP_TOOLS = Object.freeze([
     description:
       'Pure-read status of one decision request (status, decision_resolved, resolution, execution receipt). Never writes to disk, loads credentials or calls Feishu.',
     inputSchema: DECISION_STATUS_SCHEMA,
+  }),
+  Object.freeze({
+    name: 'get_decision_metrics',
+    description:
+      'Read-only decision metrics (counts_by_state, closed_loop_rate, latency percentiles, outbox backlog, unauthorized_attempts) computed from the audit log. Never loads credentials or calls Feishu; reconcile:true backfills missing terminal events first.',
+    inputSchema: DECISION_METRICS_SCHEMA,
   }),
 ]);
 
@@ -887,6 +942,46 @@ export function createMcpServer(options = {}) {
     const templateName = args.template;
     const payload = hasOwnInput(args) ? args.input : args.request;
 
+    // v0.8.0 Slice 2 (REQ-RA-011): orthogonal allowed_approvers attach —
+    // validated with REQ-RA-008 rules and attached onto the compiled request
+    // BEFORE rendering/persistence (template branch) and before the raw
+    // branch validation result is used.
+    const rawAllowedApprovers = args.allowed_approvers;
+    if (
+      rawAllowedApprovers !== undefined &&
+      rawAllowedApprovers !== null
+    ) {
+      if (!Array.isArray(rawAllowedApprovers)) {
+        return invalidToolArguments('send_decision_card', [
+          { path: 'arguments.allowed_approvers', why: 'must be an array of open_ids' },
+        ]);
+      }
+      if (rawAllowedApprovers.length === 0) {
+        return invalidToolArguments('send_decision_card', [
+          { path: 'arguments.allowed_approvers', why: 'must be a non-empty array' },
+        ]);
+      }
+      if (rawAllowedApprovers.length > 32) {
+        return invalidToolArguments('send_decision_card', [
+          { path: 'arguments.allowed_approvers', why: 'supports at most 32 open_ids' },
+        ]);
+      }
+      for (const entry of rawAllowedApprovers) {
+        if (
+          typeof entry !== 'string' ||
+          !/^ou_[A-Za-z0-9_-]{6,64}$/.test(entry.trim()) ||
+          entry.trim() === ''
+        ) {
+          return invalidToolArguments('send_decision_card', [
+            {
+              path: 'arguments.allowed_approvers',
+              why: 'entries must match ^ou_[A-Za-z0-9_-]{6,64}$',
+            },
+          ]);
+        }
+      }
+    }
+
     let compiled;
     if (templateName !== undefined) {
       const secrets = activeSecrets();
@@ -1037,6 +1132,26 @@ export function createMcpServer(options = {}) {
     }
 
     const templateField = templateName ?? null;
+    // v0.8.0 Slice 2 (REQ-RA-011): attach the orthogonal allowlist onto the
+    // compiled request BEFORE the dry-run preview so previews carry it too.
+    // Reassign (never mutate): compiled objects are frozen envelopes.
+    if (
+      rawAllowedApprovers !== undefined &&
+      rawAllowedApprovers !== null &&
+      compiled.request
+    ) {
+      compiled = {
+        ...compiled,
+        request: {
+          ...compiled.request,
+          allowed_approvers: [
+            ...new Set(
+              rawAllowedApprovers.map((entry) => entry.trim()),
+            ),
+          ],
+        },
+      };
+    }
     if (args.dry_run === true) {
       const preview = {
         ok: true,
@@ -1069,7 +1184,6 @@ export function createMcpServer(options = {}) {
         },
       ]);
     }
-
     const baseSecrets = activeSecrets();
     let config;
     try {
@@ -1154,6 +1268,15 @@ export function createMcpServer(options = {}) {
       args.store_path ??
       serverOptions.storePath ??
       DEFAULT_STORE_PATH;
+    // REQ-RA-011: attach the orthogonal allowlist onto the compiled request
+    // (deduped, trimmed) before the channel send — the channel persists the
+    // request it is handed, so the attached field lands in HitlRequestStore.
+    if (rawAllowedApprovers !== undefined && rawAllowedApprovers !== null) {
+      outboundRequest = {
+        ...outboundRequest,
+        allowed_approvers: [...new Set(rawAllowedApprovers.map((entry) => entry.trim()))],
+      };
+    }
     try {
       const result = await channel.sendDecisionCard({
         request: outboundRequest,
@@ -1501,6 +1624,112 @@ export function createMcpServer(options = {}) {
     }
   };
 
+  const runMetricsTool = async (args) => {
+    // Resolve the audit path like the CLI: env > config; absent means
+    // metrics over an empty event set (never writes anything, never
+    // loads credentials).
+    const storePath = path.resolve(
+      args.store_path ?? serverOptions.storePath ?? DEFAULT_STORE_PATH,
+    );
+    let config = null;
+    try {
+      config =
+        configuredConfig ??
+        loadConfig({
+          env,
+          envFile: serverOptions.envFile,
+          requireWebhook: false,
+        });
+    } catch {
+      config = null;
+    }
+    const env_ = env ?? {};
+    const auditPath =
+      typeof env_.AGENT_LARK_AUDIT_PATH === 'string' &&
+      env_.AGENT_LARK_AUDIT_PATH.trim() !== ''
+        ? env_.AGENT_LARK_AUDIT_PATH
+        : config?.auditPath ?? null;
+    const secrets = activeSecrets();
+    const scrubber = (text) => scrubText(text, secrets);
+    let auditLog = null;
+    try {
+      auditLog = auditPath
+        ? createAuditLog({
+            filePath: auditPath,
+            scrubber,
+            now: clock,
+          })
+        : null;
+    } catch {
+      return {
+        ok: false,
+        code: 'AUDIT_ERROR',
+        tool: 'get_decision_metrics',
+        message: 'audit log unavailable',
+      };
+    }
+    try {
+      let events = [];
+      let corruptLinesSkipped = 0;
+      if (auditLog) {
+        const stats = auditLog.readEventsWithStats();
+        events = stats.events;
+        corruptLinesSkipped = stats.corrupt_lines_skipped;
+      }
+      if (args.reconcile === true && auditLog) {
+        const { HitlRequestStore } = await import('./hitl-store.mjs');
+        const hitlStore = new HitlRequestStore({
+          filePath: storePath,
+          now: clock,
+        });
+        const { backfilled } = reconcileFromStore({
+          store: hitlStore,
+          auditLog,
+          now: clock,
+        });
+        const stats = auditLog.readEventsWithStats();
+        events = stats.events;
+        corruptLinesSkipped = stats.corrupt_lines_skipped;
+      }
+      const sinceMs =
+        typeof args.since === 'string' && args.since !== ''
+          ? Date.parse(args.since)
+          : null;
+      if (sinceMs !== null && !Number.isFinite(sinceMs)) {
+        return invalidToolArguments('get_decision_metrics', [
+          {
+            path: 'arguments.since',
+            why: 'must be a parseable ISO timestamp',
+          },
+        ]);
+      }
+      if (sinceMs !== null) {
+        events = events.filter(
+          (event) =>
+            event &&
+            typeof event === 'object' &&
+            typeof event.event_ts === 'string' &&
+            Date.parse(event.event_ts) >= sinceMs,
+        );
+      }
+      const metrics = computeDecisionMetrics({
+        events,
+        corruptLinesSkipped,
+      });
+      return { tool: 'get_decision_metrics', ...metrics };
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'STORE_ERROR',
+        tool: 'get_decision_metrics',
+        message: scrubText(
+          error?.message ?? 'decision metrics failed',
+          secrets,
+        ).split(/\r?\n/)[0],
+      };
+    }
+  };
+
   const toolHandlers = {
     list_decision_templates: async () => listTemplatesPayload(),
     get_decision_template_schema: async (args) => getTemplateSchema(args),
@@ -1515,6 +1744,7 @@ export function createMcpServer(options = {}) {
     mark_decision_failed: async (args) =>
       runExecutionTool('mark_decision_failed', 'fail', args),
     get_decision_status: async (args) => runStatusTool(args),
+    get_decision_metrics: async (args) => runMetricsTool(args),
   };
 
   const rawHandleMessage = async (message) => {

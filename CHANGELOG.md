@@ -5,7 +5,24 @@ leads with **Why** the change exists and **What** changed for users.
 
 ## Unreleased
 
-### Reliability audit & governance (v0.8.0, Slice 1)
+## [0.8.0] — 2026-12-19
+
+**Why v0.8.0 exists.** Every Feishu delivery previously lived or died inside
+one call: a webhook forward that threw lost the payload, a card patch without
+a retry could leave a decision stuck half-patched, and there was no durable
+record of what the loop actually did. At the same time, some decisions must be
+decidable by exactly one named human (not anyone in the chat), and noisy
+non-priority notifications can flood a chat. `v0.8.0` makes the agent–human
+loop durable and measurable — a persistent lock-free outbox compensation queue
+with a structured decision audit trail and metrics, a fail-closed card-level
+approver allowlist, and a deterministic feed dedup/coalescing guard — while
+keeping every feature strictly opt-in so unconfigured behavior stays
+byte-for-byte identical to `v0.7.1`. The release-prep change itself touches
+only version metadata, release documentation, and the spec capsule archive; no
+runtime behavior, store logic, template logic, or card rendering logic is
+changed.
+
+### Reliability audit & governance (Slice 1)
 
 **Why.** Every Feishu delivery previously lived or died inside one call: a
 webhook forward that threw lost the payload, a card patch without a retry

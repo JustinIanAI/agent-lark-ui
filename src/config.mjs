@@ -426,6 +426,15 @@ export function loadConfig({
     hitlStoreRaw || path.join(packageRoot, '.runtime', 'hitl-requests.json'),
   );
 
+  // Optional outbox/audit persistence (v0.8.0 Slice 1): strictly opt-in.
+  // Unset keys mean null — zero new disk files are created anywhere.
+  const outboxRaw = getAny(['AGENT_OUTBOX_PATH', 'FEISHU_OUTBOX_PATH']).trim();
+  const outboxPath = outboxRaw ? path.resolve(outboxRaw) : null;
+
+  const auditRaw =
+    getAny(['AGENT_LARK_AUDIT_PATH', 'FEISHU_AUDIT_PATH']).trim();
+  const auditPath = auditRaw ? path.resolve(auditRaw) : null;
+
   const targetLabel = raw('AGENT_TARGET_LABEL').trim() || 'Agent';
 
   // --- Bidirectional image/media channel -----------------------------------
@@ -483,6 +492,8 @@ export function loadConfig({
     mediaUploadMaxBytes,
     mediaTtlMs,
     mediaMaxFiles,
+    outboxPath,
+    auditPath,
   });
 }
 
@@ -510,5 +521,7 @@ export function describeConfig(config) {
     media_max_bytes: config.mediaMaxBytes ?? null,
     media_ttl_ms: config.mediaTtlMs ?? null,
     media_max_files: config.mediaMaxFiles ?? null,
+    outbox_store: config.outboxPath ?? '(disabled)',
+    audit_log: config.auditPath ?? '(disabled)',
   };
 }

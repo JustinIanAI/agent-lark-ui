@@ -15,6 +15,7 @@
  * custom keys such as `status` are never serialized back to Feishu.
  */
 
+import { createHash } from 'node:crypto';
 import {
   parseActionValue,
   PROTOCOL_VERSION,
@@ -217,6 +218,9 @@ function processingResponse(request, processing, content) {
  * @param {(args: {messageId: string, card: object}) => Promise<unknown>} [params.patchCard]
  * @param {object} [params.logger]
  * @param {() => string} [params.now]
+ * @param {number} [params.processingLeaseMs]
+ * @param {object} [params.outboxStore] v0.8.0 outbox injectable (null = disabled)
+ * @param {object} [params.auditLog] v0.8.0 audit log injectable (null = disabled)
  */
 export function createCardActionHandler({
   config,
@@ -227,6 +231,8 @@ export function createCardActionHandler({
   logger,
   now = () => new Date().toISOString(),
   processingLeaseMs = DEFAULT_PROCESSING_LEASE_MS,
+  outboxStore = null,
+  auditLog = null,
 }) {
   if (
     typeof processingLeaseMs !== 'number' ||
@@ -238,6 +244,34 @@ export function createCardActionHandler({
   }
   const pending = new Set();
   let idleWaiters = [];
+
+  /**
+   * v0.8.0: best-effort audit append for terminal-state responses. Records
+   * the locked audit event shape when an audit log is configured; the raw
+   * open_id is passed as `actor_open_id` and hashed/masked inside the log.
+   */
+  const auditTerminal = (record, event, outcome) => {
+    if (!auditLog || typeof auditLog.record !== 'function') return;
+    try {
+      auditLog.record({
+        event,
+        event_ts: now(),
+        request_id: record?.request?.request_id ?? record?.request_id ?? null,
+        subject_id: record?.request?.subject_id ?? null,
+        execution_id: record?.execution?.execution_id ?? null,
+        created_at: record?.request?.created_at ?? record?.created_at ?? null,
+        resolved_at: record?.resolution?.resolved_at ?? null,
+        reported_at: record?.execution?.reported_at ?? null,
+        outcome,
+        actor_open_id: record?.resolution?.operator_id ?? null,
+        kind: record?.request?.kind ?? null,
+        choice_id: record?.resolution?.choice_id ?? null,
+        data: {},
+      });
+    } catch {
+      // audit is best-effort; never break the callback response
+    }
+  };
 
   const settle = (task) => {
     pending.delete(task);
@@ -257,7 +291,20 @@ export function createCardActionHandler({
     return task;
   };
 
-  const safePatch = async (messageId, card) => {
+  /**
+   * B5: safePatch enqueues card_patch compensation with the REAL request id,
+   * REAL target state and a deterministic canonical card content hash as
+   * card_revision (never Date.now()).
+   */
+  const cardRevisionOf = (card) => {
+    try {
+      return createHash('sha256').update(JSON.stringify(card)).digest('hex').slice(0, 16);
+    } catch {
+      return `rev-${String(Date.now())}`;
+    }
+  };
+
+  const safePatch = async (messageId, card, requestId = null, targetState = 'resolved') => {
     if (typeof patchCard !== 'function' || !messageId) return;
     try {
       await patchCard({ messageId, card });
@@ -266,6 +313,24 @@ export function createCardActionHandler({
         message_id: messageId,
         error,
       });
+      // v0.8.0: enqueue the failed card patch into the outbox so a later
+      // drain can retry it. Best-effort — never breaks the callback response.
+      if (outboxStore && typeof outboxStore.enqueueUnique === 'function') {
+        try {
+          outboxStore.enqueueUnique('card_patch', {
+            request_id: requestId ?? card?.request_id ?? null,
+            message_id: messageId,
+            target_state: targetState,
+            card_revision: cardRevisionOf(card),
+            payload: { messageId, card, targetState, cardRevision: cardRevisionOf(card) },
+          });
+        } catch (enqueueError) {
+          logger?.warn?.('Failed to enqueue card_patch into outbox', {
+            message_id: messageId,
+            error: enqueueError?.message ?? String(enqueueError),
+          });
+        }
+      }
     }
   };
 
@@ -311,12 +376,30 @@ export function createCardActionHandler({
           rollback: rolled.ok ? 'pending' : rolled.reason,
         },
       );
+      // v0.8.0: enqueue the failed webhook payload into the outbox so a
+      // later drain can retry it. Best-effort — never breaks the callback.
+      if (outboxStore && typeof outboxStore.enqueueUnique === 'function') {
+        try {
+          outboxStore.enqueueUnique('webhook', {
+            request_id: payload?.request_id ?? request.request_id,
+            execution_id: null,
+            payload,
+          });
+        } catch (error) {
+          logger?.warn?.('Failed to enqueue webhook delivery error into outbox', {
+            request_id: request.request_id,
+            error: error?.message ?? String(error),
+          });
+        }
+      }
       if (rolled.ok) {
         await safePatch(
           messageId,
           renderDecisionCard(request, {
             notice: `⚠️ 投递 ${targetLabel} 失败，请点击重试`,
           }),
+          request.request_id,
+          'retry',
         );
       }
       return;
@@ -336,6 +419,8 @@ export function createCardActionHandler({
         await safePatch(
           messageId,
           renderResolvedDecisionCard(record.request, record.resolution),
+          record.request?.request_id ?? request.request_id,
+          'resolved',
         );
       } else if (record?.status === 'expired') {
         await safePatch(
@@ -344,6 +429,8 @@ export function createCardActionHandler({
             reason: record.expired_reason,
             at: resolution.resolved_at,
           }),
+          record.request?.request_id ?? request.request_id,
+          'expired',
         );
       } else if (record?.status === 'invalidated') {
         await safePatch(
@@ -353,6 +440,8 @@ export function createCardActionHandler({
             superseded_by: record.superseded_by,
             at: record.invalidated_at,
           }),
+          record.request?.request_id ?? request.request_id,
+          'invalidated',
         );
       } else if (record?.status === 'cancelled') {
         await safePatch(
@@ -361,6 +450,8 @@ export function createCardActionHandler({
             reason: record.cancelled_reason,
             at: record.cancelled_at,
           }),
+          record.request?.request_id ?? request.request_id,
+          'cancelled',
         );
       } else if (record?.status === 'applied') {
         await safePatch(
@@ -369,6 +460,8 @@ export function createCardActionHandler({
             record.request,
             receiptInfoForRecord(record, resolution.resolved_at),
           ),
+          record.request?.request_id ?? request.request_id,
+          'applied',
         );
       } else if (record?.status === 'failed') {
         await safePatch(
@@ -377,6 +470,8 @@ export function createCardActionHandler({
             record.request,
             receiptInfoForRecord(record, resolution.resolved_at),
           ),
+          record.request?.request_id ?? request.request_id,
+          'failed',
         );
       }
       return;
@@ -388,9 +483,38 @@ export function createCardActionHandler({
       operator_open_id: resolution.operator_id,
       event_id: resolution.event_id,
     });
+    // v0.8.0: audit `decision_resolved` when an audit log is configured.
+    // B4: use the persisted store record's created_at (never null when the
+    // store record carries one).
+    if (auditLog && typeof auditLog.record === 'function') {
+      try {
+        const persisted = hitlStore.get(request.request_id);
+        auditLog.record({
+          event: 'decision_resolved',
+          event_ts: now(),
+          request_id: request.request_id,
+          subject_id: request.subject_id ?? null,
+          execution_id: null,
+          created_at: persisted?.created_at ?? request.created_at ?? null,
+          resolved_at: resolution.resolved_at,
+          reported_at: null,
+          outcome: 'resolved',
+          actor_open_id: resolution.operator_id ?? null,
+          kind: request.kind ?? null,
+          choice_id: resolution.choice_id ?? null,
+          data: {},
+        });
+      } catch (error) {
+        logger?.warn?.('Failed to record decision_resolved audit event', {
+          request_id: request.request_id,
+          error: error?.message ?? String(error),
+        });
+      }
+    }
     await safePatch(
       messageId,
       renderResolvedDecisionCard(request, resolution),
+      request.request_id,
     );
   };
 
@@ -455,9 +579,11 @@ export function createCardActionHandler({
     // card before dedupe registration so repeated clicks never pollute the
     // dedupe cache, write to the store or forward a webhook.
     if (record.status === 'applied') {
+      auditTerminal(record, 'decision_applied', 'applied');
       return appliedResponse(record, '该决策已执行', now());
     }
     if (record.status === 'failed') {
+      auditTerminal(record, 'decision_failed', 'failed');
       return failedResponse(record, '该决策执行失败', now());
     }
 
@@ -470,9 +596,11 @@ export function createCardActionHandler({
     }
 
     if (record.status === 'resolved') {
+      auditTerminal(record, 'decision_resolved', 'resolved');
       return resolvedResponse(record, '该决策已处理');
     }
     if (record.status === 'invalidated') {
+      auditTerminal(record, 'decision_invalidated', 'invalidated');
       return invalidatedResponse(
         record,
         '该决策已失效（对象版本已更新）',
@@ -480,6 +608,7 @@ export function createCardActionHandler({
       );
     }
     if (record.status === 'cancelled') {
+      auditTerminal(record, 'decision_cancelled', 'cancelled');
       return cancelledResponse(record, '该决策已取消', now());
     }
     const storedRevision =
@@ -509,6 +638,7 @@ export function createCardActionHandler({
         const marked = hitlStore.markExpired(recordId, '该决策已超过有效期');
         if (marked.record) current = marked.record;
       }
+      auditTerminal(current, 'decision_expired', 'expired');
       return expiredResponse(current, '该决策已处理或已失效', now());
     }
     if (record.status === 'processing') {

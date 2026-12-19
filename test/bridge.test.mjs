@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import {
   createIncomingHandler,
@@ -494,6 +497,119 @@ test('startBridge wires the domestic WSClient to im.message.receive_v1', async (
   assert.equal(typeof instances.ws.dispatcher.handlers['im.message.receive_v1'], 'function');
   assert.equal(bridge.client.options.appId, 'cli_test');
   assert.equal(bridge.client.options.domain, 0);
+});
+
+test('startBridge constructs nothing extra when outboxPath/auditPath unset (backward compat)', async () => {
+  const instances = {};
+
+  class FakeClient {
+    constructor(options) {
+      this.options = options;
+      this.im = {
+        messageReaction: { create: async () => ({ code: 0 }) },
+        message: { patch: async () => ({ code: 0 }) },
+      };
+    }
+  }
+  class FakeEventDispatcher {
+    constructor(options) { this.options = options; }
+    register(handlers) { this.handlers = handlers; return this; }
+  }
+  class FakeWSClient {
+    constructor(options) { this.options = options; instances.ws = this; }
+    async start({ eventDispatcher }) { this.dispatcher = eventDispatcher; this.started = true; }
+  }
+  const sdk = {
+    Client: FakeClient,
+    EventDispatcher: FakeEventDispatcher,
+    WSClient: FakeWSClient,
+    Domain: { Feishu: 0 },
+    LoggerLevel: { fatal: 0, error: 1, warn: 2, info: 3, debug: 4, trace: 5 },
+  };
+  const { logger } = captureLogger();
+
+  const bridge = await startBridge({
+    config: makeConfig({
+      allowedSenderOpenIds: ['ou_user'],
+      hitlStorePath: null,
+      outboxPath: null,
+      auditPath: null,
+    }),
+    logger,
+    sdk,
+    fetchImpl: makeFetch().fetchImpl,
+  });
+
+  assert.equal(bridge.outboxStore, null);
+  assert.equal(bridge.auditLog, null);
+});
+
+test('startBridge wires outboxStore + auditLog when config keys are set', async () => {
+  const instances = {};
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-outbox-'));
+
+  class FakeClient {
+    constructor(options) {
+      this.options = options;
+      this.im = {
+        messageReaction: { create: async () => ({ code: 0 }) },
+        message: { patch: async () => ({ code: 0 }) },
+      };
+    }
+  }
+  class FakeEventDispatcher {
+    constructor(options) { this.options = options; }
+    register(handlers) { this.handlers = handlers; return this; }
+  }
+  class FakeWSClient {
+    constructor(options) { this.options = options; instances.ws = this; }
+    async start({ eventDispatcher }) { this.dispatcher = eventDispatcher; this.started = true; }
+  }
+  const sdk = {
+    Client: FakeClient,
+    EventDispatcher: FakeEventDispatcher,
+    WSClient: FakeWSClient,
+    Domain: { Feishu: 0 },
+    LoggerLevel: { fatal: 0, error: 1, warn: 2, info: 3, debug: 4, trace: 5 },
+  };
+  const { logger } = captureLogger();
+
+  const outboxPath = path.join(tmp, 'outbox.json');
+  const auditPath = path.join(tmp, 'audit.jsonl');
+
+  const bridge = await startBridge({
+    config: makeConfig({
+      allowedSenderOpenIds: ['ou_user'],
+      hitlStorePath: null,
+      outboxPath,
+      auditPath,
+    }),
+    logger,
+    sdk,
+    fetchImpl: makeFetch().fetchImpl,
+  });
+
+  assert.ok(bridge.outboxStore, 'expected outboxStore to be constructed');
+  assert.ok(bridge.auditLog, 'expected auditLog to be constructed');
+  assert.equal(typeof bridge.outboxStore.status, 'function');
+  assert.equal(typeof bridge.auditLog.record, 'function');
+
+  // B3: configured secrets (webhook URL) are scrubbed from persisted payloads.
+  const entry = bridge.outboxStore.enqueueUnique('webhook', {
+    request_id: 'scrub_bridge',
+    execution_id: null,
+    payload: { note: `leaks ${WEBHOOK_URL} here` },
+  });
+  assert.ok(!JSON.stringify(entry.payload).includes('top-secret-token'));
+  const auditEvent = bridge.auditLog.record({
+    event: 'decision_resolved',
+    event_ts: '2026-12-18T00:00:00.000Z',
+    request_id: 'scrub_bridge_audit',
+    data: { note: `leaks ${WEBHOOK_URL} here` },
+  });
+  assert.ok(!JSON.stringify(auditEvent).includes('top-secret-token'));
+
+  fs.rmSync(tmp, { recursive: true, force: true });
 });
 
 test('startBridge registers card.action.trigger alongside im.message.receive_v1', async () => {

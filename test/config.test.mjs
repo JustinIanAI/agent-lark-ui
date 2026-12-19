@@ -621,3 +621,40 @@ test('S1-T5: outboxPath / auditPath are strictly opt-in and default to null', (t
   assert.equal(fileConfig.outboxPath, path.join(dir, 'file-outbox.json'));
   assert.equal(fileConfig.auditPath, path.join(dir, 'file-audit.jsonl'));
 });
+
+test('UX-003: merge_forward expansion bounds default to safe values and are configurable', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(dir, BASE_ENV);
+
+  const defaults = loadConfig({ env: {}, envFile });
+  assert.equal(defaults.mergeForwardMaxDepth, 3);
+  assert.equal(defaults.mergeForwardMaxMessages, 50);
+  assert.equal(defaults.mergeForwardMaxItemChars, 2000);
+  assert.equal(defaults.mergeForwardMaxTotalChars, 12_000);
+  assert.equal(describeConfig(defaults).merge_forward_depth, 3);
+  assert.equal(describeConfig(defaults).merge_forward_max_messages, 50);
+
+  const custom = loadConfig({
+    env: {
+      AGENT_MERGE_FORWARD_MAX_DEPTH: '2',
+      AGENT_MERGE_FORWARD_MAX_MESSAGES: '10',
+      AGENT_MERGE_FORWARD_MAX_ITEM_CHARS: '500',
+      AGENT_MERGE_FORWARD_MAX_TOTAL_CHARS: '4000',
+    },
+    envFile,
+  });
+  assert.equal(custom.mergeForwardMaxDepth, 2);
+  assert.equal(custom.mergeForwardMaxMessages, 10);
+  assert.equal(custom.mergeForwardMaxItemChars, 500);
+  assert.equal(custom.mergeForwardMaxTotalChars, 4000);
+
+  // Fail-closed: non-numeric values throw a ConfigError.
+  assert.throws(
+    () =>
+      loadConfig({
+        env: { AGENT_MERGE_FORWARD_MAX_DEPTH: 'deep' },
+        envFile,
+      }),
+    (error) => error instanceof ConfigError,
+  );
+});

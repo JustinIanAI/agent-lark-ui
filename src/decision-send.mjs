@@ -2482,13 +2482,6 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   // ALWAYS displays the 🔒 indicator.
   let dryRunRequest = request;
   let card = compiled?.card ?? renderDecisionCard(request);
-  if (
-    options.allowedApprovers &&
-    options.allowedApprovers.length > 0 &&
-    !options.dryRun === false
-  ) {
-    // attach for the preview path (live sends attach inside sendDecisionRequest)
-  }
   if (options.dryRun && options.allowedApprovers && options.allowedApprovers.length > 0) {
     dryRunRequest = {
       ...request,

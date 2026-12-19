@@ -512,6 +512,83 @@ test('BLOCK-2: persisted malformed allowed_approvers fails closed on click (zero
   assert.equal(store.get('req_malformed_1').status, 'pending', 'store unchanged');
 });
 
+test('BLOCK-2 (R2): persisted allowed_approvers: null fails closed BEFORE any mutation', async (t) => {
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'store.json');
+  const store = new HitlRequestStore({ filePath: storePath, now: () => '2026-12-18T00:00:00.000Z' });
+  // Persist an explicit `null` allowlist directly through the store (bypasses
+  // protocol normalization): step 2.5 must fail closed on ANY persisted
+  // allowed_approvers !== undefined — null included.
+  store.register(
+    {
+      request_id: 'req_null_approvers',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Null allowlist',
+      summary: 'Persisted null allowlist.',
+      allowed_approvers: null,
+    },
+    { message_id: 'om_null_1', chat_id: 'oc_null_chat' },
+  );
+  const recorded = [];
+  const auditLog = { record: (event) => recorded.push(event) };
+  const { logger } = captureLogger();
+  const forwarded = [];
+  const patched = [];
+  const dedupeKeys = new Set();
+  const handler = createCardActionHandler({
+    config: makeConfig({
+      allowedSenderOpenIds: ['ou_owner11', 'ou_stranger'],
+      allowedOpenIds: ['ou_owner11', 'ou_stranger'],
+    }),
+    dedupe: {
+      checkAndAddMany(keys) {
+        const present = keys.filter(Boolean);
+        if (present.some((key) => dedupeKeys.has(key))) return false;
+        present.forEach((key) => dedupeKeys.add(key));
+        return true;
+      },
+    },
+    hitlStore: store,
+    forwardToWebhook: async (payload) => {
+      forwarded.push(payload);
+      return { ok: true };
+    },
+    patchCard: async (args) => {
+      patched.push(args);
+    },
+    logger,
+    now: () => '2026-12-18T00:00:05.000Z',
+    auditLog,
+  });
+  const response = await handler({
+    schema: '2.0',
+    header: { event_id: 'evt_null_1', event_type: 'card.action.trigger', create_time: '1765809000000' },
+    event: {
+      operator: { open_id: 'ou_owner11' },
+      token: 'card-callback-token',
+      action: {
+        tag: 'button',
+        value: {
+          protocol: 'agent_hitl_v1',
+          request_id: 'req_null_approvers',
+          source_bot: 'router',
+          choice_id: 'approve',
+        },
+      },
+      context: { open_message_id: 'om_null_1', open_chat_id: 'oc_null_chat' },
+    },
+  });
+  assert.deepEqual(response, { toast: { type: 'warning', content: '仅指定审批人可操作此决策' } });
+  assert.equal(forwarded.length, 0, 'no webhook forward');
+  assert.equal(patched.length, 0, 'no card patch');
+  assert.equal(dedupeKeys.size, 0, 'dedupe cache untouched');
+  assert.equal(store.get('req_null_approvers').status, 'pending', 'card stays pending');
+  assert.equal(recorded.length, 1, 'exactly one unauthorized_attempt audit event');
+  assert.equal(recorded[0].event, 'unauthorized_attempt');
+  assert.equal(recorded[0].request_id, 'req_null_approvers');
+});
+
 
 // ---------------------------------------------------------------------------
 // BLOCK-3 (Codex R1): re-render card after orthogonal allowed_approvers attach

@@ -1432,7 +1432,7 @@ export async function deliverReply({
     } else if (auditPath) {
       // No auditLog object: lazily create one from the path (best-effort).
       try {
-        const { createAuditLog } = await import('./audit-log.mjs');
+        const { createAuditLog } = await import('./audit-metrics.mjs');
         const audit = createAuditLog({ filePath: auditPath });
         audit.record({
           event: 'feed_suppressed',

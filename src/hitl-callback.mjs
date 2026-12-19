@@ -617,13 +617,14 @@ export function createCardActionHandler({
     // store mutation, card patch, dedupe write or webhook dispatch — and
     // before the terminal-state reads below, so an unauthorized click on a
     // resolved card also fails closed instead of leaking the resolution.
-    // BLOCK-2 (Codex R1): ANY persisted value !== undefined — including
+    // BLOCK-2 (Codex R1/R2): ANY persisted value !== undefined — including
     // malformed `null` / `[]` / non-array / invalid entries — fails closed
     // immediately (zero writes, exactly one unauthorized_attempt audit event).
+    // A persisted `null` is NOT treated as omitted: only an absent field
+    // (undefined) means open-chat approval.
     const allowedApprovers = record?.request?.allowed_approvers;
     if (
       allowedApprovers !== undefined &&
-      allowedApprovers !== null &&
       (!Array.isArray(allowedApprovers) ||
         allowedApprovers.length === 0 ||
         allowedApprovers.some(

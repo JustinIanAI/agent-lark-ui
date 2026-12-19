@@ -669,6 +669,37 @@ test('S2-T4: deliverReply appends FEED_SUPPRESSED warning when feedDedup suppres
   assert.equal(suppressed[0].dedupKey, 'agent:1:event');
 });
 
+test('NB-1 (Codex R2): deliverReply({ auditPath }) records feed_suppressed via the lazy audit import', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-reply-audit-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const auditPath = path.join(dir, 'audit.jsonl');
+  const { client } = mockClient();
+  const feedDedup = {
+    decide: () => ({
+      action: 'suppress',
+      reason: 'cooldown_active',
+      suppressed_count: 1,
+      next_allowed_at: '2026-12-18T00:00:30.000Z',
+    }),
+  };
+  const result = await deliverReply({
+    client,
+    target: { type: 'chat', id: 'oc_chat_1' },
+    text: 'hello',
+    feedDedup,
+    chatId: 'oc_chat_1',
+    dedupKey: 'agent:1:event',
+    auditPath,
+  });
+  assert.equal(result.ok, true);
+  assert.equal((result.warnings ?? []).length, 1, 'FEED_SUPPRESSED warning surfaced');
+  const { createAuditLog } = await import('../src/audit-metrics.mjs');
+  const events = createAuditLog({ filePath: auditPath }).readEvents();
+  assert.equal(events.length, 1, 'feed_suppressed recorded via auditPath');
+  assert.equal(events[0].event, 'feed_suppressed');
+  assert.equal(events[0].outcome, 'suppress');
+});
+
 test('S2-T4: deliverReply appends FEED_COALESCED warning when feedDedup coalesces', async () => {
   const { client } = mockClient();
   const feedDedup = {

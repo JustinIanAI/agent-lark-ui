@@ -249,3 +249,69 @@ does not alter any verified file):
 | P1-1 TOML fail-closed predicate rejected unrelated sibling `[mcp_servers.<other>]` tables | Predicate narrowed everywhere to only decoded path exactly `['mcp_servers']` or equals/extending `['mcp_servers','agent-lark-ui']` (including quoted/dotted/inline equivalents and array-of-tables). Unrelated sibling declarations (`[mcp_servers.other]`, `[mcp_servers."other"]`, `[[mcp_servers.other]]`, dotted `mcp_servers.other.command = ...`) are explicitly preserved byte-for-byte, never block canonical EOF append, and remain untouched under `--dry-run`/`--force`. Added sibling-preservation cases to design §14.1, S1-T7, AC-09, and V10. Updated ADR-CLH-005, `02-design.md` §6.5/§14.1, REQ-CLH-005.3, AC-09, V10, `03-tasks.md` S1-T7, risk table. |
 | P2-1 `MISSING_ENV_FILE` exit-code inconsistency in `02-design.md` §6.7 | Error JSON/exit mapping now classifies `INVALID_CLIENT_CONFIG`, `MCP_SERVER_EXISTS`, and `IO_ERROR` as exit 1; `MISSING_ENV_FILE` and missing/invalid env-file path are exit 2 (JSON error object may accompany exit 2 for env-path errors, otherwise one-line stderr), matching §6.1/§6.2/REQ-005.5/S1-T7/ADR-013. |
 | P2-2 Unconditional `setup --dry-run` under exit 0 and residual "byte behavior" wording | ADR-CLH-013 exit 0 now lists a valid, conflict-free `setup --dry-run` preview, with exit 1 covering setup validation/conflict/IO including under `--dry-run` and exit 2 covering usage/env-path errors; contract risk table now scopes preserved default-bridge behavior (callback path/ordering/retry/rollback/outbox/forwarding/timers/requests/connected-log) and names the additive sanitized startup fields and non-local missing-webhook hint. Also cleaned the self-answered `?` phrasing in design §5.2 item 5 and §6.2 item 1. |
+
+## 11. Slice B1 implementation verification
+
+- **Branch:** `feat/v1-wave2-slice-b1-cli-onboarding`
+- **Base:** `origin/main` at `a01884b6cc64fb76e0457061650edf2f680756d1`
+- **Verified code-complete head:** `e6dbd7ae54f15a419d435247ce13b47b7c3dbd2b`
+  (`docs(cli): sync onboarding docs and .env.example for B1 (S1-T9)`); this
+  §11/§12 append is an evidence-only update that does not alter any verified
+  file.
+- **Commits (S1-T1..S1-T9):** `4d6bcdf5fb75c9afd75fe802d6a3f024ab345ba5`,
+  `44f9abc5577d913a000535ef66c9c4ea6fa2adca`,
+  `59d4fffd2892acb71dac92086333c3225a5c3d5a`,
+  `03001e7b7395a96219bc55a4d45d5b77be961c1b`,
+  `57f7cb75199f3a4ee9e00000558b9f5c76cbb1b1`,
+  `5cc78aba19e9a4cf2fe6381d9631985d45f66ac2`,
+  `0b5ddcd463330abefe4507578c003d73eb329bae`,
+  `1e905de759d20bffba843d28e17a6e8579b9c16b`,
+  `e6dbd7ae54f15a419d435247ce13b47b7c3dbd2b`.
+- **Scope:** 32 allowed B1 paths = 31 code/doc/config/test paths at the
+  verified head plus this evidence-only append. Zero existing test files,
+  guard scripts, `package-lock.json`, `SKILL.md`, `docs/protocol.md`,
+  `specs/archive/`, or `04-contract.md` edits. Zero new runtime or dev
+  dependencies.
+
+| Gate | Command | Observed output |
+| --- | --- | --- |
+| V1 diff scope | `git diff --name-only origin/main...HEAD` | 31 paths at verified head (all in `04-contract.md` §5.2; 12 new incl. 4 test files, 19 existing edits), plus `05-evidence.md` after this append = 32. `git diff --name-only origin/main...HEAD -- 'test/*'` returns only the four new B1 test files (`test/cli-config-precedence.test.mjs`, `test/cli-onboarding.test.mjs`, `test/cli-setup.test.mjs`, `test/cli-unified.test.mjs`); zero existing test edits. `git diff origin/main...HEAD -- package.json` is exactly one added `bin` line: `+    "agent-lark-ui": "bin/agent-lark-ui.mjs",` |
+| V2 tests UTC | `TZ=UTC npm test` | exit `0`; `tests 1436`, `suites 0`, `pass 1436`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 35876.742709` (1341 existing + 95 new B1 tests) |
+| V3 tests Asia/Shanghai | `TZ=Asia/Shanghai npm test` | exit `0`; `tests 1436`, `suites 0`, `pass 1436`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 36019.018916` (identical pass/fail counts) |
+| V4 docs guard | `npm run check:docs-onboarding` | `> node scripts/user-docs-onboarding-guard.mjs` / `docs-onboarding-guard: OK` / exit `0` |
+| V5 leaks guard | `npm run check:leaks` | `check:leaks passed: 246 files scanned, 246 tracked, 0 findings` / exit `0` |
+| V6 packaging | `npm pack --dry-run --json` | exit `0`; `{"name":"agent-lark-ui","version":"0.9.1","filesCount":108,"specsFiles":0,"envExampleIncluded":true,"uiBinIncluded":true}` |
+| V7 contract hash | `shasum -a 256 specs/features/cli-onboarding-and-local-hitl/04-contract.md` | `382709986e17f2dfafc76e0e4448e529c01f66ee91e612ccc557c4c97f1d4838` (matches §5) |
+| V8 registry hash | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged from baseline) |
+| V9 PR state | `gh pr view 32 --repo JustinIanAI/agent-lark-ui --json ...` | `state OPEN`, `isDraft false` (Ready), `baseRefName main`, `headRefName feat/v1-wave2-slice-b1-cli-onboarding`, `mergedAt null` (not merged), URL `https://github.com/JustinIanAI/agent-lark-ui/pull/32`; final `headRefOid` is recorded in the worker completion message |
+| V10 slice tests | `node --test test/cli-unified.test.mjs test/cli-onboarding.test.mjs test/cli-setup.test.mjs test/cli-config-precedence.test.mjs` | `tests 95`, `pass 95`, `fail 0` (18 + 27 + 24 + 26 tests: unified CLI/meta/flags, doctor + init, setup TOML/JSON/env/skill matrices, env/store/chat-id precedence) |
+| V11 tool-count lock | `node -e "import('./src/mcp-server.mjs').then(m => console.log(m.MCP_TOOLS.length))"`; `grep -n "process.exitCode = await runMcpStdio();" bin/agent-lark-mcp.mjs`; `grep -n "templateFile\|templatesDir" bin/agent-lark-mcp.mjs` | `MCP_TOOLS=10`; exact literal at `bin/agent-lark-mcp.mjs:16`; no template knobs (`NO_TEMPLATE_KNOBS`); `test/mcp-server.test.mjs` and `test/mcp-external-template.test.mjs` unchanged |
+| V12 secret/fs-mode/JSON checks | new B1 test suites (`test/cli-onboarding.test.mjs`, `test/cli-setup.test.mjs`, etc.) | Sentinel-secret outputs absent from stdout/stderr/JSON; env files created mode `0600` (`init`/`setup`), dirs `0700`, `close` writes in dry-run/conflict paths; compact JSON payload schemas asserted |
+| V14 compatibility locks | full `npm test` (V2/V3) | Existing config/bridge/callback/parser/MCP/security/skill/docs-guard tests pass unchanged |
+| V15 static/package hygiene | `git ls-files -s bin/agent-lark-ui.mjs`; `head -1 bin/agent-lark-ui.mjs`; `grep -n '"version"\|"dependencies"\|"devDependencies"' package.json`; scan over changed files via `npm run check:leaks` | `100755` mode; `#!/usr/bin/env node`; `package.json` version `0.9.1`, dependencies unchanged (one runtime dep `@larksuiteoapi/node-sdk`, no dev dependencies); `SKILL.md` untouched; 0 forbidden markers/vocabulary findings; `git status --porcelain` clean at verified head |
+| V16 evidence closure | review against outputs above | actual outputs recorded; `04-contract.md` untouched after hash; PR URL and scope counts recorded |
+
+B1 feature notes verified by the new tests: unified env-file order
+(`--env-file` → `AGENT_ENV_FILE` → `FEISHU_ENV_FILE` →
+`FEISHU_BRIDGE_ENV_FILE` → `<cwd>/.env` → `<package-root>/.env`; process env
+wins; explicit path must exist) with `--env-file` on all bins; shared
+`AGENT_HITL_STORE` resolution across CLI/bridge/MCP; `FEISHU_CHAT_ID` /
+`LARK_CHAT_ID` live-mode-only default chat id with explicit override;
+presence-only read-only `doctor` (never echoes secrets; `--live` optional
+tenant token probe); atomic `0600` `init`; `setup` for codex/claude/cursor
+with canonical TOML block, JSON merge, sibling preservation, fail-closed
+conflicts, and optional skill install; unified `agent-lark-ui` dispatcher.
+B2-only features (`wait_for_decision`, `--local-hitl` /
+`AGENT_HITL_LOCAL_ONLY`, `FEISHU_DOMAIN`) are not implemented and remain
+documented as pending limitations.
+
+## 12. Slice B1 PR record
+
+- URL: `https://github.com/JustinIanAI/agent-lark-ui/pull/32`
+- State: **OPEN, Ready (non-draft)** — `isDraft: false`; **not merged**
+  (`mergedAt: null`), base `main`, head
+  `feat/v1-wave2-slice-b1-cli-onboarding`.
+- Scope: Wave 2 Slice B1 only (32 allowed paths: 12 new, 19 existing edits,
+  1 evidence-only).
+- Exact final `headRefOid` of this branch is reported in the worker
+  completion message and shown on the PR head.

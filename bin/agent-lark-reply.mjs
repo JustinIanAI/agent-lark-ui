@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S node --
 /**
  * Outbound reply CLI: send text or markdown Card 2.0 messages.
  */

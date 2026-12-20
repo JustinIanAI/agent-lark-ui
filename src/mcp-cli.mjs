@@ -6,6 +6,7 @@
  * handles meta flags, help, and (from S1-T2) `--env-file`.
  */
 
+import { ConfigError, PACKAGE_ROOT, resolveEnvFilePath } from './config.mjs';
 import { MCP_TOOLS, runMcpStdio } from './mcp-server.mjs';
 import {
   isSoleVersionFlag,
@@ -87,6 +88,24 @@ export async function handleMcpCli(argv = [], io = {}) {
       return usageError(stderr, `Unknown option: ${arg}`);
     } else {
       return usageError(stderr, `Unknown argument: ${arg}`);
+    }
+  }
+
+  if (envFile !== undefined) {
+    try {
+      resolveEnvFilePath({
+        explicitPath: envFile,
+        env: io.env ?? process.env,
+        cwd: io.cwd ?? process.cwd(),
+        packageRoot: io.packageRoot ?? PACKAGE_ROOT,
+        existsSync: io.existsSync,
+      });
+    } catch (error) {
+      if (error instanceof ConfigError) {
+        stderr.write(`agent-lark-mcp: ${error.message}\n`);
+        return 2;
+      }
+      throw error;
     }
   }
 

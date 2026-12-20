@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S node --
 /**
  * Local stdio MCP server entrypoint for agent-lark-ui.
  *

@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S node --
 /**
  * Send one DecisionRequest as a Feishu/Lark Card 2.0 message.
  */

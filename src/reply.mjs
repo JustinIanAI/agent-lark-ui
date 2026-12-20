@@ -16,6 +16,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  ConfigError,
   DEFAULT_ACK_EMOJI,
   DEFAULT_DONE_EMOJI,
   isValidChatId,
@@ -1726,6 +1727,24 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   if (opts.help) {
     stdout.write(`${REPLY_USAGE}\n`);
     return 0;
+  }
+
+  if (opts.dryRun && opts.envFile !== undefined) {
+    try {
+      resolveEnvFilePath({
+        explicitPath: opts.envFile,
+        env: io.env ?? process.env,
+        cwd: io.cwd,
+        packageRoot: io.packageRoot,
+        existsSync: io.existsSync,
+      });
+    } catch (error) {
+      if (error instanceof ConfigError) {
+        stderrWrite(`agent-lark-reply: ${error.message}`);
+        return 2;
+      }
+      throw error;
+    }
   }
 
   if (opts.ackMessageId) {

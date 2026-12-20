@@ -7,11 +7,13 @@
  */
 
 import {
+  ConfigError,
   DEFAULT_ACK_EMOJI,
   DEFAULT_DONE_EMOJI,
   isValidChatId,
   loadConfig,
   resolveDefaultChatId,
+  resolveEnvFilePath,
   resolveReactionEmoji,
 } from './config.mjs';
 import { buildImageElement } from './hitl-card.mjs';
@@ -500,6 +502,24 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   if (opts.help) {
     stdout.write(`${IMAGE_SEND_USAGE}\n`);
     return 0;
+  }
+
+  if (opts.dryRun && opts.envFile !== undefined) {
+    try {
+      resolveEnvFilePath({
+        explicitPath: opts.envFile,
+        env: io.env ?? process.env,
+        cwd: io.cwd,
+        packageRoot: io.packageRoot,
+        existsSync: io.existsSync,
+      });
+    } catch (error) {
+      if (error instanceof ConfigError) {
+        stderrWrite(`agent-lark-image: ${error.message}`);
+        return 2;
+      }
+      throw error;
+    }
   }
 
   const target = opts.messageId

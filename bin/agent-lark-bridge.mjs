@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S node --
 /**
  * Long-running inbound bridge:
  *   Feishu/Lark im.message.receive_v1 -> configured webhook, plus

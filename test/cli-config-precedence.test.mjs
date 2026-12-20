@@ -320,7 +320,10 @@ test('runBridgeCli handles --version, --help and usage errors', async () => {
 
 // ── S1-T2: mcp `--env-file` ────────────────────────────────────────────────
 
-test('handleMcpCli forwards --env-file to runMcpStdio and keeps no-arg path', async () => {
+test('handleMcpCli forwards --env-file to runMcpStdio and keeps no-arg path', async (t) => {
+  const dir = tmpDir(t);
+  const firstEnv = writeFile(dir, 'mcp.env', 'LARK_APP_ID=cli_test_app\n');
+  const secondEnv = writeFile(dir, 'mcp-two.env', 'LARK_APP_ID=cli_test_app\n');
   const calls = [];
   const stdout = makeStream();
   const stderr = makeStream();
@@ -334,17 +337,17 @@ test('handleMcpCli forwards --env-file to runMcpStdio and keeps no-arg path', as
     },
   };
 
-  assert.equal(await handleMcpCli(['--env-file', '/tmp/mcp.env'], io), 0);
-  assert.equal(await handleMcpCli(['--env-file=/tmp/mcp-two.env'], io), 0);
+  assert.equal(await handleMcpCli(['--env-file', firstEnv], io), 0);
+  assert.equal(await handleMcpCli([`--env-file=${secondEnv}`], io), 0);
   assert.equal(await handleMcpCli([], io), 0);
   assert.equal(calls.length, 3);
-  assert.equal(calls[0].envFile, '/tmp/mcp.env');
+  assert.equal(calls[0].envFile, firstEnv);
   assert.deepEqual(calls[0].env, { TEST_ENV: '1' });
-  assert.equal(calls[1].envFile, '/tmp/mcp-two.env');
+  assert.equal(calls[1].envFile, secondEnv);
   assert.equal(calls[2].envFile, undefined);
   assert.equal(stderr.text, '');
 
-  for (const argv of [['--bogus'], ['--env-file'], ['--env-file='], ['--env-file', '/tmp/a.env', 'extra'], ['positional']]) {
+  for (const argv of [['--bogus'], ['--env-file'], ['--env-file='], ['--env-file', firstEnv, 'extra'], ['positional']]) {
     const err = makeStream();
     const failed = await handleMcpCli(argv, {
       ...io,
@@ -359,6 +362,57 @@ test('handleMcpCli forwards --env-file to runMcpStdio and keeps no-arg path', as
     assert.notEqual(err.text.trim(), '', JSON.stringify(argv));
   }
   assert.equal(calls.length, 3);
+});
+
+test('P1-1: handleMcpCli validates an explicit --env-file before running stdio and fails closed', async (t) => {
+  const dir = tmpDir(t);
+  const missing = path.join(dir, 'missing.env');
+  const calls = [];
+  const stdout = makeStream();
+  const stderr = makeStream();
+  const io = {
+    stdout,
+    stderr,
+    cwd: dir,
+    env: {},
+    runMcpStdio: async (options) => {
+      calls.push(options);
+      return 0;
+    },
+  };
+
+  let code = await handleMcpCli(['--env-file', missing], io);
+  assert.equal(code, 2);
+  assert.equal(stdout.text, '');
+  assert.equal(stderr.text.trim().split('\n').length, 1);
+  assert.match(stderr.text, /Env file not found/);
+  assert.equal(calls.length, 0);
+
+  const stderr2 = makeStream();
+  code = await handleMcpCli([`--env-file=${missing}`], {
+    ...io,
+    stdout: makeStream(),
+    stderr: stderr2,
+  });
+  assert.equal(code, 2);
+  assert.equal(stderr2.text.trim().split('\n').length, 1);
+  assert.match(stderr2.text, /Env file not found/);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(fs.readdirSync(dir), []);
+
+  // No-argument stdio path stays untouched.
+  const noArgOut = makeStream();
+  const noArgErr = makeStream();
+  code = await handleMcpCli([], {
+    ...io,
+    stdout: noArgOut,
+    stderr: noArgErr,
+  });
+  assert.equal(code, 0);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].envFile, undefined);
+  assert.equal(noArgOut.text, '');
+  assert.equal(noArgErr.text, '');
 });
 
 test('createMcpServer loads credentials from the envFile given through the MCP CLI', async (t) => {
@@ -1666,4 +1720,128 @@ test('MCP send_decision_card live uses env/envFile default chat-id, explicit win
     'store_path',
     'template',
   ]);
+});
+
+// ── Codex Round 1 P1-2: dry-run explicit --env-file validation ─────────────
+
+test('P1-2: reply/table/image dry-runs reject a missing explicit --env-file without writing or injecting defaults', async (t) => {
+  const dir = tmpDir(t);
+  const missing = path.join(dir, 'missing.env');
+  const tableFile = writeFile(
+    dir,
+    'table.json',
+    JSON.stringify({
+      title: 'Dry-run table',
+      columns: [{ name: 'service', display_name: 'Service' }],
+      rows: [{ service: 'api' }],
+    }),
+  );
+  const imageFile = writeChatPng(dir, 'dry-shot.png');
+  const before = fs.readdirSync(dir).sort();
+  const validEnv = writeFile(
+    dir,
+    'valid.env',
+    `FEISHU_APP_ID=cli_test\nFEISHU_APP_SECRET=secret_test\nFEISHU_CHAT_ID=oc_never_injected_dry\nLARK_CHAT_ID=oc_lark_never_injected_dry\n`,
+  );
+  const afterWrite = fs.readdirSync(dir).sort();
+
+  const cases = [
+    [
+      'agent-lark-reply',
+      (io) => replyMain(['--text', 'hi', '--dry-run', '--env-file', missing, '--json'], io),
+      (io) => replyMain(['--text', 'hi', '--dry-run', '--env-file', validEnv, '--json'], io),
+      null,
+    ],
+    [
+      'agent-lark-table',
+      (io) => tableMain(['--table', tableFile, '--dry-run', '--env-file', missing, '--json'], io),
+      (io) => tableMain(['--table', tableFile, '--dry-run', '--env-file', validEnv, '--json'], io),
+      null,
+    ],
+    [
+      'agent-lark-image',
+      (io) =>
+        imageMain(
+          ['--image', imageFile, '--chat-id', 'oc_explicit_dry', '--dry-run', '--env-file', missing, '--json'],
+          io,
+        ),
+      (io) =>
+        imageMain(
+          ['--image', imageFile, '--chat-id', 'oc_explicit_dry', '--dry-run', '--env-file', validEnv, '--json'],
+          io,
+        ),
+      { type: 'chat', id: 'oc_explicit_dry' },
+    ],
+  ];
+
+  for (const [name, runMissing, runValid, expectedTarget] of cases) {
+    const writes = [];
+    const missingIo = captureIo();
+    const missingCode = await runMissing({
+      cwd: dir,
+      env: { FEISHU_CHAT_ID: 'oc_env_never_dryrun' },
+      client: makeSendClient(writes),
+      stdout: missingIo.stdout,
+      stderr: missingIo.stderr,
+    });
+    assert.equal(missingCode, 2, name);
+    assert.equal(missingIo.out, '', name);
+    assert.equal(missingIo.err.trim().split('\n').length, 1, name);
+    assert.match(missingIo.err, /Env file not found/, name);
+    assert.equal(writes.length, 0, name);
+    assert.deepEqual(fs.readdirSync(dir).sort(), afterWrite, name);
+
+    const validIo = captureIo();
+    const validCode = await runValid({
+      cwd: dir,
+      env: { FEISHU_CHAT_ID: 'oc_env_never_dryrun' },
+      client: makeSendClient(writes),
+      stdout: validIo.stdout,
+      stderr: validIo.stderr,
+    });
+    assert.equal(validCode, 0, `${name}: ${validIo.err}`);
+    assert.equal(writes.length, 0, name);
+    const preview = JSON.parse(validIo.out);
+    assert.deepEqual(preview.target, expectedTarget, name);
+    assert.equal(validIo.out.includes('oc_env_never_dryrun'), false, name);
+    assert.equal(validIo.out.includes('oc_never_injected_dry'), false, name);
+    assert.equal(validIo.out.includes('oc_lark_never_injected_dry'), false, name);
+    assert.deepEqual(fs.readdirSync(dir).sort(), afterWrite, name);
+  }
+
+  // Targetless reply/table previews stay targetless even when the valid env file sets a chat id.
+  for (const [name, argv, run] of [
+    ['reply', ['--text', 'hi', '--dry-run', '--env-file', validEnv, '--json'], (args, io) => replyMain(args, io)],
+    ['table', ['--table', tableFile, '--dry-run', '--env-file', validEnv, '--json'], (args, io) => tableMain(args, io)],
+  ]) {
+    const io = captureIo();
+    const code = await run(argv, {
+      cwd: dir,
+      env: { FEISHU_CHAT_ID: 'oc_env_never_dryrun' },
+      stdout: io.stdout,
+      stderr: io.stderr,
+    });
+    assert.equal(code, 0, `${name}: ${io.err}`);
+    assert.equal(JSON.parse(io.out).target, null, name);
+    assert.equal(io.out.includes('oc_env_never_dryrun'), false, name);
+    assert.equal(io.out.includes('oc_never_injected_dry'), false, name);
+    assert.equal(io.out.includes('oc_lark_never_injected_dry'), false, name);
+  }
+
+  // Image dry-run still requires an explicit target even with a valid env file default.
+  const imageTargetIo = captureIo();
+  const imageTargetCode = await imageMain(['--image', imageFile, '--dry-run', '--env-file', validEnv, '--json'], {
+    cwd: dir,
+    env: {},
+    stdout: imageTargetIo.stdout,
+    stderr: imageTargetIo.stderr,
+  });
+  assert.equal(imageTargetCode, 2);
+  assert.match(imageTargetIo.err, /One of --message-id or --chat-id is required/);
+  assert.equal(imageTargetIo.out, '');
+  assert.equal(imageTargetIo.err.includes('oc_never_injected_dry'), false);
+
+  assert.deepEqual(fs.readdirSync(dir).sort(), afterWrite);
+  assert.equal(fs.existsSync(missing), false);
+  assert.ok(before.length >= 2);
 });

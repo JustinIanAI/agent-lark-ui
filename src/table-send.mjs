@@ -9,9 +9,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+  ConfigError,
   isValidChatId,
   loadConfig,
   resolveDefaultChatId,
+  resolveEnvFilePath,
 } from './config.mjs';
 import { createLogger } from './logger.mjs';
 import {
@@ -499,6 +501,24 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   if (opts.help) {
     stdout.write(`${TABLE_SEND_USAGE}\n`);
     return 0;
+  }
+
+  if (opts.dryRun && opts.envFile !== undefined) {
+    try {
+      resolveEnvFilePath({
+        explicitPath: opts.envFile,
+        env: io.env ?? process.env,
+        cwd: io.cwd,
+        packageRoot: io.packageRoot,
+        existsSync: io.existsSync,
+      });
+    } catch (error) {
+      if (error instanceof ConfigError) {
+        stderrWrite(`agent-lark-table: ${error.message}`);
+        return 2;
+      }
+      throw error;
+    }
   }
 
   let spec;

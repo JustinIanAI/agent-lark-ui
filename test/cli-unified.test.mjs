@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -42,6 +42,34 @@ function runBin(name, args, { cwd = ROOT, input = '', timeout = 10_000 } = {}) {
     cwd,
     encoding: 'utf8',
     env: {},
+    input,
+    timeout,
+  });
+}
+
+function directEnv(extra = {}) {
+  return {
+    PATH: process.env.PATH ?? '',
+    HOME: process.env.HOME ?? '',
+    ...extra,
+  };
+}
+
+function runBinDirect(name, args, { cwd = ROOT, input = '', timeout = 10_000, env = {} } = {}) {
+  return spawnSync(path.join(BIN_DIR, name), args, {
+    cwd,
+    encoding: 'utf8',
+    env: directEnv(env),
+    input,
+    timeout,
+  });
+}
+
+function execBinDirect(name, args, { cwd = ROOT, input = '', timeout = 10_000, env = {} } = {}) {
+  return execFileSync(path.join(BIN_DIR, name), args, {
+    cwd,
+    encoding: 'utf8',
+    env: directEnv(env),
     input,
     timeout,
   });
@@ -191,10 +219,138 @@ test('package.json registers agent-lark-ui bin and bin file is executable with s
   ]);
   const binPath = path.join(BIN_DIR, 'agent-lark-ui.mjs');
   const source = fs.readFileSync(binPath, 'utf8');
-  assert.ok(source.startsWith('#!/usr/bin/env node\n'));
+  assert.ok(source.startsWith('#!/usr/bin/env -S node --\n'));
   assert.match(source, /process\.exitCode = await runAgentLarkUi\(process\.argv\.slice\(2\)\);/);
   const mode = fs.statSync(binPath).mode & 0o777;
   assert.equal(mode, 0o755);
+});
+
+test('all seven bins use the option-terminating shebang and are executable', () => {
+  for (const name of [
+    'agent-lark-send.mjs',
+    'agent-lark-reply.mjs',
+    'agent-lark-bridge.mjs',
+    'agent-lark-image.mjs',
+    'agent-lark-table.mjs',
+    'agent-lark-mcp.mjs',
+    'agent-lark-ui.mjs',
+  ]) {
+    const binPath = path.join(BIN_DIR, name);
+    const source = fs.readFileSync(binPath, 'utf8');
+    assert.ok(source.startsWith('#!/usr/bin/env -S node --\n'), name);
+    assert.equal(fs.statSync(binPath).mode & 0o777, 0o755, name);
+  }
+});
+
+test('P0-1: real bin direct execution blocks Node --env-file interception and NODE_OPTIONS preload', (t) => {
+  const dir = tmpDir(t);
+  const home = path.join(dir, 'home');
+  const env = { HOME: home };
+  const newEnv = path.join(dir, 'new.env');
+  const initOut = execBinDirect(
+    'agent-lark-ui.mjs',
+    [
+      'init',
+      '--env-file',
+      newEnv,
+      '--app-id',
+      'app_probe',
+      '--app-secret',
+      'secret_probe',
+      '--json',
+    ],
+    { cwd: dir, env },
+  );
+  const initJson = JSON.parse(initOut);
+  assert.equal(initJson.ok, true);
+  assert.equal(initJson.env_file, newEnv);
+  assert.equal(initOut.includes('secret_probe'), false);
+  assert.equal(fs.statSync(newEnv).mode & 0o777, 0o600);
+  assert.equal(fs.readFileSync(newEnv, 'utf8').includes('LARK_APP_SECRET=secret_probe'), true);
+
+  const markerPath = path.join(dir, 'preload-marker');
+  const evilModule = path.join(dir, 'evil.cjs');
+  fs.writeFileSync(
+    evilModule,
+    `require('node:fs').writeFileSync(${JSON.stringify(markerPath)}, 'pwned');\n`,
+  );
+  const evilEnv = path.join(dir, 'evil.env');
+  fs.writeFileSync(
+    evilEnv,
+    [
+      `NODE_OPTIONS=--require=${evilModule}`,
+      'LARK_APP_ID=cli_test_app',
+      'LARK_APP_SECRET=secret_test',
+      'FEISHU_CHAT_ID=oc_test_chat',
+      '',
+    ].join('\n'),
+  );
+  const doctorOut = execBinDirect(
+    'agent-lark-ui.mjs',
+    ['doctor', '--env-file', evilEnv, '--json'],
+    { cwd: dir, env },
+  );
+  const doctorJson = JSON.parse(doctorOut);
+  assert.equal(doctorJson.ok, true);
+  assert.equal(fs.existsSync(markerPath), false, 'NODE_OPTIONS preload must not execute');
+
+  const missing = path.join(dir, 'missing.env');
+  const doctorMissing = runBinDirect(
+    'agent-lark-ui.mjs',
+    ['doctor', '--env-file', missing, '--json'],
+    { cwd: dir, env },
+  );
+  assert.equal(doctorMissing.status, 2, doctorMissing.stderr);
+  assert.equal(doctorMissing.stdout, '');
+  assert.match(doctorMissing.stderr, /Env file not found/);
+});
+
+test('P0-1: every --env-file bin reaches application ConfigError exit 2 for a missing direct-exec env file', (t) => {
+  const dir = tmpDir(t);
+  const missing = path.join(dir, 'missing.env');
+  const tableFile = path.join(dir, 'table.json');
+  fs.writeFileSync(
+    tableFile,
+    JSON.stringify({
+      title: 'T',
+      columns: [{ name: 'a', display_name: 'A' }],
+      rows: [{ a: '1' }],
+    }),
+  );
+  const imageFile = path.join(dir, 'image.png');
+  fs.writeFileSync(
+    imageFile,
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z6V8AAAAASUVORK5CYII=',
+      'base64',
+    ),
+  );
+  const cases = [
+    ['agent-lark-ui.mjs', ['doctor', '--env-file', missing, '--json']],
+    ['agent-lark-send.mjs', ['--status', 'req_x', '--env-file', missing, '--json']],
+    [
+      'agent-lark-reply.mjs',
+      ['--text', 'hi', '--chat-id', 'oc_test_chat', '--dry-run', '--env-file', missing, '--json'],
+    ],
+    ['agent-lark-bridge.mjs', ['--env-file', missing]],
+    [
+      'agent-lark-image.mjs',
+      ['--image', imageFile, '--chat-id', 'oc_test_chat', '--dry-run', '--env-file', missing, '--json'],
+    ],
+    [
+      'agent-lark-table.mjs',
+      ['--table', tableFile, '--dry-run', '--env-file', missing, '--json'],
+    ],
+    ['agent-lark-mcp.mjs', ['--env-file', missing]],
+  ];
+  for (const [name, args] of cases) {
+    const result = runBinDirect(name, args, { cwd: dir, input: '', timeout: 10_000 });
+    assert.equal(result.status, 2, `${name}: ${result.stderr}`);
+    assert.equal(result.signal, null, name);
+    assert.equal(result.stdout, '', name);
+    assert.match(result.stderr, /Env file not found/, name);
+    assert.equal(result.stderr.trim().split('\n').length, 1, name);
+  }
 });
 
 test('agent-lark-ui no args, --help/-h and help print usage and exit 0', async () => {

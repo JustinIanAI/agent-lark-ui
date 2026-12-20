@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S node --
 /**
  * Outbound table CLI: render a TableSpec as an adaptive Card 2.0 and send it.
  */

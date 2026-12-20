@@ -12,6 +12,7 @@ import {
   writeVersion,
 } from '../src/cli-meta.mjs';
 import { MCP_TOOLS } from '../src/mcp-server.mjs';
+import { runAgentLarkUi } from '../src/cli.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_DIR = path.join(ROOT, 'bin');
@@ -84,6 +85,7 @@ test('every bin reports the dynamic package version for --version and -v', (t) =
     'agent-lark-image.mjs',
     'agent-lark-table.mjs',
     'agent-lark-mcp.mjs',
+    'agent-lark-ui.mjs',
   ]) {
     for (const flag of ['--version', '-v']) {
       const result = runBin(name, [flag], { cwd });
@@ -134,10 +136,306 @@ test('mixed version flag with other arguments is a usage error', () => {
     'agent-lark-table.mjs',
     'agent-lark-image.mjs',
     'agent-lark-mcp.mjs',
+    'agent-lark-ui.mjs',
   ]) {
     const result = runBin(name, ['--version', '--help'], { input: '', timeout: 5_000 });
     assert.equal(result.status, 2, `${name}: ${result.stderr}`);
     assert.equal(result.signal, null, `${name} timed out`);
     assert.notEqual(result.stderr.trim(), '');
+  }
+});
+
+function makeStream() {
+  let out = '';
+  return {
+    write(chunk) {
+      out += String(chunk);
+    },
+    get text() {
+      return out;
+    },
+  };
+}
+
+async function runUi(argv, io = {}) {
+  const stdout = makeStream();
+  const stderr = makeStream();
+  const code = await runAgentLarkUi(argv, { ...io, stdout, stderr });
+  return { code, stdout: stdout.text, stderr: stderr.text };
+}
+
+test('package.json registers agent-lark-ui bin and bin file is executable with shebang', () => {
+  assert.equal(PKG.bin['agent-lark-ui'], 'bin/agent-lark-ui.mjs');
+  assert.equal(Object.keys(PKG.bin).length, 7);
+  assert.equal(PKG.version, '0.9.1');
+  assert.deepEqual(PKG.dependencies, { '@larksuiteoapi/node-sdk': '^1.46.0' });
+  assert.deepEqual(PKG.scripts, {
+    test: 'node --test test/*.test.mjs',
+    'check:leaks': 'node scripts/check-leaks.mjs',
+    'check:docs-onboarding': 'node scripts/user-docs-onboarding-guard.mjs',
+    send: 'node bin/agent-lark-send.mjs',
+    reply: 'node bin/agent-lark-reply.mjs',
+    table: 'node bin/agent-lark-table.mjs',
+    start: 'node bin/agent-lark-bridge.mjs',
+  });
+  assert.deepEqual(PKG.files, [
+    'src',
+    'bin',
+    'docs',
+    'examples',
+    'skills',
+    'CHANGELOG.md',
+    'README.md',
+    'LICENSE',
+    '.env.example',
+  ]);
+  const binPath = path.join(BIN_DIR, 'agent-lark-ui.mjs');
+  const source = fs.readFileSync(binPath, 'utf8');
+  assert.ok(source.startsWith('#!/usr/bin/env node\n'));
+  assert.match(source, /process\.exitCode = await runAgentLarkUi\(process\.argv\.slice\(2\)\);/);
+  const mode = fs.statSync(binPath).mode & 0o777;
+  assert.equal(mode, 0o755);
+});
+
+test('agent-lark-ui no args, --help/-h and help print usage and exit 0', async () => {
+  for (const argv of [[], ['help'], ['--help'], ['-h']]) {
+    const result = await runUi(argv, { env: {}, cwd: ROOT });
+    assert.equal(result.code, 0, `argv ${argv.join(' ')}`);
+    assert.equal(result.stderr, '');
+    assert.match(result.stdout, /Usage:/);
+    for (const command of ['init', 'doctor', 'setup', 'send', 'reply', 'bridge', 'mcp', 'help']) {
+      assert.ok(result.stdout.includes(command), `usage should mention ${command}`);
+    }
+  }
+});
+
+test('agent-lark-ui --version and -v print the dynamic package version', async () => {
+  for (const flag of ['--version', '-v']) {
+    const result = await runUi([flag], { env: {}, cwd: ROOT });
+    assert.equal(result.code, 0);
+    assert.equal(result.stdout, `${PKG.version}\n`);
+    assert.equal(result.stderr, '');
+  }
+  const mixed = await runUi(['--version', '--help'], { env: {}, cwd: ROOT });
+  assert.equal(mixed.code, 2);
+  assert.notEqual(mixed.stderr.trim(), '');
+});
+
+test('agent-lark-ui unknown subcommand and unknown global flags exit 2', async () => {
+  const unknown = await runUi(['bogus'], { env: {}, cwd: ROOT });
+  assert.equal(unknown.code, 2);
+  assert.equal(unknown.stdout, '');
+  assert.match(unknown.stderr, /^agent-lark-ui: unknown command: bogus/);
+  assert.match(unknown.stderr, /Usage:/);
+
+  for (const argv of [
+    ['--bogus'],
+    ['--bogus', 'doctor'],
+    ['--env-file'],
+    ['--env-file', '--json', 'doctor'],
+    ['--env-file', 'only.env'],
+    ['--version'],
+  ]) {
+    if (argv.length === 1 && argv[0] === '--version') continue;
+    const result = await runUi(argv, { env: {}, cwd: ROOT });
+    assert.equal(result.code, 2, `argv ${argv.join(' ')}`);
+    assert.equal(result.stdout, '');
+    assert.ok(result.stderr.length > 0);
+  }
+});
+
+test('agent-lark-ui help <command> prints each command usage and rejects unknown command', async () => {
+  const expectations = [
+    ['init', /agent-lark-ui init/],
+    ['doctor', /agent-lark-ui doctor/],
+    ['setup', /agent-lark-ui setup/],
+    ['send', /agent-lark-send\.mjs/],
+    ['reply', /agent-lark-reply\.mjs/],
+    ['bridge', /agent-lark-bridge/],
+    ['mcp', /agent-lark-mcp/],
+    ['help', /Usage:/],
+  ];
+  for (const [command, pattern] of expectations) {
+    const result = await runUi(['help', command], { env: {}, cwd: ROOT });
+    assert.equal(result.code, 0, `help ${command}: ${result.stderr}`);
+    assert.equal(result.stderr, '', `help ${command}`);
+    assert.match(result.stdout, pattern, `help ${command}`);
+  }
+  const unknown = await runUi(['help', 'bogus'], { env: {}, cwd: ROOT });
+  assert.equal(unknown.code, 2);
+  assert.equal(unknown.stdout, '');
+  assert.match(unknown.stderr, /unknown command: bogus/);
+});
+
+test('agent-lark-ui dispatches each subcommand --help with remaining args and io', async () => {
+  const io = { env: {}, cwd: ROOT };
+  const cases = [
+    ['init', '--help', /agent-lark-ui init/],
+    ['doctor', '--help', /agent-lark-ui doctor/],
+    ['setup', '--help', /--client codex\|claude\|cursor/],
+    ['send', '--help', /agent-lark-send\.mjs/],
+    ['reply', '--help', /agent-lark-reply\.mjs/],
+    ['bridge', '--help', /agent-lark-bridge/],
+    ['mcp', '--help', /agent-lark-mcp/],
+  ];
+  for (const [command, flag, pattern] of cases) {
+    const result = await runUi([command, flag], io);
+    assert.equal(result.code, 0, `${command} ${flag}: ${result.stderr}`);
+    assert.equal(result.stderr, '', `${command} ${flag}`);
+    assert.match(result.stdout, pattern, `${command} ${flag}`);
+  }
+});
+
+test('agent-lark-ui mcp with no args delegates to injected runMcpStdio with io', async () => {
+  let captured = null;
+  const stdout = makeStream();
+  const stderr = makeStream();
+  const code = await runAgentLarkUi(['mcp'], {
+    env: {},
+    cwd: ROOT,
+    stdout,
+    stderr,
+    runMcpStdio: async (received) => {
+      captured = received;
+      return 7;
+    },
+  });
+  assert.equal(code, 7);
+  assert.equal(captured.stdout, stdout);
+  assert.equal(captured.stderr, stderr);
+});
+
+test('agent-lark-ui leading global --env-file is forwarded to subcommands', async (t) => {
+  const dir = tmpDir(t);
+  const envFile = path.join(dir, 'lark.env');
+  fs.writeFileSync(
+    envFile,
+    [
+      'LARK_APP_ID=app',
+      'LARK_APP_SECRET=secret',
+      'FEISHU_CHAT_ID=oc_abcdef',
+      'AGENT_WEBHOOK_URL=https://example.invalid/hook/abc',
+      '',
+    ].join('\n'),
+  );
+
+  // Forwarded to doctor.
+  const doctorReal = await runUi(['--env-file', envFile, 'doctor', '--json'], {
+    env: {},
+    cwd: dir,
+  });
+  assert.equal(doctorReal.code, 0, doctorReal.stderr);
+  const doctorJson = JSON.parse(doctorReal.stdout);
+  assert.equal(doctorJson.env_file, path.resolve(envFile));
+
+  // Forwarded to init.
+  const initTarget = path.join(dir, 'init-target.env');
+  const init = await runUi(
+    [
+      '--env-file',
+      initTarget,
+      'init',
+      '--app-id',
+      'app',
+      '--app-secret',
+      'secret',
+      '--json',
+    ],
+    { env: {}, cwd: dir },
+  );
+  assert.equal(init.code, 0, init.stderr);
+  assert.equal(JSON.parse(init.stdout).env_file, initTarget);
+  assert.ok(fs.existsSync(initTarget));
+
+  // Forwarded to setup via --env-file=<path> form.
+  const setupOut = path.join(dir, 'mcp.json');
+  const setup = await runUi(
+    [
+      `--env-file=${envFile}`,
+      'setup',
+      '--client',
+      'claude',
+      '--out',
+      setupOut,
+      '--json',
+    ],
+    { env: {}, cwd: dir },
+  );
+  assert.equal(setup.code, 0, setup.stderr);
+  assert.equal(JSON.parse(setup.stdout).config_path, setupOut);
+  assert.equal(
+    JSON.parse(fs.readFileSync(setupOut, 'utf8')).mcpServers['agent-lark-ui'].env
+      .AGENT_ENV_FILE,
+    path.resolve(envFile),
+  );
+
+  // Forwarded to mcp runner.
+  let captured = null;
+  const mcp = await runAgentLarkUi(['--env-file', envFile, 'mcp'], {
+    env: {},
+    cwd: dir,
+    stdout: makeStream(),
+    stderr: makeStream(),
+    runMcpStdio: async (received) => {
+      captured = received;
+      return 0;
+    },
+  });
+  assert.equal(mcp, 0);
+  assert.equal(captured.envFile, envFile);
+});
+
+test('agent-lark-ui rejects duplicate --env-file at global and subcommand levels', async (t) => {
+  const dir = tmpDir(t);
+  const a = path.join(dir, 'a.env');
+  const b = path.join(dir, 'b.env');
+  for (const argv of [
+    ['--env-file', a, '--env-file', b, 'doctor'],
+    ['--env-file', a, 'doctor', '--env-file', b],
+    ['--env-file', a, 'doctor', `--env-file=${b}`],
+    ['--env-file', a, 'setup', '--client', 'claude', '--env-file', b],
+    ['--env-file', a, 'init', '--env-file', b],
+    ['--env-file', a, 'send', '--env-file', b],
+    ['--env-file', a, 'reply', '--env-file', b],
+    ['--env-file', a, 'bridge', '--env-file', b],
+    ['--env-file', a, 'mcp', '--env-file', b],
+  ]) {
+    const result = await runUi(argv, { env: {}, cwd: dir });
+    assert.equal(result.code, 2, `argv ${argv.join(' ')}`);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /duplicate --env-file/);
+  }
+});
+
+test('agent-lark-ui bin runs end-to-end for version, help and unknown command', (t) => {
+  const cwd = tmpDir(t);
+  const version = runBin('agent-lark-ui.mjs', ['--version'], { cwd });
+  assert.equal(version.status, 0, version.stderr);
+  assert.equal(version.stdout, `${PKG.version}\n`);
+  assert.equal(version.stderr, '');
+
+  const help = runBin('agent-lark-ui.mjs', ['--help'], { cwd });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /Usage:/);
+  assert.equal(help.stderr, '');
+
+  const unknown = runBin('agent-lark-ui.mjs', ['nope'], { cwd });
+  assert.equal(unknown.status, 2);
+  assert.match(unknown.stderr, /unknown command: nope/);
+});
+
+test('existing bins still handle --help without starting services', () => {
+  for (const name of [
+    'agent-lark-send.mjs',
+    'agent-lark-reply.mjs',
+    'agent-lark-bridge.mjs',
+    'agent-lark-image.mjs',
+    'agent-lark-table.mjs',
+    'agent-lark-mcp.mjs',
+  ]) {
+    const result = runBin(name, ['--help'], { input: '', timeout: 5_000 });
+    assert.equal(result.status, 0, `${name}: ${result.stderr}`);
+    assert.equal(result.signal, null, `${name} timed out`);
+    assert.match(result.stdout, /Usage:/, `${name} help`);
   }
 });

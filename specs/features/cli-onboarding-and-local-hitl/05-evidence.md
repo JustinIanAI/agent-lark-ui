@@ -315,3 +315,68 @@ documented as pending limitations.
   1 evidence-only).
 - Exact final `headRefOid` of this branch is reported in the worker
   completion message and shown on the PR head.
+
+## 13. Round 1 adversarial review remediation (Slice B1)
+
+- **Review:** Codex Round 1 independent adversarial review
+  (`dispatch:ctx_bd0d5ba6fb94`) on reviewed HEAD
+  `0cdce51a64a30e670fe354263b4fe472d7bf68ef` posted `REQUEST_CHANGES`
+  (1 P0 / 2 P1 / 4 P2) on PR #32
+  (`https://github.com/JustinIanAI/agent-lark-ui/pull/32#issuecomment-7888944736`).
+- **Branch/worktree:** same isolated worktree and branch
+  `feat/v1-wave2-slice-b1-cli-onboarding`; base `origin/main`
+  `a01884b6cc64fb76e0457061650edf2f680756d1`.
+- **Remediation commits:**
+  `6b8e10e36f89df52082fe5e8e55e775c6353e551`
+  (`fix(cli): terminate Node option parsing in bin shebangs and validate explicit env files`),
+  `257d5ec7e71e2444c0533f94768f969b0edb9963`
+  (`fix(setup): validate skill destination in plan phase and harden TOML value scanning`),
+  `67f7780bc56041c69c9019033a73ce452b2617bf`
+  (`docs(cli): clarify dry-run explicit target and chat-id behavior`),
+  `a1eadf81fa27d1975083f2109c3cff22ddebb5a4`
+  (`test(cli): reduce subprocess burst and yield priority in unified CLI tests`).
+- **Verified code head:** `a1eadf81fa27d1975083f2109c3cff22ddebb5a4`; this
+  §13 append is an evidence-only update that does not alter any code, doc,
+  config, package, or test file verified below. Node `v26.3.0`.
+- **Constraints held:** strictly within the `04-contract.md` §5.2 32-path
+  closed allowlist; zero existing test edits (test diff is only the four new
+  B1 test files); `04-contract.md` untouched; zero new dependencies; no B2
+  features (`wait_for_decision`, `--local-hitl` / `AGENT_HITL_LOCAL_ONLY`,
+  `FEISHU_DOMAIN`); MCP tool count stays 10; original repo, live local
+  service, and global registry untouched.
+
+### 13.1 Finding closure map
+
+| Finding | Resolution |
+| --- | --- |
+| P0-1 Node `--env-file` / `NODE_OPTIONS` preload interception | All seven `bin/*.mjs` shebangs now begin `#!/usr/bin/env -S node --`, keeping mode `100755`; `bin/agent-lark-mcp.mjs` keeps the exact literal `process.exitCode = await runMcpStdio();` (line 16) and no template knobs. Real direct-exec regression tests in `test/cli-unified.test.mjs` (bin path executed directly, not `node binPath`): `agent-lark-ui.mjs init --env-file <new> --app-id ... --app-secret ... --json` exits 0 and creates a `0600` file; `agent-lark-ui.mjs doctor --env-file <env containing NODE_OPTIONS=--require=evil.cjs> --json` exits 0 without creating the preload marker; all seven `--env-file` bins passed `<missing>` directly reach application `ConfigError`, exit 2, empty stdout, one-line stderr `Env file not found` (never Node exit 9). |
+| P1-1 `agent-lark-mcp --env-file <missing>` silent exit 0 | `src/mcp-cli.mjs` validates every explicit `envFile` via `resolveEnvFilePath` before invoking `runMcpStdio`; `ConfigError` writes one stderr line, empty stdout, returns 2; zero-arg stdio path unchanged. Function-level tests in `test/cli-config-precedence.test.mjs` plus real-bin subprocess coverage in `test/cli-unified.test.mjs`. |
+| P1-2 `reply` / `table` / `image` dry-run ignore missing explicit `--env-file` | `src/reply.mjs`, `src/table-send.mjs`, and `src/image-send.mjs` validate an explicit `--env-file` with `resolveEnvFilePath` before the dry-run branch returns; `ConfigError` writes one stderr line, empty stdout, exits 2 with zero writes. Regression tests in `test/cli-config-precedence.test.mjs` cover all three commands, valid explicit env files, targetless `reply`/`table` previews remaining targetless with no env chat-id injection, and `image --dry-run` still requiring explicit `--chat-id`/`--message-id`. |
+| P2-2 `setup --dry-run --install-skill` skill destination conflicts | `src/cli-setup.mjs` performs read-only `lstat` checks for symlink/non-directory `--skill-dir` and existing parents in the plan phase before the dry-run return and before any config file write. Regression tests in `test/cli-setup.test.mjs` cover regular-file target and symlink target under both `--dry-run` and actual runs (exit 1 `IO_ERROR`, zero config writes, no `.bak`, symlink target directory untouched). |
+| P2-3 Codex TOML scanner malformed/escaped-string handling | `src/cli-setup.mjs` replaces the multiline scanner with an escape-aware lexer (backslash parity so `\"""` does not close early; line-end backslash continuation; multiline basic/literal strings) and validates assignment values fail-closed (`INVALID_CLIENT_CONFIG`, exit 1, zero writes) for empty values, unterminated single/multiline strings, and unclosed arrays/inline tables, including at EOF. Positive dry-run/actual tests cover escaped triple quotes, continuation, multiline array, inline table, and byte-for-byte sibling preservation; negative tests cover empty/comment-only value, unterminated `"`, `'`, `'''`, `"""`, unclosed `[` and `{` under `--dry-run`, `--force`, and `--dry-run --force`. |
+| P2-4 Dry-run docs wording | `.env.example`, `README.md`, and `docs/QUICKSTART.md` now state that env default chat ids are never injected into any dry-run; targetless `send`/`reply`/`table` dry-runs need no target, while `agent-lark-image --dry-run` still requires an explicit `--chat-id` or `--message-id`. |
+| P2-1 `Asia/Shanghai` full-suite stability | Among the four new test files only `test/cli-unified.test.mjs` spawns subprocesses; its spawn count was reduced from 45 to 18 (one version spawn per bin, mixed-flag/help checks moved in-process, duplicate missing-env spawn removed), and the file worker lowers its scheduling priority via best-effort `os.setPriority(0, 19)` (inherited by spawned bins) so short-lived bin starts cannot starve existing timing-sensitive barrier tests in parallel files. Final committed tree passed 3 consecutive `TZ=Asia/Shanghai npm test` and 1 `TZ=UTC npm test` with identical `1445` tests / `0` failures (no existing test files changed). |
+
+### 13.2 Final committed-tree gate outputs
+
+Executed on the committed feature branch tree at verified code head
+`a1eadf81fa27d1975083f2109c3cff22ddebb5a4` (this §13 append is evidence-only
+and changes no verified file):
+
+| Gate | Command | Observed output |
+| --- | --- | --- |
+| R1 diff scope | `git diff --name-only origin/main...HEAD` | exactly 32 paths (all in `04-contract.md` §5.2 allowlist); test diff is only `test/cli-config-precedence.test.mjs`, `test/cli-onboarding.test.mjs`, `test/cli-setup.test.mjs`, `test/cli-unified.test.mjs`; existing test edits `0` |
+| R1 package diff | `git diff origin/main...HEAD -- package.json` | exactly one added `bin` line: `+    "agent-lark-ui": "bin/agent-lark-ui.mjs",` |
+| R1 tests Asia/Shanghai ×3 | `TZ=Asia/Shanghai npm test` (3 consecutive) | exit `0` ×3; run 1 `tests 1445`, `pass 1445`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 36498.781083`; run 2 same counts, `duration_ms 36283.359334`; run 3 same counts, `duration_ms 36187.45525` |
+| R1 tests UTC | `TZ=UTC npm test` | exit `0`; `tests 1445`, `suites 0`, `pass 1445`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 36511.468042` |
+| R1 docs guard | `npm run check:docs-onboarding` | `docs-onboarding-guard: OK` / exit `0` |
+| R1 leaks guard | `npm run check:leaks` | `check:leaks passed: 246 files scanned, 246 tracked, 0 findings` / exit `0` |
+| R1 packaging | `npm pack --dry-run --json` | exit `0`; `{"name":"agent-lark-ui","version":"0.9.1","filesCount":108,"specsFiles":0,"envExampleIncluded":true,"uiBinIncluded":true,"mcpBinIncluded":true}` |
+| R1 contract hash | `shasum -a 256 specs/features/cli-onboarding-and-local-hitl/04-contract.md` | `382709986e17f2dfafc76e0e4448e529c01f66ee91e612ccc557c4c97f1d4838` (matches §5) |
+| R1 registry hash | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged from baseline) |
+| R1 real-bin P0-1 direct exec | direct `bin/*.mjs` path (`PATH`/`HOME` env only) | `INIT_DIRECT {"status":0,"ok":true,"created":true,"keys":["LARK_APP_ID","LARK_APP_SECRET"],"mode":"600","secretEcho":false}`; `DOCTOR_EVIL_DIRECT {"status":0,"ok":true,"markerCreated":false}`; `MISSING_ENV_DIRECT` all 7 bins: `status 2`, `lines 1`, `stdoutEmpty true`, `hasAppConfigError true` |
+| R1 tool-count lock | `node -e "import('./src/mcp-server.mjs').then(m => console.log('MCP_TOOLS=' + m.MCP_TOOLS.length))"`; grep `bin/agent-lark-mcp.mjs` | `MCP_TOOLS=10`; exact literal at `bin/agent-lark-mcp.mjs:16`; `templateFile`/`templatesDir` matches `0` |
+| R1 slice tests | counts from full runs | 104 new B1 tests (`cli-unified` 21, `cli-onboarding` 27, `cli-setup` 28, `cli-config-precedence` 28) vs 95 before remediation; total suite `1445` (`1341` existing + `104`) |
+| R1 bin hygiene | `git ls-files -s bin/*.mjs`; `stat -f '%Sp %N' bin/*.mjs` | all 7 bins `100755` / `-rwxr-xr-x`; shebang `#!/usr/bin/env -S node --` |
+| R1 spawn contention | `test/cli-unified.test.mjs` review | subprocess spawns 45 → 18 (7 version, 1 mcp help, 1 ui unknown, 2 P0-1 init/preload, 7 direct missing-env bins); mixed-flag and existing-bin help checks run in-process; worker and inherited children run at best-effort priority 19; 3 consecutive Asia/Shanghai + 1 UTC runs passed `1445/1445` |
+| R1 worktree state | `git status --porcelain`; PR #32 check | clean worktree at verified code head; PR #32 `state OPEN`, `isDraft false` (Ready), `baseRefName main`, `headRefName feat/v1-wave2-slice-b1-cli-onboarding`, `mergedAt null` (not merged), URL `https://github.com/JustinIanAI/agent-lark-ui/pull/32`; final `headRefOid` (this evidence-only commit) is reported in the worker completion message |

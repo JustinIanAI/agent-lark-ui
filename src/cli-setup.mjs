@@ -324,90 +324,339 @@ function parseTomlAssignment(cleanLine) {
     pos += 1;
   }
   if (cleanLine[pos] !== '=') return { error: true };
-  return { path: parsed.path, valueTail: cleanLine.slice(pos + 1) };
+  return { path: parsed.path, valueOffset: pos + 1 };
 }
 
-function advanceLexState(text, state) {
-  let i = 0;
-  const len = text.length;
-  while (i < len) {
-    if (state.multiline !== null) {
-      if (state.multiline === "'''") {
-        if (text.startsWith("'''", i)) {
-          let run = 0;
-          while (text[i + run] === "'") run += 1;
-          state.multiline = null;
-          i += run;
-          continue;
-        }
-        i += 1;
+const TOML_DATE_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
+const TOML_TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.[0-9]+)?$/;
+const TOML_DATETIME_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])[Tt ](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.[0-9]+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)?$/;
+const TOML_DECIMAL_INT_RE = /^[+-]?(?:0|[1-9](?:_?[0-9])*)$/;
+const TOML_PREFIX_INT_RE = /^(?:0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*)$/;
+const TOML_FLOAT_RE = /^[+-]?(?:inf|nan|(?:0|[1-9](?:_?[0-9])*)(?:\.[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?)$/;
+
+function isValidTomlScalar(token) {
+  return (
+    token === 'true' ||
+    token === 'false' ||
+    TOML_DECIMAL_INT_RE.test(token) ||
+    TOML_PREFIX_INT_RE.test(token) ||
+    TOML_FLOAT_RE.test(token) ||
+    TOML_DATE_RE.test(token) ||
+    TOML_TIME_RE.test(token) ||
+    TOML_DATETIME_RE.test(token)
+  );
+}
+
+function parseTomlValueAt(source, startIndex) {
+  let pos = startIndex;
+  const len = source.length;
+  const stack = [];
+
+  const isInlineWs = (ch) => ch === ' ' || ch === '\t';
+  const isScalarDelimiter = (ch) =>
+    ch === ' ' ||
+    ch === '\t' ||
+    ch === '\r' ||
+    ch === '\n' ||
+    ch === '#' ||
+    ch === ',' ||
+    ch === ']' ||
+    ch === '}';
+  const fail = () => {
+    throw new Error('TOML_VALUE_SYNTAX');
+  };
+  const skipInlineWs = () => {
+    while (pos < len && isInlineWs(source[pos])) pos += 1;
+  };
+  const skipArrayTrivia = () => {
+    for (;;) {
+      while (
+        pos < len &&
+        (isInlineWs(source[pos]) || source[pos] === '\n' || source[pos] === '\r')
+      ) {
+        pos += 1;
+      }
+      if (pos < len && source[pos] === '#') {
+        while (pos < len && source[pos] !== '\n' && source[pos] !== '\r') pos += 1;
         continue;
       }
-      const ch = text[i];
+      break;
+    }
+  };
+  const closeBracket = (closeChar) => {
+    const opener = closeChar === ']' ? '[' : '{';
+    if (stack.length === 0) fail();
+    if (stack[stack.length - 1] !== opener) fail();
+    stack.pop();
+  };
+
+  const parseBasicString = () => {
+    pos += 1;
+    while (pos < len) {
+      const ch = source[pos];
+      if (ch === '"') {
+        pos += 1;
+        return;
+      }
+      if (ch === '\n' || ch === '\r') fail();
       if (ch === '\\') {
-        // Skip an escaped character (e.g. \" so an escaped quote cannot close
-        // the string). A trailing backslash is a TOML line continuation that
-        // keeps the multiline string open on the next physical line.
-        i += i + 1 < len ? 2 : 1;
+        if (pos + 1 >= len) fail();
+        const esc = source[pos + 1];
+        if ('btnfr"\\'.includes(esc)) {
+          pos += 2;
+          continue;
+        }
+        if (esc === 'u' || esc === 'U') {
+          const count = esc === 'u' ? 4 : 8;
+          const hex = source.slice(pos + 2, pos + 2 + count);
+          if (hex.length !== count || !/^[0-9A-Fa-f]+$/.test(hex)) fail();
+          pos += 2 + count;
+          continue;
+        }
+        fail();
+      }
+      pos += 1;
+    }
+    fail();
+  };
+
+  const parseLiteralString = () => {
+    pos += 1;
+    while (pos < len) {
+      const ch = source[pos];
+      if (ch === "'") {
+        pos += 1;
+        return;
+      }
+      if (ch === '\n' || ch === '\r') fail();
+      pos += 1;
+    }
+    fail();
+  };
+
+  const parseMultilineBasic = () => {
+    pos += 3;
+    while (pos < len) {
+      const ch = source[pos];
+      if (ch === '\\') {
+        if (pos + 1 >= len) fail();
+        const next = source[pos + 1];
+        if (next === '\n') {
+          pos += 2;
+          continue;
+        }
+        if (next === '\r') {
+          pos += 2;
+          if (pos < len && source[pos] === '\n') pos += 1;
+          continue;
+        }
+        // Escaped characters (including \" before two quote characters) do
+        // not close the multiline string.
+        pos += 2;
         continue;
       }
       if (ch === '"') {
         let run = 0;
-        while (text[i + run] === '"') run += 1;
+        while (source[pos + run] === '"') run += 1;
         if (run >= 3) {
-          state.multiline = null;
-          i += run;
-          continue;
+          pos += run;
+          return;
         }
-        i += run;
+        pos += run;
         continue;
       }
-      i += 1;
-      continue;
+      pos += 1;
     }
+    fail();
+  };
 
-    const ch = text[i];
-    if (ch === '#') return { ok: true };
-    if (text.startsWith('"""', i)) {
-      state.multiline = '"""';
-      i += 3;
-      continue;
-    }
-    if (text.startsWith("'''", i)) {
-      state.multiline = "'''";
-      i += 3;
-      continue;
-    }
-    if (ch === '"') {
-      i += 1;
-      let closed = false;
-      while (i < len) {
-        if (text[i] === '\\') {
-          if (i + 1 >= len) break;
-          i += 2;
-          continue;
-        }
-        if (text[i] === '"') {
-          i += 1;
-          closed = true;
-          break;
-        }
-        i += 1;
+  const parseMultilineLiteral = () => {
+    pos += 3;
+    while (pos < len) {
+      if (source.startsWith("'''", pos)) {
+        let run = 0;
+        while (source[pos + run] === "'") run += 1;
+        pos += run;
+        return;
       }
-      if (!closed) return { ok: false };
-      continue;
+      pos += 1;
+    }
+    fail();
+  };
+
+  const parseScalar = () => {
+    const begin = pos;
+    while (pos < len && !isScalarDelimiter(source[pos])) pos += 1;
+    let token = source.slice(begin, pos);
+    if (token === '') fail();
+    // TOML permits a space between a date and time in a local/offset datetime.
+    if (TOML_DATE_RE.test(token) && pos < len && source[pos] === ' ') {
+      const rest = source.slice(pos);
+      const match = rest.match(
+        /^ (\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})?)/,
+      );
+      if (match) {
+        const after = pos + match[0].length;
+        if (after >= len || isScalarDelimiter(source[after])) {
+          token += ` ${match[1]}`;
+          pos = after;
+        }
+      }
+    }
+    if (!isValidTomlScalar(token)) fail();
+  };
+
+  let parseValue;
+
+  const parseArray = () => {
+    stack.push('[');
+    pos += 1;
+    for (;;) {
+      skipArrayTrivia();
+      if (pos >= len) fail();
+      const ch = source[pos];
+      if (ch === ']') {
+        closeBracket(']');
+        pos += 1;
+        return;
+      }
+      if (ch === '}') {
+        closeBracket('}');
+        fail();
+      }
+      parseValue();
+      skipArrayTrivia();
+      if (pos >= len) fail();
+      const sep = source[pos];
+      if (sep === ',') {
+        pos += 1;
+        continue;
+      }
+      if (sep === ']') {
+        closeBracket(']');
+        pos += 1;
+        return;
+      }
+      if (sep === '}') {
+        closeBracket('}');
+        fail();
+      }
+      fail();
+    }
+  };
+
+  const parseInlineKey = () => {
+    for (;;) {
+      skipInlineWs();
+      if (pos >= len) fail();
+      const ch = source[pos];
+      if (ch === '"') parseBasicString();
+      else if (ch === "'") parseLiteralString();
+      else if (isBareKeyChar(ch)) {
+        while (pos < len && isBareKeyChar(source[pos])) pos += 1;
+      } else {
+        fail();
+      }
+      skipInlineWs();
+      if (pos < len && source[pos] === '.') {
+        pos += 1;
+        continue;
+      }
+      return;
+    }
+  };
+
+  const parseInlineTable = () => {
+    stack.push('{');
+    pos += 1;
+    skipInlineWs();
+    if (pos >= len) fail();
+    if (source[pos] === '}') {
+      closeBracket('}');
+      pos += 1;
+      return;
+    }
+    for (;;) {
+      skipInlineWs();
+      if (pos >= len) fail();
+      const ch = source[pos];
+      if (ch === ']') {
+        closeBracket(']');
+        fail();
+      }
+      parseInlineKey();
+      if (source[pos] !== '=') fail();
+      pos += 1;
+      skipInlineWs();
+      if (pos >= len) fail();
+      parseValue();
+      skipInlineWs();
+      if (pos >= len) fail();
+      const sep = source[pos];
+      if (sep === ',') {
+        pos += 1;
+        skipInlineWs();
+        if (pos >= len || source[pos] === '}') fail();
+        continue;
+      }
+      if (sep === '}') {
+        closeBracket('}');
+        pos += 1;
+        return;
+      }
+      if (sep === ']') {
+        closeBracket(']');
+        fail();
+      }
+      fail();
+    }
+  };
+
+  parseValue = () => {
+    if (pos >= len) fail();
+    const ch = source[pos];
+    if (ch === '"') {
+      if (source.startsWith('"""', pos)) parseMultilineBasic();
+      else parseBasicString();
+      return;
     }
     if (ch === "'") {
-      const close = text.indexOf("'", i + 1);
-      if (close === -1) return { ok: false };
-      i = close + 1;
-      continue;
+      if (source.startsWith("'''", pos)) parseMultilineLiteral();
+      else parseLiteralString();
+      return;
     }
-    if (ch === '[' || ch === '{') state.depth += 1;
-    else if (ch === ']' || ch === '}') state.depth = Math.max(0, state.depth - 1);
-    i += 1;
+    if (ch === '[') {
+      parseArray();
+      return;
+    }
+    if (ch === '{') {
+      parseInlineTable();
+      return;
+    }
+    if (ch === ']' || ch === '}') {
+      closeBracket(ch);
+      fail();
+    }
+    parseScalar();
+  };
+
+  skipInlineWs();
+  if (
+    pos >= len ||
+    source[pos] === '\n' ||
+    source[pos] === '\r' ||
+    source[pos] === '#'
+  ) {
+    fail();
   }
-  return { ok: true };
+  parseValue();
+  if (stack.length !== 0) fail();
+  skipInlineWs();
+  if (pos < len && source[pos] === '#') {
+    while (pos < len && source[pos] !== '\n' && source[pos] !== '\r') pos += 1;
+  }
+  if (pos < len && source[pos] !== '\n' && source[pos] !== '\r') fail();
+  return pos;
 }
 
 function isConflictingTomlPath(keyPath) {
@@ -422,7 +671,6 @@ function isConflictingTomlPath(keyPath) {
 
 function scanToml(text) {
   const lines = splitLinesWithOffsets(text);
-  const state = { depth: 0, multiline: null };
   let currentPath = [];
   const blocks = [];
   let openBlock = null;
@@ -430,16 +678,6 @@ function scanToml(text) {
   for (let idx = 0; idx < lines.length; idx += 1) {
     const line = lines[idx];
     const clean = line.raw.endsWith('\r') ? line.raw.slice(0, -1) : line.raw;
-
-    if (state.multiline !== null || state.depth > 0) {
-      if (!advanceLexState(clean, state).ok) {
-        throw new SetupError(
-          'INVALID_CLIENT_CONFIG',
-          `Malformed TOML value syntax at line ${idx + 1}.`,
-        );
-      }
-      continue;
-    }
 
     const lead = clean.search(/[^ \t]/);
     if (lead === -1 || clean[lead] === '#') continue;
@@ -476,18 +714,6 @@ function scanToml(text) {
       continue;
     }
 
-    if (openBlock !== null) {
-      // Lines inside the canonical managed block belong to that table; only
-      // track lexical state so headers inside multiline strings are ignored.
-      if (!advanceLexState(clean, state).ok) {
-        throw new SetupError(
-          'INVALID_CLIENT_CONFIG',
-          `Malformed TOML value syntax at line ${idx + 1}.`,
-        );
-      }
-      continue;
-    }
-
     const parsed = parseTomlAssignment(clean);
     if (parsed.error) {
       throw new SetupError(
@@ -495,33 +721,36 @@ function scanToml(text) {
         `Malformed TOML key syntax at line ${idx + 1}.`,
       );
     }
-    const absolutePath = [...currentPath, ...parsed.path];
-    if (isConflictingTomlPath(absolutePath)) {
-      throw new SetupError(
-        'MCP_SERVER_EXISTS',
-        `Existing mcp_servers declaration at line ${idx + 1} conflicts with the managed [mcp_servers.agent-lark-ui] table.`,
-      );
+    if (openBlock === null) {
+      const absolutePath = [...currentPath, ...parsed.path];
+      if (isConflictingTomlPath(absolutePath)) {
+        throw new SetupError(
+          'MCP_SERVER_EXISTS',
+          `Existing mcp_servers declaration at line ${idx + 1} conflicts with the managed [mcp_servers.agent-lark-ui] table.`,
+        );
+      }
     }
-    const valueText = parsed.valueTail.replace(/^[ \t]+/, '');
-    if (valueText === '' || valueText.startsWith('#')) {
-      throw new SetupError(
-        'INVALID_CLIENT_CONFIG',
-        `Malformed TOML value syntax at line ${idx + 1}.`,
-      );
-    }
-    if (!advanceLexState(parsed.valueTail, state).ok) {
-      throw new SetupError(
-        'INVALID_CLIENT_CONFIG',
-        `Malformed TOML value syntax at line ${idx + 1}.`,
-      );
-    }
-  }
 
-  if (state.multiline !== null || state.depth > 0) {
-    throw new SetupError(
-      'INVALID_CLIENT_CONFIG',
-      'Malformed TOML value syntax at end of file.',
-    );
+    let endPos;
+    try {
+      endPos = parseTomlValueAt(text, line.start + parsed.valueOffset);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'TOML_VALUE_SYNTAX') {
+        throw new SetupError(
+          'INVALID_CLIENT_CONFIG',
+          `Malformed TOML value syntax at line ${idx + 1}.`,
+        );
+      }
+      throw error;
+    }
+    let lastLineIndex = idx;
+    while (
+      lastLineIndex + 1 < lines.length &&
+      lines[lastLineIndex + 1].start <= endPos
+    ) {
+      lastLineIndex += 1;
+    }
+    idx = lastLineIndex;
   }
 
   if (openBlock !== null) {

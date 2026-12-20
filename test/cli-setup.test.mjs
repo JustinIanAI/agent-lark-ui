@@ -1344,6 +1344,84 @@ test('P2-3: codex TOML rejects incomplete values and unterminated strings/arrays
   }
 });
 
+test('P2-2: codex TOML rejects unmatched brackets, trailing tokens, and illegal scalar tokens with zero writes', async (t) => {
+  const fixtures = [
+    'foo = ]\n',
+    'foo = }\n',
+    'foo = [1}\n',
+    'foo = { a = 1]\n',
+    'foo = "x" garbage\n',
+    'foo = 1abc\n',
+    'foo = [1] garbage\n',
+    'foo = { a = 1 } garbage\n',
+    'foo = true extra\n',
+    'foo = [[1]\n',
+    'foo = { a = [1 } ]\n',
+  ];
+  for (const [index, fixture] of fixtures.entries()) {
+    const dir = tmpDir(t, `agent-lark-cli-setup-r2badvalue${index}-`);
+    const pkgRoot = makePkgRoot(dir);
+    const envFile = path.join(dir, 'lark.env');
+    const target = writeFile(dir, 'config.toml', fixture);
+    const before = fs.statSync(target);
+    const io = setupIo(dir, pkgRoot);
+    for (const extra of [['--dry-run'], [], ['--dry-run', '--force'], ['--force']]) {
+      const result = await runSetupJson(
+        ['--client', 'codex', '--env-file', envFile, '--out', target, '--json', ...extra],
+        io,
+      );
+      assert.equal(result.code, 1, `fixture ${index} args ${extra.join(' ')}`);
+      assert.equal(result.json.ok, false, `fixture ${index}`);
+      assert.equal(result.json.code, 'INVALID_CLIENT_CONFIG', `fixture ${index}`);
+      assert.equal(fs.readFileSync(target, 'utf8'), fixture, `fixture ${index}`);
+      assert.equal(fs.statSync(target).mtimeMs, before.mtimeMs, `fixture ${index}`);
+      assert.ok(!fs.existsSync(`${target}.bak`), `fixture ${index}`);
+    }
+  }
+});
+
+test('P2-2: codex TOML accepts valid scalar syntaxes and preserves sibling content byte-for-byte', async (t) => {
+  const dir = tmpDir(t, 'agent-lark-cli-setup-r2scalars-');
+  const pkgRoot = makePkgRoot(dir);
+  const envFile = path.join(dir, 'lark.env');
+  const command = defaultCommand(pkgRoot);
+  const fixture = [
+    '[profiles.x]',
+    'bool_value = true',
+    'int_value = 1_000',
+    'hex_value = 0xFF',
+    'oct_value = 0o755',
+    'bin_value = 0b1010',
+    'float_value = 1.5e3',
+    'inf_value = +inf',
+    'nan_value = -nan',
+    'date_value = 1979-05-27',
+    'datetime_value = 1979-05-27T07:32:00Z',
+    'local_datetime = 1979-05-27 07:32:00',
+    'time_value = 07:32:00.999999',
+    'trailing_comment = "ok" # trailing comment',
+    '',
+  ].join('\n');
+  const target = writeFile(dir, 'config.toml', fixture);
+  const io = setupIo(dir, pkgRoot);
+
+  const dry = await runSetupJson(
+    ['--client', 'codex', '--env-file', envFile, '--out', target, '--dry-run', '--json'],
+    io,
+  );
+  assert.equal(dry.code, 0, JSON.stringify(dry.json));
+  assert.equal(fs.readFileSync(target, 'utf8'), fixture);
+
+  const live = await runSetupJson(
+    ['--client', 'codex', '--env-file', envFile, '--out', target, '--json'],
+    io,
+  );
+  assert.equal(live.code, 0, JSON.stringify(live.json));
+  const content = fs.readFileSync(target, 'utf8');
+  assert.ok(content.startsWith(fixture));
+  assert.equal(content.slice(fixture.length), `\n${canonicalBlock(command, envFile)}\n`);
+});
+
 test('setup module source contains no child_process or process-spawning helpers', () => {
   const source = fs.readFileSync(
     new URL('../src/cli-setup.mjs', import.meta.url),

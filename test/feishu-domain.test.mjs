@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -11,6 +12,7 @@ import {
 } from '../src/config.mjs';
 import { createFeishuClient, resolveSdkDomain } from '../src/sdk.mjs';
 import { startBridge } from '../src/bridge.mjs';
+import { createOutboxStore } from '../src/outbox-store.mjs';
 
 const BASE_ENV = `LARK_APP_ID=cli_test_app
 LARK_APP_SECRET=super-secret-value
@@ -291,4 +293,206 @@ test('startBridge fails closed for lark when the fake SDK lacks Domain.Lark', as
       }),
     /SDK Domain\.Lark is unavailable/,
   );
+});
+
+function makeCountingSdk() {
+  const instances = { clients: [], patchCalls: [] };
+  class CountingClient {
+    constructor(options) {
+      this.options = options;
+      instances.clients.push(this);
+      this.im = {
+        message: {
+          patch: async (arg) => {
+            instances.patchCalls.push(arg);
+            return { code: 0 };
+          },
+        },
+      };
+    }
+  }
+  return {
+    sdk: {
+      Domain: { Feishu: 0, Lark: 1 },
+      LoggerLevel: { fatal: 0, error: 1, warn: 2, info: 3, debug: 4, trace: 5 },
+      Client: CountingClient,
+    },
+    instances,
+  };
+}
+
+function seedCardPatchOutbox(outboxPath, requestId) {
+  const store = createOutboxStore({ filePath: outboxPath });
+  store.enqueueUnique('card_patch', {
+    request_id: requestId,
+    message_id: 'om_outbox_domain',
+    target_state: 'resolved',
+    card_revision: 'rev1',
+    payload: {
+      messageId: 'om_outbox_domain',
+      card: { request_id: requestId },
+      targetState: 'resolved',
+      cardRevision: 'rev1',
+    },
+  });
+  return store;
+}
+
+test('--outbox-drain fails closed on invalid FEISHU_DOMAIN before claiming card_patch', async (t) => {
+  const dir = tempDir(t);
+  const storePath = path.join(dir, 'hitl.json');
+  const outboxPath = path.join(dir, 'outbox.json');
+  seedCardPatchOutbox(outboxPath, 'req_invalid_domain_env');
+  const { sdk, instances } = makeCountingSdk();
+  const stdout = [];
+  const stderr = [];
+
+  const { main } = await import('../src/decision-send.mjs');
+  const code = await main(
+    ['--outbox-drain', '--store', storePath, '--json'],
+    {
+      stdout: { write: (value) => stdout.push(value) },
+      stderr: { write: (value) => stderr.push(value) },
+      env: {
+        LARK_APP_ID: 'cli_test',
+        LARK_APP_SECRET: 'super-secret-value',
+        FEISHU_DOMAIN: 'not-a-domain',
+        AGENT_OUTBOX_PATH: outboxPath,
+        AGENT_WEBHOOK_URL: '',
+      },
+      sdk,
+    },
+  );
+
+  assert.equal(code, 2);
+  assert.match(stderr.join(''), /FEISHU_DOMAIN must be one of: feishu, lark\./);
+  assert.equal(stdout.join(''), '');
+  assert.equal(instances.clients.length, 0, 'SDK Client must not be constructed');
+  assert.equal(instances.patchCalls.length, 0, 'im.message.patch must not be called');
+  const status = createOutboxStore({ filePath: outboxPath, readOnly: true }).status();
+  assert.equal(status.delivered, 0);
+  assert.equal(status.in_flight, 0);
+  assert.equal(status.pending, 1, 'entry must remain unclaimed');
+});
+
+test('--outbox-drain fails closed on invalid FEISHU_DOMAIN from --env-file before claiming', async (t) => {
+  const dir = tempDir(t);
+  const storePath = path.join(dir, 'hitl.json');
+  const outboxPath = path.join(dir, 'outbox.json');
+  seedCardPatchOutbox(outboxPath, 'req_invalid_domain_file');
+  const envFile = writeEnv(
+    dir,
+    `LARK_APP_ID=cli_test
+LARK_APP_SECRET=super-secret-value
+FEISHU_DOMAIN=not-a-domain
+`,
+  );
+  const { sdk, instances } = makeCountingSdk();
+  const stdout = [];
+  const stderr = [];
+
+  const { main } = await import('../src/decision-send.mjs');
+  const code = await main(
+    ['--outbox-drain', '--store', storePath, '--env-file', envFile, '--json'],
+    {
+      stdout: { write: (value) => stdout.push(value) },
+      stderr: { write: (value) => stderr.push(value) },
+      env: { AGENT_OUTBOX_PATH: outboxPath, AGENT_WEBHOOK_URL: '' },
+      sdk,
+    },
+  );
+
+  assert.equal(code, 2);
+  assert.match(stderr.join(''), /FEISHU_DOMAIN must be one of: feishu, lark\./);
+  assert.equal(stdout.join(''), '');
+  assert.equal(instances.clients.length, 0, 'SDK Client must not be constructed');
+  assert.equal(instances.patchCalls.length, 0, 'im.message.patch must not be called');
+  const status = createOutboxStore({ filePath: outboxPath, readOnly: true }).status();
+  assert.equal(status.delivered, 0);
+  assert.equal(status.in_flight, 0);
+  assert.equal(status.pending, 1, 'entry must remain unclaimed');
+});
+
+test('--outbox-drain passes resolved lark domain to the card_patch client', async (t) => {
+  const dir = tempDir(t);
+  const storePath = path.join(dir, 'hitl.json');
+  const outboxPath = path.join(dir, 'outbox.json');
+  seedCardPatchOutbox(outboxPath, 'req_lark_domain_drain');
+  const { sdk, instances } = makeCountingSdk();
+  const stdout = [];
+  const stderr = [];
+
+  const { main } = await import('../src/decision-send.mjs');
+  const code = await main(
+    ['--outbox-drain', '--store', storePath, '--json'],
+    {
+      stdout: { write: (value) => stdout.push(value) },
+      stderr: { write: (value) => stderr.push(value) },
+      env: {
+        LARK_APP_ID: 'cli_test',
+        LARK_APP_SECRET: 'super-secret-value',
+        FEISHU_DOMAIN: 'lark',
+        AGENT_OUTBOX_PATH: outboxPath,
+        AGENT_WEBHOOK_URL: '',
+      },
+      sdk,
+    },
+  );
+
+  assert.equal(code, 0, stderr.join(''));
+  assert.equal(instances.clients.length, 1);
+  assert.equal(instances.clients[0].options.domain, 1);
+  assert.equal(instances.patchCalls.length, 1);
+  assert.equal(instances.patchCalls[0].path.message_id, 'om_outbox_domain');
+  const status = createOutboxStore({ filePath: outboxPath, readOnly: true }).status();
+  assert.equal(status.delivered, 1);
+});
+
+test('--outbox-drain keeps credential-less webhook-only drain working without FEISHU_DOMAIN', async (t) => {
+  const dir = tempDir(t);
+  const storePath = path.join(dir, 'hitl.json');
+  const outboxPath = path.join(dir, 'outbox.json');
+  const store = createOutboxStore({ filePath: outboxPath });
+  store.enqueueUnique('webhook', {
+    request_id: 'req_webhook_no_creds',
+    execution_id: null,
+  });
+
+  let hits = 0;
+  const server = http.createServer((req, res) => {
+    hits += 1;
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const { sdk, instances } = makeCountingSdk();
+  const stdout = [];
+  const stderr = [];
+
+  try {
+    const { main } = await import('../src/decision-send.mjs');
+    const code = await main(
+      ['--outbox-drain', '--store', storePath, '--json'],
+      {
+        stdout: { write: (value) => stdout.push(value) },
+        stderr: { write: (value) => stderr.push(value) },
+        env: {
+          AGENT_OUTBOX_PATH: outboxPath,
+          AGENT_WEBHOOK_URL: `http://127.0.0.1:${port}/hook`,
+        },
+        sdk,
+      },
+    );
+    assert.equal(code, 0, stderr.join(''));
+    assert.ok(hits >= 1, 'expected webhook delivery');
+    assert.equal(instances.clients.length, 0);
+    const status = createOutboxStore({ filePath: outboxPath, readOnly: true }).status();
+    assert.equal(status.delivered, 1);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });

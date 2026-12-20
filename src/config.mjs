@@ -185,6 +185,49 @@ export function resolveConfigValues({
   return { env_file: resolvedEnvFile, values };
 }
 
+/**
+ * Parse an optional `FEISHU_DOMAIN` value. Empty/unset defaults to `feishu`;
+ * any non-empty value other than `feishu` or `lark` (case-insensitive,
+ * trimmed) fails closed with ConfigError.
+ *
+ * @param {unknown} rawValue
+ * @returns {'feishu'|'lark'}
+ */
+export function parseFeishuDomain(rawValue) {
+  const rawDomain = String(rawValue ?? '').trim().toLowerCase();
+  const feishuDomain = rawDomain === '' ? 'feishu' : rawDomain;
+  if (feishuDomain !== 'feishu' && feishuDomain !== 'lark') {
+    throw new ConfigError('FEISHU_DOMAIN must be one of: feishu, lark.');
+  }
+  return feishuDomain;
+}
+
+/**
+ * Resolve and validate `FEISHU_DOMAIN` from the unified env/env-file values
+ * without requiring credentials.
+ *
+ * @param {object} [options]
+ * @returns {'feishu'|'lark'}
+ */
+export function resolveFeishuDomain({
+  env = process.env,
+  envFile,
+  packageRoot = PACKAGE_ROOT,
+  cwd = process.cwd(),
+  existsSync = fs.existsSync,
+  readFileSync = fs.readFileSync,
+} = {}) {
+  const { values } = resolveConfigValues({
+    env,
+    envFile,
+    packageRoot,
+    cwd,
+    existsSync,
+    readFileSync,
+  });
+  return parseFeishuDomain(values.FEISHU_DOMAIN);
+}
+
 function selectHitlStorePath({ explicitPath, values, packageRoot, cwd }) {
   const baseCwd = cwd ?? process.cwd();
   if (typeof explicitPath === 'string' && explicitPath.trim() !== '') {
@@ -514,11 +557,7 @@ export function loadConfig({
     'LARK_APP_SECRET (or FEISHU_APP_SECRET)',
   );
 
-  const rawDomain = getAny(['FEISHU_DOMAIN']).trim().toLowerCase();
-  const feishuDomain = rawDomain === '' ? 'feishu' : rawDomain;
-  if (feishuDomain !== 'feishu' && feishuDomain !== 'lark') {
-    throw new ConfigError('FEISHU_DOMAIN must be one of: feishu, lark.');
-  }
+  const feishuDomain = parseFeishuDomain(getAny(['FEISHU_DOMAIN']));
 
   const rawLocalHitl = raw('AGENT_HITL_LOCAL_ONLY').trim();
   let envLocalHitl = false;

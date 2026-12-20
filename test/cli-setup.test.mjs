@@ -1170,6 +1170,180 @@ test('setup install-skill does not run when config step fails closed', async (t)
   assert.ok(!fs.existsSync(skillDest));
 });
 
+// ── Codex Round 1 P2-2: skill destination conflicts fail in plan phase ─────
+
+test('P2-2: setup --dry-run and actual run fail closed for a regular-file --skill-dir with zero config writes', async (t) => {
+  const dir = tmpDir(t);
+  const pkgRoot = makePkgRoot(dir, { skill: true });
+  const envFile = path.join(dir, 'lark.env');
+  const skillFile = writeFile(dir, 'skill-file-target', 'not a directory\n');
+  const out = path.join(dir, 'out-mcp.json');
+  const io = setupIo(dir, pkgRoot);
+
+  for (const extra of [['--dry-run'], []]) {
+    const result = await runSetupJson(
+      [
+        '--client',
+        'claude',
+        '--env-file',
+        envFile,
+        '--out',
+        out,
+        '--install-skill',
+        '--skill-dir',
+        skillFile,
+        '--json',
+        ...extra,
+      ],
+      io,
+    );
+    assert.equal(result.code, 1, `args ${extra.join(' ')}`);
+    assert.equal(result.json.ok, false);
+    assert.equal(result.json.code, 'IO_ERROR');
+    assert.match(result.json.message, /not a directory/);
+    assert.ok(!fs.existsSync(out));
+    assert.ok(!fs.existsSync(`${out}.bak`));
+    assert.equal(fs.readFileSync(skillFile, 'utf8'), 'not a directory\n');
+  }
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['pkg', 'skill-file-target']);
+});
+
+test('P2-2: setup --dry-run and actual run fail closed for a symlink --skill-dir with zero config or skill writes', async (t) => {
+  const dir = tmpDir(t);
+  const pkgRoot = makePkgRoot(dir, { skill: true });
+  const envFile = path.join(dir, 'lark.env');
+  const out = path.join(dir, 'out-mcp.json');
+  const realDir = path.join(dir, 'real-skill-target');
+  fs.mkdirSync(realDir);
+  const skillLink = path.join(dir, 'skill-link-target');
+  fs.symlinkSync(realDir, skillLink, 'dir');
+  const io = setupIo(dir, pkgRoot);
+
+  for (const extra of [['--dry-run'], []]) {
+    const result = await runSetupJson(
+      [
+        '--client',
+        'claude',
+        '--env-file',
+        envFile,
+        '--out',
+        out,
+        '--install-skill',
+        '--skill-dir',
+        skillLink,
+        '--json',
+        ...extra,
+      ],
+      io,
+    );
+    assert.equal(result.code, 1, `args ${extra.join(' ')}`);
+    assert.equal(result.json.ok, false);
+    assert.equal(result.json.code, 'IO_ERROR');
+    assert.match(result.json.message, /not a directory/);
+    assert.ok(!fs.existsSync(out));
+    assert.ok(!fs.existsSync(`${out}.bak`));
+    assert.deepEqual(fs.readdirSync(realDir), []);
+  }
+  assert.equal(fs.lstatSync(skillLink).isSymbolicLink(), true);
+  assert.deepEqual(fs.readdirSync(dir).sort(), [
+    'pkg',
+    'real-skill-target',
+    'skill-link-target',
+  ]);
+});
+
+// ── Codex Round 1 P2-3: TOML value syntax completeness ─────────────────────
+
+test('P2-3: codex TOML accepts escaped triple quotes, line continuations, multiline arrays and preserves siblings byte-for-byte', async (t) => {
+  const dir = tmpDir(t);
+  const pkgRoot = makePkgRoot(dir);
+  const envFile = path.join(dir, 'lark.env');
+  const command = defaultCommand(pkgRoot);
+  const fixture = [
+    '[mcp_servers.other]',
+    'command = "other"',
+    'args = [',
+    '  "x",',
+    '  "y",',
+    ']',
+    'escaped = """',
+    'inside \\""" still string',
+    '"""',
+    'continued = """first line \\',
+    'second line"""',
+    "literal = '''single 'quoted' docs'''",
+    'inline = { a = 1, b = [2, 3] }',
+    '',
+    '[profiles.x]',
+    'title = """\\""" leading escaped triple"""',
+    '',
+  ].join('\n');
+  const target = writeFile(dir, 'config.toml', fixture);
+  const io = setupIo(dir, pkgRoot);
+
+  const dry = await runSetupJson(
+    ['--client', 'codex', '--env-file', envFile, '--out', target, '--dry-run', '--json'],
+    io,
+  );
+  assert.equal(dry.code, 0, JSON.stringify(dry.json));
+  assert.equal(dry.json.status, 'dry_run');
+  assert.equal(dry.json.config_changed, true);
+  assert.equal(fs.readFileSync(target, 'utf8'), fixture);
+
+  const first = await runSetupJson(
+    ['--client', 'codex', '--env-file', envFile, '--out', target, '--json'],
+    io,
+  );
+  assert.equal(first.code, 0, JSON.stringify(first.json));
+  assert.equal(first.json.status, 'configured');
+  const content = fs.readFileSync(target, 'utf8');
+  assert.ok(content.startsWith(fixture));
+  assert.equal(
+    content.slice(fixture.length),
+    `\n${canonicalBlock(command, envFile)}\n`,
+  );
+
+  const second = await runSetupJson(
+    ['--client', 'codex', '--env-file', envFile, '--out', target, '--json'],
+    io,
+  );
+  assert.equal(second.code, 0);
+  assert.equal(second.json.status, 'already_configured');
+});
+
+test('P2-3: codex TOML rejects incomplete values and unterminated strings/arrays/tables with zero writes', async (t) => {
+  const fixtures = [
+    '[profiles.x]\nfoo =\n',
+    '[profiles.x]\nfoo =   # comment\n',
+    '[profiles.x]\nfoo = "unterminated\n',
+    "[profiles.x]\nfoo = 'unterminated\n",
+    "[profiles.x]\nfoo = '''unterminated\n",
+    '[profiles.x]\nfoo = """unterminated\n',
+    '[profiles.x]\nfoo = [1,\n',
+    '[profiles.x]\nfoo = { a = 1\n',
+  ];
+  for (const [index, fixture] of fixtures.entries()) {
+    const dir = tmpDir(t, `agent-lark-cli-setup-badvalue${index}-`);
+    const pkgRoot = makePkgRoot(dir);
+    const envFile = path.join(dir, 'lark.env');
+    const target = writeFile(dir, 'config.toml', fixture);
+    const before = fs.statSync(target);
+    const io = setupIo(dir, pkgRoot);
+    for (const extra of [[], ['--force'], ['--dry-run'], ['--dry-run', '--force']]) {
+      const result = await runSetupJson(
+        ['--client', 'codex', '--env-file', envFile, '--out', target, '--json', ...extra],
+        io,
+      );
+      assert.equal(result.code, 1, `fixture ${index} args ${extra.join(' ')}`);
+      assert.equal(result.json.ok, false, `fixture ${index}`);
+      assert.equal(result.json.code, 'INVALID_CLIENT_CONFIG', `fixture ${index}`);
+      assert.equal(fs.readFileSync(target, 'utf8'), fixture, `fixture ${index}`);
+      assert.equal(fs.statSync(target).mtimeMs, before.mtimeMs, `fixture ${index}`);
+      assert.ok(!fs.existsSync(`${target}.bak`), `fixture ${index}`);
+    }
+  }
+});
+
 test('setup module source contains no child_process or process-spawning helpers', () => {
   const source = fs.readFileSync(
     new URL('../src/cli-setup.mjs', import.meta.url),

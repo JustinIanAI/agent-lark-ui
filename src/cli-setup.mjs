@@ -331,16 +331,43 @@ function advanceLexState(text, state) {
   let i = 0;
   const len = text.length;
   while (i < len) {
-    if (state.multiline) {
-      const delim = state.multiline;
-      const idx = text.indexOf(delim, i);
-      if (idx === -1) return;
-      i = idx + 3;
-      state.multiline = null;
+    if (state.multiline !== null) {
+      if (state.multiline === "'''") {
+        if (text.startsWith("'''", i)) {
+          let run = 0;
+          while (text[i + run] === "'") run += 1;
+          state.multiline = null;
+          i += run;
+          continue;
+        }
+        i += 1;
+        continue;
+      }
+      const ch = text[i];
+      if (ch === '\\') {
+        // Skip an escaped character (e.g. \" so an escaped quote cannot close
+        // the string). A trailing backslash is a TOML line continuation that
+        // keeps the multiline string open on the next physical line.
+        i += i + 1 < len ? 2 : 1;
+        continue;
+      }
+      if (ch === '"') {
+        let run = 0;
+        while (text[i + run] === '"') run += 1;
+        if (run >= 3) {
+          state.multiline = null;
+          i += run;
+          continue;
+        }
+        i += run;
+        continue;
+      }
+      i += 1;
       continue;
     }
+
     const ch = text[i];
-    if (ch === '#') return;
+    if (ch === '#') return { ok: true };
     if (text.startsWith('"""', i)) {
       state.multiline = '"""';
       i += 3;
@@ -356,6 +383,7 @@ function advanceLexState(text, state) {
       let closed = false;
       while (i < len) {
         if (text[i] === '\\') {
+          if (i + 1 >= len) break;
           i += 2;
           continue;
         }
@@ -366,12 +394,12 @@ function advanceLexState(text, state) {
         }
         i += 1;
       }
-      if (!closed) return;
+      if (!closed) return { ok: false };
       continue;
     }
     if (ch === "'") {
       const close = text.indexOf("'", i + 1);
-      if (close === -1) return;
+      if (close === -1) return { ok: false };
       i = close + 1;
       continue;
     }
@@ -379,6 +407,7 @@ function advanceLexState(text, state) {
     else if (ch === ']' || ch === '}') state.depth = Math.max(0, state.depth - 1);
     i += 1;
   }
+  return { ok: true };
 }
 
 function isConflictingTomlPath(keyPath) {
@@ -403,7 +432,12 @@ function scanToml(text) {
     const clean = line.raw.endsWith('\r') ? line.raw.slice(0, -1) : line.raw;
 
     if (state.multiline !== null || state.depth > 0) {
-      advanceLexState(clean, state);
+      if (!advanceLexState(clean, state).ok) {
+        throw new SetupError(
+          'INVALID_CLIENT_CONFIG',
+          `Malformed TOML value syntax at line ${idx + 1}.`,
+        );
+      }
       continue;
     }
 
@@ -445,7 +479,12 @@ function scanToml(text) {
     if (openBlock !== null) {
       // Lines inside the canonical managed block belong to that table; only
       // track lexical state so headers inside multiline strings are ignored.
-      advanceLexState(clean, state);
+      if (!advanceLexState(clean, state).ok) {
+        throw new SetupError(
+          'INVALID_CLIENT_CONFIG',
+          `Malformed TOML value syntax at line ${idx + 1}.`,
+        );
+      }
       continue;
     }
 
@@ -463,7 +502,26 @@ function scanToml(text) {
         `Existing mcp_servers declaration at line ${idx + 1} conflicts with the managed [mcp_servers.agent-lark-ui] table.`,
       );
     }
-    advanceLexState(parsed.valueTail, state);
+    const valueText = parsed.valueTail.replace(/^[ \t]+/, '');
+    if (valueText === '' || valueText.startsWith('#')) {
+      throw new SetupError(
+        'INVALID_CLIENT_CONFIG',
+        `Malformed TOML value syntax at line ${idx + 1}.`,
+      );
+    }
+    if (!advanceLexState(parsed.valueTail, state).ok) {
+      throw new SetupError(
+        'INVALID_CLIENT_CONFIG',
+        `Malformed TOML value syntax at line ${idx + 1}.`,
+      );
+    }
+  }
+
+  if (state.multiline !== null || state.depth > 0) {
+    throw new SetupError(
+      'INVALID_CLIENT_CONFIG',
+      'Malformed TOML value syntax at end of file.',
+    );
   }
 
   if (openBlock !== null) {
@@ -801,6 +859,65 @@ function applyConfigWrite({ target, plan, exists }) {
   return backupPath;
 }
 
+function lstatSkillPath(targetPath) {
+  try {
+    return fs.lstatSync(targetPath);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw new SetupError(
+      'IO_ERROR',
+      `cannot inspect skill destination ${targetPath}: ${oneLine(error?.message ?? error)}`,
+    );
+  }
+}
+
+function assertSkillDirectoryPath(dirPath) {
+  const resolved = path.resolve(dirPath);
+  let current = resolved;
+  let stat = lstatSkillPath(current);
+  if (stat === null) {
+    // Walk up to the nearest existing ancestor so a planned copy into a path
+    // under a regular file or symlink fails closed during the plan phase.
+    for (;;) {
+      const parent = path.dirname(current);
+      if (parent === current) return;
+      current = parent;
+      stat = lstatSkillPath(current);
+      if (stat !== null) break;
+    }
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new SetupError(
+      'IO_ERROR',
+      `skill destination is not a directory: ${current}`,
+    );
+  }
+}
+
+function validateSkillDestination(skillDest, skillPlan) {
+  const dirs = [path.resolve(skillDest)];
+  for (const copy of skillPlan.copies) {
+    const dir = path.dirname(copy.to);
+    if (!dirs.includes(dir)) dirs.push(dir);
+  }
+  for (const dir of dirs) {
+    assertSkillDirectoryPath(dir);
+    const parent = path.dirname(dir);
+    if (parent !== dir) {
+      const parentStat = lstatSkillPath(parent);
+      if (
+        parentStat !== null &&
+        (parentStat.isSymbolicLink() || !parentStat.isDirectory())
+      ) {
+        throw new SetupError(
+          'IO_ERROR',
+          `skill destination is not a directory: ${parent}`,
+        );
+      }
+    }
+  }
+}
+
 function ensureDestinationDirectory(dirPath) {
   let stat;
   try {
@@ -955,6 +1072,9 @@ export async function runSetup(argv = [], io = {}) {
     const skillPlan = options.installSkill
       ? planSkill({ packageRoot, skillDest })
       : null;
+    if (skillPlan) {
+      validateSkillDestination(skillDest, skillPlan);
+    }
     const skillFiles = skillPlan ? skillPlan.copies.map((copy) => copy.rel) : [];
     const skillCopies = skillPlan
       ? skillPlan.copies.map((copy) => ({ from: copy.from, to: copy.to }))

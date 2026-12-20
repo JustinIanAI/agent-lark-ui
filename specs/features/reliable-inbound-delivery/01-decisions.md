@@ -3,8 +3,8 @@
 - **Feature**: `reliable-inbound-delivery`
 - **Status**: DRAFT (pending human Gate 1 approval; NOT self-approved)
 - **Base**: `4f8a74bf39a3f0a5b0ebd9f9fcb0002c4b7755fc` (`v0.9.0`)
-- **Revision**: Round 4 review closure (Codex REQUEST_CHANGES — 1 P0 + 1 P1 +
-  1 P2, all closed inside the capsule; see `05-evidence.md` §0)
+- **Revision**: Round 5 review closure (Codex REQUEST_CHANGES — 0 P0 + 2 P1 +
+  0 P2, all closed inside the capsule; see `05-evidence.md` §0)
 
 Every decision below is locked with a deterministic choice and the reason it
 was chosen over the rejected alternative. No unresolved alternatives remain.

@@ -4,8 +4,8 @@
 - **Base**: `4f8a74bf39a3f0a5b0ebd9f9fcb0002c4b7755fc` (`v0.9.0`)
 - **Slices**: Slice 1 only (durable inbox + batching + single-flight + E2E
   ACK + sweep + composer P2 cleanup)
-- **Revision**: Round 4 review closure (Codex REQUEST_CHANGES — 1 P0 + 1 P1 +
-  1 P2, all closed inside the capsule; see `05-evidence.md` §0)
+- **Revision**: Round 5 review closure (Codex REQUEST_CHANGES — 0 P0 + 2 P1 +
+  0 P2, all closed inside the capsule; see `05-evidence.md` §0)
 
 ## 1. Architecture overview
 

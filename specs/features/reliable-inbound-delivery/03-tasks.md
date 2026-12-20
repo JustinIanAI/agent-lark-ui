@@ -4,8 +4,8 @@
 - **Base**: `4f8a74bf39a3f0a5b0ebd9f9fcb0002c4b7755fc` (`v0.9.0`)
 - **Method**: TDD — every task writes RED tests first, confirms they fail,
   then implements GREEN, then verifies.
-- **Revision**: Round 4 review closure (Codex REQUEST_CHANGES — 1 P0 + 1 P1 +
-  1 P2, all closed inside the capsule; see `05-evidence.md` §0)
+- **Revision**: Round 5 review closure (Codex REQUEST_CHANGES — 0 P0 + 2 P1 +
+  0 P2, all closed inside the capsule; see `05-evidence.md` §0)
 
 ## Slice 1 — Durable Inbound Inbox + Coalesced Batching + Single-Flight +
   E2E ACK + Sweep + Composer P2 Cleanup
@@ -48,12 +48,14 @@ of `04-contract.md`. No other file is touched.
     `{ ok: false, conflict: true }`, and the winner's record is intact
     (never a silent overwrite, never a torn file);
   - **the unacked retry transition (P1-1)**: `requeueUnacked` moves
-    `dispatched` → `received` keeping the ORIGINAL `batch_id`; it throws
-    `INBOX_INVALID_TRANSITION` on `acked`/`received`/`in_flight`/
-    `dead_letter`; a requeued record re-claims through `claimBatch` and
-    dispatches with the SAME derived `Idempotency-Key`; with
-    `maxRetries = 0` a failed first dispatch goes straight to
-    `dead_letter` (one attempt total);
+    `dispatched` → `received` deriving the `batch_id` of its EXACT
+    re-queued membership (a FULL-batch retry keeps the SAME derived
+    `Idempotency-Key`; a PARTIALLY-ACKed batch re-queues only its
+    remaining unacked subset, which derives a FRESH key — see the
+    per-payload rule below); it throws `INBOX_INVALID_TRANSITION` on
+    `acked`/`received`/`in_flight`/`dead_letter`; with `maxRetries = 0`
+    a failed first dispatch goes straight to `dead_letter` (one
+    attempt total);
   - **the group lock keeps a requeued batch's membership fixed (P1-1)**:
     requeue `[m1, m2]` (batch B), then enqueue a NEW message `m3` while
     the batch is unacked; `claimBatch` claims B's members `[m1, m2]`
@@ -71,15 +73,17 @@ of `04-contract.md`. No other file is touched.
     payload;
   - **the enrichment three-step CAS API (P1-2)**: `claimEnrichment`
     (`enrichment` pending → claimed — the lease fenced by
-    `enrichment_lease_id` + `enrichment_lease_expires_at`, with
-    `enrichment_attempts` counting attempts), `completeEnrichment`
-    (`claimed` → `done`, CAS-updates `text`/`attachments`);
-    `failEnrichment` (`claimed` → `failed`, scrubbed `enrichment_error`);
-    a claimed enrichment whose lease expires re-claims; enrichment
-    attempts are bounded by `max_retries`; the dispatcher never
-    dispatches a `pending`/`claimed` record; `raw_content` + `mentions`
-    are captured once at enqueue and never rewritten (assert a persisted
-    image record carries the raw `image_key` inside `raw_content`);
+    `enrichment_lease_id` + `enrichment_lease_expires_at`, incrementing
+    `enrichment_attempts`), `completeEnrichment` (`claimed` → `done`,
+    CAS-updates `text`/`attachments`); `failEnrichment` transitions
+    conditionally (see the transient/terminal bullet below — a failure
+    below the bound re-queues, only at the bound does it become
+    terminal `failed`); a claimed enrichment whose lease expires
+    re-claims; enrichment attempts are bounded by `max_retries`; the
+    dispatcher never dispatches a `pending`/`claimed` record;
+    `raw_content` + `mentions` are captured once at enqueue and never
+    rewritten (assert a persisted image record carries the raw
+    `image_key` inside `raw_content`);
   - **enrichment transient vs terminal failure (P1-1)**: with
     `enrichment_attempts < max_retries`, `failEnrichment` transitions
     `claimed` → `pending` (re-queued for retry, `enrichment_attempts`
@@ -88,7 +92,9 @@ of `04-contract.md`. No other file is touched.
     `enrichment_attempts >= max_retries`, `failEnrichment` transitions
     `claimed` → `failed` (terminal) and the record becomes dispatchable
     with the raw text + failure note (assert both transitions and the
-    dispatch condition);
+    dispatch condition); `maxRetries = 0` makes the first enrichment
+    failure terminal `failed` immediately (one enrichment attempt total,
+    then the record dispatches with the raw text + failure note);
   - a record over `INBOUND_MAX_RECORD_BYTES` throws `INBOX_RECORD_TOO_LARGE`
     before any file is written;
   - a corrupt record file (invalid JSON) makes `status()` count it under
@@ -221,10 +227,11 @@ of `04-contract.md`. No other file is touched.
     `in_flight`;
   - a crash between claim and POST leaves the records `in_flight`; lease
     expiry reclaims them to `received` (recovery path);
-  - a batch still `dispatched` after `ackTimeoutMs` is retried with the
-    same `batch_id` and the SAME `Idempotency-Key`
-    (`inbound:<batch_id>`), `attempts` advancing; after `maxRetries` the
-    records are `dead_letter` with a scrubbed `last_error`.
+  - a batch still `dispatched` after `ackTimeoutMs` is retried under the
+    key derived from its EXACT remaining membership (a full-batch retry
+    keeps the same `batch_id` / `Idempotency-Key`; a partially-ACKed batch
+    derives a fresh one, P0-1), `attempts` advancing; after `maxRetries`
+    the records are `dead_letter` with a scrubbed `last_error`.
   - the retry goes through the explicit `requeueUnacked` transition
     (`dispatched` → `received`, re-deriving the batch_id of its EXACT
     remaining membership — a full-batch retry keeps the same key; a

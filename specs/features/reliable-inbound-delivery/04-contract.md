@@ -14,8 +14,8 @@
 - **Spec Anchors**: `specs/features/reliable-inbound-delivery/00-context.md`,
   `01-decisions.md` (ADR-RID-001..012), `02-design.md`, `03-tasks.md`,
   `05-evidence.md`
-- **Revision**: Round 4 review closure (Codex REQUEST_CHANGES — 1 P0 + 1 P1 +
-  1 P2, all closed inside the capsule; see `05-evidence.md` §0)
+- **Revision**: Round 5 review closure (Codex REQUEST_CHANGES — 0 P0 + 2 P1 +
+  0 P2, all closed inside the capsule; see `05-evidence.md` §0)
 - **Freeze Rule**: This contract is DRAFT and non-binding for implementation
   until a human reviewer approves Gate 1. After approval, any change to
   requirements, acceptance criteria, public error codes/shapes, limits,
@@ -196,9 +196,11 @@ failEnrichment     enrichment claimed  → failed     terminal: attempts >=
   `received` — it does NOT re-claim (the dispatcher's next tick
   `claimBatch`s the requeued records, so a crash between requeue and
   re-claim leaves them `received`, which is retryable). The requeued
-  records keep their ORIGINAL `batch_id` (derived from `chat_id` +
-  sorted `message_ids`, none of which change), so the retry re-derives
-  the SAME `Idempotency-Key` (`inbound:<batch_id>`). `attempts` increments
+  records' `batch_id` is derived from the EXACT re-queued membership
+  (per the per-payload rule below): a FULL-batch retry (no partial ACK)
+  re-derives the SAME `batch_id` / `Idempotency-Key` (`inbound:<batch_id>`);
+  a PARTIALLY-ACKed batch re-queues only its remaining unacked subset,
+  which derives a FRESH key for that smaller payload. `attempts` increments
   by one per re-dispatch; the backoff is capped
   (`ackTimeoutMs` × 2^(attempt−1)); when `attempts > max_retries` the
   record moves to terminal `dead_letter` with the scrubbed error.
@@ -210,12 +212,15 @@ failEnrichment     enrichment claimed  → failed     terminal: attempts >=
   `in_flight`, or `dead_letter`) throws `INBOX_INVALID_TRANSITION`; a
   `dead_letter` record is NEVER re-dispatched.
 
-- **The group lock keeps `Idempotency-Key` 100% invariant (P1-1).** A
+- **The group lock keeps a requeued batch's membership fixed (P1-1).** A
   requeued batch is a FIXED membership set: `requeueUnacked` moves the
-  batch's records back to `received` keeping their ORIGINAL `batch_id`,
-  and `claimBatch` must claim a batch's members TOGETHER — records that
-  share a `batch_id` are claimed as one group under that same
-  `batch_id` (the SAME derived `Idempotency-Key`). A message that arrives
+  batch's records back to `received` with the `batch_id` derived from
+  that EXACT re-queued membership (per the per-payload rule below — the
+  ORIGINAL `batch_id` is kept only when the whole batch is requeued;
+  a partially-ACKed batch re-queues only its remaining unacked subset
+  and derives a fresh key for it), and `claimBatch` must claim a
+  batch's members TOGETHER — records that share a `batch_id` are claimed
+  as one group under that same `batch_id`. A message that arrives
   AFTER the requeue (a `received` record with NO `batch_id`) is NEVER
   merged into the requeued group: it forms its own new batch with its own
   derived `batch_id`. Membership of a requeued batch is therefore
@@ -383,9 +388,11 @@ discipline; `0` is legal = disabled):
   `claimBatch` claims records that share a non-null `batch_id` as ONE
   group under that `batch_id`; records with no `batch_id` form NEW
   batches (coalesced or single-member) with their own derived identity. A
-  requeued batch (Round 2 P1-1) therefore re-dispatches with the exact
-  same membership and the exact same `Idempotency-Key` — a message that
-  arrives between the requeue and the re-claim joins NO existing group.
+  FULL-batch requeue (Round 2 P1-1) therefore re-dispatches with the exact
+  same membership and the exact same `Idempotency-Key`; a PARTIALLY-ACKed
+  batch re-queues only its remaining unacked subset, which derives a
+  FRESH key for that smaller payload (P0-1) — a message that arrives
+  between the requeue and the re-claim joins NO existing group.
 - Dispatch is `claimBatch` (`received` → `in_flight`, persisted lease with
   `lease_id` + `lease_expires_at`) → webhook POST →
   `markDispatched` (`in_flight` → `dispatched`) ONLY on 2xx; a non-2xx
@@ -724,8 +731,10 @@ S1-T7 → S1-T8 → S1-T9 (Slice 1 gate). One slice; Slice 2 does not exist.
   branch.
 - **Lease correctness (P1-1)**: review must confirm a crash between claim
   and POST leaves `in_flight` (never a false `dispatched`), that non-2xx
-  and lease expiry both return the records to `received`, and that
-  retries carry the same derived `batch_id` / `Idempotency-Key`.
+  and lease expiry both return the records to `received`, and that a
+  FULL-batch retry carries the same derived `batch_id` / `Idempotency-Key`
+  while a PARTIALLY-ACKed batch re-queues only its remaining unacked
+  subset under a FRESH key (P0-1).
 - **Composer cap (P1-4)**: review must confirm the `MAX_BLOCKS - 2 -
   otherBlocks` budget keeps the total ≤ 64 with BOTH a merged collapsible
   and verbatim blocks present, that non-markdown overflow blocks are

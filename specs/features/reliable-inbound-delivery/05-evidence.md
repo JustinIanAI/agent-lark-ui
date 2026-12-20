@@ -9,14 +9,27 @@
 - **Base**: `4f8a74bf39a3f0a5b0ebd9f9fcb0002c4b7755fc` (`origin/main`,
   `v0.9.0`)
 - **Date**: 2026-12-20
-- **Revision**: Round 4 review closure (Codex REQUEST_CHANGES — 1 P0 + 1 P1 +
-  1 P2, all closed inside the capsule; see §0)
+- **Revision**: Round 5 review closure (Codex REQUEST_CHANGES — 0 P0 + 2 P1 +
+  0 P2, all closed inside the capsule; see §0)
 - **04-contract.md raw SHA-256**: recorded in §6 after the final write
 
 This file records only commands actually executed and their observed output.
 No Gate 1 or Gate 2 approval is claimed here.
 
-## 0. Round 4 review closure (Codex REQUEST_CHANGES — 1 P0 + 1 P1 + 1 P2)
+## 0. Round 5 review closure (Codex REQUEST_CHANGES — 0 P0 + 2 P1 + 0 P2)
+
+The Round 5 verdict was REQUEST_CHANGES at HEAD
+`283db3f330124b1637c1a283376a411fa4b2f036`. All mechanical Phase 0 gates were
+confirmed pass. Every Round 5 finding was verified against the capsule, then
+closed by editing the six capsule files only (zero `src/` / `bin/` / `test/` /
+`package.json` edits):
+
+| ID | Finding (as raised) | Verification | Closure |
+|---|---|---|---|
+| P1-1 | Stale unconditional clauses still required the ORIGINAL `batch_id` / SAME `Idempotency-Key` on every requeue while the new per-payload rule requires a FRESH key for a partially-ACKed subset: `04-contract.md`'s P1-1 retry paragraph and the group-lock bullet, `04-contract.md` REQ-RID-008's claim-group bullet and §8's lease review point, and `03-tasks.md` S1-T1's unacked-retry bullet and S1-T5's retry bullet all said "keep the ORIGINAL batch_id / SAME key" unconditionally — for `[m1, m2]` with only m1 ACKed these sentences and the new rule cannot both hold | Grepped every `batch_id` / `Idempotency-Key` sentence across all six files after the Round 4 edits — confirmed the surviving unconditional clauses in 04-contract (P1-1 retry paragraph, group-lock bullet, REQ-RID-008 claim-group bullet, §8 lease review point) and 03-tasks (S1-T1 unacked-retry bullet, S1-T5 retry bullet) | Every stale clause is now qualified to the per-payload rule: `requeueUnacked` derives the `batch_id` of its EXACT re-queued membership — a FULL-batch retry keeps the SAME key; a PARTIALLY-ACKed batch re-queues only its remaining unacked subset under a FRESH key; REQ-RID-002's P1-1 paragraph, the group-lock bullet, REQ-RID-008's claim-group bullet, §8's lease review point, S1-T1's and S1-T5's bullets all carry the same conditional wording; a final grep across all six files confirms zero unconditional reuse clauses remain |
+| P1-2 | `S1-T1`'s enrichment bullet still required `failEnrichment` to go unconditionally `claimed → failed` while the adjacent bullet required the conditional split — the same RED task could not satisfy both, and the unconditional clause would let the dispatcher dispatch a transiently-failed record | Re-read S1-T1's enrichment bullets — confirmed the unconditional `claimed → failed` clause surviving next to the transient/terminal bullet | S1-T1's three-step API bullet now defers to the conditional split (`failEnrichment` transitions conditionally — below the bound re-queues, only at the bound terminal `failed`); the transient/terminal bullet gains the `enrichment_attempts` increment point (at `claimEnrichment`) and the `maxRetries = 0` boundary (the first enrichment failure is terminal immediately, one attempt total, then the record dispatches with the raw text + failure note); a final grep confirms no unconditional `failEnrichment` → `failed` clause remains in any of the six files |
+
+## 0b. Round 4 review closure (Codex REQUEST_CHANGES — 1 P0 + 1 P1 + 1 P2)
 
 The Round 4 verdict was REQUEST_CHANGES at HEAD
 `6b364992aedd3dde4def56c905fe29ea0afeac98`. All mechanical Phase 0 gates were
@@ -35,7 +48,7 @@ closed by editing the six capsule files only (zero `src/` / `bin/` / `test/` /
 | P1-1 | `failEnrichment` was locked as `claimed → failed` while prose said failed enrichment retries until the bound — the first failure wrote `failed`, the dispatcher dispatched it immediately with a failure note (no retry), or a retry had no legal transition/API | Re-read REQ-RID-006 + the migration matrix + the dispatcher dispatch condition — confirmed the transient/terminal split was missing | REQ-RID-006 + the migration matrix split `failEnrichment` into two transitions: `claimed` → `pending` while `enrichment_attempts < max_retries` (transient — re-queued for retry, `enrichment_attempts` incremented, scrubbed error persisted, re-claimed on the next tick, never dispatched early) and `claimed` → `failed` only when `enrichment_attempts >= max_retries` (terminal — dispatchable with raw text + failure note); ADR-RID-003/009, 02-design §2.1/§2.3, AC-08 and S1-T1 RED tests synced |
 | P2-1 | `listByChat` was declared a pure read (REQ-RID-001 purity line, 03-tasks S1-T1 purity test) but was absent from the locked API surface in 04-contract §2 and 02-design §2.1 — an undeclared read the dispatcher would have to use to enumerate pending enrichment and chat records | Read REQ-RID-001's API list + 02-design §2.1 + S1-T1's purity bullet — confirmed the omission | `listByChat(chatId)` added to the locked API surface in REQ-RID-001's API list and 02-design §2.1 (PURE read: the chat's records, newest first, never writes — the dispatcher's enumeration surface for pending enrichment + chat records); ADR-RID-001's returned-handle list synced; S1-T1's purity test now pins the declared API |
 
-## 0b. Round 2 review closure (Codex REQUEST_CHANGES — 0 P0 + 4 P1 + 3 P2)
+## 0c. Round 2 review closure (Codex REQUEST_CHANGES — 0 P0 + 4 P1 + 3 P2)
 
 The Round 2 verdict was REQUEST_CHANGES at HEAD `40d8259da4e42d317bc127d94c6308ae73685c4b`.
 The Round 1 P0s and mechanical gates were confirmed closed. Every Round 2
@@ -53,7 +66,7 @@ by editing the six capsule files only (zero `src/` / `bin/` / `test/` /
 | P2-2 | The sweep claimed bounded paging but set no page-count / repeated-token / failure bound — an unbounded `has_more` loop could hang | Re-read REQ-RID-010 — confirmed no bound | REQ-RID-010 + ADR-RID-008 lock `AGENT_LARK_INBOUND_SWEEP_MAX_PAGES` (default 20 pages = 1 000 messages; `0` = unbounded by explicit operator choice), a repeated `page_token` aborts that chat's sweep without advancing its cursor, and a page read failure likewise aborts — every bound fail-closed, never a hang; AC-16 + S1-T7 RED tests synced |
 | P2-3 | Residual inconsistencies: 03-tasks mapped S1-T3 only to REQ-RID-005 (AC-08 is REQ-RID-006) and REQ-RID-006 to S1-T4; the doctor row claimed only a branch-protection warning while the exact HEAD also reports missing `typecheck`/`lint`/`build` scripts; `00-context.md` still described a single `watermark.json` | Re-ran `loopx-flow doctor` verbatim — confirmed the extra WARNs; re-read the traceability table — confirmed the mapping error; grepped `00-context.md` — confirmed the stale layout | 03-tasks traceability re-cut (S1-T3 → REQ-RID-005 + REQ-RID-006; S1-T4 → REQ-RID-007); the doctor row now records all observed warnings verbatim; `00-context.md` §2.2 now describes the per-chat cursors + bootstrap window; the two new sweep env keys added to REQ-RID-004's table |
 
-## 0b. Round 1 review closure (Codex REQUEST_CHANGES — 2 P0 + 5 P1 + 4 P2)
+## 0d. Round 1 review closure (Codex REQUEST_CHANGES — 2 P0 + 5 P1 + 4 P2)
 
 The review verdict was REQUEST_CHANGES. Every finding was verified against
 the shipped tree BEFORE rewriting, then closed by editing the six capsule
@@ -158,12 +171,12 @@ scope.
 shasum -a 256 specs/features/reliable-inbound-delivery/04-contract.md
 ```
 
-Observed (recorded after the final write of the Round 4 review-closure
+Observed (recorded after the final write of the Round 5 review-closure
 revision — the last content change to 04-contract.md; the PR body quotes
 this hash verbatim):
 
 ```
-f522a09a9cd2555c6335137be2c991c57692fc8cb995ad235f09132ef6d5a713
+27e04669ee104723cdfa2a616de62314d078f23a768caff85af5334d641d421e
 ```
 
 ## 7. Phase 0 diff discipline (to be re-verified on the committed tree)

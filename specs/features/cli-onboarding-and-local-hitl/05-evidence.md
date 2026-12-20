@@ -524,3 +524,54 @@ Executed on the committed feature branch tree at verified code head
   webhook fetch, zero outbox, and one `decision_resolved` audit event;
   non-allowlisted operator rejection leaves the wait timed out with the
   store still pending, zero patches, and no resolved audit.
+
+### 15.3 Codex Round 1 review remediation (P1-1)
+
+- **Review:** Codex Round 1 adversarial review on PR #33
+  (`https://github.com/JustinIanAI/agent-lark-ui/pull/33#issuecomment-7896633145`)
+  posted `REQUEST_CHANGES` (0 P0 / 1 P1 / 1 P2).
+- **Branch:** `feat/cli-onboarding-slice-b2`; PR #33 remains Ready
+  (non-draft) against `main`, not merged.
+- **Verified remediation code head:**
+  `29ee251d9cdeb16e9e8c44f1de5a002801c0802b`
+  (`fix(outbox): validate FEISHU_DOMAIN before outbox drain claims card_patch`);
+  this §15.3 append is evidence-only and changes no verified file, so the final
+  evidence-only branch HEAD reported in the worker completion message is the
+  PR #33 head and has identical code/test content to the verified head.
+- **P1-1 fix:**
+  - `src/config.mjs` now exports the unified `parseFeishuDomain` parser (used
+    by `loadConfig`) and the credential-free `resolveFeishuDomain` resolver
+    over `resolveConfigValues` using the same `env`/`envFile` precedence.
+  - `src/decision-send.mjs` `--outbox-drain` resolves and validates
+    `FEISHU_DOMAIN` before config loading, outbox store construction,
+    claiming, or client creation; an invalid non-empty value fails closed
+    with exit `2` and `agent-lark-send: FEISHU_DOMAIN must be one of: feishu,
+    lark.` (zero SDK Client construction, zero patch, zero delivered,
+    entry remains pending/unclaimed). The resolved domain is passed to the
+    `card_patch` client; credential-less webhook-only drain with
+    unset/default `FEISHU_DOMAIN` keeps working.
+  - `test/feishu-domain.test.mjs` adds 4 adversarial/regression tests:
+    invalid `FEISHU_DOMAIN` from process env fails closed, invalid
+    `FEISHU_DOMAIN` from `--env-file` fails closed, valid `lark` domain
+    reaches the `card_patch` client as `Domain.Lark` and delivers, and
+    credential-less webhook-only drain without `FEISHU_DOMAIN` delivers with
+    zero SDK Client construction.
+- **P2-1:** Per coordinator instruction, neither `04-contract.md` nor
+  `test/cli-config-precedence.test.mjs` was edited; the 2-line B1 tool-count
+  snapshot conflict remains pending Owner authorization.
+- **Remediation commit paths:** `src/config.mjs`, `src/decision-send.mjs`,
+  `test/feishu-domain.test.mjs` (3 files, +277/-8); this §15.3 append adds
+  evidence-only `specs/features/cli-onboarding-and-local-hitl/05-evidence.md`.
+
+| Gate | Command | Observed output |
+| --- | --- | --- |
+| B2-R1 V1 diff scope | `git diff --name-only origin/main...HEAD` | 24 paths total (same path set as §15.1; remediation commit changes only `src/config.mjs`, `src/decision-send.mjs`, `test/feishu-domain.test.mjs`); forbidden-path diff empty (0 files); `package.json`/`package-lock.json` diff 0; `test/cli-config-precedence.test.mjs` diff vs prior head empty |
+| B2-R1 V2 tests UTC | `TZ=UTC npm test` | exit `0`; `tests 1497`, `suites 0`, `pass 1497`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 36714.4665` (prior full attempt hit an unrelated transient `test/hitl-store-v2.test.mjs` concurrent-barrier flake, which passed 38/38 in isolation and 1497/1497 on the immediate full rerun) |
+| B2-R1 V3 tests Asia/Shanghai | `TZ=Asia/Shanghai npm test` | exit `0`; `tests 1497`, `suites 0`, `pass 1497`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 36460.594708` |
+| B2-R1 V4 docs guard | `npm run check:docs-onboarding` | exit `0`; `docs-onboarding-guard: OK` |
+| B2-R1 V5 leaks guard | `npm run check:leaks` | exit `0`; `check:leaks passed: 251 files scanned, 251 tracked, 0 findings` |
+| B2-R1 V6 packaging | `npm pack --dry-run --json` | exit `0`; `{"name":"agent-lark-ui","version":"0.9.1","filesCount":109,"specsFiles":0,"envExampleIncluded":true,"uiBinIncluded":true,"mcpBinIncluded":true}` |
+| B2-R1 V7 contract hash | `shasum -a 256 specs/features/cli-onboarding-and-local-hitl/04-contract.md` | `382709986e17f2dfafc76e0e4448e529c01f66ee91e612ccc557c4c97f1d4838` (unchanged) |
+| B2-R1 V8 registry hash | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged) |
+| B2-R1 targeted suite | `node --test` on the 13 B2/related test files | exit `0`; `tests 314`, `suites 0`, `pass 314`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 13638.692708` |
+| B2-R1 PR state | `gh pr view 33 -R JustinIanAI/agent-lark-ui` | `state OPEN`, `isDraft false`, `baseRefName main`, `headRefName feat/cli-onboarding-slice-b2`, `mergedAt null`; final evidence-only `headRefOid` reported in worker completion message |

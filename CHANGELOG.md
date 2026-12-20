@@ -5,6 +5,120 @@ leads with **Why** the change exists and **What** changed for users.
 
 ## Unreleased
 
+## [0.9.0] — 2026-12-20
+
+**Why v0.9.0 exists.** `v0.8.0` made the agent–human loop durable and
+measurable, but the cards themselves were still hand-assembled: agents had to
+guess whether Feishu's Card 2.0 limits (28 672 card bytes, 200 elements, five
+native-table columns) would hold, oversized Markdown silently overflowed or
+truncated, `...` code spans hid bare URLs from autolinking, and wide tables
+fell back without telling the caller. Inbound, a `merge_forward` container
+arrived as one opaque blob, hiding the real conversation behind it. `v0.9.0`
+makes the card pipeline capability-aware and the composer deterministic —
+one declarative capability profile with a budget guard that preserves buttons
+by degrading content instead, four new safe semantic block types, non-blocking
+Markdown normalization with structured `warnings[]`, a rule-based UI Composer
+with a pluggable `ComposerAdapter` seam, and `merge_forward` auto-expansion
+behind fail-closed gates. The release-prep change itself touches only version
+metadata, release documentation, and the spec capsule archive; no runtime
+behavior, store logic, template logic, or card rendering logic is changed.
+
+### M2 Compositional UI Runtime (Phase 0 spec #21, Slice 1 #22, Slice 2 #24)
+
+**Why → What.**
+
+- **Declarative capability profile** (`src/im-capability.mjs`): the
+  `FEISHU_CARD_V2_PROFILE` freezes Feishu Card 2.0 limits — `card_byte_limit`
+  28 672, `element_limit` 200, `native_table_max_columns` 5,
+  `native_table_max_rows` 100, `max_block_markdown` 20 000, `max_blocks` 64,
+  `max_block_depth` 2 — as a data-driven profile that renderers read instead
+  of scattering constants.
+- **Budget-aware button-preservation guard** (`src/card-budget.mjs`):
+  `measureCardBudget` / `fitsCardBudget` measure the real card (header, config
+  and wrapper envelope included) and degrade on a deterministic ladder — fold
+  appendices → degrade tables → strip code fences → shrink passive text —
+  with a hard button-preservation invariant: action buttons survive every
+  rung; an unfit path emits `CARD_BUDGET_UNFIT`.
+- **UX-005 non-blocking Markdown normalization** (`src/markdown-normalize.mjs`,
+  wired into `src/reply.mjs`): a thin normalizer emits six structured warnings
+  — `BACKTICKED_URL`, `MALFORMED_TABLE`, `WIDE_TABLE_DEGRADED`,
+  `EXTERNAL_IMAGE_UNSUPPORTED`, `GFM_NORMALIZED`, `OVERSIZED_BLOCK_FOLDED` —
+  on every reply envelope while oversized blocks fold into collapsible panels
+  at their placeholder position; normalization never blocks a send.
+- **Four new safe semantic blocks** (`src/blocks.mjs`,
+  `src/table-card.mjs`): `metric_row` (KPI values with tone + delta),
+  `checklist`, `diff_summary` (key-file deltas), and `review_bug_matrix`
+  (categories with auto-summed totals) extend the safe-blocks IR additively;
+  the seven existing block types are untouched. Table-cell `lark_md` links
+  reject `javascript:` / `data:` / `vbscript:` at cell level
+  (`UNSAFE_CELL_LINK_REJECTED`).
+- **Deterministic UI Composer** (`src/ui-composer.mjs`): `composeDecisionSurface`
+  renders `compact` / `executive` / `detailed` layouts from pure rule tables —
+  zero LLM calls, zero network, zero randomness, zero wall-clock reads in core.
+- **Pluggable `ComposerAdapter` seam**: a narrow programmatic extension
+  interface (sync/async) with a timeout guard (default 250 ms, `null` disables,
+  hard cap 10 s), allowlist validation, and a byte-identical lossless fallback
+  with exactly one non-blocking `COMPOSER_ADAPTER_FALLBACK` warning; an absent
+  adapter is the normal path and emits zero warnings. No CLI flag and no MCP
+  wire field expose arbitrary module loading — MCP carries
+  `composer_adapter_name` (name string only, `UNKNOWN_COMPOSER_ADAPTER`
+  fail-closed).
+- **`pr-review` UX-006 integration** (`src/templates/pr-review.mjs`):
+  `review_bug_matrix` + `review_links` are additive optional inputs;
+  `layout_hint` rides the compile context (`compact` / `executive` /
+  `detailed`); the budget guard is on by default; fair-share risk preservation
+  keeps every risk item visible under tiny profiles.
+- **CLI / MCP / Skill sync**: CLI gains exactly three flags — `--layout-hint`,
+  `--capability-profile`, `--composer-timeout`; MCP `send_decision_card` gains
+  `layout_hint` + `composer_adapter_name`; the public barrel re-exports
+  additively; `SKILL.md` and drift-locked references stay in bounds.
+
+### UX-003 Feishu `merge_forward` inbound auto-expansion (PR #23)
+
+**Why → What.**
+
+- **Post-security-gate expansion** (`src/merge-forward.mjs`): a `merge_forward`
+  container is expanded via `im.message.get` only after every inbound security
+  gate (sender/chat allowlists, group mention, dedup) passes — expansion
+  never widens the trust boundary.
+- **Recursive chronological pre-order DFS** rebuilds the tree from
+  `upper_message_id` first (two-pass, so a parent appearing after its
+  children still owns them), then visits children before siblings — visiting
+  `[A, ContainerB, C]` yields `[A, B1, C]` and `maxMessages` selects the
+  earliest leaves, never skipping a subtree.
+- **Hard bounds**: `maxDepth` 3, `maxMessages` 50, `maxItemChars` 2000,
+  `maxTotalChars` 12 000 (overridable via `AGENT_MERGE_FORWARD_MAX_*` config
+  keys); `maxTotalChars` is strictly enforced on every branch, the truncation
+  footer included, with surrogate-safe truncation and no lone surrogate halves.
+- **Cycle protection and real timeouts**: a `fetched` set claims containers at
+  fetch time (each fetched exactly once) and each DFS level carries its own
+  copied `ancestors` set so ancestor cycles terminate; a real deadline guard
+  (self-built promise + unref'd `setTimeout`, `AGENT_MERGE_FORWARD_TIMEOUT_MS`
+  default 10 s) fails gracefully instead of hanging the webhook.
+- **Fail-graceful fallback**: when expansion fails, the webhook still
+  delivers, with the text replaced by the redacted, surrogate-safe
+  `[merge_forward: 展开失败 — <reason>]` placeholder instead of the original
+  message; failure reasons are secret-redacted then surrogate-safely truncated.
+
+### Release packaging and capsule archive
+
+- **Pure R100 spec capsule archive.** Moved
+  `specs/features/compositional-ui-runtime/` to
+  `specs/archive/compositional-ui-runtime/` with `git mv`: all six files
+  (`00-context.md`, `01-decisions.md`, `02-design.md`, `03-tasks.md`,
+  `04-contract.md`, `05-evidence.md`) are byte-identical renames.
+  `specs/archive/compositional-ui-runtime/04-contract.md` keeps raw SHA-256
+  `33a4fda07a70c3fe585f4e5329312af35ddd65237d1e900f9935cb6ea83d0a27`.
+- **Active features directory.** `specs/features/` remains tracked and
+  contains only `.gitkeep`.
+- **Version bump.** `package.json`, the root entries in `package-lock.json`,
+  and `MCP_SERVER_VERSION` in `src/mcp-server.mjs` now report `0.9.0`; version
+  assertions in `test/security-external-template.test.mjs` were aligned.
+- **No side effects.** No dependency changes (sole runtime dependency
+  `@larksuiteoapi/node-sdk ^1.46.0`, no devDependencies), no tags, no GitHub
+  Release, and no changes to live services, environment files, or host
+  registries.
+
 ## [0.8.0] — 2026-12-19
 
 **Why v0.8.0 exists.** Every Feishu delivery previously lived or died inside

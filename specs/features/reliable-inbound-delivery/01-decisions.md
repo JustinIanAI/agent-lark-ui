@@ -3,8 +3,8 @@
 - **Feature**: `reliable-inbound-delivery`
 - **Status**: DRAFT (pending human Gate 1 approval; NOT self-approved)
 - **Base**: `4f8a74bf39a3f0a5b0ebd9f9fcb0002c4b7755fc` (`v0.9.0`)
-- **Revision**: Round 1 review closure (Codex REQUEST_CHANGES — 2 P0 + 5 P1 +
-  4 P2, all closed inside the capsule; see `05-evidence.md` §0)
+- **Revision**: Round 3 review closure (Codex REQUEST_CHANGES — 0 P0 + 3 P1 +
+  2 P2, all closed inside the capsule; see `05-evidence.md` §0)
 
 Every decision below is locked with a deterministic choice and the reason it
 was chosen over the rejected alternative. No unresolved alternatives remain.
@@ -91,8 +91,11 @@ and interleave writes — not a sequentially constructed "external v2").
 `received_at`, `state`, `attempts`, `max_retries`, `state_version`,
 `batch_id`, `lease_id`, `lease_expires_at`, `dispatched_at`, `acked_at`,
 `dead_letter_at`, `last_error` (scrubbed), `enrichment`
-(`pending` | `done` | `failed`), `attachments`, `enriched_at`,
-`enrichment_error` (scrubbed). States: `received` → `in_flight` →
+(`pending` | `claimed` | `done` | `failed` — claimed = the enrichment lease,
+fenced by `enrichment_lease_id` + `enrichment_lease_expires_at`, with
+`enrichment_attempts` counting attempts, bounded by `max_retries`),
+`attachments`, `enriched_at`, `enrichment_error` (scrubbed). States:
+`received` → `in_flight` →
 `dispatched` → `acked`, plus terminal `dead_letter`.
 
 The locked migration matrix (every row is a CAS-published revision; illegal
@@ -132,6 +135,16 @@ retryable) — keeping its ORIGINAL `batch_id` so the retry carries the
 SAME derived `Idempotency-Key`; `attempts` increments per re-dispatch;
 `maxRetries = 0` means the failed first dispatch is straight to
 `dead_letter` (one attempt total).
+
+**The group lock keeps a requeued batch's membership fixed (P1-1):** a
+requeued batch is a FIXED membership set. `claimBatch` partitions a
+chat's claimable records by existing non-null `batch_id` and claims each
+partition as ONE group under that `batch_id` — so a requeued batch
+re-dispatches with the exact same members and the exact same
+`Idempotency-Key`. A message that arrives AFTER the requeue (a
+`received` record with NO `batch_id`) is NEVER merged into the requeued
+group; it forms its own new batch. Membership of a requeued batch is
+immutable from requeue to re-dispatch.
 
 **Rejected.** (a) The Round 1 draft's `received → dispatched` with
 pre-POST `markDispatched`: a crash between the mark and the POST persists an
@@ -318,14 +331,13 @@ startup, WS `onReconnected`, and every interval, walks ONE cursor per chat:
 `<inboxDir>/watermarks/<sha256(chat_id)>.json`. Chat discovery is the UNION
 of (a) `config.allowedChatIds` when non-empty and (b) every `chat_id` that
 appears in a persisted inbox record (scanned from the inbox directory) —
-there is no other chat enumeration source, and a chat with NO persisted
-cursor is NOT swept (nothing was ever seen for it, so nothing can be
-"missed"; the cursor is created by the first WS-delivered or
-sweep-recovered message for that chat). **First-cursor bootstrap (P1-3):** a chat with no persisted cursor is
-swept ONCE with a bounded bootstrap window (`start_time = now −
+there is no other chat enumeration source. **First-cursor bootstrap
+(P1-3):** a chat with no persisted cursor is swept ONCE with a bounded
+bootstrap window (`start_time = now −
 `AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS`, default 24 h; `0` disables the
 look-back) — never the whole account history — after which the chat's
-cursor exists and every later sweep is strictly newer-than-cursor. For
+cursor exists and every later sweep is strictly newer-than-cursor. A chat
+in NEITHER discovery source is never swept at all.
 each discovered chat the sweep calls read-only
 `client.im.message.list({ params: { container_id_type:
 'chat', container_id: <chat_id>, start_time: <cursor>, sort_type:
@@ -359,10 +371,12 @@ exception. (c) Advancing the cursor before enqueue: a crash between the
 two loses the recovered messages permanently. (d) Unbounded paging: a
 chat with 10 000 messages would read the entire history on every sweep;
 the cursor + `has_more` loop is bounded and the window is strictly
-newer-than-cursor. (e) Sweeping chats with no cursor: no enumeration
-source exists for "all chats" (`im.message.list` needs a `container_id`),
-so sweeping unseen chats would mean sweeping the entire account history —
-discovery from the persisted inbox is the only bounded source. (f)
+newer-than-cursor. (e) Sweeping chats absent from BOTH discovery
+sources: no enumeration source exists for "all chats"
+(`im.message.list` needs a `container_id`), so sweeping unseen chats would
+mean sweeping the entire account history — discovery from the persisted
+inbox is the only bounded source (a chat IN either source gets the bounded
+first-cursor bootstrap above). (f)
 Recovering group messages without mention evidence: unverifiable
 authorization is a fail-closed drop, not a guess.
 

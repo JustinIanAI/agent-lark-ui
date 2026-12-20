@@ -6,8 +6,8 @@
 - **Spec branch**: `feat/v091-reliable-inbound-spec`
 - **Phase**: Phase 0 — Spec Anchor (DRAFT; Gate 1 human approval pending)
 - **Date**: 2026-12-20
-- **Revision**: Round 1 review closure (Codex REQUEST_CHANGES — 2 P0 + 5 P1 +
-  4 P2, all closed inside the capsule; see `05-evidence.md` §0)
+- **Revision**: Round 3 review closure (Codex REQUEST_CHANGES — 0 P0 + 3 P1 +
+  2 P2, all closed inside the capsule; see `05-evidence.md` §0)
 - **Direction**: Direction D — reliable inbound delivery (`v0.9.1`): a
   zero-dependency durable local inbound inbox (`src/inbound-inbox.mjs`) with
   coalesced batching, single-flight per-chat dispatch, end-to-end ACK, watermark

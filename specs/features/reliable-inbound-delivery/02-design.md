@@ -4,8 +4,8 @@
 - **Base**: `4f8a74bf39a3f0a5b0ebd9f9fcb0002c4b7755fc` (`v0.9.0`)
 - **Slices**: Slice 1 only (durable inbox + batching + single-flight + E2E
   ACK + sweep + composer P2 cleanup)
-- **Revision**: Round 1 review closure (Codex REQUEST_CHANGES — 2 P0 + 5 P1 +
-  4 P2, all closed inside the capsule; see `05-evidence.md` §0)
+- **Revision**: Round 3 review closure (Codex REQUEST_CHANGES — 0 P0 + 3 P1 +
+  2 P2, all closed inside the capsule; see `05-evidence.md` §0)
 
 ## 1. Architecture overview
 
@@ -74,7 +74,10 @@ byte-for-byte as today.
   lease_id, lease_expires_at,   // present while in_flight
   dispatched_at, acked_at, dead_letter_at,
   last_error,            // scrubbed before write, null when clean
-  enrichment,            // 'pending' | 'done' | 'failed'  (ADR-RID-009)
+  enrichment,            // 'pending' | 'claimed' | 'done' | 'failed'
+                        // (ADR-RID-009; claimed = enrichment lease)
+  enrichment_lease_id, enrichment_lease_expires_at,  // present while claimed
+  enrichment_attempts,   // enrichment attempts so far, bounded by max_retries
   attachments,           // [] until enrichment completes
   enriched_at, enrichment_error   // enrichment_error scrubbed
 }
@@ -105,13 +108,21 @@ byte-for-byte as today.
 
 ```
 enqueue(record)             idempotent by message_id; returns the record
-claimBatch(chatId, {at})    received → in_flight (claim + lease) — dispatcher
+claimBatch(chatId, {at})    received → in_flight (claim + lease) — the
+                            group lock (P1-1): claims ONLY the members of
+                            an existing batch_id together, never mixing
+                            in newly arrived messages
 markDispatched(messageIds, {batchId, at})   in_flight → dispatched
                             ONLY after the webhook POST returns 2xx
 releaseClaim(messageIds, {at})    in_flight → received (non-2xx / crash)
 reclaimExpiredLease({at})  in_flight → received (lease expired)
+requeueUnacked(messageIds, {at})  dispatched → received (ACK timeout;
+                            SAME batch_id; the group lock is kept)
 ack(messageIds, {at})       dispatched → acked (CAS); idempotent on acked
 markDeadLetter(messageIds, {error, at})    terminal dead_letter
+claimEnrichment(messageId, {at})  enrichment pending → claimed (lease)
+completeEnrichment(messageId, {text, attachments, at})  claimed → done
+failEnrichment(messageId, {error, at})  claimed → failed
 sweepCursor(chatId, {at})  read/write the per-chat watermark cursor
 gc({at})                    retention GC + orphan .tmp-* reclamation
 status()                    { received, in_flight, dispatched, acked,
@@ -188,6 +199,8 @@ then:
 4. [coalescing] if inboundCoalesceMs > 0: await the per-chat window
 5. dispatcher (single-flight per chat_id):
      - claimBatch(received records with enrichment done|failed) → in_flight
+       (P1-1 group lock: records sharing a batch_id claim TOGETHER under
+       that batch_id; new arrivals form their own batches — never mixed)
      - build the batch payload (top-level first-message fields + messages[])
      - forwardWebhook(batch payload)            // existing transport
      - 2xx → markDispatched → 'dispatched' (NOT acked)
@@ -203,8 +216,9 @@ then:
   merge_forward expansion and image download are background enrichment, so
   the `<50ms` fast ACK and AC-06 hold even for merge_forward / image events.
 - The dispatcher only dispatches records whose `enrichment` is `done` or
-  `failed` — a `pending` record waits for its enrichment slot; crash
-  recovery re-claims pending enrichments on the next dispatcher tick.
+  `failed` — a `pending`/`claimed` record waits for its enrichment slot;
+  crash recovery re-claims claimed enrichments (lease expiry) on the next
+  dispatcher tick.
 - **Batch payload (both adapters)**: top-level keeps
   `sender_open_id` / `chat_id` / `message_id` (first message) / `root_id` /
   `message_type` / `text` (first message) / `received_at` (earliest), plus

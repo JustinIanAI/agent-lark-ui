@@ -14,8 +14,8 @@
 - **Spec Anchors**: `specs/features/reliable-inbound-delivery/00-context.md`,
   `01-decisions.md` (ADR-RID-001..012), `02-design.md`, `03-tasks.md`,
   `05-evidence.md`
-- **Revision**: Round 1 review closure (Codex REQUEST_CHANGES — 2 P0 + 5 P1 +
-  4 P2, all closed inside the capsule; see `05-evidence.md` §0)
+- **Revision**: Round 3 review closure (Codex REQUEST_CHANGES — 0 P0 + 3 P1 +
+  2 P2, all closed inside the capsule; see `05-evidence.md` §0)
 - **Freeze Rule**: This contract is DRAFT and non-binding for implementation
   until a human reviewer approves Gate 1. After approval, any change to
   requirements, acceptance criteria, public error codes/shapes, limits,
@@ -117,9 +117,15 @@ mkdirSync, readdirSync, unlinkSync, statSync, linkSync } = {})`:
   chat_type, sender_open_id, message_type, text, root_id, parent_id,
   received_at, state, attempts, max_retries, state_version, batch_id,
   lease_id, lease_expires_at, dispatched_at, acked_at, dead_letter_at,
-  last_error, enrichment, attachments, enriched_at, enrichment_error,
+  last_error, enrichment, enrichment_lease_id, enrichment_lease_expires_at,
+  enrichment_attempts, attachments, enriched_at, enrichment_error,
   raw_content, mentions }` where `state ∈ received | in_flight | dispatched
-  | acked | dead_letter` and `enrichment ∈ pending | done | failed`.
+  | acked | dead_letter` and `enrichment ∈ pending | claimed | done |
+  failed` (ONE field name — `enrichment` — everywhere in the capsule;
+  `claimed` is the enrichment-lease state, fenced by `enrichment_lease_id` +
+  `enrichment_lease_expires_at`; `enrichment_attempts` counts enrichment
+  attempts, bounded by the same `max_retries`; a claimed enrichment whose
+  lease expires re-claims on the next tick).
   `raw_content` is the IMMUTABLE snapshot of the raw inbound event JSON
   (the exact event body the WS handler received — `message.content` for
   text messages, the raw keyed content for images/merge_forward), and
@@ -193,6 +199,22 @@ gc                 acked|dead_letter  (file removed)            retention
   record that is not `dispatched` (already `acked`, `received`,
   `in_flight`, or `dead_letter`) throws `INBOX_INVALID_TRANSITION`; a
   `dead_letter` record is NEVER re-dispatched.
+
+- **The group lock keeps `Idempotency-Key` 100% invariant (P1-1).** A
+  requeued batch is a FIXED membership set: `requeueUnacked` moves the
+  batch's records back to `received` keeping their ORIGINAL `batch_id`,
+  and `claimBatch` must claim a batch's members TOGETHER — records that
+  share a `batch_id` are claimed as one group under that same
+  `batch_id` (the SAME derived `Idempotency-Key`). A message that arrives
+  AFTER the requeue (a `received` record with NO `batch_id`) is NEVER
+  merged into the requeued group: it forms its own new batch with its own
+  derived `batch_id`. Membership of a requeued batch is therefore
+  immutable from requeue to re-dispatch — the receiver sees the exact
+  same key on every attempt of that batch, and a new arrival can never
+  change a batch's identity. (Grouping algorithm: partition a chat's
+  claimable records by existing non-null `batch_id`; each partition is
+  one claim group claimed atomically under that `batch_id`; null-batch
+  records form single-member or coalesced NEW batches only.)
 - `ack` is idempotent: an already-`acked` record is returned, not rejected;
   an unknown `message_id` is reported (not thrown) by
   `ackInboundMessages` and thrown as `INBOX_RECORD_NOT_FOUND` by the
@@ -262,11 +284,12 @@ discipline; `0` is legal = disabled):
   merge_forward expansion needs the raw keyed content — both are rebuildable
   from the persisted record alone, without the live event.
 - **The enrichment stage is an explicit three-step CAS API (P1-2):**
-  `claimEnrichment(messageId, { at })` (`pending` → `in_flight`-style
-  enrichment claim with its own lease: `enrichment_state ∈ pending |
-  claimed | done | failed`, so an enrichment crash leaves a `claimed`
-  record whose lease expiry re-claims it — the record's delivery `state`
-  is untouched by enrichment); `completeEnrichment(messageId, { text,
+  `claimEnrichment(messageId, { at })` (`enrichment` `pending` →
+  `claimed` — the enrichment lease fenced by `enrichment_lease_id` +
+  `enrichment_lease_expires_at`, with `enrichment_attempts` counting
+  attempts, so an enrichment crash leaves a `claimed` record whose lease
+  expiry re-claims it — the record's delivery `state` is untouched by
+  enrichment); `completeEnrichment(messageId, { text,
   attachments, at })` (`claimed` → `done`, CAS-updates `text` /
   `attachments` / `enriched_at`); `failEnrichment(messageId, { error,
   at })` (`claimed` → `failed`, persists the scrubbed `enrichment_error`).
@@ -318,6 +341,13 @@ discipline; `0` is legal = disabled):
   Promise>` inside the dispatcher); a second batch for the same chat
   chains behind the first rather than racing it. Per-chat, not global —
   a chat's slow batch never blocks another chat's batch.
+- **Claim groups are batch_id-partitioned and never mixed (P1-1).**
+  `claimBatch` claims records that share a non-null `batch_id` as ONE
+  group under that `batch_id`; records with no `batch_id` form NEW
+  batches (coalesced or single-member) with their own derived identity. A
+  requeued batch (Round 2 P1-1) therefore re-dispatches with the exact
+  same membership and the exact same `Idempotency-Key` — a message that
+  arrives between the requeue and the re-claim joins NO existing group.
 - Dispatch is `claimBatch` (`received` → `in_flight`, persisted lease with
   `lease_id` + `lease_expires_at`) → webhook POST →
   `markDispatched` (`in_flight` → `dispatched`) ONLY on 2xx; a non-2xx
@@ -522,7 +552,7 @@ discipline; `0` is legal = disabled):
 | AC-14 | `ackInboundMessages` returns the FULL envelope (`acked` / `already_acked` / `received` / `dead_letter` / `unknown` / `errors`) — every id lands in exactly one bucket, `dead_letter` is a successful no-op, and a fully-idempotent call is `ok: true` (CLI exit 0); partial success is the aggregate of per-record CAS outcomes; `--ack-message-id` acks without sending; without the inbox configured it exits 2 `INBOX_NOT_CONFIGURED`; conflict combinations exit 2 `USAGE` before any Feishu call | 1 |
 | AC-15 | `--message-id` + inbox configured + successful delivery → auto-ack writes `acked_at` (best-effort, never fails the reply); `--dry-run` never acks; usage documents the flag | 1 |
 | AC-16 | Sweep: per-chat cursors (`watermarks/<sha256(chat_id)>.json`), first-cursor bootstrap (a chat with no cursor is swept once with the bounded bootstrap window), chat discovery (allowlist ∪ persisted inbox chat_ids; a chat in neither source is never swept), list-item normalization to the WS shape INCLUDING real `mentions`, bounded paging (`inboundSweepMaxPages` pages, repeated `page_token` aborts without advancing the cursor); the cursor advances only after that chat's enqueues succeed | 1 |
-| AC-17 | Sweep gates: recovered messages pass the identical shared gate sequence — `sender_type === 'user'` bot self-filter, empty-`allowedOpenIds` fail-closed, sender allowlist, chat allowlist, group-mention requirement (a GROUP message recovered from the list carries no `mentions` and is dropped fail-closed), `message_id` dedup; a gated-out message is never persisted; sweep fires on startup + WS reconnect + interval; `sweepMs = 0` or inbox unset → zero `im.message.list` calls | 1 |
+| AC-17 | Sweep gates: recovered messages pass the identical shared gate sequence — `sender_type === 'user'` bot self-filter, empty-`allowedOpenIds` fail-closed, sender allowlist, chat allowlist, group-mention requirement evaluated on the list item's REAL `mentions` via the same `hasBotMention` check the WS path uses (a recovered GROUP message WITH bot-mention evidence is enqueued; one WITHOUT is dropped fail-closed), `message_id` dedup; a gated-out message is never persisted; sweep fires on startup + WS reconnect + interval; `sweepMs = 0` or inbox unset → zero `im.message.list` calls | 1 |
 | AC-18 | `capBlocksAtSchemaLimit` preserves `image`/`table`/`metric_row`/`review_bug_matrix`/`checklist`/`diff_summary` verbatim on >64-block overflow — `otherBlocks` is the FULL non-markdown set in input order (early checks-table / `metric_row` / `review_bug_matrix` blocks included, never dropped); the `MAX_BLOCKS - 2 - otherBlocks` budget keeps the total ≤ 64 even with both a merged collapsible and verbatim blocks; a non-markdown set alone over budget throws `CAP_OVERFLOW_NON_MARKDOWN` (fail-closed, never silently truncates); `validateBlocks` true; `actions` last | 1 |
 | AC-19 | Composer order locked (kept markdown → verbatim non-markdown → merged collapsible → actions); pure-markdown overflow still merges into the collapsible tail (today's behavior preserved); pure-non-markdown overflow emits verbatim blocks with no collapsible; merged tail ≤ `maxMarkdown` | 1 |
 | AC-20 | `src/index.mjs` re-exports `createInboundInbox` / `ackInboundMessages` / `InboundInboxError` / `INBOUND_MAX_RECORD_BYTES` additively; every existing export unchanged | 1 |
@@ -561,8 +591,8 @@ and test/blocks-new-types.test.mjs are out of scope.
 ## 5. Allowed write scope (implementation slices)
 
 > Slice 1 may create or edit exactly these 19 files. Every entry is a real
-> repo path; the four new source/test files are created by the slice, the
-> rest already exist on disk.
+> repo path; six of them are created by the slice (one new source module
+> plus five new test files), the rest already exist on disk.
 
 - `src/inbound-inbox.mjs`
 - `src/config.mjs`

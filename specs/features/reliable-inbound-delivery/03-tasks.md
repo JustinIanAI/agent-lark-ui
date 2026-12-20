@@ -4,8 +4,8 @@
 - **Base**: `4f8a74bf39a3f0a5b0ebd9f9fcb0002c4b7755fc` (`v0.9.0`)
 - **Method**: TDD — every task writes RED tests first, confirms they fail,
   then implements GREEN, then verifies.
-- **Revision**: Round 1 review closure (Codex REQUEST_CHANGES — see
-  `05-evidence.md` §0)
+- **Revision**: Round 3 review closure (Codex REQUEST_CHANGES — 0 P0 + 3 P1 +
+  2 P2, all closed inside the capsule; see `05-evidence.md` §0)
 
 ## Slice 1 — Durable Inbound Inbox + Coalesced Batching + Single-Flight +
   E2E ACK + Sweep + Composer P2 Cleanup
@@ -54,11 +54,20 @@ of `04-contract.md`. No other file is touched.
     dispatches with the SAME derived `Idempotency-Key`; with
     `maxRetries = 0` a failed first dispatch goes straight to
     `dead_letter` (one attempt total);
+  - **the group lock keeps a requeued batch's membership fixed (P1-1)**:
+    requeue `[m1, m2]` (batch B), then enqueue a NEW message `m3` while
+    the batch is unacked; `claimBatch` claims B's members `[m1, m2]`
+    TOGETHER under batch B (the SAME `Idempotency-Key`), and `m3` forms
+    its own NEW batch — the requeued batch never gains a member and its
+    key never changes (assert both keys and both memberships);
   - **the enrichment three-step CAS API (P1-2)**: `claimEnrichment`
-    (`pending` → `claimed`, enrichment lease), `completeEnrichment`
-    (`claimed` → `done`, CAS-updates `text`/`attachments`), `failEnrichment`
-    (`claimed` → `failed`, scrubbed `enrichment_error`); a claimed
-    enrichment whose lease expires re-claims; the dispatcher never
+    (`enrichment` pending → claimed — the lease fenced by
+    `enrichment_lease_id` + `enrichment_lease_expires_at`, with
+    `enrichment_attempts` counting attempts), `completeEnrichment`
+    (`claimed` → `done`, CAS-updates `text`/`attachments`),
+    `failEnrichment` (`claimed` → `failed`, scrubbed `enrichment_error`);
+    a claimed enrichment whose lease expires re-claims; enrichment
+    attempts are bounded by `max_retries`; the dispatcher never
     dispatches a `pending`/`claimed` record; `raw_content` + `mentions`
     are captured once at enqueue and never rewritten (assert a persisted
     image record carries the raw `image_key` inside `raw_content`);
@@ -101,11 +110,21 @@ of `04-contract.md`. No other file is touched.
     dispatch); `AGENT_LARK_INBOUND_ACK_TIMEOUT_MS=0` → no ack-timeout
     retry; `AGENT_LARK_INBOUND_MAX_RETRIES=0` → one attempt total;
     `AGENT_LARK_INBOUND_RETENTION_MS=0` → GC off;
-    `AGENT_LARK_INBOUND_SWEEP_MS=0` → sweep off — each `0` disables ONLY
-    its own mechanism;
+    `AGENT_LARK_INBOUND_SWEEP_MS=0` → sweep off;
+    `AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS=0` → no bootstrap look-back —
+    the first sweep reads only messages newer than process start;
+    `AGENT_LARK_INBOUND_SWEEP_MAX_PAGES=0` → unbounded paging — the
+    operator's explicit choice — each `0` disables ONLY its own
+    mechanism;
+  - **the two new sweep keys' boundaries (P2-1)**: `AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS`
+    unset → default `86_400_000` (24 h bootstrap window); set to a
+    positive integer → used verbatim; non-integer / negative /
+    whitespace-padded throws `ConfigError`; `AGENT_LARK_INBOUND_SWEEP_MAX_PAGES`
+    unset → default `20`; set to `0` → unbounded; non-integer / negative
+    throws `ConfigError`;
   - each numeric key parses; non-integer / negative / whitespace-padded
     throws `ConfigError`;
-  - `describeConfig` exposes the eight keys and no secret.
+  - `describeConfig` exposes all eight keys and no secret.
 - [ ] **RED — confirm** failure.
 - [ ] **GREEN — implement** per §2.2.
 - [ ] **Verify**: green; existing config tests unchanged.
@@ -248,18 +267,18 @@ of `04-contract.md`. No other file is touched.
     stops the sweep; a repeated `page_token` aborts that chat's sweep
     without advancing its cursor; a page read failure likewise aborts;
   - chat discovery: a chat present in a persisted inbox record but NOT
-    in `allowedChatIds` IS swept; a chat in neither source is NOT swept
-    (no cursor → no sweep);
+    in `allowedChatIds` IS swept (with the bounded first-cursor bootstrap
+    window); a chat in NEITHER source is never swept at all;
   - **the shared gate sequence (P1-3)**: a sweep-recovered message fails
     ANY gate — `sender.sender_type !== 'user'` (bot self-filter), empty
     `allowedOpenIds`, sender allowlist, chat allowlist, group-mention
-    requirement (a GROUP message recovered from the list carries no
-    `mentions` and is DROPPED fail-closed), `message_id` dedup — and is
-    NOT enqueued (assert the file does not appear); no gate is bypassed by
-    reconciliation;
+    requirement (a GROUP message recovered from the list WITH bot-mention
+    `mentions` evidence IS enqueued; one WITHOUT is DROPPED
+    fail-closed), `message_id` dedup — and is NOT enqueued (assert the
+    file does not appear); no gate is bypassed by reconciliation;
   - list items are normalized to the WS-event shape before the gates
     (`msg_type`/`body.content`/`sender.id`/`sender.sender_type`/
-    `create_time`);
+    `create_time`/`mentions`);
   - paging: `has_more` with a `page_token` reads the next page; the sweep
     stops at the cursor boundary;
   - sweep disabled (`inboundSweepMs = 0`) → zero `im.message.list` calls;

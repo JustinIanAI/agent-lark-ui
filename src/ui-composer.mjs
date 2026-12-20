@@ -628,30 +628,49 @@ function filterBlocksByAllowlist(blocks, profile) {
  * @param {number} maxMarkdown per-block markdown cap (profile ∩ schema)
  * @returns {object[]}
  */
-function capBlocksAtSchemaLimit(blocks, maxMarkdown) {
-  if (blocks.length <= MAX_BLOCKS) return blocks;
-  // P1-1: the actions decision block is ALWAYS preserved — pull it out of
-  // the sequence FIRST so the tail merge can never drop it.
+function hasMarkdown(block) {
+  return typeof block?.markdown === 'string' && block.markdown !== '';
+}
+
+/**
+ * Cap the emitted block count at MAX_BLOCKS (64). `otherBlocks` is the FULL
+ * non-markdown set in input order (early table / metric_row / image included).
+ * Fail-closed with CAP_OVERFLOW_NON_MARKDOWN when non-markdown blocks alone
+ * cannot fit. Exported so Slice 1 tests can pin the formula.
+ *
+ * @param {object[]} blocks
+ * @param {number} maxMarkdown
+ * @returns {object[]}
+ */
+export function capBlocksAtSchemaLimit(blocks, maxMarkdown) {
+  if (!Array.isArray(blocks) || blocks.length <= MAX_BLOCKS) return blocks;
   const actionsBlock = blocks.find((block) => block.type === 'actions');
-  const markdownBlocks = blocks.filter((block) => block.type !== 'actions');
-  // Reserve TWO slots: one for the merged tail collapsible, one for the
-  // actions block — so the final count never exceeds MAX_BLOCKS.
-  const keep = markdownBlocks.slice(0, MAX_BLOCKS - 2);
-  const overflow = markdownBlocks.slice(MAX_BLOCKS - 2);
+  const rest = actionsBlock === undefined ? blocks : blocks.filter((block) => block !== actionsBlock);
+  const markdownBlocks = rest.filter((block) => hasMarkdown(block));
+  const otherBlocks = rest.filter((block) => !hasMarkdown(block));
+  if (otherBlocks.length > MAX_BLOCKS - 2) {
+    throw new ComposerError(
+      'CAP_OVERFLOW_NON_MARKDOWN',
+      `Non-markdown blocks (${otherBlocks.length}) exceed the ${MAX_BLOCKS - 2}-slot budget.`,
+    );
+  }
+  const keepCount = Math.max(0, MAX_BLOCKS - 2 - otherBlocks.length);
+  const keep = markdownBlocks.slice(0, keepCount);
+  const overflow = markdownBlocks.slice(keepCount);
   const markdownTail = overflow
     .map((block) => (typeof block.markdown === 'string' ? block.markdown : ''))
     .filter((markdown) => markdown.length > 0)
     .join('\n\n')
     .slice(0, maxMarkdown);
-  const merged = [
-    ...keep,
-    {
+  const merged = [...keep, ...otherBlocks];
+  if (markdownTail.length > 0) {
+    merged.push({
       type: 'collapsible',
       title: '查看更多证据',
       expanded: false,
       markdown: markdownTail,
-    },
-  ];
+    });
+  }
   if (actionsBlock !== undefined) merged.push(actionsBlock);
   return merged;
 }

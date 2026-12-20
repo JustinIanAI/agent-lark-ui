@@ -236,6 +236,23 @@ function parsePositiveInt(raw, fallback, label) {
   return parsed;
 }
 
+/**
+ * Parse a non-negative integer. `0` is legal (disables that mechanism).
+ * Whitespace-padded / non-integer / negative values fail closed.
+ */
+function parseNonNegativeInt(raw, fallback, label) {
+  const value = String(raw ?? '');
+  if (value === '') return fallback;
+  if (!/^\d+$/.test(value)) {
+    throw new ConfigError(`${label} must be a non-negative integer.`);
+  }
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new ConfigError(`${label} must be a non-negative integer.`);
+  }
+  return parsed;
+}
+
 function parseWebhookMaxRetries(raw) {
   if (raw === '') return DEFAULT_WEBHOOK_MAX_RETRIES;
   if (!/^[0-5]$/.test(raw)) {
@@ -500,6 +517,36 @@ export function loadConfig({
     'AGENT_MERGE_FORWARD_TIMEOUT_MS',
   );
 
+  // --- v0.9.1 inbound inbox (strictly opt-in; 0 disables that mechanism) ---
+  const inboundInboxRaw = raw('AGENT_LARK_INBOUND_INBOX_DIR').trim();
+  const inboundEnabled = inboundInboxRaw !== '';
+  const inboundInboxDir = inboundEnabled ? path.resolve(inboundInboxRaw) : null;
+  const inboundCoalesceMs = inboundEnabled
+    ? parseNonNegativeInt(raw('AGENT_LARK_INBOUND_COALESCE_MS'), 1_500, 'AGENT_LARK_INBOUND_COALESCE_MS')
+    : null;
+  const inboundAckTimeoutMs = inboundEnabled
+    ? parseNonNegativeInt(raw('AGENT_LARK_INBOUND_ACK_TIMEOUT_MS'), 60_000, 'AGENT_LARK_INBOUND_ACK_TIMEOUT_MS')
+    : null;
+  const inboundMaxRetries = inboundEnabled
+    ? parseNonNegativeInt(raw('AGENT_LARK_INBOUND_MAX_RETRIES'), 5, 'AGENT_LARK_INBOUND_MAX_RETRIES')
+    : null;
+  const inboundSweepMs = inboundEnabled
+    ? parseNonNegativeInt(raw('AGENT_LARK_INBOUND_SWEEP_MS'), 60_000, 'AGENT_LARK_INBOUND_SWEEP_MS')
+    : null;
+  const inboundRetentionMs = inboundEnabled
+    ? parseNonNegativeInt(raw('AGENT_LARK_INBOUND_RETENTION_MS'), 86_400_000, 'AGENT_LARK_INBOUND_RETENTION_MS')
+    : null;
+  const inboundSweepBootstrapMs = inboundEnabled
+    ? parseNonNegativeInt(
+        raw('AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS'),
+        86_400_000,
+        'AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS',
+      )
+    : null;
+  const inboundSweepMaxPages = inboundEnabled
+    ? parseNonNegativeInt(raw('AGENT_LARK_INBOUND_SWEEP_MAX_PAGES'), 20, 'AGENT_LARK_INBOUND_SWEEP_MAX_PAGES')
+    : null;
+
   return Object.freeze({
     appId,
     appSecret,
@@ -533,6 +580,14 @@ export function loadConfig({
     outboxPath,
     auditPath,
     feedDedupPath,
+    inboundInboxDir,
+    inboundCoalesceMs,
+    inboundAckTimeoutMs,
+    inboundMaxRetries,
+    inboundSweepMs,
+    inboundRetentionMs,
+    inboundSweepBootstrapMs,
+    inboundSweepMaxPages,
   });
 }
 
@@ -568,5 +623,13 @@ export function describeConfig(config) {
     merge_forward_max_item_chars: config.mergeForwardMaxItemChars ?? null,
     merge_forward_max_total_chars: config.mergeForwardMaxTotalChars ?? null,
     merge_forward_timeout_ms: config.mergeForwardTimeoutMs ?? null,
+    inbound_inbox_dir: config.inboundInboxDir ?? null,
+    inbound_coalesce_ms: config.inboundCoalesceMs ?? null,
+    inbound_ack_timeout_ms: config.inboundAckTimeoutMs ?? null,
+    inbound_max_retries: config.inboundMaxRetries ?? null,
+    inbound_sweep_ms: config.inboundSweepMs ?? null,
+    inbound_retention_ms: config.inboundRetentionMs ?? null,
+    inbound_sweep_bootstrap_ms: config.inboundSweepBootstrapMs ?? null,
+    inbound_sweep_max_pages: config.inboundSweepMaxPages ?? null,
   };
 }

@@ -23,6 +23,8 @@ import {
   resolveEnvFilePath,
   resolveReactionEmoji,
 } from './config.mjs';
+import { ackInboundMessages, createInboundInbox } from './inbound-inbox.mjs';
+import { scrubConfiguredSecrets } from './hitl-store.mjs';
 import { createLogger } from './logger.mjs';
 import { completeMessageReaction } from './reactions.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
@@ -578,6 +580,7 @@ Options:
                           environment value still overrides the file.
   --no-reaction           Skip the working→done reaction transition
   --done-emoji <type|none> Override FEISHU_DONE_EMOJI for this reply ("none"/"off"/"false" skips the entire reaction transition)
+  --ack-message-id <om_...>  Ack an inbound inbox record without sending (requires AGENT_LARK_INBOUND_INBOX_DIR). Mutually exclusive with --message-id, --chat-id, --text, --text-file and --dry-run.
   --dry-run               Validate and print rendered payload JSON without Feishu
   --json                  Print a machine-readable delivery result. --json /
                           --dry-run --json results include a structured
@@ -603,6 +606,7 @@ const VALUE_FLAGS = new Set([
   '--template',
   '--env-file',
   '--done-emoji',
+  '--ack-message-id',
 ]);
 
 const BOOLEAN_FLAGS = new Set([
@@ -718,6 +722,7 @@ export function parseReplyArgs(argv) {
     envFile: undefined,
     noReaction: false,
     doneEmoji: undefined,
+    ackMessageId: '',
     dryRun: false,
     json: false,
     help: false,
@@ -792,12 +797,25 @@ export function parseReplyArgs(argv) {
       case '--done-emoji':
         opts.doneEmoji = parseDoneEmojiFlag(value);
         break;
+      case '--ack-message-id':
+        opts.ackMessageId = value;
+        break;
       default:
         throw new UsageError(`Unknown option: ${flag}`);
     }
   }
 
   if (opts.help) return opts;
+
+  if (opts.ackMessageId) {
+    if (opts.messageId || opts.chatId || opts.text !== undefined || opts.textFile !== undefined || opts.dryRun) {
+      throw new UsageError(
+        '--ack-message-id cannot be combined with --message-id, --chat-id, --text, --text-file or --dry-run.',
+      );
+    }
+    assertTargetShape('message', opts.ackMessageId);
+    return opts;
+  }
 
   if (!opts.dryRun && !opts.messageId && !opts.chatId) {
     throw new UsageError('One of --message-id or --chat-id is required.');
@@ -1644,6 +1662,41 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     return 0;
   }
 
+  if (opts.ackMessageId) {
+    let config;
+    try {
+      config = loadConfig({
+        env: io.env ?? process.env,
+        envFile: opts.envFile,
+        requireWebhook: false,
+      });
+    } catch (error) {
+      stderrWrite(`agent-lark-reply: ${error.message}`);
+      return 2;
+    }
+    if (!config.inboundInboxDir) {
+      stderrWrite('agent-lark-reply: INBOX_NOT_CONFIGURED: AGENT_LARK_INBOUND_INBOX_DIR is not set.');
+      return 2;
+    }
+    try {
+      const inbox = createInboundInbox({
+        dir: config.inboundInboxDir,
+        now: () => Date.now(),
+        scrubber: (text) =>
+          scrubConfiguredSecrets(text, [config.webhookUrl, config.appSecret, config.appId]),
+      });
+      const envelope = ackInboundMessages({
+        inbox,
+        messageIds: [opts.ackMessageId],
+      });
+      stdout.write(`${JSON.stringify(envelope)}\n`);
+      return envelope.ok ? 0 : 1;
+    } catch (error) {
+      stderrWrite(`agent-lark-reply: ${error.message}`);
+      return 1;
+    }
+  }
+
   if (opts.dryRun) {
     try {
       const text = await resolveReplyText(opts, {
@@ -1750,6 +1803,20 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     // Reaction lifecycle: only a live reply to a specific message replaces the
     // bridge's working reaction with the done reaction. Best-effort only —
     // `completeMessageReaction` never throws and never fails delivery.
+    if (target.type === 'message' && config.inboundInboxDir) {
+      try {
+        const inbox = createInboundInbox({
+          dir: config.inboundInboxDir,
+          now: () => Date.now(),
+          scrubber: (text) =>
+            scrubConfiguredSecrets(text, [config.webhookUrl, config.appSecret, config.appId]),
+        });
+        ackInboundMessages({ inbox, messageIds: [target.id] });
+      } catch (error) {
+        logger.warn('inbound auto-ack failed (non-fatal)', { error });
+      }
+    }
+
     if (target.type === 'message' && !opts.noReaction && opts.doneEmoji !== '') {
       const doneEmoji =
         opts.doneEmoji !== undefined

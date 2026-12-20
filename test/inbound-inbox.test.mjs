@@ -1,0 +1,634 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+
+import {
+  ackInboundMessages,
+  createInboundInbox,
+  InboundInboxError,
+  INBOUND_MAX_RECORD_BYTES,
+} from '../src/inbound-inbox.mjs';
+
+/** Deterministic clock for reproducible tests (constant unless stepped). */
+function fixedNow(startMs = 1_700_000_000_000) {
+  let t = startMs;
+  return () => {
+    const value = t;
+    t += 1;
+    return value;
+  };
+}
+
+function scrubber(text) {
+  return String(text)
+    .replace(/https:\/\/agent\.example\.com\/api\/hooks\/lark\/top-secret-token/g, '[redacted]')
+    .replace(/app-secret-value/g, '[redacted]')
+    .replace(/cli_test/g, '[redacted]');
+}
+
+function inboxDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbound-inbox-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function baseRecord(overrides = {}) {
+  return {
+    message_id: 'om_1',
+    chat_id: 'oc_1',
+    chat_type: 'p2p',
+    sender_open_id: 'ou_user',
+    message_type: 'text',
+    text: 'hello',
+    root_id: '',
+    parent_id: '',
+    raw_content: JSON.stringify({ text: 'hello' }),
+    mentions: [],
+    ...overrides,
+  };
+}
+
+function makeInbox(t, { maxRetries = 5, now } = {}) {
+  const dir = inboxDir(t);
+  return {
+    dir,
+    inbox: createInboundInbox({
+      dir,
+      now: now ?? fixedNow(),
+      scrubber,
+      maxRetries,
+    }),
+  };
+}
+
+function recordFiles(dir) {
+  return fs
+    .readdirSync(dir)
+    .filter((name) => /^i-[0-9a-f]{64}\.r\d{6}\.json$/.test(name))
+    .sort();
+}
+
+function hashedName(messageId, rev = 1) {
+  const digest = createHash('sha256').update(JSON.stringify([messageId])).digest('hex');
+  return `i-${digest}.r${String(rev).padStart(6, '0')}.json`;
+}
+
+function readHighest(dir, messageId) {
+  const prefix = `i-${createHash('sha256').update(JSON.stringify([messageId])).digest('hex')}.r`;
+  const files = fs
+    .readdirSync(dir)
+    .filter((name) => name.startsWith(prefix))
+    .sort();
+  const last = files[files.length - 1];
+  return last ? JSON.parse(fs.readFileSync(path.join(dir, last), 'utf8')) : null;
+}
+
+function markReady(inbox, messageId, text) {
+  inbox.claimEnrichment(messageId);
+  return inbox.completeEnrichment(messageId, { text: text ?? inbox.recordFor(messageId).text });
+}
+
+test('S1-T1: createInboundInbox without a scrubber throws INBOX_SCRUBBER_REQUIRED', (t) => {
+  const dir = inboxDir(t);
+  assert.throws(
+    () => createInboundInbox({ dir, now: fixedNow() }),
+    (error) =>
+      error instanceof InboundInboxError && error.code === 'INBOX_SCRUBBER_REQUIRED',
+  );
+  assert.throws(
+    () => createInboundInbox({ dir, now: fixedNow(), scrubber: null }),
+    (error) =>
+      error instanceof InboundInboxError && error.code === 'INBOX_SCRUBBER_REQUIRED',
+  );
+});
+
+test('S1-T1: the inbox directory is created 0700 and records are written 0600', (t) => {
+  const { inbox } = makeInbox(t);
+  inbox.enqueue(baseRecord());
+
+  assert.equal(fs.statSync(inbox.dir).mode & 0o777, 0o700);
+  const file = recordFiles(inbox.dir)[0];
+  assert.equal(fs.statSync(path.join(inbox.dir, file)).mode & 0o777, 0o600);
+});
+
+test('S1-T1: enqueue writes one revision file and returns the received record', (t) => {
+  const { inbox } = makeInbox(t);
+  const record = inbox.enqueue(baseRecord());
+
+  assert.equal(record.state, 'received');
+  assert.equal(record.enrichment, 'pending');
+  assert.equal(record.attempts, 0);
+  assert.equal(record.max_retries, 5);
+  assert.equal(record.state_version, 1);
+  assert.equal(record.batch_id, null);
+  assert.equal(record.received_at, 1_700_000_000_000);
+  assert.equal(record.inbox_version, 1);
+  assert.deepEqual(recordFiles(inbox.dir), [hashedName('om_1')]);
+});
+
+test('S1-T1: enqueue is idempotent by message_id (one file, same record)', (t) => {
+  const { inbox } = makeInbox(t);
+  const first = inbox.enqueue(baseRecord());
+  const second = inbox.enqueue(baseRecord({ text: 'changed but ignored' }));
+
+  assert.equal(recordFiles(inbox.dir).length, 1);
+  assert.equal(second.state_version, 1);
+  assert.equal(second.message_id, first.message_id);
+});
+
+test('S1-T1: message_id shape validation throws INBOX_INVALID_MESSAGE_ID before any write', (t) => {
+  const { inbox } = makeInbox(t);
+  for (const bad of ['', 'x'.repeat(257), 'bad\nid', 'bad\u0000id', null, 42]) {
+    assert.throws(
+      () => inbox.enqueue(baseRecord({ message_id: bad })),
+      (error) =>
+        error instanceof InboundInboxError && error.code === 'INBOX_INVALID_MESSAGE_ID',
+      `message_id=${JSON.stringify(bad)}`,
+    );
+  }
+  assert.deepEqual(recordFiles(inbox.dir), []);
+  for (const name of ['watermark.json', 'watermarks', '.tmp-anything']) {
+    assert.equal(fs.existsSync(path.join(inbox.dir, name)), false);
+  }
+});
+
+test('S1-T1: full migration matrix — legal transitions (P1-1)', (t) => {
+  const { inbox } = makeInbox(t);
+  inbox.enqueue(baseRecord());
+  markReady(inbox, 'om_1');
+
+  const claimed = inbox.claimBatch('oc_1');
+  assert.equal(claimed.length, 1);
+  assert.equal(claimed[0].state, 'in_flight');
+  assert.ok(claimed[0].lease_id);
+  assert.ok(claimed[0].lease_expires_at > claimed[0].received_at);
+
+  const dispatched = inbox.markDispatched(['om_1']);
+  assert.equal(dispatched.state, 'dispatched');
+  assert.equal(dispatched.batch_id, inbox.batchIdFor('oc_1', ['om_1']));
+  assert.equal(
+    inbox.batchKeyFor('oc_1', ['om_1']),
+    `inbound:${inbox.batchIdFor('oc_1', ['om_1'])}`,
+  );
+  assert.ok(dispatched.dispatched_at > 0);
+
+  const acked = inbox.ack(['om_1']);
+  assert.equal(acked.state, 'acked');
+  assert.ok(acked.acked_at > 0);
+});
+
+test('S1-T1: illegal transitions throw INBOX_INVALID_TRANSITION', (t) => {
+  const { inbox } = makeInbox(t);
+  inbox.enqueue(baseRecord());
+  markReady(inbox, 'om_1');
+
+  assert.throws(
+    () => inbox.markDispatched(['om_1']),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION',
+  );
+  assert.throws(
+    () => inbox.ack(['om_1']),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION',
+  );
+  inbox.claimBatch('oc_1');
+  inbox.markDispatched(['om_1']);
+  inbox.ack(['om_1']);
+  assert.throws(
+    () => inbox.markDeadLetter(['om_1'], { error: 'late' }),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION',
+  );
+});
+
+test('S1-T1: ack is idempotent on an already-acked record; unknown id throws', (t) => {
+  const { inbox } = makeInbox(t);
+  inbox.enqueue(baseRecord());
+  markReady(inbox, 'om_1');
+  inbox.claimBatch('oc_1');
+  inbox.markDispatched(['om_1']);
+  inbox.ack(['om_1']);
+  const again = inbox.ack(['om_1']);
+  assert.equal(again.state, 'acked');
+
+  assert.throws(
+    () => inbox.ack(['om_missing']),
+    (error) =>
+      error instanceof InboundInboxError && error.code === 'INBOX_RECORD_NOT_FOUND',
+  );
+});
+
+test('S1-T1: releaseClaim and reclaimExpiredLease return in_flight to received', (t) => {
+  const { inbox } = makeInbox(t);
+  inbox.enqueue(baseRecord());
+  markReady(inbox, 'om_1');
+  inbox.claimBatch('oc_1');
+  const released = inbox.releaseClaim(['om_1']);
+  assert.equal(released.state, 'received');
+  assert.equal(released.attempts, 1);
+
+  inbox.claimBatch('oc_1');
+  const reclaimed = inbox.reclaimExpiredLease({ at: 1_700_000_600_000 });
+  assert.equal(reclaimed[0].state, 'received');
+});
+
+test('S1-T1: markDeadLetter is terminal from received/in_flight/dispatched', (t) => {
+  const { inbox } = makeInbox(t);
+  inbox.enqueue(baseRecord());
+  const dead = inbox.markDeadLetter(['om_1'], { error: 'gave up' });
+  assert.equal(dead.state, 'dead_letter');
+  assert.equal(dead.dead_letter_at > 0, true);
+
+  const second = makeInbox(t);
+  second.inbox.enqueue(baseRecord());
+  markReady(second.inbox, 'om_1');
+  second.inbox.claimBatch('oc_1');
+  assert.equal(second.inbox.markDeadLetter(['om_1'], { error: 'crash' }).state, 'dead_letter');
+
+  const third = makeInbox(t);
+  third.inbox.enqueue(baseRecord());
+  markReady(third.inbox, 'om_1');
+  third.inbox.claimBatch('oc_1');
+  third.inbox.markDispatched(['om_1']);
+  assert.equal(third.inbox.markDeadLetter(['om_1'], { error: 'timeout' }).state, 'dead_letter');
+});
+
+test('S1-T1: two REAL concurrent writers — exactly one revision survives (P0-1)', async (t) => {
+  const dir = inboxDir(t);
+  const nowA = fixedNow();
+  const nowB = () => 1_700_000_000_000;
+  const a = createInboundInbox({ dir, now: nowA, scrubber, maxRetries: 5 });
+  let bScanCount = 0;
+  const realReaddir = fs.readdirSync;
+  const b = createInboundInbox({
+    dir,
+    now: nowB,
+    scrubber,
+    maxRetries: 5,
+    readdirSync: (target) => {
+      bScanCount += 1;
+      if (bScanCount === 1) return [];
+      return realReaddir(target);
+    },
+  });
+
+  const results = [];
+  const writeA = async () => {
+    try {
+      results.push({ writer: 'A', value: await a.enqueue(baseRecord({ text: 'from A' })) });
+    } catch (error) {
+      results.push({ writer: 'A', error });
+    }
+  };
+  const writeB = async () => {
+    try {
+      results.push({ writer: 'B', value: await b.enqueue(baseRecord({ text: 'from B' })) });
+    } catch (error) {
+      results.push({ writer: 'B', error });
+    }
+  };
+  await Promise.all([writeA(), writeB()]);
+
+  const files = recordFiles(dir);
+  assert.equal(files.length, 1, 'exactly one revision file survives');
+  const winner = readHighest(dir, 'om_1');
+  assert.ok(winner, 'the winner record is intact');
+  assert.equal(winner.state, 'received');
+  assert.equal(winner.text.includes('from A') || winner.text.includes('from B'), true);
+  const loser = results.find((entry) => entry.error);
+  assert.ok(loser, 'the loser gets a conflict');
+  assert.equal(loser.error.code, 'INBOX_CAS_CONFLICT');
+  assert.equal(loser.error.conflict, true);
+  assert.equal(loser.error.ok, false);
+  assert.equal(loser.error.record.state, 'received');
+  assert.equal(typeof winner.message_id, 'string');
+});
+
+test('S1-T1: requeueUnacked re-derives the batch_id of its EXACT membership (P0-1)', (t) => {
+  const { inbox } = makeInbox(t);
+  inbox.enqueue(baseRecord({ message_id: 'om_1' }));
+  inbox.enqueue(baseRecord({ message_id: 'om_2' }));
+  markReady(inbox, 'om_1');
+  markReady(inbox, 'om_2');
+
+  inbox.claimBatch('oc_1');
+  inbox.markDispatched(['om_1', 'om_2']);
+  const fullKey = inbox.batchIdFor('oc_1', ['om_1', 'om_2']);
+
+  const requeued = inbox.requeueUnacked(['om_1', 'om_2']);
+  assert.deepEqual(
+    [...requeued].map((entry) => entry.message_id).sort(),
+    ['om_1', 'om_2'],
+  );
+  assert.equal(requeued[0].batch_id, fullKey);
+  assert.equal(requeued[1].batch_id, fullKey);
+
+  inbox.claimBatch('oc_1');
+  inbox.markDispatched(['om_1', 'om_2']);
+  inbox.ack(['om_1']);
+  const partial = inbox.requeueUnacked(['om_2']);
+  const freshKey = inbox.batchIdFor('oc_1', ['om_2']);
+  assert.equal(partial.batch_id, freshKey);
+  assert.notEqual(partial.batch_id, fullKey);
+  assert.equal(
+    partial.batch_id,
+    createHash('sha256').update(JSON.stringify(['oc_1', 'om_2'])).digest('hex'),
+  );
+  assert.equal(
+    inbox.batchKeyFor('oc_1', ['om_2']),
+    `inbound:${partial.batch_id}`,
+  );
+});
+
+test('S1-T1: requeueUnacked throws INBOX_INVALID_TRANSITION on non-dispatched records', (t) => {
+  const { inbox } = makeInbox(t);
+  inbox.enqueue(baseRecord());
+  markReady(inbox, 'om_1');
+  assert.throws(
+    () => inbox.requeueUnacked(['om_1']),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION',
+  );
+  inbox.claimBatch('oc_1');
+  assert.throws(
+    () => inbox.requeueUnacked(['om_1']),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION',
+  );
+  inbox.markDispatched(['om_1']);
+  inbox.ack(['om_1']);
+  assert.throws(
+    () => inbox.requeueUnacked(['om_1']),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION',
+  );
+});
+
+test('S1-T1: maxRetries = 0 makes a failed first dispatch terminal dead_letter', (t) => {
+  const { inbox } = makeInbox(t, { maxRetries: 0 });
+  inbox.enqueue(baseRecord());
+  markReady(inbox, 'om_1');
+  inbox.claimBatch('oc_1');
+  const dead = inbox.markDeadLetter(['om_1'], { error: 'first dispatch failed' });
+  assert.equal(dead.state, 'dead_letter');
+  assert.equal(dead.max_retries, 0);
+  assert.equal(dead.attempts, 1);
+});
+
+test('S1-T1: the group lock keeps a requeued batch membership fixed (P1-1)', (t) => {
+  const { inbox } = makeInbox(t);
+  inbox.enqueue(baseRecord({ message_id: 'om_1' }));
+  inbox.enqueue(baseRecord({ message_id: 'om_2' }));
+  markReady(inbox, 'om_1');
+  markReady(inbox, 'om_2');
+
+  inbox.claimBatch('oc_1');
+  inbox.markDispatched(['om_1', 'om_2']);
+  const originalKey = inbox.batchIdFor('oc_1', ['om_1', 'om_2']);
+  inbox.requeueUnacked(['om_1', 'om_2']);
+
+  inbox.enqueue(baseRecord({ message_id: 'om_3' }));
+  markReady(inbox, 'om_3');
+
+  const claimedBatch = inbox.claimBatch('oc_1');
+  assert.deepEqual(
+    claimedBatch.map((entry) => entry.message_id).sort(),
+    ['om_1', 'om_2'],
+    'the requeued batch claims its members TOGETHER',
+  );
+  assert.equal(claimedBatch[0].batch_id, originalKey);
+  assert.equal(claimedBatch[1].batch_id, originalKey);
+
+  const claimedNew = inbox.claimBatch('oc_1');
+  assert.deepEqual(
+    claimedNew.map((entry) => entry.message_id),
+    ['om_3'],
+    'a new arrival forms its own new batch',
+  );
+  assert.equal(claimedNew[0].batch_id, inbox.batchIdFor('oc_1', ['om_3']));
+  assert.notEqual(claimedNew[0].batch_id, originalKey);
+});
+
+test('S1-T1: enrichment three-step CAS API (P1-2)', (t) => {
+  const { inbox } = makeInbox(t);
+  inbox.enqueue(
+    baseRecord({
+      message_type: 'image',
+      raw_content: JSON.stringify({ image_key: 'img_raw_key' }),
+    }),
+  );
+
+  const claimed = inbox.claimEnrichment('om_1');
+  assert.equal(claimed.enrichment, 'claimed');
+  assert.ok(claimed.enrichment_lease_id);
+  assert.equal(claimed.enrichment_attempts, 1);
+
+  const completed = inbox.completeEnrichment('om_1', {
+    text: '[image: /tmp/x.png]',
+    attachments: [{ type: 'image', image_key: 'k' }],
+  });
+  assert.equal(completed.enrichment, 'done');
+  assert.equal(completed.text, '[image: /tmp/x.png]');
+  assert.equal(completed.attachments.length, 1);
+  assert.ok(completed.enriched_at > 0);
+  assert.match(completed.raw_content, /img_raw_key/);
+});
+
+test('S1-T1: a claimed enrichment whose lease expires re-claims (crash recovery)', (t) => {
+  const { inbox } = makeInbox(t);
+  inbox.enqueue(baseRecord());
+  inbox.claimEnrichment('om_1');
+  const reClaimed = inbox.reclaimExpiredEnrichment({ at: 1_700_001_000_000 });
+  assert.equal(reClaimed[0].enrichment, 'pending');
+  assert.equal(reClaimed[0].enrichment_attempts, 1);
+
+  const claimed = inbox.claimEnrichment('om_1');
+  assert.equal(claimed.enrichment, 'claimed');
+  assert.equal(claimed.enrichment_attempts, 2);
+});
+
+test('S1-T1: enrichment transient vs terminal failure (P1-1)', (t) => {
+  const { inbox } = makeInbox(t, { maxRetries: 3 });
+  inbox.enqueue(baseRecord());
+
+  inbox.claimEnrichment('om_1');
+  const transient = inbox.failEnrichment('om_1', { error: 'transient boom' });
+  assert.equal(transient.enrichment, 'pending', 'below the bound it re-queues');
+  assert.equal(transient.enrichment_attempts, 1);
+  assert.equal(transient.enrichment_error, 'transient boom');
+
+  inbox.claimEnrichment('om_1');
+  const second = inbox.failEnrichment('om_1', { error: 'transient boom 2' });
+  assert.equal(second.enrichment, 'pending');
+  assert.equal(second.enrichment_attempts, 2);
+
+  inbox.claimEnrichment('om_1');
+  const terminal = inbox.failEnrichment('om_1', { error: 'final boom' });
+  assert.equal(terminal.enrichment, 'failed', 'at the bound it is terminal');
+  assert.equal(terminal.enrichment_attempts, 3);
+});
+
+test('S1-T1: maxRetries = 0 makes the first enrichment failure terminal immediately', (t) => {
+  const { inbox } = makeInbox(t, { maxRetries: 0 });
+  inbox.enqueue(baseRecord());
+  inbox.claimEnrichment('om_1');
+  const failed = inbox.failEnrichment('om_1', { error: 'first enrichment failed' });
+  assert.equal(failed.enrichment, 'failed');
+});
+
+test('S1-T1: dispatcher never claims pending or claimed enrichment records', (t) => {
+  const { inbox } = makeInbox(t);
+  inbox.enqueue(baseRecord());
+  assert.deepEqual(inbox.claimBatch('oc_1'), []);
+  inbox.claimEnrichment('om_1');
+  assert.deepEqual(inbox.claimBatch('oc_1'), []);
+  inbox.completeEnrichment('om_1', { text: 'hello' });
+  assert.equal(inbox.claimBatch('oc_1').length, 1);
+});
+
+test('S1-T1: oversized records throw INBOX_RECORD_TOO_LARGE before any write', (t) => {
+  const { inbox } = makeInbox(t);
+  assert.throws(
+    () => inbox.enqueue(baseRecord({ text: 'x'.repeat(INBOUND_MAX_RECORD_BYTES) })),
+    (error) =>
+      error instanceof InboundInboxError && error.code === 'INBOX_RECORD_TOO_LARGE',
+  );
+  assert.deepEqual(recordFiles(inbox.dir), []);
+});
+
+test('S1-T1: a corrupt record file is counted by status(), never thrown', (t) => {
+  const { inbox, dir } = makeInbox(t);
+  inbox.enqueue(baseRecord());
+  const file = recordFiles(dir)[0];
+  fs.writeFileSync(path.join(dir, file), '{not json', 'utf8');
+
+  const status = inbox.status();
+  assert.equal(status.corrupt, 1);
+  assert.equal(status.total, 1);
+});
+
+test('S1-T1: sweepCursor reads/writes the per-chat cursor', (t) => {
+  const { inbox } = makeInbox(t);
+  inbox.sweepCursor('oc_1', { at: 1_700_000_000_000 });
+  const cursorDir = path.join(inbox.dir, 'watermarks');
+  const cursorFile = fs
+    .readdirSync(cursorDir)
+    .find((name) => name.endsWith('.json'));
+  assert.ok(cursorFile);
+  assert.equal(cursorFile, `${createHash('sha256').update('oc_1').digest('hex')}.json`);
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(cursorDir, cursorFile), 'utf8')).create_time,
+    1_700_000_000_000,
+  );
+  assert.equal(inbox.sweepCursor('oc_1'), 1_700_000_000_000);
+});
+
+test('S1-T1: gc removes old acked records, keeps dead letters longer, reclaims temps', (t) => {
+  const { inbox, dir } = makeInbox(t);
+  inbox.enqueue(baseRecord({ message_id: 'om_ack' }));
+  markReady(inbox, 'om_ack');
+  inbox.claimBatch('oc_1');
+  inbox.markDispatched(['om_ack']);
+  inbox.ack(['om_ack']);
+
+  inbox.enqueue(baseRecord({ message_id: 'om_dead' }));
+  inbox.markDeadLetter(['om_dead'], { error: 'gone' });
+
+  const temp = path.join(dir, '.tmp-old.json');
+  fs.writeFileSync(temp, 'x', 'utf8');
+  const old = new Date(1_700_000_000_000 - 20 * 60 * 1000);
+  fs.utimesSync(temp, old, old);
+
+  const { removed } = inbox.gc({ at: 1_700_086_401_000 });
+  assert.equal(readHighest(dir, 'om_ack'), null, 'acked record past retention is gone');
+  const dead = readHighest(dir, 'om_dead');
+  assert.equal(dead.state, 'dead_letter');
+  assert.equal(fs.existsSync(temp), false, 'orphan temp reclaimed');
+  assert.ok(removed >= 1);
+});
+
+test('S1-T1: injected now is used for every timestamp (zero wall-clock reads)', () => {
+  const src = fs.readFileSync(new URL('../src/inbound-inbox.mjs', import.meta.url), 'utf8');
+  assert.equal(/Date\.now\s*\(/.test(src), false, 'no Date.now() in the module');
+  assert.equal(/new Date\s*\(\s*\)/.test(src), false, 'no bare new Date() in the module');
+});
+
+test('S1-T1: whole-envelope scrubbing — every string field scrubbed on disk (P1-5)', (t) => {
+  const { inbox, dir } = makeInbox(t);
+  const record = inbox.enqueue(
+    baseRecord({
+      text: `leak check: ${'https://agent.example.com/api/hooks/lark/top-secret-token'} and app-secret-value and cli_test`,
+      sender_open_id: 'ou_sees app-secret-value',
+    }),
+  );
+
+  const file = recordFiles(dir)[0];
+  const onDisk = fs.readFileSync(path.join(dir, file), 'utf8');
+  assert.equal(onDisk.includes('top-secret-token'), false);
+  assert.equal(onDisk.includes('app-secret-value'), false);
+  assert.equal(onDisk.includes('cli_test'), false);
+  assert.equal(record.text.includes('top-secret-token'), false);
+  assert.equal(record.sender_open_id, 'ou_sees [redacted]');
+});
+
+test('S1-T1: pure reads never write (mtime unchanged)', (t) => {
+  const { inbox, dir } = makeInbox(t);
+  inbox.enqueue(baseRecord());
+  const before = fs.statSync(dir).mtimeMs;
+  inbox.listByChat('oc_1');
+  inbox.status();
+  inbox.sweepCursor('oc_1');
+  const after = fs.statSync(dir).mtimeMs;
+  assert.equal(before, after);
+});
+
+test('S1-T1: listByChat lists a chat records newest-first without writing', (t) => {
+  const { inbox } = makeInbox(t);
+  inbox.enqueue(baseRecord({ message_id: 'om_1', text: 'first' }));
+  inbox.enqueue(baseRecord({ message_id: 'om_2', text: 'second' }));
+  const list = inbox.listByChat('oc_1');
+  assert.deepEqual(list.map((entry) => entry.message_id), ['om_2', 'om_1']);
+});
+
+test('S1-T9: src/index.mjs re-exports the inbox API additively', async () => {
+  const barrel = await import('../src/index.mjs');
+  assert.equal(typeof barrel.createInboundInbox, 'function');
+  assert.equal(typeof barrel.ackInboundMessages, 'function');
+  assert.equal(typeof barrel.InboundInboxError, 'function');
+  assert.equal(typeof barrel.INBOUND_MAX_RECORD_BYTES, 'number');
+});
+
+test('S1-T1: ackInboundMessages returns the full envelope (P2-3)', (t) => {
+  const { inbox } = makeInbox(t);
+  inbox.enqueue(baseRecord({ message_id: 'om_1' }));
+  inbox.enqueue(baseRecord({ message_id: 'om_2' }));
+  inbox.enqueue(baseRecord({ message_id: 'om_3' }));
+  markReady(inbox, 'om_1');
+  markReady(inbox, 'om_2');
+
+  inbox.claimBatch('oc_1');
+  inbox.markDispatched(['om_1', 'om_2']);
+  inbox.ack(['om_1']);
+  inbox.markDeadLetter(['om_3'], { error: 'dead' });
+
+  const envelope = ackInboundMessages({
+    inbox,
+    messageIds: ['om_1', 'om_2', 'om_3', 'om_unknown'],
+    now: 1_700_000_500_000,
+  });
+
+  assert.deepEqual(envelope.acked, ['om_2']);
+  assert.deepEqual(envelope.already_acked, ['om_1']);
+  assert.deepEqual(envelope.dead_letter, ['om_3']);
+  assert.deepEqual(envelope.unknown, ['om_unknown']);
+  assert.deepEqual(envelope.received, []);
+  assert.deepEqual(envelope.errors, []);
+  assert.equal(envelope.ok, true);
+
+  inbox.enqueue(baseRecord({ message_id: 'om_4' }));
+  const pending = ackInboundMessages({ inbox, messageIds: ['om_4'] });
+  assert.deepEqual(pending.received, ['om_4']);
+  assert.equal(pending.ok, true);
+
+  const idempotent = ackInboundMessages({ inbox, messageIds: ['om_3'] });
+  assert.deepEqual(idempotent.dead_letter, ['om_3']);
+  assert.equal(idempotent.ok, true);
+});

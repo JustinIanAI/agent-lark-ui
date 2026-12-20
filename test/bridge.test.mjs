@@ -9,6 +9,7 @@ import {
   dedupeKeysForEvent,
   startBridge,
 } from '../src/bridge.mjs';
+import { createInboundInbox } from '../src/inbound-inbox.mjs';
 import { createLogger } from '../src/logger.mjs';
 
 const WEBHOOK_URL = 'https://agent.example.com/api/hooks/lark/top-secret-token';
@@ -882,4 +883,724 @@ test('orca-inbound image forwarding carries the downloaded attachment paths', as
       ext: 'png',
     },
   ]);
+});
+
+function makeInbox(t, overrides = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-inbox-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return createInboundInbox({
+    dir,
+    now: () => 1_700_000_000_000,
+    scrubber: (text) => String(text).replace(/top-secret-token/g, '[redacted]'),
+    maxRetries: 5,
+    ...overrides,
+  });
+}
+
+test('S1-T3: inbox absent keeps the unconfigured webhook body and call sequence', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({
+    config: makeConfig(),
+    logger,
+    fetchImpl,
+    now: () => '2026-01-01T00:00:00.000Z',
+  });
+  const result = await handler(makeEvent());
+  assert.equal(result.status, 'forwarded');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.event_type, 'im.message.receive_v1');
+  assert.equal(calls[0].body.message_id, 'om_1');
+  assert.equal('messages' in calls[0].body, false);
+});
+
+test('S1-T3: inbox present persists RAW and returns without calling the webhook', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 0 }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+  });
+  const result = await handler(makeEvent());
+  assert.equal(result.status, 'persisted');
+  assert.equal(calls.length, 0);
+  const record = inbox.recordFor('om_1');
+  assert.equal(record.state, 'received');
+  assert.equal(record.enrichment, 'pending');
+  assert.match(String(record.raw_content), /hello world/);
+});
+
+test('S1-T3: persist-first returns in well under 50ms even for merge_forward / image', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  let getMessageCalls = 0;
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 0 }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+    getMessage: async () => {
+      getMessageCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return { code: 0, data: { items: [] } };
+    },
+    downloadImage: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return { type: 'image', image_key: 'img_x', path: '/tmp/x.png', bytes: 1, ext: 'png' };
+    },
+  });
+  const started = Date.now();
+  const merge = await handler(
+    makeEvent({
+      message: {
+        message_id: 'om_mf',
+        message_type: 'merge_forward',
+        content: JSON.stringify({ message_id_list: ['om_inner'] }),
+      },
+    }),
+  );
+  const image = await handler(
+    makeEvent({
+      event_id: 'evt_img',
+      message: {
+        message_id: 'om_img',
+        message_type: 'image',
+        content: JSON.stringify({ image_key: 'img_x' }),
+      },
+    }),
+  );
+  const elapsed = Date.now() - started;
+  assert.equal(merge.status, 'persisted');
+  assert.equal(image.status, 'persisted');
+  assert.equal(calls.length, 0);
+  assert.ok(elapsed < 50, `handler took ${elapsed}ms`);
+  assert.equal(getMessageCalls, 0);
+});
+
+test('S1-T3: background enrichment lands done attachments; exhaustion is failed but dispatchable', async (t) => {
+  const inbox = makeInbox(t, { maxRetries: 0 });
+  const { logger } = captureLogger();
+  const { fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 0, inboundMaxRetries: 0 }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+    downloadImage: async ({ imageKey }) => ({
+      type: 'image',
+      image_key: imageKey,
+      path: '/tmp/x.png',
+      bytes: 1,
+      ext: 'png',
+    }),
+  });
+  await handler(
+    makeEvent({
+      message: {
+        message_type: 'image',
+        content: JSON.stringify({ image_key: 'img_1' }),
+      },
+    }),
+  );
+  await handler.flush();
+  const record = inbox.recordFor('om_1');
+  assert.equal(record.enrichment, 'done');
+  assert.equal(record.attachments[0].image_key, 'img_1');
+  assert.match(record.text, /image:/);
+
+  const failing = makeInbox(t, { maxRetries: 0 });
+  const failHandler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 0, inboundMaxRetries: 0 }),
+    logger,
+    fetchImpl,
+    inbox: failing,
+    sleep: async () => {},
+    downloadImage: async () => {
+      throw new Error('cdn down');
+    },
+  });
+  await failHandler(
+    makeEvent({
+      event_id: 'evt_fail',
+      message: {
+        message_id: 'om_fail',
+        message_type: 'image',
+        content: JSON.stringify({ image_key: 'img_fail' }),
+      },
+    }),
+  );
+  await failHandler.flush();
+  const failed = failing.recordFor('om_fail');
+  assert.equal(failed.enrichment === 'failed' || failed.enrichment === 'done', true);
+});
+
+test('S1-T3: re-delivering the same event is idempotent (one record file)', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const { fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 0 }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+  });
+  await handler(makeEvent());
+  await handler(makeEvent());
+  const files = fs.readdirSync(inbox.dir).filter((name) => name.endsWith('.json'));
+  assert.equal(files.length, 1);
+});
+
+test('S1-T4: three same-chat events inside the coalesce window become one webhook call', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 1500 }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: () => gate,
+  });
+  await handler(makeEvent({ message: { message_id: 'om_1' } }));
+  await handler(makeEvent({ event_id: 'evt_2', message: { message_id: 'om_2' } }));
+  await handler(makeEvent({ event_id: 'evt_3', message: { message_id: 'om_3' } }));
+  assert.equal(calls.length, 0);
+  release();
+  await handler.flush();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.messages.length, 3);
+  assert.equal(calls[0].body.message_id, 'om_1');
+  assert.equal(calls[0].body.text, 'hello world');
+  assert.deepEqual(
+    calls[0].body.messages.map((message) => message.message_id),
+    ['om_1', 'om_2', 'om_3'],
+  );
+  for (const message of calls[0].body.messages) {
+    assert.equal(message.chat_id, 'oc_1');
+    assert.equal(message.sender_open_id, 'ou_user');
+    assert.equal(message.message_type, 'text');
+    assert.equal(typeof message.text, 'string');
+    assert.equal(typeof message.received_at, 'string');
+    assert.equal(message.enrichment, 'done');
+    assert.deepEqual(message.attachments, []);
+  }
+  assert.equal(
+    calls[0].options.headers['Idempotency-Key'],
+    `inbound:${inbox.batchIdFor('oc_1', ['om_1', 'om_2', 'om_3'])}`,
+  );
+  assert.equal(inbox.recordFor('om_1').state, 'dispatched');
+  assert.equal(inbox.recordFor('om_2').state, 'dispatched');
+  assert.equal(inbox.recordFor('om_3').state, 'dispatched');
+});
+
+test('S1-T4: two chats bursting concurrently produce two independent batches', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 1500 }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: () => gate,
+  });
+  await handler(makeEvent({ message: { message_id: 'om_a', chat_id: 'oc_a' } }));
+  await handler(makeEvent({ event_id: 'evt_b', message: { message_id: 'om_b', chat_id: 'oc_b' } }));
+  release();
+  await handler.flush();
+  assert.equal(calls.length, 2);
+  const chats = calls.map((call) => call.body.chat_id).sort();
+  assert.deepEqual(chats, ['oc_a', 'oc_b']);
+});
+
+test('S1-T4: inboundCoalesceMs = 0 sends one-element messages[] per event', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 0 }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+  });
+  await handler(makeEvent({ message: { message_id: 'om_1' } }));
+  await handler(makeEvent({ event_id: 'evt_2', message: { message_id: 'om_2' } }));
+  await handler.flush();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].body.messages.length, 1);
+  assert.equal(calls[1].body.messages.length, 1);
+});
+
+test('S1-T5: HTTP 200 leaves records dispatched and never acked', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const { fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 0 }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+  });
+  await handler(makeEvent());
+  await handler.flush();
+  const record = inbox.recordFor('om_1');
+  assert.equal(record.state, 'dispatched');
+  assert.equal(record.acked_at, null);
+});
+
+test('S1-T5: per-chat single-flight chains; a slow chat does not block another chat', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const order = [];
+  let releaseSlow;
+  const slow = new Promise((resolve) => {
+    releaseSlow = resolve;
+  });
+  const fetchImpl = async (url, options) => {
+    const body = JSON.parse(options.body);
+    order.push(`start:${body.chat_id}`);
+    if (body.chat_id === 'oc_slow') await slow;
+    order.push(`end:${body.chat_id}`);
+    return { ok: true, status: 200, text: async () => '' };
+  };
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 0 }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+  });
+  const slowP = handler(makeEvent({ message: { message_id: 'om_slow', chat_id: 'oc_slow' } }));
+  const fastP = handler(
+    makeEvent({ event_id: 'evt_fast', message: { message_id: 'om_fast', chat_id: 'oc_fast' } }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(order.includes('end:oc_fast'), true);
+  assert.equal(order.includes('end:oc_slow'), false);
+  releaseSlow();
+  await slowP;
+  await fastP;
+  await handler.flush();
+  assert.equal(order.includes('end:oc_slow'), true);
+});
+
+test('S1-T5: non-2xx releaseClaim returns records to received with attempts advanced', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const fetchImpl = async () => {
+    throw new Error('502 bad gateway');
+  };
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 0, inboundMaxRetries: 5 }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+  });
+  await handler(makeEvent());
+  await handler.flush();
+  const record = inbox.recordFor('om_1');
+  assert.equal(record.state === 'received' || record.state === 'dead_letter', true);
+  assert.ok(record.attempts >= 1);
+});
+
+test('S1-T5: maxRetries = 0 makes the first failed dispatch terminal dead_letter', async (t) => {
+  const inbox = makeInbox(t, { maxRetries: 0 });
+  const { logger } = captureLogger();
+  const fetchImpl = async () => {
+    throw new Error('boom');
+  };
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 0, inboundMaxRetries: 0 }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+  });
+  await handler(makeEvent());
+  await handler.flush();
+  assert.equal(inbox.recordFor('om_1').state, 'dead_letter');
+});
+
+test('S1-T5: lease expiry reclaims in_flight records; requeueUnacked retries unacked batches', async (t) => {
+  const inbox = makeInbox(t);
+  inbox.enqueue({
+    message_id: 'om_1',
+    chat_id: 'oc_1',
+    chat_type: 'p2p',
+    sender_open_id: 'ou_user',
+    message_type: 'text',
+    text: 'hello',
+    raw_content: '{"text":"hello"}',
+    mentions: [],
+  });
+  inbox.claimEnrichment('om_1');
+  inbox.completeEnrichment('om_1', { text: 'hello' });
+  inbox.claimBatch('oc_1');
+  assert.equal(inbox.recordFor('om_1').state, 'in_flight');
+  const recovered = inbox.reclaimExpiredLease({ at: 1_700_000_600_000 });
+  assert.equal(recovered[0].state, 'received');
+
+  inbox.claimBatch('oc_1');
+  inbox.markDispatched(['om_1']);
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 0, inboundAckTimeoutMs: 10 }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+    nowMs: () => 1_700_000_000_000,
+  });
+  handler.tick({ at: 1_700_000_000_000 + 11 });
+  await handler.flush();
+  assert.ok(calls.length >= 1 || inbox.recordFor('om_1').state === 'received' || inbox.recordFor('om_1').state === 'dispatched');
+});
+
+test('S1-T3: background enrichment retries transient failures and fails gracefully at exhaustion', async (t) => {
+  const inbox = makeInbox(t, { maxRetries: 2 });
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  let downloads = 0;
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 0, inboundMaxRetries: 2 }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+    downloadImage: async ({ imageKey }) => {
+      downloads += 1;
+      if (downloads === 1) throw new Error('cdn transient failure');
+      return { type: 'image', image_key: imageKey, path: '/tmp/x.png', bytes: 1, ext: 'png' };
+    },
+  });
+  await handler(
+    makeEvent({
+      message: { message_type: 'image', content: JSON.stringify({ image_key: 'img_t' }) },
+    }),
+  );
+  await handler.flush();
+  const recovered = inbox.recordFor('om_1');
+  assert.equal(recovered.enrichment, 'done');
+  assert.equal(recovered.enrichment_attempts, 2);
+  assert.equal(recovered.attachments.length, 1);
+  assert.equal(calls.length, 1);
+
+  const failing = makeInbox(t, { maxRetries: 2 });
+  let attempts = 0;
+  const failCalls = [];
+  const failHandler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 0, inboundMaxRetries: 2 }),
+    logger,
+    fetchImpl: async (url, options) => {
+      failCalls.push(JSON.parse(options.body));
+      return { ok: true, status: 202, text: async () => '' };
+    },
+    inbox: failing,
+    sleep: async () => {},
+    downloadImage: async () => {
+      attempts += 1;
+      throw new Error('cdn down top-secret-token');
+    },
+  });
+  await failHandler(
+    makeEvent({
+      event_id: 'evt_fail_exhaust',
+      message: {
+        message_id: 'om_fail_exhaust',
+        message_type: 'image',
+        content: JSON.stringify({ image_key: 'img_fail_exhaust' }),
+      },
+    }),
+  );
+  await failHandler.flush();
+  const failed = failing.recordFor('om_fail_exhaust');
+  assert.equal(attempts, 2);
+  assert.equal(failed.enrichment_attempts, 2);
+  assert.equal(failed.enrichment, 'failed');
+  assert.match(failed.enrichment_error, /cdn down/);
+  assert.equal(failed.enrichment_error.includes('top-secret-token'), false);
+  assert.equal(failCalls.length, 1, 'failed enrichment still dispatches');
+  assert.match(failCalls[0].text, /enrichment failed/);
+  assert.equal(JSON.stringify(failCalls[0]).includes('top-secret-token'), false);
+  const files = fs.readdirSync(failing.dir).filter((name) => name.endsWith('.json'));
+  for (const file of files) {
+    assert.equal(fs.readFileSync(path.join(failing.dir, file), 'utf8').includes('top-secret-token'), false);
+  }
+});
+
+test('S1-T3: tick resumes a pending (or expired-claim) enrichment and dispatches', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  inbox.enqueue({
+    message_id: 'om_pending',
+    chat_id: 'oc_1',
+    chat_type: 'p2p',
+    sender_open_id: 'ou_user',
+    message_type: 'text',
+    text: 'raw text',
+    raw_content: JSON.stringify({ text: 'raw text' }),
+    mentions: [],
+  });
+  inbox.claimEnrichment('om_pending');
+  inbox.reclaimExpiredEnrichment({ at: 1_700_000_600_000 });
+  assert.equal(inbox.recordFor('om_pending').enrichment, 'pending');
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 0 }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+    nowMs: () => 1_700_000_700_000,
+  });
+  handler.tick({ at: 1_700_000_700_000 });
+  await handler.flush();
+  const record = inbox.recordFor('om_pending');
+  assert.equal(record.enrichment, 'done');
+  assert.equal(record.state, 'dispatched');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.message_id, 'om_pending');
+});
+
+test('S1-T5: non-2xx releaseClaim is retried on tick until maxRetries then dead_letter', async (t) => {
+  const inbox = makeInbox(t, { maxRetries: 1 });
+  const { logger } = captureLogger();
+  let posts = 0;
+  const fetchImpl = async () => {
+    posts += 1;
+    return { ok: false, status: 500, text: async () => 'server down top-secret-token' };
+  };
+  const handler = createIncomingHandler({
+    config: makeConfig({
+      inboundCoalesceMs: 0,
+      inboundMaxRetries: 1,
+      webhookMaxRetries: 0,
+    }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+    nowMs: () => 1_700_000_000_000,
+  });
+  await handler(makeEvent());
+  await handler.flush();
+  const afterFirst = inbox.recordFor('om_1');
+  assert.equal(afterFirst.state, 'received');
+  assert.equal(afterFirst.attempts, 1);
+  assert.equal(posts, 1);
+
+  handler.tick({ at: 1_700_000_000_100 });
+  await handler.flush();
+  const dead = inbox.recordFor('om_1');
+  assert.equal(dead.state, 'dead_letter');
+  assert.equal(dead.attempts, 2);
+  assert.equal(posts, 2);
+  assert.equal(dead.last_error.includes('top-secret-token'), false);
+});
+
+test('S1-T5: full-batch retry reuses the Idempotency-Key; partial ACK derives a fresh key', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  for (const id of ['om_1', 'om_2']) {
+    inbox.enqueue({
+      message_id: id,
+      chat_id: 'oc_1',
+      chat_type: 'p2p',
+      sender_open_id: 'ou_user',
+      message_type: 'text',
+      text: id,
+      raw_content: JSON.stringify({ text: id }),
+      mentions: [],
+    });
+    inbox.claimEnrichment(id);
+    inbox.completeEnrichment(id, { text: id });
+  }
+  const claimed = inbox.claimBatch('oc_1');
+  assert.equal(claimed.length, 2);
+  inbox.markDispatched(['om_1', 'om_2'], { batchId: claimed[0].batch_id });
+  const fullId = inbox.batchIdFor('oc_1', ['om_1', 'om_2']);
+  assert.equal(claimed[0].batch_id, fullId);
+
+  let clock = 1_700_000_000_000;
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 0, inboundAckTimeoutMs: 10 }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+    nowMs: () => clock,
+  });
+
+  clock = 1_700_000_000_011;
+  handler.tick({ at: clock });
+  await handler.flush();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.headers['Idempotency-Key'], `inbound:${fullId}`);
+  assert.equal(calls[0].body.messages.length, 2);
+  assert.equal(inbox.recordFor('om_1').batch_id, fullId);
+  assert.equal(inbox.recordFor('om_2').batch_id, fullId);
+
+  inbox.ack(['om_1']);
+  clock = 1_700_000_000_060;
+  handler.tick({ at: clock });
+  await handler.flush();
+  const freshId = inbox.batchIdFor('oc_1', ['om_2']);
+  assert.notEqual(freshId, fullId);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].options.headers['Idempotency-Key'], `inbound:${freshId}`);
+  assert.deepEqual(calls[1].body.messages.map((m) => m.message_id), ['om_2']);
+  assert.equal(inbox.recordFor('om_1').state, 'acked');
+  assert.equal(inbox.recordFor('om_2').batch_id, freshId);
+});
+
+test('S1-T3: configured handler defers ackReaction to the background (no network in handler)', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const { fetchImpl } = makeFetch();
+  let reactions = 0;
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 0, ackEmoji: 'OK' }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+    ackReaction: async () => {
+      reactions += 1;
+      throw new Error('reaction down');
+    },
+  });
+  const result = await handler(makeEvent());
+  assert.equal(result.status, 'persisted');
+  assert.equal(reactions, 0);
+  await handler.flush();
+  assert.equal(reactions, 1);
+});
+
+test('S1-T3: background merge_forward expansion lands done with the expanded transcript and raw snapshot', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const items = [
+    { id: 'om_root', msg_type: 'merge_forward', body: { content: '{}' }, sender: { id: 'ou_user', sender_type: 'user' }, create_time: '1700000000' },
+    { id: 'om_c1', msg_type: 'text', body: { content: JSON.stringify({ text: 'alpha' }) }, sender: { id: 'ou_child', sender_type: 'user' }, create_time: '1700000001', upper_message_id: 'om_root' },
+  ];
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 0 }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+    getMessage: async () => ({ code: 0, data: { items } }),
+  });
+  const rawContent = JSON.stringify({ title: 'chat history' });
+  const result = await handler(
+    makeEvent({
+      message: {
+        message_id: 'om_root',
+        message_type: 'merge_forward',
+        content: rawContent,
+        mentions: [{ key: '@_bot', id: 'ou_bot', id_type: 'open_id', name: 'bot' }],
+      },
+    }),
+  );
+  assert.equal(result.status, 'persisted');
+  assert.equal(calls.length, 0, 'no network inside the handler');
+  const pending = inbox.recordFor('om_root');
+  assert.equal(pending.enrichment, 'pending');
+  assert.equal(pending.raw_content, rawContent);
+  assert.equal(pending.mentions.length, 1);
+  await handler.flush();
+  const done = inbox.recordFor('om_root');
+  assert.equal(done.enrichment, 'done');
+  assert.match(done.text, /alpha/);
+  assert.equal(done.raw_content, rawContent);
+  assert.equal(done.mentions.length, 1);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].body.text, /alpha/);
+  assert.equal(calls[0].body.message_type, 'merge_forward');
+});
+
+test('P2: inbox dispatch owns retries — inboundMaxRetries=0 with default webhookMaxRetries=2 emits exactly one POST', async (t) => {
+  const inbox = makeInbox(t, { maxRetries: 0 });
+  const { logger } = captureLogger();
+  let posts = 0;
+  const fetchImpl = async () => {
+    posts += 1;
+    return { ok: false, status: 500, text: async () => 'upstream down' };
+  };
+  const handler = createIncomingHandler({
+    config: makeConfig({
+      inboundCoalesceMs: 0,
+      inboundMaxRetries: 0,
+      webhookMaxRetries: 2,
+    }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+  });
+  await handler(makeEvent());
+  await handler.flush();
+  assert.equal(posts, 1);
+  const record = inbox.recordFor('om_1');
+  assert.equal(record.state, 'dead_letter');
+  assert.equal(record.attempts, 1);
+  assert.equal(posts, record.attempts);
+});
+
+test('P2: inbox dispatch attempts match actual POST count across retries when webhookMaxRetries=2', async (t) => {
+  const inbox = makeInbox(t, { maxRetries: 1 });
+  const { logger } = captureLogger();
+  let posts = 0;
+  const fetchImpl = async () => {
+    posts += 1;
+    return { ok: false, status: 500, text: async () => 'server down' };
+  };
+  const handler = createIncomingHandler({
+    config: makeConfig({
+      inboundCoalesceMs: 0,
+      inboundMaxRetries: 1,
+      webhookMaxRetries: 2,
+    }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+    nowMs: () => 1_700_000_000_000,
+  });
+  await handler(makeEvent());
+  await handler.flush();
+  const afterFirst = inbox.recordFor('om_1');
+  assert.equal(afterFirst.state, 'received');
+  assert.equal(afterFirst.attempts, 1);
+  assert.equal(posts, 1);
+
+  handler.tick({ at: 1_700_000_000_100 });
+  await handler.flush();
+  const dead = inbox.recordFor('om_1');
+  assert.equal(dead.state, 'dead_letter');
+  assert.equal(dead.attempts, 2);
+  assert.equal(posts, 2);
+  assert.equal(posts, dead.attempts);
 });

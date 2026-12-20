@@ -112,17 +112,28 @@ One documentation-and-packaging slice, TDD, gated by this contract:
   explicit `AGENT_ENV_FILE` / `--env-file`; zero broken `cp .env.example`
   or `node bin/...` user commands; links to `docs/QUICKSTART.md`,
   `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md` and `docs/permissions/`.
+  The rewrite preserves the existing out-of-scope test assertions on README
+  (`test/reply-card-consistency.test.mjs:1045-1051` and
+  `test/security-external-template.test.mjs:543-576`): the `## Configuration`
+  heading with the exact `AGENT_LARK_DEFAULT_TITLE` table row and `通知`,
+  `NUL/C0/DEL` (never `NUL/C0/C1`), and all 20 external-template tokens.
 - **A2 — `docs/QUICKSTART.md`**: prerequisites (Node >= 22, Feishu self-built
   app), install / upgrade / uninstall, Feishu app and permission setup, `.env`
   creation with `chmod 600`, offline `--dry-run` verification, first live
   Card 2.0 send, bridge quickstart (including opt-in Durable Inbound
-  Delivery), current limitations, troubleshooting.
+  Delivery), current limitations, troubleshooting. Normative commands are
+  self-contained (stdin heredocs via `--request -` / `--table -`) or resolve
+  from the installed package root (`$(npm root -g)/agent-lark-ui/...`), never
+  clone-relative `examples/...` paths.
 - **A3 — `docs/permissions/feishu-minimal-send.json` and
   `docs/permissions/feishu-full-bridge.json` + scope table**: two Feishu
   console permission JSON templates in the `{ "scopes": { "tenant": [...],
   "user": [] } }` shape, plus an exact scope table in `docs/QUICKSTART.md`
   mapping every scope to the real SDK call sites in `src/` and the official
-  permission requirement. Every scope is verified; nothing is invented.
+  permission requirement. Every scope is verified; nothing is invented. The
+  minimal template covers message-send APIs only; image upload
+  (`agent-lark-image`, `agent-lark-table --image`) needs `im:resource`, as
+  the template selection note states.
 - **A4 — `.env.example` packaging**: add `.env.example` to
   `package.json#files` so `npm pack` ships it; `package.json#version` stays
   `0.9.1`; zero `specs/` entries in the tarball.
@@ -150,9 +161,10 @@ One documentation-and-packaging slice, TDD, gated by this contract:
   `test/user-docs-onboarding-guard.test.mjs` + `package.json`
   `check:docs-onboarding`**: a zero-dependency Node guard script and
   `node:test` suite enforcing required files and permission JSON schemas,
-  terminology and honest-limitations sections, zero broken user commands,
-  zero personal paths or secret patterns, `.env.example` in
-  `package.json#files`, version-drift consistency against
+  terminology and honest-limitations sections, heading order, README
+  preservation invariants, zero broken user commands (including
+  clone-relative sample paths), zero personal paths or secret patterns,
+  `.env.example` in `package.json#files`, version-drift consistency against
   `package.json#version`, and the npm script wiring.
 
 ## 3. Constraints carried from `v0.9.1` (locked, non-negotiable)

@@ -80,6 +80,31 @@ aspiration:
 The guard (`scripts/user-docs-onboarding-guard.mjs`, rule R2) enforces that
 all ten terms are present in `README.md`.
 
+**README preservation invariants (existing out-of-scope tests)**: two test
+files outside the Slice A write scope read `README.md` and must continue to
+pass unchanged after the rewrite:
+1. `test/reply-card-consistency.test.mjs:1045-1051` slices README from
+   `readme.indexOf('## Configuration')` and requires the exact table row
+   ``| `AGENT_LARK_DEFAULT_TITLE` |`` and the fallback title `通知` after
+   that heading. `AGENT_LARK_DEFAULT_TITLE` does not exist in `.env.example`,
+   so the configuration table must include it explicitly as the reply
+   fallback-title env key (default `通知`; see `src/reply.mjs` usage).
+2. `test/security-external-template.test.mjs:543-576` requires README to
+   contain `NUL/C0/DEL` (actual rejection scope), forbids the literal
+   `NUL/C0/C1` (do not overstate C1 rejection), and requires all 20 tokens:
+   `contract-change`, `tech-decision`, `--list-templates`,
+   `--template-file`, `--templates-dir`, `AGENT_LARK_TEMPLATES_DIR`,
+   `template_schema_version`, `minimal_example`, `TEMPLATE_NAME_CONFLICT`,
+   `TEMPLATE_PATH_UNSAFE`, `INVALID_EXTERNAL_TEMPLATE`, `O_NOFOLLOW`,
+   `O_NONBLOCK`, `realpathSync`, `fstatSync`, `262144`,
+   `ExternalTemplateLoadError`, `allow_input: false`,
+   `MISSING_REQUIRED_EVIDENCE`, `scrub`.
+
+README therefore carries a dedicated "External templates (declarative JSON
+v1) security" section and a `## Configuration` section; guard R2 enforces
+these invariants through `R2_CONFIG_TABLE`, `R2_FORBIDDEN_TOKEN`, and
+`R2_TOKEN_MISSING`.
+
 **Rejected**:
 - *English-only terminology* — the roadmap baseline is bilingual and the
   primary user community is bilingual.
@@ -176,8 +201,9 @@ rule rejects absolute personal home-directory paths.
 `AppAddons.scopes` typing in `@larksuiteoapi/node-sdk`) uses a
 `{ "scopes": { "tenant": [...], "user": [...] }, "events": {...}, "callbacks": {...} }`
 shape. The SDK type at
-`node_modules/@larksuiteoapi/node-sdk/types/index.d.ts:321980-321991` declares
-`scopes: { tenant?: string[]; user?: string[] }`. The audit asks for two
+`node_modules/@larksuiteoapi/node-sdk/types/index.d.ts:321984-321990` declares
+`scopes: { tenant?: string[]; user?: string[] }` (inside
+`interface AppAddons` at `:321972-322004`). The audit asks for two
 importable templates: a minimal outbound-send set and a full-bridge set.
 
 **Decision**: Ship exactly two JSON files under `docs/permissions/`:
@@ -222,11 +248,17 @@ Properties locked by contract and guard (R1):
   in ascending ASCII order.
 - The runtime uses only the tenant (app/bot) identity token, so no user
   scope is requested.
-- `feishu-minimal-send.json` covers the four outbound message APIs used by
-  the send/reply/table/image/decision CLIs (`im.message.create`,
-  `im.message.reply`, `im.message.patch`, and the outbound path of the
-  decision-card store) — all covered by `im:message:send_as_bot` per the
-  official permission requirements retrieved 2026-12-20.
+- `feishu-minimal-send.json` covers the outbound message APIs only
+  (`im.message.create`, `im.message.reply`, `im.message.patch`: text,
+  Card 2.0, tables without `--image`, decision cards) — all covered by
+  `im:message:send_as_bot` per the official permission requirements retrieved
+  2026-12-20. It does **not** cover image upload: `agent-lark-image`
+  (`src/image-send.mjs:331`) and `agent-lark-table --image` in wide-fallback
+  mode (`src/table-send.mjs:321`) call `uploadImage` → `client.im.image.create`
+  (`src/media.mjs:646`), whose official requirement is `im:resource` or
+  `im:resource:upload`. Users who send images must use
+  `feishu-full-bridge.json` or append `im:resource` to the minimal template;
+  QUICKSTART states this explicitly.
 - `feishu-full-bridge.json` adds: inbound WS receive scopes
   (`im:message.p2p_msg:readonly`, `im:message.group_at_msg:readonly`,
   `im:message.group_msg`), message read/history (`im:message:readonly`),
@@ -417,9 +449,11 @@ sections with locked headings `## For Human` and `## For Agent`, plus a
 Guard (R2) requires: headings `## For Human` and `## For Agent`; tokens
 `FEISHU_APP_ID`, `FEISHU_APP_SECRET`, `FEISHU_CHAT_ID`, `AGENT_ENV_FILE`,
 `--dry-run`, `dry_run`, `--chat-id`, `chmod 600`, `agent-lark-send`,
-`agent-lark-mcp`; case-insensitive phrases `never echo`, `explicit
-confirmation`, `not yet published on the npm registry`, `v1.0.0`,
-`FEISHU_DOMAIN`. R4 enforces no secret-looking values in this file.
+`agent-lark-mcp`, the current tag tarball URL
+(`https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz`);
+case-insensitive phrases `never echo`, `explicit confirmation`, `not yet
+published on the npm registry`, `v1.0.0`, `FEISHU_DOMAIN`. R4 enforces no
+secret-looking values in this file.
 
 **Rejected**:
 - *Ask the agent to paste credentials back for verification* — direct
@@ -538,31 +572,42 @@ one of these codes:
   scope arrays from ADR-ODP-005.
 - **R2 — Terminology, required sections, and honest limitations.**
   `README.md` contains all 5 English + 5 Chinese terms, the capability
-  tokens, and the required links. `docs/QUICKSTART.md` contains the nine
-  locked `##` headings, all eight full-bridge scope IDs, both permission
-  file references, `chmod 600`, `AGENT_LARK_INBOUND_INBOX_DIR`, and
-  `ALLOWED_USER_IDS`. `docs/INTEGRATIONS.md` contains the tokens in
-  ADR-ODP-008. `docs/AGENT-ONBOARDING.md` contains the headings/tokens in
-  ADR-ODP-009. Both `README.md` and `docs/QUICKSTART.md` contain the
-  `## Current limitations (v0.9.1)` heading and all limitation tokens from
-  ADR-ODP-010.
+  tokens, the required links, the `## Configuration` heading, the exact
+  `AGENT_LARK_DEFAULT_TITLE` row and `通知` inside that section
+  (`R2_CONFIG_TABLE`), `NUL/C0/DEL`, all 20 external-template tokens, and
+  never `NUL/C0/C1` (`R2_FORBIDDEN_TOKEN`). `docs/QUICKSTART.md` contains
+  the nine locked `##` headings in order (`R2_HEADING_ORDER`), all eight
+  full-bridge scope IDs, both permission file references, `chmod 600`,
+  `AGENT_LARK_INBOUND_INBOX_DIR`, and `ALLOWED_USER_IDS`.
+  `docs/INTEGRATIONS.md` contains the tokens in ADR-ODP-008.
+  `docs/AGENT-ONBOARDING.md` contains the headings/tokens in ADR-ODP-009
+  (including the tag tarball URL). Both `README.md` and
+  `docs/QUICKSTART.md` contain the `## Current limitations (v0.9.1)`
+  heading and all limitation tokens from ADR-ODP-010.
 - **R3 — Broken-command prevention.** Across the four Markdown docs: no
-  `node bin/` command; no `cp .env.example .env` form; every line matching
-  `npm install agent-lark-ui` or `npm install -g agent-lark-ui` also contains
-  `v1.0.0`; `README.md` and `docs/QUICKSTART.md` contain the tag tarball URL
-  for `package.json#version`; `README.md` contains `AGENT_ENV_FILE`;
-  `docs/QUICKSTART.md` contains both `AGENT_ENV_FILE` and `--env-file`.
+  `node bin/` command; no `cp .env.example .env` form; no clone-relative
+  sample path (`--request examples/...` or `--table examples/...` →
+  `R3_SAMPLE_PATH`); every line matching `npm install agent-lark-ui` or
+  `npm install -g agent-lark-ui` also contains `v1.0.0`; `README.md` and
+  `docs/QUICKSTART.md` contain the tag tarball URL for
+  `package.json#version`; `README.md` and `docs/QUICKSTART.md` each contain
+  both `AGENT_ENV_FILE` and `--env-file` (`R3_ENV_FLAG`).
 - **R4 — Path and secret hygiene.** Across the four Markdown docs and the
-  two permission JSONs: no literal forbidden markers (the seven patterns
-  mirrored from `scripts/check-leaks.mjs`, assembled from fragments), no
-  absolute personal home-directory prefix, no bare `Bearer <token>`, no
-  real-looking app secret assignment, no real-looking `cli_` app id, no
-  real-looking `oc_` / `ou_` / `om_` identifier. Documented placeholders
-  (`cli_xxxxxxxxxxxxxxxx`, `your_app_secret_here`, `oc_example_chat_001`,
-  `/absolute/path/to/...`) pass.
+  two permission JSONs, with no overlap or double report: six non-path
+  forbidden markers mirrored from `scripts/check-leaks.mjs` (real chat-id
+  fragment, real user-id fragment, personal username, legacy router name,
+  legacy background-service daemon name, bundle-id fragment) are
+  `R4_FORBIDDEN`; the seventh `check-leaks` pattern, the absolute personal
+  home-directory prefix, is `R4_HOME_PATH` only; plus `R4_SECRET` for bare
+  `Bearer <token>`, real-looking app secret assignment, real-looking `cli_`
+  app id, and real-looking `oc_` / `ou_` / `om_` identifier. Documented
+  placeholders (`cli_xxxxxxxxxxxxxxxx`, `your_app_secret_here`,
+  `oc_example_chat_001`, `/absolute/path/to/...`) pass.
 - **R5 — Packaging hygiene.** `package.json` parses; `files` is an array
   containing `.env.example`; no `files` entry matches `^specs(?:/|$)`;
-  `version` is valid semver.
+  `version` is valid semver. If `package.json` is unreadable or invalid,
+  emit `R5_PACKAGING` and skip the dependent `R3_TARBALL_URL`,
+  `R6_VERSION_DRIFT`, and `R7_NPM_SCRIPT` checks.
 - **R6 — Version drift.** Across the four Markdown docs, every `vX.Y.Z`
   token is either `v<package.json#version>` or `v1.0.0`; any other version
   token is `R6_VERSION_DRIFT`. (The planned-future token `v1.0.0` is the
@@ -579,5 +624,9 @@ one of these codes:
   hard failure.
 
 **Consequence**: `test/user-docs-onboarding-guard.test.mjs` builds a valid
-fixture root and asserts exactly one rule code fails per mutation, plus the
-real-repo pass case.
+fixture root, asserts the expected rule code is present for each mutation,
+and asserts the exact sorted set of rule codes where the mutation is
+isolated (for example, an unreadable/invalid `package.json` yields exactly
+`R5_PACKAGING` because dependent checks are skipped; a personal
+home-directory path yields `R4_HOME_PATH` only, never `R4_FORBIDDEN`), plus
+the real-repo pass case.

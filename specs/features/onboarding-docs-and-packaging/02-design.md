@@ -62,15 +62,28 @@ Nothing under `src/`, `bin/`, `package-lock.json`, `SKILL.md`, `docs/protocol.md
 8. `## CLI reference` — six bins with their purpose and `--help` pointer.
 9. `## MCP server` — ten tool names and a pointer to
    `docs/INTEGRATIONS.md`.
-10. `## Configuration reference` — table of the env keys from `.env.example`
-    (names and meaning; placeholders only; point at `.env.example` as the
-    canonical template now shipped in the package).
-11. `## Current limitations (v0.9.1)` — §2.5.
-12. `## Repository layout`, `## Development and tests`, `## License`.
-    (`node bin/...` may appear here **only** in a clearly marked contributor
-    subsection labelled "from a clone" — see §9; preferably use `npm run send`,
-    `npm test`, `npm run check:docs-onboarding` so R3 has zero `node bin/`
-    occurrences anywhere.)
+10. `## External templates (declarative JSON v1) security` — declarative
+    JSON only; states the actual control-character rejection scope
+    `NUL/C0/DEL` (never the literal `NUL/C0/C1`), external-template loading
+    flags/env (`--list-templates`, `--template-file`, `--templates-dir`,
+    `AGENT_LARK_TEMPLATES_DIR`), schema and size limits
+    (`template_schema_version`, `minimal_example`, `262144`), fail-closed
+    error codes and loader hardening tokens (the full 20-token invariant
+    list is in §2.2.1).
+11. `## Configuration` — table of the env keys from `.env.example` plus the
+    reply fallback-title key `AGENT_LARK_DEFAULT_TITLE` (default `通知`; not
+    present in `.env.example`), with the exact table row
+    ``| `AGENT_LARK_DEFAULT_TITLE` |`` and `通知` inside this section
+    (placeholders only; point at `.env.example` as the canonical template
+    now shipped in the package). The heading must contain the exact prefix
+    `## Configuration` because an existing test slices the README from
+    `readme.indexOf('## Configuration')`.
+12. `## Current limitations (v0.9.1)` — §2.5.
+13. `## Repository layout`, `## Development and tests`, `## License`.
+    Contributor commands use npm scripts only (`npm test`,
+    `npm run check:leaks`, `npm run check:docs-onboarding`, `npm run send`,
+    `npm run start`). `node bin/...` must not appear anywhere in README or
+    any of the other three user docs; guard R3 rejects every occurrence.
 
 ### 2.2 Five-layer terminology block (exact)
 
@@ -100,6 +113,50 @@ Required capability tokens in README: `Card 2.0`, `Compositional UI Runtime`,
 Required link tokens in README: `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`,
 `docs/AGENT-ONBOARDING.md`, `docs/permissions/feishu-minimal-send.json`,
 `docs/permissions/feishu-full-bridge.json`.
+
+### 2.2.1 README preservation invariants (existing out-of-scope tests)
+
+Two existing tests outside the Slice A write scope read `README.md`; the
+rewrite must keep them green without touching the test files:
+
+1. `test/reply-card-consistency.test.mjs:1045-1051` slices README from
+   `readme.indexOf('## Configuration')` and requires, in that slice, the
+   exact table row ``| `AGENT_LARK_DEFAULT_TITLE` |`` and the fallback title
+   `通知`. `AGENT_LARK_DEFAULT_TITLE` is absent from `.env.example`, so the
+   configuration table must add it as a row explicitly (env key
+   `AGENT_LARK_DEFAULT_TITLE`, default `通知`, reply fallback header title
+   when no title/heading is given; also documented in `src/reply.mjs` usage).
+   Guard rule `R2_CONFIG_TABLE` enforces the heading, the row, and `通知`
+   within that section (heading line through the next `## ` heading or EOF).
+2. `test/security-external-template.test.mjs:543-576` requires README to
+   contain `NUL/C0/DEL`, forbids the literal `NUL/C0/C1`, and requires all
+   20 tokens below:
+
+```text
+contract-change
+tech-decision
+--list-templates
+--template-file
+--templates-dir
+AGENT_LARK_TEMPLATES_DIR
+template_schema_version
+minimal_example
+TEMPLATE_NAME_CONFLICT
+TEMPLATE_PATH_UNSAFE
+INVALID_EXTERNAL_TEMPLATE
+O_NOFOLLOW
+O_NONBLOCK
+realpathSync
+fstatSync
+262144
+ExternalTemplateLoadError
+allow_input: false
+MISSING_REQUIRED_EVIDENCE
+scrub
+```
+
+Guard rules `R2_TOKEN_MISSING` (for the 20 tokens and `NUL/C0/DEL`) and
+`R2_FORBIDDEN_TOKEN` (for the prohibited literal `NUL/C0/C1`) enforce this.
 
 ### 2.3 Install section content (pre-`v1.0.0`)
 
@@ -195,11 +252,20 @@ Required content (all nine tokens in each section):
      (`cli_xxxxxxxxxxxxxxxx` placeholder) and App Secret
      (`your_app_secret_here` placeholder).
   2. Open **Permissions & Scopes**, import the JSON from
-     `permissions/feishu-minimal-send.json` (send-only) or
-     `permissions/feishu-full-bridge.json` (full bridge). The JSON shape is
-     the Feishu console scope-import `{ "scopes": { "tenant": [...], "user": [] } }`
-     shape; the permission file path references
-     `docs/permissions/feishu-minimal-send.json` and
+     `permissions/feishu-minimal-send.json` (message send APIs only) or
+     `permissions/feishu-full-bridge.json` (full bridge). Template
+     selection note (normative): the minimal template covers
+     `im.message.create` / `im.message.reply` / `im.message.patch` (text,
+     Card 2.0, tables without `--image`, decision cards) and does not cover
+     image upload. `agent-lark-image` (`src/image-send.mjs:331`) and
+     `agent-lark-table --image` in wide-fallback mode
+     (`src/table-send.mjs:321`) call `uploadImage` → `im.image.create`
+     (`src/media.mjs:646`), which requires `im:resource` (or
+     `im:resource:upload`); use `feishu-full-bridge.json`, or append
+     `im:resource` to the minimal template when sending images. The JSON
+     shape is the Feishu console scope-import
+     `{ "scopes": { "tenant": [...], "user": [] } }` shape; the permission
+     file path references `docs/permissions/feishu-minimal-send.json` and
      `docs/permissions/feishu-full-bridge.json` must both appear.
   3. **Events & Callbacks**: subscribe to `im.message.receive_v1` (receive
      events over long connection) and add the `card.action.trigger` callback
@@ -228,15 +294,44 @@ Required content (all nine tokens in each section):
   `_MAX_RETRIES`, `_SWEEP_MS`, `_RETENTION_MS`, `_SWEEP_BOOTSTRAP_MS`,
   `_SWEEP_MAX_PAGES`). Mention `AGENT_ENV_FILE` and `--env-file`; state that
   cwd `.env` is not read.
-- **Offline verification (`--dry-run`)**: `agent-lark-send --request examples/single-choice-request.json --dry-run --json`
-  (no network, no credentials required for compile/preview; note per-mode
-  behavior is whatever the tool reports), `agent-lark-table --table examples/table-native-metrics.json --dry-run --json`,
-  and `agent-lark-reply --chat-id oc_example_chat_001 --text "hello" --dry-run --json`.
-  State plainly: `--dry-run` sends nothing to Feishu.
+- **Offline verification (`--dry-run`)**: state plainly that `--dry-run`
+  sends nothing to Feishu and needs no network. Every normative command
+  must run from any working directory for an installed package (global
+  install or `npx --package`) — never a clone-relative `examples/...` path.
+  Use self-contained commands (installed bin names; stdin heredocs):
+  - `agent-lark-send --request - --dry-run --json <<'JSON'`, followed by a
+    compact single-choice DecisionRequest JSON body and the closing `JSON`
+    delimiter. The JSON is self-contained, e.g.
+    `{"request_id":"req_example_001","source_bot":"assistant","goal_id":"goal_example","item_id":1,"kind":"single_choice","title":"Pick one","summary":"Pick one option.","urgency":"normal","options":[{"id":"a","label":"Option A","style":"primary"},{"id":"b","label":"Option B","style":"default"}]}`
+    (verified `exit=0`, `ok:true` from a non-repo cwd).
+  - `agent-lark-table --table - --dry-run --json <<'JSON'`, followed by a
+    compact table spec and the closing `JSON` delimiter, e.g.
+    `{"title":"Example metrics","columns":[{"name":"service","display_name":"Service"},{"name":"status","display_name":"Status"}],"rows":[{"service":"api","status":"ok"}]}`
+    (verified `exit=0`, `ok:true`, `mode:"native_table"` from a non-repo
+    cwd).
+  - `agent-lark-reply --chat-id oc_example_chat_001 --text "hello" --dry-run --json`
+    (self-contained; verified `exit=0`, `ok:true` from a non-repo cwd).
+  - Optional global-install variant: the shipped sample files resolve from
+    the installed package root, e.g.
+    `--request "$(npm root -g)/agent-lark-ui/examples/single-choice-request.json"`
+    and
+    `--table "$(npm root -g)/agent-lark-ui/examples/table-native-metrics.json"`.
+  - Why: `--request`/`--table` resolve paths from the current working
+    directory (`src/decision-send.mjs:667`, `src/table-send.mjs:207`);
+    bare `--request examples/...` / `--table examples/...` exits 2 outside a
+    clone (`Request file not found: examples/single-choice-request.json`).
+    Guard rule `R3_SAMPLE_PATH` forbids those clone-relative forms in the
+    four user docs.
 - **Send your first live Card 2.0**:
-  `AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-send --request examples/single-choice-request.json --chat-id oc_example_chat_001 --json`
-  (or `--env-file`), what success looks like (JSON with `ok` / message id),
-  and a pointer to `examples/` and `docs/card-previews.md`.
+  `AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-send --request - --chat-id oc_example_chat_001 --json <<'JSON'`
+  followed by the same compact single-choice DecisionRequest JSON body and
+  the closing `JSON` delimiter (or
+  `--env-file /absolute/path/to/agent-lark-ui.env`; for a global install
+  the shipped sample can be referenced as
+  `--request "$(npm root -g)/agent-lark-ui/examples/single-choice-request.json"`),
+  what success looks like (JSON with `ok` / message id), and a pointer to
+  `examples/` (resolved from the installed package root) and
+  `docs/card-previews.md`.
 - **Run the bridge**: `AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge`
   with `AGENT_WEBHOOK_URL` reachable (the bridge requires it); long-connection
   WSClient; SIGINT/SIGTERM graceful shutdown; a 10-second connection hint
@@ -318,7 +413,7 @@ server docs (document paths under `https://open.feishu.cn/document/server-docs/i
 | `im:message.group_at_msg:readonly` | full | Receive group messages that @ the bot | `im.message.receive_v1`: group @-bot any one of `im:message.group_at_msg`, `im:message.group_at_msg:readonly` | Same WS receiver (`src/bridge.mjs:1035-1044`) |
 | `im:message.reactions:write_only` | full | Add and delete emoji reactions (fast-ACK, Done, working reaction) | `message-reaction/create`, `message-reaction/delete`: any one of `im:message`, `im:message.reactions:write_only` | `api.create` at `src/reactions.mjs:42`; `api.delete` at `src/reactions.mjs:66` |
 | `im:message.reactions:read` | full | List reactions on a message | `message-reaction/list`: any one of `im:message.reactions:read`, `im:message:readonly` | `api.list` at `src/reactions.mjs:103` |
-| `im:resource` | full | Upload images (`im.image.create`); the repo also historically described it for downloads | `image/create`: any one of `im:resource`, `im:resource:upload`; `message-resource/get` lists `im:message`, `im:message:readonly`, `im:message.history:readonly` (download is covered in full-bridge by `im:message:readonly` and `im:resource`) | Upload: `client.im.image.create` at `src/media.mjs:646`; download: `client.im.messageResource.get` at `src/media.mjs:381` |
+| `im:resource` | full | Upload images (`im.image.create`) for `agent-lark-image` and `agent-lark-table --image` (wide fallback); the repo also historically described it for downloads | `image/create`: any one of `im:resource`, `im:resource:upload`; `message-resource/get` lists `im:message`, `im:message:readonly`, `im:message.history:readonly` (download is covered in full-bridge by `im:message:readonly` and `im:resource`) | Upload: `uploadImage` called at `src/image-send.mjs:331` and `src/table-send.mjs:321` → `client.im.image.create` at `src/media.mjs:646`; download: `client.im.messageResource.get` at `src/media.mjs:381` |
 
 Additional verified statements for the table footnote:
 - `card.action.trigger` callback registration is a console Events & Callbacks
@@ -557,35 +652,42 @@ Step-by-step instructions for the agent:
 | `R1_SCOPE_SET` | parsed scope arrays differ from locked minimal/full arrays | `feishu-minimal-send.json tenant scopes must equal the locked minimal set` |
 | `R2_TERM_MISSING` | README missing any of the 10 terminology terms | `README.md is missing terminology term: Attention Fragmentation` |
 | `R2_TOKEN_MISSING` | required token/heading missing in the file where the contract requires it | `<file> is missing required token: <token>` |
+| `R2_HEADING_ORDER` | the nine locked QUICKSTART `##` headings do not appear in the locked order (each heading's first occurrence index must be strictly increasing) | `docs/QUICKSTART.md locked headings are out of order: ...` |
+| `R2_CONFIG_TABLE` | README lacks a line containing `## Configuration`, or the section from that line to the next `## ` heading / EOF lacks the exact pipe-delimited table row for `AGENT_LARK_DEFAULT_TITLE` or `通知` | `README.md configuration section is missing required row/text: ...` |
+| `R2_FORBIDDEN_TOKEN` | README contains the literal `NUL/C0/C1` (must not overstate C1 rejection) | `README.md must not contain the literal NUL/C0/C1` |
 | `R2_LIMITATIONS_MISSING` | `## Current limitations (v0.9.1)` heading absent, or required limitation token absent from that section | `<file> limitations section is missing: wait_for_decision` |
 | `R3_NODE_BIN` | any `node bin/` occurrence in a user doc | `<file> contains a repository-relative 'node bin/' command` |
 | `R3_CP_ENV` | bare `cp .env.example .env` form in a user doc | `<file> contains the broken bare '.env.example -> .env' copy command` |
+| `R3_SAMPLE_PATH` | clone-relative sample path (`--request examples/...` or `--table examples/...`) in a user doc | `<file> contains a clone-relative examples/ path in a normative command` |
 | `R3_REGISTRY_INSTALL` | line matching `npm install agent-lark-ui` or `npm install -g agent-lark-ui` lacks `v1.0.0` on the same line | `<file> has an unannotated registry install command` |
-| `R3_TARBALL_URL` | current tag tarball URL missing from README or QUICKSTART | `<file> is missing the current tag tarball URL` |
-| `R3_ENV_FLAG` | README lacks `AGENT_ENV_FILE`; QUICKSTART lacks `AGENT_ENV_FILE` or `--env-file` | `<file> is missing required env-file token: ...` |
-| `R4_FORBIDDEN` | any of the 7 forbidden markers (assembled from fragments) | `<file> contains a forbidden repository marker` (message never prints the matched literal) |
-| `R4_HOME_PATH` | absolute personal home-directory prefix (assembled from fragments) | `<file> contains an absolute personal home-directory path` |
+| `R3_TARBALL_URL` | current tag tarball URL missing from README or QUICKSTART (skipped when `package.json` is unreadable/invalid) | `<file> is missing the current tag tarball URL` |
+| `R3_ENV_FLAG` | README lacks `AGENT_ENV_FILE` or `--env-file`; QUICKSTART lacks `AGENT_ENV_FILE` or `--env-file` | `<file> is missing required env-file token: ...` |
+| `R4_FORBIDDEN` | any of the six non-path forbidden markers (assembled from fragments) | `<file> contains a forbidden repository marker` (message never prints the matched literal) |
+| `R4_HOME_PATH` | the seventh `check-leaks` pattern only: absolute personal home-directory prefix (assembled from fragments); never emitted together with `R4_FORBIDDEN` for the same match | `<file> contains an absolute personal home-directory path` |
 | `R4_SECRET` | Bearer token / real-looking secret / app id / chat-user-message id pattern | `<file> contains a secret-like value` |
-| `R5_PACKAGING` | `package.json` unreadable/invalid, `files` missing `.env.example`, `files` contains `specs`, or `version` not semver | `package.json files must include .env.example` / `package.json files must not include specs/` / `package.json version is not valid semver` |
+| `R5_PACKAGING` | `package.json` unreadable/invalid, `files` missing `.env.example`, `files` contains `specs`, or `version` not semver. When `package.json` is unreadable/invalid, only `R5_PACKAGING` is emitted and dependent `R3_TARBALL_URL`, `R6_VERSION_DRIFT`, `R7_NPM_SCRIPT` checks are skipped | `package.json files must include .env.example` / `package.json files must not include specs/` / `package.json version is not valid semver` |
 | `R6_VERSION_DRIFT` | `vX.Y.Z` token in a user doc not in `{v<version>, v1.0.0}` | `<file> references stale version token: v0.8.0` |
 | `R7_NPM_SCRIPT` | `scripts["check:docs-onboarding"]` missing or not equal to `node scripts/user-docs-onboarding-guard.mjs` | `package.json scripts["check:docs-onboarding"] must equal "node scripts/user-docs-onboarding-guard.mjs"` |
 
 ### 8.3 Forbidden-marker assembly
 
-The guard must not itself trip `scripts/check-leaks.mjs`. It mirrors the
-seven patterns by assembling each from fragments, exactly as
+The guard must not itself trip `scripts/check-leaks.mjs`. It mirrors all
+seven `check-leaks` patterns by assembling each from fragments, exactly as
 `scripts/check-leaks.mjs:6-16` does (two adjacent fragments joined at module
-load; never a single source literal). No finding message contains the
-matched text; findings name only the rule code and file.
+load; never a single source literal). The rules are disjoint: the six
+non-path markers map to `R4_FORBIDDEN`; the absolute personal
+home-directory prefix (the seventh pattern) maps to `R4_HOME_PATH` only, so
+a single match produces one finding, never two. No finding message contains
+the matched text; findings name only the rule code and file.
 
 ### 8.4 Per-file required-token matrix (normative)
 
 | File | Required tokens / constraints |
 | --- | --- |
-| `README.md` | 5 EN + 5 ZH terms; `Card 2.0`; `Compositional UI Runtime`; `Durable Inbound Delivery`; `MCP`; `CLI`; 8 template names; 6 bin names; `docs/QUICKSTART.md`; `docs/INTEGRATIONS.md`; `docs/AGENT-ONBOARDING.md`; `docs/permissions/feishu-minimal-send.json`; `docs/permissions/feishu-full-bridge.json`; `AGENT_ENV_FILE`; `## Current limitations (v0.9.1)` + 9 limitation tokens; current tag tarball URL; no `node bin/`; no bare `cp .env.example .env` |
-| `docs/QUICKSTART.md` | 9 locked headings; all 8 full-bridge scope IDs; `permissions/feishu-minimal-send.json`; `permissions/feishu-full-bridge.json`; `im:message.reactions:write_only`; `im:message.reactions:read`; `chmod 600`; `AGENT_ENV_FILE`; `--env-file`; `--dry-run`; `--chat-id`; `AGENT_WEBHOOK_URL`; `ALLOWED_USER_IDS`; `AGENT_LARK_INBOUND_INBOX_DIR`; `## Current limitations (v0.9.1)` + 9 limitation tokens; current tag tarball URL; no `node bin/`; no bare `cp .env.example .env` |
-| `docs/INTEGRATIONS.md` | §6.2 token list; no `node bin/`; no bare `cp .env.example .env`; `AGENT_ENV_FILE` |
-| `docs/AGENT-ONBOARDING.md` | `## For Human`; `## For Agent`; `FEISHU_APP_ID`; `FEISHU_APP_SECRET`; `FEISHU_CHAT_ID`; `AGENT_ENV_FILE`; `--dry-run`; `dry_run`; `--chat-id`; `chmod 600`; `agent-lark-send`; `agent-lark-mcp`; current tag tarball URL; case-insensitive `never echo`, `explicit confirmation`, `not yet published on the npm registry`, `v1.0.0`, `FEISHU_DOMAIN`; no `node bin/`; no bare `cp .env.example .env` |
+| `README.md` | 5 EN + 5 ZH terms; `Card 2.0`; `Compositional UI Runtime`; `Durable Inbound Delivery`; `MCP`; `CLI`; 8 template names; 6 bin names; `docs/QUICKSTART.md`; `docs/INTEGRATIONS.md`; `docs/AGENT-ONBOARDING.md`; `docs/permissions/feishu-minimal-send.json`; `docs/permissions/feishu-full-bridge.json`; `AGENT_ENV_FILE`; `--env-file`; `## Configuration` heading with the exact pipe-delimited table row for `AGENT_LARK_DEFAULT_TITLE` and `通知` in that section; `NUL/C0/DEL`; all 20 external-template tokens (§2.2.1); never `NUL/C0/C1`; `## Current limitations (v0.9.1)` + 9 limitation tokens; current tag tarball URL; no `node bin/`; no bare `cp .env.example .env`; no `--request examples/` or `--table examples/` |
+| `docs/QUICKSTART.md` | 9 locked headings in order (`R2_HEADING_ORDER`); all 8 full-bridge scope IDs; `permissions/feishu-minimal-send.json`; `permissions/feishu-full-bridge.json`; `im:message.reactions:write_only`; `im:message.reactions:read`; `im:resource` template-selection note; `chmod 600`; `AGENT_ENV_FILE`; `--env-file`; `--dry-run`; `--chat-id`; `AGENT_WEBHOOK_URL`; `ALLOWED_USER_IDS`; `AGENT_LARK_INBOUND_INBOX_DIR`; `## Current limitations (v0.9.1)` + 9 limitation tokens; current tag tarball URL; no `node bin/`; no bare `cp .env.example .env`; no `--request examples/` or `--table examples/`; normative commands self-contained or resolved from the installed package root |
+| `docs/INTEGRATIONS.md` | §6.2 token list; no `node bin/`; no bare `cp .env.example .env`; no `--request examples/` or `--table examples/`; `AGENT_ENV_FILE` |
+| `docs/AGENT-ONBOARDING.md` | `## For Human`; `## For Agent`; `FEISHU_APP_ID`; `FEISHU_APP_SECRET`; `FEISHU_CHAT_ID`; `AGENT_ENV_FILE`; `--dry-run`; `dry_run`; `--chat-id`; `chmod 600`; `agent-lark-send`; `agent-lark-mcp`; current tag tarball URL; case-insensitive `never echo`, `explicit confirmation`, `not yet published on the npm registry`, `v1.0.0`, `FEISHU_DOMAIN`; no `node bin/`; no bare `cp .env.example .env`; no `--request examples/` or `--table examples/` |
 | both permission JSONs | exact §4.1 content; R4 hygiene scan applies |
 
 Limitation tokens (9): `not yet published on the npm registry`, `v1.0.0`,
@@ -607,9 +709,11 @@ Limitations section extraction: from the line equal to `## Current limitations
   tag tarball URL, and the limitations sections.
 - Tests (each mutates one aspect of a fresh valid root, runs the guard
   programmatically and via `node:child_process` `spawnSync` with `--json`,
-  asserts exit code `1`, `ok: false`, and the expected rule code present):
+  asserts exit code `1`, `ok: false`, and the expected rule code present;
+  where a mutation is isolated, the test also asserts the exact sorted set
+  of rule codes reported):
   1. valid root → exit 0, `ok: true`, `findings: []`.
-  2. R1: each required file removed in turn → `R1_FILE_MISSING`.
+  2. R1: each required file removed in turn → exact set `[R1_FILE_MISSING]`.
   3. R1: invalid JSON → `R1_JSON_INVALID`.
   4. R1: schema violations (extra root key, missing `user`, non-empty
      `user`, duplicate scope, invalid scope pattern) → `R1_SCHEMA`.
@@ -617,29 +721,43 @@ Limitations section extraction: from the line equal to `## Current limitations
   6. R2: each terminology category (one EN term, one ZH term, one capability
      token, one template, one bin, one link) removed → `R2_TERM_MISSING` or
      `R2_TOKEN_MISSING`.
-  7. R2: each locked QUICKSTART heading removed → `R2_TOKEN_MISSING`; missing
+  7. R2: each locked QUICKSTART heading removed → `R2_TOKEN_MISSING`; swapping
+     two locked headings → exact set `[R2_HEADING_ORDER]`; missing
      limitations heading / each limitation token → `R2_LIMITATIONS_MISSING`.
-  8. R2: INTEGRATIONS and AGENT-ONBOARDING required tokens removed →
-     `R2_TOKEN_MISSING`.
-  9. R3: `node bin/agent-lark-send.mjs` injected → `R3_NODE_BIN`; bare
-     `cp .env.example .env` → `R3_CP_ENV`; unannotated
-     `npm install -g agent-lark-ui` → `R3_REGISTRY_INSTALL`; annotated line
-     with `v1.0.0` passes; tarball URL removed → `R3_TARBALL_URL`;
-     `--env-file` / `AGENT_ENV_FILE` removed → `R3_ENV_FLAG`.
-  10. R4: forbidden marker assembled at test runtime from fragments →
-      `R4_FORBIDDEN`; home-directory prefix assembled → `R4_HOME_PATH`;
-      fake secret / `cli_`-with-digits / `oc_`-with-hex / Bearer string →
-      `R4_SECRET`; documented placeholders pass.
-  11. R5: `.env.example` removed from `files` → `R5_PACKAGING`; `specs/x`
-      added to `files` → `R5_PACKAGING`; invalid version → `R5_PACKAGING`.
-  12. R6: `v0.8.0` token in a doc → `R6_VERSION_DRIFT`; `v0.9.1` and
+  8. R2: INTEGRATIONS and AGENT-ONBOARDING required tokens removed
+     (including the AGENT-ONBOARDING tag tarball URL) → `R2_TOKEN_MISSING`.
+  9. R2 README preservation: remove `## Configuration`, the
+     `AGENT_LARK_DEFAULT_TITLE` row, or `通知` from that section → exact set
+     `[R2_CONFIG_TABLE]`; insert `NUL/C0/C1` → exact set
+     `[R2_FORBIDDEN_TOKEN]`; remove `NUL/C0/DEL` or each of the 20
+     external-template tokens → `R2_TOKEN_MISSING`.
+  10. R3: `node bin/agent-lark-send.mjs` injected → `R3_NODE_BIN`; bare
+      `cp .env.example .env` → `R3_CP_ENV`; `--request examples/single-choice-request.json`
+      or `--table examples/table-native-metrics.json` injected →
+      exact set `[R3_SAMPLE_PATH]`; unannotated
+      `npm install -g agent-lark-ui` → `R3_REGISTRY_INSTALL`; annotated line
+      with `v1.0.0` passes; tarball URL removed → `R3_TARBALL_URL`;
+      `AGENT_ENV_FILE` removed from README or QUICKSTART, or `--env-file`
+      removed from README or QUICKSTART → `R3_ENV_FLAG`.
+  11. R4: each of the six non-path forbidden markers (assembled at test
+      runtime from fragments) injected → exact set `[R4_FORBIDDEN]`; assert
+      the finding message does not contain the matched text; the personal
+      home-directory prefix (assembled) injected → exact set
+      `[R4_HOME_PATH]` (never `R4_FORBIDDEN`); fake secret /
+      `cli_`-with-digits / `oc_`-with-hex / Bearer string → `R4_SECRET`;
+      documented placeholders pass.
+  12. R5: `.env.example` removed from `files` → `R5_PACKAGING`; `specs/x`
+      added to `files` → `R5_PACKAGING`; invalid version → `R5_PACKAGING`;
+      unreadable/invalid `package.json` → exact set `[R5_PACKAGING]` with
+      no `R3_TARBALL_URL`, `R6_VERSION_DRIFT`, or `R7_NPM_SCRIPT` finding.
+  13. R6: `v0.8.0` token in a doc → `R6_VERSION_DRIFT`; `v0.9.1` and
       `v1.0.0` pass.
-  13. R7: script missing or wrong value → `R7_NPM_SCRIPT`.
-  14. CLI contract: `--help` exits 0; unknown arg exits 2; `--json` is
+  14. R7: script missing or wrong value → `R7_NPM_SCRIPT`.
+  15. CLI contract: `--help` exits 0; unknown arg exits 2; `--json` is
       parseable and deterministic across two runs; `--root` is honored.
-  15. Real-repo integration: spawn the guard on the repository root without
+  16. Real-repo integration: spawn the guard on the repository root without
       `--root` → exit 0, `ok: true` (passes only after Slice A docs land).
-  16. Static hygiene of the guard and test source: neither file contains any
+  17. Static hygiene of the guard and test source: neither file contains any
       literal forbidden marker or absolute personal home-directory prefix
       (checked via the same runtime-assembled patterns).
 - Test-source rule: forbidden literals are never written in the test file;
@@ -664,9 +782,13 @@ Limitations section extraction: from the line equal to `## Current limitations
   `cli_xxxxxxxxxxxxxxxx`, `your_app_secret_here`, `oc_example_chat_001`,
   `ou_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx`, `https://open.feishu.cn`.
 - **Commands**: installed bin names or `npx --package <tarball> <bin>`;
-  `node bin/...` only never (the README's contributor section uses
-  `npm test`, `npm run check:leaks`, `npm run check:docs-onboarding`,
-  `npm run send`, `npm run start`).
+  `node bin/...` never appears in any of the four user docs (README
+  included — no contributor carve-out). The README contributor section uses
+  npm scripts only: `npm test`, `npm run check:leaks`,
+  `npm run check:docs-onboarding`, `npm run send`, `npm run start`.
+  Clone-relative `--request examples/...` / `--table examples/...` are never
+  normative commands; use stdin (`-`) or the installed package root
+  (`$(npm root -g)/agent-lark-ui/examples/...`).
 - **Environment contract**: always `AGENT_ENV_FILE=/absolute/path/...` or
   `--env-file /absolute/path/...`; state that cwd `.env` is not read; note
   that `agent-lark-bridge` and `agent-lark-mcp` do not accept `--env-file`.
@@ -692,5 +814,7 @@ Limitations section extraction: from the line equal to `## Current limitations
 | Stale `.env.example:130-131` reaction names confuse users | QUICKSTART footnote names the discrepancy and the canonical scopes; `.env.example` stays untouched per write scope; follow-up in Slice B/C |
 | Guard becomes brittle against intentional doc rewrites | Required tokens are the minimal contract surface; prose is free; tests cover each rule in isolation |
 | Guard itself leaks a forbidden marker | Fragments only, plus a dedicated source-hygiene test and `npm run check:leaks` gate |
+| README rewrite drops assertions of out-of-scope tests | Preservation invariants locked in §2.2.1 and AC-23; guard `R2_CONFIG_TABLE` / `R2_FORBIDDEN_TOKEN` / `R2_TOKEN_MISSING`; out-of-scope test run V12 |
+| Normative commands fail for installed users | All QUICKSTART commands are stdin-self-contained or package-root resolved; guard `R3_SAMPLE_PATH` rejects clone-relative sample paths |
 | Version drift after `v0.9.1` | Guard R6 keyed to `package.json#version`; tarball URL in README/QUICKSTART must equal the current version |
 | Slice A accidentally edits out-of-scope files | `04-contract.md` §5 lists exactly 10 allowed paths; verification gate checks the diff |

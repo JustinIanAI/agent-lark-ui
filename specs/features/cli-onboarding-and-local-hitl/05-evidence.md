@@ -6,7 +6,7 @@
 | Phase | Phase 0 — Spec Capsule only |
 | Branch | `feat/v1-wave2-cli-onboarding-local-hitl-spec` |
 | Base Commit | `e448d16ac10173f405f8d363e15381a0baa1e629` (`origin/main`, post-PR #30, `v0.9.1`) |
-| Contract SHA-256 | `f229c4566f8266faa150b177fb617fcde2ead4006ea491ed393d56b2d107f273` |
+| Contract SHA-256 | `9091761e56e71cb1d5d66d1cea43288ddfc7e168187e56ed99f15c30be01387e` |
 | PR | Ready (non-draft) against `main` — URL in §8; **not merged** |
 | Date | 2026-12-20 |
 
@@ -127,14 +127,34 @@ Read-only review of the repository at `e448d16...` (no edits):
   an optional `{ defaultChatId }` parameter; bridge fake-SDK tests only
   define `Domain.Feishu` so the domain helper must not read `Domain.Lark`
   unless configured `lark`; default `--local-hitl` off preserves webhook
-  requirements and callback ordering.
+  requirements and callback ordering. Default bridge output is unchanged
+  except additive sanitized startup fields (`local_hitl`, `feishu_domain`)
+  and the non-local missing-webhook error hint; connected-log text, requests,
+  timers, retry, rollback, and outbox behavior are identical.
+- **Round 1 review corrections (2 P1 + 5 P2).** P1-1: the fallback is now
+  uniformly live-mode-only — dry-run never receives the default chat id for
+  send, reply, table, or image (ADR-008, design §7, REQ-008.2, S1-T4/tests).
+  P1-2: local-hitl without a webhook now guards the entire durable-inbox
+  path (`inboundDisabled`: handler skip, no-op dispatch/notify, no
+  tick/sweep timers, no sweep/reconnect `runSweep`, no `im.message.list` or
+  cursor writes, pre-existing rows untouched) with seeded-inbox tests
+  (ADR-010, design §9.3, REQ-010.5, S2-T6). P2-1: this evidence records the
+  actual base-to-head shortstat. P2-2: "unchanged logs/behavior" wording is
+  scoped to exclude the additive startup fields and error hint. P2-3: skill
+  drift list corrected to `:21-49`, 28 tokens. P2-4: setup TOML uses a
+  key-path-aware scanner; quoted/dotted/inline equivalents fail closed even
+  with `--force`, malformed syntax is `INVALID_CLIENT_CONFIG`, and
+  `--dry-run` validates first (exit 1 on conflict/invalid, exit 0 only for a
+  valid preview). P2-5: ADR-009 sleep wording now matches clamped
+  `min(poll_interval_ms, remaining)` scheduling; the unresolved §6.4 note and
+  the split-word onboarding typo are removed.
 
 ## 5. Contract hash
 
 Command: `shasum -a 256 specs/features/cli-onboarding-and-local-hitl/04-contract.md`
 
 Observed SHA-256:
-`f229c4566f8266faa150b177fb617fcde2ead4006ea491ed393d56b2d107f273`
+`9091761e56e71cb1d5d66d1cea43288ddfc7e168187e56ed99f15c30be01387e`
 
 `04-contract.md` is frozen at this hash through Phase 0 and both
 implementation slices; any change requires a contract revision and a new
@@ -154,10 +174,10 @@ does not alter any verified file):
 | V4 docs guard | `npm run check:docs-onboarding` | `> node scripts/user-docs-onboarding-guard.mjs` / `docs-onboarding-guard: OK` / exit `0` |
 | V5 leaks guard | `npm run check:leaks` | `check:leaks passed: 234 files scanned, 234 tracked, 0 findings` / exit `0` |
 | V6 packaging | `npm pack --dry-run --json` | exit `0`; `{"name":"agent-lark-ui","version":"0.9.1","filesCount":100,"specsFiles":0,"envExampleIncluded":true}` |
-| V7 contract hash | `shasum -a 256 specs/features/cli-onboarding-and-local-hitl/04-contract.md` | `f229c4566f8266faa150b177fb617fcde2ead4006ea491ed393d56b2d107f273` |
+| V7 contract hash | `shasum -a 256 specs/features/cli-onboarding-and-local-hitl/04-contract.md` | `9091761e56e71cb1d5d66d1cea43288ddfc7e168187e56ed99f15c30be01387e` |
 | V8 registry hash | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged from baseline) |
 | V9 PR state | `gh pr view 31 --repo JustinIanAI/agent-lark-ui --json ...` | `state OPEN`, `isDraft false` (Ready), `baseRefName main`, `headRefName feat/v1-wave2-cli-onboarding-local-hitl-spec`, `mergedAt null` (not merged), URL `https://github.com/JustinIanAI/agent-lark-ui/pull/31` |
-| V15 static/commit hygiene | `git status --short`; commit output | clean worktree; `6 files changed, 3967 insertions(+)`; vocabulary/marker scan over PR body and capsule files found no banned vocabulary or forbidden literals |
+| V15 static/commit hygiene | `git status --short`; `git diff --shortstat e448d16...HEAD` | clean worktree; `6 files changed, 4223 insertions(+)`; vocabulary/marker scan over PR body and capsule files found no banned vocabulary or forbidden literals |
 | V16 evidence closure | review against outputs above | actual outputs recorded; `04-contract.md` untouched after hash; PR URL and scope/counts recorded |
 
 ## 7. Diff discipline and isolation
@@ -186,3 +206,18 @@ does not alter any verified file):
   version bump, release work, or out-of-scope edits.
 - Exact final `headRefOid` of this branch is reported in the worker
   completion message and shown on the PR head.
+- Round 1 Head review response: all 2 P1 and 5 P2 findings closed inside the
+  six capsule files; no code/config/package/doc files outside the capsule
+  were changed.
+
+## 9. Round 1 finding closure map
+
+| Finding | Resolution (all inside the 6 capsule files) |
+| --- | --- |
+| P1-1 Reply dry-run default chat-id contradiction | One rule everywhere: fallback applies only in live modes; dry-run never receives the default for send/reply/table/image. Updated ADR-CLH-008, `02-design.md` §7/§14.1, REQ-CLH-008.1-2, AC-14, and `03-tasks.md` S1-T4. |
+| P1-2 Local-hitl durable-inbox dispatch/timer gap | `inboundDisabled = localHitl && !config.webhookUrl` guards handler skip, no-op dispatch/notify, no tick/sweep timers, no startup/reconnect `runSweep`, `runInboundSweep` early return without `im.message.list`, pre-existing rows/cursors untouched, startup warning; seeded-inbox tests specified. Updated ADR-CLH-010, `02-design.md` §9.3/§14.2, REQ-CLH-010.5, AC-21, `03-tasks.md` S2-T6. |
+| P2-1 Evidence insertion count | V15 now records `git diff --shortstat e448d16...HEAD` actual output for the final head; see §6. |
+| P2-2 Default-log "unchanged" wording vs additive fields/hint | "Unchanged" explicitly scoped to behavior/ordering/retry/rollback/outbox/forwarding/timers/SDK enum/requests/connected-log text, excluding additive sanitized startup fields (`local_hitl`, `feishu_domain`) and the non-local missing-webhook error hint. Updated ADR-CLH-010/011, `00-context.md`, REQ-CLH-010.6/011.4/017.1, AC-21/22, `02-design.md` §9.3/§10/§13. |
+| P2-3 Skill-drift token count | `04-contract.md` §7.2 corrected to `test/skill-drift.test.mjs:21-49`, 28 tokens. |
+| P2-4 Setup TOML quoted-key bypass and dry-run conflict exit precedence | Key-path-aware scanner decodes bare/basic-quoted/literal-quoted headers and dotted/inline assignments; only exact canonical `[mcp_servers.agent-lark-ui]` is managed; quoted/dotted/inline equivalents fail closed `MCP_SERVER_EXISTS` even with `--force`; malformed syntax `INVALID_CLIENT_CONFIG`. `--dry-run` validates first: conflict/invalid exit 1 zero writes; valid plan (or `--dry-run --force`) exits 0. Updated ADR-CLH-005, `02-design.md` §6.1/§6.4/§6.5/§6.6/§6.7/§14.1, REQ-CLH-005.2-4, AC-09/10/11, `03-tasks.md` S1-T7, risk table. |
+| P2-5 ADR-009 sleep wording + minor cleanup | ADR-CLH-009 now states `min(poll_interval_ms, remaining)` with shortened/zero final sleep; unresolved §6.4 parenthetical removed; `04-contract.md` split-word onboarding typo corrected. |

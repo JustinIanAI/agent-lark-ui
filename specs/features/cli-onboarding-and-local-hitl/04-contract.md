@@ -73,7 +73,7 @@ Codex CLI / Claude Code human-in-the-loop loop:
    `--help`/`-h`. No arguments prints help and exits 0; unknown command
    prints usage to stderr and exits 2.
 3. Subcommands delegate to the corresponding existing library mains or new
-   on boarding modules (`02-design.md` §2.1); no duplicated business logic.
+   onboarding modules (`02-design.md` §2.1); no duplicated business logic.
 4. A leading global `--env-file <path>` (or `--env-file=<path>`) is
    forwarded to subcommands that accept it; duplicate `--env-file` at the
    subcommand level exits 2.
@@ -156,15 +156,31 @@ Codex CLI / Claude Code human-in-the-loop loop:
    target config path and `--command <path>` overrides the command string.
 2. `--dry-run` is the safe preview: prints the exact planned paths/config/
    skill copies, writes nothing, creates no directories, executes no client
-   binary, and exits 0. Without `--dry-run`, setup performs the idempotent
-   configuration.
+   binary, and exits 0 only when the overall plan is valid and conflict-free.
+   Dry-run never masks validation errors: invalid existing client config, a
+   conflicting or non-canonical `agent-lark-ui` entry, missing skill source,
+   or a missing env-file path fails closed with the same exit code as without
+   `--dry-run` (1, or 2 for usage/env-path errors) and zero writes;
+   `--dry-run --force` previews a forced replacement and exits 0. Without
+   `--dry-run`, setup performs the idempotent configuration.
 3. Idempotency and safety: identical existing `agent-lark-ui` entry/block
    reports `already_configured` and rewrites nothing; a differing existing
    entry/block fails closed with `MCP_SERVER_EXISTS` (exit 1, zero writes)
-   unless `--force` (which replaces only the `agent-lark-ui` entry/block).
-   Unrelated JSON keys/servers and TOML tables/comments are preserved;
-   invalid JSON/non-object root/non-object `mcpServers` fails closed with
-   `INVALID_CLIENT_CONFIG` and zero writes. Before modifying an existing
+   unless `--force` (which replaces only the canonical `agent-lark-ui`
+   entry/block). Unrelated JSON keys/servers and TOML tables/comments are
+   preserved. The Codex TOML scanner is key-path-aware: it decodes bare,
+   basic-quoted and literal-quoted key segments across table headers and
+   dotted/inline assignments outside comments/strings. Only the exact
+   canonical bare header `[mcp_servers.agent-lark-ui]` is managed; any
+   equivalent or ambiguous non-canonical declaration (quoted/dotted header
+   variants, `[[mcp_servers.agent-lark-ui]]`, dotted assignments such as
+   `mcp_servers.agent-lark-ui = ...` or `agent-lark-ui = ...` under
+   `[mcp_servers]`, inline-table `mcp_servers = { agent-lark-ui = ... }`, or
+   other inline/dotted definitions of `mcp_servers`) fails closed with
+   `MCP_SERVER_EXISTS` (exit 1, zero writes), even with `--force`; malformed
+   header/key syntax fails closed with `INVALID_CLIENT_CONFIG` (exit 1, zero
+   writes). Invalid JSON/non-object root/non-object `mcpServers` fails closed
+   with `INVALID_CLIENT_CONFIG` and zero writes. Before modifying an existing
    target, create `<target>.bak` only if it does not already exist; writes
    are atomic via same-directory temp + rename; new files use mode `0600`
    and existing modes are not widened.
@@ -175,7 +191,9 @@ Codex CLI / Claude Code human-in-the-loop loop:
    `${HOME}/.cursor/skills/agent-lark-ui` for cursor; `--skill-dir <dir>`
    overrides the exact destination), without deleting or modifying unrelated
    files in the destination and without following symlinks out of the
-   package source. `--dry-run` lists planned copies without writes.
+   package source. A valid `--dry-run` lists planned copies without writes
+   and exits 0; validation/conflict errors still fail closed first with exit
+   1 and zero writes.
 5. Env-file path value precedence: `--env-file` → `AGENT_ENV_FILE` →
    `FEISHU_ENV_FILE` → resolved existing env file from the unified order →
    exit 2 `MISSING_ENV_FILE`.
@@ -225,17 +243,21 @@ Codex CLI / Claude Code human-in-the-loop loop:
 
 1. Effective default chat id is resolved from env/env file:
    `FEISHU_CHAT_ID` primary, `LARK_CHAT_ID` fallback, trimmed; empty/unset
-   means none. Precedence everywhere: explicit argument
-   (`--chat-id` / MCP `chat_id`) → `FEISHU_CHAT_ID` → `LARK_CHAT_ID` →
-   existing required-target error. Explicit arguments are never overridden.
-2. Fallback applies only where a chat target is required: live
+   means none. Wherever the fallback applies (live modes below), precedence
+   is: explicit argument (`--chat-id` / MCP `chat_id`) → `FEISHU_CHAT_ID` →
+   `LARK_CHAT_ID` → existing required-target error. Explicit arguments are
+   never overridden.
+2. Fallback applies only in live target-required modes: live
    `agent-lark-send` sends without `--chat-id` (not dry-run or non-send
-   modes), `agent-lark-reply` when neither `--message-id` nor `--chat-id`
-   is given, `agent-lark-table` / `agent-lark-image` when neither target is
-   given, and MCP `send_decision_card` when `dry_run:false` and `chat_id`
-   is omitted. `--message-id` suppresses the default and existing
-   exactly-one rules are unchanged. Send dry-run without an explicit target
-   is unchanged.
+   modes), live `agent-lark-reply` / `agent-lark-table` / `agent-lark-image`
+   when neither target option is given and `--dry-run` is not set, and MCP
+   `send_decision_card` when `dry_run:false` and `chat_id` is omitted.
+   **Dry-run never receives the fallback for any command**: targetless
+   send/reply/table dry-run previews remain unchanged (reply/table keep
+   `target: null`), image `--dry-run` still requires an explicit
+   `--message-id` or `--chat-id` exactly as today, and an explicit dry-run
+   target stays explicit. `--message-id` suppresses the default and existing
+   exactly-one rules are unchanged.
 3. Used fallback values are validated with the existing chat-id shape
    `^oc_[A-Za-z0-9_-]{3,}$`; invalid defaults fail closed with a clear error
    mentioning `FEISHU_CHAT_ID`/`LARK_CHAT_ID` without echoing the value;
@@ -312,12 +334,23 @@ Codex CLI / Claude Code human-in-the-loop loop:
    protocol validation, `subject_revision`/state checks, expiry, dedupe,
    processing lease/stale handling, and card in-place patch semantics.
 5. Inbound events (`im.message.receive_v1` / durable inbox) still require a
-   webhook: in local mode with no webhook, inbound messages are skipped after
-   gates with one sanitized warning and no forwarding/outbox/inbox retry
-   loop; startup warns if an inbound inbox is configured with no webhook.
-   `startBridge` passes `localHitl` from config, preserves default behavior
-   when absent/false, and logs sanitized `local_hitl` / webhook state.
-6. Default no-flag, no-env bridge behavior is byte-compatible with `v0.9.1`.
+   webhook: in local mode with no webhook (`inboundDisabled = localHitl &&
+   !config.webhookUrl`), the entire inbound path is guarded — the handler
+   skips after existing gates with one sanitized warning, `dispatchChat`/
+   `notify` are no-ops, no tick/sweep timers are scheduled, `runSweep` is not
+   called (including on reconnect), `runInboundSweep` returns without calling
+   `client.im.message.list` or writing cursors, and pre-existing durable
+   inbox rows/attempt counters/cursors/dead-letter state remain byte-untouched
+   on disk (no webhook forwarding to an empty URL, no outbox, no retry loop);
+   startup logs one sanitized warning if an inbound inbox is configured with
+   no webhook. `startBridge` passes `localHitl` from config and logs
+   sanitized `local_hitl` / webhook state.
+6. Default no-flag, no-env bridge behavior (callback path, ordering, retry,
+   rollback, outbox, forwarding, timers, error semantics, SDK domain,
+   requests, connected-log text) matches `v0.9.1`; the only default-mode
+   output differences are the additive sanitized startup log fields
+   (`local_hitl: false`, `feishu_domain: 'feishu'`) and the non-local
+   missing-webhook error hint (still matching `/AGENT_WEBHOOK_URL/`).
 
 ### REQ-CLH-011 — Optional `FEISHU_DOMAIN=feishu|lark` (B2)
 
@@ -336,8 +369,10 @@ Codex CLI / Claude Code human-in-the-loop loop:
    (unchanged default) and `open.larksuite.com` for `lark`; startup log
    includes `feishu_domain`. Partial client configs created for outbox card
    patching pass the resolved domain.
-4. Unset `FEISHU_DOMAIN` behavior is identical to today (Domain.Feishu,
-   same logs/requests); existing fake-SDK tests remain green.
+4. Unset `FEISHU_DOMAIN` behavior keeps today's `Domain.Feishu`, identical
+   requests, and identical connected-log text (`open.feishu.cn`); output
+   differs only by additive sanitized startup log fields (`feishu_domain:
+   'feishu'`, `local_hitl`). Existing fake-SDK tests remain green.
 
 ### REQ-CLH-012 — Documentation, SKILL, protocol, and Wave 1 guard synchronization (B1/B2)
 
@@ -445,9 +480,12 @@ Codex CLI / Claude Code human-in-the-loop loop:
 
 1. All new capabilities are additive or explicit opt-in. Default bridge mode
    (no `--local-hitl`, no env flag) still requires `AGENT_WEBHOOK_URL`, still
-   forwards before committing, and keeps rollback/outbox/patch behavior and
-   default logs unchanged; default SDK domain remains Feishu; existing env
-   aliases/process-env precedence/explicit flags remain; existing parser
+   forwards before committing, and keeps rollback/outbox/patch behavior,
+   ordering, retry, timers, SDK domain (Feishu), requests, and connected-log
+   text unchanged; the only default-mode output differences are additive
+   sanitized startup fields (`local_hitl`, `feishu_domain`) and the non-local
+   missing-webhook error hint (still matching `/AGENT_WEBHOOK_URL/`). Existing
+   env aliases/process-env precedence/explicit flags remain; existing parser
    validation and `send_decision_card` schema remain; no new tool appears in
    B1.
 2. Fail-closed behaviors: invalid `FEISHU_DOMAIN`, invalid
@@ -506,20 +544,20 @@ Codex CLI / Claude Code human-in-the-loop loop:
 | AC-06 | `init` creates env file mode `0600`, new parent dir `0700`, exact keys, optional keys only when provided | REQ-CLH-003 | B1 | V10, V12 |
 | AC-07 | `init` refuses existing without `--force` (`ENV_FILE_EXISTS` exit 1, zero writes), atomic `--force`, non-TTY missing inputs exit 2 zero-write, dry-run zero-write | REQ-CLH-003 | B1 | V10, V12 |
 | AC-08 | `init` never echoes secret in human/JSON/dry-run/error; prompt path no-echo | REQ-CLH-003, 018 | B1 | V10, V12, V4 |
-| AC-09 | Codex TOML setup exact/idempotent/backup/conflict/force/preview, preserves unrelated content, no secrets | REQ-CLH-005 | B1 | V10 |
-| AC-10 | Claude/Cursor JSON merge preserves unrelated keys/servers; invalid JSON fail closed; `--out`; `0600` new/preserve existing modes; backup | REQ-CLH-005 | B1 | V10 |
-| AC-11 | `--install-skill` cleanly copies package skill files to default/overridden dir, preserves unrelated files, dry-run lists only, env path only in config | REQ-CLH-005 | B1 | V10, V12 |
+| AC-09 | Codex TOML setup exact/idempotent/backup/conflict/force/preview, key-path scanner rejects quoted/dotted/inline equivalents even with `--force`, malformed→`INVALID_CLIENT_CONFIG`, valid dry-run exit 0 vs conflict/invalid dry-run exit 1, preserves unrelated content, no secrets | REQ-CLH-005 | B1 | V10 |
+| AC-10 | Claude/Cursor JSON merge preserves unrelated keys/servers; invalid JSON fail closed; conflict/invalid dry-run exit 1; `--out`; `0600` new/preserve existing modes; backup | REQ-CLH-005 | B1 | V10 |
+| AC-11 | `--install-skill` cleanly copies package skill files to default/overridden dir, preserves unrelated files, valid dry-run lists only, env path only in config | REQ-CLH-005 | B1 | V10, V12 |
 | AC-12 | Unified env order (explicit > `AGENT_ENV_FILE` > `FEISHU_ENV_FILE` > `FEISHU_BRIDGE_ENV_FILE` > `cwd/.env` > package root) and `--env-file` support in bridge/mcp/CLIs; process env wins | REQ-CLH-006 | B1 | V10, V14 |
 | AC-13 | Unified store precedence (explicit > `AGENT_HITL_STORE` > `FEISHU_HITL_STORE` > default) across bridge/send/MCP; credential-free; MCP honors env; explicit wins | REQ-CLH-007 | B1 | V10, V14 |
-| AC-14 | Default chat-id fallback across send/reply/table/image/MCP with explicit precedence, `LARK_CHAT_ID` fallback, message-id/dry-run rules, invalid/missing errors, schema unchanged | REQ-CLH-008 | B1 | V10, V14 |
+| AC-14 | Default chat-id fallback in live send/reply/table/image/MCP with explicit precedence, `LARK_CHAT_ID` fallback, message-id suppress, dry-run non-injection for all four CLIs (reply/table targetless unchanged; image dry-run still needs explicit target), invalid/missing errors, schema unchanged | REQ-CLH-008 | B1 | V10, V14 |
 | AC-15 | `wait_for_decision` schema/defaults/bounds validation, 11-tool listing, instructions updated, existing instruction substrings retained | REQ-CLH-009, 013 | B2 | V10, V11 |
 | AC-16 | `wait_for_decision` immediate terminal payloads all terminal statuses, delayed resolution payload, effective expiry handling | REQ-CLH-009 | B2 | V10 |
 | AC-17 | `wait_for_decision` timeout default/cap/zero/poll-interval clamped, structured `ok:true` timeout payload, immediate NOT_FOUND, missing store no writes, abort CANCELLED | REQ-CLH-009 | B2 | V10 |
 | AC-18 | `wait_for_decision` uses shared store resolution, cross-process visibility, zero network/credentials/writes | REQ-CLH-009 | B2 | V10, V12 |
 | AC-19 | Bridge `--local-hitl`/`AGENT_HITL_LOCAL_ONLY` parse/vocab/invalid fail-closed, starts without webhook, help/flags wired | REQ-CLH-010 | B2 | V10, V12 |
 | AC-20 | Local callback commits resolved locally, patches card, audits as existing, no webhook/outbox, all gates preserved, refusal/error behavior correct | REQ-CLH-010, 017 | B2 | V10, V14 |
-| AC-21 | Default bridge unchanged; missing webhook without local fails closed with actionable hint; inbound skipped in local/no-webhook; webhook + local semantics correct | REQ-CLH-010, 017 | B2 | V10, V14 |
-| AC-22 | `FEISHU_DOMAIN` default feishu/`sdk.Domain.Feishu`/`open.feishu.cn` unchanged; lark maps both clients to `Domain.Lark`/`open.larksuite.com`; invalid fails closed; describe safe | REQ-CLH-011 | B2 | V10, V14 |
+| AC-21 | Default bridge behavior/logs unchanged except additive startup fields (`local_hitl`, `feishu_domain`) and missing-webhook hint; missing webhook without local fails closed; local/no-webhook guards inbound handler, dispatch/timers/sweep and pre-seeded inbox rows untouched; webhook + local semantics correct | REQ-CLH-010, 017 | B2 | V10, V14 |
+| AC-22 | `FEISHU_DOMAIN` default feishu/`sdk.Domain.Feishu`/`open.feishu.cn` connected log unchanged; lark maps both clients to `Domain.Lark`/`open.larksuite.com`; invalid fails closed; additive `feishu_domain` startup/describe safe | REQ-CLH-011 | B2 | V10, V14 |
 | AC-23 | End-to-end zero-webhook local loop: live send persists pending, card click commits locally, wait returns choice, card patched, no webhook call | REQ-CLH-009, 010 | B2 | V13 |
 | AC-24 | Docs updated per slice; docs guard unchanged exit 0; README config row/tokens, AGENT-ONBOARDING command patterns, limitation tokens/headings preserved | REQ-CLH-012 | B1/B2 | V3, V10 |
 | AC-25 | SKILL.md (B2) 11 tools/mentions, 35–50 lines, drift tokens/references intact; protocol/security token locks and mcp bin regex preserved | REQ-CLH-012, 013 | B2 | V3, V14, V15 |
@@ -727,7 +765,7 @@ Explicitly forbidden in B2: `package.json`, `package-lock.json`,
   drift is enforced by:
   - `test/skill-drift.test.mjs`: `skills/agent-lark-ui/SKILL.md` line count
     must be 35–50 (`:18-19`), must contain the required token list
-    (`:21-52`, 29 tokens including template references and
+    (`:21-49`, 28 tokens including template references and
     `--schema` flags), and every `references/<template>.json` and
     `references/blocks-schema.json` must deep-equal the runtime schema and
     byte-equal `JSON.stringify(schema, null, 2) + '\n'` (`:54-106`).
@@ -806,7 +844,7 @@ Explicitly forbidden in B2: `package.json`, `package-lock.json`,
 | Chat-id fallback changes parser errors or MCP schema | Fallback only in `main`/runtime with optional parser param; single-arg parser calls unchanged; `send_decision_card` schema untouched; explicit wins; dry-run/message-id cases specified |
 | `wait_for_decision` blocks MCP stdio line loop | Bounded max 600 s (default 30 s), documented sequential loop, short-timeout guidance, injectable clock/sleep, no concurrent rework |
 | Local-hitl weakens callback security or changes default bridge behavior | Local branch placed strictly after existing gates/lease; `localHitl` false default preserves byte behavior; dedicated gate-preservation matrix tests; outbox/forward spies assert zero local enqueues/forwards |
-| TOML editing without dependency corrupts Codex config | Narrow line-based block scanner; byte-preserve unrelated content; conflict fail-closed + `--force`; backup; tests cover comments/other tables/idempotency |
+| TOML editing without dependency corrupts Codex config | Key-path-aware line scanner decoding bare/basic-quoted/literal-quoted headers and dotted/inline assignments; canonical bare block only, non-canonical equivalents fail closed even with `--force`; byte-preserve unrelated content; conflict fail-closed + `--force`; backup; tests cover comments/quoted-dotted-inline variants/other tables/idempotency |
 | Secret leakage in new CLI outputs or `--live` probe | Presence-only doctor; init atomic `0600`/no-echo; setup writes only env path; sanitization + sentinel-secret tests across modes; check:leaks gate |
 | DNS/network/credential dependency in wait tool | Pure local store reads only; empty-env/no-SDK tests; fetch spy asserting no calls; missing store returns not-found without creating files |
 | Workspace/global-state violation or version/dependency drift | Run every gate on final committed tree; verify `git diff --name-only` against closed scopes; check package metadata/deps/lock; check registry hash; never edit outside worktree |

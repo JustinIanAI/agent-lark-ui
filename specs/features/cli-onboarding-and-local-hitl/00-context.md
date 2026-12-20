@@ -119,7 +119,8 @@ the local closed loop**:
   in a non-TTY, never echoing secrets to stdout/stderr.
 - `agent-lark-ui setup --client codex|claude|cursor [--install-skill]
   [--dry-run]`: idempotent client-specific MCP configuration generation and
-  safe preview (`--dry-run` writes nothing and executes nothing), backup of
+  safe preview (`--dry-run` writes/executes nothing, exits 0 only for valid
+  conflict-free plans, and fails closed on conflicts/invalid config), backup of
   modified existing config files, no secret values in generated configs, and
   clean copy of `skills/agent-lark-ui/` for `--install-skill` without
   touching unrelated files.
@@ -153,7 +154,11 @@ the local closed loop**:
   patch the Feishu card in place as usual, and enable the zero-webhook local
   loop `send_decision_card` → human clicks → bridge local commit →
   `wait_for_decision` returns the choice. Default no-flag bridge behavior
-  stays byte-for-byte compatible; missing webhook without local-hitl fails
+  (callback ordering, retry, rollback, outbox, forwarding, timers, SDK
+  domain, requests, connected-log text) stays compatible; the only output
+  differences are additive sanitized startup fields (`local_hitl`,
+  `feishu_domain`) and the non-local missing-webhook error hint (still
+  matching `/AGENT_WEBHOOK_URL/`). Missing webhook without local-hitl fails
   closed with an actionable error.
 - Optional `FEISHU_DOMAIN=feishu|lark`: default `feishu` preserves
   `sdk.Domain.Feishu` (`open.feishu.cn`); `lark` selects `sdk.Domain.Lark`

@@ -154,11 +154,14 @@ Hard rules for every task:
      existing errors (`One of --message-id or --chat-id is required`,
      `--chat-id <oc_...> is required to send`).
   3. Per-CLI `main` integration (inject env/env file + fake client/streams):
-     send live uses default; send dry-run without explicit target unchanged;
-     reply/table/image use default when no target; message-id path unaffected;
-     invalid default fails closed with message mentioning
-     `FEISHU_CHAT_ID`/`LARK_CHAT_ID` and not echoing value; missing default
-     without explicit target keeps old error text.
+     live send/reply/table/image without target uses default; **dry-run never
+     applies the fallback for any of the four commands even when a default is
+     configured** (send/reply/table targetless dry-run preview unchanged,
+     image dry-run without explicit target keeps its existing required-target
+     error, explicit dry-run targets stay explicit); message-id path
+     unaffected; invalid default used live fails closed with message
+     mentioning `FEISHU_CHAT_ID`/`LARK_CHAT_ID` and not echoing value; missing
+     default without explicit target keeps old error text.
   4. MCP `send_decision_card`: live send with `env: { FEISHU_CHAT_ID }`
      (fake client) targets the default chat; env-file default works;
      explicit `chat_id` wins; invalid/missing default returns
@@ -255,16 +258,26 @@ Hard rules for every task:
   1. Codex isolated `CODEX_HOME`/`--out`: new config gets exact
      `[mcp_servers.agent-lark-ui]` block (command, `args = []`, env
      `AGENT_ENV_FILE`); second run `already_configured`, bytes unchanged;
-     unrelated tables/comments preserved; differing existing block →
-     `MCP_SERVER_EXISTS` exit 1 zero writes; `--force` replaces only block;
-     backup `.bak` created once; `--dry-run` writes nothing, no dirs, prints
-     planned snippet; missing env-file target → exit 2 `MISSING_ENV_FILE`.
+     unrelated tables/comments preserved; differing canonical block →
+     `MCP_SERVER_EXISTS` exit 1 zero writes; `--force` replaces only the
+     canonical block; quoted/dotted/inline equivalent forms
+     (`[mcp_servers."agent-lark-ui"]`, `[ mcp_servers . 'agent-lark-ui' ]`,
+     `[[mcp_servers.agent-lark-ui]]`, dotted `mcp_servers.agent-lark-ui = ...`
+     / `agent-lark-ui = ...` under `[mcp_servers]`, inline
+     `mcp_servers = { agent-lark-ui = ... }`, root `mcp_servers` inline/dotted)
+     fail closed `MCP_SERVER_EXISTS` exit 1 zero writes even with `--force`;
+     malformed header/key syntax → `INVALID_CLIENT_CONFIG` exit 1 zero writes;
+     backup `.bak` created once; valid `--dry-run` writes nothing, no dirs,
+     prints planned snippet, exit 0; `--dry-run` on conflict/invalid exits 1
+     zero writes; `--dry-run --force` previews; missing env-file target →
+     exit 2 `MISSING_ENV_FILE`.
   2. Claude/Cursor JSON (`--out` or injected cwd/HOME): creates/merges
      `.mcp.json` / `~/.cursor/mcp.json`; preserves unrelated top-level keys
      and other servers; idempotent second run; differing entry conflict;
      `--force`; invalid existing JSON/non-object/`mcpServers` non-object →
      `INVALID_CLIENT_CONFIG` exit 1 zero writes; new file `0600`, existing
-     mode preserved; backup created; `--dry-run` zero writes.
+     mode preserved; backup created; valid `--dry-run` zero writes; dry-run
+     on conflict/invalid JSON exits 1 zero writes.
   3. Env path value precedence: `--env-file` > `AGENT_ENV_FILE` >
      `FEISHU_ENV_FILE` > resolved existing env file > exit 2; value written
      into config is only the path; no secret sentinel from env file ever
@@ -278,10 +291,12 @@ Hard rules for every task:
      CLI never spawns `codex`/`claude`/`cursor` (no child_process use).
 - **Implement**:
   - `src/cli-setup.mjs` per `02-design.md` §6: arg parser, env path
-    resolver, JSON merge helper, line-based TOML block scanner/replacer
-    (including `--force` block replacement), backup + atomic write + modes,
+    resolver, JSON merge helper, TOML key-path-aware line scanner/replacer
+    (quoted/dotted/inline equivalent forms fail closed even under `--force`;
+    only canonical bare block is replaceable), backup + atomic write + modes,
     skill copy enumerator with `realpathSync`/regular-file checks, dry-run
-    planner, output formatting.
+    planner that validates/conflicts before exit 0 preview, output
+    formatting.
   - Zero new dependencies (Node built-ins only: `fs`, `path`, `os`).
 - **Verify**: `node --test test/cli-setup.test.mjs`.
 
@@ -574,19 +589,30 @@ Hard rules for every task:
      local commit path (no fetch).
   3. Inbound message event in local mode with no webhook: after gates, no
      fetch call/throw; sanitized warning logged once per event; no inbox
-     retry/enqueue loop (test with inbox configured asserts startup warning
-     and no dispatch retries).
-  4. Default mode (config without localHitl): existing wiring/logs/domain
-     Feishu/forward behavior unchanged; existing `test/bridge.test.mjs`
-     passes untouched.
+     enqueue. **Seeded durable inbox regression**: with inbox configured and
+     pre-existing pending/in-flight rows, attempt counters, dead-letter state
+     and sweep cursor, assert startup logs the inbox-disabled warning, no
+     tick/sweep timers are scheduled, `dispatchChat`/`notify`/`runSweep`
+     forward nothing and call no `client.im.message.list`, and pre-existing
+     inbox rows/cursors/files stay byte-unchanged (no claim/retry/release/
+     dead-letter).
+  4. Default mode (config without localHitl): callback/ordering/retry/
+     rollback/outbox/forwarding/timers and connected-log/domain behavior
+     unchanged apart from additive sanitized startup fields (`local_hitl`,
+     `feishu_domain`); existing `test/bridge.test.mjs` passes untouched.
   5. Local mode + valid webhook URL: card click commits locally and fetch is
-     not called for card action; inbound message may forward to webhook.
+     not called for card action; inbound message may forward to webhook and
+     timers/sweeps run unchanged.
 - **Implement**:
   - `src/bridge.mjs`: `resolveSdkDomain` for Client/WSClient; local flag
     passed to `createCardActionHandler`; dynamic onReady host label;
-    startup log fields; inbound handler skip branch when
-    `localHitl && !config.webhookUrl` (no forward/inbox dispatch retry,
-    single warning); optional startup inbox warning; preserve default paths.
+    startup log fields; compute `inboundDisabled = localHitl &&
+    !config.webhookUrl` and guard the whole inbound path when true: handler
+    skip branch (single sanitized warning, no enqueue), no-op
+    `dispatchChat`/`notify`, never call `runSweep` or schedule tick/sweep
+    timers, `runInboundSweep` returns without `im.message.list`/cursor writes,
+    pre-existing inbox rows untouched, startup inbox-disabled warning;
+    preserve default paths except additive startup fields/error hint.
 - **Verify**: `node --test test/bridge-local-hitl.test.mjs test/feishu-domain.test.mjs test/bridge.test.mjs`.
 
 ### S2-T7 — End-to-end zero-webhook local loop test

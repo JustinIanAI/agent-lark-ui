@@ -264,9 +264,14 @@ client CLIs.
   idempotent configuration (and with `--install-skill` installs the skill).
   `--dry-run` is the safe preview mode: it prints the exact planned file
   paths, config snippet/JSON, and skill copy operations, writes nothing,
-  creates no directories, and exits 0. Every mutation first builds the
-  complete new content and validates it; on any validation error, zero files
-  are written.
+  creates no directories, and exits 0 only when the plan is valid and
+  conflict-free. Dry-run never masks validation errors: invalid existing
+  client config, a conflicting or non-canonical `agent-lark-ui` entry,
+  missing skill source, or a missing env-file path fails closed with the
+  same exit code (1, or 2 for usage/env-path errors) and zero writes as
+  without `--dry-run`; `--dry-run --force` previews a forced replacement and
+  exits 0. Every mutation first builds the complete new content and
+  validates it; on any validation error, zero files are written.
 - Idempotency and safety:
   - JSON clients: parse existing file with `JSON.parse`; preserve all
     unrelated top-level keys and all other `mcpServers` entries; preserve key
@@ -276,12 +281,25 @@ client CLIs.
     `status: "already_configured"` and exit 0 without rewriting. If a
     different entry exists, fail closed with `code: "MCP_SERVER_EXISTS"`
     unless `--force` is passed (which replaces only that entry).
-  - TOML client: zero-dependency line-based handling. If a real header
-    `[mcp_servers.agent-lark-ui]` already exists (not inside a comment),
-    compare the normalized block: identical → `already_configured`; different
-    → `MCP_SERVER_EXISTS` unless `--force` (which replaces only that table
-    block up to the next table header). Otherwise append the table block at
-    EOF. No other tables/keys are rewritten.
+  - TOML client: zero-dependency TOML key-path-aware line scanner. It decodes
+    table headers and dotted/inline key assignments outside comments and
+    strings, including bare, basic-quoted (`"..."`) and literal-quoted
+    (`'...'`) key segments with arbitrary whitespace around dots/brackets.
+    Only the exact canonical bare header `[mcp_servers.agent-lark-ui]` is
+    recognized as the managed block: identical normalized block →
+    `already_configured`; different → `MCP_SERVER_EXISTS` unless `--force`
+    (which replaces only that canonical block up to the next table header).
+    Any equivalent or ambiguous non-canonical declaration of `mcp_servers`
+    or its `agent-lark-ui` entry — e.g. `[mcp_servers."agent-lark-ui"]`,
+    `[ mcp_servers . 'agent-lark-ui' ]`, `[[mcp_servers.agent-lark-ui]]`,
+    `mcp_servers.agent-lark-ui = ...`, `agent-lark-ui = ...` under
+    `[mcp_servers]`, inline-table `mcp_servers = { agent-lark-ui = ... }`,
+    or any other dotted/inline definition that cannot be safely extended —
+    fails closed with `MCP_SERVER_EXISTS` (exit 1, zero writes), even with
+    `--force`; `--force` never edits non-canonical forms. Malformed
+    header/key syntax fails closed with `INVALID_CLIENT_CONFIG` (exit 1, zero
+    writes). Otherwise append the canonical block at EOF. No other
+    tables/keys are rewritten.
   - Backups: before modifying an existing file, write a backup at
     `<target>.bak` only if that backup does not already exist (never
     overwrite an earlier backup); new files are created `0600`; existing
@@ -300,8 +318,8 @@ client CLIs.
 - Output: human lines describing status/actions/paths; `--json` returns
   `{ ok, client, status, dry_run, config_path, config_changed, skill_path?,
   skill_files?, backup_path?, mcp_command? }`; no secret values. Exit codes:
-  0 success/already configured/dry-run, 1 conflict/IO/validation error,
-  2 usage/config error.
+  0 success/already configured/valid dry-run preview, 1 conflict/IO/validation
+  error (including under `--dry-run`), 2 usage/config error.
 
 **Rejected**:
 - *Shelling out to `codex mcp add` / `claude mcp add` by default* — exec
@@ -453,19 +471,24 @@ arguments always winning.
   envFile, cwd, packageRoot })` that reads process env then env file using
   unified env resolution, and a validator using the existing chat-id shape
   `^oc_[A-Za-z0-9_-]{3,}$`.
-- Precedence everywhere: explicit argument (`--chat-id` for send/reply/table/
-  image; MCP `chat_id`) → `FEISHU_CHAT_ID` → `LARK_CHAT_ID` → existing error.
-  An explicit argument is never overridden. If `--message-id` (or MCP message
-  reply target) is supplied, the default chat id is ignored and the existing
-  "exactly one of" rules are unchanged.
-- Fallback is applied only where a chat target is actually required by the
-  mode: live `agent-lark-send` sends (not dry-run, status, lifecycle,
-  outbox/metrics/receipts, list/schema/help); `agent-lark-reply` when neither
-  `--message-id` nor `--chat-id` is given and not dry-run; `agent-lark-table`
-  / `agent-lark-image` when neither target is given; MCP `send_decision_card`
-  when `dry_run:false` and `chat_id` is omitted. Dry-run outputs/previews
-  without an explicit target are unchanged (no implicit default target
-  injected).
+- Precedence wherever the fallback applies (live modes below): explicit
+  argument (`--chat-id` for send/reply/table/image; MCP `chat_id`) →
+  `FEISHU_CHAT_ID` → `LARK_CHAT_ID` → existing error. An explicit argument is
+  never overridden. If `--message-id` (or MCP message reply target) is
+  supplied, the default chat id is ignored and the existing "exactly one of"
+  rules are unchanged.
+- Fallback is applied only in live target-required modes: live
+  `agent-lark-send` sends (not dry-run, status, lifecycle,
+  outbox/metrics/receipts, list/schema/help); live `agent-lark-reply` when
+  neither `--message-id` nor `--chat-id` is given and not `--dry-run`; live
+  `agent-lark-table` / `agent-lark-image` when neither target is given and
+  not `--dry-run`; MCP `send_decision_card` when `dry_run:false` and
+  `chat_id` is omitted. **Dry-run never receives the fallback for any
+  command**: targetless dry-run previews stay unchanged (reply/table emit
+  `target: null`), image dry-run still requires an explicit
+  `--message-id`/`--chat-id` exactly as today, and an explicit dry-run target
+  stays explicit. No implicit default target is injected into any dry-run
+  output.
 - If a default is present but invalid and is used, fail closed with a clear
   usage/config error mentioning `FEISHU_CHAT_ID`/`LARK_CHAT_ID` without
   echoing the value. If no default exists, the pre-existing error text is
@@ -539,11 +562,13 @@ cap (for example 600 s) and needs a clean structured payload.
   `found: true`, and the latest status payload (never `INTERNAL_ERROR`, never
   an MCP `isError` transport crash) so an agent can distinguish "not decided
   yet" from a failure. `timeout_ms: 0` performs a single immediate read.
-- Poll scheduling is clamped to the remaining budget so the total wait never
-  exceeds `timeout_ms` beyond one final immediate read/timer tick; every
-  interval sleeps at least `poll_interval_ms` between polling reads and
-  returns immediately on terminal state. The clock/sleep are injectable for
-  deterministic tests.
+- Poll scheduling computes `remaining = max(0, deadline - now())` and sleeps
+  `min(poll_interval_ms, remaining)` before the next read; a full
+  `poll_interval_ms` sleep happens only while at least that much budget
+  remains, and the final sleep is shortened (possibly to zero) to stay
+  within `timeout_ms` beyond one event-loop turn. Reads return immediately
+  on terminal state. The clock/sleep are injectable for deterministic
+  tests.
 - Server loop limitation: `runMcpStdio` processes lines sequentially, so a
   long `wait_for_decision` occupies that server until it returns. The tool
   description and initialize instructions recommend short timeouts (e.g.
@@ -634,19 +659,31 @@ enforces critical safety gates that must not be weakened.
   expiry, processing lease/stale handling, and card in-place patching. Local
   mode changes only the delivery dependency after gates.
 - Inbound events (`im.message.receive_v1` / durable inbox dispatch) still
-  require a webhook. In `localHitl` mode with no `AGENT_WEBHOOK_URL`, inbound
-  messages are not forwarded: the handler skips forwarding with a single
-  sanitized warning and returns a non-retrying skipped result (no outbox
-  enqueue, no endless retry loop); if the inbound inbox is configured without
-  a webhook in local mode, startup logs a warning that inbox delivery is
-  disabled until a webhook is configured. Card callbacks remain fully
-  functional. If a valid webhook URL is present with `--local-hitl`, card
-  clicks still commit locally (explicit local opt-in wins for card actions)
-  and inbound forwarding may use the webhook.
+  require a webhook. In `localHitl` mode with no `AGENT_WEBHOOK_URL`, the
+  bridge computes `inboundDisabled = localHitl && !config.webhookUrl` and
+  disables the entire inbound path: the inbound handler skips forwarding
+  after existing gates with a single sanitized warning and returns a
+  non-retrying skipped result; `dispatchChat`/`notify` are no-ops;
+  `startBridge` starts neither `tickTimer` nor `sweepTimer`, never calls
+  `runSweep()` (including on `onReconnected`), and pre-existing durable inbox
+  rows/cursors/attempts remain byte-untouched (no claim, retry, release,
+  dead-letter, cursor advance, or outbox enqueue). `runInboundSweep` returns
+  immediately without calling `client.im.message.list` when the guard is
+  active. If `inboundInboxDir` is configured with no webhook in local mode,
+  startup logs one sanitized warning that inbox delivery is disabled until a
+  webhook is configured. Card callbacks remain fully functional. If a valid
+  webhook URL is present with `--local-hitl`, card clicks still commit
+  locally (explicit local opt-in wins for card actions) and normal inbound
+  forwarding/timers/sweeps use the webhook.
 - `startBridge` receives `config` and passes `localHitl` to the handler; it
-  emits a sanitized startup log including `local_hitl: true/false` and
-  `webhook: '(not configured)'` when absent. Existing default-mode tests
-  with fake configs missing `localHitl` see `false` and unchanged behavior.
+  emits sanitized startup log fields including `local_hitl: true/false`
+  (`feishu_domain` from ADR-CLH-011) and `webhook: '(not configured)'` when
+  absent. Default no-flag bridge behavior (callback ordering, retry,
+  rollback, outbox, forwarding, timers, error semantics) is unchanged; the
+  only default-mode output differences are these additive sanitized startup
+  fields and the non-local missing-webhook error hint (still matching
+  `/AGENT_WEBHOOK_URL/`). Existing default-mode tests with fake configs
+  missing `localHitl` see `false` and unchanged behavior.
 
 **Rejected**:
 - *Making webhook optional whenever it is unset* — would silently change
@@ -697,11 +734,14 @@ while mainland Feishu remains the default.
   `open.feishu.cn` for `feishu` (preserving existing text/tests) and
   `open.larksuite.com` for `lark`. Startup log includes
   `feishu_domain: config.feishuDomain`.
-- Default unset behavior is byte-compatible: `sdk.Domain.Feishu`, same logs
-  and requests. Fake SDKs in tests that only define `Domain: { Feishu: 0 }`
-  continue to resolve `Feishu` when the domain is default/unset; code should
-  not touch `sdk.Domain.Lark` unless the configured value is `'lark'`
-  (fail-closed if a test SDK lacks `Lark` when explicitly configured).
+- Default unset behavior keeps `sdk.Domain.Feishu`, identical requests, and
+  identical connected-log text (`open.feishu.cn`); output differs only by the
+  additive sanitized startup log fields `feishu_domain: 'feishu'` (and
+  `local_hitl` from ADR-CLH-010). Fake SDKs in tests that only define
+  `Domain: { Feishu: 0 }` continue to resolve `Feishu` when the domain is
+  default/unset; code should not touch `sdk.Domain.Lark` unless the
+  configured value is `'lark'` (fail-closed if a test SDK lacks `Lark` when
+  explicitly configured).
 
 **Rejected**:
 - *Auto-detecting the domain from credentials or webhook URL* — unreliable

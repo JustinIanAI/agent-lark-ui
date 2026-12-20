@@ -290,7 +290,9 @@ equivalent; the bridge also accepts `--version`/`-v` and `--help`/`-h`.
 - **`FEISHU_CHAT_ID` is only an optional default.** `FEISHU_CHAT_ID` (fallback
   `LARK_CHAT_ID`) supplies the target chat only when `--chat-id` (CLI) or
   `chat_id` (MCP tool) is omitted; an explicit `--chat-id` or `chat_id` always
-  wins. Dry runs need no chat id.
+  wins. Env default chat ids are never injected into any dry-run: targetless
+  `send`/`reply`/`table` dry-runs need no target, but `agent-lark-image
+  --dry-run` still requires an explicit `--chat-id` or `--message-id`.
 - **Feishu mainland domain only.** The SDK domain is fixed to
   `sdk.Domain.Feishu` (`open.feishu.cn`); there is no `FEISHU_DOMAIN` override
   yet. A later Wave 2 slice adds `FEISHU_DOMAIN`.

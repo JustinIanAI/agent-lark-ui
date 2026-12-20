@@ -49,11 +49,13 @@
     "skills",
     "CHANGELOG.md",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    ".env.example"
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "check:leaks": "node scripts/check-leaks.mjs",
+    "check:docs-onboarding": "node scripts/user-docs-onboarding-guard.mjs",
     "send": "node bin/agent-lark-send.mjs",
     "reply": "node bin/agent-lark-reply.mjs",
     "table": "node bin/agent-lark-table.mjs",

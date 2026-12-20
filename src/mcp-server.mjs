@@ -42,6 +42,14 @@ import {
   scrubConfiguredSecrets,
 } from './hitl-store.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
+import {
+  WAIT_FOR_DECISION_DEFAULT_POLL_INTERVAL_MS,
+  WAIT_FOR_DECISION_DEFAULT_TIMEOUT_MS,
+  WAIT_FOR_DECISION_MAX_POLL_INTERVAL_MS,
+  WAIT_FOR_DECISION_MAX_TIMEOUT_MS,
+  WAIT_FOR_DECISION_MIN_POLL_INTERVAL_MS,
+  waitForDecision,
+} from './mcp-wait.mjs';
 import { loadExternalTemplates } from './templates/external-loader.mjs';
 import { createTemplateCatalog } from './templates/index.mjs';
 import {
@@ -339,6 +347,44 @@ const DECISION_METRICS_SCHEMA = Object.freeze({
   },
 });
 
+export const WAIT_FOR_DECISION_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  required: ['request_id'],
+  properties: Object.freeze({
+    request_id: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
+      description: 'Decision request_id to wait for.',
+    }),
+    store_path: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 1024,
+      description:
+        'Optional shared HitlRequestStore path; defaults to unified AGENT_HITL_STORE resolution.',
+    }),
+    timeout_ms: Object.freeze({
+      type: 'integer',
+      minimum: 0,
+      maximum: WAIT_FOR_DECISION_MAX_TIMEOUT_MS,
+      default: WAIT_FOR_DECISION_DEFAULT_TIMEOUT_MS,
+      description:
+        'Maximum wait in milliseconds (0 performs a single read; capped at 600000).',
+    }),
+    poll_interval_ms: Object.freeze({
+      type: 'integer',
+      minimum: WAIT_FOR_DECISION_MIN_POLL_INTERVAL_MS,
+      maximum: WAIT_FOR_DECISION_MAX_POLL_INTERVAL_MS,
+      default: WAIT_FOR_DECISION_DEFAULT_POLL_INTERVAL_MS,
+      description:
+        'Local store poll interval in milliseconds (10-5000).',
+    }),
+  }),
+});
+
 export const MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'list_decision_templates',
@@ -411,6 +457,12 @@ export const MCP_TOOLS = Object.freeze([
     description:
       'Read-only decision metrics (counts_by_state, closed_loop_rate, latency percentiles, outbox backlog, unauthorized_attempts) computed from the audit log. Never loads credentials or calls Feishu; reconcile:true backfills missing terminal events first.',
     inputSchema: DECISION_METRICS_SCHEMA,
+  }),
+  Object.freeze({
+    name: 'wait_for_decision',
+    description:
+      'Pure-local, credential-free wait for a decision request in the shared local HitlRequestStore. Polls until a terminal status (resolved, applied, failed, cancelled, invalidated, expired) or timeout; never calls Feishu or a webhook. Use short timeouts and re-call if needed; returns structured timed_out/code:"TIMEOUT" on timeout.',
+    inputSchema: WAIT_FOR_DECISION_SCHEMA,
   }),
 ]);
 
@@ -1929,6 +1981,92 @@ export function createMcpServer(options = {}) {
     }
   };
 
+  const runWaitTool = async (args) => {
+    const timeoutMs =
+      args.timeout_ms === undefined
+        ? WAIT_FOR_DECISION_DEFAULT_TIMEOUT_MS
+        : args.timeout_ms;
+    if (
+      !Number.isInteger(timeoutMs) ||
+      timeoutMs < 0 ||
+      timeoutMs > WAIT_FOR_DECISION_MAX_TIMEOUT_MS
+    ) {
+      return invalidToolArguments('wait_for_decision', [
+        {
+          path: 'arguments.timeout_ms',
+          why: `must be an integer between 0 and ${WAIT_FOR_DECISION_MAX_TIMEOUT_MS}`,
+        },
+      ]);
+    }
+    const pollIntervalMs =
+      args.poll_interval_ms === undefined
+        ? WAIT_FOR_DECISION_DEFAULT_POLL_INTERVAL_MS
+        : args.poll_interval_ms;
+    if (
+      !Number.isInteger(pollIntervalMs) ||
+      pollIntervalMs < WAIT_FOR_DECISION_MIN_POLL_INTERVAL_MS ||
+      pollIntervalMs > WAIT_FOR_DECISION_MAX_POLL_INTERVAL_MS
+    ) {
+      return invalidToolArguments('wait_for_decision', [
+        {
+          path: 'arguments.poll_interval_ms',
+          why: `must be an integer between ${WAIT_FOR_DECISION_MIN_POLL_INTERVAL_MS} and ${WAIT_FOR_DECISION_MAX_POLL_INTERVAL_MS}`,
+        },
+      ]);
+    }
+    let storePath;
+    try {
+      storePath = resolveStorePath(args.store_path);
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'STORE_ERROR',
+        tool: 'wait_for_decision',
+        found: false,
+        request_id: args.request_id,
+        timed_out: false,
+        message: scrubText(
+          error?.message ?? 'decision store resolution failed',
+          activeSecrets(),
+        ).split(/\r?\n/)[0],
+      };
+    }
+    const rawClock =
+      typeof serverOptions.waitNow === 'function'
+        ? serverOptions.waitNow
+        : typeof serverOptions.now === 'function'
+          ? serverOptions.now
+          : null;
+    const waitNow = () => {
+      if (!rawClock) return Date.now();
+      try {
+        const value = rawClock();
+        if (typeof value === 'number' && Number.isFinite(value)) return value;
+        if (value instanceof Date) {
+          const ms = value.getTime();
+          if (Number.isFinite(ms)) return ms;
+        }
+      } catch {
+        // Fall back to the wall clock for unusable injected clocks.
+      }
+      return Date.now();
+    };
+    const waitSleep =
+      typeof serverOptions.waitSleep === 'function'
+        ? serverOptions.waitSleep
+        : typeof serverOptions.sleep === 'function'
+          ? serverOptions.sleep
+          : undefined;
+    return waitForDecision({
+      requestId: args.request_id,
+      storePath,
+      timeoutMs,
+      pollIntervalMs,
+      now: waitNow,
+      ...(waitSleep ? { sleep: waitSleep } : {}),
+    });
+  };
+
   const toolHandlers = {
     list_decision_templates: async () => listTemplatesPayload(),
     get_decision_template_schema: async (args) => getTemplateSchema(args),
@@ -1944,6 +2082,7 @@ export function createMcpServer(options = {}) {
       runExecutionTool('mark_decision_failed', 'fail', args),
     get_decision_status: async (args) => runStatusTool(args),
     get_decision_metrics: async (args) => runMetricsTool(args),
+    wait_for_decision: async (args) => runWaitTool(args),
   };
 
   const rawHandleMessage = async (message) => {
@@ -2001,7 +2140,7 @@ export function createMcpServer(options = {}) {
             version: MCP_SERVER_VERSION,
           },
           instructions:
-            'Call list_decision_templates/get_decision_template_schema/get_ui_blocks_schema before send_decision_card. Use built-in templates pr-review (PR Review), contract-change (Gate 1), tech-decision (architecture), execution-blocked (unblock plan), info-request (information gathering), resource-coordination (resource allocation), risk-authorization (production risk), release-approval (gate + rollback), or an external template; dry_run:true for credential-free previews, and retry with the return of MISSING_REQUIRED_EVIDENCE. Default allow_input is false. Use invalidate_decision_card / cancel_decision_card to lock superseded or withdrawn pending decisions. A resolved decision is not execution success: use mark_decision_applied / mark_decision_failed to record the applied/failed execution receipt (idempotent with execution_id, dry_run:true previews without credentials), and get_decision_status for pure-read status.',
+            'Call list_decision_templates/get_decision_template_schema/get_ui_blocks_schema before send_decision_card. Use built-in templates pr-review (PR Review), contract-change (Gate 1), tech-decision (architecture), execution-blocked (unblock plan), info-request (information gathering), resource-coordination (resource allocation), risk-authorization (production risk), release-approval (gate + rollback), or an external template; dry_run:true for credential-free previews, and retry with the return of MISSING_REQUIRED_EVIDENCE. Default allow_input is false. Use invalidate_decision_card / cancel_decision_card to lock superseded or withdrawn pending decisions. A resolved decision is not execution success: use mark_decision_applied / mark_decision_failed to record the applied/failed execution receipt (idempotent with execution_id, dry_run:true previews without credentials), and get_decision_status for pure-read status. Use wait_for_decision to await local resolution after send_decision_card when running with local HITL (agent-lark-bridge --local-hitl): it polls the shared local store without network or credentials; keep timeout_ms short and re-call if needed.',
         },
       };
     }

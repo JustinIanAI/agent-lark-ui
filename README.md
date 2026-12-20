@@ -528,6 +528,33 @@ Images are validated by magic bytes before upload and rejected fail-closed.
 Image replies to `--message-id` run the same best-effort working→done reaction
 transition as `agent-lark-reply` (see above).
 
+#### merge_forward (合并转发) auto-expansion
+
+- **Inbound**: when an authorized, non-duplicate `merge_forward` message passes
+  every access-control gate (user allowlist, chat allowlist, group mention
+  requirement), the bridge calls Feishu `im.message.get` and expands the
+  container's child messages into a clean chronological transcript:
+  `[合并转发聊天记录 · N 条]` followed by `[i] <sender> (<type>): <text>` entries,
+  with `[image]` / `[file]` / `[card]` placeholders for non-text children.
+  The real `im.message.get` contract is honored: a flat `data.items` array
+  (root container + all descendants) whose items carry `msg_type`,
+  `body.content`, `sender.id` / `sender_type` and `upper_message_id`; the
+  tree is rebuilt from `upper_message_id` so depth is real and `maxDepth`
+  actually caps nesting. `im.message.get` is **never** called before the gates
+  pass, and expansion failures (API error, timeout, empty children) fail
+  gracefully — the webhook still delivers `[merge_forward: 展开失败 — <reason>]`
+  instead of crashing. Non-zero Feishu API codes are treated as errors, and
+  failure reasons are scrubbed of configured secrets before truncation.
+- **Safety bounds** (all configurable, fail-closed defaults):
+  `AGENT_MERGE_FORWARD_MAX_DEPTH` (3), `AGENT_MERGE_FORWARD_MAX_MESSAGES` (50),
+  `AGENT_MERGE_FORWARD_MAX_ITEM_CHARS` (2000),
+  `AGENT_MERGE_FORWARD_MAX_TOTAL_CHARS` (12000). The FINAL output string —
+  truncation footer included — never exceeds `MAX_TOTAL_CHARS` on any branch.
+  An ancestor guard terminates cyclic `upper_message_id` references, all API
+  calls share one finite total deadline (`AGENT_MERGE_FORWARD_TIMEOUT_MS`,
+  10000) with proper timer cleanup, and truncation is UTF-16-surrogate-safe
+  with an explicit `…[已截断]` footer.
+
 #### Bidirectional image channel
 
 - **Inbound**: the bridge parses `image` messages (`{ image_key }`) and `post`
@@ -735,6 +762,11 @@ Set `AGENT_WEBHOOK_FORMAT`:
 | `AGENT_MEDIA_UPLOAD_MAX_BYTES` | Max outbound upload size in bytes (default `10485760` = 10 MB). |
 | `AGENT_MEDIA_TTL_MS` / `MEDIA_TTL_MS` | Media cache TTL in ms (default `86400000` = 24h). |
 | `AGENT_MEDIA_MAX_FILES` / `MEDIA_MAX_FILES` | Max cached media files (default `200`). |
+| `AGENT_MERGE_FORWARD_MAX_DEPTH` | merge_forward nesting depth cap (default `3`). |
+| `AGENT_MERGE_FORWARD_MAX_MESSAGES` | Max expanded leaf messages (default `50`). |
+| `AGENT_MERGE_FORWARD_MAX_ITEM_CHARS` | Per-message char cap (default `2000`). |
+| `AGENT_MERGE_FORWARD_MAX_TOTAL_CHARS` | Whole transcript char cap — the final delivered string, footer included, never exceeds it (default `12000`). |
+| `AGENT_MERGE_FORWARD_TIMEOUT_MS` | Total deadline shared by all expansion API calls (default `10000`). |
 | `AGENT_ENV_FILE` | Explicit env file path (legacy `FEISHU_BRIDGE_ENV_FILE` / `FEISHU_ENV_FILE` accepted). |
 | `LOG_LEVEL` | `debug` \| `info` \| `warn` \| `error` \| `silent`. |
 
@@ -771,6 +803,7 @@ agent-lark-ui/
 │   ├── bridge.mjs                # WSClient wiring + inbound handler
 │   ├── config.mjs                # .env parsing + validation
 │   ├── messages.mjs / dedupe.mjs / logger.mjs / sdk.mjs
+│   ├── merge-forward.mjs          # merge_forward transcript expansion (UX-003)
 │   ├── adapters/
 │   │   ├── webhook.mjs           # generic webhook transport + registry
 │   │   └── orca-inbound.mjs      # optional pick-field adapter

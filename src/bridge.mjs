@@ -20,12 +20,27 @@ import { createOutboxStore } from './outbox-store.mjs';
 import { scrubConfiguredSecrets } from './hitl-store.mjs';
 import { downloadMessageImage } from './media.mjs';
 import { extractMessageText, hasBotMention } from './messages.mjs';
+import {
+  expandMergeForward,
+  DEFAULT_MERGE_FORWARD_MAX_DEPTH,
+  DEFAULT_MERGE_FORWARD_MAX_MESSAGES,
+  DEFAULT_MERGE_FORWARD_MAX_ITEM_CHARS,
+  DEFAULT_MERGE_FORWARD_MAX_TOTAL_CHARS,
+  DEFAULT_MERGE_FORWARD_TIMEOUT_MS,
+} from './merge-forward.mjs';
 import { addMessageReaction } from './reactions.mjs';
 import {
   buildIncomingMessagePayload,
   forwardWebhook,
 } from './adapters/webhook.mjs';
 import { toSdkLoggerLevel } from './sdk.mjs';
+
+/** Service secrets that must never appear in an expansion failure reason. */
+function mergeForwardSecrets(config) {
+  return [config.webhookUrl, config.appSecret, config.appId].filter(
+    (value) => typeof value === 'string' && value.length > 0,
+  );
+}
 
 export function dedupeKeysForEvent(data) {
   const keys = [];
@@ -51,6 +66,7 @@ export function dedupeKeysForEvent(data) {
  * @param {null | ((args: {messageId: string, emoji: string}) => Promise<unknown>)} [params.ackReaction]
  * @param {object} [params.client] Feishu SDK client used for image downloads
  * @param {null | ((args: {messageId: string, imageKey: string}) => Promise<object>)} [params.downloadImage]
+ * @param {null | ((messageId: string) => Promise<unknown>)} [params.getMessage] Feishu im.message.get wrapper for merge_forward expansion
  * @param {() => string} [params.now]
  * @param {(ms: number) => Promise<void> | void} [params.sleep] injectable webhook retry delay
  */
@@ -62,6 +78,7 @@ export function createIncomingHandler({
   ackReaction = null,
   client = null,
   downloadImage = null,
+  getMessage = null,
   now = () => new Date().toISOString(),
   sleep,
 }) {
@@ -151,6 +168,39 @@ export function createIncomingHandler({
         message_type: extracted.messageType,
         message_id: message.message_id,
       });
+    }
+
+    // UX-003: merge_forward auto-expansion. Runs ONLY after every inbound
+    // security gate above (sender allowlist, chat allowlist, group mention
+    // requirement, dedup) has passed — im.message.get is never called for
+    // unauthorized or duplicate events. Fail-graceful: any expansion failure
+    // degrades to a clear fallback string so the webhook still delivers.
+    if (extracted.messageType === 'merge_forward') {
+      const expansion = await expandMergeForward({
+        message,
+        getMessage:
+          typeof getMessage === 'function'
+            ? getMessage
+            : (messageId) => client.im.message.get({ path: { message_id: messageId } }),
+        maxDepth: config.mergeForwardMaxDepth ?? DEFAULT_MERGE_FORWARD_MAX_DEPTH,
+        maxMessages: config.mergeForwardMaxMessages ?? DEFAULT_MERGE_FORWARD_MAX_MESSAGES,
+        maxItemChars: config.mergeForwardMaxItemChars ?? DEFAULT_MERGE_FORWARD_MAX_ITEM_CHARS,
+        maxTotalChars: config.mergeForwardMaxTotalChars ?? DEFAULT_MERGE_FORWARD_MAX_TOTAL_CHARS,
+        timeoutMs: config.mergeForwardTimeoutMs ?? DEFAULT_MERGE_FORWARD_TIMEOUT_MS,
+        // Configured service secrets are scrubbed from API failure reasons so
+        // a credential-bearing SDK error can never reach the webhook payload.
+        redact: (text) =>
+          scrubConfiguredSecrets(text, mergeForwardSecrets(config)),
+      });
+      if (expansion.ok) {
+        text = expansion.text;
+      } else {
+        text = expansion.text; // fallback string; keeps delivery reliable
+        logger.warn('merge_forward expansion failed; forwarding fallback transcript', {
+          message_id: message.message_id,
+          reason: expansion.text,
+        });
+      }
     }
 
     // Media download happens only after every access-control gate (allowlists,

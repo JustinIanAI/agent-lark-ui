@@ -472,6 +472,34 @@ export function loadConfig({
     'AGENT_MEDIA_MAX_FILES (or MEDIA_MAX_FILES)',
   );
 
+  // --- UX-003: merge_forward auto-expansion bounds -------------------------
+  // All four bounds fail closed to the documented safe defaults.
+  const mergeForwardMaxDepth = parsePositiveInt(
+    getAny(['AGENT_MERGE_FORWARD_MAX_DEPTH']),
+    3,
+    'AGENT_MERGE_FORWARD_MAX_DEPTH',
+  );
+  const mergeForwardMaxMessages = parsePositiveInt(
+    getAny(['AGENT_MERGE_FORWARD_MAX_MESSAGES']),
+    50,
+    'AGENT_MERGE_FORWARD_MAX_MESSAGES',
+  );
+  const mergeForwardMaxItemChars = parsePositiveInt(
+    getAny(['AGENT_MERGE_FORWARD_MAX_ITEM_CHARS']),
+    2000,
+    'AGENT_MERGE_FORWARD_MAX_ITEM_CHARS',
+  );
+  const mergeForwardMaxTotalChars = parsePositiveInt(
+    getAny(['AGENT_MERGE_FORWARD_MAX_TOTAL_CHARS']),
+    12_000,
+    'AGENT_MERGE_FORWARD_MAX_TOTAL_CHARS',
+  );
+  const mergeForwardTimeoutMs = parsePositiveInt(
+    getAny(['AGENT_MERGE_FORWARD_TIMEOUT_MS']),
+    10_000,
+    'AGENT_MERGE_FORWARD_TIMEOUT_MS',
+  );
+
   return Object.freeze({
     appId,
     appSecret,
@@ -497,6 +525,11 @@ export function loadConfig({
     mediaUploadMaxBytes,
     mediaTtlMs,
     mediaMaxFiles,
+    mergeForwardMaxDepth,
+    mergeForwardMaxMessages,
+    mergeForwardMaxItemChars,
+    mergeForwardMaxTotalChars,
+    mergeForwardTimeoutMs,
     outboxPath,
     auditPath,
     feedDedupPath,
@@ -530,5 +563,10 @@ export function describeConfig(config) {
     outbox_store: config.outboxPath ?? '(disabled)',
     audit_log: config.auditPath ?? '(disabled)',
     feed_dedup: config.feedDedupPath ?? '(disabled)',
+    merge_forward_depth: config.mergeForwardMaxDepth ?? null,
+    merge_forward_max_messages: config.mergeForwardMaxMessages ?? null,
+    merge_forward_max_item_chars: config.mergeForwardMaxItemChars ?? null,
+    merge_forward_max_total_chars: config.mergeForwardMaxTotalChars ?? null,
+    merge_forward_timeout_ms: config.mergeForwardTimeoutMs ?? null,
   };
 }

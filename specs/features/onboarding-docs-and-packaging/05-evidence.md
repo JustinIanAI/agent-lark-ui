@@ -343,3 +343,23 @@ tests first in `test/user-docs-onboarding-guard.test.mjs` (5 new tests, suite
 
 Slice A gate re-verification after Round 1 fixes is recorded below (final
 committed tree).
+
+### 12.1 Round 1 gate re-verification
+
+| # | Gate | Output |
+| --- | --- | --- |
+| R1-1 | `git diff --name-only origin/main...HEAD` | same 10 allowed paths (no new paths) |
+| R1-2 | `shasum -a 256 specs/features/onboarding-docs-and-packaging/04-contract.md` | `3629621f277ebaaf5da1419cc36b4793cd71cf866939f738ade3bbdc390f4844` (unchanged) |
+| R1-3 | `npm run check:docs-onboarding` | exit 0, `docs-onboarding-guard: OK` |
+| R1-4 | `TZ=UTC npm test` | `tests 1341` / `pass 1341` / `fail 0` / `duration_ms 37896.268459` (baseline 1294 + 47 guard tests) |
+| R1-5 | `TZ=Asia/Shanghai npm test` | `tests 1341` / `pass 1341` / `fail 0` / `duration_ms 37448.698375` |
+| R1-6 | `npm run check:leaks` | `check:leaks passed: 228 files scanned, 228 tracked, 0 findings` |
+| R1-7 | `npm pack --dry-run --json` | `version 0.9.1`, `entries 100`, `.env.example` present (`true`), `specs/` entries `0`, `docs/` entries `14` |
+| R1-8 | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged) |
+| R1-9 | `node --test test/reply-card-consistency.test.mjs test/security-external-template.test.mjs` | `tests 84` / `pass 84` / `fail 0` |
+| R1-10 | P1 isolated replay from `/tmp` via PATH `agent-lark-send` | exit 0, `{"ok":true,"dry_run":true,"request_id":"req_onboarding_demo_001","card_schema":"2.0","has_card":true}` |
+
+TDD record: the 5 new Round 1 tests (symlink containment, config row
+sentence+fence, same-line R4 independence, `./examples` forms, onboarding
+dry-run replay) were RED before the fixes (47 tests, 42 pass, 5 fail) and
+GREEN after (47 tests, 47 pass, 0 fail).

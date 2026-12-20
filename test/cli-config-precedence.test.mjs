@@ -475,8 +475,8 @@ test('createMcpServer loads credentials from the envFile given through the MCP C
   assert.equal(JSON.stringify(response).includes('env-file-secret-sentinel'), false);
   assert.equal(fs.existsSync(`${storePath}.d`), true);
 
-  // The MCP tools list is untouched in B1.
-  assert.equal(MCP_TOOLS.length, 10);
+  // The MCP tools list stays 10 through B1; B2 adds wait_for_decision (11).
+  assert.equal(MCP_TOOLS.length, 11);
 });
 
 // ── S1-T3: unified AGENT_HITL_STORE resolution ─────────────────────────────

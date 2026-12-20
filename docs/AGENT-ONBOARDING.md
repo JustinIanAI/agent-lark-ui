@@ -15,7 +15,7 @@ installation is planned for `v1.0.0`.
 
 Copy the block below to your agent as-is:
 
-```text
+````text
 Set up agent-lark-ui for me.
 
 1. Install it from the tag tarball
@@ -34,12 +34,22 @@ Set up agent-lark-ui for me.
    command output. Do not put FEISHU_CHAT_ID in the env file as a runtime
    default: the runtime does not read FEISHU_CHAT_ID; pass it as --chat-id on
    the CLI (or chat_id on the MCP tool).
-4. First run a non-destructive dry-run preview with agent-lark-send
-   (--dry-run --json) or with the agent-lark-mcp tool send_decision_card using
-   dry_run: true. Send nothing to Feishu yet.
-5. Show me the exact live command with the chat id and message id visible and
-   the secret redacted, then wait for my explicit confirmation before running
-   it without --dry-run.
+4. First run a non-destructive dry-run preview from any working directory
+   with agent-lark-send and this self-contained request on stdin:
+
+   ```sh
+   agent-lark-send --request - --dry-run --json <<'JSON'
+   {"request_id":"req_onboarding_demo_001","source_bot":"assistant","goal_id":"goal_onboarding","item_id":1,"kind":"single_choice","title":"Onboarding dry-run check","summary":"Pick one option.","urgency":"normal","options":[{"id":"a","label":"Option A","style":"primary"},{"id":"b","label":"Option B","style":"default"}]}
+   JSON
+   ```
+
+   Or call the agent-lark-mcp tool send_decision_card with dry_run: true and
+   the same request object. Send nothing to Feishu yet. The dry-run JSON
+   reports request_id req_onboarding_demo_001.
+5. Show me the exact live command with the chat id and the request id
+   (req_onboarding_demo_001) visible, reusing the same request and heredoc
+   without --dry-run, with the secret redacted, then wait for my explicit
+   confirmation before running it.
 6. Report the installed version, the dry-run result, and these v0.9.1
    limitations: local card-click completion needs agent-lark-bridge with a
    reachable AGENT_WEBHOOK_URL; there is no wait_for_decision MCP tool yet;
@@ -47,7 +57,7 @@ Set up agent-lark-ui for me.
    open.feishu.cn); and FEISHU_CHAT_ID is not read as an env default.
 
 Never echo FEISHU_APP_SECRET. Stop and ask me if anything is unclear.
-```
+````
 
 ## For Agent
 
@@ -72,14 +82,32 @@ Follow these steps in order:
    bridge and `agent-lark-mcp` do not accept `--env-file`). Never echo the
    secret or print file contents; when reading configuration back, report
    only key names and `set`/`unset`.
-5. **Validate with a dry run first.** Run `agent-lark-send --dry-run --json`
-   (CLI) or call `send_decision_card` through `agent-lark-mcp` with
-   `dry_run: true`. Show the JSON result. Both are non-destructive and send
-   nothing to Feishu.
-6. **Ask for explicit confirmation.** Show the exact live command with
-   `--chat-id` (CLI) or `chat_id` (MCP tool) visible and the secret redacted.
-   Wait for explicit confirmation before running the command without
-   `--dry-run`.
+5. **Validate with a dry run first.** From any working directory, run the
+   self-contained request on stdin:
+
+   ```sh
+   agent-lark-send --request - --dry-run --json <<'JSON'
+   {"request_id":"req_onboarding_demo_001","source_bot":"assistant","goal_id":"goal_onboarding","item_id":1,"kind":"single_choice","title":"Onboarding dry-run check","summary":"Pick one option.","urgency":"normal","options":[{"id":"a","label":"Option A","style":"primary"},{"id":"b","label":"Option B","style":"default"}]}
+   JSON
+   ```
+
+   Or call `send_decision_card` through `agent-lark-mcp` with `dry_run: true`
+   and the same JSON object. Show the JSON result (it includes `dry_run: true`
+   and `request_id: "req_onboarding_demo_001"`). Both are non-destructive and
+   send nothing to Feishu.
+6. **Ask for explicit confirmation.** Show the exact live command reusing the
+   same request heredoc without `--dry-run`, with `--chat-id` (CLI) or
+   `chat_id` (MCP tool) and the request id visible and the secret redacted:
+
+   ```sh
+   AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-send --request - --chat-id oc_example_chat_001 --json <<'JSON'
+   {"request_id":"req_onboarding_demo_001","source_bot":"assistant","goal_id":"goal_onboarding","item_id":1,"kind":"single_choice","title":"Onboarding dry-run check","summary":"Pick one option.","urgency":"normal","options":[{"id":"a","label":"Option A","style":"primary"},{"id":"b","label":"Option B","style":"default"}]}
+   JSON
+   ```
+
+   Replace the example `--chat-id` with the human-supplied `FEISHU_CHAT_ID`
+   and keep the request id `req_onboarding_demo_001`. Wait for explicit
+   confirmation before running the command without `--dry-run`.
 7. **Register MCP only if requested.** Configure `agent-lark-mcp` in the
    client with `AGENT_ENV_FILE` in the env block, following
    [`INTEGRATIONS.md`](INTEGRATIONS.md).

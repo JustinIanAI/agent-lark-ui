@@ -29,15 +29,22 @@ path and credential below is a placeholder.
 The canonical MCP launch command is the installed bin or:
 
 ```sh
-npx --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz agent-lark-mcp
+npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz -- agent-lark-mcp
 ```
+
+On Node.js 26+, `npx` itself runs under Node and scans its own options; keep
+the `--` separator before the bin name (as shown) so any `--env-file` in
+`args` reaches `agent-lark-mcp` instead of Node's `npx` launcher. A global or
+local install avoids this entirely, and `AGENT_ENV_FILE` in the client `env`
+block needs no `--env-file` on argv.
 
 `agent-lark-mcp` is a stdio JSON-RPC 2.0 server: newline-delimited messages
 on stdin and stdout. On argv it accepts only `--version`/`-v`,
 `--help`/`-h` and `--env-file <path>` (plus `--env-file=<path>`). All other
 configuration is injected by the client through its `env` map (`--env` for
 `codex mcp add`, `-e` for `claude mcp add`, or the JSON/TOML `env` block), or
-by adding `--env-file /absolute/path/to/agent-lark-ui.env` to its `args`.
+by adding `--env-file /absolute/path/to/agent-lark-ui.env` to its `args`
+(after `-- agent-lark-mcp`).
 
 Env files resolve in one unified order for every entrypoint: explicit
 `--env-file` → `AGENT_ENV_FILE` → `FEISHU_ENV_FILE` → legacy
@@ -74,7 +81,7 @@ Register the server with the CLI:
 ```sh
 codex mcp add agent-lark-ui \
   --env AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env \
-  -- npx --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz agent-lark-mcp
+  -- npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz -- agent-lark-mcp
 ```
 
 Or edit `~/.codex/config.toml` directly:
@@ -82,7 +89,7 @@ Or edit `~/.codex/config.toml` directly:
 ```toml
 [mcp_servers.agent-lark-ui]
 command = "npx"
-args = ["--package", "https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz", "agent-lark-mcp"]
+args = ["--yes", "--package", "https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz", "--", "agent-lark-mcp"]
 env = { AGENT_ENV_FILE = "/absolute/path/to/agent-lark-ui.env" }
 ```
 
@@ -99,7 +106,7 @@ Register the server with the CLI:
 ```sh
 claude mcp add --transport stdio agent-lark-ui \
   -e AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env \
-  -- npx --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz agent-lark-mcp
+  -- npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz -- agent-lark-mcp
 ```
 
 Or commit a project-local `.mcp.json`:
@@ -110,8 +117,10 @@ Or commit a project-local `.mcp.json`:
     "agent-lark-ui": {
       "command": "npx",
       "args": [
+        "--yes",
         "--package",
         "https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz",
+        "--",
         "agent-lark-mcp"
       ],
       "env": {
@@ -137,8 +146,10 @@ Add the same `mcpServers` entry to `~/.cursor/mcp.json`:
     "agent-lark-ui": {
       "command": "npx",
       "args": [
+        "--yes",
         "--package",
         "https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz",
+        "--",
         "agent-lark-mcp"
       ],
       "env": {
@@ -230,3 +241,7 @@ environment variables and `ExecStart` equivalent.
 - **`node` not found on `PATH`** — install Node.js >= 22 and make sure `node`,
   `npx` and the installed bins are on the `PATH` of the process supervisor or
   MCP client.
+- **`npx` on Node.js 26+ intercepts `--env-file`** — keep `--` between the
+  package spec and the bin name (as in the commands above, for example
+  `npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz -- agent-lark-mcp --env-file /absolute/path/to/agent-lark-ui.env`),
+  or use the installed bin / `AGENT_ENV_FILE` instead.

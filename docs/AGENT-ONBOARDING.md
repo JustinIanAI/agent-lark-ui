@@ -70,7 +70,7 @@ Follow these steps in order:
 
 1. **Confirm the install mode.** Check whether `agent-lark-send` is already on
    `PATH` (global install); otherwise use
-   `npx --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz agent-lark-send`.
+   `npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz -- agent-lark-send` (keep `--` before the bin on Node.js 26+ so `--env-file` reaches the bin).
    Record the installed version (`package.json#version`).
 2. **Collect exactly three values.** Ask only for `FEISHU_APP_ID`,
    `FEISHU_APP_SECRET` and `FEISHU_CHAT_ID`. Never request app tokens,

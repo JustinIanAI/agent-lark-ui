@@ -77,7 +77,7 @@ tag-tarball paths below:
 1. **One-off run with `npx`** (no global install):
 
    ```sh
-   npx --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz agent-lark-send --help
+   npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz -- agent-lark-send --help
    ```
 
 2. **Global install from the tag tarball**:
@@ -94,6 +94,13 @@ tag-tarball paths below:
    ```
 
 4. **Registry install is planned for `v1.0.0`** — the package is not yet published on the npm registry, so `npm install -g agent-lark-ui` will only work after `v1.0.0` is published.
+
+On Node.js 26+, `npx` itself runs under Node and can intercept `--env-file`
+before the package bin starts. Keep `--` between the package spec and the bin
+name as shown above, or use a global/local install or
+`AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` instead. For example,
+`npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz -- agent-lark-ui doctor --env-file /absolute/path/to/agent-lark-ui.env`
+delivers `--env-file` to `agent-lark-ui`, not to the `npx` launcher.
 
 Upgrade by reinstalling a newer tag tarball and restarting long-running
 processes; uninstall with `npm uninstall -g agent-lark-ui`. See

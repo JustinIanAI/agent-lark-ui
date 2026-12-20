@@ -1,9 +1,9 @@
 # Quickstart
 
 This guide takes you from a clean machine to a first live Card 2.0 and a
-running bridge. Every command uses installed bin names or `npx --package`;
-input is self-contained (stdin heredocs) or resolved from the installed
-package root.
+running bridge. Every command uses installed bin names or
+`npx --yes --package <tarball> -- <bin>`; input is self-contained (stdin
+heredocs) or resolved from the installed package root.
 
 ## Prerequisites
 
@@ -25,7 +25,7 @@ three pre-`v1.0.0` paths:
 1. **One-off run with `npx`** (no global install):
 
    ```sh
-   npx --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz agent-lark-send --help
+   npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz -- agent-lark-send --help
    ```
 
 2. **Global install from the tag tarball**:
@@ -42,6 +42,11 @@ three pre-`v1.0.0` paths:
    ```
 
 4. **Registry install is planned for `v1.0.0`** — the package is not yet published on the npm registry, so `npm install -g agent-lark-ui` will only work after `v1.0.0` is published.
+
+On Node.js 26+, `npx` itself runs under Node and can intercept `--env-file`
+before the package bin starts. Keep `--` between the package spec and the bin
+name as shown above, or use a global/local install or
+`AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` instead.
 
 Every installed bin accepts `--version`/`-v` (alone) and `--help`/`-h`
 (for example `agent-lark-send --help`). The unified `agent-lark-ui` bin wraps
@@ -196,7 +201,7 @@ Pass the file explicitly:
 
 `--dry-run` sends nothing to Feishu and needs no network or credentials. All
 of these commands run from any working directory for a global install (or via
-`npx --package <tarball> <bin>`):
+`npx --yes --package <tarball> -- <bin>`):
 
 ```sh
 agent-lark-send --request - --dry-run --json <<'JSON'
@@ -302,6 +307,11 @@ equivalent; the bridge also accepts `--version`/`-v` and `--help`/`-h`.
 - **`Env file not found`** — the explicit `--env-file` path does not exist.
   Create `/absolute/path/to/agent-lark-ui.env` with `chmod 600` or point
   `AGENT_ENV_FILE` at the right file.
+- **`npx` on Node.js 26+ intercepts `--env-file`** — `npx` itself is a
+  Node.js CLI, so keep `--` between the package spec and the bin name (for
+  example `npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz -- agent-lark-ui doctor --env-file /absolute/path/to/agent-lark-ui.env`).
+  Otherwise use a global/local install or set
+  `AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` and omit `--env-file`.
 - **Config missing credentials** — neither `LARK_APP_ID`/`FEISHU_APP_ID` nor
   the `LARK_APP_SECRET`/`FEISHU_APP_SECRET` pair is set. Run
   `agent-lark-ui doctor` to see which key is missing; set `AGENT_ENV_FILE`,

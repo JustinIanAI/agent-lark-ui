@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -58,16 +58,6 @@ function directEnv(extra = {}) {
     HOME: process.env.HOME ?? '',
     ...extra,
   };
-}
-
-function runBinDirect(name, args, { cwd = ROOT, input = '', timeout = 10_000, env = {} } = {}) {
-  return spawnSync(path.join(BIN_DIR, name), args, {
-    cwd,
-    encoding: 'utf8',
-    env: directEnv(env),
-    input,
-    timeout,
-  });
 }
 
 function execBinDirect(name, args, { cwd = ROOT, input = '', timeout = 10_000, env = {} } = {}) {
@@ -393,39 +383,38 @@ test('P0-1: every --env-file bin reaches application ConfigError exit 2 for a mi
       'base64',
     ),
   );
-  const uiMissing = await runUi(['doctor', '--env-file', missing, '--json'], {
-    env: {},
-    cwd: dir,
-  });
-  assert.equal(uiMissing.code, 2);
-  assert.equal(uiMissing.stdout, '');
-  assert.match(uiMissing.stderr, /Env file not found/);
-  assert.equal(uiMissing.stderr.trim().split('\n').length, 1);
-
+  // Application-level error behavior for all seven bins is exercised in-process;
+  // the OS shebang/direct-exec boundary is covered by the two real-bin spawns in
+  // the P0-1 local-bin/preload test above.
   const cases = [
-    ['agent-lark-send.mjs', ['--status', 'req_x', '--env-file', missing, '--json']],
+    ['agent-lark-ui', (args, io) => runAgentLarkUi(args, io), ['doctor', '--env-file', missing, '--json']],
+    ['agent-lark-send', (args, io) => sendMain(args, io), ['--status', 'req_x', '--env-file', missing, '--json']],
     [
-      'agent-lark-reply.mjs',
+      'agent-lark-reply',
+      (args, io) => replyMain(args, io),
       ['--text', 'hi', '--chat-id', 'oc_test_chat', '--dry-run', '--env-file', missing, '--json'],
     ],
-    ['agent-lark-bridge.mjs', ['--env-file', missing]],
+    ['agent-lark-bridge', (args, io) => runBridgeCli(args, io), ['--env-file', missing]],
     [
-      'agent-lark-image.mjs',
+      'agent-lark-image',
+      (args, io) => imageMain(args, io),
       ['--image', imageFile, '--chat-id', 'oc_test_chat', '--dry-run', '--env-file', missing, '--json'],
     ],
     [
-      'agent-lark-table.mjs',
+      'agent-lark-table',
+      (args, io) => tableMain(args, io),
       ['--table', tableFile, '--dry-run', '--env-file', missing, '--json'],
     ],
-    ['agent-lark-mcp.mjs', ['--env-file', missing]],
+    ['agent-lark-mcp', (args, io) => handleMcpCli(args, io), ['--env-file', missing]],
   ];
-  for (const [name, args] of cases) {
-    const result = runBinDirect(name, args, { cwd: dir, input: '', timeout: 10_000 });
-    assert.equal(result.status, 2, `${name}: ${result.stderr}`);
-    assert.equal(result.signal, null, name);
-    assert.equal(result.stdout, '', name);
-    assert.match(result.stderr, /Env file not found/, name);
-    assert.equal(result.stderr.trim().split('\n').length, 1, name);
+  for (const [name, run, args] of cases) {
+    const stdout = makeStream();
+    const stderr = makeStream();
+    const code = await run(args, { stdout, stderr, env: {}, cwd: dir });
+    assert.equal(code, 2, `${name}: ${stderr.text}`);
+    assert.equal(stdout.text, '', name);
+    assert.match(stderr.text, /Env file not found/, name);
+    assert.equal(stderr.text.trim().split('\n').length, 1, name);
   }
 });
 

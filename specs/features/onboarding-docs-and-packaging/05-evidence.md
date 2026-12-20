@@ -303,3 +303,43 @@ Additional Slice A checks:
   working directory and each exited 0 with `ok: true`, writing no files to
   the working directory.
 - No file outside the worktree was written; no merge; no version bump.
+
+## 12. Codex Round 1 review closure (PR #30, comment 7885498896)
+
+Round 1 reviewed head `efb4c0b07ec9804abc2aa0b161edbe4e23466673`
+(`REQUEST_CHANGES`, P0: 0, P1: 1, P2: 5). All findings were closed via RED
+tests first in `test/user-docs-onboarding-guard.test.mjs` (5 new tests, suite
+47/47) followed by the minimal fixes inside the 10 Path Scope:
+
+- **P1-1** (`docs/AGENT-ONBOARDING.md`): both `## For Human` and `## For Agent`
+  now give a complete self-contained request heredoc for
+  `agent-lark-send --request - --dry-run --json`, the confirmed live
+  command reuses the same `--request -` heredoc without `--dry-run` and
+  adds `--chat-id`, and the pre-send preview names the `request id`
+  (`req_onboarding_demo_001`) instead of a not-yet-existing message id.
+  Replay from an isolated temporary directory outside the repository using
+  the documented heredoc exited 0 with
+  `{"ok":true,"dry_run":true,"request_id":"req_onboarding_demo_001","card_schema":"2.0","has_card":true}`.
+- **P2-1** (`scripts/user-docs-onboarding-guard.mjs` `readRootFile`): `root` is
+  canonicalized with `realpathSync`, each target is canonicalized and must
+  stay inside the canonical root and be a regular file (`statSync().isFile()`)
+  before any read. Out-of-root symlinked permission JSON (malformed and valid
+  targets) and an out-of-root symlinked `package.json` now yield
+  `R1_FILE_MISSING` / `R5_PACKAGING` without reading external content.
+- **P2-2** (`R2_CONFIG_TABLE`): the Configuration section is parsed into
+  unfenced lines (backtick/tilde code fences skipped), and only a complete
+  pipe-delimited row whose first cell is exactly `` `AGENT_LARK_DEFAULT_TITLE` ``
+  and whose second cell contains `通知` is accepted. Both the non-row sentence
+  probe (`not a table row | ...`) and the fenced code-block row probe now yield
+  `R2_CONFIG_TABLE`.
+- **P2-3** (`scanHygiene`): home paths and non-path forbidden markers are
+  collected as match spans; `R4_HOME_PATH` reports the home path token, and
+  `R4_FORBIDDEN` is suppressed only for forbidden matches overlapping that
+  same home path token. Independent markers elsewhere on the same line report
+  both rules, and secret scanning is no longer skipped on a home-path line.
+- **P2-4** (`R3_SAMPLE_PATH`): the pattern accepts an optional `./` after
+  `--request`/`--table` in whitespace, `=`, and quoted forms, so
+  `./examples/...` paths yield `R3_SAMPLE_PATH`.
+
+Slice A gate re-verification after Round 1 fixes is recorded below (final
+committed tree).

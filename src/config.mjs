@@ -102,12 +102,16 @@ export function parseEnvFile(contents) {
 /**
  * Resolve which env file to load.
  *
- * Priority:
+ * Unified priority:
  *   1. Explicit `--env-file` / `envFile` argument (must exist)
  *   2. `AGENT_ENV_FILE`
- *   3. `FEISHU_BRIDGE_ENV_FILE`
- *   4. `FEISHU_ENV_FILE`
- *   5. `<package>/.env`
+ *   3. `FEISHU_ENV_FILE`
+ *   4. legacy `FEISHU_BRIDGE_ENV_FILE`
+ *   5. `<cwd>/.env`
+ *   6. legacy `<package>/.env`
+ *
+ * Empty/whitespace env-var candidates and candidates that do not exist on
+ * disk are skipped; only an explicit path must exist.
  *
  * @returns {string|null} absolute path, or null when no optional file exists
  */
@@ -115,6 +119,7 @@ export function resolveEnvFilePath({
   explicitPath,
   env = process.env,
   packageRoot = PACKAGE_ROOT,
+  cwd = process.cwd(),
   existsSync = fs.existsSync,
 } = {}) {
   if (explicitPath !== undefined && explicitPath !== null && explicitPath !== '') {
@@ -127,8 +132,9 @@ export function resolveEnvFilePath({
 
   const candidates = [
     env.AGENT_ENV_FILE,
-    env.FEISHU_BRIDGE_ENV_FILE,
     env.FEISHU_ENV_FILE,
+    env.FEISHU_BRIDGE_ENV_FILE,
+    path.join(cwd ?? process.cwd(), '.env'),
     path.join(packageRoot, '.env'),
   ].filter((candidate) => typeof candidate === 'string' && candidate.trim() !== '');
 
@@ -320,6 +326,7 @@ function resolveWebhookMaxRetries(env, fileContents) {
  * @param {Record<string, string|undefined>} [options.env]
  * @param {string} [options.envFile] explicit env file path
  * @param {string} [options.packageRoot]
+ * @param {string} [options.cwd] working directory for `<cwd>/.env` discovery
  * @param {boolean} [options.requireWebhook] false for the outbound CLI tools
  * @param {typeof fs.existsSync} [options.existsSync]
  * @param {(p: string, enc: string) => string} [options.readFileSync]
@@ -329,6 +336,7 @@ export function loadConfig({
   env = process.env,
   envFile,
   packageRoot = PACKAGE_ROOT,
+  cwd = process.cwd(),
   requireWebhook = true,
   existsSync = fs.existsSync,
   readFileSync = fs.readFileSync,
@@ -337,6 +345,7 @@ export function loadConfig({
     explicitPath: envFile,
     env,
     packageRoot,
+    cwd,
     existsSync,
   });
 

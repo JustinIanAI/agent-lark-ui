@@ -60,18 +60,35 @@ export async function handleMcpCli(argv = [], io = {}) {
     return 0;
   }
 
-  if (argv[0] === '--version' || argv[0] === '-v') {
-    return usageError(stderr, `${argv[0]} must be used alone`);
-  }
-
   if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
     stdout.write(usageText());
     return 0;
   }
 
-  if (argv[0] === '--help' || argv[0] === '-h') {
-    return usageError(stderr, `${argv[0]} must be used alone`);
+  let envFile;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === '--env-file') {
+      if (envFile !== undefined) return usageError(stderr, 'duplicate --env-file');
+      const value = argv[index + 1];
+      if (value === undefined || value === '' || value.startsWith('--')) {
+        return usageError(stderr, '--env-file requires a value');
+      }
+      envFile = value;
+      index += 1;
+    } else if (arg.startsWith('--env-file=')) {
+      if (envFile !== undefined) return usageError(stderr, 'duplicate --env-file');
+      const value = arg.slice('--env-file='.length);
+      if (value === '') return usageError(stderr, '--env-file requires a value');
+      envFile = value;
+    } else if (arg === '--version' || arg === '-v' || arg === '--help' || arg === '-h') {
+      return usageError(stderr, `${arg} must be used alone`);
+    } else if (arg.startsWith('-')) {
+      return usageError(stderr, `Unknown option: ${arg}`);
+    } else {
+      return usageError(stderr, `Unknown argument: ${arg}`);
+    }
   }
 
-  return usageError(stderr, `Unknown option: ${argv[0]}`);
+  return await runner({ ...runnerIo, envFile });
 }

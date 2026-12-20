@@ -6,7 +6,7 @@
 | Phase | Phase 0 — Spec Capsule only |
 | Branch | `feat/v1-wave2-cli-onboarding-local-hitl-spec` |
 | Base Commit | `e448d16ac10173f405f8d363e15381a0baa1e629` (`origin/main`, post-PR #30, `v0.9.1`) |
-| Contract SHA-256 | `382709986e17f2dfafc76e0e4448e529c01f66ee91e612ccc557c4c97f1d4838` |
+| Contract SHA-256 | `3812e1af41e8d9eba6a1afcdbf679c9d54644323f782f6f85a20e545a4a8f44e` (Owner Gate 1 amendment `gate1_amend_pr33_b2_scope_v1` / `approve_contract_amend_a` / `2026-12-20T23:26:38Z`; prior `382709986e17f2dfafc76e0e4448e529c01f66ee91e612ccc557c4c97f1d4838`) |
 | PR | Ready (non-draft) against `main` — URL in §8; **not merged** |
 | Date | 2026-12-20 |
 
@@ -177,6 +177,8 @@ Observed SHA-256:
 implementation slices; any change requires a contract revision and a new
 hash recorded here.
 
+**Owner Gate 1 amendment record (`gate1_amend_pr33_b2_scope_v1` / `approve_contract_amend_a` / `2026-12-20T23:26:38Z`).** Controlled hash amended from prior `382709986e17f2dfafc76e0e4448e529c01f66ee91e612ccc557c4c97f1d4838` to `3812e1af41e8d9eba6a1afcdbf679c9d54644323f782f6f85a20e545a4a8f44e` solely to add `test/cli-config-precedence.test.mjs` (2-line `MCP_TOOLS.length` 10->11 count/comment alignment only; zero production changes) to §5.3 in PR #33; see §15.4.
+
 ## 6. Final committed-tree gate outputs
 
 Executed on the committed feature branch tree (branch head at
@@ -191,7 +193,7 @@ does not alter any verified file):
 | V4 docs guard | `npm run check:docs-onboarding` | `> node scripts/user-docs-onboarding-guard.mjs` / `docs-onboarding-guard: OK` / exit `0` |
 | V5 leaks guard | `npm run check:leaks` | `check:leaks passed: 234 files scanned, 234 tracked, 0 findings` / exit `0` |
 | V6 packaging | `npm pack --dry-run --json` | exit `0`; `{"name":"agent-lark-ui","version":"0.9.1","filesCount":100,"specsFiles":0,"envExampleIncluded":true}` |
-| V7 contract hash | `shasum -a 256 specs/features/cli-onboarding-and-local-hitl/04-contract.md` | `382709986e17f2dfafc76e0e4448e529c01f66ee91e612ccc557c4c97f1d4838` |
+| V7 contract hash | `shasum -a 256 specs/features/cli-onboarding-and-local-hitl/04-contract.md` | prior `382709986e17f2dfafc76e0e4448e529c01f66ee91e612ccc557c4c97f1d4838` -> `3812e1af41e8d9eba6a1afcdbf679c9d54644323f782f6f85a20e545a4a8f44e` (Owner Gate 1 amendment `gate1_amend_pr33_b2_scope_v1` / `approve_contract_amend_a` / `2026-12-20T23:26:38Z`; Phase 0 baseline observed prior hash; see §15.4) |
 | V8 registry hash | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged from baseline) |
 | V9 PR state | `gh pr view 31 --repo JustinIanAI/agent-lark-ui --json ...` | `state OPEN`, `isDraft false` (Ready), `baseRefName main`, `headRefName feat/v1-wave2-cli-onboarding-local-hitl-spec`, `mergedAt null` (not merged), URL `https://github.com/JustinIanAI/agent-lark-ui/pull/31` |
 | V15 static/commit hygiene | `git status --short`; `git diff --shortstat e448d16...HEAD` | clean worktree; `6 files changed, 4293 insertions(+)`; vocabulary/marker scan over PR body and capsule files found no banned vocabulary or forbidden literals |
@@ -575,3 +577,48 @@ Executed on the committed feature branch tree at verified code head
 | B2-R1 V8 registry hash | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged) |
 | B2-R1 targeted suite | `node --test` on the 13 B2/related test files | exit `0`; `tests 314`, `suites 0`, `pass 314`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 13638.692708` |
 | B2-R1 PR state | `gh pr view 33 -R JustinIanAI/agent-lark-ui` | `state OPEN`, `isDraft false`, `baseRefName main`, `headRefName feat/cli-onboarding-slice-b2`, `mergedAt null`; final evidence-only `headRefOid` reported in worker completion message |
+
+### 15.4 Owner Gate 1 contract scope amendment (PR #33)
+
+- **Authority:** Formal Owner Gate 1 approval
+  `gate1_amend_pr33_b2_scope_v1` (choice `approve_contract_amend_a`,
+  `2026-12-20T23:26:38Z`) approved the minimal contract amendment resolving
+  the B1-added `test/cli-config-precedence.test.mjs` 2-line tool-count
+  alignment for 11-tool B2 (`P2-1`).
+- **Contract change (only `04-contract.md`):**
+  - §5.3 Slice B2 allowed write scope updated from 23 paths to **24 paths
+    (5 new, 18 existing edits, 1 evidence-only)**.
+  - Added existing edit path 23: `test/cli-config-precedence.test.mjs`
+    scoped to "2-line `MCP_TOOLS.length` 10->11 count/comment alignment only;
+    zero production changes"; renumbered evidence-only entry to 24.
+  - Added the concise Owner Gate 1 amendment note stating that
+    `04-contract.md` itself is amended solely for this approved 1-file
+    test-count alignment in PR #33; no other contract terms changed.
+  - No other reference to the B2 path count remained in `04-contract.md`.
+- **Controlled contract SHA-256:** prior
+  `382709986e17f2dfafc76e0e4448e529c01f66ee91e612ccc557c4c97f1d4838` ->
+  new `3812e1af41e8d9eba6a1afcdbf679c9d54644323f782f6f85a20e545a4a8f44e`.
+- **Verified amendment head:** `d51e7700400853ee162d0fc0d290f57b29119132`
+  (`docs(contract): add Owner-approved 2-line test-count path to B2 scope`;
+  1 file, +12/-3 `04-contract.md`). This §15.4 evidence update is
+  evidence-only and changes no code, doc, contract, package, or test content;
+  the final evidence-only branch HEAD is reported in the worker completion
+  message.
+- **Unchanged scope:** `test/cli-config-precedence.test.mjs` remains exactly
+  the 2-line diff against `origin/main` (comment +
+  `assert.equal(MCP_TOOLS.length, 11)`); no code, docs, tests, `bin/*`,
+  `package.json` (`0.9.1`), or `package-lock.json` changed in this
+  amendment; the original repository, live local services, and global
+  registry were untouched.
+
+| Gate | Command | Observed output |
+| --- | --- | --- |
+| Gate 1 V1 diff scope | `git diff --name-only origin/main...HEAD` | 25 paths: `.env.example`, `README.md`, `docs/AGENT-ONBOARDING.md`, `docs/INTEGRATIONS.md`, `docs/QUICKSTART.md`, `docs/protocol.md`, `skills/agent-lark-ui/SKILL.md`, `specs/features/cli-onboarding-and-local-hitl/04-contract.md` (Owner-approved amendment), `specs/features/cli-onboarding-and-local-hitl/05-evidence.md` (evidence-only), `src/bridge-cli.mjs`, `src/bridge.mjs`, `src/config.mjs`, `src/decision-send.mjs`, `src/hitl-callback.mjs`, `src/index.mjs`, `src/mcp-server.mjs`, `src/mcp-wait.mjs`, `src/sdk.mjs`, `test/bridge-local-hitl.test.mjs`, `test/cli-config-precedence.test.mjs` (2-line alignment only), `test/feishu-domain.test.mjs`, `test/local-hitl-loop.test.mjs`, `test/mcp-external-template.test.mjs`, `test/mcp-server.test.mjs`, `test/mcp-wait-for-decision.test.mjs`; forbidden-path diff empty (0 files); `package.json`/`package-lock.json` diff 0 |
+| Gate 1 V2 tests UTC | `TZ=UTC npm test` | exit `0`; `tests 1497`, `suites 0`, `pass 1497`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 36587.569584` |
+| Gate 1 V3 tests Asia/Shanghai | `TZ=Asia/Shanghai npm test` | exit `0`; `tests 1497`, `suites 0`, `pass 1497`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 36467.942625` |
+| Gate 1 V4 docs guard | `npm run check:docs-onboarding` | exit `0`; `docs-onboarding-guard: OK` |
+| Gate 1 V5 leaks guard | `npm run check:leaks` | exit `0`; `check:leaks passed: 251 files scanned, 251 tracked, 0 findings` |
+| Gate 1 V6 packaging | `npm pack --dry-run --json` | exit `0`; `{"name":"agent-lark-ui","version":"0.9.1","filesCount":109,"specsFiles":0,"envExampleIncluded":true,"uiBinIncluded":true,"mcpBinIncluded":true}` |
+| Gate 1 V7 contract hash | `shasum -a 256 specs/features/cli-onboarding-and-local-hitl/04-contract.md` | `3812e1af41e8d9eba6a1afcdbf679c9d54644323f782f6f85a20e545a4a8f44e` (matches amended controlled hash; prior `382709986e17f2dfafc76e0e4448e529c01f66ee91e612ccc557c4c97f1d4838`) |
+| Gate 1 V8 registry hash | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged from baseline) |
+| Gate 1 PR state | `gh pr view 33 -R JustinIanAI/agent-lark-ui` | PR #33 (`https://github.com/JustinIanAI/agent-lark-ui/pull/33`) remains `state OPEN`, `isDraft false` (Ready), `baseRefName main`, `headRefName feat/cli-onboarding-slice-b2`, `mergedAt null` (not merged); final evidence-only `headRefOid` reported in worker completion message |

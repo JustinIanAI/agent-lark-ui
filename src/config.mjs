@@ -147,6 +147,89 @@ export function resolveEnvFilePath({
 }
 
 /**
+ * Resolve env-file variables without requiring credentials.
+ *
+ * The env file is resolved through the unified order; file values are then
+ * overlaid with non-empty process environment values (process env wins).
+ * Never writes anything and never requires credentials.
+ *
+ * @param {object} [options]
+ * @returns {{ env_file: string|null, values: Record<string, string> }}
+ */
+export function resolveConfigValues({
+  env = process.env,
+  envFile,
+  packageRoot = PACKAGE_ROOT,
+  cwd = process.cwd(),
+  existsSync = fs.existsSync,
+  readFileSync = fs.readFileSync,
+} = {}) {
+  const resolvedEnvFile = resolveEnvFilePath({
+    explicitPath: envFile,
+    env,
+    packageRoot,
+    cwd,
+    existsSync,
+  });
+  let fileVars = {};
+  if (resolvedEnvFile) {
+    const contents = readFileSync(resolvedEnvFile, 'utf8');
+    fileVars = parseEnvFile(contents ?? '');
+  }
+  const values = { ...fileVars };
+  for (const [key, value] of Object.entries(env ?? {})) {
+    if (value !== undefined && value !== null && String(value).trim() !== '') {
+      values[key] = String(value);
+    }
+  }
+  return { env_file: resolvedEnvFile, values };
+}
+
+function selectHitlStorePath({ explicitPath, values, packageRoot, cwd }) {
+  const baseCwd = cwd ?? process.cwd();
+  if (typeof explicitPath === 'string' && explicitPath.trim() !== '') {
+    return path.resolve(baseCwd, explicitPath);
+  }
+  const fromEnv =
+    String(values?.AGENT_HITL_STORE ?? '').trim() ||
+    String(values?.FEISHU_HITL_STORE ?? '').trim();
+  if (fromEnv !== '') return path.resolve(baseCwd, fromEnv);
+  return path.resolve(path.join(packageRoot, '.runtime', 'hitl-requests.json'));
+}
+
+/**
+ * Resolve the shared HITL request store path (credential-free, read-only).
+ *
+ * Precedence: explicit path > AGENT_HITL_STORE > FEISHU_HITL_STORE >
+ * `<packageRoot>/.runtime/hitl-requests.json`. Process environment values win
+ * over env-file values. Never creates files or directories.
+ *
+ * @param {object} [options]
+ * @returns {string} absolute store path
+ */
+export function resolveHitlStorePath({
+  explicitPath,
+  env = process.env,
+  envFile,
+  packageRoot = PACKAGE_ROOT,
+  cwd = process.cwd(),
+  existsSync = fs.existsSync,
+  readFileSync = fs.readFileSync,
+} = {}) {
+  // Resolve/validate the env file even when an explicit store path wins, so a
+  // missing explicit `--env-file` still surfaces as a ConfigError.
+  const { values } = resolveConfigValues({
+    env,
+    envFile,
+    packageRoot,
+    cwd,
+    existsSync,
+    readFileSync,
+  });
+  return selectHitlStorePath({ explicitPath, values, packageRoot, cwd });
+}
+
+/**
  * Redact a URL to `origin/...` so webhook path/token never lands in logs.
  *
  * @param {string} raw
@@ -447,10 +530,12 @@ export function loadConfig({
 
   const webhookMaxRetries = resolveWebhookMaxRetries(env, fileContents);
 
-  const hitlStoreRaw = getAny(['AGENT_HITL_STORE', 'FEISHU_HITL_STORE']).trim();
-  const hitlStorePath = path.resolve(
-    hitlStoreRaw || path.join(packageRoot, '.runtime', 'hitl-requests.json'),
-  );
+  const hitlStorePath = selectHitlStorePath({
+    explicitPath: getAny(['AGENT_HITL_STORE', 'FEISHU_HITL_STORE']).trim() || undefined,
+    values: {},
+    packageRoot,
+    cwd,
+  });
 
   // Optional outbox/audit persistence (v0.8.0 Slice 1): strictly opt-in.
   // Unset keys mean null — zero new disk files are created anywhere.

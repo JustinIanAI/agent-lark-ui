@@ -7,8 +7,14 @@ import path from 'node:path';
 import {
   ConfigError,
   loadConfig,
+  resolveConfigValues,
   resolveEnvFilePath,
+  resolveHitlStorePath,
 } from '../src/config.mjs';
+import { main as sendMain } from '../src/decision-send.mjs';
+import { HitlRequestStore } from '../src/hitl-store.mjs';
+import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
+import { createOutboxStore } from '../src/outbox-store.mjs';
 import { runBridgeCli } from '../src/bridge-cli.mjs';
 import { handleMcpCli } from '../src/mcp-cli.mjs';
 import { MCP_TOOLS, createMcpServer } from '../src/mcp-server.mjs';
@@ -401,4 +407,457 @@ test('createMcpServer loads credentials from the envFile given through the MCP C
 
   // The MCP tools list is untouched in B1.
   assert.equal(MCP_TOOLS.length, 10);
+});
+
+// ── S1-T3: unified AGENT_HITL_STORE resolution ─────────────────────────────
+
+function captureIo() {
+  let out = '';
+  let err = '';
+  return {
+    stdout: { write: (chunk) => (out += chunk) },
+    stderr: { write: (chunk) => (err += chunk) },
+    get out() {
+      return out;
+    },
+    get err() {
+      return err;
+    },
+  };
+}
+
+function seedHitlStore(dir, name, id, { resolved = false } = {}) {
+  const filePath = path.join(dir, name);
+  const store = new HitlRequestStore({
+    filePath,
+    now: () => new Date('2026-12-20T00:00:00.000Z'),
+  });
+  store.register(
+    normalizeDecisionRequest({
+      request_id: id,
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Store resolution test',
+      summary: 'Verify unified store path resolution.',
+    }),
+    { message_id: `om_${id}`, chat_id: 'oc_store_chat' },
+  );
+  if (resolved) {
+    store.resolve(id, {
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      operator_id: 'ou_operator_1',
+      resolved_at: '2026-12-19T23:00:00.000Z',
+      event_id: 'evt_store_seed',
+    });
+  }
+  return filePath;
+}
+
+async function callMcpTool(server, id, name, args) {
+  const response = await server.handleMessage({
+    jsonrpc: '2.0',
+    id,
+    method: 'tools/call',
+    params: { name, arguments: args },
+  });
+  const result = response.result;
+  const text = result.content?.[0]?.text;
+  const payload = result.structuredContent ?? JSON.parse(text);
+  return { response, result, payload };
+}
+
+test('resolveConfigValues merges file values then process env without credentials', (t) => {
+  const dir = tmpDir(t);
+  const envFile = writeFile(dir, 'values.env', 'A=file-a\nB=file-b\nC=file-c\n');
+  const result = resolveConfigValues({
+    env: { B: 'env-b', C: '   ', D: 'env-d' },
+    envFile,
+    cwd: dir,
+  });
+  assert.equal(result.env_file, envFile);
+  assert.equal(result.values.A, 'file-a');
+  assert.equal(result.values.B, 'env-b');
+  assert.equal(result.values.C, 'file-c');
+  assert.equal(result.values.D, 'env-d');
+
+  assert.throws(
+    () => resolveConfigValues({ env: {}, envFile: path.join(dir, 'missing.env'), cwd: dir }),
+    (error) => error instanceof ConfigError && /not found/.test(error.message),
+  );
+});
+
+test('resolveHitlStorePath precedence, relative resolution, and zero writes', (t) => {
+  const dir = tmpDir(t);
+  const pkgRoot = path.join(dir, 'pkg');
+  fs.mkdirSync(pkgRoot, { recursive: true });
+  const envFile = writeFile(
+    dir,
+    'store.env',
+    `AGENT_HITL_STORE=${path.join(dir, 'store-a.json')}\nFEISHU_HITL_STORE=${path.join(dir, 'store-b.json')}\n`,
+  );
+  const before = fs.readdirSync(dir, { recursive: true }).sort();
+
+  assert.equal(
+    resolveHitlStorePath({
+      explicitPath: 'explicit-store.json',
+      env: { AGENT_HITL_STORE: path.join(dir, 'store-a.json') },
+      cwd: dir,
+      packageRoot: pkgRoot,
+    }),
+    path.join(dir, 'explicit-store.json'),
+  );
+
+  assert.equal(
+    resolveHitlStorePath({ env: {}, envFile, cwd: dir, packageRoot: pkgRoot }),
+    path.join(dir, 'store-a.json'),
+  );
+
+  const feishuOnly = writeFile(dir, 'feishu.env', 'FEISHU_HITL_STORE=feishu-store.json\n');
+  assert.equal(
+    resolveHitlStorePath({ env: {}, envFile: feishuOnly, cwd: dir, packageRoot: pkgRoot }),
+    path.join(dir, 'feishu-store.json'),
+  );
+
+  assert.equal(
+    resolveHitlStorePath({
+      env: { AGENT_HITL_STORE: 'process-store.json' },
+      envFile: feishuOnly,
+      cwd: dir,
+      packageRoot: pkgRoot,
+    }),
+    path.join(dir, 'process-store.json'),
+  );
+
+  assert.equal(
+    resolveHitlStorePath({ env: {}, cwd: dir, packageRoot: pkgRoot }),
+    path.join(pkgRoot, '.runtime', 'hitl-requests.json'),
+  );
+
+  assert.throws(
+    () =>
+      resolveHitlStorePath({
+        explicitPath: path.join(dir, 'store-a.json'),
+        envFile: path.join(dir, 'missing.env'),
+        cwd: dir,
+        packageRoot: pkgRoot,
+      }),
+    (error) => error instanceof ConfigError && /not found/.test(error.message),
+  );
+
+  const after = fs.readdirSync(dir, { recursive: true }).sort();
+  assert.deepEqual(
+    after.filter((entry) => !entry.endsWith('.env')),
+    before.filter((entry) => !entry.endsWith('.env')),
+  );
+  assert.equal(fs.existsSync(path.join(pkgRoot, '.runtime')), false);
+});
+
+test('agent-lark-send --status resolves the store from env file and process env without credentials', async (t) => {
+  const dir = tmpDir(t);
+  const envStore = seedHitlStore(dir, 'status-env-store.json', 'req_status_env');
+  const envFile = writeFile(dir, 'status.env', `AGENT_HITL_STORE=${envStore}\n`);
+  const legacyFile = writeFile(dir, 'status-legacy.env', `FEISHU_HITL_STORE=${envStore}\n`);
+
+  let io = captureIo();
+  let code = await sendMain(
+    ['--status', 'req_status_env', '--env-file', envFile, '--json'],
+    { env: {}, stdout: io.stdout, stderr: io.stderr },
+  );
+  assert.equal(code, 0, io.err);
+  const fromEnvFile = JSON.parse(io.out);
+  assert.equal(fromEnvFile.ok, true);
+  assert.equal(fromEnvFile.request_id, 'req_status_env');
+
+  io = captureIo();
+  code = await sendMain(['--status', 'req_status_env', '--json'], {
+    env: { AGENT_HITL_STORE: envStore },
+    stdout: io.stdout,
+    stderr: io.stderr,
+  });
+  assert.equal(code, 0, io.err);
+  assert.equal(JSON.parse(io.out).ok, true);
+
+  io = captureIo();
+  code = await sendMain(
+    ['--status', 'req_status_env', '--env-file', legacyFile, '--json'],
+    { env: {}, stdout: io.stdout, stderr: io.stderr },
+  );
+  assert.equal(code, 0, io.err);
+  assert.equal(JSON.parse(io.out).ok, true);
+});
+
+test('agent-lark-send explicit --store wins; env store drives metrics and outbox reads', async (t) => {
+  const dir = tmpDir(t);
+  const envStore = seedHitlStore(dir, 'env-store-explicit.json', 'req_in_env_store', {
+    resolved: true,
+  });
+  const explicitStore = seedHitlStore(dir, 'explicit-store.json', 'req_in_explicit_store');
+
+  let io = captureIo();
+  let code = await sendMain(
+    ['--status', 'req_in_explicit_store', '--store', explicitStore, '--json'],
+    { env: { AGENT_HITL_STORE: envStore }, stdout: io.stdout, stderr: io.stderr },
+  );
+  assert.equal(code, 0, io.err);
+  assert.equal(JSON.parse(io.out).request_id, 'req_in_explicit_store');
+
+  io = captureIo();
+  code = await sendMain(
+    ['--status', 'req_in_env_store', '--store', explicitStore, '--json'],
+    { env: { AGENT_HITL_STORE: envStore }, stdout: io.stdout, stderr: io.stderr },
+  );
+  assert.equal(code, 1);
+  assert.equal(JSON.parse(io.out).ok, false);
+
+  // Metrics reconcile reads the store resolved from AGENT_HITL_STORE.
+  const auditPath = path.join(dir, 'audit-metrics.jsonl');
+  io = captureIo();
+  code = await sendMain(
+    ['--metrics', '--reconcile', '--audit-path', auditPath, '--json'],
+    {
+      env: { AGENT_HITL_STORE: envStore },
+      stdout: io.stdout,
+      stderr: io.stderr,
+      now: () => '2026-12-20T00:00:00.000Z',
+    },
+  );
+  assert.equal(code, 0, io.err);
+  assert.equal(fs.existsSync(auditPath), true);
+  assert.ok(fs.readFileSync(auditPath, 'utf8').includes('req_in_env_store'));
+
+  // Outbox status derives its adjacent outbox path from the same resolved store.
+  const outboxPath = envStore.replace(/\.json$/, '.outbox.json');
+  createOutboxStore({ filePath: outboxPath }).enqueueUnique('card_patch', {
+    request_id: 'req_in_env_store',
+    message_id: 'om_outbox_seed',
+    target_state: 'invalidated',
+    card_revision: '1',
+  });
+  io = captureIo();
+  code = await sendMain(['--outbox-status', '--json'], {
+    env: { AGENT_HITL_STORE: envStore },
+    stdout: io.stdout,
+    stderr: io.stderr,
+  });
+  assert.equal(code, 0, io.err);
+  assert.ok(JSON.parse(io.out).pending >= 1);
+});
+
+test('agent-lark-send live send persists into the env store and explicit --store still wins', async (t) => {
+  const dir = tmpDir(t);
+  const envStore = path.join(dir, 'live-env-store.json');
+  const explicitStore = path.join(dir, 'live-explicit-store.json');
+  const envFile = writeFile(
+    dir,
+    'live.env',
+    `LARK_APP_ID=cli_test\nLARK_APP_SECRET=secret_test\nAGENT_HITL_STORE=${envStore}\n`,
+  );
+  const requestFile = writeFile(
+    dir,
+    'live-request.json',
+    JSON.stringify({
+      request_id: 'req_live_env_store',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Live env store test',
+      summary: 'Persist into the env-resolved store.',
+    }),
+  );
+  const client = {
+    im: {
+      message: {
+        create: async () => ({ code: 0, data: { message_id: 'om_live_env_store' } }),
+      },
+    },
+  };
+
+  let io = captureIo();
+  let code = await sendMain(
+    ['--request', requestFile, '--chat-id', 'oc_test_chat', '--env-file', envFile, '--json'],
+    { env: {}, client, stdout: io.stdout, stderr: io.stderr, now: () => '2026-12-20T00:00:00.000Z' },
+  );
+  assert.equal(code, 0, io.err);
+  assert.equal(JSON.parse(io.out).message_id, 'om_live_env_store');
+  assert.ok(new HitlRequestStore({ filePath: envStore }).get('req_live_env_store'));
+
+  const requestFile2 = writeFile(
+    dir,
+    'live-request-2.json',
+    JSON.stringify({
+      request_id: 'req_live_explicit_store',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Live explicit store test',
+      summary: 'Persist into the explicit store.',
+    }),
+  );
+  io = captureIo();
+  code = await sendMain(
+    [
+      '--request',
+      requestFile2,
+      '--chat-id',
+      'oc_test_chat',
+      '--store',
+      explicitStore,
+      '--json',
+    ],
+    {
+      env: { LARK_APP_ID: 'cli_test', LARK_APP_SECRET: 'secret_test', AGENT_HITL_STORE: envStore },
+      client,
+      stdout: io.stdout,
+      stderr: io.stderr,
+      now: () => '2026-12-20T00:00:00.000Z',
+    },
+  );
+  assert.equal(code, 0, io.err);
+  assert.ok(new HitlRequestStore({ filePath: explicitStore }).get('req_live_explicit_store'));
+  assert.equal(new HitlRequestStore({ filePath: envStore }).get('req_live_explicit_store'), null);
+});
+
+test('agent-lark-send rejects a missing explicit --env-file as a config error', async (t) => {
+  const dir = tmpDir(t);
+  const io = captureIo();
+  const code = await sendMain(
+    ['--status', 'req_any', '--env-file', path.join(dir, 'missing.env'), '--json'],
+    { env: {}, stdout: io.stdout, stderr: io.stderr },
+  );
+  assert.equal(code, 2);
+  assert.match(io.err, /Env file not found/);
+  assert.equal(io.err.trim().split('\n').length, 1);
+  assert.equal(io.out, '');
+});
+
+test('MCP store-backed tools resolve AGENT_HITL_STORE from env and envFile with precedence', async (t) => {
+  const dir = tmpDir(t);
+  const storeA = seedHitlStore(dir, 'mcp-env-store.json', 'req_mcp_env_status', {
+    resolved: true,
+  });
+  const serverEnv = createMcpServer({ env: { AGENT_HITL_STORE: storeA } });
+  let found = await callMcpTool(serverEnv, 1, 'get_decision_status', {
+    request_id: 'req_mcp_env_status',
+  });
+  assert.equal(found.result.isError, false);
+  assert.equal(found.payload.ok, true);
+  assert.equal(found.payload.found, true);
+  assert.equal(found.payload.status, 'resolved');
+
+  const envFile = writeFile(dir, 'mcp-store.env', `FEISHU_HITL_STORE=${storeA}\n`);
+  const serverFile = createMcpServer({ env: {}, envFile });
+  found = await callMcpTool(serverFile, 2, 'get_decision_status', {
+    request_id: 'req_mcp_env_status',
+  });
+  assert.equal(found.payload.ok, true);
+  assert.equal(found.payload.found, true);
+
+  const storeB = seedHitlStore(dir, 'mcp-option-store.json', 'req_mcp_option_status');
+  const serverOption = createMcpServer({
+    env: { AGENT_HITL_STORE: storeA },
+    storePath: storeB,
+  });
+  found = await callMcpTool(serverOption, 3, 'get_decision_status', {
+    request_id: 'req_mcp_option_status',
+  });
+  assert.equal(found.payload.ok, true);
+  found = await callMcpTool(serverOption, 4, 'get_decision_status', {
+    request_id: 'req_mcp_env_status',
+  });
+  assert.equal(found.payload.ok, false);
+  assert.equal(found.payload.code, 'NOT_FOUND');
+
+  const storeC = seedHitlStore(dir, 'mcp-tool-store.json', 'req_mcp_tool_status');
+  found = await callMcpTool(serverOption, 5, 'get_decision_status', {
+    request_id: 'req_mcp_tool_status',
+    store_path: storeC,
+  });
+  assert.equal(found.payload.ok, true);
+  found = await callMcpTool(serverOption, 6, 'get_decision_status', {
+    request_id: 'req_mcp_option_status',
+    store_path: storeC,
+  });
+  assert.equal(found.payload.ok, false);
+});
+
+test('MCP send_decision_card persists into the AGENT_HITL_STORE resolved store', async (t) => {
+  const dir = tmpDir(t);
+  const envStore = path.join(dir, 'mcp-send-env-store.json');
+  const client = {
+    im: {
+      message: {
+        create: async () => ({ code: 0, data: { message_id: 'om_mcp_env_store_send' } }),
+      },
+    },
+  };
+  const server = createMcpServer({
+    env: {
+      LARK_APP_ID: 'app_test',
+      LARK_APP_SECRET: 'secret_test',
+      AGENT_HITL_STORE: envStore,
+    },
+    client,
+    now: () => '2026-12-20T00:00:00.000Z',
+  });
+  const sent = await callMcpTool(server, 1, 'send_decision_card', {
+    template: 'pr-review',
+    input: {
+      request_id: 'req_mcp_env_store_send',
+      source_bot: 'pr-reviewer',
+      pr: {
+        repo: 'acme/service',
+        number: 7,
+        title: 'Env store send',
+        url: 'https://github.com/acme/service/pull/7',
+        head_sha: 'abcdef1234567890',
+      },
+      verdict_summary: 'Looks good.',
+      ci_status: { state: 'passed', summary: 'All checks passed.' },
+    },
+    dry_run: false,
+    chat_id: 'oc_mcp_env_chat',
+  });
+  assert.equal(sent.payload.ok, true, JSON.stringify(sent.payload));
+  const stored = new HitlRequestStore({ filePath: envStore }).get('req_mcp_env_store_send');
+  assert.ok(stored);
+  assert.equal(stored.chat_id, 'oc_mcp_env_chat');
+});
+
+test('MCP store fallback uses <packageRoot>/.runtime/hitl-requests.json when env is empty', async (t) => {
+  const dir = tmpDir(t);
+  const pkgRoot = path.join(dir, 'pkg-root');
+  fs.mkdirSync(pkgRoot, { recursive: true });
+  const client = {
+    im: {
+      message: {
+        create: async () => ({ code: 0, data: { message_id: 'om_mcp_default_store' } }),
+      },
+    },
+  };
+  const server = createMcpServer({
+    env: { LARK_APP_ID: 'app_test', LARK_APP_SECRET: 'secret_test' },
+    packageRoot: pkgRoot,
+    client,
+    now: () => '2026-12-20T00:00:00.000Z',
+  });
+  const sent = await callMcpTool(server, 1, 'send_decision_card', {
+    template: 'pr-review',
+    input: {
+      request_id: 'req_mcp_default_store',
+      source_bot: 'pr-reviewer',
+      pr: {
+        repo: 'acme/service',
+        number: 7,
+        title: 'Default store send',
+        url: 'https://github.com/acme/service/pull/7',
+        head_sha: 'abcdef1234567890',
+      },
+      verdict_summary: 'Looks good.',
+      ci_status: { state: 'passed', summary: 'All checks passed.' },
+    },
+    dry_run: false,
+    chat_id: 'oc_mcp_default_chat',
+  });
+  assert.equal(sent.payload.ok, true, JSON.stringify(sent.payload));
+  const defaultStore = path.join(pkgRoot, '.runtime', 'hitl-requests.json');
+  assert.ok(new HitlRequestStore({ filePath: defaultStore }).get('req_mcp_default_store'));
 });

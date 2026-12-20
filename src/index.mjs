@@ -287,6 +287,8 @@ export {
   loadConfig,
   parseEnvFile,
   resolveEnvFilePath,
+  resolveConfigValues,
+  resolveHitlStorePath,
   resolveReactionEmoji,
   redactUrl,
   describeConfig,

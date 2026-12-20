@@ -171,13 +171,21 @@ Codex CLI / Claude Code human-in-the-loop loop:
    preserved. The Codex TOML scanner is key-path-aware: it decodes bare,
    basic-quoted and literal-quoted key segments across table headers and
    dotted/inline assignments outside comments/strings. Only the exact
-   canonical bare header `[mcp_servers.agent-lark-ui]` is managed; any
-   equivalent or ambiguous non-canonical declaration (quoted/dotted header
-   variants, `[[mcp_servers.agent-lark-ui]]`, dotted assignments such as
+   canonical bare header `[mcp_servers.agent-lark-ui]` is managed. Only a
+   non-canonical declaration whose decoded key path is exactly
+   `['mcp_servers']` (the container itself) or equals/extends
+   `['mcp_servers','agent-lark-ui']` fails closed with `MCP_SERVER_EXISTS`
+   (exit 1, zero writes), even with `--force`: quoted/dotted header variants
+   (`[mcp_servers."agent-lark-ui"]`, `[ mcp_servers . 'agent-lark-ui' ]`),
+   `[[mcp_servers.agent-lark-ui]]`, dotted assignments such as
    `mcp_servers.agent-lark-ui = ...` or `agent-lark-ui = ...` under
-   `[mcp_servers]`, inline-table `mcp_servers = { agent-lark-ui = ... }`, or
-   other inline/dotted definitions of `mcp_servers`) fails closed with
-   `MCP_SERVER_EXISTS` (exit 1, zero writes), even with `--force`; malformed
+   `[mcp_servers]`, exact `[mcp_servers]` container header, inline container
+   `mcp_servers = { ... }` at root, and other inline/dotted equivalents of
+   the container or target entry. Unrelated sibling declarations such as
+   `[mcp_servers.other]`, `[mcp_servers."other"]`,
+   `[[mcp_servers.other]]`, or dotted `mcp_servers.other.command = ...`
+   (decoded paths starting `['mcp_servers','<other>']`) are preserved
+   byte-for-byte and never block appending the canonical block. Malformed
    header/key syntax fails closed with `INVALID_CLIENT_CONFIG` (exit 1, zero
    writes). Invalid JSON/non-object root/non-object `mcpServers` fails closed
    with `INVALID_CLIENT_CONFIG` and zero writes. Before modifying an existing
@@ -544,7 +552,7 @@ Codex CLI / Claude Code human-in-the-loop loop:
 | AC-06 | `init` creates env file mode `0600`, new parent dir `0700`, exact keys, optional keys only when provided | REQ-CLH-003 | B1 | V10, V12 |
 | AC-07 | `init` refuses existing without `--force` (`ENV_FILE_EXISTS` exit 1, zero writes), atomic `--force`, non-TTY missing inputs exit 2 zero-write, dry-run zero-write | REQ-CLH-003 | B1 | V10, V12 |
 | AC-08 | `init` never echoes secret in human/JSON/dry-run/error; prompt path no-echo | REQ-CLH-003, 018 | B1 | V10, V12, V4 |
-| AC-09 | Codex TOML setup exact/idempotent/backup/conflict/force/preview, key-path scanner rejects quoted/dotted/inline equivalents even with `--force`, malformed→`INVALID_CLIENT_CONFIG`, valid dry-run exit 0 vs conflict/invalid dry-run exit 1, preserves unrelated content, no secrets | REQ-CLH-005 | B1 | V10 |
+| AC-09 | Codex TOML setup exact/idempotent/backup/conflict/force/preview, key-path scanner rejects only container/target quoted/dotted/inline equivalents even with `--force`, preserves sibling `[mcp_servers.<other>]` tables/dotted keys byte-for-byte and appends canonical block, malformed→`INVALID_CLIENT_CONFIG`, valid dry-run exit 0 vs conflict/invalid dry-run exit 1, no secrets | REQ-CLH-005 | B1 | V10 |
 | AC-10 | Claude/Cursor JSON merge preserves unrelated keys/servers; invalid JSON fail closed; conflict/invalid dry-run exit 1; `--out`; `0600` new/preserve existing modes; backup | REQ-CLH-005 | B1 | V10 |
 | AC-11 | `--install-skill` cleanly copies package skill files to default/overridden dir, preserves unrelated files, valid dry-run lists only, env path only in config | REQ-CLH-005 | B1 | V10, V12 |
 | AC-12 | Unified env order (explicit > `AGENT_ENV_FILE` > `FEISHU_ENV_FILE` > `FEISHU_BRIDGE_ENV_FILE` > `cwd/.env` > package root) and `--env-file` support in bridge/mcp/CLIs; process env wins | REQ-CLH-006 | B1 | V10, V14 |
@@ -687,7 +695,7 @@ Explicitly forbidden in B2: `package.json`, `package-lock.json`,
 | V7 | Contract hash | `shasum -a 256 specs/features/cli-onboarding-and-local-hitl/04-contract.md` | Matches `05-evidence.md` §6; unchanged in slices |
 | V8 | Registry hash | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` unchanged |
 | V9 | PR state | `gh pr view`/API or git remote checks | Ready (non-draft), base `main`, head `feat/v1-wave2-cli-onboarding-local-hitl-spec`, state OPEN not merged |
-| V10 | Slice unit/integration tests | `node --test` on new test files from `03-tasks.md` | All pass; cover every AC in §4 |
+| V10 | Slice unit/integration tests | `node --test` on new test files from `03-tasks.md` | All pass; cover every AC in §4, including sibling `[mcp_servers.<other>]` TOML preservation with canonical append and `MISSING_ENV_FILE` exit 2 |
 | V11 | Tool-count lock updates | diff of `test/mcp-server.test.mjs` / `test/mcp-external-template.test.mjs` (B2) | Only allowed 10→11/name/title changes; B1 has no test edits |
 | V12 | Secret/fs-mode/JSON checks | New tests scanning outputs for sentinel secrets, `stat` modes, snapshot dirs, JSON schema assertions | Zero secret appearances; `0600`/`0700`; zero unintended writes |
 | V13 | End-to-end local loop | `node --test test/local-hitl-loop.test.mjs` (B2) | Zero-webhook loop passes, forward spy 0 calls, card patched |
@@ -843,8 +851,8 @@ Explicitly forbidden in B2: `package.json`, `package-lock.json`,
 | Store resolution changes break MCP/CLI explicit handling or credential-free reads | Single pure helper; explicit `--store`/`store_path`/programmatic `storePath` highest; no `loadConfig` in helper; credentials never required; existing fallback tests |
 | Chat-id fallback changes parser errors or MCP schema | Fallback only in `main`/runtime with optional parser param; single-arg parser calls unchanged; `send_decision_card` schema untouched; explicit wins; dry-run/message-id cases specified |
 | `wait_for_decision` blocks MCP stdio line loop | Bounded max 600 s (default 30 s), documented sequential loop, short-timeout guidance, injectable clock/sleep, no concurrent rework |
-| Local-hitl weakens callback security or changes default bridge behavior | Local branch placed strictly after existing gates/lease; `localHitl` false default preserves byte behavior; dedicated gate-preservation matrix tests; outbox/forward spies assert zero local enqueues/forwards |
-| TOML editing without dependency corrupts Codex config | Key-path-aware line scanner decoding bare/basic-quoted/literal-quoted headers and dotted/inline assignments; canonical bare block only, non-canonical equivalents fail closed even with `--force`; byte-preserve unrelated content; conflict fail-closed + `--force`; backup; tests cover comments/quoted-dotted-inline variants/other tables/idempotency |
+| Local-hitl weakens callback security or changes default bridge behavior | Local branch placed strictly after existing gates/lease; `localHitl` false default preserves callback path/ordering/retry/rollback/outbox/forwarding/timers/requests/connected-log behavior (only additive sanitized startup fields `local_hitl`/`feishu_domain` and the non-local missing-webhook hint differ); dedicated gate-preservation matrix tests; outbox/forward spies assert zero local enqueues/forwards |
+| TOML editing without dependency corrupts Codex config | Key-path-aware line scanner decoding bare/basic-quoted/literal-quoted headers and dotted/inline assignments; canonical bare block only; only container `['mcp_servers']`/target `['mcp_servers','agent-lark-ui']` non-canonical equivalents fail closed even with `--force`; sibling `[mcp_servers.<other>]` tables/dotted keys byte-preserved and canonical block appended; conflict fail-closed + `--force`; backup; tests cover comments/sibling/quoted-dotted-inline variants/idempotency |
 | Secret leakage in new CLI outputs or `--live` probe | Presence-only doctor; init atomic `0600`/no-echo; setup writes only env path; sanitization + sentinel-secret tests across modes; check:leaks gate |
 | DNS/network/credential dependency in wait tool | Pure local store reads only; empty-env/no-SDK tests; fetch spy asserting no calls; missing store returns not-found without creating files |
 | Workspace/global-state violation or version/dependency drift | Run every gate on final committed tree; verify `git diff --name-only` against closed scopes; check package metadata/deps/lock; check registry hash; never edit outside worktree |

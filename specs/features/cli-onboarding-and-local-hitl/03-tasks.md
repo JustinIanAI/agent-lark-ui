@@ -260,13 +260,19 @@ Hard rules for every task:
      `AGENT_ENV_FILE`); second run `already_configured`, bytes unchanged;
      unrelated tables/comments preserved; differing canonical block →
      `MCP_SERVER_EXISTS` exit 1 zero writes; `--force` replaces only the
-     canonical block; quoted/dotted/inline equivalent forms
-     (`[mcp_servers."agent-lark-ui"]`, `[ mcp_servers . 'agent-lark-ui' ]`,
-     `[[mcp_servers.agent-lark-ui]]`, dotted `mcp_servers.agent-lark-ui = ...`
-     / `agent-lark-ui = ...` under `[mcp_servers]`, inline
-     `mcp_servers = { agent-lark-ui = ... }`, root `mcp_servers` inline/dotted)
-     fail closed `MCP_SERVER_EXISTS` exit 1 zero writes even with `--force`;
-     malformed header/key syntax → `INVALID_CLIENT_CONFIG` exit 1 zero writes;
+     canonical block; **sibling-server preservation**: pre-existing
+     multi-server config with `[mcp_servers.other]`, `[mcp_servers."other"]`,
+     `[[mcp_servers.other]]`, or dotted `mcp_servers.other.command = ...`
+     keeps sibling content byte-for-byte and appends the canonical block
+     (exit 0; second run `already_configured`; same under `--dry-run` unless
+     another conflict exists; `--force` never edits siblings);
+     non-canonical container/target forms (`[mcp_servers."agent-lark-ui"]`,
+     `[ mcp_servers . 'agent-lark-ui' ]`, `[[mcp_servers.agent-lark-ui]]`,
+     dotted `mcp_servers.agent-lark-ui = ...` / `agent-lark-ui = ...` under
+     `[mcp_servers]`, inline `mcp_servers = { agent-lark-ui = ... }`, root
+     `mcp_servers` inline/dotted, exact `[mcp_servers]` header) fail closed
+     `MCP_SERVER_EXISTS` exit 1 zero writes even with `--force`; malformed
+     header/key syntax → `INVALID_CLIENT_CONFIG` exit 1 zero writes;
      backup `.bak` created once; valid `--dry-run` writes nothing, no dirs,
      prints planned snippet, exit 0; `--dry-run` on conflict/invalid exits 1
      zero writes; `--dry-run --force` previews; missing env-file target →

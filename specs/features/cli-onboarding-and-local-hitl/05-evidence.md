@@ -6,7 +6,7 @@
 | Phase | Phase 0 — Spec Capsule only |
 | Branch | `feat/v1-wave2-cli-onboarding-local-hitl-spec` |
 | Base Commit | `e448d16ac10173f405f8d363e15381a0baa1e629` (`origin/main`, post-PR #30, `v0.9.1`) |
-| Contract SHA-256 | `9091761e56e71cb1d5d66d1cea43288ddfc7e168187e56ed99f15c30be01387e` |
+| Contract SHA-256 | `382709986e17f2dfafc76e0e4448e529c01f66ee91e612ccc557c4c97f1d4838` |
 | PR | Ready (non-draft) against `main` — URL in §8; **not merged** |
 | Date | 2026-12-20 |
 
@@ -148,13 +148,30 @@ Read-only review of the repository at `e448d16...` (no edits):
   valid preview). P2-5: ADR-009 sleep wording now matches clamped
   `min(poll_interval_ms, remaining)` scheduling; the unresolved §6.4 note and
   the split-word onboarding typo are removed.
+- **Round 2 review corrections (1 P1 + 2 P2).** P1-1: the TOML fail-closed
+  predicate is narrowed to only decoded key path `['mcp_servers']` (the
+  container itself) or paths equal to/extending
+  `['mcp_servers','agent-lark-ui']`, including inline/dotted equivalents;
+  unrelated sibling declarations such as `[mcp_servers.other]`,
+  `[mcp_servers."other"]`, `[[mcp_servers.other]]`, and dotted
+  `mcp_servers.other.command = ...` are preserved byte-for-byte and the
+  canonical block is appended at EOF (ADR-005, design §6.5/§14.1,
+  REQ-005.3, AC-09, V10, S1-T7, risk table). P2-1: `setup` error/exit
+  mapping now puts `MISSING_ENV_FILE` (and unresolved `--env-file` path) at
+  exit 2, with exit 1 retained for `INVALID_CLIENT_CONFIG`,
+  `MCP_SERVER_EXISTS`, and `IO_ERROR` (design §6.7). P2-2: ADR-013 exit 0
+  lists only a valid, conflict-free `setup --dry-run` preview and exit 1
+  covers conflict/validation/IO under `--dry-run`; the contract risk table
+  replaces "preserves byte behavior" with the scoped list of preserved
+  callback/ordering/retry/rollback/outbox/forwarding/timers/requests/
+  connected-log behavior and additive startup fields.
 
 ## 5. Contract hash
 
 Command: `shasum -a 256 specs/features/cli-onboarding-and-local-hitl/04-contract.md`
 
 Observed SHA-256:
-`9091761e56e71cb1d5d66d1cea43288ddfc7e168187e56ed99f15c30be01387e`
+`382709986e17f2dfafc76e0e4448e529c01f66ee91e612ccc557c4c97f1d4838`
 
 `04-contract.md` is frozen at this hash through Phase 0 and both
 implementation slices; any change requires a contract revision and a new
@@ -174,10 +191,10 @@ does not alter any verified file):
 | V4 docs guard | `npm run check:docs-onboarding` | `> node scripts/user-docs-onboarding-guard.mjs` / `docs-onboarding-guard: OK` / exit `0` |
 | V5 leaks guard | `npm run check:leaks` | `check:leaks passed: 234 files scanned, 234 tracked, 0 findings` / exit `0` |
 | V6 packaging | `npm pack --dry-run --json` | exit `0`; `{"name":"agent-lark-ui","version":"0.9.1","filesCount":100,"specsFiles":0,"envExampleIncluded":true}` |
-| V7 contract hash | `shasum -a 256 specs/features/cli-onboarding-and-local-hitl/04-contract.md` | `9091761e56e71cb1d5d66d1cea43288ddfc7e168187e56ed99f15c30be01387e` |
+| V7 contract hash | `shasum -a 256 specs/features/cli-onboarding-and-local-hitl/04-contract.md` | `382709986e17f2dfafc76e0e4448e529c01f66ee91e612ccc557c4c97f1d4838` |
 | V8 registry hash | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged from baseline) |
 | V9 PR state | `gh pr view 31 --repo JustinIanAI/agent-lark-ui --json ...` | `state OPEN`, `isDraft false` (Ready), `baseRefName main`, `headRefName feat/v1-wave2-cli-onboarding-local-hitl-spec`, `mergedAt null` (not merged), URL `https://github.com/JustinIanAI/agent-lark-ui/pull/31` |
-| V15 static/commit hygiene | `git status --short`; `git diff --shortstat e448d16...HEAD` | clean worktree; `6 files changed, 4223 insertions(+)`; vocabulary/marker scan over PR body and capsule files found no banned vocabulary or forbidden literals |
+| V15 static/commit hygiene | `git status --short`; `git diff --shortstat e448d16...HEAD` | clean worktree; `6 files changed, 4293 insertions(+)`; vocabulary/marker scan over PR body and capsule files found no banned vocabulary or forbidden literals |
 | V16 evidence closure | review against outputs above | actual outputs recorded; `04-contract.md` untouched after hash; PR URL and scope/counts recorded |
 
 ## 7. Diff discipline and isolation
@@ -209,6 +226,9 @@ does not alter any verified file):
 - Round 1 Head review response: all 2 P1 and 5 P2 findings closed inside the
   six capsule files; no code/config/package/doc files outside the capsule
   were changed.
+- Round 2 Head review response: the 1 P1 and 2 P2 findings are closed inside
+  the six capsule files; no code/config/package/doc files outside the capsule
+  were changed.
 
 ## 9. Round 1 finding closure map
 
@@ -221,3 +241,11 @@ does not alter any verified file):
 | P2-3 Skill-drift token count | `04-contract.md` §7.2 corrected to `test/skill-drift.test.mjs:21-49`, 28 tokens. |
 | P2-4 Setup TOML quoted-key bypass and dry-run conflict exit precedence | Key-path-aware scanner decodes bare/basic-quoted/literal-quoted headers and dotted/inline assignments; only exact canonical `[mcp_servers.agent-lark-ui]` is managed; quoted/dotted/inline equivalents fail closed `MCP_SERVER_EXISTS` even with `--force`; malformed syntax `INVALID_CLIENT_CONFIG`. `--dry-run` validates first: conflict/invalid exit 1 zero writes; valid plan (or `--dry-run --force`) exits 0. Updated ADR-CLH-005, `02-design.md` §6.1/§6.4/§6.5/§6.6/§6.7/§14.1, REQ-CLH-005.2-4, AC-09/10/11, `03-tasks.md` S1-T7, risk table. |
 | P2-5 ADR-009 sleep wording + minor cleanup | ADR-CLH-009 now states `min(poll_interval_ms, remaining)` with shortened/zero final sleep; unresolved §6.4 parenthetical removed; `04-contract.md` split-word onboarding typo corrected. |
+
+## 10. Round 2 finding closure map
+
+| Finding | Resolution (all inside the 6 capsule files) |
+| --- | --- |
+| P1-1 TOML fail-closed predicate rejected unrelated sibling `[mcp_servers.<other>]` tables | Predicate narrowed everywhere to only decoded path exactly `['mcp_servers']` or equals/extending `['mcp_servers','agent-lark-ui']` (including quoted/dotted/inline equivalents and array-of-tables). Unrelated sibling declarations (`[mcp_servers.other]`, `[mcp_servers."other"]`, `[[mcp_servers.other]]`, dotted `mcp_servers.other.command = ...`) are explicitly preserved byte-for-byte, never block canonical EOF append, and remain untouched under `--dry-run`/`--force`. Added sibling-preservation cases to design §14.1, S1-T7, AC-09, and V10. Updated ADR-CLH-005, `02-design.md` §6.5/§14.1, REQ-CLH-005.3, AC-09, V10, `03-tasks.md` S1-T7, risk table. |
+| P2-1 `MISSING_ENV_FILE` exit-code inconsistency in `02-design.md` §6.7 | Error JSON/exit mapping now classifies `INVALID_CLIENT_CONFIG`, `MCP_SERVER_EXISTS`, and `IO_ERROR` as exit 1; `MISSING_ENV_FILE` and missing/invalid env-file path are exit 2 (JSON error object may accompany exit 2 for env-path errors, otherwise one-line stderr), matching §6.1/§6.2/REQ-005.5/S1-T7/ADR-013. |
+| P2-2 Unconditional `setup --dry-run` under exit 0 and residual "byte behavior" wording | ADR-CLH-013 exit 0 now lists a valid, conflict-free `setup --dry-run` preview, with exit 1 covering setup validation/conflict/IO including under `--dry-run` and exit 2 covering usage/env-path errors; contract risk table now scopes preserved default-bridge behavior (callback path/ordering/retry/rollback/outbox/forwarding/timers/requests/connected-log) and names the additive sanitized startup fields and non-local missing-webhook hint. Also cleaned the self-answered `?` phrasing in design §5.2 item 5 and §6.2 item 1. |

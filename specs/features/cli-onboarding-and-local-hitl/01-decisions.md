@@ -289,17 +289,23 @@ client CLIs.
     recognized as the managed block: identical normalized block →
     `already_configured`; different → `MCP_SERVER_EXISTS` unless `--force`
     (which replaces only that canonical block up to the next table header).
-    Any equivalent or ambiguous non-canonical declaration of `mcp_servers`
-    or its `agent-lark-ui` entry — e.g. `[mcp_servers."agent-lark-ui"]`,
+    Any non-canonical declaration whose decoded key path is exactly
+    `['mcp_servers']` (the container itself) or equals/extends
+    `['mcp_servers','agent-lark-ui']` fails closed with
+    `MCP_SERVER_EXISTS` (exit 1, zero writes), even with `--force`; this
+    covers equivalent forms such as `[mcp_servers."agent-lark-ui"]`,
     `[ mcp_servers . 'agent-lark-ui' ]`, `[[mcp_servers.agent-lark-ui]]`,
     `mcp_servers.agent-lark-ui = ...`, `agent-lark-ui = ...` under
-    `[mcp_servers]`, inline-table `mcp_servers = { agent-lark-ui = ... }`,
-    or any other dotted/inline definition that cannot be safely extended —
-    fails closed with `MCP_SERVER_EXISTS` (exit 1, zero writes), even with
-    `--force`; `--force` never edits non-canonical forms. Malformed
-    header/key syntax fails closed with `INVALID_CLIENT_CONFIG` (exit 1, zero
-    writes). Otherwise append the canonical block at EOF. No other
-    tables/keys are rewritten.
+    `[mcp_servers]`, an exact `[mcp_servers]` container header, and inline
+    container definitions `mcp_servers = { ... }` at root. `--force` never
+    edits these non-canonical forms. **Unrelated sibling declarations are
+    not conflicts**: decoded paths beginning `['mcp_servers','<other>']`
+    (e.g. `[mcp_servers.other]`, `[mcp_servers."other"]`,
+    `mcp_servers.other.command = ...`) are preserved byte-for-byte and do not
+    block appending the canonical block. Malformed header/key syntax fails
+    closed with `INVALID_CLIENT_CONFIG` (exit 1, zero writes). If no
+    canonical or conflicting declaration exists, append the canonical block
+    at EOF. No other tables/keys are rewritten.
   - Backups: before modifying an existing file, write a backup at
     `<target>.bak` only if that backup does not already exist (never
     overwrite an earlier backup); new files are created `0600`; existing
@@ -845,11 +851,13 @@ output when `--json`).
 
 **Decision**:
 - Exit codes for new surfaces: `0` success (including `doctor` with no
-  failing checks, `setup --dry-run`, `setup` already configured, `--version`/
-  `--help`); `1` runtime/check/conflict/IO failures (`doctor` with a failing
-  check, `init` existing file without `--force`, setup conflict/IO, failed
-  live probe); `2` usage/config errors (unknown flag/subcommand, missing
-  required input, unreadable explicit `--env-file`, invalid config value such
+  failing checks, a valid and conflict-free `setup --dry-run` preview,
+  `setup` already configured, `--version`/`--help`); `1` runtime/check/
+  conflict/IO failures (`doctor` with a failing check, `init` existing file
+  without `--force`, setup conflict/validation/IO including the same errors
+  under `--dry-run`, failed live probe); `2` usage/config errors (unknown
+  flag/subcommand, missing required input, unreadable explicit `--env-file`,
+  missing env-file path such as `MISSING_ENV_FILE`, invalid config value such
   as bad `FEISHU_DOMAIN` or boolean env).
 - `--json` outputs exactly one JSON object on stdout (pretty or compact as
   each command's existing convention dictates; new `agent-lark-ui` commands

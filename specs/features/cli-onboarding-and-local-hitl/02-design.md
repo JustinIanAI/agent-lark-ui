@@ -370,11 +370,10 @@ agent-lark-ui init [--env-file <path>]
    ```
    Ensure trailing newline; reject values containing newline/control chars.
 5. `--dry-run`: print target path + planned key names (values redacted, show
-   `(provided)` or omit) and mode `0600`; create no dirs/files; exit 0 (if
-   exists without `--force`, still report `ENV_FILE_EXISTS`? Normative: dry-run
-   with existing target and no `--force` reports planned refusal `ok:false,
-   code:"ENV_FILE_EXISTS"`, exit 1, no writes; with `--force` reports planned
-   overwrite, exit 0).
+   `(provided)` or omit) and mode `0600`; create no dirs/files. Dry-run
+   validates first: with an existing target and no `--force`, report planned
+   refusal `ok:false, code:"ENV_FILE_EXISTS"`, exit 1, no writes; with
+   `--force`, report planned overwrite, exit 0.
 6. Write atomically (not dry-run):
    - `mkdirSync(dirname(target), { recursive: true, mode: 0o700 })`; do not
      loosen existing directory modes;
@@ -421,9 +420,9 @@ agent-lark-ui setup --client codex|claude|cursor
 ### 6.2 Env-file path value
 
 Resolve the path recorded in client config `env.AGENT_ENV_FILE`:
-1. explicit `--env-file <path>` → `path.resolve(value)` (does not need to
-   exist yet? Normative: explicit path is accepted as given; if relative,
-   resolved; exists check not required so users can run `init` after setup);
+1. explicit `--env-file <path>` → `path.resolve(value)` (the explicit path
+   is accepted as given; if relative it is resolved; the file need not exist
+   yet so users can run `init` after setup);
 2. else `AGENT_ENV_FILE` env → resolved (must be non-empty);
 3. else `FEISHU_ENV_FILE` env → resolved;
 4. else unified resolver finds an existing env file (`cwd/.env`,
@@ -493,13 +492,14 @@ overrides the command string. `HOME`/`CODEX_HOME`/`cwd` are injectable via
    string unescaping), literal-quoted keys (`'...'`), and arbitrary
    whitespace around dots and brackets. Canonical entry path =
    `['mcp_servers', 'agent-lark-ui']`.
-2. Detect declarations touching `mcp_servers`/the entry:
+2. Detect declarations of the `mcp_servers` container itself or the
+   `agent-lark-ui` entry (narrow predicate):
    - The exact canonical bare header line matching
      `^\s*\[mcp_servers\.agent-lark-ui\]\s*(#.*)?$` is the only managed
      block; it extends through the line before the next real table header
      (`[[...]]`/`[...]`) or EOF.
-   - Any other non-canonical declaration whose decoded path is
-     `mcp_servers` or begins with `['mcp_servers']`/equals or extends
+   - Any other non-canonical declaration whose decoded key path is exactly
+     `['mcp_servers']` (the container itself) or equals or extends
      `['mcp_servers','agent-lark-ui']` fails closed with
      `MCP_SERVER_EXISTS` (exit 1, zero writes), even with `--force`, because
      editing it without a full TOML parser risks corrupting the file. This
@@ -507,14 +507,21 @@ overrides the command string. `HOME`/`CODEX_HOME`/`cwd` are injectable via
      segments, whitespace variants such as `[ mcp_servers . 'agent-lark-ui' ]`,
      `[[mcp_servers.agent-lark-ui]]` (array of tables), dotted assignments
      `mcp_servers.agent-lark-ui = ...`/`mcp_servers.agent-lark-ui.command = ...`,
-     `agent-lark-ui = ...` under `[mcp_servers]`, inline-table
-     `mcp_servers = { agent-lark-ui = ... }` (or any inline/dotted definition
-     of `mcp_servers` that cannot be safely extended), and
+     `agent-lark-ui = ...` under `[mcp_servers]`, an exact `[mcp_servers]`
+     container header, inline-table `mcp_servers = { ... }` at root (whether
+     or not it contains `agent-lark-ui`), and
      `mcp_servers.agent-lark-ui = { ... }` at root.
+   - **Unrelated sibling declarations are not conflicts**: decoded paths
+     beginning `['mcp_servers','<other>']` — e.g. `[mcp_servers.other]`,
+     `[mcp_servers."other"]`, `[[mcp_servers.other]]`, or dotted
+     `mcp_servers.other.command = ...` — are preserved byte-for-byte and do
+     not block appending the canonical block.
    - Malformed header/dotted-key syntax in a candidate line fails closed
      `INVALID_CLIENT_CONFIG` (exit 1, zero writes).
-3. If no declaration touches `mcp_servers`: ensure content ends with `\n`
-   (add if missing), add one blank line if non-empty, then append exactly:
+3. If no canonical block or conflicting declaration exists (including when
+   unrelated sibling `[mcp_servers.<other>]` tables or dotted sibling keys
+   exist): ensure content ends with `\n` (add if missing), add one blank
+   line if non-empty, then append exactly:
    ```toml
    [mcp_servers.agent-lark-ui]
    command = "<command>"
@@ -572,10 +579,16 @@ overrides the command string. `HOME`/`CODEX_HOME`/`cwd` are injectable via
   "skill_path": "...|null", "skill_files": ["SKILL.md", ...],
   "mcp_command": "..." }`; error JSON includes `{ "ok": false, "code":
   "INVALID_CLIENT_CONFIG"|"MCP_SERVER_EXISTS"|"MISSING_ENV_FILE"|"IO_ERROR",
-  "message": "<sanitized>" }` and exit 1 (usage errors exit 2 with stderr).
+  "message": "<sanitized>" }`. Exit code by error class: conflict/validation/
+  IO errors (`INVALID_CLIENT_CONFIG`, `MCP_SERVER_EXISTS`, `IO_ERROR`) exit
+  1; usage/config errors — including `MISSING_ENV_FILE` and missing/invalid
+  env-file path (`--env-file` unresolved) — exit 2 (with `--json`, the JSON
+  error object may be emitted together with exit 2 for env-path errors;
+  otherwise a one-line stderr diagnostic accompanies exit 2), matching §6.2
+  and `REQ-CLH-005.5`.
 - Exit: 0 success/already_configured/valid dry-run preview; 1
   validation/conflict/IO (including when `--dry-run` is set); 2 usage/config
-  (including missing env-file path).
+  (including missing env-file path / `MISSING_ENV_FILE`).
 
 ---
 
@@ -1069,13 +1082,20 @@ Docs guard invariants to re-verify after each slice:
   `already_configured` no change; existing unrelated tables/comments
   byte-preserved; differing canonical block → `MCP_SERVER_EXISTS` exit 1
   zero writes; `--force` replaces only the canonical block; backup `.bak`
-  created once and not overwritten; quoted/dotted/inline key-path variants
+  created once and not overwritten; **sibling preservation**: an existing
+  multi-server config with `[mcp_servers.other]`, `[mcp_servers."other"]`,
+  `[[mcp_servers.other]]`, or dotted `mcp_servers.other.command = ...`
+  preserves those sibling tables/keys byte-for-byte and appends the canonical
+  `[mcp_servers.agent-lark-ui]` block (exit 0; second run `already_configured`;
+  same behavior under `--dry-run` preview and `--force` without editing the
+  sibling); non-canonical container/target key-path variants
   (`[mcp_servers."agent-lark-ui"]`, `[ mcp_servers . 'agent-lark-ui' ]`,
   `[[mcp_servers.agent-lark-ui]]`, dotted `mcp_servers.agent-lark-ui = ...`
   / `agent-lark-ui = ...` under `[mcp_servers]`, inline
-  `mcp_servers = { agent-lark-ui = ... }`, root `mcp_servers` inline/dotted)
-  fail closed `MCP_SERVER_EXISTS` exit 1 zero writes even with `--force`;
-  malformed header/key syntax → `INVALID_CLIENT_CONFIG` exit 1 zero writes;
+  `mcp_servers = { agent-lark-ui = ... }`, root `mcp_servers` inline/dotted,
+  exact `[mcp_servers]` container header) fail closed `MCP_SERVER_EXISTS`
+  exit 1 zero writes even with `--force`; malformed header/key syntax →
+  `INVALID_CLIENT_CONFIG` exit 1 zero writes;
   valid `--dry-run` zero writes/dirs prints snippet exit 0; `--dry-run` on
   conflict/invalid exits 1 zero writes; `--dry-run --force` previews;
   env path resolution precedence/error; no secret sentinel in

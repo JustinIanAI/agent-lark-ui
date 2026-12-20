@@ -149,10 +149,12 @@ One implementation slice (Slice 1), TDD, gated by this contract:
    - **Watermark Reconciliation Sweep**: optional
      `AGENT_LARK_INBOUND_SWEEP_MS` (default `60000` ms when the inbox is
      enabled and the sweep is enabled; `0` disables) calling read-only
-     `im.message.list` on startup / reconnect / interval to recover any
-     WS-missed messages newer than `watermark.json` — strictly routed
-     through ALL existing inbound security gates (`allowedChatIds`,
-     `allowedOpenIds`, bot self-filter, `message_id` dedup).
+     `im.message.list` on startup / reconnect / interval with per-chat
+     cursors (`watermarks/<sha256_hex(chat_id)>.json`) and a bounded first
+     sweep bootstrap window to recover any WS-missed messages newer than
+     the cursor — strictly routed through ALL existing inbound security
+     gates (`allowedChatIds`, `allowedOpenIds`, bot self-filter, real
+     `mentions` evidence for the group-mention gate, `message_id` dedup).
 3. **PR #24 Non-Blocking P2 Cleanup (`src/ui-composer.mjs`)** —
    `capBlocksAtSchemaLimit` preserves non-markdown `image` / `table` /
    `metric_row` / `review_bug_matrix` / `checklist` / `diff_summary` blocks

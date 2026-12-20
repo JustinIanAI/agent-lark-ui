@@ -47,6 +47,21 @@ of `04-contract.md`. No other file is touched.
     interleaving — exactly one revision file survives, the loser gets
     `{ ok: false, conflict: true }`, and the winner's record is intact
     (never a silent overwrite, never a torn file);
+  - **the unacked retry transition (P1-1)**: `requeueUnacked` moves
+    `dispatched` → `received` keeping the ORIGINAL `batch_id`; it throws
+    `INBOX_INVALID_TRANSITION` on `acked`/`received`/`in_flight`/
+    `dead_letter`; a requeued record re-claims through `claimBatch` and
+    dispatches with the SAME derived `Idempotency-Key`; with
+    `maxRetries = 0` a failed first dispatch goes straight to
+    `dead_letter` (one attempt total);
+  - **the enrichment three-step CAS API (P1-2)**: `claimEnrichment`
+    (`pending` → `claimed`, enrichment lease), `completeEnrichment`
+    (`claimed` → `done`, CAS-updates `text`/`attachments`), `failEnrichment`
+    (`claimed` → `failed`, scrubbed `enrichment_error`); a claimed
+    enrichment whose lease expires re-claims; the dispatcher never
+    dispatches a `pending`/`claimed` record; `raw_content` + `mentions`
+    are captured once at enqueue and never rewritten (assert a persisted
+    image record carries the raw `image_key` inside `raw_content`);
   - a record over `INBOUND_MAX_RECORD_BYTES` throws `INBOX_RECORD_TOO_LARGE`
     before any file is written;
   - a corrupt record file (invalid JSON) makes `status()` count it under
@@ -75,7 +90,7 @@ of `04-contract.md`. No other file is touched.
 
 - **Depends on**: nothing.
 - [ ] **RED — write** appended cases in `test/config.test.mjs` covering:
-  - all six `AGENT_LARK_INBOUND_*` keys absent → `inboundInboxDir === null`,
+  - all eight `AGENT_LARK_INBOUND_*` keys absent → `inboundInboxDir === null`,
     `inboundCoalesceMs === null`, `inboundSweepMs === null` — unconfigured
     is inert (absent, not `0`);
   - `AGENT_LARK_INBOUND_INBOX_DIR` set → `inboundInboxDir` resolved
@@ -90,7 +105,7 @@ of `04-contract.md`. No other file is touched.
     its own mechanism;
   - each numeric key parses; non-integer / negative / whitespace-padded
     throws `ConfigError`;
-  - `describeConfig` exposes the six keys and no secret.
+  - `describeConfig` exposes the eight keys and no secret.
 - [ ] **RED — confirm** failure.
 - [ ] **GREEN — implement** per §2.2.
 - [ ] **Verify**: green; existing config tests unchanged.
@@ -173,6 +188,11 @@ of `04-contract.md`. No other file is touched.
     same `batch_id` and the SAME `Idempotency-Key`
     (`inbound:<batch_id>`), `attempts` advancing; after `maxRetries` the
     records are `dead_letter` with a scrubbed `last_error`.
+  - the retry goes through the explicit `requeueUnacked` transition
+    (`dispatched` → `received`, same `batch_id`, `attempts` advancing on
+    re-dispatch); `requeueUnacked` on a non-`dispatched` record throws
+    `INBOX_INVALID_TRANSITION`; with `maxRetries = 0` the first failed
+    dispatch is terminal (`dead_letter`, no second attempt).
 - [ ] **RED — confirm** failure.
 - [ ] **GREEN — implement** the dispatcher per §2.3 (claim → POST →
   markDispatched only on 2xx; release/reclaim on failure/expiry).
@@ -184,12 +204,15 @@ of `04-contract.md`. No other file is touched.
 - **Depends on**: S1-T1.
 - [ ] **RED — write** `test/reply-ack.test.mjs` covering:
   - `ackInboundMessages({ inbox, messageIds })` returns the FULL envelope
-    `{ ok, acked, already_acked, received, unknown, errors }`: dispatched
-    records move to `acked`; already-`acked` records land in
+    `{ ok, acked, already_acked, received, dead_letter, unknown, errors }`:
+    dispatched records move to `acked`; already-`acked` records land in
     `already_acked`; a record still `received`/`in_flight` lands in
-    `received`; an unknown id lands in `unknown`; a per-record CAS
-    failure lands in `errors` and leaves the record untouched (partial
-    success is the aggregate of per-record outcomes);
+    `received`; a `dead_letter` record lands in `dead_letter` (a
+    successful no-op — never `acked`, never `errors`); an unknown id
+    lands in `unknown`; a per-record CAS failure lands in `errors` and
+    leaves the record untouched (partial success is the aggregate of
+    per-record outcomes); a fully-idempotent call (all already-acked or
+    all dead-letter) is `ok: true` and the CLI exits 0;
   - `--ack-message-id om_x` with the inbox configured acks the record and
     prints the full envelope (exit 0);
   - `--ack-message-id` WITHOUT the inbox configured exits 2 with
@@ -213,6 +236,17 @@ of `04-contract.md`. No other file is touched.
   - `im.message.list` returns a message newer than the per-chat cursor →
     the sweep enqueues it (record file appears) and advances ONLY that
     chat's cursor after the enqueue succeeds;
+  - **first-cursor bootstrap (P1-3)**: a chat with NO persisted cursor
+    is swept once with the bounded bootstrap window
+    (`start_time = now − inboundSweepBootstrapMs`); a chat in neither
+    discovery source is never swept;
+  - **real mentions evidence (P1-3)**: a sweep-recovered GROUP message
+    whose list item carries bot-mention `mentions` IS enqueued (the gate
+    runs the same `hasBotMention` check the WS path uses); one without
+    mention evidence is dropped fail-closed;
+  - **bounded paging (P2-2)**: more than `inboundSweepMaxPages` pages
+    stops the sweep; a repeated `page_token` aborts that chat's sweep
+    without advancing its cursor; a page read failure likewise aborts;
   - chat discovery: a chat present in a persisted inbox record but NOT
     in `allowedChatIds` IS swept; a chat in neither source is NOT swept
     (no cursor → no sweep);
@@ -240,11 +274,16 @@ of `04-contract.md`. No other file is touched.
 
 - **Depends on**: nothing.
 - [ ] **RED — write** `test/ui-composer-cap.test.mjs` covering:
-  - a tiny profile (`max_block_markdown: 100`) with >64 blocks where the
-    overflow tail contains `image` / `table` / `metric_row` /
-    `review_bug_matrix` blocks → all of them appear VERBATIM in the
-    output (none silently dropped), `validateBlocks` stays `true`,
-    count ≤ 64, and `actions` is last;
+  - a tiny profile (`max_block_markdown: 100`) with >64 blocks where
+    EARLY non-markdown blocks (checks table / `metric_row` /
+    `review_bug_matrix`, which the core emits before the evidence
+    markdown) plus overflow `image` / `table` blocks all appear
+    VERBATIM in the output (none silently dropped — `otherBlocks` is
+    the FULL non-markdown set in input order), `validateBlocks` stays
+    `true`, count ≤ 64, and `actions` is last;
+  - **fail-closed bound (P1-4)**: a profile whose non-markdown blocks
+    alone exceed `MAX_BLOCKS - 2` makes `capBlocksAtSchemaLimit` throw
+    `ComposerError` (`CAP_OVERFLOW_NON_MARKDOWN`) instead of truncating;
   - the budget reserves TWO slots: an overflow with BOTH markdown and
     non-markdown blocks still totals ≤ 64 (the old
     `MAX_BLOCKS - 1 - n` formula produced 65);
@@ -287,8 +326,8 @@ of `04-contract.md`. No other file is touched.
 |---|---|---|
 | S1-T1 | REQ-RID-001, REQ-RID-002, REQ-RID-003 | AC-01, AC-02, AC-03, AC-04, AC-05 |
 | S1-T2 | REQ-RID-004 | AC-06 |
-| S1-T3 | REQ-RID-005 | AC-07, AC-08 |
-| S1-T4 | REQ-RID-006, REQ-RID-007 | AC-09, AC-10, AC-11 |
+| S1-T3 | REQ-RID-005, REQ-RID-006 | AC-07, AC-08 |
+| S1-T4 | REQ-RID-007 | AC-09, AC-10, AC-11 |
 | S1-T5 | REQ-RID-008 | AC-12, AC-13 |
 | S1-T6 | REQ-RID-009 | AC-14, AC-15 |
 | S1-T7 | REQ-RID-010 | AC-16, AC-17 |

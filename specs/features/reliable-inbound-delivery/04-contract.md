@@ -117,13 +117,28 @@ mkdirSync, readdirSync, unlinkSync, statSync, linkSync } = {})`:
   chat_type, sender_open_id, message_type, text, root_id, parent_id,
   received_at, state, attempts, max_retries, state_version, batch_id,
   lease_id, lease_expires_at, dispatched_at, acked_at, dead_letter_at,
-  last_error, enrichment, attachments, enriched_at, enrichment_error }`
-  where `state ∈ received | in_flight | dispatched | acked | dead_letter`
-  and `enrichment ∈ pending | done | failed`.
+  last_error, enrichment, attachments, enriched_at, enrichment_error,
+  raw_content, mentions }` where `state ∈ received | in_flight | dispatched
+  | acked | dead_letter` and `enrichment ∈ pending | done | failed`.
+  `raw_content` is the IMMUTABLE snapshot of the raw inbound event JSON
+  (the exact event body the WS handler received — `message.content` for
+  text messages, the raw keyed content for images/merge_forward), and
+  `mentions` is the event's mentions array (the raw SDK shape
+  `[{ key, id, id_type, name }]`, scrubbed). They are captured ONCE at
+  `enqueue` and never rewritten — they are what background enrichment
+  (image download needs the raw `image_key`; merge_forward expansion
+  needs the raw keyed content) and the sweep's normalization both rebuild
+  from, so the persisted record is sufficient to reconstruct the input
+  without the live event.
 - **API**: `enqueue(record)`, `claimBatch(chatId, { at })`,
   `markDispatched(messageIds, { batchId, at })`,
   `releaseClaim(messageIds, { at })`, `reclaimExpiredLease({ at })`,
+  `requeueUnacked(messageIds, { at })` (P1-1 — the explicit
+  ACK-timeout retry transition, see REQ-RID-002),
   `ack(messageIds, { at })`, `markDeadLetter(messageIds, { error, at })`,
+  `claimEnrichment(messageId, { at })` (P1-2 — the enrichment lease),
+  `completeEnrichment(messageId, { text, attachments, at })`,
+  `failEnrichment(messageId, { error, at })`,
   `sweepCursor(chatId, { at })`, `gc({ at })`, `status()`.
 - **Purity**: `listByChat`, `status` and the cursor read never write to
   disk; `now` is injected for every timestamp (zero wall-clock reads —
@@ -146,6 +161,8 @@ claimBatch         received      → in_flight      claim + lease
 markDispatched     in_flight     → dispatched     ONLY after POST 2xx
 releaseClaim       in_flight     → received       non-2xx / crash recovery
 reclaimExpiredLease in_flight    → received       lease expired
+requeueUnacked     dispatched    → received       ACK timeout passed (P1-1)
+                                    re-claims under the SAME batch_id
 ack                dispatched    → acked          explicit E2E ACK
 markDeadLetter     received|in_flight|dispatched → dead_letter   bound exhausted
 gc                 acked|dead_letter  (file removed)            retention
@@ -157,6 +174,25 @@ gc                 acked|dead_letter  (file removed)            retention
 - `attempts` counts POST attempts; `max_retries` counts ADDITIONAL attempts
   after the first (repo convention: `maxRetries = 0` means one attempt, no
   retries — matching `DEFAULT_WEBHOOK_MAX_RETRIES` semantics).
+- **P1-1 — the unacked retry transition.** A record that stays `dispatched`
+  past `AGENT_LARK_INBOUND_ACK_TIMEOUT_MS` is retried through ONE explicit
+  transition: `requeueUnacked(messageIds, { at })` moves `dispatched` →
+  `received` — it does NOT re-claim (the dispatcher's next tick
+  `claimBatch`s the requeued records, so a crash between requeue and
+  re-claim leaves them `received`, which is retryable). The requeued
+  records keep their ORIGINAL `batch_id` (derived from `chat_id` +
+  sorted `message_ids`, none of which change), so the retry re-derives
+  the SAME `Idempotency-Key` (`inbound:<batch_id>`). `attempts` increments
+  by one per re-dispatch; the backoff is capped
+  (`ackTimeoutMs` × 2^(attempt−1)); when `attempts > max_retries` the
+  record moves to terminal `dead_letter` with the scrubbed error.
+  `maxRetries = 0` means ONE attempt total: the first POST either
+  succeeds (`dispatched`, then `acked` on explicit ACK) or the record
+  goes straight to `dead_letter` — there is no second attempt, so the
+  terminal point is the first failed dispatch. `requeueUnacked` on a
+  record that is not `dispatched` (already `acked`, `received`,
+  `in_flight`, or `dead_letter`) throws `INBOX_INVALID_TRANSITION`; a
+  `dead_letter` record is NEVER re-dispatched.
 - `ack` is idempotent: an already-`acked` record is returned, not rejected;
   an unknown `message_id` is reported (not thrown) by
   `ackInboundMessages` and thrown as `INBOX_RECORD_NOT_FOUND` by the
@@ -191,12 +227,14 @@ discipline; `0` is legal = disabled):
 | `inboundMaxRetries` | `AGENT_LARK_INBOUND_MAX_RETRIES` | `null` | `5` | one attempt total, no retries |
 | `inboundSweepMs` | `AGENT_LARK_INBOUND_SWEEP_MS` | `null` | `60_000` | sweep off — zero `im.message.list` calls |
 | `inboundRetentionMs` | `AGENT_LARK_INBOUND_RETENTION_MS` | `null` | `86_400_000` | GC off — retain everything |
+| `inboundSweepMaxPages` | `AGENT_LARK_INBOUND_SWEEP_MAX_PAGES` | `null` | `20` | unbounded paging — the operator's explicit choice |
+| `inboundSweepBootstrapMs` | `AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS` | `null` | `86_400_000` | no bootstrap look-back — first sweep reads only newer-than-start |
 
 - `0` and "unset" are distinct everywhere: when the inbox dir is unset ALL
-  six keys are `null` in `describeConfig` (absent, not `0`); when the inbox
+  eight keys are `null` in `describeConfig` (absent, not `0`); when the inbox
   is enabled each `0` disables ONLY its own mechanism.
 - Non-integer / negative / whitespace-padded values throw `ConfigError`.
-- `describeConfig` exposes the six keys (paths/numbers only — never a
+- `describeConfig` exposes the eight keys (paths/numbers only — never a
   secret). No existing key changes meaning.
 
 ### REQ-RID-005 — Backward compatibility when unconfigured
@@ -217,16 +255,29 @@ discipline; `0` is legal = disabled):
   and NO network call inside the handler; the handler resolves in well
   under 50 ms (injectable `now`/`sleep`; asserted in tests, including for
   merge_forward and image events).
-- Enrichment (merge_forward expansion, image download) runs as a BACKGROUND,
-  retryable step per record: it CAS-updates the record
-  (`enrichment: 'done'`, expanded `text`, `attachments`, `enriched_at`); a
-  failed enrichment retries until `max_retries`, then persists
-  `enrichment: 'failed'` with the scrubbed `enrichment_error` — and the
-  record STILL dispatches with the raw text plus an explicit failure note
+- **RAW preservation (P1-2).** The persisted record carries the raw event
+  snapshot (`raw_content` — the exact inbound event body) and the event's
+  `mentions` array, captured once at `enqueue` and never rewritten. Image
+  enrichment needs the raw `image_key` (inside `raw_content`) and
+  merge_forward expansion needs the raw keyed content — both are rebuildable
+  from the persisted record alone, without the live event.
+- **The enrichment stage is an explicit three-step CAS API (P1-2):**
+  `claimEnrichment(messageId, { at })` (`pending` → `in_flight`-style
+  enrichment claim with its own lease: `enrichment_state ∈ pending |
+  claimed | done | failed`, so an enrichment crash leaves a `claimed`
+  record whose lease expiry re-claims it — the record's delivery `state`
+  is untouched by enrichment); `completeEnrichment(messageId, { text,
+  attachments, at })` (`claimed` → `done`, CAS-updates `text` /
+  `attachments` / `enriched_at`); `failEnrichment(messageId, { error,
+  at })` (`claimed` → `failed`, persists the scrubbed `enrichment_error`).
+  Enrichment attempts are bounded by the same `max_retries`; a failed
+  enrichment retries until the bound, then stays `failed` — and the record
+  STILL dispatches with the raw text plus an explicit failure note
   (fail-graceful, matching today's `expandMergeForward` fallback posture).
 - The dispatcher only dispatches records whose `enrichment` is `done` or
-  `failed` — never `pending` (a pending record waits for its enrichment
-  slot; crash recovery re-claims pending enrichments on the next tick).
+  `failed` — never `pending` or `claimed` (a pending/claimed record waits
+  for its enrichment slot; crash recovery re-claims claimed enrichments on
+  the next tick).
 - Re-delivering the same event is idempotent (one record file).
 
 ### REQ-RID-007 — Coalesced batching + batch payload through BOTH adapters
@@ -297,14 +348,30 @@ discipline; `0` is legal = disabled):
   already_acked: string[],    // already acked before this call
   received:      string[],    // still received/in_flight — not acked,
                               // not rejected
+  dead_letter:   string[],    // terminal dead_letter records — acking
+                              // them is a successful no-op
   unknown:       string[],    // no record for this message_id
-  errors:        { message_id, code }[] }   // per-record CAS failures
+  errors:        { message_id, code }[] }   // per-record failures
 ```
+
+  **Terminal semantics (P2-1):** `ack` on a `dead_letter` record is a
+  successful no-op — the id lands in `dead_letter` (never in `acked` or
+  `errors`); `ack` on an `acked` record lands in `already_acked`; `ack` on
+  a `received`/`in_flight` record lands in `received`. Every id lands in
+  exactly one bucket.
+
+  **Idempotent-success `ok` semantics (P2-1):** `ok` is true iff NO
+  unexpected failure occurred — every id resolved to one of the five
+  buckets and no per-record CAS failure happened. A fully-idempotent call
+  (everything already `acked`, or everything `dead_letter`) is therefore
+  `ok: true` with `acked`/`already_acked`/`dead_letter` populated — the
+  CLI exits 0. CAS failures land in `errors` as
+  `{ message_id, code }` (`INBOX_CAS_CONFLICT` on a lost race) and force
+  `ok: false`.
 
   Partial success is the aggregate of per-record outcomes; each record
   transition is its own atomic CAS; a record that fails CAS is reported in
-  `errors` and left untouched. `ok` is true iff at least one record moved
-  and no unexpected failure occurred.
+  `errors` and left untouched.
 - `bin/agent-lark-reply.mjs` (via `src/reply.mjs` `main`): when
   `--message-id <om_...>` succeeds AND the inbox is configured, the CLI
   auto-acks that exact inbound record after a successful delivery
@@ -322,26 +389,46 @@ discipline; `0` is legal = disabled):
 ### REQ-RID-010 — Watermark reconciliation sweep (P1-3)
 
 - `AGENT_LARK_INBOUND_SWEEP_MS > 0` (and the inbox configured) drives a
-  sweep on startup, on WS `onReconnected`, and every interval. Chat
+  sweep on startup, on WS `onReconnected`, and every interval.
+  **First-cursor bootstrap (P1-3):** a chat with no persisted cursor is
+  swept ONCE with a bounded bootstrap window — `start_time = now −
+  AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS` (default `86_400_000` ms =
+  24 h; `0` disables the look-back, so the first sweep reads only
+  messages newer than process start). The window is BOUNDED — never the
+  whole account history — and after the first sweep the chat's cursor is
+  created, so every later sweep is strictly newer-than-cursor. Chat
   discovery is the UNION of `config.allowedChatIds` (when non-empty) and
-  every `chat_id` appearing in a persisted inbox record; a chat with NO
-  persisted cursor is NOT swept (nothing was ever seen for it, so nothing
-  can be "missed"; the cursor is created by the first WS-delivered or
-  sweep-recovered message for that chat).
+  every `chat_id` appearing in a persisted inbox record; a chat in
+  NEITHER source is not swept at all (there is no enumeration source for
+  "all chats").
 - For each discovered chat the sweep pages read-only
   `client.im.message.list({ params: { container_id_type: 'chat',
   container_id: <chat_id>, start_time: <cursor>, sort_type:
   'ByCreateTimeAsc', page_size: 50 } })` until `has_more` is false,
   normalizes each item (`msg_type` / `body.content` / `sender.id` /
-  `sender.sender_type` / `create_time` → the WS-event shape), and
-  re-enqueues any message newer than the cursor that passes the IDENTICAL
+  `sender.sender_type` / `create_time` / `mentions` → the WS-event shape).
+  The SDK list item DOES carry `mentions`
+  (`node_modules/@larksuiteoapi/node-sdk/types/index.d.ts:264068-264073`:
+  `mentions?: { key, id, id_type, name }[]`), so the normalized sweep
+  record carries the real mentions array and the group-mention gate runs
+  the SAME `hasBotMention` check the WS path uses (`src/messages.mjs`,
+  called from `src/bridge.mjs:157`) — a sweep-recovered GROUP message
+  WITH bot-mention evidence is enqueued; one WITHOUT is DROPPED
+  fail-closed (never guessed).
+  **Paging is bounded (P2-2):** at most
+  `AGENT_LARK_INBOUND_SWEEP_MAX_PAGES` pages per chat per sweep (default
+  `20` = 1 000 messages; `0` means unbounded — the operator's explicit
+  choice), a repeated `page_token` (the same token returned twice) aborts
+  the chat's sweep with a scrubbed error and leaves the cursor where it
+  was, and a single page read failure likewise aborts that chat without
+  advancing its cursor — every bound is fail-closed, never a hang.
+  Re-enqueue any message newer than the cursor that passes the IDENTICAL
   shared gate sequence: (1) `sender.sender_type === 'user'` (bot
   self-filter), (2) empty `allowedOpenIds` rejects fail-closed, (3)
   sender allowlist via `sender.id`, (4) chat allowlist, (5) group-mention
-  requirement (list items carry no `mentions`, so a sweep-recovered GROUP
-  message cannot prove a bot mention and is DROPPED — fail-closed), (6)
-  `message_id` dedup against the inbox. One shared gate function, two
-  entry points (WS event and sweep record) — no reconciliation exception.
+  requirement via the real `mentions` evidence, (6) `message_id` dedup
+  against the inbox. One shared gate function, two entry points (WS
+  event and sweep record) — no reconciliation exception.
 - The per-chat cursor advances to the newest `create_time` seen ONLY after
   that chat's enqueues succeed, so a crashed sweep re-reads the same window
   (at-least-once; idempotent enqueue + hash-named files make that safe).
@@ -349,21 +436,37 @@ discipline; `0` is legal = disabled):
 
 ### REQ-RID-011 — Composer cap P2 cleanup (`src/ui-composer.mjs`) (P1-4)
 
-- `capBlocksAtSchemaLimit` preserves non-markdown blocks
-  (`image`, `table`, `metric_row`, `review_bug_matrix`, `checklist`,
-  `diff_summary`) in the overflow tail VERBATIM — none silently dropped —
-  while keeping the final count ≤ `MAX_BLOCKS` (64), `validateBlocks`
-  `true`, and `actions` last.
-- The locked budget formula reserves TWO slots (for the merged collapsible
-  AND `actions`) before decrementing by the verbatim non-markdown count:
-  `keep = markdownBlocks.slice(0, MAX_BLOCKS - 2 - otherBlocks.length)`;
-  `output = [...keep, ...otherBlocks, overflowMd?, actionsBlock]`; the
-  count is provably ≤ 64.
-- The order is fixed: kept markdown → verbatim non-markdown → merged
-  markdown collapsible (only when the overflow has markdown) → `actions`
-  last. A pure-markdown overflow emits only the merged collapsible; a
-  pure-non-markdown overflow emits the verbatim blocks with no collapsible;
-  a mixed overflow keeps both.
+- **`otherBlocks` is the FULL non-markdown set, in original order
+  (P1-4).** The core emits non-markdown blocks BEFORE the evidence
+  markdown (`src/ui-composer.mjs:562-588`: checks table,
+  `metric_row`, `review_bug_matrix` precede the evidence collapsibles),
+  so "the overflow's non-markdown blocks" would silently delete those
+  early blocks. The locked definition: `otherBlocks` = EVERY non-markdown
+  block of the input, in the input's order — early ones included — and
+  `markdownBlocks` = every block with a non-empty `markdown`, in order.
+  A block is in exactly one of the two sets, so nothing can be dropped
+  by mis-classification.
+- **The locked budget formula (fail-closed on overflow):**
+  `actionsBlock` pulled out first; `keep =
+  markdownBlocks.slice(0, Math.max(0, MAX_BLOCKS - 2 -
+  otherBlocks.length))`. If `otherBlocks.length > MAX_BLOCKS - 2`
+  (more verbatim non-markdown blocks than the budget can ever hold),
+  `capBlocksAtSchemaLimit` throws `ComposerError`
+  (`CAP_OVERFLOW_NON_MARKDOWN` — the profile cannot fit its own
+  mandatory blocks; the caller surfaces the profile misconfiguration
+  instead of silently truncating evidence). Otherwise
+  `output = [...keep, ...otherBlocks, overflowMd?, actionsBlock]` and
+  the count is provably ≤ 64: `keep.length + otherBlocks.length + 1 +
+  1 ≤ (MAX_BLOCKS − 2 − otherBlocks.length) + otherBlocks.length + 2`.
+- **The order is fixed:** every input block is emitted exactly once,
+  in input order within its class — kept markdown blocks → verbatim
+  non-markdown blocks (input order) → merged markdown collapsible (only
+  when the overflow has markdown) → `actions` last. A pure-markdown
+  overflow emits only the merged collapsible; a pure-non-markdown
+  overflow emits the verbatim blocks with no collapsible; a mixed
+  overflow keeps both. Order is preserved within each class; the only
+  reordering is the merged-tail + actions contract, which today's
+  already does.
 - The merged markdown tail collapsible is emitted only when the overflow
   actually contains markdown; the merged tail never exceeds `maxMarkdown`.
 
@@ -408,19 +511,19 @@ discipline; `0` is legal = disabled):
 | AC-03 | State machine: the full migration matrix (`received` → `in_flight` → `dispatched` → `acked` + terminal `dead_letter`); a record is never `dispatched` before its POST returns 2xx; illegal transitions fail closed; `enqueue` idempotent by `message_id` (one file); `ack` idempotent on `acked`; non-2xx `releaseClaim`s; lease expiry reclaims | 1 |
 | AC-04 | `markDeadLetter` is terminal; the retry bound (`attempts > max_retries`) moves records to `dead_letter` with a scrubbed error; unknown `message_id` reported by `ackInboundMessages`, thrown by single-record `ack` | 1 |
 | AC-05 | Whole-envelope scrubbing: every string field scrubbed before write (assert the file on disk); no record carries the webhook URL or app credentials; injected `now` for every timestamp (zero wall-clock reads); pure reads never write | 1 |
-| AC-06 | All six `AGENT_LARK_INBOUND_*` keys validated fail-closed; per-key exact `0` semantics (each `0` disables only its own mechanism); unset = `null` when the inbox is off; defaults applied only when the inbox is enabled; `describeConfig` exposes the six keys, no secret | 1 |
+| AC-06 | All eight `AGENT_LARK_INBOUND_*` keys validated fail-closed; per-key exact `0` semantics (each `0` disables only its own mechanism); unset = `null` when the inbox is off; defaults applied only when the inbox is enabled; `describeConfig` exposes the eight keys, no secret | 1 |
 | AC-07 | Unconfigured bridge: webhook body, call sequence and timing byte-identical to today (the 1 207-test regression floor) | 1 |
 | AC-08 | Configured handler persists the RAW record (`enrichment: 'pending'`) after every gate and returns `{ status: 'persisted' }` without any network call, well under 50 ms even for merge_forward / image events; background enrichment lands `done` + `attachments` or `failed` + scrubbed error; re-delivery idempotent | 1 |
 | AC-09 | Coalescing: same-chat burst inside the window → ONE webhook call with `messages[]` + backward-compatible top-level fields; per-chat windows; `coalesceMs = 0` → one call per message with one-element `messages[]` | 1 |
 | AC-10 | The `generic` adapter carries the batch through its identity seam with no edit; the batch payload is a strict superset of today's shape (top-level first-message fields keep their meaning) | 1 |
 | AC-11 | The `orca-inbound` adapter carries the exact locked serialization: every existing pick field copied from the first message, `attachments` when present, AND `messages` verbatim (today's field-by-field rebuild silently drops `messages[]` — this AC pins the fix); non-batched payload output unchanged | 1 |
 | AC-12 | HTTP 200 leaves records `dispatched`, NEVER `acked`; per-chat single-flight chains (no double-send); a slow chat never blocks another chat; non-2xx `releaseClaim`s back to `received` with `attempts` advanced; a crash between claim and POST leaves `in_flight`, lease expiry reclaims | 1 |
-| AC-13 | Unacked batches retry after `ackTimeoutMs` with the same derived `batch_id` and the SAME `Idempotency-Key` (`inbound:<batch_id>`), `attempts` advancing, capped backoff, then `dead_letter` with a scrubbed error | 1 |
-| AC-14 | `ackInboundMessages` returns the FULL envelope (`acked` / `already_acked` / `received` / `unknown` / `errors`), partial success as the aggregate of per-record CAS outcomes; `--ack-message-id` acks without sending (exit 0); without the inbox configured it exits 2 `INBOX_NOT_CONFIGURED`; conflict combinations exit 2 `USAGE` before any Feishu call | 1 |
+| AC-13 | The unacked retry goes through the explicit `requeueUnacked` transition (`dispatched` → `received`, keeping the ORIGINAL `batch_id` so the retry carries the SAME `Idempotency-Key` (`inbound:<batch_id>`)); `attempts` advances per re-dispatch, capped backoff, then `dead_letter` with a scrubbed error; `requeueUnacked` on a non-`dispatched` record throws `INBOX_INVALID_TRANSITION`; `maxRetries = 0` makes the first failed dispatch terminal | 1 |
+| AC-14 | `ackInboundMessages` returns the FULL envelope (`acked` / `already_acked` / `received` / `dead_letter` / `unknown` / `errors`) — every id lands in exactly one bucket, `dead_letter` is a successful no-op, and a fully-idempotent call is `ok: true` (CLI exit 0); partial success is the aggregate of per-record CAS outcomes; `--ack-message-id` acks without sending; without the inbox configured it exits 2 `INBOX_NOT_CONFIGURED`; conflict combinations exit 2 `USAGE` before any Feishu call | 1 |
 | AC-15 | `--message-id` + inbox configured + successful delivery → auto-ack writes `acked_at` (best-effort, never fails the reply); `--dry-run` never acks; usage documents the flag | 1 |
-| AC-16 | Sweep: per-chat cursors (`watermarks/<sha256(chat_id)>.json`), chat discovery (allowlist ∪ persisted inbox chat_ids; no cursor → no sweep), list-item normalization to the WS shape, cursor-bounded `has_more` paging; cursor advances only after that chat's enqueues succeed | 1 |
+| AC-16 | Sweep: per-chat cursors (`watermarks/<sha256(chat_id)>.json`), first-cursor bootstrap (a chat with no cursor is swept once with the bounded bootstrap window), chat discovery (allowlist ∪ persisted inbox chat_ids; a chat in neither source is never swept), list-item normalization to the WS shape INCLUDING real `mentions`, bounded paging (`inboundSweepMaxPages` pages, repeated `page_token` aborts without advancing the cursor); the cursor advances only after that chat's enqueues succeed | 1 |
 | AC-17 | Sweep gates: recovered messages pass the identical shared gate sequence — `sender_type === 'user'` bot self-filter, empty-`allowedOpenIds` fail-closed, sender allowlist, chat allowlist, group-mention requirement (a GROUP message recovered from the list carries no `mentions` and is dropped fail-closed), `message_id` dedup; a gated-out message is never persisted; sweep fires on startup + WS reconnect + interval; `sweepMs = 0` or inbox unset → zero `im.message.list` calls | 1 |
-| AC-18 | `capBlocksAtSchemaLimit` preserves `image`/`table`/`metric_row`/`review_bug_matrix`/`checklist`/`diff_summary` verbatim on >64-block overflow; the `MAX_BLOCKS - 2 - otherBlocks` budget keeps the total ≤ 64 even with both a merged collapsible and verbatim blocks; `validateBlocks` true; `actions` last | 1 |
+| AC-18 | `capBlocksAtSchemaLimit` preserves `image`/`table`/`metric_row`/`review_bug_matrix`/`checklist`/`diff_summary` verbatim on >64-block overflow — `otherBlocks` is the FULL non-markdown set in input order (early checks-table / `metric_row` / `review_bug_matrix` blocks included, never dropped); the `MAX_BLOCKS - 2 - otherBlocks` budget keeps the total ≤ 64 even with both a merged collapsible and verbatim blocks; a non-markdown set alone over budget throws `CAP_OVERFLOW_NON_MARKDOWN` (fail-closed, never silently truncates); `validateBlocks` true; `actions` last | 1 |
 | AC-19 | Composer order locked (kept markdown → verbatim non-markdown → merged collapsible → actions); pure-markdown overflow still merges into the collapsible tail (today's behavior preserved); pure-non-markdown overflow emits verbatim blocks with no collapsible; merged tail ≤ `maxMarkdown` | 1 |
 | AC-20 | `src/index.mjs` re-exports `createInboundInbox` / `ackInboundMessages` / `InboundInboxError` / `INBOUND_MAX_RECORD_BYTES` additively; every existing export unchanged | 1 |
 | AC-21 | Both timezone runs green (1 207 baseline + new tests); leak scan 0; pack 0 `specs/`; doctor exit 0; pre-review 0 violations; registry SHA-256 unchanged | 1 |
@@ -429,7 +532,7 @@ discipline; `0` is legal = disabled):
 
 ## 4. Scope & Non-goals
 
-- **In scope**: the durable inbox module; the six inbound env keys;
+- **In scope**: the durable inbox module; the eight inbound env keys;
   persist-first handler path + background enrichment; coalescing + batch
   payload; single-flight dispatcher with leases + retry/dead-letter;
   `ackInboundMessages` + the two CLI ACK surfaces; watermark sweep; the

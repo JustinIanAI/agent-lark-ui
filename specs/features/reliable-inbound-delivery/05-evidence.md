@@ -9,14 +9,32 @@
 - **Base**: `4f8a74bf39a3f0a5b0ebd9f9fcb0002c4b7755fc` (`origin/main`,
   `v0.9.0`)
 - **Date**: 2026-12-20
-- **Revision**: Round 1 review closure (Codex REQUEST_CHANGES — 2 P0 + 5 P1 +
-  4 P2, all closed inside the capsule; see §0)
+- **Revision**: Round 2 review closure (Codex REQUEST_CHANGES — 0 P0 + 4 P1 +
+  3 P2, all closed inside the capsule; see §0)
 - **04-contract.md raw SHA-256**: recorded in §6 after the final write
 
 This file records only commands actually executed and their observed output.
 No Gate 1 or Gate 2 approval is claimed here.
 
-## 0. Round 1 review closure (Codex REQUEST_CHANGES — 2 P0 + 5 P1 + 4 P2)
+## 0. Round 2 review closure (Codex REQUEST_CHANGES — 0 P0 + 4 P1 + 3 P2)
+
+The Round 2 verdict was REQUEST_CHANGES at HEAD `40d8259da4e42d317bc127d94c6308ae73685c4b`.
+The Round 1 P0s and mechanical gates were confirmed closed. Every Round 2
+finding was verified against the shipped tree BEFORE rewriting, then closed
+by editing the six capsule files only (zero `src/` / `bin/` / `test/` /
+`package.json` edits):
+
+| ID | Finding (as raised) | Verification against the tree | Closure |
+|---|---|---|---|
+| P1-1 | The ACK-timeout retry had no legal transition or API: the locked matrix only allowed `claimBatch: received → in_flight`, so a `dispatched` record could neither be re-claimed nor persist advancing `attempts` — AC-13's auto-retry was unimplementable | Re-read the matrix + API in the Round 1 contract — confirmed the gap | REQ-RID-002 gains the explicit `requeueUnacked` transition (`dispatched` → `received`, re-claims under the SAME derived `batch_id`; `attempts` increments per re-dispatch; `maxRetries = 0` = one attempt total → terminal `dead_letter` on the first failed dispatch; illegal pre-states throw `INBOX_INVALID_TRANSITION`); ADR-RID-003/006, 02-design §2.3, AC-13 and S1-T1/S1-T5 RED tests synced |
+| P1-2 | "RAW persist + background enrichment" lacked the raw fields and the CAS update API: the envelope had no `raw_content`/`mentions` (image download needs the raw `image_key`), and no API could select a `pending` enrichment or CAS-update enrichment fields | Re-read REQ-RID-006 + the envelope — confirmed both gaps | REQ-RID-001 envelope gains the immutable `raw_content` snapshot + `mentions` (captured once at enqueue, never rewritten); REQ-RID-006 gains the explicit three-step enrichment CAS API (`claimEnrichment` pending→claimed with its own lease, `completeEnrichment` claimed→done updating text/attachments, `failEnrichment` claimed→failed with scrubbed error; bounded by `max_retries`; dispatcher never dispatches pending/claimed); ADR-RID-009, 02-design §2.1/§2.3, AC-08 and S1-T1/S1-T3 RED tests synced |
+| P1-3 | The sweep's first-cursor rule was self-contradictory ("no cursor → not swept" AND "cursor created by the first recovered message" — a chat could never get its first cursor), and the "list items carry no `mentions`" claim was factually wrong | Read `node_modules/@larksuiteoapi/node-sdk/types/index.d.ts:264068-264073` — confirmed list items DO carry `mentions?: { key, id, id_type, name }[]` | REQ-RID-010 + ADR-RID-008 + 02-design §2.3 lock a bounded first-cursor bootstrap (a chat with no cursor is swept ONCE with `start_time = now − AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS`, default 24 h, `0` disables) and the normalized sweep record carries the real `mentions` so the group-mention gate runs the SAME `hasBotMention` check the WS path uses (`src/messages.mjs`, called from `src/bridge.mjs:157`) — a recovered GROUP message WITH mention evidence is enqueued, one WITHOUT is dropped fail-closed; AC-16/AC-17 + S1-T7 RED tests synced |
+| P1-4 | The composer formula's `otherBlocks` was defined as "the overflow's non-markdown blocks", but the core emits checks-table / `metric_row` / `review_bug_matrix` BEFORE the evidence markdown (`src/ui-composer.mjs:562-588`) — those early blocks would be silently deleted; and `MAX_BLOCKS - 2 - otherBlocks.length` goes negative instead of failing closed when `otherBlocks.length > 62` | Read `src/ui-composer.mjs:562-588` — confirmed the early non-markdown blocks | REQ-RID-011 + ADR-RID-012 + 02-design §2.5 lock `otherBlocks` = EVERY non-markdown block of the input in input order (a block is in exactly one set, so nothing can be mis-classified away), `keep = markdownBlocks.slice(0, Math.max(0, MAX_BLOCKS - 2 - otherBlocks.length))`, and `otherBlocks.length > MAX_BLOCKS - 2` throws `ComposerError` (`CAP_OVERFLOW_NON_MARKDOWN`) — fail-closed, never silently truncating; AC-18 + S1-T8 RED tests synced |
+| P2-1 | The ACK envelope had no `dead_letter` bucket and the `ok` rule ("at least one record moved") made a fully-idempotent ACK `ok: false` even though the CLI must exit 0 | Re-read REQ-RID-009 — confirmed both | REQ-RID-009 + ADR-RID-007 + 02-design §2.4 lock the full envelope with `dead_letter` (acking a dead-letter record is a successful no-op; every id lands in exactly one bucket) and `ok` = "no unexpected failure occurred" — a fully-idempotent call is `ok: true`, CLI exit 0; AC-14 + S1-T6 RED tests synced |
+| P2-2 | The sweep claimed bounded paging but set no page-count / repeated-token / failure bound — an unbounded `has_more` loop could hang | Re-read REQ-RID-010 — confirmed no bound | REQ-RID-010 + ADR-RID-008 lock `AGENT_LARK_INBOUND_SWEEP_MAX_PAGES` (default 20 pages = 1 000 messages; `0` = unbounded by explicit operator choice), a repeated `page_token` aborts that chat's sweep without advancing its cursor, and a page read failure likewise aborts — every bound fail-closed, never a hang; AC-16 + S1-T7 RED tests synced |
+| P2-3 | Residual inconsistencies: 03-tasks mapped S1-T3 only to REQ-RID-005 (AC-08 is REQ-RID-006) and REQ-RID-006 to S1-T4; the doctor row claimed only a branch-protection warning while the exact HEAD also reports missing `typecheck`/`lint`/`build` scripts; `00-context.md` still described a single `watermark.json` | Re-ran `loopx-flow doctor` verbatim — confirmed the extra WARNs; re-read the traceability table — confirmed the mapping error; grepped `00-context.md` — confirmed the stale layout | 03-tasks traceability re-cut (S1-T3 → REQ-RID-005 + REQ-RID-006; S1-T4 → REQ-RID-007); the doctor row now records all observed warnings verbatim; `00-context.md` §2.2 now describes the per-chat cursors + bootstrap window; the two new sweep env keys added to REQ-RID-004's table |
+
+## 0b. Round 1 review closure (Codex REQUEST_CHANGES — 2 P0 + 5 P1 + 4 P2)
 
 The review verdict was REQUEST_CHANGES. Every finding was verified against
 the shipped tree BEFORE rewriting, then closed by editing the six capsule
@@ -32,7 +50,7 @@ files only (zero `src/` / `bin/` / `test/` / `package.json` edits):
 | P1-4 | The composer budget `MAX_BLOCKS - 1 - n` produces 65 blocks whenever the overflow contains markdown; ADR-RID-010's block order also contradicted 02-design | Arithmetic: `(64 - 1 - n) + 1 + n + 1 = 65` — over the schema limit | ADR-RID-012 + 02-design §2.5 + REQ-RID-011 lock `keep = markdownBlocks.slice(0, MAX_BLOCKS - 2 - otherBlocks.length)` (slots reserved for BOTH the merged collapsible AND `actions`) and one fixed order (kept markdown → verbatim non-markdown → merged collapsible → `actions` last); AC-18/AC-19 + S1-T8 pin the ≤64 proof |
 | P1-5 | The secret-at-rest invariant was over-broad: the draft scrubbed only error strings, so an inbound `text` carrying the webhook URL or an app secret would persist it | Read `scrubConfiguredSecrets` usage in the outbox store (`src/bridge.mjs:370-372`) — the triple is available at inbox construction | ADR-RID-010 + REQ-RID-003 lock a REQUIRED scrubber (`INBOX_SCRUBBER_REQUIRED` if absent) applied to the ENTIRE serialized envelope before write — every string field scrubbed; AC-05 + S1-T1 assert the file on disk |
 | P2-1 | `safe_msg_id` sanitization is non-injective and could reach reserved names | Read the draft's substitution rule — distinct ids could collide; reserved names were only "unreachable in practice" | REQ-RID-001 / AC-02 / S1-T1: hash-named files (`sha256_hex(canonicalJSON([message_id]))`) + strict `message_id` shape validation (`INBOX_INVALID_MESSAGE_ID` pre-hash) — collision and reserved-name reachability are structurally impossible |
-| P2-2 | ADR-RID-005 said the coalesce default is `0` when the inbox is disabled, contradicting 02/04 (`null`) | Read the draft ADR — confirmed the contradiction | ADR-RID-005 + REQ-RID-004 lock per-key exact semantics: unset = `null` (all six keys when the inbox is off); `0` (only reachable when enabled) disables exactly its own mechanism; AC-06 + S1-T2 pin both rows with boundary tests |
+| P2-2 | ADR-RID-005 said the coalesce default is `0` when the inbox is disabled, contradicting 02/04 (`null`) | Read the draft ADR — confirmed the contradiction | ADR-RID-005 + REQ-RID-004 lock per-key exact semantics: unset = `null` (all eight keys when the inbox is off); `0` (only reachable when enabled) disables exactly its own mechanism; AC-06 + S1-T2 pin both rows with boundary tests |
 | P2-3 | The ACK envelope was incomplete: prose promised "already-acked / received / unknown are reported" but the example shape only had `{ ok, acked, unknown }` | Read the draft REQ-RID-009 — confirmed the divergence risk | ADR-RID-007 + REQ-RID-009 lock the FULL envelope `{ ok, acked, already_acked, received, unknown, errors }` with partial-success semantics (per-record CAS, failures in `errors`, record untouched) and CLI conflict rules (`--ack-message-id` mutually exclusive with `--message-id`/`--chat-id`/`--text`/`--text-file`/`--dry-run`, exit 2 `USAGE` before any Feishu call); AC-14 + S1-T6 pin it |
 | P2-4 | The verifier returned 18 scope entries including the phantom `"**Slice 1**:"` (the `- **Slice 1**:` list header sat inside the parsed list); 03-tasks mapped S1-T4 (batching) to REQ-RID-006 (batching is REQ-RID-007); `test/bridge-inbox.test.mjs` was in §5 but no task created it; the leak-scan count in this file was stale | Re-ran the verifier on the draft — confirmed 18 entries; re-read the traceability table — confirmed the off-by-one; confirmed no task created the sweep test file | §5 restructured: the list-header prose moved into a blockquote note above the list (the verifier skips `>` lines, so prose is never parsed as a scope entry) and the orca-inbound entries added → the true count is **19**; 03-tasks traceability re-cut to the new REQ/AC IDs (S1-T4 → REQ-RID-006/007); S1-T7 now creates `test/bridge-inbox.test.mjs`; leak-scan count synced to the observed `208 tracked`; counts synced across 03/04/05 and the PR body |
 
@@ -65,7 +83,7 @@ files only (zero `src/` / `bin/` / `test/` / `package.json` edits):
 | Composer cap | `src/ui-composer.mjs:612-657` | see §1 — the P2 defect and its locked fix shape |
 | Composer tests | `test/ui-composer.test.mjs:373-519` | the tiny-profile probes assert `blocks.length <= 64`, `actions` present, `validateBlocks` true — the regression floor |
 | Bridge tests | `test/bridge.test.mjs` (full read) | `makeConfig` / `makeEvent` / `makeFetch` harnesses; `startBridge` tested with FakeClient/FakeEventDispatcher/FakeWSClient — the harness for the inbox + sweep appended cases |
-| Config tests | `test/config.test.mjs` (full read) | `tempDir(t)` + `writeEnv(dir, contents)` helpers; per-key default + fail-closed tests — the pattern the six new keys follow |
+| Config tests | `test/config.test.mjs` (full read) | `tempDir(t)` + `writeEnv(dir, contents)` helpers; per-key default + fail-closed tests — the pattern the eight new keys follow |
 | Reply tests | `test/reply.test.mjs` (full read) | `mockClient` / `capture` harnesses; `parseReplyArgs` rejection table — `--ack-message-id` joins it |
 | SDK surface | `node_modules/@larksuiteoapi/node-sdk/types/index.d.ts` | `im.message.list({ params: { container_id_type, container_id, start_time, sort_type, page_size, page_token } })` → `{ data: { has_more, page_token, items: [{ message_id, create_time, chat_id, sender: { id, sender_type }, ... }] } }` — the read-only sweep cursor shape (and why list items need normalization + the `sender_type` gate) |
 | Inbound text | `src/messages.mjs:129-190` | `extractMessageText(message)` → `{ messageType, text, supported, images }` — the same extraction both the WS path and the sweep path use |
@@ -121,14 +139,12 @@ scope.
 shasum -a 256 specs/features/reliable-inbound-delivery/04-contract.md
 ```
 
-Observed (recorded after the final write of the review-closure revision —
-the §5 restructure that moved the prose note into a blockquote (the
-verifier skips `>` lines, so the note is never parsed as a scope entry)
-was the last content change to 04-contract.md; the PR body quotes this
-hash verbatim):
+Observed (recorded after the final write of the Round 2 review-closure
+revision — the last content change to 04-contract.md; the PR body quotes
+this hash verbatim):
 
 ```
-b1971885cfa13539d44dcf6e3f776084897550ce8a3490c6d33f94184db03c77
+e0fd8fc67e2fe64d1949e2be96aea59286acc5a57211b2b05ab00ce1c0662f5e
 ```
 
 ## 7. Phase 0 diff discipline (to be re-verified on the committed tree)
@@ -152,7 +168,7 @@ All rows below were executed on the final committed tree of
 | Tests (Shanghai) | `TZ=Asia/Shanghai npm test` | `tests 1207`, `pass 1207`, `fail 0` | PASS |
 | Leak scan | `npm run check:leaks` | `check:leaks passed: 208 files scanned, 208 tracked, 0 findings` | PASS |
 | Packaging | `npm pack --dry-run --json` | 0 `specs/` entries | PASS |
-| Doctor | `loopx-flow doctor` | exit 0 (1 environment warning: branch protection not configured on `main` — an environment property of the repo, not a capsule defect; the doctor itself exits 0) | PASS |
+| Doctor | `loopx-flow doctor` | exit 0; warnings observed verbatim: (1) branch protection not configured on `main` (an environment property of the repo, not a capsule defect) and (2) missing gate scripts `typecheck` / `lint` / `build` (the repo ships no such scripts — the doctor degrades to the light external-repo mode and warns, exit 0 either way) | PASS |
 | Pre-review | `loopx-flow pre-review --l0-only --json` | exit 0, `ok: true`, `violations: []` | PASS |
 | Registry | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` | PASS |
 | Contract verifier | `contract-spec.js verify --contract …/04-contract.md --json` | `ok:true`, `0 errors`, 19 write-scope entries | PASS |

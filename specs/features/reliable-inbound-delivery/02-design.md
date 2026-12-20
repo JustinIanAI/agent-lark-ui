@@ -140,6 +140,8 @@ inboundAckTimeoutMs  AGENT_LARK_INBOUND_ACK_TIMEOUT_MS        default: 60_000
 inboundMaxRetries    AGENT_LARK_INBOUND_MAX_RETRIES           default: 5
 inboundSweepMs       AGENT_LARK_INBOUND_SWEEP_MS              default: 60_000
 inboundRetentionMs   AGENT_LARK_INBOUND_RETENTION_MS          default: 86_400_000
+inboundSweepBootstrapMs AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS  default: 86_400_000
+inboundSweepMaxPages AGENT_LARK_INBOUND_SWEEP_MAX_PAGES       default: 20
 ```
 
 Per-key exact semantics (P2-2 — `0` and "unset" are distinct everywhere):
@@ -152,15 +154,17 @@ Per-key exact semantics (P2-2 — `0` and "unset" are distinct everywhere):
 | `inboundMaxRetries` | `null` | `5` | one attempt total, no retries |
 | `inboundSweepMs` | `null` | `60_000` | sweep OFF — zero `im.message.list` calls |
 | `inboundRetentionMs` | `null` | `86_400_000` | GC OFF — retain everything |
+| `inboundSweepBootstrapMs` | `null` | `86_400_000` | no bootstrap look-back — first sweep reads only newer-than-start |
+| `inboundSweepMaxPages` | `null` | `20` | unbounded paging — the operator's explicit choice |
 
-- When `AGENT_LARK_INBOUND_INBOX_DIR` is unset, ALL six keys are `null` in
-  `describeConfig` — the inbox is off and none of the numeric keys are
+- When `AGENT_LARK_INBOUND_INBOX_DIR` is unset, ALL eight keys are `null`
+  in `describeConfig` — the inbox is off and none of the numeric keys are
   "configured with value 0"; they are absent.
 - When the inbox is enabled, each numeric key defaults independently; `0`
   disables that specific mechanism while the inbox itself stays on.
 - Boundary tests pin both rows of the table (`0` behaves as disabled when
   the inbox is on; unset behaves as absent when the inbox is off).
-- `describeConfig` exposes the six keys and no secret. `AGENT_LARK_INBOUND_*`
+- `describeConfig` exposes the eight keys and no secret. `AGENT_LARK_INBOUND_*`
   keys are additive; no existing key changes meaning.
 
 ### 2.3 `src/bridge.mjs` (Slice 1) — persist-first handler + dispatcher
@@ -175,10 +179,11 @@ then:
 1. persist the RAW event atomically (enqueue, enrichment: 'pending')
 2. return { status: 'persisted', record } immediately   (<50ms fast ACK,
    NO network call inside the handler)
-3. background enrichment task (per record, retryable):
-     merge_forward expansion / image download
-     → CAS update enrichment: 'done' + text + attachments
-     → on exhaustion: enrichment: 'failed' + enrichment_error
+3. background enrichment task (per record, retryable, P1-2):
+     claimEnrichment → claimed (enrichment lease; crash → re-claim on tick)
+     merge_forward expansion / image download — rebuilt from raw_content
+     completeEnrichment → 'done' + text + attachments
+     → on exhaustion: failEnrichment → 'failed' + enrichment_error
        (record STILL dispatches with the raw text + failure note)
 4. [coalescing] if inboundCoalesceMs > 0: await the per-chat window
 5. dispatcher (single-flight per chat_id):
@@ -188,6 +193,8 @@ then:
      - 2xx → markDispatched → 'dispatched' (NOT acked)
      - non-2xx → releaseClaim → 'received' (attempts++)
      - lease expiry → reclaimExpiredLease → 'received'
+     - ack timeout → requeueUnacked → 'received' (SAME batch_id,
+       attempts++; bound exceeded → dead_letter)
      - a batch still 'dispatched' past ackTimeoutMs retries with the same
        batch_id / Idempotency-Key, capped backoff, then dead_letter
 ```
@@ -220,21 +227,32 @@ then:
   (`inbound:<batch_id>`) on every attempt.
 - Sweep wiring: `startBridge` starts the sweep when `inboundSweepMs > 0`
   and the inbox is set — on startup, on `onReconnected` (immediate) and
-  every `inboundSweepMs` interval. Chat discovery is the UNION of
-  `config.allowedChatIds` (when non-empty) and every `chat_id` appearing in
-  a persisted inbox record; a chat with NO persisted cursor is NOT swept
-  (nothing was ever seen for it, so nothing can be "missed"). For each
-  discovered chat the sweep pages read-only `im.message.list`
+  every `inboundSweepMs` interval. **First-cursor bootstrap (P1-3):** a
+  chat with no persisted cursor is swept ONCE with a bounded bootstrap
+  window (`start_time = now − inboundSweepBootstrapMs`, default 24 h;
+  `0` disables the look-back) — never the whole account history — after
+  which the chat's cursor exists and later sweeps are strictly
+  newer-than-cursor. Chat discovery is the UNION of
+  `config.allowedChatIds` (when non-empty) and every `chat_id` appearing
+  in a persisted inbox record; a chat in NEITHER source is not swept at
+  all. For each discovered chat the sweep pages read-only
+  `im.message.list`
   (`container_id_type: 'chat'`, `start_time: <cursor>`,
-  `sort_type: 'ByCreateTimeAsc'`, `page_size: 50`) until `has_more` is
-  false, normalizes each item to the WS-event shape, and re-enters through
-  the IDENTICAL shared gate sequence: (1) `sender.sender_type === 'user'`
-  (bot self-filter), (2) empty `allowedOpenIds` rejects fail-closed,
-  (3) sender allowlist, (4) chat allowlist, (5) group-mention requirement
-  (list items carry no `mentions`, so a sweep-recovered GROUP message
-  cannot prove a bot mention and is DROPPED — fail-closed), (6)
-  `message_id` dedup. The per-chat cursor advances to the newest
-  `create_time` seen ONLY after that chat's enqueues succeed.
+  `sort_type: 'ByCreateTimeAsc'`, `page_size: 50`) — **bounded (P2-2):**
+  at most `inboundSweepMaxPages` pages per chat per sweep (default 20),
+  a repeated `page_token` aborts that chat's sweep without advancing its
+  cursor, and a page read failure likewise aborts — never a hang —
+  normalizes each item (including its real `mentions` — the SDK list item
+  carries `mentions`, `types/index.d.ts:264068-264073`) to the WS-event
+  shape, and re-enters through the IDENTICAL shared gate sequence:
+  (1) `sender.sender_type === 'user'` (bot self-filter), (2) empty
+  `allowedOpenIds` rejects fail-closed, (3) sender allowlist, (4) chat
+  allowlist, (5) group-mention requirement via the real `mentions`
+  evidence and the same `hasBotMention` check the WS path uses — a
+  sweep-recovered GROUP message WITH mention evidence is enqueued, one
+  WITHOUT is DROPPED fail-closed, (6) `message_id` dedup. The per-chat
+  cursor advances to the newest `create_time` seen ONLY after that
+  chat's enqueues succeed.
 
 ### 2.4 `src/reply.mjs` + `bin/agent-lark-reply.mjs` (Slice 1) — the ACK
 surfaces (ADR-RID-007)
@@ -250,14 +268,23 @@ ackInboundMessages({ inbox, messageIds, now })
       already_acked: string[],   // already acked before this call
       received:      string[],   // still received/in_flight — not acked,
                                  // not rejected
+      dead_letter:   string[],   // terminal dead_letter — acking them is
+                                 // a successful no-op
       unknown:       string[],   // no record for this message_id
-      errors:        { message_id, code }[] }  // per-record CAS failures
+      errors:        { message_id, code }[] }  // per-record failures
 ```
+
+  Terminal semantics (P2-1): `ack` on `dead_letter` → `dead_letter` bucket
+  (successful no-op, never `acked` or `errors`); on `acked` →
+  `already_acked`; on `received`/`in_flight` → `received`. Every id lands
+  in exactly one bucket. Idempotent-success `ok` semantics (P2-1): `ok`
+  is true iff no unexpected failure occurred — a fully-idempotent call
+  (everything already `acked` or `dead_letter`) is `ok: true` and the CLI
+  exits 0; CAS failures land in `errors` and force `ok: false`.
 
   Partial success is the aggregate of per-record outcomes; each record
   transition is its own atomic CAS; a record that fails CAS is reported in
-  `errors` and left untouched. `ok` is true iff at least one record moved
-  and no unexpected failure occurred.
+  `errors` and left untouched.
 - `main(argv, io)`: with `--ack-message-id` and no `--text`/`--chat-id`
   requirement, the CLI loads config, requires `inboundInboxDir` to be set
   (else exit 2 with a clear message), acks the record(s) via
@@ -278,22 +305,34 @@ cleanup (ADR-RID-012, P1-4)
 capBlocksAtSchemaLimit(blocks, maxMarkdown):
   actions block pulled out FIRST (always preserved, always last)
   markdown blocks        → kept prefix + merged tail collapsible
-  non-markdown blocks in the overflow (image/table/metric_row/
-    review_bug_matrix/checklist/diff_summary) → appended VERBATIM
+  otherBlocks = EVERY non-markdown block of the input, in input order
+    (P1-4 — early checks table / metric_row / review_bug_matrix blocks
+    are included; they precede the evidence markdown in the core,
+    src/ui-composer.mjs:562-588)
   slots reserved for BOTH the merged collapsible AND actions:
-    keep = markdownBlocks.slice(0, MAX_BLOCKS - 2 - otherBlocks.length)
-  order: kept markdown → verbatim non-markdown → merged collapsible
-         (only when the overflow has markdown) → actions last
+    keep = markdownBlocks.slice(0, Math.max(0, MAX_BLOCKS - 2 - otherBlocks.length))
+  fail-closed: otherBlocks.length > MAX_BLOCKS - 2 →
+    throw ComposerError(CAP_OVERFLOW_NON_MARKDOWN)
+  order: kept markdown → verbatim non-markdown (input order) →
+         merged collapsible (only when the overflow has markdown) → actions last
   final count ≤ MAX_BLOCKS (64); validateBlocks stays true
 ```
 
-Concretely: `otherBlocks` is the overflow's non-markdown block count; the
-overflow splits into `[...verbatimNonMarkdown, mergedCollapsible?]`; then
-`actions` last. An overflow with zero markdown emits no merged collapsible
-at all; a pure-non-markdown overflow emits the verbatim blocks with no
-collapsible; a mixed overflow keeps both. The count is provably ≤ 64:
-`keep.length + otherBlocks.length + (overflowMd ? 1 : 0) + 1 ≤
-(MAX_BLOCKS - 2) + otherBlocks.length + 1 + 1 = MAX_BLOCKS`.
+Concretely: `otherBlocks` is the FULL non-markdown set (not just the
+overflow's), because the core emits non-markdown blocks before the evidence
+markdown — defining it as "the overflow's" would silently delete those early
+blocks. A block is in exactly one of `markdownBlocks` / `otherBlocks`, so
+nothing can be dropped by mis-classification. The overflow splits into
+`[...verbatimNonMarkdown, mergedCollapsible?]`; then `actions` last. An
+overflow with zero markdown emits no merged collapsible at all; a
+pure-non-markdown overflow emits the verbatim blocks with no collapsible; a
+mixed overflow keeps both. If the non-markdown set alone exceeds
+`MAX_BLOCKS - 2` slots, the profile cannot fit its own mandatory blocks and
+`capBlocksAtSchemaLimit` throws `ComposerError`
+(`CAP_OVERFLOW_NON_MARKDOWN`) instead of silently truncating evidence. The
+count is provably ≤ 64 otherwise: `keep.length + otherBlocks.length +
+(overflowMd ? 1 : 0) + 1 ≤ (MAX_BLOCKS − 2 − otherBlocks.length) +
+otherBlocks.length + 2 = MAX_BLOCKS`.
 
 ### 2.6 `src/index.mjs` (Slice 1) — public barrel (additive)
 
@@ -353,6 +392,7 @@ Feishu WS event
 | `INBOX_INVALID_MESSAGE_ID` | inbox | message_id fails shape validation before hashing |
 | `INBOX_SCRUBBER_REQUIRED` | inbox | `createInboundInbox` called without a scrubber |
 | `INBOX_NOT_CONFIGURED` | reply CLI | `--ack-message-id` without the inbox enabled (exit 2) |
+| `CAP_OVERFLOW_NON_MARKDOWN` | composer | a profile's non-markdown blocks alone exceed the 64-block budget (`capBlocksAtSchemaLimit` throws instead of truncating) |
 
 Inbox `last_error` / `enrichment_error` / every other string field are
 scrubbed with the configured service secrets before persistence; no value

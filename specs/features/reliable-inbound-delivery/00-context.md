@@ -6,6 +6,8 @@
 - **Spec branch**: `feat/v091-reliable-inbound-spec`
 - **Phase**: Phase 0 — Spec Anchor (DRAFT; Gate 1 human approval pending)
 - **Date**: 2026-12-20
+- **Revision**: Round 1 review closure (Codex REQUEST_CHANGES — 2 P0 + 5 P1 +
+  4 P2, all closed inside the capsule; see `05-evidence.md` §0)
 - **Direction**: Direction D — reliable inbound delivery (`v0.9.1`): a
   zero-dependency durable local inbound inbox (`src/inbound-inbox.mjs`) with
   coalesced batching, single-flight per-chat dispatch, end-to-end ACK, watermark
@@ -111,15 +113,18 @@ One implementation slice (Slice 1), TDD, gated by this contract:
 
 1. **Zero-Dependency Durable Local Inbound Inbox
    (`src/inbound-inbox.mjs`)** — no SQLite, no native dependencies, no new
-   npm package. It reuses the repo's proven atomic per-file discipline
-   (temp file + rename, directory `0700` / file `0600`, lockless CAS) with the
-   layout the spec fixes: one immutable-ish record per message
-   (`<inboxDir>/<safe_msg_id>.json`) plus one watermark
-   (`<inboxDir>/watermark.json`). State machine `received` →
-   `dispatched` → `acked` (plus `dead_letter` after `max_retries`); idempotent
-   `enqueue` keyed by `message_id`; bounded retention GC of old `acked` files;
-   secret-scrubbed error persistence (webhook URL + app credentials never
-   land in an inbox file).
+   npm package. It reuses the repo's proven atomic per-file discipline — the
+   exact primitive `src/outbox-store.mjs:388-433` proves: immutable hash-named
+   revision files (`i-<sha256_hex(canonicalJSON([message_id]))>.r<NNNNNN>.json`)
+   plus per-chat sweep cursors (`watermarks/<sha256_hex(chat_id)>.json`),
+   directory `0700` / files `0600`, temp + fsync + `linkSync` CAS (`rename`
+   is an unconditional replace, NOT CAS — two concurrent writers would
+   silently clobber each other) with mandatory post-link re-reads. State
+   machine `received` → `in_flight` → `dispatched` → `acked` (plus
+   `dead_letter` after the retry bound); idempotent `enqueue` keyed by
+   `message_id`; persist-first RAW event + background enrichment; bounded
+   retention GC of old `acked` files; whole-envelope secret scrubbing at the
+   write path (webhook URL + app credentials never land in an inbox file).
 2. **Coalesced Batching + Single-Flight Dispatch + End-to-End ACK**
    (`src/bridge.mjs`, `src/config.mjs`, `src/reply.mjs`,
    `bin/agent-lark-reply.mjs`, `src/index.mjs`) — **100% backward compatible
@@ -167,13 +172,16 @@ One implementation slice (Slice 1), TDD, gated by this contract:
   module, no package.json change.
 - **Security posture is inherited unchanged.** The inbox never bypasses a
   gate: sweep-recovered and WS-delivered messages pass the identical
-  sender-allowlist → chat-allowlist → group-mention → dedup sequence before
-  anything is persisted or forwarded. Persisted errors are scrubbed with the
-  configured service secrets.
+  sender-allowlist → chat-allowlist → group-mention → dedup sequence (one
+  shared gate function, two entry points — including the `sender_type ===
+  'user'` bot self-filter and the fail-closed group-mention drop for
+  sweep-recovered list items) before anything is persisted or forwarded.
+  Persisted errors are scrubbed with the configured service secrets.
 - **Secrets never reach disk.** `webhookUrl`, `appSecret`, `appId` (and any
-  configured secret list) are scrubbed from every inbox envelope field that
-  could carry them — the same `scrubConfiguredSecrets` discipline the outbox
-  and audit log use.
+  configured secret list) are scrubbed from EVERY string field of every inbox
+  envelope — the scrubber is required at inbox construction and applied to
+  the whole serialized record before write, the same
+  `scrubConfiguredSecrets` discipline the outbox and audit log use.
 - **Determinism where it matters.** The coalescing window, batch formation,
   backoff schedule and sweep pagination are functions of injected clocks and
   config — no wall-clock reads inside pure helpers; tests inject `now` and
@@ -189,8 +197,9 @@ One implementation slice (Slice 1), TDD, gated by this contract:
   HITL store lifecycle, card rendering and the `ComposerAdapter` seam are
   consumers here, not subjects, of this feature.
 - Multi-process inbox clustering / network replication — the inbox is
-  single-host; cross-process safety comes from the same atomic-rename +
-  version-CAS discipline the HITL store already uses.
+  single-host; cross-process safety comes from the same immutable-revision +
+  `linkSync` version-CAS discipline the HITL store and outbox store already
+  use.
 - Gateway-level delivery retries, Feishu-side redelivery configuration, and
   any change to the webhook receiver contract beyond the additive
   `messages: [...]` batch shape.

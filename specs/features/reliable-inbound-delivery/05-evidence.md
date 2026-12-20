@@ -1,20 +1,42 @@
 # 05 — Quality & Verification Evidence
 
 - **Feature**: `reliable-inbound-delivery`
-- **Status**: Phase 0 spec-anchor evidence captured. No implementation exists
-  yet, so all runtime evidence is the Phase 0 baseline verification of the
-  six-file capsule against the shipped `v0.9.0` tree (base
+- **Status**: Phase 0 spec-anchor evidence. No implementation exists yet, so
+  all runtime evidence is the Phase 0 baseline verification of the six-file
+  capsule against the shipped `v0.9.0` tree (base
   `4f8a74bf39a3f0a5b0ebd9f9fcb0002c4b7755fc`).
 - **Branch**: `feat/v091-reliable-inbound-spec`
 - **Base**: `4f8a74bf39a3f0a5b0ebd9f9fcb0002c4b7755fc` (`origin/main`,
   `v0.9.0`)
 - **Date**: 2026-12-20
+- **Revision**: Round 1 review closure (Codex REQUEST_CHANGES — 2 P0 + 5 P1 +
+  4 P2, all closed inside the capsule; see §0)
 - **04-contract.md raw SHA-256**: recorded in §6 after the final write
 
 This file records only commands actually executed and their observed output.
 No Gate 1 or Gate 2 approval is claimed here.
 
-## 0. Base verification (executed before writing the capsule)
+## 0. Round 1 review closure (Codex REQUEST_CHANGES — 2 P0 + 5 P1 + 4 P2)
+
+The review verdict was REQUEST_CHANGES. Every finding was verified against
+the shipped tree BEFORE rewriting, then closed by editing the six capsule
+files only (zero `src/` / `bin/` / `test/` / `package.json` edits):
+
+| ID | Finding (as raised) | Verification against the tree | Closure |
+|---|---|---|---|
+| P0-1 | The contract claimed `renameSync(temp, target)` + re-read is lockless CAS; rename is an UNCONDITIONAL replace — two concurrent writers both rename v2, the later writer silently clobbers the earlier one, and both re-reads agree on v2 | `src/outbox-store.mjs:388-433` (`publish`) and `src/hitl-store.mjs:796-830` (`#publishRevision`) use `openSync(temp, 'wx', 0o600)` + fsync + **`linkSync`** with EEXIST conflict + mandatory post-link re-scan — `linkSync` is the kernel-atomic claim primitive the repo actually trusts; the draft's rejected-alternative (d) inverted the truth | ADR-RID-002 rewritten: immutable hash-named revision files (`i-<sha256_hex(canonicalJSON([message_id]))>.r<NNNNNN>.json`) published with `linkSync` CAS; `renameSync` appears nowhere in the inbox; REQ-RID-001 / AC-02 / S1-T1 pin a two-real-concurrent-writers RED test (two real handles on one dir, interleaved — not a sequentially constructed "external v2") |
+| P0-2 | `formatOrcaInboundPayload` (`src/adapters/orca-inbound.mjs:34-49`) rebuilds the payload field-by-field and silently drops `messages[]`; the contract's §5 omitted the adapter file entirely | Read `src/adapters/orca-inbound.mjs:33-50` — confirmed: the `im.message.receive_v1` branch copies `chat_id`/`chat_type`/`message_id`/`root_id`/`parent_id`/`sender_open_id`/`message_type`/`text`/`received_at` and never touches `messages`; `src/adapters/webhook.mjs`'s `generic` adapter is an identity formatter (`format: (payload) => payload`, `:100-104`) and needs no edit | `src/adapters/orca-inbound.mjs` + `test/orca-inbound-batch.test.mjs` added to §5 (19 entries); REQ-RID-007 pins the exact orca-inbound serialization (every existing pick field copied from the first message + `attachments` when present + `messages` verbatim; non-batched output unchanged); AC-11 / S1-T4 carry the RED test |
+| P1-1 | Retry/state transitions contradicted each other: ADR-RID-006 said records are marked `dispatched` only AFTER the webhook POST returns 2xx, but 02-design ordered `markDispatched` BEFORE `forwardWebhook`; no lease/in-flight state existed | Read `src/bridge.mjs` handler + dispatcher wiring — confirmed the ordering defect and the missing recovery states | ADR-RID-003/006 + 02-design §2.1/§2.3 locked an explicit lease machine: `claimBatch` (`received` → `in_flight` + persisted lease) → POST → `markDispatched` ONLY on 2xx; non-2xx `releaseClaim`; crash/lease-expiry `reclaimExpiredLease`; full migration matrix in REQ-RID-002; AC-03/AC-12/AC-13 + S1-T5 pin every row and the crash window |
+| P1-2 | Enrichment (merge_forward expansion, image download) conflicts with persist-first `<50ms`: the draft persisted then dispatched without any enrichment stage or `attachments`/expansion fields on the record | Read `src/bridge.mjs:173-253` — merge_forward expansion is a network call; the draft's persist-first claim could not hold for it | ADR-RID-009 + 02-design §2.1/§2.3 define persist-first of the RAW event (`enrichment: 'pending'`, no network in the handler) → background retryable enrichment (`done` + `attachments`, or `failed` + scrubbed error, still dispatchable); record envelope gains `enrichment`/`attachments`/`enriched_at`/`enrichment_error`; AC-08 + S1-T3 pin it |
+| P1-3 | The sweep used a single shared watermark (a fast chat's cursor would skip a slow chat's window), had no chat discovery for an empty `ALLOWED_CHAT_IDS`, no list-item normalization, and omitted the `sender_type === 'user'` bot self-filter from its gate list | Read `src/bridge.mjs` gates + SDK `im.message.list` item shape — confirmed the gates read WS-event fields (`sender.id_open_id`, `mentions`) that list items do not carry | ADR-RID-008 + REQ-RID-010 lock per-chat cursors (`watermarks/<sha256_hex(chat_id)>.json`), chat discovery = allowlist ∪ persisted inbox chat_ids (no cursor → no sweep), list-item normalization to the WS shape, and the IDENTICAL shared gate sequence including `sender.sender_type === 'user'` and the fail-closed group-mention drop; AC-16/AC-17 + S1-T7 pin every gate with no-watermark-bypass tests |
+| P1-4 | The composer budget `MAX_BLOCKS - 1 - n` produces 65 blocks whenever the overflow contains markdown; ADR-RID-010's block order also contradicted 02-design | Arithmetic: `(64 - 1 - n) + 1 + n + 1 = 65` — over the schema limit | ADR-RID-012 + 02-design §2.5 + REQ-RID-011 lock `keep = markdownBlocks.slice(0, MAX_BLOCKS - 2 - otherBlocks.length)` (slots reserved for BOTH the merged collapsible AND `actions`) and one fixed order (kept markdown → verbatim non-markdown → merged collapsible → `actions` last); AC-18/AC-19 + S1-T8 pin the ≤64 proof |
+| P1-5 | The secret-at-rest invariant was over-broad: the draft scrubbed only error strings, so an inbound `text` carrying the webhook URL or an app secret would persist it | Read `scrubConfiguredSecrets` usage in the outbox store (`src/bridge.mjs:370-372`) — the triple is available at inbox construction | ADR-RID-010 + REQ-RID-003 lock a REQUIRED scrubber (`INBOX_SCRUBBER_REQUIRED` if absent) applied to the ENTIRE serialized envelope before write — every string field scrubbed; AC-05 + S1-T1 assert the file on disk |
+| P2-1 | `safe_msg_id` sanitization is non-injective and could reach reserved names | Read the draft's substitution rule — distinct ids could collide; reserved names were only "unreachable in practice" | REQ-RID-001 / AC-02 / S1-T1: hash-named files (`sha256_hex(canonicalJSON([message_id]))`) + strict `message_id` shape validation (`INBOX_INVALID_MESSAGE_ID` pre-hash) — collision and reserved-name reachability are structurally impossible |
+| P2-2 | ADR-RID-005 said the coalesce default is `0` when the inbox is disabled, contradicting 02/04 (`null`) | Read the draft ADR — confirmed the contradiction | ADR-RID-005 + REQ-RID-004 lock per-key exact semantics: unset = `null` (all six keys when the inbox is off); `0` (only reachable when enabled) disables exactly its own mechanism; AC-06 + S1-T2 pin both rows with boundary tests |
+| P2-3 | The ACK envelope was incomplete: prose promised "already-acked / received / unknown are reported" but the example shape only had `{ ok, acked, unknown }` | Read the draft REQ-RID-009 — confirmed the divergence risk | ADR-RID-007 + REQ-RID-009 lock the FULL envelope `{ ok, acked, already_acked, received, unknown, errors }` with partial-success semantics (per-record CAS, failures in `errors`, record untouched) and CLI conflict rules (`--ack-message-id` mutually exclusive with `--message-id`/`--chat-id`/`--text`/`--text-file`/`--dry-run`, exit 2 `USAGE` before any Feishu call); AC-14 + S1-T6 pin it |
+| P2-4 | The verifier returned 18 scope entries including the phantom `"**Slice 1**:"` (the `- **Slice 1**:` list header sat inside the parsed list); 03-tasks mapped S1-T4 (batching) to REQ-RID-006 (batching is REQ-RID-007); `test/bridge-inbox.test.mjs` was in §5 but no task created it; the leak-scan count in this file was stale | Re-ran the verifier on the draft — confirmed 18 entries; re-read the traceability table — confirmed the off-by-one; confirmed no task created the sweep test file | §5 restructured: the list-header prose moved into a blockquote note above the list (the verifier skips `>` lines, so prose is never parsed as a scope entry) and the orca-inbound entries added → the true count is **19**; 03-tasks traceability re-cut to the new REQ/AC IDs (S1-T4 → REQ-RID-006/007); S1-T7 now creates `test/bridge-inbox.test.mjs`; leak-scan count synced to the observed `208 tracked`; counts synced across 03/04/05 and the PR body |
+
+## 1. Base verification (executed before writing the capsule)
 
 | What | Command surface | Finding |
 |---|---|---|
@@ -23,32 +45,34 @@ No Gate 1 or Gate 2 approval is claimed here.
 | Starting tree | `git status --porcelain` | clean at `4f8a74b` on `JustinIanAI/ribboneel` |
 | Baseline tests (UTC) | `TZ=UTC npm test` | `tests 1207`, `pass 1207`, `fail 0` — see §8 |
 | Inbox absence | grep over `src/`, `bin/`, `test/` | zero `inbound-inbox`, `enqueue`, `ackInboundMessages`, `watermark`, `INBOX_*` references — the whole v0.9.1 inbox surface is genuinely absent at base |
-| Sweep absence | grep over `src/` | the only `im.message.*` calls in `src/bridge.mjs` are `im.message.get` (merge_forward, `:184`) and `im.message.patch` (card updates, `:422`) — no `im.message.list` anywhere |
-| Composer defect | `src/ui-composer.mjs:631-657` | `capBlocksAtSchemaLimit` re-appends ONLY the `actions` block (`:635`, `:655`); its comment (`:618-623`) claims non-markdown control blocks are appended verbatim — `image`/`table`/`metric_row`/`review_bug_matrix`/`checklist`/`diff_summary` in the overflow are dropped (their `markdown` is `''`, so they contribute nothing to the merged tail) — the P2 is real |
+| Sweep absence | grep over `src/` | the only `im.message.*` calls in `src/bridge.mjs` are `im.message.get` (merge_forward) and `im.message.patch` (card updates) — no `im.message.list` anywhere |
+| Composer defect | `src/ui-composer.mjs:631-657` | `capBlocksAtSchemaLimit` re-appends ONLY the `actions` block; its comment claims non-markdown control blocks are appended verbatim — `image`/`table`/`metric_row`/`review_bug_matrix`/`checklist`/`diff_summary` in the overflow are dropped (their `markdown` is `''`, so they contribute nothing to the merged tail) — the P2 is real |
+| CAS primitive | `src/outbox-store.mjs:388-433`, `src/hitl-store.mjs:796-830` | the repo's real atomic primitive is `openSync(temp, 'wx', 0o600)` + fsync + **`linkSync`** with EEXIST conflict + mandatory post-link re-scan — the primitive P0-1's rewrite adopts (this read is what inverted the draft's rejected-alternative (d)) |
+| Adapter drop | `src/adapters/orca-inbound.mjs:33-50` | `formatOrcaInboundPayload` rebuilds the `im.message.receive_v1` payload field-by-field and never copies `messages` — the P0-2 drop (this read is what added the adapter to §5) |
 
-## 1. Grounding reads (executed before writing the capsule)
+## 2. Grounding reads (executed before writing the capsule)
 
 | What | Command surface | Finding |
 |---|---|---|
-| Bridge handler | `src/bridge.mjs` (full read) | `createIncomingHandler` runs five fail-closed gates (non-user sender, message_id, dedupe, open-id allowlist, chat allowlist, group mention) then merge_forward → media → ack reaction → `buildIncomingMessagePayload` → one synchronous `forwardWebhook` (`:286-296`) — no persistence, no batching, no ACK concept |
-| Inbound payload | `src/adapters/webhook.mjs:72-95` | `buildIncomingMessagePayload` emits exactly one message's fields (`event_type`, `sender_open_id`, `chat_id`, `chat_type`, `message_id`, `root_id`, `parent_id`, `message_type`, `text`, `received_at`, optional `attachments`) — no `messages[]` array exists |
-| Adapters | `src/adapters/orca-inbound.mjs` | `formatOrcaInboundPayload(payload, context)` maps `event_type === 'im.message.receive_v1'` onto the pick fields — the existing seam a batch shape flows through unchanged |
-| Atomic store discipline | `src/hitl-store.mjs:730-800`, `src/outbox-store.mjs:388-433`, `src/feed-dedup.mjs:360-440` | `mkdirSync(dir, { recursive: true, mode: 0o700 })` + `openSync(temp, 'wx', 0o600)` + write + `linkSync`/`renameSync` + mandatory post-publish re-read; `ORPHAN_TMP_MAX_AGE_MS = 600_000` orphan-temp reclamation in the outbox store |
-| Secret scrubbing | `src/hitl-store.mjs:135-146` | `scrubConfiguredSecrets(value, secrets)` = `replaceConfiguredSecrets(value, secrets, REDACTED)`; the outbox store scrubs `[webhookUrl, appSecret, appId]` (`src/bridge.mjs:370-372`) — the exact triple the inbox reuses |
-| Config | `src/config.mjs` (full read) | `parsePositiveInt` rejects non-integers/negatives; `0` is not producible by it (so the inbox keys need their own `0`-legal parsing); `describeConfig` is the no-secret summary surface; all opt-in keys follow the `getAny([...]).trim()` + null-when-empty pattern |
-| Reply CLI | `src/reply.mjs:550-816`, `1626-1781` | `parseReplyArgs` VALUE/BOOLEAN flag sets; `assertTargetShape('message', id)` validates `om_` prefix; `main` loads config with `requireWebhook: false`, sends, then the reaction lifecycle — the natural place for the auto-ack branch and the `--ack-message-id` flag |
+| Bridge handler | `src/bridge.mjs` (full read) | `createIncomingHandler` runs the fail-closed gates then merge_forward → media → ack reaction → `buildIncomingMessagePayload` → one synchronous `forwardWebhook` — no persistence, no batching, no ACK concept |
+| Inbound payload | `src/adapters/webhook.mjs:72-95` | `buildIncomingMessagePayload` emits exactly one message's fields — no `messages[]` array exists |
+| Adapters | `src/adapters/webhook.mjs:97-106`, `src/adapters/orca-inbound.mjs` | `generic` is an identity formatter (no edit needed); `orca-inbound` rebuilds pick fields field-by-field (the P0-2 drop) |
+| Atomic store discipline | `src/hitl-store.mjs:730-800`, `src/outbox-store.mjs:388-433`, `src/feed-dedup.mjs:360-440` | `mkdirSync(dir, { recursive: true, mode: 0o700 })` + `openSync(temp, 'wx', 0o600)` + write + `linkSync` + mandatory post-publish re-read; `ORPHAN_TMP_MAX_AGE_MS = 600_000` orphan-temp reclamation |
+| Secret scrubbing | `src/hitl-store.mjs:135-146` | `scrubConfiguredSecrets(value, secrets)` = `replaceConfiguredSecrets(value, secrets, REDACTED)`; the outbox store scrubs `[webhookUrl, appSecret, appId]` — the exact triple the inbox reuses |
+| Config | `src/config.mjs` (full read) | `parsePositiveInt` rejects non-integers/negatives; the inbox keys need their own `0`-legal parsing; `describeConfig` is the no-secret summary surface |
+| Reply CLI | `src/reply.mjs` (full read) | `parseReplyArgs` VALUE/BOOLEAN flag sets; `assertTargetShape('message', id)` validates the `om_` prefix; `main` loads config, sends, then the reaction lifecycle — the natural place for the auto-ack branch and the `--ack-message-id` flag |
 | Reply bin shim | `bin/agent-lark-reply.mjs` | 8 lines: `import { main } from '../src/reply.mjs'; process.exitCode = await main(...)` — no edit needed |
-| Composer cap | `src/ui-composer.mjs:612-657` | see §0 — the P2 defect and its locked fix shape |
-| Composer tests | `test/ui-composer.test.mjs:373-519` | the tiny-profile (`max_block_markdown: 100`) probes assert `blocks.length <= 64`, `actions` present, `validateBlocks` true — the regression floor the cleanup must keep green |
-| Bridge tests | `test/bridge.test.mjs` (full read) | `makeConfig` / `makeEvent` / `makeFetch` harnesses; `startBridge` tested with FakeClient/FakeEventDispatcher/FakeWSClient — the natural harness for the inbox + sweep appended cases |
+| Composer cap | `src/ui-composer.mjs:612-657` | see §1 — the P2 defect and its locked fix shape |
+| Composer tests | `test/ui-composer.test.mjs:373-519` | the tiny-profile probes assert `blocks.length <= 64`, `actions` present, `validateBlocks` true — the regression floor |
+| Bridge tests | `test/bridge.test.mjs` (full read) | `makeConfig` / `makeEvent` / `makeFetch` harnesses; `startBridge` tested with FakeClient/FakeEventDispatcher/FakeWSClient — the harness for the inbox + sweep appended cases |
 | Config tests | `test/config.test.mjs` (full read) | `tempDir(t)` + `writeEnv(dir, contents)` helpers; per-key default + fail-closed tests — the pattern the six new keys follow |
-| Reply tests | `test/reply.test.mjs` (full read) | `mockClient` / `capture` harnesses; `parseReplyArgs` rejection table (`:81-108`) — `--ack-message-id` joins it |
-| SDK surface | `node_modules/@larksuiteoapi/node-sdk/types/index.d.ts` | `im.message.list({ params: { container_id_type, container_id, start_time, end_time, sort_type, page_size, page_token } })` → `{ data: { has_more, page_token, items: [{ message_id, create_time, chat_id, sender, ... }] } }` — the read-only sweep cursor shape |
+| Reply tests | `test/reply.test.mjs` (full read) | `mockClient` / `capture` harnesses; `parseReplyArgs` rejection table — `--ack-message-id` joins it |
+| SDK surface | `node_modules/@larksuiteoapi/node-sdk/types/index.d.ts` | `im.message.list({ params: { container_id_type, container_id, start_time, sort_type, page_size, page_token } })` → `{ data: { has_more, page_token, items: [{ message_id, create_time, chat_id, sender: { id, sender_type }, ... }] } }` — the read-only sweep cursor shape (and why list items need normalization + the `sender_type` gate) |
 | Inbound text | `src/messages.mjs:129-190` | `extractMessageText(message)` → `{ messageType, text, supported, images }` — the same extraction both the WS path and the sweep path use |
 | Archive capsule | `specs/archive/compositional-ui-runtime/00..05.md` | exact capsule structure, contract-spec verifier format, precision level matched |
 | Verifier | `/tmp/loopx-flow-v124/lib/contract-spec.js` | `verify --contract <path> --json` returns `{ok, goal_id, story_ids, zero_story, allowed_write_scopes, allowed_write_scopes_declared, errors}` |
 
-## 2. Phase 0 baseline (executed on the clean base commit)
+## 3. Phase 0 baseline (executed on the clean base commit)
 
 Environment: macOS (darwin 24.3.0), Node.js `v26.3.0`, npm `11.16.0`,
 worktree at `4f8a74bf39a3f0a5b0ebd9f9fcb0002c4b7755fc`.
@@ -59,66 +83,37 @@ worktree at `4f8a74bf39a3f0a5b0ebd9f9fcb0002c4b7755fc`.
 | Registry integrity | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` | PASS (matches the locked hash) |
 | Baseline tests (UTC) | `TZ=UTC npm test` | `tests 1207`, `pass 1207`, `fail 0` | PASS (baseline floor for Slice 1) |
 
-## 3. REQ/AC existence check
+## 4. REQ/AC existence check (re-run after the review closure)
 
-Every REQ-RID-001..REQ-RID-012 and AC-01..AC-20 named in the
+Every REQ-RID-001..REQ-RID-014 and AC-01..AC-23 named in the
 03-tasks.md traceability table was checked to exist as a real heading/row in
 `04-contract.md`:
 
-- REQ headings present: REQ-RID-001..REQ-RID-012 (12 headings, no gaps);
-- AC rows present: AC-01..AC-20 (20 rows, no gaps);
-- zero references to REQ-RID-013+ or AC-21+ anywhere in the capsule.
-
-## 4. Contract verifier (executed on the capsule)
-
-```
-node /tmp/loopx-flow-v124/lib/contract-spec.js verify \
-  --contract specs/features/reliable-inbound-delivery/04-contract.md --json
-```
-
-Observed (the clean second run — see §8 for the final committed-tree
-re-run):
-
-```json
-{"ok":true,
- "goal_id":"PENDING-GATE1-REGISTRATION",
- "story_ids":[],
- "zero_story":true,
- "allowed_write_scopes":[ <17 unique real file paths: 6 src + 4 new test +
- 4 appended test + .env.example + README.md + docs/protocol.md, listed
- in §5> ],
- "allowed_write_scopes_declared":true,
- "errors":[]}
-```
-
-`ok: true`, `0 errors`, exactly **17** unique write-scope entries — every
-entry a real repo-relative file path (verified programmatically: zero entries
-outside `src/`, `test/`, `.env.example`, `README.md`, `docs/`). The first
-verifier run leaked prose tokens (the pre-reading note and the "needs NO
-edit" sentences sat inside the backtick scope list, so the verifier parsed
-them as scope entries); §5 of the contract was restructured to move all
-prose out of the backtick list — the second run is the clean one quoted
-here and in §8.
+- REQ headings present: REQ-RID-001..REQ-RID-014 (14 headings, no gaps);
+- AC rows present: AC-01..AC-23 (23 rows, no gaps);
+- zero references to REQ-RID-015+ or AC-24+ anywhere in the capsule.
 
 ## 5. Write-scope integrity (§5 of the contract, all real paths)
 
-Slice 1 (17): `src/inbound-inbox.mjs` (new), `src/config.mjs`,
+Slice 1 (19 entries): `src/inbound-inbox.mjs` (new), `src/config.mjs`,
 `src/bridge.mjs`, `src/reply.mjs`, `src/index.mjs`, `src/ui-composer.mjs`,
-`test/inbound-inbox.test.mjs` (new), `test/bridge-inbox.test.mjs` (new),
-`test/reply-ack.test.mjs` (new), `test/ui-composer-cap.test.mjs` (new),
-`test/bridge.test.mjs`, `test/config.test.mjs`, `test/reply.test.mjs`,
-`test/ui-composer.test.mjs`, `.env.example`, `README.md`,
-`docs/protocol.md`.
+`src/adapters/orca-inbound.mjs` (edited — P0-2), `test/inbound-inbox.test.mjs`
+(new), `test/bridge-inbox.test.mjs` (new, created by S1-T7), `test/reply-ack.test.mjs`
+(new), `test/ui-composer-cap.test.mjs` (new),
+`test/orca-inbound-batch.test.mjs` (new, P0-2), `test/bridge.test.mjs`,
+`test/config.test.mjs`, `test/reply.test.mjs`, `test/ui-composer.test.mjs`,
+`.env.example`, `README.md`, `docs/protocol.md`.
 
-Every path was verified to exist on disk before being written into the
-contract (the four new source/test files are the Slice 1 NEW files — they do
-not exist yet at base, which is expected: the contract enumerates what the
-slice will CREATE, and the verifier accepts new paths). No wildcards, no
-brace-expansion phantom paths. `bin/agent-lark-reply.mjs` needs no edit (thin
-shim over `main`); `src/adapters/webhook.mjs` and
-`src/adapters/orca-inbound.mjs` need no edit (the batch shape flows through
-the existing `format(payload, context)` seam); `package.json`,
-`package-lock.json`, `CHANGELOG.md`, `skills/` are out of scope.
+Every pre-existing path was verified to exist on disk before being written
+into the contract (`src/adapters/orca-inbound.mjs` read in full — see §1).
+The new source/test files are the Slice 1 NEW files — they do not exist yet
+at base, which is expected: the contract enumerates what the slice will
+CREATE, and the verifier accepts new paths. No wildcards, no brace-expansion
+phantom paths. `bin/agent-lark-reply.mjs` needs no edit (thin shim over
+`main`); `src/adapters/webhook.mjs` needs no edit (the `generic` adapter is
+an identity formatter and carries `messages` through unchanged);
+`package.json`, `package-lock.json`, `CHANGELOG.md`, `skills/` are out of
+scope.
 
 ## 6. Contract hash
 
@@ -126,12 +121,14 @@ the existing `format(payload, context)` seam); `package.json`,
 shasum -a 256 specs/features/reliable-inbound-delivery/04-contract.md
 ```
 
-Observed (recorded after the final write — the §5 restructure that
-moved the pre-reading prose out of the scope list was the last content
-change; the PR body quotes this hash verbatim):
+Observed (recorded after the final write of the review-closure revision —
+the §5 restructure that moved the prose note into a blockquote (the
+verifier skips `>` lines, so the note is never parsed as a scope entry)
+was the last content change to 04-contract.md; the PR body quotes this
+hash verbatim):
 
 ```
-7c331696bd85e98ab029b9dcd1312368a0da054df49e175529673852c0cc4108
+b1971885cfa13539d44dcf6e3f776084897550ce8a3490c6d33f94184db03c77
 ```
 
 ## 7. Phase 0 diff discipline (to be re-verified on the committed tree)
@@ -153,12 +150,12 @@ All rows below were executed on the final committed tree of
 | Diff scope | `git diff --name-only origin/main...HEAD` | exactly the six capsule files | PASS |
 | Tests (UTC) | `TZ=UTC npm test` | `tests 1207`, `pass 1207`, `fail 0` | PASS |
 | Tests (Shanghai) | `TZ=Asia/Shanghai npm test` | `tests 1207`, `pass 1207`, `fail 0` | PASS |
-| Leak scan | `npm run check:leaks` | `check:leaks passed: 208 files scanned, 202 tracked, 0 findings` | PASS |
+| Leak scan | `npm run check:leaks` | `check:leaks passed: 208 files scanned, 208 tracked, 0 findings` | PASS |
 | Packaging | `npm pack --dry-run --json` | 0 `specs/` entries | PASS |
 | Doctor | `loopx-flow doctor` | exit 0 (1 environment warning: branch protection not configured on `main` — an environment property of the repo, not a capsule defect; the doctor itself exits 0) | PASS |
 | Pre-review | `loopx-flow pre-review --l0-only --json` | exit 0, `ok: true`, `violations: []` | PASS |
 | Registry | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` | PASS |
-| Contract verifier | `contract-spec.js verify --contract …/04-contract.md --json` | `ok:true`, `0 errors`, 17 write-scope entries | PASS |
+| Contract verifier | `contract-spec.js verify --contract …/04-contract.md --json` | `ok:true`, `0 errors`, 19 write-scope entries | PASS |
 | Contract hash | `shasum -a 256 …/04-contract.md` | see §6 | PASS |
 | Character hygiene | hygiene scan of the six capsule files | zero `U+FFFD`, zero raw NUL/C0/C1 control bytes other than `\n`/`\t` | PASS |
 

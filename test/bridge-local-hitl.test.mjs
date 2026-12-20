@@ -14,6 +14,12 @@ import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
 import { runBridgeCli } from '../src/bridge-cli.mjs';
 import { runAgentLarkUi } from '../src/cli.mjs';
+import {
+  createIncomingHandler,
+  runInboundSweep,
+  startBridge,
+} from '../src/bridge.mjs';
+import { createInboundInbox } from '../src/inbound-inbox.mjs';
 
 const BASE_ENV = `LARK_APP_ID=cli_test_app
 LARK_APP_SECRET=super-secret-value
@@ -651,4 +657,616 @@ test('webhook mode (localHitl false or omitted) keeps forward-then-commit behavi
     assert.equal(h.patched.length, 1);
     assert.match(h.output(), /Resolved agent_hitl_v1 decision"/);
   }
+});
+
+// ── S2-T6: bridge wiring — local-hitl inbound guard, timers, logs ──────────
+
+function snapshotTree(root) {
+  const map = new Map();
+  if (!fs.existsSync(root)) return map;
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile()) map.set(path.relative(root, full), fs.readFileSync(full));
+    }
+  };
+  walk(root);
+  return map;
+}
+
+function assertTreeEqual(expected, actual) {
+  assert.deepEqual([...actual.keys()].sort(), [...expected.keys()].sort());
+  for (const [key, buffer] of expected) {
+    assert.equal(Buffer.compare(buffer, actual.get(key)), 0, `changed: ${key}`);
+  }
+}
+
+function seedDurableInbox(t) {
+  const dir = tempDir(t);
+  const inbox = createInboundInbox({
+    dir,
+    now: () => 1_700_000_000_000,
+    scrubber: (text) => text,
+    maxRetries: 0,
+    ackTimeoutMs: 60_000,
+    coalesceMs: 0,
+    retentionMs: 86_400_000,
+  });
+  inbox.enqueue({
+    message_id: 'om_seed_pending',
+    chat_id: 'oc_chat',
+    chat_type: 'p2p',
+    sender_open_id: 'ou_user',
+    message_type: 'text',
+    text: 'pending seed',
+    root_id: '',
+    parent_id: '',
+  });
+  inbox.enqueue({
+    message_id: 'om_seed_inflight',
+    chat_id: 'oc_chat_2',
+    chat_type: 'p2p',
+    sender_open_id: 'ou_user',
+    message_type: 'text',
+    text: 'inflight seed',
+    root_id: '',
+    parent_id: '',
+  });
+  inbox.claimEnrichment('om_seed_inflight', { at: 1_700_000_000_050 });
+  inbox.completeEnrichment('om_seed_inflight', {
+    text: 'inflight seed',
+    attachments: [],
+    at: 1_700_000_000_100,
+  });
+  const claimed = inbox.claimBatch('oc_chat_2', { at: 1_700_000_000_200 });
+  assert.equal(claimed.length, 1);
+  inbox.enqueue({
+    message_id: 'om_seed_dead',
+    chat_id: 'oc_chat_3',
+    chat_type: 'p2p',
+    sender_open_id: 'ou_user',
+    message_type: 'text',
+    text: 'dead seed',
+    root_id: '',
+    parent_id: '',
+  });
+  inbox.claimEnrichment('om_seed_dead', { at: 1_700_000_000_050 });
+  inbox.completeEnrichment('om_seed_dead', {
+    text: 'dead seed',
+    attachments: [],
+    at: 1_700_000_000_100,
+  });
+  inbox.claimBatch('oc_chat_3', { at: 1_700_000_000_200 });
+  inbox.markDeadLetter(['om_seed_dead'], { at: 1_700_000_000_300, error: 'boom' });
+  inbox.sweepCursor('oc_chat', { at: 1_700_000_000_400, chatType: 'p2p' });
+  return { dir, inbox };
+}
+
+function bridgeConfig(overrides = {}) {
+  return {
+    appId: 'cli_test_app',
+    appSecret: 'bridge-secret-sentinel',
+    feishuDomain: 'feishu',
+    localHitl: false,
+    webhookUrl: 'https://agent.example.com/hook/token',
+    webhookDisplay: 'https://agent.example.com/...',
+    webhookFormat: 'generic',
+    webhookTimeoutMs: 15_000,
+    webhookMaxRetries: 2,
+    allowedOpenIds: ['ou_user'],
+    allowedSenderOpenIds: ['ou_user'],
+    allowedChatIds: ['oc_chat'],
+    groupRequireMention: true,
+    ackEmoji: '',
+    logLevel: 'debug',
+    inboundCoalesceMs: 0,
+    inboundAckTimeoutMs: 60_000,
+    inboundSweepMs: 60_000,
+    inboundSweepBootstrapMs: 86_400_000,
+    inboundSweepMaxPages: 20,
+    inboundMaxRetries: 1,
+    inboundRetentionMs: 86_400_000,
+    inboundInboxDir: null,
+    hitlStorePath: null,
+    outboxPath: null,
+    auditPath: null,
+    ...overrides,
+  };
+}
+
+function inboundEvent({
+  messageId = 'om_event_1',
+  chatId = 'oc_chat',
+  chatType = 'p2p',
+  senderOpenId = 'ou_user',
+  text = 'hello bridge',
+} = {}) {
+  return {
+    event_id: `evt_${messageId}`,
+    sender: { sender_type: 'user', sender_id: { open_id: senderOpenId } },
+    message: {
+      message_id: messageId,
+      chat_id: chatId,
+      chat_type: chatType,
+      message_type: 'text',
+      content: JSON.stringify({ text }),
+      root_id: '',
+      parent_id: '',
+      mentions: [],
+    },
+  };
+}
+
+function makeFakeBridgeSdk() {
+  const instances = { clients: [], ws: null, dispatcher: null, listCalls: [], patches: [] };
+  class FakeClient {
+    constructor(options) {
+      this.options = options;
+      instances.clients.push(this);
+      this.im = {
+        message: {
+          list: async (args) => {
+            instances.listCalls.push(args);
+            return { data: { has_more: false, items: [] } };
+          },
+          patch: async (args) => {
+            instances.patches.push(args);
+            return { code: 0 };
+          },
+          get: async () => ({ code: 0, data: { items: [] } }),
+        },
+        messageReaction: {
+          create: async () => ({ code: 0 }),
+          delete: async () => ({ code: 0 }),
+          list: async () => ({ code: 0, data: { items: [] } }),
+        },
+      };
+    }
+  }
+  class FakeEventDispatcher {
+    constructor(options) {
+      this.options = options;
+      instances.dispatcher = this;
+    }
+    register(handlers) {
+      this.handlers = handlers;
+      return this;
+    }
+  }
+  class FakeWSClient {
+    constructor(options) {
+      this.options = options;
+      instances.ws = this;
+    }
+    async start({ eventDispatcher }) {
+      this.dispatcher = eventDispatcher;
+      this.started = true;
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+  const sdk = {
+    Client: FakeClient,
+    EventDispatcher: FakeEventDispatcher,
+    WSClient: FakeWSClient,
+    Domain: { Feishu: 0, Lark: 1 },
+    LoggerLevel: { fatal: 0, error: 1, warn: 2, info: 3, debug: 4, trace: 5 },
+  };
+  return { sdk, instances };
+}
+
+function installTimerSpy(t) {
+  const realSetInterval = globalThis.setInterval;
+  const realClearInterval = globalThis.clearInterval;
+  const intervals = [];
+  globalThis.setInterval = (fn, ms) => {
+    const handle = { fn, ms, unref() {}, cleared: false };
+    intervals.push(handle);
+    return handle;
+  };
+  globalThis.clearInterval = (handle) => {
+    if (handle && typeof handle === 'object') handle.cleared = true;
+  };
+  t.after(() => {
+    globalThis.setInterval = realSetInterval;
+    globalThis.clearInterval = realClearInterval;
+  });
+  return intervals;
+}
+
+function bridgeDecisionRequest(requestId) {
+  return normalizeDecisionRequest({
+    request_id: requestId,
+    source_bot: 'reporter',
+    kind: 'single_choice',
+    title: '选择发布方案',
+    summary: '请选择本周发布方案。',
+    item_id: 17,
+    goal_id: 'goal_feed',
+    options: [
+      { id: 'plan_a', label: '方案 A', style: 'primary' },
+      { id: 'plan_b', label: '方案 B', style: 'default' },
+    ],
+  });
+}
+
+test('local-hitl without webhook skips inbound forwarding after gates and leaves durable inbox byte-untouched', async (t) => {
+  const seeded = seedDurableInbox(t);
+  const before = snapshotTree(seeded.dir);
+  assert.ok(before.size > 0, 'expected seeded durable inbox files');
+
+  const fetchCalls = [];
+  const fetchImpl = async (...args) => {
+    fetchCalls.push(args);
+    return { ok: true, status: 200, text: async () => '' };
+  };
+  const { lines, logger, output } = captureLogger();
+  const config = bridgeConfig({
+    localHitl: true,
+    webhookUrl: '',
+    webhookDisplay: '',
+    allowedChatIds: [],
+  });
+  const inbox = createInboundInbox({
+    dir: seeded.dir,
+    now: () => 1_700_000_010_000,
+    scrubber: (text) => text,
+    maxRetries: 0,
+    ackTimeoutMs: 60_000,
+    coalesceMs: 0,
+    retentionMs: 86_400_000,
+  });
+  const handler = createIncomingHandler({
+    config,
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+  });
+
+  const result = await handler(inboundEvent({ messageId: 'om_skipped_1' }));
+  await handler.flush();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(result.status, 'skipped_inbound_disabled');
+  assert.equal(fetchCalls.length, 0);
+
+  const skipWarnings = lines.filter(
+    (line) =>
+      line.level === 'warn' &&
+      line.message ===
+        'Inbound message forwarding skipped: AGENT_WEBHOOK_URL is not configured in local-hitl mode',
+  );
+  assert.equal(skipWarnings.length, 1);
+  assert.equal(skipWarnings[0].meta.local_hitl, true);
+  assert.equal(output().includes('bridge-secret-sentinel'), false);
+  assert.equal(output().includes('om_seed_inflight'), false);
+
+  // tick/flush remain no-ops: no claim, no retry, no release, no dead-letter.
+  assert.deepEqual(handler.tick({ at: 1_700_000_020_000 }), []);
+  await handler.flush();
+  assert.equal(fetchCalls.length, 0);
+  assertTreeEqual(before, snapshotTree(seeded.dir));
+
+  // Existing access gates still run before the inbound-disable skip.
+  const warningsBeforeGates = lines.length;
+  const rejected = await handler(
+    inboundEvent({ messageId: 'om_skipped_2', senderOpenId: 'ou_intruder' }),
+  );
+  assert.equal(rejected.status, 'rejected_not_allowlisted');
+  const noMention = await handler(
+    inboundEvent({ messageId: 'om_skipped_3', chatType: 'group' }),
+  );
+  assert.equal(noMention.status, 'ignored_no_mention');
+  const gateLines = lines.slice(warningsBeforeGates);
+  assert.equal(
+    gateLines.some((line) => line.message.includes('Inbound message forwarding skipped')),
+    false,
+  );
+
+  await handler.flush();
+  assert.equal(fetchCalls.length, 0);
+  assertTreeEqual(before, snapshotTree(seeded.dir));
+});
+
+test('runInboundSweep returns early without list/cursor writes when inbound is disabled', async (t) => {
+  const seeded = seedDurableInbox(t);
+  const before = snapshotTree(seeded.dir);
+  let listCalls = 0;
+  let handlerCalls = 0;
+  const client = {
+    im: {
+      message: {
+        list: async () => {
+          listCalls += 1;
+          return { data: { has_more: false, items: [] } };
+        },
+      },
+    },
+  };
+  const inbox = createInboundInbox({
+    dir: seeded.dir,
+    now: () => 1_700_000_010_000,
+    scrubber: (text) => text,
+  });
+  const { logger } = captureLogger();
+  const handler = async () => {
+    handlerCalls += 1;
+  };
+
+  const disabledConfig = bridgeConfig({
+    localHitl: true,
+    webhookUrl: '',
+    webhookDisplay: '',
+    allowedChatIds: ['oc_chat'],
+  });
+  assert.deepEqual(
+    await runInboundSweep({
+      inbox,
+      config: disabledConfig,
+      client,
+      logger,
+      handler,
+      nowMs: () => 1_700_000_020_000,
+    }),
+    { chats: 0 },
+  );
+  assert.deepEqual(
+    await runInboundSweep({
+      inbox,
+      config: bridgeConfig({
+        localHitl: false,
+        webhookUrl: '',
+        webhookDisplay: '',
+        allowedChatIds: ['oc_chat'],
+      }),
+      client,
+      logger,
+      handler,
+      nowMs: () => 1_700_000_020_000,
+      localHitl: true,
+    }),
+    { chats: 0 },
+  );
+  assert.equal(listCalls, 0);
+  assert.equal(handlerCalls, 0);
+  assertTreeEqual(before, snapshotTree(seeded.dir));
+
+  // local-hitl WITH a valid webhook is not disabled: sweeps still work.
+  const liveDir = tempDir(t);
+  const liveInbox = createInboundInbox({
+    dir: liveDir,
+    now: () => 1_700_000_000_000,
+    scrubber: (text) => text,
+    maxRetries: 2,
+  });
+  let liveList = 0;
+  await runInboundSweep({
+    inbox: liveInbox,
+    config: bridgeConfig({
+      localHitl: true,
+      allowedChatIds: ['oc_chat'],
+    }),
+    client: {
+      im: {
+        message: {
+          list: async () => {
+            liveList += 1;
+            return { data: { has_more: false, items: [] } };
+          },
+        },
+      },
+    },
+    logger,
+    handler: async () => {},
+    nowMs: () => 1_700_000_100_000,
+  });
+  assert.equal(liveList, 1);
+  assert.equal(liveInbox.sweepCursor('oc_chat'), 1_700_000_100_000 - 86_400_000);
+});
+
+test('startBridge local-hitl without webhook disables inbound timers/sweeps, warns once, and commits card clicks locally via dispatcher', async (t) => {
+  const seeded = seedDurableInbox(t);
+  const beforeSnapshot = snapshotTree(seeded.dir);
+  const tmp = tempDir(t);
+  const intervals = installTimerSpy(t);
+  const { sdk, instances } = makeFakeBridgeSdk();
+  const fetchCalls = [];
+  const fetchImpl = async (...args) => {
+    fetchCalls.push(args);
+    return { ok: true, status: 202, text: async () => '' };
+  };
+  const { lines, logger, output } = captureLogger();
+  const config = bridgeConfig({
+    localHitl: true,
+    webhookUrl: '',
+    webhookDisplay: '',
+    allowedChatIds: ['oc_chat'],
+    inboundInboxDir: seeded.dir,
+    inboundSweepMs: 60_000,
+    hitlStorePath: path.join(tmp, 'hitl-store.json'),
+    outboxPath: path.join(tmp, 'outbox.json'),
+    auditPath: path.join(tmp, 'audit.jsonl'),
+  });
+  const bridge = await startBridge({ config, logger, sdk, fetchImpl });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(intervals.length, 0);
+  assert.equal(instances.listCalls.length, 0);
+  assertTreeEqual(beforeSnapshot, snapshotTree(seeded.dir));
+
+  const startLog = lines.find(
+    (line) => line.level === 'info' && line.message === 'Starting Feishu/Lark bridge',
+  );
+  assert.equal(startLog.meta.local_hitl, true);
+  assert.equal(startLog.meta.feishu_domain, 'feishu');
+  assert.equal(startLog.meta.webhook, '');
+  const inboxWarnings = lines.filter(
+    (line) =>
+      line.level === 'warn' &&
+      line.message ===
+        'Inbound inbox delivery is disabled until AGENT_WEBHOOK_URL is configured (local-hitl mode)',
+  );
+  assert.equal(inboxWarnings.length, 1);
+  const outputText = output();
+  assert.equal(outputText.includes('bridge-secret-sentinel'), false);
+  assert.equal(outputText.includes('super-secret-value'), false);
+
+  // Reconnect must not sweep or touch durable inbox state.
+  instances.ws.options.onReconnected();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(instances.listCalls.length, 0);
+  assertTreeEqual(beforeSnapshot, snapshotTree(seeded.dir));
+
+  // Inbound event through the dispatcher is skipped with one warning, zero fetch.
+  const skipResult = await instances.dispatcher.handlers['im.message.receive_v1'](
+    inboundEvent({ messageId: 'om_dispatch_skip' }),
+  );
+  assert.equal(skipResult.status, 'skipped_inbound_disabled');
+  assert.equal(fetchCalls.length, 0);
+  assertTreeEqual(beforeSnapshot, snapshotTree(seeded.dir));
+
+  // Card action through the dispatcher commits locally with zero webhook calls.
+  bridge.hitlStore.register(bridgeDecisionRequest('req_bridge_local_1'), {
+    message_id: 'om_card_local',
+    chat_id: 'oc_chat',
+  });
+  const response = await instances.dispatcher.handlers['card.action.trigger'](
+    cardActionEvent({
+      requestId: 'req_bridge_local_1',
+      choiceId: 'plan_b',
+      eventId: 'evt_bridge_local_1',
+      operator: 'ou_user',
+      messageId: 'om_card_local',
+      chatId: 'oc_chat',
+    }),
+  );
+  await bridge.cardActionHandler.waitForIdle();
+  assert.equal(response.toast.type, 'info');
+  assert.equal(fetchCalls.length, 0);
+  const record = bridge.hitlStore.get('req_bridge_local_1');
+  assert.equal(record.status, 'resolved');
+  assert.equal(record.resolution.choice_id, 'plan_b');
+  assert.equal(record.resolution.operator_id, 'ou_user');
+  assert.equal(instances.patches.length, 1);
+  assert.match(JSON.stringify(instances.patches[0]), /已决策/);
+  assert.equal(bridge.outboxStore.status().pending, 0);
+  assert.match(output(), /Resolved agent_hitl_v1 decision locally \(local-hitl\)/);
+  assert.equal(output().includes('bridge-secret-sentinel'), false);
+
+  bridge.stopBackgroundTimers();
+  assert.equal(intervals.length, 0);
+});
+
+test('startBridge local-hitl with a valid webhook keeps inbound forwarding, timers, and sweeps while card clicks commit locally', async (t) => {
+  const dir = tempDir(t);
+  const intervals = installTimerSpy(t);
+  const { sdk, instances } = makeFakeBridgeSdk();
+  const fetchCalls = [];
+  const fetchImpl = async (url, init) => {
+    fetchCalls.push({ url, init });
+    return { ok: true, status: 202, text: async () => '' };
+  };
+  const { lines, logger } = captureLogger();
+  const config = bridgeConfig({
+    localHitl: true,
+    inboundInboxDir: dir,
+    inboundSweepMs: 60_000,
+    hitlStorePath: path.join(dir, 'hitl.json'),
+    outboxPath: path.join(dir, 'outbox.json'),
+    auditPath: path.join(dir, 'audit.jsonl'),
+  });
+  const bridge = await startBridge({ config, logger, sdk, fetchImpl });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(intervals.length, 2);
+  assert.ok(instances.listCalls.length >= 1, 'startup sweep ran');
+  const startupList = instances.listCalls.length;
+  const startLog = lines.find((line) => line.message === 'Starting Feishu/Lark bridge');
+  assert.equal(startLog.meta.local_hitl, true);
+  assert.equal(startLog.meta.feishu_domain, 'feishu');
+  assert.equal(
+    lines.some(
+      (line) =>
+        line.level === 'warn' && /Inbound inbox delivery is disabled/.test(line.message),
+    ),
+    false,
+  );
+
+  const inbound = await instances.dispatcher.handlers['im.message.receive_v1'](
+    inboundEvent({ messageId: 'om_live_1' }),
+  );
+  assert.equal(inbound.status, 'persisted');
+  await bridge.handler.flush();
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0].url, 'https://agent.example.com/hook/token');
+
+  instances.ws.options.onReconnected();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(instances.listCalls.length > startupList, 'reconnect sweep ran');
+
+  bridge.hitlStore.register(bridgeDecisionRequest('req_live_1'), {
+    message_id: 'om_card_live',
+    chat_id: 'oc_chat',
+  });
+  const response = await instances.dispatcher.handlers['card.action.trigger'](
+    cardActionEvent({
+      requestId: 'req_live_1',
+      choiceId: 'plan_a',
+      eventId: 'evt_live_1',
+      operator: 'ou_user',
+      messageId: 'om_card_live',
+      chatId: 'oc_chat',
+    }),
+  );
+  await bridge.cardActionHandler.waitForIdle();
+  assert.equal(response.toast.type, 'info');
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(bridge.hitlStore.get('req_live_1').status, 'resolved');
+  assert.equal(instances.patches.length, 1);
+
+  bridge.stopBackgroundTimers();
+  assert.equal(intervals.filter((handle) => handle.cleared).length, 2);
+});
+
+test('startBridge default mode keeps v0.9.1 timers/connected log and logs additive feishu_domain/local_hitl fields', async (t) => {
+  const dir = tempDir(t);
+  const intervals = installTimerSpy(t);
+  const { sdk, instances } = makeFakeBridgeSdk();
+  const { lines, logger } = captureLogger();
+  const config = bridgeConfig({
+    inboundInboxDir: dir,
+    hitlStorePath: path.join(dir, 'hitl.json'),
+  });
+  const bridge = await startBridge({
+    config,
+    logger,
+    sdk,
+    fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  instances.ws.options.onReady();
+
+  const startLog = lines.find((line) => line.message === 'Starting Feishu/Lark bridge');
+  assert.equal(startLog.meta.local_hitl, false);
+  assert.equal(startLog.meta.feishu_domain, 'feishu');
+  assert.equal(startLog.meta.webhook, 'https://agent.example.com/...');
+  assert.equal(
+    lines.some(
+      (line) =>
+        line.level === 'info' &&
+        line.message === 'Feishu/Lark WebSocket connected (open.feishu.cn)',
+    ),
+    true,
+  );
+  assert.equal(intervals.length, 2);
+  assert.ok(instances.listCalls.length >= 1, 'startup sweep ran');
+  assert.equal(
+    lines.some(
+      (line) => line.level === 'warn' && /inbound.*disabled/i.test(line.message),
+    ),
+    false,
+  );
+  bridge.stopBackgroundTimers();
 });

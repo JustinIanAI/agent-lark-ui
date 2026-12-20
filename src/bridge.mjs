@@ -173,7 +173,11 @@ export function createIncomingHandler({
   sleep,
   inbox = null,
   nowMs = () => Date.now(),
+  localHitl,
 }) {
+  const effectiveLocalHitl =
+    localHitl === undefined ? config?.localHitl === true : localHitl === true;
+  const inboundDisabled = effectiveLocalHitl && !config?.webhookUrl;
   const work = new Set();
   const inflight = new Map();
   const coalesceWindows = new Map();
@@ -338,6 +342,7 @@ export function createIncomingHandler({
   }
 
   async function dispatchChat(chatId) {
+    if (inboundDisabled) return;
     if (!inbox) return;
     inbox.reclaimExpiredLease({ at: nowMs() });
     inbox.reclaimExpiredEnrichment({ at: nowMs() });
@@ -392,6 +397,7 @@ export function createIncomingHandler({
   }
 
   function notify(chatId) {
+    if (inboundDisabled) return Promise.resolve();
     const previous = inflight.get(chatId) ?? Promise.resolve();
     const next = previous
       .catch(() => undefined)
@@ -458,6 +464,7 @@ export function createIncomingHandler({
   }
 
   function tick({ at } = {}) {
+    if (inboundDisabled) return [];
     if (!inbox) return [];
     const nowValue = at ?? nowMs();
     inbox.reclaimExpiredLease({ at: nowValue });
@@ -576,6 +583,18 @@ export function createIncomingHandler({
         message_id: message.message_id,
       });
       return { status: 'ignored_no_mention' };
+    }
+
+    if (inboundDisabled) {
+      logger.warn(
+        'Inbound message forwarding skipped: AGENT_WEBHOOK_URL is not configured in local-hitl mode',
+        {
+          message_id: message.message_id,
+          chat_id: message.chat_id ?? '',
+          local_hitl: true,
+        },
+      );
+      return { status: 'skipped_inbound_disabled', messageId: message.message_id };
     }
 
     if (inbox) {
@@ -781,7 +800,12 @@ export async function runInboundSweep({
   logger,
   handler,
   nowMs = () => Date.now(),
+  localHitl,
 } = {}) {
+  const effectiveLocalHitl =
+    localHitl === undefined ? config?.localHitl === true : localHitl === true;
+  const inboundDisabled = effectiveLocalHitl && !config?.webhookUrl;
+  if (inboundDisabled) return { chats: 0 };
   if (!inbox || !client?.im?.message?.list) return { chats: 0 };
   if (
     config?.inboundSweepMs !== undefined &&
@@ -890,6 +914,8 @@ export async function startBridge({
   fetchImpl = globalThis.fetch,
 }) {
   const domain = resolveSdkDomain(sdk, config);
+  const localHitl = config.localHitl === true;
+  const inboundDisabled = localHitl && !config.webhookUrl;
   const client = new sdk.Client({
     appId: config.appId,
     appSecret: config.appSecret,
@@ -924,6 +950,7 @@ export async function startBridge({
     ackReaction,
     client,
     inbox,
+    localHitl,
   });
 
   // Durable `agent_hitl_v1` state. A null path keeps tests fully in memory.
@@ -1002,6 +1029,7 @@ export async function startBridge({
     logger,
     outboxStore,
     auditLog,
+    localHitl,
   });
 
   let tickTimer = null;
@@ -1017,6 +1045,7 @@ export async function startBridge({
     }
   };
   const runSweep = () => {
+    if (inboundDisabled) return;
     if (!inbox || !(Number(config.inboundSweepMs) > 0)) return;
     runInboundSweep({
       inbox,
@@ -1025,6 +1054,7 @@ export async function startBridge({
       logger,
       handler,
       nowMs: () => Date.now(),
+      localHitl,
     }).catch((error) => {
       logger.warn('inbound sweep failed', { error });
     });
@@ -1064,6 +1094,7 @@ export async function startBridge({
   logger.info('Starting Feishu/Lark bridge', {
     app_id: config.appId,
     feishu_domain: config.feishuDomain ?? 'feishu',
+    local_hitl: localHitl,
     webhook: config.webhookDisplay,
     webhook_format: config.webhookFormat ?? 'generic',
     webhook_max_retries: config.webhookMaxRetries ?? 2,
@@ -1073,9 +1104,19 @@ export async function startBridge({
     env_file: config.envFile ?? '(none)',
   });
 
+  if (inboundDisabled && inbox) {
+    logger.warn(
+      'Inbound inbox delivery is disabled until AGENT_WEBHOOK_URL is configured (local-hitl mode)',
+      {
+        local_hitl: true,
+        inbound_inbox: true,
+      },
+    );
+  }
+
   await wsClient.start({ eventDispatcher });
 
-  if (inbox) {
+  if (inbox && !inboundDisabled) {
     const ackTimeout = Number(config.inboundAckTimeoutMs ?? 60_000);
     const tickIntervalMs = ackTimeout > 0 ? Math.max(25, Math.min(1_000, ackTimeout)) : 1_000;
     tickTimer = setInterval(() => {
@@ -1087,7 +1128,7 @@ export async function startBridge({
     }, tickIntervalMs);
     if (typeof tickTimer.unref === 'function') tickTimer.unref();
   }
-  if (inbox && Number(config.inboundSweepMs) > 0) {
+  if (inbox && !inboundDisabled && Number(config.inboundSweepMs) > 0) {
     runSweep();
     sweepTimer = setInterval(runSweep, Number(config.inboundSweepMs));
     if (typeof sweepTimer.unref === 'function') sweepTimer.unref();

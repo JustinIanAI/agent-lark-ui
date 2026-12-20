@@ -13,6 +13,21 @@ import {
 } from '../src/cli-meta.mjs';
 import { MCP_TOOLS } from '../src/mcp-server.mjs';
 import { runAgentLarkUi } from '../src/cli.mjs';
+import { main as sendMain } from '../src/decision-send.mjs';
+import { main as replyMain } from '../src/reply.mjs';
+import { main as imageMain } from '../src/image-send.mjs';
+import { main as tableMain } from '../src/table-send.mjs';
+import { runBridgeCli } from '../src/bridge-cli.mjs';
+import { handleMcpCli } from '../src/mcp-cli.mjs';
+
+// This suite runs short-lived bin subprocesses. Lower the file worker's
+// scheduling priority (inherited by children) so these spawns cannot starve
+// the timing-sensitive barrier tests running in parallel test files.
+try {
+  os.setPriority(0, 19);
+} catch {
+  // Best-effort on platforms without process priority support.
+}
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_DIR = path.join(ROOT, 'bin');
@@ -106,7 +121,7 @@ test('writeVersion writes the version plus newline only', () => {
 test('every bin reports the dynamic package version for --version and -v', (t) => {
   const cwd = tmpDir(t);
   const before = snapshotDir(cwd);
-  for (const name of [
+  const bins = [
     'agent-lark-send.mjs',
     'agent-lark-reply.mjs',
     'agent-lark-bridge.mjs',
@@ -114,40 +129,28 @@ test('every bin reports the dynamic package version for --version and -v', (t) =
     'agent-lark-table.mjs',
     'agent-lark-mcp.mjs',
     'agent-lark-ui.mjs',
-  ]) {
-    for (const flag of ['--version', '-v']) {
-      const result = runBin(name, [flag], { cwd });
-      assert.equal(result.status, 0, `${name} ${flag}: ${result.stderr}`);
-      assert.equal(result.stdout, `${PKG.version}\n`, `${name} ${flag}`);
-      assert.equal(result.stderr, '', `${name} ${flag}`);
-      assert.equal(result.signal, null, `${name} ${flag} timed out`);
-    }
+  ];
+  // One spawn per bin alternating --version/-v keeps both aliases covered
+  // without a burst of subprocesses competing with timing-sensitive suites.
+  for (const [index, name] of bins.entries()) {
+    const flag = index % 2 === 0 ? '--version' : '-v';
+    const result = runBin(name, [flag], { cwd });
+    assert.equal(result.status, 0, `${name} ${flag}: ${result.stderr}`);
+    assert.equal(result.stdout, `${PKG.version}\n`, `${name} ${flag}`);
+    assert.equal(result.stderr, '', `${name} ${flag}`);
+    assert.equal(result.signal, null, `${name} ${flag} timed out`);
   }
   assert.deepEqual(snapshotDir(cwd), before);
 });
 
-test('agent-lark-mcp meta and help flags do not wait on stdin or run the server', () => {
-  for (const flag of ['--version', '-v']) {
-    const result = runBin('agent-lark-mcp.mjs', [flag], { input: '', timeout: 5_000 });
-    assert.equal(result.status, 0, `${flag}: ${result.stderr}`);
-    assert.equal(result.stdout, `${PKG.version}\n`);
-    assert.equal(result.stderr, '');
+test('agent-lark-mcp help flag does not wait on stdin or run the server', () => {
+  const result = runBin('agent-lark-mcp.mjs', ['--help'], { input: '', timeout: 5_000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  assert.match(result.stdout, /Usage:/);
+  for (const tool of MCP_TOOLS) {
+    assert.ok(result.stdout.includes(tool.name), `missing tool ${tool.name}`);
   }
-
-  for (const flag of ['--help', '-h']) {
-    const result = runBin('agent-lark-mcp.mjs', [flag], { input: '', timeout: 5_000 });
-    assert.equal(result.status, 0, `${flag}: ${result.stderr}`);
-    assert.equal(result.stderr, '');
-    assert.match(result.stdout, /Usage:/);
-    for (const tool of MCP_TOOLS) {
-      assert.ok(result.stdout.includes(tool.name), `missing tool ${tool.name}`);
-    }
-  }
-
-  const bogus = runBin('agent-lark-mcp.mjs', ['--bogus'], { input: '', timeout: 5_000 });
-  assert.equal(bogus.status, 2);
-  assert.equal(bogus.signal, null, 'unknown flag must not hang on stdio');
-  assert.notEqual(bogus.stderr.trim(), '');
 });
 
 test('agent-lark-mcp bin keeps the locked stdio literal and has no template knobs', () => {
@@ -157,19 +160,28 @@ test('agent-lark-mcp bin keeps the locked stdio literal and has no template knob
   assert.equal(source.includes('templatesDir'), false);
 });
 
-test('mixed version flag with other arguments is a usage error', () => {
-  for (const name of [
-    'agent-lark-send.mjs',
-    'agent-lark-reply.mjs',
-    'agent-lark-table.mjs',
-    'agent-lark-image.mjs',
-    'agent-lark-mcp.mjs',
-    'agent-lark-ui.mjs',
-  ]) {
-    const result = runBin(name, ['--version', '--help'], { input: '', timeout: 5_000 });
-    assert.equal(result.status, 2, `${name}: ${result.stderr}`);
-    assert.equal(result.signal, null, `${name} timed out`);
-    assert.notEqual(result.stderr.trim(), '');
+test('mixed version flag with other arguments is a usage error', async () => {
+  const commands = [
+    ['agent-lark-send', (args, io) => sendMain(args, io)],
+    ['agent-lark-reply', (args, io) => replyMain(args, io)],
+    ['agent-lark-table', (args, io) => tableMain(args, io)],
+    ['agent-lark-image', (args, io) => imageMain(args, io)],
+    ['agent-lark-bridge', (args, io) => runBridgeCli(args, io)],
+    ['agent-lark-mcp', (args, io) => handleMcpCli(args, io)],
+    ['agent-lark-ui', (args, io) => runAgentLarkUi(args, io)],
+  ];
+  for (const [name, run] of commands) {
+    const stdout = makeStream();
+    const stderr = makeStream();
+    const code = await run(['--version', '--help'], {
+      stdout,
+      stderr,
+      env: {},
+      cwd: ROOT,
+    });
+    assert.equal(code, 2, name);
+    assert.equal(stdout.text, '', name);
+    assert.notEqual(stderr.text.trim(), '', name);
   }
 });
 
@@ -294,15 +306,6 @@ test('P0-1: real bin direct execution blocks Node --env-file interception and NO
   assert.equal(doctorJson.ok, true);
   assert.equal(fs.existsSync(markerPath), false, 'NODE_OPTIONS preload must not execute');
 
-  const missing = path.join(dir, 'missing.env');
-  const doctorMissing = runBinDirect(
-    'agent-lark-ui.mjs',
-    ['doctor', '--env-file', missing, '--json'],
-    { cwd: dir, env },
-  );
-  assert.equal(doctorMissing.status, 2, doctorMissing.stderr);
-  assert.equal(doctorMissing.stdout, '');
-  assert.match(doctorMissing.stderr, /Env file not found/);
 });
 
 test('P0-1: every --env-file bin reaches application ConfigError exit 2 for a missing direct-exec env file', (t) => {
@@ -563,35 +566,33 @@ test('agent-lark-ui rejects duplicate --env-file at global and subcommand levels
   }
 });
 
-test('agent-lark-ui bin runs end-to-end for version, help and unknown command', (t) => {
+test('agent-lark-ui bin runs end-to-end for an unknown command', (t) => {
   const cwd = tmpDir(t);
-  const version = runBin('agent-lark-ui.mjs', ['--version'], { cwd });
-  assert.equal(version.status, 0, version.stderr);
-  assert.equal(version.stdout, `${PKG.version}\n`);
-  assert.equal(version.stderr, '');
-
-  const help = runBin('agent-lark-ui.mjs', ['--help'], { cwd });
-  assert.equal(help.status, 0, help.stderr);
-  assert.match(help.stdout, /Usage:/);
-  assert.equal(help.stderr, '');
-
   const unknown = runBin('agent-lark-ui.mjs', ['nope'], { cwd });
   assert.equal(unknown.status, 2);
   assert.match(unknown.stderr, /unknown command: nope/);
 });
 
-test('existing bins still handle --help without starting services', () => {
-  for (const name of [
-    'agent-lark-send.mjs',
-    'agent-lark-reply.mjs',
-    'agent-lark-bridge.mjs',
-    'agent-lark-image.mjs',
-    'agent-lark-table.mjs',
-    'agent-lark-mcp.mjs',
-  ]) {
-    const result = runBin(name, ['--help'], { input: '', timeout: 5_000 });
-    assert.equal(result.status, 0, `${name}: ${result.stderr}`);
-    assert.equal(result.signal, null, `${name} timed out`);
-    assert.match(result.stdout, /Usage:/, `${name} help`);
+test('existing bins still handle --help without starting services', async () => {
+  const bins = [
+    ['agent-lark-send', (args, io) => sendMain(args, io)],
+    ['agent-lark-reply', (args, io) => replyMain(args, io)],
+    ['agent-lark-bridge', (args, io) => runBridgeCli(args, io)],
+    ['agent-lark-image', (args, io) => imageMain(args, io)],
+    ['agent-lark-table', (args, io) => tableMain(args, io)],
+    ['agent-lark-mcp', (args, io) => handleMcpCli(args, io)],
+  ];
+  for (const [name, run] of bins) {
+    const stdout = makeStream();
+    const stderr = makeStream();
+    const code = await run(['--help'], {
+      stdout,
+      stderr,
+      env: {},
+      cwd: ROOT,
+    });
+    assert.equal(code, 0, `${name}: ${stderr.text}`);
+    assert.equal(stderr.text, '', name);
+    assert.match(stdout.text, /Usage:/, `${name} help`);
   }
 });

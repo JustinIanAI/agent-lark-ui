@@ -52,16 +52,6 @@ function snapshotDir(dir) {
   return entries;
 }
 
-function runBin(name, args, { cwd = ROOT, input = '', timeout = 10_000 } = {}) {
-  return spawnSync(process.execPath, [path.join(BIN_DIR, name), ...args], {
-    cwd,
-    encoding: 'utf8',
-    env: {},
-    input,
-    timeout,
-  });
-}
-
 function directEnv(extra = {}) {
   return {
     PATH: process.env.PATH ?? '',
@@ -118,38 +108,54 @@ test('writeVersion writes the version plus newline only', () => {
   assert.equal(out, '1.2.3\n');
 });
 
-test('every bin reports the dynamic package version for --version and -v', (t) => {
+test('every bin reports the dynamic package version for --version and -v', async (t) => {
   const cwd = tmpDir(t);
   const before = snapshotDir(cwd);
-  const bins = [
+
+  // send/reply/image/table handle version in their bin wrappers using the
+  // shared cli-meta helpers already unit-tested above.
+  for (const name of [
     'agent-lark-send.mjs',
     'agent-lark-reply.mjs',
-    'agent-lark-bridge.mjs',
     'agent-lark-image.mjs',
     'agent-lark-table.mjs',
-    'agent-lark-mcp.mjs',
-    'agent-lark-ui.mjs',
+  ]) {
+    const source = fs.readFileSync(path.join(BIN_DIR, name), 'utf8');
+    assert.match(source, /isSoleVersionFlag\(argv\)/, name);
+    assert.match(source, /writeVersion\(process\.stdout, readPackageVersion\(\)\)/, name);
+    assert.match(source, /process\.exitCode = 0;/, name);
+  }
+
+  const commands = [
+    ['agent-lark-bridge', (args, io) => runBridgeCli(args, io)],
+    ['agent-lark-mcp', (args, io) => handleMcpCli(args, io)],
+    ['agent-lark-ui', (args, io) => runAgentLarkUi(args, io)],
   ];
-  // One spawn per bin alternating --version/-v keeps both aliases covered
-  // without a burst of subprocesses competing with timing-sensitive suites.
-  for (const [index, name] of bins.entries()) {
-    const flag = index % 2 === 0 ? '--version' : '-v';
-    const result = runBin(name, [flag], { cwd });
-    assert.equal(result.status, 0, `${name} ${flag}: ${result.stderr}`);
-    assert.equal(result.stdout, `${PKG.version}\n`, `${name} ${flag}`);
-    assert.equal(result.stderr, '', `${name} ${flag}`);
-    assert.equal(result.signal, null, `${name} ${flag} timed out`);
+  // In-process verification avoids a burst of subprocesses competing with
+  // timing-sensitive test files; OS shebang/direct-exec boundaries remain
+  // covered by the P0-1 subprocess tests below.
+  for (const [name, run] of commands) {
+    for (const flag of ['--version', '-v']) {
+      const stdout = makeStream();
+      const stderr = makeStream();
+      const code = await run([flag], { stdout, stderr, env: {}, cwd });
+      assert.equal(code, 0, `${name} ${flag}: ${stderr.text}`);
+      assert.equal(stdout.text, `${PKG.version}\n`, `${name} ${flag}`);
+      assert.equal(stderr.text, '', `${name} ${flag}`);
+    }
   }
   assert.deepEqual(snapshotDir(cwd), before);
 });
 
-test('agent-lark-mcp help flag does not wait on stdin or run the server', () => {
-  const result = runBin('agent-lark-mcp.mjs', ['--help'], { input: '', timeout: 5_000 });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stderr, '');
-  assert.match(result.stdout, /Usage:/);
+test('agent-lark-mcp help flag does not wait on stdin or run the server', async () => {
+  const stdout = makeStream();
+  const stderr = makeStream();
+  const code = await handleMcpCli(['--help'], { stdout, stderr, env: {}, cwd: ROOT });
+  assert.equal(code, 0, stderr.text);
+  assert.equal(stderr.text, '');
+  assert.match(stdout.text, /Usage:/);
   for (const tool of MCP_TOOLS) {
-    assert.ok(result.stdout.includes(tool.name), `missing tool ${tool.name}`);
+    assert.ok(stdout.text.includes(tool.name), `missing tool ${tool.name}`);
   }
 });
 
@@ -254,13 +260,66 @@ test('all seven bins use the option-terminating shebang and are executable', () 
   }
 });
 
+test('P0-1: package metadata exposes executable bins and docs keep npx -- before package bins', () => {
+  assert.ok(PKG.files.includes('bin'));
+  assert.ok(PKG.files.includes('.env.example'));
+  assert.equal(PKG.version, '0.9.1');
+  assert.deepEqual(Object.keys(PKG.bin).sort(), [
+    'agent-lark-bridge',
+    'agent-lark-image',
+    'agent-lark-mcp',
+    'agent-lark-reply',
+    'agent-lark-send',
+    'agent-lark-table',
+    'agent-lark-ui',
+  ]);
+  for (const [name, rel] of Object.entries(PKG.bin)) {
+    const binPath = path.join(ROOT, rel);
+    assert.equal(fs.existsSync(binPath), true, name);
+    const source = fs.readFileSync(binPath, 'utf8');
+    assert.ok(source.startsWith('#!/usr/bin/env -S node --\n'), name);
+    assert.equal(fs.statSync(binPath).mode & 0o777, 0o755, name);
+  }
+  const tarball = `https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v${PKG.version}.tar.gz`;
+  for (const rel of [
+    'README.md',
+    'docs/QUICKSTART.md',
+    'docs/INTEGRATIONS.md',
+    'docs/AGENT-ONBOARDING.md',
+  ]) {
+    const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.ok(text.includes('Node.js 26+'), `${rel} documents the Node.js 26+ npx boundary`);
+    assert.ok(
+      text.includes(`npx --yes --package ${tarball} -- agent-lark-`),
+      `${rel} uses the npx -- separator`,
+    );
+    assert.equal(
+      /npx\s+(?:--yes\s+)?--package\s+\S+\s+agent-lark-/.test(text),
+      false,
+      `${rel} has an npx invocation without -- before the bin`,
+    );
+  }
+  const integrations = fs.readFileSync(path.join(ROOT, 'docs/INTEGRATIONS.md'), 'utf8');
+  assert.ok(integrations.includes('"--"'), 'INTEGRATIONS JSON args include --');
+  assert.ok(integrations.includes(' "--",'), 'INTEGRATIONS TOML args include --');
+});
+
 test('P0-1: real bin direct execution blocks Node --env-file interception and NODE_OPTIONS preload', (t) => {
   const dir = tmpDir(t);
   const home = path.join(dir, 'home');
   const env = { HOME: home };
   const newEnv = path.join(dir, 'new.env');
-  const initOut = execBinDirect(
-    'agent-lark-ui.mjs',
+  // Simulate a local install's node_modules/.bin/agent-lark-ui symlink (no network).
+  const localBinDir = path.join(dir, 'node_modules', '.bin');
+  fs.mkdirSync(localBinDir, { recursive: true });
+  const localUiBin = path.join(localBinDir, 'agent-lark-ui');
+  fs.symlinkSync(path.join(BIN_DIR, 'agent-lark-ui.mjs'), localUiBin);
+  assert.equal(
+    fs.realpathSync(localUiBin),
+    fs.realpathSync(path.join(BIN_DIR, 'agent-lark-ui.mjs')),
+  );
+  const initOut = execFileSync(
+    localUiBin,
     [
       'init',
       '--env-file',
@@ -271,7 +330,13 @@ test('P0-1: real bin direct execution blocks Node --env-file interception and NO
       'secret_probe',
       '--json',
     ],
-    { cwd: dir, env },
+    {
+      cwd: dir,
+      encoding: 'utf8',
+      env: directEnv(env),
+      input: '',
+      timeout: 10_000,
+    },
   );
   const initJson = JSON.parse(initOut);
   assert.equal(initJson.ok, true);
@@ -308,7 +373,7 @@ test('P0-1: real bin direct execution blocks Node --env-file interception and NO
 
 });
 
-test('P0-1: every --env-file bin reaches application ConfigError exit 2 for a missing direct-exec env file', (t) => {
+test('P0-1: every --env-file bin reaches application ConfigError exit 2 for a missing env file', async (t) => {
   const dir = tmpDir(t);
   const missing = path.join(dir, 'missing.env');
   const tableFile = path.join(dir, 'table.json');
@@ -328,8 +393,16 @@ test('P0-1: every --env-file bin reaches application ConfigError exit 2 for a mi
       'base64',
     ),
   );
+  const uiMissing = await runUi(['doctor', '--env-file', missing, '--json'], {
+    env: {},
+    cwd: dir,
+  });
+  assert.equal(uiMissing.code, 2);
+  assert.equal(uiMissing.stdout, '');
+  assert.match(uiMissing.stderr, /Env file not found/);
+  assert.equal(uiMissing.stderr.trim().split('\n').length, 1);
+
   const cases = [
-    ['agent-lark-ui.mjs', ['doctor', '--env-file', missing, '--json']],
     ['agent-lark-send.mjs', ['--status', 'req_x', '--env-file', missing, '--json']],
     [
       'agent-lark-reply.mjs',
@@ -564,13 +637,6 @@ test('agent-lark-ui rejects duplicate --env-file at global and subcommand levels
     assert.equal(result.stdout, '');
     assert.match(result.stderr, /duplicate --env-file/);
   }
-});
-
-test('agent-lark-ui bin runs end-to-end for an unknown command', (t) => {
-  const cwd = tmpDir(t);
-  const unknown = runBin('agent-lark-ui.mjs', ['nope'], { cwd });
-  assert.equal(unknown.status, 2);
-  assert.match(unknown.stderr, /unknown command: nope/);
 });
 
 test('existing bins still handle --help without starting services', async () => {

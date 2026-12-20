@@ -265,3 +265,41 @@ changed.
 | P2-2 stale AC range | `05-evidence.md` §1 capsule list now reads `AC-01 … AC-23`, matching `04-contract.md` (23 ACs) and §3.4 |
 | P2-3 stale Round 1 labels in §8 | §8 title, preamble and V9 now label the Round 2 revised capsule tree, the unchanged `3629621f...` contract hash, and the PR body synced with revised (Round 2) values |
 | P2-4 PR body P2-5 attribution | PR #29 body P2-5 row now attributes the current tag tarball URL to the `ADR-ODP-009` token list and the `02-design.md` §8.4 matrix (`R2_TOKEN_MISSING`); heading order for AC-03 remains `R2_HEADING_ORDER` |
+
+## 11. Slice A final committed-tree verification
+
+Phase: Phase 1 (Slice A) — implementation executed on branch
+`feat/v1-wave1-onboarding-docs-slice-a` from `origin/main` at
+`0de12a07ce493af5d8009cff1f04123fe3297cdb` (post-PR #29 merge).
+`04-contract.md` was not modified; its hash remains
+`3629621f277ebaaf5da1419cc36b4793cd71cf866939f738ade3bbdc390f4844`.
+
+Slice commits (before this evidence update):
+`0c97ef9` guard + tests, `a4dd9e7` package.json packaging/script,
+`bffc89e` permission templates, `dfeef38` README rewrite, `13f458b`
+QUICKSTART/INTEGRATIONS/AGENT-ONBOARDING.
+
+| # | Gate | Output |
+| --- | --- | --- |
+| V1 | `git diff --name-only origin/main...HEAD` | 10 allowed paths: `README.md`, `docs/AGENT-ONBOARDING.md`, `docs/INTEGRATIONS.md`, `docs/QUICKSTART.md`, `docs/permissions/feishu-full-bridge.json`, `docs/permissions/feishu-minimal-send.json`, `package.json`, `scripts/user-docs-onboarding-guard.mjs`, `specs/features/onboarding-docs-and-packaging/05-evidence.md`, `test/user-docs-onboarding-guard.test.mjs` |
+| V2 | `TZ=UTC npm test` | `tests 1336` / `pass 1336` / `fail 0` / `duration_ms 37361.1395` (baseline 1294 + 42 new guard tests) |
+| V3 | `TZ=Asia/Shanghai npm test` | `tests 1336` / `pass 1336` / `fail 0` / `duration_ms 37310.972792` |
+| V4 | `npm run check:leaks` | `check:leaks passed: 228 files scanned, 221 tracked, 0 findings` |
+| V5 | `npm pack --dry-run --json` | `version 0.9.1`, `entries 100`, `.env.example` present (`true`), `specs/` entries `0`, `docs/` entries `14` |
+| V6 | `shasum -a 256 specs/features/onboarding-docs-and-packaging/04-contract.md` | `3629621f277ebaaf5da1419cc36b4793cd71cf866939f738ade3bbdc390f4844` (unchanged) |
+| V7 | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged) |
+| V8 | `npm run check:docs-onboarding` | exit 0, `docs-onboarding-guard: OK` (JSON: `ok: true`, 0 findings, `rules: 22`, `filesChecked: 7`) |
+| V9 | Frozen package keys vs `origin/main` | `version` (`0.9.1`), `dependencies`, `bin`, `exports` and all pre-existing `scripts` identical; `files` differs only by the appended `.env.example`; `scripts` differs only by the added `check:docs-onboarding` |
+| V10 | `which loopx-flow` | not found (exit 1); `loopx-flow pre-review --l0-only` not run and not claimed |
+| V11 | Vocabulary scan (8 case-insensitive business-model/product-tier patterns over all changed and new files) | 0 hits |
+| V12 | `node --test test/reply-card-consistency.test.mjs test/security-external-template.test.mjs` | `tests 84` / `pass 84` / `fail 0` (unmodified out-of-scope tests confirm AC-23 README preservation invariants) |
+
+Additional Slice A checks:
+- Guard unit suite: 42 tests, 42 pass, 0 fail (includes valid fixture root,
+  every R1-R7 failure mode, placeholder pass-through, CLI contract,
+  static source hygiene, and real-repo pass).
+- The three QUICKSTART dry-run forms (send `--request -`, table `--table -`,
+  reply `--chat-id ... --text "hello"`) were run from a clean non-repo
+  working directory and each exited 0 with `ok: true`, writing no files to
+  the working directory.
+- No file outside the worktree was written; no merge; no version bump.

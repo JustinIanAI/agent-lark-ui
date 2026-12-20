@@ -282,9 +282,9 @@ QUICKSTART/INTEGRATIONS/AGENT-ONBOARDING.
 | # | Gate | Output |
 | --- | --- | --- |
 | V1 | `git diff --name-only origin/main...HEAD` | 10 allowed paths: `README.md`, `docs/AGENT-ONBOARDING.md`, `docs/INTEGRATIONS.md`, `docs/QUICKSTART.md`, `docs/permissions/feishu-full-bridge.json`, `docs/permissions/feishu-minimal-send.json`, `package.json`, `scripts/user-docs-onboarding-guard.mjs`, `specs/features/onboarding-docs-and-packaging/05-evidence.md`, `test/user-docs-onboarding-guard.test.mjs` |
-| V2 | `TZ=UTC npm test` | `tests 1336` / `pass 1336` / `fail 0` / `duration_ms 37361.1395` (baseline 1294 + 42 new guard tests) |
-| V3 | `TZ=Asia/Shanghai npm test` | `tests 1336` / `pass 1336` / `fail 0` / `duration_ms 37310.972792` |
-| V4 | `npm run check:leaks` | `check:leaks passed: 228 files scanned, 221 tracked, 0 findings` |
+| V2 | `TZ=UTC npm test` | `tests 1336` / `pass 1336` / `fail 0` / `duration_ms 36854.430333` (baseline 1294 + 42 new guard tests) |
+| V3 | `TZ=Asia/Shanghai npm test` | `tests 1336` / `pass 1336` / `fail 0` / `duration_ms 37469.40475` |
+| V4 | `npm run check:leaks` | `check:leaks passed: 228 files scanned, 228 tracked, 0 findings` |
 | V5 | `npm pack --dry-run --json` | `version 0.9.1`, `entries 100`, `.env.example` present (`true`), `specs/` entries `0`, `docs/` entries `14` |
 | V6 | `shasum -a 256 specs/features/onboarding-docs-and-packaging/04-contract.md` | `3629621f277ebaaf5da1419cc36b4793cd71cf866939f738ade3bbdc390f4844` (unchanged) |
 | V7 | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged) |

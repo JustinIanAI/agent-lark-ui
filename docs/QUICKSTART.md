@@ -1,0 +1,290 @@
+# Quickstart
+
+This guide takes you from a clean machine to a first live Card 2.0 and a
+running bridge. Every command uses installed bin names or `npx --package`;
+input is self-contained (stdin heredocs) or resolved from the installed
+package root.
+
+## Prerequisites
+
+- **Node.js >= 22** (`package.json#engines.node` is `>=22.0.0`).
+- A **Feishu self-built app** with the **Bot** capability enabled, created in
+  the Feishu Open Platform console.
+- A **target chat id** (`oc_...` placeholder, for example
+  `oc_example_chat_001`).
+- Your operator **`open_id`** (for `ALLOWED_USER_IDS`; placeholder
+  `ou_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx`).
+- Operator access to the Feishu Open Platform console to import permissions
+  and publish an app version.
+
+## Install, upgrade, and uninstall
+
+The package is **not yet published on the npm registry**. Use one of the
+three pre-`v1.0.0` paths:
+
+1. **One-off run with `npx`** (no global install):
+
+   ```sh
+   npx --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz agent-lark-send --help
+   ```
+
+2. **Global install from the tag tarball**:
+
+   ```sh
+   npm install -g https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz
+   agent-lark-send --help
+   ```
+
+3. **Clone** (for contributors and running the test suite):
+
+   ```sh
+   git clone --branch v0.9.1 https://github.com/JustinIanAI/agent-lark-ui.git && cd agent-lark-ui && npm install && npm test
+   ```
+
+4. **Registry install is planned for `v1.0.0`** — the package is not yet published on the npm registry, so `npm install -g agent-lark-ui` will only work after `v1.0.0` is published.
+
+**Upgrade:** reinstall a newer tag tarball with the same
+`npm install -g https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/<newer-tag>.tar.gz`
+command, then restart any long-running `agent-lark-bridge` process.
+
+**Uninstall:**
+
+```sh
+npm uninstall -g agent-lark-ui
+```
+
+Then delete your operator-owned env file (`/absolute/path/to/agent-lark-ui.env`)
+and, if you set it, the runtime/inbox directory
+(`AGENT_LARK_INBOUND_INBOX_DIR`).
+
+## Feishu app and permissions
+
+1. **Create the app.** In the Feishu Open Platform console, create a
+   self-built app, enable the **Bot** capability, and open **Credentials &
+   Basic Info**. Copy the App ID (`cli_xxxxxxxxxxxxxxxx` placeholder) and App
+   Secret (`your_app_secret_here` placeholder).
+2. **Import scopes.** Open **Permissions & Scopes** and import one of the two
+   JSON templates from this repository:
+   - [`docs/permissions/feishu-minimal-send.json`](permissions/feishu-minimal-send.json)
+     — minimal outbound send only (`im:message:send_as_bot`).
+   - [`docs/permissions/feishu-full-bridge.json`](permissions/feishu-full-bridge.json)
+     — full bridge, reactions, reads and media.
+
+   Both files use the console scope-import shape
+   `{ "scopes": { "tenant": [...], "user": [] } }`.
+
+   **Template selection rule.** `feishu-minimal-send.json` covers the
+   outbound message APIs `im.message.create`, `im.message.reply` and
+   `im.message.patch` (text, Card 2.0, tables without `--image`, decision
+   cards) through `im:message:send_as_bot`, and it does **not** cover image
+   upload. `agent-lark-image` (`src/image-send.mjs:331`) and
+   `agent-lark-table --image` in wide-fallback mode (`src/table-send.mjs:321`)
+   call `uploadImage` → `im.image.create` (`src/media.mjs:646`), which
+   requires `im:resource` (or `im:resource:upload`). If you send images, use
+   `feishu-full-bridge.json` or append `im:resource` to the minimal template.
+3. **Events & Callbacks.** Subscribe to `im.message.receive_v1` with
+   **receive events over long connection**, and add the `card.action.trigger`
+   callback with **receive callbacks over long connection**. One `WSClient`
+   handles both (`src/bridge.mjs:1035-1044`); no public inbound webhook URL
+   is needed for this delivery (`docs/protocol.md:1136-1139`).
+4. **Publish.** Create and publish an app version so the scopes and event
+   subscriptions take effect.
+
+### Scope table
+
+Official permission requirement rows were retrieved on 2026-12-20 from the
+Feishu Open Platform server docs under
+`https://open.feishu.cn/document/server-docs/im-v1/`.
+
+| Scope ID | Template membership | Grants | Official requirement (retrieved 2026-12-20) | Verified `src/` call sites |
+| --- | --- | --- | --- | --- |
+| `im:message:send_as_bot` | minimal + full | Send messages/cards as the bot; reply; patch cards | `message/create`, `message/reply`: any one of `im:message`, `im:message:send_as_bot`, `im:message:send`; `message-card/patch`: any one of `im:message`, `im:message:send_as_bot`, `im:message:update` | `client.im.message.create` at `src/reply.mjs:1434`, `src/table-send.mjs:369`, `src/image-send.mjs:373`, `src/decision-send.mjs:1595`, `src/channels/feishu.mjs:177`; `client.im.message.reply` at `src/reply.mjs:1429`, `src/table-send.mjs:364`, `src/image-send.mjs:368`; `client.im.message.patch` at `src/decision-send.mjs:712`, `src/decision-send.mjs:1005`, `src/bridge.mjs:986`, `src/channels/feishu.mjs:216` |
+| `im:message:readonly` | full only | Read message content; read history; list chat messages | `message/get`, `message/list`: any one of `im:message`, `im:message:readonly`, `im:message.history:readonly`; group-chat reads additionally require `im:message.group_msg` | `client.im.message.get` at `src/bridge.mjs:233`, `src/bridge.mjs:628` (`merge_forward` expansion); `client.im.message.list` at `src/bridge.mjs:819` (history sweep) |
+| `im:message.group_msg` | full only | Read all group-chat message content and history (sensitive) | Required in addition to the read scope for group-chat `message/get` and `message/list`; also the receive scope for all group messages | Same read call sites (`src/bridge.mjs:233`, `src/bridge.mjs:628`, `src/bridge.mjs:819`) and the bridge WS receiver (`src/bridge.mjs:1035-1044`) |
+| `im:message.p2p_msg:readonly` | full only | Receive P2P messages over the long connection | `message/events/receive` (`im.message.receive_v1`): P2P any one of `im:message.p2p_msg`, `im:message.p2p_msg:readonly` | `sdk.WSClient` + `EventDispatcher` registering `im.message.receive_v1` at `src/bridge.mjs:1032-1044` |
+| `im:message.group_at_msg:readonly` | full only | Receive group messages that mention the bot | `im.message.receive_v1`: group @-bot any one of `im:message.group_at_msg`, `im:message.group_at_msg:readonly` | Same WS receiver (`src/bridge.mjs:1035-1044`) |
+| `im:message.reactions:write_only` | full only | Add and delete emoji reactions (fast-ACK and done reactions) | `message-reaction/create`, `message-reaction/delete`: any one of `im:message`, `im:message.reactions:write_only` | `api.create` at `src/reactions.mjs:42`; `api.delete` at `src/reactions.mjs:66` |
+| `im:message.reactions:read` | full only | List reactions on a message | `message-reaction/list`: any one of `im:message.reactions:read`, `im:message:readonly` | `api.list` at `src/reactions.mjs:103` |
+| `im:resource` | full only | Upload images (`im.image.create`) for `agent-lark-image` and `agent-lark-table --image` (wide fallback); historically also described for downloads | `image/create`: any one of `im:resource`, `im:resource:upload`; `message-resource/get` lists `im:message`, `im:message:readonly`, `im:message.history:readonly` (download is covered in full-bridge by `im:message:readonly` and `im:resource`) | Upload: `uploadImage` called at `src/image-send.mjs:331` and `src/table-send.mjs:321` → `client.im.image.create` at `src/media.mjs:646`; download: `client.im.messageResource.get` at `src/media.mjs:381` |
+
+**Footnotes and known discrepancies.**
+
+- `card.action.trigger` is a console **Events & Callbacks** setting
+  (`src/bridge.mjs:1036`); the verified permission rows do not list a
+  separate callback scope, so none is added to either template.
+- `.env.example:130-131` still names older reaction scopes
+  (`im:message.reaction:write` and `im:message.reaction:read`) that do not
+  match the official catalog and are not used by either template; the
+  canonical names are `im:message.reactions:write_only` and
+  `im:message.reactions:read`.
+- `.env.example:127` and the legacy `docs/protocol.md:1136-1138` describe
+  `im:resource` as the download scope; the official `message-resource/get`
+  row lists the message read scopes instead. The full-bridge template includes
+  both `im:resource` and `im:message:readonly`, so it covers the call site
+  under either reading. `.env.example` is unchanged.
+- No scope outside this table is used in either template, and no scope is
+  invented.
+
+## Create the .env file
+
+Create an operator-owned env file outside any repository and lock its
+permissions:
+
+```sh
+cp "$(npm root -g)/agent-lark-ui/.env.example" /absolute/path/to/agent-lark-ui.env
+chmod 600 /absolute/path/to/agent-lark-ui.env
+```
+
+If you installed from an extracted tarball or a clone, copy `.env.example`
+from that directory instead. `.env.example` ships inside the package, so
+every global install has it at `$(npm root -g)/agent-lark-ui/.env.example`.
+
+Then fill in:
+
+- `LARK_APP_ID` / `FEISHU_APP_ID` — from Credentials & Basic Info
+  (`cli_xxxxxxxxxxxxxxxx` placeholder).
+- `LARK_APP_SECRET` / `FEISHU_APP_SECRET` — from Credentials & Basic Info
+  (`your_app_secret_here` placeholder).
+- `AGENT_WEBHOOK_URL` — required by the bridge; a reachable HTTPS endpoint.
+- `ALLOWED_USER_IDS` — fail-closed comma-separated `open_id` allowlist
+  (`ou_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx` placeholder).
+- Optional: `ALLOWED_CHAT_IDS`, `AGENT_ENV_FILE`, and the optional Durable
+  Inbound Delivery keys `AGENT_LARK_INBOUND_INBOX_DIR`,
+  `AGENT_LARK_INBOUND_COALESCE_MS`, `AGENT_LARK_INBOUND_ACK_TIMEOUT_MS`,
+  `AGENT_LARK_INBOUND_MAX_RETRIES`, `AGENT_LARK_INBOUND_SWEEP_MS`,
+  `AGENT_LARK_INBOUND_RETENTION_MS`, `AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS`
+  and `AGENT_LARK_INBOUND_SWEEP_MAX_PAGES`.
+
+Pass the file explicitly:
+
+- `AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` works for every
+  entrypoint (CLI, MCP and bridge).
+- `--env-file /absolute/path/to/agent-lark-ui.env` works on CLI tools that
+  parse argv (`agent-lark-send`, `agent-lark-reply`, `agent-lark-table`,
+  `agent-lark-image`); an explicit flag wins over `AGENT_ENV_FILE`.
+- Resolution order: explicit `--env-file` → `AGENT_ENV_FILE` →
+  `FEISHU_BRIDGE_ENV_FILE` → `FEISHU_ENV_FILE` → `<package-root>/.env`.
+- **A `.env` file in the current working directory is not read.**
+- `agent-lark-bridge` and `agent-lark-mcp` do not accept `--env-file`.
+
+## Offline verification (--dry-run)
+
+`--dry-run` sends nothing to Feishu and needs no network or credentials. All
+of these commands run from any working directory for a global install (or via
+`npx --package <tarball> <bin>`):
+
+```sh
+agent-lark-send --request - --dry-run --json <<'JSON'
+{"request_id":"req_example_001","source_bot":"assistant","goal_id":"goal_example","item_id":1,"kind":"single_choice","title":"Pick one","summary":"Pick one option.","urgency":"normal","options":[{"id":"a","label":"Option A","style":"primary"},{"id":"b","label":"Option B","style":"default"}]}
+JSON
+```
+
+```sh
+agent-lark-table --table - --dry-run --json <<'JSON'
+{"title":"Example metrics","columns":[{"name":"service","display_name":"Service"},{"name":"status","display_name":"Status"}],"rows":[{"service":"api","status":"ok"}]}
+JSON
+```
+
+```sh
+agent-lark-reply --chat-id oc_example_chat_001 --text "hello" --dry-run --json
+```
+
+Each exits 0 and prints JSON with `"ok": true`; the table command also
+reports `"mode": "native_table"`.
+
+With a global install you can also use the shipped sample files from the
+installed package root:
+
+```sh
+agent-lark-send --request "$(npm root -g)/agent-lark-ui/examples/single-choice-request.json" --dry-run --json
+agent-lark-table --table "$(npm root -g)/agent-lark-ui/examples/table-native-metrics.json" --dry-run --json
+```
+
+`--request` and `--table` resolve file paths from the current working
+directory (`src/decision-send.mjs:667`, `src/table-send.mjs:207`), so a
+clone-relative path under `examples/` fails outside a clone with exit 2
+(`Request file not found: ...`). Use stdin (`--request -` / `--table -`) or
+the installed package root as shown above.
+
+## Send your first live Card 2.0
+
+Send the same self-contained request to your test chat:
+
+```sh
+AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-send --request - --chat-id oc_example_chat_001 --json <<'JSON'
+{"request_id":"req_example_001","source_bot":"assistant","goal_id":"goal_example","item_id":1,"kind":"single_choice","title":"Pick one","summary":"Pick one option.","urgency":"normal","options":[{"id":"a","label":"Option A","style":"primary"},{"id":"b","label":"Option B","style":"default"}]}
+JSON
+```
+
+Replace `--chat-id` with your target chat id, or use
+`--env-file /absolute/path/to/agent-lark-ui.env` instead of the
+`AGENT_ENV_FILE=` prefix. On success the JSON output has `"ok": true` and the
+Feishu message id; the card appears in the chat. For a global install you can
+also pass the shipped sample:
+`--request "$(npm root -g)/agent-lark-ui/examples/single-choice-request.json"`.
+
+More sample requests live under
+`$(npm root -g)/agent-lark-ui/examples/`, and previews of every built-in
+template are in [`card-previews.md`](card-previews.md).
+
+## Run the bridge
+
+```sh
+AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge
+```
+
+- `AGENT_WEBHOOK_URL` is required and must be reachable; the bridge exits at
+  startup without it.
+- The bridge runs a single WebSocket long connection (`WSClient`) for
+  `im.message.receive_v1` and `card.action.trigger`, with graceful shutdown on
+  SIGINT/SIGTERM.
+- If it has not logged a connection within 10 seconds, check the app
+  credentials and that the event subscription uses long connection.
+- **Optional Durable Inbound Delivery** (`v0.9.1`): set
+  `AGENT_LARK_INBOUND_INBOX_DIR` to persist inbound events locally before
+  dispatch, coalesce bursts per chat, dispatch with an `Idempotency-Key`, and
+  acknowledge with `agent-lark-reply` (`--ack-message-id`). Its tuning keys are
+  listed in the env-file section above.
+- Card callback delivery does not need a public inbound webhook URL
+  (`docs/protocol.md:1136-1139`).
+- To run the bridge persistently as a user-level service, see
+  [`INTEGRATIONS.md`](INTEGRATIONS.md).
+
+## Current limitations (v0.9.1)
+
+- **Not on npm yet.** The package is `not yet published on the npm registry`;
+  registry installation is planned for `v1.0.0`. Until then, install from the
+  `v0.9.1` tag tarball or a clone.
+- **Local HITL completion needs the bridge.** Card clicks resolve back to an
+  agent only when `agent-lark-bridge` is running with a reachable
+  `AGENT_WEBHOOK_URL`. There is no `wait_for_decision` MCP tool and no
+  local-only bridge mode yet; Wave 2 adds them.
+- **No `FEISHU_CHAT_ID` env default.** `FEISHU_CHAT_ID` is not read by the
+  runtime; pass `--chat-id` (CLI) or `chat_id` (MCP tool) explicitly. Wave 2
+  may add an env default.
+- **Feishu mainland domain only.** The SDK domain is fixed to
+  `sdk.Domain.Feishu` (`open.feishu.cn`); there is no `FEISHU_DOMAIN` override
+  yet. Wave 2 adds `FEISHU_DOMAIN`.
+
+## Troubleshooting
+
+- **`Env file not found`** — the explicit `--env-file` path does not exist.
+  Create `/absolute/path/to/agent-lark-ui.env` with `chmod 600` or point
+  `AGENT_ENV_FILE` at the right file.
+- **Config missing credentials** — neither `LARK_APP_ID`/`FEISHU_APP_ID` nor
+  the `LARK_APP_SECRET`/`FEISHU_APP_SECRET` pair is set. Remember a `.env` in
+  the current working directory is ignored; set `AGENT_ENV_FILE` or pass
+  `--env-file`.
+- **Bridge exits at startup** — `AGENT_WEBHOOK_URL` is required by the
+  bridge.
+- **Bridge connects but receives no messages** — publish a new app version,
+  subscribe `im.message.receive_v1` over long connection, and grant the
+  receive scopes (`im:message.p2p_msg:readonly`,
+  `im:message.group_at_msg:readonly`, `im:message.group_msg` for all group
+  messages).
+- **Cards send but reactions or reads fail** — grant
+  `im:message.reactions:write_only` and `im:message.reactions:read`, plus
+  `im:message:readonly` (and `im:message.group_msg` for group reads).
+- **MCP client shows no tools** — the client config has the wrong `command`
+  or is missing `AGENT_ENV_FILE`; the stdio server reads JSON-RPC on stdin and
+  does not parse argv. See [`INTEGRATIONS.md`](INTEGRATIONS.md).

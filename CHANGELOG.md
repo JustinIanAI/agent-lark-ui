@@ -112,8 +112,8 @@ behavior is changed.
   webhook call pattern and timing are unchanged. `src/index.mjs` re-exports
   `createInboundInbox`, `ackInboundMessages`, `InboundInboxError` and
   `INBOUND_MAX_RECORD_BYTES` additively. The eight
-  `AGENT_LARK_INBOUND_*` keys are documented in `.env.example`, `README.md`
-  and `docs/protocol.md`.
+  `AGENT_LARK_INBOUND_*` keys are documented in `.env.example` and
+  `README.md`.
 
 ### PR #24 non-blocking P2 cleanup
 

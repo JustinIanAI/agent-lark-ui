@@ -637,7 +637,15 @@ Explicitly forbidden in B1: `scripts/user-docs-onboarding-guard.mjs`,
 `package-lock.json`, `SKILL.md`, `docs/protocol.md`, `specs/features/onboarding-docs-and-packaging/`,
 `specs/archive/`.
 
-### 5.3 Slice B2 (23 paths: 5 new, 17 existing edits, 1 evidence-only)
+### 5.3 Slice B2 (24 paths: 5 new, 18 existing edits, 1 evidence-only)
+
+> **Owner Gate 1 amendment (2026-12-20T23:26:38Z).** Owner approval
+> `gate1_amend_pr33_b2_scope_v1` (`choice: approve_contract_amend_a`) added
+> path 23, `test/cli-config-precedence.test.mjs`, scoped to the 2-line
+> `MCP_TOOLS.length` 10->11 count/comment alignment only with zero production
+> changes. `04-contract.md` itself is amended solely for this approved 1-file
+> test-count alignment in PR #33; all other scope and contract terms remain
+> unchanged.
 
 New (5):
 1. `src/mcp-wait.mjs`
@@ -646,7 +654,7 @@ New (5):
 4. `test/feishu-domain.test.mjs`
 5. `test/local-hitl-loop.test.mjs`
 
-Existing edits (17):
+Existing edits (18):
 6. `src/config.mjs`
 7. `src/sdk.mjs`
 8. `src/bridge.mjs`
@@ -664,9 +672,10 @@ Existing edits (17):
 20. `.env.example`
 21. `test/mcp-server.test.mjs` (tool-count/name/title updates + new wait-tool coverage only)
 22. `test/mcp-external-template.test.mjs` (tool-count/name parity only)
+23. `test/cli-config-precedence.test.mjs` (2-line `MCP_TOOLS.length` 10->11 count/comment alignment only; zero production changes)
 
 Evidence-only (1):
-23. `specs/features/cli-onboarding-and-local-hitl/05-evidence.md` (evidence-only)
+24. `specs/features/cli-onboarding-and-local-hitl/05-evidence.md` (evidence-only)
 
 Explicitly forbidden in B2: `package.json`, `package-lock.json`,
 `bin/*`, `scripts/user-docs-onboarding-guard.mjs`,

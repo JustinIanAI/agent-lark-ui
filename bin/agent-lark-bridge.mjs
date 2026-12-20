@@ -9,6 +9,11 @@ import { loadConfig } from '../src/config.mjs';
 import { createLogger } from '../src/logger.mjs';
 import { startBridge } from '../src/bridge.mjs';
 import { loadSdk } from '../src/sdk.mjs';
+import {
+  isSoleVersionFlag,
+  readPackageVersion,
+  writeVersion,
+} from '../src/cli-meta.mjs';
 
 async function main() {
   let config;
@@ -82,4 +87,10 @@ async function main() {
   }, 10_000).unref();
 }
 
-await main();
+const argv = process.argv.slice(2);
+if (isSoleVersionFlag(argv)) {
+  writeVersion(process.stdout, readPackageVersion());
+  process.exitCode = 0;
+} else {
+  await main();
+}

@@ -4,6 +4,17 @@
  */
 
 import { main } from '../src/decision-send.mjs';
+import {
+  isSoleVersionFlag,
+  readPackageVersion,
+  writeVersion,
+} from '../src/cli-meta.mjs';
 
-const code = await main(process.argv.slice(2));
-process.exitCode = code;
+const argv = process.argv.slice(2);
+if (isSoleVersionFlag(argv)) {
+  writeVersion(process.stdout, readPackageVersion());
+  process.exitCode = 0;
+} else {
+  const code = await main(argv);
+  process.exitCode = code;
+}

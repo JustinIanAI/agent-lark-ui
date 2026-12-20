@@ -289,6 +289,8 @@ export {
   resolveEnvFilePath,
   resolveConfigValues,
   resolveHitlStorePath,
+  resolveDefaultChatId,
+  isValidChatId,
   resolveReactionEmoji,
   redactUrl,
   describeConfig,

@@ -8,7 +8,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { loadConfig } from './config.mjs';
+import {
+  isValidChatId,
+  loadConfig,
+  resolveDefaultChatId,
+} from './config.mjs';
 import { createLogger } from './logger.mjs';
 import {
   MAX_UPLOAD_BYTES,
@@ -87,12 +91,52 @@ function assertTargetShape(type, id) {
   }
 }
 
+function argFlagName(token) {
+  if (typeof token !== 'string') return '';
+  if (token.startsWith('--') && token.includes('=')) {
+    return token.slice(0, token.indexOf('='));
+  }
+  return token;
+}
+
+function prescanEnvFileArg(argv = []) {
+  let envFile;
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === '--env-file') {
+      const value = argv[index + 1];
+      if (typeof value === 'string' && value !== '' && !value.startsWith('--')) {
+        envFile = value;
+      }
+      index += 1;
+    } else if (typeof token === 'string' && token.startsWith('--env-file=')) {
+      const value = token.slice('--env-file='.length);
+      if (value !== '') envFile = value;
+    }
+  }
+  return envFile;
+}
+
+function shouldResolveDefaultChatId(argv = []) {
+  let hasTable = false;
+  let hasTarget = false;
+  for (const token of argv) {
+    const name = argFlagName(token);
+    if (name === '--help' || name === '-h' || name === '--dry-run') return false;
+    if (name === '--table') hasTable = true;
+    if (name === '--message-id' || name === '--chat-id') hasTarget = true;
+  }
+  return hasTable && !hasTarget;
+}
+
 /**
  * Parse CLI arguments and validate required combinations.
  *
  * @param {string[]} argv
+ * @param {{ defaultChatId?: string }} [parserOptions]
  */
-export function parseTableSendArgs(argv = []) {
+export function parseTableSendArgs(argv = [], parserOptions = {}) {
+  const { defaultChatId } = parserOptions ?? {};
   const opts = {
     table: '',
     chatId: '',
@@ -180,6 +224,14 @@ export function parseTableSendArgs(argv = []) {
   if (!opts.table) throw new UsageError('--table <path|-> is required.');
   if (opts.messageId && opts.chatId) {
     throw new UsageError('Use exactly one of --message-id or --chat-id.');
+  }
+  if (!opts.dryRun && !opts.messageId && !opts.chatId && defaultChatId) {
+    if (!isValidChatId(defaultChatId)) {
+      throw new UsageError(
+        'FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)',
+      );
+    }
+    opts.chatId = defaultChatId;
   }
   if (!opts.dryRun && !opts.messageId && !opts.chatId) {
     throw new UsageError('One of --message-id or --chat-id is required.');
@@ -426,7 +478,18 @@ export async function main(argv = process.argv.slice(2), io = {}) {
 
   let opts;
   try {
-    opts = parseTableSendArgs(argv);
+    let defaultChatId = '';
+    if (shouldResolveDefaultChatId(argv)) {
+      defaultChatId = resolveDefaultChatId({
+        env: io.env ?? process.env,
+        envFile: prescanEnvFileArg(argv),
+        cwd: io.cwd,
+        packageRoot: io.packageRoot,
+        existsSync: io.existsSync,
+        readFileSync: io.readFileSync,
+      }).chat_id;
+    }
+    opts = parseTableSendArgs(argv, { defaultChatId });
   } catch (error) {
     stderrWrite(`agent-lark-table: ${error.message}`);
     if (error instanceof UsageError) stderrWrite('Run with --help for usage.');

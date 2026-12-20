@@ -18,7 +18,12 @@ import path from 'node:path';
 import { BLOCKS_SCHEMA, validateBlocks } from './blocks.mjs';
 import { createFeishuChannel } from './channels/feishu.mjs';
 import { getRegisteredComposerAdapter } from './ui-composer.mjs';
-import { loadConfig, resolveHitlStorePath } from './config.mjs';
+import {
+  isValidChatId,
+  loadConfig,
+  resolveDefaultChatId,
+  resolveHitlStorePath,
+} from './config.mjs';
 import {
   getDecisionStatus,
   updateDecisionExecution,
@@ -1298,15 +1303,37 @@ export function createMcpServer(options = {}) {
       }
     }
 
-    const chatId = args.chat_id;
-    if (
-      typeof chatId !== 'string' ||
-      !/^oc_[A-Za-z0-9_-]{3,}$/.test(chatId)
-    ) {
+    let chatId =
+      typeof args.chat_id === 'string' && args.chat_id !== '' ? args.chat_id : '';
+    if (chatId === '') {
+      let defaultChatId = '';
+      if (
+        configuredConfig &&
+        typeof configuredConfig.defaultChatId === 'string' &&
+        configuredConfig.defaultChatId.trim() !== ''
+      ) {
+        defaultChatId = configuredConfig.defaultChatId.trim();
+      } else {
+        try {
+          defaultChatId = resolveDefaultChatId({
+            env,
+            envFile: serverOptions.envFile,
+            cwd: serverOptions.cwd,
+            packageRoot: serverOptions.packageRoot,
+            existsSync: serverOptions.existsSync,
+            readFileSync: serverOptions.readFileSync,
+          }).chat_id;
+        } catch {
+          defaultChatId = '';
+        }
+      }
+      if (isValidChatId(defaultChatId)) chatId = defaultChatId;
+    }
+    if (!isValidChatId(chatId)) {
       return invalidToolArguments('send_decision_card', [
         {
           path: 'arguments.chat_id',
-          why: 'must be a Feishu chat id (oc_...) when dry_run is false',
+          why: 'must be a Feishu chat id (oc_...) when dry_run is false (or set FEISHU_CHAT_ID/LARK_CHAT_ID)',
         },
       ]);
     }

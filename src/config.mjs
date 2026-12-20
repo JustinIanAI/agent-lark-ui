@@ -230,6 +230,49 @@ export function resolveHitlStorePath({
 }
 
 /**
+ * Validate a Feishu chat id shape (`oc_` followed by 3+ id characters).
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isValidChatId(value) {
+  return typeof value === 'string' && /^oc_[A-Za-z0-9_-]{3,}$/.test(value);
+}
+
+/**
+ * Resolve the optional default chat id from the environment (credential-free).
+ *
+ * `FEISHU_CHAT_ID` is primary, `LARK_CHAT_ID` is the fallback; process env
+ * wins over env-file values and blank values are ignored. No format
+ * validation happens here — consumers validate when they use the fallback.
+ *
+ * @param {object} [options]
+ * @returns {{ chat_id: string, source: 'FEISHU_CHAT_ID'|'LARK_CHAT_ID'|null }}
+ */
+export function resolveDefaultChatId({
+  env = process.env,
+  envFile,
+  packageRoot = PACKAGE_ROOT,
+  cwd = process.cwd(),
+  existsSync = fs.existsSync,
+  readFileSync = fs.readFileSync,
+} = {}) {
+  const { values } = resolveConfigValues({
+    env,
+    envFile,
+    packageRoot,
+    cwd,
+    existsSync,
+    readFileSync,
+  });
+  const feishu = String(values.FEISHU_CHAT_ID ?? '').trim();
+  if (feishu !== '') return { chat_id: feishu, source: 'FEISHU_CHAT_ID' };
+  const lark = String(values.LARK_CHAT_ID ?? '').trim();
+  if (lark !== '') return { chat_id: lark, source: 'LARK_CHAT_ID' };
+  return { chat_id: '', source: null };
+}
+
+/**
  * Redact a URL to `origin/...` so webhook path/token never lands in logs.
  *
  * @param {string} raw
@@ -536,6 +579,9 @@ export function loadConfig({
     packageRoot,
     cwd,
   });
+  // Lenient raw default chat id: format is validated only when consumers use
+  // the fallback, so unrelated help/status/dry-run paths never fail.
+  const defaultChatId = getAny(['FEISHU_CHAT_ID', 'LARK_CHAT_ID']).trim();
 
   // Optional outbox/audit persistence (v0.8.0 Slice 1): strictly opt-in.
   // Unset keys mean null — zero new disk files are created anywhere.
@@ -657,6 +703,7 @@ export function loadConfig({
     logLevel,
     envFile: resolvedEnvFile,
     hitlStorePath,
+    defaultChatId,
     targetLabel,
     webhookTimeoutMs: 15_000,
     webhookMaxRetries,
@@ -704,6 +751,7 @@ export function describeConfig(config) {
     log_level: config.logLevel,
     target_label: config.targetLabel ?? 'Agent',
     hitl_store: config.hitlStorePath ?? '(in-memory)',
+    default_chat_id: config.defaultChatId ? '(configured)' : '(none)',
     media_enabled: config.mediaEnabled !== false,
     media_dir: config.mediaDir ?? '(none)',
     media_max_bytes: config.mediaMaxBytes ?? null,

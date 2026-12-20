@@ -6,12 +6,21 @@ import path from 'node:path';
 
 import {
   ConfigError,
+  describeConfig,
+  isValidChatId,
   loadConfig,
   resolveConfigValues,
+  resolveDefaultChatId,
   resolveEnvFilePath,
   resolveHitlStorePath,
 } from '../src/config.mjs';
-import { main as sendMain } from '../src/decision-send.mjs';
+import {
+  main as sendMain,
+  parseDecisionSendArgs,
+} from '../src/decision-send.mjs';
+import { main as replyMain, parseReplyArgs } from '../src/reply.mjs';
+import { main as tableMain, parseTableSendArgs } from '../src/table-send.mjs';
+import { main as imageMain, parseImageSendArgs } from '../src/image-send.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
 import { createOutboxStore } from '../src/outbox-store.mjs';
@@ -860,4 +869,801 @@ test('MCP store fallback uses <packageRoot>/.runtime/hitl-requests.json when env
   assert.equal(sent.payload.ok, true, JSON.stringify(sent.payload));
   const defaultStore = path.join(pkgRoot, '.runtime', 'hitl-requests.json');
   assert.ok(new HitlRequestStore({ filePath: defaultStore }).get('req_mcp_default_store'));
+});
+
+// ── S1-T4: FEISHU_CHAT_ID / LARK_CHAT_ID default chat-id fallback ──────────
+
+const CHAT_PNG = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.from('synthetic-png-body'),
+]);
+
+function writeChatPng(dir, name = 'shot.png') {
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, CHAT_PNG);
+  return file;
+}
+
+function makeSendClient(calls = []) {
+  return {
+    im: {
+      image: {
+        create: async (payload) => {
+          for await (const _chunk of payload.data.image) {
+            // drain upload stream
+          }
+          calls.push({ kind: 'upload', image_type: payload.data.image_type });
+          return { image_key: 'img_v2_uploaded' };
+        },
+      },
+      message: {
+        create: async (payload) => {
+          calls.push({ kind: 'create', payload });
+          return { code: 0, msg: 'ok', data: { message_id: 'om_create_default' } };
+        },
+        reply: async (payload) => {
+          calls.push({ kind: 'reply', payload });
+          return { code: 0, msg: 'ok', data: { message_id: 'om_reply_default' } };
+        },
+      },
+    },
+  };
+}
+
+function mcpReviewInput(requestId) {
+  return {
+    request_id: requestId,
+    source_bot: 'pr-reviewer',
+    pr: {
+      repo: 'acme/service',
+      number: 7,
+      title: 'Default chat fallback',
+      url: 'https://github.com/acme/service/pull/7',
+      head_sha: 'abcdef1234567890',
+    },
+    verdict_summary: 'Looks good.',
+    ci_status: { state: 'passed', summary: 'All checks passed.' },
+  };
+}
+
+test('resolveDefaultChatId prefers FEISHU_CHAT_ID, falls back to LARK_CHAT_ID, and applies env precedence', (t) => {
+  const dir = tmpDir(t);
+  assert.deepEqual(
+    resolveDefaultChatId({
+      env: { FEISHU_CHAT_ID: 'oc_feishu_123', LARK_CHAT_ID: 'oc_lark_456' },
+      cwd: dir,
+    }),
+    { chat_id: 'oc_feishu_123', source: 'FEISHU_CHAT_ID' },
+  );
+  assert.deepEqual(
+    resolveDefaultChatId({ env: { LARK_CHAT_ID: ' oc_lark_456 ' }, cwd: dir }),
+    { chat_id: 'oc_lark_456', source: 'LARK_CHAT_ID' },
+  );
+  assert.deepEqual(
+    resolveDefaultChatId({
+      env: { FEISHU_CHAT_ID: '   ', LARK_CHAT_ID: 'oc_lark_456' },
+      cwd: dir,
+    }),
+    { chat_id: 'oc_lark_456', source: 'LARK_CHAT_ID' },
+  );
+  assert.deepEqual(resolveDefaultChatId({ env: {}, cwd: dir }), {
+    chat_id: '',
+    source: null,
+  });
+
+  const envFile = writeFile(dir, 'chat.env', 'FEISHU_CHAT_ID=oc_file_chat_1\n');
+  assert.deepEqual(
+    resolveDefaultChatId({ env: {}, envFile, cwd: dir }),
+    { chat_id: 'oc_file_chat_1', source: 'FEISHU_CHAT_ID' },
+  );
+  assert.deepEqual(
+    resolveDefaultChatId({
+      env: { FEISHU_CHAT_ID: 'oc_env_chat_1' },
+      envFile,
+      cwd: dir,
+    }),
+    { chat_id: 'oc_env_chat_1', source: 'FEISHU_CHAT_ID' },
+  );
+  assert.deepEqual(
+    resolveDefaultChatId({ env: { FEISHU_CHAT_ID: '  ' }, envFile, cwd: dir }),
+    { chat_id: 'oc_file_chat_1', source: 'FEISHU_CHAT_ID' },
+  );
+  assert.throws(
+    () =>
+      resolveDefaultChatId({
+        env: {},
+        envFile: path.join(dir, 'missing-chat.env'),
+        cwd: dir,
+      }),
+    (error) => error instanceof ConfigError && /not found/.test(error.message),
+  );
+
+  assert.equal(isValidChatId('oc_abc'), true);
+  assert.equal(isValidChatId('oc_a1_-B'), true);
+  assert.equal(isValidChatId('oc_ab'), false);
+  assert.equal(isValidChatId('om_abc'), false);
+  assert.equal(isValidChatId(''), false);
+  assert.equal(isValidChatId(null), false);
+});
+
+test('loadConfig exposes lenient defaultChatId and describeConfig reports presence only', (t) => {
+  const dir = tmpDir(t);
+  const creds = {
+    LARK_APP_ID: 'cli_test',
+    LARK_APP_SECRET: 'secret_test',
+    AGENT_WEBHOOK_URL: 'https://agent.example.com/hook/token',
+  };
+  const withDefault = loadConfig({
+    env: { ...creds, FEISHU_CHAT_ID: '  oc_default_chat  ' },
+    cwd: dir,
+  });
+  assert.equal(withDefault.defaultChatId, 'oc_default_chat');
+  assert.equal(describeConfig(withDefault).default_chat_id, '(configured)');
+
+  const larkOnly = loadConfig({
+    env: { ...creds, LARK_CHAT_ID: 'oc_lark_default' },
+    cwd: dir,
+  });
+  assert.equal(larkOnly.defaultChatId, 'oc_lark_default');
+
+  const invalidShape = loadConfig({
+    env: { ...creds, FEISHU_CHAT_ID: 'not-a-chat-id' },
+    cwd: dir,
+  });
+  assert.equal(invalidShape.defaultChatId, 'not-a-chat-id');
+
+  const without = loadConfig({ env: creds, cwd: dir });
+  assert.equal(without.defaultChatId, '');
+  assert.equal(describeConfig(without).default_chat_id, '(none)');
+});
+
+test('parsers accept optional defaultChatId with explicit targets and dry-run rules intact', () => {
+  // decision-send
+  const sendDefault = parseDecisionSendArgs(['--request', 'req.json'], {
+    defaultChatId: 'oc_default_send',
+  });
+  assert.equal(sendDefault.chatId, 'oc_default_send');
+  assert.equal(
+    parseDecisionSendArgs(['--request', 'req.json', '--chat-id', 'oc_explicit_send'], {
+      defaultChatId: 'oc_default_send',
+    }).chatId,
+    'oc_explicit_send',
+  );
+  assert.notEqual(
+    parseDecisionSendArgs(['--request', 'req.json', '--dry-run'], {
+      defaultChatId: 'oc_default_send',
+    }).chatId,
+    'oc_default_send',
+  );
+  assert.throws(
+    () => parseDecisionSendArgs(['--request', 'req.json']),
+    /--chat-id <oc_\.\.\.> is required to send/,
+  );
+  assert.throws(
+    () => parseDecisionSendArgs(['--request', 'req.json'], { defaultChatId: 'bad_default_send' }),
+    (error) =>
+      /FEISHU_CHAT_ID\/LARK_CHAT_ID must be a Feishu chat id/.test(error.message) &&
+      !error.message.includes('bad_default_send'),
+  );
+  assert.doesNotThrow(() =>
+    parseDecisionSendArgs(['--request', 'req.json', '--dry-run'], {
+      defaultChatId: 'bad_default_send',
+    }),
+  );
+
+  // reply
+  const replyDefault = parseReplyArgs(['--text', 'hi'], {
+    defaultChatId: 'oc_default_reply',
+  });
+  assert.equal(replyDefault.chatId, 'oc_default_reply');
+  assert.equal(
+    parseReplyArgs(['--text', 'hi', '--chat-id', 'oc_explicit_reply'], {
+      defaultChatId: 'oc_default_reply',
+    }).chatId,
+    'oc_explicit_reply',
+  );
+  const replyMessage = parseReplyArgs(['--message-id', 'om_reply_target', '--text', 'hi'], {
+    defaultChatId: 'oc_default_reply',
+  });
+  assert.equal(replyMessage.messageId, 'om_reply_target');
+  assert.equal(replyMessage.chatId, '');
+  const replyDry = parseReplyArgs(['--text', 'hi', '--dry-run'], {
+    defaultChatId: 'oc_default_reply',
+  });
+  assert.equal(replyDry.chatId, '');
+  assert.throws(() => parseReplyArgs(['--text', 'hi']), /One of --message-id or --chat-id is required/);
+  assert.throws(
+    () => parseReplyArgs(['--text', 'hi'], { defaultChatId: 'bad_default_reply' }),
+    (error) =>
+      /FEISHU_CHAT_ID\/LARK_CHAT_ID must be a Feishu chat id/.test(error.message) &&
+      !error.message.includes('bad_default_reply'),
+  );
+  assert.doesNotThrow(() =>
+    parseReplyArgs(['--text', 'hi', '--dry-run'], { defaultChatId: 'bad_default_reply' }),
+  );
+
+  // table
+  const tableDefault = parseTableSendArgs(['--table', 't.json'], {
+    defaultChatId: 'oc_default_table',
+  });
+  assert.equal(tableDefault.chatId, 'oc_default_table');
+  assert.equal(
+    parseTableSendArgs(['--table', 't.json', '--chat-id', 'oc_explicit_table'], {
+      defaultChatId: 'oc_default_table',
+    }).chatId,
+    'oc_explicit_table',
+  );
+  const tableMessage = parseTableSendArgs(['--table', 't.json', '--message-id', 'om_table_target'], {
+    defaultChatId: 'oc_default_table',
+  });
+  assert.equal(tableMessage.messageId, 'om_table_target');
+  assert.equal(tableMessage.chatId, '');
+  const tableDry = parseTableSendArgs(['--table', 't.json', '--dry-run'], {
+    defaultChatId: 'oc_default_table',
+  });
+  assert.equal(tableDry.chatId, '');
+  assert.throws(() => parseTableSendArgs(['--table', 't.json']), /One of --message-id or --chat-id is required/);
+  assert.throws(
+    () => parseTableSendArgs(['--table', 't.json'], { defaultChatId: 'bad_default_table' }),
+    (error) =>
+      /FEISHU_CHAT_ID\/LARK_CHAT_ID must be a Feishu chat id/.test(error.message) &&
+      !error.message.includes('bad_default_table'),
+  );
+  assert.doesNotThrow(() =>
+    parseTableSendArgs(['--table', 't.json', '--dry-run'], { defaultChatId: 'bad_default_table' }),
+  );
+
+  // image
+  const imageDefault = parseImageSendArgs(['--image', 'a.png'], {
+    defaultChatId: 'oc_default_image',
+  });
+  assert.equal(imageDefault.chatId, 'oc_default_image');
+  assert.equal(
+    parseImageSendArgs(['--image', 'a.png', '--chat-id', 'oc_explicit_image'], {
+      defaultChatId: 'oc_default_image',
+    }).chatId,
+    'oc_explicit_image',
+  );
+  const imageMessage = parseImageSendArgs(['--image', 'a.png', '--message-id', 'om_image_target'], {
+    defaultChatId: 'oc_default_image',
+  });
+  assert.equal(imageMessage.messageId, 'om_image_target');
+  assert.equal(imageMessage.chatId, '');
+  assert.throws(
+    () => parseImageSendArgs(['--image', 'a.png', '--dry-run'], { defaultChatId: 'oc_default_image' }),
+    /One of --message-id or --chat-id is required/,
+  );
+  assert.throws(() => parseImageSendArgs(['--image', 'a.png']), /One of --message-id or --chat-id is required/);
+  assert.throws(
+    () => parseImageSendArgs(['--image', 'a.png'], { defaultChatId: 'bad_default_image' }),
+    (error) =>
+      /FEISHU_CHAT_ID\/LARK_CHAT_ID must be a Feishu chat id/.test(error.message) &&
+      !error.message.includes('bad_default_image'),
+  );
+});
+
+test('agent-lark-send main applies the env default live and never injects it into dry-run output', async (t) => {
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'send-default-store.json');
+  const requestFile = writeFile(
+    dir,
+    'send-request.json',
+    JSON.stringify({
+      request_id: 'req_send_default_chat',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Default chat send',
+      summary: 'Use FEISHU_CHAT_ID when --chat-id is omitted.',
+    }),
+  );
+
+  const calls = [];
+  const io = captureIo();
+  let code = await sendMain(['--request', requestFile, '--json'], {
+    env: {
+      LARK_APP_ID: 'cli_test',
+      LARK_APP_SECRET: 'secret_test',
+      FEISHU_CHAT_ID: 'oc_send_default_1',
+      AGENT_HITL_STORE: storePath,
+    },
+    client: makeSendClient(calls),
+    stdout: io.stdout,
+    stderr: io.stderr,
+    now: () => '2026-12-20T00:00:00.000Z',
+  });
+  assert.equal(code, 0, io.err);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].payload.data.receive_id, 'oc_send_default_1');
+
+  const envFile = writeFile(
+    dir,
+    'send-default.env',
+    `LARK_APP_ID=cli_test\nLARK_APP_SECRET=secret_test\nLARK_CHAT_ID=oc_send_lark_default_1\nAGENT_HITL_STORE=${storePath}\n`,
+  );
+  const calls2 = [];
+  const io2 = captureIo();
+  code = await sendMain(['--request', requestFile, '--env-file', envFile, '--json'], {
+    env: {},
+    client: makeSendClient(calls2),
+    stdout: io2.stdout,
+    stderr: io2.stderr,
+    now: () => '2026-12-20T00:00:00.000Z',
+  });
+  assert.equal(code, 0, io2.err);
+  assert.equal(calls2[0].payload.data.receive_id, 'oc_send_lark_default_1');
+
+  const dryIo = captureIo();
+  code = await sendMain(['--request', requestFile, '--dry-run', '--json'], {
+    env: { FEISHU_CHAT_ID: 'oc_send_never_dryrun' },
+    stdout: dryIo.stdout,
+    stderr: dryIo.stderr,
+  });
+  assert.equal(code, 0, dryIo.err);
+  assert.equal(dryIo.out.includes('oc_send_never_dryrun'), false);
+
+  const invalidIo = captureIo();
+  code = await sendMain(['--request', requestFile, '--json'], {
+    env: {
+      LARK_APP_ID: 'cli_test',
+      LARK_APP_SECRET: 'secret_test',
+      FEISHU_CHAT_ID: 'bad-default-SENTINEL',
+      AGENT_HITL_STORE: storePath,
+    },
+    client: makeSendClient([]),
+    stdout: invalidIo.stdout,
+    stderr: invalidIo.stderr,
+  });
+  assert.equal(code, 2);
+  assert.match(invalidIo.err, /FEISHU_CHAT_ID\/LARK_CHAT_ID/);
+  assert.equal(`${invalidIo.out}${invalidIo.err}`.includes('bad-default-SENTINEL'), false);
+
+  const missingIo = captureIo();
+  code = await sendMain(['--request', requestFile, '--json'], {
+    env: {
+      LARK_APP_ID: 'cli_test',
+      LARK_APP_SECRET: 'secret_test',
+      AGENT_HITL_STORE: storePath,
+    },
+    client: makeSendClient([]),
+    stdout: missingIo.stdout,
+    stderr: missingIo.stderr,
+  });
+  assert.equal(code, 2);
+  assert.match(missingIo.err, /--chat-id <oc_\.\.\.> is required to send/);
+});
+
+test('agent-lark-reply main applies default chat-id live, honors explicit/message targets and dry-run rules', async (t) => {
+  const dir = tmpDir(t);
+  const creds = { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' };
+
+  const calls = [];
+  const io = captureIo();
+  let code = await replyMain(['--text', 'hello', '--json'], {
+    env: { ...creds, FEISHU_CHAT_ID: 'oc_reply_default_1' },
+    client: makeSendClient(calls),
+    stdout: io.stdout,
+    stderr: io.stderr,
+  });
+  assert.equal(code, 0, io.err);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].kind, 'create');
+  assert.equal(calls[0].payload.data.receive_id, 'oc_reply_default_1');
+
+  const envFile = writeFile(
+    dir,
+    'reply-default.env',
+    'FEISHU_APP_ID=cli_test\nFEISHU_APP_SECRET=secret_test\nLARK_CHAT_ID=oc_reply_lark_default_1\n',
+  );
+  const calls2 = [];
+  const io2 = captureIo();
+  code = await replyMain(['--text', 'hello', '--env-file', envFile, '--json'], {
+    env: {},
+    client: makeSendClient(calls2),
+    stdout: io2.stdout,
+    stderr: io2.stderr,
+  });
+  assert.equal(code, 0, io2.err);
+  assert.equal(calls2[0].payload.data.receive_id, 'oc_reply_lark_default_1');
+
+  const explicitCalls = [];
+  const explicitIo = captureIo();
+  code = await replyMain(['--chat-id', 'oc_reply_explicit_1', '--text', 'hello', '--json'], {
+    env: { ...creds, FEISHU_CHAT_ID: 'oc_reply_default_ignored' },
+    client: makeSendClient(explicitCalls),
+    stdout: explicitIo.stdout,
+    stderr: explicitIo.stderr,
+  });
+  assert.equal(code, 0, explicitIo.err);
+  assert.equal(explicitCalls[0].payload.data.receive_id, 'oc_reply_explicit_1');
+
+  const messageCalls = [];
+  const messageIo = captureIo();
+  code = await replyMain(
+    ['--message-id', 'om_reply_target_1', '--text', 'hello', '--no-reaction', '--json'],
+    {
+      env: { ...creds, FEISHU_CHAT_ID: 'oc_reply_default_ignored' },
+      client: makeSendClient(messageCalls),
+      stdout: messageIo.stdout,
+      stderr: messageIo.stderr,
+    },
+  );
+  assert.equal(code, 0, messageIo.err);
+  assert.equal(messageCalls.length, 1);
+  assert.equal(messageCalls[0].kind, 'reply');
+  assert.equal(messageCalls[0].payload.path.message_id, 'om_reply_target_1');
+
+  const dryIo = captureIo();
+  code = await replyMain(['--text', 'hello', '--dry-run', '--json'], {
+    env: { FEISHU_CHAT_ID: 'oc_reply_never_dryrun' },
+    stdout: dryIo.stdout,
+    stderr: dryIo.stderr,
+  });
+  assert.equal(code, 0, dryIo.err);
+  const dry = JSON.parse(dryIo.out);
+  assert.equal(dry.target, null);
+  assert.equal(dryIo.out.includes('oc_reply_never_dryrun'), false);
+
+  const dryExplicitIo = captureIo();
+  code = await replyMain(['--chat-id', 'oc_reply_explicit_dry', '--text', 'hello', '--dry-run', '--json'], {
+    env: { FEISHU_CHAT_ID: 'oc_reply_never_dryrun' },
+    stdout: dryExplicitIo.stdout,
+    stderr: dryExplicitIo.stderr,
+  });
+  assert.equal(code, 0, dryExplicitIo.err);
+  assert.deepEqual(JSON.parse(dryExplicitIo.out).target, { type: 'chat', id: 'oc_reply_explicit_dry' });
+
+  const invalidIo = captureIo();
+  code = await replyMain(['--text', 'hello', '--json'], {
+    env: { ...creds, FEISHU_CHAT_ID: 'bad-reply-SENTINEL' },
+    client: makeSendClient([]),
+    stdout: invalidIo.stdout,
+    stderr: invalidIo.stderr,
+  });
+  assert.equal(code, 2);
+  assert.match(invalidIo.err, /FEISHU_CHAT_ID\/LARK_CHAT_ID/);
+  assert.equal(`${invalidIo.out}${invalidIo.err}`.includes('bad-reply-SENTINEL'), false);
+
+  const missingIo = captureIo();
+  code = await replyMain(['--text', 'hello', '--json'], {
+    env: creds,
+    client: makeSendClient([]),
+    stdout: missingIo.stdout,
+    stderr: missingIo.stderr,
+  });
+  assert.equal(code, 2);
+  assert.match(missingIo.err, /One of --message-id or --chat-id is required/);
+});
+
+test('agent-lark-table main applies default chat-id live, honors explicit/message targets and dry-run rules', async (t) => {
+  const dir = tmpDir(t);
+  const creds = { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' };
+  const tableFile = writeFile(
+    dir,
+    'table.json',
+    JSON.stringify({
+      title: 'Default chat table',
+      columns: [
+        { name: 'service', display_name: 'Service' },
+        { name: 'p95', display_name: 'P95' },
+      ],
+      rows: [{ service: 'api', p95: '128ms' }],
+    }),
+  );
+
+  const calls = [];
+  const io = captureIo();
+  let code = await tableMain(['--table', tableFile, '--json'], {
+    env: { ...creds, FEISHU_CHAT_ID: 'oc_table_default_1' },
+    client: makeSendClient(calls),
+    stdout: io.stdout,
+    stderr: io.stderr,
+  });
+  assert.equal(code, 0, io.err);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].kind, 'create');
+  assert.equal(calls[0].payload.data.receive_id, 'oc_table_default_1');
+
+  const envFile = writeFile(
+    dir,
+    'table-default.env',
+    'FEISHU_APP_ID=cli_test\nFEISHU_APP_SECRET=secret_test\nLARK_CHAT_ID=oc_table_lark_default_1\n',
+  );
+  const calls2 = [];
+  const io2 = captureIo();
+  code = await tableMain(['--table', tableFile, '--env-file', envFile, '--json'], {
+    env: {},
+    client: makeSendClient(calls2),
+    stdout: io2.stdout,
+    stderr: io2.stderr,
+  });
+  assert.equal(code, 0, io2.err);
+  assert.equal(calls2[0].payload.data.receive_id, 'oc_table_lark_default_1');
+
+  const explicitCalls = [];
+  const explicitIo = captureIo();
+  code = await tableMain(['--table', tableFile, '--chat-id', 'oc_table_explicit_1', '--json'], {
+    env: { ...creds, FEISHU_CHAT_ID: 'oc_table_default_ignored' },
+    client: makeSendClient(explicitCalls),
+    stdout: explicitIo.stdout,
+    stderr: explicitIo.stderr,
+  });
+  assert.equal(code, 0, explicitIo.err);
+  assert.equal(explicitCalls[0].payload.data.receive_id, 'oc_table_explicit_1');
+
+  const messageCalls = [];
+  const messageIo = captureIo();
+  code = await tableMain(['--table', tableFile, '--message-id', 'om_table_target_1', '--json'], {
+    env: { ...creds, FEISHU_CHAT_ID: 'oc_table_default_ignored' },
+    client: makeSendClient(messageCalls),
+    stdout: messageIo.stdout,
+    stderr: messageIo.stderr,
+  });
+  assert.equal(code, 0, messageIo.err);
+  assert.equal(messageCalls.length, 1);
+  assert.equal(messageCalls[0].kind, 'reply');
+  assert.equal(messageCalls[0].payload.path.message_id, 'om_table_target_1');
+
+  const dryIo = captureIo();
+  code = await tableMain(['--table', tableFile, '--dry-run', '--json'], {
+    env: { FEISHU_CHAT_ID: 'oc_table_never_dryrun' },
+    stdout: dryIo.stdout,
+    stderr: dryIo.stderr,
+  });
+  assert.equal(code, 0, dryIo.err);
+  assert.equal(JSON.parse(dryIo.out).target, null);
+  assert.equal(dryIo.out.includes('oc_table_never_dryrun'), false);
+
+  const invalidIo = captureIo();
+  code = await tableMain(['--table', tableFile, '--json'], {
+    env: { ...creds, FEISHU_CHAT_ID: 'bad-table-SENTINEL' },
+    client: makeSendClient([]),
+    stdout: invalidIo.stdout,
+    stderr: invalidIo.stderr,
+  });
+  assert.equal(code, 2);
+  assert.match(invalidIo.err, /FEISHU_CHAT_ID\/LARK_CHAT_ID/);
+  assert.equal(`${invalidIo.out}${invalidIo.err}`.includes('bad-table-SENTINEL'), false);
+
+  const missingIo = captureIo();
+  code = await tableMain(['--table', tableFile, '--json'], {
+    env: creds,
+    client: makeSendClient([]),
+    stdout: missingIo.stdout,
+    stderr: missingIo.stderr,
+  });
+  assert.equal(code, 2);
+  assert.match(missingIo.err, /One of --message-id or --chat-id is required/);
+});
+
+test('agent-lark-image main applies default chat-id live, honors explicit/message targets and dry-run rules', async (t) => {
+  const dir = tmpDir(t);
+  const creds = { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' };
+  const imageFile = writeChatPng(dir);
+
+  const calls = [];
+  const io = captureIo();
+  let code = await imageMain(['--image', imageFile, '--json'], {
+    env: { ...creds, FEISHU_CHAT_ID: 'oc_image_default_1' },
+    client: makeSendClient(calls),
+    stdout: io.stdout,
+    stderr: io.stderr,
+  });
+  assert.equal(code, 0, io.err);
+  const create = calls.find((call) => call.kind === 'create');
+  assert.ok(create);
+  assert.equal(create.payload.data.receive_id, 'oc_image_default_1');
+
+  const envFile = writeFile(
+    dir,
+    'image-default.env',
+    'FEISHU_APP_ID=cli_test\nFEISHU_APP_SECRET=secret_test\nLARK_CHAT_ID=oc_image_lark_default_1\n',
+  );
+  const calls2 = [];
+  const io2 = captureIo();
+  code = await imageMain(['--image', imageFile, '--env-file', envFile, '--json'], {
+    env: {},
+    client: makeSendClient(calls2),
+    stdout: io2.stdout,
+    stderr: io2.stderr,
+  });
+  assert.equal(code, 0, io2.err);
+  assert.equal(calls2.find((call) => call.kind === 'create').payload.data.receive_id, 'oc_image_lark_default_1');
+
+  const explicitCalls = [];
+  const explicitIo = captureIo();
+  code = await imageMain(['--image', imageFile, '--chat-id', 'oc_image_explicit_1', '--json'], {
+    env: { ...creds, FEISHU_CHAT_ID: 'oc_image_default_ignored' },
+    client: makeSendClient(explicitCalls),
+    stdout: explicitIo.stdout,
+    stderr: explicitIo.stderr,
+  });
+  assert.equal(code, 0, explicitIo.err);
+  assert.equal(explicitCalls.find((call) => call.kind === 'create').payload.data.receive_id, 'oc_image_explicit_1');
+
+  const messageCalls = [];
+  const messageIo = captureIo();
+  code = await imageMain(
+    ['--image', imageFile, '--message-id', 'om_image_target_1', '--no-reaction', '--json'],
+    {
+      env: { ...creds, FEISHU_CHAT_ID: 'oc_image_default_ignored' },
+      client: makeSendClient(messageCalls),
+      stdout: messageIo.stdout,
+      stderr: messageIo.stderr,
+    },
+  );
+  assert.equal(code, 0, messageIo.err);
+  assert.equal(messageCalls.some((call) => call.kind === 'reply'), true);
+  assert.equal(messageCalls.some((call) => call.kind === 'create'), false);
+  assert.equal(messageCalls.find((call) => call.kind === 'reply').payload.path.message_id, 'om_image_target_1');
+
+  const dryErrorIo = captureIo();
+  code = await imageMain(['--image', imageFile, '--dry-run', '--json'], {
+    env: { FEISHU_CHAT_ID: 'oc_image_never_dryrun' },
+    stdout: dryErrorIo.stdout,
+    stderr: dryErrorIo.stderr,
+  });
+  assert.equal(code, 2);
+  assert.match(dryErrorIo.err, /One of --message-id or --chat-id is required/);
+  assert.equal(dryErrorIo.out.includes('oc_image_never_dryrun'), false);
+
+  const dryExplicitIo = captureIo();
+  code = await imageMain(
+    ['--image', imageFile, '--chat-id', 'oc_image_explicit_dry', '--dry-run', '--json'],
+    {
+      env: { FEISHU_CHAT_ID: 'oc_image_never_dryrun' },
+      stdout: dryExplicitIo.stdout,
+      stderr: dryExplicitIo.stderr,
+    },
+  );
+  assert.equal(code, 0, dryExplicitIo.err);
+  const dryExplicit = JSON.parse(dryExplicitIo.out);
+  assert.deepEqual(dryExplicit.target, { type: 'chat', id: 'oc_image_explicit_dry' });
+  assert.equal(dryExplicitIo.out.includes('oc_image_never_dryrun'), false);
+
+  const invalidIo = captureIo();
+  code = await imageMain(['--image', imageFile, '--json'], {
+    env: { ...creds, FEISHU_CHAT_ID: 'bad-image-SENTINEL' },
+    client: makeSendClient([]),
+    stdout: invalidIo.stdout,
+    stderr: invalidIo.stderr,
+  });
+  assert.equal(code, 2);
+  assert.match(invalidIo.err, /FEISHU_CHAT_ID\/LARK_CHAT_ID/);
+  assert.equal(`${invalidIo.out}${invalidIo.err}`.includes('bad-image-SENTINEL'), false);
+
+  const missingIo = captureIo();
+  code = await imageMain(['--image', imageFile, '--json'], {
+    env: creds,
+    client: makeSendClient([]),
+    stdout: missingIo.stdout,
+    stderr: missingIo.stderr,
+  });
+  assert.equal(code, 2);
+  assert.match(missingIo.err, /One of --message-id or --chat-id is required/);
+});
+
+test('MCP send_decision_card live uses env/envFile default chat-id, explicit wins, and errors stay structured', async (t) => {
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'mcp-chat-default-store.json');
+  const calls = [];
+  const server = createMcpServer({
+    env: {
+      LARK_APP_ID: 'app_test',
+      LARK_APP_SECRET: 'secret_test',
+      FEISHU_CHAT_ID: 'oc_mcp_default_1',
+      AGENT_HITL_STORE: storePath,
+    },
+    client: makeSendClient(calls),
+    now: () => '2026-12-20T00:00:00.000Z',
+  });
+  const sent = await callMcpTool(server, 1, 'send_decision_card', {
+    template: 'pr-review',
+    input: mcpReviewInput('req_mcp_default_1'),
+    dry_run: false,
+  });
+  assert.equal(sent.payload.ok, true, JSON.stringify(sent.payload));
+  assert.equal(calls.find((call) => call.kind === 'create').payload.data.receive_id, 'oc_mcp_default_1');
+  assert.equal(
+    new HitlRequestStore({ filePath: storePath }).get('req_mcp_default_1').chat_id,
+    'oc_mcp_default_1',
+  );
+
+  const envFile = writeFile(
+    dir,
+    'mcp-default.env',
+    `LARK_APP_ID=app_test\nLARK_APP_SECRET=secret_test\nLARK_CHAT_ID=oc_mcp_lark_default_1\nAGENT_HITL_STORE=${storePath}\n`,
+  );
+  const calls2 = [];
+  const serverFile = createMcpServer({
+    env: {},
+    envFile,
+    client: makeSendClient(calls2),
+    now: () => '2026-12-20T00:00:00.000Z',
+  });
+  const sentFile = await callMcpTool(serverFile, 2, 'send_decision_card', {
+    template: 'pr-review',
+    input: mcpReviewInput('req_mcp_default_2'),
+    dry_run: false,
+  });
+  assert.equal(sentFile.payload.ok, true, JSON.stringify(sentFile.payload));
+  assert.equal(calls2.find((call) => call.kind === 'create').payload.data.receive_id, 'oc_mcp_lark_default_1');
+
+  const explicitCalls = [];
+  const serverExplicit = createMcpServer({
+    env: {
+      LARK_APP_ID: 'app_test',
+      LARK_APP_SECRET: 'secret_test',
+      FEISHU_CHAT_ID: 'oc_mcp_default_ignored',
+      AGENT_HITL_STORE: storePath,
+    },
+    client: makeSendClient(explicitCalls),
+    now: () => '2026-12-20T00:00:00.000Z',
+  });
+  const sentExplicit = await callMcpTool(serverExplicit, 3, 'send_decision_card', {
+    template: 'pr-review',
+    input: mcpReviewInput('req_mcp_explicit_1'),
+    dry_run: false,
+    chat_id: 'oc_mcp_explicit_1',
+  });
+  assert.equal(sentExplicit.payload.ok, true, JSON.stringify(sentExplicit.payload));
+  assert.equal(explicitCalls.find((call) => call.kind === 'create').payload.data.receive_id, 'oc_mcp_explicit_1');
+
+  const invalidServer = createMcpServer({
+    env: {
+      LARK_APP_ID: 'app_test',
+      LARK_APP_SECRET: 'secret_test',
+      FEISHU_CHAT_ID: 'bad-mcp-SENTINEL',
+      AGENT_HITL_STORE: storePath,
+    },
+    client: makeSendClient([]),
+    now: () => '2026-12-20T00:00:00.000Z',
+  });
+  const invalid = await callMcpTool(invalidServer, 4, 'send_decision_card', {
+    template: 'pr-review',
+    input: mcpReviewInput('req_mcp_invalid_default'),
+    dry_run: false,
+  });
+  assert.equal(invalid.result.isError, true);
+  assert.equal(invalid.payload.ok, false);
+  assert.equal(invalid.payload.code, 'INVALID_TOOL_ARGUMENTS');
+  assert.ok(invalid.payload.errors.some((entry) => entry.path === 'arguments.chat_id'));
+  assert.ok(invalid.payload.errors.some((entry) => /FEISHU_CHAT_ID|lark_chat_id/i.test(entry.why)));
+  assert.equal(JSON.stringify(invalid.response).includes('bad-mcp-SENTINEL'), false);
+
+  const missingServer = createMcpServer({
+    env: { LARK_APP_ID: 'app_test', LARK_APP_SECRET: 'secret_test', AGENT_HITL_STORE: storePath },
+    client: makeSendClient([]),
+    now: () => '2026-12-20T00:00:00.000Z',
+  });
+  const missing = await callMcpTool(missingServer, 5, 'send_decision_card', {
+    template: 'pr-review',
+    input: mcpReviewInput('req_mcp_missing_default'),
+    dry_run: false,
+  });
+  assert.equal(missing.result.isError, true);
+  assert.equal(missing.payload.code, 'INVALID_TOOL_ARGUMENTS');
+  assert.ok(missing.payload.errors.some((entry) => entry.path === 'arguments.chat_id'));
+
+  const dryIo = await callMcpTool(invalidServer, 6, 'send_decision_card', {
+    template: 'pr-review',
+    input: mcpReviewInput('req_mcp_dry_default'),
+    dry_run: true,
+  });
+  assert.equal(dryIo.result.isError, false);
+  assert.equal(dryIo.payload.ok, true);
+  assert.equal(dryIo.payload.dry_run, true);
+  assert.equal(JSON.stringify(dryIo.response).includes('bad-mcp-SENTINEL'), false);
+
+  const sendTool = MCP_TOOLS.find((tool) => tool.name === 'send_decision_card');
+  assert.deepEqual(Object.keys(sendTool.inputSchema.properties).sort(), [
+    'allowed_approvers',
+    'chat_id',
+    'composer_adapter_name',
+    'dry_run',
+    'input',
+    'layout_hint',
+    'request',
+    'store_path',
+    'template',
+  ]);
 });

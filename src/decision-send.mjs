@@ -17,7 +17,9 @@ import { BLOCKS_SCHEMA, validateBlocks } from './blocks.mjs';
 import {
   ConfigError,
   PACKAGE_ROOT,
+  isValidChatId,
   loadConfig,
+  resolveDefaultChatId,
   resolveEnvFilePath,
   resolveHitlStorePath,
 } from './config.mjs';
@@ -298,7 +300,63 @@ export class UsageError extends Error {
   }
 }
 
-export function parseDecisionSendArgs(argv = []) {
+function argFlagName(token) {
+  if (typeof token !== 'string') return '';
+  if (token.startsWith('--') && token.includes('=')) {
+    return token.slice(0, token.indexOf('='));
+  }
+  return token;
+}
+
+function prescanEnvFileArg(argv = []) {
+  let envFile;
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === '--env-file') {
+      const value = argv[index + 1];
+      if (typeof value === 'string' && value !== '' && !value.startsWith('--')) {
+        envFile = value;
+      }
+      index += 1;
+    } else if (typeof token === 'string' && token.startsWith('--env-file=')) {
+      const value = token.slice('--env-file='.length);
+      if (value !== '') envFile = value;
+    }
+  }
+  return envFile;
+}
+
+const SEND_NON_DEFAULT_FLAGS = new Set([
+  '--help',
+  '-h',
+  '--dry-run',
+  '--status',
+  '--outbox-status',
+  '--outbox-drain',
+  '--metrics',
+  '--apply',
+  '--fail',
+  '--invalidate',
+  '--cancel',
+  '--schema',
+  '--list-templates',
+  '--blocks-schema',
+]);
+
+function shouldResolveDefaultChatId(argv = []) {
+  let hasRequest = false;
+  let hasChatId = false;
+  for (const token of argv) {
+    const name = argFlagName(token);
+    if (SEND_NON_DEFAULT_FLAGS.has(name)) return false;
+    if (name === '--request' || name === '--template') hasRequest = true;
+    if (name === '--chat-id') hasChatId = true;
+  }
+  return hasRequest && !hasChatId;
+}
+
+export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
+  const { defaultChatId } = parserOptions ?? {};
   const options = {
     request: undefined,
     chatId: undefined,
@@ -640,6 +698,14 @@ export function parseDecisionSendArgs(argv = []) {
   }
   if (!options.request) throw new UsageError('--request <path|-> is required.');
   if (!options.dryRun) {
+    if (!options.chatId && defaultChatId) {
+      if (!isValidChatId(defaultChatId)) {
+        throw new UsageError(
+          'FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)',
+        );
+      }
+      options.chatId = defaultChatId;
+    }
     if (!options.chatId) throw new UsageError('--chat-id <oc_...> is required to send.');
     if (!CHAT_ID_RE.test(options.chatId)) {
       throw new UsageError('--chat-id must start with "oc_".');
@@ -1808,7 +1874,18 @@ export async function main(argv = process.argv.slice(2), io = {}) {
 
   let options;
   try {
-    options = parseDecisionSendArgs(argv);
+    let defaultChatId = '';
+    if (shouldResolveDefaultChatId(argv)) {
+      defaultChatId = resolveDefaultChatId({
+        env: io.env ?? process.env,
+        envFile: prescanEnvFileArg(argv),
+        cwd: io.cwd,
+        packageRoot: io.packageRoot,
+        existsSync: io.existsSync,
+        readFileSync: io.readFileSync,
+      }).chat_id;
+    }
+    options = parseDecisionSendArgs(argv, { defaultChatId });
   } catch (error) {
     stderrWrite(`agent-lark-send: ${error.message}`);
     if (error instanceof UsageError) stderrWrite('Run with --help for usage.');

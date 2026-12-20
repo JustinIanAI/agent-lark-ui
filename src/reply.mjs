@@ -18,8 +18,10 @@ import path from 'node:path';
 import {
   DEFAULT_ACK_EMOJI,
   DEFAULT_DONE_EMOJI,
+  isValidChatId,
   loadConfig,
   parseEnvFile,
+  resolveDefaultChatId,
   resolveEnvFilePath,
   resolveReactionEmoji,
 } from './config.mjs';
@@ -703,12 +705,57 @@ function normalizeHeaderOptions(options) {
   return { title, headerTemplate };
 }
 
+function argFlagName(token) {
+  if (typeof token !== 'string') return '';
+  if (token.startsWith('--') && token.includes('=')) {
+    return token.slice(0, token.indexOf('='));
+  }
+  return token;
+}
+
+function prescanEnvFileArg(argv = []) {
+  let envFile;
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === '--env-file') {
+      const value = argv[index + 1];
+      if (typeof value === 'string' && value !== '' && !value.startsWith('--')) {
+        envFile = value;
+      }
+      index += 1;
+    } else if (typeof token === 'string' && token.startsWith('--env-file=')) {
+      const value = token.slice('--env-file='.length);
+      if (value !== '') envFile = value;
+    }
+  }
+  return envFile;
+}
+
+function shouldResolveDefaultChatId(argv = []) {
+  let hasTarget = false;
+  for (const token of argv) {
+    const name = argFlagName(token);
+    if (
+      name === '--help' ||
+      name === '-h' ||
+      name === '--dry-run' ||
+      name === '--ack-message-id'
+    ) {
+      return false;
+    }
+    if (name === '--message-id' || name === '--chat-id') hasTarget = true;
+  }
+  return !hasTarget;
+}
+
 /**
  * Parse CLI arguments and validate required combinations.
  *
  * @param {string[]} argv
+ * @param {{ defaultChatId?: string }} [parserOptions]
  */
-export function parseReplyArgs(argv) {
+export function parseReplyArgs(argv, parserOptions = {}) {
+  const { defaultChatId } = parserOptions ?? {};
   const opts = {
     messageId: '',
     chatId: '',
@@ -817,6 +864,14 @@ export function parseReplyArgs(argv) {
     return opts;
   }
 
+  if (!opts.dryRun && !opts.messageId && !opts.chatId && defaultChatId) {
+    if (!isValidChatId(defaultChatId)) {
+      throw new UsageError(
+        'FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)',
+      );
+    }
+    opts.chatId = defaultChatId;
+  }
   if (!opts.dryRun && !opts.messageId && !opts.chatId) {
     throw new UsageError('One of --message-id or --chat-id is required.');
   }
@@ -1648,7 +1703,18 @@ export async function main(argv = process.argv.slice(2), io = {}) {
 
   let opts;
   try {
-    opts = parseReplyArgs(argv);
+    let defaultChatId = '';
+    if (shouldResolveDefaultChatId(argv)) {
+      defaultChatId = resolveDefaultChatId({
+        env: io.env ?? process.env,
+        envFile: prescanEnvFileArg(argv),
+        cwd: io.cwd,
+        packageRoot: io.packageRoot,
+        existsSync: io.existsSync,
+        readFileSync: io.readFileSync,
+      }).chat_id;
+    }
+    opts = parseReplyArgs(argv, { defaultChatId });
   } catch (error) {
     stderrWrite(`agent-lark-reply: ${error.message}`);
     if (error instanceof UsageError) {

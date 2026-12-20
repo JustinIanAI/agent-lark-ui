@@ -1,0 +1,251 @@
+# 05 — Evidence
+
+| Field | Value |
+| --- | --- |
+| Feature | `cli-onboarding-and-local-hitl` (Wave 2, Slice B1 + Slice B2) |
+| Phase | Phase 0 — Spec Capsule only |
+| Branch | `feat/v1-wave2-cli-onboarding-local-hitl-spec` |
+| Base Commit | `e448d16ac10173f405f8d363e15381a0baa1e629` (`origin/main`, post-PR #30, `v0.9.1`) |
+| Contract SHA-256 | `382709986e17f2dfafc76e0e4448e529c01f66ee91e612ccc557c4c97f1d4838` |
+| PR | Ready (non-draft) against `main` — URL in §8; **not merged** |
+| Date | 2026-12-20 |
+
+> All outputs below are from commands actually executed in the
+> `agent-lark-ui` git worktree. Nothing outside the six capsule files was
+> created or modified by Phase 0.
+
+## 1. Phase 0 deliverables
+
+Exactly six new files under `specs/features/cli-onboarding-and-local-hitl/`:
+
+1. `00-context.md` — Wave 2 problem statement, source-grounded reasons,
+   Slice B1/B2 deliverables, locked constraints, out-of-scope, slice
+   dependency table, Phase 0 boundary.
+2. `01-decisions.md` — ADR-CLH-001 through ADR-CLH-014 covering every
+   requirement decision and rejected alternatives.
+3. `02-design.md` — normative design: artifact/dependency maps, CLI grammar,
+   meta helpers, config/env/store/chat-id unification, doctor, init, setup,
+   `wait_for_decision` algorithm, `--local-hitl`, `FEISHU_DOMAIN`, docs
+   matrix, compatibility matrix, TDD test plan, verification alignment.
+4. `03-tasks.md` — TDD task breakdown: Slice B1 `S1-T1`..`S1-T10`, Slice B2
+   `S2-T1`..`S2-T9`, each with Covers/Files/Test-first/Implement/Verify,
+   plus REQ-CLH-001..019 traceability matrix.
+5. `04-contract.md` — normative contract: 19 requirements
+   (`REQ-CLH-001`..`REQ-CLH-019`), 32 acceptance criteria (`AC-01`..`AC-32`),
+   closed allowed write scopes (Phase 0 = 6 files; Slice B1 = 32 paths;
+   Slice B2 = 23 paths), guard/compatibility section, verification plan
+   V1–V16, task order, risks, non-negotiables.
+6. `05-evidence.md` — this file: grounding, base verification, compatibility
+   findings, contract hash, actual gate outputs, PR record.
+
+Counts: **19 REQs**, **32 ACs**, **10 Slice B1 tasks**, **9 Slice B2 tasks**;
+closed scope counts **Phase 0 = 6 paths**, **Slice B1 = 32 paths** (12 new,
+19 existing edits, 1 evidence-only), **Slice B2 = 23 paths** (5 new, 17
+existing edits, 1 evidence-only).
+
+## 2. Base verification
+
+Checked before authoring, in the isolated worktree:
+
+| Check | Command | Observed |
+| --- | --- | --- |
+| Base commit = `origin/main` | `git rev-parse HEAD`; `git rev-parse origin/main` | both `e448d16ac10173f405f8d363e15381a0baa1e629` |
+| Branch creation | `git branch --show-current` | `feat/v1-wave2-cli-onboarding-local-hitl-spec` |
+| Remote | `git remote -v` | `origin https://github.com/JustinIanAI/agent-lark-ui.git` (fetch/push) |
+| Node | `node -v` | `v26.3.0` |
+| npm | `npm -v` | `11.16.0` |
+| Package version | `package.json` | `0.9.1` (`MCP_SERVER_VERSION` also `'0.9.1'`) |
+| Runtime dependencies | `package.json` | exactly `{ "@larksuiteoapi/node-sdk": "^1.46.0" }`; no `devDependencies` |
+| Existing bins | `package.json#bin` | six bins: `agent-lark-send`, `agent-lark-reply`, `agent-lark-bridge`, `agent-lark-image`, `agent-lark-table`, `agent-lark-mcp` (all `./bin/...` form; new bin contract uses `"bin/agent-lark-ui.mjs"` per task wording) |
+| Guard scripts | `package.json#scripts` | `check:docs-onboarding` = `node scripts/user-docs-onboarding-guard.mjs`; `check:leaks` = `node scripts/check-leaks.mjs` |
+| SKILL length | `wc -l skills/agent-lark-ui/SKILL.md` | 47 lines (within locked 35–50) |
+| Test files | `ls test | wc -l` | 80 |
+| Global registry hash (baseline) | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` |
+
+Post-authoring base gates (working tree with only the six new capsule
+files; re-run on final committed tree in §6):
+
+- `TZ=UTC npm test`: `tests 1341`, `pass 1341`, `fail 0` (`duration_ms
+  36469.033625`).
+- `TZ=Asia/Shanghai npm test`: `tests 1341`, `pass 1341`, `fail 0`
+  (`duration_ms 36506.168417`).
+- `npm run check:docs-onboarding`: `docs-onboarding-guard: OK`, exit `0`.
+- `npm run check:leaks`: `check:leaks passed: 233 files scanned, 228 tracked,
+  0 findings`, exit `0` (pre-commit counts; final committed-tree run in §6).
+- `npm pack --dry-run --json`: exit `0`; `name: agent-lark-ui`, `version:
+  0.9.1`, `files.length: 100`, zero `specs/` entries, `.env.example`
+  included (`true`).
+
+## 3. Grounding reads
+
+Read-only review of the repository at `e448d16...` (no edits):
+
+| Area | Files / observed facts |
+| --- | --- |
+| Leak guard | `scripts/check-leaks.mjs` read first: patterns for forbidden daemon/process marker, personal home-directory paths, real-looking Feishu ids, secret assignments, internal bot/org markers. All capsule files were written to avoid every pattern; `npm run check:leaks` passes. |
+| Wave 1 docs guard | `scripts/user-docs-onboarding-guard.mjs` constants `README_TOKENS`, `QUICKSTART_HEADINGS` (9 exact headings incl. `## Current limitations (v0.9.1)`), `LIMITATION_TOKENS` (9 tokens: `not yet published on the npm registry`, `v1.0.0`, `agent-lark-bridge`, `AGENT_WEBHOOK_URL`, `wait_for_decision`, `FEISHU_CHAT_ID`, `--chat-id`, `FEISHU_DOMAIN`, `open.feishu.cn`), rules R1–R7 and wiring lines `:486+`. `test/user-docs-onboarding-guard.test.mjs`: real-repo tests `:1225-1244`, AGENT-ONBOARDING patterns `:1374-1390` (dry-run heredoc regex, exact live line, no `message id`, has `request id`). `test/reply-card-consistency.test.mjs:1045-1058` locks README `## Configuration` title row (`AGENT_LARK_DEFAULT_TITLE` + `通知`). |
+| Skill drift | No `scripts/check-skill-drift.mjs` exists. Drift is locked by `test/skill-drift.test.mjs` (SKILL lines 35–50, required token list, `references/*.json` byte-equal to runtime schemas) and `test/security-external-template.test.mjs:512-600` (README/SKILL/protocol tokens, `NUL/C0/DEL`, 20 external-template tokens, package version/deps/lock, root export uniqueness, `MCP_SERVER_VERSION === '0.9.1'`, `bin/agent-lark-mcp.mjs` literal `/process\.exitCode = await runMcpStdio\(\);/` with no `templateFile`/`templatesDir`). |
+| MCP tool locks | `test/mcp-server.test.mjs`: exact sorted 10 tool names `:72-125`, `pkg.bin['agent-lark-mcp']` `:464`, tools length 10 `:492`, titles/count `:565-572`, instructions substrings `:605-609`, `others.length === 9` `:1096-1118`, `send_decision_card` exact sorted properties + `length, 10` `:1530-1551`. `test/mcp-external-template.test.mjs:605-632` parity lists 10 tools. |
+| MCP internals | `src/mcp-server.mjs`: schema validator `:509+` supports integer/pattern/required but does not enforce numeric `minimum`/`maximum` (handler range validation needed); sequential stdio `runMcpStdio` `:2129-2242` awaits each line; store resolutions `:1367`, `:1492`, `:1617`, `:1728`, `:1778` ignore env store (B1 gap to fix); chat_id requirement `:1272-1282`; `MCP_SERVER_VERSION '0.9.1'`; initialize instructions `:1958`; 10 tools. |
+| Config | `src/config.mjs`: `resolveEnvFilePath` `:114-141` (no cwd; order includes `FEISHU_BRIDGE_ENV_FILE`); `requireWebhook` `:382`; `hitlStorePath` `:441-444`; `describeConfig` `:592-635`. `test/config.test.mjs:74-103` legacy precedence/redaction/requireWebhook tests. |
+| SDK / bridge | `@larksuiteoapi/node-sdk`: `Domain` runtime enum `{ Feishu: 0, Lark: 1 }`; `client.auth.tenantAccessToken.internal.create({ data: { app_id, app_secret } })` exists. `src/sdk.mjs:54` `domain: sdk.Domain.Feishu`; `src/bridge.mjs:895` Client and `:1042` WSClient hard-code `sdk.Domain.Feishu`, `:1047` logs `open.feishu.cn`; `startBridge` `:887`; `createIncomingHandler`; `forwardCardAction`; store constructed with `config.hitlStorePath ?? null`. `test/bridge.test.mjs:445-503` fake SDK supplies only `Domain: { Feishu: 0 }` and asserts domain `0`. |
+| Callback | `src/hitl-callback.mjs:227` `createCardActionHandler`; `:343-430` `deliverInBackground` forwards to webhook, commits resolved, rolls back pending on failure, enqueues outbox on failure. All security gates/lease/dedupe/expiry live before background forwarding. |
+| Send/reply/table/image | `src/decision-send.mjs` `DEFAULT_STORE_PATH` `:57-60`, parser default store `:299`, live chat-id requirement `:635`, `path.resolve(options.store)` sites `:1815,1845,1973,2126,2757,2813`; `src/reply.mjs` `parseReplyArgs` `:711+` (requires message-id or chat-id; dry-run/ack exception), `main` `:1644`; `src/table-send.mjs:181-188` and `src/image-send.mjs:207-214` target validation (image requires a target unconditionally). Parser tests call parsers with a single argv argument. |
+| Store | `src/hitl-store.mjs`: `getStatus` payload shape (`found, request_id, status, decision_resolved, resolution, execution, message_id, chat_id, created_at, expires_at, updated_at`); `isExpired(record, now)`; terminal statuses include `resolved, applied, failed, expired, invalidated, cancelled`. |
+| Bins | Six `bin/agent-lark-*.mjs`; `bin/agent-lark-bridge.mjs:8,16` calls `loadConfig()` with no args; existing `--help` behavior covered by `test/examples.test.mjs`. `src/index.mjs` exports root API checked for uniqueness. |
+| Docs | README (six bins `:41`, ten tools `:59-62`, env resolution `:99-109` incl. "cwd `.env` is not read", integration notes `:206`, configuration `:258+`, limitations `:301`); `docs/QUICKSTART.md` nine headings + limitations/troubleshooting; `docs/INTEGRATIONS.md:35-39` ("does not parse argv") + required tokens; `docs/AGENT-ONBOARDING.md` lines `:28-35, :55-57, :71-82, :115-121, :146-148`; `docs/protocol.md` `:399, :782-790, :1012, :1086+`; `.env.example`; `skills/agent-lark-ui/SKILL.md` (47 lines, `Tools (10)`). |
+
+## 4. Guard and compatibility findings
+
+- **Wave 1 docs guard stays untouched.** All new docs claims are additive or
+  truthful replacements of unlocked prose (cwd `.env`, bridge/mcp
+  `--env-file`, MCP 10→11 tool count in B2 only, `wait_for_decision`,
+  `--local-hitl`, `FEISHU_DOMAIN`); all locked tokens, the nine headings,
+  the nine limitation tokens, the README configuration row, README
+  `NUL/C0/DEL` (never `NUL/C0/C1`), the AGENT-ONBOARDING heredoc/exact live
+  line/`request id` patterns, and version tokens (`v0.9.1`/`v1.0.0` only)
+  must remain intact in B1/B2. If truthfulness and a locked token conflict,
+  the contract requires stopping for a contract revision rather than
+  weakening the guard or writing false docs.
+- **"check-skill-drift" does not exist as a script.** The real drift locks
+  are `test/skill-drift.test.mjs` and `test/security-external-template.test.mjs`;
+  both are excluded from allowed write scopes in B1/B2, and `SKILL.md`
+  stays within 35–50 lines with unchanged `references/*.json`.
+- **MCP tool-count tests are B2-only edits.** B1 keeps 10 tools and edits no
+  existing test. B2 adds the 11th tool (`wait_for_decision`) and updates only
+  the enumerated count/name/title lines in `test/mcp-server.test.mjs` and
+  `test/mcp-external-template.test.mjs`; `send_decision_card` schema
+  properties stay unchanged (chat-id fallback is runtime-only).
+- **mcp bin regex and version/deps freeze.** `bin/agent-lark-mcp.mjs` keeps
+  the exact `process.exitCode = await runMcpStdio();` literal and excludes
+  `templateFile`/`templatesDir`; `package.json#version` stays `0.9.1`,
+  `dependencies` frozen to only `@larksuiteoapi/node-sdk`, `package-lock.json`
+  untouched, and B1 adds only the `agent-lark-ui` bin key.
+- **Default-behavior compatibility.** Legacy env variables
+  (`FEISHU_BRIDGE_ENV_FILE`) and package-root `.env` stay in the order after
+  the task-specified precedence; parser direct-call behavior is preserved via
+  an optional `{ defaultChatId }` parameter; bridge fake-SDK tests only
+  define `Domain.Feishu` so the domain helper must not read `Domain.Lark`
+  unless configured `lark`; default `--local-hitl` off preserves webhook
+  requirements and callback ordering. Default bridge output is unchanged
+  except additive sanitized startup fields (`local_hitl`, `feishu_domain`)
+  and the non-local missing-webhook error hint; connected-log text, requests,
+  timers, retry, rollback, and outbox behavior are identical.
+- **Round 1 review corrections (2 P1 + 5 P2).** P1-1: the fallback is now
+  uniformly live-mode-only — dry-run never receives the default chat id for
+  send, reply, table, or image (ADR-008, design §7, REQ-008.2, S1-T4/tests).
+  P1-2: local-hitl without a webhook now guards the entire durable-inbox
+  path (`inboundDisabled`: handler skip, no-op dispatch/notify, no
+  tick/sweep timers, no sweep/reconnect `runSweep`, no `im.message.list` or
+  cursor writes, pre-existing rows untouched) with seeded-inbox tests
+  (ADR-010, design §9.3, REQ-010.5, S2-T6). P2-1: this evidence records the
+  actual base-to-head shortstat. P2-2: "unchanged logs/behavior" wording is
+  scoped to exclude the additive startup fields and error hint. P2-3: skill
+  drift list corrected to `:21-49`, 28 tokens. P2-4: setup TOML uses a
+  key-path-aware scanner; quoted/dotted/inline equivalents fail closed even
+  with `--force`, malformed syntax is `INVALID_CLIENT_CONFIG`, and
+  `--dry-run` validates first (exit 1 on conflict/invalid, exit 0 only for a
+  valid preview). P2-5: ADR-009 sleep wording now matches clamped
+  `min(poll_interval_ms, remaining)` scheduling; the unresolved §6.4 note and
+  the split-word onboarding typo are removed.
+- **Round 2 review corrections (1 P1 + 2 P2).** P1-1: the TOML fail-closed
+  predicate is narrowed to only decoded key path `['mcp_servers']` (the
+  container itself) or paths equal to/extending
+  `['mcp_servers','agent-lark-ui']`, including inline/dotted equivalents;
+  unrelated sibling declarations such as `[mcp_servers.other]`,
+  `[mcp_servers."other"]`, `[[mcp_servers.other]]`, and dotted
+  `mcp_servers.other.command = ...` are preserved byte-for-byte and the
+  canonical block is appended at EOF (ADR-005, design §6.5/§14.1,
+  REQ-005.3, AC-09, V10, S1-T7, risk table). P2-1: `setup` error/exit
+  mapping now puts `MISSING_ENV_FILE` (and unresolved `--env-file` path) at
+  exit 2, with exit 1 retained for `INVALID_CLIENT_CONFIG`,
+  `MCP_SERVER_EXISTS`, and `IO_ERROR` (design §6.7). P2-2: ADR-013 exit 0
+  lists only a valid, conflict-free `setup --dry-run` preview and exit 1
+  covers conflict/validation/IO under `--dry-run`; the contract risk table
+  replaces "preserves byte behavior" with the scoped list of preserved
+  callback/ordering/retry/rollback/outbox/forwarding/timers/requests/
+  connected-log behavior and additive startup fields.
+
+## 5. Contract hash
+
+Command: `shasum -a 256 specs/features/cli-onboarding-and-local-hitl/04-contract.md`
+
+Observed SHA-256:
+`382709986e17f2dfafc76e0e4448e529c01f66ee91e612ccc557c4c97f1d4838`
+
+`04-contract.md` is frozen at this hash through Phase 0 and both
+implementation slices; any change requires a contract revision and a new
+hash recorded here.
+
+## 6. Final committed-tree gate outputs
+
+Executed on the committed feature branch tree (branch head at
+`feat/v1-wave2-cli-onboarding-local-hitl-spec`; evidence-only update below
+does not alter any verified file):
+
+| Gate | Command | Observed output |
+| --- | --- | --- |
+| V1 diff scope | `git diff --name-only origin/main...HEAD` | exactly 6 paths: `specs/features/cli-onboarding-and-local-hitl/00-context.md`, `01-decisions.md`, `02-design.md`, `03-tasks.md`, `04-contract.md`, `05-evidence.md` (`COUNT:6`) |
+| V2 tests UTC | `TZ=UTC npm test` | `tests 1341`, `suites 0`, `pass 1341`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0` |
+| V3 tests Asia/Shanghai | `TZ=Asia/Shanghai npm test` | `tests 1341`, `suites 0`, `pass 1341`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0` |
+| V4 docs guard | `npm run check:docs-onboarding` | `> node scripts/user-docs-onboarding-guard.mjs` / `docs-onboarding-guard: OK` / exit `0` |
+| V5 leaks guard | `npm run check:leaks` | `check:leaks passed: 234 files scanned, 234 tracked, 0 findings` / exit `0` |
+| V6 packaging | `npm pack --dry-run --json` | exit `0`; `{"name":"agent-lark-ui","version":"0.9.1","filesCount":100,"specsFiles":0,"envExampleIncluded":true}` |
+| V7 contract hash | `shasum -a 256 specs/features/cli-onboarding-and-local-hitl/04-contract.md` | `382709986e17f2dfafc76e0e4448e529c01f66ee91e612ccc557c4c97f1d4838` |
+| V8 registry hash | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged from baseline) |
+| V9 PR state | `gh pr view 31 --repo JustinIanAI/agent-lark-ui --json ...` | `state OPEN`, `isDraft false` (Ready), `baseRefName main`, `headRefName feat/v1-wave2-cli-onboarding-local-hitl-spec`, `mergedAt null` (not merged), URL `https://github.com/JustinIanAI/agent-lark-ui/pull/31` |
+| V15 static/commit hygiene | `git status --short`; `git diff --shortstat e448d16...HEAD` | clean worktree; `6 files changed, 4293 insertions(+)`; vocabulary/marker scan over PR body and capsule files found no banned vocabulary or forbidden literals |
+| V16 evidence closure | review against outputs above | actual outputs recorded; `04-contract.md` untouched after hash; PR URL and scope/counts recorded |
+
+## 7. Diff discipline and isolation
+
+- Worktree: isolated `agent-lark-ui` worktree on branch
+  `feat/v1-wave2-cli-onboarding-local-hitl-spec`.
+- Phase 0 changed exactly the six capsule files; zero edits to `src/`,
+  `bin/`, `test/`, `scripts/`, `docs/`, `README.md`, `package.json`,
+  `package-lock.json`, `SKILL.md`, `.env.example`, the Wave 1 capsule, or
+  `specs/archive/`.
+- No files outside the worktree were edited; the global LoopX registry hash
+  remained
+  `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932`.
+- Vocabulary and marker scans over the capsule files found zero banned
+  product/business terms and zero forbidden marker/home-path/real-id/secret
+  literals.
+
+## 8. PR record
+
+- URL: `https://github.com/JustinIanAI/agent-lark-ui/pull/31`
+- State: **OPEN, Ready (non-draft)** — `isDraft: false`; **not merged**
+  (`mergedAt: null`), base `main`, head
+  `feat/v1-wave2-cli-onboarding-local-hitl-spec`.
+- Scope: Phase 0 Spec Capsule only (six files under
+  `specs/features/cli-onboarding-and-local-hitl/`); no implementation code,
+  version bump, release work, or out-of-scope edits.
+- Exact final `headRefOid` of this branch is reported in the worker
+  completion message and shown on the PR head.
+- Round 1 Head review response: all 2 P1 and 5 P2 findings closed inside the
+  six capsule files; no code/config/package/doc files outside the capsule
+  were changed.
+- Round 2 Head review response: the 1 P1 and 2 P2 findings are closed inside
+  the six capsule files; no code/config/package/doc files outside the capsule
+  were changed.
+
+## 9. Round 1 finding closure map
+
+| Finding | Resolution (all inside the 6 capsule files) |
+| --- | --- |
+| P1-1 Reply dry-run default chat-id contradiction | One rule everywhere: fallback applies only in live modes; dry-run never receives the default for send/reply/table/image. Updated ADR-CLH-008, `02-design.md` §7/§14.1, REQ-CLH-008.1-2, AC-14, and `03-tasks.md` S1-T4. |
+| P1-2 Local-hitl durable-inbox dispatch/timer gap | `inboundDisabled = localHitl && !config.webhookUrl` guards handler skip, no-op dispatch/notify, no tick/sweep timers, no startup/reconnect `runSweep`, `runInboundSweep` early return without `im.message.list`, pre-existing rows/cursors untouched, startup warning; seeded-inbox tests specified. Updated ADR-CLH-010, `02-design.md` §9.3/§14.2, REQ-CLH-010.5, AC-21, `03-tasks.md` S2-T6. |
+| P2-1 Evidence insertion count | V15 now records `git diff --shortstat e448d16...HEAD` actual output for the final head; see §6. |
+| P2-2 Default-log "unchanged" wording vs additive fields/hint | "Unchanged" explicitly scoped to behavior/ordering/retry/rollback/outbox/forwarding/timers/SDK enum/requests/connected-log text, excluding additive sanitized startup fields (`local_hitl`, `feishu_domain`) and the non-local missing-webhook error hint. Updated ADR-CLH-010/011, `00-context.md`, REQ-CLH-010.6/011.4/017.1, AC-21/22, `02-design.md` §9.3/§10/§13. |
+| P2-3 Skill-drift token count | `04-contract.md` §7.2 corrected to `test/skill-drift.test.mjs:21-49`, 28 tokens. |
+| P2-4 Setup TOML quoted-key bypass and dry-run conflict exit precedence | Key-path-aware scanner decodes bare/basic-quoted/literal-quoted headers and dotted/inline assignments; only exact canonical `[mcp_servers.agent-lark-ui]` is managed; quoted/dotted/inline equivalents fail closed `MCP_SERVER_EXISTS` even with `--force`; malformed syntax `INVALID_CLIENT_CONFIG`. `--dry-run` validates first: conflict/invalid exit 1 zero writes; valid plan (or `--dry-run --force`) exits 0. Updated ADR-CLH-005, `02-design.md` §6.1/§6.4/§6.5/§6.6/§6.7/§14.1, REQ-CLH-005.2-4, AC-09/10/11, `03-tasks.md` S1-T7, risk table. |
+| P2-5 ADR-009 sleep wording + minor cleanup | ADR-CLH-009 now states `min(poll_interval_ms, remaining)` with shortened/zero final sleep; unresolved §6.4 parenthetical removed; `04-contract.md` split-word onboarding typo corrected. |
+
+## 10. Round 2 finding closure map
+
+| Finding | Resolution (all inside the 6 capsule files) |
+| --- | --- |
+| P1-1 TOML fail-closed predicate rejected unrelated sibling `[mcp_servers.<other>]` tables | Predicate narrowed everywhere to only decoded path exactly `['mcp_servers']` or equals/extending `['mcp_servers','agent-lark-ui']` (including quoted/dotted/inline equivalents and array-of-tables). Unrelated sibling declarations (`[mcp_servers.other]`, `[mcp_servers."other"]`, `[[mcp_servers.other]]`, dotted `mcp_servers.other.command = ...`) are explicitly preserved byte-for-byte, never block canonical EOF append, and remain untouched under `--dry-run`/`--force`. Added sibling-preservation cases to design §14.1, S1-T7, AC-09, and V10. Updated ADR-CLH-005, `02-design.md` §6.5/§14.1, REQ-CLH-005.3, AC-09, V10, `03-tasks.md` S1-T7, risk table. |
+| P2-1 `MISSING_ENV_FILE` exit-code inconsistency in `02-design.md` §6.7 | Error JSON/exit mapping now classifies `INVALID_CLIENT_CONFIG`, `MCP_SERVER_EXISTS`, and `IO_ERROR` as exit 1; `MISSING_ENV_FILE` and missing/invalid env-file path are exit 2 (JSON error object may accompany exit 2 for env-path errors, otherwise one-line stderr), matching §6.1/§6.2/REQ-005.5/S1-T7/ADR-013. |
+| P2-2 Unconditional `setup --dry-run` under exit 0 and residual "byte behavior" wording | ADR-CLH-013 exit 0 now lists a valid, conflict-free `setup --dry-run` preview, with exit 1 covering setup validation/conflict/IO including under `--dry-run` and exit 2 covering usage/env-path errors; contract risk table now scopes preserved default-bridge behavior (callback path/ordering/retry/rollback/outbox/forwarding/timers/requests/connected-log) and names the additive sanitized startup fields and non-local missing-webhook hint. Also cleaned the self-answered `?` phrasing in design §5.2 item 5 and §6.2 item 1. |

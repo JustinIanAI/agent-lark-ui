@@ -265,3 +265,101 @@ changed.
 | P2-2 stale AC range | `05-evidence.md` §1 capsule list now reads `AC-01 … AC-23`, matching `04-contract.md` (23 ACs) and §3.4 |
 | P2-3 stale Round 1 labels in §8 | §8 title, preamble and V9 now label the Round 2 revised capsule tree, the unchanged `3629621f...` contract hash, and the PR body synced with revised (Round 2) values |
 | P2-4 PR body P2-5 attribution | PR #29 body P2-5 row now attributes the current tag tarball URL to the `ADR-ODP-009` token list and the `02-design.md` §8.4 matrix (`R2_TOKEN_MISSING`); heading order for AC-03 remains `R2_HEADING_ORDER` |
+
+## 11. Slice A final committed-tree verification
+
+Phase: Phase 1 (Slice A) — implementation executed on branch
+`feat/v1-wave1-onboarding-docs-slice-a` from `origin/main` at
+`0de12a07ce493af5d8009cff1f04123fe3297cdb` (post-PR #29 merge).
+`04-contract.md` was not modified; its hash remains
+`3629621f277ebaaf5da1419cc36b4793cd71cf866939f738ade3bbdc390f4844`.
+
+Slice commits (before this evidence update):
+`0c97ef9` guard + tests, `a4dd9e7` package.json packaging/script,
+`bffc89e` permission templates, `dfeef38` README rewrite, `13f458b`
+QUICKSTART/INTEGRATIONS/AGENT-ONBOARDING.
+
+| # | Gate | Output |
+| --- | --- | --- |
+| V1 | `git diff --name-only origin/main...HEAD` | 10 allowed paths: `README.md`, `docs/AGENT-ONBOARDING.md`, `docs/INTEGRATIONS.md`, `docs/QUICKSTART.md`, `docs/permissions/feishu-full-bridge.json`, `docs/permissions/feishu-minimal-send.json`, `package.json`, `scripts/user-docs-onboarding-guard.mjs`, `specs/features/onboarding-docs-and-packaging/05-evidence.md`, `test/user-docs-onboarding-guard.test.mjs` |
+| V2 | `TZ=UTC npm test` | `tests 1336` / `pass 1336` / `fail 0` / `duration_ms 36854.430333` (baseline 1294 + 42 new guard tests) |
+| V3 | `TZ=Asia/Shanghai npm test` | `tests 1336` / `pass 1336` / `fail 0` / `duration_ms 37469.40475` |
+| V4 | `npm run check:leaks` | `check:leaks passed: 228 files scanned, 228 tracked, 0 findings` |
+| V5 | `npm pack --dry-run --json` | `version 0.9.1`, `entries 100`, `.env.example` present (`true`), `specs/` entries `0`, `docs/` entries `14` |
+| V6 | `shasum -a 256 specs/features/onboarding-docs-and-packaging/04-contract.md` | `3629621f277ebaaf5da1419cc36b4793cd71cf866939f738ade3bbdc390f4844` (unchanged) |
+| V7 | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged) |
+| V8 | `npm run check:docs-onboarding` | exit 0, `docs-onboarding-guard: OK` (JSON: `ok: true`, 0 findings, `rules: 22`, `filesChecked: 7`) |
+| V9 | Frozen package keys vs `origin/main` | `version` (`0.9.1`), `dependencies`, `bin`, `exports` and all pre-existing `scripts` identical; `files` differs only by the appended `.env.example`; `scripts` differs only by the added `check:docs-onboarding` |
+| V10 | `which loopx-flow` | not found (exit 1); `loopx-flow pre-review --l0-only` not run and not claimed |
+| V11 | Vocabulary scan (8 case-insensitive business-model/product-tier patterns over all changed and new files) | 0 hits |
+| V12 | `node --test test/reply-card-consistency.test.mjs test/security-external-template.test.mjs` | `tests 84` / `pass 84` / `fail 0` (unmodified out-of-scope tests confirm AC-23 README preservation invariants) |
+
+Additional Slice A checks:
+- Guard unit suite: 42 tests, 42 pass, 0 fail (includes valid fixture root,
+  every R1-R7 failure mode, placeholder pass-through, CLI contract,
+  static source hygiene, and real-repo pass).
+- The three QUICKSTART dry-run forms (send `--request -`, table `--table -`,
+  reply `--chat-id ... --text "hello"`) were run from a clean non-repo
+  working directory and each exited 0 with `ok: true`, writing no files to
+  the working directory.
+- No file outside the worktree was written; no merge; no version bump.
+
+## 12. Codex Round 1 review closure (PR #30, comment 7885498896)
+
+Round 1 reviewed head `efb4c0b07ec9804abc2aa0b161edbe4e23466673`
+(`REQUEST_CHANGES`, P0: 0, P1: 1, P2: 5). All findings were closed via RED
+tests first in `test/user-docs-onboarding-guard.test.mjs` (5 new tests, suite
+47/47) followed by the minimal fixes inside the 10 Path Scope:
+
+- **P1-1** (`docs/AGENT-ONBOARDING.md`): both `## For Human` and `## For Agent`
+  now give a complete self-contained request heredoc for
+  `agent-lark-send --request - --dry-run --json`, the confirmed live
+  command reuses the same `--request -` heredoc without `--dry-run` and
+  adds `--chat-id`, and the pre-send preview names the `request id`
+  (`req_onboarding_demo_001`) instead of a not-yet-existing message id.
+  Replay from an isolated temporary directory outside the repository using
+  the documented heredoc exited 0 with
+  `{"ok":true,"dry_run":true,"request_id":"req_onboarding_demo_001","card_schema":"2.0","has_card":true}`.
+- **P2-1** (`scripts/user-docs-onboarding-guard.mjs` `readRootFile`): `root` is
+  canonicalized with `realpathSync`, each target is canonicalized and must
+  stay inside the canonical root and be a regular file (`statSync().isFile()`)
+  before any read. Out-of-root symlinked permission JSON (malformed and valid
+  targets) and an out-of-root symlinked `package.json` now yield
+  `R1_FILE_MISSING` / `R5_PACKAGING` without reading external content.
+- **P2-2** (`R2_CONFIG_TABLE`): the Configuration section is parsed into
+  unfenced lines (backtick/tilde code fences skipped), and only a complete
+  pipe-delimited row whose first cell is exactly `` `AGENT_LARK_DEFAULT_TITLE` ``
+  and whose second cell contains `通知` is accepted. Both the non-row sentence
+  probe (`not a table row | ...`) and the fenced code-block row probe now yield
+  `R2_CONFIG_TABLE`.
+- **P2-3** (`scanHygiene`): home paths and non-path forbidden markers are
+  collected as match spans; `R4_HOME_PATH` reports the home path token, and
+  `R4_FORBIDDEN` is suppressed only for forbidden matches overlapping that
+  same home path token. Independent markers elsewhere on the same line report
+  both rules, and secret scanning is no longer skipped on a home-path line.
+- **P2-4** (`R3_SAMPLE_PATH`): the pattern accepts an optional `./` after
+  `--request`/`--table` in whitespace, `=`, and quoted forms, so
+  `./examples/...` paths yield `R3_SAMPLE_PATH`.
+
+Slice A gate re-verification after Round 1 fixes is recorded below (final
+committed tree).
+
+### 12.1 Round 1 gate re-verification
+
+| # | Gate | Output |
+| --- | --- | --- |
+| R1-1 | `git diff --name-only origin/main...HEAD` | same 10 allowed paths (no new paths) |
+| R1-2 | `shasum -a 256 specs/features/onboarding-docs-and-packaging/04-contract.md` | `3629621f277ebaaf5da1419cc36b4793cd71cf866939f738ade3bbdc390f4844` (unchanged) |
+| R1-3 | `npm run check:docs-onboarding` | exit 0, `docs-onboarding-guard: OK` |
+| R1-4 | `TZ=UTC npm test` | `tests 1341` / `pass 1341` / `fail 0` / `duration_ms 37896.268459` (baseline 1294 + 47 guard tests) |
+| R1-5 | `TZ=Asia/Shanghai npm test` | `tests 1341` / `pass 1341` / `fail 0` / `duration_ms 37448.698375` |
+| R1-6 | `npm run check:leaks` | `check:leaks passed: 228 files scanned, 228 tracked, 0 findings` |
+| R1-7 | `npm pack --dry-run --json` | `version 0.9.1`, `entries 100`, `.env.example` present (`true`), `specs/` entries `0`, `docs/` entries `14` |
+| R1-8 | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged) |
+| R1-9 | `node --test test/reply-card-consistency.test.mjs test/security-external-template.test.mjs` | `tests 84` / `pass 84` / `fail 0` |
+| R1-10 | P1 isolated replay from `/tmp` via PATH `agent-lark-send` | exit 0, `{"ok":true,"dry_run":true,"request_id":"req_onboarding_demo_001","card_schema":"2.0","has_card":true}` |
+
+TDD record: the 5 new Round 1 tests (symlink containment, config row
+sentence+fence, same-line R4 independence, `./examples` forms, onboarding
+dry-run replay) were RED before the fixes (47 tests, 42 pass, 5 fail) and
+GREEN after (47 tests, 47 pass, 0 fail).

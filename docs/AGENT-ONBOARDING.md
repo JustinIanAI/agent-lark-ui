@@ -1,0 +1,149 @@
+# Agent Onboarding
+
+## What this guide is for
+
+This guide lets a human paste one safe prompt into an autonomous coding agent
+so the agent can configure `agent-lark-ui` without leaking credentials and
+without sending anything to Feishu without consent.
+
+Install from the current tag tarball
+(`https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz`):
+the package is not yet published on the npm registry, and registry
+installation is planned for `v1.0.0`.
+
+## For Human
+
+Copy the block below to your agent as-is:
+
+````text
+Set up agent-lark-ui for me.
+
+1. Install it from the tag tarball
+   https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz
+   (not from the npm registry; it is not yet published on the npm registry and
+   registry installation is planned for v1.0.0), or use my existing clone.
+2. Ask me for exactly three values and nothing else:
+   - FEISHU_APP_ID
+   - FEISHU_APP_SECRET
+   - FEISHU_CHAT_ID (the target chat id, e.g. oc_example_chat_001)
+   Do not ask for tenant tokens, user tokens, or admin credentials.
+3. Write FEISHU_APP_ID and FEISHU_APP_SECRET into an operator-owned env file
+   at /absolute/path/to/agent-lark-ui.env, create it with `umask 077` and
+   `chmod 600`, and never write it inside a repository. Set AGENT_ENV_FILE to
+   that path. Never echo the secret or any credential in chat, logs, or
+   command output. Do not put FEISHU_CHAT_ID in the env file as a runtime
+   default: the runtime does not read FEISHU_CHAT_ID; pass it as --chat-id on
+   the CLI (or chat_id on the MCP tool).
+4. First run a non-destructive dry-run preview from any working directory
+   with agent-lark-send and this self-contained request on stdin:
+
+   ```sh
+   agent-lark-send --request - --dry-run --json <<'JSON'
+   {"request_id":"req_onboarding_demo_001","source_bot":"assistant","goal_id":"goal_onboarding","item_id":1,"kind":"single_choice","title":"Onboarding dry-run check","summary":"Pick one option.","urgency":"normal","options":[{"id":"a","label":"Option A","style":"primary"},{"id":"b","label":"Option B","style":"default"}]}
+   JSON
+   ```
+
+   Or call the agent-lark-mcp tool send_decision_card with dry_run: true and
+   the same request object. Send nothing to Feishu yet. The dry-run JSON
+   reports request_id req_onboarding_demo_001.
+5. Show me the exact live command with the chat id and the request id
+   (req_onboarding_demo_001) visible, reusing the same request and heredoc
+   without --dry-run, with the secret redacted, then wait for my explicit
+   confirmation before running it.
+6. Report the installed version, the dry-run result, and these v0.9.1
+   limitations: local card-click completion needs agent-lark-bridge with a
+   reachable AGENT_WEBHOOK_URL; there is no wait_for_decision MCP tool yet;
+   there is no FEISHU_DOMAIN override yet (the SDK domain is fixed to
+   open.feishu.cn); and FEISHU_CHAT_ID is not read as an env default.
+
+Never echo FEISHU_APP_SECRET. Stop and ask me if anything is unclear.
+````
+
+## For Agent
+
+Follow these steps in order:
+
+1. **Confirm the install mode.** Check whether `agent-lark-send` is already on
+   `PATH` (global install); otherwise use
+   `npx --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz agent-lark-send`.
+   Record the installed version (`package.json#version`).
+2. **Collect exactly three values.** Ask only for `FEISHU_APP_ID`,
+   `FEISHU_APP_SECRET` and `FEISHU_CHAT_ID`. Never request app tokens,
+   tenant tokens, or admin credentials.
+3. **Create the env file safely.** Use an operator-owned path outside any
+   repository, for example `/absolute/path/to/agent-lark-ui.env`, with
+   `umask 077` and `chmod 600`. Write `LARK_APP_ID`/`FEISHU_APP_ID` and
+   `LARK_APP_SECRET`/`FEISHU_APP_SECRET` (and `AGENT_WEBHOOK_URL` if the user
+   provides one) into it. Do not write `FEISHU_CHAT_ID` into the file as a
+   runtime default; the runtime does not read it.
+4. **Take the credential-free path for the live command.** Export
+   `AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` for the command (CLI
+   tools also accept `--env-file /absolute/path/to/agent-lark-ui.env`; the
+   bridge and `agent-lark-mcp` do not accept `--env-file`). Never echo the
+   secret or print file contents; when reading configuration back, report
+   only key names and `set`/`unset`.
+5. **Validate with a dry run first.** From any working directory, run the
+   self-contained request on stdin:
+
+   ```sh
+   agent-lark-send --request - --dry-run --json <<'JSON'
+   {"request_id":"req_onboarding_demo_001","source_bot":"assistant","goal_id":"goal_onboarding","item_id":1,"kind":"single_choice","title":"Onboarding dry-run check","summary":"Pick one option.","urgency":"normal","options":[{"id":"a","label":"Option A","style":"primary"},{"id":"b","label":"Option B","style":"default"}]}
+   JSON
+   ```
+
+   Or call `send_decision_card` through `agent-lark-mcp` with `dry_run: true`
+   and the same JSON object. Show the JSON result (it includes `dry_run: true`
+   and `request_id: "req_onboarding_demo_001"`). Both are non-destructive and
+   send nothing to Feishu.
+6. **Ask for explicit confirmation.** Show the exact live command reusing the
+   same request heredoc without `--dry-run`, with `--chat-id` (CLI) or
+   `chat_id` (MCP tool) and the request id visible and the secret redacted:
+
+   ```sh
+   AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-send --request - --chat-id oc_example_chat_001 --json <<'JSON'
+   {"request_id":"req_onboarding_demo_001","source_bot":"assistant","goal_id":"goal_onboarding","item_id":1,"kind":"single_choice","title":"Onboarding dry-run check","summary":"Pick one option.","urgency":"normal","options":[{"id":"a","label":"Option A","style":"primary"},{"id":"b","label":"Option B","style":"default"}]}
+   JSON
+   ```
+
+   Replace the example `--chat-id` with the human-supplied `FEISHU_CHAT_ID`
+   and keep the request id `req_onboarding_demo_001`. Wait for explicit
+   confirmation before running the command without `--dry-run`.
+7. **Register MCP only if requested.** Configure `agent-lark-mcp` in the
+   client with `AGENT_ENV_FILE` in the env block, following
+   [`INTEGRATIONS.md`](INTEGRATIONS.md).
+8. **Explain local HITL limits if asked.** Card-click completion requires the
+   resident `agent-lark-bridge` with a reachable `AGENT_WEBHOOK_URL`; there is
+   no `wait_for_decision` MCP tool and no local-only bridge mode yet.
+9. **Report actual outcomes only.** If a command fails, show the sanitized
+   error and stop.
+10. **State the `v0.9.1` limits.** The package is not yet published on the npm
+    registry (`v1.0.0` is planned for registry installation); `FEISHU_CHAT_ID`
+    is not an env default; `FEISHU_DOMAIN` is not supported yet and the SDK
+    domain is fixed to `open.feishu.cn`.
+
+## Safety rules
+
+- Never echo, log, paste, or commit `FEISHU_APP_SECRET` or any token.
+- Ask only for `FEISHU_APP_ID`, `FEISHU_APP_SECRET` and `FEISHU_CHAT_ID`.
+- Run `--dry-run` (CLI) or `dry_run: true` (MCP) first, always.
+- Obey the `never echo` rule for every credential and the
+  `explicit confirmation` gate before any live Feishu send or patch.
+- Do not place the env file inside a git repository; create it with
+  `chmod 600`.
+- Do not guess chat ids or user ids; use the values the human supplied.
+- The package is not yet published on the npm registry until `v1.0.0`; use
+  the tag tarball URL above.
+
+## Expected outputs
+
+Report back:
+
+- the installed version (`0.9.1`) and install mode;
+- the env file path (not its contents) and that it is `chmod 600`;
+- the dry-run JSON result;
+- the live command preview with values redacted, and the actual result only
+  after explicit confirmation;
+- any `v0.9.1` limitations that apply: bridge + `AGENT_WEBHOOK_URL` for local
+  HITL callbacks, no `wait_for_decision`, no `FEISHU_DOMAIN`, no
+  `FEISHU_CHAT_ID` env default, and registry installation planned for
+  `v1.0.0`.

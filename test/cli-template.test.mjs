@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { main } from '../src/decision-send.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { compilePrReviewInput } from '../src/templates/pr-review.mjs';
+import { registerComposerAdapter } from '../src/ui-composer.mjs';
 
 const ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -532,4 +533,181 @@ test('live template send sanitizes outbound card/request with config secret', as
   const parsed = JSON.parse(io.out);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.message_id, 'om_tech_1');
+});
+
+// ── Slice 2 (REQ-CU-011): composer CLI flags ──
+
+test('CLI --layout-hint compact/executive/detailed thread into the compile context', () => {
+  const expectations = {
+    compact: ['summary', 'actions'],
+    executive: ['summary', 'callout', 'collapsible', 'actions'],
+    detailed: ['summary', 'callout', 'callout', 'table', 'callout', 'collapsible', 'actions'],
+  };
+  for (const [hint, types] of Object.entries(expectations)) {
+    const result = runCli([
+      '--template', 'pr-review',
+      '--request', 'examples/pr-review-request.json',
+      '--dry-run', '--json',
+      '--layout-hint', hint,
+    ]);
+    assert.equal(result.status, 0, `${hint}: ${result.stderr}`);
+    const parsed = JSON.parse(result.stdout);
+    assert.equal(parsed.ok, true, hint);
+    assert.deepEqual(
+      parsed.blocks.map((block) => block.type),
+      types,
+      `${hint} block sequence`,
+    );
+  }
+});
+
+test('CLI rejects an invalid --layout-hint fail-closed before Feishu', () => {
+  const result = runCli([
+    '--template', 'pr-review',
+    '--request', 'examples/pr-review-request.json',
+    '--dry-run', '--json',
+    '--layout-hint', 'ultra',
+  ]);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--layout-hint must be one of/);
+});
+
+test('CLI --capability-profile default is feishu_card_v2 and unknown fails closed', () => {
+  const def = runCli([
+    '--template', 'pr-review',
+    '--request', 'examples/pr-review-request.json',
+    '--dry-run', '--json',
+  ]);
+  assert.equal(def.status, 0, def.stderr);
+
+  const known = runCli([
+    '--template', 'pr-review',
+    '--request', 'examples/pr-review-request.json',
+    '--dry-run', '--json',
+    '--capability-profile', 'feishu_card_v2',
+  ]);
+  assert.equal(known.status, 0, known.stderr);
+  assert.equal(JSON.parse(known.stdout).ok, true);
+
+  const unknown = runCli([
+    '--template', 'pr-review',
+    '--request', 'examples/pr-review-request.json',
+    '--dry-run', '--json',
+    '--capability-profile', 'wechat_card_v1',
+  ]);
+  assert.equal(unknown.status, 2);
+  assert.match(unknown.stderr, /--capability-profile "wechat_card_v1" is not a known profile/);
+});
+
+test('CLI --composer-timeout validates the budget and threads through dry-run', () => {
+  const ok = runCli([
+    '--template', 'pr-review',
+    '--request', 'examples/pr-review-request.json',
+    '--dry-run', '--json',
+    '--composer-timeout', '500',
+  ]);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(JSON.parse(ok.stdout).ok, true);
+
+  for (const bad of ['abc', '-5', '1.5']) {
+    const result = runCli([
+      '--template', 'pr-review',
+      '--request', 'examples/pr-review-request.json',
+      '--dry-run', '--json',
+      '--composer-timeout', bad,
+    ]);
+    assert.equal(result.status, 2, `--composer-timeout ${bad}`);
+    assert.match(result.stderr, /--composer-timeout/);
+  }
+});
+
+test('CLI composer flags require --template (no silent ignore)', () => {
+  const result = runCli([
+    '--request', 'examples/pr-review-request.json',
+    '--dry-run', '--json',
+    '--layout-hint', 'compact',
+  ]);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--layout-hint requires --template/);
+});
+
+test('CLI public flag set is exactly the three composer flags (P1-2 lock)', () => {
+  const usage = runCli(['--help']);
+  assert.equal(usage.status, 0);
+  assert.match(usage.stdout, /--layout-hint/);
+  assert.match(usage.stdout, /--capability-profile/);
+  assert.match(usage.stdout, /--composer-timeout/);
+  assert.equal(usage.stdout.includes('--composer-adapter'), false, 'no adapter flag on the CLI');
+});
+
+test('P1-2 (R3): main() invokes a programmatically registered ComposerAdapter through the CLI async path', async () => {
+  registerComposerAdapter({
+    name: 'probe-r3-cli-adapter',
+    compose: () => [{ type: 'summary', markdown: 'CLI-ADAPTER-MARKER' }],
+  });
+  const io = captureIo();
+  const code = await main(
+    [
+      '--template', 'pr-review',
+      '--request', 'examples/pr-review-request.json',
+      '--dry-run', '--json',
+      '--composer-timeout', '500',
+    ],
+    io,
+  );
+  assert.equal(code, 0, io.err);
+  const parsed = JSON.parse(io.out);
+  assert.equal(parsed.ok, true);
+  assert.ok(
+    JSON.stringify(parsed.card).includes('CLI-ADAPTER-MARKER'),
+    'a programmatically registered adapter must run through the CLI/main async path',
+  );
+  assert.deepEqual(
+    parsed.blocks.map((block) => block.type),
+    ['summary'],
+    'the adapter output replaces the core blocks on the CLI path',
+  );
+  assert.deepEqual(parsed.warnings ?? [], [], 'a valid adapter emits zero warnings');
+});
+
+test('P1-2 (R3): main() falls back to core with a warning when the registered adapter throws', async () => {
+  // Runs in a fresh child process so the throw adapter is the FIRST (and only)
+  // registration in that host — getHostRegisteredComposerAdapter resolves the
+  // first registration deterministically, which is the documented host
+  // contract (a host registers one adapter at startup).
+  const script = `
+    import { registerComposerAdapter } from './src/ui-composer.mjs';
+    import { main } from './src/decision-send.mjs';
+    registerComposerAdapter({
+      name: 'probe-r3-cli-throw',
+      compose: () => { throw new Error('boom'); },
+    });
+    await main([
+      '--template', 'pr-review',
+      '--request', 'examples/pr-review-request.json',
+      '--dry-run', '--json',
+    ]);
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: ROOT,
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  // main() writes exactly one JSON line on stdout — the LAST line is the
+  // result object (the child has no other stdout traffic in this path).
+  const lines = result.stdout.trim().split('\n');
+  const payload = JSON.parse(lines[lines.length - 1]);
+  assert.equal(payload.ok, true);
+  assert.deepEqual(payload.warnings ?? [], [
+    { code: 'COMPOSER_ADAPTER_FALLBACK', reason: 'error', adapter: 'probe-r3-cli-throw' },
+  ], 'the CLI path surfaces the adapter fallback warning');
+  assert.equal(
+    JSON.stringify(payload.card).includes('CLI-ADAPTER-MARKER'),
+    false,
+    'the throwing adapter output never reaches the card',
+  );
+  assert.ok(
+    payload.blocks.some((block) => block.type === 'actions'),
+    'the core actions decision block survives the fallback',
+  );
 });

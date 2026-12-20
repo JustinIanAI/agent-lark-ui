@@ -11,7 +11,7 @@ Progressive disclosure index: read only the reference for the task at hand.
 
 | Scenario | Read this first | Emit / preview |
 | --- | --- | --- |
-| PR Review / Gate 2 approval | `references/pr-review.json` | `--template pr-review --schema` |
+| PR Review / Gate 2 approval | `references/pr-review.json` | `--template pr-review --schema` (optional `--layout-hint compact\|executive\|detailed`, `--capability-profile <name>`, `--composer-timeout <ms>`; input fields `review_bug_matrix`, `review_links`) |
 | Contract Change / Gate 1 approval | `references/contract-change.json` | `--template contract-change --schema` |
 | Tech Decision approval | `references/tech-decision.json` | `--template tech-decision --schema` |
 | Execution Blocked (unblock plan) | `references/execution-blocked.json` | `--template execution-blocked --schema` |
@@ -35,7 +35,7 @@ Progressive disclosure index: read only the reference for the task at hand.
 
 - Templates fail closed with structured `MISSING_REQUIRED_EVIDENCE`; add the listed required evidence and retry, never invent evidence.
 - External declarative JSON v1 templates are pure data (no JS), compile only into safe blocks/DecisionRequest/Card 2.0, default `allow_input: false`, and fail with `MISSING_REQUIRED_EVIDENCE` when required fields are absent; loader/security failures fail closed with sanitized diagnostics.
-- Only the 7 semantic blocks in `references/blocks-schema.json` are allowed; templates emit a neutral Card 2.0 with no raw Card JSON.
+- Only the 11 semantic block types in `references/blocks-schema.json` (`summary`, `table`, `callout`, `collapsible`, `image`, `divider`, `actions`, `metric_row`, `checklist`, `diff_summary`, `review_bug_matrix`) are allowed; templates emit a neutral Card 2.0 with no raw Card JSON. `--layout-hint compact` folds callouts/tables/collapsibles away (summary → metric_row if KPI evidence → actions), `executive` folds review/risks/evidence into one logical fold (a single collapsible, or per-chunk collapsibles when evidence exceeds one block's markdown limit), `detailed` keeps the evidence-dense layout; `--capability-profile` and `--composer-timeout` compile against the named capability profile and bound async adapter composition.
 - Raw `agent_hitl_v1` requests keep protocol compatibility; `allow_input` defaults to `false` (plain one-click callbacks on mobile), set it `true` only when a deliberate free-text/input control is needed.
 - Active secrets are scrubbed from template outputs and diagnostics; control characters are rejected or normalized; clean URLs and schema literals stay intact.
 - Missing templates return structured `UNKNOWN_TEMPLATE` plus available templates.

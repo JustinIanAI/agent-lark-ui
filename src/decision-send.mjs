@@ -41,12 +41,18 @@ import {
   getTemplate,
   listTemplates,
 } from './templates/index.mjs';
+import { PR_REVIEW_TEMPLATE, compilePrReviewInputAsync } from './templates/pr-review.mjs';
+import { getHostRegisteredComposerAdapter } from './ui-composer.mjs';
 import { loadExternalTemplates } from './templates/external-loader.mjs';
 import {
   normalizeTemplateSecrets,
   sanitizeTemplateDiagnostic,
   sanitizeTemplatePayload,
 } from './templates/sanitize.mjs';
+import {
+  createImCapabilityProfile,
+  FEISHU_CARD_V2_PROFILE,
+} from './im-capability.mjs';
 
 export const DEFAULT_STORE_PATH = path.join(
   PACKAGE_ROOT,
@@ -140,7 +146,9 @@ Examples:
   node bin/agent-lark-send.mjs --metrics --store .runtime/hitl-requests.json --json
   node bin/agent-lark-send.mjs --metrics --reconcile --store .runtime/hitl-requests.json --json
   node bin/agent-lark-send.mjs --request /tmp/decision.json --chat-id oc_chat --store .runtime/hitl-requests.json \
-    --allowed-approvers ou_aaaa11,ou_bbbb22 --json`;
+    --allowed-approvers ou_aaaa11,ou_bbbb22 --json
+  node bin/agent-lark-send.mjs --template pr-review --request examples/pr-review-request.json --dry-run \
+    --layout-hint executive --capability-profile feishu_card_v2 --composer-timeout 500 --json`;
 
 const VALUE_FLAGS = new Set([
   '--request',
@@ -163,6 +171,9 @@ const VALUE_FLAGS = new Set([
   '--outbox-path',
   '--allowed-approvers',
   '--feed-dedup-path',
+  '--layout-hint',
+  '--capability-profile',
+  '--composer-timeout',
 ]);
 const BOOLEAN_FLAGS = new Set([
   '--dry-run',
@@ -186,6 +197,13 @@ const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 // v0.8.0 Slice 2 (REQ-RA-007): --allowed-approvers accepts a comma-separated
 // open_id allowlist; blanks are rejected before any Feishu call.
 const ALLOWED_APPROVER_RE = /^ou_[A-Za-z0-9_-]{6,64}$/;
+// Slice 2 (REQ-CU-011): --layout-hint closed enum, validated fail-closed at
+// parse time so an invalid value never reaches template compilation.
+const LAYOUT_HINTS = ['compact', 'executive', 'detailed'];
+// Slice 2: --capability-profile names the profile the template compiles
+// against; only the built-in feishu_card_v2 profile ships today (an unknown
+// name fails closed instead of silently falling back).
+const CAPABILITY_PROFILES = ['feishu_card_v2'];
 
 /**
  * BLOCK-5 (Codex R1): the CLI feedDedupKey comes from real request semantics —
@@ -224,6 +242,41 @@ function parseAllowedApprovers(value) {
   }
   return [...new Set(parts)];
 }
+function parseLayoutHint(value) {
+  if (!LAYOUT_HINTS.includes(value)) {
+    throw new UsageError(
+      `--layout-hint must be one of ${LAYOUT_HINTS.join(', ')} (got "${value}").`,
+    );
+  }
+  return value;
+}
+
+function parseComposerTimeoutMs(value) {
+  if (!/^[0-9]+$/.test(value)) {
+    throw new UsageError(
+      '--composer-timeout must be a non-negative integer number of milliseconds.',
+    );
+  }
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new UsageError(
+      '--composer-timeout must be a non-negative integer number of milliseconds.',
+    );
+  }
+  return parsed;
+}
+
+function resolveCapabilityProfile(name) {
+  if (!CAPABILITY_PROFILES.includes(name)) {
+    throw new UsageError(
+      `--capability-profile "${name}" is not a known profile (known: ${CAPABILITY_PROFILES.join(', ')}).`,
+    );
+  }
+  // Only the built-in profile ships today; resolve to the frozen profile
+  // object the template compiles against.
+  return FEISHU_CARD_V2_PROFILE;
+}
+
 const SERVICE_SECRET_ENV_KEYS = [
   'LARK_APP_SECRET',
   'FEISHU_APP_SECRET',
@@ -271,6 +324,9 @@ export function parseDecisionSendArgs(argv = []) {
     outboxPath: undefined,
     allowedApprovers: null,
     feedDedupPath: undefined,
+    layoutHint: undefined,
+    capabilityProfile: undefined,
+    composerTimeoutMs: undefined,
   };
   const args = [...argv];
   for (let index = 0; index < args.length; index += 1) {
@@ -372,6 +428,15 @@ export function parseDecisionSendArgs(argv = []) {
         break;
       case '--feed-dedup-path':
         options.feedDedupPath = value;
+        break;
+      case '--layout-hint':
+        options.layoutHint = parseLayoutHint(value);
+        break;
+      case '--capability-profile':
+        options.capabilityProfile = value;
+        break;
+      case '--composer-timeout':
+        options.composerTimeoutMs = parseComposerTimeoutMs(value);
         break;
       default:
         throw new UsageError(`Unknown option: ${flag}`);
@@ -570,6 +635,20 @@ export function parseDecisionSendArgs(argv = []) {
     if (!options.chatId) throw new UsageError('--chat-id <oc_...> is required to send.');
     if (!CHAT_ID_RE.test(options.chatId)) {
       throw new UsageError('--chat-id must start with "oc_".');
+    }
+  }
+  // Slice 2 (REQ-CU-011): composer flags only make sense on the template
+  // compile path (they shape the card composition). Without --template
+  // they are meaningless — reject rather than silently ignore.
+  if (options.template === undefined) {
+    if (options.layoutHint !== undefined) {
+      throw new UsageError('--layout-hint requires --template <name>.');
+    }
+    if (options.capabilityProfile !== undefined) {
+      throw new UsageError('--capability-profile requires --template <name>.');
+    }
+    if (options.composerTimeoutMs !== undefined) {
+      throw new UsageError('--composer-timeout requires --template <name>.');
     }
   }
   return options;
@@ -2313,10 +2392,56 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   let compiled = null;
   if (options.template !== undefined) {
     const template = selectedTemplate;
+    // Slice 2 (REQ-CU-011): --layout-hint / --capability-profile /
+    // --composer-timeout thread into the template compile context.
+    // --layout-hint is the ONLY composer knob on the public CLI surface
+    // (P1-2 lock: NO --composer-adapter flag — adapters are a
+    // programmatic JS/ESM seam, passed by reference, never named from argv).
+    // --capability-profile is validated fail-closed at parse time; resolve
+    // to the frozen profile object here so an unknown name never silently
+    // falls back.
     let rawCompiled;
     try {
-      rawCompiled = template.compile(parsed, { secrets: templateSecrets });
+      const capabilityProfile =
+        options.capabilityProfile === undefined
+          ? undefined
+          : resolveCapabilityProfile(options.capabilityProfile);
+      // P1-2: the pr-review template exposes an explicit async entry that
+      // awaits composeDecisionSurface so a registered ComposerAdapter
+      // actually runs (timeout race + lossless fallback). Other templates
+      // keep the synchronous registry contract.
+      if (template.name === PR_REVIEW_TEMPLATE) {
+        // P1-2 (R3): the CLI is a host process — adapters are registered
+        // programmatically at startup (registerComposerAdapter) and live in the
+        // same module registry, so main() resolves the REGISTERED adapter by
+        // reference here. There is deliberately no --composer-adapter argv flag
+        // (P1-2 lock): the wire never names an adapter, the host injects it.
+        // With nothing registered the async entry runs the deterministic core
+        // with zero warnings, and --composer-timeout still threads through.
+        const registeredAdapter = getHostRegisteredComposerAdapter();
+        rawCompiled = await compilePrReviewInputAsync(parsed, {
+          secrets: templateSecrets,
+          layoutHint: options.layoutHint,
+          capabilityProfile,
+          composerTimeoutMs: options.composerTimeoutMs,
+          ...(registeredAdapter !== null ? { adapter: registeredAdapter } : {}),
+        });
+      } else {
+        rawCompiled = template.compile(parsed, {
+          secrets: templateSecrets,
+          layoutHint: options.layoutHint,
+          capabilityProfile,
+          composerTimeoutMs: options.composerTimeoutMs,
+        });
+      }
     } catch (error) {
+      if (error instanceof UsageError) {
+        // Fail-closed profile/flag validation (Slice 2): report the usage
+        // error directly, exit 2 before any Feishu call.
+        stderrWrite(`agent-lark-send: ${error.message}`);
+        stderrWrite('Run with --help for usage.');
+        return 2;
+      }
       const failure = compileThrowResult(options.template, error, templateSecrets);
       stdout.write(`${JSON.stringify(failure)}\n`);
       stderrWrite(
@@ -2499,6 +2624,12 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     if (compiled) {
       result.template = options.template;
       result.blocks = compiled.blocks;
+      // P2-3c (R2): the compiled warnings (adapter fallback, budget guard,
+      // review_links without matrix) surface through the dry-run result so a
+      // host never loses a non-blocking warning on the preview path.
+      if (Array.isArray(compiled.warnings) && compiled.warnings.length > 0) {
+        result.warnings = compiled.warnings;
+      }
     }
     result.card = card;
     const outputResult = templateMode

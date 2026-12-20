@@ -400,3 +400,32 @@ export {
   createMcpServer,
   runMcpStdio,
 } from './mcp-server.mjs';
+
+// Slice 2 (Round 3 P1-1): additive re-exports for the new compositional-UI
+// runtime surface. Every existing export above stays byte-for-byte unchanged.
+export {
+  ImCapabilityProfile,
+  createImCapabilityProfile,
+  FEISHU_CARD_V2_PROFILE,
+} from './im-capability.mjs';
+
+export {
+  measureCardBudget,
+  fitsCardBudget,
+  degradeCardBudget,
+} from './card-budget.mjs';
+
+export { normalizeMarkdownForCard } from './markdown-normalize.mjs';
+
+export {
+  LAYOUT_HINTS,
+  COMPOSER_ADAPTER_MAX_NAME_LENGTH,
+  COMPOSER_DEFAULT_TIMEOUT_MS,
+  COMPOSER_MAX_TIMEOUT_MS,
+  ComposerError,
+  composeDecisionSurface,
+  composeDecisionSurfaceSync,
+  registerComposerAdapter,
+  getRegisteredComposerAdapter,
+  getHostRegisteredComposerAdapter,
+} from './ui-composer.mjs';

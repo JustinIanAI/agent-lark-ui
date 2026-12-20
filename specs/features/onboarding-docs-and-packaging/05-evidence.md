@@ -21,7 +21,7 @@ Six files under `specs/features/onboarding-docs-and-packaging/`:
 2. `01-decisions.md` — ADR-ODP-001 … ADR-ODP-012.
 3. `02-design.md` — doc structures, required tokens, permission JSONs, scope table, guard design, test matrix.
 4. `03-tasks.md` — S1-T1 … S1-T12 TDD tasks with traceability matrix.
-5. `04-contract.md` — REQ-ODP-001 … REQ-ODP-011, AC-01 … AC-22, allowed write scope (10 paths), verification plan.
+5. `04-contract.md` — REQ-ODP-001 … REQ-ODP-011, AC-01 … AC-23, allowed write scope (10 paths), verification plan.
 6. `05-evidence.md` — this file.
 
 No implementation, test, script, documentation, packaging or version change
@@ -203,25 +203,26 @@ files under `specs/features/onboarding-docs-and-packaging/`:
 No other path is modified, deleted or renamed. `package.json#version`
 remains `0.9.1`. Verified after commit in §8.
 
-## 8. Final committed-tree verification (Phase 0, Round 1)
+## 8. Final committed-tree verification (Phase 0, Round 2 revised capsule)
 
-Run on the Round 1 committed capsule tree (first Round 1 commit, then this
-section was filled and the commit amended; the amended tree differs from the
-tested tree only in this evidence text — no code, test, script, config or
-contract change). `04-contract.md` was not touched by the amend; its hash
-stays `3629621f277ebaaf5da1419cc36b4793cd71cf866939f738ade3bbdc390f4844`.
+Run on the revised (Round 2) capsule tree at the commit that closed the
+Round 2 text nits; after this section was refreshed with those outputs, the
+commit was amended to carry them, so the pushed tree differs from the tested
+tree only in this evidence text — no code, test, script, config or contract
+change. `04-contract.md` is byte-identical to the Round 1 revision; its hash
+remains `3629621f277ebaaf5da1419cc36b4793cd71cf866939f738ade3bbdc390f4844`.
 
 | # | Gate | Output |
 | --- | --- | --- |
 | V1 | `git diff --name-only origin/main...HEAD` | exactly 6 paths: `specs/features/onboarding-docs-and-packaging/{00-context.md,01-decisions.md,02-design.md,03-tasks.md,04-contract.md,05-evidence.md}` |
-| V2 | `TZ=UTC npm test` | `tests 1294` / `pass 1294` / `fail 0` / `duration_ms 36370.816` |
-| V3 | `TZ=Asia/Shanghai npm test` | `tests 1294` / `pass 1294` / `fail 0` / `duration_ms 36298.206` |
+| V2 | `TZ=UTC npm test` | `tests 1294` / `pass 1294` / `fail 0` / `duration_ms 36325.891` |
+| V3 | `TZ=Asia/Shanghai npm test` | `tests 1294` / `pass 1294` / `fail 0` / `duration_ms 36350.396` |
 | V4 | `npm run check:leaks` | `check:leaks passed: 221 files scanned, 221 tracked, 0 findings` |
 | V5 | `npm pack --dry-run --json` | `entries 94`, `specs 0`, `envExample false` (expected in Phase 0: adding `.env.example` to `files` is Slice A deliverable A4) |
 | V6 | `shasum -a 256 specs/features/onboarding-docs-and-packaging/04-contract.md` | `3629621f277ebaaf5da1419cc36b4793cd71cf866939f738ade3bbdc390f4844` |
 | V7 | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged) |
 | V8 | `loopx-flow pre-review --l0-only` | not run — `which loopx-flow` exited 1 (not on PATH) |
-| V9 | GitHub PR | #29 `https://github.com/JustinIanAI/agent-lark-ui/pull/29`, base `main`, head `feat/v1-wave1-onboarding-docs-spec`, Ready (non-draft), body synced with Round 1 values, not merged |
+| V9 | GitHub PR | #29 `https://github.com/JustinIanAI/agent-lark-ui/pull/29`, base `main`, head `feat/v1-wave1-onboarding-docs-spec`, Ready (non-draft), body synced with revised (Round 2) values — 23 AC, contract hash `3629621f...`, Round 1 closure table and P2-5 attribution fix — Ready (non-draft), not merged |
 | V10 | Push | branch pushed to `origin`; final `headRefOid` reported via `worker_done` (not embedded here, since embedding a commit's own hash is self-referential) |
 | V11 | Capsule vocabulary scan (8 case-insensitive patterns, 6 files + PR body) | 0 hits in the 6 capsule files; PR body scan 0 hits |
 
@@ -249,3 +250,18 @@ inside the six capsule files; no code/test/docs/package files changed.
 | P2-5 guard/AC gaps | README `--env-file` added to `R3_ENV_FLAG` and README token matrix (`01-decisions.md` ADR-012, `02-design.md` §8.2/§8.4/§8.5 item 10, `03-tasks.md` S1-T4, `04-contract.md` AC-02/AC-13); AGENT-ONBOARDING tag tarball URL added to ADR-ODP-009 token list; heading order enforced by `R2_HEADING_ORDER` (`01-decisions.md` ADR-012, `02-design.md` §8.2/§8.4/§8.5 item 7, `03-tasks.md` S1-T3, `04-contract.md` AC-03/AC-08/AC-12) |
 | P2-6 stale test count | `03-tasks.md` S1-T12 gate 2 now reads `1294 + N` tests/pass, 0 fail, where N is the actual new guard test count (N >= 16) |
 | P2-7 evidence precision | `05-evidence.md` §3.1: `.env.example` now `147 lines`; SDK `interface AppAddons` at `:321972-322004` with `scopes?:` at `:321985-321990`; `01-decisions.md` ADR-ODP-005 updated to `:321984-321990` (scopes block including JSDoc) and the interface range |
+
+## 10. Round 2 review closure (PR #29, Codex comment 7884514457)
+
+Reviewed head before this revision: `0fc64ae78e492a46f89cca0f566081417f7d5ef6`;
+contract hash unchanged at `3629621f277ebaaf5da1419cc36b4793cd71cf866939f738ade3bbdc390f4844`;
+findings 4 P2, all text-only inside `00-context.md` and `05-evidence.md` plus
+the PR #29 body. No contract, design, task, code, test, docs or packaging file
+changed.
+
+| Finding | Closure |
+| --- | --- |
+| P2-1 stale revision metadata | `00-context.md:9` now records Round 2 revision with Round 1 findings (2 P1 + 7 P2) and Round 2 text nits (4 P2) closed and the contract hash unchanged |
+| P2-2 stale AC range | `05-evidence.md` §1 capsule list now reads `AC-01 … AC-23`, matching `04-contract.md` (23 ACs) and §3.4 |
+| P2-3 stale Round 1 labels in §8 | §8 title, preamble and V9 now label the Round 2 revised capsule tree, the unchanged `3629621f...` contract hash, and the PR body synced with revised (Round 2) values |
+| P2-4 PR body P2-5 attribution | PR #29 body P2-5 row now attributes the current tag tarball URL to the `ADR-ODP-009` token list and the `02-design.md` §8.4 matrix (`R2_TOKEN_MISSING`); heading order for AC-03 remains `R2_HEADING_ORDER` |

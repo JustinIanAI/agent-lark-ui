@@ -6,7 +6,7 @@
 - **Spec branch**: `feat/v1-wave1-onboarding-docs-spec`
 - **Phase**: Phase 0 — Spec Anchor (DRAFT; Gate 1 human approval pending)
 - **Date**: 2026-12-20
-- **Revision**: Round 1 initial capsule (no review round yet)
+- **Revision**: Round 2 revision — Round 1 review findings closed (2 P1 + 7 P2); Round 2 stale-text nits closed (4 P2); contract hash unchanged at `3629621f...`
 - **Direction**: Wave 1 — Slice A (onboarding docs, 5-layer terminology,
   Feishu permission templates, `.env.example` packaging, zero-dependency docs
   onboarding guard). Documentation and packaging metadata only — zero runtime

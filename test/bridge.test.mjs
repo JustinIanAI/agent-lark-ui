@@ -1540,3 +1540,67 @@ test('S1-T3: background merge_forward expansion lands done with the expanded tra
   assert.match(calls[0].body.text, /alpha/);
   assert.equal(calls[0].body.message_type, 'merge_forward');
 });
+
+test('P2: inbox dispatch owns retries — inboundMaxRetries=0 with default webhookMaxRetries=2 emits exactly one POST', async (t) => {
+  const inbox = makeInbox(t, { maxRetries: 0 });
+  const { logger } = captureLogger();
+  let posts = 0;
+  const fetchImpl = async () => {
+    posts += 1;
+    return { ok: false, status: 500, text: async () => 'upstream down' };
+  };
+  const handler = createIncomingHandler({
+    config: makeConfig({
+      inboundCoalesceMs: 0,
+      inboundMaxRetries: 0,
+      webhookMaxRetries: 2,
+    }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+  });
+  await handler(makeEvent());
+  await handler.flush();
+  assert.equal(posts, 1);
+  const record = inbox.recordFor('om_1');
+  assert.equal(record.state, 'dead_letter');
+  assert.equal(record.attempts, 1);
+  assert.equal(posts, record.attempts);
+});
+
+test('P2: inbox dispatch attempts match actual POST count across retries when webhookMaxRetries=2', async (t) => {
+  const inbox = makeInbox(t, { maxRetries: 1 });
+  const { logger } = captureLogger();
+  let posts = 0;
+  const fetchImpl = async () => {
+    posts += 1;
+    return { ok: false, status: 500, text: async () => 'server down' };
+  };
+  const handler = createIncomingHandler({
+    config: makeConfig({
+      inboundCoalesceMs: 0,
+      inboundMaxRetries: 1,
+      webhookMaxRetries: 2,
+    }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+    nowMs: () => 1_700_000_000_000,
+  });
+  await handler(makeEvent());
+  await handler.flush();
+  const afterFirst = inbox.recordFor('om_1');
+  assert.equal(afterFirst.state, 'received');
+  assert.equal(afterFirst.attempts, 1);
+  assert.equal(posts, 1);
+
+  handler.tick({ at: 1_700_000_000_100 });
+  await handler.flush();
+  const dead = inbox.recordFor('om_1');
+  assert.equal(dead.state, 'dead_letter');
+  assert.equal(dead.attempts, 2);
+  assert.equal(posts, 2);
+  assert.equal(posts, dead.attempts);
+});

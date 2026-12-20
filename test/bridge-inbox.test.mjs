@@ -554,3 +554,125 @@ test('S1-T7: startBridge sweeps on startup and on WS reconnect; stopBackgroundTi
   assert.equal(typeof bridge.stopBackgroundTimers, 'function');
   bridge.stopBackgroundTimers();
 });
+
+test('P1: sweep fails closed on unknown chat_type without a bot mention (real SDK item, allowedChatIds-only)', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const { chat_type: _unused, ...sdkItem } = listItem({
+    message_id: 'om_first_nomention',
+    chat_id: 'oc_group',
+    create_time: 1_700_000_000_500,
+    mentions: [],
+  });
+  assert.equal('chat_type' in sdkItem, false);
+  const handler = createIncomingHandler({
+    config: makeConfig({ allowedChatIds: ['oc_group'] }),
+    logger,
+    fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+    inbox,
+    sleep: async () => {},
+  });
+  const client = {
+    im: { message: { list: async () => ({ data: { has_more: false, items: [sdkItem] } }) } },
+  };
+  await runInboundSweep({
+    inbox,
+    config: makeConfig({ allowedChatIds: ['oc_group'] }),
+    client,
+    logger,
+    handler,
+    nowMs: () => 1_700_000_100_000,
+  });
+  assert.throws(() => inbox.recordFor('om_first_nomention'));
+  assert.equal(inbox.sweepCursor('oc_group'), 1_700_000_000_500);
+});
+
+test('P1: sweep still enqueues an unknown-chat_type message that carries a bot mention', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const { chat_type: _unused, ...sdkItem } = listItem({
+    message_id: 'om_first_yes',
+    chat_id: 'oc_group',
+    create_time: 1_700_000_000_600,
+  });
+  assert.equal('chat_type' in sdkItem, false);
+  const handler = createIncomingHandler({
+    config: makeConfig({ allowedChatIds: ['oc_group'] }),
+    logger,
+    fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+    inbox,
+    sleep: async () => {},
+  });
+  const client = {
+    im: { message: { list: async () => ({ data: { has_more: false, items: [sdkItem] } }) } },
+  };
+  await runInboundSweep({
+    inbox,
+    config: makeConfig({ allowedChatIds: ['oc_group'] }),
+    client,
+    logger,
+    handler,
+    nowMs: () => 1_700_000_100_000,
+  });
+  assert.equal(inbox.recordFor('om_first_yes').state, 'received');
+});
+
+test('P1: sweep explicit chat_type=p2p bypasses the mention requirement', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const item = listItem({
+    message_id: 'om_dm',
+    chat_id: 'oc_dm',
+    chat_type: 'p2p',
+    mentions: [],
+  });
+  const handler = createIncomingHandler({
+    config: makeConfig({ allowedChatIds: ['oc_dm'] }),
+    logger,
+    fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+    inbox,
+    sleep: async () => {},
+  });
+  const client = {
+    im: { message: { list: async () => ({ data: { has_more: false, items: [item] } }) } },
+  };
+  await runInboundSweep({
+    inbox,
+    config: makeConfig({ allowedChatIds: ['oc_dm'] }),
+    client,
+    logger,
+    handler,
+    nowMs: () => 1_700_000_100_000,
+  });
+  assert.equal(inbox.recordFor('om_dm').state, 'received');
+});
+
+test('P1: shared inbound gate treats unknown chat_type like group and only p2p bypasses', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const handler = createIncomingHandler({
+    config: makeConfig({ allowedChatIds: [] }),
+    logger,
+    fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+    inbox,
+    sleep: async () => {},
+  });
+  const event = (id, chatType) => ({
+    event_id: `evt_${id}`,
+    sender: { sender_type: 'user', sender_id: { open_id: 'ou_user' } },
+    message: {
+      message_id: id,
+      chat_id: 'oc_any',
+      chat_type: chatType,
+      message_type: 'text',
+      content: JSON.stringify({ text: 'hi' }),
+      mentions: [],
+    },
+  });
+  const ignored = await handler(event('om_unknown', ''));
+  assert.equal(ignored.status, 'ignored_no_mention');
+  assert.throws(() => inbox.recordFor('om_unknown'));
+  const dm = await handler(event('om_dm', 'p2p'));
+  assert.equal(dm.status, 'persisted');
+  await handler.flush();
+});

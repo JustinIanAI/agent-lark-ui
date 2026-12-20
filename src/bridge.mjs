@@ -352,7 +352,7 @@ export function createIncomingHandler({
         payload,
         format: config.webhookFormat ?? 'generic',
         timeoutMs: config.webhookTimeoutMs,
-        maxRetries: config.webhookMaxRetries,
+        maxRetries: 0,
         idempotencyKey: batchId ? `inbound:${batchId}` : undefined,
         fetchImpl,
         sleep: sleepFn,
@@ -567,7 +567,7 @@ export function createIncomingHandler({
 
     const chatType = message.chat_type ?? '';
     if (
-      chatType === 'group' &&
+      chatType !== 'p2p' &&
       config.groupRequireMention &&
       !hasBotMention(message)
     ) {

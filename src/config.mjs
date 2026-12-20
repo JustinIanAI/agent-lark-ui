@@ -512,6 +512,12 @@ export function loadConfig({
     'LARK_APP_SECRET (or FEISHU_APP_SECRET)',
   );
 
+  const rawDomain = getAny(['FEISHU_DOMAIN']).trim().toLowerCase();
+  const feishuDomain = rawDomain === '' ? 'feishu' : rawDomain;
+  if (feishuDomain !== 'feishu' && feishuDomain !== 'lark') {
+    throw new ConfigError('FEISHU_DOMAIN must be one of: feishu, lark.');
+  }
+
   let webhookUrl = '';
   if (requireWebhook) {
     webhookUrl = requireValue(['AGENT_WEBHOOK_URL'], 'AGENT_WEBHOOK_URL');
@@ -690,6 +696,7 @@ export function loadConfig({
   return Object.freeze({
     appId,
     appSecret,
+    feishuDomain,
     webhookUrl,
     webhookDisplay: webhookUrl ? redactUrl(webhookUrl) : '',
     webhookFormat,
@@ -738,6 +745,7 @@ export function loadConfig({
 export function describeConfig(config) {
   return {
     app_id: config.appId,
+    feishu_domain: config.feishuDomain ?? 'feishu',
     env_file: config.envFile ?? '(none)',
     webhook: config.webhookDisplay || '(not configured)',
     webhook_format: config.webhookFormat ?? 'generic',

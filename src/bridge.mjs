@@ -33,7 +33,7 @@ import {
   buildIncomingMessagePayload,
   forwardWebhook,
 } from './adapters/webhook.mjs';
-import { toSdkLoggerLevel } from './sdk.mjs';
+import { resolveSdkDomain, toSdkLoggerLevel } from './sdk.mjs';
 import { createInboundInbox } from './inbound-inbox.mjs';
 
 /** Service secrets that must never appear in an expansion failure reason. */
@@ -889,10 +889,11 @@ export async function startBridge({
   sdk,
   fetchImpl = globalThis.fetch,
 }) {
+  const domain = resolveSdkDomain(sdk, config);
   const client = new sdk.Client({
     appId: config.appId,
     appSecret: config.appSecret,
-    domain: sdk.Domain.Feishu,
+    domain,
     loggerLevel: toSdkLoggerLevel(sdk, config.logLevel),
   });
 
@@ -1036,15 +1037,17 @@ export async function startBridge({
     'card.action.trigger': cardActionHandler,
   });
 
+  const domainHost =
+    config.feishuDomain === 'lark' ? 'open.larksuite.com' : 'open.feishu.cn';
   const wsClient = new sdk.WSClient({
     appId: config.appId,
     appSecret: config.appSecret,
-    domain: sdk.Domain.Feishu,
+    domain,
     loggerLevel: toSdkLoggerLevel(sdk, config.logLevel),
     autoReconnect: true,
     handshakeTimeoutMs: 15_000,
     onReady: () => {
-      logger.info('Feishu/Lark WebSocket connected (open.feishu.cn)');
+      logger.info(`Feishu/Lark WebSocket connected (${domainHost})`);
     },
     onReconnecting: () => {
       logger.warn('Feishu/Lark WebSocket disconnected; reconnecting');
@@ -1060,6 +1063,7 @@ export async function startBridge({
 
   logger.info('Starting Feishu/Lark bridge', {
     app_id: config.appId,
+    feishu_domain: config.feishuDomain ?? 'feishu',
     webhook: config.webhookDisplay,
     webhook_format: config.webhookFormat ?? 'generic',
     webhook_max_retries: config.webhookMaxRetries ?? 2,

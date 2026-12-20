@@ -1070,7 +1070,12 @@ function makeRealDeliver(env, config = null, feishuClient = null) {
         try {
           const { loadSdk, createFeishuClient } = await import('./sdk.mjs');
           const sdk = await loadSdk();
-          client = createFeishuClient(sdk, { appId, appSecret, logLevel: 'none' });
+          client = createFeishuClient(sdk, {
+            appId,
+            appSecret,
+            logLevel: 'none',
+            feishuDomain: config?.feishuDomain ?? 'feishu',
+          });
         } catch (error) {
           return { ok: false, error: error?.message ?? String(error) };
         }

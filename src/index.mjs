@@ -311,6 +311,7 @@ export {
   dedupeKeysForEvent,
 } from './bridge.mjs';
 
+export { resolveSdkDomain } from './sdk.mjs';
 export { DedupeCache } from './dedupe.mjs';
 export { createLogger, LOG_LEVELS } from './logger.mjs';
 export { extractMessageText, hasBotMention, stripMentions } from './messages.mjs';

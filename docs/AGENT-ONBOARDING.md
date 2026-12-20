@@ -55,11 +55,13 @@ Set up agent-lark-ui for me.
    without --dry-run, with the secret redacted, then wait for my explicit
    confirmation before running it.
 6. Report the installed version, the dry-run result, and these v0.9.1
-   limitations: local card-click completion needs agent-lark-bridge with a
-   reachable AGENT_WEBHOOK_URL; there is no wait_for_decision MCP tool and no
-   local-only bridge mode yet; there is no FEISHU_DOMAIN override yet (the
-   SDK domain is fixed to open.feishu.cn); and FEISHU_CHAT_ID is only an
-   optional default that an explicit --chat-id always overrides.
+   limitations: default card-click completion needs agent-lark-bridge with a
+   reachable AGENT_WEBHOOK_URL, while a zero-webhook local loop runs
+   agent-lark-bridge --local-hitl (or AGENT_HITL_LOCAL_ONLY=1) and awaits the
+   click with the MCP tool wait_for_decision; FEISHU_DOMAIN defaults to feishu
+   (open.feishu.cn) and accepts lark for the international domain
+   (open.larksuite.com); and FEISHU_CHAT_ID is only an optional default that
+   an explicit --chat-id always overrides.
 
 Never echo FEISHU_APP_SECRET. Stop and ask me if anything is unclear.
 ````
@@ -122,18 +124,25 @@ Follow these steps in order:
 7. **Register MCP only if requested.** Configure `agent-lark-mcp` in the
    client with `AGENT_ENV_FILE` in the env block, following
    [`INTEGRATIONS.md`](INTEGRATIONS.md).
-8. **Explain local HITL limits if asked.** Card-click completion requires the
-   resident `agent-lark-bridge` with a reachable `AGENT_WEBHOOK_URL`; there is
-   no `wait_for_decision` MCP tool and no local-only bridge mode yet.
+8. **Explain local HITL options if asked.** Card-click completion requires the
+   resident `agent-lark-bridge`: default mode resolves clicks through a
+   reachable `AGENT_WEBHOOK_URL`, while `agent-lark-bridge --local-hitl` (or
+   `AGENT_HITL_LOCAL_ONLY=1`) commits clicks directly to the shared local
+   store without a webhook and the MCP tool `wait_for_decision` polls that
+   store locally. Set `FEISHU_DOMAIN=lark` for the international Lark domain;
+   the default `feishu` uses `open.feishu.cn`.
 9. **Report actual outcomes only.** If a command fails, show the sanitized
    error and stop.
 10. **State the `v0.9.1` limits.** The package is not yet published on the npm
     registry (`v1.0.0` is planned for registry installation); `FEISHU_CHAT_ID`
     is only an optional default that an explicit `--chat-id` overrides;
-    `FEISHU_DOMAIN` is not supported yet and the SDK domain is fixed to
-    `open.feishu.cn`; local card-click completion still needs
-    `agent-lark-bridge` with a reachable `AGENT_WEBHOOK_URL` and there is no
-    `wait_for_decision` MCP tool or local-only bridge mode yet.
+    `FEISHU_DOMAIN` defaults to `feishu` (`open.feishu.cn`) and accepts `lark`
+    for international Lark (`open.larksuite.com`); default card-click
+    completion still needs `agent-lark-bridge` with a reachable
+    `AGENT_WEBHOOK_URL`, while `agent-lark-bridge --local-hitl` (or
+    `AGENT_HITL_LOCAL_ONLY=1`) plus MCP `wait_for_decision` completes the loop
+    locally without a webhook (inbound message forwarding still requires a
+    valid `AGENT_WEBHOOK_URL`).
 
 ## Safety rules
 
@@ -157,7 +166,11 @@ Report back:
 - the dry-run JSON result;
 - the live command preview with values redacted, and the actual result only
   after explicit confirmation;
-- any `v0.9.1` limitations that apply: bridge + `AGENT_WEBHOOK_URL` for local
-  HITL callbacks, no `wait_for_decision` or local-only bridge mode, no
-  `FEISHU_DOMAIN`, `FEISHU_CHAT_ID` as only an optional default overridden by
-  an explicit `--chat-id`, and registry installation planned for `v1.0.0`.
+- any `v0.9.1` limitations that apply: default local HITL callbacks need
+  bridge + `AGENT_WEBHOOK_URL`, while `agent-lark-bridge --local-hitl` (or
+  `AGENT_HITL_LOCAL_ONLY=1`) plus MCP `wait_for_decision` closes the click
+  loop without a webhook (inbound forwarding still needs `AGENT_WEBHOOK_URL`);
+  `FEISHU_DOMAIN` defaults to `feishu` (`open.feishu.cn`) and accepts `lark`
+  (`open.larksuite.com`); `FEISHU_CHAT_ID` is only an optional default
+  overridden by an explicit `--chat-id`; and registry installation is planned
+  for `v1.0.0`.

@@ -57,7 +57,16 @@ already ships in `v0.9.1`.
 - **Durable Inbound Delivery** (`v0.9.1`): opt-in local inbox
   (`src/inbound-inbox.mjs`) with per-chat coalescing, idempotent dispatch and
   acknowledgement.
-- **MCP server**: local stdio JSON-RPC server exposing ten tools.
+- **MCP server**: local stdio JSON-RPC server exposing eleven tools,
+  including `wait_for_decision` for pure-local polling of a local decision.
+- **Local HITL loop (`--local-hitl`)**: `agent-lark-bridge --local-hitl` (or
+  `AGENT_HITL_LOCAL_ONLY=1`) commits card clicks directly to the shared local
+  `AGENT_HITL_STORE` without `AGENT_WEBHOOK_URL`; pair it with MCP
+  `wait_for_decision` for a zero-webhook click loop (inbound message forwarding
+  still needs a valid webhook).
+- **Optional `FEISHU_DOMAIN=feishu|lark`**: defaults to `feishu`
+  (`sdk.Domain.Feishu`, `open.feishu.cn`); set `lark` for international Lark
+  (`sdk.Domain.Lark`, `open.larksuite.com`).
 - **CLI**: seven bins — the unified `agent-lark-ui` dispatcher (subcommands
   `init`, `doctor`, `setup`, `send`, `reply`, `bridge`, `mcp`, `help`) and
   `agent-lark-send`, `agent-lark-reply`, `agent-lark-bridge`,
@@ -174,11 +183,19 @@ agent-lark-table --table - --dry-run --json <<'JSON'
 JSON
 ```
 
-Start the resident bridge (it requires `AGENT_WEBHOOK_URL`):
+Start the resident bridge (it requires `AGENT_WEBHOOK_URL`; add
+`--local-hitl` for a card-click loop that commits locally without a webhook):
 
 ```sh
 AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge
 ```
+
+Or, for a zero-webhook local loop, start `agent-lark-bridge --local-hitl`
+(or set `AGENT_HITL_LOCAL_ONLY=1`), send a decision card through
+`agent-lark-mcp` (`send_decision_card`), and await the click with the
+`wait_for_decision` tool; the same shared store resolves via
+`AGENT_HITL_STORE`. Set `FEISHU_DOMAIN=lark` for international Lark
+(`open.larksuite.com`); the default `feishu` uses `open.feishu.cn`.
 
 The unified CLI wraps onboarding and the existing bins:
 
@@ -242,7 +259,7 @@ remaining configuration from the environment and the resolved env file.
 
 ## MCP server
 
-`agent-lark-mcp` exposes ten local tools:
+`agent-lark-mcp` exposes eleven local tools:
 
 - `list_decision_templates`
 - `get_decision_template_schema`
@@ -254,11 +271,22 @@ remaining configuration from the environment and the resolved env file.
 - `mark_decision_failed`
 - `get_decision_status`
 - `get_decision_metrics`
+- `wait_for_decision`
 
 `send_decision_card` uses `FEISHU_CHAT_ID` (fallback `LARK_CHAT_ID`) as the
 default `chat_id` when it is omitted; an explicit `chat_id` always wins. The
 shared HITL store path resolves through `AGENT_HITL_STORE` (see the
 Configuration table).
+
+`wait_for_decision` is a pure-local, credential-free poll of that shared
+store (`request_id`, optional `store_path`, `timeout_ms` default `30000` ms up
+to `600000` ms, `poll_interval_ms` default `500` ms within `10..5000` ms). It
+never calls Feishu or a webhook and returns a terminal `resolved`, `applied`,
+`failed`, `cancelled`, `invalidated` or `expired` status immediately; on
+timeout it returns `timed_out: true` with `code: "TIMEOUT"` and the latest
+status so callers can keep the timeout short and re-call. Combined with
+`agent-lark-bridge --local-hitl` it completes the card-click loop without
+`AGENT_WEBHOOK_URL`.
 
 See [`docs/INTEGRATIONS.md`](docs/INTEGRATIONS.md) for copy-pasteable Codex
 CLI, Claude Code, Cursor and generic stdio MCP client configuration, always
@@ -309,7 +337,9 @@ your operator-owned path (see the env-file section above) and keep it at
 | `AGENT_LARK_DEFAULT_TITLE` | Fallback Card 2.0 header title for `agent-lark-reply --format card` replies that have neither `--title` nor a leading heading (default `通知`; not in `.env.example`). An invalid value falls through to `通知`. |
 | `LARK_APP_ID` / `FEISHU_APP_ID` | App ID (either name works; `cli_xxxxxxxxxxxxxxxx` placeholder). |
 | `LARK_APP_SECRET` / `FEISHU_APP_SECRET` | App Secret (placeholder `your_app_secret_here`). |
-| `AGENT_WEBHOOK_URL` | Required for the bridge; POST target for events and decisions. |
+| `AGENT_WEBHOOK_URL` | Required for the default bridge (inbound forwarding and webhook-delivered decisions); optional with `agent-lark-bridge --local-hitl` / `AGENT_HITL_LOCAL_ONLY=1`, where a valid URL still enables inbound forwarding. POST target for events and decisions. |
+| `AGENT_HITL_LOCAL_ONLY` | Bridge local-only card-callback mode: `true`/`1`/`yes`/`on` enables (same as `--local-hitl`), `false`/`0`/`no`/`off`/empty disables; invalid values fail closed. Card clicks commit directly to `AGENT_HITL_STORE`; inbound messages still need `AGENT_WEBHOOK_URL`. |
+| `FEISHU_DOMAIN` | Optional SDK domain: `feishu` (default, `sdk.Domain.Feishu`, connected log `open.feishu.cn`) or `lark` (international, `sdk.Domain.Lark`, `open.larksuite.com`); trimmed/lowercased, invalid values fail closed. |
 | `AGENT_WEBHOOK_FORMAT` | `generic` (default) or `orca-inbound`. |
 | `WEBHOOK_MAX_RETRIES` | Retries for transient webhook failures (network errors, HTTP `429`/`5xx`); integer `0..5`, default `2`. |
 | `ALLOWED_USER_IDS` | Fail-closed comma-separated operator `open_id` allowlist (`FEISHU_ALLOWED_OPEN_IDS` fallback). |
@@ -349,19 +379,26 @@ your operator-owned path (see the env-file section above) and keep it at
 - **Not on npm yet.** The package is `not yet published on the npm registry`;
   registry installation is planned for `v1.0.0`. Until then, install from the
   `v0.9.1` tag tarball or a clone.
-- **Local HITL completion needs the bridge.** Card clicks resolve back to an
-  agent only when `agent-lark-bridge` is running with a reachable
-  `AGENT_WEBHOOK_URL`. There is no local-only bridge mode yet and no
-  `wait_for_decision` MCP tool; a later Wave 2 slice adds them.
+- **Inbound delivery still needs a webhook; card clicks do not.** The default
+  `agent-lark-bridge` mode resolves card clicks through `AGENT_WEBHOOK_URL`
+  and forwards inbound messages there. For a zero-webhook card-click loop run
+  `agent-lark-bridge --local-hitl` (or set `AGENT_HITL_LOCAL_ONLY=1`): clicks
+  commit directly to the shared local store and the MCP
+  `wait_for_decision` tool polls it locally without network or credentials.
+  Without a valid `AGENT_WEBHOOK_URL`, inbound message forwarding and the
+  durable inbox are skipped (inbox files stay untouched; a startup warning is
+  logged) until a webhook is configured.
 - **`FEISHU_CHAT_ID` is only an optional default.** `FEISHU_CHAT_ID` (fallback
   `LARK_CHAT_ID`) supplies the target chat only when `--chat-id` (CLI) or
   `chat_id` (MCP tool) is omitted; an explicit `--chat-id` or `chat_id` always
   wins. Env default chat ids are never injected into any dry-run: targetless
   `send`/`reply`/`table` dry-runs need no target, but `agent-lark-image
   --dry-run` still requires an explicit `--chat-id` or `--message-id`.
-- **Feishu mainland domain only.** The SDK domain is fixed to
-  `sdk.Domain.Feishu` (`open.feishu.cn`); there is no `FEISHU_DOMAIN` override
-  yet. A later Wave 2 slice adds `FEISHU_DOMAIN`.
+- **Feishu mainland is the default domain.** `FEISHU_DOMAIN` defaults to
+  `feishu` (`sdk.Domain.Feishu`, connected log `open.feishu.cn`); set
+  `FEISHU_DOMAIN=lark` for international Lark (`sdk.Domain.Lark`,
+  `open.larksuite.com`). Any other value fails closed, and `lark` fails
+  closed if the installed SDK lacks that domain enum.
 
 ## Repository layout
 

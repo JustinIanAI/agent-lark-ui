@@ -20,8 +20,11 @@ path and credential below is a placeholder.
    chmod 600 /absolute/path/to/agent-lark-ui.env
    ```
 
-   Fill in `LARK_APP_ID`, `LARK_APP_SECRET`, `AGENT_WEBHOOK_URL` and
-   `ALLOWED_USER_IDS` (see [`QUICKSTART.md`](QUICKSTART.md)).
+   Fill in `LARK_APP_ID`, `LARK_APP_SECRET`, `AGENT_WEBHOOK_URL` (required for
+   the default bridge, optional with `agent-lark-bridge --local-hitl`) and
+   `ALLOWED_USER_IDS`; optionally set `FEISHU_DOMAIN=feishu|lark` (`feishu`
+   default → `open.feishu.cn`; `lark` → `open.larksuite.com`) (see
+   [`QUICKSTART.md`](QUICKSTART.md)).
 
 3. Set `AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` in every client
    configuration and every bridge process.
@@ -163,11 +166,13 @@ Add the same `mcpServers` entry to `~/.cursor/mcp.json`:
 `agent-lark-ui setup --client cursor --env-file /absolute/path/to/agent-lark-ui.env`
 writes the same entry into `~/.cursor/mcp.json`. Any client that accepts a
 stdio server `command`, an `args` array and an `env` map works the same way.
-The server exposes the ten MCP tools:
+The server exposes the eleven MCP tools:
 `list_decision_templates`, `get_decision_template_schema`,
 `get_ui_blocks_schema`, `send_decision_card`, `invalidate_decision_card`,
 `cancel_decision_card`, `mark_decision_applied`, `mark_decision_failed`,
-`get_decision_status`, `get_decision_metrics`.
+`get_decision_status`, `get_decision_metrics`, and `wait_for_decision`
+(pure-local credential-free polling of the shared HITL store; poll interval
+`10..5000` ms, timeout default `30000` ms up to `600000` ms).
 
 ## Install the agent skill
 
@@ -187,8 +192,22 @@ manually.
 `agent-lark-bridge` is a long-running foreground process with graceful
 SIGINT/SIGTERM shutdown. It needs an env file (`AGENT_ENV_FILE`, or
 `--env-file /absolute/path/to/agent-lark-ui.env`, or the unified env order)
-and a reachable `AGENT_WEBHOOK_URL`; card clicks resolve back to your webhook
-only while it runs. It also accepts `--version`/`-v` and `--help`/`-h`.
+and, by default, a reachable `AGENT_WEBHOOK_URL`; card clicks resolve back to
+your webhook only while it runs. It also accepts `--version`/`-v` and
+`--help`/`-h`.
+
+For a zero-webhook card-click loop, run `agent-lark-bridge --local-hitl` (or
+set `AGENT_HITL_LOCAL_ONLY=1`): no `AGENT_WEBHOOK_URL` is required, card
+clicks commit directly to the shared local `AGENT_HITL_STORE`, and the MCP
+`wait_for_decision` tool polls that store locally (no network, no
+credentials). If a valid `AGENT_WEBHOOK_URL` is also set, inbound message
+forwarding and Durable Inbound Delivery timers/sweeps keep working while card
+clicks still commit locally. Without a webhook, inbound forwarding and durable
+inbox dispatch are disabled (with one sanitized startup warning when an inbox
+directory is configured and pre-existing inbox files left untouched).
+`FEISHU_DOMAIN=feishu` (default) connects to `open.feishu.cn`; set
+`FEISHU_DOMAIN=lark` for the international Lark domain
+(`open.larksuite.com`).
 
 Use a user-level process supervisor of your choice (for example a task runner
 or supervisor that restarts the process on exit). On Linux with systemd, a
@@ -233,8 +252,14 @@ environment variables and `ExecStart` equivalent.
   parses only `--version`/`-v`, `--help`/`-h` and `--env-file`. Use
   `agent-lark-ui setup --client codex|claude|cursor` to write a known-good
   entry.
-- **Bridge exits at startup** — `AGENT_WEBHOOK_URL` is required by the
-  bridge.
+- **Bridge exits at startup** — `AGENT_WEBHOOK_URL` is required in default
+  mode. For a local-only card-callback loop without a webhook, start
+  `agent-lark-bridge --local-hitl` (or set `AGENT_HITL_LOCAL_ONLY=1`) and await
+  clicks with the MCP `wait_for_decision` tool against the shared
+  `AGENT_HITL_STORE`.
+- **Lark international app** — set `FEISHU_DOMAIN=lark` to use
+  `sdk.Domain.Lark` and `open.larksuite.com`; the default `feishu` uses
+  `open.feishu.cn`.
 - **Bridge connects but receives no messages** — publish an app version and
   subscribe to `im.message.receive_v1` over long connection, with the receive
   scopes from [`permissions/feishu-full-bridge.json`](permissions/feishu-full-bridge.json).

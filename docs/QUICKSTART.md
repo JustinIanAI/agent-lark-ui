@@ -166,17 +166,25 @@ Then fill in:
   (`cli_xxxxxxxxxxxxxxxx` placeholder).
 - `LARK_APP_SECRET` / `FEISHU_APP_SECRET` — from Credentials & Basic Info
   (`your_app_secret_here` placeholder).
-- `AGENT_WEBHOOK_URL` — required by the bridge; a reachable HTTPS endpoint.
+- `AGENT_WEBHOOK_URL` — required by the default bridge for inbound forwarding
+  and webhook-delivered card decisions; optional in local-hitl mode
+  (`agent-lark-bridge --local-hitl` / `AGENT_HITL_LOCAL_ONLY=1`), where a
+  reachable webhook URL still enables inbound forwarding. When set, use a
+  reachable HTTPS endpoint.
 - `ALLOWED_USER_IDS` — fail-closed comma-separated `open_id` allowlist
   (`ou_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx` placeholder).
-- Optional: `FEISHU_CHAT_ID` (fallback `LARK_CHAT_ID`) as the default target
-  chat id when `--chat-id` / `chat_id` is omitted (an explicit `--chat-id`
-  always wins), `ALLOWED_CHAT_IDS`, `AGENT_ENV_FILE`, and the optional Durable
-  Inbound Delivery keys `AGENT_LARK_INBOUND_INBOX_DIR`,
-  `AGENT_LARK_INBOUND_COALESCE_MS`, `AGENT_LARK_INBOUND_ACK_TIMEOUT_MS`,
-  `AGENT_LARK_INBOUND_MAX_RETRIES`, `AGENT_LARK_INBOUND_SWEEP_MS`,
-  `AGENT_LARK_INBOUND_RETENTION_MS`, `AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS`
-  and `AGENT_LARK_INBOUND_SWEEP_MAX_PAGES`.
+- Optional: `FEISHU_DOMAIN` (`feishu` default → `open.feishu.cn`; `lark` for
+  international Lark → `open.larksuite.com`; any other value fails closed),
+  `AGENT_HITL_LOCAL_ONLY` (`true`/`1`/`yes`/`on` for a local-only card-callback
+  loop, equivalent to `--local-hitl`), `FEISHU_CHAT_ID` (fallback
+  `LARK_CHAT_ID`) as the default target chat id when `--chat-id` / `chat_id`
+  is omitted (an explicit `--chat-id` always wins), `ALLOWED_CHAT_IDS`,
+  `AGENT_ENV_FILE`, and the optional Durable Inbound Delivery keys
+  `AGENT_LARK_INBOUND_INBOX_DIR`, `AGENT_LARK_INBOUND_COALESCE_MS`,
+  `AGENT_LARK_INBOUND_ACK_TIMEOUT_MS`, `AGENT_LARK_INBOUND_MAX_RETRIES`,
+  `AGENT_LARK_INBOUND_SWEEP_MS`, `AGENT_LARK_INBOUND_RETENTION_MS`,
+  `AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS` and
+  `AGENT_LARK_INBOUND_SWEEP_MAX_PAGES`.
 
 Pass the file explicitly:
 
@@ -266,13 +274,16 @@ AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge
 `agent-lark-bridge --env-file /absolute/path/to/agent-lark-ui.env` is
 equivalent; the bridge also accepts `--version`/`-v` and `--help`/`-h`.
 
-- `AGENT_WEBHOOK_URL` is required and must be reachable; the bridge exits at
-  startup without it.
+- By default `AGENT_WEBHOOK_URL` is required and must be reachable; the bridge
+  exits at startup without it. Use `--local-hitl` (or
+  `AGENT_HITL_LOCAL_ONLY=1`) for a zero-webhook card-click loop.
 - The bridge runs a single WebSocket long connection (`WSClient`) for
   `im.message.receive_v1` and `card.action.trigger`, with graceful shutdown on
   SIGINT/SIGTERM.
 - If it has not logged a connection within 10 seconds, check the app
   credentials and that the event subscription uses long connection.
+- `FEISHU_DOMAIN` selects the SDK domain: `feishu` (default, connected log
+  `open.feishu.cn`) or `lark` (international, `open.larksuite.com`).
 - **Optional Durable Inbound Delivery** (`v0.9.1`): set
   `AGENT_LARK_INBOUND_INBOX_DIR` to persist inbound events locally before
   dispatch, coalesce bursts per chat, dispatch with an `Idempotency-Key`, and
@@ -283,24 +294,57 @@ equivalent; the bridge also accepts `--version`/`-v` and `--help`/`-h`.
 - To run the bridge persistently as a user-level service, see
   [`INTEGRATIONS.md`](INTEGRATIONS.md).
 
+### Local zero-webhook loop (`--local-hitl`)
+
+Run the bridge without `AGENT_WEBHOOK_URL` to commit card clicks locally into
+the shared `AGENT_HITL_STORE`:
+
+```sh
+AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge --local-hitl
+```
+
+- `--local-hitl` (or `AGENT_HITL_LOCAL_ONLY=1`) skips the webhook requirement;
+  a valid `AGENT_WEBHOOK_URL` if also present still enables inbound message
+  forwarding and the durable inbox.
+- Card clicks keep every callback security gate and commit directly to the
+  store; the MCP tool `wait_for_decision` polls that store locally with no
+  network or credentials (`timeout_ms` default `30000`, max `600000`,
+  `poll_interval_ms` default `500`, range `10..5000`). Start with a short
+  timeout and re-call if needed.
+- Without a valid webhook, inbound `im.message.receive_v1` forwarding is
+  skipped with a sanitized warning, no tick/sweep timers are scheduled, and
+  pre-existing durable inbox files remain untouched. If
+  `AGENT_LARK_INBOUND_INBOX_DIR` is configured in that mode, startup logs one
+  sanitized warning that inbound inbox delivery is disabled until
+  `AGENT_WEBHOOK_URL` is configured.
+- `FEISHU_DOMAIN=lark` switches to the international Lark domain
+  (`open.larksuite.com`); the default is `feishu` (`open.feishu.cn`).
+
 ## Current limitations (v0.9.1)
 
 - **Not on npm yet.** The package is `not yet published on the npm registry`;
   registry installation is planned for `v1.0.0`. Until then, install from the
   `v0.9.1` tag tarball or a clone.
-- **Local HITL completion needs the bridge.** Card clicks resolve back to an
-  agent only when `agent-lark-bridge` is running with a reachable
-  `AGENT_WEBHOOK_URL`. There is no local-only bridge mode yet and no
-  `wait_for_decision` MCP tool; a later Wave 2 slice adds them.
+- **Inbound delivery still needs a webhook; card clicks do not.** The default
+  `agent-lark-bridge` mode resolves card clicks through `AGENT_WEBHOOK_URL`
+  and forwards inbound messages there. For a zero-webhook card-click loop run
+  `agent-lark-bridge --local-hitl` (or set `AGENT_HITL_LOCAL_ONLY=1`): clicks
+  commit directly to the shared local store and the MCP `wait_for_decision`
+  tool polls it locally without network or credentials. Without a valid
+  `AGENT_WEBHOOK_URL`, inbound message forwarding and the durable inbox are
+  skipped (inbox files stay untouched; a startup warning is logged) until a
+  webhook is configured.
 - **`FEISHU_CHAT_ID` is only an optional default.** `FEISHU_CHAT_ID` (fallback
   `LARK_CHAT_ID`) supplies the target chat only when `--chat-id` (CLI) or
   `chat_id` (MCP tool) is omitted; an explicit `--chat-id` or `chat_id` always
   wins. Env default chat ids are never injected into any dry-run: targetless
   `send`/`reply`/`table` dry-runs need no target, but `agent-lark-image
   --dry-run` still requires an explicit `--chat-id` or `--message-id`.
-- **Feishu mainland domain only.** The SDK domain is fixed to
-  `sdk.Domain.Feishu` (`open.feishu.cn`); there is no `FEISHU_DOMAIN` override
-  yet. A later Wave 2 slice adds `FEISHU_DOMAIN`.
+- **Feishu mainland is the default domain.** `FEISHU_DOMAIN` defaults to
+  `feishu` (`sdk.Domain.Feishu`, connected log `open.feishu.cn`); set
+  `FEISHU_DOMAIN=lark` for international Lark (`sdk.Domain.Lark`,
+  `open.larksuite.com`). Any other value fails closed, and `lark` fails
+  closed if the installed SDK lacks that domain enum.
 
 ## Troubleshooting
 
@@ -318,8 +362,17 @@ equivalent; the bridge also accepts `--version`/`-v` and `--help`/`-h`.
   pass `--env-file` to any bin, or place `.env` in the working directory
   (read after env vars; non-empty process environment values win over file
   values).
-- **Bridge exits at startup** — `AGENT_WEBHOOK_URL` is required by the
-  bridge.
+- **Bridge exits at startup** — default mode requires `AGENT_WEBHOOK_URL`.
+  For a local-only card-callback loop without a webhook, run
+  `agent-lark-bridge --local-hitl` (or set `AGENT_HITL_LOCAL_ONLY=1`); inbound
+  message forwarding stays disabled until a valid webhook is configured.
+- **No decision comes back from a card click** — run `agent-lark-bridge` with
+  either a reachable `AGENT_WEBHOOK_URL` or `--local-hitl`; with `--local-hitl`
+  have the agent call MCP `wait_for_decision` against the shared
+  `AGENT_HITL_STORE` (local polling, no network).
+- **Lark international app fails or connects to the wrong host** — set
+  `FEISHU_DOMAIN=lark` so the bridge uses `sdk.Domain.Lark` and
+  `open.larksuite.com`; omit it (or set `feishu`) for `open.feishu.cn`.
 - **Bridge connects but receives no messages** — publish a new app version,
   subscribe `im.message.receive_v1` over long connection, and grant the
   receive scopes (`im:message.p2p_msg:readonly`,

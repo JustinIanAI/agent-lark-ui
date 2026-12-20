@@ -34,6 +34,7 @@ import {
   forwardWebhook,
 } from './adapters/webhook.mjs';
 import { toSdkLoggerLevel } from './sdk.mjs';
+import { createInboundInbox } from './inbound-inbox.mjs';
 
 /** Service secrets that must never appear in an expansion failure reason. */
 function mergeForwardSecrets(config) {
@@ -70,6 +71,95 @@ export function dedupeKeysForEvent(data) {
  * @param {() => string} [params.now]
  * @param {(ms: number) => Promise<void> | void} [params.sleep] injectable webhook retry delay
  */
+function isoFromEpoch(value) {
+  if (typeof value === 'string' && value !== '') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return new Date(value).toISOString();
+  }
+  return '';
+}
+
+function recordTextForPayload(record) {
+  const base = typeof record.text === 'string' ? record.text : '';
+  if (record.enrichment !== 'failed') return base;
+  const reason =
+    typeof record.enrichment_error === 'string' && record.enrichment_error !== ''
+      ? record.enrichment_error
+      : 'unknown error';
+  const note = `[enrichment failed: ${reason}]`;
+  return base ? `${base}\n${note}` : note;
+}
+
+function buildBatchPayload(records) {
+  const ordered = [...records].sort(
+    (a, b) => a.received_at - b.received_at || String(a.message_id).localeCompare(String(b.message_id)),
+  );
+  const first = ordered[0];
+  const earliest = ordered.reduce(
+    (min, record) => (record.received_at < min ? record.received_at : min),
+    first.received_at,
+  );
+  const payload = {
+    event_type: 'im.message.receive_v1',
+    sender_open_id: first.sender_open_id ?? '',
+    chat_id: first.chat_id ?? '',
+    chat_type: first.chat_type ?? '',
+    message_id: first.message_id ?? '',
+    root_id: first.root_id ?? '',
+    parent_id: first.parent_id ?? '',
+    message_type: first.message_type ?? '',
+    text: recordTextForPayload(first),
+    received_at: isoFromEpoch(earliest),
+    messages: ordered.map((record) => ({
+      message_id: record.message_id,
+      chat_id: record.chat_id,
+      sender_open_id: record.sender_open_id,
+      message_type: record.message_type,
+      text: recordTextForPayload(record),
+      received_at: isoFromEpoch(record.received_at),
+      root_id: record.root_id,
+      attachments: record.attachments ?? [],
+      enrichment: record.enrichment,
+    })),
+  };
+  if (Array.isArray(first.attachments) && first.attachments.length > 0) {
+    payload.attachments = first.attachments;
+  }
+  return payload;
+}
+
+/**
+ * Normalize an `im.message.list` item to the WS-event shape the shared
+ * inbound gates consume (including real `mentions`).
+ */
+export function normalizeSweepListItem(item, { chatId, chatType } = {}) {
+  const content =
+    typeof item?.body?.content === 'string'
+      ? item.body.content
+      : typeof item?.content === 'string'
+        ? item.content
+        : '';
+  const senderId = item?.sender?.id ?? item?.sender?.sender_id?.open_id ?? '';
+  return {
+    event_id: `sweep:${item?.message_id ?? ''}`,
+    sender: {
+      sender_type: item?.sender?.sender_type ?? '',
+      sender_id: { open_id: senderId },
+    },
+    message: {
+      message_id: item?.message_id ?? '',
+      chat_id: item?.chat_id ?? chatId ?? '',
+      chat_type: item?.chat_type ?? chatType ?? '',
+      message_type: item?.msg_type ?? item?.message_type ?? '',
+      content,
+      mentions: Array.isArray(item?.mentions) ? item.mentions : [],
+      create_time: item?.create_time,
+      root_id: item?.root_id ?? '',
+      parent_id: item?.parent_id ?? '',
+    },
+  };
+}
+
 export function createIncomingHandler({
   config,
   logger,
@@ -81,8 +171,333 @@ export function createIncomingHandler({
   getMessage = null,
   now = () => new Date().toISOString(),
   sleep,
+  inbox = null,
+  nowMs = () => Date.now(),
 }) {
-  return async function handleFeishuEvent(data) {
+  const work = new Set();
+  const inflight = new Map();
+  const coalesceWindows = new Map();
+  const activeEnrichments = new Map();
+  const coalesceMs = Number(config?.inboundCoalesceMs ?? 0);
+  const ackTimeoutMs = Number(config?.inboundAckTimeoutMs ?? 60_000);
+  const sleepFn =
+    typeof sleep === 'function' ? sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  function track(promise) {
+    const started = Promise.resolve(promise)
+      .catch((error) => {
+        logger?.warn?.('Inbound background task failed (non-fatal)', {
+          error: error?.message ?? String(error),
+        });
+      })
+      .finally(() => {
+        work.delete(started);
+      });
+    work.add(started);
+    return started;
+  }
+
+  async function enrichRecord(record) {
+    if (!inbox) return null;
+    let live;
+    try {
+      live = inbox.recordFor(record.message_id);
+    } catch {
+      return null;
+    }
+    if (live.enrichment === 'done' || live.enrichment === 'failed') return live;
+    let claimed = false;
+    try {
+      inbox.claimEnrichment(live.message_id, { at: nowMs() });
+      claimed = true;
+      live = inbox.recordFor(live.message_id);
+      const rawMessage = {
+        message_id: live.message_id,
+        chat_id: live.chat_id,
+        chat_type: live.chat_type,
+        message_type: live.message_type,
+        content: live.raw_content,
+        mentions: live.mentions,
+        root_id: live.root_id,
+        parent_id: live.parent_id,
+      };
+      const extracted = extractMessageText(rawMessage);
+      let text = extracted.text || live.text || '';
+      const attachments = [];
+      if (extracted.messageType === 'merge_forward') {
+        const expansion = await expandMergeForward({
+          message: rawMessage,
+          getMessage:
+            typeof getMessage === 'function'
+              ? getMessage
+              : (messageId) => client.im.message.get({ path: { message_id: messageId } }),
+          maxDepth: config.mergeForwardMaxDepth ?? DEFAULT_MERGE_FORWARD_MAX_DEPTH,
+          maxMessages: config.mergeForwardMaxMessages ?? DEFAULT_MERGE_FORWARD_MAX_MESSAGES,
+          maxItemChars: config.mergeForwardMaxItemChars ?? DEFAULT_MERGE_FORWARD_MAX_ITEM_CHARS,
+          maxTotalChars: config.mergeForwardMaxTotalChars ?? DEFAULT_MERGE_FORWARD_MAX_TOTAL_CHARS,
+          timeoutMs: config.mergeForwardTimeoutMs ?? DEFAULT_MERGE_FORWARD_TIMEOUT_MS,
+          redact: (value) => scrubConfiguredSecrets(value, mergeForwardSecrets(config)),
+        });
+        text = expansion.text;
+        if (!expansion.ok) {
+          logger?.warn?.('merge_forward expansion failed; using fallback transcript', {
+            message_id: live.message_id,
+            reason: expansion.text,
+          });
+        }
+      }
+      const mediaEnabled = config.mediaEnabled !== false;
+      if (mediaEnabled && Array.isArray(extracted.images) && extracted.images.length > 0) {
+        const notes = [];
+        for (const image of extracted.images) {
+          let downloaded;
+          if (typeof downloadImage === 'function') {
+            downloaded = await downloadImage({
+              messageId: live.message_id,
+              imageKey: image.imageKey,
+            });
+          } else if (client) {
+            downloaded = await downloadMessageImage({
+              client,
+              messageId: live.message_id,
+              imageKey: image.imageKey,
+              mediaDir: config.mediaDir,
+              maxBytes: config.mediaMaxBytes,
+              ttlMs: config.mediaTtlMs,
+              maxFiles: config.mediaMaxFiles,
+              logger,
+            });
+          } else {
+            throw new Error('image downloader is not configured');
+          }
+          attachments.push(downloaded);
+          notes.push(`[image: ${downloaded.path}]`);
+        }
+        if (notes.length > 0) {
+          text = text ? `${text}\n${notes.join('\n')}` : notes.join('\n');
+        }
+      }
+      return inbox.completeEnrichment(live.message_id, {
+        text,
+        attachments,
+        at: nowMs(),
+      });
+    } catch (error) {
+      if (!claimed) return null;
+      try {
+        return inbox.failEnrichment(record.message_id, {
+          error: String(error?.message ?? error ?? 'enrichment failed'),
+          at: nowMs(),
+        });
+      } catch {
+        return null;
+      }
+    }
+  }
+
+  async function enrichWithRetries(record) {
+    for (let guard = 0; guard < 100; guard += 1) {
+      let current;
+      try {
+        current = inbox.recordFor(record.message_id);
+      } catch {
+        return null;
+      }
+      if (current.enrichment === 'done' || current.enrichment === 'failed') return current;
+      const result = await enrichRecord(record);
+      if (!result) return current;
+      if (result.enrichment === 'done' || result.enrichment === 'failed') return result;
+      if (result.enrichment !== 'pending') return result;
+    }
+    try {
+      return inbox.recordFor(record.message_id);
+    } catch {
+      return null;
+    }
+  }
+
+  function startEnrichment(record) {
+    const existing = activeEnrichments.get(record.message_id);
+    if (existing) return existing;
+    const promise = new Promise((resolve) => setImmediate(resolve))
+      .then(() => enrichWithRetries(record))
+      .catch((error) => {
+        logger?.warn?.('Inbound enrichment failed (non-fatal)', {
+          message_id: record.message_id,
+          error: error?.message ?? String(error),
+        });
+        return null;
+      })
+      .finally(() => {
+        if (activeEnrichments.get(record.message_id) === promise) {
+          activeEnrichments.delete(record.message_id);
+        }
+      });
+    activeEnrichments.set(record.message_id, promise);
+    return promise;
+  }
+
+  async function dispatchChat(chatId) {
+    if (!inbox) return;
+    inbox.reclaimExpiredLease({ at: nowMs() });
+    inbox.reclaimExpiredEnrichment({ at: nowMs() });
+    const claimed = inbox.claimBatch(chatId, { at: nowMs() });
+    if (claimed.length === 0) return;
+    const ids = claimed.map((record) => record.message_id);
+    const batchId = claimed[0].batch_id;
+    const payload = buildBatchPayload(claimed);
+    try {
+      const result = await forwardWebhook({
+        url: config.webhookUrl,
+        payload,
+        format: config.webhookFormat ?? 'generic',
+        timeoutMs: config.webhookTimeoutMs,
+        maxRetries: config.webhookMaxRetries,
+        idempotencyKey: batchId ? `inbound:${batchId}` : undefined,
+        fetchImpl,
+        sleep: sleepFn,
+        logger,
+      });
+      const status = Number(result?.status ?? 0);
+      if (status >= 200 && status < 300) {
+        inbox.markDispatched(ids, { batchId, at: nowMs() });
+        return;
+      }
+      throw new Error(`webhook status ${status}`);
+    } catch (error) {
+      const live = [];
+      for (const id of ids) {
+        try {
+          live.push(inbox.recordFor(id));
+        } catch {
+          // record vanished; nothing to release
+        }
+      }
+      const inFlight = live.filter((record) => record.state === 'in_flight');
+      const exhausted = inFlight.filter((record) => record.attempts > record.max_retries);
+      const retryable = inFlight.filter((record) => record.attempts <= record.max_retries);
+      if (retryable.length > 0) {
+        inbox.releaseClaim(
+          retryable.map((record) => record.message_id),
+          { at: nowMs(), error: String(error?.message ?? error) },
+        );
+      }
+      if (exhausted.length > 0) {
+        inbox.markDeadLetter(
+          exhausted.map((record) => record.message_id),
+          { at: nowMs(), error: String(error?.message ?? error) },
+        );
+      }
+    }
+  }
+
+  function notify(chatId) {
+    const previous = inflight.get(chatId) ?? Promise.resolve();
+    const next = previous
+      .catch(() => undefined)
+      .then(() => dispatchChat(chatId))
+      .finally(() => {
+        if (inflight.get(chatId) === next) inflight.delete(chatId);
+      });
+    inflight.set(chatId, next);
+    return next;
+  }
+
+  /**
+   * Per-chat coalescing window. All records arriving inside the window share
+   * ONE window; when the window closes the dispatcher waits for every
+   * in-window enrichment to settle and then dispatches ONE batch.
+   */
+  function ensureCoalesceWindow(chatId) {
+    const existing = coalesceWindows.get(chatId);
+    if (existing) return existing;
+    const enrichments = new Set();
+    const win = { enrichments, closed: null };
+    win.closed = Promise.resolve(sleepFn(coalesceMs)).then(async () => {
+      if (coalesceWindows.get(chatId) === win) coalesceWindows.delete(chatId);
+      await Promise.allSettled([...enrichments]);
+      return notify(chatId);
+    });
+    coalesceWindows.set(chatId, win);
+    return win;
+  }
+
+  function schedule(record) {
+    const chatId = record.chat_id;
+    const window = coalesceMs > 0 ? ensureCoalesceWindow(chatId) : null;
+    const enrichPromise = startEnrichment(record);
+    if (window) window.enrichments.add(enrichPromise);
+    const task = (async () => {
+      await enrichPromise;
+      if (window) {
+        window.enrichments.delete(enrichPromise);
+        await window.closed;
+      } else {
+        await notify(chatId);
+      }
+    })();
+    return track(task);
+  }
+
+  function scheduleNow(record) {
+    const enrichPromise = startEnrichment(record);
+    return track(enrichPromise.then(() => notify(record.chat_id)));
+  }
+
+  async function flush() {
+    for (let i = 0; i < 50; i += 1) {
+      const pending = [
+        ...work,
+        ...activeEnrichments.values(),
+        ...inflight.values(),
+        ...[...coalesceWindows.values()].map((win) => win.closed),
+      ];
+      if (pending.length === 0) return;
+      await Promise.allSettled(pending);
+    }
+  }
+
+  function tick({ at } = {}) {
+    if (!inbox) return [];
+    const nowValue = at ?? nowMs();
+    inbox.reclaimExpiredLease({ at: nowValue });
+    inbox.reclaimExpiredEnrichment({ at: nowValue });
+    for (const chatId of inbox.listChatIds()) {
+      for (const record of inbox.listByChat(chatId)) {
+        if (record.state !== 'received') continue;
+        if (record.enrichment === 'pending') {
+          scheduleNow(record);
+        } else if (record.enrichment === 'done' || record.enrichment === 'failed') {
+          track(notify(chatId));
+          break;
+        }
+      }
+    }
+    if (ackTimeoutMs > 0) {
+      const groups = new Map();
+      for (const chatId of inbox.listChatIds()) {
+        for (const record of inbox.listByChat(chatId)) {
+          if (record.state !== 'dispatched') continue;
+          const age = nowValue - (record.dispatched_at ?? 0);
+          if (age < ackTimeoutMs * 2 ** Math.max(0, record.attempts - 1)) continue;
+          if (record.attempts > record.max_retries) {
+            inbox.markDeadLetter([record.message_id], { at: nowValue, error: 'ack timeout' });
+            continue;
+          }
+          const groupKey = record.batch_id ?? `${record.chat_id}:${record.message_id}`;
+          if (!groups.has(groupKey)) groups.set(groupKey, { chatId: record.chat_id, ids: [] });
+          groups.get(groupKey).ids.push(record.message_id);
+        }
+      }
+      for (const group of groups.values()) {
+        inbox.requeueUnacked(group.ids, { at: nowValue });
+        track(notify(group.chatId));
+      }
+    }
+    return [];
+  }
+
+  async function handleFeishuEvent(data) {
     const message = data?.message;
     const sender = data?.sender;
     const senderType = sender?.sender_type ?? '';
@@ -161,6 +576,35 @@ export function createIncomingHandler({
         message_id: message.message_id,
       });
       return { status: 'ignored_no_mention' };
+    }
+
+    if (inbox) {
+      const record = inbox.enqueue({
+        message_id: message.message_id,
+        chat_id: message.chat_id ?? '',
+        chat_type: message.chat_type ?? '',
+        sender_open_id: senderOpenId,
+        message_type: extracted.messageType || message.message_type || '',
+        text: extracted.text || '',
+        root_id: message.root_id ?? '',
+        parent_id: message.parent_id ?? '',
+        raw_content: message.content ?? null,
+        mentions: Array.isArray(message.mentions) ? message.mentions : [],
+      });
+      if (config.ackEmoji && typeof ackReaction === 'function') {
+        track(
+          new Promise((resolve) => setImmediate(resolve))
+            .then(() => ackReaction({ messageId: message.message_id, emoji: config.ackEmoji }))
+            .catch((error) => {
+              logger.warn('Feishu acknowledgement reaction failed (non-fatal)', {
+                error,
+                message_id: message.message_id,
+              });
+            }),
+        );
+      }
+      schedule(record);
+      return { status: 'persisted', record };
     }
 
     if (!extracted.supported) {
@@ -320,7 +764,114 @@ export function createIncomingHandler({
       });
       return { status: 'forward_failed', payload, error };
     }
-  };
+  }
+
+  handleFeishuEvent.flush = flush;
+  handleFeishuEvent.tick = tick;
+  return handleFeishuEvent;
+}
+
+/**
+ * Watermark reconciliation sweep: per-chat cursors, shared gates, bounded paging.
+ */
+export async function runInboundSweep({
+  inbox,
+  config,
+  client,
+  logger,
+  handler,
+  nowMs = () => Date.now(),
+} = {}) {
+  if (!inbox || !client?.im?.message?.list) return { chats: 0 };
+  if (
+    config?.inboundSweepMs !== undefined &&
+    config?.inboundSweepMs !== null &&
+    !(Number(config.inboundSweepMs) > 0)
+  ) {
+    return { chats: 0 };
+  }
+  const chats = new Set();
+  if (Array.isArray(config.allowedChatIds)) {
+    for (const id of config.allowedChatIds) {
+      if (id) chats.add(id);
+    }
+  }
+  for (const id of inbox.listChatIds()) chats.add(id);
+  const maxPages = Number(config.inboundSweepMaxPages ?? 20);
+  const bootstrapMs = Number(config.inboundSweepBootstrapMs ?? 86_400_000);
+  const nowValue = nowMs();
+  let swept = 0;
+  for (const chatId of chats) {
+    const cursor = inbox.sweepCursor(chatId);
+    const startTime = cursor > 0 ? cursor : bootstrapMs > 0 ? nowValue - bootstrapMs : nowValue;
+    const chatType =
+      inbox.listByChat(chatId).find((record) => record.chat_type)?.chat_type ?? '';
+    let pageToken;
+    const seenTokens = new Set();
+    let pages = 0;
+    let newest = cursor;
+    let aborted = false;
+    while (true) {
+      if (maxPages > 0 && pages >= maxPages) break;
+      pages += 1;
+      let response;
+      try {
+        response = await client.im.message.list({
+          params: {
+            container_id_type: 'chat',
+            container_id: chatId,
+            start_time: startTime,
+            sort_type: 'ByCreateTimeAsc',
+            page_size: 50,
+            ...(pageToken ? { page_token: pageToken } : {}),
+          },
+        });
+      } catch (error) {
+        logger?.warn?.('inbound sweep page read failed; aborting chat', {
+          chat_id: chatId,
+          error,
+        });
+        aborted = true;
+        break;
+      }
+      const data = response?.data ?? response ?? {};
+      const items = Array.isArray(data.items) ? data.items : [];
+      for (const item of items) {
+        const created = Number(item.create_time ?? item.createTime ?? 0);
+        if (cursor > 0 && created && created <= cursor) continue;
+        const event = normalizeSweepListItem(item, { chatId, chatType: item.chat_type ?? chatType });
+        if (typeof handler === 'function') {
+          try {
+            await handler(event);
+          } catch (error) {
+            logger?.warn?.('inbound sweep enqueue failed; aborting chat without advancing cursor', {
+              chat_id: chatId,
+              message_id: item?.message_id,
+              error,
+            });
+            aborted = true;
+            break;
+          }
+        }
+        if (created > newest) newest = created;
+      }
+      if (aborted) break;
+      const nextToken = data.page_token ?? data.pageToken;
+      if (nextToken && seenTokens.has(nextToken)) {
+        aborted = true;
+        break;
+      }
+      if (nextToken) seenTokens.add(nextToken);
+      if (!data.has_more || !nextToken) break;
+      pageToken = nextToken;
+    }
+    if (!aborted && (newest !== cursor || cursor === 0)) {
+      const nextCursor = newest !== cursor ? newest : cursor > 0 ? cursor : startTime;
+      inbox.sweepCursor(chatId, { at: nextCursor, chatType });
+    }
+    swept += 1;
+  }
+  return { chats: swept };
 }
 
 /**
@@ -349,6 +900,21 @@ export async function startBridge({
     await addMessageReaction(client, messageId, emoji);
   };
 
+  const configuredSecrets = [config.webhookUrl, config.appSecret, config.appId].filter(
+    (value) => typeof value === 'string' && value.length > 0,
+  );
+  const inbox = config.inboundInboxDir
+    ? createInboundInbox({
+        dir: config.inboundInboxDir,
+        now: () => Date.now(),
+        scrubber: (text) => scrubConfiguredSecrets(text, configuredSecrets),
+        maxRetries: config.inboundMaxRetries ?? 5,
+        ackTimeoutMs: config.inboundAckTimeoutMs ?? 60_000,
+        coalesceMs: config.inboundCoalesceMs ?? 1_500,
+        retentionMs: config.inboundRetentionMs ?? 86_400_000,
+      })
+    : null;
+
   const handler = createIncomingHandler({
     config,
     logger,
@@ -356,6 +922,7 @@ export async function startBridge({
     fetchImpl,
     ackReaction,
     client,
+    inbox,
   });
 
   // Durable `agent_hitl_v1` state. A null path keeps tests fully in memory.
@@ -367,9 +934,6 @@ export async function startBridge({
   // Unset means null — zero new disk files are created.
   // B3: configured service secrets are scrubbed from every persisted
   // payload/error/audit event (webhook URL + app credentials).
-  const configuredSecrets = [config.webhookUrl, config.appSecret, config.appId].filter(
-    (value) => typeof value === 'string' && value.length > 0,
-  );
   const auditLog = config.auditPath
     ? createAuditLog({
         filePath: config.auditPath,
@@ -439,6 +1003,32 @@ export async function startBridge({
     auditLog,
   });
 
+  let tickTimer = null;
+  let sweepTimer = null;
+  const stopBackgroundTimers = () => {
+    if (tickTimer) {
+      clearInterval(tickTimer);
+      tickTimer = null;
+    }
+    if (sweepTimer) {
+      clearInterval(sweepTimer);
+      sweepTimer = null;
+    }
+  };
+  const runSweep = () => {
+    if (!inbox || !(Number(config.inboundSweepMs) > 0)) return;
+    runInboundSweep({
+      inbox,
+      config,
+      client,
+      logger,
+      handler,
+      nowMs: () => Date.now(),
+    }).catch((error) => {
+      logger.warn('inbound sweep failed', { error });
+    });
+  };
+
   const eventDispatcher = new sdk.EventDispatcher({
     loggerLevel: toSdkLoggerLevel(sdk, config.logLevel),
   }).register({
@@ -461,6 +1051,7 @@ export async function startBridge({
     },
     onReconnected: () => {
       logger.info('Feishu/Lark WebSocket reconnected');
+      runSweep();
     },
     onError: (error) => {
       logger.error('Feishu/Lark WebSocket error', { error });
@@ -480,5 +1071,33 @@ export async function startBridge({
 
   await wsClient.start({ eventDispatcher });
 
-  return { wsClient, client, handler, hitlStore, cardActionHandler, outboxStore, auditLog };
+  if (inbox) {
+    const ackTimeout = Number(config.inboundAckTimeoutMs ?? 60_000);
+    const tickIntervalMs = ackTimeout > 0 ? Math.max(25, Math.min(1_000, ackTimeout)) : 1_000;
+    tickTimer = setInterval(() => {
+      try {
+        handler.tick();
+      } catch (error) {
+        logger.warn('inbound dispatcher tick failed', { error });
+      }
+    }, tickIntervalMs);
+    if (typeof tickTimer.unref === 'function') tickTimer.unref();
+  }
+  if (inbox && Number(config.inboundSweepMs) > 0) {
+    runSweep();
+    sweepTimer = setInterval(runSweep, Number(config.inboundSweepMs));
+    if (typeof sweepTimer.unref === 'function') sweepTimer.unref();
+  }
+
+  return {
+    wsClient,
+    client,
+    handler,
+    hitlStore,
+    cardActionHandler,
+    outboxStore,
+    auditLog,
+    inbox,
+    stopBackgroundTimers,
+  };
 }

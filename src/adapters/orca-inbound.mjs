@@ -46,6 +46,9 @@ export function formatOrcaInboundPayload(payload, context = {}) {
     if (Array.isArray(payload.attachments) && payload.attachments.length > 0) {
       formatted.attachments = payload.attachments;
     }
+    if (Array.isArray(payload.messages)) {
+      formatted.messages = payload.messages;
+    }
     return formatted;
   }
 

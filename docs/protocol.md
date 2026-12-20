@@ -1077,7 +1077,7 @@ POSTing to `AGENT_WEBHOOK_URL`:
 | Format | Behavior |
 | --- | --- |
 | `generic` (default) | Sends the clean structured `agent_hitl_v1` JSON event as-is, both for inbound messages (`event_type: "im.message.receive_v1"`) and card decisions (`event_type: "card.action.trigger"`). |
-| `orca-inbound` | Augments card-action payloads with `sender_open_id` (mirrors `operator_open_id`), `chat_id`, `message_id`, `root_id` (same as `message_id`) and a human-readable `text` summary while keeping all structured `agent_hitl_v1` fields. Inbound messages are mapped to the flat `chat_id`/`chat_type`/`message_id`/`root_id`/`parent_id`/`sender_open_id`/`message_type`/`text`/`received_at` shape expected by pick-field automations (plus `attachments` when images were downloaded). |
+| `orca-inbound` | Augments card-action payloads with `sender_open_id` (mirrors `operator_open_id`), `chat_id`, `message_id`, `root_id` (same as `message_id`) and a human-readable `text` summary while keeping all structured `agent_hitl_v1` fields. Inbound messages are mapped to the flat `chat_id`/`chat_type`/`message_id`/`root_id`/`parent_id`/`sender_open_id`/`message_type`/`text`/`received_at` shape expected by pick-field automations (plus `attachments` when images were downloaded, and `messages[]` when the durable inbox dispatches a coalesced batch). |
 
 Inbound messages with downloaded images include
 `attachments: [{ type: "image", image_key, path, bytes, ext }]` and
@@ -1099,7 +1099,7 @@ carries the same stable `Idempotency-Key` request header:
 
 | Event | `Idempotency-Key` value |
 | --- | --- |
-| Inbound message (`im.message.receive_v1`) | `message_id` (falling back to `event_id`), e.g. `im.message.receive_v1:om_...` |
+| Inbound message (`im.message.receive_v1`) | `message_id` (falling back to `event_id`), e.g. `im.message.receive_v1:om_...`. When the durable inbox is enabled the key is the per-payload `inbound:<batch_id>` derived from the exact dispatched membership. |
 | HITL card decision (`card.action.trigger`) | strict logical decision identity `hitl:<request_id>`, e.g. `hitl:req_...` (no `event_id`; a retry click after rollback reuses the same key) |
 
 Receivers MUST deduplicate on `Idempotency-Key` to make side effects

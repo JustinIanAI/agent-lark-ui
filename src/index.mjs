@@ -429,3 +429,10 @@ export {
   getRegisteredComposerAdapter,
   getHostRegisteredComposerAdapter,
 } from './ui-composer.mjs';
+
+export {
+  createInboundInbox,
+  ackInboundMessages,
+  InboundInboxError,
+  INBOUND_MAX_RECORD_BYTES,
+} from './inbound-inbox.mjs';

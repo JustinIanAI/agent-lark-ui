@@ -682,3 +682,130 @@ test('UX-003: AGENT_MERGE_FORWARD_TIMEOUT_MS defaults to 10000 and is configurab
     (error) => error instanceof ConfigError,
   );
 });
+
+test('S1-T2: inbound keys are null when AGENT_LARK_INBOUND_INBOX_DIR is unset', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(dir, BASE_ENV);
+  const config = loadConfig({ env: {}, envFile });
+  assert.equal(config.inboundInboxDir, null);
+  assert.equal(config.inboundCoalesceMs, null);
+  assert.equal(config.inboundAckTimeoutMs, null);
+  assert.equal(config.inboundMaxRetries, null);
+  assert.equal(config.inboundSweepMs, null);
+  assert.equal(config.inboundRetentionMs, null);
+  assert.equal(config.inboundSweepBootstrapMs, null);
+  assert.equal(config.inboundSweepMaxPages, null);
+  const summary = describeConfig(config);
+  assert.equal(summary.inbound_inbox_dir, null);
+  assert.equal(summary.inbound_coalesce_ms, null);
+  assert.equal(summary.inbound_sweep_ms, null);
+  assert.equal(summary.inbound_ack_timeout_ms, null);
+  assert.equal(summary.inbound_max_retries, null);
+  assert.equal(summary.inbound_retention_ms, null);
+  assert.equal(summary.inbound_sweep_bootstrap_ms, null);
+  assert.equal(summary.inbound_sweep_max_pages, null);
+});
+
+test('S1-T2: enabling the inbox applies independent numeric defaults', (t) => {
+  const dir = tempDir(t);
+  const inboxPath = path.join(dir, 'inbound');
+  const envFile = writeEnv(dir, BASE_ENV);
+  const config = loadConfig({
+    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxPath },
+    envFile,
+  });
+  assert.equal(config.inboundInboxDir, path.resolve(inboxPath));
+  assert.equal(config.inboundCoalesceMs, 1500);
+  assert.equal(config.inboundAckTimeoutMs, 60_000);
+  assert.equal(config.inboundMaxRetries, 5);
+  assert.equal(config.inboundSweepMs, 60_000);
+  assert.equal(config.inboundRetentionMs, 86_400_000);
+  assert.equal(config.inboundSweepBootstrapMs, 86_400_000);
+  assert.equal(config.inboundSweepMaxPages, 20);
+});
+
+test('S1-T2: per-key 0 disables only that mechanism when the inbox is on', (t) => {
+  const dir = tempDir(t);
+  const inboxPath = path.join(dir, 'inbound');
+  const envFile = writeEnv(dir, BASE_ENV);
+  const config = loadConfig({
+    env: {
+      AGENT_LARK_INBOUND_INBOX_DIR: inboxPath,
+      AGENT_LARK_INBOUND_COALESCE_MS: '0',
+      AGENT_LARK_INBOUND_ACK_TIMEOUT_MS: '0',
+      AGENT_LARK_INBOUND_MAX_RETRIES: '0',
+      AGENT_LARK_INBOUND_SWEEP_MS: '0',
+      AGENT_LARK_INBOUND_RETENTION_MS: '0',
+      AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS: '0',
+      AGENT_LARK_INBOUND_SWEEP_MAX_PAGES: '0',
+    },
+    envFile,
+  });
+  assert.equal(config.inboundInboxDir, path.resolve(inboxPath));
+  assert.equal(config.inboundCoalesceMs, 0);
+  assert.equal(config.inboundAckTimeoutMs, 0);
+  assert.equal(config.inboundMaxRetries, 0);
+  assert.equal(config.inboundSweepMs, 0);
+  assert.equal(config.inboundRetentionMs, 0);
+  assert.equal(config.inboundSweepBootstrapMs, 0);
+  assert.equal(config.inboundSweepMaxPages, 0);
+});
+
+test('S1-T2: sweep bootstrap and max-pages boundaries', (t) => {
+  const dir = tempDir(t);
+  const inboxPath = path.join(dir, 'inbound');
+  const envFile = writeEnv(dir, BASE_ENV);
+  const custom = loadConfig({
+    env: {
+      AGENT_LARK_INBOUND_INBOX_DIR: inboxPath,
+      AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS: '3600000',
+      AGENT_LARK_INBOUND_SWEEP_MAX_PAGES: '3',
+    },
+    envFile,
+  });
+  assert.equal(custom.inboundSweepBootstrapMs, 3_600_000);
+  assert.equal(custom.inboundSweepMaxPages, 3);
+
+  for (const [key, value] of [
+    ['AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS', 'fast'],
+    ['AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS', '-1'],
+    ['AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS', ' 1000 '],
+    ['AGENT_LARK_INBOUND_SWEEP_MAX_PAGES', 'nope'],
+    ['AGENT_LARK_INBOUND_SWEEP_MAX_PAGES', '-2'],
+    ['AGENT_LARK_INBOUND_COALESCE_MS', ' 1500 '],
+  ]) {
+    assert.throws(
+      () =>
+        loadConfig({
+          env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxPath, [key]: value },
+          envFile,
+        }),
+      (error) => error instanceof ConfigError,
+      `${key}=${JSON.stringify(value)}`,
+    );
+  }
+});
+
+test('S1-T2: describeConfig exposes eight inbound keys and no secret', (t) => {
+  const dir = tempDir(t);
+  const inboxPath = path.join(dir, 'inbound');
+  const envFile = writeEnv(dir, BASE_ENV);
+  const summary = JSON.stringify(
+    describeConfig(
+      loadConfig({
+        env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxPath },
+        envFile,
+      }),
+    ),
+  );
+  assert.match(summary, /"inbound_inbox_dir"/);
+  assert.match(summary, /"inbound_coalesce_ms":1500/);
+  assert.match(summary, /"inbound_ack_timeout_ms":60000/);
+  assert.match(summary, /"inbound_max_retries":5/);
+  assert.match(summary, /"inbound_sweep_ms":60000/);
+  assert.match(summary, /"inbound_retention_ms":86400000/);
+  assert.match(summary, /"inbound_sweep_bootstrap_ms":86400000/);
+  assert.match(summary, /"inbound_sweep_max_pages":20/);
+  assert.equal(summary.includes('super-secret-value'), false);
+  assert.equal(summary.includes('very-secret-token'), false);
+});

@@ -469,7 +469,10 @@ printf 'deploy finished' | agent-lark-reply --chat-id oc_example_chat_001 --text
 ```
 
 Options: `--message-id <om_...>` or `--chat-id <oc_...>` (optional with
-`--dry-run`), `--text` or `--text-file <path|->`, `--format <text|card>`,
+`--dry-run`), `--ack-message-id <om_...>` (acks a persisted inbound record
+without sending; requires `AGENT_LARK_INBOUND_INBOX_DIR`; exclusive with
+`--message-id` / `--chat-id` / `--text` / `--text-file` / `--dry-run`),
+`--text` or `--text-file <path|->`, `--format <text|card>`,
 `--title <string>`, `--template <color>`, `--no-header`, `--strict`,
 `--env-file`, `--no-reaction`, `--done-emoji <type|none>`, `--dry-run`,
 `--json`, `--help`. Oversized text is chunked safely on line boundaries; a
@@ -788,6 +791,14 @@ Set `AGENT_WEBHOOK_FORMAT`:
 | `AGENT_MERGE_FORWARD_MAX_ITEM_CHARS` | Per-message char cap (default `2000`). |
 | `AGENT_MERGE_FORWARD_MAX_TOTAL_CHARS` | Whole transcript char cap — the final delivered string, footer included, never exceeds it (default `12000`). |
 | `AGENT_MERGE_FORWARD_TIMEOUT_MS` | Total deadline shared by all expansion API calls (default `10000`). |
+| `AGENT_LARK_INBOUND_INBOX_DIR` | Opt-in durable inbound inbox directory. Unset keeps today's direct-forward path. |
+| `AGENT_LARK_INBOUND_COALESCE_MS` | Same-chat burst window in ms (default `1500` when the inbox is on; `0` disables coalescing). |
+| `AGENT_LARK_INBOUND_ACK_TIMEOUT_MS` | End-to-end ACK timeout in ms (default `60000`; `0` disables retry). |
+| `AGENT_LARK_INBOUND_MAX_RETRIES` | Additional dispatch attempts after the first (default `5`; `0` = one attempt). |
+| `AGENT_LARK_INBOUND_SWEEP_MS` | Watermark sweep interval in ms (default `60000`; `0` disables `im.message.list`). |
+| `AGENT_LARK_INBOUND_RETENTION_MS` | Acked-record GC window in ms (default `86400000`; `0` retains everything). |
+| `AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS` | First-cursor look-back in ms (default `86400000`; `0` = newer-than-start only). |
+| `AGENT_LARK_INBOUND_SWEEP_MAX_PAGES` | Max `im.message.list` pages per chat per sweep (default `20`; `0` = unbounded). |
 | `AGENT_ENV_FILE` | Explicit env file path (legacy `FEISHU_BRIDGE_ENV_FILE` / `FEISHU_ENV_FILE` accepted). |
 | `LOG_LEVEL` | `debug` \| `info` \| `warn` \| `error` \| `silent`. |
 

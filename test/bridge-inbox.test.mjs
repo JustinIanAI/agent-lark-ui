@@ -1,0 +1,556 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  createIncomingHandler,
+  normalizeSweepListItem,
+  runInboundSweep,
+  startBridge,
+} from '../src/bridge.mjs';
+import { createInboundInbox } from '../src/inbound-inbox.mjs';
+import { createLogger } from '../src/logger.mjs';
+
+function tempDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-sweep-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function makeInbox(t) {
+  return createInboundInbox({
+    dir: tempDir(t),
+    now: () => 1_700_000_000_000,
+    scrubber: (text) => text,
+  });
+}
+
+function captureLogger() {
+  const lines = [];
+  const logger = createLogger({
+    level: 'debug',
+    now: () => '2026-01-01T00:00:00.000Z',
+    sink: { debug: (l) => lines.push(l), info: (l) => lines.push(l), warn: (l) => lines.push(l), error: (l) => lines.push(l) },
+  });
+  return { lines, logger };
+}
+
+function makeConfig(overrides = {}) {
+  return {
+    appId: 'cli_test',
+    appSecret: 'app-secret-value',
+    webhookUrl: 'https://agent.example.com/hook',
+    webhookDisplay: 'https://agent.example.com/...',
+    webhookFormat: 'generic',
+    webhookTimeoutMs: 15_000,
+    allowedOpenIds: ['ou_user'],
+    allowedChatIds: ['oc_1'],
+    groupRequireMention: true,
+    ackEmoji: '',
+    logLevel: 'debug',
+    inboundCoalesceMs: 0,
+    inboundSweepMs: 60_000,
+    inboundSweepBootstrapMs: 86_400_000,
+    inboundSweepMaxPages: 20,
+    ...overrides,
+  };
+}
+
+function listItem(overrides = {}) {
+  return {
+    message_id: 'om_sweep_1',
+    chat_id: 'oc_1',
+    msg_type: 'text',
+    create_time: 1_700_000_000_100,
+    sender: { id: 'ou_user', sender_type: 'user' },
+    body: { content: JSON.stringify({ text: 'swept hello' }) },
+    mentions: [{ key: '@_bot', id: 'ou_bot', id_type: 'open_id', name: 'bot' }],
+    chat_type: 'group',
+    ...overrides,
+  };
+}
+
+test('S1-T7: normalizeSweepListItem maps list fields including real mentions', () => {
+  const event = normalizeSweepListItem(listItem(), { chatId: 'oc_1', chatType: 'group' });
+  assert.equal(event.sender.sender_type, 'user');
+  assert.equal(event.sender.sender_id.open_id, 'ou_user');
+  assert.equal(event.message.message_id, 'om_sweep_1');
+  assert.equal(event.message.chat_id, 'oc_1');
+  assert.equal(event.message.message_type, 'text');
+  assert.equal(event.message.mentions.length, 1);
+});
+
+test('S1-T7: a newer list message is enqueued and the per-chat cursor advances', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const handler = createIncomingHandler({
+    config: makeConfig(),
+    logger,
+    fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+    inbox,
+    sleep: async () => {},
+  });
+  const client = {
+    im: {
+      message: {
+        list: async () => ({ data: { has_more: false, items: [listItem()] } }),
+      },
+    },
+  };
+  await runInboundSweep({
+    inbox,
+    config: makeConfig(),
+    client,
+    logger,
+    handler,
+    nowMs: () => 1_700_000_100_000,
+  });
+  assert.equal(inbox.recordFor('om_sweep_1').state, 'received');
+  assert.equal(inbox.sweepCursor('oc_1'), 1_700_000_000_100);
+});
+
+test('S1-T7: first-cursor bootstrap uses now − inboundSweepBootstrapMs', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const params = [];
+  const client = {
+    im: {
+      message: {
+        list: async ({ params: p }) => {
+          params.push(p);
+          return { data: { has_more: false, items: [] } };
+        },
+      },
+    },
+  };
+  const nowMs = 2_000_000_000_000;
+  await runInboundSweep({
+    inbox,
+    config: makeConfig({ inboundSweepBootstrapMs: 86_400_000 }),
+    client,
+    logger,
+    handler: async () => ({ status: 'ignored' }),
+    nowMs: () => nowMs,
+  });
+  assert.equal(params[0].start_time, nowMs - 86_400_000);
+});
+
+test('S1-T7: a chat in neither discovery source is never swept', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  let calls = 0;
+  const client = {
+    im: {
+      message: {
+        list: async () => {
+          calls += 1;
+          return { data: { has_more: false, items: [] } };
+        },
+      },
+    },
+  };
+  await runInboundSweep({
+    inbox,
+    config: makeConfig({ allowedChatIds: [] }),
+    client,
+    logger,
+    handler: async () => ({}),
+    nowMs: () => 1,
+  });
+  assert.equal(calls, 0);
+});
+
+test('S1-T7: GROUP with bot-mention mentions is enqueued; without is dropped', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const handler = createIncomingHandler({
+    config: makeConfig({ allowedChatIds: [] }),
+    logger,
+    fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+    inbox,
+    sleep: async () => {},
+  });
+  const mentioned = listItem({ message_id: 'om_yes', chat_type: 'group' });
+  const bare = listItem({
+    message_id: 'om_no',
+    mentions: [],
+    chat_type: 'group',
+    create_time: 1_700_000_000_200,
+  });
+  const client = {
+    im: {
+      message: {
+        list: async () => ({ data: { has_more: false, items: [mentioned, bare] } }),
+      },
+    },
+  };
+  inbox.enqueue({
+    message_id: 'om_seed',
+    chat_id: 'oc_1',
+    chat_type: 'group',
+    sender_open_id: 'ou_user',
+    message_type: 'text',
+    text: 'seed',
+  });
+  await runInboundSweep({
+    inbox,
+    config: makeConfig({ allowedChatIds: [] }),
+    client,
+    logger,
+    handler,
+    nowMs: () => 1_700_000_100_000,
+  });
+  assert.equal(inbox.recordFor('om_yes').message_id, 'om_yes');
+  assert.throws(() => inbox.recordFor('om_no'));
+});
+
+test('S1-T7: bounded paging, repeated page_token abort, page failure abort', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const tokens = [];
+  const clientPages = {
+    im: {
+      message: {
+        list: async ({ params }) => {
+          tokens.push(params.page_token ?? 'first');
+          return {
+            data: {
+              has_more: true,
+              page_token: 'tok',
+              items: [listItem({ message_id: `om_${tokens.length}`, create_time: 1_700_000_000_000 + tokens.length })],
+            },
+          };
+        },
+      },
+    },
+  };
+  await runInboundSweep({
+    inbox,
+    config: makeConfig({ inboundSweepMaxPages: 2, allowedChatIds: ['oc_1'] }),
+    client: clientPages,
+    logger,
+    handler: async () => ({ status: 'persisted' }),
+    nowMs: () => 1_700_000_100_000,
+  });
+  assert.ok(tokens.length <= 2);
+
+  const clientRepeat = {
+    im: {
+      message: {
+        list: async () => ({
+          data: { has_more: true, page_token: 'same', items: [listItem()] },
+        }),
+      },
+    },
+  };
+  const inbox2 = makeInbox(t);
+  await runInboundSweep({
+    inbox: inbox2,
+    config: makeConfig({ allowedChatIds: ['oc_1'] }),
+    client: clientRepeat,
+    logger,
+    handler: async () => ({ status: 'persisted' }),
+    nowMs: () => 1_700_000_100_000,
+  });
+  assert.equal(inbox2.sweepCursor('oc_1'), 0);
+
+  const clientFail = {
+    im: {
+      message: {
+        list: async () => {
+          throw new Error('list down');
+        },
+      },
+    },
+  };
+  const inbox3 = makeInbox(t);
+  await runInboundSweep({
+    inbox: inbox3,
+    config: makeConfig({ allowedChatIds: ['oc_1'] }),
+    client: clientFail,
+    logger,
+    handler: async () => ({ status: 'persisted' }),
+    nowMs: () => 1,
+  });
+  assert.equal(inbox3.sweepCursor('oc_1'), 0);
+});
+
+test('S1-T7: shared gates drop bot senders, empty allowlist, sender/chat mismatches', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const handler = createIncomingHandler({
+    config: makeConfig({ allowedOpenIds: ['ou_user'], allowedChatIds: ['oc_1'] }),
+    logger,
+    fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+    inbox,
+    sleep: async () => {},
+  });
+  const items = [
+    listItem({ message_id: 'om_bot', sender: { id: 'ou_bot', sender_type: 'app' } }),
+    listItem({ message_id: 'om_stranger', sender: { id: 'ou_other', sender_type: 'user' } }),
+    listItem({ message_id: 'om_otherchat', chat_id: 'oc_other' }),
+  ];
+  const client = {
+    im: { message: { list: async () => ({ data: { has_more: false, items } }) } },
+  };
+  await runInboundSweep({
+    inbox,
+    config: makeConfig(),
+    client,
+    logger,
+    handler,
+    nowMs: () => 1_700_000_100_000,
+  });
+  for (const id of ['om_bot', 'om_stranger', 'om_otherchat']) {
+    assert.throws(() => inbox.recordFor(id));
+  }
+});
+
+test('S1-T7: sweepMs = 0 means zero im.message.list calls from startBridge', async () => {
+  const { logger } = captureLogger();
+  let listCalls = 0;
+  class FakeClient {
+    constructor() {
+      this.im = {
+        message: {
+          list: async () => {
+            listCalls += 1;
+            return { data: { has_more: false, items: [] } };
+          },
+          patch: async () => ({ code: 0 }),
+        },
+      };
+    }
+  }
+  class FakeEventDispatcher {
+    register() { return this; }
+  }
+  class FakeWSClient {
+    async start() {}
+  }
+  await startBridge({
+    config: makeConfig({ inboundInboxDir: null, inboundSweepMs: 0 }),
+    logger,
+    sdk: {
+      Client: FakeClient,
+      WSClient: FakeWSClient,
+      EventDispatcher: FakeEventDispatcher,
+      Domain: { Feishu: 'feishu' },
+      LoggerLevel: { debug: 0, info: 1, warn: 2, error: 3 },
+    },
+    fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+  });
+  assert.equal(listCalls, 0);
+});
+
+test('S1-T7: has_more paging reads the next page', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const pages = [];
+  const client = {
+    im: {
+      message: {
+        list: async ({ params }) => {
+          pages.push(params.page_token ?? null);
+          if (!params.page_token) {
+            return {
+              data: {
+                has_more: true,
+                page_token: 'p2',
+                items: [listItem({ message_id: 'om_p1', create_time: 100 })],
+              },
+            };
+          }
+          return {
+            data: {
+              has_more: false,
+              items: [listItem({ message_id: 'om_p2', create_time: 200 })],
+            },
+          };
+        },
+      },
+    },
+  };
+  const handler = createIncomingHandler({
+    config: makeConfig({ allowedChatIds: ['oc_1'] }),
+    logger,
+    fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+    inbox,
+    sleep: async () => {},
+  });
+  await runInboundSweep({
+    inbox,
+    config: makeConfig({ allowedChatIds: ['oc_1'] }),
+    client,
+    logger,
+    handler,
+    nowMs: () => 1_700_000_100_000,
+  });
+  assert.deepEqual(pages, [null, 'p2']);
+  assert.equal(inbox.recordFor('om_p1').message_id, 'om_p1');
+  assert.equal(inbox.recordFor('om_p2').message_id, 'om_p2');
+});
+
+test('S1-T7: empty allowedOpenIds rejects every sweep item fail-closed', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const handler = createIncomingHandler({
+    config: makeConfig({ allowedOpenIds: [], allowedChatIds: ['oc_1'] }),
+    logger,
+    fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+    inbox,
+    sleep: async () => {},
+  });
+  const client = {
+    im: { message: { list: async () => ({ data: { has_more: false, items: [listItem()] } }) } },
+  };
+  await runInboundSweep({
+    inbox,
+    config: makeConfig({ allowedOpenIds: [] }),
+    client,
+    logger,
+    handler,
+    nowMs: () => 1_700_000_100_000,
+  });
+  assert.throws(() => inbox.recordFor('om_sweep_1'));
+});
+
+test('S1-T7: sweep dedups message_id already in the inbox (one revision)', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  inbox.enqueue({
+    message_id: 'om_sweep_1',
+    chat_id: 'oc_1',
+    chat_type: 'group',
+    sender_open_id: 'ou_user',
+    message_type: 'text',
+    text: 'seed',
+  });
+  const before = fs.readdirSync(inbox.dir).filter((name) => name.endsWith('.json'));
+  const handler = createIncomingHandler({
+    config: makeConfig(),
+    logger,
+    fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+    inbox,
+    sleep: async () => {},
+  });
+  const client = {
+    im: { message: { list: async () => ({ data: { has_more: false, items: [listItem()] } }) } },
+  };
+  await runInboundSweep({
+    inbox,
+    config: makeConfig(),
+    client,
+    logger,
+    handler,
+    nowMs: () => 1_700_000_100_000,
+  });
+  const after = fs.readdirSync(inbox.dir).filter((name) => name.endsWith('.json'));
+  assert.deepEqual(after.sort(), before.sort());
+});
+
+test('S1-T7: bootstrapMs = 0 sweeps only messages newer than start', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const params = [];
+  const client = {
+    im: {
+      message: {
+        list: async ({ params: p }) => {
+          params.push(p);
+          return { data: { has_more: false, items: [] } };
+        },
+      },
+    },
+  };
+  const nowMs = 2_000_000_000_000;
+  await runInboundSweep({
+    inbox,
+    config: makeConfig({ inboundSweepBootstrapMs: 0 }),
+    client,
+    logger,
+    handler: async () => ({}),
+    nowMs: () => nowMs,
+  });
+  assert.equal(params[0].start_time, nowMs);
+  assert.equal(inbox.sweepCursor('oc_1'), nowMs);
+});
+
+test('S1-T7: a throwing handler aborts the chat without advancing its cursor', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const client = {
+    im: { message: { list: async () => ({ data: { has_more: false, items: [listItem()] } }) } },
+  };
+  await runInboundSweep({
+    inbox,
+    config: makeConfig(),
+    client,
+    logger,
+    handler: async () => {
+      throw new Error('enqueue failed');
+    },
+    nowMs: () => 1_700_000_100_000,
+  });
+  assert.equal(inbox.sweepCursor('oc_1'), 0);
+});
+
+test('S1-T7: startBridge sweeps on startup and on WS reconnect; stopBackgroundTimers clears timers', async (t) => {
+  const dir = tempDir(t);
+  const { logger } = captureLogger();
+  let listCalls = 0;
+  const instances = {};
+  class FakeClient {
+    constructor() {
+      this.im = {
+        message: {
+          list: async () => {
+            listCalls += 1;
+            return { data: { has_more: false, items: [] } };
+          },
+          patch: async () => ({ code: 0 }),
+          get: async () => ({ code: 0, data: { items: [] } }),
+        },
+        messageReaction: { create: async () => ({ code: 0 }), delete: async () => ({ code: 0 }), list: async () => ({ code: 0, data: { items: [] } }) },
+      };
+    }
+  }
+  class FakeEventDispatcher {
+    register() { return this; }
+  }
+  class FakeWSClient {
+    constructor(options) {
+      this.options = options;
+      instances.ws = this;
+    }
+    async start() {}
+    close() {}
+  }
+  const bridge = await startBridge({
+    config: makeConfig({
+      inboundInboxDir: dir,
+      inboundSweepMs: 60_000,
+      inboundCoalesceMs: 0,
+      allowedChatIds: ['oc_1'],
+    }),
+    logger,
+    sdk: {
+      Client: FakeClient,
+      WSClient: FakeWSClient,
+      EventDispatcher: FakeEventDispatcher,
+      Domain: { Feishu: 'feishu' },
+      LoggerLevel: { debug: 0, info: 1, warn: 2, error: 3 },
+    },
+    fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(listCalls >= 1, 'startup sweep ran');
+  const afterStartup = listCalls;
+  instances.ws.options.onReconnected();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(listCalls > afterStartup, 'reconnect sweep ran');
+  assert.equal(typeof bridge.stopBackgroundTimers, 'function');
+  bridge.stopBackgroundTimers();
+});

@@ -26,6 +26,13 @@ import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
 import { createOutboxStore } from '../src/outbox-store.mjs';
 import { runBridgeCli } from '../src/bridge-cli.mjs';
 import { handleMcpCli } from '../src/mcp-cli.mjs';
+
+// Keep parallel timing-sensitive existing suites ahead of this file's CPU work.
+try {
+  os.setPriority(0, 19);
+} catch {
+  // Best-effort on platforms without process priority support.
+}
 import { MCP_TOOLS, createMcpServer } from '../src/mcp-server.mjs';
 
 function tmpDir(t, prefix = 'agent-lark-cli-precedence-') {

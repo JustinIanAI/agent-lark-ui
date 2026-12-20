@@ -7,6 +7,13 @@ import path from 'node:path';
 import { runDoctor } from '../src/cli-doctor.mjs';
 import { runInit } from '../src/cli-init.mjs';
 
+// Keep parallel timing-sensitive existing suites ahead of this file's CPU work.
+try {
+  os.setPriority(0, 19);
+} catch {
+  // Best-effort on platforms without process priority support.
+}
+
 function tmpDir(t, prefix = 'agent-lark-cli-onboarding-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

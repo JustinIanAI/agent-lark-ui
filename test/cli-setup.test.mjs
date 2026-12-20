@@ -6,6 +6,13 @@ import path from 'node:path';
 
 import { runSetup } from '../src/cli-setup.mjs';
 
+// Keep parallel timing-sensitive existing suites ahead of this file's CPU work.
+try {
+  os.setPriority(0, 19);
+} catch {
+  // Best-effort on platforms without process priority support.
+}
+
 function tmpDir(t, prefix = 'agent-lark-cli-setup-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

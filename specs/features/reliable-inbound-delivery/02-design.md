@@ -4,8 +4,8 @@
 - **Base**: `4f8a74bf39a3f0a5b0ebd9f9fcb0002c4b7755fc` (`v0.9.0`)
 - **Slices**: Slice 1 only (durable inbox + batching + single-flight + E2E
   ACK + sweep + composer P2 cleanup)
-- **Revision**: Round 3 review closure (Codex REQUEST_CHANGES — 0 P0 + 3 P1 +
-  2 P2, all closed inside the capsule; see `05-evidence.md` §0)
+- **Revision**: Round 4 review closure (Codex REQUEST_CHANGES — 1 P0 + 1 P1 +
+  1 P2, all closed inside the capsule; see `05-evidence.md` §0)
 
 ## 1. Architecture overview
 
@@ -117,12 +117,21 @@ markDispatched(messageIds, {batchId, at})   in_flight → dispatched
 releaseClaim(messageIds, {at})    in_flight → received (non-2xx / crash)
 reclaimExpiredLease({at})  in_flight → received (lease expired)
 requeueUnacked(messageIds, {at})  dispatched → received (ACK timeout;
-                            SAME batch_id; the group lock is kept)
+                            re-derives the batch_id of its EXACT remaining
+                            unacked membership — a full-batch retry keeps
+                            the same key; a partially-ACKed batch derives a
+                            fresh one, P0-1; the group lock is kept)
 ack(messageIds, {at})       dispatched → acked (CAS); idempotent on acked
 markDeadLetter(messageIds, {error, at})    terminal dead_letter
 claimEnrichment(messageId, {at})  enrichment pending → claimed (lease)
 completeEnrichment(messageId, {text, attachments, at})  claimed → done
-failEnrichment(messageId, {error, at})  claimed → failed
+failEnrichment(messageId, {error, at})  claimed → pending while
+                            enrichment_attempts < max_retries (transient,
+                            re-queued for retry); claimed → failed when
+                            enrichment_attempts >= max_retries (terminal)
+listByChat(chatId)          PURE read: the chat's records, newest first
+                            (never writes; the dispatcher's enumeration
+                            surface for pending enrichment + chat records)
 sweepCursor(chatId, {at})  read/write the per-chat watermark cursor
 gc({at})                    retention GC + orphan .tmp-* reclamation
 status()                    { received, in_flight, dispatched, acked,
@@ -137,6 +146,10 @@ status()                    { received, in_flight, dispatched, acked,
   the crash window between claim and POST leaves the record `in_flight`
   (recoverable via lease expiry), never a false "sent".
 - Pure reads (`listByChat`, `status`, `sweepCursor` read) never write.
+  `listByChat(chatId)` is the dispatcher's enumeration surface: it lists a
+  chat's records (newest first) without any write, so the dispatcher can
+  enumerate pending enrichment and chat records through the locked API
+  surface rather than an undeclared read.
 
 ### 2.2 `src/config.mjs` (Slice 1) — the env contract (ADR-RID-001/005)
 
@@ -191,10 +204,15 @@ then:
 2. return { status: 'persisted', record } immediately   (<50ms fast ACK,
    NO network call inside the handler)
 3. background enrichment task (per record, retryable, P1-2):
-     claimEnrichment → claimed (enrichment lease; crash → re-claim on tick)
+     claimEnrichment → claimed (enrichment lease; crash → re-claim on tick;
+       enrichment_attempts incremented)
      merge_forward expansion / image download — rebuilt from raw_content
      completeEnrichment → 'done' + text + attachments
-     → on exhaustion: failEnrichment → 'failed' + enrichment_error
+     → transient failure (enrichment_attempts < max_retries):
+       failEnrichment → 'pending' + enrichment_error (re-queued for retry,
+       re-claimed on the next tick — never dispatched early)
+     → terminal failure (enrichment_attempts >= max_retries):
+       failEnrichment → 'failed' + enrichment_error
        (record STILL dispatches with the raw text + failure note)
 4. [coalescing] if inboundCoalesceMs > 0: await the per-chat window
 5. dispatcher (single-flight per chat_id):
@@ -206,10 +224,12 @@ then:
      - 2xx → markDispatched → 'dispatched' (NOT acked)
      - non-2xx → releaseClaim → 'received' (attempts++)
      - lease expiry → reclaimExpiredLease → 'received'
-     - ack timeout → requeueUnacked → 'received' (SAME batch_id,
-       attempts++; bound exceeded → dead_letter)
-     - a batch still 'dispatched' past ackTimeoutMs retries with the same
-       batch_id / Idempotency-Key, capped backoff, then dead_letter
+     - ack timeout → requeueUnacked → 'received' (the re-queued subset
+       re-derives ITS OWN batch_id from its EXACT membership — a full-batch
+       retry keeps the same key; a partially-ACKed batch derives a fresh
+       one, P0-1), attempts++; bound exceeded → dead_letter
+     - a batch still 'dispatched' past ackTimeoutMs retries under the key
+       of its exact remaining membership, capped backoff, then dead_letter
 ```
 
 - The handler NEVER makes a network call before persisting (P1-2):
@@ -218,7 +238,8 @@ then:
 - The dispatcher only dispatches records whose `enrichment` is `done` or
   `failed` — a `pending`/`claimed` record waits for its enrichment slot;
   crash recovery re-claims claimed enrichments (lease expiry) on the next
-  dispatcher tick.
+  dispatcher tick; a transiently-failed `pending` enrichment is re-claimed
+  by the background enrichment task on the next tick.
 - **Batch payload (both adapters)**: top-level keeps
   `sender_open_id` / `chat_id` / `message_id` (first message) / `root_id` /
   `message_type` / `text` (first message) / `received_at` (earliest), plus
@@ -236,9 +257,12 @@ then:
   chat chains behind it. Per-chat, not global — chat B is never
   head-of-line blocked by chat A's slow webhook.
 - `batch_id = sha256Hex(canonicalJSON([chat_id, ...sorted message_ids]))`
-  — derived, never caller-supplied, so a retry re-derives the SAME identity
-  and the webhook carries the SAME stable `Idempotency-Key`
-  (`inbound:<batch_id>`) on every attempt.
+  — derived from the EXACT dispatched members, never caller-supplied, so
+  the webhook carries a STABLE `Idempotency-Key` (`inbound:<batch_id>`) for
+  that one payload on every attempt (P0-1: a full-batch retry re-derives
+  the same key — its `message_ids` are unchanged; a partially-ACKed batch
+  re-queues only its remaining unacked subset, whose smaller payload
+  derives a FRESH key — a key is never reused for a changed payload).
 - Sweep wiring: `startBridge` starts the sweep when `inboundSweepMs > 0`
   and the inbox is set — on startup, on `onReconnected` (immediate) and
   every `inboundSweepMs` interval. **First-cursor bootstrap (P1-3):** a

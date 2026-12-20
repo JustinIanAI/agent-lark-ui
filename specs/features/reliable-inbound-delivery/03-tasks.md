@@ -4,8 +4,8 @@
 - **Base**: `4f8a74bf39a3f0a5b0ebd9f9fcb0002c4b7755fc` (`v0.9.0`)
 - **Method**: TDD — every task writes RED tests first, confirms they fail,
   then implements GREEN, then verifies.
-- **Revision**: Round 3 review closure (Codex REQUEST_CHANGES — 0 P0 + 3 P1 +
-  2 P2, all closed inside the capsule; see `05-evidence.md` §0)
+- **Revision**: Round 4 review closure (Codex REQUEST_CHANGES — 1 P0 + 1 P1 +
+  1 P2, all closed inside the capsule; see `05-evidence.md` §0)
 
 ## Slice 1 — Durable Inbound Inbox + Coalesced Batching + Single-Flight +
   E2E ACK + Sweep + Composer P2 Cleanup
@@ -60,17 +60,35 @@ of `04-contract.md`. No other file is touched.
     TOGETHER under batch B (the SAME `Idempotency-Key`), and `m3` forms
     its own NEW batch — the requeued batch never gains a member and its
     key never changes (assert both keys and both memberships);
+  - **partial ACK re-derives the retry batch's identity (P0-1)**: dispatch
+    `[m1, m2]` as batch B; `ack` ONLY `m1` (a partial ACK — m1 is
+    terminal `acked`, m2 stays `dispatched`); `requeueUnacked([m2])`
+    re-queues the remaining unacked subset, which derives a FRESH
+    `batch_id` / `Idempotency-Key` for the strictly smaller payload
+    `[m2]` (assert the key differs from B's key and equals
+    `inbound:<sha256([chat_id, m2])>`); a FULL-batch retry (no partial
+    ACK) re-derives the SAME key — a key is never reused for a changed
+    payload;
   - **the enrichment three-step CAS API (P1-2)**: `claimEnrichment`
     (`enrichment` pending → claimed — the lease fenced by
     `enrichment_lease_id` + `enrichment_lease_expires_at`, with
     `enrichment_attempts` counting attempts), `completeEnrichment`
-    (`claimed` → `done`, CAS-updates `text`/`attachments`),
+    (`claimed` → `done`, CAS-updates `text`/`attachments`);
     `failEnrichment` (`claimed` → `failed`, scrubbed `enrichment_error`);
     a claimed enrichment whose lease expires re-claims; enrichment
     attempts are bounded by `max_retries`; the dispatcher never
     dispatches a `pending`/`claimed` record; `raw_content` + `mentions`
     are captured once at enqueue and never rewritten (assert a persisted
     image record carries the raw `image_key` inside `raw_content`);
+  - **enrichment transient vs terminal failure (P1-1)**: with
+    `enrichment_attempts < max_retries`, `failEnrichment` transitions
+    `claimed` → `pending` (re-queued for retry, `enrichment_attempts`
+    incremented, scrubbed `enrichment_error` persisted) and the record is
+    NOT dispatchable until enrichment completes; with
+    `enrichment_attempts >= max_retries`, `failEnrichment` transitions
+    `claimed` → `failed` (terminal) and the record becomes dispatchable
+    with the raw text + failure note (assert both transitions and the
+    dispatch condition);
   - a record over `INBOUND_MAX_RECORD_BYTES` throws `INBOX_RECORD_TOO_LARGE`
     before any file is written;
   - a corrupt record file (invalid JSON) makes `status()` count it under
@@ -208,10 +226,12 @@ of `04-contract.md`. No other file is touched.
     (`inbound:<batch_id>`), `attempts` advancing; after `maxRetries` the
     records are `dead_letter` with a scrubbed `last_error`.
   - the retry goes through the explicit `requeueUnacked` transition
-    (`dispatched` → `received`, same `batch_id`, `attempts` advancing on
-    re-dispatch); `requeueUnacked` on a non-`dispatched` record throws
-    `INBOX_INVALID_TRANSITION`; with `maxRetries = 0` the first failed
-    dispatch is terminal (`dead_letter`, no second attempt).
+    (`dispatched` → `received`, re-deriving the batch_id of its EXACT
+    remaining membership — a full-batch retry keeps the same key; a
+    partially-ACKed batch derives a fresh one, P0-1), `attempts`
+    advancing on re-dispatch); `requeueUnacked` on a non-`dispatched`
+    record throws `INBOX_INVALID_TRANSITION`; with `maxRetries = 0` the
+    first failed dispatch is terminal (`dead_letter`, no second attempt).
 - [ ] **RED — confirm** failure.
 - [ ] **GREEN — implement** the dispatcher per §2.3 (claim → POST →
   markDispatched only on 2xx; release/reclaim on failure/expiry).

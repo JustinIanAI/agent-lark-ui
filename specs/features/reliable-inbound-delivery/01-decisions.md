@@ -3,8 +3,8 @@
 - **Feature**: `reliable-inbound-delivery`
 - **Status**: DRAFT (pending human Gate 1 approval; NOT self-approved)
 - **Base**: `4f8a74bf39a3f0a5b0ebd9f9fcb0002c4b7755fc` (`v0.9.0`)
-- **Revision**: Round 3 review closure (Codex REQUEST_CHANGES — 0 P0 + 3 P1 +
-  2 P2, all closed inside the capsule; see `05-evidence.md` §0)
+- **Revision**: Round 4 review closure (Codex REQUEST_CHANGES — 1 P0 + 1 P1 +
+  1 P2, all closed inside the capsule; see `05-evidence.md` §0)
 
 Every decision below is locked with a deterministic choice and the reason it
 was chosen over the rejected alternative. No unresolved alternatives remain.
@@ -16,7 +16,8 @@ was chosen over the rejected alternative. No unresolved alternatives remain.
 (like `outbox-store.mjs` / `feed-dedup.mjs`): a factory
 `createInboundInbox({ dir, now, scrubber, maxRetries, ackTimeoutMs,
 retentionMs })` returning `{ enqueue, claimBatch, markDispatched, releaseClaim,
-reclaimExpiredLease, ack, markDeadLetter, sweepCursor, gc, status }`. The
+reclaimExpiredLease, requeueUnacked, ack, markDeadLetter, claimEnrichment,
+completeEnrichment, failEnrichment, listByChat, sweepCursor, gc, status }`. The
 bridge (`src/bridge.mjs`) constructs it ONLY when `config.inboundInboxDir` is
 set; otherwise the inbox is absent and the handler runs today's synchronous
 `forwardWebhook` path byte-for-byte.
@@ -108,10 +109,18 @@ markDispatched     in_flight     → dispatched         webhook returned 2xx
 releaseClaim       in_flight     → received           non-2xx / crash recovery
 reclaimExpiredLease in_flight    → received           expired lease (recovery)
 requeueUnacked     dispatched    → received           ACK timeout passed (P1-1)
-                                                     re-claims under the SAME batch_id
+                                                     re-derives the batch_id of
+                                                     its EXACT unacked membership (P0-1)
 ack                dispatched    → acked             explicit E2E ACK
 markDeadLetter     received|in_flight|dispatched → dead_letter   bound exhausted
 gc                 acked|dead_letter  (file removed)            retention
+--- enrichment (delivery state untouched) ---
+claimEnrichment    enrichment pending  → claimed    enrichment lease
+completeEnrichment enrichment claimed → done        text/attachments applied
+failEnrichment     enrichment claimed  → pending    transient: attempts <
+                                       max_retries, re-queued for retry
+failEnrichment     enrichment claimed  → failed     terminal: attempts >=
+                                       max_retries (record still dispatches)
 ```
 
 `enqueue` on an existing `message_id` returns the existing record and never
@@ -131,15 +140,28 @@ The unacked-retry leg is one explicit transition (P1-1): a record that
 stays `dispatched` past the ack timeout is `requeueUnacked`-ed back to
 `received` — it does NOT re-claim (the dispatcher's next tick re-claims,
 so a crash between requeue and re-claim leaves `received`, which is
-retryable) — keeping its ORIGINAL `batch_id` so the retry carries the
-SAME derived `Idempotency-Key`; `attempts` increments per re-dispatch;
+retryable); `attempts` increments per re-dispatch;
 `maxRetries = 0` means the failed first dispatch is straight to
 `dead_letter` (one attempt total).
+
+**The key is derived from the exact dispatched payload (P0-1):** the
+`Idempotency-Key` invariant is per-payload, not per-record-key.
+`batch_id = sha256Hex(canonicalJSON([chat_id, ...sorted message_ids]))`
+is derived from the EXACT members being dispatched, so a key is never
+reused for a changed payload. Two cases, both closed: (1) a FULL-batch
+retry with no partial ACK re-derives the same `message_ids`, the SAME
+`batch_id` and the SAME `Idempotency-Key`; (2) after a PARTIAL ACK (m1
+acked, m2 unacked), `requeueUnacked` re-queues only the remaining unacked
+subset `[m2]`, a strictly smaller payload that derives a FRESH
+`batch_id` / `Idempotency-Key` for that exact subset — never the old
+key, never a mixed payload. The requeued records carry the derived
+identity of their EXACT re-queued membership, and a re-claim re-derives
+it again, so the receiver always sees one stable key per distinct payload.
 
 **The group lock keeps a requeued batch's membership fixed (P1-1):** a
 requeued batch is a FIXED membership set. `claimBatch` partitions a
 chat's claimable records by existing non-null `batch_id` and claims each
-partition as ONE group under that `batch_id` — so a requeued batch
+partition as ONE group under that `batch_id` — so a full-batch requeue
 re-dispatches with the exact same members and the exact same
 `Idempotency-Key`. A message that arrives AFTER the requeue (a
 `received` record with NO `batch_id`) is NEVER merged into the requeued
@@ -231,14 +253,17 @@ chat queues behind the first rather than racing it). Dispatch is
 `markDispatched` (`in_flight` → `dispatched`) ONLY on 2xx; a non-2xx or a
 crash `releaseClaim`s / `reclaimExpiredLease`s back to `received`. `acked`
 is written only by the explicit E2E ACK path. `batch_id` is
-`sha256Hex(canonicalJSON([chat_id, ...sorted message_ids]))` — derived,
-never caller-supplied, so a retry re-derives the SAME identity and the webhook
-carries the SAME stable `Idempotency-Key` (`inbound:<batch_id>`) on every
-attempt, letting receivers deduplicate. A batch whose records stay
+`sha256Hex(canonicalJSON([chat_id, ...sorted message_ids]))` — derived
+from the EXACT dispatched members, never caller-supplied, so the webhook
+carries a STABLE `Idempotency-Key` (`inbound:<batch_id>`) for that one
+payload on every attempt, letting receivers deduplicate (P0-1: a
+full-batch retry re-derives the same key because its `message_ids` are
+unchanged; a partially-ACKed batch re-queues only its remaining unacked
+subset, whose smaller payload derives a FRESH key — a key is never
+reused for a changed payload). A batch whose records stay
 `dispatched` after `AGENT_LARK_INBOUND_ACK_TIMEOUT_MS` (default `60000` ms)
 is retried through the ONE explicit transition `requeueUnacked`
-(`dispatched` → `received`, keeping the ORIGINAL `batch_id` so the retry
-carries the SAME `Idempotency-Key`; it does not re-claim — the dispatcher's
+(`dispatched` → `received`; it does not re-claim — the dispatcher's
 next tick re-claims, so a crash between requeue and re-claim leaves
 `received`, which is retryable), with capped exponential backoff
 (`ackTimeoutMs` × 2^(attempt−1), capped at
@@ -394,18 +419,24 @@ content fields, AND the immutable snapshot `raw_content` + the event's
 `mentions`) and returns `{ status: 'persisted' }` immediately — no
 network call inside the handler, well under 50 ms. Enrichment is an
 explicit three-step CAS API (P1-2): `claimEnrichment` (`pending` →
-`claimed`, enrichment lease), `completeEnrichment` (`claimed` → `done`,
-CAS-updates `text` / `attachments` / `enriched_at`), `failEnrichment`
-(`claimed` → `failed`, scrubbed `enrichment_error`) — rebuilt from
-`raw_content` (image download needs the raw `image_key`; merge_forward
-expansion needs the raw keyed content), bounded by the same
-`max_retries`; a failed enrichment stays `failed` and the record STILL
-dispatches with the raw text plus an explicit failure note (fail-
-graceful, matching today's `expandMergeForward` fallback posture). The
-dispatcher only dispatches records with `enrichment: 'done'` or
-`enrichment: 'failed'` — never `pending` or `claimed` (a pending/claimed
-record waits for its enrichment slot; crash recovery re-claims claimed
-enrichments on the next tick).
+`claimed`, enrichment lease, `enrichment_attempts` incremented),
+`completeEnrichment` (`claimed` → `done`, CAS-updates `text` /
+`attachments` / `enriched_at`), `failEnrichment` (`claimed` →
+`pending` while `enrichment_attempts < max_retries` — the TRANSIENT
+failure: the scrubbed `enrichment_error` is persisted and the record is
+re-queued for retry, re-claimed by the background enrichment task on the
+next tick; `claimed` → `failed` when `enrichment_attempts >= max_retries`
+— the TERMINAL failure) — rebuilt from `raw_content` (image download
+needs the raw `image_key`; merge_forward expansion needs the raw keyed
+content), bounded by the same `max_retries`; a terminal `failed`
+enrichment stays `failed` and the record STILL dispatches with the raw
+text plus an explicit failure note (fail-graceful, matching today's
+`expandMergeForward` fallback posture). The dispatcher only dispatches
+records with `enrichment: 'done'` or `enrichment: 'failed'` — never
+`pending` or `claimed` (a pending/claimed record waits for its
+enrichment slot; crash recovery re-claims claimed enrichments on the
+next tick; a transiently-failed `pending` enrichment is re-claimed by
+the background enrichment task on the next tick).
 
 **Rejected.** (a) Enriching inside the handler before persisting: the
 `<50ms` fast ACK and AC-06 die on merge_forward's and image download's

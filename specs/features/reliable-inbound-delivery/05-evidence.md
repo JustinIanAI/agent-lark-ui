@@ -9,18 +9,18 @@
 - **Base**: `4f8a74bf39a3f0a5b0ebd9f9fcb0002c4b7755fc` (`origin/main`,
   `v0.9.0`)
 - **Date**: 2026-12-20
-- **Revision**: Round 3 review closure (Codex REQUEST_CHANGES — 0 P0 + 3 P1 +
-  2 P2, all closed inside the capsule; see §0)
+- **Revision**: Round 4 review closure (Codex REQUEST_CHANGES — 1 P0 + 1 P1 +
+  1 P2, all closed inside the capsule; see §0)
 - **04-contract.md raw SHA-256**: recorded in §6 after the final write
 
 This file records only commands actually executed and their observed output.
 No Gate 1 or Gate 2 approval is claimed here.
 
-## 0. Round 3 review closure (Codex REQUEST_CHANGES — 0 P0 + 3 P1 + 2 P2)
+## 0. Round 4 review closure (Codex REQUEST_CHANGES — 1 P0 + 1 P1 + 1 P2)
 
-The Round 3 verdict was REQUEST_CHANGES at HEAD
-`4649e803baa7da43e710710f22c02a26aeb20f2e`. All mechanical Phase 0 gates were
-confirmed pass. Every Round 3 finding was verified against the capsule, then
+The Round 4 verdict was REQUEST_CHANGES at HEAD
+`6b364992aedd3dde4def56c905fe29ea0afeac98`. All mechanical Phase 0 gates were
+confirmed pass. Every Round 4 finding was verified against the capsule, then
 closed by editing the six capsule files only (zero `src/` / `bin/` / `test/` /
 `package.json` edits):
 
@@ -31,6 +31,9 @@ closed by editing the six capsule files only (zero `src/` / `bin/` / `test/` /
 | P1-3 | The corrected sweep rules were still directly contradicted by binding AC/ADR/task text: AC-17 said "GROUP message recovered from the list carries no `mentions` and is dropped"; ADR-008's decision still said "no persisted cursor is NOT swept" right before the bootstrap sentence; its rejected alternative (e) repeated the ban; S1-T7 still required "no cursor → no sweep" | Grepped every `mentions`/`cursor` sentence across all six files — confirmed the stale sentences in AC-17, ADR-008 (decision + rejection (e)) and S1-T7 | AC-17 now evaluates the group-mention gate on the list item's REAL `mentions` via the same `hasBotMention` check (WITH evidence → enqueued; WITHOUT → dropped fail-closed); ADR-008's decision and rejection (e) rewritten (a chat IN either discovery source gets the bounded first-cursor bootstrap; a chat in NEITHER is never swept); S1-T7's discovery + gate bullets aligned; REQ-RID-010, AC-16 and the evidence tables carry the single consistent rule |
 | P2-1 | The two new sweep env keys (`AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS`, `AGENT_LARK_INBOUND_SWEEP_MAX_PAGES`) had no boundary RED tests — S1-T2 asserted only the original keys | Re-read S1-T2 — confirmed the gap | S1-T2's RED list gains both keys' unset/default/`0`/fail-closed boundaries (bootstrap default `86_400_000`, `0` = no look-back; max pages default `20`, `0` = unbounded; non-integer/negative/whitespace-padded → `ConfigError`) plus the all-eight-keys `describeConfig` assertion |
 | P2-2 | Round 2 closure metadata was stale: 00/01/02/03/04 still said "Round 1 review closure"; §5's note said "four new source/test files" while 19 entries contain six new files; this file's Round 2 table claimed 01/02 were synced where they were not | Grepped the revision headers and the §5 note — confirmed all three | All five files' revision headers now say Round 3 closure; §5's note says six new files (one source module + five test files); this file's §0 now leads with the Round 3 table and the Round 2 table is demoted to §0b with its claims corrected to what actually happened |
+| P0-1 | Per-message partial ACK conflicted with the batch-level `Idempotency-Key` invariant: the contract allowed `ackInboundMessages` to ACK records one-by-one, so a batch `[m1, m2]` with key `inbound:<B>` could leave m1 acked and m2 unacked; `requeueUnacked` then re-queued only m2 under the ORIGINAL batch B — a changed payload (`[m2]` not `[m1, m2]`) under the same key, which receivers deduplicating by key could reject or mis-apply, stranding m2; re-sending `[m1, m2]` would drag the acked m1 back or dedupe the whole batch again | Re-read REQ-RID-002/008/009 + the migration matrix — confirmed the "batch membership immutable + original key" combination cannot close a partially-acked batch reliably | REQ-RID-002 gains the **per-payload identity rule (P0-1)**: `batch_id` is derived from the EXACT sorted `message_ids` of the dispatched batch, so a key is never reused for a changed payload — a full-batch retry (no partial ACK) re-derives the SAME `message_ids` → SAME `batch_id` / `Idempotency-Key`; after a partial ACK the remaining unacked subset is a strictly smaller payload → FRESH `batch_id` / `Idempotency-Key` for that exact subset; `requeueUnacked` re-queues only the remaining unacked subset and the re-claim re-derives its identity; REQ-RID-008, ADR-RID-003/006, 02-design §2.3 and AC-13 synced; S1-T1/S1-T5 RED tests pin both cases (same key on full-batch retry; fresh key on partial-ACK retry) |
+| P1-1 | `failEnrichment` was locked as `claimed → failed` while prose said failed enrichment retries until the bound — the first failure wrote `failed`, the dispatcher dispatched it immediately with a failure note (no retry), or a retry had no legal transition/API | Re-read REQ-RID-006 + the migration matrix + the dispatcher dispatch condition — confirmed the transient/terminal split was missing | REQ-RID-006 + the migration matrix split `failEnrichment` into two transitions: `claimed` → `pending` while `enrichment_attempts < max_retries` (transient — re-queued for retry, `enrichment_attempts` incremented, scrubbed error persisted, re-claimed on the next tick, never dispatched early) and `claimed` → `failed` only when `enrichment_attempts >= max_retries` (terminal — dispatchable with raw text + failure note); ADR-RID-003/009, 02-design §2.1/§2.3, AC-08 and S1-T1 RED tests synced |
+| P2-1 | `listByChat` was declared a pure read (REQ-RID-001 purity line, 03-tasks S1-T1 purity test) but was absent from the locked API surface in 04-contract §2 and 02-design §2.1 — an undeclared read the dispatcher would have to use to enumerate pending enrichment and chat records | Read REQ-RID-001's API list + 02-design §2.1 + S1-T1's purity bullet — confirmed the omission | `listByChat(chatId)` added to the locked API surface in REQ-RID-001's API list and 02-design §2.1 (PURE read: the chat's records, newest first, never writes — the dispatcher's enumeration surface for pending enrichment + chat records); ADR-RID-001's returned-handle list synced; S1-T1's purity test now pins the declared API |
 
 ## 0b. Round 2 review closure (Codex REQUEST_CHANGES — 0 P0 + 4 P1 + 3 P2)
 
@@ -155,12 +158,12 @@ scope.
 shasum -a 256 specs/features/reliable-inbound-delivery/04-contract.md
 ```
 
-Observed (recorded after the final write of the Round 2 review-closure
+Observed (recorded after the final write of the Round 4 review-closure
 revision — the last content change to 04-contract.md; the PR body quotes
 this hash verbatim):
 
 ```
-ee1be318fac04ee6bdadba45a57e48306010441522b91ae5aa3bd465a0757652
+f522a09a9cd2555c6335137be2c991c57692fc8cb995ad235f09132ef6d5a713
 ```
 
 ## 7. Phase 0 diff discipline (to be re-verified on the committed tree)

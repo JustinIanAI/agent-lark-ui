@@ -14,8 +14,8 @@
 - **Spec Anchors**: `specs/features/reliable-inbound-delivery/00-context.md`,
   `01-decisions.md` (ADR-RID-001..012), `02-design.md`, `03-tasks.md`,
   `05-evidence.md`
-- **Revision**: Round 3 review closure (Codex REQUEST_CHANGES — 0 P0 + 3 P1 +
-  2 P2, all closed inside the capsule; see `05-evidence.md` §0)
+- **Revision**: Round 4 review closure (Codex REQUEST_CHANGES — 1 P0 + 1 P1 +
+  1 P2, all closed inside the capsule; see `05-evidence.md` §0)
 - **Freeze Rule**: This contract is DRAFT and non-binding for implementation
   until a human reviewer approves Gate 1. After approval, any change to
   requirements, acceptance criteria, public error codes/shapes, limits,
@@ -144,7 +144,9 @@ mkdirSync, readdirSync, unlinkSync, statSync, linkSync } = {})`:
   `ack(messageIds, { at })`, `markDeadLetter(messageIds, { error, at })`,
   `claimEnrichment(messageId, { at })` (P1-2 — the enrichment lease),
   `completeEnrichment(messageId, { text, attachments, at })`,
-  `failEnrichment(messageId, { error, at })`,
+  `failEnrichment(messageId, { error, at })` (P1-1 — the transient vs
+  terminal split, see REQ-RID-006),
+  `listByChat(chatId)` (P2-1 — the locked pure-read API),
   `sweepCursor(chatId, { at })`, `gc({ at })`, `status()`.
 - **Purity**: `listByChat`, `status` and the cursor read never write to
   disk; `now` is injected for every timestamp (zero wall-clock reads —
@@ -168,10 +170,18 @@ markDispatched     in_flight     → dispatched     ONLY after POST 2xx
 releaseClaim       in_flight     → received       non-2xx / crash recovery
 reclaimExpiredLease in_flight    → received       lease expired
 requeueUnacked     dispatched    → received       ACK timeout passed (P1-1)
-                                    re-claims under the SAME batch_id
+                                    re-derives the batch_id of its EXACT
+                                    remaining unacked membership (P0-1)
 ack                dispatched    → acked          explicit E2E ACK
 markDeadLetter     received|in_flight|dispatched → dead_letter   bound exhausted
 gc                 acked|dead_letter  (file removed)            retention
+--- enrichment (delivery state untouched) ---
+claimEnrichment    enrichment pending  → claimed    enrichment lease
+completeEnrichment enrichment claimed → done        text/attachments applied
+failEnrichment     enrichment claimed  → pending    transient: attempts <
+                                       max_retries, re-queued for retry
+failEnrichment     enrichment claimed  → failed     terminal: attempts >=
+                                       max_retries (record still dispatches)
 ```
 
 - A record is NEVER marked `dispatched` before its webhook POST returns
@@ -215,6 +225,25 @@ gc                 acked|dead_letter  (file removed)            retention
   claimable records by existing non-null `batch_id`; each partition is
   one claim group claimed atomically under that `batch_id`; null-batch
   records form single-member or coalesced NEW batches only.)
+
+- **Partial ACK re-derives the retry batch's identity (P0-1).** The
+  invariant is per-PAYLOAD, not per-record-key: `batch_id =
+  sha256Hex(canonicalJSON([chat_id, ...sorted message_ids]))` is derived
+  from the EXACT dispatched members, so a key is never reused for a
+  changed payload. Two cases, both closed:
+  (1) **Full-batch retry** — no partial ACK happened; every member of
+  batch `[m1, m2]` is still unacked, so the retry re-derives the EXACT
+  same `message_ids`, the SAME `batch_id` and the SAME
+  `Idempotency-Key` (`inbound:<batch_id>`). (2) **Partial ACK** — m1 was
+  already ACKed (terminal, never re-dispatched) while m2 stays `dispatched`;
+  `requeueUnacked` re-queues ONLY the remaining unacked subset `[m2]`,
+  whose payload is strictly smaller, so it derives a FRESH `batch_id`
+  (`inbound:<sha256([chat_id, m2])>`) for that exact remaining subset —
+  never the old key, never a mixed payload. The requeued records carry
+  the derived identity of their EXACT re-queued membership, and a
+  re-claim re-derives it again, so the receiver always sees one stable
+  key per distinct payload. A `ackInboundMessages` partial call therefore
+  never strands a message under a key whose payload has changed.
 - `ack` is idempotent: an already-`acked` record is returned, not rejected;
   an unknown `message_id` is reported (not thrown) by
   `ackInboundMessages` and thrown as `INBOX_RECORD_NOT_FOUND` by the
@@ -292,15 +321,24 @@ discipline; `0` is legal = disabled):
   enrichment); `completeEnrichment(messageId, { text,
   attachments, at })` (`claimed` → `done`, CAS-updates `text` /
   `attachments` / `enriched_at`); `failEnrichment(messageId, { error,
-  at })` (`claimed` → `failed`, persists the scrubbed `enrichment_error`).
-  Enrichment attempts are bounded by the same `max_retries`; a failed
-  enrichment retries until the bound, then stays `failed` — and the record
-  STILL dispatches with the raw text plus an explicit failure note
-  (fail-graceful, matching today's `expandMergeForward` fallback posture).
+  at })` (`claimed` → `pending` while `enrichment_attempts < max_retries`
+  — the transient failure: the enrichment error is persisted scrubbed and
+  the record is re-queued for retry with `enrichment_attempts` incremented;
+  `claimed` → `failed` when `enrichment_attempts >= max_retries` — the
+  terminal failure, after which the record STILL dispatches with the raw
+  text plus an explicit failure note). Enrichment attempts are bounded by
+  the same `max_retries`: each `claimEnrichment` increments
+  `enrichment_attempts`; while the bound is not exhausted a failure is
+  transient and the background enrichment task re-claims on the next tick;
+  only when the bound IS exhausted does the enrichment become terminal
+  `failed` — and the record STILL dispatches with the raw text plus an
+  explicit failure note (fail-graceful, matching today's
+  `expandMergeForward` fallback posture).
 - The dispatcher only dispatches records whose `enrichment` is `done` or
   `failed` — never `pending` or `claimed` (a pending/claimed record waits
   for its enrichment slot; crash recovery re-claims claimed enrichments on
-  the next tick).
+  the next tick; a transiently-failed `pending` enrichment is re-claimed
+  by the background enrichment task on the next tick).
 - Re-delivering the same event is idempotent (one record file).
 
 ### REQ-RID-007 — Coalesced batching + batch payload through BOTH adapters
@@ -356,9 +394,14 @@ discipline; `0` is legal = disabled):
   reclaims them (`reclaimExpiredLease` → `received`). `acked` is written
   ONLY by the explicit E2E ACK path.
 - `batch_id = sha256Hex(canonicalJSON([chat_id, ...sorted message_ids]))`
-  — derived, never caller-supplied, so a retry re-derives the SAME identity
-  and the webhook carries the SAME stable `Idempotency-Key`
-  (`inbound:<batch_id>`) on every attempt, letting receivers deduplicate.
+  — derived, never caller-supplied, so a retry re-derives the identity of
+  its EXACT dispatched membership and the webhook carries a STABLE
+  `Idempotency-Key` (`inbound:<batch_id>`) for that one payload on every
+  attempt, letting receivers deduplicate (P0-1: a full-batch retry reuses
+  the same key because its `message_ids` are unchanged; a partially-ACKed
+  batch re-queues only its remaining unacked subset, whose smaller
+  payload derives a FRESH key — a key is never reused for a changed
+  payload).
 - A batch whose records stay `dispatched` past
   `AGENT_LARK_INBOUND_ACK_TIMEOUT_MS` is retried with capped exponential
   backoff (`ackTimeoutMs` × 2^(attempt−1), capped at
@@ -543,12 +586,12 @@ discipline; `0` is legal = disabled):
 | AC-05 | Whole-envelope scrubbing: every string field scrubbed before write (assert the file on disk); no record carries the webhook URL or app credentials; injected `now` for every timestamp (zero wall-clock reads); pure reads never write | 1 |
 | AC-06 | All eight `AGENT_LARK_INBOUND_*` keys validated fail-closed; per-key exact `0` semantics (each `0` disables only its own mechanism); unset = `null` when the inbox is off; defaults applied only when the inbox is enabled; `describeConfig` exposes the eight keys, no secret | 1 |
 | AC-07 | Unconfigured bridge: webhook body, call sequence and timing byte-identical to today (the 1 207-test regression floor) | 1 |
-| AC-08 | Configured handler persists the RAW record (`enrichment: 'pending'`) after every gate and returns `{ status: 'persisted' }` without any network call, well under 50 ms even for merge_forward / image events; background enrichment lands `done` + `attachments` or `failed` + scrubbed error; re-delivery idempotent | 1 |
+| AC-08 | Configured handler persists the RAW record (`enrichment: 'pending'`) after every gate and returns `{ status: 'persisted' }` without any network call, well under 50 ms even for merge_forward / image events; background enrichment lands `done` + `attachments`, or — after `max_retries` enrichment attempts are exhausted — `failed` + scrubbed error; a transient enrichment failure (within the bound) re-queues the record as `pending` with `enrichment_attempts` incremented and is re-claimed on the next tick, never dispatched early; re-delivery idempotent | 1 |
 | AC-09 | Coalescing: same-chat burst inside the window → ONE webhook call with `messages[]` + backward-compatible top-level fields; per-chat windows; `coalesceMs = 0` → one call per message with one-element `messages[]` | 1 |
 | AC-10 | The `generic` adapter carries the batch through its identity seam with no edit; the batch payload is a strict superset of today's shape (top-level first-message fields keep their meaning) | 1 |
 | AC-11 | The `orca-inbound` adapter carries the exact locked serialization: every existing pick field copied from the first message, `attachments` when present, AND `messages` verbatim (today's field-by-field rebuild silently drops `messages[]` — this AC pins the fix); non-batched payload output unchanged | 1 |
 | AC-12 | HTTP 200 leaves records `dispatched`, NEVER `acked`; per-chat single-flight chains (no double-send); a slow chat never blocks another chat; non-2xx `releaseClaim`s back to `received` with `attempts` advanced; a crash between claim and POST leaves `in_flight`, lease expiry reclaims | 1 |
-| AC-13 | The unacked retry goes through the explicit `requeueUnacked` transition (`dispatched` → `received`, keeping the ORIGINAL `batch_id` so the retry carries the SAME `Idempotency-Key` (`inbound:<batch_id>`)); `attempts` advances per re-dispatch, capped backoff, then `dead_letter` with a scrubbed error; `requeueUnacked` on a non-`dispatched` record throws `INBOX_INVALID_TRANSITION`; `maxRetries = 0` makes the first failed dispatch terminal | 1 |
+| AC-13 | The unacked retry goes through the explicit `requeueUnacked` transition (`dispatched` → `received`); a FULL-batch retry (no partial ACK) re-derives the SAME `batch_id` / `Idempotency-Key` because its `message_ids` are unchanged; a PARTIAL ACK re-queues only the remaining unacked subset, which is a strictly smaller payload and therefore derives a FRESH `batch_id` / `Idempotency-Key` for that exact subset — a key is never reused for a changed payload; `attempts` advances per re-dispatch, capped backoff, then `dead_letter` with a scrubbed error; `requeueUnacked` on a non-`dispatched` record throws `INBOX_INVALID_TRANSITION`; `maxRetries = 0` makes the first failed dispatch terminal | 1 |
 | AC-14 | `ackInboundMessages` returns the FULL envelope (`acked` / `already_acked` / `received` / `dead_letter` / `unknown` / `errors`) — every id lands in exactly one bucket, `dead_letter` is a successful no-op, and a fully-idempotent call is `ok: true` (CLI exit 0); partial success is the aggregate of per-record CAS outcomes; `--ack-message-id` acks without sending; without the inbox configured it exits 2 `INBOX_NOT_CONFIGURED`; conflict combinations exit 2 `USAGE` before any Feishu call | 1 |
 | AC-15 | `--message-id` + inbox configured + successful delivery → auto-ack writes `acked_at` (best-effort, never fails the reply); `--dry-run` never acks; usage documents the flag | 1 |
 | AC-16 | Sweep: per-chat cursors (`watermarks/<sha256(chat_id)>.json`), first-cursor bootstrap (a chat with no cursor is swept once with the bounded bootstrap window), chat discovery (allowlist ∪ persisted inbox chat_ids; a chat in neither source is never swept), list-item normalization to the WS shape INCLUDING real `mentions`, bounded paging (`inboundSweepMaxPages` pages, repeated `page_token` aborts without advancing the cursor); the cursor advances only after that chat's enqueues succeed | 1 |

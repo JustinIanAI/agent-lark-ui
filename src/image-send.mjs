@@ -7,9 +7,13 @@
  */
 
 import {
+  ConfigError,
   DEFAULT_ACK_EMOJI,
   DEFAULT_DONE_EMOJI,
+  isValidChatId,
   loadConfig,
+  resolveDefaultChatId,
+  resolveEnvFilePath,
   resolveReactionEmoji,
 } from './config.mjs';
 import { buildImageElement } from './hitl-card.mjs';
@@ -107,12 +111,52 @@ function assertTargetShape(type, id) {
   }
 }
 
+function argFlagName(token) {
+  if (typeof token !== 'string') return '';
+  if (token.startsWith('--') && token.includes('=')) {
+    return token.slice(0, token.indexOf('='));
+  }
+  return token;
+}
+
+function prescanEnvFileArg(argv = []) {
+  let envFile;
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === '--env-file') {
+      const value = argv[index + 1];
+      if (typeof value === 'string' && value !== '' && !value.startsWith('--')) {
+        envFile = value;
+      }
+      index += 1;
+    } else if (typeof token === 'string' && token.startsWith('--env-file=')) {
+      const value = token.slice('--env-file='.length);
+      if (value !== '') envFile = value;
+    }
+  }
+  return envFile;
+}
+
+function shouldResolveDefaultChatId(argv = []) {
+  let hasImage = false;
+  let hasTarget = false;
+  for (const token of argv) {
+    const name = argFlagName(token);
+    if (name === '--help' || name === '-h' || name === '--dry-run') return false;
+    if (name === '--image') hasImage = true;
+    if (name === '--message-id' || name === '--chat-id') hasTarget = true;
+  }
+  return hasImage && !hasTarget;
+}
+
 /**
  * Parse CLI arguments and validate required combinations.
  *
  * @param {string[]} argv
+ * @param {{ defaultChatId?: string }} [parserOptions]
  */
-export function parseImageSendArgs(argv = []) {
+export function parseImageSendArgs(argv = [], parserOptions = {}) {
+  const { defaultChatId } = parserOptions ?? {};
   const opts = {
     image: '',
     messageId: '',
@@ -204,6 +248,14 @@ export function parseImageSendArgs(argv = []) {
   if (opts.help) return opts;
 
   if (!opts.image) throw new UsageError('--image <path> is required.');
+  if (!opts.dryRun && !opts.messageId && !opts.chatId && defaultChatId) {
+    if (!isValidChatId(defaultChatId)) {
+      throw new UsageError(
+        'FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)',
+      );
+    }
+    opts.chatId = defaultChatId;
+  }
   if (!opts.messageId && !opts.chatId) {
     throw new UsageError('One of --message-id or --chat-id is required.');
   }
@@ -429,7 +481,18 @@ export async function main(argv = process.argv.slice(2), io = {}) {
 
   let opts;
   try {
-    opts = parseImageSendArgs(argv);
+    let defaultChatId = '';
+    if (shouldResolveDefaultChatId(argv)) {
+      defaultChatId = resolveDefaultChatId({
+        env: io.env ?? process.env,
+        envFile: prescanEnvFileArg(argv),
+        cwd: io.cwd,
+        packageRoot: io.packageRoot,
+        existsSync: io.existsSync,
+        readFileSync: io.readFileSync,
+      }).chat_id;
+    }
+    opts = parseImageSendArgs(argv, { defaultChatId });
   } catch (error) {
     stderrWrite(`agent-lark-image: ${error.message}`);
     if (error instanceof UsageError) stderrWrite('Run with --help for usage.');
@@ -439,6 +502,24 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   if (opts.help) {
     stdout.write(`${IMAGE_SEND_USAGE}\n`);
     return 0;
+  }
+
+  if (opts.dryRun && opts.envFile !== undefined) {
+    try {
+      resolveEnvFilePath({
+        explicitPath: opts.envFile,
+        env: io.env ?? process.env,
+        cwd: io.cwd,
+        packageRoot: io.packageRoot,
+        existsSync: io.existsSync,
+      });
+    } catch (error) {
+      if (error instanceof ConfigError) {
+        stderrWrite(`agent-lark-image: ${error.message}`);
+        return 2;
+      }
+      throw error;
+    }
   }
 
   const target = opts.messageId

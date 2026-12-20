@@ -14,7 +14,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { BLOCKS_SCHEMA, validateBlocks } from './blocks.mjs';
-import { PACKAGE_ROOT, loadConfig } from './config.mjs';
+import {
+  ConfigError,
+  PACKAGE_ROOT,
+  isValidChatId,
+  loadConfig,
+  resolveDefaultChatId,
+  resolveEnvFilePath,
+  resolveHitlStorePath,
+} from './config.mjs';
 import { createAuditLog, computeDecisionMetrics } from './audit-metrics.mjs';
 import { createFeedDedup } from './feed-dedup.mjs';
 import { createOutboxStore } from './outbox-store.mjs';
@@ -292,11 +300,68 @@ export class UsageError extends Error {
   }
 }
 
-export function parseDecisionSendArgs(argv = []) {
+function argFlagName(token) {
+  if (typeof token !== 'string') return '';
+  if (token.startsWith('--') && token.includes('=')) {
+    return token.slice(0, token.indexOf('='));
+  }
+  return token;
+}
+
+function prescanEnvFileArg(argv = []) {
+  let envFile;
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === '--env-file') {
+      const value = argv[index + 1];
+      if (typeof value === 'string' && value !== '' && !value.startsWith('--')) {
+        envFile = value;
+      }
+      index += 1;
+    } else if (typeof token === 'string' && token.startsWith('--env-file=')) {
+      const value = token.slice('--env-file='.length);
+      if (value !== '') envFile = value;
+    }
+  }
+  return envFile;
+}
+
+const SEND_NON_DEFAULT_FLAGS = new Set([
+  '--help',
+  '-h',
+  '--dry-run',
+  '--status',
+  '--outbox-status',
+  '--outbox-drain',
+  '--metrics',
+  '--apply',
+  '--fail',
+  '--invalidate',
+  '--cancel',
+  '--schema',
+  '--list-templates',
+  '--blocks-schema',
+]);
+
+function shouldResolveDefaultChatId(argv = []) {
+  let hasRequest = false;
+  let hasChatId = false;
+  for (const token of argv) {
+    const name = argFlagName(token);
+    if (SEND_NON_DEFAULT_FLAGS.has(name)) return false;
+    if (name === '--request' || name === '--template') hasRequest = true;
+    if (name === '--chat-id') hasChatId = true;
+  }
+  return hasRequest && !hasChatId;
+}
+
+export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
+  const { defaultChatId } = parserOptions ?? {};
   const options = {
     request: undefined,
     chatId: undefined,
     store: DEFAULT_STORE_PATH,
+    storeExplicit: false,
     envFile: undefined,
     template: undefined,
     templateFile: undefined,
@@ -377,6 +442,7 @@ export function parseDecisionSendArgs(argv = []) {
         break;
       case '--store':
         options.store = value;
+        options.storeExplicit = true;
         break;
       case '--env-file':
         options.envFile = value;
@@ -632,6 +698,14 @@ export function parseDecisionSendArgs(argv = []) {
   }
   if (!options.request) throw new UsageError('--request <path|-> is required.');
   if (!options.dryRun) {
+    if (!options.chatId && defaultChatId) {
+      if (!isValidChatId(defaultChatId)) {
+        throw new UsageError(
+          'FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)',
+        );
+      }
+      options.chatId = defaultChatId;
+    }
     if (!options.chatId) throw new UsageError('--chat-id <oc_...> is required to send.');
     if (!CHAT_ID_RE.test(options.chatId)) {
       throw new UsageError('--chat-id must start with "oc_".');
@@ -1800,7 +1874,18 @@ export async function main(argv = process.argv.slice(2), io = {}) {
 
   let options;
   try {
-    options = parseDecisionSendArgs(argv);
+    let defaultChatId = '';
+    if (shouldResolveDefaultChatId(argv)) {
+      defaultChatId = resolveDefaultChatId({
+        env: io.env ?? process.env,
+        envFile: prescanEnvFileArg(argv),
+        cwd: io.cwd,
+        packageRoot: io.packageRoot,
+        existsSync: io.existsSync,
+        readFileSync: io.readFileSync,
+      }).chat_id;
+    }
+    options = parseDecisionSendArgs(argv, { defaultChatId });
   } catch (error) {
     stderrWrite(`agent-lark-send: ${error.message}`);
     if (error instanceof UsageError) stderrWrite('Run with --help for usage.');
@@ -1811,8 +1896,41 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     return 0;
   }
 
+  // Resolve the HITL store path once for every mode: explicit `--store`
+  // wins; otherwise AGENT_HITL_STORE > FEISHU_HITL_STORE > default. A missing
+  // explicit `--env-file` is a config/usage error (exit 2).
+  let storePath;
+  try {
+    if (options.storeExplicit) {
+      // An explicit --store never needs the environment (keeps --status
+      // pure-read and env-free); only validate an explicit --env-file path.
+      if (options.envFile !== undefined) {
+        resolveEnvFilePath({
+          explicitPath: options.envFile,
+          env: {},
+          existsSync: io.existsSync,
+        });
+      }
+      storePath = path.resolve(io.cwd ?? process.cwd(), options.store);
+    } else {
+      storePath = resolveHitlStorePath({
+        env: io.env ?? process.env,
+        envFile: options.envFile,
+        cwd: io.cwd,
+        packageRoot: io.packageRoot,
+        existsSync: io.existsSync,
+        readFileSync: io.readFileSync,
+      });
+    }
+  } catch (error) {
+    if (error instanceof ConfigError) {
+      stderrWrite(`agent-lark-send: ${error.message}`);
+      return 2;
+    }
+    throw error;
+  }
+
   if (options.status !== undefined) {
-    const storePath = path.resolve(options.store);
     const now = io.now ?? (() => new Date().toISOString());
     const result = getDecisionStatus({
       storePath,
@@ -1842,7 +1960,6 @@ export async function main(argv = process.argv.slice(2), io = {}) {
 
   // v0.8.0: --outbox-status / --metrics / --outbox-drain read-only surfaces.
   if (options.outboxStatus || options.metrics || options.outboxDrain) {
-    const storePath = path.resolve(options.store);
     const now = io.now ?? (() => new Date().toISOString());
     const env = io.env ?? process.env;
     // B6: resolve outbox/audit paths through the unified config (CLI flag
@@ -1970,7 +2087,6 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   if (options.apply !== undefined || options.fail !== undefined) {
     const action = options.apply !== undefined ? 'apply' : 'fail';
     const requestId = action === 'apply' ? options.apply : options.fail;
-    const storePath = path.resolve(options.store);
     const now = io.now ?? (() => new Date().toISOString());
     const env = io.env ?? process.env;
     // v0.8.0: audit injection for --apply / --fail.
@@ -2123,7 +2239,6 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     const action = options.cancel !== undefined ? 'cancel' : 'invalidate';
     const requestId =
       action === 'cancel' ? options.cancel : options.invalidate;
-    const storePath = path.resolve(options.store);
     const now = io.now ?? (() => new Date().toISOString());
     // v0.8.0: audit injection for --invalidate / --cancel.
     const env = io.env ?? process.env;
@@ -2754,7 +2869,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       client,
       request: outboundRequest,
       chatId: options.chatId,
-      storePath: path.resolve(options.store),
+      storePath,
       card: outboundCard,
       now,
       secrets: liveSecrets,
@@ -2810,7 +2925,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         request_id: outwardResult.request_id,
         message_id: outwardResult.message_id,
         chat_id: options.chatId,
-        store: path.resolve(options.store),
+        store: storePath,
       });
     }
     if (options.json) stdout.write(`${JSON.stringify(outwardResult)}\n`);

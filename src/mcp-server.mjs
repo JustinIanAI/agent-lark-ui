@@ -18,9 +18,13 @@ import path from 'node:path';
 import { BLOCKS_SCHEMA, validateBlocks } from './blocks.mjs';
 import { createFeishuChannel } from './channels/feishu.mjs';
 import { getRegisteredComposerAdapter } from './ui-composer.mjs';
-import { loadConfig } from './config.mjs';
 import {
-  DEFAULT_STORE_PATH,
+  isValidChatId,
+  loadConfig,
+  resolveDefaultChatId,
+  resolveHitlStorePath,
+} from './config.mjs';
+import {
   getDecisionStatus,
   updateDecisionExecution,
   updateDecisionLifecycle,
@@ -789,6 +793,36 @@ export function createMcpServer(options = {}) {
     typeof serverOptions.now === 'function'
       ? serverOptions.now
       : () => new Date().toISOString();
+  // Shared HITL store resolution: tool argument > programmatic storePath >
+  // configured config > AGENT_HITL_STORE / FEISHU_HITL_STORE (env or envFile)
+  // > <packageRoot>/.runtime/hitl-requests.json.
+  const resolveStorePath = (toolStorePath) => {
+    const baseCwd = serverOptions.cwd ?? process.cwd();
+    if (typeof toolStorePath === 'string' && toolStorePath.trim() !== '') {
+      return path.resolve(baseCwd, toolStorePath);
+    }
+    if (
+      typeof serverOptions.storePath === 'string' &&
+      serverOptions.storePath.trim() !== ''
+    ) {
+      return path.resolve(baseCwd, serverOptions.storePath);
+    }
+    if (
+      configuredConfig &&
+      typeof configuredConfig.hitlStorePath === 'string' &&
+      configuredConfig.hitlStorePath.trim() !== ''
+    ) {
+      return path.resolve(configuredConfig.hitlStorePath);
+    }
+    return resolveHitlStorePath({
+      env: serverOptions.env ?? process.env,
+      envFile: serverOptions.envFile,
+      packageRoot: serverOptions.packageRoot,
+      cwd: serverOptions.cwd,
+      existsSync: serverOptions.existsSync,
+      readFileSync: serverOptions.readFileSync,
+    });
+  };
   const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
   const safeTemplateName = (name, secrets = activeSecrets()) =>
@@ -1269,15 +1303,37 @@ export function createMcpServer(options = {}) {
       }
     }
 
-    const chatId = args.chat_id;
-    if (
-      typeof chatId !== 'string' ||
-      !/^oc_[A-Za-z0-9_-]{3,}$/.test(chatId)
-    ) {
+    let chatId =
+      typeof args.chat_id === 'string' && args.chat_id !== '' ? args.chat_id : '';
+    if (chatId === '') {
+      let defaultChatId = '';
+      if (
+        configuredConfig &&
+        typeof configuredConfig.defaultChatId === 'string' &&
+        configuredConfig.defaultChatId.trim() !== ''
+      ) {
+        defaultChatId = configuredConfig.defaultChatId.trim();
+      } else {
+        try {
+          defaultChatId = resolveDefaultChatId({
+            env,
+            envFile: serverOptions.envFile,
+            cwd: serverOptions.cwd,
+            packageRoot: serverOptions.packageRoot,
+            existsSync: serverOptions.existsSync,
+            readFileSync: serverOptions.readFileSync,
+          }).chat_id;
+        } catch {
+          defaultChatId = '';
+        }
+      }
+      if (isValidChatId(defaultChatId)) chatId = defaultChatId;
+    }
+    if (!isValidChatId(chatId)) {
       return invalidToolArguments('send_decision_card', [
         {
           path: 'arguments.chat_id',
-          why: 'must be a Feishu chat id (oc_...) when dry_run is false',
+          why: 'must be a Feishu chat id (oc_...) when dry_run is false (or set FEISHU_CHAT_ID/LARK_CHAT_ID)',
         },
       ]);
     }
@@ -1361,10 +1417,7 @@ export function createMcpServer(options = {}) {
       };
     }
 
-    const storePath =
-      args.store_path ??
-      serverOptions.storePath ??
-      DEFAULT_STORE_PATH;
+    const storePath = resolveStorePath(args.store_path);
     // REQ-RA-011: attach the orthogonal allowlist onto the compiled request
     // (deduped, trimmed) before the channel send — the channel persists the
     // request it is handed, so the attached field lands in HitlRequestStore.
@@ -1396,7 +1449,7 @@ export function createMcpServer(options = {}) {
       const result = await channel.sendDecisionCard({
         request: outboundRequest,
         chatId,
-        storePath: path.resolve(storePath),
+        storePath,
         card: outboundCard,
         now: serverOptions.now,
       });
@@ -1488,9 +1541,7 @@ export function createMcpServer(options = {}) {
         ]);
       }
     }
-    const storePath = path.resolve(
-      args.store_path ?? serverOptions.storePath ?? DEFAULT_STORE_PATH,
-    );
+    const storePath = resolveStorePath(args.store_path);
     if (args.dry_run === true) {
       try {
         const preview = await updateDecisionLifecycle({
@@ -1613,9 +1664,7 @@ export function createMcpServer(options = {}) {
         message: validation.error,
       };
     }
-    const storePath = path.resolve(
-      args.store_path ?? serverOptions.storePath ?? DEFAULT_STORE_PATH,
-    );
+    const storePath = resolveStorePath(args.store_path);
     if (args.dry_run === true) {
       try {
         const preview = await updateDecisionExecution({
@@ -1724,9 +1773,7 @@ export function createMcpServer(options = {}) {
 
   const runStatusTool = async (args) => {
     const requestId = args.request_id;
-    const storePath = path.resolve(
-      args.store_path ?? serverOptions.storePath ?? DEFAULT_STORE_PATH,
-    );
+    const storePath = resolveStorePath(args.store_path);
     try {
       const result = getDecisionStatus({ storePath, requestId, now: clock });
       return { tool: 'get_decision_status', ...result };
@@ -1774,9 +1821,7 @@ export function createMcpServer(options = {}) {
     // Resolve the audit path like the CLI: env > config; absent means
     // metrics over an empty event set (never writes anything, never
     // loads credentials).
-    const storePath = path.resolve(
-      args.store_path ?? serverOptions.storePath ?? DEFAULT_STORE_PATH,
-    );
+    const storePath = resolveStorePath(args.store_path);
     let config = null;
     try {
       config =

@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S node --
 /**
  * Local stdio MCP server entrypoint for agent-lark-ui.
  *
@@ -7,5 +7,11 @@
  */
 
 import { runMcpStdio } from '../src/mcp-server.mjs';
+import { handleMcpCli } from '../src/mcp-cli.mjs';
 
-process.exitCode = await runMcpStdio();
+const argv = process.argv.slice(2);
+if (argv.length > 0) {
+  process.exitCode = await handleMcpCli(argv);
+} else {
+  process.exitCode = await runMcpStdio();
+}

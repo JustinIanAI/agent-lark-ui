@@ -1,9 +1,9 @@
 # Quickstart
 
 This guide takes you from a clean machine to a first live Card 2.0 and a
-running bridge. Every command uses installed bin names or `npx --package`;
-input is self-contained (stdin heredocs) or resolved from the installed
-package root.
+running bridge. Every command uses installed bin names or
+`npx --yes --package <tarball> -- <bin>`; input is self-contained (stdin
+heredocs) or resolved from the installed package root.
 
 ## Prerequisites
 
@@ -25,7 +25,7 @@ three pre-`v1.0.0` paths:
 1. **One-off run with `npx`** (no global install):
 
    ```sh
-   npx --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz agent-lark-send --help
+   npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz -- agent-lark-send --help
    ```
 
 2. **Global install from the tag tarball**:
@@ -42,6 +42,16 @@ three pre-`v1.0.0` paths:
    ```
 
 4. **Registry install is planned for `v1.0.0`** — the package is not yet published on the npm registry, so `npm install -g agent-lark-ui` will only work after `v1.0.0` is published.
+
+On Node.js 26+, `npx` itself runs under Node and can intercept `--env-file`
+before the package bin starts. Keep `--` between the package spec and the bin
+name as shown above, or use a global/local install or
+`AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` instead.
+
+Every installed bin accepts `--version`/`-v` (alone) and `--help`/`-h`
+(for example `agent-lark-send --help`). The unified `agent-lark-ui` bin wraps
+the same tools as subcommands: `init`, `doctor`, `setup`, `send`, `reply`,
+`bridge`, `mcp` and `help`.
 
 **Upgrade:** reinstall a newer tag tarball with the same
 `npm install -g https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/<newer-tag>.tar.gz`
@@ -139,6 +149,17 @@ If you installed from an extracted tarball or a clone, copy `.env.example`
 from that directory instead. `.env.example` ships inside the package, so
 every global install has it at `$(npm root -g)/agent-lark-ui/.env.example`.
 
+Alternatively, let the unified CLI create it atomically with mode `0600`
+(prompts for the app id and secret on a TTY, or accepts flags):
+
+```sh
+agent-lark-ui init --env-file /absolute/path/to/agent-lark-ui.env --dry-run
+agent-lark-ui init --env-file /absolute/path/to/agent-lark-ui.env
+```
+
+`init` refuses to overwrite an existing file unless you pass `--force`; it
+never echoes the secret.
+
 Then fill in:
 
 - `LARK_APP_ID` / `FEISHU_APP_ID` — from Credentials & Basic Info
@@ -148,7 +169,9 @@ Then fill in:
 - `AGENT_WEBHOOK_URL` — required by the bridge; a reachable HTTPS endpoint.
 - `ALLOWED_USER_IDS` — fail-closed comma-separated `open_id` allowlist
   (`ou_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx` placeholder).
-- Optional: `ALLOWED_CHAT_IDS`, `AGENT_ENV_FILE`, and the optional Durable
+- Optional: `FEISHU_CHAT_ID` (fallback `LARK_CHAT_ID`) as the default target
+  chat id when `--chat-id` / `chat_id` is omitted (an explicit `--chat-id`
+  always wins), `ALLOWED_CHAT_IDS`, `AGENT_ENV_FILE`, and the optional Durable
   Inbound Delivery keys `AGENT_LARK_INBOUND_INBOX_DIR`,
   `AGENT_LARK_INBOUND_COALESCE_MS`, `AGENT_LARK_INBOUND_ACK_TIMEOUT_MS`,
   `AGENT_LARK_INBOUND_MAX_RETRIES`, `AGENT_LARK_INBOUND_SWEEP_MS`,
@@ -159,19 +182,26 @@ Pass the file explicitly:
 
 - `AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` works for every
   entrypoint (CLI, MCP and bridge).
-- `--env-file /absolute/path/to/agent-lark-ui.env` works on CLI tools that
-  parse argv (`agent-lark-send`, `agent-lark-reply`, `agent-lark-table`,
-  `agent-lark-image`); an explicit flag wins over `AGENT_ENV_FILE`.
+- `--env-file /absolute/path/to/agent-lark-ui.env` works on every bin:
+  `agent-lark-send`, `agent-lark-reply`, `agent-lark-table`,
+  `agent-lark-image`, `agent-lark-bridge`, `agent-lark-mcp` and the global
+  `agent-lark-ui` option; an explicit flag wins over `AGENT_ENV_FILE`.
 - Resolution order: explicit `--env-file` → `AGENT_ENV_FILE` →
-  `FEISHU_BRIDGE_ENV_FILE` → `FEISHU_ENV_FILE` → `<package-root>/.env`.
-- **A `.env` file in the current working directory is not read.**
-- `agent-lark-bridge` and `agent-lark-mcp` do not accept `--env-file`.
+  `FEISHU_ENV_FILE` → legacy `FEISHU_BRIDGE_ENV_FILE` → `<cwd>/.env` (when it
+  exists) → legacy `<package-root>/.env`. Missing optional candidates are
+  skipped, and non-empty process environment values win over file values.
+- A `.env` file in the current working directory is read after the explicit
+  flag and env variables; keep real credentials in an operator-owned file
+  outside repositories.
+- Verify configuration without sending anything with the read-only
+  `agent-lark-ui doctor --env-file /absolute/path/to/agent-lark-ui.env`
+  (add `--json` for machine output or `--live` for a tenant token probe).
 
 ## Offline verification (--dry-run)
 
 `--dry-run` sends nothing to Feishu and needs no network or credentials. All
 of these commands run from any working directory for a global install (or via
-`npx --package <tarball> <bin>`):
+`npx --yes --package <tarball> -- <bin>`):
 
 ```sh
 agent-lark-send --request - --dry-run --json <<'JSON'
@@ -233,6 +263,9 @@ template are in [`card-previews.md`](card-previews.md).
 AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge
 ```
 
+`agent-lark-bridge --env-file /absolute/path/to/agent-lark-ui.env` is
+equivalent; the bridge also accepts `--version`/`-v` and `--help`/`-h`.
+
 - `AGENT_WEBHOOK_URL` is required and must be reachable; the bridge exits at
   startup without it.
 - The bridge runs a single WebSocket long connection (`WSClient`) for
@@ -257,24 +290,34 @@ AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge
   `v0.9.1` tag tarball or a clone.
 - **Local HITL completion needs the bridge.** Card clicks resolve back to an
   agent only when `agent-lark-bridge` is running with a reachable
-  `AGENT_WEBHOOK_URL`. There is no `wait_for_decision` MCP tool and no
-  local-only bridge mode yet; Wave 2 adds them.
-- **No `FEISHU_CHAT_ID` env default.** `FEISHU_CHAT_ID` is not read by the
-  runtime; pass `--chat-id` (CLI) or `chat_id` (MCP tool) explicitly. Wave 2
-  may add an env default.
+  `AGENT_WEBHOOK_URL`. There is no local-only bridge mode yet and no
+  `wait_for_decision` MCP tool; a later Wave 2 slice adds them.
+- **`FEISHU_CHAT_ID` is only an optional default.** `FEISHU_CHAT_ID` (fallback
+  `LARK_CHAT_ID`) supplies the target chat only when `--chat-id` (CLI) or
+  `chat_id` (MCP tool) is omitted; an explicit `--chat-id` or `chat_id` always
+  wins. Env default chat ids are never injected into any dry-run: targetless
+  `send`/`reply`/`table` dry-runs need no target, but `agent-lark-image
+  --dry-run` still requires an explicit `--chat-id` or `--message-id`.
 - **Feishu mainland domain only.** The SDK domain is fixed to
   `sdk.Domain.Feishu` (`open.feishu.cn`); there is no `FEISHU_DOMAIN` override
-  yet. Wave 2 adds `FEISHU_DOMAIN`.
+  yet. A later Wave 2 slice adds `FEISHU_DOMAIN`.
 
 ## Troubleshooting
 
 - **`Env file not found`** — the explicit `--env-file` path does not exist.
   Create `/absolute/path/to/agent-lark-ui.env` with `chmod 600` or point
   `AGENT_ENV_FILE` at the right file.
+- **`npx` on Node.js 26+ intercepts `--env-file`** — `npx` itself is a
+  Node.js CLI, so keep `--` between the package spec and the bin name (for
+  example `npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz -- agent-lark-ui doctor --env-file /absolute/path/to/agent-lark-ui.env`).
+  Otherwise use a global/local install or set
+  `AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` and omit `--env-file`.
 - **Config missing credentials** — neither `LARK_APP_ID`/`FEISHU_APP_ID` nor
-  the `LARK_APP_SECRET`/`FEISHU_APP_SECRET` pair is set. Remember a `.env` in
-  the current working directory is ignored; set `AGENT_ENV_FILE` or pass
-  `--env-file`.
+  the `LARK_APP_SECRET`/`FEISHU_APP_SECRET` pair is set. Run
+  `agent-lark-ui doctor` to see which key is missing; set `AGENT_ENV_FILE`,
+  pass `--env-file` to any bin, or place `.env` in the working directory
+  (read after env vars; non-empty process environment values win over file
+  values).
 - **Bridge exits at startup** — `AGENT_WEBHOOK_URL` is required by the
   bridge.
 - **Bridge connects but receives no messages** — publish a new app version,
@@ -286,5 +329,6 @@ AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge
   `im:message.reactions:write_only` and `im:message.reactions:read`, plus
   `im:message:readonly` (and `im:message.group_msg` for group reads).
 - **MCP client shows no tools** — the client config has the wrong `command`
-  or is missing `AGENT_ENV_FILE`; the stdio server reads JSON-RPC on stdin and
-  does not parse argv. See [`INTEGRATIONS.md`](INTEGRATIONS.md).
+  or is missing `AGENT_ENV_FILE`; `agent-lark-mcp` speaks JSON-RPC on stdin
+  and only parses `--version`/`-v`, `--help`/`-h` and `--env-file`. See
+  [`INTEGRATIONS.md`](INTEGRATIONS.md).

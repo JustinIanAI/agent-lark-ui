@@ -38,8 +38,9 @@ already ships in `v0.9.1`.
   `src/card-budget.mjs`, `src/feed-dedup.mjs`) plus Durable Inbound Delivery
   (`v0.9.1`, `src/inbound-inbox.mjs`) keep decisions and replies ordered.
 - **Human-Centered Information Presentation** is the overall philosophy: the
-  MCP server, the six CLI entrypoints and the resident bridge present every
-  decision, status and receipt as structured UI.
+  MCP server, the seven CLI bins (the unified `agent-lark-ui` dispatcher plus
+  the six entrypoints) and the resident bridge present every decision, status
+  and receipt as structured UI.
 
 ## What ships in v0.9.1
 
@@ -57,9 +58,14 @@ already ships in `v0.9.1`.
   (`src/inbound-inbox.mjs`) with per-chat coalescing, idempotent dispatch and
   acknowledgement.
 - **MCP server**: local stdio JSON-RPC server exposing ten tools.
-- **CLI**: six bins — `agent-lark-send`, `agent-lark-reply`,
-  `agent-lark-bridge`, `agent-lark-image`, `agent-lark-table`,
-  `agent-lark-mcp`.
+- **CLI**: seven bins — the unified `agent-lark-ui` dispatcher (subcommands
+  `init`, `doctor`, `setup`, `send`, `reply`, `bridge`, `mcp`, `help`) and
+  `agent-lark-send`, `agent-lark-reply`, `agent-lark-bridge`,
+  `agent-lark-image`, `agent-lark-table`, `agent-lark-mcp`.
+- **Onboarding helpers**: `agent-lark-ui init` (safe atomic `0600` env file),
+  `agent-lark-ui doctor` (presence-only read-only diagnostics) and
+  `agent-lark-ui setup --client codex|claude|cursor` (MCP client config and
+  optional skill install).
 - A bidirectional image channel, `merge_forward` expansion, a best-effort
   reaction lifecycle, and a resident WebSocket bridge.
 
@@ -71,7 +77,7 @@ tag-tarball paths below:
 1. **One-off run with `npx`** (no global install):
 
    ```sh
-   npx --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz agent-lark-send --help
+   npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz -- agent-lark-send --help
    ```
 
 2. **Global install from the tag tarball**:
@@ -89,6 +95,13 @@ tag-tarball paths below:
 
 4. **Registry install is planned for `v1.0.0`** — the package is not yet published on the npm registry, so `npm install -g agent-lark-ui` will only work after `v1.0.0` is published.
 
+On Node.js 26+, `npx` itself runs under Node and can intercept `--env-file`
+before the package bin starts. Keep `--` between the package spec and the bin
+name as shown above, or use a global/local install or
+`AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` instead. For example,
+`npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz -- agent-lark-ui doctor --env-file /absolute/path/to/agent-lark-ui.env`
+delivers `--env-file` to `agent-lark-ui`, not to the `npx` launcher.
+
 Upgrade by reinstalling a newer tag tarball and restarting long-running
 processes; uninstall with `npm uninstall -g agent-lark-ui`. See
 [`docs/QUICKSTART.md`](docs/QUICKSTART.md) for the full upgrade and uninstall
@@ -96,17 +109,29 @@ steps.
 
 ## Configure the env file
 
-`AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` is the one mechanism that
-works for every entrypoint: CLI, MCP and bridge.
+`AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` works for every
+entrypoint: CLI, MCP and bridge. Every bin also accepts
+`--env-file /absolute/path/to/agent-lark-ui.env`; an explicit flag wins over
+`AGENT_ENV_FILE`.
 
-- CLI tools that parse argv also accept
-  `--env-file /absolute/path/to/agent-lark-ui.env`; an explicit flag wins over
-  `AGENT_ENV_FILE`.
-- Resolution order: explicit `--env-file` → `AGENT_ENV_FILE` →
-  `FEISHU_BRIDGE_ENV_FILE` → `FEISHU_ENV_FILE` → `<package-root>/.env`.
-- **A `.env` file in the current working directory is not read.**
-- `agent-lark-bridge` and `agent-lark-mcp` do not parse argv and do not accept
-  `--env-file`; inject `AGENT_ENV_FILE` through the environment.
+- Unified resolution order: explicit `--env-file` → `AGENT_ENV_FILE` →
+  `FEISHU_ENV_FILE` → legacy `FEISHU_BRIDGE_ENV_FILE` → `<cwd>/.env` (when it
+  exists) → legacy `<package-root>/.env`. Missing optional candidates are
+  skipped, and non-empty process environment values win over file values.
+- `--env-file` is accepted by `agent-lark-send`, `agent-lark-reply`,
+  `agent-lark-table`, `agent-lark-image`, `agent-lark-bridge`,
+  `agent-lark-mcp` and `agent-lark-ui` (global option before the
+  subcommand). `agent-lark-bridge` and `agent-lark-mcp` also accept
+  `--version`/`-v` and `--help`/`-h`.
+- A `.env` file in the current working directory is read after the explicit
+  flag and env variables; keep real credentials in an operator-owned file
+  outside repositories and pass it with `AGENT_ENV_FILE` or `--env-file`.
+- Optional helpers: `agent-lark-ui init` creates a `0600` env file atomically
+  (flags or interactive prompts; `--dry-run`, `--force`, `--json`),
+  `agent-lark-ui doctor` runs presence-only, read-only checks (`--json`,
+  optional `--live` tenant token probe) and `agent-lark-ui setup --client
+  codex|claude|cursor` writes MCP client configuration (optional
+  `--install-skill`).
 - `.env.example` ships inside the package. Copy the template from the
   installed package and lock it down:
 
@@ -117,8 +142,10 @@ works for every entrypoint: CLI, MCP and bridge.
 
 Fill in `LARK_APP_ID` (or `FEISHU_APP_ID`), `LARK_APP_SECRET` (or
 `FEISHU_APP_SECRET`), `AGENT_WEBHOOK_URL` (required by the bridge) and
-`ALLOWED_USER_IDS` (fail-closed allowlist). Never commit the env file, and
-keep its permissions at `chmod 600`.
+`ALLOWED_USER_IDS` (fail-closed allowlist). Optionally set `FEISHU_CHAT_ID`
+(fallback `LARK_CHAT_ID`) as the default chat id; an explicit `--chat-id`
+always wins. Never commit the env file, and keep its permissions at
+`chmod 600`.
 
 ## Five-minute quick start
 
@@ -151,6 +178,14 @@ Start the resident bridge (it requires `AGENT_WEBHOOK_URL`):
 
 ```sh
 AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge
+```
+
+The unified CLI wraps onboarding and the existing bins:
+
+```sh
+agent-lark-ui init --env-file /absolute/path/to/agent-lark-ui.env
+agent-lark-ui doctor --env-file /absolute/path/to/agent-lark-ui.env
+agent-lark-ui setup --client codex --env-file /absolute/path/to/agent-lark-ui.env --install-skill --dry-run
 ```
 
 For a global install, the shipped sample files resolve from the installed
@@ -189,6 +224,7 @@ Start here:
 
 | Bin | Purpose |
 | --- | --- |
+| `agent-lark-ui` | Unified dispatcher with subcommands `init`, `doctor`, `setup`, `send`, `reply`, `bridge`, `mcp` and `help` |
 | `agent-lark-send` | Send or preview a `DecisionRequest` as Card 2.0; compile built-in and external templates; manage lifecycle and execution receipts |
 | `agent-lark-reply` | Send or reply with text or Card 2.0 Markdown, with optional working→done reaction transition |
 | `agent-lark-bridge` | Resident WebSocket long-connection bridge for `im.message.receive_v1` forwarding and `card.action.trigger` callbacks |
@@ -196,10 +232,13 @@ Start here:
 | `agent-lark-table` | Render and send a three-tier adaptive Card 2.0 table |
 | `agent-lark-mcp` | Local stdio MCP server entrypoint (newline-delimited JSON-RPC 2.0) |
 
-The argv-parsing CLIs print usage with `--help` (for example
-`agent-lark-send --help`). `agent-lark-bridge` reads its configuration from the
-environment and the env file, and `agent-lark-mcp` speaks JSON-RPC over
-stdin/stdout without parsing argv.
+Every bin accepts `--version`/`-v` (alone) and `--help`/`-h`, printing usage or
+the package version from `package.json`. `agent-lark-send`,
+`agent-lark-reply`, `agent-lark-image`, `agent-lark-table`,
+`agent-lark-bridge`, `agent-lark-mcp` and `agent-lark-ui` also accept
+`--env-file <path>`. `agent-lark-mcp` speaks JSON-RPC over stdin/stdout after
+its argv handling; `agent-lark-bridge` and `agent-lark-mcp` read their
+remaining configuration from the environment and the resolved env file.
 
 ## MCP server
 
@@ -216,9 +255,15 @@ stdin/stdout without parsing argv.
 - `get_decision_status`
 - `get_decision_metrics`
 
+`send_decision_card` uses `FEISHU_CHAT_ID` (fallback `LARK_CHAT_ID`) as the
+default `chat_id` when it is omitted; an explicit `chat_id` always wins. The
+shared HITL store path resolves through `AGENT_HITL_STORE` (see the
+Configuration table).
+
 See [`docs/INTEGRATIONS.md`](docs/INTEGRATIONS.md) for copy-pasteable Codex
 CLI, Claude Code, Cursor and generic stdio MCP client configuration, always
-with `AGENT_ENV_FILE` in the client env block.
+with `AGENT_ENV_FILE` in the client env block, or run
+`agent-lark-ui setup --client codex|claude|cursor` to write the same entries.
 
 ## External templates (declarative JSON v1) security
 
@@ -274,7 +319,7 @@ your operator-owned path (see the env-file section above) and keep it at
 | `FEISHU_DONE_EMOJI` / `AGENT_DONE_EMOJI` | Completion reaction after a `--message-id` reply (default `DONE`; `none`/`off`/`false` disables). |
 | `AGENT_TARGET_LABEL` | Target label on processing / retry cards (default `Agent`). |
 | `AGENT_LARK_TIMEZONE` | Optional IANA timezone for timestamps displayed on decision cards; defaults to the host local timezone. |
-| `AGENT_HITL_STORE` | Decision store path (default `.runtime/hitl-requests.json`). |
+| `AGENT_HITL_STORE` | Shared HITL request store path used by the CLI, the bridge and the MCP server (precedence: explicit `--store` where supported → `AGENT_HITL_STORE` → legacy `FEISHU_HITL_STORE` → `<package-root>/.runtime/hitl-requests.json`; relative values resolve against the working directory, and process env wins over file values). |
 | `AGENT_MEDIA_ENABLED` | Download inbound message images (default `true`). |
 | `AGENT_MEDIA_DIR` | Media cache directory (default `.runtime/media`). |
 | `AGENT_MEDIA_MAX_BYTES` / `MEDIA_MAX_BYTES` | Max inbound download size in bytes (default `10485760`). |
@@ -294,7 +339,8 @@ your operator-owned path (see the env-file section above) and keep it at
 | `AGENT_LARK_INBOUND_RETENTION_MS` | Acked-record GC window in ms (default `86400000`). |
 | `AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS` | First-cursor look-back in ms (default `86400000`). |
 | `AGENT_LARK_INBOUND_SWEEP_MAX_PAGES` | Max `im.message.list` pages per chat per sweep (default `20`). |
-| `AGENT_ENV_FILE` | Explicit env file path (legacy `FEISHU_BRIDGE_ENV_FILE` / `FEISHU_ENV_FILE` accepted); CLI tools also accept `--env-file`. |
+| `AGENT_ENV_FILE` | Explicit env file path. Unified resolution: `--env-file` → `AGENT_ENV_FILE` → `FEISHU_ENV_FILE` → legacy `FEISHU_BRIDGE_ENV_FILE` → `<cwd>/.env` → `<package-root>/.env`; non-empty process env wins over file values. |
+| `FEISHU_CHAT_ID` / `LARK_CHAT_ID` | Optional default target chat id (`oc_...`) used when `--chat-id` (CLI) or `chat_id` (MCP `send_decision_card`) is omitted; `FEISHU_CHAT_ID` is primary and `LARK_CHAT_ID` is the fallback. An explicit flag or argument always wins. |
 | `LOG_LEVEL` | `debug` \| `info` \| `warn` \| `error` \| `silent`. |
 | `AGENT_LARK_TEMPLATES_DIR` | External template directory used when no explicit template flag is present (template modes only). |
 
@@ -305,14 +351,17 @@ your operator-owned path (see the env-file section above) and keep it at
   `v0.9.1` tag tarball or a clone.
 - **Local HITL completion needs the bridge.** Card clicks resolve back to an
   agent only when `agent-lark-bridge` is running with a reachable
-  `AGENT_WEBHOOK_URL`. There is no `wait_for_decision` MCP tool and no
-  local-only bridge mode yet; Wave 2 adds them.
-- **No `FEISHU_CHAT_ID` env default.** `FEISHU_CHAT_ID` is not read by the
-  runtime; pass `--chat-id` (CLI) or `chat_id` (MCP tool) explicitly. Wave 2
-  may add an env default.
+  `AGENT_WEBHOOK_URL`. There is no local-only bridge mode yet and no
+  `wait_for_decision` MCP tool; a later Wave 2 slice adds them.
+- **`FEISHU_CHAT_ID` is only an optional default.** `FEISHU_CHAT_ID` (fallback
+  `LARK_CHAT_ID`) supplies the target chat only when `--chat-id` (CLI) or
+  `chat_id` (MCP tool) is omitted; an explicit `--chat-id` or `chat_id` always
+  wins. Env default chat ids are never injected into any dry-run: targetless
+  `send`/`reply`/`table` dry-runs need no target, but `agent-lark-image
+  --dry-run` still requires an explicit `--chat-id` or `--message-id`.
 - **Feishu mainland domain only.** The SDK domain is fixed to
   `sdk.Domain.Feishu` (`open.feishu.cn`); there is no `FEISHU_DOMAIN` override
-  yet. Wave 2 adds `FEISHU_DOMAIN`.
+  yet. A later Wave 2 slice adds `FEISHU_DOMAIN`.
 
 ## Repository layout
 

@@ -102,12 +102,16 @@ export function parseEnvFile(contents) {
 /**
  * Resolve which env file to load.
  *
- * Priority:
+ * Unified priority:
  *   1. Explicit `--env-file` / `envFile` argument (must exist)
  *   2. `AGENT_ENV_FILE`
- *   3. `FEISHU_BRIDGE_ENV_FILE`
- *   4. `FEISHU_ENV_FILE`
- *   5. `<package>/.env`
+ *   3. `FEISHU_ENV_FILE`
+ *   4. legacy `FEISHU_BRIDGE_ENV_FILE`
+ *   5. `<cwd>/.env`
+ *   6. legacy `<package>/.env`
+ *
+ * Empty/whitespace env-var candidates and candidates that do not exist on
+ * disk are skipped; only an explicit path must exist.
  *
  * @returns {string|null} absolute path, or null when no optional file exists
  */
@@ -115,6 +119,7 @@ export function resolveEnvFilePath({
   explicitPath,
   env = process.env,
   packageRoot = PACKAGE_ROOT,
+  cwd = process.cwd(),
   existsSync = fs.existsSync,
 } = {}) {
   if (explicitPath !== undefined && explicitPath !== null && explicitPath !== '') {
@@ -127,8 +132,9 @@ export function resolveEnvFilePath({
 
   const candidates = [
     env.AGENT_ENV_FILE,
-    env.FEISHU_BRIDGE_ENV_FILE,
     env.FEISHU_ENV_FILE,
+    env.FEISHU_BRIDGE_ENV_FILE,
+    path.join(cwd ?? process.cwd(), '.env'),
     path.join(packageRoot, '.env'),
   ].filter((candidate) => typeof candidate === 'string' && candidate.trim() !== '');
 
@@ -138,6 +144,132 @@ export function resolveEnvFilePath({
   }
 
   return null;
+}
+
+/**
+ * Resolve env-file variables without requiring credentials.
+ *
+ * The env file is resolved through the unified order; file values are then
+ * overlaid with non-empty process environment values (process env wins).
+ * Never writes anything and never requires credentials.
+ *
+ * @param {object} [options]
+ * @returns {{ env_file: string|null, values: Record<string, string> }}
+ */
+export function resolveConfigValues({
+  env = process.env,
+  envFile,
+  packageRoot = PACKAGE_ROOT,
+  cwd = process.cwd(),
+  existsSync = fs.existsSync,
+  readFileSync = fs.readFileSync,
+} = {}) {
+  const resolvedEnvFile = resolveEnvFilePath({
+    explicitPath: envFile,
+    env,
+    packageRoot,
+    cwd,
+    existsSync,
+  });
+  let fileVars = {};
+  if (resolvedEnvFile) {
+    const contents = readFileSync(resolvedEnvFile, 'utf8');
+    fileVars = parseEnvFile(contents ?? '');
+  }
+  const values = { ...fileVars };
+  for (const [key, value] of Object.entries(env ?? {})) {
+    if (value !== undefined && value !== null && String(value).trim() !== '') {
+      values[key] = String(value);
+    }
+  }
+  return { env_file: resolvedEnvFile, values };
+}
+
+function selectHitlStorePath({ explicitPath, values, packageRoot, cwd }) {
+  const baseCwd = cwd ?? process.cwd();
+  if (typeof explicitPath === 'string' && explicitPath.trim() !== '') {
+    return path.resolve(baseCwd, explicitPath);
+  }
+  const fromEnv =
+    String(values?.AGENT_HITL_STORE ?? '').trim() ||
+    String(values?.FEISHU_HITL_STORE ?? '').trim();
+  if (fromEnv !== '') return path.resolve(baseCwd, fromEnv);
+  return path.resolve(path.join(packageRoot, '.runtime', 'hitl-requests.json'));
+}
+
+/**
+ * Resolve the shared HITL request store path (credential-free, read-only).
+ *
+ * Precedence: explicit path > AGENT_HITL_STORE > FEISHU_HITL_STORE >
+ * `<packageRoot>/.runtime/hitl-requests.json`. Process environment values win
+ * over env-file values. Never creates files or directories.
+ *
+ * @param {object} [options]
+ * @returns {string} absolute store path
+ */
+export function resolveHitlStorePath({
+  explicitPath,
+  env = process.env,
+  envFile,
+  packageRoot = PACKAGE_ROOT,
+  cwd = process.cwd(),
+  existsSync = fs.existsSync,
+  readFileSync = fs.readFileSync,
+} = {}) {
+  // Resolve/validate the env file even when an explicit store path wins, so a
+  // missing explicit `--env-file` still surfaces as a ConfigError.
+  const { values } = resolveConfigValues({
+    env,
+    envFile,
+    packageRoot,
+    cwd,
+    existsSync,
+    readFileSync,
+  });
+  return selectHitlStorePath({ explicitPath, values, packageRoot, cwd });
+}
+
+/**
+ * Validate a Feishu chat id shape (`oc_` followed by 3+ id characters).
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isValidChatId(value) {
+  return typeof value === 'string' && /^oc_[A-Za-z0-9_-]{3,}$/.test(value);
+}
+
+/**
+ * Resolve the optional default chat id from the environment (credential-free).
+ *
+ * `FEISHU_CHAT_ID` is primary, `LARK_CHAT_ID` is the fallback; process env
+ * wins over env-file values and blank values are ignored. No format
+ * validation happens here — consumers validate when they use the fallback.
+ *
+ * @param {object} [options]
+ * @returns {{ chat_id: string, source: 'FEISHU_CHAT_ID'|'LARK_CHAT_ID'|null }}
+ */
+export function resolveDefaultChatId({
+  env = process.env,
+  envFile,
+  packageRoot = PACKAGE_ROOT,
+  cwd = process.cwd(),
+  existsSync = fs.existsSync,
+  readFileSync = fs.readFileSync,
+} = {}) {
+  const { values } = resolveConfigValues({
+    env,
+    envFile,
+    packageRoot,
+    cwd,
+    existsSync,
+    readFileSync,
+  });
+  const feishu = String(values.FEISHU_CHAT_ID ?? '').trim();
+  if (feishu !== '') return { chat_id: feishu, source: 'FEISHU_CHAT_ID' };
+  const lark = String(values.LARK_CHAT_ID ?? '').trim();
+  if (lark !== '') return { chat_id: lark, source: 'LARK_CHAT_ID' };
+  return { chat_id: '', source: null };
 }
 
 /**
@@ -320,6 +452,7 @@ function resolveWebhookMaxRetries(env, fileContents) {
  * @param {Record<string, string|undefined>} [options.env]
  * @param {string} [options.envFile] explicit env file path
  * @param {string} [options.packageRoot]
+ * @param {string} [options.cwd] working directory for `<cwd>/.env` discovery
  * @param {boolean} [options.requireWebhook] false for the outbound CLI tools
  * @param {typeof fs.existsSync} [options.existsSync]
  * @param {(p: string, enc: string) => string} [options.readFileSync]
@@ -329,6 +462,7 @@ export function loadConfig({
   env = process.env,
   envFile,
   packageRoot = PACKAGE_ROOT,
+  cwd = process.cwd(),
   requireWebhook = true,
   existsSync = fs.existsSync,
   readFileSync = fs.readFileSync,
@@ -337,6 +471,7 @@ export function loadConfig({
     explicitPath: envFile,
     env,
     packageRoot,
+    cwd,
     existsSync,
   });
 
@@ -438,10 +573,15 @@ export function loadConfig({
 
   const webhookMaxRetries = resolveWebhookMaxRetries(env, fileContents);
 
-  const hitlStoreRaw = getAny(['AGENT_HITL_STORE', 'FEISHU_HITL_STORE']).trim();
-  const hitlStorePath = path.resolve(
-    hitlStoreRaw || path.join(packageRoot, '.runtime', 'hitl-requests.json'),
-  );
+  const hitlStorePath = selectHitlStorePath({
+    explicitPath: getAny(['AGENT_HITL_STORE', 'FEISHU_HITL_STORE']).trim() || undefined,
+    values: {},
+    packageRoot,
+    cwd,
+  });
+  // Lenient raw default chat id: format is validated only when consumers use
+  // the fallback, so unrelated help/status/dry-run paths never fail.
+  const defaultChatId = getAny(['FEISHU_CHAT_ID', 'LARK_CHAT_ID']).trim();
 
   // Optional outbox/audit persistence (v0.8.0 Slice 1): strictly opt-in.
   // Unset keys mean null — zero new disk files are created anywhere.
@@ -563,6 +703,7 @@ export function loadConfig({
     logLevel,
     envFile: resolvedEnvFile,
     hitlStorePath,
+    defaultChatId,
     targetLabel,
     webhookTimeoutMs: 15_000,
     webhookMaxRetries,
@@ -610,6 +751,7 @@ export function describeConfig(config) {
     log_level: config.logLevel,
     target_label: config.targetLabel ?? 'Agent',
     hitl_store: config.hitlStorePath ?? '(in-memory)',
+    default_chat_id: config.defaultChatId ? '(configured)' : '(none)',
     media_enabled: config.mediaEnabled !== false,
     media_dir: config.mediaDir ?? '(none)',
     media_max_bytes: config.mediaMaxBytes ?? null,

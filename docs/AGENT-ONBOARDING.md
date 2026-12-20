@@ -31,9 +31,13 @@ Set up agent-lark-ui for me.
    at /absolute/path/to/agent-lark-ui.env, create it with `umask 077` and
    `chmod 600`, and never write it inside a repository. Set AGENT_ENV_FILE to
    that path. Never echo the secret or any credential in chat, logs, or
-   command output. Do not put FEISHU_CHAT_ID in the env file as a runtime
-   default: the runtime does not read FEISHU_CHAT_ID; pass it as --chat-id on
-   the CLI (or chat_id on the MCP tool).
+   command output. FEISHU_CHAT_ID (fallback LARK_CHAT_ID) is only an optional
+   default used when --chat-id (CLI) or chat_id (MCP tool) is omitted; an
+   explicit --chat-id or chat_id always wins, so prefer passing --chat-id on
+   the live CLI command or chat_id on the MCP tool. Env files resolve as
+   --env-file, then AGENT_ENV_FILE, FEISHU_ENV_FILE, FEISHU_BRIDGE_ENV_FILE,
+   .env in the current working directory, then the package .env; process
+   environment values win over file values.
 4. First run a non-destructive dry-run preview from any working directory
    with agent-lark-send and this self-contained request on stdin:
 
@@ -52,9 +56,10 @@ Set up agent-lark-ui for me.
    confirmation before running it.
 6. Report the installed version, the dry-run result, and these v0.9.1
    limitations: local card-click completion needs agent-lark-bridge with a
-   reachable AGENT_WEBHOOK_URL; there is no wait_for_decision MCP tool yet;
-   there is no FEISHU_DOMAIN override yet (the SDK domain is fixed to
-   open.feishu.cn); and FEISHU_CHAT_ID is not read as an env default.
+   reachable AGENT_WEBHOOK_URL; there is no wait_for_decision MCP tool and no
+   local-only bridge mode yet; there is no FEISHU_DOMAIN override yet (the
+   SDK domain is fixed to open.feishu.cn); and FEISHU_CHAT_ID is only an
+   optional default that an explicit --chat-id always overrides.
 
 Never echo FEISHU_APP_SECRET. Stop and ask me if anything is unclear.
 ````
@@ -72,16 +77,22 @@ Follow these steps in order:
    tenant tokens, or admin credentials.
 3. **Create the env file safely.** Use an operator-owned path outside any
    repository, for example `/absolute/path/to/agent-lark-ui.env`, with
-   `umask 077` and `chmod 600`. Write `LARK_APP_ID`/`FEISHU_APP_ID` and
-   `LARK_APP_SECRET`/`FEISHU_APP_SECRET` (and `AGENT_WEBHOOK_URL` if the user
-   provides one) into it. Do not write `FEISHU_CHAT_ID` into the file as a
-   runtime default; the runtime does not read it.
+   `umask 077` and `chmod 600` (or run `agent-lark-ui init --env-file
+   /absolute/path/to/agent-lark-ui.env`, which writes mode 0600 atomically).
+   Write `LARK_APP_ID`/`FEISHU_APP_ID` and `LARK_APP_SECRET`/`FEISHU_APP_SECRET`
+   (and `AGENT_WEBHOOK_URL` if the user provides one) into it. `FEISHU_CHAT_ID`
+   (fallback `LARK_CHAT_ID`) may be written as an optional default, but prefer
+   passing `--chat-id` (CLI) or `chat_id` (MCP tool) on live sends because an
+   explicit value always wins.
 4. **Take the credential-free path for the live command.** Export
-   `AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` for the command (CLI
-   tools also accept `--env-file /absolute/path/to/agent-lark-ui.env`; the
-   bridge and `agent-lark-mcp` do not accept `--env-file`). Never echo the
-   secret or print file contents; when reading configuration back, report
-   only key names and `set`/`unset`.
+   `AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` for the command, or
+   pass `--env-file /absolute/path/to/agent-lark-ui.env` to any bin (CLI
+   tools, bridge, `agent-lark-mcp` and `agent-lark-ui` all accept it). Env
+   files resolve as explicit `--env-file`, then `AGENT_ENV_FILE`,
+   `FEISHU_ENV_FILE`, `FEISHU_BRIDGE_ENV_FILE`, `.env` in the current working
+   directory, then the package `.env`; non-empty process environment values
+   win over file values. Never echo the secret or print file contents; when
+   reading configuration back, report only key names and `set`/`unset`.
 5. **Validate with a dry run first.** From any working directory, run the
    self-contained request on stdin:
 
@@ -118,8 +129,11 @@ Follow these steps in order:
    error and stop.
 10. **State the `v0.9.1` limits.** The package is not yet published on the npm
     registry (`v1.0.0` is planned for registry installation); `FEISHU_CHAT_ID`
-    is not an env default; `FEISHU_DOMAIN` is not supported yet and the SDK
-    domain is fixed to `open.feishu.cn`.
+    is only an optional default that an explicit `--chat-id` overrides;
+    `FEISHU_DOMAIN` is not supported yet and the SDK domain is fixed to
+    `open.feishu.cn`; local card-click completion still needs
+    `agent-lark-bridge` with a reachable `AGENT_WEBHOOK_URL` and there is no
+    `wait_for_decision` MCP tool or local-only bridge mode yet.
 
 ## Safety rules
 
@@ -144,6 +158,6 @@ Report back:
 - the live command preview with values redacted, and the actual result only
   after explicit confirmation;
 - any `v0.9.1` limitations that apply: bridge + `AGENT_WEBHOOK_URL` for local
-  HITL callbacks, no `wait_for_decision`, no `FEISHU_DOMAIN`, no
-  `FEISHU_CHAT_ID` env default, and registry installation planned for
-  `v1.0.0`.
+  HITL callbacks, no `wait_for_decision` or local-only bridge mode, no
+  `FEISHU_DOMAIN`, `FEISHU_CHAT_ID` as only an optional default overridden by
+  an explicit `--chat-id`, and registry installation planned for `v1.0.0`.

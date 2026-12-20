@@ -363,6 +363,61 @@ The handler starts a tracked background task and exposes
    was lost may have been processed upstream, so receivers deduplicate on
    `Idempotency-Key`.
 
+### Local-hitl callback commit mode (`agent-lark-bridge --local-hitl`)
+
+When the bridge runs with `--local-hitl` (or `AGENT_HITL_LOCAL_ONLY=1`),
+`AGENT_WEBHOOK_URL` is optional and `createCardActionHandler` receives
+`localHitl: true` (`config.localHitl === true`). The synchronous fast-ACK path
+and every security gate stay unchanged: operator allowlist (`ALLOWED_USER_IDS`),
+card-level `allowed_approvers`, protocol validation,
+`subject_revision`/state checks, expiry, dedupe, processing lease/stale
+handling, and card in-place patch semantics all still apply.
+
+- Background delivery skips `forwardToWebhook` and the webhook outbox entirely
+  and commits directly with
+  `hitlStore.commitResolved(request_id, resolution, { lease_id })`.
+- On success it patches the original card once with the resolved card and
+  records the same sanitized `decision_resolved` audit event (log:
+  `Resolved agent_hitl_v1 decision locally (local-hitl)` with `request_id`,
+  `choice_id`, `message_id`, `chat_id`; no secrets).
+- On a refused commit it reuses the existing terminal-card refusal handling
+  (expired/invalidated/cancelled/resolved/applied/failed) and never claims
+  resolved. On a store error it logs a sanitized error, rolls back
+  `processing → pending` with the retry card only if still processing, and
+  never claims resolved.
+- With `localHitl: false` (default) the webhook-then-commit path, rollback,
+  outbox enqueue, patch and error semantics are unchanged.
+- Inbound events (`im.message.receive_v1` / durable inbox) still require a
+  webhook. When `localHitl && !config.webhookUrl`, the bridge guards the whole
+  inbound path: the handler skips after the existing gates with one sanitized
+  warning (`Inbound message forwarding skipped: AGENT_WEBHOOK_URL is not
+  configured in local-hitl mode`), `dispatchChat`/`notify` are no-ops, no
+  tick/sweep timers are scheduled, `runSweep` is not called (including on
+  reconnect), `runInboundSweep` returns `{ chats: 0 }` without calling
+  `client.im.message.list` or writing cursors, and pre-existing durable inbox
+  files/rows/attempt counters/dead-letter state remain byte-untouched. If an
+  inbound inbox directory is configured with no webhook, startup logs one
+  sanitized warning that inbound inbox delivery is disabled until
+  `AGENT_WEBHOOK_URL` is configured. With a valid webhook plus local-hitl,
+  inbound forwarding, timers and sweeps keep working while card clicks still
+  commit locally.
+
+### Optional `FEISHU_DOMAIN=feishu|lark`
+
+`FEISHU_DOMAIN` is trimmed and lowercased (process env overrides env file);
+empty/unset defaults to `feishu`. Only `feishu` and `lark` are accepted; any
+other non-empty value throws `ConfigError` with
+`FEISHU_DOMAIN must be one of: feishu, lark.` and never echoes secrets.
+
+- `feishu` maps to `sdk.Domain.Feishu` via `resolveSdkDomain` and keeps the
+  connected log text `Feishu/Lark WebSocket connected (open.feishu.cn)`.
+- `lark` maps to `sdk.Domain.Lark` and logs
+  `Feishu/Lark WebSocket connected (open.larksuite.com)`; an SDK lacking
+  `Domain.Lark` fails closed.
+- The same mapping applies to `createFeishuClient`, the bridge `Client` and
+  `WSClient`, and partial clients created for outbox card patching. Startup
+  logs include sanitized `feishu_domain` and `local_hitl` fields.
+
 ### Strict Feishu response schema
 
 Every branch — allowed, processing, duplicate, expired, resolved, rejected,
@@ -684,6 +739,37 @@ Record shape (same fields persisted inside revision envelopes):
 
 `execution` is `null` until an execution receipt is recorded, then holds the
 tri-state receipt object shown above; `resolution` remains immutable.
+
+## 3.1 MCP `wait_for_decision` (local-only polling)
+
+`wait_for_decision` is the eleventh local MCP tool (`src/mcp-wait.mjs`); it
+pairs with `agent-lark-bridge --local-hitl` to close the decision loop without
+a webhook.
+
+- Inputs: `request_id` (required, `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`),
+  optional `store_path`, optional `timeout_ms` (integer `0..600000`, default
+  `30000`), optional `poll_interval_ms` (integer `10..5000`, default `500`).
+- Pure local and credential-free: it never calls Feishu or a webhook and reads
+  the shared `HitlRequestStore` resolved by precedence explicit
+  `store_path` > programmatic store path > configured store path >
+  `AGENT_HITL_STORE` > `FEISHU_HITL_STORE` > default. No network call and no
+  store write occurs.
+- Terminal statuses are `resolved`, `applied`, `failed`, `cancelled`,
+  `invalidated` and `expired`; a pending/processing record whose `expires_at`
+  has passed is reported as effective `expired` without mutating the store.
+  A terminal result returns `ok: true`, `timed_out: false`, `status`,
+  `decision_resolved`, `resolution`, `execution`, request/message/chat
+  metadata, `waited_ms` and `poll_count` (no error `code`).
+- Timeout returns `ok: true`, `timed_out: true`, `code: "TIMEOUT"`,
+  `tool: "wait_for_decision"`, `found`, the latest status fields and bounded
+  `waited_ms`; callers should keep `timeout_ms` short and re-call. A missing
+  record on the first poll returns `code: "NOT_FOUND"`; store read/construct
+  failures return a sanitized `code: "STORE_ERROR"`; an internal abort signal
+  returns `code: "CANCELLED"`.
+- `runMcpStdio` handles newline-delimited JSON-RPC messages sequentially;
+  concurrent stdio rework is out of scope. A blocked wait therefore delays
+  later lines from the same stdio client, which is why short timeouts and
+  re-calls are recommended.
 
 ## 4. Sending a decision card
 

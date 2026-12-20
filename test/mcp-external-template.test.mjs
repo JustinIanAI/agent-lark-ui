@@ -614,7 +614,7 @@ test('MCP tool surface stays byte-identical with external templates configured a
   const withExternal = createMcpServer({ env: {}, templateFile: alphaFile });
   const left = await base.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
   const right = await withExternal.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
-  assert.equal(right.result.tools.length, 10);
+  assert.equal(right.result.tools.length, 11);
   assert.deepEqual(right.result.tools, left.result.tools);
   assert.deepEqual(
     MCP_TOOLS.map((tool) => tool.name).sort(),
@@ -629,6 +629,7 @@ test('MCP tool surface stays byte-identical with external templates configured a
       'mark_decision_applied',
       'mark_decision_failed',
       'send_decision_card',
+      'wait_for_decision',
     ],
   );
   for (const tool of right.result.tools) {

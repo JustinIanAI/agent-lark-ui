@@ -311,6 +311,7 @@ export {
   dedupeKeysForEvent,
 } from './bridge.mjs';
 
+export { resolveSdkDomain } from './sdk.mjs';
 export { DedupeCache } from './dedupe.mjs';
 export { createLogger, LOG_LEVELS } from './logger.mjs';
 export { extractMessageText, hasBotMention, stripMentions } from './messages.mjs';
@@ -394,6 +395,16 @@ export {
   createChannelRegistry,
   createFeishuChannel,
 } from './channels/index.mjs';
+
+export {
+  WAIT_FOR_DECISION_DEFAULT_TIMEOUT_MS,
+  WAIT_FOR_DECISION_MAX_TIMEOUT_MS,
+  WAIT_FOR_DECISION_DEFAULT_POLL_INTERVAL_MS,
+  WAIT_FOR_DECISION_MIN_POLL_INTERVAL_MS,
+  WAIT_FOR_DECISION_MAX_POLL_INTERVAL_MS,
+  WAIT_TERMINAL_STATUSES,
+  waitForDecision,
+} from './mcp-wait.mjs';
 
 export {
   MCP_SERVER_NAME,

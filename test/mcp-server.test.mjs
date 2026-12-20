@@ -118,6 +118,7 @@ test('MCP server handles initialize, notifications, ping and tools/list', async 
     'mark_decision_applied',
     'mark_decision_failed',
     'send_decision_card',
+    'wait_for_decision',
   ]);
   assert.deepEqual(
     MCP_TOOLS.map((tool) => tool.name).sort(),
@@ -489,7 +490,7 @@ test('MCP bin is wired in package metadata and works over real stdio', () => {
   assert.equal(responses.length, 3);
   assert.equal(responses[0].result.serverInfo.name, MCP_SERVER_NAME);
   assert.deepEqual(responses[1].result, {});
-  assert.equal(responses[2].result.tools.length, 10);
+  assert.equal(responses[2].result.tools.length, 11);
   assert.equal(/\n\s+at\s/.test(result.stderr), false);
 });
 
@@ -562,14 +563,14 @@ function mockPatchClient() {
   };
 }
 
-test('S2-T6.1 MCP registers 10 tools with strict receipt schemas and updated instructions', async () => {
+test('S2-T6.1 MCP registers 11 tools with strict receipt schemas and updated instructions', async () => {
   const server = createMcpServer({ env: {} });
   const listed = await server.handleMessage({
     jsonrpc: '2.0',
     id: 1,
     method: 'tools/list',
   });
-  assert.equal(listed.result.tools.length, 10);
+  assert.equal(listed.result.tools.length, 11);
   const byName = new Map(listed.result.tools.map((tool) => [tool.name, tool]));
   for (const name of ['mark_decision_applied', 'mark_decision_failed']) {
     const tool = byName.get(name);
@@ -1106,9 +1107,9 @@ test('S2-T5: SEND_DECISION_CARD_SCHEMA gains exactly one additive allowed_approv
     { required: ['input'] },
     { required: ['request'] },
   ]);
-  // the other 8 schemas stay strict objects without the property
+  // the other 10 schemas stay strict objects without the property
   const others = MCP_TOOLS.filter((tool) => tool.name !== 'send_decision_card');
-  assert.equal(others.length, 9);
+  assert.equal(others.length, 10);
   for (const tool of others) {
     const properties = tool.inputSchema.properties ?? {};
     assert.equal(
@@ -1548,7 +1549,7 @@ test('MCP send_decision_card SEND_DECISION_CARD_SCHEMA gains exactly layout_hint
     'detailed',
   ]);
   assert.equal(sendTool.inputSchema.properties.composer_adapter_name.maxLength, 64);
-  assert.equal(listed.result.tools.length, 10, 'tool count stays 10');
+  assert.equal(listed.result.tools.length, 11, 'tool count stays 11');
 });
 
 // ── Codex Round 1 review probes (P1-1) ──

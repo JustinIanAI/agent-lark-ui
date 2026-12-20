@@ -31,7 +31,11 @@ import {
   renderProcessingDecisionCard,
   renderResolvedDecisionCard,
 } from './hitl-card.mjs';
-import { DEFAULT_PROCESSING_LEASE_MS, HitlStoreError } from './hitl-store.mjs';
+import {
+  DEFAULT_PROCESSING_LEASE_MS,
+  HitlStoreError,
+  redactSensitiveText,
+} from './hitl-store.mjs';
 
 const MAX_INPUT_CHARS = 2000;
 // BLOCK-2 (Codex R1): card-level allowlist entry shape — same as REQ-RA-008.
@@ -223,6 +227,7 @@ function processingResponse(request, processing, content) {
  * @param {number} [params.processingLeaseMs]
  * @param {object} [params.outboxStore] v0.8.0 outbox injectable (null = disabled)
  * @param {object} [params.auditLog] v0.8.0 audit log injectable (null = disabled)
+ * @param {boolean} [params.localHitl] commit card actions locally without webhook
  */
 export function createCardActionHandler({
   config,
@@ -235,7 +240,14 @@ export function createCardActionHandler({
   processingLeaseMs = DEFAULT_PROCESSING_LEASE_MS,
   outboxStore = null,
   auditLog = null,
+  localHitl,
 }) {
+  const effectiveLocalHitl =
+    localHitl === undefined ? config?.localHitl === true : localHitl === true;
+  const sanitizeCallbackError = (error) =>
+    redactSensitiveText(
+      String(error?.message ?? error ?? 'unknown error'),
+    ).split(/\r?\n/)[0];
   if (
     typeof processingLeaseMs !== 'number' ||
     !Number.isFinite(processingLeaseMs) ||
@@ -349,74 +361,124 @@ export function createCardActionHandler({
     resolution,
     leaseId,
   }) => {
-    let delivery;
-    try {
-      // Strict logical decision identity: a retry click after rollback gets a
-      // new event_id but must reuse the same key so upstream side effects are
-      // not repeated.
-      const idempotencyKey = `hitl:${payload?.request_id ?? request.request_id}`;
-      delivery = await forwardToWebhook(payload, {
-        messageId,
-        chatId,
-        idempotencyKey,
-      });
-    } catch (error) {
-      delivery = { ok: false, error: error?.message ?? String(error) };
-    }
-
-    if (!delivery || delivery.ok !== true) {
-      const rolled = hitlStore.rollbackPending(request.request_id, {
-        reason: delivery?.error ?? 'unknown delivery failure',
-        lease_id: leaseId,
-      });
-      logger?.error?.(
-        'Failed to forward card action to webhook; request rolled back to pending',
-        {
-          request_id: request.request_id,
-          choice_id: option.id,
-          error: delivery?.error ?? 'unknown delivery failure',
-          rollback: rolled.ok ? 'pending' : rolled.reason,
-        },
-      );
-      // v0.8.0: enqueue the failed webhook payload into the outbox so a
-      // later drain can retry it. Best-effort — never breaks the callback.
-      if (outboxStore && typeof outboxStore.enqueueUnique === 'function') {
-        try {
-          outboxStore.enqueueUnique('webhook', {
-            request_id: payload?.request_id ?? request.request_id,
-            execution_id: null,
-            payload,
-          });
-        } catch (error) {
-          logger?.warn?.('Failed to enqueue webhook delivery error into outbox', {
+    let committed;
+    if (effectiveLocalHitl) {
+      try {
+        committed = hitlStore.commitResolved(request.request_id, resolution, {
+          lease_id: leaseId,
+        });
+      } catch (error) {
+        logger?.error?.(
+          'Failed to commit local card action resolution; request rolled back to pending',
+          {
             request_id: request.request_id,
-            error: error?.message ?? String(error),
+            choice_id: option.id,
+            error: sanitizeCallbackError(error),
+          },
+        );
+        let rolled;
+        try {
+          rolled = hitlStore.rollbackPending(request.request_id, {
+            reason: 'local commit failed',
+            lease_id: leaseId,
+          });
+        } catch (rollbackError) {
+          rolled = {
+            ok: false,
+            reason: sanitizeCallbackError(rollbackError),
+          };
+          logger?.warn?.('Failed to roll back local card action resolution', {
+            request_id: request.request_id,
+            error: sanitizeCallbackError(rollbackError),
           });
         }
+        if (rolled?.ok) {
+          await safePatch(
+            messageId,
+            renderDecisionCard(request, {
+              notice: `⚠️ 投递 ${targetLabel} 失败，请点击重试`,
+            }),
+            request.request_id,
+            'retry',
+          );
+        }
+        return;
       }
-      if (rolled.ok) {
-        await safePatch(
+    } else {
+      let delivery;
+      try {
+        // Strict logical decision identity: a retry click after rollback gets a
+        // new event_id but must reuse the same key so upstream side effects are
+        // not repeated.
+        const idempotencyKey = `hitl:${payload?.request_id ?? request.request_id}`;
+        delivery = await forwardToWebhook(payload, {
           messageId,
-          renderDecisionCard(request, {
-            notice: `⚠️ 投递 ${targetLabel} 失败，请点击重试`,
-          }),
-          request.request_id,
-          'retry',
-        );
+          chatId,
+          idempotencyKey,
+        });
+      } catch (error) {
+        delivery = { ok: false, error: error?.message ?? String(error) };
       }
-      return;
+
+      if (!delivery || delivery.ok !== true) {
+        const rolled = hitlStore.rollbackPending(request.request_id, {
+          reason: delivery?.error ?? 'unknown delivery failure',
+          lease_id: leaseId,
+        });
+        logger?.error?.(
+          'Failed to forward card action to webhook; request rolled back to pending',
+          {
+            request_id: request.request_id,
+            choice_id: option.id,
+            error: delivery?.error ?? 'unknown delivery failure',
+            rollback: rolled.ok ? 'pending' : rolled.reason,
+          },
+        );
+        // v0.8.0: enqueue the failed webhook payload into the outbox so a
+        // later drain can retry it. Best-effort — never breaks the callback.
+        if (outboxStore && typeof outboxStore.enqueueUnique === 'function') {
+          try {
+            outboxStore.enqueueUnique('webhook', {
+              request_id: payload?.request_id ?? request.request_id,
+              execution_id: null,
+              payload,
+            });
+          } catch (error) {
+            logger?.warn?.('Failed to enqueue webhook delivery error into outbox', {
+              request_id: request.request_id,
+              error: error?.message ?? String(error),
+            });
+          }
+        }
+        if (rolled.ok) {
+          await safePatch(
+            messageId,
+            renderDecisionCard(request, {
+              notice: `⚠️ 投递 ${targetLabel} 失败，请点击重试`,
+            }),
+            request.request_id,
+            'retry',
+          );
+        }
+        return;
+      }
+      committed = hitlStore.commitResolved(request.request_id, resolution, {
+        lease_id: leaseId,
+      });
     }
 
-    const committed = hitlStore.commitResolved(request.request_id, resolution, {
-      lease_id: leaseId,
-    });
     if (!committed.ok) {
       const record = committed.record ?? hitlStore.get(request.request_id);
-      logger?.warn?.('Card action webhook delivered but commit was refused', {
-        request_id: request.request_id,
-        reason: committed.reason,
-        status: record?.status ?? null,
-      });
+      logger?.warn?.(
+        effectiveLocalHitl
+          ? 'Card action local commit was refused'
+          : 'Card action webhook delivered but commit was refused',
+        {
+          request_id: request.request_id,
+          reason: committed.reason,
+          status: record?.status ?? null,
+        },
+      );
       if (record?.status === 'resolved' && record.resolution) {
         await safePatch(
           messageId,
@@ -479,12 +541,21 @@ export function createCardActionHandler({
       return;
     }
 
-    logger?.info?.('Resolved agent_hitl_v1 decision', {
-      request_id: request.request_id,
-      choice_id: option.id,
-      operator_open_id: resolution.operator_id,
-      event_id: resolution.event_id,
-    });
+    if (effectiveLocalHitl) {
+      logger?.info?.('Resolved agent_hitl_v1 decision locally (local-hitl)', {
+        request_id: request.request_id,
+        choice_id: option.id,
+        message_id: messageId ?? null,
+        chat_id: chatId ?? null,
+      });
+    } else {
+      logger?.info?.('Resolved agent_hitl_v1 decision', {
+        request_id: request.request_id,
+        choice_id: option.id,
+        operator_open_id: resolution.operator_id,
+        event_id: resolution.event_id,
+      });
+    }
     // v0.8.0: audit `decision_resolved` when an audit log is configured.
     // B4: use the persisted store record's created_at (never null when the
     // store record carries one).

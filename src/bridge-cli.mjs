@@ -17,7 +17,7 @@ import {
 
 function usageText() {
   return [
-    'Usage: agent-lark-bridge [--env-file <path>] [--version|-v] [--help|-h]',
+    'Usage: agent-lark-bridge [--env-file <path>] [--local-hitl] [--version|-v] [--help|-h]',
     '',
     'Long-running inbound bridge for agent-lark-ui: forwards Feishu/Lark',
     'im.message.receive_v1 events to AGENT_WEBHOOK_URL and handles HITL card',
@@ -25,6 +25,7 @@ function usageText() {
     '',
     'Options:',
     '  --env-file <path>   Load configuration from this env file',
+    '  --local-hitl        Commit card actions locally without AGENT_WEBHOOK_URL',
     '  --version, -v       Print the package version and exit',
     '  --help, -h          Print this help and exit',
     '',
@@ -69,9 +70,12 @@ export async function runBridgeCli(argv = [], io = {}) {
   }
 
   let envFile;
+  let localHitl = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === '--env-file') {
+    if (arg === '--local-hitl') {
+      localHitl = true;
+    } else if (arg === '--env-file') {
       if (envFile !== undefined) return usageError(stderr, 'duplicate --env-file');
       const value = argv[index + 1];
       if (value === undefined || value === '' || value.startsWith('--')) {
@@ -100,6 +104,7 @@ export async function runBridgeCli(argv = [], io = {}) {
       envFile,
       cwd,
       requireWebhook: true,
+      localHitl,
       ...(io.packageRoot ? { packageRoot: io.packageRoot } : {}),
     });
   } catch (error) {

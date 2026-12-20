@@ -21,6 +21,7 @@ import {
   loadConfig,
   resolveDefaultChatId,
   resolveEnvFilePath,
+  resolveFeishuDomain,
   resolveHitlStorePath,
 } from './config.mjs';
 import { createAuditLog, computeDecisionMetrics } from './audit-metrics.mjs';
@@ -1017,7 +1018,7 @@ function collectServiceSecrets(env, config, extra = []) {
  * missing endpoint/credentials or a failed call returns { ok: false, error }
  * so the worker records failure (markFailed -> retry / dead-letter).
  */
-function makeRealDeliver(env, config = null, feishuClient = null) {
+function makeRealDeliver(env, config = null, feishuClient = null, options = {}) {
   const webhookUrl =
     (typeof env?.AGENT_WEBHOOK_URL === 'string' && env.AGENT_WEBHOOK_URL.trim() !== ''
       ? env.AGENT_WEBHOOK_URL.trim()
@@ -1069,8 +1070,13 @@ function makeRealDeliver(env, config = null, feishuClient = null) {
         }
         try {
           const { loadSdk, createFeishuClient } = await import('./sdk.mjs');
-          const sdk = await loadSdk();
-          client = createFeishuClient(sdk, { appId, appSecret, logLevel: 'none' });
+          const sdk = options.sdk ?? (await loadSdk());
+          client = createFeishuClient(sdk, {
+            appId,
+            appSecret,
+            logLevel: 'none',
+            feishuDomain: config?.feishuDomain ?? 'feishu',
+          });
         } catch (error) {
           return { ok: false, error: error?.message ?? String(error) };
         }
@@ -1962,6 +1968,23 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   if (options.outboxStatus || options.metrics || options.outboxDrain) {
     const now = io.now ?? (() => new Date().toISOString());
     const env = io.env ?? process.env;
+    // P1-1: --outbox-drain must validate FEISHU_DOMAIN through the unified
+    // credential-free resolver BEFORE touching the outbox or constructing a
+    // client. loadConfig below is best-effort (credential-less webhook drain
+    // must keep working), so an invalid non-empty FEISHU_DOMAIN would
+    // otherwise be swallowed and fall back to 'feishu'.
+    let validatedFeishuDomain = 'feishu';
+    if (options.outboxDrain) {
+      try {
+        validatedFeishuDomain = resolveFeishuDomain({
+          env,
+          envFile: options.envFile,
+        });
+      } catch (error) {
+        stderrWrite(`agent-lark-send: ${error?.message ?? error}`);
+        return error instanceof ConfigError ? 2 : 1;
+      }
+    }
     // B6: resolve outbox/audit paths through the unified config (CLI flag
     // > AGENT_OUTBOX_PATH / config.outboxPath > AGENT_LARK_AUDIT_PATH /
     // config.auditPath). Config is best-effort here: read-only surfaces must
@@ -2067,7 +2090,15 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     // so recover()'s dead-letter audit events land in the audit log.
     if (options.outboxDrain) {
       const { createOutboxWorker } = await import('./outbox-worker.mjs');
-      const deliver = makeRealDeliver(env, config, io.feishuClient ?? null);
+      const deliverConfig = config
+        ? { ...config, feishuDomain: validatedFeishuDomain }
+        : { feishuDomain: validatedFeishuDomain };
+      const deliver = makeRealDeliver(
+        env,
+        deliverConfig,
+        io.feishuClient ?? null,
+        { sdk: io.sdk ?? null },
+      );
       const worker = createOutboxWorker({
         store,
         deliver,

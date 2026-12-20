@@ -185,6 +185,49 @@ export function resolveConfigValues({
   return { env_file: resolvedEnvFile, values };
 }
 
+/**
+ * Parse an optional `FEISHU_DOMAIN` value. Empty/unset defaults to `feishu`;
+ * any non-empty value other than `feishu` or `lark` (case-insensitive,
+ * trimmed) fails closed with ConfigError.
+ *
+ * @param {unknown} rawValue
+ * @returns {'feishu'|'lark'}
+ */
+export function parseFeishuDomain(rawValue) {
+  const rawDomain = String(rawValue ?? '').trim().toLowerCase();
+  const feishuDomain = rawDomain === '' ? 'feishu' : rawDomain;
+  if (feishuDomain !== 'feishu' && feishuDomain !== 'lark') {
+    throw new ConfigError('FEISHU_DOMAIN must be one of: feishu, lark.');
+  }
+  return feishuDomain;
+}
+
+/**
+ * Resolve and validate `FEISHU_DOMAIN` from the unified env/env-file values
+ * without requiring credentials.
+ *
+ * @param {object} [options]
+ * @returns {'feishu'|'lark'}
+ */
+export function resolveFeishuDomain({
+  env = process.env,
+  envFile,
+  packageRoot = PACKAGE_ROOT,
+  cwd = process.cwd(),
+  existsSync = fs.existsSync,
+  readFileSync = fs.readFileSync,
+} = {}) {
+  const { values } = resolveConfigValues({
+    env,
+    envFile,
+    packageRoot,
+    cwd,
+    existsSync,
+    readFileSync,
+  });
+  return parseFeishuDomain(values.FEISHU_DOMAIN);
+}
+
 function selectHitlStorePath({ explicitPath, values, packageRoot, cwd }) {
   const baseCwd = cwd ?? process.cwd();
   if (typeof explicitPath === 'string' && explicitPath.trim() !== '') {
@@ -454,6 +497,7 @@ function resolveWebhookMaxRetries(env, fileContents) {
  * @param {string} [options.packageRoot]
  * @param {string} [options.cwd] working directory for `<cwd>/.env` discovery
  * @param {boolean} [options.requireWebhook] false for the outbound CLI tools
+ * @param {boolean} [options.localHitl] true enables local-only card-callback mode
  * @param {typeof fs.existsSync} [options.existsSync]
  * @param {(p: string, enc: string) => string} [options.readFileSync]
  * @returns {Readonly<object>}
@@ -464,6 +508,7 @@ export function loadConfig({
   packageRoot = PACKAGE_ROOT,
   cwd = process.cwd(),
   requireWebhook = true,
+  localHitl = false,
   existsSync = fs.existsSync,
   readFileSync = fs.readFileSync,
 } = {}) {
@@ -512,9 +557,33 @@ export function loadConfig({
     'LARK_APP_SECRET (or FEISHU_APP_SECRET)',
   );
 
+  const feishuDomain = parseFeishuDomain(getAny(['FEISHU_DOMAIN']));
+
+  const rawLocalHitl = raw('AGENT_HITL_LOCAL_ONLY').trim();
+  let envLocalHitl = false;
+  if (rawLocalHitl !== '') {
+    const normalized = rawLocalHitl.toLowerCase();
+    if (TRUE_VALUES.has(normalized)) {
+      envLocalHitl = true;
+    } else if (FALSE_VALUES.has(normalized)) {
+      envLocalHitl = false;
+    } else {
+      throw new ConfigError(
+        'AGENT_HITL_LOCAL_ONLY must be a boolean (true/false).',
+      );
+    }
+  }
+  const effectiveLocalHitl = localHitl === true || envLocalHitl;
+
   let webhookUrl = '';
-  if (requireWebhook) {
-    webhookUrl = requireValue(['AGENT_WEBHOOK_URL'], 'AGENT_WEBHOOK_URL');
+  if (requireWebhook && !effectiveLocalHitl) {
+    const rawWebhook = getAny(['AGENT_WEBHOOK_URL']).trim();
+    if (!rawWebhook) {
+      throw new ConfigError(
+        'Missing required environment variable: AGENT_WEBHOOK_URL. Set AGENT_WEBHOOK_URL, or run agent-lark-bridge --local-hitl (or set AGENT_HITL_LOCAL_ONLY=1) for a local-only card-callback loop.',
+      );
+    }
+    webhookUrl = rawWebhook;
     let parsed;
     try {
       parsed = new URL(webhookUrl);
@@ -535,7 +604,8 @@ export function loadConfig({
           webhookUrl = rawWebhook;
         }
       } catch {
-        // The outbound CLIs do not need the webhook; an invalid value is ignored.
+        // Local-hitl mode and outbound CLIs do not need the webhook; an
+        // invalid value is ignored.
       }
     }
   }
@@ -690,6 +760,8 @@ export function loadConfig({
   return Object.freeze({
     appId,
     appSecret,
+    feishuDomain,
+    localHitl: effectiveLocalHitl,
     webhookUrl,
     webhookDisplay: webhookUrl ? redactUrl(webhookUrl) : '',
     webhookFormat,
@@ -738,6 +810,8 @@ export function loadConfig({
 export function describeConfig(config) {
   return {
     app_id: config.appId,
+    feishu_domain: config.feishuDomain ?? 'feishu',
+    local_hitl: config.localHitl === true,
     env_file: config.envFile ?? '(none)',
     webhook: config.webhookDisplay || '(not configured)',
     webhook_format: config.webhookFormat ?? 'generic',

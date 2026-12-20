@@ -5,6 +5,150 @@ leads with **Why** the change exists and **What** changed for users.
 
 ## Unreleased
 
+## [0.9.1] — 2026-12-20
+
+**Why v0.9.1 exists.** `v0.9.0` hardened the outbound card pipeline, but the
+inbound leg was still a fire-and-forget synchronous webhook forward inside
+the WebSocket event handler. A downstream webhook that returned HTTP 200
+without the agent ever acting on the message looked identical to a real
+delivery (false 200); a crash or process restart between Feishu delivery and
+the webhook POST lost the message, and concurrent bursts could collide with
+no durable trace on disk; a user pasting ten messages produced ten sequential
+webhook calls instead of one batch; and WebSocket-missed
+`im.message.receive_v1` pushes had no reconciliation path. `v0.9.1` makes
+inbound delivery durable and end-to-end acknowledged — a zero-dependency
+local inbox with `linkSync` CAS, a persist-first raw event plus background
+enrichment, coalesced per-chat batches, single-flight dispatch with stable
+per-payload idempotency keys (and a fresh key after a partial ACK), explicit
+E2E ACK from `agent-lark-reply`, and a per-chat watermark reconciliation
+sweep behind the same inbound security gates — while clearing PR #24's
+non-blocking P2 in `capBlocksAtSchemaLimit`. Every surface is strictly
+opt-in: with `AGENT_LARK_INBOUND_INBOX_DIR` unset, the inbound path is
+byte-for-byte unchanged. The release-prep change itself touches only version
+metadata, release documentation, and the spec capsule archive; no runtime
+behavior is changed.
+
+### Reliable inbound delivery (Phase 0 spec #26, Slice 1 #27)
+
+**Why → What.**
+
+- **Zero-dependency durable local inbox (`src/inbound-inbox.mjs`)**: no
+  SQLite, no native dependency, no new npm package — only `node:fs`,
+  `node:path` and `node:crypto`. Records live as immutable hash-named
+  revisions (`i-<sha256_hex(canonicalJSON([message_id]))>.r<NNNNNN>.json`,
+  mode `0600`, directory `0700`) published by temp write + `fsync` +
+  `linkSync` CAS with a mandatory post-link re-scan; `renameSync` is never
+  used, so concurrent writers can never silently clobber each other (the
+  loser gets `{ ok: false, conflict: true }`, never a lost update).
+  Per-chat cursors live under `watermarks/<sha256_hex(chat_id)>.json`;
+  records are capped at `INBOUND_MAX_RECORD_BYTES` (256 000 bytes) with
+  bounded retention GC and orphan temp reclamation.
+- **Lease state machine (`received` → `in_flight` → `dispatched` → `acked`,
+  terminal `dead_letter`)**: `enqueue` is idempotent by `message_id`;
+  `claimBatch` takes a fenced lease (`in_flight`), `markDispatched` runs
+  only after the webhook POST returns 2xx (a crash between claim and POST
+  leaves `in_flight`, recovered by lease expiry — never a false "sent"),
+  non-2xx releases the claim back to `received`, and `ack` is idempotent.
+  A record still `dispatched` past `AGENT_LARK_INBOUND_ACK_TIMEOUT_MS` moves
+  through the explicit `requeueUnacked` transition with capped backoff; once
+  `attempts > max_retries` it becomes terminal `dead_letter` with a scrubbed
+  error. Delivery transitions through `linkSync` CAS; illegal transitions
+  throw `INBOX_INVALID_TRANSITION`; every timestamp comes from an injected
+  clock and pure reads never write.
+- **Whole-envelope secret scrubbing**: `createInboundInbox` requires a
+  scrubber (`INBOX_SCRUBBER_REQUIRED` otherwise) and applies it to the
+  entire serialized record before every write, so the webhook URL, app
+  secret and app id never land in an inbox file; oversized or corrupt
+  records fail closed (`INBOX_RECORD_TOO_LARGE`, `INBOX_CORRUPT`).
+- **Persist-first raw event + three-phase background enrichment**: after
+  every existing inbound security gate passes, the bridge persists the RAW
+  event (`raw_content` + `mentions`, `enrichment: 'pending'`) and returns
+  `{ status: 'persisted' }` immediately with no network call inside the
+  handler. `merge_forward` expansion and image download then run under a
+  separate fenced enrichment lease (`pending` → `claimed` → `done` |
+  `failed`): transient failures retry up to `max_retries`, terminal
+  failures still dispatch with the raw text and a scrubbed failure note,
+  and a claimed lease whose owner crashes is re-claimed on the next tick.
+- **Coalesced batching + batch payload on both adapters**: rapid messages in
+  one chat inside `AGENT_LARK_INBOUND_COALESCE_MS` (default 1 500 ms; `0`
+  disables coalescing) merge into ONE webhook payload carrying
+  `messages: [...]` alongside the backward-compatible top-level
+  first-message fields; windows are per chat. The `generic` adapter carries
+  `messages` unchanged; `orca-inbound` now preserves `messages[]` verbatim
+  instead of dropping it during its field-by-field rebuild.
+- **Single-flight dispatch + per-payload `Idempotency-Key`**: one in-flight
+  batch per `chat_id` (chat B is never blocked by chat A's slow webhook) and
+  the inbox owns retries (`maxRetries: 0` on the underlying
+  `forwardWebhook`) so record `attempts` match actual POSTs 1:1.
+  `batch_id = sha256(canonicalJSON([chat_id, ...sorted message_ids]))`
+  yields `Idempotency-Key: inbound:<batch_id>`; a full-batch retry keeps the
+  same key, while a partially-ACKed batch re-queues only its remaining
+  unacked subset and derives a fresh key for that exact smaller payload —
+  a key is never reused for changed membership. HTTP 200 leaves records
+  `dispatched`, never `acked`.
+- **End-to-end ACK surfaces**: `ackInboundMessages({ inbox, messageIds })`
+  returns the full envelope (`acked`, `already_acked`, `received`,
+  `dead_letter`, `unknown`, `errors`) with every id in exactly one bucket and
+  an idempotent-success `ok`; `agent-lark-reply --ack-message-id <om_...>`
+  acks without sending; `--message-id` delivery auto-acks that exact message
+  when the inbox is configured (best-effort, never fails the reply;
+  `--dry-run` never acks); `--ack-message-id` is mutually exclusive with
+  send targets and `--dry-run`, and exits 2 with `INBOX_NOT_CONFIGURED`
+  when the inbox is unset.
+- **Watermark reconciliation sweep**: startup, WebSocket reconnect and
+  interval sweeps call read-only `im.message.list` with per-chat cursors,
+  a bounded first-cursor bootstrap look-back, and bounded paging (repeated
+  `page_token` or page failure aborts that chat without advancing its
+  cursor). Chat discovery is the union of the chat allowlist and persisted
+  inbox chat ids. Recovered items are normalized to the WS event shape with
+  their real `mentions` and re-enter the identical shared gate sequence —
+  bot self-filter, empty-allowlist fail-closed, sender/chat allowlists,
+  group mention, dedup. The shared mention gate bypasses only for explicit
+  `chat_type === 'p2p'`; unknown `chat_type` is treated like a group and
+  requires a real bot mention (fail-closed). The cursor advances only after
+  that chat's enqueues succeed.
+- **Backward compatibility and public surface**: with
+  `AGENT_LARK_INBOUND_INBOX_DIR` unset, the bridge handler, payload shape,
+  webhook call pattern and timing are unchanged. `src/index.mjs` re-exports
+  `createInboundInbox`, `ackInboundMessages`, `InboundInboxError` and
+  `INBOUND_MAX_RECORD_BYTES` additively. The eight
+  `AGENT_LARK_INBOUND_*` keys are documented in `.env.example` and
+  `README.md`.
+
+### PR #24 non-blocking P2 cleanup
+
+**Why → What.**
+
+- **`src/ui-composer.mjs` `capBlocksAtSchemaLimit`**: on a `>64`-block
+  overflow, non-markdown blocks (`image`, `table`, `metric_row`,
+  `review_bug_matrix`, `checklist`, `diff_summary`) are preserved verbatim
+  in input order instead of being silently dropped; the slot budget
+  reserves both the merged collapsible and the `actions` block, keeps the
+  total ≤ `MAX_BLOCKS` (64), emits the merged collapsible only when the
+  overflow contains markdown, and always leaves `actions` last. When the
+  non-markdown set alone exceeds the 62-slot budget, the composer fails
+  closed with `CAP_OVERFLOW_NON_MARKDOWN` rather than truncating evidence.
+  `validateBlocks` stays true.
+
+### Release packaging and capsule archive
+
+- **Pure R100 spec capsule archive.** Moved
+  `specs/features/reliable-inbound-delivery/` to
+  `specs/archive/reliable-inbound-delivery/` with `git mv`: all six files
+  (`00-context.md`, `01-decisions.md`, `02-design.md`, `03-tasks.md`,
+  `04-contract.md`, `05-evidence.md`) are byte-identical renames.
+  `specs/archive/reliable-inbound-delivery/04-contract.md` keeps raw SHA-256
+  `27e04669ee104723cdfa2a616de62314d078f23a768caff85af5334d641d421e`.
+- **Active features directory.** `specs/features/` remains tracked and
+  contains only `.gitkeep`.
+- **Version bump.** `package.json`, the root entries in `package-lock.json`,
+  and `MCP_SERVER_VERSION` in `src/mcp-server.mjs` now report `0.9.1`; version
+  assertions in `test/security-external-template.test.mjs` were aligned.
+- **No side effects.** No dependency changes (sole runtime dependency
+  `@larksuiteoapi/node-sdk ^1.46.0`, no devDependencies), no runtime changes
+  in release prep, no tags, no GitHub Release, and no changes to live
+  services, environment files, or host registries.
+
 ## [0.9.0] — 2026-12-20
 
 **Why v0.9.0 exists.** `v0.8.0` made the agent–human loop durable and

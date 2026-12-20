@@ -443,3 +443,84 @@ and changes no verified file):
 | R2 bin hygiene | `git ls-files -s bin/*.mjs` | all 7 bins `100755`; shebangs `#!/usr/bin/env -S node --` |
 | R2 spawn contention | `test/cli-unified.test.mjs` review and new-test imports | only 2 runtime child processes across all four new test files (both real-bin OS-boundary checks in one test; `execFileSync` only, no `spawnSync`); other version/help/missing-env checks in-process; all four new test workers call best-effort `os.setPriority(0, 19)`; 3 consecutive Asia/Shanghai + 1 UTC passed `1447/1447` |
 | R2 worktree state | `git status --porcelain`; PR #32 check | clean worktree at verified code head; PR #32 remains `state OPEN`, `isDraft false` (Ready), `baseRefName main`, `headRefName feat/v1-wave2-slice-b1-cli-onboarding`, `mergedAt null` (not merged), URL `https://github.com/JustinIanAI/agent-lark-ui/pull/32`; final `headRefOid` (this evidence-only commit) is reported in the worker completion message |
+
+## 15. Slice B2 implementation verification
+
+- **Task:** Orca-dispatched Slice B2 (`cli-onboarding-and-local-hitl`)
+  implementing S2-T1..S2-T9 in the isolated git worktree
+  `<repo-root>`.
+- **Branch:** `feat/cli-onboarding-slice-b2`.
+- **Base:** `origin/main` `1dd490b4d0160ab54ae14abffba0b72bc9c98232`.
+- **Verified code head:** `63b57545979dc865abd5fd013b55aa72d467bf84`; this §15
+  append is an evidence-only update that changes no code, doc, config,
+  package, or test file verified below. Final evidence-only HEAD SHA is
+  reported in the worker completion message and reflected by PR #33.
+- **PR:** Ready (non-draft) PR #33 against `main` —
+  `https://github.com/JustinIanAI/agent-lark-ui/pull/33`; **not merged**.
+- **Node:** `v26.3.0`.
+- **B2 commits:**
+  `e00ee0a` (`feat(domain): add optional FEISHU_DOMAIN feishu|lark mapping`),
+  `17cdbc3` (`feat(mcp): add pure-local wait_for_decision tool (11 tools)`),
+  `405b92a` (`feat(hitl): add bridge --local-hitl config and local callback commit path`),
+  `e5a549c` (`feat(bridge): guard local-hitl inbound path, timers, sweeps and logs`),
+  `f2d572f` (`test(hitl): add end-to-end zero-webhook local loop coverage`),
+  `905e689` (`docs: sync SKILL, README, quickstart, integrations, onboarding, protocol and env template for B2`),
+  `63b5754` (`test(mcp): align B1 tool-count snapshot with the 11-tool B2 surface`).
+- **Scope note (explicit exception):** `test/cli-config-precedence.test.mjs`
+  is the sole out-of-scope edit (2 lines in commit `63b5754`). That file was
+  added in Slice B1 and asserted `MCP_TOOLS.length === 10`; B2's contract
+  requires 11 tools and 0 test failures, so the assertion and its comment
+  were aligned from 10 to 11. No production logic, package file, bin, guard
+  script, reference file, or other existing test was modified.
+- **Constraints held:** closed B2 scope otherwise respected; zero new
+  dependencies; `package.json` remains `0.9.1` with zero diff; `04-contract.md`
+  untouched; original repository, live local services, and global registry
+  untouched.
+
+### 15.1 Final committed code-tree gate outputs
+
+Executed on the committed feature branch tree at verified code head
+`63b57545979dc865abd5fd013b55aa72d467bf84` (this §15 append is evidence-only):
+
+| Gate | Command | Observed output |
+| --- | --- | --- |
+| B2 V1 diff scope | `git diff --name-only origin/main...HEAD` | 23 paths: `.env.example`, `README.md`, `docs/AGENT-ONBOARDING.md`, `docs/INTEGRATIONS.md`, `docs/QUICKSTART.md`, `docs/protocol.md`, `skills/agent-lark-ui/SKILL.md`, `src/bridge-cli.mjs`, `src/bridge.mjs`, `src/config.mjs`, `src/decision-send.mjs`, `src/hitl-callback.mjs`, `src/index.mjs`, `src/mcp-server.mjs`, `src/mcp-wait.mjs`, `src/sdk.mjs`, `test/bridge-local-hitl.test.mjs`, `test/cli-config-precedence.test.mjs` (2-line scope exception above), `test/feishu-domain.test.mjs`, `test/local-hitl-loop.test.mjs`, `test/mcp-external-template.test.mjs`, `test/mcp-server.test.mjs`, `test/mcp-wait-for-decision.test.mjs`; this §15 append adds evidence-only `specs/features/cli-onboarding-and-local-hitl/05-evidence.md` (24 paths total) |
+| B2 V1 forbidden-path diff | `git diff --name-only origin/main...HEAD -- package.json package-lock.json bin scripts skills/agent-lark-ui/references specs/features/onboarding-docs-and-packaging specs/archive` | empty (0 files) |
+| B2 V1 package diff | `git diff origin/main...HEAD -- package.json package-lock.json \| wc -l` | `0` |
+| B2 V2 tests UTC | `TZ=UTC npm test` | exit `0`; `tests 1493`, `suites 0`, `pass 1493`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 36180.935584` |
+| B2 V3 tests Asia/Shanghai | `TZ=Asia/Shanghai npm test` | exit `0`; `tests 1493`, `suites 0`, `pass 1493`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 36492.939084` |
+| B2 V4 docs guard | `npm run check:docs-onboarding` | exit `0`; `docs-onboarding-guard: OK` |
+| B2 V5 leaks guard | `npm run check:leaks` | exit `0`; `check:leaks passed: 251 files scanned, 251 tracked, 0 findings` |
+| B2 V6 packaging | `npm pack --dry-run --json` | exit `0`; `{"name":"agent-lark-ui","version":"0.9.1","filesCount":109,"specsFiles":0,"envExampleIncluded":true,"uiBinIncluded":true,"mcpBinIncluded":true}` |
+| B2 V7 contract hash | `shasum -a 256 specs/features/cli-onboarding-and-local-hitl/04-contract.md` | `382709986e17f2dfafc76e0e4448e529c01f66ee91e612ccc557c4c97f1d4838` (matches contract) |
+| B2 V8 registry hash | `shasum -a 256 ~/.loopx/registry.global.json` | `9311db0795c0811b725fb2b061ebf4e04001186b0b4686c0f28e2e7031639932` (unchanged from baseline) |
+| B2 targeted slice suite | `node --test` on 13 files (new B2 tests + bridge, bridge-inbox, mcp-server, mcp-external-template, skill-drift, security-external-template, user-docs-onboarding-guard, reply-card-consistency, cli-config-precedence) | `tests 310`, `pass 310`, `fail 0`, `duration_ms 12868.997583` |
+| B2 tool-count lock | `node -e "import('./src/mcp-server.mjs').then(m => console.log('MCP_TOOLS=' + m.MCP_TOOLS.length))"` | `MCP_TOOLS=11` |
+| B2 skill length | `wc -l skills/agent-lark-ui/SKILL.md` | `48` lines (within 35–50) |
+| B2 worktree state | `git status --porcelain`; PR #33 check | clean worktree at verified code head; PR #33 `state OPEN`, `isDraft false` (Ready), `baseRefName main`, `headRefName feat/cli-onboarding-slice-b2`, `mergedAt null` (not merged), URL `https://github.com/JustinIanAI/agent-lark-ui/pull/33`; final `headRefOid` (this evidence-only commit) is reported in the worker completion message |
+
+### 15.2 B2 implemented behavior summary
+
+- `FEISHU_DOMAIN=feishu|lark` optional mapping in config, SDK client,
+  bridge, decision-send, and root exports, with `feishu` default preserving
+  `open.feishu.cn`.
+- `wait_for_decision` pure-local MCP tool (11 tools total): store-path
+  precedence (tool arg > server options storePath > configured config >
+  env/envFile > default), timeout 30000 default / 600000 max, interval
+  10–5000 ms default 500, first-poll `NOT_FOUND`, terminal statuses
+  `resolved/applied/failed/cancelled/invalidated/expired`, effective expiry,
+  sanitized `STORE_ERROR`, and abort `CANCELLED`.
+- `agent-lark-bridge --local-hitl` / `AGENT_HITL_LOCAL_ONLY` local callback
+  commit through the existing lease/commit path with zero webhook forwarding,
+  zero fetch, and zero outbox writes.
+- Local-hitl without `AGENT_WEBHOOK_URL` skips inbound forwarding after the
+  existing gates with one warning, leaves the durable inbox untouched, and
+  schedules no tick/flush/sweep timers or inbox delivery; a valid webhook
+  keeps inbound forwarding/timers/sweep while card clicks still commit
+  locally.
+- End-to-end zero-webhook loop coverage: MCP `send_decision_card` -> pending
+  store record -> concurrent `wait_for_decision` -> local card click commit
+  resolves with `choice_id`, patches once, and emits zero MCP patches, zero
+  webhook fetch, zero outbox, and one `decision_resolved` audit event;
+  non-allowlisted operator rejection leaves the wait timed out with the
+  store still pending, zero patches, and no resolved audit.

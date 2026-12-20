@@ -90,13 +90,15 @@ behavior, store logic, template logic, or card rendering logic is changed.
   `maxTotalChars` 12 000 (overridable via `AGENT_MERGE_FORWARD_MAX_*` config
   keys); `maxTotalChars` is strictly enforced on every branch, the truncation
   footer included, with surrogate-safe truncation and no lone surrogate halves.
-- **Cycle protection and real timeouts**: a `visited` set claims containers at
-  expansion time so ancestor cycles terminate; a real deadline guard
-  (`Promise.race` + unref'd `setTimeout`, `AGENT_MERGE_FORWARD_TIMEOUT_MS`
+- **Cycle protection and real timeouts**: a `fetched` set claims containers at
+  fetch time (each fetched exactly once) and each DFS level carries its own
+  copied `ancestors` set so ancestor cycles terminate; a real deadline guard
+  (self-built promise + unref'd `setTimeout`, `AGENT_MERGE_FORWARD_TIMEOUT_MS`
   default 10 s) fails gracefully instead of hanging the webhook.
 - **Fail-graceful fallback**: when expansion fails, the webhook still
-  delivers the original message; failure reasons are secret-redacted then
-  surrogate-safely truncated.
+  delivers, with the text replaced by the redacted, surrogate-safe
+  `[merge_forward: 展开失败 — <reason>]` placeholder instead of the original
+  message; failure reasons are secret-redacted then surrogate-safely truncated.
 
 ### Release packaging and capsule archive
 

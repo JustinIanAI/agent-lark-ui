@@ -199,7 +199,7 @@ const ONBOARDING_PHRASES = Object.freeze([
   'v1.0.0',
   'FEISHU_DOMAIN',
 ]);
-const README_CONFIG_ROW = '| `AGENT_LARK_DEFAULT_TITLE` |';
+const README_CONFIG_VAR = '`AGENT_LARK_DEFAULT_TITLE`';
 const README_CONFIG_TEXT = '通知';
 const README_FORBIDDEN_LITERAL = 'NUL/C0/C1';
 
@@ -223,7 +223,7 @@ const SECRET_ASSIGN_PATTERN =
   /\b(?:LARK_APP_SECRET|FEISHU_APP_SECRET|APP_SECRET)\s*[=:]\s*["']?([A-Za-z0-9._-]{16,})/;
 const NODE_BIN_PATTERN = /node\s+bin\//;
 const CP_ENV_PATTERN = /\bcp\s+\.env\.example\s+\.env\b/;
-const SAMPLE_PATH_PATTERN = /--(?:request|table)(?:=|\s+)["']?examples\//;
+const SAMPLE_PATH_PATTERN = /--(?:request|table)(?:=|\s+)["']?(?:\.\/)?examples\//;
 const REGISTRY_INSTALL_PATTERN = /\bnpm\s+install\s+(?:-g\s+)?agent-lark-ui\b/;
 const VERSION_TOKEN_PATTERN = /\bv\d+\.\d+\.\d+\b/g;
 
@@ -247,12 +247,37 @@ function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isWithinRoot(realRoot, target) {
+  const relative = path.relative(realRoot, target);
+  return (
+    relative !== '' &&
+    relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
+}
+
 function readRootFile(root, rel) {
+  const unreadable = { readable: false, text: '' };
+  let realRoot;
   try {
-    const text = fs.readFileSync(path.join(root, rel), 'utf8');
+    realRoot = fs.realpathSync(root);
+  } catch {
+    return unreadable;
+  }
+  let target;
+  try {
+    target = fs.realpathSync(path.join(realRoot, rel));
+  } catch {
+    return unreadable;
+  }
+  if (!isWithinRoot(realRoot, target)) return unreadable;
+  try {
+    if (!fs.statSync(target).isFile()) return unreadable;
+    const text = fs.readFileSync(target, 'utf8');
     return { readable: true, text };
   } catch {
-    return { readable: false, text: '' };
+    return unreadable;
   }
 }
 
@@ -298,7 +323,7 @@ function quickstartHeadingIndex(content, heading, version) {
   return content.indexOf(heading);
 }
 
-function extractConfigSection(content) {
+function extractConfigSectionLines(content) {
   const lines = toLines(content);
   const start = lines.findIndex((line) => line.includes('## Configuration'));
   if (start === -1) return null;
@@ -309,7 +334,44 @@ function extractConfigSection(content) {
       break;
     }
   }
-  return lines.slice(start, end).join('\n');
+  return lines.slice(start, end);
+}
+
+function linesOutsideCodeFences(lines) {
+  const result = [];
+  let fence = null;
+  for (const line of lines) {
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fence !== null) {
+      if (
+        fenceMatch &&
+        fenceMatch[1][0] === fence[0] &&
+        fenceMatch[1].length >= fence.length &&
+        line.trim() === fenceMatch[1].trim()
+      ) {
+        fence = null;
+      }
+      continue;
+    }
+    if (fenceMatch) {
+      fence = fenceMatch[1];
+      continue;
+    }
+    result.push(line);
+  }
+  return result;
+}
+
+function parseConfigTableRow(line) {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('|') || !trimmed.endsWith('|')) return null;
+  const cells = trimmed
+    .slice(1, -1)
+    .split('|')
+    .map((cell) => cell.trim());
+  if (cells.length < 2) return null;
+  if (cells[0] !== README_CONFIG_VAR) return null;
+  return cells;
 }
 
 function isPlaceholderSecret(value) {
@@ -429,22 +491,24 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
         add('R2_TOKEN_MISSING', README, `${README} is missing required token: ${token}`);
       }
     }
-    const configSection = extractConfigSection(readme);
-    if (configSection === null) {
+    const configLines = extractConfigSectionLines(readme);
+    if (configLines === null) {
       add(
         'R2_CONFIG_TABLE',
         README,
         'README.md configuration section is missing required row/text: ## Configuration heading',
       );
     } else {
-      if (!configSection.includes(README_CONFIG_ROW)) {
+      const configRows = linesOutsideCodeFences(configLines)
+        .map(parseConfigTableRow)
+        .filter((cells) => cells !== null);
+      if (configRows.length === 0) {
         add(
           'R2_CONFIG_TABLE',
           README,
           'README.md configuration section is missing required row/text: AGENT_LARK_DEFAULT_TITLE table row',
         );
-      }
-      if (!configSection.includes(README_CONFIG_TEXT)) {
+      } else if (!configRows.some((cells) => cells[1].includes(README_CONFIG_TEXT))) {
         add(
           'R2_CONFIG_TABLE',
           README,
@@ -716,14 +780,49 @@ function arrayEquals(left, right) {
   return true;
 }
 
+function collectMatchSpans(text, pattern) {
+  const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+  const regex = new RegExp(pattern.source, flags);
+  const spans = [];
+  for (const match of text.matchAll(regex)) {
+    const start = match.index ?? 0;
+    spans.push({ start, end: start + match[0].length });
+  }
+  return spans;
+}
+
+function homePathSpans(line) {
+  const spans = [];
+  for (const match of collectMatchSpans(line, HOME_PATH_MARKER)) {
+    let end = match.end;
+    while (end < line.length && /[A-Za-z0-9._~/@+-]/.test(line[end])) end += 1;
+    spans.push({ start: match.start, end });
+  }
+  return spans;
+}
+
+function overlapsAnySpan(span, spans) {
+  return spans.some((other) => span.start < other.end && span.end > other.start);
+}
+
 function scanHygiene(content, rel, add) {
   const lines = toLines(content);
   for (const line of lines) {
-    if (HOME_PATH_MARKER.test(line)) {
+    const homeSpans = homePathSpans(line);
+    if (homeSpans.length > 0) {
       add('R4_HOME_PATH', rel, `${rel} contains an absolute personal home-directory path`);
-      continue;
     }
-    if (NON_PATH_MARKERS.some((pattern) => pattern.test(line))) {
+    let forbidden = false;
+    for (const pattern of NON_PATH_MARKERS) {
+      for (const match of collectMatchSpans(line, pattern)) {
+        if (!overlapsAnySpan(match, homeSpans)) {
+          forbidden = true;
+          break;
+        }
+      }
+      if (forbidden) break;
+    }
+    if (forbidden) {
       add('R4_FORBIDDEN', rel, `${rel} contains a forbidden repository marker`);
     }
     let secret = SECRET_PATTERNS.some((pattern) => pattern.test(line));

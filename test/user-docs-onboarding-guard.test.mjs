@@ -1250,3 +1250,158 @@ test('repository tree: the real repository passes the onboarding guard', () => {
   assert.equal(json.summary.findings, 0);
   assert.deepEqual(json.findings, []);
 });
+
+// 17. Review Round 1 closure tests (P1-1 and P2-1..P2-4)
+
+test('R1: a required file symlinked outside root is missing and external content is never read', (t) => {
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'docs-onboarding-outside-'));
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  const externalMalformed = path.join(outside, 'malformed.json');
+  fs.writeFileSync(externalMalformed, '{ not json', 'utf8');
+  const externalValid = path.join(outside, 'valid.json');
+  fs.writeFileSync(externalValid, MINIMAL_JSON, 'utf8');
+
+  for (const target of [externalMalformed, externalValid]) {
+    const root = makeValidRoot(t);
+    const link = path.join(root, 'docs/permissions/feishu-minimal-send.json');
+    fs.rmSync(link);
+    fs.symlinkSync(target, link);
+    const { direct } = expectExactRules(t, root, ['R1_FILE_MISSING']);
+    assert.equal(direct.findings.some((finding) => finding.rule === 'R1_JSON_INVALID'), false);
+  }
+
+  {
+    const root = makeValidRoot(t);
+    const outsidePkg = path.join(outside, 'package.json');
+    fs.writeFileSync(
+      outsidePkg,
+      `${JSON.stringify(
+        {
+          name: 'outside-package',
+          version: '9.9.9',
+          files: ['.env.example', 'specs'],
+          scripts: { 'check:docs-onboarding': 'node scripts/user-docs-onboarding-guard.mjs' },
+        },
+        null,
+        2,
+      )}\n`,
+      'utf8',
+    );
+    fs.rmSync(path.join(root, 'package.json'));
+    fs.symlinkSync(outsidePkg, path.join(root, 'package.json'));
+    expectExactRules(t, root, ['R5_PACKAGING']);
+  }
+});
+
+test('R2 README preservation: AGENT_LARK_DEFAULT_TITLE row must be a real, unfenced pipe-delimited table row', (t) => {
+  const originalRow = '| `AGENT_LARK_DEFAULT_TITLE` | Fallback reply title (default 通知). |';
+  {
+    const root = makeValidRoot(t);
+    replaceAll(
+      root,
+      'README.md',
+      originalRow,
+      'not a table row | `AGENT_LARK_DEFAULT_TITLE` | 通知',
+    );
+    expectExactRules(t, root, ['R2_CONFIG_TABLE']);
+  }
+  {
+    const root = makeValidRoot(t);
+    replaceAll(root, 'README.md', originalRow, ['```text', originalRow, '```'].join('\n'));
+    expectExactRules(t, root, ['R2_CONFIG_TABLE']);
+  }
+  {
+    const root = makeValidRoot(t);
+    replaceAll(
+      root,
+      'README.md',
+      originalRow,
+      '| `AGENT_LARK_DEFAULT_TITLE` | Fallback reply title (default none). |',
+    );
+    expectExactRules(t, root, ['R2_CONFIG_TABLE']);
+  }
+  {
+    const root = makeValidRoot(t);
+    append(root, 'README.md', 'not a table row | `AGENT_LARK_DEFAULT_TITLE` | 通知');
+    expectExactRules(t, root, []);
+  }
+});
+
+test('R4: a home-directory path and independent forbidden or secret markers on the same line all report', (t) => {
+  {
+    const root = makeValidRoot(t);
+    append(
+      root,
+      'README.md',
+      `path: ${HOME_PREFIX}example/agent-lark-ui.env marker: ${FORBIDDEN_MARKERS[0]}`,
+    );
+    expectExactRules(t, root, ['R4_FORBIDDEN', 'R4_HOME_PATH']);
+  }
+  {
+    const root = makeValidRoot(t);
+    append(
+      root,
+      'docs/QUICKSTART.md',
+      `path: ${HOME_PREFIX}example/agent-lark-ui.env token: Bearer ${'b'.repeat(24)}`,
+    );
+    expectExactRules(t, root, ['R4_HOME_PATH', 'R4_SECRET']);
+  }
+});
+
+test('R3: clone-relative ./examples sample paths in whitespace, =, and quoted forms yield R3_SAMPLE_PATH', (t) => {
+  const snippets = [
+    'agent-lark-send --request ./examples/single-choice-request.json --dry-run --json',
+    'agent-lark-send --request=./examples/single-choice-request.json --dry-run --json',
+    'agent-lark-send --request "./examples/single-choice-request.json" --dry-run --json',
+    'agent-lark-table --table ./examples/table-native-metrics.json --dry-run --json',
+    'agent-lark-table --table=./examples/table-native-metrics.json --dry-run --json',
+    "agent-lark-table --table './examples/table-native-metrics.json' --dry-run --json",
+  ];
+  for (const snippet of snippets) {
+    const root = makeValidRoot(t);
+    append(root, 'docs/QUICKSTART.md', snippet);
+    expectExactRules(t, root, ['R3_SAMPLE_PATH']);
+  }
+});
+
+test('P1: the AGENT-ONBOARDING dry-run command includes a self-contained --request and exits 0 from an isolated cwd', (t) => {
+  const doc = fs.readFileSync(path.join(REPO_ROOT, 'docs/AGENT-ONBOARDING.md'), 'utf8');
+  assert.equal(
+    /agent-lark-send --dry-run\b/.test(doc),
+    false,
+    'AGENT-ONBOARDING must not instruct a bare agent-lark-send --dry-run without --request',
+  );
+  assert.equal(/message id/i.test(doc), false, 'new sends report a request id, not a message id');
+  assert.match(doc, /request id/i);
+  assert.match(doc, /agent-lark-send --request - --dry-run --json <<'JSON'/);
+
+  const matches = [
+    ...doc.matchAll(
+      /agent-lark-send --request - --dry-run --json <<'JSON'\r?\n\s*(\{[^\r\n]+\})\r?\n\s*JSON/g,
+    ),
+  ];
+  assert.ok(
+    matches.length >= 2,
+    'AGENT-ONBOARDING must include runnable dry-run request heredocs in both prompts',
+  );
+  assert.match(
+    doc,
+    /AGENT_ENV_FILE=\/absolute\/path\/to\/agent-lark-ui\.env agent-lark-send --request - --chat-id oc_example_chat_001 --json <<'JSON'/,
+  );
+  const requestJson = matches[0][1];
+  const request = JSON.parse(requestJson);
+  assert.equal(request.request_id, 'req_onboarding_demo_001');
+
+  const isolated = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-onboarding-dry-run-'));
+  t.after(() => fs.rmSync(isolated, { recursive: true, force: true }));
+  const replay = spawnSync(
+    process.execPath,
+    [path.join(REPO_ROOT, 'bin/agent-lark-send.mjs'), '--request', '-', '--dry-run', '--json'],
+    { cwd: isolated, input: requestJson, encoding: 'utf8' },
+  );
+  assert.equal(replay.status, 0, replay.stderr || replay.stdout);
+  const payload = JSON.parse(replay.stdout);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.dry_run, true);
+  assert.equal(payload.request_id, 'req_onboarding_demo_001');
+});

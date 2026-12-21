@@ -327,11 +327,13 @@ agent-lark-ui inbox ack --message-id om_example_inbound_001 --lease-id lease_exa
   groups.
 - `ack` accepts repeatable `--message-id` and/or `--message-ids a,b`,
   optional `--lease-id`, and deduplicates ids in order. It is idempotent
-  (`already_acked`), treats `dead_letter` as a no-op, and returns `ok: true`
-  only when every id completes or was already acknowledged. A matching
-  unexpired `--lease-id` is required to complete an `in_flight` claim
-  (`ackClaimed`); missing, mismatched or expired leases stay in the
-  `in_flight` bucket with typed errors and exit `1`.
+  (`already_acked`), treats `dead_letter` as a no-op, reports unknown ids in
+  `unknown` without failing `ok`, and returns `ok: true` when `errors` is
+  empty. `dispatched` ids are acknowledged directly. A matching unexpired
+  `--lease-id` is required to complete an `in_flight` claim (`ackClaimed`);
+  `received` ids and lease-less, mismatched or expired `in_flight` claims stay
+  in their buckets, append typed entries to `errors`, and set `ok: false`.
+  Exit is `0` only when `ok: true`, otherwise `1` (usage errors exit `2`).
 - **Doorbell + Pull/Ack invariant:** the gateway stays a v0.9.1 Doorbell.
   `Idempotency-Key` and `batch_id` never rotate, and delivery remains
   at-least-once; claim is all-or-nothing in deterministic

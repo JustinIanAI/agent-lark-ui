@@ -635,3 +635,92 @@ test('S1-T1: ackInboundMessages returns the full envelope (P2-3)', (t) => {
   assert.deepEqual(idempotent.dead_letter, ['om_3']);
   assert.equal(idempotent.ok, true);
 });
+
+test('S1-T1: claimBatch rejects ENOSPC/EACCES on any member and rolls back already-published members', (t) => {
+  const scenarios = [
+    { code: 'ENOSPC', failCall: 1 },
+    { code: 'ENOSPC', failCall: 2 },
+    { code: 'EACCES', failCall: 1 },
+    { code: 'EACCES', failCall: 2 },
+  ];
+  for (const { code, failCall } of scenarios) {
+    const dir = inboxDir(t);
+    const t0 = 1_700_000_000_000;
+    let linkCalls = 0;
+    let fail = false;
+    const inbox = createInboundInbox({
+      dir,
+      now: () => t0,
+      scrubber,
+      maxRetries: 5,
+      linkSync: (temp, target) => {
+        linkCalls += 1;
+        if (fail && linkCalls === failCall) {
+          const error = new Error(`simulated ${code} during publish`);
+          error.code = code;
+          throw error;
+        }
+        return fs.linkSync(temp, target);
+      },
+    });
+    inbox.enqueue(baseRecord({ message_id: 'om_b' }));
+    markReady(inbox, 'om_b');
+    inbox.enqueue(baseRecord({ message_id: 'om_a' }));
+    markReady(inbox, 'om_a');
+    const beforeA = inbox.recordFor('om_a');
+    const beforeB = inbox.recordFor('om_b');
+    assert.equal(beforeA.state_version, 3);
+    assert.equal(beforeB.state_version, 3);
+
+    fail = true;
+    linkCalls = 0;
+    assert.throws(
+      () => inbox.claimBatch('oc_1', { at: t0 }),
+      (error) => {
+        assert.equal(error instanceof InboundInboxError, true, `${code}/${failCall}: error type`);
+        assert.equal(error.code, 'INBOX_IO_ERROR', `${code}/${failCall}: code`);
+        assert.notEqual(error.code, 'INBOX_CAS_CONFLICT');
+        assert.equal(error.conflict, undefined);
+        assert.equal(error.cause?.code, code);
+        assert.match(error.message, new RegExp(`simulated ${code}`));
+        return true;
+      },
+    );
+    assert.deepEqual(
+      fs.readdirSync(dir).filter((name) => name.startsWith('.tmp-')),
+      [],
+      `${code}/${failCall}: temp files cleaned`,
+    );
+    if (failCall === 1) {
+      assert.equal(linkCalls, 1);
+      assert.deepEqual(inbox.recordFor('om_a'), beforeA);
+      assert.deepEqual(inbox.recordFor('om_b'), beforeB);
+    } else {
+      assert.equal(linkCalls, 3, `${code}/${failCall}: failed claim + rollback publish`);
+      const first = inbox.recordFor('om_a');
+      const second = inbox.recordFor('om_b');
+      assert.equal(first.state, 'received');
+      assert.equal(first.attempts, 0);
+      assert.equal(first.batch_id, null);
+      assert.equal(first.lease_id, null);
+      assert.equal(first.lease_expires_at, null);
+      assert.equal(first.state_version, 5, 'r1..r3 ready, r4 claim, r5 rollback');
+      assert.equal(second.state, 'received');
+      assert.equal(second.attempts, 0);
+      assert.equal(second.batch_id, null);
+      assert.equal(second.lease_id, null);
+      assert.equal(second.state_version, 3, 'failed claim publish never landed');
+    }
+
+    fail = false;
+    const claimed = inbox.claimBatch('oc_1', { at: t0 });
+    assert.deepEqual(
+      claimed.map((entry) => entry.message_id),
+      ['om_a', 'om_b'],
+      `${code}/${failCall}: claim works after I/O clears`,
+    );
+    assert.equal(claimed[0].state, 'in_flight');
+    assert.equal(claimed[1].state, 'in_flight');
+    assert.equal(claimed[0].lease_id, claimed[1].lease_id);
+  }
+});

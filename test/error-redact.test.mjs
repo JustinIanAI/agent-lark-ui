@@ -85,6 +85,219 @@ test('AC-01: Authorization values of any scheme and short Bearer tokens are reda
   assert.equal(bearer.message, 'Bearer [REDACTED] failed');
 });
 
+test('AC-01: Digest and multi-parameter Authorization headers redact scheme, parameters, and JSON values idempotently', () => {
+  const digest =
+    'Digest username="Mufasa", realm="testrealm@host.com", nonce="n-123", uri="/dir/index.html", response="r-456", qop=auth, nc=00000001, cnonce="0a4f113b"';
+  const cases = [
+    {
+      label: 'Digest',
+      text: `Authorization: ${digest}`,
+      expected: 'Authorization: [REDACTED]',
+      forbidden: [
+        'Digest',
+        'Mufasa',
+        'realm',
+        'testrealm@host.com',
+        'nonce',
+        'n-123',
+        'uri',
+        '/dir/index.html',
+        'response',
+        'r-456',
+        'qop',
+        'cnonce',
+      ],
+    },
+    {
+      label: 'Negotiate',
+      text: 'Authorization: Negotiate YIIF...==',
+      expected: 'Authorization: [REDACTED]',
+      forbidden: ['Negotiate', 'YIIF'],
+    },
+    {
+      label: 'AWS4',
+      text: 'Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261221/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=deadbeef',
+      expected: 'Authorization: [REDACTED]',
+      forbidden: [
+        'AWS4-HMAC-SHA256',
+        'Credential',
+        'AKIAIOSFODNN7EXAMPLE',
+        'SignedHeaders',
+        'Signature',
+        'deadbeef',
+      ],
+    },
+    {
+      label: 'Basic',
+      text: 'Authorization: Basic dXNlcjpwYXNz',
+      expected: 'Authorization: [REDACTED]',
+      forbidden: ['Basic', 'dXNlcjpwYXNz'],
+    },
+    {
+      label: 'Bearer',
+      text: 'Authorization: Bearer sk-secret',
+      expected: 'Authorization: [REDACTED]',
+      forbidden: ['Bearer', 'sk-secret'],
+    },
+    {
+      label: 'lowercase',
+      text: 'authorization=Digest abc123',
+      expected: 'authorization=[REDACTED]',
+      forbidden: ['Digest', 'abc123'],
+    },
+  ];
+  for (const { label, text, expected, forbidden } of cases) {
+    const once = sanitizeError(new Error(text));
+    assert.equal(once.message, expected, label);
+    for (const token of forbidden) {
+      assert.equal(once.message.includes(token), false, `${label}: ${token}`);
+    }
+    assert.match(once.message, /\[REDACTED\]/);
+    assert.deepEqual(sanitizeError(new Error(once.message)), once, `${label}: idempotent`);
+  }
+  assert.equal(
+    sanitizeError(new Error(`Authorization: ${digest}`)).message,
+    'Authorization: [REDACTED]',
+  );
+
+  const multiLine = sanitizeError(
+    new Error(`Authorization: ${digest}\nX-Next: keep`),
+  );
+  assert.equal(multiLine.message, 'Authorization: [REDACTED]\nX-Next: keep');
+
+  const jsonText = JSON.stringify({ Authorization: digest, note: 'keep' });
+  const jsonOnce = sanitizeError(new Error(jsonText));
+  assert.deepEqual(JSON.parse(jsonOnce.message), {
+    Authorization: '[REDACTED]',
+    note: 'keep',
+  });
+  for (const token of ['Digest', 'Mufasa', 'realm', 'nonce', 'response', 'r-456']) {
+    assert.equal(jsonOnce.message.includes(token), false, `json: ${token}`);
+  }
+  assert.deepEqual(sanitizeError(new Error(jsonOnce.message)), jsonOnce);
+});
+
+test('AC-01: quoted credential assignments keep clean JSON and quote style idempotently', () => {
+  const jsonMessage = JSON.stringify({
+    access_token: 'at-123',
+    tenant_access_token: 'tat-456',
+    user_access_token: 'uat-789',
+    refresh_token: 'rt-000',
+    app_secret: 'sec-111',
+    token: 'tok-222',
+    secret: 's3cr3t',
+    note: 'keep me',
+  });
+  const once = sanitizeError(new Error(jsonMessage));
+  const parsed = JSON.parse(once.message);
+  assert.equal(parsed.note, 'keep me');
+  for (const key of [
+    'access_token',
+    'tenant_access_token',
+    'user_access_token',
+    'refresh_token',
+    'app_secret',
+    'token',
+    'secret',
+  ]) {
+    assert.equal(parsed[key], '[REDACTED]', key);
+  }
+  for (const leaked of [
+    'at-123',
+    'tat-456',
+    'uat-789',
+    'rt-000',
+    'sec-111',
+    'tok-222',
+    's3cr3t',
+  ]) {
+    assert.equal(once.message.includes(leaked), false, leaked);
+  }
+  assert.deepEqual(sanitizeError(new Error(once.message)), once);
+  assert.deepEqual(sanitizeError(once), once);
+  assert.equal(
+    sanitizeError(new Error('{"tenant_access_token":"tat-123"}')).message,
+    '{"tenant_access_token":"[REDACTED]"}',
+  );
+
+  const quoted = "'app_secret': 'app secret value', \"access_token\": \"at with spaces\"";
+  const quotedOnce = sanitizeError(new Error(quoted));
+  assert.equal(
+    quotedOnce.message,
+    "'app_secret': '[REDACTED]', \"access_token\": \"[REDACTED]\"",
+  );
+  assert.deepEqual(sanitizeError(new Error(quotedOnce.message)), quotedOnce);
+  assert.equal(
+    sanitizeError(new Error('tenant_access_token=tat-999')).message,
+    'tenant_access_token=[REDACTED]',
+  );
+});
+
+test('AC-01: logger safeJson and createLogger redact Digest and JSON-quoted credentials idempotently', () => {
+  const digest =
+    'Digest username="Mufasa", realm="testrealm@host.com", nonce="n-123", uri="/dir/index.html", response="r-456"';
+  const quotedJson = JSON.stringify({
+    tenant_access_token: 'tat-123',
+    access_token: 'at-456',
+    app_secret: 'app-789',
+    refresh_token: 'rt-000',
+    note: 'keep',
+  });
+  const forbidden = [
+    'Digest',
+    'Mufasa',
+    'testrealm@host.com',
+    'n-123',
+    'r-456',
+    'tat-123',
+    'at-456',
+    'app-789',
+    'rt-000',
+  ];
+  for (const [label, message] of [
+    ['digest', `Authorization: ${digest}`],
+    ['quoted-json', quotedJson],
+  ]) {
+    const error = new Error(message);
+    const sanitized = sanitizeError(error);
+    for (const token of forbidden) {
+      assert.equal(sanitized.message.includes(token), false, `${label}: ${token}`);
+    }
+    assert.equal(sanitized.message.includes('[REDACTED]'), true, label);
+
+    const json = safeJson({ error, note: 'keep' });
+    for (const token of forbidden) {
+      assert.equal(json.includes(token), false, `${label} safeJson: ${token}`);
+    }
+    const parsed = JSON.parse(json);
+    assert.equal(parsed.note, 'keep');
+    assert.deepEqual(parsed.error, sanitized);
+    assert.deepEqual(sanitizeError(parsed.error), parsed.error, `${label}: logger idempotent`);
+
+    const lines = [];
+    const sink = {
+      debug: (line) => lines.push(line),
+      info: (line) => lines.push(line),
+      warn: (line) => lines.push(line),
+      error: (line) => lines.push(line),
+    };
+    const logger = createLogger({ level: 'debug', sink, now: () => 't' });
+    logger.error('failed', { error, nested: { error } });
+    const output = lines[0];
+    for (const token of forbidden) {
+      assert.equal(output.includes(token), false, `${label} createLogger: ${token}`);
+    }
+    assert.match(output, /\[REDACTED\]/);
+    const fieldsJson = output.slice(output.indexOf('failed ') + 'failed '.length);
+    const fields = JSON.parse(fieldsJson);
+    assert.deepEqual(fields.error, sanitized);
+    assert.deepEqual(fields.nested.error, sanitized);
+    assert.deepEqual(sanitizeError(fields.error), fields.error);
+    logger.error('failed', { error, nested: { error } });
+    assert.equal(lines[1], lines[0], `${label}: createLogger repeat identical`);
+  }
+});
+
 test('AC-01: credential assignments and configured secrets (plain + URL-encoded) are scrubbed', () => {
   const secret = 'super secret/value+1';
   const encoded = encodeURIComponent(secret);

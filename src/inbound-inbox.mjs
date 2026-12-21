@@ -281,7 +281,8 @@ export function createInboundInbox({
   /**
    * wx temp + fsync + linkSync CAS publish. Returns { ok: false, conflict:
    * true } on EEXIST — a stale writer loses the race, never a silent
-   * overwrite. fsync failures are NOT swallowed.
+   * overwrite. Other I/O failures (including fsync) throw INBOX_IO_ERROR
+   * and are NOT swallowed.
    */
   function publish(messageId, envelope, rev) {
     ensureDir();
@@ -309,10 +310,11 @@ export function createInboundInbox({
         // ignore cleanup failure
       }
       if (error?.code === 'EEXIST') return { ok: false, conflict: true };
-      throw inboxError('INBOX_CAS_CONFLICT', `Unable to publish inbox revision (${target}).`, {
-        cause: error,
-        conflict: true,
-      });
+      throw inboxError(
+        'INBOX_IO_ERROR',
+        `Unable to publish inbox revision (${target}): ${error?.message ?? error}`,
+        { cause: error },
+      );
     }
     try {
       unlinkSync(temp);
@@ -518,9 +520,11 @@ export function createInboundInbox({
    * All-or-nothing per group (Wave 3 ADR-W3-003/019): members are ordered
    * deterministically by `(received_at, message_id)` and published with
    * exists-only CAS in that order under ONE shared per-group lease. On any
-   * member CAS publish loss, forward publishing stops, already-published
+   * member EEXIST CAS loss, forward publishing stops, already-published
    * members are rolled back in reverse order with a lease-fenced CAS, no
    * subset is reselected or retried, and `[]` is returned (never partial).
+   * Unexpected I/O failures also roll back already-published members and
+   * are rethrown, never reported as an empty batch.
    */
   function claimBatch(chatId, options = {}) {
     const { at } = options ?? {};
@@ -574,7 +578,6 @@ export function createInboundInbox({
         published = publish(member.message_id, scrubEnvelope(next), next.state_version);
       } catch (error) {
         rollbackClaimedMembers(publishedOriginals, leaseId);
-        if (error?.code === 'INBOX_CAS_CONFLICT') return [];
         throw error;
       }
       if (!published.ok) {

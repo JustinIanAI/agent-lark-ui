@@ -23,10 +23,10 @@ const SAFE_TOKEN_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/g;
 
 const AUTHORIZATION_RE =
-  /(authorization\s*[:=]\s*)(?:[A-Za-z][A-Za-z0-9_-]*\s+)?[^\s,;}"']+/gi;
+  /((?:"authorization"|'authorization'|authorization)[ \t]*[:=][ \t]*)(?:"((?:\\.|[^"\\\r\n])*)"?|'((?:\\.|[^'\\\r\n])*)'?|([^\r\n]+))/gi;
 const BEARER_RE = /Bearer\s+[^\s,;}"']+/gi;
 const SECRET_ASSIGN_RE =
-  /((?:app_secret|access_token|tenant_access_token|user_access_token|refresh_token|token|secret)\s*[:=]\s*)["']?[^\s,;}"']+["']?/gi;
+  /((?:"(?:app_secret|access_token|tenant_access_token|user_access_token|refresh_token|token|secret)"|'(?:app_secret|access_token|tenant_access_token|user_access_token|refresh_token|token|secret)'|(?:app_secret|access_token|tenant_access_token|user_access_token|refresh_token|token|secret))[ \t]*[:=][ \t]*)(?:"((?:\\.|[^"\\\r\n])*)"?|'((?:\\.|[^'\\\r\n])*)'?|([^\s,;}"']+))/gi;
 
 function safeString(value, maxLength) {
   if (typeof value !== 'string') return null;
@@ -64,9 +64,23 @@ function scrubText(text, secretForms) {
     if (secret.length === 0) continue;
     value = value.split(secret).join('[REDACTED]');
   }
-  value = value.replace(AUTHORIZATION_RE, '$1[REDACTED]');
+  value = value.replace(
+    AUTHORIZATION_RE,
+    (match, prefix, doubleQuoted, singleQuoted) => {
+      if (doubleQuoted !== undefined) return `${prefix}"[REDACTED]"`;
+      if (singleQuoted !== undefined) return `${prefix}'[REDACTED]'`;
+      return `${prefix}[REDACTED]`;
+    },
+  );
   value = value.replace(BEARER_RE, 'Bearer [REDACTED]');
-  value = value.replace(SECRET_ASSIGN_RE, '$1[REDACTED]');
+  value = value.replace(
+    SECRET_ASSIGN_RE,
+    (match, prefix, doubleQuoted, singleQuoted) => {
+      if (doubleQuoted !== undefined) return `${prefix}"[REDACTED]"`;
+      if (singleQuoted !== undefined) return `${prefix}'[REDACTED]'`;
+      return `${prefix}[REDACTED]`;
+    },
+  );
   return value;
 }
 

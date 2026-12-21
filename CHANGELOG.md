@@ -5,6 +5,29 @@ leads with **Why** the change exists and **What** changed for users.
 
 ## Unreleased
 
+## [1.0.0] - 2026-12-21
+
+**本次发版的主要目的（Why）。** 将 `v0.9.2` 已验证的运行时能力通过完整的
+发布门禁（C1–C10）固化并首次发布到 npm registry：统一版本为 `1.0.0`，
+补全 tarball 元数据与离线安装验证、CLI/MCP/Codex 隔离端到端验证与真实
+租户签字，确保 `npm install -g agent-lark-ui` 可复现安装；本次不新增运行时
+功能（Wave 3.6 的 INB-001/002/003 延后，不在本版本范围）。
+
+### 目的 → 基于该目的修改了什么（What）
+
+- 版本统一：`package.json`、`package-lock.json`、`MCP_SERVER_VERSION` 与
+  全部 7 个 bin `--version`、MCP `serverInfo.version`、HTTP `User-Agent`
+  统一为 `1.0.0`，并新增 `check:version` 守卫。
+- 发布门禁：新增 C1–C10 门禁脚本（`scripts/release-gate/run-gate.mjs`）
+  与 `check:tarball` / `check:links` / `gate:release`，覆盖 tarball 卫生、
+  版本一致性、文档链接与内部词汇隔离、干净 `/tmp` 安装、离线冒烟、
+  CLI onboarding、MCP stdio、隔离 `CODEX_HOME`、人工签字证据与零宿主污染。
+- 文档：README/QUICKSTART/INTEGRATIONS/AGENT-ONBOARDING 切换为 npm registry
+  安装（tarball 保留为回退），新增 `docs/releases/v1.0.0.md` 与
+  `docs/release-process.md`。
+- 详细验证日志、双时区测试结果、tarball 清单与 C1–C10 证据矩阵见
+  [`docs/releases/v1.0.0.md`](docs/releases/v1.0.0.md)。
+
 ## [0.9.2] - 2026-12-21
 
 **本次发版的主要目的（Why）。** `v0.9.1` 解决了入站消息的持久化与端到端确认，但一个新用户或新接入的 Agent 仍要自己拼凑安装文档、权限范围与配置文件，缺少可验证的上手路径；卡片点击的本地闭环仍依赖 Webhook；同时错误脱敏、投递语义、并发一致性、统一渲染通道与移动端卡片/表格自适应也缺少一次统一收口。`v0.9.2` 是 `v1.0.0` 之前三波（Wave 1–3）工作的合并发版：让 onboarding 文档、权限模板、统一 `agent-lark-ui` CLI 与无 Webhook 本地 HITL 闭环开箱可用，并完成架构冻结、可靠性/安全加固与 UX-007 自适应默认值。本版本仍是 patch 版本，不引入破坏性变更；发版准备本身只修改版本元数据、发布文档与已归档规格。

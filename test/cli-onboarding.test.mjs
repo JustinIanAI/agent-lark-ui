@@ -40,7 +40,7 @@ function makeStream() {
   };
 }
 
-function makePkgRoot(dir, version = '0.9.2') {
+function makePkgRoot(dir, version = '1.0.0') {
   const pkgRoot = path.join(dir, 'pkg');
   fs.mkdirSync(pkgRoot, { recursive: true });
   fs.writeFileSync(
@@ -136,7 +136,7 @@ test('doctor JSON shape, exact check order, fully configured fixture exits 0 and
   assert.equal(code, 0);
   assert.equal(stderr, '');
   assert.equal(json.ok, true);
-  assert.equal(json.version, '0.9.2');
+  assert.equal(json.version, '1.0.0');
   assert.equal(json.env_file, path.resolve(envFile));
   assert.equal(json.store_path, path.resolve(storePath));
   assert.deepEqual(

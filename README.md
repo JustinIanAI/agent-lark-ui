@@ -13,14 +13,14 @@ Agent output arrives as plain chat text: decisions get lost between lines,
 long messages raise parsing cost, and nothing guides the reader to the
 decision that needs an answer. `agent-lark-ui` applies one five-layer
 vocabulary to the problem, and every layer is grounded in a capability that
-already ships in `v0.9.2`.
+already ships in `v1.0.0`.
 
-| Layer | English | Chinese | Grounding in shipped `v0.9.2` capability |
+| Layer | English | Chinese | Grounding in shipped `v1.0.0` capability |
 | --- | --- | --- | --- |
 | Problem | Attention Fragmentation | 注意力碎片化 | Agent output scatters decisions across plain-text lines and lost threads |
 | Theory | Extraneous Cognitive Load | 外在认知负荷 | Unstructured long messages and flat tables raise reading and parsing cost |
 | Design means | Attentional Guidance | 注意力引导 | Card 2.0 header/body hierarchy, three-tier adaptive buttons, semantic tables, eight templates, fast-ACK reaction, feed de-duplication |
-| Design goal | Attentional Focus | 注意力聚焦 | Deterministic Compositional UI Runtime (`src/ui-composer.mjs`, `src/im-capability.mjs`, `src/card-budget.mjs`, `src/feed-dedup.mjs`) and Durable Inbound Delivery (`v0.9.2`) |
+| Design goal | Attentional Focus | 注意力聚焦 | Deterministic Compositional UI Runtime (`src/ui-composer.mjs`, `src/im-capability.mjs`, `src/card-budget.mjs`, `src/feed-dedup.mjs`) and Durable Inbound Delivery (`v1.0.0`) |
 | Overall philosophy | Human-Centered Information Presentation | 以人为中心的信息呈现 | MCP server + CLI + bridge present decisions, status and receipts as structured UI |
 
 - **Attention Fragmentation** is the problem: an agent's decision request, status
@@ -36,13 +36,13 @@ already ships in `v0.9.2`.
 - **Attentional Focus** is the design goal: the deterministic Compositional UI
   Runtime (`src/ui-composer.mjs`, `src/im-capability.mjs`,
   `src/card-budget.mjs`, `src/feed-dedup.mjs`) plus Durable Inbound Delivery
-  (`v0.9.2`, `src/inbound-inbox.mjs`) keep decisions and replies ordered.
+  (`v1.0.0`, `src/inbound-inbox.mjs`) keep decisions and replies ordered.
 - **Human-Centered Information Presentation** is the overall philosophy: the
   MCP server, the seven CLI bins (the unified `agent-lark-ui` dispatcher plus
   the six entrypoints) and the resident bridge present every decision, status
   and receipt as structured UI.
 
-## What ships in v0.9.2
+## What ships in v1.0.0
 
 - **Card 2.0** decision cards for `approval`, `single_choice` and
   `action_trigger` requests, with three-tier adaptive buttons and semantic
@@ -108,7 +108,7 @@ already ships in `v0.9.2`.
   `AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` partitions fresh and requeued
   messages by trimmed thread root for dispatch and consumer peek/claim while
   ACK stays by `message_id` (default `false` keeps chat-level batching).
-- **Durable Inbound Delivery** (`v0.9.2`): opt-in local inbox
+- **Durable Inbound Delivery** (`v1.0.0`): opt-in local inbox
   (`src/inbound-inbox.mjs`) with per-chat coalescing, immutable revision files,
   idempotent dispatch and acknowledgement, and the Doorbell + Pull/Ack drain
   (`agent-lark-ui inbox pull|ack`) backed by shared-lease all-or-nothing
@@ -152,41 +152,46 @@ already ships in `v0.9.2`.
 - A bidirectional image channel, `merge_forward` expansion, a best-effort
   reaction lifecycle, and a resident WebSocket bridge.
 
-## Install (before v1.0.0)
+## Install
 
-The package is **not yet published on the npm registry**. Use one of the
-tag-tarball paths below:
+Install the published `v1.0.0` release from the npm registry:
 
 1. **One-off run with `npx`** (no global install):
 
    ```sh
-   npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.2.tar.gz -- agent-lark-send --help
+   npx --yes --package agent-lark-ui -- agent-lark-send --help
    ```
 
-2. **Global install from the tag tarball**:
+2. **Global install from the npm registry**:
 
    ```sh
-   npm install -g https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.2.tar.gz
+   npm install -g agent-lark-ui
    agent-lark-send --help
    ```
 
-3. **Clone** (for contributors and running the test suite):
+3. **Tag-tarball fallback** (if you prefer a pinned GitHub tag archive):
 
    ```sh
-   git clone --branch v0.9.2 https://github.com/JustinIanAI/agent-lark-ui.git && cd agent-lark-ui && npm install && npm test
+   npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz -- agent-lark-send --help
+   npm install -g https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz
    ```
 
-4. **Registry install is planned for `v1.0.0`** — the package is not yet published on the npm registry, so `npm install -g agent-lark-ui` will only work after `v1.0.0` is published.
+4. **Clone** (for contributors and running the test suite):
+
+   ```sh
+   git clone --branch v1.0.0 https://github.com/JustinIanAI/agent-lark-ui.git && cd agent-lark-ui && npm install && npm test
+   ```
 
 On Node.js 26+, `npx` itself runs under Node and can intercept `--env-file`
 before the package bin starts. Keep `--` between the package spec and the bin
 name as shown above, or use a global/local install or
 `AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` instead. For example,
-`npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.2.tar.gz -- agent-lark-ui doctor --env-file /absolute/path/to/agent-lark-ui.env`
+`npx --yes --package agent-lark-ui -- agent-lark-ui doctor --env-file /absolute/path/to/agent-lark-ui.env`
 delivers `--env-file` to `agent-lark-ui`, not to the `npx` launcher.
 
-Upgrade by reinstalling a newer tag tarball and restarting long-running
-processes; uninstall with `npm uninstall -g agent-lark-ui`. See
+Upgrade with `npm install -g agent-lark-ui@latest` (or reinstall a newer tag
+tarball) and restart long-running processes; uninstall with
+`npm uninstall -g agent-lark-ui`. See
 [`docs/QUICKSTART.md`](docs/QUICKSTART.md) for the full upgrade and uninstall
 steps.
 
@@ -513,11 +518,8 @@ your operator-owned path (see the env-file section above) and keep it at
 | `LOG_LEVEL` | `debug` \| `info` \| `warn` \| `error` \| `silent`. |
 | `AGENT_LARK_TEMPLATES_DIR` | External template directory used when no explicit template flag is present (template modes only). |
 
-## Current limitations (v0.9.2)
+## Current limitations (v1.0.0)
 
-- **Not on npm yet.** The package is `not yet published on the npm registry`;
-  registry installation is planned for `v1.0.0`. Until then, install from the
-  `v0.9.2` tag tarball or a clone.
 - **Inbound delivery still needs a webhook; card clicks do not.** The default
   `agent-lark-bridge` mode resolves card clicks through `AGENT_WEBHOOK_URL`
   and forwards inbound messages there. For a zero-webhook card-click loop run

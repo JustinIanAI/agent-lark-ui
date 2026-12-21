@@ -6,10 +6,10 @@ This guide lets a human paste one safe prompt into an autonomous coding agent
 so the agent can configure `agent-lark-ui` without leaking credentials and
 without sending anything to Feishu without consent.
 
-Install from the current tag tarball
-(`https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.2.tar.gz`):
-the package is not yet published on the npm registry, and registry
-installation is planned for `v1.0.0`.
+Install the published `v1.0.0` release from the npm registry
+(`npm install -g agent-lark-ui`), or use the pinned tag tarball
+(`https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz`)
+or an existing clone.
 
 ## For Human
 
@@ -18,10 +18,10 @@ Copy the block below to your agent as-is:
 ````text
 Set up agent-lark-ui for me.
 
-1. Install it from the tag tarball
-   https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.2.tar.gz
-   (not from the npm registry; it is not yet published on the npm registry and
-   registry installation is planned for v1.0.0), or use my existing clone.
+1. Install it from the npm registry (npm install -g agent-lark-ui), or from
+   the pinned tag tarball
+   https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz,
+   or use my existing clone.
 2. Ask me for exactly three values and nothing else:
    - FEISHU_APP_ID
    - FEISHU_APP_SECRET
@@ -54,7 +54,7 @@ Set up agent-lark-ui for me.
    (req_onboarding_demo_001) visible, reusing the same request and heredoc
    without --dry-run, with the secret redacted, then wait for my explicit
    confirmation before running it.
-6. Report the installed version, the dry-run result, and these v0.9.2
+6. Report the installed version, the dry-run result, and these v1.0.0
    limitations: default card-click completion needs agent-lark-bridge with a
    reachable AGENT_WEBHOOK_URL, while a zero-webhook local loop runs
    agent-lark-bridge --local-hitl (or AGENT_HITL_LOCAL_ONLY=1) and awaits the
@@ -71,8 +71,10 @@ Never echo FEISHU_APP_SECRET. Stop and ask me if anything is unclear.
 Follow these steps in order:
 
 1. **Confirm the install mode.** Check whether `agent-lark-send` is already on
-   `PATH` (global install); otherwise use
-   `npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.2.tar.gz -- agent-lark-send` (keep `--` before the bin on Node.js 26+ so `--env-file` reaches the bin).
+   `PATH` (global install from `npm install -g agent-lark-ui`); otherwise use
+   `npx --yes --package agent-lark-ui -- agent-lark-send` or the pinned
+   tarball fallback
+   `npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz -- agent-lark-send` (keep `--` before the bin on Node.js 26+ so `--env-file` reaches the bin).
    Record the installed version (`package.json#version`).
 2. **Collect exactly three values.** Ask only for `FEISHU_APP_ID`,
    `FEISHU_APP_SECRET` and `FEISHU_CHAT_ID`. Never request app tokens,
@@ -156,8 +158,7 @@ Follow these steps in order:
    uses `open.feishu.cn`.
 9. **Report actual outcomes only.** If a command fails, show the sanitized
    error and stop.
-10. **State the `v0.9.2` limits.** The package is not yet published on the npm
-    registry (`v1.0.0` is planned for registry installation); `FEISHU_CHAT_ID`
+10. **State the `v1.0.0` limits.** `FEISHU_CHAT_ID`
     is only an optional default that an explicit `--chat-id` overrides;
     `FEISHU_DOMAIN` defaults to `feishu` (`open.feishu.cn`) and accepts `lark`
     for international Lark (`open.larksuite.com`); default card-click
@@ -190,19 +191,19 @@ Follow these steps in order:
 - Do not place the env file inside a git repository; create it with
   `chmod 600`.
 - Do not guess chat ids or user ids; use the values the human supplied.
-- The package is not yet published on the npm registry until `v1.0.0`; use
-  the tag tarball URL above.
+- Install from the npm registry (`npm install -g agent-lark-ui`) or the
+  pinned `v1.0.0` tag tarball URL above.
 
 ## Expected outputs
 
 Report back:
 
-- the installed version (`0.9.2`) and install mode;
+- the installed version (`1.0.0`) and install mode;
 - the env file path (not its contents) and that it is `chmod 600`;
 - the dry-run JSON result;
 - the live command preview with values redacted, and the actual result only
   after explicit confirmation;
-- any `v0.9.2` limitations that apply: MCP `feed_dedup` requires explicit
+- any `v1.0.0` limitations that apply: MCP `feed_dedup` requires explicit
   per-call live opt-in (no env/config auto-enable, `dry_run: true` rejected);
   default local HITL callbacks need
   bridge + `AGENT_WEBHOOK_URL`, while `agent-lark-bridge --local-hitl` (or
@@ -216,6 +217,5 @@ Report back:
   without rotating gateway idempotency keys (opt-in
   `AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` partitions dispatch and peek/claim
   by trimmed thread root, with deterministic `context_hint` on inbound
-  records); MCP `feed_dedup` is opt-in live-only (never env/config-enabled and
-  rejected for `dry_run: true`); and registry installation is planned for
-  `v1.0.0`.
+  records); and MCP `feed_dedup` is opt-in live-only (never env/config-enabled
+  and rejected for `dry_run: true`).

@@ -19,29 +19,33 @@ heredocs) or resolved from the installed package root.
 
 ## Install, upgrade, and uninstall
 
-The package is **not yet published on the npm registry**. Use one of the
-three pre-`v1.0.0` paths:
+Install the published `v1.0.0` release from the npm registry:
 
 1. **One-off run with `npx`** (no global install):
 
    ```sh
-   npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.2.tar.gz -- agent-lark-send --help
+   npx --yes --package agent-lark-ui -- agent-lark-send --help
    ```
 
-2. **Global install from the tag tarball**:
+2. **Global install from the npm registry**:
 
    ```sh
-   npm install -g https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.2.tar.gz
+   npm install -g agent-lark-ui
    agent-lark-send --help
    ```
 
-3. **Clone** (for contributors and running the test suite):
+3. **Tag-tarball fallback** (pinned GitHub tag archive):
 
    ```sh
-   git clone --branch v0.9.2 https://github.com/JustinIanAI/agent-lark-ui.git && cd agent-lark-ui && npm install && npm test
+   npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz -- agent-lark-send --help
+   npm install -g https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz
    ```
 
-4. **Registry install is planned for `v1.0.0`** — the package is not yet published on the npm registry, so `npm install -g agent-lark-ui` will only work after `v1.0.0` is published.
+4. **Clone** (for contributors and running the test suite):
+
+   ```sh
+   git clone --branch v1.0.0 https://github.com/JustinIanAI/agent-lark-ui.git && cd agent-lark-ui && npm install && npm test
+   ```
 
 On Node.js 26+, `npx` itself runs under Node and can intercept `--env-file`
 before the package bin starts. Keep `--` between the package spec and the bin
@@ -53,9 +57,10 @@ Every installed bin accepts `--version`/`-v` (alone) and `--help`/`-h`
 the same tools as subcommands: `init`, `doctor`, `setup`, `send`, `reply`,
 `bridge`, `mcp`, `inbox` and `help`.
 
-**Upgrade:** reinstall a newer tag tarball with the same
+**Upgrade:** run `npm install -g agent-lark-ui@latest` (or reinstall a newer
+tag tarball with the same
 `npm install -g https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/<newer-tag>.tar.gz`
-command, then restart any long-running `agent-lark-bridge` process.
+command), then restart any long-running `agent-lark-bridge` process.
 
 **Uninstall:**
 
@@ -327,7 +332,7 @@ equivalent; the bridge also accepts `--version`/`-v` and `--help`/`-h`.
   credentials and that the event subscription uses long connection.
 - `FEISHU_DOMAIN` selects the SDK domain: `feishu` (default, connected log
   `open.feishu.cn`) or `lark` (international, `open.larksuite.com`).
-- **Optional Durable Inbound Delivery** (`v0.9.2`): set
+- **Optional Durable Inbound Delivery** (`v1.0.0`): set
   `AGENT_LARK_INBOUND_INBOX_DIR` to persist inbound events locally as immutable
   revision files before dispatch, coalesce bursts per chat, dispatch with an
   `Idempotency-Key`, and acknowledge with `agent-lark-reply`
@@ -386,7 +391,7 @@ agent-lark-ui inbox ack --message-id om_example_inbound_001 --lease-id lease_exa
   `received` ids and lease-less, mismatched or expired `in_flight` claims stay
   in their buckets, append typed entries to `errors`, and set `ok: false`.
   Exit is `0` only when `ok: true`, otherwise `1` (usage errors exit `2`).
-- **Doorbell + Pull/Ack invariant:** the gateway stays a v0.9.2 Doorbell.
+- **Doorbell + Pull/Ack invariant:** the gateway stays a v1.0.0 Doorbell.
   `Idempotency-Key` and `batch_id` never rotate, and delivery remains
   at-least-once; claim is all-or-nothing in deterministic
   `(received_at, message_id)` order with lease-expiry recovery and no partial
@@ -420,11 +425,8 @@ AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge --local-hit
 - `FEISHU_DOMAIN=lark` switches to the international Lark domain
   (`open.larksuite.com`); the default is `feishu` (`open.feishu.cn`).
 
-## Current limitations (v0.9.2)
+## Current limitations (v1.0.0)
 
-- **Not on npm yet.** The package is `not yet published on the npm registry`;
-  registry installation is planned for `v1.0.0`. Until then, install from the
-  `v0.9.2` tag tarball or a clone.
 - **Inbound delivery still needs a webhook; card clicks do not.** The default
   `agent-lark-bridge` mode resolves card clicks through `AGENT_WEBHOOK_URL`
   and forwards inbound messages there. For a zero-webhook card-click loop run
@@ -455,7 +457,7 @@ AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge --local-hit
   `AGENT_ENV_FILE` at the right file.
 - **`npx` on Node.js 26+ intercepts `--env-file`** — `npx` itself is a
   Node.js CLI, so keep `--` between the package spec and the bin name (for
-  example `npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.2.tar.gz -- agent-lark-ui doctor --env-file /absolute/path/to/agent-lark-ui.env`).
+  example `npx --yes --package agent-lark-ui -- agent-lark-ui doctor --env-file /absolute/path/to/agent-lark-ui.env`).
   Otherwise use a global/local install or set
   `AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` and omit `--env-file`.
 - **Config missing credentials** — neither `LARK_APP_ID`/`FEISHU_APP_ID` nor

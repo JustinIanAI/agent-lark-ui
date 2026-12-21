@@ -1,0 +1,924 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after, before } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { redact, runCommand, which } from '../scripts/release-gate/lib/exec.mjs';
+import {
+  GATE_CONTROL_ENV_KEYS,
+  HOST_GUARD_PATH,
+  NETWORK_BLOCK_PATH,
+  assertIsolatedEnv,
+  createSandbox,
+  isInsideOrEqual,
+  readHostAccessLog,
+  sandboxEnv,
+} from '../scripts/release-gate/lib/sandbox.mjs';
+import { diffSnapshots, protectedRoots, takeSnapshot } from '../scripts/release-gate/lib/host-snapshot.mjs';
+import {
+  REPORT_VERSION,
+  STAGE_STATUSES,
+  createReport,
+  createStage,
+  finalizeReport,
+  printReport,
+  redactSecrets,
+  sanitizeText,
+  sanitizeValue,
+} from '../scripts/release-gate/lib/report.mjs';
+import { createMcpClient } from '../scripts/release-gate/lib/mcp-client.mjs';
+import { evaluateHostPollution, runC10 } from '../scripts/release-gate/checks/c10-host-pollution.mjs';
+import { runReleaseDocs } from '../scripts/release-gate/checks/release-docs.mjs';
+import { runC9 } from '../scripts/release-gate/checks/c9-evidence.mjs';
+import { runC4 } from '../scripts/release-gate/checks/c4-tarball-install.mjs';
+
+const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
+const RUN_GATE_PATH = fileURLToPath(new URL('../scripts/release-gate/run-gate.mjs', import.meta.url));
+const VERSION = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version;
+const HOST_PATH = ['', 'Us' + 'ers', 'example', 'project'].join('/');
+
+let workDir;
+
+function tempDir(prefix) {
+  return fs.mkdtempSync(path.join(workDir, `${prefix}-`));
+}
+
+before(() => {
+  workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-ui-gate-lib-'));
+});
+
+after(() => {
+  if (workDir) fs.rmSync(workDir, { recursive: true, force: true });
+});
+
+test('sandbox creates isolated dirs, cleans up, and keep preserves the sandbox', () => {
+  const sandbox = createSandbox({ prefix: 'agent-lark-ui-gate-lib-', keep: false });
+  assert.ok(sandbox.root.startsWith(path.join(os.tmpdir(), 'agent-lark-ui-gate-lib-')));
+  for (const dir of [sandbox.home, sandbox.xdgConfigHome, sandbox.codexHome, sandbox.npmCache, sandbox.project, sandbox.tmp, sandbox.logs]) {
+    assert.equal(fs.existsSync(dir), true);
+  }
+  assert.equal(fs.statSync(sandbox.home).mode & 0o777, 0o700);
+  const cleaned = sandbox.cleanup();
+  assert.equal(cleaned.removed, true);
+  assert.equal(fs.existsSync(sandbox.root), false);
+
+  const kept = createSandbox({ prefix: 'agent-lark-ui-gate-lib-', keep: true });
+  try {
+    assert.equal(kept.cleanup().removed, false);
+    assert.equal(fs.existsSync(kept.root), true);
+  } finally {
+    fs.rmSync(kept.root, { recursive: true, force: true });
+  }
+});
+
+test('sandboxEnv builds a fresh isolated env and assertIsolatedEnv enforces control keys', () => {
+  const sandbox = createSandbox({ prefix: 'agent-lark-ui-gate-lib-' });
+  const protectedRoot = path.join(workDir, 'protected-root');
+  fs.mkdirSync(protectedRoot, { recursive: true });
+  const oldSecret = process.env.LARK_APP_SECRET;
+  process.env.LARK_APP_SECRET = 'parent-secret-value';
+  try {
+    const env = sandboxEnv(sandbox, { network: true, protectedRoots: [protectedRoot] });
+    assert.equal(env.HOME, sandbox.home);
+    assert.equal(env.XDG_CONFIG_HOME, sandbox.xdgConfigHome);
+    assert.equal(env.CODEX_HOME, sandbox.codexHome);
+    assert.equal(env.TMPDIR, sandbox.tmp);
+    assert.equal(env.LARK_APP_SECRET, undefined);
+    assert.equal(env.GATE_PROTECTED_ROOTS, JSON.stringify([protectedRoot]));
+    assert.equal(env.GATE_HOST_ACCESS_LOG, path.join(sandbox.logs, 'host-access.log'));
+    assert.equal(env.GATE_NETWORK_LOG, path.join(sandbox.logs, 'network.log'));
+    assert.match(env.NODE_OPTIONS, /host-guard\.cjs/);
+    assert.match(env.NODE_OPTIONS, /network-block\.cjs/);
+    assert.equal(assertIsolatedEnv(env, { sandbox, protectedRoots: [protectedRoot] }), true);
+    for (const key of GATE_CONTROL_ENV_KEYS) assert.equal(typeof key, 'string');
+
+    const expectLeak = (candidate, label, roots = [protectedRoot], forbiddenValues = []) => {
+      let error = null;
+      try {
+        assertIsolatedEnv(candidate, { sandbox, protectedRoots: roots, forbiddenValues });
+      } catch (caught) {
+        error = caught;
+      }
+      assert.ok(error, label);
+      assert.equal(error.code, 'GATE_ENV_LEAK', label);
+    };
+    expectLeak({ ...env, GATE_HOST_ACCESS_LOG: path.join(workDir, 'outside.log') }, 'host access log outside');
+    expectLeak({ ...env, GATE_NETWORK_LOG: '/outside-network.log' }, 'network log outside');
+    expectLeak({ ...env, GATE_PROTECTED_ROOTS: JSON.stringify(['relative/path']) }, 'relative protected root');
+    expectLeak({ ...env, GATE_PROTECTED_ROOTS: 'not-json' }, 'malformed protected roots');
+    expectLeak({ ...env, GATE_PROTECTED_ROOTS: JSON.stringify(['/other/root']) }, 'wrong protected root set');
+    expectLeak({ ...env, NODE_OPTIONS: '--require /tmp/evil.cjs' }, 'arbitrary preload');
+    expectLeak(
+      { ...env, NODE_OPTIONS: '--require /tmp/evil/scripts/release-gate/lib/host-guard.cjs' },
+      'suffix-matched preload bypass',
+    );
+    expectLeak(
+      { ...env, NODE_OPTIONS: `--require ${HOST_GUARD_PATH} --require ${HOST_GUARD_PATH}` },
+      'duplicate canonical preload',
+    );
+    expectLeak(
+      { ...env, NODE_OPTIONS: '--require scripts/release-gate/lib/host-guard.cjs' },
+      'relative preload',
+    );
+    expectLeak(
+      { ...env, NODE_OPTIONS: `--require ${path.dirname(HOST_GUARD_PATH)}/../lib/host-guard.cjs` },
+      'non-canonical absolute preload',
+    );
+    const missingPreloads = { ...env };
+    delete missingPreloads.NODE_OPTIONS;
+    expectLeak(missingPreloads, 'missing preload entries');
+    expectLeak(
+      {
+        ...env,
+        NODE_OPTIONS: `--require ${NETWORK_BLOCK_PATH} --require ${HOST_GUARD_PATH}`,
+      },
+      'reordered preload entries',
+    );
+    expectLeak({ ...env, SOME_VALUE: `prefix ${protectedRoot}` }, 'non-control protected root');
+    expectLeak({ ...env, SOME_SECRET: 'secret-sentinel' }, 'secret sentinel', [protectedRoot], ['secret-sentinel']);
+    expectLeak({ ...env, AGENT_ENV_FILE: path.join(workDir, 'outside.env') }, 'path-like key outside');
+    expectLeak({ ...env, CUSTOM_HOME: path.join(workDir, 'outside-home') }, 'path-like suffix outside');
+    const noRoots = { ...env };
+    delete noRoots.GATE_PROTECTED_ROOTS;
+    expectLeak(noRoots, 'missing protected roots');
+  } finally {
+    if (oldSecret === undefined) delete process.env.LARK_APP_SECRET;
+    else process.env.LARK_APP_SECRET = oldSecret;
+    sandbox.cleanup();
+  }
+});
+
+test('exec helpers redact, avoid shells, enforce timeouts, and resolve which', async () => {
+  assert.equal(redact('a secret-sentinel b', ['secret-sentinel']), 'a <redacted> b');
+  assert.equal(redact('unchanged', []), 'unchanged');
+  const result = await runCommand({
+    command: process.execPath,
+    args: ['-e', 'console.log("out"); console.error("err"); process.exit(3)'],
+    cwd: workDir,
+    env: process.env,
+  });
+  assert.equal(result.code, 3);
+  assert.equal(result.stdout.trim(), 'out');
+  assert.equal(result.stderr.trim(), 'err');
+  assert.equal(typeof result.durationMs, 'number');
+  const marker = path.join(workDir, 'shell-injection-marker');
+  const quoted = await runCommand({
+    command: process.execPath,
+    args: ['-e', 'console.log(process.argv[1])', `safe; touch ${marker}`],
+    cwd: workDir,
+    env: process.env,
+  });
+  assert.equal(quoted.code, 0);
+  assert.match(quoted.stdout, /touch/);
+  assert.equal(fs.existsSync(marker), false);
+  await assert.rejects(
+    runCommand({
+      command: process.execPath,
+      args: ['-e', 'setTimeout(() => {}, 2000)'],
+      cwd: workDir,
+      env: process.env,
+      timeoutMs: 80,
+    }),
+    (error) => error.code === 'GATE_TIMEOUT',
+  );
+  const executable = path.join(workDir, 'bin-tool');
+  fs.writeFileSync(executable, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  fs.chmodSync(executable, 0o755);
+  assert.equal(which(executable), executable);
+  assert.equal(which('definitely-not-a-real-binary-xyz'), null);
+});
+
+test('network blocker preload blocks fetch and network APIs and logs attempts', () => {
+  const sandbox = createSandbox({ prefix: 'agent-lark-ui-gate-lib-' });
+  try {
+    const env = sandboxEnv(sandbox, { network: true });
+    assertIsolatedEnv(env, { sandbox, protectedRoots: [] });
+    const script = [
+      "const net = require('node:net');",
+      "const out = [];",
+      "try { net.connect(9, '127.0.0.1'); } catch (error) { out.push(error.code); }",
+      "fetch('http://127.0.0.1:9').then(() => out.push('fetch-allowed')).catch((error) => out.push(error.code)).finally(() => { console.log(JSON.stringify(out)); });",
+    ].join('\n');
+    const child = spawnSync(process.execPath, ['-e', script], { env, encoding: 'utf8', timeout: 10000 });
+    assert.equal(child.status, 0, child.stderr);
+    const codes = JSON.parse(child.stdout.trim());
+    assert.ok(codes.includes('GATE_NETWORK_BLOCKED'));
+    const logPath = env.GATE_NETWORK_LOG;
+    assert.equal(fs.existsSync(logPath), true);
+    const entries = fs.readFileSync(logPath, 'utf8').split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+    const apis = entries.map((entry) => entry.api);
+    assert.ok(apis.includes('net.connect'));
+    assert.ok(apis.includes('fetch'));
+    assert.equal(apis.includes('patch-failed'), false);
+    assert.ok(fs.existsSync(HOST_GUARD_PATH));
+    assert.ok(fs.existsSync(NETWORK_BLOCK_PATH));
+  } finally {
+    sandbox.cleanup();
+  }
+});
+
+test('host guard preload blocks protected paths, allows sandbox paths, and logs redacted activity', () => {
+  const sandbox = createSandbox({ prefix: 'agent-lark-ui-gate-lib-' });
+  const protectedRoot = path.join(workDir, 'protected-host-root');
+  fs.mkdirSync(protectedRoot, { recursive: true });
+  const protectedFile = path.join(protectedRoot, 'secret.txt');
+  fs.writeFileSync(protectedFile, 'protected');
+  const allowedFile = path.join(sandbox.project, 'allowed.txt');
+  try {
+    const env = sandboxEnv(sandbox, { protectedRoots: [protectedRoot] });
+    assertIsolatedEnv(env, { sandbox, protectedRoots: [protectedRoot] });
+    const script = [
+      "const fs = require('node:fs');",
+      "const [protectedFile, allowedFile] = process.argv.slice(1);",
+      "const out = {};",
+      "try { fs.readFileSync(protectedFile); out.blocked = false; } catch (error) { out.blocked = true; out.code = error.code; }",
+      "try { fs.writeFileSync(allowedFile, 'ok'); out.allowed = fs.readFileSync(allowedFile, 'utf8'); } catch (error) { out.allowed = 'error:' + error.code; }",
+      "console.log(JSON.stringify(out));",
+    ].join('\n');
+    const child = spawnSync(process.execPath, ['-e', script, protectedFile, allowedFile], {
+      env,
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+    assert.equal(child.status, 0, child.stderr);
+    const payload = JSON.parse(child.stdout.trim());
+    assert.equal(payload.blocked, true);
+    assert.equal(payload.code, 'GATE_HOST_ACCESS_BLOCKED');
+    assert.equal(payload.allowed, 'ok');
+    const entries = readHostAccessLog(sandbox);
+    assert.ok(entries.length >= 1);
+    for (const entry of entries) {
+      assert.equal(typeof entry.api, 'string');
+      assert.equal(typeof entry.path, 'string');
+      assert.equal(typeof entry.ts, 'number');
+    }
+    assert.ok(entries.some((entry) => entry.api === 'fs.readFileSync'));
+  } finally {
+    sandbox.cleanup();
+  }
+});
+
+test('host guard rejects extglob syntax before invoking original glob implementations', () => {
+  const sandbox = createSandbox({ prefix: 'agent-lark-ui-gate-lib-' });
+  const protectedRoot = path.join(workDir, 'protected-extglob-root');
+  fs.mkdirSync(protectedRoot, { recursive: true });
+  try {
+    const env = sandboxEnv(sandbox, { protectedRoots: [protectedRoot] });
+    delete env.NODE_OPTIONS;
+    const script = [
+      "const fs = require('node:fs');",
+      "const fsp = require('node:fs/promises');",
+      "const [guardPath, allowedDir] = process.argv.slice(1);",
+      "let originalCalls = 0;",
+      "const origGlobSync = fs.globSync;",
+      "if (typeof origGlobSync === 'function') {",
+      "  fs.globSync = function countedGlobSync(...args) { originalCalls += 1; return origGlobSync.apply(fs, args); };",
+      "}",
+      "const origPromiseGlob = fsp.glob;",
+      "if (typeof origPromiseGlob === 'function') {",
+      "  fsp.glob = function countedPromiseGlob(...args) { originalCalls += 1; return origPromiseGlob.apply(fsp, args); };",
+      "}",
+      "require(guardPath);",
+      "const patterns = ['@(a|b).txt', '+(a).txt', '?(a).txt', '*(a).txt', '!(a).txt', '(a).txt', 'a).txt', 'a|b.txt', '{@(a),b}.txt'];",
+      "const results = [];",
+      "for (const pattern of patterns) {",
+      "  try { fs.globSync(pattern, { cwd: allowedDir }); results.push({ pattern, blocked: false }); }",
+      "  catch (error) { results.push({ pattern, blocked: Boolean(error && error.code === 'GATE_HOST_ACCESS_BLOCKED'), code: error && error.code }); }",
+      "}",
+      "(async () => {",
+      "  if (typeof fsp.glob === 'function') {",
+      "    let yielded = false;",
+      "    try {",
+      "      for await (const entry of fsp.glob('@(a|b).txt', { cwd: allowedDir })) { yielded = true; break; }",
+      "      results.push({ pattern: 'promises:@(a|b).txt', blocked: !yielded, code: yielded ? 'YIELDED' : 'EMPTY' });",
+      "    } catch (error) { results.push({ pattern: 'promises:@(a|b).txt', blocked: Boolean(error && error.code === 'GATE_HOST_ACCESS_BLOCKED'), code: error && error.code }); }",
+      "  }",
+      "  console.log(JSON.stringify({ originalCalls, results }));",
+      "})();",
+    ].join('\n');
+    const child = spawnSync(
+      process.execPath,
+      ['-e', script, HOST_GUARD_PATH, sandbox.project],
+      { env, encoding: 'utf8', timeout: 10000 },
+    );
+    assert.equal(child.status, 0, child.stderr);
+    const payload = JSON.parse(child.stdout.trim());
+    assert.equal(payload.originalCalls, 0, JSON.stringify(payload.results));
+    assert.ok(payload.results.length >= 9);
+    for (const result of payload.results) {
+      assert.equal(result.blocked, true, JSON.stringify(result));
+      assert.equal(result.code, 'GATE_HOST_ACCESS_BLOCKED', JSON.stringify(result));
+    }
+    assert.ok(readHostAccessLog(sandbox).length >= payload.results.length);
+  } finally {
+    sandbox.cleanup();
+  }
+});
+
+function createGitRepo(prefix) {
+  const repo = tempDir(prefix);
+  const runGit = (args) => {
+    const res = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    return res.stdout.trim();
+  };
+  runGit(['init', '-q']);
+  runGit(['config', 'user.email', 'gate-test@example.invalid']);
+  runGit(['config', 'user.name', 'Gate Test']);
+  const commitAll = (message) => {
+    runGit(['add', '-A']);
+    runGit(['commit', '-q', '-m', message]);
+    return runGit(['rev-parse', 'HEAD']);
+  };
+  return { repo, runGit, commitAll };
+}
+
+function signoffNotes(commit, sha) {
+  return [
+    '# agent-lark-ui v1.0.0 Release Notes',
+    '',
+    'Release date: 2026-12-21',
+    '',
+    '<!-- C9-SIGNOFF:START -->',
+    `- Tarball SHA-256: \`${sha}\``,
+    `- Tarball source commit: \`${commit}\``,
+    '- Sign-off date (UTC): `2026-12-21`',
+    '- Operator role: `owner`',
+    '- Checkpoint 1 (Card 2.0 live delivery): PASS',
+    '- Checkpoint 2 (Interactive callback zero 200672): PASS',
+    '- Checkpoint 3 (Wave 3.5 pr-review fidelity and store readback): PASS',
+    '- Checkpoint 4 (Busy-period Pull drain zero loss, N=1): PASS',
+    '- Checkpoint 4 accounting: bridge_dispatched_unique_count=1, manual_cli_claimed_count=0, manual_mcp_claimed_count=0, acked_count=1, dead_letter=0, final_peek_total_batches=0',
+    '- Sanitization confirmation: owner confirmed sanitized',
+    '<!-- C9-SIGNOFF:END -->',
+    '',
+  ].join('\n');
+}
+
+test('C9 delta scope passes for docs-only H2 and fails closed for out-of-scope or missing H1', async () => {
+  const { repo, commitAll } = createGitRepo('c9-delta');
+  const sha = 'a'.repeat(64);
+  fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'agent-lark-ui', version: VERSION }));
+  fs.mkdirSync(path.join(repo, 'docs', 'releases'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'docs', 'releases', `v${VERSION}.md`), '# Pending\n');
+  const h1 = commitAll('H1');
+  fs.writeFileSync(path.join(repo, 'docs', 'releases', `v${VERSION}.md`), signoffNotes(h1, sha));
+  commitAll('H2 docs-only');
+  const pass = await runC9({ repoRoot: repo });
+  assert.equal(pass.status, 'PASS', JSON.stringify(pass.failures));
+  assert.ok(pass.checks.some((check) => check.name === 'delta_scope' && check.status === 'PASS'));
+
+  fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'src', 'extra.mjs'), 'export const changed = true;\n');
+  commitAll('H3 out of scope');
+  const outOfScope = await runC9({ repoRoot: repo });
+  assert.equal(outOfScope.status, 'FAIL');
+  assert.ok(outOfScope.failures.some((failure) => failure.code === 'C9_DELTA_SCOPE_INVALID'));
+  assert.ok(outOfScope.checks.some((check) => check.name === 'delta_scope' && check.status === 'FAIL'));
+
+  const missing = createGitRepo('c9-missing-h1');
+  fs.writeFileSync(path.join(missing.repo, 'package.json'), JSON.stringify({ name: 'agent-lark-ui', version: VERSION }));
+  fs.mkdirSync(path.join(missing.repo, 'docs', 'releases'), { recursive: true });
+  fs.writeFileSync(path.join(missing.repo, 'docs', 'releases', `v${VERSION}.md`), signoffNotes('f'.repeat(40), sha));
+  missing.commitAll('only commit with missing H1');
+  const missingResult = await runC9({ repoRoot: missing.repo });
+  assert.equal(missingResult.status, 'FAIL');
+  assert.ok(missingResult.failures.some((failure) => failure.code === 'C9_COMMIT_MISMATCH'));
+  assert.ok(missingResult.checks.some((check) => check.name === 'delta_scope' && check.status === 'FAIL'));
+});
+
+test('C4 captures blocked accesses before deleting its sandbox while keep=false', async () => {
+  const repo = tempDir('c4-blocked');
+  fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'agent-lark-ui', version: VERSION }));
+  const result = await runC4({ repoRoot: repo, keep: false, retain: false, protectedRoots: [repo] });
+  assert.equal(result.status, 'FAIL');
+  assert.ok(result.blockedAccesses >= 1, `blockedAccesses=${result.blockedAccesses}`);
+  assert.equal(fs.existsSync(result.sandboxRoot), false);
+});
+
+function createGuardFixtureRepo(scriptSource) {
+  const { repo, commitAll } = createGitRepo('run-gate-guard');
+  fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'agent-lark-ui', version: VERSION }));
+  fs.writeFileSync(path.join(repo, 'scripts', 'tarball-hygiene-guard.mjs'), scriptSource);
+  commitAll('fixture');
+  return repo;
+}
+
+function runC1Fixture(repo, ephemeralHome) {
+  const res = spawnSync(process.execPath, [RUN_GATE_PATH, '--root', repo, '--stage', 'c1', '--json'], {
+    encoding: 'utf8',
+    timeout: 30000,
+    env: { ...process.env, HOME: ephemeralHome, PATH: '/usr/bin:/bin:/usr/sbin:/sbin' },
+  });
+  let report = null;
+  try {
+    report = JSON.parse(res.stdout);
+  } catch {}
+  return { res, report };
+}
+
+test('run-gate propagates blocked guard accesses to stage.blockedAccesses and host_pollution', () => {
+  const ephemeralHome = tempDir('run-gate-home');
+  const repo = createGuardFixtureRepo([
+    "import fs from 'node:fs';",
+    "import path from 'node:path';",
+    "const root = process.argv[process.argv.indexOf('--root') + 1];",
+    "try { fs.readFileSync(path.join(root, '.loopx', 'registry.json')); } catch {}",
+    "process.stdout.write(JSON.stringify({ ok: true, findings: [], summary: { rules: 21, filesChecked: 116 } }));",
+  ].join('\n'));
+  const { res, report } = runC1Fixture(repo, ephemeralHome);
+  assert.equal(res.status, 1, res.stderr);
+  assert.ok(report, res.stdout);
+  assert.equal(report.ok, false);
+  assert.equal(report.stages[0].id, 'c1');
+  assert.equal(report.stages[0].blockedAccesses, 1);
+  assert.equal(report.host_pollution.blocked_accesses, 1);
+  assert.ok(report.failures.some((failure) => failure.code === 'C10_HOST_ACCESS_BLOCKED'));
+});
+
+test('run-gate fails closed when a guard exits 0 with invalid, missing, or wrong-shape JSON', () => {
+  const ephemeralHome = tempDir('run-gate-home');
+  const outputs = [
+    "process.stdout.write('not valid json');",
+    "process.stdout.write('');",
+    "process.stdout.write(JSON.stringify({}));",
+    "process.stdout.write(JSON.stringify({ ok: true }));",
+  ];
+  for (const scriptSource of outputs) {
+    const repo = createGuardFixtureRepo(scriptSource);
+    const { res, report } = runC1Fixture(repo, ephemeralHome);
+    assert.equal(res.status, 1, `${scriptSource} ${res.stderr}`);
+    assert.ok(report, `${scriptSource} ${res.stdout}`);
+    assert.equal(report.ok, false);
+    assert.equal(report.stages[0].status, 'FAIL');
+    assert.equal(report.stages[0].failures[0].code, 'C1_TARBALL_HYGIENE_FAILED');
+    assert.match(report.stages[0].checks[0].detail, /C1_TARBALL_HYGIENE_FAILED/);
+  }
+});
+
+test('C10 host-guard self-test passes the full guarded surface, glob safety and drift checks', async () => {
+  const result = await runC10({ keep: false });
+  assert.equal(result.status, 'PASS', JSON.stringify(result.failures));
+  assert.equal(result.id, 'c10');
+  assert.equal(result.host_pollution.invalidation, 'none');
+  assert.equal(result.host_pollution.before_digest, result.host_pollution.after_digest);
+  const names = result.checks.map((check) => check.name);
+  assert.ok(names.includes('host_access_log'));
+  assert.ok(names.includes('host_guard_surface_drift'));
+  assert.ok(names.includes('host_guard_selftest'));
+  assert.ok(names.includes('fixture_snapshot_equal'));
+  assert.ok(names.includes('env_isolation_positive'));
+  assert.ok(names.includes('env_leak_protected_root_value'));
+  assert.ok(names.includes('env_leak_control_log_outside'));
+  assert.ok(names.includes('env_leak_node_options_arbitrary'));
+  assert.ok(names.includes('env_leak_node_options_suffix_bypass'));
+  assert.ok(names.includes('env_leak_node_options_duplicate'));
+  assert.ok(names.includes('env_leak_node_options_relative'));
+});
+
+test('protectedRoots classifies gate and environment roots with sanitized labels', () => {
+  const home = path.join(workDir, 'home-classes');
+  const repoRoot = path.join(workDir, 'repo-classes');
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(repoRoot, { recursive: true });
+  const envFile = path.join(workDir, 'outside-lark.env');
+  const roots = protectedRoots({ home, repoRoot, env: { AGENT_ENV_FILE: envFile } });
+  const byPath = new Map(roots.map((root) => [root.path, root]));
+  assert.equal(byPath.get(path.join(repoRoot, '.loopx')).class, 'gate');
+  assert.equal(byPath.get(path.join(repoRoot, '.env')).class, 'gate');
+  assert.equal(byPath.get(path.join(repoRoot, '.runtime')).class, 'gate');
+  assert.equal(byPath.get(path.join(repoRoot, '.loopx', 'registry.json')).class, 'gate');
+  assert.equal(byPath.get(path.join(home, '.loopx', 'registry.global.json')).class, 'gate');
+  assert.equal(byPath.get(path.join(home, '.codex')).class, 'environment');
+  assert.equal(byPath.get(path.join(home, '.claude')).class, 'environment');
+  assert.equal(byPath.get(path.join(home, '.cursor')).class, 'environment');
+  assert.equal(byPath.get(path.join(home, '.config', 'agent-lark-ui')).class, 'environment');
+  assert.equal(byPath.get(envFile).class, 'environment');
+  assert.equal(byPath.get(envFile).label, '<env:AGENT_ENV_FILE>');
+  for (const root of roots) {
+    assert.equal(root.label.includes(home), false);
+    assert.equal(root.label.includes(repoRoot), false);
+  }
+  const gateClasses = roots.map((root) => root.class);
+  const firstEnvironment = gateClasses.indexOf('environment');
+  if (firstEnvironment !== -1) {
+    assert.ok(gateClasses.slice(firstEnvironment).every((entry) => entry === 'environment'));
+  }
+});
+
+test('snapshots detect missing roots, classify diffs, and fail closed on truncation', () => {
+  const root = path.join(workDir, 'snap-root');
+  fs.mkdirSync(root, { recursive: true });
+  fs.writeFileSync(path.join(root, 'a.txt'), 'one');
+  const missing = path.join(workDir, 'snap-missing');
+  const envRoot = path.join(workDir, 'snap-env');
+  fs.mkdirSync(envRoot, { recursive: true });
+  const snapshotRoots = [
+    { path: root, class: 'gate', label: 'gate-root' },
+    { path: envRoot, class: 'environment', label: 'env-root' },
+    { path: missing, class: 'environment', label: 'missing-root' },
+  ];
+  const before = takeSnapshot(snapshotRoots);
+  assert.equal(before.roots[0].exists, true);
+  assert.equal(before.roots[1].exists, true);
+  assert.equal(before.roots[2].exists, false);
+  const fileEntry = before.roots[0].entries.find((entry) => entry.rel === 'a.txt');
+  assert.equal(fileEntry.type, 'file');
+  assert.match(fileEntry.sha256, /^[0-9a-f]{64}$/);
+  fs.writeFileSync(path.join(root, 'a.txt'), 'two');
+  fs.writeFileSync(path.join(envRoot, 'new.txt'), 'new');
+  fs.mkdirSync(missing, { recursive: true });
+  fs.writeFileSync(path.join(missing, 'new.txt'), 'new');
+  const after = takeSnapshot(snapshotRoots);
+  const diff = diffSnapshots(before, after);
+  assert.ok(diff.byClass.gate.some((entry) => entry.rel === 'a.txt' && entry.change === 'sha256'));
+  assert.ok(diff.byClass.environment.some((entry) => entry.rel === 'new.txt' && entry.change === 'added'));
+  for (const entry of diff.mutated) {
+    assert.equal(entry.root.includes(workDir), false);
+  }
+
+  const deepRoot = path.join(workDir, 'deep-root');
+  let cursor = deepRoot;
+  fs.mkdirSync(cursor, { recursive: true });
+  for (let depth = 0; depth < 11; depth += 1) {
+    cursor = path.join(cursor, `d${depth}`);
+    fs.mkdirSync(cursor, { recursive: true });
+  }
+  let error = null;
+  try {
+    takeSnapshot([{ path: deepRoot, class: 'gate', label: 'deep-root' }]);
+  } catch (caught) {
+    error = caught;
+  }
+  assert.ok(error);
+  assert.equal(error.code, 'C10_SNAPSHOT_INCOMPLETE');
+  assert.equal(error.snapshot.roots[0].truncated, true);
+});
+
+test('evaluateHostPollution classifies deterministic gate failures and environmental invalidation', () => {
+  const gateRoot = path.join(workDir, 'eval-gate');
+  const envRoot = path.join(workDir, 'eval-env');
+  fs.mkdirSync(gateRoot, { recursive: true });
+  fs.mkdirSync(envRoot, { recursive: true });
+  fs.writeFileSync(path.join(gateRoot, 'state.json'), '{}');
+  fs.writeFileSync(path.join(envRoot, 'state.json'), '{}');
+  const roots = [
+    { path: gateRoot, class: 'gate', label: '<repo>/.loopx' },
+    { path: envRoot, class: 'environment', label: '~/.codex' },
+  ];
+  const before = takeSnapshot(roots);
+  const clean = evaluateHostPollution({ before, after: before });
+  assert.equal(clean.status, 'PASS');
+  assert.equal(clean.host_pollution.invalidation, 'none');
+  assert.equal(clean.host_pollution.before_digest, clean.host_pollution.after_digest);
+  assert.deepEqual(clean.host_pollution.mutated_roots, []);
+  assert.equal(clean.host_pollution.blocked_accesses, 0);
+  assert.equal(clean.host_pollution.quiescent_prerequisite_met, true);
+
+  fs.writeFileSync(path.join(gateRoot, 'state.json'), '{"changed":true}');
+  const gateAfter = takeSnapshot(roots);
+  const gateResult = evaluateHostPollution({ before, after: gateAfter });
+  assert.equal(gateResult.status, 'FAIL');
+  assert.equal(gateResult.code, 'C10_HOST_MUTATED');
+  assert.equal(gateResult.host_pollution.invalidation, 'gate');
+  assert.deepEqual(gateResult.host_pollution.mutated_roots, ['<repo>/.loopx']);
+  assert.ok(gateResult.host_pollution.before_digest !== gateResult.host_pollution.after_digest);
+
+  fs.writeFileSync(path.join(gateRoot, 'state.json'), '{}');
+  const gateRestored = takeSnapshot(roots);
+  fs.writeFileSync(path.join(envRoot, 'state.json'), '{"changed":true}');
+  const envAfter = takeSnapshot(roots);
+  const envResult = evaluateHostPollution({ before: gateRestored, after: envAfter });
+  assert.equal(envResult.status, 'ENV_INVALIDATED');
+  assert.equal(envResult.code, 'C10_ENVIRONMENT_MUTATED');
+  assert.equal(envResult.host_pollution.invalidation, 'environmental');
+  assert.deepEqual(envResult.host_pollution.mutated_roots, ['~/.codex']);
+  assert.ok(envResult.failures.some((failure) => failure.code === 'C10_ENVIRONMENT_MUTATED'));
+
+  const cases = [
+    [{ blockedAccesses: 2 }, 'FAIL', 'C10_HOST_ACCESS_BLOCKED'],
+    [{ environmentLeak: true }, 'FAIL', 'C10_ENV_LEAK'],
+    [{ worktreeDirty: true }, 'FAIL', 'C10_WORKTREE_DIRTY'],
+    [{ sandboxLeaks: ['agent-lark-ui-gate-leak'] }, 'FAIL', 'C10_SANDBOX_LEAK'],
+    [{ snapshotError: 'snapshot incomplete' }, 'FAIL', 'C10_SNAPSHOT_INCOMPLETE'],
+  ];
+  for (const [overrides, status, code] of cases) {
+    const options = { before: gateRestored, after: gateRestored, ...overrides };
+    if (overrides.environmentLeak) {
+      delete options.environmentLeak;
+      options.envLeak = 'GATE_ENV_LEAK: child env leak';
+    }
+    const result = evaluateHostPollution(options);
+    assert.equal(result.status, status, code);
+    assert.equal(result.code, code);
+    assert.ok(result.host_pollution.invalidation !== 'none');
+    assert.ok(result.failures.some((failure) => failure.code === code));
+  }
+});
+
+test('report helpers sanitize secrets, home paths, ordering and status semantics', () => {
+  assert.equal(REPORT_VERSION, 1);
+  assert.deepEqual(STAGE_STATUSES, ['PASS', 'FAIL', 'SKIP', 'MANUAL_PENDING', 'ENV_INVALIDATED']);
+  assert.equal(redactSecrets('a secret-sentinel b', ['secret-sentinel']), 'a <redacted> b');
+  assert.equal(sanitizeText(`path ${os.homedir()}/project`, { home: os.homedir() }), 'path ~/project');
+  assert.deepEqual(sanitizeValue({ a: [`${os.homedir()}/x`], b: 1 }, { home: os.homedir() }), { a: ['~/x'], b: 1 });
+
+  const stage = createStage({
+    id: 'c1',
+    title: 'C1',
+    status: 'PASS',
+    checks: [{ name: 'check', status: 'PASS', detail: 'ok' }],
+    failures: [],
+    durationMs: 12.4,
+  });
+  assert.equal(stage.duration_ms, 12);
+  const report = createReport({ version: VERSION, headSha: 'a'.repeat(40), mode: { codex: 'auto', keep: false }, startedAt: '2026-12-21T00:00:00.000Z' });
+  assert.equal(report.report_version, 1);
+  assert.equal(report.ok, true);
+  const hostPollution = {
+    before_digest: '1'.repeat(64),
+    after_digest: '1'.repeat(64),
+    mutated_roots: [],
+    blocked_accesses: 0,
+    invalidation: 'none',
+    quiescent_prerequisite_met: true,
+  };
+  const options = { secrets: ['secret-sentinel'], home: os.homedir() };
+  const first = finalizeReport(report, {
+    stages: [stage],
+    failures: [],
+    hostPollution,
+    finishedAt: '2026-12-21T00:00:01.000Z',
+    options,
+  });
+  const second = finalizeReport(report, {
+    stages: [stage],
+    failures: [],
+    hostPollution,
+    finishedAt: '2026-12-21T00:00:01.000Z',
+    options,
+  });
+  assert.equal(JSON.stringify(first), JSON.stringify(second));
+  assert.deepEqual(Object.keys(first), [
+    'report_version',
+    'ok',
+    'version',
+    'head_sha',
+    'mode',
+    'started_at',
+    'finished_at',
+    'stages',
+    'host_pollution',
+    'failures',
+  ]);
+  assert.equal(first.ok, true);
+
+  const skip = createStage({ id: 'c8', title: 'C8', status: 'SKIP', checks: [], failures: [] });
+  const pending = createStage({ id: 'c9', title: 'C9', status: 'MANUAL_PENDING', code: 'MANUAL_PENDING', checks: [], failures: [] });
+  const soft = finalizeReport(report, { stages: [stage, skip, pending], hostPollution, finishedAt: '2026-12-21T00:00:01.000Z', options });
+  assert.equal(soft.ok, true);
+
+  const failing = finalizeReport(report, {
+    stages: [
+      createStage({
+        id: 'c4',
+        title: 'C4',
+        status: 'FAIL',
+        code: 'C4_INSTALL_FAILED',
+        checks: [{ name: 'install', status: 'FAIL', detail: `failed at ${os.homedir()}/x secret-sentinel` }],
+        failures: [{ code: 'C4_INSTALL_FAILED', stage: 'c4', message: 'boom secret-sentinel' }],
+      }),
+    ],
+    hostPollution,
+    finishedAt: '2026-12-21T00:00:01.000Z',
+    options,
+  });
+  assert.equal(failing.ok, false);
+  const text = JSON.stringify(failing);
+  assert.equal(text.includes('secret-sentinel'), false);
+  assert.equal(text.includes(`${os.homedir()}/x`), false);
+  assert.ok(text.includes('<redacted>'));
+  assert.ok(text.includes('~/x'));
+
+  const invalidated = finalizeReport(report, {
+    stages: [createStage({ id: 'c10', title: 'C10', status: 'ENV_INVALIDATED', code: 'C10_ENVIRONMENT_MUTATED', checks: [], failures: [] })],
+    hostPollution: { ...hostPollution, invalidation: 'environmental' },
+    finishedAt: '2026-12-21T00:00:01.000Z',
+    options,
+  });
+  assert.equal(invalidated.ok, false);
+
+  const jsonChunks = [];
+  printReport(first, { json: true, stdout: { write(chunk) { jsonChunks.push(chunk); } } });
+  assert.equal(jsonChunks.length, 1);
+  assert.equal(jsonChunks[0].trim().split('\n').length, 1);
+  assert.equal(JSON.parse(jsonChunks[0]).report_version, 1);
+  const human = [];
+  printReport(first, { json: false, stdout: { write(chunk) { human.push(chunk); } } });
+  assert.match(human.join(''), /\[PASS\] c1/);
+  assert.match(human.join(''), /host_pollution:/);
+});
+
+test('mcp-client handles requests, notifications, tool calls, timeouts, protocol errors and close', async () => {
+  const serverPath = path.join(workDir, 'fake-mcp-server.mjs');
+  fs.writeFileSync(
+    serverPath,
+    [
+      "let buffer = '';",
+      'function send(payload) { process.stdout.write(JSON.stringify(payload) + "\\n"); }',
+      "process.stdin.on('data', (chunk) => {",
+      '  buffer += chunk.toString("utf8");',
+      "  let index = buffer.indexOf('\\n');",
+      "  while (index !== -1) {",
+      '    const line = buffer.slice(0, index).trim();',
+      '    buffer = buffer.slice(index + 1);',
+      '    if (line.length > 0) {',
+      '      const message = JSON.parse(line);',
+      "      if (message.id !== undefined) {",
+      "        if (message.method === 'initialize') {",
+      "          send({ jsonrpc: '2.0', id: message.id, result: { serverInfo: { name: 'fake', version: '1.0.0' } } });",
+      "        } else if (message.method === 'tools/call') {",
+      '          const payload = { ok: true, args: message.params.arguments };',
+      "          send({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: JSON.stringify(payload) }], structuredContent: payload } });",
+      "        } else if (message.method === 'ping') {",
+      "          send({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'nope' } });",
+      '        }',
+      '      } else {',
+      "        send({ jsonrpc: '2.0', method: 'notifications/seen', params: message.params });",
+      '      }',
+      '    }',
+      "    index = buffer.indexOf('\\n');",
+      '  }',
+      '});',
+      "process.stdin.on('end', () => process.exit(0));",
+    ].join('\n'),
+  );
+  const client = createMcpClient({ command: process.execPath, args: [serverPath], env: process.env, requestTimeoutMs: 150 });
+  const init = await client.request('initialize', { protocolVersion: '2024-11-05' });
+  assert.equal(init.serverInfo.version, '1.0.0');
+  assert.equal(client.notify('notifications/initialized', { ok: true }), true);
+  const call = await client.callTool('echo', { value: 7 });
+  assert.equal(call.payload.ok, true);
+  assert.equal(call.payload.args.value, 7);
+  await assert.rejects(client.request('ping'), (error) => error.code === -32000);
+  await assert.rejects(client.request('slow'), (error) => error.code === 'MCP_TIMEOUT');
+  const closed = await client.close();
+  assert.ok(closed.notifications.some((message) => message.method === 'notifications/seen'));
+  assert.deepEqual(client.protocolErrors, []);
+
+  const badServer = path.join(workDir, 'bad-mcp-server.mjs');
+  fs.writeFileSync(badServer, "process.stdin.once('data', () => { process.stdout.write('not-json\\n'); });\nsetTimeout(() => process.exit(0), 500);\n");
+  const badClient = createMcpClient({ command: process.execPath, args: [badServer], env: process.env, requestTimeoutMs: 200 });
+  await assert.rejects(badClient.request('initialize', {}), (error) => error.code === 'MCP_PROTOCOL_ERROR');
+  await badClient.close();
+  assert.ok(badClient.protocolErrors.length >= 1);
+});
+
+test('release-docs fails closed on sanitization, changelog, pending-marker, process and Wave 3.6 violations', async () => {
+  const fixtureRoot = path.join(workDir, 'release-docs-fixture');
+  fs.cpSync(REPO_ROOT, fixtureRoot, {
+    recursive: true,
+    filter: (source) => {
+      const rel = path.relative(REPO_ROOT, source);
+      if (rel === '') return true;
+      const first = rel.split(path.sep)[0];
+      return first !== 'node_modules' && first !== '.git';
+    },
+  });
+  const notesRel = `docs/releases/v${VERSION}.md`;
+  const processRel = 'docs/release-process.md';
+  const editFile = (rel, transform) => {
+    const full = path.join(fixtureRoot, rel);
+    const original = fs.readFileSync(full, 'utf8');
+    fs.writeFileSync(full, transform(original));
+    return () => fs.writeFileSync(full, original);
+  };
+  const base = await runReleaseDocs({ repoRoot: fixtureRoot });
+  assert.equal(base.status, 'PASS', JSON.stringify(base.failures));
+
+  for (const token of [
+    '478f21394078b4e7cf856a59b7ea1777e9f811ef',
+    'ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead',
+    '2453be2e38435d1611daec7ff0c84590404a71ae',
+  ]) {
+    const restoreProvenance = editFile(notesRel, (text) => text.split(token).join('0'.repeat(token.length)));
+    try {
+      const result = await runReleaseDocs({ repoRoot: fixtureRoot });
+      assert.equal(result.status, 'FAIL');
+      assert.ok(result.failures.some((failure) => failure.code === 'RELEASE_NOTES_SECTION_MISSING'));
+    } finally {
+      restoreProvenance();
+    }
+  }
+
+  const restoreNotesSecret = editFile(notesRel, (text) => `${text}\nLARK_APP_SECRET=${'abc123def456ghi789'}\n`);
+  try {
+    const result = await runReleaseDocs({ repoRoot: fixtureRoot });
+    assert.equal(result.status, 'FAIL');
+    assert.ok(result.failures.some((failure) => failure.code === 'RELEASE_NOTES_SANITIZATION_FAILED'));
+  } finally {
+    restoreNotesSecret();
+  }
+
+  const restoreNotesHost = editFile(notesRel, (text) => `${text}\ninternal path ${HOST_PATH}/file\n`);
+  try {
+    const result = await runReleaseDocs({ repoRoot: fixtureRoot });
+    assert.ok(result.failures.some((failure) => failure.code === 'RELEASE_NOTES_SANITIZATION_FAILED'));
+  } finally {
+    restoreNotesHost();
+  }
+
+  const restoreProcessSecret = editFile(processRel, (text) => `${text}\nAuthorization: Bearer abcdefgh12345678\n`);
+  try {
+    const result = await runReleaseDocs({ repoRoot: fixtureRoot });
+    assert.ok(result.failures.some((failure) => failure.code === 'RELEASE_NOTES_SANITIZATION_FAILED'));
+  } finally {
+    restoreProcessSecret();
+  }
+
+  const restoreChangelog = editFile('CHANGELOG.md', (text) => text.replace(/Why|主要目的/g, 'Reason'));
+  try {
+    const result = await runReleaseDocs({ repoRoot: fixtureRoot });
+    assert.ok(result.failures.some((failure) => failure.code === 'CHANGELOG_WHY_MISSING'));
+  } finally {
+    restoreChangelog();
+  }
+
+  const restorePending = editFile(notesRel, (text) => `${text}\n<!-- W4-T12:PENDING -->\n`);
+  try {
+    const result = await runReleaseDocs({ repoRoot: fixtureRoot, final: true });
+    assert.equal(result.status, 'FAIL');
+    assert.ok(result.failures.some((failure) => failure.code === 'RELEASE_NOTES_SECTION_MISSING'));
+    assert.ok(result.checks.some((check) => check.name === 'release_notes_pending_markers' && check.status === 'FAIL'));
+  } finally {
+    restorePending();
+  }
+
+  const restoreProcessHeading = editFile(processRel, (text) => text.replace('## Post-publish verification', '## Post-publish notes'));
+  try {
+    const result = await runReleaseDocs({ repoRoot: fixtureRoot });
+    assert.ok(result.failures.some((failure) => failure.code === 'RELEASE_PROCESS_SECTION_MISSING'));
+  } finally {
+    restoreProcessHeading();
+  }
+
+  const restorePackGuidance = editFile(processRel, (text) =>
+    text.replace('npm pack --json --pack-destination', 'npm pack --dry-run --json'),
+  );
+  try {
+    const result = await runReleaseDocs({ repoRoot: fixtureRoot });
+    assert.ok(result.failures.some((failure) => failure.code === 'RELEASE_PROCESS_SECTION_MISSING'));
+  } finally {
+    restorePackGuidance();
+  }
+
+  const restoreReadme = editFile('README.md', (text) => `${text}\nINB-001 planned\n`);
+  try {
+    const result = await runReleaseDocs({ repoRoot: fixtureRoot });
+    assert.ok(result.failures.some((failure) => failure.code === 'WAVE36_CLAIMED_SHIPPED'));
+  } finally {
+    restoreReadme();
+  }
+});
+
+test('run-gate --help, usage errors and c10 report contract', () => {
+  const help = spawnSync(process.execPath, [RUN_GATE_PATH, '--help'], { encoding: 'utf8' });
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /Release gate runner/);
+  const missingStage = spawnSync(process.execPath, [RUN_GATE_PATH], { encoding: 'utf8' });
+  assert.equal(missingStage.status, 2);
+  const badStage = spawnSync(process.execPath, [RUN_GATE_PATH, '--stage', 'nope'], { encoding: 'utf8' });
+  assert.equal(badStage.status, 2);
+  const badMode = spawnSync(process.execPath, [RUN_GATE_PATH, '--stage', 'c10', '--codex-mode', 'sometimes'], { encoding: 'utf8' });
+  assert.equal(badMode.status, 2);
+  const reportPath = path.join(workDir, 'c10-report.json');
+  const run = spawnSync(process.execPath, [RUN_GATE_PATH, '--stage', 'c10', '--json', '--report', reportPath], {
+    encoding: 'utf8',
+    timeout: 60000,
+    env: process.env,
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.report_version, 1);
+  assert.equal(report.ok, true);
+  assert.equal(report.version, VERSION);
+  assert.equal(report.stages[0].id, 'c10');
+  assert.equal(report.stages[0].status, 'PASS');
+  assert.equal(report.host_pollution.invalidation, 'none');
+  assert.equal(report.host_pollution.blocked_accesses, 0);
+  assert.equal(report.host_pollution.quiescent_prerequisite_met, true);
+  assert.equal(report.host_pollution.before_digest, report.host_pollution.after_digest);
+  assert.deepEqual(JSON.parse(fs.readFileSync(reportPath, 'utf8')), report);
+  assert.equal(run.stdout.includes(workDir), false);
+});
+
+test('isInsideOrEqual accepts equal/descendant paths only', () => {
+  assert.equal(isInsideOrEqual('/a/b', '/a/b'), true);
+  assert.equal(isInsideOrEqual('/a/b/c', '/a/b'), true);
+  assert.equal(isInsideOrEqual('/a/bc', '/a/b'), false);
+  assert.equal(isInsideOrEqual('/a', '/a/b'), false);
+});

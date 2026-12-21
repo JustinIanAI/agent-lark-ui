@@ -116,7 +116,7 @@ test('MCP exposes 14 tools including exactly three closed-schema inbox tools', a
     method: 'initialize',
     params: { protocolVersion: '2025-03-26' },
   });
-  assert.equal(init.result.serverInfo.version, '0.9.2');
+  assert.equal(init.result.serverInfo.version, '1.0.0');
   assert.match(
     init.result.instructions,
     /Use peek_inbound_inbox \/ claim_inbound_batch \/ ack_inbound_messages for local durable inbox drain \(Doorbell \+ Pull\/Ack\); Webhook is a doorbell only and gateway idempotency keys do not rotate\./,

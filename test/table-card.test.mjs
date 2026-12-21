@@ -11,6 +11,7 @@ import {
   DEFAULT_ROW_MAX_HEIGHT,
   NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH,
   NATIVE_TABLE_MAX_COLUMNS,
+  ROW_HEIGHT_PX_RE,
   ROW_MAX_HEIGHT_RE,
   TABLE_ROW_HEIGHTS,
   TableSpecError,
@@ -124,11 +125,18 @@ test('table constants match the three-tier thresholds and row height defaults', 
   assert.equal(NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH, 120);
   assert.equal(publicApi.NATIVE_TABLE_MAX_COLUMNS, 5);
   assert.equal(publicApi.NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH, 120);
-  assert.deepEqual([...TABLE_ROW_HEIGHTS], ['low', 'medium', 'high', 'auto']);
+  assert.deepEqual([...TABLE_ROW_HEIGHTS], ['low', 'middle', 'high', 'auto']);
   assert.equal(DEFAULT_ROW_HEIGHT, 'auto');
   assert.equal(DEFAULT_ROW_MAX_HEIGHT, null);
-  assert.equal(ROW_MAX_HEIGHT_RE.test('1px'), true);
+  // Official Card 2.0 row_height px range is [32, 124]px.
+  assert.equal(ROW_HEIGHT_PX_RE.test('32px'), true);
+  assert.equal(ROW_HEIGHT_PX_RE.test('124px'), true);
+  assert.equal(ROW_HEIGHT_PX_RE.test('31px'), false);
+  assert.equal(ROW_HEIGHT_PX_RE.test('125px'), false);
+  // row_max_height is tightened to 32px..999px.
+  assert.equal(ROW_MAX_HEIGHT_RE.test('32px'), true);
   assert.equal(ROW_MAX_HEIGHT_RE.test('999px'), true);
+  assert.equal(ROW_MAX_HEIGHT_RE.test('31px'), false);
   assert.equal(ROW_MAX_HEIGHT_RE.test('0px'), false);
   assert.equal(ROW_MAX_HEIGHT_RE.test('1000px'), false);
   assert.equal(ROW_MAX_HEIGHT_RE.test('01px'), false);
@@ -201,22 +209,32 @@ test('normalizeTableSpec preserves optional column width and horizontal_align', 
 });
 
 test('normalizeTableSpec resolves row_height/row_max_height defaults and rules', () => {
-  for (const height of ['low', 'medium', 'high']) {
+  for (const height of ['low', 'middle', 'high', '32px', '124px']) {
     const normalized = normalizeTableSpec(nativeSpec({ row_height: height }));
     assert.equal(normalized.row_height, height);
     assert.equal('row_max_height' in normalized, false);
     assert.equal(validateTableSpec(nativeSpec({ row_height: height })).ok, true);
   }
+  // Legacy alias `medium` is accepted and normalized at render time.
+  assert.equal(normalizeTableSpec(nativeSpec({ row_height: 'medium' })).row_height, 'medium');
+  assert.equal(validateTableSpec(nativeSpec({ row_height: 'medium' })).ok, true);
+  for (const invalidHeight of ['31px', '125px', 'tall']) {
+    const result = validateTableSpec(nativeSpec({ row_height: invalidHeight }));
+    assert.equal(result.ok, false, invalidHeight);
+    assert.ok(result.errors.some((entry) => entry.code === 'INVALID_ROW_HEIGHT'));
+  }
   assert.equal(normalizeTableSpec(nativeSpec({ row_height: 'auto', row_max_height: '80px' })).row_max_height, '80px');
-  assert.equal(normalizeTableSpec(nativeSpec({ row_max_height: '1px' })).row_max_height, '1px');
+  assert.equal(normalizeTableSpec(nativeSpec({ row_max_height: '32px' })).row_max_height, '32px');
   assert.equal(normalizeTableSpec(nativeSpec({ row_max_height: '999px' })).row_max_height, '999px');
 
   const bad = validateTableSpec(nativeSpec({ row_height: 'low', row_max_height: '80px' }));
   assert.equal(bad.ok, false);
   assert.ok(bad.errors.some((entry) => entry.code === 'INVALID_ROW_MAX_HEIGHT'));
-  const invalid = validateTableSpec(nativeSpec({ row_max_height: '0px' }));
-  assert.equal(invalid.ok, false);
-  assert.ok(invalid.errors.some((entry) => entry.code === 'INVALID_ROW_MAX_HEIGHT'));
+  for (const invalidMax of ['0px', '31px', '1000px']) {
+    const invalid = validateTableSpec(nativeSpec({ row_max_height: invalidMax }));
+    assert.equal(invalid.ok, false, invalidMax);
+    assert.ok(invalid.errors.some((entry) => entry.code === 'INVALID_ROW_MAX_HEIGHT'));
+  }
 });
 
 test('validateTableSpec rejects malformed specs fail-closed', () => {
@@ -764,7 +782,7 @@ test('renderTableElements native widths use px_scroll by default and keep explic
     table.columns.map((column) => column.width),
     ['140px', '127px', '120px', '120px'],
   );
-  assert.equal(table.row_height, 'medium');
+  assert.equal(table.row_height, 'middle');
   assert.equal('row_max_height' in table, false);
 
   const auto = renderTableElements(nativeSpec({ title: undefined }));
@@ -799,8 +817,8 @@ test('renderTableElements native widths use px_scroll by default and keep explic
   );
 });
 
-test('card-budget table degradation uses the same custom profile predicate', () => {
-  const card = {
+test('card-budget table degradation uses resolveTableProfile hard_limits', () => {
+  const makeCard = (columnCount) => ({
     schema: '2.0',
     config: { width_mode: 'fill', update_multi: true },
     header: { title: { tag: 'plain_text', content: 'T' }, template: 'blue' },
@@ -810,28 +828,62 @@ test('card-budget table degradation uses the same custom profile predicate', () 
           tag: 'table',
           row_height: 'auto',
           row_max_height: '120px',
-          columns: [{ name: 'a', display_name: 'A', data_type: 'text' }],
-          rows: [{ a: '12345678901' }],
+          columns: Array.from({ length: columnCount }, (_, i) => ({
+            name: `c${i}`,
+            display_name: `C${i}`,
+            data_type: 'text',
+          })),
+          rows: [
+            Object.fromEntries(
+              Array.from({ length: columnCount }, (_, i) => [`c${i}`, '12345678901']),
+            ),
+          ],
         },
       ],
     },
-  };
-  const tight = {
+  });
+  // Legacy visual-width knobs are ignored: a legal 2-column table survives.
+  const legacyTight = {
     ...FEISHU_CARD_V2_PROFILE,
     native_table_max_cell_visual_width: 10,
     native_table_max_cell_lines: 2,
     card_byte_limit: 200,
   };
-  const degraded = degradeCardBudget(card, tight);
+  const kept = degradeCardBudget(makeCard(2), legacyTight);
+  assert.equal(
+    kept.card.body.elements.some((element) => element.tag === 'table'),
+    true,
+    'legacy visual-width fields must not degrade a legal native table',
+  );
+  // Custom hard_limits are honored by rung 2: max_columns 1 degrades 2 columns.
+  const limited = {
+    ...FEISHU_CARD_V2_PROFILE,
+    card_byte_limit: 100,
+    table: {
+      ...FEISHU_CARD_V2_PROFILE.table,
+      hard_limits: {
+        ...FEISHU_CARD_V2_PROFILE.table.hard_limits,
+        max_columns: 1,
+      },
+    },
+  };
+  const degraded = degradeCardBudget(makeCard(2), limited);
   assert.equal(degraded.card.body.elements.some((element) => element.tag === 'table'), false);
   assert.equal(degraded.card.body.elements[0].tag, 'markdown');
-  const roomy = {
+  // A legal 2-column table that cannot fit only via table rewrite gets rung 4
+  // markdown shrink; if nothing shrinkable remains, CARD_BUDGET_UNFIT is reported.
+  const tiny = degradeCardBudget(makeCard(2), {
     ...FEISHU_CARD_V2_PROFILE,
-    native_table_max_cell_visual_width: 20,
-    card_byte_limit: 200,
-  };
-  const kept = degradeCardBudget(card, roomy);
-  assert.equal(kept.warnings.some((warning) => warning.code === 'CARD_BUDGET_UNFIT'), true);
+    card_byte_limit: 10,
+  });
+  assert.equal(
+    tiny.card.body.elements.some((element) => element.tag === 'table'),
+    true,
+  );
+  assert.equal(
+    tiny.warnings.some((warning) => warning.code === 'CARD_BUDGET_UNFIT'),
+    true,
+  );
 });
 
 test('renderTableElements native_table emits authentic Card 2.0 table element', () => {
@@ -843,7 +895,7 @@ test('renderTableElements native_table emits authentic Card 2.0 table element', 
   const table = elements[1];
   assert.equal(table.tag, 'table');
   assert.equal(table.page_size, 3);
-  assert.equal(table.row_height, 'medium');
+  assert.equal(table.row_height, 'middle');
   assert.equal('row_max_height' in table, false);
   assert.equal(table.freeze_first_column, true);
   assert.deepEqual(table.header_style, {
@@ -976,8 +1028,10 @@ test('renderTableElements wide_fallback without image emits notice and full kv s
   assert.deepEqual(elements[0], { tag: 'markdown', content: '**多区域容量矩阵**' });
   assert.deepEqual(elements[1], {
     tag: 'markdown',
-    content: '⚠️ 表格共 7 列（超过当前 IM 能力上限 50 列），已自动转为移动友好分条摘要',
+    content: '⚠️ 表格共 7 列，已按显式 `wide_fallback` 模式转为摘要视图',
   });
+  assert.equal(elements[1].content.includes('超过当前 IM 能力上限'), false);
+  assert.equal(elements[1].content.includes('50 列'), false);
   const body = elements.slice(2);
   assert.deepEqual(
     body.map((element) => element.tag),

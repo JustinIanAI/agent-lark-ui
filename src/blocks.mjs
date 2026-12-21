@@ -1000,6 +1000,10 @@ function renderBlock(block, depth, options = {}) {
         profile,
         warnings: warnings ?? undefined,
         table_index: tableIndex,
+        // Native Card 2.0 tables are only valid in root body.elements; any
+        // table nested inside collapsible_panel/column_set must fall back to
+        // kv_cards so Feishu never receives a nested `table` tag.
+        force_kv_cards: depth > 0,
       });
     }
 
@@ -1174,6 +1178,7 @@ function renderBlock(block, depth, options = {}) {
         profile,
         warnings,
         options.tableCounter ?? null,
+        depth > 0,
       );
     }
 
@@ -1183,6 +1188,7 @@ function renderBlock(block, depth, options = {}) {
         profile,
         warnings,
         options.tableCounter ?? null,
+        depth > 0,
       );
     }
 
@@ -1213,6 +1219,7 @@ function renderReviewBugMatrix(
   profile = FEISHU_CARD_V2_PROFILE,
   warnings = null,
   tableCounter = null,
+  forceKvCards = false,
 ) {
   const categories = block.categories ?? [];
   const totalColumn = {
@@ -1254,6 +1261,7 @@ function renderReviewBugMatrix(
     profile,
     warnings: warnings ?? undefined,
     table_index: tableIndex,
+    force_kv_cards: forceKvCards,
   });
   if (block.review_links !== undefined && Array.isArray(block.review_links)) {
     // P2-5: never silently drop a link label — unsafe URLs render label-only
@@ -1297,6 +1305,7 @@ export function renderReviewRoundMatrix(
   profile = FEISHU_CARD_V2_PROFILE,
   warnings = null,
   tableCounter = null,
+  forceKvCards = false,
 ) {
   const aggregation = aggregateReviewRounds(block.rounds ?? []);
   const activeProfile =
@@ -1314,7 +1323,10 @@ export function renderReviewRoundMatrix(
     page_size: aggregation.rows.length,
     row_height: 'low',
   };
-  const resolvedMode = resolveTableLayoutMode(tableSpec, activeProfile);
+  const tableIndex = tableCounter ? tableCounter.count++ : 0;
+  const resolvedMode = resolveTableLayoutMode(tableSpec, activeProfile, {
+    table_index: tableIndex,
+  });
   if (resolvedMode !== 'native_table' && Array.isArray(warnings)) {
     warnings.push({
       code: 'REVIEW_MATRIX_CELL_WIDTH_EXCEEDED',
@@ -1324,12 +1336,12 @@ export function renderReviewRoundMatrix(
         'Enable native tables or raise table.hard_limits in the capability profile to keep the native table.',
     });
   }
-  const tableIndex = tableCounter ? tableCounter.count++ : 0;
   elements.push(
     ...renderTableElements(tableSpec, {
       profile: activeProfile,
       warnings: warnings ?? undefined,
       table_index: tableIndex,
+      force_kv_cards: forceKvCards,
     }),
   );
   const lines = [];
@@ -1994,12 +2006,17 @@ export const BLOCKS_SCHEMA = deepFreeze({
         },
         page_size: { type: 'integer', minimum: 1, maximum: 10, default: 10 },
         row_height: {
-          enum: ['low', 'medium', 'high', 'auto'],
+          description:
+            'Row height preset (low/middle/high/auto), legacy alias medium (rendered as middle), or an explicit 32px..124px height.',
+          anyOf: [
+            { enum: ['low', 'middle', 'high', 'auto', 'medium'] },
+            { type: 'string', pattern: '^(?:3[2-9]|[4-9]\\d|1[01]\\d|12[0-4])px$' },
+          ],
           default: 'auto',
         },
         row_max_height: {
           type: 'string',
-          pattern: '^[1-9]\\d{0,2}px$',
+          pattern: '^(?:3[2-9]|[4-9]\\d|[1-9]\\d{2})px$',
         },
         freeze_first_column: { type: 'boolean' },
         mode: {

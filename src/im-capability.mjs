@@ -84,12 +84,22 @@ export const TABLE_CELL_RICH_TEXT_MODES = Object.freeze([
 
 export const TABLE_ROW_HEIGHTS = Object.freeze([
   'low',
-  'medium',
+  'middle',
   'high',
   'auto',
 ]);
 
-const TABLE_ROW_MAX_HEIGHT_RE = /^[1-9]\d{0,2}px$/;
+export const TABLE_ROW_HEIGHT_PX_RE = /^(?:3[2-9]|[4-9]\d|1[01]\d|12[0-4])px$/;
+const TABLE_ROW_MAX_HEIGHT_RE = /^(?:3[2-9]|[4-9]\d|[1-9]\d{2})px$/;
+
+export function isValidTableRowHeight(value) {
+  return (
+    typeof value === 'string' &&
+    (TABLE_ROW_HEIGHTS.includes(value) ||
+      value === 'medium' ||
+      TABLE_ROW_HEIGHT_PX_RE.test(value))
+  );
+}
 
 /**
  * Default data-driven table capability policy (UX-009). Every table layout,
@@ -361,14 +371,11 @@ function normalizeTableProfileInput(input, errors, path = '$.table') {
   }
 
   if (input.row_height !== undefined) {
-    if (
-      typeof input.row_height !== 'string' ||
-      !TABLE_ROW_HEIGHTS.includes(input.row_height)
-    ) {
+    if (!isValidTableRowHeight(input.row_height)) {
       errors.push({
         code: 'INVALID_CONTENT',
         path: `${path}.row_height`,
-        message: `must be one of ${TABLE_ROW_HEIGHTS.join(', ')}`,
+        message: `must be one of ${TABLE_ROW_HEIGHTS.join(', ')}, legacy alias medium, or a 32px..124px height`,
       });
     } else {
       normalized.row_height = input.row_height;
@@ -385,7 +392,7 @@ function normalizeTableProfileInput(input, errors, path = '$.table') {
       errors.push({
         code: 'INVALID_ROW_MAX_HEIGHT',
         path: `${path}.row_max_height`,
-        message: 'must be null or match ^[1-9]\\d{0,2}px$ (1px..999px)',
+        message: 'must be null or match ^(?:3[2-9]|[4-9]\\d|[1-9]\\d{2})px$ (32px..999px)',
       });
     } else {
       normalized.row_max_height = input.row_max_height;

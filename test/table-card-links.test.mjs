@@ -267,3 +267,90 @@ test('P1-7: table-card.mjs reads profile limits not hardcoded constants', () => 
     'resolveNormalizedMode must not hardcode the visual-width threshold',
   );
 });
+
+// ── Codex Round 1 P1 regression: embedded link sanitization ──
+
+test('UX-009 P1: embedded unsafe markdown link inside sentence is rejected with label preserved', () => {
+  const warnings = [];
+  const elements = render(['点击 [查看 Review](javascript:alert(1)) 了解详情'], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+  });
+  const cell = elements.find((el) => el.tag === 'table').rows[0].link;
+  assert.equal(cell.includes('javascript:'), false, 'embedded unsafe URL removed');
+  assert.equal(cell.includes('点击 '), true, 'prefix text preserved');
+  assert.equal(cell.includes(' 了解详情'), true, 'suffix text preserved');
+  assert.equal(cell.includes('查看 Review'), true, 'label preserved');
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].code, 'UNSAFE_CELL_LINK_REJECTED');
+  assert.equal(warnings[0].cell_path, '$.rows[0].link');
+});
+
+test('UX-009 P1: mixed safe and unsafe links in lark_md cell keep safe links and strip unsafe', () => {
+  for (const dataType of ['lark_md', 'markdown']) {
+    const warnings = [];
+    const safeOne = '[安全一](https://example.com/a)';
+    const safeTwo = '[安全二](https://example.com/b?x=1&y=2)';
+    const elements = renderTableElements(
+      {
+        columns: [{ name: 'link', display_name: '链接', data_type: dataType }],
+        rows: [{
+          link: `前 ${safeOne} 中 [坏](javascript:alert(1)) 后 ${safeTwo}`,
+        }],
+        page_size: 5,
+        row_height: 'low',
+        mode: 'native_table',
+      },
+      { profile: FEISHU_CARD_V2_PROFILE, warnings },
+    );
+    const cell = elements.find((el) => el.tag === 'table').rows[0].link;
+    assert.equal(cell.includes(safeOne), true, `${dataType}: safe link 1 preserved verbatim`);
+    assert.equal(cell.includes(safeTwo), true, `${dataType}: safe link 2 preserved verbatim`);
+    assert.equal(cell.includes('javascript:'), false, `${dataType}: unsafe URL removed`);
+    assert.equal(cell.includes('坏'), true, `${dataType}: unsafe label preserved`);
+    assert.equal(cell.startsWith('前 '), true);
+    assert.equal(cell.endsWith(' 后 [安全二](https://example.com/b?x=1&y=2)'), true);
+    assert.equal(warnings.length, 1);
+    assert.equal(warnings[0].code, 'UNSAFE_CELL_LINK_REJECTED');
+    assert.equal(warnings[0].cell_path, '$.rows[0].link');
+  }
+});
+
+test('UX-009 P1: multiple unsafe embedded links each warn and escape labels', () => {
+  const warnings = [];
+  const elements = render(
+    ['A [**一**](javascript:alert(1)) B [二](data:text/html,<b>x</b>) C'],
+    { profile: FEISHU_CARD_V2_PROFILE, warnings },
+  );
+  const cell = elements.find((el) => el.tag === 'table').rows[0].link;
+  assert.equal(cell.includes('javascript:'), false);
+  assert.equal(cell.includes('data:text/html'), false);
+  assert.equal(cell.includes('**一**'), false, 'unsafe label markdown escaped');
+  assert.equal(cell.includes('<b>'), false, 'unsafe label html escaped');
+  assert.equal(cell.includes('一'), true);
+  assert.equal(cell.includes('二'), true);
+  assert.equal(warnings.length, 2);
+  assert.ok(warnings.every((entry) => entry.code === 'UNSAFE_CELL_LINK_REJECTED'));
+});
+
+test('UX-009 P1: markdown_cell_links_supported false strips embedded links too', () => {
+  const profile = createImCapabilityProfile({
+    ...FEISHU_CARD_V2_PROFILE,
+    profile_id: 'no-links',
+    markdown_cell_links_supported: false,
+  });
+  const warnings = [];
+  const elements = renderTableElements(
+    {
+      columns: [{ name: 'link', display_name: '链接', data_type: 'markdown' }],
+      rows: [{ link: '看 [文档](https://example.com/a) 即可' }],
+      page_size: 5,
+      row_height: 'low',
+      mode: 'native_table',
+    },
+    { profile, warnings },
+  );
+  const cell = elements.find((el) => el.tag === 'table').rows[0].link;
+  assert.equal(cell, '看 文档 即可');
+  assert.deepEqual(warnings, []);
+});

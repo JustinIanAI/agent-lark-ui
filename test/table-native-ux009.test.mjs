@@ -140,7 +140,11 @@ test('createImCapabilityProfile validates and deep-freezes profile.table', () =>
     [{ table: { pagination: { max_page_size: 0 } } }, 'INVALID_LENGTH'],
     [{ table: { freeze_first_column: { auto_min_columns: 0 } } }, 'INVALID_LENGTH'],
     [{ table: { row_height: 'tall' } }, 'INVALID_CONTENT'],
+    [{ table: { row_height: '31px' } }, 'INVALID_CONTENT'],
+    [{ table: { row_height: '125px' } }, 'INVALID_CONTENT'],
     [{ table: { row_max_height: '0px' } }, 'INVALID_ROW_MAX_HEIGHT'],
+    [{ table: { row_max_height: '31px' } }, 'INVALID_ROW_MAX_HEIGHT'],
+    [{ table: { row_max_height: '1000px' } }, 'INVALID_ROW_MAX_HEIGHT'],
     [{ table: { header_lines: 0 } }, 'INVALID_LENGTH'],
     [{ table: { cell_rich_text: 'html' } }, 'INVALID_CONTENT'],
     [{ table: { hard_limits: { max_columns: 0 } } }, 'INVALID_LENGTH'],
@@ -152,6 +156,26 @@ test('createImCapabilityProfile validates and deep-freezes profile.table', () =>
       (error) => error.name === 'ImCapabilityProfile' && error.code === code,
       JSON.stringify(override),
     );
+  }
+});
+
+test('createImCapabilityProfile accepts middle, legacy medium, [32,124]px row_height and 32..999px row_max_height', () => {
+  for (const table of [
+    { row_height: 'middle' },
+    { row_height: 'medium' },
+    { row_height: '32px' },
+    { row_height: '124px' },
+    { row_height: 'auto', row_max_height: '32px' },
+    { row_height: 'auto', row_max_height: '999px' },
+  ]) {
+    const profile = createImCapabilityProfile({
+      ...FEISHU_CARD_V2_PROFILE,
+      table: { ...FEISHU_CARD_V2_PROFILE.table, ...table },
+    });
+    assert.equal(profile.table.row_height, table.row_height);
+    if ('row_max_height' in table) {
+      assert.equal(profile.table.row_max_height, table.row_max_height);
+    }
   }
 });
 
@@ -496,14 +520,24 @@ test('row_height defaults to auto without row_max_height cap and header lines de
   assert.equal('row_max_height' in table, false);
   assert.equal(table.header_style.lines, 2);
 
-  // Explicit row_max_height is emitted; low/medium/high never emit it.
+  // Explicit row_max_height is emitted; fixed/preset heights never emit it.
   const capped = renderedTable({ ...spec, row_max_height: '160px' });
   assert.equal(capped.row_max_height, '160px');
-  for (const height of ['low', 'medium', 'high']) {
+  for (const height of ['low', 'middle', 'high']) {
     const fixed = renderedTable({ ...spec, row_height: height });
     assert.equal(fixed.row_height, height);
     assert.equal('row_max_height' in fixed, false);
   }
+  // Schema-aligned Card 2.0 row_height: legacy alias medium normalizes to
+  // middle, and explicit [32,124]px heights pass through unchanged.
+  assert.equal(renderedTable({ ...spec, row_height: 'medium' }).row_height, 'middle');
+  assert.equal(
+    normalizeTableSpec({ ...spec, row_height: 'medium' }).row_height,
+    'medium',
+    'normalized TableSpec keeps the accepted input value',
+  );
+  assert.equal(renderedTable({ ...spec, row_height: '32px' }).row_height, '32px');
+  assert.equal(renderedTable({ ...spec, row_height: '124px' }).row_height, '124px');
 
   // Profile row_max_height applies only when the spec omits it.
   const profileCap = profileWithTable({ row_max_height: '140px' });
@@ -678,4 +712,97 @@ test('protocol diagnostic sanitizer allowlists freeze_first_column and row_max_h
     message: 'is not part of TableSpec',
   });
   assert.equal(unknown.field, 'tables[0]');
+});
+
+// ── Codex Round 2 regressions ──
+
+test('UX-009 P1: nested table blocks inside collapsible_panel render kv_cards, never nested native table', () => {
+  const rootSpec = tableSpec(['名称', '值'], [['root', '1']]);
+  const nestedSpec = tableSpec(['名称', '值'], [['nested', '2']]);
+  const elements = renderBlocksToElements([
+    { type: 'table', table: rootSpec },
+    {
+      type: 'collapsible',
+      title: '详情',
+      blocks: [
+        { type: 'table', table: nestedSpec },
+        {
+          type: 'review_bug_matrix',
+          categories: [{ category: 'auth', p0: 1, p1: 0, p2: 0 }],
+        },
+      ],
+    },
+  ]);
+  assert.equal(collectByTag(elements, 'table').length, 1, 'only the root table is native');
+  const panel = collectByTag(elements, 'collapsible_panel')[0];
+  assert.ok(panel, 'collapsible_panel expected');
+  assert.equal(collectByTag(panel, 'table').length, 0, 'no native table may be nested in collapsible_panel');
+  const panelMarkdown = collectByTag(panel, 'markdown')
+    .map((element) => element.content)
+    .join('\n');
+  assert.ok(panelMarkdown.includes('**1. nested**'), 'nested table rendered as kv_cards');
+  assert.ok(panelMarkdown.includes('**1. auth**'), 'nested review matrix rendered as kv_cards');
+});
+
+test('UX-009 P2: review_round_matrix precheck uses the same table_index as renderer (6th table warns)', () => {
+  const simpleTable = { type: 'table', table: tableSpec(['A', 'B'], [['1', '2']]) };
+  const roundBlock = {
+    type: 'review_round_matrix',
+    rounds: [{
+      round: 1,
+      verdict: 'approved',
+      p0: 0,
+      p1: 0,
+      p2: 0,
+      resolved: { p0: 0, p1: 0, p2: 0 },
+      url: 'https://example.com/review/1',
+    }],
+  };
+
+  const fifthWarnings = [];
+  const fifth = renderBlocksToElements(
+    [...Array.from({ length: 4 }, () => simpleTable), roundBlock],
+    { warnings: fifthWarnings },
+  );
+  assert.equal(collectByTag(fifth, 'table').length, 5, '5th table stays native');
+  assert.equal(
+    fifthWarnings.some((entry) => entry.code === 'REVIEW_MATRIX_CELL_WIDTH_EXCEEDED'),
+    false,
+  );
+
+  const sixthWarnings = [];
+  const sixth = renderBlocksToElements(
+    [...Array.from({ length: 5 }, () => simpleTable), roundBlock],
+    { warnings: sixthWarnings },
+  );
+  assert.equal(collectByTag(sixth, 'table').length, 5, '6th table degrades');
+  assert.equal(
+    sixthWarnings.some((entry) => entry.code === 'REVIEW_MATRIX_CELL_WIDTH_EXCEEDED'),
+    true,
+    'precheck must see table_index 5 and emit fallback warning',
+  );
+});
+
+test('UX-009 P2: containsCodeFence ignores spec.title and column display_name, only cell text', () => {
+  const spec = tableSpec(
+    [
+      { display_name: '```js\n标题代码```', data_type: 'text' },
+      { display_name: '说明', data_type: 'text' },
+    ],
+    [['普通内容', '另一格']],
+    { title: '```fence in title```', mode: 'native_table' },
+  );
+  assert.equal(validateTableSpec(spec).ok, true);
+  assert.equal(resolveTableLayoutMode(spec), 'native_table');
+  const elements = renderTableElements(spec);
+  const table = collectByTag(elements, 'table')[0];
+  assert.ok(table, 'title/display_name fences must not degrade the table');
+  assert.equal(table.columns[0].display_name, '```js\n标题代码```');
+
+  // Actual fenced code in a cell still triggers the hard limit.
+  const cellFenced = tableSpec(
+    ['名称', '代码'],
+    [['a', '```js\nconst x = 1;\n```']],
+  );
+  assert.equal(resolveTableLayoutMode(cellFenced), 'kv_cards');
 });

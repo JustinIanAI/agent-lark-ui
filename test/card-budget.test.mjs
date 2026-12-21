@@ -155,14 +155,18 @@ test('rung 1 folds trailing appendix collapsible panels into one note', () => {
 });
 
 test('rung 2 degrades over-wide tables and over-long tables to Markdown', () => {
-  const wideColumns = Array.from({ length: 8 }, (_, i) => ({
+  // UX-009 hard limits: > 50 columns or > 100 rows. Visually wide 6-column
+  // tables with long cells are legal native tables and must NOT degrade.
+  const wideColumns = Array.from({ length: 51 }, (_, i) => ({
     name: `c${i}`,
     display_name: `C${i}`,
     data_type: 'text',
   }));
-  const wideRows = [{ c0: 'a', c1: 'b', c2: 'c', c3: 'd', c4: 'e', c5: 'f', c6: 'g', c7: 'h' }];
+  const wideRow = Object.fromEntries(
+    wideColumns.map((column, i) => [column.name, String(i)]),
+  );
   const wideCard = cardWithBody([
-    { tag: 'table', columns: wideColumns, rows: wideRows, page_size: 5, row_height: 'low' },
+    { tag: 'table', columns: wideColumns, rows: [wideRow], page_size: 5, row_height: 'low' },
     { tag: 'markdown', content: '正文 ' + 'p'.repeat(400) },
   ]);
   const tight = smallProfile({ element_limit: 1, card_byte_limit: 500 });
@@ -173,7 +177,7 @@ test('rung 2 degrades over-wide tables and over-long tables to Markdown', () => 
     true,
   );
 
-  const longRows = Array.from({ length: 120 }, (_, i) => ({ n: String(i) }));
+  const longRows = Array.from({ length: 101 }, (_, i) => ({ n: String(i) }));
   const longCard = cardWithBody([
     {
       tag: 'table',
@@ -190,6 +194,45 @@ test('rung 2 degrades over-wide tables and over-long tables to Markdown', () => 
   assert.ok(longResult.applied_rungs.includes('degrade_oversized_tables'));
   assert.equal(
     longResult.card.body.elements.some((el) => el.tag === 'markdown'),
+    true,
+  );
+
+  // Boundaries: 50 columns and 100 rows stay native (not degraded by rung 2).
+  const wide50 = cardWithBody([
+    {
+      tag: 'table',
+      columns: Array.from({ length: 50 }, (_, i) => ({
+        name: `c${i}`,
+        display_name: `C${i}`,
+        data_type: 'text',
+      })),
+      rows: [Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`c${i}`, String(i)]))],
+      page_size: 5,
+      row_height: 'low',
+    },
+    { tag: 'markdown', content: 'p'.repeat(4000) },
+  ]);
+  const wide50Result = degradeCardBudget(wide50, rawProfile({ card_byte_limit: 5000 }));
+  assert.equal(wide50Result.applied_rungs.includes('degrade_oversized_tables'), false);
+  assert.equal(
+    wide50Result.card.body.elements.some((el) => el.tag === 'table'),
+    true,
+  );
+
+  const rows100 = cardWithBody([
+    {
+      tag: 'table',
+      columns: [{ name: 'n', display_name: 'N', data_type: 'text' }],
+      rows: Array.from({ length: 100 }, (_, i) => ({ n: String(i) })),
+      page_size: 5,
+      row_height: 'low',
+    },
+    { tag: 'markdown', content: 'p'.repeat(4000) },
+  ]);
+  const rows100Result = degradeCardBudget(rows100, rawProfile({ card_byte_limit: 5000 }));
+  assert.equal(rows100Result.applied_rungs.includes('degrade_oversized_tables'), false);
+  assert.equal(
+    rows100Result.card.body.elements.some((el) => el.tag === 'table'),
     true,
   );
 });
@@ -232,16 +275,16 @@ test('button-preservation invariant holds for every rung and pathological inputs
       },
       buttonElement('cb-1', '✅ 批准合并'),
     ]),
-    // rung 2 (wide table + buttons)
+    // rung 2 (hard-limit + buttons)
     cardWithBody([
       {
         tag: 'table',
-        columns: Array.from({ length: 8 }, (_, i) => ({
+        columns: Array.from({ length: 51 }, (_, i) => ({
           name: `c${i}`,
           display_name: `C${i}`,
           data_type: 'text',
         })),
-        rows: [{ c0: 'a', c1: 'b', c2: 'c', c3: 'd', c4: 'e', c5: 'f', c6: 'g', c7: 'h' }],
+        rows: [Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`c${i}`, 'v']))],
         page_size: 5,
         row_height: 'low',
       },
@@ -381,26 +424,40 @@ test('P1-6: two 20,000-char markdown elements shrink to fit the budget', () => {
   }
 });
 
-test('P2-1: rung 2 degrades tables over cell visual width', () => {
-  const wideCell = '汉'.repeat(121); // 121 visual units > profile limit 120
+test('UX-009: rung 2 no longer degrades legal tables for visual width or line count', () => {
+  const wideCell = '汉'.repeat(121); // old visual-width trigger is retired
   const card = cardWithBody([
     {
       tag: 'table',
       columns: [
         { name: 'c0', display_name: 'C0', data_type: 'text' },
         { name: 'c1', display_name: 'C1', data_type: 'text' },
+        { name: 'c2', display_name: 'C2', data_type: 'text' },
+        { name: 'c3', display_name: 'C3', data_type: 'text' },
+        { name: 'c4', display_name: 'C4', data_type: 'text' },
+        { name: 'c5', display_name: 'C5', data_type: 'text' },
       ],
-      rows: [{ c0: wideCell, c1: 'x' }],
+      rows: [{ c0: wideCell, c1: '线1\n线2\n线3\n线4', c2: 'c', c3: 'd', c4: 'e', c5: 'f' }],
       page_size: 5,
       row_height: 'low',
     },
-    { tag: 'markdown', content: '正文 ' + 'p'.repeat(400) },
+    { tag: 'markdown', content: '正文 ' + 'p'.repeat(5000) },
   ]);
-  const tight = { ...FEISHU_CARD_V2_PROFILE, card_byte_limit: 500 };
+  const tight = { ...FEISHU_CARD_V2_PROFILE, card_byte_limit: 2500 };
   const res = degradeCardBudget(card, tight);
-  assert.ok(
+  assert.equal(
     res.applied_rungs.includes('degrade_oversized_tables'),
-    'rung 2 must fire for over-cell-width table',
+    false,
+    'legal 6-column table must not be degraded by visual width/line count',
+  );
+  assert.equal(
+    res.card.body.elements.some((el) => el.tag === 'table'),
+    true,
+    'native table survives rung 2',
+  );
+  assert.ok(
+    res.applied_rungs.includes('shrink_passive_markdown'),
+    'rung 4 shrinks passive markdown instead of rewriting the table',
   );
 });
 
@@ -410,11 +467,25 @@ test('P2-6: applied_rungs empty when card already fits', () => {
   assert.deepEqual(res.applied_rungs, [], 'no rungs applied to a fitting card');
 });
 
-test('P1-7: card-budget.mjs rung 2 reads native_table_max_cell_visual_width', () => {
+test('UX-009: card-budget rung 2 uses resolveTableProfile hard_limits, not visual width', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'card-budget.mjs'), 'utf8');
   assert.ok(
+    src.includes('resolveTableProfile'),
+    'card-budget rung 2 must resolve the IM capability table profile',
+  );
+  assert.ok(
+    src.includes('hard_limits'),
+    'card-budget rung 2 must read UX-009 hard_limits',
+  );
+  assert.equal(
     src.includes('tableCellExceedsProfile'),
-    'card-budget rung 2 must delegate threshold checks to tableCellExceedsProfile',
+    false,
+    'legacy visual-width/line-count predicate must be removed from rung 2',
+  );
+  assert.equal(
+    src.includes('measureVisualWidth'),
+    false,
+    'rung 2 must not measure cell visual width',
   );
 });
 

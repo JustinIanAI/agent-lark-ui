@@ -44,7 +44,9 @@ export const TABLE_DATA_TYPES = Object.freeze([
   'markdown',
   'options',
 ]);
-export const TABLE_ROW_HEIGHTS = Object.freeze(['low', 'medium', 'high', 'auto']);
+export const TABLE_ROW_HEIGHTS = Object.freeze(['low', 'middle', 'high', 'auto']);
+export const TABLE_ROW_HEIGHT_ALIASES = Object.freeze({ medium: 'middle' });
+export const ROW_HEIGHT_PX_RE = /^(?:3[2-9]|[4-9]\d|1[01]\d|12[0-4])px$/;
 export const TABLE_ALIGNMENTS = Object.freeze(['left', 'center', 'right']);
 export const TABLE_OPTION_COLORS = Object.freeze([
   'blue',
@@ -68,7 +70,22 @@ const MIN_PAGE_SIZE = 1;
 const MAX_PAGE_SIZE = DEFAULT_TABLE_PROFILE_DEFAULTS.pagination.max_page_size;
 export const DEFAULT_ROW_HEIGHT = 'auto';
 export const DEFAULT_ROW_MAX_HEIGHT = DEFAULT_TABLE_PROFILE_DEFAULTS.row_max_height;
-export const ROW_MAX_HEIGHT_RE = /^[1-9]\d{0,2}px$/;
+export const ROW_MAX_HEIGHT_RE = /^(?:3[2-9]|[4-9]\d|[1-9]\d{2})px$/;
+export const ROW_HEIGHT_PX_ERROR =
+  'must match ^(?:3[2-9]|[4-9]\\d|[1-9]\\d{2})px$ (32px..999px)';
+
+export function isValidRowHeight(value) {
+  return (
+    typeof value === 'string' &&
+    (TABLE_ROW_HEIGHTS.includes(value) ||
+      value === 'medium' ||
+      ROW_HEIGHT_PX_RE.test(value))
+  );
+}
+
+export function normalizeFeishuRowHeight(value) {
+  return TABLE_ROW_HEIGHT_ALIASES[value] ?? value;
+}
 const DEFAULT_MODE = 'auto';
 const DEFAULT_DATA_TYPE = 'lark_md';
 const WIDTH_WEIGHT_VISUAL_CAP = 48;
@@ -403,7 +420,7 @@ export function validateTableSpec(input, options = {}) {
         : DEFAULT_PAGE_SIZE,
     ),
   );
-  const defaultRowHeight = TABLE_ROW_HEIGHTS.includes(tableProfile.row_height)
+  const defaultRowHeight = isValidRowHeight(tableProfile.row_height)
     ? tableProfile.row_height
     : DEFAULT_ROW_HEIGHT;
 
@@ -460,12 +477,12 @@ export function validateTableSpec(input, options = {}) {
 
   let rowHeight = defaultRowHeight;
   if (input.row_height !== undefined) {
-    if (typeof input.row_height !== 'string' || !TABLE_ROW_HEIGHTS.includes(input.row_height)) {
+    if (!isValidRowHeight(input.row_height)) {
       errors.push(
         issue(
           'INVALID_ROW_HEIGHT',
           '$.row_height',
-          `must be one of ${TABLE_ROW_HEIGHTS.join(', ')}`,
+          `must be one of ${TABLE_ROW_HEIGHTS.join(', ')}, legacy alias medium, or a 32px..124px height`,
         ),
       );
     } else {
@@ -483,7 +500,7 @@ export function validateTableSpec(input, options = {}) {
         issue(
           'INVALID_ROW_MAX_HEIGHT',
           '$.row_max_height',
-          'must match ^[1-9]\\d{0,2}px$ (1px..999px)',
+          ROW_HEIGHT_PX_ERROR,
         ),
       );
     } else if (rowHeight !== 'auto') {
@@ -823,7 +840,40 @@ function cellToPlainText(column, value) {
   return String(value ?? '');
 }
 
-const LINK_SPAN_RE = /^\[([^\[\]]+)\]\((.*)\)$/s;
+function findNextMarkdownLink(text, startIndex) {
+  let cursor = startIndex;
+  while (cursor < text.length) {
+    const open = text.indexOf('[', cursor);
+    if (open === -1) return null;
+    const close = text.indexOf(']', open + 1);
+    if (close === -1) return null;
+    if (text[close + 1] !== '(') {
+      cursor = open + 1;
+      continue;
+    }
+    const label = text.slice(open + 1, close);
+    if (label.length === 0 || label.includes('[')) {
+      cursor = open + 1;
+      continue;
+    }
+    let depth = 1;
+    let pos = close + 2;
+    while (pos < text.length && depth > 0) {
+      const ch = text[pos];
+      if (ch === '(') depth += 1;
+      else if (ch === ')') depth -= 1;
+      pos += 1;
+    }
+    if (depth !== 0) {
+      cursor = open + 1;
+      continue;
+    }
+    const url = text.slice(close + 2, pos - 1);
+    return { start: open, end: pos, label, url };
+  }
+  return null;
+}
+
 const UNSAFE_URL_RE = /[\s()[\]<>`\\]/;
 
 function isSafeHttpUrl(value) {
@@ -846,34 +896,42 @@ function isSafeHttpUrl(value) {
 }
 
 /**
- * Resolve a markdown-typed cell value. The full [label](url) span is parsed
- * FIRST (any scheme inside the parentheses), then the scheme is decided SECOND
- * via the http(s) allowlist — a regex pre-filter for https?:// would never see
- * a javascript: URL to reject. Unsafe schemes render label-only and push a
- * structured warning onto the caller's sink.
+ * Resolve a markdown-typed cell value by scanning EVERY `[label](url)` span
+ * in the cell (not only a full-cell match), then deciding the scheme via the
+ * http(s) allowlist. Safe links stay byte-identical; unsafe/unsupported links
+ * render label-only (escaped) and push a structured warning onto the caller's
+ * sink. Text surrounding embedded links is preserved.
  */
 export function resolveMarkdownCell(value, column, rowIndex, warnings, profile) {
   const text = String(value ?? '');
-  const match = LINK_SPAN_RE.exec(text);
+  const linksSupported = !(profile && profile.markdown_cell_links_supported === false);
+  let result = '';
+  let cursor = 0;
+  let match = findNextMarkdownLink(text, cursor);
   if (match === null) return text;
-  const label = match[1];
-  const url = match[2];
-  if (profile && profile.markdown_cell_links_supported === false) {
-    return escapeMarkdownText(label);
-  }
-  if (!isSafeHttpUrl(url)) {
-    if (Array.isArray(warnings)) {
-      warnings.push({
-        code: 'UNSAFE_CELL_LINK_REJECTED',
-        message: `Rejected unsafe URL scheme in table cell "${url.slice(0, 64)}"`,
-        suggestion: 'Use an http:// or https:// URL in table cell links.',
-        cell_path: `$.rows[${rowIndex}].${column.name}`,
-      });
+  while (match !== null) {
+    result += text.slice(cursor, match.start);
+    if (!linksSupported) {
+      result += escapeMarkdownText(match.label);
+    } else if (!isSafeHttpUrl(match.url)) {
+      if (Array.isArray(warnings)) {
+        warnings.push({
+          code: 'UNSAFE_CELL_LINK_REJECTED',
+          message: `Rejected unsafe URL scheme in table cell "${match.url.slice(0, 64)}"`,
+          suggestion: 'Use an http:// or https:// URL in table cell links.',
+          cell_path: `$.rows[${rowIndex}].${column.name}`,
+        });
+      }
+      // Escape the label so raw markdown/HTML never reaches the rendered cell
+      result += escapeMarkdownText(match.label);
+    } else {
+      result += text.slice(match.start, match.end);
     }
-    // Escape the label so raw markdown/HTML never reaches the rendered cell
-    return escapeMarkdownText(label);
+    cursor = match.end;
+    match = findNextMarkdownLink(text, cursor);
   }
-  return text;
+  result += text.slice(cursor);
+  return result;
 }
 
 const PERCENT_WIDTH_RE = /^(\d{1,3})%$/;
@@ -1092,16 +1150,13 @@ function resolveTableIndex(options) {
 }
 
 function containsCodeFence(spec) {
-  const samples = [spec.title ?? ''];
-  for (const column of spec.columns) {
-    samples.push(column.display_name);
-  }
   for (const row of spec.rows) {
     for (const column of spec.columns) {
-      samples.push(cellToPlainText(column, row[column.name]));
+      const text = cellToPlainText(column, row[column.name]);
+      if (typeof text === 'string' && text.includes('```')) return true;
     }
   }
-  return samples.some((text) => typeof text === 'string' && text.includes('```'));
+  return false;
 }
 
 function exceedsHardLimits(spec, tableProfile, options = {}) {
@@ -1311,7 +1366,7 @@ function buildNativeTableElement(
   const table = {
     tag: 'table',
     page_size: pageSize,
-    row_height: spec.row_height,
+    row_height: normalizeFeishuRowHeight(spec.row_height),
     freeze_first_column: resolveFreezeFirstColumn(spec, activeProfile),
     header_style: {
       text_align: 'left',
@@ -1337,7 +1392,7 @@ function buildNativeTableElement(
  * Render a TableSpec into Card 2.0 body elements using the resolved layout.
  *
  * @param {object} tableSpec TableSpec (raw or normalized)
- * @param {{profile?: object, warnings?: object[], table_index?: number, tableIndex?: number, header_lines?: number}} [options]
+ * @param {{profile?: object, warnings?: object[], table_index?: number, tableIndex?: number, header_lines?: number, force_kv_cards?: boolean}} [options]
  * @returns {object[]} Card 2.0 elements
  */
 export function renderTableElements(
@@ -1348,6 +1403,7 @@ export function renderTableElements(
     table_index: tableIndexOption,
     tableIndex: tableIndexCamel,
     header_lines: headerLines,
+    force_kv_cards: forceKvCards,
   } = {},
 ) {
   const activeProfile =
@@ -1358,9 +1414,12 @@ export function renderTableElements(
     table_index: tableIndexOption,
     tableIndex: tableIndexCamel,
   });
-  const mode = resolveNormalizedMode(spec, activeProfile, {
-    table_index: tableIndex,
-  });
+  const mode =
+    forceKvCards === true
+      ? 'kv_cards'
+      : resolveNormalizedMode(spec, activeProfile, {
+          table_index: tableIndex,
+        });
   const elements = [];
   const title = titleElement(spec);
   if (title) elements.push(title);
@@ -1415,9 +1474,15 @@ export function renderTableElements(
   }
 
   const maxColumns = tableProfile.hard_limits.max_columns;
+  const explicitWide = spec.mode === 'wide_fallback';
+  const notice = explicitWide
+    ? `⚠️ 表格共 ${spec.columns.length} 列，已按显式 \`wide_fallback\` 模式转为摘要视图`
+    : spec.columns.length > maxColumns
+      ? `⚠️ 表格共 ${spec.columns.length} 列（超过当前 IM 能力上限 ${maxColumns} 列），已自动转为移动友好分条摘要`
+      : `⚠️ 表格共 ${spec.columns.length} 列，已转为移动友好分条摘要`;
   elements.push({
     tag: 'markdown',
-    content: `⚠️ 表格共 ${spec.columns.length} 列（超过当前 IM 能力上限 ${maxColumns} 列），已自动转为移动友好分条摘要`,
+    content: notice,
   });
   elements.push(...buildKvRowElements(resolvedSpec));
   return elements;

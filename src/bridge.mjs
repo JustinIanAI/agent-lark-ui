@@ -17,6 +17,7 @@ import { createCardActionHandler } from './hitl-callback.mjs';
 import { HitlRequestStore } from './hitl-store.mjs';
 import { createAuditLog } from './audit-metrics.mjs';
 import { createOutboxStore } from './outbox-store.mjs';
+import { createOutboxWorker } from './outbox-worker.mjs';
 import { scrubConfiguredSecrets } from './hitl-store.mjs';
 import { downloadMessageImage } from './media.mjs';
 import { extractMessageText, hasBotMention } from './messages.mjs';
@@ -35,6 +36,9 @@ import {
 } from './adapters/webhook.mjs';
 import { resolveSdkDomain, toSdkLoggerLevel } from './sdk.mjs';
 import { createInboundInbox } from './inbound-inbox.mjs';
+
+const DEFAULT_OUTBOX_DRAIN_INTERVAL_MS = 5_000;
+const DEFAULT_OUTBOX_COMPACT_INTERVAL_MS = 3_600_000;
 
 /** Service secrets that must never appear in an expansion failure reason. */
 function mergeForwardSecrets(config) {
@@ -1020,6 +1024,42 @@ export async function startBridge({
     }
   };
 
+  const outboxWorker = outboxStore
+    ? createOutboxWorker({
+        store: outboxStore,
+        auditLog,
+        deliver: async (entry) => {
+          if (entry.kind === 'card_patch') {
+            const messageId =
+              entry.payload?.messageId ?? entry.identity?.message_id ?? null;
+            const card = entry.payload?.card ?? null;
+            if (!messageId || !card) {
+              return {
+                ok: false,
+                error: 'card_patch payload missing messageId/card',
+              };
+            }
+            try {
+              await patchCard({ messageId, card });
+              return { ok: true };
+            } catch (error) {
+              return { ok: false, error: error?.message ?? String(error) };
+            }
+          }
+          if (entry.kind === 'webhook') {
+            if (!config.webhookUrl) {
+              return { ok: false, error: 'no webhook endpoint configured' };
+            }
+            const requestId =
+              entry.identity?.request_id ?? entry.payload?.request_id ?? null;
+            const idempotencyKey = requestId ? `hitl:${requestId}` : undefined;
+            return forwardCardAction(entry.payload ?? {}, { idempotencyKey });
+          }
+          return { ok: false, error: `unknown outbox kind: ${entry.kind}` };
+        },
+      })
+    : null;
+
   const cardActionHandler = createCardActionHandler({
     config,
     dedupe: new DedupeCache(),
@@ -1034,7 +1074,13 @@ export async function startBridge({
 
   let tickTimer = null;
   let sweepTimer = null;
+  let outboxDrainTimer = null;
+  let outboxCompactTimer = null;
+  let outboxDrainInFlight = null;
+  let outboxDrainAbortController = null;
+  let backgroundTimersStopped = false;
   const stopBackgroundTimers = () => {
+    backgroundTimersStopped = true;
     if (tickTimer) {
       clearInterval(tickTimer);
       tickTimer = null;
@@ -1042,6 +1088,45 @@ export async function startBridge({
     if (sweepTimer) {
       clearInterval(sweepTimer);
       sweepTimer = null;
+    }
+    if (outboxDrainTimer) {
+      clearInterval(outboxDrainTimer);
+      outboxDrainTimer = null;
+    }
+    if (outboxCompactTimer) {
+      clearInterval(outboxCompactTimer);
+      outboxCompactTimer = null;
+    }
+    if (outboxDrainAbortController) {
+      outboxDrainAbortController.abort();
+      outboxDrainAbortController = null;
+    }
+  };
+  const runOutboxDrain = () => {
+    if (!outboxStore || !outboxWorker || backgroundTimersStopped) return;
+    if (outboxDrainInFlight) return;
+    const controller = new AbortController();
+    outboxDrainAbortController = controller;
+    outboxDrainInFlight = (async () => {
+      try {
+        outboxStore.recover();
+        await outboxWorker.drainAll({ signal: controller.signal });
+      } catch (error) {
+        logger.warn('outbox drain failed', { error });
+      } finally {
+        if (outboxDrainAbortController === controller) {
+          outboxDrainAbortController = null;
+        }
+        outboxDrainInFlight = null;
+      }
+    })();
+  };
+  const runOutboxCompact = () => {
+    if (!outboxStore || backgroundTimersStopped) return;
+    try {
+      outboxStore.compact();
+    } catch (error) {
+      logger.warn('outbox compact failed', { error });
     }
   };
   const runSweep = () => {
@@ -1085,6 +1170,7 @@ export async function startBridge({
     onReconnected: () => {
       logger.info('Feishu/Lark WebSocket reconnected');
       runSweep();
+      runOutboxDrain();
     },
     onError: (error) => {
       logger.error('Feishu/Lark WebSocket error', { error });
@@ -1134,6 +1220,24 @@ export async function startBridge({
     if (typeof sweepTimer.unref === 'function') sweepTimer.unref();
   }
 
+  if (outboxStore && outboxWorker) {
+    const drainIntervalRaw = Number(config.outboxDrainIntervalMs);
+    const outboxDrainIntervalMs =
+      Number.isFinite(drainIntervalRaw) && drainIntervalRaw > 0
+        ? drainIntervalRaw
+        : DEFAULT_OUTBOX_DRAIN_INTERVAL_MS;
+    const compactIntervalRaw = Number(config.outboxCompactIntervalMs);
+    const outboxCompactIntervalMs =
+      Number.isFinite(compactIntervalRaw) && compactIntervalRaw > 0
+        ? compactIntervalRaw
+        : DEFAULT_OUTBOX_COMPACT_INTERVAL_MS;
+    runOutboxDrain();
+    outboxDrainTimer = setInterval(runOutboxDrain, outboxDrainIntervalMs);
+    if (typeof outboxDrainTimer.unref === 'function') outboxDrainTimer.unref();
+    outboxCompactTimer = setInterval(runOutboxCompact, outboxCompactIntervalMs);
+    if (typeof outboxCompactTimer.unref === 'function') outboxCompactTimer.unref();
+  }
+
   return {
     wsClient,
     client,
@@ -1141,6 +1245,7 @@ export async function startBridge({
     hitlStore,
     cardActionHandler,
     outboxStore,
+    outboxWorker,
     auditLog,
     inbox,
     stopBackgroundTimers,

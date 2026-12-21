@@ -885,15 +885,23 @@ Three exhaustive cases (because `F_N <= C_N` and `B >= A`):
    share `B / A` (equal split); integer rounding (§ below) gives
    `floor(B/A)`/`ceil(B/A)`. Since `B >= A`, `B / A >= 1`: no `0%`, no
    negative, no deadlock. The result still sums strictly to `B`.
-3. **Forced over-cap** `B > C_N * A` (mixed explicit/auto table with few auto
-   columns and a large `N`-based cap, e.g. `N=5`, four explicit `1%` columns,
-   one auto column → `B=96 > 52`): `capEff = B / A > C_N`. Every auto column
-   gets fractional share `B / A` (equal split); rounding gives
+3. **Forced over-cap** `B > C_N * A` (reachable only at `A = 1` under the
+   frozen bounds: `C_N >= 52` for every total-column rule, and for `A >= 2`,
+   `C_N*A >= 52A > max(A, 100) >= B`, so no `A >= 2` fixture can satisfy
+   `B > C_N*A`; e.g. the reachable `A=1` case `N=5`, four explicit `1%`
+   columns, one auto column → `B=96 > 52`): `capEff = B / A > C_N`. Every auto
+   column gets fractional share `B / A` (equal split); rounding gives
    `floor(B/A)`/`ceil(B/A)`. Sum is strictly `B`, never `0`/negative/deadlocked.
+   For `A > 1`, mixed-budget closure is instead exercised by the reachable
+   tight-budget case 2 (`B < F_N*A`).
 
 In cases 2 and 3 all fractional shares are exactly `B / A`; the integer tie
 rule assigns `ceil(B/A)` to the first `B mod A` auto columns in input order
-and `floor(B/A)` to the rest, summing strictly to `B`.
+and `floor(B/A)` to the rest, summing strictly to `B`. Case 3's
+`B mod A` index tie is therefore exercised at `A = 1` (reachable
+`4×1% + 1 auto → ['1%','1%','1%','1%','96%']`, where the single auto column
+receives the full `96`), while case 2 exercises `A > 1` floor/ceil tie and
+strict sum.
 
 **Bounded proportional water-filling (case 1).** Fractions satisfy
 `share_i = clamp(lambda * weight_i, floorEff, capEff)` where
@@ -951,7 +959,8 @@ auto column returns `${base_i}%`. Invariants:
 | Equal 3-column | `3 / 3 / 100`, `[16,58]` | equal weights; shares `33.333` each | `['34%','33%','33%']` (unchanged; tie lower index gets extra) |
 | Mixed explicit `30%`, auto, `20%`, auto | `4 / 2 / 50`, `[14,55]` | auto widths `2` and `4`; shares `19.462, 30.538` | `['30%','19%','20%','31%']`; explicit verbatim, auto sum `50` |
 | Tight mixed: `N=5`, explicit `55%` + 4 auto | `5 / 4 / 45`, `B < 12*4=48` | `floorEff = 45/4 = 11.25`; equal shares | `['55%','12%','11%','11%','11%']`; auto sum `45`, none `0%` |
-| Forced over-cap: `N=5`, four explicit `1%` + 1 auto | `5 / 1 / 96`, `B > 52*1` | `capEff = 96`; share `96` | `['1%','1%','1%','1%','96%']`; auto sum `96` |
+| Tight `A>1`: `N=3`, explicit `80%` + 2 auto | `3 / 2 / 20`, `B < 16*2=32` | `floorEff = 20/2 = 10`; equal shares | `['80%','10%','10%']`; auto sum `20`, none `0%` |
+| Forced over-cap (only reachable `A=1`): `N=5`, four explicit `1%` + 1 auto | `5 / 1 / 96`, `B > 52*1` | `capEff = 96`; share `96` | `['1%','1%','1%','1%','96%']`; auto sum `96` |
 | 1-column auto | `1 / 1 / 100`, `[100,100]` | — | `['100%']` |
 | 2-column extreme `100:1` | `2 / 2 / 100`, `[20,80]` | high weight hits cap, low at floor | `['80%','20%']` |
 | Empty/zero-width auto column | any | effective width `1`, weight `1` | at least `1%` (floor or higher), never `0%`/`NaN` |
@@ -978,12 +987,18 @@ auto column returns `${base_i}%`. Invariants:
      `['50%','12%','12%','12%','14%']`.
   3. Mixed explicit `%` + auto: explicit strings verbatim; auto percentages
      sum to `B = Math.max(A, 100 - min(99, E))`; same output repeated.
-  4. Tight `autoBudget`: `N=5`, explicit `55%` + four auto → auto budget `45`
-     (`< 12*4`), each auto `>=1%`, sum strictly `45`, deterministic
-     `['55%','12%','11%','11%','11%']`.
-  5. Forced over-cap mixed budget: `N=5`, four explicit `1%` + one auto →
-     `['1%','1%','1%','1%','96%']`, auto sum `96`; and an over-cap case with
-     `A>1` checking `floor/ceil(B/A)` index tie and strict sum.
+  4. Tight `autoBudget` for `A > 1`: `N=5`, explicit `55%` + four auto →
+     auto budget `45` (`< 12*4`), each auto `>=1%`, sum strictly `45`,
+     deterministic `['55%','12%','11%','11%','11%']`; and 3-column table with
+     1 explicit `80%` + 2 auto (`A=2`) → `B=20 < 16*2=32` (effective floor
+     scaling `20/2=10`), deterministic `['80%','10%','10%']`, each auto
+     `>=1%`, strict auto sum `20%`.
+  5. Forced over-cap mixed budget at its only reachable size `A = 1`:
+     `N=5`, four explicit `1%` + one auto → `['1%','1%','1%','1%','96%']`,
+     auto sum `96`; do not require an unreachable `A > 1` over-cap fixture
+     (`B > C_N*A` is impossible for `A >= 2` because
+     `C_N*A >= 52A > max(A,100) >= B`; `A > 1` closure is covered by the
+     tight case in item 4).
   6. 1-column (`100%`), 2-column extreme (`[80,20]` floor/cap), 4-column
      (each `14..55`, sum `100`), and explicit-only tables.
   7. Empty/zero-width auto column: blank/empty cells and the defensive
@@ -1034,5 +1049,5 @@ auto column returns `${base_i}%`. Invariants:
 | Button attenuation | Yes for labels ≤ 28 and short `button_label`; over-width `button_label` (29–32 chars) now falls back to short label | `test/hitl-card.test.mjs` row_split tests; new attenuation tests |
 | Canonical store resolution | Yes when env/explicit unchanged; derives duplicate default; bridge no silent memory default | `test/config.test.mjs`, `test/decision-send.test.mjs`, `test/cli-config-precedence.test.mjs`, `test/bridge-local-hitl.test.mjs`, `test/mcp-server.test.mjs` |
 | Readback + orphan failure | Yes on happy path; failure envelope gains fields/codes and keeps `ok:false, persisted:false`; CLI JSON on readback failure and MCP fields added | `test/store-resolution-readback.test.mjs`, `test/decision-send.test.mjs`, `test/mcp-server.test.mjs`, `test/channels.test.mjs`, `test/local-hitl-loop.test.mjs`, `test/hitl-receipt-e2e.test.mjs` |
-| UX-008 table auto widths | Intentional global change for auto columns only: explicit widths verbatim; layout tiers, validation, profile limits, warnings, and `string[]` output type unchanged. Legacy auto percentages (including legacy review matrices) update to damped floor/cap values | `test/table-card.test.mjs`: update 4-column `nativeSpec` `['37%','25%','19%','19%']` → `['33%','25%','21%','21%']`, keep equal/mixed/explicit/overflow assertions; new `25:6:100`, `28:2:2:2:4`, mixed explicit+auto, tight/over-cap, 1/2/4-column, empty/zero-width regressions; explicit forwarding tests `:683-734` unchanged; docs wording in T8 |
+| UX-008 table auto widths | Intentional global change for auto columns only: explicit widths verbatim; layout tiers, validation, profile limits, warnings, and `string[]` output type unchanged. Legacy auto percentages (including legacy review matrices) update to damped floor/cap values | `test/table-card.test.mjs`: update 4-column `nativeSpec` `['37%','25%','19%','19%']` → `['33%','25%','21%','21%']`, keep equal/mixed/explicit/overflow assertions; new `25:6:100`, `28:2:2:2:4`, mixed explicit+auto, tight `A>1` (incl. 3-column `80% + 2 auto` → `80/10/10`, sum `20`), reachable `A=1` over-cap, 1/2/4-column, empty/zero-width regressions; explicit forwarding tests `:683-734` unchanged; docs wording in T8 |
 | Docs/skill/snapshots | Guard green; `SKILL.md` stays 35–50 non-empty lines and required tokens; UX-008 width wording synced in docs/skill | `test/skill-drift.test.mjs`, `scripts/user-docs-onboarding-guard.mjs`, `scripts/check-leaks.mjs` |

@@ -7,20 +7,20 @@
 - **Work branch**: `JustinIanAI/wave3-5-phase0-contract`
 - **Worktree**: isolated worktree of `JustinIanAI/agent-lark-ui`
 - **Date**: 2026-12-21
-- **Revision**: Round 2 — Items 1–6 (Item 6 = `UX-008` table column-width
-  non-linear damping + floor/cap)
+- **Revision**: Round 3 — Items 1–6 (Item 6 = `UX-008` table column-width
+  non-linear damping + floor/cap; sole Round 3 review P2 finding resolved)
 - **Contract hash (SHA-256 of frozen `04-contract.md`)**:
-  `5d7c0a5bd1e8273e8d1a3724aef6aba4aabe9668a977943951c0d04bab88b5b8`
+  `5983dea397cd0dddd0aba83713e96d38632343a036c85275b85ac50e11e60ff0`
 
 ## 1. Deliverables (exactly six files, all new)
 
 | File | Bytes | Role |
 | --- | --- | --- |
-| `00-context.md` | 23779 | Problem framing, grounded baseline map (including UX-008 width baseline), scope, constraints, six-item traceability index |
-| `01-decisions.md` | 42088 | Frozen ADRs `ADR-W35-001`–`ADR-W35-011` |
-| `02-design.md` | 61447 | Implementation blueprint for all six items, including §7 UX-008 algorithm/examples/regressions |
-| `03-tasks.md` | 20869 | Planned tasks `W35-T1`–`W35-T10` (incl. UX-008) and traceability |
-| `04-contract.md` | 44755 | Requirements `REQ-W35-001`–`REQ-W35-020`, AC matrix `AC-01`–`AC-20`, scope, verification, allowed write scope |
+| `00-context.md` | 24067 | Problem framing, grounded baseline map (including UX-008 width baseline), scope, constraints, six-item traceability index |
+| `01-decisions.md` | 42570 | Frozen ADRs `ADR-W35-001`–`ADR-W35-011` |
+| `02-design.md` | 62599 | Implementation blueprint for all six items, including §7 UX-008 algorithm/examples/regressions |
+| `03-tasks.md` | 21255 | Planned tasks `W35-T1`–`W35-T10` (incl. UX-008) and traceability |
+| `04-contract.md` | 45681 | Requirements `REQ-W35-001`–`REQ-W35-020`, AC matrix `AC-01`–`AC-20`, scope, verification, allowed write scope |
 | `05-evidence.md` | (this file) | Evidence ledger |
 
 No file outside `specs/features/wave3-5-card-fidelity-and-store-readback/` was
@@ -75,19 +75,19 @@ percentages. Existing table-width wording was verified in
 
 ## 3. Phase 0 verification outputs
 
-All commands were run in this worktree after the Round 2 UX-008 capsule
+All commands were run in this worktree after the Round 3 UX-008 capsule
 edits; outputs are actual.
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Tests (UTC) | `TZ=UTC npm test` | `tests 1636`, `pass 1636`, `fail 0`, `skipped 0`, `todo 0`, duration `37428.011833 ms` |
-| Tests (Asia/Shanghai) | `TZ=Asia/Shanghai npm test` | `tests 1636`, `pass 1636`, `fail 0`, `skipped 0`, `todo 0`, duration `37431.981875 ms` |
+| Tests (UTC) | `TZ=UTC npm test` | `tests 1636`, `pass 1636`, `fail 0`, `skipped 0`, `todo 0`, duration `37627.392875 ms` |
+| Tests (Asia/Shanghai) | `TZ=Asia/Shanghai npm test` | `tests 1636`, `pass 1636`, `fail 0`, `skipped 0`, `todo 0`, duration `37522.19025 ms` |
 | Docs onboarding guard | `npm run check:docs-onboarding` | `docs-onboarding-guard: OK` |
 | Leak guard | `npm run check:leaks` | `check:leaks passed: 279 files scanned, 279 tracked, 0 findings` |
 | Package tarball | `npm pack --dry-run --json` | `name: agent-lark-ui`, `version: 0.9.2`, `fileCount: 115`, `specsFiles: []` |
 | Contract verifier | Portable `loopx-flow` contract verifier (`contract-spec verify --contract specs/features/wave3-5-card-fidelity-and-store-readback/04-contract.md --json` from the installed `loopx-flow` package) | `ok: true`, `goal_id: ""`, `zero_story: true`, `allowed_write_scopes_declared: true`, `allowed_write_scope_count: 78`, `errors: []` |
 | `loopx-flow` availability | installed `loopx-flow` package CLI (`loopx-flow --help`) | `loopx-flow v1.2.4` help rendered (usage and commands listed) |
-| Branch / base | `git rev-parse HEAD`; `git branch --show-current` | pre-commit HEAD `f88ff8f6e9eeb9f8a796f748fd5d47784c4fbb97`; `JustinIanAI/wave3-5-phase0-contract` |
+| Branch / base | `git rev-parse HEAD`; `git branch --show-current` | pre-commit HEAD `e16c6fe344a2f7a66050658eb75cdf973ebadb37`; `JustinIanAI/wave3-5-phase0-contract` |
 | Restricted vocabulary / host-path scan | case-insensitive grep over the six capsule files for restricted vocabulary, personal identifiers, host service names, and host-local tool paths | 0 matches |
 
 ## 4. Evidence integrity notes
@@ -96,8 +96,10 @@ edits; outputs are actual.
   text was frozen; no edits to `04-contract.md` occur after this hash is
   recorded.
 - This evidence ledger was updated after the Round 2 fixed addition of Item 6
-  (`UX-008`); it changes no source, test, configuration, or contract text after
-  freeze.
+  (`UX-008`) and the Round 3 regression-scope correction (unreachable `A > 1`
+  forced-over-cap fixture removed; reachable `A = 1` over-cap and `A > 1`
+  tight-budget fixtures locked); it changes no source, test, configuration, or
+  contract text after freeze.
 - The owner-approved addition of Item 6 invalidated the prior Gate 1 card;
   fresh Gate 1 review/approval is required before implementation.
 - Phase 0 creates no implementation code, so there is no runtime behavior to
@@ -177,8 +179,10 @@ version file is changed in Phase 0 (`0.9.2` unchanged; suite still 1636 tests).
   floor/cap is selected by **total table column count `N`** (`1:[100,100]`,
   `2:[20,80]`, `3:[16,58]`, `4:[14,55]`, `5:[12,52]`, `N>5:[1,100]`);
   effective bounds `floorEff = min(F_N, B/A)`, `capEff = max(C_N, B/A)` close
-  tight (`B < F_N*A`) and forced over-cap (`B > C_N*A`) mixed explicit/auto
-  cases via equal `B/A` splits with `floor/ceil` index tie; nominal cases use
+  tight (`B < F_N*A`, reachable for `A > 1`) and forced over-cap
+  (`B > C_N*A`, reachable only at `A = 1` because `C_N >= 52` and for `A >= 2`,
+  `C_N*A >= 52A > max(A, 100) >= B`) mixed explicit/auto cases via equal `B/A`
+  splits with `floor/ceil` index tie; nominal cases use
   bounded water-filling `Σ clamp(λ*weight_i, floorEff, capEff) = B` and
   deterministic largest-remainder integer rounding (remainder desc, lower
   column index asc) so auto integers are `1..100`, strictly sum to `B`, and
@@ -188,8 +192,11 @@ version file is changed in Phase 0 (`0.9.2` unchanged; suite still 1636 tests).
   5-column review matrix `28:2:2:2:4` (col0 `<=52%` within `44%..52%` around
   expected `44–48%`, cols1–4 `>=12%`, strict sum `100%`; deterministic
   `['50%','12%','12%','12%','14%']`); mixed explicit `%` + auto; tight
-  `autoBudget` (`55%` + four auto → auto budget `45`, split `12/11/11/11`);
-  forced over-cap (`4 × 1%` + auto → auto `96%`, plus `A>1` split); 1/2/4-column
+  `autoBudget` for `A > 1` (`55%` + four auto → auto budget `45`, split
+  `12/11/11/11`; and 3-column `80%` + two auto → `B = 20 < 16*2 = 32`,
+  `['80%','10%','10%']`, auto sum `20`); forced over-cap at its only reachable
+  size `A = 1` (`4 × 1%` + auto → auto `96%`; no `A > 1` over-cap fixture is
+  required because it is mathematically unreachable); 1/2/4-column
   tables; empty/zero-width columns; 4-column `nativeSpec` existing expectation
   updates `['37%','25%','19%','19%']` → `['33%','25%','21%','21%']`, while
   equal/mixed/`120px`/all-explicit/overflow assertions and explicit-width
@@ -198,6 +205,22 @@ version file is changed in Phase 0 (`0.9.2` unchanged; suite still 1636 tests).
   presentation change: legacy block structure/copy/validation/warnings/links
   and explicit widths stay byte-identical, while auto native-table percentages
   (including legacy review matrices) follow the new algorithm.
+
+### Round 3 review fix (`P2=1`)
+
+The Round 3 review verified all UX-008 arithmetic (`25:6:100` →
+`33/16/51`, `28:2:2:2:4` → `50/12/12/12/14`, 78 scopes, zero contradictions)
+with `P0=0 / P1=0 / P2=1`. The sole P2 finding was that the mandated
+forced-over-cap `A > 1` regression was mathematically unreachable because
+`C_N >= 52` implies `C_N*A >= 52A > max(A, 100) >= B` for `A >= 2`. The
+capsule now removes that unreachable requirement across `00-context.md`,
+`01-decisions.md`, `02-design.md`, `03-tasks.md`, `04-contract.md`, and this
+ledger: reachable forced over-cap is tested at `A = 1` (`4 × 1%` + one auto →
+auto `96%`), and `A > 1` closure is tested by reachable tight-budget fixtures
+including 3-column explicit `80%` + two auto (`B = 20 < 16*2 = 32` →
+`['80%','10%','10%']`, auto sum `20`). No source, test, configuration, or
+version file changed; the `04-contract.md` hash above is recomputed and
+re-pinned after the edit.
 
 ## 7. Post-edit confirmation
 

@@ -607,14 +607,18 @@ and cell measurement stay valid and are not changed by UX-008.
     auto column gets fractional share `B/A` (equal split; no deadlock since
     `B ≥ A` so `B/A ≥ 1`). Integer rounding yields `floor(B/A)` or
     `ceil(B/A)`.
-  - Forced over cap (`B > C_N*A`, possible in mixed explicit/auto tables
-    where few auto columns remain under a large `N`-based cap):
-    `capEff = B/A > C_N`, and every auto column gets fractional share `B/A`
-    (equal split; integer rounding gives `floor`/`ceil`). This is the unique
-    allocation summing to `B` under the raised effective cap.
+  - Forced over cap (`B > C_N*A`): under the frozen bounds this branch is
+    reachable only at `A = 1` (because `C_N >= 52`, and for `A >= 2`,
+    `C_N*A >= 52A > max(A, 100) >= B`); e.g. `N=5`, four explicit `1%`
+    columns plus one auto column gives `B=96 > 52`. `capEff = B/A > C_N`, and
+    every auto column gets fractional share `B/A` (equal split; integer
+    rounding gives `floor`/`ceil`). This is the unique allocation summing to
+    `B` under the raised effective cap.
   - In both forced branches, the first `B mod A` auto columns in input order
     receive `ceil(B/A)` and the rest receive `floor(B/A)` via the deterministic
-    remainder tie rule. No `0%`, negative, or deadlock is possible.
+    remainder tie rule. No `0%`, negative, or deadlock is possible; `A > 1`
+    forced closure is exercised by the reachable tight-budget branch, not by
+    the unreachable `A > 1` over-cap case.
 - **Bounded water-filling and integer rounding.** In the nominal feasible
   range (endpoints `B = F_N*A` or `B = C_N*A` fix all auto shares at that
   bound), compute the unique fractional allocation
@@ -643,11 +647,14 @@ and cell measurement stay valid and are not changed by UX-008.
   `44%–48%` band, columns 1–4 each `>= 12%`, strict sum `100%`; exact fixture
   `['50%','12%','12%','12%','14%']`), mixed explicit `%` + auto, tight
   `autoBudget` (`55%` explicit + 4 auto in a 5-column table → auto budget
-  `45` split `12/11/11/11` by index tie, sum `45`), forced over-cap mixed
-  explicit (`4 × 1%` explicit + 1 auto in a 5-column table → auto `96%`),
-  1/2/4-column tables, empty/zero-width columns, explicit-only/overflow
-  preservation, and repeated-call determinism. No other test file asserts
-  exact auto table percentages.
+  `45` split `12/11/11/11` by index tie, sum `45`; and `A=2` tight case:
+  3-column table with 1 explicit `80%` + 2 auto → `B=20 < 16*2=32`,
+  `['80%','10%','10%']`, strict auto sum `20`), reachable forced over-cap
+  only at `A = 1` (`4 × 1%` explicit + 1 auto in a 5-column table → auto
+  `96%`; `A > 1` over-cap is mathematically unreachable under the frozen
+  bounds), 1/2/4-column tables, empty/zero-width columns,
+  explicit-only/overflow preservation, and repeated-call determinism. No
+  other test file asserts exact auto table percentages.
 - **Documentation and compatibility.** T8 updates column-width wording in
   `docs/protocol.md`, `README.md`, `docs/QUICKSTART.md`,
   `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`, and

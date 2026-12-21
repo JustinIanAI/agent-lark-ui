@@ -276,7 +276,9 @@ write scope. Record actual outputs in the implementation PR description.
    `3:[16,58]`, `4:[14,55]`, `5:[12,52]`, `N>5:[1,100]`); set
    `floorEff = min(F_N, B/A)`, `capEff = max(C_N, B/A)`; handle tight
    `B < F_N*A` and forced over-cap `B > C_N*A` by equal fractional split
-   `B/A`; otherwise solve bounded water-filling
+   `B/A` (over-cap is reachable only at `A = 1` under the frozen bounds;
+   for `A >= 2`, `C_N*A >= 52A > max(A,100) >= B`); otherwise solve
+   bounded water-filling
    `share_i = clamp(λ*weight_i, floorEff, capEff)` with `Σ share_i = B`
    (deterministic 100-iteration bisection over `λ ∈ [0,100]` plus residual to
    lowest-index interior share, or exact equivalent); convert with largest
@@ -298,12 +300,16 @@ write scope. Record actual outputs in the implementation PR description.
    `<=52%`, regression band `44%..52%` around expected `44–48%`, columns
    1–4 each `>=12%`, strict sum `100%`; deterministic
    `['50%','12%','12%','12%','14%']`); mixed explicit `%` + auto; tight
-   `autoBudget` (`55%` + 4 auto in `N=5` → auto `45` split
-   `12/11/11/11` by index tie, sum `45`); forced over-cap (`4 × 1%` + 1 auto
-   in `N=5` → auto `96%`; plus `A>1` over-cap split check); 1/2/4-column
-   tables (including `100%`, `[80,20]`, 4-column `14..55` sum `100`);
-   empty/zero-width column (`weight=1`, `>=1%`, no `0%`/negative/`NaN`);
-   `N>5` `[1,100]` fallback; repeated-call determinism.
+   `autoBudget` for `A > 1` (`55%` + 4 auto in `N=5` → auto `45` split
+   `12/11/11/11` by index tie, sum `45`; and 3-column table with 1 explicit
+   `80%` + 2 auto → `B=20 < 16*2=32`, `['80%','10%','10%']`, strict auto sum
+   `20%`); forced over-cap at its only reachable size `A = 1` (`4 × 1%` + 1
+   auto in `N=5` → auto `96%`; do not require `A > 1` over-cap, which is
+   mathematically unreachable because `C_N*A >= 52A > max(A,100) >= B` for
+   `A >= 2`); 1/2/4-column tables (including `100%`, `[80,20]`, 4-column
+   `14..55` sum `100`); empty/zero-width column (`weight=1`, `>=1%`, no
+   `0%`/negative/`NaN`); `N>5` `[1,100]` fallback; repeated-call
+   determinism.
 5. Record coordinate note with T1 matrix tests and T8 docs; no other test
    file asserts exact auto percentages.
 

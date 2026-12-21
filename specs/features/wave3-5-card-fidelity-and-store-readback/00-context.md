@@ -191,15 +191,19 @@ baseline:
    over mixed explicit/auto budgets via
    `floorEff = min(F_N, B / A)` and `capEff = max(C_N, B / A)` where `A` is
    the auto count and `B = max(A, 100 - min(99, explicitPercentSum))`; tight
-   (`B < F_N*A`) and forced-over-cap (`B > C_N*A`) cases split `B/A` equally
-   so the algorithm never deadlocks, never emits `0%`/negative widths, and
-   preserves `1..100` integer percentages. Bounded water-filling shares
-   solve `Σ clamp(λ*weight_i, floorEff, capEff) = B`, then deterministic
+   (`B < F_N*A`, reachable for `A > 1`) and forced-over-cap (`B > C_N*A`,
+   reachable only at `A = 1` under the frozen bounds because for `A >= 2`,
+   `C_N*A >= 52A > max(A,100) >= B`) cases split `B/A` equally so the
+   algorithm never deadlocks, never emits `0%`/negative widths, and preserves
+   `1..100` integer percentages. Bounded water-filling shares solve
+   `Σ clamp(λ*weight_i, floorEff, capEff) = B`, then deterministic
    largest-remainder integer rounding (remainder descending, lower column
    index ascending) makes final auto percentages sum strictly to `B`.
    Regression tests locked in `test/table-card.test.mjs` cover the 3-column
    `25:6:100` check table, the 5-column `28:2:2:2:4` review matrix, mixed
-   explicit+auto, tight/over-cap budgets, 1/2/4-column tables, and
+   explicit+auto, tight `A > 1` budgets (including 3-column explicit `80%` +
+   2 auto with `B=20 < 16*2=32` → `['80%','10%','10%']`), reachable `A=1`
+   over-cap (`4×1% + 1 auto` → `96%`), 1/2/4-column tables, and
    empty/zero-width columns.
 
 ## 4. Locked constraints

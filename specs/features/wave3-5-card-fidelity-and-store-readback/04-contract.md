@@ -389,7 +389,12 @@ exports, `FEISHU_CARD_V2_PROFILE` limits, and all other modules stay unchanged.
   - Tight `B < F_N*A`: effective floor lowers to `floorEff = B/A < F_N`;
     every auto column receives fractional share `B/A` (equal split; `B/A >= 1`).
   - Forced over-cap `B > C_N*A`: effective cap lifts to `capEff = B/A > C_N`;
-    every auto column receives fractional share `B/A` (equal split).
+    every auto column receives fractional share `B/A` (equal split). Under
+    the frozen bounds this branch is reachable only at `A = 1` (e.g. `N=5`,
+    four explicit `1%` + one auto → `B=96 > 52`); for `A >= 2`,
+    `C_N*A >= 52A > max(A, 100) >= B`, so `B > C_N*A` is mathematically
+    unreachable and `A > 1` mixed-budget closure is covered by the tight
+    branch.
   - In forced branches, `ceil(B/A)` is assigned to the first `B mod A` auto
     columns in input order and `floor(B/A)` to the rest, so the sum is
     strictly `B`, every value is `1..100`, and neither deadlock nor
@@ -432,12 +437,18 @@ algorithm:
   3. Mixed explicit `%` + auto columns: explicit widths verbatim; auto
      percentages sum to `B = Math.max(A, 100 - min(99, E))` in every case,
      including explicit budget consumption.
-  4. Tight `autoBudget`: `N=5`, explicit `55%` + four auto →
+  4. Tight `autoBudget` for `A > 1`: `N=5`, explicit `55%` + four auto →
      `['55%','12%','11%','11%','11%']` (auto budget `45 < 12*4`, each auto
-     `>= 1%`, strict sum `45`).
-  5. Forced over-cap mixed budget: `N=5`, four explicit `1%` + one auto →
-     `['1%','1%','1%','1%','96%']` (auto sum `96`); plus an `A > 1`
-     over-cap case verifying `floor/ceil(B/A)` index-tie strict sum.
+     `>= 1%`, strict sum `45`); and reachable `A=2` 3-column case with one
+     explicit `80%` + two auto → `B=20 < 16*2=32`, equal effective-floor
+     scaling `80/10/10`, `['80%','10%','10%']`, each auto `>= 1%`, strict
+     auto sum `20%`.
+  5. Forced over-cap mixed budget at its only reachable size `A = 1`:
+     `N=5`, four explicit `1%` + one auto →
+     `['1%','1%','1%','1%','96%']` (auto sum `96`). Do not require an
+     `A > 1` over-cap fixture: `B > C_N*A` is mathematically unreachable for
+     `A >= 2` because `C_N*A >= 52A > max(A, 100) >= B`; `A > 1` closure is
+     covered by the tight case in item 4.
   6. 1-column auto (`['100%']`), 2-column extreme (`['80%','20%']`),
      4-column auto (`14%..55%`, sum `100%`), explicit-only tables, and
      `N > 5` custom-profile `[1,100]` fallback.
@@ -475,8 +486,8 @@ algorithm:
 | AC-16 | `REQ-W35-016` | Live happy path performs send → persist → fresh-handle readback verifying existence, `pending`, `message_id`, `chat_id`, `record.request_id` and `record.request?.request_id` equal to outgoing request id, then superseded patches/audit/success; each readback failure mode maps to its documented `reason` including `request_id_mismatch`; feed-dedup precedes Store preflight in call ordering tests. | `test/store-resolution-readback.test.mjs`, `test/decision-send.test.mjs` |
 | AC-17 | `REQ-W35-017` | Persist throw and each readback failure return `ok:false`, `persisted:false`, `delivery:'orphan'`, correct error code, orphan patch attempted with `orphan_card_patched`/`orphan_patch_error`, still `ok:false` when patch succeeds; no superseded patch or `decision_sent` audit; CLI exit 1 + JSON/stderr rules; MCP `ok:false` fields; feed/dry-run no store/readback; post-readback superseded patch error non-fatal. | `test/store-resolution-readback.test.mjs`, `test/decision-send.test.mjs`, `test/mcp-server.test.mjs`, `test/channels.test.mjs` |
 | AC-18 | `REQ-W35-018` | Docs/skill/snapshots sync (including UX-008 column-width wording) and guards green; gates pass in both timezones; contract verifier `ok:true`; diff against base touches only allowed files; version `0.9.2`, 14 MCP tools, no new dependencies, `specs/` absent from package tarball. | `test/skill-drift.test.mjs`, §6 commands |
-| AC-19 | `REQ-W35-019` | `resolveColumnWidths` preserves explicit widths verbatim; applies damped auto weights `min(max(1,maxVisualWidth),48)^0.65` with empty/zero-width → weight `1`; selects floor/cap by total `N` (`1:[100,100]`, `2:[20,80]`, `3:[16,58]`, `4:[14,55]`, `5:[12,52]`, `N>5:[1,100]`); computes `B=max(A,100-min(99,E))`; closes mixed budgets via effective bounds (`B<F_N*A` and `B>C_N*A` equal-split without deadlock/`0%`/negative); water-fills nominally and largest-remainder rounds deterministically so auto integers are `1..100`, strictly sum to `B`, respect nominal bounds when feasible, and repeated/timezone outputs are identical; layout/profile/validation/exports unchanged. | `test/table-card.test.mjs` |
-| AC-20 | `REQ-W35-020` | `test/table-card.test.mjs` updates four-column `nativeSpec` to `['33%','25%','21%','21%']`, keeps equal/mixed/`120px`/explicit/overflow expectations, and locks: `25:6:100` all `16%..58%` strict sum `100%` (`['33%','16%','51%']`); `28:2:2:2:4` col0 `<=52%` within `44%..52%`, columns 1–4 `>=12%`, strict sum `100%` (`['50%','12%','12%','12%','14%']`); mixed explicit+auto; tight `autoBudget` `55%+4 auto` → auto sum `45`; forced over-cap `4×1%+auto` → `96%` (plus `A>1` split); 1/2/4-column tables; empty/zero-width column; `N>5` fallback; explicit forwarding unchanged; no other test file needed for UX-008. | `test/table-card.test.mjs`, `npm test` |
+| AC-19 | `REQ-W35-019` | `resolveColumnWidths` preserves explicit widths verbatim; applies damped auto weights `min(max(1,maxVisualWidth),48)^0.65` with empty/zero-width → weight `1`; selects floor/cap by total `N` (`1:[100,100]`, `2:[20,80]`, `3:[16,58]`, `4:[14,55]`, `5:[12,52]`, `N>5:[1,100]`); computes `B=max(A,100-min(99,E))`; closes mixed budgets via effective bounds (`B<F_N*A` tight equal-split reachable for `A>=2`; `B>C_N*A` over-cap equal-split reachable only at `A=1` because `C_N*A >= 52A > max(A,100) >= B` for `A>=2`; no deadlock/`0%`/negative); water-fills nominally and largest-remainder rounds deterministically so auto integers are `1..100`, strictly sum to `B`, respect nominal bounds when feasible, and repeated/timezone outputs are identical; layout/profile/validation/exports unchanged. | `test/table-card.test.mjs` |
+| AC-20 | `REQ-W35-020` | `test/table-card.test.mjs` updates four-column `nativeSpec` to `['33%','25%','21%','21%']`, keeps equal/mixed/`120px`/explicit/overflow expectations, and locks: `25:6:100` all `16%..58%` strict sum `100%` (`['33%','16%','51%']`); `28:2:2:2:4` col0 `<=52%` within `44%..52%`, columns 1–4 `>=12%`, strict sum `100%` (`['50%','12%','12%','12%','14%']`); mixed explicit+auto; tight `A>1` `55%+4 auto` → auto sum `45` plus 3-column `80% + 2 auto` → `['80%','10%','10%']` strict sum `20%`; reachable forced over-cap at `A=1` only (`4×1%+auto` → `96%`, no unreachable `A>1` over-cap fixture); 1/2/4-column tables; empty/zero-width column; `N>5` fallback; explicit forwarding unchanged; no other test file needed for UX-008. | `test/table-card.test.mjs`, `npm test` |
 
 ## 6. Verification Plan
 

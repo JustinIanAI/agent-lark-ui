@@ -191,6 +191,7 @@ test('P1-3: kv_cards path rejects javascript: and emits warning', () => {
       ],
       page_size: 5,
       row_height: 'low',
+      mode: 'kv_cards',
     },
     {
       profile: FEISHU_CARD_V2_PROFILE,
@@ -233,11 +234,10 @@ test('P1-3: rejected link label is escaped (no raw markdown/HTML)', () => {
 
 test('P1-7: table-card.mjs reads profile limits not hardcoded constants', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'table-card.mjs'), 'utf8');
-  // resolveNormalizedMode must read from profile, not NATIVE_TABLE_MAX_COLUMNS
   const resolveMatch = src.match(
-    /function resolveNormalizedMode\(spec,?\s*profile\s*\)?\s*\{([\s\S]*?)\n\}/,
+    /function resolveNormalizedMode\(spec,?\s*profile,?\s*options\s*=\s*\{\}\)\s*\{([\s\S]*?)\n\}/,
   );
-  assert.ok(resolveMatch, 'resolveNormalizedMode must accept profile param');
+  assert.ok(resolveMatch, 'resolveNormalizedMode must accept spec, profile and options');
   const body = resolveMatch[1];
   assert.equal(
     body.includes('NATIVE_TABLE_MAX_COLUMNS'),
@@ -250,12 +250,16 @@ test('P1-7: table-card.mjs reads profile limits not hardcoded constants', () => 
     'resolveNormalizedMode must not use hardcoded NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH',
   );
   assert.ok(
-    body.includes('profile.native_table_max_columns'),
-    'must read profile.native_table_max_columns',
+    body.includes('resolveTableProfile'),
+    'must resolve the lower-layer table capability profile',
   );
   assert.ok(
-    body.includes('tableCellExceedsProfile'),
-    'must delegate cell threshold checks to the shared tableCellExceedsProfile predicate',
+    body.includes('native_table_supported'),
+    'must honor profile.table.native_table_supported',
+  );
+  assert.ok(
+    src.includes('hard_limits'),
+    'must read hard limits from the capability profile',
   );
   assert.equal(
     body.includes('120'),

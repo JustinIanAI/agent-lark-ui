@@ -287,12 +287,12 @@ test('contract-change compiles request, blocks, card and preserves optional fiel
   assert.equal(compiled.request.tables.length, 1);
   assert.equal(compiled.request.tables[0].title, 'Files');
   assert.deepEqual(compiled.request.tables[0].columns, [
-    { name: 'path', display_name: 'Path', data_type: 'text' },
+    { name: 'path', display_name: 'Path', data_type: 'lark_md' },
   ]);
   assert.deepEqual(compiled.request.tables[0].rows, [{ path: 'src/a.mjs' }]);
-  assert.equal(compiled.request.tables[0].page_size, 5);
+  assert.equal(compiled.request.tables[0].page_size, 10);
   assert.equal(compiled.request.tables[0].row_height, 'auto');
-  assert.equal(compiled.request.tables[0].row_max_height, '120px');
+  assert.equal('row_max_height' in compiled.request.tables[0], false);
   assert.equal(compiled.request.tables[0].mode, 'auto');
   assert.equal(validateDecisionRequest(compiled.request).ok, true);
   assert.equal(validateBlocks(compiled.blocks).ok, true);

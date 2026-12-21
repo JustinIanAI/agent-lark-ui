@@ -654,8 +654,10 @@ function baseCard({ request, titlePrefix, template, extraElements, notice }) {
     }
   }
   if (Array.isArray(request.tables)) {
-    for (const table of request.tables) {
-      elements.push(...renderTableElements(table));
+    for (let index = 0; index < request.tables.length; index += 1) {
+      elements.push(
+        ...renderTableElements(request.tables[index], { table_index: index }),
+      );
     }
   }
   if (typeof notice === 'string' && notice.trim() !== '') {

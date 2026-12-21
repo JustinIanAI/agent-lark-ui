@@ -95,6 +95,7 @@ const LONG_TABLE = {
 
 const WIDE_TABLE = {
   title: '多区域容量矩阵',
+  mode: 'wide_fallback',
   columns: [
     { name: 'region', display_name: '区域' },
     { name: 'a', display_name: 'A' },

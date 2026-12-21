@@ -994,8 +994,14 @@ function renderBlock(block, depth, options = {}) {
     case 'summary':
       return [{ tag: 'markdown', content: block.markdown }];
 
-    case 'table':
-      return renderTableElements(block.table, { profile, warnings: warnings ?? undefined });
+    case 'table': {
+      const tableIndex = options.tableCounter ? options.tableCounter.count++ : 0;
+      return renderTableElements(block.table, {
+        profile,
+        warnings: warnings ?? undefined,
+        table_index: tableIndex,
+      });
+    }
 
     case 'callout': {
       const tone = block.tone ?? 'info';
@@ -1163,11 +1169,21 @@ function renderBlock(block, depth, options = {}) {
     }
 
     case 'review_bug_matrix': {
-      return renderReviewBugMatrix(block, profile, warnings);
+      return renderReviewBugMatrix(
+        block,
+        profile,
+        warnings,
+        options.tableCounter ?? null,
+      );
     }
 
     case 'review_round_matrix': {
-      return renderReviewRoundMatrix(block, profile, warnings);
+      return renderReviewRoundMatrix(
+        block,
+        profile,
+        warnings,
+        options.tableCounter ?? null,
+      );
     }
 
     default:
@@ -1192,7 +1208,12 @@ function escapeRejectedLabel(text) {
     .replace(/>/g, '&gt;');
 }
 
-function renderReviewBugMatrix(block, profile = FEISHU_CARD_V2_PROFILE, warnings = null) {
+function renderReviewBugMatrix(
+  block,
+  profile = FEISHU_CARD_V2_PROFILE,
+  warnings = null,
+  tableCounter = null,
+) {
   const categories = block.categories ?? [];
   const totalColumn = {
     name: 'total',
@@ -1228,7 +1249,12 @@ function renderReviewBugMatrix(block, profile = FEISHU_CARD_V2_PROFILE, warnings
     page_size: 5,
     row_height: 'low',
   };
-  const elements = renderTableElements(tableSpec, { profile, warnings: warnings ?? undefined });
+  const tableIndex = tableCounter ? tableCounter.count++ : 0;
+  const elements = renderTableElements(tableSpec, {
+    profile,
+    warnings: warnings ?? undefined,
+    table_index: tableIndex,
+  });
   if (block.review_links !== undefined && Array.isArray(block.review_links)) {
     // P2-5: never silently drop a link label — unsafe URLs render label-only
     // and push a structured warning instead of vanishing. R2 P2-4: rejected
@@ -1270,6 +1296,7 @@ export function renderReviewRoundMatrix(
   block,
   profile = FEISHU_CARD_V2_PROFILE,
   warnings = null,
+  tableCounter = null,
 ) {
   const aggregation = aggregateReviewRounds(block.rounds ?? []);
   const activeProfile =
@@ -1294,13 +1321,15 @@ export function renderReviewRoundMatrix(
       message:
         'Review round matrix cells exceed the active capability profile limits; rendered with the resolved fallback layout.',
       suggestion:
-        'Increase native_table_max_cell_visual_width or native_table_max_cell_lines in the capability profile to keep the native table.',
+        'Enable native tables or raise table.hard_limits in the capability profile to keep the native table.',
     });
   }
+  const tableIndex = tableCounter ? tableCounter.count++ : 0;
   elements.push(
     ...renderTableElements(tableSpec, {
       profile: activeProfile,
       warnings: warnings ?? undefined,
+      table_index: tableIndex,
     }),
   );
   const lines = [];
@@ -1371,7 +1400,11 @@ export function renderBlocksToElements(blocks, options = {}) {
   const result = validateBlocks(blocks);
   if (!result.ok) throw new BlocksValidationError(result.errors);
   const warnings = Array.isArray(options?.warnings) ? options.warnings : [];
-  return renderBlocks(blocks, 0, { profile: options?.profile, warnings });
+  return renderBlocks(blocks, 0, {
+    profile: options?.profile,
+    warnings,
+    tableCounter: { count: 0 },
+  });
 }
 
 /**
@@ -1558,7 +1591,11 @@ export function renderBlocksToElementsGuarded(blocks, options = {}) {
   const preFolded = Array.isArray(folded) && folded.length > 0 ? folded : null;
 
   // Render blocks into elements
-  const elements = renderBlocks(blocks, 0, { profile, warnings });
+  const elements = renderBlocks(blocks, 0, {
+    profile,
+    warnings,
+    tableCounter: { count: 0 },
+  });
 
   // Build card wrapper (budget guard measures the real card shape). R3 P1-3:
   // when the caller supplies the real header/config (external-template does),
@@ -1940,7 +1977,7 @@ export const BLOCKS_SCHEMA = deepFreeze({
               name: { type: 'string', minLength: 1, maxLength: 64 },
               display_name: { type: 'string', minLength: 1, maxLength: 200 },
               data_type: {
-                enum: ['text', 'number', 'markdown', 'options'],
+                enum: ['text', 'lark_md', 'number', 'markdown', 'options'],
               },
               width: { type: 'string', minLength: 1, maxLength: 32 },
               horizontal_align: { enum: ['left', 'center', 'right'] },
@@ -1955,7 +1992,7 @@ export const BLOCKS_SCHEMA = deepFreeze({
               'Row keys must match columns[].name; cell values follow the column data_type.',
           },
         },
-        page_size: { type: 'integer', minimum: 1, maximum: 10, default: 5 },
+        page_size: { type: 'integer', minimum: 1, maximum: 10, default: 10 },
         row_height: {
           enum: ['low', 'medium', 'high', 'auto'],
           default: 'auto',
@@ -1963,8 +2000,8 @@ export const BLOCKS_SCHEMA = deepFreeze({
         row_max_height: {
           type: 'string',
           pattern: '^[1-9]\\d{0,2}px$',
-          default: '120px',
         },
+        freeze_first_column: { type: 'boolean' },
         mode: {
           enum: ['auto', 'native_table', 'kv_cards', 'wide_fallback'],
           default: 'auto',

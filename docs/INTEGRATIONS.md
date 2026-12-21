@@ -207,14 +207,17 @@ first flagged option as the primary highlight without reordering; the MCP
 configured `hitlStorePath` > `AGENT_HITL_STORE` > `FEISHU_HITL_STORE` >
 `<packageRoot>/.runtime/hitl-requests.json`, and live sends verify persisted
 state via readback (failing closed with orphan-card locking). Card output uses
-`{ width_mode: "fill", update_multi: true }`, native table `row_height:
-"auto"` / `row_max_height: "120px"` with shared 120-visual-width / 4-line
-`tableCellExceedsProfile` thresholds and `UX-008` automatically damped
-weights `min(max(1, maxVisualWidth), 48) ^ 0.65`, total-N floor/cap bounds
-(`1:100/100, 2:20/80, 3:16/58, 4:14/55, 5:12/52, N>5:1/100`), mixed
-explicit/auto closure (`B = max(A, 100 - min(99, E))`) and strict
-largest-remainder integer sum with explicit widths verbatim, weighted
-`metric_row` columns, and `img` `scale_type: "fit_horizontal"`. All surfaces run the unified L4 pipeline
+`{ width_mode: "fill", update_multi: true }` and UX-009 tables driven by
+`ImCapabilityProfile.table`: native by default, `px_scroll` widths within
+`100px..260px` (or `percent_fit`'s `UX-008` damped weights
+`min(max(1, maxVisualWidth), 48) ^ 0.65` and largest-remainder percentages,
+or `auto` leaving widths to the client), explicit widths verbatim,
+`freeze_first_column` auto at 3+ columns with explicit override, pagination
+default/max 10, `row_height: "auto"` without a default `row_max_height`,
+`header_lines: 2`, `lark_md` cells (plain-text profiles emit `text` and strip
+bare backticks), and `kv_cards` only for explicit mode, unsupported profiles,
+or hard limits (> 50 columns, > 100 rows, > 5 tables per card, code fences),
+weighted `metric_row` columns, and `img` `scale_type: "fit_horizontal"`. All surfaces run the unified L4 pipeline
 whose sanitized warnings propagate and whose stage failures degrade to a valid
 Card 2.0 fallback element (`L4_PIPELINE_FALLBACK`); long card replies fold
 fenced code/appendix sections over 2048 UTF-8 bytes

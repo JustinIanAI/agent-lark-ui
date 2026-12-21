@@ -55,14 +55,24 @@ test('MALFORMED_TABLE pads short rows and merges surplus cells', () => {
 });
 
 test('WIDE_TABLE_DEGRADED keeps wide tables as Markdown and warns', () => {
-  const header = Array.from({ length: 7 }, (_, i) => `c${i}`).join(' | ');
-  const row = Array.from({ length: 7 }, (_, i) => String(i)).join(' | ');
+  const cols = 51;
+  const header = Array.from({ length: cols }, (_, i) => `c${i}`).join(' | ');
+  const row = Array.from({ length: cols }, (_, i) => String(i)).join(' | ');
   const { warnings } = normalizeMarkdownForCard(
-    `| ${header} |\n| ${Array.from({ length: 7 }, () => '-').join(' | ')} |\n| ${row} |`,
+    `| ${header} |\n| ${Array.from({ length: cols }, () => '-').join(' | ')} |\n| ${row} |`,
     { profile: FEISHU_CARD_V2_PROFILE },
   );
   assert.deepEqual(codes(warnings), ['WIDE_TABLE_DEGRADED']);
   assert.equal(warnings[0].count, 1);
+
+  // 7 columns stay well within the UX-009 profile hard limit (50) and do not warn.
+  const narrowHeader = Array.from({ length: 7 }, (_, i) => `c${i}`).join(' | ');
+  const narrowRow = Array.from({ length: 7 }, (_, i) => String(i)).join(' | ');
+  const narrow = normalizeMarkdownForCard(
+    `| ${narrowHeader} |\n| ${Array.from({ length: 7 }, () => '-').join(' | ')} |\n| ${narrowRow} |`,
+    { profile: FEISHU_CARD_V2_PROFILE },
+  );
+  assert.deepEqual(codes(narrow.warnings), []);
 });
 
 test('EXTERNAL_IMAGE_UNSUPPORTED drops any <img> tag regardless of scheme', () => {
@@ -167,9 +177,10 @@ test('empty input yields empty text and zero warnings', () => {
 // ── Codex Round 1 regression tests (moved from the frozen-scope test file) ──
 
 test('P2-2: interleaved WIDE/MALFORMED counts are attributed correctly', () => {
+  const header = Array.from({ length: 51 }, (_, i) => `c${i}`).join(' | ');
   const text =
-    '| a | b | c | d | e | f |\n| --- |\n| x |\n\n' +
-    '| a | b | c | d | e | f |\n| --- |\n| x |\n';
+    `| ${header} |\n| --- |\n| x |\n\n` +
+    `| ${header} |\n| --- |\n| x |\n`;
   const { warnings } = normalizeMarkdownForCard(text, {
     profile: FEISHU_CARD_V2_PROFILE,
   });

@@ -557,6 +557,8 @@ const PROTOCOL_TABLE_FIELDS = Object.freeze({
   title: 'scalar',
   page_size: 'scalar',
   row_height: 'scalar',
+  row_max_height: 'scalar',
+  freeze_first_column: 'scalar',
   mode: 'scalar',
   wide_image: 'wideImage',
   columns: 'columnsArray',

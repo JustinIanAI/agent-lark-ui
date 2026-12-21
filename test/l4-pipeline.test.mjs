@@ -232,7 +232,7 @@ test('S2-T3: renderL4Blocks catches render and budget stage errors', () => {
     },
   };
   const renderResult = renderL4Blocks([tableBlock], {
-    profile: throwingProfile(FEISHU_CARD_V2_PROFILE, 'native_table_max_cell_visual_width', 'render exploded'),
+    profile: throwingProfile(FEISHU_CARD_V2_PROFILE, 'table', 'render exploded'),
   });
   assert.deepEqual(renderResult.elements, [{ tag: 'markdown', content: FALLBACK_TEXT }]);
   assert.deepEqual(renderResult.warnings, [

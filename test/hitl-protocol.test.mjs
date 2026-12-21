@@ -466,9 +466,9 @@ test('DecisionRequest tables default to [] and normalize up to three TableSpecs'
     }),
   );
   assert.equal(request.tables.length, 3);
-  assert.equal(request.tables[0].page_size, 5);
+  assert.equal(request.tables[0].page_size, 10);
   assert.equal(request.tables[0].row_height, 'auto');
-  assert.equal(request.tables[0].row_max_height, '120px');
+  assert.equal('row_max_height' in request.tables[0], false);
   assert.equal(request.tables[0].mode, 'auto');
   assert.deepEqual(request.tables[0].rows[0].status, [
     { text: '正常', color: 'green' },

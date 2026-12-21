@@ -61,27 +61,34 @@ already ships in `v0.9.2`.
   `L4_PIPELINE_FALLBACK` warning (`stage` `validate|compose|render|budget`)
   and never throw out of compile/render. Warnings propagate through compile
   results using the frozen warning-key whitelist.
-- **`UX-007` / `UX-008` card defaults**: Card 2.0 config is
+- **`UX-007` / `UX-008` / `UX-009` card defaults**: Card 2.0 config is
   `{ width_mode: 'fill', update_multi: true }` on every emitter (no
-  `wide_screen_mode`); native tables default `row_height: 'auto'` with
-  `row_max_height: '120px'`, classify cells through the shared
-  `tableCellExceedsProfile` predicate (visual width `> 120` or `> 4` lines or
-  a fenced code fence → `kv_cards`; profile fields
-  `native_table_max_cell_visual_width` 1..200 and
-  `native_table_max_cell_lines` 1..1000); auto column widths use `UX-008`
-  non-linear damping (`min(max(1, maxVisualWidth), 48) ^ 0.65`) with
-  column-count floor/cap bounds selected by total column count `N`
-  (`1: 100/100`, `2: 20/80`, `3: 16/58`, `4: 14/55`, `5: 12/52`, `N > 5:
-  1/100`), mixed explicit/auto budget closure (`B = max(A, 100 - min(99, E))`,
-  tight/over-cap fallback to equal shares), bounded proportional
-  water-filling and largest-remainder rounding that sums strictly to the auto
-  budget; explicit width strings stay verbatim; `metric_row` uses weighted
-  `bisect`/`trisect` columns; `img` elements carry
-  `scale_type: 'fit_horizontal'` alongside `mode`; long replies (`format:
-  'card'`) fold fenced code/appendix sections over 2048 UTF-8 bytes into
-  collapsible panels (`LONG_REPLY_BLOCK_FOLDED`), pack chunks to the
-  28,672-byte card budget without the 8,000-char default cap, and degrade
-  pathological over-budget cards with `CARD_PAYLOAD_OVER_BUDGET`.
+  `wide_screen_mode`); UX-009 "a table is a table" splits the IM-agnostic
+  `TableSpec` from the lower-layer `ImCapabilityProfile.table`
+  (`native_table_supported: true`, `width_strategy: 'px_scroll'`,
+  `column_px_bounds: { min: 100, max: 260 }`,
+  `freeze_first_column: { supported: true, auto_min_columns: 3 }`,
+  `pagination: { supported: true, default_page_size: 10, max_page_size: 10 }`,
+  `row_height: 'auto'`, `row_max_height: null`, `header_lines: 2`,
+  `cell_rich_text: 'lark_md'`,
+  `hard_limits: { max_columns: 50, max_rows: 100, max_tables_per_card: 5,
+  disallow_code_fence: true }`). Ordinary medium/long text stays a native
+  table; `kv_cards` is only used for explicit `mode: "kv_cards"`, profiles
+  with `native_table_supported: false`, or hard-limit violations (> 50 columns,
+  > 100 rows, > 5 tables per card, code fence). Auto columns map visual width
+  into px bounds (`px_scroll`), `percent_fit` keeps the `UX-008` damped
+  weights and largest-remainder percentages, and `auto` leaves widths to the
+  client; explicit widths stay verbatim. `freeze_first_column` auto-enables at
+  3+ columns (explicit boolean override; profile `supported: false` forces
+  false); markdown tables default to `lark_md` rich cells while a
+  `plain_text` profile strips bare backticks; `row_max_height` is omitted by
+  default (no `120px` cap); `metric_row` uses weighted `bisect`/`trisect`
+  columns; `img` elements carry `scale_type: 'fit_horizontal'` alongside
+  `mode`; long replies (`format: 'card'`) fold fenced code/appendix sections
+  over 2048 UTF-8 bytes into collapsible panels (`LONG_REPLY_BLOCK_FOLDED`),
+  pack chunks to the 28,672-byte card budget without the 8,000-char default
+  cap, and degrade pathological over-budget cards with
+  `CARD_PAYLOAD_OVER_BUDGET`.
 - **Card fidelity & store readback (Wave 3.5)**: `pr-review` adds structured
   `review_rounds[]` (auto-aggregated five-column `review_round_matrix` with
   sum-consistent summary prose and safe links), `plan_summary` and

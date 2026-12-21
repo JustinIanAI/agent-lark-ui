@@ -28,7 +28,7 @@ leads with **Why** the change exists and **What** changed for users.
 
 **改动。**
 
-- 新增统一入口 `agent-lark-ui`（`init` / `doctor` / `setup` / `send` / `reply` / `bridge` / `mcp` / `inbox` / `help`）与第七个 bin；全部 7 个 bin 支持动态 `--version` / `-v`（读取 `package.json`）和 `--env-file`。
+- 新增统一入口 `agent-lark-ui`（`init` / `doctor` / `setup` / `send` / `reply` / `bridge` / `mcp` / `help`；`inbox` 子命令由 Wave 3 Slice 1 的 PR #35 新增）与第七个 bin；全部 7 个 bin 支持动态 `--version` / `-v`（读取 `package.json`）和 `--env-file`。
 - 统一 env 文件解析顺序（`--env-file` → `AGENT_ENV_FILE` → `FEISHU_ENV_FILE` → `FEISHU_BRIDGE_ENV_FILE` → `<cwd>/.env` → `<package-root>/.env`；非空进程环境变量优先）与 `AGENT_HITL_STORE` 解析；支持 `FEISHU_CHAT_ID` / `LARK_CHAT_ID` 作为默认 chat id（显式 `--chat-id` / `chat_id` 始终优先）。
 - 新增 `agent-lark-ui init`（原子写入 `0600` env 文件）、只读且不回显秘密的 `doctor`、以及 `setup --client codex|claude|cursor`（预览、合并 MCP 客户端配置、可选安装 skill）。
 - 新增纯本地 MCP 工具 `wait_for_decision`（总计 11 个 MCP 工具）与 `agent-lark-bridge --local-hitl`（或 `AGENT_HITL_LOCAL_ONLY=1`）：卡片点击直接提交到本地共享存储，无需 `AGENT_WEBHOOK_URL`；新增可选 `FEISHU_DOMAIN=feishu|lark`（默认 `feishu` → `open.feishu.cn`；`lark` → `open.larksuite.com`）。

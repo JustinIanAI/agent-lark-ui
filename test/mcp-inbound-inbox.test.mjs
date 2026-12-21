@@ -526,3 +526,146 @@ test('MCP ack_inbound_messages is lease-fenced, idempotent, deduped and reports 
   assert.equal(mixed.raw.includes('mcp-secret-sentinel-12345'), false);
   assert.equal(repeat.raw.includes(inboxDir), false);
 });
+
+test('S1-N1: inbox read and publish I/O failures never leak absolute paths across peek, claim and ack', async (t) => {
+  const dir = tmpDir(t);
+  const inboxDir = path.join(dir, 'inbox');
+  const t0 = 1_700_000_000_000;
+  const inbox = createInboundInbox({
+    dir: inboxDir,
+    now: () => t0,
+    ackTimeoutMs: 60_000,
+    scrubber: (text) => String(text),
+  });
+  addReady(inbox, 'om_a', 'oc_1', t0);
+  addReady(inbox, 'om_b', 'oc_1', t0);
+  addReady(inbox, 'om_c', 'oc_2', t0);
+  const server = createMcpServer({
+    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir },
+    cwd: dir,
+    inboxNow: () => t0,
+  });
+
+  // Read failure (EACCES) -> INBOX_CORRUPT with no inbox path or raw fs text.
+  const originalReaddirSync = fs.readdirSync;
+  try {
+    fs.readdirSync = () => {
+      const error = new Error(`EACCES: permission denied, scandir '${inboxDir}'`);
+      error.code = 'EACCES';
+      throw error;
+    };
+    const peek = await callTool(server, 1, 'peek_inbound_inbox', {});
+    assert.equal(peek.result.isError, true);
+    assert.equal(peek.payload.ok, false);
+    assert.equal(peek.payload.code, 'INBOX_CORRUPT');
+    assert.equal(peek.payload.message, 'Unable to read inbox directory.');
+    assert.equal(peek.raw.includes(inboxDir), false);
+    assert.equal(peek.raw.includes(dir), false);
+    assert.equal(peek.raw.includes('EACCES'), false);
+
+    const claimRead = await callTool(server, 2, 'claim_inbound_batch', {});
+    assert.equal(claimRead.result.isError, true);
+    assert.equal(claimRead.payload.ok, false);
+    assert.equal(claimRead.payload.code, 'INBOX_CORRUPT');
+    assert.equal(claimRead.payload.message, 'Unable to read inbox directory.');
+    assert.equal(claimRead.raw.includes(inboxDir), false);
+    assert.equal(claimRead.raw.includes(dir), false);
+
+    const ackRead = await callTool(server, 3, 'ack_inbound_messages', {
+      message_ids: ['om_a'],
+    });
+    assert.equal(ackRead.result.isError, true);
+    assert.equal(ackRead.payload.ok, false);
+    assert.equal(ackRead.payload.errors[0].code, 'INBOX_CORRUPT');
+    assert.equal(ackRead.raw.includes(inboxDir), false);
+    assert.equal(ackRead.raw.includes(dir), false);
+  } finally {
+    fs.readdirSync = originalReaddirSync;
+  }
+
+  // Claim publish failure (ENOSPC) -> INBOX_IO_ERROR, rollback, path-free.
+  assert.equal(inbox.recordFor('om_a').state_version, 3);
+  assert.equal(inbox.recordFor('om_b').state_version, 3);
+  const originalLinkSync = fs.linkSync;
+  try {
+    let linkCalls = 0;
+    fs.linkSync = (existingPath, nextPath) => {
+      linkCalls += 1;
+      if (linkCalls === 2) {
+        const error = new Error(
+          `ENOSPC: no space left on device, link '${existingPath}' -> '${nextPath}'`,
+        );
+        error.code = 'ENOSPC';
+        throw error;
+      }
+      return originalLinkSync(existingPath, nextPath);
+    };
+    const claimFailure = await callTool(server, 4, 'claim_inbound_batch', {
+      chat_id: 'oc_1',
+    });
+    assert.equal(claimFailure.result.isError, true);
+    assert.equal(claimFailure.payload.ok, false);
+    assert.equal(claimFailure.payload.code, 'INBOX_IO_ERROR');
+    assert.equal(claimFailure.payload.tool, 'claim_inbound_batch');
+    assert.equal(claimFailure.payload.message, 'Unable to publish inbox revision.');
+    assert.equal(claimFailure.raw.includes(inboxDir), false);
+    assert.equal(claimFailure.raw.includes(dir), false);
+    assert.equal(claimFailure.raw.includes('ENOSPC'), false);
+    assert.equal(linkCalls, 3, 'claim failure + successful rollback publish');
+    const rolledBackA = inbox.recordFor('om_a');
+    const untouchedB = inbox.recordFor('om_b');
+    assert.equal(rolledBackA.state, 'received');
+    assert.equal(rolledBackA.attempts, 0);
+    assert.equal(rolledBackA.batch_id, null);
+    assert.equal(rolledBackA.lease_id, null);
+    assert.equal(rolledBackA.lease_expires_at, null);
+    assert.equal(rolledBackA.state_version, 5, 'r3 ready, r4 claim, r5 rollback');
+    assert.equal(untouchedB.state, 'received');
+    assert.equal(untouchedB.attempts, 0);
+    assert.equal(untouchedB.batch_id, null);
+    assert.equal(untouchedB.state_version, 3, 'failed claim publish never landed');
+  } finally {
+    fs.linkSync = originalLinkSync;
+  }
+
+  // Claim works after I/O clears; then ACK publish failure (EACCES) stays in_flight.
+  const claimed = await callTool(server, 5, 'claim_inbound_batch', { chat_id: 'oc_1' });
+  assert.equal(claimed.payload.ok, true);
+  const leaseId = claimed.payload.batches[0].lease_id;
+  const beforeAck = inbox.recordFor('om_a');
+  try {
+    fs.linkSync = (existingPath, nextPath) => {
+      const error = new Error(
+        `EACCES: permission denied, link '${existingPath}' -> '${nextPath}'`,
+      );
+      error.code = 'EACCES';
+      throw error;
+    };
+    const ackFailure = await callTool(server, 6, 'ack_inbound_messages', {
+      message_ids: ['om_a'],
+      lease_id: leaseId,
+    });
+    assert.equal(ackFailure.result.isError, true);
+    assert.equal(ackFailure.payload.ok, false);
+    assert.equal(ackFailure.payload.mode, 'ack');
+    assert.deepEqual(ackFailure.payload.acked, []);
+    assert.deepEqual(ackFailure.payload.in_flight, ['om_a']);
+    assert.deepEqual(ackFailure.payload.errors, [
+      { message_id: 'om_a', code: 'INBOX_IO_ERROR' },
+    ]);
+    assert.equal(ackFailure.raw.includes(inboxDir), false);
+    assert.equal(ackFailure.raw.includes(dir), false);
+    assert.equal(ackFailure.raw.includes('EACCES'), false);
+    assert.deepEqual(inbox.recordFor('om_a'), beforeAck);
+    assert.equal(inbox.recordFor('om_a').state, 'in_flight');
+  } finally {
+    fs.linkSync = originalLinkSync;
+  }
+  const ackOk = await callTool(server, 7, 'ack_inbound_messages', {
+    message_ids: ['om_a'],
+    lease_id: leaseId,
+  });
+  assert.equal(ackOk.payload.ok, true);
+  assert.deepEqual(ackOk.payload.acked, ['om_a']);
+  assert.equal(inbox.recordFor('om_a').state, 'acked');
+});

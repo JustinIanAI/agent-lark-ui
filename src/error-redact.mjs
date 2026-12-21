@@ -22,8 +22,11 @@ const MAX_SAFE_NAME_LENGTH = 64;
 const SAFE_TOKEN_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/g;
 
-const AUTHORIZATION_RE =
-  /((?:"authorization"|'authorization'|authorization)[ \t]*[:=][ \t]*)(?:"((?:\\.|[^"\\\r\n])*)"?|'((?:\\.|[^'\\\r\n])*)'?|([^\r\n]+))/gi;
+const AUTHORIZATION_KEY_RE =
+  /(?:"authorization"|'authorization'|authorization)[ \t]*[:=][ \t]*/gi;
+const AUTH_SCHEME_RE =
+  /^(?:Basic|Bearer|Digest|Negotiate|NTLM|Token|OAuth|HOBA|Mutual|SCRAM-SHA-256|AWS4-HMAC-SHA256)$/i;
+const AUTH_PARAM_NAME_CHAR_RE = /[A-Za-z0-9_-]/;
 const BEARER_RE = /Bearer\s+[^\s,;}"']+/gi;
 const SECRET_ASSIGN_RE =
   /((?:"(?:app_secret|access_token|tenant_access_token|user_access_token|refresh_token|token|secret)"|'(?:app_secret|access_token|tenant_access_token|user_access_token|refresh_token|token|secret)'|(?:app_secret|access_token|tenant_access_token|user_access_token|refresh_token|token|secret))[ \t]*[:=][ \t]*)(?:"((?:\\.|[^"\\\r\n])*)"?|'((?:\\.|[^'\\\r\n])*)'?|([^\s,;}"']+))/gi;
@@ -58,20 +61,176 @@ function safeSecretForms(secrets) {
   return [...forms].sort((a, b) => b.length - a.length);
 }
 
+function skipAuthSpaces(text, index) {
+  let cursor = index;
+  while (cursor < text.length && (text[cursor] === ' ' || text[cursor] === '\t')) {
+    cursor += 1;
+  }
+  return cursor;
+}
+
+function looksLikeAuthParam(text, index) {
+  let cursor = index;
+  while (cursor < text.length && AUTH_PARAM_NAME_CHAR_RE.test(text[cursor])) {
+    cursor += 1;
+  }
+  if (cursor === index) return false;
+  cursor = skipAuthSpaces(text, cursor);
+  return text[cursor] === '=';
+}
+
+function scanQuotedAuthorizationValue(text, start, quote) {
+  let cursor = start + 1;
+  while (cursor < text.length) {
+    const ch = text[cursor];
+    if (ch === '\r' || ch === '\n') return cursor;
+    if (ch === '\\') {
+      if (cursor + 1 >= text.length || text[cursor + 1] === '\r' || text[cursor + 1] === '\n') {
+        cursor += 1;
+        continue;
+      }
+      cursor += 2;
+      continue;
+    }
+    if (ch === quote) return cursor + 1;
+    cursor += 1;
+  }
+  return cursor;
+}
+
+function currentAuthParamName(text, valueStart, index) {
+  // Bounded lookback keeps malformed inputs linear even with many semicolons.
+  const floor = Math.max(valueStart, index - 64);
+  let cursor = index - 1;
+  while (cursor >= floor && text[cursor] !== ',' && text[cursor] !== '\r' && text[cursor] !== '\n') {
+    cursor -= 1;
+  }
+  if (cursor < floor && floor > valueStart) return '';
+  const segment = text.slice(cursor + 1, index).trim();
+  const equalIndex = segment.indexOf('=');
+  if (equalIndex <= 0) return '';
+  return segment.slice(0, equalIndex).trim();
+}
+
+function findUnquotedAuthorizationEnd(text, valueStart) {
+  const length = text.length;
+  let tokenEnd = valueStart;
+  while (
+    tokenEnd < length &&
+    text[tokenEnd] !== ' ' &&
+    text[tokenEnd] !== '\t' &&
+    text[tokenEnd] !== ';' &&
+    text[tokenEnd] !== ',' &&
+    text[tokenEnd] !== '}' &&
+    text[tokenEnd] !== '"' &&
+    text[tokenEnd] !== "'" &&
+    text[tokenEnd] !== '\r' &&
+    text[tokenEnd] !== '\n'
+  ) {
+    tokenEnd += 1;
+  }
+  const scheme = text.slice(valueStart, tokenEnd);
+  const afterScheme = skipAuthSpaces(text, tokenEnd);
+  const authParams =
+    AUTH_SCHEME_RE.test(scheme) ||
+    (afterScheme > tokenEnd && looksLikeAuthParam(text, afterScheme));
+  let cursor = valueStart;
+  let previousSignificant = '';
+  while (cursor < length) {
+    const ch = text[cursor];
+    if (ch === '\r' || ch === '\n') return cursor;
+    if (ch === '\\') {
+      if (cursor + 1 >= length || text[cursor + 1] === '\r' || text[cursor + 1] === '\n') {
+        cursor += 1;
+        continue;
+      }
+      cursor += 2;
+      previousSignificant = text[cursor - 1];
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      if (authParams && (previousSignificant === '=' || previousSignificant === ',')) {
+        cursor = scanQuotedAuthorizationValue(text, cursor, ch);
+        previousSignificant = ch;
+        continue;
+      }
+      return cursor;
+    }
+    if (ch === ';') {
+      const next = text[cursor + 1];
+      const paramName = currentAuthParamName(text, valueStart, cursor);
+      const signedHeadersContinuation =
+        authParams &&
+        paramName.toLowerCase() === 'signedheaders' &&
+        typeof next === 'string' &&
+        next !== ' ' &&
+        next !== '\t' &&
+        next !== ';' &&
+        next !== '}' &&
+        next !== '"' &&
+        next !== "'" &&
+        next !== '\r' &&
+        next !== '\n';
+      if (signedHeadersContinuation) {
+        cursor += 1;
+        previousSignificant = ';';
+        continue;
+      }
+      return cursor;
+    }
+    if (ch === ',') {
+      const next = skipAuthSpaces(text, cursor + 1);
+      if (authParams && looksLikeAuthParam(text, next)) {
+        cursor += 1;
+        previousSignificant = ',';
+        continue;
+      }
+      return cursor;
+    }
+    if (ch === '}') return cursor;
+    cursor += 1;
+    if (ch !== ' ' && ch !== '\t') previousSignificant = ch;
+  }
+  return cursor;
+}
+
+function scrubAuthorizationHeaders(text) {
+  let out = '';
+  let cursor = 0;
+  AUTHORIZATION_KEY_RE.lastIndex = 0;
+  while (true) {
+    const match = AUTHORIZATION_KEY_RE.exec(text);
+    if (!match) break;
+    const start = match.index;
+    if (start < cursor) {
+      AUTHORIZATION_KEY_RE.lastIndex = cursor;
+      continue;
+    }
+    const prefix = match[0];
+    const valueStart = start + prefix.length;
+    if (text[valueStart] === '"' || text[valueStart] === "'") {
+      const quote = text[valueStart];
+      const end = scanQuotedAuthorizationValue(text, valueStart, quote);
+      out += text.slice(cursor, start) + prefix + quote + '[REDACTED]' + quote;
+      cursor = end;
+      AUTHORIZATION_KEY_RE.lastIndex = cursor;
+      continue;
+    }
+    const end = findUnquotedAuthorizationEnd(text, valueStart);
+    out += text.slice(cursor, start) + prefix + '[REDACTED]';
+    cursor = end;
+    AUTHORIZATION_KEY_RE.lastIndex = cursor;
+  }
+  return out + text.slice(cursor);
+}
+
 function scrubText(text, secretForms) {
   let value = String(text);
   for (const secret of secretForms) {
     if (secret.length === 0) continue;
     value = value.split(secret).join('[REDACTED]');
   }
-  value = value.replace(
-    AUTHORIZATION_RE,
-    (match, prefix, doubleQuoted, singleQuoted) => {
-      if (doubleQuoted !== undefined) return `${prefix}"[REDACTED]"`;
-      if (singleQuoted !== undefined) return `${prefix}'[REDACTED]'`;
-      return `${prefix}[REDACTED]`;
-    },
-  );
+  value = scrubAuthorizationHeaders(value);
   value = value.replace(BEARER_RE, 'Bearer [REDACTED]');
   value = value.replace(
     SECRET_ASSIGN_RE,

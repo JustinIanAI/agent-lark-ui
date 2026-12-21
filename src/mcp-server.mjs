@@ -572,8 +572,42 @@ function normalizeSecrets(values) {
   )].sort((left, right) => right.length - left.length);
 }
 
+function collectInboxPathForms(env, config) {
+  const values = [];
+  const add = (value) => {
+    if (typeof value !== 'string') return;
+    const trimmed = value.trim();
+    if (trimmed === '') return;
+    const pathLike =
+      path.isAbsolute(trimmed) ||
+      trimmed.includes('/') ||
+      trimmed.includes('\\');
+    if (pathLike) values.push(trimmed);
+    try {
+      const resolved = path.resolve(trimmed);
+      if (resolved && resolved !== '.') values.push(resolved);
+    } catch {
+      // Unresolvable paths cannot be used as scrubbing forms.
+    }
+  };
+  add(config?.inboundInboxDir);
+  if (isPlainObject(env)) {
+    try {
+      add(env.AGENT_LARK_INBOUND_INBOX_DIR);
+    } catch {
+      // Inaccessible env entries cannot be used as scrubbing forms.
+    }
+  }
+  return values;
+}
+
 function collectSecrets(env, config, extra = []) {
-  const values = [config?.appSecret, config?.appId, config?.webhookUrl];
+  const values = [
+    config?.appSecret,
+    config?.appId,
+    config?.webhookUrl,
+    ...collectInboxPathForms(env, config),
+  ];
   const envKeys = [
     'LARK_APP_SECRET',
     'FEISHU_APP_SECRET',
@@ -597,6 +631,13 @@ function collectSecrets(env, config, extra = []) {
 
 function scrubText(value, secrets) {
   return scrubConfiguredSecrets(value, secrets);
+}
+
+const FILESYSTEM_PATH_LEAK_RE =
+  /(^|[\s"'(=:[{])(?:[A-Za-z]:[\\/]|\/)(?:[^\s"'`<>|,;:()[\]{}]+)/g;
+
+function scrubFilesystemPaths(value) {
+  return String(value).replace(FILESYSTEM_PATH_LEAK_RE, '$1[REDACTED_PATH]');
 }
 
 function sanitizeDeepValue(
@@ -913,6 +954,8 @@ export function createMcpServer(options = {}) {
       omitStack: true,
       diagnostic: true,
     });
+  const scrubInboxErrorText = (value) =>
+    scrubFilesystemPaths(scrubText(value, activeSecrets())).split(/\r?\n/)[0];
   const loadedExternal = loadExternalTemplates({
     file: serverOptions.templateFile,
     dir: serverOptions.templatesDir,
@@ -1005,10 +1048,7 @@ export function createMcpServer(options = {}) {
           ok: false,
           code: 'CONFIG_ERROR',
           tool,
-          message: scrubText(
-            error?.message ?? 'configuration error',
-            activeSecrets(),
-          ).split(/\r?\n/)[0],
+          message: scrubInboxErrorText(error?.message ?? 'configuration error'),
         },
       };
     }
@@ -1027,10 +1067,10 @@ export function createMcpServer(options = {}) {
             ok: false,
             code: 'INBOX_NOT_CONFIGURED',
             tool,
-            message: scrubText(
-              error.message ?? 'INBOX_NOT_CONFIGURED: AGENT_LARK_INBOUND_INBOX_DIR is not set.',
-              activeSecrets(),
-            ).split(/\r?\n/)[0],
+            message: scrubInboxErrorText(
+              error.message ??
+                'INBOX_NOT_CONFIGURED: AGENT_LARK_INBOUND_INBOX_DIR is not set.',
+            ),
           },
         };
       }
@@ -1040,10 +1080,7 @@ export function createMcpServer(options = {}) {
           ok: false,
           code: error?.code ?? 'INBOX_ERROR',
           tool,
-          message: scrubText(
-            error?.message ?? 'inbox error',
-            activeSecrets(),
-          ).split(/\r?\n/)[0],
+          message: scrubInboxErrorText(error?.message ?? 'inbox error'),
         },
       };
     }
@@ -1058,14 +1095,14 @@ export function createMcpServer(options = {}) {
         ok: false,
         code: error.code,
         tool,
-        message: scrubText(error.message ?? 'inbox error', activeSecrets()).split(/\r?\n/)[0],
+        message: scrubInboxErrorText(error.message ?? 'inbox error'),
       };
     }
     return {
       ok: false,
       code: 'INBOX_ERROR',
       tool,
-      message: scrubText(error?.message ?? 'inbox error', activeSecrets()).split(/\r?\n/)[0],
+      message: scrubInboxErrorText(error?.message ?? 'inbox error'),
     };
   };
 

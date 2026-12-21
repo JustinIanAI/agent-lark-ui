@@ -682,7 +682,9 @@ test('S1-T1: claimBatch rejects ENOSPC/EACCES on any member and rolls back alrea
         assert.notEqual(error.code, 'INBOX_CAS_CONFLICT');
         assert.equal(error.conflict, undefined);
         assert.equal(error.cause?.code, code);
-        assert.match(error.message, new RegExp(`simulated ${code}`));
+        assert.equal(error.message, 'Unable to publish inbox revision.');
+        assert.match(String(error.cause?.message), new RegExp(`simulated ${code}`));
+        assert.equal(error.message.includes(dir), false);
         return true;
       },
     );

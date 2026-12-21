@@ -424,3 +424,40 @@ test('AC-01: sanitizeLogFields maps plain fields and sanitizes nested errors/obj
   assert.equal(JSON.stringify(fields).includes('sk-secret'), false);
   assert.equal(JSON.stringify(fields).includes('app-secret-value'), false);
 });
+
+test('AC-01: unquoted Authorization values stop at diagnostics, JSON siblings and outer quotes', () => {
+  const diagnostic = sanitizeError(
+    new Error('Error: authorization: denied; request_id=req_123; status=401'),
+  );
+  assert.equal(
+    diagnostic.message,
+    'Error: authorization: [REDACTED]; request_id=req_123; status=401',
+  );
+  assert.equal(diagnostic.message.includes('denied'), false);
+  assert.deepEqual(sanitizeError(new Error(diagnostic.message)), diagnostic);
+
+  const quotedJson = sanitizeError(
+    new Error('{"note":"authorization: see docs","keep":"yes"}'),
+  );
+  assert.equal(
+    quotedJson.message,
+    '{"note":"authorization: [REDACTED]","keep":"yes"}',
+  );
+  assert.deepEqual(JSON.parse(quotedJson.message), {
+    note: 'authorization: [REDACTED]',
+    keep: 'yes',
+  });
+  assert.equal(quotedJson.message.includes('see docs'), false);
+  assert.deepEqual(sanitizeError(new Error(quotedJson.message)), quotedJson);
+
+  const nullJson = sanitizeError(
+    new Error('{"authorization": null, "keep": "yes"}'),
+  );
+  assert.equal(
+    nullJson.message,
+    '{"authorization": [REDACTED], "keep": "yes"}',
+  );
+  assert.equal(nullJson.message.includes(', "keep": "yes"}'), true);
+  assert.equal(nullJson.message.includes('null'), false);
+  assert.deepEqual(sanitizeError(new Error(nullJson.message)), nullJson);
+});

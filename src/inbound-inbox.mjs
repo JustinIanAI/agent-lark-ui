@@ -187,7 +187,7 @@ export function createInboundInbox({
       return readdirSync(target);
     } catch (error) {
       if (error?.code === 'ENOENT') return [];
-      throw inboxError('INBOX_CORRUPT', `Unable to read inbox directory (${target}).`, { cause: error });
+      throw inboxError('INBOX_CORRUPT', 'Unable to read inbox directory.', { cause: error });
     }
   }
 
@@ -312,7 +312,7 @@ export function createInboundInbox({
       if (error?.code === 'EEXIST') return { ok: false, conflict: true };
       throw inboxError(
         'INBOX_IO_ERROR',
-        `Unable to publish inbox revision (${target}): ${error?.message ?? error}`,
+        'Unable to publish inbox revision.',
         { cause: error },
       );
     }

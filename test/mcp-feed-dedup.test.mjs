@@ -804,3 +804,75 @@ test('P2-1 feed_dedup ENOTDIR filesystem failure scrubs absolute paths from SEND
   assert.equal(message.includes('[REDACTED_PATH]'), true, message);
   assert.equal(mock.calls.length, 0);
 });
+
+test('P2-1 feed_dedup ENOTDIR in spaced and parenthesized directories scrubs all path tails', async (t) => {
+  for (const [index, sub] of ['work dir', 'work (dir)'].entries()) {
+    const dir = tmpDir(t, 'agent-lark-mcp-feed-path-');
+    const { server, mock } = makeServer(t, { dir });
+    const feedDir = path.join(dir, sub);
+    fs.mkdirSync(feedDir, { recursive: true });
+    const feedPath = path.join(feedDir, 'feed.json');
+    fs.writeFileSync(`${feedPath}.d`, 'not-a-directory');
+    const { payload } = await callTool(server, index + 1, 'send_decision_card', {
+      request: rawSingleChoice({ request_id: `req_feed_enotdir_${index}` }),
+      chat_id: `oc_feed_enotdir_${index}`,
+      feed_dedup: { file_path: feedPath },
+    });
+    assert.equal(payload.ok, false, JSON.stringify(payload));
+    assert.equal(payload.code, 'SEND_FAILED', JSON.stringify(payload));
+    const message = String(payload.message ?? '');
+    assert.equal(message.includes(dir), false, `${sub}: ${message}`);
+    assert.equal(message.includes(sub), false, `${sub}: ${message}`);
+    assert.equal(message.includes(feedDir), false, `${sub}: ${message}`);
+    assert.equal(message.includes('feed.json'), false, `${sub}: ${message}`);
+    assert.equal(message.includes('work'), false, `${sub}: ${message}`);
+    assert.equal(message.includes('(dir)'), false, `${sub}: ${message}`);
+    assert.equal(message.includes('([REDACTED_PATH])'), true, `${sub}: ${message}`);
+    assert.equal(/\[REDACTED_PATH\][^\s).]/.test(message), false, `${sub}: ${message}`);
+    assert.equal(mock.calls.length, 0);
+  }
+});
+
+test('P2-1 feed_dedup EACCES in spaced and parenthesized directories scrubs all path tails', async (t) => {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) {
+    t.skip('root bypasses chmod permission checks');
+    return;
+  }
+  for (const [index, sub] of ['work dir', 'work (dir)'].entries()) {
+    const dir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'agent-lark-mcp-feed-eacces-'),
+    );
+    const feedDir = path.join(dir, sub);
+    const stateDir = path.join(feedDir, 'feed.json.d');
+    try {
+      const { server, mock } = makeServer(t, { dir });
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.chmodSync(stateDir, 0o000);
+      const feedPath = path.join(feedDir, 'feed.json');
+      const { payload } = await callTool(server, index + 1, 'send_decision_card', {
+        request: rawSingleChoice({ request_id: `req_feed_eacces_${index}` }),
+        chat_id: `oc_feed_eacces_${index}`,
+        feed_dedup: { file_path: feedPath },
+      });
+      assert.equal(payload.ok, false, JSON.stringify(payload));
+      assert.equal(payload.code, 'SEND_FAILED', JSON.stringify(payload));
+      const message = String(payload.message ?? '');
+      assert.equal(message.includes(dir), false, `${sub}: ${message}`);
+      assert.equal(message.includes(sub), false, `${sub}: ${message}`);
+      assert.equal(message.includes(feedDir), false, `${sub}: ${message}`);
+      assert.equal(message.includes('feed.json'), false, `${sub}: ${message}`);
+      assert.equal(message.includes('work'), false, `${sub}: ${message}`);
+      assert.equal(message.includes('(dir)'), false, `${sub}: ${message}`);
+      assert.equal(message.includes('([REDACTED_PATH])'), true, `${sub}: ${message}`);
+      assert.equal(/\[REDACTED_PATH\][^\s).]/.test(message), false, `${sub}: ${message}`);
+      assert.equal(mock.calls.length, 0);
+    } finally {
+      try {
+        fs.chmodSync(stateDir, 0o700);
+      } catch {
+        // best-effort cleanup
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});

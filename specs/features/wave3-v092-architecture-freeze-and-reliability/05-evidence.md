@@ -340,6 +340,19 @@ branch `feat/wave3-slice2-v092-arch-ux007`, based on `origin/main`
   (P0-1 was subsequently resolved by the owner-approved Feishu Gate 1
   amendment `item58_pr38_s52_blocks_schema_amend_01`, recorded above).
 
+- **Round 2 review remediation (P2-1/P2-2):** MCP `feed_dedup` failure
+  messages now first literal-replace known exact feed paths (`${filePath}.d`,
+  `filePath`, `path.dirname(filePath)`, `cwd`, and their `path.resolve`
+  forms, longest first) before `scrubFilesystemPaths`, so paths containing
+  spaces or parentheses (for example `work dir/feed.json` or
+  `work (dir)/feed.json`) leave only `([REDACTED_PATH])` with no directory or
+  file tail; TDD regressions cover ENOTDIR and EACCES under both path shapes.
+  The `REQ-W3-024` local inbox drain timing ceiling was relaxed from `500ms`
+  to `2000ms` with a comment documenting concurrent full-suite disk
+  contention (~280-316ms isolated, ~500-680ms under full-suite load) while
+  still catching O(n^2) regressions; repeated UTC and Asia/Shanghai full
+  suites after the fix are 0 flake (Asia/Shanghai 3/3 consecutive green).
+
 ### 10.1 Changed files
 
 - New source (2): `src/context-hint.mjs`, `src/l4-pipeline.mjs`.
@@ -358,14 +371,15 @@ branch `feat/wave3-slice2-v092-arch-ux007`, based on `origin/main`
 - New tests (4): `test/context-hint.test.mjs`,
   `test/inbound-topic-batch.test.mjs`, `test/l4-pipeline.test.mjs`,
   `test/mcp-feed-dedup.test.mjs`.
-- Modified tests (25): `test/blocks-new-types.test.mjs`,
+- Modified tests (26): `test/blocks-new-types.test.mjs`,
   `test/blocks.test.mjs`, `test/bridge.test.mjs`, `test/card-budget.test.mjs`,
   `test/cli-config-precedence.test.mjs`,
   `test/contract-change-template.test.mjs`,
   `test/execution-blocked-template.test.mjs`,
   `test/external-template-compile.test.mjs`, `test/hitl-card.test.mjs`,
   `test/hitl-protocol.test.mjs`, `test/im-capability.test.mjs`,
-  `test/image-send.test.mjs`, `test/info-request-template.test.mjs`,
+  `test/image-send.test.mjs`, `test/inbox-consumer.test.mjs`,
+  `test/info-request-template.test.mjs`,
   `test/markdown-normalize.test.mjs`, `test/mcp-server.test.mjs`,
   `test/release-approval-template.test.mjs`, `test/reply-card2.test.mjs`,
   `test/reply.test.mjs`, `test/resource-coordination-template.test.mjs`,
@@ -380,22 +394,22 @@ branch `feat/wave3-slice2-v092-arch-ux007`, based on `origin/main`
   `item58_pr38_s52_blocks_schema_amend_01`), and this Slice 2 section of
   `05-evidence.md`; plus
   `specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md`
-  (§5.2 derived-snapshot line only, per the same Gate 1 amendment; total 68
-  changed/added files = 2 + 26 + 4 + 25 + 11).
+  (§5.2 derived-snapshot line only, per the same Gate 1 amendment; total 69
+  changed/added files = 2 + 26 + 4 + 26 + 11).
 
 ### 10.2 Slice 2 verification gates (`V13`–`V16`)
 
 | Gate | Command | Exit | Observed result |
 | --- | --- | --- | --- |
-| `V13` targeted Slice 2 suite | `node --test test/context-hint.test.mjs test/inbound-topic-batch.test.mjs test/l4-pipeline.test.mjs test/mcp-feed-dedup.test.mjs test/table-card.test.mjs test/table-send.test.mjs test/hitl-protocol.test.mjs test/review-round1.test.mjs test/blocks-new-types.test.mjs test/reply-card2.test.mjs test/hitl-card.test.mjs test/image-send.test.mjs test/im-capability.test.mjs test/card-budget.test.mjs test/mcp-server.test.mjs test/cli-config-precedence.test.mjs test/*-template.test.mjs test/templates-pr-review.test.mjs test/tech-decision-template.test.mjs test/external-template-compile.test.mjs` | `0` | `tests 503`, `pass 503`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 3910.175209` |
-| New task test files | `node --test test/context-hint.test.mjs test/inbound-topic-batch.test.mjs test/l4-pipeline.test.mjs test/mcp-feed-dedup.test.mjs` | `0` | `tests 50`, `pass 50`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 596.846167` |
-| `V14` full suite UTC | `TZ=UTC npm test` | `0` | `tests 1634`, `pass 1634`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 38340.725375` |
-| `V14` full suite Asia/Shanghai | `TZ=Asia/Shanghai npm test` | `0` | `tests 1634`, `pass 1634`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 37797.622667` |
+| `V13` targeted Slice 2 suite | `node --test test/context-hint.test.mjs test/inbound-topic-batch.test.mjs test/l4-pipeline.test.mjs test/mcp-feed-dedup.test.mjs test/table-card.test.mjs test/table-send.test.mjs test/hitl-protocol.test.mjs test/review-round1.test.mjs test/blocks-new-types.test.mjs test/reply-card2.test.mjs test/hitl-card.test.mjs test/image-send.test.mjs test/im-capability.test.mjs test/card-budget.test.mjs test/mcp-server.test.mjs test/cli-config-precedence.test.mjs test/*-template.test.mjs test/templates-pr-review.test.mjs test/tech-decision-template.test.mjs test/external-template-compile.test.mjs` | `0` | `tests 505`, `pass 505`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 3917.772875` |
+| New task test files | `node --test test/context-hint.test.mjs test/inbound-topic-batch.test.mjs test/l4-pipeline.test.mjs test/mcp-feed-dedup.test.mjs` | `0` | `tests 52`, `pass 52`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 630.974125` |
+| `V14` full suite UTC | `TZ=UTC npm test` | `0` | `tests 1636`, `pass 1636`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 38001.459042` |
+| `V14` full suite Asia/Shanghai | `TZ=Asia/Shanghai npm test` (three consecutive runs) | `0` | 3/3 green: each `tests 1636`, `pass 1636`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`; `duration_ms` 37875.415417 / 38458.141375 / 38016.856625; 0 flake |
 | `V15` docs guard | `npm run check:docs-onboarding` | `0` | `docs-onboarding-guard: OK` |
 | `V15` leak guard | `npm run check:leaks` | `0` | `check:leaks passed: 272 files scanned, 272 tracked, 0 findings` |
-| Skill drift | `node --test test/skill-drift.test.mjs` | `0` | `tests 1`, `pass 1`, `fail 0`, `duration_ms 97.23925`; `SKILL.md` trimmed line count 49 |
+| Skill drift | `node --test test/skill-drift.test.mjs` | `0` | `tests 1`, `pass 1`, `fail 0`, `duration_ms 101.400375`; `SKILL.md` trimmed line count 49 |
 | `V16` package dry-run | `npm pack --dry-run --json` | `0` | `version: "0.9.1"`, `filename: "agent-lark-ui-0.9.1.tgz"`, `entryCount: 114`, `specsEntries: []`, `.env.example` included, `package.json` included |
 | `V16` version | `node -p "require('./package.json').version"` | `0` | `0.9.1` |
-| `V16` scope diff | `git diff --name-only origin/main` plus new untracked files | `0` | all 68 changed/added paths are enumerated in §5.2 (including `skills/agent-lark-ui/references/blocks-schema.json` added by owner-approved Gate 1 amendment `item58_pr38_s52_blocks_schema_amend_01`) or are the authorized §5.2 amendment in `04-contract.md` itself; no `package.json` or `package-lock.json` change |
+| `V16` scope diff | `git diff --name-only origin/main` plus new untracked files | `0` | all 69 changed/added paths are enumerated in §5.2 (including `skills/agent-lark-ui/references/blocks-schema.json` added by owner-approved Gate 1 amendment `item58_pr38_s52_blocks_schema_amend_01`) or are the authorized §5.2 amendment in `04-contract.md` itself; no `package.json` or `package-lock.json` change |
 | Restricted-vocabulary check | added-line scan over changed docs/source/tests and new files for restricted wording | `0` | zero hits |
 | Contract integrity | `shasum -a 256 specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md` | `0` | `846e4bbb44416bf8424ef163127aea2b886b333007855598cd837bcafcd22785` (current at final HEAD; §5.2 Gate 1 amendment only) |

@@ -1448,6 +1448,40 @@ export function createMcpServer(options = {}) {
     const feedDedupOptions = feedValidation.enabled
       ? feedValidation.options
       : null;
+    // P2-1 (Codex Round 2): scrub known feed paths literally (longest first)
+    // before the token-based generic scrubber, so paths containing spaces or
+    // parentheses cannot leave directory/file tail fragments behind.
+    const scrubFeedDedupFailure = (value, fallback) => {
+      let message = String(value ?? fallback);
+      if (feedDedupOptions !== null) {
+        const rawPaths = [
+          `${feedDedupOptions.filePath}.d`,
+          feedDedupOptions.filePath,
+          path.dirname(feedDedupOptions.filePath),
+          serverOptions.cwd ?? process.cwd(),
+        ];
+        const candidates = [
+          ...new Set(
+            rawPaths.flatMap((entry) =>
+              typeof entry === 'string' && entry.length > 0
+                ? [entry, path.resolve(entry)]
+                : [],
+            ),
+          ),
+        ].sort((a, b) => b.length - a.length);
+        for (const candidate of candidates) {
+          message = message.split(candidate).join('[REDACTED_PATH]');
+        }
+        // Known path replacements can leave a nested suffix (for example a
+        // revision filename under `<filePath>.d`); drop any path tail so only
+        // the `[REDACTED_PATH]` marker remains.
+        message = message.replace(
+          /\[REDACTED_PATH\](?:[\\/][^\s"'`<>|,;:()[\]{}]*)+/g,
+          '[REDACTED_PATH]',
+        );
+      }
+      return scrubFilesystemPaths(sanitizeTemplateDiagnostic(message, secrets));
+    };
     const templateName = args.template;
     const payload = hasOwnInput(args) ? args.input : args.request;
 
@@ -1910,11 +1944,9 @@ export function createMcpServer(options = {}) {
         return invalidToolArguments('send_decision_card', [
           {
             path: 'arguments.feed_dedup',
-            why: scrubFilesystemPaths(
-              sanitizeTemplateDiagnostic(
-                error?.message ?? 'invalid feed_dedup options',
-                secrets,
-              ),
+            why: scrubFeedDedupFailure(
+              error?.message,
+              'invalid feed_dedup options',
             ),
           },
         ]);
@@ -1959,11 +1991,9 @@ export function createMcpServer(options = {}) {
             typeof result?.request_id === 'string'
               ? result.request_id
               : outboundRequest.request_id,
-          message: scrubFilesystemPaths(
-            sanitizeTemplateDiagnostic(
-              apiError.message ?? 'Feishu send failed',
-              secrets,
-            ),
+          message: scrubFeedDedupFailure(
+            apiError.message,
+            'Feishu send failed',
           ),
         };
         if (result?.persisted === false) {
@@ -2038,11 +2068,9 @@ export function createMcpServer(options = {}) {
             ? null
             : safeTemplateName(templateField, secrets),
         request_id: outboundRequest.request_id,
-        message: scrubFilesystemPaths(
-          sanitizeTemplateDiagnostic(
-            error?.message ?? 'Feishu send failed',
-            secrets,
-          ),
+        message: scrubFeedDedupFailure(
+          error?.message,
+          'Feishu send failed',
         ),
       };
     }

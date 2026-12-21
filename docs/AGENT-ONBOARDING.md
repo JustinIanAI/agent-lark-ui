@@ -141,8 +141,15 @@ Follow these steps in order:
    inbox peek/claim by trimmed thread root (claim stays shared-lease
    whole-group, ACK by `message_id`). Card defaults are `{ width_mode: "fill",
    update_multi: true }` with auto-height native tables (max `120px`, 120
-   visual width / 4-line `tableCellExceedsProfile`, weighted columns),
-   `scale_type: "fit_horizontal"` images and unified L4 pipeline warnings. Set
+   visual width / 4-line `tableCellExceedsProfile`; `UX-008` auto column
+   widths: damped weights `min(max(1, maxVisualWidth), 48) ^ 0.65`,
+   total-N floor/cap bounds, mixed explicit/auto closure
+   `B = max(A, 100 - min(99, E))`, strict largest-remainder sum, explicit
+   widths verbatim), `scale_type: "fit_horizontal"` images, semantic
+   `intent` headers, `recommended` first-wins primary, `button_label`
+   attenuation over 28 visual units in `row_split`, and unified L4 pipeline
+   warnings. Live sends read back the persisted store and fail closed with
+   `STORE_PERSIST_FAILED` / `STORE_READBACK_FAILED` orphan-card locking. Set
    `FEISHU_DOMAIN=lark` for the international Lark domain; the default `feishu`
    uses `open.feishu.cn`.
 9. **Report actual outcomes only.** If a command fails, show the sanitized
@@ -163,7 +170,10 @@ Follow these steps in order:
     or config, rejected with `dry_run: true`, returns `FEED_SUPPRESSED` /
     `FEED_COALESCED` warnings with no `message_id` and no store write;
     omitted defaults (`allow_input: false`, primary option style, explicit
-    styles preserved) are shared by templates, CLI and MCP.
+    styles preserved) are shared by templates, CLI and MCP; MCP
+    `send_decision_card.intent` and CLI `--intent` accept
+    `success|info|warning|error`, and option `recommended: true` highlights
+    the first flagged option as primary without reordering.
 
 ## Safety rules
 

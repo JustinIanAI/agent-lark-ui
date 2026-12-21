@@ -91,6 +91,12 @@ const MAX_RISK_TEXT = 2000;
 const RISKS_FAIR_SHARE_THRESHOLD = 12_000;
 const RISKS_FAIR_SHARE_BUDGET = 24_000;
 const MAX_EVIDENCE = 20_000;
+const MAX_PLAN_SUMMARY = 4000;
+const MAX_CHANGE_HIGHLIGHTS = 20;
+const MAX_HIGHLIGHT_MODULE = 200;
+const MAX_HIGHLIGHT_SUMMARY = 1000;
+const MAX_HIGHLIGHT_FILES = 20;
+const MAX_HIGHLIGHT_FILE = 500;
 const MAX_IMAGES = 5;
 const MAX_TABLES = 3;
 
@@ -116,6 +122,9 @@ const TOP_LEVEL_FIELDS = Object.freeze([
   'allow_input',
   'review_bug_matrix',
   'review_links',
+  'review_rounds',
+  'plan_summary',
+  'change_highlights',
 ]);
 
 const TOP_LEVEL_HINT = `Allowed fields: ${TOP_LEVEL_FIELDS.join(', ')}.`;
@@ -237,9 +246,16 @@ function sanitizeInput(input, secrets) {
   if (isPlainObject(cloned.review) && typeof input.review?.url === 'string') {
     cloned.review.url = sanitizeTemplateUrl(input.review.url, secrets);
   }
-  for (const field of ['verdict_summary', 'diff_summary', 'evidence_markdown']) {
+  for (const field of ['verdict_summary', 'diff_summary', 'evidence_markdown', 'plan_summary']) {
     if (typeof cloned[field] === 'string') {
       cloned[field] = normalizeMultiline(cloned[field]);
+    }
+  }
+  if (Array.isArray(cloned.review_rounds)) {
+    for (const round of cloned.review_rounds) {
+      if (isPlainObject(round) && typeof round.url === 'string') {
+        round.url = sanitizeTemplateUrl(round.url, secrets);
+      }
     }
   }
   if (isPlainObject(cloned.ci_status) && typeof cloned.ci_status.summary === 'string') {
@@ -1033,6 +1049,402 @@ function validateTextSlot(value, field, errors, { hint }) {
   return trimmed === '' ? null : value.trim();
 }
 
+/**
+ * Validate optional `review_rounds[]` (REQ-W35-001). Delegates to the safe
+ * semantic block validator (`review_round_matrix` rounds schema) so the block
+ * IR and the template share one fail-closed contract.
+ */
+function validateReviewRounds(value, errors) {
+  if (value === undefined || value === null) return null;
+  const block = { type: 'review_round_matrix', rounds: value };
+  const result = validateBlocks([block]);
+  if (!result.ok) {
+    for (const entry of result.errors) {
+      let field = 'review_rounds';
+      if (typeof entry.path === 'string') {
+        const match = /^\$\[\d+\]\.rounds(.*)$/.exec(entry.path);
+        if (match) field = `review_rounds${match[1]}`;
+      }
+      errors.push(
+        errorEntry(
+          field,
+          entry.code,
+          entry.message,
+          'Provide review_rounds as 1-4 dense records { round, verdict, p0, p1, p2, resolved: { p0, p1, p2 }, url } with non-negative integers and http(s) urls.',
+        ),
+      );
+    }
+    return null;
+  }
+  return value;
+}
+
+function validatePlanSummary(value, errors) {
+  if (value === undefined || value === null) return null;
+  const hint = 'Provide plan_summary as a string (max 4000 chars) without control characters.';
+  if (typeof value !== 'string') {
+    errors.push(errorEntry('plan_summary', 'INVALID_TYPE', 'must be a string', hint));
+    return null;
+  }
+  if (value.length > MAX_PLAN_SUMMARY) {
+    errors.push(
+      errorEntry(
+        'plan_summary',
+        'INVALID_LENGTH',
+        `must be at most ${MAX_PLAN_SUMMARY} characters`,
+        hint,
+      ),
+    );
+    return null;
+  }
+  if (hasControlChar(value)) {
+    errors.push(
+      errorEntry(
+        'plan_summary',
+        'INVALID_CONTENT',
+        'must not contain control characters',
+        hint,
+      ),
+    );
+    return null;
+  }
+  return normalizeMultiline(value);
+}
+
+function validateChangeHighlights(value, errors) {
+  if (value === undefined || value === null) return null;
+  const hint =
+    'Provide change_highlights as up to 20 objects { module, summary, files? } with non-blank strings.';
+  if (!Array.isArray(value)) {
+    errors.push(errorEntry('change_highlights', 'INVALID_TYPE', 'must be an array', hint));
+    return null;
+  }
+  if (value.length > MAX_CHANGE_HIGHLIGHTS) {
+    errors.push(
+      errorEntry(
+        'change_highlights',
+        'INVALID_LENGTH',
+        `must contain at most ${MAX_CHANGE_HIGHLIGHTS} entries`,
+        hint,
+      ),
+    );
+  }
+  let valid = value.length <= MAX_CHANGE_HIGHLIGHTS;
+  const normalized = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const prefix = `change_highlights[${index}]`;
+    if (!Object.prototype.hasOwnProperty.call(value, index)) {
+      errors.push(
+        errorEntry(
+          prefix,
+          'INVALID_TYPE',
+          'sparse array holes are not allowed',
+          hint,
+        ),
+      );
+      valid = false;
+      continue;
+    }
+    const entry = value[index];
+    if (!isPlainObject(entry)) {
+      errors.push(errorEntry(prefix, 'INVALID_TYPE', 'must be a plain object', hint));
+      valid = false;
+      continue;
+    }
+    for (const key of Object.keys(entry)) {
+      if (!['module', 'summary', 'files'].includes(key)) {
+        errors.push(
+          errorEntry(
+            `${prefix}.${key}`,
+            'UNKNOWN_FIELD',
+            'is not part of a change highlight',
+            'Allowed highlight fields: module, summary, files.',
+          ),
+        );
+        valid = false;
+      }
+    }
+    let moduleValue = null;
+    if (!Object.prototype.hasOwnProperty.call(entry, 'module')) {
+      errors.push(errorEntry(`${prefix}.module`, 'INVALID_LENGTH', 'is required', hint));
+      valid = false;
+    } else if (typeof entry.module !== 'string') {
+      errors.push(
+        errorEntry(`${prefix}.module`, 'INVALID_TYPE', 'must be a string', hint),
+      );
+      valid = false;
+    } else if (entry.module.trim() === '') {
+      errors.push(
+        errorEntry(`${prefix}.module`, 'INVALID_CONTENT', 'must not be blank', hint),
+      );
+      valid = false;
+    } else if (entry.module.length > MAX_HIGHLIGHT_MODULE) {
+      errors.push(
+        errorEntry(
+          `${prefix}.module`,
+          'INVALID_LENGTH',
+          `must be at most ${MAX_HIGHLIGHT_MODULE} characters`,
+          hint,
+        ),
+      );
+      valid = false;
+    } else if (hasControlChar(entry.module)) {
+      errors.push(
+        errorEntry(
+          `${prefix}.module`,
+          'INVALID_CONTENT',
+          'must not contain control characters',
+          hint,
+        ),
+      );
+      valid = false;
+    } else {
+      moduleValue = entry.module.trim();
+    }
+    let summaryValue = null;
+    if (!Object.prototype.hasOwnProperty.call(entry, 'summary')) {
+      errors.push(errorEntry(`${prefix}.summary`, 'INVALID_LENGTH', 'is required', hint));
+      valid = false;
+    } else if (typeof entry.summary !== 'string') {
+      errors.push(
+        errorEntry(`${prefix}.summary`, 'INVALID_TYPE', 'must be a string', hint),
+      );
+      valid = false;
+    } else if (entry.summary.trim() === '') {
+      errors.push(
+        errorEntry(`${prefix}.summary`, 'INVALID_CONTENT', 'must not be blank', hint),
+      );
+      valid = false;
+    } else if (entry.summary.length > MAX_HIGHLIGHT_SUMMARY) {
+      errors.push(
+        errorEntry(
+          `${prefix}.summary`,
+          'INVALID_LENGTH',
+          `must be at most ${MAX_HIGHLIGHT_SUMMARY} characters`,
+          hint,
+        ),
+      );
+      valid = false;
+    } else if (hasControlChar(entry.summary)) {
+      errors.push(
+        errorEntry(
+          `${prefix}.summary`,
+          'INVALID_CONTENT',
+          'must not contain control characters',
+          hint,
+        ),
+      );
+      valid = false;
+    } else {
+      summaryValue = entry.summary.trim();
+    }
+    let filesValue;
+    if (Object.prototype.hasOwnProperty.call(entry, 'files')) {
+      if (!Array.isArray(entry.files)) {
+        errors.push(
+          errorEntry(`${prefix}.files`, 'INVALID_TYPE', 'must be an array', hint),
+        );
+        valid = false;
+      } else {
+        if (entry.files.length > MAX_HIGHLIGHT_FILES) {
+          errors.push(
+            errorEntry(
+              `${prefix}.files`,
+              'INVALID_LENGTH',
+              `must contain at most ${MAX_HIGHLIGHT_FILES} files`,
+              hint,
+            ),
+          );
+          valid = false;
+        }
+        const files = [];
+        entry.files.forEach((file, fileIndex) => {
+          const filePath = `${prefix}.files[${fileIndex}]`;
+          if (!Object.prototype.hasOwnProperty.call(entry.files, fileIndex)) {
+            errors.push(
+              errorEntry(
+                filePath,
+                'INVALID_TYPE',
+                'sparse array holes are not allowed',
+                hint,
+              ),
+            );
+            valid = false;
+            return;
+          }
+          if (typeof file !== 'string') {
+            errors.push(errorEntry(filePath, 'INVALID_TYPE', 'must be a string', hint));
+            valid = false;
+            return;
+          }
+          if (file.trim() === '') {
+            errors.push(
+              errorEntry(filePath, 'INVALID_CONTENT', 'must not be blank', hint),
+            );
+            valid = false;
+            return;
+          }
+          if (file.length > MAX_HIGHLIGHT_FILE) {
+            errors.push(
+              errorEntry(
+                filePath,
+                'INVALID_LENGTH',
+                `must be at most ${MAX_HIGHLIGHT_FILE} characters`,
+                hint,
+              ),
+            );
+            valid = false;
+            return;
+          }
+          if (hasControlChar(file)) {
+            errors.push(
+              errorEntry(
+                filePath,
+                'INVALID_CONTENT',
+                'must not contain control characters',
+                hint,
+              ),
+            );
+            valid = false;
+            return;
+          }
+          if (
+            file.startsWith('/') ||
+            file.includes('\\') ||
+            /(^|\/)\.\.($|\/)/.test(file)
+          ) {
+            errors.push(
+              errorEntry(
+                filePath,
+                'INVALID_CONTENT',
+                'must be a repo-relative path without leading "/", ".." segments, or backslashes',
+                'Provide files such as src/blocks.mjs.',
+              ),
+            );
+            valid = false;
+            return;
+          }
+          files.push(file.trim());
+        });
+        if (entry.files.length <= MAX_HIGHLIGHT_FILES) filesValue = files;
+      }
+    }
+    if (valid && moduleValue !== null && summaryValue !== null) {
+      const item = { module: moduleValue, summary: summaryValue };
+      if (filesValue !== undefined) item.files = filesValue;
+      normalized.push(item);
+    }
+  }
+  return valid ? normalized : null;
+}
+
+const LOW_SIGNAL_PLACEHOLDERS = new Set([
+  'n/a',
+  'na',
+  'tbd',
+  'todo',
+  'none',
+  'null',
+  'ok',
+  'lgtm',
+  'done',
+  'fix',
+  'update',
+  'wip',
+  '同上',
+  '无',
+  '略',
+  '看diff',
+  'see diff',
+  '...',
+]);
+
+const LOW_SIGNAL_DIFF_RE = /^(?:[\s,;|·、，。:：()\[\]<>*_—/]+)*(?:\+\d+|\d+\s+files?\s+(?:changed|added|deleted|modified|renamed)|\d+\s+lines?\s+(?:changed|added|deleted|modified|inserted|removed)|\d+\s+insertions?\s*\(\+\)|\d+\s+deletions?\s*\(-\)|\d+\s+insertions?(?!\s*\()|\d+\s+deletions?(?!\s*\()|-\d+)(?:(?:[\s,;|·、，。:：()\[\]<>*_—/]+)*(?:\+\d+|\d+\s+files?\s+(?:changed|added|deleted|modified|renamed)|\d+\s+lines?\s+(?:changed|added|deleted|modified|inserted|removed)|\d+\s+insertions?\s*\(\+\)|\d+\s+deletions?\s*\(-\)|\d+\s+insertions?(?!\s*\()|\d+\s+deletions?(?!\s*\()|-\d+))*(?:[\s,;|·、，。:：()\[\]<>*_—/]+)*$/;
+
+function classifyLowSignalField(rawText) {
+  const text = String(rawText ?? '')
+    .replace(/\r\n?/g, '\n')
+    .trim();
+  const visible = text
+    .replace(/```[A-Za-z0-9_+-]*/g, '')
+    .replace(/^\s*[-*>]\s+/gm, '')
+    .replace(/[#*_~`|\[\]()>]/g, '')
+    .replace(/[\s,，。.;；:：!！?？、\-—…]/g, '');
+  if (!/[\p{L}\p{N}]/u.test(visible)) return 'empty';
+  const urlRe = /https?:\/\/[^\s<>()\[\]`]+/g;
+  const withoutUrls = text.replace(urlRe, ' ');
+  if (withoutUrls !== text) {
+    const remainder = withoutUrls.replace(
+      /[\s,;|·、，。:：\-—/()\[\]<>*_`]+/g,
+      '',
+    );
+    if (remainder === '') return 'bare_url_only';
+  }
+  if (LOW_SIGNAL_DIFF_RE.test(text)) return 'diff_stats_only';
+  if (Array.from(visible).length <= 4) return 'trivial_text';
+  const lowerCollapsed = text
+    .toLowerCase()
+    .replace(/[`*_~#>|\[\]()]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const trimmedPunct = lowerCollapsed.replace(/[.,;:!?，。；：！？、—…]+$/g, '').trim();
+  if (
+    LOW_SIGNAL_PLACEHOLDERS.has(lowerCollapsed) ||
+    LOW_SIGNAL_PLACEHOLDERS.has(trimmedPunct)
+  ) {
+    return 'trivial_text';
+  }
+  return null;
+}
+
+/**
+ * Deterministic LOW_SIGNAL_SUMMARY detector (REQ-W35-006). Examines only the
+ * explicitly supplied optional detail fields in canonical order
+ * `plan_summary`, `change_highlights`, `diff_summary`, `evidence_markdown`.
+ * Never throws and never blocks.
+ *
+ * @param {object} fields
+ * @returns {{code: string, reason: string, field: string, message: string, suggestion: string}[]}
+ */
+export function detectLowSignalSummary(fields) {
+  const warnings = [];
+  if (!isPlainObject(fields)) return warnings;
+  const canonicalFields = [
+    'plan_summary',
+    'change_highlights',
+    'diff_summary',
+    'evidence_markdown',
+  ];
+  for (const field of canonicalFields) {
+    if (fields[field] === undefined || fields[field] === null) continue;
+    let rawText;
+    try {
+      if (field === 'change_highlights') {
+        rawText = Array.isArray(fields.change_highlights)
+          ? fields.change_highlights
+              .map((entry) => `${entry?.module ?? ''}：${entry?.summary ?? ''}`)
+              .join('\n')
+          : String(fields.change_highlights ?? '');
+      } else {
+        rawText = String(fields[field] ?? '');
+      }
+      const reason = classifyLowSignalField(rawText);
+      if (reason === null) continue;
+      warnings.push({
+        code: 'LOW_SIGNAL_SUMMARY',
+        reason,
+        field,
+        message: `Summary/detail field "${field}" is low-signal (${reason}); provide concrete plan points and per-module change highlights.`,
+        suggestion:
+          'Provide plan_summary and change_highlights[] with human-readable plan points and module-level changes.',
+      });
+    } catch {
+      // The detector never throws.
+    }
+  }
+  return warnings;
+}
+
 function validateInternal(rawInput, secrets = []) {
   const missing = [];
   const errors = [];
@@ -1128,6 +1540,24 @@ function validateInternal(rawInput, secrets = []) {
   // malformed matrix/link evidence fails closed through this structured report.
   const reviewBugMatrix = validateReviewBugMatrix(input.review_bug_matrix, errors);
   const reviewLinks = validateReviewLinks(input.review_links, errors);
+  const reviewRounds = validateReviewRounds(input.review_rounds, errors);
+  if (
+    input.review_rounds !== undefined &&
+    input.review_rounds !== null &&
+    input.review_bug_matrix !== undefined &&
+    input.review_bug_matrix !== null
+  ) {
+    errors.push(
+      errorEntry(
+        'review_rounds',
+        'CONFLICTING_REVIEW_EVIDENCE',
+        'review_rounds cannot be combined with review_bug_matrix',
+        'Provide either review_rounds or review_bug_matrix, not both.',
+      ),
+    );
+  }
+  const planSummary = validatePlanSummary(input.plan_summary, errors);
+  const changeHighlights = validateChangeHighlights(input.change_highlights, errors);
 
   if (input.options !== undefined) {
     if (!Array.isArray(input.options)) {
@@ -1281,11 +1711,32 @@ function validateInternal(rawInput, secrets = []) {
       evidenceMarkdown,
       reviewBugMatrix,
       reviewLinks,
+      reviewRounds,
+      planSummary,
+      changeHighlights,
+      rawDetailFields: {
+        plan_summary:
+          input.plan_summary !== undefined && input.plan_summary !== null
+            ? input.plan_summary
+            : null,
+        change_highlights:
+          input.change_highlights !== undefined && input.change_highlights !== null
+            ? input.change_highlights
+            : null,
+        diff_summary:
+          input.diff_summary !== undefined && input.diff_summary !== null
+            ? input.diff_summary
+            : null,
+        evidence_markdown:
+          input.evidence_markdown !== undefined && input.evidence_markdown !== null
+            ? input.evidence_markdown
+            : null,
+      },
       // P2-3b: review_links without review_bug_matrix are ignored by the
       // composer (links render under the matrix); carry the flag so the
       // compile pipeline can surface a warning instead of dropping silently.
       reviewLinksWithoutMatrix:
-        reviewLinks !== null && reviewBugMatrix === null,
+        reviewLinks !== null && reviewBugMatrix === null && reviewRounds === null,
       request: protocolResult.request,
     },
   };
@@ -1562,6 +2013,9 @@ function compilePrReview(input, context, sync) {
         suggestion: 'Provide review_bug_matrix alongside review_links so the links render under the bug matrix table.',
       });
     }
+    if (prepared?.rawDetailFields) {
+      guardWarnings.push(...detectLowSignalSummary(prepared.rawDetailFields));
+    }
     const card = buildReviewCard(prepared, blocks, {
       profile: activeProfile,
       applyBudgetGuard,
@@ -1814,6 +2268,8 @@ export const PR_REVIEW_JSON_SCHEMA = deepFreeze({
           payload: {},
           description: { type: 'string', minLength: 1, maxLength: 1000 },
           button_label: { type: 'string', minLength: 1, maxLength: 32 },
+          recommended: { type: 'boolean' },
+          recommended: { type: 'boolean' },
         },
       },
     },
@@ -1917,10 +2373,66 @@ export const PR_REVIEW_JSON_SCHEMA = deepFreeze({
         },
       },
     },
+    review_rounds: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 4,
+      description:
+        'Wave 3.5 structured review rounds, e.g. [{ "round": 1, "verdict": "changes_requested", "p0": 1, "p1": 2, "p2": 3, "resolved": { "p0": 0, "p1": 1, "p2": 0 }, "url": "https://github.com/owner/repo/pull/1#discussion_r1" }]. Auto-aggregates into a native five-column matrix plus sum-consistent summary prose. Cannot be combined with review_bug_matrix.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['round', 'verdict', 'p0', 'p1', 'p2', 'resolved', 'url'],
+        properties: {
+          round: { type: 'integer', minimum: 1, maximum: 999 },
+          verdict: { enum: [...PR_REVIEW_STATES] },
+          p0: { type: 'integer', minimum: 0, maximum: 1_000_000 },
+          p1: { type: 'integer', minimum: 0, maximum: 1_000_000 },
+          p2: { type: 'integer', minimum: 0, maximum: 1_000_000 },
+          resolved: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['p0', 'p1', 'p2'],
+            properties: {
+              p0: { type: 'integer', minimum: 0, maximum: 1_000_000 },
+              p1: { type: 'integer', minimum: 0, maximum: 1_000_000 },
+              p2: { type: 'integer', minimum: 0, maximum: 1_000_000 },
+            },
+          },
+          url: { type: 'string', format: 'uri', minLength: 1, maxLength: 2000 },
+        },
+      },
+    },
+    plan_summary: {
+      type: 'string',
+      maxLength: 4000,
+      description:
+        'Structured human-readable implementation plan rendered under "### 实施计划" in the evidence collapsible. Blank syntactically accepted and renders nothing; low-signal values emit LOW_SIGNAL_SUMMARY.',
+    },
+    change_highlights: {
+      type: 'array',
+      maxItems: 20,
+      description:
+        'Per-module change highlights rendered under "### 模块变更亮点" in the evidence collapsible (files metadata is rendered but not scored for LOW_SIGNAL_SUMMARY).',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['module', 'summary'],
+        properties: {
+          module: { type: 'string', minLength: 1, maxLength: 200 },
+          summary: { type: 'string', minLength: 1, maxLength: 1000 },
+          files: {
+            type: 'array',
+            maxItems: 20,
+            items: { type: 'string', minLength: 1, maxLength: 500 },
+          },
+        },
+      },
+    },
     review_links: {
       type: 'array',
       description:
-        'UX-006 review-round links rendered as safe-protocol clickable links under the bug matrix.',
+        'UX-006 review-round links rendered as safe-protocol clickable links under the bug matrix or review_round_matrix.',
       items: {
         type: 'object',
         additionalProperties: false,

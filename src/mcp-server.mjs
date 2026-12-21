@@ -31,6 +31,7 @@ import {
   validateDecisionExecutionInput,
 } from './decision-send.mjs';
 import { renderDecisionCard } from './hitl-card.mjs';
+import { INTENT_KINDS, headerTemplateForIntent } from './im-capability.mjs';
 import {
   createFeedDedup,
   DEFAULT_BURST_CAP_PER_WINDOW,
@@ -187,7 +188,7 @@ const SEND_DECISION_CARD_SCHEMA = Object.freeze({
       minLength: 1,
       maxLength: 1024,
       description:
-        'Optional HitlRequestStore file path for live sends (defaults to .runtime/hitl-requests.json).',
+        'Optional HitlRequestStore path for live sends; precedence: explicit > AGENT_HITL_STORE > FEISHU_HITL_STORE > <packageRoot>/.runtime/hitl-requests.json.',
     },
     // v0.8.0 Slice 2 (REQ-RA-011): ONE additive optional top-level property.
     // Attached orthogonally post-compilation; the 8 frozen template schemas
@@ -243,6 +244,12 @@ const SEND_DECISION_CARD_SCHEMA = Object.freeze({
         },
       },
     },
+    intent: {
+      type: 'string',
+      enum: ['success', 'info', 'warning', 'error'],
+      description:
+        'Optional semantic header intent mapped to a Card 2.0 header color via the active IM capability profile (success→green, info→blue, warning→orange, error→red). Overrides template/request-derived header color; does not change title or store record.',
+    },
   },
   oneOf: [{ required: ['input'] }, { required: ['request'] }],
 });
@@ -270,7 +277,7 @@ const LIFECYCLE_CARD_SCHEMA = Object.freeze({
       minLength: 1,
       maxLength: 1024,
       description:
-        'Optional HitlRequestStore file path (defaults to .runtime/hitl-requests.json).',
+        'Optional HitlRequestStore path; precedence: explicit > AGENT_HITL_STORE > FEISHU_HITL_STORE > <packageRoot>/.runtime/hitl-requests.json.',
     },
     dry_run: {
       type: 'boolean',
@@ -320,7 +327,7 @@ const EXECUTION_CARD_SCHEMA = Object.freeze({
       minLength: 1,
       maxLength: 1024,
       description:
-        'Optional HitlRequestStore file path (defaults to .runtime/hitl-requests.json).',
+        'Optional HitlRequestStore path; precedence: explicit > AGENT_HITL_STORE > FEISHU_HITL_STORE > <packageRoot>/.runtime/hitl-requests.json.',
     },
     dry_run: {
       type: 'boolean',
@@ -348,7 +355,7 @@ const DECISION_STATUS_SCHEMA = Object.freeze({
       minLength: 1,
       maxLength: 1024,
       description:
-        'Optional HitlRequestStore file path (defaults to .runtime/hitl-requests.json).',
+        'Optional HitlRequestStore path; precedence: explicit > AGENT_HITL_STORE > FEISHU_HITL_STORE > <packageRoot>/.runtime/hitl-requests.json.',
     },
   },
 });
@@ -363,7 +370,7 @@ const DECISION_METRICS_SCHEMA = Object.freeze({
       minLength: 1,
       maxLength: 1024,
       description:
-        'Optional HitlRequestStore file path (defaults to .runtime/hitl-requests.json).',
+        'Optional HitlRequestStore path; precedence: explicit > AGENT_HITL_STORE > FEISHU_HITL_STORE > <packageRoot>/.runtime/hitl-requests.json.',
     },
     since: {
       type: 'string',
@@ -398,7 +405,7 @@ export const WAIT_FOR_DECISION_SCHEMA = Object.freeze({
       minLength: 1,
       maxLength: 1024,
       description:
-        'Optional shared HitlRequestStore path; defaults to unified AGENT_HITL_STORE resolution.',
+        'Optional shared HitlRequestStore path; precedence: explicit > AGENT_HITL_STORE > FEISHU_HITL_STORE > <packageRoot>/.runtime/hitl-requests.json.',
     }),
     timeout_ms: Object.freeze({
       type: 'integer',
@@ -1024,7 +1031,7 @@ export function createMcpServer(options = {}) {
       typeof configuredConfig.hitlStorePath === 'string' &&
       configuredConfig.hitlStorePath.trim() !== ''
     ) {
-      return path.resolve(configuredConfig.hitlStorePath);
+      return path.resolve(baseCwd, configuredConfig.hitlStorePath);
     }
     return resolveHitlStorePath({
       env: serverOptions.env ?? process.env,
@@ -1034,6 +1041,19 @@ export function createMcpServer(options = {}) {
       existsSync: serverOptions.existsSync,
       readFileSync: serverOptions.readFileSync,
     });
+  };
+  const applyIntentToCard = (card, intent) => {
+    if (intent === undefined) return card;
+    const mapped = headerTemplateForIntent(intent);
+    return {
+      ...card,
+      header: {
+        ...(card && typeof card.header === 'object' && card.header !== null
+          ? card.header
+          : {}),
+        template: mapped,
+      },
+    };
   };
   const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
@@ -1488,6 +1508,15 @@ export function createMcpServer(options = {}) {
     // Slice 2 (REQ-CU-012): composer surface — layout_hint flows into the
     // template compile context; composer_adapter_name resolves against the
     // programmatic adapter registry (wire carries the NAME only).
+    const intent = args.intent;
+    if (intent !== undefined && (typeof intent !== 'string' || !INTENT_KINDS.includes(intent))) {
+      return invalidToolArguments('send_decision_card', [
+        {
+          path: 'arguments.intent',
+          why: 'must be one of success, info, warning, error',
+        },
+      ]);
+    }
     const layoutHint = args.layout_hint;
     if (layoutHint !== undefined && !LAYOUT_HINTS.includes(layoutHint)) {
       return invalidToolArguments('send_decision_card', [
@@ -1752,14 +1781,23 @@ export function createMcpServer(options = {}) {
             ),
           ],
         },
-        card: renderDecisionCard({
-          ...compiled.request,
-          allowed_approvers: [
-            ...new Set(
-              rawAllowedApprovers.map((entry) => entry.trim()),
-            ),
-          ],
-        }),
+        card: renderDecisionCard(
+          {
+            ...compiled.request,
+            allowed_approvers: [
+              ...new Set(
+                rawAllowedApprovers.map((entry) => entry.trim()),
+              ),
+            ],
+          },
+          intent === undefined ? {} : { intent },
+        ),
+      };
+    }
+    if (intent !== undefined) {
+      compiled = {
+        ...compiled,
+        card: applyIntentToCard(compiled.card, intent),
       };
     }
     if (args.dry_run === true) {
@@ -1915,7 +1953,10 @@ export function createMcpServer(options = {}) {
       };
       try {
         outboundCard = sanitizeTemplatePayload(
-          renderDecisionCard(outboundRequest),
+          renderDecisionCard(
+            outboundRequest,
+            intent === undefined ? {} : { intent },
+          ),
           secrets,
         );
       } catch {
@@ -1972,6 +2013,7 @@ export function createMcpServer(options = {}) {
         storePath,
         card: outboundCard,
         now: serverOptions.now,
+        ...(intent !== undefined ? { intent } : {}),
         ...feedContext,
       });
       if (!result || result.ok !== true) {
@@ -2003,6 +2045,15 @@ export function createMcpServer(options = {}) {
           }
           if (typeof result.chat_id === 'string') {
             failure.chat_id = result.chat_id;
+          }
+          if (typeof result.orphan_card_patched === 'boolean') {
+            failure.orphan_card_patched = result.orphan_card_patched;
+          }
+          if (typeof result.orphan_patch_error === 'string' && result.orphan_patch_error !== '') {
+            failure.orphan_patch_error = scrubFeedDedupFailure(
+              result.orphan_patch_error,
+              'orphan patch failed',
+            );
           }
         }
         return failure;
@@ -2048,9 +2099,16 @@ export function createMcpServer(options = {}) {
         card_schema: '2.0',
       };
       // P2-3c: an explicit adapter fallback warning must reach the LIVE send
-      // response too — not only the dry-run preview.
-      if (Array.isArray(compiled.warnings) && compiled.warnings.length > 0) {
-        payload.warnings = compiled.warnings;
+      // response too — not only the dry-run preview. Merge compiled warnings
+      // before any transport warnings.
+      const compiledWarnings = Array.isArray(compiled.warnings)
+        ? compiled.warnings
+        : [];
+      const transportWarnings = Array.isArray(result.warnings)
+        ? result.warnings
+        : [];
+      if (compiledWarnings.length > 0 || transportWarnings.length > 0) {
+        payload.warnings = [...compiledWarnings, ...transportWarnings];
       }
       if (result.superseded_request_ids !== undefined) {
         payload.superseded_request_ids = result.superseded_request_ids;

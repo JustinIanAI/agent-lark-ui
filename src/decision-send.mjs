@@ -17,6 +17,7 @@ import { BLOCKS_SCHEMA, validateBlocks } from './blocks.mjs';
 import {
   ConfigError,
   PACKAGE_ROOT,
+  defaultHitlStorePath,
   isValidChatId,
   loadConfig,
   resolveDefaultChatId,
@@ -61,13 +62,10 @@ import {
 import {
   createImCapabilityProfile,
   FEISHU_CARD_V2_PROFILE,
+  headerTemplateForIntent,
 } from './im-capability.mjs';
 
-export const DEFAULT_STORE_PATH = path.join(
-  PACKAGE_ROOT,
-  '.runtime',
-  'hitl-requests.json',
-);
+export const DEFAULT_STORE_PATH = defaultHitlStorePath();
 
 export const DECISION_SEND_USAGE = `Usage: agent-lark-send.mjs --request <path|-> [options]
 
@@ -121,6 +119,11 @@ Template options:
                            (valid only with --template, --schema or --list-templates)
   --blocks-schema          Print the safe semantic blocks catalog JSON Schema
                            and exit 0
+  --intent <success|info|warning|error>
+                           Optional semantic Card 2.0 header intent mapped
+                           through the IM capability profile (success→green,
+                           info→blue, warning→orange, error→red). Overrides
+                           the template/request header color; card sends only.
 
 Options:
   --store <path>           HitlRequestStore file (default .runtime/hitl-requests.json)
@@ -183,6 +186,7 @@ const VALUE_FLAGS = new Set([
   '--layout-hint',
   '--capability-profile',
   '--composer-timeout',
+  '--intent',
 ]);
 const BOOLEAN_FLAGS = new Set([
   '--dry-run',
@@ -393,6 +397,7 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
     layoutHint: undefined,
     capabilityProfile: undefined,
     composerTimeoutMs: undefined,
+    intent: undefined,
   };
   const args = [...argv];
   for (let index = 0; index < args.length; index += 1) {
@@ -429,10 +434,22 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
       index += 1;
       value = args[index];
       if (value === undefined || value.startsWith('--')) {
+        if (flag === '--intent') {
+          throw new UsageError(
+            'INVALID_INTENT: --intent requires one of success, info, warning, error.',
+          );
+        }
         throw new UsageError(`Missing value for ${flag}.`);
       }
     }
-    if (value === '') throw new UsageError(`Empty value for ${flag}.`);
+    if (value === '') {
+      if (flag === '--intent') {
+        throw new UsageError(
+          'INVALID_INTENT: --intent requires one of success, info, warning, error.',
+        );
+      }
+      throw new UsageError(`Empty value for ${flag}.`);
+    }
 
     switch (flag) {
       case '--request':
@@ -505,6 +522,14 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
       case '--composer-timeout':
         options.composerTimeoutMs = parseComposerTimeoutMs(value);
         break;
+      case '--intent':
+        try {
+          headerTemplateForIntent(value);
+        } catch (error) {
+          throw new UsageError(`INVALID_INTENT: ${error.message}`);
+        }
+        options.intent = value;
+        break;
       default:
         throw new UsageError(`Unknown option: ${flag}`);
     }
@@ -520,6 +545,24 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
   if (options.help) {
     if (usesLoaderFlags) throw loaderFlagsUsageError();
     return options;
+  }
+
+  const intentDisallowedMode =
+    options.listTemplates ||
+    options.schema ||
+    options.blocksSchema ||
+    options.invalidate !== undefined ||
+    options.cancel !== undefined ||
+    options.apply !== undefined ||
+    options.fail !== undefined ||
+    options.status !== undefined ||
+    options.outboxStatus ||
+    options.outboxDrain ||
+    options.metrics;
+  if (options.intent !== undefined && intentDisallowedMode) {
+    throw new UsageError(
+      '--intent is valid only when sending a decision card (--request / --template send).',
+    );
   }
 
   if (options.listTemplates) {
@@ -773,6 +816,20 @@ function normalizeOrThrow(parsed) {
 
 function scrubSecrets(message, secrets) {
   return scrubConfiguredSecrets(message, secrets);
+}
+
+function applyIntentToCard(card, intent) {
+  if (intent === undefined) return card;
+  const mapped = headerTemplateForIntent(intent);
+  return {
+    ...card,
+    header: {
+      ...(card && typeof card.header === 'object' && card.header !== null
+        ? card.header
+        : {}),
+      template: mapped,
+    },
+  };
 }
 
 async function patchDecisionCard(client, messageId, card) {
@@ -1587,6 +1644,17 @@ export async function sendDecisionRequest({
   // validated with REQ-RA-008 rules and attached onto the request BEFORE
   // card rendering and persistence.
   allowedApprovers = null,
+  // Wave 3.5: semantic header intent and canonical Store resolution inputs.
+  intent,
+  env,
+  envFile,
+  packageRoot,
+  cwd,
+  existsSync,
+  readFileSync,
+  // Programmatic test seams for Store persistence/readback.
+  readbackStore = null,
+  storeFactory = null,
 }) {
   // S2-T5: orthogonal allowed_approvers attach — validate then attach onto
   // the request object before card rendering and persistence.
@@ -1608,6 +1676,24 @@ export async function sendDecisionRequest({
       };
     }
     outboundRequest = validation.request;
+  }
+
+  // Wave 3.5 (REQ-W35-011): validate intent in step 1, before feed-dedup,
+  // Store resolution/preflight, render, send, persist, or readback.
+  if (intent !== undefined) {
+    try {
+      headerTemplateForIntent(intent);
+    } catch (error) {
+      return {
+        ok: false,
+        error: {
+          code: 'INVALID_INTENT',
+          message:
+            error?.message ??
+            'intent must be one of success, info, warning, error.',
+        },
+      };
+    }
   }
 
   // S2-T4: feed-dedup decision runs BEFORE the Feishu send.
@@ -1664,14 +1750,70 @@ export async function sendDecisionRequest({
     };
   }
 
+  // Wave 3.5 (REQ-W35-015): canonical Store path preflight runs strictly
+  // AFTER feed-dedup and BEFORE render, send, persist, or readback.
+  if (
+    storePath !== undefined &&
+    storePath !== null &&
+    (typeof storePath !== 'string' || storePath.trim() === '')
+  ) {
+    return {
+      ok: false,
+      error: {
+        code: 'STORE_PATH_UNRESOLVED',
+        message: 'HITL store path is blank or not a string.',
+      },
+    };
+  }
+  let resolvedStorePath;
+  try {
+    resolvedStorePath = resolveHitlStorePath({
+      ...(typeof storePath === 'string' && storePath.trim() !== ''
+        ? { explicitPath: storePath }
+        : {}),
+      env: env ?? process.env,
+      envFile,
+      packageRoot,
+      cwd,
+      ...(existsSync !== undefined ? { existsSync } : {}),
+      ...(readFileSync !== undefined ? { readFileSync } : {}),
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      error: {
+        code: 'STORE_PATH_UNRESOLVED',
+        message: scrubSecrets(
+          error?.message ?? 'Failed to resolve HITL store path.',
+          secrets,
+        ),
+      },
+    };
+  }
+  if (
+    typeof resolvedStorePath !== 'string' ||
+    resolvedStorePath.trim() === ''
+  ) {
+    return {
+      ok: false,
+      error: {
+        code: 'STORE_PATH_UNRESOLVED',
+        message: 'HITL store path resolved to an empty value.',
+      },
+    };
+  }
+
   // BLOCK-3 (Codex R1): whenever the orthogonal allowlist is attached
   // post-compilation, ALWAYS re-render the Card 2.0 from the updated
   // outboundRequest — never reuse the pre-attach prebuiltCard, so the
   // sent card always displays the 🔒 indicator (without leaking open_ids).
+  const renderOpts = intent === undefined ? {} : { intent };
   const card =
     allowedApprovers !== null && allowedApprovers !== undefined
-      ? renderDecisionCard(outboundRequest)
-      : prebuiltCard ?? renderDecisionCard(outboundRequest);
+      ? renderDecisionCard(outboundRequest, renderOpts)
+      : prebuiltCard != null
+        ? applyIntentToCard(prebuiltCard, intent)
+        : renderDecisionCard(outboundRequest, renderOpts);
   const response = await client.im.message.create({
     params: { receive_id_type: 'chat_id' },
     data: {
@@ -1699,9 +1841,53 @@ export async function sendDecisionRequest({
       },
     };
   }
+
+  const openStore = () => {
+    if (typeof storeFactory === 'function') {
+      return storeFactory({ filePath: resolvedStorePath, now });
+    }
+    if (storeFactory && typeof storeFactory === 'object') return storeFactory;
+    return new HitlRequestStore({ filePath: resolvedStorePath, now });
+  };
+
+  const orphanFailure = async (code, message, reason) => {
+    let patchOutcome = { ok: false, error: 'Orphan patch failed.' };
+    try {
+      const lockedCard = renderInvalidatedDecisionCard(outboundRequest, {
+        reason: '决策状态写入校验失败',
+        superseded_by: null,
+        at: now(),
+      });
+      patchOutcome = await patchDecisionCard(client, messageId, lockedCard);
+    } catch (error) {
+      patchOutcome = {
+        ok: false,
+        error: error?.message ?? String(error),
+      };
+    }
+    const failure = {
+      ok: false,
+      request_id: outboundRequest.request_id,
+      message_id: messageId,
+      chat_id: chatId,
+      persisted: false,
+      delivery: 'orphan',
+      orphan_card_patched: patchOutcome.ok === true,
+      error: { code, message },
+    };
+    if (reason !== undefined) failure.error.reason = reason;
+    if (patchOutcome.ok !== true) {
+      failure.orphan_patch_error = scrubSecrets(
+        patchOutcome.error ?? 'Orphan patch failed.',
+        secrets,
+      );
+    }
+    return failure;
+  };
+
   let registered;
   try {
-    const store = new HitlRequestStore({ filePath: storePath, now });
+    const store = openStore();
     registered = store.registerAndSupersede(
       outboundRequest,
       {
@@ -1719,18 +1905,56 @@ export async function sendDecisionRequest({
       error?.message ??
       (typeof error === 'string' ? error : 'Failed to persist decision request');
     const message = scrubSecrets(detail, secrets);
-    return {
-      ok: false,
-      request_id: outboundRequest.request_id,
-      message_id: messageId,
-      chat_id: chatId,
-      persisted: false,
-      error: {
-        code: 'STORE_PERSIST_FAILED',
-        message,
-      },
-    };
+    return orphanFailure('STORE_PERSIST_FAILED', message);
   }
+
+  // Wave 3.5 (REQ-W35-016): post-write readback against a fresh store handle.
+  let readbackStatus;
+  let readbackRecord;
+  try {
+    const rbStore = readbackStore ?? openStore();
+    readbackStatus = rbStore.getStatus(outboundRequest.request_id);
+    readbackRecord = rbStore.get(outboundRequest.request_id);
+  } catch (error) {
+    const detail = scrubSecrets(
+      error?.message ?? (typeof error === 'string' ? error : 'read failed'),
+      secrets,
+    );
+    return orphanFailure(
+      'STORE_READBACK_FAILED',
+      `Store readback failed: ${detail}`,
+      'read_error',
+    );
+  }
+  let readbackReason = null;
+  if (!readbackStatus || readbackStatus.found !== true || !readbackRecord) {
+    readbackReason = 'missing_record';
+  } else if (readbackStatus.status !== 'pending') {
+    readbackReason = 'status_mismatch';
+  } else if (
+    readbackStatus.message_id !== messageId ||
+    readbackRecord.message_id !== messageId
+  ) {
+    readbackReason = 'message_id_mismatch';
+  } else if (
+    readbackStatus.chat_id !== chatId ||
+    readbackRecord.chat_id !== chatId
+  ) {
+    readbackReason = 'chat_id_mismatch';
+  } else if (
+    readbackRecord.request_id !== outboundRequest.request_id ||
+    readbackRecord.request?.request_id !== outboundRequest.request_id
+  ) {
+    readbackReason = 'request_id_mismatch';
+  }
+  if (readbackReason !== null) {
+    return orphanFailure(
+      'STORE_READBACK_FAILED',
+      `Store readback verification failed (${readbackReason}).`,
+      readbackReason,
+    );
+  }
+
   const hasSubject = Boolean(outboundRequest.subject_id && outboundRequest.subject_revision);
   const supersededRequestIds = [];
   const supersededPatchErrors = [];
@@ -2760,6 +2984,9 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     };
     card = renderDecisionCard(dryRunRequest);
   }
+  if (options.intent !== undefined) {
+    card = applyIntentToCard(card, options.intent);
+  }
   if (options.dryRun) {
     const result = {
       ok: true,
@@ -2783,6 +3010,11 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       : result;
     if (options.json) stdout.write(`${JSON.stringify(outputResult)}\n`);
     else {
+      for (const warning of outputResult.warnings ?? []) {
+        if (warning.code === 'LOW_SIGNAL_SUMMARY') {
+          stderrWrite(`[warn] LOW_SIGNAL_SUMMARY: ${warning.message}`);
+        }
+      }
       stdout.write(
         `agent-lark-send: [dry-run] ${request.request_id} -> ${request.kind} Card 2.0\n`,
       );
@@ -2923,24 +3155,47 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       ...(options.allowedApprovers
         ? { allowedApprovers: options.allowedApprovers }
         : {}),
+      ...(options.intent !== undefined ? { intent: options.intent } : {}),
     });
+    // Wave 3.5 (REQ-W35-006): live JSON/outward result merges compiled
+    // template warnings before any transport/feed warnings.
+    const compiledWarnings =
+      compiled && Array.isArray(compiled.warnings) ? compiled.warnings : [];
+    if (result.ok && compiledWarnings.length > 0) {
+      result.warnings = [
+        ...compiledWarnings,
+        ...(Array.isArray(result.warnings) ? result.warnings : []),
+      ];
+    }
     const outwardResult = templateMode
       ? sanitizeTemplatePayload(result, liveSecrets)
       : result;
 
     if (!outwardResult.ok) {
+      const orphanSuffix =
+        outwardResult.delivery === 'orphan'
+          ? ` (request_id=${outwardResult.request_id}, message_id=${outwardResult.message_id}, orphan_card_patched=${outwardResult.orphan_card_patched === true})`
+          : '';
+      const failureLine = `agent-lark-send: ${outwardResult.error?.message ?? 'send failed'}${orphanSuffix}`;
       stderrWrite(
         templateMode
-          ? sanitizeTemplateDiagnostic(
-              `agent-lark-send: ${outwardResult.error?.message ?? 'send failed'}`,
-              liveSecrets,
-            )
-          : `agent-lark-send: ${scrubSecrets(result.error?.message ?? 'send failed', [config.appSecret])}`,
+          ? sanitizeTemplateDiagnostic(failureLine, liveSecrets)
+          : `agent-lark-send: ${scrubSecrets(
+              `${result.error?.message ?? 'send failed'}${orphanSuffix}`,
+              [config.appSecret],
+            )}`,
       );
       if (options.json && outwardResult.persisted === false) {
         stdout.write(`${JSON.stringify(outwardResult)}\n`);
       }
       return 1;
+    }
+    if (!options.json) {
+      for (const warning of outwardResult.warnings ?? []) {
+        if (warning.code === 'LOW_SIGNAL_SUMMARY') {
+          stderrWrite(`[warn] LOW_SIGNAL_SUMMARY: ${warning.message}`);
+        }
+      }
     }
 
     if ((outwardResult.warnings ?? []).some((w) => w.code === 'FEED_SUPPRESSED' || w.code === 'FEED_COALESCED')) {

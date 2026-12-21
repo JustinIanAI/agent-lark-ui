@@ -116,7 +116,7 @@ const BLOCK_ALLOWED_KEYS = Object.freeze({
   diff_summary: ['type', 'when_field', 'files', 'added', 'deleted', 'key_files', 'details'],
   review_bug_matrix: ['type', 'when_field', 'categories', 'review_links'],
 });
-const OPTION_ALLOWED_KEYS = Object.freeze(['id', 'label', 'style', 'description', 'button_label']);
+const OPTION_ALLOWED_KEYS = Object.freeze(['id', 'label', 'style', 'description', 'button_label', 'recommended']);
 const OPTION_FORBIDDEN_KEYS = new Set(['payload']);
 
 const TEMPLATE_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -1009,7 +1009,7 @@ function validateExternalDeclaration(rawInput, secrets) {
                 path,
                 'INVALID_OPTION',
                 'contains an unsupported option key',
-                'Use only static option keys: id, label, style, kind, description.',
+                'Use only static option keys: id, label, style, description, button_label, recommended.',
               ),
             );
             itemBad = true;

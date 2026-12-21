@@ -837,18 +837,32 @@ function maxVisualWidthForColumn(column, rows) {
 }
 
 /**
- * UX-007 weighted column widths. Explicit `%` widths are reserved verbatim
- * (capped at 99% when auto columns remain); the remaining budget is split
- * between auto columns proportionally to their max visual width as integer
- * percentages with largest-remainder tie-break, each 1..100, summing to the
- * auto budget. Non-percentage explicit widths are preserved verbatim and do
- * not reserve percentage budget.
+ * UX-008 damped column widths. Explicit `width` strings are always returned
+ * verbatim (non-percentage values such as `120px`, explicit percentages, and
+ * overflow are preserved byte-for-byte). Valid explicit percentages (1..100)
+ * reserve budget capped at 99%; auto columns receive the remaining budget
+ * `B = max(A, 100 - min(99, E))` where `A` is the auto column count and `E`
+ * the sum of valid explicit percentages.
+ *
+ * Auto columns are weighted non-linearly by
+ * `min(max(1, maxVisualWidth), 48) ^ 0.65` (empty/zero/negative widths resolve
+ * to weight 1) and nominally bounded by total table column count `N`
+ * (`1:[100,100]`, `2:[20,80]`, `3:[16,58]`, `4:[14,55]`, `5:[12,52]`,
+ * `N>5:[1,100]`). Mixed explicit/auto budgets close through effective bounds
+ * `floorEff = min(F_N, B/A)` and `capEff = max(C_N, B/A)`, splitting `B/A`
+ * equally when the nominal bounds are infeasible (tight budget or forced
+ * over-cap). Nominal allocations use bounded proportional water-filling
+ * `share_i = clamp(lambda * weight_i, floorEff, capEff)` with `sum(share_i) =
+ * B`, followed by deterministic largest-remainder integer rounding
+ * (remainder descending, column index ascending). Final auto percentages are
+ * integers `1..100` summing strictly to `B`; output order matches columns.
  *
  * @param {object} spec normalized TableSpec
  * @returns {string[]} width string per column index
  */
 export function resolveColumnWidths(spec) {
   const columns = spec.columns;
+  const rows = spec.rows;
   const autoIndexes = [];
   let explicitPercentSum = 0;
   for (let index = 0; index < columns.length; index += 1) {
@@ -868,47 +882,90 @@ export function resolveColumnWidths(spec) {
   if (autoIndexes.length === 0) {
     return columns.map((column) => column.width);
   }
+  const totalColumns = columns.length;
+  const autoCount = autoIndexes.length;
   const reservedPercent = Math.min(99, explicitPercentSum);
-  let budget = 100 - reservedPercent;
-  if (budget < autoIndexes.length) budget = autoIndexes.length;
-  const weights = autoIndexes.map((index) =>
-    Math.max(1, maxVisualWidthForColumn(columns[index], spec.rows)),
-  );
-  const sumWeights = weights.reduce((sum, weight) => sum + weight, 0);
-  const rawShares = weights.map((weight) => (weight * budget) / sumWeights);
-  const pcts = rawShares.map((share) => Math.max(1, Math.floor(share)));
-  let total = pcts.reduce((sum, pct) => sum + pct, 0);
-  const remainders = rawShares.map((share) => share - Math.floor(share));
-  while (total > budget) {
-    let best = -1;
-    let bestRemainder = -Infinity;
-    for (let index = 0; index < pcts.length; index += 1) {
-      if (pcts[index] > 1 && remainders[index] > bestRemainder) {
-        bestRemainder = remainders[index];
-        best = index;
-      }
+  const budget = Math.max(autoCount, 100 - reservedPercent);
+
+  const nominalBounds = (() => {
+    switch (totalColumns) {
+      case 1:
+        return [100, 100];
+      case 2:
+        return [20, 80];
+      case 3:
+        return [16, 58];
+      case 4:
+        return [14, 55];
+      case 5:
+        return [12, 52];
+      default:
+        return [1, 100];
     }
-    if (best === -1) break;
-    pcts[best] -= 1;
-    total -= 1;
+  })();
+  const [nominalFloor, nominalCap] = nominalBounds;
+  const floorEff = Math.min(nominalFloor, budget / autoCount);
+  const capEff = Math.max(nominalCap, budget / autoCount);
+
+  const weights = autoIndexes.map((index) => {
+    const raw = maxVisualWidthForColumn(columns[index], rows);
+    const effectiveWidth = Number.isFinite(raw) ? Math.max(1, raw) : 1;
+    const clampedWidth = Math.min(effectiveWidth, 48);
+    return Math.pow(clampedWidth, 0.65);
+  });
+
+  let shares;
+  if (budget < nominalFloor * autoCount || budget > nominalCap * autoCount) {
+    shares = weights.map(() => budget / autoCount);
+  } else if (budget === floorEff * autoCount) {
+    shares = weights.map(() => floorEff);
+  } else if (budget === capEff * autoCount) {
+    shares = weights.map(() => capEff);
+  } else {
+    const clampShare = (value) => Math.min(capEff, Math.max(floorEff, value));
+    const totalAt = (lambda) =>
+      weights.reduce((sum, weight) => sum + clampShare(lambda * weight), 0);
+    let low = 0;
+    let high = 100;
+    for (let iteration = 0; iteration < 100; iteration += 1) {
+      const mid = (low + high) / 2;
+      if (totalAt(mid) < budget) low = mid;
+      else high = mid;
+    }
+    const lambda = (low + high) / 2;
+    shares = weights.map((weight) => clampShare(lambda * weight));
+    const residual = budget - shares.reduce((sum, share) => sum + share, 0);
+    if (residual !== 0) {
+      const interiorIndex = shares.findIndex(
+        (share) => share > floorEff && share < capEff,
+      );
+      if (interiorIndex !== -1) shares[interiorIndex] += residual;
+    }
   }
-  if (total < budget) {
-    const order = pcts
-      .map((pct, index) => ({ index, remainder: remainders[index], pct }))
-      .filter((entry) => entry.pct < 100)
+
+  const base = shares.map((share) => Math.floor(share));
+  const remainders = shares.map((share, index) => share - base[index]);
+  let deficit = budget - base.reduce((sum, value) => sum + value, 0);
+  if (deficit > 0) {
+    const order = base
+      .map((_, index) => ({ index, remainder: remainders[index] }))
       .sort((a, b) => b.remainder - a.remainder || a.index - b.index);
-    for (const entry of order) {
-      if (total >= budget) break;
-      if (pcts[entry.index] >= 100) continue;
-      pcts[entry.index] += 1;
-      total += 1;
+    for (let k = 0; k < deficit && k < order.length; k += 1) {
+      base[order[k].index] += 1;
+    }
+  } else if (deficit < 0) {
+    const order = base
+      .map((_, index) => ({ index, remainder: remainders[index] }))
+      .sort((a, b) => a.remainder - b.remainder || b.index - a.index);
+    for (let k = 0; k < -deficit && k < order.length; k += 1) {
+      if (base[order[k].index] > 1) base[order[k].index] -= 1;
     }
   }
+  const pcts = base.map((value) => Math.min(100, Math.max(1, value)));
   return columns.map((column, index) => {
     const autoIndex = autoIndexes.indexOf(index);
     if (autoIndex === -1) return column.width;
-    const pct = Math.min(100, Math.max(1, pcts[autoIndex]));
-    return `${pct}%`;
+    return `${pcts[autoIndex]}%`;
   });
 }
 

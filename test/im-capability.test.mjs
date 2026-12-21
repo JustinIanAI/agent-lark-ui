@@ -29,6 +29,7 @@ const PROFILE_FIELDS = [
   'form_supported',
   'markdown_cell_links_supported',
   'allowed_block_types',
+  'intent_header_templates',
 ];
 
 const RANGES = [
@@ -143,7 +144,15 @@ test('FEISHU_CARD_V2_PROFILE pins the locked values', () => {
   assert.deepEqual([...FEISHU_CARD_V2_PROFILE.allowed_block_types], [
     'summary', 'table', 'callout', 'collapsible', 'image', 'divider',
     'actions', 'metric_row', 'checklist', 'diff_summary', 'review_bug_matrix',
+    'review_round_matrix',
   ]);
+  assert.deepEqual({ ...FEISHU_CARD_V2_PROFILE.intent_header_templates }, {
+    success: 'green',
+    info: 'blue',
+    warning: 'orange',
+    error: 'red',
+  });
+  assert.equal(Object.isFrozen(FEISHU_CARD_V2_PROFILE.intent_header_templates), true);
 });
 
 test('supported_markdown_subset is a non-empty frozen array', () => {

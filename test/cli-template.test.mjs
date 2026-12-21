@@ -89,7 +89,7 @@ test('--blocks-schema prints the 7-block catalog schema with no credentials', ()
   assert.equal(result.status, 0, result.stderr);
   const schema = JSON.parse(result.stdout);
   assert.equal(schema.type, 'array');
-  assert.equal(schema.$defs.block.oneOf.length, 11);
+  assert.equal(schema.$defs.block.oneOf.length, 12);
   for (const type of [
     'summary',
     'table',
@@ -102,6 +102,7 @@ test('--blocks-schema prints the 7-block catalog schema with no credentials', ()
     'checklist',
     'diff_summary',
     'review_bug_matrix',
+    'review_round_matrix',
   ]) {
     assert.equal(schema.$defs[type].properties.type.const, type);
   }

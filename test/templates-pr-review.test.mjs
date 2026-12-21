@@ -588,6 +588,7 @@ test('S2-T3: PR_REVIEW_JSON_SCHEMA gains exactly the two optional properties (la
   const properties = Object.keys(schemaModule.PR_REVIEW_JSON_SCHEMA.properties).sort();
   assert.deepEqual(properties, [
     'allow_input',
+    'change_highlights',
     'checks',
     'ci_status',
     'diff_summary',
@@ -597,11 +598,13 @@ test('S2-T3: PR_REVIEW_JSON_SCHEMA gains exactly the two optional properties (la
     'images',
     'item_id',
     'options',
+    'plan_summary',
     'pr',
     'request_id',
     'review',
     'review_bug_matrix',
     'review_links',
+    'review_rounds',
     'risks',
     'source_agent',
     'source_bot',

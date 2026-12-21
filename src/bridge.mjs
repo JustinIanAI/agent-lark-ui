@@ -15,6 +15,7 @@
 import { DedupeCache } from './dedupe.mjs';
 import { createCardActionHandler } from './hitl-callback.mjs';
 import { HitlRequestStore } from './hitl-store.mjs';
+import { PACKAGE_ROOT, resolveHitlStorePath } from './config.mjs';
 import { createAuditLog } from './audit-metrics.mjs';
 import { createOutboxStore } from './outbox-store.mjs';
 import { scrubConfiguredSecrets } from './hitl-store.mjs';
@@ -1003,6 +1004,12 @@ export async function startBridge({
   logger,
   sdk,
   fetchImpl = globalThis.fetch,
+  env,
+  envFile,
+  cwd,
+  packageRoot,
+  existsSync,
+  readFileSync,
 }) {
   const domain = resolveSdkDomain(sdk, config);
   const localHitl = config.localHitl === true;
@@ -1021,9 +1028,22 @@ export async function startBridge({
   const configuredSecrets = [config.webhookUrl, config.appSecret, config.appId].filter(
     (value) => typeof value === 'string' && value.length > 0,
   );
-  // Durable `agent_hitl_v1` state. A null path keeps tests fully in memory.
+  // Durable `agent_hitl_v1` state. An explicit null path keeps tests fully
+  // in memory; a hand-built config without hitlStorePath resolves through the
+  // canonical resolver rather than silently falling back to memory.
+  const bridgeStorePath =
+    config.hitlStorePath !== undefined
+      ? config.hitlStorePath
+      : resolveHitlStorePath({
+          env: env ?? process.env,
+          envFile: envFile ?? config.envFile,
+          packageRoot: packageRoot ?? PACKAGE_ROOT,
+          cwd: cwd ?? process.cwd(),
+          ...(existsSync !== undefined ? { existsSync } : {}),
+          ...(readFileSync !== undefined ? { readFileSync } : {}),
+        });
   const hitlStore = new HitlRequestStore({
-    filePath: config.hitlStorePath ?? null,
+    filePath: bridgeStorePath ?? null,
   });
 
   const inbox = config.inboundInboxDir

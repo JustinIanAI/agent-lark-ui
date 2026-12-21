@@ -547,6 +547,7 @@ const PROTOCOL_OPTION_FIELDS = Object.freeze({
   payload: 'scalar',
   description: 'scalar',
   button_label: 'scalar',
+  recommended: 'scalar',
 });
 const PROTOCOL_IMAGE_FIELDS = Object.freeze({
   img_key: 'scalar',

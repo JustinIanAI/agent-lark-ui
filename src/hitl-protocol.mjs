@@ -63,6 +63,7 @@ const OPTION_FIELDS = Object.freeze([
   'payload',
   'description',
   'button_label',
+  'recommended',
 ]);
 const IMAGE_FIELDS = Object.freeze(['img_key', 'alt']);
 const MAX_OPTIONS = 10;
@@ -268,6 +269,15 @@ function normalizeOptions(errors, request) {
         );
       }
     }
+    if (option.recommended !== undefined && typeof option.recommended !== 'boolean') {
+      errors.push(
+        issue(
+          'INVALID_TYPE',
+          `${path}.recommended`,
+          'must be a boolean',
+        ),
+      );
+    }
 
     const entry = {
       id: option.id,
@@ -281,6 +291,7 @@ function normalizeOptions(errors, request) {
     if (option.button_label !== undefined) {
       entry.button_label = option.button_label;
     }
+    if (option.recommended === true) entry.recommended = true;
     normalized.push(entry);
   }
 

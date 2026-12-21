@@ -200,11 +200,21 @@ MCP subtraction defaults match templates and CLI: omitted `allow_input`
 resolves to `false` with no rendered input control across all eight built-ins,
 external templates and raw requests, recommended options keep
 `style: "primary"` in template order, and explicit option styles are preserved
-without MCP rewriting. Card output uses `{ width_mode: "fill", update_multi:
-true }`, native table `row_height: "auto"` / `row_max_height: "120px"` with
-shared 120-visual-width / 4-line `tableCellExceedsProfile` thresholds and
-computed weighted `%` column widths, weighted `metric_row` columns, and
-`img` `scale_type: "fit_horizontal"`. All surfaces run the unified L4 pipeline
+without MCP rewriting. `send_decision_card` accepts optional `intent`
+(`success|info|warning|error`) and option `recommended: true` selects the
+first flagged option as the primary highlight without reordering; the MCP
+`store_path` precedence is explicit `store_path` > server `storePath` >
+configured `hitlStorePath` > `AGENT_HITL_STORE` > `FEISHU_HITL_STORE` >
+`<packageRoot>/.runtime/hitl-requests.json`, and live sends verify persisted
+state via readback (failing closed with orphan-card locking). Card output uses
+`{ width_mode: "fill", update_multi: true }`, native table `row_height:
+"auto"` / `row_max_height: "120px"` with shared 120-visual-width / 4-line
+`tableCellExceedsProfile` thresholds and `UX-008` automatically damped
+weights `min(max(1, maxVisualWidth), 48) ^ 0.65`, total-N floor/cap bounds
+(`1:100/100, 2:20/80, 3:16/58, 4:14/55, 5:12/52, N>5:1/100`), mixed
+explicit/auto closure (`B = max(A, 100 - min(99, E))`) and strict
+largest-remainder integer sum with explicit widths verbatim, weighted
+`metric_row` columns, and `img` `scale_type: "fit_horizontal"`. All surfaces run the unified L4 pipeline
 whose sanitized warnings propagate and whose stage failures degrade to a valid
 Card 2.0 fallback element (`L4_PIPELINE_FALLBACK`); long card replies fold
 fenced code/appendix sections over 2048 UTF-8 bytes

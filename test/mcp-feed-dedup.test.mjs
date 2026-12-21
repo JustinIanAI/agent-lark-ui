@@ -157,6 +157,7 @@ test('S2-T8 schema adds exactly one optional feed_dedup property; tool count sta
     'dry_run',
     'feed_dedup',
     'input',
+    'intent',
     'layout_hint',
     'request',
     'store_path',

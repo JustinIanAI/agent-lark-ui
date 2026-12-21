@@ -43,7 +43,7 @@ working; new cards, action values and forwarded events emit `agent_hitl_v1`.
 | `urgency` | no | `normal` (default) \| `warning` \| `critical`. |
 | `expires_at` | no | ISO-8601 timestamp with timezone. |
 | `allow_input` | no | Boolean. Defaults to `false` for all kinds (including `approval`). Set `true` explicitly to opt into the desktop remark `form`. |
-| `options` | per kind | `Array<{ id, label, style?, payload?, description?, button_label? }>`, unique ids, `style` ∈ `primary` \| `danger` \| `default`. |
+| `options` | per kind | `Array<{ id, label, style?, payload?, description?, button_label?, recommended? }>`, unique ids, `style` ∈ `primary` \| `danger` \| `default`; `recommended: true` (boolean) makes the first flagged option the effective `primary` highlight without reordering. |
 | `images` | no | Optional `Array<{ img_key, alt? }>`, max 5. `img_key` must start with `img_` (`[A-Za-z0-9._-]`, ≤ 256 chars, no `..`); `alt` is an optional trimmed non-empty string ≤ 200 chars (surrounding whitespace is stripped before validation and storage). Rendered as Card 2.0 `img` elements above the decision controls. |
 | `tables` | no | Optional `Array<TableSpec>`, max 3 (staying well under Feishu's 5-table card limit). Each `TableSpec` is validated fail-closed via `normalizeTableSpec()` (unknown fields rejected). Rendered with the three-tier adaptive table renderer after `summary` / `images` and above the decision controls; locked cards render the same tables with zero interactive components. |
 | `allowed_approvers` | no | Optional `Array<open_id>` (max 32, each `^ou_[A-Za-z0-9_-]{6,64}$`, trimmed + deduped). When present, ONLY listed users may act on the card; omitted means open-chat approval. Attached orthogonally post-compilation (CLI `--allowed-approvers`, MCP `send_decision_card.allowed_approvers`, `sendDecisionRequest({ allowedApprovers })`) before rendering/persistence; every revision declares its own value and a superseding card that omits it reverts to open-chat (no silent inheritance). |
@@ -82,8 +82,16 @@ Option rules:
     multi-line explanation rendered in the left markdown column of A1
     `row_split`.
   - `button_label?: string` — trimmed non-empty string, ≤ 32 chars. Explicit
-    short trigger text for the right button in A1 `row_split` (defaults to
-    `⭐ 选 ①` for `style: "primary"`, otherwise `选 ①`).
+    short trigger text for the right button in A1 `row_split` **only when its
+    visual width is ≤ 28 units**; longer labels are attenuated to `⭐ 选 ①`
+    (effective primary) or `选 ①` (non-primary) so Mobile never truncates.
+    Defaults to `⭐ 选 ①` for effective `primary`, otherwise `选 ①`; the
+    button callback `choice_id` is unchanged by copy attenuation.
+  - `recommended?: boolean` — optional; validated as a boolean and preserved
+    only when `true`. When set on one or more options, the first flagged
+    option is highlighted as effective `primary` (text/style in buttons) while
+    option order and explicit `style` values remain untouched; rendered card
+    body may add the recommended marker without rewriting payloads.
 - Optional `images?: Array<{ img_key: string, alt?: string }>` (max 5,
   backward-compatible): each `img_key` must start with `img_`, contain only
   `[A-Za-z0-9._-]`, be ≤ 256 chars and contain no `..`; `alt` is an optional
@@ -133,7 +141,7 @@ Unknown fields are rejected (fail-closed).
 | Field | Required | Notes |
 | --- | --- | --- |
 | `title` | no | Optional section heading, trimmed, ≤ 200 chars, non-blank. |
-| `columns` | yes | Non-empty `Array<{ name, display_name, data_type?, width?, horizontal_align? }>`, unique non-blank `name`s. `data_type` ∈ `text` (default) \| `number` \| `markdown` \| `options`; `horizontal_align` ∈ `left` \| `center` \| `right`; `width` is an optional ≤ 32 char string; explicit `%` widths are reserved verbatim and remaining budget is distributed across auto columns. |
+| `columns` | yes | Non-empty `Array<{ name, display_name, data_type?, width?, horizontal_align? }>`, unique non-blank `name`s. `data_type` ∈ `text` (default) \| `number` \| `markdown` \| `options`; `horizontal_align` ∈ `left` \| `center` \| `right`; `width` is an optional ≤ 32 char string; explicit widths are reserved verbatim and auto widths follow `UX-008` below. |
 | `rows` | yes | `Array<Record<string, unknown>>`; every row is keyed by column `name` (unknown keys and missing cells fail closed). |
 | `page_size` | no | Integer `1–10`, default `5`. |
 | `row_height` | no | `auto` (default) \| `low` \| `medium` \| `high`. |
@@ -167,12 +175,20 @@ Layout resolution (`resolveTableLayoutMode(tableSpec)`):
      `kv_cards`. A newline alone does not trigger `kv_cards`.
   3. Otherwise → `native_table`.
 
-Column widths: explicit `%` widths are reserved verbatim; the remaining
-`100 - sum(explicit%)` budget (minimum `1%` per auto column, deterministic
-overflow reduction) is distributed proportionally to each column's maximum
-visual width (display name plus plain cell text) as integer percentages using
-largest-remainder tie-breaking so widths sum to the available budget and stay
-`1..100`. Both `table-card` and `card-budget` use the single shared
+Column widths (`UX-008`, `resolveColumnWidths`): explicit width strings are
+reserved **verbatim**. Auto columns use non-linear damped weights
+`w_i = min(max(1, maxVisualWidth_i), 48) ^ 0.65` (display name plus plain cell
+text) and total-column-count (`N = columns.length`) floor/cap bounds:
+`N=1: [100,100]`, `N=2: [20,80]`, `N=3: [16,58]`, `N=4: [14,55]`,
+`N=5: [12,52]`, `N>5: [1,100]` (effective per-column bounds are
+`max(floor, ...)` / `min(cap, ...)` as bounded by the auto budget). For mixed
+explicit/auto tables, `A` is the auto-column count, `E` the sum of valid
+explicit `%` widths, `R = min(99, E)` and the auto budget is
+`B = max(A, 100 - R)` so integer percentages are always assignable; when the
+budget cannot satisfy the bounds the columns fall back to deterministic equal
+shares. Otherwise widths are assigned by bounded proportional water-filling
+(λ bisection) then integer largest-remainder rounding, summing strictly to `B`.
+Both `table-card` and `card-budget` use the single shared
 `tableCellExceedsProfile` predicate and profile fields so custom
 `FEISHU_CARD_V2_PROFILE` overrides apply consistently.
 
@@ -193,16 +209,21 @@ Rendering (`renderTableElements(tableSpec)` / `renderTableCard(tableSpec, opts)`
 
 ## 2. Card 2.0 rendering
 
-`renderDecisionCard(request)` produces `{ schema: "2.0", config, header, body }`:
+`renderDecisionCard(request, { notice, intent })` produces `{ schema: "2.0", config, header, body }` (`intent` is the semantic header override):
 
 - Card config is `{ width_mode: "fill", update_multi: true }` on every card
   emitter (no `wide_screen_mode`); explicit caller-supplied custom configs are
   preserved verbatim.
 - Header title: `[待决策 · {source_bot}] {title}`.
 - Header `template`:
-  - `action_trigger` or `urgency === "critical"` → `"red"`
-  - `approval` or `urgency === "warning"` → `"orange"`
-  - `single_choice` / default → `"blue"`
+  - explicit `intent` (`success | info | warning | error`) overrides the
+    heuristic via `FEISHU_CARD_V2_PROFILE.intent_header_templates` or
+    `headerTemplateForIntent(intent)` (defaults `success→green`, `info→blue`,
+    `warning→orange`, `error→red`; custom profiles inherit defaults when
+    omitted and validate closed when supplied);
+  - otherwise `action_trigger` or `urgency === "critical"` → `"red"`,
+    `approval` or `urgency === "warning"` → `"orange"`,
+    `single_choice` / default → `"blue"``
 - Body: metadata line (`Goal`, `Item #n`, short `request_id`) + `summary`
   markdown, optional `img` elements from `request.images` (see `buildImageElement`),
   optional adaptive table elements from `request.tables` (max 3), optional
@@ -220,8 +241,11 @@ Rendering (`renderTableElements(tableSpec)` / `renderTableCard(tableSpec, opts)`
        `**{①} {label}**\n{description}` when `description` is present, or
        `**{①}** {label}` for auto-split long labels;
      - right column: `width: "auto"`, `vertical_align: "center"`, containing a
-       short `width: "default"` button with `button_label` or `⭐ 选 ①`
-       (`primary`) / `选 ①`.
+       short `width: "default"` button whose copy uses `button_label` only if
+       `measureVisualWidth(trimmed) <= 28`, else `⭐ 选 ①` (effective primary)
+       or `选 ①`; effective primary comes from explicit `style: "primary"` or
+       `recommended: true` first-wins, and callback `choice_id` is always the
+       option id.
      This never truncates long or similar-prefix options on Mobile, where
      Card 2.0 `button` text is single-line with ellipsis after ~14–16 CJK chars.
   2. **`horizontal`** — not `row_split`, `<= 2` options **and** every label
@@ -260,8 +284,10 @@ Rendering (`renderTableElements(tableSpec)` / `renderTableCard(tableSpec, opts)`
     `✅ 已选择：{choice_label}` plus timestamp, `由你确认` and optional remark.
   - `renderExpiredDecisionCard(request, { reason, at })` — header `grey`,
     banner `⚠️ 该决策已处理或已失效`.
-  - `renderDecisionCard(request, { notice })` — live/clickable card with an
-    optional banner such as `⚠️ 投递 Agent 失败，请点击重试`.
+  - `renderDecisionCard(request, { notice, intent })` — live/clickable card
+    with an optional banner such as `⚠️ 投递 Agent 失败，请点击重试` and
+    optional semantic header `intent` mapping through
+    `ImCapabilityProfile.intent_header_templates`.
   - All locked views still render `request.tables` (non-interactive `table` /
     markdown / `img` elements) while keeping zero interactive components.
 
@@ -475,7 +501,9 @@ the generic payload. See §5 for the optional `orca-inbound` adapter.
 ### Persistent request store (lock-free per-request atomic store, `STORE_VERSION = 2`)
 
 `src/hitl-store.mjs` (`HitlRequestStore`) evolves the single JSON file
-(default `.runtime/hitl-requests.json`, override with `AGENT_HITL_STORE`) into
+(default `<packageRoot>/.runtime/hitl-requests.json`, resolved canonically by
+`resolveHitlStorePath`: explicit path > `AGENT_HITL_STORE` > `FEISHU_HITL_STORE`
+> env file > package default; blank/whitespace env values are ignored) into
 an immutable, monotonic, per-request revision directory
 `<file>.d/` (mode `0700`). **No lock, reclaim, or claim files are ever
 created**; every cross-process mutation is a kernel-atomic `linkSync` CAS
@@ -1074,7 +1102,20 @@ present) with no `message_id` and no HITL store persistence; approval priority
 bypasses suppression; repeated calls in cooldown return the same warning
 shape. When `feed_dedup` is absent, MCP behavior, output shape and disk writes
 are unchanged and MCP does not auto-enable feed-dedup from environment or
-config. Subtracting defaults stay identical across MCP dry-run/live paths,
+config. `send_decision_card` also accepts optional semantic `intent`
+(`success | info | warning | error`, validated before compile/channel/store
+effects; invalid values return `INVALID_TOOL_ARGUMENTS` at
+`arguments.intent`). Live sends resolve the Store canonically (`store_path` >
+configured `storePath` > `AGENT_HITL_STORE` > `FEISHU_HITL_STORE` > package
+default; unresolved/blank paths fail closed with `STORE_PATH_UNRESOLVED`),
+persist via `registerAndSupersede`, and verify a fresh readback (`status`,
+`message_id`, `chat_id`, `request_id`). Persist or readback failure returns
+`{ ok: false, persisted: false, delivery: "orphan", request_id, message_id,
+chat_id, orphan_card_patched, error: { code: "STORE_PERSIST_FAILED" |
+"STORE_READBACK_FAILED" | "STORE_PATH_UNRESOLVED", message, reason? } }` and
+best-effort patches the already-sent card to an invalidated state without
+marking the decision resolved or patching superseded cards. Subtracting
+defaults stay identical across MCP dry-run/live paths,
 CLI and templates: omitted `allow_input` and template compilation across all
 eight built-ins, external templates and raw requests normalize to
 `allow_input: false` with no rendered `input`/`form` control, and
@@ -1086,13 +1127,26 @@ rewrites options).
 
 Alongside raw `agent_hitl_v1` requests, `agent-lark-send --template <name>` and
 MCP `send_decision_card` compile structured evidence with built-in templates to
-safe semantic `blocks[]` and Card 2.0 (`summary`, `table`, `callout`,
-`collapsible`, `image`, `divider`, `actions`, `metric_row`, `checklist`,
-`diff_summary`, `review_bug_matrix`), never raw Card JSON:
+safe semantic `blocks[]` and Card 2.0 (12 types: `summary`, `table`,
+`callout`, `collapsible`, `image`, `divider`, `actions`, `metric_row`,
+`checklist`, `diff_summary`, `review_bug_matrix`, `review_round_matrix`), never
+raw Card JSON. `review_round_matrix` renders the auto-aggregated five-column
+(`缺陷类别`, `P0`, `P1`, `P2`, `合计`) matrix from `review_rounds[]` using the
+shared native-table renderer and emits `REVIEW_MATRIX_CELL_WIDTH_EXCEEDED`
+when a custom profile falls back away from `native_table`:
 
 - `pr-review` — PR Review / Gate 2 approval (`approve_merge`, `hold`).
-  Optional `review_bug_matrix` (`{ categories: [{ category, p0, p1, p2 }] }`)
-  renders a table with an auto-summed total column and total row; optional
+  Structured `review_rounds[]` (1–4 dense rounds `{ round, verdict, url?,
+  p0, p1, p2, resolved_p0?, resolved_p1?, resolved_p2? }`) auto-aggregates
+  into a five-column `review_round_matrix` and sum-consistent summary prose
+  (`**评审轮次汇总**：共 … 轮；累计发现 …；累计已解决 …；最终剩余 …。`), with
+  round links rendered safely; legacy `review_bug_matrix`
+  (`{ categories: [{ category, p0, p1, p2 }] }`) remains supported and
+  mutually exclusive with `review_rounds` (`CONFLICTING_REVIEW_EVIDENCE`).
+  Optional `plan_summary` and `change_highlights[]` (`{ module, summary,
+  files? }`, max 20) render ordered collapsible details; low-signal summaries
+  (empty/placeholder, diff-stats-only, bare URL) emit a deterministic
+  `LOW_SIGNAL_SUMMARY` warning (field `summary`) without throwing. Optional
   `review_links` (`[{ label, url }]`) renders safe-protocol clickable links
   beside the matrix (unsafe schemes dropped with a warning, labels preserved).
   Card density is selectable: CLI `--layout-hint compact|executive|detailed`

@@ -840,38 +840,223 @@ function cellToPlainText(column, value) {
   return String(value ?? '');
 }
 
-function findNextMarkdownLink(text, startIndex) {
-  let cursor = startIndex;
-  while (cursor < text.length) {
-    const open = text.indexOf('[', cursor);
-    if (open === -1) return null;
-    const close = text.indexOf(']', open + 1);
-    if (close === -1) return null;
-    if (text[close + 1] !== '(') {
-      cursor = open + 1;
+function isAsciiMarkdownPunctuation(ch) {
+  if (typeof ch !== 'string' || ch.length === 0) return false;
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 0x21 && code <= 0x2f) ||
+    (code >= 0x3a && code <= 0x40) ||
+    (code >= 0x5b && code <= 0x60) ||
+    (code >= 0x7b && code <= 0x7e)
+  );
+}
+
+function unescapeMarkdownDestination(raw) {
+  let result = '';
+  for (let index = 0; index < raw.length; index += 1) {
+    const ch = raw[index];
+    if (
+      ch === '\\' &&
+      index + 1 < raw.length &&
+      isAsciiMarkdownPunctuation(raw[index + 1])
+    ) {
+      result += raw[index + 1];
+      index += 1;
+    } else {
+      result += ch;
+    }
+  }
+  return result;
+}
+
+function isEscapedMarkdownChar(text, index) {
+  let backslashes = 0;
+  for (let cursor = index - 1; cursor >= 0 && text[cursor] === '\\'; cursor -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
+/**
+ * Find the closing `]` for a link label, handling CommonMark backslash
+ * escapes, nested balanced brackets (`[foo [bar]]`, `[![alt](url)]`) and
+ * backtick code spans whose contents are literal.
+ */
+function findMarkdownLabelClose(text, openIndex) {
+  let depth = 0;
+  for (let index = openIndex; index < text.length; index += 1) {
+    const ch = text[index];
+    if (ch === '\\' && index + 1 < text.length) {
+      index += 1;
       continue;
     }
-    const label = text.slice(open + 1, close);
-    if (label.length === 0 || label.includes('[')) {
-      cursor = open + 1;
+    if (ch === '`') {
+      let runLength = 1;
+      while (index + runLength < text.length && text[index + runLength] === '`') {
+        runLength += 1;
+      }
+      let search = index + runLength;
+      let codeSpanEnd = -1;
+      while (search < text.length) {
+        if (text[search] === '`') {
+          let closeRun = 1;
+          while (search + closeRun < text.length && text[search + closeRun] === '`') {
+            closeRun += 1;
+          }
+          if (closeRun === runLength) {
+            codeSpanEnd = search + closeRun;
+            break;
+          }
+          search += closeRun;
+        } else {
+          search += 1;
+        }
+      }
+      if (codeSpanEnd !== -1) {
+        index = codeSpanEnd - 1;
+        continue;
+      }
+      index += runLength - 1;
       continue;
     }
-    let depth = 1;
-    let pos = close + 2;
-    while (pos < text.length && depth > 0) {
-      const ch = text[pos];
-      if (ch === '(') depth += 1;
-      else if (ch === ')') depth -= 1;
-      pos += 1;
+    if (ch === '[') {
+      depth += 1;
+    } else if (ch === ']') {
+      depth -= 1;
+      if (depth === 0) return index;
     }
-    if (depth !== 0) {
-      cursor = open + 1;
+  }
+  return -1;
+}
+
+function skipMarkdownLinkWhitespace(text, index) {
+  let cursor = index;
+  while (
+    cursor < text.length &&
+    (text[cursor] === ' ' ||
+      text[cursor] === '\t' ||
+      text[cursor] === '\n' ||
+      text[cursor] === '\r')
+  ) {
+    cursor += 1;
+  }
+  return cursor;
+}
+
+function parseMarkdownLinkTail(text, index) {
+  let cursor = skipMarkdownLinkWhitespace(text, index);
+  if (cursor >= text.length) return null;
+  if (text[cursor] === ')') return cursor + 1;
+  const opener = text[cursor];
+  if (opener !== '"' && opener !== "'" && opener !== '(') return null;
+  const closer = opener === '(' ? ')' : opener;
+  let scan = cursor + 1;
+  let closed = false;
+  while (scan < text.length) {
+    const ch = text[scan];
+    if (
+      ch === '\\' &&
+      scan + 1 < text.length &&
+      isAsciiMarkdownPunctuation(text[scan + 1])
+    ) {
+      scan += 2;
       continue;
     }
-    const url = text.slice(close + 2, pos - 1);
-    return { start: open, end: pos, label, url };
+    if (ch === closer) {
+      closed = true;
+      scan += 1;
+      break;
+    }
+    scan += 1;
+  }
+  if (!closed) return null;
+  cursor = skipMarkdownLinkWhitespace(text, scan);
+  return cursor < text.length && text[cursor] === ')' ? cursor + 1 : null;
+}
+
+function parseAngleMarkdownDestination(text, start) {
+  let content = '';
+  for (let index = start + 1; index < text.length; index += 1) {
+    const ch = text[index];
+    if (ch === '\\' && index + 1 < text.length) {
+      content += ch + text[index + 1];
+      index += 1;
+      continue;
+    }
+    if (ch === '>') {
+      const tail = parseMarkdownLinkTail(text, index + 1);
+      if (tail === null) return null;
+      return {
+        rawDestination: content,
+        destination: unescapeMarkdownDestination(content),
+        end: tail,
+      };
+    }
+    if (ch === '<' || ch === '\n' || ch === '\r') return null;
+    content += ch;
   }
   return null;
+}
+
+function parseMarkdownLinkDestination(text, start) {
+  if (text[start] === '<') {
+    const angle = parseAngleMarkdownDestination(text, start);
+    if (angle !== null) return angle;
+    // Fail closed: malformed angle destinations fall through to bare scan so
+    // a closing `)` still lets the http(s) allowlist reject the raw URL.
+  }
+  let depth = 1;
+  let index = start;
+  while (index < text.length) {
+    const ch = text[index];
+    if (ch === '\\' && index + 1 < text.length) {
+      const next = text[index + 1];
+      if (isAsciiMarkdownPunctuation(next)) {
+        index += 2;
+        continue;
+      }
+      index += 1;
+      continue;
+    }
+    if (ch === '(') {
+      depth += 1;
+      index += 1;
+      continue;
+    }
+    if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        const rawDestination = text.slice(start, index);
+        return {
+          rawDestination,
+          destination: unescapeMarkdownDestination(rawDestination),
+          end: index + 1,
+        };
+      }
+      index += 1;
+      continue;
+    }
+    index += 1;
+  }
+  return null;
+}
+
+function parseMarkdownLinkAt(text, openIndex) {
+  if (text[openIndex] !== '[' || isEscapedMarkdownChar(text, openIndex)) {
+    return null;
+  }
+  const labelClose = findMarkdownLabelClose(text, openIndex);
+  if (labelClose === -1 || text[labelClose + 1] !== '(') return null;
+  const destination = parseMarkdownLinkDestination(text, labelClose + 2);
+  if (destination === null) return null;
+  return {
+    start: openIndex,
+    labelEnd: labelClose,
+    end: destination.end,
+    label: text.slice(openIndex + 1, labelClose),
+    rawDestination: destination.rawDestination,
+    destination: destination.destination,
+  };
 }
 
 const UNSAFE_URL_RE = /[\s()[\]<>`\\]/;
@@ -896,6 +1081,65 @@ function isSafeHttpUrl(value) {
 }
 
 /**
+ * Recursively sanitize every `[label](destination)` link span in a string,
+ * outer links first. CommonMark label escaping/nesting and destination
+ * backslash escapes, `<...>` wrappers and balanced parentheses are parsed so
+ * nested labels (`[foo [bar]]`), image-wrapped links and escaped brackets or
+ * parentheses cannot hide a non-http(s) destination.
+ */
+function sanitizeMarkdownLinks(text, column, rowIndex, warnings, linksSupported) {
+  if (!text.includes('[')) return text;
+  let result = '';
+  let cursor = 0;
+  let search = 0;
+  while (search < text.length) {
+    const open = text.indexOf('[', search);
+    if (open === -1) break;
+    if (isEscapedMarkdownChar(text, open)) {
+      search = open + 1;
+      continue;
+    }
+    const match = parseMarkdownLinkAt(text, open);
+    if (match === null) {
+      search = open + 1;
+      continue;
+    }
+    result += text.slice(cursor, match.start);
+    const sanitizedLabel = sanitizeMarkdownLinks(
+      match.label,
+      column,
+      rowIndex,
+      warnings,
+      linksSupported,
+    );
+    if (!linksSupported) {
+      result += escapeMarkdownText(sanitizedLabel);
+    } else if (!isSafeHttpUrl(match.destination)) {
+      if (Array.isArray(warnings)) {
+        warnings.push({
+          code: 'UNSAFE_CELL_LINK_REJECTED',
+          message: `Rejected unsafe URL scheme in table cell "${match.rawDestination.slice(0, 64)}"`,
+          suggestion: 'Use an http:// or https:// URL in table cell links.',
+          cell_path: `$.rows[${rowIndex}].${column.name}`,
+        });
+      }
+      // Escape the label so raw markdown/HTML never reaches the rendered cell.
+      result += escapeMarkdownText(sanitizedLabel);
+    } else {
+      const labelSegment =
+        sanitizedLabel === match.label
+          ? text.slice(match.start, match.labelEnd + 1)
+          : `[${sanitizedLabel}]`;
+      result += labelSegment + text.slice(match.labelEnd + 1, match.end);
+    }
+    cursor = match.end;
+    search = match.end;
+  }
+  result += text.slice(cursor);
+  return result;
+}
+
+/**
  * Resolve a markdown-typed cell value by scanning EVERY `[label](url)` span
  * in the cell (not only a full-cell match), then deciding the scheme via the
  * http(s) allowlist. Safe links stay byte-identical; unsafe/unsupported links
@@ -905,33 +1149,7 @@ function isSafeHttpUrl(value) {
 export function resolveMarkdownCell(value, column, rowIndex, warnings, profile) {
   const text = String(value ?? '');
   const linksSupported = !(profile && profile.markdown_cell_links_supported === false);
-  let result = '';
-  let cursor = 0;
-  let match = findNextMarkdownLink(text, cursor);
-  if (match === null) return text;
-  while (match !== null) {
-    result += text.slice(cursor, match.start);
-    if (!linksSupported) {
-      result += escapeMarkdownText(match.label);
-    } else if (!isSafeHttpUrl(match.url)) {
-      if (Array.isArray(warnings)) {
-        warnings.push({
-          code: 'UNSAFE_CELL_LINK_REJECTED',
-          message: `Rejected unsafe URL scheme in table cell "${match.url.slice(0, 64)}"`,
-          suggestion: 'Use an http:// or https:// URL in table cell links.',
-          cell_path: `$.rows[${rowIndex}].${column.name}`,
-        });
-      }
-      // Escape the label so raw markdown/HTML never reaches the rendered cell
-      result += escapeMarkdownText(match.label);
-    } else {
-      result += text.slice(match.start, match.end);
-    }
-    cursor = match.end;
-    match = findNextMarkdownLink(text, cursor);
-  }
-  result += text.slice(cursor);
-  return result;
+  return sanitizeMarkdownLinks(text, column, rowIndex, warnings, linksSupported);
 }
 
 const PERCENT_WIDTH_RE = /^(\d{1,3})%$/;

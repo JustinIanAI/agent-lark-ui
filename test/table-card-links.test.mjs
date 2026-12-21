@@ -354,3 +354,96 @@ test('UX-009 P1: markdown_cell_links_supported false strips embedded links too',
   assert.equal(cell, '看 文档 即可');
   assert.deepEqual(warnings, []);
 });
+
+// ── Codex Round 2 P1 regressions: CommonMark nested/escaped link labels ──
+
+test('UX-009 Round2 P1: nested bracket label cannot hide unsafe destination', () => {
+  const warnings = [];
+  const elements = render(['[foo [bar]](javascript:alert(1))'], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+  });
+  const cell = elements.find((el) => el.tag === 'table').rows[0].link;
+  assert.equal(cell.includes('javascript:'), false, 'nested-label unsafe URL removed');
+  assert.equal(cell.includes('foo'), true);
+  assert.equal(cell.includes('bar'), true);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].code, 'UNSAFE_CELL_LINK_REJECTED');
+  assert.equal(warnings[0].cell_path, '$.rows[0].link');
+});
+
+test('UX-009 Round2 P1: image-wrapped label does not match inner safe link and miss outer unsafe link', () => {
+  const warnings = [];
+  const elements = render(
+    ['[![alt](https://example.com/i.png)](javascript:alert(1))'],
+    { profile: FEISHU_CARD_V2_PROFILE, warnings },
+  );
+  const cell = elements.find((el) => el.tag === 'table').rows[0].link;
+  assert.equal(cell.includes('javascript:'), false, 'outer unsafe URL removed');
+  assert.equal(cell.includes('alt'), true, 'image alt label preserved');
+  assert.equal(cell.includes('](javascript:'), false, 'no outer unsafe link remains');
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].code, 'UNSAFE_CELL_LINK_REJECTED');
+});
+
+test('UX-009 Round2 P1: escaped right bracket in label cannot hide unsafe destination', () => {
+  const warnings = [];
+  const elements = render(['[a\\]b](javascript:alert(1))'], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+  });
+  const cell = elements.find((el) => el.tag === 'table').rows[0].link;
+  assert.equal(cell.includes('javascript:'), false);
+  assert.equal(cell.includes('a'), true);
+  assert.equal(cell.includes('b'), true);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].code, 'UNSAFE_CELL_LINK_REJECTED');
+});
+
+test('UX-009 Round2 P1: escaped parenthesis in destination cannot hide unsafe destination', () => {
+  const warnings = [];
+  const elements = render(['[x](javascript:alert\\(1)'], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+  });
+  const cell = elements.find((el) => el.tag === 'table').rows[0].link;
+  assert.equal(cell.includes('javascript:'), false);
+  assert.equal(cell.includes('alert'), false);
+  assert.equal(cell.includes('x'), true);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].code, 'UNSAFE_CELL_LINK_REJECTED');
+});
+
+test('UX-009 Round2 P1: safe nested-label link stays byte-identical with no warnings', () => {
+  const warnings = [];
+  const safe = '[foo [bar]](https://example.com)';
+  const elements = render([safe], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+  });
+  const cell = elements.find((el) => el.tag === 'table').rows[0].link;
+  assert.equal(cell, safe);
+  assert.deepEqual(warnings, []);
+});
+
+test('UX-009 Round2 P1: angle-bracket destinations are validated with the same allowlist', () => {
+  const unsafeWarnings = [];
+  const unsafe = render(['[x](<javascript:alert(1)>)'], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings: unsafeWarnings,
+  });
+  const unsafeCell = unsafe.find((el) => el.tag === 'table').rows[0].link;
+  assert.equal(unsafeCell.includes('javascript:'), false);
+  assert.equal(unsafeCell.includes('x'), true);
+  assert.equal(unsafeWarnings.length, 1);
+  assert.equal(unsafeWarnings[0].code, 'UNSAFE_CELL_LINK_REJECTED');
+
+  const safeWarnings = [];
+  const safe = '[x](<https://example.com/a>)';
+  const safeEls = render([safe], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings: safeWarnings,
+  });
+  assert.equal(safeEls.find((el) => el.tag === 'table').rows[0].link, safe);
+  assert.deepEqual(safeWarnings, []);
+});

@@ -110,6 +110,23 @@ export {
 } from './blocks.mjs';
 
 export {
+  deriveContextHint,
+  normalizeContextHint,
+  deriveContextHintFromRecord,
+} from './context-hint.mjs';
+
+export {
+  L4_PIPELINE_FALLBACK_CODE,
+  L4_FALLBACK_ELEMENT,
+  L4_WARNING_WHITELIST,
+  sanitizeL4Warning,
+  sanitizeL4Warnings,
+  renderL4Blocks,
+  runL4Pipeline,
+  renderRawL4Surface,
+} from './l4-pipeline.mjs';
+
+export {
   TEMPLATE_NAME_RE,
   BUILTIN_TEMPLATE_NAMES,
   TemplateRegistryError,
@@ -351,6 +368,10 @@ export {
   TABLE_MODES,
   TABLE_DATA_TYPES,
   TABLE_ROW_HEIGHTS,
+  DEFAULT_ROW_HEIGHT,
+  DEFAULT_ROW_MAX_HEIGHT,
+  ROW_MAX_HEIGHT_RE,
+  resolveColumnWidths,
   TABLE_ALIGNMENTS,
   TABLE_OPTION_COLORS,
   TableSpecError,
@@ -428,6 +449,7 @@ export {
   ImCapabilityProfile,
   createImCapabilityProfile,
   FEISHU_CARD_V2_PROFILE,
+  tableCellExceedsProfile,
 } from './im-capability.mjs';
 
 export {
@@ -444,6 +466,8 @@ export {
   COMPOSER_DEFAULT_TIMEOUT_MS,
   COMPOSER_MAX_TIMEOUT_MS,
   ComposerError,
+  composeBlockSurface,
+  composeBlockSurfaceSync,
   composeDecisionSurface,
   composeDecisionSurfaceSync,
   registerComposerAdapter,

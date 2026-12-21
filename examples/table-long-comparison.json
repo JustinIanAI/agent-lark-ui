@@ -1,14 +1,23 @@
 {
   "title": "发布方案对比",
   "columns": [
-    { "name": "plan", "display_name": "方案" },
-    { "name": "pros", "display_name": "优点" },
-    { "name": "risks", "display_name": "风险" }
+    {
+      "name": "plan",
+      "display_name": "方案"
+    },
+    {
+      "name": "pros",
+      "display_name": "优点"
+    },
+    {
+      "name": "risks",
+      "display_name": "风险"
+    }
   ],
   "rows": [
     {
       "plan": "方案 A",
-      "pros": "先灰度 10% 流量观察核心指标，确认稳定后再逐步放量到全部线上实例。",
+      "pros": "先灰度 10% 流量观察核心指标，确认稳定后再逐步放量到全部线上实例，并在每个阶段保留人工确认窗口与完整监控告警阈值，确保任何异常都能第一时间暂停发布并回退到上一个稳定版本。",
       "risks": "整体发布周期变长，需要额外安排一次值班观察窗口，但可以显著降低回滚成本。"
     },
     {

@@ -107,7 +107,7 @@ test('renderDecisionCard emits valid Feishu Card 2.0 JSON with orange approval h
 
   assert.equal(parsed.schema, '2.0');
   assert.deepEqual(parsed.config, {
-    wide_screen_mode: true,
+    width_mode: 'fill',
     update_multi: true,
   });
   assert.equal(
@@ -1352,6 +1352,7 @@ test('buildImageElement produces a strict Card 2.0 img element', () => {
     img_key: 'img_v2_shot',
     alt: { tag: 'plain_text', content: 'Chart' },
     mode: 'fit_horizontal',
+    scale_type: 'fit_horizontal',
     preview: true,
   });
 
@@ -1367,7 +1368,23 @@ test('buildImageElement produces a strict Card 2.0 img element', () => {
       img_key: 'img_v2_large',
       alt: { tag: 'plain_text', content: 'Big chart' },
       mode: 'large',
+      scale_type: 'fit_horizontal',
       preview: false,
+    },
+  );
+
+  assert.deepEqual(
+    buildImageElement({
+      img_key: 'img_v2_custom',
+      scale_type: 'fit_vertical',
+    }),
+    {
+      tag: 'img',
+      img_key: 'img_v2_custom',
+      alt: { tag: 'plain_text', content: 'image' },
+      mode: 'fit_horizontal',
+      scale_type: 'fit_vertical',
+      preview: true,
     },
   );
 
@@ -1376,6 +1393,7 @@ test('buildImageElement produces a strict Card 2.0 img element', () => {
     img_key: 'img_plain',
     alt: { tag: 'plain_text', content: 'image' },
     mode: 'fit_horizontal',
+    scale_type: 'fit_horizontal',
     preview: true,
   });
 
@@ -1385,6 +1403,15 @@ test('buildImageElement produces a strict Card 2.0 img element', () => {
 test('buildImageElement rejects invalid img_key values', () => {
   for (const imgKey of ['', 'not_img', 'img_', 'img_x/y', '../img_x', null, 42]) {
     assert.throws(() => buildImageElement({ img_key: imgKey }), RangeError);
+  }
+});
+
+test('buildImageElement rejects invalid scale_type values', () => {
+  for (const scaleType of ['', 'fit horizontal', 'fit/vertical', '../x', null, 42]) {
+    assert.throws(
+      () => buildImageElement({ img_key: 'img_ok', scale_type: scaleType }),
+      RangeError,
+    );
   }
 });
 
@@ -1418,6 +1445,7 @@ test('renderDecisionCard embeds request images above the decision controls', () 
     img_key: 'img_v2_shot_1',
     alt: { tag: 'plain_text', content: 'Dashboard' },
     mode: 'fit_horizontal',
+    scale_type: 'fit_horizontal',
     preview: true,
   });
   assert.equal(images[1].alt.content, 'image');
@@ -1535,7 +1563,7 @@ test('renderDecisionCard supports multiple tables and kv_cards table layouts', (
           rows: [
             {
               plan: '方案 A',
-              detail: '先在灰度环境观察核心指标，确认稳定后再逐步放量到全部线上实例。',
+              detail: '先在灰度环境观察核心指标，确认稳定后再逐步放量到全部线上实例。'.repeat(6),
             },
           ],
         },

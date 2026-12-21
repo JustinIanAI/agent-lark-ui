@@ -29,6 +29,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  deriveContextHintFromRecord,
+  normalizeContextHint,
+} from './context-hint.mjs';
 
 export const INBOUND_INBOX_VERSION = 1;
 export const INBOUND_MAX_RECORD_BYTES = 256_000;
@@ -98,6 +102,20 @@ export function deriveBatchId(chatId, messageIds) {
 }
 
 /**
+ * Derive the stable topic batch identity of an EXACT membership inside one
+ * thread: `sha256_hex(canonicalJSON([chat_id, 'root', root_id, ...sorted ids]))`.
+ * Only used when opt-in topic batching is enabled and root_id is non-empty.
+ */
+export function deriveTopicBatchId(chatId, rootId, messageIds) {
+  const ids = [...messageIds].sort();
+  return sha256Hex(canonicalTuple([chatId, 'root', rootId, ...ids]));
+}
+
+function trimmedRootId(record) {
+  return typeof record?.root_id === 'string' ? record.root_id.trim() : '';
+}
+
+/**
  * The per-payload `Idempotency-Key` sent to the webhook for an EXACT
  * membership: `inbound:<batch_id>`.
  */
@@ -131,6 +149,7 @@ export function createInboundInbox({
   retentionMs = DEFAULT_RETENTION_MS,
   deadLetterRetentionMs = retentionMs * 7,
   maxRevisionsPerRecord = DEFAULT_MAX_REVISIONS_PER_RECORD,
+  batchByRoot = false,
   ensureDir: ensureDirOnCreate = true,
   readFileSync = fs.readFileSync,
   writeFileSync = fs.writeFileSync,
@@ -142,6 +161,9 @@ export function createInboundInbox({
 } = {}) {
   if (typeof scrubber !== 'function') {
     throw inboxError('INBOX_SCRUBBER_REQUIRED', 'createInboundInbox requires a scrubber function.');
+  }
+  if (typeof batchByRoot !== 'boolean') {
+    throw new TypeError('batchByRoot must be a boolean.');
   }
   if (!Number.isInteger(maxRetries) || maxRetries < 0) {
     throw new TypeError('maxRetries must be a non-negative integer.');
@@ -338,7 +360,7 @@ export function createInboundInbox({
   }
 
   function buildRecord(input, rev, nowMs) {
-    return {
+    const draft = {
       inbox_version: INBOUND_INBOX_VERSION,
       message_id: input.message_id,
       chat_id: input.chat_id ?? '',
@@ -370,6 +392,11 @@ export function createInboundInbox({
       raw_content: input.raw_content ?? null,
       mentions: Array.isArray(input.mentions) ? input.mentions : [],
     };
+    draft.context_hint =
+      input.context_hint !== undefined
+        ? normalizeContextHint(input.context_hint)
+        : deriveContextHintFromRecord(draft);
+    return draft;
   }
 
   function assertTransition(current, expected, action) {
@@ -548,6 +575,22 @@ export function createInboundInbox({
       const firstKey = [...existing.keys()].sort()[0];
       members = existing.get(firstKey);
       batchId = firstKey;
+    } else if (fresh.length > 0 && batchByRoot) {
+      const byRoot = new Map();
+      for (const entry of fresh) {
+        const root = trimmedRootId(entry);
+        if (!byRoot.has(root)) byRoot.set(root, []);
+        byRoot.get(root).push(entry);
+      }
+      const nonEmptyRoots = [...byRoot.keys()].filter((root) => root !== '').sort();
+      const selectedRoot =
+        nonEmptyRoots.length > 0 ? nonEmptyRoots[0] : '';
+      members = byRoot.get(selectedRoot) ?? [];
+      const memberIds = members.map((member) => member.message_id);
+      batchId =
+        selectedRoot !== ''
+          ? deriveTopicBatchId(chatId, selectedRoot, memberIds)
+          : deriveBatchId(chatId, memberIds);
     } else if (fresh.length > 0) {
       members = fresh;
       batchId = deriveBatchId(
@@ -664,25 +707,36 @@ export function createInboundInbox({
    * fresh one for its smaller payload. The group lock is kept.
    */
   function requeueUnacked(messageIds, { at } = {}) {
-    const chatMembers = new Map();
+    const buckets = new Map();
     const currents = [];
     for (const messageId of messageIds) {
       const record = readRecord(messageId);
       assertTransition(record.state, 'dispatched', 'requeueUnacked');
       currents.push(record);
-      if (!chatMembers.has(record.chat_id)) chatMembers.set(record.chat_id, []);
-      chatMembers.get(record.chat_id).push(messageId);
+      const bucketKey = batchByRoot
+        ? `${record.chat_id}\u0000${trimmedRootId(record)}`
+        : record.chat_id;
+      if (!buckets.has(bucketKey)) buckets.set(bucketKey, []);
+      buckets.get(bucketKey).push(messageId);
     }
     const results = [];
     for (const current of currents) {
-      const members = (chatMembers.get(current.chat_id) ?? []).sort();
+      const root = trimmedRootId(current);
+      const bucketKey = batchByRoot
+        ? `${current.chat_id}\u0000${root}`
+        : current.chat_id;
+      const members = (buckets.get(bucketKey) ?? []).sort();
+      const nextBatchId =
+        batchByRoot && root !== ''
+          ? deriveTopicBatchId(current.chat_id, root, members)
+          : deriveBatchId(current.chat_id, members);
       const next = {
         ...current,
         state: 'received',
         dispatched_at: null,
         lease_id: null,
         lease_expires_at: null,
-        batch_id: deriveBatchId(current.chat_id, members),
+        batch_id: nextBatchId,
         state_version: current.state_version + 1,
       };
       const published = publish(current.message_id, scrubEnvelope(next), next.state_version);
@@ -995,7 +1049,7 @@ export function createInboundInbox({
       return true;
     });
     const groups = new Map();
-    const freshByChat = new Map();
+    const freshGroups = new Map();
     const addRecord = (key, init, record) => {
       if (!groups.has(key)) groups.set(key, { ...init, records: [] });
       groups.get(key).records.push(record);
@@ -1018,8 +1072,14 @@ export function createInboundInbox({
             );
           } else {
             const chat = entry.chat_id ?? '';
-            if (!freshByChat.has(chat)) freshByChat.set(chat, []);
-            freshByChat.get(chat).push(record);
+            const root = batchByRoot ? trimmedRootId(entry) : '';
+            const freshKey = batchByRoot
+              ? `${chat}\u0000r\u0000${root}`
+              : `${chat}\u0000c`;
+            if (!freshGroups.has(freshKey)) {
+              freshGroups.set(freshKey, { chat, root, records: [] });
+            }
+            freshGroups.get(freshKey).records.push(record);
           }
         } else {
           const enrichment = record.enrichment;
@@ -1052,11 +1112,18 @@ export function createInboundInbox({
         );
       }
     }
-    for (const [chat, records] of freshByChat) {
-      const batchId = deriveBatchId(
-        chat,
-        records.map((record) => record.message_id),
-      );
+    for (const { chat, root, records } of freshGroups.values()) {
+      const batchId =
+        batchByRoot && root !== ''
+          ? deriveTopicBatchId(
+              chat,
+              root,
+              records.map((record) => record.message_id),
+            )
+          : deriveBatchId(
+              chat,
+              records.map((record) => record.message_id),
+            );
       const key = `${chat}\u0000b\u0000${batchId}`;
       for (const record of records) {
         addRecord(

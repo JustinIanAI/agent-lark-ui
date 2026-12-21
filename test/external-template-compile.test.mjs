@@ -132,7 +132,7 @@ test('valid compile produces normalized request, blocks, elements and card', () 
   assert.equal(validateBlocks(result.blocks).ok, true);
   assert.deepEqual(renderBlocksToElements(result.blocks), result.elements);
   assert.equal(result.card.schema, '2.0');
-  assert.equal(result.card.config.wide_screen_mode, true);
+  assert.equal(result.card.config.width_mode, 'fill');
   assert.equal(result.card.config.update_multi, true);
   assert.equal(
     result.card.header.title.content,

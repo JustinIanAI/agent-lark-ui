@@ -233,10 +233,36 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
     assertOptionsObject(options, 'sendDecisionCard');
     assertAllowedKeys(
       options,
-      ['request', 'chatId', 'storePath', 'card', 'now'],
+      [
+        'request',
+        'chatId',
+        'storePath',
+        'card',
+        'now',
+        'feedDedup',
+        'feedChatId',
+        'feedDedupKey',
+        'feedPriority',
+        'feedUrgency',
+        'feedSubjectId',
+        'feedEventType',
+      ],
       'sendDecisionCard',
     );
-    const { request, chatId, storePath, card, now } = options;
+    const {
+      request,
+      chatId,
+      storePath,
+      card,
+      now,
+      feedDedup,
+      feedChatId,
+      feedDedupKey,
+      feedPriority,
+      feedUrgency,
+      feedSubjectId,
+      feedEventType,
+    } = options;
     if (!isPlainObject(request)) {
       fail('Feishu channel sendDecisionCard request must be a plain object.');
     }
@@ -254,6 +280,13 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
         storePath,
         card: card ?? null,
         ...(typeof now === 'function' ? { now } : {}),
+        ...(feedDedup !== undefined ? { feedDedup } : {}),
+        ...(feedChatId !== undefined ? { feedChatId } : {}),
+        ...(feedDedupKey !== undefined ? { feedDedupKey } : {}),
+        ...(feedPriority !== undefined ? { feedPriority } : {}),
+        ...(feedUrgency !== undefined ? { feedUrgency } : {}),
+        ...(feedSubjectId !== undefined ? { feedSubjectId } : {}),
+        ...(feedEventType !== undefined ? { feedEventType } : {}),
         secrets: secretList,
       });
     } catch (error) {

@@ -180,7 +180,9 @@ Then fill in:
   `LARK_CHAT_ID`) as the default target chat id when `--chat-id` / `chat_id`
   is omitted (an explicit `--chat-id` always wins), `ALLOWED_CHAT_IDS`,
   `AGENT_ENV_FILE`, and the optional Durable Inbound Delivery keys
-  `AGENT_LARK_INBOUND_INBOX_DIR`, `AGENT_LARK_INBOUND_COALESCE_MS`,
+  `AGENT_LARK_INBOUND_INBOX_DIR`, `AGENT_LARK_INBOUND_BATCH_BY_ROOT`
+  (default `false`; `true` partitions dispatch and consumer peek/claim by
+  trimmed thread root), `AGENT_LARK_INBOUND_COALESCE_MS`,
   `AGENT_LARK_INBOUND_ACK_TIMEOUT_MS`, `AGENT_LARK_INBOUND_MAX_RETRIES`,
   `AGENT_LARK_INBOUND_SWEEP_MS`, `AGENT_LARK_INBOUND_RETENTION_MS`,
   `AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS` and
@@ -230,6 +232,23 @@ agent-lark-reply --chat-id oc_example_chat_001 --text "hello" --dry-run --json
 Each exits 0 and prints JSON with `"ok": true`; the table command also
 reports `"mode": "native_table"`.
 
+Card rendering defaults are shared by every emitter (CLI, MCP, bridge and
+templates): Card 2.0 config is `{ width_mode: "fill", update_multi: true }`
+(no `wide_screen_mode`); native tables default `row_height: "auto"` with
+`row_max_height: "120px"`, reserve explicit `%` column widths and distribute
+the remaining budget as weighted integer percentages, and switch to
+`kv_cards` when a cell exceeds 120 visual units, 4 lines, or contains a fenced
+code block (`tableCellExceedsProfile`, profile fields
+`native_table_max_cell_visual_width` 1..200 and
+`native_table_max_cell_lines` 1..1000; a newline alone stays native);
+`metric_row` uses weighted `bisect`/`trisect` columns; `img` elements include
+`scale_type: "fit_horizontal"`. All eight built-in templates, external
+templates and raw block surfaces run the unified L4 pipeline with sanitized
+warnings and never-throw `L4_PIPELINE_FALLBACK` degradation. Omitted
+`allow_input` stays `false` (no input control rendered) and recommended
+options retain `style: "primary"` in their original order; explicit styles
+are preserved.
+
 With a global install you can also use the shipped sample files from the
 installed package root:
 
@@ -257,8 +276,25 @@ JSON
 Replace `--chat-id` with your target chat id, or use
 `--env-file /absolute/path/to/agent-lark-ui.env` instead of the
 `AGENT_ENV_FILE=` prefix. On success the JSON output has `"ok": true` and the
-Feishu message id; the card appears in the chat. For a global install you can
-also pass the shipped sample:
+Feishu message id; the card appears in the chat.
+
+MCP `send_decision_card` supports opt-in feed dedup on live sends with
+`feed_dedup: { file_path, dedup_key?, cooldown_ms?, burst_window_ms?,
+burst_cap_per_window? }` (defaults 30000 ms cooldown, 300000 ms window, cap 5;
+`burst_window_ms >= cooldown_ms`). It is rejected with `INVALID_TOOL_ARGUMENTS`
+when malformed or combined with `dry_run: true`, and is never auto-enabled
+from `AGENT_LARK_FEED_DEDUP_PATH` or config. A suppressed/coalesced send
+returns `ok: true`, `dry_run: false`, `template`, `request_id`,
+`card_schema: "2.0"` and `warnings: [{ code: "FEED_SUPPRESSED" |
+"FEED_COALESCED", reason, suppressed_count, next_allowed_at }]` with no
+`message_id` and no store persistence; approval-kind sends bypass suppression.
+The CLI equivalent is `--feed-dedup-path <path>` (or
+`AGENT_LARK_FEED_DEDUP_PATH`). Long card replies fold fenced code/appendix
+sections over 2048 UTF-8 bytes (`LONG_REPLY_BLOCK_FOLDED`) and chunk to
+28,672 UTF-8 bytes without the 8,000-character default text cap; pathological
+cards degrade with `CARD_PAYLOAD_OVER_BUDGET`.
+
+For a global install you can also pass the shipped sample:
 `--request "$(npm root -g)/agent-lark-ui/examples/single-choice-request.json"`.
 
 More sample requests live under
@@ -288,7 +324,16 @@ equivalent; the bridge also accepts `--version`/`-v` and `--help`/`-h`.
   `AGENT_LARK_INBOUND_INBOX_DIR` to persist inbound events locally as immutable
   revision files before dispatch, coalesce bursts per chat, dispatch with an
   `Idempotency-Key`, and acknowledge with `agent-lark-reply`
-  (`--ack-message-id`) or the Pull/Ack tools below. Dispatch logs are
+  (`--ack-message-id`) or the Pull/Ack tools below. Every derived inbound
+  payload and inbox record carries the additive deterministic `context_hint`
+  (`has_explicit_mention`, `thread_root_id`, `related_request_id`; the batch
+  payload propagates the first ordered record's hint). Set
+  `AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` to partition fresh/requeued messages
+  and consumer peek/claim by `(chat_id, trimmed root_id)` using
+  `deriveTopicBatchId`; non-empty roots never mix, empty roots keep the
+  existing chat-level batch id, and ACK stays by `message_id`. Dispatch drains
+  all claimable groups in a bounded loop on success and stops at the first
+  failure; gateway keys remain `inbound:<batchId>`. Dispatch logs are
   structured (`inbound_dispatch` / `inbound_dead_letter`, errors sanitized);
   revision GC keeps the newest two files per record by default, validates the
   whole group first and defers active delivery leases. Its tuning keys are

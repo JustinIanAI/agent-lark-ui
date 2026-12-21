@@ -720,6 +720,127 @@ export function composeDecisionSurfaceSync(input, { profile, layoutHint = 'detai
 }
 
 /**
+ * Synchronous deterministic block-surface composition: validate the closed
+ * layoutHint enum and safe-blocks IR, cap at the schema limit, filter by the
+ * profile allowlist and report zero warnings. Limits come from `profile`
+ * only. Throws ComposerError (INVALID_BLOCKS / INVALID_LAYOUT_HINT) so the
+ * L4 pipeline can convert a stage failure into its fallback element.
+ *
+ * @param {unknown} blocks
+ * @param {{profile?: object, layoutHint?: string}} [options]
+ * @returns {{blocks: object[], warnings: object[], source: 'core'}}
+ */
+export function composeBlockSurfaceSync(
+  blocks,
+  { profile = FEISHU_CARD_V2_PROFILE, layoutHint = 'detailed' } = {},
+) {
+  validateLayoutHint(layoutHint);
+  if (!Array.isArray(blocks)) {
+    throw new ComposerError('INVALID_BLOCKS', 'blocks must be an array of safe semantic blocks');
+  }
+  const validation = validateBlocks(blocks);
+  if (!validation.ok) {
+    throw new ComposerError('INVALID_BLOCKS', 'blocks fail safe semantic block validation');
+  }
+  const resolvedProfile = profile === undefined ? FEISHU_CARD_V2_PROFILE : profile;
+  return {
+    blocks: filterBlocksByAllowlist(
+      capBlocksAtSchemaLimit(
+        blocks,
+        Math.min(resolvedProfile.max_block_markdown, MAX_BLOCK_MARKDOWN),
+      ),
+      resolvedProfile,
+    ),
+    warnings: [],
+    source: 'core',
+  };
+}
+
+/**
+ * Async block-surface composition with the same adapter seam as
+ * composeDecisionSurface: an absent adapter is the normal deterministic-core
+ * path with zero warnings; an explicit adapter is raced against the clamped
+ * timeout budget and validated against validateBlocks + the profile allowlist.
+ * Any adapter failure/slow/invalid output falls back to the deterministic
+ * core plus one COMPOSER_ADAPTER_FALLBACK warning.
+ *
+ * @param {unknown} blocks
+ * @param {{profile?: object, layoutHint?: string, adapter?: object|string|null, timeoutMs?: number|null}} [options]
+ * @returns {Promise<{blocks: object[], warnings: object[], source: 'core'|'adapter', adapter_name?: string}>}
+ */
+export async function composeBlockSurface(
+  blocks,
+  {
+    profile = FEISHU_CARD_V2_PROFILE,
+    layoutHint = 'detailed',
+    adapter = null,
+    timeoutMs = COMPOSER_DEFAULT_TIMEOUT_MS,
+  } = {},
+) {
+  const hint = validateLayoutHint(layoutHint);
+  const resolvedProfile = profile === undefined ? FEISHU_CARD_V2_PROFILE : profile;
+  const core = composeBlockSurfaceSync(blocks, {
+    profile: resolvedProfile,
+    layoutHint: hint,
+  }).blocks;
+  const resolvedAdapter = resolveAdapter(adapter);
+  if (resolvedAdapter === null) {
+    return { blocks: core, warnings: [], source: 'core' };
+  }
+  const adapterName =
+    typeof resolvedAdapter === 'string'
+      ? resolvedAdapter
+      : typeof resolvedAdapter.name === 'string'
+        ? resolvedAdapter.name
+        : 'adapter';
+  let outcome;
+  try {
+    const result = resolvedAdapter.compose(blocks, resolvedProfile);
+    if (result && typeof result.then === 'function') {
+      const budget = normalizeTimeoutMs(timeoutMs);
+      outcome = budget === null
+        ? await result.then(
+            (value) => ({ status: 'fulfilled', value }),
+            (error) => ({ status: 'rejected', error }),
+          )
+        : await awaitRace(result, budget);
+    } else {
+      outcome = { status: 'fulfilled', value: result };
+    }
+  } catch (error) {
+    outcome = { status: 'rejected', error };
+  }
+  if (
+    outcome.status === 'fulfilled' &&
+    adapterOutputIsValid(outcome.value, resolvedProfile)
+  ) {
+    return {
+      blocks: outcome.value,
+      warnings: [],
+      source: 'adapter',
+      adapter_name: adapterName,
+    };
+  }
+  const reason =
+    outcome.status === 'rejected'
+      ? 'error'
+      : outcome.status === 'timeout'
+        ? 'timeout'
+        : 'invalid_output';
+  return {
+    blocks: core,
+    warnings: [
+      {
+        code: 'COMPOSER_ADAPTER_FALLBACK',
+        reason,
+        adapter: adapterName,
+      },
+    ],
+    source: 'core',
+  };
+}
+
+/**
  * Compose a decision surface. With an adapter absent this resolves
  * synchronously (via composeDecisionSurfaceSync); with an adapter it races
  * the adapter call against the clamped timeout budget.

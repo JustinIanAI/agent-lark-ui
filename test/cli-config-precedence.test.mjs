@@ -1721,6 +1721,7 @@ test('MCP send_decision_card live uses env/envFile default chat-id, explicit win
     'chat_id',
     'composer_adapter_name',
     'dry_run',
+    'feed_dedup',
     'input',
     'layout_hint',
     'request',

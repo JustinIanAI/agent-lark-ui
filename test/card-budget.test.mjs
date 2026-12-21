@@ -382,7 +382,7 @@ test('P1-6: two 20,000-char markdown elements shrink to fit the budget', () => {
 });
 
 test('P2-1: rung 2 degrades tables over cell visual width', () => {
-  const wideCell = '汉'.repeat(50); // 50 visual units > 32
+  const wideCell = '汉'.repeat(121); // 121 visual units > profile limit 120
   const card = cardWithBody([
     {
       tag: 'table',
@@ -413,8 +413,8 @@ test('P2-6: applied_rungs empty when card already fits', () => {
 test('P1-7: card-budget.mjs rung 2 reads native_table_max_cell_visual_width', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'card-budget.mjs'), 'utf8');
   assert.ok(
-    src.includes('native_table_max_cell_visual_width'),
-    'card-budget must reference native_table_max_cell_visual_width',
+    src.includes('tableCellExceedsProfile'),
+    'card-budget rung 2 must delegate threshold checks to tableCellExceedsProfile',
   );
 });
 

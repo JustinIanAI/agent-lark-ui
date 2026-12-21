@@ -337,7 +337,7 @@ test('info-request compile/card mapping, Path 1 lock and block order', () => {
   assert.deepEqual(compiled.elements, compiled.card.body.elements);
 
   assert.equal(compiled.card.schema, '2.0');
-  assert.equal(compiled.card.config.wide_screen_mode, true);
+  assert.equal(compiled.card.config.width_mode, 'fill');
   assert.equal(compiled.card.config.update_multi, true);
   assert.equal(
     compiled.card.header.title.content,

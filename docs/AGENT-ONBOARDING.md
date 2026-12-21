@@ -134,7 +134,15 @@ Follow these steps in order:
    locally with `agent-lark-ui inbox pull|ack` or the MCP
    `peek_inbound_inbox` / `claim_inbound_batch` / `ack_inbound_messages`
    tools; inbox consumers need no Feishu credentials, and the gateway stays a
-   Doorbell whose `Idempotency-Key`/`batch_id` never rotate. Set
+   Doorbell whose `Idempotency-Key`/`batch_id` never rotate. Derived inbound
+   payloads and inbox records carry deterministic `context_hint`
+   (`has_explicit_mention`, `thread_root_id`, `related_request_id`), and
+   `AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` opts into grouping dispatch and
+   inbox peek/claim by trimmed thread root (claim stays shared-lease
+   whole-group, ACK by `message_id`). Card defaults are `{ width_mode: "fill",
+   update_multi: true }` with auto-height native tables (max `120px`, 120
+   visual width / 4-line `tableCellExceedsProfile`, weighted columns),
+   `scale_type: "fit_horizontal"` images and unified L4 pipeline warnings. Set
    `FEISHU_DOMAIN=lark` for the international Lark domain; the default `feishu`
    uses `open.feishu.cn`.
 9. **Report actual outcomes only.** If a command fails, show the sanitized
@@ -150,7 +158,12 @@ Follow these steps in order:
     locally without a webhook (inbound message forwarding still requires a
     valid `AGENT_WEBHOOK_URL`, and a configured `AGENT_LARK_INBOUND_INBOX_DIR`
     is drained with `agent-lark-ui inbox pull|ack` or the three inbox MCP
-    tools; the gateway idempotency key does not rotate).
+    tools; the gateway idempotency key does not rotate). MCP feed dedup is
+    opt-in live-only via `send_decision_card.feed_dedup`: never enabled by env
+    or config, rejected with `dry_run: true`, returns `FEED_SUPPRESSED` /
+    `FEED_COALESCED` warnings with no `message_id` and no store write;
+    omitted defaults (`allow_input: false`, primary option style, explicit
+    styles preserved) are shared by templates, CLI and MCP.
 
 ## Safety rules
 
@@ -177,7 +190,9 @@ Report back:
 - the dry-run JSON result;
 - the live command preview with values redacted, and the actual result only
   after explicit confirmation;
-- any `v0.9.1` limitations that apply: default local HITL callbacks need
+- any `v0.9.1` limitations that apply: MCP `feed_dedup` requires explicit
+  per-call live opt-in (no env/config auto-enable, `dry_run: true` rejected);
+  default local HITL callbacks need
   bridge + `AGENT_WEBHOOK_URL`, while `agent-lark-bridge --local-hitl` (or
   `AGENT_HITL_LOCAL_ONLY=1`) plus MCP `wait_for_decision` closes the click
   loop without a webhook (inbound forwarding still needs `AGENT_WEBHOOK_URL`);
@@ -186,5 +201,9 @@ Report back:
   overridden by an explicit `--chat-id`; a configured
   `AGENT_LARK_INBOUND_INBOX_DIR` is drained with `agent-lark-ui inbox pull|ack`
   or MCP `peek_inbound_inbox` / `claim_inbound_batch` / `ack_inbound_messages`
-  without rotating gateway idempotency keys; and registry installation is
-  planned for `v1.0.0`.
+  without rotating gateway idempotency keys (opt-in
+  `AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` partitions dispatch and peek/claim
+  by trimmed thread root, with deterministic `context_hint` on inbound
+  records); MCP `feed_dedup` is opt-in live-only (never env/config-enabled and
+  rejected for `dry_run: true`); and registry installation is planned for
+  `v1.0.0`.

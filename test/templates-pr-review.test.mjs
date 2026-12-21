@@ -242,7 +242,7 @@ test('minimal input compiles to blocks[], normalized DecisionRequest and Card 2.
 
   const card = compiled.card;
   assert.equal(card.schema, '2.0');
-  assert.deepEqual(card.config, { wide_screen_mode: true, update_multi: true });
+  assert.deepEqual(card.config, { width_mode: 'fill', update_multi: true });
   assert.equal(card.header.template, 'green');
   assert.match(card.header.title.content, /pr-reviewer/);
   assert.match(card.header.title.content, /acme\/service#7/);

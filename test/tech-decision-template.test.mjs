@@ -360,6 +360,7 @@ test('tech-decision source alias precedence and compile/card mapping', () => {
   assert.equal(compiled.ok, true);
   assert.equal(compiled.template, 'tech-decision');
   assert.equal(compiled.schema_version, '1.0');
+  assert.deepEqual(compiled.card.config, { width_mode: 'fill', update_multi: true });
   assert.deepEqual(input, snapshot);
 
   assert.equal(compiled.request.kind, 'approval');

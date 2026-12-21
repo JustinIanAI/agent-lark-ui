@@ -14,11 +14,11 @@
  */
 
 import {
-  renderBlocksToElementsGuarded,
   validateBlocks,
 } from '../blocks.mjs';
 import { fitsCardBudget } from '../card-budget.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
+import { renderL4Blocks, sanitizeL4Warnings } from '../l4-pipeline.mjs';
 import { headerTemplateFor } from '../hitl-card.mjs';
 import {
   HITL_PROTOCOL,
@@ -1446,8 +1446,8 @@ function buildReviewCard(prepared, blocks, context = {}) {
     },
     template: prReviewHeaderTemplate(request, prepared.ciStatus.state),
   };
-  const config = { wide_screen_mode: true, update_multi: true };
-  const guarded = renderBlocksToElementsGuarded(blocks, {
+  const config = { width_mode: 'fill', update_multi: true };
+  const rendered = renderL4Blocks(blocks, {
     profile,
     applyBudgetGuard,
     warnings,
@@ -1461,7 +1461,7 @@ function buildReviewCard(prepared, blocks, context = {}) {
     schema: '2.0',
     config,
     header,
-    body: { elements: guarded.elements },
+    body: { elements: rendered.elements },
   };
 }
 
@@ -1577,24 +1577,21 @@ function compilePrReview(input, context, sync) {
       card,
     };
     if (guardWarnings.length > 0) {
-      result.warnings = guardWarnings.map((warning) => {
-        // Guard warnings carry message/suggestion; COMPOSER_ADAPTER_FALLBACK
-        // carries reason/adapter instead — map each shape, omitting absent
-        // keys (the payload sanitizer rejects undefined values).
-        if (warning.code === 'COMPOSER_ADAPTER_FALLBACK') {
-          return {
-            code: warning.code,
-            ...(warning.reason !== undefined ? { reason: warning.reason } : {}),
-            ...(warning.adapter !== undefined ? { adapter: warning.adapter } : {}),
-          };
-        }
-        const entry = { code: warning.code };
-        if (warning.message !== undefined) entry.message = warning.message;
-        if (warning.suggestion !== undefined) entry.suggestion = warning.suggestion;
-        if (warning.bytes_over !== undefined) entry.bytes_over = warning.bytes_over;
-        if (warning.elements_over !== undefined) entry.elements_over = warning.elements_over;
-        return entry;
-      });
+      result.warnings = sanitizeL4Warnings(
+        guardWarnings.map((warning) => {
+          // Guard warnings carry message/suggestion; COMPOSER_ADAPTER_FALLBACK
+          // carries reason/adapter instead — map each shape, omitting absent
+          // keys (the payload sanitizer rejects undefined values).
+          if (warning.code === 'COMPOSER_ADAPTER_FALLBACK') {
+            return {
+              code: warning.code,
+              ...(warning.reason !== undefined ? { reason: warning.reason } : {}),
+              ...(warning.adapter !== undefined ? { adapter: warning.adapter } : {}),
+            };
+          }
+          return warning;
+        }),
+      );
     }
     return result;
   };

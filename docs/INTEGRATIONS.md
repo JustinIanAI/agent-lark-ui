@@ -23,8 +23,10 @@ path and credential below is a placeholder.
    Fill in `LARK_APP_ID`, `LARK_APP_SECRET`, `AGENT_WEBHOOK_URL` (required for
    the default bridge, optional with `agent-lark-bridge --local-hitl`) and
    `ALLOWED_USER_IDS`; optionally set `FEISHU_DOMAIN=feishu|lark` (`feishu`
-   default → `open.feishu.cn`; `lark` → `open.larksuite.com`) and
-   `AGENT_LARK_INBOUND_INBOX_DIR` for Durable Inbound Delivery (see
+   default → `open.feishu.cn`; `lark` → `open.larksuite.com`),
+   `AGENT_LARK_INBOUND_INBOX_DIR` for Durable Inbound Delivery, and
+   optionally `AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` to partition inbox
+   dispatch and consumer peek/claim by trimmed thread root (see
    [`QUICKSTART.md`](QUICKSTART.md)).
 
 3. Set `AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` in every client
@@ -179,13 +181,50 @@ default 50), `claim_inbound_batch` (optional `chat_id`, `limit` 1..50 default
 1), and `ack_inbound_messages` (required `message_ids` 1..500, optional
 `lease_id`). All input schemas are closed (`additionalProperties: false`).
 
+`send_decision_card` accepts one additive optional property `feed_dedup`
+(`{ file_path, dedup_key?, cooldown_ms?, burst_window_ms?,
+burst_cap_per_window? }`) for opt-in live-send feed dedup/coalescing. It is
+never auto-enabled from `AGENT_LARK_FEED_DEDUP_PATH` or config; `dry_run:
+true`, malformed values, unknown keys, blank/control paths and
+`burst_window_ms < cooldown_ms` return `INVALID_TOOL_ARGUMENTS` before compile,
+channel init or filesystem writes. When present, suppression happens before
+Feishu send and HITL store persistence: the result is `{ ok: true, dry_run:
+false, template, request_id, card_schema: "2.0", warnings: [{ code:
+"FEED_SUPPRESSED" | "FEED_COALESCED", reason, suppressed_count,
+next_allowed_at }] }` (plus compiled warnings, no `message_id`). Approval
+priority bypasses suppression; omitted `feed_dedup` leaves behavior, response
+shape and disk writes unchanged. The same surface is available in CLI as
+`--feed-dedup-path <path>`.
+
+MCP subtraction defaults match templates and CLI: omitted `allow_input`
+resolves to `false` with no rendered input control across all eight built-ins,
+external templates and raw requests, recommended options keep
+`style: "primary"` in template order, and explicit option styles are preserved
+without MCP rewriting. Card output uses `{ width_mode: "fill", update_multi:
+true }`, native table `row_height: "auto"` / `row_max_height: "120px"` with
+shared 120-visual-width / 4-line `tableCellExceedsProfile` thresholds and
+computed weighted `%` column widths, weighted `metric_row` columns, and
+`img` `scale_type: "fit_horizontal"`. All surfaces run the unified L4 pipeline
+whose sanitized warnings propagate and whose stage failures degrade to a valid
+Card 2.0 fallback element (`L4_PIPELINE_FALLBACK`); long card replies fold
+fenced code/appendix sections over 2048 UTF-8 bytes
+(`LONG_REPLY_BLOCK_FOLDED`) and chunk to 28,672 UTF-8 bytes
+(`CARD_PAYLOAD_OVER_BUDGET` degradation never throws).
+
 The three inbox tools share the same consumer logic as
 `agent-lark-ui inbox pull|ack` and need no Feishu credentials; an unset
 `AGENT_LARK_INBOUND_INBOX_DIR` returns `INBOX_NOT_CONFIGURED` with zero writes.
 Peek never creates directories or leases; claim returns whole dispatchable
 groups under one shared lease per group in deterministic
 `(received_at, message_id)` order; ACK is idempotent and requires the matching
-unexpired `lease_id` for `in_flight` records. The gateway remains a v0.9.1
+unexpired `lease_id` for `in_flight` records. With
+`AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` (default `false`), peek and claim use
+the same `(chat_id, trimmed root_id)` topic partitions as bridge dispatch
+(`deriveTopicBatchId`, empty-root fallback last, ACK stays by `message_id`).
+Derived inbound payloads and inbox records include additive deterministic
+`context_hint` (`has_explicit_mention`, `thread_root_id`,
+`related_request_id`), and batch payloads propagate the first ordered record's
+hint. The gateway remains a v0.9.1
 Doorbell: its `Idempotency-Key` and `batch_id` never rotate, and delivery is
 at-least-once. Inbox logs are structured (`inbound_dispatch` /
 `inbound_dead_letter`) with sanitized errors; all errors use the closed

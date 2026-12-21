@@ -119,7 +119,10 @@ test('S1-T6: ackInboundMessages returns the full envelope', (t) => {
   const received = ackInboundMessages({ inbox, messageIds: ['om_4'] });
   assert.deepEqual(pending.unknown, ['om_4']);
   assert.deepEqual(received.received, ['om_4']);
-  assert.equal(received.ok, true);
+  assert.equal(received.ok, false);
+  assert.deepEqual(received.errors, [
+    { message_id: 'om_4', code: 'INBOX_INVALID_TRANSITION' },
+  ]);
 
   const idempotent = ackInboundMessages({ inbox, messageIds: ['om_1', 'om_3'] });
   assert.equal(idempotent.ok, true);

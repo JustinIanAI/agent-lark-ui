@@ -1949,3 +1949,388 @@ test('R4-F2 migration rev1 post-link re-scan fails closed when a higher tombston
   const reader = new HitlRequestStore({ filePath: file });
   assert.equal(reader.get(legacyId), null);
 });
+
+// ---------------------------------------------------------------------------
+// Wave 3 Slice 1 — concurrent bind convergence regression tests (S1-T8)
+// ---------------------------------------------------------------------------
+
+function rawSubjectRecord(requestId, status, subject, revision, generation, overrides = {}) {
+  return rawRecord(requestId, status, {
+    request: normalized({
+      request_id: requestId,
+      subject_id: subject,
+      subject_revision: revision,
+    }),
+    subject_id: subject,
+    subject_generation: generation,
+    ...overrides,
+  });
+}
+
+function writeRawSubjectGeneration(file, subject, generation, requestId, revision = 'rev1') {
+  const dir = storeDir(file);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dir, 0o700);
+  const target = path.join(
+    dir,
+    `s-${sha256(subject)}.g${String(generation).padStart(6, '0')}.json`,
+  );
+  fs.writeFileSync(
+    target,
+    JSON.stringify({
+      store_version: STORE_VERSION,
+      generation,
+      subject_id: subject,
+      request_id: requestId,
+      subject_revision: revision,
+      created_at: NOW_ISO,
+    }),
+    { encoding: 'utf8', mode: 0o600 },
+  );
+  fs.chmodSync(target, 0o600);
+  return target;
+}
+
+test('S1-T5.1 regression: premature lower-generation invalidation is normalized on bind (Rule B)', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'requests.json');
+  const subject = 'pr:acme/service#rule-b-premature';
+  const store = new HitlRequestStore({ filePath: file, now: () => new Date(NOW_ISO) });
+  const first = store.registerAndSupersede(
+    normalized({ request_id: 'req_g1', subject_id: subject, subject_revision: 'rev1' }),
+    { message_id: 'om_g1', chat_id: 'oc' },
+    { now: NOW_ISO },
+  );
+  assert.equal(first.ok, true);
+  assert.equal(first.record.subject_generation, 1);
+
+  // Simulate a candidate whose rev2 was prematurely invalidated by a lower
+  // generation before it could bind (unbound candidate with invalidation
+  // fields + a stale processing payload).
+  writeRawRevision(
+    file,
+    'req_candidate',
+    1,
+    rawSubjectRecord('req_candidate', 'pending', subject, 'rev2', null),
+  );
+  writeRawRevision(
+    file,
+    'req_candidate',
+    2,
+    rawSubjectRecord('req_candidate', 'invalidated', subject, 'rev2', null, {
+      processing: {
+        lease_id: 'stale-lease',
+        operator_id: 'ou_owner',
+        event_id: 'evt_stale',
+        choice_id: 'approve',
+        choice_label: 'Approve',
+        input_text: '',
+        started_at: NOW_ISO,
+        lease_expires_at: new Date(NOW_MS + DEFAULT_PROCESSING_LEASE_MS).toISOString(),
+      },
+      invalidated_at: NOW_ISO,
+      invalidated_reason: 'premature lower generation',
+      superseded_by: 'req_g1',
+    }),
+  );
+
+  const result = store.registerAndSupersede(
+    normalized({ request_id: 'req_candidate', subject_id: subject, subject_revision: 'rev2' }),
+    { message_id: 'om_candidate', chat_id: 'oc' },
+    { now: NOW_ISO },
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.created, false);
+  assert.equal(result.record.status, 'pending');
+  assert.equal(result.record.subject_generation, 2);
+  assert.equal(result.record.processing, null);
+  assert.equal('invalidated_at' in result.record, false);
+  assert.equal('invalidated_reason' in result.record, false);
+  assert.equal('superseded_by' in result.record, false);
+  assert.deepEqual(result.superseded.map((entry) => entry.request_id), ['req_g1']);
+
+  const g1 = store.get('req_g1');
+  assert.equal(g1.status, 'invalidated');
+  assert.equal(g1.superseded_by, 'req_candidate');
+  const pending = store.list().filter((record) => record.status === 'pending');
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].request_id, 'req_candidate');
+  assert.equal(pending[0].subject_generation, 2);
+  assert.deepEqual(
+    subjectGenFiles(file, subject),
+    [`s-${sha256(subject)}.g000001.json`, `s-${sha256(subject)}.g000002.json`],
+  );
+  assert.equal(revFiles(file, 'req_candidate').length, 3);
+  const boundRev = readEnvelope(revPath(file, 'req_candidate', 3)).record;
+  assert.equal(boundRev.status, 'pending');
+  assert.equal(boundRev.subject_generation, 2);
+  assert.equal(boundRev.processing, null);
+  assert.equal('invalidated_at' in boundRev, false);
+  assert.equal('superseded_by' in boundRev, false);
+});
+
+test('S1-T5.1 regression: Rule B normalizes pending unbound candidates and removes invalidation fields', (t) => {
+  for (const status of ['pending', 'invalidated']) {
+    const dir = tmpDir(t);
+    const file = path.join(dir, 'requests.json');
+    const subject = `pr:acme/service#rule-b-${status}`;
+    writeRawRevision(
+      file,
+      'req_unbound',
+      1,
+      rawSubjectRecord('req_unbound', status, subject, 'rev1', null, {
+        processing: { lease_id: 'stale', started_at: NOW_ISO },
+        invalidated_at: NOW_ISO,
+        invalidated_reason: 'stale',
+        superseded_by: 'req_old',
+      }),
+    );
+    const store = new HitlRequestStore({ filePath: file, now: () => new Date(NOW_ISO) });
+    const result = store.registerAndSupersede(
+      normalized({ request_id: 'req_unbound', subject_id: subject, subject_revision: 'rev1' }),
+      { message_id: 'om_unbound', chat_id: 'oc' },
+      { now: NOW_ISO },
+    );
+    assert.equal(result.ok, true, status);
+    assert.equal(result.created, false, status);
+    assert.equal(result.record.status, 'pending', status);
+    assert.equal(result.record.subject_generation, 1, status);
+    assert.equal(result.record.processing, null, status);
+    assert.equal('invalidated_at' in result.record, false, status);
+    assert.equal('invalidated_reason' in result.record, false, status);
+    assert.equal('superseded_by' in result.record, false, status);
+    assert.equal(store.get('req_unbound').status, 'pending', status);
+    assert.deepEqual(subjectGenFiles(file, subject), [
+      `s-${sha256(subject)}.g000001.json`,
+    ]);
+  }
+});
+
+test('S1-T5.1 regression: processing status and payload are preserved verbatim across bind (disk and memory)', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'requests.json');
+  const subject = 'pr:acme/service#rule-b-processing';
+  const processing = {
+    lease_id: 'lease-keep',
+    operator_id: 'ou_owner',
+    event_id: 'evt_keep',
+    choice_id: 'approve',
+    choice_label: 'Approve',
+    input_text: '',
+    started_at: NOW_ISO,
+    lease_expires_at: new Date(NOW_MS + DEFAULT_PROCESSING_LEASE_MS).toISOString(),
+  };
+  writeRawRevision(
+    file,
+    'req_proc',
+    1,
+    rawSubjectRecord('req_proc', 'processing', subject, 'rev1', null, {
+      processing,
+    }),
+  );
+  const store = new HitlRequestStore({ filePath: file, now: () => new Date(NOW_ISO) });
+  const diskResult = store.registerAndSupersede(
+    normalized({ request_id: 'req_proc', subject_id: subject, subject_revision: 'rev2' }),
+    { message_id: 'om_proc', chat_id: 'oc' },
+    { now: NOW_ISO },
+  );
+  assert.equal(diskResult.ok, true);
+  assert.equal(diskResult.record.status, 'processing');
+  assert.equal(diskResult.record.subject_generation, 1);
+  assert.deepEqual(diskResult.record.processing, processing);
+  const storedDisk = store.get('req_proc');
+  assert.equal(storedDisk.status, 'processing');
+  assert.deepEqual(storedDisk.processing, processing);
+  assert.equal(revFiles(file, 'req_proc').length, 2);
+  assert.deepEqual(readEnvelope(revPath(file, 'req_proc', 2)).record.processing, processing);
+  assert.deepEqual(subjectGenFiles(file, subject), [
+    `s-${sha256(subject)}.g000001.json`,
+  ]);
+
+  // Memory path: beginProcessing then bind preserves processing verbatim.
+  const mem = new HitlRequestStore({ filePath: null, now: () => new Date(NOW_ISO) });
+  mem.register(
+    normalized({
+      request_id: 'req_proc_mem',
+      subject_id: 'pr:acme/service#rule-b-processing-mem',
+      subject_revision: 'rev1',
+    }),
+    { message_id: 'om_proc_mem', chat_id: 'oc' },
+  );
+  const begun = mem.beginProcessing(
+    'req_proc_mem',
+    { operator_id: 'ou_owner', event_id: 'evt_mem', choice_id: 'approve' },
+    new Date(NOW_ISO),
+  );
+  assert.equal(begun.ok, true);
+  const memProcessing = structuredClone(begun.record.processing);
+  const memResult = mem.registerAndSupersede(
+    normalized({
+      request_id: 'req_proc_mem',
+      subject_id: 'pr:acme/service#rule-b-processing-mem',
+      subject_revision: 'rev2',
+    }),
+    { message_id: 'om_proc_mem', chat_id: 'oc' },
+    { now: NOW_ISO },
+  );
+  assert.equal(memResult.ok, true);
+  assert.equal(memResult.record.status, 'processing');
+  assert.equal(memResult.record.subject_generation, 1);
+  assert.deepEqual(memResult.record.processing, memProcessing);
+  assert.deepEqual(mem.get('req_proc_mem').processing, memProcessing);
+
+  // Memory path: unbound invalidated pending-style candidate normalizes to
+  // a clean pending bind with invalidation fields removed.
+  const memInv = new HitlRequestStore({ filePath: null, now: () => new Date(NOW_ISO) });
+  memInv.register(
+    normalized({
+      request_id: 'req_inv_mem',
+      subject_id: 'pr:acme/service#rule-b-invalidated-mem',
+      subject_revision: 'rev1',
+    }),
+    { message_id: 'om_inv_mem', chat_id: 'oc' },
+  );
+  const invalidated = memInv.invalidate('req_inv_mem', {
+    reason: 'premature',
+    superseded_by: 'req_old',
+    now: NOW_ISO,
+  });
+  assert.equal(invalidated.ok, true);
+  const memInvResult = memInv.registerAndSupersede(
+    normalized({
+      request_id: 'req_inv_mem',
+      subject_id: 'pr:acme/service#rule-b-invalidated-mem',
+      subject_revision: 'rev2',
+    }),
+    { message_id: 'om_inv_mem', chat_id: 'oc' },
+    { now: NOW_ISO },
+  );
+  assert.equal(memInvResult.ok, true);
+  assert.equal(memInvResult.record.status, 'pending');
+  assert.equal(memInvResult.record.subject_generation, 1);
+  assert.equal(memInvResult.record.processing, null);
+  assert.equal('invalidated_at' in memInvResult.record, false);
+  assert.equal('invalidated_reason' in memInvResult.record, false);
+  assert.equal('superseded_by' in memInvResult.record, false);
+});
+
+test('S1-T5.1 regression: Rule A preserves crash-window higher allocated orphan, then retry converges', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'requests.json');
+  const subject = 'pr:acme/service#rule-a-orphan';
+  const store = new HitlRequestStore({ filePath: file, now: () => new Date(NOW_ISO) });
+  const bound = store.registerAndSupersede(
+    normalized({ request_id: 'req_g1', subject_id: subject, subject_revision: 'rev1' }),
+    { message_id: 'om_g1', chat_id: 'oc' },
+    { now: NOW_ISO },
+  );
+  assert.equal(bound.ok, true);
+  assert.equal(bound.record.subject_generation, 1);
+
+  // Crash window: generation 2 envelope allocated for req_orphan, but the
+  // binder crashed before publishing the bound record (still unbound pending
+  // rev1). A lower-generation binder must NOT invalidate it.
+  writeRawRevision(
+    file,
+    'req_orphan',
+    1,
+    rawSubjectRecord('req_orphan', 'pending', subject, 'rev2', null),
+  );
+  writeRawSubjectGeneration(file, subject, 2, 'req_orphan', 'rev2');
+  const lowerBinder = store.registerAndSupersede(
+    normalized({ request_id: 'req_g1', subject_id: subject, subject_revision: 'rev1' }),
+    { message_id: 'om_g1', chat_id: 'oc' },
+    { now: NOW_ISO },
+  );
+  assert.equal(lowerBinder.ok, true);
+  assert.deepEqual(lowerBinder.superseded, []);
+  const orphan = store.get('req_orphan');
+  assert.equal(orphan.status, 'pending');
+  assert.equal(orphan.subject_generation, null);
+  assert.equal(revFiles(file, 'req_orphan').length, 1);
+  assert.deepEqual(subjectGenFiles(file, subject), [
+    `s-${sha256(subject)}.g000001.json`,
+    `s-${sha256(subject)}.g000002.json`,
+  ]);
+  // Safety over liveness: two pending records may coexist during crash window.
+  assert.equal(
+    store.list().filter((record) => record.status === 'pending').length,
+    2,
+  );
+
+  // Retry allocates the next generation (never reusing g2), binds, and
+  // invalidates the older bound G1 record.
+  const retry = store.registerAndSupersede(
+    normalized({ request_id: 'req_orphan', subject_id: subject, subject_revision: 'rev2' }),
+    { message_id: 'om_orphan', chat_id: 'oc' },
+    { now: NOW_ISO },
+  );
+  assert.equal(retry.ok, true);
+  assert.equal(retry.created, false);
+  assert.equal(retry.record.status, 'pending');
+  assert.equal(retry.record.subject_generation, 3);
+  assert.deepEqual(retry.superseded.map((entry) => entry.request_id), ['req_g1']);
+  const g1 = store.get('req_g1');
+  assert.equal(g1.status, 'invalidated');
+  assert.equal(g1.superseded_by, 'req_orphan');
+  assert.equal(revFiles(file, 'req_orphan').length, 2);
+  assert.deepEqual(subjectGenFiles(file, subject), [
+    `s-${sha256(subject)}.g000001.json`,
+    `s-${sha256(subject)}.g000002.json`,
+    `s-${sha256(subject)}.g000003.json`,
+  ]);
+  const pendingAfter = store.list().filter((record) => record.status === 'pending');
+  assert.equal(pendingAfter.length, 1);
+  assert.equal(pendingAfter[0].request_id, 'req_orphan');
+  assert.equal(pendingAfter[0].subject_generation, 3);
+  assertNoLockArtifacts(dir);
+});
+
+test('S1-T5.1 regression: terminal non-invalidation candidates abort bind untouched', (t) => {
+  for (const status of ['resolved', 'applied', 'failed', 'cancelled', 'expired']) {
+    const dir = tmpDir(t);
+    const file = path.join(dir, 'requests.json');
+    const subject = `pr:acme/service#terminal-${status}`;
+    writeRawRevision(
+      file,
+      'req_terminal',
+      1,
+      rawSubjectRecord('req_terminal', status, subject, 'rev1', null, {
+        resolution:
+          status === 'resolved'
+            ? {
+                choice_id: 'approve',
+                choice_label: 'Approve',
+                input_text: '',
+                operator_id: 'ou_owner',
+                resolved_at: NOW_ISO,
+                event_id: 'evt_resolved',
+              }
+            : null,
+        execution:
+          status === 'applied' || status === 'failed'
+            ? { outcome: status, execution_id: 'exec_1', summary: 'done', reported_by: 'worker' }
+            : null,
+      }),
+    );
+    const store = new HitlRequestStore({ filePath: file, now: () => new Date(NOW_ISO) });
+    const before = fs.readFileSync(revPath(file, 'req_terminal', 1), 'utf8');
+    const result = store.registerAndSupersede(
+      normalized({ request_id: 'req_terminal', subject_id: subject, subject_revision: 'rev2' }),
+      { message_id: 'om_terminal', chat_id: 'oc' },
+      { now: NOW_ISO },
+    );
+    assert.equal(result.ok, true, status);
+    assert.equal(result.created, false, status);
+    assert.equal(result.record.status, status, status);
+    assert.equal(result.record.subject_generation, null, status);
+    assert.deepEqual(result.superseded, [], status);
+    assert.deepEqual(revFiles(file, 'req_terminal'), [
+      `r-${sha256('req_terminal')}.r000001.json`,
+    ], status);
+    assert.equal(fs.readFileSync(revPath(file, 'req_terminal', 1), 'utf8'), before, status);
+    assert.deepEqual(subjectGenFiles(file, subject), [], status);
+    assert.equal(store.get('req_terminal').status, status, status);
+    assert.equal(store.get('req_terminal').subject_generation, null, status);
+  }
+});

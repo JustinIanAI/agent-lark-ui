@@ -134,7 +134,7 @@ test('S1-T7: first-cursor bootstrap uses now − inboundSweepBootstrapMs', async
     handler: async () => ({ status: 'ignored' }),
     nowMs: () => nowMs,
   });
-  assert.equal(params[0].start_time, nowMs - 86_400_000);
+  assert.equal(params[0].start_time, Math.floor((nowMs - 86_400_000) / 1000));
 });
 
 test('S1-T7: a chat in neither discovery source is never swept', async (t) => {
@@ -474,8 +474,35 @@ test('S1-T7: bootstrapMs = 0 sweeps only messages newer than start', async (t) =
     handler: async () => ({}),
     nowMs: () => nowMs,
   });
-  assert.equal(params[0].start_time, nowMs);
+  assert.equal(params[0].start_time, Math.floor(nowMs / 1000));
   assert.equal(inbox.sweepCursor('oc_1'), nowMs);
+});
+
+test('S1-T7: sweep start_time floors fractional milliseconds and keeps the ms cursor', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const params = [];
+  const client = {
+    im: {
+      message: {
+        list: async ({ params: p }) => {
+          params.push(p);
+          return { data: { has_more: false, items: [] } };
+        },
+      },
+    },
+  };
+  const nowMs = 1_700_000_000_999;
+  await runInboundSweep({
+    inbox,
+    config: makeConfig({ inboundSweepBootstrapMs: 0 }),
+    client,
+    logger,
+    handler: async () => ({}),
+    nowMs: () => nowMs,
+  });
+  assert.equal(params[0].start_time, 1_700_000_000);
+  assert.equal(inbox.sweepCursor('oc_1'), 1_700_000_000_999);
 });
 
 test('S1-T7: a throwing handler aborts the chat without advancing its cursor', async (t) => {

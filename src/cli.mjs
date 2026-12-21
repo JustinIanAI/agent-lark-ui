@@ -17,6 +17,7 @@ import { main as sendMain } from './decision-send.mjs';
 import { main as replyMain } from './reply.mjs';
 import { runBridgeCli } from './bridge-cli.mjs';
 import { handleMcpCli } from './mcp-cli.mjs';
+import { runInboxCli } from './cli-inbox.mjs';
 
 const TOP_USAGE = [
   'Usage: agent-lark-ui [--env-file <path>] <command> [args...]',
@@ -31,6 +32,7 @@ const TOP_USAGE = [
   '  setup    Configure codex/claude/cursor MCP settings and install the skill',
   '  send     Send decision cards and manage local HITL requests',
   '  reply    Reply to Feishu/Lark messages (text or pipe tables)',
+  '  inbox    Pull or ACK durable inbound inbox batches',
   '  bridge   Run the long-running inbound bridge',
   '  mcp      Run the local stdio MCP server',
   '  help     Show this help or help for a command',
@@ -48,6 +50,7 @@ const ENV_FILE_COMMANDS = new Set([
   'setup',
   'send',
   'reply',
+  'inbox',
   'bridge',
   'mcp',
 ]);
@@ -70,6 +73,8 @@ async function dispatchCommand(command, args, io) {
       return await sendMain(args, io);
     case 'reply':
       return await replyMain(args, io);
+    case 'inbox':
+      return await runInboxCli(args, io);
     case 'bridge':
       return await runBridgeCli(args, io);
     case 'mcp':

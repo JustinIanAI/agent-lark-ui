@@ -192,3 +192,66 @@ records the actual final successful run outputs.
 | Phase 0 diff scope | exactly the six files listed in §1; no source/test/script/docs/package changes |
 | Version check | `0.9.1` unchanged |
 | Final HEAD SHA and PR URL | reported via coordinator handoff and not embedded here to avoid self-reference |
+
+---
+
+## 9. Slice 1 implementation evidence (Wave 3 Item #58)
+
+This section is the Slice 1 evidence update only; §§1–8 above remain the
+Phase 0 ledger. All Slice 1 work ran in the isolated worktree on branch
+`JustinIanAI/feat-wave3-item58-slice1`, based on `origin/main`
+`2b8d94c0238f1045d2ec8beb15f1d41ddc098f10`.
+
+- **Scope delivered:** S1-T1 through S1-T9 (error redaction, pure inbox preview
+  and shared-lease Pull/Ack consumer, unified CLI `inbox pull|ack`, three MCP
+  inbox tools for 14 total, structured inbox logs and bounded revision GC,
+  sweep seconds, dynamic webhook User-Agent, HITL store concurrent bind
+  convergence, docs sync).
+- **Frozen boundaries:** package version remains `0.9.1`; dependencies remain
+  exactly `{ "@larksuiteoapi/node-sdk": "^1.46.0" }`; Slice 2 items
+  (`context_hint`, topic batching, L4 pipeline, `UX-007`, `feed_dedup`) are
+  not implemented; gateway `Idempotency-Key`/`batch_id` behavior is unchanged
+  and `test/bridge.test.mjs` is unmodified; `04-contract.md` SHA-256 remains
+  `d4b8e437cb2f79c69d097c4429f22c2ab3e599ae4aa8505e5a65361a9b97faa8`.
+- **Rollout note:** Slice 1 merges → priority hot upgrade of the resident
+  online bridge service to stop the bleeding → Slice 2. Operational
+  service-manager identifiers and commands stay out of the repository.
+
+### 9.1 Changed files (all within `04-contract.md` §5.1)
+
+- New source: `src/error-redact.mjs`, `src/inbox-consumer.mjs`,
+  `src/cli-inbox.mjs`.
+- Modified source: `src/logger.mjs`, `src/cli.mjs`, `src/mcp-server.mjs`,
+  `src/bridge.mjs`, `src/bridge-cli.mjs`, `src/adapters/webhook.mjs`,
+  `src/inbound-inbox.mjs`, `src/hitl-store.mjs`, `src/config.mjs`,
+  `src/index.mjs`.
+- New tests: `test/error-redact.test.mjs`, `test/inbox-consumer.test.mjs`,
+  `test/cli-inbox.test.mjs`, `test/mcp-inbound-inbox.test.mjs`,
+  `test/bridge-reliability.test.mjs`, `test/inbound-inbox-gc.test.mjs`.
+- Modified tests: `test/bridge-inbox.test.mjs`,
+  `test/cli-config-precedence.test.mjs`, `test/cli-unified.test.mjs`,
+  `test/config.test.mjs`, `test/hitl-store-v2.test.mjs`,
+  `test/inbound-inbox.test.mjs`, `test/mcp-external-template.test.mjs`,
+  `test/mcp-server.test.mjs`, `test/mcp-wait-for-decision.test.mjs`,
+  `test/reply-ack.test.mjs`, `test/webhook.test.mjs`.
+- Docs/evidence: `README.md`, `skills/agent-lark-ui/SKILL.md`,
+  `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`,
+  `docs/protocol.md`, and this Slice 1 section of `05-evidence.md`.
+- `skills/agent-lark-ui/SKILL.md` trimmed line count is 49 (within `35..50`);
+  `test/skill-drift.test.mjs` passes.
+
+### 9.2 Slice 1 verification gates (`V8`–`V12`)
+
+| Gate | Command | Exit | Observed result |
+| --- | --- | --- | --- |
+| `V8` targeted suite | `node --test test/error-redact.test.mjs test/inbox-consumer.test.mjs test/cli-inbox.test.mjs test/mcp-inbound-inbox.test.mjs test/bridge-reliability.test.mjs test/inbound-inbox-gc.test.mjs test/bridge.test.mjs test/bridge-inbox.test.mjs test/inbound-inbox.test.mjs test/reply-ack.test.mjs test/webhook.test.mjs test/hitl-store-v2.test.mjs test/mcp-server.test.mjs test/mcp-external-template.test.mjs test/mcp-wait-for-decision.test.mjs test/cli-config-precedence.test.mjs test/cli-unified.test.mjs test/config.test.mjs` | `0` | `tests 364`, `pass 364`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 6818.991667` |
+| `V9` full suite UTC | `TZ=UTC npm test` | `0` | `tests 1555`, `pass 1555`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 38511.92325` |
+| `V9` full suite Asia/Shanghai | `TZ=Asia/Shanghai npm test` | `0` | `tests 1555`, `pass 1555`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 37940.222625` |
+| `V10` docs guard | `npm run check:docs-onboarding` | `0` | `docs-onboarding-guard: OK` |
+| `V10` leak guard | `npm run check:leaks` | `0` | `check:leaks passed: 266 files scanned, 257 tracked, 0 findings` |
+| `V12` barrier repeat loop | `node --test --test-reporter=dot --test-name-pattern='barrier\|S1-T8\|regression' test/hitl-store-v2.test.mjs` repeated 10 times | `0` each run | deterministic pass all 10 runs; a spec-reporter run of the same pattern reported `tests 11`, `pass 11`, `fail 0` |
+| `V12` inbox GC/race coverage | `test/inbound-inbox-gc.test.mjs`, `test/inbound-inbox.test.mjs`, `test/inbox-consumer.test.mjs`, `test/mcp-inbound-inbox.test.mjs` within `V8` | `0` | GC race/ENOENT, active-lease deferral, concurrent whole-group claim/ack CAS race and lease completion tests all pass |
+| Package dry-run | `npm pack --dry-run --json` | `0` | `version: "0.9.1"`, `filename: "agent-lark-ui-0.9.1.tgz"`, `fileCount: 112`, `specsEntries: []`, `.env.example` included, `package.json` included |
+| Static safety checks (`V11`) | `git diff --name-only -- test/bridge.test.mjs`; semver User-Agent literal scan; package metadata check; changed-file scope review | `0` / no matches | `test/bridge.test.mjs` unmodified; no `agent-lark-ui/<semver>` literal in `src/adapters/webhook.mjs`; `version` `0.9.1`; dependency map unchanged; gateway key/retry assertions unchanged; changed files all within §5.1 |
+| Restricted-vocabulary check | scanned Slice 1 docs/source/tests and this ledger for commercial/monetization wording and forbidden identifiers | `0` | zero restricted-vocabulary or identifier findings (`check:leaks` result above) |
+| Contract integrity | `shasum -a 256 specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md` | `0` | `d4b8e437cb2f79c69d097c4429f22c2ab3e599ae4aa8505e5a65361a9b97faa8` (unchanged) |

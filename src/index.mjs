@@ -313,7 +313,13 @@ export {
 
 export { resolveSdkDomain } from './sdk.mjs';
 export { DedupeCache } from './dedupe.mjs';
-export { createLogger, LOG_LEVELS } from './logger.mjs';
+export { createLogger, LOG_LEVELS, safeJson } from './logger.mjs';
+export {
+  ERROR_WHITELIST_FIELDS,
+  isErrorLike,
+  sanitizeError,
+  sanitizeLogFields,
+} from './error-redact.mjs';
 export { extractMessageText, hasBotMention, stripMentions } from './messages.mjs';
 
 export {
@@ -450,4 +456,21 @@ export {
   ackInboundMessages,
   InboundInboxError,
   INBOUND_MAX_RECORD_BYTES,
+  INBOUND_INBOX_VERSION,
+  DEFAULT_MAX_REVISIONS_PER_RECORD,
+  MAX_REVISIONS_PER_RECORD_LIMIT,
+  PEEK_UNACKED_DEFAULT_LIMIT,
+  PEEK_UNACKED_MAX_LIMIT,
+  deriveBatchId,
+  deriveBatchKey,
 } from './inbound-inbox.mjs';
+
+export {
+  INBOX_CONSUMER_JSON_LIMIT_DEFAULT,
+  INBOX_CONSUMER_PEER_LIMIT_MAX,
+  INBOX_CONSUMER_CLAIM_LIMIT_MAX,
+  createConfiguredInbox,
+  peekInboundQueue,
+  claimInboundQueue,
+  ackInboundQueue,
+} from './inbox-consumer.mjs';

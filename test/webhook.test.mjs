@@ -1,4 +1,8 @@
 import test from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { readPackageVersion } from '../src/cli-meta.mjs';
 import assert from 'node:assert/strict';
 
 import {
@@ -159,7 +163,7 @@ test('forwardWebhook posts JSON with adapter formatting and a timeout signal', a
   assert.equal(calls[0].url, 'https://agent.example.com/hook/token');
   assert.equal(calls[0].options.method, 'POST');
   assert.equal(calls[0].options.headers['content-type'], 'application/json');
-  assert.equal(calls[0].options.headers['user-agent'], 'agent-lark-ui/0.2.0');
+  assert.equal(calls[0].options.headers['user-agent'], `agent-lark-ui/${readPackageVersion()}`);
   const sent = JSON.parse(calls[0].options.body);
   assert.equal(sent.message_id, 'om_msg');
   assert.equal(sent.chat_id, 'oc_chat');
@@ -789,4 +793,40 @@ test('forwardWebhook omits Idempotency-Key when no key is provided', async () =>
   });
   assert.equal(headersSeen.length, 1);
   assert.equal('Idempotency-Key' in headersSeen[0], false);
+});
+
+test('S1-T8: forwardWebhook reads User-Agent version dynamically from packageRoot', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-webhook-pkg-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pkgFile = path.join(dir, 'package.json');
+  fs.writeFileSync(pkgFile, JSON.stringify({ version: '9.8.7' }));
+  const agents = [];
+  const fetchImpl = async (url, options) => {
+    agents.push(options.headers['user-agent']);
+    return { ok: true, status: 202, text: async () => '' };
+  };
+  await forwardWebhook({
+    url: 'https://agent.example.com/hook/abc',
+    payload: { event_type: 'im.message.receive_v1' },
+    maxRetries: 0,
+    packageRoot: dir,
+    fetchImpl,
+  });
+  assert.deepEqual(agents, ['agent-lark-ui/9.8.7']);
+  fs.writeFileSync(pkgFile, JSON.stringify({ version: '10.11.12' }));
+  await forwardWebhook({
+    url: 'https://agent.example.com/hook/abc',
+    payload: { event_type: 'im.message.receive_v1' },
+    maxRetries: 0,
+    packageRoot: dir,
+    fetchImpl,
+  });
+  assert.deepEqual(agents, ['agent-lark-ui/9.8.7', 'agent-lark-ui/10.11.12']);
+
+  const source = fs.readFileSync(
+    path.resolve(path.dirname(new URL(import.meta.url).pathname), '../src/adapters/webhook.mjs'),
+    'utf8',
+  );
+  assert.equal(/agent-lark-ui\/\d+\.\d+\.\d+/.test(source), false);
+  assert.match(source, /readPackageVersion\(\{ packageRoot \}\)/);
 });

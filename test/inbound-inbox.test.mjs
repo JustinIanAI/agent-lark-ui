@@ -626,7 +626,10 @@ test('S1-T1: ackInboundMessages returns the full envelope (P2-3)', (t) => {
   inbox.enqueue(baseRecord({ message_id: 'om_4' }));
   const pending = ackInboundMessages({ inbox, messageIds: ['om_4'] });
   assert.deepEqual(pending.received, ['om_4']);
-  assert.equal(pending.ok, true);
+  assert.equal(pending.ok, false);
+  assert.deepEqual(pending.errors, [
+    { message_id: 'om_4', code: 'INBOX_INVALID_TRANSITION' },
+  ]);
 
   const idempotent = ackInboundMessages({ inbox, messageIds: ['om_3'] });
   assert.deepEqual(idempotent.dead_letter, ['om_3']);

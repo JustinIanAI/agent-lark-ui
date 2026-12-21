@@ -51,6 +51,13 @@ import {
   waitForDecision,
 } from './mcp-wait.mjs';
 import { loadExternalTemplates } from './templates/external-loader.mjs';
+import { InboundInboxError } from './inbound-inbox.mjs';
+import {
+  createConfiguredInbox,
+  peekInboundQueue,
+  claimInboundQueue,
+  ackInboundQueue,
+} from './inbox-consumer.mjs';
 import { createTemplateCatalog } from './templates/index.mjs';
 import {
   PR_REVIEW_TEMPLATE,
@@ -385,6 +392,71 @@ export const WAIT_FOR_DECISION_SCHEMA = Object.freeze({
   }),
 });
 
+const INBOUND_CHAT_ID_SCHEMA = Object.freeze({
+  type: 'string',
+  minLength: 1,
+  maxLength: 128,
+  pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
+  description: 'Optional chat_id filter for one chat.',
+});
+
+export const PEEK_INBOUND_INBOX_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  properties: Object.freeze({
+    chat_id: INBOUND_CHAT_ID_SCHEMA,
+    limit: Object.freeze({
+      type: 'integer',
+      minimum: 1,
+      maximum: 500,
+      default: 50,
+      description: 'Maximum preview batches to return (1..500, default 50).',
+    }),
+  }),
+});
+
+export const CLAIM_INBOUND_BATCH_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  properties: Object.freeze({
+    chat_id: INBOUND_CHAT_ID_SCHEMA,
+    limit: Object.freeze({
+      type: 'integer',
+      minimum: 1,
+      maximum: 50,
+      default: 1,
+      description: 'Maximum whole groups to claim (1..50, default 1).',
+    }),
+  }),
+});
+
+export const ACK_INBOUND_MESSAGES_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  required: ['message_ids'],
+  properties: Object.freeze({
+    message_ids: Object.freeze({
+      type: 'array',
+      minItems: 1,
+      maxItems: 500,
+      items: Object.freeze({
+        type: 'string',
+        minLength: 1,
+        maxLength: 256,
+        description: 'Inbound message_id to acknowledge.',
+      }),
+      description: 'Inbound message ids to acknowledge (1..500, deduped in order).',
+    }),
+    lease_id: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      description:
+        'Optional claim lease_id; required to complete in_flight records via the lease-fenced ackClaimed transition.',
+    }),
+  }),
+});
+
 export const MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'list_decision_templates',
@@ -463,6 +535,24 @@ export const MCP_TOOLS = Object.freeze([
     description:
       'Pure-local, credential-free wait for a decision request in the shared local HitlRequestStore. Polls until a terminal status (resolved, applied, failed, cancelled, invalidated, expired) or timeout; never calls Feishu or a webhook. Use short timeouts and re-call if needed; returns structured timed_out/code:"TIMEOUT" on timeout.',
     inputSchema: WAIT_FOR_DECISION_SCHEMA,
+  }),
+  Object.freeze({
+    name: 'peek_inbound_inbox',
+    description:
+      'Pure local read-only preview of the durable inbound inbox pending records (received, in_flight, dispatched) with enrichment/claimable fields and pending-enrichment preview-only groups. Never creates directories, leases, writes or prunes; returns INBOX_NOT_CONFIGURED when the inbox dir is unset.',
+    inputSchema: PEEK_INBOUND_INBOX_SCHEMA,
+  }),
+  Object.freeze({
+    name: 'claim_inbound_batch',
+    description:
+      'Claim up to limit whole dispatchable inbound groups (received + enrichment done/failed) all-or-nothing under one shared per-group lease_id; first reclaims expired delivery/enrichment leases. Returns INBOX_NOT_CONFIGURED when the inbox dir is unset.',
+    inputSchema: CLAIM_INBOUND_BATCH_SCHEMA,
+  }),
+  Object.freeze({
+    name: 'ack_inbound_messages',
+    description:
+      'Idempotently acknowledge inbound message ids: acked ids report already_acked, dead_letter is a no-op, dispatched acks directly, and in_flight requires the matching unexpired lease_id (ackClaimed). Returns the ACK envelope plus mode:"ack", configured:true.',
+    inputSchema: ACK_INBOUND_MESSAGES_SCHEMA,
   }),
 ]);
 
@@ -876,6 +966,108 @@ export function createMcpServer(options = {}) {
     });
   };
   const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
+
+  const inboxNow = () => {
+    if (typeof serverOptions.inboxNow !== 'function') return Date.now();
+    try {
+      const value = serverOptions.inboxNow();
+      if (typeof value === 'number' && Number.isFinite(value)) return value;
+      if (value instanceof Date) {
+        const ms = value.getTime();
+        if (Number.isFinite(ms)) return ms;
+      }
+    } catch {
+      // Fall back to wall clock for unusable injected clocks.
+    }
+    return Date.now();
+  };
+
+  const openInboxForTool = (tool, ensure = false) => {
+    let config;
+    try {
+      config =
+        configuredConfig ??
+        loadConfig({
+          env,
+          envFile: serverOptions.envFile,
+          cwd: serverOptions.cwd,
+          packageRoot: serverOptions.packageRoot,
+          existsSync: serverOptions.existsSync,
+          readFileSync: serverOptions.readFileSync,
+          requireWebhook: false,
+          requireCredentials: false,
+        });
+      rememberConfig(config);
+    } catch (error) {
+      return {
+        ok: false,
+        payload: {
+          ok: false,
+          code: 'CONFIG_ERROR',
+          tool,
+          message: scrubText(
+            error?.message ?? 'configuration error',
+            activeSecrets(),
+          ).split(/\r?\n/)[0],
+        },
+      };
+    }
+    try {
+      const inbox = createConfiguredInbox(config, {
+        now: inboxNow,
+        scrubber: (text) => scrubText(text, activeSecrets()),
+        ensure,
+      });
+      return { ok: true, inbox };
+    } catch (error) {
+      if (error?.code === 'INBOX_NOT_CONFIGURED') {
+        return {
+          ok: false,
+          payload: {
+            ok: false,
+            code: 'INBOX_NOT_CONFIGURED',
+            tool,
+            message: scrubText(
+              error.message ?? 'INBOX_NOT_CONFIGURED: AGENT_LARK_INBOUND_INBOX_DIR is not set.',
+              activeSecrets(),
+            ).split(/\r?\n/)[0],
+          },
+        };
+      }
+      return {
+        ok: false,
+        payload: {
+          ok: false,
+          code: error?.code ?? 'INBOX_ERROR',
+          tool,
+          message: scrubText(
+            error?.message ?? 'inbox error',
+            activeSecrets(),
+          ).split(/\r?\n/)[0],
+        },
+      };
+    }
+  };
+
+  const mapInboxToolError = (tool, error) => {
+    if (
+      error instanceof InboundInboxError ||
+      (typeof error?.code === 'string' && error.code.startsWith('INBOX_'))
+    ) {
+      return {
+        ok: false,
+        code: error.code,
+        tool,
+        message: scrubText(error.message ?? 'inbox error', activeSecrets()).split(/\r?\n/)[0],
+      };
+    }
+    return {
+      ok: false,
+      code: 'INBOX_ERROR',
+      tool,
+      message: scrubText(error?.message ?? 'inbox error', activeSecrets()).split(/\r?\n/)[0],
+    };
+  };
 
   const safeTemplateName = (name, secrets = activeSecrets()) =>
     sanitizeTemplateDiagnostic(
@@ -2067,6 +2259,121 @@ export function createMcpServer(options = {}) {
     });
   };
 
+  const runPeekInboundTool = async (args) => {
+    const tool = 'peek_inbound_inbox';
+    if (
+      args.limit !== undefined &&
+      (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 500)
+    ) {
+      return invalidToolArguments(tool, [
+        { path: 'arguments.limit', why: 'must be an integer between 1 and 500' },
+      ]);
+    }
+    const opened = openInboxForTool(tool, false);
+    if (!opened.ok) return opened.payload;
+    try {
+      const result = peekInboundQueue({
+        inbox: opened.inbox,
+        chatId: args.chat_id,
+        limit: args.limit ?? 50,
+      });
+      return {
+        ok: true,
+        configured: true,
+        mode: 'peek',
+        batches: result.batches,
+        total_batches: result.total_batches,
+        truncated: result.truncated,
+      };
+    } catch (error) {
+      return mapInboxToolError(tool, error);
+    }
+  };
+
+  const runClaimInboundTool = async (args) => {
+    const tool = 'claim_inbound_batch';
+    if (
+      args.limit !== undefined &&
+      (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 50)
+    ) {
+      return invalidToolArguments(tool, [
+        { path: 'arguments.limit', why: 'must be an integer between 1 and 50' },
+      ]);
+    }
+    const opened = openInboxForTool(tool, false);
+    if (!opened.ok) return opened.payload;
+    try {
+      const result = claimInboundQueue({
+        inbox: opened.inbox,
+        chatId: args.chat_id,
+        limit: args.limit ?? 1,
+        at: inboxNow(),
+      });
+      return {
+        ok: true,
+        configured: true,
+        mode: 'claim',
+        batches: result.batches,
+        claimed_count: result.claimed_count,
+      };
+    } catch (error) {
+      return mapInboxToolError(tool, error);
+    }
+  };
+
+  const runAckInboundTool = async (args) => {
+    const tool = 'ack_inbound_messages';
+    const errors = [];
+    const messageIds = [];
+    const seen = new Set();
+    if (!Array.isArray(args.message_ids) || args.message_ids.length < 1 || args.message_ids.length > 500) {
+      errors.push({ path: 'arguments.message_ids', why: 'must contain 1..500 message ids' });
+    } else {
+      for (let index = 0; index < args.message_ids.length; index += 1) {
+        const id = args.message_ids[index];
+        if (
+          typeof id !== 'string' ||
+          id.length < 1 ||
+          id.length > 256 ||
+          id.trim() === '' ||
+          CONTROL_CHAR_RE.test(id)
+        ) {
+          errors.push({ path: `arguments.message_ids[${index}]`, why: 'must be a non-blank message id without control characters' });
+          continue;
+        }
+        if (!seen.has(id)) {
+          seen.add(id);
+          messageIds.push(id);
+        }
+      }
+    }
+    if (args.lease_id !== undefined) {
+      if (
+        typeof args.lease_id !== 'string' ||
+        args.lease_id.length < 1 ||
+        args.lease_id.length > 128 ||
+        args.lease_id.trim() === '' ||
+        CONTROL_CHAR_RE.test(args.lease_id)
+      ) {
+        errors.push({ path: 'arguments.lease_id', why: 'must be a non-blank lease id of at most 128 characters without control characters' });
+      }
+    }
+    if (errors.length > 0) return invalidToolArguments(tool, errors);
+    const opened = openInboxForTool(tool, false);
+    if (!opened.ok) return opened.payload;
+    try {
+      const envelope = ackInboundQueue({
+        inbox: opened.inbox,
+        messageIds,
+        leaseId: args.lease_id,
+        at: inboxNow(),
+      });
+      return { ...envelope, mode: 'ack', configured: true };
+    } catch (error) {
+      return mapInboxToolError(tool, error);
+    }
+  };
+
   const toolHandlers = {
     list_decision_templates: async () => listTemplatesPayload(),
     get_decision_template_schema: async (args) => getTemplateSchema(args),
@@ -2083,6 +2390,9 @@ export function createMcpServer(options = {}) {
     get_decision_status: async (args) => runStatusTool(args),
     get_decision_metrics: async (args) => runMetricsTool(args),
     wait_for_decision: async (args) => runWaitTool(args),
+    peek_inbound_inbox: async (args) => runPeekInboundTool(args),
+    claim_inbound_batch: async (args) => runClaimInboundTool(args),
+    ack_inbound_messages: async (args) => runAckInboundTool(args),
   };
 
   const rawHandleMessage = async (message) => {
@@ -2140,7 +2450,7 @@ export function createMcpServer(options = {}) {
             version: MCP_SERVER_VERSION,
           },
           instructions:
-            'Call list_decision_templates/get_decision_template_schema/get_ui_blocks_schema before send_decision_card. Use built-in templates pr-review (PR Review), contract-change (Gate 1), tech-decision (architecture), execution-blocked (unblock plan), info-request (information gathering), resource-coordination (resource allocation), risk-authorization (production risk), release-approval (gate + rollback), or an external template; dry_run:true for credential-free previews, and retry with the return of MISSING_REQUIRED_EVIDENCE. Default allow_input is false. Use invalidate_decision_card / cancel_decision_card to lock superseded or withdrawn pending decisions. A resolved decision is not execution success: use mark_decision_applied / mark_decision_failed to record the applied/failed execution receipt (idempotent with execution_id, dry_run:true previews without credentials), and get_decision_status for pure-read status. Use wait_for_decision to await local resolution after send_decision_card when running with local HITL (agent-lark-bridge --local-hitl): it polls the shared local store without network or credentials; keep timeout_ms short and re-call if needed.',
+            'Call list_decision_templates/get_decision_template_schema/get_ui_blocks_schema before send_decision_card. Use built-in templates pr-review (PR Review), contract-change (Gate 1), tech-decision (architecture), execution-blocked (unblock plan), info-request (information gathering), resource-coordination (resource allocation), risk-authorization (production risk), release-approval (gate + rollback), or an external template; dry_run:true for credential-free previews, and retry with the return of MISSING_REQUIRED_EVIDENCE. Default allow_input is false. Use invalidate_decision_card / cancel_decision_card to lock superseded or withdrawn pending decisions. A resolved decision is not execution success: use mark_decision_applied / mark_decision_failed to record the applied/failed execution receipt (idempotent with execution_id, dry_run:true previews without credentials), and get_decision_status for pure-read status. Use wait_for_decision to await local resolution after send_decision_card when running with local HITL (agent-lark-bridge --local-hitl): it polls the shared local store without network or credentials; keep timeout_ms short and re-call if needed. Use peek_inbound_inbox / claim_inbound_batch / ack_inbound_messages for local durable inbox drain (Doorbell + Pull/Ack); Webhook is a doorbell only and gateway idempotency keys do not rotate.',
         },
       };
     }

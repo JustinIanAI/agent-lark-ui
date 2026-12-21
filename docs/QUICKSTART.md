@@ -51,7 +51,7 @@ name as shown above, or use a global/local install or
 Every installed bin accepts `--version`/`-v` (alone) and `--help`/`-h`
 (for example `agent-lark-send --help`). The unified `agent-lark-ui` bin wraps
 the same tools as subcommands: `init`, `doctor`, `setup`, `send`, `reply`,
-`bridge`, `mcp` and `help`.
+`bridge`, `mcp`, `inbox` and `help`.
 
 **Upgrade:** reinstall a newer tag tarball with the same
 `npm install -g https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/<newer-tag>.tar.gz`
@@ -285,14 +285,60 @@ equivalent; the bridge also accepts `--version`/`-v` and `--help`/`-h`.
 - `FEISHU_DOMAIN` selects the SDK domain: `feishu` (default, connected log
   `open.feishu.cn`) or `lark` (international, `open.larksuite.com`).
 - **Optional Durable Inbound Delivery** (`v0.9.1`): set
-  `AGENT_LARK_INBOUND_INBOX_DIR` to persist inbound events locally before
-  dispatch, coalesce bursts per chat, dispatch with an `Idempotency-Key`, and
-  acknowledge with `agent-lark-reply` (`--ack-message-id`). Its tuning keys are
+  `AGENT_LARK_INBOUND_INBOX_DIR` to persist inbound events locally as immutable
+  revision files before dispatch, coalesce bursts per chat, dispatch with an
+  `Idempotency-Key`, and acknowledge with `agent-lark-reply`
+  (`--ack-message-id`) or the Pull/Ack tools below. Dispatch logs are
+  structured (`inbound_dispatch` / `inbound_dead_letter`, errors sanitized);
+  revision GC keeps the newest two files per record by default, validates the
+  whole group first and defers active delivery leases. Its tuning keys are
   listed in the env-file section above.
+- Error and bridge logs pass through the closed whitelist sanitizer
+  (`name`, `message`, `status`, `code`, `feishu_code`) plus configured-secret
+  and Authorization/Bearer scrubbing. Webhook requests send
+  `User-Agent: agent-lark-ui/<version>` from `package.json`; history sweeps
+  send `start_time` in floored Unix seconds while stored cursors stay in
+  milliseconds.
 - Card callback delivery does not need a public inbound webhook URL
   (`docs/protocol.md:1136-1139`).
 - To run the bridge persistently as a user-level service, see
   [`INTEGRATIONS.md`](INTEGRATIONS.md).
+
+### Durable inbound Pull/Ack drain (`agent-lark-ui inbox pull|ack`)
+
+With `AGENT_LARK_INBOUND_INBOX_DIR` set, drain the local queue from the unified
+CLI or the three inbox MCP tools (`peek_inbound_inbox`,
+`claim_inbound_batch`, `ack_inbound_messages`). Inbox consumers need no Feishu
+credentials; an unset inbox directory fails with `INBOX_NOT_CONFIGURED` (exit
+`2`) and zero writes.
+
+```sh
+agent-lark-ui inbox pull --peek --json
+agent-lark-ui inbox pull --claim --chat-id oc_example_chat_001 --limit 1 --json
+agent-lark-ui inbox ack --message-id om_example_inbound_001 --lease-id lease_example_001 --json
+```
+
+- `pull` defaults to `--peek`, a strictly read-only preview that never creates
+  the inbox directory (`--limit` 1..500, default 50); `--claim` claims whole
+  dispatchable groups under one shared lease per group (`--limit` 1..50,
+  default 1). `--peek` and `--claim` are mutually exclusive; `--chat-id`
+  filters one chat. Peek shows `received`, `in_flight` and `dispatched` batches
+  with enrichment/`claimable` fields, including preview-only pending-enrichment
+  groups.
+- `ack` accepts repeatable `--message-id` and/or `--message-ids a,b`,
+  optional `--lease-id`, and deduplicates ids in order. It is idempotent
+  (`already_acked`), treats `dead_letter` as a no-op, and returns `ok: true`
+  only when every id completes or was already acknowledged. A matching
+  unexpired `--lease-id` is required to complete an `in_flight` claim
+  (`ackClaimed`); missing, mismatched or expired leases stay in the
+  `in_flight` bucket with typed errors and exit `1`.
+- **Doorbell + Pull/Ack invariant:** the gateway stays a v0.9.1 Doorbell.
+  `Idempotency-Key` and `batch_id` never rotate, and delivery remains
+  at-least-once; claim is all-or-nothing in deterministic
+  `(received_at, message_id)` order with lease-expiry recovery and no partial
+  subset, so consumers should acknowledge with the returned lease id and
+  remain idempotent. See [`protocol.md`](protocol.md) for the wire and
+  state-machine details.
 
 ### Local zero-webhook loop (`--local-hitl`)
 
@@ -333,7 +379,9 @@ AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge --local-hit
   tool polls it locally without network or credentials. Without a valid
   `AGENT_WEBHOOK_URL`, inbound message forwarding and the durable inbox are
   skipped (inbox files stay untouched; a startup warning is logged) until a
-  webhook is configured.
+  webhook is configured. A configured local queue can be previewed, claimed or
+  acknowledged with `agent-lark-ui inbox pull|ack` or the inbox MCP tools; the
+  gateway's idempotency keys do not rotate.
 - **`FEISHU_CHAT_ID` is only an optional default.** `FEISHU_CHAT_ID` (fallback
   `LARK_CHAT_ID`) supplies the target chat only when `--chat-id` (CLI) or
   `chat_id` (MCP tool) is omitted; an explicit `--chat-id` or `chat_id` always

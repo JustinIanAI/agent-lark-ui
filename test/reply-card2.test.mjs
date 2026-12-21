@@ -266,7 +266,7 @@ test('parseMarkdownSegments handles escaped pipes, alignment, duplicate/CJK head
   assert.equal(card.body.elements[0].rows[0].col_0, 'A | B');
 });
 
-test('parseMarkdownSegments degrades long-cell tables to kv_cards and >5-column tables to wide_fallback', () => {
+test('parseMarkdownSegments keeps long-cell and multi-column tables native by default (UX-009)', () => {
   const longCell =
     '这是一段远远超过一百二十个视觉宽度的中文说明文字用于测试自适应降级渲染效果'.repeat(4);
   const longMd = [
@@ -276,21 +276,14 @@ test('parseMarkdownSegments degrades long-cell tables to kv_cards and >5-column 
   ].join('\n');
   const longSegments = parseMarkdownSegments(longMd);
   assert.equal(longSegments.length, 1);
-  assert.equal(resolveTableLayoutMode(longSegments[0].spec), 'kv_cards');
+  assert.equal(resolveTableLayoutMode(longSegments[0].spec), 'native_table');
   const longCard = JSON.parse(buildCardContent(longMd));
-  assert.equal(findTags(longCard.body.elements).includes('table'), false);
-  assert.equal(
-    longCard.body.elements.some(
-      (el) => el.tag === 'markdown' && el.content.includes(`**1. 发布**`),
-    ),
-    true,
-  );
-  assert.equal(
-    longCard.body.elements.some(
-      (el) => el.tag === 'markdown' && el.content.includes(longCell),
-    ),
-    true,
-  );
+  const longTables = findTags(longCard.body.elements).includes('table');
+  assert.equal(longTables, true);
+  const longTable = longCard.body.elements.find((el) => el.tag === 'table');
+  assert.equal(longTable.columns[0].data_type, 'lark_md');
+  assert.equal(longTable.columns[1].data_type, 'lark_md');
+  assert.equal(longTable.rows[0].col_1, longCell);
 
   const wideMd = [
     '| A | B | C | D | E | F |',
@@ -299,21 +292,15 @@ test('parseMarkdownSegments degrades long-cell tables to kv_cards and >5-column 
   ].join('\n');
   const wideSegments = parseMarkdownSegments(wideMd);
   assert.equal(wideSegments.length, 1);
-  assert.equal(resolveTableLayoutMode(wideSegments[0].spec), 'wide_fallback');
+  assert.equal(resolveTableLayoutMode(wideSegments[0].spec), 'native_table');
   const wideCard = JSON.parse(buildCardContent(wideMd));
-  assert.equal(findTags(wideCard.body.elements).includes('table'), false);
-  assert.equal(
-    wideCard.body.elements.some(
-      (el) => el.tag === 'markdown' && el.content.includes('表格共 6 列'),
-    ),
-    true,
-  );
-  assert.equal(
-    wideCard.body.elements.some(
-      (el) => el.tag === 'markdown' && el.content.includes('**1. 1**'),
-    ),
-    true,
-  );
+  assert.equal(findTags(wideCard.body.elements).includes('table'), true);
+  const wideTable = wideCard.body.elements.find((el) => el.tag === 'table');
+  assert.equal(wideTable.columns.length, 6);
+  assert.equal(wideTable.columns[0].data_type, 'lark_md');
+  for (const column of wideTable.columns) {
+    assert.match(column.width, /^\d+px$/);
+  }
 });
 
 test('parseMarkdownSegments leaves malformed pipe blocks as markdown and never crashes', () => {

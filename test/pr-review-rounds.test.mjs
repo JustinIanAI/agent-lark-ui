@@ -214,7 +214,10 @@ test('REQ-W35-003: native five-column matrix, prose sums, safe links, fallback w
   // Custom profile rejecting a cell -> kv_cards + warning, never table.
   const narrow = createImCapabilityProfile({
     ...FEISHU_CARD_V2_PROFILE,
-    native_table_max_cell_visual_width: 1,
+    table: {
+      ...FEISHU_CARD_V2_PROFILE.table,
+      native_table_supported: false,
+    },
   });
   const fallbackWarnings = [];
   const fallback = renderReviewRoundMatrix(block, narrow, fallbackWarnings);
@@ -224,7 +227,10 @@ test('REQ-W35-003: native five-column matrix, prose sums, safe links, fallback w
   // Custom profile still admitting every cell yields native_table and no warning.
   const wide = createImCapabilityProfile({
     ...FEISHU_CARD_V2_PROFILE,
-    native_table_max_cell_visual_width: 200,
+    table: {
+      ...FEISHU_CARD_V2_PROFILE.table,
+      column_px_bounds: { min: 100, max: 300 },
+    },
   });
   const wideWarnings = [];
   const wideElements = renderReviewRoundMatrix(block, wide, wideWarnings);

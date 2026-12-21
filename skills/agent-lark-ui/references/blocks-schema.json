@@ -574,6 +574,7 @@
               "data_type": {
                 "enum": [
                   "text",
+                  "lark_md",
                   "number",
                   "markdown",
                   "options"
@@ -605,21 +606,33 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 10,
-          "default": 5
+          "default": 10
         },
         "row_height": {
-          "enum": [
-            "low",
-            "medium",
-            "high",
-            "auto"
+          "description": "Row height preset (low/middle/high/auto), legacy alias medium (rendered as middle), or an explicit 32px..124px height.",
+          "anyOf": [
+            {
+              "enum": [
+                "low",
+                "middle",
+                "high",
+                "auto",
+                "medium"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^(?:3[2-9]|[4-9]\\d|1[01]\\d|12[0-4])px$"
+            }
           ],
           "default": "auto"
         },
         "row_max_height": {
           "type": "string",
-          "pattern": "^[1-9]\\d{0,2}px$",
-          "default": "120px"
+          "pattern": "^(?:3[2-9]|[4-9]\\d|[1-9]\\d{2})px$"
+        },
+        "freeze_first_column": {
+          "type": "boolean"
         },
         "mode": {
           "enum": [

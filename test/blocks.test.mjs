@@ -171,8 +171,15 @@ test('table block delegates to the three-tier adaptive table renderer', () => {
   const elements = renderBlocksToElements([
     { type: 'table', table: longTable },
   ]);
-  assert.equal(collectByTag(elements, 'table').length, 0);
-  assert.equal(collectByTag(elements, 'markdown').length, 1);
+  // UX-009: ordinary long text stays a native table by default.
+  assert.equal(collectByTag(elements, 'table').length, 1);
+  assert.equal(collectByTag(elements, 'markdown').length, 0);
+
+  const kvElements = renderBlocksToElements([
+    { type: 'table', table: { ...longTable, mode: 'kv_cards' } },
+  ]);
+  assert.equal(collectByTag(kvElements, 'table').length, 0);
+  assert.equal(collectByTag(kvElements, 'markdown').length, 1);
 });
 
 test('collapsible maps to Card 2.0 collapsible_panel and supports nested blocks', () => {

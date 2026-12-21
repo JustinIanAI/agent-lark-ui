@@ -377,6 +377,7 @@ export {
   DEFAULT_ROW_MAX_HEIGHT,
   ROW_MAX_HEIGHT_RE,
   resolveColumnWidths,
+  resolveFreezeFirstColumn,
   TABLE_ALIGNMENTS,
   TABLE_OPTION_COLORS,
   TableSpecError,
@@ -458,6 +459,10 @@ export {
   INTENT_KINDS,
   tableCellExceedsProfile,
   headerTemplateForIntent,
+  TABLE_WIDTH_STRATEGIES,
+  TABLE_CELL_RICH_TEXT_MODES,
+  DEFAULT_TABLE_PROFILE,
+  resolveTableProfile,
 } from './im-capability.mjs';
 
 export {

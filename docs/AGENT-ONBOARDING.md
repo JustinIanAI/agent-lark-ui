@@ -140,12 +140,14 @@ Follow these steps in order:
    `AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` opts into grouping dispatch and
    inbox peek/claim by trimmed thread root (claim stays shared-lease
    whole-group, ACK by `message_id`). Card defaults are `{ width_mode: "fill",
-   update_multi: true }` with auto-height native tables (max `120px`, 120
-   visual width / 4-line `tableCellExceedsProfile`; `UX-008` auto column
-   widths: damped weights `min(max(1, maxVisualWidth), 48) ^ 0.65`,
-   total-N floor/cap bounds, mixed explicit/auto closure
-   `B = max(A, 100 - min(99, E))`, strict largest-remainder sum, explicit
-   widths verbatim), `scale_type: "fit_horizontal"` images, semantic
+   update_multi: true }` with UX-009 tables (native by default; `px_scroll`
+   widths in `100px..260px`, `percent_fit` keeps the `UX-008` damped weights
+   and largest-remainder percentages, `auto` omits auto widths, explicit
+   widths verbatim; `freeze_first_column` auto at 3+ columns; pagination
+   default/max 10; no default `row_max_height`; `header_lines: 2`;
+   `lark_md` rich cells; `kv_cards` only for explicit mode, unsupported
+   profiles, or > 50 columns / > 100 rows / > 5 tables per card / code
+   fences), `scale_type: "fit_horizontal"` images, semantic
    `intent` headers, `recommended` first-wins primary, `button_label`
    attenuation over 28 visual units in `row_split`, and unified L4 pipeline
    warnings. Live sends read back the persisted store and fail closed with

@@ -1,15 +1,22 @@
 /**
- * Three-tier adaptive Feishu/Lark Card 2.0 table renderer.
+ * Feishu/Lark Card 2.0 table renderer (UX-009 "a table is a table").
  *
- * `TableSpec` is validated fail-closed (unknown fields rejected) and resolved
- * into one of three layouts so tables stay readable on both Desktop and Mobile:
+ * `TableSpec` is the IM-agnostic upper layer: pure semantic columns/rows plus
+ * optional `freeze_first_column`, `page_size` and `mode`. The lower layer is
+ * `ImCapabilityProfile.table`, which drives every capability and layout
+ * decision so future IM profiles (WeCom / DingTalk / Slack / Teams) adapt
+ * through data, not renderer edits.
  *
- *   - `native_table`  ≤ 5 columns and every cell ≤ 32 visual units with no
- *                     newline → authentic Card 2.0 `table` element.
- *   - `kv_cards`      ≤ 5 columns but some cell is long/newline → per-row
- *                     markdown blocks (zero horizontal scroll, zero truncation).
- *   - `wide_fallback` > 5 columns → optional zoomable `img` + metadata note,
- *                     or an honest notice followed by full kv_cards blocks.
+ * Layout resolution (`mode: "auto"`):
+ *   - `native_table` by default — ordinary medium/long text stays a native
+ *     table (with px widths in the profile's `column_px_bounds`; wide tables
+ *     scroll horizontally natively).
+ *   - `kv_cards` only when the profile sets `native_table_supported: false`,
+ *     a hard limit is exceeded (`max_columns`, `max_rows`,
+ *     `max_tables_per_card`, or a code fence when `disallow_code_fence`), or
+ *     the caller explicitly asks for it.
+ *   - `wide_fallback` is an explicit opt-in mode (optional zoomable `img` +
+ *     metadata note, or an honest notice followed by full kv_cards blocks).
  *
  * Pure functions only: no I/O, no credentials.
  */
@@ -17,7 +24,7 @@
 import { buildImageElement, measureVisualWidth } from './hitl-card.mjs';
 import {
   FEISHU_CARD_V2_PROFILE,
-  tableCellExceedsProfile,
+  resolveTableProfile,
 } from './im-capability.mjs';
 
 // R2 P2-1: the built-in profile is the single source of these limits —
@@ -32,11 +39,14 @@ export const TABLE_MODES = Object.freeze([
 ]);
 export const TABLE_DATA_TYPES = Object.freeze([
   'text',
+  'lark_md',
   'number',
   'markdown',
   'options',
 ]);
-export const TABLE_ROW_HEIGHTS = Object.freeze(['low', 'medium', 'high', 'auto']);
+export const TABLE_ROW_HEIGHTS = Object.freeze(['low', 'middle', 'high', 'auto']);
+export const TABLE_ROW_HEIGHT_ALIASES = Object.freeze({ medium: 'middle' });
+export const ROW_HEIGHT_PX_RE = /^(?:3[2-9]|[4-9]\d|1[01]\d|12[0-4])px$/;
 export const TABLE_ALIGNMENTS = Object.freeze(['left', 'center', 'right']);
 export const TABLE_OPTION_COLORS = Object.freeze([
   'blue',
@@ -54,14 +64,31 @@ export const TABLE_OPTION_COLORS = Object.freeze([
   'lime',
 ]);
 
-const DEFAULT_PAGE_SIZE = 5;
+const DEFAULT_TABLE_PROFILE_DEFAULTS = resolveTableProfile(FEISHU_CARD_V2_PROFILE);
+const DEFAULT_PAGE_SIZE = DEFAULT_TABLE_PROFILE_DEFAULTS.pagination.default_page_size;
 const MIN_PAGE_SIZE = 1;
-const MAX_PAGE_SIZE = 10;
+const MAX_PAGE_SIZE = DEFAULT_TABLE_PROFILE_DEFAULTS.pagination.max_page_size;
 export const DEFAULT_ROW_HEIGHT = 'auto';
-export const DEFAULT_ROW_MAX_HEIGHT = '120px';
-export const ROW_MAX_HEIGHT_RE = /^[1-9]\d{0,2}px$/;
+export const DEFAULT_ROW_MAX_HEIGHT = DEFAULT_TABLE_PROFILE_DEFAULTS.row_max_height;
+export const ROW_MAX_HEIGHT_RE = /^(?:3[2-9]|[4-9]\d|[1-9]\d{2})px$/;
+export const ROW_HEIGHT_PX_ERROR =
+  'must match ^(?:3[2-9]|[4-9]\\d|[1-9]\\d{2})px$ (32px..999px)';
+
+export function isValidRowHeight(value) {
+  return (
+    typeof value === 'string' &&
+    (TABLE_ROW_HEIGHTS.includes(value) ||
+      value === 'medium' ||
+      ROW_HEIGHT_PX_RE.test(value))
+  );
+}
+
+export function normalizeFeishuRowHeight(value) {
+  return TABLE_ROW_HEIGHT_ALIASES[value] ?? value;
+}
 const DEFAULT_MODE = 'auto';
-const DEFAULT_DATA_TYPE = 'text';
+const DEFAULT_DATA_TYPE = 'lark_md';
+const WIDTH_WEIGHT_VISUAL_CAP = 48;
 const DEFAULT_OPTION_COLOR = 'blue';
 const MAX_TITLE_LENGTH = 200;
 const MAX_COLUMN_NAME_LENGTH = 64;
@@ -79,6 +106,7 @@ const TABLE_FIELDS = Object.freeze([
   'page_size',
   'row_height',
   'row_max_height',
+  'freeze_first_column',
   'mode',
   'wide_image',
 ]);
@@ -359,9 +387,10 @@ function validateCell(errors, value, dataType, path) {
  * Validate and normalize a TableSpec without throwing.
  *
  * @param {unknown} input
+ * @param {{profile?: object}} [options]
  * @returns {{ok: boolean, errors: object[], table: object|null}}
  */
-export function validateTableSpec(input) {
+export function validateTableSpec(input, options = {}) {
   const errors = [];
   if (!isPlainObject(input)) {
     return {
@@ -370,6 +399,30 @@ export function validateTableSpec(input) {
       table: null,
     };
   }
+  const activeProfile =
+    options?.profile === undefined || options?.profile === null
+      ? FEISHU_CARD_V2_PROFILE
+      : options.profile;
+  const tableProfile = resolveTableProfile(activeProfile);
+  const pagination = tableProfile.pagination;
+  const maxPageSize = Math.max(
+    MIN_PAGE_SIZE,
+    Number.isInteger(pagination.max_page_size)
+      ? pagination.max_page_size
+      : MAX_PAGE_SIZE,
+  );
+  const defaultPageSize = Math.min(
+    maxPageSize,
+    Math.max(
+      MIN_PAGE_SIZE,
+      Number.isInteger(pagination.default_page_size)
+        ? pagination.default_page_size
+        : DEFAULT_PAGE_SIZE,
+    ),
+  );
+  const defaultRowHeight = isValidRowHeight(tableProfile.row_height)
+    ? tableProfile.row_height
+    : DEFAULT_ROW_HEIGHT;
 
   for (const key of Object.keys(input)) {
     if (!TABLE_FIELDS.includes(key)) {
@@ -405,16 +458,16 @@ export function validateTableSpec(input) {
     }
   }
 
-  let pageSize = DEFAULT_PAGE_SIZE;
+  let pageSize = defaultPageSize;
   if (input.page_size !== undefined) {
     if (typeof input.page_size !== 'number' || !Number.isInteger(input.page_size)) {
       errors.push(issue('INVALID_TYPE', '$.page_size', 'must be an integer'));
-    } else if (input.page_size < MIN_PAGE_SIZE || input.page_size > MAX_PAGE_SIZE) {
+    } else if (input.page_size < MIN_PAGE_SIZE || input.page_size > maxPageSize) {
       errors.push(
         issue(
           'INVALID_LENGTH',
           '$.page_size',
-          `must be between ${MIN_PAGE_SIZE} and ${MAX_PAGE_SIZE}`,
+          `must be between ${MIN_PAGE_SIZE} and ${maxPageSize}`,
         ),
       );
     } else {
@@ -422,14 +475,14 @@ export function validateTableSpec(input) {
     }
   }
 
-  let rowHeight = DEFAULT_ROW_HEIGHT;
+  let rowHeight = defaultRowHeight;
   if (input.row_height !== undefined) {
-    if (typeof input.row_height !== 'string' || !TABLE_ROW_HEIGHTS.includes(input.row_height)) {
+    if (!isValidRowHeight(input.row_height)) {
       errors.push(
         issue(
           'INVALID_ROW_HEIGHT',
           '$.row_height',
-          `must be one of ${TABLE_ROW_HEIGHTS.join(', ')}`,
+          `must be one of ${TABLE_ROW_HEIGHTS.join(', ')}, legacy alias medium, or a 32px..124px height`,
         ),
       );
     } else {
@@ -447,7 +500,7 @@ export function validateTableSpec(input) {
         issue(
           'INVALID_ROW_MAX_HEIGHT',
           '$.row_max_height',
-          'must match ^[1-9]\\d{0,2}px$ (1px..999px)',
+          ROW_HEIGHT_PX_ERROR,
         ),
       );
     } else if (rowHeight !== 'auto') {
@@ -460,6 +513,21 @@ export function validateTableSpec(input) {
       );
     } else {
       rowMaxHeight = input.row_max_height;
+    }
+  }
+
+  let freezeFirstColumn;
+  if (input.freeze_first_column !== undefined) {
+    if (typeof input.freeze_first_column !== 'boolean') {
+      errors.push(
+        issue(
+          'INVALID_TYPE',
+          '$.freeze_first_column',
+          'must be a boolean',
+        ),
+      );
+    } else {
+      freezeFirstColumn = input.freeze_first_column;
     }
   }
 
@@ -732,8 +800,11 @@ export function validateTableSpec(input) {
     row_height: rowHeight,
     mode,
   };
-  if (rowHeight === 'auto') {
-    table.row_max_height = rowMaxHeight ?? DEFAULT_ROW_MAX_HEIGHT;
+  if (rowHeight === 'auto' && rowMaxHeight !== undefined) {
+    table.row_max_height = rowMaxHeight;
+  }
+  if (freezeFirstColumn !== undefined) {
+    table.freeze_first_column = freezeFirstColumn;
   }
   if (title !== undefined) table.title = title;
   if (wideImage !== undefined) table.wide_image = wideImage;
@@ -742,21 +813,23 @@ export function validateTableSpec(input) {
 
 /**
  * @param {unknown} input
+ * @param {{profile?: object}} [options]
  * @returns {object} normalized TableSpec
  * @throws {TableSpecError}
  */
-export function assertValidTableSpec(input) {
-  const result = validateTableSpec(input);
+export function assertValidTableSpec(input, options) {
+  const result = validateTableSpec(input, options);
   if (!result.ok) throw new TableSpecError(result.errors);
   return result.table;
 }
 
 /**
  * @param {unknown} input
+ * @param {{profile?: object}} [options]
  * @returns {object} normalized TableSpec
  */
-export function normalizeTableSpec(input) {
-  return assertValidTableSpec(input);
+export function normalizeTableSpec(input, options) {
+  return assertValidTableSpec(input, options);
 }
 
 function cellToPlainText(column, value) {
@@ -767,7 +840,287 @@ function cellToPlainText(column, value) {
   return String(value ?? '');
 }
 
-const LINK_SPAN_RE = /^\[([^\[\]]+)\]\((.*)\)$/s;
+function isAsciiMarkdownPunctuation(ch) {
+  if (typeof ch !== 'string' || ch.length === 0) return false;
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 0x21 && code <= 0x2f) ||
+    (code >= 0x3a && code <= 0x40) ||
+    (code >= 0x5b && code <= 0x60) ||
+    (code >= 0x7b && code <= 0x7e)
+  );
+}
+
+function unescapeMarkdownDestination(raw) {
+  let result = '';
+  for (let index = 0; index < raw.length; index += 1) {
+    const ch = raw[index];
+    if (
+      ch === '\\' &&
+      index + 1 < raw.length &&
+      isAsciiMarkdownPunctuation(raw[index + 1])
+    ) {
+      result += raw[index + 1];
+      index += 1;
+    } else {
+      result += ch;
+    }
+  }
+  return result;
+}
+
+function countMarkdownBacktickRun(text, index) {
+  let runLength = 1;
+  while (index + runLength < text.length && text[index + runLength] === '`') {
+    runLength += 1;
+  }
+  return runLength;
+}
+
+/**
+ * Find the closing backtick run of a code span starting at `index`, matching
+ * the opening run length exactly per CommonMark. Returns the index just past
+ * the closing run, or -1 when the backtick run is unmatched (literal).
+ */
+function findMarkdownCodeSpanEnd(text, index, runLength = countMarkdownBacktickRun(text, index)) {
+  let search = index + runLength;
+  while (search < text.length) {
+    if (text[search] !== '`') {
+      search += 1;
+      continue;
+    }
+    let closeRun = 1;
+    while (search + closeRun < text.length && text[search + closeRun] === '`') {
+      closeRun += 1;
+    }
+    if (closeRun === runLength) return search + closeRun;
+    search += closeRun;
+  }
+  return -1;
+}
+
+/**
+ * Single-pass O(n) bracket-pairing index for link labels. Handles CommonMark
+ * backslash escapes, nested brackets and backtick code spans (whose contents
+ * are literal), and maps each opening `[` to its matching closing `]`.
+ * Building the index once avoids rescanning the remaining string for every
+ * unmatched `[` (which made long `'['.repeat(n)` input quadratic).
+ */
+function buildMarkdownLabelIndex(text) {
+  const matches = new Map();
+  const stack = [];
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index];
+    if (ch === '\\' && index + 1 < text.length) {
+      index += 1;
+      continue;
+    }
+    if (ch === '`') {
+      const runLength = countMarkdownBacktickRun(text, index);
+      const codeEnd = findMarkdownCodeSpanEnd(text, index, runLength);
+      if (codeEnd !== -1) index = codeEnd - 1;
+      else index += runLength - 1;
+      continue;
+    }
+    if (ch === '[') {
+      stack.push(index);
+      continue;
+    }
+    if (ch === ']') {
+      const open = stack.pop();
+      if (open !== undefined) matches.set(open, index);
+    }
+  }
+  return matches;
+}
+
+function skipMarkdownLinkWhitespace(text, index) {
+  let cursor = index;
+  while (
+    cursor < text.length &&
+    (text[cursor] === ' ' ||
+      text[cursor] === '\t' ||
+      text[cursor] === '\n' ||
+      text[cursor] === '\r')
+  ) {
+    cursor += 1;
+  }
+  return cursor;
+}
+
+function parseMarkdownLinkTail(text, index) {
+  let cursor = skipMarkdownLinkWhitespace(text, index);
+  if (cursor >= text.length) return null;
+  if (text[cursor] === ')') return cursor + 1;
+  const opener = text[cursor];
+  if (opener !== '"' && opener !== "'" && opener !== '(') return null;
+  const closer = opener === '(' ? ')' : opener;
+  let scan = cursor + 1;
+  let closed = false;
+  while (scan < text.length) {
+    const ch = text[scan];
+    if (
+      ch === '\\' &&
+      scan + 1 < text.length &&
+      isAsciiMarkdownPunctuation(text[scan + 1])
+    ) {
+      scan += 2;
+      continue;
+    }
+    if (ch === closer) {
+      closed = true;
+      scan += 1;
+      break;
+    }
+    scan += 1;
+  }
+  if (!closed) return null;
+  cursor = skipMarkdownLinkWhitespace(text, scan);
+  return cursor < text.length && text[cursor] === ')' ? cursor + 1 : null;
+}
+
+function parseAngleMarkdownDestination(text, start) {
+  let content = '';
+  for (let index = start + 1; index < text.length; index += 1) {
+    const ch = text[index];
+    if (ch === '\\' && index + 1 < text.length) {
+      content += ch + text[index + 1];
+      index += 1;
+      continue;
+    }
+    if (ch === '>') {
+      const tail = parseMarkdownLinkTail(text, index + 1);
+      if (tail === null) return null;
+      return {
+        rawDestination: content,
+        destination: unescapeMarkdownDestination(content),
+        end: tail,
+      };
+    }
+    if (ch === '<' || ch === '\n' || ch === '\r') return null;
+    content += ch;
+  }
+  return null;
+}
+
+function parseBareMarkdownDestinationFallback(text, start) {
+  let depth = 1;
+  let index = start;
+  while (index < text.length) {
+    const ch = text[index];
+    if (ch === '\\' && index + 1 < text.length) {
+      if (isAsciiMarkdownPunctuation(text[index + 1])) {
+        index += 2;
+        continue;
+      }
+      index += 1;
+      continue;
+    }
+    if (ch === '(') {
+      depth += 1;
+      index += 1;
+      continue;
+    }
+    if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        const rawDestination = text.slice(start, index);
+        return {
+          rawDestination,
+          destination: unescapeMarkdownDestination(rawDestination),
+          end: index + 1,
+        };
+      }
+      index += 1;
+      continue;
+    }
+    index += 1;
+  }
+  return null;
+}
+
+function parseMarkdownLinkDestination(text, start) {
+  if (text[start] === '<') {
+    const angle = parseAngleMarkdownDestination(text, start);
+    if (angle !== null) return angle;
+    // Fail closed: malformed angle destinations fall through to bare scan so
+    // a closing `)` still lets the http(s) allowlist reject the raw URL.
+  }
+  let depth = 1;
+  let index = start;
+  while (index < text.length) {
+    const ch = text[index];
+    if (ch === '\\' && index + 1 < text.length) {
+      const next = text[index + 1];
+      if (isAsciiMarkdownPunctuation(next)) {
+        index += 2;
+        continue;
+      }
+      index += 1;
+      continue;
+    }
+    if (ch === '(') {
+      depth += 1;
+      index += 1;
+      continue;
+    }
+    if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        const rawDestination = text.slice(start, index);
+        return {
+          rawDestination,
+          destination: unescapeMarkdownDestination(rawDestination),
+          end: index + 1,
+        };
+      }
+      index += 1;
+      continue;
+    }
+    if (
+      ch === ' ' ||
+      ch === '\t' ||
+      ch === '\n' ||
+      ch === '\r'
+    ) {
+      if (depth === 1) {
+        const rawDestination = text.slice(start, index);
+        const tail = parseMarkdownLinkTail(text, index);
+        if (tail !== null) {
+          return {
+            rawDestination,
+            destination: unescapeMarkdownDestination(rawDestination),
+            end: tail,
+          };
+        }
+      }
+      // Not a valid CommonMark title tail (or whitespace inside balanced
+      // destination parens): fail closed by consuming through the matching
+      // `)` so the strict URL allowlist rejects the raw body.
+      return parseBareMarkdownDestinationFallback(text, start);
+    }
+    index += 1;
+  }
+  return null;
+}
+
+function parseMarkdownLinkAt(text, openIndex, labelIndex) {
+  if (text[openIndex] !== '[') return null;
+  const labelClose = labelIndex.get(openIndex);
+  if (labelClose === undefined) return null;
+  if (text[labelClose + 1] !== '(') return null;
+  const destination = parseMarkdownLinkDestination(text, labelClose + 2);
+  if (destination === null) return null;
+  return {
+    start: openIndex,
+    labelEnd: labelClose,
+    end: destination.end,
+    label: text.slice(openIndex + 1, labelClose),
+    rawDestination: destination.rawDestination,
+    destination: destination.destination,
+  };
+}
+
 const UNSAFE_URL_RE = /[\s()[\]<>`\\]/;
 
 function isSafeHttpUrl(value) {
@@ -790,34 +1143,130 @@ function isSafeHttpUrl(value) {
 }
 
 /**
- * Resolve a markdown-typed cell value. The full [label](url) span is parsed
- * FIRST (any scheme inside the parentheses), then the scheme is decided SECOND
- * via the http(s) allowlist — a regex pre-filter for https?:// would never see
- * a javascript: URL to reject. Unsafe schemes render label-only and push a
- * structured warning onto the caller's sink.
+ * Recursively sanitize every `[label](destination)` link span in a string,
+ * outer links first. CommonMark label escaping/nesting and destination
+ * backslash escapes, `<...>` wrappers and balanced parentheses are parsed so
+ * nested labels (`[foo [bar]]`), image-wrapped links and escaped brackets or
+ * parentheses cannot hide a non-http(s) destination.
+ */
+/**
+ * Escape a rejected/unsupported link label, then sanitize any link or image
+ * syntax newly exposed by `escapeMarkdownText` stripping code-span backticks
+ * (e.g. `` [see `[x](javascript:bad)` more](javascript:outer) ``). Iterates to
+ * a fixed point so layered code spans cannot leave active unsafe markdown.
+ */
+function escapeRejectedLinkLabel(
+  label,
+  column,
+  rowIndex,
+  warnings,
+  linksSupported,
+) {
+  let value = String(label ?? '');
+  for (let pass = 0; pass < 8; pass += 1) {
+    const escaped = escapeMarkdownText(value);
+    const next = sanitizeMarkdownLinks(
+      escaped,
+      column,
+      rowIndex,
+      warnings,
+      linksSupported,
+    );
+    if (next === value) return next;
+    value = next;
+  }
+  return value;
+}
+
+function sanitizeMarkdownLinks(text, column, rowIndex, warnings, linksSupported) {
+  if (!text.includes('[')) return text;
+  const labelIndex = buildMarkdownLabelIndex(text);
+  let result = '';
+  let cursor = 0;
+  let search = 0;
+  while (search < text.length) {
+    const ch = text[search];
+    if (ch === '\\' && search + 1 < text.length) {
+      search += 2;
+      continue;
+    }
+    if (ch === '`') {
+      const runLength = countMarkdownBacktickRun(text, search);
+      const codeEnd = findMarkdownCodeSpanEnd(text, search, runLength);
+      if (codeEnd !== -1) {
+        search = codeEnd;
+        continue;
+      }
+      search += runLength;
+      continue;
+    }
+    if (ch !== '[') {
+      search += 1;
+      continue;
+    }
+    const match = parseMarkdownLinkAt(text, search, labelIndex);
+    if (match === null) {
+      search += 1;
+      continue;
+    }
+    result += text.slice(cursor, match.start);
+    const sanitizedLabel = sanitizeMarkdownLinks(
+      match.label,
+      column,
+      rowIndex,
+      warnings,
+      linksSupported,
+    );
+    if (!linksSupported) {
+      result += escapeRejectedLinkLabel(
+        sanitizedLabel,
+        column,
+        rowIndex,
+        warnings,
+        linksSupported,
+      );
+    } else if (!isSafeHttpUrl(match.destination)) {
+      if (Array.isArray(warnings)) {
+        warnings.push({
+          code: 'UNSAFE_CELL_LINK_REJECTED',
+          message: `Rejected unsafe URL scheme in table cell "${match.rawDestination.slice(0, 64)}"`,
+          suggestion: 'Use an http:// or https:// URL in table cell links.',
+          cell_path: `$.rows[${rowIndex}].${column.name}`,
+        });
+      }
+      // Escape the label so raw markdown/HTML never reaches the rendered cell.
+      result += escapeRejectedLinkLabel(
+        sanitizedLabel,
+        column,
+        rowIndex,
+        warnings,
+        linksSupported,
+      );
+    } else {
+      const labelSegment =
+        sanitizedLabel === match.label
+          ? text.slice(match.start, match.labelEnd + 1)
+          : `[${sanitizedLabel}]`;
+      result += labelSegment + text.slice(match.labelEnd + 1, match.end);
+    }
+    cursor = match.end;
+    search = match.end;
+  }
+  result += text.slice(cursor);
+  return result;
+}
+
+/**
+ * Resolve a markdown-typed cell value by scanning EVERY `[label](url)` span
+ * in the cell (not only a full-cell match), then deciding the scheme via the
+ * http(s) allowlist. Safe links stay byte-identical; unsafe/unsupported links
+ * render label-only (escaped) and push a structured warning onto the caller's
+ * sink. Text surrounding embedded links is preserved.
  */
 export function resolveMarkdownCell(value, column, rowIndex, warnings, profile) {
   const text = String(value ?? '');
-  const match = LINK_SPAN_RE.exec(text);
-  if (match === null) return text;
-  const label = match[1];
-  const url = match[2];
-  if (profile && profile.markdown_cell_links_supported === false) {
-    return escapeMarkdownText(label);
-  }
-  if (!isSafeHttpUrl(url)) {
-    if (Array.isArray(warnings)) {
-      warnings.push({
-        code: 'UNSAFE_CELL_LINK_REJECTED',
-        message: `Rejected unsafe URL scheme in table cell "${url.slice(0, 64)}"`,
-        suggestion: 'Use an http:// or https:// URL in table cell links.',
-        cell_path: `$.rows[${rowIndex}].${column.name}`,
-      });
-    }
-    // Escape the label so raw markdown/HTML never reaches the rendered cell
-    return escapeMarkdownText(label);
-  }
-  return text;
+  const linksSupported = !(profile && profile.markdown_cell_links_supported === false);
+  return sanitizeMarkdownLinks(text, column, rowIndex, warnings, linksSupported);
 }
 
 const PERCENT_WIDTH_RE = /^(\d{1,3})%$/;
@@ -836,11 +1285,72 @@ function maxVisualWidthForColumn(column, rows) {
   return Math.max(1, max);
 }
 
+function clampNumber(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
 /**
- * UX-008 damped column widths. Explicit `width` strings are always returned
- * verbatim (non-percentage values such as `120px`, explicit percentages, and
- * overflow are preserved byte-for-byte). Valid explicit percentages (1..100)
- * reserve budget capped at 99%; auto columns receive the remaining budget
+ * UX-009 default `px_scroll` width strategy: map each auto column's visual
+ * content width linearly into the profile's `column_px_bounds` (default
+ * 100px..260px). Short columns get the minimum, long columns cap at the
+ * maximum so 2-column short tables fit the viewport and 3+ column tables
+ * scroll horizontally through the native table scroll container.
+ *
+ * @param {object} column
+ * @param {object[]} rows
+ * @param {{min: number, max: number}} bounds
+ * @returns {string}
+ */
+function resolvePxWidth(column, rows, bounds) {
+  const min = clampNumber(bounds.min, 80, 600);
+  const max = Math.max(min, clampNumber(bounds.max, 80, 600));
+  const visualWidth = maxVisualWidthForColumn(column, rows);
+  const ratio = clampNumber(visualWidth / WIDTH_WEIGHT_VISUAL_CAP, 0, 1);
+  const px = Math.round(min + ratio * (max - min));
+  return `${px}px`;
+}
+
+/**
+ * Resolve column width strings according to the active profile's
+ * `table.width_strategy`:
+ *   - `px_scroll` (default): auto columns map to `${px}px` within
+ *     `column_px_bounds`; explicit `width` strings are preserved verbatim.
+ *   - `percent_fit` (UX-008): damped percentage widths fitting one viewport.
+ *   - `auto`: auto columns stay unspecified (undefined), explicit preserved.
+ *
+ * Explicit column `width` values are always returned byte-for-byte.
+ *
+ * @param {object} spec normalized TableSpec
+ * @param {object} [profile] ImCapabilityProfile (defaults to feishu_card_v2)
+ * @returns {(string|undefined)[]} width string per column index
+ */
+export function resolveColumnWidths(spec, profile = FEISHU_CARD_V2_PROFILE) {
+  const activeProfile =
+    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const tableProfile = resolveTableProfile(activeProfile);
+  const columns = spec.columns;
+  const rows = spec.rows;
+  const strategy = tableProfile.width_strategy;
+  if (strategy === 'auto') {
+    return columns.map((column) => column.width);
+  }
+  if (strategy === 'px_scroll') {
+    const bounds = tableProfile.column_px_bounds;
+    return columns.map((column) =>
+      column.width !== undefined
+        ? column.width
+        : resolvePxWidth(column, rows, bounds),
+    );
+  }
+  return resolvePercentColumnWidths(columns, rows);
+}
+
+/**
+ * UX-008 damped percentage column widths (`width_strategy: "percent_fit"`).
+ * Explicit `width` strings are always returned verbatim (non-percentage
+ * values such as `120px`, explicit percentages, and overflow are preserved
+ * byte-for-byte). Valid explicit percentages (1..100) reserve budget capped
+ * at 99%; auto columns receive the remaining budget
  * `B = max(A, 100 - min(99, E))` where `A` is the auto column count and `E`
  * the sum of valid explicit percentages.
  *
@@ -856,13 +1366,8 @@ function maxVisualWidthForColumn(column, rows) {
  * B`, followed by deterministic largest-remainder integer rounding
  * (remainder descending, column index ascending). Final auto percentages are
  * integers `1..100` summing strictly to `B`; output order matches columns.
- *
- * @param {object} spec normalized TableSpec
- * @returns {string[]} width string per column index
  */
-export function resolveColumnWidths(spec) {
-  const columns = spec.columns;
-  const rows = spec.rows;
+function resolvePercentColumnWidths(columns, rows) {
   const autoIndexes = [];
   let explicitPercentSum = 0;
   for (let index = 0; index < columns.length; index += 1) {
@@ -969,38 +1474,94 @@ export function resolveColumnWidths(spec) {
   });
 }
 
-function resolveNormalizedMode(spec, profile) {
-  if (spec.mode !== 'auto') return spec.mode;
-  // P1-7: the profile is the sole limit source — no hardcoded fallback.
-  profile = profile ?? FEISHU_CARD_V2_PROFILE;
-  if (spec.columns.length > profile.native_table_max_columns) {
-    return 'wide_fallback';
+function resolveTableIndex(options) {
+  if (Number.isInteger(options?.table_index) && options.table_index >= 0) {
+    return options.table_index;
   }
+  if (Number.isInteger(options?.tableIndex) && options.tableIndex >= 0) {
+    return options.tableIndex;
+  }
+  return 0;
+}
+
+function containsCodeFence(spec) {
   for (const row of spec.rows) {
     for (const column of spec.columns) {
       const text = cellToPlainText(column, row[column.name]);
-      if (
-        tableCellExceedsProfile(
-          { visualWidth: measureVisualWidth(text), text },
-          profile,
-        )
-      ) {
-        return 'kv_cards';
-      }
+      if (typeof text === 'string' && text.includes('```')) return true;
     }
   }
+  return false;
+}
+
+function exceedsHardLimits(spec, tableProfile, options = {}) {
+  const limits = tableProfile.hard_limits;
+  if (spec.columns.length > limits.max_columns) return true;
+  if (spec.rows.length > limits.max_rows) return true;
+  const tableIndex = resolveTableIndex(options);
+  if (tableIndex + 1 > limits.max_tables_per_card) return true;
+  if (limits.disallow_code_fence && containsCodeFence(spec)) return true;
+  return false;
+}
+
+function resolveNormalizedMode(spec, profile, options = {}) {
+  const activeProfile =
+    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const tableProfile = resolveTableProfile(activeProfile);
+
+  if (spec.mode === 'kv_cards') return 'kv_cards';
+  if (spec.mode === 'wide_fallback') return 'wide_fallback';
+  if (!tableProfile.native_table_supported) return 'kv_cards';
+  if (exceedsHardLimits(spec, tableProfile, options)) return 'kv_cards';
   return 'native_table';
 }
 
 /**
- * Resolve the adaptive layout mode for a TableSpec.
+ * Resolve the adaptive layout mode for a TableSpec (UX-009).
+ *
+ * `auto` resolves to `native_table` by default. It degrades to `kv_cards`
+ * only when the active profile sets `table.native_table_supported: false` or
+ * a hard limit is exceeded (`max_columns`, `max_rows`, `max_tables_per_card`,
+ * or a code fence when `disallow_code_fence`). Explicit `kv_cards` /
+ * `wide_fallback` modes are honored; explicit `native_table` still respects
+ * profile support and hard limits.
  *
  * @param {object} tableSpec TableSpec (raw or normalized)
+ * @param {object} [profile] ImCapabilityProfile
+ * @param {{table_index?: number, tableIndex?: number}} [options]
  * @returns {'native_table' | 'kv_cards' | 'wide_fallback'}
  */
-export function resolveTableLayoutMode(tableSpec, profile) {
-  const spec = normalizeTableSpec(tableSpec);
-  return resolveNormalizedMode(spec, profile ?? FEISHU_CARD_V2_PROFILE);
+export function resolveTableLayoutMode(tableSpec, profile, options = {}) {
+  const activeProfile =
+    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const spec = normalizeTableSpec(tableSpec, { profile: activeProfile });
+  return resolveNormalizedMode(spec, activeProfile, options);
+}
+
+/**
+ * Resolve whether the first column should be frozen for a table.
+ * Profile-disabled freeze always resolves false; an explicit TableSpec
+ * boolean overrides the auto heuristic; otherwise freeze when the column
+ * count reaches `table.freeze_first_column.auto_min_columns` (default 3).
+ *
+ * @param {object} spec normalized TableSpec
+ * @param {object} [profile] ImCapabilityProfile
+ * @returns {boolean}
+ */
+export function resolveFreezeFirstColumn(spec, profile = FEISHU_CARD_V2_PROFILE) {
+  const activeProfile =
+    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const tableProfile = resolveTableProfile(activeProfile);
+  const freeze = tableProfile.freeze_first_column;
+  if (!freeze.supported) return false;
+  if (typeof spec.freeze_first_column === 'boolean') {
+    return spec.freeze_first_column;
+  }
+  return spec.columns.length >= freeze.auto_min_columns;
+}
+
+function stripBackticks(value) {
+  return String(value ?? '').replace(/`/g, '');
 }
 
 function titleElement(spec) {
@@ -1049,16 +1610,48 @@ function buildKvRowElements(spec) {
   return elements;
 }
 
-function buildNativeTableElement(spec, { profile, warnings } = {}) {
-  const resolvedWidths = resolveColumnWidths(spec);
+function isRichTextColumn(column) {
+  return column.data_type === 'markdown' || column.data_type === 'lark_md';
+}
+
+function resolveCellForOutput(column, cell, rowIndex, warnings, profile, tableProfile) {
+  if (column.data_type === 'options') {
+    return cell;
+  }
+  if (isRichTextColumn(column)) {
+    if (tableProfile.cell_rich_text === 'plain_text') {
+      return stripBackticks(cell);
+    }
+    return resolveMarkdownCell(cell, column, rowIndex, warnings, profile);
+  }
+  if (tableProfile.cell_rich_text === 'plain_text' && typeof cell === 'string') {
+    return stripBackticks(cell);
+  }
+  return cell;
+}
+
+function emittedDataType(column, tableProfile) {
+  if (tableProfile.cell_rich_text === 'plain_text' && isRichTextColumn(column)) {
+    return 'text';
+  }
+  return column.data_type;
+}
+
+function buildNativeTableElement(
+  spec,
+  { profile, warnings, tableIndex = 0, headerLines } = {},
+) {
+  const activeProfile =
+    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const tableProfile = resolveTableProfile(activeProfile);
+  const resolvedWidths = resolveColumnWidths(spec, activeProfile);
   const columns = spec.columns.map((column, index) => {
     const entry = {
       name: column.name,
       display_name: column.display_name,
-      data_type: column.data_type,
+      data_type: emittedDataType(column, tableProfile),
     };
-    const width =
-      column.width !== undefined ? column.width : resolvedWidths[index];
+    const width = resolvedWidths[index];
     if (width !== undefined) entry.width = width;
     if (column.horizontal_align !== undefined) {
       entry.horizontal_align = column.horizontal_align;
@@ -1069,31 +1662,63 @@ function buildNativeTableElement(spec, { profile, warnings } = {}) {
     const output = {};
     for (const column of spec.columns) {
       const cell = row[column.name];
+      const resolved = resolveCellForOutput(
+        column,
+        cell,
+        rowIndex,
+        warnings,
+        activeProfile,
+        tableProfile,
+      );
       output[column.name] =
         column.data_type === 'options'
-          ? cell.map((pill) => ({ text: pill.text, color: pill.color }))
-          : column.data_type === 'markdown'
-            ? resolveMarkdownCell(cell, column, rowIndex, warnings, profile)
-            : cell;
+          ? resolved.map((pill) => ({ text: pill.text, color: pill.color }))
+          : resolved;
     }
     return output;
   });
+
+  const pagination = tableProfile.pagination;
+  const maxPageSize = Math.max(
+    MIN_PAGE_SIZE,
+    Number.isInteger(pagination.max_page_size) ? pagination.max_page_size : MAX_PAGE_SIZE,
+  );
+  let pageSize = clampNumber(
+    Number.isInteger(spec.page_size) ? spec.page_size : pagination.default_page_size,
+    MIN_PAGE_SIZE,
+    maxPageSize,
+  );
+  if (pagination.supported === false) {
+    // Without IM pagination, show as many rows per page as the format allows.
+    pageSize = maxPageSize;
+  }
+
+  const headerLineCount =
+    Number.isInteger(headerLines) && headerLines >= 1
+      ? headerLines
+      : tableProfile.header_lines;
+
   const table = {
     tag: 'table',
-    page_size: spec.page_size,
-    row_height: spec.row_height,
+    page_size: pageSize,
+    row_height: normalizeFeishuRowHeight(spec.row_height),
+    freeze_first_column: resolveFreezeFirstColumn(spec, activeProfile),
     header_style: {
       text_align: 'left',
       text_size: 'normal',
       background_style: 'grey',
       bold: true,
-      lines: 1,
+      lines: headerLineCount,
     },
     columns,
     rows,
   };
-  if (spec.row_height === 'auto') {
-    table.row_max_height = spec.row_max_height ?? DEFAULT_ROW_MAX_HEIGHT;
+  const effectiveRowMaxHeight =
+    spec.row_max_height !== undefined
+      ? spec.row_max_height
+      : tableProfile.row_max_height;
+  if (spec.row_height === 'auto' && effectiveRowMaxHeight !== null && effectiveRowMaxHeight !== undefined) {
+    table.row_max_height = effectiveRowMaxHeight;
   }
   return table;
 }
@@ -1102,55 +1727,72 @@ function buildNativeTableElement(spec, { profile, warnings } = {}) {
  * Render a TableSpec into Card 2.0 body elements using the resolved layout.
  *
  * @param {object} tableSpec TableSpec (raw or normalized)
+ * @param {{profile?: object, warnings?: object[], table_index?: number, tableIndex?: number, header_lines?: number, force_kv_cards?: boolean}} [options]
  * @returns {object[]} Card 2.0 elements
  */
-export function renderTableElements(tableSpec, { profile = FEISHU_CARD_V2_PROFILE, warnings } = {}) {
-  const spec = normalizeTableSpec(tableSpec);
-  const mode = resolveNormalizedMode(spec, profile);
+export function renderTableElements(
+  tableSpec,
+  {
+    profile = FEISHU_CARD_V2_PROFILE,
+    warnings,
+    table_index: tableIndexOption,
+    tableIndex: tableIndexCamel,
+    header_lines: headerLines,
+    force_kv_cards: forceKvCards,
+  } = {},
+) {
+  const activeProfile =
+    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const tableProfile = resolveTableProfile(activeProfile);
+  const spec = normalizeTableSpec(tableSpec, { profile: activeProfile });
+  const tableIndex = resolveTableIndex({
+    table_index: tableIndexOption,
+    tableIndex: tableIndexCamel,
+  });
+  const mode =
+    forceKvCards === true
+      ? 'kv_cards'
+      : resolveNormalizedMode(spec, activeProfile, {
+          table_index: tableIndex,
+        });
   const elements = [];
   const title = titleElement(spec);
   if (title) elements.push(title);
 
   if (mode === 'native_table') {
-    elements.push(buildNativeTableElement(spec, { profile, warnings }));
+    elements.push(
+      buildNativeTableElement(spec, {
+        profile: activeProfile,
+        warnings,
+        tableIndex,
+        headerLines,
+      }),
+    );
     return elements;
   }
 
-  if (mode === 'kv_cards') {
-    // kv_cards path: resolve markdown cells for unsafe links too
-    const resolvedRows = spec.rows.map((row, rowIndex) => {
+  const resolveRows = () =>
+    spec.rows.map((row, rowIndex) => {
       const output = {};
       for (const column of spec.columns) {
         const cell = row[column.name];
-        if (column.data_type === 'markdown') {
-          output[column.name] = resolveMarkdownCell(cell, column, rowIndex, warnings, profile);
-        } else if (column.data_type === 'options') {
-          output[column.name] = cell;
-        } else {
-          output[column.name] = cell;
-        }
+        output[column.name] = resolveCellForOutput(
+          column,
+          cell,
+          rowIndex,
+          warnings,
+          activeProfile,
+          tableProfile,
+        );
       }
       return output;
     });
-    const kvSpec = { ...spec, rows: resolvedRows };
-    elements.push(...buildKvRowElements(kvSpec));
+  const resolvedSpec = { ...spec, rows: resolveRows() };
+
+  if (mode === 'kv_cards') {
+    elements.push(...buildKvRowElements(resolvedSpec));
     return elements;
   }
-
-  // wide_fallback: also resolve markdown cells for unsafe links
-  const resolvedRows = spec.rows.map((row, rowIndex) => {
-    const output = {};
-    for (const column of spec.columns) {
-      const cell = row[column.name];
-      if (column.data_type === 'markdown') {
-        output[column.name] = resolveMarkdownCell(cell, column, rowIndex, warnings, profile);
-      } else {
-        output[column.name] = cell;
-      }
-    }
-    return output;
-  });
-  const resolvedSpec = { ...spec, rows: resolvedRows };
 
   if (spec.wide_image?.img_key) {
     elements.push(
@@ -1166,10 +1808,16 @@ export function renderTableElements(tableSpec, { profile = FEISHU_CARD_V2_PROFIL
     return elements;
   }
 
-  const maxColumns = profile.native_table_max_columns;
+  const maxColumns = tableProfile.hard_limits.max_columns;
+  const explicitWide = spec.mode === 'wide_fallback';
+  const notice = explicitWide
+    ? `⚠️ 表格共 ${spec.columns.length} 列，已按显式 \`wide_fallback\` 模式转为摘要视图`
+    : spec.columns.length > maxColumns
+      ? `⚠️ 表格共 ${spec.columns.length} 列（超过当前 IM 能力上限 ${maxColumns} 列），已自动转为移动友好分条摘要`
+      : `⚠️ 表格共 ${spec.columns.length} 列，已转为移动友好分条摘要`;
   elements.push({
     tag: 'markdown',
-    content: `⚠️ 表格共 ${spec.columns.length} 列（超过飞书原生表格建议列数 ${maxColumns}），已自动转为移动友好分条摘要`,
+    content: notice,
   });
   elements.push(...buildKvRowElements(resolvedSpec));
   return elements;
@@ -1184,9 +1832,11 @@ export function renderTableElements(tableSpec, { profile = FEISHU_CARD_V2_PROFIL
  */
 export function renderTableCard(
   tableSpec,
-  { title, subtitle, header_template: headerTemplate } = {},
+  { title, subtitle, header_template: headerTemplate, profile, header_lines: headerLines } = {},
 ) {
-  const spec = normalizeTableSpec(tableSpec);
+  const activeProfile =
+    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const spec = normalizeTableSpec(tableSpec, { profile: activeProfile });
 
   let headerTitle = spec.title ?? '数据表格';
   if (title !== undefined) {
@@ -1233,7 +1883,12 @@ export function renderTableCard(
     const trimmed = subtitle.trim();
     if (trimmed !== '') elements.push({ tag: 'markdown', content: trimmed });
   }
-  elements.push(...renderTableElements(spec));
+  elements.push(
+    ...renderTableElements(spec, {
+      profile: activeProfile,
+      header_lines: headerLines,
+    }),
+  );
 
   return {
     schema: '2.0',

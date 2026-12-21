@@ -30,6 +30,7 @@ const PROFILE_FIELDS = [
   'markdown_cell_links_supported',
   'allowed_block_types',
   'intent_header_templates',
+  'table',
 ];
 
 const RANGES = [
@@ -153,6 +154,28 @@ test('FEISHU_CARD_V2_PROFILE pins the locked values', () => {
     error: 'red',
   });
   assert.equal(Object.isFrozen(FEISHU_CARD_V2_PROFILE.intent_header_templates), true);
+  assert.equal(FEISHU_CARD_V2_PROFILE.table.native_table_supported, true);
+  assert.equal(FEISHU_CARD_V2_PROFILE.table.width_strategy, 'px_scroll');
+  assert.deepEqual({ ...FEISHU_CARD_V2_PROFILE.table.column_px_bounds }, { min: 100, max: 260 });
+  assert.deepEqual({ ...FEISHU_CARD_V2_PROFILE.table.freeze_first_column }, {
+    supported: true,
+    auto_min_columns: 3,
+  });
+  assert.deepEqual({ ...FEISHU_CARD_V2_PROFILE.table.pagination }, {
+    supported: true,
+    default_page_size: 10,
+    max_page_size: 10,
+  });
+  assert.equal(FEISHU_CARD_V2_PROFILE.table.row_height, 'auto');
+  assert.equal(FEISHU_CARD_V2_PROFILE.table.row_max_height, null);
+  assert.equal(FEISHU_CARD_V2_PROFILE.table.header_lines, 2);
+  assert.equal(FEISHU_CARD_V2_PROFILE.table.cell_rich_text, 'lark_md');
+  assert.deepEqual({ ...FEISHU_CARD_V2_PROFILE.table.hard_limits }, {
+    max_columns: 50,
+    max_rows: 100,
+    max_tables_per_card: 5,
+    disallow_code_fence: true,
+  });
 });
 
 test('supported_markdown_subset is a non-empty frozen array', () => {

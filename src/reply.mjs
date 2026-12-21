@@ -1432,7 +1432,7 @@ function tryParseTable(lines, start) {
   const columns = headerCells.map((label, index) => ({
     name: `col_${index}`,
     display_name: sanitizeTableDisplayName(label, index),
-    data_type: 'text',
+    data_type: 'lark_md',
     horizontal_align: alignments[index],
   }));
 
@@ -1524,13 +1524,17 @@ export function parseMarkdownSegments(markdown) {
  */
 function segmentsToElements(segments) {
   const elements = [];
+  let tableIndex = 0;
   for (const segment of segments) {
     if (segment.type === 'markdown') {
       elements.push({ tag: 'markdown', content: segment.content });
     } else if (segment.type === 'hr') {
       elements.push({ tag: 'hr' });
     } else if (segment.type === 'table') {
-      elements.push(...renderTableElements(segment.spec));
+      elements.push(
+        ...renderTableElements(segment.spec, { table_index: tableIndex }),
+      );
+      tableIndex += 1;
     }
   }
   return elements;
@@ -1575,12 +1579,16 @@ export function buildCardContentWithMeta(markdown, options) {
   // placeholder match — never a sequential cursor that assumes chunk order.
   const panelByPlaceholder = new Map(folded.map((entry, index) => [entry.placeholder, panels[index]]));
   const elements = [];
+  let tableIndex = 0;
   for (const segment of segments) {
     if (segment.type !== 'markdown') {
       if (segment.type === 'hr') {
         elements.push({ tag: 'hr' });
       } else if (segment.type === 'table') {
-        elements.push(...renderTableElements(segment.spec));
+        elements.push(
+          ...renderTableElements(segment.spec, { table_index: tableIndex }),
+        );
+        tableIndex += 1;
       }
       continue;
     }

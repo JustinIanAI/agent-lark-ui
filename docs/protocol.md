@@ -114,7 +114,15 @@ Option rules:
 
 Unknown fields are rejected (fail-closed).
 
-### `TableSpec` schema (three-tier adaptive table)
+### `TableSpec` schema (UX-009 "a table is a table")
+
+UX-009 separates the table into two layers:
+
+- **Upper layer — IM-agnostic `TableSpec`**: semantic columns/rows plus
+  optional `freeze_first_column`, `page_size` and `mode`.
+- **Lower layer — `ImCapabilityProfile.table`**: declarative IM capability
+  policy (defaults below) so future IM profiles adapt through data, not
+  renderer edits.
 
 ```json
 {
@@ -131,9 +139,9 @@ Unknown fields are rejected (fail-closed).
       "status": { "text": "正常", "color": "green" }
     }
   ],
-  "page_size": 5,
+  "page_size": 10,
   "row_height": "auto",
-  "row_max_height": "120px",
+  "freeze_first_column": true,
   "mode": "auto"
 }
 ```
@@ -141,18 +149,19 @@ Unknown fields are rejected (fail-closed).
 | Field | Required | Notes |
 | --- | --- | --- |
 | `title` | no | Optional section heading, trimmed, ≤ 200 chars, non-blank. |
-| `columns` | yes | Non-empty `Array<{ name, display_name, data_type?, width?, horizontal_align? }>`, unique non-blank `name`s. `data_type` ∈ `text` (default) \| `number` \| `markdown` \| `options`; `horizontal_align` ∈ `left` \| `center` \| `right`; `width` is an optional ≤ 32 char string; explicit widths are reserved verbatim and auto widths follow `UX-008` below. |
+| `columns` | yes | Non-empty `Array<{ name, display_name, data_type?, width?, horizontal_align? }>`, unique non-blank `name`s. `data_type` ∈ `text` \| `lark_md` (default) \| `number` \| `markdown` \| `options`; explicit `data_type` values are preserved. Markdown pipe tables generate columns with `data_type: "lark_md"` so rich text/code spans render without literal backticks. `horizontal_align` ∈ `left` \| `center` \| `right`; `width` is an optional ≤ 32 char string preserved verbatim. |
 | `rows` | yes | `Array<Record<string, unknown>>`; every row is keyed by column `name` (unknown keys and missing cells fail closed). |
-| `page_size` | no | Integer `1–10`, default `5`. |
-| `row_height` | no | `auto` (default) \| `low` \| `medium` \| `high`. |
-| `row_max_height` | no | Optional `^[1-9]\d{0,2}px$` string (default `120px` only when `row_height` is `auto`; explicit with a non-auto row height or invalid value fails with `INVALID_ROW_MAX_HEIGHT`). Native table elements carry `row_max_height` only for `auto`. |
+| `page_size` | no | Integer `1..profile.table.pagination.max_page_size` (default `10`). Tables with ≤ 10 rows fit on one native page; longer tables use native pagination. Explicit overrides are validated against the active profile. |
+| `row_height` | no | `auto` (default) \| `low` \| `middle` \| `high`, legacy alias `medium` (accepted and normalized to Card 2.0 `middle` at render time), or an explicit `[32,124]px` value matching `^(?:3[2-9]|[4-9]\d|1[01]\d|12[0-4])px$`. Default comes from `profile.table.row_height`. |
+| `row_max_height` | no | Optional `^(?:3[2-9]|[4-9]\d|[1-9]\d{2})px$` (`32px..999px`) string, valid only with `row_height: "auto"` (invalid combinations fail with `INVALID_ROW_MAX_HEIGHT`). No default cap: native table elements emit `row_max_height` only when explicitly provided in the spec or configured in `profile.table.row_max_height`. |
+| `freeze_first_column` | no | Optional boolean. When omitted, resolves to `true` for tables with `columns.length >= profile.table.freeze_first_column.auto_min_columns` (default `3`) and `false` for narrower tables; profile support or an explicit boolean overrides. Emitted on every native table element. |
 | `mode` | no | `auto` (default) \| `native_table` \| `kv_cards` \| `wide_fallback`. |
 | `wide_image` | no | Optional `{ img_key, alt? }` validated with the same strict `img_...` rules as `images[]`; used as a zoomable fallback image for wide tables. |
 
 Cell values:
 
-- `text` / `markdown`: string (or finite number, coerced to string); newlines
-  are preserved and trigger the `kv_cards` tier.
+- `text` / `lark_md` / `markdown`: string (or finite number, coerced to
+  string); newlines and long text are preserved in native cells.
 - `number`: finite number or string.
 - `options`: Feishu Card 2.0 pill format — `{ text, color? }` or an array of
   pills. A single pill object is normalized to a 1-element array; `text` is
@@ -160,52 +169,104 @@ Cell values:
   `orange`, `red`, `purple`, `grey`, `turquoise`, `indigo`, `wathet`, `yellow`,
   `carmine`, `violet`, `lime`.
 
-Layout resolution (`resolveTableLayoutMode(tableSpec)`):
+`ImCapabilityProfile.table` defaults (`DEFAULT_TABLE_PROFILE`):
 
-- Explicit `mode !== "auto"` is returned as-is.
-- `mode === "auto"`:
-  1. `columns.length > profile.native_table_max_columns` (default `5`) →
-     `wide_fallback`.
-  2. Any cell exceeds the shared
-     `tableCellExceedsProfile({ visualWidth, text }, profile)` predicate:
-     visual width `> profile.native_table_max_cell_visual_width` (default
-     `120`, range `1..200`), or text contains a fenced code delimiter
-     (` ``` `), or line count `text.split('\n').length >
-     profile.native_table_max_cell_lines` (default `4`, range `1..1000`) →
-     `kv_cards`. A newline alone does not trigger `kv_cards`.
-  3. Otherwise → `native_table`.
+```json
+{
+  "native_table_supported": true,
+  "width_strategy": "px_scroll",
+  "column_px_bounds": { "min": 100, "max": 260 },
+  "freeze_first_column": { "supported": true, "auto_min_columns": 3 },
+  "pagination": { "supported": true, "default_page_size": 10, "max_page_size": 10 },
+  "row_height": "auto",
+  "row_max_height": null,
+  "header_lines": 2,
+  "cell_rich_text": "lark_md",
+  "hard_limits": {
+    "max_columns": 50,
+    "max_rows": 100,
+    "max_tables_per_card": 5,
+    "disallow_code_fence": true
+  }
+}
+```
 
-Column widths (`UX-008`, `resolveColumnWidths`): explicit width strings are
-reserved **verbatim**. Auto columns use non-linear damped weights
-`w_i = min(max(1, maxVisualWidth_i), 48) ^ 0.65` (display name plus plain cell
-text) and total-column-count (`N = columns.length`) floor/cap bounds:
-`N=1: [100,100]`, `N=2: [20,80]`, `N=3: [16,58]`, `N=4: [14,55]`,
-`N=5: [12,52]`, `N>5: [1,100]` (effective bounds are
-`floorEff = min(F_N, B/A)` and `capEff = max(C_N, B/A)`). For mixed
-explicit/auto tables, `A` is the auto-column count, `E` the sum of valid
-explicit `%` widths, `R = min(99, E)` and the auto budget is
-`B = max(A, 100 - R)` so integer percentages are always assignable; when the
-budget cannot satisfy the bounds the columns fall back to deterministic equal
-shares. Otherwise widths are assigned by bounded proportional water-filling
-(λ bisection) then integer largest-remainder rounding, summing strictly to `B`.
-Both `table-card` and `card-budget` use the single shared
-`tableCellExceedsProfile` predicate and profile fields so custom
-`FEISHU_CARD_V2_PROFILE` overrides apply consistently.
+`createImCapabilityProfile` validates and deep-freezes `profile.table`;
+unknown nested fields and malformed values fail closed (`ImCapabilityProfile`).
+`resolveTableProfile(profile)` fills omitted fields from the defaults without
+throwing, so legacy/custom profiles without a `table` section stay valid.
+`column_px_bounds` accepts `80..600` px with `min <= max`; `pagination` sizes
+accept `1..100` with `default_page_size <= max_page_size`;
+`freeze_first_column.auto_min_columns` accepts `1..50`; `header_lines` accepts
+`1..10`; `row_height` accepts `low | middle | high | auto`, legacy alias
+`medium`, or `^(?:3[2-9]|[4-9]\d|1[01]\d|12[0-4])px$` (32px..124px);
+`row_max_height` accepts `null` or `^(?:3[2-9]|[4-9]\d|[1-9]\d{2})px$`
+(32px..999px).
 
-Rendering (`renderTableElements(tableSpec)` / `renderTableCard(tableSpec, opts)`):
+Layout resolution (`resolveTableLayoutMode(tableSpec, profile, options)`):
+
+- Explicit `mode: "kv_cards"` always renders `kv_cards`.
+- Explicit `mode: "wide_fallback"` always renders `wide_fallback`.
+- `mode === "auto"` (or explicit `native_table`):
+  1. `profile.table.native_table_supported === false` → `kv_cards`.
+  2. Hard limit exceeded → `kv_cards`:
+     - `columns.length > hard_limits.max_columns` (default `50`), or
+     - `rows.length > hard_limits.max_rows` (default `100`), or
+     - `table_index + 1 > hard_limits.max_tables_per_card` (default `5`; the
+       6th table in a card degrades), or
+     - any cell's rendered text contains a fenced code delimiter (` ``` `) and
+       `hard_limits.disallow_code_fence` is `true` (spec `title` and column
+       `display_name` are not cell text and never trigger this limit).
+  3. Otherwise → `native_table`. Ordinary medium/long text, multi-line cells
+     and wide tables stay native; they are never auto-degraded by cell
+     visual width or line count.
+
+Column widths (`resolveColumnWidths(spec, profile)`), selected by
+`profile.table.width_strategy`:
+
+- **`px_scroll` (default)**: auto columns map their max visual content width
+  (display name + plain cell text) linearly into
+  `column_px_bounds` (`100px..260px` by default):
+  `px = round(min + clamp(maxVisualWidth / 48, 0, 1) * (max - min))`.
+  Short 2-column tables fit the viewport; 3+ column tables exceeding the
+  viewport scroll horizontally through the native table container. Explicit
+  `width` strings are preserved verbatim.
+- **`percent_fit`**: the UX-008 damped percentage algorithm. Auto columns use
+  weights `w_i = min(max(1, maxVisualWidth_i), 48) ^ 0.65` and total-column
+  floor/cap bounds (`N=1: [100,100]`, `N=2: [20,80]`, `N=3: [16,58]`,
+  `N=4: [14,55]`, `N=5: [12,52]`, `N>5: [1,100]`) with budget closure
+  `B = max(A, 100 - min(99, E))`, bounded proportional water-filling and
+  largest-remainder rounding; explicit widths remain verbatim.
+- **`auto`**: auto columns emit no `width` (IM/client defaults apply);
+  explicit widths remain verbatim.
+
+Rendering (`renderTableElements(tableSpec, options)` / `renderTableCard(tableSpec, opts)`):
 
 - **`native_table`** — optional `**{title}**` markdown + authentic Card 2.0
-  `{ tag: "table", page_size, row_height, row_max_height?, header_style: { text_align: "left", text_size: "normal", background_style: "grey", bold: true, lines: 1 }, columns, rows }`.
-  Computed columns carry `${pct}%` widths; `row_max_height` is emitted only
-  for `row_height: "auto"` (default `120px`).
+  `{ tag: "table", page_size, row_height, freeze_first_column, row_max_height?, header_style: { text_align: "left", text_size: "normal", background_style: "grey", bold: true, lines: N }, columns, rows }`.
+  `row_height` is emitted as canonical Card 2.0 `low | middle | high | auto`
+  (legacy input alias `medium` renders as `middle`) or an explicit `32px..124px`
+  height. `header_style.lines` defaults to `profile.table.header_lines` (`2`) and can
+  be overridden with the render option `header_lines`. `page_size` is clamped
+  to `profile.table.pagination.max_page_size`. Rich text columns emit
+  `data_type: "lark_md"` with safe-link resolution (`resolveMarkdownCell`),
+  which scans every embedded `[label](url)` span in the cell: safe `http(s)`
+  links stay verbatim, while unsafe schemes render label-only (escaped) and
+  push `UNSAFE_CELL_LINK_REJECTED`; when
+  `profile.table.cell_rich_text === "plain_text"` rich columns emit
+  `data_type: "text"` and bare backticks are stripped from string cells.
+  Native `table` elements are emitted only in root `body.elements`; tables
+  nested inside `collapsible_panel` or other nested blocks render `kv_cards`.
 - **`kv_cards`** — optional title + one multi-line markdown block per row
   (`**{i}. {firstCell}**` followed by `- **{display_name}**：{value}` lines),
   separated by `{ tag: "hr" }`. Zero horizontal scroll and zero truncation.
-- **`wide_fallback`** — optional title + either the zoomable
+- **`wide_fallback`** — explicit opt-in; optional title + either the zoomable
   `buildImageElement(wide_image)` and a
   `共 {N} 列 × {M} 行，点击图片可全屏缩放查看` note, or an honest notice
-  `⚠️ 表格共 {N} 列（超过飞书原生表格建议列数 5），已自动转为移动友好分条摘要`
+  ``⚠️ 表格共 {N} 列，已按显式 `wide_fallback` 模式转为摘要视图``
   followed by full per-row `kv_cards` blocks so no data is dropped or broken.
+  The notice names the explicit mode instead of falsely claiming a
+  `max_columns` hard-limit overflow.
 
 ## 2. Card 2.0 rendering
 
@@ -1346,9 +1407,13 @@ Segmenter rules (pure, zero I/O):
   are padded with `""` and excess cells are merged into the last column.
   Header labels are preserved verbatim as `display_name` while internal names
   are normalized to `col_0`, `col_1`, … (`TableSpec` rejects non-unique or
-  non-ASCII names). Each table passes through `renderTableElements()`:
-  ≤ 5 short columns → `native_table`; long cells → `kv_cards`; > 5 columns →
-  `wide_fallback`.
+  non-ASCII names). Generated columns use `data_type: "lark_md"` so inline
+  markdown/code spans render without literal backticks. Each table passes
+  through `renderTableElements()`: default `native_table` (with `px_scroll`
+  widths, native pagination above 10 rows, auto `freeze_first_column` for 3+
+  columns); only profile/hard-limit violations degrade to `kv_cards`
+  (`> 50` columns, `> 100` rows, `> 5` tables per card, code fences, or
+  `native_table_supported: false`).
 - Malformed pipe blocks (missing delimiter, zero body rows, mismatched column
   counts) stay untouched as Markdown. Empty chunks are never emitted.
 - `format: "text"` keeps the 8,000-character default split (`MAX_MESSAGE_CHARS

@@ -234,18 +234,20 @@ reports `"mode": "native_table"`.
 
 Card rendering defaults are shared by every emitter (CLI, MCP, bridge and
 templates): Card 2.0 config is `{ width_mode: "fill", update_multi: true }`
-(no `wide_screen_mode`); native tables default `row_height: "auto"` with
-`row_max_height: "120px"`, switch to `kv_cards` when a cell exceeds 120 visual
-units, 4 lines, or contains a fenced code block (`tableCellExceedsProfile`,
-profile fields `native_table_max_cell_visual_width` 1..200 and
-`native_table_max_cell_lines` 1..1000; a newline alone stays native), and
-follow `UX-008` column widths: explicit width strings stay verbatim; auto
-columns use damped weights `min(max(1, maxVisualWidth), 48) ^ 0.65`, total-N
-column-count floor/cap bounds (`1: 100/100`, `2: 20/80`, `3: 16/58`,
-`4: 14/55`, `5: 12/52`, `N > 5: 1/100`), mixed explicit/auto budget closure
-(`B = max(A, 100 - min(99, E))`, equal-share fallback when tight or over-cap),
-bounded proportional water-filling, and largest-remainder integer rounding
-summing strictly to the auto budget; `metric_row` uses weighted
+(no `wide_screen_mode`); UX-009 tables follow `ImCapabilityProfile.table`
+(`native_table_supported: true`, `width_strategy: "px_scroll"`,
+`column_px_bounds` 100–260 px, `freeze_first_column` auto at 3+ columns,
+`pagination` default/max 10, `row_height: "auto"` with no default
+`row_max_height`, `header_lines: 2`, `cell_rich_text: "lark_md"`,
+`hard_limits` 50 columns / 100 rows / 5 tables per card / no code fences).
+Medium/long text stays native; `kv_cards` is used only for explicit
+`mode: "kv_cards"`, `native_table_supported: false`, or hard-limit violations.
+`percent_fit` keeps the `UX-008` damped weights
+`min(max(1, maxVisualWidth), 48) ^ 0.65`, total-N floor/cap bounds, mixed
+explicit/auto budget closure (`B = max(A, 100 - min(99, E))`), bounded
+proportional water-filling and largest-remainder rounding; explicit widths
+stay verbatim. Markdown tables generate `lark_md` columns (a `plain_text`
+profile emits `text` and strips bare backticks); `metric_row` uses weighted
 `bisect`/`trisect` columns; `img` elements include
 `scale_type: "fit_horizontal"`. All eight built-in templates, external
 templates and raw block surfaces run the unified L4 pipeline with sanitized

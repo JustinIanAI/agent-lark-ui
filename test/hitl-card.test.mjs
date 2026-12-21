@@ -1556,6 +1556,7 @@ test('renderDecisionCard supports multiple tables and kv_cards table layouts', (
         cardTable({ mode: 'kv_cards' }),
         {
           title: '长说明',
+          mode: 'kv_cards',
           columns: [
             { name: 'plan', display_name: '方案' },
             { name: 'detail', display_name: '说明' },

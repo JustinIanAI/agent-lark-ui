@@ -14,7 +14,7 @@
  * Limits are read from the injected profile — zero hardcoded magic numbers.
  */
 
-import { FEISHU_CARD_V2_PROFILE } from './im-capability.mjs';
+import { FEISHU_CARD_V2_PROFILE, resolveTableProfile } from './im-capability.mjs';
 
 export const FOLDED_PLACEHOLDER_RE = /^<!-- folded: (\d+) chars -->$/;
 export const REPLY_FOLD_MIN_BYTES = 2048;
@@ -181,7 +181,7 @@ function normalizeGfm(text, sink) {
 
 function normalizeTables(text, profile, sink) {
   const lines = text.split('\n');
-  const maxColumns = profile.native_table_max_columns;
+  const maxColumns = resolveTableProfile(profile).hard_limits.max_columns;
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     if (!hasUnescapedPipe(line) || isHorizontalRule(line)) continue;

@@ -18,8 +18,7 @@
 const ELLIPSIS = '…';
 const APPENDIX_FOLD_NOTE = '附录已折叠';
 
-import { measureVisualWidth } from './hitl-card.mjs';
-import { tableCellExceedsProfile } from './im-capability.mjs';
+import { resolveTableProfile } from './im-capability.mjs';
 
 function isPlainObject(value) {
   return (
@@ -208,10 +207,6 @@ function isNativeTable(element) {
   );
 }
 
-function measureCellVisualWidth(value) {
-  return measureVisualWidth(value);
-}
-
 function renderedCellText(value) {
   if (Array.isArray(value)) {
     return value.map((pill) => String(pill?.text ?? '')).join(' / ');
@@ -252,30 +247,40 @@ function foldTrailingAppendixPanels(elements, preserveCollapsibles = null) {
 }
 
 /**
- * Rung 2: degrade native tables that exceed the profile's column/row limits
- * (or cell visual width) to a single Markdown pipe-table rendering.
+ * Rung 2: degrade native tables that exceed the active profile's UX-009
+ * `table.hard_limits` (`max_columns`, `max_rows`, `max_tables_per_card`, and
+ * cell code fences when `disallow_code_fence`) to a single Markdown
+ * pipe-table rendering. Cell visual width and line count are NOT triggers:
+ * UX-009 keeps medium/long text in native tables. Legal native tables are
+ * never rewritten here — rung 4 shrinks passive Markdown instead.
  *
  * @param {object[]} elements
  * @param {object} profile
  * @returns {object[]}
  */
 function degradeOversizedTables(elements, profile) {
+  const tableProfile = resolveTableProfile(profile);
+  const limits = tableProfile.hard_limits;
+  let tableIndex = 0;
   return elements.map((element) => {
     if (!isNativeTable(element)) return element;
-    const overColumns = element.columns.length > profile.native_table_max_columns;
-    const overRows = element.rows.length > profile.native_table_max_rows;
-    const overCell = element.rows.some((row) =>
-      element.columns.some((column) => {
-        const cell = row[column.name];
-        if (cell === undefined || cell === null) return false;
-        const text = renderedCellText(cell);
-        return tableCellExceedsProfile(
-          { visualWidth: measureCellVisualWidth(text), text },
-          profile,
-        );
-      }),
-    );
-    if (!overColumns && !overRows && !overCell) return element;
+    const currentIndex = tableIndex;
+    tableIndex += 1;
+    const overColumns = element.columns.length > limits.max_columns;
+    const overRows = element.rows.length > limits.max_rows;
+    const overTableCount = currentIndex + 1 > limits.max_tables_per_card;
+    const hasCodeFence =
+      limits.disallow_code_fence === true &&
+      element.rows.some((row) =>
+        element.columns.some((column) => {
+          const cell = row[column.name];
+          if (cell === undefined || cell === null) return false;
+          return renderedCellText(cell).includes('```');
+        }),
+      );
+    if (!overColumns && !overRows && !overTableCount && !hasCodeFence) {
+      return element;
+    }
     const lines = [
       element.columns
         .map((column) => String(column.display_name ?? column.name ?? ''))
@@ -285,10 +290,7 @@ function degradeOversizedTables(elements, profile) {
     for (const row of element.rows) {
       lines.push(
         element.columns
-          .map((column) => {
-            const cell = row[column.name];
-            return cell === undefined || cell === null ? '' : String(cell);
-          })
+          .map((column) => renderedCellText(row[column.name]))
           .join(' | '),
       );
     }

@@ -136,7 +136,7 @@ export class ExternalTemplateLoadError extends Error {
 }
 
 export const MCP_SERVER_NAME = 'agent-lark-ui';
-export const MCP_SERVER_VERSION = '0.9.1';
+export const MCP_SERVER_VERSION = '0.9.2';
 export const MAX_MCP_LINE_BYTES = 1024 * 1024;
 
 const EMPTY_ARGUMENTS_SCHEMA = Object.freeze({

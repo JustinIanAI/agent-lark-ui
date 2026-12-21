@@ -25,20 +25,20 @@ three pre-`v1.0.0` paths:
 1. **One-off run with `npx`** (no global install):
 
    ```sh
-   npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz -- agent-lark-send --help
+   npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.2.tar.gz -- agent-lark-send --help
    ```
 
 2. **Global install from the tag tarball**:
 
    ```sh
-   npm install -g https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz
+   npm install -g https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.2.tar.gz
    agent-lark-send --help
    ```
 
 3. **Clone** (for contributors and running the test suite):
 
    ```sh
-   git clone --branch v0.9.1 https://github.com/JustinIanAI/agent-lark-ui.git && cd agent-lark-ui && npm install && npm test
+   git clone --branch v0.9.2 https://github.com/JustinIanAI/agent-lark-ui.git && cd agent-lark-ui && npm install && npm test
    ```
 
 4. **Registry install is planned for `v1.0.0`** — the package is not yet published on the npm registry, so `npm install -g agent-lark-ui` will only work after `v1.0.0` is published.
@@ -320,7 +320,7 @@ equivalent; the bridge also accepts `--version`/`-v` and `--help`/`-h`.
   credentials and that the event subscription uses long connection.
 - `FEISHU_DOMAIN` selects the SDK domain: `feishu` (default, connected log
   `open.feishu.cn`) or `lark` (international, `open.larksuite.com`).
-- **Optional Durable Inbound Delivery** (`v0.9.1`): set
+- **Optional Durable Inbound Delivery** (`v0.9.2`): set
   `AGENT_LARK_INBOUND_INBOX_DIR` to persist inbound events locally as immutable
   revision files before dispatch, coalesce bursts per chat, dispatch with an
   `Idempotency-Key`, and acknowledge with `agent-lark-reply`
@@ -379,7 +379,7 @@ agent-lark-ui inbox ack --message-id om_example_inbound_001 --lease-id lease_exa
   `received` ids and lease-less, mismatched or expired `in_flight` claims stay
   in their buckets, append typed entries to `errors`, and set `ok: false`.
   Exit is `0` only when `ok: true`, otherwise `1` (usage errors exit `2`).
-- **Doorbell + Pull/Ack invariant:** the gateway stays a v0.9.1 Doorbell.
+- **Doorbell + Pull/Ack invariant:** the gateway stays a v0.9.2 Doorbell.
   `Idempotency-Key` and `batch_id` never rotate, and delivery remains
   at-least-once; claim is all-or-nothing in deterministic
   `(received_at, message_id)` order with lease-expiry recovery and no partial
@@ -413,11 +413,11 @@ AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge --local-hit
 - `FEISHU_DOMAIN=lark` switches to the international Lark domain
   (`open.larksuite.com`); the default is `feishu` (`open.feishu.cn`).
 
-## Current limitations (v0.9.1)
+## Current limitations (v0.9.2)
 
 - **Not on npm yet.** The package is `not yet published on the npm registry`;
   registry installation is planned for `v1.0.0`. Until then, install from the
-  `v0.9.1` tag tarball or a clone.
+  `v0.9.2` tag tarball or a clone.
 - **Inbound delivery still needs a webhook; card clicks do not.** The default
   `agent-lark-bridge` mode resolves card clicks through `AGENT_WEBHOOK_URL`
   and forwards inbound messages there. For a zero-webhook card-click loop run
@@ -448,7 +448,7 @@ AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge --local-hit
   `AGENT_ENV_FILE` at the right file.
 - **`npx` on Node.js 26+ intercepts `--env-file`** — `npx` itself is a
   Node.js CLI, so keep `--` between the package spec and the bin name (for
-  example `npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz -- agent-lark-ui doctor --env-file /absolute/path/to/agent-lark-ui.env`).
+  example `npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.2.tar.gz -- agent-lark-ui doctor --env-file /absolute/path/to/agent-lark-ui.env`).
   Otherwise use a global/local install or set
   `AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` and omit `--env-file`.
 - **Config missing credentials** — neither `LARK_APP_ID`/`FEISHU_APP_ID` nor

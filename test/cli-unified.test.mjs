@@ -72,7 +72,7 @@ function execBinDirect(name, args, { cwd = ROOT, input = '', timeout = 10_000, e
 
 test('readPackageVersion reads package.json version dynamically', (t) => {
   assert.equal(readPackageVersion(), PKG.version);
-  assert.equal(readPackageVersion(), '0.9.1');
+  assert.equal(readPackageVersion(), '0.9.2');
 
   const root = tmpDir(t);
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version: '9.9.9-fixture' }));
@@ -203,7 +203,7 @@ async function runUi(argv, io = {}) {
 test('package.json registers agent-lark-ui bin and bin file is executable with shebang', () => {
   assert.equal(PKG.bin['agent-lark-ui'], 'bin/agent-lark-ui.mjs');
   assert.equal(Object.keys(PKG.bin).length, 7);
-  assert.equal(PKG.version, '0.9.1');
+  assert.equal(PKG.version, '0.9.2');
   assert.deepEqual(PKG.dependencies, { '@larksuiteoapi/node-sdk': '^1.46.0' });
   assert.deepEqual(PKG.scripts, {
     test: 'node --test test/*.test.mjs',
@@ -253,7 +253,7 @@ test('all seven bins use the option-terminating shebang and are executable', () 
 test('P0-1: package metadata exposes executable bins and docs keep npx -- before package bins', () => {
   assert.ok(PKG.files.includes('bin'));
   assert.ok(PKG.files.includes('.env.example'));
-  assert.equal(PKG.version, '0.9.1');
+  assert.equal(PKG.version, '0.9.2');
   assert.deepEqual(Object.keys(PKG.bin).sort(), [
     'agent-lark-bridge',
     'agent-lark-image',

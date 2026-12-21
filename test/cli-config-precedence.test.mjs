@@ -307,7 +307,7 @@ test('runBridgeCli surfaces config and startup failures with existing exit codes
 test('runBridgeCli handles --version, --help and usage errors', async () => {
   const version = bridgeHarness();
   assert.equal(await runBridgeCli(['--version'], version.io), 0);
-  assert.equal(version.stdout.text, '0.9.1\n');
+  assert.equal(version.stdout.text, '0.9.2\n');
   assert.equal(version.calls.loadConfig.length, 0);
 
   const help = bridgeHarness();

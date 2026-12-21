@@ -5,6 +5,61 @@ leads with **Why** the change exists and **What** changed for users.
 
 ## Unreleased
 
+## [0.9.2] - 2026-12-21
+
+**本次发版的主要目的（Why）。** `v0.9.1` 解决了入站消息的持久化与端到端确认，但一个新用户或新接入的 Agent 仍要自己拼凑安装文档、权限范围与配置文件，缺少可验证的上手路径；卡片点击的本地闭环仍依赖 Webhook；同时错误脱敏、投递语义、并发一致性、统一渲染通道与移动端卡片/表格自适应也缺少一次统一收口。`v0.9.2` 是 `v1.0.0` 之前三波（Wave 1–3）工作的合并发版：让 onboarding 文档、权限模板、统一 `agent-lark-ui` CLI 与无 Webhook 本地 HITL 闭环开箱可用，并完成架构冻结、可靠性/安全加固与 UX-007 自适应默认值。本版本仍是 patch 版本，不引入破坏性变更；发版准备本身只修改版本元数据、发布文档与已归档规格。
+
+### 目的 → 基于该目的修改了什么（What）
+
+#### 1. Wave 1 — 面向新用户与 Agent 的开箱即用文档与权限模板（PR #29 / #30）
+
+**目的。** 降低首次接入成本，让人类与 Agent 都能在不泄露凭据、不未确认就发送消息的前提下完成安装、权限配置、试运行与排障。
+
+**改动。**
+
+- 重写 `README.md`，新增 `docs/QUICKSTART.md`、`docs/INTEGRATIONS.md` 与 `docs/AGENT-ONBOARDING.md`，覆盖安装/升级/卸载、飞书应用与权限、`chmod 600` 的 env 文件、`--dry-run` 离线验证、MCP 客户端（Codex / Claude Code / Cursor）接入与排障，并保留诚实的“当前限制”说明。
+- 新增最小权限模板 `docs/permissions/feishu-minimal-send.json`（`im:message:send_as_bot`）与完整桥接模板 `docs/permissions/feishu-full-bridge.json`（8 个 scope）及对照表。
+- `package.json#files` 纳入 `.env.example`；新增零依赖文档守护脚本 `scripts/user-docs-onboarding-guard.mjs` 与 `npm run check:docs-onboarding`（R1–R7 共 22 条规则，检查 7 个文件），并配套 47 个守护测试。
+- 登记 Phase 0 规格胶囊 `onboarding-docs-and-packaging`（PR #29）。
+
+#### 2. Wave 2 — 统一 `agent-lark-ui` CLI 与无 Webhook 本地 HITL 闭环（PR #31 / #32 / #33）
+
+**目的。** 把散落在多个 bin 的配置、诊断与接入流程收敛为一个统一入口，并让卡片点击在没有任何 Webhook 的本地环境中也能完成闭环。
+
+**改动。**
+
+- 新增统一入口 `agent-lark-ui`（`init` / `doctor` / `setup` / `send` / `reply` / `bridge` / `mcp` / `inbox` / `help`）与第七个 bin；全部 7 个 bin 支持动态 `--version` / `-v`（读取 `package.json`）和 `--env-file`。
+- 统一 env 文件解析顺序（`--env-file` → `AGENT_ENV_FILE` → `FEISHU_ENV_FILE` → `FEISHU_BRIDGE_ENV_FILE` → `<cwd>/.env` → `<package-root>/.env`；非空进程环境变量优先）与 `AGENT_HITL_STORE` 解析；支持 `FEISHU_CHAT_ID` / `LARK_CHAT_ID` 作为默认 chat id（显式 `--chat-id` / `chat_id` 始终优先）。
+- 新增 `agent-lark-ui init`（原子写入 `0600` env 文件）、只读且不回显秘密的 `doctor`、以及 `setup --client codex|claude|cursor`（预览、合并 MCP 客户端配置、可选安装 skill）。
+- 新增纯本地 MCP 工具 `wait_for_decision`（总计 11 个 MCP 工具）与 `agent-lark-bridge --local-hitl`（或 `AGENT_HITL_LOCAL_ONLY=1`）：卡片点击直接提交到本地共享存储，无需 `AGENT_WEBHOOK_URL`；新增可选 `FEISHU_DOMAIN=feishu|lark`（默认 `feishu` → `open.feishu.cn`；`lark` → `open.larksuite.com`）。
+- 登记 Phase 0 规格胶囊 `cli-onboarding-and-local-hitl`（PR #31）。
+
+#### 3. Wave 3 — 架构收口、UX-007 移动端自适应与可靠性/安全加固（PR #34 / #35 / #38）
+
+**目的。** 在功能扩张后冻结架构边界，统一错误脱敏、投递语义、卡片渲染通道与移动端自适应规则，并消除并发、重试与输入异常场景下的可靠性风险。
+
+**改动。**
+
+- **错误与日志安全**：新增 `src/error-redact.mjs`（封闭字段白名单 `{name,message,status,code,feishu_code}`、消息截断 500 字符、Bearer/Authorization/token/secret/已配置密钥脱敏）；入站投递与死信日志结构化（`inbound_dispatch` / `inbound_dead_letter`）；Webhook `User-Agent` 动态读取包版本；HITL store 并发 bind 收敛，不丢失处理中记录与终态。
+- **Pull/Ack 与本地队列**：新增共享租约 inbox 消费者、`agent-lark-ui inbox pull|ack` 与三个 MCP inbox 工具（`peek_inbound_inbox` / `claim_inbound_batch` / `ack_inbound_messages`），MCP 工具总数达到 14；修订保留默认每个记录最新 2 份（活动租约延后清理）；网关保持 Doorbell 语义，`Idempotency-Key` 与 `batch_id` 不轮换。
+- **上下文与主题批处理**：入站 payload 与 inbox 记录附带确定性 `context_hint`（`has_explicit_mention`、`thread_root_id`、`related_request_id`）；可选 `AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` 按线程根分区 bridge dispatch 与 inbox peek/claim（默认 `false` 保持聊天级批处理，ACK 仍按 `message_id`）。
+- **统一 L4 pipeline**：新增 `src/l4-pipeline.mjs`，对内置模板、外部模板与原始 block 表面执行统一的 validate → compose → render/fold → budget → Card 2.0 装配；每阶段从 `FEISHU_CARD_V2_PROFILE` 读取限制，异常降级为合法 fallback 元素并产生 `L4_PIPELINE_FALLBACK` 警告，不向上抛出。
+- **UX-007 移动端自适应默认值**：Card 2.0 默认配置 `{ width_mode: 'fill', update_multi: true }`（不使用 `wide_screen_mode`）；原生表格默认 `row_height: 'auto'`、`row_max_height: '120px'`，按内容加权分配整数百分比列宽，超过 120 视觉宽度或 4 行（含代码围栏）的单元格走 `kv_cards`；图片 `scale_type: 'fit_horizontal'`；`metric_row` 加权列分配；长回复按 2048 字节折叠代码/附录块（`LONG_REPLY_BLOCK_FOLDED`）并按 28,672 字节安全分块。
+- **MCP `feed_dedup`**：`send_decision_card` 支持显式 live-only 的 `feed_dedup`（省略时响应与磁盘写入不变；`dry_run: true` 或非法形状在编译/写盘前拒绝；抑制/合并返回 `FEED_SUPPRESSED` / `FEED_COALESCED` 警告，不含 `message_id` 且不持久化 HITL 记录）。
+- 登记 Phase 0 规格胶囊 `wave3-v092-architecture-freeze-and-reliability`（PR #34）。
+
+#### 4. 归档与版本治理
+
+**目的。** 归档已完成规格胶囊，保持活跃规格目录干净，并把包版本与用户文档中的当前版本标识统一到 `0.9.2`。
+
+**改动。**
+
+- 将三个已完成胶囊 `onboarding-docs-and-packaging`、`cli-onboarding-and-local-hitl`、`wave3-v092-architecture-freeze-and-reliability` 以 `git mv` 原样归档到 `specs/archive/`：18 个文件全部为 100% 纯 `R100` 重命名；`specs/features/` 仅保留 `.gitkeep`。
+- `package.json`、`package-lock.json` 根版本条目与 `src/mcp-server.mjs` 的 `MCP_SERVER_VERSION` 更新为 `0.9.2`；同步版本断言与用户文档中的当前版本/tag tarball 标识；补齐 `package-lock.json` 中 Wave 2 新增的 `agent-lark-ui` bin 条目以与 `package.json` 一致。
+- 本版本无依赖变更（唯一运行时依赖仍为 `@larksuiteoapi/node-sdk ^1.46.0`，无 devDependencies），不创建 tag、不发布 npm、不修改历史 changelog 或历史发布说明。
+
+完整的 PR/commit 清单、规格归档校验、兼容性与验证记录见 [`docs/releases/v0.9.2.md`](docs/releases/v0.9.2.md)。发版说明（Release notes）：[`docs/releases/v0.9.2.md`](docs/releases/v0.9.2.md)。
+
 ## [0.9.1] — 2026-12-20
 
 **Why v0.9.1 exists.** `v0.9.0` hardened the outbound card pipeline, but the

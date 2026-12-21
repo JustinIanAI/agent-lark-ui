@@ -6,19 +6,19 @@
 - **Work branch**: `JustinIanAI/wave4-v1-phase0-contract`
 - **Worktree**: isolated worktree of `JustinIanAI/agent-lark-ui`
 - **Date**: 2026-12-21
-- **Revision**: Round 2 (addresses Codex Round 1 adversarial review of `238ef0ac2c50b11f26db0caa33f8bf2f4e4f4b05`, review id `6440404856`, P0=1 / P1=9 / P2=4)
+- **Revision**: Round 3 (addresses Codex Round 2 independent adversarial re-review of `b4eeeb5567dcae71c99200d867b714a4d6b68899`, review id `6441539705`, P0=0 / P1=3 / P2=1; Round 1 review id `6440404856` previously resolved)
 - **Contract hash (SHA-256 of frozen `04-contract.md`)**:
-  `12a5fc3653f4b19c0dd5fe648d637ba8e728c08baa426908e9299c4d41ae236c`
+  `e1cf0bfac8c3e7189c9e1037d9237755937b60eef97b2bfec512f21976f75e12`
 
 ## 1. Deliverables (exactly six files, all under the feature directory)
 
 | File | Bytes | Role |
 | --- | --- | --- |
-| `00-context.md` | 35240 | Why Wave 4 exists, grounded baseline map at `2453be2`, C1–C10 + release overview, locked constraints, out-of-scope, dependency order, traceability index |
-| `01-decisions.md` | 80271 | Frozen ADRs `ADR-W4-001`–`ADR-W4-014` (C1–C10, release gate, Wave 3.6 deferral) |
-| `02-design.md` | 76106 | Implementation blueprint: shared gate library, C1–C10 checks, guard algorithms, release artifact schemas, compatibility matrix, stage map |
-| `03-tasks.md` | 35277 | Planned tasks `W4-T1`–`W4-T12`, per-task steps/tests/definition of done |
-| `04-contract.md` | 83489 | Requirements `REQ-W4-001`–`REQ-W4-032`, acceptance matrix `AC-01`–`AC-35`, verification plan, closed allowed write scope, Gate 1 Decision Checkpoint |
+| `00-context.md` | 37095 | Why Wave 4 exists, grounded baseline map at `2453be2`, C1–C10 + release overview, locked constraints, out-of-scope, dependency order, traceability index |
+| `01-decisions.md` | 85175 | Frozen ADRs `ADR-W4-001`–`ADR-W4-014` (C1–C10, release gate, Wave 3.6 deferral) |
+| `02-design.md` | 82972 | Implementation blueprint: shared gate library, C1–C10 checks, guard algorithms, release artifact schemas, compatibility matrix, stage map |
+| `03-tasks.md` | 43901 | Planned tasks `W4-T1`–`W4-T12`, per-task steps/tests/definition of done |
+| `04-contract.md` | 92421 | Requirements `REQ-W4-001`–`REQ-W4-032`, acceptance matrix `AC-01`–`AC-35`, verification plan, closed allowed write scope, Gate 1 Decision Checkpoint |
 | `05-evidence.md` | (this file) | Evidence ledger |
 
 No file outside `specs/features/wave4-v1-release-gate-and-npm-publish/` is
@@ -211,27 +211,65 @@ All capsule statements about existing code were verified against
   sha512-1Jr4CU7K90Q82DzzT+KCjpHsHJ3NUHWtWzY0Keh24vQV+z2VkqCKUOEsappf0F+l5EK1qUhA5r3qyz1TUrMQw==`;
   0 entries under `specs/`, `test/`, or `scripts/`. The final plan's
   10-entry `files` array adds `"!docs/releases/v1.0.0.md"` to the 9
-  baseline entries and pins `entryCount === files.length === 115`
-  (`PACK_ENTRY_COUNT_MISMATCH`).
+  baseline entries and pins `entryCount === files.length && files.length >
+  0` (`PACK_ENTRY_COUNT_MISMATCH`), not a hard-coded number: baseline 115
+  entries, 116 after W4-T11 adds `docs/release-process.md`.
+
+### 2.2 Round 3 baseline experiment (actual observed output)
+
+- **Node v26.3.0 `fs`/`fs.promises` runtime reflection** (`node
+  --input-type=module -e ...` enumerating `Object.keys(fs)` and
+  `Object.keys(fs.promises)`):
+  - `fs` has 102 function exports: 69 path-keyed functions (all present),
+    2 `.native` aliases (`fs.realpath.native`, `fs.realpathSync.native`;
+    `fs.promises.realpath.native` is `undefined`), and 33 non-path functions;
+    non-function keys are `constants` and `promises`.
+  - The 33 non-path functions are `close`/`closeSync`, `fchown`/`fchownSync`,
+    `fchmod`/`fchmodSync`, `fdatasync`/`fdatasyncSync`, `fstat`/`fstatSync`,
+    `fsync`/`fsyncSync`, `ftruncate`/`ftruncateSync`, `futimes`/`futimesSync`,
+    `read`/`readSync`, `readv`/`readvSync`, `write`/`writeSync`,
+    `writev`/`writevSync`, `Dirent`, `Stats`, `ReadStream`, `WriteStream`,
+    `FileReadStream`, `FileWriteStream`, `Utf8Stream`, `_toUnixTimestamp`,
+    `Dir`.
+  - `fs.promises` has 32 function exports, all path-keyed (all present);
+    non-function key is `constants`.
+  - All 69 path-keyed `fs` names in the frozen table are present
+    (`pathFsMissing: []`), and all 32 `fs.promises` names are present
+    (`pathFspMissing: []`). These counts and the frozen allowlist are
+    recorded in `ADR-W4-012`, `REQ-W4-023`, `AC-24`, `02-design.md` §2.5,
+    and `03-tasks.md` W4-T1/W4-T10 with runtime parity failure code
+    `C10_HOST_GUARD_SURFACE_DRIFT`.
+  - Required negative host-guard tests include `fs.lutimesSync` /
+    `fs.promises.lutimes`, `fs.globSync` / `fs.glob` / `fs.promises.glob`
+    (including `options.cwd`), `fs.openAsBlob`, `fs.statfsSync`,
+    `fs.watch`/`fs.watchFile`/`fs.unwatchFile`, `fs.exists`/`fs.existsSync`,
+    `fs.mkdtempDisposableSync` (when present), `.native` aliases, and
+    Buffer/URL path inputs, plus the runtime parity reflection itself.
 
 ## 3. Phase 0 verification outputs
 
-All commands were run in this worktree after the Round 2 capsule edits;
+All commands were run in this worktree after the Round 3 capsule edits;
 outputs are actual.
 
 | Check | Command | Result |
 | --- | --- | --- |
 | Base alignment | `git rev-parse origin/main`; `git branch --show-current` | `origin/main` = `2453be2e38435d1611daec7ff0c84590404a71ae`; branch `JustinIanAI/wave4-v1-phase0-contract` |
-| Tests (UTC) | `TZ=UTC npm test` | exit 0; `tests 1661`, `pass 1661`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, duration `37586.781667 ms` |
-| Tests (Asia/Shanghai) | `TZ=Asia/Shanghai npm test` | exit 0; `tests 1661`, `pass 1661`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, duration `37613.456625 ms` |
+| Tests (UTC) | `TZ=UTC npm test` | exit 0; `tests 1661`, `pass 1661`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, duration `37358.855917 ms` |
+| Tests (Asia/Shanghai) | `TZ=Asia/Shanghai npm test` | exit 0; `tests 1661`, `pass 1661`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, duration `46035.254417 ms` |
 | Docs onboarding guard | `npm run check:docs-onboarding` | `docs-onboarding-guard: OK` |
 | Leak guard | `npm run check:leaks` | `check:leaks passed: 291 files scanned, 291 tracked, 0 findings` (includes all six capsule files) |
-| Package tarball | `npm pack --dry-run --json` | `name: agent-lark-ui`, `version: 0.9.2`, `filename: agent-lark-ui-0.9.2.tgz`, `entryCount: 115`, `filesLen: 115`, `size: 591451`, `unpackedSize: 2442693`, `shasum: 690f992d7584ecddb3ed75d4a31ed9d7e15c6ede`, `integrity: sha512-1Jr4CU7K90Q82DzzT+KCjpHsHJ3NUHWtWzY0Keh24vQV+z2VkqCKUOEsappf0F+l5EK1qUhA5r3qyz1TUrMQw==`; `specs/`, `test/`, `scripts/` entries: 0 |
-| Contract hash | `shasum -a 256 specs/features/wave4-v1-release-gate-and-npm-publish/04-contract.md` | `12a5fc3653f4b19c0dd5fe648d637ba8e728c08baa426908e9299c4d41ae236c` |
+| Package tarball | `npm pack --dry-run --json` | `name: agent-lark-ui`, `version: 0.9.2`, `filename: agent-lark-ui-0.9.2.tgz`, `entryCount: 115`, `filesLen: 115`, `size: 591451`, `unpackedSize: 2442693`, `shasum: 690f992d7584ecddb3ed75d4a31ed9d7e15c6ede`, `integrity: sha512-1Jr4CU7K90Q82DzzT+KCjpHsHJ3NUHWtWzY0Keh24vQV+z2VkqCKUOEsappf0F+l5EK1qUhA5r3qyz1TUrMQw==`; `specs/`, `test/`, `scripts/`, `docs/releases/v1.0.0.md`, `docs/release-process.md` entries: 0 |
+| Contract hash | `shasum -a 256 specs/features/wave4-v1-release-gate-and-npm-publish/04-contract.md` | `e1cf0bfac8c3e7189c9e1037d9237755937b60eef97b2bfec512f21976f75e12` |
 | Test literal count | `grep -RIno '0\.9\.2' test \| wc -l` | `17` across 7 files (breakdown in §2) |
-| Restricted-vocabulary / host-path scan | case-insensitive grep over the six capsule files for forbidden literals, absolute host paths, and out-of-scope terms | 0 matches (one benign regex match on `risk-authorization` for the `sk-` probe pattern; `check:leaks` 0 findings) |
+| Restricted-vocabulary / host-path scan | case-insensitive grep over the six capsule files for out-of-scope terms, host paths, and forbidden literals | 0 findings (one benign `/private/` substring in the existing `devDeps/private/publishConfig` phrase; `check:leaks` 0 findings) |
 | Scope-content review | manual read-through of the six capsule files for content outside the technical release scope | 0 findings |
 | Phase 0 scope | `git diff --name-only origin/main...HEAD` | exactly the six paths under `specs/features/wave4-v1-release-gate-and-npm-publish/`; zero changes to `src/`, `bin/`, `test/`, `scripts/`, `package.json`, `package-lock.json`, `docs/`, `skills/`, `examples/`, `.env.example` |
+
+Note: an intermediate final-verification `TZ=Asia/Shanghai npm test` run hit
+the pre-existing timing-sensitive baseline assertion in
+`test/bridge.test.mjs:942` (`handler took 65ms` vs `<50ms`, 1 fail of 1661);
+an immediate rerun passed 1661/1661 as recorded above. No test or product
+code was changed in Phase 0.
 
 ## 4. Round 1 review resolution ledger
 
@@ -393,20 +431,107 @@ no source, test, script, package, or user-doc file was changed.
   isolation via ephemeral runners; reports are byte-deterministic under
   a quiescent host.
 
-## 5. Evidence integrity notes
+## 5. Round 2 review resolution ledger
+
+Round 2 independently re-reviewed PR #42 at exact HEAD
+`b4eeeb5567dcae71c99200d867b714a4d6b68899` (review id `6441539705`),
+confirmed all 14 Round 1 items resolved, and returned REQUEST_CHANGES
+(P0=0 / P1=3 / P2=1). Every remaining finding is resolved below across all
+six capsule files; no source, test, script, package, or user-doc file was
+changed.
+
+### P1
+
+- **P1-1 — Host guard fs/fs.promises completeness.** Resolved in
+  `ADR-W4-012`, `REQ-W4-023`, `AC-24`, `02-design.md` §2.5/§12,
+  `03-tasks.md` W4-T1/W4-T10, and `00-context.md`: the guard now freezes
+  the complete runtime-enumerated path-keyed surface — 69 `node:fs`
+  functions plus `realpath.native`/`realpathSync.native` aliases and 32
+  `node:fs/promises` functions (including `exists`, `glob`/`globSync`,
+  `lchmod`, `lchown`, `lutimes`/`lutimesSync`, `mkdtempDisposableSync`,
+  `openAsBlob`, `statfs`/`statfsSync`, `watch`, `watchFile`, `unwatchFile`,
+  `promises.lutimes`, `promises.glob`, `promises.mkdtempDisposable`,
+  `promises.statfs`, `promises.watch`) — plus the frozen 33-function
+  non-path allowlist (constructors/non-path and fd-based calls),
+  patching each method conditionally when present on Node `>=22`. Runtime
+  parity reflection over `Object.keys(fs)`/`Object.keys(fs.promises)` fails
+  `C10_HOST_GUARD_SURFACE_DRIFT` for any omitted/unwrapped or newly added
+  function export. Path handling normalizes string/Buffer(UTF-8)/`URL`
+  (`file:` via `fileURLToPath`), passes fd/`FileHandle`/invalid values
+  through, checks both pattern and `options.cwd` for glob,
+  checks both paths for two-path APIs, resolves symlink targets relative
+  to the link parent, and path-checks `exists`/watchers. Tests include the
+  parity reflection and negative cases for `fs.lutimesSync`/
+  `fs.promises.lutimes`, `fs.globSync`/`fs.glob`/`fs.promises.glob`,
+  `fs.openAsBlob`, `fs.statfsSync`, watchers, `fs.exists`/`existsSync`,
+  `fs.mkdtempDisposableSync`, `.native` aliases, and Buffer/URL inputs.
+- **P1-2 — W4-T2 ordering, required packed entries, and script targets.**
+  Resolved in `ADR-W4-002`/`003`/`004`, `REQ-W4-001`–`003`/`007`,
+  `AC-01`–`003`/`032`, `02-design.md` §1/§3.2/§3.3/§4.2, `03-tasks.md`
+  preamble/table/W4-T2–T4, and `00-context.md` §4/§6/§7: `W4-T2`,
+  `W4-T3`, and `W4-T4` are one atomic commit boundary, in which all four
+  new `package.json` scripts have existing targets (`run-gate.mjs` T1,
+  `tarball-hygiene-guard.mjs` T2, `version-consistency-guard.mjs` T3,
+  `docs-link-guard.mjs` T4) and `test/cli-unified.test.mjs`
+  metadata/version/docs assertions land together. C1's required packed
+  entries are the baseline entries plus `docs/release-process.md` required
+  whenever it exists in the working tree: absence is valid before W4-T11
+  (so the atomic boundary is green), present-but-unpacked fails
+  `PACK_REQUIRED_MISSING`, and from W4-T11 `release-docs` requires the
+  file/sections/packed entry; `docs/releases/v1.0.0.md` is never required
+  and always rejected `PACK_EVIDENCE_INCLUDED`. Unit tests cover valid
+  absence before W4-T11 and present-but-unpacked `PACK_REQUIRED_MISSING`;
+  entry-count pin is equality (baseline 115, 116 after W4-T11), not a
+  hard-coded count.
+- **P1-3 — W4-T11 / W4-T12 circular evidence/approval dependency.**
+  Resolved in `ADR-W4-013`, `REQ-W4-025`/`026`, `AC-26`–`028`,
+  `02-design.md` §1/§13.2/§13.3/§15, `03-tasks.md` W4-T3/T11/T12,
+  `00-context.md` §6, and `04-contract.md` §8: ordering is strictly
+  one-way `W4-T11` → `W4-T12`. W4-T11 creates `docs/release-process.md`,
+  finalizes `CHANGELOG.md`, writes a structurally complete
+  `docs/releases/v1.0.0.md` shell with every required heading and explicit
+  `<!-- W4-T12:PENDING -->` markers in measured sections (C9 stays
+  `PENDING`; no measured values or approved-SHA comparisons), implements
+  `release-docs`, and runs only a non-publishing structural
+  `npm publish --dry-run --access public` manifest check. W4-T12's primary
+  file includes `docs/releases/v1.0.0.md`; it runs full verification,
+  replaces every marker with measured automated evidence, records tarball
+  metadata and defines `H1`; `release-docs --final` fails
+  `RELEASE_NOTES_SECTION_MISSING` if any marker remains. The `H1` commit
+  SHA is recorded in the handoff and the `H2` C9 block, not embedded in
+  `H1`'s own release notes. Fresh-pack SHA-256 equality with the
+  C9-signed/Gate 2-approved tarball is enforced post-`H1`/pre-publish by
+  the operator and re-verified on `H2` by `c9-evidence --final
+  --expect-tarball-sha256 <H1 sha>`.
+
+### P2
+
+- **P2-1 — `RELEASE_NOTES_SANITIZATION_FAILED` not aligned.** Resolved in
+  `ADR-W4-013`, `REQ-W4-025`/`026`, `AC-26`/`027`, `02-design.md`
+  §13.2/§13.3/§15, and `03-tasks.md` W4-T11: `release-docs` fails
+  `RELEASE_NOTES_SANITIZATION_FAILED` when
+  `docs/releases/v1.0.0.md` or `docs/release-process.md` contains
+  secret/token/live-id/internal-host-path patterns, with negative
+  sanitization tests required in `test/release-gate-lib.test.mjs`.
+  `RELEASE_NOTES_SECTION_MISSING` covers missing sections and, under
+  `--final`, any remaining `<!-- W4-T12:PENDING -->` marker;
+  `RELEASE_PROCESS_SECTION_MISSING` covers missing file/section/packed
+  manifest entry. All gate-code references now match across the six files.
+
+## 6. Evidence integrity notes
 
 - The contract hash in the header is the SHA-256 of `04-contract.md`
-  after all Round 2 edits and is the only frozen contract pin. Any later
+  after all Round 3 edits and is the only frozen contract pin. Any later
   edit to `04-contract.md` invalidates this hash and requires a re-pin.
 - Phase 0 creates no implementation code or release artifacts; there is
   no runtime behavior to demonstrate beyond the existing suite and guards
   staying green, `npm pack --dry-run` remaining unchanged at `v0.9.2`,
   and the scope diff containing only the six capsule files.
-- The Round 1 pinned hash
-  `cf8b37aff8fb3b496d7b2d39d3578b71c24a18f52347bbd2c53bc6ace767031d`
-  corresponds to the superseded Round 1 `04-contract.md` at commit
-  `238ef0ac2c50b11f26db0caa33f8bf2f4e4f4b05`; it is recorded here only as
-  review history and is not valid for the current contract.
+- Superseded pinned hashes recorded only as review history and not valid
+  for the current contract: Round 2 `12a5fc3653f4b19c0dd5fe648d637ba8e728c08baa426908e9299c4d41ae236c`
+  (`04-contract.md` at commit `b4eeeb5567dcae71c99200d867b714a4d6b68899`),
+  and Round 1 `cf8b37aff8fb3b496d7b2d39d3578b71c24a18f52347bbd2c53bc6ace767031d`
+  (`04-contract.md` at commit `238ef0ac2c50b11f26db0caa33f8bf2f4e4f4b05`).
 - `docs/middleware-architecture-and-v1-roadmap.md` was searched in the
   working tree and all git history and does not exist at baseline; the
   capsule explicitly does not require or create it.

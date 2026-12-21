@@ -137,8 +137,11 @@ frozen at `0.9.2`. Wave 4 adds zero runtime features beyond the version string.
   `check:tarball`, `check:links`, `gate:release`). The `files` negation is
   what keeps `docs/releases/v1.0.0.md` out of the npm tarball so C9 evidence
   edits never change published bytes; the 10-entry `files` and 11-script
-  metadata land together in W4-T2 (version remains `0.9.2` until the atomic
-  W4-T3/W4-T4 commit).
+  metadata land in the atomic W4-T2/W4-T3/W4-T4 commit boundary together
+  with the version bump to `1.0.0`. All four new script targets exist at
+  that boundary: `run-gate.mjs` (W4-T1), `tarball-hygiene-guard.mjs`
+  (W4-T2), `version-consistency-guard.mjs` (W4-T3), and
+  `docs-link-guard.mjs` (W4-T4).
 - **REQ-W4-002 — Tarball manifest allowlist and hygiene.** `npm pack
   --dry-run --json` (one pack) must: report `name: agent-lark-ui`,
   `version` equal to package version, `filename:
@@ -147,9 +150,13 @@ frozen at `0.9.2`. Wave 4 adds zero runtime features beyond the version string.
   `src/index.mjs`, `skills/agent-lark-ui/SKILL.md` + all 9
   `skills/agent-lark-ui/references/*.json`, the 4 user docs,
   `docs/protocol.md`, `docs/card-previews.md`, both
-  `docs/permissions/*.json`, `docs/release-process.md`, the 8 historical
+  `docs/permissions/*.json`, the 8 historical
   release notes `docs/releases/v0.6.0.md`–`docs/releases/v0.9.2.md`, and
-  every `examples/*` file); contain only paths under allowed prefixes
+  every `examples/*` file; `docs/release-process.md` is required in the
+  packed manifest whenever that file exists in the working tree — it is
+  absent before W4-T11 (so the W4-T2/T3/T4 boundary is green), and from
+  W4-T11 onward `release-docs` requires the file and its sections and a
+  pack missing the file fails `PACK_REQUIRED_MISSING`); contain only paths under allowed prefixes
   (`package.json`, `README.md`, `CHANGELOG.md`, `LICENSE`, `.env.example`,
   `bin/`, `src/`, `docs/`, `examples/`, `skills/`); exclude `test/`,
   `specs/`, `scripts/`, `.github/`, `.git/`, `.runtime/`, `.loopx/`,
@@ -162,7 +169,11 @@ frozen at `0.9.2`. Wave 4 adds zero runtime features beyond the version string.
   packed text free of real-looking credentials/chat ids/host home prefixes
   (patterns composed from fragments so the guard passes `check:leaks`).
   `docs/releases/v1.0.0.md` exists in the repository/GitHub Release only,
-  never in the tarball.
+  never in the tarball; it is never a required packed entry and is
+  always rejected if unexpectedly present (`PACK_EVIDENCE_INCLUDED`).
+  Entry-count pin is equality, not a fixed number: baseline pack is 115
+  entries; after W4-T11 adds `docs/release-process.md` the repo pack has
+  116 entries.
 - **REQ-W4-003 — Tarball hygiene guard contract.** New zero-dependency
   `scripts/tarball-hygiene-guard.mjs` exports `RULES` and
   `runGuard({ root, packJson })`, accepts `--root/--json/--help/--no-pack`,
@@ -172,7 +183,10 @@ frozen at `0.9.2`. Wave 4 adds zero runtime features beyond the version string.
   negatively via injected `packJson` (unit tests never invoke npm),
   including packed `docs/releases/v1.0.0.md` rejection
   (`PACK_EVIDENCE_INCLUDED`), missing historical release note rejection,
-  `PACK_ENTRY_COUNT_MISMATCH`, and the 10-entry `files` array. The
+  `PACK_ENTRY_COUNT_MISMATCH`, the 10-entry `files` array, a valid case
+  where `docs/release-process.md` is absent from the working tree before
+  W4-T11, and a failing case where it exists in the working tree but is
+  omitted from the injected pack manifest (`PACK_REQUIRED_MISSING`). The
   `check:tarball` script key is part of the 11-script exact set.
 
 ### C2 — Version Consistency `0.9.2` → `1.0.0`
@@ -217,7 +231,8 @@ frozen at `0.9.2`. Wave 4 adds zero runtime features beyond the version string.
   1, `test/cli-onboarding.test.mjs` 2,
   `test/security-external-template.test.mjs` 4), deriving package version
   or expecting `1.0.0`, without changing test intent, in the atomic
-  W4-T3/W4-T4 commit. `check:version` is part of the 11-script exact set.
+  W4-T2/W4-T3/W4-T4 commit boundary. `check:version` is part of the
+  11-script exact set.
 
 ### C3 — User Documentation & Anti-Drift Gates
 
@@ -623,15 +638,65 @@ frozen at `0.9.2`. Wave 4 adds zero runtime features beyond the version string.
   files ≤ 1 MiB; depth limit 8; digest; `diffSnapshots` reports root
   class. `scripts/release-gate/lib/host-guard.cjs` preloaded into every
   Node child via `NODE_OPTIONS=--require` (including npm, which is a
-  Node.js program) wraps the full `fs` and `fs.promises` API surface
-  including `appendFile`, `chmod`, `truncate`, `rmdir`, `cp`, `symlink`,
-  `realpath`, `readlink` and aliases; two-path arguments are both checked;
-  symlink targets are canonicalized with the saved original
-  `realpathSync`; it denies access to protected roots, logs redacted lines
-  to `GATE_HOST_ACCESS_LOG` via saved original `appendFileSync`, and
-  throws `GATE_HOST_ACCESS_BLOCKED`; `codex` is a native Rust binary that
+  Node.js program) wraps every path-keyed export of `node:fs` and
+  `node:fs/promises` present at runtime, conditionally skipping methods
+  absent on a given supported Node version (Node `>=22.0.0`; enumerated on
+  Node v26.3.0). Frozen path-keyed surface — `node:fs` (69 functions):
+  `access`/`accessSync`, `appendFile`/`appendFileSync`,
+  `chmod`/`chmodSync`, `chown`/`chownSync`, `copyFile`/`copyFileSync`,
+  `cp`/`cpSync`, `createReadStream`, `createWriteStream`, `exists`,
+  `existsSync`, `glob`/`globSync`, `lchmod`/`lchmodSync`,
+  `lchown`/`lchownSync`, `link`/`linkSync`, `lstat`/`lstatSync`,
+  `lutimes`/`lutimesSync`, `mkdir`/`mkdirSync`, `mkdtemp`/`mkdtempSync`,
+  `mkdtempDisposableSync`, `open`/`openSync`, `openAsBlob`,
+  `opendir`/`opendirSync`, `readFile`/`readFileSync`,
+  `readdir`/`readdirSync`, `readlink`/`readlinkSync`,
+  `realpath`/`realpathSync` plus `realpath.native` and
+  `realpathSync.native` aliases, `rename`/`renameSync`, `rm`/`rmSync`,
+  `rmdir`/`rmdirSync`, `stat`/`statSync`, `statfs`/`statfsSync`,
+  `symlink`/`symlinkSync`, `truncate`/`truncateSync`,
+  `unlink`/`unlinkSync`, `unwatchFile`, `utimes`/`utimesSync`, `watch`,
+  `watchFile`, `writeFile`/`writeFileSync`; and `node:fs/promises` (32
+  functions): `access`, `appendFile`, `chmod`, `chown`, `copyFile`, `cp`,
+  `glob`, `lchmod`, `lchown`, `link`, `lstat`, `lutimes`, `mkdir`,
+  `mkdtemp`, `mkdtempDisposable`, `open`, `opendir`, `readFile`, `readdir`,
+  `readlink`, `realpath`, `rename`, `rm`, `rmdir`, `stat`, `statfs`,
+  `symlink`, `truncate`, `unlink`, `utimes`, `watch`, `writeFile`. The
+  frozen non-path-keyed allowlist is constructors/non-path functions
+  (`Dir`, `Dirent`, `FileReadStream`, `FileWriteStream`, `ReadStream`,
+  `Stats`, `Utf8Stream`, `WriteStream`, `_toUnixTimestamp`) and fd-based
+  calls (`close`/`closeSync`, `fchmod`/`fchmodSync`, `fchown`/`fchownSync`,
+  `fdatasync`/`fdatasyncSync`, `fstat`/`fstatSync`, `fsync`/`fsyncSync`,
+  `ftruncate`/`ftruncateSync`, `futimes`/`futimesSync`, `read`/`readSync`,
+  `readv`/`readvSync`, `write`/`writeSync`, `writev`/`writevSync`);
+  non-function keys (`constants`, `promises`, `fs.promises.constants`) are
+  ignored. A parity test reflects `Object.keys(fs)` and
+  `Object.keys(fs.promises)` at runtime and fails
+  `C10_HOST_GUARD_SURFACE_DRIFT` if any function export is neither a
+  wrapped path-keyed API nor in that frozen allowlist, or if any present
+  path-keyed API is not wrapped. String, Buffer (decoded UTF-8), and
+  `URL` (`file:` converted via `fileURLToPath`) path arguments are
+  normalized before matching; integer fd, `FileHandle`, and invalid-type
+  arguments pass through to the original implementation unchanged. For
+  `glob`/`globSync`/`fs.promises.glob`, both the pattern argument and
+  `options.cwd` when present are normalized and checked. Two-path APIs
+  (`rename`, `copyFile`, `cp`, `link`, `symlink`) check both path
+  arguments; for `symlink` the target resolves relative to the link's
+  parent directory. `exists`, `watch`, `watchFile`, and `unwatchFile` are
+  path-checked like every other path-keyed API. Symlink targets are
+  canonicalized with the saved original `realpathSync`; the guard denies
+  access to protected roots, logs redacted lines to `GATE_HOST_ACCESS_LOG`
+  via saved original `appendFileSync`, and throws
+  `GATE_HOST_ACCESS_BLOCKED`; `codex` is a native Rust binary that
   does not load Node preload and is isolated by sandbox `CODEX_HOME`,
-  snapshot, and C10. `sandboxEnv`/`assertIsolatedEnv` strip parent
+  snapshot, and C10. Required host-guard tests include the runtime parity
+  reflection test, negative cases for the omitted mutator
+  `fs.lutimesSync`/`fs.promises.lutimes` and for traversal/read APIs
+  `fs.globSync`/`fs.glob`/`fs.promises.glob` and `fs.openAsBlob`,
+  `fs.statfsSync`, `fs.watch`/`fs.watchFile`/`fs.unwatchFile`,
+  `fs.exists`/`fs.existsSync`, `fs.mkdtempDisposableSync` when present,
+  `.native` aliases, and Buffer/URL path inputs.
+  `sandboxEnv`/`assertIsolatedEnv` strip parent
   credentials, grant `GATE_CONTROL_ENV_KEYS` control exemption with
   separate validation, and reject any non-control child env value that
   leaks protected-root paths, secrets, or path-like host references when
@@ -679,8 +744,18 @@ frozen at `0.9.2`. Wave 4 adds zero runtime features beyond the version string.
   sizes, SHA-256, integrity, plus grouped manifest summary), with no
   self-hash loop because the release notes file itself is not packed; the
   C9 sign-off block per REQ-W4-022; `## Upgrade notes from v0.9.2`
-  numbered steps; verification list and no-secrets note. `release-docs`
-  fails `RELEASE_NOTES_SECTION_MISSING`.
+  numbered steps; verification list and no-secrets note. W4-T11 creates
+  this file as a structurally complete shell whose measured sections use
+  explicit `<!-- W4-T12:PENDING -->` markers (C9 evidence stays
+  `PENDING` until owner sign-off); W4-T12 replaces every
+  `<!-- W4-T12:PENDING -->` marker with measured automated evidence and
+  records the tarball metadata, defining `H1`. `release-docs` fails
+  `RELEASE_NOTES_SECTION_MISSING` when a required heading/section is
+  missing or (with `--final`) when any `<!-- W4-T12:PENDING -->` marker
+  remains, and fails `RELEASE_NOTES_SANITIZATION_FAILED` when
+  `docs/releases/v1.0.0.md` or `docs/release-process.md` contains
+  secret/token/live-id/internal-host-path patterns (negative sanitization
+  tests required in `test/release-gate-lib.test.mjs`).
 - **REQ-W4-026 — Release process doc: pre-flight and rollback.**
   `docs/release-process.md` contains `## Release gate stages`,
   `## Exact-HEAD release sequence`, `## npm publish pre-flight checklist`
@@ -700,7 +775,15 @@ frozen at `0.9.2`. Wave 4 adds zero runtime features beyond the version string.
   explicit owner approval; GitHub Release update; live service rollback
   by reinstalling previous approved tarball), `## Human Gate 2 approval
   record`, and `## Scope boundary (Wave 3.6 deferred)`. `release-docs`
-  fails `RELEASE_PROCESS_SECTION_MISSING`.
+  fails `RELEASE_PROCESS_SECTION_MISSING` when the file, a required
+  section, or its packed manifest entry is missing, and fails
+  `RELEASE_NOTES_SANITIZATION_FAILED` on secret/token/live-id/internal-
+  host-path patterns in the release-process doc. W4-T11 documents the
+  pre-flight checklist and runs only a non-publishing structural
+  `npm publish --dry-run --access public` manifest check (no approved SHA
+  exists yet); the fresh-pack SHA-256 equality check against the
+  C9-signed/Gate 2-approved tarball is executed post-`H1`/pre-publish by
+  the operator and re-verified on `H2` by `c9-evidence --final`.
 - **REQ-W4-027 — Human Gate 2 and `bot:发版运维官` execution boundary.**
   Workers never merge, tag, create a GitHub Release, change a live service,
   or publish. Gate 2 approval names exact HEAD `H2`, the `H2` tree SHA,
@@ -773,9 +856,9 @@ frozen at `0.9.2`. Wave 4 adds zero runtime features beyond the version string.
 
 | ID | Slice | Verifiable criterion | Target artifacts / scripts | Exact verification command | Fail-closed condition |
 | --- | --- | --- | --- | --- | --- |
-| AC-01 | C1 | All metadata invariants hold: 7 bins/modes/shebang, 2 exports, exact 10 `files` entries (`["src","bin","docs","examples","skills","CHANGELOG.md","README.md","LICENSE",".env.example","!docs/releases/v1.0.0.md"]`), only `@larksuiteoapi/node-sdk`, no devDeps/private/publishConfig, exact 11 scripts | `package.json`, `scripts/tarball-hygiene-guard.mjs` | `node scripts/tarball-hygiene-guard.mjs --json` (or `npm run check:tarball`) | Any finding exits 1 with a stable `MF_*` metadata code (e.g. missing bin/script or extra dependency) |
-| AC-02 | C1 | `npm pack --dry-run --json` manifest has all required entries (including `.env.example`, 10 skill files, `docs/release-process.md`, historical release notes v0.6.0–v0.9.2, all examples), excludes `docs/releases/v1.0.0.md` (`PACK_EVIDENCE_INCLUDED`), zero forbidden paths (`test/`, `specs/`, `scripts/`, `.env`, `.runtime/`, `.loopx/`, lockfile, logs, tgz), `entryCount === files.length && files.length > 0` (`PACK_ENTRY_COUNT_MISMATCH`), packed ≤ 786432 bytes, unpacked ≤ 3145728 bytes, no secret/chat-id leaks | `scripts/tarball-hygiene-guard.mjs` | `node scripts/tarball-hygiene-guard.mjs --json`; `npm pack --dry-run --json` | Exit 1 (`PACK_FORBIDDEN_ENTRY`, `PACK_REQUIRED_MISSING`, `PACK_EVIDENCE_INCLUDED`, `PACK_ENTRY_COUNT_MISMATCH`, `TARBALL_SIZE_EXCEEDED`, `CONTENT_SECRET_FOUND`) |
-| AC-03 | C1 | Guard unit tests cover every rule positively/negatively using injected `packJson`, CLI `--json/--help`, exit 0/1/2; zero external imports | `test/tarball-hygiene-guard.test.mjs` | `TZ=UTC node --test test/tarball-hygiene-guard.test.mjs` | Non-zero test exit or missing rule coverage |
+| AC-01 | C1 | All metadata invariants hold: 7 bins/modes/shebang, 2 exports, exact 10 `files` entries (`["src","bin","docs","examples","skills","CHANGELOG.md","README.md","LICENSE",".env.example","!docs/releases/v1.0.0.md"]`), only `@larksuiteoapi/node-sdk`, no devDeps/private/publishConfig, exact 11 scripts with all four new script targets existing at the atomic W4-T2/W4-T3/W4-T4 boundary | `package.json`, `scripts/tarball-hygiene-guard.mjs`, `scripts/release-gate/run-gate.mjs` | `node scripts/tarball-hygiene-guard.mjs --json` (or `npm run check:tarball`) | Any finding exits 1 with a stable `MF_*` metadata code (e.g. missing bin/script or extra dependency) |
+| AC-02 | C1 | `npm pack --dry-run --json` manifest has all baseline required entries (including `.env.example`, 10 skill files, historical release notes v0.6.0–v0.9.2, all examples), requires `docs/release-process.md` whenever it exists in the working tree (absent valid only before W4-T11; once present, omission fails `PACK_REQUIRED_MISSING`), excludes `docs/releases/v1.0.0.md` (`PACK_EVIDENCE_INCLUDED`), zero forbidden paths (`test/`, `specs/`, `scripts/`, `.env`, `.runtime/`, `.loopx/`, lockfile, logs, tgz), `entryCount === files.length && files.length > 0` (`PACK_ENTRY_COUNT_MISMATCH`; baseline 115, 116 after W4-T11), packed ≤ 786432 bytes, unpacked ≤ 3145728 bytes, no secret/chat-id leaks | `scripts/tarball-hygiene-guard.mjs` | `node scripts/tarball-hygiene-guard.mjs --json`; `npm pack --dry-run --json` | Exit 1 (`PACK_FORBIDDEN_ENTRY`, `PACK_REQUIRED_MISSING`, `PACK_EVIDENCE_INCLUDED`, `PACK_ENTRY_COUNT_MISMATCH`, `TARBALL_SIZE_EXCEEDED`, `CONTENT_SECRET_FOUND`) |
+| AC-03 | C1 | Guard unit tests cover every rule positively/negatively using injected `packJson`, including valid absence of `docs/release-process.md` before W4-T11 and `PACK_REQUIRED_MISSING` when present in the working tree but omitted from the pack manifest, CLI `--json/--help`, exit 0/1/2; zero external imports | `test/tarball-hygiene-guard.test.mjs` | `TZ=UTC node --test test/tarball-hygiene-guard.test.mjs` | Non-zero test exit or missing rule coverage |
 | AC-04 | C2 | `package.json#version` = `package-lock.json` root and `packages[""].version` = `MCP_SERVER_VERSION` = `1.0.0`; no `0.9.2` on these surfaces | `package.json`, `package-lock.json`, `src/mcp-server.mjs:140`, `scripts/version-consistency-guard.mjs` | `node scripts/version-consistency-guard.mjs --json` (or `npm run check:version`) | Exit 1 (`VERSION_PACKAGE_INVALID`, `VERSION_LOCKFILE_MISMATCH`, `VERSION_MCP_MISMATCH`) |
 | AC-05 | C2 | All 7 bins print `1.0.0\n` for `--version`/`-v` (exit 0, empty stderr); MCP `initialize.serverInfo.version === '1.0.0'`; webhook User-Agent remains dynamic with no hard-coded version literal in `src/` | `bin/*.mjs`, `src/cli-meta.mjs`, `src/mcp-server.mjs`, `src/adapters/webhook.mjs`, `scripts/version-consistency-guard.mjs` | `node scripts/release-gate/run-gate.mjs --stage c2 --json` | Exit 1 (`VERSION_BIN_MISMATCH`, `VERSION_MCP_INIT_MISMATCH`, `VERSION_UA_NOT_DYNAMIC`) |
 | AC-06 | C2 | `CHANGELOG.md` has topmost `## [1.0.0] - YYYY-MM-DD` Why→What after `## Unreleased`; `docs/releases/v1.0.0.md` exists with `v1.0.0` and is excluded from npm pack by `package.json#files` negation; historical sections/release files untouched; user docs contain no stale `v0.9.2`/unpublished phrase | `CHANGELOG.md`, `docs/releases/v1.0.0.md`, user docs, `package.json` | `node scripts/version-consistency-guard.mjs --json`; `git diff origin/main -- docs/releases/v0.9.2.md CHANGELOG.md` (historical sections unchanged) | Exit 1 (`VERSION_CHANGELOG_MISSING`, `VERSION_RELEASE_NOTES_MISSING`, `VERSION_DOC_STALE`) |
@@ -796,15 +879,15 @@ frozen at `0.9.2`. Wave 4 adds zero runtime features beyond the version string.
 | AC-21 | C7 | Inbox MCP tools: unset dir → `INBOX_NOT_CONFIGURED` zero writes; enrichment-ready two-chat fixture (`oc_gate_sentinel_0001`/`om_gate_0001`, `oc_gate_sentinel_0002`/`om_gate_0002`) gives peek `total_batches:2` read-only, claim `claimed_count:1`, wrong lease while `in_flight` → `INBOX_LEASE_MISMATCH` with `in_flight:['om_gate_0001']` and unchanged bytes, correct lease ack, idempotent re-ack `already_acked`, second claim `om_gate_0002` + ack, final peek `total_batches:0`, invalid `arguments.limit` → `INVALID_TOOL_ARGUMENTS`; network log empty; no sentinel | C7 check | `node scripts/release-gate/run-gate.mjs --stage c7 --json` | Exit 1 (`C7_INBOX_CONTRACT_MISMATCH`, `C7_NETWORK_ATTEMPTED`, `C7_SECRET_ECHOED`) |
 | AC-22 | C8 | Isolated `CODEX_HOME`: setup dry-run writes nothing; real run writes config/skills; `codex mcp list --json` and `codex mcp get agent-lark-ui --json` show the server with `command=<packageDir>/bin/agent-lark-mcp.mjs`, `args:[]`, `env.AGENT_ENV_FILE=<sandbox env>`; empty `CODEX_HOME` lists `[]`; host `~/.codex` untouched; absent binary skips `SKIPPED_CODEX_UNAVAILABLE` in `auto` and fails `C8_CODEX_MISSING` in `required` | `scripts/release-gate/checks/c8-codex-cli.mjs` | `node scripts/release-gate/run-gate.mjs --stage c8 --codex-mode required --json` (release); absent-binary fixture with `--codex-mode auto` → SKIP | Exit 1 (`C8_CODEX_MISSING`, `C8_SETUP_FAILED`, `C8_CODEX_*`, `C8_CODEX_ISOLATION_FAILED`) or missing SKIP code |
 | AC-23 | C9 | Fixed-point-free immutable artifact: owner signs tarball freshly packed from `H1` (release notes excluded by `package.json#files` negation); four checkpoints PASS (Card 2.0 live delivery; interactive callback zero `200672`; Wave 3.5 pr-review fidelity + store readback; busy-period Pull drain zero-loss N with ownership-agnostic checkpoint 4 aggregate accounting over shared inbox: bridge-dispatched + manual-CLI-claimed + manual-MCP-claimed = acked = N, bridge never acks, manual sole acker via CAS lease/no-lease as applicable, final peek empty, re-ack idempotent); sanitized evidence block with tarball SHA/`H1`/date/N/accounting and zero secret/id patterns; `H2` commits only `docs/releases/v1.0.0.md`; fresh pack from `H2` equals signed tarball SHA | `docs/releases/v1.0.0.md`, `docs/release-process.md`, `scripts/release-gate/checks/c9-evidence.mjs` | Manual owner execution + `node scripts/release-gate/run-gate.mjs --stage c9 --check-evidence --final --expect-tarball-sha256 <64hex> --expect-source-commit <40hex> --json` | Exit 1 (`C9_EVIDENCE_PENDING`, `C9_PUBLISH_TARBALL_MISMATCH`, `C9_TARBALL_SHA_MISMATCH`, `C9_DELTA_SCOPE_INVALID`, `C9_COMMIT_MISMATCH`, `C9_EVIDENCE_SANITIZATION`) |
-| AC-24 | C10 | Deterministic vs environmental classification: `all-offline` pre/post snapshots on a quiescent exclusive host; `gate`-class root changes fail `C10_HOST_MUTATED` with `invalidation:'gate'`, `gate` snapshots equal; zero blocked accesses; broad `environment`-class mutations classify `C10_ENVIRONMENT_MUTATED`, `invalidation:'environmental'`, status `ENV_INVALIDATED`, exit 1 rerun; `all-offline` PASS requires `invalidation:'none'`, zero blocked accesses, `quiescent_prerequisite_met:true`, equal digests; host-guard self-test covers full fs + fs.promises API list (`appendFile`, `chmod`, `truncate`, `rmdir`, `cp`, `symlink`, `realpath`, `readlink`, aliases), two-path checks, symlink canonicalization, redacted log, env leak cases with `GATE_CONTROL_ENV_KEYS` exemption and separate control validation; npm Node preload covered, native `codex` exception documented | `scripts/release-gate/lib/host-snapshot.mjs`, `host-guard.cjs`, `checks/c10-host-pollution.mjs`, `run-gate.mjs` | `node scripts/release-gate/run-gate.mjs --stage all-offline --json`; `node scripts/release-gate/run-gate.mjs --stage c10 --json` | Exit 1 (`C10_HOST_MUTATED`, `C10_HOST_ACCESS_BLOCKED`, `C10_ENVIRONMENT_MUTATED`, `C10_ENV_LEAK`, `C10_SNAPSHOT_INCOMPLETE`, `C10_WORKTREE_DIRTY`, `C10_SANDBOX_LEAK`; `ENV_INVALIDATED` rerun required) |
+| AC-24 | C10 | Deterministic vs environmental classification: `all-offline` pre/post snapshots on a quiescent exclusive host; `gate`-class root changes fail `C10_HOST_MUTATED` with `invalidation:'gate'`, `gate` snapshots equal; zero blocked accesses; broad `environment`-class mutations classify `C10_ENVIRONMENT_MUTATED`, `invalidation:'environmental'`, status `ENV_INVALIDATED`, exit 1 rerun; `all-offline` PASS requires `invalidation:'none'`, zero blocked accesses, `quiescent_prerequisite_met:true`, equal digests; host-guard self-test includes runtime parity reflection of `Object.keys(fs)`/`Object.keys(fs.promises)` against the frozen path-keyed table and non-path allowlist (`C10_HOST_GUARD_SURFACE_DRIFT`), wraps all 69 path-keyed `fs` functions + `realpath.native`/`realpathSync.native` + 32 `fs.promises` functions conditionally when present, handles string/Buffer/URL paths and `glob` `options.cwd`, two-path checks, symlink canonicalization, redacted log, env leak cases with `GATE_CONTROL_ENV_KEYS` exemption and separate control validation, and negative tests for `lutimes`/`fs.promises.lutimes`, `glob`/`globSync`/`fs.promises.glob`, `openAsBlob`, `statfs`, watchers, `.native`, and Buffer/URL inputs; npm Node preload covered, native `codex` exception documented | `scripts/release-gate/lib/host-snapshot.mjs`, `host-guard.cjs`, `checks/c10-host-pollution.mjs`, `run-gate.mjs` | `node scripts/release-gate/run-gate.mjs --stage all-offline --json`; `node scripts/release-gate/run-gate.mjs --stage c10 --json` | Exit 1 (`C10_HOST_MUTATED`, `C10_HOST_ACCESS_BLOCKED`, `C10_HOST_GUARD_SURFACE_DRIFT`, `C10_ENVIRONMENT_MUTATED`, `C10_ENV_LEAK`, `C10_SNAPSHOT_INCOMPLETE`, `C10_WORKTREE_DIRTY`, `C10_SANDBOX_LEAK`; `ENV_INVALIDATED` rerun required) |
 | AC-25 | C10 | Gate leaves repo worktree clean, removes sandboxes (unless `--keep`), writes zero LoopX registry files (deterministic zero digest change), and reports only sanitized sandbox basenames | `run-gate.mjs`, C10 check | `git status --porcelain` before/after `node scripts/release-gate/run-gate.mjs --stage all-offline --json`; verify report has no host paths | Exit 1 (`C10_WORKTREE_DIRTY`, `C10_SANDBOX_LEAK`) or non-empty git status |
-| AC-26 | Release | `CHANGELOG.md` `[1.0.0]` strictly Why→What with detailed logs only in release notes; `docs/releases/v1.0.0.md` (excluded from tarball) has title/date/provenance, Release summary, C1–C10 evidence matrix, Dual-TZ test results, Tarball manifest recorded from immutable tarball with no self-hash loop, C9 sign-off block, Upgrade notes from v0.9.2, Verification, no-secrets note | `CHANGELOG.md`, `docs/releases/v1.0.0.md`, `scripts/release-gate/checks/release-docs.mjs` | `node scripts/release-gate/run-gate.mjs --stage release-docs --json` | Exit 1 (`CHANGELOG_WHY_MISSING`, `CHANGELOG_WHAT_MISSING`, `RELEASE_NOTES_SECTION_MISSING`) |
-| AC-27 | Release | `docs/release-process.md` has stage list, exact-HEAD sequence, npm publish pre-flight checklist (file audit/size/name availability/auth/2FA/OTP/`--access public`/fresh pack SHA equality with C9-signed and Gate 2-approved tarball/`npm publish --dry-run --access public` manifest with no `docs/releases/v1.0.0.md`/post-publish `dist.integrity` and `dist.shasum` equality/install smoke), post-publish verification, rollback/deprecation protocol, Gate 2 record, Wave 3.6 deferral note | `docs/release-process.md`, `release-docs` check | `node scripts/release-gate/run-gate.mjs --stage release-docs --json`; `npm run check:links` | Exit 1 (`RELEASE_PROCESS_SECTION_MISSING`) or broken link |
-| AC-28 | Release | Non-publishing `npm publish --dry-run --access public` from clean release HEAD packs the exact immutable tarball whose SHA-256 equals C9-signed and Gate 2-approved tarball SHA, lists same manifest as approved fresh pack, and manifest contains no `docs/releases/v1.0.0.md`; no publish occurs in Phase 1 | `docs/release-process.md`, Phase 1 evidence handoff | `npm publish --dry-run --access public` (operator/worker non-publishing pre-flight; manifest compared to `npm pack --dry-run --json` and approved SHA) | Manifest/SHA mismatch or unexpected extra/missing files; abort before Gate 2 |
+| AC-26 | Release | `CHANGELOG.md` `[1.0.0]` strictly Why→What with detailed logs only in release notes; `docs/releases/v1.0.0.md` (excluded from tarball) has title/date/provenance, Release summary, C1–C10 evidence matrix, Dual-TZ test results, Tarball manifest recorded from immutable tarball with no self-hash loop, C9 sign-off block, Upgrade notes from v0.9.2, Verification, no-secrets note; W4-T11 structural shell may carry explicit `<!-- W4-T12:PENDING -->` markers but W4-T12 replaces every marker and `release-docs --final` passes with none remaining | `CHANGELOG.md`, `docs/releases/v1.0.0.md`, `scripts/release-gate/checks/release-docs.mjs` | `node scripts/release-gate/run-gate.mjs --stage release-docs --json`; `node scripts/release-gate/run-gate.mjs --stage release-docs --final --json` | Exit 1 (`CHANGELOG_WHY_MISSING`, `CHANGELOG_WHAT_MISSING`, `RELEASE_NOTES_SECTION_MISSING` for missing sections or remaining `W4-T12:PENDING` markers under `--final`, `RELEASE_NOTES_SANITIZATION_FAILED` on secret/token/live-id/internal-host-path patterns; negative test required) |
+| AC-27 | Release | `docs/release-process.md` has stage list, exact-HEAD sequence, npm publish pre-flight checklist (file audit/size/name availability/auth/2FA/OTP/`--access public`/fresh pack SHA equality with C9-signed and Gate 2-approved tarball executed post-H1/pre-publish/`npm publish --dry-run --access public` manifest with no `docs/releases/v1.0.0.md`/post-publish `dist.integrity` and `dist.shasum` equality/install smoke), post-publish verification, rollback/deprecation protocol, Gate 2 record, Wave 3.6 deferral note; file exists with required sections and appears in the fresh pack manifest | `docs/release-process.md`, `release-docs` check | `node scripts/release-gate/run-gate.mjs --stage release-docs --json`; `npm run check:links` | Exit 1 (`RELEASE_PROCESS_SECTION_MISSING` for missing file/section/packed entry, `RELEASE_NOTES_SANITIZATION_FAILED` on secret/internal-path patterns) or broken link |
+| AC-28 | Release | W4-T11 runs only a non-publishing structural `npm publish --dry-run --access public` manifest check (no approved SHA exists yet); after `H1` and Gate 2 approval, pre-publish execution from a clean tag checkout packs the exact immutable tarball whose SHA-256 equals the C9-signed/Gate 2-approved tarball SHA, lists the same manifest as the approved fresh pack, and contains no `docs/releases/v1.0.0.md`; no publish occurs in Phase 1 | `docs/release-process.md`, Phase 1 evidence handoff | `npm publish --dry-run --access public` (W4-T11 structural manifest-only check; post-H1/pre-publish operator check compares fresh `npm pack --dry-run --json` and approved SHA) | Manifest/SHA mismatch or unexpected extra/missing files; abort before publish |
 | AC-29 | Release | Human Gate 2 and `bot:发版运维官` boundary documented and honored: no worker merge/tag/release/live change/publish; Gate 2 names `H1`, `H2`, `H2` tree SHA, approved tarball SHA-256; execution verifies fresh pack equals approved SHA before publish, exact-HEAD tree equality, annotated tag `v1.0.0`, GitHub Release body from repo file `docs/releases/v1.0.0.md`, live upgrade, first publish of approved tarball, post-publish smoke; records approved artifact references | `docs/release-process.md`, `04-contract.md`, PR/ops records | Review of `docs/release-process.md` (`release-docs` check); `gh pr view` state/author checks | Any worker merge/publish attempt or missing boundary section |
 | AC-30 | Release | Wave 3.6 `INB-001`/`INB-002`/`INB-003` deferred by default; Gate 1 Decision Checkpoint present in capsule; no v1.0.0 requirement/AC/task depends on them; user docs do not claim them shipped; deferral noted in release process | `01-decisions.md` `ADR-W4-014`, `04-contract.md` `REQ-W4-028`, `docs/release-process.md`, user docs | `node scripts/release-gate/run-gate.mjs --stage release-docs --json`; `grep -RniE "INB-00[123]|Message Recall|Message Append|Priority Interrupt" README.md docs/QUICKSTART.md docs/INTEGRATIONS.md docs/AGENT-ONBOARDING.md` (expected no matches) | `WAVE36_CLAIMED_SHIPPED` or grep matches or missing checkpoint |
 | AC-31 | Harness | `run-gate.mjs` supports all documented flags/stages, exit 0/1/2 (1 includes `ENV_INVALIDATED`), versioned report byte-deterministic under quiescent host, statuses `PASS`/`FAIL`/`SKIP`/`MANUAL_PENDING`/`ENV_INVALIDATED`, `host_pollution` fields (`before_digest`, `after_digest`, `mutated_roots`, `blocked_accesses`, `invalidation`, `quiescent_prerequisite_met`), zero external deps; lib tests cover sandbox/exec/redact/network-block/host-guard full API surface/env leak/control exemption/snapshot root classes/classified diffs/mcp-client/report determinism/sanitization | `scripts/release-gate/run-gate.mjs`, libs, `test/release-gate-lib.test.mjs` | `node scripts/release-gate/run-gate.mjs --help`; `TZ=UTC node --test test/release-gate-lib.test.mjs`; `node scripts/release-gate/run-gate.mjs --stage all-offline --json` | Non-zero test exit, exit 2 on valid stage, malformed/nondeterministic report, external import |
-| AC-32 | Harness | Dependency/metadata freeze: only `@larksuiteoapi/node-sdk ^1.46.0`, no devDeps, Node `>=22.0.0`, ESM; only `src/mcp-server.mjs` line 140 changes under `src/`; Phase 0 changes only six capsule files with version still `0.9.2`; Phase 1 W4-T2 owns `package.json` metadata (`files` 10-entry negation + 4 new scripts) and `test/cli-unified.test.mjs` metadata assertions; `docs/releases/v1.0.0.md` exists in repo but is not in tarball | `package.json`, `package-lock.json`, diff | `node scripts/tarball-hygiene-guard.mjs --json`; Phase 0: `git diff --name-only origin/main...HEAD` | Any scope leak or dependency finding |
+| AC-32 | Harness | Dependency/metadata freeze: only `@larksuiteoapi/node-sdk ^1.46.0`, no devDeps, Node `>=22.0.0`, ESM; only `src/mcp-server.mjs` line 140 changes under `src/`; Phase 0 changes only six capsule files with version still `0.9.2`; Phase 1 atomic W4-T2/W4-T3/W4-T4 commit owns `package.json` metadata (`files` 10-entry negation + 4 new scripts whose targets all exist at that boundary), version bump, and `test/cli-unified.test.mjs` metadata/version/docs assertions; `docs/releases/v1.0.0.md` exists in repo but is not in tarball | `package.json`, `package-lock.json`, diff | `node scripts/tarball-hygiene-guard.mjs --json`; Phase 0: `git diff --name-only origin/main...HEAD` | Any scope leak or dependency finding |
 | AC-33 | Regression | `TZ=UTC npm test` and `TZ=Asia/Shanghai npm test` pass with all existing + new tests; `check:leaks`, `check:docs-onboarding`, `check:tarball`, `check:version`, `check:links` pass; `test/skill-drift.test.mjs` green | tests, guards | `TZ=UTC npm test`; `TZ=Asia/Shanghai npm test`; `npm run check:leaks`; `npm run check:docs-onboarding`; `npm run check:tarball`; `npm run check:version`; `npm run check:links` | Any failure or non-zero exit |
 | AC-34 | Phase 0 | Six capsule files only; zero production/test/package/version changes; tests/guards green; `npm pack --dry-run` unchanged baseline (115 entries, `v0.9.2`, no `specs/`); no forbidden literals in capsule | this directory, guards | `git diff --stat origin/main`; `git diff --name-only origin/main...HEAD`; `npm pack --dry-run --json`; `npm run check:leaks`; `npm run check:docs-onboarding`; `TZ=UTC npm test`; `TZ=Asia/Shanghai npm test` | Any path outside the six capsule files, version ≠ 0.9.2, pack includes specs/test, any guard/test failure |
 | AC-35 | Release aggregate | `gate:release --stage all-offline --json` reports PASS for `static`, `c1`–`c8`, `c10` only with `host_pollution.before_digest === after_digest`, `mutated_roots: []`, `blocked_accesses: 0`, `invalidation:'none'`, `quiescent_prerequisite_met:true`, and C9 `MANUAL_PENDING` (or PASS with validated evidence under `--stage all --final`); any `ENV_INVALIDATED` exits 1 and requires rerun on quiescent host | `scripts/release-gate/run-gate.mjs` | `node scripts/release-gate/run-gate.mjs --stage all-offline --json`; before Gate 2: `node scripts/release-gate/run-gate.mjs --stage all --final --expect-tarball-sha256 <64hex> --expect-source-commit <40hex> --json` | Any FAIL/SKIP/ENV_INVALIDATED when `--codex-mode required`, digest mismatch, missing quiescent attestation, blocked accesses > 0, pending C9 under `--final` |
@@ -856,10 +939,14 @@ frozen at `0.9.2`. Wave 4 adds zero runtime features beyond the version string.
   mismatch and `C9_DELTA_SCOPE_INVALID` on any `H1..HEAD` change outside
   release notes; Gate 2 approval names `H1`, `H2`, `H2` tree SHA, and
   approved tarball SHA.
-- **Non-publishing publish pre-flight**: `npm publish --dry-run --access public`
-  from clean release HEAD; fresh `npm pack --dry-run --json` SHA-256 and
+- **Non-publishing publish pre-flight**: W4-T11 runs a structural
+  `npm publish --dry-run --access public` manifest check only (no
+  approved SHA exists yet); post-`H1`/pre-publish execution from a clean
+  tag checkout compares fresh `npm pack --dry-run --json` SHA-256 and
   manifest equality with the C9-signed/Gate 2-approved tarball; no
   `docs/releases/v1.0.0.md` in manifest; no publish by worker.
+  `c9-evidence --final` on `H2` re-verifies fresh-pack equality with the
+  approved SHA.
 - **Phase 1 scope audit**: `git diff --stat origin/main...HEAD` confined to
   §7; `git diff origin/main -- src/` shows only `src/mcp-server.mjs` line
   140; `git diff origin/main -- docs/releases/v0.6.0.md ... v0.9.2.md`
@@ -877,10 +964,11 @@ frozen at `0.9.2`. Wave 4 adds zero runtime features beyond the version string.
 Phase 0 (this PR) writes only the six files in §1.1 of `02-design.md`.
 Phase 1 may write only:
 
-- **Package/version**: `package.json` (version in W4-T3; `files` 10th
-  entry `"!docs/releases/v1.0.0.md"` and the 4 new gate scripts in W4-T2),
-  `package-lock.json`, `src/mcp-server.mjs` (line 140 `MCP_SERVER_VERSION`
-  value only).
+- **Package/version**: `package.json` (in the atomic W4-T2/W4-T3/W4-T4
+  commit: `files` 10th entry `"!docs/releases/v1.0.0.md"` and the 4 new
+  gate scripts whose targets all exist at that boundary, plus `version`
+  in W4-T3), `package-lock.json`, `src/mcp-server.mjs` (line 140
+  `MCP_SERVER_VERSION` value only).
 - **Release artifacts**: `CHANGELOG.md`, `docs/releases/v1.0.0.md` (new;
   versioned in repo, excluded from npm tarball by `package.json#files`
   negation), `docs/release-process.md` (new).
@@ -925,22 +1013,39 @@ archived specs, no dependency changes.
 
 ## 8. Dependency order
 
-- `W4-T1` → `W4-T2` → atomic `W4-T3`+`W4-T4` (single commit) → `W4-T5` →
+- `W4-T1` → atomic `W4-T2`+`W4-T3`+`W4-T4` (single commit) → `W4-T5` →
   `W4-T6`/`W4-T7`/`W4-T8` → `W4-T9` → `W4-T10` → `W4-T11` → `W4-T12`.
-- `W4-T2` owns all `package.json` metadata changes (`files` 10-entry
-  negation + 4 new scripts) and `test/cli-unified.test.mjs` metadata
-  assertions; `W4-T3` changes only `package.json#version` and code version
-  literals; `W4-T3` and `W4-T4` land in one atomic commit so every commit
-  boundary is green.
+- The atomic `W4-T2`+`W4-T3`+`W4-T4` commit owns all `package.json`
+  metadata changes (`files` 10-entry negation + 4 new scripts) and
+  `test/cli-unified.test.mjs` metadata/version/docs assertions, plus
+  `package.json#version` and code version literals from W4-T3; every new
+  script has an executable target at that boundary (`run-gate.mjs` T1,
+  `tarball-hygiene-guard.mjs` T2, `version-consistency-guard.mjs` T3,
+  `docs-link-guard.mjs` T4). No commit applying only one of T2/T3/T4 is
+  valid. `docs/release-process.md` does not exist at this boundary, so
+  the C1 guard accepts its absence and fails `PACK_REQUIRED_MISSING` only
+  if it exists in the working tree but is absent from the pack manifest;
+  W4-T11 creates it and `release-docs` requires its presence, sections,
+  and packed entry.
 - `W4-T5` (C4) produces the installed package reused by C5–C8 in
   `all-offline`; C8 depends on installed setup from the same package.
-- `W4-T11` depends on all automated evidence; C9 owner sign-off runs on
-  the immutable tarball freshly packed from `H1`; `H2` is a docs-only
-  commit touching only `docs/releases/v1.0.0.md`, which is excluded from
-  the npm tarball by `package.json#files` negation, so the tarball bytes
-  are unchanged between `H1` and `H2`; re-running `all-offline`/
-  `release-docs` plus `c9-evidence` fresh-pack equality confirms the
-  same tarball SHA before Gate 2.
+- `W4-T11` depends on W4-T1–W4-T10 and performs a strictly one-way
+  handoff to `W4-T12`: W4-T11 creates `docs/release-process.md`, the
+  `release-docs` checker, and a structurally complete
+  `docs/releases/v1.0.0.md` shell carrying explicit
+  `<!-- W4-T12:PENDING -->` markers for measured evidence (C9 stays
+  `PENDING`), with no measured counts or approved-SHA comparisons; W4-T12
+  runs full verification, replaces every `<!-- W4-T12:PENDING -->` marker
+  in `docs/releases/v1.0.0.md` with measured automated evidence, and
+  defines `H1` (the resulting commit SHA is recorded in the handoff and
+  in the `H2` C9 block, not embedded in `H1`'s own release notes). C9
+  owner sign-off runs on the immutable tarball freshly packed from `H1`;
+  `H2` is a docs-only commit touching only `docs/releases/v1.0.0.md`,
+  which is excluded from the npm tarball by `package.json#files`
+  negation, so the tarball bytes are unchanged between `H1` and `H2`;
+  re-running `all-offline`/`release-docs --final` plus `c9-evidence --final`
+  fresh-pack equality confirms the same approved tarball SHA before Gate
+  2 and before publishing.
 - Human Gate 1 approves this contract (with Wave 3.6 checkpoint) before
   `W4-T1`. Human Gate 2 approval names `H1`, `H2`, `H2` tree SHA, and
   the approved tarball SHA-256; `bot:发版运维官` then merges so
@@ -955,9 +1060,11 @@ archived specs, no dependency changes.
   block sanitizer rejects secret/id patterns.
 - **Host safety**: C1–C8 run under sandbox env isolation + `host-guard.cjs`
   preload + C10 pre/post snapshots on a quiescent exclusive host; full
-  `fs`/`fs.promises` API coverage, two-path checks, symlink canonicalization
-  with saved original `realpathSync`, redacted log via saved original
-  `appendFileSync`; npm is Node.js and covered by preload; `codex` is a
+  `fs`/`fs.promises` API coverage with runtime parity reflection
+  (`C10_HOST_GUARD_SURFACE_DRIFT`), string/Buffer/URL path normalization,
+  two-path checks, symlink canonicalization with saved original
+  `realpathSync`, redacted log via saved original `appendFileSync`; npm is
+  Node.js and covered by preload; `codex` is a
   native Rust binary and explicitly exempt from Node preload, isolated by
   `CODEX_HOME` + snapshot; `GATE_CONTROL_ENV_KEYS` control exemption with
   separate validation and non-control leak scanning; no reads/writes to

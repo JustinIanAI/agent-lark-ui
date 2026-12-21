@@ -154,9 +154,9 @@ protocol, and a strict Human Gate 2 / `bot:发版运维官` execution boundary.
 
 | Slice | Capability | Gate class | Primary future artifacts (closed list in `04-contract.md` §7) |
 | --- | --- | --- | --- |
-| C1 | Package metadata & tarball hygiene | Automated, static | `scripts/tarball-hygiene-guard.mjs`, `test/tarball-hygiene-guard.test.mjs`, `package.json` (`files` 10-entry negation `!docs/releases/v1.0.0.md`, final 11-script set; task ownership in `03-tasks.md`) |
-| C2 | Version consistency `0.9.2` → `1.0.0` across package, lockfile, 7 bins, MCP server, HTTP `User-Agent`, CHANGELOG, release notes | Automated, static + runtime | `scripts/version-consistency-guard.mjs`, `test/version-consistency-guard.test.mjs`, `package.json`, `package-lock.json`, `src/mcp-server.mjs` (`MCP_SERVER_VERSION` only), version-literal tests, `CHANGELOG.md`, `docs/releases/v1.0.0.md` |
-| C3 | User documentation & anti-drift gates | Automated, static | `README.md`, `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`, `scripts/user-docs-onboarding-guard.mjs`, `test/user-docs-onboarding-guard.test.mjs`, new `scripts/docs-link-guard.mjs`, `test/docs-link-guard.test.mjs` |
+| C1 | Package metadata & tarball hygiene | Automated, static | `scripts/tarball-hygiene-guard.mjs`, `test/tarball-hygiene-guard.test.mjs`, `package.json` (`files` 10-entry negation `!docs/releases/v1.0.0.md`, final 11-script set; task ownership in `03-tasks.md`; atomic release-prep commit with C2+C3) |
+| C2 | Version consistency `0.9.2` → `1.0.0` across package, lockfile, 7 bins, MCP server, HTTP `User-Agent`, CHANGELOG, release notes | Automated, static + runtime | `scripts/version-consistency-guard.mjs`, `test/version-consistency-guard.test.mjs`, `package.json`, `package-lock.json`, `src/mcp-server.mjs` (`MCP_SERVER_VERSION` only), version-literal tests, `CHANGELOG.md`, `docs/releases/v1.0.0.md` (atomic release-prep commit with C1+C3) |
+| C3 | User documentation & anti-drift gates | Automated, static | `README.md`, `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`, `scripts/user-docs-onboarding-guard.mjs`, `test/user-docs-onboarding-guard.test.mjs`, new `scripts/docs-link-guard.mjs`, `test/docs-link-guard.test.mjs` (atomic release-prep commit with C1+C2) |
 | C4 | Clean `/tmp` tarball install E2E | Automated, isolated | `scripts/release-gate/checks/c4-tarball-install.mjs` (wired in `run-gate.mjs`) |
 | C5 | Offline tarball smoke verification | Automated, isolated, network-blocked | `scripts/release-gate/checks/c5-offline-smoke.mjs`, `scripts/release-gate/lib/network-block.cjs` |
 | C6 | CLI onboarding E2E in isolated temp dirs | Automated, isolated | `scripts/release-gate/checks/c6-cli-onboarding.mjs` |
@@ -182,8 +182,9 @@ else is scripts, tests, documentation, and release artifacts.
   changes.
 - **Version freeze in Phase 0.** `package.json#version`,
   `package-lock.json`, `MCP_SERVER_VERSION`, all tests, and all docs remain
-  `0.9.2` until the Phase 1 release-prep atomic pair (`W4-T3` + `W4-T4`,
-  one commit) bumps them together.
+  `0.9.2` until the Phase 1 release-prep atomic boundary (`W4-T2` +
+  `W4-T3` + `W4-T4`, one commit) bumps version, package metadata/scripts,
+  and docs together.
 - **Dependency freeze.** Runtime dependency only `@larksuiteoapi/node-sdk
   ^1.46.0`; no devDependencies; Node.js `>=22.0.0`; ESM only; all gate and
   guard scripts use Node builtins only (`node:fs`, `node:path`, `node:os`,
@@ -229,60 +230,83 @@ else is scripts, tests, documentation, and release artifacts.
 
 Single Phase 1 implementation PR (or an ordered sequence preserving gates)
 executes `W4-T1` → `W4-T12` in `03-tasks.md`. Every task or atomic boundary
-listed below ends green; `W4-T3` and `W4-T4` are one atomic release-prep
-commit boundary (no commit that applies only one of them is valid):
+listed below ends green; `W4-T2`, `W4-T3`, and `W4-T4` are one atomic
+release-prep commit boundary (no commit that applies only one of them is
+valid), and `W4-T11` → `W4-T12` is strictly one-way (no circular evidence
+or approval dependency):
 
-1. **W4-T1** gate foundation: sandbox/exec/network-block/host-guard/MCP
-   client libs and `run-gate.mjs` skeleton.
-2. **W4-T2** C1 tarball hygiene guard + tests + `package.json` target
-   metadata (`files` 10-entry negation `!docs/releases/v1.0.0.md`, all four
-   new scripts added to the 11-script final set) and matching
-   `test/cli-unified.test.mjs` metadata assertions.
-3–4. **W4-T3 + W4-T4 (one atomic commit)** C2 version consistency guard +
-   release-prep bump to `1.0.0` (package, lockfile, `MCP_SERVER_VERSION`,
-   all 17 hard-coded test literals across 7 test files, `CHANGELOG.md`,
-   `docs/releases/v1.0.0.md` skeleton) together with C3 user docs update,
-   onboarding guard published-era rewrite, docs link guard, and tests.
+1. **W4-T1** gate foundation: sandbox/exec/network-block/host-snapshot/
+   host-guard (complete frozen path-keyed fs/fs.promises surface plus
+   runtime parity reflection `C10_HOST_GUARD_SURFACE_DRIFT`)/MCP client
+   libs and `run-gate.mjs` skeleton.
+2–4. **W4-T2 + W4-T3 + W4-T4 (one atomic commit)** C1 tarball hygiene
+   guard + tests + `package.json` metadata (`files` 10-entry negation
+   `!docs/releases/v1.0.0.md`, all four new scripts added to the 11-script
+   final set, all four targets existing at this boundary) and matching
+   `test/cli-unified.test.mjs` metadata + version/docs assertions; C2
+   version consistency guard + release-prep bump to `1.0.0` (package,
+   lockfile, `MCP_SERVER_VERSION`, all 17 hard-coded test literals across 7
+   test files, `CHANGELOG.md`, `docs/releases/v1.0.0.md` heading skeleton);
+   C3 user docs update, onboarding guard published-era rewrite, docs link
+   guard, and tests. C1's `docs/release-process.md` required-entry rule is
+   conditional on the file existing in the working tree, so the boundary is
+   green with the file absent before W4-T11 and requires it packed once
+   W4-T11 creates it.
 5. **W4-T5** C4 clean `/tmp` tarball install E2E check.
 6. **W4-T6** C5 offline smoke check.
 7. **W4-T7** C6 CLI onboarding E2E check.
 8. **W4-T8** C7 MCP stdio E2E check.
 9. **W4-T9** C8 isolated Codex CLI smoke check.
-10. **W4-T10** C10 host pollution snapshot/guard + C9 evidence check wiring.
-11. **W4-T11** `docs/release-process.md`, full `docs/releases/v1.0.0.md`
-    automated evidence matrix, `CHANGELOG.md` Why→What finalization,
-    publish pre-flight and rollback protocol.
-12. **W4-T12** full verification: dual-TZ tests, all guards, all-offline
-    release gate, `npm publish --dry-run` pre-flight (non-publishing), and
-    Phase 1 scope/diff audit.
+10. **W4-T10** C10 host pollution snapshot/guard self-test (full guarded
+    surface + parity reflection + env-leak cases) and C9 evidence check
+    wiring.
+11. **W4-T11** `docs/release-process.md`, structurally complete
+    `docs/releases/v1.0.0.md` shell (all required headings;
+    `<!-- W4-T12:PENDING -->` markers in measured sections; C9 `PENDING`;
+    no measured evidence or approved-SHA values), `CHANGELOG.md` Why→What
+    finalization, `release-docs` check implementation (including
+    sanitization and placeholder checks), and only a non-publishing
+    structural `npm publish --dry-run --access public` manifest check.
+12. **W4-T12** full verification: dual-TZ tests, all guards,
+    `release-docs --final`, all-offline release gate, populate measured
+    automated evidence in `docs/releases/v1.0.0.md` (replacing every
+    `<!-- W4-T12:PENDING -->` marker), define `H1`, and perform the Phase 1
+    scope/diff audit. The fresh-pack SHA equality check against the
+    C9-signed/Gate 2-approved tarball runs post-`H1`/pre-publish by the
+    operator and is re-verified on `H2` by `c9-evidence --final`.
 
 Immutable artifact model after W4-T12: `docs/releases/v1.0.0.md` is excluded
 from the npm tarball by the `package.json#files` negation. The C9 release
 artifact is the tarball built from source HEAD `H1` (the Phase 1 source HEAD
-after W4-T12); C9 owner live sign-off runs against that tarball. Sanitized C9
-evidence is then committed as `H2`, which changes only the excluded
-`docs/releases/v1.0.0.md`; because that file is not packed, `H2` packs to
-byte-identical tarball bytes (npm pack determinism verified). Automated
-gates re-run on `H2`, `gate:release --stage c9 --check-evidence` freshly
-packs current HEAD and asserts its SHA-256 equals the C9-signed and
-`--expect-tarball-sha256` value, and Human Gate 2 approves `H1`, `H2`,
-the `H2` tree SHA, and the approved tarball SHA-256 for execution by
-`bot:发版运维官`. Tag `v1.0.0` and publish use those exact approved
-tarball bytes; there is no self-hash loop and no alternate artifact.
+after W4-T12); `H1`'s commit SHA is recorded in the handoff and later in the
+`H2` C9 block, not embedded in `H1`'s own release notes because a commit
+cannot contain its own SHA. C9 owner live sign-off runs against that
+tarball. Sanitized C9 evidence is then committed as `H2`, which changes only
+the excluded `docs/releases/v1.0.0.md`; because that file is not packed,
+`H2` packs to byte-identical tarball bytes (npm pack determinism verified).
+Automated gates re-run on `H2`, `gate:release --stage c9 --check-evidence
+--final --expect-tarball-sha256 <H1 sha>` freshly packs current HEAD and
+asserts its SHA-256 equals the C9-signed and `--expect-tarball-sha256`
+value, and Human Gate 2 approves `H1`, `H2`, the `H2` tree SHA, and the
+approved tarball SHA-256 for execution by `bot:发版运维官`. Post-`H1`
+pre-publish, the operator enforces fresh-pack SHA equality with the
+C9-signed/Gate 2-approved tarball. Tag `v1.0.0` and publish use those exact
+approved tarball bytes; there is no self-hash loop and no alternate
+artifact.
 
 ## 7. Traceability index
 
 | Slice | Requirements | Acceptance criteria | Planned tasks |
 | --- | --- | --- | --- |
-| C1 | `REQ-W4-001`–`003` | `AC-01`–`AC-03` | `W4-T2` |
-| C2 | `REQ-W4-004`–`007` | `AC-04`–`AC-07` | `W4-T3` (atomic with `W4-T4`) |
-| C3 | `REQ-W4-008`–`010` | `AC-08`–`AC-10` | `W4-T4` (atomic with `W4-T3`) |
+| C1 | `REQ-W4-001`–`003` | `AC-01`–`AC-03` | `W4-T2` (atomic with `W4-T3` and `W4-T4`) |
+| C2 | `REQ-W4-004`–`007` | `AC-04`–`AC-07` | `W4-T3` (atomic with `W4-T2` and `W4-T4`) |
+| C3 | `REQ-W4-008`–`010` | `AC-08`–`AC-10` | `W4-T4` (atomic with `W4-T2` and `W4-T3`) |
 | C4 | `REQ-W4-011`–`012` | `AC-11`–`AC-12` | `W4-T5` |
 | C5 | `REQ-W4-013`–`014` | `AC-13`–`AC-14` | `W4-T6` |
 | C6 | `REQ-W4-015`–`017` | `AC-15`–`AC-17` | `W4-T7` |
 | C7 | `REQ-W4-018`–`020` | `AC-18`–`AC-21` | `W4-T8` |
 | C8 | `REQ-W4-021` | `AC-22` | `W4-T9` |
 | C9 | `REQ-W4-022` | `AC-23` | `W4-T10`, `W4-T11`, Gate 2 |
-| C10 | `REQ-W4-023` | `AC-24`–`AC-25` | `W4-T1`, `W4-T10` |
-| Release gate | `REQ-W4-024`–`028` | `AC-26`–`AC-30` | `W4-T11` |
+| C10 | `REQ-W4-023` | `AC-24`–`AC-25` | `W4-T1`, `W4-T10` (full path-keyed surface + runtime parity reflection) |
+| Release gate | `REQ-W4-024`–`028` | `AC-26`–`AC-30` | `W4-T11` → `W4-T12` (one-way; release-note evidence populated in `W4-T12`) |
 | Harness & regression | `REQ-W4-029`–`032` | `AC-31`–`AC-35` | `W4-T1`–`W4-T12` |

@@ -43,6 +43,9 @@
         },
         {
           "$ref": "#/$defs/review_bug_matrix"
+        },
+        {
+          "$ref": "#/$defs/review_round_matrix"
         }
       ]
     },
@@ -389,6 +392,122 @@
               "p2": {
                 "type": "integer",
                 "minimum": 0
+              }
+            }
+          }
+        },
+        "review_links": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label",
+              "url"
+            ],
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              }
+            }
+          }
+        }
+      }
+    },
+    "review_round_matrix": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "rounds"
+      ],
+      "properties": {
+        "type": {
+          "const": "review_round_matrix"
+        },
+        "rounds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "round",
+              "verdict",
+              "p0",
+              "p1",
+              "p2",
+              "resolved",
+              "url"
+            ],
+            "properties": {
+              "round": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 999
+              },
+              "verdict": {
+                "enum": [
+                  "approved",
+                  "changes_requested",
+                  "commented",
+                  "pending"
+                ]
+              },
+              "p0": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000000
+              },
+              "p1": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000000
+              },
+              "p2": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000000
+              },
+              "resolved": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "p0",
+                  "p1",
+                  "p2"
+                ],
+                "properties": {
+                  "p0": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000000
+                  },
+                  "p1": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000000
+                  },
+                  "p2": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000000
+                  }
+                }
+              },
+              "url": {
+                "type": "string",
+                "format": "uri",
+                "minLength": 1,
+                "maxLength": 2000
               }
             }
           }

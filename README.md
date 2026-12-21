@@ -61,21 +61,40 @@ already ships in `v0.9.2`.
   `L4_PIPELINE_FALLBACK` warning (`stage` `validate|compose|render|budget`)
   and never throw out of compile/render. Warnings propagate through compile
   results using the frozen warning-key whitelist.
-- **`UX-007` card defaults**: Card 2.0 config is
+- **`UX-007` / `UX-008` card defaults**: Card 2.0 config is
   `{ width_mode: 'fill', update_multi: true }` on every emitter (no
   `wide_screen_mode`); native tables default `row_height: 'auto'` with
-  `row_max_height: '120px'`, compute weighted integer `%` column widths with
-  explicit `%` widths reserved, and classify cells through the shared
+  `row_max_height: '120px'`, classify cells through the shared
   `tableCellExceedsProfile` predicate (visual width `> 120` or `> 4` lines or
   a fenced code fence → `kv_cards`; profile fields
   `native_table_max_cell_visual_width` 1..200 and
-  `native_table_max_cell_lines` 1..1000); `metric_row` uses weighted
+  `native_table_max_cell_lines` 1..1000); auto column widths use `UX-008`
+  non-linear damping (`min(max(1, maxVisualWidth), 48) ^ 0.65`) with
+  column-count floor/cap bounds selected by total column count `N`
+  (`1: 100/100`, `2: 20/80`, `3: 16/58`, `4: 14/55`, `5: 12/52`, `N > 5:
+  1/100`), mixed explicit/auto budget closure (`B = max(A, 100 - min(99, E))`,
+  tight/over-cap fallback to equal shares), bounded proportional
+  water-filling and largest-remainder rounding that sums strictly to the auto
+  budget; explicit width strings stay verbatim; `metric_row` uses weighted
   `bisect`/`trisect` columns; `img` elements carry
   `scale_type: 'fit_horizontal'` alongside `mode`; long replies (`format:
   'card'`) fold fenced code/appendix sections over 2048 UTF-8 bytes into
   collapsible panels (`LONG_REPLY_BLOCK_FOLDED`), pack chunks to the
   28,672-byte card budget without the 8,000-char default cap, and degrade
   pathological over-budget cards with `CARD_PAYLOAD_OVER_BUDGET`.
+- **Card fidelity & store readback (Wave 3.5)**: `pr-review` adds structured
+  `review_rounds[]` (auto-aggregated five-column `review_round_matrix` with
+  sum-consistent summary prose and safe links), `plan_summary` and
+  `change_highlights[]` (collapsible details) plus deterministic
+  `LOW_SIGNAL_SUMMARY` warnings propagated through compile, CLI JSON/stderr
+  and MCP; semantic header `--intent success|info|warning|error` (mapped via
+  `ImCapabilityProfile.intent_header_templates`, overriding explicit
+  `--template`/`headerTemplate` with `INTENT_OVERRIDES_HEADER_TEMPLATE`);
+  option `recommended: true` first-wins primary highlight; mobile
+  `row_split` button copy attenuation over 28 visual units while preserving
+  callback `choice_id`; canonical Store resolution (`resolveHitlStorePath`)
+  with post-write readback verification and fail-closed orphan-card locking
+  (`STORE_PERSIST_FAILED` / `STORE_READBACK_FAILED`).
 - **Inbound context and topic batching**: every derived inbound payload and
   inbox record carries additive `context_hint` (`has_explicit_mention`,
   `thread_root_id`, `related_request_id`); opt-in
@@ -93,10 +112,12 @@ already ships in `v0.9.2`.
   decision, and `peek_inbound_inbox`, `claim_inbound_batch` and
   `ack_inbound_messages` for the local durable inbox (same semantics as
   `agent-lark-ui inbox pull|ack`). `send_decision_card` supports opt-in
-  `feed_dedup` (same suppression/coalescing semantics as the CLI) and keeps
-  subtraction-default parity: omitted `allow_input` normalizes to `false` and
-  template-provided recommended `style: 'primary'` options are never reordered
-  or rewritten.
+  `feed_dedup` (same suppression/coalescing semantics as the CLI), optional
+  `intent` (success/info/warning/error mapped to a Card 2.0 header color),
+  and keeps subtraction-default parity: omitted `allow_input` normalizes to
+  `false` and template-provided recommended `style: 'primary'` options are
+  never reordered or rewritten; option `recommended: true` highlights the
+  first flagged option as `primary` without reordering.
 - **Reliability**: error/log output uses a closed error whitelist
   (`name`, `message`, `status`, `code`, `feishu_code`) plus secret and
   Authorization/Bearer scrubbing; inbox dispatch and dead-letter logs are

@@ -11,6 +11,7 @@
 
 import { HITL_PROTOCOL, normalizeDecisionRequest } from './hitl-protocol.mjs';
 import { renderTableElements } from './table-card.mjs';
+import { headerTemplateForIntent } from './im-capability.mjs';
 
 const HEADER_TEMPLATES = Object.freeze({
   red: 'red',
@@ -403,10 +404,21 @@ function buttonName(prefix, optionId) {
   return `${prefix}_${safe}`.slice(0, 40);
 }
 
+function recommendedOptionIndex(options) {
+  return Array.isArray(options)
+    ? options.findIndex((option) => option?.recommended === true)
+    : -1;
+}
+
+function effectiveButtonStyle(options, index, option) {
+  if (index === recommendedOptionIndex(options)) return 'primary';
+  return option?.style ?? 'default';
+}
+
 function optionButton(
   request,
   option,
-  { inForm, width = 'default', label = option.label },
+  { inForm, width = 'default', label = option.label, style = option.style ?? 'default' },
 ) {
   const value = {
     protocol: HITL_PROTOCOL,
@@ -424,7 +436,7 @@ function optionButton(
   const button = {
     tag: 'button',
     text: { tag: 'plain_text', content: label },
-    type: mapButtonType(option.style),
+    type: mapButtonType(style),
     width,
     value,
     // Card 2.0 (`schema: "2.0"`) dispatches callbacks from `behaviors`;
@@ -453,14 +465,15 @@ function buttonRow(buttons) {
   };
 }
 
-function rowSplitButtonLabel(option, numberLabel) {
+function rowSplitButtonLabel(option, numberLabel, style = option?.style ?? 'default') {
   if (
     typeof option.button_label === 'string' &&
-    option.button_label.trim() !== ''
+    option.button_label.trim() !== '' &&
+    measureVisualWidth(option.button_label.trim()) <= MOBILE_BUTTON_MAX_VISUAL_WIDTH
   ) {
-    return option.button_label;
+    return option.button_label.trim();
   }
-  return option.style === 'primary'
+  return style === 'primary'
     ? `⭐ 选 ${numberLabel}`
     : `选 ${numberLabel}`;
 }
@@ -469,13 +482,15 @@ function buildRowSplitElements(options, { request, inForm }) {
   const elements = [];
   options.forEach((option, index) => {
     const numberLabel = ROW_SPLIT_INDEX_LABELS[index] ?? String(index + 1);
+    const style = effectiveButtonStyle(options, index, option);
     const markdown = hasNonEmptyDescription(option)
       ? `**${numberLabel} ${option.label}**\n${option.description}`
       : `**${numberLabel}** ${option.label}`;
     const button = optionButton(request, option, {
       inForm,
       width: 'default',
-      label: rowSplitButtonLabel(option, numberLabel),
+      label: rowSplitButtonLabel(option, numberLabel, style),
+      style,
     });
     elements.push({ tag: 'hr' });
     elements.push({
@@ -516,13 +531,21 @@ function buildButtonElements(options, { request, inForm }) {
     return buildRowSplitElements(options, { request, inForm });
   }
   if (mode === 'horizontal') {
-    const buttons = options.map((option) =>
-      optionButton(request, option, { inForm, width: 'default' }),
+    const buttons = options.map((option, index) =>
+      optionButton(request, option, {
+        inForm,
+        width: 'default',
+        style: effectiveButtonStyle(options, index, option),
+      }),
     );
     return [buttonRow(buttons)];
   }
-  return options.map((option) =>
-    optionButton(request, option, { inForm, width: 'fill' }),
+  return options.map((option, index) =>
+    optionButton(request, option, {
+      inForm,
+      width: 'fill',
+      style: effectiveButtonStyle(options, index, option),
+    }),
   );
 }
 
@@ -662,12 +685,16 @@ function baseCard({ request, titlePrefix, template, extraElements, notice }) {
  * @param {object} request DecisionRequest (normalized or raw)
  * @param {{notice?: string}} [options] optional banner (e.g. retry hint)
  */
-export function renderDecisionCard(request, { notice } = {}) {
+export function renderDecisionCard(request, { notice, intent } = {}) {
   const normalized = normalizeDecisionRequest(request);
+  const template =
+    intent === undefined
+      ? headerTemplateFor(normalized)
+      : headerTemplateForIntent(intent);
   const card = baseCard({
     request: normalized,
     titlePrefix: `[待决策 · ${normalized.source_bot}] `,
-    template: headerTemplateFor(normalized),
+    template,
     notice,
     extraElements: controlsFor(normalized),
   });

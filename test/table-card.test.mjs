@@ -590,12 +590,152 @@ test('resolveColumnWidths distributes remaining budget by max visual width', () 
   assert.equal(overflowWidths[2], '1%');
 });
 
+test('UX-008 resolveColumnWidths damps auto widths with column-count floor/cap', () => {
+  const autoSpec = (names, widths, extra = {}) =>
+    normalizeTableSpec({
+      columns: names.map((name, index) => ({
+        name,
+        display_name: String.fromCharCode(65 + index),
+        ...(widths[index] !== undefined ? { width: widths[index] } : {}),
+      })),
+      rows: [Object.fromEntries(names.map((name, index) => [name, 'x'.repeat(Math.max(1, widths[index] ?? 1))]))],
+      ...extra,
+    });
+  const widthsOf = (lengths) =>
+    resolveColumnWidths(
+      normalizeTableSpec({
+        columns: lengths.map((_, index) => ({ name: `c${index}`, display_name: String.fromCharCode(65 + index) })),
+        rows: [Object.fromEntries(lengths.map((length, index) => [`c${index}`, 'x'.repeat(length)]))],
+      }),
+    );
+
+  // 3-column check table 25:6:100 stays within [16,58] and sums to 100.
+  const check = widthsOf([25, 6, 100]);
+  assert.deepEqual(check, ['33%', '16%', '51%']);
+  assert.equal(check.reduce((sum, w) => sum + Number.parseInt(w, 10), 0), 100);
+  for (const w of check) {
+    const pct = Number.parseInt(w, 10);
+    assert.equal(pct >= 16 && pct <= 58, true);
+  }
+
+  // 5-column review matrix 28:2:2:2:4: category capped, numerics readable, strict sum.
+  const matrix = widthsOf([28, 2, 2, 2, 4]);
+  assert.deepEqual(matrix, ['50%', '12%', '12%', '12%', '14%']);
+  const matrixPcts = matrix.map((w) => Number.parseInt(w, 10));
+  assert.equal(matrixPcts[0] <= 52 && matrixPcts[0] >= 44, true);
+  assert.equal(matrixPcts.slice(1).every((pct) => pct >= 12), true);
+  assert.equal(matrixPcts.reduce((sum, pct) => sum + pct, 0), 100);
+
+  // 1-column auto, extreme 2-column, 4-column auto, explicit-only.
+  assert.deepEqual(widthsOf([10]), ['100%']);
+  assert.deepEqual(widthsOf([100, 1]), ['80%', '20%']);
+  const four = widthsOf([12, 8, 6, 6]);
+  assert.deepEqual(four, ['33%', '25%', '21%', '21%']);
+  assert.equal(four.reduce((sum, w) => sum + Number.parseInt(w, 10), 0), 100);
+  for (const w of four) {
+    const pct = Number.parseInt(w, 10);
+    assert.equal(pct >= 14 && pct <= 55, true);
+  }
+  assert.deepEqual(
+    resolveColumnWidths(normalizeTableSpec({
+      columns: [
+        { name: 'a', display_name: 'A', width: '25%' },
+        { name: 'b', display_name: 'B', width: '30%' },
+      ],
+      rows: [{ a: 'x', b: 'y' }],
+    })),
+    ['25%', '30%'],
+  );
+
+  // Mixed explicit + auto: explicit verbatim, auto sum closes to B.
+  const mixed = autoSpec(['a', 'b', 'c', 'd'], ['30%', undefined, '20%', undefined]);
+  const mixedWidths = resolveColumnWidths(mixed);
+  assert.equal(mixedWidths[0], '30%');
+  assert.equal(mixedWidths[2], '20%');
+  assert.equal(Number.parseInt(mixedWidths[1], 10) + Number.parseInt(mixedWidths[3], 10), 50);
+  assert.deepEqual(resolveColumnWidths(mixed), mixedWidths);
+
+  // Tight auto budget for A > 1: equal split floor/ceil by index tie.
+  const tightFive = resolveColumnWidths(
+    normalizeTableSpec({
+      columns: [
+        { name: 'a', display_name: 'A', width: '55%' },
+        { name: 'b', display_name: 'B' },
+        { name: 'c', display_name: 'C' },
+        { name: 'd', display_name: 'D' },
+        { name: 'e', display_name: 'E' },
+      ],
+      rows: [{ a: 'x', b: '1', c: '22', d: '333', e: '4444' }],
+    }),
+  );
+  assert.deepEqual(tightFive, ['55%', '12%', '11%', '11%', '11%']);
+  assert.equal(tightFive.slice(1).reduce((sum, w) => sum + Number.parseInt(w, 10), 0), 45);
+  const tightThree = resolveColumnWidths(
+    normalizeTableSpec({
+      columns: [
+        { name: 'a', display_name: 'A', width: '80%' },
+        { name: 'b', display_name: 'B' },
+        { name: 'c', display_name: 'C' },
+      ],
+      rows: [{ a: 'x', b: '1', c: '22' }],
+    }),
+  );
+  assert.deepEqual(tightThree, ['80%', '10%', '10%']);
+  assert.equal(tightThree.slice(1).reduce((sum, w) => sum + Number.parseInt(w, 10), 0), 20);
+
+  // Reachable forced over-cap at A = 1: N=5, four explicit 1% + one auto.
+  const overCap = resolveColumnWidths(
+    normalizeTableSpec({
+      columns: [
+        { name: 'a', display_name: 'A', width: '1%' },
+        { name: 'b', display_name: 'B', width: '1%' },
+        { name: 'c', display_name: 'C', width: '1%' },
+        { name: 'd', display_name: 'D', width: '1%' },
+        { name: 'e', display_name: 'E' },
+      ],
+      rows: [{ a: '1', b: '2', c: '3', d: '4', e: 'xxxxxxxx' }],
+    }),
+  );
+  assert.deepEqual(overCap, ['1%', '1%', '1%', '1%', '96%']);
+
+  // Empty/blank auto column resolves to weight 1 and never emits 0%/NaN/negative.
+  const blank = resolveColumnWidths(
+    normalizeTableSpec({
+      columns: [
+        { name: 'a', display_name: 'A' },
+        { name: 'b', display_name: 'B' },
+      ],
+      rows: [{ a: '', b: '' }],
+    }),
+  );
+  for (const w of blank) {
+    assert.match(w, /^\d+%$/);
+    const pct = Number.parseInt(w, 10);
+    assert.equal(pct >= 1 && pct <= 100, true);
+  }
+  assert.equal(blank.reduce((sum, w) => sum + Number.parseInt(w, 10), 0), 100);
+
+  // N > 5 custom-profile bounds fallback [1,100].
+  const six = resolveColumnWidths(
+    normalizeTableSpec({
+      columns: ['a', 'b', 'c', 'd', 'e', 'f'].map((name) => ({ name, display_name: name.toUpperCase() })),
+      rows: [{ a: '1', b: '22', c: '333', d: '4444', e: '55555', f: '666666' }],
+    }),
+  );
+  assert.equal(six.length, 6);
+  for (const w of six) {
+    const pct = Number.parseInt(w, 10);
+    assert.equal(pct >= 1 && pct <= 100, true);
+  }
+  assert.equal(six.reduce((sum, w) => sum + Number.parseInt(w, 10), 0), 100);
+});
+
 test('renderTableElements native widths use computed percentages and keep explicit widths', () => {
   const rendered = renderTableElements(nativeSpec({ row_height: 'medium' }));
   const table = rendered.find((element) => element.tag === 'table');
   assert.deepEqual(
     table.columns.map((column) => column.width),
-    ['37%', '25%', '19%', '19%'],
+    ['33%', '25%', '21%', '21%'],
   );
   assert.equal(table.row_height, 'medium');
   assert.equal('row_max_height' in table, false);
@@ -680,10 +820,10 @@ test('renderTableElements native_table emits authentic Card 2.0 table element', 
     lines: 1,
   });
   assert.deepEqual(table.columns, [
-    { name: 'service', display_name: '服务', data_type: 'text', width: '37%' },
+    { name: 'service', display_name: '服务', data_type: 'text', width: '33%' },
     { name: 'p95_ms', display_name: 'P95 延迟', data_type: 'number', width: '25%' },
-    { name: 'error_rate', display_name: '错误率', data_type: 'text', width: '19%' },
-    { name: 'status', display_name: '状态', data_type: 'options', width: '19%' },
+    { name: 'error_rate', display_name: '错误率', data_type: 'text', width: '21%' },
+    { name: 'status', display_name: '状态', data_type: 'options', width: '21%' },
   ]);
   assert.deepEqual(table.rows, [
     {
@@ -729,9 +869,9 @@ test('renderTableElements native_table forwards column width and alignment', () 
     horizontal_align: 'center',
   });
   assert.equal(table.columns[1].horizontal_align, 'right');
-  assert.equal(table.columns[1].width, '20%');
-  assert.equal(table.columns[2].width, '40%');
-  assert.equal(table.columns[3].width, '40%');
+  assert.equal(table.columns[1].width, '24%');
+  assert.equal(table.columns[2].width, '38%');
+  assert.equal(table.columns[3].width, '38%');
 });
 
 test('renderTableElements kv_cards preserves all content with markdown blocks and hr', () => {

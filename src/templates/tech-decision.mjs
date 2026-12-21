@@ -1728,6 +1728,7 @@ export const TECH_DECISION_JSON_SCHEMA = deepFreeze({
           payload: {},
           description: { type: 'string', minLength: 1, maxLength: 1000 },
           button_label: { type: 'string', minLength: 1, maxLength: 32 },
+          recommended: { type: 'boolean' },
         },
       },
     },

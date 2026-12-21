@@ -317,8 +317,32 @@ function riskCalloutBlocks(input, chunkLimit, maxMarkdown) {
  * @param {number} maxMarkdown per-block markdown cap (profile ∩ schema)
  * @returns {object[]}
  */
+function collapseWhitespace(value) {
+  return String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function evidenceCollapsibleBlocks(input, chunkLimit, maxMarkdown) {
   const evidenceParts = [];
+  if (typeof input.planSummary === 'string') {
+    const normalizedPlan = input.planSummary.replace(/\r\n?/g, '\n');
+    if (normalizedPlan.trim() !== '') {
+      evidenceParts.push(`### 实施计划\n\n${normalizedPlan.trim()}`);
+    }
+  }
+  if (Array.isArray(input.changeHighlights) && input.changeHighlights.length > 0) {
+    const bullets = input.changeHighlights.map((entry) => {
+      const moduleText = collapseWhitespace(entry.module);
+      const summaryText = collapseWhitespace(entry.summary);
+      const filesSuffix =
+        Array.isArray(entry.files) && entry.files.length > 0
+          ? `（文件：${entry.files.join(', ')}）`
+          : '';
+      return `- **${moduleText}**：${summaryText}${filesSuffix}`;
+    });
+    evidenceParts.push(`### 模块变更亮点\n\n${bullets.join('\n')}`);
+  }
   if (input.diffSummary !== null && input.diffSummary !== undefined) {
     evidenceParts.push(`### Diff 摘要\n\n${input.diffSummary}`);
   }
@@ -371,6 +395,23 @@ function reviewBugMatrixBlock(input) {
  * @param {object} input prepared template evidence
  * @returns {object|null}
  */
+/**
+ * review_round_matrix block from prepared evidence (absent → no block). The
+ * renderer aggregates the validated round records deterministically.
+ *
+ * @param {object} input prepared template evidence
+ * @returns {object|null}
+ */
+function reviewRoundMatrixBlock(input) {
+  const rounds = input.reviewRounds;
+  if (!Array.isArray(rounds) || rounds.length === 0) return null;
+  const block = { type: 'review_round_matrix', rounds };
+  if (Array.isArray(input.reviewLinks) && input.reviewLinks.length > 0) {
+    block.review_links = input.reviewLinks;
+  }
+  return block;
+}
+
 function metricRowBlock(input) {
   if (
     !Array.isArray(input.metrics) ||
@@ -572,7 +613,7 @@ function composeCoreBlocks(input, layoutHint, profile) {
   if (metricRow && layoutHint !== 'compact') blocks.push(metricRow);
 
   if (layoutHint === 'detailed') {
-    const matrix = reviewBugMatrixBlock(input);
+    const matrix = reviewBugMatrixBlock(input) ?? reviewRoundMatrixBlock(input);
     if (matrix) blocks.push(matrix);
   }
 

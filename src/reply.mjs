@@ -13,6 +13,7 @@
  * 1.0 fallback path.
  */
 
+import { headerTemplateForIntent } from './im-capability.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -451,14 +452,14 @@ function deriveFallbackCardTitle(markdown, { env = process.env, envFile, package
  * @param {{title?: string, noHeader?: boolean, headerTemplate?: string, strict?: boolean, env?: Record<string, string|undefined>, envFile?: string}} [options]
  * @returns {{text: string, title: string|undefined, headerSource: 'explicit'|'promoted'|'fallback'|'none', warnings: object[]}}
  */
-function resolveCardHeader(markdown, { title, noHeader, headerTemplate, strict = false, env = process.env, envFile, packageRoot } = {}) {
+function resolveCardHeader(markdown, { title, noHeader, headerTemplate, intent, strict = false, env = process.env, envFile, packageRoot } = {}) {
   const warnings = [];
   if (noHeader === true && strict === true) {
     throw new UsageError('--strict cannot be combined with --no-header.');
   }
-  if (noHeader === true && (title !== undefined || headerTemplate !== undefined)) {
+  if (noHeader === true && (title !== undefined || headerTemplate !== undefined || intent !== undefined)) {
     throw new UsageError(
-      '--no-header cannot be combined with --title or --template.',
+      '--no-header cannot be combined with --title, --template, or --intent.',
     );
   }
 
@@ -571,8 +572,14 @@ Options:
                           leading #/##/### Markdown heading is auto-promoted)
   --template <color>      Card 2.0 header color (card format only; default blue;
                           may be used with an auto-promoted heading)
+  --intent <success|info|warning|error>
+                          Semantic Card 2.0 header intent mapped through the IM
+                          capability profile (success→green, info→blue,
+                          warning→orange, error→red). Wins over --template;
+                          card format only, rejected with --no-header. Does
+                          not set a title.
   --no-header             Card 2.0 without a header (card format only; rejects
-                          --title/--template)
+                          --title/--template/--intent)
   --strict                Fail closed with MISSING_CARD_TITLE when a card has no
                           --title and no leading heading (card format only;
                           rejects --format text / --no-header). Default (without
@@ -609,6 +616,7 @@ const VALUE_FLAGS = new Set([
   '--format',
   '--title',
   '--template',
+  '--intent',
   '--env-file',
   '--done-emoji',
   '--ack-message-id',
@@ -679,9 +687,13 @@ function validateHeaderTemplate(template) {
  * @param {{title?: unknown, headerTemplate?: unknown, header_template?: unknown}} options
  * @returns {{title: string|undefined, headerTemplate: string}}
  */
-function normalizeHeaderOptions(options) {
+function normalizeHeaderOptionsWithWarnings(options) {
   if (options === undefined || options === null) {
-    return { title: undefined, headerTemplate: DEFAULT_HEADER_TEMPLATE };
+    return {
+      title: undefined,
+      headerTemplate: DEFAULT_HEADER_TEMPLATE,
+      warnings: [],
+    };
   }
   if (typeof options !== 'object' || Array.isArray(options)) {
     throw new RangeError('buildCardContent options must be an object.');
@@ -697,14 +709,35 @@ function normalizeHeaderOptions(options) {
     options.headerTemplate !== undefined
       ? options.headerTemplate
       : options.header_template;
+  const warnings = [];
   let headerTemplate = DEFAULT_HEADER_TEMPLATE;
-  if (rawTemplate !== undefined) {
+  if (options.intent !== undefined) {
+    const mapped = headerTemplateForIntent(options.intent);
+    if (rawTemplate !== undefined) {
+      const validatedRaw = validateHeaderTemplate(rawTemplate);
+      if (validatedRaw !== mapped) {
+        warnings.push({
+          code: 'INTENT_OVERRIDES_HEADER_TEMPLATE',
+          field: 'header_template',
+          message: `Explicit header template "${validatedRaw}" was overridden by intent "${options.intent}" (mapped to "${mapped}").`,
+          suggestion:
+            'Pass only --intent for semantic header color, or align --template with the mapped color.',
+        });
+      }
+    }
+    headerTemplate = mapped;
+  } else if (rawTemplate !== undefined) {
     headerTemplate = validateHeaderTemplate(rawTemplate);
   }
   let title;
   if (options.title !== undefined) {
     title = validateReplyTitle(options.title);
   }
+  return { title, headerTemplate, warnings };
+}
+
+function normalizeHeaderOptions(options) {
+  const { title, headerTemplate } = normalizeHeaderOptionsWithWarnings(options);
   return { title, headerTemplate };
 }
 
@@ -767,6 +800,7 @@ export function parseReplyArgs(argv, parserOptions = {}) {
     format: 'text',
     title: undefined,
     template: undefined,
+    intent: undefined,
     noHeader: false,
     strict: false,
     envFile: undefined,
@@ -814,10 +848,22 @@ export function parseReplyArgs(argv, parserOptions = {}) {
       index += 1;
       value = args[index];
       if (value === undefined || BOOLEAN_FLAGS.has(value) || VALUE_FLAGS.has(value.split('=')[0])) {
+        if (flag === '--intent') {
+          throw new UsageError(
+            'INVALID_INTENT: --intent requires one of success, info, warning, error.',
+          );
+        }
         throw new UsageError(`Missing value for ${flag}.`);
       }
     }
-    if (value === '') throw new UsageError(`Empty value for ${flag}.`);
+    if (value === '') {
+      if (flag === '--intent') {
+        throw new UsageError(
+          'INVALID_INTENT: --intent requires one of success, info, warning, error.',
+        );
+      }
+      throw new UsageError(`Empty value for ${flag}.`);
+    }
 
     switch (flag) {
       case '--message-id':
@@ -841,6 +887,9 @@ export function parseReplyArgs(argv, parserOptions = {}) {
       case '--template':
         opts.template = value;
         break;
+      case '--intent':
+        opts.intent = value;
+        break;
       case '--env-file':
         opts.envFile = value;
         break;
@@ -858,6 +907,9 @@ export function parseReplyArgs(argv, parserOptions = {}) {
   if (opts.help) return opts;
 
   if (opts.ackMessageId) {
+    if (opts.intent !== undefined) {
+      throw new UsageError('--intent is only supported with --format card.');
+    }
     if (opts.messageId || opts.chatId || opts.text !== undefined || opts.textFile !== undefined || opts.dryRun) {
       throw new UsageError(
         '--ack-message-id cannot be combined with --message-id, --chat-id, --text, --text-file or --dry-run.',
@@ -902,6 +954,9 @@ export function parseReplyArgs(argv, parserOptions = {}) {
     if (opts.template !== undefined) {
       throw new UsageError('--template is only supported with --format card.');
     }
+    if (opts.intent !== undefined) {
+      throw new UsageError('--intent is only supported with --format card.');
+    }
     if (opts.noHeader) {
       throw new UsageError('--no-header is only supported with --format card.');
     }
@@ -919,6 +974,11 @@ export function parseReplyArgs(argv, parserOptions = {}) {
   }
   if (opts.noHeader && opts.template !== undefined) {
     throw new UsageError('--no-header cannot be combined with --template.');
+  }
+  if (opts.noHeader && opts.intent !== undefined) {
+    throw new UsageError(
+      '--no-header cannot be combined with --title, --template, or --intent.',
+    );
   }
 
   if (opts.title !== undefined) {
@@ -941,6 +1001,14 @@ export function parseReplyArgs(argv, parserOptions = {}) {
       throw new UsageError(
         error.message.replace(/^header_template\b/, '--template'),
       );
+    }
+  }
+
+  if (opts.intent !== undefined) {
+    try {
+      headerTemplateForIntent(opts.intent);
+    } catch (error) {
+      throw new UsageError(`INVALID_INTENT: ${error.message}`);
     }
   }
 
@@ -1476,7 +1544,22 @@ function segmentsToElements(segments) {
  * @returns {string} JSON string
  */
 export function buildCardContent(markdown, options) {
-  const { title, headerTemplate } = normalizeHeaderOptions(options);
+  return buildCardContentWithMeta(markdown, options).content;
+}
+
+/**
+ * Like `buildCardContent`, but returns `{ content, warnings }` where
+ * `content` is byte-identical to the string `buildCardContent` returns and
+ * `warnings` carries header-resolution diagnostics such as
+ * `INTENT_OVERRIDES_HEADER_TEMPLATE`.
+ *
+ * @param {string} markdown
+ * @param {{title?: string, headerTemplate?: string, header_template?: string, intent?: string, noHeader?: boolean, folded?: Array<{placeholder: string, content: string, chars: number}>}} [options]
+ * @returns {{content: string, warnings: object[]}}
+ */
+export function buildCardContentWithMeta(markdown, options) {
+  const { title, headerTemplate, warnings } =
+    normalizeHeaderOptionsWithWarnings(options);
   const noHeader = options === null || options === undefined ? false : options.noHeader === true;
   const folded = options && Array.isArray(options.folded) ? options.folded : [];
   const source = String(markdown ?? '');
@@ -1546,7 +1629,7 @@ export function buildCardContent(markdown, options) {
     };
   }
   card.body = { elements };
-  return JSON.stringify(card);
+  return { content: JSON.stringify(card), warnings };
 }
 
 export function buildReplyPayloads({
@@ -1554,6 +1637,7 @@ export function buildReplyPayloads({
   format = 'text',
   title,
   headerTemplate,
+  intent,
   noHeader = false,
   strict = false,
   env = process.env,
@@ -1564,13 +1648,18 @@ export function buildReplyPayloads({
   if (format !== 'text' && format !== 'card') {
     throw new ReplyError('Invalid reply format.');
   }
-  if (format === 'text' && (title !== undefined || headerTemplate !== undefined)) {
+  if (format === 'text' && (title !== undefined || headerTemplate !== undefined || intent !== undefined)) {
     throw new ReplyError(
-      'Reply --title and --template are only supported with --format card.',
+      'Reply --title, --template and --intent are only supported with --format card.',
     );
   }
   if (format === 'text' && noHeader) {
     throw new ReplyError('Reply --no-header is only supported with --format card.');
+  }
+  if (format === 'card' && noHeader && intent !== undefined) {
+    throw new UsageError(
+      '--no-header cannot be combined with --title, --template, or --intent.',
+    );
   }
   if (format === 'text' && strict) {
     // UsageError (not ReplyError): a strict/format misuse is an operator
@@ -1587,21 +1676,26 @@ export function buildReplyPayloads({
   let foldedEntries = [];
   if (format === 'card') {
     try {
-      resolvedHeader = normalizeHeaderOptions({ title, headerTemplate });
+      const headerNormalized = normalizeHeaderOptionsWithWarnings({ title, headerTemplate, intent });
+      resolvedHeader = { title: headerNormalized.title, headerTemplate: headerNormalized.headerTemplate };
+      const headerWarnings = headerNormalized.warnings;
       const resolved = resolveCardHeader(text, {
         title: resolvedHeader.title,
         noHeader,
         headerTemplate,
+        intent,
         strict,
         env,
         envFile,
         packageRoot,
       });
       effectiveText = resolved.text;
-      warnings = resolved.warnings;
+      // Deterministic order: title-fallback warning first, then conflict warning.
+      warnings = [...resolved.warnings, ...headerWarnings];
       if (resolved.title !== undefined) resolvedHeader = { ...resolvedHeader, title: resolved.title };
     } catch (error) {
-      throw error instanceof UsageError ? error : new ReplyError(error.message, { cause: error });
+      if (error instanceof UsageError || error?.code === 'INVALID_INTENT') throw error;
+      throw new ReplyError(error.message, { cause: error });
     }
     // UX-005 (Slice 1): normalize the effective card text BEFORE segment
     // parsing so backticked URLs, malformed tables, <br>/GFM markers and
@@ -1776,6 +1870,7 @@ export async function deliverReply({
   format = 'text',
   title,
   headerTemplate,
+  intent,
   noHeader = false,
   strict = false,
   env = process.env,
@@ -1803,6 +1898,10 @@ export async function deliverReply({
   auditLog = null,
   auditPath = null,
 }) {
+  if (intent !== undefined) {
+    // Validate intent before client/target validation or any side effect.
+    headerTemplateForIntent(intent);
+  }
   if (!client?.im?.message?.reply || !client?.im?.message?.create) {
     throw new ReplyError('Feishu SDK client is not available.');
   }
@@ -1898,6 +1997,7 @@ export async function deliverReply({
     format,
     title,
     headerTemplate,
+    intent,
     noHeader,
     strict,
     env,
@@ -2055,6 +2155,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         format: opts.format,
         title: opts.title,
         headerTemplate: opts.template,
+        intent: opts.intent,
         noHeader: opts.noHeader,
         strict: opts.strict,
         env: io.env ?? process.env,
@@ -2134,6 +2235,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       format: opts.format,
       title: opts.title,
       headerTemplate: opts.template,
+      intent: opts.intent,
       noHeader: opts.noHeader,
       strict: opts.strict,
       env: io.env ?? process.env,

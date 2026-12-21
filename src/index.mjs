@@ -107,6 +107,8 @@ export {
   BlocksValidationError,
   validateBlocks,
   renderBlocksToElements,
+  aggregateReviewRounds,
+  renderReviewRoundMatrix,
 } from './blocks.mjs';
 
 export {
@@ -180,6 +182,7 @@ export {
   getPrReviewSchema,
   getSchema,
   prReviewHeaderTemplate,
+  detectLowSignalSummary,
 } from './templates/pr-review.mjs';
 
 export {
@@ -287,6 +290,7 @@ export {
   deliverReply,
   chunkText,
   buildCardContent,
+  buildCardContentWithMeta,
   buildTextContent,
   parseMarkdownSegments,
   extractLeadingCardHeading,
@@ -306,6 +310,7 @@ export {
   resolveEnvFilePath,
   resolveConfigValues,
   resolveHitlStorePath,
+  defaultHitlStorePath,
   resolveDefaultChatId,
   isValidChatId,
   resolveReactionEmoji,
@@ -449,7 +454,10 @@ export {
   ImCapabilityProfile,
   createImCapabilityProfile,
   FEISHU_CARD_V2_PROFILE,
+  OFFICIAL_CARD_HEADER_COLORS,
+  INTENT_KINDS,
   tableCellExceedsProfile,
+  headerTemplateForIntent,
 } from './im-capability.mjs';
 
 export {

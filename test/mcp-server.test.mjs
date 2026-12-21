@@ -1542,6 +1542,7 @@ test('MCP send_decision_card SEND_DECISION_CARD_SCHEMA gains exactly layout_hint
     'dry_run',
     'feed_dedup',
     'input',
+    'intent',
     'layout_hint',
     'request',
     'store_path',

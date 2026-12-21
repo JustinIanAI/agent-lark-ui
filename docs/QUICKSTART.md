@@ -235,13 +235,18 @@ reports `"mode": "native_table"`.
 Card rendering defaults are shared by every emitter (CLI, MCP, bridge and
 templates): Card 2.0 config is `{ width_mode: "fill", update_multi: true }`
 (no `wide_screen_mode`); native tables default `row_height: "auto"` with
-`row_max_height: "120px"`, reserve explicit `%` column widths and distribute
-the remaining budget as weighted integer percentages, and switch to
-`kv_cards` when a cell exceeds 120 visual units, 4 lines, or contains a fenced
-code block (`tableCellExceedsProfile`, profile fields
-`native_table_max_cell_visual_width` 1..200 and
-`native_table_max_cell_lines` 1..1000; a newline alone stays native);
-`metric_row` uses weighted `bisect`/`trisect` columns; `img` elements include
+`row_max_height: "120px"`, switch to `kv_cards` when a cell exceeds 120 visual
+units, 4 lines, or contains a fenced code block (`tableCellExceedsProfile`,
+profile fields `native_table_max_cell_visual_width` 1..200 and
+`native_table_max_cell_lines` 1..1000; a newline alone stays native), and
+follow `UX-008` column widths: explicit width strings stay verbatim; auto
+columns use damped weights `min(max(1, maxVisualWidth), 48) ^ 0.65`, total-N
+column-count floor/cap bounds (`1: 100/100`, `2: 20/80`, `3: 16/58`,
+`4: 14/55`, `5: 12/52`, `N > 5: 1/100`), mixed explicit/auto budget closure
+(`B = max(A, 100 - min(99, E))`, equal-share fallback when tight or over-cap),
+bounded proportional water-filling, and largest-remainder integer rounding
+summing strictly to the auto budget; `metric_row` uses weighted
+`bisect`/`trisect` columns; `img` elements include
 `scale_type: "fit_horizontal"`. All eight built-in templates, external
 templates and raw block surfaces run the unified L4 pipeline with sanitized
 warnings and never-throw `L4_PIPELINE_FALLBACK` degradation. Omitted

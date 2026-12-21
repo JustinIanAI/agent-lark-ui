@@ -172,6 +172,9 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 32
+            },
+            "recommended": {
+              "type": "boolean"
             }
           }
         }
@@ -343,9 +346,129 @@
           }
         }
       },
+      "review_rounds": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 4,
+        "description": "Wave 3.5 structured review rounds, e.g. [{ \"round\": 1, \"verdict\": \"changes_requested\", \"p0\": 1, \"p1\": 2, \"p2\": 3, \"resolved\": { \"p0\": 0, \"p1\": 1, \"p2\": 0 }, \"url\": \"https://github.com/owner/repo/pull/1#discussion_r1\" }]. Auto-aggregates into a native five-column matrix plus sum-consistent summary prose. Cannot be combined with review_bug_matrix.",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "round",
+            "verdict",
+            "p0",
+            "p1",
+            "p2",
+            "resolved",
+            "url"
+          ],
+          "properties": {
+            "round": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 999
+            },
+            "verdict": {
+              "enum": [
+                "approved",
+                "changes_requested",
+                "commented",
+                "pending"
+              ]
+            },
+            "p0": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
+            },
+            "p1": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
+            },
+            "p2": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
+            },
+            "resolved": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "p0",
+                "p1",
+                "p2"
+              ],
+              "properties": {
+                "p0": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000000
+                },
+                "p1": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000000
+                },
+                "p2": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000000
+                }
+              }
+            },
+            "url": {
+              "type": "string",
+              "format": "uri",
+              "minLength": 1,
+              "maxLength": 2000
+            }
+          }
+        }
+      },
+      "plan_summary": {
+        "type": "string",
+        "maxLength": 4000,
+        "description": "Structured human-readable implementation plan rendered under \"### 实施计划\" in the evidence collapsible. Blank syntactically accepted and renders nothing; low-signal values emit LOW_SIGNAL_SUMMARY."
+      },
+      "change_highlights": {
+        "type": "array",
+        "maxItems": 20,
+        "description": "Per-module change highlights rendered under \"### 模块变更亮点\" in the evidence collapsible (files metadata is rendered but not scored for LOW_SIGNAL_SUMMARY).",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "module",
+            "summary"
+          ],
+          "properties": {
+            "module": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "summary": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            },
+            "files": {
+              "type": "array",
+              "maxItems": 20,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              }
+            }
+          }
+        }
+      },
       "review_links": {
         "type": "array",
-        "description": "UX-006 review-round links rendered as safe-protocol clickable links under the bug matrix.",
+        "description": "UX-006 review-round links rendered as safe-protocol clickable links under the bug matrix or review_round_matrix.",
         "items": {
           "type": "object",
           "additionalProperties": false,

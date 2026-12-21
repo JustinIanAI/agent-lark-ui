@@ -1236,10 +1236,11 @@ test('agent-lark-send main applies the env default live and never injects it int
   assert.equal(calls.length, 1);
   assert.equal(calls[0].payload.data.receive_id, 'oc_send_default_1');
 
+  const storePath2 = path.join(dir, 'send-default-store-2.json');
   const envFile = writeFile(
     dir,
     'send-default.env',
-    `LARK_APP_ID=cli_test\nLARK_APP_SECRET=secret_test\nLARK_CHAT_ID=oc_send_lark_default_1\nAGENT_HITL_STORE=${storePath}\n`,
+    `LARK_APP_ID=cli_test\nLARK_APP_SECRET=secret_test\nLARK_CHAT_ID=oc_send_lark_default_1\nAGENT_HITL_STORE=${storePath2}\n`,
   );
   const calls2 = [];
   const io2 = captureIo();
@@ -1723,6 +1724,7 @@ test('MCP send_decision_card live uses env/envFile default chat-id, explicit win
     'dry_run',
     'feed_dedup',
     'input',
+    'intent',
     'layout_hint',
     'request',
     'store_path',

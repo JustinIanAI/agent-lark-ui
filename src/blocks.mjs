@@ -15,7 +15,7 @@ import {
 } from './hitl-card.mjs';
 import { measureCardBudget } from './card-budget.mjs';
 import { validateDecisionRequest } from './hitl-protocol.mjs';
-import { renderTableElements, validateTableSpec } from './table-card.mjs';
+import { renderTableElements, resolveTableLayoutMode, validateTableSpec } from './table-card.mjs';
 import { normalizeMarkdownForCard, foldedEntriesToPanelElements } from './markdown-normalize.mjs';
 import { FEISHU_CARD_V2_PROFILE } from './im-capability.mjs';
 import { degradeCardBudget } from './card-budget.mjs';
@@ -32,6 +32,7 @@ export const BLOCK_TYPES = Object.freeze([
   'checklist',
   'diff_summary',
   'review_bug_matrix',
+  'review_round_matrix',
 ]);
 
 export const METRIC_ROW_MAX_ITEMS = 4;
@@ -53,6 +54,15 @@ export const REVIEW_BUG_MATRIX_MAX_CATEGORIES = 12;
 export const MATRIX_CATEGORY_MAX = 200;
 export const REVIEW_LINK_LABEL_MAX = 200;
 export const REVIEW_LINK_URL_MAX = 2000;
+export const REVIEW_ROUNDS_MAX = 4;
+export const REVIEW_ROUND_MAX = 999;
+export const REVIEW_ROUND_COUNT_MAX = 1_000_000;
+export const REVIEW_ROUND_VERDICTS = Object.freeze([
+  'approved',
+  'changes_requested',
+  'commented',
+  'pending',
+]);
 
 export const CALLOUT_TONES = Object.freeze([
   'info',
@@ -117,6 +127,7 @@ const BLOCK_FIELDS = Object.freeze({
     'details',
   ]),
   review_bug_matrix: Object.freeze(['type', 'categories', 'review_links']),
+  review_round_matrix: Object.freeze(['type', 'rounds', 'review_links']),
 });
 
 const CALLOUT_ICONS = Object.freeze({
@@ -212,6 +223,328 @@ function validateImageKey(errors, value, path) {
       ),
     );
   }
+}
+
+/**
+ * Strict shared validation for `review_rounds[]` records (REQ-W35-001).
+ * Returns true when the array is structurally valid and satisfies the
+ * cumulative resolved <= cumulative discovered prefix invariant.
+ */
+function validateReviewRoundRecords(value, path, errors) {
+  if (!Array.isArray(value)) {
+    errors.push(issue('INVALID_TYPE', path, 'must be an array of review round records'));
+    return false;
+  }
+  if (value.length < 1 || value.length > REVIEW_ROUNDS_MAX) {
+    errors.push(
+      issue(
+        'INVALID_LENGTH',
+        path,
+        `must contain between 1 and ${REVIEW_ROUNDS_MAX} review round records`,
+      ),
+    );
+    return false;
+  }
+  const before = errors.length;
+  const requiredKeys = ['round', 'verdict', 'p0', 'p1', 'p2', 'resolved', 'url'];
+  const seenRounds = new Set();
+  const structurallyValid = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const recordPath = `${path}[${index}]`;
+    if (!Object.prototype.hasOwnProperty.call(value, index)) {
+      errors.push(issue('INVALID_TYPE', recordPath, 'sparse array holes are not allowed'));
+      continue;
+    }
+    const record = value[index];
+    if (!isPlainObject(record)) {
+      errors.push(issue('INVALID_TYPE', recordPath, 'must be a plain object'));
+      continue;
+    }
+    for (const key of Object.keys(record)) {
+      if (!requiredKeys.includes(key)) {
+        errors.push(
+          issue('UNKNOWN_FIELD', `${recordPath}.${key}`, 'is not part of a review round record'),
+        );
+      }
+    }
+    let recordOk = true;
+    for (const key of requiredKeys) {
+      if (!Object.prototype.hasOwnProperty.call(record, key)) {
+        errors.push(issue('INVALID_LENGTH', `${recordPath}.${key}`, 'is required'));
+        recordOk = false;
+      }
+    }
+    let roundValue = null;
+    if (Object.prototype.hasOwnProperty.call(record, 'round')) {
+      if (typeof record.round !== 'number' || !Number.isInteger(record.round)) {
+        errors.push(issue('INVALID_TYPE', `${recordPath}.round`, 'must be an integer'));
+        recordOk = false;
+      } else if (record.round < 1 || record.round > REVIEW_ROUND_MAX) {
+        errors.push(
+          issue(
+            'INVALID_COUNT',
+            `${recordPath}.round`,
+            `must be between 1 and ${REVIEW_ROUND_MAX}`,
+          ),
+        );
+        recordOk = false;
+      } else if (seenRounds.has(record.round)) {
+        errors.push(
+          issue('DUPLICATE_ROUND', `${recordPath}.round`, `duplicate round ${record.round}`),
+        );
+        recordOk = false;
+      } else {
+        seenRounds.add(record.round);
+        roundValue = record.round;
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(record, 'verdict')) {
+      if (typeof record.verdict !== 'string') {
+        errors.push(issue('INVALID_TYPE', `${recordPath}.verdict`, 'must be a string'));
+        recordOk = false;
+      } else if (!REVIEW_ROUND_VERDICTS.includes(record.verdict)) {
+        errors.push(
+          issue(
+            'INVALID_VERDICT',
+            `${recordPath}.verdict`,
+            `must be one of ${REVIEW_ROUND_VERDICTS.join(', ')}`,
+          ),
+        );
+        recordOk = false;
+      }
+    }
+    for (const key of ['p0', 'p1', 'p2']) {
+      if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+      const count = record[key];
+      if (typeof count !== 'number' || !Number.isInteger(count)) {
+        errors.push(issue('INVALID_TYPE', `${recordPath}.${key}`, 'must be an integer'));
+        recordOk = false;
+      } else if (count < 0 || count > REVIEW_ROUND_COUNT_MAX) {
+        errors.push(
+          issue(
+            'INVALID_COUNT',
+            `${recordPath}.${key}`,
+            `must be between 0 and ${REVIEW_ROUND_COUNT_MAX}`,
+          ),
+        );
+        recordOk = false;
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(record, 'resolved')) {
+      const resolved = record.resolved;
+      if (!isPlainObject(resolved)) {
+        errors.push(
+          issue('INVALID_TYPE', `${recordPath}.resolved`, 'must be an object { p0, p1, p2 }'),
+        );
+        recordOk = false;
+      } else {
+        for (const key of Object.keys(resolved)) {
+          if (!['p0', 'p1', 'p2'].includes(key)) {
+            errors.push(
+              issue('UNKNOWN_FIELD', `${recordPath}.resolved.${key}`, 'is not part of resolved counts'),
+            );
+          }
+        }
+        for (const key of ['p0', 'p1', 'p2']) {
+          if (!Object.prototype.hasOwnProperty.call(resolved, key)) {
+            errors.push(issue('INVALID_LENGTH', `${recordPath}.resolved.${key}`, 'is required'));
+            recordOk = false;
+            continue;
+          }
+          const count = resolved[key];
+          if (typeof count !== 'number' || !Number.isInteger(count)) {
+            errors.push(
+              issue('INVALID_TYPE', `${recordPath}.resolved.${key}`, 'must be an integer'),
+            );
+            recordOk = false;
+          } else if (count < 0 || count > REVIEW_ROUND_COUNT_MAX) {
+            errors.push(
+              issue(
+                'INVALID_COUNT',
+                `${recordPath}.resolved.${key}`,
+                `must be between 0 and ${REVIEW_ROUND_COUNT_MAX}`,
+              ),
+            );
+            recordOk = false;
+          }
+        }
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(record, 'url')) {
+      if (typeof record.url !== 'string') {
+        errors.push(issue('INVALID_TYPE', `${recordPath}.url`, 'must be a string'));
+        recordOk = false;
+      } else if (!isHttpUrl(record.url)) {
+        errors.push(
+          issue('INVALID_URL', `${recordPath}.url`, 'must be an http(s) URL <= 2000 chars'),
+        );
+        recordOk = false;
+      }
+    }
+    if (recordOk && roundValue !== null) {
+      structurallyValid.push({ ...record, __path: recordPath });
+    }
+  }
+  if (errors.length !== before || structurallyValid.length !== value.length) return false;
+  const sorted = [...structurallyValid].sort((a, b) => a.round - b.round);
+  const discovered = { p0: 0, p1: 0, p2: 0 };
+  const resolved = { p0: 0, p1: 0, p2: 0 };
+  for (const record of sorted) {
+    for (const severity of ['p0', 'p1', 'p2']) {
+      discovered[severity] += record[severity];
+      resolved[severity] += record.resolved[severity];
+      if (resolved[severity] > discovered[severity]) {
+        errors.push(
+          issue(
+            'RESOLVED_EXCEEDS_DISCOVERED',
+            record.__path,
+            `cumulative resolved ${severity} exceeds cumulative discovered at round ${record.round}`,
+          ),
+        );
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function validateReviewLinksInto(errors, links, path) {
+  if (links === undefined) return;
+  if (!Array.isArray(links)) {
+    errors.push(issue('INVALID_TYPE', path, 'must be an array'));
+    return;
+  }
+  links.forEach((link, index) => {
+    const linkPath = `${path}[${index}]`;
+    if (!Object.prototype.hasOwnProperty.call(links, index)) {
+      errors.push(issue('INVALID_TYPE', linkPath, 'sparse array holes are not allowed'));
+      return;
+    }
+    if (!isPlainObject(link)) {
+      errors.push(issue('INVALID_TYPE', linkPath, 'must be a plain object'));
+      return;
+    }
+    for (const key of Object.keys(link)) {
+      if (!['label', 'url'].includes(key)) {
+        errors.push(issue('UNKNOWN_FIELD', `${linkPath}.${key}`, 'is not part of a review link'));
+      }
+    }
+    checkString(errors, link.label, `${linkPath}.label`, { max: REVIEW_LINK_LABEL_MAX });
+    checkString(errors, link.url, `${linkPath}.url`, { max: REVIEW_LINK_URL_MAX });
+  });
+}
+
+/**
+ * Deterministic `review_rounds[]` aggregator (REQ-W35-002). Sorts rounds
+ * ascending by `round`, computes per-round discovered/resolved rows, cumulative
+ * totals, and the terminal remaining row. Throws BlocksValidationError with
+ * code RESOLVED_EXCEEDS_DISCOVERED when any ascending prefix resolves more
+ * defects than cumulative discovered for a severity.
+ *
+ * @param {object[]} rounds validated review round records
+ * @returns {object} aggregation result with summaryText
+ */
+export function aggregateReviewRounds(rounds) {
+  const sorted = [...rounds].sort((a, b) => a.round - b.round);
+  const cumulativeD = { p0: 0, p1: 0, p2: 0 };
+  const cumulativeR = { p0: 0, p1: 0, p2: 0 };
+  const rows = [];
+  const normalizedRounds = [];
+  for (const record of sorted) {
+    const nextD = {
+      p0: cumulativeD.p0 + record.p0,
+      p1: cumulativeD.p1 + record.p1,
+      p2: cumulativeD.p2 + record.p2,
+    };
+    const nextR = {
+      p0: cumulativeR.p0 + record.resolved.p0,
+      p1: cumulativeR.p1 + record.resolved.p1,
+      p2: cumulativeR.p2 + record.resolved.p2,
+    };
+    for (const severity of ['p0', 'p1', 'p2']) {
+      if (nextR[severity] > nextD[severity]) {
+        const error = new BlocksValidationError([
+          issue(
+            'RESOLVED_EXCEEDS_DISCOVERED',
+            `$.rounds[round=${record.round}]`,
+            `cumulative resolved ${severity} exceeds cumulative discovered at round ${record.round}`,
+          ),
+        ]);
+        error.code = 'RESOLVED_EXCEEDS_DISCOVERED';
+        throw error;
+      }
+    }
+    const discoveredRow = {
+      category: `第 ${record.round} 轮发现`,
+      p0: record.p0,
+      p1: record.p1,
+      p2: record.p2,
+      total: record.p0 + record.p1 + record.p2,
+    };
+    const resolvedRow = {
+      category: `第 ${record.round} 轮已解决`,
+      p0: record.resolved.p0,
+      p1: record.resolved.p1,
+      p2: record.resolved.p2,
+      total: record.resolved.p0 + record.resolved.p1 + record.resolved.p2,
+    };
+    rows.push(discoveredRow, resolvedRow);
+    normalizedRounds.push({
+      round: record.round,
+      verdict: record.verdict,
+      url: record.url,
+      discovered: {
+        p0: record.p0,
+        p1: record.p1,
+        p2: record.p2,
+        total: discoveredRow.total,
+      },
+      resolved: {
+        p0: record.resolved.p0,
+        p1: record.resolved.p1,
+        p2: record.resolved.p2,
+        total: resolvedRow.total,
+      },
+    });
+    Object.assign(cumulativeD, nextD);
+    Object.assign(cumulativeR, nextR);
+  }
+  const remaining = {
+    p0: cumulativeD.p0 - cumulativeR.p0,
+    p1: cumulativeD.p1 - cumulativeR.p1,
+    p2: cumulativeD.p2 - cumulativeR.p2,
+  };
+  remaining.total = remaining.p0 + remaining.p1 + remaining.p2;
+  rows.push({
+    category: '最终剩余',
+    p0: remaining.p0,
+    p1: remaining.p1,
+    p2: remaining.p2,
+    total: remaining.total,
+  });
+  const cumulativeDiscovered = {
+    ...cumulativeD,
+    total: cumulativeD.p0 + cumulativeD.p1 + cumulativeD.p2,
+  };
+  const cumulativeResolved = {
+    ...cumulativeR,
+    total: cumulativeR.p0 + cumulativeR.p1 + cumulativeR.p2,
+  };
+  const roundCount = normalizedRounds.length;
+  const summaryText =
+    `**评审轮次汇总**：共 ${roundCount} 轮；` +
+    `累计发现 P0 ${cumulativeDiscovered.p0} / P1 ${cumulativeDiscovered.p1} / P2 ${cumulativeDiscovered.p2}（合计 ${cumulativeDiscovered.total}）；` +
+    `累计已解决 P0 ${cumulativeResolved.p0} / P1 ${cumulativeResolved.p1} / P2 ${cumulativeResolved.p2}（合计 ${cumulativeResolved.total}）；` +
+    `最终剩余 P0 ${remaining.p0} / P1 ${remaining.p1} / P2 ${remaining.p2}（合计 ${remaining.total}）。`;
+  return {
+    roundCount,
+    rounds: normalizedRounds,
+    cumulativeDiscovered,
+    cumulativeResolved,
+    remaining,
+    rows,
+    summaryText,
+  };
 }
 
 function validateBlock(errors, block, path, depth) {
@@ -602,6 +935,16 @@ function validateBlock(errors, block, path, depth) {
       break;
     }
 
+    case 'review_round_matrix': {
+      if (!Object.prototype.hasOwnProperty.call(block, 'rounds') || block.rounds === undefined) {
+        errors.push(issue('INVALID_LENGTH', `${path}.rounds`, 'is required'));
+        break;
+      }
+      validateReviewRoundRecords(block.rounds, `${path}.rounds`, errors);
+      validateReviewLinksInto(errors, block.review_links, `${path}.review_links`);
+      break;
+    }
+
     default:
       break;
   }
@@ -823,6 +1166,10 @@ function renderBlock(block, depth, options = {}) {
       return renderReviewBugMatrix(block, profile, warnings);
     }
 
+    case 'review_round_matrix': {
+      return renderReviewRoundMatrix(block, profile, warnings);
+    }
+
     default:
       // Unreachable after validation; fail closed anyway.
       throw new BlocksValidationError([
@@ -905,6 +1252,93 @@ function renderReviewBugMatrix(block, profile = FEISHU_CARD_V2_PROFILE, warnings
         content: `**评审链接**\n${links}`,
       });
     }
+  }
+  return elements;
+}
+
+/**
+ * Render the `review_round_matrix` safe semantic block (REQ-W35-003):
+ * summary markdown + a five-column Card 2.0 table delegated to the existing
+ * table renderer/layout resolver (never forcing `mode`) + review links.
+ *
+ * @param {object} block
+ * @param {object} [profile]
+ * @param {object[]|null} [warnings]
+ * @returns {object[]} Card 2.0 elements
+ */
+export function renderReviewRoundMatrix(
+  block,
+  profile = FEISHU_CARD_V2_PROFILE,
+  warnings = null,
+) {
+  const aggregation = aggregateReviewRounds(block.rounds ?? []);
+  const activeProfile =
+    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const elements = [{ tag: 'markdown', content: aggregation.summaryText }];
+  const tableSpec = {
+    columns: [
+      { name: 'category', display_name: '缺陷类别', data_type: 'text' },
+      { name: 'p0', display_name: 'P0', data_type: 'number' },
+      { name: 'p1', display_name: 'P1', data_type: 'number' },
+      { name: 'p2', display_name: 'P2', data_type: 'number' },
+      { name: 'total', display_name: '合计', data_type: 'number' },
+    ],
+    rows: aggregation.rows,
+    page_size: aggregation.rows.length,
+    row_height: 'low',
+  };
+  const resolvedMode = resolveTableLayoutMode(tableSpec, activeProfile);
+  if (resolvedMode !== 'native_table' && Array.isArray(warnings)) {
+    warnings.push({
+      code: 'REVIEW_MATRIX_CELL_WIDTH_EXCEEDED',
+      message:
+        'Review round matrix cells exceed the active capability profile limits; rendered with the resolved fallback layout.',
+      suggestion:
+        'Increase native_table_max_cell_visual_width or native_table_max_cell_lines in the capability profile to keep the native table.',
+    });
+  }
+  elements.push(
+    ...renderTableElements(tableSpec, {
+      profile: activeProfile,
+      warnings: warnings ?? undefined,
+    }),
+  );
+  const lines = [];
+  for (const round of aggregation.rounds) {
+    if (isHttpUrl(round.url)) {
+      lines.push(`- [R${round.round} · ${round.verdict}](${round.url})`);
+    } else {
+      if (Array.isArray(warnings)) {
+        warnings.push({
+          code: 'UNSAFE_REVIEW_LINK_REJECTED',
+          message: `Rejected unsafe review link URL "${String(round.url).slice(0, 64)}"`,
+          suggestion: 'Use an http:// or https:// URL in review_rounds[].url.',
+        });
+      }
+      lines.push(`- ${escapeRejectedLabel(`R${round.round} · ${round.verdict}`)}`);
+    }
+  }
+  if (Array.isArray(block.review_links)) {
+    for (const link of block.review_links) {
+      if (isHttpUrl(link.url)) {
+        lines.push(`- [${link.label}](${link.url})`);
+      } else {
+        if (Array.isArray(warnings)) {
+          warnings.push({
+            code: 'UNSAFE_REVIEW_LINK_REJECTED',
+            message: `Rejected unsafe review link URL "${String(link.url).slice(0, 64)}"`,
+            suggestion: 'Use an http:// or https:// URL in review_links.',
+          });
+        }
+        lines.push(`- ${escapeRejectedLabel(link.label)}`);
+      }
+    }
+  }
+  if (lines.length > 0) {
+    elements.push({
+      tag: 'markdown',
+      content: `**评审链接**\n${lines.join('\n')}`,
+    });
   }
   return elements;
 }
@@ -1258,6 +1692,7 @@ export const BLOCKS_SCHEMA = deepFreeze({
         { $ref: '#/$defs/checklist' },
         { $ref: '#/$defs/diff_summary' },
         { $ref: '#/$defs/review_bug_matrix' },
+        { $ref: '#/$defs/review_round_matrix' },
       ],
     },
     summary: {
@@ -1423,6 +1858,54 @@ export const BLOCKS_SCHEMA = deepFreeze({
               p0: { type: 'integer', minimum: 0 },
               p1: { type: 'integer', minimum: 0 },
               p2: { type: 'integer', minimum: 0 },
+            },
+          },
+        },
+        review_links: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['label', 'url'],
+            properties: {
+              label: stringSchema(REVIEW_LINK_LABEL_MAX),
+              url: stringSchema(REVIEW_LINK_URL_MAX),
+            },
+          },
+        },
+      },
+    },
+    review_round_matrix: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'rounds'],
+      properties: {
+        type: { const: 'review_round_matrix' },
+        rounds: {
+          type: 'array',
+          minItems: 1,
+          maxItems: REVIEW_ROUNDS_MAX,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['round', 'verdict', 'p0', 'p1', 'p2', 'resolved', 'url'],
+            properties: {
+              round: { type: 'integer', minimum: 1, maximum: REVIEW_ROUND_MAX },
+              verdict: { enum: [...REVIEW_ROUND_VERDICTS] },
+              p0: { type: 'integer', minimum: 0, maximum: REVIEW_ROUND_COUNT_MAX },
+              p1: { type: 'integer', minimum: 0, maximum: REVIEW_ROUND_COUNT_MAX },
+              p2: { type: 'integer', minimum: 0, maximum: REVIEW_ROUND_COUNT_MAX },
+              resolved: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['p0', 'p1', 'p2'],
+                properties: {
+                  p0: { type: 'integer', minimum: 0, maximum: REVIEW_ROUND_COUNT_MAX },
+                  p1: { type: 'integer', minimum: 0, maximum: REVIEW_ROUND_COUNT_MAX },
+                  p2: { type: 'integer', minimum: 0, maximum: REVIEW_ROUND_COUNT_MAX },
+                },
+              },
+              url: { type: 'string', format: 'uri', minLength: 1, maxLength: REVIEW_LINK_URL_MAX },
             },
           },
         },

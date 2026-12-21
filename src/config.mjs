@@ -228,6 +228,14 @@ export function resolveFeishuDomain({
   return parseFeishuDomain(values.FEISHU_DOMAIN);
 }
 
+/**
+ * Canonical default HITL store path (`<packageRoot>/.runtime/hitl-requests.json`).
+ * Exported so other modules derive their defaults from the single resolver.
+ */
+export function defaultHitlStorePath(packageRoot = PACKAGE_ROOT) {
+  return path.resolve(path.join(packageRoot, '.runtime', 'hitl-requests.json'));
+}
+
 function selectHitlStorePath({ explicitPath, values, packageRoot, cwd }) {
   const baseCwd = cwd ?? process.cwd();
   if (typeof explicitPath === 'string' && explicitPath.trim() !== '') {
@@ -237,7 +245,7 @@ function selectHitlStorePath({ explicitPath, values, packageRoot, cwd }) {
     String(values?.AGENT_HITL_STORE ?? '').trim() ||
     String(values?.FEISHU_HITL_STORE ?? '').trim();
   if (fromEnv !== '') return path.resolve(baseCwd, fromEnv);
-  return path.resolve(path.join(packageRoot, '.runtime', 'hitl-requests.json'));
+  return defaultHitlStorePath(packageRoot);
 }
 
 /**

@@ -45,6 +45,7 @@ const PROFILE_FIELDS = Object.freeze([
   'form_supported',
   'markdown_cell_links_supported',
   'allowed_block_types',
+  'intent_header_templates',
 ]);
 
 const NUMERIC_LIMITS = Object.freeze({
@@ -68,6 +69,35 @@ const CAPABILITY_FLAGS = Object.freeze([
 ]);
 
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+
+export const OFFICIAL_CARD_HEADER_COLORS = Object.freeze([
+  'blue',
+  'wathet',
+  'turquoise',
+  'green',
+  'yellow',
+  'orange',
+  'red',
+  'carmine',
+  'violet',
+  'purple',
+  'indigo',
+  'grey',
+]);
+
+export const INTENT_KINDS = Object.freeze([
+  'success',
+  'info',
+  'warning',
+  'error',
+]);
+
+export const DEFAULT_INTENT_HEADER_TEMPLATES = Object.freeze({
+  success: 'green',
+  info: 'blue',
+  warning: 'orange',
+  error: 'red',
+});
 
 function isPlainObject(value) {
   return (
@@ -165,6 +195,52 @@ function validateProfile(input) {
     requireFlag(errors, input[flag], `$.${flag}`);
   }
 
+
+  if (input.intent_header_templates !== undefined) {
+    if (!isPlainObject(input.intent_header_templates)) {
+      errors.push({
+        code: 'INVALID_TYPE',
+        path: '$.intent_header_templates',
+        message: 'must be a plain object',
+      });
+    } else {
+      const templates = input.intent_header_templates;
+      for (const key of Object.keys(templates)) {
+        if (!INTENT_KINDS.includes(key)) {
+          errors.push({
+            code: 'UNKNOWN_FIELD',
+            path: `$.intent_header_templates.${key}`,
+            message: 'is not a supported intent kind',
+          });
+        }
+      }
+      for (const kind of INTENT_KINDS) {
+        if (!Object.prototype.hasOwnProperty.call(templates, kind)) {
+          errors.push({
+            code: 'INVALID_TYPE',
+            path: `$.intent_header_templates.${kind}`,
+            message: 'is required',
+          });
+          continue;
+        }
+        const value = templates[kind];
+        if (typeof value !== 'string') {
+          errors.push({
+            code: 'INVALID_TYPE',
+            path: `$.intent_header_templates.${kind}`,
+            message: 'must be a string',
+          });
+        } else if (!OFFICIAL_CARD_HEADER_COLORS.includes(value)) {
+          errors.push({
+            code: 'INVALID_CONTENT',
+            path: `$.intent_header_templates.${kind}`,
+            message: `must be one of ${OFFICIAL_CARD_HEADER_COLORS.join(', ')}`,
+          });
+        }
+      }
+    }
+  }
+
   if (
     !Array.isArray(input.allowed_block_types) ||
     input.allowed_block_types.length === 0
@@ -209,7 +285,11 @@ function deepFreeze(value, seen = new WeakSet()) {
  */
 export function createImCapabilityProfile(input) {
   validateProfile(input);
-  return deepFreeze(structuredClone(input));
+  const normalized = structuredClone(input);
+  if (normalized.intent_header_templates === undefined) {
+    normalized.intent_header_templates = { ...DEFAULT_INTENT_HEADER_TEMPLATES };
+  }
+  return deepFreeze(normalized);
 }
 
 export const FEISHU_CARD_V2_PROFILE = Object.freeze(
@@ -269,9 +349,62 @@ export const FEISHU_CARD_V2_PROFILE = Object.freeze(
       'checklist',
       'diff_summary',
       'review_bug_matrix',
+      'review_round_matrix',
     ],
+    intent_header_templates: {
+      success: 'green',
+      info: 'blue',
+      warning: 'orange',
+      error: 'red',
+    },
   }),
 );
+
+/**
+ * Resolve the semantic header color for an intent through the active
+ * capability profile (`intent_header_templates`). Defaults to the frozen
+ * FEISHU_CARD_V2_PROFILE mapping when a profile omits the field.
+ *
+ * @param {unknown} intent
+ * @param {object} [profile]
+ * @returns {string} official Card 2.0 header color
+ * @throws {RangeError} INVALID_INTENT for non-string or unknown intent
+ */
+export function headerTemplateForIntent(
+  intent,
+  profile = FEISHU_CARD_V2_PROFILE,
+) {
+  if (typeof intent !== 'string' || !INTENT_KINDS.includes(intent)) {
+    const error = new RangeError(
+      'intent must be one of success, info, warning, error.',
+    );
+    error.code = 'INVALID_INTENT';
+    throw error;
+  }
+  const activeProfile =
+    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const templates = activeProfile.intent_header_templates;
+  let mapped;
+  if (templates === undefined) {
+    mapped = DEFAULT_INTENT_HEADER_TEMPLATES[intent];
+  } else if (!isPlainObject(templates)) {
+    throw new ImCapabilityProfile({
+      code: 'INVALID_TYPE',
+      path: '$.intent_header_templates',
+      message: 'must be a plain object',
+    });
+  } else {
+    mapped = templates[intent];
+  }
+  if (!OFFICIAL_CARD_HEADER_COLORS.includes(mapped)) {
+    throw new ImCapabilityProfile({
+      code: 'INVALID_CONTENT',
+      path: `$.intent_header_templates.${intent}`,
+      message: `must be one of ${OFFICIAL_CARD_HEADER_COLORS.join(', ')}`,
+    });
+  }
+  return mapped;
+}
 
 /**
  * Shared table-cell threshold predicate (UX-007 / REQ-W3-013): both

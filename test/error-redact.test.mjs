@@ -461,3 +461,81 @@ test('AC-01: unquoted Authorization values stop at diagnostics, JSON siblings an
   assert.equal(nullJson.message.includes('null'), false);
   assert.deepEqual(sanitizeError(new Error(nullJson.message)), nullJson);
 });
+
+test('AC-01: AWS4-HMAC-SHA256 SignedHeaders first-param and long semicolon lists redact through Signature', () => {
+  const longSignedHeaders = [
+    'accept',
+    'accept-encoding',
+    'content-length',
+    'content-type',
+    'host',
+    'x-amz-content-sha256',
+    'x-amz-date',
+  ].join(';');
+  const cases = [
+    `Authorization: AWS4-HMAC-SHA256 Credential=AKIA/20261221/us-east-1/s3/aws4_request, SignedHeaders=${longSignedHeaders}, Signature=deadbeef1234`,
+    'Authorization: AWS4-HMAC-SHA256 SignedHeaders=host;x-amz-date, Signature=deadbeef1234',
+  ];
+  for (const text of cases) {
+    const once = sanitizeError(new Error(text));
+    assert.equal(once.message, 'Authorization: [REDACTED]', text);
+    for (const token of [
+      'AWS4-HMAC-SHA256',
+      'Credential',
+      'AKIA/20261221',
+      'SignedHeaders',
+      'accept',
+      'x-amz-content-sha256',
+      'host',
+      'x-amz-date',
+      'Signature',
+      'deadbeef1234',
+    ]) {
+      assert.equal(once.message.includes(token), false, `${token}: ${once.message}`);
+    }
+    assert.deepEqual(sanitizeError(new Error(once.message)), once);
+  }
+
+  const manyHeaders = Array.from(
+    { length: 4000 },
+    (_, index) => `x-signed-header-${index}`,
+  ).join(';');
+  const performanceInput = `Authorization: AWS4-HMAC-SHA256 SignedHeaders=${manyHeaders}, Signature=deadbeef5678`;
+  const started = Date.now();
+  const timed = sanitizeError(new Error(performanceInput));
+  const elapsed = Date.now() - started;
+  assert.equal(timed.message, 'Authorization: [REDACTED]');
+  assert.equal(timed.message.includes('deadbeef5678'), false);
+  assert.equal(timed.message.includes('x-signed-header'), false);
+  assert.ok(elapsed < 2000, `redaction took ${elapsed}ms`);
+  assert.deepEqual(sanitizeError(new Error(timed.message)), timed);
+});
+
+test('AC-01: quoted credentials immediately after a scheme are fully redacted without breaking N2 boundaries', () => {
+  const cases = [
+    ['Authorization: Bearer "secret-token"', 'Authorization: [REDACTED]', ['Bearer', 'secret-token']],
+    ['Authorization: Basic "dXNlcjpwYXNz"', 'Authorization: [REDACTED]', ['Basic', 'dXNlcjpwYXNz']],
+    ['Authorization: CustomScheme "secret-token"', 'Authorization: [REDACTED]', ['CustomScheme', 'secret-token']],
+    ["Authorization: Bearer 'secret-token'", 'Authorization: [REDACTED]', ['Bearer', 'secret-token']],
+    ["Authorization: Basic 'dXNlcjpwYXNz'", 'Authorization: [REDACTED]', ['Basic', 'dXNlcjpwYXNz']],
+    ["Authorization: CustomScheme 'secret-token'", 'Authorization: [REDACTED]', ['CustomScheme', 'secret-token']],
+  ];
+  for (const [text, expected, forbidden] of cases) {
+    const once = sanitizeError(new Error(text));
+    assert.equal(once.message, expected, text);
+    for (const token of forbidden) {
+      assert.equal(once.message.includes(token), false, `${text}: ${token}`);
+    }
+    assert.deepEqual(sanitizeError(new Error(once.message)), once, `${text}: idempotent`);
+  }
+
+  // Quoted credential followed by unrelated diagnostics keeps the suffix.
+  const withSuffix = sanitizeError(
+    new Error('Authorization: Bearer "secret-token"; request_id=req_123; status=401'),
+  );
+  assert.equal(
+    withSuffix.message,
+    'Authorization: [REDACTED]; request_id=req_123; status=401',
+  );
+  assert.deepEqual(sanitizeError(new Error(withSuffix.message)), withSuffix);
+});

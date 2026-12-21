@@ -98,20 +98,6 @@ function scanQuotedAuthorizationValue(text, start, quote) {
   return cursor;
 }
 
-function currentAuthParamName(text, valueStart, index) {
-  // Bounded lookback keeps malformed inputs linear even with many semicolons.
-  const floor = Math.max(valueStart, index - 64);
-  let cursor = index - 1;
-  while (cursor >= floor && text[cursor] !== ',' && text[cursor] !== '\r' && text[cursor] !== '\n') {
-    cursor -= 1;
-  }
-  if (cursor < floor && floor > valueStart) return '';
-  const segment = text.slice(cursor + 1, index).trim();
-  const equalIndex = segment.indexOf('=');
-  if (equalIndex <= 0) return '';
-  return segment.slice(0, equalIndex).trim();
-}
-
 function findUnquotedAuthorizationEnd(text, valueStart) {
   const length = text.length;
   let tokenEnd = valueStart;
@@ -131,14 +117,41 @@ function findUnquotedAuthorizationEnd(text, valueStart) {
   }
   const scheme = text.slice(valueStart, tokenEnd);
   const afterScheme = skipAuthSpaces(text, tokenEnd);
+  const hasSchemeSeparator = afterScheme > tokenEnd;
   const authParams =
     AUTH_SCHEME_RE.test(scheme) ||
-    (afterScheme > tokenEnd && looksLikeAuthParam(text, afterScheme));
+    (hasSchemeSeparator && looksLikeAuthParam(text, afterScheme));
+  const paramStart = hasSchemeSeparator ? afterScheme : valueStart;
   let cursor = valueStart;
   let previousSignificant = '';
+  // Incremental auth-param-name tracking (O(n), no lookback): reset after
+  // each auth-param comma; capture the name ending at `=`; stop accumulating
+  // once the value begins so a long SignedHeaders semicolon list stays intact.
+  let collectingParamName = authParams;
+  let paramNameBuffer = '';
+  let currentAuthParamName = '';
   while (cursor < length) {
     const ch = text[cursor];
     if (ch === '\r' || ch === '\n') return cursor;
+    if (
+      authParams &&
+      collectingParamName &&
+      cursor >= paramStart
+    ) {
+      if (AUTH_PARAM_NAME_CHAR_RE.test(ch)) {
+        paramNameBuffer += ch;
+      } else if (ch === ' ' || ch === '\t') {
+        // BWS between auth-param name and `=`.
+      } else if (ch === '=') {
+        if (paramNameBuffer.length > 0) {
+          currentAuthParamName = paramNameBuffer;
+          collectingParamName = false;
+        }
+        paramNameBuffer = '';
+      } else {
+        paramNameBuffer = '';
+      }
+    }
     if (ch === '\\') {
       if (cursor + 1 >= length || text[cursor + 1] === '\r' || text[cursor + 1] === '\n') {
         cursor += 1;
@@ -149,7 +162,11 @@ function findUnquotedAuthorizationEnd(text, valueStart) {
       continue;
     }
     if (ch === '"' || ch === "'") {
-      if (authParams && (previousSignificant === '=' || previousSignificant === ',')) {
+      const atInitialCredentialStart = hasSchemeSeparator && cursor === afterScheme;
+      if (
+        atInitialCredentialStart ||
+        (authParams && (previousSignificant === '=' || previousSignificant === ','))
+      ) {
         cursor = scanQuotedAuthorizationValue(text, cursor, ch);
         previousSignificant = ch;
         continue;
@@ -158,10 +175,9 @@ function findUnquotedAuthorizationEnd(text, valueStart) {
     }
     if (ch === ';') {
       const next = text[cursor + 1];
-      const paramName = currentAuthParamName(text, valueStart, cursor);
       const signedHeadersContinuation =
         authParams &&
-        paramName.toLowerCase() === 'signedheaders' &&
+        currentAuthParamName.toLowerCase() === 'signedheaders' &&
         typeof next === 'string' &&
         next !== ' ' &&
         next !== '\t' &&
@@ -183,6 +199,9 @@ function findUnquotedAuthorizationEnd(text, valueStart) {
       if (authParams && looksLikeAuthParam(text, next)) {
         cursor += 1;
         previousSignificant = ',';
+        collectingParamName = true;
+        paramNameBuffer = '';
+        currentAuthParamName = '';
         continue;
       }
       return cursor;

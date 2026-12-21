@@ -1149,6 +1149,35 @@ function isSafeHttpUrl(value) {
  * nested labels (`[foo [bar]]`), image-wrapped links and escaped brackets or
  * parentheses cannot hide a non-http(s) destination.
  */
+/**
+ * Escape a rejected/unsupported link label, then sanitize any link or image
+ * syntax newly exposed by `escapeMarkdownText` stripping code-span backticks
+ * (e.g. `` [see `[x](javascript:bad)` more](javascript:outer) ``). Iterates to
+ * a fixed point so layered code spans cannot leave active unsafe markdown.
+ */
+function escapeRejectedLinkLabel(
+  label,
+  column,
+  rowIndex,
+  warnings,
+  linksSupported,
+) {
+  let value = String(label ?? '');
+  for (let pass = 0; pass < 8; pass += 1) {
+    const escaped = escapeMarkdownText(value);
+    const next = sanitizeMarkdownLinks(
+      escaped,
+      column,
+      rowIndex,
+      warnings,
+      linksSupported,
+    );
+    if (next === value) return next;
+    value = next;
+  }
+  return value;
+}
+
 function sanitizeMarkdownLinks(text, column, rowIndex, warnings, linksSupported) {
   if (!text.includes('[')) return text;
   const labelIndex = buildMarkdownLabelIndex(text);
@@ -1189,7 +1218,13 @@ function sanitizeMarkdownLinks(text, column, rowIndex, warnings, linksSupported)
       linksSupported,
     );
     if (!linksSupported) {
-      result += escapeMarkdownText(sanitizedLabel);
+      result += escapeRejectedLinkLabel(
+        sanitizedLabel,
+        column,
+        rowIndex,
+        warnings,
+        linksSupported,
+      );
     } else if (!isSafeHttpUrl(match.destination)) {
       if (Array.isArray(warnings)) {
         warnings.push({
@@ -1200,7 +1235,13 @@ function sanitizeMarkdownLinks(text, column, rowIndex, warnings, linksSupported)
         });
       }
       // Escape the label so raw markdown/HTML never reaches the rendered cell.
-      result += escapeMarkdownText(sanitizedLabel);
+      result += escapeRejectedLinkLabel(
+        sanitizedLabel,
+        column,
+        rowIndex,
+        warnings,
+        linksSupported,
+      );
     } else {
       const labelSegment =
         sanitizedLabel === match.label

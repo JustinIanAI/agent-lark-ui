@@ -534,3 +534,63 @@ test('UX-009 Round3 P2: unmatched opening brackets scan in linear time', () => {
     );
   }
 });
+
+// ── Codex Round 4 P1 regressions: code spans inside rejected labels ──
+
+test('UX-009 Round4 P1: rejected outer link with code span label cannot expose inner unsafe link', () => {
+  const warnings = [];
+  const elements = render(
+    ['[see `[x](javascript:bad)` more](javascript:outer)'],
+    { profile: FEISHU_CARD_V2_PROFILE, warnings },
+  );
+  const cell = elements.find((el) => el.tag === 'table').rows[0].link;
+  assert.equal(cell, 'see x more');
+  assert.equal(cell.includes('javascript:'), false);
+  assert.equal(cell.includes('[x]('), false, 'no active inner link remains');
+  assert.ok(warnings.length >= 1);
+  assert.ok(warnings.every((entry) => entry.code === 'UNSAFE_CELL_LINK_REJECTED'));
+});
+
+test('UX-009 Round4 P1: minimal rejected label that only contains a code span link cannot expose it', () => {
+  const warnings = [];
+  const elements = render(['[`[x](javascript:bad)`](javascript:outer)'], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+  });
+  const cell = elements.find((el) => el.tag === 'table').rows[0].link;
+  assert.equal(cell, 'x');
+  assert.equal(cell.includes('javascript:'), false);
+  assert.equal(cell.includes('[x]('), false);
+  assert.ok(warnings.some((entry) => entry.code === 'UNSAFE_CELL_LINK_REJECTED'));
+});
+
+test('UX-009 Round4 P1: links unsupported profile does not expose code-span link after stripping backticks', () => {
+  const profile = createImCapabilityProfile({
+    ...FEISHU_CARD_V2_PROFILE,
+    profile_id: 'no-links',
+    markdown_cell_links_supported: false,
+  });
+  const warnings = [];
+  const elements = render(
+    ['[see `[x](javascript:bad)`](https://ok) more'],
+    { profile, warnings },
+  );
+  const cell = elements.find((el) => el.tag === 'table').rows[0].link;
+  assert.equal(cell, 'see x more');
+  assert.equal(cell.includes('javascript:'), false);
+  assert.equal(cell.includes('[x]('), false);
+  assert.deepEqual(warnings, []);
+});
+
+test('UX-009 Round4 P1: rejected outer link with image-in-code-span cannot expose unsafe image syntax', () => {
+  const warnings = [];
+  const elements = render(
+    ['[a `![i](javascript:bad)` b](javascript:outer)'],
+    { profile: FEISHU_CARD_V2_PROFILE, warnings },
+  );
+  const cell = elements.find((el) => el.tag === 'table').rows[0].link;
+  assert.equal(cell, 'a !i b');
+  assert.equal(cell.includes('javascript:'), false);
+  assert.equal(cell.includes('![i]('), false, 'no active unsafe image syntax remains');
+  assert.ok(warnings.some((entry) => entry.code === 'UNSAFE_CELL_LINK_REJECTED'));
+});

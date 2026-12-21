@@ -13,6 +13,8 @@ import {
   MAX_BLOCKS,
   validateBlocks,
 } from '../blocks.mjs';
+import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
+import { sanitizeL4Warnings } from '../l4-pipeline.mjs';
 import {
   HITL_PROTOCOL,
   validateDecisionRequest,
@@ -1046,9 +1048,20 @@ export function compileReleaseApprovalInput(input, context = {}) {
     if (blocks.length > MAX_BLOCKS) {
       return compileError(RELEASE_APPROVAL_TEMPLATE, secrets, `compiled card exceeds the maximum of ${MAX_BLOCKS} blocks`, 'MAX_BLOCKS_EXCEEDED', '$', { redactTemplate: true });
     }
+    const guardWarnings = [];
+    const activeProfile =
+      context.capabilityProfile === undefined
+        ? context.profile === undefined
+          ? FEISHU_CARD_V2_PROFILE
+          : context.profile
+        : context.capabilityProfile;
     let card;
     try {
-      card = buildCard(prepared.request, blocks, { titlePrefix: 'Release Approval' });
+      card = buildCard(prepared.request, blocks, {
+        titlePrefix: 'Release Approval',
+        profile: activeProfile,
+        warnings: guardWarnings,
+      });
     } catch (error) {
       return compileError(RELEASE_APPROVAL_TEMPLATE, secrets, error instanceof Error ? error.message : 'card rendering failed', error?.code ?? 'COMPILE_ERROR', '$', { redactTemplate: true });
     }
@@ -1061,6 +1074,9 @@ export function compileReleaseApprovalInput(input, context = {}) {
       elements: card.body.elements,
       card,
     };
+    if (guardWarnings.length > 0) {
+      result.warnings = sanitizeL4Warnings(guardWarnings);
+    }
     const sanitized = sanitizeTemplatePayload(result, secrets);
     const blockCheck = validateBlocks(sanitized.blocks);
     if (!blockCheck.ok) {

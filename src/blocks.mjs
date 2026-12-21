@@ -734,7 +734,8 @@ function renderBlock(block, depth, options = {}) {
         const text = { tag: 'markdown', content: `**${item.value}**${delta}` };
         return {
           tag: 'column',
-          width: 'auto',
+          width: 'weighted',
+          weight: 1,
           vertical_align: 'center',
           elements: [
             {
@@ -750,7 +751,7 @@ function renderBlock(block, depth, options = {}) {
       return [
         {
           tag: 'column_set',
-          flex_mode: 'flow',
+          flex_mode: block.items.length === 2 ? 'bisect' : 'trisect',
           horizontal_align: 'left',
           horizontal_spacing: '8px',
           columns,
@@ -1131,7 +1132,7 @@ export function renderBlocksToElementsGuarded(blocks, options = {}) {
   // envelope so a caller-added header never silently overflows the budget.
   const card = {
     schema: '2.0',
-    config: isPlainObject(config) ? structuredClone(config) : { wide_screen_mode: true },
+    config: isPlainObject(config) ? structuredClone(config) : { width_mode: 'fill', update_multi: true },
     header: isPlainObject(header) ? structuredClone(header) : defaultHeaderEnvelope(),
     body: { elements },
   };
@@ -1473,8 +1474,13 @@ export const BLOCKS_SCHEMA = deepFreeze({
         },
         page_size: { type: 'integer', minimum: 1, maximum: 10, default: 5 },
         row_height: {
-          enum: ['low', 'medium', 'high'],
-          default: 'low',
+          enum: ['low', 'medium', 'high', 'auto'],
+          default: 'auto',
+        },
+        row_max_height: {
+          type: 'string',
+          pattern: '^[1-9]\\d{0,2}px$',
+          default: '120px',
         },
         mode: {
           enum: ['auto', 'native_table', 'kv_cards', 'wide_fallback'],

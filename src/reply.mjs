@@ -32,7 +32,7 @@ import { createLogger } from './logger.mjs';
 import { completeMessageReaction } from './reactions.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 import { renderTableElements } from './table-card.mjs';
-import { foldedEntriesToPanelElements, normalizeMarkdownForCard } from './markdown-normalize.mjs';
+import { REPLY_FOLD_MIN_BYTES, foldedEntriesToPanelElements, normalizeMarkdownForCard } from './markdown-normalize.mjs';
 
 // R2 P1-1: placeholders are rewritten to a unique indexed form per chunk so
 // two equal-length oversized blocks never collide across chunk boundaries.
@@ -44,6 +44,8 @@ const FOLDED_PLACEHOLDER_GLOBAL_RE = /<!-- folded: (\d+) chars -->/g;
  * the limit with room for JSON escaping and card markup.
  */
 export const MAX_MESSAGE_CHARS = 8000;
+export const CARD_PAYLOAD_BYTE_LIMIT = 28672;
+export { REPLY_FOLD_MIN_BYTES };
 
 export const MAX_REPLY_TITLE_LENGTH = 200;
 
@@ -994,6 +996,236 @@ export function chunkText(text, maxChars = MAX_MESSAGE_CHARS) {
   return chunks;
 }
 
+
+function formatCardChunkTitle(baseTitle, index, total) {
+  if (baseTitle === undefined) return undefined;
+  if (total <= 1) return baseTitle;
+  const suffix = ` (${index + 1}/${total})`;
+  const maxBase = MAX_REPLY_TITLE_LENGTH - suffix.length;
+  return `${truncateTitleUtf16Safe(baseTitle, maxBase)}${suffix}`;
+}
+
+function budgetMeasureTitle(baseTitle) {
+  if (baseTitle === undefined) return undefined;
+  const reserve = ' (9999/9999)';
+  const maxBase = MAX_REPLY_TITLE_LENGTH - reserve.length;
+  return `${truncateTitleUtf16Safe(baseTitle, maxBase)}${reserve}`;
+}
+
+function splitCardUnits(text, placeholderSet) {
+  const lines = String(text).split('\n');
+  const units = [];
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    if (placeholderSet.has(line)) {
+      units.push({ text: line, kind: 'placeholder' });
+      index += 1;
+      continue;
+    }
+    const opened = matchOpeningFence(line);
+    if (opened) {
+      let cursor = index + 1;
+      while (cursor < lines.length && !isClosingFence(lines[cursor], opened)) {
+        cursor += 1;
+      }
+      const end = cursor < lines.length ? cursor + 1 : lines.length;
+      units.push({ text: lines.slice(index, end).join('\n'), kind: 'atomic' });
+      index = end;
+      continue;
+    }
+    const table = tryParseTable(lines, index);
+    if (table) {
+      units.push({
+        text: lines.slice(index, table.nextIndex).join('\n'),
+        kind: 'atomic',
+      });
+      index = table.nextIndex;
+      continue;
+    }
+    units.push({ text: line, kind: 'line' });
+    index += 1;
+  }
+  return units;
+}
+
+function chunkCardMarkdown(
+  markdown,
+  { maxChars, title, headerTemplate, noHeader, folded },
+) {
+  if (
+    maxChars !== undefined &&
+    (!Number.isInteger(maxChars) || maxChars < 1)
+  ) {
+    throw new RangeError('maxChars must be a positive integer.');
+  }
+  const normalized = String(markdown ?? '')
+    .replace(/\r\n?/g, '\n')
+    .trim();
+  if (normalized === '') return [];
+
+  const foldedEntries = Array.isArray(folded) ? folded : [];
+  const placeholderSet = new Set(foldedEntries.map((entry) => entry.placeholder));
+  const measureOptions = {
+    title: budgetMeasureTitle(title),
+    headerTemplate,
+    noHeader: title === undefined,
+    folded: foldedEntries,
+  };
+  const fits = (candidate) => {
+    if (maxChars !== undefined && Array.from(candidate).length > maxChars) {
+      return false;
+    }
+    const cardJson = buildCardContent(candidate, measureOptions);
+    return Buffer.byteLength(cardJson, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT;
+  };
+
+  const units = splitCardUnits(normalized, placeholderSet);
+  const chunks = [];
+  let current = '';
+  const flush = () => {
+    if (current.trim() !== '') chunks.push(current.trimEnd());
+    current = '';
+  };
+  const joinUnit = (base, unitText) =>
+    base === '' ? unitText : `${base}\n${unitText}`;
+
+  const queue = [...units];
+  while (queue.length > 0) {
+    const unit = queue.shift();
+    if (unit.kind === 'placeholder') {
+      const candidate = joinUnit(current, unit.text);
+      if (fits(candidate)) {
+        current = candidate;
+        continue;
+      }
+      if (current !== '') flush();
+      if (fits(unit.text)) {
+        current = unit.text;
+      } else {
+        // Placeholder lines are never split; degrade downstream if needed.
+        chunks.push(unit.text);
+      }
+      continue;
+    }
+    if (unit.kind === 'atomic') {
+      const candidate = joinUnit(current, unit.text);
+      if (fits(candidate)) {
+        current = candidate;
+        continue;
+      }
+      if (current !== '') flush();
+      if (fits(unit.text)) {
+        current = unit.text;
+        continue;
+      }
+      const subLines = unit.text.split('\n');
+      for (let index = subLines.length - 1; index >= 0; index -= 1) {
+        const text = subLines[index];
+        queue.unshift({
+          text,
+          kind: placeholderSet.has(text) ? 'placeholder' : 'line',
+        });
+      }
+      continue;
+    }
+    const candidate = joinUnit(current, unit.text);
+    if (fits(candidate)) {
+      current = candidate;
+      continue;
+    }
+    if (current !== '') flush();
+    if (fits(unit.text)) {
+      current = unit.text;
+      continue;
+    }
+    // Overlong single line: split at Unicode-safe code-point boundaries.
+    let remaining = Array.from(unit.text);
+    while (remaining.length > 0) {
+      let low = 0;
+      let high = remaining.length;
+      if (maxChars !== undefined) high = Math.min(high, maxChars);
+      while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        const prefix = remaining.slice(0, mid).join('');
+        if (fits(prefix)) low = mid;
+        else high = mid - 1;
+      }
+      const take = Math.max(1, low);
+      chunks.push(remaining.slice(0, take).join(''));
+      remaining = remaining.slice(take);
+    }
+    current = '';
+  }
+  flush();
+  return chunks;
+}
+
+function degradeOverBudgetCard({
+  chunk,
+  title,
+  headerTemplate,
+  noHeader,
+  folded,
+  warnings,
+}) {
+  const baseOptions = {
+    title,
+    headerTemplate,
+    noHeader: title === undefined,
+    folded,
+  };
+  const originalBytes = Buffer.byteLength(
+    buildCardContent(chunk, baseOptions),
+    'utf8',
+  );
+  const byPlaceholder = new Map(
+    (Array.isArray(folded) ? folded : []).map((entry) => [
+      entry.placeholder,
+      entry,
+    ]),
+  );
+  const visible = String(chunk)
+    .split('\n')
+    .map((line) =>
+      byPlaceholder.has(line) ? byPlaceholder.get(line).content : line,
+    )
+    .join('\n');
+  const plainOptions = {
+    title,
+    headerTemplate,
+    noHeader: title === undefined,
+    folded: [],
+  };
+  const points = Array.from(visible);
+  let low = 0;
+  let high = points.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const candidate = buildCardContent(points.slice(0, mid).join(''), plainOptions);
+    if (Buffer.byteLength(candidate, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  let content = buildCardContent(points.slice(0, low).join(''), plainOptions);
+  if (Buffer.byteLength(content, 'utf8') > CARD_PAYLOAD_BYTE_LIMIT) {
+    content = JSON.stringify({
+      schema: '2.0',
+      config: { width_mode: 'fill', update_multi: true },
+      body: { elements: [{ tag: 'markdown', content: ' ' }] },
+    });
+  }
+  warnings.push({
+    code: 'CARD_PAYLOAD_OVER_BUDGET',
+    message: `Card payload exceeded the ${CARD_PAYLOAD_BYTE_LIMIT}-byte limit and was truncated.`,
+    bytes: originalBytes,
+    limit: CARD_PAYLOAD_BYTE_LIMIT,
+  });
+  return content;
+}
+
 export function buildTextContent(text) {
   return JSON.stringify({ text });
 }
@@ -1305,7 +1537,7 @@ export function buildCardContent(markdown, options) {
 
   const card = {
     schema: '2.0',
-    config: { wide_screen_mode: true, update_multi: true },
+    config: { width_mode: 'fill', update_multi: true },
   };
   if (title !== undefined && !noHeader) {
     card.header = {
@@ -1327,7 +1559,7 @@ export function buildReplyPayloads({
   env = process.env,
   envFile,
   packageRoot,
-  maxChars = MAX_MESSAGE_CHARS,
+  maxChars = undefined,
 }) {
   if (format !== 'text' && format !== 'card') {
     throw new ReplyError('Invalid reply format.');
@@ -1386,12 +1618,17 @@ export function buildReplyPayloads({
     // chunking so equal-length oversized blocks are substituted 1:1 even
     // when chunks split the text — chunk N's placeholder can never be
     // confused with chunk M's panel.
-    let foldCursor = 0;
+    const placeholderQueues = new Map();
+    foldedEntries.forEach((entry, index) => {
+      const list = placeholderQueues.get(entry.placeholder) ?? [];
+      list.push(index);
+      placeholderQueues.set(entry.placeholder, list);
+    });
     effectiveText = effectiveText.replace(FOLDED_PLACEHOLDER_GLOBAL_RE, (match) => {
-      if (foldCursor < foldedEntries.length) {
-        const unique = `${foldedEntries[foldCursor].placeholder} #${foldCursor}`;
-        foldCursor += 1;
-        return unique;
+      const list = placeholderQueues.get(match);
+      if (list && list.length > 0) {
+        const entryIndex = list.shift();
+        return `${foldedEntries[entryIndex].placeholder} #${entryIndex}`;
       }
       return match;
     });
@@ -1401,27 +1638,52 @@ export function buildReplyPayloads({
     }));
   }
 
-  const chunks = chunkText(effectiveText, maxChars);
+  let chunks;
+  if (format === 'text') {
+    chunks = chunkText(
+      effectiveText,
+      maxChars === undefined ? MAX_MESSAGE_CHARS : maxChars,
+    );
+  } else {
+    chunks = chunkCardMarkdown(effectiveText, {
+      maxChars,
+      title: resolvedHeader.title,
+      headerTemplate: resolvedHeader.headerTemplate,
+      noHeader: resolvedHeader.title === undefined,
+      folded: foldedEntries,
+    });
+  }
   if (chunks.length === 0) throw new ReplyError('Reply text is empty.');
 
   const payloads = chunks.map((chunk, index) => {
     if (format === 'text') {
       return { msg_type: 'text', content: buildTextContent(chunk) };
     }
-    let chunkTitle = resolvedHeader.title;
-    if (chunkTitle !== undefined && chunks.length > 1) {
-      const suffix = ` (${index + 1}/${chunks.length})`;
-      const maxBase = MAX_REPLY_TITLE_LENGTH - suffix.length;
-      chunkTitle = `${truncateTitleUtf16Safe(chunkTitle, maxBase)}${suffix}`;
-    }
-    return {
-      msg_type: 'interactive',
-      content: buildCardContent(chunk, {
+    const chunkTitle = formatCardChunkTitle(
+      resolvedHeader.title,
+      index,
+      chunks.length,
+    );
+    const cardOptions = {
+      title: chunkTitle,
+      headerTemplate: resolvedHeader.headerTemplate,
+      noHeader: resolvedHeader.title === undefined,
+      folded: foldedEntries,
+    };
+    let content = buildCardContent(chunk, cardOptions);
+    if (Buffer.byteLength(content, 'utf8') > CARD_PAYLOAD_BYTE_LIMIT) {
+      content = degradeOverBudgetCard({
+        chunk,
         title: chunkTitle,
         headerTemplate: resolvedHeader.headerTemplate,
         noHeader: resolvedHeader.title === undefined,
         folded: foldedEntries,
-      }),
+        warnings,
+      });
+    }
+    return {
+      msg_type: 'interactive',
+      content,
     };
   });
   // Structured non-blocking feedback for calling Agents (empty unless the
@@ -1519,7 +1781,7 @@ export async function deliverReply({
   env = process.env,
   envFile,
   packageRoot,
-  maxChars = MAX_MESSAGE_CHARS,
+  maxChars = undefined,
   logger,
   secrets = [],
   // BLOCK-5 (Codex R1): injectable clock. Omitted unless the caller passes

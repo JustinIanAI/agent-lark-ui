@@ -33,6 +33,7 @@ const PROFILE_FIELDS = Object.freeze([
   'native_table_max_columns',
   'native_table_max_rows',
   'native_table_max_cell_visual_width',
+  'native_table_max_cell_lines',
   'max_block_markdown',
   'max_blocks',
   'max_block_depth',
@@ -52,6 +53,7 @@ const NUMERIC_LIMITS = Object.freeze({
   native_table_max_columns: [1, 20],
   native_table_max_rows: [1, 10_000],
   native_table_max_cell_visual_width: [1, 200],
+  native_table_max_cell_lines: [1, 1000],
   max_block_markdown: [1, 100_000],
   max_blocks: [1, 512],
   max_block_depth: [1, 4],
@@ -219,7 +221,8 @@ export const FEISHU_CARD_V2_PROFILE = Object.freeze(
     element_limit: 200,
     native_table_max_columns: 5,
     native_table_max_rows: 100,
-    native_table_max_cell_visual_width: 32,
+    native_table_max_cell_visual_width: 120,
+    native_table_max_cell_lines: 4,
     max_block_markdown: 20_000,
     max_blocks: 64,
     max_block_depth: 2,
@@ -269,3 +272,35 @@ export const FEISHU_CARD_V2_PROFILE = Object.freeze(
     ],
   }),
 );
+
+/**
+ * Shared table-cell threshold predicate (UX-007 / REQ-W3-013): both
+ * `table-card.resolveNormalizedMode` and `card-budget.degradeOversizedTables`
+ * MUST call this one function so custom profiles apply consistently.
+ * A cell exceeds the profile when its visual width is over
+ * `native_table_max_cell_visual_width`, it contains a fenced code delimiter,
+ * or its line count exceeds `native_table_max_cell_lines`. A newline alone
+ * does not switch layouts.
+ *
+ * @param {{visualWidth?: number, text?: string}} cell
+ * @param {object} [profile]
+ * @returns {boolean}
+ */
+export function tableCellExceedsProfile(
+  { visualWidth, text } = {},
+  profile = FEISHU_CARD_V2_PROFILE,
+) {
+  const activeProfile =
+    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const width =
+    typeof visualWidth === 'number' && Number.isFinite(visualWidth)
+      ? visualWidth
+      : 0;
+  const source = typeof text === 'string' ? text : String(text ?? '');
+  if (width > activeProfile.native_table_max_cell_visual_width) return true;
+  if (/```/.test(source)) return true;
+  if (source.split('\n').length > activeProfile.native_table_max_cell_lines) {
+    return true;
+  }
+  return false;
+}

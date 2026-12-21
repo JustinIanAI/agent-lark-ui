@@ -31,6 +31,12 @@ import {
   validateDecisionExecutionInput,
 } from './decision-send.mjs';
 import { renderDecisionCard } from './hitl-card.mjs';
+import {
+  createFeedDedup,
+  DEFAULT_BURST_CAP_PER_WINDOW,
+  DEFAULT_BURST_WINDOW_MS,
+  DEFAULT_COOLDOWN_MS,
+} from './feed-dedup.mjs';
 import { validateDecisionRequest } from './hitl-protocol.mjs';
 import {
   computeDecisionMetrics,
@@ -51,6 +57,13 @@ import {
   waitForDecision,
 } from './mcp-wait.mjs';
 import { loadExternalTemplates } from './templates/external-loader.mjs';
+import { InboundInboxError } from './inbound-inbox.mjs';
+import {
+  createConfiguredInbox,
+  peekInboundQueue,
+  claimInboundQueue,
+  ackInboundQueue,
+} from './inbox-consumer.mjs';
 import { createTemplateCatalog } from './templates/index.mjs';
 import {
   PR_REVIEW_TEMPLATE,
@@ -208,6 +221,27 @@ const SEND_DECISION_CARD_SCHEMA = Object.freeze({
       maxLength: 64,
       description:
         'Optional name of a ComposerAdapter registered programmatically at server startup (registerComposerAdapter). Unknown names fail closed with UNKNOWN_COMPOSER_ADAPTER.',
+    },
+    // Wave 3 Slice 2 (REQ-W3-018, ADR-W3-015): opt-in feed-dedup guard.
+    feed_dedup: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['file_path'],
+      properties: {
+        file_path: { type: 'string', minLength: 1, maxLength: 4096 },
+        dedup_key: { type: 'string', minLength: 1, maxLength: 256 },
+        cooldown_ms: { type: 'integer', minimum: 0, maximum: 86400000 },
+        burst_window_ms: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 604800000,
+        },
+        burst_cap_per_window: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 1000,
+        },
+      },
     },
   },
   oneOf: [{ required: ['input'] }, { required: ['request'] }],
@@ -385,6 +419,71 @@ export const WAIT_FOR_DECISION_SCHEMA = Object.freeze({
   }),
 });
 
+const INBOUND_CHAT_ID_SCHEMA = Object.freeze({
+  type: 'string',
+  minLength: 1,
+  maxLength: 128,
+  pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
+  description: 'Optional chat_id filter for one chat.',
+});
+
+export const PEEK_INBOUND_INBOX_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  properties: Object.freeze({
+    chat_id: INBOUND_CHAT_ID_SCHEMA,
+    limit: Object.freeze({
+      type: 'integer',
+      minimum: 1,
+      maximum: 500,
+      default: 50,
+      description: 'Maximum preview batches to return (1..500, default 50).',
+    }),
+  }),
+});
+
+export const CLAIM_INBOUND_BATCH_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  properties: Object.freeze({
+    chat_id: INBOUND_CHAT_ID_SCHEMA,
+    limit: Object.freeze({
+      type: 'integer',
+      minimum: 1,
+      maximum: 50,
+      default: 1,
+      description: 'Maximum whole groups to claim (1..50, default 1).',
+    }),
+  }),
+});
+
+export const ACK_INBOUND_MESSAGES_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  required: ['message_ids'],
+  properties: Object.freeze({
+    message_ids: Object.freeze({
+      type: 'array',
+      minItems: 1,
+      maxItems: 500,
+      items: Object.freeze({
+        type: 'string',
+        minLength: 1,
+        maxLength: 256,
+        description: 'Inbound message_id to acknowledge.',
+      }),
+      description: 'Inbound message ids to acknowledge (1..500, deduped in order).',
+    }),
+    lease_id: Object.freeze({
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      description:
+        'Optional claim lease_id; required to complete in_flight records via the lease-fenced ackClaimed transition.',
+    }),
+  }),
+});
+
 export const MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'list_decision_templates',
@@ -464,6 +563,24 @@ export const MCP_TOOLS = Object.freeze([
       'Pure-local, credential-free wait for a decision request in the shared local HitlRequestStore. Polls until a terminal status (resolved, applied, failed, cancelled, invalidated, expired) or timeout; never calls Feishu or a webhook. Use short timeouts and re-call if needed; returns structured timed_out/code:"TIMEOUT" on timeout.',
     inputSchema: WAIT_FOR_DECISION_SCHEMA,
   }),
+  Object.freeze({
+    name: 'peek_inbound_inbox',
+    description:
+      'Pure local read-only preview of the durable inbound inbox pending records (received, in_flight, dispatched) with enrichment/claimable fields and pending-enrichment preview-only groups. Never creates directories, leases, writes or prunes; returns INBOX_NOT_CONFIGURED when the inbox dir is unset.',
+    inputSchema: PEEK_INBOUND_INBOX_SCHEMA,
+  }),
+  Object.freeze({
+    name: 'claim_inbound_batch',
+    description:
+      'Claim up to limit whole dispatchable inbound groups (received + enrichment done/failed) all-or-nothing under one shared per-group lease_id; first reclaims expired delivery/enrichment leases. Returns INBOX_NOT_CONFIGURED when the inbox dir is unset.',
+    inputSchema: CLAIM_INBOUND_BATCH_SCHEMA,
+  }),
+  Object.freeze({
+    name: 'ack_inbound_messages',
+    description:
+      'Idempotently acknowledge inbound message ids: acked ids report already_acked, dead_letter is a no-op, dispatched acks directly, and in_flight requires the matching unexpired lease_id (ackClaimed). Returns the ACK envelope plus mode:"ack", configured:true.',
+    inputSchema: ACK_INBOUND_MESSAGES_SCHEMA,
+  }),
 ]);
 
 function isPlainObject(value) {
@@ -482,8 +599,42 @@ function normalizeSecrets(values) {
   )].sort((left, right) => right.length - left.length);
 }
 
+function collectInboxPathForms(env, config) {
+  const values = [];
+  const add = (value) => {
+    if (typeof value !== 'string') return;
+    const trimmed = value.trim();
+    if (trimmed === '') return;
+    const pathLike =
+      path.isAbsolute(trimmed) ||
+      trimmed.includes('/') ||
+      trimmed.includes('\\');
+    if (pathLike) values.push(trimmed);
+    try {
+      const resolved = path.resolve(trimmed);
+      if (resolved && resolved !== '.') values.push(resolved);
+    } catch {
+      // Unresolvable paths cannot be used as scrubbing forms.
+    }
+  };
+  add(config?.inboundInboxDir);
+  if (isPlainObject(env)) {
+    try {
+      add(env.AGENT_LARK_INBOUND_INBOX_DIR);
+    } catch {
+      // Inaccessible env entries cannot be used as scrubbing forms.
+    }
+  }
+  return values;
+}
+
 function collectSecrets(env, config, extra = []) {
-  const values = [config?.appSecret, config?.appId, config?.webhookUrl];
+  const values = [
+    config?.appSecret,
+    config?.appId,
+    config?.webhookUrl,
+    ...collectInboxPathForms(env, config),
+  ];
   const envKeys = [
     'LARK_APP_SECRET',
     'FEISHU_APP_SECRET',
@@ -507,6 +658,13 @@ function collectSecrets(env, config, extra = []) {
 
 function scrubText(value, secrets) {
   return scrubConfiguredSecrets(value, secrets);
+}
+
+const FILESYSTEM_PATH_LEAK_RE =
+  /(^|[\s"'(=:[{])(?:[A-Za-z]:[\\/]|\/)(?:[^\s"'`<>|,;:()[\]{}]+)/g;
+
+function scrubFilesystemPaths(value) {
+  return String(value).replace(FILESYSTEM_PATH_LEAK_RE, '$1[REDACTED_PATH]');
 }
 
 function sanitizeDeepValue(
@@ -823,6 +981,8 @@ export function createMcpServer(options = {}) {
       omitStack: true,
       diagnostic: true,
     });
+  const scrubInboxErrorText = (value) =>
+    scrubFilesystemPaths(scrubText(value, activeSecrets())).split(/\r?\n/)[0];
   const loadedExternal = loadExternalTemplates({
     file: serverOptions.templateFile,
     dir: serverOptions.templatesDir,
@@ -876,6 +1036,102 @@ export function createMcpServer(options = {}) {
     });
   };
   const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
+
+  const inboxNow = () => {
+    if (typeof serverOptions.inboxNow !== 'function') return Date.now();
+    try {
+      const value = serverOptions.inboxNow();
+      if (typeof value === 'number' && Number.isFinite(value)) return value;
+      if (value instanceof Date) {
+        const ms = value.getTime();
+        if (Number.isFinite(ms)) return ms;
+      }
+    } catch {
+      // Fall back to wall clock for unusable injected clocks.
+    }
+    return Date.now();
+  };
+
+  const openInboxForTool = (tool, ensure = false) => {
+    let config;
+    try {
+      config =
+        configuredConfig ??
+        loadConfig({
+          env,
+          envFile: serverOptions.envFile,
+          cwd: serverOptions.cwd,
+          packageRoot: serverOptions.packageRoot,
+          existsSync: serverOptions.existsSync,
+          readFileSync: serverOptions.readFileSync,
+          requireWebhook: false,
+          requireCredentials: false,
+        });
+      rememberConfig(config);
+    } catch (error) {
+      return {
+        ok: false,
+        payload: {
+          ok: false,
+          code: 'CONFIG_ERROR',
+          tool,
+          message: scrubInboxErrorText(error?.message ?? 'configuration error'),
+        },
+      };
+    }
+    try {
+      const inbox = createConfiguredInbox(config, {
+        now: inboxNow,
+        scrubber: (text) => scrubText(text, activeSecrets()),
+        ensure,
+      });
+      return { ok: true, inbox };
+    } catch (error) {
+      if (error?.code === 'INBOX_NOT_CONFIGURED') {
+        return {
+          ok: false,
+          payload: {
+            ok: false,
+            code: 'INBOX_NOT_CONFIGURED',
+            tool,
+            message: scrubInboxErrorText(
+              error.message ??
+                'INBOX_NOT_CONFIGURED: AGENT_LARK_INBOUND_INBOX_DIR is not set.',
+            ),
+          },
+        };
+      }
+      return {
+        ok: false,
+        payload: {
+          ok: false,
+          code: error?.code ?? 'INBOX_ERROR',
+          tool,
+          message: scrubInboxErrorText(error?.message ?? 'inbox error'),
+        },
+      };
+    }
+  };
+
+  const mapInboxToolError = (tool, error) => {
+    if (
+      error instanceof InboundInboxError ||
+      (typeof error?.code === 'string' && error.code.startsWith('INBOX_'))
+    ) {
+      return {
+        ok: false,
+        code: error.code,
+        tool,
+        message: scrubInboxErrorText(error.message ?? 'inbox error'),
+      };
+    }
+    return {
+      ok: false,
+      code: 'INBOX_ERROR',
+      tool,
+      message: scrubInboxErrorText(error?.message ?? 'inbox error'),
+    };
+  };
 
   const safeTemplateName = (name, secrets = activeSecrets()) =>
     sanitizeTemplateDiagnostic(
@@ -1049,7 +1305,183 @@ export function createMcpServer(options = {}) {
     );
   };
 
+  const FEED_DEDUP_KEYS = Object.freeze([
+    'file_path',
+    'dedup_key',
+    'cooldown_ms',
+    'burst_window_ms',
+    'burst_cap_per_window',
+  ]);
+  const resolveFeedDedupOptions = (args) => {
+    if (
+      !Object.prototype.hasOwnProperty.call(args, 'feed_dedup') ||
+      args.feed_dedup === undefined
+    ) {
+      return { enabled: false, errors: [], options: null };
+    }
+    const errors = [];
+    const raw = args.feed_dedup;
+    if (!isPlainObject(raw)) {
+      errors.push({
+        path: 'arguments.feed_dedup',
+        why: 'must be an object',
+      });
+      return { enabled: true, errors, options: null };
+    }
+    for (const key of Object.keys(raw)) {
+      if (!FEED_DEDUP_KEYS.includes(key)) {
+        errors.push({
+          path: `arguments.feed_dedup.${key}`,
+          why: 'is not allowed',
+        });
+      }
+    }
+    let resolvedFilePath = null;
+    if (!Object.prototype.hasOwnProperty.call(raw, 'file_path')) {
+      errors.push({
+        path: 'arguments.feed_dedup.file_path',
+        why: 'is required',
+      });
+    } else if (typeof raw.file_path !== 'string') {
+      errors.push({
+        path: 'arguments.feed_dedup.file_path',
+        why: 'must be a non-empty string of at most 4096 characters without control characters',
+      });
+    } else if (
+      raw.file_path.trim() === '' ||
+      raw.file_path.length > 4096 ||
+      CONTROL_CHAR_RE.test(raw.file_path)
+    ) {
+      errors.push({
+        path: 'arguments.feed_dedup.file_path',
+        why: 'must be a non-empty string of at most 4096 characters without control characters',
+      });
+    } else {
+      resolvedFilePath = path.resolve(
+        serverOptions.cwd ?? process.cwd(),
+        raw.file_path,
+      );
+    }
+    let providedDedupKey = null;
+    if (raw.dedup_key !== undefined) {
+      if (
+        typeof raw.dedup_key !== 'string' ||
+        raw.dedup_key.trim() === '' ||
+        raw.dedup_key.length > 256 ||
+        CONTROL_CHAR_RE.test(raw.dedup_key)
+      ) {
+        errors.push({
+          path: 'arguments.feed_dedup.dedup_key',
+          why: 'must be a non-empty string of at most 256 characters without control characters',
+        });
+      } else {
+        providedDedupKey = raw.dedup_key.trim();
+      }
+    }
+    const checkIntegerInRange = (key, min, max) => {
+      const value = raw[key];
+      if (value === undefined) return;
+      if (
+        typeof value !== 'number' ||
+        !Number.isInteger(value) ||
+        value < min ||
+        value > max
+      ) {
+        errors.push({
+          path: `arguments.feed_dedup.${key}`,
+          why: `must be an integer between ${min} and ${max}`,
+        });
+      }
+    };
+    checkIntegerInRange('cooldown_ms', 0, 86400000);
+    checkIntegerInRange('burst_window_ms', 0, 604800000);
+    checkIntegerInRange('burst_cap_per_window', 1, 1000);
+    const cooldownMs =
+      raw.cooldown_ms === undefined ? DEFAULT_COOLDOWN_MS : raw.cooldown_ms;
+    const burstWindowMs =
+      raw.burst_window_ms === undefined
+        ? DEFAULT_BURST_WINDOW_MS
+        : raw.burst_window_ms;
+    const burstCapPerWindow =
+      raw.burst_cap_per_window === undefined
+        ? DEFAULT_BURST_CAP_PER_WINDOW
+        : raw.burst_cap_per_window;
+    if (
+      typeof cooldownMs === 'number' &&
+      Number.isInteger(cooldownMs) &&
+      typeof burstWindowMs === 'number' &&
+      Number.isInteger(burstWindowMs) &&
+      burstWindowMs < cooldownMs
+    ) {
+      errors.push({
+        path: 'arguments.feed_dedup.burst_window_ms',
+        why: 'must be greater than or equal to cooldown_ms',
+      });
+    }
+    if (args.dry_run === true) {
+      errors.push({
+        path: 'arguments.feed_dedup',
+        why: 'is not allowed with dry_run: true',
+      });
+    }
+    if (errors.length > 0) {
+      return { enabled: true, errors, options: null };
+    }
+    return {
+      enabled: true,
+      errors: [],
+      options: {
+        filePath: resolvedFilePath,
+        providedDedupKey,
+        cooldownMs,
+        burstWindowMs,
+        burstCapPerWindow,
+      },
+    };
+  };
+
   const sendDecisionCard = async (args) => {
+    const feedValidation = resolveFeedDedupOptions(args);
+    if (feedValidation.errors.length > 0) {
+      return invalidToolArguments('send_decision_card', feedValidation.errors);
+    }
+    const feedDedupOptions = feedValidation.enabled
+      ? feedValidation.options
+      : null;
+    // P2-1 (Codex Round 2): scrub known feed paths literally (longest first)
+    // before the token-based generic scrubber, so paths containing spaces or
+    // parentheses cannot leave directory/file tail fragments behind.
+    const scrubFeedDedupFailure = (value, fallback) => {
+      let message = String(value ?? fallback);
+      if (feedDedupOptions !== null) {
+        const rawPaths = [
+          `${feedDedupOptions.filePath}.d`,
+          feedDedupOptions.filePath,
+          path.dirname(feedDedupOptions.filePath),
+          serverOptions.cwd ?? process.cwd(),
+        ];
+        const candidates = [
+          ...new Set(
+            rawPaths.flatMap((entry) =>
+              typeof entry === 'string' && entry.length > 0
+                ? [entry, path.resolve(entry)]
+                : [],
+            ),
+          ),
+        ].sort((a, b) => b.length - a.length);
+        for (const candidate of candidates) {
+          message = message.split(candidate).join('[REDACTED_PATH]');
+        }
+        // Known path replacements can leave a nested suffix (for example a
+        // revision filename under `<filePath>.d`); drop any path tail so only
+        // the `[REDACTED_PATH]` marker remains.
+        message = message.replace(
+          /\[REDACTED_PATH\](?:[\\/][^\s"'`<>|,;:()[\]{}]*)+/g,
+          '[REDACTED_PATH]',
+        );
+      }
+      return scrubFilesystemPaths(sanitizeTemplateDiagnostic(message, secrets));
+    };
     const templateName = args.template;
     const payload = hasOwnInput(args) ? args.input : args.request;
 
@@ -1497,6 +1929,42 @@ export function createMcpServer(options = {}) {
         );
       }
     }
+    let feedContext = {};
+    if (feedDedupOptions !== null) {
+      let feedDedup;
+      try {
+        feedDedup = createFeedDedup({
+          filePath: feedDedupOptions.filePath,
+          now: clock,
+          cooldownMs: feedDedupOptions.cooldownMs,
+          burstWindowMs: feedDedupOptions.burstWindowMs,
+          burstCapPerWindow: feedDedupOptions.burstCapPerWindow,
+        });
+      } catch (error) {
+        return invalidToolArguments('send_decision_card', [
+          {
+            path: 'arguments.feed_dedup',
+            why: scrubFeedDedupFailure(
+              error?.message,
+              'invalid feed_dedup options',
+            ),
+          },
+        ]);
+      }
+      feedContext = {
+        feedDedup,
+        feedChatId: chatId,
+        feedDedupKey:
+          feedDedupOptions.providedDedupKey ??
+          `mcp:${outboundRequest.subject_id ?? 'none'}:${outboundRequest.request_id}:${outboundRequest.kind ?? 'decision'}`,
+        feedPriority:
+          outboundRequest.kind === 'approval' ? 'approval' : 'normal',
+        feedUrgency: outboundRequest.urgency ?? 'normal',
+        feedSubjectId: outboundRequest.subject_id ?? null,
+        feedEventType:
+          outboundRequest.kind === 'approval' ? 'approval' : null,
+      };
+    }
     try {
       const result = await channel.sendDecisionCard({
         request: outboundRequest,
@@ -1504,6 +1972,7 @@ export function createMcpServer(options = {}) {
         storePath,
         card: outboundCard,
         now: serverOptions.now,
+        ...feedContext,
       });
       if (!result || result.ok !== true) {
         const apiError = result?.error ?? {};
@@ -1522,9 +1991,9 @@ export function createMcpServer(options = {}) {
             typeof result?.request_id === 'string'
               ? result.request_id
               : outboundRequest.request_id,
-          message: sanitizeTemplateDiagnostic(
-            apiError.message ?? 'Feishu send failed',
-            secrets,
+          message: scrubFeedDedupFailure(
+            apiError.message,
+            'Feishu send failed',
           ),
         };
         if (result?.persisted === false) {
@@ -1537,6 +2006,38 @@ export function createMcpServer(options = {}) {
           }
         }
         return failure;
+      }
+      const feedWarning = Array.isArray(result.warnings)
+        ? result.warnings.find(
+            (entry) =>
+              entry &&
+              (entry.code === 'FEED_SUPPRESSED' ||
+                entry.code === 'FEED_COALESCED'),
+          )
+        : undefined;
+      if (feedWarning) {
+        const payload = {
+          ok: true,
+          dry_run: false,
+          template: templateField,
+          request_id: result.request_id ?? outboundRequest.request_id,
+          card_schema: '2.0',
+          warnings: [
+            {
+              code: feedWarning.code,
+              reason: feedWarning.reason,
+              suppressed_count: feedWarning.suppressed_count ?? 0,
+              next_allowed_at: feedWarning.next_allowed_at ?? null,
+            },
+          ],
+        };
+        if (
+          Array.isArray(compiled.warnings) &&
+          compiled.warnings.length > 0
+        ) {
+          payload.warnings = [...compiled.warnings, ...payload.warnings];
+        }
+        return payload;
       }
       const payload = {
         ok: true,
@@ -1567,9 +2068,9 @@ export function createMcpServer(options = {}) {
             ? null
             : safeTemplateName(templateField, secrets),
         request_id: outboundRequest.request_id,
-        message: sanitizeTemplateDiagnostic(
-          error?.message ?? 'Feishu send failed',
-          secrets,
+        message: scrubFeedDedupFailure(
+          error?.message,
+          'Feishu send failed',
         ),
       };
     }
@@ -2067,6 +2568,121 @@ export function createMcpServer(options = {}) {
     });
   };
 
+  const runPeekInboundTool = async (args) => {
+    const tool = 'peek_inbound_inbox';
+    if (
+      args.limit !== undefined &&
+      (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 500)
+    ) {
+      return invalidToolArguments(tool, [
+        { path: 'arguments.limit', why: 'must be an integer between 1 and 500' },
+      ]);
+    }
+    const opened = openInboxForTool(tool, false);
+    if (!opened.ok) return opened.payload;
+    try {
+      const result = peekInboundQueue({
+        inbox: opened.inbox,
+        chatId: args.chat_id,
+        limit: args.limit ?? 50,
+      });
+      return {
+        ok: true,
+        configured: true,
+        mode: 'peek',
+        batches: result.batches,
+        total_batches: result.total_batches,
+        truncated: result.truncated,
+      };
+    } catch (error) {
+      return mapInboxToolError(tool, error);
+    }
+  };
+
+  const runClaimInboundTool = async (args) => {
+    const tool = 'claim_inbound_batch';
+    if (
+      args.limit !== undefined &&
+      (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 50)
+    ) {
+      return invalidToolArguments(tool, [
+        { path: 'arguments.limit', why: 'must be an integer between 1 and 50' },
+      ]);
+    }
+    const opened = openInboxForTool(tool, false);
+    if (!opened.ok) return opened.payload;
+    try {
+      const result = claimInboundQueue({
+        inbox: opened.inbox,
+        chatId: args.chat_id,
+        limit: args.limit ?? 1,
+        at: inboxNow(),
+      });
+      return {
+        ok: true,
+        configured: true,
+        mode: 'claim',
+        batches: result.batches,
+        claimed_count: result.claimed_count,
+      };
+    } catch (error) {
+      return mapInboxToolError(tool, error);
+    }
+  };
+
+  const runAckInboundTool = async (args) => {
+    const tool = 'ack_inbound_messages';
+    const errors = [];
+    const messageIds = [];
+    const seen = new Set();
+    if (!Array.isArray(args.message_ids) || args.message_ids.length < 1 || args.message_ids.length > 500) {
+      errors.push({ path: 'arguments.message_ids', why: 'must contain 1..500 message ids' });
+    } else {
+      for (let index = 0; index < args.message_ids.length; index += 1) {
+        const id = args.message_ids[index];
+        if (
+          typeof id !== 'string' ||
+          id.length < 1 ||
+          id.length > 256 ||
+          id.trim() === '' ||
+          CONTROL_CHAR_RE.test(id)
+        ) {
+          errors.push({ path: `arguments.message_ids[${index}]`, why: 'must be a non-blank message id without control characters' });
+          continue;
+        }
+        if (!seen.has(id)) {
+          seen.add(id);
+          messageIds.push(id);
+        }
+      }
+    }
+    if (args.lease_id !== undefined) {
+      if (
+        typeof args.lease_id !== 'string' ||
+        args.lease_id.length < 1 ||
+        args.lease_id.length > 128 ||
+        args.lease_id.trim() === '' ||
+        CONTROL_CHAR_RE.test(args.lease_id)
+      ) {
+        errors.push({ path: 'arguments.lease_id', why: 'must be a non-blank lease id of at most 128 characters without control characters' });
+      }
+    }
+    if (errors.length > 0) return invalidToolArguments(tool, errors);
+    const opened = openInboxForTool(tool, false);
+    if (!opened.ok) return opened.payload;
+    try {
+      const envelope = ackInboundQueue({
+        inbox: opened.inbox,
+        messageIds,
+        leaseId: args.lease_id,
+        at: inboxNow(),
+      });
+      return { ...envelope, mode: 'ack', configured: true };
+    } catch (error) {
+      return mapInboxToolError(tool, error);
+    }
+  };
+
   const toolHandlers = {
     list_decision_templates: async () => listTemplatesPayload(),
     get_decision_template_schema: async (args) => getTemplateSchema(args),
@@ -2083,6 +2699,9 @@ export function createMcpServer(options = {}) {
     get_decision_status: async (args) => runStatusTool(args),
     get_decision_metrics: async (args) => runMetricsTool(args),
     wait_for_decision: async (args) => runWaitTool(args),
+    peek_inbound_inbox: async (args) => runPeekInboundTool(args),
+    claim_inbound_batch: async (args) => runClaimInboundTool(args),
+    ack_inbound_messages: async (args) => runAckInboundTool(args),
   };
 
   const rawHandleMessage = async (message) => {
@@ -2140,7 +2759,7 @@ export function createMcpServer(options = {}) {
             version: MCP_SERVER_VERSION,
           },
           instructions:
-            'Call list_decision_templates/get_decision_template_schema/get_ui_blocks_schema before send_decision_card. Use built-in templates pr-review (PR Review), contract-change (Gate 1), tech-decision (architecture), execution-blocked (unblock plan), info-request (information gathering), resource-coordination (resource allocation), risk-authorization (production risk), release-approval (gate + rollback), or an external template; dry_run:true for credential-free previews, and retry with the return of MISSING_REQUIRED_EVIDENCE. Default allow_input is false. Use invalidate_decision_card / cancel_decision_card to lock superseded or withdrawn pending decisions. A resolved decision is not execution success: use mark_decision_applied / mark_decision_failed to record the applied/failed execution receipt (idempotent with execution_id, dry_run:true previews without credentials), and get_decision_status for pure-read status. Use wait_for_decision to await local resolution after send_decision_card when running with local HITL (agent-lark-bridge --local-hitl): it polls the shared local store without network or credentials; keep timeout_ms short and re-call if needed.',
+            'Call list_decision_templates/get_decision_template_schema/get_ui_blocks_schema before send_decision_card. Use built-in templates pr-review (PR Review), contract-change (Gate 1), tech-decision (architecture), execution-blocked (unblock plan), info-request (information gathering), resource-coordination (resource allocation), risk-authorization (production risk), release-approval (gate + rollback), or an external template; dry_run:true for credential-free previews, and retry with the return of MISSING_REQUIRED_EVIDENCE. Default allow_input is false. Use invalidate_decision_card / cancel_decision_card to lock superseded or withdrawn pending decisions. A resolved decision is not execution success: use mark_decision_applied / mark_decision_failed to record the applied/failed execution receipt (idempotent with execution_id, dry_run:true previews without credentials), and get_decision_status for pure-read status. Use wait_for_decision to await local resolution after send_decision_card when running with local HITL (agent-lark-bridge --local-hitl): it polls the shared local store without network or credentials; keep timeout_ms short and re-call if needed. Use peek_inbound_inbox / claim_inbound_batch / ack_inbound_messages for local durable inbox drain (Doorbell + Pull/Ack); Webhook is a doorbell only and gateway idempotency keys do not rotate.',
         },
       };
     }

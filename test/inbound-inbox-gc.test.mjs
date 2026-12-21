@@ -1,0 +1,460 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  createInboundInbox,
+  DEFAULT_MAX_REVISIONS_PER_RECORD,
+  MAX_REVISIONS_PER_RECORD_LIMIT,
+} from '../src/inbound-inbox.mjs';
+
+const T0 = 1_700_000_000_000;
+const ACK_TIMEOUT_MS = 60_000;
+const SCRUBBER = (text) => String(text);
+
+function tempDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbound-inbox-gc-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function makeInbox(dir, options = {}) {
+  return createInboundInbox({
+    dir,
+    now: () => T0,
+    ackTimeoutMs: ACK_TIMEOUT_MS,
+    scrubber: SCRUBBER,
+    ...options,
+  });
+}
+
+function recordInput(messageId = 'om_1', chatId = 'oc_1') {
+  return {
+    message_id: messageId,
+    chat_id: chatId,
+    chat_type: 'p2p',
+    sender_open_id: 'ou_user',
+    message_type: 'text',
+    text: `text ${messageId}`,
+  };
+}
+
+function hashId(messageId) {
+  return crypto.createHash('sha256').update(JSON.stringify([messageId])).digest('hex');
+}
+
+function revFileName(messageId, rev) {
+  return `i-${hashId(messageId)}.r${String(rev).padStart(6, '0')}.json`;
+}
+
+function revPath(dir, messageId, rev) {
+  return path.join(dir, revFileName(messageId, rev));
+}
+
+function revisionNumbers(dir, messageId) {
+  const prefix = `i-${hashId(messageId)}.r`;
+  return fs
+    .readdirSync(dir)
+    .filter((name) => name.startsWith(prefix) && name.endsWith('.json'))
+    .map((name) => Number(/\.r(\d{6})\.json$/.exec(name)[1]))
+    .sort((a, b) => a - b);
+}
+
+function allRevisionFiles(dir) {
+  return fs
+    .readdirSync(dir)
+    .filter((name) => /^i-[0-9a-f]{64}\.r\d{6}\.json$/.test(name))
+    .sort();
+}
+
+/** Enqueue + enrichment done (r1..r3): dispatchable `received`. */
+function seedDispatchable(inbox, messageId = 'om_1', chatId = 'oc_1') {
+  inbox.enqueue(recordInput(messageId, chatId));
+  inbox.claimEnrichment(messageId, { at: T0 });
+  inbox.completeEnrichment(messageId, { text: `text ${messageId}`, at: T0 });
+}
+
+/** r1 enqueue, r2 enrich claimed, r3 enrich done, r4 claimBatch in_flight, r5 releaseClaim received. */
+function seedFiveRevisions(inbox, messageId = 'om_1', chatId = 'oc_1') {
+  seedDispatchable(inbox, messageId, chatId);
+  const claimed = inbox.claimBatch(chatId, { at: T0 });
+  assert.equal(claimed[0].state_version, 4);
+  const released = inbox.releaseClaim([messageId], { at: T0 + 1, error: 'first failure' });
+  assert.equal(released.state_version, 5);
+  return released;
+}
+
+test('S1-T5 gc: default max revisions constant and bounds validation', (t) => {
+  assert.equal(DEFAULT_MAX_REVISIONS_PER_RECORD, 2);
+  assert.equal(MAX_REVISIONS_PER_RECORD_LIMIT, 100);
+  const dir = tempDir(t);
+  const invalid = [0, -1, 1.5, 101, '2', null, NaN, Number.POSITIVE_INFINITY];
+  for (const value of invalid) {
+    assert.throws(
+      () => makeInbox(dir, { maxRevisionsPerRecord: value }),
+      (error) =>
+        error instanceof TypeError &&
+        /maxRevisionsPerRecord must be an integer between 1 and 100/.test(error.message),
+      `value=${String(value)}`,
+    );
+  }
+  // Boundary values are accepted (validated before directory creation).
+  for (const value of [1, 100]) {
+    const missing = path.join(dir, `missing-${value}`);
+    const inbox = makeInbox(missing, { maxRevisionsPerRecord: value, ensureDir: false });
+    assert.equal(typeof inbox.gc, 'function');
+    assert.equal(fs.existsSync(missing), false);
+  }
+});
+
+test('S1-T5 gc: prunes older revisions keeping newest maxRevisionsPerRecord and never highest; idempotent', (t) => {
+  const dir = tempDir(t);
+  const inbox = makeInbox(dir, { maxRevisionsPerRecord: 2 });
+  seedFiveRevisions(inbox);
+  assert.deepEqual(revisionNumbers(dir, 'om_1'), [1, 2, 3, 4, 5]);
+
+  const first = inbox.gc({ at: T0 + 10 });
+  assert.deepEqual(first, { removed: 3, prunedRevisions: 3 });
+  assert.deepEqual(revisionNumbers(dir, 'om_1'), [4, 5]);
+  const current = inbox.recordFor('om_1');
+  assert.equal(current.state, 'received');
+  assert.equal(current.state_version, 5);
+  assert.equal(current.attempts, 1);
+
+  const second = inbox.gc({ at: T0 + 10 });
+  assert.deepEqual(second, { removed: 0, prunedRevisions: 0 });
+  assert.deepEqual(revisionNumbers(dir, 'om_1'), [4, 5]);
+
+  // maxRevisionsPerRecord = 1 keeps only the highest revision.
+  const dirOne = tempDir(t);
+  const inboxOne = makeInbox(dirOne, { maxRevisionsPerRecord: 1 });
+  seedFiveRevisions(inboxOne);
+  assert.deepEqual(inboxOne.gc({ at: T0 + 10 }), { removed: 4, prunedRevisions: 4 });
+  assert.deepEqual(revisionNumbers(dirOne, 'om_1'), [5]);
+  assert.equal(inboxOne.recordFor('om_1').state_version, 5);
+});
+
+test('S1-T5 gc: active in_flight lease defers pruning until lease expiry', (t) => {
+  const dir = tempDir(t);
+  const inbox = makeInbox(dir, { maxRevisionsPerRecord: 1 });
+  seedDispatchable(inbox);
+  const claimed = inbox.claimBatch('oc_1', { at: T0 })[0];
+  assert.equal(claimed.state, 'in_flight');
+  assert.equal(claimed.state_version, 4);
+  assert.equal(claimed.lease_expires_at, T0 + ACK_TIMEOUT_MS);
+  assert.deepEqual(revisionNumbers(dir, 'om_1'), [1, 2, 3, 4]);
+
+  // Lease still active → defer the whole group.
+  assert.deepEqual(inbox.gc({ at: T0 + ACK_TIMEOUT_MS - 1 }), { removed: 0, prunedRevisions: 0 });
+  assert.deepEqual(revisionNumbers(dir, 'om_1'), [1, 2, 3, 4]);
+
+  // After lease expiry reclaim publishes r5 received → pruning resumes.
+  const recovered = inbox.reclaimExpiredLease({ at: T0 + ACK_TIMEOUT_MS });
+  assert.equal(recovered.length, 1);
+  assert.equal(recovered[0].state_version, 5);
+  assert.deepEqual(revisionNumbers(dir, 'om_1'), [1, 2, 3, 4, 5]);
+  const pruned = inbox.gc({ at: T0 + ACK_TIMEOUT_MS });
+  assert.deepEqual(pruned, { removed: 4, prunedRevisions: 4 });
+  assert.deepEqual(revisionNumbers(dir, 'om_1'), [5]);
+  assert.equal(inbox.recordFor('om_1').state, 'received');
+});
+
+test('S1-T5 gc: corrupt or inconsistent revision anywhere skips the whole group without deleting', (t) => {
+  const mutations = [
+    ['invalid-json', (file) => fs.writeFileSync(file, '{not json')],
+    ['illegal-state', (file) => {
+      const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
+      entry.state = 'bogus';
+      fs.writeFileSync(file, JSON.stringify(entry));
+    }],
+    ['wrong-inbox-version', (file) => {
+      const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
+      entry.inbox_version = 99;
+      fs.writeFileSync(file, JSON.stringify(entry));
+    }],
+    ['wrong-state-version', (file) => {
+      const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
+      entry.state_version = 999;
+      fs.writeFileSync(file, JSON.stringify(entry));
+    }],
+    ['wrong-message-id-hash', (file) => {
+      const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
+      entry.message_id = 'om_other';
+      fs.writeFileSync(file, JSON.stringify(entry));
+    }],
+  ];
+  for (const [label, mutate] of mutations) {
+    const dir = tempDir(t);
+    const inbox = makeInbox(dir, { maxRevisionsPerRecord: 1 });
+    seedFiveRevisions(inbox);
+    mutate(revPath(dir, 'om_1', 2));
+    const before = allRevisionFiles(dir);
+    const result = inbox.gc({ at: T0 + 10 });
+    assert.deepEqual(result, { removed: 0, prunedRevisions: 0 }, label);
+    assert.deepEqual(allRevisionFiles(dir), before, label);
+
+    // Corrupt highest revision is never masked by a stale lower one.
+    const dirHighest = tempDir(t);
+    const highestInbox = makeInbox(dirHighest, { maxRevisionsPerRecord: 1 });
+    seedFiveRevisions(highestInbox);
+    fs.writeFileSync(revPath(dirHighest, 'om_1', 5), 'not json');
+    const beforeHighest = allRevisionFiles(dirHighest);
+    assert.deepEqual(highestInbox.gc({ at: T0 + 10 }), { removed: 0, prunedRevisions: 0 }, label);
+    assert.deepEqual(allRevisionFiles(dirHighest), beforeHighest, label);
+    assert.throws(
+      () => highestInbox.recordFor('om_1'),
+      (error) => error?.code === 'INBOX_CORRUPT',
+      label,
+    );
+  }
+});
+
+test('S1-T5: lower corrupt/pruned revisions do not break recordFor or state transitions', (t) => {
+  // recordFor ignores a corrupt lower revision when the highest is valid.
+  {
+    const dir = tempDir(t);
+    const inbox = makeInbox(dir);
+    seedFiveRevisions(inbox);
+    fs.writeFileSync(revPath(dir, 'om_1', 2), '{corrupt');
+    assert.equal(inbox.recordFor('om_1').state, 'received');
+    assert.equal(inbox.recordFor('om_1').state_version, 5);
+    // gc skips group but record reads still work
+    assert.deepEqual(inbox.gc({ at: T0 + 10 }), { removed: 0, prunedRevisions: 0 });
+    assert.equal(inbox.recordFor('om_1').state_version, 5);
+  }
+
+  // claimBatch ignores corrupt lower revision.
+  {
+    const dir = tempDir(t);
+    const inbox = makeInbox(dir);
+    seedDispatchable(inbox); // r1..r3 received dispatchable
+    fs.writeFileSync(revPath(dir, 'om_1', 2), '{corrupt');
+    const claimed = inbox.claimBatch('oc_1', { at: T0 });
+    assert.equal(claimed.length, 1);
+    assert.equal(claimed[0].state, 'in_flight');
+    assert.equal(claimed[0].state_version, 4);
+  }
+
+  // markDispatched ignores corrupt lower revision.
+  {
+    const dir = tempDir(t);
+    const inbox = makeInbox(dir);
+    seedDispatchable(inbox);
+    inbox.claimBatch('oc_1', { at: T0 }); // r4 in_flight
+    fs.writeFileSync(revPath(dir, 'om_1', 2), '{corrupt');
+    const dispatched = inbox.markDispatched(['om_1'], { at: T0 + 1 });
+    assert.equal(dispatched.state, 'dispatched');
+    assert.equal(dispatched.state_version, 5);
+  }
+
+  // releaseClaim ignores corrupt lower revision.
+  {
+    const dir = tempDir(t);
+    const inbox = makeInbox(dir);
+    seedDispatchable(inbox);
+    inbox.claimBatch('oc_1', { at: T0 }); // r4 in_flight
+    fs.writeFileSync(revPath(dir, 'om_1', 2), '{corrupt');
+    const released = inbox.releaseClaim(['om_1'], { at: T0 + 1, error: 'down' });
+    assert.equal(released.state, 'received');
+    assert.equal(released.state_version, 5);
+  }
+
+  // ack ignores corrupt lower revision.
+  {
+    const dir = tempDir(t);
+    const inbox = makeInbox(dir);
+    seedDispatchable(inbox);
+    const claimed = inbox.claimBatch('oc_1', { at: T0 })[0];
+    inbox.markDispatched(['om_1'], { batchId: claimed.batch_id, at: T0 + 1 }); // r5 dispatched
+    fs.writeFileSync(revPath(dir, 'om_1', 3), '{corrupt');
+    const acked = inbox.ack(['om_1'], { at: T0 + 2 });
+    assert.equal(acked.state, 'acked');
+    assert.equal(acked.state_version, 6);
+  }
+
+  // ackClaimed ignores corrupt lower revision.
+  {
+    const dir = tempDir(t);
+    const inbox = makeInbox(dir);
+    seedDispatchable(inbox);
+    const claimed = inbox.claimBatch('oc_1', { at: T0 })[0];
+    fs.writeFileSync(revPath(dir, 'om_1', 2), '{corrupt');
+    const acked = inbox.ackClaimed('om_1', {
+      leaseId: claimed.lease_id,
+      at: T0 + 2,
+    });
+    assert.equal(acked.state, 'acked');
+    assert.equal(acked.state_version, 5);
+  }
+});
+
+test('S1-T5: readHighest and gc tolerate concurrent ENOENT and preserve concurrent higher revisions', (t) => {
+  // readHighest skips a revision that vanishes between listing and read.
+  {
+    const dir = tempDir(t);
+    const seed = makeInbox(dir);
+    seedFiveRevisions(seed);
+    let vanished = false;
+    const reader = makeInbox(dir, {
+      ensureDir: false,
+      readFileSync: (filePath, encoding) => {
+        if (!vanished && filePath.endsWith(revFileName('om_1', 5))) {
+          vanished = true;
+          const error = new Error('gone');
+          error.code = 'ENOENT';
+          throw error;
+        }
+        return fs.readFileSync(filePath, encoding);
+      },
+    });
+    const record = reader.recordFor('om_1');
+    assert.equal(vanished, true);
+    assert.equal(record.state_version, 4);
+    assert.equal(record.state, 'in_flight');
+  }
+
+  // gc skips an ENOENT candidate during validation without deleting extra files.
+  {
+    const dir = tempDir(t);
+    const seed = makeInbox(dir);
+    seedFiveRevisions(seed);
+    let vanished = false;
+    const reader = makeInbox(dir, {
+      ensureDir: false,
+      readFileSync: (filePath, encoding) => {
+        if (!vanished && filePath.endsWith(revFileName('om_1', 2))) {
+          vanished = true;
+          const error = new Error('gone');
+          error.code = 'ENOENT';
+          throw error;
+        }
+        return fs.readFileSync(filePath, encoding);
+      },
+    });
+    const result = reader.gc({ at: T0 + 10 });
+    assert.equal(vanished, true);
+    assert.deepEqual(result, { removed: 2, prunedRevisions: 2 });
+    // r1 and r3 pruned; simulated-vanished r2 untouched on disk; r4/r5 kept.
+    assert.deepEqual(revisionNumbers(dir, 'om_1'), [2, 4, 5]);
+  }
+
+  // gc treats a concurrent unlink ENOENT as already removed and keeps pruning.
+  {
+    const dir = tempDir(t);
+    const seed = makeInbox(dir);
+    seedFiveRevisions(seed);
+    let raced = false;
+    const racer = makeInbox(dir, {
+      ensureDir: false,
+      unlinkSync: (filePath) => {
+        if (!raced && filePath.endsWith(revFileName('om_1', 1))) {
+          raced = true;
+          const error = new Error('already pruned');
+          error.code = 'ENOENT';
+          throw error;
+        }
+        fs.unlinkSync(filePath);
+      },
+    });
+    const result = racer.gc({ at: T0 + 10 });
+    assert.equal(raced, true);
+    assert.deepEqual(result, { removed: 2, prunedRevisions: 2 });
+    assert.deepEqual(revisionNumbers(dir, 'om_1'), [1, 4, 5]);
+  }
+
+  // A higher revision published concurrently during pruning is preserved.
+  {
+    const dir = tempDir(t);
+    const seed = makeInbox(dir);
+    seedFiveRevisions(seed);
+    let published = false;
+    const committer = makeInbox(dir, {
+      ensureDir: false,
+      unlinkSync: (filePath) => {
+        if (!published && filePath.endsWith(revFileName('om_1', 1))) {
+          published = true;
+          const claimed = seed.claimBatch('oc_1', { at: T0 + 2 });
+          assert.equal(claimed[0].state_version, 6);
+        }
+        fs.unlinkSync(filePath);
+      },
+    });
+    const result = committer.gc({ at: T0 + 10 });
+    assert.equal(published, true);
+    assert.deepEqual(result, { removed: 3, prunedRevisions: 3 });
+    assert.deepEqual(revisionNumbers(dir, 'om_1'), [4, 5, 6]);
+    assert.equal(seed.recordFor('om_1').state, 'in_flight');
+    assert.equal(seed.recordFor('om_1').state_version, 6);
+  }
+});
+
+test('S1-T5 gc: pruned inbox keeps working; next publish uses highest+1 and stale CAS conflict fails closed', (t) => {
+  // Post-GC transitions continue from highest revision + 1.
+  {
+    const dir = tempDir(t);
+    const inbox = makeInbox(dir, { maxRevisionsPerRecord: 2 });
+    seedFiveRevisions(inbox);
+    assert.deepEqual(inbox.gc({ at: T0 + 10 }), { removed: 3, prunedRevisions: 3 });
+    assert.deepEqual(revisionNumbers(dir, 'om_1'), [4, 5]);
+    const claimed = inbox.claimBatch('oc_1', { at: T0 + 20 });
+    assert.equal(claimed.length, 1);
+    assert.equal(claimed[0].state, 'in_flight');
+    assert.equal(claimed[0].state_version, 6);
+    assert.equal(claimed[0].attempts, 2);
+    assert.deepEqual(revisionNumbers(dir, 'om_1'), [4, 5, 6]);
+    assert.equal(inbox.recordFor('om_1').state, 'in_flight');
+    // Active lease defers pruning at T0+21; after lease expiry gc prunes r4.
+    assert.deepEqual(inbox.gc({ at: T0 + 21 }), { removed: 0, prunedRevisions: 0 });
+    assert.deepEqual(inbox.recordFor('om_1').state, 'in_flight');
+    assert.deepEqual(inbox.gc({ at: T0 + 20 + ACK_TIMEOUT_MS }), { removed: 1, prunedRevisions: 1 });
+    assert.deepEqual(revisionNumbers(dir, 'om_1'), [5, 6]);
+  }
+
+  // A concurrent writer that already published r6 wins; stale publish fails closed.
+  {
+    const dir = tempDir(t);
+    const inbox = makeInbox(dir, { maxRevisionsPerRecord: 2 });
+    seedFiveRevisions(inbox);
+    assert.deepEqual(inbox.gc({ at: T0 + 10 }), { removed: 3, prunedRevisions: 3 });
+    assert.deepEqual(revisionNumbers(dir, 'om_1'), [4, 5]);
+    const target6 = revPath(dir, 'om_1', 6);
+    let injected = false;
+    const stale = makeInbox(dir, {
+      ensureDir: false,
+      linkSync: (existingPath, newPath) => {
+        if (!injected && newPath === target6) {
+          injected = true;
+          const competitor = JSON.parse(fs.readFileSync(revPath(dir, 'om_1', 5), 'utf8'));
+          competitor.state_version = 6;
+          competitor.last_error = 'competitor-writer';
+          fs.writeFileSync(target6, JSON.stringify(competitor));
+        }
+        return fs.linkSync(existingPath, newPath);
+      },
+    });
+    const claimed = stale.claimBatch('oc_1', { at: T0 + 20 });
+    assert.equal(injected, true);
+    assert.deepEqual(claimed, []);
+    const competitor = JSON.parse(fs.readFileSync(target6, 'utf8'));
+    assert.equal(competitor.state_version, 6);
+    assert.equal(competitor.last_error, 'competitor-writer');
+    assert.equal(competitor.state, 'received');
+    assert.deepEqual(revisionNumbers(dir, 'om_1'), [4, 5, 6]);
+    const current = stale.recordFor('om_1');
+    assert.equal(current.state_version, 6);
+    assert.equal(current.last_error, 'competitor-writer');
+    assert.equal(stale.recordFor('om_1').state, 'received');
+    assert.equal(fs.readdirSync(dir).some((name) => name.startsWith('.tmp-')), false);
+  }
+});
+
+test('S1-T5 gc: missing directory is a zero-result no-op', (t) => {
+  const dir = tempDir(t);
+  const missing = path.join(dir, 'absent');
+  const inbox = makeInbox(missing, { ensureDir: false });
+  assert.deepEqual(inbox.gc({ at: T0 }), { removed: 0, prunedRevisions: 0 });
+  assert.equal(fs.existsSync(missing), false);
+});

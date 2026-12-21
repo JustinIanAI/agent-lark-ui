@@ -52,13 +52,59 @@ already ships in `v0.9.1`.
   `resource-coordination`, `risk-authorization`, `release-approval`.
 - **Compositional UI Runtime**: deterministic composition
   (`src/ui-composer.mjs`), capability profiles (`src/im-capability.mjs`),
-  card budgets (`src/card-budget.mjs`) and feed de-duplication
-  (`src/feed-dedup.mjs`).
+  card budgets (`src/card-budget.mjs`), the unified L4 pipeline
+  (`src/l4-pipeline.mjs`: validate → compose → guarded render/fold → budget →
+  Card 2.0) across all eight built-in templates, external templates and raw
+  block surfaces, and feed de-duplication (`src/feed-dedup.mjs`). Every stage
+  reads limits from `FEISHU_CARD_V2_PROFILE` (or a supplied profile); stage
+  exceptions degrade to a valid Card 2.0 fallback element with a sanitized
+  `L4_PIPELINE_FALLBACK` warning (`stage` `validate|compose|render|budget`)
+  and never throw out of compile/render. Warnings propagate through compile
+  results using the frozen warning-key whitelist.
+- **`UX-007` card defaults**: Card 2.0 config is
+  `{ width_mode: 'fill', update_multi: true }` on every emitter (no
+  `wide_screen_mode`); native tables default `row_height: 'auto'` with
+  `row_max_height: '120px'`, compute weighted integer `%` column widths with
+  explicit `%` widths reserved, and classify cells through the shared
+  `tableCellExceedsProfile` predicate (visual width `> 120` or `> 4` lines or
+  a fenced code fence → `kv_cards`; profile fields
+  `native_table_max_cell_visual_width` 1..200 and
+  `native_table_max_cell_lines` 1..1000); `metric_row` uses weighted
+  `bisect`/`trisect` columns; `img` elements carry
+  `scale_type: 'fit_horizontal'` alongside `mode`; long replies (`format:
+  'card'`) fold fenced code/appendix sections over 2048 UTF-8 bytes into
+  collapsible panels (`LONG_REPLY_BLOCK_FOLDED`), pack chunks to the
+  28,672-byte card budget without the 8,000-char default cap, and degrade
+  pathological over-budget cards with `CARD_PAYLOAD_OVER_BUDGET`.
+- **Inbound context and topic batching**: every derived inbound payload and
+  inbox record carries additive `context_hint` (`has_explicit_mention`,
+  `thread_root_id`, `related_request_id`); opt-in
+  `AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` partitions fresh and requeued
+  messages by trimmed thread root for dispatch and consumer peek/claim while
+  ACK stays by `message_id` (default `false` keeps chat-level batching).
 - **Durable Inbound Delivery** (`v0.9.1`): opt-in local inbox
-  (`src/inbound-inbox.mjs`) with per-chat coalescing, idempotent dispatch and
-  acknowledgement.
-- **MCP server**: local stdio JSON-RPC server exposing eleven tools,
-  including `wait_for_decision` for pure-local polling of a local decision.
+  (`src/inbound-inbox.mjs`) with per-chat coalescing, immutable revision files,
+  idempotent dispatch and acknowledgement, and the Doorbell + Pull/Ack drain
+  (`agent-lark-ui inbox pull|ack`) backed by shared-lease all-or-nothing
+  claims, lease-fenced ACKs and bounded revision retention (newest two per
+  record by default, with active leases deferred).
+- **MCP server**: local stdio JSON-RPC server exposing fourteen tools:
+  the decision tools, `wait_for_decision` for pure-local polling of a local
+  decision, and `peek_inbound_inbox`, `claim_inbound_batch` and
+  `ack_inbound_messages` for the local durable inbox (same semantics as
+  `agent-lark-ui inbox pull|ack`). `send_decision_card` supports opt-in
+  `feed_dedup` (same suppression/coalescing semantics as the CLI) and keeps
+  subtraction-default parity: omitted `allow_input` normalizes to `false` and
+  template-provided recommended `style: 'primary'` options are never reordered
+  or rewritten.
+- **Reliability**: error/log output uses a closed error whitelist
+  (`name`, `message`, `status`, `code`, `feishu_code`) plus secret and
+  Authorization/Bearer scrubbing; inbox dispatch and dead-letter logs are
+  structured (`inbound_dispatch`, `inbound_dead_letter`); history sweep
+  `start_time` is floored to Unix seconds while cursors stay in milliseconds;
+  the webhook `User-Agent` is derived from `package.json`
+  (`agent-lark-ui/<package version>`); and concurrent HITL store binds
+  converge without losing processing records or terminal states.
 - **Local HITL loop (`--local-hitl`)**: `agent-lark-bridge --local-hitl` (or
   `AGENT_HITL_LOCAL_ONLY=1`) commits card clicks directly to the shared local
   `AGENT_HITL_STORE` without `AGENT_WEBHOOK_URL`; pair it with MCP
@@ -68,8 +114,8 @@ already ships in `v0.9.1`.
   (`sdk.Domain.Feishu`, `open.feishu.cn`); set `lark` for international Lark
   (`sdk.Domain.Lark`, `open.larksuite.com`).
 - **CLI**: seven bins — the unified `agent-lark-ui` dispatcher (subcommands
-  `init`, `doctor`, `setup`, `send`, `reply`, `bridge`, `mcp`, `help`) and
-  `agent-lark-send`, `agent-lark-reply`, `agent-lark-bridge`,
+  `init`, `doctor`, `setup`, `send`, `reply`, `bridge`, `mcp`, `inbox`,
+  `help`) and `agent-lark-send`, `agent-lark-reply`, `agent-lark-bridge`,
   `agent-lark-image`, `agent-lark-table`, `agent-lark-mcp`.
 - **Onboarding helpers**: `agent-lark-ui init` (safe atomic `0600` env file),
   `agent-lark-ui doctor` (presence-only read-only diagnostics) and
@@ -197,6 +243,16 @@ Or, for a zero-webhook local loop, start `agent-lark-bridge --local-hitl`
 `AGENT_HITL_STORE`. Set `FEISHU_DOMAIN=lark` for international Lark
 (`open.larksuite.com`); the default `feishu` uses `open.feishu.cn`.
 
+Drain the optional durable inbound inbox locally (no Feishu credentials are
+needed when `AGENT_LARK_INBOUND_INBOX_DIR` is configured; the gateway stays a
+Doorbell and its idempotency keys do not rotate):
+
+```sh
+agent-lark-ui inbox pull --peek --json
+agent-lark-ui inbox pull --claim --chat-id oc_example_chat_001 --limit 1 --json
+agent-lark-ui inbox ack --message-id om_example_inbound_001 --lease-id lease_example_001 --json
+```
+
 The unified CLI wraps onboarding and the existing bins:
 
 ```sh
@@ -241,7 +297,7 @@ Start here:
 
 | Bin | Purpose |
 | --- | --- |
-| `agent-lark-ui` | Unified dispatcher with subcommands `init`, `doctor`, `setup`, `send`, `reply`, `bridge`, `mcp` and `help` |
+| `agent-lark-ui` | Unified dispatcher with subcommands `init`, `doctor`, `setup`, `send`, `reply`, `bridge`, `mcp`, `inbox` and `help`; `inbox pull` previews or claims local durable inbox groups and `inbox ack` acknowledges message ids idempotently |
 | `agent-lark-send` | Send or preview a `DecisionRequest` as Card 2.0; compile built-in and external templates; manage lifecycle and execution receipts |
 | `agent-lark-reply` | Send or reply with text or Card 2.0 Markdown, with optional working→done reaction transition |
 | `agent-lark-bridge` | Resident WebSocket long-connection bridge for `im.message.receive_v1` forwarding and `card.action.trigger` callbacks |
@@ -259,7 +315,7 @@ remaining configuration from the environment and the resolved env file.
 
 ## MCP server
 
-`agent-lark-mcp` exposes eleven local tools:
+`agent-lark-mcp` exposes fourteen local tools:
 
 - `list_decision_templates`
 - `get_decision_template_schema`
@@ -272,11 +328,34 @@ remaining configuration from the environment and the resolved env file.
 - `get_decision_status`
 - `get_decision_metrics`
 - `wait_for_decision`
+- `peek_inbound_inbox`
+- `claim_inbound_batch`
+- `ack_inbound_messages`
 
 `send_decision_card` uses `FEISHU_CHAT_ID` (fallback `LARK_CHAT_ID`) as the
 default `chat_id` when it is omitted; an explicit `chat_id` always wins. The
 shared HITL store path resolves through `AGENT_HITL_STORE` (see the
 Configuration table).
+
+`send_decision_card` accepts one additive optional property `feed_dedup`
+(`{ file_path, dedup_key?, cooldown_ms?, burst_window_ms?,
+burst_cap_per_window? }`; `file_path` 1..4096 chars, `dedup_key` 1..256,
+`cooldown_ms` 0..86400000 default 30000, `burst_window_ms` 0..604800000
+default 300000, `burst_cap_per_window` 1..1000 default 5, with
+`burst_window_ms >= cooldown_ms`). It is live-only: `dry_run: true`, malformed
+values, unknown keys, control characters and blank paths fail with
+`INVALID_TOOL_ARGUMENTS` before compile, channel init or filesystem writes.
+When present, the guard runs before Feishu send; suppressed/coalesced sends
+return `{ ok: true, dry_run: false, template, request_id, card_schema: '2.0',
+warnings: [{ code: 'FEED_SUPPRESSED' | 'FEED_COALESCED', reason,
+suppressed_count, next_allowed_at }] }` (plus compiled warnings, no
+`message_id`, no HITL store persistence). Approval priority bypasses
+suppression. When absent, behavior, output shape and disk writes are
+unchanged and MCP never auto-enables feed-dedup from environment/config.
+Subtraction defaults are identical across built-ins, external templates and
+raw requests: omitted `allow_input` is `false` (no rendered input control) and
+default recommended options remain `style: 'primary'` in their original
+order.
 
 `wait_for_decision` is a pure-local, credential-free poll of that shared
 store (`request_id`, optional `store_path`, `timeout_ms` default `30000` ms up
@@ -287,6 +366,36 @@ timeout it returns `timed_out: true` with `code: "TIMEOUT"` and the latest
 status so callers can keep the timeout short and re-call. Combined with
 `agent-lark-bridge --local-hitl` it completes the card-click loop without
 `AGENT_WEBHOOK_URL`.
+
+`peek_inbound_inbox` (`chat_id`, `limit` 1..500 default 50),
+`claim_inbound_batch` (`chat_id`, `limit` 1..50 default 1) and
+`ack_inbound_messages` (`message_ids` 1..500, optional `lease_id`) share the
+same consumer logic as `agent-lark-ui inbox pull|ack`. Peek is strictly
+read-only; claim returns whole dispatchable groups under one shared lease per
+group in deterministic `(received_at, message_id)` order and leaves no partial
+subset on a lost CAS; ACK is idempotent and requires the matching unexpired
+`lease_id` to complete `in_flight` records. A missing
+`AGENT_LARK_INBOUND_INBOX_DIR` returns `INBOX_NOT_CONFIGURED` with zero writes
+even when no Feishu credentials are configured. The gateway remains a
+Doorbell: `Idempotency-Key` and `batch_id` never rotate, and delivery stays
+at-least-once.
+
+When `AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` (default `false`), inbox
+dispatch and consumer peek/claim partition batches by trimmed thread root
+(`deriveTopicBatchId`, never mixing non-empty roots with each other or the
+empty-root fallback; ACK remains by `message_id`). Inbound payloads and inbox
+records carry the additive deterministic `context_hint`
+(`has_explicit_mention`, `thread_root_id`, `related_request_id`), and
+`buildBatchPayload` propagates the first ordered record's hint.
+
+Inbox reliability details: `inbound_dispatch` logs the dispatch outcome
+(`succeeded` / `failed_retry`), `inbound_dead_letter` logs `dispatch_failed`
+or `ack_timeout` (errors sanitized, no credential fields); a history sweep
+sends `start_time` as floored Unix seconds while the stored cursor remains
+milliseconds; revision GC keeps the newest two files per record by default,
+validates the whole group first and defers active delivery leases. The webhook
+request `User-Agent` is `agent-lark-ui/<version>` read from the installed
+`package.json`.
 
 See [`docs/INTEGRATIONS.md`](docs/INTEGRATIONS.md) for copy-pasteable Codex
 CLI, Claude Code, Cursor and generic stdio MCP client configuration, always
@@ -305,10 +414,11 @@ environment fallback):
   `fields`, `blocks` and a compiling `minimal_example`. Caps: template strings
   ≤ 20000 UTF-16 code units and ≤ 64 placeholders; `string_list` ≤ 20 items;
   input/render caps 262144 chars; external files ≤ 262144 bytes.
-- External templates compile through `validateDecisionRequest()` and the
-  allowlisted block renderer only. They default to `allow_input: false` and
-  fail closed with `MISSING_REQUIRED_EVIDENCE` when required evidence is
-  absent.
+- External templates compile through the same L4 pipeline
+  (validate → compose → guarded render/fold → budget → Card 2.0),
+  `validateDecisionRequest()` and the allowlisted block renderer only. They
+  default to `allow_input: false` and fail closed with
+  `MISSING_REQUIRED_EVIDENCE` when required evidence is absent.
 - Unknown or forbidden keys, reserved input field names, raw `actions`/`table`
   blocks, `payload` options and raw Card/HTML bypasses fail with
   `INVALID_EXTERNAL_TEMPLATE`.
@@ -361,7 +471,8 @@ your operator-owned path (see the env-file section above) and keep it at
 | `AGENT_MERGE_FORWARD_MAX_ITEM_CHARS` | Per-message char cap (default `2000`). |
 | `AGENT_MERGE_FORWARD_MAX_TOTAL_CHARS` | Whole transcript char cap, footer included (default `12000`). |
 | `AGENT_MERGE_FORWARD_TIMEOUT_MS` | Total deadline shared by expansion API calls (default `10000`). |
-| `AGENT_LARK_INBOUND_INBOX_DIR` | Opt-in durable inbound inbox directory; unset keeps the direct-forward path. |
+| `AGENT_LARK_INBOUND_INBOX_DIR` | Opt-in durable inbound inbox directory; unset keeps the direct-forward path and makes `inbox pull|ack` / inbox MCP tools return `INBOX_NOT_CONFIGURED`. |
+| `AGENT_LARK_INBOUND_BATCH_BY_ROOT` | Boolean (default `false`): when the inbox is enabled and `true`, partition batches by `(chat_id, trimmed root_id)` for dispatch and consumer peek/claim; ACK stays by `message_id`, and empty roots use the existing chat-level batch id. |
 | `AGENT_LARK_INBOUND_COALESCE_MS` | Same-chat burst window in ms (default `1500` when the inbox is on; `0` disables coalescing). |
 | `AGENT_LARK_INBOUND_ACK_TIMEOUT_MS` | End-to-end ACK timeout in ms (default `60000`; `0` disables retry). |
 | `AGENT_LARK_INBOUND_MAX_RETRIES` | Additional dispatch attempts after the first (default `5`). |
@@ -387,7 +498,10 @@ your operator-owned path (see the env-file section above) and keep it at
   `wait_for_decision` tool polls it locally without network or credentials.
   Without a valid `AGENT_WEBHOOK_URL`, inbound message forwarding and the
   durable inbox are skipped (inbox files stay untouched; a startup warning is
-  logged) until a webhook is configured.
+  logged) until a webhook is configured. A configured local queue can be
+  inspected or drained with `agent-lark-ui inbox pull|ack` or the three inbox
+  MCP tools; the gateway is a Doorbell only and its `Idempotency-Key` /
+  `batch_id` do not rotate.
 - **`FEISHU_CHAT_ID` is only an optional default.** `FEISHU_CHAT_ID` (fallback
   `LARK_CHAT_ID`) supplies the target chat only when `--chat-id` (CLI) or
   `chat_id` (MCP tool) is omitted; an explicit `--chat-id` or `chat_id` always

@@ -51,13 +51,15 @@ const IMAGE_KEY_RE = /^img_[A-Za-z0-9._-]+$/;
  * @param {string} params.img_key Feishu uploaded image key (`img_...`)
  * @param {string} [params.alt] plain_text alt/accessibility text
  * @param {string} [params.mode] `fit_horizontal` (default), `large`, ...
+ * @param {string} [params.scale_type] `fit_horizontal` (default), ...
  * @param {boolean} [params.preview]
- * @returns {{tag: 'img', img_key: string, alt: {tag: 'plain_text', content: string}, mode: string, preview: boolean}}
+ * @returns {{tag: 'img', img_key: string, alt: {tag: 'plain_text', content: string}, mode: string, scale_type: string, preview: boolean}}
  */
 export function buildImageElement({
   img_key: imgKey,
   alt,
   mode = 'fit_horizontal',
+  scale_type: scaleType = 'fit_horizontal',
   preview = true,
 } = {}) {
   if (
@@ -73,12 +75,21 @@ export function buildImageElement({
   if (typeof mode !== 'string' || !/^[A-Za-z0-9_-]+$/.test(mode)) {
     throw new RangeError('buildImageElement requires a valid img mode string.');
   }
+  if (
+    typeof scaleType !== 'string' ||
+    !/^[A-Za-z0-9_-]+$/.test(scaleType)
+  ) {
+    throw new RangeError(
+      'buildImageElement requires a valid img scale_type string.',
+    );
+  }
   const altText = typeof alt === 'string' && alt.trim() !== '' ? alt.trim() : 'image';
   return {
     tag: 'img',
     img_key: imgKey,
     alt: { tag: 'plain_text', content: altText },
     mode,
+    scale_type: scaleType,
     preview: preview !== false,
   };
 }
@@ -633,7 +644,7 @@ function baseCard({ request, titlePrefix, template, extraElements, notice }) {
 
   return {
     schema: '2.0',
-    config: { wide_screen_mode: true, update_multi: true },
+    config: { width_mode: 'fill', update_multi: true },
     header: {
       title: {
         tag: 'plain_text',

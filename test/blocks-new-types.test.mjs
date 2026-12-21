@@ -54,7 +54,7 @@ test('BLOCK_TYPES and BLOCKS_SCHEMA describe exactly the 11 safe blocks in schem
   }
 });
 
-test('metric_row renders one column_set flow row for 2-4 items', () => {
+test('metric_row renders one weighted column_set row for 2-4 items', () => {
   const block = {
     type: 'metric_row',
     items: [
@@ -66,9 +66,18 @@ test('metric_row renders one column_set flow row for 2-4 items', () => {
   const elements = renderBlocksToElements([block]);
   assert.equal(elements.length, 1);
   assert.equal(elements[0].tag, 'column_set');
+  assert.equal(elements[0].flex_mode, 'bisect');
+  assert.equal(elements[0].horizontal_align, 'left');
+  assert.equal(elements[0].horizontal_spacing, '8px');
   assert.equal(elements[0].columns.length, 2);
-  assert.equal(elements[0].columns[0].elements.length, 2);
-  assert.equal(elements[0].columns[0].elements[0].tag, 'markdown');
+  for (const column of elements[0].columns) {
+    assert.equal(column.tag, 'column');
+    assert.equal(column.width, 'weighted');
+    assert.equal(column.weight, 1);
+    assert.equal(column.vertical_align, 'center');
+    assert.equal(column.elements.length, 2);
+    assert.equal(column.elements[0].tag, 'markdown');
+  }
   assert.equal(
     elements[0].columns[0].elements[0].content.includes('P0'),
     true,
@@ -77,6 +86,25 @@ test('metric_row renders one column_set flow row for 2-4 items', () => {
     elements[0].columns[0].elements[1].content.includes('3'),
     true,
   );
+
+  for (const count of [3, 4]) {
+    const items = Array.from({ length: count }, (_, index) => ({
+      label: `M${index}`,
+      value: `${index + 1}`,
+    }));
+    const [row] = renderBlocksToElements([{ type: 'metric_row', items }]);
+    assert.equal(row.tag, 'column_set');
+    assert.equal(row.flex_mode, 'trisect');
+    assert.equal(row.horizontal_align, 'left');
+    assert.equal(row.horizontal_spacing, '8px');
+    assert.equal(row.columns.length, count);
+    for (const column of row.columns) {
+      assert.equal(column.tag, 'column');
+      assert.equal(column.width, 'weighted');
+      assert.equal(column.weight, 1);
+      assert.equal(column.vertical_align, 'center');
+    }
+  }
 });
 
 test('metric_row rejects 1 item, 5 items, unknown fields and control chars', () => {

@@ -291,7 +291,8 @@ test('contract-change compiles request, blocks, card and preserves optional fiel
   ]);
   assert.deepEqual(compiled.request.tables[0].rows, [{ path: 'src/a.mjs' }]);
   assert.equal(compiled.request.tables[0].page_size, 5);
-  assert.equal(compiled.request.tables[0].row_height, 'low');
+  assert.equal(compiled.request.tables[0].row_height, 'auto');
+  assert.equal(compiled.request.tables[0].row_max_height, '120px');
   assert.equal(compiled.request.tables[0].mode, 'auto');
   assert.equal(validateDecisionRequest(compiled.request).ok, true);
   assert.equal(validateBlocks(compiled.blocks).ok, true);
@@ -300,7 +301,7 @@ test('contract-change compiles request, blocks, card and preserves optional fiel
 
   assert.equal(compiled.card.schema, '2.0');
   assert.deepEqual(compiled.card.config, {
-    wide_screen_mode: true,
+    width_mode: 'fill',
     update_multi: true,
   });
   assert.equal(compiled.card.header.template, 'orange');

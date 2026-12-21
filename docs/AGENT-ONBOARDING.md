@@ -124,13 +124,27 @@ Follow these steps in order:
 7. **Register MCP only if requested.** Configure `agent-lark-mcp` in the
    client with `AGENT_ENV_FILE` in the env block, following
    [`INTEGRATIONS.md`](INTEGRATIONS.md).
-8. **Explain local HITL options if asked.** Card-click completion requires the
-   resident `agent-lark-bridge`: default mode resolves clicks through a
-   reachable `AGENT_WEBHOOK_URL`, while `agent-lark-bridge --local-hitl` (or
-   `AGENT_HITL_LOCAL_ONLY=1`) commits clicks directly to the shared local
-   store without a webhook and the MCP tool `wait_for_decision` polls that
-   store locally. Set `FEISHU_DOMAIN=lark` for the international Lark domain;
-   the default `feishu` uses `open.feishu.cn`.
+8. **Explain local HITL and inbox options if asked.** Card-click completion
+   requires the resident `agent-lark-bridge`: default mode resolves clicks
+   through a reachable `AGENT_WEBHOOK_URL`, while
+   `agent-lark-bridge --local-hitl` (or `AGENT_HITL_LOCAL_ONLY=1`) commits
+   clicks directly to the shared local store without a webhook and the MCP
+   tool `wait_for_decision` polls that store locally. If
+   `AGENT_LARK_INBOUND_INBOX_DIR` is set, the durable inbox can be drained
+   locally with `agent-lark-ui inbox pull|ack` or the MCP
+   `peek_inbound_inbox` / `claim_inbound_batch` / `ack_inbound_messages`
+   tools; inbox consumers need no Feishu credentials, and the gateway stays a
+   Doorbell whose `Idempotency-Key`/`batch_id` never rotate. Derived inbound
+   payloads and inbox records carry deterministic `context_hint`
+   (`has_explicit_mention`, `thread_root_id`, `related_request_id`), and
+   `AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` opts into grouping dispatch and
+   inbox peek/claim by trimmed thread root (claim stays shared-lease
+   whole-group, ACK by `message_id`). Card defaults are `{ width_mode: "fill",
+   update_multi: true }` with auto-height native tables (max `120px`, 120
+   visual width / 4-line `tableCellExceedsProfile`, weighted columns),
+   `scale_type: "fit_horizontal"` images and unified L4 pipeline warnings. Set
+   `FEISHU_DOMAIN=lark` for the international Lark domain; the default `feishu`
+   uses `open.feishu.cn`.
 9. **Report actual outcomes only.** If a command fails, show the sanitized
    error and stop.
 10. **State the `v0.9.1` limits.** The package is not yet published on the npm
@@ -142,13 +156,23 @@ Follow these steps in order:
     `AGENT_WEBHOOK_URL`, while `agent-lark-bridge --local-hitl` (or
     `AGENT_HITL_LOCAL_ONLY=1`) plus MCP `wait_for_decision` completes the loop
     locally without a webhook (inbound message forwarding still requires a
-    valid `AGENT_WEBHOOK_URL`).
+    valid `AGENT_WEBHOOK_URL`, and a configured `AGENT_LARK_INBOUND_INBOX_DIR`
+    is drained with `agent-lark-ui inbox pull|ack` or the three inbox MCP
+    tools; the gateway idempotency key does not rotate). MCP feed dedup is
+    opt-in live-only via `send_decision_card.feed_dedup`: never enabled by env
+    or config, rejected with `dry_run: true`, returns `FEED_SUPPRESSED` /
+    `FEED_COALESCED` warnings with no `message_id` and no store write;
+    omitted defaults (`allow_input: false`, primary option style, explicit
+    styles preserved) are shared by templates, CLI and MCP.
 
 ## Safety rules
 
 - Never echo, log, paste, or commit `FEISHU_APP_SECRET` or any token.
 - Ask only for `FEISHU_APP_ID`, `FEISHU_APP_SECRET` and `FEISHU_CHAT_ID`.
 - Run `--dry-run` (CLI) or `dry_run: true` (MCP) first, always.
+- Errors and logs are sanitized with a closed whitelist and secret scrubbing
+  (including Authorization/Bearer values); never paste raw response headers or
+  tokens back to the human.
 - Obey the `never echo` rule for every credential and the
   `explicit confirmation` gate before any live Feishu send or patch.
 - Do not place the env file inside a git repository; create it with
@@ -166,11 +190,20 @@ Report back:
 - the dry-run JSON result;
 - the live command preview with values redacted, and the actual result only
   after explicit confirmation;
-- any `v0.9.1` limitations that apply: default local HITL callbacks need
+- any `v0.9.1` limitations that apply: MCP `feed_dedup` requires explicit
+  per-call live opt-in (no env/config auto-enable, `dry_run: true` rejected);
+  default local HITL callbacks need
   bridge + `AGENT_WEBHOOK_URL`, while `agent-lark-bridge --local-hitl` (or
   `AGENT_HITL_LOCAL_ONLY=1`) plus MCP `wait_for_decision` closes the click
   loop without a webhook (inbound forwarding still needs `AGENT_WEBHOOK_URL`);
   `FEISHU_DOMAIN` defaults to `feishu` (`open.feishu.cn`) and accepts `lark`
   (`open.larksuite.com`); `FEISHU_CHAT_ID` is only an optional default
-  overridden by an explicit `--chat-id`; and registry installation is planned
-  for `v1.0.0`.
+  overridden by an explicit `--chat-id`; a configured
+  `AGENT_LARK_INBOUND_INBOX_DIR` is drained with `agent-lark-ui inbox pull|ack`
+  or MCP `peek_inbound_inbox` / `claim_inbound_batch` / `ack_inbound_messages`
+  without rotating gateway idempotency keys (opt-in
+  `AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` partitions dispatch and peek/claim
+  by trimmed thread root, with deterministic `context_hint` on inbound
+  records); MCP `feed_dedup` is opt-in live-only (never env/config-enabled and
+  rejected for `dry_run: true`); and registry installation is planned for
+  `v1.0.0`.

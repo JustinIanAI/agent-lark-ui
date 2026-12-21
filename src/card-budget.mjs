@@ -19,6 +19,7 @@ const ELLIPSIS = '…';
 const APPENDIX_FOLD_NOTE = '附录已折叠';
 
 import { measureVisualWidth } from './hitl-card.mjs';
+import { tableCellExceedsProfile } from './im-capability.mjs';
 
 function isPlainObject(value) {
   return (
@@ -211,6 +212,17 @@ function measureCellVisualWidth(value) {
   return measureVisualWidth(value);
 }
 
+function renderedCellText(value) {
+  if (Array.isArray(value)) {
+    return value.map((pill) => String(pill?.text ?? '')).join(' / ');
+  }
+  if (value && typeof value === 'object' && typeof value.text === 'string') {
+    return value.text;
+  }
+  if (value === undefined || value === null) return '';
+  return String(value);
+}
+
 /**
  * Rung 1: fold trailing appendix collapsible panels (last-first, passive
  * content only) into one "附录已折叠" note. R2 P2-6: panels listed in
@@ -252,13 +264,18 @@ function degradeOversizedTables(elements, profile) {
     if (!isNativeTable(element)) return element;
     const overColumns = element.columns.length > profile.native_table_max_columns;
     const overRows = element.rows.length > profile.native_table_max_rows;
-    const overCellWidth = element.rows.some((row) =>
+    const overCell = element.rows.some((row) =>
       element.columns.some((column) => {
         const cell = row[column.name];
-        return cell != null && measureCellVisualWidth(cell) > profile.native_table_max_cell_visual_width;
+        if (cell === undefined || cell === null) return false;
+        const text = renderedCellText(cell);
+        return tableCellExceedsProfile(
+          { visualWidth: measureCellVisualWidth(text), text },
+          profile,
+        );
       }),
     );
-    if (!overColumns && !overRows && !overCellWidth) return element;
+    if (!overColumns && !overRows && !overCell) return element;
     const lines = [
       element.columns
         .map((column) => String(column.display_name ?? column.name ?? ''))

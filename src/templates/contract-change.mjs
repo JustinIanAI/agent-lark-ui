@@ -12,6 +12,8 @@ import {
   MAX_BLOCKS,
   validateBlocks,
 } from '../blocks.mjs';
+import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
+import { sanitizeL4Warnings } from '../l4-pipeline.mjs';
 import {
   HITL_PROTOCOL,
   validateDecisionRequest,
@@ -740,10 +742,19 @@ export function compileContractChangeInput(input, context = {}) {
         'MAX_BLOCKS_EXCEEDED',
       );
     }
+    const guardWarnings = [];
+    const activeProfile =
+      context.capabilityProfile === undefined
+        ? context.profile === undefined
+          ? FEISHU_CARD_V2_PROFILE
+          : context.profile
+        : context.capabilityProfile;
     let card;
     try {
       card = buildCard(prepared.request, blocks, {
         titlePrefix: 'Contract Change',
+        profile: activeProfile,
+        warnings: guardWarnings,
       });
     } catch (error) {
       return compileError(
@@ -762,6 +773,9 @@ export function compileContractChangeInput(input, context = {}) {
       elements: card.body.elements,
       card,
     };
+    if (guardWarnings.length > 0) {
+      result.warnings = sanitizeL4Warnings(guardWarnings);
+    }
     const sanitized = sanitizeTemplatePayload(result, secrets);
     const blockCheck = validateBlocks(sanitized.blocks);
     if (!blockCheck.ok) {

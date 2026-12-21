@@ -108,7 +108,9 @@ test('MCP server handles initialize, notifications, ping and tools/list', async 
   );
   const names = listed.result.tools.map((tool) => tool.name).sort();
   assert.deepEqual(names, [
+    'ack_inbound_messages',
     'cancel_decision_card',
+    'claim_inbound_batch',
     'get_decision_metrics',
     'get_decision_status',
     'get_decision_template_schema',
@@ -117,6 +119,7 @@ test('MCP server handles initialize, notifications, ping and tools/list', async 
     'list_decision_templates',
     'mark_decision_applied',
     'mark_decision_failed',
+    'peek_inbound_inbox',
     'send_decision_card',
     'wait_for_decision',
   ]);
@@ -490,7 +493,7 @@ test('MCP bin is wired in package metadata and works over real stdio', () => {
   assert.equal(responses.length, 3);
   assert.equal(responses[0].result.serverInfo.name, MCP_SERVER_NAME);
   assert.deepEqual(responses[1].result, {});
-  assert.equal(responses[2].result.tools.length, 11);
+  assert.equal(responses[2].result.tools.length, 14);
   assert.equal(/\n\s+at\s/.test(result.stderr), false);
 });
 
@@ -570,7 +573,7 @@ test('S2-T6.1 MCP registers 11 tools with strict receipt schemas and updated ins
     id: 1,
     method: 'tools/list',
   });
-  assert.equal(listed.result.tools.length, 11);
+  assert.equal(listed.result.tools.length, 14);
   const byName = new Map(listed.result.tools.map((tool) => [tool.name, tool]));
   for (const name of ['mark_decision_applied', 'mark_decision_failed']) {
     const tool = byName.get(name);
@@ -1107,9 +1110,9 @@ test('S2-T5: SEND_DECISION_CARD_SCHEMA gains exactly one additive allowed_approv
     { required: ['input'] },
     { required: ['request'] },
   ]);
-  // the other 10 schemas stay strict objects without the property
+  // the other 13 schemas stay strict objects without the property
   const others = MCP_TOOLS.filter((tool) => tool.name !== 'send_decision_card');
-  assert.equal(others.length, 10);
+  assert.equal(others.length, 13);
   for (const tool of others) {
     const properties = tool.inputSchema.properties ?? {};
     assert.equal(
@@ -1537,6 +1540,7 @@ test('MCP send_decision_card SEND_DECISION_CARD_SCHEMA gains exactly layout_hint
     'chat_id',
     'composer_adapter_name',
     'dry_run',
+    'feed_dedup',
     'input',
     'layout_hint',
     'request',
@@ -1549,7 +1553,7 @@ test('MCP send_decision_card SEND_DECISION_CARD_SCHEMA gains exactly layout_hint
     'detailed',
   ]);
   assert.equal(sendTool.inputSchema.properties.composer_adapter_name.maxLength, 64);
-  assert.equal(listed.result.tools.length, 11, 'tool count stays 11');
+  assert.equal(listed.result.tools.length, 14, 'tool count stays 14');
 });
 
 // ── Codex Round 1 review probes (P1-1) ──

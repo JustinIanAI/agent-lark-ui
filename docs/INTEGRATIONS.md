@@ -23,7 +23,10 @@ path and credential below is a placeholder.
    Fill in `LARK_APP_ID`, `LARK_APP_SECRET`, `AGENT_WEBHOOK_URL` (required for
    the default bridge, optional with `agent-lark-bridge --local-hitl`) and
    `ALLOWED_USER_IDS`; optionally set `FEISHU_DOMAIN=feishu|lark` (`feishu`
-   default → `open.feishu.cn`; `lark` → `open.larksuite.com`) (see
+   default → `open.feishu.cn`; `lark` → `open.larksuite.com`),
+   `AGENT_LARK_INBOUND_INBOX_DIR` for Durable Inbound Delivery, and
+   optionally `AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` to partition inbox
+   dispatch and consumer peek/claim by trimmed thread root (see
    [`QUICKSTART.md`](QUICKSTART.md)).
 
 3. Set `AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` in every client
@@ -166,13 +169,71 @@ Add the same `mcpServers` entry to `~/.cursor/mcp.json`:
 `agent-lark-ui setup --client cursor --env-file /absolute/path/to/agent-lark-ui.env`
 writes the same entry into `~/.cursor/mcp.json`. Any client that accepts a
 stdio server `command`, an `args` array and an `env` map works the same way.
-The server exposes the eleven MCP tools:
+The server exposes fourteen MCP tools:
 `list_decision_templates`, `get_decision_template_schema`,
 `get_ui_blocks_schema`, `send_decision_card`, `invalidate_decision_card`,
 `cancel_decision_card`, `mark_decision_applied`, `mark_decision_failed`,
-`get_decision_status`, `get_decision_metrics`, and `wait_for_decision`
+`get_decision_status`, `get_decision_metrics`, `wait_for_decision`
 (pure-local credential-free polling of the shared HITL store; poll interval
-`10..5000` ms, timeout default `30000` ms up to `600000` ms).
+`10..5000` ms, timeout default `30000` ms up to `600000` ms),
+`peek_inbound_inbox` (read-only preview; optional `chat_id`, `limit` 1..500
+default 50), `claim_inbound_batch` (optional `chat_id`, `limit` 1..50 default
+1), and `ack_inbound_messages` (required `message_ids` 1..500, optional
+`lease_id`). All input schemas are closed (`additionalProperties: false`).
+
+`send_decision_card` accepts one additive optional property `feed_dedup`
+(`{ file_path, dedup_key?, cooldown_ms?, burst_window_ms?,
+burst_cap_per_window? }`) for opt-in live-send feed dedup/coalescing. It is
+never auto-enabled from `AGENT_LARK_FEED_DEDUP_PATH` or config; `dry_run:
+true`, malformed values, unknown keys, blank/control paths and
+`burst_window_ms < cooldown_ms` return `INVALID_TOOL_ARGUMENTS` before compile,
+channel init or filesystem writes. When present, suppression happens before
+Feishu send and HITL store persistence: the result is `{ ok: true, dry_run:
+false, template, request_id, card_schema: "2.0", warnings: [{ code:
+"FEED_SUPPRESSED" | "FEED_COALESCED", reason, suppressed_count,
+next_allowed_at }] }` (plus compiled warnings, no `message_id`). Approval
+priority bypasses suppression; omitted `feed_dedup` leaves behavior, response
+shape and disk writes unchanged. The same surface is available in CLI as
+`--feed-dedup-path <path>`.
+
+MCP subtraction defaults match templates and CLI: omitted `allow_input`
+resolves to `false` with no rendered input control across all eight built-ins,
+external templates and raw requests, recommended options keep
+`style: "primary"` in template order, and explicit option styles are preserved
+without MCP rewriting. Card output uses `{ width_mode: "fill", update_multi:
+true }`, native table `row_height: "auto"` / `row_max_height: "120px"` with
+shared 120-visual-width / 4-line `tableCellExceedsProfile` thresholds and
+computed weighted `%` column widths, weighted `metric_row` columns, and
+`img` `scale_type: "fit_horizontal"`. All surfaces run the unified L4 pipeline
+whose sanitized warnings propagate and whose stage failures degrade to a valid
+Card 2.0 fallback element (`L4_PIPELINE_FALLBACK`); long card replies fold
+fenced code/appendix sections over 2048 UTF-8 bytes
+(`LONG_REPLY_BLOCK_FOLDED`) and chunk to 28,672 UTF-8 bytes
+(`CARD_PAYLOAD_OVER_BUDGET` degradation never throws).
+
+The three inbox tools share the same consumer logic as
+`agent-lark-ui inbox pull|ack` and need no Feishu credentials; an unset
+`AGENT_LARK_INBOUND_INBOX_DIR` returns `INBOX_NOT_CONFIGURED` with zero writes.
+Peek never creates directories or leases; claim returns whole dispatchable
+groups under one shared lease per group in deterministic
+`(received_at, message_id)` order; ACK is idempotent and requires the matching
+unexpired `lease_id` for `in_flight` records. With
+`AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` (default `false`), peek and claim use
+the same `(chat_id, trimmed root_id)` topic partitions as bridge dispatch
+(`deriveTopicBatchId`, empty-root fallback last, ACK stays by `message_id`).
+Derived inbound payloads and inbox records include additive deterministic
+`context_hint` (`has_explicit_mention`, `thread_root_id`,
+`related_request_id`), and batch payloads propagate the first ordered record's
+hint. The gateway remains a v0.9.1
+Doorbell: its `Idempotency-Key` and `batch_id` never rotate, and delivery is
+at-least-once. Inbox logs are structured (`inbound_dispatch` /
+`inbound_dead_letter`) with sanitized errors; all errors use the closed
+whitelist `{name,message,status,code,feishu_code}` plus secret and
+Authorization/Bearer scrubbing. Revision GC keeps the newest two files per
+record by default, validates the whole group first and defers active delivery
+leases. History sweep `start_time` is floored to Unix seconds while cursors
+stay in milliseconds, and webhook requests use
+`User-Agent: agent-lark-ui/<package version>` from `package.json`.
 
 ## Install the agent skill
 
@@ -208,6 +269,21 @@ directory is configured and pre-existing inbox files left untouched).
 `FEISHU_DOMAIN=feishu` (default) connects to `open.feishu.cn`; set
 `FEISHU_DOMAIN=lark` for the international Lark domain
 (`open.larksuite.com`).
+
+For a configured durable inbox, drain locally with the unified CLI (or the
+matching MCP inbox tools):
+
+```sh
+agent-lark-ui inbox pull --peek --json
+agent-lark-ui inbox pull --claim --limit 1 --json
+agent-lark-ui inbox ack --message-id om_example_inbound_001 --lease-id lease_example_001 --json
+```
+
+`pull` defaults to a read-only `--peek`; `--claim` claims whole groups under
+shared leases; `ack` is idempotent and lease-fenced for `in_flight` records.
+No Feishu credentials are required for inbox consumer commands. Errors and
+logs are sanitized and never include app secrets, webhook URLs or
+Authorization headers.
 
 Use a user-level process supervisor of your choice (for example a task runner
 or supervisor that restarts the process on exit). On Linux with systemd, a
@@ -257,6 +333,13 @@ environment variables and `ExecStart` equivalent.
   `agent-lark-bridge --local-hitl` (or set `AGENT_HITL_LOCAL_ONLY=1`) and await
   clicks with the MCP `wait_for_decision` tool against the shared
   `AGENT_HITL_STORE`.
+- **Inbox tools or `inbox pull` return `INBOX_NOT_CONFIGURED`** — set
+  `AGENT_LARK_INBOUND_INBOX_DIR` in the env file or process environment. Peek
+  and other read paths never create the directory; no Feishu credentials are
+  required to inspect or drain a configured inbox. Use `inbox pull --claim`
+  then `inbox ack --lease-id <lease_id>` (or the MCP `claim_inbound_batch` /
+  `ack_inbound_messages`) to complete deliveries; the gateway idempotency key
+  does not rotate.
 - **Lark international app** — set `FEISHU_DOMAIN=lark` to use
   `sdk.Domain.Lark` and `open.larksuite.com`; the default `feishu` uses
   `open.feishu.cn`.

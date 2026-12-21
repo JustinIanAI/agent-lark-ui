@@ -5,11 +5,10 @@ import {
   MAX_BLOCK_TITLE,
   MAX_BLOCKS,
   interpolateRawBlock,
-  renderBlocksToElements,
-  renderBlocksToElementsGuarded,
   validateBlocks,
 } from '../blocks.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
+import { renderL4Blocks, sanitizeL4Warnings } from '../l4-pipeline.mjs';
 import { normalizeMarkdownForCard } from '../markdown-normalize.mjs';
 import { headerTemplateFor } from '../hitl-card.mjs';
 import { DECISION_KINDS, validateDecisionRequest } from '../hitl-protocol.mjs';
@@ -1553,7 +1552,7 @@ function renderTokens(tokens, values, leafMax, path, state, secrets, mode) {
  * of failing the template. Callers wire folded[] into collapsible_panel
  * elements downstream.
  */
-function renderBlockMarkdown(tokens, values, leafMax, path, state, secrets, folded) {
+function renderBlockMarkdown(tokens, values, leafMax, path, state, secrets, folded, profile = FEISHU_CARD_V2_PROFILE) {
   // R2 P1-2: each block normalizes ONCE per block. A shared sink passed to
   // both this function and canFoldRendered (which normalizes again for the
   // probe) would receive duplicate entries; instead this function owns the
@@ -1579,10 +1578,10 @@ function renderBlockMarkdown(tokens, values, leafMax, path, state, secrets, fold
   // The caller's `folded` sink collects the fold entries so downstream
   // guarded rendering substitutes real collapsible_panel elements (P1-5).
   const normalized = normalizeMarkdownForCard(rawValue, {
-    profile: FEISHU_CARD_V2_PROFILE,
+    profile,
     folded,
   });
-  if (predicted > leafMax && !canFoldRendered(tokens, values, leafMax, folded)) {
+  if (predicted > leafMax && !canFoldRendered(tokens, values, leafMax, folded, profile)) {
     return {
       ok: false,
       error: errorEntry(
@@ -1606,7 +1605,7 @@ function renderBlockMarkdown(tokens, values, leafMax, path, state, secrets, fold
  * ONE string field value qualifies — list amplification and repeated
  * placeholders still fail closed (pre-existing budget behavior preserved).
  */
-function canFoldRendered(tokens, values, leafMax, folded = []) {
+function canFoldRendered(tokens, values, leafMax, folded = [], profile = FEISHU_CARD_V2_PROFILE) {
   const fieldTokens = tokens.filter((token) => token.kind === 'field');
   if (fieldTokens.length !== 1) return false;
   const value = values[fieldTokens[0].name];
@@ -1620,7 +1619,7 @@ function canFoldRendered(tokens, values, leafMax, folded = []) {
   // and lose the other block's content).
   const localFolded = [];
   const normalized = normalizeMarkdownForCard(rawValue, {
-    profile: FEISHU_CARD_V2_PROFILE,
+    profile,
     warnings: [],
     folded: localFolded,
   });
@@ -1846,7 +1845,7 @@ function mapBlockErrorPath(path) {
   return path;
 }
 
-function compileWithPrepared(prepared, input, secrets) {
+function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_PROFILE) {
   if (!isPlainObject(input)) {
     const missing = [
       missingEntry('request_id', 'template input must be a plain object', HINT_REQUEST_ID_MISSING),
@@ -2282,6 +2281,7 @@ function compileWithPrepared(prepared, input, secrets) {
         renderState,
         secrets,
         externalFolded,
+        profile,
       );
       if (!normalized.ok) {
         return sanitizeEnvelope(
@@ -2327,6 +2327,7 @@ function compileWithPrepared(prepared, input, secrets) {
         renderState,
         secrets,
         externalFolded,
+        profile,
       );
       if (!normalized.ok) {
         return sanitizeEnvelope(
@@ -2370,6 +2371,7 @@ function compileWithPrepared(prepared, input, secrets) {
         renderState,
         secrets,
         externalFolded,
+        profile,
       );
       if (!normalized.ok) {
         return sanitizeEnvelope(
@@ -2547,56 +2549,66 @@ function compileWithPrepared(prepared, input, secrets) {
   // R3 P1-3: pass the real header/config envelope so the degrade ladder
   // measures against the assembled card, not a synthetic envelope-less one.
   let elements;
-  let guardedWarnings = [];
+  const guardedWarnings = [];
   const headerTitle = truncateText(
     `[${prepared.name} · ${normalizedRequest.source_bot}] ${normalizedRequest.title}`,
     MAX_BLOCK_TITLE,
   );
-  try {
-    const guarded = renderBlocksToElementsGuarded(normalizedBlocks, {
-      profile: FEISHU_CARD_V2_PROFILE,
-      folded: externalFolded,
-      warnings: guardedWarnings,
-      header: {
-        title: { tag: 'plain_text', content: headerTitle },
-        template: headerTemplateFor(normalizedRequest),
-      },
-      config: { wide_screen_mode: true, update_multi: true },
-    });
-    elements = guarded.elements;
-  } catch {
-    return {
-      ok: false,
-      code: 'TEMPLATE_COMPILE_ERROR',
-      template: prepared.name,
-      missing: [],
-      errors: [
-        errorEntry(
-          '$',
-          'TEMPLATE_COMPILE_ERROR',
-          'failed to render block elements',
-          'Adjust the template block definitions and try again.',
-        ),
-      ],
-    };
-  }
+  const header = {
+    title: { tag: 'plain_text', content: headerTitle },
+    template: headerTemplateFor(normalizedRequest),
+  };
+  const config = { width_mode: 'fill', update_multi: true };
+  const rendered = renderL4Blocks(normalizedBlocks, {
+    profile,
+    folded: externalFolded,
+    warnings: guardedWarnings,
+    header,
+    config,
+  });
+  elements = rendered.elements;
   // R3 P2-2: Strategy B non-blocking warning policy — guarded warnings
   // (e.g. a runtime review_links value with a javascript: URL) must NOT
   // turn compilation into a hard INVALID_TEMPLATE_INPUT error. The
   // renderer already scrubbed the unsafe URL and preserved the label;
   // the warnings travel with the successful compile envelope so callers
   // can surface them alongside the card.
-  const warningEntries = guardedWarnings.map((w) =>
-    errorEntry('blocks', w.code, w.message, w.suggestion),
+  const warningEntries = sanitizeTemplatePayload(
+    sanitizeL4Warnings(guardedWarnings).map((w) => {
+      const entry = errorEntry(
+        'blocks',
+        w.code,
+        typeof w.message === 'string'
+          ? w.message
+          : `template warning ${w.code}`,
+        typeof w.suggestion === 'string'
+          ? w.suggestion
+          : 'Review the compiled template content.',
+      );
+      for (const key of [
+        'reason',
+        'adapter',
+        'bytes_over',
+        'elements_over',
+        'bytes',
+        'chars',
+        'kind',
+        'count',
+        'stage',
+        'limit',
+        'cell_path',
+      ]) {
+        if (w[key] !== undefined) entry[key] = w[key];
+      }
+      return entry;
+    }),
+    secrets,
   );
 
   const card = {
     schema: '2.0',
-    config: { wide_screen_mode: true, update_multi: true },
-    header: {
-      title: { tag: 'plain_text', content: headerTitle },
-      template: headerTemplateFor(normalizedRequest),
-    },
+    config,
+    header,
     body: { elements },
   };
 
@@ -2714,10 +2726,18 @@ function compileErrorEnvelope(preparedName, secrets) {
   );
 }
 
+function activeCompileProfile(context) {
+  if (context && typeof context === 'object') {
+    if (context.capabilityProfile !== undefined) return context.capabilityProfile;
+    if (context.profile !== undefined) return context.profile;
+  }
+  return FEISHU_CARD_V2_PROFILE;
+}
+
 function runCompile(prepared, input, context) {
   const secrets = contextSecrets(context);
   try {
-    return compileWithPrepared(prepared, input, secrets);
+    return compileWithPrepared(prepared, input, secrets, activeCompileProfile(context));
   } catch {
     return compileErrorEnvelope(prepared.name, secrets);
   }
@@ -2726,7 +2746,7 @@ function runCompile(prepared, input, context) {
 function runValidate(prepared, input, context) {
   const secrets = contextSecrets(context);
   try {
-    const compiled = compileWithPrepared(prepared, input, secrets);
+    const compiled = compileWithPrepared(prepared, input, secrets, activeCompileProfile(context));
     if (compiled.ok) {
       return {
         ok: true,

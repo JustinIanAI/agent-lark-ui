@@ -14,6 +14,7 @@ import {
   redactUrl,
   resolveEnvFilePath,
 } from '../src/config.mjs';
+import { createConfiguredInbox } from '../src/inbox-consumer.mjs';
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-config-'));
@@ -808,4 +809,75 @@ test('S1-T2: describeConfig exposes eight inbound keys and no secret', (t) => {
   assert.match(summary, /"inbound_sweep_max_pages":20/);
   assert.equal(summary.includes('super-secret-value'), false);
   assert.equal(summary.includes('very-secret-token'), false);
+});
+
+test('S1-T2: requireCredentials:false allows zero-credential local inbox config and surfaces INBOX_NOT_CONFIGURED', (t) => {
+  const dir = tempDir(t);
+  const inboxDir = path.join(dir, 'inbox');
+  const inboxEnvFile = writeEnv(dir, `AGENT_LARK_INBOUND_INBOX_DIR=${inboxDir}\n`);
+  const emptyEnvFile = path.join(dir, 'empty.env');
+  fs.writeFileSync(emptyEnvFile, '# no credentials, no webhook\n');
+
+  const local = loadConfig({
+    env: {},
+    envFile: inboxEnvFile,
+    requireWebhook: false,
+    requireCredentials: false,
+  });
+  assert.equal(local.appId, '');
+  assert.equal(local.appSecret, '');
+  assert.equal(local.webhookUrl, '');
+  assert.equal(local.inboundInboxDir, path.resolve(inboxDir));
+  const configured = createConfiguredInbox(local, {
+    ensure: false,
+    scrubber: (text) => String(text),
+  });
+  assert.equal(configured.dir, path.resolve(inboxDir));
+  assert.equal(fs.existsSync(inboxDir), false, 'ensure:false must not create the inbox dir');
+
+  const blank = loadConfig({
+    env: { LARK_APP_ID: '   ', LARK_APP_SECRET: '' },
+    envFile: emptyEnvFile,
+    requireWebhook: false,
+    requireCredentials: false,
+  });
+  assert.equal(blank.appId, '');
+  assert.equal(blank.appSecret, '');
+  assert.equal(blank.inboundInboxDir, null);
+  assert.throws(
+    () => createConfiguredInbox(blank, { ensure: false, scrubber: (text) => String(text) }),
+    (error) =>
+      error?.code === 'INBOX_NOT_CONFIGURED' &&
+      error.message === 'INBOX_NOT_CONFIGURED: AGENT_LARK_INBOUND_INBOX_DIR is not set.',
+  );
+
+  // Default remains fail-closed: required credentials still error.
+  assert.throws(
+    () =>
+      loadConfig({
+        env: {},
+        envFile: emptyEnvFile,
+        requireWebhook: false,
+      }),
+    (error) => error instanceof ConfigError && /LARK_APP_ID/.test(error.message),
+  );
+  assert.throws(
+    () =>
+      loadConfig({
+        env: {},
+        envFile: emptyEnvFile,
+        requireWebhook: false,
+        requireCredentials: true,
+      }),
+    (error) => error instanceof ConfigError && /LARK_APP_ID/.test(error.message),
+  );
+  assert.throws(
+    () =>
+      loadConfig({
+        env: { LARK_APP_ID: 'cli_only', LARK_APP_SECRET: '  ' },
+        envFile: emptyEnvFile,
+        requireWebhook: false,
+      }),
+    (error) => error instanceof ConfigError && /LARK_APP_SECRET/.test(error.message),
+  );
 });

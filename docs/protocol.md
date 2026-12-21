@@ -91,7 +91,10 @@ Option rules:
   `normalizeDecisionRequest` and `buildImageElement`). Unknown per-image fields
   fail closed. Cards
   render each entry with `buildImageElement()` as
-  `{ tag: "img", img_key, alt: { tag: "plain_text", content }, mode: "fit_horizontal", preview: true }`
+  `{ tag: "img", img_key, alt: { tag: "plain_text", content }, mode: "fit_horizontal", scale_type: "fit_horizontal", preview: true }`
+  (`scale_type` defaults to `fit_horizontal`, is validated against
+  `/^[A-Za-z0-9_-]+$/`, and invalid values throw `RangeError`; `mode` remains
+  for backward compatibility)
   directly above the decision controls (and on locked cards without adding any
   interactive component).
 - By default `allow_input` is `false`: `approval` cards render plain one-click
@@ -121,7 +124,8 @@ Unknown fields are rejected (fail-closed).
     }
   ],
   "page_size": 5,
-  "row_height": "low",
+  "row_height": "auto",
+  "row_max_height": "120px",
   "mode": "auto"
 }
 ```
@@ -129,10 +133,11 @@ Unknown fields are rejected (fail-closed).
 | Field | Required | Notes |
 | --- | --- | --- |
 | `title` | no | Optional section heading, trimmed, ≤ 200 chars, non-blank. |
-| `columns` | yes | Non-empty `Array<{ name, display_name, data_type?, width?, horizontal_align? }>`, unique non-blank `name`s. `data_type` ∈ `text` (default) \| `number` \| `markdown` \| `options`; `horizontal_align` ∈ `left` \| `center` \| `right`; `width` is an optional ≤ 32 char string. |
+| `columns` | yes | Non-empty `Array<{ name, display_name, data_type?, width?, horizontal_align? }>`, unique non-blank `name`s. `data_type` ∈ `text` (default) \| `number` \| `markdown` \| `options`; `horizontal_align` ∈ `left` \| `center` \| `right`; `width` is an optional ≤ 32 char string; explicit `%` widths are reserved verbatim and remaining budget is distributed across auto columns. |
 | `rows` | yes | `Array<Record<string, unknown>>`; every row is keyed by column `name` (unknown keys and missing cells fail closed). |
 | `page_size` | no | Integer `1–10`, default `5`. |
-| `row_height` | no | `low` (default) \| `medium` \| `high`. |
+| `row_height` | no | `auto` (default) \| `low` \| `medium` \| `high`. |
+| `row_max_height` | no | Optional `^[1-9]\d{0,2}px$` string (default `120px` only when `row_height` is `auto`; explicit with a non-auto row height or invalid value fails with `INVALID_ROW_MAX_HEIGHT`). Native table elements carry `row_max_height` only for `auto`. |
 | `mode` | no | `auto` (default) \| `native_table` \| `kv_cards` \| `wide_fallback`. |
 | `wide_image` | no | Optional `{ img_key, alt? }` validated with the same strict `img_...` rules as `images[]`; used as a zoomable fallback image for wide tables. |
 
@@ -151,16 +156,32 @@ Layout resolution (`resolveTableLayoutMode(tableSpec)`):
 
 - Explicit `mode !== "auto"` is returned as-is.
 - `mode === "auto"`:
-  1. `columns.length > NATIVE_TABLE_MAX_COLUMNS` (`5`) → `wide_fallback`.
-  2. Any cell's stringified value contains `\n` or
-     `measureVisualWidth(cellText) > NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH` (`32`
-     visual units = 16 CJK / 32 ASCII chars) → `kv_cards`.
+  1. `columns.length > profile.native_table_max_columns` (default `5`) →
+     `wide_fallback`.
+  2. Any cell exceeds the shared
+     `tableCellExceedsProfile({ visualWidth, text }, profile)` predicate:
+     visual width `> profile.native_table_max_cell_visual_width` (default
+     `120`, range `1..200`), or text contains a fenced code delimiter
+     (` ``` `), or line count `text.split('\n').length >
+     profile.native_table_max_cell_lines` (default `4`, range `1..1000`) →
+     `kv_cards`. A newline alone does not trigger `kv_cards`.
   3. Otherwise → `native_table`.
+
+Column widths: explicit `%` widths are reserved verbatim; the remaining
+`100 - sum(explicit%)` budget (minimum `1%` per auto column, deterministic
+overflow reduction) is distributed proportionally to each column's maximum
+visual width (display name plus plain cell text) as integer percentages using
+largest-remainder tie-breaking so widths sum to the available budget and stay
+`1..100`. Both `table-card` and `card-budget` use the single shared
+`tableCellExceedsProfile` predicate and profile fields so custom
+`FEISHU_CARD_V2_PROFILE` overrides apply consistently.
 
 Rendering (`renderTableElements(tableSpec)` / `renderTableCard(tableSpec, opts)`):
 
 - **`native_table`** — optional `**{title}**` markdown + authentic Card 2.0
-  `{ tag: "table", page_size, row_height, header_style: { text_align: "left", text_size: "normal", background_style: "grey", bold: true, lines: 1 }, columns, rows }`.
+  `{ tag: "table", page_size, row_height, row_max_height?, header_style: { text_align: "left", text_size: "normal", background_style: "grey", bold: true, lines: 1 }, columns, rows }`.
+  Computed columns carry `${pct}%` widths; `row_max_height` is emitted only
+  for `row_height: "auto"` (default `120px`).
 - **`kv_cards`** — optional title + one multi-line markdown block per row
   (`**{i}. {firstCell}**` followed by `- **{display_name}**：{value}` lines),
   separated by `{ tag: "hr" }`. Zero horizontal scroll and zero truncation.
@@ -174,6 +195,9 @@ Rendering (`renderTableElements(tableSpec)` / `renderTableCard(tableSpec, opts)`
 
 `renderDecisionCard(request)` produces `{ schema: "2.0", config, header, body }`:
 
+- Card config is `{ width_mode: "fill", update_multi: true }` on every card
+  emitter (no `wide_screen_mode`); explicit caller-supplied custom configs are
+  preserved verbatim.
 - Header title: `[待决策 · {source_bot}] {title}`.
 - Header `template`:
   - `action_trigger` or `urgency === "critical"` → `"red"`
@@ -624,6 +648,23 @@ Requests may carry `subject_id` and `subject_revision` (for example
    generation files allocated by losers remain on disk untouched for bound-only
    `Gmax` and future allocation numbering.
 
+**Concurrent bind convergence (disk and memory).** Rule A guards allocated
+envelopes in `#invalidateOlderGenerations`: an unbound binder (`bound ===
+null`) with `allocatedMax >= gmax` skips invalidating lower candidates, so a
+higher allocated-but-unbound envelope from a crashed allocator is preserved
+(multiple pending records are allowed during that crash window; retry,
+completion or terminal handling resumes it without overwriting a terminal
+record). Rule B normalizes an unbound candidate at bind time: `pending` and
+`invalidated` candidates are reset to `pending` with `invalidated_at`,
+`invalidated_reason` and `superseded_by` cleared; a `processing` candidate
+keeps `status: 'processing'` and its entire `processing` payload unchanged
+(only `subject_generation` and metadata are published); terminal
+non-invalidation statuses (`resolved`, `applied`, `failed`, `cancelled`,
+`expired`) abort the bind with no allocation or overwrite. Bound-only `Gmax`
+is recomputed after bind. Concurrent same-subject binds converge to one
+pending record at the highest bound generation; the legacy bound-binder case
+still invalidates unbound older pending candidates.
+
 #### Pure-read zero-write path and clean cutover migration
 
 - `get`, `list`, and `getStatus` are **pure-read zero-write**: they never
@@ -742,9 +783,9 @@ tri-state receipt object shown above; `resolution` remains immutable.
 
 ## 3.1 MCP `wait_for_decision` (local-only polling)
 
-`wait_for_decision` is the eleventh local MCP tool (`src/mcp-wait.mjs`); it
-pairs with `agent-lark-bridge --local-hitl` to close the decision loop without
-a webhook.
+`wait_for_decision` is the eleventh of fourteen local MCP tools
+(`src/mcp-wait.mjs`); it pairs with `agent-lark-bridge --local-hitl` to close
+the decision loop without a webhook.
 
 - Inputs: `request_id` (required, `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`),
   optional `store_path`, optional `timeout_ms` (integer `0..600000`, default
@@ -770,6 +811,126 @@ a webhook.
   concurrent stdio rework is out of scope. A blocked wait therefore delays
   later lines from the same stdio client, which is why short timeouts and
   re-calls are recommended.
+
+## 3.2 Durable inbound inbox — Doorbell + Pull/Ack (v0.9.1 Slice 1)
+
+When `AGENT_LARK_INBOUND_INBOX_DIR` is set, the bridge persists each inbound
+event before dispatch in an immutable, revisioned local inbox
+(`<inboxDir>/i-<sha256_hex(canonicalJSON([message_id]))>.r<6-digit>.json`,
+mode `0600`; per-chat sweep cursors under `watermarks/`). Writers publish a
+fully written temp file via exists-only `linkSync` CAS (never `renameSync`);
+the entire envelope is scrubbed before every write. Delivery states are
+`received` → `in_flight` → `dispatched` → `acked`, plus terminal
+`dead_letter`; enrichment is a separate fenced lease `pending` → `claimed` →
+`done | failed`. A group is dispatchable only when every member is `received`
+with enrichment `done` or `failed`.
+
+**Context hints.** Derived inbound payloads and durable inbox records carry the
+additive deterministic `context_hint` (`src/context-hint.mjs`):
+`{ has_explicit_mention: boolean, thread_root_id: string,
+related_request_id: string | null }`. `has_explicit_mention` is true for a
+non-empty `mentions` array or `/@_all\b/` in content; `thread_root_id` is the
+trimmed `root_id` (empty string when absent/blank/control/non-string; it never
+falls back to `parent_id`); `related_request_id` looks up candidate ids
+`[thread_root_id, trimmed parent_id]` against store records with matching
+`message_id` and non-empty `request_id` (root preferred, then lexicographically
+smallest id, else `null`). The function is pure/deterministic and never
+throws. Legacy single-message bridge payloads always include the additive
+top-level hint; enqueue persists normalized hints on new records (legacy
+records remain readable), and `buildBatchPayload` sets top-level normalized
+`context_hint` from the first ordered record's stored hint or deterministic
+derivation (`related_request_id: null`).
+
+**Opt-in topic batching by thread root.** With
+`AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` (boolean, default `false`) and the
+inbox enabled, fresh and requeued messages partition by
+`(chat_id, trimmed root_id)`: non-empty roots never mix with each other or the
+empty-root chat fallback; existing non-null groups claim first ascending, then
+non-empty roots ascending, then empty-root fallback last. Topic batch ids are
+`sha256Hex(canonicalTuple([chatId, "root", rootId, ...sortedIds]))`
+(`deriveTopicBatchId`); empty roots keep the existing `deriveBatchId`. Bridge
+`dispatchChat` drains all claimable groups in a bounded loop while sends
+succeed and stops at the first failure leaving unclaimed/failed groups for
+retry; gateway idempotency keys remain `inbound:<batchId>` (no suffix).
+Consumer `peekUnacked`/pull and claim expose/claim the same topic partitions
+while ACK stays by `message_id`; default `false` preserves existing batch
+ids/order/keys/peek grouping, and watermark/ACK/retention/GC are unchanged.
+
+**Doorbell invariant.** The gateway stays a v0.9.1 Doorbell: Slice 1 does not
+rotate `Idempotency-Key` or `batch_id`. For an exact dispatched membership the
+key is `inbound:<batch_id>` where
+`batch_id = sha256_hex(canonicalJSON([chat_id, ...sorted message_ids]))`.
+Delivery remains at-least-once; a full-batch retry reuses the same key and a
+partial replay derives a fresh key for its smaller membership. Receivers
+deduplicate on `Idempotency-Key`.
+
+**Pull/Ack consumer surface.** `src/inbox-consumer.mjs` is shared by
+`agent-lark-ui inbox pull|ack` and the three MCP inbox tools. All consumer
+paths resolve config with `requireCredentials: false` and fail
+`INBOX_NOT_CONFIGURED` with zero writes when the inbox dir is unset.
+
+- `peekUnacked` / `peek_inbound_inbox` is strictly read-only: a missing inbox
+  dir returns an empty preview and stays absent; no file writes, leases,
+  pruning or clock reads. It previews `received`, `in_flight` and `dispatched`
+  records with additive `enrichment`, `enrichment_attempts`,
+  `enrichment_error`, `enrichment_lease_expires_at`, `claimable` fields.
+  Pending-enrichment records form preview-only `claimable: false`,
+  `batch_id: null` groups per `(chat_id, enrichment)` ordered after claimable
+  groups. Main groups order by `chat_id`, state rank (`in_flight`,
+  `dispatched`, `received`), then `batch_id`; members order by `(received_at,
+  message_id)`. CLI `pull --peek` defaults to limit 50 (1..500, `chat_id`
+  filter); JSON output is `{ok, mode:'peek', batches, total_batches,
+  truncated}`.
+- `claimBatch` / `claim_inbound_batch` reclaims expired delivery and
+  enrichment leases first, then claims one whole dispatchable group per call
+  under a single shared per-group `lease_id` / `lease_expires_at`, bumping
+  `attempts` and publishing members in deterministic `(received_at,
+  message_id)` order. All-or-nothing: any member CAS loss stops forward
+  publishing, rolls back already-published members in reverse order through
+  lease-fenced CAS (restoring prior `batch_id`/`attempts` and clearing lease
+  fields) and returns `[]`; it never reselects a subset or overwrite-retries.
+  A rollback CAS loss leaves that member `in_flight` under the shared lease
+  until `reclaimExpiredLease` recovers it after `lease_expires_at`. CLI
+  `pull --claim` claims up to `--limit` groups (default 1, 1..50) and returns
+  `{ok, mode:'claim', batches, claimed_count}`; an empty inbox is
+  `claimed_count: 0` with zero writes.
+- `ackClaimed` completes one `in_flight` record only with the matching
+  unexpired `lease_id`, clearing lease fields and setting `acked_at`; typed
+  `InboundInboxError` codes are `INBOX_RECORD_NOT_FOUND`,
+  `INBOX_INVALID_TRANSITION`, `INBOX_LEASE_REQUIRED`,
+  `INBOX_LEASE_MISMATCH`, `INBOX_LEASE_EXPIRED` and `INBOX_CAS_CONFLICT`.
+- `ackInboundMessages` / `ack_inbound_messages` / CLI `inbox ack` deduplicates
+  ids in order and returns `{ok, acked, already_acked, received, in_flight,
+  dead_letter, unknown, errors}` (plus `mode:'ack'` on CLI/MCP). Repeat calls
+  report `already_acked`; `dead_letter` is a no-op; `dispatched` ACKs directly;
+  `received` and lease-less/mismatched/expired `in_flight` stay in their bucket
+  with typed errors and `ok: false`. CLI `ack` accepts repeatable
+  `--message-id`, comma-separated `--message-ids`, and optional `--lease-id`
+  (1..128 chars); ids must be 1..256 chars, 1..500 total, no blanks/controls;
+  exit 0 only when `ok: true`, else 1 (usage 2). MCP schemas are closed with
+  limits `peek.limit` 1..500 default 50, `claim.limit` 1..50 default 1,
+  `message_ids` 1..500, optional `lease_id`; invalid numeric bounds return
+  `INVALID_TOOL_ARGUMENTS`. Injected `inboxNow` controls claim/ack timestamps.
+
+**Logs, GC, and sweep seconds.** Bridge dispatch emits structured
+`inbound_dispatch` (`outcome: 'succeeded' | 'failed_retry'`, `chat_id`,
+`batch_id`, `attempt`, `message_count`, `message_ids`, `http_status`) and
+`inbound_dead_letter` (`reason: 'dispatch_failed' | 'ack_timeout'`, same
+batch fields, sanitized `error` or `null`). All error log values pass through
+`sanitizeError` (closed whitelist `{name, message, status, code, feishu_code}`,
+configured secrets and Authorization/Bearer scrubbing; no `config`, `headers`,
+`request`, `response`, `stack` or `cause`). `gc()` prunes per-record revisions
+older than the newest `maxRevisionsPerRecord`
+(`DEFAULT_MAX_REVISIONS_PER_RECORD = 2`, valid 1..100), pre-validating every
+revision in a group and skipping the whole group on corruption or
+inconsistency; an active `in_flight` lease defers pruning; concurrent ENOENT
+is ignored; it returns `{removed, prunedRevisions}` and remains idempotent.
+Reader/transition paths tolerate vanished lower revisions (ENOENT) and never
+fall back past a corrupt highest revision. History sweep (`runInboundSweep`)
+converts `start_time` to floored Unix seconds immediately before
+`client.im.message.list` (for example `2_000_000_000_000` ms with a one-day
+bootstrap becomes `1_999_913_600`; fractional milliseconds floor down), while
+persisted per-chat sweep cursors remain milliseconds.
 
 ## 4. Sending a decision card
 
@@ -820,9 +981,12 @@ The delivered request is persisted into `HitlRequestStore` so the
 
 **Feed dedup/coalescing guard (v0.8.0 Slice 2, `src/feed-dedup.mjs`).**
 Opt-in via `AGENT_LARK_FEED_DEDUP_PATH` / `FEISHU_FEED_DEDUP_PATH` env or
-`--feed-dedup-path <path>` (CLI) / `feedDedup` injectable (service). When
-configured, `decide({ chatId, dedupKey, priority, urgency, subjectId,
-eventType, at })` runs BEFORE any Feishu call in this locked order:
+`--feed-dedup-path <path>` (CLI), per-call opt-in
+`send_decision_card.feed_dedup` (MCP live sends only; forbidden with
+`dry_run: true` and never auto-enabled from env/config), or `feedDedup`
+injectable (service). When configured, `decide({ chatId, dedupKey, priority,
+urgency, subjectId, eventType, at })` runs BEFORE any Feishu call in this
+locked order:
 
 1. **Priority bypass**: any of `priority === 'approval'`,
    `priority === 'critical'`, `urgency === 'critical'`, or
@@ -865,22 +1029,58 @@ found; `1` conflict/not-found/not-resolved/store error; `2` usage/validation.
 Error codes include `NOT_FOUND`, `NOT_RESOLVED`, `ALREADY_APPLIED`,
 `ALREADY_FAILED`, `EXECUTION_CONFLICT`, `STORE_ERROR`.
 
-MCP (`agent-lark-mcp`) exposes the same surface additively: the original six
-tools (`list_decision_templates`, `get_decision_template_schema`,
+MCP (`agent-lark-mcp`) exposes the same surface additively across fourteen
+closed-schema (`additionalProperties: false`) tools: the original six tools
+(`list_decision_templates`, `get_decision_template_schema`,
 `get_ui_blocks_schema`, `send_decision_card`, `invalidate_decision_card`,
 `cancel_decision_card`) plus `mark_decision_applied`,
 `mark_decision_failed`, and `get_decision_status` (the 8 pre-existing tools
-unchanged), plus the additive 10th read-only tool `get_decision_metrics`
-(`since` ISO bound, `reconcile` backfill, `store_path`; reads real outbox
-counts via a read-only store when configured), all with
-`additionalProperties: false` schemas. Mark tools accept `request_id`,
-optional `summary`, `execution_id`, `reported_by`, `store_path`, `dry_run`;
+unchanged), the 10th read-only tool `get_decision_metrics` (`since` ISO bound,
+`reconcile` backfill, `store_path`; reads real outbox counts via a read-only
+store when configured), the 11th tool `wait_for_decision` (§3.1), and the
+12th–14th inbox tools `peek_inbound_inbox`, `claim_inbound_batch` and
+`ack_inbound_messages` (§3.2). Mark tools accept `request_id`, optional
+`summary`, `execution_id`, `reported_by`, `store_path`, `dry_run`;
 `get_decision_status` accepts `request_id` and optional `store_path` and is
-always pure-read, credential-free, network-free and zero-write. `get_decision_metrics`
-validates ALL arguments before any side effect — invalid arguments return
-`INVALID_TOOL_ARGUMENTS` with zero disk writes. MCP errors use the same
-vocabulary (including `EXECUTION_CONFLICT`) with single-line scrubbed
-messages.
+always pure-read, credential-free, network-free and zero-write.
+`get_decision_metrics` validates ALL arguments before any side effect —
+invalid arguments return `INVALID_TOOL_ARGUMENTS` with zero disk writes. MCP
+errors use the same vocabulary (including `EXECUTION_CONFLICT`) with
+single-line scrubbed messages.
+
+**Opt-in MCP `feed_dedup`.** `send_decision_card` adds one optional property
+`feed_dedup` (`{ file_path, dedup_key?, cooldown_ms?, burst_window_ms?,
+burst_cap_per_window? }`; required `file_path` string 1..4096 chars, optional
+`dedup_key` 1..256, `cooldown_ms` integer 0..86400000 default 30000,
+`burst_window_ms` integer 0..604800000 default 300000,
+`burst_cap_per_window` integer 1..1000 default 5, requiring
+`burst_window_ms >= cooldown_ms`). Invalid types/ranges, unknown keys, blank
+or control-character paths/keys, `burst_window_ms < cooldown_ms`, and use with
+`dry_run: true` fail `INVALID_TOOL_ARGUMENTS` (paths under
+`arguments.feed_dedup...`) before compile, channel init or filesystem writes.
+When present on a live send, the path resolves from server cwd and the guard
+uses the injected clock, default key
+`mcp:${subject_id ?? 'none'}:${request_id}:${kind ?? 'decision'}`, priority
+`approval` iff `kind === 'approval'` else `normal`, urgency
+`request.urgency ?? 'normal'`, `feedSubjectId` `subject_id ?? null`, and
+`eventType` `approval` iff kind approval else `null`; `channels/feishu.mjs`
+forwards `feedDedup`, `feedChatId`, `feedDedupKey`, `feedPriority`,
+`feedUrgency`, `feedSubjectId` and `feedEventType` unchanged to
+`sendDecisionRequest`. Suppressed/coalesced sends return
+`{ ok: true, dry_run: false, template, request_id, card_schema: "2.0",
+warnings: [{ code: "FEED_SUPPRESSED" | "FEED_COALESCED", reason,
+suppressed_count, next_allowed_at }] }` (compiled warnings prepended when
+present) with no `message_id` and no HITL store persistence; approval priority
+bypasses suppression; repeated calls in cooldown return the same warning
+shape. When `feed_dedup` is absent, MCP behavior, output shape and disk writes
+are unchanged and MCP does not auto-enable feed-dedup from environment or
+config. Subtracting defaults stay identical across MCP dry-run/live paths,
+CLI and templates: omitted `allow_input` and template compilation across all
+eight built-ins, external templates and raw requests normalize to
+`allow_input: false` with no rendered `input`/`form` control, and
+default/recommended options keep `style: "primary"` in their original order
+while explicit option styles are preserved verbatim (MCP never reorders or
+rewrites options).
 
 ### Scene templates (safe semantic blocks)
 
@@ -914,6 +1114,25 @@ safe semantic `blocks[]` and Card 2.0 (`summary`, `table`, `callout`,
   production operations (`approve_scoped`, `deny_operation`, `defer_decision`).
 - `release-approval` — Release Approval with verification gate table
   (`approve_release`, `hold_release`, `rollback_release`).
+
+All eight built-ins, external templates and raw block surfaces run the same
+unified L4 pipeline (`src/l4-pipeline.mjs`): validate → compose → guarded
+render/fold → budget → Card 2.0 assembly. Every stage reads limits from
+`FEISHU_CARD_V2_PROFILE` (or a supplied profile). Stage exceptions degrade to
+a valid Card 2.0 fallback element with sanitized
+`{ code: "L4_PIPELINE_FALLBACK", stage: "validate" | "compose" | "render" |
+"budget" }` and never throw out of compile/render. Non-empty warnings (guard,
+fold, budget, composer adapter fallback, long reply fold, pipeline fallback)
+propagate through template/external compile results using the frozen warning
+key whitelist `code, message, suggestion, reason, adapter, bytes_over,
+elements_over, bytes, chars, kind, count, field, why, hint, stage, limit,
+cell_path`; feed-dedup warnings keep their separate
+`code, reason, suppressed_count, next_allowed_at` keys. `metric_row` renders a
+`column_set` with `flex_mode: "bisect"` for 2 items and `"trisect"` for 3–4
+items, `horizontal_align: "left"`, `horizontal_spacing: "8px"`, and child
+columns `{ tag: "column", width: "weighted", weight: 1, vertical_align:
+"center" }` around the existing label/value/tone/delta elements (long values
+over 32 visual units keep the markdown fallback).
 
 Discover them with `agent-lark-send --list-templates` or MCP
 `list_decision_templates`; inspect a schema with `--template <name> --schema`
@@ -961,7 +1180,8 @@ only; no credentials/network):
 - MCP: server-construction options `templateFile` / `templatesDir` (or
   `AGENT_LARK_TEMPLATES_DIR` from server `env ?? process.env` when neither is
   given) load once into a per-server isolated catalog; explicit options
-  override env. The 9 tool names and input schemas are unchanged: no per-tool
+  override env. The 14 tool names and input schemas are unchanged (the only additive
+  property in this surface is `send_decision_card.feed_dedup`): no per-tool
   path arguments and no runtime reload tool.
 - Global registry isolation: externals appear only in the per-invocation
   catalog with descriptor `source: "external"`; `getTemplate`/`listTemplates`
@@ -1038,7 +1258,7 @@ Errors and failure behavior:
 ### Sending Card 2.0 Markdown replies (`agent-lark-reply`)
 
 `--format card` emits Feishu Card 2.0 (`schema: "2.0"`) with
-`config: { wide_screen_mode: true, update_multi: true }` and `body.elements`
+`config: { width_mode: "fill", update_multi: true }` and `body.elements`
 produced by `parseMarkdownSegments()`; Card 1.0 is never emitted and there is
 no v1 fallback toggle.
 
@@ -1073,6 +1293,18 @@ Segmenter rules (pure, zero I/O):
   `wide_fallback`.
 - Malformed pipe blocks (missing delimiter, zero body rows, mismatched column
   counts) stay untouched as Markdown. Empty chunks are never emitted.
+- `format: "text"` keeps the 8,000-character default split (`MAX_MESSAGE_CHARS
+  = 8000`). `format: "card"` does not apply that default char limit: before
+  rendering, fenced code blocks and appendix heading sections (`附录` /
+  `appendix`) over `REPLY_FOLD_MIN_BYTES = 2048` UTF-8 bytes fold into
+  collapsible panels with unique placeholders and warning
+  `{ code: "LONG_REPLY_BLOCK_FOLDED", bytes, chars, kind: "code" | "appendix" }`.
+  Markdown is greedily packed into cards whose serialized JSON is at most
+  `CARD_PAYLOAD_BYTE_LIMIT = 28672` UTF-8 bytes; overlong single lines split
+  at Unicode-safe code-point boundaries, folded placeholder lines are never
+  split, and explicit `maxChars` remains an additional cap. Pathological
+  over-budget cards degrade with `CARD_PAYLOAD_OVER_BUDGET` and never throw;
+  empty input, `(i/N)` title suffixes and existing warnings are preserved.
 - `--title <string>` adds a `header` with `plain_text` title and validated
   `--template` color (official Card 2.0 list; default `blue`). Invalid title or
   template fails closed with a usage error; `--title` / `--template` with
@@ -1107,8 +1339,8 @@ restore the fail-closed `MISSING_CARD_TITLE` contract instead.
 
 Requires the `im:resource` scope (plus the bot capability). Standalone image
 messages use `msg_type: "image"`; `--mode card` builds a Card 2.0 message with
-an `img` component (`mode: "fit_horizontal"`, `preview: true`) and optional
-header title + Markdown caption.
+an `img` component (`mode: "fit_horizontal"`, `scale_type: "fit_horizontal"`,
+`preview: true`) and optional header title + Markdown caption.
 
 ```sh
 # Standalone image message
@@ -1204,6 +1436,15 @@ combinatorial enumeration; `encodeURIComponent(decoded)`; `+`/`%20`/space
 interchange). Raw fetch errors
 are never attached as `WebhookError.cause`; thrown `WebhookError` instances and
 their `cause` (if any) contain only redacted text.
+
+All bridge, webhook and bridge-CLI error log values pass through
+`sanitizeError` with the closed scalar whitelist `{name, message, status,
+code, feishu_code}` plus configured-secret and Authorization/Bearer scrubbing;
+`config`, `headers`, `request`, `response`, `stack` and `cause` are never
+serialized. `logger.safeJson` and `createLogger` apply the same whitelist to
+Error/Axios-like values. Webhook requests derive the `User-Agent` header from
+the installed package as `agent-lark-ui/<version>` via
+`readPackageVersion({ packageRoot })` (no hard-coded version literal).
 
 The adapter can also be used programmatically:
 

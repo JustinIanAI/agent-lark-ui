@@ -424,7 +424,7 @@ test('agent-lark-ui no args, --help/-h and help print usage and exit 0', async (
     assert.equal(result.code, 0, `argv ${argv.join(' ')}`);
     assert.equal(result.stderr, '');
     assert.match(result.stdout, /Usage:/);
-    for (const command of ['init', 'doctor', 'setup', 'send', 'reply', 'bridge', 'mcp', 'help']) {
+    for (const command of ['init', 'doctor', 'setup', 'send', 'reply', 'bridge', 'mcp', 'inbox', 'help']) {
       assert.ok(result.stdout.includes(command), `usage should mention ${command}`);
     }
   }
@@ -474,6 +474,7 @@ test('agent-lark-ui help <command> prints each command usage and rejects unknown
     ['reply', /agent-lark-reply\.mjs/],
     ['bridge', /agent-lark-bridge/],
     ['mcp', /agent-lark-mcp/],
+    ['inbox', /agent-lark-ui inbox <pull\|ack> \[options\]/],
     ['help', /Usage:/],
   ];
   for (const [command, pattern] of expectations) {
@@ -498,6 +499,7 @@ test('agent-lark-ui dispatches each subcommand --help with remaining args and io
     ['reply', '--help', /agent-lark-reply\.mjs/],
     ['bridge', '--help', /agent-lark-bridge/],
     ['mcp', '--help', /agent-lark-mcp/],
+    ['inbox', '--help', /agent-lark-ui inbox <pull\|ack> \[options\]/],
   ];
   for (const [command, flag, pattern] of cases) {
     const result = await runUi([command, flag], io);
@@ -536,6 +538,7 @@ test('agent-lark-ui leading global --env-file is forwarded to subcommands', asyn
       'LARK_APP_SECRET=secret',
       'FEISHU_CHAT_ID=oc_abcdef',
       'AGENT_WEBHOOK_URL=https://example.invalid/hook/abc',
+      `AGENT_LARK_INBOUND_INBOX_DIR=${path.join(dir, 'inbox')}`,
       '',
     ].join('\n'),
   );
@@ -590,6 +593,21 @@ test('agent-lark-ui leading global --env-file is forwarded to subcommands', asyn
     path.resolve(envFile),
   );
 
+  // Forwarded to inbox pull (leading and trailing --env-file).
+  const inboxLeading = await runUi(['--env-file', envFile, 'inbox', 'pull', '--peek', '--json'], {
+    env: {},
+    cwd: dir,
+  });
+  assert.equal(inboxLeading.code, 0, inboxLeading.stderr);
+  assert.equal(JSON.parse(inboxLeading.stdout).ok, true);
+  assert.equal(JSON.parse(inboxLeading.stdout).mode, 'peek');
+  const inboxTrailing = await runUi(['inbox', 'pull', '--json', '--env-file', envFile], {
+    env: {},
+    cwd: dir,
+  });
+  assert.equal(inboxTrailing.code, 0, inboxTrailing.stderr);
+  assert.equal(JSON.parse(inboxTrailing.stdout).mode, 'peek');
+
   // Forwarded to mcp runner.
   let captured = null;
   const mcp = await runAgentLarkUi(['--env-file', envFile, 'mcp'], {
@@ -620,6 +638,9 @@ test('agent-lark-ui rejects duplicate --env-file at global and subcommand levels
     ['--env-file', a, 'reply', '--env-file', b],
     ['--env-file', a, 'bridge', '--env-file', b],
     ['--env-file', a, 'mcp', '--env-file', b],
+    ['--env-file', a, 'inbox', 'pull', '--env-file', b],
+    ['inbox', 'pull', '--env-file', a, '--env-file', b],
+    ['inbox', 'ack', '--message-id', 'om_1', '--env-file', a, '--env-file', b],
   ]) {
     const result = await runUi(argv, { env: {}, cwd: dir });
     assert.equal(result.code, 2, `argv ${argv.join(' ')}`);

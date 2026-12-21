@@ -684,6 +684,11 @@ Phase 0 allows exactly these six new capsule paths and no others:
   `docs/protocol.md`, `.env.example` (Slice 2 sync: MCP `feed_dedup`,
   `UX-007` defaults, `context_hint`, topic batching, subtraction; guard green;
   `SKILL.md` rewritten within existing lines and trimmed line count 35..50)
+- Derived snapshot (owner-approved Feishu Gate 1 amendment
+  `item58_pr38_s52_blocks_schema_amend_01`, 2026-12-21):
+  `skills/agent-lark-ui/references/blocks-schema.json` — solely as the derived
+  runtime snapshot kept in lockstep with `src/blocks.mjs` `BLOCKS_SCHEMA`
+  changes to satisfy `test/skill-drift.test.mjs`
 - Example adjustment: `examples/table-long-comparison.json` (keep 3 columns/
   3 rows and no explicit `mode`/`requested_mode:'auto'`; adjust at least one
   cell to exceed 120 visual-width units or use fenced code/`>4` lines so it

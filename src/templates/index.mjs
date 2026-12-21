@@ -8,6 +8,7 @@
 
 import { validateBlocks } from '../blocks.mjs';
 import { validateDecisionRequest } from '../hitl-protocol.mjs';
+import { sanitizeL4Warnings } from '../l4-pipeline.mjs';
 import { contractChangeTemplate } from './contract-change.mjs';
 import { executionBlockedTemplate } from './execution-blocked.mjs';
 import { prReviewTemplate } from './pr-review.mjs';
@@ -304,6 +305,12 @@ function finalizeCompileResult(result, templateName, secrets) {
         : 'failed to sanitize template result',
       'Fix template output so it stays within sanitizable bounds.',
     );
+  }
+  if (
+    Array.isArray(sanitized.warnings) &&
+    sanitized.warnings !== undefined
+  ) {
+    sanitized.warnings = sanitizeL4Warnings(sanitized.warnings);
   }
   if (sanitized.ok === false) {
     return sanitizeCompileErrorResult(sanitized, secrets);

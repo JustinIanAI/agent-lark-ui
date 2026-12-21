@@ -12,6 +12,8 @@ import {
   MAX_BLOCKS,
   validateBlocks,
 } from '../blocks.mjs';
+import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
+import { sanitizeL4Warnings } from '../l4-pipeline.mjs';
 import {
   HITL_PROTOCOL,
   validateDecisionRequest,
@@ -1050,9 +1052,20 @@ export function compileTechDecisionInput(input, context = {}) {
     if (blocks.length > MAX_BLOCKS) {
       return compileError(TECH_DECISION_TEMPLATE, secrets, `compiled card exceeds the maximum of ${MAX_BLOCKS} blocks`, 'MAX_BLOCKS_EXCEEDED');
     }
+    const guardWarnings = [];
+    const activeProfile =
+      context.capabilityProfile === undefined
+        ? context.profile === undefined
+          ? FEISHU_CARD_V2_PROFILE
+          : context.profile
+        : context.capabilityProfile;
     let card;
     try {
-      card = buildCard(prepared.request, blocks, { titlePrefix: 'Tech Decision' });
+      card = buildCard(prepared.request, blocks, {
+        titlePrefix: 'Tech Decision',
+        profile: activeProfile,
+        warnings: guardWarnings,
+      });
     } catch (error) {
       const isTableError =
         error?.name === 'TableSpecError' ||
@@ -1073,6 +1086,9 @@ export function compileTechDecisionInput(input, context = {}) {
       elements: card.body.elements,
       card,
     };
+    if (guardWarnings.length > 0) {
+      result.warnings = sanitizeL4Warnings(guardWarnings);
+    }
     const sanitized = sanitizeTemplatePayload(result, secrets);
     const blockCheck = validateBlocks(sanitized.blocks);
     if (!blockCheck.ok) {

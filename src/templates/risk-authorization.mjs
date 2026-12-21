@@ -13,6 +13,8 @@ import {
   MAX_BLOCKS,
   validateBlocks,
 } from '../blocks.mjs';
+import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
+import { sanitizeL4Warnings } from '../l4-pipeline.mjs';
 import {
   HITL_PROTOCOL,
   validateDecisionRequest,
@@ -861,9 +863,20 @@ export function compileRiskAuthorizationInput(input, context = {}) {
     if (blocks.length > MAX_BLOCKS) {
       return compileError(RISK_AUTHORIZATION_TEMPLATE, secrets, `compiled card exceeds the maximum of ${MAX_BLOCKS} blocks`, 'MAX_BLOCKS_EXCEEDED', '$', { redactTemplate: true });
     }
+    const guardWarnings = [];
+    const activeProfile =
+      context.capabilityProfile === undefined
+        ? context.profile === undefined
+          ? FEISHU_CARD_V2_PROFILE
+          : context.profile
+        : context.capabilityProfile;
     let card;
     try {
-      card = buildCard(prepared.request, blocks, { titlePrefix: 'Risk Authorization' });
+      card = buildCard(prepared.request, blocks, {
+        titlePrefix: 'Risk Authorization',
+        profile: activeProfile,
+        warnings: guardWarnings,
+      });
     } catch (error) {
       return compileError(RISK_AUTHORIZATION_TEMPLATE, secrets, error instanceof Error ? error.message : 'card rendering failed', error?.code ?? 'COMPILE_ERROR', '$', { redactTemplate: true });
     }
@@ -876,6 +889,9 @@ export function compileRiskAuthorizationInput(input, context = {}) {
       elements: card.body.elements,
       card,
     };
+    if (guardWarnings.length > 0) {
+      result.warnings = sanitizeL4Warnings(guardWarnings);
+    }
     let sanitized = sanitizeTemplatePayload(result, secrets);
     // The frozen free-text sanitizer treats "authorization:" inside
     // subject_id as an embedded credential assignment and redacts it. That is

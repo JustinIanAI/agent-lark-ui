@@ -125,11 +125,13 @@ service first to stop the bleeding, then proceed with Slice 2.
 
 ## 5. Contract document hash
 
-`04-contract.md` is the frozen contract artifact. Its content as verified by
-the contract parser is:
+`04-contract.md` is the frozen contract artifact, amended only by the
+owner-approved Feishu Gate 1 micro-adjustment
+`item58_pr38_s52_blocks_schema_amend_01` (2026-12-21) that adds the derived
+snapshot path to §5.2. Its current content is:
 
 ```text
-d4b8e437cb2f79c69d097c4429f22c2ab3e599ae4aa8505e5a65361a9b97faa8  specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md
+846e4bbb44416bf8424ef163127aea2b886b333007855598cd837bcafcd22785  specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md
 ```
 
 Command: `shasum -a 256 specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md`.
@@ -192,3 +194,222 @@ records the actual final successful run outputs.
 | Phase 0 diff scope | exactly the six files listed in §1; no source/test/script/docs/package changes |
 | Version check | `0.9.1` unchanged |
 | Final HEAD SHA and PR URL | reported via coordinator handoff and not embedded here to avoid self-reference |
+
+---
+
+## 9. Slice 1 implementation evidence (Wave 3 Item #58)
+
+This section is the Slice 1 evidence update only; §§1–8 above remain the
+Phase 0 ledger. All Slice 1 work ran in the isolated worktree on branch
+`JustinIanAI/feat-wave3-item58-slice1`, based on `origin/main`
+`2b8d94c0238f1045d2ec8beb15f1d41ddc098f10`.
+
+- **Scope delivered:** S1-T1 through S1-T9 (error redaction, pure inbox preview
+  and shared-lease Pull/Ack consumer, unified CLI `inbox pull|ack`, three MCP
+  inbox tools for 14 total, structured inbox logs and bounded revision GC,
+  sweep seconds, dynamic webhook User-Agent, HITL store concurrent bind
+  convergence, docs sync).
+- **Frozen boundaries:** package version remains `0.9.1`; dependencies remain
+  exactly `{ "@larksuiteoapi/node-sdk": "^1.46.0" }`; Slice 2 items
+  (`context_hint`, topic batching, L4 pipeline, `UX-007`, `feed_dedup`) are
+  not implemented; gateway `Idempotency-Key`/`batch_id` behavior is unchanged
+  and `test/bridge.test.mjs` is unmodified; `04-contract.md` SHA-256 at
+  Slice 1 merge was `d4b8e437cb2f79c69d097c4429f22c2ab3e599ae4aa8505e5a65361a9b97faa8` (later amended by the Slice 2
+  Gate 1 `item58_pr38_s52_blocks_schema_amend_01`; current hash in §5 and
+  §10.2).
+- **Rollout note:** Slice 1 merges → priority hot upgrade of the resident
+  online bridge service to stop the bleeding → Slice 2. Operational
+  service-manager identifiers and commands stay out of the repository.
+
+### 9.1 Changed files (all within `04-contract.md` §5.1)
+
+- New source: `src/error-redact.mjs`, `src/inbox-consumer.mjs`,
+  `src/cli-inbox.mjs`.
+- Modified source: `src/logger.mjs`, `src/cli.mjs`, `src/mcp-server.mjs`,
+  `src/bridge.mjs`, `src/bridge-cli.mjs`, `src/adapters/webhook.mjs`,
+  `src/inbound-inbox.mjs`, `src/hitl-store.mjs`, `src/config.mjs`,
+  `src/index.mjs`.
+- New tests: `test/error-redact.test.mjs`, `test/inbox-consumer.test.mjs`,
+  `test/cli-inbox.test.mjs`, `test/mcp-inbound-inbox.test.mjs`,
+  `test/bridge-reliability.test.mjs`, `test/inbound-inbox-gc.test.mjs`.
+- Modified tests: `test/bridge-inbox.test.mjs`,
+  `test/cli-config-precedence.test.mjs`, `test/cli-unified.test.mjs`,
+  `test/config.test.mjs`, `test/hitl-store-v2.test.mjs`,
+  `test/inbound-inbox.test.mjs`, `test/mcp-external-template.test.mjs`,
+  `test/mcp-server.test.mjs`, `test/mcp-wait-for-decision.test.mjs`,
+  `test/reply-ack.test.mjs`, `test/webhook.test.mjs`.
+- Docs/evidence: `README.md`, `skills/agent-lark-ui/SKILL.md`,
+  `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`,
+  `docs/protocol.md`, and this Slice 1 section of `05-evidence.md`.
+- `skills/agent-lark-ui/SKILL.md` trimmed line count is 49 (within `35..50`);
+  `test/skill-drift.test.mjs` passes.
+
+### 9.2 Slice 1 verification gates (`V8`–`V12`)
+
+| Gate | Command | Exit | Observed result |
+| --- | --- | --- | --- |
+| `V8` targeted suite | `node --test test/error-redact.test.mjs test/inbox-consumer.test.mjs test/cli-inbox.test.mjs test/mcp-inbound-inbox.test.mjs test/bridge-reliability.test.mjs test/inbound-inbox-gc.test.mjs test/bridge.test.mjs test/bridge-inbox.test.mjs test/inbound-inbox.test.mjs test/reply-ack.test.mjs test/webhook.test.mjs test/hitl-store-v2.test.mjs test/mcp-server.test.mjs test/mcp-external-template.test.mjs test/mcp-wait-for-decision.test.mjs test/cli-config-precedence.test.mjs test/cli-unified.test.mjs test/config.test.mjs` | `0` | `tests 372`, `pass 372`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 5879.516083` |
+| `V9` full suite UTC | `TZ=UTC npm test` | `0` | `tests 1563`, `pass 1563`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 37551.204084` |
+| `V9` full suite Asia/Shanghai | `TZ=Asia/Shanghai npm test` | `0` | `tests 1563`, `pass 1563`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 37750.066209` |
+| `V10` docs guard | `npm run check:docs-onboarding` | `0` | `docs-onboarding-guard: OK` |
+| `V10` leak guard | `npm run check:leaks` | `0` | `check:leaks passed: 266 files scanned, 266 tracked, 0 findings` |
+| `V12` barrier repeat loop | `node --test --test-reporter=dot --test-name-pattern='barrier\|S1-T8\|regression' test/hitl-store-v2.test.mjs` repeated 10 times | `0` each run | deterministic pass 10/10 runs; a spec-reporter run of the same pattern reported `tests 11`, `pass 11`, `fail 0` |
+| Review remediation regression coverage | `test/error-redact.test.mjs`, `test/inbound-inbox.test.mjs`, and `test/mcp-inbound-inbox.test.mjs` within `V8` | `0` | Digest/multi-parameter/Negotiate/Bearer/Basic, AWS4-HMAC-SHA256 (including SignedHeaders first-param and >64-char semicolon lists through Signature), JSON-quoted/trailing-diagnostic-safe and immediate scheme+quoted credential Authorization redaction + logger safeJson/createLogger idempotency; `claimBatch` ENOSPC/EACCES rejection and rollback; MCP peek/claim/ack EACCES read and ENOSPC/EACCES publish path-free `INBOX_CORRUPT`/`INBOX_IO_ERROR` and rollback all pass |
+| `V12` inbox GC/race coverage | `test/inbound-inbox-gc.test.mjs`, `test/inbound-inbox.test.mjs`, `test/inbox-consumer.test.mjs`, `test/mcp-inbound-inbox.test.mjs` within `V8` | `0` | GC race/ENOENT, active-lease deferral, concurrent whole-group claim/ack CAS race and lease completion tests all pass |
+| Package dry-run | `npm pack --dry-run --json` | `0` | `version: "0.9.1"`, `filename: "agent-lark-ui-0.9.1.tgz"`, `fileCount: 112`, `specsEntries: []`, `.env.example` included, `package.json` included |
+| Static safety checks (`V11`) | `git diff --name-only -- test/bridge.test.mjs`; semver User-Agent literal scan; package metadata check; changed-file scope review | `0` / no matches | `test/bridge.test.mjs` unmodified; no `agent-lark-ui/<semver>` literal in `src/adapters/webhook.mjs`; `version` `0.9.1`; dependency map unchanged; gateway key/retry assertions unchanged; changed files all within §5.1 |
+| Restricted-vocabulary check | scanned Slice 1 docs/source/tests and this ledger for commercial/monetization wording and forbidden identifiers | `0` | zero restricted-vocabulary or identifier findings (`check:leaks` result above) |
+| Contract integrity | `shasum -a 256 specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md` | `0` | `d4b8e437cb2f79c69d097c4429f22c2ab3e599ae4aa8505e5a65361a9b97faa8` (Slice 1 baseline; superseded by the Slice 2 Gate 1 amendment, see §10.2) |
+
+---
+
+## 10. Slice 2 implementation evidence (Wave 3 Item #58)
+
+This section is the Slice 2 evidence update only; §§1–9 above remain the
+Phase 0 and Slice 1 ledgers. All Slice 2 work ran in the isolated worktree on
+branch `feat/wave3-slice2-v092-arch-ux007`, based on `origin/main`
+`8e7d90e33957f0b1e12331fdde8a84877fd15c7e` (Slice 1 merged).
+
+- **Scope delivered:** S2-T1 through S2-T9:
+  - **S2-T1 `context_hint`:** new `src/context-hint.mjs` derives deterministic
+    `{ has_explicit_mention, thread_root_id, related_request_id }`; payloads
+    and inbox records persist it additively; batch propagation uses the first
+    ordered record hint.
+  - **S2-T2 topic batching:** opt-in
+    `AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` (default `false`) partitions bridge
+    dispatch and inbox peek/claim by trimmed thread root using the same topic
+    grouping, preserving shared-lease whole-group claim and `message_id` ACK;
+    default behavior stays chat-level.
+  - **S2-T3 L4 pipeline:** new `src/l4-pipeline.mjs` unifies
+    validate/compose/render/budget across all surfaces with
+    `FEISHU_CARD_V2_PROFILE`, `L4_PIPELINE_FALLBACK=validate|compose|render|budget`,
+    a trimmed sanitized warning whitelist, and graceful Card 2.0 fallback
+    elements on stage failure.
+  - **S2-T4 table `UX-007`:** `row_height: "auto"` default with
+    `row_max_height: "120px"`, shared `tableCellExceedsProfile` at 120 visual
+    width units or 4 lines (fenced code included, lone newline not counted),
+    native table max columns from the profile, and weighted computed `%`
+    column widths with remainder distribution.
+  - **S2-T5 card config + image scale:** default card config
+    `{ width_mode: "fill", update_multi: true }` without wide-screen fallback
+    in reply card output; image `scale_type: "fit_horizontal"` validation and
+    rendering.
+  - **S2-T6 `metric_row`:** weighted column allocation (bisect/trisect)
+    with stable remainder handling.
+  - **S2-T7 long reply:** folds fenced-code and appendix blocks over 2048
+    UTF-8 bytes (`LONG_REPLY_BLOCK_FOLDED`), chunks long replies at 28,672
+    UTF-8 bytes, handles Unicode splitting safely with placeholders and
+    degradation that never throws.
+  - **S2-T8 MCP `feed_dedup`:** additive optional closed property on
+    `send_decision_card` (tool count remains 14); explicit live-only opt-in,
+    rejected with `dry_run: true` or invalid shape/path before compile,
+    channel init or filesystem writes; never auto-enabled from
+    `AGENT_LARK_FEED_DEDUP_PATH` or config; omitted behavior, response shape
+    and disk writes unchanged. Channel `sendDecisionCard` forwards the feed
+    fields. Suppression/coalescing returns `FEED_SUPPRESSED` /
+    `FEED_COALESCED` warnings with `suppressed_count` and `next_allowed_at`,
+    no `message_id` and no HITL store persistence; approval priority bypasses.
+    Subtraction defaults match templates/CLI: omitted `allow_input` resolves
+    to `false` with no rendered input control, primary option keeps
+    `style: "primary"` in template order, explicit option styles preserved.
+  - **S2-T9 docs/evidence:** synced `README.md`,
+    `skills/agent-lark-ui/SKILL.md` (trimmed line count 49, within `35..50`;
+    removed stale CLI-only/no-MCP-feed claims), `docs/QUICKSTART.md`,
+    `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`, `docs/protocol.md`,
+    `.env.example`, and this section.
+- **Frozen boundaries:** package version remains `0.9.1`; dependencies are
+  unchanged; `package-lock.json` untouched; gateway `Idempotency-Key` policy
+  unchanged; `04-contract.md` SHA-256 is
+  `846e4bbb44416bf8424ef163127aea2b886b333007855598cd837bcafcd22785` (only the Gate 1 §5.2 derived-snapshot line was added).
+- **Gate 1 amendment (`item58_pr38_s52_blocks_schema_amend_01`):** owner
+  approved via Feishu on 2026-12-21 the §5.2 closed-scope amendment adding
+  `skills/agent-lark-ui/references/blocks-schema.json` (derived runtime schema
+  snapshot adding table `row_height: "auto"` default and
+  `row_max_height: "120px"`) solely to stay in lockstep with
+  `src/blocks.mjs` `BLOCKS_SCHEMA` changes for `test/skill-drift.test.mjs`.
+  `04-contract.md` changed only by that §5.2 addition and now hashes to
+  `846e4bbb44416bf8424ef163127aea2b886b333007855598cd837bcafcd22785`.
+
+- **Round 1 review remediation (P1-1/P2-1/P2-2):** `foldLongReplyBlocks`
+  skips folding an appendix section that contains an already folded
+  placeholder (and `foldOversizedBlocks` skips blocks containing one) so long
+  appendix plus long code block never nests placeholder literals or loses
+  code; MCP `feed_dedup` failure messages are cleaned through
+  `scrubFilesystemPaths` before returning `INVALID_TOOL_ARGUMENTS` or
+  `SEND_FAILED`; evidence counts were refreshed from the exact final commit
+  (P0-1 was subsequently resolved by the owner-approved Feishu Gate 1
+  amendment `item58_pr38_s52_blocks_schema_amend_01`, recorded above).
+
+- **Round 2 review remediation (P2-1/P2-2):** MCP `feed_dedup` failure
+  messages now first literal-replace known exact feed paths (`${filePath}.d`,
+  `filePath`, `path.dirname(filePath)`, `cwd`, and their `path.resolve`
+  forms, longest first) before `scrubFilesystemPaths`, so paths containing
+  spaces or parentheses (for example `work dir/feed.json` or
+  `work (dir)/feed.json`) leave only `([REDACTED_PATH])` with no directory or
+  file tail; TDD regressions cover ENOTDIR and EACCES under both path shapes.
+  The `REQ-W3-024` local inbox drain timing ceiling was relaxed from `500ms`
+  to `2000ms` with a comment documenting concurrent full-suite disk
+  contention (~280-316ms isolated, ~500-680ms under full-suite load) while
+  still catching O(n^2) regressions; repeated UTC and Asia/Shanghai full
+  suites after the fix are 0 flake (Asia/Shanghai 3/3 consecutive green).
+
+### 10.1 Changed files
+
+- New source (2): `src/context-hint.mjs`, `src/l4-pipeline.mjs`.
+- Modified source (26): `src/adapters/webhook.mjs`, `src/blocks.mjs`,
+  `src/bridge.mjs`, `src/card-budget.mjs`, `src/channels/feishu.mjs`,
+  `src/config.mjs`, `src/hitl-card.mjs`, `src/im-capability.mjs`,
+  `src/image-send.mjs`, `src/inbound-inbox.mjs`, `src/index.mjs`,
+  `src/markdown-normalize.mjs`, `src/mcp-server.mjs`, `src/reply.mjs`,
+  `src/table-card.mjs`, `src/templates/contract-change.mjs`,
+  `src/templates/execution-blocked.mjs`, `src/templates/external-template.mjs`,
+  `src/templates/index.mjs`, `src/templates/info-request.mjs`,
+  `src/templates/pr-review.mjs`, `src/templates/release-approval.mjs`,
+  `src/templates/resource-coordination.mjs`,
+  `src/templates/risk-authorization.mjs`, `src/templates/tech-decision.mjs`,
+  `src/ui-composer.mjs`.
+- New tests (4): `test/context-hint.test.mjs`,
+  `test/inbound-topic-batch.test.mjs`, `test/l4-pipeline.test.mjs`,
+  `test/mcp-feed-dedup.test.mjs`.
+- Modified tests (26): `test/blocks-new-types.test.mjs`,
+  `test/blocks.test.mjs`, `test/bridge.test.mjs`, `test/card-budget.test.mjs`,
+  `test/cli-config-precedence.test.mjs`,
+  `test/contract-change-template.test.mjs`,
+  `test/execution-blocked-template.test.mjs`,
+  `test/external-template-compile.test.mjs`, `test/hitl-card.test.mjs`,
+  `test/hitl-protocol.test.mjs`, `test/im-capability.test.mjs`,
+  `test/image-send.test.mjs`, `test/inbox-consumer.test.mjs`,
+  `test/info-request-template.test.mjs`,
+  `test/markdown-normalize.test.mjs`, `test/mcp-server.test.mjs`,
+  `test/release-approval-template.test.mjs`, `test/reply-card2.test.mjs`,
+  `test/reply.test.mjs`, `test/resource-coordination-template.test.mjs`,
+  `test/review-round1.test.mjs`, `test/risk-authorization-template.test.mjs`,
+  `test/table-card-links.test.mjs`, `test/table-card.test.mjs`,
+  `test/tech-decision-template.test.mjs`, `test/templates-pr-review.test.mjs`.
+- Docs/config/example/evidence/contract (11): `.env.example`, `README.md`,
+  `docs/AGENT-ONBOARDING.md`, `docs/INTEGRATIONS.md`, `docs/QUICKSTART.md`,
+  `docs/protocol.md`, `examples/table-long-comparison.json`,
+  `skills/agent-lark-ui/SKILL.md`,
+  `skills/agent-lark-ui/references/blocks-schema.json` (Gate 1 §5.2 amendment
+  `item58_pr38_s52_blocks_schema_amend_01`), and this Slice 2 section of
+  `05-evidence.md`; plus
+  `specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md`
+  (§5.2 derived-snapshot line only, per the same Gate 1 amendment; total 69
+  changed/added files = 2 + 26 + 4 + 26 + 11).
+
+### 10.2 Slice 2 verification gates (`V13`–`V16`)
+
+| Gate | Command | Exit | Observed result |
+| --- | --- | --- | --- |
+| `V13` targeted Slice 2 suite | `node --test test/context-hint.test.mjs test/inbound-topic-batch.test.mjs test/l4-pipeline.test.mjs test/mcp-feed-dedup.test.mjs test/table-card.test.mjs test/table-send.test.mjs test/hitl-protocol.test.mjs test/review-round1.test.mjs test/blocks-new-types.test.mjs test/reply-card2.test.mjs test/hitl-card.test.mjs test/image-send.test.mjs test/im-capability.test.mjs test/card-budget.test.mjs test/mcp-server.test.mjs test/cli-config-precedence.test.mjs test/*-template.test.mjs test/templates-pr-review.test.mjs test/tech-decision-template.test.mjs test/external-template-compile.test.mjs` | `0` | `tests 505`, `pass 505`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 3917.772875` |
+| New task test files | `node --test test/context-hint.test.mjs test/inbound-topic-batch.test.mjs test/l4-pipeline.test.mjs test/mcp-feed-dedup.test.mjs` | `0` | `tests 52`, `pass 52`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 630.974125` |
+| `V14` full suite UTC | `TZ=UTC npm test` | `0` | `tests 1636`, `pass 1636`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 38001.459042` |
+| `V14` full suite Asia/Shanghai | `TZ=Asia/Shanghai npm test` (three consecutive runs) | `0` | 3/3 green: each `tests 1636`, `pass 1636`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`; `duration_ms` 37875.415417 / 38458.141375 / 38016.856625; 0 flake |
+| `V15` docs guard | `npm run check:docs-onboarding` | `0` | `docs-onboarding-guard: OK` |
+| `V15` leak guard | `npm run check:leaks` | `0` | `check:leaks passed: 272 files scanned, 272 tracked, 0 findings` |
+| Skill drift | `node --test test/skill-drift.test.mjs` | `0` | `tests 1`, `pass 1`, `fail 0`, `duration_ms 101.400375`; `SKILL.md` trimmed line count 49 |
+| `V16` package dry-run | `npm pack --dry-run --json` | `0` | `version: "0.9.1"`, `filename: "agent-lark-ui-0.9.1.tgz"`, `entryCount: 114`, `specsEntries: []`, `.env.example` included, `package.json` included |
+| `V16` version | `node -p "require('./package.json').version"` | `0` | `0.9.1` |
+| `V16` scope diff | `git diff --name-only origin/main` plus new untracked files | `0` | all 69 changed/added paths are enumerated in §5.2 (including `skills/agent-lark-ui/references/blocks-schema.json` added by owner-approved Gate 1 amendment `item58_pr38_s52_blocks_schema_amend_01`) or are the authorized §5.2 amendment in `04-contract.md` itself; no `package.json` or `package-lock.json` change |
+| Restricted-vocabulary check | added-line scan over changed docs/source/tests and new files for restricted wording | `0` | zero hits |
+| Contract integrity | `shasum -a 256 specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md` | `0` | `846e4bbb44416bf8424ef163127aea2b886b333007855598cd837bcafcd22785` (current at final HEAD; §5.2 Gate 1 amendment only) |

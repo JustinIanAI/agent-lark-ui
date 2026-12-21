@@ -572,6 +572,7 @@ test('P2-6: BLOCKS_SCHEMA tableSpec matches table-card runtime fields', () => {
     'mode',
     'page_size',
     'row_height',
+    'row_max_height',
     'rows',
     'title',
     'wide_image',
@@ -604,7 +605,12 @@ test('P2-6: BLOCKS_SCHEMA tableSpec matches table-card runtime fields', () => {
     'low',
     'medium',
     'high',
+    'auto',
   ]);
+  assert.equal(tableSpec.properties.row_height.default, 'auto');
+  assert.equal(tableSpec.properties.row_max_height.type, 'string');
+  assert.equal(tableSpec.properties.row_max_height.pattern, '^[1-9]\\d{0,2}px$');
+  assert.equal(tableSpec.properties.row_max_height.default, '120px');
   assert.deepEqual(tableSpec.properties.mode.enum, [
     'auto',
     'native_table',

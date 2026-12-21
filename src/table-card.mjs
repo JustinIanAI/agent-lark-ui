@@ -15,7 +15,10 @@
  */
 
 import { buildImageElement, measureVisualWidth } from './hitl-card.mjs';
-import { FEISHU_CARD_V2_PROFILE } from './im-capability.mjs';
+import {
+  FEISHU_CARD_V2_PROFILE,
+  tableCellExceedsProfile,
+} from './im-capability.mjs';
 
 // R2 P2-1: the built-in profile is the single source of these limits —
 // exported as derived views for back-compat, never as independent constants.
@@ -33,7 +36,7 @@ export const TABLE_DATA_TYPES = Object.freeze([
   'markdown',
   'options',
 ]);
-export const TABLE_ROW_HEIGHTS = Object.freeze(['low', 'medium', 'high']);
+export const TABLE_ROW_HEIGHTS = Object.freeze(['low', 'medium', 'high', 'auto']);
 export const TABLE_ALIGNMENTS = Object.freeze(['left', 'center', 'right']);
 export const TABLE_OPTION_COLORS = Object.freeze([
   'blue',
@@ -54,7 +57,9 @@ export const TABLE_OPTION_COLORS = Object.freeze([
 const DEFAULT_PAGE_SIZE = 5;
 const MIN_PAGE_SIZE = 1;
 const MAX_PAGE_SIZE = 10;
-const DEFAULT_ROW_HEIGHT = 'low';
+export const DEFAULT_ROW_HEIGHT = 'auto';
+export const DEFAULT_ROW_MAX_HEIGHT = '120px';
+export const ROW_MAX_HEIGHT_RE = /^[1-9]\d{0,2}px$/;
 const DEFAULT_MODE = 'auto';
 const DEFAULT_DATA_TYPE = 'text';
 const DEFAULT_OPTION_COLOR = 'blue';
@@ -73,6 +78,7 @@ const TABLE_FIELDS = Object.freeze([
   'rows',
   'page_size',
   'row_height',
+  'row_max_height',
   'mode',
   'wide_image',
 ]);
@@ -431,6 +437,32 @@ export function validateTableSpec(input) {
     }
   }
 
+  let rowMaxHeight;
+  if (input.row_max_height !== undefined) {
+    const validFormat =
+      typeof input.row_max_height === 'string' &&
+      ROW_MAX_HEIGHT_RE.test(input.row_max_height);
+    if (!validFormat) {
+      errors.push(
+        issue(
+          'INVALID_ROW_MAX_HEIGHT',
+          '$.row_max_height',
+          'must match ^[1-9]\\d{0,2}px$ (1px..999px)',
+        ),
+      );
+    } else if (rowHeight !== 'auto') {
+      errors.push(
+        issue(
+          'INVALID_ROW_MAX_HEIGHT',
+          '$.row_max_height',
+          'row_max_height is only valid with row_height auto',
+        ),
+      );
+    } else {
+      rowMaxHeight = input.row_max_height;
+    }
+  }
+
   let mode = DEFAULT_MODE;
   if (input.mode !== undefined) {
     if (typeof input.mode !== 'string' || !TABLE_MODES.includes(input.mode)) {
@@ -700,6 +732,9 @@ export function validateTableSpec(input) {
     row_height: rowHeight,
     mode,
   };
+  if (rowHeight === 'auto') {
+    table.row_max_height = rowMaxHeight ?? DEFAULT_ROW_MAX_HEIGHT;
+  }
   if (title !== undefined) table.title = title;
   if (wideImage !== undefined) table.wide_image = wideImage;
   return { ok: true, errors: [], table };
@@ -785,18 +820,113 @@ export function resolveMarkdownCell(value, column, rowIndex, warnings, profile) 
   return text;
 }
 
+const PERCENT_WIDTH_RE = /^(\d{1,3})%$/;
+
+/**
+ * Maximum visual width for a column: max of the display name width and
+ * every cell's plain text width, at least 1.
+ */
+function maxVisualWidthForColumn(column, rows) {
+  let max = Math.max(1, measureVisualWidth(column.display_name));
+  for (const row of rows) {
+    const text = cellToPlainText(column, row[column.name]);
+    const width = measureVisualWidth(text);
+    if (width > max) max = width;
+  }
+  return Math.max(1, max);
+}
+
+/**
+ * UX-007 weighted column widths. Explicit `%` widths are reserved verbatim
+ * (capped at 99% when auto columns remain); the remaining budget is split
+ * between auto columns proportionally to their max visual width as integer
+ * percentages with largest-remainder tie-break, each 1..100, summing to the
+ * auto budget. Non-percentage explicit widths are preserved verbatim and do
+ * not reserve percentage budget.
+ *
+ * @param {object} spec normalized TableSpec
+ * @returns {string[]} width string per column index
+ */
+export function resolveColumnWidths(spec) {
+  const columns = spec.columns;
+  const autoIndexes = [];
+  let explicitPercentSum = 0;
+  for (let index = 0; index < columns.length; index += 1) {
+    const width = columns[index].width;
+    if (width === undefined) {
+      autoIndexes.push(index);
+      continue;
+    }
+    const match = PERCENT_WIDTH_RE.exec(width);
+    if (match) {
+      const value = Number.parseInt(match[1], 10);
+      if (Number.isInteger(value) && value >= 1 && value <= 100) {
+        explicitPercentSum += value;
+      }
+    }
+  }
+  if (autoIndexes.length === 0) {
+    return columns.map((column) => column.width);
+  }
+  const reservedPercent = Math.min(99, explicitPercentSum);
+  let budget = 100 - reservedPercent;
+  if (budget < autoIndexes.length) budget = autoIndexes.length;
+  const weights = autoIndexes.map((index) =>
+    Math.max(1, maxVisualWidthForColumn(columns[index], spec.rows)),
+  );
+  const sumWeights = weights.reduce((sum, weight) => sum + weight, 0);
+  const rawShares = weights.map((weight) => (weight * budget) / sumWeights);
+  const pcts = rawShares.map((share) => Math.max(1, Math.floor(share)));
+  let total = pcts.reduce((sum, pct) => sum + pct, 0);
+  const remainders = rawShares.map((share) => share - Math.floor(share));
+  while (total > budget) {
+    let best = -1;
+    let bestRemainder = -Infinity;
+    for (let index = 0; index < pcts.length; index += 1) {
+      if (pcts[index] > 1 && remainders[index] > bestRemainder) {
+        bestRemainder = remainders[index];
+        best = index;
+      }
+    }
+    if (best === -1) break;
+    pcts[best] -= 1;
+    total -= 1;
+  }
+  if (total < budget) {
+    const order = pcts
+      .map((pct, index) => ({ index, remainder: remainders[index], pct }))
+      .filter((entry) => entry.pct < 100)
+      .sort((a, b) => b.remainder - a.remainder || a.index - b.index);
+    for (const entry of order) {
+      if (total >= budget) break;
+      if (pcts[entry.index] >= 100) continue;
+      pcts[entry.index] += 1;
+      total += 1;
+    }
+  }
+  return columns.map((column, index) => {
+    const autoIndex = autoIndexes.indexOf(index);
+    if (autoIndex === -1) return column.width;
+    const pct = Math.min(100, Math.max(1, pcts[autoIndex]));
+    return `${pct}%`;
+  });
+}
+
 function resolveNormalizedMode(spec, profile) {
   if (spec.mode !== 'auto') return spec.mode;
   // P1-7: the profile is the sole limit source — no hardcoded fallback.
-  const maxColumns = profile.native_table_max_columns;
-  const maxCellWidth = profile.native_table_max_cell_visual_width;
-  if (spec.columns.length > maxColumns) return 'wide_fallback';
+  profile = profile ?? FEISHU_CARD_V2_PROFILE;
+  if (spec.columns.length > profile.native_table_max_columns) {
+    return 'wide_fallback';
+  }
   for (const row of spec.rows) {
     for (const column of spec.columns) {
       const text = cellToPlainText(column, row[column.name]);
       if (
-        text.includes('\n') ||
-        measureVisualWidth(text) > maxCellWidth
+        tableCellExceedsProfile(
+          { visualWidth: measureVisualWidth(text), text },
+          profile,
+        )
       ) {
         return 'kv_cards';
       }
@@ -863,13 +993,16 @@ function buildKvRowElements(spec) {
 }
 
 function buildNativeTableElement(spec, { profile, warnings } = {}) {
-  const columns = spec.columns.map((column) => {
+  const resolvedWidths = resolveColumnWidths(spec);
+  const columns = spec.columns.map((column, index) => {
     const entry = {
       name: column.name,
       display_name: column.display_name,
       data_type: column.data_type,
     };
-    if (column.width !== undefined) entry.width = column.width;
+    const width =
+      column.width !== undefined ? column.width : resolvedWidths[index];
+    if (width !== undefined) entry.width = width;
     if (column.horizontal_align !== undefined) {
       entry.horizontal_align = column.horizontal_align;
     }
@@ -888,7 +1021,7 @@ function buildNativeTableElement(spec, { profile, warnings } = {}) {
     }
     return output;
   });
-  return {
+  const table = {
     tag: 'table',
     page_size: spec.page_size,
     row_height: spec.row_height,
@@ -902,6 +1035,10 @@ function buildNativeTableElement(spec, { profile, warnings } = {}) {
     columns,
     rows,
   };
+  if (spec.row_height === 'auto') {
+    table.row_max_height = spec.row_max_height ?? DEFAULT_ROW_MAX_HEIGHT;
+  }
+  return table;
 }
 
 /**
@@ -1043,7 +1180,7 @@ export function renderTableCard(
 
   return {
     schema: '2.0',
-    config: { wide_screen_mode: true, update_multi: true },
+    config: { width_mode: 'fill', update_multi: true },
     header: {
       title: { tag: 'plain_text', content: headerTitle },
       template,

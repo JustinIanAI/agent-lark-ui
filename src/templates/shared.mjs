@@ -6,7 +6,8 @@
  * flags where template implementations currently diverge.
  */
 
-import { renderBlocksToElements } from '../blocks.mjs';
+import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
+import { renderL4Blocks } from '../l4-pipeline.mjs';
 import { headerTemplateFor } from '../hitl-card.mjs';
 import { HITL_PROTOCOL } from '../hitl-protocol.mjs';
 import { generateCandidate, pickCandidate, safeText } from './example-safe.mjs';
@@ -518,22 +519,39 @@ export function sanitizeDiagnostics(
   return result;
 }
 
-export function buildCard(request, blocks, { titlePrefix }) {
-  const elements = renderBlocksToElements(blocks);
+export function buildCard(
+  request,
+  blocks,
+  {
+    titlePrefix,
+    profile = FEISHU_CARD_V2_PROFILE,
+    warnings = [],
+    applyBudgetGuard = true,
+  },
+) {
+  const header = {
+    title: {
+      tag: 'plain_text',
+      content: truncateText(
+        `[${titlePrefix} · ${request.source_bot}] ${request.title}`,
+        200,
+      ),
+    },
+    template: headerTemplateFor(request),
+  };
+  const config = { width_mode: 'fill', update_multi: true };
+  const rendered = renderL4Blocks(blocks, {
+    profile,
+    warnings,
+    header,
+    config,
+    applyBudgetGuard,
+  });
   return {
     schema: '2.0',
-    config: { wide_screen_mode: true, update_multi: true },
-    header: {
-      title: {
-        tag: 'plain_text',
-        content: truncateText(
-          `[${titlePrefix} · ${request.source_bot}] ${request.title}`,
-          200,
-        ),
-      },
-      template: headerTemplateFor(request),
-    },
-    body: { elements },
+    config,
+    header,
+    body: { elements: rendered.elements },
   };
 }
 

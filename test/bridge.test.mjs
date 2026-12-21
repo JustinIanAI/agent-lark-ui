@@ -155,6 +155,11 @@ test('allowlisted p2p message is forwarded with the clean generic payload', asyn
     message_type: 'text',
     text: '你好',
     received_at: '2026-01-01T00:00:00.000Z',
+    context_hint: {
+      has_explicit_mention: true,
+      thread_root_id: '',
+      related_request_id: null,
+    },
   });
 });
 

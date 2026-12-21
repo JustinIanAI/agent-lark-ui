@@ -5,6 +5,7 @@ import {
   createImCapabilityProfile,
   FEISHU_CARD_V2_PROFILE,
   ImCapabilityProfile,
+  tableCellExceedsProfile,
 } from '../src/im-capability.mjs';
 
 const PROFILE_FIELDS = [
@@ -16,6 +17,7 @@ const PROFILE_FIELDS = [
   'native_table_max_columns',
   'native_table_max_rows',
   'native_table_max_cell_visual_width',
+  'native_table_max_cell_lines',
   'max_block_markdown',
   'max_blocks',
   'max_block_depth',
@@ -35,6 +37,7 @@ const RANGES = [
   ['native_table_max_columns', 1, 20],
   ['native_table_max_rows', 1, 10_000],
   ['native_table_max_cell_visual_width', 1, 200],
+  ['native_table_max_cell_lines', 1, 1000],
   ['max_block_markdown', 1, 100_000],
   ['max_blocks', 1, 512],
   ['max_block_depth', 1, 4],
@@ -49,7 +52,8 @@ function baseProfile(overrides = {}) {
     element_limit: 200,
     native_table_max_columns: 5,
     native_table_max_rows: 100,
-    native_table_max_cell_visual_width: 32,
+    native_table_max_cell_visual_width: 120,
+    native_table_max_cell_lines: 4,
     max_block_markdown: 20_000,
     max_blocks: 64,
     max_block_depth: 2,
@@ -126,7 +130,8 @@ test('FEISHU_CARD_V2_PROFILE pins the locked values', () => {
   assert.equal(FEISHU_CARD_V2_PROFILE.element_limit, 200);
   assert.equal(FEISHU_CARD_V2_PROFILE.native_table_max_columns, 5);
   assert.equal(FEISHU_CARD_V2_PROFILE.native_table_max_rows, 100);
-  assert.equal(FEISHU_CARD_V2_PROFILE.native_table_max_cell_visual_width, 32);
+  assert.equal(FEISHU_CARD_V2_PROFILE.native_table_max_cell_visual_width, 120);
+  assert.equal(FEISHU_CARD_V2_PROFILE.native_table_max_cell_lines, 4);
   assert.equal(FEISHU_CARD_V2_PROFILE.max_block_markdown, 20_000);
   assert.equal(FEISHU_CARD_V2_PROFILE.max_blocks, 64);
   assert.equal(FEISHU_CARD_V2_PROFILE.max_block_depth, 2);
@@ -161,4 +166,25 @@ test('module import performs zero I/O (pure data + pure validators)', async () =
   assert.equal(typeof source.createImCapabilityProfile, 'function');
   assert.equal(typeof source.FEISHU_CARD_V2_PROFILE, 'object');
   assert.ok(source.ImCapabilityProfile instanceof Function);
+});
+
+test('tableCellExceedsProfile uses the shared profile width/line/fence thresholds', () => {
+  assert.equal(tableCellExceedsProfile({ visualWidth: 120, text: 'a'.repeat(120) }), false);
+  assert.equal(tableCellExceedsProfile({ visualWidth: 121, text: 'a'.repeat(121) }), true);
+  assert.equal(tableCellExceedsProfile({ visualWidth: 10, text: 'l1\nl2\nl3\nl4' }), false);
+  assert.equal(tableCellExceedsProfile({ visualWidth: 10, text: 'l1\nl2\nl3\nl4\nl5' }), true);
+  assert.equal(tableCellExceedsProfile({ visualWidth: 10, text: 'line1\nline2' }), false);
+  assert.equal(tableCellExceedsProfile({ visualWidth: 10, text: '```\ncode\n```' }), true);
+  assert.equal(tableCellExceedsProfile({ visualWidth: 10, text: 'a ``` b' }), true);
+});
+
+test('tableCellExceedsProfile honors custom profile limits consistently', () => {
+  const custom = createImCapabilityProfile(
+    baseProfile({ native_table_max_cell_visual_width: 10, native_table_max_cell_lines: 2 }),
+  );
+  assert.equal(tableCellExceedsProfile({ visualWidth: 10, text: 'x' }, custom), false);
+  assert.equal(tableCellExceedsProfile({ visualWidth: 11, text: 'x' }, custom), true);
+  assert.equal(tableCellExceedsProfile({ visualWidth: 1, text: 'a\nb' }, custom), false);
+  assert.equal(tableCellExceedsProfile({ visualWidth: 1, text: 'a\nb\nc' }, custom), true);
+  assert.equal(tableCellExceedsProfile({ visualWidth: 1, text: '```' }, custom), true);
 });

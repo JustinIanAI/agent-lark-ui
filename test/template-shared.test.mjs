@@ -461,11 +461,17 @@ test('buildCard produces Card 2.0 with titlePrefix and header template', () => {
     ],
   };
   const blocks = [{ type: 'summary', markdown: 'Ready to deploy.' }];
-  const card = buildCard(request, blocks, { titlePrefix: 'Release Approval' });
+  const warnings = [];
+  const card = buildCard(request, blocks, {
+    titlePrefix: 'Release Approval',
+    warnings,
+  });
   assert.equal(card.schema, '2.0');
+  assert.deepEqual(card.config, { width_mode: 'fill', update_multi: true });
   assert.equal(card.header.title.content, '[Release Approval · release-bot] Deploy v2.0');
   assert.ok(Array.isArray(card.body.elements));
   assert.ok(card.body.elements.length > 0);
+  assert.ok(Array.isArray(warnings));
 });
 
 test('compileError formats structured error with templateName, field, and redactTemplate option', () => {

@@ -29,6 +29,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  deriveContextHintFromRecord,
+  normalizeContextHint,
+} from './context-hint.mjs';
 
 export const INBOUND_INBOX_VERSION = 1;
 export const INBOUND_MAX_RECORD_BYTES = 256_000;
@@ -37,8 +41,12 @@ export const DEFAULT_ACK_TIMEOUT_MS = 60_000;
 export const DEFAULT_COALESCE_MS = 1_500;
 export const DEFAULT_RETENTION_MS = 86_400_000;
 export const ORPHAN_TMP_MAX_AGE_MS = 600_000;
+export const DEFAULT_MAX_REVISIONS_PER_RECORD = 2;
+export const MAX_REVISIONS_PER_RECORD_LIMIT = 100;
 /** Record lease window; defaults to the ack timeout when it is positive. */
 const DEFAULT_LEASE_MS = 120_000;
+export const PEEK_UNACKED_DEFAULT_LIMIT = 50;
+export const PEEK_UNACKED_MAX_LIMIT = 500;
 
 const RECORD_RE = /^i-([0-9a-f]{64})\.r(\d{6})\.json$/;
 const TMP_FILE_PREFIX = '.tmp-';
@@ -94,6 +102,20 @@ export function deriveBatchId(chatId, messageIds) {
 }
 
 /**
+ * Derive the stable topic batch identity of an EXACT membership inside one
+ * thread: `sha256_hex(canonicalJSON([chat_id, 'root', root_id, ...sorted ids]))`.
+ * Only used when opt-in topic batching is enabled and root_id is non-empty.
+ */
+export function deriveTopicBatchId(chatId, rootId, messageIds) {
+  const ids = [...messageIds].sort();
+  return sha256Hex(canonicalTuple([chatId, 'root', rootId, ...ids]));
+}
+
+function trimmedRootId(record) {
+  return typeof record?.root_id === 'string' ? record.root_id.trim() : '';
+}
+
+/**
  * The per-payload `Idempotency-Key` sent to the webhook for an EXACT
  * membership: `inbound:<batch_id>`.
  */
@@ -126,6 +148,9 @@ export function createInboundInbox({
   coalesceMs = DEFAULT_COALESCE_MS,
   retentionMs = DEFAULT_RETENTION_MS,
   deadLetterRetentionMs = retentionMs * 7,
+  maxRevisionsPerRecord = DEFAULT_MAX_REVISIONS_PER_RECORD,
+  batchByRoot = false,
+  ensureDir: ensureDirOnCreate = true,
   readFileSync = fs.readFileSync,
   writeFileSync = fs.writeFileSync,
   mkdirSync = fs.mkdirSync,
@@ -137,8 +162,20 @@ export function createInboundInbox({
   if (typeof scrubber !== 'function') {
     throw inboxError('INBOX_SCRUBBER_REQUIRED', 'createInboundInbox requires a scrubber function.');
   }
+  if (typeof batchByRoot !== 'boolean') {
+    throw new TypeError('batchByRoot must be a boolean.');
+  }
   if (!Number.isInteger(maxRetries) || maxRetries < 0) {
     throw new TypeError('maxRetries must be a non-negative integer.');
+  }
+  if (
+    !Number.isInteger(maxRevisionsPerRecord) ||
+    maxRevisionsPerRecord < 1 ||
+    maxRevisionsPerRecord > MAX_REVISIONS_PER_RECORD_LIMIT
+  ) {
+    throw new TypeError(
+      `maxRevisionsPerRecord must be an integer between 1 and ${MAX_REVISIONS_PER_RECORD_LIMIT}.`,
+    );
   }
   for (const [label, value] of [
     ['ackTimeoutMs', ackTimeoutMs],
@@ -165,12 +202,14 @@ export function createInboundInbox({
     }
   }
 
+  if (ensureDirOnCreate) ensureDir();
+
   function readdirSafe(target) {
     try {
       return readdirSync(target);
     } catch (error) {
       if (error?.code === 'ENOENT') return [];
-      throw inboxError('INBOX_CORRUPT', `Unable to read inbox directory (${target}).`, { cause: error });
+      throw inboxError('INBOX_CORRUPT', 'Unable to read inbox directory.', { cause: error });
     }
   }
 
@@ -188,46 +227,66 @@ export function createInboundInbox({
     return Number.isInteger(rev) && rev >= 1 ? rev : null;
   }
 
-  /**
-   * Read the highest readable revision of one record. Corrupt files count
-   * per scan and are never masked by older valid revisions (fail closed).
-   */
-  function readHighest(messageId) {
-    const prefix = `i-${sha256Hex(canonicalTuple([messageId]))}.r`;
-    const names = readdirSafe(inboxDir);
-    let highest = 0;
-    let entry = null;
-    let corrupt = false;
-    for (const name of names) {
+  function candidateFilesForPrefix(prefix) {
+    const candidates = [];
+    for (const name of readdirSafe(inboxDir)) {
       if (!name.startsWith(prefix)) continue;
       const rev = revisionOfName(name);
-      if (rev === null || rev <= highest) continue;
-      let text;
-      try {
-        text = readFileSync(path.join(inboxDir, name), 'utf8');
-      } catch {
-        corrupt = true;
-        continue;
-      }
-      let parsed;
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        corrupt = true;
-        continue;
-      }
-      if (!parsed || typeof parsed !== 'object' || parsed.inbox_version !== INBOUND_INBOX_VERSION) {
-        corrupt = true;
-        continue;
-      }
-      if (!DELIVERY_STATES.has(parsed.state)) {
-        corrupt = true;
-        continue;
-      }
-      highest = rev;
-      entry = parsed;
+      if (rev === null) continue;
+      candidates.push({ name, rev });
     }
-    return { revision: highest, entry, corrupt };
+    candidates.sort((a, b) => b.rev - a.rev);
+    return candidates;
+  }
+
+  function readRevisionCandidate({ name, rev }) {
+    let text;
+    try {
+      text = readFileSync(path.join(inboxDir, name), 'utf8');
+    } catch (error) {
+      // A lower revision vanished between the directory listing and the read
+      // (for example concurrent GC pruning): skip it and continue.
+      if (error?.code === 'ENOENT') return { kind: 'enoent' };
+      return { kind: 'corrupt' };
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { kind: 'corrupt' };
+    }
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      parsed.inbox_version !== INBOUND_INBOX_VERSION ||
+      !DELIVERY_STATES.has(parsed.state)
+    ) {
+      return { kind: 'corrupt' };
+    }
+    return { kind: 'ok', entry: parsed, revision: rev };
+  }
+
+  /**
+   * Scan revisions newest-first. ENOENT candidates are skipped (concurrent
+   * prune); the FIRST present-but-invalid revision is a corrupt highest and
+   * is never masked by falling back to a stale lower revision.
+   */
+  function readHighestFromCandidates(candidates) {
+    for (const candidate of candidates) {
+      const result = readRevisionCandidate(candidate);
+      if (result.kind === 'enoent') continue;
+      if (result.kind === 'corrupt') {
+        return { revision: 0, entry: null, corrupt: true };
+      }
+      return { revision: result.revision, entry: result.entry, corrupt: false };
+    }
+    return { revision: 0, entry: null, corrupt: false };
+  }
+
+  function readHighest(messageId) {
+    const prefix = `i-${sha256Hex(canonicalTuple([messageId]))}.r`;
+    return readHighestFromCandidates(candidateFilesForPrefix(prefix));
   }
 
   function readRecord(messageId) {
@@ -244,7 +303,8 @@ export function createInboundInbox({
   /**
    * wx temp + fsync + linkSync CAS publish. Returns { ok: false, conflict:
    * true } on EEXIST — a stale writer loses the race, never a silent
-   * overwrite. fsync failures are NOT swallowed.
+   * overwrite. Other I/O failures (including fsync) throw INBOX_IO_ERROR
+   * and are NOT swallowed.
    */
   function publish(messageId, envelope, rev) {
     ensureDir();
@@ -272,10 +332,11 @@ export function createInboundInbox({
         // ignore cleanup failure
       }
       if (error?.code === 'EEXIST') return { ok: false, conflict: true };
-      throw inboxError('INBOX_CAS_CONFLICT', `Unable to publish inbox revision (${target}).`, {
-        cause: error,
-        conflict: true,
-      });
+      throw inboxError(
+        'INBOX_IO_ERROR',
+        'Unable to publish inbox revision.',
+        { cause: error },
+      );
     }
     try {
       unlinkSync(temp);
@@ -299,7 +360,7 @@ export function createInboundInbox({
   }
 
   function buildRecord(input, rev, nowMs) {
-    return {
+    const draft = {
       inbox_version: INBOUND_INBOX_VERSION,
       message_id: input.message_id,
       chat_id: input.chat_id ?? '',
@@ -331,6 +392,11 @@ export function createInboundInbox({
       raw_content: input.raw_content ?? null,
       mentions: Array.isArray(input.mentions) ? input.mentions : [],
     };
+    draft.context_hint =
+      input.context_hint !== undefined
+        ? normalizeContextHint(input.context_hint)
+        : deriveContextHintFromRecord(draft);
+    return draft;
   }
 
   function assertTransition(current, expected, action) {
@@ -402,29 +468,90 @@ export function createInboundInbox({
   }
 
   function liveRecords() {
-    const byId = new Map();
+    const groups = new Map();
     for (const name of readdirSafe(inboxDir)) {
       const match = RECORD_RE.exec(name);
       if (!match) continue;
       const rev = Number(match[2]);
-      const parsed = readFileSafe(path.join(inboxDir, name));
-      if (!parsed || typeof parsed !== 'object') continue;
+      if (!Number.isInteger(rev) || rev < 1) continue;
+      if (!groups.has(match[1])) groups.set(match[1], []);
+      groups.get(match[1]).push({ name, rev });
+    }
+    const byId = new Map();
+    for (const [hash, candidates] of groups) {
+      candidates.sort((a, b) => b.rev - a.rev);
+      const scan = readHighestFromCandidates(candidates);
+      if (scan.corrupt || !scan.entry) continue;
+      const parsed = scan.entry;
       const id = parsed.message_id;
       if (typeof id !== 'string' || id === '') continue;
+      if (sha256Hex(canonicalTuple([id])) !== hash) continue;
+      if (
+        parsed.state_version !== undefined &&
+        parsed.state_version !== scan.revision
+      ) {
+        continue;
+      }
       const current = byId.get(id);
-      if (!current || rev > current.state_version) {
-        byId.set(id, { ...parsed, state_version: rev });
+      if (!current || scan.revision > current.state_version) {
+        byId.set(id, { ...parsed, state_version: scan.revision });
       }
     }
     return [...byId.values()];
   }
 
+  function compareClaimOrder(left, right) {
+    return (
+      (Number(left.received_at) || 0) - (Number(right.received_at) || 0) ||
+      String(left.message_id).localeCompare(String(right.message_id))
+    );
+  }
+
+  function rollbackClaimedMembers(publishedMembers, leaseId) {
+    // Lease-fenced rollback in reverse publish order. A rollback CAS loss
+    // leaves that member `in_flight` under the shared lease for
+    // reclaimExpiredLease recovery; never overwrite-retry.
+    for (let index = publishedMembers.length - 1; index >= 0; index -= 1) {
+      const original = publishedMembers[index];
+      let current;
+      try {
+        current = readRecord(original.message_id);
+      } catch {
+        continue;
+      }
+      if (current.state !== 'in_flight' || current.lease_id !== leaseId) continue;
+      const rollback = {
+        ...current,
+        state: 'received',
+        batch_id: original.batch_id ?? null,
+        attempts: original.attempts,
+        lease_id: null,
+        lease_expires_at: null,
+        last_error: original.last_error ?? null,
+        state_version: current.state_version + 1,
+      };
+      try {
+        publish(original.message_id, scrubEnvelope(rollback), rollback.state_version);
+      } catch {
+        // Leave the member for lease-expiry recovery.
+      }
+    }
+  }
+
   /**
-   * Claim a chat's received records (P1-1 group lock): records sharing a
-   * non-null batch_id are claimed TOGETHER under that batch_id; records
-   * with no batch_id form ONE new coalesced batch with their own derived
-   * identity. A message arriving after a requeue is never merged into the
-   * requeued group. Existing batch_id groups are claimed first.
+   * Claim a chat's dispatchable `received` records (P1-1 group lock):
+   * records sharing a non-null batch_id are claimed TOGETHER under that
+   * batch_id; records with no batch_id form ONE new coalesced batch with
+   * their own derived identity. Existing batch_id groups are claimed first.
+   *
+   * All-or-nothing per group (Wave 3 ADR-W3-003/019): members are ordered
+   * deterministically by `(received_at, message_id)` and published with
+   * exists-only CAS in that order under ONE shared per-group lease. On any
+   * member EEXIST CAS loss, forward publishing stops, already-published
+   * members are rolled back in reverse order with a lease-fenced CAS, no
+   * subset is reselected or retried, and `[]` is returned (never partial).
+   * Unexpected I/O failures also roll back already-published members and
+   * are rethrown, never reported as an empty batch.
    */
   function claimBatch(chatId, options = {}) {
     const { at } = options ?? {};
@@ -448,6 +575,22 @@ export function createInboundInbox({
       const firstKey = [...existing.keys()].sort()[0];
       members = existing.get(firstKey);
       batchId = firstKey;
+    } else if (fresh.length > 0 && batchByRoot) {
+      const byRoot = new Map();
+      for (const entry of fresh) {
+        const root = trimmedRootId(entry);
+        if (!byRoot.has(root)) byRoot.set(root, []);
+        byRoot.get(root).push(entry);
+      }
+      const nonEmptyRoots = [...byRoot.keys()].filter((root) => root !== '').sort();
+      const selectedRoot =
+        nonEmptyRoots.length > 0 ? nonEmptyRoots[0] : '';
+      members = byRoot.get(selectedRoot) ?? [];
+      const memberIds = members.map((member) => member.message_id);
+      batchId =
+        selectedRoot !== ''
+          ? deriveTopicBatchId(chatId, selectedRoot, memberIds)
+          : deriveBatchId(chatId, memberIds);
     } else if (fresh.length > 0) {
       members = fresh;
       batchId = deriveBatchId(
@@ -457,25 +600,36 @@ export function createInboundInbox({
     } else {
       return [];
     }
+    const orderedMembers = [...members].sort(compareClaimOrder);
+    const leaseId = randomUUID();
+    const leaseExpiresAt = nowMs + leaseMs;
     const claimed = [];
-    for (const member of members) {
+    const publishedOriginals = [];
+    for (const member of orderedMembers) {
       const next = {
         ...member,
         state: 'in_flight',
         attempts: member.attempts + 1,
         batch_id: batchId,
-        lease_id: randomUUID(),
-        lease_expires_at: nowMs + leaseMs,
+        lease_id: leaseId,
+        lease_expires_at: leaseExpiresAt,
         last_error: null,
         state_version: member.state_version + 1,
       };
-      const published = publish(member.message_id, scrubEnvelope(next), next.state_version);
-      if (!published.ok) continue;
+      let published;
+      try {
+        published = publish(member.message_id, scrubEnvelope(next), next.state_version);
+      } catch (error) {
+        rollbackClaimedMembers(publishedOriginals, leaseId);
+        throw error;
+      }
+      if (!published.ok) {
+        rollbackClaimedMembers(publishedOriginals, leaseId);
+        return [];
+      }
+      publishedOriginals.push(member);
       claimed.push({ ...(published.entry ?? next), state_version: published.revision });
     }
-    claimed.sort(
-      (a, b) => a.received_at - b.received_at || a.message_id.localeCompare(b.message_id),
-    );
     return claimed;
   }
 
@@ -553,25 +707,36 @@ export function createInboundInbox({
    * fresh one for its smaller payload. The group lock is kept.
    */
   function requeueUnacked(messageIds, { at } = {}) {
-    const chatMembers = new Map();
+    const buckets = new Map();
     const currents = [];
     for (const messageId of messageIds) {
       const record = readRecord(messageId);
       assertTransition(record.state, 'dispatched', 'requeueUnacked');
       currents.push(record);
-      if (!chatMembers.has(record.chat_id)) chatMembers.set(record.chat_id, []);
-      chatMembers.get(record.chat_id).push(messageId);
+      const bucketKey = batchByRoot
+        ? `${record.chat_id}\u0000${trimmedRootId(record)}`
+        : record.chat_id;
+      if (!buckets.has(bucketKey)) buckets.set(bucketKey, []);
+      buckets.get(bucketKey).push(messageId);
     }
     const results = [];
     for (const current of currents) {
-      const members = (chatMembers.get(current.chat_id) ?? []).sort();
+      const root = trimmedRootId(current);
+      const bucketKey = batchByRoot
+        ? `${current.chat_id}\u0000${root}`
+        : current.chat_id;
+      const members = (buckets.get(bucketKey) ?? []).sort();
+      const nextBatchId =
+        batchByRoot && root !== ''
+          ? deriveTopicBatchId(current.chat_id, root, members)
+          : deriveBatchId(current.chat_id, members);
       const next = {
         ...current,
         state: 'received',
         dispatched_at: null,
         lease_id: null,
         lease_expires_at: null,
-        batch_id: deriveBatchId(current.chat_id, members),
+        batch_id: nextBatchId,
         state_version: current.state_version + 1,
       };
       const published = publish(current.message_id, scrubEnvelope(next), next.state_version);
@@ -614,6 +779,74 @@ export function createInboundInbox({
       results.push({ ...(published.entry ?? next), state_version: published.revision });
     }
     return messageIds.length === 1 ? results[0] : results;
+  }
+
+  function normalizeAckClaimedArgs(messageIdOrOptions, options) {
+    if (
+      messageIdOrOptions &&
+      typeof messageIdOrOptions === 'object' &&
+      !Array.isArray(messageIdOrOptions) &&
+      (typeof messageIdOrOptions.messageId === 'string' ||
+        typeof messageIdOrOptions.message_id === 'string')
+    ) {
+      return {
+        messageId: messageIdOrOptions.messageId ?? messageIdOrOptions.message_id,
+        options: messageIdOrOptions,
+      };
+    }
+    return { messageId: messageIdOrOptions, options: options ?? {} };
+  }
+
+  /**
+   * Lease-fenced consumer completion CAS (`in_flight -> acked`). Requires the
+   * matching unexpired claim lease; clears lease fields and sets `acked_at`.
+   * Existing `markDispatched` / `ack` (bridge path) are unchanged.
+   */
+  function ackClaimed(messageIdOrOptions, options = {}) {
+    const { messageId, options: opts } = normalizeAckClaimedArgs(
+      messageIdOrOptions,
+      options,
+    );
+    const { leaseId, at } = opts ?? {};
+    const nowMs = at ?? clock();
+    const current = readRecord(messageId);
+    if (current.state !== 'in_flight') {
+      throw inboxError(
+        'INBOX_INVALID_TRANSITION',
+        `Cannot ackClaimed: record is ${current.state}, expected in_flight.`,
+      );
+    }
+    if (typeof leaseId !== 'string' || leaseId.trim() === '') {
+      throw inboxError(
+        'INBOX_LEASE_REQUIRED',
+        `ackClaimed for ${messageId} requires a lease_id.`,
+      );
+    }
+    if (current.lease_id !== leaseId) {
+      throw inboxError(
+        'INBOX_LEASE_MISMATCH',
+        `ackClaimed for ${messageId} lease_id does not match.`,
+      );
+    }
+    const expiresAt = current.lease_expires_at;
+    if (!(typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt > nowMs)) {
+      throw inboxError('INBOX_LEASE_EXPIRED', `ackClaimed for ${messageId} lease has expired.`);
+    }
+    const next = {
+      ...current,
+      state: 'acked',
+      acked_at: nowMs,
+      lease_id: null,
+      lease_expires_at: null,
+      state_version: current.state_version + 1,
+    };
+    const published = publish(messageId, scrubEnvelope(next), next.state_version);
+    if (!published.ok) {
+      throw inboxError('INBOX_CAS_CONFLICT', `Ack for ${messageId} lost a CAS race.`, {
+        conflict: true,
+      });
+    }
+    return { ...(published.entry ?? next), state_version: published.revision };
   }
 
   function markDeadLetter(messageIds, { error, at } = {}) {
@@ -766,6 +999,189 @@ export function createInboundInbox({
     return out;
   }
 
+  const PENDING_PREVIEW_STATES = new Set(['received', 'in_flight', 'dispatched']);
+  const PREVIEW_STATE_RANK = Object.freeze({ in_flight: 0, dispatched: 1, received: 2 });
+
+  function previewRecordOf(entry) {
+    const enrichment = ENRICHMENT_STATES.has(entry.enrichment)
+      ? entry.enrichment
+      : 'pending';
+    return {
+      ...entry,
+      enrichment,
+      enrichment_attempts: Number.isInteger(entry.enrichment_attempts)
+        ? entry.enrichment_attempts
+        : 0,
+      enrichment_error: entry.enrichment_error ?? null,
+      enrichment_lease_expires_at: entry.enrichment_lease_expires_at ?? null,
+      claimable:
+        entry.state === 'received' && DISPATCHABLE_ENRICHMENT.has(enrichment),
+    };
+  }
+
+  function comparePreviewRecords(left, right) {
+    return (
+      (Number(left.received_at) || 0) - (Number(right.received_at) || 0) ||
+      String(left.message_id).localeCompare(String(right.message_id))
+    );
+  }
+
+  /**
+   * PURE read-only preview of unacked pending records (`received`,
+   * `in_flight`, `dispatched`). Never creates directories, chmods, writes,
+   * leases, prunes, or changes any state — missing inbox dir yields an empty
+   * preview.
+   */
+  function peekUnacked({ chatId, limit } = {}) {
+    const effectiveLimit = limit === undefined ? PEEK_UNACKED_DEFAULT_LIMIT : limit;
+    if (
+      !Number.isInteger(effectiveLimit) ||
+      effectiveLimit < 1 ||
+      effectiveLimit > PEEK_UNACKED_MAX_LIMIT
+    ) {
+      throw new RangeError(
+        `limit must be an integer between 1 and ${PEEK_UNACKED_MAX_LIMIT}.`,
+      );
+    }
+    const pending = liveRecords().filter((entry) => {
+      if (!PENDING_PREVIEW_STATES.has(entry.state)) return false;
+      if (chatId !== undefined && chatId !== null && entry.chat_id !== chatId) return false;
+      return true;
+    });
+    const groups = new Map();
+    const freshGroups = new Map();
+    const addRecord = (key, init, record) => {
+      if (!groups.has(key)) groups.set(key, { ...init, records: [] });
+      groups.get(key).records.push(record);
+    };
+    for (const entry of pending) {
+      const record = previewRecordOf(entry);
+      if (entry.state === 'received') {
+        if (record.claimable) {
+          if (typeof entry.batch_id === 'string' && entry.batch_id !== '') {
+            const key = `${entry.chat_id ?? ''}\u0000b\u0000${entry.batch_id}`;
+            addRecord(
+              key,
+              {
+                chat_id: entry.chat_id ?? '',
+                batch_id: entry.batch_id,
+                previewOnly: false,
+                enrichment: null,
+              },
+              record,
+            );
+          } else {
+            const chat = entry.chat_id ?? '';
+            const root = batchByRoot ? trimmedRootId(entry) : '';
+            const freshKey = batchByRoot
+              ? `${chat}\u0000r\u0000${root}`
+              : `${chat}\u0000c`;
+            if (!freshGroups.has(freshKey)) {
+              freshGroups.set(freshKey, { chat, root, records: [] });
+            }
+            freshGroups.get(freshKey).records.push(record);
+          }
+        } else {
+          const enrichment = record.enrichment;
+          const key = `${entry.chat_id ?? ''}\u0000e\u0000${enrichment}`;
+          addRecord(
+            key,
+            {
+              chat_id: entry.chat_id ?? '',
+              batch_id: null,
+              previewOnly: true,
+              enrichment,
+            },
+            record,
+          );
+        }
+      } else {
+        const batchId =
+          typeof entry.batch_id === 'string' && entry.batch_id !== ''
+            ? entry.batch_id
+            : null;
+        const chat = entry.chat_id ?? '';
+        const key =
+          batchId !== null
+            ? `${chat}\u0000b\u0000${batchId}`
+            : `${chat}\u0000m\u0000${entry.message_id}`;
+        addRecord(
+          key,
+          { chat_id: chat, batch_id: batchId, previewOnly: false, enrichment: null },
+          record,
+        );
+      }
+    }
+    for (const { chat, root, records } of freshGroups.values()) {
+      const batchId =
+        batchByRoot && root !== ''
+          ? deriveTopicBatchId(
+              chat,
+              root,
+              records.map((record) => record.message_id),
+            )
+          : deriveBatchId(
+              chat,
+              records.map((record) => record.message_id),
+            );
+      const key = `${chat}\u0000b\u0000${batchId}`;
+      for (const record of records) {
+        addRecord(
+          key,
+          { chat_id: chat, batch_id: batchId, previewOnly: false, enrichment: null },
+          record,
+        );
+      }
+    }
+    const finalize = (group) => {
+      const records = [...group.records].sort(comparePreviewRecords);
+      let state = 'received';
+      let bestRank = PREVIEW_STATE_RANK.received;
+      for (const record of records) {
+        const rank = PREVIEW_STATE_RANK[record.state];
+        if (rank !== undefined && rank < bestRank) {
+          bestRank = rank;
+          state = record.state;
+        }
+      }
+      const claimable =
+        state === 'received' && records.every((record) => record.claimable === true);
+      return {
+        batch: {
+          chat_id: group.chat_id,
+          batch_id: group.batch_id,
+          state,
+          claimable,
+          message_ids: records.map((record) => record.message_id),
+          message_count: records.length,
+          records,
+        },
+        previewOnly: group.previewOnly === true,
+        enrichment: group.enrichment,
+      };
+    };
+    const finalized = [...groups.values()].map(finalize);
+    const main = finalized
+      .filter((item) => !item.previewOnly)
+      .sort(
+        (left, right) =>
+          String(left.batch.chat_id).localeCompare(String(right.batch.chat_id)) ||
+          PREVIEW_STATE_RANK[left.batch.state] - PREVIEW_STATE_RANK[right.batch.state] ||
+          String(left.batch.batch_id ?? '').localeCompare(String(right.batch.batch_id ?? '')),
+      );
+    const previewOnly = finalized
+      .filter((item) => item.previewOnly)
+      .sort(
+        (left, right) =>
+          String(left.batch.chat_id).localeCompare(String(right.batch.chat_id)) ||
+          String(left.enrichment ?? '').localeCompare(String(right.enrichment ?? '')),
+      );
+    const all = [...main, ...previewOnly].map((item) => item.batch);
+    const total_batches = all.length;
+    const batches = all.slice(0, effectiveLimit);
+    return { batches, total_batches, truncated: total_batches > batches.length };
+  }
+
   function watermarkPath(chatId) {
     return path.join(inboxDir, 'watermarks', `${sha256Hex(chatId)}.json`);
   }
@@ -809,7 +1225,12 @@ export function createInboundInbox({
     return removed;
   }
 
-  /** Retention GC + orphan `.tmp-*` reclamation. */
+  /**
+   * Retention GC + orphan `.tmp-*` reclamation + bounded per-record revision
+   * pruning (keeps the newest `maxRevisionsPerRecord` validated revisions,
+   * never the highest). Whole-group pre-validation fails closed: any corrupt
+   * or inconsistent revision skips pruning for that entire group.
+   */
   function gc({ at } = {}) {
     const nowMs = at ?? clock();
     let removed = 0;
@@ -841,7 +1262,92 @@ export function createInboundInbox({
         }
       }
     }
-    return { removed };
+
+    // --- Bounded revision pruning -----------------------------------------
+    const revisionGroups = new Map();
+    for (const name of readdirSafe(inboxDir)) {
+      const match = RECORD_RE.exec(name);
+      if (!match) continue;
+      const rev = Number(match[2]);
+      if (!Number.isInteger(rev) || rev < 1) continue;
+      if (!revisionGroups.has(match[1])) revisionGroups.set(match[1], []);
+      revisionGroups.get(match[1]).push({ name, rev, hash: match[1] });
+    }
+    let prunedRevisions = 0;
+    for (const candidates of revisionGroups.values()) {
+      let groupValid = true;
+      const validated = [];
+      // Pre-validate EVERY revision of the group before deleting anything.
+      for (const candidate of candidates) {
+        let text;
+        try {
+          text = readFileSync(path.join(inboxDir, candidate.name), 'utf8');
+        } catch (error) {
+          if (error?.code === 'ENOENT') continue; // vanished concurrently
+          groupValid = false;
+          break;
+        }
+        let parsed;
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          groupValid = false;
+          break;
+        }
+        if (
+          !parsed ||
+          typeof parsed !== 'object' ||
+          Array.isArray(parsed) ||
+          parsed.inbox_version !== INBOUND_INBOX_VERSION ||
+          !DELIVERY_STATES.has(parsed.state) ||
+          typeof parsed.message_id !== 'string' ||
+          parsed.message_id === '' ||
+          sha256Hex(canonicalTuple([parsed.message_id])) !== candidate.hash ||
+          parsed.state_version !== candidate.rev
+        ) {
+          groupValid = false;
+          break;
+        }
+        validated.push({ ...candidate, entry: parsed });
+      }
+      if (!groupValid || validated.length === 0) continue;
+      validated.sort((left, right) => right.rev - left.rev);
+      const latest = validated[0];
+      if (
+        latest.entry.state === 'in_flight' &&
+        Number.isFinite(latest.entry.lease_expires_at) &&
+        latest.entry.lease_expires_at > nowMs
+      ) {
+        // Active delivery lease: defer pruning this record group.
+        continue;
+      }
+      // Keep the highest revision and the newest `maxRevisionsPerRecord`.
+      const keepFromRev = latest.rev - maxRevisionsPerRecord + 1;
+      const pruneCandidates = validated
+        .filter((candidate) => candidate.rev < keepFromRev)
+        .sort((left, right) => left.rev - right.rev);
+      for (const candidate of pruneCandidates) {
+        const match = RECORD_RE.exec(candidate.name);
+        if (!match) continue;
+        if (
+          match[1] !== candidate.hash ||
+          Number(match[2]) !== candidate.rev ||
+          candidate.rev >= keepFromRev
+        ) {
+          continue;
+        }
+        try {
+          unlinkSync(path.join(inboxDir, candidate.name));
+          prunedRevisions += 1;
+          removed += 1;
+        } catch (error) {
+          // A concurrent prune (ENOENT) counts as already removed; other
+          // failures stay best-effort and never abort GC.
+          if (error?.code === 'ENOENT') continue;
+        }
+      }
+    }
+    return { removed, prunedRevisions };
   }
 
   /** State counts, corruption included. Pure read. */
@@ -883,6 +1389,7 @@ export function createInboundInbox({
     reclaimExpiredLease,
     requeueUnacked,
     ack,
+    ackClaimed,
     markDeadLetter,
     claimEnrichment,
     completeEnrichment,
@@ -890,6 +1397,7 @@ export function createInboundInbox({
     reclaimExpiredEnrichment,
     recordFor,
     listByChat,
+    peekUnacked,
     listChatIds() {
       return [...new Set(liveRecords().map((entry) => entry.chat_id).filter(Boolean))];
     },
@@ -920,15 +1428,21 @@ export function createInboundInbox({
  * @param {string[]} params.messageIds
  * @param {number} [params.now]
  */
-export function ackInboundMessages({ inbox, messageIds, now } = {}) {
+export function ackInboundMessages({ inbox, messageIds, now, leaseId } = {}) {
+  const at = now;
   const buckets = {
     ok: true,
     acked: [],
     already_acked: [],
     received: [],
+    in_flight: [],
     dead_letter: [],
     unknown: [],
     errors: [],
+  };
+  const fail = (messageId, code) => {
+    buckets.ok = false;
+    buckets.errors.push({ message_id: messageId, code });
   };
   for (const messageId of messageIds) {
     let current;
@@ -939,8 +1453,7 @@ export function ackInboundMessages({ inbox, messageIds, now } = {}) {
         buckets.unknown.push(messageId);
         continue;
       }
-      buckets.ok = false;
-      buckets.errors.push({ message_id: messageId, code: error?.code ?? 'INBOX_CORRUPT' });
+      fail(messageId, error?.code ?? 'INBOX_CORRUPT');
       continue;
     }
     if (current.state === 'acked') {
@@ -951,16 +1464,32 @@ export function ackInboundMessages({ inbox, messageIds, now } = {}) {
       buckets.dead_letter.push(messageId);
       continue;
     }
-    if (current.state === 'received' || current.state === 'in_flight') {
+    if (current.state === 'received') {
       buckets.received.push(messageId);
+      fail(messageId, 'INBOX_INVALID_TRANSITION');
       continue;
     }
+    if (current.state === 'in_flight') {
+      buckets.in_flight.push(messageId);
+      if (typeof leaseId !== 'string' || leaseId.trim() === '') {
+        fail(messageId, 'INBOX_LEASE_REQUIRED');
+        continue;
+      }
+      try {
+        inbox.ackClaimed(messageId, { leaseId, at });
+        buckets.in_flight.pop();
+        buckets.acked.push(messageId);
+      } catch (error) {
+        fail(messageId, error?.code ?? 'INBOX_CAS_CONFLICT');
+      }
+      continue;
+    }
+    // dispatched -> acked (existing bridge-path ack transition).
     try {
-      inbox.ack([messageId], { at: now });
+      inbox.ack([messageId], { at });
       buckets.acked.push(messageId);
     } catch (error) {
-      buckets.ok = false;
-      buckets.errors.push({ message_id: messageId, code: error?.code ?? 'INBOX_CAS_CONFLICT' });
+      fail(messageId, error?.code ?? 'INBOX_CAS_CONFLICT');
     }
   }
   return buckets;

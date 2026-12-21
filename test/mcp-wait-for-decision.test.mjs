@@ -543,10 +543,12 @@ test('MCP tools/list exposes 11 tools including wait_for_decision with strict sc
     id: 1,
     method: 'tools/list',
   });
-  assert.equal(listed.result.tools.length, 11);
+  assert.equal(listed.result.tools.length, 14);
   const names = listed.result.tools.map((tool) => tool.name).sort();
   assert.deepEqual(names, [
+    'ack_inbound_messages',
     'cancel_decision_card',
+    'claim_inbound_batch',
     'get_decision_metrics',
     'get_decision_status',
     'get_decision_template_schema',
@@ -555,6 +557,7 @@ test('MCP tools/list exposes 11 tools including wait_for_decision with strict sc
     'list_decision_templates',
     'mark_decision_applied',
     'mark_decision_failed',
+    'peek_inbound_inbox',
     'send_decision_card',
     'wait_for_decision',
   ]);

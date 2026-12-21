@@ -34,7 +34,11 @@ import {
   forwardWebhook,
 } from './adapters/webhook.mjs';
 import { resolveSdkDomain, toSdkLoggerLevel } from './sdk.mjs';
-import { createInboundInbox } from './inbound-inbox.mjs';
+import {
+  createInboundInbox,
+  DEFAULT_MAX_REVISIONS_PER_RECORD,
+} from './inbound-inbox.mjs';
+import { sanitizeError } from './error-redact.mjs';
 
 /** Service secrets that must never appear in an expansion failure reason. */
 function mergeForwardSecrets(config) {
@@ -186,12 +190,14 @@ export function createIncomingHandler({
   const ackTimeoutMs = Number(config?.inboundAckTimeoutMs ?? 60_000);
   const sleepFn =
     typeof sleep === 'function' ? sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const logSecrets = () => mergeForwardSecrets(config);
+  const redactError = (error) => sanitizeError(error, { secrets: logSecrets() });
 
   function track(promise) {
     const started = Promise.resolve(promise)
       .catch((error) => {
         logger?.warn?.('Inbound background task failed (non-fatal)', {
-          error: error?.message ?? String(error),
+          error: redactError(error),
         });
       })
       .finally(() => {
@@ -328,7 +334,7 @@ export function createIncomingHandler({
       .catch((error) => {
         logger?.warn?.('Inbound enrichment failed (non-fatal)', {
           message_id: record.message_id,
-          error: error?.message ?? String(error),
+          error: redactError(error),
         });
         return null;
       })
@@ -350,7 +356,13 @@ export function createIncomingHandler({
     if (claimed.length === 0) return;
     const ids = claimed.map((record) => record.message_id);
     const batchId = claimed[0].batch_id;
+    // Observability counter only — never part of any gateway Idempotency-Key.
+    const attempt = Math.max(
+      ...claimed.map((record) => Number(record.attempts) || 0),
+      1,
+    );
     const payload = buildBatchPayload(claimed);
+    let httpStatus = null;
     try {
       const result = await forwardWebhook({
         url: config.webhookUrl,
@@ -364,8 +376,19 @@ export function createIncomingHandler({
         logger,
       });
       const status = Number(result?.status ?? 0);
+      httpStatus = status;
       if (status >= 200 && status < 300) {
         inbox.markDispatched(ids, { batchId, at: nowMs() });
+        logger?.info?.('Inbound dispatch attempted', {
+          event: 'inbound_dispatch',
+          outcome: 'succeeded',
+          chat_id: chatId,
+          batch_id: batchId ?? null,
+          attempt,
+          message_count: ids.length,
+          message_ids: ids,
+          http_status: status,
+        });
         return;
       }
       throw new Error(`webhook status ${status}`);
@@ -392,6 +415,33 @@ export function createIncomingHandler({
           exhausted.map((record) => record.message_id),
           { at: nowMs(), error: String(error?.message ?? error) },
         );
+      }
+      if (retryable.length > 0) {
+        logger?.warn?.('Inbound dispatch attempted', {
+          event: 'inbound_dispatch',
+          outcome: 'failed_retry',
+          chat_id: chatId,
+          batch_id: batchId ?? null,
+          attempt,
+          message_count: ids.length,
+          message_ids: ids,
+          http_status: Number.isInteger(httpStatus) ? httpStatus : null,
+          error: redactError(error),
+        });
+      }
+      if (exhausted.length > 0) {
+        const exhaustedIds = exhausted.map((record) => record.message_id);
+        logger?.error?.('Inbound message batch dead-lettered', {
+          event: 'inbound_dead_letter',
+          reason: 'dispatch_failed',
+          chat_id: chatId,
+          batch_id: batchId ?? null,
+          attempt,
+          message_count: exhaustedIds.length,
+          message_ids: exhaustedIds,
+          max_retries: config.inboundMaxRetries ?? null,
+          error: redactError(error),
+        });
       }
     }
   }
@@ -482,19 +532,41 @@ export function createIncomingHandler({
     }
     if (ackTimeoutMs > 0) {
       const groups = new Map();
+      const timeoutDeadLetters = new Map();
       for (const chatId of inbox.listChatIds()) {
         for (const record of inbox.listByChat(chatId)) {
           if (record.state !== 'dispatched') continue;
           const age = nowValue - (record.dispatched_at ?? 0);
           if (age < ackTimeoutMs * 2 ** Math.max(0, record.attempts - 1)) continue;
           if (record.attempts > record.max_retries) {
-            inbox.markDeadLetter([record.message_id], { at: nowValue, error: 'ack timeout' });
+            const key = `${record.chat_id}:${record.batch_id ?? record.message_id}`;
+            if (!timeoutDeadLetters.has(key)) timeoutDeadLetters.set(key, []);
+            timeoutDeadLetters.get(key).push(record);
             continue;
           }
           const groupKey = record.batch_id ?? `${record.chat_id}:${record.message_id}`;
           if (!groups.has(groupKey)) groups.set(groupKey, { chatId: record.chat_id, ids: [] });
           groups.get(groupKey).ids.push(record.message_id);
         }
+      }
+      for (const records of timeoutDeadLetters.values()) {
+        const deadIds = records.map((record) => record.message_id);
+        inbox.markDeadLetter(deadIds, { at: nowValue, error: 'ack timeout' });
+        const first = records[0];
+        logger?.error?.('Inbound message batch dead-lettered', {
+          event: 'inbound_dead_letter',
+          reason: 'ack_timeout',
+          chat_id: first.chat_id,
+          batch_id: first.batch_id ?? null,
+          attempt: Math.max(
+            ...records.map((record) => Number(record.attempts) || 0),
+            1,
+          ),
+          message_count: deadIds.length,
+          message_ids: deadIds,
+          max_retries: first.max_retries ?? config?.inboundMaxRetries ?? null,
+          error: null,
+        });
       }
       for (const group of groups.values()) {
         inbox.requeueUnacked(group.ids, { at: nowValue });
@@ -616,7 +688,7 @@ export function createIncomingHandler({
             .then(() => ackReaction({ messageId: message.message_id, emoji: config.ackEmoji }))
             .catch((error) => {
               logger.warn('Feishu acknowledgement reaction failed (non-fatal)', {
-                error,
+                error: redactError(error),
                 message_id: message.message_id,
               });
             }),
@@ -706,7 +778,7 @@ export function createIncomingHandler({
           logger.warn('Feishu image download failed (non-fatal)', {
             message_id: message.message_id,
             image_key: image.imageKey,
-            error,
+            error: redactError(error),
           });
         }
       }
@@ -724,7 +796,7 @@ export function createIncomingHandler({
       } catch (error) {
         // Reactions are cosmetic; never block the actual forward.
         logger.warn('Feishu acknowledgement reaction failed (non-fatal)', {
-          error,
+          error: redactError(error),
           message_id: message.message_id,
         });
       }
@@ -777,7 +849,7 @@ export function createIncomingHandler({
         for (const key of dedupeKeys) dedupe.remove(key);
       }
       logger.error('Failed to forward Feishu message to webhook', {
-        error,
+        error: redactError(error),
         message_id: payload.message_id,
         webhook: config.webhookDisplay,
       });
@@ -828,6 +900,7 @@ export async function runInboundSweep({
   for (const chatId of chats) {
     const cursor = inbox.sweepCursor(chatId);
     const startTime = cursor > 0 ? cursor : bootstrapMs > 0 ? nowValue - bootstrapMs : nowValue;
+    const startTimeSeconds = Math.max(0, Math.floor(startTime / 1000));
     const chatType =
       inbox.listByChat(chatId).find((record) => record.chat_type)?.chat_type ?? '';
     let pageToken;
@@ -844,7 +917,7 @@ export async function runInboundSweep({
           params: {
             container_id_type: 'chat',
             container_id: chatId,
-            start_time: startTime,
+            start_time: startTimeSeconds,
             sort_type: 'ByCreateTimeAsc',
             page_size: 50,
             ...(pageToken ? { page_token: pageToken } : {}),
@@ -853,7 +926,7 @@ export async function runInboundSweep({
       } catch (error) {
         logger?.warn?.('inbound sweep page read failed; aborting chat', {
           chat_id: chatId,
-          error,
+          error: sanitizeError(error, { secrets: mergeForwardSecrets(config) }),
         });
         aborted = true;
         break;
@@ -871,7 +944,7 @@ export async function runInboundSweep({
             logger?.warn?.('inbound sweep enqueue failed; aborting chat without advancing cursor', {
               chat_id: chatId,
               message_id: item?.message_id,
-              error,
+              error: sanitizeError(error, { secrets: mergeForwardSecrets(config) }),
             });
             aborted = true;
             break;
@@ -939,6 +1012,8 @@ export async function startBridge({
         ackTimeoutMs: config.inboundAckTimeoutMs ?? 60_000,
         coalesceMs: config.inboundCoalesceMs ?? 1_500,
         retentionMs: config.inboundRetentionMs ?? 86_400_000,
+        maxRevisionsPerRecord:
+          config.inboundMaxRevisions ?? DEFAULT_MAX_REVISIONS_PER_RECORD,
       })
     : null;
 
@@ -1001,7 +1076,7 @@ export async function startBridge({
       return { ok: true };
     } catch (error) {
       logger.error('Failed to forward Feishu card action to webhook', {
-        error,
+        error: sanitizeError(error, { secrets: mergeForwardSecrets(config) }),
         request_id: payload?.request_id,
         choice_id: payload?.choice_id,
         webhook: config.webhookDisplay,
@@ -1056,7 +1131,9 @@ export async function startBridge({
       nowMs: () => Date.now(),
       localHitl,
     }).catch((error) => {
-      logger.warn('inbound sweep failed', { error });
+      logger.warn('inbound sweep failed', {
+        error: sanitizeError(error, { secrets: mergeForwardSecrets(config) }),
+      });
     });
   };
 
@@ -1087,7 +1164,9 @@ export async function startBridge({
       runSweep();
     },
     onError: (error) => {
-      logger.error('Feishu/Lark WebSocket error', { error });
+      logger.error('Feishu/Lark WebSocket error', {
+        error: sanitizeError(error, { secrets: mergeForwardSecrets(config) }),
+      });
     },
   });
 
@@ -1123,7 +1202,9 @@ export async function startBridge({
       try {
         handler.tick();
       } catch (error) {
-        logger.warn('inbound dispatcher tick failed', { error });
+        logger.warn('inbound dispatcher tick failed', {
+          error: sanitizeError(error, { secrets: mergeForwardSecrets(config) }),
+        });
       }
     }, tickIntervalMs);
     if (typeof tickTimer.unref === 'function') tickTimer.unref();

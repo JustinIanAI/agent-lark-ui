@@ -7,6 +7,7 @@
 
 import { loadConfig } from './config.mjs';
 import { createLogger } from './logger.mjs';
+import { sanitizeError } from './error-redact.mjs';
 import { startBridge } from './bridge.mjs';
 import { loadSdk } from './sdk.mjs';
 import {
@@ -112,11 +113,15 @@ export async function runBridgeCli(argv = [], io = {}) {
     return 2;
   }
 
+  const bridgeSecrets = [config.appSecret, config.webhookUrl, config.appId].filter(
+    (value) => typeof value === 'string' && value.length > 0,
+  );
+  const redactError = (error) => sanitizeError(error, { secrets: bridgeSecrets });
   const logger = createLoggerFn({
     level: config.logLevel,
     // Belt-and-braces: neither the app secret nor the full webhook URL can
     // ever appear in a log line, even if a future caller passes them by mistake.
-    secrets: [config.appSecret, config.webhookUrl],
+    secrets: bridgeSecrets,
   });
 
   let bridge;
@@ -124,7 +129,7 @@ export async function runBridgeCli(argv = [], io = {}) {
     const sdk = io.sdk ?? (await loadSdkFn());
     bridge = await startBridgeFn({ config, logger, sdk });
   } catch (error) {
-    logger.error('Feishu bridge failed to start', { error });
+    logger.error('Feishu bridge failed to start', { error: redactError(error) });
     return 1;
   }
 
@@ -136,7 +141,7 @@ export async function runBridgeCli(argv = [], io = {}) {
     try {
       bridge.wsClient.close();
     } catch (error) {
-      logger.warn('Error while closing Feishu WebSocket', { error });
+      logger.warn('Error while closing Feishu WebSocket', { error: redactError(error) });
     }
     const timer = schedule(() => exit(0), 100);
     if (timer && typeof timer.unref === 'function') timer.unref();
@@ -145,10 +150,10 @@ export async function runBridgeCli(argv = [], io = {}) {
   signalTarget.on('SIGINT', () => shutdown('SIGINT'));
   signalTarget.on('SIGTERM', () => shutdown('SIGTERM'));
   signalTarget.on('unhandledRejection', (error) => {
-    logger.error('Unhandled rejection in Feishu bridge', { error });
+    logger.error('Unhandled rejection in Feishu bridge', { error: redactError(error) });
   });
   signalTarget.on('uncaughtException', (error) => {
-    logger.error('Uncaught exception in Feishu bridge', { error });
+    logger.error('Uncaught exception in Feishu bridge', { error: redactError(error) });
     signalTarget.exitCode = 1;
   });
 

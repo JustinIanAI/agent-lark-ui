@@ -5,9 +5,14 @@
  *   [2026-01-01T00:00:00.000Z] [info] Forwarded message {"message_id":"om_x"}
  *
  * Every string written (message and serialized fields) is scrubbed for the
- * configured secret values. Callers must still pass already-redacted URLs
+ * configured secret values. Error / Axios-like field values are serialized
+ * ONLY through the closed whitelist sanitizer (`src/error-redact.mjs`), so
+ * `config.headers.Authorization`, request/response bodies and stacks can
+ * never reach a log line. Callers must still pass already-redacted URLs
  * (config.webhookDisplay) instead of the raw webhook URL.
  */
+
+import { isErrorLike, sanitizeError } from './error-redact.mjs';
 
 export const LOG_LEVELS = Object.freeze({
   debug: 10,
@@ -17,19 +22,48 @@ export const LOG_LEVELS = Object.freeze({
   silent: 100,
 });
 
-function safeJson(value) {
-  const seen = new WeakSet();
-  return JSON.stringify(value, (key, val) => {
-    if (val instanceof Error) {
-      return { name: val.name, message: val.message, code: val.code };
+function prepareForJson(value, secrets, active) {
+  if (value === null || value === undefined) return value;
+  if (isErrorLike(value)) return sanitizeError(value, { secrets });
+  if (typeof value === 'bigint') return value.toString();
+  if (typeof value !== 'object') return value;
+  if (active.has(value)) return '[circular]';
+  // JSON.stringify invokes toJSON before replacers; resolve error-like values
+  // first so an AxiosError.toJSON() can never bypass the whitelist.
+  active.add(value);
+  try {
+    if (typeof value.toJSON === 'function') {
+      let jsonValue;
+      try {
+        jsonValue = value.toJSON();
+      } catch {
+        return '[unserializable]';
+      }
+      if (jsonValue !== value) return prepareForJson(jsonValue, secrets, active);
     }
-    if (typeof val === 'bigint') return val.toString();
-    if (typeof val === 'object' && val !== null) {
-      if (seen.has(val)) return '[circular]';
-      seen.add(val);
+    if (Array.isArray(value)) {
+      return value.map((item) => prepareForJson(item, secrets, active));
     }
-    return val;
-  });
+    const out = {};
+    for (const [key, item] of Object.entries(value)) {
+      out[key] = prepareForJson(item, secrets, active);
+    }
+    return out;
+  } finally {
+    active.delete(value);
+  }
+}
+
+/**
+ * Serialize log fields to JSON with Error / Axios-like values replaced by the
+ * whitelist-sanitized `{ name, message, status?, code?, feishu_code? }` shape.
+ *
+ * @param {unknown} value
+ * @param {{ secrets?: string[] }} [options]
+ * @returns {string}
+ */
+export function safeJson(value, { secrets = [] } = {}) {
+  return JSON.stringify(prepareForJson(value, secrets, new WeakSet()));
 }
 
 /**
@@ -64,7 +98,7 @@ export function createLogger({
     const parts = [redact(`[${now()}] [${levelName}] ${message}`)];
     if (fields && typeof fields === 'object' && Object.keys(fields).length > 0) {
       try {
-        parts.push(redact(safeJson(fields)));
+        parts.push(redact(safeJson(fields, { secrets: secretList })));
       } catch {
         parts.push('[unserializable fields]');
       }

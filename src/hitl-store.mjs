@@ -282,6 +282,19 @@ export function isDecisionResolved(record) {
   );
 }
 
+function prepareUnboundBindRecord(record) {
+  const next = structuredClone(record);
+  if (Number.isInteger(next.subject_generation)) return next;
+  if (next.status === 'pending' || next.status === 'invalidated') {
+    next.status = 'pending';
+    next.processing = null;
+    delete next.invalidated_at;
+    delete next.invalidated_reason;
+    delete next.superseded_by;
+  }
+  return next;
+}
+
 export class HitlRequestStore {
   #filePath;
   #storeDirPath;
@@ -290,6 +303,7 @@ export class HitlRequestStore {
   #scrubber;
   #memory = new Map();
   #memoryGeneration = new Map();
+  #memoryAllocations = new Map();
   #crashCleanupDone = false;
 
   /**
@@ -1402,6 +1416,27 @@ export class HitlRequestStore {
 
   #invalidateOlderGenerations(subject, gmax, excludeRequestId, supersededBy, reason, atIso) {
     if (!Number.isInteger(gmax) || gmax <= 0) return [];
+    // Rule A: collect every allocated subject-generation envelope for this
+    // subject (`request_id -> max generation`). An unbound candidate
+    // (subject_generation null/absent) with an allocated generation >= gmax
+    // may be a crash-window orphan and MUST NOT be invalidated by a lower
+    // binder. Legacy unbound records with no envelope at or above gmax stay
+    // invalidatable.
+    const subjectHash = sha256Hex(subject);
+    const allocatedByRequest = new Map();
+    for (const name of this.#readdirSafe(this.#storeDirPath) ?? []) {
+      const match = SUBJECT_GEN_FILE_RE.exec(name);
+      if (!match || match[1] !== subjectHash) continue;
+      const envelope = this.#parseSubjectGenerationFile(
+        path.join(this.#storeDirPath, name),
+      );
+      if (!envelope) continue;
+      if (envelope.subject_id !== subject) continue;
+      const existing = allocatedByRequest.get(envelope.request_id) ?? 0;
+      if (envelope.generation > existing) {
+        allocatedByRequest.set(envelope.request_id, envelope.generation);
+      }
+    }
     const active = this.#readAllActiveStates();
     const invalidated = [];
     const ordered = [...active.entries()].sort(([left], [right]) =>
@@ -1421,8 +1456,18 @@ export class HitlRequestStore {
         if (record.status !== 'pending' && record.status !== 'processing') break;
         const bound = Number.isInteger(record.subject_generation)
           ? record.subject_generation
-          : 0;
-        if (bound >= gmax) break;
+          : null;
+        if (
+          bound === null &&
+          (allocatedByRequest.get(id) ??
+            allocatedByRequest.get(record.request_id) ??
+            0) >= gmax
+        ) {
+          // Rule A: allocated envelope at/above gmax (crash-window orphan).
+          break;
+        }
+        const boundOrZero = bound ?? 0;
+        if (boundOrZero >= gmax) break;
         const next = structuredClone(record);
         next.status = 'invalidated';
         next.processing = null;
@@ -1492,10 +1537,15 @@ export class HitlRequestStore {
           superseded,
         };
       }
-      if (state.record.subject_generation !== null && state.record.subject_generation !== undefined) {
-        return { ok: true, created: false, record: structuredClone(state.record), superseded: [] };
-      }
-      if (state.record.status !== 'pending' && state.record.status !== 'processing') {
+      // Unbound (non-integer subject_generation): pending/invalidated are
+      // normalized to pending, processing is preserved verbatim, and any
+      // other terminal state aborts without overwriting.
+      const status = state.record.status;
+      if (
+        status !== 'pending' &&
+        status !== 'processing' &&
+        status !== 'invalidated'
+      ) {
         return { ok: true, created: false, record: structuredClone(state.record), superseded: [] };
       }
     } else {
@@ -1510,7 +1560,13 @@ export class HitlRequestStore {
     const previous = this.#memoryGeneration.get(subject) ?? 0;
     const G = previous + 1;
     this.#memoryGeneration.set(subject, G);
-    const bound = structuredClone(state.record);
+    let allocations = this.#memoryAllocations.get(subject);
+    if (!allocations) {
+      allocations = new Map();
+      this.#memoryAllocations.set(subject, allocations);
+    }
+    if (G > (allocations.get(requestId) ?? 0)) allocations.set(requestId, G);
+    const bound = prepareUnboundBindRecord(state.record);
     bound.subject_generation = G;
     bound.updated_at = atIso;
     this.#memory.set(requestId, { revision: state.revision + 1, record: bound });
@@ -1582,8 +1638,14 @@ export class HitlRequestStore {
       if (record.status !== 'pending' && record.status !== 'processing') continue;
       const bound = Number.isInteger(record.subject_generation)
         ? record.subject_generation
-        : 0;
-      if (bound >= gmax) continue;
+        : null;
+      if (bound === null) {
+        const allocations = this.#memoryAllocations.get(subject);
+        const allocated = allocations?.get(id) ?? 0;
+        if (allocated >= gmax) continue; // Rule A crash-window orphan
+      }
+      const boundOrZero = bound ?? 0;
+      if (boundOrZero >= gmax) continue;
       const next = structuredClone(record);
       next.status = 'invalidated';
       next.processing = null;
@@ -1662,7 +1724,12 @@ export class HitlRequestStore {
         st.record.subject_generation === null ||
         st.record.subject_generation === undefined
       ) {
-        if (st.record.status !== 'pending' && st.record.status !== 'processing') {
+        const status = st.record.status;
+        if (
+          status !== 'pending' &&
+          status !== 'processing' &&
+          status !== 'invalidated'
+        ) {
           return {
             ok: true,
             created: false,
@@ -1702,7 +1769,11 @@ export class HitlRequestStore {
     let boundRecord = null;
     let adoptedExisting = false;
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const next = structuredClone(bindRecord);
+      // Rule B bind normalization: pending/invalidated unbound candidates are
+      // normalized to a clean pending bind (no invalidation fields);
+      // processing preserves its status and processing payload verbatim while
+      // only subject_generation/updated_at are published.
+      const next = prepareUnboundBindRecord(bindRecord);
       next.subject_generation = generation;
       next.updated_at = atIso;
       const pubBind = this.#publishRevision(
@@ -1739,6 +1810,22 @@ export class HitlRequestStore {
         boundRecord = st.record;
         adoptedExisting = true;
         break;
+      }
+      const rereadStatus = st.record.status;
+      if (
+        rereadStatus !== 'pending' &&
+        rereadStatus !== 'processing' &&
+        rereadStatus !== 'invalidated'
+      ) {
+        // Terminal non-invalidation state (resolved/applied/failed/cancelled/
+        // expired/compacted): abort without overwriting, liveness resumes on
+        // the record's terminal status.
+        return {
+          ok: true,
+          created,
+          record: normalizeRecord(st.record),
+          superseded: [],
+        };
       }
       bindRecord = st.record;
       bindRevision = st.revision;

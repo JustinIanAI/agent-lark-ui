@@ -498,6 +498,7 @@ function resolveWebhookMaxRetries(env, fileContents) {
  * @param {string} [options.cwd] working directory for `<cwd>/.env` discovery
  * @param {boolean} [options.requireWebhook] false for the outbound CLI tools
  * @param {boolean} [options.localHitl] true enables local-only card-callback mode
+ * @param {boolean} [options.requireCredentials] require LARK_APP_ID/LARK_APP_SECRET (default true)
  * @param {typeof fs.existsSync} [options.existsSync]
  * @param {(p: string, enc: string) => string} [options.readFileSync]
  * @returns {Readonly<object>}
@@ -509,6 +510,7 @@ export function loadConfig({
   cwd = process.cwd(),
   requireWebhook = true,
   localHitl = false,
+  requireCredentials = true,
   existsSync = fs.existsSync,
   readFileSync = fs.readFileSync,
 } = {}) {
@@ -551,8 +553,10 @@ export function loadConfig({
     return value;
   };
 
-  const appId = requireValue(['LARK_APP_ID', 'FEISHU_APP_ID'], 'LARK_APP_ID (or FEISHU_APP_ID)');
-  const appSecret = requireValue(
+  const credential = (keys, label) =>
+    requireCredentials ? requireValue(keys, label) : getAny(keys).trim();
+  const appId = credential(['LARK_APP_ID', 'FEISHU_APP_ID'], 'LARK_APP_ID (or FEISHU_APP_ID)');
+  const appSecret = credential(
     ['LARK_APP_SECRET', 'FEISHU_APP_SECRET'],
     'LARK_APP_SECRET (or FEISHU_APP_SECRET)',
   );

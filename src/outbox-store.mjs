@@ -203,8 +203,11 @@ export function createOutboxStore({
   const baseBackoffResolved = baseBackoffMs ?? 1000;
   const maxBackoffResolved = maxBackoffMs ?? 60_000;
   const backoffFn =
-    backoffMs ??
-    ((attempts) => Math.min(maxBackoffResolved, baseBackoffResolved * 2 ** Math.max(0, attempts - 1)));
+    typeof backoffMs === 'function'
+      ? backoffMs
+      : backoffMs !== undefined
+        ? () => backoffMs
+        : ((attempts) => Math.min(maxBackoffResolved, baseBackoffResolved * 2 ** Math.max(0, attempts - 1)));
 
   function auditEvent(kind, data) {
     if (!auditLog || typeof auditLog.record !== 'function') return;
@@ -516,8 +519,15 @@ export function createOutboxStore({
     return { ...(current.entry ?? envelope), outbox_id: outboxId, revision: 1, already_enqueued: false };
   }
 
-  function claimNext(nowValue) {
+  function claimNext(nowValue, opts = {}) {
     if (!storeDir) return null;
+    if (
+      opts?.leaseMs !== undefined &&
+      (!Number.isFinite(opts.leaseMs) || opts.leaseMs <= 0)
+    ) {
+      throw new TypeError('leaseMs must be a positive number.');
+    }
+    const effectiveLeaseMs = opts?.leaseMs ?? leaseMsResolved;
     const names = readdirSafe(storeDir) ?? [];
     const groups = new Map();
     for (const name of names) {
@@ -578,7 +588,7 @@ export function createOutboxStore({
       leaseId: randomUUID(),
       generation: winner.entry.generation + 1,
       nextAttemptAt: winner.entry.next_attempt_at,
-      leaseExpiresAt: new Date(isoMs(nowValue, Date.now()) + leaseMsResolved).toISOString(),
+      leaseExpiresAt: new Date(isoMs(nowValue, Date.now()) + effectiveLeaseMs).toISOString(),
       payload: winner.entry.payload,
       identity: winner.entry.identity,
       nowMs: isoMs(nowValue, Date.now()),
@@ -727,13 +737,19 @@ export function createOutboxStore({
           });
         }
         const backoff =
-          opts.backoffMs ??
-          (opts.baseBackoffMs !== undefined || opts.maxBackoffMs !== undefined
-            ? Math.min(
-                opts.maxBackoffMs ?? maxBackoffResolved,
-                (opts.baseBackoffMs ?? baseBackoffResolved) * 2 ** Math.max(0, entry.attempts - 1),
-              )
-            : backoffFn(entry.attempts));
+          typeof opts.backoffMs === 'function'
+            ? opts.backoffMs(entry.attempts)
+            : opts.backoffMs !== undefined
+              ? opts.backoffMs
+              : opts.baseBackoffMs !== undefined || opts.maxBackoffMs !== undefined
+                ? Math.min(
+                    opts.maxBackoffMs ?? maxBackoffResolved,
+                    (opts.baseBackoffMs ?? baseBackoffResolved) * 2 ** Math.max(0, entry.attempts - 1),
+                  )
+                : backoffFn(entry.attempts);
+        if (!Number.isFinite(backoff) || backoff < 0) {
+          throw new TypeError('backoffMs must resolve to a non-negative finite number.');
+        }
         return buildEnvelope(outboxId, entry.kind, 'pending', {
           attempts: entry.attempts,
           maxAttempts: entry.max_attempts,

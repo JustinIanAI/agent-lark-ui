@@ -294,4 +294,204 @@ test('R2-B1: worker passes entry.generation on markDelivered and markFailed', as
   assert.equal(markFailedCalls[0].maxBackoffMs, 60_000);
   assert.equal(markDeliveredCalls.length, 1);
   assert.equal(markDeliveredCalls[0].generation, 1, 'markDelivered must pass entry.generation');
+  assert.equal(typeof markDeliveredCalls[0].now, 'string', 'markDelivered must pass worker now');
 });
+
+test('fencing: STALE_LEASE, CAS_CONFLICT, and ALREADY_TERMINAL on markDelivered/markFailed do not re-call markFailed or abort drainAll', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+
+  for (const code of ['STALE_LEASE', 'CAS_CONFLICT', 'ALREADY_TERMINAL']) {
+    for (const deliverOk of [true, false]) {
+      const dir = tmpDir(t);
+      const store = createOutboxStore({ filePath: path.join(dir, 'outbox.json'), now: () => NOW_ISO });
+      store.enqueueUnique('webhook', { request_id: `req_first_${code}_${deliverOk}`, execution_id: null });
+      store.enqueueUnique('webhook', { request_id: `req_second_${code}_${deliverOk}`, execution_id: null });
+
+      let markFailedCalls = 0;
+      let fencedOnce = false;
+      const realMarkDelivered = store.markDelivered.bind(store);
+      const realMarkFailed = store.markFailed.bind(store);
+
+      store.markDelivered = (outboxId, leaseId, opts) => {
+        if (deliverOk && !fencedOnce) {
+          fencedOnce = true;
+          const err = new Error(`injected ${code}`);
+          err.code = code;
+          throw err;
+        }
+        return realMarkDelivered(outboxId, leaseId, opts);
+      };
+      store.markFailed = (outboxId, leaseId, error, opts) => {
+        markFailedCalls += 1;
+        if (!deliverOk && !fencedOnce) {
+          fencedOnce = true;
+          const err = new Error(`injected ${code}`);
+          err.code = code;
+          throw err;
+        }
+        return realMarkFailed(outboxId, leaseId, error, opts);
+      };
+
+      let deliverIndex = 0;
+      const worker = createOutboxWorker({
+        store,
+        now: () => NOW_ISO,
+        deliver: async () => {
+          deliverIndex += 1;
+          if (deliverIndex === 1) {
+            return deliverOk ? { ok: true } : { ok: false, error: 'transient' };
+          }
+          return { ok: true };
+        },
+      });
+
+      const summary = await worker.drainAll();
+      assert.equal(summary.claimed, 2, `${code} (deliverOk=${deliverOk}): drainAll must continue to second entry`);
+      assert.equal(summary.fenced, 1, `${code} (deliverOk=${deliverOk}): first entry recorded as fenced`);
+      assert.equal(summary.delivered, 1, `${code} (deliverOk=${deliverOk}): second entry delivered`);
+      assert.equal(
+        markFailedCalls,
+        deliverOk ? 0 : 1,
+        `${code} (deliverOk=${deliverOk}): markFailed must not be double-called`,
+      );
+    }
+  }
+});
+
+test('fencing: slow delivery expiring lease triggers STALE_LEASE via worker now and drainAll continues', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  let clockMs = NOW_MS;
+  const store = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    // Store clock stays frozen at NOW_ISO so lease expiry MUST be checked
+    // using the worker's `now` passed into markDelivered.
+    now: () => NOW_ISO,
+    leaseMs: 60_000,
+  });
+  store.enqueueUnique('webhook', { request_id: 'req_slow_1', execution_id: null });
+  store.enqueueUnique('webhook', { request_id: 'req_fast_2', execution_id: null });
+
+  let markFailedCalls = 0;
+  const realMarkFailed = store.markFailed.bind(store);
+  store.markFailed = (...args) => {
+    markFailedCalls += 1;
+    return realMarkFailed(...args);
+  };
+
+  let calls = 0;
+  const worker = createOutboxWorker({
+    store,
+    now: () => new Date(clockMs).toISOString(),
+    leaseMs: 5_000,
+    deliver: async () => {
+      calls += 1;
+      if (calls === 1) {
+        // Advance worker clock past the 5s worker lease (still well below store's 60s default).
+        clockMs += 10_000;
+      }
+      return { ok: true };
+    },
+  });
+
+  const summary = await worker.drainAll();
+  assert.equal(summary.claimed, 2);
+  assert.equal(summary.fenced, 1);
+  assert.equal(summary.delivered, 1);
+  assert.equal(markFailedCalls, 0, 'expired markDelivered must not fall into markFailed');
+});
+
+test('worker backoffMs supports both function and numeric overrides and passes resolved numeric delay', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+
+  // Function backoffMs override
+  {
+    const dir = tmpDir(t);
+    const store = createOutboxStore({ filePath: path.join(dir, 'outbox.json'), now: () => NOW_ISO });
+    store.enqueueUnique('webhook', { request_id: 'req_fn_worker', execution_id: null });
+
+    const markFailedOpts = [];
+    const realMarkFailed = store.markFailed.bind(store);
+    store.markFailed = (outboxId, leaseId, error, opts) => {
+      markFailedOpts.push(opts);
+      return realMarkFailed(outboxId, leaseId, error, opts);
+    };
+
+    const worker = createOutboxWorker({
+      store,
+      now: () => NOW_ISO,
+      backoffMs: (attempts) => attempts * 3000,
+      deliver: async () => ({ ok: false, error: 'boom' }),
+    });
+    const res = await worker.drainOnce();
+    assert.equal(res.failed, 1);
+    assert.equal(markFailedOpts.length, 1);
+    assert.equal(markFailedOpts[0].backoffMs, 3000);
+    const entry = store.list({ state: 'pending' })[0];
+    assert.equal(entry.next_attempt_at, new Date(NOW_MS + 3000).toISOString());
+  }
+
+  // Numeric backoffMs override + thrown delivery error
+  {
+    const dir = tmpDir(t);
+    const store = createOutboxStore({ filePath: path.join(dir, 'outbox.json'), now: () => NOW_ISO });
+    store.enqueueUnique('webhook', { request_id: 'req_num_worker', execution_id: null });
+
+    const markFailedOpts = [];
+    const realMarkFailed = store.markFailed.bind(store);
+    store.markFailed = (outboxId, leaseId, error, opts) => {
+      markFailedOpts.push(opts);
+      return realMarkFailed(outboxId, leaseId, error, opts);
+    };
+
+    const worker = createOutboxWorker({
+      store,
+      now: () => NOW_ISO,
+      backoffMs: 7500,
+      deliver: async () => {
+        throw new Error('network boom');
+      },
+    });
+    const res = await worker.drainOnce();
+    assert.equal(res.failed, 1);
+    assert.equal(markFailedOpts.length, 1);
+    assert.equal(markFailedOpts[0].backoffMs, 7500);
+    const entry = store.list({ state: 'pending' })[0];
+    assert.equal(entry.next_attempt_at, new Date(NOW_MS + 7500).toISOString());
+  }
+});
+
+test('worker forwards leaseMs to claimNext when configured and preserves single-arg claimNext when omitted', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  const store = createOutboxStore({ filePath: path.join(dir, 'outbox.json'), now: () => NOW_ISO, leaseMs: 120_000 });
+  store.enqueueUnique('webhook', { request_id: 'req_lease_1', execution_id: null });
+  store.enqueueUnique('webhook', { request_id: 'req_lease_2', execution_id: null });
+
+  const claimArgs = [];
+  const realClaimNext = store.claimNext.bind(store);
+  store.claimNext = (...args) => {
+    claimArgs.push(args);
+    return realClaimNext(...args);
+  };
+
+  const workerWithLease = createOutboxWorker({
+    store,
+    now: () => NOW_ISO,
+    leaseMs: 4_000,
+    deliver: async () => ({ ok: true }),
+  });
+  await workerWithLease.drainOnce();
+  assert.equal(claimArgs.length, 1);
+  assert.deepEqual(claimArgs[0], [NOW_ISO, { leaseMs: 4_000 }]);
+
+  const workerDefault = createOutboxWorker({
+    store,
+    now: () => NOW_ISO,
+    deliver: async () => ({ ok: true }),
+  });
+  await workerDefault.drainOnce();
+  assert.equal(claimArgs.length, 2);
+  assert.deepEqual(claimArgs[1], [NOW_ISO]);
+});
+

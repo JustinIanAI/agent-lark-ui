@@ -578,3 +578,49 @@ test('R2-B7: recover() preserves fresh .tmp-* files and deletes stale ones (10mi
   assert.ok(fs.existsSync(fresh), 'fresh .tmp-* (age < 10 min) must be preserved');
   assert.ok(!fs.existsSync(stale), 'stale .tmp-* (age > 10 min) must be deleted');
 });
+
+test('markFailed supports both numeric and function opts.backoffMs', async (t) => {
+  const file = outboxFile(t);
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+
+  // Numeric backoffMs override
+  store.enqueueUnique('webhook', { request_id: 'req_num_backoff', execution_id: null });
+  const claimed1 = store.claimNext(NOW_ISO);
+  const failed1 = store.markFailed(claimed1.outbox_id, claimed1.lease_id, 'err', {
+    now: NOW_ISO,
+    backoffMs: 2500,
+  });
+  assert.equal(failed1.state, 'pending');
+  assert.equal(failed1.next_attempt_at, new Date(NOW_MS + 2500).toISOString());
+
+  // Function backoffMs override
+  store.enqueueUnique('webhook', { request_id: 'req_fn_backoff', execution_id: null });
+  const claimed2 = store.claimNext(NOW_ISO);
+  const seenAttempts = [];
+  const failed2 = store.markFailed(claimed2.outbox_id, claimed2.lease_id, 'err', {
+    now: NOW_ISO,
+    backoffMs: (attempts) => {
+      seenAttempts.push(attempts);
+      return attempts * 4000;
+    },
+  });
+  assert.equal(failed2.state, 'pending');
+  assert.deepEqual(seenAttempts, [1]);
+  assert.equal(failed2.next_attempt_at, new Date(NOW_MS + 4000).toISOString());
+});
+
+test('claimNext honors optional per-call { leaseMs } override and preserves default when omitted', async (t) => {
+  const file = outboxFile(t);
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO, leaseMs: 60_000 });
+
+  store.enqueueUnique('webhook', { request_id: 'req_lease_override', execution_id: null });
+  const claimedOverride = store.claimNext(NOW_ISO, { leaseMs: 5_000 });
+  assert.ok(claimedOverride);
+  assert.equal(claimedOverride.lease_expires_at, new Date(NOW_MS + 5_000).toISOString());
+
+  store.enqueueUnique('webhook', { request_id: 'req_lease_default', execution_id: null });
+  const claimedDefault = store.claimNext(NOW_ISO);
+  assert.ok(claimedDefault);
+  assert.equal(claimedDefault.lease_expires_at, new Date(NOW_MS + 60_000).toISOString());
+});
+

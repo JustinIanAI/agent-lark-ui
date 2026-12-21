@@ -9,9 +9,9 @@
 
 | Task | Requirement IDs | Primary files | Tests (new or extended) | Depends on |
 | --- | --- | --- | --- | --- |
-| W35-T1 `review_rounds` schema, aggregation, block, native table | `REQ-W35-001`–`004`, `REQ-W35-018` | `src/templates/pr-review.mjs`, `src/blocks.mjs`, `src/ui-composer.mjs`, `src/im-capability.mjs`, `src/index.mjs` | new `test/pr-review-rounds.test.mjs`; extend `test/blocks-new-types.test.mjs`, `test/templates-pr-review.test.mjs`, `test/ui-composer.test.mjs` | — |
+| W35-T1 `review_rounds` schema, aggregation, block, native table | `REQ-W35-001`–`004`, `REQ-W35-018` | `src/templates/pr-review.mjs`, `src/blocks.mjs`, `src/ui-composer.mjs`, `src/im-capability.mjs`, `src/index.mjs` | new `test/pr-review-rounds.test.mjs`; extend `test/blocks-new-types.test.mjs`, `test/blocks.test.mjs`, `test/cli-template.test.mjs`, `test/templates-pr-review.test.mjs`, `test/ui-composer.test.mjs` | — |
 | W35-T2 structured details + `LOW_SIGNAL_SUMMARY` | `REQ-W35-005`–`008` | `src/templates/pr-review.mjs`, `src/ui-composer.mjs`, `src/templates/sanitize.mjs` (if needed), `src/decision-send.mjs`, `src/mcp-server.mjs` | new `test/pr-review-summary-signal.test.mjs`; extend `test/templates-pr-review.test.mjs`, `test/ui-composer.test.mjs`, `test/decision-send.test.mjs`, `test/mcp-server.test.mjs` | — |
-| W35-T3 semantic header `intent` | `REQ-W35-009`–`011` | `src/im-capability.mjs`, `src/reply.mjs`, `src/hitl-card.mjs`, `src/decision-send.mjs`, `src/channels/feishu.mjs`, `src/mcp-server.mjs`, `src/index.mjs` | new `test/header-intent.test.mjs`; extend `test/im-capability.test.mjs`, `test/reply.test.mjs`, `test/reply-card2.test.mjs`, `test/hitl-card.test.mjs`, `test/mcp-server.test.mjs` | — |
+| W35-T3 semantic header `intent` | `REQ-W35-009`–`011` | `src/im-capability.mjs`, `src/reply.mjs`, `src/hitl-card.mjs`, `src/decision-send.mjs`, `src/channels/feishu.mjs`, `src/mcp-server.mjs`, `src/index.mjs` | new `test/header-intent.test.mjs`; extend `test/im-capability.test.mjs`, `test/reply.test.mjs`, `test/reply-card2.test.mjs`, `test/hitl-card.test.mjs`, `test/mcp-server.test.mjs`, `test/mcp-feed-dedup.test.mjs`, `test/cli-config-precedence.test.mjs` | — |
 | W35-T4 `recommended` + `allow_input` parity | `REQ-W35-012`, `REQ-W35-013` | `src/hitl-protocol.mjs`, `src/hitl-card.mjs`, `src/templates/external-template.mjs`, eight built-in template modules, `src/templates/sanitize.mjs` (if needed), `src/index.mjs` | new `test/decision-option-recommended.test.mjs`; extend `test/hitl-protocol.test.mjs`, `test/hitl-card.test.mjs`, template tests, `test/external-template-compile.test.mjs` | — |
 | W35-T5 mobile button copy attenuation | `REQ-W35-014` | `src/hitl-card.mjs` | new `test/decision-button-attenuation.test.mjs`; extend `test/hitl-card.test.mjs` | W35-T4 |
 | W35-T6 canonical Store resolution | `REQ-W35-015` | `src/config.mjs`, `src/decision-send.mjs`, `src/mcp-server.mjs`, `src/bridge.mjs`, `src/channels/feishu.mjs`, `src/index.mjs` | new `test/store-resolution-readback.test.mjs` (resolution half); extend `test/config.test.mjs`, `test/cli-config-precedence.test.mjs`, `test/bridge-local-hitl.test.mjs`, `test/mcp-server.test.mjs` | — |
@@ -36,7 +36,12 @@ sum equality, links), `REQ-W35-004` (legacy compatibility).
    `FEISHU_CARD_V2_PROFILE.allowed_block_types` in `src/im-capability.mjs`.
 3. Render summary markdown + native table + `**评审链接**` markdown without
    backticks; `page_size = rows.length`, `row_height: 'low'`, `mode` omitted;
-   emit `REVIEW_MATRIX_CELL_WIDTH_EXCEEDED` for undersized custom profiles.
+   always delegate layout to `renderTableElements`/`resolveTableLayoutMode`
+   (default profile → `native_table`/`tag:'table'`; undersized custom profile
+   → resolved `kv_cards` elements + `REVIEW_MATRIX_CELL_WIDTH_EXCEEDED`
+   warning, never a forced `table`); update exact block-count assertions in
+   `test/blocks.test.mjs`, `test/blocks-new-types.test.mjs`, and
+   `test/cli-template.test.mjs` from 11 to 12 blocks.
 4. Add `reviewRoundMatrixBlock` and slotting in `src/ui-composer.mjs`;
    compile must never emit both matrix blocks.
 5. Export public helpers/constants via `src/index.mjs`.
@@ -45,10 +50,15 @@ sum equality, links), `REQ-W35-004` (legacy compatibility).
 (unsorted input sorts), every validation error code, prefix invariant at
 round 1 and cumulative rounds, conflict with `review_bug_matrix`,
 `review_links` co-existence, rendered table columns/labels/total column,
-`tag === 'table'` and `resolveTableLayoutMode === 'native_table'`,
-`page_size === rowCount`, prose numbers equal row sums, markdown link format
-without backticks, unsafe URL defense, and byte-identical legacy output when
-`review_rounds` is absent.
+default-profile `tag === 'table'` and
+`resolveTableLayoutMode === 'native_table'`, undersized custom-profile
+deterministic `kv_cards` + `REVIEW_MATRIX_CELL_WIDTH_EXCEEDED` warning,
+admitting custom profile `native_table`, `page_size === rowCount`, prose
+numbers equal row sums, markdown link format without backticks, unsafe URL
+defense, and byte-identical legacy output when `review_rounds` is absent.
+`test/blocks.test.mjs`, `test/blocks-new-types.test.mjs`, and
+`test/cli-template.test.mjs` block-list assertions update to 12 safe blocks
+including `review_round_matrix`.
 
 ## W35-T2 — Structured collapsible details and `LOW_SIGNAL_SUMMARY`
 
@@ -71,11 +81,14 @@ without backticks, unsafe URL defense, and byte-identical legacy output when
    `FEED_*` envelopes unchanged.
 
 **Tests/evidence:** `test/pr-review-summary-signal.test.mjs` covers schema
-errors (types, blanks, limits, `files` path rules), render ordering, chunking
-boundary, no-collapsible when all absent, all four detector reasons, boundary
-samples (URL + prose safe, diff stats + prose safe, 4 vs 5 visible code points,
-placeholder set, fenced code, CJK short prose), canonical warning order,
-minimal input zero warnings, CLI dry-run/live JSON + stderr, MCP dry-run/live.
+errors (types, blanks, limits, `files` path rules, multi-line `module`/`summary`
+rendered collapsed), render ordering, chunking boundary, no-collapsible when
+all absent, all four detector reasons including `12 lines changed`,
+`12 insertions, 3 deletions`, and full `git diff --stat` variants, boundary
+samples (URL + prose safe, diff stats + prose safe, `change_highlights` with
+`files` not scored, 4 vs 5 visible code points, placeholder set, fenced code,
+CJK short prose), canonical warning order, minimal input zero warnings, CLI
+dry-run/live JSON + stderr, MCP dry-run/live.
 
 ## W35-T3 — Semantic header `intent`
 
@@ -88,20 +101,32 @@ minimal input zero warnings, CLI dry-run/live JSON + stderr, MCP dry-run/live.
 2. Add `--intent` to `agent-lark-reply`, precedence vs `--template`,
    `INTENT_OVERRIDES_HEADER_TEMPLATE`, `--format text`/`--no-header` rejection,
    UX-004 isolation, multi-chunk color, and programmatic options in
-   `src/reply.mjs`.
-3. Add `intent` to `renderDecisionCard`, `sendDecisionRequest` (including
-   `allowed_approvers` re-render), Feishu channel forwarding, and
-   `agent-lark-send --intent` (parse-time exit 2; dry-run/live; rejected on
-   non-send modes).
+   `src/reply.mjs`; keep `buildCardContent` returning a JSON string, add
+   exported `buildCardContentWithMeta` returning `{content, warnings}`, and
+   wire conflict warnings through `buildReplyPayloads().warnings` and
+   `deliverReply().warnings`.
+3. Add `intent` to `renderDecisionCard` (throws `RangeError`
+   `INVALID_INTENT`), `sendDecisionRequest` (returns
+   `{ok:false,error:{code:'INVALID_INTENT'}}` in step 1 before feed-dedup/
+   Store preflight/render/send; includes `allowed_approvers` re-render),
+   Feishu channel forwarding, and `agent-lark-send --intent` (parse-time
+   exit 2; dry-run/live; rejected on non-send modes).
 4. Add `intent` enum property to `SEND_DECISION_CARD_SCHEMA` and handler in
    `src/mcp-server.mjs`; invalid returns `INVALID_TOOL_ARGUMENTS` with no
-   side effects; tool count stays 14; properties 10 → 11.
+   side effects; tool count stays 14; properties 10 → 11. Update exact
+   property-count assertions in `test/mcp-feed-dedup.test.mjs`,
+   `test/mcp-server.test.mjs`, and `test/cli-config-precedence.test.mjs`
+   from 10 to 11 keys (including `intent`).
 
 **Tests/evidence:** `test/header-intent.test.mjs` covers profile validation
-(missing/extra/bad color), all four mappings, invalid intent paths on CLI/API/
-MCP, agreement vs conflict vs absent intent precedence, UX-004 fallback and
-`--strict`, `--no-header`, `--format text`, multi-chunk coloring, decision
-card render/send/re-render color, dry-run and live, MCP property count.
+(missing/extra/bad color), all four mappings, invalid intent error modes on
+CLI/API/MCP (`RangeError` from helper/render, `{ok:false}` from
+`sendDecisionRequest`, exit 2 CLI, `INVALID_TOOL_ARGUMENTS` MCP), agreement vs
+conflict vs absent intent precedence, `buildCardContent` string return and
+`buildCardContentWithMeta` warning channel, UX-004 fallback and `--strict`,
+`--no-header`, `--format text`, multi-chunk coloring, decision card
+render/send/re-render color, dry-run and live, MCP property count and
+`test/mcp-feed-dedup.test.mjs` schema-key assertion update.
 
 ## W35-T4 — Option `recommended` and `allow_input: false` parity
 
@@ -155,8 +180,10 @@ unchanged.
    `AGENT_HITL_STORE` > `FEISHU_HITL_STORE` > package default), keeping the
    existing env-file order and process-env precedence in `src/config.mjs`.
 2. Derive `DEFAULT_STORE_PATH` in `src/decision-send.mjs` from the canonical
-   default; route CLI store resolution through the resolver; add preflight
-   `STORE_PATH_UNRESOLVED` before feed/render/send when blank/unresolved.
+   default; route CLI store resolution through the resolver; add Store path
+   preflight `STORE_PATH_UNRESOLVED` after feed-dedup and before
+   render/send/persist/readback when blank/unresolved (a suppressed/coalesced
+   feed decision returns `ok:true` + `FEED_*` warning before preflight).
 3. Route MCP `resolveStorePath` through the canonical resolver with tool arg >
    server option > configured config > resolver precedence; update
    `store_path` descriptions; bridge uses canonical `config.hitlStorePath` or
@@ -176,8 +203,11 @@ Feishu calls, and identical resolved path across all four surfaces.
 **Steps:**
 1. Add fresh-handle readback after `registerAndSupersede` in
    `sendDecisionRequest`; verify existence, `status === 'pending'`,
-   `message_id`, `chat_id`, request id; return structured
-   `STORE_READBACK_FAILED` reasons.
+   `message_id`, `chat_id`, and both existing record fields
+   `record.request_id` and `record.request?.request_id` equal to
+   `outboundRequest.request_id`; return structured `STORE_READBACK_FAILED`
+   reasons `read_error | missing_record | status_mismatch |
+   message_id_mismatch | chat_id_mismatch | request_id_mismatch`.
 2. On persist or readback failure: best-effort invalidated-card patch with
    reason `决策状态写入校验失败`; record `orphan_card_patched` and sanitized
    `orphan_patch_error`; keep `ok:false`, `persisted:false`,

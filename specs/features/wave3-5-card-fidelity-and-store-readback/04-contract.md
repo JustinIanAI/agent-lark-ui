@@ -99,14 +99,19 @@ a markdown summary
 table cells; a native Card 2.0 table with columns
 `缺陷类别 | P0 | P1 | P2 | 合计` and rows `第 {round} 轮发现`,
 `第 {round} 轮已解决` for each round plus `最终剩余`; `page_size = rows.length`
-(≥ rowCount, ≤ 10), `row_height: 'low'`, `mode` omitted; every cell within
+(≥ rowCount, ≤ 10), `row_height: 'low'`, `mode` omitted. Layout always
+delegates to existing `renderTableElements`/`resolveTableLayoutMode` (never
+forcing `mode`): under the default profile every cell is within
 `NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH` and 4 lines so `resolveTableLayoutMode`
 returns `native_table` and the block emits `tag === 'table'` (never silent
-`kv_cards`; undersized custom profile emits
-`REVIEW_MATRIX_CELL_WIDTH_EXCEEDED`); per-round links below the table as
-`- [R{round} · {verdict}]({url})` under `**评审链接**` with no backticks
-around links/labels; optional legacy `review_links` appended with existing
-safe-URL behavior.
+`kv_cards`). Under a custom profile whose width/line limits reject a required
+cell, the resolved layout is deterministically `kv_cards`, the block emits the
+resolved `kv_cards` elements (never `tag === 'table'`), and the renderer emits
+a `REVIEW_MATRIX_CELL_WIDTH_EXCEEDED` warning; a custom profile that still
+admits every cell yields `native_table` / `tag === 'table'`. Per-round links
+render below the table as `- [R{round} · {verdict}]({url})` under
+`**评审链接**` with no backticks around links/labels; optional legacy
+`review_links` appended with existing safe-URL behavior.
 
 ### REQ-W35-004 — Legacy review evidence compatibility
 
@@ -121,9 +126,12 @@ receive no new errors or warnings.
 `pr-review` accepts optional `plan_summary` (string ≤ 4000 chars, no control
 chars, CRLF normalized; blank syntactically accepted and renders nothing) and
 `change_highlights` (dense array ≤ 20 objects with required non-blank
-`module` ≤ 200 chars and `summary` ≤ 1000 chars, optional `files` dense array
-≤ 20 repo-relative non-blank strings ≤ 500 chars without leading `/`, `..`
-segment, or backslash; unknown fields rejected). `evidenceCollapsibleBlocks`
+`module` ≤ 200 chars and `summary` ≤ 1000 chars — both may contain newlines
+syntactically and are rendered with whitespace/newlines collapsed to single
+spaces — optional `files` dense array ≤ 20 repo-relative non-blank strings
+≤ 500 chars without leading `/`, `..` segment, or backslash; unknown fields
+rejected). `files` is metadata only: it is rendered after the bullet summary
+but never used for `LOW_SIGNAL_SUMMARY` signal scoring. `evidenceCollapsibleBlocks`
 renders in order `### 实施计划`, `### 模块变更亮点` bullets
 `- **{module}**：{summary}` plus `（文件：…）` when `files` exist, then legacy
 `### Diff 摘要` and `### 完整证据`, preserving title, chunking, markdown cap,
@@ -140,11 +148,17 @@ returning one warning per low-signal field with shape
 `{ code:'LOW_SIGNAL_SUMMARY', reason, field, message, suggestion }` where
 `reason ∈ empty | bare_url_only | diff_stats_only | trivial_text` using the
 exact normalization, regex, placeholder-set, and false-positive safeguards of
-`02-design.md` §3.3. Full-content matching is required for `bare_url_only` and
-`diff_stats_only`; prose alongside a URL or diff stat never triggers; ≥ 5
-visible CJK code points is not trivial; markdown/code/headings count as
-visible content; the detector never blocks or throws. Warning keys remain
-within the existing `L4_WARNING_WHITELIST`.
+`02-design.md` §3.3. `diff_stats_only` uses the expanded closed token set in
+§3.3 covering bare `+\d+`/`-\d+`, `N files changed`, `N lines changed`,
+`N insertions, M deletions`, parenthesized `N insertions(+), M deletions(-)`,
+and similar standard `git diff --stat` variants; any prose/unknown token
+fails the full-string match. `change_highlights` signal scoring uses only
+`module` + `summary` (joined as `module：summary` per entry); its `files`
+metadata is never scored. Full-content matching is required for
+`bare_url_only` and `diff_stats_only`; prose alongside a URL or diff stat
+never triggers; ≥ 5 visible CJK code points is not trivial;
+markdown/code/headings count as visible content; the detector never blocks or
+throws. Warning keys remain within the existing `L4_WARNING_WHITELIST`.
 
 ### REQ-W35-007 — Warning propagation without breaking callers
 
@@ -181,8 +195,16 @@ value before any I/O. Precedence: explicit intent mapped color > explicit raw
 `--template`/`headerTemplate` > default `blue`; agreement emits no warning;
 disagreement uses the intent color and surfaces
 `INTENT_OVERRIDES_HEADER_TEMPLATE` in result `warnings[]`. Programmatic
-`buildCardContent`/`deliverReply` options follow the same rules and fail
-closed. `resolveCardHeader` title behavior is unchanged: explicit `--title` →
+reply options follow the same precedence and fail closed:
+`buildCardContent(markdown, options)` keeps its existing JSON-string return
+contract (`@returns {string}`) and applies intent color only; a new exported
+sibling `buildCardContentWithMeta(markdown, options)` returns
+`{ content, warnings }` with `content` byte-identical to `buildCardContent`'s
+string and `warnings` carrying `INTENT_OVERRIDES_HEADER_TEMPLATE` on conflict;
+`buildReplyPayloads` exposes warnings on its existing `payloads.warnings`
+array property and `deliverReply` exposes them in `result.warnings[]`; invalid
+intent throws `RangeError` with `code:'INVALID_INTENT'` from these reply
+APIs. `resolveCardHeader` title behavior is unchanged: explicit `--title` →
 promoted heading → UX-004 fallback (`IMPLICIT_TITLE_FALLBACK`) unless
 `--strict` (`MISSING_CARD_TITLE`); intent never creates or changes a title;
 multi-chunk cards use the mapped color on every chunk.
@@ -194,8 +216,14 @@ multi-chunk cards use the mapped color on every chunk.
 `sendDecisionCard({ …, intent })`, and `agent-lark-send --intent` apply the
 mapped color in dry-run and live paths, including `allowed_approvers`
 re-renders and prebuilt template cards, without mutating the persisted request
-or store record; invalid intent fails closed (CLI exit 2 before effects;
-programmatic structured error; MCP `INVALID_TOOL_ARGUMENTS` before effects).
+or store record; invalid intent fails closed before any effect: CLI exit 2
+before I/O, MCP `INVALID_TOOL_ARGUMENTS` before compile/channel/store effects,
+`headerTemplateForIntent`/`renderDecisionCard` throw `RangeError`
+(`code:'INVALID_INTENT'`), and `sendDecisionRequest` returns
+`{ ok:false, error:{ code:'INVALID_INTENT', message } }` in step 1 before
+feed-dedup/Store preflight/render/send/persist/readback (consistent with
+`INVALID_ALLOWED_APPROVERS`; `createFeishuChannel().sendDecisionCard` returns
+that result).
 MCP `send_decision_card` adds exactly one optional enum property `intent`
 (10 → 11 properties); tool count stays 14; absent intent preserves existing
 headers byte-identically; intent is rejected on non-send lifecycle modes.
@@ -248,21 +276,28 @@ process env overrides file; blank/whitespace ignored; relative paths resolve
 against cwd at call time; resolution is credential-free/read-only and creates
 no files or directories. `DEFAULT_STORE_PATH` derives from the canonical
 default; MCP descriptions document precedence; bridge uses canonical config
-or resolver (never a silent in-memory store). Live send resolves and validates
-the target path before any Feishu call; blank/unresolved fails
+or resolver (never a silent in-memory store). On a live send, feed-dedup runs
+first; a suppressed/coalesced decision returns `ok:true` + `FEED_*` warning
+with no Store resolution/preflight, render, send, persist, or readback. Only
+for a non-suppressed send, the target path is resolved and validated after
+feed-dedup and before any render or Feishu call; blank/unresolved fails
 `STORE_PATH_UNRESOLVED`.
 
 ### REQ-W35-016 — Post-write Store readback verification
 
-Live `sendDecisionRequest` order: validate request/allowed_approvers → feed
-dedup decision → Store path preflight → render card → `im.message.create` →
-`message_id` validation → `registerAndSupersede` → fresh-handle readback
-(`get`/`getStatus`) → superseded patches → `decision_sent` audit → success.
-Readback verifies record exists, `status === 'pending'`,
-`message_id ===` sent `message_id`, `chat_id ===` sent chat id, and recorded
-`request_id ===` outgoing `request_id`; any throw or mismatch fails with
-`STORE_READBACK_FAILED` and reason `missing_record | status_mismatch |
-message_id_mismatch | chat_id_mismatch | read_error`.
+Live `sendDecisionRequest` order: validate request/allowed_approvers (and
+optional intent) → feed dedup decision → Store path preflight → render card →
+`im.message.create` → `message_id` validation → `registerAndSupersede` →
+fresh-handle readback (`get`/`getStatus`) → superseded patches →
+`decision_sent` audit → success. Readback verifies record exists,
+`status === 'pending'`, `message_id ===` sent `message_id`, `chat_id ===` sent
+chat id, and recorded request id via the existing store record fields
+(`src/hitl-store.mjs`: top-level `record.request_id` and nested
+`record.request?.request_id`, both equal to the outgoing
+`outboundRequest.request_id`); any throw or mismatch fails with
+`STORE_READBACK_FAILED` and reason `read_error | missing_record |
+status_mismatch | message_id_mismatch | chat_id_mismatch |
+request_id_mismatch`.
 
 ### REQ-W35-017 — Fail-closed orphan semantics and surface reporting
 
@@ -298,20 +333,20 @@ verification plan in §6.
 | --- | --- | --- | --- |
 | AC-01 | `REQ-W35-001` | Valid 1–4 round records compile; unsorted input accepted; each invalid shape/type/range/duplicate/verdict/URL/prefix/conflict case returns its documented structured error code and no card is built. | `test/pr-review-rounds.test.mjs` |
 | AC-02 | `REQ-W35-002` | Aggregator output is deterministic across repeated calls and timezones; rows are ascending by `round`; totals equal severity sums; terminal remaining equals cumulative discovered minus resolved and is ≥ 0. | `test/pr-review-rounds.test.mjs` |
-| AC-03 | `REQ-W35-003` | Detailed `pr-review` card with rounds emits summary markdown + `tag:'table'` five-column element + link markdown without backticks; `page_size === rowCount`; mode is `native_table`; every summary number equals the corresponding table cell sum; undersized custom profile emits `REVIEW_MATRIX_CELL_WIDTH_EXCEEDED`; unsafe link never emitted. | `test/pr-review-rounds.test.mjs`, `test/blocks-new-types.test.mjs` |
+| AC-03 | `REQ-W35-003` | Default-profile detailed `pr-review` card with rounds emits summary markdown + `tag:'table'` five-column element + link markdown without backticks; `page_size === rowCount`; mode is `native_table`; every summary number equals the corresponding table cell sum; under a custom profile whose cell-width/line limits reject a required cell, the resolved layout is deterministically `kv_cards` (never `tag:'table'`), the block emits resolved `kv_cards` elements, and `REVIEW_MATRIX_CELL_WIDTH_EXCEEDED` is emitted; a custom profile that admits all cells yields `native_table`/`tag:'table'`; unsafe link never emitted. | `test/pr-review-rounds.test.mjs`, `test/blocks-new-types.test.mjs`, `test/blocks.test.mjs`, `test/cli-template.test.mjs` |
 | AC-04 | `REQ-W35-004` | Absent `review_rounds` yields byte-identical legacy expectations (matrix, links, no new warnings); existing `pr-review` tests unchanged and green. | `test/templates-pr-review.test.mjs`, `test/pr-review-rounds.test.mjs` |
 | AC-05 | `REQ-W35-005` | Valid `plan_summary` and `change_highlights` render ordered sections before legacy sections inside the collapsible; caps/chunking/title unchanged; invalid fields fail closed; all-absent emits no collapsible. | `test/pr-review-summary-signal.test.mjs`, `test/ui-composer.test.mjs` |
-| AC-06 | `REQ-W35-006` | Each reason (`empty`, `bare_url_only`, `diff_stats_only`, `trivial_text`) triggers only on full-content matches per §3.3; prose+URL, prose+diff stats, 5+ visible CJK prose, headings/lists/code are not flagged; warning shape uses existing whitelist keys; warning order is canonical field order. | `test/pr-review-summary-signal.test.mjs` |
+| AC-06 | `REQ-W35-006` | Each reason (`empty`, `bare_url_only`, `diff_stats_only`, `trivial_text`) triggers only on full-content matches per §3.3, including `12 lines changed` and `12 insertions, 3 deletions` plus parenthesized/full `git diff --stat` variants; prose+URL, prose+diff stats, `change_highlights` with only `files`, 5+ visible CJK prose, headings/lists/code are not misclassified; warning shape uses existing whitelist keys; warning order is canonical field order. | `test/pr-review-summary-signal.test.mjs` |
 | AC-07 | `REQ-W35-007` | Compile sync/async, CLI dry-run JSON, CLI live JSON, CLI non-JSON stderr, and MCP dry-run/live all surface `LOW_SIGNAL_SUMMARY`; CLI exits 0 and still sends; MCP returns `ok:true`; `FEED_*` envelopes unchanged. | `test/pr-review-summary-signal.test.mjs`, `test/decision-send.test.mjs`, `test/mcp-server.test.mjs` |
 | AC-08 | `REQ-W35-008` | Minimal existing `pr-review` input produces zero `LOW_SIGNAL_SUMMARY` warnings; legacy `diff_summary`/`evidence_markdown` cards identical to baseline. | `test/templates-pr-review.test.mjs`, `test/pr-review-summary-signal.test.mjs` |
 | AC-09 | `REQ-W35-009` | Profile rejects missing/extra keys and non-official colors; default mapping is `success→green, info→blue, warning→orange, error→red`; helper returns mapped colors and throws `RangeError` `INVALID_INTENT` for invalid inputs. | `test/header-intent.test.mjs`, `test/im-capability.test.mjs` |
-| AC-10 | `REQ-W35-010` | Reply CLI/API apply precedence intent > raw template > blue; equal pair is warning-free; conflict emits `INTENT_OVERRIDES_HEADER_TEMPLATE` and uses intent color; `--format text`, `--no-header`, invalid value exit 2/fail closed before I/O; UX-004 title resolution unchanged; multi-chunk colored. | `test/header-intent.test.mjs`, `test/reply.test.mjs`, `test/reply-card2.test.mjs` |
-| AC-11 | `REQ-W35-011` | Decision render/send/channel/CLI/MCP apply intent in dry-run and live including `allowed_approvers` re-render; stored request unchanged; MCP schema has 11 properties and 14 tools; invalid intent fails closed before effects; non-send modes reject `--intent`; absent intent identical. | `test/header-intent.test.mjs`, `test/mcp-server.test.mjs`, `test/hitl-card.test.mjs` |
+| AC-10 | `REQ-W35-010` | Reply CLI/API apply precedence intent > raw template > blue; equal pair is warning-free; conflict emits `INTENT_OVERRIDES_HEADER_TEMPLATE` and uses intent color; `buildCardContent` still returns a JSON string, `buildCardContentWithMeta` returns `{content,warnings}` with identical content, `buildReplyPayloads` exposes `payloads.warnings`, and `deliverReply` exposes `result.warnings[]`; `--format text`, `--no-header`, invalid value exit 2/fail closed before I/O; UX-004 title resolution unchanged; multi-chunk colored. | `test/header-intent.test.mjs`, `test/reply.test.mjs`, `test/reply-card2.test.mjs` |
+| AC-11 | `REQ-W35-011` | Decision render/send/channel/CLI/MCP apply intent in dry-run and live including `allowed_approvers` re-render; stored request unchanged; MCP schema has 11 properties and 14 tools; invalid intent fails closed before effects with the documented mode per API (`RangeError` from helper/render, `{ok:false,error:{code:'INVALID_INTENT'}}` from `sendDecisionRequest`, exit 2 CLI, `INVALID_TOOL_ARGUMENTS` MCP); non-send modes reject `--intent`; absent intent identical. | `test/header-intent.test.mjs`, `test/mcp-server.test.mjs`, `test/mcp-feed-dedup.test.mjs`, `test/cli-config-precedence.test.mjs`, `test/hitl-card.test.mjs` |
 | AC-12 | `REQ-W35-012` | Omitted `allow_input` yields normalized `false` and no form on all surfaces; explicit `true` renders form and survives re-render; non-boolean fails closed. | `test/decision-option-recommended.test.mjs`, `test/hitl-protocol.test.mjs`, `test/cli-config-precedence.test.mjs` |
 | AC-13 | `REQ-W35-013` | `recommended` validated boolean only; schemas/templates/external accept it; first `true` forced primary; later `true` keeps declared style; absent preserves legacy styles and option order; ids/payload intact. | `test/decision-option-recommended.test.mjs`, template tests, `test/external-template-compile.test.mjs` |
 | AC-14 | `REQ-W35-014` | Width 28 `button_label` used, width 29 falls back; body keeps full label/description in order; button fallback `⭐ 选 ①`/`选 ①`; callback `value`/`behaviors[0].value` and stored option payload/id unchanged; protocol still accepts 32-char `button_label`. | `test/decision-button-attenuation.test.mjs`, `test/hitl-card.test.mjs` |
-| AC-15 | `REQ-W35-015` | All four surfaces resolve identical target path for each precedence combination; env-file order and process-env precedence hold; blank ignored; relative resolves against cwd; resolution read-only; MCP descriptions updated; bridge never silently uses memory store; blank/unresolved live path fails `STORE_PATH_UNRESOLVED` with zero Feishu calls. | `test/store-resolution-readback.test.mjs`, `test/config.test.mjs`, `test/cli-config-precedence.test.mjs`, `test/bridge-local-hitl.test.mjs` |
-| AC-16 | `REQ-W35-016` | Live happy path performs send → persist → fresh-handle readback verifying existence, `pending`, `message_id`, `chat_id`, request id, then superseded patches/audit/success; each readback failure mode maps to its documented `reason`. | `test/store-resolution-readback.test.mjs`, `test/decision-send.test.mjs` |
+| AC-15 | `REQ-W35-015` | All four surfaces resolve identical target path for each precedence combination; env-file order and process-env precedence hold; blank ignored; relative resolves against cwd; resolution read-only; MCP descriptions updated; bridge never silently uses memory store; feed-suppressed/coalesced live path with blank/unresolved store returns `ok:true` + `FEED_*` warning with no `STORE_PATH_UNRESOLVED` and zero Feishu/store/readback effects; non-suppressed blank/unresolved live path resolves after feed-dedup and fails `STORE_PATH_UNRESOLVED` with zero render/Feishu/store/readback effects. | `test/store-resolution-readback.test.mjs`, `test/config.test.mjs`, `test/cli-config-precedence.test.mjs`, `test/bridge-local-hitl.test.mjs` |
+| AC-16 | `REQ-W35-016` | Live happy path performs send → persist → fresh-handle readback verifying existence, `pending`, `message_id`, `chat_id`, `record.request_id` and `record.request?.request_id` equal to outgoing request id, then superseded patches/audit/success; each readback failure mode maps to its documented `reason` including `request_id_mismatch`; feed-dedup precedes Store preflight in call ordering tests. | `test/store-resolution-readback.test.mjs`, `test/decision-send.test.mjs` |
 | AC-17 | `REQ-W35-017` | Persist throw and each readback failure return `ok:false`, `persisted:false`, `delivery:'orphan'`, correct error code, orphan patch attempted with `orphan_card_patched`/`orphan_patch_error`, still `ok:false` when patch succeeds; no superseded patch or `decision_sent` audit; CLI exit 1 + JSON/stderr rules; MCP `ok:false` fields; feed/dry-run no store/readback; post-readback superseded patch error non-fatal. | `test/store-resolution-readback.test.mjs`, `test/decision-send.test.mjs`, `test/mcp-server.test.mjs`, `test/channels.test.mjs` |
 | AC-18 | `REQ-W35-018` | Docs/skill/snapshots sync and guards green; gates pass in both timezones; contract verifier `ok:true`; diff against base touches only allowed files; version `0.9.2`, 14 MCP tools, no new dependencies, `specs/` absent from package tarball. | `test/skill-drift.test.mjs`, §6 commands |
 
@@ -324,7 +359,7 @@ Phase 0 (this PR), run from the isolated worktree:
 3. `npm run check:docs-onboarding` — onboarding/docs guard passes.
 4. `npm run check:leaks` — zero restricted identifiers or hosts leaks.
 5. `npm pack --dry-run --json` — version `0.9.2`, zero `specs/` entries.
-6. `node /tmp/loopx-flow-v124/lib/contract-spec.js verify --contract specs/features/wave3-5-card-fidelity-and-store-readback/04-contract.md --json` — `ok:true`, `allowed_write_scopes_declared:true`, `errors:[]`.
+6. Contract verifier from the installed `loopx-flow` package: `contract-spec verify --contract specs/features/wave3-5-card-fidelity-and-store-readback/04-contract.md --json` — `ok:true`, `allowed_write_scopes_declared:true`, `errors:[]`.
 7. `git diff --name-only origin/main...HEAD` — exactly the six files in §7.
 8. Restricted-vocabulary and host-path scan over the six capsule files — zero matches.
 
@@ -404,6 +439,9 @@ Implementation slice (after Gate 1), additionally:
 - `test/decision-button-attenuation.test.mjs`
 - `test/store-resolution-readback.test.mjs`
 - `test/blocks-new-types.test.mjs`
+- `test/blocks.test.mjs`
+- `test/cli-template.test.mjs`
+- `test/mcp-feed-dedup.test.mjs`
 - `test/templates-pr-review.test.mjs`
 - `test/ui-composer.test.mjs`
 - `test/decision-send.test.mjs`

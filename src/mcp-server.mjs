@@ -1910,9 +1910,11 @@ export function createMcpServer(options = {}) {
         return invalidToolArguments('send_decision_card', [
           {
             path: 'arguments.feed_dedup',
-            why: sanitizeTemplateDiagnostic(
-              error?.message ?? 'invalid feed_dedup options',
-              secrets,
+            why: scrubFilesystemPaths(
+              sanitizeTemplateDiagnostic(
+                error?.message ?? 'invalid feed_dedup options',
+                secrets,
+              ),
             ),
           },
         ]);
@@ -1957,9 +1959,11 @@ export function createMcpServer(options = {}) {
             typeof result?.request_id === 'string'
               ? result.request_id
               : outboundRequest.request_id,
-          message: sanitizeTemplateDiagnostic(
-            apiError.message ?? 'Feishu send failed',
-            secrets,
+          message: scrubFilesystemPaths(
+            sanitizeTemplateDiagnostic(
+              apiError.message ?? 'Feishu send failed',
+              secrets,
+            ),
           ),
         };
         if (result?.persisted === false) {
@@ -2034,9 +2038,11 @@ export function createMcpServer(options = {}) {
             ? null
             : safeTemplateName(templateField, secrets),
         request_id: outboundRequest.request_id,
-        message: sanitizeTemplateDiagnostic(
-          error?.message ?? 'Feishu send failed',
-          secrets,
+        message: scrubFilesystemPaths(
+          sanitizeTemplateDiagnostic(
+            error?.message ?? 'Feishu send failed',
+            secrets,
+          ),
         ),
       };
     }

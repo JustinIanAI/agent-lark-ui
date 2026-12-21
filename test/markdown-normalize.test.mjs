@@ -249,3 +249,34 @@ test('normalizeMarkdownForCard surfaces LONG_REPLY_BLOCK_FOLDED for long code bl
   assert.equal(result.warnings.some((w) => w.code === 'LONG_REPLY_BLOCK_FOLDED'), true);
   assert.equal(result.text.includes(codeBlock), false);
 });
+
+test('P1-1 regression: long appendix containing a long code block never nests folded placeholders', () => {
+  const body = '附录正文' + '长'.repeat(800);
+  const codeBlock = '```js\n' + 'console.log("keep-me");\n'.repeat(120) + '```';
+  assert.equal(Buffer.byteLength(body, 'utf8') > REPLY_FOLD_MIN_BYTES, true);
+  assert.equal(Buffer.byteLength(codeBlock, 'utf8') > REPLY_FOLD_MIN_BYTES, true);
+  const source = `intro\n\n# Appendix\n\n${body}\n\n${codeBlock}\n\n## Next\n\nkeep`;
+  const folded = [];
+  const warnings = [];
+  const result = foldLongReplyBlocks(source, { folded, warnings });
+
+  for (const entry of result.folded) {
+    assert.equal(
+      entry.content.includes('<!-- folded:'),
+      false,
+      `nested folded placeholder in ${entry.kind} entry`,
+    );
+  }
+  const codeEntry = result.folded.find((entry) => entry.kind === 'code');
+  assert.ok(codeEntry, JSON.stringify(result.folded.map((entry) => entry.kind)));
+  assert.equal(codeEntry.content, codeBlock);
+  assert.equal(result.text.includes(body), true);
+  assert.equal(result.text.includes('<!-- folded:'), true);
+  assert.equal(result.text.includes(codeEntry.placeholder), true);
+  assert.equal(
+    warnings.filter((warning) => warning.code === 'LONG_REPLY_BLOCK_FOLDED').every(
+      (warning) => warning.kind === 'code' || warning.kind === 'appendix',
+    ),
+    true,
+  );
+});

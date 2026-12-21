@@ -321,8 +321,19 @@ export function foldLongReplyBlocks(
         while (contentEnd > index + 1 && afterCode[contentEnd - 1].trim() === '') {
           contentEnd -= 1;
         }
-        const section = afterCode.slice(index, contentEnd).join('\n');
+        const sectionLines = afterCode.slice(index, contentEnd);
+        const section = sectionLines.join('\n');
         const bytes = Buffer.byteLength(section, 'utf8');
+        // P1-1: code blocks fold first. If this appendix contains one of those
+        // placeholders, folding the appendix would nest a literal placeholder
+        // inside the appendix panel and lose the code block; keep the
+        // appendix inline instead ("never fold content inside an already
+        // folded placeholder").
+        if (bytes > limit && containsFoldedPlaceholder(sectionLines)) {
+          output.push(line);
+          index += 1;
+          continue;
+        }
         if (bytes > limit) {
           const chars = section.length;
           const placeholder = `<!-- folded: ${chars} chars -->`;
@@ -355,6 +366,18 @@ export function foldLongReplyBlocks(
   }
 }
 
+function containsFoldedPlaceholder(lines) {
+  let insideFence = false;
+  for (const line of lines) {
+    if (LONG_FENCE_LINE_RE.test(line)) {
+      insideFence = !insideFence;
+      continue;
+    }
+    if (!insideFence && FOLDED_PLACEHOLDER_RE.test(line.trim())) return true;
+  }
+  return false;
+}
+
 function foldOversizedBlocks(text, profile, sink, folded) {
   const limit = profile.max_block_markdown;
   if (text.length <= limit) return text;
@@ -362,6 +385,16 @@ function foldOversizedBlocks(text, profile, sink, folded) {
   const output = blocks
     .map((block) => {
       if (block.length <= limit) return block;
+      // P1-1: never fold content around an already folded placeholder — doing
+      // so would bury the literal placeholder comment inside the new panel
+      // and orphan the original folded entry.
+      if (
+        block
+          .split('\n')
+          .some((line) => FOLDED_PLACEHOLDER_RE.test(line.trim()))
+      ) {
+        return block;
+      }
       const placeholder = `<!-- folded: ${block.length} chars -->`;
       folded.push({
         placeholder,

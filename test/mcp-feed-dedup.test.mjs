@@ -781,3 +781,26 @@ test('S2-T8 raw approval dry-run and live preserve allow_input=false and explici
   assert.equal(stored.request.allow_input, false);
   assert.deepEqual(stored.request.options, explicitOptions);
 });
+
+// ── P2-1 filesystem error scrubbing ────────────────────────────────────────
+
+test('P2-1 feed_dedup ENOTDIR filesystem failure scrubs absolute paths from SEND_FAILED', async (t) => {
+  const dir = tmpDir(t);
+  const { server, mock } = makeServer(t, { dir });
+  const feedPath = path.join(dir, 'feed.json');
+  fs.writeFileSync(`${feedPath}.d`, 'not-a-directory');
+  const { payload } = await callTool(server, 1, 'send_decision_card', {
+    request: rawSingleChoice({ request_id: 'req_feed_enotdir' }),
+    chat_id: 'oc_feed_enotdir',
+    feed_dedup: { file_path: feedPath },
+  });
+  assert.equal(payload.ok, false, JSON.stringify(payload));
+  assert.equal(payload.code, 'SEND_FAILED', JSON.stringify(payload));
+  const message = String(payload.message ?? '');
+  assert.equal(message.includes(dir), false, message);
+  assert.equal(message.includes(feedPath), false, message);
+  assert.equal(message.includes(`${feedPath}.d`), false, message);
+  assert.equal(/\/(?:var|private|tmp|Users)\//.test(message), false, message);
+  assert.equal(message.includes('[REDACTED_PATH]'), true, message);
+  assert.equal(mock.calls.length, 0);
+});

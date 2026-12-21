@@ -326,6 +326,16 @@ branch `feat/wave3-slice2-v092-arch-ux007`, based on `origin/main`
   the runtime schema and its shipped snapshot in lockstep leaves that test
   green. Every other changed/added path is enumerated in §5.2.
 
+- **Round 1 review remediation (P1-1/P2-1/P2-2):** `foldLongReplyBlocks`
+  skips folding an appendix section that contains an already folded
+  placeholder (and `foldOversizedBlocks` skips blocks containing one) so long
+  appendix plus long code block never nests placeholder literals or loses
+  code; MCP `feed_dedup` failure messages are cleaned through
+  `scrubFilesystemPaths` before returning `INVALID_TOOL_ARGUMENTS` or
+  `SEND_FAILED`; evidence counts were refreshed from the exact final commit
+  (P0-1 `blocks-schema.json` scope left unchanged pending coordinator Gate 1
+  decision).
+
 ### 10.1 Changed files
 
 - New source (2): `src/context-hint.mjs`, `src/l4-pipeline.mjs`.
@@ -369,13 +379,13 @@ branch `feat/wave3-slice2-v092-arch-ux007`, based on `origin/main`
 
 | Gate | Command | Exit | Observed result |
 | --- | --- | --- | --- |
-| `V13` targeted Slice 2 suite | `node --test test/context-hint.test.mjs test/inbound-topic-batch.test.mjs test/l4-pipeline.test.mjs test/mcp-feed-dedup.test.mjs test/table-card.test.mjs test/table-send.test.mjs test/hitl-protocol.test.mjs test/review-round1.test.mjs test/blocks-new-types.test.mjs test/reply-card2.test.mjs test/hitl-card.test.mjs test/image-send.test.mjs test/im-capability.test.mjs test/card-budget.test.mjs test/mcp-server.test.mjs test/cli-config-precedence.test.mjs test/*-template.test.mjs test/templates-pr-review.test.mjs test/tech-decision-template.test.mjs test/external-template-compile.test.mjs` | `0` | `tests 501`, `pass 501`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 3867.70825` |
-| New task test files | `node --test test/context-hint.test.mjs test/inbound-topic-batch.test.mjs test/l4-pipeline.test.mjs test/mcp-feed-dedup.test.mjs` | `0` | `tests 49`, `pass 49`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 667.839917` |
-| `V14` full suite UTC | `TZ=UTC npm test` | `0` | `tests 1631`, `pass 1631`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 37795.789791` |
-| `V14` full suite Asia/Shanghai | `TZ=Asia/Shanghai npm test` | `0` | `tests 1631`, `pass 1631`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 37169.837917` |
+| `V13` targeted Slice 2 suite | `node --test test/context-hint.test.mjs test/inbound-topic-batch.test.mjs test/l4-pipeline.test.mjs test/mcp-feed-dedup.test.mjs test/table-card.test.mjs test/table-send.test.mjs test/hitl-protocol.test.mjs test/review-round1.test.mjs test/blocks-new-types.test.mjs test/reply-card2.test.mjs test/hitl-card.test.mjs test/image-send.test.mjs test/im-capability.test.mjs test/card-budget.test.mjs test/mcp-server.test.mjs test/cli-config-precedence.test.mjs test/*-template.test.mjs test/templates-pr-review.test.mjs test/tech-decision-template.test.mjs test/external-template-compile.test.mjs` | `0` | `tests 503`, `pass 503`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 3910.175209` |
+| New task test files | `node --test test/context-hint.test.mjs test/inbound-topic-batch.test.mjs test/l4-pipeline.test.mjs test/mcp-feed-dedup.test.mjs` | `0` | `tests 50`, `pass 50`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 596.846167` |
+| `V14` full suite UTC | `TZ=UTC npm test` | `0` | `tests 1634`, `pass 1634`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 38340.725375` |
+| `V14` full suite Asia/Shanghai | `TZ=Asia/Shanghai npm test` | `0` | `tests 1634`, `pass 1634`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 37797.622667` |
 | `V15` docs guard | `npm run check:docs-onboarding` | `0` | `docs-onboarding-guard: OK` |
-| `V15` leak guard | `npm run check:leaks` | `0` | `check:leaks passed: 272 files scanned, 266 tracked, 0 findings` |
-| Skill drift | `node --test test/skill-drift.test.mjs` | `0` | `tests 1`, `pass 1`, `fail 0`, `duration_ms 107.096202`; `SKILL.md` trimmed line count 49 |
+| `V15` leak guard | `npm run check:leaks` | `0` | `check:leaks passed: 272 files scanned, 272 tracked, 0 findings` |
+| Skill drift | `node --test test/skill-drift.test.mjs` | `0` | `tests 1`, `pass 1`, `fail 0`, `duration_ms 97.23925`; `SKILL.md` trimmed line count 49 |
 | `V16` package dry-run | `npm pack --dry-run --json` | `0` | `version: "0.9.1"`, `filename: "agent-lark-ui-0.9.1.tgz"`, `entryCount: 114`, `specsEntries: []`, `.env.example` included, `package.json` included |
 | `V16` version | `node -p "require('./package.json').version"` | `0` | `0.9.1` |
 | `V16` scope diff | `git diff --name-only origin/main` plus new untracked files | `0` | all changed/added paths enumerated in §5.2 except the flagged `skills/agent-lark-ui/references/blocks-schema.json` derived snapshot; no `package.json`, `package-lock.json`, or `04-contract.md` change |

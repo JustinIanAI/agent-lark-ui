@@ -979,3 +979,48 @@ test('pathological over-budget folded cards degrade with warning instead of thro
   assert.equal(warning.limit, CARD_PAYLOAD_BYTE_LIMIT);
   assert.equal(warning.bytes > CARD_PAYLOAD_BYTE_LIMIT, true);
 });
+
+test('P1-1 regression: long appendix plus long code block yields no literal placeholder and keeps code visible', () => {
+  const body = '附录正文' + '长'.repeat(800);
+  const codeBlock = '```js\n' + 'console.log("keep-me");\n'.repeat(120) + '```';
+  const source = `intro\n\n# Appendix\n\n${body}\n\n${codeBlock}\n\n## Next\n\nkeep`;
+  const payloads = buildReplyPayloads({
+    text: source,
+    format: 'card',
+    title: 'Nested fold',
+  });
+  const serialized = payloads.map((payload) => payload.content).join('\n');
+  assert.equal(serialized.includes('<!-- folded:'), false);
+  assert.equal(serialized.includes('[REDACTED]'), false);
+  const panels = [];
+  const markdownTexts = [];
+  const visit = (node) => {
+    if (Array.isArray(node)) {
+      for (const entry of node) visit(entry);
+      return;
+    }
+    if (!node || typeof node !== 'object') return;
+    if (node.tag === 'collapsible_panel') panels.push(node);
+    if (node.tag === 'markdown' && typeof node.content === 'string') {
+      markdownTexts.push(node.content);
+    }
+    for (const value of Object.values(node)) visit(value);
+  };
+  for (const payload of payloads) visit(JSON.parse(payload.content));
+  assert.ok(panels.length >= 1, 'expected at least one folded panel');
+  assert.equal(
+    panels.some((panel) =>
+      panel.elements?.some(
+        (element) =>
+          element.tag === 'markdown' && element.content === codeBlock,
+      ),
+    ),
+    true,
+    'code block must be present intact inside a collapsible_panel',
+  );
+  assert.equal(
+    markdownTexts.some((content) => content.includes(body)),
+    true,
+    'appendix body must remain visible',
+  );
+});

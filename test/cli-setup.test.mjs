@@ -44,7 +44,7 @@ function makePkgRoot(dir, { skill = false } = {}) {
   fs.mkdirSync(path.join(pkgRoot, 'bin'), { recursive: true });
   fs.writeFileSync(
     path.join(pkgRoot, 'package.json'),
-    JSON.stringify({ name: 'agent-lark-ui', version: '0.9.2' }),
+    JSON.stringify({ name: 'agent-lark-ui', version: '1.0.0' }),
     'utf8',
   );
   if (skill) {

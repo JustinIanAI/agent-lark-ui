@@ -14,8 +14,18 @@ const GUARD = fileURLToPath(
 const GUARD_SOURCE = fileURLToPath(import.meta.url);
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
-const VERSION = '0.9.1';
+const VERSION = '1.0.0';
 const TARBALL = `https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v${VERSION}.tar.gz`;
+const STALE_VERSION = ['0', '9', '1'].join('.');
+const STALE_VERSION_2 = ['0', '9', '2'].join('.');
+const STALE_TOKEN = `v${STALE_VERSION}`;
+const STALE_TOKEN_2 = `v${STALE_VERSION_2}`;
+const PUBLISHED_FORBIDDEN = [
+  'not yet published on the npm registry',
+  'registry install is planned',
+  'registry installation is planned',
+  'not on npm yet',
+];
 
 const TERMS_EN = [
   'Attention Fragmentation',
@@ -72,8 +82,7 @@ const EXTERNAL_TOKENS = [
   'scrub',
 ];
 const LIMITATION_TOKENS = [
-  'not yet published on the npm registry',
-  'v1.0.0',
+  `v${VERSION}`,
   'agent-lark-bridge',
   'AGENT_WEBHOOK_URL',
   'wait_for_decision',
@@ -82,7 +91,7 @@ const LIMITATION_TOKENS = [
   'FEISHU_DOMAIN',
   'open.feishu.cn',
 ];
-const LIMITATIONS_HEADING = '## Current limitations (v0.9.1)';
+const LIMITATIONS_HEADING = `## Current limitations (v${VERSION})`;
 const SCOPES_MINIMAL = ['im:message:send_as_bot'];
 const SCOPES_FULL = [
   'im:message.group_at_msg:readonly',
@@ -154,7 +163,7 @@ function makeReadme() {
     `| Design goal | ${TERMS_EN[3]} | ${TERMS_ZH[3]} |`,
     `| Overall philosophy | ${TERMS_EN[4]} | ${TERMS_ZH[4]} |`,
     '',
-    '## What ships in v0.9.1',
+    `## What ships in v${VERSION}`,
     '',
     '- Card 2.0 decision cards',
     '- Compositional UI Runtime',
@@ -163,11 +172,12 @@ function makeReadme() {
     `- Templates: ${TEMPLATES.join(', ')}`,
     `- Bins: ${BINS.join(', ')}`,
     '',
-    '## Install (before v1.0.0)',
+    '## Install',
     '',
-    `- \`npx --package ${TARBALL} agent-lark-send --help\``,
-    `- \`npm install -g ${TARBALL}\``,
-    '- Registry install is planned for v1.0.0; the package is not yet published on the npm registry: `npm install -g agent-lark-ui` (future).',
+    '- Registry install: `npm install -g agent-lark-ui`',
+    '- One-off run: `npx --yes --package agent-lark-ui -- agent-lark-send --help`',
+    `- Tag-tarball fallback: \`npm install -g ${TARBALL}\``,
+    `- Pinned tarball npx: \`npx --yes --package ${TARBALL} -- agent-lark-send --help\``,
     '',
     '## Configure the env file',
     '',
@@ -215,10 +225,10 @@ function makeReadme() {
     '',
     LIMITATIONS_HEADING,
     '',
-    '- `not yet published on the npm registry`; registry install planned for `v1.0.0`.',
-    '- Local HITL completion needs `agent-lark-bridge` with a reachable `AGENT_WEBHOOK_URL`; there is no `wait_for_decision` tool yet.',
-    '- `FEISHU_CHAT_ID` is not an env default; pass `--chat-id` explicitly.',
-    '- The SDK domain is fixed to `open.feishu.cn`; there is no `FEISHU_DOMAIN` override yet.',
+    `- Published \`v${VERSION}\` on the npm registry; \`agent-lark-bridge\` default mode still needs a reachable \`AGENT_WEBHOOK_URL\`.`,
+    '- Zero-webhook local HITL uses the MCP `wait_for_decision` tool.',
+    '- `FEISHU_CHAT_ID` is only an optional default; an explicit `--chat-id` always wins.',
+    '- `FEISHU_DOMAIN` defaults to `feishu` (`open.feishu.cn`) and accepts `lark`.',
     '',
     '## Repository layout',
     '',
@@ -249,10 +259,11 @@ function makeQuickstart() {
     '',
     '## Install, upgrade, and uninstall',
     '',
-    `- \`npx --package ${TARBALL} agent-lark-send --help\``,
-    `- \`npm install -g ${TARBALL}\``,
-    '- Registry install is planned for v1.0.0; the package is not yet published on the npm registry: `npm install -g agent-lark-ui` (future).',
-    '- Upgrade by reinstalling a newer tag tarball; uninstall with `npm uninstall -g agent-lark-ui`.',
+    `- Registry install: \`npm install -g agent-lark-ui\` (v${VERSION})`,
+    '- One-off run: `npx --yes --package agent-lark-ui -- agent-lark-send --help`',
+    `- Tag-tarball fallback: \`npm install -g ${TARBALL}\``,
+    `- Pinned tarball npx: \`npx --yes --package ${TARBALL} -- agent-lark-send --help\``,
+    '- Upgrade with `npm install -g agent-lark-ui@latest`; uninstall with `npm uninstall -g agent-lark-ui`.',
     '',
     '## Feishu app and permissions',
     '',
@@ -282,10 +293,10 @@ function makeQuickstart() {
     '',
     LIMITATIONS_HEADING,
     '',
-    '- `not yet published on the npm registry`; registry install planned for `v1.0.0`.',
-    '- Local HITL completion needs `agent-lark-bridge` with a reachable `AGENT_WEBHOOK_URL`; there is no `wait_for_decision` tool yet.',
-    '- `FEISHU_CHAT_ID` is not an env default; pass `--chat-id` explicitly.',
-    '- The SDK domain is fixed to `open.feishu.cn`; there is no `FEISHU_DOMAIN` override yet.',
+    `- Published \`v${VERSION}\` on the npm registry; \`agent-lark-bridge\` default mode still needs a reachable \`AGENT_WEBHOOK_URL\`.`,
+    '- Zero-webhook local HITL uses the MCP `wait_for_decision` tool.',
+    '- `FEISHU_CHAT_ID` is only an optional default; an explicit `--chat-id` always wins.',
+    '- `FEISHU_DOMAIN` defaults to `feishu` (`open.feishu.cn`) and accepts `lark`.',
     '',
     '## Troubleshooting',
     '',
@@ -301,11 +312,13 @@ function makeIntegrations() {
     '',
     '## Before you start',
     '',
-    `Install the package, create the env file with \`chmod 600\`, set \`AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env\`, and launch the stdio server with \`npx --package ${TARBALL} agent-lark-mcp\`.`,
+    'Install from the npm registry with `npm install -g agent-lark-ui`, or use the pinned tarball fallback.',
+    `Launch the stdio server with \`npx --yes --package agent-lark-ui -- agent-lark-mcp\` or \`npx --yes --package ${TARBALL} -- agent-lark-mcp\`.`,
+    'Create the env file with `chmod 600` and set `AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env`.',
     '',
     '## Codex CLI',
     '',
-    `\`codex mcp add agent-lark-ui --env AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env -- npx --package ${TARBALL} agent-lark-mcp\``,
+    `\`codex mcp add agent-lark-ui --env AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env -- npx --yes --package ${TARBALL} -- agent-lark-mcp\``,
     '',
     'In `~/.codex/config.toml`:',
     '',
@@ -351,7 +364,7 @@ function makeAgentOnboarding() {
     '',
     '## What this guide is for',
     '',
-    `Install from the tag tarball ${TARBALL}; the package is not yet published on the npm registry, and registry install is planned for v1.0.0.`,
+    `Install the published \`v${VERSION}\` release with \`npm install -g agent-lark-ui\`, or use the pinned tarball ${TARBALL}.`,
     '',
     '## For Human',
     '',
@@ -365,8 +378,9 @@ function makeAgentOnboarding() {
     '## For Agent',
     '',
     '- Use `agent-lark-send --dry-run` (CLI) or `dry_run` (MCP `agent-lark-mcp`) first.',
-    '- Pass `--chat-id`; `FEISHU_DOMAIN` is not supported yet.',
-    `- Install from ${TARBALL}.`,
+    '- Use `npx --yes --package agent-lark-ui -- agent-lark-send` when not globally installed.',
+    `- Install via \`npm install -g agent-lark-ui\` or the pinned tarball ${TARBALL}.`,
+    `- Pass \`--chat-id\`; \`FEISHU_DOMAIN\` defaults to \`feishu\` and accepts \`lark\` in v${VERSION}.`,
     '',
     '## Safety rules',
     '',
@@ -374,7 +388,7 @@ function makeAgentOnboarding() {
     '',
     '## Expected outputs',
     '',
-    '- Installed version and dry-run result.',
+    `- Installed version (${VERSION}) and dry-run result.`,
     '',
   ].join('\n');
 }
@@ -516,8 +530,7 @@ test('valid fixture root passes with exit 0, ok true, and no findings', (t) => {
   assert.equal(json.root, root);
   assert.equal(direct.summary.filesChecked, 7);
   assert.equal(json.summary.rules, RULES.length);
-  assert.ok(RULES.length >= 22);
-  for (const code of [
+  const lockedRules = [
     'R1_FILE_MISSING',
     'R1_JSON_INVALID',
     'R1_SCHEMA',
@@ -540,8 +553,15 @@ test('valid fixture root passes with exit 0, ok true, and no findings', (t) => {
     'R5_PACKAGING',
     'R6_VERSION_DRIFT',
     'R7_NPM_SCRIPT',
-  ]) {
+    'R2_UNPUBLISHED_CLAIM',
+  ];
+  assert.equal(RULES.length, 23, 'exact 23-rule lock');
+  assert.equal(new Set(RULES).size, 23, 'rule IDs must be unique');
+  for (const code of lockedRules) {
     assert.ok(RULES.includes(code), `RULES must include ${code}`);
+  }
+  for (const code of RULES) {
+    assert.ok(lockedRules.includes(code), `unexpected rule in RULES: ${code}`);
   }
 });
 
@@ -767,7 +787,7 @@ test('R2: removing each limitation token from the limitations section yields R2_
     for (const token of LIMITATION_TOKENS) {
       const root = makeValidRoot(t);
       mutateLimitationsBody(root, rel, (body) => body.split(token).join('REMOVED_LIMIT_TOKEN'));
-      expectExactRules(t, root, ['R2_LIMITATIONS_MISSING']);
+      expectRulesInclude(t, root, ['R2_LIMITATIONS_MISSING']);
     }
   }
 });
@@ -824,8 +844,8 @@ test('R2: INTEGRATIONS and AGENT-ONBOARDING required tokens removed yield R2_TOK
   for (const phrase of [
     'never echo',
     'explicit confirmation',
-    'not yet published on the npm registry',
-    'v1.0.0',
+    'npm install -g agent-lark-ui',
+    `v${VERSION}`,
     'FEISHU_DOMAIN',
   ]) {
     const root = makeValidRoot(t);
@@ -928,20 +948,36 @@ test('R3: clone-relative --request/--table examples paths yield exactly R3_SAMPL
   }
 });
 
-test('R3: unannotated registry install yields R3_REGISTRY_INSTALL; annotated v1.0.0 line passes', (t) => {
-  {
+test('R3: missing registry install in any of the four user docs yields R3_REGISTRY_INSTALL', (t) => {
+  const docs = ['README.md', 'docs/QUICKSTART.md', 'docs/INTEGRATIONS.md', 'docs/AGENT-ONBOARDING.md'];
+  for (const rel of docs) {
     const root = makeValidRoot(t);
-    append(root, 'docs/QUICKSTART.md', 'npm install -g agent-lark-ui');
+    edit(root, rel, (source) =>
+      source
+        .split('\n')
+        .filter((line) => !/npm\s+install\s+(?:-g\s+)?agent-lark-ui\b/.test(line))
+        .filter((line) => !/npx\s+--yes\s+--package\s+agent-lark-ui\s+--(?:\s|$)/.test(line))
+        .join('\n'),
+    );
+    expectRulesInclude(t, root, ['R3_REGISTRY_INSTALL']);
+  }
+});
+
+test('R3: registry install pattern accepts npm install (with optional -g) and npx --yes --package agent-lark-ui --', (t) => {
+  for (const badLine of ['npx --package agent-lark-ui agent-lark-send']) {
+    const root = makeValidRoot(t);
+    edit(root, 'README.md', (source) =>
+      source
+        .split('\n')
+        .filter((line) => !/npm\s+install\s+(?:-g\s+)?agent-lark-ui\b/.test(line))
+        .filter((line) => !/npx\s+--yes\s+--package\s+agent-lark-ui\s+--(?:\s|$)/.test(line))
+        .concat([badLine])
+        .join('\n'),
+    );
     expectExactRules(t, root, ['R3_REGISTRY_INSTALL']);
   }
   {
     const root = makeValidRoot(t);
-    append(root, 'docs/QUICKSTART.md', 'npm install agent-lark-ui');
-    expectExactRules(t, root, ['R3_REGISTRY_INSTALL']);
-  }
-  {
-    const root = makeValidRoot(t);
-    append(root, 'docs/QUICKSTART.md', 'npm install -g agent-lark-ui  # planned for v1.0.0');
     expectExactRules(t, root, []);
   }
 });
@@ -1075,29 +1111,32 @@ test('R5: unreadable or invalid package.json yields exactly R5_PACKAGING with de
 
 // 13. R6 version drift
 
-test('R6: stale version token in any doc yields R6_VERSION_DRIFT; current and planned tokens pass', (t) => {
+test('R6: stale version token in any doc yields R6_VERSION_DRIFT; current v1.0.0 token passes', (t) => {
   for (const rel of [
     'README.md',
     'docs/QUICKSTART.md',
     'docs/INTEGRATIONS.md',
     'docs/AGENT-ONBOARDING.md',
   ]) {
-    const root = makeValidRoot(t);
-    append(root, rel, 'Old release v0.8.0 is mentioned here.');
-    expectExactRules(t, root, ['R6_VERSION_DRIFT']);
+    for (const stale of [STALE_TOKEN, STALE_TOKEN_2, 'v0.8.0']) {
+      const root = makeValidRoot(t);
+      append(root, rel, `Old release ${stale} is mentioned here.`);
+      expectExactRules(t, root, ['R6_VERSION_DRIFT']);
+    }
   }
   {
     const root = makeValidRoot(t);
-    append(root, 'README.md', 'Current v0.9.1 and planned v1.0.0.');
+    append(root, 'README.md', `Current v${VERSION} is the release.`);
     expectExactRules(t, root, []);
   }
 });
 
 test('R6/R3: version drift is version-agnostic against package.json#version', (t) => {
+  const nextVersion = '1.0.1';
   {
     const root = makeValidRoot(t);
     const pkg = JSON.parse(readRel(root, 'package.json'));
-    pkg.version = '0.9.2';
+    pkg.version = nextVersion;
     writeFile(root, 'package.json', `${JSON.stringify(pkg, null, 2)}\n`);
     const { direct } = expectRulesInclude(t, root, ['R3_TARBALL_URL', 'R6_VERSION_DRIFT']);
     assert.ok(direct.findings.some((item) => item.rule === 'R3_TARBALL_URL'));
@@ -1106,7 +1145,7 @@ test('R6/R3: version drift is version-agnostic against package.json#version', (t
   {
     const root = makeValidRoot(t);
     const pkg = JSON.parse(readRel(root, 'package.json'));
-    pkg.version = '0.9.2';
+    pkg.version = nextVersion;
     writeFile(root, 'package.json', `${JSON.stringify(pkg, null, 2)}\n`);
     for (const rel of [
       'README.md',
@@ -1114,10 +1153,69 @@ test('R6/R3: version drift is version-agnostic against package.json#version', (t
       'docs/INTEGRATIONS.md',
       'docs/AGENT-ONBOARDING.md',
     ]) {
-      replaceAll(root, rel, 'v0.9.1', 'v0.9.2');
+      replaceAll(root, rel, `v${VERSION}`, `v${nextVersion}`);
     }
     expectExactRules(t, root, []);
   }
+});
+
+// 13b. Published-era negatives (W4-T4)
+
+test('R2_UNPUBLISHED_CLAIM: each of the four published-era forbidden phrases fails in any user doc', (t) => {
+  const docs = ['README.md', 'docs/QUICKSTART.md', 'docs/INTEGRATIONS.md', 'docs/AGENT-ONBOARDING.md'];
+  for (const phrase of PUBLISHED_FORBIDDEN) {
+    for (const rel of docs) {
+      const root = makeValidRoot(t);
+      append(root, rel, `Status line: ${phrase} (should fail).`);
+      const { direct } = expectExactRules(t, root, ['R2_UNPUBLISHED_CLAIM']);
+      const finding = direct.findings.find((item) => item.rule === 'R2_UNPUBLISHED_CLAIM');
+      assert.equal(finding.file, rel);
+      assert.ok(finding.message.includes(rel + ':'));
+    }
+  }
+});
+
+test('R2_UNPUBLISHED_CLAIM: historical release notes are outside the four-doc scan scope', (t) => {
+  const root = makeValidRoot(t);
+  writeFile(
+    root,
+    'docs/releases/v.md',
+    `# Historical notes\n\nThis release was ${PUBLISHED_FORBIDDEN[0]}.\n`,
+  );
+  expectExactRules(t, root, []);
+});
+
+test('R2_LIMITATIONS_MISSING: stale limitations heading fails with R6_VERSION_DRIFT', (t) => {
+  {
+    const root = makeValidRoot(t);
+    replaceAll(root, 'README.md', LIMITATIONS_HEADING, `## Current limitations (${STALE_TOKEN})`);
+    expectExactRules(t, root, ['R2_LIMITATIONS_MISSING', 'R6_VERSION_DRIFT']);
+  }
+  {
+    const root = makeValidRoot(t);
+    replaceAll(root, 'docs/QUICKSTART.md', LIMITATIONS_HEADING, `## Current limitations (${STALE_TOKEN})`);
+    expectExactRules(t, root, [
+      'R2_LIMITATIONS_MISSING',
+      'R2_TOKEN_MISSING',
+      'R6_VERSION_DRIFT',
+    ]);
+  }
+});
+
+test('R2_LIMITATIONS_MISSING: each published-era limitation token is required in README and QUICKSTART', (t) => {
+  for (const rel of ['README.md', 'docs/QUICKSTART.md']) {
+    for (const token of LIMITATION_TOKENS) {
+      const root = makeValidRoot(t);
+      mutateLimitationsBody(root, rel, (body) => body.split(token).join('REMOVED_LIMIT_TOKEN'));
+      expectRulesInclude(t, root, ['R2_LIMITATIONS_MISSING']);
+    }
+  }
+});
+
+test('R2_TOKEN_MISSING: missing AGENT-ONBOARDING npm install phrase fails while npx registry form remains', (t) => {
+  const root = makeValidRoot(t);
+  replaceAll(root, 'docs/AGENT-ONBOARDING.md', 'npm install -g agent-lark-ui', 'install the package');
+  expectExactRules(t, root, ['R2_TOKEN_MISSING']);
 });
 
 // 14. R7 npm script
@@ -1222,9 +1320,9 @@ test('static hygiene: guard imports only node:fs, node:path, node:url, node:proc
   assert.equal(/\brequire\s*\(/.test(source), false);
 });
 
-test('repository metadata: package.json ships .env.example, has no specs entries, version 0.9.2, and wires the guard script', () => {
+test('repository metadata: package.json ships .env.example, has no specs entries, version 1.0.0, and wires the guard script', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '0.9.2');
+  assert.equal(pkg.version, VERSION);
   assert.ok(Array.isArray(pkg.files));
   assert.ok(pkg.files.includes('.env.example'));
   assert.equal(

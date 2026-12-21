@@ -1,0 +1,598 @@
+#!/usr/bin/env node
+/**
+ * Tarball hygiene guard for agent-lark-ui (C1).
+ * Zero-dependency; imports only Node builtins.
+ */
+
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT_PATH = fileURLToPath(import.meta.url);
+const DEFAULT_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
+
+export const RULES = Object.freeze([
+  'MF_PACKAGE_INVALID',
+  'MF_FIELD_INVALID',
+  'MF_BIN_INVALID',
+  'MF_FILES_INVALID',
+  'MF_EXPORTS_INVALID',
+  'MF_DEPENDENCIES_INVALID',
+  'MF_SCRIPTS_INVALID',
+  'PACK_COMMAND_FAILED',
+  'PACK_MANIFEST_INVALID',
+  'PACK_NAME_MISMATCH',
+  'PACK_VERSION_MISMATCH',
+  'PACK_FILENAME_MISMATCH',
+  'PACK_FORBIDDEN_ENTRY',
+  'PACK_REQUIRED_MISSING',
+  'PACK_EVIDENCE_INCLUDED',
+  'PACK_ENTRY_COUNT_MISMATCH',
+  'PACK_ASSET_MISSING',
+  'TARBALL_SIZE_EXCEEDED',
+  'CONTENT_SECRET_FOUND',
+  'CONTENT_ENV_EXAMPLE_INVALID',
+  'CONTENT_PACKAGE_INVALID',
+]);
+
+const EXPECTED_BINS = [
+  'agent-lark-bridge',
+  'agent-lark-image',
+  'agent-lark-mcp',
+  'agent-lark-reply',
+  'agent-lark-send',
+  'agent-lark-table',
+  'agent-lark-ui',
+];
+const EXPECTED_FILES = [
+  'src',
+  'bin',
+  'docs',
+  'examples',
+  'skills',
+  'CHANGELOG.md',
+  'README.md',
+  'LICENSE',
+  '.env.example',
+  '!docs/releases/v1.0.0.md',
+];
+const EXPECTED_EXPORTS = {
+  '.': './src/index.mjs',
+  './adapters/orca-inbound': './src/adapters/orca-inbound.mjs',
+};
+const EXPECTED_SCRIPTS = {
+  test: 'node --test test/*.test.mjs',
+  'check:leaks': 'node scripts/check-leaks.mjs',
+  'check:docs-onboarding': 'node scripts/user-docs-onboarding-guard.mjs',
+  send: 'node bin/agent-lark-send.mjs',
+  reply: 'node bin/agent-lark-reply.mjs',
+  table: 'node bin/agent-lark-table.mjs',
+  start: 'node bin/agent-lark-bridge.mjs',
+  'check:version': 'node scripts/version-consistency-guard.mjs',
+  'check:tarball': 'node scripts/tarball-hygiene-guard.mjs',
+  'check:links': 'node scripts/docs-link-guard.mjs',
+  'gate:release': 'node scripts/release-gate/run-gate.mjs',
+};
+const EXPECTED_DEPENDENCIES = { '@larksuiteoapi/node-sdk': '^1.46.0' };
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const MAX_PACKED_BYTES = 786432;
+const MAX_UNPACKED_BYTES = 3145728;
+const HISTORICAL_RELEASE_NOTES = [
+  'docs/releases/v0.6.0.md',
+  'docs/releases/v0.6.1.md',
+  'docs/releases/v0.7.0.md',
+  'docs/releases/v0.7.1.md',
+  'docs/releases/v0.8.0.md',
+  'docs/releases/v0.9.0.md',
+  'docs/releases/v0.9.1.md',
+  'docs/releases/v0.9.2.md',
+];
+const REQUIRED_SKILL_REFS = [
+  'blocks-schema.json',
+  'contract-change.json',
+  'execution-blocked.json',
+  'info-request.json',
+  'pr-review.json',
+  'release-approval.json',
+  'resource-coordination.json',
+  'risk-authorization.json',
+  'tech-decision.json',
+];
+const FIXED_REQUIRED_ENTRIES = [
+  'package.json',
+  'README.md',
+  'CHANGELOG.md',
+  'LICENSE',
+  '.env.example',
+  'bin/agent-lark-bridge.mjs',
+  'bin/agent-lark-image.mjs',
+  'bin/agent-lark-mcp.mjs',
+  'bin/agent-lark-reply.mjs',
+  'bin/agent-lark-send.mjs',
+  'bin/agent-lark-table.mjs',
+  'bin/agent-lark-ui.mjs',
+  'src/index.mjs',
+  'skills/agent-lark-ui/SKILL.md',
+  ...REQUIRED_SKILL_REFS.map((name) => `skills/agent-lark-ui/references/${name}`),
+  'docs/QUICKSTART.md',
+  'docs/INTEGRATIONS.md',
+  'docs/AGENT-ONBOARDING.md',
+  'docs/protocol.md',
+  'docs/card-previews.md',
+  'docs/permissions/feishu-minimal-send.json',
+  'docs/permissions/feishu-full-bridge.json',
+  ...HISTORICAL_RELEASE_NOTES,
+];
+const ALLOWED_EXACT = new Set(['package.json', 'README.md', 'CHANGELOG.md', 'LICENSE', '.env.example']);
+const ALLOWED_PREFIXES = ['bin/', 'src/', 'docs/', 'examples/', 'skills/'];
+const ALLOWED_TOGETHER = new Set([
+  'package.json',
+  'README.md',
+  'CHANGELOG.md',
+  'LICENSE',
+  '.env.example',
+]);
+const ENV_PLACEHOLDER_KEYS = [
+  'LARK_APP_ID',
+  'LARK_APP_SECRET',
+  'FEISHU_APP_ID',
+  'FEISHU_APP_SECRET',
+  'AGENT_WEBHOOK_URL',
+  'FEISHU_CHAT_ID',
+  'LARK_CHAT_ID',
+];
+const PLACEHOLDER_RE = /^(?:|x+|your_[A-Za-z0-9_]*|.*example.*)$/i;
+
+// Fragment-composed patterns so this guard passes scripts/check-leaks.mjs.
+const SECRET_PATTERNS = [
+  { name: 'cli_app_id', re: new RegExp('\\bcli_' + '[a-f0-9]{16}\\b') },
+  { name: 'real_chat_id', re: new RegExp('\\boc_' + '[0-9a-f]{20,}\\b') },
+  { name: 'real_user_id', re: new RegExp('\\bou_' + '[0-9a-f]{20,}\\b') },
+  { name: 'bearer_token', re: /\bBearer\s+[A-Za-z0-9._~+\/-]{20,}/i },
+  { name: 'host_home_prefix', re: new RegExp('/Us' + 'ers/') },
+];
+const SECRET_ASSIGN_RE = /\b(?:LARK_APP_SECRET|FEISHU_APP_SECRET)\s*=\s*["']?([A-Za-z0-9._-]{16,})["']?/;
+const ENV_ID_RE = new RegExp('(?:oc_' + '[0-9a-f]{16,})|(?:ou_' + '[0-9a-f]{16,})|(?:cli_' + '[0-9a-f]{12,})');
+const TEXT_EXTENSIONS = new Set(['.md', '.json', '.mjs', '.example']);
+
+function normalizePackPath(value) {
+  return String(value).replace(/^\.\//, '');
+}
+
+function isAllowedPackPath(p) {
+  if (ALLOWED_EXACT.has(p)) return true;
+  return ALLOWED_PREFIXES.some((prefix) => p.startsWith(prefix));
+}
+
+function isForbiddenPackPath(p) {
+  if (p === 'package-lock.json') return true;
+  if (/^(?:test|specs|scripts|\.github|\.git|\.runtime|\.loopx|node_modules)\//.test(p)) return true;
+  if (/^\.env(?:\.|$)/.test(p) && p !== '.env.example') return true;
+  if (/\.log$/.test(p) || /\.tgz$/.test(p)) return true;
+  return false;
+}
+
+function listFilesRecursive(dir, prefix = '') {
+  if (!fs.existsSync(dir)) return [];
+  const out = [];
+  for (const name of fs.readdirSync(dir).sort()) {
+    const full = path.join(dir, name);
+    const rel = prefix ? `${prefix}/${name}` : name;
+    const st = fs.lstatSync(full);
+    if (st.isDirectory()) out.push(...listFilesRecursive(full, rel));
+    else out.push(rel);
+  }
+  return out;
+}
+
+function pushFinding(findings, code, filePath, message) {
+  findings.push({ code, path: filePath, message });
+}
+
+function checkPackage(root, findings) {
+  const pkgPath = path.join(root, 'package.json');
+  let pkg;
+  try {
+    pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  } catch {
+    pushFinding(findings, 'MF_PACKAGE_INVALID', 'package.json', 'package.json is missing or invalid JSON');
+    return null;
+  }
+  if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) {
+    pushFinding(findings, 'MF_PACKAGE_INVALID', 'package.json', 'package.json must be an object');
+    return null;
+  }
+  const field = (ok, name, message) => {
+    if (!ok) pushFinding(findings, 'MF_FIELD_INVALID', name, message);
+  };
+  field(pkg.name === 'agent-lark-ui', 'name', 'name must be agent-lark-ui');
+  field(typeof pkg.version === 'string' && SEMVER_RE.test(pkg.version), 'version', 'version must be strict semver');
+  field(typeof pkg.description === 'string' && pkg.description.trim().length > 0, 'description', 'description must be non-empty');
+  field(pkg.type === 'module', 'type', 'type must be module');
+  field(pkg.license === 'MIT', 'license', 'license must be MIT');
+  field(typeof pkg.author === 'string' && pkg.author.trim().length > 1, 'author', 'author must be non-empty');
+  const repoUrl = pkg.repository?.url;
+  field(
+    typeof repoUrl === 'string' && /^https:\/\/github\.com\/[^/]+\/[^/]+(?:\.git)?$/.test(repoUrl),
+    'repository.url',
+    'repository.url must be an https GitHub URL',
+  );
+  field(pkg.homepage === 'https://github.com/JustinIanAI/agent-lark-ui#readme', 'homepage', 'homepage mismatch');
+  field(pkg.bugs?.url === 'https://github.com/JustinIanAI/agent-lark-ui/issues', 'bugs.url', 'bugs.url mismatch');
+  field(
+    Array.isArray(pkg.keywords) &&
+      pkg.keywords.length >= 10 &&
+      pkg.keywords.every((entry) => typeof entry === 'string' && entry.trim() !== '') &&
+      new Set(pkg.keywords).size === pkg.keywords.length,
+    'keywords',
+    'keywords must contain at least 10 unique non-empty strings',
+  );
+  field(pkg.engines?.node === '>=22.0.0', 'engines.node', 'engines.node must be >=22.0.0');
+  field(!pkg.private || pkg.private === false, 'private', 'private must be absent or false');
+  field(!Object.prototype.hasOwnProperty.call(pkg, 'publishConfig'), 'publishConfig', 'publishConfig must be absent');
+
+  const bins = pkg.bin && typeof pkg.bin === 'object' ? Object.keys(pkg.bin).sort() : [];
+  if (JSON.stringify(bins) !== JSON.stringify(EXPECTED_BINS)) {
+    pushFinding(findings, 'MF_BIN_INVALID', 'bin', `bin keys must equal the 7 baseline bins: ${EXPECTED_BINS.join(', ')}`);
+  } else {
+    for (const name of EXPECTED_BINS) {
+      const rel = normalizePackPath(pkg.bin[name]);
+      const full = path.resolve(root, rel);
+      if (!fs.existsSync(full)) {
+        pushFinding(findings, 'MF_BIN_INVALID', rel, `bin target missing: ${name}`);
+        continue;
+      }
+      const st = fs.lstatSync(full);
+      if ((st.mode & 0o111) === 0) {
+        pushFinding(findings, 'MF_BIN_INVALID', rel, `bin target is not executable: ${name}`);
+      }
+      const firstLine = fs.readFileSync(full, 'utf8').split('\n')[0];
+      if (firstLine !== '#!/usr/bin/env -S node --') {
+        pushFinding(findings, 'MF_BIN_INVALID', rel, `bin shebang mismatch: ${name}`);
+      }
+    }
+  }
+
+  if (JSON.stringify(pkg.files) !== JSON.stringify(EXPECTED_FILES)) {
+    pushFinding(findings, 'MF_FILES_INVALID', 'files', 'files must equal the exact 10-entry array including !docs/releases/v1.0.0.md');
+  }
+  if (JSON.stringify(pkg.exports) !== JSON.stringify(EXPECTED_EXPORTS)) {
+    pushFinding(findings, 'MF_EXPORTS_INVALID', 'exports', 'exports must equal the 2 baseline entries');
+  } else {
+    for (const rel of Object.values(EXPECTED_EXPORTS)) {
+      if (!fs.existsSync(path.resolve(root, rel))) {
+        pushFinding(findings, 'MF_EXPORTS_INVALID', normalizePackPath(rel), 'exports target missing');
+      }
+    }
+  }
+  if (JSON.stringify(pkg.dependencies) !== JSON.stringify(EXPECTED_DEPENDENCIES)) {
+    pushFinding(findings, 'MF_DEPENDENCIES_INVALID', 'dependencies', 'dependencies must equal the frozen runtime dependency set');
+  }
+  for (const key of ['devDependencies', 'optionalDependencies', 'peerDependencies', 'bundledDependencies', 'bundleDependencies']) {
+    const value = pkg[key];
+    if (value !== undefined && !(Array.isArray(value) && value.length === 0) && !(value && typeof value === 'object' && Object.keys(value).length === 0)) {
+      pushFinding(findings, 'MF_DEPENDENCIES_INVALID', key, `${key} must be absent or empty`);
+    }
+  }
+  const scripts = pkg.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts) ? pkg.scripts : null;
+  if (!scripts || JSON.stringify(scripts) !== JSON.stringify(EXPECTED_SCRIPTS)) {
+    pushFinding(findings, 'MF_SCRIPTS_INVALID', 'scripts', 'scripts must equal the exact 11-script set');
+  }
+  return pkg;
+}
+
+function requiredEntriesFor(root) {
+  const required = new Set(FIXED_REQUIRED_ENTRIES);
+  for (const rel of listFilesRecursive(path.join(root, 'examples'), 'examples')) required.add(rel);
+  if (fs.existsSync(path.join(root, 'docs', 'release-process.md'))) {
+    required.add('docs/release-process.md');
+  }
+  return [...required].sort();
+}
+
+function checkPackManifest(root, pkg, packJson, findings) {
+  let entry = packJson;
+  if (Array.isArray(packJson)) {
+    if (packJson.length !== 1) {
+      pushFinding(findings, 'PACK_MANIFEST_INVALID', 'pack', 'npm pack JSON must contain exactly one manifest');
+      return;
+    }
+    entry = packJson[0];
+  }
+  if (!entry || typeof entry !== 'object' || !Array.isArray(entry.files)) {
+    pushFinding(findings, 'PACK_MANIFEST_INVALID', 'pack', 'pack manifest is missing files[]');
+    return;
+  }
+  const version = pkg?.version ?? '0.0.0';
+  if (entry.name !== 'agent-lark-ui') {
+    pushFinding(findings, 'PACK_NAME_MISMATCH', 'pack', 'packed name must be agent-lark-ui');
+  }
+  if (entry.version !== pkg?.version) {
+    pushFinding(findings, 'PACK_VERSION_MISMATCH', 'pack', `packed version must equal package.json version ${version}`);
+  }
+  if (entry.filename !== `agent-lark-ui-${version}.tgz`) {
+    pushFinding(findings, 'PACK_FILENAME_MISMATCH', 'pack', `filename must be agent-lark-ui-${version}.tgz`);
+  }
+  const paths = entry.files.map((file) => normalizePackPath(file.path));
+  const uniquePaths = [...new Set(paths)].sort();
+  if (uniquePaths.length !== paths.length) {
+    pushFinding(findings, 'PACK_MANIFEST_INVALID', 'pack', 'pack manifest contains duplicate paths');
+  }
+  if (entry.entryCount !== entry.files.length || entry.files.length === 0) {
+    pushFinding(
+      findings,
+      'PACK_ENTRY_COUNT_MISMATCH',
+      'pack',
+      `entryCount (${entry.entryCount}) must equal files.length (${entry.files.length}) and be non-zero`,
+    );
+  }
+  const pathSet = new Set(paths);
+  for (const p of uniquePaths) {
+    if (p === 'docs/releases/v1.0.0.md') {
+      pushFinding(findings, 'PACK_EVIDENCE_INCLUDED', p, 'docs/releases/v1.0.0.md must be excluded from the npm tarball');
+      continue;
+    }
+    if (isForbiddenPackPath(p) || !isAllowedPackPath(p)) {
+      pushFinding(findings, 'PACK_FORBIDDEN_ENTRY', p, 'path is not allowed in the npm tarball');
+    }
+  }
+  const required = requiredEntriesFor(root);
+  for (const rel of required) {
+    if (!pathSet.has(rel)) {
+      pushFinding(findings, 'PACK_REQUIRED_MISSING', rel, `required entry missing from pack: ${rel}`);
+    }
+  }
+  if (typeof entry.size === 'number' && entry.size > MAX_PACKED_BYTES) {
+    pushFinding(findings, 'TARBALL_SIZE_EXCEEDED', 'pack', `packed size ${entry.size} exceeds ${MAX_PACKED_BYTES}`);
+  }
+  if (typeof entry.unpackedSize === 'number' && entry.unpackedSize > MAX_UNPACKED_BYTES) {
+    pushFinding(findings, 'TARBALL_SIZE_EXCEEDED', 'pack', `unpacked size ${entry.unpackedSize} exceeds ${MAX_UNPACKED_BYTES}`);
+  }
+  if (pkg?.bin) {
+    for (const rel of Object.values(pkg.bin)) {
+      const normalized = normalizePackPath(rel);
+      if (!pathSet.has(normalized)) {
+        pushFinding(findings, 'PACK_ASSET_MISSING', normalized, 'bin target is missing from the pack');
+      }
+    }
+  }
+  for (const rel of Object.values(EXPECTED_EXPORTS)) {
+    const normalized = normalizePackPath(rel);
+    if (!pathSet.has(normalized)) {
+      pushFinding(findings, 'PACK_ASSET_MISSING', normalized, 'exports target is missing from the pack');
+    }
+  }
+  for (const prefixEntry of EXPECTED_FILES) {
+    if (prefixEntry.startsWith('!')) continue;
+    const matched = paths.some((p) => p === prefixEntry || p.startsWith(`${prefixEntry}/`));
+    if (!matched) {
+      pushFinding(findings, 'PACK_ASSET_MISSING', prefixEntry, `files prefix contributes no packed entry: ${prefixEntry}`);
+    }
+  }
+  const treeRefs = listFilesRecursive(path.join(root, 'skills', 'agent-lark-ui', 'references'), 'skills/agent-lark-ui/references')
+    .map((rel) => rel.slice('skills/agent-lark-ui/references/'.length))
+    .filter((name) => name.endsWith('.json'))
+    .sort();
+  const packedRefs = paths
+    .filter((p) => p.startsWith('skills/agent-lark-ui/references/') && p.endsWith('.json'))
+    .map((p) => p.slice('skills/agent-lark-ui/references/'.length))
+    .sort();
+  if (packedRefs.length !== REQUIRED_SKILL_REFS.length && packedRefs.length !== treeRefs.length) {
+    pushFinding(findings, 'PACK_ASSET_MISSING', 'skills/agent-lark-ui/references', 'skill reference count mismatch');
+  }
+  if (treeRefs.length > 0 && JSON.stringify(packedRefs) !== JSON.stringify(treeRefs)) {
+    pushFinding(findings, 'PACK_ASSET_MISSING', 'skills/agent-lark-ui/references', 'packed skill references do not equal working-tree files');
+  }
+  if (!pathSet.has('skills/agent-lark-ui/SKILL.md')) {
+    pushFinding(findings, 'PACK_REQUIRED_MISSING', 'skills/agent-lark-ui/SKILL.md', 'SKILL.md missing from pack');
+  }
+}
+
+function checkEnvExample(text, findings) {
+  const lines = text.split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+    const match = /^([A-Z0-9_]+)=(.*)$/.exec(trimmed);
+    if (!match) continue;
+    const [, key, value] = match;
+    if (ENV_PLACEHOLDER_KEYS.includes(key) && !PLACEHOLDER_RE.test(value)) {
+      if (key.endsWith('_SECRET') || key === 'AGENT_WEBHOOK_URL' || key === 'FEISHU_CHAT_ID' || key === 'LARK_CHAT_ID') {
+        if (!/^x+$/i.test(value) && !/example/i.test(value) && !/^your_/.test(value)) {
+          pushFinding(findings, 'CONTENT_ENV_EXAMPLE_INVALID', '.env.example', `${key} must be empty or a placeholder`);
+        }
+      }
+    }
+  }
+  if (ENV_ID_RE.test(text)) {
+    pushFinding(findings, 'CONTENT_SECRET_FOUND', '.env.example', '.env.example contains a real-looking credential or chat id');
+  }
+}
+
+function checkPackedContents(root, paths, pkg, findings) {
+  for (const raw of paths) {
+    const p = normalizePackPath(raw);
+    if (p === 'docs/releases/v1.0.0.md') continue;
+    const full = path.resolve(root, p);
+    if (!full.startsWith(path.resolve(root) + path.sep)) continue;
+    const ext = path.extname(p);
+    const isEnvExample = p === '.env.example';
+    if (!isEnvExample && !TEXT_EXTENSIONS.has(ext)) continue;
+    let text;
+    try {
+      text = fs.readFileSync(full, 'utf8');
+    } catch {
+      continue;
+    }
+    if (isEnvExample) {
+      checkEnvExample(text, findings);
+    } else {
+      for (const [index, line] of text.split(/\r?\n/).entries()) {
+        for (const pattern of SECRET_PATTERNS) {
+          if (pattern.re.test(line)) {
+            pushFinding(findings, 'CONTENT_SECRET_FOUND', p, `line ${index + 1} matches ${pattern.name}`);
+          }
+        }
+        if (SECRET_ASSIGN_RE.test(line)) {
+          pushFinding(findings, 'CONTENT_SECRET_FOUND', p, `line ${index + 1} contains a secret assignment`);
+        }
+      }
+    }
+    if (p === 'package.json') {
+      try {
+        const packedPkg = JSON.parse(text);
+        if (packedPkg.version !== pkg?.version) {
+          pushFinding(findings, 'CONTENT_PACKAGE_INVALID', p, 'packed package.json version mismatch');
+        }
+        if (JSON.stringify(packedPkg.files) !== JSON.stringify(EXPECTED_FILES)) {
+          pushFinding(findings, 'CONTENT_PACKAGE_INVALID', p, 'packed package.json files array mismatch');
+        }
+        if (JSON.stringify(packedPkg.bin) !== JSON.stringify(pkg?.bin)) {
+          pushFinding(findings, 'CONTENT_PACKAGE_INVALID', p, 'packed package.json bin map mismatch');
+        }
+      } catch {
+        pushFinding(findings, 'CONTENT_PACKAGE_INVALID', p, 'packed package.json is invalid JSON');
+      }
+    }
+  }
+}
+
+function runPack(root) {
+  const result = spawnSync('npm', ['pack', '--dry-run', '--json'], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 120000,
+    env: { ...process.env, npm_config_update_notifier: 'false' },
+  });
+  if (result.error || result.status !== 0) {
+    return { error: result.error?.message ?? result.stderr?.trim() ?? 'npm pack failed' };
+  }
+  try {
+    return { packJson: JSON.parse(result.stdout) };
+  } catch {
+    return { error: 'npm pack emitted invalid JSON' };
+  }
+}
+
+export function runGuard({ root = DEFAULT_ROOT, packJson = undefined, skipPack = false } = {}) {
+  const resolvedRoot = path.resolve(root);
+  const findings = [];
+  const pkg = checkPackage(resolvedRoot, findings);
+  let pack = packJson;
+  if (pack === undefined && !skipPack) {
+    const result = runPack(resolvedRoot);
+    if (result.error) {
+      pushFinding(findings, 'PACK_COMMAND_FAILED', 'pack', result.error);
+    } else {
+      pack = result.packJson;
+      try {
+        checkPackManifest(resolvedRoot, pkg, pack, findings);
+      } catch (error) {
+        pushFinding(findings, 'PACK_MANIFEST_INVALID', 'pack', error?.message ?? String(error));
+      }
+      const entry = Array.isArray(pack) ? pack[0] : pack;
+      if (entry && Array.isArray(entry.files)) {
+        checkPackedContents(resolvedRoot, entry.files.map((file) => file.path), pkg, findings);
+      }
+    }
+  } else if (pack !== undefined) {
+    try {
+      checkPackManifest(resolvedRoot, pkg, pack, findings);
+    } catch (error) {
+      pushFinding(findings, 'PACK_MANIFEST_INVALID', 'pack', error?.message ?? String(error));
+    }
+    const entry = Array.isArray(pack) ? pack[0] : pack;
+    if (entry && Array.isArray(entry.files)) {
+      checkPackedContents(resolvedRoot, entry.files.map((file) => file.path), pkg, findings);
+    }
+  }
+  findings.sort((a, b) => {
+    if (a.code !== b.code) return a.code < b.code ? -1 : 1;
+    if (a.path !== b.path) return a.path < b.path ? -1 : 1;
+    if (a.message !== b.message) return a.message < b.message ? -1 : 1;
+    return 0;
+  });
+  return {
+    ok: findings.length === 0,
+    root: resolvedRoot,
+    findings,
+    summary: {
+      rules: RULES.length,
+      filesChecked: Array.isArray(pack) ? pack[0]?.files?.length ?? 0 : pack?.files?.length ?? 0,
+      findings: findings.length,
+      packChecked: pack !== undefined,
+    },
+  };
+}
+
+class UsageError extends Error {}
+
+function parseArgs(argv) {
+  const options = { root: DEFAULT_ROOT, json: false, help: false, skipPack: false };
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === '--help' || arg === '-h') options.help = true;
+    else if (arg === '--json') options.json = true;
+    else if (arg === '--no-pack') options.skipPack = true;
+    else if (arg === '--root') {
+      const next = argv[index + 1];
+      if (!next || next.startsWith('--')) throw new UsageError('--root requires a directory argument');
+      options.root = next;
+      index += 1;
+    } else if (arg.startsWith('--root=')) {
+      const value = arg.slice('--root='.length);
+      if (!value) throw new UsageError('--root requires a directory argument');
+      options.root = value;
+    } else {
+      throw new UsageError(`unknown argument: ${arg}`);
+    }
+  }
+  return options;
+}
+
+const USAGE = `Usage: node scripts/tarball-hygiene-guard.mjs [--root <dir>] [--json] [--no-pack] [--help]
+
+Options:
+  --root <dir>   Repository root (default: repository root next to scripts/)
+  --json         Print machine-readable JSON
+  --no-pack      Skip npm pack --dry-run manifest checks
+  --help         Show this help
+
+Exit codes: 0 = OK, 1 = findings, 2 = usage error
+`;
+
+function isEntrypoint() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return fs.realpathSync(path.resolve(entry)) === fs.realpathSync(SCRIPT_PATH);
+  } catch {
+    return path.resolve(entry) === SCRIPT_PATH;
+  }
+}
+
+if (isEntrypoint()) {
+  try {
+    const options = parseArgs(process.argv.slice(2));
+    if (options.help) {
+      process.stdout.write(USAGE);
+      process.exitCode = 0;
+    } else {
+      const result = runGuard({ root: options.root, skipPack: options.skipPack });
+      if (options.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      else if (result.ok) process.stdout.write(`tarball-hygiene-guard: OK (${result.summary.filesChecked} pack entries)\n`);
+      else {
+        for (const finding of result.findings) {
+          process.stdout.write(`${finding.code} ${finding.path}: ${finding.message}\n`);
+        }
+        process.stdout.write(`tarball-hygiene-guard: ${result.findings.length} finding(s)\n`);
+      }
+      process.exitCode = result.ok ? 0 : 1;
+    }
+  } catch (error) {
+    process.stderr.write(`tarball-hygiene-guard: ${error?.message ?? String(error)}\n`);
+    process.exitCode = 2;
+  }
+}

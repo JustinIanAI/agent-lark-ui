@@ -37,6 +37,7 @@ export const RULES = Object.freeze([
   'R5_PACKAGING',
   'R6_VERSION_DRIFT',
   'R7_NPM_SCRIPT',
+  'R2_UNPUBLISHED_CLAIM',
 ]);
 
 const PACKAGE_FILE = 'package.json';
@@ -120,7 +121,7 @@ const README_TOKENS = Object.freeze([
   'scrub',
 ]);
 const README_TERMS = Object.freeze([...LICENSE_TERMS]);
-const QUICKSTART_HEADINGS = Object.freeze([
+const QUICKSTART_BASE_HEADINGS = Object.freeze([
   '## Prerequisites',
   '## Install, upgrade, and uninstall',
   '## Feishu app and permissions',
@@ -128,20 +129,49 @@ const QUICKSTART_HEADINGS = Object.freeze([
   '## Offline verification (--dry-run)',
   '## Send your first live Card 2.0',
   '## Run the bridge',
-  '## Current limitations (v0.9.1)',
-  '## Troubleshooting',
 ]);
-const LIMITATIONS_HEADING = '## Current limitations (v0.9.1)';
-const LIMITATION_TOKENS = Object.freeze([
+const QUICKSTART_TAIL_HEADINGS = Object.freeze(['## Troubleshooting']);
+
+function limitationsHeadingFor(version) {
+  return `## Current limitations (v${version})`;
+}
+
+function quickstartHeadingsFor(version) {
+  return [
+    ...QUICKSTART_BASE_HEADINGS,
+    limitationsHeadingFor(version),
+    ...QUICKSTART_TAIL_HEADINGS,
+  ];
+}
+
+export function limitationTokensFor(version) {
+  return [
+    `v${version}`,
+    'agent-lark-bridge',
+    'AGENT_WEBHOOK_URL',
+    'wait_for_decision',
+    'FEISHU_CHAT_ID',
+    '--chat-id',
+    'FEISHU_DOMAIN',
+    'open.feishu.cn',
+  ];
+}
+
+export function onboardingPhrasesFor(version) {
+  return [
+    'never echo',
+    'explicit confirmation',
+    'npm install -g agent-lark-ui',
+    `v${version}`,
+    'FEISHU_DOMAIN',
+  ];
+}
+
+export const PUBLISHED_ERA_FORBIDDEN = Object.freeze([
   'not yet published on the npm registry',
-  'v1.0.0',
-  'agent-lark-bridge',
-  'AGENT_WEBHOOK_URL',
-  'wait_for_decision',
-  'FEISHU_CHAT_ID',
-  '--chat-id',
-  'FEISHU_DOMAIN',
-  'open.feishu.cn',
+  'registry install is planned',
+  'registry installation is planned',
+  'not on npm yet',
 ]);
 const MINIMAL_SCOPES = Object.freeze(['im:message:send_as_bot']);
 const FULL_SCOPES = Object.freeze([
@@ -192,13 +222,7 @@ const ONBOARDING_TOKENS = Object.freeze([
   'agent-lark-send',
   'agent-lark-mcp',
 ]);
-const ONBOARDING_PHRASES = Object.freeze([
-  'never echo',
-  'explicit confirmation',
-  'not yet published on the npm registry',
-  'v1.0.0',
-  'FEISHU_DOMAIN',
-]);
+
 const README_CONFIG_VAR = '`AGENT_LARK_DEFAULT_TITLE`';
 const README_CONFIG_TEXT = '通知';
 const README_FORBIDDEN_LITERAL = 'NUL/C0/C1';
@@ -225,6 +249,7 @@ const NODE_BIN_PATTERN = /node\s+bin\//;
 const CP_ENV_PATTERN = /\bcp\s+\.env\.example\s+\.env\b/;
 const SAMPLE_PATH_PATTERN = /--(?:request|table)(?:=|\s+)["']?(?:\.\/)?examples\//;
 const REGISTRY_INSTALL_PATTERN = /\bnpm\s+install\s+(?:-g\s+)?agent-lark-ui\b/;
+const NPX_REGISTRY_INSTALL_PATTERN = /\bnpx\s+--yes\s+--package\s+agent-lark-ui\s+--(?:\s|$)/;
 const VERSION_TOKEN_PATTERN = /\bv\d+\.\d+\.\d+\b/g;
 
 const USAGE = `Usage: node scripts/user-docs-onboarding-guard.mjs [--root <dir>] [--json] [--help]
@@ -286,11 +311,8 @@ function tarballUrlFor(version) {
 }
 
 function isLimitationsHeading(line, version) {
-  if (line === LIMITATIONS_HEADING) return true;
-  if (typeof version === 'string' && version !== '' && line === `## Current limitations (v${version})`) {
-    return true;
-  }
-  return false;
+  if (typeof version !== 'string' || version === '') return false;
+  return line === limitationsHeadingFor(version);
 }
 
 function extractLimitationsSection(content, version) {
@@ -308,18 +330,6 @@ function extractLimitationsSection(content, version) {
 }
 
 function quickstartHeadingIndex(content, heading, version) {
-  if (heading === LIMITATIONS_HEADING) {
-    const candidates = [LIMITATIONS_HEADING];
-    if (typeof version === 'string' && version !== '') {
-      candidates.push(`## Current limitations (v${version})`);
-    }
-    let best = -1;
-    for (const candidate of candidates) {
-      const found = content.indexOf(candidate);
-      if (found >= 0 && (best === -1 || found < best)) best = found;
-    }
-    return best;
-  }
   return content.indexOf(heading);
 }
 
@@ -527,19 +537,16 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
 
   const quickstart = docs.get(QUICKSTART);
   if (quickstart !== undefined) {
-    const headingVersion = versionValid ? version : null;
-    for (const heading of QUICKSTART_HEADINGS) {
-      const present =
-        heading === LIMITATIONS_HEADING
-          ? quickstartHeadingIndex(quickstart, heading, headingVersion) >= 0
-          : quickstart.includes(heading);
-      if (!present) {
+    const staticHeadings = [...QUICKSTART_BASE_HEADINGS, ...QUICKSTART_TAIL_HEADINGS];
+    const orderedHeadings = versionValid
+      ? [...QUICKSTART_BASE_HEADINGS, limitationsHeadingFor(version), ...QUICKSTART_TAIL_HEADINGS]
+      : staticHeadings;
+    for (const heading of orderedHeadings) {
+      if (!quickstart.includes(heading)) {
         add('R2_TOKEN_MISSING', QUICKSTART, `${QUICKSTART} is missing required token: ${heading}`);
       }
     }
-    const headingIndices = QUICKSTART_HEADINGS.map((heading) =>
-      quickstartHeadingIndex(quickstart, heading, headingVersion),
-    );
+    const headingIndices = orderedHeadings.map((heading) => quickstartHeadingIndex(quickstart, heading, version));
     if (headingIndices.every((index) => index >= 0)) {
       let ordered = true;
       for (let index = 1; index < headingIndices.length; index += 1) {
@@ -580,7 +587,10 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
       }
     }
     const lowerOnboarding = onboarding.toLowerCase();
-    for (const phrase of ONBOARDING_PHRASES) {
+    const phrases = versionValid
+      ? onboardingPhrasesFor(version)
+      : onboardingPhrasesFor('').filter((phrase) => !phrase.startsWith('v'));
+    for (const phrase of phrases) {
       if (!lowerOnboarding.includes(phrase.toLowerCase())) {
         add('R2_TOKEN_MISSING', ONBOARDING, `${ONBOARDING} is missing required token: ${phrase}`);
       }
@@ -588,20 +598,19 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
   }
 
   // R2: honest limitations sections in README and QUICKSTART.
-  for (const rel of [README, QUICKSTART]) {
-    const content = docs.get(rel);
-    if (content === undefined) continue;
-    const section = extractLimitationsSection(content, versionValid ? version : null);
-    if (section === null) {
-      add(
-        'R2_LIMITATIONS_MISSING',
-        rel,
-        `${rel} limitations section is missing: ${LIMITATIONS_HEADING}`,
-      );
-    } else {
-      for (const token of LIMITATION_TOKENS) {
-        if (!section.includes(token)) {
-          add('R2_LIMITATIONS_MISSING', rel, `${rel} limitations section is missing: ${token}`);
+  if (versionValid) {
+    const heading = limitationsHeadingFor(version);
+    for (const rel of [README, QUICKSTART]) {
+      const content = docs.get(rel);
+      if (content === undefined) continue;
+      const section = extractLimitationsSection(content, version);
+      if (section === null) {
+        add('R2_LIMITATIONS_MISSING', rel, `${rel} limitations section is missing: ${heading}`);
+      } else {
+        for (const token of limitationTokensFor(version)) {
+          if (!section.includes(token)) {
+            add('R2_LIMITATIONS_MISSING', rel, `${rel} limitations section is missing: ${token}`);
+          }
         }
       }
     }
@@ -651,7 +660,9 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
     const content = docs.get(rel);
     if (content === undefined) continue;
     const lines = toLines(content);
-    for (const line of lines) {
+    let hasRegistryInstall = false;
+    for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+      const line = lines[lineIndex];
       if (NODE_BIN_PATTERN.test(line)) {
         add('R3_NODE_BIN', rel, `${rel} contains a repository-relative 'node bin/' command`);
       }
@@ -669,9 +680,26 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
           `${rel} contains a clone-relative examples/ path in a normative command`,
         );
       }
-      if (REGISTRY_INSTALL_PATTERN.test(line) && !line.includes('v1.0.0')) {
-        add('R3_REGISTRY_INSTALL', rel, `${rel} has an unannotated registry install command`);
+      if (REGISTRY_INSTALL_PATTERN.test(line) || NPX_REGISTRY_INSTALL_PATTERN.test(line)) {
+        hasRegistryInstall = true;
       }
+      const lowerLine = line.toLowerCase();
+      for (const phrase of PUBLISHED_ERA_FORBIDDEN) {
+        if (lowerLine.includes(phrase.toLowerCase())) {
+          add(
+            'R2_UNPUBLISHED_CLAIM',
+            rel,
+            `${rel}:${lineIndex + 1} contains unpublished-era claim: ${phrase}`,
+          );
+        }
+      }
+    }
+    if (!hasRegistryInstall) {
+      add(
+        'R3_REGISTRY_INSTALL',
+        rel,
+        `${rel} is missing a registry install command (npm install -g agent-lark-ui or npx --yes --package agent-lark-ui --)`,
+      );
     }
     if (rel === README || rel === QUICKSTART) {
       for (const token of ['AGENT_ENV_FILE', '--env-file']) {
@@ -687,7 +715,7 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
       }
     }
     if (versionValid) {
-      const allowed = new Set([`v${version}`, 'v1.0.0']);
+      const allowed = new Set([`v${version}`]);
       for (const match of content.matchAll(VERSION_TOKEN_PATTERN)) {
         const token = match[0];
         if (!allowed.has(token)) {

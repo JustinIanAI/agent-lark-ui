@@ -1359,7 +1359,149 @@ const LOW_SIGNAL_PLACEHOLDERS = new Set([
   '...',
 ]);
 
-const LOW_SIGNAL_DIFF_RE = /^(?:[\s,;|·、，。:：()\[\]<>*_—/]+)*(?:\+\d+|\d+\s+files?\s+(?:changed|added|deleted|modified|renamed)|\d+\s+lines?\s+(?:changed|added|deleted|modified|inserted|removed)|\d+\s+insertions?\s*\(\+\)|\d+\s+deletions?\s*\(-\)|\d+\s+insertions?(?!\s*\()|\d+\s+deletions?(?!\s*\()|-\d+)(?:(?:[\s,;|·、，。:：()\[\]<>*_—/]+)*(?:\+\d+|\d+\s+files?\s+(?:changed|added|deleted|modified|renamed)|\d+\s+lines?\s+(?:changed|added|deleted|modified|inserted|removed)|\d+\s+insertions?\s*\(\+\)|\d+\s+deletions?\s*\(-\)|\d+\s+insertions?(?!\s*\()|\d+\s+deletions?(?!\s*\()|-\d+))*(?:[\s,;|·、，。:：()\[\]<>*_—/]+)*$/;
+const LOW_SIGNAL_DIFF_SEP_CHARS = new Set([
+  ',', ';', '|', '·', '、', '，', '。', ':', '：', '(', ')', '[', ']',
+  '<', '>', '*', '_', '—', '/',
+]);
+const LOW_SIGNAL_DIFF_FILES_STATES = new Set([
+  'changed', 'added', 'deleted', 'modified', 'renamed',
+]);
+const LOW_SIGNAL_DIFF_LINES_STATES = new Set([
+  'changed', 'added', 'deleted', 'modified', 'inserted', 'removed',
+]);
+
+/**
+ * Linear-time `\s` check matching the JS whitespace class used by the frozen
+ * LOW_SIGNAL_SUMMARY token grammar.
+ */
+function isLowSignalWhitespace(code) {
+  return (
+    code === 0x09 ||
+    code === 0x0a ||
+    code === 0x0b ||
+    code === 0x0c ||
+    code === 0x0d ||
+    code === 0x20 ||
+    code === 0xa0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+function isLowSignalSep(char) {
+  return isLowSignalWhitespace(char.codePointAt(0)) || LOW_SIGNAL_DIFF_SEP_CHARS.has(char);
+}
+
+function skipLowSignalSep(text, start) {
+  let index = start;
+  while (index < text.length && isLowSignalSep(text[index])) index += 1;
+  return index;
+}
+
+function skipLowSignalWhitespace(text, start) {
+  let index = start;
+  while (index < text.length && isLowSignalWhitespace(text.charCodeAt(index))) {
+    index += 1;
+  }
+  return index;
+}
+
+function consumeLowSignalDigits(text, start) {
+  let index = start;
+  while (index < text.length) {
+    const code = text.charCodeAt(index);
+    if (code < 0x30 || code > 0x39) break;
+    index += 1;
+  }
+  return index;
+}
+
+function matchLowSignalDiffToken(text, start) {
+  const first = text[start];
+  if (first === '+' || first === '-') {
+    const end = consumeLowSignalDigits(text, start + 1);
+    if (end === start + 1) return null;
+    // The original grammar permits adjacent tokens, so `+12 1 file changed`
+    // can tokenize as `+12` + `1 file changed`. When at least two digits are
+    // present and the last digit begins a recognized numeric token, stop the
+    // sign token one digit early; otherwise consume the whole digit run.
+    if (end - (start + 1) >= 2 && matchLowSignalDiffToken(text, end - 1) !== null) {
+      return end - 1;
+    }
+    return end;
+  }
+  const firstCode = text.charCodeAt(start);
+  if (firstCode < 0x30 || firstCode > 0x39) return null;
+  const afterDigits = consumeLowSignalDigits(text, start);
+  const afterSpace = skipLowSignalWhitespace(text, afterDigits);
+  if (afterSpace === afterDigits) return null;
+  const wordAt = afterSpace;
+  const startsWord = (word) => text.startsWith(word, wordAt);
+
+  if (startsWord('file')) {
+    const afterWord = wordAt + (startsWord('files') ? 5 : 4);
+    const stateStart = skipLowSignalWhitespace(text, afterWord);
+    if (stateStart === afterWord) return null;
+    for (const state of LOW_SIGNAL_DIFF_FILES_STATES) {
+      if (text.startsWith(state, stateStart)) return stateStart + state.length;
+    }
+    return null;
+  }
+  if (startsWord('line')) {
+    const afterWord = wordAt + (startsWord('lines') ? 5 : 4);
+    const stateStart = skipLowSignalWhitespace(text, afterWord);
+    if (stateStart === afterWord) return null;
+    for (const state of LOW_SIGNAL_DIFF_LINES_STATES) {
+      if (text.startsWith(state, stateStart)) return stateStart + state.length;
+    }
+    return null;
+  }
+  if (startsWord('insertion')) {
+    const afterWord = wordAt + (startsWord('insertions') ? 10 : 9);
+    const parenAt = skipLowSignalWhitespace(text, afterWord);
+    if (text.startsWith('(+)', parenAt)) return parenAt + 3;
+    if (text[parenAt] === '(') return null;
+    return afterWord;
+  }
+  if (startsWord('deletion')) {
+    const afterWord = wordAt + (startsWord('deletions') ? 9 : 8);
+    const parenAt = skipLowSignalWhitespace(text, afterWord);
+    if (text.startsWith('(-)', parenAt)) return parenAt + 3;
+    if (text[parenAt] === '(') return null;
+    return afterWord;
+  }
+  return null;
+}
+
+/**
+ * Linear-time (O(n)) recognizer for the frozen closed diff-stat token
+ * grammar. Equivalent to the former full-string regex
+ * `^(?:SEP)*(?:TOKEN)(?:(?:SEP)*(?:TOKEN))*(?:SEP)*$` without nested
+ * quantifiers (ReDoS-safe). SEP and TOKEN starts are disjoint (+/-/digit vs.
+ * punctuation/whitespace); the only variable-width token boundary is a
+ * signed digit run that may split before the final digit to begin a numeric
+ * token, which `matchLowSignalDiffToken` resolves deterministically.
+ */
+function isLowSignalDiffStatsOnly(text) {
+  let index = 0;
+  let tokens = 0;
+  const length = text.length;
+  while (index < length) {
+    index = skipLowSignalSep(text, index);
+    if (index >= length) break;
+    const next = matchLowSignalDiffToken(text, index);
+    if (next === null || next <= index) return false;
+    tokens += 1;
+    index = next;
+  }
+  return tokens > 0;
+}
 
 function classifyLowSignalField(rawText) {
   const text = String(rawText ?? '')
@@ -1380,7 +1522,7 @@ function classifyLowSignalField(rawText) {
     );
     if (remainder === '') return 'bare_url_only';
   }
-  if (LOW_SIGNAL_DIFF_RE.test(text)) return 'diff_stats_only';
+  if (isLowSignalDiffStatsOnly(text)) return 'diff_stats_only';
   if (Array.from(visible).length <= 4) return 'trivial_text';
   const lowerCollapsed = text
     .toLowerCase()
@@ -2268,7 +2410,6 @@ export const PR_REVIEW_JSON_SCHEMA = deepFreeze({
           payload: {},
           description: { type: 'string', minLength: 1, maxLength: 1000 },
           button_label: { type: 'string', minLength: 1, maxLength: 32 },
-          recommended: { type: 'boolean' },
           recommended: { type: 'boolean' },
         },
       },

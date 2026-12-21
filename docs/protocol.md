@@ -180,8 +180,8 @@ reserved **verbatim**. Auto columns use non-linear damped weights
 `w_i = min(max(1, maxVisualWidth_i), 48) ^ 0.65` (display name plus plain cell
 text) and total-column-count (`N = columns.length`) floor/cap bounds:
 `N=1: [100,100]`, `N=2: [20,80]`, `N=3: [16,58]`, `N=4: [14,55]`,
-`N=5: [12,52]`, `N>5: [1,100]` (effective per-column bounds are
-`max(floor, ...)` / `min(cap, ...)` as bounded by the auto budget). For mixed
+`N=5: [12,52]`, `N>5: [1,100]` (effective bounds are
+`floorEff = min(F_N, B/A)` and `capEff = max(C_N, B/A)`). For mixed
 explicit/auto tables, `A` is the auto-column count, `E` the sum of valid
 explicit `%` widths, `R = min(99, E)` and the auto budget is
 `B = max(A, 100 - R)` so integer percentages are always assignable; when the
@@ -1136,8 +1136,8 @@ shared native-table renderer and emits `REVIEW_MATRIX_CELL_WIDTH_EXCEEDED`
 when a custom profile falls back away from `native_table`:
 
 - `pr-review` — PR Review / Gate 2 approval (`approve_merge`, `hold`).
-  Structured `review_rounds[]` (1–4 dense rounds `{ round, verdict, url?,
-  p0, p1, p2, resolved_p0?, resolved_p1?, resolved_p2? }`) auto-aggregates
+  Structured `review_rounds[]` (1–4 dense rounds `{ round, verdict, p0, p1,
+  p2, resolved: { p0, p1, p2 }, url }` — all seven keys required) auto-aggregates
   into a five-column `review_round_matrix` and sum-consistent summary prose
   (`**评审轮次汇总**：共 … 轮；累计发现 …；累计已解决 …；最终剩余 …。`), with
   round links rendered safely; legacy `review_bug_matrix`
@@ -1146,7 +1146,9 @@ when a custom profile falls back away from `native_table`:
   Optional `plan_summary` and `change_highlights[]` (`{ module, summary,
   files? }`, max 20) render ordered collapsible details; low-signal summaries
   (empty/placeholder, diff-stats-only, bare URL) emit a deterministic
-  `LOW_SIGNAL_SUMMARY` warning (field `summary`) without throwing. Optional
+  `LOW_SIGNAL_SUMMARY` warning (one per low-signal candidate field, with
+  `field` = `plan_summary | change_highlights | diff_summary |
+  evidence_markdown`) without throwing. Optional
   `review_links` (`[{ label, url }]`) renders safe-protocol clickable links
   beside the matrix (unsafe schemes dropped with a warning, labels preserved).
   Card density is selectable: CLI `--layout-hint compact|executive|detailed`
@@ -1234,9 +1236,10 @@ only; no credentials/network):
 - MCP: server-construction options `templateFile` / `templatesDir` (or
   `AGENT_LARK_TEMPLATES_DIR` from server `env ?? process.env` when neither is
   given) load once into a per-server isolated catalog; explicit options
-  override env. The 14 tool names and input schemas are unchanged (the only additive
-  property in this surface is `send_decision_card.feed_dedup`): no per-tool
-  path arguments and no runtime reload tool.
+  override env. The 14 tool names remain unchanged; the additive
+  `send_decision_card` properties in this surface are `feed_dedup` (opt-in)
+  and `intent` (semantic header; 11 properties total), with no per-tool path
+  arguments and no runtime reload tool.
 - Global registry isolation: externals appear only in the per-invocation
   catalog with descriptor `source: "external"`; `getTemplate`/`listTemplates`
   never include externals and built-ins are never shadowed.
@@ -1246,7 +1249,8 @@ Declaration format (`template_schema_version: "1.0"`) requires `template`
 `fields` (1–32 `string`/`string_list` definitions), `blocks` (1–32 declarative
 `summary`/`callout`/`collapsible`/`divider`/`image` templates), and
 `minimal_example` (must compile). Optional `kind`, static `options` (keys
-`id`, `label`, `style`, `description`, `button_label` only), and `subject`
+`id`, `label`, `style`, `description`, `button_label`, `recommended` only),
+and `subject`
 (`id_template`/`revision_template`). Placeholders are `{{field}}` referencing
 declared fields; interpolation is single-pass and literal (no re-expansion,
 `$&`/`$1` stay literal), raw template strings are ≤20000 UTF-16 code units and
@@ -1374,6 +1378,17 @@ Segmenter rules (pure, zero I/O):
   `--template` is allowed with an auto-promoted heading. When `--title` matches the leading heading (after
   whitespace/emphasis normalization), that duplicate heading is stripped from
   the body. Multi-chunk cards append ` (i/N)` to the title.
+
+  `--intent <success|info|warning|error>` is card-only (rejected with
+  `--format text`, `--no-header`, or an invalid/missing value before any I/O)
+  and maps through `ImCapabilityProfile.intent_header_templates`
+  (`success→green`, `info→blue`, `warning→orange`, `error→red`). Precedence is
+  explicit intent mapped color > explicit `--template`/`headerTemplate` >
+  default `blue`; when both are supplied and agree no warning is emitted, and
+  when they disagree the intent color wins with a structured
+  `INTENT_OVERRIDES_HEADER_TEMPLATE` warning (field `header_template`). Intent
+  never creates or changes a title (UX-004 title resolution/fallback still
+  applies), and multi-chunk cards use the mapped color on every chunk.
 
 Strategy B never-block fallback: when neither `--title` nor a leading heading
 exists, the CLI derives a clean fallback title from the first prose line

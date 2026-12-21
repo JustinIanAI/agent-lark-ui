@@ -119,6 +119,29 @@ test('REQ-W35-006: detector covers reason classes, ordering and safeguards', () 
   assert.doesNotThrow(() => detectLowSignalSummary({ change_highlights: [null, 42] }));
 });
 
+test('REQ-W35-006 regression: diff-stat classifier is linear-time and preserves token semantics', () => {
+  const repeatedLine = '1 file changed, 5 insertions(+), 3 deletions(-)\n';
+  const prose = '修复登录崩溃并补充完整回归测试';
+  const withProse = repeatedLine.repeat(14) + prose;
+  assert.ok(Buffer.byteLength(withProse, 'utf8') >= 600);
+  const proseStart = performance.now();
+  const proseWarnings = detectLowSignalSummary({ diff_summary: withProse });
+  const proseElapsed = performance.now() - proseStart;
+  assert.equal(proseWarnings.some((w) => w.reason === 'diff_stats_only'), false);
+  assert.ok(proseElapsed < 50, `repeated stats + prose took ${proseElapsed.toFixed(2)}ms`);
+
+  const statsOnly = repeatedLine.repeat(14).trim();
+  const statsStart = performance.now();
+  const statsWarnings = detectLowSignalSummary({ diff_summary: statsOnly });
+  const statsElapsed = performance.now() - statsStart;
+  assert.equal(statsWarnings[0]?.reason, 'diff_stats_only');
+  assert.ok(statsElapsed < 50, `repeated stats took ${statsElapsed.toFixed(2)}ms`);
+
+  // Adjacent tokens may split a signed digit run (`+12` + `1 file changed`).
+  assert.equal(detectLowSignalSummary({ diff_summary: '+121 file changed' })[0]?.reason, 'diff_stats_only');
+  assert.equal(detectLowSignalSummary({ diff_summary: '+1 file changed' }).some((w) => w.reason === 'diff_stats_only'), false);
+});
+
 test('REQ-W35-005/008: structured plan and highlights compile in order without breaking legacy', () => {
   const compiled = compilePrReviewInput(baseInput({
     plan_summary: '第一步：补充校验。\r\n第二步：添加回归测试。',

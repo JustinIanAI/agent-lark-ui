@@ -58,15 +58,18 @@ any CI, without installing tooling.
   debugging; `--codex-mode auto|required|skip` controls C8.
 - Report schema is versioned (`report_version: 1`) with `ok`, `version`
   (the target package version), `head_sha`, `started_at`, `finished_at`,
-  `stages[]` (`id`, `title`, `status: PASS|FAIL|SKIP|MANUAL_PENDING`,
+  `stages[]` (`id`, `title`, `status: PASS|FAIL|SKIP|MANUAL_PENDING|ENV_INVALIDATED`,
   `code`, `checks[]` with `name`, `status`, `detail`, `failures[]`),
   `host_pollution` summary, and `failures[]`. Every failure carries a
   stable uppercase `code` (for example `C4_BIN_VERSION_MISMATCH`).
+  `host_pollution` records `before_digest`, `after_digest`, `mutated_roots`,
+  `blocked_accesses`, `invalidation: none|gate|environmental`, and
+  `quiescent_prerequisite_met` (ADR-W4-012).
 - Exit codes: `0` every requested automated stage PASS (a C8 `SKIP` in
   `auto` mode is exit `0` with explicit `SKIPPED_CODEX_UNAVAILABLE`;
   `c9` `--check-evidence` without `--final` may report `MANUAL_PENDING`
-  while exit `0` only for `all-offline`); `1` at least one failure;
-  `2` usage error.
+  while exit `0` only for `all-offline`); `1` at least one failure or
+  `ENV_INVALIDATED` (rerun required); `2` usage error.
 - `package.json` gains scripts exactly: `check:version`,
   `check:tarball`, `check:links`, `gate:release`. Existing scripts stay
   byte-identical (`test`, `check:leaks`, `check:docs-onboarding`, `send`,
@@ -106,7 +109,16 @@ Nothing prevents a future `files` edit from leaking tests, `specs/`,
   - `exports` has exactly `.` → `./src/index.mjs` and
     `./adapters/orca-inbound` → `./src/adapters/orca-inbound.mjs`, and both
     targets exist.
-  - `files` is the exact 9-entry baseline array in baseline order.
+  - `files` is the exact 10-entry array in baseline order plus the exclusion
+    negation as the final entry:
+    `["src","bin","docs","examples","skills","CHANGELOG.md","README.md","LICENSE",".env.example","!docs/releases/v1.0.0.md"]`.
+    The negation was verified against npm pack behavior with a throwaway
+    package probe (`docs` minus `!docs/releases/v1.0.0.md` packed the other
+    docs and excluded the target). This is the immutable-artifact mechanism:
+    editing `docs/releases/v1.0.0.md` for C9 evidence never changes packed
+    tarball bytes. `W4-T2` adds the negation and all four new scripts to
+    `package.json` and updates `test/cli-unified.test.mjs` exact
+    `PKG.files`/`PKG.scripts` assertions in the same commit.
   - `dependencies` is exactly `{ "@larksuiteoapi/node-sdk": "^1.46.0" }`;
     `devDependencies`, `optionalDependencies`, `peerDependencies`,
     `bundledDependencies` are absent or empty; `scripts` is exactly the
@@ -118,18 +130,26 @@ Nothing prevents a future `files` edit from leaking tests, `specs/`,
     plus all 9 `skills/agent-lark-ui/references/*.json` (10 skill files),
     `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`,
     `docs/protocol.md`, `docs/card-previews.md`, `docs/permissions/feishu-minimal-send.json`,
-    `docs/permissions/feishu-full-bridge.json`, every
-    `docs/releases/v*.md` present at pack time including
-    `docs/releases/v1.0.0.md`, and every `examples/*` file present in the
-    working tree.
+    `docs/permissions/feishu-full-bridge.json`, `docs/release-process.md`,
+    the historical release notes present at baseline
+    `docs/releases/v0.6.0.md`–`docs/releases/v0.9.2.md` (8 files), and every
+    `examples/*` file present in the working tree. `docs/releases/v1.0.0.md`
+    is **not** a required packed entry; it exists in the repo and is
+    explicitly excluded from the tarball.
   - Allowed prefix set for every packed path: `package.json`, `README.md`,
     `CHANGELOG.md`, `LICENSE`, `.env.example`, `bin/`, `src/`, `docs/`,
     `examples/`, `skills/`. Any entry outside this set fails
-    `TARBALL_FORBIDDEN_ENTRY`.
+    `PACK_FORBIDDEN_ENTRY`.
   - Explicitly forbidden paths/patterns anywhere in the manifest:
     leading `test/`, `specs/`, `scripts/`, `.github/`, `.git/`, `.runtime/`,
     `.loopx/`, `node_modules/`, `package-lock.json`, any basename `.env` or
-    `.env.*` other than `.env.example`, any `*.log`, any `*.tgz`.
+    `.env.*` other than `.env.example`, any `*.log`, any `*.tgz`, and the
+    exact entry `docs/releases/v1.0.0.md` (fails `PACK_EVIDENCE_INCLUDED`).
+    Presence of the release notes working-tree file is asserted by the C2
+    guard, not by pack contents.
+  - Entry-count pin: `entryCount === files.length` and `files.length > 0`
+    after parsing `npm pack --dry-run --json`; mismatch fails
+    `PACK_ENTRY_COUNT_MISMATCH`. (Baseline pack: 115 entries.)
   - Secret scan over packable files (excluding `.env.example` values that
     are placeholders) rejects known token prefixes/patterns; `.env.example`
     must contain zero assigned non-placeholder values for
@@ -146,9 +166,11 @@ Nothing prevents a future `files` edit from leaking tests, `specs/`,
     injectable runner so unit tests never invoke npm.
 
 **Consequences.** A publish-blocking failure occurs before any tag or
-upload. Adding a documentation file under `docs/` automatically appears in
-the tarball and is covered by the allowed prefix set; adding a new top-level
-directory requires an explicit ADR and guard update.
+upload. Adding a documentation file under `docs/` appears in the tarball and
+is covered by the allowed prefix set, except the explicit v1.0.0 release
+notes exclusion; adding a new top-level directory requires an explicit ADR
+and guard update. Because `docs/releases/v1.0.0.md` is excluded, the C9
+evidence commit changes repository history without changing published bytes.
 
 ## ADR-W4-004 — C2 single-source version consistency and the `0.9.2` → `1.0.0` bump
 
@@ -157,22 +179,28 @@ must agree with it: `package-lock.json` (`version` and
 `packages[""].version`), `src/mcp-server.mjs:140`
 (`MCP_SERVER_VERSION`), and every user-facing/runtime surface. The HTTP
 `User-Agent` at `src/adapters/webhook.mjs:415` is already dynamic. Seven test
-files contain hard-coded `0.9.2` (listed in `00-context.md` §2).
+files contain 17 literal occurrences of `0.9.2` (listed in `00-context.md`
+§2). `W4-T3` and `W4-T4` execute as one atomic release-prep commit boundary.
 
 **Decision.**
 
-- Phase 1 (`W4-T3`) sets the version to `1.0.0` in exactly:
+- Phase 1 (`W4-T3`, atomic with `W4-T4`) sets the version to `1.0.0` in exactly:
   `package.json`, `package-lock.json` (root `version` and
   `packages[""].version`; dependency tree untouched), and
   `src/mcp-server.mjs:140` (`MCP_SERVER_VERSION = '1.0.0'`). All 7 bins
   continue to read `package.json` dynamically; no other source literal is
   added.
-- Hard-coded `0.9.2` test literals are updated so assertions either derive
-  the expected version from `package.json` or expect `1.0.0`:
-  `test/cli-unified.test.mjs`, `test/mcp-inbound-inbox.test.mjs`,
-  `test/cli-config-precedence.test.mjs`, `test/user-docs-onboarding-guard.test.mjs`,
-  `test/cli-setup.test.mjs`, `test/cli-onboarding.test.mjs`,
-  `test/security-external-template.test.mjs`. No test behavior changes.
+- All 17 hard-coded `0.9.2` test literal occurrences across those 7 files are
+  updated so assertions derive the expected version from `package.json` or
+  expect `1.0.0`: `test/cli-unified.test.mjs` (3),
+  `test/mcp-inbound-inbox.test.mjs` (1),
+  `test/cli-config-precedence.test.mjs` (1),
+  `test/user-docs-onboarding-guard.test.mjs` (5),
+  `test/cli-setup.test.mjs` (1), `test/cli-onboarding.test.mjs` (2),
+  `test/security-external-template.test.mjs` (4). No test behavior changes.
+  After release-prep no `test/*.mjs` may contain a `0.9.2` literal
+  (`VERSION_TEST_LITERAL_STALE`); unrelated fixture versions other than
+  `0.9.2` are allowed for generic tests.
 - Historical text stays untouched: `CHANGELOG.md` sections for `<= 0.9.2`,
   `docs/releases/v0.6.0.md`–`v0.9.2.md`, `specs/archive/**`,
   `specs/features/wave3-5-*`. The guard exempts those exact paths.
@@ -203,15 +231,22 @@ files contain hard-coded `0.9.2` (listed in `00-context.md` §2).
     `v0.9.2` literal or `not yet published on the npm registry` phrase
     (for `version > 0.9.2`), or lacks a `${version}` reference; `v1.0.0`
     fallback text is not allowed to mask a stale `v0.9.2` install command.
+  - `VERSION_TEST_LITERAL_STALE`: any `test/*.mjs` file contains the stale
+    pre-v1.0.0 baseline version literal `0.9.2` (regex `0\.9\.2`); scans all
+    tracked test files and reports sorted `{ file, line }` findings. Unit
+    tests use synthetic roots; arbitrary fixture versions other than the
+    stale baseline literal (for example `0.1.0` or `2.3.4`) are allowed.
 - The guard is generic over the current `package.json#version`; unit tests
   run it against synthetic roots for both `0.9.2`-like and `1.0.0`-like
   fixtures, never only hard-coding `1.0.0`.
 
 **Consequences.** A version bump is one mechanical change guarded from all
-surfaces. The only remaining literal is the exported MCP constant, locked by
-the guard and documented in `docs/protocol.md` if it mentions version
-handling (it already documents the dynamic `User-Agent` at lines 1515–1516;
-no change required there).
+surfaces, and the version bump plus published-era docs/guard rewrite land in
+one atomic commit so no intermediate commit fails either guard. The only
+remaining baseline literal is the exported MCP constant, locked by the guard
+and documented in `docs/protocol.md` if it mentions version handling (it
+already documents the dynamic `User-Agent` at lines 1515–1516; no change
+required there).
 
 ## ADR-W4-005 — C3 documentation transition to the published-on-npm era and anti-drift guards
 
@@ -251,49 +286,87 @@ contract.
     `$(npm root -g)/agent-lark-ui/skills/agent-lark-ui` path.
   - `docs/AGENT-ONBOARDING.md`: step 10 "State the `v0.9.2` limits" becomes
     the `v1.0.0` published state; safety rule "not yet published until
-    `v1.0.0`" becomes the published registry install instruction with
-    tarball fallback; expected outputs version becomes `1.0.0` and removes
-    "registry installation is planned for `v1.0.0`".
+    `v1.0.0`" becomes the published registry install instruction containing
+    the literal `npm install -g agent-lark-ui` with tarball fallback;
+    expected outputs version becomes `1.0.0` and removes "registry
+    installation is planned for `v1.0.0`". All four user docs include a
+    registry-primary install line matching
+    `/\bnpm\s+install\s+(?:-g\s+)?agent-lark-ui\b/` or
+    `/\bnpx\s+--yes\s+--package\s+agent-lark-ui\s+--\b/`.
+  - All four unpublished-era phrases in `PUBLISHED_ERA_FORBIDDEN` are
+    removed from the four user docs: "not yet published on the npm
+    registry", "registry install is planned" (covering "Registry install
+    is planned for `v1.0.0`"), "registry installation is planned"
+    (covering "registry installation is planned for `v1.0.0`"), and "not
+    on npm yet" (covering "Not on npm yet"). Limitations sections keep
+    every still-true limitation token listed below.
   - `docs/release-process.md` (new) and `docs/releases/v1.0.0.md` (new) are
     excluded from user-doc-install token rules (they are release artifacts),
-    but are covered by link and leak guards.
-- `scripts/user-docs-onboarding-guard.mjs` updates (R1–R7 retain their
-  rule IDs; behavior is version-derived):
-  - `LIMITATIONS_HEADING` and `QUICKSTART_HEADINGS` entries use
-    `## Current limitations (v${version})`; legacy `v0.9.1` literal removed.
-  - `LIMITATION_TOKENS` replace the unpublished phrase with published-era
-    required tokens: `npm install -g agent-lark-ui`, `agent-lark-ui` /
-    `npx --yes --package agent-lark-ui`, `FEISHU_DOMAIN`, `local-hitl`,
-    `inbox pull`, `inbox ack`; `not yet published on the npm registry` is
-    moved to a forbidden-token list (`R2_UNPUBLISHED_CLAIM`).
-  - `REGISTRY_INSTALL_PATTERN` accepts a registry install line using
-    `npm install -g agent-lark-ui` or `npx --yes --package agent-lark-ui`
-    without requiring `v1.0.0` in the same line (version is checked
-    separately), and rejects stale tarball-only install in the primary
-    section.
-  - Version allowlist is `new Set([`v${version}`])` (no hard-coded
-    `v1.0.0` special case); stale version tokens in user docs fail.
-  - `TARBALL_BASE` remains for fallback links; tarball URLs must use
-    `v${version}`.
-  - R5 keeps `.env.example` in `files` and `specs/` absent; R7 keeps
+    but are covered by link and leak guards. `docs/releases/v1.0.0.md` is
+    excluded from the npm tarball by the `files` negation.
+- `scripts/user-docs-onboarding-guard.mjs` final contract (all 22 baseline
+  `RULES` IDs retained; one new ID `R2_UNPUBLISHED_CLAIM` appended → exactly
+  23 rules; all constants derive from `package.json#version`):
+  - `LIMITATIONS_HEADING` is ``## Current limitations (v${version})``;
+    `QUICKSTART_HEADINGS` replaces its baseline `v0.9.1` entry with that
+    same dynamic heading. Heading/limitations failure uses the existing
+    rule ID `R2_LIMITATIONS_MISSING`.
+  - `LIMITATION_TOKENS` final array (8 tokens):
+    ``[`v${version}`, 'agent-lark-bridge', 'AGENT_WEBHOOK_URL',
+    'wait_for_decision', 'FEISHU_CHAT_ID', '--chat-id', 'FEISHU_DOMAIN',
+    'open.feishu.cn']``. The baseline unpublished phrase is removed and the
+    baseline literal `v1.0.0` token becomes the dynamic `v${version}`
+    token; no install-copy tokens are required inside limitations sections.
+    Baseline README/QUICKSTART limitations contain the remaining tokens
+    after the unpublished bullet/heading is updated. Missing heading or
+    token continues to emit existing `R2_LIMITATIONS_MISSING`.
+  - `ONBOARDING_PHRASES` final array (5 phrases, case-insensitive substring
+    checks in `docs/AGENT-ONBOARDING.md`):
+    ``['never echo', 'explicit confirmation', 'npm install -g agent-lark-ui',
+    `v${version}`, 'FEISHU_DOMAIN']``. The unpublished phrase is removed;
+    the docs edit adds the registry install phrase. Missing phrase emits
+    existing `R2_TOKEN_MISSING`.
+  - `PUBLISHED_ERA_FORBIDDEN` final array (case-insensitive scan over the
+    four user docs): `['not yet published on the npm registry', 'registry
+    install is planned', 'registry installation is planned', 'not on npm
+    yet']`. Any match fails the new rule `R2_UNPUBLISHED_CLAIM` with sorted
+    `{ file, line, phrase }` findings.
+  - `REGISTRY_INSTALL_PATTERN = /\bnpm\s+install\s+(?:-g\s+)?agent-lark-ui\b/`.
+    Each of the four user docs must contain at least one line matching that
+    pattern or `/\bnpx\s+--yes\s+--package\s+agent-lark-ui\s+--\b/`; missing
+    fails existing `R3_REGISTRY_INSTALL`. There is no per-line `v1.0.0`
+    annotation requirement; stale version tokens are caught by
+    `R6_VERSION_DRIFT`.
+  - Version allowlist is ``new Set([`v${version}`])`` (no hard-coded
+    `v1.0.0` exception); any other `v\d+\.\d+\.\d+` token in user docs
+    fails existing `R6_VERSION_DRIFT`.
+  - `TARBALL_BASE` remains for fallback links; the tarball URL using
+    `v${version}` is required in README and QUICKSTART
+    (`R3_TARBALL_URL`) and in INTEGRATIONS and AGENT-ONBOARDING
+    (`R2_TOKEN_MISSING`). R1 keeps the baseline 7-file schema/scope checks;
+    R5 keeps `.env.example` in `files` and `specs/` absent; R7 keeps
     `scripts["check:docs-onboarding"]` exact.
   - `test/user-docs-onboarding-guard.test.mjs` fixtures are updated from
-    the `0.9.2`/`v1.0.0`-future era to the published `1.0.0` era; the test
-    suite must cover the new forbidden-unpublished rule and stale-version
-    failure.
+    the baseline `0.9.2`/`v0.9.1`/`v1.0.0`-future era to the published
+    `1.0.0` era, deriving versions from fixture `package.json` values; no
+    baseline negative test is deleted. New tests cover
+    `R2_UNPUBLISHED_CLAIM` for each forbidden phrase, missing registry
+    install (`R3_REGISTRY_INSTALL`), `R6_VERSION_DRIFT` for a stale
+    `v0.9.2`/`v0.9.1`, `R2_LIMITATIONS_MISSING` for a stale limitations
+    heading, exact 23-rule `RULES` count/ID lock, and positive published-era
+    fixtures.
 - `scripts/docs-link-guard.mjs` (new):
   - Scans tracked markdown in `README.md`, `docs/**/*.md`,
     `skills/**/SKILL.md`. Ignores fenced code blocks and inline code;
     parses markdown links `[text](target)` and image links; ignores
     `http://`, `https://`, `mailto:`, and pure `#anchor` targets; strips
     `#fragment` from relative paths; resolves relative to the file
-    directory; also accepts directory targets containing `README.md` only
-    if the directory exists? No — directory links must resolve to an
-    existing directory or file; missing target fails `DOCS_LINK_BROKEN`.
+    directory; directory links must resolve to an existing directory or
+    file; missing target fails `DOCS_LINK_BROKEN`.
   - Internal-vocabulary isolation: `README.md` fails
     `README_INTERNAL_VOCAB` for case-insensitive tokens `ADR-`, `REQ-W`,
     `specs/`, `LoopX`, `Phase 0`, `Gate 1`, `Gate 2`, `contract hash`,
-    `W35-`/`W4-` task IDs; other user docs (`QUICKSTART`, `INTEGRATIONS`,
+    `W35-`, `W4-T`; other user docs (`QUICKSTART`, `INTEGRATIONS`,
     `AGENT-ONBOARDING`) fail `DOCS_INTERNAL_VOCAB` for `ADR-`, `REQ-W`,
     `specs/` (they may mention release gates generically, not internal task
     IDs). `docs/releases/v1.0.0.md` is allowed release evidence terms but
@@ -332,8 +405,9 @@ an installed package can only rely on `dependencies`.
      `project/node_modules/agent-lark-ui/package.json` version equals
      `${version}`; `project/node_modules/@larksuiteoapi/node-sdk/package.json`
      exists; installed tree contains zero `test/`, `specs/`, `scripts/`
-     directories; no `package-lock.json` from the repo is copied into the
-     installed package.
+     directories and no `docs/releases/v1.0.0.md` (excluded from the
+     immutable tarball); no `package-lock.json` from the repo is copied into
+     the installed package.
   4. Assert every one of the 7 declared bins exists as a shim in
      `project/node_modules/.bin/` (or npm layout equivalent) and as the
      declared `bin` target inside the installed package with mode `0755`
@@ -403,39 +477,71 @@ any network attempt.
   1. `agent-lark-ui --help` and `agent-lark-ui help` (exit 0, usage text
      includes `init`, `doctor`, `setup`, `send`, `reply`, `inbox`, `bridge`,
      `mcp`).
-  2. `agent-lark-ui doctor --env-file <sandbox env> --json` (exit 0, 9
-     checks in exact baseline order, `token_probe` absent, no sentinel in
-     stdout/stderr, store directory not created).
-  3. `agent-lark-send --list-templates --json` (`ok:true`, 8 built-in
-     template names); `agent-lark-send --template pr-review --schema`
-     (`ok:true`/schema JSON, exit 0); `agent-lark-send --blocks-schema`
-     (`ok:true` structured schema, exit 0).
-  4. Template dry-run rendering:
-     `agent-lark-send --template pr-review --request <installed package>/examples/pr-review-request.json --dry-run --json`
-     and `agent-lark-send --request <installed package>/examples/release-approval-request.json --dry-run --json`
-     (exit 0, JSON has `schema: '2.0'` card and `dry_run` marker, no
-     `message_id`); `agent-lark-reply --format card --title "Offline smoke"
-     --text "Hello" --dry-run --json` (exit 0, JSON card rendered);
-     `agent-lark-table --table <installed package>/examples/table-native-metrics.json --dry-run --json`
-     (exit 0, rendered table/card JSON). Each uses the sandbox env file
-     where required and no chat target.
-  5. Structured validation: pass a temp JSON `DecisionRequest` missing
-     required fields to `agent-lark-send --request <tmp> --dry-run --json`;
-     assert non-zero exit, JSON `ok:false` with structured error
-     diagnostics (for example `MISSING_REQUIRED_EVIDENCE` when that field
-     is omitted from a `pr-review` template input), no stack trace, no
-     sentinel echo.
-  6. Local store readback: a small generated ESM harness imported from the
-     installed package (`import { HitlRequestStore, normalizeDecisionRequest }
-     from '<installed package>/src/index.mjs'` — via package export `.`)
-     creates the sandbox store, `register`s a minimal normalized request,
-     reads it back with `get`, asserts `status === 'pending'`, then updates
-     through the public API and asserts the second readback matches; then
+  2. `agent-lark-ui doctor --env-file <sandbox env> --json`: JSON
+     `{ok:true,version,env_file,store_path,checks}` with exit `0`, exactly 9
+     checks in order `node_version`, `package_version`, `env_file`,
+     `app_id`, `app_secret`, `chat_id_default`, `hitl_store`,
+     `store_writable`, `webhook_url`; `app_id`, `app_secret`,
+     `store_writable`, `webhook_url` status `ok`; `token_probe` absent; no
+     sentinel in stdout/stderr; store directory/file not created (zero
+     writes).
+  3. `agent-lark-send --list-templates --json` → exit `0`, JSON
+     `{ok:true,templates:[8 built-in names]}`. `agent-lark-send --template
+     pr-review --schema` → exit `0`, bare JSON top-level keys
+     `template`, `schema_version`, `json_schema`, `minimal_example`
+     (`template:'pr-review'`, `schema_version:'1.0'`), no `ok` envelope.
+     `agent-lark-send --blocks-schema` → exit `0`, bare JSON Schema
+     top-level keys `$schema`, `$id`, `title`, `description`, `type`,
+     `maxItems`, `items`, `$defs` (`$schema` draft 2020-12, `$id` ends
+     `/schemas/blocks-v1.json`, `type:'array'`), no `ok` envelope.
+  4. Template dry-run rendering (exit `0`, exact JSON keys
+     `ok,dry_run,request_id,card_schema,template,blocks,card` with
+     `ok:true`, `dry_run:true`, `card_schema:'2.0'`, `card.schema:'2.0'`,
+     and no `message_id`):
+     - `agent-lark-send --template pr-review --request <installed package>/examples/pr-review-request.json --dry-run --json`
+       (`template:'pr-review'`, non-empty `blocks`).
+     - `agent-lark-send --template release-approval --request <installed package>/examples/release-approval-request.json --dry-run --json`
+       (`template:'release-approval'`, non-empty `blocks`; `--template` is
+       mandatory for template-input examples).
+     - `agent-lark-reply --format card --title "Offline smoke" --text "Hello" --dry-run --json`
+       → exit `0`, keys `ok,dry_run,target,format,chunks,warnings,card_schema,payloads`
+       with `ok:true`, `dry_run:true`, `target:null`, `format:'card'`,
+       `chunks:1`, `card_schema:'2.0'`; `payloads[0].msg_type === 'interactive'`
+       and `JSON.parse(payloads[0].content).schema === '2.0'`.
+     - `agent-lark-table --table <installed package>/examples/table-native-metrics.json --dry-run --json`
+       → exit `0`, keys `ok,dry_run,mode,requested_mode,table,target,card_schema,card,message`
+       with `ok:true`, `dry_run:true`, `mode:'native_table'`,
+       `requested_mode:'auto'`, `target:null`, `card_schema:'2.0'`,
+       `card.schema:'2.0'`.
+     Each uses the sandbox env file where required and no chat target.
+  5. Structured template validation: write temp JSON
+     `{"request_id":"req_gate_invalid"}` and run `agent-lark-send
+     --template pr-review --request <tmp> --dry-run --json`; assert exit
+     `2`, stdout JSON with exact top-level keys
+     `ok,code,template,missing` (`ok:false`,
+     `code:'MISSING_REQUIRED_EVIDENCE'`, `template:'pr-review'`,
+     `missing` non-empty array of `{field,why,hint}`), one human stderr
+     line matching `agent-lark-send: template "pr-review" validation failed
+     (MISSING_REQUIRED_EVIDENCE).`, no stack trace, no sentinel echo. No
+     raw `DecisionRequest` JSON shape error is asserted by C5.
+  6. Local store readback: a small generated ESM harness imports
+     `{ HitlRequestStore, normalizeDecisionRequest }` from the installed
+     package export `.` (`<installed package>/src/index.mjs`), creates the
+     sandbox store `AGENT_HITL_STORE=<sandbox>/store/hitl-requests.json`,
+     normalizes `{request_id:'req_gate_c5', source_bot:'release-gate',
+     kind:'approval', title:'Offline smoke', summary:'Offline store
+     readback'}`, calls `store.register(req, {})`, asserts `get` returns
+     `status === 'pending'`, then resolves through the public API with
+     `store.resolve('req_gate_c5', { choice_id:'approve',
+     choice_label:'Approve', input_text:'', operator_id:'ou_gate_sentinel',
+     resolved_at:'2026-12-21T00:00:00.000Z',
+     event_id:'evt_gate_sentinel' })` and asserts the second readback has
+     `status === 'resolved'` and `decision_resolved === true`; then
      `agent-lark-send --outbox-status --store <sandbox store> --json` (exit
-     0, JSON counts) and `agent-lark-send --metrics --store <sandbox store>
-     --json` (exit 0, JSON metrics) read the same sandbox store without
-     modifying host paths. If the public export shape differs, the harness
-     uses only `src/index.mjs` exports named in `00-context.md` §2.
+     `0`, JSON counts) and `agent-lark-send --metrics --store <sandbox
+     store> --json` (exit `0`, JSON metrics) read the same sandbox store
+     without modifying host paths. Only public `src/index.mjs` exports named
+     in `00-context.md` §2 are used.
   7. After every command: assert `GATE_NETWORK_LOG` is empty; if non-empty
      fail `C5_NETWORK_ATTEMPTED` listing the attempted API names.
   8. Assert every stdout/stderr contains none of the sentinel values and
@@ -458,18 +564,32 @@ semantics, client configs, skill copies, and idempotency.
 `HOME=<sandbox>/home`, `XDG_CONFIG_HOME=<sandbox HOME>/.config`,
 `CODEX_HOME=<sandbox>/codex-home`, `TZ=UTC`, and network blocker:
 
-1. **Doctor.**
-   - Missing env file: `agent-lark-ui doctor --env-file <missing> --json`
-     → exit `1`; JSON `ok:false`; check names in exact order with the
-     documented 9 names; `env_file` status `fail`; no sentinel present
-     (none supplied).
-   - After `init` with sentinel credentials and a sentinel webhook URL
-     `https://example.invalid/hook/<sentinel>`: `doctor --json` → exit `0`
-     or `1` only if a documented non-credential check fails (assert
-     `ok` matches aggregate statuses; `webhook_url` is `ok` when the URL is
-     set); exact 9 check names; `store_writable` ok; sentinel app id,
-     secret, webhook token never appear in stdout/stderr; assert sandbox
-     store path does not exist after doctor (zero writes).
+1. **Doctor** (three distinct contracts; the missing-file path is a config
+   error, not a 9-check JSON run).
+   - Missing explicit env file: `agent-lark-ui doctor --env-file <missing>
+     --json` → exit `2`; stdout is exactly empty (no JSON, no checks); stderr
+     is the single human line
+     `agent-lark-ui doctor: Env file not found: <path>` plus newline. Assert
+     no `checks` JSON appears and no store path is created; failure code
+     `C6_DOCTOR_CONFIG_ERROR` on mismatch.
+   - Existing empty env file (`<sandbox>/empty.env`, zero bytes):
+     `doctor --env-file <sandbox>/empty.env --json` → exit `1`; stdout JSON
+     with exact keys `ok,version,env_file,store_path,checks`,
+     `ok:false`, exactly 9 checks in exact order `node_version:ok`,
+     `package_version:ok`, `env_file:ok`, `app_id:fail`,
+     `app_secret:fail`, `chat_id_default:warn`, `hitl_store:warn`,
+     `store_writable:ok`, `webhook_url:warn`, `token_probe` absent;
+     zero writes (sandbox store path absent) and no sentinel echoed;
+     failure code `C6_DOCTOR_CONTRACT_MISMATCH` on mismatch.
+   - After `init` with sentinel credentials, sentinel chat id, and sentinel
+     webhook URL `https://example.invalid/hook/<sentinel>`:
+     `doctor --env-file <env> --json` → exit `0`, `ok:true`, same JSON keys
+     and 9 checks in the same order with `node_version`, `package_version`,
+     `env_file`, `app_id`, `app_secret`, `chat_id_default`, `store_writable`,
+     `webhook_url` all `ok` and `hitl_store` `warn` (missing store file is
+     expected); `token_probe` absent; sentinel app id, secret, and webhook
+     token never appear in stdout/stderr; sandbox store path/file does not
+     exist after doctor (zero writes; failure code `C6_DOCTOR_WROTE_STORE`).
    - `doctor --live` is not invoked in C6 (network-blocked).
 2. **Init.**
    - `agent-lark-ui init --env-file <sandbox HOME>/.config/agent-lark-ui/.env
@@ -515,7 +635,10 @@ semantics, client configs, skill copies, and idempotency.
 
 **Consequences.** Onboarding contract is proven from the tarball-installed
 binaries. C6 fails closed if any default path escapes the sandbox HOME,
-`CODEX_HOME`, or `XDG_CONFIG_HOME`.
+`CODEX_HOME`, or `XDG_CONFIG_HOME`. C6 failure codes: `C6_DOCTOR_CONFIG_ERROR`,
+`C6_DOCTOR_CONTRACT_MISMATCH`, `C6_DOCTOR_WROTE_STORE`, `C6_INIT_FAILED`,
+`C6_SETUP_FAILED`, `C6_SKILL_COPY_MISMATCH`, `C6_SECRET_ECHOED`,
+`C6_PATH_ESCAPED`.
 
 ## ADR-W4-009 — C7 MCP stdio E2E: 14 tools, deterministic local calls, wait/metrics/inbox contracts
 
@@ -559,15 +682,21 @@ schemas and local behavior.
        `ok:true`; unknown template → `ok:false`,
        `code:'UNKNOWN_TEMPLATE'`, `available_templates` list;
        `get_ui_blocks_schema` → `ok:true`, `blocks_schema` present.
-    4. `send_decision_card` with `{ template: 'pr-review', request:
-       <pr-review example input>, dry_run: true, store_path: <sandbox store> }`
-       → `structuredContent.ok === true`, `dry_run === true`,
-       `card_schema === '2.0'`, `card` object present, no `message_id`;
-       assert sandbox store file not created by dry-run (or if it exists
-       from an earlier step, bytes unchanged).
-    5. Structured validation: `send_decision_card` with missing required
-       template field → `isError: true`, `structuredContent.ok === false`,
-       structured diagnostics, no stack trace.
+    4. `send_decision_card` with canonical `input`:
+       `{ template: 'pr-review', input: <pr-review example input>,
+       dry_run: true, store_path: <sandbox store> }` → `isError:false`,
+       `structuredContent.ok === true`, `dry_run === true`,
+       `card_schema === '2.0'`, `card` object present, `request_id` present,
+       no `message_id`; assert sandbox store file not created by dry-run
+       (or if it exists from an earlier step, bytes unchanged). C7 uses
+       only the canonical `input` property; it never relies on the `request`
+       alias.
+    5. Structured validation: `send_decision_card` with
+       `{ template: 'pr-review', input: {}, dry_run: true }` → `isError:true`,
+       payload exact keys `ok,code,template,missing` with `ok:false`,
+       `code:'MISSING_REQUIRED_EVIDENCE'`, `template:'pr-review'`,
+       `missing` non-empty array of `{field,why,hint}`; no stack trace, no
+       sentinel echo, zero writes.
     6. `get_decision_metrics` with `{ store_path: <sandbox empty store> }` →
        payload has `tool: 'get_decision_metrics'`, `counts_by_state` keys
        `sent`, `resolved`, `applied`, `failed`, `expired`, `cancelled`,
@@ -576,16 +705,34 @@ schemas and local behavior.
        `unauthorized_attempts`; with `{ since: 'bad-time', reconcile: true }`
        → `code:'INVALID_TOOL_ARGUMENTS'`, `isError:true`, zero writes
        (store file absent/unchanged).
-    7. `wait_for_decision`:
+    7. `wait_for_decision` (three required cases; the resolved terminal case
+       is mandatory, not conditional):
        - `{ request_id: 'req_gate_missing', store_path: <empty store>,
-         timeout_ms: 0 }` → `ok:false`, `code:'NOT_FOUND'`, `found:false`,
-         `timed_out:false`, null status fields present.
-       - Seed a pending request directly into the sandbox store using the
-         installed package's exported `HitlRequestStore` in a setup harness;
-         call `wait_for_decision` with `{ request_id, store_path,
-         timeout_ms: 100, poll_interval_ms: 10 }` → `ok:true`,
-         `timed_out:true`, `code:'TIMEOUT'`, `found:true`,
-         `status:'pending'`.
+         timeout_ms: 0 }` → `isError:false`, `ok:false`,
+         `code:'NOT_FOUND'`, `found:false`, `timed_out:false`, null status
+         fields present.
+       - Seed a pending request into the sandbox store with the installed
+         package's public `HitlRequestStore` via a setup harness
+         (`register` of a normalized request); call `wait_for_decision`
+         with `{ request_id, store_path, timeout_ms: 100,
+         poll_interval_ms: 10 }` → `ok:true`, `timed_out:true`,
+         `code:'TIMEOUT'`, `found:true`, `status:'pending'`.
+       - Seed a resolved terminal request via public APIs in the setup
+         harness: normalize `{ request_id:'req_gate_resolved',
+         source_bot:'release-gate', kind:'approval', title:'Gate',
+         summary:'Resolved seed' }`, `store.register(req, {})`, then
+         `store.resolve('req_gate_resolved', { choice_id:'approve',
+         choice_label:'Approve', input_text:'',
+         operator_id:'ou_gate_sentinel',
+         resolved_at:'2026-12-21T00:00:00.000Z',
+         event_id:'evt_gate_sentinel' })`. Call `wait_for_decision` with
+         `{ request_id:'req_gate_resolved', store_path, timeout_ms: 0 }` →
+         `isError:false`, payload keys include
+         `ok,found,request_id,status,decision_resolved,resolution,
+         timed_out,expired,waited_ms,poll_count`; assert `ok:true`,
+         `found:true`, `timed_out:false`, `expired:false`,
+         `status:'resolved'`, `decision_resolved:true`,
+         `resolution.choice_id === 'approve'`.
        - Invalid args (`timeout_ms: -1`) → `code:'INVALID_TOOL_ARGUMENTS'`.
     8. Inbox tools with `AGENT_LARK_INBOUND_INBOX_DIR` unset:
        `peek_inbound_inbox`, `claim_inbound_batch`, `ack_inbound_messages`
@@ -594,24 +741,65 @@ schemas and local behavior.
        `code:'INBOX_NOT_CONFIGURED'`; assert no inbox dir created.
     9. After session: `GATE_NETWORK_LOG` empty; stderr/stdout contain no
        sentinel credentials.
-  - **Session B (configured temp inbox):** env includes
-    `AGENT_LARK_INBOUND_INBOX_DIR=<sandbox>/inbox`. A setup harness using
-    installed package `createInboundInbox` enqueues 2 pending records
-    (sentinel chat/message ids) and takes a baseline listing.
-    1. `peek_inbound_inbox {}` → `ok:true`, `configured:true`,
-       `mode:'peek'`, `total_batches === 2`, `truncated:false`; inbox files
-       unchanged (byte/mtime baseline equal).
+  - **Session B (configured temp inbox, deterministic two-chat fixture).**
+    Env includes `AGENT_LARK_INBOUND_INBOX_DIR=<sandbox>/inbox`. A setup
+    harness uses only installed-package public API `createInboundInbox({
+    dir, now: () => t0, ackTimeoutMs: 60000, scrubber: (t) => String(t) })`
+    and makes enrichment-ready records (enqueued pending records are
+    preview-only and not claimable):
+    - Record 1: `{ message_id:'om_gate_0001',
+      chat_id:'oc_gate_sentinel_0001', chat_type:'p2p',
+      sender_open_id:'ou_gate_sentinel', message_type:'text',
+      text:'gate one' }`.
+    - Record 2: `{ message_id:'om_gate_0002',
+      chat_id:'oc_gate_sentinel_0002', chat_type:'p2p',
+      sender_open_id:'ou_gate_sentinel', message_type:'text',
+      text:'gate two' }`.
+    - For each record: `enqueue(record)` → `claimEnrichment(message_id,
+      { at: t0 })` → `completeEnrichment(message_id, { text: record.text,
+      at: t0 })`. With default `batchByRoot=false`, two distinct chats form
+    exactly two claimable groups, sorted by chat id
+    (`oc_gate_sentinel_0001` first). Capture baseline inbox file bytes.
+    1. `peek_inbound_inbox { limit: 50 }` → `ok:true`, `configured:true`,
+       `mode:'peek'`, `total_batches === 2`, `truncated:false`; batches
+       sorted by chat id, each with `state:'received'`,
+       `claimable:true`, `message_ids` a singleton (`om_gate_0001` /
+       `om_gate_0002`), `message_count:1`; inbox files unchanged
+       (byte/mtime baseline equal).
     2. `claim_inbound_batch { limit: 1 }` → `ok:true`, `mode:'claim'`,
-       `claimed_count === 1`, one batch with lease id; second claim returns
-       remaining batch.
-    3. `ack_inbound_messages` with claimed message ids and lease id →
-       `ok:true`, `mode:'ack'`, `configured:true`, ack envelope fields;
-       re-ack same ids → idempotent success (no error, same final state);
-       wrong lease id → structured lease error, state unchanged.
-    4. `peek_inbound_inbox {}` → `total_batches === 0`.
-    5. Invalid limit (`limit: 0` or `501`) → `INVALID_TOOL_ARGUMENTS` with
-       `errors[].path`, zero disk writes.
-    6. Network log empty; sentinel never echoed.
+       `claimed_count === 1`, one batch for
+       `chat_id:'oc_gate_sentinel_0001'`, `records` containing
+       `om_gate_0001`, non-empty `lease_id`, `lease_expires_at`; record is
+       `in_flight` on disk.
+    3. Wrong lease while `in_flight`: `ack_inbound_messages { message_ids:
+       ['om_gate_0001'], lease_id: 'wrong-lease' }` → `isError:true`,
+       `ok:false`, `acked:[]`, `in_flight:['om_gate_0001']`,
+       `errors:[{ message_id:'om_gate_0001',
+       code:'INBOX_LEASE_MISMATCH' }]`; record stays `in_flight` and inbox
+       file bytes equal baseline-after-claim.
+    4. Correct lease ack: `ack_inbound_messages { message_ids:
+       ['om_gate_0001'], lease_id: <claimed lease_id> }` → `isError:false`,
+       `ok:true`, `mode:'ack'`, `configured:true`, `acked:['om_gate_0001']`,
+       `errors:[]`, state `acked`.
+    5. Re-ack without lease: `ack_inbound_messages { message_ids:
+       ['om_gate_0001'] }` → `isError:false`, `ok:true`, `acked:[]`,
+       `already_acked:['om_gate_0001']`, `errors:[]`; idempotent, final
+       state unchanged, bytes unchanged.
+    6. Second `claim_inbound_batch { limit: 1 }` → `claimed_count === 1`,
+       one batch for `chat_id:'oc_gate_sentinel_0002'`, `records` containing
+       `om_gate_0002`, new lease; ack with that correct lease → `ok:true`,
+       `acked:['om_gate_0002']`.
+    7. `peek_inbound_inbox { limit: 50 }` → `ok:true`,
+       `total_batches === 0`, `batches:[]`, `truncated:false`.
+    8. Invalid limits (`peek_inbound_inbox { limit: 0 }` and `{ limit: 501
+       }`, `claim_inbound_batch { limit: 0 }`) → `isError:true`, `ok:false`,
+       `code:'INVALID_TOOL_ARGUMENTS'`, `tool` matches invoked tool,
+       `errors[].path` names the argument (`arguments.limit`), `errors[].why`
+       includes the documented 1..500 / 1..50 bound; zero disk writes
+       (inbox bytes unchanged from baseline).
+    9. Network log empty; sentinel never echoed; every `ack_inbound_messages`
+       result also carries the ack envelope fields
+       `ok,acked,already_acked,received,in_flight,dead_letter,unknown,errors`.
 - Every `tools/call` result: assert `content[0].type === 'text'` and
   `JSON.parse(content[0].text)` deep-equals `structuredContent`.
 
@@ -664,12 +852,12 @@ The Codex binary may be absent in CI.
   5. Spawn `codex mcp list --json` with a second empty sandbox
      `CODEX_HOME=<sandbox>/empty-codex-home` → exit `0`, JSON `[]`; proves
      the CLI reads the sandbox home and not the host config.
-  6. `GATE_NETWORK_LOG` recorded only for codex if it attempted network
-     (codex `mcp list` is local; network attempts by the Codex binary are
-     not expected and fail `C8_NETWORK_ATTEMPTED` if observed via the
-     preload; native Rust binary does not load Node preload, so the check
-     relies on sandbox isolation and the host snapshot instead — documented
-     in C10).
+  6. `GATE_NETWORK_LOG` records Node-child network attempts only. The
+     `codex` binary is a native Rust executable and does not load
+     `NODE_OPTIONS=--require` Node preloads; `codex mcp list` is local, and
+     C8 relies on sandbox isolation, C10 host-guard/snapshot invariants,
+     and the network blocker for any Node child it spawns (documented in
+     C10). A Node-child network attempt fails `C8_NETWORK_ATTEMPTED`.
 - XDG config dirs under sandbox; host snapshot (C10) wraps `all-offline`,
   including C8.
 - Failure codes: `C8_CODEX_MISSING` (required only),
@@ -691,10 +879,21 @@ bridge. Yet `v1.0.0` must not publish without real-tenant evidence.
 
 **Decision.**
 
-- C9 is a manual owner gate executed on the tarball produced from the exact
-  approved phase-1 HEAD `H1` (SHA-256 recorded in the gate report and release
-  notes). The owner runs the installed package (not the repo checkout) with
-  an env file outside the repository.
+- **Immutable artifact model (fixed-point-free).** `package.json#files`
+  includes `"!docs/releases/v1.0.0.md"`, so the release notes file is present
+  in the repository, tag, and GitHub Release body but is excluded from the
+  npm tarball. `H1` is the Phase 1 source HEAD after `W4-T12`; C9 owner
+  sign-off executes on the installed package from the `H1` tarball; the
+  tarball's SHA-256 is recorded in the gate report and release notes. After
+  sign-off, implementer commits `H2`, which changes only the excluded
+  `docs/releases/v1.0.0.md` (C9 evidence block and finalized notes). Because
+  npm pack is deterministic (verified: two baseline packs produced identical
+  `.tgz` SHA-256) and the only changed file is excluded from `files`, `H2`
+  packs to byte-identical bytes as `H1`. The C9-signed tarball bytes, the
+  Gate 2-approved tarball bytes, and the published tarball bytes are the
+  same immutable artifact; recording the tarball SHA-256 inside the excluded
+  release notes creates no self-hash loop. The owner runs the installed
+  package (not the repo checkout) with an env file outside the repository.
 - Four checkpoints, each PASS/FAIL:
   1. **Card 2.0 live delivery.** From the installed package, send a
      sanitized `pr-review` (or `release-approval`) decision card with
@@ -719,33 +918,66 @@ bridge. Yet `v1.0.0` must not publish without real-tenant evidence.
      numbers match; confirm the response includes `persisted` readback (no
      `STORE_PERSIST_FAILED` / `STORE_READBACK_FAILED`), and the live send
      store record readback matches the request id and card message id.
-  4. **Busy-period Pull drain zero-loss.** With the live bridge connected
-     and `AGENT_LARK_INBOUND_INBOX_DIR` configured in the owner env, send a
-     known batch of N messages (N recorded, e.g. 5–10) to the bot chat
-     during a busy period; drain from the installed package with
-     `agent-lark-ui inbox pull --peek --json`, `agent-lark-ui inbox pull
-     --claim --limit 1 --json`, and `agent-lark-ui inbox ack --message-id
-     <id> --lease-id <lease_id> --json` until `peek` returns zero
-     `total_batches`; assert every sent message was observed, claimed,
-     and acked exactly once (counts match N, no duplicates, no leftovers,
-     re-ack of one id is idempotent, gateway idempotency key unchanged).
-     Repeat one drain cycle using MCP `peek_inbound_inbox`,
-     `claim_inbound_batch`, `ack_inbound_messages` against the same inbox
-     with the same zero-loss assertions.
+  4. **Busy-period Pull drain zero-loss (ownership-agnostic shared inbox).**
+     With the live bridge connected and `AGENT_LARK_INBOUND_INBOX_DIR`
+     configured in the owner env, send a known batch of N messages (N
+     recorded, e.g. 5–10) to the bot chat during a busy period; the live
+     bridge may concurrently claim and dispatch some records while the
+     owner drains from the installed package using CLI
+     `agent-lark-ui inbox pull --peek --json`, `inbox pull --claim --limit 1
+     --json`, `inbox ack --message-id <id> [--lease-id <lease>] --json` and
+     MCP `peek_inbound_inbox`, `claim_inbound_batch`,
+     `ack_inbound_messages`. Claiming is compare-and-swap all-or-nothing:
+     every batch is owned by exactly one claimant (bridge or manual
+     CLI/MCP), so overlap is impossible by construction. Protocol:
+     - The bridge may claim/dispatch records in the live inbox and never
+       acks. Manual CLI/MCP consumers claim only remaining `received` groups
+       via CAS lease and are the sole acker for the records they observe.
+     - A manually claimed record is `in_flight` and is acked with its own
+       matching `lease_id`; a bridge-dispatched record is acked without a
+       lease. A manual consumer never claims or acks an `in_flight` record
+       owned by another claimant; it skips that record until its owner acks
+       it.
+     - Each drain cycle executes peek, claim (including one MCP claim that
+       may return `claimed_count: 0` if the bridge already claimed all
+       available records — still a required executed call), and ack of
+       every observed claimable/dispatched record; repeat until `peek`
+       returns `total_batches === 0`. At least one complete CLI cycle and
+       one complete MCP cycle run against the inbox.
+     - Aggregate assertions over all N unique message ids: every id was
+       observed and acked exactly once; `acked_count === N`;
+       `bridge_dispatched_unique_count + manual_cli_claimed_count +
+       manual_mcp_claimed_count === N`; `dead_letter === 0`, `unknown === 0`,
+       no duplicates, no leftovers, final peek `total_batches === 0`; re-ack
+       of one id is idempotent (no error, state unchanged); gateway
+       idempotency key unchanged. No fixed per-process claim count is
+       expected because live bridge timing varies.
+     - Evidence records N, `bridge_dispatched_unique_count`,
+       `manual_cli_claimed_count`, `manual_mcp_claimed_count`,
+       `acked_count`, `dead_letter`, final peek count; sanitized counts only.
 - Sanitized evidence recorded in `docs/releases/v1.0.0.md` C9 row/block:
-  checkpoint PASS/FAIL, UTC date/time, tarball SHA-256, N for the drain,
-  sanitized counts, owner sign-off identifier as a role label only; no app
-  id, app secret, webhook URL/token, chat id, user/open id, message id,
-  lease id raw value, or env file path. The raw values stay in the owner's
-  environment.
-- Evidence protocol: owner executes on tarball from HEAD `H1`; implementer
-  commits docs-only `H2` updating `docs/releases/v1.0.0.md` C9 block;
-  `git diff --name-only H1 H2` must be exactly
-  `docs/releases/v1.0.0.md`. Automated gates re-run at `H2`;
-  `gate:release --stage c9 --check-evidence --expect-tarball-sha256 <sha>`
-  validates the evidence block is complete, all four PASS, contains no
-  secret-like strings, and records `H1`/tarball SHA. Gate 2 approval record
-  names `H1` (C9 tarball) and `H2` (publish HEAD).
+  checkpoint PASS/FAIL, UTC date/time, tarball SHA-256, `H1` source commit,
+  N for the drain, sanitized ownership counts, owner sign-off identifier as
+  a role label only; no app id, app secret, webhook URL/token, chat id,
+  user/open id, message id, lease id raw value, or env file path. The raw
+  values stay in the owner's environment.
+- Evidence protocol: owner executes on the installed package from the `H1`
+  tarball; implementer commits `H2` whose diff from `H1` is exactly
+  `docs/releases/v1.0.0.md` (C9 block + finalized notes). Automated gates
+  re-run at `H2`; `gate:release --stage c9 --check-evidence
+  --expect-tarball-sha256 <sha>` validates the evidence block is complete,
+  all four PASS, contains no secret-like strings, records `H1` and tarball
+  SHA, and:
+  - fails `C9_TARBALL_SHA_MISMATCH` if the block's tarball SHA-256 differs
+    from `--expect-tarball-sha256`;
+  - freshly runs `npm pack` from current HEAD (`H2`) into a temp path and
+    fails `C9_PUBLISH_TARBALL_MISMATCH` if the computed tarball SHA-256
+    differs from the block/expected value (proves current HEAD packs to the
+    exact C9-signed bytes);
+  - fails `C9_DELTA_SCOPE_INVALID` if `git diff --name-only H1..HEAD` is not
+    exactly `docs/releases/v1.0.0.md`.
+  Gate 2 approval record names `H1` (C9 tarball source commit), `H2`
+  (publish HEAD), `H2` tree SHA, and the approved tarball SHA-256.
 - `c9` stage never runs live commands automatically; without
   `--check-evidence` it returns `MANUAL_PENDING` with guidance; `--final`
   (used before Gate 2) fails if any checkpoint is not PASS.
@@ -791,36 +1023,94 @@ hosts differ; directories may not exist.
 - `scripts/release-gate/lib/host-guard.cjs` is a CommonJS preload passed to
   every Node child of C1–C8 via `NODE_OPTIONS=--require <path>` with env
   `GATE_PROTECTED_ROOTS=<JSON array of absolute root paths>` and
-  `GATE_HOST_ACCESS_LOG=<file>`. It wraps `node:fs` and `node:fs/promises`
-  entry points (`open`, `openSync`, `readFile`, `readFileSync`,
-  `readdir`, `readdirSync`, `stat`, `lstat`, `statSync`, `lstatSync`,
-  `access`, `accessSync`, `existsSync`, `createReadStream`, `writeFile`,
-  `writeFileSync`, `mkdir`, `mkdirSync`, `rm`, `rmSync`, `unlink`,
-  `unlinkSync`, `rename`, `renameSync`, `copyFile`, `copyFileSync`) so any
-  path whose resolved absolute value equals or is inside a protected root
-  logs `{ api, path, ts }` to `GATE_HOST_ACCESS_LOG` and throws an Error
-  with `code = 'GATE_HOST_ACCESS_BLOCKED'`. Non-existent path resolution is
-  normalized with `path.resolve`. The guard is strict: a blocked read
-  fails the child; the gate inspects the log and fails
+  `GATE_HOST_ACCESS_LOG=<file>`. It wraps every path-keyed `node:fs` entry
+  point (sync variants where they exist): `access`/`accessSync`,
+  `appendFile`/`appendFileSync`, `chmod`/`chmodSync`, `chown`/`chownSync`,
+  `copyFile`/`copyFileSync`, `cp`/`cpSync`, `createReadStream`,
+  `createWriteStream`, `existsSync`, `link`/`linkSync`,
+  `lstat`/`lstatSync`, `mkdir`/`mkdirSync`, `mkdtemp`/`mkdtempSync`,
+  `open`/`openSync`, `opendir`/`opendirSync`, `readFile`/`readFileSync`,
+  `readdir`/`readdirSync`, `readlink`/`readlinkSync`,
+  `realpath`/`realpathSync`, `rename`/`renameSync`, `rm`/`rmSync`,
+  `rmdir`/`rmdirSync`, `stat`/`statSync`, `symlink`/`symlinkSync`,
+  `truncate`/`truncateSync`, `unlink`/`unlinkSync`,
+  `utimes`/`utimesSync`, `writeFile`/`writeFileSync`; and the
+  `node:fs/promises` equivalents: `access`, `appendFile`, `chmod`, `chown`,
+  `copyFile`, `cp`, `link`, `lstat`, `mkdir`, `mkdtemp`, `open`, `opendir`,
+  `readFile`, `readdir`, `readlink`, `realpath`, `rename`, `rm`, `rmdir`,
+  `stat`, `symlink`, `truncate`, `unlink`, `utimes`, `writeFile`.
+  Two-path APIs (`rename`, `copyFile`, `cp`, `link`, `symlink`) check both
+  path arguments; for `symlink` the target is resolved relative to the
+  link's parent directory. Path checks canonicalize before prefix
+  comparison so a symlink alias cannot bypass a lexical prefix: resolve the
+  argument with `path.resolve`, walk up to the nearest existing ancestor,
+  resolve that ancestor with the original unwrapped `realpathSync`, append
+  the remaining segments, and check both lexical-resolved and
+  canonical-real paths against canonicalized protected roots (protected
+  roots themselves resolved once at gate start). Non-existent paths with
+  no existing ancestor use `path.resolve` normalization. A path that equals
+  or is inside a protected root logs `{ api, path, ts }` to
+  `GATE_HOST_ACCESS_LOG` and throws an Error with
+  `code = 'GATE_HOST_ACCESS_BLOCKED'`. The guard logs a redacted path only
+  (never file contents); the gate inspects the log and fails
   `C10_HOST_ACCESS_BLOCKED` even if a child caught the error.
-  Native binaries (`npm`, `codex`) do not load Node preload; for them the
-  gate relies on sandbox env isolation and the pre/post snapshot invariant.
+  Enforceable scope is documented explicitly: Node children that load the
+  preload are covered; native binaries and shells are not. `codex` is a
+  native Rust binary that does not load Node preloads (C8 relies on sandbox
+  env isolation plus the pre/post snapshot invariant). `npm` is a Node.js
+  program and does honor `NODE_OPTIONS=--require` (verified with a preload
+  marker on npm 11.16.0), so npm children are covered by the host guard as
+  well as sandbox env and snapshot checks.
 - Env isolation assertions before each child spawn: the child env is built
   fresh from an allowlist (`PATH`, `LANG`, `LC_ALL`, `TZ`, `TMPDIR`, plus
-  sandbox `HOME`, `XDG_CONFIG_HOME`, `CODEX_HOME`, `npm_config_cache`, etc.);
-  the gate rejects any child env value that equals or contains a protected
-  root or the parent `AGENT_ENV_FILE` path, except when that path is inside
-  the sandbox. `GATE_PROTECTED_ROOTS` itself is passed only to the preload
-  and excluded from command-visible args.
+  sandbox `HOME`, `XDG_CONFIG_HOME`, `CODEX_HOME`, `npm_config_cache`, etc.).
+  `GATE_CONTROL_ENV_KEYS = new Set(['GATE_PROTECTED_ROOTS',
+  'GATE_HOST_ACCESS_LOG', 'GATE_NETWORK_LOG', 'NODE_OPTIONS'])` are exempt
+  from the non-control protected-root/secret substring scan because they
+  carry gate control paths/preload flags; each is separately validated
+  (`GATE_HOST_ACCESS_LOG` and `GATE_NETWORK_LOG` inside the sandbox;
+  `GATE_PROTECTED_ROOTS` parses as a JSON array of absolute roots equal to
+  the expected set; `NODE_OPTIONS` equals the exact `--require` preload
+  flag(s) only). Every non-control env value is scanned for any protected
+  root, the parent `AGENT_ENV_FILE` path, and forbidden secret sentinels;
+  path-like non-control values must resolve inside the sandbox. A leak
+  throws Error `code = 'GATE_ENV_LEAK'` and fails the stage `C10_ENV_LEAK`.
+  Unit tests assert a fully built guarded child env passes
+  `assertIsolatedEnv`, a non-control value containing a protected root or
+  secret sentinel fails, and a path-like value outside the sandbox fails.
+  `GATE_CONTROL_ENV_KEYS` values are passed only as needed and never exposed
+  as command-visible arguments.
 - `checks/c10-host-pollution.mjs` and the `run-gate.mjs` wrapper:
   - Take `before` snapshot, run requested stages C1–C8 (each in its own
     sandbox), take `after` snapshot; compare root existence, entries
-    (added/removed/changed `type/size/mtimeMs/mode/sha256`). Any delta
-    fails `C10_HOST_MUTATED` with a sanitized path list (basename +
-    relative entry, no home prefix in report; the full diagnostic stays in
-    stderr only if `--verbose`).
+    (added/removed/changed `type/size/mtimeMs/mode/sha256`).
+  - **Gate-owned deterministic checks** (always a product failure, no
+    environmental excuse): worktree cleanliness, sandbox cleanup, LoopX
+    registry paths `<repo>/.loopx/registry.json` and
+    `~/.loopx/registry.global.json` unchanged, `GATE_HOST_ACCESS_LOG`
+    empty, and repo-local protected paths (`<repo>/.loopx`, `<repo>/.env`,
+    `<repo>/.runtime/hitl-requests.json`) unchanged. Any delta here fails
+    `C10_HOST_MUTATED` with `invalidation:'gate'` and stage status
+    `FAIL`; sanitized path list only (basename + relative entry, no home
+    prefix in report; full diagnostic stderr only with `--verbose`).
+  - **Broad live host roots** (`~/.codex`, `~/.claude`, `~/.cursor`,
+    `~/.config/agent-lark-ui`, the two macOS Library service-manager
+    directories, `~/.config/systemd/user`, `~/.loopx`, and live parent
+    env/store paths): equality of `before_digest`/`after_digest` is
+    meaningful only under the documented **quiescent, exclusive host
+    prerequisite** — no concurrent agents, editors, or service managers
+    writing those roots while the gate runs. CI must run on an ephemeral
+    dedicated runner/VM/container or a dedicated ephemeral OS user/HOME with
+    no parallel jobs sharing `HOME`; local runs require a quiet window with
+    no concurrent sessions. A delta on broad roots fails closed with
+    `C10_ENVIRONMENT_MUTATED`, sets `host_pollution.invalidation =
+    'environmental'` and stage status `ENV_INVALIDATED`, report `ok:false`,
+    exit `1`, and requires a rerun on a quiescent host; it is classified as
+    environmental invalidation rather than a deterministic product failure.
+    `quiescent_prerequisite_met` is recorded in the report and documented in
+    run instructions.
   - Assert `GATE_HOST_ACCESS_LOG` is empty across all stages; otherwise
-    `C10_HOST_ACCESS_BLOCKED`.
+    `C10_HOST_ACCESS_BLOCKED` (gate-owned deterministic failure).
   - Assert no sandbox path leaked into the repository worktree: snapshot
     `git status --porcelain` before/after (ignoring nothing; gate must leave
     the worktree unchanged) — fails `C10_WORKTREE_DIRTY` if the gate itself
@@ -831,14 +1121,20 @@ hosts differ; directories may not exist.
   - Cleanup all sandboxes created by the gate unless `--keep`; a leftover
     sandbox fails `C10_SANDBOX_LEAK`. Report records sandbox basenames only.
 - Running the gate with unrelated agents writing `~/.claude` concurrently
-  can cause a false-positive mutation; the gate documents "run in a quiet
-  window" and reports the exact changed entries. The gate never modifies
-  host paths to "fix" state.
+  invalidates the broad-root snapshot; the gate documents the quiescent,
+  exclusive host prerequisite, classifies such diffs as environmental
+  invalidation (`ENV_INVALIDATED`), and reports the exact changed entries.
+  The gate never modifies host paths to "fix" state.
 
 **Consequences.** C1–C8 run under one pre/post invariant with both
-syscall-level read denial for Node children and metadata/content mutation
-proof for all children. C10 itself performs read-only host snapshots; that
-is the only host access and is explicitly permitted by the gate.
+syscall-level read/read-write denial for Node children (including npm) and
+metadata/content mutation proof for all children, with native `codex`
+explicitly documented as outside Node-preload coverage and covered by
+sandbox isolation and snapshot. Gate-owned invariants are deterministic
+product assertions; broad live-host snapshot equality is a preconditioned
+environmental assertion that fails closed with `ENV_INVALIDATED` when the
+host is not quiescent. C10 itself performs read-only host snapshots; that is
+the only host access and is explicitly permitted by the gate.
 
 ## ADR-W4-013 — Release gate artifacts, Human Gate 2, `bot:发版运维官` boundary, rollback protocol
 
@@ -871,7 +1167,12 @@ performs a reproducible exact-HEAD sequence.
      outputs.
   5. `## Tarball manifest` — filename, entry count, packed size, unpacked
      size, SHA-256/SHA-512 integrity, and a summarized manifest (top-level
-     groups + exact skill files; no secret values).
+     groups + exact skill files; no secret values). Because
+     `docs/releases/v1.0.0.md` is excluded from the npm tarball by the
+     `files` negation, these values are computed from the immutable tarball
+     and recorded directly in release notes with no self-hash loop; the
+     entry list states that v1.0.0 release notes are repository/GitHub
+     Release artifacts and are not packed.
   6. `## Upgrade notes from v0.9.2` — numbered upgrade steps for tarball
      users, registry install (after publish), Node.js `>=22.0.0`, env-file
      and store compatibility (store version 2 unchanged), MCP config
@@ -882,15 +1183,19 @@ performs a reproducible exact-HEAD sequence.
   repeatable process:
   - Pre-flight `npm publish --dry-run` checklist (executed by the operator
     from the exact tag checkout, never by the worker): `npm pack --dry-run
-    --json` file-list audit and size ceilings; `git status --porcelain`
-    clean; `git rev-parse HEAD` equals approved HEAD; npm auth `npm whoami`;
-    name availability `npm view agent-lark-ui version` (expected `404`/not
-    found before first publish) and ownership check for subsequent releases;
-    2FA/OTP readiness (`--otp <code>` or web-auth challenge); explicit
-    `--access public`; `npm publish --dry-run --access public` output
-    compared with the approved tarball manifest; post-publish verification
-    `npm view agent-lark-ui@1.0.0 version dist.tarball dist.integrity
-    dist.shasum`; fresh `/tmp` install smoke
+    --json` file-list audit and size ceilings; pack a fresh `.tgz` from the
+    tag checkout and assert its SHA-256 equals the C9-signed/Gate 2-approved
+    tarball SHA-256 (byte-identical artifact); `git status --porcelain`
+    clean; `git rev-parse HEAD` equals approved publish HEAD `H2`; npm auth
+    `npm whoami`; name availability `npm view agent-lark-ui version`
+    (expected `404`/not found before first publish) and ownership check for
+    subsequent releases; 2FA/OTP readiness (`--otp <code>` or web-auth
+    challenge); explicit `--access public`; `npm publish --dry-run --access
+    public` output compared with the approved tarball manifest (assert no
+    `docs/releases/v1.0.0.md` entry; GitHub Release body is sourced from
+    the repository file); post-publish verification `npm view
+    agent-lark-ui@1.0.0 version dist.tarball dist.integrity dist.shasum`
+    equals approved integrity/shasum; fresh `/tmp` install smoke
     `npm install --prefix <tmp> agent-lark-ui@1.0.0` and
     `<tmp>/node_modules/.bin/agent-lark-ui --version` plus all 7 bins
     `--version` → `1.0.0`.
@@ -904,9 +1209,12 @@ performs a reproducible exact-HEAD sequence.
     service upgrade = reinstall the previous approved tag tarball and
     restart the bridge, verified by `--version` and startup logs.
 - **Human Gate 2.** After Gate 1-approved implementation, all automated
-  gates, and C9 PASS, the owner approves Human Gate 2 with the exact HEAD
-  `H2` SHA, tree SHA, and evidence links. Workers never merge, tag,
-  release, or publish.
+  gates, and C9 PASS, the owner approves Human Gate 2 naming `H1` (C9
+  source commit), exact publish HEAD `H2` SHA, `H2` tree SHA, the approved
+  tarball SHA-256 (which `c9-evidence --final` verified equals a fresh pack
+  of `H2`), and evidence links. `H1` and `H2` pack byte-identically because
+  the only `H1`→`H2` change is the excluded `docs/releases/v1.0.0.md`.
+  Workers never merge, tag, release, or publish.
 - **`bot:发版运维官` execution boundary** (after Gate 2 approval):
   1. Verify `git fetch origin main`, PR base `main`, PR HEAD equals
      approved `H2` (no new commits), CI/required checks green, and working
@@ -918,7 +1226,9 @@ performs a reproducible exact-HEAD sequence.
      -a v1.0.0 -m "agent-lark-ui v1.0.0"`), verify `git cat-file -t v1.0.0`
      is `tag`.
   4. Create the GitHub Release for `v1.0.0` from the tag, body sourced
-     from `docs/releases/v1.0.0.md` (summary/upgrade notes), non-draft.
+     from `docs/releases/v1.0.0.md` (summary/upgrade notes; the file lives
+     in the tagged repo and is intentionally excluded from the npm tarball),
+     non-draft.
   5. Live service upgrade on the owner host using the owner-approved
      procedure: install the `v1.0.0` tarball/package, restart the bridge
      with the existing owner env file and service supervisor, verify
@@ -926,9 +1236,11 @@ performs a reproducible exact-HEAD sequence.
      do not edit host service files unless the owner explicitly includes
      that in the Gate 2 approval.
   6. First `npm publish`: from a clean checkout of tag `v1.0.0`, run the
-     `docs/release-process.md` pre-flight, then
+     `docs/release-process.md` pre-flight including fresh pack SHA-256
+     equality with the C9/Gate 2-approved tarball (abort on mismatch), then
      `npm publish --access public` (with `--otp` if prompted), then
-     post-publish `npm view` verification and fresh `/tmp` install smoke.
+     post-publish `npm view` verification (version, tarball URL, integrity,
+     shasum equal approved artifact) and fresh `/tmp` install smoke.
   7. Record the merge commit SHA, tag object SHA, GitHub Release URL,
      npm package page/version, and post-publish smoke result in the PR
      handoff; never paste tokens/OTPs.

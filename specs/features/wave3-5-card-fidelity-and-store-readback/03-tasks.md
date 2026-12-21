@@ -1,0 +1,229 @@
+# 03 — Implementation Tasks (W35-T1 … W35-T9)
+
+> **Status: planned (not executed in Phase 0).** This PR ships documentation
+> only. Tasks below are executed only after Gate 1 approval of
+> `04-contract.md`, in the order given, inside the closed Allowed Write Scope
+> of `04-contract.md` §7. Each task must keep all existing gates green.
+
+## Task summary and traceability
+
+| Task | Requirement IDs | Primary files | Tests (new or extended) | Depends on |
+| --- | --- | --- | --- | --- |
+| W35-T1 `review_rounds` schema, aggregation, block, native table | `REQ-W35-001`–`004`, `REQ-W35-018` | `src/templates/pr-review.mjs`, `src/blocks.mjs`, `src/ui-composer.mjs`, `src/im-capability.mjs`, `src/index.mjs` | new `test/pr-review-rounds.test.mjs`; extend `test/blocks-new-types.test.mjs`, `test/templates-pr-review.test.mjs`, `test/ui-composer.test.mjs` | — |
+| W35-T2 structured details + `LOW_SIGNAL_SUMMARY` | `REQ-W35-005`–`008` | `src/templates/pr-review.mjs`, `src/ui-composer.mjs`, `src/templates/sanitize.mjs` (if needed), `src/decision-send.mjs`, `src/mcp-server.mjs` | new `test/pr-review-summary-signal.test.mjs`; extend `test/templates-pr-review.test.mjs`, `test/ui-composer.test.mjs`, `test/decision-send.test.mjs`, `test/mcp-server.test.mjs` | — |
+| W35-T3 semantic header `intent` | `REQ-W35-009`–`011` | `src/im-capability.mjs`, `src/reply.mjs`, `src/hitl-card.mjs`, `src/decision-send.mjs`, `src/channels/feishu.mjs`, `src/mcp-server.mjs`, `src/index.mjs` | new `test/header-intent.test.mjs`; extend `test/im-capability.test.mjs`, `test/reply.test.mjs`, `test/reply-card2.test.mjs`, `test/hitl-card.test.mjs`, `test/mcp-server.test.mjs` | — |
+| W35-T4 `recommended` + `allow_input` parity | `REQ-W35-012`, `REQ-W35-013` | `src/hitl-protocol.mjs`, `src/hitl-card.mjs`, `src/templates/external-template.mjs`, eight built-in template modules, `src/templates/sanitize.mjs` (if needed), `src/index.mjs` | new `test/decision-option-recommended.test.mjs`; extend `test/hitl-protocol.test.mjs`, `test/hitl-card.test.mjs`, template tests, `test/external-template-compile.test.mjs` | — |
+| W35-T5 mobile button copy attenuation | `REQ-W35-014` | `src/hitl-card.mjs` | new `test/decision-button-attenuation.test.mjs`; extend `test/hitl-card.test.mjs` | W35-T4 |
+| W35-T6 canonical Store resolution | `REQ-W35-015` | `src/config.mjs`, `src/decision-send.mjs`, `src/mcp-server.mjs`, `src/bridge.mjs`, `src/channels/feishu.mjs`, `src/index.mjs` | new `test/store-resolution-readback.test.mjs` (resolution half); extend `test/config.test.mjs`, `test/cli-config-precedence.test.mjs`, `test/bridge-local-hitl.test.mjs`, `test/mcp-server.test.mjs` | — |
+| W35-T7 readback verification + orphan failure semantics | `REQ-W35-016`, `REQ-W35-017` | `src/decision-send.mjs`, `src/channels/feishu.mjs`, `src/mcp-server.mjs` | new `test/store-resolution-readback.test.mjs` (readback half); extend `test/decision-send.test.mjs`, `test/mcp-server.test.mjs`, `test/channels.test.mjs`, `test/local-hitl-loop.test.mjs` | W35-T6 |
+| W35-T8 docs, skill, derived snapshots | `REQ-W35-018` | `docs/protocol.md`, `README.md`, `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`, `skills/agent-lark-ui/SKILL.md`, nine `skills/agent-lark-ui/references/*.json` | `test/skill-drift.test.mjs`; `npm run check:docs-onboarding` | W35-T1–T7 |
+| W35-T9 full regression gates and evidence | `REQ-W35-018` | — (verification only) | all tests, both timezones, `check:leaks`, `check:docs-onboarding`, `npm pack --dry-run` | W35-T1–T8 |
+
+## W35-T1 — `review_rounds[]` schema, aggregation, native matrix
+
+**Requirements:** `REQ-W35-001` (strict validation), `REQ-W35-002`
+(deterministic aggregation), `REQ-W35-003` (native five-column matrix, prose
+sum equality, links), `REQ-W35-004` (legacy compatibility).
+
+**Steps:**
+1. Add `review_rounds` to `TOP_LEVEL_FIELDS` and schema in
+   `src/templates/pr-review.mjs`; implement strict validation and structured
+   error codes from `02-design.md` §2.1; enforce the prefix invariant and
+   mutual exclusion with `review_bug_matrix`.
+2. Implement and export `aggregateReviewRounds` and
+   `renderReviewRoundMatrix` in `src/blocks.mjs`; add `review_round_matrix`
+   to block allowlist, `BLOCKS_SCHEMA`, and
+   `FEISHU_CARD_V2_PROFILE.allowed_block_types` in `src/im-capability.mjs`.
+3. Render summary markdown + native table + `**评审链接**` markdown without
+   backticks; `page_size = rows.length`, `row_height: 'low'`, `mode` omitted;
+   emit `REVIEW_MATRIX_CELL_WIDTH_EXCEEDED` for undersized custom profiles.
+4. Add `reviewRoundMatrixBlock` and slotting in `src/ui-composer.mjs`;
+   compile must never emit both matrix blocks.
+5. Export public helpers/constants via `src/index.mjs`.
+
+**Tests/evidence:** `test/pr-review-rounds.test.mjs` covers valid 1–4 rounds
+(unsorted input sorts), every validation error code, prefix invariant at
+round 1 and cumulative rounds, conflict with `review_bug_matrix`,
+`review_links` co-existence, rendered table columns/labels/total column,
+`tag === 'table'` and `resolveTableLayoutMode === 'native_table'`,
+`page_size === rowCount`, prose numbers equal row sums, markdown link format
+without backticks, unsafe URL defense, and byte-identical legacy output when
+`review_rounds` is absent.
+
+## W35-T2 — Structured collapsible details and `LOW_SIGNAL_SUMMARY`
+
+**Requirements:** `REQ-W35-005`–`008`.
+
+**Steps:**
+1. Add `plan_summary`, `change_highlights` validation and normalization in
+   `src/templates/pr-review.mjs`.
+2. Extend `evidenceCollapsibleBlocks` in `src/ui-composer.mjs` with ordered
+   `### 实施计划` / `### 模块变更亮点` sections ahead of legacy sections;
+   preserve title, chunking, caps, and layout hints.
+3. Implement `detectLowSignalSummary` pure helper per `02-design.md` §3.3;
+   attach warnings in canonical field order through `guardWarnings` and
+   `sanitizeL4Warnings` (existing whitelist keys only).
+4. Fix CLI live result to merge `compiled.warnings` in
+   `src/decision-send.mjs`; print sanitized `[warn] LOW_SIGNAL_SUMMARY: ...`
+   lines on stderr in non-JSON human mode without changing exit code or
+   blocking send.
+5. Confirm MCP dry-run and live responses carry compiled warnings; keep
+   `FEED_*` envelopes unchanged.
+
+**Tests/evidence:** `test/pr-review-summary-signal.test.mjs` covers schema
+errors (types, blanks, limits, `files` path rules), render ordering, chunking
+boundary, no-collapsible when all absent, all four detector reasons, boundary
+samples (URL + prose safe, diff stats + prose safe, 4 vs 5 visible code points,
+placeholder set, fenced code, CJK short prose), canonical warning order,
+minimal input zero warnings, CLI dry-run/live JSON + stderr, MCP dry-run/live.
+
+## W35-T3 — Semantic header `intent`
+
+**Requirements:** `REQ-W35-009`–`011`.
+
+**Steps:**
+1. Add `intent_header_templates` to `ImCapabilityProfile` and defaults;
+   export `INTENT_KINDS` and `headerTemplateForIntent` from
+   `src/im-capability.mjs` and `src/index.mjs`.
+2. Add `--intent` to `agent-lark-reply`, precedence vs `--template`,
+   `INTENT_OVERRIDES_HEADER_TEMPLATE`, `--format text`/`--no-header` rejection,
+   UX-004 isolation, multi-chunk color, and programmatic options in
+   `src/reply.mjs`.
+3. Add `intent` to `renderDecisionCard`, `sendDecisionRequest` (including
+   `allowed_approvers` re-render), Feishu channel forwarding, and
+   `agent-lark-send --intent` (parse-time exit 2; dry-run/live; rejected on
+   non-send modes).
+4. Add `intent` enum property to `SEND_DECISION_CARD_SCHEMA` and handler in
+   `src/mcp-server.mjs`; invalid returns `INVALID_TOOL_ARGUMENTS` with no
+   side effects; tool count stays 14; properties 10 → 11.
+
+**Tests/evidence:** `test/header-intent.test.mjs` covers profile validation
+(missing/extra/bad color), all four mappings, invalid intent paths on CLI/API/
+MCP, agreement vs conflict vs absent intent precedence, UX-004 fallback and
+`--strict`, `--no-header`, `--format text`, multi-chunk coloring, decision
+card render/send/re-render color, dry-run and live, MCP property count.
+
+## W35-T4 — Option `recommended` and `allow_input: false` parity
+
+**Requirements:** `REQ-W35-012`, `REQ-W35-013`.
+
+**Steps:**
+1. Add `recommended` to `OPTION_FIELDS`, normalization, and validation in
+   `src/hitl-protocol.mjs`; preserve `recommended: true` only.
+2. Add `recommended` boolean property to option schemas of all eight built-in
+   templates and to external `OPTION_ALLOWED_KEYS` + validation.
+3. Implement first-`recommended: true` primary style forcing in
+   `src/hitl-card.mjs` (`optionButton`, `rowSplitButtonLabel` effective
+   style); no reorder, later flags ignored.
+4. Audit every `allow_input` path across CLI/API/templates/external/channel/
+   MCP and add parity tests; fix any gap without changing explicit `true` or
+   invalid-type behavior.
+
+**Tests/evidence:** `test/decision-option-recommended.test.mjs` plus extended
+protocol/template tests cover omitted/true/false/non-boolean `recommended`,
+first-wins with multiple flags, legacy styles when absent, payload/id/label
+integrity, per-surface `allow_input` matrix (omitted → no form; true → form;
+non-boolean → error; MCP `INVALID_TOOL_ARGUMENTS`).
+
+## W35-T5 — Mobile button copy attenuation
+
+**Requirement:** `REQ-W35-014`.
+
+**Steps:**
+1. In `src/hitl-card.mjs` `rowSplitButtonLabel`/`buildRowSplitElements`:
+   accept explicit `button_label` only when `measureVisualWidth(trimmed) <=
+   28`; otherwise fall back to `⭐ 选 {ordinal}` (effective primary) or
+   `选 {ordinal}`.
+2. Keep body column full label + description in input order and keep protocol
+   `button_label` validation (≤ 32 chars) unchanged.
+3. Verify `optionButton` callback `value` and `behaviors[0].value` keep
+   `choice_id: option.id` and stored option payload/fields untouched.
+
+**Tests/evidence:** `test/decision-button-attenuation.test.mjs` asserts
+boundary 28 not attenuated / 29 attenuated (CJK and ASCII), long option labels
+(body keeps full text, button short), explicit short `button_label` used,
+over-wide 29–32 char `button_label` falls back, primary star marker on
+recommended/first primary, callback deep-equality, and stored request
+unchanged.
+
+## W35-T6 — Canonical Store resolution
+
+**Requirement:** `REQ-W35-015`.
+
+**Steps:**
+1. Make `resolveHitlStorePath` the sole resolver contract (explicit >
+   `AGENT_HITL_STORE` > `FEISHU_HITL_STORE` > package default), keeping the
+   existing env-file order and process-env precedence in `src/config.mjs`.
+2. Derive `DEFAULT_STORE_PATH` in `src/decision-send.mjs` from the canonical
+   default; route CLI store resolution through the resolver; add preflight
+   `STORE_PATH_UNRESOLVED` before feed/render/send when blank/unresolved.
+3. Route MCP `resolveStorePath` through the canonical resolver with tool arg >
+   server option > configured config > resolver precedence; update
+   `store_path` descriptions; bridge uses canonical `config.hitlStorePath` or
+   resolver when absent.
+4. Support programmatic resolution inputs in `sendDecisionRequest`.
+
+**Tests/evidence:** resolution half of `test/store-resolution-readback.test.mjs`
+and extended config/CLI/MCP/bridge tests cover every precedence level, blank
+ignored, relative path resolution, explicit missing `--env-file` error, no
+file/dir creation on resolution, preflight error on blank path with zero
+Feishu calls, and identical resolved path across all four surfaces.
+
+## W35-T7 — Readback verification and orphan failure semantics
+
+**Requirements:** `REQ-W35-016`, `REQ-W35-017`.
+
+**Steps:**
+1. Add fresh-handle readback after `registerAndSupersede` in
+   `sendDecisionRequest`; verify existence, `status === 'pending'`,
+   `message_id`, `chat_id`, request id; return structured
+   `STORE_READBACK_FAILED` reasons.
+2. On persist or readback failure: best-effort invalidated-card patch with
+   reason `决策状态写入校验失败`; record `orphan_card_patched` and sanitized
+   `orphan_patch_error`; keep `ok:false`, `persisted:false`,
+   `delivery:'orphan'`; no superseded patch, no `decision_sent` audit.
+3. Extend CLI live JSON/human failure output (JSON on both failure codes;
+   exit 1; never `Sent ...`), channel forwarding, and MCP error mapping.
+4. Keep feed suppress/coalesce and dry-run free of store writes/readback;
+   keep superseded patch errors after verified readback non-fatal.
+
+**Tests/evidence:** readback half of `test/store-resolution-readback.test.mjs`
+plus extended decision-send/MCP/channels tests cover happy path, persist
+throw, missing record, status/message_id/chat_id mismatch, read throw, orphan
+patch success and failure (result still `ok:false`), CLI exit/JSON/stderr,
+MCP fields and `ok:false`, audit absence, feed/dry-run no-op.
+
+## W35-T8 — Docs, skill, derived snapshots
+
+**Requirement:** `REQ-W35-018`.
+
+**Steps:** update `docs/protocol.md`, `README.md`, `docs/QUICKSTART.md`,
+`docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`,
+`skills/agent-lark-ui/SKILL.md` (preserve required tokens and 35–50
+non-empty line window), and regenerate all nine
+`skills/agent-lark-ui/references/*.json` snapshots from
+`getTemplate(name).getSchema()` and `BLOCKS_SCHEMA`.
+
+**Tests/evidence:** `test/skill-drift.test.mjs` green;
+`npm run check:docs-onboarding` green.
+
+## W35-T9 — Full regression gates and evidence
+
+**Requirement:** `REQ-W35-018`.
+
+**Steps:** run from the worktree: `TZ=UTC npm test`, `TZ=Asia/Shanghai npm
+test`, `npm run check:docs-onboarding`, `npm run check:leaks`, `npm pack
+--dry-run --json` (version unchanged, zero `specs/` entries), contract
+verifier, and `git diff --name-only origin/main...HEAD` against the allowed
+write scope. Record actual outputs in the implementation PR description.
+
+## Definition of done (implementation slice)
+
+- All W35-T1–T8 tasks implemented within the closed Allowed Write Scope;
+  no forbidden files changed; no new dependencies, tools, or protocol version.
+- All ACs `AC-01`–`AC-18` in `04-contract.md` verified by named tests or
+  commands with evidence.
+- Backward-compatibility assertions from `02-design.md` §7 pass: omitted
+  optional fields produce baseline-identical cards/warnings/headers.
+- Gates from W35-T9 pass in both timezones, contract verifier `ok:true`, and
+  the six Phase 0 capsule files remain intact.

@@ -1,0 +1,724 @@
+# 02 — Design
+
+This document is the implementation blueprint for the later Wave 3.5
+implementation slice (not this Phase 0 PR). It is grounded in `origin/main`
+`ec6efb7` (`v0.9.2`). All new inputs are optional and additive.
+
+## 1. Artifact map and ordering
+
+### 1.1 Phase 0 artifacts (this PR; closed list)
+
+- `specs/features/wave3-5-card-fidelity-and-store-readback/00-context.md`
+- `specs/features/wave3-5-card-fidelity-and-store-readback/01-decisions.md`
+- `specs/features/wave3-5-card-fidelity-and-store-readback/02-design.md`
+- `specs/features/wave3-5-card-fidelity-and-store-readback/03-tasks.md`
+- `specs/features/wave3-5-card-fidelity-and-store-readback/04-contract.md`
+- `specs/features/wave3-5-card-fidelity-and-store-readback/05-evidence.md`
+
+### 1.2 Implementation slice artifacts (future; closed list in `04-contract.md` §7)
+
+Order and dependency:
+
+1. **T1 — review rounds**: `src/blocks.mjs`, `src/im-capability.mjs`,
+   `src/ui-composer.mjs`, `src/templates/pr-review.mjs`, `src/index.mjs`.
+2. **T2 — structured details + low-signal warning**:
+   `src/templates/pr-review.mjs`, `src/ui-composer.mjs`,
+   `src/templates/sanitize.mjs` (if option/field sanitizer keys need
+   `recommended`/details), `src/decision-send.mjs` (live CLI warning merge),
+   `src/mcp-server.mjs` (verify dry-run/live warning merge).
+3. **T3 — intent mapping and surfaces**: `src/im-capability.mjs`,
+   `src/reply.mjs`, `src/hitl-card.mjs`, `src/decision-send.mjs`,
+   `src/channels/feishu.mjs`, `src/mcp-server.mjs`, `src/index.mjs`.
+4. **T4 — recommended + `allow_input` parity**: `src/hitl-protocol.mjs`,
+   `src/hitl-card.mjs`, `src/templates/external-template.mjs`,
+   all eight built-in template modules (`pr-review`, `contract-change`,
+   `tech-decision`, `execution-blocked`, `info-request`,
+   `resource-coordination`, `risk-authorization`, `release-approval`),
+   `src/templates/sanitize.mjs` (if needed), `src/index.mjs`.
+5. **T5 — button copy attenuation**: `src/hitl-card.mjs` (can share T4
+   changes; `button_label` visual-width attenuation and tests).
+6. **T6 — canonical Store resolution**: `src/config.mjs`,
+   `src/decision-send.mjs`, `src/mcp-server.mjs`, `src/bridge.mjs`,
+   `src/channels/feishu.mjs`, `src/index.mjs`.
+7. **T7 — readback + orphan failure semantics**: `src/decision-send.mjs`,
+   `src/channels/feishu.mjs`, `src/mcp-server.mjs`.
+8. **T8 — docs, skill, derived snapshots**: `docs/protocol.md`, `README.md`,
+   `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`,
+   `docs/AGENT-ONBOARDING.md`, `skills/agent-lark-ui/SKILL.md`,
+   `skills/agent-lark-ui/references/blocks-schema.json`,
+   `skills/agent-lark-ui/references/pr-review.json`,
+   `skills/agent-lark-ui/references/contract-change.json`,
+   `skills/agent-lark-ui/references/tech-decision.json`,
+   `skills/agent-lark-ui/references/execution-blocked.json`,
+   `skills/agent-lark-ui/references/info-request.json`,
+   `skills/agent-lark-ui/references/resource-coordination.json`,
+   `skills/agent-lark-ui/references/risk-authorization.json`,
+   `skills/agent-lark-ui/references/release-approval.json`.
+9. **T9 — tests and full gates** (enumerated in `04-contract.md` §7).
+
+Dependency rule: T1, T2, T4, T5, T6 are independent feature groups and may be
+implemented in parallel branches only if each sub-PR keeps gates green; the
+default single implementation PR lands them in T1 → T2 → T3 → T4 → T5 → T6 →
+T7 → T8 → T9 order. T7 depends on T6 (canonical resolver). T8 depends on
+T1–T7. No implementation begins before Gate 1 approval.
+
+---
+
+## 2. `review_rounds[]` aggregation and native matrix (REQ-W35-001..004)
+
+### 2.1 Input contract (top-level `pr-review` field)
+
+Add `review_rounds` to `TOP_LEVEL_FIELDS` (`src/templates/pr-review.mjs:93`)
+and to the generated `PR_REVIEW_JSON_SCHEMA` (`pr-review.json` snapshot).
+Absent/null → legacy path (no `review_round_matrix` block). Present must be a
+dense array of 1–4 plain objects; each object has ONLY these seven keys (all
+required):
+
+| Key | Type | Constraints |
+| --- | --- | --- |
+| `round` | integer | `1..999`, unique within the array; aggregation sorts ascending |
+| `verdict` | string | one of `PR_REVIEW_STATES`: `approved`, `changes_requested`, `commented`, `pending` |
+| `p0` | integer | `0..1_000_000` (discovered this round, P0) |
+| `p1` | integer | `0..1_000_000` (discovered this round, P1) |
+| `p2` | integer | `0..1_000_000` (discovered this round, P2) |
+| `resolved` | object | exactly `{ p0, p1, p2 }`, each integer `0..1_000_000`; resolved this round by severity |
+| `url` | string | required; trimmed; `http://` or `https://`; ≤ 2000 chars; no whitespace/control or `[\s()[\]<>`\\]` |
+
+Validation errors are structured `pr-review` template errors (`code` +
+`field` + `why` + `hint`, sanitized):
+- `INVALID_TYPE` — non-object, non-array, scalar `resolved`, non-integer
+  fields, sparse array holes, non-string `url`/`verdict`.
+- `UNKNOWN_FIELD` — any key outside the seven, or outside `{p0,p1,p2}` inside
+  `resolved`.
+- `INVALID_LENGTH` — empty array, > 4 rounds, missing required key.
+- `DUPLICATE_ROUND` — duplicate `round` value.
+- `INVALID_VERDICT` — verdict outside `PR_REVIEW_STATES`.
+- `INVALID_COUNT` — integer out of range or negative.
+- `INVALID_URL` — URL fails the URL constraints.
+- `RESOLVED_EXCEEDS_DISCOVERED` — for any ascending prefix `k` and severity
+  `s`, cumulative resolved `> cumulative discovered`.
+- `CONFLICTING_REVIEW_EVIDENCE` — both `review_rounds` and
+  `review_bug_matrix` are supplied non-null.
+
+All errors are returned before output validation completes (same self-healing
+pipeline as existing slots). The input is scrubbed of secrets by
+`sanitizeInput`; new string fields (`url`) also receive URL sanitization via
+`sanitizeTemplateUrl`.
+
+### 2.2 Deterministic aggregator (`aggregateReviewRounds`)
+
+Pure helper (exported from `src/blocks.mjs` for rendering and tests; template
+may use `validateBlocks` + renderer or import the same helper):
+
+```
+sort rounds ascending by round (numeric)
+D0 = D1 = D2 = 0; R0 = R1 = R2 = 0
+for each round r:
+  validate prefix: R + r.resolved <= D + r.discovered per severity, else throw
+  rowDiscovered = { label: `第 ${r.round} 轮发现`, p0:r.p0, p1:r.p1, p2:r.p2, total:r.p0+r.p1+r.p2 }
+  rowResolved   = { label: `第 ${r.round} 轮已解决`, p0:r.resolved.p0, p1:r.resolved.p1, p2:r.resolved.p2, total:r.resolved.p0+r.resolved.p1+r.resolved.p2 }
+  D += r.discovered; R += r.resolved
+remaining = { p0: D0-R0, p1: D1-R1, p2: D2-R2, total: (D0-R0)+(D1-R1)+(D2-R2) }
+```
+
+Output object:
+
+```
+{
+  roundCount,
+  rounds: [{ round, verdict, url, discovered:{p0,p1,p2,total}, resolved:{p0,p1,p2,total} }],
+  cumulativeDiscovered: { p0, p1, p2, total },   // sums of all discovered rows
+  cumulativeResolved:   { p0, p1, p2, total },   // sums of all resolved rows
+  remaining:            { p0, p1, p2, total },   // terminal remaining row
+  rows: [ ...discovered rows and resolved rows interleaved per round..., terminalRow ],
+  summaryText
+}
+```
+
+`summaryText` (single markdown line; no emoji/backticks required):
+
+```
+**评审轮次汇总**：共 {roundCount} 轮；累计发现 P0 {D0} / P1 {D1} / P2 {D2}（合计 {DT}）；累计已解决 P0 {R0} / P1 {R1} / P2 {R2}（合计 {RT}）；最终剩余 P0 {M0} / P1 {M1} / P2 {M2}（合计 {MT}）。
+```
+
+Numeric equality requirement: for every generated card, each number in
+`summaryText` must equal the corresponding column sum of the table rows:
+- `累计发现 P0/P1/P2` = sum of P0/P1/P2 cells over all `第 n 轮发现` rows;
+- `合计 {DT}` = sum of that row's 合计 cells;
+- `累计已解决 P0/P1/P2` = sum over all `第 n 轮已解决` rows; `{RT}` = sum of
+  their 合计 cells;
+- `最终剩余 P0/P1/P2/合计` = the `最终剩余` row cells.
+
+### 2.3 Safe semantic block `review_round_matrix`
+
+Add to `src/blocks.mjs`:
+- `BLOCK_TYPES`/allowlist: `review_round_matrix` with allowed fields
+  `['type', 'rounds', 'review_links']`.
+- Validation in `validateBlocks`: strict same record schema as §2.1 for
+  `rounds` (dense 1–4 records; unknown fields rejected; counts/URLs/verdict
+  validated; prefix invariant enforced). `review_links` uses the existing
+  review-link validation (label ≤ 200, url ≤ 2000; unsafe URL renderer
+  behavior unchanged).
+- `BLOCKS_SCHEMA` definition with `additionalProperties: false`, `rounds`
+  required, `resolved` object required with `p0/p1/p2`, `url` pattern/format.
+- `FEISHU_CARD_V2_PROFILE.allowed_block_types`: append `review_round_matrix`.
+- `src/ui-composer.mjs`: `reviewRoundMatrixBlock(input)` returns
+  `{ type:'review_round_matrix', rounds: input.reviewRounds, review_links? }`
+  when rounds are present; `reviewBugMatrixBlock` and `reviewRoundMatrixBlock`
+  are mutually exclusive (validated at template input); both occupy the same
+  `layoutHint === 'detailed'` slot after `metric_row` and before evidence.
+- `renderBlock` case `review_round_matrix` returns
+  `renderReviewRoundMatrix(block, profile, warnings)`.
+
+Renderer output elements in order:
+1. `{ tag: 'markdown', content: summaryText }` (from aggregator).
+2. One native Card 2.0 `table` element (via existing `renderTableElements`):
+   - `columns`: `[{name:'category', display_name:'缺陷类别', data_type:'text'},
+     {name:'p0', display_name:'P0', data_type:'number'},
+     {name:'p1', display_name:'P1', data_type:'number'},
+     {name:'p2', display_name:'P2', data_type:'number'},
+     {name:'total', display_name:'合计', data_type:'number'}]`
+   - `rows`: one `第 n 轮发现`, one `第 n 轮已解决` per ascending round, then
+     `最终剩余`; every row's `total` equals `p0+p1+p2`.
+   - `page_size`: `rows.length` (3–9; ≥ rowCount, ≤ 10).
+   - `row_height`: `'low'`.
+   - `mode`: omitted (`auto`).
+   - Determinism/native guarantee: every cell is either a short bounded label
+     (`第 999 轮已解决` max width ≪ 120 visual units; no newline/fence) or a
+     number. Under the default profile `resolveTableLayoutMode(tableSpec,
+     FEISHU_CARD_V2_PROFILE) === 'native_table'`; emitted element MUST have
+     `tag === 'table'`. If a custom profile's
+     `native_table_max_cell_visual_width` is less than the widest required
+     cell, push `{ code:'REVIEW_MATRIX_CELL_WIDTH_EXCEEDED',
+     message:'...', suggestion:'...' }` to warnings and still emit the native
+     table without silent `kv_cards` degradation (or, if the host explicitly
+     sets a smaller profile, the warning makes the degradation observable).
+3. `{ tag: 'markdown', content: '**评审链接**\n' + lines }` when there is at
+   least one round link or legacy review link:
+   - Round links: `- [R{round} · {verdict}]({url})` for each ascending round.
+   - Legacy `review_links` lines appended in input order using the existing
+     safe-URL behavior (`- [label](url)` for http(s), otherwise escaped label
+     only + `UNSAFE_REVIEW_LINK_REJECTED` warning).
+   - No backticks wrap the markdown link or label.
+
+`renderReviewBugMatrix` (`src/blocks.mjs:848`) is NOT modified; legacy output
+stays byte-identical.
+
+### 2.4 Template/compile integration
+
+- `validateInternal`: call `validateReviewRounds(input.review_rounds, errors)`
+  after `validateReviewBugMatrix`/`validateReviewLinks`; detect mutual
+  exclusion; return `reviewRounds` in `prepared` (null when absent).
+- `compilePrReview*` exposes no new required result keys; `request`,
+  `blocks`, `elements`, `card` remain. When `review_rounds` is present and
+  layout hint is `detailed`, `blocks` includes `review_round_matrix` in the
+  matrix slot; `compact`/`executive` follow unchanged composer rules.
+- `pr-review` schema `review_rounds` description includes a minimal example and
+  self-healing hint; `skills/agent-lark-ui/references/pr-review.json` is
+  regenerated to match `getSchema()`.
+- Compatibility: when `review_rounds` is absent, every existing test/card
+  output is unchanged; `review_links` alone still emits
+  `REVIEW_LINKS_WITHOUT_MATRIX` exactly as today.
+
+---
+
+## 3. Structured collapsible details and `LOW_SIGNAL_SUMMARY` (REQ-W35-005..008)
+
+### 3.1 Input contract (top-level `pr-review` fields)
+
+Add `plan_summary` and `change_highlights` to `TOP_LEVEL_FIELDS` and schema.
+
+- `plan_summary`: optional string, length ≤ 4000, no control characters
+  (`[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]`), CRLF/CR
+  normalized to LF by `sanitizeInput` (extend the existing field loop at
+  `src/templates/pr-review.mjs:240`). Blank/whitespace-only accepted and
+  normalizes to `''` (retained as supplied signal for detector; not rendered).
+- `change_highlights`: optional dense array, max 20 plain objects, each:
+  - required `module`: string, non-blank after trim, ≤ 200, no control chars;
+    may be multi-line syntactically but rendered with whitespace collapsed to
+    single spaces;
+  - required `summary`: string, non-blank after trim, ≤ 1000, no control
+    chars; rendered with whitespace collapsed;
+  - optional `files`: dense array, max 20 strings, each non-blank ≤ 500, no
+    control chars, must not start with `/`, must not contain a `..` path
+    segment (`(^|/)\.\.($|/)`) or backslash (`\\`);
+  - unknown fields → `UNKNOWN_FIELD`; wrong types/blank → structured errors
+    with hints.
+- All errors are structured `INVALID_TEMPLATE_INPUT` (`field`, `code`, `why`,
+  `hint`), sanitized through existing `sanitizeDiagnostics`.
+
+### 3.2 Rendering in `evidenceCollapsibleBlocks`
+
+Update `src/ui-composer.mjs:320`:
+- Build ordered parts:
+  1. if `normalizeMultiline(plan_summary).trim() !== ''`:
+     `### 实施计划\n\n{trimmed plan_summary}`;
+  2. if `change_highlights` is non-empty: `### 模块变更亮点\n\n` followed by
+     one bullet per entry in input order:
+     `- **{collapsed module}**：{collapsed summary}` and, when `files` is
+     non-empty, append `（文件：{files.join(', ')}）` to the same bullet;
+  3. if `diff_summary` non-null: `### Diff 摘要\n\n{diff_summary}` (unchanged);
+  4. if `evidence_markdown` non-null: `### 完整证据\n\n{evidence_markdown}`
+     (unchanged).
+- If parts is empty → return `[]` (no collapsible).
+- Title, chunking (`chunkMarkdown`), hard cap
+  (`Math.min(chunkLimit, maxMarkdown)` with `maxMarkdown =
+  Math.min(profile.max_block_markdown, MAX_BLOCK_MARKDOWN)`), and
+  `executiveFoldBlock` inclusion stay unchanged: detailed renders the
+  collapsible in its existing slot; executive folds the collapsible under
+  `### 证据`; compact retains the existing rule table (summary → metric_row →
+  actions).
+- Legacy `diff_summary` / `evidence_markdown` are passed through exactly as
+  before; a caller supplying only them gets byte-identical card output.
+
+### 3.3 `LOW_SIGNAL_SUMMARY` detector (`detectLowSignalSummary`)
+
+Pure deterministic classifier. Inputs: the raw validated fields (before/after
+normalization as noted) in canonical order `plan_summary`,
+`change_highlights`, `diff_summary`, `evidence_markdown`. Only fields that
+were **present** in the input (not `undefined`/`null`) are candidates; a field
+that normalizes to empty is still a candidate with reason `empty`.
+`verdict_summary`, `pr`, `ci_status`, `review`, `checks`, `risks`,
+`review_rounds`, `review_bug_matrix`, `review_links` are never candidates; a
+minimal input with no detail fields emits zero `LOW_SIGNAL_SUMMARY` warnings.
+
+Per candidate field obtain `rawText`:
+- `plan_summary`: the normalized string;
+- `change_highlights`: join each entry as `module：summary` with `\n` (if
+  array is empty, `rawText = ''`);
+- `diff_summary` / `evidence_markdown`: the normalized string.
+(When `change_highlights` entry `files` exist they are not part of signal
+scoring; module+summary must be non-blank per schema.)
+
+Classification pipeline (deterministic):
+
+1. `text = rawText.replace(/\r\n?/g, '\n').trim()`.
+2. Compute `visible` = remove markdown syntax characters (`#`, leading list
+   markers `- ` / `* ` / `> `, code fences/backticks, emphasis markers `* _ ~`,
+   table pipes/separators `|`, link brackets `[]()`), then remove whitespace
+   and common punctuation (`,` `，` `。` `.` `;` `；` `:` `：` `!` `！` `?`
+   `？` `、` `-` `—` `…` `...`). If `visible` contains no Unicode letter or
+   number (`/[\p{L}\p{N}]/u`) → reason `empty`.
+3. `bare_url_only`: replace every `https?://[^\s<>()\[\]`]+` in `text` with a
+   space; then remove allowed separators `[\s,;|·、，。:：\-—/()\[\]<>*_`]+`;
+   if at least one URL matched and the remainder is empty → `bare_url_only`.
+4. `diff_stats_only`: define token regexes:
+   `\+\d+`, `-\d+`,
+   `\d+\s+files?\s+(?:changed|added|deleted|modified|renamed)`,
+   `\d+\s+insertions?\(\+\)`, `\d+\s+deletions?\(-\)`.
+   Remove allowed separators `[\s,;|·、，。:：()\[\]<>*_—/]+` from `text`;
+   if at least one stat token matched in the original text and the entire
+   string is matched by a sequence of these tokens plus allowed separators
+   (full-string anchored match; no prose or unknown tokens remain) →
+   `diff_stats_only`.
+5. `trivial_text`: count Unicode code points in `visible`; if ≤ 4 →
+   `trivial_text`. Or normalize `text` to lowercase, strip markdown
+   punctuation/whitespace collapse, and if it is in the closed placeholder set
+   `{ 'n/a','na','tbd','todo','none','null','ok','lgtm','done','fix','update',
+   'wip','同上','无','略','看diff','see diff','...' }` → `trivial_text`.
+6. Otherwise → not low-signal.
+
+False-positive safeguards (normative):
+- Full-content matching only for `bare_url_only` and `diff_stats_only`; prose
+  beside a URL/diff stat prevents the classification.
+- `visible` requires a letter/number; markdown-only delimiter text is `empty`,
+  not a crash.
+- Meaningful short CJK prose with ≥ 5 visible code points (e.g.
+  `修复登录崩溃`) is not trivial.
+- Fenced code blocks with content count as visible content; a multi-line
+  evidence body with any prose/heading/checklist is not low-signal.
+- Detection never throws and never blocks compile/render/send.
+
+Warning emission: in `compilePrReview` when building `guardWarnings`, for each
+candidate field in canonical order that classifies low-signal push:
+
+```
+{
+  code: 'LOW_SIGNAL_SUMMARY',
+  reason: 'empty' | 'bare_url_only' | 'diff_stats_only' | 'trivial_text',
+  field: 'plan_summary' | 'change_highlights' | 'diff_summary' | 'evidence_markdown',
+  message: 'Summary/detail field "<field>" is low-signal (<reason>); provide concrete plan points and per-module change highlights.',
+  suggestion: 'Provide plan_summary and change_highlights[] with human-readable plan points and module-level changes.'
+}
+```
+
+All keys are in `L4_WARNING_WHITELIST` (`code`, `reason`, `field`, `message`,
+`suggestion`); no whitelist expansion. Pass through
+`sanitizeL4Warnings` in `buildResult`.
+
+Propagation:
+- **Template compile result**: `warnings[]` includes `LOW_SIGNAL_SUMMARY`
+  entries on sync (`compilePrReviewInput`), async
+  (`compilePrReviewInputAsync`), and registry/template compile; ordering
+  preserves existing warning order (existing guard warnings first or
+  deterministic concatenation documented by tests; `LOW_SIGNAL_SUMMARY`
+  appended after link/matrix guard warnings in canonical field order).
+- **CLI `agent-lark-send`**: dry-run JSON already copies
+  `compiled.warnings`; live JSON MUST also merge `compiled.warnings` into the
+  outward result (prepend compiled warnings before transport warnings, keeping
+  `FEED_SUPPRESSED`/`FEED_COALESCED` shapes unchanged). Non-JSON mode writes
+  each sanitized `LOW_SIGNAL_SUMMARY` as `[warn] LOW_SIGNAL_SUMMARY: {message}`
+  to stderr while still exiting 0 and sending. No new CLI usage/flag.
+- **MCP `send_decision_card`**: dry-run preview payload includes
+  `warnings` (compiled warnings) and live payload includes compiled warnings
+  plus transport warnings (existing merge path at
+  `src/mcp-server.mjs:2052`); `ok` stays `true`; error-free valid callers are
+  unaffected. `feed_dedup` suppressed/coalesced responses keep their frozen
+  envelope and prepend compiled warnings only when present (existing pattern).
+
+---
+
+## 4. Semantic header `intent` (REQ-W35-009..011)
+
+### 4.1 Profile field and helper
+
+In `src/im-capability.mjs`:
+- Add `'intent_header_templates'` to `PROFILE_FIELDS`.
+- Validate: plain object, exactly keys `success`, `info`, `warning`, `error`;
+  each value must be a string in the official Card 2.0 header color list
+  (`blue, wathet, turquoise, green, yellow, orange, red, carmine, violet,
+  purple, indigo, grey`); missing/extra keys or invalid colors throw
+  `ImCapabilityProfile` with `code: INVALID_TYPE | INVALID_CONTENT |
+  UNKNOWN_FIELD` and path `$.intent_header_templates...`.
+- `FEISHU_CARD_V2_PROFILE.intent_header_templates` default (frozen):
+  `{ success: 'green', info: 'blue', warning: 'orange', error: 'red' }`.
+- Export `INTENT_KINDS = Object.freeze(['success','info','warning','error'])`.
+- Export `headerTemplateForIntent(intent, profile = FEISHU_CARD_V2_PROFILE)`:
+  if `typeof intent !== 'string' || !INTENT_KINDS.includes(intent)` throw
+  `RangeError` with `.code = 'INVALID_INTENT'` and message
+  `intent must be one of success, info, warning, error.`; otherwise return
+  `profile.intent_header_templates[intent]` (validate the returned value is
+  one of the 12 colors; a malformed injected profile fails closed).
+- Export both from `src/index.mjs`.
+
+### 4.2 Reply CLI/API (`src/reply.mjs`)
+
+- Add `--intent` to `REPLY_USAGE`, `VALUE_FLAGS`, and usage docs. Validation:
+  - Allowed only with `--format card` (reject with `UsageError` exit 2 for
+    `--format text`, before network/IO).
+  - `--no-header` + `--intent` → `UsageError` exit 2
+    (`--no-header cannot be combined with --title, --template, or --intent.`).
+  - Invalid/missing value → `UsageError` exit 2 (`INVALID_INTENT` text), no
+    Feishu call, no output card.
+- `normalizeHeaderOptions`/`resolveCardHeader`/`buildCardContent` accept
+  `intent` (and preserve `headerTemplate`/`header_template` alias rules).
+  Precedence within card header resolution:
+  1. explicit `intent` mapped color via `headerTemplateForIntent(intent)` —
+     wins over explicit raw color;
+  2. explicit `headerTemplate` / `--template` color;
+  3. default `blue`.
+  If both `intent` and explicit raw color are present:
+  - equal mapped color → use it; no warning;
+  - different → use mapped intent color and append warning
+    `{ code:'INTENT_OVERRIDES_HEADER_TEMPLATE', field:'header_template',
+    message:'Explicit header template "<raw>" was overridden by intent "<intent>" (mapped to "<mapped>").',
+    suggestion:'Pass only --intent for semantic header color, or align --template with the mapped color.' }`.
+- `UX-004` interaction: `resolveCardHeader` title resolution is unchanged.
+  `--intent` alone does not create a title; a card still follows explicit
+  `--title` → promoted leading ATX heading → Strategy B fallback
+  (`IMPLICIT_TITLE_FALLBACK` warning) → `--strict` fail-closed
+  `MISSING_CARD_TITLE`. Header is always emitted (with mapped template color)
+  for card format; `--no-header` remains the only headerless opt-out and
+  rejects `--intent`. Multi-chunk cards apply the mapped color to every chunk;
+  `headerSource` (`explicit|promoted|fallback|none`) is unchanged; `warnings[]`
+  includes both `IMPLICIT_TITLE_FALLBACK` (when derived) and
+  `INTENT_OVERRIDES_HEADER_TEMPLATE` (when conflict) in deterministic order
+  (title-fallback warning first, then conflict warning).
+- Programmatic API: `buildCardContent(markdown, { intent, ... })` and
+  `deliverReply({ intent, ... })` follow the same rules; invalid intent
+  throws `RangeError` with `.code='INVALID_INTENT'`; `deliverReply` exposes
+  the conflict warning in its result `warnings[]` (and `buildCardContent`
+  exposes `warnings` alongside existing return fields if present today;
+  otherwise adds a `warnings` array field without removing/altering existing
+  keys).
+
+### 4.3 Decision cards, send CLI, channel, MCP
+
+- `renderDecisionCard(request, { notice, intent } = {})`:
+  - if `intent === undefined` → existing `headerTemplateFor(normalized)`
+    byte-identical output;
+  - if provided → validate via `headerTemplateForIntent`, set
+    `header.template` to mapped color; all other fields unchanged.
+- `sendDecisionRequest({ ..., intent })`:
+  - validate intent (if provided) before any remote call; invalid returns
+    structured `{ ok:false, error:{ code:'INVALID_INTENT', message } }` or
+    throws same contract as other input errors — define programmatic API
+    throws `RangeError`? For CLI/MCP pre-validation catches; inside
+    `sendDecisionRequest` return `{ ok:false, error:{ code:'INVALID_INTENT',
+    message } }` before feed/send, consistent with INVALID_ALLOWED_APPROVERS.
+  - Apply mapped color to `card` (clone; do not mutate caller's object) after
+    prebuilt card selection, and pass `intent` into any re-render caused by
+    `allowedApprovers` attach (`renderDecisionCard(outboundRequest, { intent })`).
+  - Intent is not persisted in the store record or request.
+- `src/channels/feishu.mjs` `sendDecisionCard`: add `'intent'` to allowed keys
+  and forward to `sendDecisionRequest`.
+- `agent-lark-send` CLI: add `--intent` to `DECISION_SEND_USAGE`,
+  `VALUE_FLAGS`; parse with closed enum; invalid fails closed exit 2 before
+  template load/compile/Feishu. `--template` stays template name (never a
+  color); intent overrides compiled/raw card header after compile/preview
+  override, for dry-run and live, including `allowed_approvers` re-render;
+  absent intent leaves card headers byte-identical. Do not allow `--intent`
+  with lifecycle/status/outbox modes (reject as usage error if combined with
+  `--invalidate/--cancel/--status/--outbox-*/--metrics/--apply/--fail`).
+- MCP:
+  - Add property to `SEND_DECISION_CARD_SCHEMA`:
+    `intent: { type:'string', enum:['success','info','warning','error'],
+    description:'Optional semantic header intent mapped to a Card 2.0 header color via the active IM capability profile (success→green, info→blue, warning→orange, error→red). Overrides template/request-derived header color; does not change title or store record.' }`.
+  - Property count becomes 11 (update schema count assertions in tests).
+  - Handler validates via JSON-schema validator/closed enum; invalid returns
+    `INVALID_TOOL_ARGUMENTS` before compile/channel/store effects. Apply mapped
+    color to compiled/raw card for dry-run and live; ensure the
+    `allowed_approvers` re-render in MCP and in `sendDecisionRequest` keeps
+    intent color. Response schema unchanged except existing `warnings` merge.
+
+---
+
+## 5. Buttons: `allow_input`, `recommended`, attenuation (REQ-W35-012..014)
+
+### 5.1 `allow_input: false` parity
+
+Verify and lock (no behavior change expected in protocol/templates; fix any
+surface gap found):
+
+| Surface | Omitted `allow_input` | Explicit `true` | Explicit non-boolean |
+| --- | --- | --- | --- |
+| `validateDecisionRequest` / `normalizeDecisionRequest` (`src/hitl-protocol.mjs:714`) | `false` | `true` | `INVALID_TYPE` |
+| All 8 built-in template compiles | `false` | `true` | `INVALID_TYPE` via protocol/template validation |
+| External declarative templates | `false` | `true` | `INVALID_TYPE` |
+| `agent-lark-send --request` / `--template` (dry-run + live) | `false`, no input/form rendered | `true`, approval form/input rendered | exit 2 / structured error |
+| Programmatic `sendDecisionRequest` / channel `sendDecisionCard` | `false` | `true` preserved | rejected before send |
+| MCP `send_decision_card` (raw/template, dry-run + live) | `false`, no input/form rendered | `true` preserved; re-render after `allowed_approvers` does not drop | `INVALID_TOOL_ARGUMENTS` or protocol error |
+
+Card renderer condition remains `kind === 'approval' && allow_input !== false`
+(`src/hitl-card.mjs:587`). Omitted/undefined must never render an input.
+
+### 5.2 Option `recommended`
+
+- Protocol: add `'recommended'` to `OPTION_FIELDS` (`src/hitl-protocol.mjs:59`).
+  In `normalizeOptions` (around `:196`): if `option.recommended !== undefined`
+  require `typeof option.recommended === 'boolean'`, else push
+  `INVALID_TYPE` at `${path}.recommended`; in normalized entry include
+  `recommended: true` only when true. Unknown fields still rejected.
+- Schemas: add `recommended: { type:'boolean' }` (optional) to option item
+  schemas in all eight built-in template modules; add `'recommended'` to
+  `OPTION_ALLOWED_KEYS` in `src/templates/external-template.mjs:119` and
+  external static-option validation allows boolean only. `skills/.../*.json`
+  snapshots are regenerated in T8.
+- Renderer:
+  - `recommendedOptionIndex = options.findIndex(o => o.recommended === true)`.
+  - Effective style helper:
+    `effectiveButtonStyle(options, index, option)` = `'primary'` if
+    `index === recommendedOptionIndex`; else `option.style` (from normalized
+    option, defaulting to protocol default `'default'`; templates supply their
+    own styles).
+  - `optionButton` uses `mapButtonType(effectiveStyle)`; `rowSplitButtonLabel`
+    uses effective style for the `⭐` marker; `resolveButtonLayoutMode` uses
+    labels/descriptions only (unchanged).
+  - Multiple `recommended: true`: first index wins; later ones ignored for
+    highlight and render with their declared style; no error, no warning
+    (documented deterministic behavior). Options are never reordered.
+  - No `recommended: true`: identical to baseline (`approve`/`approve_merge`
+    primary defaults continue).
+
+### 5.3 Mobile copy attenuation
+
+Constants/functions in `src/hitl-card.mjs` remain authoritative:
+`MOBILE_BUTTON_MAX_VISUAL_WIDTH = 28` (line 43), `measureVisualWidth` (line
+104, ASCII code point ≤ 0x7F = 1 else 2), `resolveButtonLayoutMode` (line 124),
+`buildRowSplitElements` (line 468), `rowSplitButtonLabel` (line 456).
+
+Rules:
+1. Tier selection unchanged: `row_split` iff any option has non-empty trimmed
+   `description` OR any `option.label` has `measureVisualWidth(label) > 28`;
+   `horizontal` iff `<= 2` options and all labels width ≤ 20; else `vertical`.
+2. In `row_split`:
+   - Structured body entries (left column per option in input order) keep the
+     full visible label and full description:
+     `**{ordinal} {label}**\n{description}` when description exists; else
+     `**{ordinal}** {label}`. Ordinals `① ② ③ ④` (fallback numeric `String(i+1)`
+     if ever needed). Descriptions are never moved into button text.
+   - Button text per option:
+     a. If `option.button_label` is a non-blank string and
+        `measureVisualWidth(option.button_label.trim()) <= 28` → use
+        `button_label.trim()` (existing behavior for valid short labels).
+     b. Else → `⭐ 选 {ordinal}` if effective style is `'primary'`, else
+        `选 {ordinal}` (existing fallback strings).
+   - Protocol validation of `button_label` unchanged (≤ 32 chars, trimmed,
+     non-blank); over-width labels are attenuated, not rejected, preserving
+     existing protocol acceptance.
+3. Callback integrity: `optionButton` builds `value` with
+   `choice_id: option.id` regardless of displayed label; both `value` and
+   `behaviors[0].value` are identical objects with `protocol`, `request_id`,
+   `choice_id`, `source_bot`, and optional `item_id`/`goal_id`/
+   `subject_revision` exactly as baseline. Stored request options retain
+   original `label`/`description`/`button_label`/`payload`; `choice_payload`
+   lookup on resolution is unchanged. Never truncate or rewrite `option.id`,
+   `request_id`, or `payload`.
+4. Non-row_split tiers keep current behavior (short labels ≤ 28 with no
+   description; `button_label` is not consulted outside `row_split` today —
+   preserve that compatibility).
+
+---
+
+## 6. Store resolution and readback verification (REQ-W35-015..017)
+
+### 6.1 Canonical resolution
+
+Single contract implemented by `resolveHitlStorePath` (`src/config.mjs:253`)
+and shared helper exports:
+
+- **Env/env-file layer** (`resolveEnvFilePath`, `src/config.mjs:118`):
+  1. explicit `envFile` / CLI `--env-file` (must exist; missing →
+     `ConfigError`);
+  2. `AGENT_ENV_FILE`;
+  3. `FEISHU_ENV_FILE`;
+  4. `FEISHU_BRIDGE_ENV_FILE`;
+  5. `<cwd>/.env`;
+  6. `<packageRoot>/.env`.
+  Non-empty process environment values override file values; blank/whitespace
+  values ignored; only one file is selected (no lower-file fallthrough).
+- **Store path layer**:
+  1. explicit path: CLI `--store`, MCP `store_path`, MCP server
+     construction `storePath`, programmatic `storePath`;
+  2. `AGENT_HITL_STORE`;
+  3. `FEISHU_HITL_STORE`;
+  4. `<packageRoot>/.runtime/hitl-requests.json`.
+  Relative values resolve against `cwd`/server `baseCwd` at resolution time;
+  resolution is credential-free/read-only and never creates directories.
+- Surface integration:
+  - `agent-lark-send`: `runDecisionSendCli` store resolution delegates to the
+    canonical resolver; explicit `--store` wins and still validates an
+    explicit `--env-file` (existing behavior). Remove/derive
+    `DEFAULT_STORE_PATH` from the canonical default so no duplicate literal
+    exists.
+  - MCP `resolveStorePath(toolStorePath)`: tool argument >
+    `serverOptions.storePath` > configured config `hitlStorePath` (only when
+    configured through canonical env resolution) > canonical resolver. Update
+    `store_path` descriptions (send/lifecycle/status/wait/execution tools) to
+    state `explicit > AGENT_HITL_STORE > FEISHU_HITL_STORE > default`.
+  - `loadConfig`: continues computing `hitlStorePath` through canonical
+    selection using resolved env/env-file values; `startBridge` uses
+    `config.hitlStorePath` and, if a hand-built config lacks it, resolves via
+    the canonical resolver using bridge `env/envFile/cwd/packageRoot` instead
+    of silently switching to an in-memory store.
+  - Programmatic `sendDecisionRequest`: accepts optional `storePath`; when
+    omitted/blank, accepts resolution inputs (`env`, `envFile`, `packageRoot`,
+    `cwd`, `existsSync`, `readFileSync`) and calls the canonical resolver;
+    after resolution, a blank/non-string path returns
+    `{ ok:false, error:{ code:'STORE_PATH_UNRESOLVED', message } }` before
+    feed/render/network effects.
+  - `src/channels/feishu.mjs` continues requiring a non-empty `storePath`
+    (`assertString`), which is supplied by CLI/MCP after canonical resolution.
+
+### 6.2 Live `sendDecisionRequest` sequence and readback
+
+Add optional `intent`, `storePath` resolution inputs, and test seam
+(`readbackStore` or `storeFactory`, optional programmatic-only) to
+`sendDecisionRequest` (`src/decision-send.mjs`). Existing callers passing a
+`storePath` keep behavior except for the new readback step.
+
+Sequence (live only; dry-run never calls `sendDecisionRequest`):
+1. Validate request/`allowedApprovers` (existing). If intent present, validate
+   via `headerTemplateForIntent`; invalid → return
+   `{ ok:false, error:{ code:'INVALID_INTENT', message } }`.
+2. Resolve target store path if not already explicit; blank/failure →
+   `{ ok:false, error:{ code:'STORE_PATH_UNRESOLVED', message } }` (no send).
+3. Feed-dedup `decide()` (existing): suppress/coalesce returns
+   `{ ok:true, warnings:[FEED_SUPPRESSED|FEED_COALESCED] }` with no send,
+   persist, or readback.
+4. Render card (with `intent` override) / use prebuilt card with intent color.
+5. `client.im.message.create` (existing response checks: `FEISHU_API_ERROR`,
+   `NO_MESSAGE_ID`).
+6. `store = new HitlRequestStore({ filePath: storePath, now })`;
+   `registered = store.registerAndSupersede(outboundRequest, { message_id:
+   messageId, chat_id: chatId, created_at: now() }, { now: now(), reason:
+   '对象版本已更新' })` (existing call).
+7. **Readback**: open fresh `readbackStore = new HitlRequestStore({ filePath:
+   storePath, now })` (or the injected test seam for in-memory tests). Call
+   `status = readbackStore.getStatus(request_id)` and `record =
+   readbackStore.get(request_id)`. Required checks:
+   - readback does not throw (`read_error` otherwise);
+   - `status.found === true` and `record` exists (`missing_record`);
+   - `status.status === 'pending'` (`status_mismatch`);
+   - `status.message_id === messageId` and `record.message_id === messageId`
+     (`message_id_mismatch`);
+   - `status.chat_id === chatId` (`chat_id_mismatch`);
+   - `record.request_request_id` (recorded request's `request_id`) ===
+     `outboundRequest.request_id`.
+8. On readback success: patch superseded cards (existing behavior, non-fatal
+   `superseded_patch_errors`), record `decision_sent` audit, return
+   `{ ok:true, request_id, message_id, card_schema:'2.0',
+   superseded_request_ids?, superseded_patch_errors? }`.
+
+### 6.3 Failure envelopes and orphan handling
+
+If step 6 throws:
+- Build failure `{ ok:false, request_id, message_id, chat_id,
+  persisted:false, delivery:'orphan', error:{ code:'STORE_PERSIST_FAILED',
+  message: scrubSecrets(detail, secrets) } }`.
+If step 7 fails:
+- Build failure `{ ok:false, request_id, message_id, chat_id,
+  persisted:false, delivery:'orphan', error:{ code:'STORE_READBACK_FAILED',
+  message, reason } }` with `reason` one of `read_error | missing_record |
+  status_mismatch | message_id_mismatch | chat_id_mismatch`.
+
+In both failure cases:
+1. Attempt best-effort card lock:
+   `patchDecisionCard(client, messageId, renderInvalidatedDecisionCard(
+   outboundRequest, { reason: '决策状态写入校验失败', superseded_by: null,
+   at: now() }))`.
+   Add `orphan_card_patched: boolean` (true iff patch returned ok) and, when
+   false, `orphan_patch_error` sanitized via `scrubSecrets`.
+2. **Return `ok:false` regardless of `orphan_card_patched`.** A successfully
+   invalidated orphan card is still a failed send. Do not emit `decision_sent`
+   audit event, do not patch superseded cards, do not report `card_schema` as
+   a successful result.
+3. CLI (`runDecisionSendCli` live path): if `outwardResult.ok === false` and
+   `persisted === false` (persist OR readback failure), write JSON envelope
+   for `--json` (extend existing condition to both error codes), exit 1;
+   non-JSON human mode writes sanitized `agent-lark-send: <message>` (including
+   `request_id`/`message_id` and orphan patch status) to stderr and never
+   prints `Sent ...`.
+4. Channel adapter: `scrubDeep(result)` already scrubs; no shape drop.
+5. MCP `send_decision_card`: map failure as
+   `{ ok:false, code: result.error.code, template, request_id, message:
+   scrubFeedDedupFailure(result.error.message), persisted:false,
+   message_id, chat_id, orphan_card_patched,
+   ...(orphan_patch_error ? { orphan_patch_error } : {}) }`; keep `code`
+   `STORE_PERSIST_FAILED` or `STORE_READBACK_FAILED`; never `ok:true`.
+   Existing `FEED_*`, `FEISHU_API_ERROR`, `NO_MESSAGE_ID` paths unchanged.
+
+### 6.4 Store tests and fixtures
+
+Tests use temp directories/files only (never repository runtime paths), fake
+clients returning deterministic `message_id`, injected `now`, and failure
+hooks (read-only parent dir/permission error or injected throwing readback
+store/factory) to cover:
+- canonical resolution precedence across env, env-file order, explicit
+  `--store`, MCP `store_path`, server option, bridge config, programmatic
+  default; blank env ignored; relative resolution; explicit missing env file
+  `ConfigError`;
+- happy path: card sent, record persisted, readback verifies pending +
+  message_id, result `ok:true`, superseded patches unchanged;
+- persist throw: failure envelope, orphan patch attempted, `orphan_card_patched`
+  true/false recorded, still `ok:false`; CLI exit 1; MCP `ok:false`;
+- readback missing/status/message_id/chat_id mismatch and read throw: same
+  failure + orphan lock; no `decision_sent` audit; no superseded patch;
+- feed suppressed/coalesced: `ok:true` warning, zero Feishu calls, zero store
+  writes, zero readback; dry-run: zero store writes/readback.
+
+---
+
+## 7. Compatibility and test anchor matrix
+
+| Change | Backward-compatible when absent? | Existing anchors to preserve/update |
+| --- | --- | --- |
+| `review_rounds` / `review_round_matrix` | Yes: absent → identical legacy matrix; `review_bug_matrix` unchanged | `test/blocks-new-types.test.mjs`, `test/templates-pr-review.test.mjs`, `test/ui-composer.test.mjs`, `test/skill-drift.test.mjs` via snapshots |
+| `plan_summary` / `change_highlights` / `LOW_SIGNAL_SUMMARY` | Yes: absent → identical collapsible and zero warnings; minimal input zero warnings | `test/templates-pr-review.test.mjs` (deepEqual warnings), `test/ui-composer.test.mjs`, `test/decision-send.test.mjs`, `test/mcp-server.test.mjs` |
+| `intent` | Yes: absent → existing header colors and option behavior | `test/reply-card2.test.mjs`, `test/reply.test.mjs`, `test/hitl-card.test.mjs`, `test/im-capability.test.mjs`, `test/mcp-server.test.mjs`, `test/cli-config-precedence.test.mjs` property count 10→11 |
+| `recommended` | Yes: absent → existing option styles/defaults; false omitted | `test/hitl-protocol.test.mjs`, `test/hitl-card.test.mjs`, all template schema snapshots (`recommended` property), `test/external-template-compile.test.mjs` |
+| `allow_input` parity | Yes: default already false; tests lock | `test/hitl-protocol.test.mjs`, `test/review-round1.test.mjs`, `test/contract-change-template.test.mjs`, `test/cli-config-precedence.test.mjs` |
+| Button attenuation | Yes for labels ≤ 28 and short `button_label`; over-width `button_label` (29–32 chars) now falls back to short label | `test/hitl-card.test.mjs` row_split tests; new attenuation tests |
+| Canonical store resolution | Yes when env/explicit unchanged; derives duplicate default; bridge no silent memory default | `test/config.test.mjs`, `test/decision-send.test.mjs`, `test/cli-config-precedence.test.mjs`, `test/bridge-local-hitl.test.mjs`, `test/mcp-server.test.mjs` |
+| Readback + orphan failure | Yes on happy path; failure envelope gains fields/codes and keeps `ok:false, persisted:false`; CLI JSON on readback failure and MCP fields added | `test/decision-send.test.mjs`, `test/mcp-server.test.mjs`, `test/channels.test.mjs`, `test/local-hitl-loop.test.mjs`, `test/hitl-receipt-e2e.test.mjs` |
+| Docs/skill/snapshots | Guard green; `SKILL.md` stays 35–50 non-empty lines and required tokens | `test/skill-drift.test.mjs`, `scripts/user-docs-onboarding-guard.mjs`, `scripts/check-leaks.mjs` |

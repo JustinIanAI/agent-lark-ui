@@ -168,6 +168,7 @@ test('buildImageCard emits a strict Card 2.0 img element with optional header an
   });
 
   assert.equal(card.schema, '2.0');
+  assert.deepEqual(card.config, { width_mode: 'fill', update_multi: true });
   assert.deepEqual(card.header, {
     title: { tag: 'plain_text', content: 'Nightly build' },
     template: 'blue',
@@ -179,6 +180,7 @@ test('buildImageCard emits a strict Card 2.0 img element with optional header an
     img_key: 'img_v2_chart',
     alt: { tag: 'plain_text', content: 'Build chart' },
     mode: 'fit_horizontal',
+    scale_type: 'fit_horizontal',
     preview: true,
   });
   assert.equal(card.body.elements[1].content, '**3 failed tests**');
@@ -252,6 +254,7 @@ test('sendImageMessage replies to a message in card mode', async (t) => {
     img_key: 'img_v2_uploaded',
     alt: { tag: 'plain_text', content: 'App screenshot' },
     mode: 'fit_horizontal',
+    scale_type: 'fit_horizontal',
     preview: true,
   });
   assert.equal(result.mode, 'card');

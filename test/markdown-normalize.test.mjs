@@ -5,6 +5,8 @@ import {
   FEISHU_CARD_V2_PROFILE,
 } from '../src/im-capability.mjs';
 import {
+  REPLY_FOLD_MIN_BYTES,
+  foldLongReplyBlocks,
   foldedEntriesToPanelElements,
   normalizeMarkdownForCard,
 } from '../src/markdown-normalize.mjs';
@@ -177,4 +179,73 @@ test('P2-2: interleaved WIDE/MALFORMED counts are attributed correctly', () => {
   assert.ok(malformed, 'MALFORMED_TABLE present');
   assert.equal(wide.count, 2, 'WIDE count = 2 (two wide tables)');
   assert.equal(malformed.count, 2, 'MALFORMED count = 2 (two malformed rows)');
+});
+
+test('foldLongReplyBlocks folds long fenced code blocks over 2048 UTF-8 bytes', () => {
+  assert.equal(REPLY_FOLD_MIN_BYTES, 2048);
+  const codeBlock = '```js\n' + 'x'.repeat(2100) + '\n```';
+  const folded = [];
+  const warnings = [];
+  const result = foldLongReplyBlocks(`before\n${codeBlock}\nafter`, {
+    warnings,
+    folded,
+  });
+  assert.equal(result.text.includes(codeBlock), false);
+  assert.equal(result.folded.length, 1);
+  assert.equal(result.folded[0].kind, 'code');
+  assert.equal(result.folded[0].bytes, Buffer.byteLength(codeBlock, 'utf8'));
+  assert.equal(result.folded[0].chars, codeBlock.length);
+  assert.equal(result.folded[0].content, codeBlock);
+  assert.match(result.folded[0].placeholder, /^<!-- folded: \d+ chars -->$/);
+  assert.equal(result.text.includes(result.folded[0].placeholder), true);
+  assert.equal(result.text.includes('before'), true);
+  assert.equal(result.text.includes('after'), true);
+  const warning = warnings.find((w) => w.code === 'LONG_REPLY_BLOCK_FOLDED');
+  assert.ok(warning, JSON.stringify(warnings));
+  assert.equal(warning.kind, 'code');
+  assert.equal(warning.bytes, Buffer.byteLength(codeBlock, 'utf8'));
+  assert.equal(warning.chars, codeBlock.length);
+});
+
+test('foldLongReplyBlocks leaves small code blocks untouched and folds unclosed long fences', () => {
+  const small = '```js\nshort\n```';
+  const untouched = foldLongReplyBlocks(small);
+  assert.equal(untouched.text, small);
+  assert.deepEqual(untouched.folded, []);
+  assert.deepEqual(untouched.warnings, []);
+
+  const unclosed = '```\n' + 'y'.repeat(2100);
+  const folded = foldLongReplyBlocks(unclosed);
+  assert.equal(folded.folded.length, 1);
+  assert.equal(folded.folded[0].kind, 'code');
+  assert.equal(folded.warnings.some((w) => w.code === 'LONG_REPLY_BLOCK_FOLDED'), true);
+});
+
+test('foldLongReplyBlocks folds long appendix sections until the next same-or-higher heading', () => {
+  const section = '## 附录 详细记录\n\n' + '长'.repeat(700);
+  const small = '## Appendix\n\nshort';
+  const result = foldLongReplyBlocks(
+    `intro\n\n${section}\n\n## 下一步\n\nkeep\n\n${small}`,
+  );
+  assert.equal(result.folded.length, 1);
+  assert.equal(result.folded[0].kind, 'appendix');
+  assert.equal(result.folded[0].content, section);
+  assert.equal(result.folded[0].bytes > 2048, true);
+  const warning = result.warnings.find((w) => w.code === 'LONG_REPLY_BLOCK_FOLDED');
+  assert.equal(warning.kind, 'appendix');
+  assert.equal(warning.bytes, Buffer.byteLength(section, 'utf8'));
+  assert.equal(warning.chars, section.length);
+  assert.equal(result.text.includes('## 下一步'), true);
+  assert.equal(result.text.includes('keep'), true);
+  assert.equal(result.text.includes('## Appendix'), true);
+});
+
+test('normalizeMarkdownForCard surfaces LONG_REPLY_BLOCK_FOLDED for long code blocks', () => {
+  const codeBlock = '```\n' + 'z'.repeat(2100) + '\n```';
+  const result = normalizeMarkdownForCard(`intro\n${codeBlock}`, {
+    profile: FEISHU_CARD_V2_PROFILE,
+  });
+  assert.equal(result.folded.length, 1);
+  assert.equal(result.warnings.some((w) => w.code === 'LONG_REPLY_BLOCK_FOLDED'), true);
+  assert.equal(result.text.includes(codeBlock), false);
 });

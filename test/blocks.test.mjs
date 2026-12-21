@@ -127,6 +127,7 @@ test('summary, table, callout, image and divider render to Card 2.0 elements', (
     img,
     buildImageElement({ img_key: 'img_v2_block_1', alt: '截图' }),
   );
+  assert.equal(img.scale_type, 'fit_horizontal');
   assert.equal(collectByTag(elements, 'hr').length, 1);
 });
 
@@ -162,7 +163,7 @@ test('table block delegates to the three-tier adaptive table renderer', () => {
       {
         plan: 'A',
         detail:
-          '这是一段很长的说明文字，用来触发 kv_cards 自适应降级渲染以避免移动端横向滚动。',
+          '这是一段很长的说明文字，用来触发 kv_cards 自适应降级渲染以避免移动端横向滚动。'.repeat(6),
       },
     ],
   };

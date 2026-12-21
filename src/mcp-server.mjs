@@ -31,6 +31,12 @@ import {
   validateDecisionExecutionInput,
 } from './decision-send.mjs';
 import { renderDecisionCard } from './hitl-card.mjs';
+import {
+  createFeedDedup,
+  DEFAULT_BURST_CAP_PER_WINDOW,
+  DEFAULT_BURST_WINDOW_MS,
+  DEFAULT_COOLDOWN_MS,
+} from './feed-dedup.mjs';
 import { validateDecisionRequest } from './hitl-protocol.mjs';
 import {
   computeDecisionMetrics,
@@ -215,6 +221,27 @@ const SEND_DECISION_CARD_SCHEMA = Object.freeze({
       maxLength: 64,
       description:
         'Optional name of a ComposerAdapter registered programmatically at server startup (registerComposerAdapter). Unknown names fail closed with UNKNOWN_COMPOSER_ADAPTER.',
+    },
+    // Wave 3 Slice 2 (REQ-W3-018, ADR-W3-015): opt-in feed-dedup guard.
+    feed_dedup: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['file_path'],
+      properties: {
+        file_path: { type: 'string', minLength: 1, maxLength: 4096 },
+        dedup_key: { type: 'string', minLength: 1, maxLength: 256 },
+        cooldown_ms: { type: 'integer', minimum: 0, maximum: 86400000 },
+        burst_window_ms: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 604800000,
+        },
+        burst_cap_per_window: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 1000,
+        },
+      },
     },
   },
   oneOf: [{ required: ['input'] }, { required: ['request'] }],
@@ -1278,7 +1305,149 @@ export function createMcpServer(options = {}) {
     );
   };
 
+  const FEED_DEDUP_KEYS = Object.freeze([
+    'file_path',
+    'dedup_key',
+    'cooldown_ms',
+    'burst_window_ms',
+    'burst_cap_per_window',
+  ]);
+  const resolveFeedDedupOptions = (args) => {
+    if (
+      !Object.prototype.hasOwnProperty.call(args, 'feed_dedup') ||
+      args.feed_dedup === undefined
+    ) {
+      return { enabled: false, errors: [], options: null };
+    }
+    const errors = [];
+    const raw = args.feed_dedup;
+    if (!isPlainObject(raw)) {
+      errors.push({
+        path: 'arguments.feed_dedup',
+        why: 'must be an object',
+      });
+      return { enabled: true, errors, options: null };
+    }
+    for (const key of Object.keys(raw)) {
+      if (!FEED_DEDUP_KEYS.includes(key)) {
+        errors.push({
+          path: `arguments.feed_dedup.${key}`,
+          why: 'is not allowed',
+        });
+      }
+    }
+    let resolvedFilePath = null;
+    if (!Object.prototype.hasOwnProperty.call(raw, 'file_path')) {
+      errors.push({
+        path: 'arguments.feed_dedup.file_path',
+        why: 'is required',
+      });
+    } else if (typeof raw.file_path !== 'string') {
+      errors.push({
+        path: 'arguments.feed_dedup.file_path',
+        why: 'must be a non-empty string of at most 4096 characters without control characters',
+      });
+    } else if (
+      raw.file_path.trim() === '' ||
+      raw.file_path.length > 4096 ||
+      CONTROL_CHAR_RE.test(raw.file_path)
+    ) {
+      errors.push({
+        path: 'arguments.feed_dedup.file_path',
+        why: 'must be a non-empty string of at most 4096 characters without control characters',
+      });
+    } else {
+      resolvedFilePath = path.resolve(
+        serverOptions.cwd ?? process.cwd(),
+        raw.file_path,
+      );
+    }
+    let providedDedupKey = null;
+    if (raw.dedup_key !== undefined) {
+      if (
+        typeof raw.dedup_key !== 'string' ||
+        raw.dedup_key.trim() === '' ||
+        raw.dedup_key.length > 256 ||
+        CONTROL_CHAR_RE.test(raw.dedup_key)
+      ) {
+        errors.push({
+          path: 'arguments.feed_dedup.dedup_key',
+          why: 'must be a non-empty string of at most 256 characters without control characters',
+        });
+      } else {
+        providedDedupKey = raw.dedup_key.trim();
+      }
+    }
+    const checkIntegerInRange = (key, min, max) => {
+      const value = raw[key];
+      if (value === undefined) return;
+      if (
+        typeof value !== 'number' ||
+        !Number.isInteger(value) ||
+        value < min ||
+        value > max
+      ) {
+        errors.push({
+          path: `arguments.feed_dedup.${key}`,
+          why: `must be an integer between ${min} and ${max}`,
+        });
+      }
+    };
+    checkIntegerInRange('cooldown_ms', 0, 86400000);
+    checkIntegerInRange('burst_window_ms', 0, 604800000);
+    checkIntegerInRange('burst_cap_per_window', 1, 1000);
+    const cooldownMs =
+      raw.cooldown_ms === undefined ? DEFAULT_COOLDOWN_MS : raw.cooldown_ms;
+    const burstWindowMs =
+      raw.burst_window_ms === undefined
+        ? DEFAULT_BURST_WINDOW_MS
+        : raw.burst_window_ms;
+    const burstCapPerWindow =
+      raw.burst_cap_per_window === undefined
+        ? DEFAULT_BURST_CAP_PER_WINDOW
+        : raw.burst_cap_per_window;
+    if (
+      typeof cooldownMs === 'number' &&
+      Number.isInteger(cooldownMs) &&
+      typeof burstWindowMs === 'number' &&
+      Number.isInteger(burstWindowMs) &&
+      burstWindowMs < cooldownMs
+    ) {
+      errors.push({
+        path: 'arguments.feed_dedup.burst_window_ms',
+        why: 'must be greater than or equal to cooldown_ms',
+      });
+    }
+    if (args.dry_run === true) {
+      errors.push({
+        path: 'arguments.feed_dedup',
+        why: 'is not allowed with dry_run: true',
+      });
+    }
+    if (errors.length > 0) {
+      return { enabled: true, errors, options: null };
+    }
+    return {
+      enabled: true,
+      errors: [],
+      options: {
+        filePath: resolvedFilePath,
+        providedDedupKey,
+        cooldownMs,
+        burstWindowMs,
+        burstCapPerWindow,
+      },
+    };
+  };
+
   const sendDecisionCard = async (args) => {
+    const feedValidation = resolveFeedDedupOptions(args);
+    if (feedValidation.errors.length > 0) {
+      return invalidToolArguments('send_decision_card', feedValidation.errors);
+    }
+    const feedDedupOptions = feedValidation.enabled
+      ? feedValidation.options
+      : null;
     const templateName = args.template;
     const payload = hasOwnInput(args) ? args.input : args.request;
 
@@ -1726,6 +1895,42 @@ export function createMcpServer(options = {}) {
         );
       }
     }
+    let feedContext = {};
+    if (feedDedupOptions !== null) {
+      let feedDedup;
+      try {
+        feedDedup = createFeedDedup({
+          filePath: feedDedupOptions.filePath,
+          now: clock,
+          cooldownMs: feedDedupOptions.cooldownMs,
+          burstWindowMs: feedDedupOptions.burstWindowMs,
+          burstCapPerWindow: feedDedupOptions.burstCapPerWindow,
+        });
+      } catch (error) {
+        return invalidToolArguments('send_decision_card', [
+          {
+            path: 'arguments.feed_dedup',
+            why: sanitizeTemplateDiagnostic(
+              error?.message ?? 'invalid feed_dedup options',
+              secrets,
+            ),
+          },
+        ]);
+      }
+      feedContext = {
+        feedDedup,
+        feedChatId: chatId,
+        feedDedupKey:
+          feedDedupOptions.providedDedupKey ??
+          `mcp:${outboundRequest.subject_id ?? 'none'}:${outboundRequest.request_id}:${outboundRequest.kind ?? 'decision'}`,
+        feedPriority:
+          outboundRequest.kind === 'approval' ? 'approval' : 'normal',
+        feedUrgency: outboundRequest.urgency ?? 'normal',
+        feedSubjectId: outboundRequest.subject_id ?? null,
+        feedEventType:
+          outboundRequest.kind === 'approval' ? 'approval' : null,
+      };
+    }
     try {
       const result = await channel.sendDecisionCard({
         request: outboundRequest,
@@ -1733,6 +1938,7 @@ export function createMcpServer(options = {}) {
         storePath,
         card: outboundCard,
         now: serverOptions.now,
+        ...feedContext,
       });
       if (!result || result.ok !== true) {
         const apiError = result?.error ?? {};
@@ -1766,6 +1972,38 @@ export function createMcpServer(options = {}) {
           }
         }
         return failure;
+      }
+      const feedWarning = Array.isArray(result.warnings)
+        ? result.warnings.find(
+            (entry) =>
+              entry &&
+              (entry.code === 'FEED_SUPPRESSED' ||
+                entry.code === 'FEED_COALESCED'),
+          )
+        : undefined;
+      if (feedWarning) {
+        const payload = {
+          ok: true,
+          dry_run: false,
+          template: templateField,
+          request_id: result.request_id ?? outboundRequest.request_id,
+          card_schema: '2.0',
+          warnings: [
+            {
+              code: feedWarning.code,
+              reason: feedWarning.reason,
+              suppressed_count: feedWarning.suppressed_count ?? 0,
+              next_allowed_at: feedWarning.next_allowed_at ?? null,
+            },
+          ],
+        };
+        if (
+          Array.isArray(compiled.warnings) &&
+          compiled.warnings.length > 0
+        ) {
+          payload.warnings = [...compiled.warnings, ...payload.warnings];
+        }
+        return payload;
       }
       const payload = {
         ok: true,

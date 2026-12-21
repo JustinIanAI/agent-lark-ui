@@ -760,6 +760,9 @@ export function loadConfig({
   const inboundSweepMaxPages = inboundEnabled
     ? parseNonNegativeInt(raw('AGENT_LARK_INBOUND_SWEEP_MAX_PAGES'), 20, 'AGENT_LARK_INBOUND_SWEEP_MAX_PAGES')
     : null;
+  const inboundBatchByRoot = inboundEnabled
+    ? parseBoolean(raw('AGENT_LARK_INBOUND_BATCH_BY_ROOT'), false)
+    : false;
 
   return Object.freeze({
     appId,
@@ -805,6 +808,7 @@ export function loadConfig({
     inboundRetentionMs,
     inboundSweepBootstrapMs,
     inboundSweepMaxPages,
+    inboundBatchByRoot,
   });
 }
 
@@ -851,5 +855,6 @@ export function describeConfig(config) {
     inbound_retention_ms: config.inboundRetentionMs ?? null,
     inbound_sweep_bootstrap_ms: config.inboundSweepBootstrapMs ?? null,
     inbound_sweep_max_pages: config.inboundSweepMaxPages ?? null,
+    inbound_batch_by_root: config.inboundBatchByRoot === true,
   };
 }

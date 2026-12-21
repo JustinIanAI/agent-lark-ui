@@ -39,6 +39,11 @@ import {
   DEFAULT_MAX_REVISIONS_PER_RECORD,
 } from './inbound-inbox.mjs';
 import { sanitizeError } from './error-redact.mjs';
+import {
+  deriveContextHint,
+  deriveContextHintFromRecord,
+  normalizeContextHint,
+} from './context-hint.mjs';
 
 /** Service secrets that must never appear in an expansion failure reason. */
 function mergeForwardSecrets(config) {
@@ -114,6 +119,10 @@ function buildBatchPayload(records) {
     message_type: first.message_type ?? '',
     text: recordTextForPayload(first),
     received_at: isoFromEpoch(earliest),
+    context_hint:
+      first.context_hint && typeof first.context_hint === 'object'
+        ? normalizeContextHint(first.context_hint)
+        : deriveContextHintFromRecord(first),
     messages: ordered.map((record) => ({
       message_id: record.message_id,
       chat_id: record.chat_id,
@@ -178,6 +187,7 @@ export function createIncomingHandler({
   inbox = null,
   nowMs = () => Date.now(),
   localHitl,
+  hitlStore = null,
 }) {
   const effectiveLocalHitl =
     localHitl === undefined ? config?.localHitl === true : localHitl === true;
@@ -352,96 +362,102 @@ export function createIncomingHandler({
     if (!inbox) return;
     inbox.reclaimExpiredLease({ at: nowMs() });
     inbox.reclaimExpiredEnrichment({ at: nowMs() });
-    const claimed = inbox.claimBatch(chatId, { at: nowMs() });
-    if (claimed.length === 0) return;
-    const ids = claimed.map((record) => record.message_id);
-    const batchId = claimed[0].batch_id;
-    // Observability counter only — never part of any gateway Idempotency-Key.
-    const attempt = Math.max(
-      ...claimed.map((record) => Number(record.attempts) || 0),
-      1,
-    );
-    const payload = buildBatchPayload(claimed);
-    let httpStatus = null;
-    try {
-      const result = await forwardWebhook({
-        url: config.webhookUrl,
-        payload,
-        format: config.webhookFormat ?? 'generic',
-        timeoutMs: config.webhookTimeoutMs,
-        maxRetries: 0,
-        idempotencyKey: batchId ? `inbound:${batchId}` : undefined,
-        fetchImpl,
-        sleep: sleepFn,
-        logger,
-      });
-      const status = Number(result?.status ?? 0);
-      httpStatus = status;
-      if (status >= 200 && status < 300) {
-        inbox.markDispatched(ids, { batchId, at: nowMs() });
-        logger?.info?.('Inbound dispatch attempted', {
-          event: 'inbound_dispatch',
-          outcome: 'succeeded',
-          chat_id: chatId,
-          batch_id: batchId ?? null,
-          attempt,
-          message_count: ids.length,
-          message_ids: ids,
-          http_status: status,
+    // Bounded drain: claim one group at a time; on success keep draining,
+    // on failure release/dead-letter and stop so the remaining groups stay
+    // unclaimed for the next tick/notify.
+    for (let groupIndex = 0; groupIndex < 100; groupIndex += 1) {
+      const claimed = inbox.claimBatch(chatId, { at: nowMs() });
+      if (claimed.length === 0) break;
+      const ids = claimed.map((record) => record.message_id);
+      const batchId = claimed[0].batch_id;
+      // Observability counter only — never part of any gateway Idempotency-Key.
+      const attempt = Math.max(
+        ...claimed.map((record) => Number(record.attempts) || 0),
+        1,
+      );
+      const payload = buildBatchPayload(claimed);
+      let httpStatus = null;
+      try {
+        const result = await forwardWebhook({
+          url: config.webhookUrl,
+          payload,
+          format: config.webhookFormat ?? 'generic',
+          timeoutMs: config.webhookTimeoutMs,
+          maxRetries: 0,
+          idempotencyKey: batchId ? `inbound:${batchId}` : undefined,
+          fetchImpl,
+          sleep: sleepFn,
+          logger,
         });
-        return;
-      }
-      throw new Error(`webhook status ${status}`);
-    } catch (error) {
-      const live = [];
-      for (const id of ids) {
-        try {
-          live.push(inbox.recordFor(id));
-        } catch {
-          // record vanished; nothing to release
+        const status = Number(result?.status ?? 0);
+        httpStatus = status;
+        if (status >= 200 && status < 300) {
+          inbox.markDispatched(ids, { batchId, at: nowMs() });
+          logger?.info?.('Inbound dispatch attempted', {
+            event: 'inbound_dispatch',
+            outcome: 'succeeded',
+            chat_id: chatId,
+            batch_id: batchId ?? null,
+            attempt,
+            message_count: ids.length,
+            message_ids: ids,
+            http_status: status,
+          });
+          continue;
         }
-      }
-      const inFlight = live.filter((record) => record.state === 'in_flight');
-      const exhausted = inFlight.filter((record) => record.attempts > record.max_retries);
-      const retryable = inFlight.filter((record) => record.attempts <= record.max_retries);
-      if (retryable.length > 0) {
-        inbox.releaseClaim(
-          retryable.map((record) => record.message_id),
-          { at: nowMs(), error: String(error?.message ?? error) },
-        );
-      }
-      if (exhausted.length > 0) {
-        inbox.markDeadLetter(
-          exhausted.map((record) => record.message_id),
-          { at: nowMs(), error: String(error?.message ?? error) },
-        );
-      }
-      if (retryable.length > 0) {
-        logger?.warn?.('Inbound dispatch attempted', {
-          event: 'inbound_dispatch',
-          outcome: 'failed_retry',
-          chat_id: chatId,
-          batch_id: batchId ?? null,
-          attempt,
-          message_count: ids.length,
-          message_ids: ids,
-          http_status: Number.isInteger(httpStatus) ? httpStatus : null,
-          error: redactError(error),
-        });
-      }
-      if (exhausted.length > 0) {
-        const exhaustedIds = exhausted.map((record) => record.message_id);
-        logger?.error?.('Inbound message batch dead-lettered', {
-          event: 'inbound_dead_letter',
-          reason: 'dispatch_failed',
-          chat_id: chatId,
-          batch_id: batchId ?? null,
-          attempt,
-          message_count: exhaustedIds.length,
-          message_ids: exhaustedIds,
-          max_retries: config.inboundMaxRetries ?? null,
-          error: redactError(error),
-        });
+        throw new Error(`webhook status ${status}`);
+      } catch (error) {
+        const live = [];
+        for (const id of ids) {
+          try {
+            live.push(inbox.recordFor(id));
+          } catch {
+            // record vanished; nothing to release
+          }
+        }
+        const inFlight = live.filter((record) => record.state === 'in_flight');
+        const exhausted = inFlight.filter((record) => record.attempts > record.max_retries);
+        const retryable = inFlight.filter((record) => record.attempts <= record.max_retries);
+        if (retryable.length > 0) {
+          inbox.releaseClaim(
+            retryable.map((record) => record.message_id),
+            { at: nowMs(), error: String(error?.message ?? error) },
+          );
+        }
+        if (exhausted.length > 0) {
+          inbox.markDeadLetter(
+            exhausted.map((record) => record.message_id),
+            { at: nowMs(), error: String(error?.message ?? error) },
+          );
+        }
+        if (retryable.length > 0) {
+          logger?.warn?.('Inbound dispatch attempted', {
+            event: 'inbound_dispatch',
+            outcome: 'failed_retry',
+            chat_id: chatId,
+            batch_id: batchId ?? null,
+            attempt,
+            message_count: ids.length,
+            message_ids: ids,
+            http_status: Number.isInteger(httpStatus) ? httpStatus : null,
+            error: redactError(error),
+          });
+        }
+        if (exhausted.length > 0) {
+          const exhaustedIds = exhausted.map((record) => record.message_id);
+          logger?.error?.('Inbound message batch dead-lettered', {
+            event: 'inbound_dead_letter',
+            reason: 'dispatch_failed',
+            chat_id: chatId,
+            batch_id: batchId ?? null,
+            attempt,
+            message_count: exhaustedIds.length,
+            message_ids: exhaustedIds,
+            max_retries: config.inboundMaxRetries ?? null,
+            error: redactError(error),
+          });
+        }
+        break;
       }
     }
   }
@@ -681,6 +697,7 @@ export function createIncomingHandler({
         parent_id: message.parent_id ?? '',
         raw_content: message.content ?? null,
         mentions: Array.isArray(message.mentions) ? message.mentions : [],
+        context_hint: deriveContextHint({ message, store: hitlStore }),
       });
       if (config.ackEmoji && typeof ackReaction === 'function') {
         track(
@@ -808,6 +825,7 @@ export function createIncomingHandler({
       text,
       receivedAt: now(),
       attachments,
+      contextHint: deriveContextHint({ message, store: hitlStore }),
     });
 
     const inboundIdempotencyKey =
@@ -1003,6 +1021,11 @@ export async function startBridge({
   const configuredSecrets = [config.webhookUrl, config.appSecret, config.appId].filter(
     (value) => typeof value === 'string' && value.length > 0,
   );
+  // Durable `agent_hitl_v1` state. A null path keeps tests fully in memory.
+  const hitlStore = new HitlRequestStore({
+    filePath: config.hitlStorePath ?? null,
+  });
+
   const inbox = config.inboundInboxDir
     ? createInboundInbox({
         dir: config.inboundInboxDir,
@@ -1014,6 +1037,7 @@ export async function startBridge({
         retentionMs: config.inboundRetentionMs ?? 86_400_000,
         maxRevisionsPerRecord:
           config.inboundMaxRevisions ?? DEFAULT_MAX_REVISIONS_PER_RECORD,
+        batchByRoot: config.inboundBatchByRoot === true,
       })
     : null;
 
@@ -1026,11 +1050,7 @@ export async function startBridge({
     client,
     inbox,
     localHitl,
-  });
-
-  // Durable `agent_hitl_v1` state. A null path keeps tests fully in memory.
-  const hitlStore = new HitlRequestStore({
-    filePath: config.hitlStorePath ?? null,
+    hitlStore,
   });
 
   // v0.8.0: optional outbox + audit log. Strictly opt-in via config keys.

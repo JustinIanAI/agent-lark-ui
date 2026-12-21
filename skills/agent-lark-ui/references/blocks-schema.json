@@ -492,9 +492,15 @@
           "enum": [
             "low",
             "medium",
-            "high"
+            "high",
+            "auto"
           ],
-          "default": "low"
+          "default": "auto"
+        },
+        "row_max_height": {
+          "type": "string",
+          "pattern": "^[1-9]\\d{0,2}px$",
+          "default": "120px"
         },
         "mode": {
           "enum": [

@@ -6,7 +6,9 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import {
+  CARD_PAYLOAD_BYTE_LIMIT,
   MAX_REPLY_TITLE_LENGTH,
+  REPLY_FOLD_MIN_BYTES,
   REPLY_HEADER_TEMPLATES,
   ReplyError,
   UsageError,
@@ -70,7 +72,7 @@ const SHORT_TABLE_MD = [
 test('buildCardContent emits a Card 2.0 schema with a body elements array', () => {
   const card = JSON.parse(buildCardContent('# Release\n\n- item'));
   assert.equal(card.schema, '2.0');
-  assert.deepEqual(card.config, { wide_screen_mode: true, update_multi: true });
+  assert.deepEqual(card.config, { width_mode: 'fill', update_multi: true });
   assert.deepEqual(card.body.elements, [
     { tag: 'markdown', content: '# Release\n\n- item' },
   ]);
@@ -266,7 +268,7 @@ test('parseMarkdownSegments handles escaped pipes, alignment, duplicate/CJK head
 
 test('parseMarkdownSegments degrades long-cell tables to kv_cards and >5-column tables to wide_fallback', () => {
   const longCell =
-    '这是一段远远超过三十二个视觉宽度的中文说明文字用于测试自适应降级渲染效果';
+    '这是一段远远超过一百二十个视觉宽度的中文说明文字用于测试自适应降级渲染效果'.repeat(4);
   const longMd = [
     '| 项目 | 说明 |',
     '| --- | --- |',
@@ -690,10 +692,9 @@ test('bin/agent-lark-reply.mjs --dry-run emits Card 2.0 payloads for the shipped
   assert.equal(tags.includes('table'), true);
   assert.equal(tags.includes('hr'), true);
   assert.equal(
-    card.body.elements.some(
-      (el) => el.tag === 'markdown' && el.content.includes('**1. 方案 A**'),
-    ),
-    true,
+    card.body.elements.filter((el) => el.tag === 'table').length,
+    2,
+    'both shipped example tables stay within the default 120-unit cell threshold',
   );
 });
 
@@ -766,13 +767,23 @@ test('P1-4: reply substitutes ALL folded placeholders across segments', () => {
     title: 'T',
     maxChars: 100_000,
   });
-  const card = JSON.parse(payloads[0].content);
-  const panels = card.body.elements.filter((el) => el.tag === 'collapsible_panel');
-  assert.equal(panels.length, 2, 'two panels expected');
-  const cardStr = JSON.stringify(card);
-  assert.equal(cardStr.includes('<!-- folded:'), false, 'zero literal placeholders');
-  assert.equal(cardStr.includes('A'.repeat(100)), true, 'A content preserved');
-  assert.equal(cardStr.includes('B'.repeat(100)), true, 'B content preserved');
+  let panels = 0;
+  let hasA = false;
+  let hasB = false;
+  for (const payload of payloads) {
+    assert.ok(
+      Buffer.byteLength(payload.content, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT,
+    );
+    const card = JSON.parse(payload.content);
+    panels += card.body.elements.filter((el) => el.tag === 'collapsible_panel').length;
+    const cardStr = JSON.stringify(card);
+    assert.equal(cardStr.includes('<!-- folded:'), false, 'zero literal placeholders');
+    if (cardStr.includes('A'.repeat(100))) hasA = true;
+    if (cardStr.includes('B'.repeat(100))) hasB = true;
+  }
+  assert.equal(panels, 2, 'two panels expected');
+  assert.equal(hasA, true, 'A content preserved');
+  assert.equal(hasB, true, 'B content preserved');
 });
 
 // ── Codex Round 2 regression tests ──
@@ -831,4 +842,140 @@ test('R2-P1-1: multi-chunk reply substitutes both equal-length folded blocks dis
   assert.equal(panels, 2, `exactly two panels expected, got ${panels}`);
   assert.equal(aPanels, 1, 'block A appears in exactly one panel (no duplicate A)');
   assert.equal(bPanels, 1, 'block B appears in exactly one panel');
+});
+
+test('card replies keep 9000 ASCII characters in one card by default while text keeps 8000 split', () => {
+  assert.equal(CARD_PAYLOAD_BYTE_LIMIT, 28672);
+  assert.equal(REPLY_FOLD_MIN_BYTES, 2048);
+  const text = 'a'.repeat(9000);
+  const cardPayloads = buildReplyPayloads({ text, format: 'card', title: 'Long' });
+  assert.equal(cardPayloads.length, 1);
+  assert.ok(
+    Buffer.byteLength(cardPayloads[0].content, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT,
+  );
+  const textPayloads = buildReplyPayloads({ text, format: 'text' });
+  assert.equal(textPayloads.length, 2);
+});
+
+test('deliverReply sends 9000 ASCII card characters as one card', async () => {
+  const { client, calls } = mockClient();
+  const result = await deliverReply({
+    client,
+    target: { type: 'chat', id: 'oc_long' },
+    text: 'a'.repeat(9000),
+    format: 'card',
+    title: 'Long',
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(result.chunks, 1);
+  const card = JSON.parse(calls[0].params.data.content);
+  assert.equal(card.schema, '2.0');
+  assert.equal(card.body.elements[0].content.includes('a'.repeat(9000)), true);
+});
+
+test('explicit maxChars still caps card chunks', () => {
+  const payloads = buildReplyPayloads({
+    text: 'a'.repeat(9000),
+    format: 'card',
+    title: 'Long',
+    maxChars: 8000,
+  });
+  assert.equal(payloads.length, 2);
+  for (const payload of payloads) {
+    const card = JSON.parse(payload.content);
+    const markdown = card.body.elements.map((el) => el.content ?? '').join('\n');
+    assert.ok(Array.from(markdown).length <= 8000);
+  }
+});
+
+test('card chunks stay within 28672 UTF-8 bytes and split Unicode safely', () => {
+  const payloads = buildReplyPayloads({
+    text: '😀'.repeat(8000),
+    format: 'card',
+    title: 'Unicode',
+  });
+  assert.ok(payloads.length >= 2);
+  let combined = '';
+  for (const payload of payloads) {
+    assert.ok(
+      Buffer.byteLength(payload.content, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT,
+      'every card payload must stay within the byte limit',
+    );
+    const card = JSON.parse(payload.content);
+    const markdown = card.body.elements
+      .filter((el) => el.tag === 'markdown')
+      .map((el) => el.content)
+      .join('');
+    for (let i = 0; i < markdown.length; i += 1) {
+      const code = markdown.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        assert.ok(markdown.charCodeAt(i + 1) >= 0xdc00 && markdown.charCodeAt(i + 1) <= 0xdfff);
+        i += 1;
+      } else if (code >= 0xdc00 && code <= 0xdfff) {
+        assert.fail(`lone low surrogate in chunk at ${i}`);
+      }
+    }
+    combined += markdown;
+  }
+  assert.equal(combined, '😀'.repeat(8000));
+});
+
+test('card replies fold long code blocks and appendix sections with warnings', () => {
+  const codeBlock = '```js\n' + 'x'.repeat(2100) + '\n```';
+  const codePayloads = buildReplyPayloads({
+    text: `intro\n\n${codeBlock}\n\noutro`,
+    format: 'card',
+    title: 'Fold',
+  });
+  assert.equal(codePayloads.length, 1);
+  const codeCard = JSON.parse(codePayloads[0].content);
+  const codePanel = codeCard.body.elements.find((el) => el.tag === 'collapsible_panel');
+  assert.ok(codePanel);
+  assert.equal(codePanel.expanded, false);
+  assert.equal(codePanel.elements[0].content, codeBlock);
+  const codeWarning = codePayloads.warnings.find(
+    (w) => w.code === 'LONG_REPLY_BLOCK_FOLDED',
+  );
+  assert.ok(codeWarning, JSON.stringify(codePayloads.warnings));
+  assert.equal(codeWarning.kind, 'code');
+  assert.equal(codeWarning.bytes, Buffer.byteLength(codeBlock, 'utf8'));
+  assert.equal(codeWarning.chars, codeBlock.length);
+
+  const appendix = '## 附录\n\n' + '长'.repeat(700);
+  const appendixPayloads = buildReplyPayloads({
+    text: `intro\n\n${appendix}\n\n## 下一步\n\nkeep`,
+    format: 'card',
+    title: 'Appendix',
+  });
+  const appendixCard = JSON.parse(appendixPayloads[0].content);
+  const appendixPanel = appendixCard.body.elements.find(
+    (el) => el.tag === 'collapsible_panel',
+  );
+  assert.ok(appendixPanel);
+  assert.equal(appendixPanel.elements[0].content, appendix);
+  const appendixWarning = appendixPayloads.warnings.find(
+    (w) => w.code === 'LONG_REPLY_BLOCK_FOLDED',
+  );
+  assert.equal(appendixWarning.kind, 'appendix');
+});
+
+test('pathological over-budget folded cards degrade with warning instead of throwing', () => {
+  const hugeCode = '```\n' + 'z'.repeat(30000) + '\n```';
+  const payloads = buildReplyPayloads({
+    text: hugeCode,
+    format: 'card',
+    title: 'Huge',
+  });
+  assert.ok(payloads.length >= 1);
+  for (const payload of payloads) {
+    assert.ok(
+      Buffer.byteLength(payload.content, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT,
+    );
+  }
+  const warning = payloads.warnings.find(
+    (w) => w.code === 'CARD_PAYLOAD_OVER_BUDGET',
+  );
+  assert.ok(warning, JSON.stringify(payloads.warnings));
+  assert.equal(warning.limit, CARD_PAYLOAD_BYTE_LIMIT);
+  assert.equal(warning.bytes > CARD_PAYLOAD_BYTE_LIMIT, true);
 });

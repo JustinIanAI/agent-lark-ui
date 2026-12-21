@@ -17,6 +17,11 @@
 import { FEISHU_CARD_V2_PROFILE } from './im-capability.mjs';
 
 export const FOLDED_PLACEHOLDER_RE = /^<!-- folded: (\d+) chars -->$/;
+export const REPLY_FOLD_MIN_BYTES = 2048;
+
+const LONG_FENCE_LINE_RE = /^\s*```/;
+const HEADING_LINE_RE = /^(#{1,6})\s+/;
+const APPENDIX_HEADING_RE = /^#{1,6}\s+(附录|appendix)(?:\b|(?=\s|$))/i;
 
 const MAX_WARNINGS_PER_CODE = 100;
 
@@ -219,6 +224,137 @@ function normalizeTables(text, profile, sink) {
   return lines.join('\n');
 }
 
+/**
+ * Long-reply pre-fold pass (UX-007): fold fenced code blocks and appendix
+ * sections over `REPLY_FOLD_MIN_BYTES` UTF-8 bytes into existing folded[]
+ * entries (which downstream renders as collapsed collapsible_panel elements).
+ * Best-effort and non-throwing: malformed Markdown passes through unchanged.
+ *
+ * @param {unknown} markdown
+ * @param {{minBytes?: number, warnings?: object[], folded?: object[]}} [options]
+ * @returns {{text: string, folded: object[], warnings: object[]}}
+ */
+export function foldLongReplyBlocks(
+  markdown,
+  { minBytes = REPLY_FOLD_MIN_BYTES, warnings, folded } = {},
+) {
+  const source = String(markdown ?? '');
+  const warningList = Array.isArray(warnings) ? warnings : [];
+  const foldedList = Array.isArray(folded) ? folded : [];
+  const limit =
+    Number.isInteger(minBytes) && minBytes > 0 ? minBytes : REPLY_FOLD_MIN_BYTES;
+  try {
+    const lines = source.split('\n');
+    const afterCode = [];
+    let index = 0;
+    while (index < lines.length) {
+      const line = lines[index];
+      if (LONG_FENCE_LINE_RE.test(line)) {
+        let cursor = index + 1;
+        while (cursor < lines.length && !LONG_FENCE_LINE_RE.test(lines[cursor])) {
+          cursor += 1;
+        }
+        const end = cursor < lines.length ? cursor + 1 : lines.length;
+        const block = lines.slice(index, end).join('\n');
+        const bytes = Buffer.byteLength(block, 'utf8');
+        if (bytes > limit) {
+          const chars = block.length;
+          const placeholder = `<!-- folded: ${chars} chars -->`;
+          foldedList.push({ placeholder, content: block, chars, bytes, kind: 'code' });
+          warningList.push({
+            code: 'LONG_REPLY_BLOCK_FOLDED',
+            bytes,
+            chars,
+            kind: 'code',
+            message: `Folded long code block (${bytes} bytes)`,
+          });
+          afterCode.push(placeholder);
+        } else {
+          afterCode.push(...lines.slice(index, end));
+        }
+        index = end;
+        continue;
+      }
+      afterCode.push(line);
+      index += 1;
+    }
+
+    const output = [];
+    index = 0;
+    while (index < afterCode.length) {
+      const line = afterCode[index];
+      if (LONG_FENCE_LINE_RE.test(line)) {
+        let cursor = index + 1;
+        while (
+          cursor < afterCode.length &&
+          !LONG_FENCE_LINE_RE.test(afterCode[cursor])
+        ) {
+          cursor += 1;
+        }
+        const end = cursor < afterCode.length ? cursor + 1 : afterCode.length;
+        output.push(...afterCode.slice(index, end));
+        index = end;
+        continue;
+      }
+      if (APPENDIX_HEADING_RE.test(line)) {
+        const heading = HEADING_LINE_RE.exec(line);
+        const level = heading ? heading[1].length : 1;
+        let end = index + 1;
+        while (end < afterCode.length) {
+          const candidate = afterCode[end];
+          if (LONG_FENCE_LINE_RE.test(candidate)) {
+            let cursor = end + 1;
+            while (
+              cursor < afterCode.length &&
+              !LONG_FENCE_LINE_RE.test(afterCode[cursor])
+            ) {
+              cursor += 1;
+            }
+            end = cursor < afterCode.length ? cursor + 1 : afterCode.length;
+            continue;
+          }
+          const nextHeading = HEADING_LINE_RE.exec(candidate);
+          if (nextHeading && nextHeading[1].length <= level) break;
+          end += 1;
+        }
+        let contentEnd = end;
+        while (contentEnd > index + 1 && afterCode[contentEnd - 1].trim() === '') {
+          contentEnd -= 1;
+        }
+        const section = afterCode.slice(index, contentEnd).join('\n');
+        const bytes = Buffer.byteLength(section, 'utf8');
+        if (bytes > limit) {
+          const chars = section.length;
+          const placeholder = `<!-- folded: ${chars} chars -->`;
+          foldedList.push({
+            placeholder,
+            content: section,
+            chars,
+            bytes,
+            kind: 'appendix',
+          });
+          warningList.push({
+            code: 'LONG_REPLY_BLOCK_FOLDED',
+            bytes,
+            chars,
+            kind: 'appendix',
+            message: `Folded long appendix section (${bytes} bytes)`,
+          });
+          output.push(placeholder);
+          output.push(...afterCode.slice(contentEnd, end));
+          index = end;
+          continue;
+        }
+      }
+      output.push(line);
+      index += 1;
+    }
+    return { text: output.join('\n'), folded: foldedList, warnings: warningList };
+  } catch {
+    return { text: source, folded: foldedList, warnings: warningList };
+  }
+}
+
 function foldOversizedBlocks(text, profile, sink, folded) {
   const limit = profile.max_block_markdown;
   if (text.length <= limit) return text;
@@ -265,6 +401,10 @@ export function normalizeMarkdownForCard(
     text = normalizeExternalImages(text, sink);
     text = normalizeGfm(text, sink);
     text = normalizeTables(text, activeProfile, sink);
+    text = foldLongReplyBlocks(text, {
+      warnings: sink.sink,
+      folded,
+    }).text;
     text = foldOversizedBlocks(text, activeProfile, sink, folded);
     if (text === '') return { text, warnings: sink.sink, folded };
     return { text, warnings: sink.sink, folded };

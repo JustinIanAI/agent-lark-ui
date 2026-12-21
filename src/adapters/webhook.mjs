@@ -13,6 +13,7 @@
 import { formatOrcaInboundPayload } from './orca-inbound.mjs';
 import { readPackageVersion } from '../cli-meta.mjs';
 import { sanitizeError } from '../error-redact.mjs';
+import { normalizeContextHint } from '../context-hint.mjs';
 
 export const WEBHOOK_TIMEOUT_MS = 15_000;
 export const WEBHOOK_RETRY_BASE_DELAY_MS = 500;
@@ -77,6 +78,7 @@ export function buildIncomingMessagePayload({
   text,
   receivedAt = new Date().toISOString(),
   attachments = [],
+  contextHint,
 }) {
   const payload = {
     event_type: 'im.message.receive_v1',
@@ -92,6 +94,9 @@ export function buildIncomingMessagePayload({
   };
   if (Array.isArray(attachments) && attachments.length > 0) {
     payload.attachments = attachments;
+  }
+  if (contextHint !== undefined) {
+    payload.context_hint = normalizeContextHint(contextHint);
   }
   return payload;
 }

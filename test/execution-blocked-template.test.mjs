@@ -464,7 +464,7 @@ test('execution-blocked source alias precedence and compile/card mapping', () =>
   assert.deepEqual(compiled.elements, compiled.card.body.elements);
 
   assert.equal(compiled.card.schema, '2.0');
-  assert.equal(compiled.card.config.wide_screen_mode, true);
+  assert.equal(compiled.card.config.width_mode, 'fill');
   assert.equal(compiled.card.config.update_multi, true);
   assert.equal(
     compiled.card.header.title.content,

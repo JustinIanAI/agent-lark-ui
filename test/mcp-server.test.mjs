@@ -1540,6 +1540,7 @@ test('MCP send_decision_card SEND_DECISION_CARD_SCHEMA gains exactly layout_hint
     'chat_id',
     'composer_adapter_name',
     'dry_run',
+    'feed_dedup',
     'input',
     'layout_hint',
     'request',

@@ -11,9 +11,10 @@
 import {
   MAX_BLOCK_MARKDOWN,
   MAX_BLOCKS,
-  renderBlocksToElements,
   validateBlocks,
 } from '../blocks.mjs';
+import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
+import { renderL4Blocks, sanitizeL4Warnings } from '../l4-pipeline.mjs';
 import { headerTemplateFor } from '../hitl-card.mjs';
 import {
   HITL_PROTOCOL,
@@ -1243,12 +1244,13 @@ function buildBlocks(prepared) {
   return blocks;
 }
 
-function buildCard(request, blocks) {
-  const elements = renderBlocksToElements(blocks);
-  return {
-    schema: '2.0',
-    config: { wide_screen_mode: true, update_multi: true },
-    header: {
+function buildCard(request, blocks, context = {}) {
+  const {
+    profile = FEISHU_CARD_V2_PROFILE,
+    warnings = [],
+    applyBudgetGuard = true,
+  } = context;
+  const header = {
       title: {
         tag: 'plain_text',
         content: truncateText(
@@ -1257,8 +1259,20 @@ function buildCard(request, blocks) {
         ),
       },
       template: headerTemplateFor(request),
-    },
-    body: { elements },
+  };
+  const config = { width_mode: 'fill', update_multi: true };
+  const rendered = renderL4Blocks(blocks, {
+    profile,
+    warnings,
+    header,
+    config,
+    applyBudgetGuard,
+  });
+  return {
+    schema: '2.0',
+    config,
+    header,
+    body: { elements: rendered.elements },
   };
 }
 
@@ -1296,9 +1310,19 @@ export function compileRiskAuthorizationInput(input, context = {}) {
         'MAX_BLOCKS_EXCEEDED',
       );
     }
+    const guardWarnings = [];
+    const activeProfile =
+      context.capabilityProfile === undefined
+        ? context.profile === undefined
+          ? FEISHU_CARD_V2_PROFILE
+          : context.profile
+        : context.capabilityProfile;
     let card;
     try {
-      card = buildCard(prepared.request, blocks);
+      card = buildCard(prepared.request, blocks, {
+        profile: activeProfile,
+        warnings: guardWarnings,
+      });
     } catch (error) {
       return compileError(
         secrets,
@@ -1315,6 +1339,9 @@ export function compileRiskAuthorizationInput(input, context = {}) {
       elements: card.body.elements,
       card,
     };
+    if (guardWarnings.length > 0) {
+      result.warnings = sanitizeL4Warnings(guardWarnings);
+    }
     let sanitized = sanitizeTemplatePayload(result, secrets);
     // The frozen free-text sanitizer treats "authorization:" inside
     // subject_id as an embedded credential assignment and redacts it. That is

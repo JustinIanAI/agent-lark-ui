@@ -254,7 +254,12 @@ test('P1-7: table-card.mjs reads profile limits not hardcoded constants', () => 
     'must read profile.native_table_max_columns',
   );
   assert.ok(
-    body.includes('profile.native_table_max_cell_visual_width'),
-    'must read profile.native_table_max_cell_visual_width',
+    body.includes('tableCellExceedsProfile'),
+    'must delegate cell threshold checks to the shared tableCellExceedsProfile predicate',
+  );
+  assert.equal(
+    body.includes('120'),
+    false,
+    'resolveNormalizedMode must not hardcode the visual-width threshold',
   );
 });

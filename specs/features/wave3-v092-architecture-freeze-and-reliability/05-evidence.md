@@ -256,3 +256,128 @@ Phase 0 ledger. All Slice 1 work ran in the isolated worktree on branch
 | Static safety checks (`V11`) | `git diff --name-only -- test/bridge.test.mjs`; semver User-Agent literal scan; package metadata check; changed-file scope review | `0` / no matches | `test/bridge.test.mjs` unmodified; no `agent-lark-ui/<semver>` literal in `src/adapters/webhook.mjs`; `version` `0.9.1`; dependency map unchanged; gateway key/retry assertions unchanged; changed files all within §5.1 |
 | Restricted-vocabulary check | scanned Slice 1 docs/source/tests and this ledger for commercial/monetization wording and forbidden identifiers | `0` | zero restricted-vocabulary or identifier findings (`check:leaks` result above) |
 | Contract integrity | `shasum -a 256 specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md` | `0` | `d4b8e437cb2f79c69d097c4429f22c2ab3e599ae4aa8505e5a65361a9b97faa8` (unchanged) |
+
+---
+
+## 10. Slice 2 implementation evidence (Wave 3 Item #58)
+
+This section is the Slice 2 evidence update only; §§1–9 above remain the
+Phase 0 and Slice 1 ledgers. All Slice 2 work ran in the isolated worktree on
+branch `feat/wave3-slice2-v092-arch-ux007`, based on `origin/main`
+`8e7d90e33957f0b1e12331fdde8a84877fd15c7e` (Slice 1 merged).
+
+- **Scope delivered:** S2-T1 through S2-T9:
+  - **S2-T1 `context_hint`:** new `src/context-hint.mjs` derives deterministic
+    `{ has_explicit_mention, thread_root_id, related_request_id }`; payloads
+    and inbox records persist it additively; batch propagation uses the first
+    ordered record hint.
+  - **S2-T2 topic batching:** opt-in
+    `AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` (default `false`) partitions bridge
+    dispatch and inbox peek/claim by trimmed thread root using the same topic
+    grouping, preserving shared-lease whole-group claim and `message_id` ACK;
+    default behavior stays chat-level.
+  - **S2-T3 L4 pipeline:** new `src/l4-pipeline.mjs` unifies
+    validate/compose/render/budget across all surfaces with
+    `FEISHU_CARD_V2_PROFILE`, `L4_PIPELINE_FALLBACK=validate|compose|render|budget`,
+    a trimmed sanitized warning whitelist, and graceful Card 2.0 fallback
+    elements on stage failure.
+  - **S2-T4 table `UX-007`:** `row_height: "auto"` default with
+    `row_max_height: "120px"`, shared `tableCellExceedsProfile` at 120 visual
+    width units or 4 lines (fenced code included, lone newline not counted),
+    native table max columns from the profile, and weighted computed `%`
+    column widths with remainder distribution.
+  - **S2-T5 card config + image scale:** default card config
+    `{ width_mode: "fill", update_multi: true }` without wide-screen fallback
+    in reply card output; image `scale_type: "fit_horizontal"` validation and
+    rendering.
+  - **S2-T6 `metric_row`:** weighted column allocation (bisect/trisect)
+    with stable remainder handling.
+  - **S2-T7 long reply:** folds fenced-code and appendix blocks over 2048
+    UTF-8 bytes (`LONG_REPLY_BLOCK_FOLDED`), chunks long replies at 28,672
+    UTF-8 bytes, handles Unicode splitting safely with placeholders and
+    degradation that never throws.
+  - **S2-T8 MCP `feed_dedup`:** additive optional closed property on
+    `send_decision_card` (tool count remains 14); explicit live-only opt-in,
+    rejected with `dry_run: true` or invalid shape/path before compile,
+    channel init or filesystem writes; never auto-enabled from
+    `AGENT_LARK_FEED_DEDUP_PATH` or config; omitted behavior, response shape
+    and disk writes unchanged. Channel `sendDecisionCard` forwards the feed
+    fields. Suppression/coalescing returns `FEED_SUPPRESSED` /
+    `FEED_COALESCED` warnings with `suppressed_count` and `next_allowed_at`,
+    no `message_id` and no HITL store persistence; approval priority bypasses.
+    Subtraction defaults match templates/CLI: omitted `allow_input` resolves
+    to `false` with no rendered input control, primary option keeps
+    `style: "primary"` in template order, explicit option styles preserved.
+  - **S2-T9 docs/evidence:** synced `README.md`,
+    `skills/agent-lark-ui/SKILL.md` (trimmed line count 49, within `35..50`;
+    removed stale CLI-only/no-MCP-feed claims), `docs/QUICKSTART.md`,
+    `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`, `docs/protocol.md`,
+    `.env.example`, and this section.
+- **Frozen boundaries:** package version remains `0.9.1`; dependencies are
+  unchanged; `package-lock.json` untouched; gateway `Idempotency-Key` policy
+  unchanged; `04-contract.md` SHA-256 remains
+  `d4b8e437cb2f79c69d097c4429f22c2ab3e599ae4aa8505e5a65361a9b97faa8`.
+- **Scope caveat (explicitly flagged):**
+  `skills/agent-lark-ui/references/blocks-schema.json` is not enumerated in
+  `04-contract.md` §5.2, but was updated as a derived runtime schema snapshot
+  (adds table `row_height: "auto"` default and `row_max_height: "120px"`).
+  Existing `test/skill-drift.test.mjs` (not in any allowed write scope)
+  deep-compares this reference file against runtime `BLOCKS_SCHEMA`; keeping
+  the runtime schema and its shipped snapshot in lockstep leaves that test
+  green. Every other changed/added path is enumerated in §5.2.
+
+### 10.1 Changed files
+
+- New source (2): `src/context-hint.mjs`, `src/l4-pipeline.mjs`.
+- Modified source (26): `src/adapters/webhook.mjs`, `src/blocks.mjs`,
+  `src/bridge.mjs`, `src/card-budget.mjs`, `src/channels/feishu.mjs`,
+  `src/config.mjs`, `src/hitl-card.mjs`, `src/im-capability.mjs`,
+  `src/image-send.mjs`, `src/inbound-inbox.mjs`, `src/index.mjs`,
+  `src/markdown-normalize.mjs`, `src/mcp-server.mjs`, `src/reply.mjs`,
+  `src/table-card.mjs`, `src/templates/contract-change.mjs`,
+  `src/templates/execution-blocked.mjs`, `src/templates/external-template.mjs`,
+  `src/templates/index.mjs`, `src/templates/info-request.mjs`,
+  `src/templates/pr-review.mjs`, `src/templates/release-approval.mjs`,
+  `src/templates/resource-coordination.mjs`,
+  `src/templates/risk-authorization.mjs`, `src/templates/tech-decision.mjs`,
+  `src/ui-composer.mjs`.
+- New tests (4): `test/context-hint.test.mjs`,
+  `test/inbound-topic-batch.test.mjs`, `test/l4-pipeline.test.mjs`,
+  `test/mcp-feed-dedup.test.mjs`.
+- Modified tests (25): `test/blocks-new-types.test.mjs`,
+  `test/blocks.test.mjs`, `test/bridge.test.mjs`, `test/card-budget.test.mjs`,
+  `test/cli-config-precedence.test.mjs`,
+  `test/contract-change-template.test.mjs`,
+  `test/execution-blocked-template.test.mjs`,
+  `test/external-template-compile.test.mjs`, `test/hitl-card.test.mjs`,
+  `test/hitl-protocol.test.mjs`, `test/im-capability.test.mjs`,
+  `test/image-send.test.mjs`, `test/info-request-template.test.mjs`,
+  `test/markdown-normalize.test.mjs`, `test/mcp-server.test.mjs`,
+  `test/release-approval-template.test.mjs`, `test/reply-card2.test.mjs`,
+  `test/reply.test.mjs`, `test/resource-coordination-template.test.mjs`,
+  `test/review-round1.test.mjs`, `test/risk-authorization-template.test.mjs`,
+  `test/table-card-links.test.mjs`, `test/table-card.test.mjs`,
+  `test/tech-decision-template.test.mjs`, `test/templates-pr-review.test.mjs`.
+- Docs/config/example/evidence (10): `.env.example`, `README.md`,
+  `docs/AGENT-ONBOARDING.md`, `docs/INTEGRATIONS.md`, `docs/QUICKSTART.md`,
+  `docs/protocol.md`, `examples/table-long-comparison.json`,
+  `skills/agent-lark-ui/SKILL.md`,
+  `skills/agent-lark-ui/references/blocks-schema.json` (caveat above), and
+  this Slice 2 section of `05-evidence.md`.
+
+### 10.2 Slice 2 verification gates (`V13`–`V16`)
+
+| Gate | Command | Exit | Observed result |
+| --- | --- | --- | --- |
+| `V13` targeted Slice 2 suite | `node --test test/context-hint.test.mjs test/inbound-topic-batch.test.mjs test/l4-pipeline.test.mjs test/mcp-feed-dedup.test.mjs test/table-card.test.mjs test/table-send.test.mjs test/hitl-protocol.test.mjs test/review-round1.test.mjs test/blocks-new-types.test.mjs test/reply-card2.test.mjs test/hitl-card.test.mjs test/image-send.test.mjs test/im-capability.test.mjs test/card-budget.test.mjs test/mcp-server.test.mjs test/cli-config-precedence.test.mjs test/*-template.test.mjs test/templates-pr-review.test.mjs test/tech-decision-template.test.mjs test/external-template-compile.test.mjs` | `0` | `tests 501`, `pass 501`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 3867.70825` |
+| New task test files | `node --test test/context-hint.test.mjs test/inbound-topic-batch.test.mjs test/l4-pipeline.test.mjs test/mcp-feed-dedup.test.mjs` | `0` | `tests 49`, `pass 49`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 667.839917` |
+| `V14` full suite UTC | `TZ=UTC npm test` | `0` | `tests 1631`, `pass 1631`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 37795.789791` |
+| `V14` full suite Asia/Shanghai | `TZ=Asia/Shanghai npm test` | `0` | `tests 1631`, `pass 1631`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 37169.837917` |
+| `V15` docs guard | `npm run check:docs-onboarding` | `0` | `docs-onboarding-guard: OK` |
+| `V15` leak guard | `npm run check:leaks` | `0` | `check:leaks passed: 272 files scanned, 266 tracked, 0 findings` |
+| Skill drift | `node --test test/skill-drift.test.mjs` | `0` | `tests 1`, `pass 1`, `fail 0`, `duration_ms 107.096202`; `SKILL.md` trimmed line count 49 |
+| `V16` package dry-run | `npm pack --dry-run --json` | `0` | `version: "0.9.1"`, `filename: "agent-lark-ui-0.9.1.tgz"`, `entryCount: 114`, `specsEntries: []`, `.env.example` included, `package.json` included |
+| `V16` version | `node -p "require('./package.json').version"` | `0` | `0.9.1` |
+| `V16` scope diff | `git diff --name-only origin/main` plus new untracked files | `0` | all changed/added paths enumerated in §5.2 except the flagged `skills/agent-lark-ui/references/blocks-schema.json` derived snapshot; no `package.json`, `package-lock.json`, or `04-contract.md` change |
+| Restricted-vocabulary check | added-line scan over changed docs/source/tests and new files for restricted wording | `0` | zero hits |
+| Contract integrity | `shasum -a 256 specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md` | `0` | `d4b8e437cb2f79c69d097c4429f22c2ab3e599ae4aa8505e5a65361a9b97faa8` (unchanged) |

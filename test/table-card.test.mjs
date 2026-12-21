@@ -7,16 +7,23 @@ import { fileURLToPath } from 'node:url';
 import * as publicApi from '../src/index.mjs';
 import { measureVisualWidth } from '../src/hitl-card.mjs';
 import {
+  DEFAULT_ROW_HEIGHT,
+  DEFAULT_ROW_MAX_HEIGHT,
   NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH,
   NATIVE_TABLE_MAX_COLUMNS,
+  ROW_MAX_HEIGHT_RE,
+  TABLE_ROW_HEIGHTS,
   TableSpecError,
   assertValidTableSpec,
   normalizeTableSpec,
+  resolveColumnWidths,
   renderTableCard,
   renderTableElements,
   resolveTableLayoutMode,
   validateTableSpec,
 } from '../src/table-card.mjs';
+import { FEISHU_CARD_V2_PROFILE } from '../src/im-capability.mjs';
+import { degradeCardBudget } from '../src/card-budget.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -58,7 +65,7 @@ function nativeSpec(overrides = {}) {
   };
 }
 
-function longSpec() {
+function longSpec(overrides = {}) {
   return {
     title: '发布方案对比',
     columns: [
@@ -78,6 +85,7 @@ function longSpec() {
         risks: '若核心接口出现异常将影响全部用户，需要提前准备完整的一键回滚脚本与演练。',
       },
     ],
+    ...overrides,
   };
 }
 
@@ -102,11 +110,20 @@ function wideSpec(overrides = {}) {
   };
 }
 
-test('table constants match the three-tier thresholds', () => {
+test('table constants match the three-tier thresholds and row height defaults', () => {
   assert.equal(NATIVE_TABLE_MAX_COLUMNS, 5);
-  assert.equal(NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH, 32);
+  assert.equal(NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH, 120);
   assert.equal(publicApi.NATIVE_TABLE_MAX_COLUMNS, 5);
-  assert.equal(publicApi.NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH, 32);
+  assert.equal(publicApi.NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH, 120);
+  assert.deepEqual([...TABLE_ROW_HEIGHTS], ['low', 'medium', 'high', 'auto']);
+  assert.equal(DEFAULT_ROW_HEIGHT, 'auto');
+  assert.equal(DEFAULT_ROW_MAX_HEIGHT, '120px');
+  assert.equal(ROW_MAX_HEIGHT_RE.test('1px'), true);
+  assert.equal(ROW_MAX_HEIGHT_RE.test('999px'), true);
+  assert.equal(ROW_MAX_HEIGHT_RE.test('0px'), false);
+  assert.equal(ROW_MAX_HEIGHT_RE.test('1000px'), false);
+  assert.equal(ROW_MAX_HEIGHT_RE.test('01px'), false);
+  assert.equal(ROW_MAX_HEIGHT_RE.test('120'), false);
 });
 
 test('normalizeTableSpec applies defaults and canonicalizes option pills', () => {
@@ -117,7 +134,8 @@ test('normalizeTableSpec applies defaults and canonicalizes option pills', () =>
 
   assert.equal(normalized.title, '本周发布指标');
   assert.equal(normalized.page_size, 5);
-  assert.equal(normalized.row_height, 'low');
+  assert.equal(normalized.row_height, 'auto');
+  assert.equal(normalized.row_max_height, '120px');
   assert.equal(normalized.mode, 'auto');
   assert.deepEqual(
     normalized.columns.map((column) => column.data_type),
@@ -173,6 +191,25 @@ test('normalizeTableSpec preserves optional column width and horizontal_align', 
   assert.equal('horizontal_align' in normalized.columns[2], false);
 });
 
+test('normalizeTableSpec resolves row_height/row_max_height defaults and rules', () => {
+  for (const height of ['low', 'medium', 'high']) {
+    const normalized = normalizeTableSpec(nativeSpec({ row_height: height }));
+    assert.equal(normalized.row_height, height);
+    assert.equal('row_max_height' in normalized, false);
+    assert.equal(validateTableSpec(nativeSpec({ row_height: height })).ok, true);
+  }
+  assert.equal(normalizeTableSpec(nativeSpec({ row_height: 'auto', row_max_height: '80px' })).row_max_height, '80px');
+  assert.equal(normalizeTableSpec(nativeSpec({ row_max_height: '1px' })).row_max_height, '1px');
+  assert.equal(normalizeTableSpec(nativeSpec({ row_max_height: '999px' })).row_max_height, '999px');
+
+  const bad = validateTableSpec(nativeSpec({ row_height: 'low', row_max_height: '80px' }));
+  assert.equal(bad.ok, false);
+  assert.ok(bad.errors.some((entry) => entry.code === 'INVALID_ROW_MAX_HEIGHT'));
+  const invalid = validateTableSpec(nativeSpec({ row_max_height: '0px' }));
+  assert.equal(invalid.ok, false);
+  assert.ok(invalid.errors.some((entry) => entry.code === 'INVALID_ROW_MAX_HEIGHT'));
+});
+
 test('validateTableSpec rejects malformed specs fail-closed', () => {
   assert.equal(validateTableSpec(null).ok, false);
   assert.equal(validateTableSpec([]).ok, false);
@@ -191,6 +228,14 @@ test('validateTableSpec rejects malformed specs fail-closed', () => {
     { ...nativeSpec(), page_size: 2.5 },
     { ...nativeSpec(), page_size: '5' },
     { ...nativeSpec(), row_height: 'tall' },
+    { ...nativeSpec(), row_max_height: '' },
+    { ...nativeSpec(), row_max_height: '0px' },
+    { ...nativeSpec(), row_max_height: '1000px' },
+    { ...nativeSpec(), row_max_height: '120' },
+    { ...nativeSpec(), row_max_height: 120 },
+    { ...nativeSpec(), row_max_height: '01px' },
+    { ...nativeSpec(), row_height: 'low', row_max_height: '80px' },
+    { ...nativeSpec(), row_height: 'medium', row_max_height: '80px' },
     { ...nativeSpec(), mode: 'grid' },
   ];
   for (const input of cases) {
@@ -373,11 +418,12 @@ test('resolveTableLayoutMode: explicit modes override auto heuristics', () => {
     'wide_fallback',
   );
   assert.equal(resolveTableLayoutMode(nativeSpec()), 'native_table');
-  assert.equal(resolveTableLayoutMode(longSpec()), 'kv_cards');
+  assert.equal(resolveTableLayoutMode(longSpec()), 'native_table');
+  assert.equal(resolveTableLayoutMode(longSpec({ mode: 'kv_cards' })), 'kv_cards');
   assert.equal(resolveTableLayoutMode(wideSpec()), 'wide_fallback');
 });
 
-test('resolveTableLayoutMode: boundary at 5 columns and 32 visual units', () => {
+test('resolveTableLayoutMode: boundaries at 5 columns, 120 visual units, and 4 lines', () => {
   const makeShortSpec = (columns, cell) => ({
     columns: Array.from({ length: columns }, (_, index) => ({
       name: `c${index}`,
@@ -397,24 +443,38 @@ test('resolveTableLayoutMode: boundary at 5 columns and 32 visual units', () => 
     'wide_fallback',
   );
 
-  const exactAscii = 'a'.repeat(32);
-  const overAscii = 'a'.repeat(33);
-  assert.equal(measureVisualWidth(exactAscii), 32);
+  const exactAscii = 'a'.repeat(120);
+  const overAscii = 'a'.repeat(121);
+  assert.equal(measureVisualWidth(exactAscii), 120);
   assert.equal(resolveTableLayoutMode(makeShortSpec(2, exactAscii)), 'native_table');
   assert.equal(resolveTableLayoutMode(makeShortSpec(2, overAscii)), 'kv_cards');
 
-  const exactCjk = '字'.repeat(16); // 32 units
-  const overCjk = '字'.repeat(16) + 'a'; // 33 units
-  assert.equal(measureVisualWidth(exactCjk), 32);
+  const exactCjk = '字'.repeat(60); // 120 units
+  const overCjk = '字'.repeat(60) + 'a'; // 121 units
+  assert.equal(measureVisualWidth(exactCjk), 120);
   assert.equal(resolveTableLayoutMode(makeShortSpec(2, exactCjk)), 'native_table');
   assert.equal(resolveTableLayoutMode(makeShortSpec(2, overCjk)), 'kv_cards');
 
+  // Newlines alone do not switch to kv_cards while within the profile line limit.
   assert.equal(
     resolveTableLayoutMode(makeShortSpec(2, '第一行\n第二行')),
+    'native_table',
+  );
+  assert.equal(
+    resolveTableLayoutMode(makeShortSpec(2, 'l1\nl2\nl3\nl4')),
+    'native_table',
+  );
+  assert.equal(
+    resolveTableLayoutMode(makeShortSpec(2, 'l1\nl2\nl3\nl4\nl5')),
+    'kv_cards',
+  );
+  // Fenced code triggers kv_cards even when short.
+  assert.equal(
+    resolveTableLayoutMode(makeShortSpec(2, '```\ncode\n```')),
     'kv_cards',
   );
 
-  // Long pill text also triggers kv_cards.
+  // Long pill text over 120 visual units triggers kv_cards; 60 CJK chars = 120 ok.
   assert.equal(
     resolveTableLayoutMode({
       columns: [
@@ -424,12 +484,181 @@ test('resolveTableLayoutMode: boundary at 5 columns and 32 visual units', () => 
       rows: [
         {
           name: 'api',
-          status: [{ text: '这是一个非常非常长的状态标签文字超过三十二个单位宽度了' }],
+          status: [{ text: '字'.repeat(60) }],
+        },
+      ],
+    }),
+    'native_table',
+  );
+  assert.equal(
+    resolveTableLayoutMode({
+      columns: [
+        { name: 'name', display_name: '名称' },
+        { name: 'status', display_name: '状态', data_type: 'options' },
+      ],
+      rows: [
+        {
+          name: 'api',
+          status: [{ text: '字'.repeat(61) }],
         },
       ],
     }),
     'kv_cards',
   );
+});
+
+test('resolveTableLayoutMode honors custom profile width and line limits', () => {
+  const custom = {
+    ...FEISHU_CARD_V2_PROFILE,
+    native_table_max_cell_visual_width: 10,
+    native_table_max_cell_lines: 2,
+  };
+  const makeSpec = (cell) => ({
+    columns: [
+      { name: 'a', display_name: 'A' },
+      { name: 'b', display_name: 'B' },
+    ],
+    rows: [{ a: 'x', b: cell }],
+  });
+  assert.equal(resolveTableLayoutMode(makeSpec('a'.repeat(10)), custom), 'native_table');
+  assert.equal(resolveTableLayoutMode(makeSpec('a'.repeat(11)), custom), 'kv_cards');
+  assert.equal(resolveTableLayoutMode(makeSpec('l1\nl2'), custom), 'native_table');
+  assert.equal(resolveTableLayoutMode(makeSpec('l1\nl2\nl3'), custom), 'kv_cards');
+});
+
+test('resolveColumnWidths distributes remaining budget by max visual width', () => {
+  // Equal weights: largest-remainder tie-break gives the earlier column the extra percent.
+  const equal = normalizeTableSpec({
+    columns: [
+      { name: 'a', display_name: 'A' },
+      { name: 'b', display_name: 'B' },
+      { name: 'c', display_name: 'C' },
+    ],
+    rows: [{ a: 'x', b: 'y', c: 'z' }],
+  });
+  assert.deepEqual(resolveColumnWidths(equal), ['34%', '33%', '33%']);
+
+  // Explicit percentages are reserved verbatim; auto columns split the remainder.
+  const mixed = normalizeTableSpec({
+    columns: [
+      { name: 'a', display_name: 'A', width: '30%' },
+      { name: 'b', display_name: 'B' },
+      { name: 'c', display_name: 'C', width: '20%' },
+      { name: 'd', display_name: 'D' },
+    ],
+    rows: [{ a: 'x', b: 'bb', c: 'y', d: 'dddd' }],
+  });
+  const widths = resolveColumnWidths(mixed);
+  assert.equal(widths[0], '30%');
+  assert.equal(widths[2], '20%');
+  assert.equal(Number.parseInt(widths[1], 10) + Number.parseInt(widths[3], 10), 50);
+  assert.equal(Number.parseInt(widths[1], 10) > 0, true);
+  assert.equal(Number.parseInt(widths[3], 10) > Number.parseInt(widths[1], 10), true);
+
+  // Explicit non-percentage width is kept verbatim and does not reserve % budget.
+  const px = normalizeTableSpec({
+    columns: [
+      { name: 'a', display_name: 'A', width: '120px' },
+      { name: 'b', display_name: 'B' },
+    ],
+    rows: [{ a: 'x', b: 'y' }],
+  });
+  assert.deepEqual(resolveColumnWidths(px), ['120px', '100%']);
+
+  // All-explicit columns are untouched.
+  const allExplicit = normalizeTableSpec({
+    columns: [
+      { name: 'a', display_name: 'A', width: '60%' },
+      { name: 'b', display_name: 'B', width: '60%' },
+    ],
+    rows: [{ a: 'x', b: 'y' }],
+  });
+  assert.deepEqual(resolveColumnWidths(allExplicit), ['60%', '60%']);
+
+  // Overflowing explicit percentages cap reserved budget at 99 so auto columns still get >=1%.
+  const overflow = normalizeTableSpec({
+    columns: [
+      { name: 'a', display_name: 'A', width: '60%' },
+      { name: 'b', display_name: 'B', width: '60%' },
+      { name: 'c', display_name: 'C' },
+    ],
+    rows: [{ a: 'x', b: 'y', c: 'z' }],
+  });
+  const overflowWidths = resolveColumnWidths(overflow);
+  assert.equal(overflowWidths[0], '60%');
+  assert.equal(overflowWidths[1], '60%');
+  assert.equal(overflowWidths[2], '1%');
+});
+
+test('renderTableElements native widths use computed percentages and keep explicit widths', () => {
+  const rendered = renderTableElements(nativeSpec({ row_height: 'medium' }));
+  const table = rendered.find((element) => element.tag === 'table');
+  assert.deepEqual(
+    table.columns.map((column) => column.width),
+    ['37%', '25%', '19%', '19%'],
+  );
+  assert.equal(table.row_height, 'medium');
+  assert.equal('row_max_height' in table, false);
+
+  const auto = renderTableElements(nativeSpec({ title: undefined }));
+  const autoTable = auto[0];
+  assert.equal(autoTable.row_height, 'auto');
+  assert.equal(autoTable.row_max_height, '120px');
+
+  const custom = renderTableElements(nativeSpec({ row_height: 'auto', row_max_height: '90px' }));
+  assert.equal(custom.find((element) => element.tag === 'table').row_max_height, '90px');
+
+  const explicit = renderTableElements(
+    nativeSpec({
+      columns: [
+        { name: 'service', display_name: '服务', width: '50%' },
+        { name: 'p95_ms', display_name: 'P95', data_type: 'number' },
+        { name: 'error_rate', display_name: '错误率' },
+        { name: 'status', display_name: '状态', data_type: 'options' },
+      ],
+    }),
+  );
+  const explicitTable = explicit.find((element) => element.tag === 'table');
+  assert.equal(explicitTable.columns[0].width, '50%');
+  assert.equal(
+    explicitTable.columns.slice(1).reduce((sum, column) => sum + Number.parseInt(column.width, 10), 0),
+    50,
+  );
+});
+
+test('card-budget table degradation uses the same custom profile predicate', () => {
+  const card = {
+    schema: '2.0',
+    config: { width_mode: 'fill', update_multi: true },
+    header: { title: { tag: 'plain_text', content: 'T' }, template: 'blue' },
+    body: {
+      elements: [
+        {
+          tag: 'table',
+          row_height: 'auto',
+          row_max_height: '120px',
+          columns: [{ name: 'a', display_name: 'A', data_type: 'text' }],
+          rows: [{ a: '12345678901' }],
+        },
+      ],
+    },
+  };
+  const tight = {
+    ...FEISHU_CARD_V2_PROFILE,
+    native_table_max_cell_visual_width: 10,
+    native_table_max_cell_lines: 2,
+    card_byte_limit: 200,
+  };
+  const degraded = degradeCardBudget(card, tight);
+  assert.equal(degraded.card.body.elements.some((element) => element.tag === 'table'), false);
+  assert.equal(degraded.card.body.elements[0].tag, 'markdown');
+  const roomy = {
+    ...FEISHU_CARD_V2_PROFILE,
+    native_table_max_cell_visual_width: 20,
+    card_byte_limit: 200,
+  };
+  const kept = degradeCardBudget(card, roomy);
+  assert.equal(kept.warnings.some((warning) => warning.code === 'CARD_BUDGET_UNFIT'), true);
 });
 
 test('renderTableElements native_table emits authentic Card 2.0 table element', () => {
@@ -442,6 +671,7 @@ test('renderTableElements native_table emits authentic Card 2.0 table element', 
   assert.equal(table.tag, 'table');
   assert.equal(table.page_size, 3);
   assert.equal(table.row_height, 'medium');
+  assert.equal('row_max_height' in table, false);
   assert.deepEqual(table.header_style, {
     text_align: 'left',
     text_size: 'normal',
@@ -450,10 +680,10 @@ test('renderTableElements native_table emits authentic Card 2.0 table element', 
     lines: 1,
   });
   assert.deepEqual(table.columns, [
-    { name: 'service', display_name: '服务', data_type: 'text' },
-    { name: 'p95_ms', display_name: 'P95 延迟', data_type: 'number' },
-    { name: 'error_rate', display_name: '错误率', data_type: 'text' },
-    { name: 'status', display_name: '状态', data_type: 'options' },
+    { name: 'service', display_name: '服务', data_type: 'text', width: '37%' },
+    { name: 'p95_ms', display_name: 'P95 延迟', data_type: 'number', width: '25%' },
+    { name: 'error_rate', display_name: '错误率', data_type: 'text', width: '19%' },
+    { name: 'status', display_name: '状态', data_type: 'options', width: '19%' },
   ]);
   assert.deepEqual(table.rows, [
     {
@@ -475,7 +705,8 @@ test('renderTableElements native_table emits authentic Card 2.0 table element', 
   assert.equal(bare.length, 1);
   assert.equal(bare[0].tag, 'table');
   assert.equal(bare[0].page_size, 5);
-  assert.equal(bare[0].row_height, 'low');
+  assert.equal(bare[0].row_height, 'auto');
+  assert.equal(bare[0].row_max_height, '120px');
 });
 
 test('renderTableElements native_table forwards column width and alignment', () => {
@@ -498,11 +729,13 @@ test('renderTableElements native_table forwards column width and alignment', () 
     horizontal_align: 'center',
   });
   assert.equal(table.columns[1].horizontal_align, 'right');
-  assert.equal('width' in table.columns[1], false);
+  assert.equal(table.columns[1].width, '20%');
+  assert.equal(table.columns[2].width, '40%');
+  assert.equal(table.columns[3].width, '40%');
 });
 
 test('renderTableElements kv_cards preserves all content with markdown blocks and hr', () => {
-  const elements = renderTableElements(longSpec());
+  const elements = renderTableElements(longSpec({ mode: 'kv_cards' }));
   assert.equal(elements.some((element) => element.tag === 'table'), false);
   assert.deepEqual(elements[0], { tag: 'markdown', content: '**发布方案对比**' });
 
@@ -596,6 +829,7 @@ test('renderTableElements wide_fallback with wide_image emits zoomable img and m
     img_key: 'img_v2_matrix',
     alt: { tag: 'plain_text', content: '容量矩阵' },
     mode: 'fit_horizontal',
+    scale_type: 'fit_horizontal',
     preview: true,
   });
   assert.deepEqual(elements[1], {
@@ -618,7 +852,7 @@ test('renderTableCard produces a complete standalone Card 2.0', () => {
   });
   assert.equal(card.schema, '2.0');
   assert.deepEqual(card.config, {
-    wide_screen_mode: true,
+    width_mode: 'fill',
     update_multi: true,
   });
   assert.deepEqual(card.header, {
@@ -632,7 +866,7 @@ test('renderTableCard produces a complete standalone Card 2.0', () => {
   assert.equal(card.body.elements[2].tag, 'table');
   assert.equal(collectByTag(card, 'table').length, 1);
 
-  const custom = renderTableCard(longSpec(), {
+  const custom = renderTableCard(longSpec({ mode: 'kv_cards' }), {
     title: '自定义标题',
     header_template: 'orange',
   });

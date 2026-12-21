@@ -175,7 +175,7 @@ test('card format auto-promotes a leading ATX heading into Card 2.0 header.title
   assert.equal(calls[0].params.data.msg_type, 'interactive');
   const card = JSON.parse(calls[0].params.data.content);
   assert.equal(card.schema, '2.0');
-  assert.equal(card.config.wide_screen_mode, true);
+  assert.equal(card.config.width_mode, 'fill');
   assert.equal(card.config.update_multi, true);
   assert.equal(card.elements, undefined);
   assert.deepEqual(card.header, {

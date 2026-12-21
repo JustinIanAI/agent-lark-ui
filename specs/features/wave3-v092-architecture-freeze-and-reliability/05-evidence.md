@@ -125,11 +125,13 @@ service first to stop the bleeding, then proceed with Slice 2.
 
 ## 5. Contract document hash
 
-`04-contract.md` is the frozen contract artifact. Its content as verified by
-the contract parser is:
+`04-contract.md` is the frozen contract artifact, amended only by the
+owner-approved Feishu Gate 1 micro-adjustment
+`item58_pr38_s52_blocks_schema_amend_01` (2026-12-21) that adds the derived
+snapshot path to §5.2. Its current content is:
 
 ```text
-d4b8e437cb2f79c69d097c4429f22c2ab3e599ae4aa8505e5a65361a9b97faa8  specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md
+846e4bbb44416bf8424ef163127aea2b886b333007855598cd837bcafcd22785  specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md
 ```
 
 Command: `shasum -a 256 specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md`.
@@ -211,8 +213,10 @@ Phase 0 ledger. All Slice 1 work ran in the isolated worktree on branch
   exactly `{ "@larksuiteoapi/node-sdk": "^1.46.0" }`; Slice 2 items
   (`context_hint`, topic batching, L4 pipeline, `UX-007`, `feed_dedup`) are
   not implemented; gateway `Idempotency-Key`/`batch_id` behavior is unchanged
-  and `test/bridge.test.mjs` is unmodified; `04-contract.md` SHA-256 remains
-  `d4b8e437cb2f79c69d097c4429f22c2ab3e599ae4aa8505e5a65361a9b97faa8`.
+  and `test/bridge.test.mjs` is unmodified; `04-contract.md` SHA-256 at
+  Slice 1 merge was `d4b8e437cb2f79c69d097c4429f22c2ab3e599ae4aa8505e5a65361a9b97faa8` (later amended by the Slice 2
+  Gate 1 `item58_pr38_s52_blocks_schema_amend_01`; current hash in §5 and
+  §10.2).
 - **Rollout note:** Slice 1 merges → priority hot upgrade of the resident
   online bridge service to stop the bleeding → Slice 2. Operational
   service-manager identifiers and commands stay out of the repository.
@@ -255,7 +259,7 @@ Phase 0 ledger. All Slice 1 work ran in the isolated worktree on branch
 | Package dry-run | `npm pack --dry-run --json` | `0` | `version: "0.9.1"`, `filename: "agent-lark-ui-0.9.1.tgz"`, `fileCount: 112`, `specsEntries: []`, `.env.example` included, `package.json` included |
 | Static safety checks (`V11`) | `git diff --name-only -- test/bridge.test.mjs`; semver User-Agent literal scan; package metadata check; changed-file scope review | `0` / no matches | `test/bridge.test.mjs` unmodified; no `agent-lark-ui/<semver>` literal in `src/adapters/webhook.mjs`; `version` `0.9.1`; dependency map unchanged; gateway key/retry assertions unchanged; changed files all within §5.1 |
 | Restricted-vocabulary check | scanned Slice 1 docs/source/tests and this ledger for commercial/monetization wording and forbidden identifiers | `0` | zero restricted-vocabulary or identifier findings (`check:leaks` result above) |
-| Contract integrity | `shasum -a 256 specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md` | `0` | `d4b8e437cb2f79c69d097c4429f22c2ab3e599ae4aa8505e5a65361a9b97faa8` (unchanged) |
+| Contract integrity | `shasum -a 256 specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md` | `0` | `d4b8e437cb2f79c69d097c4429f22c2ab3e599ae4aa8505e5a65361a9b97faa8` (Slice 1 baseline; superseded by the Slice 2 Gate 1 amendment, see §10.2) |
 
 ---
 
@@ -315,16 +319,16 @@ branch `feat/wave3-slice2-v092-arch-ux007`, based on `origin/main`
     `.env.example`, and this section.
 - **Frozen boundaries:** package version remains `0.9.1`; dependencies are
   unchanged; `package-lock.json` untouched; gateway `Idempotency-Key` policy
-  unchanged; `04-contract.md` SHA-256 remains
-  `d4b8e437cb2f79c69d097c4429f22c2ab3e599ae4aa8505e5a65361a9b97faa8`.
-- **Scope caveat (explicitly flagged):**
-  `skills/agent-lark-ui/references/blocks-schema.json` is not enumerated in
-  `04-contract.md` §5.2, but was updated as a derived runtime schema snapshot
-  (adds table `row_height: "auto"` default and `row_max_height: "120px"`).
-  Existing `test/skill-drift.test.mjs` (not in any allowed write scope)
-  deep-compares this reference file against runtime `BLOCKS_SCHEMA`; keeping
-  the runtime schema and its shipped snapshot in lockstep leaves that test
-  green. Every other changed/added path is enumerated in §5.2.
+  unchanged; `04-contract.md` SHA-256 is
+  `846e4bbb44416bf8424ef163127aea2b886b333007855598cd837bcafcd22785` (only the Gate 1 §5.2 derived-snapshot line was added).
+- **Gate 1 amendment (`item58_pr38_s52_blocks_schema_amend_01`):** owner
+  approved via Feishu on 2026-12-21 the §5.2 closed-scope amendment adding
+  `skills/agent-lark-ui/references/blocks-schema.json` (derived runtime schema
+  snapshot adding table `row_height: "auto"` default and
+  `row_max_height: "120px"`) solely to stay in lockstep with
+  `src/blocks.mjs` `BLOCKS_SCHEMA` changes for `test/skill-drift.test.mjs`.
+  `04-contract.md` changed only by that §5.2 addition and now hashes to
+  `846e4bbb44416bf8424ef163127aea2b886b333007855598cd837bcafcd22785`.
 
 - **Round 1 review remediation (P1-1/P2-1/P2-2):** `foldLongReplyBlocks`
   skips folding an appendix section that contains an already folded
@@ -333,8 +337,8 @@ branch `feat/wave3-slice2-v092-arch-ux007`, based on `origin/main`
   code; MCP `feed_dedup` failure messages are cleaned through
   `scrubFilesystemPaths` before returning `INVALID_TOOL_ARGUMENTS` or
   `SEND_FAILED`; evidence counts were refreshed from the exact final commit
-  (P0-1 `blocks-schema.json` scope left unchanged pending coordinator Gate 1
-  decision).
+  (P0-1 was subsequently resolved by the owner-approved Feishu Gate 1
+  amendment `item58_pr38_s52_blocks_schema_amend_01`, recorded above).
 
 ### 10.1 Changed files
 
@@ -368,12 +372,16 @@ branch `feat/wave3-slice2-v092-arch-ux007`, based on `origin/main`
   `test/review-round1.test.mjs`, `test/risk-authorization-template.test.mjs`,
   `test/table-card-links.test.mjs`, `test/table-card.test.mjs`,
   `test/tech-decision-template.test.mjs`, `test/templates-pr-review.test.mjs`.
-- Docs/config/example/evidence (10): `.env.example`, `README.md`,
+- Docs/config/example/evidence/contract (11): `.env.example`, `README.md`,
   `docs/AGENT-ONBOARDING.md`, `docs/INTEGRATIONS.md`, `docs/QUICKSTART.md`,
   `docs/protocol.md`, `examples/table-long-comparison.json`,
   `skills/agent-lark-ui/SKILL.md`,
-  `skills/agent-lark-ui/references/blocks-schema.json` (caveat above), and
-  this Slice 2 section of `05-evidence.md`.
+  `skills/agent-lark-ui/references/blocks-schema.json` (Gate 1 §5.2 amendment
+  `item58_pr38_s52_blocks_schema_amend_01`), and this Slice 2 section of
+  `05-evidence.md`; plus
+  `specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md`
+  (§5.2 derived-snapshot line only, per the same Gate 1 amendment; total 68
+  changed/added files = 2 + 26 + 4 + 25 + 11).
 
 ### 10.2 Slice 2 verification gates (`V13`–`V16`)
 
@@ -388,6 +396,6 @@ branch `feat/wave3-slice2-v092-arch-ux007`, based on `origin/main`
 | Skill drift | `node --test test/skill-drift.test.mjs` | `0` | `tests 1`, `pass 1`, `fail 0`, `duration_ms 97.23925`; `SKILL.md` trimmed line count 49 |
 | `V16` package dry-run | `npm pack --dry-run --json` | `0` | `version: "0.9.1"`, `filename: "agent-lark-ui-0.9.1.tgz"`, `entryCount: 114`, `specsEntries: []`, `.env.example` included, `package.json` included |
 | `V16` version | `node -p "require('./package.json').version"` | `0` | `0.9.1` |
-| `V16` scope diff | `git diff --name-only origin/main` plus new untracked files | `0` | all changed/added paths enumerated in §5.2 except the flagged `skills/agent-lark-ui/references/blocks-schema.json` derived snapshot; no `package.json`, `package-lock.json`, or `04-contract.md` change |
+| `V16` scope diff | `git diff --name-only origin/main` plus new untracked files | `0` | all 68 changed/added paths are enumerated in §5.2 (including `skills/agent-lark-ui/references/blocks-schema.json` added by owner-approved Gate 1 amendment `item58_pr38_s52_blocks_schema_amend_01`) or are the authorized §5.2 amendment in `04-contract.md` itself; no `package.json` or `package-lock.json` change |
 | Restricted-vocabulary check | added-line scan over changed docs/source/tests and new files for restricted wording | `0` | zero hits |
-| Contract integrity | `shasum -a 256 specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md` | `0` | `d4b8e437cb2f79c69d097c4429f22c2ab3e599ae4aa8505e5a65361a9b97faa8` (unchanged) |
+| Contract integrity | `shasum -a 256 specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md` | `0` | `846e4bbb44416bf8424ef163127aea2b886b333007855598cd837bcafcd22785` (current at final HEAD; §5.2 Gate 1 amendment only) |

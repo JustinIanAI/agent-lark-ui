@@ -8,42 +8,53 @@
 | **Feature Branch** | `JustinIanAI/wave3-5-phase0-contract` |
 | **LoopX Goal** | `PENDING-GATE1-REGISTRATION` |
 | **Base Commit** | `ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead` (`origin/main`, `v0.9.2`) |
-| **Spec Anchors** | `00-context.md`, `01-decisions.md` (`ADR-W35-001`–`010`), `02-design.md`, `03-tasks.md`, `05-evidence.md` |
-| **Freeze Rule** | After Gate 1 approval, any behavior change requires a new ADR and this contract's SHA-256 (recorded in `05-evidence.md`) must be re-pinned. |
+| **Spec Anchors** | `00-context.md`, `01-decisions.md` (`ADR-W35-001`–`011`), `02-design.md`, `03-tasks.md`, `05-evidence.md` |
+| **Freeze Rule** | After fresh Gate 1 approval, any behavior change requires a new ADR and this contract's SHA-256 (recorded in `05-evidence.md`) must be re-pinned. |
 
 ## 1. Purpose
 
-Freeze the acceptance contract for five additive, backward-compatible
-improvements over the `v0.9.2` baseline: (1) `pr-review` structured
-`review_rounds[]` aggregation into a native five-column Card 2.0 matrix with
-sum-consistent prose; (2) structured collapsible plan/module details plus a
-deterministic `LOW_SIGNAL_SUMMARY` detector; (3) semantic header `intent`
-mapped through `ImCapabilityProfile` across CLI, programmatic API, and MCP;
-(4) option-level `recommended`, `allow_input: false` default parity, and mobile
-button copy attenuation with callback integrity; and (5) canonical Store
-resolution with post-write readback verification and fail-closed orphan
-semantics on live sends.
+Freeze the acceptance contract for six improvements over the `v0.9.2`
+baseline: (1) `pr-review` structured `review_rounds[]` aggregation into a
+native five-column Card 2.0 matrix with sum-consistent prose; (2) structured
+collapsible plan/module details plus a deterministic `LOW_SIGNAL_SUMMARY`
+detector; (3) semantic header `intent` mapped through `ImCapabilityProfile`
+across CLI, programmatic API, and MCP; (4) option-level `recommended`,
+`allow_input: false` default parity, and mobile button copy attenuation with
+callback integrity; (5) canonical Store resolution with post-write readback
+verification and fail-closed orphan semantics on live sends; and (6)
+owner-approved `UX-008` table auto column-width non-linear damping with
+column-count-aware floor/cap, deterministic mixed explicit/auto closure, and
+locked regression tests. Items 1–5 are additive when omitted; Item 6 is the
+single intentional global presentation change (auto native-table percentages
+only) and leaves explicit widths verbatim.
 
 This Phase 0 PR is documentation-only: exactly the six files in this directory,
 zero source/test/script/doc/skill/package changes, version remains `0.9.2`.
+The Item 6 addition invalidates the prior Gate 1 card; fresh Gate 1 approval
+of this revised contract is required.
 
 ## 2. Scope
 
 ### 2.1 In scope (implementation slice, after Gate 1)
 
-- All 18 technical requirements in §4 and acceptance criteria `AC-01`–`AC-18`.
+- All 20 technical requirements in §4 and acceptance criteria `AC-01`–`AC-20`.
 - Changes strictly within the Allowed Write Scope in §7.
-- Conservation of all existing behavior when new optional inputs are absent.
+- Conservation of all existing behavior when new optional inputs are absent,
+  except the intentional UX-008 auto native-table percentage change
+  (`REQ-W35-019`); explicit widths, card structure/copy, validation, layout
+  selection, warnings, headers, and payloads remain unchanged.
 
 ### 2.2 Out of scope
 
 - Any implementation in this Phase 0 PR; version bump, release notes, tag, or
   publish; dependency additions; new MCP tools (count remains 14) or protocol
   version change; new card kinds; non-Feishu adapters; changes to
-  `src/table-card.mjs` tiers beyond consuming existing profile limits;
-  altering legacy `review_bug_matrix` output; lifecycle/status/outbox CLI mode
-  behavior; host system service management, edits outside the isolated
-  worktree, or global registry changes.
+  `src/table-card.mjs` layout tiers/selection, validation, renderers, exports,
+  or profile limits beyond `resolveColumnWidths` auto-width allocation
+  (`REQ-W35-019`); altering legacy `review_bug_matrix` structural semantics
+  (its auto column percentages move to UX-008 with all native tables);
+  lifecycle/status/outbox CLI mode behavior; host system service management,
+  edits outside the isolated worktree, or global registry changes.
 
 ## 3. Definitions
 
@@ -61,6 +72,13 @@ zero source/test/script/doc/skill/package changes, version remains `0.9.2`.
   point ≤ `0x7F` = 1, all other code points = 2).
 - **Explicitly supplied field**: present as a non-`undefined`, non-`null`
   top-level input key.
+- **Table column counts for UX-008**: `N = spec.columns.length` is the total
+  table column count (explicit + auto) and is the sole selector of the
+  column-count floor/cap table; `A` is the count of auto columns
+  (`column.width === undefined`) in input order; `E` is the sum of valid
+  explicit `%` widths (`/^(\d{1,3})%$/`, integer `1..100`); auto budget
+  `B = Math.max(A, 100 - Math.min(99, E))`. `N` is consistently total column
+  count (never `A`) in `01-decisions.md`, `02-design.md`, and this contract.
 
 ## 4. Technical Requirements
 
@@ -115,10 +133,12 @@ render below the table as `- [R{round} · {verdict}]({url})` under
 
 ### REQ-W35-004 — Legacy review evidence compatibility
 
-When `review_rounds` is absent, `pr-review` compiles and renders byte-identical
-to `v0.9.2`, including `review_bug_matrix` (`page_size: 5`,
-`row_height: 'low'`, category totals), `review_links`, and
-`REVIEW_LINKS_WITHOUT_MATRIX`. Existing schema consumers and minimal inputs
+When `review_rounds` is absent, `pr-review` compiles block structure,
+validation, copy, warnings, and links identically to `v0.9.2`, including
+`review_bug_matrix` (`page_size: 5`, `row_height: 'low'`, category totals),
+`review_links`, and `REVIEW_LINKS_WITHOUT_MATRIX`; explicit table widths stay
+verbatim, while auto native-table integer percentage widths follow
+`REQ-W35-019` (UX-008) globally. Existing schema consumers and minimal inputs
 receive no new errors or warnings.
 
 ### REQ-W35-005 — Structured plan and change-highlight details
@@ -173,8 +193,10 @@ envelopes are unchanged.
 
 Existing valid inputs that omit `plan_summary` and `change_highlights` (and
 legacy `diff_summary` / `evidence_markdown` callers) compile to identical
-cards and zero new warnings; existing template tests that assert empty
-warnings on minimal input remain valid.
+block structure/copy and zero new warnings; existing template tests that assert
+empty warnings on minimal input remain valid. If such output contains an auto
+native table, its percentages follow `REQ-W35-019`; explicit widths remain
+verbatim.
 
 ### REQ-W35-009 — Profile-driven intent mapping
 
@@ -322,10 +344,114 @@ errors after verified readback remain non-fatal `superseded_patch_errors`.
 `docs/AGENT-ONBOARDING.md`, `skills/agent-lark-ui/SKILL.md`, and all nine
 `skills/agent-lark-ui/references/*.json` snapshots are updated/regenerated in
 sync with schemas (`test/skill-drift.test.mjs` and
-`npm run check:docs-onboarding` green). The implementation changes only
-Allowed Write Scope files, adds no dependencies, keeps version `0.9.2`, keeps
-14 MCP tools, keeps callback protocol `agent_hitl_v1`, and passes the full
-verification plan in §6.
+`npm run check:docs-onboarding` green). Column-width wording in those
+docs/skill files is updated to UX-008 (damped auto weights, column-count
+floor/cap by total `N`, mixed explicit/auto closure, deterministic strict sum,
+explicit widths verbatim). The implementation changes only Allowed Write
+Scope files, adds no dependencies, keeps version `0.9.2`, keeps 14 MCP tools,
+keeps callback protocol `agent_hitl_v1`, and passes the full verification
+plan in §6.
+
+### REQ-W35-019 — UX-008 table auto column-width non-linear damping, floor/cap, and deterministic closure
+
+`resolveColumnWidths(spec)` in `src/table-card.mjs` is the sole UX-008 change
+surface (plus its JSDoc); table validation, layout selection/tiers, renderers,
+exports, `FEISHU_CARD_V2_PROFILE` limits, and all other modules stay unchanged.
+
+- **Explicit widths.** Every column with a non-`undefined` `width` returns its
+  explicit `width` string verbatim (including non-`%` strings such as `120px`,
+  explicit percentages, and overflow). For budgeting, `E` is the sum of
+  explicit widths matching `/^(\d{1,3})%$/` whose integer value is `1..100`;
+  non-`%`/non-reserving explicit widths contribute `0` to `E`. If no auto
+  columns exist (`A = 0`), return all explicit widths unchanged.
+- **Counts and budget.** `N = spec.columns.length` (total columns, never
+  autoCount) selects nominal `[F_N, C_N]`; `A` is the number of columns with
+  `width === undefined`; `R = Math.min(99, E)`;
+  `B = Math.max(A, 100 - R)`. `B >= A >= 1`, so every auto column can receive
+  at least `1%`; final integer auto percentages sum strictly to `B`.
+  Explicit overflow keeps explicit strings verbatim with `B = A` (baseline
+  `60% + 60% + auto → 1%` preserved).
+- **Column-count floor/cap.** Bounds are selected by total `N` consistently
+  across all capsule files: `N=1 → F=C=100`; `N=2 → F=20, C=80`;
+  `N=3 → F=16, C=58`; `N=4 → F=14, C=55`; `N=5 → F=12, C=52`; custom-profile
+  `N>5 → F=1, C=100`.
+- **Damped auto weight.** For each auto column:
+  `effectiveVisualWidth = Math.max(1, maxVisualWidthForColumn(column, rows))`;
+  `clampedVisualWidth = Math.min(effectiveVisualWidth, 48)`;
+  `weight = Math.pow(clampedVisualWidth, 0.65)`. `maxVisualWidth <= 0`,
+  empty column, or empty cell text resolves to effective width `1` and weight
+  `1` (`1^0.65 = 1`), never `0`, `NaN`, or negative. Explicit columns are not
+  weighted or damped.
+- **Effective bounds and mixed explicit/auto closure.**
+  `floorEff = Math.min(F_N, B / A)`, `capEff = Math.max(C_N, B / A)`.
+  - Nominal feasible `F_N*A <= B <= C_N*A`: `floorEff = F_N`,
+    `capEff = C_N`.
+  - Tight `B < F_N*A`: effective floor lowers to `floorEff = B/A < F_N`;
+    every auto column receives fractional share `B/A` (equal split; `B/A >= 1`).
+  - Forced over-cap `B > C_N*A`: effective cap lifts to `capEff = B/A > C_N`;
+    every auto column receives fractional share `B/A` (equal split).
+  - In forced branches, `ceil(B/A)` is assigned to the first `B mod A` auto
+    columns in input order and `floor(B/A)` to the rest, so the sum is
+    strictly `B`, every value is `1..100`, and neither deadlock nor
+    `0%`/negative output is possible.
+- **Water-filling and integer rounding.** In the nominal feasible range
+  (including endpoint handling `B = F_N*A` → all `F_N`, `B = C_N*A` → all
+  `C_N`), fractional shares satisfy
+  `share_i = clamp(lambda * weight_i, floorEff, capEff)` with `lambda >= 0`
+  and `sum(share_i) = B` (deterministic 100-iteration bisection on
+  `lambda ∈ [0,100]` plus residual to the lowest-index interior share, or an
+  exact equivalent yielding identical shares). Integer conversion:
+  `base_i = floor(share_i)`, `remainder_i = share_i - base_i`,
+  `deficit = B - sum(base_i)`; sort auto columns by remainder descending then
+  input column index ascending; increment the first `deficit` entries by `1`.
+  Final auto output is `${pct}%`; every auto integer is `1..100`, the auto
+  sum equals `B` strictly, and when nominal bounds apply every integer lies
+  within `[F_N, C_N]`. Output is deterministic across repeated calls and
+  timezones and preserves column order; explicit widths are verbatim.
+
+### REQ-W35-020 — UX-008 mandatory regression tests and compatibility guards
+
+`test/table-card.test.mjs` (the only existing test file asserting exact auto
+table percentages and added to Allowed Write Scope) locks the frozen
+algorithm:
+
+- Existing four-column `nativeSpec` auto-width assertion updates from
+  `['37%','25%','19%','19%']` to `['33%','25%','21%','21%']`; equal
+  3-column stays `['34%','33%','33%']`; mixed explicit `%` + auto keeps
+  explicit verbatim and auto sum; `120px + auto` stays `['120px','100%']`;
+  all-explicit stays `['60%','60%']`; overflow stays `['60%','60%','1%']`.
+  Explicit-width forwarding tests (`:683-734`) remain unchanged.
+- **Mandatory new regressions:**
+  1. 3-column check table max visual widths `25:6:100`: every column
+     `>= 16%` and `<= 58%`, strict integer sum `= 100%`; frozen deterministic
+     output `['33%','16%','51%']`.
+  2. 5-column review matrix max visual widths `28:2:2:2:4`: column 0 `<= 52%`
+     (regression band `44%..52%` around expected `44–48%`), columns 1–4 each
+     `>= 12%`, strict integer sum `= 100%`; frozen deterministic output
+     `['50%','12%','12%','12%','14%']`.
+  3. Mixed explicit `%` + auto columns: explicit widths verbatim; auto
+     percentages sum to `B = Math.max(A, 100 - min(99, E))` in every case,
+     including explicit budget consumption.
+  4. Tight `autoBudget`: `N=5`, explicit `55%` + four auto →
+     `['55%','12%','11%','11%','11%']` (auto budget `45 < 12*4`, each auto
+     `>= 1%`, strict sum `45`).
+  5. Forced over-cap mixed budget: `N=5`, four explicit `1%` + one auto →
+     `['1%','1%','1%','1%','96%']` (auto sum `96`); plus an `A > 1`
+     over-cap case verifying `floor/ceil(B/A)` index-tie strict sum.
+  6. 1-column auto (`['100%']`), 2-column extreme (`['80%','20%']`),
+     4-column auto (`14%..55%`, sum `100%`), explicit-only tables, and
+     `N > 5` custom-profile `[1,100]` fallback.
+  7. Empty/zero-width auto column (blank/empty cells and defensive
+     `maxVisualWidth <= 0` path): effective width `1`/weight `1`, output
+     `1..100`, never `0%`/negative/`NaN`; repeated calls deterministic.
+- **Compatibility guard.** Because UX-008 intentionally changes auto widths
+  globally (including legacy `review_bug_matrix`/`review_round_matrix` auto
+  columns), legacy byte-identical guarantees in `REQ-W35-004`/`REQ-W35-008`
+  cover block structure, copy, validation, warnings, links, and explicit
+  widths, not legacy auto percentage numbers. T8 updates docs/skill wording
+  (damped weights, total-`N` floor/cap, mixed closure, deterministic sum);
+  explicit widths remain verbatim everywhere; no other test file is added to
+  UX-008 scope.
 
 ## 5. Acceptance Criteria (AC 矩阵)
 
@@ -333,12 +459,12 @@ verification plan in §6.
 | --- | --- | --- | --- |
 | AC-01 | `REQ-W35-001` | Valid 1–4 round records compile; unsorted input accepted; each invalid shape/type/range/duplicate/verdict/URL/prefix/conflict case returns its documented structured error code and no card is built. | `test/pr-review-rounds.test.mjs` |
 | AC-02 | `REQ-W35-002` | Aggregator output is deterministic across repeated calls and timezones; rows are ascending by `round`; totals equal severity sums; terminal remaining equals cumulative discovered minus resolved and is ≥ 0. | `test/pr-review-rounds.test.mjs` |
-| AC-03 | `REQ-W35-003` | Default-profile detailed `pr-review` card with rounds emits summary markdown + `tag:'table'` five-column element + link markdown without backticks; `page_size === rowCount`; mode is `native_table`; every summary number equals the corresponding table cell sum; under a custom profile whose cell-width/line limits reject a required cell, the resolved layout is deterministically `kv_cards` (never `tag:'table'`), the block emits resolved `kv_cards` elements, and `REVIEW_MATRIX_CELL_WIDTH_EXCEEDED` is emitted; a custom profile that admits all cells yields `native_table`/`tag:'table'`; unsafe link never emitted. | `test/pr-review-rounds.test.mjs`, `test/blocks-new-types.test.mjs`, `test/blocks.test.mjs`, `test/cli-template.test.mjs` |
-| AC-04 | `REQ-W35-004` | Absent `review_rounds` yields byte-identical legacy expectations (matrix, links, no new warnings); existing `pr-review` tests unchanged and green. | `test/templates-pr-review.test.mjs`, `test/pr-review-rounds.test.mjs` |
+| AC-03 | `REQ-W35-003` | Default-profile detailed `pr-review` card with rounds emits summary markdown + `tag:'table'` five-column element + link markdown without backticks; `page_size === rowCount`; mode is `native_table`; every summary number equals the corresponding table cell sum; the five auto column percentages obey UX-008 (`REQ-W35-019`: col0 `12%..52%`, numeric columns `>=12%`, strict sum `100%`); under a custom profile whose cell-width/line limits reject a required cell, the resolved layout is deterministically `kv_cards` (never `tag:'table'`), the block emits resolved `kv_cards` elements, and `REVIEW_MATRIX_CELL_WIDTH_EXCEEDED` is emitted; a custom profile that admits all cells yields `native_table`/`tag:'table'`; unsafe link never emitted. | `test/pr-review-rounds.test.mjs`, `test/blocks-new-types.test.mjs`, `test/blocks.test.mjs`, `test/cli-template.test.mjs` |
+| AC-04 | `REQ-W35-004` | Absent `review_rounds` yields byte-identical legacy block structure/copy/validation/warnings/links and explicit widths (matrix semantics preserved; auto native-table width percentages follow `REQ-W35-019`); existing `pr-review` tests green (exact auto-width expectation only in `test/table-card.test.mjs`). | `test/templates-pr-review.test.mjs`, `test/pr-review-rounds.test.mjs`, `test/table-card.test.mjs` |
 | AC-05 | `REQ-W35-005` | Valid `plan_summary` and `change_highlights` render ordered sections before legacy sections inside the collapsible; caps/chunking/title unchanged; invalid fields fail closed; all-absent emits no collapsible. | `test/pr-review-summary-signal.test.mjs`, `test/ui-composer.test.mjs` |
 | AC-06 | `REQ-W35-006` | Each reason (`empty`, `bare_url_only`, `diff_stats_only`, `trivial_text`) triggers only on full-content matches per §3.3, including `12 lines changed` and `12 insertions, 3 deletions` plus parenthesized/full `git diff --stat` variants; prose+URL, prose+diff stats, `change_highlights` with only `files`, 5+ visible CJK prose, headings/lists/code are not misclassified; warning shape uses existing whitelist keys; warning order is canonical field order. | `test/pr-review-summary-signal.test.mjs` |
 | AC-07 | `REQ-W35-007` | Compile sync/async, CLI dry-run JSON, CLI live JSON, CLI non-JSON stderr, and MCP dry-run/live all surface `LOW_SIGNAL_SUMMARY`; CLI exits 0 and still sends; MCP returns `ok:true`; `FEED_*` envelopes unchanged. | `test/pr-review-summary-signal.test.mjs`, `test/decision-send.test.mjs`, `test/mcp-server.test.mjs` |
-| AC-08 | `REQ-W35-008` | Minimal existing `pr-review` input produces zero `LOW_SIGNAL_SUMMARY` warnings; legacy `diff_summary`/`evidence_markdown` cards identical to baseline. | `test/templates-pr-review.test.mjs`, `test/pr-review-summary-signal.test.mjs` |
+| AC-08 | `REQ-W35-008` | Minimal existing `pr-review` input produces zero `LOW_SIGNAL_SUMMARY` warnings; legacy `diff_summary`/`evidence_markdown` compiled blocks/structure/copy/warnings identical to baseline (auto native-table percentages follow `REQ-W35-019`, explicit widths verbatim). | `test/templates-pr-review.test.mjs`, `test/pr-review-summary-signal.test.mjs` |
 | AC-09 | `REQ-W35-009` | Profile rejects missing/extra keys and non-official colors; default mapping is `success→green, info→blue, warning→orange, error→red`; helper returns mapped colors and throws `RangeError` `INVALID_INTENT` for invalid inputs. | `test/header-intent.test.mjs`, `test/im-capability.test.mjs` |
 | AC-10 | `REQ-W35-010` | Reply CLI/API apply precedence intent > raw template > blue; equal pair is warning-free; conflict emits `INTENT_OVERRIDES_HEADER_TEMPLATE` and uses intent color; `buildCardContent` still returns a JSON string, `buildCardContentWithMeta` returns `{content,warnings}` with identical content, `buildReplyPayloads` exposes `payloads.warnings`, and `deliverReply` exposes `result.warnings[]`; `--format text`, `--no-header`, invalid value exit 2/fail closed before I/O; UX-004 title resolution unchanged; multi-chunk colored. | `test/header-intent.test.mjs`, `test/reply.test.mjs`, `test/reply-card2.test.mjs` |
 | AC-11 | `REQ-W35-011` | Decision render/send/channel/CLI/MCP apply intent in dry-run and live including `allowed_approvers` re-render; stored request unchanged; MCP schema has 11 properties and 14 tools; invalid intent fails closed before effects with the documented mode per API (`RangeError` from helper/render, `{ok:false,error:{code:'INVALID_INTENT'}}` from `sendDecisionRequest`, exit 2 CLI, `INVALID_TOOL_ARGUMENTS` MCP); non-send modes reject `--intent`; absent intent identical. | `test/header-intent.test.mjs`, `test/mcp-server.test.mjs`, `test/mcp-feed-dedup.test.mjs`, `test/cli-config-precedence.test.mjs`, `test/hitl-card.test.mjs` |
@@ -348,7 +474,9 @@ verification plan in §6.
 | AC-15 | `REQ-W35-015` | All four surfaces resolve identical target path for each precedence combination; env-file order and process-env precedence hold; blank ignored; relative resolves against cwd; resolution read-only; MCP descriptions updated; bridge never silently uses memory store; feed-suppressed/coalesced live path with blank/unresolved store returns `ok:true` + `FEED_*` warning with no `STORE_PATH_UNRESOLVED` and zero Feishu/store/readback effects; non-suppressed blank/unresolved live path resolves after feed-dedup and fails `STORE_PATH_UNRESOLVED` with zero render/Feishu/store/readback effects. | `test/store-resolution-readback.test.mjs`, `test/config.test.mjs`, `test/cli-config-precedence.test.mjs`, `test/bridge-local-hitl.test.mjs` |
 | AC-16 | `REQ-W35-016` | Live happy path performs send → persist → fresh-handle readback verifying existence, `pending`, `message_id`, `chat_id`, `record.request_id` and `record.request?.request_id` equal to outgoing request id, then superseded patches/audit/success; each readback failure mode maps to its documented `reason` including `request_id_mismatch`; feed-dedup precedes Store preflight in call ordering tests. | `test/store-resolution-readback.test.mjs`, `test/decision-send.test.mjs` |
 | AC-17 | `REQ-W35-017` | Persist throw and each readback failure return `ok:false`, `persisted:false`, `delivery:'orphan'`, correct error code, orphan patch attempted with `orphan_card_patched`/`orphan_patch_error`, still `ok:false` when patch succeeds; no superseded patch or `decision_sent` audit; CLI exit 1 + JSON/stderr rules; MCP `ok:false` fields; feed/dry-run no store/readback; post-readback superseded patch error non-fatal. | `test/store-resolution-readback.test.mjs`, `test/decision-send.test.mjs`, `test/mcp-server.test.mjs`, `test/channels.test.mjs` |
-| AC-18 | `REQ-W35-018` | Docs/skill/snapshots sync and guards green; gates pass in both timezones; contract verifier `ok:true`; diff against base touches only allowed files; version `0.9.2`, 14 MCP tools, no new dependencies, `specs/` absent from package tarball. | `test/skill-drift.test.mjs`, §6 commands |
+| AC-18 | `REQ-W35-018` | Docs/skill/snapshots sync (including UX-008 column-width wording) and guards green; gates pass in both timezones; contract verifier `ok:true`; diff against base touches only allowed files; version `0.9.2`, 14 MCP tools, no new dependencies, `specs/` absent from package tarball. | `test/skill-drift.test.mjs`, §6 commands |
+| AC-19 | `REQ-W35-019` | `resolveColumnWidths` preserves explicit widths verbatim; applies damped auto weights `min(max(1,maxVisualWidth),48)^0.65` with empty/zero-width → weight `1`; selects floor/cap by total `N` (`1:[100,100]`, `2:[20,80]`, `3:[16,58]`, `4:[14,55]`, `5:[12,52]`, `N>5:[1,100]`); computes `B=max(A,100-min(99,E))`; closes mixed budgets via effective bounds (`B<F_N*A` and `B>C_N*A` equal-split without deadlock/`0%`/negative); water-fills nominally and largest-remainder rounds deterministically so auto integers are `1..100`, strictly sum to `B`, respect nominal bounds when feasible, and repeated/timezone outputs are identical; layout/profile/validation/exports unchanged. | `test/table-card.test.mjs` |
+| AC-20 | `REQ-W35-020` | `test/table-card.test.mjs` updates four-column `nativeSpec` to `['33%','25%','21%','21%']`, keeps equal/mixed/`120px`/explicit/overflow expectations, and locks: `25:6:100` all `16%..58%` strict sum `100%` (`['33%','16%','51%']`); `28:2:2:2:4` col0 `<=52%` within `44%..52%`, columns 1–4 `>=12%`, strict sum `100%` (`['50%','12%','12%','12%','14%']`); mixed explicit+auto; tight `autoBudget` `55%+4 auto` → auto sum `45`; forced over-cap `4×1%+auto` → `96%` (plus `A>1` split); 1/2/4-column tables; empty/zero-width column; `N>5` fallback; explicit forwarding unchanged; no other test file needed for UX-008. | `test/table-card.test.mjs`, `npm test` |
 
 ## 6. Verification Plan
 
@@ -365,10 +493,13 @@ Phase 0 (this PR), run from the isolated worktree:
 
 Implementation slice (after Gate 1), additionally:
 
-9. All new/extended tests named in AC-01–AC-18 pass in both timezones.
+9. All new/extended tests named in AC-01–AC-20 pass in both timezones,
+   including updated/new `test/table-card.test.mjs` UX-008 assertions.
 10. `git diff --name-only <implementation-base>...HEAD` is a subset of §7.
 11. Byte-compatibility checks for absent optional fields (AC-04, AC-08,
-    AC-11 absent intent, AC-13 absent recommended) pass.
+    AC-11 absent intent, AC-13 absent recommended) pass for structure, copy,
+    warnings, and explicit widths; auto native-table percentages follow
+    UX-008 (`REQ-W35-019`).
 12. `npm pack --dry-run --json` confirms unchanged version, dependencies,
     and zero `specs/` entries.
 
@@ -401,6 +532,7 @@ Implementation slice (after Gate 1), additionally:
 - `src/templates/sanitize.mjs`
 - `src/blocks.mjs`
 - `src/ui-composer.mjs`
+- `src/table-card.mjs`
 - `src/im-capability.mjs`
 - `src/hitl-protocol.mjs`
 - `src/hitl-card.mjs`
@@ -440,6 +572,7 @@ Implementation slice (after Gate 1), additionally:
 - `test/store-resolution-readback.test.mjs`
 - `test/blocks-new-types.test.mjs`
 - `test/blocks.test.mjs`
+- `test/table-card.test.mjs`
 - `test/cli-template.test.mjs`
 - `test/mcp-feed-dedup.test.mjs`
 - `test/templates-pr-review.test.mjs`
@@ -468,35 +601,49 @@ Implementation slice (after Gate 1), additionally:
 
 ## 8. Dependency Order
 
-Phase 0 capsule → Gate 1 approval →
+Phase 0 capsule → fresh Gate 1 approval →
 `W35-T1` → `W35-T2` → `W35-T3` → `W35-T4` → `W35-T5` → `W35-T6` →
-`W35-T7` → `W35-T8` → `W35-T9`.
+`W35-T7` → `W35-T10` → `W35-T8` → `W35-T9`.
 
 - `W35-T4` precedes `W35-T5` (attenuation uses effective primary style from
   `recommended`).
 - `W35-T6` precedes `W35-T7` (readback uses canonical target path).
-- `W35-T8` depends on all schema/behavior tasks; `W35-T9` runs last.
-- No task in the implementation slice may begin before Gate 1 approval.
+- `W35-T10` (UX-008) is independent of T1–T7 except the five-column review
+  matrix width assertions (`W35-T1`) and shared docs; it precedes `W35-T8`
+  docs and `W35-T9` gates.
+- `W35-T8` depends on all schema/behavior tasks (`W35-T1`–`W35-T7` and
+  `W35-T10`); `W35-T9` runs last.
+- No task in the implementation slice may begin before fresh Gate 1 approval;
+  the prior Gate 1 card is invalidated by the Item 6 addition.
 
 ## 9. Security, Compatibility, and Evidence Guards
 
 - **Forbidden paths in the implementation slice**: `package.json`,
   `package-lock.json`, `CHANGELOG.md`, `bin/**`, `scripts/**`,
-  `src/table-card.mjs`, `src/hitl-store.mjs`, `src/hitl-callback.mjs`,
-  `src/l4-pipeline.mjs` (warning keys already allowed), `examples/**`,
-  `.github/**`, `specs/archive/**`, any file outside the repository, any host
-  service configuration, and any global registry file.
+  `src/hitl-store.mjs`, `src/hitl-callback.mjs`, `src/l4-pipeline.mjs`
+  (warning keys already allowed), `examples/**`, `.github/**`,
+  `specs/archive/**`, any file outside the repository, any host service
+  configuration, and any global registry file.
+- **UX-008 narrow surface**: within `src/table-card.mjs`, only
+  `resolveColumnWidths` and its JSDoc may change; layout selection/tiers,
+  normalization/validation, renderer functions, exported constants, and
+  profile limits remain untouched. Within tests, only
+  `test/table-card.test.mjs` is added for UX-008; no other test file asserts
+  exact auto table percentages.
 - **Fail closed**: invalid new inputs produce structured errors before remote
   calls, card sends, or store writes.
 - **Presentation-only boundaries**: intent is never persisted; review-round
   arithmetic is never persisted; attenuation changes only rendered button
-  text; callback `choice_id`/`value` and stored payload stay intact.
+  text; callback `choice_id`/`value` and stored payload stay intact; table
+  column widths are presentation-only and never persisted.
 - **Secret safety**: error messages and warnings pass existing secret
   redaction (`scrubSecrets`/`sanitizeL4Warnings`/sanitized diagnostics); URLs
   pass existing safe-URL checks and never emit unsafe markdown links.
-- **Backward compatibility**: absent optional inputs preserve `v0.9.2`
-  behavior; callback protocol stays `agent_hitl_v1`; store schema version
-  stays 2.
+- **Backward compatibility**: absent optional inputs preserve `v0.9.2` card
+  structure/copy/warnings/headers and explicit table widths; the one
+  intentional global presentation change is UX-008 auto native-table
+  percentages (`REQ-W35-019`). Callback protocol stays `agent_hitl_v1`; store
+  schema version stays 2.
 - **Evidence**: Phase 0 evidence in `05-evidence.md` records actual command
   outputs and the SHA-256 of this file; later implementation PR records its
   own gate outputs against this frozen contract. The PR is Ready, non-draft,

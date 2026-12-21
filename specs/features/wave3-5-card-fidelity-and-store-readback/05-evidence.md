@@ -1,23 +1,26 @@
 # 05 — Phase 0 Evidence Ledger
 
 - **Feature**: `wave3-5-card-fidelity-and-store-readback` (Wave 3.5, Item #63)
-- **Phase**: Phase 0 — Spec Anchor (DRAFT; Gate 1 approval pending)
+- **Phase**: Phase 0 — Spec Anchor (DRAFT; fresh Gate 1 approval pending; prior
+  Gate 1 card invalidated by owner-approved Item 6 addition)
 - **Base commit**: `ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead` (`origin/main`, v0.9.2)
 - **Work branch**: `JustinIanAI/wave3-5-phase0-contract`
 - **Worktree**: isolated worktree of `JustinIanAI/agent-lark-ui`
 - **Date**: 2026-12-21
+- **Revision**: Round 2 — Items 1–6 (Item 6 = `UX-008` table column-width
+  non-linear damping + floor/cap)
 - **Contract hash (SHA-256 of frozen `04-contract.md`)**:
-  `b17a8a3992e2bb50e8eedd3c238d0a2bddf131718f49e87048ca5dc24994a7f2`
+  `5d7c0a5bd1e8273e8d1a3724aef6aba4aabe9668a977943951c0d04bab88b5b8`
 
 ## 1. Deliverables (exactly six files, all new)
 
 | File | Bytes | Role |
 | --- | --- | --- |
-| `00-context.md` | 19373 | Problem framing, grounded baseline map, scope, constraints, traceability index |
-| `01-decisions.md` | 33529 | Frozen ADRs `ADR-W35-001`–`ADR-W35-010` |
-| `02-design.md` | 47127 | Implementation blueprint for all five items |
-| `03-tasks.md` | 16471 | Planned tasks `W35-T1`–`W35-T9` and traceability |
-| `04-contract.md` | 33542 | Requirements `REQ-W35-001`–`018`, AC matrix `AC-01`–`AC-18`, scope, verification, allowed write scope |
+| `00-context.md` | 23779 | Problem framing, grounded baseline map (including UX-008 width baseline), scope, constraints, six-item traceability index |
+| `01-decisions.md` | 42088 | Frozen ADRs `ADR-W35-001`–`ADR-W35-011` |
+| `02-design.md` | 61447 | Implementation blueprint for all six items, including §7 UX-008 algorithm/examples/regressions |
+| `03-tasks.md` | 20869 | Planned tasks `W35-T1`–`W35-T10` (incl. UX-008) and traceability |
+| `04-contract.md` | 44755 | Requirements `REQ-W35-001`–`REQ-W35-020`, AC matrix `AC-01`–`AC-20`, scope, verification, allowed write scope |
 | `05-evidence.md` | (this file) | Evidence ledger |
 
 No file outside `specs/features/wave3-5-card-fidelity-and-store-readback/` was
@@ -33,6 +36,7 @@ review-matrix/link validation, header template, compile paths, warning
 sanitization, option schema), `src/blocks.mjs` (`review_bug_matrix` validation,
 schema, renderer), `src/im-capability.mjs` (`FEISHU_CARD_V2_PROFILE`, cell
 profile predicate), `src/table-card.mjs` (mode resolution constants,
+`maxVisualWidthForColumn` at `:824-838`, `resolveColumnWidths` at `:850-914`,
 `resolveTableLayoutMode`/`renderTableElements` fallback to `kv_cards`),
 `src/ui-composer.mjs` (evidence collapsible, matrix slotting, core block
 order), `src/l4-pipeline.mjs` (warning whitelist and sanitization),
@@ -51,36 +55,51 @@ version, API, record shape top-level `request_id` and nested
 `request: structuredClone(request)`), `src/bridge.mjs` (store construction),
 `src/mcp-server.mjs` (tool schema, store resolver, send handler, warning
 merge, failure mapping), `src/index.mjs`, and existing tests including
-`test/templates-pr-review.test.mjs`, `test/blocks.test.mjs`,
-`test/blocks-new-types.test.mjs`, `test/cli-template.test.mjs`,
-`test/hitl-protocol.test.mjs`, `test/hitl-card.test.mjs`,
-`test/mcp-server.test.mjs`, `test/mcp-feed-dedup.test.mjs`,
-`test/cli-config-precedence.test.mjs`, and `test/skill-drift.test.mjs`.
+`test/table-card.test.mjs` (exact auto width assertions at `:529-627`,
+explicit-width forwarding at `:683-734`), `test/templates-pr-review.test.mjs`,
+`test/blocks.test.mjs`, `test/blocks-new-types.test.mjs`,
+`test/cli-template.test.mjs`, `test/hitl-protocol.test.mjs`,
+`test/hitl-card.test.mjs`, `test/mcp-server.test.mjs`,
+`test/mcp-feed-dedup.test.mjs`, `test/cli-config-precedence.test.mjs`, and
+`test/skill-drift.test.mjs`.
+
+UX-008 baseline checks were run directly against `src/table-card.mjs`:
+3-column max-width pattern `25:6:100` → `['19%','5%','76%']`; 5-column
+pattern `28:2:2:2:4` → `['74%','5%','5%','5%','11%']`; four-column
+`nativeSpec` test fixture → `['37%','25%','19%','19%']`. A repository-wide
+test search confirmed only `test/table-card.test.mjs` asserts exact auto table
+percentages. Existing table-width wording was verified in
+`README.md:64-72`, `docs/protocol.md:136,171-183`, `docs/QUICKSTART.md:238-244`,
+`docs/INTEGRATIONS.md:206-207`, `docs/AGENT-ONBOARDING.md:143-145`, and
+`skills/agent-lark-ui/SKILL.md:38` (T8 updates these).
 
 ## 3. Phase 0 verification outputs
 
-All commands were run in this worktree after the Round 1 review fixes; outputs
-are actual.
+All commands were run in this worktree after the Round 2 UX-008 capsule
+edits; outputs are actual.
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Tests (UTC) | `TZ=UTC npm test` | `tests 1636`, `pass 1636`, `fail 0`, `skipped 0`, `todo 0`, duration `37511.413709 ms` |
-| Tests (Asia/Shanghai) | `TZ=Asia/Shanghai npm test` | `tests 1636`, `pass 1636`, `fail 0`, `skipped 0`, `todo 0`, duration `37626.915 ms` |
+| Tests (UTC) | `TZ=UTC npm test` | `tests 1636`, `pass 1636`, `fail 0`, `skipped 0`, `todo 0`, duration `37428.011833 ms` |
+| Tests (Asia/Shanghai) | `TZ=Asia/Shanghai npm test` | `tests 1636`, `pass 1636`, `fail 0`, `skipped 0`, `todo 0`, duration `37431.981875 ms` |
 | Docs onboarding guard | `npm run check:docs-onboarding` | `docs-onboarding-guard: OK` |
 | Leak guard | `npm run check:leaks` | `check:leaks passed: 279 files scanned, 279 tracked, 0 findings` |
 | Package tarball | `npm pack --dry-run --json` | `name: agent-lark-ui`, `version: 0.9.2`, `fileCount: 115`, `specsFiles: []` |
-| Contract verifier | Portable `loopx-flow` contract verifier (`contract-spec verify --contract specs/features/wave3-5-card-fidelity-and-store-readback/04-contract.md --json` from the installed `loopx-flow` package) | `ok: true`, `goal_id: ""`, `zero_story: true`, `allowed_write_scopes_declared: true`, `allowed_write_scope_count: 76`, `errors: []` |
-| `loopx-flow` availability | `loopx-flow --help` (installed package) | `loopx-flow v1.2.4` help rendered (usage and commands listed) |
-| Branch / base | `git rev-parse HEAD`; `git branch --show-current` | pre-commit HEAD `ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead`; `JustinIanAI/wave3-5-phase0-contract` |
-| Restricted vocabulary / host-path scan | case-insensitive grep over the six capsule files for sales/licensing terms, personal identifiers, host service-manager names, absolute home-path markers, and host-local tool paths | 0 matches |
+| Contract verifier | Portable `loopx-flow` contract verifier (`contract-spec verify --contract specs/features/wave3-5-card-fidelity-and-store-readback/04-contract.md --json` from the installed `loopx-flow` package) | `ok: true`, `goal_id: ""`, `zero_story: true`, `allowed_write_scopes_declared: true`, `allowed_write_scope_count: 78`, `errors: []` |
+| `loopx-flow` availability | installed `loopx-flow` package CLI (`loopx-flow --help`) | `loopx-flow v1.2.4` help rendered (usage and commands listed) |
+| Branch / base | `git rev-parse HEAD`; `git branch --show-current` | pre-commit HEAD `f88ff8f6e9eeb9f8a796f748fd5d47784c4fbb97`; `JustinIanAI/wave3-5-phase0-contract` |
+| Restricted vocabulary / host-path scan | case-insensitive grep over the six capsule files for restricted vocabulary, personal identifiers, host service names, and host-local tool paths | 0 matches |
 
 ## 4. Evidence integrity notes
 
 - The contract hash above is the SHA-256 of `04-contract.md` after all contract
   text was frozen; no edits to `04-contract.md` occur after this hash is
   recorded.
-- This evidence ledger was updated after the Round 1 review fixes and gate
-  re-runs; it changes no source, test, configuration, or contract file.
+- This evidence ledger was updated after the Round 2 fixed addition of Item 6
+  (`UX-008`); it changes no source, test, configuration, or contract text after
+  freeze.
+- The owner-approved addition of Item 6 invalidated the prior Gate 1 card;
+  fresh Gate 1 review/approval is required before implementation.
 - Phase 0 creates no implementation code, so there is no runtime behavior to
   demonstrate beyond the existing suite staying green and the structural
   contract verifier returning `ok:true`.
@@ -90,21 +109,22 @@ are actual.
 - PR URL, PR number, and final HEAD SHA are reported through the coordinator
   handoff rather than embedded self-referentially in this file.
 - The Phase 0 PR is opened Ready (non-draft) and is not merged by the worker;
-  Gate 1 approval remains with the reviewer/coordinator.
+  fresh Gate 1 approval remains with the reviewer/coordinator.
 
 ## 5. Round 1 review findings resolution
 
-All 10 findings from the Round 1 review (`P0=0, P1=4, P2=6`) are resolved in
+All 10 findings from the Round 1 review (`P0=0, P1=4, P2=6`) remain resolved in
 the capsule:
 
 - P1-1: `04-contract.md` §7 adds `test/blocks.test.mjs`,
   `test/cli-template.test.mjs`, and `test/mcp-feed-dedup.test.mjs`; also
   verified and aligned `test/blocks-new-types.test.mjs`,
   `test/mcp-server.test.mjs`, and `test/cli-config-precedence.test.mjs`
-  assertions in `03-tasks.md` and `02-design.md` §7.
-- P1-2: `02-design.md` §6.1/§6.2 now put feed-dedup strictly before Store path
+  assertions in `03-tasks.md` and `02-design.md` §8 (formerly §7; §7 is now
+  UX-008).
+- P1-2: `02-design.md` §6.1/§6.2 put feed-dedup strictly before Store path
   preflight/register, matching `04-contract.md` and `01-decisions.md`.
-- P1-3: readback now uses actual store fields `record.request_id` and
+- P1-3: readback uses actual store fields `record.request_id` and
   `record.request?.request_id`; `request_id_mismatch` is in the closed reason
   enum across `01-decisions.md`, `02-design.md`, and `04-contract.md`.
 - P1-4: `buildCardContent` keeps its JSON-string return; additive
@@ -126,7 +146,60 @@ the capsule:
 - P2-10: verification references are portable (no host-local temp path), and
   unrelated global registry noise was removed from the ledger.
 
-## 6. Post-edit confirmation
+## 6. Item 6 (`UX-008`) addition — owner-approved scope expansion
+
+On 2026-12-21 the owner approved adding a 6th mandatory requirement,
+`UX-008` (table dynamic column-width non-linear damping + floor/cap), to
+Wave 3.5. The prior Gate 1 card is invalidated and this capsule is revised in
+place within the same six Phase 0 files; no source, test, docs, package, or
+version file is changed in Phase 0 (`0.9.2` unchanged; suite still 1636 tests).
+
+- **Contract/design/ADR/task:** `04-contract.md` adds `REQ-W35-019`
+  (algorithm) and `REQ-W35-020` (locked regression tests), `AC-19`/`AC-20`;
+  `01-decisions.md` adds `ADR-W35-011` and updates ADR counts/qualifiers;
+  `02-design.md` adds §7 with normative pseudocode, worked examples, and
+  regression matrix (compatibility matrix becomes §8); `03-tasks.md` adds
+  `W35-T10` and updates T8/T9 dependencies and definition of done;
+  `00-context.md` adds Item 6 baseline/problem/deliverable/traceability.
+- **Write scope:** `04-contract.md` §7 adds `src/table-card.mjs` and
+  `test/table-card.test.mjs` (allowed write-scope count `76 → 78`; only
+  `test/table-card.test.mjs` asserts exact auto table percentages); §9
+  narrows `src/table-card.mjs` to `resolveColumnWidths` + JSDoc only (layout
+  tiers/selection, validation, renderers, exports, profile limits unchanged).
+  Docs/skill width wording is assigned to T8 (`docs/protocol.md`, `README.md`,
+  `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`,
+  `docs/AGENT-ONBOARDING.md`, `skills/agent-lark-ui/SKILL.md`).
+- **Frozen algorithm:** auto columns only use
+  `weight = Math.pow(Math.min(Math.max(1, maxVisualWidth), 48), 0.65)` (empty or
+  zero/negative visual width → effective width `1`, weight `1`); explicit
+  `width` strings stay verbatim and valid explicit `%` widths reserve
+  `R = Math.min(99, E)`; auto budget `B = Math.max(A, 100 - R)`; nominal
+  floor/cap is selected by **total table column count `N`** (`1:[100,100]`,
+  `2:[20,80]`, `3:[16,58]`, `4:[14,55]`, `5:[12,52]`, `N>5:[1,100]`);
+  effective bounds `floorEff = min(F_N, B/A)`, `capEff = max(C_N, B/A)` close
+  tight (`B < F_N*A`) and forced over-cap (`B > C_N*A`) mixed explicit/auto
+  cases via equal `B/A` splits with `floor/ceil` index tie; nominal cases use
+  bounded water-filling `Σ clamp(λ*weight_i, floorEff, capEff) = B` and
+  deterministic largest-remainder integer rounding (remainder desc, lower
+  column index asc) so auto integers are `1..100`, strictly sum to `B`, and
+  stay in `[F_N, C_N]` when feasible.
+- **Mandatory regression locks:** 3-column check table `25:6:100` (all
+  `16%..58%`, strict sum `100%`; deterministic `['33%','16%','51%']`);
+  5-column review matrix `28:2:2:2:4` (col0 `<=52%` within `44%..52%` around
+  expected `44–48%`, cols1–4 `>=12%`, strict sum `100%`; deterministic
+  `['50%','12%','12%','12%','14%']`); mixed explicit `%` + auto; tight
+  `autoBudget` (`55%` + four auto → auto budget `45`, split `12/11/11/11`);
+  forced over-cap (`4 × 1%` + auto → auto `96%`, plus `A>1` split); 1/2/4-column
+  tables; empty/zero-width columns; 4-column `nativeSpec` existing expectation
+  updates `['37%','25%','19%','19%']` → `['33%','25%','21%','21%']`, while
+  equal/mixed/`120px`/all-explicit/overflow assertions and explicit-width
+  forwarding remain unchanged.
+- **Compatibility qualifier:** UX-008 is the single intentional global
+  presentation change: legacy block structure/copy/validation/warnings/links
+  and explicit widths stay byte-identical, while auto native-table percentages
+  (including legacy review matrices) follow the new algorithm.
+
+## 7. Post-edit confirmation
 
 After writing this file, the following were re-run:
 
@@ -136,6 +209,6 @@ After writing this file, the following were re-run:
 - `git status --short` and, after commit, `git diff --name-only origin/main...HEAD`
 
 Actual outputs are reported in the worker handoff and summarized in §3 above;
-the expected final state is: leak guard 0 findings, contract verifier unchanged
-`ok:true` (hash of `04-contract.md` unchanged), scan 0 matches, and exactly six
-added capsule paths in the diff against `origin/main`.
+the expected final state is: leak guard 0 findings, contract verifier
+`ok:true` with the hash of `04-contract.md` unchanged, scan 0 matches, and
+exactly six added capsule paths in the diff against `origin/main`.

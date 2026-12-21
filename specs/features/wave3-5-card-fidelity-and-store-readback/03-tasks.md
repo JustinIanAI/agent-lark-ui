@@ -1,9 +1,11 @@
-# 03 — Implementation Tasks (W35-T1 … W35-T9)
+# 03 — Implementation Tasks (W35-T1 … W35-T10)
 
 > **Status: planned (not executed in Phase 0).** This PR ships documentation
-> only. Tasks below are executed only after Gate 1 approval of
-> `04-contract.md`, in the order given, inside the closed Allowed Write Scope
-> of `04-contract.md` §7. Each task must keep all existing gates green.
+> only. Tasks below are executed only after fresh Gate 1 approval of this
+> revised `04-contract.md` (the prior Gate 1 card is invalidated by the
+> owner-approved Item 6 addition), in the order given, inside the closed
+> Allowed Write Scope of `04-contract.md` §7. Each task must keep all existing
+> gates green.
 
 ## Task summary and traceability
 
@@ -16,8 +18,9 @@
 | W35-T5 mobile button copy attenuation | `REQ-W35-014` | `src/hitl-card.mjs` | new `test/decision-button-attenuation.test.mjs`; extend `test/hitl-card.test.mjs` | W35-T4 |
 | W35-T6 canonical Store resolution | `REQ-W35-015` | `src/config.mjs`, `src/decision-send.mjs`, `src/mcp-server.mjs`, `src/bridge.mjs`, `src/channels/feishu.mjs`, `src/index.mjs` | new `test/store-resolution-readback.test.mjs` (resolution half); extend `test/config.test.mjs`, `test/cli-config-precedence.test.mjs`, `test/bridge-local-hitl.test.mjs`, `test/mcp-server.test.mjs` | — |
 | W35-T7 readback verification + orphan failure semantics | `REQ-W35-016`, `REQ-W35-017` | `src/decision-send.mjs`, `src/channels/feishu.mjs`, `src/mcp-server.mjs` | new `test/store-resolution-readback.test.mjs` (readback half); extend `test/decision-send.test.mjs`, `test/mcp-server.test.mjs`, `test/channels.test.mjs`, `test/local-hitl-loop.test.mjs` | W35-T6 |
-| W35-T8 docs, skill, derived snapshots | `REQ-W35-018` | `docs/protocol.md`, `README.md`, `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`, `skills/agent-lark-ui/SKILL.md`, nine `skills/agent-lark-ui/references/*.json` | `test/skill-drift.test.mjs`; `npm run check:docs-onboarding` | W35-T1–T7 |
-| W35-T9 full regression gates and evidence | `REQ-W35-018` | — (verification only) | all tests, both timezones, `check:leaks`, `check:docs-onboarding`, `npm pack --dry-run` | W35-T1–T8 |
+| W35-T10 UX-008 table column-width damping + floor/cap | `REQ-W35-019`, `REQ-W35-020` | `src/table-card.mjs` | extend `test/table-card.test.mjs` (update existing exact auto percentage; add UX-008 regressions) | — (coordinate with W35-T1 5-column matrix assertions and W35-T8 docs) |
+| W35-T8 docs, skill, derived snapshots | `REQ-W35-018` | `docs/protocol.md`, `README.md`, `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`, `skills/agent-lark-ui/SKILL.md`, nine `skills/agent-lark-ui/references/*.json` | `test/skill-drift.test.mjs`; `npm run check:docs-onboarding` | W35-T1–T7, W35-T10 |
+| W35-T9 full regression gates and evidence | `REQ-W35-018` | — (verification only) | all tests, both timezones, `check:leaks`, `check:docs-onboarding`, `npm pack --dry-run` | W35-T1–T8, W35-T10 |
 
 ## W35-T1 — `review_rounds[]` schema, aggregation, native matrix
 
@@ -55,7 +58,11 @@ default-profile `tag === 'table'` and
 deterministic `kv_cards` + `REVIEW_MATRIX_CELL_WIDTH_EXCEEDED` warning,
 admitting custom profile `native_table`, `page_size === rowCount`, prose
 numbers equal row sums, markdown link format without backticks, unsafe URL
-defense, and byte-identical legacy output when `review_rounds` is absent.
+defense, and byte-identical legacy structure/schema/warnings output when
+`review_rounds` is absent (rendered auto native-table widths follow UX-008 /
+`REQ-W35-019`). For the five-column matrix, assert UX-008 auto-width bounds
+and strict sum (`col0 12..52`, numeric columns `>=12`, sum `100`) rather than
+legacy exact percentages.
 `test/blocks.test.mjs`, `test/blocks-new-types.test.mjs`, and
 `test/cli-template.test.mjs` block-list assertions update to 12 safe blocks
 including `review_round_matrix`.
@@ -232,7 +239,14 @@ MCP fields and `ok:false`, audit absence, feed/dry-run no-op.
 `skills/agent-lark-ui/SKILL.md` (preserve required tokens and 35–50
 non-empty line window), and regenerate all nine
 `skills/agent-lark-ui/references/*.json` snapshots from
-`getTemplate(name).getSchema()` and `BLOCKS_SCHEMA`.
+`getTemplate(name).getSchema()` and `BLOCKS_SCHEMA`. Update column-width
+wording in those docs/skill files to UX-008: auto columns only, damped weight
+`min(max(1,maxVisualWidth),48)^0.65`, column-count floor/cap selected by
+total table column count `N` (`1:[100,100]`, `2:[20,80]`, `3:[16,58]`,
+`4:[14,55]`, `5:[12,52]`, `N>5:[1,100]`), mixed explicit/auto effective-bound
+closure (`B = max(A, 100 - min(99, explicitPercentSum))`),
+water-filling/largest-remainder deterministic strict sum, and explicit widths
+verbatim.
 
 **Tests/evidence:** `test/skill-drift.test.mjs` green;
 `npm run check:docs-onboarding` green.
@@ -247,13 +261,67 @@ test`, `npm run check:docs-onboarding`, `npm run check:leaks`, `npm pack
 verifier, and `git diff --name-only origin/main...HEAD` against the allowed
 write scope. Record actual outputs in the implementation PR description.
 
+## W35-T10 — UX-008 table dynamic column-width damping + floor/cap
+
+**Requirements:** `REQ-W35-019`, `REQ-W35-020`.
+
+**Steps:**
+1. In `src/table-card.mjs`, change only `resolveColumnWidths` and its JSDoc
+   (`UX-007` → `UX-008`) per `02-design.md` §7: keep explicit `width` strings
+   verbatim and valid explicit `%` reservation; compute total column count
+   `N`, auto count `A`, `E`, `R = min(99, E)`, `B = max(A, 100 - R)`; weight
+   auto columns by `Math.pow(Math.min(Math.max(1, maxVisualWidthForColumn(...)), 48), 0.65)`
+   (empty/zero/negative visual width → effective `1`, weight `1`); select
+   nominal floor/cap from total `N` (`1:[100,100]`, `2:[20,80]`,
+   `3:[16,58]`, `4:[14,55]`, `5:[12,52]`, `N>5:[1,100]`); set
+   `floorEff = min(F_N, B/A)`, `capEff = max(C_N, B/A)`; handle tight
+   `B < F_N*A` and forced over-cap `B > C_N*A` by equal fractional split
+   `B/A`; otherwise solve bounded water-filling
+   `share_i = clamp(λ*weight_i, floorEff, capEff)` with `Σ share_i = B`
+   (deterministic 100-iteration bisection over `λ ∈ [0,100]` plus residual to
+   lowest-index interior share, or exact equivalent); convert with largest
+   remainder (remainder desc, column index asc) so integer auto percentages
+   sum strictly to `B`, are `1..100`, and respect nominal `[F_N, C_N]` when
+   feasible.
+2. Do not alter table validation, layout selection, renderers, exports,
+   profile limits, or any other module; keep explicit-width forwarding
+   byte-for-byte.
+3. Update `test/table-card.test.mjs` existing auto expectation for the
+   four-column `nativeSpec` fixture from `['37%','25%','19%','19%']` to
+   `['33%','25%','21%','21%']`; keep equal 3-column `['34%','33%','33%']`,
+   mixed explicit/auto, `120px + auto = ['120px','100%']`, all-explicit, and
+   overflow `['60%','60%','1%']` assertions valid; explicit forwarding tests
+   unchanged.
+4. Add mandatory regressions in `test/table-card.test.mjs`: 3-column check
+   table `25:6:100` (all columns `16%..58%`, strict sum `100%`; deterministic
+   `['33%','16%','51%']`); 5-column review matrix `28:2:2:2:4` (column 0
+   `<=52%`, regression band `44%..52%` around expected `44–48%`, columns
+   1–4 each `>=12%`, strict sum `100%`; deterministic
+   `['50%','12%','12%','12%','14%']`); mixed explicit `%` + auto; tight
+   `autoBudget` (`55%` + 4 auto in `N=5` → auto `45` split
+   `12/11/11/11` by index tie, sum `45`); forced over-cap (`4 × 1%` + 1 auto
+   in `N=5` → auto `96%`; plus `A>1` over-cap split check); 1/2/4-column
+   tables (including `100%`, `[80,20]`, 4-column `14..55` sum `100`);
+   empty/zero-width column (`weight=1`, `>=1%`, no `0%`/negative/`NaN`);
+   `N>5` `[1,100]` fallback; repeated-call determinism.
+5. Record coordinate note with T1 matrix tests and T8 docs; no other test
+   file asserts exact auto percentages.
+
+**Tests/evidence:** `test/table-card.test.mjs` updated and green in both
+timezones; output invariants above verified; docs wording updated in W35-T8;
+no other source/test files changed for UX-008.
+
 ## Definition of done (implementation slice)
 
-- All W35-T1–T8 tasks implemented within the closed Allowed Write Scope;
+- All W35-T1–T10 tasks implemented within the closed Allowed Write Scope
+  (including `src/table-card.mjs` and `test/table-card.test.mjs` for UX-008);
   no forbidden files changed; no new dependencies, tools, or protocol version.
-- All ACs `AC-01`–`AC-18` in `04-contract.md` verified by named tests or
+- All ACs `AC-01`–`AC-20` in `04-contract.md` verified by named tests or
   commands with evidence.
-- Backward-compatibility assertions from `02-design.md` §7 pass: omitted
-  optional fields produce baseline-identical cards/warnings/headers.
+- Backward-compatibility assertions from `02-design.md` §8 pass: omitted
+  optional fields produce baseline-identical card structure/copy/warnings/
+  headers and explicit widths stay verbatim; auto native-table width
+  percentages intentionally follow UX-008 (`REQ-W35-019`) rather than legacy
+  linear values.
 - Gates from W35-T9 pass in both timezones, contract verifier `ok:true`, and
   the six Phase 0 capsule files remain intact.

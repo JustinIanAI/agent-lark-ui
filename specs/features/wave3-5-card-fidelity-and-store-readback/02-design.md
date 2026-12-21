@@ -2,7 +2,10 @@
 
 This document is the implementation blueprint for the later Wave 3.5
 implementation slice (not this Phase 0 PR). It is grounded in `origin/main`
-`ec6efb7` (`v0.9.2`). All new inputs are optional and additive.
+`ec6efb7` (`v0.9.2`). Items 1–5 add optional inputs/behavior; Item 6 (`UX-008`)
+is the owner-approved sixth requirement and intentionally changes auto
+native-table width allocation globally. The prior Gate 1 card is invalidated;
+fresh Gate 1 approval of this revised capsule is required.
 
 ## 1. Artifact map and ordering
 
@@ -54,13 +57,19 @@ Order and dependency:
    `skills/agent-lark-ui/references/resource-coordination.json`,
    `skills/agent-lark-ui/references/risk-authorization.json`,
    `skills/agent-lark-ui/references/release-approval.json`.
-9. **T9 — tests and full gates** (enumerated in `04-contract.md` §7).
+9. **T10 — UX-008 table column-width damping + floor/cap**:
+   `src/table-card.mjs` (`resolveColumnWidths` and JSDoc only),
+   `test/table-card.test.mjs` (update exact auto percentage expectation and
+   add UX-008 regressions).
+10. **T9 — tests and full gates** (enumerated in `04-contract.md` §7).
 
-Dependency rule: T1, T2, T4, T5, T6 are independent feature groups and may be
-implemented in parallel branches only if each sub-PR keeps gates green; the
-default single implementation PR lands them in T1 → T2 → T3 → T4 → T5 → T6 →
-T7 → T8 → T9 order. T7 depends on T6 (canonical resolver). T8 depends on
-T1–T7. No implementation begins before Gate 1 approval.
+Dependency rule: T1, T2, T4, T5, T6, and T10 are independent feature groups
+and may be implemented in parallel branches only if each sub-PR keeps gates
+green; the default single implementation PR lands them in T1 → T2 → T3 → T4 →
+T5 → T6 → T7 → T10 → T8 → T9 order. T7 depends on T6 (canonical resolver).
+T10 is independent of T1–T7 except the 5-column review-matrix width
+assertions and shared docs; T8 depends on T1–T7 plus T10; T9 runs last. No
+implementation begins before fresh Gate 1 approval.
 
 ---
 
@@ -226,8 +235,10 @@ Renderer output elements in order:
      only + `UNSAFE_REVIEW_LINK_REJECTED` warning).
    - No backticks wrap the markdown link or label.
 
-`renderReviewBugMatrix` (`src/blocks.mjs:848`) is NOT modified; legacy output
-stays byte-identical.
+`renderReviewBugMatrix` (`src/blocks.mjs:848`) is NOT modified; legacy block
+structure, copy, validation, warnings, links, and explicit widths stay
+identical. Its auto native-table width percentages follow UX-008 (§7,
+`REQ-W35-019`), as do all auto native tables.
 
 ### 2.4 Template/compile integration
 
@@ -294,7 +305,9 @@ Update `src/ui-composer.mjs:320`:
   `### 证据`; compact retains the existing rule table (summary → metric_row →
   actions).
 - Legacy `diff_summary` / `evidence_markdown` are passed through exactly as
-  before; a caller supplying only them gets byte-identical card output.
+  before; a caller supplying only them gets identical card structure, copy,
+  warnings, and explicit widths (auto native-table percentages follow UX-008
+  §7 if any table is rendered).
 
 ### 3.3 `LOW_SIGNAL_SUMMARY` detector (`detectLowSignalSummary`)
 
@@ -782,11 +795,238 @@ store/factory) to cover:
 
 ---
 
-## 7. Compatibility and test anchor matrix
+## 7. UX-008 table dynamic column-width damping and floor/cap (`REQ-W35-019..020`)
+
+### 7.1 Grounded baseline and change boundary
+
+Baseline `resolveColumnWidths` (`src/table-card.mjs:850-914`) preserves every
+explicit `width` string, sums valid explicit `%` widths into a reserve capped
+at `99`, sets `budget = Math.max(autoCount, 100 - reservedPercent)`, and splits
+`budget` with raw linear weights `Math.max(1, maxVisualWidthForColumn(...))`.
+There is no damping, floor, cap, or mixed explicit/auto feasibility closure.
+Observed baseline outputs (max visual widths constructed with ASCII cells):
+`3-column 25:6:100 → ['19%','5%','76%']`; `5-column 28:2:2:2:4 →
+['74%','5%','5%','5%','11%']`; four-column `nativeSpec` fixture
+`['37%','25%','19%','19%']`.
+
+UX-008 changes **only** `resolveColumnWidths` (and its JSDoc) in
+`src/table-card.mjs`. `normalizeTableSpec` validation, layout modes
+(`resolveTableLayoutMode`/`resolveNormalizedMode`), `renderTableElements`,
+profile limits (`src/im-capability.mjs`), exports, schema, and all non-table
+behavior stay unchanged. `test/table-card.test.mjs` is the only existing test
+file that asserts exact auto table percentages; `renderTableElements`
+explicit-width forwarding tests (`:683-734`) remain unchanged.
+
+### 7.2 Normative algorithm
+
+Let `columns = spec.columns`, `rows = spec.rows`, `N = columns.length`,
+`autoIndexes = columns[i].width === undefined` in ascending column index,
+`A = autoIndexes.length`.
+
+**Explicit widths.** If `A === 0`, return `columns.map(c => c.width)`
+unchanged. Every explicit `width` string is returned verbatim regardless of
+value (including `120px`, `50%`, `0%`, invalid values accepted by
+normalization, and overflow sums). For budgeting, count only explicit widths
+matching `PERCENT_WIDTH_RE = /^(\d{1,3})%$/` whose parsed integer is `1..100`;
+let their sum be `E`. Non-percentage explicit strings contribute `0` to `E`
+and never consume auto budget.
+
+**Budget.**
+
+```text
+R = Math.min(99, E)
+B = Math.max(A, 100 - R)          // integer auto budget
+```
+
+`A >= 1`; `B >= A >= 1`; explicit overflow (`E >= 99`) preserves baseline
+behavior (`B = A`, each auto column gets at least `1%`; e.g.
+`60% + 60% + auto → ['60%','60%','1%']`).
+
+**Nominal column-count bounds.** Select bounds by **total table column count
+`N`** (never `A`; explicit columns count toward `N`):
+
+| Total columns `N` | Nominal floor `F_N` | Nominal cap `C_N` |
+| --- | --- | --- |
+| 1 | 100 | 100 |
+| 2 | 20 | 80 |
+| 3 | 16 | 58 |
+| 4 | 14 | 55 |
+| 5 | 12 | 52 |
+| `N > 5` (custom profile only) | 1 | 100 |
+
+**Damped auto weights.** For each auto column `i` (existing
+`maxVisualWidthForColumn` measures header display name plus all plain cell
+texts; the resolver defensively clamps non-positive/empty results):
+
+```text
+effectiveVisualWidth_i = Math.max(1, maxVisualWidthForColumn(columns[i], rows))
+clampedVisualWidth_i   = Math.min(effectiveVisualWidth_i, 48)
+weight_i               = Math.pow(clampedVisualWidth_i, 0.65)
+```
+
+A `maxVisualWidth <= 0`, empty column, or all-empty-cell column therefore has
+effective width `1` and weight `1` (`1^0.65 = 1`); never `0`, `NaN`, or
+negative. Explicit columns never receive weights.
+
+**Effective bounds / mixed-budget closure.**
+
+```text
+floorEff = Math.min(F_N, B / A)
+capEff   = Math.max(C_N, B / A)
+```
+
+Three exhaustive cases (because `F_N <= C_N` and `B >= A`):
+
+1. **Nominal feasible** `F_N * A <= B <= C_N * A`:
+   `floorEff = F_N`, `capEff = C_N`.
+2. **Tight budget** `B < F_N * A` (explicit `%` columns consumed enough
+   budget that aggregate floor is infeasible):
+   `floorEff = B / A < F_N`, `capEff = C_N`. Every auto column gets fractional
+   share `B / A` (equal split); integer rounding (§ below) gives
+   `floor(B/A)`/`ceil(B/A)`. Since `B >= A`, `B / A >= 1`: no `0%`, no
+   negative, no deadlock. The result still sums strictly to `B`.
+3. **Forced over-cap** `B > C_N * A` (mixed explicit/auto table with few auto
+   columns and a large `N`-based cap, e.g. `N=5`, four explicit `1%` columns,
+   one auto column → `B=96 > 52`): `capEff = B / A > C_N`. Every auto column
+   gets fractional share `B / A` (equal split); rounding gives
+   `floor(B/A)`/`ceil(B/A)`. Sum is strictly `B`, never `0`/negative/deadlocked.
+
+In cases 2 and 3 all fractional shares are exactly `B / A`; the integer tie
+rule assigns `ceil(B/A)` to the first `B mod A` auto columns in input order
+and `floor(B/A)` to the rest, summing strictly to `B`.
+
+**Bounded proportional water-filling (case 1).** Fractions satisfy
+`share_i = clamp(lambda * weight_i, floorEff, capEff)` where
+
+```text
+clamp(x) = Math.min(capEff, Math.max(floorEff, x))
+```
+
+and `lambda >= 0` is chosen so `sum(share_i) === B`. Because
+`F_N*A <= B <= C_N*A`, a solution exists and the allocation is unique:
+`lambda = 0` gives `sum = F_N*A`; larger `lambda` fills proportionally until
+caps bind; `lambda` high enough fills all caps (`capEff <= 100`). Endpoints
+are handled directly: if `B === floorEff * A`, all shares equal `floorEff`;
+if `B === capEff * A`, all shares equal `capEff`. Otherwise the implementation
+uses deterministic bisection on `lambda ∈ [0, 100]` for 100 fixed iterations
+(`weight_i >= 1`, `capEff <= 100`), clamps each share, and adds any tiny
+floating residual to the lowest-index share strictly inside
+`(floorEff, capEff)` (or leaves exact endpoint allocation when no interior
+share exists). An exact piecewise solver is allowed only if it yields the
+same mathematical shares. The result is deterministic across timezones,
+repeated calls, and environments.
+
+**Deterministic integer rounding (largest remainder).** Given fractional
+shares `share_i` with `Σ share_i = B` (mathematically exact; finite-arithmetic
+equivalents preserve the same ordering):
+
+```text
+base_i      = Math.floor(share_i)
+remainder_i = share_i - base_i
+deficit     = B - sum(base_i)          // integer 0 .. A-1
+order       = auto indices sorted by remainder_i DESC,
+              then input column index ASC
+for k in 0 .. deficit-1: base[order[k]] += 1
+```
+
+Final outputs: explicit columns return their exact input `width` string; each
+auto column returns `${base_i}%`. Invariants:
+
+- every auto integer percentage is `1..100` (never `0%`, negative, `NaN`);
+- `sum(final auto integer percentages) === B` strictly;
+- when nominal bounds apply (case 1), every auto integer is within
+  `[F_N, C_N]` (e.g. 3-column `16..58`, 5-column `12..52`);
+- when tight/over-cap forced cases apply, outputs are only `floor(B/A)` and
+  `ceil(B/A)` with exact sum `B`;
+- explicit widths are verbatim; order of returned widths matches columns;
+- no layout/profile/validation/schema/API change.
+
+### 7.3 Worked examples (max visual widths from display name + plain cells)
+
+| Fixture | `N` / `A` / `B` / bounds | Weights or shares | Deterministic output |
+| --- | --- | --- | --- |
+| 3-column check table `25:6:100` | `3 / 3 / 100`, `[16,58]` | weights `8.103, 3.205, 12.382`; shares `33.227, 16, 50.773` (middle at floor) | `['33%','16%','51%']` — all `16..58`, sum `100`; narrow status column is no longer ~`5%` |
+| 5-column review matrix `28:2:2:2:4` | `5 / 5 / 100`, `[12,52]` | weights `8.723, 1.569, 1.569, 1.569, 2.462`; shares `49.911, 12, 12, 12, 14.089` | `['50%','12%','12%','12%','14%']` — col0 `<=52%` (within `44..52`, near expected 44–48 band), cols1–4 `>=12%`, sum `100`; baseline was `74/5/5/5/11` |
+| 4-column `nativeSpec` | `4 / 4 / 100`, `[14,55]` | weights `5.029, 3.864, 3.205, 3.205`; shares `32.864, 25.250, 20.943, 20.943` | `['33%','25%','21%','21%']` (replaces baseline `['37%','25%','19%','19%']`) |
+| Equal 3-column | `3 / 3 / 100`, `[16,58]` | equal weights; shares `33.333` each | `['34%','33%','33%']` (unchanged; tie lower index gets extra) |
+| Mixed explicit `30%`, auto, `20%`, auto | `4 / 2 / 50`, `[14,55]` | auto widths `2` and `4`; shares `19.462, 30.538` | `['30%','19%','20%','31%']`; explicit verbatim, auto sum `50` |
+| Tight mixed: `N=5`, explicit `55%` + 4 auto | `5 / 4 / 45`, `B < 12*4=48` | `floorEff = 45/4 = 11.25`; equal shares | `['55%','12%','11%','11%','11%']`; auto sum `45`, none `0%` |
+| Forced over-cap: `N=5`, four explicit `1%` + 1 auto | `5 / 1 / 96`, `B > 52*1` | `capEff = 96`; share `96` | `['1%','1%','1%','1%','96%']`; auto sum `96` |
+| 1-column auto | `1 / 1 / 100`, `[100,100]` | — | `['100%']` |
+| 2-column extreme `100:1` | `2 / 2 / 100`, `[20,80]` | high weight hits cap, low at floor | `['80%','20%']` |
+| Empty/zero-width auto column | any | effective width `1`, weight `1` | at least `1%` (floor or higher), never `0%`/`NaN` |
+| Explicit `120px` + auto | `2 / 1 / 100` | effective cap `100` due `B/A = 100` | `['120px','100%']` (unchanged) |
+| Explicit overflow `60%`,`60%`, auto | `3 / 1 / 1` | tight effective floor `1/1 = 1` | `['60%','60%','1%']` (unchanged) |
+
+### 7.4 Regression tests locked in `test/table-card.test.mjs`
+
+- **Existing exact expectations to update:** four-column `nativeSpec`
+  rendered auto widths change from `['37%','25%','19%','19%']` to
+  `['33%','25%','21%','21%']`; explicit `50%` + three auto keeps explicit
+  verbatim and auto sum `50`; equal 3-column remains `['34%','33%','33%']`;
+  mixed `30%/20%` test stays valid with auto sum `50` and `d > b`; `120px +
+  auto` stays `['120px','100%']`; all-explicit stays `['60%','60%']`; overflow
+  stays `['60%','60%','1%']`. Explicit-width forwarding tests
+  (`native_table` explicit `37/25/19/19`, `20/40/40`, etc.) are untouched.
+- **Required new regressions:**
+  1. 3-column check table max widths `25:6:100`: every auto column `>=16%`
+     and `<=58%`, strict integer sum `100%`; deterministic reference
+     `['33%','16%','51%']`.
+  2. 5-column review matrix max widths `28:2:2:2:4`: column 0 `<=52%`
+     (regression band `44%..52%`, expected around `44–48%`), every numeric
+     column 1–4 `>=12%`, strict sum `100%`; deterministic reference
+     `['50%','12%','12%','12%','14%']`.
+  3. Mixed explicit `%` + auto: explicit strings verbatim; auto percentages
+     sum to `B = Math.max(A, 100 - min(99, E))`; same output repeated.
+  4. Tight `autoBudget`: `N=5`, explicit `55%` + four auto → auto budget `45`
+     (`< 12*4`), each auto `>=1%`, sum strictly `45`, deterministic
+     `['55%','12%','11%','11%','11%']`.
+  5. Forced over-cap mixed budget: `N=5`, four explicit `1%` + one auto →
+     `['1%','1%','1%','1%','96%']`, auto sum `96`; and an over-cap case with
+     `A>1` checking `floor/ceil(B/A)` index tie and strict sum.
+  6. 1-column (`100%`), 2-column extreme (`[80,20]` floor/cap), 4-column
+     (each `14..55`, sum `100`), and explicit-only tables.
+  7. Empty/zero-width auto column: blank/empty cells and the defensive
+     `maxVisualWidth <= 0` path use effective width `1`/weight `1`, output
+     `1..100`, never `0%`/negative/`NaN`; `N>5` custom-profile fallback
+     bounds `[1,100]` sum correctly.
+  8. Explicit widths (`120px`, `37%`, `25%`, `20%`, `40%`, overflow) remain
+     verbatim and native rendering forwards them unchanged.
+- **No other existing test file** asserts exact auto table percentages; do
+  not add any other test file to Allowed Write Scope for UX-008.
+- **Docs sync (T8):** replace old “weighted proportional/remaining budget”
+  wording in `docs/protocol.md`, `README.md`, `docs/QUICKSTART.md`,
+  `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`, and
+  `skills/agent-lark-ui/SKILL.md` with damped auto weights
+  `min(maxVisualWidth,48)^0.65`, column-count floor/cap (by total `N`),
+  mixed explicit/auto effective-bound closure, and deterministic integer sum;
+  preserve `SKILL.md` 35–50 non-empty line window and required tokens.
+
+### 7.5 Integration and compatibility notes
+
+- `review_round_matrix` (T1) and legacy `review_bug_matrix` render their
+  tables through `renderTableElements`; their five auto columns inherit
+  UX-008 automatically without block-specific width hacks. T1 tests should
+  assert UX-008 bounds/sum for the matrix (`col0 12..52`, numeric cols
+  `>=12`, sum `100`) rather than legacy exact percentages; legacy block
+  structure/copy/validation/warnings/links remain identical.
+- Explicit widths are preserved everywhere; only auto columns shift. This is
+  the single intentional global presentation change and is why legacy
+  “byte-identical” claims in `REQ-W35-004`/`REQ-W35-008` exclude old auto
+  width percentages while retaining structure/copy/warnings/explicit width
+  identity.
+- Layout selection (`native_table` vs `kv_cards` vs `wide_fallback`) is
+  unchanged; width output remains `string[]` with `${pct}%` for auto columns
+  and verbatim strings for explicit columns. No persistence or callback
+  changes; column widths are presentation-only.
+
+---
+
+## 8. Compatibility and test anchor matrix
 
 | Change | Backward-compatible when absent? | Existing anchors to preserve/update |
 | --- | --- | --- |
-| `review_rounds` / `review_round_matrix` | Yes: absent → identical legacy matrix; `review_bug_matrix` unchanged | `test/blocks.test.mjs` (11→12 blocks), `test/blocks-new-types.test.mjs` (11→12), `test/cli-template.test.mjs` (`oneOf.length` 11→12), `test/templates-pr-review.test.mjs`, `test/ui-composer.test.mjs`, `test/skill-drift.test.mjs` via snapshots |
+| `review_rounds` / `review_round_matrix` | Yes: absent → identical legacy block structure/copy/warnings/explicit widths; legacy `review_bug_matrix` matrix structure unchanged (auto width percentages follow UX-008 row below) | `test/blocks.test.mjs` (11→12 blocks), `test/blocks-new-types.test.mjs` (11→12), `test/cli-template.test.mjs` (`oneOf.length` 11→12), `test/templates-pr-review.test.mjs`, `test/ui-composer.test.mjs`, `test/skill-drift.test.mjs` via snapshots |
 | `plan_summary` / `change_highlights` / `LOW_SIGNAL_SUMMARY` | Yes: absent → identical collapsible and zero warnings; minimal input zero warnings | `test/pr-review-summary-signal.test.mjs`, `test/templates-pr-review.test.mjs` (deepEqual warnings), `test/ui-composer.test.mjs`, `test/decision-send.test.mjs`, `test/mcp-server.test.mjs` |
 | `intent` | Yes: absent → existing header colors and option behavior | `test/reply-card2.test.mjs`, `test/reply.test.mjs`, `test/hitl-card.test.mjs`, `test/im-capability.test.mjs`, `test/mcp-server.test.mjs`, `test/mcp-feed-dedup.test.mjs`, `test/cli-config-precedence.test.mjs` property count 10→11 |
 | `recommended` | Yes: absent → existing option styles/defaults; false omitted | `test/hitl-protocol.test.mjs`, `test/hitl-card.test.mjs`, all template schema snapshots (`recommended` property), `test/external-template-compile.test.mjs` |
@@ -794,4 +1034,5 @@ store/factory) to cover:
 | Button attenuation | Yes for labels ≤ 28 and short `button_label`; over-width `button_label` (29–32 chars) now falls back to short label | `test/hitl-card.test.mjs` row_split tests; new attenuation tests |
 | Canonical store resolution | Yes when env/explicit unchanged; derives duplicate default; bridge no silent memory default | `test/config.test.mjs`, `test/decision-send.test.mjs`, `test/cli-config-precedence.test.mjs`, `test/bridge-local-hitl.test.mjs`, `test/mcp-server.test.mjs` |
 | Readback + orphan failure | Yes on happy path; failure envelope gains fields/codes and keeps `ok:false, persisted:false`; CLI JSON on readback failure and MCP fields added | `test/store-resolution-readback.test.mjs`, `test/decision-send.test.mjs`, `test/mcp-server.test.mjs`, `test/channels.test.mjs`, `test/local-hitl-loop.test.mjs`, `test/hitl-receipt-e2e.test.mjs` |
-| Docs/skill/snapshots | Guard green; `SKILL.md` stays 35–50 non-empty lines and required tokens | `test/skill-drift.test.mjs`, `scripts/user-docs-onboarding-guard.mjs`, `scripts/check-leaks.mjs` |
+| UX-008 table auto widths | Intentional global change for auto columns only: explicit widths verbatim; layout tiers, validation, profile limits, warnings, and `string[]` output type unchanged. Legacy auto percentages (including legacy review matrices) update to damped floor/cap values | `test/table-card.test.mjs`: update 4-column `nativeSpec` `['37%','25%','19%','19%']` → `['33%','25%','21%','21%']`, keep equal/mixed/explicit/overflow assertions; new `25:6:100`, `28:2:2:2:4`, mixed explicit+auto, tight/over-cap, 1/2/4-column, empty/zero-width regressions; explicit forwarding tests `:683-734` unchanged; docs wording in T8 |
+| Docs/skill/snapshots | Guard green; `SKILL.md` stays 35–50 non-empty lines and required tokens; UX-008 width wording synced in docs/skill | `test/skill-drift.test.mjs`, `scripts/user-docs-onboarding-guard.mjs`, `scripts/check-leaks.mjs` |

@@ -1,24 +1,28 @@
 # 01 — Architecture Decisions (ADR-W35-*)
 
-All decisions are frozen for Wave 3.5 pending Gate 1 approval. Each ADR states
-the grounded baseline, the decision, and the compatibility guard. Requirement
-IDs refer to `04-contract.md`; designs refer to `02-design.md`.
+All decisions are frozen for Wave 3.5 pending fresh Gate 1 approval (the
+prior Gate 1 card is invalidated by the owner-approved Item 6 addition). Each
+ADR states the grounded baseline, the decision, and the compatibility guard.
+Requirement IDs refer to `04-contract.md`; designs refer to `02-design.md`.
 
 ## ADR-W35-001 — Phase 0 capsule only; one ordered implementation slice later
 
-**Context.** Wave 3.5 has five independent but contract-coupled improvements.
+**Context.** Wave 3.5 has six independent but contract-coupled improvements.
 The repository convention (`specs/archive/wave3-v092-architecture-freeze-and-reliability/`)
 requires a documentation-only Phase 0 PR of exactly six capsule files before
-any implementation, with Gate 1 approval between Phase 0 and code.
+any implementation, with Gate 1 approval between Phase 0 and code. The
+owner-approved addition of Item 6 (`UX-008`, ADR-W35-011) on 2026-12-21
+invalidates the prior Gate 1 card; fresh Gate 1 approval is required.
 
 **Decision.** This PR creates exactly six files under
 `specs/features/wave3-5-card-fidelity-and-store-readback/`: `00-context.md`,
 `01-decisions.md`, `02-design.md`, `03-tasks.md`, `04-contract.md`,
 `05-evidence.md`. Zero source, test, script, docs, example, skill, package,
 or version files change. The future implementation is one PR/slice ordered
-through `W35-T1`–`W35-T9` (`03-tasks.md`) with a closed allowed write scope
-(`04-contract.md` §7). Phase 0 is DOC-only; implementation starts only
-after Gate 1 approval.
+through `W35-T1`–`W35-T10` (`03-tasks.md`) with a closed allowed write scope
+(`04-contract.md` §7), including `src/table-card.mjs` and
+`test/table-card.test.mjs` for UX-008. Phase 0 is DOC-only; implementation
+starts only after fresh Gate 1 approval.
 
 **Consequences.** Reviewers can approve a complete contract before executable
 code exists. The contract hash in `05-evidence.md` anchors Gate 1; any
@@ -37,7 +41,10 @@ cumulative discovered / per-round resolved / terminal remaining counts, and a
 **Decision.**
 
 - Add optional top-level `review_rounds` to `pr-review` (`TOP_LEVEL_FIELDS` +
-  JSON schema). Absent → legacy path byte-identical, no new warnings/errors.
+  JSON schema). Absent → legacy block/schema/validation/warning output
+  byte-identical, no new warnings/errors; rendered native-table auto column
+  percentages follow UX-008 (ADR-W35-011), while explicit widths stay
+  verbatim.
 - Record schema (strict; unknown fields rejected; dense array; 1–4 records):
   - `round`: integer in `1..999`, unique across the array. Aggregation sorts
     ascending by `round`, so output is deterministic regardless of input order;
@@ -133,10 +140,13 @@ table to `kv_cards` when any cell exceeds `tableCellExceedsProfile`
   layout slot as `review_bug_matrix` (after `metric_row`, before the evidence
   collapsible). Compact/executive layout rules are unchanged.
 
-**Consequences.** Legacy `review_bug_matrix` behavior remains byte-identical.
-Round UI is deterministic and mobile-native. Tests can assert the table tag,
-row count, `page_size === rowCount`, prose/table numeric equality, and absence
-of backticks around links.
+**Consequences.** Legacy `review_bug_matrix` structure, validation, links,
+warnings, and explicit widths remain byte-identical; its auto column
+percentages (like every native table) follow UX-008 (ADR-W35-011). Round UI
+is deterministic and mobile-native, and its five-column auto widths obey the
+same UX-008 floor/cap/sum invariants. Tests can assert the table tag, row
+count, `page_size === rowCount`, prose/table numeric equality, and absence of
+backticks around links.
 
 ## ADR-W35-004 — Structured plan/highlight details in the evidence collapsible
 
@@ -179,8 +189,9 @@ change highlights.
   four fields are absent.
 
 **Consequences.** Callers gain structured plan/module evidence without a new
-card layout or a new block type. Legacy rendering and chunking stay
-byte-identical when new fields are omitted.
+card layout or a new block type. Legacy block composition, wording, and
+chunking stay identical when new fields are omitted; if legacy output renders
+an auto-width table, its percentages follow UX-008 (ADR-W35-011).
 
 ## ADR-W35-005 — `LOW_SIGNAL_SUMMARY` deterministic detector and propagation
 
@@ -536,3 +547,121 @@ Ready (not draft) and is never merged by the worker.
 **Consequences.** Gate 1 reviewers see reproducible evidence tied to the exact
 contract hash; any later implementation PR must carry its own gates against
 this frozen contract.
+
+## ADR-W35-011 — UX-008 table auto column-width damping, floor/cap, and mixed-budget closure
+
+**Context.** Item 6 (`UX-008`) is an owner-approved scope addition to Wave 3.5
+on 2026-12-21; it invalidates the prior Gate 1 card and requires fresh Gate 1
+approval. In the `v0.9.2` baseline, `resolveColumnWidths`
+(`src/table-card.mjs:850-914`) preserves explicit `width` strings, reserves
+valid explicit `%` widths capped at `99`, and splits the remaining budget
+among auto columns using raw linear weights
+`Math.max(1, maxVisualWidthForColumn(column, rows))` with no damping, no
+column-count-aware bounds, and no mixed-budget under/over-cap closure. That
+renders a 3-column check table with max visual widths `25:6:100` as roughly
+`19%:5%:76%` (narrow status column unreadably small) and a 5-column review
+matrix with `28:2:2:2:4` as roughly `74%:5%:5%:5%:11%` (category column
+over-wide). Existing exact auto-width assertions live in
+`test/table-card.test.mjs` (`:529-627`); no other existing test asserts exact
+auto table percentages. The baseline `resolveTableLayoutMode`/profile limits
+and cell measurement stay valid and are not changed by UX-008.
+
+**Decision.**
+
+- **Surface.** Only `resolveColumnWidths` (and its JSDoc) in
+  `src/table-card.mjs` changes for UX-008; layout tiers/selection, table
+  validation, renderers, exports, `FEISHU_CARD_V2_PROFILE` limits, and all
+  other modules are untouched. Explicit `width` strings are always returned
+  verbatim, preserving baseline non-percentage widths (e.g. `120px`) and
+  explicit `%` values (including overflow).
+- **Column-count bounds use total table column count `N = spec.columns.length`
+  consistently** (never auto count `A`). Nominal `[floor F_N, cap C_N]`:
+  `N=1 → [100,100]`(full auto budget), `N=2 → [20,80]`, `N=3 → [16,58]`,
+  `N=4 → [14,55]`, `N=5 → [12,52]`, and for custom profiles `N>5 → [1,100]`.
+  `N` is frozen across `01-decisions.md`, `02-design.md`, and
+  `04-contract.md`; explicit columns do not participate in auto weighting or
+  rounding, but do count toward `N` for bound lookup.
+- **Budget.** Let `A` be the count of columns with `width === undefined`, `E`
+  the sum of explicit widths matching `/^(\d{1,3})%$/` whose integer value is
+  `1..100`, `R = Math.min(99, E)`, and `B = Math.max(A, 100 - R)`. Non-`%`
+  explicit strings (and any non-reserving percent string) do not reduce `B`.
+  Because `B ≥ A ≥ 1` and `B ≤ max(A, 100)`, every auto column can receive at
+  least `1%` and the final integer auto percentages sum strictly to `B`.
+  Explicit widths remain verbatim even when their sum exceeds `100%`; in that
+  legacy overflow case `B = A` and auto columns receive `1%` each (preserving
+  the baseline `60% + 60% + auto → 1%` behavior).
+- **Weight.** For each auto column:
+  `effectiveVisualWidth = Math.max(1, maxVisualWidthForColumn(column, rows))`;
+  `clampedVisualWidth = Math.min(effectiveVisualWidth, 48)`;
+  `weight = Math.pow(clampedVisualWidth, 0.65)`. A `maxVisualWidth <= 0`,
+  empty column, or missing/empty cell text therefore clamps to effective
+  width `1` and weight `1` (`1^0.65 = 1`), never `0`, `NaN`, or negative.
+  Explicit columns are never weighted or damped.
+- **Effective bounds and mixed explicit/auto closure.**
+  `floorEff = Math.min(F_N, B / A)` and
+  `capEff = Math.max(C_N, B / A)`.
+  - Nominal feasible range (`F_N*A ≤ B ≤ C_N*A`): `floorEff = F_N`,
+    `capEff = C_N`; auto shares solve bounded proportional water-filling.
+  - Tight auto budget (`B < F_N*A`, e.g. explicit columns consume budget so
+    the aggregate floor cannot be met): `floorEff = B/A < F_N`, and every
+    auto column gets fractional share `B/A` (equal split; no deadlock since
+    `B ≥ A` so `B/A ≥ 1`). Integer rounding yields `floor(B/A)` or
+    `ceil(B/A)`.
+  - Forced over cap (`B > C_N*A`, possible in mixed explicit/auto tables
+    where few auto columns remain under a large `N`-based cap):
+    `capEff = B/A > C_N`, and every auto column gets fractional share `B/A`
+    (equal split; integer rounding gives `floor`/`ceil`). This is the unique
+    allocation summing to `B` under the raised effective cap.
+  - In both forced branches, the first `B mod A` auto columns in input order
+    receive `ceil(B/A)` and the rest receive `floor(B/A)` via the deterministic
+    remainder tie rule. No `0%`, negative, or deadlock is possible.
+- **Bounded water-filling and integer rounding.** In the nominal feasible
+  range (endpoints `B = F_N*A` or `B = C_N*A` fix all auto shares at that
+  bound), compute the unique fractional allocation
+  `share_i = clamp(λ * weight_i, floorEff, capEff)` with `λ ≥ 0` such that
+  `Σ share_i = B`; clamp is `min(capEff, max(floorEff, value))`.
+  Implementation uses deterministic bisection over `λ ∈ [0, 100]` for 100
+  iterations (sufficient because `weight ≥ 1` and `capEff ≤ 100`), then
+  applies any tiny residual to the lowest-index strictly interior share; an
+  exact piecewise-equivalent solver is allowed only if it produces identical
+  shares. Integer conversion is largest remainder: `base_i = floor(share_i)`,
+  `remainder_i = share_i - base_i`, `deficit = B - Σ base_i`; sort auto
+  columns by `remainder_i` descending, then input column index ascending;
+  increment the first `deficit` entries by `1`. Each resulting integer is
+  `1..100`; the auto percentages sum strictly to `B`; when nominal bounds
+  apply, every integer lies within `[F_N, C_N]`; no auto column is ever
+  negative or `0%`.
+- **Locked regression tests.** `test/table-card.test.mjs` is the only
+  existing test file added to Allowed Write Scope alongside
+  `src/table-card.mjs`. It must update the baseline four-column `nativeSpec`
+  exact auto percentages from `['37%','25%','19%','19%']` to the UX-008
+  deterministic `['33%','25%','21%','21%']`, while leaving explicit-width
+  forwarding tests unchanged. New tests lock: 3-column check table
+  `25:6:100` (every column `16%..58%`, strict sum `100%`; exact fixture
+  `['33%','16%','51%']`), 5-column review matrix `28:2:2:2:4` (column 0
+  `<= 52%`, within regression range `44%..52%` around the expected
+  `44%–48%` band, columns 1–4 each `>= 12%`, strict sum `100%`; exact fixture
+  `['50%','12%','12%','12%','14%']`), mixed explicit `%` + auto, tight
+  `autoBudget` (`55%` explicit + 4 auto in a 5-column table → auto budget
+  `45` split `12/11/11/11` by index tie, sum `45`), forced over-cap mixed
+  explicit (`4 × 1%` explicit + 1 auto in a 5-column table → auto `96%`),
+  1/2/4-column tables, empty/zero-width columns, explicit-only/overflow
+  preservation, and repeated-call determinism. No other test file asserts
+  exact auto table percentages.
+- **Documentation and compatibility.** T8 updates column-width wording in
+  `docs/protocol.md`, `README.md`, `docs/QUICKSTART.md`,
+  `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`, and
+  `skills/agent-lark-ui/SKILL.md` to describe damped weights,
+  column-count floor/cap, and deterministic rounding. The intentional global
+  visual change applies to auto columns of every native table (including
+  legacy review blocks); therefore legacy byte-identical guarantees in
+  `REQ-W35-004`/`REQ-W35-008` cover block structure, copy, validation,
+  warnings, and explicit widths, not old auto percentage numbers.
+
+**Consequences.** Native tables become deterministic and legible across
+column counts: narrow status/label columns receive a readable floor, wide
+text columns are damped and capped, mixed explicit/auto budgets always close
+with strict integer sum and no `0%`/negative/deadlock, and explicit widths
+remain byte-for-byte verbatim. Only `src/table-card.mjs` and
+`test/table-card.test.mjs` are added to the implementation write scope, and
+the previous Gate 1 approval card is invalidated until re-reviewed.

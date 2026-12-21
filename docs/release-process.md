@@ -48,40 +48,50 @@ blocked host-guard accesses, `quiescent_prerequisite_met: true`, equal
 before/after snapshots, and no leftover sandbox directories. A dirty starting
 worktree fails `C10_WORKTREE_DIRTY`; an `environment`-class broad-root change
 fails closed as `C10_ENVIRONMENT_MUTATED` / `ENV_INVALIDATED` and requires a
-rerun on a quiescent host. Release evidence runs on an ephemeral CI runner or
-OS user with no concurrent jobs sharing `HOME`, or in a quiet local window.
+rerun on a quiescent host. Release evidence must run with a dedicated
+ephemeral `HOME` (a fresh temporary directory) and a clean `PATH` containing
+no protected-root entries, or on an ephemeral CI runner or OS user with no
+concurrent jobs sharing that `HOME`. A quiet local window alone is
+insufficient: protected roots under the real home (such as `~/.claude`,
+`~/.codex`, and `~/.cursor`) can exceed the snapshot depth limit and fail
+`C10_SNAPSHOT_INCOMPLETE`, and a `PATH` entry inside a protected root fails
+`C10_ENV_LEAK`.
 
 ## Exact-HEAD release sequence
 
-1. **H1 source commit.** The PR describing `v1.0.0` lands on `main` with all
-   Slice C code, guards, tests, docs, and the initial release notes. Tag and
-   publish are not created by the PR author or worker.
-2. **Owner C9 on H1 tarball.** From a clean checkout of `H1`, pack the
-   immutable tarball and install it into a fresh `/tmp` directory (never a
-   repo checkout). Execute the four owner checkpoints against that installed
-   tarball and record the sanitized sign-off block in
-   `docs/releases/v1.0.0.md`.
+1. **H1 source commit.** The release-preparation PR branch contains all
+   Slice C code, guards, tests, docs, and the initial release notes; its final
+   PR-branch commit is `H1`. `H1` is not merged to `main` at this step. Tag,
+   merge, and publish are not created by the PR author or worker.
+2. **Owner C9 on H1 tarball.** The owner runs C9 from a clean checkout of
+   `H1`: pack the immutable tarball and install it into a fresh `/tmp`
+   directory (never a repo checkout). Execute the four owner checkpoints
+   against that installed tarball and record the sanitized sign-off block in
+   `docs/releases/v1.0.0.md`, including the approved tarball SHA-256 and
+   `H1` source commit.
 3. **H2 docs-only commit.** Commit only `docs/releases/v1.0.0.md` (with the
-   completed C9 block) on top of `H1`. Because `package.json#files` contains
-   `"!docs/releases/v1.0.0.md"`, `H2` packs byte-identically to `H1`; there is
-   no self-hash loop.
+   completed C9 block) on the PR branch on top of `H1`; this commit is `H2`.
+   Because `package.json#files` contains `"!docs/releases/v1.0.0.md"`, `H2`
+   packs byte-identically to `H1`; there is no self-hash loop.
 4. **Re-verify on H2.** Run `node scripts/release-gate/run-gate.mjs --stage
    c9 --check-evidence --final` with the expected tarball SHA-256 and H1
    commit. `H1..HEAD` must touch only `docs/releases/v1.0.0.md`, and a fresh
    pack from `H2` must reproduce the approved tarball SHA-256.
 5. **Human Gate 2 approval.** Record the approval fields in the Human Gate 2
    approval record below: exact `H2` HEAD, `H2` tree SHA, C9 source commit
-   `H1`, and approved immutable tarball SHA-256.
-6. **Execution by `bot:发版运维官`.** After Gate 2 approval: verify PR
-   base/HEAD/checks and clean tree; verify a fresh pack from approved HEAD
-   produces the approved SHA-256; merge so `origin/main` tree equals the `H2`
-   tree; push annotated tag `v1.0.0` on the merge commit; create the GitHub
-   Release whose body is sourced from `docs/releases/v1.0.0.md`; upgrade the
-   live service using the owner-approved procedure and existing owner env;
-   run the publish pre-flight below; run `npm publish --access public` (with
-   `--otp` if prompted) of exactly that tarball; run post-publish install
-   smoke; record `H1`, `H2`, approved tarball SHA-256, merge commit SHA, tag
-   object SHA, release URL, package version, and smoke result without secrets.
+   `H1`, and approved immutable tarball SHA-256. The PR branch is approved at
+   `H2`.
+6. **Execution by `bot:发版运维官`.** Only after Gate 2 approval: verify PR
+   base/HEAD/checks and clean tree; verify a fresh pack from approved `H2`
+   produces the approved SHA-256; merge the PR into `origin/main` so the
+   resulting `origin/main` tree equals the `H2` tree; push annotated tag
+   `v1.0.0` on the merge commit; create the GitHub Release whose body is
+   sourced from `docs/releases/v1.0.0.md`; upgrade the live service using the
+   owner-approved procedure and existing owner env; run the publish pre-flight
+   below; run `npm publish --access public` (with `--otp` if prompted) of
+   exactly that tarball; run post-publish install smoke; record `H1`, `H2`,
+   approved tarball SHA-256, merge commit SHA, tag object SHA, release URL,
+   package version, and smoke result without secrets.
 
 ## npm publish pre-flight checklist
 
@@ -94,10 +104,15 @@ publishing:
   tarballs, and `docs/releases/v1.0.0.md`.
 - [ ] **Unpacked size.** Confirm packed size is within 786432 bytes and
   unpacked size within 3145728 bytes.
-- [ ] **Fresh pack SHA-256 equality.** Run a fresh `npm pack --dry-run --json`
-  and confirm the current HEAD produces a tarball whose SHA-256 equals the
-  C9-signed and Gate 2-approved tarball SHA-256 (this post-`H1`/pre-publish
-  check proves `H2` packs byte-identically to `H1`).
+- [ ] **Fresh pack SHA-256 equality.** Pack the current HEAD into a fresh
+  temporary directory with `npm pack --json --pack-destination <tmp-dir>`,
+  then run `shasum -a 256 <tmp-dir>/agent-lark-ui-1.0.0.tgz` and confirm the
+  SHA-256 equals the C9-signed and Gate 2-approved tarball SHA-256 (this
+  post-`H1`/pre-publish check proves `H2` packs byte-identically to `H1`).
+  `npm pack --dry-run --json` reports only the manifest and does not create a
+  tarball or print a SHA-256; equivalently run
+  `node scripts/release-gate/run-gate.mjs --stage c9 --check-evidence --final
+  --expect-tarball-sha256 <approved> --expect-source-commit <H1> --json`.
 - [ ] **Name availability.** Check `npm view agent-lark-ui version` to confirm
   registry reachability and that `1.0.0` is not already published.
 - [ ] **Authentication.** Check `npm whoami` succeeds for the owner account.

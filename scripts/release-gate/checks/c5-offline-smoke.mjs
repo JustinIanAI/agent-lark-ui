@@ -53,6 +53,7 @@ export async function runC5({ repoRoot, packageDir, keep = false, protectedRoots
   const outputs = [];
   let ownedC4 = null;
   let effectivePackageDir = packageDir;
+  let blockedAccesses = 0;
   const addCheck = (name, ok, detail = '', code = 'C5_OUTPUT_ASSERTION_FAILED') => {
     checks.push({ name, status: ok ? 'PASS' : 'FAIL', detail });
     if (!ok) failures.push({ code, stage: 'c5', message: detail });
@@ -387,6 +388,7 @@ export async function runC5({ repoRoot, packageDir, keep = false, protectedRoots
   } catch (error) {
     addCheck('smoke', false, redact(String(error?.message ?? error)), 'C5_COMMAND_FAILED');
   } finally {
+    blockedAccesses = readHostAccessLog(sandbox).length;
     if (ownedC4?.sandboxRoot && !keep) {
       try {
         fs.rmSync(ownedC4.sandboxRoot, { recursive: true, force: true });
@@ -398,7 +400,7 @@ export async function runC5({ repoRoot, packageDir, keep = false, protectedRoots
 
   function finalize() {
     return {
-      blockedAccesses: readHostAccessLog(sandbox).length,
+      blockedAccesses,
       id: 'c5',
       title: 'C5 offline tarball smoke',
       status: failures.length === 0 ? 'PASS' : 'FAIL',

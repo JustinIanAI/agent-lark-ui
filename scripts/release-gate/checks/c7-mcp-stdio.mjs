@@ -69,6 +69,7 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
   const failures = [];
   const outputs = [];
   let effectivePackageDir = packageDir;
+  let blockedAccesses = 0;
   let ownedC4 = null;
   const addCheck = (name, ok, detail = '', code = 'C7_TOOL_RESULT_MISMATCH') => {
     checks.push({ name, status: ok ? 'PASS' : 'FAIL', detail });
@@ -507,6 +508,7 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
   } catch (error) {
     addCheck('mcp', false, redact(String(error?.message ?? error)), 'C7_SPAWN_FAILED');
   } finally {
+    blockedAccesses = readHostAccessLog(sandbox).length;
     if (ownedC4?.sandboxRoot && !keep) {
       try {
         fs.rmSync(ownedC4.sandboxRoot, { recursive: true, force: true });
@@ -518,7 +520,7 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
 
   function finalize() {
     return {
-      blockedAccesses: readHostAccessLog(sandbox).length,
+      blockedAccesses,
       id: 'c7',
       title: 'C7 MCP stdio E2E',
       status: failures.length === 0 ? 'PASS' : 'FAIL',

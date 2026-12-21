@@ -34,13 +34,15 @@ export function sanitizeValue(value, options = {}) {
   return value;
 }
 
-export function createStage({ id, title, status = 'PASS', code = null, durationMs = 0, checks = [], failures = [] }) {
+export function createStage({ id, title, status = 'PASS', code = null, durationMs = 0, checks = [], failures = [], blockedAccesses = 0 }) {
+  const blocked = Number(blockedAccesses);
   return {
     id,
     title,
     status,
     code,
     duration_ms: Math.max(0, Math.round(durationMs)),
+    ...(Number.isFinite(blocked) && blocked > 0 ? { blockedAccesses: blocked } : {}),
     checks: checks.map((check) => ({
       name: check.name,
       status: check.status ?? 'PASS',

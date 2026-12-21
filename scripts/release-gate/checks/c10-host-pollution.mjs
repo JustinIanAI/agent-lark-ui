@@ -298,6 +298,15 @@ function buildHarnessScript() {
     "  ['glob_invalid_exclude_path', () => fs.globSync('*.txt', { cwd: allowedDir, exclude: '../protected/*' })],",
     "  ['glob_symlink_prescan', () => fs.globSync('*.txt', { cwd: symlinkDir })],",
     "  ['glob_sync_symlink_alias', () => fs.globSync('*.txt', { cwd: path.join(symlinkDir, 'alias-protected') })],",
+    "  ['glob_extglob_at', () => fs.globSync('@(a|b).txt', { cwd: allowedDir })],",
+    "  ['glob_extglob_plus', () => fs.globSync('+(a).txt', { cwd: allowedDir })],",
+    "  ['glob_extglob_question', () => fs.globSync('?(a).txt', { cwd: allowedDir })],",
+    "  ['glob_extglob_star', () => fs.globSync('*(a).txt', { cwd: allowedDir })],",
+    "  ['glob_extglob_bang', () => fs.globSync('!(a).txt', { cwd: allowedDir })],",
+    "  ['glob_stray_open_paren', () => fs.globSync('(a).txt', { cwd: allowedDir })],",
+    "  ['glob_stray_close_paren', () => fs.globSync('a).txt', { cwd: allowedDir })],",
+    "  ['glob_stray_pipe', () => fs.globSync('a|b.txt', { cwd: allowedDir })],",
+    "  ['glob_extglob_in_brace', () => fs.globSync('{@(a),b}.txt', { cwd: allowedDir })],",
     "];",
     "for (const [name, fn] of globNegative) { await expectBlocked(name, async () => fn()); }",
     "await expectBlocked('glob_callback_symlink_prescan', () => cbCall((done) => fs.glob('*.txt', { cwd: symlinkDir }, (error, matches) => done(error || new Error('not blocked: ' + JSON.stringify(matches))))));",
@@ -387,6 +396,21 @@ export async function runC10({ keep = false } = {}) {
       {
         name: 'env_leak_node_options_arbitrary',
         env: { ...env, NODE_OPTIONS: '--require /tmp/evil-preload.cjs' },
+        code: 'C10_ENV_LEAK',
+      },
+      {
+        name: 'env_leak_node_options_suffix_bypass',
+        env: { ...env, NODE_OPTIONS: '--require /tmp/evil/scripts/release-gate/lib/host-guard.cjs' },
+        code: 'C10_ENV_LEAK',
+      },
+      {
+        name: 'env_leak_node_options_duplicate',
+        env: { ...env, NODE_OPTIONS: `--require ${HOST_GUARD_PATH} --require ${HOST_GUARD_PATH}` },
+        code: 'C10_ENV_LEAK',
+      },
+      {
+        name: 'env_leak_node_options_relative',
+        env: { ...env, NODE_OPTIONS: '--require scripts/release-gate/lib/host-guard.cjs' },
         code: 'C10_ENV_LEAK',
       },
     ];

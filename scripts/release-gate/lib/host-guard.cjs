@@ -402,6 +402,7 @@
         continue;
       }
       if (ch === ']') throw new Error('unmatched bracket');
+      if (ch === '(' || ch === ')' || ch === '|') throw new Error('extglob syntax unsupported');
       if (ch === '{' || ch === '}') throw new Error('unexpanded brace');
       if (ch === '*' || ch === '?') {
         index += 1;

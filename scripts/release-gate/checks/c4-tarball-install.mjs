@@ -34,6 +34,7 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
   let tarballFilename = null;
   let entryCount = 0;
   let repoVersion = null;
+  let blockedAccesses = 0;
   try {
     const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
     repoVersion = rootPkg.version;
@@ -52,12 +53,16 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
     if (packed) {
       const manifestOk = Array.isArray(packed.files) && packed.files.length > 0;
       addCheck('pack_manifest', manifestOk, `entries=${entryCount}`, 'C4_PACK_FAILED');
-      const namingOk = packed.filename === `${packed.name}-${packed.version}.tgz` && packed.version === repoVersion;
+      const expectedFilename = `agent-lark-ui-${repoVersion}.tgz`;
+      const namingOk =
+        packed.name === 'agent-lark-ui' &&
+        packed.version === repoVersion &&
+        packed.filename === expectedFilename;
       addCheck(
         'tarball_naming',
         namingOk,
-        namingOk ? `${packed.name}@${packed.version}` : `unexpected ${packed.name}@${packed.version} (${packed.filename})`,
-        'C4_PACK_FAILED',
+        namingOk ? `${packed.name}@${packed.version} (${packed.filename})` : `unexpected ${packed.name}@${packed.version} (${packed.filename}); expected agent-lark-ui@${repoVersion} (${expectedFilename})`,
+        'C4_TARBALL_NAME_INVALID',
       );
       let installResult;
       try {
@@ -182,10 +187,11 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
       addCheck('install', false, redact(String(error?.message ?? error)), 'C4_INSTALL_FAILED');
     }
   } finally {
+    blockedAccesses = readHostAccessLog(sandbox).length;
     if (!keep && !retain) sandbox.cleanup();
   }
   return {
-    blockedAccesses: readHostAccessLog(sandbox).length,
+    blockedAccesses,
     id: 'c4',
     title: 'C4 clean tarball install E2E',
     status: failures.length === 0 ? 'PASS' : 'FAIL',
@@ -204,6 +210,7 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
 export function c4FailureCodes() {
   return [
     'C4_PACK_FAILED',
+    'C4_TARBALL_NAME_INVALID',
     'C4_INSTALL_FAILED',
     'C4_INSTALLED_VERSION_MISMATCH',
     'C4_DEPENDENCY_MISSING',

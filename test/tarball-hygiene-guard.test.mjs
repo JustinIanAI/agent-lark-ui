@@ -15,6 +15,141 @@ const VERSION = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'),
 let fixtureRoot;
 let basePack;
 
+const PACK_PATHS = [
+  ".env.example",
+  "CHANGELOG.md",
+  "LICENSE",
+  "README.md",
+  "bin/agent-lark-bridge.mjs",
+  "bin/agent-lark-image.mjs",
+  "bin/agent-lark-mcp.mjs",
+  "bin/agent-lark-reply.mjs",
+  "bin/agent-lark-send.mjs",
+  "bin/agent-lark-table.mjs",
+  "bin/agent-lark-ui.mjs",
+  "docs/AGENT-ONBOARDING.md",
+  "docs/INTEGRATIONS.md",
+  "docs/QUICKSTART.md",
+  "docs/card-previews.md",
+  "docs/permissions/feishu-full-bridge.json",
+  "docs/permissions/feishu-minimal-send.json",
+  "docs/protocol.md",
+  "docs/release-process.md",
+  "docs/releases/v0.6.0.md",
+  "docs/releases/v0.6.1.md",
+  "docs/releases/v0.7.0.md",
+  "docs/releases/v0.7.1.md",
+  "docs/releases/v0.8.0.md",
+  "docs/releases/v0.9.0.md",
+  "docs/releases/v0.9.1.md",
+  "examples/action-trigger-request.json",
+  "examples/approval-request.json",
+  "examples/contract-change-request.json",
+  "examples/execution-blocked-request.json",
+  "examples/info-request-request.json",
+  "examples/long-options-row-split.json",
+  "examples/pr-review-request.json",
+  "examples/release-approval-request.json",
+  "examples/reply-card2-markdown.md",
+  "examples/resource-coordination-request.json",
+  "examples/risk-authorization-request.json",
+  "examples/select-dropdown-request.json",
+  "examples/single-choice-request.json",
+  "examples/table-long-comparison.json",
+  "examples/table-native-metrics.json",
+  "examples/table-wide-matrix.json",
+  "examples/tech-decision-request.json",
+  "package.json",
+  "skills/agent-lark-ui/SKILL.md",
+  "skills/agent-lark-ui/references/blocks-schema.json",
+  "skills/agent-lark-ui/references/contract-change.json",
+  "skills/agent-lark-ui/references/execution-blocked.json",
+  "skills/agent-lark-ui/references/info-request.json",
+  "skills/agent-lark-ui/references/pr-review.json",
+  "skills/agent-lark-ui/references/release-approval.json",
+  "skills/agent-lark-ui/references/resource-coordination.json",
+  "skills/agent-lark-ui/references/risk-authorization.json",
+  "skills/agent-lark-ui/references/tech-decision.json",
+  "src/adapters/orca-inbound.mjs",
+  "src/adapters/webhook.mjs",
+  "src/audit-metrics.mjs",
+  "src/blocks.mjs",
+  "src/bridge-cli.mjs",
+  "src/bridge.mjs",
+  "src/card-budget.mjs",
+  "src/channels/feishu.mjs",
+  "src/channels/index.mjs",
+  "src/cli-doctor.mjs",
+  "src/cli-inbox.mjs",
+  "src/cli-init.mjs",
+  "src/cli-meta.mjs",
+  "src/cli-setup.mjs",
+  "src/cli.mjs",
+  "src/config.mjs",
+  "src/context-hint.mjs",
+  "src/decision-send.mjs",
+  "src/dedupe.mjs",
+  "src/error-redact.mjs",
+  "src/feed-dedup.mjs",
+  "src/hitl-callback.mjs",
+  "src/hitl-card.mjs",
+  "src/hitl-protocol.mjs",
+  "src/hitl-store.mjs",
+  "src/im-capability.mjs",
+  "src/image-send.mjs",
+  "src/inbound-inbox.mjs",
+  "src/inbox-consumer.mjs",
+  "src/index.mjs",
+  "src/l4-pipeline.mjs",
+  "src/logger.mjs",
+  "src/markdown-normalize.mjs",
+  "src/mcp-cli.mjs",
+  "src/mcp-server.mjs",
+  "src/mcp-wait.mjs",
+  "src/media.mjs",
+  "src/merge-forward.mjs",
+  "src/messages.mjs",
+  "src/outbox-store.mjs",
+  "src/outbox-worker.mjs",
+  "src/reactions.mjs",
+  "src/reply.mjs",
+  "src/sdk.mjs",
+  "src/table-card.mjs",
+  "src/table-send.mjs",
+  "src/templates/contract-change.mjs",
+  "src/templates/example-safe.mjs",
+  "src/templates/execution-blocked.mjs",
+  "src/templates/external-loader.mjs",
+  "src/templates/external-template.mjs",
+  "src/templates/index.mjs",
+  "src/templates/info-request.mjs",
+  "src/templates/pr-review.mjs",
+  "src/templates/release-approval.mjs",
+  "src/templates/resource-coordination.mjs",
+  "src/templates/risk-authorization.mjs",
+  "src/templates/sanitize.mjs",
+  "src/templates/strict-json.mjs",
+  "src/templates/tech-decision.mjs",
+  "src/ui-composer.mjs"
+];
+PACK_PATHS.push(`docs/releases/v${['0', '9', '2'].join('.')}.md`);
+
+function makeBasePack() {
+  return [
+    {
+      name: 'agent-lark-ui',
+      version: VERSION,
+      filename: `agent-lark-ui-${VERSION}.tgz`,
+      size: 605210,
+      unpackedSize: 2495686,
+      entryCount: PACK_PATHS.length,
+      shasum: 'f900f9e38eea154614e2996fc2df9ec94cfefa60',
+      integrity: 'sha512-QthSdWnWWf/+2I7yo/3hVQNPHwG8GSTGtZukK+rUm5ofiUTEUV+MpftqufdWt8cE793ka2N8aVuANExSRZnAZw==',
+      files: PACK_PATHS.map((entryPath) => ({ path: entryPath, size: 1, mode: 420 })),
+    },
+  ];
+}
+
 function copyRepo(destination) {
   fs.cpSync(REPO_ROOT, destination, {
     recursive: true,
@@ -25,19 +160,6 @@ function copyRepo(destination) {
       return first !== 'node_modules' && first !== '.git';
     },
   });
-}
-
-function packFixture() {
-  const result = spawnSync('npm', ['pack', '--dry-run', '--json'], {
-    cwd: fixtureRoot,
-    encoding: 'utf8',
-    timeout: 120000,
-    env: { ...process.env, npm_config_update_notifier: 'false' },
-  });
-  assert.equal(result.status, 0, result.stderr || result.stdout);
-  const parsed = JSON.parse(result.stdout);
-  assert.equal(parsed.length, 1);
-  return parsed;
 }
 
 function clonePack() {
@@ -77,7 +199,7 @@ function codesFor(result) {
 before(() => {
   fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-ui-tarball-guard-'));
   copyRepo(fixtureRoot);
-  basePack = packFixture();
+  basePack = makeBasePack();
 });
 
 after(() => {
@@ -244,14 +366,72 @@ test('content rules detect secrets, env placeholders, and packed package drift',
   assert.equal(source.version, VERSION);
 });
 
-test('pack command failure is reported when npm is unavailable', () => {
-  const oldPath = process.env.PATH;
+test('pack command failure is reported through an injected failing runner without invoking npm', () => {
+  let calls = 0;
+  const result = runGuard({
+    root: fixtureRoot,
+    packRunner: () => {
+      calls += 1;
+      return { error: 'simulated pack failure' };
+    },
+  });
+  assert.equal(calls, 1);
+  assert.ok(codesFor(result).includes('PACK_COMMAND_FAILED'));
+});
+
+test('nested .env files are forbidden at any depth except root .env.example', () => {
+  for (const forbidden of ['src/.env', 'src/.env.local', 'examples/nested/.env.example', 'docs/.env.production']) {
+    const pack = clonePack();
+    pack[0].files.push({ path: forbidden, size: 1, mode: 420 });
+    pack[0].entryCount = pack[0].files.length;
+    const result = runGuard({ root: fixtureRoot, packJson: pack });
+    assert.ok(
+      codesFor(result).includes('PACK_FORBIDDEN_ENTRY'),
+      `${forbidden} not rejected: ${JSON.stringify(codesFor(result))}`,
+    );
+  }
+  const rootExample = clonePack();
+  assert.ok(rootExample[0].files.some((entry) => entry.path === '.env.example'));
+  assert.equal(runGuard({ root: fixtureRoot, packJson: rootExample }).ok, true);
+});
+
+test('metadata strictness rejects repository URL drift, non-0755 bins, and invalid pack sizes', () => {
+  withPackage((pkg) => {
+    pkg.repository = { type: 'git', url: 'https://github.com/other-owner/other-repo.git' };
+  }, () => {
+    const result = runGuard({ root: fixtureRoot, packJson: clonePack() });
+    assert.ok(codesFor(result).includes('MF_FIELD_INVALID'));
+  });
+  withPackage((pkg) => {
+    pkg.repository = { type: 'git', url: 'git+https://github.com/JustinIanAI/agent-lark-ui.git' };
+  }, () => {
+    const result = runGuard({ root: fixtureRoot, packJson: clonePack() });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+  const binPath = path.join(fixtureRoot, 'bin', 'agent-lark-send.mjs');
+  const originalMode = fs.statSync(binPath).mode & 0o777;
   try {
-    process.env.PATH = '';
-    const result = runGuard({ root: fixtureRoot });
-    assert.ok(codesFor(result).includes('PACK_COMMAND_FAILED'));
+    fs.chmodSync(binPath, 0o744);
+    const result = runGuard({ root: fixtureRoot, packJson: clonePack() });
+    assert.ok(codesFor(result).includes('MF_BIN_INVALID'));
   } finally {
-    process.env.PATH = oldPath;
+    fs.chmodSync(binPath, originalMode);
+  }
+  for (const mutate of [
+    (pack) => { delete pack[0].size; },
+    (pack) => { pack[0].size = -1; },
+    (pack) => { pack[0].size = Number.NaN; },
+    (pack) => { delete pack[0].unpackedSize; },
+    (pack) => { pack[0].unpackedSize = -5; },
+    (pack) => { pack[0].unpackedSize = Number.POSITIVE_INFINITY; },
+  ]) {
+    const pack = clonePack();
+    mutate(pack);
+    const result = runGuard({ root: fixtureRoot, packJson: pack });
+    assert.ok(
+      codesFor(result).includes('PACK_MANIFEST_INVALID'),
+      `invalid size not rejected: ${JSON.stringify(codesFor(result))}`,
+    );
   }
 });
 

@@ -207,6 +207,25 @@ test('static checks emit every stable VERSION_* finding', () => {
   });
 });
 
+test(`release notes provenance fails closed on wrong base commit, tag, contract baseline, or v${STALE_LITERAL}`, () => {
+  const notesRel = `docs/releases/v${VERSION}.md`;
+  const tokens = [
+    '478f21394078b4e7cf856a59b7ea1777e9f811ef',
+    'ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead',
+    '2453be2e38435d1611daec7ff0c84590404a71ae',
+    `v${STALE_LITERAL}`,
+  ];
+  for (const token of tokens) {
+    withText(notesRel, (text) => text.split(token).join('x'.repeat(token.length)), () => {
+      const result = runGuard({ root: fixtureRoot, runRuntime: false });
+      const findings = result.findings.filter(
+        (finding) => finding.code === 'VERSION_RELEASE_NOTES_MISSING' && finding.path === notesRel,
+      );
+      assert.ok(findings.length >= 1, `missing provenance token not rejected: ${token}`);
+    });
+  }
+});
+
 test('runtime checks cover all 7 bins and MCP initialize with mock spawn', () => {
   const passing = mockSpawn();
   const result = runGuard({ root: fixtureRoot, runRuntime: true, spawn: passing.spawn });

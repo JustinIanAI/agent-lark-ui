@@ -290,13 +290,32 @@ async function runGuardStage({ id, title, commands, repoRoot, protectedRoots: ro
         timeoutMs: item.timeoutMs ?? 180000,
       });
       const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
-      const parsed = item.json ? parseJsonOutput(res.stdout) : null;
-      let ok = res.code === 0;
-      if (parsed && parsed.ok === false) ok = false;
-      if (parsed && ok && item.json) {
-        const findings = item.findingsFrom(parsed);
-        if (Array.isArray(findings) && findings.length > 0) ok = false;
+      let parsed = null;
+      let parsedFindings = null;
+      let jsonValid = !item.json;
+      if (item.json) {
+        parsed = parseJsonOutput(res.stdout);
+        if (
+          parsed !== null &&
+          typeof parsed === 'object' &&
+          !Array.isArray(parsed) &&
+          typeof parsed.ok === 'boolean' &&
+          Array.isArray(parsed.findings)
+        ) {
+          try {
+            const candidateFindings = item.findingsFrom(parsed);
+            if (Array.isArray(candidateFindings)) {
+              parsedFindings = candidateFindings;
+              jsonValid = true;
+            }
+          } catch {
+            jsonValid = false;
+          }
+        }
       }
+      let ok = res.code === 0 && jsonValid;
+      if (jsonValid && parsed && parsed.ok === false) ok = false;
+      if (jsonValid && ok && Array.isArray(parsedFindings) && parsedFindings.length > 0) ok = false;
       if (ok) {
         const lastLine = String(res.stdout ?? '')
           .split(/\r?\n/)
@@ -307,7 +326,7 @@ async function runGuardStage({ id, title, commands, repoRoot, protectedRoots: ro
         checks.push({ name: item.name, status: 'PASS', detail });
         continue;
       }
-      const findings = parsed && item.json ? item.findingsFrom(parsed) : null;
+      const findings = jsonValid && Array.isArray(parsedFindings) ? parsedFindings : null;
       let added = 0;
       if (Array.isArray(findings)) {
         for (const finding of findings) {
@@ -319,6 +338,14 @@ async function runGuardStage({ id, title, commands, repoRoot, protectedRoots: ro
           failures.push({ code, stage: id, message });
           added += 1;
         }
+      }
+      if (added === 0 && item.json && !jsonValid) {
+        const code = item.fallbackCode ?? extractCode(combined, `${id.toUpperCase()}_FAILED`);
+        const message = collapse(
+          `invalid or missing JSON output from ${item.name} (expected object with boolean ok and findings array); exit ${res.code}`,
+        );
+        failures.push({ code, stage: id, message });
+        added += 1;
       }
       if (added === 0) {
         const code = item.fallbackCode ?? extractCode(combined, `${id.toUpperCase()}_FAILED`);
@@ -470,6 +497,7 @@ function makeStageResult(id, title, result, durationMs) {
     durationMs,
     checks: result?.checks ?? [],
     failures: result?.failures ?? [],
+    blockedAccesses: Number(result?.blockedAccesses ?? result?.host_pollution?.blocked_accesses ?? 0) || 0,
   });
 }
 
@@ -880,6 +908,7 @@ async function main(argv) {
       code: failures.length === 0 ? null : code ?? failures[0].code,
       checks,
       failures,
+      blockedAccesses: Number(hostPollution.blocked_accesses ?? 0) || 0,
     };
     const existing = stageMap.get('c10');
     const durationMs = existing?.duration_ms ?? 0;

@@ -82,6 +82,7 @@ export async function runC8({
   const failures = [];
   const outputs = [];
   let effectivePackageDir = packageDir;
+  let blockedAccesses = 0;
   let ownedC4 = null;
   const addCheck = (name, ok, detail = '', code = 'C8_SETUP_FAILED') => {
     checks.push({ name, status: ok ? 'PASS' : 'FAIL', detail });
@@ -343,6 +344,7 @@ export async function runC8({
     if (error?.code === 'GATE_ENV_LEAK') addCheck('env_isolated', false, redact(error.message), 'C8_SETUP_FAILED');
     else addCheck('codex', false, redact(String(error?.message ?? error)), 'C8_SETUP_FAILED');
   } finally {
+    blockedAccesses = readHostAccessLog(sandbox).length;
     if (ownedC4?.sandboxRoot && !keep) {
       try {
         fs.rmSync(ownedC4.sandboxRoot, { recursive: true, force: true });
@@ -354,7 +356,7 @@ export async function runC8({
 
   function finalize() {
     return {
-      blockedAccesses: readHostAccessLog(sandbox).length,
+      blockedAccesses,
       id: 'c8',
       title: 'C8 isolated CODEX_HOME Codex CLI MCP smoke',
       status: failures.length === 0 ? 'PASS' : 'FAIL',

@@ -28,7 +28,6 @@ const PATH_LIKE_KEYS = new Set([
   'TMPDIR',
 ]);
 const PATH_LIKE_SUFFIXES = ['_DIR', '_PATH', '_FILE', '_HOME'];
-const PRELOAD_RE = /\/scripts\/release-gate\/lib\/(host-guard|network-block)\.cjs$/;
 
 function sandboxError(code, message) {
   const error = new Error(message);
@@ -169,16 +168,23 @@ export function assertIsolatedEnv(env, { sandbox, protectedRoots = [], forbidden
   } else if (roots.length > 0) {
     throw sandboxError('GATE_ENV_LEAK', 'GATE_PROTECTED_ROOTS is required when protected roots are supplied');
   }
+  const expectedPreloads = [];
+  if (env.GATE_PROTECTED_ROOTS !== undefined) expectedPreloads.push(path.resolve(HOST_GUARD_PATH));
+  if (env.GATE_NETWORK_LOG !== undefined) expectedPreloads.push(path.resolve(NETWORK_BLOCK_PATH));
   if (env.NODE_OPTIONS !== undefined) {
     const tokens = String(env.NODE_OPTIONS).trim().split(/\s+/).filter(Boolean);
-    if (tokens.length === 0 || tokens.length % 2 !== 0) {
-      throw sandboxError('GATE_ENV_LEAK', 'NODE_OPTIONS must contain only gate preload entries');
+    if (expectedPreloads.length === 0 || tokens.length !== expectedPreloads.length * 2) {
+      throw sandboxError('GATE_ENV_LEAK', 'NODE_OPTIONS must contain exactly the expected gate preload entries');
     }
     for (let index = 0; index < tokens.length; index += 2) {
-      if (tokens[index] !== '--require' || !path.isAbsolute(tokens[index + 1]) || !PRELOAD_RE.test(tokens[index + 1])) {
+      const preload = tokens[index + 1];
+      const expected = expectedPreloads[index / 2];
+      if (tokens[index] !== '--require' || typeof preload !== 'string' || preload !== expected) {
         throw sandboxError('GATE_ENV_LEAK', 'NODE_OPTIONS contains an unsupported preload entry');
       }
     }
+  } else if (expectedPreloads.length > 0) {
+    throw sandboxError('GATE_ENV_LEAK', 'NODE_OPTIONS is missing expected gate preload entries');
   }
 
   for (const [key, rawValue] of Object.entries(env)) {

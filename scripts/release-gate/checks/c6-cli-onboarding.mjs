@@ -53,6 +53,7 @@ export async function runC6({ repoRoot, packageDir, keep = false, protectedRoots
   const failures = [];
   const outputs = [];
   let effectivePackageDir = packageDir;
+  let blockedAccesses = 0;
   let ownedC4 = null;
   const addCheck = (name, ok, detail = '', code = 'C6_SETUP_FAILED') => {
     checks.push({ name, status: ok ? 'PASS' : 'FAIL', detail });
@@ -431,6 +432,7 @@ export async function runC6({ repoRoot, packageDir, keep = false, protectedRoots
     if (error?.code === 'GATE_ENV_LEAK') addCheck('env_isolated', false, redact(error.message), 'C6_PATH_ESCAPED');
     else addCheck('onboarding', false, redact(String(error?.message ?? error)), 'C6_SETUP_FAILED');
   } finally {
+    blockedAccesses = readHostAccessLog(sandbox).length;
     if (ownedC4?.sandboxRoot && !keep) {
       try {
         fs.rmSync(ownedC4.sandboxRoot, { recursive: true, force: true });
@@ -442,7 +444,7 @@ export async function runC6({ repoRoot, packageDir, keep = false, protectedRoots
 
   function finalize() {
     return {
-      blockedAccesses: readHostAccessLog(sandbox).length,
+      blockedAccesses,
       id: 'c6',
       title: 'C6 CLI onboarding E2E',
       status: failures.length === 0 ? 'PASS' : 'FAIL',

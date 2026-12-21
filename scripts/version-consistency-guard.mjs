@@ -130,8 +130,15 @@ function checkReleaseNotes(root, version, findings) {
     if (!/^# .*v1\.0\.0/.test(firstLine)) {
       push(findings, 'VERSION_RELEASE_NOTES_MISSING', rel, 'release notes title must contain v1.0.0');
     }
-    for (const token of ['Release date', 'Base commit', '2453be2', 'v0.9.2']) {
-      if (!text.includes(token)) {
+    const provenanceChecks = [
+      ['Release date', /^Release date:\s*\d{4}-\d{2}-\d{2}\s*$/m],
+      ['Base commit 478f2139', /Base commit:[^\n]*478f21394078b4e7cf856a59b7ea1777e9f811ef/],
+      ['v0.9.2', /v0\.9\.2/],
+      ['v0.9.2 tag ec6efb7c', /ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead/],
+      ['contract baseline 2453be2e', /2453be2e38435d1611daec7ff0c84590404a71ae/],
+    ];
+    for (const [token, pattern] of provenanceChecks) {
+      if (!pattern.test(text)) {
         push(findings, 'VERSION_RELEASE_NOTES_MISSING', rel, `release notes missing provenance token: ${token}`);
       }
     }

@@ -169,7 +169,7 @@ function isAllowedPackPath(p) {
 function isForbiddenPackPath(p) {
   if (p === 'package-lock.json') return true;
   if (/^(?:test|specs|scripts|\.github|\.git|\.runtime|\.loopx|node_modules)\//.test(p)) return true;
-  if (/^\.env(?:\.|$)/.test(p) && p !== '.env.example') return true;
+  if (/(?:^|\/)\.env(?:\.|$)/.test(p) && p !== '.env.example') return true;
   if (/\.log$/.test(p) || /\.tgz$/.test(p)) return true;
   return false;
 }
@@ -214,10 +214,11 @@ function checkPackage(root, findings) {
   field(pkg.license === 'MIT', 'license', 'license must be MIT');
   field(typeof pkg.author === 'string' && pkg.author.trim().length > 1, 'author', 'author must be non-empty');
   const repoUrl = pkg.repository?.url;
+  const repoUrlPattern = /^(?:https:\/\/github\.com\/JustinIanAI\/agent-lark-ui(?:\.git)?|git\+https:\/\/github\.com\/JustinIanAI\/agent-lark-ui(?:\.git)?|git:\/\/github\.com\/JustinIanAI\/agent-lark-ui(?:\.git)?|git@github\.com:JustinIanAI\/agent-lark-ui(?:\.git)?)$/;
   field(
-    typeof repoUrl === 'string' && /^https:\/\/github\.com\/[^/]+\/[^/]+(?:\.git)?$/.test(repoUrl),
+    typeof repoUrl === 'string' && repoUrlPattern.test(repoUrl),
     'repository.url',
-    'repository.url must be an https GitHub URL',
+    'repository.url must be the canonical agent-lark-ui repository URL',
   );
   field(pkg.homepage === 'https://github.com/JustinIanAI/agent-lark-ui#readme', 'homepage', 'homepage mismatch');
   field(pkg.bugs?.url === 'https://github.com/JustinIanAI/agent-lark-ui/issues', 'bugs.url', 'bugs.url mismatch');
@@ -245,8 +246,8 @@ function checkPackage(root, findings) {
         continue;
       }
       const st = fs.lstatSync(full);
-      if ((st.mode & 0o111) === 0) {
-        pushFinding(findings, 'MF_BIN_INVALID', rel, `bin target is not executable: ${name}`);
+      if ((st.mode & 0o777) !== 0o755) {
+        pushFinding(findings, 'MF_BIN_INVALID', rel, `bin target mode must be 0755: ${name}`);
       }
       const firstLine = fs.readFileSync(full, 'utf8').split('\n')[0];
       if (firstLine !== '#!/usr/bin/env -S node --') {
@@ -344,10 +345,15 @@ function checkPackManifest(root, pkg, packJson, findings) {
       pushFinding(findings, 'PACK_REQUIRED_MISSING', rel, `required entry missing from pack: ${rel}`);
     }
   }
-  if (typeof entry.size === 'number' && entry.size > MAX_PACKED_BYTES) {
+  const validSize = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  if (!validSize(entry.size)) {
+    pushFinding(findings, 'PACK_MANIFEST_INVALID', 'pack', 'packed size must be a finite non-negative number');
+  } else if (entry.size > MAX_PACKED_BYTES) {
     pushFinding(findings, 'TARBALL_SIZE_EXCEEDED', 'pack', `packed size ${entry.size} exceeds ${MAX_PACKED_BYTES}`);
   }
-  if (typeof entry.unpackedSize === 'number' && entry.unpackedSize > MAX_UNPACKED_BYTES) {
+  if (!validSize(entry.unpackedSize)) {
+    pushFinding(findings, 'PACK_MANIFEST_INVALID', 'pack', 'unpacked size must be a finite non-negative number');
+  } else if (entry.unpackedSize > MAX_UNPACKED_BYTES) {
     pushFinding(findings, 'TARBALL_SIZE_EXCEEDED', 'pack', `unpacked size ${entry.unpackedSize} exceeds ${MAX_UNPACKED_BYTES}`);
   }
   if (pkg?.bin) {
@@ -476,13 +482,13 @@ function runPack(root) {
   }
 }
 
-export function runGuard({ root = DEFAULT_ROOT, packJson = undefined, skipPack = false } = {}) {
+export function runGuard({ root = DEFAULT_ROOT, packJson = undefined, skipPack = false, packRunner = runPack } = {}) {
   const resolvedRoot = path.resolve(root);
   const findings = [];
   const pkg = checkPackage(resolvedRoot, findings);
   let pack = packJson;
   if (pack === undefined && !skipPack) {
-    const result = runPack(resolvedRoot);
+    const result = packRunner(resolvedRoot);
     if (result.error) {
       pushFinding(findings, 'PACK_COMMAND_FAILED', 'pack', result.error);
     } else {

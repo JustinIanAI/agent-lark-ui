@@ -245,28 +245,38 @@ export async function runC9({
 
     // Delta scope: H1..HEAD may touch only the release notes file.
     if (status !== 'MANUAL_PENDING') {
-      let deltaOk = true;
-      let deltaDetail = 'H1 equals HEAD; no delta';
       const hasH1 = (await git(repoRoot, ['cat-file', '-e', `${result.commit}^{commit}`])).code === 0;
       if (!hasH1) {
-        deltaDetail = 'H1 not present in local git history; delta check skipped';
+        addCheck(
+          'delta_scope',
+          false,
+          'H1 not present in local git history; cannot verify H1..HEAD delta scope',
+          'C9_COMMIT_MISMATCH',
+        );
+        status = 'FAIL';
+        code = code ?? 'C9_COMMIT_MISMATCH';
       } else {
         const head = await git(repoRoot, ['rev-parse', 'HEAD']);
         const headSha = head.code === 0 ? head.stdout.trim() : '';
-        if (headSha !== result.commit) {
+        if (head.code !== 0 || headSha === '') {
+          addCheck('delta_scope', false, 'git rev-parse HEAD failed', 'C9_DELTA_SCOPE_INVALID');
+          status = 'FAIL';
+          code = code ?? 'C9_DELTA_SCOPE_INVALID';
+        } else if (headSha === result.commit) {
+          addCheck('delta_scope', true, 'H1 equals HEAD; no delta');
+        } else {
           const diff = await git(repoRoot, ['diff', '--name-only', `${result.commit}..HEAD`]);
           const changed = diff.code === 0 ? diff.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).sort() : null;
-          deltaOk = diff.code === 0 && changed.length === 1 && changed[0] === releaseNotesRel;
-          deltaDetail = deltaOk ? `H1..HEAD touches only ${releaseNotesRel}` : `H1..HEAD changed: ${changed === null ? 'git diff failed' : changed.join(', ') || '(none)'}`;
+          const deltaOk = diff.code === 0 && changed !== null && changed.length === 1 && changed[0] === releaseNotesRel;
+          const deltaDetail = deltaOk
+            ? `H1..HEAD touches only ${releaseNotesRel}`
+            : `H1..HEAD changed: ${changed === null ? 'git diff failed' : changed.join(', ') || '(none)'}`;
           addCheck('delta_scope', deltaOk, deltaDetail, 'C9_DELTA_SCOPE_INVALID');
           if (!deltaOk) {
             status = 'FAIL';
             code = code ?? 'C9_DELTA_SCOPE_INVALID';
           }
         }
-      }
-      if (deltaOk && checks.every((check) => check.name !== 'delta_scope')) {
-        addCheck('delta_scope', true, deltaDetail);
       }
     }
 

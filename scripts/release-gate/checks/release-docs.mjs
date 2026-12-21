@@ -170,7 +170,11 @@ export async function runReleaseDocs({
   {
     const titleOk = notesLines.some((line) => /^#\s+.*v1\.0\.0/.test(line.trim()));
     const dateOk = /^Release date:\s*\d{4}-\d{2}-\d{2}\s*$/m.test(notesText);
-    const provenanceOk = /Base commit:[^\n]*2453be2/.test(notesText) && notesText.includes('v0.9.2');
+    const provenanceOk =
+      /Base commit:[^\n]*478f21394078b4e7cf856a59b7ea1777e9f811ef/.test(notesText) &&
+      notesText.includes('v0.9.2') &&
+      notesText.includes('ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead') &&
+      notesText.includes('2453be2e38435d1611daec7ff0c84590404a71ae');
     addCheck(
       'release_notes_header',
       fs.existsSync(notesPath) && titleOk && dateOk && provenanceOk,
@@ -283,6 +287,8 @@ export async function runReleaseDocs({
       /2FA|OTP/.test(processText) &&
       processFlat.includes('--access public') &&
       processFlat.includes('npm publish --dry-run --access public') &&
+      processFlat.includes('npm pack --json --pack-destination') &&
+      processFlat.includes('shasum -a 256') &&
       processFlat.includes('dist.integrity') &&
       processFlat.includes('dist.shasum') &&
       processFlat.includes('npm deprecate agent-lark-ui@1.0.0');

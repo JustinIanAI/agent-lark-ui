@@ -135,12 +135,16 @@ locally.
   claimed with a lease, consumed, and ACKed by `message_id` without duplicate
   execution.
 - **Claim lease and completion contract**: `claimBatch` generates one shared
-  `lease_id`/`lease_expires_at` per claimed group call and claims the group
-  all-or-nothing: if any member CAS publish loses, it rolls back its own
-  already-published members via a lease-fenced CAS (`in_flight` + matching
-  `lease_id` → `received`, restoring prior `batch_id`/`attempts`, clearing
-  lease fields), retries selection up to 3 times, and otherwise returns `[]`
-  rather than a partial group. The consumer-side completion helper
+  `lease_id`/`lease_expires_at` per claimed group call, orders group members
+  deterministically by `(received_at, message_id)`, and claims the group
+  all-or-nothing in that order. On the first member CAS publish loss it stops
+  forward publishing, attempts lease-fenced rollback of every already-published
+  member in reverse order (`in_flight` + matching `lease_id` → `received`,
+  restoring prior `batch_id`/`attempts`, clearing lease fields), does not
+  reselect a subset or retry selection, and returns `[]` rather than a partial
+  group. If a rollback CAS itself loses, that member remains unchanged in
+  `in_flight` under the shared lease until `lease_expires_at` for
+  `reclaimExpiredLease` recovery (no overwrite retry). The consumer-side completion helper
   `ackClaimed(messageId, { leaseId, at })` in `src/inbound-inbox.mjs` performs
   a lease-fenced CAS transition `in_flight → acked` (requires matching
   `lease_id`, unexpired lease, clears lease fields, sets `acked_at`); existing
@@ -881,6 +885,10 @@ non-document file changed.
 - Open a Ready (non-draft) PR against `main` on `JustinIanAI/agent-lark-ui`;
   never self-merge; report once via the task's `worker_done` channel with
   branch, PR URL, exact HEAD SHA, six capsule paths, and gate summaries.
+- Slice 1 and Slice 2 docs-sync edits to `skills/agent-lark-ui/SKILL.md` MUST
+  rewrite within its existing lines and keep its trimmed line count within
+  `35..50` (currently 48) so `test/skill-drift.test.mjs:18-19` stays green;
+  that test file is not in any allowed write scope.
 
 **Rejected**:
 - *Summarize gate results from memory* — evidence must contain actual measured
@@ -918,9 +926,12 @@ CLI is the single `agent-lark-ui` entrypoint (another executable is not added).
     then claims up to `limit` dispatchable groups through exists-only CAS
     `claimBatch`, returning whole groups only, each with one shared `lease_id`
     and `lease_expires_at` across its records plus `attempts`, `chat_id`,
-    `batch_id`. A per-member CAS race is rolled back internally so no partial
-    group is returned; `[]`/no-claim advances the deterministic scan and never
-    claims `dispatched` records awaiting ACK.
+    `batch_id`. Members are ordered deterministically by `(received_at,
+    message_id)`; on member CAS loss rollback restores already-published
+    members without any subset reselection or selection retry, and a rollback
+    CAS loss leaves that member `in_flight` for lease-expiry recovery. No
+    partial group is returned; `[]`/no-claim advances the deterministic scan
+    and never claims `dispatched` records awaiting ACK.
   - `ackInboundQueue({ inbox, messageIds, leaseId, at })` wraps
     `ackInboundMessages` (message-id idempotent; already `acked` →
     `already_acked`; `dead_letter` no-op; `received`/`in_flight` without a
@@ -1156,8 +1167,10 @@ with Slice 2 topic batching.
   before claiming, so expired records return for re-claim per existing state
   machine; the consumer action layer keys business effects on durable
   `message_id`/request id (existing HITL/outbox behavior). `claimBatch` is
-  all-or-nothing per group (internal lease-fenced rollback/retry on member CAS
-  conflict; never a returned partial group under the same `batch_id`).
+  all-or-nothing per group in deterministic `(received_at, message_id)` order
+  (lease-fenced rollback on member CAS loss, no subset reselection or overwrite
+  retry; rollback CAS loss is recovered at lease expiry; never a returned
+  partial group under the same `batch_id`).
 - **Zero lost messages**: `received` (including pending enrichment),
   `in_flight`, and `dispatched` unacked states are all visible to `peek`
   (`claimable`/`enrichment*` explain why a record is not yet claimable).

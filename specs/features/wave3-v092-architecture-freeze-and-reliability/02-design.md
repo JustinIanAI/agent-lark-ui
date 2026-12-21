@@ -33,7 +33,7 @@ Edited modules/tests/docs:
 | `src/bridge.mjs` | gateway Doorbell/idempotency policy **unchanged** (no key rotation); sweep `Math.floor(ms/1000)`; `sanitizeError` at all error log call sites; structured dispatch/dead-letter logs; passes `maxRevisionsPerRecord` to inbox |
 | `src/bridge-cli.mjs` | `sanitizeError` at startup/tick/error logs |
 | `src/adapters/webhook.mjs` | `User-Agent` from `readPackageVersion()`; any error logging sanitized via shared helper |
-| `src/inbound-inbox.mjs` | `DEFAULT_MAX_REVISIONS_PER_RECORD = 2`; `maxRevisionsPerRecord`; full-group pre-validated GC so lower corrupt revisions are detected and skipped, concurrent-prune `ENOENT`-tolerant `readHighest`/transitions, active-lease defer, `{ removed, prunedRevisions }`; shared per-group `claimBatch` lease with all-or-nothing rollback/retry; `ackClaimed` lease-fenced `in_flight → acked`; pure `peekUnacked` view with enrichment/`claimable` fields |
+| `src/inbound-inbox.mjs` | `DEFAULT_MAX_REVISIONS_PER_RECORD = 2`; `maxRevisionsPerRecord`; full-group pre-validated GC so lower corrupt revisions are detected and skipped, concurrent-prune `ENOENT`-tolerant `readHighest`/transitions, active-lease defer, `{ removed, prunedRevisions }`; shared per-group `claimBatch` lease with deterministic `(received_at, message_id)` order, no subset reselection, lease-fenced all-or-nothing rollback, and rollback-loss expiry recovery; `ackClaimed` lease-fenced `in_flight → acked`; pure `peekUnacked` view with enrichment/`claimable` fields |
 | `src/cli.mjs` | register `inbox` command in `TOP_USAGE`, `ENV_FILE_COMMANDS`, `HELP_TARGETS`, `dispatchCommand`; help text |
 | `src/mcp-server.mjs` | register 3 inbox consumer tools (`peek_inbound_inbox`, `claim_inbound_batch`, `ack_inbound_messages` incl. optional `lease_id`), handlers, instructions; total 14 tools; no other MCP changes |
 | `src/hitl-store.mjs` | bind normalization (including processing preservation/crash-window liveness documentation) + invalidation guard for unbound allocated candidates (disk + memory) |
@@ -50,7 +50,7 @@ Edited modules/tests/docs:
 | `test/mcp-external-template.test.mjs`, `test/mcp-wait-for-decision.test.mjs` | update 11→14 tool-count/exact name-list assertions (`617,620-635`; `546,548-560`) |
 | `test/cli-config-precedence.test.mjs` | update `MCP_TOOLS.length` 11→14 at `:479` (Slice 2 also updates schema properties 9→10 at `:1719-1729`) |
 | `test/config.test.mjs`, `test/bridge-local-hitl.test.mjs`, `test/reply-ack.test.mjs` | `config` credential-optional/`INBOX_NOT_CONFIGURED` tests; optional log fixture updates; `test/reply-ack.test.mjs` + `test/inbound-inbox.test.mjs` update old received/in_flight `ok:true` expectations to ok:false/in_flight bucket and add lease-fenced ACK tests |
-| `docs/protocol.md`, `README.md`, `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`, `skills/agent-lark-ui/SKILL.md` | Slice 1 docs sync: MCP tool count 11→14/names/inbox tools, CLI `inbox pull|ack` help/subcommand, Doorbell + Pull/Ack closure, sweep seconds, structured logs/revision GC; no gateway key rotation |
+| `docs/protocol.md`, `README.md`, `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`, `skills/agent-lark-ui/SKILL.md` | Slice 1 docs sync: MCP tool count 11→14/names/inbox tools, CLI `inbox pull|ack` help/subcommand, Doorbell + Pull/Ack closure, sweep seconds, structured logs/revision GC; no gateway key rotation. `SKILL.md` is rewritten within existing lines and keeps trimmed line count 35..50 (`test/skill-drift.test.mjs:18-19`, not in scope) |
 | `specs/features/wave3-v092-architecture-freeze-and-reliability/05-evidence.md` | evidence-only update for Slice 1 PR |
 
 ### 1.2 Slice 2 artifacts (closed list; see `04-contract.md` §5.3)
@@ -97,7 +97,7 @@ Edited modules/tests/docs:
 | `src/channels/feishu.mjs` | allow and forward optional feed-dedup fields to `sendDecisionRequest` |
 | `src/index.mjs` | additive exports for context hint, topic batch id, L4 pipeline, raw surface helper |
 | `.env.example` | additive documented `AGENT_LARK_INBOUND_BATCH_BY_ROOT` comment (no required-key changes) |
-| `docs/protocol.md`, `README.md`, `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`, `skills/agent-lark-ui/SKILL.md` | Slice 2 docs sync: MCP `feed_dedup`/tool count 14, context_hint, topic batching, L4 warnings/fallback, `UX-007` card fields/defaults, subtraction defaults; docs guard stays green |
+| `docs/protocol.md`, `README.md`, `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`, `skills/agent-lark-ui/SKILL.md` | Slice 2 docs sync: MCP `feed_dedup`/tool count 14, context_hint, topic batching, L4 warnings/fallback, `UX-007` card fields/defaults, subtraction defaults; docs guard stays green. `SKILL.md` is rewritten within existing lines and keeps trimmed line count 35..50 (`test/skill-drift.test.mjs:18-19`, not in scope) |
 | `specs/features/wave3-v092-architecture-freeze-and-reliability/05-evidence.md` | evidence-only update for Slice 2 PR |
 
 Existing tests updated in Slice 2 (no behavior may change silently): see §8.2.
@@ -271,18 +271,24 @@ Exports:
     `limit * chats.length + 1`).
   - Claim only dispatchable `received` records (`claimBatch` semantics); does
     not claim `dispatched` waiting ACK. `claimBatch` performs its own
-    all-or-nothing rollback: if publishing any group member CAS loses, it
-    rolls back already-published members with a lease-fenced CAS
+    all-or-nothing rollback: it orders group members deterministically by
+    `(received_at, message_id)` and publishes exists-only CAS in that order.
+    If publishing any member CAS loses, it stops forward publishing, rolls back
+    already-published members in reverse order with a lease-fenced CAS
     (`state === 'in_flight' && lease_id === leaseId` → `received`, restoring
-    prior `batch_id`/`attempts`, clearing lease fields), retries selection up
-    to 3 attempts, and returns `[]` when it cannot claim a whole group rather
-    than partial records. Unexpected IO errors propagate as sanitized errors.
+    prior `batch_id`/`attempts`, clearing lease fields), never reselects a
+    subset or retries selection, and returns `[]` rather than partial records.
+    If a rollback CAS itself loses, that member is left unchanged in
+    `in_flight` under the shared lease for `reclaimExpiredLease` recovery at
+    expiry (no overwrite retry). Unexpected IO errors propagate as sanitized
+    errors.
   - Return `{ ok: true, mode: 'claim', batches, claimed_count:
     batches.length }` (exact keys fixed).
-- `ackInboundQueue({ inbox, messageIds, now, leaseId } = {})`:
+- `ackInboundQueue({ inbox, messageIds, leaseId, at } = {})`:
   - Validate `messageIds` array non-empty length 1..500, each string 1..256,
     no control chars, deduplicated preserving first occurrence; optional
-    `leaseId` string 1..128 no control chars.
+    `leaseId` string 1..128 no control chars; optional `at` epoch ms default
+    `Date.now()`.
   - Call `ackInboundMessages({ inbox, messageIds, now: at ?? Date.now(), leaseId })`
     and return the envelope plus `mode: 'ack'` (CLI adds `mode`, MCP returns
     envelope + `configured: true`; frozen shapes per §2.2.3/2.2.4).
@@ -380,7 +386,7 @@ Exports:
     under distinct leases).
   - `--json` boolean; load config with `requireCredentials:false`; construct
     inbox (`ensure:false`; ack only writes existing records), call
-    `ackInboundQueue({ inbox, messageIds, now: nowMs(), leaseId })`.
+    `ackInboundQueue({ inbox, messageIds, leaseId, at: nowMs() })`.
   - JSON output exact envelope keys: `ok, mode:'ack', acked, already_acked,
     received, in_flight, dead_letter, unknown, errors`; human output
     deterministic summary lines (`ack: ok=<bool> acked=<n> already_acked=<n>
@@ -460,10 +466,15 @@ Exports:
     groups; filter/limit/truncation/sort deterministic.
   - Claim increments attempts, sets shared `lease_id`/`lease_expires_at` on
     every member of a whole group, only `received` dispatchable; two consumers
-    concurrent claim → one wins the full group, other gets empty (all-or-nothing
-    rollback restores prior `batch_id`/`attempts`/lease, never partial under
-    same `batch_id`); release/requeue/lease expiry then claim works;
-    `claimInboundQueue` reclaims expired delivery/enrichment leases first.
+    concurrent claim → one wins the full group, other gets empty (both follow
+    the same deterministic order and contend on the same first member; loser
+    returns `[]` without reselecting a subset; all-or-nothing rollback restores
+    prior `batch_id`/`attempts`/lease, never partial under same `batch_id`);
+    a simulated rollback CAS loss leaves that member unchanged `in_flight`
+    under the shared lease, returns `[]`, never overwrite-retries, and expiry
+    recovery via `reclaimExpiredLease` makes the whole group claimable again;
+    release/requeue/lease expiry then claim works; `claimInboundQueue` reclaims
+    expired delivery/enrichment leases first.
   - Ack single and batch; repeat idempotent (`already_acked`); `dispatched`
     ACK unchanged; `in_flight` requires matching unexpired `leaseId` via
     `ackClaimed` (missing/mismatch/expired refused with `in_flight` bucket,
@@ -798,10 +809,10 @@ return 'native_table'
   no independent hard-coded 120/4/32 threshold. Newlines alone do not trigger
   `kv_cards`; only exceeding the profile line limit. Custom profiles override
   both limits consistently across table-card and card-budget.
-- `src/blocks.mjs` `review_bug_matrix` table spec defaults: keep explicit
-  `row_height: 'low'` (it is a compact summary) or omit to use default? Keep
-  existing explicit `'low'` to avoid changing bug matrix layout tests; only
-  default tables use `auto`. Contract allows explicit low to remain.
+- `src/blocks.mjs` `review_bug_matrix` table spec keeps explicit
+  `row_height: 'low'` for its compact summary to avoid changing bug matrix
+  layout tests; only default tables use `auto`. The contract allows explicit
+  `low` to remain.
 
 ### 3.2 Card config `width_mode` and image `scale_type`
 
@@ -946,8 +957,9 @@ Constants:
     omitted; explicit `'120px'` preserved. Update exact deepEqual.
   - `resolveTableLayoutMode` boundary tests: 5 cols native / 6 cols
     wide_fallback; 120 visual units native / 121 kv; 4 lines native / 5 lines
-    kv; fenced code block kv; newline alone native; `longSpec` (cells ~40
-    units, 2 lines?) native now; long pill >120 kv.
+    kv; fenced code block kv; newline alone native; `longSpec` (cells around
+    40 units, 2 lines) now resolves to `native_table`; long pill >120 resolves
+    to `kv_cards`.
   - `renderTableCard` config `{ width_mode: 'fill', update_multi: true }`.
   - `table-card-links` expectations for computed widths / config / schema.
 - `test/blocks-new-types.test.mjs`: metric_row flex_mode `bisect` (2) /
@@ -988,9 +1000,9 @@ Rules:
    - else `typeof message.content === 'string' && /@_all\b/.test(message.content)` → true
    - else false.
 3. `thread_root_id`: `typeof message.root_id === 'string' ? message.root_id.trim() : ''`.
-   Do not fall back to `parent_id`. Reject control chars if present? Contract:
-   control characters are stripped from result? Keep simple: if trimmed value
-   contains control chars (`/[\u0000-\u001f\u007f-\u009f]/`), return `''`.
+   Do not fall back to `parent_id`. If the trimmed value contains control chars
+   (`/[\u0000-\u001f\u007f-\u009f]/`), return `''`; no control characters
+   survive in the result.
 4. `related_request_id`:
    - Candidate ids array in order: `thread_root_id`, then trimmed
      `parent_id` when string/non-empty and not equal to root.
@@ -1077,10 +1089,17 @@ export function deriveTopicBatchId(chatId, rootId, messageIds) {
     2. else topic keys with non-empty root sorted ascending by rootId;
     3. else empty-root fallback group last.
   - For chosen group, batchId = non-empty root ? `deriveTopicBatchId(chatId, rootId, members.map(m=>m.message_id))` : `deriveBatchId(chatId, members.map(m=>m.message_id))`.
-  - Claim members as one whole group with shared per-group `lease_id` and
-    lease expiry, `state: in_flight`, attempts+1, `batch_id`; all-or-nothing
-    publish CAS (rollback/retry up to 3 on member CAS loss, returning `[]` on
-    failure, no partial group); claimed sorted by received_at/message_id.
+  - Claim members as one whole group in deterministic `(received_at,
+    message_id)` order with shared per-group `lease_id` and lease expiry,
+    `state: in_flight`, attempts+1, `batch_id`. Publish exists-only CAS in that
+    order; on any member CAS loss stop forward publishing, roll back
+    already-published members in reverse order via lease-fenced CAS
+    (`state === 'in_flight' && lease_id === leaseId` → `received`, restoring
+    prior `batch_id`/`attempts`, clearing lease fields), do not reselect a
+    subset or retry selection, and return `[]` (no partial group). A rollback
+    CAS loss leaves that member unchanged in `in_flight` for lease-expiry
+    recovery by `reclaimExpiredLease` (no overwrite retry). Claimed output is
+    sorted by received_at/message_id.
 - Existing `claimBatch` return `[]` when no dispatchable records.
 
 `dispatchChat(chatId)`:
@@ -1324,7 +1343,7 @@ Exports:
 | --- | --- | --- |
 | Config fields | optional `inboundMaxRevisions` if wired; default 2 in inbox module | `inboundBatchByRoot` boolean default false; `describeConfig.inbound_batch_by_root` |
 | `.env.example` | unchanged | additive comment for `AGENT_LARK_INBOUND_BATCH_BY_ROOT` |
-| Docs (`README.md`, `skills/agent-lark-ui/SKILL.md`, `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`, `docs/protocol.md`) | modified: sync MCP tool count 11→14 and names, CLI `inbox pull|ack`/help subcommand lists, Doorbell + Pull/Ack closure, sweep seconds, revision GC evidence; guard stays green | modified: sync MCP `feed_dedup` support (remove CLI-only/no-feedDedup claims), `UX-007` defaults, `context_hint`, topic batching, subtraction defaults; guard stays green |
+| Docs (`README.md`, `skills/agent-lark-ui/SKILL.md`, `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`, `docs/protocol.md`) | modified: sync MCP tool count 11→14 and names, CLI `inbox pull|ack`/help subcommand lists, Doorbell + Pull/Ack closure, sweep seconds, revision GC evidence; guard stays green. `SKILL.md` stays within existing lines and trimmed line count 35..50 (`test/skill-drift.test.mjs:18-19`) | modified: sync MCP `feed_dedup` support (remove CLI-only/no-feedDedup claims), `UX-007` defaults, `context_hint`, topic batching, subtraction defaults; guard stays green; same `SKILL.md` 35..50 line budget |
 
 ---
 
@@ -1337,7 +1356,7 @@ Exports:
 | `test/error-redact.test.mjs` | 1 | whitelist keys; Axios-like `config.headers.Authorization: Bearer ...` absent; secrets/credential patterns scrubbed; primitive/malformed; logger `safeJson`; idempotent sanitize |
 | `test/bridge-reliability.test.mjs` | 1 | gateway key unchanged (`inbound:<batchId>` no rotation); transport retry same header; sweep seconds/floor/cursor; structured dispatch/dead_letter logs sanitized; no token/secret in any log; dynamic User-Agent parity/override |
 | `test/inbound-inbox-gc.test.mjs` | 1 | keep newest K; K=2 default; active lease defer; full-group validation any corrupt/inconsistent member skips whole group; concurrent ENOENT ignored; CAS race with GC; stale writer conflict; lower-corrupt read-path transitions stay working; unchanged retention; `removed`/`prunedRevisions` |
-| `test/inbox-consumer.test.mjs` | 1 | pure peek zero-write/no-mkdir; pending-state filter/order/truncation; enrichment/`claimable` fields/pending-enrichment preview-only groups; shared-lease whole-group all-or-nothing claim/rollback/concurrency; expiry recovery; ack buckets/fenced `in_flight` completion/idempotent/partial errors; drain timing target; configured inbox guards |
+| `test/inbox-consumer.test.mjs` | 1 | pure peek zero-write/no-mkdir; pending-state filter/order/truncation; enrichment/`claimable` fields/pending-enrichment preview-only groups; shared-lease deterministic-order whole-group all-or-nothing claim, no subset reselection, rollback-loss expiry recovery, concurrency; expiry recovery; ack buckets/fenced `in_flight` completion/idempotent/partial errors; drain timing target; configured inbox guards |
 | `test/cli-inbox.test.mjs` | 1 | `inbox pull` default peek, `--peek`/`--claim` conflict, `--chat-id`, mode-dependent `--limit` (peek 50/1..500, claim 1/1..50), `--json`, `inbox ack` single/batch ids/`--lease-id`, `in_flight` envelope/exit codes, credential-free `INBOX_NOT_CONFIGURED`; unified CLI routing/help |
 | `test/hitl-store-v2.test.mjs` additions | 1 | unbound lower-threshold invalidation then higher bind restores pending; processing status/payload preserved across bind; crash-window unbound allocated higher pending preserved (multiple pending possible) then converges; existing `S1-T5.1` assertions unchanged; terminal-state safety; legacy CP3 stays invalidated |
 | `test/context-hint.test.mjs` | 2 | mention/root/parent/lookup/tie-break/malformed/no-throw; direct builder omitted-arg byte-identical, argument-present additive; bridge legacy additive; inbox always persists normalized hint (all-default included); legacy-record batch derivation; batch top-level always present |
@@ -1385,10 +1404,27 @@ this Phase 0 PR.
     `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`,
     `docs/protocol.md`: tool count 11→14/names, CLI inbox subcommand/help
     lists, Doorbell + Pull/Ack closure; docs guard (`check:docs-onboarding`)
-    stays green.
+    stays green. Rewrite `SKILL.md` within its existing lines and keep trimmed
+    line count 35..50 (`test/skill-drift.test.mjs:18-19`, not in allowed
+    scope).
 - **Slice 2** (behavior intentionally changed by contract):
   - `test/table-card.test.mjs`, `test/table-card-links.test.mjs`: defaults,
-    widths, thresholds, config (§3.5).
+    widths, thresholds, config (§3.5); `test/table-card.test.mjs:660-663` keeps
+    the shipped examples resolving `native_table`/`kv_cards`/`wide_fallback`
+    after the `examples/table-long-comparison.json` content adjustment.
+  - `test/hitl-protocol.test.mjs`: update `:470` normalized default
+    `row_height` from `'low'` to `'auto'` and assert default
+    `row_max_height: '120px'`.
+  - `test/review-round1.test.mjs`: `:570-580` sorted `tableSpec.properties`
+    includes `row_max_height`; `:603-607` `row_height.enum` includes `'auto'`;
+    explicit `medium` fixtures stay valid without `row_max_height`.
+  - `test/table-send.test.mjs` and `examples/table-long-comparison.json`:
+    adjust one example cell (for example a single-line plain-text value whose
+    visual width is `>120` units, or fenced code / `>4` lines) while keeping
+    `requested_mode:'auto'`, 3 columns, and 3 rows, so the example continues
+    demonstrating `kv_cards` under default profile 120/4; `:415-416` and
+    `:575-577` (and `test/table-card.test.mjs:660-663`) keep their `kv_cards`
+    expectations.
   - `test/blocks-new-types.test.mjs`, `test/blocks.test.mjs`: metric_row
     layout, table/image element fields.
   - `test/reply-card2.test.mjs`, `test/reply.test.mjs`,
@@ -1415,7 +1451,9 @@ this Phase 0 PR.
   `test/image-send.test.mjs`, `test/reply-card2.test.mjs`,
   `test/hitl-card.test.mjs` — update expected config to
   `{ width_mode: 'fill', update_multi: true }`; add `deliverReply` 9000-char
-  single-card test.
+  single-card test. `test/contract-change-template.test.mjs:294` updates the
+  default compiled table expectation from `row_height: 'low'` to
+  `row_height: 'auto'` with default `row_max_height: '120px'`.
   - `test/mcp-server.test.mjs`: tool count stays 14 (as frozen in Slice 1);
     `SEND_DECISION_CARD_SCHEMA` property array adds `feed_dedup` (exact sorted
     list); `test/cli-config-precedence.test.mjs` property list `:1719-1729`
@@ -1445,7 +1483,9 @@ this Phase 0 PR.
     `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`,
     `docs/protocol.md`: MCP `feed_dedup` support/tool count 14, `UX-007`
     defaults, `context_hint`, topic batching, subtraction defaults; docs guard
-    stays green.
+    stays green. Rewrite `SKILL.md` within its existing lines and keep trimmed
+    line count 35..50 (`test/skill-drift.test.mjs:18-19`, not in allowed
+    scope).
 
 ### 8.3 Backward compatibility rules
 

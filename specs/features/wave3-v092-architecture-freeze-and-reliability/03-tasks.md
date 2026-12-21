@@ -90,15 +90,25 @@ undefined; docs/test scope lists every affected file.
     inbox paths return `INBOX_NOT_CONFIGURED` not `CONFIG_ERROR` when inbox dir
     unset.
   - `claimBatch`: shared per-group `lease_id`/`lease_expires_at` on every
-    member, all-or-nothing publish; simulated member CAS loss rolls back
-    already-published members via lease-fenced CAS (restoring prior
-    `batch_id`/`attempts`, clearing lease fields), retries up to 3, returns `[]`
-    (never partial); concurrent consumers → one full-group winner, other empty.
+    member; deterministic `(received_at, message_id)` member order and publish
+    order. On simulated member CAS loss, stop forward publishing and roll back
+    already-published members in reverse order via lease-fenced CAS (restoring
+    prior `batch_id`/`attempts`, clearing lease fields), never reselect a
+    subset or retry selection, and return `[]` (never partial). Simulated
+    rollback CAS loss leaves that member unchanged `in_flight` under the shared
+    lease, returns `[]`, and never overwrite-retries; after
+    `lease_expires_at`, `reclaimExpiredLease({at})` returns it to `received`
+    and the whole group is claimable again. Concurrent consumers → one wins
+    the full group, the other gets empty.
   - `claimInboundQueue`: first reclaims expired delivery/enrichment leases; then
     claims only dispatchable `received` groups via `claimBatch` CAS; honors
     `limit` (default 1, 1..50), `chatId` filter, multi-chat deterministic order;
     empty inbox returns `claimed_count:0` writes nothing; unexpected IO errors
     propagate sanitized.
+  - `ackInboundQueue({ inbox, messageIds, leaseId, at })`: forwards
+    `ackInboundMessages({ inbox, messageIds, now: at ?? Date.now(), leaseId })`
+    so injected `at` is honored; CLI passes `at: nowMs()`, MCP passes
+    `at: inboxNow()`.
   - `ackClaimed(messageId, {leaseId, at})`: `in_flight→acked` CAS requires
     matching unexpired lease, clears lease fields, sets `acked_at`; typed errors
     for not found/invalid transition/missing/mismatch/expired/cas conflict.
@@ -119,10 +129,11 @@ undefined; docs/test scope lists every affected file.
   - Drain timing: seeded ~20-message local queue; peek+claim+ack elapsed well
     below generous test bound; assert typical `< 50ms` target in test (use
     500ms CI ceiling and record actual).
-- **Implement:** `peekUnacked` pure view; `ackClaimed`; shared-lease
-  all-or-nothing `claimBatch` rollback/retry; read-path ENOENT resilience;
+- **Implement:** `peekUnacked` pure view; `ackClaimed`; deterministic-order
+  shared-lease all-or-nothing `claimBatch` with no subset reselection and
+  rollback-loss expiry recovery; read-path ENOENT resilience;
   `ensureDir` option; `loadConfig.requireCredentials`; `src/inbox-consumer.mjs`
-  functions; export from `src/index.mjs`.
+  functions (all clock paths use `at`); export from `src/index.mjs`.
 - **Verify:** `node --test test/inbox-consumer.test.mjs
   test/inbound-inbox.test.mjs`.
 
@@ -184,13 +195,17 @@ undefined; docs/test scope lists every affected file.
     and dispatched visible; enrichment/claimable fields and pending-enrichment
     preview-only groups.
   - Claim shared lease/all-or-nothing groups via CAS, bumps attempts, zero
-    writes on empty; limit claims multiple batches; concurrent consumers one
-    winner/one empty; unexpected IO errors structured.
+    writes on empty; limit claims multiple batches; deterministic member order
+    gives concurrent consumers one full-group winner / one empty; rollback CAS
+    loss leaves the member for lease-expiry recovery; unexpected IO errors
+    structured.
   - Ack single/multi idempotent, exact envelope buckets incl. `in_flight`,
     second call `already_acked`; lease-fenced `in_flight` completion and
     missing/mismatch/expired `ok:false` errors; payloads scrubbed/no secret/
-    absolute path; `inboxNow` injection controls timestamps/lease expiry;
-    instructions string mentions the three tools and Doorbell + Pull/Ack.
+    absolute path; `inboxNow` injection passed as `at` controls timestamps/
+    lease expiry for peek/claim/ack (CLI `--json`/clock path uses `at:
+    nowMs()`); instructions string mentions the three tools and Doorbell +
+    Pull/Ack.
   - Existing 11 MCP tool tests/schemas otherwise unchanged.
 - **Implement:** add 3 tool schemas/entries/handlers, lazy inbox config
   resolver with `requireCredentials:false`, `leaseId` handling, `inboxNow`
@@ -314,7 +329,10 @@ undefined; docs/test scope lists every affected file.
   Slice 1 update in the Slice 1 PR only.
 - **Test-first:** doc assertions in
   `scripts/user-docs-onboarding-guard.mjs`/existing docs tests stay green; no
-  new required env keys except existing inbox config.
+  new required env keys except existing inbox config. `skills/agent-lark-ui/SKILL.md`
+  MUST be rewritten within its existing lines and keep its trimmed line count
+  within `35..50` (currently 48); `test/skill-drift.test.mjs:18-19` asserts
+  `lineCount >= 35 && lineCount <= 50` and is not in any allowed write scope.
 - **Implement:** docs edits + evidence table actual commands + rollout note
   "Slice 1 merges → priority hot upgrade of resident online bridge service to
   stop bleeding → Slice 2"; operational service identifiers stay out of the
@@ -434,13 +452,25 @@ undefined; docs/test scope lists every affected file.
 
 - **Covers:** UX-007 item 1.
 - **Files:** `src/table-card.mjs`, `src/blocks.mjs`, `src/im-capability.mjs`
-  (compat profile fields), `test/table-card.test.mjs`,
-  `test/table-card-links.test.mjs`, `test/blocks.test.mjs`,
+  (compat profile fields), `examples/table-long-comparison.json`,
+  `test/table-card.test.mjs`, `test/table-card-links.test.mjs`,
+  `test/table-send.test.mjs`, `test/hitl-protocol.test.mjs`,
+  `test/review-round1.test.mjs`, `test/blocks.test.mjs`,
   `test/blocks-new-types.test.mjs`.
 - **Test-first:**
   - `row_height` enum low/medium/high/auto, default auto;
     `row_max_height` default `120px` only for auto; valid `1px..999px` pattern;
     invalid non-auto combo error `INVALID_ROW_MAX_HEIGHT`; schema updates.
+  - `test/hitl-protocol.test.mjs:470`: normalized default table now has
+    `row_height:'auto'` and default `row_max_height:'120px'`.
+  - `test/review-round1.test.mjs:570-580`: sorted `tableSpec.properties`
+    includes `row_max_height`; `:603-607`: `row_height.enum` includes `'auto'`.
+  - `examples/table-long-comparison.json`: keep 3 columns/3 rows and no explicit
+    `mode` (`requested_mode:'auto'`), adjust at least one cell (for example a
+    single-line plain-text value with visual width `>120` units, or fenced
+    code/`>4` lines) so new default profile 120/4 still resolves the example,
+    `test/table-card.test.mjs:660-663`, and `test/table-send.test.mjs:415-416`
+    and `:575-577` to `kv_cards`.
   - Weighted column widths: auto columns distribute remaining 100% minus
     explicit percentages in proportion to max visual width, integer percents
     sum to budget, each >=1%, largest-remainder deterministic tie-break; explicit
@@ -458,8 +488,9 @@ undefined; docs/test scope lists every affected file.
   - `renderTableCard` config `{width_mode:'fill', update_multi:true}`.
 - **Implement:** constants/validation/allocation/render updates.
 - **Verify:** `node --test test/table-card.test.mjs
-  test/table-card-links.test.mjs test/blocks.test.mjs
-  test/blocks-new-types.test.mjs`.
+  test/table-card-links.test.mjs test/table-send.test.mjs
+  test/hitl-protocol.test.mjs test/review-round1.test.mjs
+  test/blocks.test.mjs test/blocks-new-types.test.mjs`.
 
 ### S2-T5 — `UX-007` card configs and image scale type (`REQ-W3-014`,
 `REQ-W3-016`, `AC-15`, `AC-17`)
@@ -486,6 +517,9 @@ undefined; docs/test scope lists every affected file.
     `wide_screen_mode` remains in any emitted config (core, blocks fallback,
     all eight templates, both external-template sites); caller-supplied
     explicit custom configs preserved verbatim.
+  - `test/contract-change-template.test.mjs:294`: default compiled table
+    expectation updates from `row_height:'low'` to `row_height:'auto'` with
+    default `row_max_height:'120px'`; explicit `low` remains accepted.
   - `buildImageElement` defaults `scale_type:'fit_horizontal'` and keeps
     `mode:'fit_horizontal'`; custom valid scale_type accepted; invalid rejected;
     image block elements from `hitl-card`, `image-send`, table wide image
@@ -586,11 +620,16 @@ undefined; docs/test scope lists every affected file.
   `docs/protocol.md`, `.env.example`, Phase 0 evidence file (`05-evidence.md`)
   Slice 2 update in Slice 2 PR only.
 - **Test-first:** docs guard/leaks checks stay green after additive changes.
+  `skills/agent-lark-ui/SKILL.md` MUST be rewritten within its existing lines
+  and keep its trimmed line count within `35..50` (currently 48);
+  `test/skill-drift.test.mjs:18-19` asserts `lineCount >= 35 && lineCount <= 50`
+  and is not in any allowed write scope.
 - **Implement:** sync all listed docs: MCP `feed_dedup` support (remove
   "CLI only"/"no feedDedup" claims), MCP tool count 14, `context_hint`, topic
   batching env (and consumer peek/claim grouping), L4 warnings/fallback,
   `UX-007` fields and defaults, subtraction defaults; record actual gate
-  outputs.
+  outputs. Rewrite `SKILL.md` within its existing lines to retain the 35..50
+  line budget.
 - **Verify:** full verification plan `04-contract.md` §6 (`V1`–`V16`).
 
 ---

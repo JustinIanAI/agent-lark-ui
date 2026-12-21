@@ -117,8 +117,11 @@ change for each is in `02-design.md` and `04-contract.md`.
     ACK; `ackInboundMessages` returns `ok:false` for `received` or
     unleaseable/expired/mismatched `in_flight` instead of falsely reporting
     success; `claimInboundQueue` recovers expired leases/enrichment before
-    claiming; `claimBatch` shares one lease per group and never returns a
-    partial group.
+    claiming; `claimBatch` orders members deterministically by `(received_at,
+    message_id)`, shares one lease per group, rolls back already-published
+    members in reverse order on member CAS loss, never reselects a subset or
+    retries selection, and never returns a partial group; a rollback CAS loss
+    leaves that member `in_flight` for lease-expiry recovery.
 
 ### 2.2 Slice 1 — P0 Reliability Hotfix, Pull/Ack closure, and Bug Closure (Block A)
 
@@ -128,8 +131,10 @@ change for each is in `02-design.md` and `04-contract.md`.
   `peek_inbound_inbox` / `claim_inbound_batch` / `ack_inbound_messages`.
   Pull peek is strictly read-only (no directory creation, lease mutation, or
   state change) and exposes enrichment state/`claimable`. Claim uses
-  exists-only CAS with one shared lease per group and all-or-nothing rollback
-  on member conflict; `ackClaimed` completes `in_flight → acked` under a
+  exists-only CAS with one shared lease per group, deterministic
+  `(received_at, message_id)` member order, lease-fenced all-or-nothing
+  rollback without subset reselection or selection retry, and rollback-loss
+  lease-expiry recovery; `ackClaimed` completes `in_flight → acked` under a
   matching unexpired lease; ACK by `message_id` is naturally idempotent
   (`acked` → `already_acked`, `dispatched` → `acked`, unknown/dead-letter
   reported in buckets, `received`/unleaseable/expired/mismatched `in_flight`
@@ -246,7 +251,10 @@ change for each is in `02-design.md` and `04-contract.md`.
   `specs/features/onboarding-docs-and-packaging/`, or `specs/archive/`.
   (Slice 1/2 implementation PRs explicitly include the relevant user docs and
   SKILL.md updates in their closed allowed scopes to prevent stale MCP tool
-  counts or feed-dedup claims.)
+  counts or feed-dedup claims. `skills/agent-lark-ui/SKILL.md` edits MUST
+  rewrite within existing lines and keep its trimmed line count within `35..50`
+  so `test/skill-drift.test.mjs:18-19` stays green; that test file is not in any
+  allowed write scope.)
 - **Version frozen at `0.9.1`** in Phase 0 and both implementation slices;
   the version bump belongs to release preparation.
 - **Zero new runtime dependencies**: `dependencies` remains exactly

@@ -8,7 +8,7 @@
 | Feature Branch | `JustinIanAI/feat-wave3-item58-phase0` |
 | Base Commit | `638b53c3cbf0360df6f9393f88849d54a730f69f` (`origin/main`, verified by `git fetch`) |
 | Date | 2026-12-21 |
-| Revision | Round 3 — Round 1 independent review findings (1 P0 / 2 P1 / 11 P2) verified against real source and closed across all six capsule documents: lease-fenced `ackClaimed` + shared-lease all-or-nothing `claimBatch` completion, MCP/test count and scope corrections, credential-optional inbox config, preview enrichment visibility, full-group GC validation/ENOENT resilience, all-emitter `width_mode:'fill'`, single-source profile thresholds, frozen context-hint/warning/limit semantics, generalized auth redaction, HITL processing/liveness, `deliverReply` default, docs allowlist sync, and evidence line references |
+| Revision | Round 4 — Round 2 independent review findings (0 P0 / 1 P1 / 4 P2) verified against real tests/examples/source and closed across all six capsule documents: Slice 2 closed write scope adds `test/hitl-protocol.test.mjs`, `test/review-round1.test.mjs`, `test/table-send.test.mjs`, and `examples/table-long-comparison.json` (example adjusted to stay `kv_cards` under default 120/4 while `auto`); `ackInboundQueue` clock unified as `at`; `claimBatch` deterministic member order with no subset reselection/overwrite retry and rollback-loss lease-expiry recovery; draft question prose removed; `SKILL.md` 35–50 line budget recorded in docs-sync tasks and compatibility/scope |
 | Phase 0 package version | `0.9.1` (unchanged) |
 
 This ledger records the Phase 0 contract capsule work only. No implementation
@@ -67,7 +67,7 @@ before drafting the contract. Line ranges are from that commit.
 | Source (base commit) | Verified fact | Contract consequence |
 | --- | --- | --- |
 | `package.json` | `version` is `0.9.1`; `dependencies` has one entry; scripts include `test`, `check:leaks`, `check:docs-onboarding` | Version stays `0.9.1`; gate commands fixed |
-| `src/inbound-inbox.mjs` (lines 1–180, 400–1040; `ackInboundMessages` at `923-967`) | Immutable revision files, CAS transitions, `claimBatch` (current per-member independent publish with per-member lease at `:461-475`), `markDispatched`, `releaseClaim`, `reclaimExpiredLease`, `requeueUnacked`, `ack`, `markDeadLetter`, `recordFor`, `listByChat`, `listChatIds`, `sweepCursor`, `gc`, `status`; `ackInboundMessages` returns `{ ok, acked, already_acked, received, dead_letter, unknown, errors }` and currently buckets `received`/`in_flight` under `received` with `ok:true` (`:954-956`); `reclaimExpiredEnrichment` `:733-750` | Pull/Ack is additive on the existing CAS state machine; Slice 1 adds pure preview, new lease-fenced `ackClaimed`, shared per-group all-or-nothing `claimBatch` rollback/retry, refusal (`ok:false`) for pending/unmatched-lease ACK, and reader `ENOENT` resilience; existing `ack`/`markDispatched` stay compatible |
+| `src/inbound-inbox.mjs` (lines 1–180, 400–1040; `ackInboundMessages` at `923-967`) | Immutable revision files, CAS transitions, `claimBatch` (current per-member independent publish with per-member lease at `:461-475`), `markDispatched`, `releaseClaim`, `reclaimExpiredLease`, `requeueUnacked`, `ack`, `markDeadLetter`, `recordFor`, `listByChat`, `listChatIds`, `sweepCursor`, `gc`, `status`; `ackInboundMessages` returns `{ ok, acked, already_acked, received, dead_letter, unknown, errors }` and currently buckets `received`/`in_flight` under `received` with `ok:true` (`:954-956`); `reclaimExpiredEnrichment` `:733-750` | Pull/Ack is additive on the existing CAS state machine; Slice 1 adds pure preview, new lease-fenced `ackClaimed`, deterministic `(received_at, message_id)`-order shared-lease all-or-nothing `claimBatch` with lease-fenced rollback, no subset reselection/selection retry, and rollback-loss lease-expiry recovery, refusal (`ok:false`) for pending/unmatched-lease ACK, consumer clock parameter `at` (CLI `at: nowMs()`, MCP `at: inboxNow()`), and reader `ENOENT` resilience; existing `ack`/`markDispatched` stay compatible |
 | `src/bridge.mjs` | `dispatchChat` sends `idempotencyKey: batchId ? "inbound:" + batchId : undefined`; `runInboundSweep` (`796-899`) uses `startTime` around `829-830` and list params around `843-852` passing milliseconds as `start_time`; error logs can include raw error/headers at `854-858`, `871-876`, `1059-1061`, `1090-1092`; inbox dispatch/dead-letter logging and retention logic around 340–390; `createIncomingHandler` enqueues before waking; `startBridge` constructs the inbox | Existing key policy is preserved; sweep unit fix is a seconds conversion only; error/log and revision-GC defects confirmed |
 | `src/config.mjs` | Inbound options are parsed only when the inbox directory environment variable is set; `loadConfig` requires app ID/secret around `:554-558`; `describeConfig` exposes inbound settings | Consumer config resolution is lazy with `requireCredentials:false` (zero-credential inbox paths reach `INBOX_NOT_CONFIGURED`); missing inbox configuration surfaces a typed error instead of creating directories |
 | `src/cli.mjs` and `bin/agent-lark-ui.mjs` | Unified CLI entry dispatch with `ENV_FILE_COMMANDS`, command usage, and help targets; `bin` wrapper is thin | Add a new `inbox` command group via new focused modules and register it in the existing CLI; no new binary |
@@ -78,6 +78,9 @@ before drafting the contract. Line ranges are from that commit.
 | `test/mcp-server.test.mjs` (around lines 115–134, 493, 573, 1111, 1552) | Tool-name array and tool-count assertions expect 11 tools at three count assertions (`:493`, `:573`, `:1552`), other-tools count 10 at `:1111`, and exact descriptions; additional 11-tool count/name assertions also exist in `test/mcp-external-template.test.mjs:617,620-635`, `test/mcp-wait-for-decision.test.mjs:546,548-560`, and `test/cli-config-precedence.test.mjs:479` | Slice 1 updates all these counts/names to 14 and adds focused inbox-tool tests; Slice 2 updates `cli-config-precedence` schema property list 9→10 |
 | `test/cli-unified.test.mjs` | Asserts help/dispatch behavior for the unified CLI | Slice 1 updates expectations for the new `inbox` command |
 | `test/bridge.test.mjs` | Contains reliability expectations including same-key retry behavior | Existing key/retry expectations must remain unchanged; no test rewrite is allowed to hide key rotation |
+| `test/hitl-protocol.test.mjs:470`, `test/review-round1.test.mjs:570-580,603-607`, `test/contract-change-template.test.mjs:294` | Assert normalized table default `row_height:'low'`, exact `BLOCKS_SCHEMA.$defs.tableSpec.properties` array, `row_height.enum=['low','medium','high']`, and compiled table `row_height:'low'` | Slice 2 closed scope updates first two tests plus `contract-change-template` to default `row_height:'auto'`/`row_max_height:'120px'` and adds `row_max_height` plus `'auto'` enum; all three test files are now in §5.2 (first two newly added) |
+| `examples/table-long-comparison.json`, `test/table-send.test.mjs:415-416,575-577`, `test/table-card.test.mjs:660-663` | Shipped example has 3 columns/3 rows, no explicit `mode`, max cell visual width 72 on 1 line (no code fence), so under new profile 120/4 it would flip from `kv_cards` to `native_table` and break existing `kv_cards` assertions | Slice 2 closed scope adds `test/table-send.test.mjs` and the example; adjust one example cell to exceed width 120 or use fenced code/`>4` lines while keeping `requested_mode:'auto'` and 3 columns/3 rows so `table-send` and `table-card` remain `kv_cards`; `table-native-metrics.json` keeps explicit `low` and needs no edit |
+| `test/skill-drift.test.mjs:18-19`, `skills/agent-lark-ui/SKILL.md` | `lineCount = skill.trimEnd().split(/\r?\n/).length` asserts `>=35 && <=50`; SKILL.md is currently 48 lines and mentions Tools (11) and CLI-only feed dedup | Slice 1/2 docs-sync tasks record that SKILL.md edits must rewrite existing lines and keep trimmed line count 35..50; `skill-drift.test.mjs` remains outside all write scopes |
 | `scripts/check-leaks.mjs` | Scans tracked and untracked files for forbidden marker patterns and personal paths; the literal name of the host service manager is among the forbidden tokens | Capsule, commit message, and PR body use a generic service-manager description; operational identifiers are intentionally not recorded |
 | `loopx-flow v1.2.4` contract verifier (`/tmp/loopx-flow-v124/lib/contract-spec.js`) | Requires an acceptance-criteria matrix, scope, verification section, dependency/order token, requirement IDs, and a non-empty allowed write scope | `04-contract.md` is structured to satisfy the verifier and is re-run at finalization |
 
@@ -126,7 +129,7 @@ service first to stop the bleeding, then proceed with Slice 2.
 the contract parser is:
 
 ```text
-4a3b18ea3ca72f71a063184612aea92cb9c15b6b4bd4fd2516f1f3e2ed3f7a6c  specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md
+d4b8e437cb2f79c69d097c4429f22c2ab3e599ae4aa8505e5a65361a9b97faa8  specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md
 ```
 
 Command: `shasum -a 256 specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md`.
@@ -144,21 +147,22 @@ outside the worktree in temporary files and are not committed.
 
 | Gate | Command | Exit | Final observed output (condensed) |
 | --- | --- | --- | --- |
-| Full tests, UTC | `TZ=UTC npm test` | `0` | `tests 1497`, `pass 1497`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 41005.071333` |
-| Full tests, Asia/Shanghai | `TZ=Asia/Shanghai npm test` | `0` | `tests 1497`, `pass 1497`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 36863.266709` |
+| Full tests, UTC | `TZ=UTC npm test` | `0` | `tests 1497`, `pass 1497`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 40805.161625` |
+| Full tests, Asia/Shanghai | `TZ=Asia/Shanghai npm test` | `0` | `tests 1497`, `pass 1497`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 38928.757333` |
 | Docs guard | `npm run check:docs-onboarding` | `0` | `docs-onboarding-guard: OK` |
 | Leak guard | `npm run check:leaks` | `0` | `check:leaks passed: 257 files scanned, 257 tracked, 0 findings` |
 | Package dry-run | `npm pack --dry-run --json` | `0` | `version: 0.9.1`, `filename: agent-lark-ui-0.9.1.tgz`, `fileCount: 109`, `specsEntries: []`, `packageJsonIncluded: true` |
 | Contract verifier | `node /tmp/loopx-flow-v124/lib/contract-spec.js verify --contract specs/features/wave3-v092-architecture-freeze-and-reliability/04-contract.md --json` | `0` | `ok: true`, `allowed_write_scopes_declared: true`, `errors: []`; extracted allowed write scopes contain the six capsule paths |
 | Restricted-vocabulary scan | `rg -n -i "<restricted terms>" specs/features/wave3-v092-architecture-freeze-and-reliability/` | `1` (`rg`: no matches) | zero hits across all six documents |
 
-Observation during finalization: in the Round 3 final run both UTC and
-Asia/Shanghai suites passed all 1,497 tests on the first attempt. An earlier
-revision's UTC run had once hit the pre-existing `S1-T5.1` concurrent race at
-`test/hitl-store-v2.test.mjs:1142` (Bug 6, the defect scheduled for Slice 1)
-with `0 !== 1` and passed on immediate rerun. Phase 0 changes no test or source
-file, so that race is not introduced by this PR. The recorded final results
-above are the actual first-attempt Round 3 outputs.
+Observation during finalization: an initial Round 4 UTC `npm test` attempt
+hit the pre-existing timing-sensitive `test/audit-metrics.test.mjs` `R4-BLOCK`
+delayed-rotator case and left the runner waiting on a stopped child process;
+the isolated `node --test test/audit-metrics.test.mjs` passed 28/28. The
+recorded final Round 4 UTC and Asia/Shanghai runs then both passed all 1,497
+tests on the next attempt. Phase 0 changes no test or source file, so that
+baseline timing flake is not introduced by this PR. The gate table above
+records the actual final successful run outputs.
 
 ---
 

@@ -259,13 +259,24 @@ base).
   - Claim JSON shape: `{ok:true, mode:'claim', batches:[{chat_id, batch_id,
     lease_id, lease_expires_at, records}], claimed_count}`; every member in a
     claimed group shares one per-group `lease_id`/`lease_expires_at`/`batch_id`.
-    `claimBatch` MUST be all-or-nothing: on any member CAS publish loss it rolls
-    back already-published members with a lease-fenced CAS
-    (`state==='in_flight' && lease_id===leaseId` → `received`, restoring prior
-    `batch_id`/`attempts` and clearing lease fields), retries selection up to 3
-    times, else returns `[]` (never partial). `claimInboundQueue` first calls
-    `inbox.reclaimExpiredLease({at})` and `inbox.reclaimExpiredEnrichment({at})`
-    for consumer-side expiry recovery.
+    `claimBatch` MUST be all-or-nothing: it MUST order group members
+    deterministically by `(received_at, message_id)` and publish exists-only
+    CAS in that order. On any member CAS publish loss it MUST stop forward
+    publishing and roll back already-published members in reverse order with a
+    lease-fenced CAS (`state==='in_flight' && lease_id===leaseId` → `received`,
+    restoring prior `batch_id`/`attempts`, clearing lease fields), MUST NOT
+    reselect a subset or retry selection, and MUST return `[]` (never partial).
+    If a rollback CAS itself loses, that member MUST remain unchanged in
+    `in_flight` under the shared lease until `lease_expires_at` for
+    `reclaimExpiredLease` recovery (no overwrite retry). `claimInboundQueue`
+    first calls `inbox.reclaimExpiredLease({at})` and
+    `inbox.reclaimExpiredEnrichment({at})` for consumer-side expiry recovery.
+  - Consumer clock parameter is `at` across the shared module:
+    `claimInboundQueue({ inbox, chatId, limit, at })` and
+    `ackInboundQueue({ inbox, messageIds, leaseId, at })`, where
+    `ackInboundQueue` calls `ackInboundMessages({ inbox, messageIds,
+    now: at ?? Date.now(), leaseId })`; CLI passes `at: nowMs()` and MCP passes
+    `at: inboxNow()`. Injected clocks MUST control lease/ack timestamps.
   - New `ackClaimed(messageId, { leaseId, at } = {})` helper MUST perform
     lease-fenced CAS `in_flight → acked` requiring matching unexpired lease,
     clearing lease fields and setting `acked_at`, with typed errors
@@ -315,7 +326,8 @@ base).
   requireWebhook:false, requireCredentials:false })`; `AGENT_LARK_INBOUND_INBOX_DIR`
   absent yields the structured not-configured error on all three even with
   zero credentials; injectable `inboxNow` controls epoch-ms timestamps/lease
-  expiry (default `Date.now`); no absolute inbox path, credentials, or secrets
+  expiry through the shared `at` parameter on peek/claim/ack (default
+  `Date.now`); no absolute inbox path, credentials, or secrets
   in responses; outputs go through existing `sanitizeToolPayload`.
   `MCP_SERVER_VERSION` remains `0.9.1`; instructions mention the three tools
   and Doorbell + Pull/Ack. Existing 11 tool schemas otherwise unchanged.
@@ -331,8 +343,10 @@ base).
   missed doorbells without duplicate execution or lost messages. `peek`/pull
   MUST expose all unacked pending states (including enrichment/`claimable` and
   pending-enrichment preview-only groups); claim leases `received` dispatchable
-  groups all-or-nothing with one shared per-group lease, rolling back member
-  CAS loss and never returning partial; the consumer completes claimed records
+  groups all-or-nothing in deterministic `(received_at, message_id)` order with
+  one shared per-group lease, rolling back member CAS loss without subset
+  reselection or selection retry (rollback CAS loss is recovered by lease
+  expiry) and never returning partial; the consumer completes claimed records
   via lease-fenced `ackClaimed` (`in_flight→acked`) using optional `lease_id`
   while pending/`received`/unmatched-lease ACK is refused with `ok:false`; ACK
   is idempotent by `message_id`; consumer claim first recovers expired
@@ -457,7 +471,14 @@ base).
   `card-budget.degradeOversizedTables` MUST call that single shared predicate
   with no independent hard-coded 120/4/32 threshold (custom profiles apply
   consistently to both). Schema in `src/blocks.mjs` MUST reflect `row_height`
-  enum/default and `row_max_height` pattern/default.
+  enum/default and `row_max_height` pattern/default. Closed update scope
+  (§5.2) includes `test/hitl-protocol.test.mjs:470` default auto/`row_max_height`
+  `120px`, `test/review-round1.test.mjs:570-580,:603-607` schema property list
+  and `row_height.enum`, `test/contract-change-template.test.mjs:294` default
+  table `row_height:'auto'` with `row_max_height:'120px'`, and
+  `examples/table-long-comparison.json` keeping 3 columns/3 rows and
+  `requested_mode:'auto'` by adjusting a cell to exceed width 120 or use fenced
+  code/`>4` lines so it remains a `kv_cards` demo under defaults.
 
 - **REQ-W3-014 — Card config `width_mode:'fill'` (ADR-W3-009).**
   ALL card emitters MUST use config `{ width_mode:'fill', update_multi:true }`
@@ -570,7 +591,7 @@ base).
 | `AC-11` | REQ-W3-010, REQ-W3-024 | Given `AGENT_LARK_INBOUND_BATCH_BY_ROOT` default false; when batching/consumer peek+claim run; then ids/keys/order/grouping byte-equivalent to current behavior. Given true; then topic isolation/order/fallback/topic id formula, consumer peek/claim tower same partitions, multi-group drain on success, stop on failure, per-topic requeue, unchanged watermark/ACK. |
 | `AC-12` | REQ-W3-011 | Given all 8 built-in templates, external template, and raw blocks; when compiled/rendered; then all pass through unified L4 pipeline with identical success result keys and profile-driven limits/allowlist. |
 | `AC-13` | REQ-W3-012 | Given constrained profile limits or failing compose/render/budget/adapter; when pipeline runs; then warnings propagate sanitized to compile results, adapter fallback warning preserved, fallback card is valid Card 2.0, and render/compile never throws. |
-| `AC-14` | REQ-W3-013 | Given tables with auto/explicit widths, row heights, 120/121 visual-width cells, 4/5 lines (defaults from `FEISHU_CARD_V2_PROFILE` via single shared `tableCellExceedsProfile`), fenced code, custom profile overrides, >5 columns, and card-budget degradation; when normalized/rendered; then weighted integer % widths sum to budget, explicit preserved, defaults/schema/errors match, profile fields width 120 range1..200 / lines 4 range1..1000, table-card and card-budget classify identically with no independent 120/4/32 constants. |
+| `AC-14` | REQ-W3-013 | Given tables with auto/explicit widths, row heights, 120/121 visual-width cells, 4/5 lines (defaults from `FEISHU_CARD_V2_PROFILE` via single shared `tableCellExceedsProfile`), fenced code, custom profile overrides, >5 columns, and card-budget degradation; when normalized/rendered; then weighted integer % widths sum to budget, explicit preserved, defaults/schema/errors match, profile fields width 120 range1..200 / lines 4 range1..1000, table-card and card-budget classify identically with no independent 120/4/32 constants; updated defaults/schema tests (`hitl-protocol`, `review-round1`, `contract-change-template`, `table-send`) pass and `examples/table-long-comparison.json` stays `kv_cards` under `auto`. |
 | `AC-15` | REQ-W3-014 | Given reply, HITL decision, image, table, blocks guarded fallback, all eight built-in template, and both external-template cards; when rendered; then every emitted config equals `{width_mode:'fill', update_multi:true}` and contains no `wide_screen_mode`; explicit caller custom configs preserved. |
 | `AC-16` | REQ-W3-015 | Given `metric_row` with 2, 3, and 4 items; when rendered; then `flex_mode` is `bisect`/`trisect`/`trisect`, spacing 8px, align left, child columns `width:'weighted', weight:1`, tone/delta/long-value fallback intact. |
 | `AC-17` | REQ-W3-016 | Given image elements from hitl-card/image-send/table/blocks; when rendered; then each includes `scale_type:'fit_horizontal'` (or explicit valid value), invalid `scale_type` rejected, and `mode` preserved. |
@@ -581,9 +602,9 @@ base).
 | `AC-22` | REQ-W3-020 | Given minimal inputs to all 8 templates, external template, and raw approval request; when compiled via MCP; then `allow_input === false` when omitted, options retain primary recommended highlight, explicit styles preserved, rendered card has no input control. |
 | `AC-23` | REQ-W3-021 | Given Phase 0 branch at base `638b53c...`; when PR diff inspected; then exactly 6 new capsule docs changed, `package.json` version `0.9.1` unchanged, contract verifier returns `ok:true` with no errors, branch/PR Ready non-draft and unmerged. |
 | `AC-24` | REQ-W3-021 | Given Phase 0 working tree; when gates run; then actual outputs recorded: UTC and Asia/Shanghai test suites pass, docs-onboarding and leaks pass, pack dry-run has 0 `specs/` entries and version `0.9.1`, restricted-vocabulary scan zero hits, scope diff exact, registry hash unchanged. |
-| `AC-25` | REQ-W3-022 | Given `agent-lark-ui inbox pull` (default/--peek/--claim, --chat-id, mode-dependent --limit peek 50/1..500 vs claim 1/1..50, --json) and `inbox ack` (repeatable --message-id / --message-ids, optional --lease-id); when invoked against a temp inbox; then JSON shapes/envelope including `in_flight`/ordering/exit codes exact, peek leaves files/mtimes/directory untouched and creates nothing, claim returns whole groups sharing one lease with all-or-nothing rollback and increments attempts, `in_flight` ACK with matching unexpired lease completes via `ackClaimed`, missing/mismatch/expired lease and `received` refused with `ok:false`, repeat ack idempotent (`already_acked`), invalid args exit 2 with zero writes, zero-credential missing inbox exits 2 `INBOX_NOT_CONFIGURED`. |
+| `AC-25` | REQ-W3-022 | Given `agent-lark-ui inbox pull` (default/--peek/--claim, --chat-id, mode-dependent --limit peek 50/1..500 vs claim 1/1..50, --json) and `inbox ack` (repeatable --message-id / --message-ids, optional --lease-id); when invoked against a temp inbox; then JSON shapes/envelope including `in_flight`/ordering/exit codes exact, peek leaves files/mtimes/directory untouched and creates nothing, claim returns whole groups sharing one lease in deterministic `(received_at,message_id)` order with all-or-nothing rollback and no subset reselection, increments attempts, rollback CAS loss leaves the member for lease-expiry recovery, `in_flight` ACK with matching unexpired lease completes via `ackClaimed`, missing/mismatch/expired lease and `received` refused with `ok:false`, repeat ack idempotent (`already_acked`), invalid args exit 2 with zero writes, zero-credential missing inbox exits 2 `INBOX_NOT_CONFIGURED`. |
 | `AC-26` | REQ-W3-023 | Given MCP server; when `tools/list` and the 3 inbox tools are called; then tool count is 14 with closed schemas (ack optional `lease_id`), tool-count updates in `mcp-server` (three assertions plus other-tools), `mcp-external-template`, `mcp-wait-for-decision`, and `cli-config-precedence`, peek zero side effects with enrichment/`claimable` fields, claim whole-group shared-lease all-or-nothing, ack idempotent buckets with lease-fenced `in_flight` completion, zero-credential unconfigured returns structured `INBOX_NOT_CONFIGURED` zero writes, no secret/absolute path leaks, existing 11 tools unchanged. |
-| `AC-27` | REQ-W3-024 | Given a representative seeded local queue (including `in_flight`/expired lease and pending-enrichment records); when peek+claim+ack drain runs; then elapsed is recorded and below the local test ceiling (target `<50ms` per turn), missed doorbell records remain drainable, claim is one shared-lease whole group with rollback on CAS loss and expiry recovery, `in_flight` completion requires matching lease, duplicate ack does not re-execute, pending/`received` ACK refused, and unacked pending states remain visible; tests use no sleeps. |
+| `AC-27` | REQ-W3-024 | Given a representative seeded local queue (including `in_flight`/expired lease and pending-enrichment records); when peek+claim+ack drain runs; then elapsed is recorded and below the local test ceiling (target `<50ms` per turn), missed doorbell records remain drainable, two concurrent claims yield one full-group winner and one empty (deterministic member order, no subset reselection), claim is one shared-lease whole group with rollback on CAS loss and rollback-loss expiry recovery, `in_flight` completion requires matching lease, duplicate ack does not re-execute, pending/`received` ACK refused, and unacked pending states remain visible; tests use no sleeps. |
 | `AC-28` | REQ-W3-024, REQ-W3-010 | Given Slice 2 topic batching enabled; when consumer peek/claim run on mixed-root records; then batches follow `(chat_id, root_id)` grouping topic ids/order, ack still by `message_id`, and disabled/default grouping is unchanged. |
 
 ---
@@ -635,7 +656,10 @@ Phase 0 allows exactly these six new capsule paths and no others:
 - `test/bridge-local-hitl.test.mjs` (only if log fixture expectations require)
 - `README.md`, `skills/agent-lark-ui/SKILL.md`, `docs/QUICKSTART.md`,
   `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`, `docs/protocol.md`
-  (Slice 1 docs sync: MCP count/names, CLI inbox, Doorbell+Pull/Ack, guard green)
+  (Slice 1 docs sync: MCP count/names, CLI inbox, Doorbell+Pull/Ack, guard
+  green; `SKILL.md` rewritten within existing lines and trimmed line count
+  35..50 so `test/skill-drift.test.mjs:18-19` stays green; that test is not in
+  scope)
 - `specs/features/wave3-v092-architecture-freeze-and-reliability/05-evidence.md` (Slice 1 evidence update only)
 
 ### 5.2 Slice 2 closed allowed paths (future PR; not this PR)
@@ -658,7 +682,13 @@ Phase 0 allows exactly these six new capsule paths and no others:
 - Docs/config example: `README.md`, `skills/agent-lark-ui/SKILL.md`,
   `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`,
   `docs/protocol.md`, `.env.example` (Slice 2 sync: MCP `feed_dedup`,
-  `UX-007` defaults, `context_hint`, topic batching, subtraction; guard green)
+  `UX-007` defaults, `context_hint`, topic batching, subtraction; guard green;
+  `SKILL.md` rewritten within existing lines and trimmed line count 35..50)
+- Example adjustment: `examples/table-long-comparison.json` (keep 3 columns/
+  3 rows and no explicit `mode`/`requested_mode:'auto'`; adjust at least one
+  cell to exceed 120 visual-width units or use fenced code/`>4` lines so it
+  remains the `kv_cards` demo under default profile 120/4; expectations in
+  `test/table-send.test.mjs` and `test/table-card.test.mjs` stay `kv_cards`)
 - New tests: `test/context-hint.test.mjs`, `test/inbound-topic-batch.test.mjs`,
   `test/l4-pipeline.test.mjs`, `test/mcp-feed-dedup.test.mjs`
 - Existing test edits: `test/table-card.test.mjs`,
@@ -670,8 +700,10 @@ Phase 0 allows exactly these six new capsule paths and no others:
   `test/ui-composer-cap.test.mjs`, `test/card-budget.test.mjs`,
   `test/markdown-normalize.test.mjs`, `test/mcp-server.test.mjs`,
   `test/cli-config-precedence.test.mjs` (schema property list 9→10),
-  `test/mcp-external-template.test.mjs`,
-  `test/contract-change-template.test.mjs`,
+  `test/mcp-external-template.test.mjs`, `test/hitl-protocol.test.mjs`,
+  `test/review-round1.test.mjs`, `test/table-send.test.mjs`,
+  `test/contract-change-template.test.mjs` (incl. `:294` default
+  `row_height:'auto'`),
   `test/execution-blocked-template.test.mjs`,
   `test/info-request-template.test.mjs`,
   `test/release-approval-template.test.mjs`,
@@ -729,7 +761,7 @@ Slice 2 base).
 | `V10` | 1 | `npm run check:docs-onboarding && npm run check:leaks` | exit 0 |
 | `V11` | 1 | Static checks: no attempt/key rotation helper or gateway `Idempotency-Key` change; no raw error serialization or semver UA literal; peek path no mkdir/write calls; credential-optional inbox resolution reaches `INBOX_NOT_CONFIGURED`; claim group shares one lease with rollback; no pending `ok:true` ACK bypass | none |
 | `V12` | 1 | Repeated hitl-store barrier test (`--test-reporter` loop ≥10), GC race/ENOENT tests, concurrent whole-group Pull/Claim/Ack CAS race tests, lease completion tests | deterministic pass |
-| `V13` | 2 | `node --test test/context-hint.test.mjs test/inbound-topic-batch.test.mjs test/l4-pipeline.test.mjs test/mcp-feed-dedup.test.mjs test/table-card.test.mjs test/blocks-new-types.test.mjs test/reply-card2.test.mjs test/hitl-card.test.mjs test/image-send.test.mjs test/im-capability.test.mjs test/card-budget.test.mjs test/mcp-server.test.mjs test/cli-config-precedence.test.mjs test/*-template.test.mjs test/templates-pr-review.test.mjs test/tech-decision-template.test.mjs test/external-template-compile.test.mjs` | exit 0 |
+| `V13` | 2 | `node --test test/context-hint.test.mjs test/inbound-topic-batch.test.mjs test/l4-pipeline.test.mjs test/mcp-feed-dedup.test.mjs test/table-card.test.mjs test/table-send.test.mjs test/hitl-protocol.test.mjs test/review-round1.test.mjs test/blocks-new-types.test.mjs test/reply-card2.test.mjs test/hitl-card.test.mjs test/image-send.test.mjs test/im-capability.test.mjs test/card-budget.test.mjs test/mcp-server.test.mjs test/cli-config-precedence.test.mjs test/*-template.test.mjs test/templates-pr-review.test.mjs test/tech-decision-template.test.mjs test/external-template-compile.test.mjs` | exit 0 |
 | `V14` | 2 | `TZ=UTC npm test` and `TZ=Asia/Shanghai npm test` | exit 0 |
 | `V15` | 2 | `npm run check:docs-onboarding && npm run check:leaks` | exit 0 |
 | `V16` | 2 | `npm pack --dry-run --json`; scope diff check against §5.2; restricted-vocabulary scan | version unchanged, 0 `specs/` entries for published package, diff within allowed scope, 0 hits |
@@ -753,7 +785,10 @@ Slice 2 base).
 - **Idempotency safety:** Gateway Webhook remains a Doorbell with existing
   `v0.9.1` `Idempotency-Key` policy unchanged; no key/`batch_id` rotation on
   un-ACK retry. Consumer Pull/Ack MUST NOT ACK before processing; whole-group
-  claim shares one per-group lease with all-or-nothing rollback; `in_flight`
+  claim uses deterministic `(received_at, message_id)` member order and shares
+  one per-group lease with lease-fenced all-or-nothing rollback, no subset
+  reselection or selection retry; rollback CAS loss leaves that member
+  `in_flight` for lease-expiry recovery (`reclaimExpiredLease`); `in_flight`
   completion requires lease-fenced `ackClaimed` (`lease_id`); pending/`received`
   or unmatched-lease ACK is refused (`ok:false`, no state change); ACK by
   `message_id` is idempotent; lease-expiry recovery re-queues only unacked
@@ -780,7 +815,13 @@ Slice 2 base).
   `test/bridge.test.mjs` key expectations MUST NOT change. All docs sync updates
   (`README.md`, `skills/agent-lark-ui/SKILL.md`, `docs/QUICKSTART.md`,
   `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`, `docs/protocol.md`) stay
-  inside their slice allowlists and keep `check:docs-onboarding` green.
+  inside their slice allowlists and keep `check:docs-onboarding` green;
+  `skills/agent-lark-ui/SKILL.md` MUST be rewritten within existing lines and
+  keep a trimmed line count in `35..50` so `test/skill-drift.test.mjs:18-19`
+  stays green (test file outside allowed scope). The shipped
+  `examples/table-long-comparison.json` stays 3 columns/3 rows and
+  `requested_mode:'auto'`, adjusted in its allowed Slice 2 scope to exceed
+  profile width 120 (or fenced code/`>4` lines) so it remains `kv_cards`.
 - **Restricted-vocabulary guard:** All Phase 0 and later Wave 3 docs, commit
   messages, and PR bodies MUST avoid restricted vocabulary and identifiers;
   automated scan hits MUST be zero.

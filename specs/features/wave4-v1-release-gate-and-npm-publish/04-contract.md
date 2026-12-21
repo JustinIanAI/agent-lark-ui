@@ -1,0 +1,728 @@
+# 04 — Contract (Wave 4, Item #66 — v1.0.0 Release Gate & First npm publish)
+
+| Field | Value |
+| --- | --- |
+| **Contract-Status** | DRAFT — Phase 0 frozen for Gate 1 review; not approved or implemented |
+| **Feature** | agent-lark-ui Wave 4 — v1.0.0 Release Gate & First npm publish (Slice C C1–C10) |
+| **Feature Slug** | `wave4-v1-release-gate-and-npm-publish` |
+| **Feature Branch** | `JustinIanAI/wave4-v1-phase0-contract` |
+| **Base Commit** | `2453be2e38435d1611daec7ff0c84590404a71ae` (`origin/main`, `v0.9.2`) |
+| **Spec Anchors** | `00-context.md`, `01-decisions.md` (`ADR-W4-001`–`014`), `02-design.md`, `03-tasks.md`, `05-evidence.md` |
+| **Freeze Rule** | After Gate 1 approval, any behavior change requires a new ADR and this contract's SHA-256 (recorded in `05-evidence.md`) must be re-pinned. |
+
+## 1. Purpose
+
+Freeze the acceptance contract for promoting `v0.9.2` to `v1.0.0` through a
+complete release gate: (C1) package metadata and tarball hygiene; (C2) version
+consistency `0.9.2` → `1.0.0` across package, lockfile, 7 bins, MCP server,
+HTTP `User-Agent`, CHANGELOG, and release notes; (C3) user documentation and
+anti-drift gates for the published-on-npm era; (C4) clean isolated `/tmp`
+tarball install E2E; (C5) offline tarball smoke with network blocked; (C6)
+isolated CLI onboarding E2E; (C7) MCP stdio E2E against the installed package;
+(C8) isolated `CODEX_HOME` local Codex CLI MCP smoke; (C9) owner live Feishu
+tenant sign-off; and (C10) a zero host pollution gate. It also freezes the
+release artifacts (`CHANGELOG.md` Why → What, `docs/releases/v1.0.0.md`,
+`docs/release-process.md`), the first `npm publish` pre-flight and rollback
+protocol, the Human Gate 2 / `bot:发版运维官` execution boundary, and the
+Wave 3.6 deferral decision checkpoint.
+
+This Phase 0 PR is documentation-only: exactly the six files in this
+directory, zero source/test/script/doc/skill/package/lockfile changes, version
+frozen at `0.9.2`. Wave 4 adds zero runtime features beyond the version string.
+
+## 2. Scope
+
+### 2.1 In scope
+
+- Phase 0: this six-file contract capsule.
+- Phase 1 (after Gate 1 and after the Wave 3.6 Decision Checkpoint is
+  resolved): all 32 technical requirements in §4, acceptance criteria
+  `AC-01`–`AC-35` in §5, and the closed Allowed Write Scope in §7.
+- Release gate stages C1–C10, release artifacts, pre-flight checklist,
+  rollback/deprecation protocol, and owner/operator release boundary.
+
+### 2.2 Out of scope
+
+- Any implementation in this Phase 0 PR; merge, tag, GitHub Release, live
+  service change, or `npm publish` by workers; direct writes to
+  `.loopx/registry.json` or `~/.loopx/registry.global.json`.
+- Wave 3.6 `INB-001` (Message Recall), `INB-002` (Message Append), `INB-003`
+  (Priority Interrupt / Steer) unless the owner explicitly pulls them in at
+  the Gate 1 Decision Checkpoint, which invalidates this capsule and requires
+  a new approved contract.
+- New runtime features, templates, card kinds, MCP tools (count remains 14),
+  protocol/store schema changes, config precedence changes, new env vars,
+  dependency changes, devDependencies, CI workflow files, or bundling/build
+  tooling.
+- Editing historical docs (`docs/releases/v0.6.0.md`–`v0.9.2.md`, old
+  `CHANGELOG.md` sections, `specs/archive/**`).
+- Creating or requiring `docs/middleware-architecture-and-v1-roadmap.md`
+  (absent at base and in git history).
+
+## 3. Definitions
+
+- **Release gate**: `scripts/release-gate/run-gate.mjs`, an orchestrator with
+  stages `static`, `c1`–`c10`, `release-docs`, `all-offline`, `all`; zero
+  external dependencies; Node.js builtins only.
+- **Sandbox**: a unique directory created under `os.tmpdir()` by
+  `fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-ui-gate-'))` with
+  isolated `HOME`, `XDG_CONFIG_HOME`, `CODEX_HOME`, npm cache, and logs;
+  removed on exit unless `--keep`.
+- **Protected roots (host)**: `~/.codex`, `~/.claude`, `~/.cursor`,
+  `~/.config/agent-lark-ui`, `~/Library/LaunchAgents`,
+  the paired macOS system daemon plist directory under `~/Library`, `~/.config/systemd/user`, `~/.loopx`,
+  `<repo>/.loopx`, `<repo>/.env`, `<repo>/.runtime`, plus any parent-env
+  `AGENT_ENV_FILE`, `FEISHU_ENV_FILE`, `FEISHU_BRIDGE_ENV_FILE`,
+  `AGENT_HITL_STORE`, `FEISHU_HITL_STORE`, or `AGENT_LARK_INBOUND_INBOX_DIR`
+  path resolved before the gate starts.
+- **Tarball manifest**: the JSON output of `npm pack --dry-run --json`
+  (single pack) listing `name`, `version`, `filename`, `files[]`,
+  `entryCount`, `size`, `unpackedSize`, `shasum`, `integrity`.
+- **Exact HEAD**: the commit SHA approved at Gate 2; the merged `main` tree
+  must equal the approved HEAD tree.
+- **C9 exact-HEAD tarball**: the `.tgz` produced from the C9 source commit
+  `H1` (SHA-256 pinned in the C9 evidence block); a later docs-only commit
+  `H2` updating only `docs/releases/v1.0.0.md` carries the evidence.
+- **Sentinel**: a synthetic placeholder value used in gate fixtures (for
+  example `secret-sentinel-gate-...`, `oc_gate_sentinel_...`,
+  `app_id_sentinel_gate_...`) that must never appear in output or committed
+  evidence.
+- **Why → What**: `CHANGELOG.md` structure where each release states the
+  purpose (`Why`) then a concise summary of the changes (`What`); detailed
+  verification logs live in `docs/releases/v1.0.0.md`.
+- **Human Gate 2**: owner approval after Gate 1-approved implementation, all
+  automated gates, and C9 PASS; authorizes `bot:发版运维官` to merge the
+  exact HEAD, tag `v1.0.0`, create the GitHub Release, upgrade the live
+  service, and perform the first `npm publish`.
+- **Wave 3.6 deferral**: `INB-001`, `INB-002`, `INB-003` are deferred to
+  after `v1.0.0` (default recommended) unless pulled in by owner decision at
+  Gate 1.
+
+## 4. Technical Requirements
+
+### C1 — Package Metadata & Tarball Hygiene
+
+- **REQ-W4-001 — Package metadata invariants.** `package.json` keeps:
+  `name: agent-lark-ui`; strict semver `version`; non-empty `description`;
+  `type: module`; `license: MIT`; non-empty `author`; `repository.url` =
+  `https://github.com/JustinIanAI/agent-lark-ui.git` (or https equivalent);
+  `homepage: https://github.com/JustinIanAI/agent-lark-ui#readme`;
+  `bugs.url: https://github.com/JustinIanAI/agent-lark-ui/issues`;
+  `keywords` ≥ 10 unique non-empty; `engines.node: >=22.0.0`; absent/false
+  `private`; absent `publishConfig`; exactly the 7 baseline `bin` entries
+  (files exist, mode `0755`, shebang `#!/usr/bin/env -S node --`); exactly
+  the 2 baseline `exports` keys with existing targets; exact 9-entry
+  `files` array; runtime `dependencies` exactly
+  `{"@larksuiteoapi/node-sdk":"^1.46.0"}`; no dev/optional/peer/bundled
+  dependencies; `scripts` exactly the 11-script set (the 7 baseline scripts
+  byte-identical plus `check:version`, `check:tarball`, `check:links`,
+  `gate:release`).
+- **REQ-W4-002 — Tarball manifest allowlist and hygiene.** `npm pack
+  --dry-run --json` (one pack) must: report `name: agent-lark-ui`,
+  `version` equal to package version, `filename:
+  agent-lark-ui-${version}.tgz`; include required entries (`package.json`,
+  `README.md`, `CHANGELOG.md`, `LICENSE`, `.env.example`, 7 `bin/*.mjs`,
+  `src/index.mjs`, `skills/agent-lark-ui/SKILL.md` + all 9
+  `skills/agent-lark-ui/references/*.json`, the 4 user docs,
+  `docs/protocol.md`, `docs/card-previews.md`, both
+  `docs/permissions/*.json`, every `docs/releases/v*.md` present at pack
+  time including `docs/releases/v${version}.md`, and every `examples/*`
+  file); contain only paths under allowed prefixes (`package.json`,
+  `README.md`, `CHANGELOG.md`, `LICENSE`, `.env.example`, `bin/`, `src/`,
+  `docs/`, `examples/`, `skills/`); exclude `test/`, `specs/`, `scripts/`,
+  `.github/`, `.git/`, `.runtime/`, `.loopx/`, `node_modules/`,
+  `package-lock.json`, any `.env`/`.env.*` other than `.env.example`, any
+  `*.log`, any `*.tgz`; keep packed `size <= 786432` bytes and
+  `unpackedSize <= 3145728` bytes; keep `.env.example` placeholder-only and
+  packed text free of real-looking credentials/chat ids/host home prefixes
+  (patterns composed from fragments so the guard passes `check:leaks`).
+- **REQ-W4-003 — Tarball hygiene guard contract.** New zero-dependency
+  `scripts/tarball-hygiene-guard.mjs` exports `RULES` and
+  `runGuard({ root, packJson })`, accepts `--root/--json/--help/--no-pack`,
+  exits `0` clean / `1` findings / `2` usage, returns deterministic sorted
+  findings with stable `code`s, does not write inside `root`, and has
+  `test/tarball-hygiene-guard.test.mjs` covering every rule positively and
+  negatively via injected `packJson` (unit tests never invoke npm). Add
+  `package.json` script `check:tarball`.
+
+### C2 — Version Consistency `0.9.2` → `1.0.0`
+
+- **REQ-W4-004 — Canonical version sync.** `package.json#version` is
+  canonical (`0.9.2` in Phase 0; `1.0.0` in Phase 1). `package-lock.json`
+  root `version` and `packages[""].version` equal it. `src/mcp-server.mjs`
+  exports `MCP_SERVER_VERSION` equal to it (`src/mcp-server.mjs:140`;
+  `'1.0.0'` in Phase 1). Dependency tree entries in the lockfile are not
+  rewritten.
+- **REQ-W4-005 — Runtime version surfaces.** All 7 bins (`agent-lark-ui`,
+  `agent-lark-send`, `agent-lark-reply`, `agent-lark-bridge`,
+  `agent-lark-image`, `agent-lark-table`, `agent-lark-mcp`) print exactly
+  `${version}\n` for `--version`/`-v` with exit `0` and empty stderr; MCP
+  `initialize` returns `serverInfo: { name: 'agent-lark-ui', version:
+  MCP_SERVER_VERSION }`; HTTP `User-Agent` continues to be dynamically
+  derived as ``agent-lark-ui/${readPackageVersion({ packageRoot })}`` in
+  `src/adapters/webhook.mjs` with no hard-coded version literal in `src/`.
+- **REQ-W4-006 — Changelog and release notes version anchor.**
+  `CHANGELOG.md` has `## [1.0.0] - YYYY-MM-DD` as the first released
+  section after `## Unreleased`, in Why → What form. `docs/releases/v1.0.0.md`
+  exists and contains `v1.0.0`. Historical `CHANGELOG.md` sections and
+  `docs/releases/v0.6.0.md`–`v0.9.2.md` are unchanged.
+- **REQ-W4-007 — Version consistency guard contract.** New zero-dependency
+  `scripts/version-consistency-guard.mjs` exports `RULES` and `runGuard`,
+  supports `--root/--json/--help/--skip-runtime/--expected-version`, exits
+  `0/1/2`, and fails closed with stable codes: `VERSION_PACKAGE_INVALID`,
+  `VERSION_LOCKFILE_MISMATCH`, `VERSION_LOCKFILE_INVALID`,
+  `VERSION_MCP_MISMATCH`, `VERSION_MCP_LITERAL_MISSING`,
+  `VERSION_UA_NOT_DYNAMIC`, `VERSION_BIN_MISMATCH`,
+  `VERSION_MCP_INIT_MISMATCH`, `VERSION_CHANGELOG_MISSING`,
+  `VERSION_RELEASE_NOTES_MISSING`, `VERSION_DOC_STALE`. It is generic over
+  the current package version, cleans its temp dirs, and has
+  `test/version-consistency-guard.test.mjs`. Release-prep updates the
+  seven test files containing `0.9.2` literals (`test/cli-unified.test.mjs`,
+  `test/mcp-inbound-inbox.test.mjs`, `test/cli-config-precedence.test.mjs`,
+  `test/user-docs-onboarding-guard.test.mjs`, `test/cli-setup.test.mjs`,
+  `test/cli-onboarding.test.mjs`, `test/security-external-template.test.mjs`)
+  without changing test intent. Add `package.json` script `check:version`.
+
+### C3 — User Documentation & Anti-Drift Gates
+
+- **REQ-W4-008 — Published-era user documentation.** `README.md`,
+  `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, and
+  `docs/AGENT-ONBOARDING.md` present npm registry installation as primary
+  (`npm install -g agent-lark-ui`, `npx --yes --package agent-lark-ui --
+  agent-lark-...`), retain the `v1.0.0` tag tarball and clone as fallback,
+  state `## Current limitations (v1.0.0)` with all still-true limitations
+  and without "not yet published on the npm registry", retain all baseline
+  required tokens and valid relative links, do not claim Wave 3.6 features
+  exist, and contain no internal ADR/REQ/task vocabulary. `SKILL.md`,
+  `docs/protocol.md`, and `docs/card-previews.md` stay unchanged unless a
+  link/version reference requires a targeted edit within scope.
+- **REQ-W4-009 — Onboarding guard updated for the published era.**
+  `scripts/user-docs-onboarding-guard.mjs` derives limitations heading,
+  limitation tokens, version allowlist, registry install pattern, and
+  tarball base from `package.json#version`; removes `v0.9.1`/future-tense
+  literals; rejects `not yet published on the npm registry` in the four
+  user docs (new `R2_UNPUBLISHED_CLAIM` behavior) and stale
+  `v0.9.2`/other-version tokens; keeps R1–R7, zero external imports,
+  `--root/--json/--help`, exit `0/1/2`, and R5 `.env.example`/no `specs/`
+  and R7 `check:docs-onboarding` checks. `test/user-docs-onboarding-guard.test.mjs`
+  fixtures updated to the published era with new negative cases; no test
+  removals.
+- **REQ-W4-010 — Docs link and internal-vocabulary isolation guard.** New
+  zero-dependency `scripts/docs-link-guard.mjs` exports `RULES` and
+  `runGuard`, accepts `--root/--json/--help`, exits `0/1/2`, scans
+  `README.md`, `docs/**/*.md`, `skills/**/SKILL.md` for relative markdown
+  and HTML links (ignoring fenced/inline code, `http(s)`, `mailto:`,
+  `tel:`, `#fragments`), fails `DOCS_LINK_BROKEN` / `DOCS_LINK_OUTSIDE_ROOT`
+  on missing/escaping targets, fails `README_INTERNAL_VOCAB` for
+  `ADR-`, `REQ-W`, `specs/`, `LoopX`, `Phase 0`, `Gate 1`, `Gate 2`,
+  `contract hash`, `W35-`, `W4-T` in README and `DOCS_INTERNAL_VOCAB` for
+  `ADR-`, `REQ-W`, `specs/` in other user docs, and `specs/` links in
+  `docs/releases/**`. Has `test/docs-link-guard.test.mjs`. Add
+  `package.json` script `check:links`.
+
+### C4 — Clean `/tmp` Tarball Install E2E
+
+- **REQ-W4-011 — Isolated install and bin resolution.** C4 creates a fresh
+  sandbox under `os.tmpdir()`, runs `npm pack --json --pack-destination
+  <sandbox>/pack` from the repo root, asserts exactly one
+  `agent-lark-ui-${version}.tgz`, installs with `npm install --prefix
+  <sandbox>/project --no-audit --no-fund --ignore-scripts --no-save
+  <tgz>`, asserts installed `agent-lark-ui/package.json` version equals
+  `${version}`, `@larksuiteoapi/node-sdk` is installed, installed tree
+  contains no `test/`, `specs/`, `scripts/`, or repo `package-lock.json`,
+  all 7 bin shims and targets exist (targets executable), each bin via shim
+  and direct `node` prints `${version}\n` for `--version` and exits `0`
+  for `--help` with non-empty usage, `npm ls --omit=dev --json` exits `0`
+  clean, and the sandbox is removed unless `--keep`. No repository
+  devDependencies are used.
+- **REQ-W4-012 — C4 check contract.** New
+  `scripts/release-gate/checks/c4-tarball-install.mjs` runs inside
+  `run-gate.mjs` `--stage c4` and `all-offline`, spawns shell-free with
+  sandbox env + host guard, records `tarball_sha256` and manifest summary,
+  emits check names `pack_manifest`, `tarball_naming`, `install`,
+  `installed_version`, `runtime_dependency`, `installed_tree_hygiene`,
+  `bin_shims`, `bin_targets`, `bin_version`, `bin_help`, `npm_ls`, and
+  fails closed with `C4_PACK_FAILED`, `C4_TARBALL_NAME_INVALID`,
+  `C4_INSTALL_FAILED`, `C4_INSTALLED_VERSION_MISMATCH`,
+  `C4_DEPENDENCY_MISSING`, `C4_INSTALLED_TREE_LEAK`,
+  `C4_BIN_SHIM_MISSING`, `C4_BIN_TARGET_MISSING`,
+  `C4_BIN_VERSION_MISMATCH`, `C4_BIN_HELP_FAILED`, `C4_NPM_LS_FAILED`,
+  `C4_NETWORK_UNAVAILABLE`.
+
+### C5 — Offline Tarball Smoke
+
+- **REQ-W4-013 — Offline local-only smoke.** Using the C4 installed
+  package with the network blocker preload (`NODE_OPTIONS=--require
+  scripts/release-gate/lib/network-block.cjs`, proxy env set to
+  `http://127.0.0.1:9`, no Feishu credentials/webhook in env), C5 verifies:
+  `agent-lark-ui --help`/`help`; `doctor --env-file <sandbox env> --json`
+  (9 checks in order, no `token_probe`, zero writes, no secret echo);
+  `agent-lark-send --list-templates --json` (8 templates),
+  `--template pr-review --schema`, `--blocks-schema`; dry-run template
+  rendering of `examples/pr-review-request.json` and
+  `examples/release-approval-request.json`; `agent-lark-reply --format card
+  --title ... --text ... --dry-run --json`; `agent-lark-table --table
+  examples/table-native-metrics.json --dry-run --json`; structured
+  validation failure on an invalid request (`ok:false` diagnostics, no
+  stack trace); local store readback through installed package exports
+  (`HitlRequestStore` register/get/list) plus `agent-lark-send
+  --outbox-status --store <sandbox store> --json` and `--metrics --store
+  <sandbox store> --json`; zero sentinel values in any output; zero lines
+  in `GATE_NETWORK_LOG`.
+- **REQ-W4-014 — Network blocker and C5 check contract.** New
+  `scripts/release-gate/lib/network-block.cjs` intercepts `net`, `tls`,
+  `dns`, `http`, `https`, and `fetch`, logs attempts to
+  `GATE_NETWORK_LOG`, throws `GATE_NETWORK_BLOCKED`, and fails closed via a
+  `patch-failed` marker. New
+  `scripts/release-gate/checks/c5-offline-smoke.mjs` runs the self-test
+  (spawned `fetch` must be blocked), all commands above, and fails closed
+  with `C5_NETWORK_ATTEMPTED`, `C5_NETWORK_BLOCKER_UNAVAILABLE`,
+  `C5_COMMAND_FAILED`, `C5_OUTPUT_ASSERTION_FAILED`,
+  `C5_SECRET_ECHOED`, `C5_STORE_READBACK_FAILED`.
+
+### C6 — CLI Onboarding E2E
+
+- **REQ-W4-015 — `doctor` presence-only.** In an isolated sandbox,
+  installed `agent-lark-ui doctor --env-file <path> --json` reports check
+  names in exact order `node_version`, `package_version`, `env_file`,
+  `app_id`, `app_secret`, `chat_id_default`, `hitl_store`,
+  `store_writable`, `webhook_url` (plus `token_probe` only with `--live`,
+  never in C6), exits `1` when any check fails and `0` otherwise, performs
+  zero writes (store path absent after run), and never echoes sentinel
+  app id, app secret, webhook token, or chat id.
+- **REQ-W4-016 — `init` permission and refusal contract.** Installed
+  `agent-lark-ui init --env-file <sandbox config path> --app-id
+  <sentinel> --app-secret <sentinel> --chat-id <sentinel> --webhook-url
+  <sentinel> --json` exits `0`, writes the env file atomically with mode
+  `0600` inside a `0700` parent, never echoes the secret/webhook token;
+  a second run without `--force` exits `1` with JSON
+  `code:'ENV_FILE_EXISTS'` and leaves file bytes/mtime unchanged;
+  `--dry-run --force` writes nothing; `--force` updates atomically with
+  mode `0600`.
+- **REQ-W4-017 — `setup --client codex|claude|cursor --install-skill`
+  isolation and idempotency.** For each client in isolated sandbox
+  (`HOME`, `XDG_CONFIG_HOME`, `CODEX_HOME`, cwd sandbox): `--dry-run
+  --install-skill --json` exits `0` and creates nothing; the first real
+  run exits `0`, writes the canonical config with mode `0600` at the
+  client default (`$CODEX_HOME/config.toml` with
+  `[mcp_servers.agent-lark-ui]` + `command`/`args = []`/`env =
+  { AGENT_ENV_FILE = "<env>" }`; claude `<cwd>/.mcp.json`; cursor
+  `~/.cursor/mcp.json` with `mcpServers["agent-lark-ui"]`), honors `--out`,
+  installs 10 skill files (`SKILL.md` + 9 sorted `references/*.json`)
+  byte-identical to the installed package's `skills/agent-lark-ui/` with
+  skill dir and `references` mode `0700`; the second real run exits `0`
+  with status `already_configured`/`config_changed:false`, config bytes
+  identical, config mtime unchanged, and skills byte-identical; zero
+  sentinel echo. New
+  `scripts/release-gate/checks/c6-cli-onboarding.mjs` fails closed with
+  `C6_DOCTOR_*`, `C6_INIT_*`, `C6_SETUP_*`, `C6_SKILL_*`, `C6_SECRET_ECHOED`.
+
+### C7 — MCP stdio E2E
+
+- **REQ-W4-018 — Protocol, version, and tool schema completeness.** Spawn
+  installed `agent-lark-mcp` over stdin/stdout with newline-delimited
+  JSON-RPC 2.0 and the network blocker. Verify `initialize` returns
+  `protocolVersion` echoed (`2024-11-05`), `serverInfo.name ===
+  'agent-lark-ui'`, `serverInfo.version === package version`,
+  `capabilities.tools.listChanged === false`, non-empty `instructions`;
+  `notifications/initialized` accepted with no response; `ping` returns
+  `{}`; `tools/list` returns exactly 14 tools in baseline order
+  (`list_decision_templates`, `get_decision_template_schema`,
+  `get_ui_blocks_schema`, `send_decision_card`,
+  `invalidate_decision_card`, `cancel_decision_card`,
+  `mark_decision_applied`, `mark_decision_failed`,
+  `get_decision_status`, `get_decision_metrics`, `wait_for_decision`,
+  `peek_inbound_inbox`, `claim_inbound_batch`, `ack_inbound_messages`),
+  each with non-empty description, `inputSchema.type === 'object'`, and
+  `additionalProperties === false`; spot-check closed properties:
+  `send_decision_card` 11 baseline properties; `wait_for_decision` 4
+  properties with `required:['request_id']`, request id pattern/max 128,
+  `timeout_ms` integer `0..600000`, `poll_interval_ms` `10..5000`;
+  `get_decision_metrics` 3 properties (`store_path`, `since`, `reconcile`);
+  inbox tools limits `1..500`, `1..50`, `1..500` message ids + optional
+  `lease_id`.
+- **REQ-W4-019 — Deterministic local tool calls.** Against installed
+  `agent-lark-mcp` with sandbox env/store and network blocked: verify
+  `list_decision_templates` (`ok:true`, 8 built-in templates),
+  `get_decision_template_schema` valid + `UNKNOWN_TEMPLATE`,
+  `get_ui_blocks_schema`; `send_decision_card` dry-run returns
+  `ok:true`, `dry_run:true`, `card_schema:'2.0'`, `card`, no `message_id`
+  and no store write; invalid template input returns `isError:true`,
+  `ok:false` structured diagnostics; `get_decision_metrics` returns
+  `tool:'get_decision_metrics'` with
+  `counts_by_state{sent,resolved,applied,failed,expired,cancelled,invalidated,unauthorized_attempts}`,
+  `closed_loop_rate`, `response_latency_ms`, `execution_latency_ms`,
+  `outbox`, `unauthorized_attempts`, and invalid `since` returns
+  `INVALID_TOOL_ARGUMENTS` with zero writes; `wait_for_decision` returns
+  `NOT_FOUND` for missing id with `timeout_ms: 0`, `{ ok:true,
+  timed_out:true, code:'TIMEOUT', found:true, status:'pending' }` for a
+  seeded pending request with `timeout_ms: 100, poll_interval_ms: 10`, and
+  `INVALID_TOOL_ARGUMENTS` for negative timeout; every `tools/call`
+  `content[0].text` JSON deep-equals `structuredContent`; zero sentinel
+  echo; zero network attempts.
+- **REQ-W4-020 — Inbound inbox MCP tools.** With
+  `AGENT_LARK_INBOUND_INBOX_DIR` unset, `peek_inbound_inbox`,
+  `claim_inbound_batch`, and `ack_inbound_messages` return `isError:true`,
+  `ok:false`, `code:'INBOX_NOT_CONFIGURED'` with zero writes/dir creation.
+  With a configured temp inbox seeded with 2 records: `peek` → `ok:true`,
+  `configured:true`, `mode:'peek'`, `total_batches:2`, `truncated:false`,
+  read-only (inbox files unchanged); `claim` → `mode:'claim'`,
+  `claimed_count:1`; `ack` → `mode:'ack'`, `configured:true`, lease-fenced,
+  idempotent re-ack, final `peek` `total_batches:0`; invalid limits return
+  `INVALID_TOOL_ARGUMENTS` with zero writes. New
+  `scripts/release-gate/checks/c7-mcp-stdio.mjs` +
+  `scripts/release-gate/lib/mcp-client.mjs` fail closed with
+  `C7_SPAWN_FAILED`, `C7_PROTOCOL_ERROR`, `C7_INITIALIZE_MISMATCH`,
+  `C7_TOOLS_LIST_MISMATCH`, `C7_SCHEMA_MISMATCH`,
+  `C7_TOOL_RESULT_MISMATCH`, `C7_WAIT_CONTRACT_MISMATCH`,
+  `C7_METRICS_CONTRACT_MISMATCH`, `C7_INBOX_CONTRACT_MISMATCH`,
+  `C7_NETWORK_ATTEMPTED`, `C7_SECRET_ECHOED`.
+
+### C8 — Isolated `CODEX_HOME` Local Codex CLI MCP Smoke
+
+- **REQ-W4-021 — Isolated Codex setup and CLI readback with deterministic
+  skip/require.** New `scripts/release-gate/checks/c8-codex-cli.mjs`
+  supports `--codex-mode auto|required|skip` (env `GATE_CODEX_MODE`, flag
+  wins). `skip` → `SKIP` `C8_SKIPPED_BY_FLAG`. Binary absent: `auto` →
+  `SKIP` `SKIPPED_CODEX_UNAVAILABLE` (non-failing, explicit in report);
+  `required` → `FAIL` `C8_CODEX_MISSING`. Binary present: create sandbox
+  with `CODEX_HOME=<sandbox>/codex-home` and `EMPTY_CODEX_HOME`; run
+  installed `agent-lark-ui setup --client codex --env-file <sandbox env>
+  --install-skill --dry-run --json` (writes nothing), then real run
+  (config `0600`, 10 skill files, dirs `0700`); `codex mcp list --json`
+  returns an array with exactly one `agent-lark-ui` entry
+  (`enabled:true`, `transport.type:'stdio'`, `transport.command` equal to
+  installed `<packageDir>/bin/agent-lark-mcp.mjs`, `transport.args:[]`,
+  `transport.env.AGENT_ENV_FILE` equal to sandbox env path);
+  `codex mcp get agent-lark-ui --json` matches; `codex mcp list --json`
+  with `CODEX_HOME=<EMPTY_CODEX_HOME>` returns `[]`; host `~/.codex`
+  untouched (C10 snapshot). Failure codes per `ADR-W4-010`.
+
+### C9 — Owner Live Feishu Tenant Sign-Off
+
+- **REQ-W4-022 — Owner live sign-off quad checkpoints and sanitized
+  evidence.** Owner executes on the tarball produced from the C9 source
+  commit `H1` (installed, not repo checkout) and records PASS/FAIL for:
+  (1) Card 2.0 live delivery with `ok:true`, real `message_id` and store
+  readback (`agent-lark-send --status <id> --store <owner store> --json`
+  `found:true`); (2) interactive callback with
+  `agent-lark-bridge --local-hitl` commits resolution and sanitized bridge
+  logs contain zero Feishu error code `200672`; (3) Wave 3.5 `pr-review`
+  card fidelity (native five-column round matrix + prose sum match) and
+  built-in store readback with no `STORE_PERSIST_FAILED` /
+  `STORE_READBACK_FAILED`; (4) busy-period Pull drain zero-loss for N
+  messages using installed `agent-lark-ui inbox pull --peek|--claim` and
+  `inbox ack` and one MCP cycle of `peek_inbound_inbox` /
+  `claim_inbound_batch` / `ack_inbound_messages` (every message observed,
+  claimed, acked exactly once; final peek empty; ack idempotent; gateway
+  idempotency key unchanged). Evidence block markers
+  `<!-- C9-SIGNOFF:START -->` … `<!-- C9-SIGNOFF:END -->` in
+  `docs/releases/v1.0.0.md` contain tarball SHA-256 (64 hex), source
+  commit (`H1`), UTC date, operator role `owner`, four PASS lines
+  including `N`, sanitization confirmation, and zero secret/id/host-path
+  patterns. A later docs-only commit `H2` touches only
+  `docs/releases/v1.0.0.md`. `scripts/release-gate/checks/c9-evidence.mjs`
+  validates this block; `--final` fails `C9_EVIDENCE_PENDING` when
+  missing/incomplete/PENDING; `--expect-tarball-sha256` fails
+  `C9_TARBALL_SHA_MISMATCH`; `--expect-source-commit` fails
+  `C9_COMMIT_MISMATCH`; sanitization fail `C9_EVIDENCE_SANITIZATION`.
+
+### C10 — Zero Host Pollution Gate
+
+- **REQ-W4-023 — Host protected-roots invariant, child guard, and sandbox
+  cleanup.** `scripts/release-gate/lib/host-snapshot.mjs` computes
+  deterministic pre/post snapshots of the protected roots in §3 (missing
+  roots recorded absent; recursive `lstat` entries with
+  `type/size/mtimeMs/mode`, SHA-256 for files ≤ 1 MiB; depth limit 8;
+  digest); `scripts/release-gate/lib/host-guard.cjs` preloaded into every
+  Node child via `NODE_OPTIONS=--require` denies `fs`/`fs.promises` access
+  (read/stat/readdir/write/etc.) to protected roots, logs to
+  `GATE_HOST_ACCESS_LOG`, throws `GATE_HOST_ACCESS_BLOCKED`;
+  `sandboxEnv`/`assertIsolatedEnv` strip parent credentials and reject any
+  child env path escaping the sandbox; `all-offline` wraps C1–C8 with one
+  before/after snapshot and fails closed with `C10_HOST_MUTATED` (any
+  add/remove/type/size/mtime/mode/sha change), `C10_HOST_ACCESS_BLOCKED`,
+  `C10_SNAPSHOT_INCOMPLETE`, `C10_WORKTREE_DIRTY` (gate changes repo
+  worktree or starts dirty), `C10_SANDBOX_LEAK` (leftover sandbox without
+  `--keep`), and includes zero digest change for LoopX registry paths.
+  `scripts/release-gate/checks/c10-host-pollution.mjs` provides the
+  standalone `--stage c10` self-test and wrapper report fields.
+
+### Release & npm publish gate
+
+- **REQ-W4-024 — CHANGELOG strictly Why → What.** `CHANGELOG.md` adds
+  `## [1.0.0] - YYYY-MM-DD` directly under `## Unreleased` with a Why
+  paragraph and a What summary; detailed verification logs, commit
+  breakdowns, and evidence tables live only in `docs/releases/v1.0.0.md`;
+  historical sections are untouched. `release-docs` check fails
+  `CHANGELOG_WHY_MISSING` / `CHANGELOG_WHAT_MISSING`.
+- **REQ-W4-025 — Release notes required sections.**
+  `docs/releases/v1.0.0.md` contains: title with `v1.0.0`, release date,
+  base commit provenance (`2453be2` / `v0.9.2`); `## Release summary`;
+  `## C1–C10 evidence matrix` with rows C1–C10 and statuses; `## Dual-TZ
+  test results` with exact `TZ=UTC` and `TZ=Asia/Shanghai` counts/durations;
+  `## Tarball manifest` with filename, entry count, packed/unpacked sizes,
+  SHA/integrity per the gate report rule in `03-tasks.md` W4-T12 step 3,
+  plus grouped manifest summary; `## Upgrade notes from v0.9.2` numbered
+  steps; verification list and no-secrets note. `release-docs` fails
+  `RELEASE_NOTES_SECTION_MISSING`.
+- **REQ-W4-026 — Release process doc: pre-flight and rollback.**
+  `docs/release-process.md` contains `## Release gate stages`,
+  `## Exact-HEAD release sequence`, `## npm publish pre-flight checklist`
+  (file list audit, unpacked size, name availability `npm view
+  agent-lark-ui version`, auth `npm whoami`, 2FA/OTP, explicit `--access
+  public`, `npm publish --dry-run --access public` manifest comparison,
+  post-publish `npm view agent-lark-ui@1.0.0 version dist.tarball
+  dist.integrity dist.shasum` and fresh `/tmp` install smoke for all 7
+  bins), `## Post-publish verification`, `## Rollback and deprecation
+  protocol` (never reuse version; `npm deprecate agent-lark-ui@1.0.0
+  "<sanitized reason>"` + publish fixed `1.0.1` preferred; unpublish only
+  within registry policy window with explicit owner approval; GitHub
+  Release update; live service rollback by reinstalling previous approved
+  tarball), `## Human Gate 2 approval record`, and `## Scope boundary
+  (Wave 3.6 deferred)`. `release-docs` fails
+  `RELEASE_PROCESS_SECTION_MISSING`.
+- **REQ-W4-027 — Human Gate 2 and `bot:发版运维官` execution boundary.**
+  Workers never merge, tag, create a GitHub Release, change a live service,
+  or publish. After Gate 2 approval naming exact HEAD `H2` and tree SHA,
+  `bot:发版运维官` verifies PR base/HEAD/checks/clean tree, merges so
+  `origin/main` tree equals `H2` tree, pushes annotated tag `v1.0.0` on the
+  merge commit, creates the GitHub Release from `docs/releases/v1.0.0.md`,
+  upgrades the live service using the owner-approved procedure and existing
+  owner env, runs the publish pre-flight and `npm publish --access public`
+  (with `--otp` if prompted), runs post-publish install smoke, and records
+  merge commit SHA, tag object SHA, release URL, package version, and smoke
+  result without secrets. `release-docs` verifies the boundary sections
+  exist.
+- **REQ-W4-028 — Wave 3.6 scope boundary and Gate 1 Decision Checkpoint.**
+  `INB-001`, `INB-002`, `INB-003` are deferred by default to after
+  `v1.0.0` (target `v1.0.1` or `v1.1.0`, no schedule commitment beyond
+  post-v1.0.0). No v1.0.0 requirement, AC, task, or artifact depends on
+  them; C9 uses only existing inbox CLI/MCP tools; user docs do not claim
+  them as shipped. **Gate 1 Decision Checkpoint:** the owner either
+  confirms deferral (Recommended) or directs pull-in before `v1.0.0`
+  (which invalidates this capsule and requires a new/re-pinned approved
+  contract). `release-docs` fails `WAVE36_CLAIMED_SHIPPED` if user docs
+  claim those features; `docs/release-process.md` records the deferral.
+
+### Harness & regression
+
+- **REQ-W4-029 — Orchestrator contract.**
+  `scripts/release-gate/run-gate.mjs` implements `--stage` (repeatable:
+  `static`, `c1`–`c10`, `release-docs`, `all-offline`, `all`), `--json`,
+  `--report <path>`, `--keep`, `--codex-mode`, `--final`,
+  `--check-evidence`, `--expect-tarball-sha256`, `--expect-source-commit`,
+  `--root`, `--help`; exit `0` all requested stages pass (or explicit C8
+  skip in auto / `c9` `MANUAL_PENDING` without `--final`), `1` any
+  failure, `2` usage; versioned deterministic report (`report_version: 1`)
+  per `02-design.md` §2.3; zero external dependencies; no writes outside
+  sandboxes and optional report path; `test/release-gate-lib.test.mjs`
+  covers libraries and report sanitization.
+- **REQ-W4-030 — Dependency and metadata freeze.** Runtime dependencies
+  remain exactly `@larksuiteoapi/node-sdk ^1.46.0`; no devDependencies;
+  Node.js `>=22.0.0`; ESM; no new runtime env vars or config keys; only
+  `src/mcp-server.mjs` line 140 changes under `src/`.
+- **REQ-W4-031 — Dual-TZ regression and existing guards.**
+  `TZ=UTC npm test` and `TZ=Asia/Shanghai npm test` pass with all existing
+  tests updated only for version literals/published-era docs fixtures and
+  all new tests; `npm run check:leaks`, `npm run check:docs-onboarding`,
+  `npm run check:tarball`, `npm run check:version`, `npm run check:links`
+  pass; `test/skill-drift.test.mjs` remains green.
+- **REQ-W4-032 — Evidence integrity and sanitization.** Guard/gate tests
+  cover every fail-closed code they can trigger offline; reports and
+  committed evidence redact sentinel secrets, tokens, host home prefixes,
+  and live ids; `05-evidence.md` pins the SHA-256 of frozen
+  `04-contract.md`; Phase 0 diff contains only the six capsule files.
+
+## 5. Acceptance Criteria matrix
+
+| ID | Slice | Verifiable criterion | Target artifacts / scripts | Exact verification command | Fail-closed condition |
+| --- | --- | --- | --- | --- | --- |
+| AC-01 | C1 | All metadata invariants hold: 7 bins/modes/shebang, 2 exports, 9 `files`, only `@larksuiteoapi/node-sdk`, no devDeps/private/publishConfig, exact 11 scripts | `package.json`, `scripts/tarball-hygiene-guard.mjs` | `node scripts/tarball-hygiene-guard.mjs --json` (or `npm run check:tarball`) | Any finding exits 1, e.g. `MF_DEPENDENCY_EXTRA`, `MF_BIN_MISSING`, `MF_SCRIPT_MISMATCH` |
+| AC-02 | C1 | `npm pack --dry-run --json` manifest has all required entries (including `.env.example`, 10 skill files, `docs/releases/v1.0.0.md`, all examples), zero forbidden paths (`test/`, `specs/`, `scripts/`, `.env`, `.runtime/`, `.loopx/`, lockfile, logs, tgz), packed ≤ 786432 bytes, unpacked ≤ 3145728 bytes, no secret/chat-id leaks | `scripts/tarball-hygiene-guard.mjs` | `node scripts/tarball-hygiene-guard.mjs --json`; `npm pack --dry-run --json` | Exit 1 (`PACK_FORBIDDEN_ENTRY`, `PACK_REQUIRED_MISSING`, `TARBALL_SIZE_EXCEEDED`, `CONTENT_SECRET_FOUND`) |
+| AC-03 | C1 | Guard unit tests cover every rule positively/negatively using injected `packJson`, CLI `--json/--help`, exit 0/1/2; zero external imports | `test/tarball-hygiene-guard.test.mjs` | `TZ=UTC node --test test/tarball-hygiene-guard.test.mjs` | Non-zero test exit or missing rule coverage |
+| AC-04 | C2 | `package.json#version` = `package-lock.json` root and `packages[""].version` = `MCP_SERVER_VERSION` = `1.0.0`; no `0.9.2` on these surfaces | `package.json`, `package-lock.json`, `src/mcp-server.mjs:140`, `scripts/version-consistency-guard.mjs` | `node scripts/version-consistency-guard.mjs --json` (or `npm run check:version`) | Exit 1 (`VERSION_PACKAGE_INVALID`, `VERSION_LOCKFILE_MISMATCH`, `VERSION_MCP_MISMATCH`) |
+| AC-05 | C2 | All 7 bins print `1.0.0\n` for `--version`/`-v` (exit 0, empty stderr); MCP `initialize.serverInfo.version === '1.0.0'`; webhook User-Agent remains dynamic with no hard-coded version literal in `src/` | `bin/*.mjs`, `src/cli-meta.mjs`, `src/mcp-server.mjs`, `src/adapters/webhook.mjs`, `scripts/version-consistency-guard.mjs` | `node scripts/release-gate/run-gate.mjs --stage c2 --json` | Exit 1 (`VERSION_BIN_MISMATCH`, `VERSION_MCP_INIT_MISMATCH`, `VERSION_UA_NOT_DYNAMIC`) |
+| AC-06 | C2 | `CHANGELOG.md` has topmost `## [1.0.0] - YYYY-MM-DD` Why→What after `## Unreleased`; `docs/releases/v1.0.0.md` exists with `v1.0.0`; historical sections/release files untouched; user docs contain no stale `v0.9.2`/unpublished phrase | `CHANGELOG.md`, `docs/releases/v1.0.0.md`, user docs | `node scripts/version-consistency-guard.mjs --json`; `git diff origin/main -- docs/releases/v0.9.2.md CHANGELOG.md` (historical sections unchanged) | Exit 1 (`VERSION_CHANGELOG_MISSING`, `VERSION_RELEASE_NOTES_MISSING`, `VERSION_DOC_STALE`) |
+| AC-07 | C2 | Version guard generic over current version; unit tests cover every static code + runtime mocks; temp dirs cleaned | `test/version-consistency-guard.test.mjs` | `TZ=UTC node --test test/version-consistency-guard.test.mjs` | Non-zero test exit |
+| AC-08 | C3 | README/QUICKSTART/INTEGRATIONS/AGENT-ONBOARDING use registry-primary install (`npm install -g agent-lark-ui`, `npx --yes --package agent-lark-ui --`), keep `v1.0.0` tarball fallback, `## Current limitations (v1.0.0)`, no unpublished phrase, no Wave 3.6 shipped claims, required tokens retained | user docs, `scripts/user-docs-onboarding-guard.mjs` | `npm run check:docs-onboarding`; `grep -n "not yet published on the npm registry\|v0.9.2" README.md docs/QUICKSTART.md docs/INTEGRATIONS.md docs/AGENT-ONBOARDING.md` (expected no matches) | Guard exit 1 (`R2_UNPUBLISHED_CLAIM`, `R2_LIMITATIONS_HEADING`, `R3_REGISTRY_INSTALL`, stale version) or grep match |
+| AC-09 | C3 | Onboarding guard version-derived (no `v0.9.1`/future literals), rejects unpublished claim and stale versions, R1–R7 preserved, tests updated with new negatives, no tests removed | `scripts/user-docs-onboarding-guard.mjs`, `test/user-docs-onboarding-guard.test.mjs` | `npm run check:docs-onboarding`; `TZ=UTC node --test test/user-docs-onboarding-guard.test.mjs` | Guard/test exit non-zero |
+| AC-10 | C3 | Docs link guard finds zero broken relative links across `README.md`, `docs/**/*.md`, `skills/**/SKILL.md`; README zero internal vocab tokens; other user docs zero `ADR-`/`REQ-W`/`specs/`; tests cover positive/negative links and vocab | `scripts/docs-link-guard.mjs`, `test/docs-link-guard.test.mjs` | `node scripts/docs-link-guard.mjs --json`; `TZ=UTC node --test test/docs-link-guard.test.mjs` | Exit 1 (`DOCS_LINK_BROKEN`, `DOCS_LINK_OUTSIDE_ROOT`, `README_INTERNAL_VOCAB`, `DOCS_INTERNAL_VOCAB`) |
+| AC-11 | C4 | Pack + clean install in unique `/tmp` sandbox isolated from repo; installed version `1.0.0`; `@larksuiteoapi/node-sdk` present; installed tree has no `test/`/`specs/`/`scripts/`/repo lockfile; `npm ls --omit=dev` clean; sandbox removed | `scripts/release-gate/checks/c4-tarball-install.mjs` | `node scripts/release-gate/run-gate.mjs --stage c4 --json` | Exit 1 (`C4_PACK_FAILED`, `C4_INSTALL_FAILED`, `C4_INSTALLED_VERSION_MISMATCH`, `C4_DEPENDENCY_MISSING`, `C4_INSTALLED_TREE_LEAK`, `C4_NPM_LS_FAILED`, `C4_NETWORK_UNAVAILABLE`) |
+| AC-12 | C4 | All 7 bin shims and targets exist; each `--version` prints `1.0.0\n` (shim + direct `node`) and `--help` exits 0 with usage | C4 check | `node scripts/release-gate/run-gate.mjs --stage c4 --json` | Exit 1 (`C4_BIN_SHIM_MISSING`, `C4_BIN_TARGET_MISSING`, `C4_BIN_VERSION_MISMATCH`, `C4_BIN_HELP_FAILED`) |
+| AC-13 | C5 | Network-blocked installed smoke: `agent-lark-ui --help`/`help`, `doctor --json` (9 checks, no sentinel, no store create), `--list-templates` (8), `--schema`, `--blocks-schema`, pr-review/release-approval dry-runs, reply card dry-run, table dry-run, structured validation error | `scripts/release-gate/checks/c5-offline-smoke.mjs`, `scripts/release-gate/lib/network-block.cjs` | `node scripts/release-gate/run-gate.mjs --stage c5 --json` | Exit 1 (`C5_COMMAND_FAILED`, `C5_OUTPUT_ASSERTION_FAILED`, `C5_NETWORK_BLOCKER_UNAVAILABLE`, `C5_SECRET_ECHOED`) |
+| AC-14 | C5 | Local store readback works via installed `HitlRequestStore` + `--outbox-status`/`--metrics` against sandbox store; network log empty; blocker self-test blocks `fetch` | C5 check | `node scripts/release-gate/run-gate.mjs --stage c5 --json` | Exit 1 (`C5_STORE_READBACK_FAILED`, `C5_NETWORK_ATTEMPTED`, `C5_NETWORK_BLOCKER_UNAVAILABLE`) |
+| AC-15 | C6 | `doctor` missing env exits 1 with exact 9 check names; after init doctor zero-write (store absent), no sentinel echo; `--live` never invoked | `scripts/release-gate/checks/c6-cli-onboarding.mjs` | `node scripts/release-gate/run-gate.mjs --stage c6 --json` | Exit 1 (`C6_DOCTOR_*`, `C6_SECRET_ECHOED`) |
+| AC-16 | C6 | `init` creates file mode `0600` in `0700` parent, never echoes secret; second run `ENV_FILE_EXISTS` exit 1 with bytes/mtime unchanged; dry-run writes nothing; `--force` updates atomically | C6 check | `node scripts/release-gate/run-gate.mjs --stage c6 --json` | Exit 1 (`C6_INIT_*`, `C6_SECRET_ECHOED`) |
+| AC-17 | C6 | For codex/claude/cursor: dry-run writes nothing; first run writes canonical config `0600` at sandbox default (or `--out`) and 10 byte-equal skill files with dirs `0700`; second run `already_configured`, bytes/mtime unchanged; zero sentinel echo | C6 check | `node scripts/release-gate/run-gate.mjs --stage c6 --json` | Exit 1 (`C6_SETUP_*`, `C6_SKILL_*`, `C6_SECRET_ECHOED`) |
+| AC-18 | C7 | Installed MCP stdio `initialize` returns `serverInfo.name='agent-lark-ui'`, `version='1.0.0'`, `capabilities.tools.listChanged=false`, instructions non-empty; `ping` ok; `tools/list` exactly 14 tools in order, all schemas closed (`additionalProperties:false`) with required properties/bounds | `scripts/release-gate/checks/c7-mcp-stdio.mjs`, `scripts/release-gate/lib/mcp-client.mjs` | `node scripts/release-gate/run-gate.mjs --stage c7 --json` | Exit 1 (`C7_INITIALIZE_MISMATCH`, `C7_TOOLS_LIST_MISMATCH`, `C7_SCHEMA_MISMATCH`, `C7_PROTOCOL_ERROR`) |
+| AC-19 | C7 | Deterministic local tool calls: template list (8), template schema valid + `UNKNOWN_TEMPLATE`, blocks schema, `send_decision_card` dry-run preview with no store write, invalid input structured `isError:true`, each `tools/call` text equals `structuredContent` | C7 check | `node scripts/release-gate/run-gate.mjs --stage c7 --json` | Exit 1 (`C7_TOOL_RESULT_MISMATCH`, `C7_SCHEMA_MISMATCH`) |
+| AC-20 | C7 | `get_decision_metrics` returns documented keys over sandbox store and rejects bad `since` with `INVALID_TOOL_ARGUMENTS` zero writes; `wait_for_decision` returns `NOT_FOUND` missing, `TIMEOUT` (`found:true`, pending) seeded, invalid args error | C7 check | `node scripts/release-gate/run-gate.mjs --stage c7 --json` | Exit 1 (`C7_METRICS_CONTRACT_MISMATCH`, `C7_WAIT_CONTRACT_MISMATCH`) |
+| AC-21 | C7 | Inbox MCP tools: unset dir → `INBOX_NOT_CONFIGURED` zero writes; configured temp inbox peek read-only (`total_batches:2`), claim lease (`claimed_count:1`), ack idempotent, final peek empty, invalid limits error; network log empty; no sentinel | C7 check | `node scripts/release-gate/run-gate.mjs --stage c7 --json` | Exit 1 (`C7_INBOX_CONTRACT_MISMATCH`, `C7_NETWORK_ATTEMPTED`, `C7_SECRET_ECHOED`) |
+| AC-22 | C8 | Isolated `CODEX_HOME`: setup dry-run writes nothing; real run writes config/skills; `codex mcp list --json` and `codex mcp get agent-lark-ui --json` show the server with `command=<packageDir>/bin/agent-lark-mcp.mjs`, `args:[]`, `env.AGENT_ENV_FILE=<sandbox env>`; empty `CODEX_HOME` lists `[]`; host `~/.codex` untouched; absent binary skips `SKIPPED_CODEX_UNAVAILABLE` in `auto` and fails `C8_CODEX_MISSING` in `required` | `scripts/release-gate/checks/c8-codex-cli.mjs` | `node scripts/release-gate/run-gate.mjs --stage c8 --codex-mode required --json` (release); absent-binary fixture with `--codex-mode auto` → SKIP | Exit 1 (`C8_CODEX_MISSING`, `C8_SETUP_FAILED`, `C8_CODEX_*`, `C8_CODEX_ISOLATION_FAILED`) or missing SKIP code |
+| AC-23 | C9 | Owner sign-off on exact-HEAD tarball: four checkpoints PASS (Card 2.0 live delivery; interactive callback zero `200672`; Wave 3.5 pr-review fidelity + store readback; busy-period Pull drain zero-loss N with CLI + MCP); sanitized evidence block with tarball SHA/commit/date/N and zero secret/id patterns; docs-only `H2` delta | `docs/releases/v1.0.0.md`, `docs/release-process.md`, `scripts/release-gate/checks/c9-evidence.mjs` | Manual owner execution + `node scripts/release-gate/run-gate.mjs --stage c9 --check-evidence --final --expect-tarball-sha256 <64hex> --expect-source-commit <40hex> --json` | Exit 1 (`C9_EVIDENCE_PENDING`, `C9_TARBALL_SHA_MISMATCH`, `C9_COMMIT_MISMATCH`, `C9_EVIDENCE_SANITIZATION`) |
+| AC-24 | C10 | `all-offline` pre/post host snapshots equal; zero blocked accesses; protected roots (`~/.codex`, `~/.claude`, `~/.cursor`, `~/.config/agent-lark-ui`, host service-manager dirs, LoopX registry paths, live env/store candidates, repo `.loopx`/`.env`/`.runtime`) unchanged; host-guard self-test blocks protected reads/writes and allows sandbox paths | `scripts/release-gate/lib/host-snapshot.mjs`, `host-guard.cjs`, `checks/c10-host-pollution.mjs`, `run-gate.mjs` | `node scripts/release-gate/run-gate.mjs --stage all-offline --json`; `node scripts/release-gate/run-gate.mjs --stage c10 --json` | Exit 1 (`C10_HOST_MUTATED`, `C10_HOST_ACCESS_BLOCKED`, `C10_SNAPSHOT_INCOMPLETE`) |
+| AC-25 | C10 | Gate leaves repo worktree clean, removes sandboxes (unless `--keep`), writes zero LoopX registry files, and reports only sanitized sandbox basenames | `run-gate.mjs`, C10 check | `git status --porcelain` before/after `node scripts/release-gate/run-gate.mjs --stage all-offline --json`; verify report has no host paths | Exit 1 (`C10_WORKTREE_DIRTY`, `C10_SANDBOX_LEAK`) or non-empty git status |
+| AC-26 | Release | `CHANGELOG.md` `[1.0.0]` strictly Why→What with detailed logs only in release notes; `docs/releases/v1.0.0.md` has title/date/provenance, Release summary, C1–C10 evidence matrix, Dual-TZ test results, Tarball manifest, Upgrade notes from v0.9.2, Verification, no-secrets note | `CHANGELOG.md`, `docs/releases/v1.0.0.md`, `scripts/release-gate/checks/release-docs.mjs` | `node scripts/release-gate/run-gate.mjs --stage release-docs --json` | Exit 1 (`CHANGELOG_WHY_MISSING`, `CHANGELOG_WHAT_MISSING`, `RELEASE_NOTES_SECTION_MISSING`) |
+| AC-27 | Release | `docs/release-process.md` has stage list, exact-HEAD sequence, npm publish pre-flight checklist (file audit/size/name availability/auth/2FA/OTP/`--access public`/dry-run manifest/post-publish install smoke), post-publish verification, rollback/deprecation protocol, Gate 2 record, Wave 3.6 deferral note | `docs/release-process.md`, `release-docs` check | `node scripts/release-gate/run-gate.mjs --stage release-docs --json`; `npm run check:links` | Exit 1 (`RELEASE_PROCESS_SECTION_MISSING`) or broken link |
+| AC-28 | Release | Non-publishing `npm publish --dry-run --access public` from clean release HEAD lists the same tarball manifest as the approved pack; no publish occurs in Phase 1 | `docs/release-process.md`, Phase 1 evidence handoff | `npm publish --dry-run --access public` (operator/worker non-publishing pre-flight; manifest compared to `npm pack --dry-run --json`) | Manifest mismatch or unexpected extra/missing files; abort before Gate 2 |
+| AC-29 | Release | Human Gate 2 and `bot:发版运维官` boundary documented and honored: no worker merge/tag/release/live change/publish; execution sequence requires exact-HEAD tree equality, annotated tag `v1.0.0`, GitHub Release, live upgrade, first publish, post-publish smoke | `docs/release-process.md`, `04-contract.md`, PR/ops records | Review of `docs/release-process.md` (`release-docs` check); `gh pr view` state/author checks | Any worker merge/publish attempt or missing boundary section |
+| AC-30 | Release | Wave 3.6 `INB-001`/`INB-002`/`INB-003` deferred by default; Gate 1 Decision Checkpoint present in capsule; no v1.0.0 requirement/AC/task depends on them; user docs do not claim them shipped; deferral noted in release process | `01-decisions.md` `ADR-W4-014`, `04-contract.md` `REQ-W4-028`, `docs/release-process.md`, user docs | `node scripts/release-gate/run-gate.mjs --stage release-docs --json`; `grep -RniE "INB-00[123]|Message Recall|Message Append|Priority Interrupt" README.md docs/QUICKSTART.md docs/INTEGRATIONS.md docs/AGENT-ONBOARDING.md` (expected no matches) | `WAVE36_CLAIMED_SHIPPED` or grep matches or missing checkpoint |
+| AC-31 | Harness | `run-gate.mjs` supports all documented flags/stages, exit 0/1/2, deterministic report schema, zero external deps; lib tests cover sandbox/exec/redact/network-block/host-guard/snapshot/mcp-client/report | `scripts/release-gate/run-gate.mjs`, libs, `test/release-gate-lib.test.mjs` | `node scripts/release-gate/run-gate.mjs --help`; `TZ=UTC node --test test/release-gate-lib.test.mjs`; `node scripts/release-gate/run-gate.mjs --stage all-offline --json` | Non-zero test exit, exit 2 on valid stage, malformed report, external import |
+| AC-32 | Harness | Dependency/metadata freeze: only `@larksuiteoapi/node-sdk ^1.46.0`, no devDeps, Node `>=22.0.0`, ESM; only `src/mcp-server.mjs` line 140 changes under `src/`; Phase 0 changes only six capsule files with version still `0.9.2` | `package.json`, `package-lock.json`, diff | `node scripts/tarball-hygiene-guard.mjs --json`; Phase 0: `git diff --name-only origin/main...HEAD` | Any scope leak or dependency finding |
+| AC-33 | Regression | `TZ=UTC npm test` and `TZ=Asia/Shanghai npm test` pass with all existing + new tests; `check:leaks`, `check:docs-onboarding`, `check:tarball`, `check:version`, `check:links` pass; `test/skill-drift.test.mjs` green | tests, guards | `TZ=UTC npm test`; `TZ=Asia/Shanghai npm test`; `npm run check:leaks`; `npm run check:docs-onboarding`; `npm run check:tarball`; `npm run check:version`; `npm run check:links` | Any failure or non-zero exit |
+| AC-34 | Phase 0 | Six capsule files only; zero production/test/package/version changes; tests/guards green; `npm pack --dry-run` unchanged baseline (115 entries, `v0.9.2`, no `specs/`); no forbidden literals in capsule | this directory, guards | `git diff --stat origin/main`; `git diff --name-only origin/main...HEAD`; `npm pack --dry-run --json`; `npm run check:leaks`; `npm run check:docs-onboarding`; `TZ=UTC npm test`; `TZ=Asia/Shanghai npm test` | Any path outside the six capsule files, version ≠ 0.9.2, pack includes specs/test, any guard/test failure |
+| AC-35 | Release aggregate | `gate:release --stage all-offline --json` reports PASS for `static`, `c1`–`c8`, `c10` with `host_pollution.before_digest === after_digest`, `mutated_roots: []`, `blocked_accesses: 0`, and C9 `MANUAL_PENDING` (or PASS with validated evidence under `--stage all --final`) | `scripts/release-gate/run-gate.mjs` | `node scripts/release-gate/run-gate.mjs --stage all-offline --json`; before Gate 2: `node scripts/release-gate/run-gate.mjs --stage all --final --json` | Any FAIL/SKIP when `--codex-mode required`, digest mismatch, pending C9 under `--final` |
+
+## 6. Verification Plan
+
+### 6.1 Phase 0 verification (this PR)
+
+1. `git fetch origin main`; `git merge-base HEAD origin/main` equals
+   `origin/main` (`2453be2e38435d1611daec7ff0c84590404a71ae`).
+2. `TZ=UTC npm test` and `TZ=Asia/Shanghai npm test`: baseline 1661/1661
+   pass, 0 fail.
+3. `npm run check:docs-onboarding`: `docs-onboarding-guard: OK`.
+4. `npm run check:leaks`: 285 files scanned, 0 findings (includes the six new
+   capsule files).
+5. `npm pack --dry-run --json`: unchanged `agent-lark-ui@0.9.2`, 115 entries,
+   zero `specs/` entries (capsule files under `specs/` are not packed).
+6. Host-path/restricted-vocabulary scan over the six capsule files
+   (case-insensitive grep for restricted terms, personal identifiers, host
+   service names, home prefixes): 0 matches.
+7. `git diff --stat origin/main`: only the six
+   `specs/features/wave4-v1-release-gate-and-npm-publish/*.md` files.
+
+### 6.2 Phase 1 verification tree
+
+- **Static guards**: `npm run check:tarball`, `npm run check:version`,
+  `npm run check:links`, `npm run check:docs-onboarding`,
+  `npm run check:leaks`.
+- **Unit tests**: `TZ=UTC npm test`, `TZ=Asia/Shanghai npm test` (existing
+  suites + `test/tarball-hygiene-guard.test.mjs`,
+  `test/version-consistency-guard.test.mjs`,
+  `test/docs-link-guard.test.mjs`, `test/release-gate-lib.test.mjs`).
+- **Stage gates** (each via
+  `node scripts/release-gate/run-gate.mjs --stage <id> --json`):
+  `static`, `c1`, `c2`, `c3`, `c4`, `c5`, `c6`, `c7`, `c8` (with
+  `--codex-mode required` for release), `release-docs`.
+- **Aggregate**: `node scripts/release-gate/run-gate.mjs --stage all-offline --json`
+  (wraps C1–C8 + C10 with host snapshot); before Gate 2:
+  `node scripts/release-gate/run-gate.mjs --stage all --final --expect-tarball-sha256 <64hex> --expect-source-commit <40hex> --json`.
+- **Owner C9**: manual live sign-off on exact-HEAD tarball, evidence block
+  update (`H2` docs-only), automated re-run at `H2`.
+- **Non-publishing publish pre-flight**: `npm publish --dry-run --access public`
+  from clean release HEAD; manifest comparison with `npm pack --dry-run
+  --json`; no publish by worker.
+- **Phase 1 scope audit**: `git diff --stat origin/main...HEAD` confined to
+  §7; `git diff origin/main -- src/` shows only `src/mcp-server.mjs` line
+  140; `git diff origin/main -- docs/releases/v0.6.0.md ... v0.9.2.md`
+  empty.
+- **Environment prerequisites**: Node.js `>=22.0.0` (machine baseline
+  v26.3.0), npm (11.16.0), network or warm cache for the single runtime
+  dependency during C4 install, `codex` binary required for release gate
+  (`auto` CI skips explicitly). C5/C7 must show zero network attempts.
+
+## 7. Allowed Write Scope (Phase 1; closed list)
+
+Phase 0 (this PR) writes only the six files in §1.1 of `02-design.md`.
+Phase 1 may write only:
+
+- **Package/version**: `package.json`, `package-lock.json`,
+  `src/mcp-server.mjs` (line 140 `MCP_SERVER_VERSION` value only).
+- **Release artifacts**: `CHANGELOG.md`, `docs/releases/v1.0.0.md` (new),
+  `docs/release-process.md` (new).
+- **User docs**: `README.md`, `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`,
+  `docs/AGENT-ONBOARDING.md`.
+- **Existing guards**: `scripts/user-docs-onboarding-guard.mjs`.
+- **New guards**: `scripts/tarball-hygiene-guard.mjs`,
+  `scripts/version-consistency-guard.mjs`, `scripts/docs-link-guard.mjs`.
+- **New release-gate library**: `scripts/release-gate/run-gate.mjs`,
+  `scripts/release-gate/lib/sandbox.mjs`,
+  `scripts/release-gate/lib/exec.mjs`,
+  `scripts/release-gate/lib/report.mjs`,
+  `scripts/release-gate/lib/network-block.cjs`,
+  `scripts/release-gate/lib/host-snapshot.mjs`,
+  `scripts/release-gate/lib/host-guard.cjs`,
+  `scripts/release-gate/lib/mcp-client.mjs`,
+  `scripts/release-gate/lib/tarball.mjs`.
+- **New release-gate checks**: `scripts/release-gate/checks/c4-tarball-install.mjs`,
+  `scripts/release-gate/checks/c5-offline-smoke.mjs`,
+  `scripts/release-gate/checks/c6-cli-onboarding.mjs`,
+  `scripts/release-gate/checks/c7-mcp-stdio.mjs`,
+  `scripts/release-gate/checks/c8-codex-cli.mjs`,
+  `scripts/release-gate/checks/c9-evidence.mjs`,
+  `scripts/release-gate/checks/c10-host-pollution.mjs`,
+  `scripts/release-gate/checks/release-docs.mjs`.
+- **New tests**: `test/tarball-hygiene-guard.test.mjs`,
+  `test/version-consistency-guard.test.mjs`,
+  `test/docs-link-guard.test.mjs`, `test/release-gate-lib.test.mjs`.
+- **Updated tests (version literals/docs fixtures only)**:
+  `test/cli-unified.test.mjs`, `test/mcp-inbound-inbox.test.mjs`,
+  `test/cli-config-precedence.test.mjs`,
+  `test/user-docs-onboarding-guard.test.mjs`,
+  `test/cli-setup.test.mjs`, `test/cli-onboarding.test.mjs`,
+  `test/security-external-template.test.mjs`.
+
+No other file may be created or modified. In particular: no other `src/`
+file, no `bin/`, no `skills/`, no `examples/`, no `.env.example`, no
+`.github/`, no `scripts/check-leaks.mjs`, no historical release notes or
+archived specs, no dependency changes.
+
+## 8. Dependency order
+
+- `W4-T1` → `W4-T2`/`W4-T3` → `W4-T4` → `W4-T5` → `W4-T6`/`W4-T7`/`W4-T8`
+  → `W4-T9` → `W4-T10` → `W4-T11` → `W4-T12`.
+- `W4-T5` (C4) produces the installed package reused by C5–C8 in
+  `all-offline`; C8 depends on installed setup from the same package.
+- `W4-T11` depends on all automated evidence; C9 owner sign-off runs after
+  `W4-T12` on the exact-HEAD tarball; `H2` docs-only evidence commit
+  invalidates only the release-notes text and requires re-running
+  `all-offline`/`release-docs` before Gate 2.
+- Human Gate 1 approves this contract (with Wave 3.6 checkpoint) before
+  `W4-T1`. Human Gate 2 follows all automated gates + C9 PASS before
+  `bot:发版运维官` execution.
+
+## 9. Security, compatibility, and evidence guards
+
+- **Secrets**: no real app ids/secrets/webhook URLs/chat ids/user ids/message
+  ids in repository files, reports, docs, or evidence; sentinel values only;
+  `check-leaks` must pass; C5/C6/C7 assert zero sentinel echo; C9 evidence
+  block sanitizer rejects secret/id patterns.
+- **Host safety**: C1–C8 run under sandbox env isolation + `host-guard.cjs`
+  preload + C10 pre/post snapshots; no reads/writes to `~/.codex`,
+  `~/.claude`, `~/.cursor`, live Feishu `.env`, live HITL store, host
+  service-manager plists, or LoopX registry files; no host service edits.
+- **Network safety**: C5/C7 children run with network blocker and fail on
+  any attempt; C8 Codex binary runs only with isolated `CODEX_HOME`/`HOME`
+  and local `mcp list/get`; C4 only resolves the single runtime dependency
+  via npm.
+- **Compatibility**: no runtime feature changes; store schema version 2
+  unchanged; MCP 14 tools/schemas/protocol unchanged; config precedence and
+  env keys unchanged; Node `>=22.0.0`; dependency freeze
+  `@larksuiteoapi/node-sdk ^1.46.0`; no devDependencies.
+- **Evidence integrity**: guard/gate unit tests cover offline-triggerable
+  codes; reports versioned and deterministic; `05-evidence.md` pins
+  `04-contract.md` SHA-256; Phase 0 diff contains only six capsule files;
+  PR URL/HEAD reported via coordinator handoff (not embedded
+  self-referentially in `05-evidence.md`).
+- **Worker boundaries**: no merge, tag, GitHub Release, live service
+  change, `npm publish`, or registry file writes by workers; PR opened
+  non-draft and left unmerged; Gate 1/2 remain with owner/reviewer.
+
+## 10. Gate 1 Decision Checkpoint (Wave 3.6 scope boundary)
+
+- **Question:** Confirm deferral of Wave 3.6 `INB-001` (Message Recall),
+  `INB-002` (Message Append), and `INB-003` (Priority Interrupt / Steer)
+  to after `v1.0.0` (target `v1.0.1` / `v1.1.0`; no schedule commitment
+  beyond post-v1.0.0).
+- **Recommended:** Confirm deferral. `v1.0.0` ships the `v0.9.2` runtime
+  with release gate and documentation/version updates; Wave 3.6 remains a
+  separate feature wave.
+- **Alternative:** Pull Wave 3.6 into pre-`v1.0.0`. This invalidates this
+  capsule; a new Wave 3.6 capsule (or an explicit revision with
+  requirements/AC/tasks/ADRs for INB-001..003) must be approved and this
+  contract re-pinned before implementation; `v1.0.0` release waits on Wave
+  3.6.
+- **Effect:** Gate 1 approval is recorded with this decision (deferral
+  confirmed or pull-in directed). Silence is not approval.

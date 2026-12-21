@@ -1087,9 +1087,7 @@ hosts differ; directories may not exist.
   escape the guard). Path arguments of type string, Buffer (decoded
   UTF-8), or `URL` (`file:` via `fileURLToPath`) are normalized before
   matching; integer fd, `FileHandle`, and invalid-type arguments pass
-  through to the original implementation unchanged. For
-  `glob`/`globSync`/`fs.promises.glob`, the pattern argument and
-  `options.cwd` when present are both normalized and checked. Two-path
+  through to the original implementation unchanged. Two-path
   APIs (`rename`, `copyFile`, `cp`, `link`, `symlink`) check both path
   arguments; for `symlink` the target is resolved relative to the link's
   parent directory. `exists`, `watch`, `watchFile`, and `unwatchFile` are
@@ -1105,14 +1103,66 @@ hosts differ; directories may not exist.
   `GATE_HOST_ACCESS_LOG` and throws an Error with
   `code = 'GATE_HOST_ACCESS_BLOCKED'`. The guard logs a redacted path only
   (never file contents); the gate inspects the log and fails
-  `C10_HOST_ACCESS_BLOCKED` even if a child caught the error. Required
-  host-guard tests include the runtime parity reflection
+  `C10_HOST_ACCESS_BLOCKED` even if a child caught the error.
+  **Glob safety rule (`glob`, `globSync`, `fs.promises.glob`):** glob
+  patterns are not ordinary single paths and must never pass through the
+  generic path normalizer. The wrapper applies a dedicated frozen rule
+  before invoking the original and again before exposing any result:
+  - **Pattern container:** accept only a non-empty `string` or non-empty
+    `string[]`; every element must be a string. Empty arrays, Buffer/URL
+    patterns, and non-string elements fail closed with
+    `GATE_HOST_ACCESS_BLOCKED` before the original runs (no pass-through).
+  - **`options.cwd`:** default `process.cwd()`; accept only string or
+    `file:` URL (`fileURLToPath`), resolve relative values with
+    `path.resolve`, and fail closed if the lexical or canonical (saved
+    `realpathSync`) base equals/is inside a protected root, or if any
+    protected root equals/is inside that base (so glob cannot descend into
+    a protected child; callers use an isolated base with no protected
+    descendants). Invalid cwd types fail closed.
+  - **Static pattern validation before the original:** fully expand every
+    brace alternative (`{a,b}`, nested braces; bounded by
+    `GLOB_BRACE_MAX_ALTERNATIVES = 256`; unbalanced, over-cap, or
+    unparseable patterns fail closed) and validate every expanded pattern
+    from every string[] element. Reject any absolute pattern
+    (`path.isAbsolute`, leading `/`, drive/UNC), any `\` or NUL, and any
+    `..` segment anywhere in any expanded branch (including after `**`,
+    e.g. `**/../protected/*`), and reject any pattern whose normalized
+    segments escape the base. `**` is allowed only as a complete relative
+    path segment; wildcard syntax other than `*`, `?`, `[...]`, and
+    whole-segment `**` fails closed. Validate `options.exclude` with the
+    same static rule when it is string/string[]; other exclude types fail
+    closed.
+  - **Pre-scan root check before the original:** walk the resolved base
+    with `lstat` without following symlinks, bounded by
+    `GLOB_PRESCAN_MAX_ENTRIES = 4096` and `GLOB_PRESCAN_MAX_DEPTH = 8`
+    (cap exceeded fails closed); if any symlink inside base resolves via
+    saved `realpathSync` to/into a protected root, fail closed before
+    invoking the original glob engine.
+  - **Post-match canonical check before exposure:** canonicalize every
+    returned match with saved `realpathSync` (nearest existing ancestor +
+    remaining segments) and fail closed if it equals/is inside a protected
+    root or resolves outside the normalized base. `globSync` validates the
+    array before returning; callback `glob` validates before calling the
+    user callback (delivering Error `GATE_HOST_ACCESS_BLOCKED`, never
+    matches); `fs.promises.glob` wraps its async iterator so each path is
+    validated before yield. Every rejection logs `{ api, path, ts }` with
+    a redacted path/pattern and raises/delivers/rejects
+    `GATE_HOST_ACCESS_BLOCKED`; static/type/cwd/pre-scan violations call
+    the original zero times.
+  Required host-guard tests include the runtime parity reflection
   (`C10_HOST_GUARD_SURFACE_DRIFT` on a drifted/omitted export), negative
-  cases for the mutator `fs.lutimesSync`/`fs.promises.lutimes`, for the
-  traversal/read APIs `fs.globSync`/`fs.glob`/`fs.promises.glob` and
-  `fs.openAsBlob`, plus `fs.statfsSync`, `fs.watch`/`fs.watchFile`/
+  cases for the mutator `fs.lutimesSync`/`fs.promises.lutimes`, for
+  `fs.openAsBlob`, `fs.statfsSync`, `fs.watch`/`fs.watchFile`/
   `fs.unwatchFile`, `fs.exists`/`fs.existsSync`, `fs.mkdtempDisposableSync`
-  when present, `.native` aliases, and Buffer/URL path inputs.
+  when present, `.native` aliases, and Buffer/URL path inputs, plus glob
+  coverage: positive sandbox-only string/string[]/brace/`**` glob, and
+  negative string-array absolute pattern, brace alternatives with one
+  protected branch, `**/../protected/*`, relative `options.cwd` resolving
+  into/equal/ancestor-or-descendant of a protected root, non-string/empty
+  pattern, invalid exclude, sandbox symlink pointing into protected root
+  blocked pre-scan before original invocation, and post-match canonical
+  violation blocked for `globSync`, callback `glob`, and
+  `fs.promises.glob` iterator.
   Enforceable scope is documented explicitly: Node children that load the
   preload are covered; native binaries and shells are not. `codex` is a
   native Rust binary that does not load Node preloads (C8 relies on sandbox

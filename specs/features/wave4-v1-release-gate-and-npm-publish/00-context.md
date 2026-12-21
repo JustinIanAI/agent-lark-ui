@@ -237,8 +237,11 @@ or approval dependency):
 
 1. **W4-T1** gate foundation: sandbox/exec/network-block/host-snapshot/
    host-guard (complete frozen path-keyed fs/fs.promises surface plus
-   runtime parity reflection `C10_HOST_GUARD_SURFACE_DRIFT`)/MCP client
-   libs and `run-gate.mjs` skeleton.
+   runtime parity reflection `C10_HOST_GUARD_SURFACE_DRIFT` and dedicated
+   safe glob pattern validation covering `string | string[]`, brace
+   alternatives, `**`/`..`, `options.cwd`, bounded pre-scan, and
+   post-match canonical checks)/MCP client libs and `run-gate.mjs`
+   skeleton.
 2–4. **W4-T2 + W4-T3 + W4-T4 (one atomic commit)** C1 tarball hygiene
    guard + tests + `package.json` metadata (`files` 10-entry negation
    `!docs/releases/v1.0.0.md`, all four new scripts added to the 11-script
@@ -258,8 +261,8 @@ or approval dependency):
 8. **W4-T8** C7 MCP stdio E2E check.
 9. **W4-T9** C8 isolated Codex CLI smoke check.
 10. **W4-T10** C10 host pollution snapshot/guard self-test (full guarded
-    surface + parity reflection + env-leak cases) and C9 evidence check
-    wiring.
+    surface + parity reflection + safe glob negative vectors + env-leak
+    cases) and C9 evidence check wiring.
 11. **W4-T11** `docs/release-process.md`, structurally complete
     `docs/releases/v1.0.0.md` shell (all required headings;
     `<!-- W4-T12:PENDING -->` markers in measured sections; C9 `PENDING`;
@@ -307,6 +310,6 @@ artifact.
 | C7 | `REQ-W4-018`–`020` | `AC-18`–`AC-21` | `W4-T8` |
 | C8 | `REQ-W4-021` | `AC-22` | `W4-T9` |
 | C9 | `REQ-W4-022` | `AC-23` | `W4-T10`, `W4-T11`, Gate 2 |
-| C10 | `REQ-W4-023` | `AC-24`–`AC-25` | `W4-T1`, `W4-T10` (full path-keyed surface + runtime parity reflection) |
+| C10 | `REQ-W4-023` | `AC-24`–`AC-25` | `W4-T1`, `W4-T10` (full path-keyed surface + runtime parity reflection + dedicated glob pattern safety rule) |
 | Release gate | `REQ-W4-024`–`028` | `AC-26`–`AC-30` | `W4-T11` → `W4-T12` (one-way; release-note evidence populated in `W4-T12`) |
 | Harness & regression | `REQ-W4-029`–`032` | `AC-31`–`AC-35` | `W4-T1`–`W4-T12` |

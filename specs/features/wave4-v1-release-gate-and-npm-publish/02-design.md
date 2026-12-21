@@ -328,15 +328,51 @@ builtins (`node:fs`, `node:path`, `node:os`, `node:url`, `node:process`,
     otherwise fail closed with `C10_HOST_GUARD_SURFACE_DRIFT`. This makes an
     omitted path-keyed API or a newly added runtime API a hard failure rather
     than a silent gap.
-  - Path arguments accept string, `Buffer` (decoded UTF-8), and `URL`
-    (`file:` URLs via `fileURLToPath`); fd/`FileHandle` numbers/objects and
-    non-path values pass through unpatched. `glob`, `globSync`, and
-    `promises.glob` check both the pattern and `options.cwd` (default
-    `process.cwd()`); two-path calls (`rename`, `copyFile`, `cp`, `link`,
+  - Path arguments of ordinary path-keyed APIs accept string, `Buffer`
+    (decoded UTF-8), and `URL` (`file:` URLs via `fileURLToPath`);
+    fd/`FileHandle` numbers/objects and non-path values pass through
+    unpatched. Two-path calls (`rename`, `copyFile`, `cp`, `link`,
     `symlink`, `lchmod` is single-path) check both path arguments; for
     `symlink`, target resolves relative to the link's parent directory.
     `exists`/`existsSync`, `watch`/`watchFile`/`unwatchFile` are path-checked
     as well.
+  - **Dedicated glob safety rule** for `glob`/`globSync`/`fs.promises.glob`
+    (never routed through the generic path normalizer):
+    - pattern container must be a non-empty `string` or non-empty
+      `string[]` with every element a string; empty arrays, Buffer/URL
+      patterns, and non-string elements fail closed
+      `GATE_HOST_ACCESS_BLOCKED` before the original runs (no pass-through);
+    - `options.cwd` (default `process.cwd()`) accepts only string or
+      `file:` URL (`fileURLToPath`), resolves relative values with
+      `path.resolve`, and fails closed if the lexical or canonical (saved
+      `realpathSync`) base equals/is inside a protected root, or if any
+      protected root equals/is inside that base (no descent into a
+      protected child); invalid cwd types fail closed;
+    - before invoking the original, fully expand brace alternatives
+      (`{a,b}`, nested; bounded by `GLOB_BRACE_MAX_ALTERNATIVES = 256`;
+      unbalanced/over-cap/unparseable fail closed) and validate every
+      expanded pattern of every string[] element: reject absolute patterns
+      (`path.isAbsolute`, leading `/`, drive/UNC), `\` or NUL, any `..`
+      segment in any expanded branch (including `**/../protected/*`), and
+      any normalized segment escaping base; `**` only as a complete
+      relative path segment; wildcard syntax other than `*`, `?`, `[...]`,
+      whole-segment `**` fails closed; validate `options.exclude` with the
+      same rule when string/string[], other types fail closed;
+    - pre-scan the resolved base with `lstat` (no symlink following),
+      bounded by `GLOB_PRESCAN_MAX_ENTRIES = 4096` and
+      `GLOB_PRESCAN_MAX_DEPTH = 8` (cap exceeded fails closed); if any
+      symlink inside base resolves via saved `realpathSync` to/into a
+      protected root, fail closed before invoking the original engine;
+    - after the original returns, canonicalize every match with saved
+      `realpathSync` and fail closed if it equals/is inside a protected
+      root or resolves outside the normalized base; `globSync` validates
+      before returning, callback `glob` validates before invoking the user
+      callback (delivering Error `GATE_HOST_ACCESS_BLOCKED`, never
+      matches), and `promises.glob` wraps its async iterator so each path
+      is validated before yield; every rejection logs `{ api, path, ts }`
+      (redacted path/pattern) and throws/delivers/rejects
+      `GATE_HOST_ACCESS_BLOCKED`; static/type/cwd/pre-scan violations call
+      the original zero times.
 - Path matching in `host-guard.cjs` canonicalizes against symlink aliases:
   save original unwrapped `realpathSync`/`appendFileSync` before patching;
   resolve each path argument with `path.resolve`, walk to nearest existing
@@ -359,11 +395,18 @@ builtins (`node:fs`, `node:path`, `node:os`, `node:url`, `node:process`,
   positive plus negative coverage for `appendFileSync`/`appendFile`/
   `fs.promises.appendFile`, `chmod`, `truncate`, `rmdir`, `cp`, `symlink`,
   `realpath`, `readlink`, symlink-alias bypasses, `fs.lutimesSync` and
-  `fs.promises.lutimes`, `fs.globSync`/`fs.glob`/`fs.promises.glob`
-  (including `options.cwd`), `fs.openAsBlob`, `fs.statfsSync`,
+  `fs.promises.lutimes`, `fs.openAsBlob`, `fs.statfsSync`,
   `fs.watch`/`fs.watchFile`/`fs.unwatchFile`, `fs.exists`/`fs.existsSync`,
   `fs.mkdtempDisposableSync` (when present), `.native` aliases,
-  `Buffer`/`URL` path inputs, and allowed sandbox paths.
+  `Buffer`/`URL` path inputs, and allowed sandbox paths. Glob tests include
+  positive sandbox-only string/string[]/brace/`**` patterns and negative
+  vectors: string-array absolute pattern, brace alternatives with one
+  protected branch, `**/../protected/*`, relative `options.cwd` resolving
+  into/equal/ancestor-or-descendant of a protected root, non-string/empty
+  pattern, invalid exclude, a sandbox symlink pointing into a protected
+  root blocked by pre-scan before original invocation (spy asserts zero
+  original calls), and post-match canonical violation blocked for
+  `globSync`, callback `glob`, and the `fs.promises.glob` async iterator.
 - Preload is idempotent (guard against double `--require` via
   `globalThis.__AGENT_LARK_HOST_GUARD__`).
 
@@ -1122,11 +1165,15 @@ Flow in `scripts/release-gate/checks/c8-codex-cli.mjs`:
     surface: `readFileSync`, `appendFileSync`, `appendFile`,
     `fs.promises.appendFile`, `chmodSync`, `truncateSync`, `rmdirSync`,
     `cpSync`, `symlinkSync`, `realpathSync`, `readlinkSync`,
-    `fs.lutimesSync`/`fs.promises.lutimes`, `fs.globSync`/`fs.glob`/
-    `fs.promises.glob` (including `options.cwd`), `fs.openAsBlob`,
+    `fs.lutimesSync`/`fs.promises.lutimes`, `fs.openAsBlob`,
     `fs.statfsSync`, `fs.watch`/`fs.watchFile`/`fs.unwatchFile`,
     `fs.exists`/`fs.existsSync`, `fs.mkdtempDisposableSync` (when present),
-    `.native` aliases, and `Buffer`/`URL` path inputs, plus a
+    `.native` aliases, and `Buffer`/`URL` path inputs; glob self-test
+    covers positive sandbox-only glob plus negative string-array absolute
+    pattern, brace alternative protected branch, `**/../protected/*`,
+    relative protected `options.cwd`, pre-scan symlink-to-protected block
+    before original invocation, and post-match canonical rejection for
+    `globSync`/callback/`fs.promises.glob` iterator, plus a
     sandbox-created symlink alias whose target resolves into the fixture
     root; each expects `GATE_HOST_ACCESS_BLOCKED` and a log entry
     `{api,path,ts}`, and an allowed sandbox path succeeds. Runtime parity

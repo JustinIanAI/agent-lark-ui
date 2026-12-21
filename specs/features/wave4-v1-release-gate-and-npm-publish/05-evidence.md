@@ -6,19 +6,19 @@
 - **Work branch**: `JustinIanAI/wave4-v1-phase0-contract`
 - **Worktree**: isolated worktree of `JustinIanAI/agent-lark-ui`
 - **Date**: 2026-12-21
-- **Revision**: Round 3 (addresses Codex Round 2 independent adversarial re-review of `b4eeeb5567dcae71c99200d867b714a4d6b68899`, review id `6441539705`, P0=0 / P1=3 / P2=1; Round 1 review id `6440404856` previously resolved)
+- **Revision**: Round 4 (addresses Codex Round 3 independent adversarial re-review of `5e5feeea37f7c05e1390616e6a0b00b33637ce06`, review id `6442201233`, P0=0 / P1=1 / P2=1; Round 2 review id `6441539705`; Round 1 review id `6440404856`)
 - **Contract hash (SHA-256 of frozen `04-contract.md`)**:
-  `e1cf0bfac8c3e7189c9e1037d9237755937b60eef97b2bfec512f21976f75e12`
+  `9138a4335e258170df194df0e5ff4f2b4accdc1a6c47ded693dada53796e81ef`
 
 ## 1. Deliverables (exactly six files, all under the feature directory)
 
 | File | Bytes | Role |
 | --- | --- | --- |
-| `00-context.md` | 37095 | Why Wave 4 exists, grounded baseline map at `2453be2`, C1–C10 + release overview, locked constraints, out-of-scope, dependency order, traceability index |
-| `01-decisions.md` | 85175 | Frozen ADRs `ADR-W4-001`–`ADR-W4-014` (C1–C10, release gate, Wave 3.6 deferral) |
-| `02-design.md` | 82972 | Implementation blueprint: shared gate library, C1–C10 checks, guard algorithms, release artifact schemas, compatibility matrix, stage map |
-| `03-tasks.md` | 43901 | Planned tasks `W4-T1`–`W4-T12`, per-task steps/tests/definition of done |
-| `04-contract.md` | 92421 | Requirements `REQ-W4-001`–`REQ-W4-032`, acceptance matrix `AC-01`–`AC-35`, verification plan, closed allowed write scope, Gate 1 Decision Checkpoint |
+| `00-context.md` | 37339 | Why Wave 4 exists, grounded baseline map at `2453be2`, C1–C10 + release overview, locked constraints, out-of-scope, dependency order, traceability index |
+| `01-decisions.md` | 88501 | Frozen ADRs `ADR-W4-001`–`ADR-W4-014` (C1–C10, release gate, Wave 3.6 deferral) |
+| `02-design.md` | 86212 | Implementation blueprint: shared gate library, C1–C10 checks, guard algorithms, release artifact schemas, compatibility matrix, stage map |
+| `03-tasks.md` | 45848 | Planned tasks `W4-T1`–`W4-T12`, per-task steps/tests/definition of done |
+| `04-contract.md` | 95511 | Requirements `REQ-W4-001`–`REQ-W4-032`, acceptance matrix `AC-01`–`AC-35`, verification plan, closed allowed write scope, Gate 1 Decision Checkpoint |
 | `05-evidence.md` | (this file) | Evidence ledger |
 
 No file outside `specs/features/wave4-v1-release-gate-and-npm-publish/` is
@@ -215,7 +215,7 @@ All capsule statements about existing code were verified against
   0` (`PACK_ENTRY_COUNT_MISMATCH`), not a hard-coded number: baseline 115
   entries, 116 after W4-T11 adds `docs/release-process.md`.
 
-### 2.2 Round 3 baseline experiment (actual observed output)
+### 2.2 Round 3 baseline experiment — Node fs surface (actual observed output)
 
 - **Node v26.3.0 `fs`/`fs.promises` runtime reflection** (`node
   --input-type=module -e ...` enumerating `Object.keys(fs)` and
@@ -240,43 +240,72 @@ All capsule statements about existing code were verified against
     and `03-tasks.md` W4-T1/W4-T10 with runtime parity failure code
     `C10_HOST_GUARD_SURFACE_DRIFT`.
   - Required negative host-guard tests include `fs.lutimesSync` /
-    `fs.promises.lutimes`, `fs.globSync` / `fs.glob` / `fs.promises.glob`
-    (including `options.cwd`), `fs.openAsBlob`, `fs.statfsSync`,
+    `fs.promises.lutimes`, `fs.openAsBlob`, `fs.statfsSync`,
     `fs.watch`/`fs.watchFile`/`fs.unwatchFile`, `fs.exists`/`fs.existsSync`,
     `fs.mkdtempDisposableSync` (when present), `.native` aliases, and
     Buffer/URL path inputs, plus the runtime parity reflection itself.
 
+### 2.3 Round 4 baseline experiment — Node glob pattern behavior (actual observed output)
+
+- **Node v26.3.0 glob probes in synthetic temp dirs** (an `allowed/`
+  directory and a sibling `protected/` directory, each holding one `.txt`
+  file; no real host paths recorded):
+  - `fs.globSync(['*.txt'], { cwd: allowed })` accepted a `string[]`
+    pattern and returned the allowed match.
+  - Absolute brace alternatives (`{<allowed>/*,<protected>/*}`) returned
+    matches from both the allowed and protected branches.
+  - Relative brace alternatives (`{<allowed>/*,../protected/*}` with
+    `cwd: allowed`) returned matches from both branches, including the
+    protected sibling.
+  - `fs.globSync('**/../protected/*', { cwd: allowed })` returned the
+    protected sibling's match.
+  - Positive `fs.globSync('**/*.txt', { cwd: allowed })` returned only the
+    allowed match.
+- These observations ground the dedicated frozen glob safety rule added in
+  `ADR-W4-012`, `REQ-W4-023`, `AC-24`, `02-design.md` §2.5/§12,
+  `03-tasks.md` W4-T1/W4-T10, and `00-context.md`: `string | string[]`
+  with every element validated; strict `options.cwd` base validation;
+  full bounded brace expansion (`GLOB_BRACE_MAX_ALTERNATIVES = 256`) and
+  rejection of absolute patterns, `\`/NUL, any `..` segment in any branch
+  (including `**/../protected/*`), unsupported wildcard syntax, and
+  invalid `options.exclude`; bounded `lstat` pre-scan of base
+  (`GLOB_PRESCAN_MAX_ENTRIES = 4096`, `GLOB_PRESCAN_MAX_DEPTH = 8`)
+  blocking sandbox symlinks resolving into protected roots before original
+  invocation; post-match canonical checks before return/callback/iterator
+  yield with `GATE_HOST_ACCESS_BLOCKED` and `{ api, path, ts }` log.
+
 ## 3. Phase 0 verification outputs
 
-All commands were run in this worktree after the Round 3 capsule edits;
+All commands were run in this worktree after the Round 4 capsule edits;
 outputs are actual.
 
 | Check | Command | Result |
 | --- | --- | --- |
 | Base alignment | `git rev-parse origin/main`; `git branch --show-current` | `origin/main` = `2453be2e38435d1611daec7ff0c84590404a71ae`; branch `JustinIanAI/wave4-v1-phase0-contract` |
-| Tests (UTC) | `TZ=UTC npm test` | exit 0; `tests 1661`, `pass 1661`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, duration `37358.855917 ms` |
-| Tests (Asia/Shanghai) | `TZ=Asia/Shanghai npm test` | exit 0; `tests 1661`, `pass 1661`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, duration `46035.254417 ms` |
+| Tests (UTC) | `TZ=UTC npm test` | exit 0; `tests 1661`, `pass 1661`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, duration `38824.8635 ms` |
+| Tests (Asia/Shanghai) | `TZ=Asia/Shanghai npm test` | exit 0; `tests 1661`, `pass 1661`, `fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, duration `43250.202958 ms` |
 | Docs onboarding guard | `npm run check:docs-onboarding` | `docs-onboarding-guard: OK` |
 | Leak guard | `npm run check:leaks` | `check:leaks passed: 291 files scanned, 291 tracked, 0 findings` (includes all six capsule files) |
 | Package tarball | `npm pack --dry-run --json` | `name: agent-lark-ui`, `version: 0.9.2`, `filename: agent-lark-ui-0.9.2.tgz`, `entryCount: 115`, `filesLen: 115`, `size: 591451`, `unpackedSize: 2442693`, `shasum: 690f992d7584ecddb3ed75d4a31ed9d7e15c6ede`, `integrity: sha512-1Jr4CU7K90Q82DzzT+KCjpHsHJ3NUHWtWzY0Keh24vQV+z2VkqCKUOEsappf0F+l5EK1qUhA5r3qyz1TUrMQw==`; `specs/`, `test/`, `scripts/`, `docs/releases/v1.0.0.md`, `docs/release-process.md` entries: 0 |
-| Contract hash | `shasum -a 256 specs/features/wave4-v1-release-gate-and-npm-publish/04-contract.md` | `e1cf0bfac8c3e7189c9e1037d9237755937b60eef97b2bfec512f21976f75e12` |
+| Contract hash | `shasum -a 256 specs/features/wave4-v1-release-gate-and-npm-publish/04-contract.md` | `9138a4335e258170df194df0e5ff4f2b4accdc1a6c47ded693dada53796e81ef` |
 | Test literal count | `grep -RIno '0\.9\.2' test \| wc -l` | `17` across 7 files (breakdown in §2) |
 | Restricted-vocabulary / host-path scan | case-insensitive grep over the six capsule files for out-of-scope terms, host paths, and forbidden literals | 0 findings (one benign `/private/` substring in the existing `devDeps/private/publishConfig` phrase; `check:leaks` 0 findings) |
 | Scope-content review | manual read-through of the six capsule files for content outside the technical release scope | 0 findings |
 | Phase 0 scope | `git diff --name-only origin/main...HEAD` | exactly the six paths under `specs/features/wave4-v1-release-gate-and-npm-publish/`; zero changes to `src/`, `bin/`, `test/`, `scripts/`, `package.json`, `package-lock.json`, `docs/`, `skills/`, `examples/`, `.env.example` |
 
-Note: an intermediate final-verification `TZ=Asia/Shanghai npm test` run hit
-the pre-existing timing-sensitive baseline assertion in
-`test/bridge.test.mjs:942` (`handler took 65ms` vs `<50ms`, 1 fail of 1661);
-an immediate rerun passed 1661/1661 as recorded above. No test or product
-code was changed in Phase 0.
+Note: both Round 4 final test runs passed cleanly (1661/1661 under
+`TZ=UTC` and `TZ=Asia/Shanghai`); no test or product code was changed in
+Phase 0.
 
 ## 4. Round 1 review resolution ledger
 
 Round 1 reviewed HEAD `238ef0ac2c50b11f26db0caa33f8bf2f4e4f4b05` at base
 `2453be2e38435d1611daec7ff0c84590404a71ae` and returned REQUEST_CHANGES
-(P0=1 / P1=9 / P2=4). Every finding is resolved below across the capsule;
-no source, test, script, package, or user-doc file was changed.
+(P0=1 / P1=9 / P2=4). Every finding was addressed below across the
+capsule; Round 2 confirmed 13 of these 14 items resolved and re-raised
+original P1-9 as residual Round 2 P1-1 (§5), which was completed in the
+next pass and whose residual glob-pattern gap was fixed in Round 4 (§6).
+No source, test, script, package, or user-doc file was changed.
 
 ### P0
 
@@ -376,19 +405,20 @@ no source, test, script, package, or user-doc file was changed.
   `final_peek_total_batches=0`, every message acked exactly once, and
   re-ack remains idempotent.
 - **P1-9 — Host guard API coverage and npm/codex classification.**
-  Resolved in `ADR-W4-012`, `REQ-W4-023`, `AC-24`, `02-design.md`
-  §10/§12, and `03-tasks.md` W4-T1/T10: the guard patches the full
-  `fs`/`fs.promises` read, write, mutation, and traversal API list
-  (including `appendFile`/`appendFileSync`, `chmod`/`chmodSync`,
-  `truncate`/`truncateSync`, `rmdir`/`rmdirSync`, `cp`/`cpSync`,
-  `symlink`/`symlinkSync`, `realpath`/`realpathSync`, `readlink`/
-  `readlinkSync`, plus aliases), checks both lexical and canonical
-  resolved paths, canonicalizes symlinks via saved original
-  `realpathSync`, and logs redacted violations via saved original
-  `appendFileSync`. `npm` is classified as Node.js (covered by the
-  `NODE_OPTIONS=--require` preload); only native binaries such as
-  `codex` rely on sandbox isolation. Tests include an `appendFile`
-  bypass denial.
+  Addressed initially in `ADR-W4-012`, `REQ-W4-023`, `AC-24`,
+  `02-design.md` §10/§12, and `03-tasks.md` W4-T1/T10 with the full
+  `fs`/`fs.promises` read, write, mutation, and traversal API list,
+  lexical/canonical path checks, symlink canonicalization via saved
+  original `realpathSync`, redacted log via saved original
+  `appendFileSync`, `npm` classified as Node.js (preload-covered), and
+  only native binaries such as `codex` relying on sandbox isolation.
+  Round 2 confirmed 13 of 14 Round 1 items and did not accept P1-9 as
+  fully resolved: it re-raised the residual surface-completeness gap as
+  Round 2 P1-1 (runtime-enumerated complete frozen path-keyed table,
+  parity reflection `C10_HOST_GUARD_SURFACE_DRIFT`, and explicit negative
+  tests), which the next pass addressed; the residual glob-pattern bypass
+  was then identified by Round 3 review P1-1 and fixed by the dedicated
+  frozen glob safety rule in Round 4.
 
 ### P2
 
@@ -434,19 +464,28 @@ no source, test, script, package, or user-doc file was changed.
 ## 5. Round 2 review resolution ledger
 
 Round 2 independently re-reviewed PR #42 at exact HEAD
-`b4eeeb5567dcae71c99200d867b714a4d6b68899` (review id `6441539705`),
-confirmed all 14 Round 1 items resolved, and returned REQUEST_CHANGES
-(P0=0 / P1=3 / P2=1). Every remaining finding is resolved below across all
-six capsule files; no source, test, script, package, or user-doc file was
+`b4eeeb5567dcae71c99200d867b714a4d6b68899` (review id `6441539705`) and
+returned REQUEST_CHANGES (P0=0 / P1=3 / P2=1). It confirmed 13 of the 14
+Round 1 items resolved; original Round 1 P1-9 was not accepted as fully
+resolved and was re-raised as residual Round 2 P1-1 (host-guard surface
+completeness). The remaining Round 2 findings were two task-ordering /
+evidence defects — P1-2 (W4-T2 ordering, required packed entries, and
+missing script targets) and P1-3 (W4-T11 / W4-T12 circular
+evidence/approval dependency) — and P2-1 (`RELEASE_NOTES_SANITIZATION_FAILED`
+and release-docs code alignment). The Round 3 capsule pass resolved these
+four Round 2 findings; Round 3 review then accepted P1-2, P1-3, and P2-1
+and identified the residual glob-pattern bypass in the host-guard fix as
+its own P1-1. No source, test, script, package, or user-doc file was
 changed.
 
 ### P1
 
-- **P1-1 — Host guard fs/fs.promises completeness.** Resolved in
-  `ADR-W4-012`, `REQ-W4-023`, `AC-24`, `02-design.md` §2.5/§12,
-  `03-tasks.md` W4-T1/W4-T10, and `00-context.md`: the guard now freezes
-  the complete runtime-enumerated path-keyed surface — 69 `node:fs`
-  functions plus `realpath.native`/`realpathSync.native` aliases and 32
+- **P1-1 — Host guard fs/fs.promises completeness (residual original Round
+  1 P1-9, re-raised by Round 2).** Resolved in `ADR-W4-012`,
+  `REQ-W4-023`, `AC-24`, `02-design.md` §2.5/§12, `03-tasks.md`
+  W4-T1/W4-T10, and `00-context.md`: the guard freezes the complete
+  runtime-enumerated path-keyed surface — 69 `node:fs` functions plus
+  `realpath.native`/`realpathSync.native` aliases and 32
   `node:fs/promises` functions (including `exists`, `glob`/`globSync`,
   `lchmod`, `lchown`, `lutimes`/`lutimesSync`, `mkdtempDisposableSync`,
   `openAsBlob`, `statfs`/`statfsSync`, `watch`, `watchFile`, `unwatchFile`,
@@ -456,15 +495,18 @@ changed.
   patching each method conditionally when present on Node `>=22`. Runtime
   parity reflection over `Object.keys(fs)`/`Object.keys(fs.promises)` fails
   `C10_HOST_GUARD_SURFACE_DRIFT` for any omitted/unwrapped or newly added
-  function export. Path handling normalizes string/Buffer(UTF-8)/`URL`
-  (`file:` via `fileURLToPath`), passes fd/`FileHandle`/invalid values
-  through, checks both pattern and `options.cwd` for glob,
-  checks both paths for two-path APIs, resolves symlink targets relative
-  to the link parent, and path-checks `exists`/watchers. Tests include the
-  parity reflection and negative cases for `fs.lutimesSync`/
-  `fs.promises.lutimes`, `fs.globSync`/`fs.glob`/`fs.promises.glob`,
-  `fs.openAsBlob`, `fs.statfsSync`, watchers, `fs.exists`/`existsSync`,
-  `fs.mkdtempDisposableSync`, `.native` aliases, and Buffer/URL inputs.
+  function export. Ordinary path handling normalizes
+  string/Buffer(UTF-8)/`URL` (`file:` via `fileURLToPath`), passes
+  fd/`FileHandle`/invalid values through, checks both paths for two-path
+  APIs, resolves symlink targets relative to the link parent, and
+  path-checks `exists`/watchers. Round 3 review accepted the complete
+  surface enumeration but found a residual glob-pattern bypass (Round 3
+  P1-1 below), fixed in the Round 4 pass with the dedicated frozen glob
+  safety rule; tests include the parity reflection and negative cases for
+  `fs.lutimesSync`/`fs.promises.lutimes`, `fs.openAsBlob`,
+  `fs.statfsSync`, watchers, `fs.exists`/`existsSync`,
+  `fs.mkdtempDisposableSync`, `.native` aliases, Buffer/URL inputs, and
+  the glob safety vectors.
 - **P1-2 — W4-T2 ordering, required packed entries, and script targets.**
   Resolved in `ADR-W4-002`/`003`/`004`, `REQ-W4-001`–`003`/`007`,
   `AC-01`–`003`/`032`, `02-design.md` §1/§3.2/§3.3/§4.2, `03-tasks.md`
@@ -518,17 +560,76 @@ changed.
   `RELEASE_PROCESS_SECTION_MISSING` covers missing file/section/packed
   manifest entry. All gate-code references now match across the six files.
 
-## 6. Evidence integrity notes
+## 6. Round 3 review resolution ledger
+
+Round 3 independently re-reviewed PR #42 at exact HEAD
+`5e5feeea37f7c05e1390616e6a0b00b33637ce06` (review id `6442201233`) and
+returned REQUEST_CHANGES (P0=0 / P1=1 / P2=1). It accepted the Round 2
+fixes P1-2, P1-3, and P2-1, and the complete `fs`/`fs.promises` surface
+enumeration, while raising one residual host-guard P1 (glob patterns) and
+one evidence-ledger P2. Both are resolved below; no source, test, script,
+package, or user-doc file was changed.
+
+### P1
+
+- **P1-1 — Glob/globSync/fs.promises.glob pattern bypass.** Resolved in
+  `ADR-W4-012`, `REQ-W4-023`, `AC-24`, `02-design.md` §2.5/§12,
+  `03-tasks.md` W4-T1/W4-T10, `00-context.md` §6/§7, and `05-evidence.md`
+  §2.3: glob patterns are frozen as a dedicated safety rule, never routed
+  through the generic single-path normalizer. The wrapper accepts only
+  non-empty `string` or non-empty `string[]` with every element a string
+  (empty arrays, Buffer/URL, non-string elements fail closed
+  `GATE_HOST_ACCESS_BLOCKED` before the original runs, no pass-through);
+  resolves `options.cwd` (string or `file:` URL; default
+  `process.cwd()`) and rejects when lexical/canonical base equals/is
+  inside a protected root or any protected root equals/is inside that base;
+  fully expands brace alternatives bounded by
+  `GLOB_BRACE_MAX_ALTERNATIVES = 256` and validates every expanded pattern
+  of every element, rejecting absolute patterns, `\`/NUL, any `..` segment
+  in any branch (including `**/../protected/*`), unsupported wildcard
+  syntax, normalized escapes, and invalid `options.exclude`; performs a
+  bounded `lstat` pre-scan of base (`GLOB_PRESCAN_MAX_ENTRIES = 4096`,
+  `GLOB_PRESCAN_MAX_DEPTH = 8`) and blocks before original invocation if
+  any sandbox symlink resolves into/through a protected root; and
+  post-match canonicalizes every returned path via saved `realpathSync`
+  before exposing it (`globSync` before return; callback `glob` before the
+  user callback, delivering `GATE_HOST_ACCESS_BLOCKED` with no matches;
+  `fs.promises.glob` wrapping the async iterator per-yield). Every
+  rejection logs `{ api, path, ts }` with redacted path/pattern and
+  throws/delivers/rejects `GATE_HOST_ACCESS_BLOCKED`; static/type/cwd/
+  pre-scan rejections call the original zero times. Required negative
+  tests cover string-array absolute pattern, brace alternatives with one
+  protected branch (absolute and relative), `**/../protected/*`, relative
+  `options.cwd` resolving into/equal/ancestor-or-descendant of a protected
+  root, non-string/empty pattern, invalid exclude, sandbox symlink to a
+  protected root blocked by pre-scan before original invocation, and
+  post-match canonical violations across `globSync`, callback `glob`, and
+  the `fs.promises.glob` iterator, plus positive sandbox-only glob.
+
+### P2
+
+- **P2-1 — Review ledger misstated Round 2 result.** Resolved in this
+  file §4/§5: the ledger now records that Round 2 confirmed 13 of 14
+  Round 1 items, leaving original Round 1 P1-9 re-raised as residual
+  Round 2 P1-1, and lists the other Round 2 findings accurately (P1-2
+  task ordering/required entries/script targets, P1-3 T11/T12 circular
+  dependency, P2-1 release-docs code alignment). Round 3 then accepted
+  those three non-host-guard fixes and raised the residual glob-pattern
+  bypass as Round 3 P1-1.
+
+## 7. Evidence integrity notes
 
 - The contract hash in the header is the SHA-256 of `04-contract.md`
-  after all Round 3 edits and is the only frozen contract pin. Any later
+  after all Round 4 edits and is the only frozen contract pin. Any later
   edit to `04-contract.md` invalidates this hash and requires a re-pin.
 - Phase 0 creates no implementation code or release artifacts; there is
   no runtime behavior to demonstrate beyond the existing suite and guards
   staying green, `npm pack --dry-run` remaining unchanged at `v0.9.2`,
   and the scope diff containing only the six capsule files.
 - Superseded pinned hashes recorded only as review history and not valid
-  for the current contract: Round 2 `12a5fc3653f4b19c0dd5fe648d637ba8e728c08baa426908e9299c4d41ae236c`
+  for the current contract: Round 3 `e1cf0bfac8c3e7189c9e1037d9237755937b60eef97b2bfec512f21976f75e12`
+  (`04-contract.md` at commit `5e5feeea37f7c05e1390616e6a0b00b33637ce06`),
+  Round 2 `12a5fc3653f4b19c0dd5fe648d637ba8e728c08baa426908e9299c4d41ae236c`
   (`04-contract.md` at commit `b4eeeb5567dcae71c99200d867b714a4d6b68899`),
   and Round 1 `cf8b37aff8fb3b496d7b2d39d3578b71c24a18f52347bbd2c53bc6ace767031d`
   (`04-contract.md` at commit `238ef0ac2c50b11f26db0caa33f8bf2f4e4f4b05`).

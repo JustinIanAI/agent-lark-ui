@@ -66,13 +66,27 @@
    parity reflection enumerates `Object.keys(fs)` and
    `Object.keys(fs.promises)`; any function not patched-path-keyed or in the
    frozen allowlist fails closed `C10_HOST_GUARD_SURFACE_DRIFT`. Path
-   arguments normalize string/`Buffer` (UTF-8)/`URL` (`file:` via
-   `fileURLToPath`); fd/`FileHandle`/non-path values pass through.
-   `glob`/`globSync`/`promises.glob` check pattern and `options.cwd`
-   (default `process.cwd()`); two-path calls (`rename`, `copyFile`, `cp`,
+   arguments of ordinary APIs normalize string/`Buffer` (UTF-8)/`URL`
+   (`file:` via `fileURLToPath`); fd/`FileHandle`/non-path values pass
+   through. Two-path calls (`rename`, `copyFile`, `cp`,
    `link`, `symlink`) check both path arguments; `symlink` target resolves
    relative to link parent; `exists`/`watch`/`watchFile`/`unwatchFile` are
-   path-checked. Use symlink-alias canonicalization via saved original
+   path-checked. Implement the dedicated frozen glob safety rule for
+   `glob`/`globSync`/`promises.glob` per `02-design.md` §2.5: non-empty
+   `string | string[]` patterns with every element validated (other types
+   fail closed, no pass-through); `options.cwd` string or `file:` URL
+   resolved and rejected if lexical/canonical base equals/is inside a
+   protected root or any protected root equals/is inside base; static
+   validation after full brace expansion (`GLOB_BRACE_MAX_ALTERNATIVES =
+   256`) rejecting absolute patterns, `\`/NUL, any `..` segment in any
+   branch (including `**/../protected/*`), unsupported wildcard syntax, and
+   invalid `options.exclude`; bounded `lstat` pre-scan of base
+   (`GLOB_PRESCAN_MAX_ENTRIES = 4096`, `GLOB_PRESCAN_MAX_DEPTH = 8`)
+   blocking symlinks resolving into protected roots before original
+   invocation; post-match canonical check of every result before return /
+   user callback / async-iterator yield; all rejections log
+   `{api,path,ts}` and throw/deliver/reject `GATE_HOST_ACCESS_BLOCKED`.
+   Use symlink-alias canonicalization via saved original
    `realpathSync`, and redacted log writes via saved original
    `appendFileSync`; ensure the guard source contains no forbidden
    leak-guard literals (it builds paths from `os.homedir()` and env values,
@@ -106,14 +120,25 @@
   `fs.appendFile`, `fs.promises.appendFile`, `fs.chmodSync`,
   `fs.truncateSync`, `fs.rmdirSync`, `fs.cpSync`, `fs.symlinkSync`,
   `fs.realpathSync`, `fs.readlinkSync`, `fs.lutimesSync`,
-  `fs.promises.lutimes`, `fs.globSync`/`fs.glob`/`fs.promises.glob`
-  (including `options.cwd`), `fs.openAsBlob`, `fs.statfsSync`,
+  `fs.promises.lutimes`, `fs.openAsBlob`, `fs.statfsSync`,
   `fs.watch`/`fs.watchFile`/`fs.unwatchFile`, `fs.exists`/`fs.existsSync`,
   `fs.mkdtempDisposableSync` (when present), `.native` aliases,
   `Buffer`/`URL` path inputs, and a symlink alias resolving into the root
   all throw `GATE_HOST_ACCESS_BLOCKED` and log `{api,path,ts}`; allowed
   sandbox paths, fd/`FileHandle` calls, and invalid non-path arguments pass
   through/behave as Node baseline.
+- Dedicated glob rule tests for `fs.globSync`/`fs.glob`/`fs.promises.glob`:
+  positive sandbox-only `string`, `string[]`, brace `{a,b}`, and `**`
+  patterns return only sandbox matches; negative cases fail closed with
+  `GATE_HOST_ACCESS_BLOCKED` and zero original-engine invocations for
+  string-array absolute pattern, brace alternatives containing one
+  protected branch (absolute and relative), `**/../protected/*`, relative
+  `options.cwd` resolving into/equal/ancestor-or-descendant of a protected
+  root, non-string/empty patterns, invalid/function `options.exclude`, and
+  a sandbox symlink pointing into a protected root blocked by the pre-scan;
+  post-match canonical violations are rejected before return (sync), before
+  the user callback receives matches (callback), and before the async
+  iterator yields (promises).
 - Runtime parity reflection: on the test Node runtime, every function key in
   `Object.keys(fs)`/`Object.keys(fs.promises)` is either path-keyed patched
   or in the frozen non-path allowlist; a synthetic unwrapped function key
@@ -493,10 +518,13 @@ isolated config readback confirmed; host untouched.
 3. Add `c10_host_guard_selftest` covering the full guarded fs API surface
    (`appendFileSync`/`appendFile`/`fs.promises.appendFile`, `chmod`,
    `truncate`, `rmdir`, `cp`, `symlink`, `realpath`, `readlink`, `lutimes`,
-   `glob`/`globSync`/`promises.glob` including `options.cwd`,
    `openAsBlob`, `statfs`, `watch`/`watchFile`/`unwatchFile`,
    `exists`/`existsSync`, `mkdtempDisposableSync` when present, `.native`
-   aliases, `Buffer`/`URL` path inputs, symlink-alias bypass), runtime
+   aliases, `Buffer`/`URL` path inputs, symlink-alias bypass), dedicated
+   glob rule positives/negatives (string-array absolute pattern, brace
+   alternative protected branch, `**/../protected/*`, relative protected
+   `options.cwd`, pre-scan symlink-to-protected blocked before original,
+   post-match canonical rejection, positive sandbox-only glob), runtime
    parity reflection over `Object.keys(fs)`/`Object.keys(fs.promises)`
    failing `C10_HOST_GUARD_SURFACE_DRIFT` on synthetic drift, plus env-leak
    positives/negatives, and ensure `all-offline` wraps C1–C8 with one

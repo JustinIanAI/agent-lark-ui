@@ -677,25 +677,66 @@ frozen at `0.9.2`. Wave 4 adds zero runtime features beyond the version string.
   path-keyed API is not wrapped. String, Buffer (decoded UTF-8), and
   `URL` (`file:` converted via `fileURLToPath`) path arguments are
   normalized before matching; integer fd, `FileHandle`, and invalid-type
-  arguments pass through to the original implementation unchanged. For
-  `glob`/`globSync`/`fs.promises.glob`, both the pattern argument and
-  `options.cwd` when present are normalized and checked. Two-path APIs
-  (`rename`, `copyFile`, `cp`, `link`, `symlink`) check both path
+  arguments pass through to the original implementation unchanged. Two-path
+  APIs (`rename`, `copyFile`, `cp`, `link`, `symlink`) check both path
   arguments; for `symlink` the target resolves relative to the link's
   parent directory. `exists`, `watch`, `watchFile`, and `unwatchFile` are
-  path-checked like every other path-keyed API. Symlink targets are
-  canonicalized with the saved original `realpathSync`; the guard denies
-  access to protected roots, logs redacted lines to `GATE_HOST_ACCESS_LOG`
-  via saved original `appendFileSync`, and throws
+  path-checked like every other path-keyed API. **Dedicated glob safety
+  rule for `glob`/`globSync`/`fs.promises.glob`** (glob patterns are not
+  ordinary single paths and never use the generic path normalizer):
+  - pattern container is a non-empty `string` or non-empty `string[]`
+    with every element a string; empty arrays, Buffer/URL patterns, and
+    non-string elements fail closed `GATE_HOST_ACCESS_BLOCKED` before the
+    original runs (no pass-through);
+  - `options.cwd` (default `process.cwd()`) accepts only string or `file:`
+    URL (`fileURLToPath`), resolves relative values with `path.resolve`,
+    and fails closed if the lexical or canonical (saved `realpathSync`)
+    base equals/is inside a protected root or any protected root equals/is
+    inside that base (no descent into protected children); invalid cwd
+    types fail closed;
+  - before invoking the original, fully expand brace alternatives
+    (`{a,b}`, nested; bounded by `GLOB_BRACE_MAX_ALTERNATIVES = 256`;
+    unbalanced/over-cap/unparseable fail closed) and validate every
+    expanded pattern of every string[] element: reject absolute patterns
+    (`path.isAbsolute`, leading `/`, drive/UNC), `\` or NUL, any `..`
+    segment in any branch (including `**/../protected/*`), and any
+    normalized segment escaping base; `**` only as a complete relative path
+    segment; wildcard syntax other than `*`, `?`, `[...]`, whole-segment
+    `**` fails closed; validate `options.exclude` with the same rule when
+    string/string[], other types fail closed;
+  - pre-scan the resolved base with `lstat` without following symlinks,
+    bounded by `GLOB_PRESCAN_MAX_ENTRIES = 4096` and
+    `GLOB_PRESCAN_MAX_DEPTH = 8` (cap exceeded fails closed); if any
+    symlink inside base resolves via saved `realpathSync` to/into a
+    protected root, fail closed before invoking the original engine;
+  - after original returns, canonicalize every match with saved
+    `realpathSync` and fail closed if it equals/is inside a protected root
+    or resolves outside the normalized base; `globSync` validates before
+    returning, callback `glob` validates before calling the user callback
+    (delivering Error `GATE_HOST_ACCESS_BLOCKED`, never matches), and
+    `fs.promises.glob` wraps its async iterator so each path is validated
+    before yield; every rejection logs `{ api, path, ts }` with redacted
+    path/pattern and throws/delivers/rejects `GATE_HOST_ACCESS_BLOCKED`;
+    static/type/cwd/pre-scan violations call the original zero times.
+  Symlink targets are canonicalized with the saved original `realpathSync`;
+  the guard denies access to protected roots, logs redacted lines to
+  `GATE_HOST_ACCESS_LOG` via saved original `appendFileSync`, and throws
   `GATE_HOST_ACCESS_BLOCKED`; `codex` is a native Rust binary that
   does not load Node preload and is isolated by sandbox `CODEX_HOME`,
   snapshot, and C10. Required host-guard tests include the runtime parity
   reflection test, negative cases for the omitted mutator
-  `fs.lutimesSync`/`fs.promises.lutimes` and for traversal/read APIs
-  `fs.globSync`/`fs.glob`/`fs.promises.glob` and `fs.openAsBlob`,
-  `fs.statfsSync`, `fs.watch`/`fs.watchFile`/`fs.unwatchFile`,
-  `fs.exists`/`fs.existsSync`, `fs.mkdtempDisposableSync` when present,
-  `.native` aliases, and Buffer/URL path inputs.
+  `fs.lutimesSync`/`fs.promises.lutimes`, `fs.openAsBlob`, `fs.statfsSync`,
+  `fs.watch`/`fs.watchFile`/`fs.unwatchFile`, `fs.exists`/`fs.existsSync`,
+  `fs.mkdtempDisposableSync` when present, `.native` aliases, and
+  Buffer/URL path inputs; glob tests cover positive sandbox-only
+  string/string[]/brace/`**` glob and negative string-array absolute
+  pattern, brace alternatives containing one protected branch,
+  `**/../protected/*`, relative `options.cwd` resolving
+  into/equal/ancestor-or-descendant of a protected root, non-string/empty
+  pattern, invalid exclude, sandbox symlink to protected root blocked by
+  pre-scan before original invocation (zero original calls), and post-match
+  canonical rejection for `globSync`, callback `glob`, and
+  `fs.promises.glob` iterator.
   `sandboxEnv`/`assertIsolatedEnv` strip parent
   credentials, grant `GATE_CONTROL_ENV_KEYS` control exemption with
   separate validation, and reject any non-control child env value that
@@ -879,7 +920,7 @@ frozen at `0.9.2`. Wave 4 adds zero runtime features beyond the version string.
 | AC-21 | C7 | Inbox MCP tools: unset dir → `INBOX_NOT_CONFIGURED` zero writes; enrichment-ready two-chat fixture (`oc_gate_sentinel_0001`/`om_gate_0001`, `oc_gate_sentinel_0002`/`om_gate_0002`) gives peek `total_batches:2` read-only, claim `claimed_count:1`, wrong lease while `in_flight` → `INBOX_LEASE_MISMATCH` with `in_flight:['om_gate_0001']` and unchanged bytes, correct lease ack, idempotent re-ack `already_acked`, second claim `om_gate_0002` + ack, final peek `total_batches:0`, invalid `arguments.limit` → `INVALID_TOOL_ARGUMENTS`; network log empty; no sentinel | C7 check | `node scripts/release-gate/run-gate.mjs --stage c7 --json` | Exit 1 (`C7_INBOX_CONTRACT_MISMATCH`, `C7_NETWORK_ATTEMPTED`, `C7_SECRET_ECHOED`) |
 | AC-22 | C8 | Isolated `CODEX_HOME`: setup dry-run writes nothing; real run writes config/skills; `codex mcp list --json` and `codex mcp get agent-lark-ui --json` show the server with `command=<packageDir>/bin/agent-lark-mcp.mjs`, `args:[]`, `env.AGENT_ENV_FILE=<sandbox env>`; empty `CODEX_HOME` lists `[]`; host `~/.codex` untouched; absent binary skips `SKIPPED_CODEX_UNAVAILABLE` in `auto` and fails `C8_CODEX_MISSING` in `required` | `scripts/release-gate/checks/c8-codex-cli.mjs` | `node scripts/release-gate/run-gate.mjs --stage c8 --codex-mode required --json` (release); absent-binary fixture with `--codex-mode auto` → SKIP | Exit 1 (`C8_CODEX_MISSING`, `C8_SETUP_FAILED`, `C8_CODEX_*`, `C8_CODEX_ISOLATION_FAILED`) or missing SKIP code |
 | AC-23 | C9 | Fixed-point-free immutable artifact: owner signs tarball freshly packed from `H1` (release notes excluded by `package.json#files` negation); four checkpoints PASS (Card 2.0 live delivery; interactive callback zero `200672`; Wave 3.5 pr-review fidelity + store readback; busy-period Pull drain zero-loss N with ownership-agnostic checkpoint 4 aggregate accounting over shared inbox: bridge-dispatched + manual-CLI-claimed + manual-MCP-claimed = acked = N, bridge never acks, manual sole acker via CAS lease/no-lease as applicable, final peek empty, re-ack idempotent); sanitized evidence block with tarball SHA/`H1`/date/N/accounting and zero secret/id patterns; `H2` commits only `docs/releases/v1.0.0.md`; fresh pack from `H2` equals signed tarball SHA | `docs/releases/v1.0.0.md`, `docs/release-process.md`, `scripts/release-gate/checks/c9-evidence.mjs` | Manual owner execution + `node scripts/release-gate/run-gate.mjs --stage c9 --check-evidence --final --expect-tarball-sha256 <64hex> --expect-source-commit <40hex> --json` | Exit 1 (`C9_EVIDENCE_PENDING`, `C9_PUBLISH_TARBALL_MISMATCH`, `C9_TARBALL_SHA_MISMATCH`, `C9_DELTA_SCOPE_INVALID`, `C9_COMMIT_MISMATCH`, `C9_EVIDENCE_SANITIZATION`) |
-| AC-24 | C10 | Deterministic vs environmental classification: `all-offline` pre/post snapshots on a quiescent exclusive host; `gate`-class root changes fail `C10_HOST_MUTATED` with `invalidation:'gate'`, `gate` snapshots equal; zero blocked accesses; broad `environment`-class mutations classify `C10_ENVIRONMENT_MUTATED`, `invalidation:'environmental'`, status `ENV_INVALIDATED`, exit 1 rerun; `all-offline` PASS requires `invalidation:'none'`, zero blocked accesses, `quiescent_prerequisite_met:true`, equal digests; host-guard self-test includes runtime parity reflection of `Object.keys(fs)`/`Object.keys(fs.promises)` against the frozen path-keyed table and non-path allowlist (`C10_HOST_GUARD_SURFACE_DRIFT`), wraps all 69 path-keyed `fs` functions + `realpath.native`/`realpathSync.native` + 32 `fs.promises` functions conditionally when present, handles string/Buffer/URL paths and `glob` `options.cwd`, two-path checks, symlink canonicalization, redacted log, env leak cases with `GATE_CONTROL_ENV_KEYS` exemption and separate control validation, and negative tests for `lutimes`/`fs.promises.lutimes`, `glob`/`globSync`/`fs.promises.glob`, `openAsBlob`, `statfs`, watchers, `.native`, and Buffer/URL inputs; npm Node preload covered, native `codex` exception documented | `scripts/release-gate/lib/host-snapshot.mjs`, `host-guard.cjs`, `checks/c10-host-pollution.mjs`, `run-gate.mjs` | `node scripts/release-gate/run-gate.mjs --stage all-offline --json`; `node scripts/release-gate/run-gate.mjs --stage c10 --json` | Exit 1 (`C10_HOST_MUTATED`, `C10_HOST_ACCESS_BLOCKED`, `C10_HOST_GUARD_SURFACE_DRIFT`, `C10_ENVIRONMENT_MUTATED`, `C10_ENV_LEAK`, `C10_SNAPSHOT_INCOMPLETE`, `C10_WORKTREE_DIRTY`, `C10_SANDBOX_LEAK`; `ENV_INVALIDATED` rerun required) |
+| AC-24 | C10 | Deterministic vs environmental classification: `all-offline` pre/post snapshots on a quiescent exclusive host; `gate`-class root changes fail `C10_HOST_MUTATED` with `invalidation:'gate'`, `gate` snapshots equal; zero blocked accesses; broad `environment`-class mutations classify `C10_ENVIRONMENT_MUTATED`, `invalidation:'environmental'`, status `ENV_INVALIDATED`, exit 1 rerun; `all-offline` PASS requires `invalidation:'none'`, zero blocked accesses, `quiescent_prerequisite_met:true`, equal digests; host-guard self-test includes runtime parity reflection of `Object.keys(fs)`/`Object.keys(fs.promises)` against the frozen path-keyed table and non-path allowlist (`C10_HOST_GUARD_SURFACE_DRIFT`), wraps all 69 path-keyed `fs` functions + `realpath.native`/`realpathSync.native` + 32 `fs.promises` functions conditionally when present, handles string/Buffer/URL paths, two-path checks, symlink canonicalization, redacted log, env leak cases with `GATE_CONTROL_ENV_KEYS` exemption and separate control validation, and negative tests for `lutimes`/`fs.promises.lutimes`, `openAsBlob`, `statfs`, watchers, `.native`, and Buffer/URL inputs; dedicated glob safety rule rejects string-array absolute patterns, brace alternatives with protected branches, `**/../protected/*`, relative protected `options.cwd`, pre-scan symlink-to-protected before original invocation, and post-match canonical violations across `globSync`/callback/`promises.glob` iterator while positive sandbox-only glob passes; npm Node preload covered, native `codex` exception documented | `scripts/release-gate/lib/host-snapshot.mjs`, `host-guard.cjs`, `checks/c10-host-pollution.mjs`, `run-gate.mjs` | `node scripts/release-gate/run-gate.mjs --stage all-offline --json`; `node scripts/release-gate/run-gate.mjs --stage c10 --json` | Exit 1 (`C10_HOST_MUTATED`, `C10_HOST_ACCESS_BLOCKED`, `C10_HOST_GUARD_SURFACE_DRIFT`, `C10_ENVIRONMENT_MUTATED`, `C10_ENV_LEAK`, `C10_SNAPSHOT_INCOMPLETE`, `C10_WORKTREE_DIRTY`, `C10_SANDBOX_LEAK`; `ENV_INVALIDATED` rerun required) |
 | AC-25 | C10 | Gate leaves repo worktree clean, removes sandboxes (unless `--keep`), writes zero LoopX registry files (deterministic zero digest change), and reports only sanitized sandbox basenames | `run-gate.mjs`, C10 check | `git status --porcelain` before/after `node scripts/release-gate/run-gate.mjs --stage all-offline --json`; verify report has no host paths | Exit 1 (`C10_WORKTREE_DIRTY`, `C10_SANDBOX_LEAK`) or non-empty git status |
 | AC-26 | Release | `CHANGELOG.md` `[1.0.0]` strictly Why→What with detailed logs only in release notes; `docs/releases/v1.0.0.md` (excluded from tarball) has title/date/provenance, Release summary, C1–C10 evidence matrix, Dual-TZ test results, Tarball manifest recorded from immutable tarball with no self-hash loop, C9 sign-off block, Upgrade notes from v0.9.2, Verification, no-secrets note; W4-T11 structural shell may carry explicit `<!-- W4-T12:PENDING -->` markers but W4-T12 replaces every marker and `release-docs --final` passes with none remaining | `CHANGELOG.md`, `docs/releases/v1.0.0.md`, `scripts/release-gate/checks/release-docs.mjs` | `node scripts/release-gate/run-gate.mjs --stage release-docs --json`; `node scripts/release-gate/run-gate.mjs --stage release-docs --final --json` | Exit 1 (`CHANGELOG_WHY_MISSING`, `CHANGELOG_WHAT_MISSING`, `RELEASE_NOTES_SECTION_MISSING` for missing sections or remaining `W4-T12:PENDING` markers under `--final`, `RELEASE_NOTES_SANITIZATION_FAILED` on secret/token/live-id/internal-host-path patterns; negative test required) |
 | AC-27 | Release | `docs/release-process.md` has stage list, exact-HEAD sequence, npm publish pre-flight checklist (file audit/size/name availability/auth/2FA/OTP/`--access public`/fresh pack SHA equality with C9-signed and Gate 2-approved tarball executed post-H1/pre-publish/`npm publish --dry-run --access public` manifest with no `docs/releases/v1.0.0.md`/post-publish `dist.integrity` and `dist.shasum` equality/install smoke), post-publish verification, rollback/deprecation protocol, Gate 2 record, Wave 3.6 deferral note; file exists with required sections and appears in the fresh pack manifest | `docs/release-process.md`, `release-docs` check | `node scripts/release-gate/run-gate.mjs --stage release-docs --json`; `npm run check:links` | Exit 1 (`RELEASE_PROCESS_SECTION_MISSING` for missing file/section/packed entry, `RELEASE_NOTES_SANITIZATION_FAILED` on secret/internal-path patterns) or broken link |

@@ -7,7 +7,7 @@ so the agent can configure `agent-lark-ui` without leaking credentials and
 without sending anything to Feishu without consent.
 
 Install from the current tag tarball
-(`https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz`):
+(`https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.2.tar.gz`):
 the package is not yet published on the npm registry, and registry
 installation is planned for `v1.0.0`.
 
@@ -19,7 +19,7 @@ Copy the block below to your agent as-is:
 Set up agent-lark-ui for me.
 
 1. Install it from the tag tarball
-   https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz
+   https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.2.tar.gz
    (not from the npm registry; it is not yet published on the npm registry and
    registry installation is planned for v1.0.0), or use my existing clone.
 2. Ask me for exactly three values and nothing else:
@@ -54,7 +54,7 @@ Set up agent-lark-ui for me.
    (req_onboarding_demo_001) visible, reusing the same request and heredoc
    without --dry-run, with the secret redacted, then wait for my explicit
    confirmation before running it.
-6. Report the installed version, the dry-run result, and these v0.9.1
+6. Report the installed version, the dry-run result, and these v0.9.2
    limitations: default card-click completion needs agent-lark-bridge with a
    reachable AGENT_WEBHOOK_URL, while a zero-webhook local loop runs
    agent-lark-bridge --local-hitl (or AGENT_HITL_LOCAL_ONLY=1) and awaits the
@@ -72,7 +72,7 @@ Follow these steps in order:
 
 1. **Confirm the install mode.** Check whether `agent-lark-send` is already on
    `PATH` (global install); otherwise use
-   `npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.1.tar.gz -- agent-lark-send` (keep `--` before the bin on Node.js 26+ so `--env-file` reaches the bin).
+   `npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v0.9.2.tar.gz -- agent-lark-send` (keep `--` before the bin on Node.js 26+ so `--env-file` reaches the bin).
    Record the installed version (`package.json#version`).
 2. **Collect exactly three values.** Ask only for `FEISHU_APP_ID`,
    `FEISHU_APP_SECRET` and `FEISHU_CHAT_ID`. Never request app tokens,
@@ -147,7 +147,7 @@ Follow these steps in order:
    uses `open.feishu.cn`.
 9. **Report actual outcomes only.** If a command fails, show the sanitized
    error and stop.
-10. **State the `v0.9.1` limits.** The package is not yet published on the npm
+10. **State the `v0.9.2` limits.** The package is not yet published on the npm
     registry (`v1.0.0` is planned for registry installation); `FEISHU_CHAT_ID`
     is only an optional default that an explicit `--chat-id` overrides;
     `FEISHU_DOMAIN` defaults to `feishu` (`open.feishu.cn`) and accepts `lark`
@@ -185,12 +185,12 @@ Follow these steps in order:
 
 Report back:
 
-- the installed version (`0.9.1`) and install mode;
+- the installed version (`0.9.2`) and install mode;
 - the env file path (not its contents) and that it is `chmod 600`;
 - the dry-run JSON result;
 - the live command preview with values redacted, and the actual result only
   after explicit confirmation;
-- any `v0.9.1` limitations that apply: MCP `feed_dedup` requires explicit
+- any `v0.9.2` limitations that apply: MCP `feed_dedup` requires explicit
   per-call live opt-in (no env/config auto-enable, `dry_run: true` rejected);
   default local HITL callbacks need
   bridge + `AGENT_WEBHOOK_URL`, while `agent-lark-bridge --local-hitl` (or

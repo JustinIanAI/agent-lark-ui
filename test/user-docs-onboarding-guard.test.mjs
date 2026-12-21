@@ -1222,9 +1222,9 @@ test('static hygiene: guard imports only node:fs, node:path, node:url, node:proc
   assert.equal(/\brequire\s*\(/.test(source), false);
 });
 
-test('repository metadata: package.json ships .env.example, has no specs entries, version 0.9.1, and wires the guard script', () => {
+test('repository metadata: package.json ships .env.example, has no specs entries, version 0.9.2, and wires the guard script', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '0.9.1');
+  assert.equal(pkg.version, '0.9.2');
   assert.ok(Array.isArray(pkg.files));
   assert.ok(pkg.files.includes('.env.example'));
   assert.equal(

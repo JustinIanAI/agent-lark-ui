@@ -68,9 +68,17 @@ guarantee a closed whitelist or header stripping.
   `config`, `request`, `response.config`, `headers`, `Authorization`, `token`,
   `stack`, `cause`, or arbitrary enumerable properties.
 - `message` is truncated to 500 characters and scrubbed of configured secrets
-  plus credential-shaped substrings (`Bearer <token>`, `Authorization: ...`,
-  `app_secret=...`, `access_token=...`). `status`/`feishu_code` are included
-  only when finite integers; `code`/`feishu_code` only when safe short strings.
+  plus credential-shaped substrings: `Bearer <token>` (any token length),
+  `Authorization` values including optional scheme + credential
+  (`Basic`/`Digest`/`Bearer`/etc.), `app_secret=...`, `access_token=...`, and
+  other token/secret assignments. Authorization matching uses
+  `/(authorization\s*[:=]\s*)(?:[A-Za-z][A-Za-z0-9_-]*\s+)?[^\s,;}"']+/gi`
+  so the scheme, credential, or scheme+credential are all replaced by
+  `$1[REDACTED]` (no trailing `Basic`/`Digest` scheme or short-Bearer token
+  survives); standalone `Bearer` uses
+  `/Bearer\s+[^\s,;}"']+/gi` → `Bearer [REDACTED]`. `status`/`feishu_code` are
+  included only when finite integers; `code`/`feishu_code` only when safe
+  short strings.
 - `logger.mjs` `safeJson` delegates any `Error` or Axios-like object to the same
   whitelist; `createLogger({ secrets })` passes its configured secrets into the
   sanitizer. Every bridge, bridge-cli, and webhook adapter error log call site
@@ -126,10 +134,27 @@ locally.
   notification is missed in a busy period, the durable inbox record is pulled,
   claimed with a lease, consumed, and ACKed by `message_id` without duplicate
   execution.
+- **Claim lease and completion contract**: `claimBatch` generates one shared
+  `lease_id`/`lease_expires_at` per claimed group call and claims the group
+  all-or-nothing: if any member CAS publish loses, it rolls back its own
+  already-published members via a lease-fenced CAS (`in_flight` + matching
+  `lease_id` → `received`, restoring prior `batch_id`/`attempts`, clearing
+  lease fields), retries selection up to 3 times, and otherwise returns `[]`
+  rather than a partial group. The consumer-side completion helper
+  `ackClaimed(messageId, { leaseId, at })` in `src/inbound-inbox.mjs` performs
+  a lease-fenced CAS transition `in_flight → acked` (requires matching
+  `lease_id`, unexpired lease, clears lease fields, sets `acked_at`); existing
+  `markDispatched` (`in_flight → dispatched`) and `ack`
+  (`dispatched → acked`) remain unchanged for the Webhook bridge path.
+  `claimInboundQueue` first calls `reclaimExpiredLease` and
+  `reclaimExpiredEnrichment` at `at` (consumer-side expiry recovery), and
+  `ackInboundMessages` accepts an optional `leaseId`, transitions valid
+  `in_flight` records through `ackClaimed`, and returns `ok:false` for
+  `received` or unleaseable/expired/mismatched `in_flight` ACK attempts.
 - `src/inbound-inbox.mjs` CAS remains the single source of truth; consumer
-  interfaces use `ackInboundMessages` and `claimBatch` rather than inventing a
-  second ledger. Legacy non-inbox forwarding (`im.message.receive_v1:<message_id>`)
-  is untouched.
+  interfaces use `claimBatch`/`ackClaimed`/`ackInboundMessages` rather than
+  inventing a second ledger. Legacy non-inbox forwarding
+  (`im.message.receive_v1:<message_id>`) is untouched.
 
 **Rejected** (explicitly, because they were considered and are now forbidden):
 - *Attempt-scoped key (`inbound:<batchId>:a<attempt>`) on un-ACK retries* —
@@ -207,21 +232,40 @@ mode also lacks structured dispatch/dead-letter observability.
   - Add `DEFAULT_MAX_REVISIONS_PER_RECORD = 2` and inbox option
     `maxRevisionsPerRecord` (integer `1..100`, default `2`). `gc({ at })` keeps
     the newest `maxRevisionsPerRecord` revision files per message group.
-  - Never delete the highest readable revision of any record at any time.
-  - If a record is `in_flight` with `lease_expires_at > at` (active delivery
-    lease), defer pruning all revisions of that record until a later `gc`.
-  - If any revision in a message group is corrupt (or `readHighest` reports
-    corruption), skip pruning that entire group (fail closed, preserve forensic
-    evidence).
-  - Prune oldest revisions first using `unlinkSync`, only after re-reading the
-    directory/revision set; races that publish a new revision only increase the
-    highest revision, so unlink of lower revisions cannot invalidate CAS.
+  - Never delete the highest revision of any record at any time and never
+    delete any revision in the newest K of a validated group.
+  - If a record's latest state is `in_flight` with
+    `lease_expires_at > at` (active delivery lease), defer pruning all
+    revisions of that record until a later `gc`.
+  - **Full-group pre-validation**: before deleting any revision, `gc` reads
+    and validates every candidate revision file in the group (JSON parse,
+    `inbox_version`, legal state, matching `message_id`/filename identity,
+    and revision consistency), not only the highest revision. If any revision
+    is corrupt/unreadable (other than a concurrent `ENOENT` from another
+    prune) or inconsistent, skip pruning that entire group (fail closed,
+    preserve forensic evidence).
+  - **Concurrent-prune/read tolerance**: `readHighest` and transition reads
+    tolerate `ENOENT` on a lower revision file that disappeared between
+    directory listing and open by skipping that vanished candidate and
+    continuing to the highest readable revision; only when the highest
+    candidate is malformed/unreadable (not `ENOENT`) or no valid candidate
+    remains does corruption/not-found apply. `readHighest` never falls back
+    past a corrupt highest revision to resurrect a stale lower revision, and
+    a lower-corrupt group write/read does not turn concurrent
+    `ack`/`markDispatched`/`ackClaimed`/`releaseClaim`/`claimBatch` into
+    `INBOX_CORRUPT` solely because GC pruned an older revision.
+  - Prune oldest validated revisions first using `unlinkSync`, only after the
+    full group validation; ignore `ENOENT` from a concurrent prune. Races that
+    publish a new higher revision only increase the highest revision, so GC
+    pruning of lower revisions cannot invalidate CAS and must preserve the
+    newest K including any concurrently published revision.
   - `gc` returns `{ removed, prunedRevisions }`: `removed` remains the total
     removed count (backward compatible); `prunedRevisions` counts only revisions
     pruned by the new step. Existing whole-group retention and orphan temp
     cleanup behavior remain.
-- CAS publish, `readHighest`, `publish` post-link re-scan, and transitions are
-  unchanged.
+- CAS publish, post-link re-scan, and transitions keep their CAS atomicity;
+  read/scan resilience above changes only concurrent-prune handling, not
+  transition legality.
 
 **Rejected**:
 - *Prune on every transition* — adds write amplification and extra race surface
@@ -283,11 +327,25 @@ and invalidates the lower record; both end invalidated and `pending.length === 0
 (observed flake at `test/hitl-store-v2.test.mjs:1142`).
 
 **Decision**:
-- **Invariant**: after any `registerAndSupersede` set converges, for every
-  subject either exactly one `pending`/`processing` record exists at the maximum
-  allocated bound generation, or all records are non-pending because an explicit
-  terminal transition occurred; a record holding the maximum allocated
+- **Invariant (crash-free completion)**: once every participating
+  `registerAndSupersede` call completes its bind attempt (that is, no process
+  crashes in the allocation-to-bind window), for every subject either exactly
+  one `pending`/`processing` record exists at the maximum allocated bound
+  generation, or all records are non-pending because an explicit terminal
+  transition occurred; a completed call holding the maximum allocated
   generation may never remain invalidated because of a lower generation.
+- **Liveness assumption (crash window)**: convergence assumes every allocated
+  candidate's request runs or retries its bind publish to completion. If a
+  process crashes after writing a `gNNNNN` allocation envelope but before
+  publishing the binding revision, the orphan unbound higher-generation
+  candidate intentionally remains pending (Rule A below preserves it rather
+  than allowing a lower generation to invalidate a possibly-live candidate).
+  During that crash window more than one pending record may coexist (e.g.,
+  bound G1 A pending and unbound allocated G2 B pending); this is the documented
+  safety-over-liveness boundary, not a contract violation. Liveness resumes
+  when B's request retries/completes its bind, transitions terminally, or is
+  operationally cleaned up; no terminal non-invalidation record is overwritten
+  by a retry.
 - **Rule A (invalidation guard)**: `#invalidateOlderGenerations` (disk and
   memory variants) skips an unbound (`subject_generation` null/undefined)
   pending/processing record when that request has an allocated subject-generation
@@ -295,23 +353,33 @@ and invalidates the lower record; both end invalidated and `pending.length === 0
   records with no qualifying allocation (preserves CP3: `req_old3` stays
   invalidated against bound `req_cp3`).
 - **Rule B (bind normalization)**: when the binding loop re-reads a record whose
-  `subject_generation` is still unbound and whose status is `pending` or
-  `invalidated`, it publishes the binding revision with `status: "pending"`,
-  `processing: null`, and clears `invalidated_at`, `invalidated_reason`,
-  `superseded_by` before recomputing `#computeBoundGmax`. If a concurrent
-  non-invalidation terminal state appeared (`resolved`, `cancelled`, `expired`,
-  `applied`, `failed`), it aborts/adopts without overwriting that terminal
-  state.
+  `subject_generation` is still unbound:
+  - `pending` or `invalidated`: publish the binding revision with
+    `status: "pending"`, `processing: null`, and clear `invalidated_at`,
+    `invalidated_reason`, `superseded_by` before recomputing
+    `#computeBoundGmax`.
+  - `processing`: publish the binding revision preserving
+    `status: "processing"` and the existing `processing` payload unchanged
+    (only setting `subject_generation`/revision metadata; do not clear
+    `processing` and do not rewrite to `pending`), then recompute
+    `#computeBoundGmax`.
+  - Other non-invalidation terminal states (`resolved`, `cancelled`, `expired`,
+    `applied`, `failed`, `compacted`): abort/adopt without binding or
+    overwriting that terminal state.
 - After binding, if `Gmax > chosenGeneration`, the existing self-invalidation
-  path runs; if `chosenGeneration` is maximal, the record remains pending and
-  `#invalidateOlderGenerations` invalidates only strictly lower bound
-  generations.
+  path runs; if `chosenGeneration` is maximal, the record remains
+  pending/processing as bound and `#invalidateOlderGenerations` invalidates only
+  strictly lower bound generations.
 - No lock files are introduced (`assertNoLockArtifacts` remains true); CAS
   revisions are the coordination mechanism.
 - Existing `S1-T5.1` assertions are never loosened or skipped; add a
   deterministic regression test that pre-invalidates an unbound candidate at a
   lower threshold and asserts the higher-generation binder restores pending and
-  converges to one winner, plus repeated barrier runs across time zones.
+  converges to one winner (crash-free case), a `processing` bind test that
+  preserves processing status/payload, and a crash-window simulation asserting
+  the documented safety boundary (orphan unbound higher candidate preserved,
+  lower pending not invalidating it, no terminal overwrite). Run repeats across
+  time zones.
 
 **Rejected**:
 - *Loosen `pending.length === 1` or retry/skip the flaky test* — hides a real
@@ -351,9 +419,21 @@ columns accept only explicit string widths; `resolveNormalizedMode` degrades to
   `100 - R`; otherwise auto columns share 100. Emit `width: "<n>%"`.
 - Auto layout mode (`resolveNormalizedMode`): `> profile.native_table_max_columns`
   (default 5) still returns `wide_fallback`; otherwise return `kv_cards` only
-  when a cell has visual width `> 120`, contains a fenced code block
-  (```` ``` ````), or has `> 4` lines (`text.split('\n').length > 4`); otherwise
-  `native_table`. Explicit `mode` still overrides.
+  when the shared profile predicate `tableCellExceedsProfile({ visualWidth,
+  text }, profile)` is true: cell visual width
+  `> profile.native_table_max_cell_visual_width` (default 120), text contains a
+  fenced code block (```` ``` ````), or line count
+  `text.split('\n').length > profile.native_table_max_cell_lines` (default 4);
+  otherwise `native_table`. Explicit `mode` still overrides.
+- **Single threshold source**: extend `FEISHU_CARD_V2_PROFILE` (and
+  `PROFILE_FIELDS`/`NUMERIC_LIMITS` validation) with
+  `native_table_max_cell_visual_width` default **120** (range 1..200; replaces
+  the legacy default 32) and `native_table_max_cell_lines` default **4**
+  (range 1..1000). `src/table-card.mjs` auto-mode and
+  `src/card-budget.mjs` `degradeOversizedTables` MUST both use those profile
+  values through the shared exported `tableCellExceedsProfile` predicate (no
+  independent hard-coded 120/4/32 thresholds); custom profiles can tune both
+  thresholds consistently for rendering and budget degradation.
 - `row_height`/`row_max_height`/`width` schema entries in `src/blocks.mjs`
   (`tableSpec`) are updated additively; existing `validateTableSpec` remains
   fail-closed on unknown fields.
@@ -382,11 +462,25 @@ emits `{ wide_screen_mode: true }`. Card 2.0 uses
 `config.width_mode: "fill"`; images use native `scale_type`.
 
 **Decision**:
-- Replace legacy `wide_screen_mode` with `width_mode: "fill"` in:
-  - `src/reply.mjs` `buildCardContent` → `{ width_mode: 'fill', update_multi: true }`
-  - `src/hitl-card.mjs` `baseCard` → `{ width_mode: 'fill', update_multi: true }`
-  - `src/image-send.mjs` `buildImageCard` → `{ width_mode: 'fill', update_multi: true }`
-  - `src/table-card.mjs` `renderTableCard` → `{ width_mode: 'fill', update_multi: true }`
+- Replace legacy `wide_screen_mode` with `width_mode: "fill"` (with
+  `update_multi: true` where the emitter currently carries that key) at **all**
+  emitted card-config sites:
+  - core emitters:
+    - `src/reply.mjs` `buildCardContent` → `{ width_mode: 'fill', update_multi: true }`
+    - `src/hitl-card.mjs` `baseCard` → `{ width_mode: 'fill', update_multi: true }`
+    - `src/image-send.mjs` `buildImageCard` → `{ width_mode: 'fill', update_multi: true }`
+    - `src/table-card.mjs` `renderTableCard` → `{ width_mode: 'fill', update_multi: true }`
+    - `src/blocks.mjs` guarded-render fallback config → `{ width_mode: 'fill', update_multi: true }`
+  - all eight built-in templates' `buildCard` configs:
+    `src/templates/contract-change.mjs`, `execution-blocked.mjs`,
+    `info-request.mjs`, `pr-review.mjs`, `release-approval.mjs`,
+    `resource-coordination.mjs`, `risk-authorization.mjs`, `tech-decision.mjs`
+    → `{ width_mode: 'fill', update_multi: true }`
+  - `src/templates/external-template.mjs` both card-config construction sites
+    → `{ width_mode: 'fill', update_multi: true }`
+- No `wide_screen_mode` key remains as a default/emitted config in `src/`;
+  caller-supplied explicit custom configs in low-level APIs are preserved as
+  supplied.
 - `buildImageElement` accepts optional `scale_type = 'fit_horizontal'` and
   returns it on the `img` element; keep `mode` with the same default for
   backward compatibility with existing card consumers/tests. Invalid
@@ -464,7 +558,13 @@ sections stay inline until the 20,000-char threshold.
   4. The default card path no longer applies an 8,000-character split. If a
      caller explicitly passes `maxChars`, it acts as an additional upper bound
      for deterministic tests/backward compatibility; omitted/undefined means
-     byte-budget only.
+     byte-budget only. Both `buildReplyPayloads` and `deliverReply` MUST change
+     their `maxChars` parameter default from `MAX_MESSAGE_CHARS` to
+     `undefined` and `deliverReply` MUST forward the value unchanged; only
+     `format:'text'` resolves `undefined` internally to `MAX_MESSAGE_CHARS`,
+     so the real CLI/deliverReply card path cannot reintroduce an implicit
+     8,000-character split. Add a test that drives `deliverReply` (not only
+     `buildReplyPayloads`) with 9,000 ASCII characters into one card.
   5. Preserve placeholders unique per folded entry before splitting, per-chunk
      panel substitution, multi-chunk title suffix `(i/N)`, and `warnings`
      propagation.
@@ -517,20 +617,27 @@ MCP/agents need deterministic context without network or model calls.
   or store error returns `{ has_explicit_mention: false, thread_root_id: '', related_request_id: null }`
   (for malformed message) or keeps valid mention/root with `related_request_id: null`
   (for store failure).
-- Payload integration:
+- Payload integration (frozen, no optional-omit ambiguity):
   - `buildIncomingMessagePayload({ ..., contextHint })` adds top-level
-    `context_hint` only when `contextHint` is provided (object), normalized to
-    the exact three fields. With no `contextHint`, returned payload keys are
-    byte-identical to today (`test/webhook.test.mjs:46` stays green).
+    `context_hint` only when the `contextHint` argument is supplied (not
+    `undefined`), normalized to the exact three fields. With no `contextHint`
+    argument, returned payload keys are byte-identical to today
+    (`test/webhook.test.mjs:46` stays green).
   - `bridge.mjs` legacy path derives `contextHint` with the message and local
-    `HitlRequestStore` if available and passes it to the builder. Inbox records
-    persist `context_hint` at enqueue (derived from the raw event and optional
-    store); `buildBatchPayload` adds top-level `context_hint` when the first
-    ordered record has one (or derives deterministically from stored
-    root/parent/mentions/raw_content without store when absent, keeping
-    `related_request_id: null`). If no hint exists (legacy record), omit field.
+    `HitlRequestStore` if available and passes it to the builder, so new
+    legacy bridge payloads always carry additive `context_hint` (even when all
+    values are defaults).
+  - Inbox records ALWAYS persist normalized `context_hint` at enqueue (derived
+    from the raw event and optional store); legacy records without the field
+    remain readable. `buildBatchPayload` ALWAYS adds top-level `context_hint`
+    for a non-empty records array, using the first ordered record's stored
+    normalized hint when valid, otherwise deriving deterministically from
+    stored `root_id`/`parent_id`/`mentions`/`raw_content` with no store
+    (`related_request_id: null`).
   - `context_hint` is scrubbed by existing envelope scrubbing like all record
-    strings.
+    strings. Exact snapshot tests impacted by the additive field are updated
+    within the allowed test scope; direct builder calls without the argument
+    remain byte-identical.
 
 **Rejected**:
 - *Infer mentions from extracted plain text* — Feishu strips mention
@@ -639,9 +746,12 @@ enforced on every path.
      `{ code: 'L4_PIPELINE_FALLBACK', stage: 'validate'|'compose'|'render'|'budget' }`.
 - `warnings[]`: returned on every pipeline result; templates attach sanitized
   warnings to successful compile results when non-empty (existing pr-review and
-  external-template shapes preserved). Warning mapping keeps allowed sanitized
-  keys (`code`, `message`, `suggestion`, `reason`, `adapter`, `bytes_over`,
-  `elements_over`, `bytes`, `chars`, `kind`).
+  external-template shapes preserved). Warning mapping/sanitization accepts the
+  complete sanitized key whitelist: `code`, `message`, `suggestion`, `reason`,
+  `adapter`, `bytes_over`, `elements_over`, `bytes`, `chars`, `kind`, `count`,
+  `field`, `why`, `hint`, `stage`, `limit`, `cell_path` (external-template
+  `{ field, code, why, hint }` diagnostic entries remain valid; MCP feed-dedup
+  warning envelopes retain their own frozen keys separately).
 - `im-capability.mjs` profile remains the sole limit source (no hard-coded
   limit fallbacks in pipeline); `card-budget.mjs` continues to own degradation
   mechanics and warnings.
@@ -800,63 +910,104 @@ CLI is the single `agent-lark-ui` entrypoint (another executable is not added).
   have identical semantics:
   - `peekInboundQueue({ inbox, chatId, limit })` pure preview (zero writes, no
     mkdir, no lease, no state changes; missing directory yields an empty
-    queue).
-  - `claimInboundQueue({ inbox, chatId, limit, at })` claims up to `limit`
-    dispatchable groups through exists-only CAS `claimBatch`, returning leases
-    with `lease_id`, `lease_expires_at`, `attempts`, `chat_id`, `batch_id`.
-    Stops on first no-claim; never claims `dispatched` records awaiting ACK.
-  - `ackInboundQueue({ inbox, messageIds, at })` wraps `ackInboundMessages`
-    (message-id idempotent; already `acked` → `already_acked`; `dead_letter`
-    no-op; unknown/wrong-state reported in buckets).
+    queue); includes pending-enrichment records with `enrichment*` fields and
+    `claimable:false` so preview matches claimability.
+  - `claimInboundQueue({ inbox, chatId, limit, at })` first runs
+    `inbox.reclaimExpiredLease({ at })` and
+    `inbox.reclaimExpiredEnrichment({ at })` (consumer-side expiry recovery),
+    then claims up to `limit` dispatchable groups through exists-only CAS
+    `claimBatch`, returning whole groups only, each with one shared `lease_id`
+    and `lease_expires_at` across its records plus `attempts`, `chat_id`,
+    `batch_id`. A per-member CAS race is rolled back internally so no partial
+    group is returned; `[]`/no-claim advances the deterministic scan and never
+    claims `dispatched` records awaiting ACK.
+  - `ackInboundQueue({ inbox, messageIds, leaseId, at })` wraps
+    `ackInboundMessages` (message-id idempotent; already `acked` →
+    `already_acked`; `dead_letter` no-op; `received`/`in_flight` without a
+    valid unexpired matching lease are refused with `ok:false` and structured
+    errors; valid `in_flight` requires `leaseId` and transitions through
+    `ackClaimed` to `acked`; `dispatched` records use existing `ack`).
   - `createConfiguredInbox(config, { now, scrubber, ensure = true })` rejects
     missing `inboundInboxDir` with `INBOX_NOT_CONFIGURED`; uses config options
     (`maxRetries`, `ackTimeoutMs`, `coalesceMs`, `retentionMs`,
     `batchByRoot` in Slice 2) and `scrubConfiguredSecrets` over
     `[webhookUrl, appSecret, appId]`.
+- **Credential-optional config**: `loadConfig` accepts
+  `requireCredentials = true` (default preserves existing callers). When
+  `requireCredentials:false`, missing `LARK_APP_ID`/`FEISHU_APP_ID` and
+  `LARK_APP_SECRET`/`FEISHU_APP_SECRET` do not throw; resolved optional
+  credential fields are empty strings while env-file/domain/inbound settings
+  still parse normally. CLI/MCP inbox paths call
+  `loadConfig({ env, envFile, cwd, packageRoot, requireWebhook:false,
+  requireCredentials:false })`, so a zero-credential local environment reaches
+  the typed `INBOX_NOT_CONFIGURED` check instead of `CONFIG_ERROR`. Existing
+  required-credential call sites/tests remain unchanged.
 - CLI grammar:
   - `agent-lark-ui inbox pull [--chat-id <id>] [--peek | --claim]
     [--limit <n>] [--json] [--env-file <path>]`
     - `--peek` and `--claim` are mutually exclusive; default mode is `--peek`
       (read-only). `--claim` is the only write mode.
-    - `--limit` default `50`, integer `1..500`: bounds the number of batches
-      returned/claimed.
+    - `--limit` is mode-dependent and rejected outside its range at parse time:
+      `--peek` default `50`, integer `1..500`; `--claim` default `1`, integer
+      `1..50`; bounds the number of batches previewed/claimed.
     - `--chat-id` optional filter (`oc_...`-safe string, max 128); omitted scans
       all chats with pending records in deterministic order.
     - `--json` prints one JSON object; without it prints a deterministic
       human-readable summary.
     - Requires `AGENT_LARK_INBOUND_INBOX_DIR` (or injected config); otherwise
       stderr `INBOX_NOT_CONFIGURED` exit 2 (same code style as existing
-      `reply --ack-message-id`).
+      `reply --ack-message-id`), including when credentials are absent.
   - `agent-lark-ui inbox ack --message-id <id> [--message-id <id>]...
-    [--message-ids <id,id,...>] [--json] [--env-file <path>]`
+    [--message-ids <id,id,...>] [--lease-id <lease_id>] [--json]
+    [--env-file <path>]`
     - At least one id required; repeatable `--message-id` and optional
       comma-separated `--message-ids` are merged/deduplicated in order;
       trimmed non-empty valid message ids (1..256, no control chars); invalid
       args exit 2 without writes.
+    - `--lease-id` optional (single value, 1..128 chars, no control chars)
+      supplied when ACKing `in_flight` records claimed by the consumer; one
+      lease id applies to the ids in that invocation (claimed batches have one
+      shared lease id; mixed leases require separate invocations).
     - Calls `ackInboundMessages`; repeats are naturally idempotent; prints
       envelope JSON in `--json` mode; exit 0 when `envelope.ok`, else 1.
 - `--peek` preview shape:
-  `{ ok: true, mode: 'peek', batches: [{ chat_id, batch_id, state,
+  `{ ok: true, mode: 'peek', batches: [{ chat_id, batch_id, state, claimable,
   message_ids, message_count, records: [...] }], total_batches, truncated }`.
   Batches ordered by chat id ascending, then state rank (`in_flight` 0,
-  `dispatched` 1, `received` 2), then `batch_id` ascending. Pending states are
-  `received`, `in_flight`, `dispatched` (not `acked`/`dead_letter`); each group
-  uses the same grouping as `claimBatch` (existing batch groups first, fresh
-  grouping) so preview matches claim membership. Records expose only scrubbed
-  durable fields (`message_id`, `chat_id`, `chat_type`, `state`, `batch_id`,
-  `attempts`, `text`, `root_id`, `parent_id`, `raw_content`, `mentions`,
-  `received_at`, `dispatched_at`, `lease_id`, `lease_expires_at`). Secrets
-  are scrubbed already by inbox writes; output still passes the tool/CLI
-  scrub boundary.
+  `dispatched` 1, `received` 2), then `batch_id` ascending (unclaimed
+  pending-enrichment preview groups use a deterministic chat/enrichment key
+  and follow claimable `received` groups). Pending states are `received`,
+  `in_flight`, `dispatched` (not `acked`/`dead_letter`); dispatchable fresh
+  groups use the same grouping as `claimBatch` (existing batch groups first,
+  fresh grouping), while fresh `received` records whose enrichment is
+  `pending`/`claimed` form separate `claimable:false` preview groups (never
+  claimable until enrichment reaches `done`/`failed`). Records expose only
+  scrubbed durable fields (`message_id`, `chat_id`, `chat_type`, `state`,
+  `batch_id`, `claimable`, `attempts`, `text`, `root_id`, `parent_id`,
+  `raw_content`, `mentions`, `received_at`, `dispatched_at`, `lease_id`,
+  `lease_expires_at`, `enrichment`, `enrichment_attempts`,
+  `enrichment_error`, `enrichment_lease_expires_at`). `claimable` is true only
+  for records matching `isDispatchable` (`received` + enrichment
+  `done`/`failed`); a batch's `claimable` is true only when every member is
+  dispatchable and its state is `received`. Secrets are scrubbed already by
+  inbox writes; output still passes the tool/CLI scrub boundary.
 - `--claim` result shape:
-  `{ ok: true, mode: 'claim', batches: [{ chat_id, batch_id, records: [...
-  with lease fields] }], claimed_count }`; no group claimed yields `batches: []`,
-  `claimed_count: 0`, exit 0.
+  `{ ok: true, mode: 'claim', batches: [{ chat_id, batch_id, lease_id,
+  lease_expires_at, records: [... with same shared lease fields] }],
+  claimed_count }`; no group claimed yields `batches: []`, `claimed_count: 0`,
+  exit 0. Claims are whole-group only; internal CAS conflict rollback never
+  yields partial membership.
 - `--ack` result shape: `{ ...ackInboundMessagesEnvelope, mode: 'ack' }` keys
-  `ok, acked, already_acked, received, dead_letter, unknown, errors`.
+  `ok, acked, already_acked, received, in_flight, dead_letter, unknown, errors`.
 - No `--peek` side effect guarantee: construction for peek uses
   `ensure: false` and `peekUnacked` performs only reads (`readdir`/`readFile`);
-  no mkdir/chmod/temp/unlink/publish/lease.
+  no mkdir/chmod/temp/unlink/publish/lease/reclaim.
+- Consumer completion: after `--claim`, the consumer executes its business
+  action idempotently keyed by durable `message_id`, then ACKs with
+  `--lease-id` and the claimed message ids. ACK of `received`, or of
+  `in_flight` with missing/mismatched/expired lease, exits nonzero and does not
+  mutate state; lease expiry is recovered by the next consumer claim's
+  `reclaimExpiredLease`/`reclaimExpiredEnrichment`.
 - Performance: local single-pass preview/claim over filesystem is designed to
   complete well under 50ms for typical per-turn queues (no network, no
   credentials load beyond existing env-file parse); no timers/blocking sleeps.
@@ -907,42 +1058,57 @@ count is asserted in tests.
      - optional `chat_id` (same pattern, 1..128).
      - optional `limit`: integer minimum 1 maximum 50 default 1 (number of
        batches to claim).
-     - optional `lease_timeout_ms`: integer minimum 1 maximum 600000? Keep
-       fixed from config `inboundAckTimeoutMs` to avoid divergent lease semantics;
-       do not add this property. Only `chat_id`, `limit` are accepted (closed
-       schema).
+     - Only `chat_id` and `limit` are accepted (closed schema); lease duration
+       is fixed from config `inboundAckTimeoutMs` and is not a tool property.
      - claims via `claimInboundQueue`/`inbound-inbox` CAS; returns
-       `{ ok:true, configured:true, claimed_count, batches:[...] }`; zero dir
-       creation when nothing to claim (no ensure unless claim writes).
+       `{ ok:true, configured:true, mode:'claim', claimed_count, batches:[...] }`
+       where each batch carries one shared `lease_id`/`lease_expires_at` for its
+       records; zero dir creation when nothing to claim (no ensure unless claim
+       writes); a per-member CAS race rolls back internally and never returns a
+       partial group.
   3. `ack_inbound_messages`:
      - required `message_ids`: array minItems 1 maxItems 500, items string
        minLength 1 maxLength 256, no control chars (validator additionally
        rejects control chars).
-     - calls `ackInboundQueue`/`ackInboundMessages`; returns the ACK envelope
-       (`ok, acked, already_acked, received, dead_letter, unknown, errors` as
-       existing helper) + `configured:true`; `ok:false` maps to `isError:true`
-       via existing tool result wrapper; idempotent repeat returns
-       `already_acked`.
+     - optional `lease_id`: string minLength 1 maxLength 128, no control chars
+       (required to ACK claimed `in_flight` records; applies to ids in this
+       call; separate calls for distinct claim leases).
+     - calls `ackInboundQueue`/`ackInboundMessages` with `leaseId`; returns the
+       ACK envelope (`ok, acked, already_acked, received, in_flight,
+       dead_letter, unknown, errors`) + `mode:'ack', configured:true`;
+       `ok:false` (including refused `received` or unleaseable/expired/
+       mismatched `in_flight`) maps to `isError:true` via existing tool result
+       wrapper; idempotent repeat returns `already_acked`.
 - Inbox resolution in `createMcpServer`:
-  - Add injectable options `inboxNow` (function returning epoch ms, defaults to
-    `Date.now`) and `inbox`? Keep config-based resolution: use
-    `configuredConfig` or lazy `loadConfig({ env, envFile: serverOptions.envFile,
-    requireWebhook: false })` when inbox tools are called; `config.inboundInboxDir`
-    must be set else `{ ok:false, code:'INBOX_NOT_CONFIGURED', tool, message }`.
-    No absolute inbox path is returned to the model. Scrubber uses existing
-    active secrets via `scrubText`/`configuredInboxScrubber`; all tool results
-    pass through existing `sanitizeToolPayload`.
+  - Add injectable option `inboxNow` (function returning epoch ms, defaults to
+    `Date.now`); config resolution is config-based: use `configuredConfig` or
+    lazy `loadConfig({ env, envFile: serverOptions.envFile,
+    requireWebhook:false, requireCredentials:false })` when inbox tools are
+    called. With zero credentials supplied, resolution succeeds and
+    `config.inboundInboxDir` absent yields
+    `{ ok:false, code:'INBOX_NOT_CONFIGURED', tool, message }`; `CONFIG_ERROR`
+    is never raised merely for missing Feishu credentials on inbox tools. No
+    absolute inbox path is returned to the model. Scrubber uses existing active
+    secrets via `scrubText`/`configuredInboxScrubber`; all tool results pass
+    through existing `sanitizeToolPayload`.
   - Tool call order: schema validation already runs in JSON-RPC dispatcher;
-    handlers validate again defensively (control chars/limits) before any
-    filesystem effect. No secrets/tokens included in any response.
+    handlers validate again defensively (control chars/limits/lease id) before
+    any filesystem effect. No secrets/tokens included in any response.
   - MCP instructions string updated to mention the three inbox consumer tools
     and the Doorbell + Pull/Ack drain (no key rotation); existing instruction
     statements remain.
 - Tests: new `test/mcp-inbound-inbox.test.mjs`; update
-  `test/mcp-server.test.mjs` tool-name list and two tool-count assertions from
-  11 to 14 (lines ~124, ~493, ~573); add schema/zero-write/lease/idempotency/
-  not-configured/scrub tests. `tools/list` must list 14 tools.
-- Slice 2 MCP `feed_dedup` adds no fourth tool and no other inbox tool.
+  `test/mcp-server.test.mjs` tool-name list and THREE tool-count assertions
+  (`:493`, `:573`, `:1552`) from 11 to 14 plus the other-tools count
+  (`:1111`, 10 → 13) and updated expected tool lists; update
+  `test/mcp-external-template.test.mjs` (`:617`, `:620-635`),
+  `test/mcp-wait-for-decision.test.mjs` (`:546`, `:548-560`), and
+  `test/cli-config-precedence.test.mjs` (`:479`) to 14 tools and the expanded
+  sorted name list. Add schema/zero-write/lease/idempotency/not-configured/
+  credential-free/scrub tests. `tools/list` must list 14 tools.
+- Slice 2 MCP `feed_dedup` adds no fourth tool and no other inbox tool; it
+  updates `test/cli-config-precedence.test.mjs:1719-1729` (9 → 10 properties)
+  within Slice 2's allowed scope.
 
 **Rejected**:
 - *One combined `pull_inbound_inbox` tool* — requirement names three distinct
@@ -971,20 +1137,34 @@ with Slice 2 topic batching.
   Webhook doorbell is scheduled (inbox mode). The Webhook remains an
   asynchronous wake-up signal (best-effort); the consumer's per-turn drain
   (`inbox pull --peek` to inspect, `--claim` to lease, execute, then
-  `inbox ack --message-id` or MCP equivalents) is the authoritative completion
-  path. A missed doorbell never loses the message; a duplicate doorbell never
-  causes double execution because the business turn resolves through inbox
-  state/ACK, and gateway retries retain the existing idempotency key policy.
-- **Zero double execution**: consumers must claim a batch with a lease and ACK
-  by `message_id` only after processing; re-delivery of an already-acked record
-  returns `already_acked` and does not re-lease; expiry of a lease returns
-  records for re-claim per existing state machine, so the consumer action layer
-  should key business effects on durable `message_id`/request id (existing
-  HITL/outbox behavior).
-- **Zero lost messages**: `received`, `in_flight`, and `dispatched` unacked
-  states are all visible to `peek`; only `claim` moves `received` to
-  `in_flight` and only `ack` moves `dispatched` to `acked`; `dead_letter`
-  remains inspectable via inbox status and is not silently acked.
+  `inbox ack --lease-id ... --message-id ...` or MCP equivalents) is the
+  authoritative completion path. Along that path the consumer executes after
+  `claim` and completes the legal lease-fenced `in_flight → acked` transition
+  through `ackClaimed`; `ackInboundMessages` refuses `received` and
+  unleaseable/mismatched/expired `in_flight` with `ok:false`/nonzero, so an ACK
+  can never appear successful without state change. The Webhook bridge path
+  retains `markDispatched` (`in_flight → dispatched`) plus `ack`
+  (`dispatched → acked`). A missed doorbell never loses the message; a
+  duplicate doorbell never causes double execution because the business turn
+  resolves through inbox state/ACK, and gateway retries retain the existing
+  idempotency key policy.
+- **Zero double execution**: consumers claim a whole group under one shared
+  lease and ACK by `message_id` with the matching `lease_id` only after
+  processing; re-delivery of an already-acked record returns `already_acked`
+  and does not re-lease; `claimInboundQueue` recovers expired leases and
+  expired enrichment claims via `reclaimExpiredLease`/`reclaimExpiredEnrichment`
+  before claiming, so expired records return for re-claim per existing state
+  machine; the consumer action layer keys business effects on durable
+  `message_id`/request id (existing HITL/outbox behavior). `claimBatch` is
+  all-or-nothing per group (internal lease-fenced rollback/retry on member CAS
+  conflict; never a returned partial group under the same `batch_id`).
+- **Zero lost messages**: `received` (including pending enrichment),
+  `in_flight`, and `dispatched` unacked states are all visible to `peek`
+  (`claimable`/`enrichment*` explain why a record is not yet claimable).
+  `claim` moves only dispatchable `received` records to `in_flight`; consumer
+  completion moves valid leased `in_flight` to `acked` via `ackClaimed`, and
+  Webhook-bridge `dispatched` records move via `ack`; `dead_letter` remains
+  inspectable via inbox status and is not silently acked.
 - **Performance target**: typical local drain batch preview/claim/ack completes
   in `< 50ms` (local filesystem read/CAS atomic link; no network); tests measure
   a representative queue and assert completion under a generous local upper

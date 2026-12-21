@@ -6,7 +6,7 @@
 - **Spec branch**: `JustinIanAI/feat-wave3-item58-phase0`
 - **Phase**: Phase 0 — Spec Anchor (DRAFT; Gate 1 approval pending)
 - **Date**: 2026-12-21
-- **Revision**: Round 2 — contract correction (gateway doorbell preserved; consumer Pull/Ack brought forward into Slice 1)
+- **Revision**: Round 3 — Round 1 review closure (Pull/Ack lease-fenced completion, credential-optional config, GC/claim/table/profile/HITL/docs consistency)
 - **Direction**: Wave 3 — `v0.9.2` architecture freeze + `UX-007` Card 2.0 native adaptive
   closure + seven evidenced defect closures. Split into **Slice 1** (Block A: P0
   reliability hotfixes, Bugs 2, 3, 4, 6, 7, and the corrected idempotency closure for
@@ -66,17 +66,17 @@ change for each is in `02-design.md` and `04-contract.md`.
 
 | Bug / surface | Current evidence (path:line or test ID) | Observed behavior |
 | --- | --- | --- |
-| Bug 1 / P0 idempotency | `src/bridge.mjs:344-397`, `src/bridge.mjs:356`, `src/bridge.mjs:361`; `src/inbound-inbox.mjs:429-480,555-588,913-978` (`ackInboundMessages` already exported); `src/reply.mjs:1761-1788,1891-1903` (existing `--ack-message-id` and reply auto-ACK); `test/bridge.test.mjs:1421-1472` | Gateway sends `idempotencyKey: batchId ? \`inbound:${batchId}\` : undefined`; transport retries inside one call reuse the key. Un-ACK retry must NOT be solved by changing the key at the gateway (risk of double execution when only the ACK was lost). `v0.9.1` already has durable immutable inbox revisions, CAS claim leases, and `ackInboundMessages`; it lacks a first-class consumer-facing Pull/Ack interface (`agent-lark-ui inbox pull|ack` CLI and MCP pull/claim/ack tools) that lets an agent drain locally before turn end. |
-| Bug 2 / P0 | `src/bridge.mjs:796-899`, `src/bridge.mjs:826-830`, `src/bridge.mjs:843-852`; `test/bridge-inbox.test.mjs:137`, `test/bridge-inbox.test.mjs:477` | `runInboundSweep` computes `startTime` in epoch milliseconds (`nowValue - bootstrapMs`) and passes it directly as `params.start_time` to `client.im.message.list`, while the API requires 10-digit Unix seconds; sweep cursors (`watermarks/<sha256(chat_id)>.json`) correctly store milliseconds. |
-| Bug 3 / P0 security | `src/bridge.mjs:853-857`, `src/bridge.mjs:870-875`, `src/bridge.mjs:1058-1060`, `src/bridge.mjs:1089-1091`, `src/bridge.mjs:194,293,331,779`; `src/bridge-cli.mjs:127,139,148,151`; `src/logger.mjs` `safeJson`; `src/adapters/webhook.mjs` fetch error formatting | Log calls pass raw `{ error }` objects. An Axios-style error carries enumerable `config.headers.Authorization` and response/request metadata; `logger.mjs` `safeJson` is not a whitelist and does not strip headers/credentials from arbitrary error objects. |
+| Bug 1 / P0 idempotency | `src/bridge.mjs:344-397`, `src/bridge.mjs:356`, `src/bridge.mjs:361`; `src/inbound-inbox.mjs:429-480,529-546,555-588,923-967` (`ackInboundMessages` exported); `src/reply.mjs:1761-1788,1891-1903` (existing `--ack-message-id` and reply auto-ACK); `test/bridge.test.mjs:1421-1472` | Gateway sends `idempotencyKey: batchId ? \`inbound:${batchId}\` : undefined`; transport retries inside one call reuse the key. Un-ACK retry must NOT be solved by changing the key at the gateway (risk of double execution when only the ACK was lost). `v0.9.1` already has durable immutable inbox revisions, CAS claim leases, and `ackInboundMessages`, but claim sets `in_flight` with a per-member random `lease_id` (`:461-473`), `ack()` only accepts `dispatched` (`:590-601`), `ackInboundMessages` buckets `received`/`in_flight` as `received` with `ok:true` (`:954-956`), and only the bridge calls `markDispatched`/`reclaimExpiredLease`. Slice 1 therefore adds consumer-side lease-fenced completion (`ackClaimed`, shared per-batch claim lease, all-or-nothing claim), expiry recovery, CLI `inbox pull|ack`, and MCP pull/claim/ack tools. |
+| Bug 2 / P0 | `src/bridge.mjs:796-899` (startTime around `829-830`, list params around `843-852`); `test/bridge-inbox.test.mjs:137`, `test/bridge-inbox.test.mjs:477` | `runInboundSweep` computes `startTime` in epoch milliseconds (`nowValue - bootstrapMs`) and passes it directly as `params.start_time` to `client.im.message.list`, while the API requires 10-digit Unix seconds; sweep cursors (`watermarks/<sha256(chat_id)>.json`) correctly store milliseconds. |
+| Bug 3 / P0 security | `src/bridge.mjs:854-858,871-876,1059-1061,1090-1092` (plus other bridge log sites around `618,706,726,779,1003,1126`); `src/bridge-cli.mjs:127,139,148,151`; `src/logger.mjs` `safeJson`; `src/adapters/webhook.mjs` fetch error formatting | Log calls pass raw `{ error }` objects. An Axios-style error carries enumerable `config.headers.Authorization` and response/request metadata; `logger.mjs` `safeJson` is not a whitelist and does not strip headers/credentials from arbitrary error objects. |
 | Bug 4 / P1 | `src/bridge.mjs:344-397`; `src/inbound-inbox.mjs:43-44`, `src/inbound-inbox.mjs:249-310`, `src/inbound-inbox.mjs:813-845`; `test/inbound-inbox.test.mjs:524-546` | Inbox mode has no structured `dispatch` or `dead_letter` event logs; every state transition publishes a new immutable `i-<sha256(message_id)>.rNNNNNN.json`. `gc` only removes orphan `.tmp-*` older than `ORPHAN_TMP_MAX_AGE_MS = 600_000` and whole record groups after retention/dead-letter retention; there is no per-record revision retention bound (field sample: 20 messages produced 322 revision files / ~1.3 MB). |
 | Bug 5 / P1 `UX-007` | `src/table-card.mjs:36,57,70-76,419-430,788-806,865-905,1046`; `src/blocks.mjs:711-759,1475-1492`; `src/reply.mjs:46,1246-1320,1320-1430`; `src/hitl-card.mjs:57-84,636`; `src/image-send.mjs:283-311`; `test/table-card.test.mjs:380-430`; `test/blocks-new-types.test.mjs:57-120`; `test/reply-card2.test.mjs:73,706-830`; `test/image-send.test.mjs:181,254` | Table `row_height` is `low|medium|high` default `low`; `columns[].width` is accepted only as an explicit string; auto mode degrades to `kv_cards` on any newline or any cell wider than `native_table_max_cell_visual_width = 32`; `metric_row` emits `width: "auto"` / `flex_mode: "flow"`; reply card config is `{ wide_screen_mode: true, update_multi: true }` and text splits at `MAX_MESSAGE_CHARS = 8000`; `buildImageElement` emits `mode: "fit_horizontal"` without `scale_type`; `image-send` emits `{ wide_screen_mode: true }`. |
-| Bug 6 / P2 | `src/hitl-store.mjs:1403-1454`, `src/hitl-store.mjs:1606-1824`; `test/hitl-store-v2.test.mjs:1113-1150` (`S1-T5.1 barrier: same-subject sends converge to one pending max generation`, assertion at `test/hitl-store-v2.test.mjs:1142`) | Disk `registerAndSupersede` allocates a subject generation, then binds it to the record in a later revision. `#invalidateOlderGenerations` treats an unbound (`subject_generation: null`) pending record as generation 0 and can invalidate a concurrent candidate before that candidate writes its higher binding. The binder then re-reads the invalidated record, writes the binding while preserving `status: "invalidated"`, computes bound-only `Gmax`, and invalidates the lower generation; both records end invalidated and no pending record remains (`pending.length === 0`). |
+| Bug 6 / P2 | `src/hitl-store.mjs:1403-1455`, `src/hitl-store.mjs:1606-1825`; `test/hitl-store-v2.test.mjs:1113-1150` (`S1-T5.1 barrier: same-subject sends converge to one pending max generation`, assertion at `test/hitl-store-v2.test.mjs:1142`) | Disk `registerAndSupersede` allocates a subject generation, then binds it to the record in a later revision. `#invalidateOlderGenerations` treats an unbound (`subject_generation: null`) pending record as generation 0 and can invalidate a concurrent candidate before that candidate writes its higher binding. The binder then re-reads the invalidated record, writes the binding while preserving `status: "invalidated"`, computes bound-only `Gmax`, and invalidates the lower generation; both records end invalidated and no pending record remains (`pending.length === 0`). Crash-free convergence, the allocation-to-bind crash-window liveness assumption, and the bind `processing` branch are frozen in ADR-W3-007. |
 | Bug 7 / P2 | `src/adapters/webhook.mjs:406`; `test/webhook.test.mjs:162` | Outbound webhook requests send hard-coded `'user-agent': 'agent-lark-ui/0.2.0'`, while `package.json#version` is `0.9.1`. |
 | Inbound contract freeze | `src/adapters/webhook.mjs:72-100` (`buildIncomingMessagePayload`); `src/bridge.mjs:93-135` (`buildBatchPayload`); `src/messages.mjs:192-198` (`hasBotMention`); `src/hitl-store.mjs:624,642` (`get`/`list`); `src/inbound-inbox.mjs:429-480` (`claimBatch`), `src/inbound-inbox.mjs:555-588` (`requeueUnacked`), `src/inbound-inbox.mjs:774-795` (`sweepCursor`) | Payload has no `context_hint`; no deterministic mention/thread/related-request contract; batching is keyed only by `chat_id` with no `(chat_id, root_id)` topic option. |
 | Consumer Pull/Ack interfaces | `bin/agent-lark-ui.mjs`; `src/cli.mjs:22-64,84-100`; `src/mcp-server.mjs:388-472,2070-2084,2157-2166`; `src/inbound-inbox.mjs` public method table (no pure pending-preview export) | Unified CLI has `init/doctor/setup/send/reply/bridge/mcp` only and no `inbox` command; MCP registers 11 tools and no inbox peek/claim/ack tools; the inbox module exposes `claimBatch`, `ack`, `recordFor`, `listByChat`, `ackInboundMessages` but no first-class consumer queue view for local drain. |
 | L4 unification | `src/templates/index.mjs:284-370,377-443,445-585`; `src/templates/*.mjs` `buildCard`; `src/blocks.mjs:1106-1215`; `src/ui-composer.mjs:529-620,706-820`; `src/im-capability.mjs:213-271` | Only `pr-review` uses `composeDecisionSurface`/adapter and guarded render; `external-template` uses guarded render and emits `warnings`; the other seven built-in templates call plain `renderBlocksToElements(blocks)` in their own `buildCard` and omit `warnings` from compile results. `ui-composer` core is shaped around `pr-review` prepared evidence. Profile limits/allowed block allowlist are not uniformly enforced through all render paths. |
-| MCP alignment | `src/mcp-server.mjs:126,138-214,1052-1580`; `src/channels/feishu.mjs:232-270`; `src/feed-dedup.mjs:90-150,540-610`; `src/decision-send.mjs:218-224,2888-2925`; `test/mcp-server.test.mjs:1097-1150,1523-1551` | `SEND_DECISION_CARD_SCHEMA` properties are exactly `allowed_approvers`, `chat_id`, `composer_adapter_name`, `dry_run`, `input`, `layout_hint`, `request`, `store_path`, `template`; `send_decision_card` has no feed-dedup option; CLI supports opt-in feed-dedup with `FEED_SUPPRESSED` / `FEED_COALESCED` warnings; templates and protocol default `allow_input` to `false` (`src/hitl-protocol.mjs:714`); default/recommended options use `style: "primary"` (e.g., `DEFAULT_EXECUTION_BLOCKED_OPTIONS`, `DEFAULT_TECH_DECISION_OPTIONS`). |
+| MCP alignment | `src/mcp-server.mjs:126,138-214,388-465,1052-1580`; `src/channels/feishu.mjs:232-270`; `src/feed-dedup.mjs:90-150,540-610`; `src/decision-send.mjs:218-224,2888-2925`; `test/mcp-server.test.mjs:1097-1150,1523-1551`; `test/mcp-external-template.test.mjs:617,620-635`; `test/mcp-wait-for-decision.test.mjs:546,548-560`; `test/cli-config-precedence.test.mjs:479,1719-1729` | `SEND_DECISION_CARD_SCHEMA` properties are exactly `allowed_approvers`, `chat_id`, `composer_adapter_name`, `dry_run`, `input`, `layout_hint`, `request`, `store_path`, `template`; `send_decision_card` has no feed-dedup option; CLI supports opt-in feed-dedup with `FEED_SUPPRESSED` / `FEED_COALESCED` warnings; templates and protocol default `allow_input` to `false` (`src/hitl-protocol.mjs:714`); default/recommended options use `style: "primary"` (e.g., `DEFAULT_EXECUTION_BLOCKED_OPTIONS`, `DEFAULT_TECH_DECISION_OPTIONS`). Tool-count/schema assertions also live in `test/mcp-external-template.test.mjs`, `test/mcp-wait-for-decision.test.mjs`, and `test/cli-config-precedence.test.mjs` (closed Slice 1/2 scope). |
 
 ## 2. What Wave 3 delivers
 
@@ -92,19 +92,33 @@ change for each is in `02-design.md` and `04-contract.md`.
   `src/inbound-inbox.mjs` CAS state machine:
   - CLI under the unified `agent-lark-ui` entrypoint:
     `agent-lark-ui inbox pull` (filter by `--chat-id`, modes `--peek`
-    read-only zero-side-effect and `--claim` CAS lease claim, `--json`
-    machine-readable, optional `--limit`) and
-    `agent-lark-ui inbox ack --message-id <id> [--message-id <id>]...`
-    (single and batch idempotent ACK by `message_id`).
+    read-only zero-side-effect and `--claim` CAS whole-group lease claim,
+    `--json` machine-readable, `--limit` mode-dependent: peek default 50
+    range 1..500, claim default 1 range 1..50) and
+    `agent-lark-ui inbox ack --message-id <id> [--message-id <id>]...
+    [--lease-id <lease_id>]` (single and batch idempotent ACK by
+    `message_id`; claimed `in_flight` records require the matching unexpired
+    shared claim lease and complete via the lease-fenced `ackClaimed`
+    transition `in_flight → acked`).
   - MCP tools in `src/mcp-server.mjs`:
-    `peek_inbound_inbox` (pure read-only unacked preview, `chat_id` filter,
-    `limit`), `claim_inbound_batch` (CAS lease claim via
-    `inbound-inbox.mjs`), `ack_inbound_messages` (idempotent ACK by
-    `message_id[]`).
+    `peek_inbound_inbox` (pure read-only unacked preview with `enrichment*`/
+    `claimable` fields, `chat_id` filter, `limit`), `claim_inbound_batch`
+    (whole-group shared-lease CAS claim via `inbound-inbox.mjs`),
+    `ack_inbound_messages` (idempotent ACK by `message_id[]` plus optional
+    `lease_id` for claimed records).
+  - Config resolution for CLI/MCP uses credential-optional
+    `loadConfig({ requireWebhook:false, requireCredentials:false })` so a
+    credential-free local environment reaches `INBOX_NOT_CONFIGURED`
+    deterministically.
   - Closure target: an agent can self-drain locally before the end of every
     turn in `< 50ms` on the local filesystem. Even if the Webhook doorbell
     drops a notification during a busy period, consumption closes with zero
-    duplicate execution and zero lost messages.
+    duplicate execution and zero lost messages: claim → execute → lease-fenced
+    ACK; `ackInboundMessages` returns `ok:false` for `received` or
+    unleaseable/expired/mismatched `in_flight` instead of falsely reporting
+    success; `claimInboundQueue` recovers expired leases/enrichment before
+    claiming; `claimBatch` shares one lease per group and never returns a
+    partial group.
 
 ### 2.2 Slice 1 — P0 Reliability Hotfix, Pull/Ack closure, and Bug Closure (Block A)
 
@@ -113,11 +127,14 @@ change for each is in `02-design.md` and `04-contract.md`.
   `src/inbox-consumer.mjs` + CLI `inbox pull/ack` + MCP
   `peek_inbound_inbox` / `claim_inbound_batch` / `ack_inbound_messages`.
   Pull peek is strictly read-only (no directory creation, lease mutation, or
-  state change). Claim uses exists-only CAS leases and bumps attempts; ACK by
-  `message_id` is naturally idempotent (`acked` → `already_acked`, missing /
-  wrong-state reported in buckets without partial corruption). This closes
-  Bug 1's drop/duplicate risk through the Doorbell + Pull/Ack drain double
-  track.
+  state change) and exposes enrichment state/`claimable`. Claim uses
+  exists-only CAS with one shared lease per group and all-or-nothing rollback
+  on member conflict; `ackClaimed` completes `in_flight → acked` under a
+  matching unexpired lease; ACK by `message_id` is naturally idempotent
+  (`acked` → `already_acked`, `dispatched` → `acked`, unknown/dead-letter
+  reported in buckets, `received`/unleaseable/expired/mismatched `in_flight`
+  yield `ok:false` with no state corruption). This closes Bug 1's
+  drop/duplicate risk through the Doorbell + Pull/Ack drain double track.
 - **Bug 2**: `runInboundSweep` converts `start_time` to
   `Math.floor(startTimeMs / 1000)` (10-digit Unix seconds); sweep cursors stay
   in milliseconds.
@@ -128,13 +145,18 @@ change for each is in `02-design.md` and `04-contract.md`.
   headers, tokens, or `app_secret`.
 - **Bug 4**: structured, sanitized inbox logs for dispatch attempts and
   dead-letter transitions; safe per-record revision GC retaining the newest
-  `DEFAULT_MAX_REVISIONS_PER_RECORD = 2` revisions, deferring records with an
-  unexpired delivery lease, skipping corrupt groups, and preserving CAS
-  atomicity and monotonic revisions.
+  `DEFAULT_MAX_REVISIONS_PER_RECORD = 2` revisions, pre-validating every
+  revision file in a group and skipping corrupt groups, deferring records with
+  an unexpired delivery lease, tolerating concurrent-prune `ENOENT` in reads
+  and transitions, and preserving CAS atomicity and monotonic revisions.
 - **Bug 6**: `HitlRequestStore` concurrent same-subject `registerAndSupersede`
-  invariant: exactly one pending winner at the maximum allocated generation;
-  no unbound candidate may be permanently invalidated before its binding, and a
-  binding revision never resurrects a non-invalidation terminal state.
+  invariant: crash-free convergence to one pending/processing winner at the
+  maximum allocated generation; no unbound candidate may be permanently
+  invalidated before its binding, a binding revision never resurrects a
+  non-invalidation terminal state, and a `processing` bind preserves its
+  status/processing payload; the documented allocation-to-bind crash-window
+  liveness assumption allows an orphan pending candidate to remain safely
+  rather than being overwritten.
 - **Bug 7**: `src/adapters/webhook.mjs` reads the User-Agent version
   dynamically from `package.json` via `src/cli-meta.mjs` (`agent-lark-ui/<version>`);
   no hard-coded version literal remains.
@@ -150,9 +172,11 @@ change for each is in `02-design.md` and `04-contract.md`.
   - Deterministic `context_hint`:
     `{ has_explicit_mention, thread_root_id, related_request_id }` derived
     locally from `message` and optional `HitlRequestStore` without network or
-    model calls; additive optional `context_hint` on the legacy single-message
-    webhook payload and inbox batch payload; payload unchanged when no hint is
-    supplied.
+    model calls; additive top-level `context_hint` on the legacy single-message
+    webhook payload and ALWAYS top-level on non-empty inbox batch payloads
+    (legacy-record derivation included); inbox records ALWAYS persist normalized
+    hints; direct `buildIncomingMessagePayload` without the `contextHint`
+    argument remains byte-identical.
   - Optional `(chat_id, root_id)` topic batching behind
     `AGENT_LARK_INBOUND_BATCH_BY_ROOT` (boolean, default `false`); default
     behavior, batch ids, and existing gateway key policy unchanged; non-empty
@@ -175,17 +199,24 @@ change for each is in `02-design.md` and `04-contract.md`.
   1. Table adaptive layout: per-column `maxVisualWidth` weighted percentage
      `columns[].width` in `[1%, 100%]`, explicit `width` respected; default
      `row_height: "auto"` + `row_max_height: "120px"`; `kv_cards` only for
-     genuinely unreadable cells (single cell >120 visual width, fenced code
-     block, >4 lines, or >5 columns via the existing `wide_fallback` path).
+     genuinely unreadable cells (single cell visual width beyond profile
+     `native_table_max_cell_visual_width` default 120, fenced code block, line
+     count beyond profile `native_table_max_cell_lines` default 4, or >5
+     columns via the existing `wide_fallback` path); profile defaults replace
+     legacy width 32 and both table-card and card-budget use the same profile
+     predicate.
   2. Card config `width_mode: "fill"` replacing legacy `wide_screen_mode` in
-     `reply.mjs`, `hitl-card.mjs`, `image-send.mjs` (and the standalone
-     `table-card.mjs` card for consistency).
+     `reply.mjs`, `hitl-card.mjs`, `image-send.mjs`, `table-card.mjs`,
+     `blocks.mjs` default guarded config, all eight built-in template card
+     configs, and both `external-template.mjs` config sites.
   3. `metric_row` uses `column_set` `flex_mode: "bisect"` for 2 items /
      `"trisect"` for 3–4 items and child columns `{ width: "weighted", weight: 1 }`.
   4. Long replies fold long fenced code blocks / appendix sections into
      collapsed `collapsible_panel` elements first, then split cards only when
      the serialized card approaches the 28,672-byte `profile.card_byte_limit`
-     instead of splitting at 8,000 characters by default.
+     instead of splitting at 8,000 characters by default; both
+     `buildReplyPayloads` and `deliverReply` default `maxChars` to `undefined`
+     (text format resolves its own 8,000 cap; explicit `maxChars` still caps).
   5. `buildImageElement` emits native `scale_type: "fit_horizontal"` by
      default; `image-send.mjs` and `hitl-card.mjs` image cards inherit it.
 - **MCP alignment**:
@@ -210,9 +241,12 @@ change for each is in `02-design.md` and `04-contract.md`.
   `00-context.md`, `01-decisions.md`, `02-design.md`, `03-tasks.md`,
   `04-contract.md`, `05-evidence.md`.
 - **No Phase 0 edits** to `src/`, `bin/`, `test/`, `scripts/`, `docs/`,
-  `README.md`, `package.json`, `package-lock.json`, `SKILL.md`, `.env.example`,
+  `README.md`, `skills/`, `package.json`, `package-lock.json`, `.env.example`,
   `specs/features/cli-onboarding-and-local-hitl/`,
   `specs/features/onboarding-docs-and-packaging/`, or `specs/archive/`.
+  (Slice 1/2 implementation PRs explicitly include the relevant user docs and
+  SKILL.md updates in their closed allowed scopes to prevent stale MCP tool
+  counts or feed-dedup claims.)
 - **Version frozen at `0.9.1`** in Phase 0 and both implementation slices;
   the version bump belongs to release preparation.
 - **Zero new runtime dependencies**: `dependencies` remains exactly

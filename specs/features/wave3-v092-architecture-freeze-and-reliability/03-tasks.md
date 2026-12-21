@@ -17,6 +17,17 @@ policy unchanged and brings forward the consumer-side **Pull/Ack** interfaces
 (CLI + MCP) on `src/inbound-inbox.mjs`. Slice 1 merges first and receives a
 priority online resident-service hot upgrade before Slice 2 proceeds.
 
+**Correction applied (Round 3)**: all 14 Round 1 review findings are folded into
+the tasks below: completion uses lease-fenced `ackClaimed` plus shared
+per-group all-or-nothing `claimBatch` leases and consumer expiry recovery;
+`loadConfig` supports `requireCredentials:false` for inbox paths; GC validates
+whole groups and tolerates concurrent `ENOENT`; preview reports enrichment/
+`claimable` groups; all emitters use `width_mode:'fill'`/`update_multi:true`;
+profile exposes single-source thresholds; warning whitelist covers all mapped
+keys; auth redaction covers any scheme/short Bearer; HITL documents crash-window
+liveness and preserves `processing`; `deliverReply` defaults `maxChars` to
+undefined; docs/test scope lists every affected file.
+
 ---
 
 ## Slice 1 — reliability, Doorbell + Pull/Ack closure, and concurrency
@@ -34,7 +45,10 @@ priority online resident-service hot upgrade before Slice 2 proceeds.
     message: 'Bearer sk-secret failed', stack }` emits no `config`, `request`,
     `response`, `headers`, `stack`, `cause`; message has `Bearer [REDACTED]`.
   - Scrubs `app_secret`, `access_token`, `tenant_access_token`, `token`,
-    configured `secrets`, URL-encoded secret variant; truncates >500 chars.
+    configured `secrets`, URL-encoded secret variant; Authorization header
+    redacts optional scheme + full value for `Basic`, `Digest`, `Bearer`, and
+    short Bearer tokens (standalone `Bearer <token>` any length) without
+    leaving residual scheme/credential; truncates >500 chars.
   - Primitive/null/malformed input safe; sanitize idempotent.
   - `logger.safeJson`/`createLogger` on Axios error and secrets emits sanitized
     JSON only.
@@ -49,14 +63,21 @@ priority online resident-service hot upgrade before Slice 2 proceeds.
 
 - **Covers:** Pull/Ack foundation (Bug 1 corrected): local preview/claim/ack
   shared by CLI and MCP; no gateway key change.
-- **Files:** `src/inbound-inbox.mjs` (`peekUnacked`, optional `ensureDir`
-  construction flag, exports if needed), `src/inbox-consumer.mjs` (new),
-  `src/index.mjs`, `test/inbox-consumer.test.mjs` (new),
-  `test/inbound-inbox.test.mjs` (additive if needed).
+- **Files:** `src/inbound-inbox.mjs` (`peekUnacked`, `ackClaimed`, shared
+  per-group all-or-nothing `claimBatch` lease/rollback, `readHighest`
+  concurrent-`ENOENT` resilience, optional `ensureDir` construction flag,
+  exports if needed), `src/inbox-consumer.mjs` (new), `src/config.mjs` (optional
+  `requireCredentials` param), `src/index.mjs`, `test/inbox-consumer.test.mjs`
+  (new), `test/inbound-inbox.test.mjs`, `test/reply-ack.test.mjs`.
 - **Test-first:**
   - `peekUnacked` is strictly read-only: missing inbox dir returns empty
     preview and stays absent; existing files/mtimes unchanged; acked and
-    dead_letter excluded; received/in_flight/dispatched included.
+    dead_letter excluded; received/in_flight/dispatched included; additive
+    `enrichment`, `enrichment_attempts`, `enrichment_error`,
+    `enrichment_lease_expires_at`, `claimable` fields; pending-enrichment
+    records form separate preview-only `claimable:false`/`batch_id:null` groups
+    per `(chat_id, enrichment)` ordered after claimable fresh groups and never
+    mixed into claimable groups.
   - Deterministic grouping/order (`chat_id` asc, state rank in_flight/
     dispatched/received, `batch_id` asc), `chatId` filter, `limit` bounds
     (default 50, 1..500), `total_batches`/`truncated` accurate; records scrubbed
@@ -64,21 +85,44 @@ priority online resident-service hot upgrade before Slice 2 proceeds.
   - `createConfiguredInbox` rejects missing `inboundInboxDir` with
     `INBOX_NOT_CONFIGURED`; wires config `maxRetries/ackTimeoutMs/coalesceMs/
     retentionMs`; `ensure:false` skips mkdir until an actual write.
-  - `claimInboundQueue`: claims only dispatchable `received` groups via
-    `claimBatch` CAS; sets `lease_id`/`lease_expires_at`, increments `attempts`;
-    honors `limit` (default 1, 1..50), `chatId` filter, multi-chat deterministic
-    order; empty inbox returns `claimed_count:0` and writes nothing; CAS
-    failure propagates.
-  - `ackInboundQueue`: single/multi ids, dedupe order, buckets exact; repeat
-    call yields `already_acked`; `received`/`in_flight` bucketed `received` not
-    acked; `dead_letter` no-op; unknown reported; partial CAS error gives
-    `ok:false` + errors.
+  - `loadConfig({ requireCredentials:false })` with no app id/secret succeeds
+    (empty resolved credential fields, env-file/inbound parsing normal); CLI/MCP
+    inbox paths return `INBOX_NOT_CONFIGURED` not `CONFIG_ERROR` when inbox dir
+    unset.
+  - `claimBatch`: shared per-group `lease_id`/`lease_expires_at` on every
+    member, all-or-nothing publish; simulated member CAS loss rolls back
+    already-published members via lease-fenced CAS (restoring prior
+    `batch_id`/`attempts`, clearing lease fields), retries up to 3, returns `[]`
+    (never partial); concurrent consumers → one full-group winner, other empty.
+  - `claimInboundQueue`: first reclaims expired delivery/enrichment leases; then
+    claims only dispatchable `received` groups via `claimBatch` CAS; honors
+    `limit` (default 1, 1..50), `chatId` filter, multi-chat deterministic order;
+    empty inbox returns `claimed_count:0` writes nothing; unexpected IO errors
+    propagate sanitized.
+  - `ackClaimed(messageId, {leaseId, at})`: `in_flight→acked` CAS requires
+    matching unexpired lease, clears lease fields, sets `acked_at`; typed errors
+    for not found/invalid transition/missing/mismatch/expired/cas conflict.
+  - `ackInboundQueue`/`ackInboundMessages`: single/multi ids, dedupe order,
+    exact envelope `{ok, acked, already_acked, received, in_flight, dead_letter,
+    unknown, errors}`; repeat call yields `already_acked`; `dispatched` ACK
+    unchanged; `received` → bucket + `INBOX_INVALID_TRANSITION` + `ok:false`;
+    `in_flight` with matching lease → `ackClaimed` → `acked`, missing/mismatch/
+    expired → `in_flight` bucket + typed error + `ok:false`; `dead_letter`
+    no-op; unknown reported; partial CAS error gives `ok:false` + errors.
+  - Existing `test/reply-ack.test.mjs` and `test/inbound-inbox.test.mjs`
+    assertions expecting `received`/`in_flight` `ok:true` updated to
+    `ok:false`/`in_flight` bucket; add lease completion coverage.
+  - `readHighest`/transitions tolerate `ENOENT` on vanished lower revisions;
+    lower-revision corruption/concurrent prune does not break ack/
+    markDispatched/ackClaimed/releaseClaim/claimBatch (`INBOX_CORRUPT` only for
+    corrupt highest/no valid candidate).
   - Drain timing: seeded ~20-message local queue; peek+claim+ack elapsed well
     below generous test bound; assert typical `< 50ms` target in test (use
     500ms CI ceiling and record actual).
-- **Implement:** `peekUnacked` pure view reusing live read/grouping logic;
-  `ensureDir` option on constructor; `src/inbox-consumer.mjs` functions;
-  export from `src/index.mjs`.
+- **Implement:** `peekUnacked` pure view; `ackClaimed`; shared-lease
+  all-or-nothing `claimBatch` rollback/retry; read-path ENOENT resilience;
+  `ensureDir` option; `loadConfig.requireCredentials`; `src/inbox-consumer.mjs`
+  functions; export from `src/index.mjs`.
 - **Verify:** `node --test test/inbox-consumer.test.mjs
   test/inbound-inbox.test.mjs`.
 
@@ -92,16 +136,22 @@ priority online resident-service hot upgrade before Slice 2 proceeds.
   - `agent-lark-ui help inbox` / `inbox --help` prints usage containing `pull`
     and `ack`; `TOP_USAGE` lists `inbox`; global `--env-file` forwards to inbox.
   - `pull` default mode peek (zero writes), explicit `--peek`; `--claim` mutates
-    with lease; `--peek --claim` together exit 2; `--chat-id` filter;
-    `--limit` parsing/bounds (peek 1..500, claim 1..50); `--json` outputs exact
-    shapes (peek with batches/total_batches/truncated; claim with batches/
-    claimed_count); human output deterministic; missing config exit 2
-    `INBOX_NOT_CONFIGURED`; config load errors exit 2.
-  - `ack`: repeatable `--message-id` plus `--message-ids a,b` merge/dedupe;
-    no ids / empty / control chars / >256 / >500 ids exit 2 before writes;
-    `--json` exact envelope + `mode:'ack'`; exit 0 on `ok:true`, 1 on
-    `ok:false`; repeats are idempotent (`already_acked` second time); no
-    secrets/absolute paths in stdout/stderr.
+    with shared per-group lease and whole-group records; `--peek --claim`
+    together exit 2; `--chat-id` filter; mode-dependent `--limit` parsed/
+    rejected per mode (peek default 50/1..500, claim default 1/1..50, out-of-
+    range exit 2); `--json` outputs exact shapes (peek with
+    batches/total_batches/truncated plus enrichment/claimable; claim with
+    batches/claimed_count and shared lease); human output deterministic;
+    missing inbox with zero credentials returns `INBOX_NOT_CONFIGURED` exit 2;
+    other config load errors exit 2.
+  - `ack`: repeatable `--message-id` plus `--message-ids a,b` merge/dedupe,
+    optional `--lease-id` (single, 1..128 no control chars, applies to all ids
+    in invocation; duplicate/blank exit 2); no ids / empty / control chars /
+    >256 / >500 ids exit 2 before writes; `--json` exact envelope including
+    `in_flight` + `mode:'ack'`; `in_flight` matching lease ack via
+    `ackClaimed`; missing/mismatch/expired lease yields `in_flight` bucket +
+    errors + `ok:false`; exit 0 iff `ok:true`, else 1; repeats idempotent
+    (`already_acked`); no secrets/absolute paths in stdout/stderr.
   - Unified CLI existing commands/flags/help tests stay green (only usage list
     gains `inbox`).
 - **Implement:** `src/cli-inbox.mjs`; register command/help/env-file in
@@ -113,29 +163,38 @@ priority online resident-service hot upgrade before Slice 2 proceeds.
 - **Covers:** MCP `peek_inbound_inbox`, `claim_inbound_batch`,
   `ack_inbound_messages`; total tools 14.
 - **Files:** `src/mcp-server.mjs`, `test/mcp-inbound-inbox.test.mjs` (new),
-  `test/mcp-server.test.mjs`.
+  `test/mcp-server.test.mjs`, `test/mcp-external-template.test.mjs`,
+  `test/mcp-wait-for-decision.test.mjs`, `test/cli-config-precedence.test.mjs`.
 - **Test-first:**
   - `tools/list` returns 14 tools; names sorted include
     `ack_inbound_messages`, `claim_inbound_batch`, `peek_inbound_inbox`; update
-    name ledger and two tool-count assertions (11→14) with no other schema
-    changes.
+    name ledger and tool-count assertions 11→14 at THREE `mcp-server` locations
+    (`:493`, `:573`, `:1552`) plus other-tools count `:1111` 10→13; update
+    expected counts/lists in `mcp-external-template` (`:617`, `:620-635`),
+    `mcp-wait-for-decision` (`:546`, `:548-560`), `cli-config-precedence`
+    (`:479`); no other schema changes.
   - Schemas closed `additionalProperties:false`: peek `chat_id` optional |
     `limit` 1..500 default 50; claim `chat_id` optional | `limit` 1..50 default
-    1; ack required `message_ids` array 1..500 strings 1..256 (handler rejects
-    control chars/blank).
+    1; ack required `message_ids` array 1..500 strings 1..256 plus optional
+    `lease_id` string 1..128 (handler rejects blank/control chars).
   - Missing inbox config returns `{ok:false, code:'INBOX_NOT_CONFIGURED'}`
-    with `isError:true` and zero writes for all three.
+    with `isError:true` and zero writes for all three even with zero
+    credentials configured (credential-optional config resolution).
   - Peek zero dir creation/state change; filter/limit/order/truncated; in-flight
-    and dispatched visible.
-  - Claim leases via CAS, bumps attempts, zero writes on empty; limit claims
-    multiple batches; CAS conflict surfaces structured error.
-  - Ack single/multi idempotent, buckets exact, second call `already_acked`;
-    payloads scrubbed/no secret/absolute path; `inboxNow` injection controls
-    timestamps/lease expiry; instructions string mentions the three tools and
-    Doorbell + Pull/Ack.
-  - Existing 11 MCP tool tests/schemas remain unchanged.
+    and dispatched visible; enrichment/claimable fields and pending-enrichment
+    preview-only groups.
+  - Claim shared lease/all-or-nothing groups via CAS, bumps attempts, zero
+    writes on empty; limit claims multiple batches; concurrent consumers one
+    winner/one empty; unexpected IO errors structured.
+  - Ack single/multi idempotent, exact envelope buckets incl. `in_flight`,
+    second call `already_acked`; lease-fenced `in_flight` completion and
+    missing/mismatch/expired `ok:false` errors; payloads scrubbed/no secret/
+    absolute path; `inboxNow` injection controls timestamps/lease expiry;
+    instructions string mentions the three tools and Doorbell + Pull/Ack.
+  - Existing 11 MCP tool tests/schemas otherwise unchanged.
 - **Implement:** add 3 tool schemas/entries/handlers, lazy inbox config
-  resolver, `inboxNow` option, instructions update.
+  resolver with `requireCredentials:false`, `leaseId` handling, `inboxNow`
+  option, instructions update.
 - **Verify:** `node --test test/mcp-inbound-inbox.test.mjs
   test/mcp-server.test.mjs`.
 
@@ -152,9 +211,18 @@ priority online resident-service hot upgrade before Slice 2 proceeds.
     `{removed, prunedRevisions}`; idempotent; whole-group retention unchanged.
   - `in_flight` record with future `lease_expires_at` defers pruning; after
     lease expiry prune proceeds if retention no longer active.
-  - Corrupt newest/lower revision skips whole group; no delete.
+  - Pre-validates every revision in group (JSON/version/legal state/matching
+    message_id/filename/revision consistency); corrupt/inconsistent member
+    skips whole group (no deletes); concurrent `ENOENT` ignored; active
+    `in_flight` lease with `lease_expires_at > at` defers; newest K preserved
+    (`maxRevisionsPerRecord` default 2, 1..100); prune only strictly older
+    validated non-ENOENT candidates.
   - Concurrent publish/claim during GC: CAS revision conflict fails closed;
-    stale writer cannot overwrite higher revision.
+    stale writer cannot overwrite higher revision; new higher revision race is
+    preserved.
+  - Read-path transitions tolerate vanished lower revisions (`ENOENT`) and do
+    not fall back past corrupt highest; lower-corrupt group/prune never causes
+    `INBOX_CORRUPT` in ack/markDispatched/ackClaimed/releaseClaim/claimBatch.
   - Dispatch success emits `event:'inbound_dispatch', outcome:'succeeded'`
     with `chat_id,batch_id,attempt(s),message_count,message_ids,http_status`;
     `attempt` is the observed claim count (not part of any key).
@@ -217,23 +285,33 @@ priority online resident-service hot upgrade before Slice 2 proceeds.
     convergence.
   - Terminal state guard: if candidate already `resolved`/`applied` before
     higher bind, bind aborts without resurrecting or overwriting.
+  - Processing preservation: unbound candidate with `status:'processing'` and a
+    `processing` payload keeps both unchanged across bind (only
+    `subject_generation`/metadata published), then Gmax recomputed.
+  - Crash-window liveness: allocated-but-unbound higher pending record from a
+    crashed allocator is preserved by Rule A (multiple pending allowed during
+    crash window), resumes on retry/completion/terminal/cleanup; no terminal
+    overwrite.
   - Legacy CP3 test expectation (`req_cp3` bound G1 invalidates unbound
     `req_old3` with no allocation) remains unchanged and green.
   - Memory path behavior matches disk path.
 - **Implement:** allocated-envelope guard in `#invalidateOlderGenerations`
   (`bound === null && allocatedMax >= gmax` skip); bind-read normalization for
-  unbound candidate (`pending` reset + clear invalidated fields unless
-  terminal non-invalidation state); same logic in memory invalidation/bind.
+  unbound candidate (`pending`/`invalidated` reset + clear invalidation fields,
+  `processing` preserved unchanged, other terminal abort); same logic in memory
+  invalidation/bind.
 - **Verify:** `node --test test/hitl-store-v2.test.mjs` repeated; full suite.
 
 ### S1-T9 — Slice 1 docs, compatibility evidence, and rollout note
 (`REQ-W3-001`–`007`, `REQ-W3-022`–`024`, all Slice 1 ACs)
 
 - **Covers:** documentation sync, evidence, post-merge hot-upgrade note.
-- **Files:** `docs/protocol.md` (additive Doorbell + Pull/Ack CLI/MCP commands,
-  sweep seconds, structured logs, revision retention, no-key-rotation
-  invariant), Phase 0 evidence file (`05-evidence.md`) Slice 1 update in the
-  Slice 1 PR only.
+- **Files:** `README.md`, `skills/agent-lark-ui/SKILL.md`,
+  `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`,
+  `docs/protocol.md` (MCP tool count 11→14/names, CLI `inbox pull|ack`/help
+  lists, Doorbell + Pull/Ack closure, sweep seconds, structured logs/revision
+  retention, no-key-rotation invariant), Phase 0 evidence file (`05-evidence.md`)
+  Slice 1 update in the Slice 1 PR only.
 - **Test-first:** doc assertions in
   `scripts/user-docs-onboarding-guard.mjs`/existing docs tests stay green; no
   new required env keys except existing inbox config.
@@ -267,11 +345,15 @@ priority online resident-service hot upgrade before Slice 2 proceeds.
     lexicographically smallest `request_id` among ties; `null` when no
     candidates/match/store/list error/malformed.
   - Output exact 3 keys and deterministic/no throw.
-  - `buildIncomingMessagePayload` without `contextHint` has no `context_hint`
-    key (byte-compatible); with hint normalizes exact 3 fields.
-  - Inbox record persists `context_hint`; `buildBatchPayload` sets top-level
-    `context_hint` from first ordered record or deterministic derivation from
-    stored message fields; legacy bridge payload receives derived hint.
+  - `buildIncomingMessagePayload` without `contextHint` argument stays
+    byte-identical with no `context_hint` key; with argument normalizes exact
+    3 fields.
+  - Legacy bridge path always derives/passes hint → additive top-level
+    `context_hint`; inbox ALWAYS persists normalized `context_hint` (including
+    all-default hints; legacy records without field readable);
+    `buildBatchPayload` ALWAYS sets top-level normalized `context_hint` for
+    non-empty records from first ordered record or deterministic derivation
+    from stored fields (`related_request_id:null`); strings scrubbed.
 - **Implement:** module + adapter optional arg + bridge derivation/persistence
   + batch top-level.
 - **Verify:** `node --test test/context-hint.test.mjs test/webhook.test.mjs
@@ -301,7 +383,8 @@ priority online resident-service hot upgrade before Slice 2 proceeds.
     `batch_id` per topic/fallback; watermark/ACK/retention unchanged.
   - Config parse values: `'1'/'true'/'yes'/'on'` true when inbox enabled;
     `'0'/'false'` false; invalid fallback false; `describeConfig` exposes
-    `inbound_batch_by_root`; absent when inbox disabled.
+    `inbound_batch_by_root` as boolean (`false` when inbox disabled, never
+    absent).
 - **Implement:** config field + inbox option + partition/claim/requeue +
   bridge loop + `.env.example`/docs.
 - **Verify:** `node --test test/inbound-topic-batch.test.mjs
@@ -332,6 +415,10 @@ priority online resident-service hot upgrade before Slice 2 proceeds.
   - Render/validation/compose/budget stage error returns valid Card 2.0
     fallback element with `L4_PIPELINE_FALLBACK` stage warning, never throws.
   - `renderRawL4Surface` raw path uses same pipeline and warning envelope.
+  - Compile warnings sanitized against frozen whitelist
+    (`code,message,suggestion,reason,adapter,bytes_over,elements_over,bytes,
+    chars,kind,count,field,why,hint,stage,limit,cell_path`); template/external
+    `{field,code,why,hint}` preserved; feed warnings separate frozen keys.
   - `test/card-budget.test.mjs`, `test/ui-composer*.test.mjs`,
     `test/mcp-external-template.test.mjs`, template tests updated only for
     contract-specified warning/config expectations.
@@ -358,9 +445,14 @@ priority online resident-service hot upgrade before Slice 2 proceeds.
     explicit percentages in proportion to max visual width, integer percents
     sum to budget, each >=1%, largest-remainder deterministic tie-break; explicit
     widths preserved; all-explicit untouched; no auto unchanged.
-  - `resolveNormalizedMode`: >5 cols fallback; cell visual width 120 ok / 121
-    kv; fenced code block kv; 4 lines ok / 5 lines kv; plain newline alone stays
-    native; `native_table_max_columns` etc honored from profile.
+  - `resolveNormalizedMode`/`degradeOversizedTables` use shared
+    `tableCellExceedsProfile({visualWidth,text}, profile)`: >5 cols fallback;
+    profile defaults width 120/lines 4 (ok 120 / kv 121; 4 lines ok / 5 lines
+    kv; fenced code kv; plain newline alone native); custom profile overrides
+    both limits consistently in table-card and card-budget; profile
+    `native_table_max_cell_visual_width` default 120 range 1..200 and
+    `native_table_max_cell_lines` default 4 range 1..1000; no independent
+    hardcoded 120/4/32 threshold.
   - Native element includes computed `${pct}%` widths, `row_height`, and
     `row_max_height` only for auto; explicit low/medium/high omits max height.
   - `renderTableCard` config `{width_mode:'fill', update_multi:true}`.
@@ -373,20 +465,37 @@ priority online resident-service hot upgrade before Slice 2 proceeds.
 `REQ-W3-016`, `AC-15`, `AC-17`)
 
 - **Covers:** UX-007 items 2 and 5.
-- **Files:** `src/reply.mjs`, `src/hitl-card.mjs`, `src/image-send.mjs`,
-  `src/table-card.mjs` (config already S2-T4), `src/blocks.mjs` (image
-  elements use default), `test/reply-card2.test.mjs`,
-  `test/hitl-card.test.mjs`, `test/image-send.test.mjs`.
+- **Files:** all card emitters: `src/reply.mjs`, `src/hitl-card.mjs`,
+  `src/image-send.mjs`, `src/table-card.mjs` (config already S2-T4),
+  `src/blocks.mjs` (guarded fallback default + image elements use default), all
+  eight template modules, `src/templates/external-template.mjs` both config
+  sites; tests `test/reply-card2.test.mjs`, `test/hitl-card.test.mjs`,
+  `test/image-send.test.mjs`, `test/blocks.test.mjs`,
+  `test/blocks-new-types.test.mjs`, `test/table-card.test.mjs`,
+  `test/contract-change-template.test.mjs`,
+  `test/execution-blocked-template.test.mjs`,
+  `test/info-request-template.test.mjs`,
+  `test/release-approval-template.test.mjs`,
+  `test/resource-coordination-template.test.mjs`,
+  `test/risk-authorization-template.test.mjs`,
+  `test/templates-pr-review.test.mjs`,
+  `test/tech-decision-template.test.mjs`,
+  `test/external-template-compile.test.mjs`.
 - **Test-first:**
-  - All four card config sites emit `{width_mode:'fill', update_multi:true}`;
-    no `wide_screen_mode` in emitted card configs for these surfaces.
+  - ALL emitters emit `{width_mode:'fill', update_multi:true}`; no
+    `wide_screen_mode` remains in any emitted config (core, blocks fallback,
+    all eight templates, both external-template sites); caller-supplied
+    explicit custom configs preserved verbatim.
   - `buildImageElement` defaults `scale_type:'fit_horizontal'` and keeps
     `mode:'fit_horizontal'`; custom valid scale_type accepted; invalid rejected;
     image block elements from `hitl-card`, `image-send`, table wide image
     include `scale_type`.
-- **Implement:** config replacements; buildImageElement scale_type.
+- **Implement:** config replacements across all emitters;
+  buildImageElement scale_type.
 - **Verify:** `node --test test/reply-card2.test.mjs test/hitl-card.test.mjs
-  test/image-send.test.mjs test/blocks-new-types.test.mjs`.
+  test/image-send.test.mjs test/blocks.test.mjs
+  test/blocks-new-types.test.mjs test/*-template.test.mjs
+  test/templates-pr-review.test.mjs test/external-template-compile.test.mjs`.
 
 ### S2-T6 — `UX-007` metric_row weighted columns (`REQ-W3-015`, `AC-16`)
 
@@ -412,8 +521,11 @@ priority online resident-service hot upgrade before Slice 2 proceeds.
   `test/reply.test.mjs`, `test/reply-card-consistency.test.mjs`.
 - **Test-first:**
   - Text format still splits at 8,000 chars (`MAX_MESSAGE_CHARS`).
-  - Card format: 9,000 ASCII characters produce a single chunk/card (no
-    default 8,000-char split); explicit `maxChars` still caps.
+  - Card format: default (both `buildReplyPayloads` and `deliverReply`
+    `maxChars === undefined`) 9,000 ASCII characters produce a single
+    chunk/card (no 8,000-char split); `deliverReply` 9,000-char single-card
+    test added; explicit `maxChars` still caps both formats; text format
+    resolves omitted `undefined` to 8,000 internally.
   - Code block >2,048 UTF-8 bytes (or appendix heading section >2,048 bytes)
     becomes collapsed panel with generated placeholder and warning
     `{code:'LONG_REPLY_BLOCK_FOLDED', bytes, chars, kind:'code'|'appendix'}`;
@@ -436,10 +548,13 @@ priority online resident-service hot upgrade before Slice 2 proceeds.
   recommended option highlight parity; no new MCP tools (stays 14).
 - **Files:** `src/mcp-server.mjs`, `src/channels/feishu.mjs`,
   `test/mcp-feed-dedup.test.mjs` (new), `test/mcp-server.test.mjs`,
-  `test/channels.test.mjs`, `test/mcp-external-template.test.mjs`.
+  `test/cli-config-precedence.test.mjs`, `test/channels.test.mjs`,
+  `test/mcp-external-template.test.mjs`.
 - **Test-first:**
   - `SEND_DECISION_CARD_SCHEMA.properties` sorted list adds only `feed_dedup`
-    (exact list per `02-design.md` §6.1); tool count remains 14.
+    (exact list per `02-design.md` §6.1); tool count remains 14; update
+    `test/cli-config-precedence.test.mjs` `:1719-1729` schema property
+    assertions 9→10.
   - Absent `feed_dedup`: output and zero-write behavior unchanged; env-based
     feed config not auto-enabled by MCP.
   - Invalid values (wrong type/ranges/unknown key/missing file_path/control
@@ -466,12 +581,16 @@ priority online resident-service hot upgrade before Slice 2 proceeds.
 (`REQ-W3-008`–`020`, all Slice 2 ACs)
 
 - **Covers:** protocol docs, config docs, `.env.example`, evidence.
-- **Files:** `docs/protocol.md`, `.env.example`, Phase 0 evidence file
-  (`05-evidence.md`) Slice 2 update in Slice 2 PR only.
+- **Files:** `README.md`, `skills/agent-lark-ui/SKILL.md`,
+  `docs/QUICKSTART.md`, `docs/INTEGRATIONS.md`, `docs/AGENT-ONBOARDING.md`,
+  `docs/protocol.md`, `.env.example`, Phase 0 evidence file (`05-evidence.md`)
+  Slice 2 update in Slice 2 PR only.
 - **Test-first:** docs guard/leaks checks stay green after additive changes.
-- **Implement:** document `context_hint`, topic batching env (and consumer
-  peek/claim grouping), L4 warnings/fallback, `UX-007` fields and defaults, MCP
-  `feed_dedup`, subtraction defaults; record actual gate outputs.
+- **Implement:** sync all listed docs: MCP `feed_dedup` support (remove
+  "CLI only"/"no feedDedup" claims), MCP tool count 14, `context_hint`, topic
+  batching env (and consumer peek/claim grouping), L4 warnings/fallback,
+  `UX-007` fields and defaults, subtraction defaults; record actual gate
+  outputs.
 - **Verify:** full verification plan `04-contract.md` §6 (`V1`–`V16`).
 
 ---

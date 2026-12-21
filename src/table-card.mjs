@@ -869,64 +869,69 @@ function unescapeMarkdownDestination(raw) {
   return result;
 }
 
-function isEscapedMarkdownChar(text, index) {
-  let backslashes = 0;
-  for (let cursor = index - 1; cursor >= 0 && text[cursor] === '\\'; cursor -= 1) {
-    backslashes += 1;
+function countMarkdownBacktickRun(text, index) {
+  let runLength = 1;
+  while (index + runLength < text.length && text[index + runLength] === '`') {
+    runLength += 1;
   }
-  return backslashes % 2 === 1;
+  return runLength;
 }
 
 /**
- * Find the closing `]` for a link label, handling CommonMark backslash
- * escapes, nested balanced brackets (`[foo [bar]]`, `[![alt](url)]`) and
- * backtick code spans whose contents are literal.
+ * Find the closing backtick run of a code span starting at `index`, matching
+ * the opening run length exactly per CommonMark. Returns the index just past
+ * the closing run, or -1 when the backtick run is unmatched (literal).
  */
-function findMarkdownLabelClose(text, openIndex) {
-  let depth = 0;
-  for (let index = openIndex; index < text.length; index += 1) {
+function findMarkdownCodeSpanEnd(text, index, runLength = countMarkdownBacktickRun(text, index)) {
+  let search = index + runLength;
+  while (search < text.length) {
+    if (text[search] !== '`') {
+      search += 1;
+      continue;
+    }
+    let closeRun = 1;
+    while (search + closeRun < text.length && text[search + closeRun] === '`') {
+      closeRun += 1;
+    }
+    if (closeRun === runLength) return search + closeRun;
+    search += closeRun;
+  }
+  return -1;
+}
+
+/**
+ * Single-pass O(n) bracket-pairing index for link labels. Handles CommonMark
+ * backslash escapes, nested brackets and backtick code spans (whose contents
+ * are literal), and maps each opening `[` to its matching closing `]`.
+ * Building the index once avoids rescanning the remaining string for every
+ * unmatched `[` (which made long `'['.repeat(n)` input quadratic).
+ */
+function buildMarkdownLabelIndex(text) {
+  const matches = new Map();
+  const stack = [];
+  for (let index = 0; index < text.length; index += 1) {
     const ch = text[index];
     if (ch === '\\' && index + 1 < text.length) {
       index += 1;
       continue;
     }
     if (ch === '`') {
-      let runLength = 1;
-      while (index + runLength < text.length && text[index + runLength] === '`') {
-        runLength += 1;
-      }
-      let search = index + runLength;
-      let codeSpanEnd = -1;
-      while (search < text.length) {
-        if (text[search] === '`') {
-          let closeRun = 1;
-          while (search + closeRun < text.length && text[search + closeRun] === '`') {
-            closeRun += 1;
-          }
-          if (closeRun === runLength) {
-            codeSpanEnd = search + closeRun;
-            break;
-          }
-          search += closeRun;
-        } else {
-          search += 1;
-        }
-      }
-      if (codeSpanEnd !== -1) {
-        index = codeSpanEnd - 1;
-        continue;
-      }
-      index += runLength - 1;
+      const runLength = countMarkdownBacktickRun(text, index);
+      const codeEnd = findMarkdownCodeSpanEnd(text, index, runLength);
+      if (codeEnd !== -1) index = codeEnd - 1;
+      else index += runLength - 1;
       continue;
     }
     if (ch === '[') {
-      depth += 1;
-    } else if (ch === ']') {
-      depth -= 1;
-      if (depth === 0) return index;
+      stack.push(index);
+      continue;
+    }
+    if (ch === ']') {
+      const open = stack.pop();
+      if (open !== undefined) matches.set(open, index);
     }
   }
-  return -1;
+  return matches;
 }
 
 function skipMarkdownLinkWhitespace(text, index) {
@@ -998,6 +1003,42 @@ function parseAngleMarkdownDestination(text, start) {
   return null;
 }
 
+function parseBareMarkdownDestinationFallback(text, start) {
+  let depth = 1;
+  let index = start;
+  while (index < text.length) {
+    const ch = text[index];
+    if (ch === '\\' && index + 1 < text.length) {
+      if (isAsciiMarkdownPunctuation(text[index + 1])) {
+        index += 2;
+        continue;
+      }
+      index += 1;
+      continue;
+    }
+    if (ch === '(') {
+      depth += 1;
+      index += 1;
+      continue;
+    }
+    if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        const rawDestination = text.slice(start, index);
+        return {
+          rawDestination,
+          destination: unescapeMarkdownDestination(rawDestination),
+          end: index + 1,
+        };
+      }
+      index += 1;
+      continue;
+    }
+    index += 1;
+  }
+  return null;
+}
+
 function parseMarkdownLinkDestination(text, start) {
   if (text[start] === '<') {
     const angle = parseAngleMarkdownDestination(text, start);
@@ -1036,17 +1077,38 @@ function parseMarkdownLinkDestination(text, start) {
       index += 1;
       continue;
     }
+    if (
+      ch === ' ' ||
+      ch === '\t' ||
+      ch === '\n' ||
+      ch === '\r'
+    ) {
+      if (depth === 1) {
+        const rawDestination = text.slice(start, index);
+        const tail = parseMarkdownLinkTail(text, index);
+        if (tail !== null) {
+          return {
+            rawDestination,
+            destination: unescapeMarkdownDestination(rawDestination),
+            end: tail,
+          };
+        }
+      }
+      // Not a valid CommonMark title tail (or whitespace inside balanced
+      // destination parens): fail closed by consuming through the matching
+      // `)` so the strict URL allowlist rejects the raw body.
+      return parseBareMarkdownDestinationFallback(text, start);
+    }
     index += 1;
   }
   return null;
 }
 
-function parseMarkdownLinkAt(text, openIndex) {
-  if (text[openIndex] !== '[' || isEscapedMarkdownChar(text, openIndex)) {
-    return null;
-  }
-  const labelClose = findMarkdownLabelClose(text, openIndex);
-  if (labelClose === -1 || text[labelClose + 1] !== '(') return null;
+function parseMarkdownLinkAt(text, openIndex, labelIndex) {
+  if (text[openIndex] !== '[') return null;
+  const labelClose = labelIndex.get(openIndex);
+  if (labelClose === undefined) return null;
+  if (text[labelClose + 1] !== '(') return null;
   const destination = parseMarkdownLinkDestination(text, labelClose + 2);
   if (destination === null) return null;
   return {
@@ -1089,19 +1151,33 @@ function isSafeHttpUrl(value) {
  */
 function sanitizeMarkdownLinks(text, column, rowIndex, warnings, linksSupported) {
   if (!text.includes('[')) return text;
+  const labelIndex = buildMarkdownLabelIndex(text);
   let result = '';
   let cursor = 0;
   let search = 0;
   while (search < text.length) {
-    const open = text.indexOf('[', search);
-    if (open === -1) break;
-    if (isEscapedMarkdownChar(text, open)) {
-      search = open + 1;
+    const ch = text[search];
+    if (ch === '\\' && search + 1 < text.length) {
+      search += 2;
       continue;
     }
-    const match = parseMarkdownLinkAt(text, open);
+    if (ch === '`') {
+      const runLength = countMarkdownBacktickRun(text, search);
+      const codeEnd = findMarkdownCodeSpanEnd(text, search, runLength);
+      if (codeEnd !== -1) {
+        search = codeEnd;
+        continue;
+      }
+      search += runLength;
+      continue;
+    }
+    if (ch !== '[') {
+      search += 1;
+      continue;
+    }
+    const match = parseMarkdownLinkAt(text, search, labelIndex);
     if (match === null) {
-      search = open + 1;
+      search += 1;
       continue;
     }
     result += text.slice(cursor, match.start);

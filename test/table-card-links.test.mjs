@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { renderTableElements } from '../src/table-card.mjs';
+import { renderTableElements, resolveMarkdownCell } from '../src/table-card.mjs';
 import { FEISHU_CARD_V2_PROFILE, createImCapabilityProfile } from '../src/im-capability.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -446,4 +446,91 @@ test('UX-009 Round2 P1: angle-bracket destinations are validated with the same a
   });
   assert.equal(safeEls.find((el) => el.tag === 'table').rows[0].link, safe);
   assert.deepEqual(safeWarnings, []);
+});
+
+
+// ── Codex Round 3 P2 regressions: code spans, titles, linear bracket scan ──
+
+test('UX-009 Round3 P2: code span wrapping an unsafe link is literal and never rewritten or warned', () => {
+  const cellText = '`[x](javascript:alert(1))`';
+  const warnings = [];
+  const elements = render([cellText], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+  });
+  const cell = elements.find((el) => el.tag === 'table').rows[0].link;
+  assert.equal(cell, cellText);
+  assert.deepEqual(warnings, []);
+});
+
+test('UX-009 Round3 P2: code span wrapping a safe link is literal and unchanged', () => {
+  const cellText = '`[x](https://example.com/a)`';
+  const warnings = [];
+  const elements = render([cellText], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+  });
+  const cell = elements.find((el) => el.tag === 'table').rows[0].link;
+  assert.equal(cell, cellText);
+  assert.deepEqual(warnings, []);
+});
+
+test('UX-009 Round3 P2: escaped brackets/backticks outside code spans still parse links', () => {
+  const warnings = [];
+  const elements = render(['\\`[x](javascript:alert(1))\\`'], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+  });
+  const cell = elements.find((el) => el.tag === 'table').rows[0].link;
+  assert.equal(cell.includes('javascript:'), false);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].code, 'UNSAFE_CELL_LINK_REJECTED');
+});
+
+test('UX-009 Round3 P2: safe http(s) links with double/single/parenthesized titles stay byte-identical', () => {
+  for (const safe of [
+    '[docs](https://example.com "title")',
+    "[docs](https://example.com 'title')",
+    '[docs](https://example.com (title))',
+  ]) {
+    const warnings = [];
+    const elements = render([safe], {
+      profile: FEISHU_CARD_V2_PROFILE,
+      warnings,
+    });
+    const cell = elements.find((el) => el.tag === 'table').rows[0].link;
+    assert.equal(cell, safe);
+    assert.deepEqual(warnings, [], safe);
+  }
+});
+
+test('UX-009 Round3 P2: unsafe link with a title is still rejected and warned', () => {
+  const warnings = [];
+  const elements = render(['[x](javascript:alert(1) "t")'], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+  });
+  const cell = elements.find((el) => el.tag === 'table').rows[0].link;
+  assert.equal(cell.includes('javascript:'), false);
+  assert.equal(cell.includes('"t"'), false);
+  assert.equal(cell.includes('x'), true);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].code, 'UNSAFE_CELL_LINK_REJECTED');
+});
+
+test('UX-009 Round3 P2: unmatched opening brackets scan in linear time', () => {
+  const column = { name: 'link', display_name: '链接', data_type: 'markdown' };
+  for (const [size, limitMs] of [[20000, 150], [80000, 500]]) {
+    const input = '['.repeat(size);
+    const warnings = [];
+    const started = performance.now();
+    const output = resolveMarkdownCell(input, column, 0, warnings, undefined);
+    const elapsed = performance.now() - started;
+    assert.equal(output, input, `${size}: unmatched brackets pass through unchanged`);
+    assert.deepEqual(warnings, []);
+    assert.ok(
+      elapsed < limitMs,
+      `${size} unmatched '[' took ${elapsed.toFixed(1)}ms (limit ${limitMs}ms)`,
+    );
+  }
 });

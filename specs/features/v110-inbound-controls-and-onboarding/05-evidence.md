@@ -42,7 +42,8 @@ Non-spec files changed: **none**. `git diff origin/main --name-only` lists only 
 - Guards re-run green: `check:leaks` (331 files scanned / 331 tracked, 0 findings), `check:docs-onboarding` OK, `check:version` OK (1.0.0), `check:tarball` OK (116 pack entries), `check:links` OK (17 files), `npm pack --dry-run --json` 116 entries / 606330 bytes, `git diff --check` clean.
 - `TZ=UTC npm test`: exit 0, tests 1749, pass 1749, fail 0 (duration 49479.2 ms).
 - `TZ=Asia/Shanghai npm test`: under host CPU contention (`mds_stores` ~100% CPU) repeated full runs failed only the pre-existing timing-sensitive `R4-BLOCK: delayed rotator...` case in `test/audit-metrics.test.mjs` (150 ms child-start wait precondition); the same test file passed in isolation (28/28) and the three affected files passed together in isolation (71/71). Earlier baseline and post-round-1 full Asia/Shanghai runs passed 1749/0. Recorded honestly rather than claimed green; re-checked before Gate 1 if host load permits.
-- Observed unrelated flakes during contention (each passed on re-run/isolation, no source changes): `S1-T7.1 concurrent duplicate registerAndSupersede` in `test/hitl-store-v2.test.mjs`, and `mcp-client handles requests...` (which left a fake MCP server child after failure; process killed).
+- Observed unrelated flakes during contention (each passed on re-run/isolation, no source changes): `S1-T7.1 concurrent duplicate registerAndSupersede` in `test/hitl-store-v2.test.mjs`, and `mcp-client handles requests...` (which left a fake MCP server child after failure; process killed; isolated `test/mcp-client.test.mjs` + `test/hitl-store-v2.test.mjs` + `test/audit-metrics.test.mjs` together passed 71/71).
+- Final post-approval rerun attempt on a heavily loaded shared host (`node` test harness at >120% CPU from another workspace and `mds_stores` indexing) failed the unrelated `mcp-client handles requests...` timing case and hung on its leaked fake MCP child; process stopped and child killed. No source or doc content changed; earlier full-suite passes above remain the last clean 1749/0 observations.
 
 ### LoopX / workflow checks
 
@@ -72,15 +73,16 @@ Failed rounds are retained; corrective commits follow each.
 | Round-1 fixes commit | pushed | `c863a58` |
 | Round-2 fixes commit | pushed | `44e244426563b60b735713a1b9ef8d5707979007` |
 | Evidence ledger commit (rounds 1–2) | pushed | `6b8c2c9ae88892038b5b209de67026804546afb9` |
-| Round-3 consistency fixes commit | committed | `d7088756a35b89df1f99a15dda952cd1775bd355` |
+| Round-3 consistency fixes commit | pushed | `d7088756a35b89df1f99a15dda952cd1775bd355` |
+| Evidence snapshot commit (round 3) | pushed | `66741a2bebc84f6fd900b123a4e4f83b4ca2f695` |
 | PR | open (not merged by worker) | https://github.com/JustinIanAI/agent-lark-ui/pull/49 |
 | CI checks | checked | `gh pr checks 49`: no checks reported on branch (repo has no configured GitHub checks at this snapshot) |
 | External review bot (e.g. `heydeer[bot]`) | checked | none observed on PR #49 at checked snapshots (re-check final) |
 | Codex review round 1 | CHANGES_REQUESTED — P0=3 / P1=6 / P2=6 (`--model 'group/deepseek-flash'`, read-only, commit `9b5a7dc`) | summary comment: https://github.com/JustinIanAI/agent-lark-ui/pull/49#issuecomment-7947597414 ; fixed in `c863a58` |
 | Codex review round 2 | CHANGES_REQUESTED — P0=1 / P1=4 / P2=4 (commit `c863a58`) | summary comment: https://github.com/JustinIanAI/agent-lark-ui/pull/49#issuecomment-7948379382 ; fixed in `44e2444` (ensureDir, markDispatched afterDelivery + assertDispatchable, lease-fenced releaseClaim, flat recall shape, batchByRoot ride-along scope, reply logging wording, evidence snapshot, test filename) |
 | Codex review round 3 | CHANGES_REQUESTED — P0=0 / P1=0 / P2=6 (HEAD `6b8c2c9`) | summary comment: https://github.com/JustinIanAI/agent-lark-ui/pull/49#issuecomment-7949434435 ; fixed in `d708875` (SDK event-map list, skipped status split, reactions.mjs read-only reuse, AC-16/AC-19 mapping & wording, D3 reply-scoped deferral vs unconditional send/MCP bounded wait) |
-| Codex review round 4 | pending (re-review current commit) | — |
-| Final Codex verdict | pending (target APPROVE P0=0/P1=0/P2=0) | — |
+| Codex review round 4 | **APPROVE** — P0=0 / P1=0 / P2=0 (HEAD `66741a2`, `--model 'group/deepseek-flash'`, read-only) | summary comment: https://github.com/JustinIanAI/agent-lark-ui/pull/49#issuecomment-7949918101 |
+| Final Codex verdict | **APPROVE — P0=0 / P1=0 / P2=0** (round 4, content commit `66741a2`; subsequent commit touches only this evidence file, no contract/content change) | https://github.com/JustinIanAI/agent-lark-ui/pull/49#issuecomment-7949918101 |
 | Coordinator reply `msg_42f66719f579` | pending | — |
 | Gate 1 card (`agent-lark-send.mjs --template pr-review`, `allow_input:false`) | pending — send only once checks/reviews clear and final evidence is committed | — |
 | Gate 1 approval by owner | **PENDING** (worker must not self-approve) | — |

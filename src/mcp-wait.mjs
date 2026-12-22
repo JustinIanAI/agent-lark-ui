@@ -135,7 +135,7 @@ function timeoutPayload({ requestId, latest, waitedMs, pollCount }) {
   };
 }
 
-function notFoundPayload({ requestId, waitedMs, pollCount }) {
+export function notFoundPayload({ requestId, waitedMs, pollCount }) {
   return {
     ok: false,
     code: 'NOT_FOUND',
@@ -144,6 +144,7 @@ function notFoundPayload({ requestId, waitedMs, pollCount }) {
     request_id: requestId,
     ...nullStatusFields(),
     timed_out: false,
+    expired: false,
     waited_ms: waitedMs,
     poll_count: pollCount,
   };
@@ -164,7 +165,7 @@ function cancelledPayload({ requestId, latest, waitedMs, pollCount }) {
   };
 }
 
-function storeErrorPayload({ requestId, error, waitedMs, pollCount }) {
+export function storeErrorPayload({ requestId, error, waitedMs, pollCount }) {
   return {
     ok: false,
     code: 'STORE_ERROR',
@@ -280,16 +281,8 @@ export async function waitForDecision({
     latest = read && typeof read === 'object' ? read : { found: false };
 
     if (latest.found !== true) {
-      if (pollCount === 1) {
-        return notFoundPayload({
-          requestId,
-          waitedMs: Math.max(0, now() - started),
-          pollCount,
-        });
-      }
-      return timeoutPayload({
+      return notFoundPayload({
         requestId,
-        latest,
         waitedMs: Math.max(0, now() - started),
         pollCount,
       });

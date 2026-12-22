@@ -355,12 +355,13 @@ test('missing request returns NOT_FOUND on the first read', async () => {
     expires_at: null,
     updated_at: null,
     timed_out: false,
+    expired: false,
     waited_ms: 0,
     poll_count: 1,
   });
 });
 
-test('a disappearing record after a pending poll returns TIMEOUT unknown payload', async () => {
+test('a disappearing record after a pending poll returns NOT_FOUND payload', async () => {
   const clock = makeClock();
   const sequence = [
     status({ status: 'pending', decision_resolved: false, resolution: null }),
@@ -389,9 +390,10 @@ test('a disappearing record after a pending poll returns TIMEOUT unknown payload
     loadStatus: () => sequence[Math.min(calls++, 1)],
   });
   assert.equal(calls, 2);
-  assert.equal(result.ok, true);
-  assert.equal(result.timed_out, true);
-  assert.equal(result.code, 'TIMEOUT');
+  assert.equal(result.ok, false);
+  assert.equal(result.timed_out, false);
+  assert.equal(result.expired, false);
+  assert.equal(result.code, 'NOT_FOUND');
   assert.equal(result.found, false);
   assert.equal(result.status, null);
   assert.equal(result.resolution, null);

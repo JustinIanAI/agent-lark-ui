@@ -322,3 +322,51 @@ test('resolveAuditPath, resolveOutboxPath, and get_decision_metrics work with .e
   assert.equal(res.payload.counts_by_state.resolved, 1);
   assert.equal(res.payload.outbox.pending, 1);
 });
+
+test('wait_for_decision returns normalized storeErrorPayload on store-path resolution errors', async () => {
+  const server = createMcpServer({
+    env: {},
+    envFile: '/nonexistent/path/to/missing.env',
+  });
+  const res = await callTool(server, 1, 'wait_for_decision', {
+    request_id: 'req_store_err_1',
+  });
+  assert.equal(res.result.isError, true);
+  const p = res.payload;
+  assert.equal(p.ok, false);
+  assert.equal(p.code, 'STORE_ERROR');
+  assert.equal(p.tool, 'wait_for_decision');
+  assert.equal(p.found, false);
+  assert.equal(p.request_id, 'req_store_err_1');
+  assert.equal(p.status, null);
+  assert.equal(p.decision_resolved, false);
+  assert.equal(p.resolution, null);
+  assert.equal(p.execution, null);
+  assert.equal(p.message_id, null);
+  assert.equal(p.chat_id, null);
+  assert.equal(p.created_at, null);
+  assert.equal(p.expires_at, null);
+  assert.equal(p.updated_at, null);
+  assert.equal(p.timed_out, false);
+  assert.equal(p.expired, false);
+  assert.equal(p.waited_ms, 0);
+  assert.equal(p.poll_count, 0);
+  assert.equal(typeof p.message, 'string');
+});
+
+test('src/index.mjs preserves all 7 public MCP exports from src/mcp-server.mjs', async () => {
+  const indexMod = await import('../src/index.mjs');
+  const serverMod = await import('../src/mcp-server.mjs');
+  for (const name of [
+    'MCP_SERVER_NAME',
+    'MCP_SERVER_VERSION',
+    'MAX_MCP_LINE_BYTES',
+    'MCP_TOOLS',
+    'ExternalTemplateLoadError',
+    'createMcpServer',
+    'runMcpStdio',
+  ]) {
+    assert.equal(indexMod[name], serverMod[name], `export ${name} must match`);
+    assert.notEqual(indexMod[name], undefined, `export ${name} must be defined`);
+  }
+});

@@ -2,10 +2,10 @@
 > 出入详情见 [`prd-design-intent-gap-analysis.md`](prd-design-intent-gap-analysis.md)。本文件仅作漂移过程留档。
 >
 > 存档说明：本文为用户提供的《PRD：面向人的 Agent 决策信息流基础设施》V1.0（产品需求草案），于 2026-12-16 存档。
-> 定位来源：与 `decision-feed-positioning.md` 记录的最终收敛定位一致（Human Decision Feed）。
+> 定位：Human Decision Feed（面向人的 Agent 决策信息流基础设施）。
 > 协议提案：`agent_decision_v1`（新），现有 `agent_hitl_v1` 继续兼容。
 >
-> **⚠️ 废弃标记（2026-12-16 追加）：** 本版生成于 19:30 设计修正之前，固化了被否定的方案（自建连接层、仅静态卡片、无 Workspace 分层）。**已被 `agent-decision-experience-prd-v2.md` 取代，勿再作为设计依据。** 本文件仅保留用于追溯漂移过程；协议、兼容与现有项目演进资料已平移至 v2 文末附录。详见 `prd-design-intent-gap-analysis.md`。
+> **⚠️ 废弃标记（2026-12-16 追加）：** 本版成稿于设计方向修正之前，固化了被否定的方案（自建连接层、仅静态卡片、无 Workspace 分层）。**已被 `agent-decision-experience-prd-v2.md` 取代，勿再作为设计依据。** 本文件仅保留用于追溯漂移过程；协议、兼容与现有项目演进资料已平移至 v2 文末附录。详见 `prd-design-intent-gap-analysis.md`。
 
 # PRD：面向人的 Agent 决策信息流基础设施
 

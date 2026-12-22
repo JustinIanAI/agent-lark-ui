@@ -5,29 +5,31 @@
 - **Base commit**: `bf64d3dadf525ce43821f3de8126fede5e9e41fe` (`origin/main`, post-PR #48, `v1.0.0`)
 - **Spec branch**: `docs/v110-phase0-wave36-s2-capsule`
 - **Date**: 2026-12-22
-- **Contract pin**: `specs/features/v110-inbound-controls-and-onboarding/04-contract.md` SHA-256 `dbed1ee9363f4087fd140165fb62f575b71d5a72a40002393cf50b796ea2d737` (frozen for this PR round; any edit to `04-contract.md` requires updating this hash and re-running review).
+- **Contract pin**: `specs/features/v110-inbound-controls-and-onboarding/04-contract.md` SHA-256 `0b413ddd82284835c292416da3c51eba6d63b151fb15f960f5b4d4387fe2452f` (current snapshot after round-2 review fixes; any edit to `04-contract.md` requires updating this hash and re-running review).
 
 ## 1. Deliverables (Phase 0, docs-only)
 
-| File | Lines | SHA-256 (initial record) |
+| File | Lines | SHA-256 (current snapshot after round-2 fixes) |
 | --- | --- | --- |
-| `00-context.md` | 104 | `34f2d6c5b886262ebbba19431298fe36f31f3886b4604bad18d90af614f9cf68` |
-| `01-decisions.md` | 206 | `fbfabb0a5862dad69ea2d10b69959108f63da694c66d5760eec190ec71bd629b` |
-| `02-design.md` | 296 | `4481f5aa88418da4e6d0d04d87a3fdcc8af04a313dc8fadc2e0ea52d3af3d209` |
-| `03-tasks.md` | 145 | `1aaffc521f4ba6b83bd2036055cb70fe34fcde3d6d2e99bbea02ce8091001b2f` |
-| `04-contract.md` | 170 | `dbed1ee9363f4087fd140165fb62f575b71d5a72a40002393cf50b796ea2d737` |
+| `00-context.md` | 104 | `aa0d6fa69041df18b823f4ceae372a1bdfe39a01ce7538cadb2c1367f6909a90` |
+| `01-decisions.md` | 210 | `b1d2dc3e69046dcaee3c577999ee3cbf4ca4a7d835aea0ed22ced35f57acce34` |
+| `02-design.md` | 310 | `c41f030ac9bdbf1a9abe2b3746f3734dd775a927b2a451692cba58d9d3cb0ad8` |
+| `03-tasks.md` | 149 | `2bc14451a1cc06bcf34d8867c56447d8b4070fa1abe4c6cfdb9c577d8fa37515` |
+| `04-contract.md` | 172 | `0b413ddd82284835c292416da3c51eba6d63b151fb15f960f5b4d4387fe2452f` |
 | `05-evidence.md` | this file | updated last; not self-referential |
-| `06-verify-tree.md` | 97 | `11c3a9717cc479acda702803f1b91d43820c5626f7d093ace7065ae9f495edcd` |
+| `06-verify-tree.md` | 97 | `05eebee2c53dd9be7bcb53b51e9b16075f672a50c77951a7abaddd18e2fa00d2` |
 
-Non-spec files changed: **none**. `git diff origin/main --name-only` (after commit) lists only `specs/features/v110-inbound-controls-and-onboarding/*.md`. `package.json#version` stays `1.0.0`; no dependency, runtime, docs, test, script, or workflow edits.
+Non-spec files changed: **none**. `git diff origin/main --name-only` lists only the 7 `specs/features/v110-inbound-controls-and-onboarding/*.md` files. `package.json#version` stays `1.0.0`; no dependency, runtime, docs, test, script, or workflow edits.
 
-## 2. Baseline verification commands (actual observed outputs)
+## 2. Verification commands (actual observed outputs)
+
+### Initial baseline and post-round-1 snapshot
 
 | Command | Exit | Observed result (condensed actual output) |
 | --- | --- | --- |
-| `TZ=UTC npm test` | 0 | tests 1749, pass 1749, fail 0, cancelled 0, skipped 0, todo 0 (duration 36954.9 ms) |
-| `TZ=Asia/Shanghai npm test` | 0 | tests 1749, pass 1749, fail 0, cancelled 0, skipped 0, todo 0 (duration 37364.2 ms) |
-| `npm run check:leaks` | 0 | `check:leaks passed: 330 files scanned, 324 tracked, 0 findings` (after fixing one capsule wording hit for absolute home-directory path prefix) |
+| `TZ=UTC npm test` | 0 | tests 1749, pass 1749, fail 0, cancelled 0, skipped 0, todo 0 (initial duration 36954.9 ms; post-round-1 1749/0) |
+| `TZ=Asia/Shanghai npm test` | 0 | tests 1749, pass 1749, fail 0, cancelled 0, skipped 0, todo 0 (initial duration 37364.2 ms; post-round-1 1749/0) |
+| `npm run check:leaks` | 0 | `check:leaks passed: 331 files scanned, 331 tracked, 0 findings` (initial run 330/324 after fixing one home-path wording hit) |
 | `npm run check:docs-onboarding` | 0 | `docs-onboarding-guard: OK` |
 | `npm run check:version` | 0 | `version-consistency-guard: OK (1.0.0)` |
 | `npm run check:tarball` | 0 | `tarball-hygiene-guard: OK (116 pack entries)` |
@@ -35,16 +37,24 @@ Non-spec files changed: **none**. `git diff origin/main --name-only` (after comm
 | `npm pack --dry-run --json` | 0 | entryCount 116, files 116, size 606330 bytes; capsule not packed |
 | `git diff --check` | 0 | no whitespace errors |
 
+### Post-round-2 fixes snapshot (commit `44e2444`, docs-only)
+
+- Guards re-run green: `check:leaks` (331 files scanned / 331 tracked, 0 findings), `check:docs-onboarding` OK, `check:version` OK (1.0.0), `check:tarball` OK (116 pack entries), `check:links` OK (17 files), `npm pack --dry-run --json` 116 entries / 606330 bytes, `git diff --check` clean.
+- `TZ=UTC npm test`: exit 0, tests 1749, pass 1749, fail 0 (duration 49479.2 ms).
+- `TZ=Asia/Shanghai npm test`: under host CPU contention (`mds_stores` ~100% CPU) repeated full runs failed only the pre-existing timing-sensitive `R4-BLOCK: delayed rotator...` case in `test/audit-metrics.test.mjs` (150 ms child-start wait precondition); the same test file passed in isolation (28/28) and the three affected files passed together in isolation (71/71). Earlier baseline and post-round-1 full Asia/Shanghai runs passed 1749/0. Recorded honestly rather than claimed green; re-checked before Gate 1 if host load permits.
+- Observed unrelated flakes during contention (each passed on re-run/isolation, no source changes): `S1-T7.1 concurrent duplicate registerAndSupersede` in `test/hitl-store-v2.test.mjs`, and `mcp-client handles requests...` (which left a fake MCP server child after failure; process killed).
+
 ### LoopX / workflow checks
 
 - `loopx-flow` symlink on PATH points to a missing workspace checkout; the available runner is `loopx-flow v2.0` at the workflow checkout's `velvetfish/bin/loopx-flow`.
-- `loopx-flow --help` (v2.0) lists `feature/approve/check/pr/review/respond/merge/close/release-approve/issue/integrate/context/archive/gate/doctor/capabilities/gc/init/status/todo`; **no `pre-review` subcommand exists in this checkout**, so `loopx-flow pre-review` could not be run. Recorded here honestly as `PRE_REVIEW_UNAVAILABLE`; independent Codex adversarial review rounds + CI/external bot checks substitute until owner/CI runs the repository's expected pre-review.
+- `loopx-flow --help` (v2.0) lists `feature/approve/check/pr/review/respond/merge/close/release-approve/issue/integrate/context/archive/gate/doctor/capabilities/gc/init/status/todo`; **no `pre-review` subcommand exists in this checkout**, so `loopx-flow pre-review` could not be run. Recorded honestly as `PRE_REVIEW_UNAVAILABLE`; independent Codex adversarial review rounds + CI/external bot checks substitute until owner/CI runs the repository's expected pre-review.
 - `loopx-flow doctor` exit 1: `[1/6]` Git PASS, `[2/6]` toolchain/skills PASS, `[3/6]` GitHub CLI PASS, `[4/6]` FAIL missing gate scripts `typecheck lint build` (this repository uses `npm test` + `check:*` scripts; external/light-mode template expectation), `[5/6]` warns missing template directories `docs/design`, `docs/guides`, `tests/unit`, `tests/unit/issues` (pre-existing layout; not required by this repo's guards), `[6/6]` skills PASS. Not caused by the capsule; no repo layout changes made.
 
 ### Harsh happy-path recheck
 
-- `git diff origin/main --name-only` after staging/commit: expected exactly the 7 capsule files (verified in §4 ledger).
+- `git diff origin/main --name-only` lists exactly the 7 capsule files; no runtime/test/script/workflow changes.
 - `git grep -n "im.message.updated_v1"` in capsule only appears as an explicit anti-claim/non-goal; no runtime code subscribes to it (Phase 0 has no runtime changes).
+- Baseline compatibility claims checked against source during rounds: `completeMessageReaction(client, options)` at `src/reactions.mjs:199`; `createInboundInbox` option is `ensureDir` (`src/inbound-inbox.mjs:153`) with `createConfiguredInbox` mapping `ensure` (`src/inbox-consumer.mjs:87,107`); `releaseClaim` baseline has no lease (`src/inbound-inbox.mjs:670-679`); `markDispatched` baseline at `src/inbound-inbox.mjs:654` called by bridge after 2xx (`src/bridge.mjs:395-396`); `inbox.ack(messageIds, {at})` and `ackClaimed(messageId, {at,leaseId})`; reply auto-ack ignores returned envelope (`src/reply.mjs:2263-2277`).
 
 ## 3. Research evidence notes (Phase 0)
 
@@ -53,24 +63,29 @@ Non-spec files changed: **none**. `git diff origin/main --name-only` (after comm
 
 ## 4. PR, CI, external review-bot and independent review ledger
 
-Fill as each round completes (do not remove failed rounds; append corrective actions).
+Failed rounds are retained; corrective commits follow each.
 
 | Item | Status | Observed value |
 | --- | --- | --- |
 | Branch | created from `origin/main` `bf64d3d` | `docs/v110-phase0-wave36-s2-capsule` |
-| Commit | pending | — |
-| PR | pending | — |
-| CI checks | pending | — |
-| External review bot (e.g. `heydeer[bot]`) | pending | — |
-| Codex review round 1 | pending (`--model 'group/deepseek-flash'`) | — |
-| Final Codex verdict | pending | — |
+| Initial capsule commit | pushed | `9b5a7dc` (PR #49) |
+| Round-1 fixes commit | pushed | `c863a58` |
+| Round-2 fixes commit | committed | `44e244426563b60b735713a1b9ef8d5707979007` |
+| PR | open (not merged by worker) | https://github.com/JustinIanAI/agent-lark-ui/pull/49 |
+| CI checks | checked | `gh pr checks 49`: no checks reported on branch (repo has no configured GitHub checks at this snapshot) |
+| External review bot (e.g. `heydeer[bot]`) | checked | none observed on PR #49 at checked snapshots (re-check final) |
+| Codex review round 1 | CHANGES_REQUESTED — P0=3 / P1=6 / P2=6 (`--model 'group/deepseek-flash'`, read-only, commit `9b5a7dc`) | summary comment: https://github.com/JustinIanAI/agent-lark-ui/pull/49#issuecomment-7947597414 ; fixed in `c863a58` |
+| Codex review round 2 | CHANGES_REQUESTED — P0=1 / P1=4 / P2=4 (commit `c863a58`) | summary comment: https://github.com/JustinIanAI/agent-lark-ui/pull/49#issuecomment-7948379382 ; fixed in `44e2444` (ensureDir, markDispatched afterDelivery + assertDispatchable, lease-fenced releaseClaim, flat recall shape, batchByRoot ride-along scope, reply logging wording, evidence snapshot, test filename) |
+| Codex review round 3 | pending (re-review current commit) | — |
+| Final Codex verdict | pending (target APPROVE P0=0/P1=0/P2=0) | — |
 | Coordinator reply `msg_42f66719f579` | pending | — |
-| Gate 1 card (`agent-lark-send.mjs --template pr-review`, `allow_input:false`) | pending — send only after checks/reviews clear | — |
+| Gate 1 card (`agent-lark-send.mjs --template pr-review`, `allow_input:false`) | pending — send only once checks/reviews clear and final evidence is committed | — |
 | Gate 1 approval by owner | **PENDING** (worker must not self-approve) | — |
 
 ## 5. Honest limitations
 
 - Phase 0 is specification/research only; no acceptance criterion is claimed verified in code. VerifyTree leaves in `06-verify-tree.md` remain `DRAFT`.
 - `loopx-flow pre-review` unavailable in the local v2.0 checkout; `loopx-flow doctor` reports pre-existing template/layout mismatches described above.
+- Post-round-2 full-suite Asia/Shanghai run hit a pre-existing timing flake under host CPU contention (`test/audit-metrics.test.mjs` `R4-BLOCK`), which passes in isolation; full UTC passed 1749/0 and baseline/post-round-1 both timezones passed 1749/0. No source files were changed by this PR.
 - Live-tenant Feishu capabilities (QR addons confirm-page behavior, recall event delivery under long connection, outbound delete on bot messages) are documented from SDK/official docs only and explicitly marked for owner-assisted verification; they are not automated claims.
 - No PR self-merge, no Gate 1 self-approval, no tag/publish/LoopX registry write performed by this worker.

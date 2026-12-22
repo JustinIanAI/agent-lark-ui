@@ -15,8 +15,7 @@
 | 文档 | 说明 |
 | --- | --- |
 | [`archive/agent-decision-feed-prd-v1.md`](archive/agent-decision-feed-prd-v1.md) | 已废弃的 PRD v1，明确由 PRD v2 取代 |
-| [`archive/decision-feed-positioning.md`](archive/decision-feed-positioning.md) | 产品定位演进研究存档（2026-12-16） |
-| [`archive/prd-design-intent-gap-analysis.md`](archive/prd-design-intent-gap-analysis.md) | PRD v1 与设计初衷的出入分析（2026-12-16） |
+| [`archive/prd-design-intent-gap-analysis.md`](archive/prd-design-intent-gap-analysis.md) | PRD v1 与设计初衷的出入分析（2026-12-16，已改写为不含会话来源标识与逐字引文的中性摘要） |
 
 ## 当前版本状态
 

@@ -1177,7 +1177,7 @@ Rendered from `examples/table-native-metrics.json` via `renderTableCard()` (reso
 
 ## 10. 长说明对比表（kv_cards，零横向滚动）
 
-由 `examples/table-long-comparison.json` 经 `renderTableCard()` 渲染（解析模式：`kv_cards`）。3 列长中文说明自动转为分条 Markdown 卡片，以 `hr` 分隔，100% 保留内容且移动端无需横向滚动。
+由 `examples/table-long-comparison.json` 经 `renderTableCard()` 渲染（示例显式指定 `mode: "kv_cards"` → 解析模式：`kv_cards`）。`kv_cards` 将长说明转为分条 Markdown 卡片，以 `hr` 分隔，100% 保留内容且移动端无需横向滚动。
 
 Rendered from `examples/table-long-comparison.json` via `renderTableCard()` (resolved mode: `kv_cards`).
 
@@ -1226,7 +1226,7 @@ Rendered from `examples/table-long-comparison.json` via `renderTableCard()` (res
 
 ## 11. 宽表降级（wide_fallback）
 
-由 `examples/table-wide-matrix.json` 经 `renderTableCard()` 渲染（解析模式：`wide_fallback`）。7 列超过原生表格建议列数 5；未提供 `wide_image` 时输出明确提示 + 完整分条摘要（若提供 `wide_image` 或 `--image`，则渲染可全屏缩放的 `img` 与 `共 N 列 × M 行，点击图片可全屏缩放查看` 说明）。
+由 `examples/table-wide-matrix.json` 经 `renderTableCard()` 渲染（示例显式指定 `mode: "wide_fallback"` → 解析模式：`wide_fallback`）。未提供 `wide_image` 时输出明确提示 + 完整分条摘要（若提供 `wide_image` 或 `--image`，则渲染可全屏缩放的 `img` 与 `共 N 列 × M 行，点击图片可全屏缩放查看` 说明）。
 
 Rendered from `examples/table-wide-matrix.json` via `renderTableCard()` (resolved mode: `wide_fallback`).
 
@@ -1358,7 +1358,7 @@ Rendered from `examples/reply-card2-markdown.md` via `buildCardContent(md, { tit
       },
       {
         "tag": "markdown",
-        "content": "下方长说明表格会自动降级为零横向滚动的分条卡片："
+        "content": "下方长说明表格渲染为 Card 2.0 原生表格："
       },
       {
         "tag": "table",

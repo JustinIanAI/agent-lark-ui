@@ -425,10 +425,12 @@ export function createIncomingHandler({
       );
       const payload = buildBatchPayload(claimed);
       let httpStatus = null;
+      let forwardAttempted = false;
       try {
         // Read-only recheck immediately before the webhook POST: a recall
         // observed after claim aborts with zero webhook call.
         inbox.assertDispatchable(ids, { leaseId, at: nowMs() });
+        forwardAttempted = true;
         const result = await forwardWebhook({
           url: config.webhookUrl,
           payload,
@@ -492,6 +494,46 @@ export function createIncomingHandler({
           record.state === 'recalled' ||
           (record.recalled_at !== null && record.recalled_at !== undefined);
         const inFlight = live.filter((record) => record.state === 'in_flight');
+        const leaseOption =
+          typeof leaseId === 'string' && leaseId !== '' ? { leaseId } : {};
+        if (!forwardAttempted) {
+          // Pre-forward abort (recall/lease precheck failure): no webhook POST
+          // was attempted, so no peer may be dead-lettered for attempts. Release
+          // every claimed in_flight member with the claim lease: recalled
+          // annotations -> recalled, peers -> received. A stale/expired lease
+          // leaves all records untouched.
+          if (inFlight.length > 0) {
+            try {
+              inbox.releaseClaim(
+                inFlight.map((record) => record.message_id),
+                {
+                  at: nowMs(),
+                  error: String(error?.message ?? error),
+                  ...leaseOption,
+                },
+              );
+            } catch (releaseError) {
+              logger?.warn?.('Inbound dispatch claim release failed', {
+                event: 'inbound_dispatch_release_failed',
+                chat_id: chatId,
+                batch_id: batchId ?? null,
+                message_ids: inFlight.map((record) => record.message_id),
+                error: redactError(releaseError),
+              });
+            }
+          }
+          logger?.warn?.('Inbound dispatch aborted before forward', {
+            event: 'inbound_dispatch',
+            outcome: 'aborted_before_forward',
+            chat_id: chatId,
+            batch_id: batchId ?? null,
+            attempt,
+            message_count: ids.length,
+            message_ids: ids,
+            error: redactError(error),
+          });
+          break;
+        }
         const exhausted = inFlight.filter(
           (record) => !isRecalled(record) && record.attempts > record.max_retries,
         );
@@ -501,6 +543,7 @@ export function createIncomingHandler({
         const releaseable = inFlight.filter(
           (record) => isRecalled(record) || record.attempts <= record.max_retries,
         );
+        let releaseFailed = false;
         if (releaseable.length > 0) {
           try {
             inbox.releaseClaim(
@@ -508,10 +551,11 @@ export function createIncomingHandler({
               {
                 at: nowMs(),
                 error: String(error?.message ?? error),
-                ...(typeof leaseId === 'string' && leaseId !== '' ? { leaseId } : {}),
+                ...leaseOption,
               },
             );
           } catch (releaseError) {
+            releaseFailed = true;
             logger?.warn?.('Inbound dispatch claim release failed', {
               event: 'inbound_dispatch_release_failed',
               chat_id: chatId,
@@ -521,13 +565,51 @@ export function createIncomingHandler({
             });
           }
         }
+        let exhaustedToDeadLetter = exhausted;
         if (exhausted.length > 0) {
-          inbox.markDeadLetter(
-            exhausted.map((record) => record.message_id),
-            { at: nowMs(), error: String(error?.message ?? error) },
-          );
+          if (releaseFailed) {
+            // The lease-fenced release failed (stale/expired/raced): leave all
+            // claimed records untouched instead of dead-lettering peers.
+            exhaustedToDeadLetter = [];
+          } else {
+            try {
+              // Confirm the claim lease still owns every exhausted peer before
+              // dead-lettering; a stale claimant must not mutate a newer lease.
+              inbox.assertDispatchable(
+                exhausted.map((record) => record.message_id),
+                { leaseId, at: nowMs() },
+              );
+            } catch (ownershipError) {
+              exhaustedToDeadLetter = [];
+              logger?.warn?.('Inbound dispatch claim release failed', {
+                event: 'inbound_dispatch_release_failed',
+                chat_id: chatId,
+                batch_id: batchId ?? null,
+                message_ids: exhausted.map((record) => record.message_id),
+                error: redactError(ownershipError),
+              });
+            }
+          }
         }
-        if (retryable.length > 0) {
+        let deadLettered = [];
+        if (exhaustedToDeadLetter.length > 0) {
+          try {
+            inbox.markDeadLetter(
+              exhaustedToDeadLetter.map((record) => record.message_id),
+              { at: nowMs(), error: String(error?.message ?? error) },
+            );
+            deadLettered = exhaustedToDeadLetter.map((record) => record.message_id);
+          } catch (deadLetterError) {
+            logger?.warn?.('Inbound dispatch dead-letter update failed', {
+              event: 'inbound_dispatch_dead_letter_failed',
+              chat_id: chatId,
+              batch_id: batchId ?? null,
+              message_ids: exhaustedToDeadLetter.map((record) => record.message_id),
+              error: redactError(deadLetterError),
+            });
+          }
+        }
+        if (retryable.length > 0 && !releaseFailed) {
           logger?.warn?.('Inbound dispatch attempted', {
             event: 'inbound_dispatch',
             outcome: 'failed_retry',
@@ -540,16 +622,15 @@ export function createIncomingHandler({
             error: redactError(error),
           });
         }
-        if (exhausted.length > 0) {
-          const exhaustedIds = exhausted.map((record) => record.message_id);
+        if (deadLettered.length > 0) {
           logger?.error?.('Inbound message batch dead-lettered', {
             event: 'inbound_dead_letter',
             reason: 'dispatch_failed',
             chat_id: chatId,
             batch_id: batchId ?? null,
             attempt,
-            message_count: exhaustedIds.length,
-            message_ids: exhaustedIds,
+            message_count: deadLettered.length,
+            message_ids: deadLettered,
             max_retries: config.inboundMaxRetries ?? null,
             error: redactError(error),
           });
@@ -1136,6 +1217,13 @@ export async function runInboundSweep({
       const items = Array.isArray(data.items) ? data.items : [];
       for (const item of items) {
         const created = Number(item.create_time ?? item.createTime ?? 0);
+        if (item?.deleted === true) {
+          // Deleted items (including recalled messages absent from visible
+          // history) are skipped: never normalized or handed to the handler,
+          // while still advancing the watermark past them.
+          if (created > newest) newest = created;
+          continue;
+        }
         if (cursor > 0 && created && created <= cursor) continue;
         const event = normalizeSweepListItem(item, { chatId, chatType: item.chat_type ?? chatType });
         if (typeof handler === 'function') {

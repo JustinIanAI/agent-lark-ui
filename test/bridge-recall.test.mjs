@@ -881,6 +881,188 @@ test('V11-T3: recall during a thrown webhook POST transitions recalled member an
   }
 });
 
+test('V11-T3: pre-forward recall abort with inboundMaxRetries=0 returns peers to received without dead-lettering', async (t) => {
+  const realInbox = makeInbox(t, { maxRetries: 0 });
+  const { logger } = captureLogger();
+  let releaseWindow;
+  const windowGate = new Promise((resolve) => {
+    releaseWindow = resolve;
+  });
+  const fetchCalls = [];
+  let injected = false;
+  const wrappedInbox = {
+    ...realInbox,
+    assertDispatchable(ids, options) {
+      if (!injected) {
+        injected = true;
+        realInbox.markRecalled('om_a', {
+          at: T0 + 50,
+          source: 'inbound_event',
+          chatId: 'oc_1',
+        });
+      }
+      return realInbox.assertDispatchable(ids, options);
+    },
+  };
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 1500, inboundMaxRetries: 0 }),
+    logger,
+    inbox: wrappedInbox,
+    sleep: () => windowGate,
+    nowMs: () => T0 + 100,
+    fetchImpl: async (url, options) => {
+      fetchCalls.push({ url, body: JSON.parse(options.body), options });
+      return { ok: true, status: 202, text: async () => '' };
+    },
+  });
+  await handler(
+    makeEvent({ event_id: 'evt_a', message: { message_id: 'om_a', root_id: 'root_1' } }),
+  );
+  await handler(
+    makeEvent({ event_id: 'evt_b', message: { message_id: 'om_b', root_id: 'root_1' } }),
+  );
+  releaseWindow();
+  await handler.flush();
+
+  assert.equal(fetchCalls.length, 0);
+  assert.equal(realInbox.recordFor('om_a').state, 'recalled');
+  const peer = realInbox.recordFor('om_b');
+  assert.equal(peer.state, 'received', 'pre-forward abort must not dead-letter peers');
+  assert.equal(peer.attempts, 1);
+  assert.equal(peer.lease_id, null);
+
+  handler.tick({ at: T0 + 200 });
+  await handler.flush();
+  assert.equal(fetchCalls.length, 1);
+  assert.deepEqual(
+    fetchCalls[0].body.messages.map((message) => message.message_id),
+    ['om_b'],
+  );
+  assert.equal(realInbox.recordFor('om_b').state, 'dispatched');
+  assert.equal(realInbox.recordFor('om_a').state, 'recalled');
+});
+
+test('V11-T3: a failed lease-fenced releaseClaim during webhook failure never dead-letters exhausted peers', async (t) => {
+  const realInbox = makeInbox(t, { maxRetries: 0 });
+  const { lines, logger } = captureLogger();
+  let releaseWindow;
+  const windowGate = new Promise((resolve) => {
+    releaseWindow = resolve;
+  });
+  const fetchCalls = [];
+  const deadLetterCalls = [];
+  const wrappedInbox = {
+    ...realInbox,
+    releaseClaim() {
+      const error = new Error(`stale lease ${APP_SECRET} ${WEBHOOK_URL}`);
+      error.code = 'INBOX_LEASE_EXPIRED';
+      throw error;
+    },
+    markDeadLetter(ids, options) {
+      deadLetterCalls.push({ ids: [...ids], options });
+      return realInbox.markDeadLetter(ids, options);
+    },
+  };
+  let handler;
+  const fetchImpl = async (url, options) => {
+    fetchCalls.push(JSON.parse(options.body));
+    await handler.handleRecallEvent(
+      recallEvent({
+        message_id: 'om_a',
+        chat_id: 'oc_1',
+        recall_time: String(T0 + 6000),
+      }),
+    );
+    return { ok: false, status: 500, text: async () => 'server down' };
+  };
+  handler = createIncomingHandler({
+    config: makeConfig({
+      inboundCoalesceMs: 1500,
+      inboundMaxRetries: 0,
+      webhookMaxRetries: 0,
+    }),
+    logger,
+    inbox: wrappedInbox,
+    sleep: () => windowGate,
+    nowMs: () => T0 + 100,
+    fetchImpl,
+  });
+  await handler(
+    makeEvent({ event_id: 'evt_a', message: { message_id: 'om_a', root_id: 'root_1' } }),
+  );
+  await handler(
+    makeEvent({ event_id: 'evt_b', message: { message_id: 'om_b', root_id: 'root_1' } }),
+  );
+  releaseWindow();
+  await handler.flush();
+
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(deadLetterCalls.length, 0);
+  const recalled = realInbox.recordFor('om_a');
+  assert.equal(recalled.state, 'in_flight');
+  assert.equal(recalled.recalled_at, T0 + 6000);
+  const peer = realInbox.recordFor('om_b');
+  assert.equal(peer.state, 'in_flight', 'stale release must leave records untouched');
+  assert.equal(peer.recalled_at, null);
+  const allLogs = lines.join('\n');
+  assert.match(allLogs, /claim release failed/);
+  for (const secret of [APP_SECRET, WEBHOOK_URL]) {
+    assert.equal(allLogs.includes(secret), false, `log leaked ${secret}`);
+  }
+});
+
+test('V11-T3: a stale claim cannot dead-letter an exhausted peer when lease ownership is lost', async (t) => {
+  const realInbox = makeInbox(t, { maxRetries: 0 });
+  const { lines, logger } = captureLogger();
+  const deadLetterCalls = [];
+  let assertCalls = 0;
+  const wrappedInbox = {
+    ...realInbox,
+    assertDispatchable(ids, options) {
+      assertCalls += 1;
+      if (assertCalls > 1) {
+        const error = new Error(`lease mismatch ${APP_SECRET} ${WEBHOOK_URL}`);
+        error.code = 'INBOX_LEASE_MISMATCH';
+        throw error;
+      }
+      return realInbox.assertDispatchable(ids, options);
+    },
+    markDeadLetter(ids, options) {
+      deadLetterCalls.push({ ids: [...ids], options });
+      return realInbox.markDeadLetter(ids, options);
+    },
+  };
+  const fetchCalls = [];
+  const handler = createIncomingHandler({
+    config: makeConfig({
+      inboundCoalesceMs: 0,
+      inboundMaxRetries: 0,
+      webhookMaxRetries: 0,
+    }),
+    logger,
+    inbox: wrappedInbox,
+    sleep: async () => {},
+    nowMs: () => T0 + 100,
+    fetchImpl: async (url, options) => {
+      fetchCalls.push(JSON.parse(options.body));
+      return { ok: false, status: 500, text: async () => 'server down' };
+    },
+  });
+  await handler(
+    makeEvent({ event_id: 'evt_stale', message: { message_id: 'om_stale' } }),
+  );
+  await handler.flush();
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(assertCalls, 2);
+  assert.equal(deadLetterCalls.length, 0);
+  assert.equal(realInbox.recordFor('om_stale').state, 'in_flight');
+  const allLogs = lines.join('\n');
+  assert.match(allLogs, /claim release failed/);
+  for (const secret of [APP_SECRET, WEBHOOK_URL]) {
+    assert.equal(allLogs.includes(secret), false, `log leaked ${secret}`);
+  }
+});
+
 test('V11-T3: a post-2xx markDispatched failure is logged sanitized and never routes into releaseClaim', async (t) => {
   const realInbox = makeInbox(t);
   const { lines, logger } = captureLogger();

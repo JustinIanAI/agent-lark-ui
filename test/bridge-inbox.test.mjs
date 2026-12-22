@@ -1467,3 +1467,52 @@ test('V11-T3 append wiring: startBridge passes AGENT_LARK_INBOUND_APPEND_MERGE t
     }
   }
 });
+
+test('V11-T3 sweep: deleted list items are skipped without enqueue while the cursor advances', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const calls = [];
+  const deletedItem = listItem({
+    message_id: 'om_deleted',
+    create_time: 1_700_000_000_900,
+    deleted: true,
+  });
+  const validItem = listItem({
+    message_id: 'om_valid',
+    create_time: 1_700_000_000_800,
+  });
+  const handler = createIncomingHandler({
+    config: makeConfig(),
+    logger,
+    inbox,
+    sleep: async () => {},
+    nowMs: () => 1_700_000_100_000,
+    fetchImpl: async (url, options) => {
+      calls.push(JSON.parse(options.body));
+      return { ok: true, status: 202, text: async () => '' };
+    },
+  });
+  const client = {
+    im: {
+      message: {
+        list: async () => ({
+          data: { has_more: false, items: [deletedItem, validItem] },
+        }),
+      },
+    },
+  };
+  await runInboundSweep({
+    inbox,
+    config: makeConfig(),
+    client,
+    logger,
+    handler,
+    nowMs: () => 1_700_000_100_000,
+  });
+  await handler.flush();
+  assert.throws(() => inbox.recordFor('om_deleted'));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].message_id, 'om_valid');
+  assert.equal(inbox.recordFor('om_valid').state, 'dispatched');
+  assert.equal(inbox.sweepCursor('oc_1'), 1_700_000_000_900);
+});

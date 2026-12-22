@@ -1068,93 +1068,6 @@ function collectServiceSecrets(env, config, extra = []) {
   );
 }
 
-/**
- * B6: real deliver for CLI --outbox-drain. Webhook entries are forwarded via
- * the real webhook adapter (AGENT_WEBHOOK_URL); card_patch entries are delivered
- * via the Feishu im.message.patch API. NEVER returns a fake { ok: true } —
- * missing endpoint/credentials or a failed call returns { ok: false, error }
- * so the worker records failure (markFailed -> retry / dead-letter).
- */
-function makeRealDeliver(env, config = null, feishuClient = null, options = {}) {
-  const webhookUrl =
-    (typeof env?.AGENT_WEBHOOK_URL === 'string' && env.AGENT_WEBHOOK_URL.trim() !== ''
-      ? env.AGENT_WEBHOOK_URL.trim()
-      : config?.webhookUrl ?? '') ;
-  const secrets = collectServiceSecrets(env, config);
-
-  return async (entry) => {
-    if (entry.kind === 'webhook') {
-      if (!webhookUrl) {
-        return { ok: false, error: 'no webhook endpoint configured (AGENT_WEBHOOK_URL)' };
-      }
-      const { forwardWebhook } = await import('./adapters/webhook.mjs');
-      try {
-        const requestId = entry.identity?.request_id ?? entry.payload?.request_id ?? null;
-        const result = await forwardWebhook({
-          url: webhookUrl,
-          payload: entry.payload ?? {},
-          format: 'generic',
-          timeoutMs: 15_000,
-          // R2-B6: restore the stable webhook idempotency key.
-          idempotencyKey: requestId ? `hitl:${requestId}` : undefined,
-        });
-        // forwardWebhook resolves with { status, body } on HTTP success and
-        // throws on failure; both are genuine delivery outcomes.
-        const ok = result && typeof result === 'object' && (
-          result.ok === true ||
-          (Number.isInteger(result.status) && result.status >= 200 && result.status < 300)
-        );
-        return ok ? { ok: true } : { ok: false, error: result?.error ?? `webhook returned status ${result?.status ?? 'unknown'}` };
-      } catch (error) {
-        return { ok: false, error: error?.message ?? String(error) };
-      }
-    }
-    if (entry.kind === 'card_patch') {
-      const appId = env?.LARK_APP_ID ?? env?.FEISHU_APP_ID ?? config?.appId ?? '';
-      const appSecret = env?.LARK_APP_SECRET ?? env?.FEISHU_APP_SECRET ?? config?.appSecret ?? '';
-      const { messageId, card } = entry.payload ?? {};
-      if (!messageId || !card) {
-        return { ok: false, error: 'card_patch payload missing messageId/card' };
-      }
-      // R2-B6: real Feishu im.message.patch delivery. An injectable
-      // client (io.feishuClient) wins for tests; otherwise build the SDK
-      // client from loaded credentials. Never fake { ok: false } when
-      // credentials exist — attempt the real patch.
-      let client = feishuClient;
-      if (!client) {
-        if (!appId || !appSecret) {
-          return { ok: false, error: 'Feishu credentials missing (LARK_APP_ID / LARK_APP_SECRET)' };
-        }
-        try {
-          const { loadSdk, createFeishuClient } = await import('./sdk.mjs');
-          const sdk = options.sdk ?? (await loadSdk());
-          client = createFeishuClient(sdk, {
-            appId,
-            appSecret,
-            logLevel: 'none',
-            feishuDomain: config?.feishuDomain ?? 'feishu',
-          });
-        } catch (error) {
-          return { ok: false, error: error?.message ?? String(error) };
-        }
-      }
-      try {
-        const response = await client.im.message.patch({
-          path: { message_id: messageId },
-          data: { content: JSON.stringify(card) },
-        });
-        if (response && typeof response.code === 'number' && response.code !== 0) {
-          return { ok: false, error: `message patch API returned code ${response.code}` };
-        }
-        return { ok: true };
-      } catch (error) {
-        return { ok: false, error: error?.message ?? String(error) };
-      }
-    }
-    return { ok: false, error: `unknown outbox kind: ${entry.kind}` };
-  };
-}
-
 function scrubServiceFreeText(value, secrets, maxLength) {
   if (value === undefined || value === null) {
     return { ok: true, value: null };
@@ -2314,15 +2227,17 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     // so recover()'s dead-letter audit events land in the audit log.
     if (options.outboxDrain) {
       const { createOutboxWorker } = await import('./outbox-worker.mjs');
+      const { createOutboxDeliverer } = await import('./outbox-runtime.mjs');
       const deliverConfig = config
         ? { ...config, feishuDomain: validatedFeishuDomain }
         : { feishuDomain: validatedFeishuDomain };
-      const deliver = makeRealDeliver(
+      const deliver = createOutboxDeliverer({
         env,
-        deliverConfig,
-        io.feishuClient ?? null,
-        { sdk: io.sdk ?? null },
-      );
+        config: deliverConfig,
+        feishuClient: io.feishuClient ?? null,
+        sdk: io.sdk ?? null,
+        ...(io.fetchImpl !== undefined ? { fetchImpl: io.fetchImpl } : {}),
+      });
       const worker = createOutboxWorker({
         store,
         deliver,

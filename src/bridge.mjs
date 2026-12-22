@@ -18,6 +18,10 @@ import { HitlRequestStore } from './hitl-store.mjs';
 import { PACKAGE_ROOT, resolveHitlStorePath } from './config.mjs';
 import { createAuditLog } from './audit-metrics.mjs';
 import { createOutboxStore } from './outbox-store.mjs';
+import {
+  createOutboxDeliverer,
+  createOutboxScheduler,
+} from './outbox-runtime.mjs';
 import { scrubConfiguredSecrets } from './hitl-store.mjs';
 import { downloadMessageImage } from './media.mjs';
 import { extractMessageText, hasBotMention } from './messages.mjs';
@@ -1090,6 +1094,21 @@ export async function startBridge({
         auditLog,
       })
     : null;
+  const outboxScheduler = outboxStore
+    ? createOutboxScheduler({
+        store: outboxStore,
+        deliver: createOutboxDeliverer({
+          config,
+          client,
+          fetchImpl,
+          logger,
+        }),
+        drainIntervalMs: config.outboxDrainMs,
+        compactIntervalMs: config.outboxCompactMs,
+        logger,
+        secrets: configuredSecrets,
+      })
+    : null;
 
   const forwardCardAction = async (payload, context = {}) => {
     const fallbackIdempotencyKey =
@@ -1158,6 +1177,7 @@ export async function startBridge({
       clearInterval(sweepTimer);
       sweepTimer = null;
     }
+    outboxScheduler?.stop();
   };
   const runSweep = () => {
     if (inboundDisabled) return;
@@ -1202,6 +1222,7 @@ export async function startBridge({
     onReconnected: () => {
       logger.info('Feishu/Lark WebSocket reconnected');
       runSweep();
+      outboxScheduler?.triggerDrain();
     },
     onError: (error) => {
       logger.error('Feishu/Lark WebSocket error', {
@@ -1235,6 +1256,8 @@ export async function startBridge({
 
   await wsClient.start({ eventDispatcher });
 
+  outboxScheduler?.start();
+
   if (inbox && !inboundDisabled) {
     const ackTimeout = Number(config.inboundAckTimeoutMs ?? 60_000);
     const tickIntervalMs = ackTimeout > 0 ? Math.max(25, Math.min(1_000, ackTimeout)) : 1_000;
@@ -1262,6 +1285,7 @@ export async function startBridge({
     hitlStore,
     cardActionHandler,
     outboxStore,
+    outboxScheduler,
     auditLog,
     inbox,
     stopBackgroundTimers,

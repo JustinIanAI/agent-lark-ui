@@ -294,4 +294,137 @@ test('R2-B1: worker passes entry.generation on markDelivered and markFailed', as
   assert.equal(markFailedCalls[0].maxBackoffMs, 60_000);
   assert.equal(markDeliveredCalls.length, 1);
   assert.equal(markDeliveredCalls[0].generation, 1, 'markDelivered must pass entry.generation');
+  assert.equal(typeof markDeliveredCalls[0].now, 'string', 'markDelivered must pass worker now');
 });
+
+test('worker isolates deliver() from STALE_LEASE on markDelivered and does not crash drainAll()', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'outbox.json');
+  let clockMs = NOW_MS;
+  const store = createOutboxStore({
+    filePath: file,
+    now: () => new Date(clockMs).toISOString(),
+    leaseMs: 1_000,
+  });
+  store.enqueueUnique('webhook', { request_id: 'stale_deliver', execution_id: null });
+  store.enqueueUnique('webhook', { request_id: 'healthy_next', execution_id: null });
+
+  let markFailedCalls = 0;
+  const realMarkFailed = store.markFailed.bind(store);
+  store.markFailed = (...args) => {
+    markFailedCalls += 1;
+    return realMarkFailed(...args);
+  };
+
+  let calls = 0;
+  const worker = createOutboxWorker({
+    store,
+    now: () => new Date(clockMs).toISOString(),
+    leaseMs: 1_000,
+    deliver: async (entry) => {
+      calls += 1;
+      if (entry.identity?.request_id === 'stale_deliver') {
+        // Advance clock past lease expiration during delivery so markDelivered
+        // rejects with STALE_LEASE via worker now.
+        clockMs += 5_000;
+      }
+      return { ok: true };
+    },
+  });
+
+  const summary = await worker.drainAll();
+  assert.equal(calls, 2, 'drainAll must continue past fenced entry to deliver next entry');
+  assert.equal(markFailedCalls, 0, 'fenced markDelivered must NOT fall into markFailed');
+  assert.equal(summary.claimed, 2);
+  assert.equal(summary.delivered, 1);
+  assert.equal(summary.failed, 0);
+  assert.equal(store.status().delivered, 1);
+  assert.equal(store.status().in_flight, 1);
+});
+
+test('worker treats CAS_CONFLICT and ALREADY_TERMINAL on markDelivered/markFailed as non-fatal fenced outcomes', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+
+  for (const code of ['STALE_LEASE', 'CAS_CONFLICT', 'ALREADY_TERMINAL']) {
+    for (const deliverOk of [true, false]) {
+      let claimedOnce = false;
+      const fakeStore = {
+        claimNext: () => {
+          if (claimedOnce) return null;
+          claimedOnce = true;
+          return {
+            outbox_id: 'o-fake',
+            state: 'in_flight',
+            lease_id: 'lease-1',
+            generation: 1,
+            attempts: 1,
+          };
+        },
+        markDelivered: () => {
+          const err = new Error(`fenced ${code}`);
+          err.code = code;
+          throw err;
+        },
+        markFailed: () => {
+          const err = new Error(`fenced ${code}`);
+          err.code = code;
+          throw err;
+        },
+        status: () => ({ pending: 0, in_flight: 0, delivered: 0, dead_letter: 0, compacted: 0, corrupt: 0 }),
+      };
+
+      const worker = createOutboxWorker({
+        store: fakeStore,
+        now: () => NOW_ISO,
+        deliver: async () => (deliverOk ? { ok: true } : { ok: false, error: 'nope' }),
+      });
+
+      const once = await worker.drainOnce();
+      assert.equal(once.claimed, 1);
+      assert.equal(once.delivered, 0);
+      assert.equal(once.failed, 0);
+      assert.equal(once.fenced, 1, `expected fenced=1 for ${code} (deliverOk=${deliverOk})`);
+
+      claimedOnce = false;
+      const summary = await worker.drainAll();
+      assert.equal(summary.claimed, 1);
+      assert.equal(summary.delivered, 0);
+      assert.equal(summary.failed, 0);
+    }
+  }
+});
+
+test('worker resolves function backoffMs override and forwards per-worker leaseMs', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'outbox.json');
+  const store = createOutboxStore({
+    filePath: file,
+    now: () => NOW_ISO,
+    leaseMs: 120_000,
+    maxAttempts: 5,
+  });
+  store.enqueueUnique('webhook', { request_id: 'fn_backoff_lease', execution_id: null });
+
+  let observedLeaseExpiresAt = null;
+  const worker = createOutboxWorker({
+    store,
+    now: () => NOW_ISO,
+    leaseMs: 7_500,
+    backoffMs: (attempts) => attempts * 3_000,
+    deliver: async (entry) => {
+      observedLeaseExpiresAt = entry.lease_expires_at;
+      return { ok: false, error: 'temporary' };
+    },
+  });
+
+  const result = await worker.drainOnce();
+  assert.equal(result.failed, 1);
+  assert.equal(observedLeaseExpiresAt, new Date(NOW_MS + 7_500).toISOString());
+
+  const pending = store.list({ state: 'pending' })[0];
+  assert.ok(pending);
+  assert.equal(pending.next_attempt_at, new Date(NOW_MS + 3_000).toISOString());
+});
+

@@ -846,6 +846,7 @@ export function createInboundInbox({
     if (root === '') return null;
     for (const record of records) {
       if (!record || typeof record !== 'object') return null;
+      if (isRecalledRecord(record)) return null;
       if (record.chat_id !== chatId) return null;
       if (trimmedRootId(record) !== root) return null;
     }
@@ -1918,6 +1919,7 @@ export function createInboundInbox({
       : 'pending';
     return {
       ...entry,
+      append_of: appendMerge ? entry.append_of : null,
       enrichment,
       enrichment_attempts: Number.isInteger(entry.enrichment_attempts)
         ? entry.enrichment_attempts

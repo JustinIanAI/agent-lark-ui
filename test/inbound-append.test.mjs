@@ -549,6 +549,7 @@ test('V11-T2 append: appendMerge false suppresses persisted append_of on preview
       batch.message_ids.includes('om_a'),
     );
     assert.equal(receivedBatch.append_of, null);
+    for (const record of receivedBatch.records) assert.equal(record.append_of, null);
     const claimed = disabled.claimBatch('oc_1', { at: 3_000 });
     assert.equal(claimed.length, 2);
     for (const record of claimed) assert.equal(record.append_of, null);

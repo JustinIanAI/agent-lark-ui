@@ -20,7 +20,7 @@ L2 CONSTRAINTS (hard failure conditions — must be enforced in every leaf)
 ├── C-NI1 Recall integrity (00-context §0, 04-contract §0)
 ├── C-NI2 ACK last / fail-closed before / visible degrade after
 ├── C-NI3 Immutable batches, no preemption / no re-key
-├── C-NI4 Gates and frozen v1.0.0 surfaces intact
+├── C-NI4 Gates and frozen v1.0.0 surfaces intact (one-way record compatibility + documented downgrade)
 ├── C-NI5 No invented Feishu capability, no duplicate surface, no secret echo
 ├── C-SCOPE Closed write scope (04-contract §3); Phase 0 docs-only
 └── C-EVIDENCE Actual observed outputs + contract SHA-256; no fabricated PASS
@@ -49,36 +49,36 @@ Each leaf lists: id, requirement, constraint(s), counterexample that must fail i
 | AC-02 | O1 / REQ-001 | NI-1, NI-4 | Unknown/malformed/other-chat recall writes state or crashes bridge; no-inbox deployment touched | `bridge-recall.test.mjs` (no-op/malformed/no inbox) | DRAFT |
 | AC-03 | O1 / REQ-002 | NI-1 | Recall deletes record file; repeat event adds unlimited revisions; `dispatched` stays retryable | `inbound-recall.test.mjs` transition matrix | DRAFT |
 | AC-04 | O1 / REQ-002 | NI-1 | Claim/peek/requeue/ACK-timeout/enrichment/sweep resurrects recalled record | `inbound-recall.test.mjs`, `bridge-inbox.test.mjs` | DRAFT |
-| AC-05 | O1 / REQ-002 | NI-1, NI-3 | Claimed batch containing newly recalled member forwards partially or re-keys delivered batch | `inbound-recall.test.mjs` (abort + release + `markDispatched`) | DRAFT |
-| AC-06 | O1 / REQ-002 | NI-1, NI-4 | Late ACK marks recalled record `acked` or returns generic error; GC drops early | `inbound-inbox.test.mjs`, `inbound-recall.test.mjs` | DRAFT |
-| AC-07 | O1 / REQ-002 | NI-1, NI-4 | CAS conflict corrupts/overwrites; legacy v1.0.0 record unreadable | `inbound-recall.test.mjs` (conflict/legacy) | DRAFT |
+| AC-05 | O1 / REQ-002 | NI-1, NI-3 | Claimed batch containing newly recalled member forwards partially, re-keys a delivered/in-flight batch, or a recall during the webhook POST releases peers/re-sends after 2xx | `inbound-recall.test.mjs`, `bridge-recall.test.mjs` (pre-forward abort/release; POST 2xx recalled-annotated→recalled `recalled_after_dispatch=true` peers dispatched, POST non-2xx recalled→recalled peers received, partial-batch atomicity, persisted-batch-id re-derive from remaining membership) | DRAFT |
+| AC-06 | O1 / REQ-002 | NI-1, NI-4 | Late ACK marks recalled record `acked` or returns generic error; `reclaimExpiredLease` maps recalled-annotated to received; GC drops early | `inbound-inbox.test.mjs`, `inbound-recall.test.mjs` (`recalled` bucket terminal, status/GC, reclaim) | DRAFT |
+| AC-07 | O1 / REQ-002 | NI-1, NI-4 | CAS conflict corrupts/overwrites; legacy v1.0.0 record unreadable by v1.1; v1.0 reader given v1.1 recalled record is claimed compatible | `inbound-recall.test.mjs` (conflict/legacy), `05-evidence.md`/docs downgrade procedure check | DRAFT |
 | AC-08 | O1 / REQ-004 | NI-1, NI-5 | Calls `im.message.update`, retries ambiguous failure, or leaks raw SDK error | `recall-cli.test.mjs` | DRAFT |
 | AC-09 | O1 / REQ-004 | NI-4, NI-5 | `recall` mutates pending decision store or echoes credential; wrong exit codes | `recall-cli.test.mjs`, `cli-unified.test.mjs` | DRAFT |
 | AC-10 | O2 / REQ-005 | NI-3, NI-4 | Follow-up changes existing pending order/batch id/idempotency key | existing `inbound-inbox`/`inbound-topic-batch` tests | DRAFT |
-| AC-11 | O2 / REQ-005 | NI-3 | `append_of` computed across roots, from recalled batch, or targets a different/multiple prior batch | `inbound-append.test.mjs` | DRAFT |
+| AC-11 | O2 / REQ-005 | NI-3, NI-4 | `append_of` computed across roots, from recalled batch, or targets a different/multiple prior batch; adapter drops `append_of`/`context_hint` when present or changes output when absent | `inbound-append.test.mjs`, `orca-inbound.test.mjs` | DRAFT |
 | AC-12 | O2 / REQ-005 | NI-3, NI-4 | Requeue drops or fabricates append relation; disabled flag still emits `append_of` | `inbound-append.test.mjs` | DRAFT |
 | AC-13 | O2 / REQ-005 | NI-5 | Code subscribes to undocumented `im.message.updated_v1` or claims edit support | static search + bridge registration test | DRAFT |
 | AC-14 | O3 / REQ-006 | NI-4 | Missing `delivery_intent` means steer; `normalizeContextHint` returns 3 or 5 keys changing legacy shapes | `context-hint.test.mjs` | DRAFT |
 | AC-15 | O3 / REQ-006 | NI-4 | `/steering` or uppercase `/STOP` classified steer; control chars throw; explicit mention classified queue | `context-hint.test.mjs` classification matrix | DRAFT |
 | AC-16 | O3 / REQ-003/007 | NI-4 | Steer still waits coalesce; queue flushes immediately; env false ignored; status leaks config | `bridge-inbox.test.mjs`, `config.test.mjs` | DRAFT |
-| AC-17 | O3 / REQ-007 | NI-3, NI-4 | Early Flush starts concurrent dispatch, cancels open queue window, skips enrichment, or aborts in-flight webhook | `bridge-inbox.test.mjs`, `bridge-reliability.test.mjs` | DRAFT |
-| AC-18 | O3 / REQ-008 | NI-3 | Fresh queue claimed before steer; ties nondeterministic; partial lease claim; preview/claim disagree; batch split/re-keyed | `inbound-priority.test.mjs`, `inbox-consumer.test.mjs` | DRAFT |
+| AC-17 | O3 / REQ-007 | NI-3, NI-4 | Early Flush starts concurrent dispatch, cancels open queue window, drains fresh queue groups whose window is still open (enrichment-done plain text under `batchByRoot=true`), skips enrichment, or aborts in-flight webhook | `bridge-inbox.test.mjs`, `bridge-reliability.test.mjs` (`steerOnly:true` drain leaves queue ranks 2/3 `received`) | DRAFT |
+| AC-18 | O3 / REQ-008 | NI-3 | Fresh queue claimed before steer; ties nondeterministic; partial lease claim; preview/claim disagree; `steerOnly` leaks queue ranks into Early Flush; batch split/re-keyed (except pre-delivery recall re-derive) | `inbound-priority.test.mjs`, `inbox-consumer.test.mjs` | DRAFT |
 | AC-19 | O3 / REQ-008 | NI-3, NI-4 | Payload top-level hint changes from first-record semantics or `messages[]`/Idempotency-Key order changes | `bridge-inbox.test.mjs` | DRAFT |
 | AC-20 | O4 / REQ-009 | NI-2, NI-4 | `--ack-message-id --dry-run` or lifecycle mode silently ACKs/sends; lease flag alone accepted | `send-ack.test.mjs`, `decision-send.test.mjs` | DRAFT |
-| AC-21 | O4 / REQ-009 | NI-1, NI-2 | Preflight failure still sends card or ACKs unknown/recalled/received/in_flight without valid lease | `send-ack.test.mjs` | DRAFT |
-| AC-22 | O4 / REQ-009 | NI-2 | ACK happens before card persist/readback; reaction runs on failure; in_flight ignores lease | `send-ack.test.mjs` order assertions | DRAFT |
+| AC-21 | O4 / REQ-009/011 | NI-1, NI-2 | Preflight failure still sends card or ACKs unknown/recalled/received/in_flight without valid lease/dead_letter; preflight creates inbox dir (`ensure:true`) or evaluates lease expiry with ISO clock; `in_flight` unleased send does not bounded-wait or wait exceeds bound | `send-ack.test.mjs`, `inbound-ack.test.mjs` | DRAFT |
+| AC-22 | O4 / REQ-009 | NI-2, NI-5 | ACK happens before card persist/readback; reaction runs on failure; in_flight ignores lease; retry on `acked` sends a duplicate card instead of idempotent no-op | `send-ack.test.mjs` order assertions, `decision-send.test.mjs` (acknowledged retry) | DRAFT |
 | AC-23 | O4 / REQ-009 | NI-2 | Send/persist/orphan failure ACKs or adds DONE reaction | `send-ack.test.mjs`, `decision-send.test.mjs` | DRAFT |
 | AC-24 | O4 / REQ-009 | NI-2, NI-4 | Feed-suppressed send ACKs; flag-absent invocation output changes | `send-ack.test.mjs`, `feed-dedup.test.mjs` | DRAFT |
-| AC-25 | O4 / REQ-009 | NI-2 | Post-send ACK failure swallowed or triggers duplicate card retry/recall | `send-ack.test.mjs` | DRAFT |
-| AC-26 | O4 / REQ-010 | NI-2, NI-4 | MCP accepts extra/unknown keys, sends before preflight, leaks secret, or adds 15th tool | `mcp-server.test.mjs`, `send-ack.test.mjs` | DRAFT |
+| AC-25 | O4 / REQ-009 | NI-2 | Post-send ACK failure swallowed or triggers duplicate card retry/recall; terminal race remap wrong | `send-ack.test.mjs` | DRAFT |
+| AC-26 | O4 / REQ-010 | NI-2, NI-4 | MCP accepts extra/unknown keys or lease id >128, sends before preflight, does not short-circuit idempotent `acked`, does not fail `dead_letter`, leaks secret, or adds 15th tool | `mcp-server.test.mjs`, `send-ack.test.mjs` | DRAFT |
 | AC-27 | O4 / REQ-012 | NI-2, NI-4 | `--lease-id` accepted without ack target or breaks existing dispatched auto-ack | `reply-ack.test.mjs` | DRAFT |
-| AC-28 | O4 / REQ-011/012 | NI-2 | Reply replies then silently logs in_flight ACK failure; bounded wait hangs/unbounded or exits nonzero after delivery | `reply-ack.test.mjs` (fake timing), `inbound-ack.test.mjs` | DRAFT |
+| AC-28 | O4 / REQ-011/012 | NI-2 | Reply replies then silently logs in_flight ACK failure; bounded wait hangs/unbounded or exits nonzero after delivery; recall annotation during wait keeps polling/times out instead of terminal recalled | `reply-ack.test.mjs` (fake timing), `inbound-ack.test.mjs` | DRAFT |
 | AC-29 | O5 / REQ-013 | NI-5 | Capsule claims one QR configures sensitive/publish settings or cites an unverified event | research matrix review + static diff check | DRAFT |
-| AC-30 | O5 / REQ-013 | NI-5 | `onboard --dry-run` opens network/reads credentials/writes env or prints secret | `onboard.test.mjs` | DRAFT |
-| AC-31 | O5 / REQ-013 | NI-4, NI-5 | Addons omit recall event/full scopes; overwrite env without `--force` after QR; QR rendered into `--json`; wrong permissions | `onboard.test.mjs`, `qr.test.mjs` | DRAFT |
-| AC-32 | O5 / REQ-013 | NI-5 | `client_secret` appears in stdout/stderr/JSON/log; residual checklist missing; SDK error raw | `onboard.test.mjs` | DRAFT |
-| AC-34 | O6 / REQ-014 | NI-4, NI-5 | Removed flag/bin/tool, new runtime dep, S1/S3/`reply_to` field shipped, existing tests weakened | full suite + guard tests + `package.json`/MCP tool count checks | DRAFT |
-| AC-33 | O6 / REQ-004/013/014 | NI-4, NI-5 | docs omit recall event/onboard limits or weaken onboarding guard | docs guard tests, link guard, dual-TZ suite | DRAFT |
+| AC-30 (conditional D2) | O5 / REQ-013 | NI-5 | If D2 opts in: `onboard --dry-run` opens network/reads credentials/writes env or prints secret; if D2 research-only, onboarding modules/tests/docs must be absent | `onboard.test.mjs` (only if D2 opts in), scope diff check | DRAFT |
+| AC-31 (conditional D2) | O5 / REQ-013 | NI-4, NI-5 | If D2 opts in: addons omit recall event/full scopes; overwrite env without `--force` after QR; QR rendered into `--json`; wrong permissions | `onboard.test.mjs`, `qr.test.mjs` | DRAFT |
+| AC-32 (conditional D2) | O5 / REQ-013 | NI-5 | If D2 opts in: `client_secret` appears in stdout/stderr/JSON/log; residual checklist missing; SDK error raw | `onboard.test.mjs` | DRAFT |
+| AC-33 | O6 / REQ-004/013/014 | NI-4, NI-5 | docs omit recall event, envs, flags, one-way downgrade note or onboarding research boundary, advertise `onboard` under research-only D2, or weaken onboarding guard | docs guard tests, link guard, dual-TZ suite | DRAFT |
+| AC-34 | O6 / REQ-014 | NI-4, NI-5 | Removed flag/bin/tool/new runtime dep, S1/S3/`reply_to` field shipped, v1.1 cannot read v1.0 record, legacy error reporting changed, existing behavior test removed/weakened, or planned additive shape updates exceed additive field expectations | full suite + guard tests + `package.json`/MCP tool count checks + diff review | DRAFT |
 | AC-35 | O6 / REQ-014 | C-SCOPE, C-EVIDENCE | version bumped without docs/tarball exclusion; evidence lacks actual output/hash | release-prep diff + `05-evidence.md` | DRAFT |
 
 ## 3. Negative-invariant counterexample ledger (Gate 1 quick view)
@@ -88,7 +88,7 @@ Each leaf lists: id, requirement, constraint(s), counterexample that must fail i
 | NI-1 | Recall arrives after claim before forward; assert zero webhook calls, recalled member `recalled`, peers released `received`; then recall during `dispatched` and run tick/requeue/ACK assertions | Blocks Phase 1 merge; contract/design defect review required |
 | NI-2 | Order spy: `sendDecisionRequest` → persist/readback → `commitInboundAck` → `completeMessageReaction`; plus failure/suppression/preflight cases assert zero ACK and zero reaction | Blocks Phase 1 merge |
 | NI-3 | Capture `batch_id` + captured webhook body + `Idempotency-Key` of an in-flight batch while steer arrives and follow-up arrives; assert bytes unchanged and no process signal/abort | Blocks Phase 1 merge |
-| NI-4 | Run full v1.0.0 tests unmodified where behavior is supposed to stay identical; assert 7 bins, 14 MCP tools, no new runtime dep, legacy record readability, and no write when new env unset | Blocks Phase 1 merge |
+| NI-4 | Run full v1.0.0 behavior tests (only planned additive exact-shape updates allowed); assert 7 bins, 14 MCP tools, no new runtime dep, v1.1 reads v1.0 records, no write when new env unset; one-way downgrade procedure documented (quiesce → drain/archive/delete → v1.0 clean inbox) | Blocks Phase 1 merge |
 | NI-5 | Tenant-secret redaction sweep across `onboard` stdout/stderr/JSON/logs/env error text; static assertion no `im.message.updated_v1` subscription and no `im.message.update` usage; single-card recipe test | Blocks Phase 1 merge |
 
 ## 4. Phase 0 evidence mapping

@@ -19,7 +19,7 @@
 3. Add failing tests for `preflightInboundAck`, `commitInboundAck`, `waitForAckablePreflight`, `waitForDispatchedAck`:
    - target missing → `INBOX_ACK_TARGET_UNKNOWN`; recalled/`recalled_at != null` → `INBOX_RECALLED`; received → `INBOX_INVALID_TRANSITION`; `acked` → `{ok:true, action:'none', status:'already_acked'}`; `dead_letter` → `INBOX_TARGET_DEAD_LETTER`; dispatched → action `ack`; in_flight missing lease/mismatch/expired → precise codes without write (lease shape 1–128); in_flight valid unexpired lease → `ackClaimed`; `commitInboundAck` uses `inbox.ack([messageId], {at})` and maps CAS races to fresh terminal state; sanitized errors; validates `ensureDir:false` inbox construction (baseline option name; `createConfiguredInbox` maps `ensure:false`), no mkdir/chmod, and epoch-ms `now`.
    - `waitForAckablePreflight` (read-only): in_flight → dispatched within wait returns refreshed preflight; never transitions → `INBOX_LEASE_REQUIRED` after injected sleep/now timeout; `recalled_at` during wait → `INBOX_RECALLED` immediately; no writes/mkdir in any case.
-   - `waitForDispatchedAck`: in_flight → dispatched within wait → acked; never transitions → `INBOX_LEASE_REQUIRED`; `recalled_at`/recalled during wait → immediate terminal `{ok:true, status:'recalled'}`; explicit lease does not wait; received invalid; constants `DEFAULT_ACK_DISPATCH_WAIT_MS=2000`, `ACK_DISPATCH_POLL_MS=50` injectable (no wall-clock sleep in unit tests).
+   - D3-conditional (omit if Gate 1 D3 defers reply auto-ack integration; excluded with REQ-V11-012/AC-27 and reply-auto-ack portion of AC-28): `waitForDispatchedAck`: in_flight → dispatched within wait → acked; never transitions → `INBOX_LEASE_REQUIRED`; `recalled_at`/recalled during wait → immediate terminal `{ok:true, status:'recalled'}`; explicit lease does not wait; received invalid; constants `DEFAULT_ACK_DISPATCH_WAIT_MS=2000`, `ACK_DISPATCH_POLL_MS=50` injectable (no wall-clock sleep in unit tests).
 4. Implement `src/inbound-ack.mjs` using inbox methods (`recordFor`, `ack`, `ackClaimed`) with injected `now`, `sleep`, `pollMs`, `timeoutMs`; scrub error messages; export additively from `src/index.mjs`.
 
 **DoD:** unit tests green; no wall-clock or IO in helpers; existing context-hint tests updated only for the additive field; no existing export removed.
@@ -55,8 +55,8 @@
 
 ### V11-T4 — Layer ②: send CLI/MCP one-step ACK + reply race fix
 
-**Requirements:** `REQ-V11-009`, `REQ-V11-010`, `REQ-V11-011`, `REQ-V11-012`.
-**Files (implementation):** `src/decision-send.mjs`, `src/mcp-server.mjs`, `src/reply.mjs`, `src/channels/feishu.mjs` (only if strictly needed for result pass-through; no schema change otherwise), `src/inbound-ack.mjs` (from T1), `src/reactions.mjs` (reuse only; `completeMessageReaction(client, options)`).
+**Requirements:** `REQ-V11-009`, `REQ-V11-010`, `REQ-V11-011` (send/MCP preflight parts unconditional; `waitForDispatchedAck` D3-conditional), `REQ-V11-012` (D3-conditional; excluded with AC-27 and reply-auto-ack portion of AC-28 if D3 defers).
+**Files (implementation):** `src/decision-send.mjs`, `src/mcp-server.mjs`, `src/reply.mjs`, `src/channels/feishu.mjs` (only if strictly needed for result pass-through; no schema change otherwise), `src/inbound-ack.mjs` (from T1). **Read-only reuse (not edited; outside write scope):** `src/reactions.mjs` (`completeMessageReaction(client, options)` unchanged).
 **Files (tests):** `test/decision-send.test.mjs`, `test/mcp-server.test.mjs`, `test/mcp-inbound-inbox.test.mjs`, `test/reply-ack.test.mjs`, `test/send-ack.test.mjs` (new).
 **Steps (TDD):**
 1. CLI flag/parse tests: `--ack-message-id`, `--ack-lease-id`, `--no-reaction` recognized; conflicts (`--dry-run`, lifecycle/no-send modes, lease/no-reaction without ack id, invalid message/lease shape: message ≤256/no-control, lease ≤128/no-control) exit 2 before any Feishu call/inbox writes/mkdir; absent flags produce byte-identical existing results (existing tests unchanged).
@@ -70,8 +70,8 @@
    - feed suppressed/coalesced → no ACK/reaction; result ok true + warning + `ack:{ok:false,skipped:true,reason:'feed_suppressed'}`.
    - post-send ACK race/failure → card still ok/exit 0; `ack.ok=false` + `INBOUND_ACK_FAILED` warning; no card recall/rollback or duplicate send; race to terminal `acked`/`dead_letter`/`recalled` maps to terminal status.
 3. MCP tests: schema accepts `ack_message_id`/`ack_lease_id` only as new optional keys (lease maxLength 128), rejects extra/unknown keys, rejects dry_run+ack, rejects lease without ack; preflight failures return structured tool error with no `channel.sendDecisionCard` call; already-acked short-circuit returns idempotent result no channel call; in_flight bounded preflight wait; live success returns existing fields + `ack`/`reaction`; tool count remains 14; tool list schema snapshot updates.
-4. Reply tests: add `--lease-id` parsing/usage/conflicts; standalone `--ack-message-id --lease-id` acks in_flight; auto-ack on dispatched still works with additive `ack`; in_flight auto-ack waits for simulated `markDispatched` then acks; in_flight timeout returns warning/`ack.ok=false` and exit 0; recall during auto-ack wait returns terminal recalled immediately; explicit lease in_flight acks immediately; existing reply-ack tests green (updated only for additive result fields if exact).
-5. Implement: decision-send orchestration using T1 helpers; MCP schema/handler; reply helper/flag; keep `MCP_SERVER_VERSION`/tool count unchanged; update docs/protocol tool docs in T5/T6/phase release-prep per allowed scope.
+4. D3-conditional (omit if D3 defers reply auto-ack integration; then AC-27 and reply-auto-ack portion of AC-28 are excluded and the v1.0.0 reply auto-ack race is documented as a known limitation): reply tests: add `--lease-id` parsing/usage/conflicts; standalone `--ack-message-id --lease-id` acks in_flight; auto-ack on dispatched still works with additive `ack`; in_flight auto-ack waits for simulated `markDispatched` then acks; in_flight timeout returns warning/`ack.ok=false` and exit 0; recall during auto-ack wait returns terminal recalled immediately; explicit lease in_flight acks immediately; existing reply-ack tests green (updated only for additive result fields if exact).
+5. Implement: decision-send orchestration using T1 helpers; MCP schema/handler; reply helper/flag (only when D3 included); keep `MCP_SERVER_VERSION`/tool count unchanged; update docs/protocol tool docs in T5/T6/phase release-prep per allowed scope.
 
 **DoD:** send-ack, MCP, reply tests green; no duplicate sends on post-send ACK failure or already-acked retry; dry-run/feed-suppression/preflight failure zero inbox mutation/mkdir; no new MCP tool.
 
@@ -113,13 +113,13 @@ Outcome O1: Recalled messages never dispatched/retried; outbound recall works an
 
 Outcome O2: Follow-ups append/merge deterministically without editing history
 ├─ C2.1 pending merge baseline preserved + deterministic order + one-way compat (REQ-V11-005, AC-10)
-├─ C2.2 append_of relation computed/persisted/emitted + adapter forward, null boundaries (AC-11/12/19)
+├─ C2.2 append_of relation computed/persisted/emitted + adapter forward, null boundaries (AC-11/12)
 ├─ C2.3 no undocumented edit event/subscription (AC-13)
 └─ Counterexample: follow-up after dispatched creates new batch + append_of; delivered batch bytes unchanged (NI-3)
 
 Outcome O3: Priority interrupt accelerates steer without breaking queue/lease invariants
 ├─ C3.1 delivery_intent deterministic 4-field contract (REQ-V11-006, AC-14/15)
-├─ C3.2 Early Flush schedule + steerOnly drain + single-flight/no preemption + queue window protected (REQ-V11-007, AC-16/17)
+├─ C3.2 Early Flush schedule + steerOnly drain + single-flight/no preemption + queue window protected (REQ-V11-003/007, AC-16/17)
 ├─ C3.3 priority claim/preview ordering + all-or-nothing lease (REQ-V11-008, AC-18/19)
 └─ Counterexample: steer arrives mid-flight -> current batch completes unchanged; next claim steer first; open queue window not drained (NI-3)
 
@@ -127,7 +127,7 @@ Outcome O4: One card send decision closes reaction + inbox atomically with fail-
 ├─ C4.1 CLI flags/validation/conflicts + preflight no-send (REQ-V11-009, AC-20/21)
 ├─ C4.2 send → persist → ACK last → reaction; idempotent acked short-circuit; dead_letter fail; feed/dry-run/failure no ACK (AC-22/23/24/25)
 ├─ C4.3 MCP additive closed schema/handler + 14 tools + idempotent/preflight parity (REQ-V11-010, AC-26)
-├─ C4.4 in_flight race unified: read-only bounded wait in send/MCP preflight + lease/retry/structured results in reply/inbox (REQ-V11-011/012, AC-27/28)
+├─ C4.4 in_flight race unified: read-only bounded wait in send/MCP preflight (unconditional, AC-21) + D3-conditional reply/inbox lease/retry/structured results (REQ-V11-011/012, AC-27 and reply-auto-ack portion of AC-28)
 └─ Counterexample: Feishu failure after ack-first / duplicate card on acked retry / suppressed feed closed silently / in_flight swallowed or misreported -> impossible (NI-2/NI-5)
 
 Outcome O5: Onboarding QR research is honest, secure, bounded; implementation conditional

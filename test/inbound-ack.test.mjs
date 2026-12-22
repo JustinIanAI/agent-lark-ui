@@ -199,6 +199,7 @@ test('inbound-ack: preflight and commit validate message/lease shapes before tou
     'om\u0000_1',
     `om_${'x'.repeat(254)}`,
     'om_1\n',
+    ` ${'x'.repeat(256)}`,
   ]) {
     const result = preflightInboundAck({ inbox, messageId, now: 1000 });
     assert.equal(result.ok, false);
@@ -208,7 +209,17 @@ test('inbound-ack: preflight and commit validate message/lease shapes before tou
   }
   assert.equal(inbox.calls.recordFor.length, 0);
 
-  for (const leaseId of ['', '   ', 42, true, {}, [], 'lease\u0007', `l${'x'.repeat(128)}`]) {
+  for (const leaseId of [
+    '',
+    '   ',
+    42,
+    true,
+    {},
+    [],
+    'lease\u0007',
+    `l${'x'.repeat(128)}`,
+    ` ${'l'.repeat(128)}`,
+  ]) {
     const result = preflightInboundAck({ inbox, messageId: 'om_1', leaseId, now: 1000 });
     assert.equal(result.ok, false);
     assert.equal(result.code, 'INBOX_INVALID_LEASE_ID');
@@ -246,9 +257,43 @@ test('inbound-ack: preflight and commit validate message/lease shapes before tou
     om_1: makeRecord({ state: 'in_flight', lease_id: longLease, lease_expires_at: 2000 }),
   });
   assert.deepEqual(
-    preflightInboundAck({ inbox: packedInbox, messageId: ' om_1 ', leaseId: longLease, now: 1000 }),
+    preflightInboundAck({ inbox: packedInbox, messageId: 'om_1', leaseId: longLease, now: 1000 }),
     { ok: true, action: 'ackClaimed' },
   );
+
+  // Padded identifiers are validated raw and preserved exactly, never trimmed
+  // into a different inbox target or lease.
+  const paddedInbox = makeStub({
+    om_1: makeRecord({ state: 'received' }),
+    ' om_1 ': makeRecord({ message_id: ' om_1 ', state: 'dispatched' }),
+  });
+  assert.deepEqual(
+    preflightInboundAck({ inbox: paddedInbox, messageId: ' om_1 ', now: 1000 }),
+    { ok: true, action: 'ack' },
+  );
+  assert.deepEqual(paddedInbox.calls.recordFor, [' om_1 ']);
+
+  const paddedCommitInbox = makeStub({
+    ' om_1 ': makeRecord({ message_id: ' om_1 ', state: 'dispatched' }),
+  });
+  assert.deepEqual(
+    commitInboundAck({ inbox: paddedCommitInbox, messageId: ' om_1 ', now: 2000 }),
+    { ok: true, status: 'acked', message_id: ' om_1 ' },
+  );
+  assert.deepEqual(paddedCommitInbox.calls.ack[0].messageIds, [' om_1 ']);
+
+  const paddedLeaseInbox = makeStub({
+    om_1: makeRecord({ state: 'in_flight', lease_id: 'lease_a', lease_expires_at: 5000 }),
+  });
+  const paddedLease = preflightInboundAck({
+    inbox: paddedLeaseInbox,
+    messageId: 'om_1',
+    leaseId: ' lease_a ',
+    now: 1000,
+  });
+  assert.equal(paddedLease.ok, false);
+  assert.equal(paddedLease.code, 'INBOX_LEASE_MISMATCH');
+  assert.deepEqual(paddedLeaseInbox.calls.recordFor, ['om_1']);
 });
 
 test('inbound-ack: preflight fails closed for missing inbox, unknown target, and read errors', () => {

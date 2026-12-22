@@ -65,17 +65,29 @@ function messageFor(code) {
 }
 
 function normalizeMessageId(value) {
-  if (typeof value !== 'string' || CONTROL_CHAR_RE.test(value)) return null;
-  const trimmed = value.trim();
-  if (trimmed === '' || trimmed.length > MAX_MESSAGE_ID_LENGTH) return null;
-  return trimmed;
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > MAX_MESSAGE_ID_LENGTH ||
+    CONTROL_CHAR_RE.test(value) ||
+    value.trim() === ''
+  ) {
+    return null;
+  }
+  return value;
 }
 
 function normalizeLeaseId(value) {
-  if (typeof value !== 'string' || CONTROL_CHAR_RE.test(value)) return null;
-  const trimmed = value.trim();
-  if (trimmed === '' || trimmed.length > MAX_LEASE_ID_LENGTH) return null;
-  return trimmed;
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > MAX_LEASE_ID_LENGTH ||
+    CONTROL_CHAR_RE.test(value) ||
+    value.trim() === ''
+  ) {
+    return null;
+  }
+  return value;
 }
 
 function isPresentLease(leaseId) {

@@ -76,6 +76,13 @@ export {
 } from './outbox-worker.mjs';
 
 export {
+  createOutboxDeliverer,
+  createOutboxScheduler,
+  DEFAULT_OUTBOX_DRAIN_MS,
+  DEFAULT_OUTBOX_COMPACT_MS,
+} from './outbox-runtime.mjs';
+
+export {
   createFeedDedup,
   FeedDedupError,
   FEED_DEDUP_VERSION,

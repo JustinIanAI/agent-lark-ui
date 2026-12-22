@@ -1123,7 +1123,7 @@ closed-schema (`additionalProperties: false`) tools: the original six tools
 (`list_decision_templates`, `get_decision_template_schema`,
 `get_ui_blocks_schema`, `send_decision_card`, `invalidate_decision_card`,
 `cancel_decision_card`) plus `mark_decision_applied`,
-`mark_decision_failed`, and `get_decision_status` (the 8 pre-existing tools
+`mark_decision_failed`, and `get_decision_status` (the 9 pre-existing tools
 unchanged), the 10th read-only tool `get_decision_metrics` (`since` ISO bound,
 `reconcile` backfill, `store_path`; reads real outbox counts via a read-only
 store when configured), the 11th tool `wait_for_decision` (§3.1), and the

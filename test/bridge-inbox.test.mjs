@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import {
   createIncomingHandler,
+  createSweepScheduler,
   normalizeSweepListItem,
   runInboundSweep,
   startBridge,
@@ -702,4 +703,161 @@ test('P1: shared inbound gate treats unknown chat_type like group and only p2p b
   const dm = await handler(event('om_dm', 'p2p'));
   assert.equal(dm.status, 'persisted');
   await handler.flush();
+});
+
+test('createSweepScheduler ignores overlapping ticks and runs at most one queued follow-up after settlement', async () => {
+  const deferreds = [];
+  let active = 0;
+  let maxConcurrent = 0;
+  const errors = [];
+
+  const schedule = createSweepScheduler(
+    () => {
+      active += 1;
+      maxConcurrent = Math.max(maxConcurrent, active);
+      return new Promise((resolve, reject) => {
+        deferreds.push({
+          resolve: () => {
+            active -= 1;
+            resolve();
+          },
+          reject: (err) => {
+            active -= 1;
+            reject(err);
+          },
+        });
+      });
+    },
+    { onError: (err) => errors.push(err) },
+  );
+
+  // Start sweep 1.
+  assert.equal(schedule(), true);
+  assert.equal(deferreds.length, 1);
+  assert.equal(schedule.isInFlight(), true);
+
+  // Overlapping timer ticks are ignored without queueing a follow-up.
+  assert.equal(schedule(), false);
+  assert.equal(schedule(), false);
+  assert.equal(schedule.hasPending(), false);
+  assert.equal(deferreds.length, 1);
+
+  // Multiple reconnect triggers during sweep 1 coalesce into one pending follow-up.
+  assert.equal(schedule({ queueIfBusy: true }), false);
+  assert.equal(schedule({ queueIfBusy: true }), false);
+  assert.equal(schedule.hasPending(), true);
+  assert.equal(deferreds.length, 1);
+
+  // Rejecting sweep 1 still invokes onError and runs the single queued follow-up.
+  deferreds[0].reject(new Error('transient sweep timeout'));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(errors.length, 1);
+  assert.equal(deferreds.length, 2, 'exactly one queued follow-up sweep should start');
+  assert.equal(schedule.hasPending(), false);
+  assert.equal(maxConcurrent, 1);
+
+  // Settling sweep 2 leaves no further sweeps queued.
+  deferreds[1].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(deferreds.length, 2);
+  assert.equal(schedule.isInFlight(), false);
+  assert.equal(maxConcurrent, 1);
+});
+
+test('startBridge runSweep serializes interval ticks and coalesces reconnect sweeps', { timeout: 5000 }, async (t) => {
+  const inboxDir = tempDir(t);
+  const { logger } = captureLogger();
+  let active = 0;
+  let maxConcurrent = 0;
+  const pendingLists = [];
+  let wsOptions = null;
+
+  const sdk = {
+    Domain: { Feishu: 0, Lark: 1 },
+    LoggerLevel: { fatal: 0, error: 1, warn: 2, info: 3, debug: 4 },
+    Client: class {
+      constructor() {
+        this.im = {
+          message: {
+            list: () => {
+              active += 1;
+              maxConcurrent = Math.max(maxConcurrent, active);
+              return new Promise((resolve) => {
+                pendingLists.push(() => {
+                  active -= 1;
+                  resolve({ data: { has_more: false, items: [] } });
+                });
+              });
+            },
+          },
+        };
+      }
+    },
+    EventDispatcher: class {
+      register() {
+        return this;
+      }
+    },
+    WSClient: class {
+      constructor(options) {
+        wsOptions = options;
+      }
+      async start() {}
+    },
+  };
+
+  const bridge = await startBridge({
+    config: {
+      appId: 'cli_sweep',
+      appSecret: 'sec_sweep',
+      feishuDomain: 'feishu',
+      webhookUrl: 'https://agent.example.com/hook',
+      webhookDisplay: 'https://agent.example.com/...',
+      webhookFormat: 'generic',
+      webhookTimeoutMs: 15_000,
+      allowedOpenIds: ['ou_user'],
+      allowedSenderOpenIds: ['ou_user'],
+      allowedChatIds: ['oc_sweep_guard'],
+      groupRequireMention: true,
+      ackEmoji: '',
+      doneEmoji: '',
+      logLevel: 'silent',
+      hitlStorePath: null,
+      mediaEnabled: false,
+      inboundInboxDir: inboxDir,
+      inboundSweepMs: 25,
+      inboundSweepBootstrapMs: 60_000,
+      inboundSweepMaxPages: 1,
+      inboundAckTimeoutMs: 60_000,
+    },
+    logger,
+    sdk,
+    fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+  });
+  t.after(() => bridge.stopBackgroundTimers());
+
+  // Wait longer than 2 interval ticks while the initial sweep is still in flight.
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(pendingLists.length, 1, 'overlapping interval ticks must not start concurrent sweeps');
+  assert.equal(maxConcurrent, 1);
+
+  // Fire multiple reconnects while sweep 1 is in flight.
+  wsOptions.onReconnected();
+  wsOptions.onReconnected();
+  assert.equal(pendingLists.length, 1);
+
+  // Resolve sweep 1 and stop interval ticks so only the queued reconnect follow-up runs.
+  pendingLists[0]();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(pendingLists.length, 2, 'exactly one follow-up sweep should run after reconnect');
+  assert.equal(maxConcurrent, 1);
+
+  bridge.stopBackgroundTimers();
+  pendingLists[1]();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pendingLists.length, 2);
 });

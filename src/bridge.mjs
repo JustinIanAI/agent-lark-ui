@@ -34,7 +34,7 @@ import {
   buildIncomingMessagePayload,
   forwardWebhook,
 } from './adapters/webhook.mjs';
-import { resolveSdkDomain, toSdkLoggerLevel } from './sdk.mjs';
+import { createFeishuClient, resolveSdkDomain, toSdkLoggerLevel } from './sdk.mjs';
 import {
   createInboundInbox,
   DEFAULT_MAX_REVISIONS_PER_RECORD,
@@ -286,6 +286,7 @@ export function createIncomingHandler({
               maxBytes: config.mediaMaxBytes,
               ttlMs: config.mediaTtlMs,
               maxFiles: config.mediaMaxFiles,
+              streamTimeoutMs: config.mediaStreamTimeoutMs,
               logger,
             });
           } else {
@@ -778,6 +779,7 @@ export function createIncomingHandler({
               maxBytes: config.mediaMaxBytes,
               ttlMs: config.mediaTtlMs,
               maxFiles: config.mediaMaxFiles,
+              streamTimeoutMs: config.mediaStreamTimeoutMs,
               logger,
             });
           } else {
@@ -991,6 +993,55 @@ export async function runInboundSweep({
 }
 
 /**
+ * Serialize inbound sweeps so interval ticks and WebSocket reconnects never
+ * overlap. Interval ticks while a sweep is in flight are ignored; reconnects
+ * coalesce into at most one queued follow-up sweep after settlement.
+ *
+ * @param {() => Promise<unknown>} run
+ * @param {{ onError?: (error: unknown) => void }} [options]
+ */
+export function createSweepScheduler(run, { onError } = {}) {
+  let inFlight = false;
+  let pendingFollowUp = false;
+  let stopped = false;
+
+  const trigger = ({ queueIfBusy = false } = {}) => {
+    if (stopped) return false;
+    if (inFlight) {
+      if (queueIfBusy) pendingFollowUp = true;
+      return false;
+    }
+    inFlight = true;
+    let promise;
+    try {
+      promise = Promise.resolve(run());
+    } catch (error) {
+      promise = Promise.reject(error);
+    }
+    promise
+      .catch((error) => {
+        onError?.(error);
+      })
+      .finally(() => {
+        inFlight = false;
+        if (pendingFollowUp && !stopped) {
+          pendingFollowUp = false;
+          trigger({ queueIfBusy: false });
+        }
+      });
+    return true;
+  };
+
+  trigger.stop = () => {
+    stopped = true;
+    pendingFollowUp = false;
+  };
+  trigger.isInFlight = () => inFlight;
+  trigger.hasPending = () => pendingFollowUp;
+  return trigger;
+}
+
+/**
  * Create and start the Feishu/Lark WebSocket long connection.
  *
  * @param {object} params
@@ -1014,12 +1065,7 @@ export async function startBridge({
   const domain = resolveSdkDomain(sdk, config);
   const localHitl = config.localHitl === true;
   const inboundDisabled = localHitl && !config.webhookUrl;
-  const client = new sdk.Client({
-    appId: config.appId,
-    appSecret: config.appSecret,
-    domain,
-    loggerLevel: toSdkLoggerLevel(sdk, config.logLevel),
-  });
+  const client = createFeishuClient(sdk, config);
 
   const ackReaction = async ({ messageId, emoji }) => {
     await addMessageReaction(client, messageId, emoji);
@@ -1149,7 +1195,32 @@ export async function startBridge({
 
   let tickTimer = null;
   let sweepTimer = null;
+  const scheduleSweep = createSweepScheduler(
+    () =>
+      runInboundSweep({
+        inbox,
+        config,
+        client,
+        logger,
+        handler,
+        nowMs: () => Date.now(),
+        localHitl,
+      }),
+    {
+      onError: (error) => {
+        logger.warn('inbound sweep failed', {
+          error: sanitizeError(error, { secrets: mergeForwardSecrets(config) }),
+        });
+      },
+    },
+  );
+  const runSweep = (options) => {
+    if (inboundDisabled) return;
+    if (!inbox || !(Number(config.inboundSweepMs) > 0)) return;
+    scheduleSweep(options);
+  };
   const stopBackgroundTimers = () => {
+    scheduleSweep.stop();
     if (tickTimer) {
       clearInterval(tickTimer);
       tickTimer = null;
@@ -1158,23 +1229,6 @@ export async function startBridge({
       clearInterval(sweepTimer);
       sweepTimer = null;
     }
-  };
-  const runSweep = () => {
-    if (inboundDisabled) return;
-    if (!inbox || !(Number(config.inboundSweepMs) > 0)) return;
-    runInboundSweep({
-      inbox,
-      config,
-      client,
-      logger,
-      handler,
-      nowMs: () => Date.now(),
-      localHitl,
-    }).catch((error) => {
-      logger.warn('inbound sweep failed', {
-        error: sanitizeError(error, { secrets: mergeForwardSecrets(config) }),
-      });
-    });
   };
 
   const eventDispatcher = new sdk.EventDispatcher({
@@ -1201,7 +1255,7 @@ export async function startBridge({
     },
     onReconnected: () => {
       logger.info('Feishu/Lark WebSocket reconnected');
-      runSweep();
+      runSweep({ queueIfBusy: true });
     },
     onError: (error) => {
       logger.error('Feishu/Lark WebSocket error', {
@@ -1251,7 +1305,7 @@ export async function startBridge({
   }
   if (inbox && !inboundDisabled && Number(config.inboundSweepMs) > 0) {
     runSweep();
-    sweepTimer = setInterval(runSweep, Number(config.inboundSweepMs));
+    sweepTimer = setInterval(() => runSweep(), Number(config.inboundSweepMs));
     if (typeof sweepTimer.unref === 'function') sweepTimer.unref();
   }
 

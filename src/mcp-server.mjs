@@ -21,8 +21,10 @@ import { getRegisteredComposerAdapter } from './ui-composer.mjs';
 import {
   isValidChatId,
   loadConfig,
+  resolveAuditPath,
   resolveDefaultChatId,
   resolveHitlStorePath,
+  resolveOutboxPath,
 } from './config.mjs';
 import {
   getDecisionStatus,
@@ -30,7 +32,10 @@ import {
   updateDecisionLifecycle,
   validateDecisionExecutionInput,
 } from './decision-send.mjs';
-import { renderDecisionCard } from './hitl-card.mjs';
+import {
+  attachAuthorizationBadgeToCard,
+  renderDecisionCard,
+} from './hitl-card.mjs';
 import { INTENT_KINDS, headerTemplateForIntent } from './im-capability.mjs';
 import {
   createFeedDedup,
@@ -1170,29 +1175,26 @@ export function createMcpServer(options = {}) {
       rawAllowedApprovers !== null &&
       compiled.request
     ) {
-      // BLOCK-3 (Codex R1): re-render the Card 2.0 from the updated request
-      // so the dry-run preview ALWAYS displays the 🔒 indicator.
+      const normalizedApprovers = [
+        ...new Set(rawAllowedApprovers.map((entry) => entry.trim())),
+      ];
+      const updatedRequest = {
+        ...compiled.request,
+        allowed_approvers: normalizedApprovers,
+      };
+      // Preserve template-compiled Card 2.0 elements when attaching the
+      // authorization badge; only raw requests re-render via renderDecisionCard.
+      const updatedCard =
+        templateName !== undefined
+          ? attachAuthorizationBadgeToCard(compiled.card)
+          : renderDecisionCard(
+              updatedRequest,
+              intent === undefined ? {} : { intent },
+            );
       compiled = {
         ...compiled,
-        request: {
-          ...compiled.request,
-          allowed_approvers: [
-            ...new Set(
-              rawAllowedApprovers.map((entry) => entry.trim()),
-            ),
-          ],
-        },
-        card: renderDecisionCard(
-          {
-            ...compiled.request,
-            allowed_approvers: [
-              ...new Set(
-                rawAllowedApprovers.map((entry) => entry.trim()),
-              ),
-            ],
-          },
-          intent === undefined ? {} : { intent },
-        ),
+        request: updatedRequest,
+        card: updatedCard,
       };
     }
     if (intent !== undefined) {
@@ -1353,13 +1355,14 @@ export function createMcpServer(options = {}) {
         allowed_approvers: [...new Set(rawAllowedApprovers.map((entry) => entry.trim()))],
       };
       try {
-        outboundCard = sanitizeTemplatePayload(
-          renderDecisionCard(
-            outboundRequest,
-            intent === undefined ? {} : { intent },
-          ),
-          secrets,
-        );
+        const badgedCard =
+          templateName !== undefined
+            ? attachAuthorizationBadgeToCard(outboundCard)
+            : renderDecisionCard(
+                outboundRequest,
+                intent === undefined ? {} : { intent },
+              );
+        outboundCard = sanitizeTemplatePayload(badgedCard, secrets);
       } catch {
         return failClosedInternal(
           're-rendered card after allowed_approvers attach violates Card 2.0 bounds',
@@ -1830,28 +1833,38 @@ export function createMcpServer(options = {}) {
         },
       ]);
     }
-    // Resolve the audit path like the CLI: env > config; absent means
-    // metrics over an empty event set (never writes anything, never
-    // loads credentials).
+    // Resolve the audit and outbox paths credential-free: explicit env >
+    // configured config > .env / --env-file (supporting FEISHU_* aliases).
     const storePath = resolveStorePath(args.store_path);
-    let config = null;
-    try {
-      config =
-        configuredConfig ??
-        loadConfig({
-          env,
-          envFile: serverOptions.envFile,
-          requireWebhook: false,
-        });
-    } catch {
-      config = null;
-    }
+    const configResolverOpts = {
+      env,
+      envFile: serverOptions.envFile,
+      cwd: serverOptions.cwd,
+      packageRoot: serverOptions.packageRoot,
+      existsSync: serverOptions.existsSync,
+      readFileSync: serverOptions.readFileSync,
+    };
     const env_ = env ?? {};
-    const auditPath =
-      typeof env_.AGENT_LARK_AUDIT_PATH === 'string' &&
-      env_.AGENT_LARK_AUDIT_PATH.trim() !== ''
-        ? env_.AGENT_LARK_AUDIT_PATH
-        : config?.auditPath ?? null;
+    const resolveOptionalPath = (envKeys, configValue, resolver) => {
+      for (const key of envKeys) {
+        if (typeof env_[key] === 'string' && env_[key].trim() !== '') {
+          return path.resolve(serverOptions.cwd ?? process.cwd(), env_[key].trim());
+        }
+      }
+      if (typeof configValue === 'string' && configValue.trim() !== '') {
+        return path.resolve(serverOptions.cwd ?? process.cwd(), configValue.trim());
+      }
+      try {
+        return resolver(configResolverOpts);
+      } catch {
+        return null;
+      }
+    };
+    const auditPath = resolveOptionalPath(
+      ['AGENT_LARK_AUDIT_PATH', 'FEISHU_AUDIT_PATH'],
+      configuredConfig?.auditPath,
+      resolveAuditPath,
+    );
     const secrets = activeSecrets();
     const scrubber = (text) => scrubText(text, secrets);
     let auditLog = null;
@@ -1905,13 +1918,14 @@ export function createMcpServer(options = {}) {
       }
       // BLOCK-6 (Codex R1): read REAL outbox counts via a pure read-only
       // store (readOnly: true — zero writes) when AGENT_OUTBOX_PATH /
-      // config.outboxPath is configured, and pass them into computeDecisionMetrics.
+      // FEISHU_OUTBOX_PATH / config.outboxPath is configured, and pass them
+      // into computeDecisionMetrics.
       let outboxStatus = null;
-      const outboxPath =
-        typeof env_.AGENT_OUTBOX_PATH === 'string' &&
-        env_.AGENT_OUTBOX_PATH.trim() !== ''
-          ? env_.AGENT_OUTBOX_PATH
-          : config?.outboxPath ?? null;
+      const outboxPath = resolveOptionalPath(
+        ['AGENT_OUTBOX_PATH', 'FEISHU_OUTBOX_PATH'],
+        configuredConfig?.outboxPath,
+        resolveOutboxPath,
+      );
       if (outboxPath) {
         try {
           const { createOutboxStore } = await import('./outbox-store.mjs');

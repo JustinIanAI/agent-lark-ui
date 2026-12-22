@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 
 import {
   createInboundInbox,
@@ -467,4 +468,55 @@ test('V11-T2 append: batchByRoot topic batch ids remain unchanged with append_of
     message_ids: ['om_p'],
     root_id: 'root-r',
   });
+});
+
+
+test('V11-T2 append: append_of message_ids use deterministic code-unit ordering', (t) => {
+  const { inbox, state } = makeEnv(t);
+  state.t = 1_000;
+  const prior = deliverBatch(inbox, { ids: ['om_a', 'om_B'], rootId: 'root-r' });
+  state.t = 2_000;
+  enqueueReady(inbox, { message_id: 'om_f', root_id: 'root-r' });
+  const follow = inbox.claimBatch('oc_1', { at: 2_000 });
+  assert.equal(follow.length, 1);
+  assert.equal(follow[0].append_of.batch_id, prior[0].batch_id);
+  assert.deepEqual(follow[0].append_of.message_ids, ['om_B', 'om_a']);
+  assert.equal(follow[0].append_of.root_id, 'root-r');
+});
+
+test('V11-T2 append: bounded-scan performance smoke over many prior batches', (t) => {
+  const { inbox, state } = makeEnv(t);
+  const priorBatches = [];
+  for (let index = 0; index < 40; index += 1) {
+    const messageId = `om_prior_${String(index).padStart(2, '0')}`;
+    state.t = 1_000 + index * 10;
+    enqueueReady(inbox, { message_id: messageId, root_id: 'root-hot' });
+    const claimed = inbox.claimBatch('oc_1', { at: state.t });
+    assert.equal(claimed.length, 1);
+    assert.equal(claimed[0].message_id, messageId);
+    inbox.markDispatched([messageId], {
+      batchId: claimed[0].batch_id,
+      leaseId: claimed[0].lease_id,
+      at: state.t + 1,
+    });
+    priorBatches.push({ message_id: messageId, batch_id: claimed[0].batch_id });
+  }
+  const latest = priorBatches[priorBatches.length - 1];
+
+  state.t = 3_000;
+  enqueueReady(inbox, { message_id: 'om_follow_a', root_id: 'root-hot' });
+  enqueueReady(inbox, { message_id: 'om_follow_b', root_id: 'root-hot' });
+  const started = performance.now();
+  const follow = inbox.claimBatch('oc_1', { at: 3_000 });
+  const elapsedMs = performance.now() - started;
+  assert.equal(follow.length, 2);
+  assert.deepEqual(follow[0].append_of, {
+    batch_id: latest.batch_id,
+    message_ids: [latest.message_id],
+    root_id: 'root-hot',
+  });
+  assert.ok(
+    elapsedMs < 10_000,
+    `append_of claim scan over ${priorBatches.length} prior batches took ${elapsedMs.toFixed(1)}ms`,
+  );
 });

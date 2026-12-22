@@ -10,6 +10,7 @@ import {
   deriveTopicBatchId,
 } from '../src/inbound-inbox.mjs';
 import { claimInboundQueue } from '../src/inbox-consumer.mjs';
+import { createMcpServer } from '../src/mcp-server.mjs';
 
 function scrubber(text) {
   return String(text).replace(/top-secret-token/g, '[redacted]');
@@ -503,5 +504,88 @@ test('V11-T2 priority: peek order shares comparator and consumer claim uses it',
     ['om_s'],
   );
   assert.equal(result.batches[0].append_of, null);
+  assert.equal(inbox.recordFor('om_q').state, 'received');
+});
+
+
+test('V11-T2 priority: root tie-break uses code-unit ordering matching baseline sort', (t) => {
+  const { inbox, state } = makeEnv(t, { batchByRoot: true });
+  state.t = 1_000;
+  enqueueReady(inbox, state, { message_id: 'om_a', root_id: 'root-a', steer: false });
+  state.t = 1_001;
+  enqueueReady(inbox, state, { message_id: 'om_b', root_id: 'root-B', steer: false });
+  assert.deepEqual(
+    inbox.listClaimCandidates('oc_1').map((candidate) => candidate.key),
+    ['root-B', 'root-a'],
+  );
+  const preview = inbox.peekUnacked({ chatId: 'oc_1' });
+  assert.deepEqual(
+    preview.batches.map((batch) => batch.batch_id),
+    [
+      deriveTopicBatchId('oc_1', 'root-B', ['om_b']),
+      deriveTopicBatchId('oc_1', 'root-a', ['om_a']),
+    ],
+  );
+  const claimed = inbox.claimBatch('oc_1', { at: 2_000 });
+  assert.deepEqual(claimed.map((record) => record.message_id), ['om_b']);
+  assert.equal(claimed[0].batch_id, deriveTopicBatchId('oc_1', 'root-B', ['om_b']));
+});
+
+test('V11-T2 priority: MCP claim_inbound_batch uses shared comparator and exposes append_of', async (t) => {
+  const { dir, inbox, state } = makeEnv(t, { batchByRoot: true });
+  state.t = 1_000;
+  enqueueReady(inbox, state, { message_id: 'om_prior', root_id: 'root-s', steer: false });
+  const prior = inbox.claimBatch('oc_1', { at: 1_000 });
+  assert.equal(prior.length, 1);
+  inbox.markDispatched(['om_prior'], {
+    batchId: prior[0].batch_id,
+    leaseId: prior[0].lease_id,
+    at: 1_100,
+  });
+
+  state.t = 2_000;
+  enqueueReady(inbox, state, { message_id: 'om_q', root_id: 'root-q', steer: false });
+  state.t = 2_001;
+  enqueueReady(inbox, state, { message_id: 'om_steer', root_id: 'root-s', steer: true });
+
+  const server = createMcpServer({
+    env: {
+      AGENT_LARK_INBOUND_INBOX_DIR: dir,
+      AGENT_LARK_INBOUND_BATCH_BY_ROOT: 'true',
+    },
+    cwd: dir,
+    inboxNow: () => 3_000,
+  });
+  const response = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: {
+      name: 'claim_inbound_batch',
+      arguments: { chat_id: 'oc_1', limit: 1 },
+    },
+  });
+  assert.ok(response && !response.error, JSON.stringify(response));
+  assert.equal(response.result.isError, false);
+  const payload =
+    response.result.structuredContent ?? JSON.parse(response.result.content[0].text);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.mode, 'claim');
+  assert.equal(payload.claimed_count, 1);
+  assert.equal(payload.batches.length, 1);
+  assert.equal(payload.batches[0].chat_id, 'oc_1');
+  assert.equal(
+    payload.batches[0].batch_id,
+    deriveTopicBatchId('oc_1', 'root-s', ['om_steer']),
+  );
+  assert.deepEqual(payload.batches[0].append_of, {
+    batch_id: prior[0].batch_id,
+    message_ids: ['om_prior'],
+    root_id: 'root-s',
+  });
+  assert.deepEqual(
+    payload.batches[0].records.map((record) => record.message_id),
+    ['om_steer'],
+  );
   assert.equal(inbox.recordFor('om_q').state, 'received');
 });

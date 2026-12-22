@@ -684,3 +684,189 @@ test('V11-T2 recall: enqueue stays idempotent on recalled and GC retains like ac
   assert.equal(inbox.recordFor('om_new').state, 'recalled');
   assert.equal(inbox.status().recalled, 1);
 });
+
+test('V11-T2 recall: owner lease promotes annotated in_flight to terminal recalled', (t) => {
+  const { inbox } = makeInbox(t);
+  enqueueReady(inbox, { message_id: 'om_1' });
+  const claimed = inbox.claimBatch('oc_1', { at: 1000 });
+  const annotated = inbox.markRecalled('om_1', {
+    at: 1001,
+    recallType: 'message_owner',
+  });
+  assert.equal(annotated.outcome, 'annotated_in_flight');
+  assert.equal(inbox.recordFor('om_1').state, 'in_flight');
+  assert.equal(inbox.recordFor('om_1').lease_id, claimed[0].lease_id);
+
+  assert.throws(
+    () => inbox.markRecalled('om_1', { at: 1002, leaseId: 'wrong-lease' }),
+    assertCode('INBOX_LEASE_MISMATCH'),
+  );
+  assert.equal(inbox.recordFor('om_1').state, 'in_flight');
+
+  const promoted = inbox.markRecalled('om_1', {
+    at: 1003,
+    leaseId: claimed[0].lease_id,
+  });
+  assert.equal(promoted.outcome, 'recalled');
+  const record = inbox.recordFor('om_1');
+  assert.equal(record.state, 'recalled');
+  assert.equal(record.recalled_at, 1001);
+  assert.equal(record.recall_type, 'message_owner');
+  assert.equal(record.recalled_after_dispatch, false);
+  assert.equal(record.lease_id, null);
+  assert.equal(record.lease_expires_at, null);
+});
+
+test('V11-T2 recall: post-2xx afterDelivery retries a recall CAS race without rolling back finalized peers', (t) => {
+  const dir = inboxDir(t);
+  let armed = false;
+  let calls = 0;
+  const inbox = createInboundInbox({
+    dir,
+    now: () => 1_000,
+    scrubber,
+    linkSync: (src, dest) => {
+      if (armed) {
+        calls += 1;
+        if (calls === 2) {
+          inbox.markRecalled('om_b', { at: 1001 });
+        }
+      }
+      return fs.linkSync(src, dest);
+    },
+  });
+  enqueueReady(inbox, { message_id: 'om_a' });
+  enqueueReady(inbox, { message_id: 'om_b' });
+  const claimed = inbox.claimBatch('oc_1', { at: 1000 });
+  const batchId = claimed[0].batch_id;
+  const leaseId = claimed[0].lease_id;
+
+  armed = true;
+  const finalized = inbox.markDispatched(['om_a', 'om_b'], {
+    batchId,
+    leaseId,
+    at: 1002,
+    afterDelivery: true,
+  });
+  armed = false;
+  assert.deepEqual(finalized, {
+    dispatched_ids: ['om_a'],
+    recalled_ids: ['om_b'],
+  });
+  const a = inbox.recordFor('om_a');
+  const b = inbox.recordFor('om_b');
+  assert.equal(a.state, 'dispatched');
+  assert.equal(a.lease_id, null);
+  assert.equal(b.state, 'recalled');
+  assert.equal(b.recalled_after_dispatch, true);
+  assert.equal(b.recalled_at, 1001);
+  assert.equal(b.lease_id, null);
+  assert.equal(inbox.status().dispatched, 1);
+  assert.equal(inbox.status().recalled, 1);
+});
+
+test('V11-T2 recall: enrichment completion/failure CAS race with recall returns live no-op', (t) => {
+  for (const operation of ['complete', 'fail']) {
+    const dir = inboxDir(t);
+    let armed = false;
+    let triggered = false;
+    const inbox = createInboundInbox({
+      dir,
+      now: () => 1_000,
+      scrubber,
+      linkSync: (src, dest) => {
+        if (armed && !triggered) {
+          triggered = true;
+          inbox.markRecalled('om_1', { at: 1001 });
+        }
+        return fs.linkSync(src, dest);
+      },
+    });
+    inbox.enqueue(baseRecord({ message_id: 'om_1' }));
+    inbox.claimEnrichment('om_1', { at: 1000 });
+    armed = true;
+    const result =
+      operation === 'complete'
+        ? inbox.completeEnrichment('om_1', { text: 'late', at: 1002 })
+        : inbox.failEnrichment('om_1', { error: 'late', at: 1002 });
+    armed = false;
+    assert.equal(triggered, true);
+    assert.equal(result.state, 'recalled');
+    assert.equal(result.enrichment, 'claimed');
+    assert.equal(result.text, 'hello');
+    assert.equal(result.state_version, 3);
+    assert.equal(inbox.recordFor('om_1').state, 'recalled');
+    assert.equal(inbox.recordFor('om_1').enrichment, 'claimed');
+  }
+});
+
+test('V11-T2 recall: recall-forced batch_id re-derivation survives recalled member GC', (t) => {
+  const { inbox } = makeInbox(t, { retentionMs: 10_000 });
+  enqueueReady(inbox, { message_id: 'om_a' });
+  enqueueReady(inbox, { message_id: 'om_b' });
+  const claimed = inbox.claimBatch('oc_1', { at: 1_000 });
+  const oldBatchId = claimed[0].batch_id;
+  inbox.markRecalled('om_b', { at: 1_001 });
+  inbox.releaseClaim(['om_a', 'om_b'], {
+    at: 1_002,
+    error: 'abort',
+    leaseId: claimed[0].lease_id,
+  });
+  assert.equal(inbox.recordFor('om_a').state, 'received');
+  assert.equal(inbox.recordFor('om_a').batch_id, oldBatchId);
+
+  const removed = inbox.gc({ at: 11_003 });
+  assert.equal(removed.removed >= 1, true);
+  assert.throws(
+    () => inbox.recordFor('om_b'),
+    assertCode('INBOX_RECORD_NOT_FOUND'),
+  );
+  assert.equal(inbox.recordFor('om_a').state, 'received');
+  const next = inbox.claimBatch('oc_1', { at: 11_004 });
+  assert.equal(next.length, 1);
+  assert.equal(next[0].message_id, 'om_a');
+  assert.equal(next[0].batch_id, deriveBatchId('oc_1', ['om_a']));
+  assert.notEqual(next[0].batch_id, oldBatchId);
+  assert.equal(next[0].append_of, null);
+});
+
+test('V11-T2 recall: claim rollback turns a concurrently annotated member into recalled, not received', (t) => {
+  const dir = inboxDir(t);
+  const state = { t: 1_000 };
+  let armed = false;
+  let calls = 0;
+  const inbox = createInboundInbox({
+    dir,
+    now: () => state.t,
+    scrubber,
+    linkSync: (src, dest) => {
+      if (armed) {
+        calls += 1;
+        if (calls === 2) {
+          inbox.markRecalled('om_a', { at: 1_001 });
+          const error = new Error('exists');
+          error.code = 'EEXIST';
+          throw error;
+        }
+      }
+      return fs.linkSync(src, dest);
+    },
+  });
+  enqueueReady(inbox, { message_id: 'om_a' });
+  enqueueReady(inbox, { message_id: 'om_b' });
+  armed = true;
+  const claimed = inbox.claimBatch('oc_1', { at: 1_000 });
+  armed = false;
+  assert.deepEqual(claimed, []);
+  const a = inbox.recordFor('om_a');
+  const b = inbox.recordFor('om_b');
+  assert.equal(a.state, 'recalled');
+  assert.equal(a.recalled_at, 1_001);
+  assert.equal(a.recalled_after_dispatch, false);
+  assert.equal(a.lease_id, null);
+  assert.equal(b.state, 'received');
+  assert.equal(inbox.status().recalled, 1);
+  assert.equal(inbox.status().received, 1);
+  const retry = inbox.claimBatch('oc_1', { at: 1_002 });
+  assert.deepEqual(retry.map((record) => record.message_id), ['om_b']);
+});

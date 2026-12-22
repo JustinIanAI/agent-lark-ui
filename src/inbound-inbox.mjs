@@ -618,9 +618,11 @@ export function createInboundInbox({
         continue;
       }
       if (current.state !== 'in_flight' || current.lease_id !== leaseId) continue;
+      const recalled = isRecalledRecord(current);
       const rollback = {
         ...current,
-        state: 'received',
+        state: recalled ? 'recalled' : 'received',
+        recalled_after_dispatch: false,
         batch_id: original.batch_id ?? null,
         attempts: original.attempts,
         lease_id: null,
@@ -648,7 +650,11 @@ export function createInboundInbox({
   }
 
   function compareIds(left, right) {
-    return String(left).localeCompare(String(right));
+    const a = String(left);
+    const b = String(right);
+    if (a < b) return -1;
+    if (a > b) return 1;
+    return 0;
   }
 
   function recordDeliveryIntent(record) {
@@ -703,14 +709,6 @@ export function createInboundInbox({
     const dispatchable = allRecords.filter(
       (entry) => entry.chat_id === chatId && isDispatchable(entry),
     );
-    const recalledBatchIds = new Set();
-    for (const entry of allRecords) {
-      if (entry.chat_id !== chatId) continue;
-      if (!isRecalledRecord(entry)) continue;
-      if (typeof entry.batch_id === 'string' && entry.batch_id !== '') {
-        recalledBatchIds.add(entry.batch_id);
-      }
-    }
     const existing = new Map();
     const fresh = [];
     for (const entry of dispatchable) {
@@ -728,10 +726,9 @@ export function createInboundInbox({
     const candidates = [];
     for (const [storedBatchId, groupMembers] of existing) {
       const members = [...groupMembers].sort(compareClaimOrder);
-      const rederived = recalledBatchIds.has(storedBatchId);
-      const batchId = rederived
-        ? deriveRederivedBatchId(chatId, members)
-        : storedBatchId;
+      const derivedBatchId = deriveRederivedBatchId(chatId, members);
+      const rederived = storedBatchId !== derivedBatchId;
+      const batchId = rederived ? derivedBatchId : storedBatchId;
       const steer = members.some(isSteerRecord);
       candidates.push({
         kind: 'existing',
@@ -1129,10 +1126,92 @@ export function createInboundInbox({
         }
       }
     }
-    const publishedTransitions = [];
     const results = [];
     const dispatchedIds = [];
     const recalledIds = [];
+    if (afterDelivery) {
+      // Post-2xx finalization is irrevocable: never roll back an already-
+      // finalized member. A concurrent recall annotation can advance a
+      // member's revision between pre-check and publish, so re-read that
+      // member and finalize it from its fresh state (recalled-annotated →
+      // delivered-then-recalled; peer → dispatched).
+      for (const initial of currents) {
+        let current = initial;
+        let finalized = false;
+        for (let attempt = 0; attempt < RECALL_CAS_MAX_ATTEMPTS; attempt += 1) {
+          const recalled = isRecalledRecord(current);
+          let next;
+          if (recalled) {
+            if (current.state === 'recalled' && current.recalled_after_dispatch === true) {
+              recalledIds.push(current.message_id);
+              finalized = true;
+              break;
+            }
+            if (
+              explicitLease !== null &&
+              current.state === 'in_flight' &&
+              current.lease_id !== explicitLease
+            ) {
+              throw inboxError(
+                'INBOX_LEASE_MISMATCH',
+                `markDispatched for ${current.message_id} lease_id does not match.`,
+              );
+            }
+            next = {
+              ...current,
+              state: 'recalled',
+              recalled_at: current.recalled_at ?? nowMs,
+              recalled_after_dispatch: true,
+              lease_id: null,
+              lease_expires_at: null,
+              state_version: current.state_version + 1,
+            };
+          } else {
+            if (current.state !== 'in_flight') {
+              throw inboxError(
+                'INBOX_INVALID_TRANSITION',
+                `Cannot markDispatched: record is ${current.state}, expected in_flight.`,
+              );
+            }
+            if (explicitLease !== null && current.lease_id !== explicitLease) {
+              throw inboxError(
+                'INBOX_LEASE_MISMATCH',
+                `markDispatched for ${current.message_id} lease_id does not match.`,
+              );
+            }
+            const expectedBatch =
+              current.batch_id ?? batchId ?? deriveBatchId(current.chat_id, [current.message_id]);
+            next = {
+              ...current,
+              state: 'dispatched',
+              dispatched_at: nowMs,
+              lease_id: null,
+              lease_expires_at: null,
+              batch_id: expectedBatch,
+              state_version: current.state_version + 1,
+            };
+          }
+          const published = publish(current.message_id, scrubEnvelope(next), next.state_version);
+          if (!published.ok) {
+            current = readRecord(current.message_id);
+            continue;
+          }
+          if (recalled) recalledIds.push(current.message_id);
+          else dispatchedIds.push(current.message_id);
+          finalized = true;
+          break;
+        }
+        if (!finalized) {
+          throw inboxError(
+            'INBOX_CAS_CONFLICT',
+            `Inbox transition for ${initial.message_id} lost a CAS race.`,
+            { conflict: true },
+          );
+        }
+      }
+      return { dispatched_ids: dispatchedIds, recalled_ids: recalledIds };
+    }
+    const publishedTransitions = [];
     const publishOne = (original, next, onResult) => {
       let published;
       try {
@@ -1158,45 +1237,6 @@ export function createInboundInbox({
       );
     };
     for (const current of currents) {
-      const recalled = isRecalledRecord(current);
-      if (afterDelivery) {
-        if (recalled) {
-          if (current.state === 'recalled' && current.recalled_after_dispatch === true) {
-            recalledIds.push(current.message_id);
-            continue;
-          }
-          const next = {
-            ...current,
-            state: 'recalled',
-            recalled_at: current.recalled_at ?? nowMs,
-            recalled_after_dispatch: true,
-            lease_id: null,
-            lease_expires_at: null,
-            state_version: current.state_version + 1,
-          };
-          publishOne(current, next, (record) => {
-            results.push(record);
-            recalledIds.push(current.message_id);
-          });
-          continue;
-        }
-        const expectedBatch =
-          current.batch_id ?? batchId ?? deriveBatchId(current.chat_id, [current.message_id]);
-        const next = {
-          ...current,
-          state: 'dispatched',
-          dispatched_at: nowMs,
-          lease_id: null,
-          lease_expires_at: null,
-          batch_id: expectedBatch,
-          state_version: current.state_version + 1,
-        };
-        publishOne(current, next, (record) => {
-          results.push(record);
-          dispatchedIds.push(current.message_id);
-        });
-        continue;
-      }
       const expectedBatch =
         current.batch_id ?? batchId ?? deriveBatchId(current.chat_id, [current.message_id]);
       const next = {
@@ -1209,9 +1249,6 @@ export function createInboundInbox({
         state_version: current.state_version + 1,
       };
       publishOne(current, next, (record) => results.push(record));
-    }
-    if (afterDelivery) {
-      return { dispatched_ids: dispatchedIds, recalled_ids: recalledIds };
     }
     return ids.length === 1 ? results[0] : results;
   }
@@ -1532,7 +1569,11 @@ export function createInboundInbox({
           record: current,
         };
       }
-      if (current.state === 'in_flight' && current.recalled_at !== null) {
+      if (
+        current.state === 'in_flight' &&
+        current.recalled_at !== null &&
+        (leaseId === undefined || leaseId === null)
+      ) {
         return {
           outcome: 'already_recalled',
           message_id: messageId,
@@ -1586,12 +1627,13 @@ export function createInboundInbox({
             );
           }
           outcome = 'recalled';
+          const alreadyAnnotated = current.recalled_at !== null;
           next = {
             ...current,
             state: 'recalled',
-            recalled_at: nowMs,
-            recall_type,
-            recall_source,
+            recalled_at: alreadyAnnotated ? current.recalled_at : nowMs,
+            recall_type: alreadyAnnotated ? current.recall_type : recall_type,
+            recall_source: alreadyAnnotated ? current.recall_source : recall_source,
             recalled_after_dispatch: false,
             lease_id: null,
             lease_expires_at: null,
@@ -1716,6 +1758,13 @@ export function createInboundInbox({
     };
     const published = publish(messageId, scrubEnvelope(next), next.state_version);
     if (!published.ok) {
+      const live = readRecord(messageId);
+      if (isRecalledRecord(live)) {
+        throw inboxError(
+          'INBOX_INVALID_TRANSITION',
+          `Cannot claimEnrichment: record ${messageId} was recalled.`,
+        );
+      }
       throw inboxError('INBOX_CAS_CONFLICT', `Enrichment claim for ${messageId} lost a CAS race.`, {
         conflict: true,
       });
@@ -1745,6 +1794,8 @@ export function createInboundInbox({
     };
     const published = publish(messageId, scrubEnvelope(next), next.state_version);
     if (!published.ok) {
+      const live = readRecord(messageId);
+      if (isRecalledRecord(live)) return live;
       throw inboxError('INBOX_CAS_CONFLICT', `Enrichment completion for ${messageId} lost a CAS race.`, {
         conflict: true,
       });
@@ -1778,6 +1829,8 @@ export function createInboundInbox({
     };
     const published = publish(messageId, scrubEnvelope(next), next.state_version);
     if (!published.ok) {
+      const live = readRecord(messageId);
+      if (isRecalledRecord(live)) return live;
       throw inboxError('INBOX_CAS_CONFLICT', `Enrichment failure for ${messageId} lost a CAS race.`, {
         conflict: true,
       });

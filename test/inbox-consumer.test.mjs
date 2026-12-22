@@ -205,6 +205,7 @@ test('REQ-W3-022: peek preview shapes, enrichment/claimable grouping and determi
   // Every batch has the exact key shape; every record has additive fields.
   for (const batch of preview.batches) {
     assert.deepEqual(Object.keys(batch).sort(), [
+      'append_of',
       'batch_id',
       'chat_id',
       'claimable',
@@ -311,6 +312,7 @@ test('REQ-W3-022: claimInboundQueue claims whole groups in sorted chat order wit
   assert.equal(first.batches[0].chat_id, 'oc_1');
   const batch = first.batches[0];
   assert.deepEqual(Object.keys(batch).sort(), [
+    'append_of',
     'batch_id',
     'chat_id',
     'lease_expires_at',
@@ -624,6 +626,7 @@ test('REQ-W3-022: ackInboundQueue fences in_flight with matching unexpired lease
       'in_flight',
       'mode',
       'ok',
+      'recalled',
       'received',
       'unknown',
     ],

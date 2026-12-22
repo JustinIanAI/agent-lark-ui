@@ -104,6 +104,7 @@ export function createConfiguredInbox(config, { now, scrubber, ensure = true } =
     retentionMs: config.inboundRetentionMs ?? 86_400_000,
     maxRevisionsPerRecord: config.inboundMaxRevisions ?? 2,
     batchByRoot: config.inboundBatchByRoot === true,
+    appendMerge: config.inboundAppendMerge !== false,
     ensureDir: ensure,
   });
 }
@@ -158,6 +159,7 @@ export function claimInboundQueue({ inbox, chatId, limit = 1, at } = {}) {
         batches.push({
           chat_id: first.chat_id,
           batch_id: first.batch_id,
+          append_of: first.append_of ?? null,
           lease_id: first.lease_id,
           lease_expires_at: first.lease_expires_at,
           records: claimed,

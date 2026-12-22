@@ -1,19 +1,19 @@
 # agent_hitl_v1 Card 2.0 Previews
 
-Generated from the shared renderer `src/hitl-card.mjs`. Live controls follow the three-tier adaptive layout: `horizontal` (`<= 2` short labels ≤ 20u) → `vertical` (`width: "fill"` rows for 3–4 options or 21–28u labels) → A1 `row_split` (left multiline markdown + right short button for any `description` or labels > 28u) → `select_static` (`> 4` options).
-Every block below is the exact JSON object sent to `im.message.create` (`msg_type: "interactive"`).
+Generated from the shared renderer `src/hitl-card.mjs` (v1.0.0 defaults: `config: { width_mode: "fill", update_multi: true }`). Live controls follow the three-tier adaptive layout: `horizontal` (`<= 2` short labels ≤ 20u) → `vertical` (`width: "fill"` rows for 3–4 options or 21–28u labels) → A1 `row_split` (left multiline markdown + right short button for any `description` or labels > 28u) → `select_static` (`> 4` options).
+Every block below is regenerated from the v1.0.0 renderers and is the exact JSON object sent to `im.message.create` (`msg_type: "interactive"`).
 All identifiers are synthetic examples (`req_example_*`, `oc_example_chat_001`, `om_example_msg_001`).
 Standalone table cards (§9–§11) are rendered by `src/table-card.mjs` with the three-tier adaptive layout (`native_table` / `kv_cards` / `wide_fallback`).
 
-## 1. approval（默认双按钮 + 备注输入 + 折叠详情）
+## 1. approval（默认双按钮 + 折叠详情；`allow_input: true` 时附备注输入）
 
-Rendered from `examples/approval-request.json` via `renderDecisionCard()`.
+Rendered from `examples/approval-request.json` via `renderDecisionCard()`. `allow_input` defaults to `false` in v1.0.0, so the default approval card renders the two buttons without the remark input; pass `allow_input: true` to add the optional remark `form`.
 
 ```json
 {
   "schema": "2.0",
   "config": {
-    "wide_screen_mode": true,
+    "width_mode": "fill",
     "update_multi": true
   },
   "header": {
@@ -63,42 +63,35 @@ Rendered from `examples/approval-request.json` via `renderDecisionCard()`.
         ]
       },
       {
-        "tag": "markdown",
-        "content": "> 一键批准/拒绝；也可填写备注后点击按钮提交。"
-      },
-      {
-        "tag": "form",
-        "name": "approval_form",
-        "elements": [
+        "tag": "column_set",
+        "flex_mode": "flow",
+        "horizontal_align": "left",
+        "horizontal_spacing": "8px",
+        "columns": [
           {
-            "tag": "input",
-            "name": "remark",
-            "placeholder": {
-              "tag": "plain_text",
-              "content": "可选：填写修改意见 / 备注"
-            },
-            "max_length": 500,
-            "width": "fill"
-          },
-          {
-            "tag": "column_set",
-            "flex_mode": "flow",
-            "horizontal_align": "left",
-            "horizontal_spacing": "8px",
-            "columns": [
+            "tag": "column",
+            "width": "auto",
+            "vertical_align": "center",
+            "elements": [
               {
-                "tag": "column",
-                "width": "auto",
-                "vertical_align": "center",
-                "elements": [
+                "tag": "button",
+                "text": {
+                  "tag": "plain_text",
+                  "content": "✅ 批准"
+                },
+                "type": "primary",
+                "width": "default",
+                "value": {
+                  "protocol": "agent_hitl_v1",
+                  "request_id": "req_example_approval_001",
+                  "choice_id": "approve",
+                  "source_bot": "assistant",
+                  "item_id": 1,
+                  "goal_id": "goal_example_release"
+                },
+                "behaviors": [
                   {
-                    "tag": "button",
-                    "text": {
-                      "tag": "plain_text",
-                      "content": "✅ 批准"
-                    },
-                    "type": "primary",
-                    "width": "default",
+                    "type": "callback",
                     "value": {
                       "protocol": "agent_hitl_v1",
                       "request_id": "req_example_approval_001",
@@ -106,38 +99,36 @@ Rendered from `examples/approval-request.json` via `renderDecisionCard()`.
                       "source_bot": "assistant",
                       "item_id": 1,
                       "goal_id": "goal_example_release"
-                    },
-                    "behaviors": [
-                      {
-                        "type": "callback",
-                        "value": {
-                          "protocol": "agent_hitl_v1",
-                          "request_id": "req_example_approval_001",
-                          "choice_id": "approve",
-                          "source_bot": "assistant",
-                          "item_id": 1,
-                          "goal_id": "goal_example_release"
-                        }
-                      }
-                    ],
-                    "name": "choice_approve",
-                    "form_action_type": "submit"
+                    }
                   }
                 ]
-              },
+              }
+            ]
+          },
+          {
+            "tag": "column",
+            "width": "auto",
+            "vertical_align": "center",
+            "elements": [
               {
-                "tag": "column",
-                "width": "auto",
-                "vertical_align": "center",
-                "elements": [
+                "tag": "button",
+                "text": {
+                  "tag": "plain_text",
+                  "content": "❌ 拒绝"
+                },
+                "type": "danger",
+                "width": "default",
+                "value": {
+                  "protocol": "agent_hitl_v1",
+                  "request_id": "req_example_approval_001",
+                  "choice_id": "reject",
+                  "source_bot": "assistant",
+                  "item_id": 1,
+                  "goal_id": "goal_example_release"
+                },
+                "behaviors": [
                   {
-                    "tag": "button",
-                    "text": {
-                      "tag": "plain_text",
-                      "content": "❌ 拒绝"
-                    },
-                    "type": "danger",
-                    "width": "default",
+                    "type": "callback",
                     "value": {
                       "protocol": "agent_hitl_v1",
                       "request_id": "req_example_approval_001",
@@ -145,22 +136,7 @@ Rendered from `examples/approval-request.json` via `renderDecisionCard()`.
                       "source_bot": "assistant",
                       "item_id": 1,
                       "goal_id": "goal_example_release"
-                    },
-                    "behaviors": [
-                      {
-                        "type": "callback",
-                        "value": {
-                          "protocol": "agent_hitl_v1",
-                          "request_id": "req_example_approval_001",
-                          "choice_id": "reject",
-                          "source_bot": "assistant",
-                          "item_id": 1,
-                          "goal_id": "goal_example_release"
-                        }
-                      }
-                    ],
-                    "name": "choice_reject",
-                    "form_action_type": "submit"
+                    }
                   }
                 ]
               }
@@ -181,7 +157,7 @@ Rendered from `examples/single-choice-request.json`. With 3 options (or any labe
 {
   "schema": "2.0",
   "config": {
-    "wide_screen_mode": true,
+    "width_mode": "fill",
     "update_multi": true
   },
   "header": {
@@ -333,7 +309,7 @@ Rendered from `examples/action-trigger-request.json`.
 {
   "schema": "2.0",
   "config": {
-    "wide_screen_mode": true,
+    "width_mode": "fill",
     "update_multi": true
   },
   "header": {
@@ -448,7 +424,7 @@ Rendered from `examples/select-dropdown-request.json`. The sole submit button ke
 {
   "schema": "2.0",
   "config": {
-    "wide_screen_mode": true,
+    "width_mode": "fill",
     "update_multi": true
   },
   "header": {
@@ -540,7 +516,9 @@ Rendered from `examples/select-dropdown-request.json`. The sole submit button ke
               "request_id": "req_example_dropdown_001",
               "source_bot": "assistant",
               "kind": "single_choice",
-              "select_field": "selected_choice"
+              "select_field": "selected_choice",
+              "item_id": 3,
+              "goal_id": "goal_example_env"
             },
             "behaviors": [
               {
@@ -550,7 +528,9 @@ Rendered from `examples/select-dropdown-request.json`. The sole submit button ke
                   "request_id": "req_example_dropdown_001",
                   "source_bot": "assistant",
                   "kind": "single_choice",
-                  "select_field": "selected_choice"
+                  "select_field": "selected_choice",
+                  "item_id": 3,
+                  "goal_id": "goal_example_env"
                 }
               }
             ]
@@ -570,7 +550,7 @@ Rendered by `renderProcessingDecisionCard()` while background delivery is in fli
 {
   "schema": "2.0",
   "config": {
-    "wide_screen_mode": true,
+    "width_mode": "fill",
     "update_multi": true
   },
   "header": {
@@ -621,7 +601,7 @@ Rendered by `renderProcessingDecisionCard()` while background delivery is in fli
       },
       {
         "tag": "markdown",
-        "content": "**⏳ 已提交：方案 B**\n\n14:32 · 正在通知 Agent…"
+        "content": "**⏳ 已提交：方案 B**\n\n14:32 UTC · 正在通知 Agent…"
       }
     ]
   }
@@ -636,7 +616,7 @@ Rendered by `renderResolvedDecisionCard()` after delivery is confirmed.
 {
   "schema": "2.0",
   "config": {
-    "wide_screen_mode": true,
+    "width_mode": "fill",
     "update_multi": true
   },
   "header": {
@@ -687,7 +667,7 @@ Rendered by `renderResolvedDecisionCard()` after delivery is confirmed.
       },
       {
         "tag": "markdown",
-        "content": "**✅ 已选择：方案 B**\n\n14:32 · 由你确认\n\n💬 备注：按方案 B 全量发布，注意观察错误率。"
+        "content": "**✅ 已选择：B**\n\n14:32 UTC · 由你确认\n\n💬 备注：按方案 B 全量发布，注意观察错误率。"
       }
     ]
   }
@@ -702,7 +682,7 @@ Rendered by `renderExpiredDecisionCard()` for expired or already-invalid decisio
 {
   "schema": "2.0",
   "config": {
-    "wide_screen_mode": true,
+    "width_mode": "fill",
     "update_multi": true
   },
   "header": {
@@ -768,7 +748,7 @@ Rendered from `examples/long-options-row-split.json`. Because option 1–4 carry
 {
   "schema": "2.0",
   "config": {
-    "wide_screen_mode": true,
+    "width_mode": "fill",
     "update_multi": true
   },
   "header": {
@@ -1072,7 +1052,7 @@ Rendered from `examples/table-native-metrics.json` via `renderTableCard()` (reso
 {
   "schema": "2.0",
   "config": {
-    "wide_screen_mode": true,
+    "width_mode": "fill",
     "update_multi": true
   },
   "header": {
@@ -1092,36 +1072,40 @@ Rendered from `examples/table-native-metrics.json` via `renderTableCard()` (reso
         "tag": "table",
         "page_size": 5,
         "row_height": "low",
+        "freeze_first_column": true,
         "header_style": {
           "text_align": "left",
           "text_size": "normal",
           "background_style": "grey",
           "bold": true,
-          "lines": 1
+          "lines": 2
         },
         "columns": [
           {
             "name": "service",
             "display_name": "服务",
-            "data_type": "text",
+            "data_type": "lark_md",
             "width": "120px"
           },
           {
             "name": "p95_ms",
             "display_name": "P95 延迟",
             "data_type": "number",
+            "width": "127px",
             "horizontal_align": "right"
           },
           {
             "name": "error_rate",
             "display_name": "错误率",
-            "data_type": "text",
+            "data_type": "lark_md",
+            "width": "120px",
             "horizontal_align": "right"
           },
           {
             "name": "status",
             "display_name": "状态",
-            "data_type": "options"
+            "data_type": "options",
+            "width": "143px"
           }
         ],
         "rows": [
@@ -1201,7 +1185,7 @@ Rendered from `examples/table-long-comparison.json` via `renderTableCard()` (res
 {
   "schema": "2.0",
   "config": {
-    "wide_screen_mode": true,
+    "width_mode": "fill",
     "update_multi": true
   },
   "header": {
@@ -1219,7 +1203,7 @@ Rendered from `examples/table-long-comparison.json` via `renderTableCard()` (res
       },
       {
         "tag": "markdown",
-        "content": "**1. 方案 A**\n- **优点**：先灰度 10% 流量观察核心指标，确认稳定后再逐步放量到全部线上实例。\n- **风险**：整体发布周期变长，需要额外安排一次值班观察窗口，但可以显著降低回滚成本。"
+        "content": "**1. 方案 A**\n- **优点**：先灰度 10% 流量观察核心指标，确认稳定后再逐步放量到全部线上实例，并在每个阶段保留人工确认窗口与完整监控告警阈值，确保任何异常都能第一时间暂停发布并回退到上一个稳定版本。\n- **风险**：整体发布周期变长，需要额外安排一次值班观察窗口，但可以显著降低回滚成本。"
       },
       {
         "tag": "hr"
@@ -1250,7 +1234,7 @@ Rendered from `examples/table-wide-matrix.json` via `renderTableCard()` (resolve
 {
   "schema": "2.0",
   "config": {
-    "wide_screen_mode": true,
+    "width_mode": "fill",
     "update_multi": true
   },
   "header": {
@@ -1268,7 +1252,7 @@ Rendered from `examples/table-wide-matrix.json` via `renderTableCard()` (resolve
       },
       {
         "tag": "markdown",
-        "content": "⚠️ 表格共 7 列（超过飞书原生表格建议列数 5），已自动转为移动友好分条摘要"
+        "content": "⚠️ 表格共 7 列，已按显式 `wide_fallback` 模式转为摘要视图"
       },
       {
         "tag": "markdown",
@@ -1297,15 +1281,15 @@ Rendered from `examples/table-wide-matrix.json` via `renderTableCard()` (resolve
 
 ## 12. Card 2.0 回复自动解析管道表格（agent-lark-reply）
 
-由 `examples/reply-card2-markdown.md` 经 `buildCardContent(md, { title: "发布周报", headerTemplate: "blue" })` 渲染。`--format card` 始终输出 Card 2.0（无 Card 1.0 回退）：代码块中的 `---` 与管道表格保持字面量；独立 `---` 转为 `hr`；短表格自动走 `native_table`（`tag: "table"`，含左/右/居中列对齐）；长单元格表格自动降级为 `kv_cards` 分条 Markdown。
+由 `examples/reply-card2-markdown.md` 经 `buildCardContent(md, { title: "发布周报", headerTemplate: "blue" })` 渲染。`--format card` 始终输出 Card 2.0（无 Card 1.0 回退）：代码块中的 `---` 与管道表格保持字面量；独立 `---` 转为 `hr`；管道表格自动走 `native_table`（`tag: "table"`，含左/右/居中列对齐与自适应列宽）。
 
-Rendered from `examples/reply-card2-markdown.md` via `buildCardContent()` (`schema: "2.0"`, auto pipe-table rendering: `native_table` + `kv_cards` + `hr`).
+Rendered from `examples/reply-card2-markdown.md` via `buildCardContent(md, { title: "发布周报", headerTemplate: "blue" })` (`schema: "2.0"`; pipe tables become Card 2.0 `table` elements with adaptive column widths, standalone `---` becomes `hr`, and fenced code blocks stay literal).
 
 ```json
 {
   "schema": "2.0",
   "config": {
-    "wide_screen_mode": true,
+    "width_mode": "fill",
     "update_multi": true
   },
   "header": {
@@ -1323,32 +1307,36 @@ Rendered from `examples/reply-card2-markdown.md` via `buildCardContent()` (`sche
       },
       {
         "tag": "table",
-        "page_size": 5,
-        "row_height": "low",
+        "page_size": 10,
+        "row_height": "auto",
+        "freeze_first_column": true,
         "header_style": {
           "text_align": "left",
           "text_size": "normal",
           "background_style": "grey",
           "bold": true,
-          "lines": 1
+          "lines": 2
         },
         "columns": [
           {
             "name": "col_0",
             "display_name": "服务",
-            "data_type": "text",
+            "data_type": "lark_md",
+            "width": "147px",
             "horizontal_align": "left"
           },
           {
             "name": "col_1",
             "display_name": "实例数",
-            "data_type": "text",
+            "data_type": "lark_md",
+            "width": "120px",
             "horizontal_align": "right"
           },
           {
             "name": "col_2",
             "display_name": "状态",
-            "data_type": "text",
+            "data_type": "lark_md",
+            "width": "120px",
             "horizontal_align": "center"
           }
         ],
@@ -1373,15 +1361,43 @@ Rendered from `examples/reply-card2-markdown.md` via `buildCardContent()` (`sche
         "content": "下方长说明表格会自动降级为零横向滚动的分条卡片："
       },
       {
-        "tag": "markdown",
-        "content": "**1. 方案 A**\n- **说明**：先灰度 10% 流量观察核心指标，确认稳定后再逐步放量到全部线上实例。"
-      },
-      {
-        "tag": "hr"
-      },
-      {
-        "tag": "markdown",
-        "content": "**2. 方案 B**\n- **说明**：一次性完成全部实例升级，最快恢复新功能上线节奏并减少沟通协调次数。"
+        "tag": "table",
+        "page_size": 10,
+        "row_height": "auto",
+        "freeze_first_column": false,
+        "header_style": {
+          "text_align": "left",
+          "text_size": "normal",
+          "background_style": "grey",
+          "bold": true,
+          "lines": 2
+        },
+        "columns": [
+          {
+            "name": "col_0",
+            "display_name": "方案",
+            "data_type": "lark_md",
+            "width": "120px",
+            "horizontal_align": "left"
+          },
+          {
+            "name": "col_1",
+            "display_name": "说明",
+            "data_type": "lark_md",
+            "width": "260px",
+            "horizontal_align": "left"
+          }
+        ],
+        "rows": [
+          {
+            "col_0": "方案 A",
+            "col_1": "先灰度 10% 流量观察核心指标，确认稳定后再逐步放量到全部线上实例。"
+          },
+          {
+            "col_0": "方案 B",
+            "col_1": "一次性完成全部实例升级，最快恢复新功能上线节奏并减少沟通协调次数。"
+          }
+        ]
       },
       {
         "tag": "markdown",

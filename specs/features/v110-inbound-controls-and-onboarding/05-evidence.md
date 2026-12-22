@@ -5,19 +5,19 @@
 - **Base commit**: `bf64d3dadf525ce43821f3de8126fede5e9e41fe` (`origin/main`, post-PR #48, `v1.0.0`)
 - **Spec branch**: `docs/v110-phase0-wave36-s2-capsule`
 - **Date**: 2026-12-22
-- **Contract pin**: `specs/features/v110-inbound-controls-and-onboarding/04-contract.md` SHA-256 `0b413ddd82284835c292416da3c51eba6d63b151fb15f960f5b4d4387fe2452f` (current snapshot after round-2 review fixes; any edit to `04-contract.md` requires updating this hash and re-running review).
+- **Contract pin**: `specs/features/v110-inbound-controls-and-onboarding/04-contract.md` SHA-256 `724abcfa2df93f578f1c67ae6b99332ea0fa779efdbfc3779442a3363e20f1d7` (current snapshot after round-3 review fixes; any edit to `04-contract.md` requires updating this hash and re-running review).
 
 ## 1. Deliverables (Phase 0, docs-only)
 
-| File | Lines | SHA-256 (current snapshot after round-2 fixes) |
+| File | Lines | SHA-256 (current snapshot after round-3 fixes) |
 | --- | --- | --- |
-| `00-context.md` | 104 | `aa0d6fa69041df18b823f4ceae372a1bdfe39a01ce7538cadb2c1367f6909a90` |
-| `01-decisions.md` | 210 | `b1d2dc3e69046dcaee3c577999ee3cbf4ca4a7d835aea0ed22ced35f57acce34` |
-| `02-design.md` | 310 | `c41f030ac9bdbf1a9abe2b3746f3734dd775a927b2a451692cba58d9d3cb0ad8` |
-| `03-tasks.md` | 149 | `2bc14451a1cc06bcf34d8867c56447d8b4070fa1abe4c6cfdb9c577d8fa37515` |
-| `04-contract.md` | 172 | `0b413ddd82284835c292416da3c51eba6d63b151fb15f960f5b4d4387fe2452f` |
+| `00-context.md` | 104 | `12ac17116a4f4931e88f78797d68fc89aaaf1a8e875ba85a37687461d74c9d76` |
+| `01-decisions.md` | 210 | `96b731d74a1138f306835678094dfecc7eb2f08e0a9ad3d503b34cab22c136fb` |
+| `02-design.md` | 310 | `73cd866240a9e619f21cd022fdff81044e9bcc325b5a307fe205430df77b10f7` |
+| `03-tasks.md` | 149 | `2f82ca7594a14ad6354a766a9e91509b8fda6519f5eb42f4040027d7b3faf3b5` |
+| `04-contract.md` | 172 | `724abcfa2df93f578f1c67ae6b99332ea0fa779efdbfc3779442a3363e20f1d7` |
 | `05-evidence.md` | this file | updated last; not self-referential |
-| `06-verify-tree.md` | 97 | `05eebee2c53dd9be7bcb53b51e9b16075f672a50c77951a7abaddd18e2fa00d2` |
+| `06-verify-tree.md` | 97 | `12e6f40920140ea74c9ee5ab448c00223373fb61154a7050576c88f41cf078af` |
 
 Non-spec files changed: **none**. `git diff origin/main --name-only` lists only the 7 `specs/features/v110-inbound-controls-and-onboarding/*.md` files. `package.json#version` stays `1.0.0`; no dependency, runtime, docs, test, script, or workflow edits.
 
@@ -70,13 +70,16 @@ Failed rounds are retained; corrective commits follow each.
 | Branch | created from `origin/main` `bf64d3d` | `docs/v110-phase0-wave36-s2-capsule` |
 | Initial capsule commit | pushed | `9b5a7dc` (PR #49) |
 | Round-1 fixes commit | pushed | `c863a58` |
-| Round-2 fixes commit | committed | `44e244426563b60b735713a1b9ef8d5707979007` |
+| Round-2 fixes commit | pushed | `44e244426563b60b735713a1b9ef8d5707979007` |
+| Evidence ledger commit (rounds 1–2) | pushed | `6b8c2c9ae88892038b5b209de67026804546afb9` |
+| Round-3 consistency fixes commit | committed | `d7088756a35b89df1f99a15dda952cd1775bd355` |
 | PR | open (not merged by worker) | https://github.com/JustinIanAI/agent-lark-ui/pull/49 |
 | CI checks | checked | `gh pr checks 49`: no checks reported on branch (repo has no configured GitHub checks at this snapshot) |
 | External review bot (e.g. `heydeer[bot]`) | checked | none observed on PR #49 at checked snapshots (re-check final) |
 | Codex review round 1 | CHANGES_REQUESTED — P0=3 / P1=6 / P2=6 (`--model 'group/deepseek-flash'`, read-only, commit `9b5a7dc`) | summary comment: https://github.com/JustinIanAI/agent-lark-ui/pull/49#issuecomment-7947597414 ; fixed in `c863a58` |
 | Codex review round 2 | CHANGES_REQUESTED — P0=1 / P1=4 / P2=4 (commit `c863a58`) | summary comment: https://github.com/JustinIanAI/agent-lark-ui/pull/49#issuecomment-7948379382 ; fixed in `44e2444` (ensureDir, markDispatched afterDelivery + assertDispatchable, lease-fenced releaseClaim, flat recall shape, batchByRoot ride-along scope, reply logging wording, evidence snapshot, test filename) |
-| Codex review round 3 | pending (re-review current commit) | — |
+| Codex review round 3 | CHANGES_REQUESTED — P0=0 / P1=0 / P2=6 (HEAD `6b8c2c9`) | summary comment: https://github.com/JustinIanAI/agent-lark-ui/pull/49#issuecomment-7949434435 ; fixed in `d708875` (SDK event-map list, skipped status split, reactions.mjs read-only reuse, AC-16/AC-19 mapping & wording, D3 reply-scoped deferral vs unconditional send/MCP bounded wait) |
+| Codex review round 4 | pending (re-review current commit) | — |
 | Final Codex verdict | pending (target APPROVE P0=0/P1=0/P2=0) | — |
 | Coordinator reply `msg_42f66719f579` | pending | — |
 | Gate 1 card (`agent-lark-send.mjs --template pr-review`, `allow_input:false`) | pending — send only once checks/reviews clear and final evidence is committed | — |

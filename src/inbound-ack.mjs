@@ -16,7 +16,15 @@ export const DEFAULT_ACK_DISPATCH_WAIT_MS = 2000;
 export const ACK_DISPATCH_POLL_MS = 50;
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
-const SAFE_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
+const SAFE_ERROR_CODES = new Set([
+  'INBOX_CORRUPT',
+  'INBOX_IO_ERROR',
+  'INBOX_CAS_CONFLICT',
+  'INBOX_INVALID_TRANSITION',
+  'INBOX_LEASE_REQUIRED',
+  'INBOX_LEASE_MISMATCH',
+  'INBOX_LEASE_EXPIRED',
+]);
 const MAX_MESSAGE_ID_LENGTH = 256;
 const MAX_LEASE_ID_LENGTH = 128;
 const MAX_COMMIT_ATTEMPTS = 3;
@@ -57,7 +65,7 @@ function readNow(now) {
 }
 
 function sanitizeCode(value, fallback) {
-  return typeof value === 'string' && SAFE_CODE_RE.test(value) ? value : fallback;
+  return typeof value === 'string' && SAFE_ERROR_CODES.has(value) ? value : fallback;
 }
 
 function messageFor(code) {
@@ -240,7 +248,6 @@ export function commitInboundAck({ inbox, messageId, leaseId, now } = {}) {
 
   if (!hasInboxApi(inbox)) return commitFailure(id, 'INBOX_NOT_CONFIGURED');
 
-  const at = readNow(now);
   let lastCode = 'INBOX_CAS_CONFLICT';
 
   for (let attempt = 0; attempt < MAX_COMMIT_ATTEMPTS; attempt += 1) {
@@ -265,7 +272,7 @@ export function commitInboundAck({ inbox, messageId, leaseId, now } = {}) {
         if (typeof inbox.ack !== 'function') {
           throw Object.assign(new Error('inbox.ack unavailable'), { code: 'INBOX_IO_ERROR' });
         }
-        inbox.ack([id], { at });
+        inbox.ack([id], { at: readNow(now) });
         return { ok: true, status: 'acked', message_id: id };
       } catch (error) {
         lastCode = sanitizeCode(error?.code, 'INBOX_IO_ERROR');
@@ -286,7 +293,7 @@ export function commitInboundAck({ inbox, messageId, leaseId, now } = {}) {
             code: 'INBOX_IO_ERROR',
           });
         }
-        inbox.ackClaimed(id, { leaseId: lease, at });
+        inbox.ackClaimed(id, { leaseId: lease, at: readNow(now) });
         return { ok: true, status: 'acked', message_id: id };
       } catch (error) {
         lastCode = sanitizeCode(error?.code, 'INBOX_IO_ERROR');

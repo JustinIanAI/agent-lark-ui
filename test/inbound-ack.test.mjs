@@ -319,6 +319,23 @@ test('inbound-ack: preflight fails closed for missing inbox, unknown target, and
   assert.equal(sanitized.ok, false);
   assert.equal(sanitized.code, 'INBOX_CORRUPT');
   assert.equal(JSON.stringify(sanitized).includes(secret), false);
+
+  // Arbitrary thrown error codes are not echoed; only known inbox codes pass.
+  const coded = makeStub(
+    {},
+    {
+      recordFor() {
+        throw Object.assign(new Error(`read failed ${secret}`), {
+          code: 'SECRET_TOKEN_ABC',
+        });
+      },
+    },
+  );
+  const mapped = preflightInboundAck({ inbox: coded, messageId: 'om_1', now: 1000 });
+  assert.equal(mapped.ok, false);
+  assert.equal(mapped.code, 'INBOX_CORRUPT');
+  assert.equal(JSON.stringify(mapped).includes('SECRET_TOKEN_ABC'), false);
+  assert.equal(JSON.stringify(mapped).includes(secret), false);
 });
 
 test('inbound-ack: preflight state matrix is read-only and lease-fenced (AC-21)', () => {
@@ -494,6 +511,71 @@ test('inbound-ack: commitInboundAck on in_flight requires the matching unexpired
     { messageId: 'om_1', options: { leaseId: 'lease_a', at: 4_000 } },
   ]);
   assert.equal(claimedStub.calls.ack.length, 0);
+
+  // The commit timestamp is re-read right before each write; a clock that
+  // crosses lease_expires_at during the read or a CAS retry cannot commit.
+  {
+    let clockValue = 4_000;
+    const advancedOnRead = makeStub(
+      { om_1: makeRecord({ state: 'in_flight', lease_id: 'lease_a', lease_expires_at: 5_000 }) },
+      {
+        recordFor(messageId, records) {
+          clockValue = 5_000;
+          return { ...records.get(messageId) };
+        },
+      },
+    );
+    const expired = commitInboundAck({
+      inbox: advancedOnRead,
+      messageId: 'om_1',
+      leaseId: 'lease_a',
+      now: () => clockValue,
+    });
+    assert.equal(expired.ok, false);
+    assert.equal(expired.code, 'INBOX_LEASE_EXPIRED');
+    assert.deepEqual(advancedOnRead.calls.ackClaimed, [
+      { messageId: 'om_1', options: { leaseId: 'lease_a', at: 5_000 } },
+    ]);
+    assert.equal(advancedOnRead.records.get('om_1').state, 'in_flight');
+  }
+  {
+    let clockValue = 4_000;
+    let claimAttempts = 0;
+    const advancedOnRetry = makeStub(
+      { om_1: makeRecord({ state: 'in_flight', lease_id: 'lease_a', lease_expires_at: 5_000 }) },
+      {
+        ackClaimed(messageId, options, records) {
+          claimAttempts += 1;
+          if (claimAttempts === 1) {
+            clockValue = 6_000;
+            const error = new Error('conflict');
+            error.code = 'INBOX_CAS_CONFLICT';
+            throw error;
+          }
+          const current = records.get(messageId);
+          if (!(current.lease_expires_at > options.at)) {
+            const error = new Error('expired');
+            error.code = 'INBOX_LEASE_EXPIRED';
+            throw error;
+          }
+          return { ...current, state: 'acked', acked_at: options.at };
+        },
+      },
+    );
+    const expiredOnRetry = commitInboundAck({
+      inbox: advancedOnRetry,
+      messageId: 'om_1',
+      leaseId: 'lease_a',
+      now: () => clockValue,
+    });
+    assert.equal(expiredOnRetry.ok, false);
+    assert.equal(expiredOnRetry.code, 'INBOX_LEASE_EXPIRED');
+    assert.deepEqual(advancedOnRetry.calls.ackClaimed, [
+      { messageId: 'om_1', options: { leaseId: 'lease_a', at: 4_000 } },
+      { messageId: 'om_1', options: { leaseId: 'lease_a', at: 6_000 } },
+    ]);
+    assert.equal(advancedOnRetry.records.get('om_1').state, 'in_flight');
+  }
 });
 
 test('inbound-ack: commitInboundAck integrates with a real inbox dispatched and acked states', (t) => {
@@ -613,6 +695,25 @@ test('inbound-ack: commitInboundAck remaps CAS races to the live terminal state 
   assert.equal(sanitized.status, 'failed');
   assert.equal(sanitized.code, 'INBOX_IO_ERROR');
   assert.equal(JSON.stringify(sanitized).includes(secret), false);
+
+  const codedCommitError = makeStub(
+    { om_1: makeRecord({ state: 'dispatched' }) },
+    {
+      ack() {
+        throw Object.assign(new Error(`boom ${secret}`), { code: 'SECRET_TOKEN_ABC' });
+      },
+    },
+  );
+  const mappedCommit = commitInboundAck({
+    inbox: codedCommitError,
+    messageId: 'om_1',
+    now: 2000,
+  });
+  assert.equal(mappedCommit.ok, false);
+  assert.equal(mappedCommit.status, 'failed');
+  assert.equal(mappedCommit.code, 'INBOX_IO_ERROR');
+  assert.equal(JSON.stringify(mappedCommit).includes('SECRET_TOKEN_ABC'), false);
+  assert.equal(JSON.stringify(mappedCommit).includes(secret), false);
 
   const corruptRead = makeStub(
     {},

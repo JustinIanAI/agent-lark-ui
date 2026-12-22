@@ -1127,6 +1127,23 @@ test('startBridge local-hitl without webhook disables inbound timers/sweeps, war
   assert.equal(fetchCalls.length, 0);
   assertTreeEqual(beforeSnapshot, snapshotTree(seeded.dir));
 
+  // V11-T1/T3: the recall handler is registered and also no-ops while
+  // local-hitl has no webhook (zero writes to the durable inbox).
+  assert.equal(
+    typeof instances.dispatcher.handlers['im.message.recalled_v1'],
+    'function',
+  );
+  const recallSkip = await instances.dispatcher.handlers['im.message.recalled_v1']({
+    event_id: 'evt_recall_skip',
+    message_id: 'om_seed_pending',
+    chat_id: 'oc_chat',
+    recall_time: '1700000000500',
+    recall_type: 'message_owner',
+  });
+  assert.equal(recallSkip.status, 'skipped_inbound_disabled');
+  assert.equal(fetchCalls.length, 0);
+  assertTreeEqual(beforeSnapshot, snapshotTree(seeded.dir));
+
   // Card action through the dispatcher commits locally with zero webhook calls.
   bridge.hitlStore.register(bridgeDecisionRequest('req_bridge_local_1'), {
     message_id: 'om_card_local',

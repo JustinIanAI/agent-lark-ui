@@ -100,6 +100,50 @@ function recordTextForPayload(record) {
   return base ? `${base}\n${note}` : note;
 }
 
+const RECALL_EVENT_TYPES = new Set([
+  'message_owner',
+  'group_owner',
+  'group_manager',
+  'enterprise_manager',
+]);
+
+function validRecallMessageId(value) {
+  if (typeof value !== 'string') return null;
+  if (value.length > 256) return null;
+  if (value.trim() === '') return null;
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(value)) return null;
+  return value;
+}
+
+function normalizeRecallEventType(value) {
+  return typeof value === 'string' && RECALL_EVENT_TYPES.has(value) ? value : null;
+}
+
+function parseRecallEventTime(value, fallback) {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return Math.trunc(value);
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed !== '') {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed) && parsed >= 0) return Math.trunc(parsed);
+    }
+  }
+  return fallback;
+}
+
+function normalizeBatchAppendOf(value) {
+  if (!value || typeof value !== 'object') return null;
+  const batchId = typeof value.batch_id === 'string' && value.batch_id !== '' ? value.batch_id : null;
+  if (!batchId) return null;
+  return {
+    batch_id: batchId,
+    message_ids: Array.isArray(value.message_ids) ? value.message_ids.map(String) : [],
+    root_id: typeof value.root_id === 'string' ? value.root_id : '',
+  };
+}
+
 function buildBatchPayload(records) {
   const ordered = [...records].sort(
     (a, b) => a.received_at - b.received_at || String(a.message_id).localeCompare(String(b.message_id)),
@@ -124,6 +168,7 @@ function buildBatchPayload(records) {
       first.context_hint && typeof first.context_hint === 'object'
         ? normalizeContextHint(first.context_hint)
         : deriveContextHintFromRecord(first),
+    append_of: normalizeBatchAppendOf(first.append_of),
     messages: ordered.map((record) => ({
       message_id: record.message_id,
       chat_id: record.chat_id,
@@ -199,6 +244,7 @@ export function createIncomingHandler({
   const activeEnrichments = new Map();
   const coalesceMs = Number(config?.inboundCoalesceMs ?? 0);
   const ackTimeoutMs = Number(config?.inboundAckTimeoutMs ?? 60_000);
+  const earlyFlush = config?.inboundEarlyFlush !== false;
   const sleepFn =
     typeof sleep === 'function' ? sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const logSecrets = () => mergeForwardSecrets(config);
@@ -358,7 +404,7 @@ export function createIncomingHandler({
     return promise;
   }
 
-  async function dispatchChat(chatId) {
+  async function dispatchChat(chatId, { steerOnly = false } = {}) {
     if (inboundDisabled) return;
     if (!inbox) return;
     inbox.reclaimExpiredLease({ at: nowMs() });
@@ -367,10 +413,11 @@ export function createIncomingHandler({
     // on failure release/dead-letter and stop so the remaining groups stay
     // unclaimed for the next tick/notify.
     for (let groupIndex = 0; groupIndex < 100; groupIndex += 1) {
-      const claimed = inbox.claimBatch(chatId, { at: nowMs() });
+      const claimed = inbox.claimBatch(chatId, { at: nowMs(), steerOnly });
       if (claimed.length === 0) break;
       const ids = claimed.map((record) => record.message_id);
       const batchId = claimed[0].batch_id;
+      const leaseId = claimed[0].lease_id;
       // Observability counter only — never part of any gateway Idempotency-Key.
       const attempt = Math.max(
         ...claimed.map((record) => Number(record.attempts) || 0),
@@ -379,6 +426,9 @@ export function createIncomingHandler({
       const payload = buildBatchPayload(claimed);
       let httpStatus = null;
       try {
+        // Read-only recheck immediately before the webhook POST: a recall
+        // observed after claim aborts with zero webhook call.
+        inbox.assertDispatchable(ids, { leaseId, at: nowMs() });
         const result = await forwardWebhook({
           url: config.webhookUrl,
           payload,
@@ -393,7 +443,29 @@ export function createIncomingHandler({
         const status = Number(result?.status ?? 0);
         httpStatus = status;
         if (status >= 200 && status < 300) {
-          inbox.markDispatched(ids, { batchId, at: nowMs() });
+          // A 2xx response is final: never route it through releaseClaim.
+          // Finalize outside the failure try/catch so a finalize error is
+          // logged sanitized and can never release or re-key the delivered
+          // batch.
+          try {
+            inbox.markDispatched(ids, {
+              batchId,
+              at: nowMs(),
+              ...(typeof leaseId === 'string' && leaseId !== '' ? { leaseId } : {}),
+              afterDelivery: true,
+            });
+          } catch (error) {
+            logger?.warn?.('Inbound dispatch final state update failed', {
+              event: 'inbound_dispatch_finalize_failed',
+              chat_id: chatId,
+              batch_id: batchId ?? null,
+              attempt,
+              message_count: ids.length,
+              message_ids: ids,
+              http_status: status,
+              error: redactError(error),
+            });
+          }
           logger?.info?.('Inbound dispatch attempted', {
             event: 'inbound_dispatch',
             outcome: 'succeeded',
@@ -416,14 +488,38 @@ export function createIncomingHandler({
             // record vanished; nothing to release
           }
         }
+        const isRecalled = (record) =>
+          record.state === 'recalled' ||
+          (record.recalled_at !== null && record.recalled_at !== undefined);
         const inFlight = live.filter((record) => record.state === 'in_flight');
-        const exhausted = inFlight.filter((record) => record.attempts > record.max_retries);
-        const retryable = inFlight.filter((record) => record.attempts <= record.max_retries);
-        if (retryable.length > 0) {
-          inbox.releaseClaim(
-            retryable.map((record) => record.message_id),
-            { at: nowMs(), error: String(error?.message ?? error) },
-          );
+        const exhausted = inFlight.filter(
+          (record) => !isRecalled(record) && record.attempts > record.max_retries,
+        );
+        const retryable = inFlight.filter(
+          (record) => !isRecalled(record) && record.attempts <= record.max_retries,
+        );
+        const releaseable = inFlight.filter(
+          (record) => isRecalled(record) || record.attempts <= record.max_retries,
+        );
+        if (releaseable.length > 0) {
+          try {
+            inbox.releaseClaim(
+              releaseable.map((record) => record.message_id),
+              {
+                at: nowMs(),
+                error: String(error?.message ?? error),
+                ...(typeof leaseId === 'string' && leaseId !== '' ? { leaseId } : {}),
+              },
+            );
+          } catch (releaseError) {
+            logger?.warn?.('Inbound dispatch claim release failed', {
+              event: 'inbound_dispatch_release_failed',
+              chat_id: chatId,
+              batch_id: batchId ?? null,
+              message_ids: releaseable.map((record) => record.message_id),
+              error: redactError(releaseError),
+            });
+          }
         }
         if (exhausted.length > 0) {
           inbox.markDeadLetter(
@@ -463,12 +559,12 @@ export function createIncomingHandler({
     }
   }
 
-  function notify(chatId) {
+  function notify(chatId, { steerOnly = false } = {}) {
     if (inboundDisabled) return Promise.resolve();
     const previous = inflight.get(chatId) ?? Promise.resolve();
     const next = previous
       .catch(() => undefined)
-      .then(() => dispatchChat(chatId))
+      .then(() => dispatchChat(chatId, { steerOnly }))
       .finally(() => {
         if (inflight.get(chatId) === next) inflight.delete(chatId);
       });
@@ -497,6 +593,12 @@ export function createIncomingHandler({
 
   function schedule(record) {
     const chatId = record.chat_id;
+    const intent = normalizeContextHint(record.context_hint).delivery_intent;
+    if (intent === 'steer' && earlyFlush) {
+      // Early Flush: steer bypasses the coalesce timer and drains only
+      // steer-containing candidates; queue-only groups stay queued/windowed.
+      return scheduleNow(record, { steerOnly: true });
+    }
     const window = coalesceMs > 0 ? ensureCoalesceWindow(chatId) : null;
     const enrichPromise = startEnrichment(record);
     if (window) window.enrichments.add(enrichPromise);
@@ -512,9 +614,11 @@ export function createIncomingHandler({
     return track(task);
   }
 
-  function scheduleNow(record) {
+  function scheduleNow(record, { steerOnly = false } = {}) {
     const enrichPromise = startEnrichment(record);
-    return track(enrichPromise.then(() => notify(record.chat_id)));
+    return track(
+      enrichPromise.then(() => notify(record.chat_id, { steerOnly })),
+    );
   }
 
   async function flush() {
@@ -876,8 +980,86 @@ export function createIncomingHandler({
     }
   }
 
+  async function handleRecallEvent(data) {
+    if (inboundDisabled) return { status: 'skipped_inbound_disabled' };
+    if (!inbox) return { status: 'skipped_no_inbox' };
+    const messageId = validRecallMessageId(data?.message_id);
+    if (!messageId) {
+      logger?.warn?.('Ignoring malformed inbound recall event', {
+        event: 'inbound_recall_ignored',
+        reason: 'invalid_message_id',
+      });
+      return { status: 'ignored_malformed' };
+    }
+    const recallType = normalizeRecallEventType(data?.recall_type);
+    const at = parseRecallEventTime(data?.recall_time, nowMs());
+    const chatId =
+      typeof data?.chat_id === 'string' && data.chat_id.trim() !== ''
+        ? data.chat_id
+        : undefined;
+    let current;
+    try {
+      current = inbox.recordFor(messageId);
+    } catch (error) {
+      if (error?.code === 'INBOX_RECORD_NOT_FOUND') {
+        return { status: 'unknown_message', message_id: messageId };
+      }
+      logger?.warn?.('Inbound recall lookup failed', {
+        event: 'inbound_recall_failed',
+        message_id: messageId,
+        error: redactError(error),
+      });
+      return { status: 'error', message_id: messageId };
+    }
+    if (chatId !== undefined && current.chat_id !== chatId) {
+      logger?.info?.('Inbound recall event chat mismatch ignored', {
+        event: 'inbound_recall_ignored',
+        reason: 'chat_mismatch',
+        message_id: messageId,
+      });
+      return { status: 'ignored_chat_mismatch', message_id: messageId };
+    }
+    try {
+      const result = inbox.markRecalled(messageId, {
+        at,
+        recallType,
+        source: 'inbound_event',
+        ...(chatId !== undefined ? { chatId } : {}),
+      });
+      const outcome = result?.outcome;
+      if (outcome === 'ignored_chat_mismatch') {
+        logger?.info?.('Inbound recall event chat mismatch ignored', {
+          event: 'inbound_recall_ignored',
+          reason: 'chat_mismatch',
+          message_id: messageId,
+        });
+        return { status: 'ignored_chat_mismatch', message_id: messageId };
+      }
+      if (outcome === 'conflict') {
+        logger?.warn?.('Inbound recall transition conflicted', {
+          event: 'inbound_recall_conflict',
+          message_id: messageId,
+        });
+        return { status: 'conflict', message_id: messageId };
+      }
+      return {
+        status: outcome ?? 'error',
+        message_id: messageId,
+        recalled_after_dispatch: result?.recalled_after_dispatch === true,
+      };
+    } catch (error) {
+      logger?.warn?.('Inbound recall transition failed', {
+        event: 'inbound_recall_failed',
+        message_id: messageId,
+        error: redactError(error),
+      });
+      return { status: 'error', message_id: messageId };
+    }
+  }
+
   handleFeishuEvent.flush = flush;
   handleFeishuEvent.tick = tick;
+  handleFeishuEvent.handleRecallEvent = handleRecallEvent;
   return handleFeishuEvent;
 }
 
@@ -1058,6 +1240,7 @@ export async function startBridge({
         maxRevisionsPerRecord:
           config.inboundMaxRevisions ?? DEFAULT_MAX_REVISIONS_PER_RECORD,
         batchByRoot: config.inboundBatchByRoot === true,
+        appendMerge: config.inboundAppendMerge !== false,
       })
     : null;
 
@@ -1181,6 +1364,7 @@ export async function startBridge({
     loggerLevel: toSdkLoggerLevel(sdk, config.logLevel),
   }).register({
     'im.message.receive_v1': handler,
+    'im.message.recalled_v1': handler.handleRecallEvent,
     'card.action.trigger': cardActionHandler,
   });
 

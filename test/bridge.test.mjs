@@ -159,6 +159,7 @@ test('allowlisted p2p message is forwarded with the clean generic payload', asyn
       has_explicit_mention: true,
       thread_root_id: '',
       related_request_id: null,
+      delivery_intent: 'steer',
     },
   });
 });

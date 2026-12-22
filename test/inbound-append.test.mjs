@@ -520,3 +520,65 @@ test('V11-T2 append: bounded-scan performance smoke over many prior batches', (t
     `append_of claim scan over ${priorBatches.length} prior batches took ${elapsedMs.toFixed(1)}ms`,
   );
 });
+
+test('V11-T2 append: appendMerge false suppresses persisted append_of on preview, claim and requeue', (t) => {
+  {
+    const { dir, inbox, state } = makeEnv(t);
+    state.t = 1_000;
+    deliverBatch(inbox, { ids: ['om_p'], rootId: 'root-r' });
+    state.t = 2_000;
+    enqueueReady(inbox, { message_id: 'om_a', root_id: 'root-r' });
+    enqueueReady(inbox, { message_id: 'om_b', root_id: 'root-r' });
+    const inFlight = inbox.claimBatch('oc_1', { at: 2_000 });
+    assert.equal(inFlight[0].append_of?.batch_id, inbox.batchIdFor('oc_1', ['om_p']));
+    inbox.releaseClaim(['om_a', 'om_b'], {
+      at: 2_100,
+      error: 'abort',
+      leaseId: inFlight[0].lease_id,
+    });
+    assert.notEqual(inbox.recordFor('om_a').append_of, null);
+
+    const disabled = createInboundInbox({
+      dir,
+      now: () => 3_000,
+      scrubber,
+      appendMerge: false,
+    });
+    const preview = disabled.peekUnacked({ chatId: 'oc_1' });
+    const receivedBatch = preview.batches.find((batch) =>
+      batch.message_ids.includes('om_a'),
+    );
+    assert.equal(receivedBatch.append_of, null);
+    const claimed = disabled.claimBatch('oc_1', { at: 3_000 });
+    assert.equal(claimed.length, 2);
+    for (const record of claimed) assert.equal(record.append_of, null);
+    for (const record of claimed) {
+      assert.equal(disabled.recordFor(record.message_id).append_of, null);
+    }
+  }
+  {
+    const { dir, inbox, state } = makeEnv(t);
+    state.t = 1_000;
+    deliverBatch(inbox, { ids: ['om_p'], rootId: 'root-r' });
+    state.t = 2_000;
+    enqueueReady(inbox, { message_id: 'om_x', root_id: 'root-r' });
+    const claimed = inbox.claimBatch('oc_1', { at: 2_000 });
+    assert.notEqual(claimed[0].append_of, null);
+    inbox.markDispatched(['om_x'], {
+      batchId: claimed[0].batch_id,
+      leaseId: claimed[0].lease_id,
+      at: 2_100,
+    });
+
+    const disabled = createInboundInbox({
+      dir,
+      now: () => 3_000,
+      scrubber,
+      appendMerge: false,
+    });
+    const requeued = disabled.requeueUnacked(['om_x'], { at: 3_000 });
+    const requeuedRecord = Array.isArray(requeued) ? requeued[0] : requeued;
+    assert.equal(requeuedRecord.append_of, null);
+    assert.equal(disabled.recordFor('om_x').append_of, null);
+  }
+});

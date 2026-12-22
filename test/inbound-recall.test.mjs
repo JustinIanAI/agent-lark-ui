@@ -982,3 +982,105 @@ test('V11-T2 recall: existing group batch_id is preserved across batchByRoot con
   assert.equal(next[1].batch_id, storedBatchId);
   assert.equal(next[0].append_of, null);
 });
+
+test('V11-T2 recall: afterDelivery never rewrites terminal recalled annotations on acked or dead_letter', (t) => {
+  {
+    const { inbox } = makeInbox(t);
+    enqueueReady(inbox, { message_id: 'om_a' });
+    enqueueReady(inbox, { message_id: 'om_b' });
+    const claimed = inbox.claimBatch('oc_1', { at: 1_000 });
+    const leaseId = claimed[0].lease_id;
+    const batchId = claimed[0].batch_id;
+    inbox.ackClaimed('om_b', { leaseId, at: 1_001 });
+    inbox.markRecalled('om_b', { at: 1_002 });
+    assert.equal(inbox.recordFor('om_b').state, 'acked');
+    const finalized = inbox.markDispatched(['om_a', 'om_b'], {
+      batchId,
+      leaseId,
+      at: 1_003,
+      afterDelivery: true,
+    });
+    assert.deepEqual(finalized, {
+      dispatched_ids: ['om_a'],
+      recalled_ids: ['om_b'],
+    });
+    const a = inbox.recordFor('om_a');
+    const b = inbox.recordFor('om_b');
+    assert.equal(a.state, 'dispatched');
+    assert.equal(b.state, 'acked');
+    assert.equal(b.acked_at, 1_001);
+    assert.equal(b.recalled_at, 1_002);
+    assert.equal(b.recalled_after_dispatch, false);
+    assert.equal(b.lease_id, null);
+    assert.equal(inbox.status().recalled, 0);
+  }
+  {
+    const { inbox } = makeInbox(t);
+    enqueueReady(inbox, { message_id: 'om_a' });
+    enqueueReady(inbox, { message_id: 'om_b' });
+    const claimed = inbox.claimBatch('oc_1', { at: 2_000 });
+    const leaseId = claimed[0].lease_id;
+    const batchId = claimed[0].batch_id;
+    inbox.markDeadLetter(['om_b'], { at: 2_001, error: 'dead' });
+    inbox.markRecalled('om_b', { at: 2_002 });
+    assert.equal(inbox.recordFor('om_b').state, 'dead_letter');
+    const finalized = inbox.markDispatched(['om_a', 'om_b'], {
+      batchId,
+      leaseId,
+      at: 2_003,
+      afterDelivery: true,
+    });
+    assert.deepEqual(finalized, {
+      dispatched_ids: ['om_a'],
+      recalled_ids: ['om_b'],
+    });
+    const a = inbox.recordFor('om_a');
+    const b = inbox.recordFor('om_b');
+    assert.equal(a.state, 'dispatched');
+    assert.equal(b.state, 'dead_letter');
+    assert.equal(b.dead_letter_at, 2_001);
+    assert.equal(b.recalled_at, 2_002);
+    assert.equal(b.lease_id, null);
+    assert.equal(inbox.status().recalled, 0);
+  }
+});
+
+test('V11-T2 recall: releaseClaim retries a concurrent recall CAS race into recalled + received', (t) => {
+  const dir = inboxDir(t);
+  let armed = false;
+  let triggered = false;
+  const inbox = createInboundInbox({
+    dir,
+    now: () => 1_000,
+    scrubber,
+    linkSync: (src, dest) => {
+      if (armed && !triggered) {
+        triggered = true;
+        inbox.markRecalled('om_b', { at: 1_001 });
+      }
+      return fs.linkSync(src, dest);
+    },
+  });
+  enqueueReady(inbox, { message_id: 'om_a' });
+  enqueueReady(inbox, { message_id: 'om_b' });
+  const claimed = inbox.claimBatch('oc_1', { at: 1_000 });
+  armed = true;
+  const released = inbox.releaseClaim(['om_a', 'om_b'], {
+    at: 1_002,
+    error: 'pre-forward abort',
+    leaseId: claimed[0].lease_id,
+  });
+  armed = false;
+  assert.equal(triggered, true);
+  assert.equal(Array.isArray(released), true);
+  assert.equal(released.length, 2);
+  const a = inbox.recordFor('om_a');
+  const b = inbox.recordFor('om_b');
+  assert.equal(a.state, 'received');
+  assert.equal(a.lease_id, null);
+  assert.equal(b.state, 'recalled');
+  assert.equal(b.recalled_at, 1_001);
+  assert.equal(b.recalled_after_dispatch, false);
+  assert.equal(b.lease_id, null);
+  assert.equal(b.lease_expires_at, null);
+});

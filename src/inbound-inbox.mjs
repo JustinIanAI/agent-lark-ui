@@ -936,8 +936,9 @@ export function createInboundInbox({
     const selected = eligible[0];
     const orderedMembers = selected.members;
     const batchId = selected.batch_id;
-    const appendOf =
-      selected.kind === 'existing' && !selected.rederived
+    const appendOf = !appendMerge
+      ? null
+      : selected.kind === 'existing' && !selected.rederived
         ? storedAppendOfForGroup(orderedMembers)
         : resolveAppendOf({
             chatId,
@@ -1161,16 +1162,14 @@ export function createInboundInbox({
           const recalled = isRecalledRecord(current);
           let next;
           if (recalled) {
-            if (current.state === 'recalled' && current.recalled_after_dispatch === true) {
+            if (current.state !== 'in_flight') {
+              // Terminal acked/dead_letter annotations and already-recalled
+              // records keep their state; afterDelivery must never rewrite them.
               recalledIds.push(current.message_id);
               finalized = true;
               break;
             }
-            if (
-              explicitLease !== null &&
-              current.state === 'in_flight' &&
-              current.lease_id !== explicitLease
-            ) {
+            if (explicitLease !== null && current.lease_id !== explicitLease) {
               throw inboxError(
                 'INBOX_LEASE_MISMATCH',
                 `markDispatched for ${current.message_id} lease_id does not match.`,
@@ -1284,8 +1283,7 @@ export function createInboundInbox({
     const ids = Array.isArray(messageIds) ? messageIds : [messageIds];
     const explicitLease =
       leaseId !== undefined && leaseId !== null ? assetLeaseOrThrow(leaseId) : null;
-    const currents = ids.map((messageId) => readRecord(messageId));
-    for (const current of currents) {
+    const validateReleaseCurrent = (current) => {
       if (current.state !== 'in_flight') {
         throw inboxError(
           'INBOX_INVALID_TRANSITION',
@@ -1312,45 +1310,61 @@ export function createInboundInbox({
           `releaseClaim for recalled record ${current.message_id} requires a lease_id.`,
         );
       }
+    };
+    const currents = ids.map((messageId) => readRecord(messageId));
+    for (const current of currents) {
+      validateReleaseCurrent(current);
     }
     const publishedTransitions = [];
     const results = [];
-    for (const current of currents) {
-      const recalled = isRecalledRecord(current);
-      const next = {
-        ...current,
-        state: recalled ? 'recalled' : 'received',
-        recalled_after_dispatch: recalled
-          ? current.recalled_after_dispatch === true
-          : false,
-        lease_id: null,
-        lease_expires_at: null,
-        last_error:
-          error === undefined || error === null ? `dispatch failed at ${nowMs}` : String(error),
-        state_version: current.state_version + 1,
-      };
-      let published;
-      try {
-        published = publish(current.message_id, scrubEnvelope(next), next.state_version);
-      } catch (publishError) {
-        rollbackPublishedTransitions(publishedTransitions);
-        throw publishError;
-      }
-      if (!published.ok) {
-        rollbackPublishedTransitions(publishedTransitions);
-        throw inboxError(
-          'INBOX_CAS_CONFLICT',
-          `Inbox transition for ${current.message_id} lost a CAS race.`,
-          { conflict: true },
+    for (const initial of currents) {
+      for (let attempt = 0; attempt < RECALL_CAS_MAX_ATTEMPTS; attempt += 1) {
+        let current;
+        try {
+          current = attempt === 0 ? initial : readRecord(initial.message_id);
+          validateReleaseCurrent(current);
+        } catch (validationError) {
+          rollbackPublishedTransitions(publishedTransitions);
+          throw validationError;
+        }
+        const recalled = isRecalledRecord(current);
+        const next = {
+          ...current,
+          state: recalled ? 'recalled' : 'received',
+          recalled_after_dispatch: recalled
+            ? current.recalled_after_dispatch === true
+            : false,
+          lease_id: null,
+          lease_expires_at: null,
+          last_error:
+            error === undefined || error === null ? `dispatch failed at ${nowMs}` : String(error),
+          state_version: current.state_version + 1,
+        };
+        let published;
+        try {
+          published = publish(current.message_id, scrubEnvelope(next), next.state_version);
+        } catch (publishError) {
+          rollbackPublishedTransitions(publishedTransitions);
+          throw publishError;
+        }
+        if (!published.ok) {
+          if (attempt + 1 < RECALL_CAS_MAX_ATTEMPTS) continue;
+          rollbackPublishedTransitions(publishedTransitions);
+          throw inboxError(
+            'INBOX_CAS_CONFLICT',
+            `Inbox transition for ${current.message_id} lost a CAS race.`,
+            { conflict: true },
+          );
+        }
+        publishedTransitions.push({ original: current, revision: published.revision });
+        results.push(
+          withRecordDefaults({
+            ...(published.entry ?? next),
+            state_version: published.revision,
+          }),
         );
+        break;
       }
-      publishedTransitions.push({ original: current, revision: published.revision });
-      results.push(
-        withRecordDefaults({
-          ...(published.entry ?? next),
-          state_version: published.revision,
-        }),
-      );
     }
     return ids.length === 1 ? results[0] : results;
   }
@@ -1400,7 +1414,7 @@ export function createInboundInbox({
       currents.push(record);
     }
     if (currents.length === 0) return [];
-    const sharedAppendOf = storedAppendOfForGroup(currents);
+    const sharedAppendOf = appendMerge ? storedAppendOfForGroup(currents) : null;
     const buckets = new Map();
     for (const record of currents) {
       const bucketKey = batchByRoot
@@ -2070,7 +2084,7 @@ export function createInboundInbox({
         batch: {
           chat_id: group.chat_id,
           batch_id: group.batch_id,
-          append_of: normalizeAppendOf(records[0]?.append_of),
+          append_of: appendMerge ? normalizeAppendOf(records[0]?.append_of) : null,
           state,
           claimable,
           message_ids: records.map((record) => record.message_id),

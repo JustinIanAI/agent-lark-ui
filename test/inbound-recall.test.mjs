@@ -870,3 +870,115 @@ test('V11-T2 recall: claim rollback turns a concurrently annotated member into r
   const retry = inbox.claimBatch('oc_1', { at: 1_002 });
   assert.deepEqual(retry.map((record) => record.message_id), ['om_b']);
 });
+
+test('V11-T2 recall: bulk ACK CAS race with recall maps to recalled bucket, not errors', (t) => {
+  {
+    const dir = inboxDir(t);
+    let armed = false;
+    let triggered = false;
+    const inbox = createInboundInbox({
+      dir,
+      now: () => 1_000,
+      scrubber,
+      linkSync: (src, dest) => {
+        if (armed && !triggered) {
+          triggered = true;
+          inbox.markRecalled('om_1', { at: 1_001 });
+        }
+        return fs.linkSync(src, dest);
+      },
+    });
+    enqueueReady(inbox, { message_id: 'om_1' });
+    const claimed = inbox.claimBatch('oc_1', { at: 1_000 });
+    armed = true;
+    const envelope = ackInboundMessages({
+      inbox,
+      messageIds: ['om_1'],
+      leaseId: claimed[0].lease_id,
+      now: 1_002,
+    });
+    armed = false;
+    assert.equal(triggered, true);
+    assert.equal(envelope.ok, true);
+    assert.deepEqual(envelope.recalled, ['om_1']);
+    assert.deepEqual(envelope.acked, []);
+    assert.deepEqual(envelope.in_flight, []);
+    assert.deepEqual(envelope.errors, []);
+    assert.equal(inbox.recordFor('om_1').recalled_at, 1_001);
+  }
+  {
+    const dir = inboxDir(t);
+    let armed = false;
+    let triggered = false;
+    const inbox = createInboundInbox({
+      dir,
+      now: () => 1_000,
+      scrubber,
+      linkSync: (src, dest) => {
+        if (armed && !triggered) {
+          triggered = true;
+          inbox.markRecalled('om_1', { at: 1_002 });
+        }
+        return fs.linkSync(src, dest);
+      },
+    });
+    enqueueReady(inbox, { message_id: 'om_1' });
+    const claimed = inbox.claimBatch('oc_1', { at: 1_000 });
+    inbox.markDispatched(['om_1'], {
+      batchId: claimed[0].batch_id,
+      leaseId: claimed[0].lease_id,
+      at: 1_001,
+    });
+    armed = true;
+    const envelope = ackInboundMessages({
+      inbox,
+      messageIds: ['om_1'],
+      now: 1_003,
+    });
+    armed = false;
+    assert.equal(triggered, true);
+    assert.equal(envelope.ok, true);
+    assert.deepEqual(envelope.recalled, ['om_1']);
+    assert.deepEqual(envelope.acked, []);
+    assert.deepEqual(envelope.errors, []);
+    const record = inbox.recordFor('om_1');
+    assert.equal(record.state, 'recalled');
+    assert.equal(record.recalled_after_dispatch, true);
+  }
+});
+
+test('V11-T2 recall: existing group batch_id is preserved across batchByRoot config change without recall', (t) => {
+  const dir = inboxDir(t);
+  const legacy = createInboundInbox({
+    dir,
+    now: () => 1_000,
+    scrubber,
+    batchByRoot: false,
+  });
+  enqueueReady(legacy, { message_id: 'om_a', root_id: 'root-r' });
+  enqueueReady(legacy, { message_id: 'om_b', root_id: 'root-r' });
+  const claimed = legacy.claimBatch('oc_1', { at: 1_000 });
+  const storedBatchId = claimed[0].batch_id;
+  assert.equal(storedBatchId, deriveBatchId('oc_1', ['om_a', 'om_b']));
+  legacy.releaseClaim(['om_a', 'om_b'], {
+    at: 1_001,
+    error: 'abort',
+    leaseId: claimed[0].lease_id,
+  });
+
+  const upgraded = createInboundInbox({
+    dir,
+    now: () => 2_000,
+    scrubber,
+    batchByRoot: true,
+  });
+  const candidates = upgraded.listClaimCandidates('oc_1');
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0].key, storedBatchId);
+  assert.equal(candidates[0].kind, 'existing');
+  const next = upgraded.claimBatch('oc_1', { at: 2_000 });
+  assert.equal(next.length, 2);
+  assert.equal(next[0].batch_id, storedBatchId);
+  assert.equal(next[1].batch_id, storedBatchId);
+  assert.equal(next[0].append_of, null);
+});

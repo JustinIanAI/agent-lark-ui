@@ -675,6 +675,19 @@ export function createInboundInbox({
     return deriveBatchId(chatId, ids);
   }
 
+  function batchIdMatchesMembershipFormula(chatId, members, storedBatchId) {
+    const ids = members.map((member) => member.message_id);
+    if (storedBatchId === deriveBatchId(chatId, ids)) return true;
+    const roots = new Set(members.map((member) => trimmedRootId(member)));
+    if (roots.size === 1) {
+      const root = [...roots][0];
+      if (root !== '' && storedBatchId === deriveTopicBatchId(chatId, root, ids)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function compareClaimCandidate(left, right) {
     if (left.rank !== right.rank) return left.rank - right.rank;
     if (left.kind === 'existing' && right.kind === 'existing') {
@@ -701,9 +714,11 @@ export function createInboundInbox({
    * rank 0 existing batch_id group with a steer member, rank 1 fresh steer
    * group, rank 2 existing queue-only group, rank 3 fresh queue-only group.
    * Members stay sorted by `(received_at, message_id)`. A received group
-   * carrying a persisted `batch_id` that lost a recalled member re-derives
-   * its batch identity from the exact remaining membership so a reduced
-   * payload never reuses a stale idempotency key.
+   * carrying a persisted `batch_id` that lost a recalled member no longer
+   * matches a deterministic membership formula (flat or topic) and re-derives
+   * its batch identity from the exact remaining membership under the current
+   * config so a reduced payload never reuses a stale idempotency key; groups
+   * whose stored id still matches either formula keep it (no recall re-key).
    */
   function buildClaimCandidates(chatId, allRecords) {
     const dispatchable = allRecords.filter(
@@ -727,7 +742,11 @@ export function createInboundInbox({
     for (const [storedBatchId, groupMembers] of existing) {
       const members = [...groupMembers].sort(compareClaimOrder);
       const derivedBatchId = deriveRederivedBatchId(chatId, members);
-      const rederived = storedBatchId !== derivedBatchId;
+      const rederived = !batchIdMatchesMembershipFormula(
+        chatId,
+        members,
+        storedBatchId,
+      );
       const batchId = rederived ? derivedBatchId : storedBatchId;
       const steer = members.some(isSteerRecord);
       candidates.push({
@@ -2374,6 +2393,13 @@ export function ackInboundMessages({ inbox, messageIds, now, leaseId } = {}) {
     buckets.ok = false;
     buckets.errors.push({ message_id: messageId, code });
   };
+  const becameRecalled = (messageId) => {
+    try {
+      return isRecalledRecord(inbox.recordFor(messageId));
+    } catch {
+      return false;
+    }
+  };
   for (const messageId of messageIds) {
     let current;
     try {
@@ -2414,18 +2440,10 @@ export function ackInboundMessages({ inbox, messageIds, now, leaseId } = {}) {
         buckets.in_flight.pop();
         buckets.acked.push(messageId);
       } catch (error) {
-        if (error?.code === 'INBOX_INVALID_TRANSITION' || error?.code === 'INBOX_RECALLED') {
-          let fresh = null;
-          try {
-            fresh = inbox.recordFor(messageId);
-          } catch {
-            fresh = null;
-          }
-          if (fresh && isRecalledRecord(fresh)) {
-            buckets.in_flight.pop();
-            buckets.recalled.push(messageId);
-            continue;
-          }
+        if (becameRecalled(messageId)) {
+          buckets.in_flight.pop();
+          buckets.recalled.push(messageId);
+          continue;
         }
         fail(messageId, error?.code ?? 'INBOX_CAS_CONFLICT');
       }
@@ -2436,17 +2454,9 @@ export function ackInboundMessages({ inbox, messageIds, now, leaseId } = {}) {
       inbox.ack([messageId], { at });
       buckets.acked.push(messageId);
     } catch (error) {
-      if (error?.code === 'INBOX_INVALID_TRANSITION' || error?.code === 'INBOX_RECALLED') {
-        let fresh = null;
-        try {
-          fresh = inbox.recordFor(messageId);
-        } catch {
-          fresh = null;
-        }
-        if (fresh && isRecalledRecord(fresh)) {
-          buckets.recalled.push(messageId);
-          continue;
-        }
+      if (becameRecalled(messageId)) {
+        buckets.recalled.push(messageId);
+        continue;
       }
       fail(messageId, error?.code ?? 'INBOX_CAS_CONFLICT');
     }

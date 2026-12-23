@@ -50,7 +50,7 @@ const RELEASE_CONTRACTS = {
   },
 };
 
-const RELEASE_PROCESS_HEADINGS = [
+const RELEASE_PROCESS_HEADINGS_V100 = [
   '## Release gate stages',
   '## Exact-HEAD release sequence',
   '## npm publish pre-flight checklist',
@@ -59,6 +59,31 @@ const RELEASE_PROCESS_HEADINGS = [
   '## Human Gate 2 approval record',
   '## Scope boundary (Wave 3.6 deferred)',
 ];
+
+const RELEASE_PROCESS_HEADINGS_V110 = [
+  '## Release gate stages',
+  '## Exact-HEAD release sequence',
+  '## npm publish pre-flight checklist',
+  '## Post-publish verification',
+  '## Rollback and deprecation protocol',
+  '## Human Gate 2 approval record',
+  '## Scope boundary (Wave 3.6 shipped; S1/S3 deferred)',
+];
+
+function releaseProcessContract(version) {
+  if (version !== '1.0.0') {
+    return {
+      headings: RELEASE_PROCESS_HEADINGS_V110,
+      scopeHeading: '## Scope boundary (Wave 3.6 shipped; S1/S3 deferred)',
+      scopeKind: 'shipped',
+    };
+  }
+  return {
+    headings: RELEASE_PROCESS_HEADINGS_V100,
+    scopeHeading: '## Scope boundary (Wave 3.6 deferred)',
+    scopeKind: 'deferred',
+  };
+}
 
 const PENDING_MARKER = '<!-- W4-T12:PENDING -->';
 const USER_DOCS = ['README.md', 'docs/QUICKSTART.md', 'docs/INTEGRATIONS.md', 'docs/AGENT-ONBOARDING.md'];
@@ -211,7 +236,7 @@ export async function runReleaseDocs({
   const notesLines = notesText.split(/\r?\n/);
   {
     const escapedVersion = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const titleOk = notesLines.some((line) => new RegExp(`^#\\s+.*v${escapedVersion}(?:\\b|$)`).test(line.trim()));
+    const titleOk = notesLines.some((line) => new RegExp(`^#\\s+.*v${escapedVersion}(?:\\s|$)`).test(line.trim()));
     const dateOk = /^Release date:\s*\d{4}-\d{2}-\d{2}\s*$/m.test(notesText);
     const provenanceOk = contract.provenanceChecks.every(([, pattern]) => pattern.test(notesText));
     addCheck(
@@ -330,9 +355,10 @@ export async function runReleaseDocs({
 
   // Release process doc
   {
+    const processContract = releaseProcessContract(version);
     const processPath = path.join(repoRoot, 'docs', 'release-process.md');
     const processText = fs.existsSync(processPath) ? fs.readFileSync(processPath, 'utf8') : '';
-    const missingHeadings = RELEASE_PROCESS_HEADINGS.filter((heading) => headingIndex(processText, heading) === -1);
+    const missingHeadings = processContract.headings.filter((heading) => headingIndex(processText, heading) === -1);
     addCheck(
       'release_process_sections',
       fs.existsSync(processPath) && missingHeadings.length === 0,
@@ -354,31 +380,37 @@ export async function runReleaseDocs({
       processFlat.includes('shasum -a 256') &&
       processFlat.includes('dist.integrity') &&
       processFlat.includes('dist.shasum') &&
-      processFlat.includes('npm deprecate agent-lark-ui@1.0.0');
+      processFlat.includes(`npm deprecate agent-lark-ui@${version}`) &&
+      processFlat.includes(`docs/releases/v${version}.md`) &&
+      processFlat.includes(`agent-lark-ui-${version}.tgz`) &&
+      processFlat.includes(`agent-lark-ui@${version}`);
     addCheck(
       'release_process_preflight_rollback',
       preflightOk,
       preflightOk ? 'pre-flight, post-publish, and rollback tokens present' : 'required pre-flight/post-publish/rollback content missing',
       'RELEASE_PROCESS_SECTION_MISSING',
     );
-    const scope = sectionBetween(processText, '## Scope boundary (Wave 3.6 deferred)', RELEASE_PROCESS_HEADINGS) ?? '';
-    if (version === '1.0.0') {
+    const scope = sectionBetween(processText, processContract.scopeHeading, processContract.headings) ?? '';
+    if (processContract.scopeKind === 'deferred') {
       const scopeOk = /deferred/i.test(scope) && /INB-001/.test(scope) && /INB-002/.test(scope) && /INB-003/.test(scope);
       addCheck('release_process_wave36_deferral', scopeOk, scopeOk ? 'Wave 3.6 deferral recorded' : 'Wave 3.6 deferral statement incomplete', 'RELEASE_PROCESS_SECTION_MISSING');
     } else {
-      const historyOk =
+      const shippedOk =
+        /\bships\b|\bshipped\b/i.test(scope) &&
         /deferred/i.test(scope) &&
-        /Follow-up scope decision/i.test(scope) &&
         /v1\.1\.0/.test(scope) &&
+        /v1\.0\.0/.test(scope) &&
+        /S1/.test(scope) &&
+        /S3/.test(scope) &&
         /INB-001/.test(scope) &&
         /INB-002/.test(scope) &&
         /INB-003/.test(scope);
       addCheck(
-        'release_process_wave36_history',
-        historyOk,
-        historyOk
-          ? 'v1.0.0 deferral retained as historical record; v1.1.0 follow-up assigns Wave 3.6'
-          : 'release-process Wave 3.6 historical/follow-up scope statement incomplete',
+        'release_process_wave36_scope',
+        shippedOk,
+        shippedOk
+          ? 'v1.1.0 Wave 3.6 shipped scope and S1/S3 deferral recorded; v1.0.0 history retained'
+          : 'release-process Wave 3.6 shipped/deferred scope statement incomplete for current version',
         'RELEASE_PROCESS_SECTION_MISSING',
       );
     }

@@ -818,6 +818,17 @@ test('release-docs fails closed on sanitization, changelog, pending-marker and p
     }
   }
 
+  const restoreNotesTitleSuffix = editFile(notesRel, (text) =>
+    text.replace(`# agent-lark-ui v${VERSION}`, `# agent-lark-ui v${VERSION}-rc.1`),
+  );
+  try {
+    const result = await runReleaseDocs({ repoRoot: fixtureRoot });
+    assert.equal(result.status, 'FAIL');
+    assert.ok(result.failures.some((failure) => failure.code === 'RELEASE_NOTES_SECTION_MISSING'));
+  } finally {
+    restoreNotesTitleSuffix();
+  }
+
   const restoreNotesSecret = editFile(notesRel, (text) => `${text}\nLARK_APP_SECRET=${'abc123def456ghi789'}\n`);
   try {
     const result = await runReleaseDocs({ repoRoot: fixtureRoot });
@@ -867,6 +878,16 @@ test('release-docs fails closed on sanitization, changelog, pending-marker and p
     assert.ok(result.failures.some((failure) => failure.code === 'RELEASE_PROCESS_SECTION_MISSING'));
   } finally {
     restoreProcessHeading();
+  }
+
+  const restoreProcessDeprecate = editFile(processRel, (text) =>
+    text.replace(`npm deprecate agent-lark-ui@${VERSION}`, 'npm deprecate agent-lark-ui@9.9.9'),
+  );
+  try {
+    const result = await runReleaseDocs({ repoRoot: fixtureRoot });
+    assert.ok(result.failures.some((failure) => failure.code === 'RELEASE_PROCESS_SECTION_MISSING'));
+  } finally {
+    restoreProcessDeprecate();
   }
 
   const restorePackGuidance = editFile(processRel, (text) =>

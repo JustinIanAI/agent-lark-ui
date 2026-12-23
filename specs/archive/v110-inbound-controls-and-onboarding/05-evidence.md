@@ -51,16 +51,28 @@ docs, version-literal tests, the tarball-notes guard extension and evidence:
 - `scripts/tarball-hygiene-guard.mjs` (+ tests): tracks the exact 11-entry
   `files` array and fails closed if either `docs/releases/v1.0.0.md` or
   `docs/releases/v1.1.0.md` enters the pack evidence or content checks.
+- `docs/release-process.md` updated to describe the actual `v1.1.0` release
+  sequence (gate stages, exact-HEAD sequence, `agent-lark-ui-1.1.0.tgz`,
+  `docs/releases/v1.1.0.md`, `npm deprecate agent-lark-ui@1.1.0`, Wave 3.6
+  shipped / S1/S3 deferred scope boundary), retaining the `v1.0.0` record in
+  `docs/releases/v1.0.0.md` and git history. The release-docs gate validates
+  the `v1.1.0` sequence while keeping the exact `v1.0.0` process assertions.
 - Version-sensitive release guards updated to validate the current `v1.1.0`
   release contract while keeping every exact `v1.0.0` assertion intact:
   `scripts/release-gate/checks/release-docs.mjs` (per-version release-notes
-  profile: title, provenance, headings, matrix rows, upgrade heading),
-  `scripts/version-consistency-guard.mjs` (current-release title/provenance/
-  headings contract), and `scripts/docs-link-guard.mjs` (current release note
-  derived from `package.json#version`). Tests updated in
+  and release-process profiles: title with whitespace/end boundary rejecting
+  semver suffixes, provenance, headings, matrix rows, upgrade heading,
+  version-specific preflight/deprecate tokens and scope boundary),
+  `scripts/version-consistency-guard.mjs` (current-release title with
+  semver-suffix rejection/provenance/headings contract),
+  `scripts/docs-link-guard.mjs` (current release note derived from
+  `package.json#version`), and `scripts/release-gate/checks/c4-tarball-install.mjs`
+  (installed-tree hygiene always forbids `docs/releases/v${version}.md` and
+  `docs/releases/v1.0.0.md`, independent of manifest trust). Tests updated in
   `test/release-gate-lib.test.mjs`, `test/version-consistency-guard.test.mjs`
-  and `test/docs-link-guard.test.mjs`; the release-docs fixture now exercises
-  the actual v1.1.0 tree instead of pinning to v1.0.0. See §4.
+  and `test/docs-link-guard.test.mjs`; the release-docs fixture exercises the
+  actual v1.1.0 tree instead of pinning to v1.0.0 and adds semver-suffix /
+  process-token regressions. See §4.
 - Version-literal tests updated only where they pin the current package
   version (`cli-config-precedence`, `cli-unified`, `mcp-inbound-inbox`,
   `security-external-template`, `user-docs-onboarding-guard`,
@@ -70,13 +82,13 @@ docs, version-literal tests, the tarball-notes guard extension and evidence:
   (`R100` renames), keeping `specs/features/.gitkeep`; `specs/archive/`
   retains completed capsules.
 - **Not touched**: `docs/permissions/*.json`, `docs/releases/v1.0.0.md`,
-  `docs/release-process.md` (kept as the frozen historical v1.0.0 release
-  record), `.github/`, `package.json#dependencies`, bins, MCP tool count, or
-  any S1/S3/`--reply-to`/message-edit/onboarding implementation. No new bin,
-  MCP tool, dependency, or onboard module/test exists. The three
-  version-sensitive guard scripts above were outside the initial V11-T6 file
-  list and are explicitly recorded in §4 as review-driven release-gate repair;
-  no rule was weakened or removed.
+  `.github/`, `package.json#dependencies`, bins, MCP tool count, or any
+  S1/S3/`--reply-to`/message-edit/onboarding implementation. No new bin, MCP
+  tool, dependency, or onboard module/test exists. The three version-sensitive
+  guard scripts and `docs/release-process.md` above were outside the initial
+  V11-T6 file list and are explicitly recorded in §4 as review-driven
+  release-gate repair; no rule was weakened or removed, and the historical
+  `v1.0.0` contract remains enforced.
 
 Frozen-surface counts verified on the release tree: **7 bins**, **14 MCP
 tools**, runtime dependency list exactly `{ "@larksuiteoapi/node-sdk":
@@ -98,10 +110,10 @@ final edits.
 | `npm run check:version` | 0 | `version-consistency-guard: OK (1.1.0)` |
 | `npm run check:tarball` | 0 | `tarball-hygiene-guard: OK (118 pack entries)` |
 | `npm run check:links` | 0 | `docs-link-guard: OK (18 files)` |
-| `npm pack --dry-run --json` | 0 | `agent-lark-ui-1.1.0.tgz`; `entryCount` 118, `files` 118, size 636249, unpackedSize 2621856; `shasum` `3c53a2c4d8caefeac83036a2dfbfd34fa0848329`; `integrity` `sha512-xKYTrL2xZA7JS8IQHVIPRxPQOhH9g8lwYwx1WzMWBqup+TyMmVKPcP88BeQa83OF3IU6D/4ZaM7Y8Mc75K7YLw==` |
-| `npm pack --json --pack-destination <tmp>` | 0 | Same `agent-lark-ui-1.1.0.tgz`; SHA-256 `4372b2dd5164178227e39647a6dda26ad3a8f8c80da657496954aad97c5dc120`; SHA-1 `3c53a2c4d8caefeac83036a2dfbfd34fa0848329`; size 636249 / unpacked 2621856 / 118 entries; confirmed excluded: `docs/releases/v1.0.0.md`, `docs/releases/v1.1.0.md`, `specs/`, `test/`, `scripts/`, `package-lock.json` |
+| `npm pack --dry-run --json` | 0 | `agent-lark-ui-1.1.0.tgz`; `entryCount` 118, `files` 118, size 636271, unpackedSize 2622060; `shasum` `a77636f122afd486a6f381a1eabf405e02af69ed`; `integrity` `sha512-J+XCPBol0dpASYGQL99mHbDIfe1dHcDlRyd4moY2M+l2h4BxXfGDWWAdYiO4EF0h/JatFYV4OxBw6xAHMMFDTA==` |
+| `npm pack --json --pack-destination <tmp>` | 0 | Same `agent-lark-ui-1.1.0.tgz`; SHA-256 `033a4414abf3452a43fefd3eb6dead0a7e772ce23e57a10a1e5fead925661074`; SHA-1 `a77636f122afd486a6f381a1eabf405e02af69ed`; size 636271 / unpacked 2622060 / 118 entries; confirmed excluded: `docs/releases/v1.0.0.md`, `docs/releases/v1.1.0.md`, `specs/`, `test/`, `scripts/`, `package-lock.json` |
 | `node scripts/release-gate/run-gate.mjs --stage static --json` | 0 | `ok:true`, stage `static` **PASS**: `check:tarball` OK (118), `check:version` OK (1.1.0), `check:links` OK (18 files), `check:docs-onboarding` OK, `check:leaks` 341/341/0; `host_pollution.invalidation:"none"`, `blocked_accesses:0`. The gate's C10 env check rejected the shell's injected protected tool-directory PATH entry (`~/.claude/rm-guard/...`), so the gate was invoked with that single PATH entry removed; no gate rule was relaxed. |
-| `node scripts/release-gate/run-gate.mjs --stage release-docs --json` | 0 | `ok:true`, stage `release-docs` **PASS**: changelog heading/Why/What, release-notes title/provenance/sections, 6-row V11 matrix, numbered upgrade steps, verification/no-secrets note, zero pending markers, release-process headings/preflight/packed, sanitization clean, Wave 3.6 non-claim; `host_pollution.invalidation:"none"`. |
+| `node scripts/release-gate/run-gate.mjs --stage release-docs --json` | 0 | `ok:true`, stage `release-docs` **PASS** (16/16 checks): changelog heading/Why/What, release-notes title/provenance/sections, 6-row V11 matrix, numbered upgrade steps, verification/no-secrets note, zero pending markers, version-aware release-process headings/preflight/scope/packed for v1.1.0, sanitization clean, Wave 3.6 documentation present; `host_pollution.invalidation:"none"`. |
 | `git diff --check` | 0 | no whitespace errors |
 
 ### Dual-TZ flake notes (honest)
@@ -149,8 +161,9 @@ What changed (all additive, fail-closed):
   C-rows, `## Upgrade notes from v0.9.2`) and adds an explicit `v1.1.0`
   contract (title/date, base commit `ca42b10c...`, `v1.0.0` baseline and
   `PR #54` mentions, `## Evidence matrix` with 6 V11-T1..T6 rows,
-  `## Upgrade notes from v1.0.0`). Release-process checks stay intact and
-  `docs/release-process.md` remains the frozen historical v1.0.0 record.
+  `## Upgrade notes from v1.0.0`). Release-process checks were initially
+  untouched and `docs/release-process.md` remained the frozen historical
+  v1.0.0 record; Round 3 made the process contract version-aware (see below).
 - `scripts/version-consistency-guard.mjs`: validates the current release note
   title for every version and applies version-specific provenance/heading
   contracts for `1.0.0` and `1.1.0` (no longer skipping all current-release
@@ -160,21 +173,40 @@ What changed (all additive, fail-closed):
   internal-vocabulary contract while historical release notes keep their
   allowance; the release notes also no longer contain the `specs/` token.
 - Round-2 follow-ups closed the remaining version-sync gaps:
-  `scripts/release-gate/checks/c4-tarball-install.mjs` now derives forbidden
+  `scripts/release-gate/checks/c4-tarball-install.mjs` derived forbidden
   installed release-note files from `package.json#files` negations (covers both
   `v1.0.0` and current `v1.1.0`) instead of hardcoding only `v1.0.0`; and
   `scripts/release-gate/checks/release-docs.mjs` gates Wave 3.6 checks by
   version contract — `v1.0.0` keeps the exact deferral/non-claim assertions,
-  while `v1.1.0` verifies the historical deferral record plus the follow-up
-  scope assignment and positively requires the current release notes to
-  document shipped `INB-001`/`INB-002`/`INB-003`, recall/`append_of`/
-  `delivery_intent` and the research-only onboarding boundary (code
-  `WAVE36_DOCUMENTATION_MISSING`), so accurately labeled v1.1.0 docs are not
-  falsely rejected.
+  while `v1.1.0` verifies the shipped/deferred scope boundary and positively
+  requires the current release notes to document shipped `INB-001`/
+  `INB-002`/`INB-003`, recall/`append_of`/`delivery_intent` and the
+  research-only onboarding boundary (code `WAVE36_DOCUMENTATION_MISSING`), so
+  accurately labeled v1.1.0 docs are not falsely rejected.
+- Round-3 follow-ups closed the last fail-open checks:
+  - `docs/release-process.md` was updated to the real `v1.1.0` release sequence
+    and `release-docs.mjs` now carries per-version process contracts — exact
+    `v1.0.0` legacy headings/`npm deprecate agent-lark-ui@1.0.0`/deferral scope
+    for historical checks, versus `v1.1.0` headings, `docs/releases/v1.1.0.md`,
+    `agent-lark-ui-1.1.0.tgz`, `npm deprecate agent-lark-ui@1.1.0` and the
+    `shipped; S1/S3 deferred` scope boundary. The gate can no longer PASS
+    v1.1.0 while instructing operators to tag/publish 1.0.0.
+  - `c4-tarball-install.mjs` always includes `docs/releases/v${repoVersion}.md`
+    (and `docs/releases/v1.0.0.md`) in the installed-tree forbidden set, so a
+    broken/misspelled manifest negation cannot hide leaked current release
+    notes.
+  - Release-note title validation in both `release-docs.mjs` and
+    `version-consistency-guard.mjs` now requires the version token to end at
+    whitespace or end-of-line, rejecting semver suffixes such as
+    `v1.1.0-rc.1`; regression assertions were added to
+    `test/release-gate-lib.test.mjs` and
+    `test/version-consistency-guard.test.mjs`, plus a process-token mutation
+    check.
 - Tests: `test/release-gate-lib.test.mjs` exercises the actual v1.1.0 tree and
   retains all fail-closed mutations (provenance tokens, notes/process secrets,
-  changelog Why, pending marker, process heading/preflight, current-release
-  documentation and v1.0.0-versus-v1.1.0 Wave 3.6 behavior);
+  changelog Why, pending marker, title semver-suffix, process heading/preflight/
+  deprecate tokens, current-release documentation and v1.0.0-versus-v1.1.0
+  Wave 3.6 behavior);
   `test/version-consistency-guard.test.mjs` adds current-v1.1.0 provenance and
   section failure checks while retaining the historical v1.0.0 contract test;
   `test/docs-link-guard.test.mjs` verifies v1.1.0 is current and v1.0.0 is
@@ -291,12 +323,12 @@ Populated/updated after each action; failed rounds are retained.
 | Item | Status / observed value |
 | --- | --- |
 | Branch | `release/v1.1.0-prep` from `origin/main` `ca42b10c2477cd6148187adc920639ce1b512915` |
-| Release-prep commit | PENDING_PUSH |
-| PR | PENDING_PR |
-| CI checks | PENDING_CI |
-| External review bot (e.g. `heydeer[bot]`) | PENDING_BOT |
-| Codex review rounds (`--model 'group/deepseek-flash'`, never agx) | PENDING_REVIEW |
-| Final Codex verdict | PENDING_FINAL_REVIEW |
+| Release-prep commit | `e82199d93e9dd5299edb91e8bd043b193da36705` `chore(release): prepare agent-lark-ui v1.1.0 (V11-T6)`, followed by review-fix commits `6efaba5a552a252cad56881b0fd355bc98f0c206` (round 1), `9e70f0e6bceb780190b02c33e8351237c72ac268` (round 2), and round-3 fix commit recorded below after push |
+| PR | `https://github.com/JustinIanAI/agent-lark-ui/pull/55` (base `main`, branch `release/v1.1.0-prep`, OPEN; not self-merged) |
+| CI checks | `gh pr checks 55` at initial PR creation: `no checks reported on the 'release/v1.1.0-prep' branch`; final status recorded below |
+| External review bot (e.g. `heydeer[bot]`) | No bot review/comment observed before round 3; final status recorded below |
+| Codex review rounds (`--model 'group/deepseek-flash'`, never agx) | Round 1 `https://github.com/JustinIanAI/agent-lark-ui/pull/55#issuecomment-7978119305` — CHANGES_REQUESTED P0=0/P1=1/P2=2 (fixed `6efaba5`); Round 2 `https://github.com/JustinIanAI/agent-lark-ui/pull/55#issuecomment-7978419832` — CHANGES_REQUESTED P0=0/P1=0/P2=2 (fixed `9e70f0e`); Round 3 — CHANGES_REQUESTED P0=0/P1=1/P2=2 (version-aware release process, C4 always-forbid current notes, semver-suffix title rejection; fixed in round-3 fix commit); further rounds recorded below |
+| Final Codex verdict | PENDING_FINAL_REVIEW (must reach APPROVE with P0=0 / P1=0 / P2=0) |
 | Gate 2 / v1.1.0 Feishu approval card | PENDING_CARD (single final `pr-review` card only; no duplicate `agent-lark-reply`) |
 | Owner Gate 2 approval | **PENDING** (worker must not self-merge/tag/publish/restart live service) |
 

@@ -230,6 +230,15 @@ test(`release notes current v${VERSION} provenance and sections fail closed`, ()
       assert.ok(findings.length >= 1, `missing current-release provenance token not rejected: ${token}`);
     });
   }
+  withText(notesRel, (text) => text.replace(`# agent-lark-ui v${VERSION}`, `# agent-lark-ui v${VERSION}-rc.1`), () => {
+    const result = runGuard({ root: fixtureRoot, runRuntime: false });
+    assert.ok(
+      result.findings.some(
+        (finding) => finding.code === 'VERSION_RELEASE_NOTES_MISSING' && finding.path === notesRel,
+      ),
+      'semver-suffixed release-note title must be rejected',
+    );
+  });
   const heading = VERSION === '1.1.0' ? '## Evidence matrix' : '## C1–C10 evidence matrix';
   withText(notesRel, (text) => text.replace(heading, '## Replaced heading'), () => {
     const result = runGuard({ root: fixtureRoot, runRuntime: false });

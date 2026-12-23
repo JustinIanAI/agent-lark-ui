@@ -154,7 +154,7 @@ function checkReleaseNotes(root, version, findings) {
   }
   const firstLine = text.split(/\r?\n/)[0] ?? '';
   const escapedVersion = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  if (!new RegExp(`^# .*v${escapedVersion}(?:\\b|$)`).test(firstLine)) {
+  if (!new RegExp(`^# .*v${escapedVersion}(?:\\s|$)`).test(firstLine)) {
     push(findings, 'VERSION_RELEASE_NOTES_MISSING', rel, `release notes title must contain v${version}`);
   }
   const contract = RELEASE_NOTE_CONTRACTS[version];

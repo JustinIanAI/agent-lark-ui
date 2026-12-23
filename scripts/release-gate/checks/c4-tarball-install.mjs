@@ -104,7 +104,7 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
             'specs',
             'scripts',
             'package-lock.json',
-            ...new Set(['docs/releases/v1.0.0.md', ...excludedReleaseNotes]),
+            ...new Set([`docs/releases/v${repoVersion}.md`, 'docs/releases/v1.0.0.md', ...excludedReleaseNotes]),
           ].filter((rel) => fs.existsSync(path.join(packageDir, rel)));
           const hygieneOk = forbidden.length === 0;
           addCheck(

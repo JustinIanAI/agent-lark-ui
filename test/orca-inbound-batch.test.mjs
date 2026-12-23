@@ -76,4 +76,43 @@ test('S1-T4: a non-batched payload keeps today exact output (no messages field)'
   });
   assert.equal('messages' in formatted, false);
   assert.equal('attachments' in formatted, false);
+  assert.equal('append_of' in formatted, false);
+  assert.equal('context_hint' in formatted, false);
+});
+
+test('V11-T3: formatOrcaInboundPayload forwards append_of and context_hint when present', () => {
+  const hint = {
+    has_explicit_mention: false,
+    thread_root_id: 'root_t',
+    related_request_id: null,
+    delivery_intent: 'steer',
+  };
+  const appendOf = {
+    batch_id: 'batch_prev',
+    message_ids: ['om_prev'],
+    root_id: 'root_t',
+  };
+  const formatted = formatOrcaInboundPayload({
+    ...FIRST,
+    context_hint: hint,
+    append_of: appendOf,
+  });
+  assert.deepEqual(formatted.context_hint, hint);
+  assert.deepEqual(formatted.append_of, appendOf);
+  assert.equal(formatted.chat_id, 'oc_1');
+  assert.equal(formatted.text, 'hello');
+  assert.equal('messages' in formatted, false);
+
+  const normalized = formatOrcaInboundPayload({
+    ...FIRST,
+    context_hint: { thread_root_id: ' root_n ' },
+    append_of: null,
+  });
+  assert.deepEqual(normalized.context_hint, {
+    has_explicit_mention: false,
+    thread_root_id: ' root_n ',
+    related_request_id: null,
+    delivery_intent: 'queue',
+  });
+  assert.equal(normalized.append_of, null);
 });

@@ -123,6 +123,20 @@ export const SEND_DECISION_CARD_SCHEMA = Object.freeze({
       description:
         'Optional semantic header intent mapped to a Card 2.0 header color via the active IM capability profile (success→green, info→blue, warning→orange, error→red). Overrides template/request-derived header color; does not change title or store record.',
     },
+    ack_message_id: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 256,
+      description:
+        'Optional inbound inbox message_id closed in one step after the decision card is sent and persisted: commits the inbox ACK (strictly last) and completes its reaction. Requires AGENT_LARK_INBOUND_INBOX_DIR; not allowed with dry_run:true.',
+    },
+    ack_lease_id: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      description:
+        'Optional claim lease_id required when ack_message_id targets an in_flight inbound record (for example from claim_inbound_batch); only valid together with ack_message_id.',
+    },
   },
   oneOf: [{ required: ['input'] }, { required: ['request'] }],
 });
@@ -394,7 +408,7 @@ export const MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'send_decision_card',
     description:
-      'Compile a template input (or raw agent_hitl_v1 DecisionRequest) into a Card 2.0 and send it, or preview with dry_run:true without credentials. Missing template evidence returns structured MISSING_REQUIRED_EVIDENCE.',
+      'Compile a template input (or raw agent_hitl_v1 DecisionRequest) into a Card 2.0 and send it, or preview with dry_run:true without credentials. Missing template evidence returns structured MISSING_REQUIRED_EVIDENCE. Optional ack_message_id (+ ack_lease_id for in_flight) closes the inbound inbox record and its reaction in one step after the card is sent and persisted; already-acked targets return an idempotent no-op.',
     inputSchema: SEND_DECISION_CARD_SCHEMA,
   }),
   Object.freeze({

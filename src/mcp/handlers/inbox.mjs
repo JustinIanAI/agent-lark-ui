@@ -23,23 +23,9 @@ export function createInboxHandlers(ctx) {
     env,
     configuredConfig,
     serverOptions,
+    inboxNow,
     sanitizer: { rememberConfig, activeSecrets, scrubInboxErrorText },
   } = ctx;
-
-  const inboxNow = () => {
-    if (typeof serverOptions.inboxNow !== 'function') return Date.now();
-    try {
-      const value = serverOptions.inboxNow();
-      if (typeof value === 'number' && Number.isFinite(value)) return value;
-      if (value instanceof Date) {
-        const ms = value.getTime();
-        if (Number.isFinite(ms)) return ms;
-      }
-    } catch {
-      // Fall back to wall clock for unusable injected clocks.
-    }
-    return Date.now();
-  };
 
   const openInboxForTool = (tool, ensure = false) => {
     let config;

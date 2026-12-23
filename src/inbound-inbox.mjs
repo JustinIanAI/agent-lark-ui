@@ -50,12 +50,23 @@ export const PEEK_UNACKED_MAX_LIMIT = 500;
 
 const RECORD_RE = /^i-([0-9a-f]{64})\.r(\d{6})\.json$/;
 const TMP_FILE_PREFIX = '.tmp-';
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
+const MAX_LEASE_ID_LENGTH = 128;
+const RECALL_CAS_MAX_ATTEMPTS = 3;
+const RECALL_TYPES = new Set([
+  'message_owner',
+  'group_owner',
+  'group_manager',
+  'enterprise_manager',
+]);
+const PRIOR_BATCH_STATES = new Set(['in_flight', 'dispatched', 'acked']);
 
 const DELIVERY_STATES = new Set([
   'received',
   'in_flight',
   'dispatched',
   'acked',
+  'recalled',
   'dead_letter',
 ]);
 const ENRICHMENT_STATES = new Set(['pending', 'claimed', 'done', 'failed']);
@@ -130,11 +141,81 @@ function validateMessageId(value) {
   // Control characters (incl. NUL and C1) are rejected before hashing — no
   // id can ever produce a reserved name (`watermark.json`, `watermarks/`,
   // `.tmp-*`).
-  return !/[\u0000-\u001f\u007f-\u009f]/.test(value);
+  return !CONTROL_CHAR_RE.test(value);
+}
+
+function validateLeaseId(value) {
+  return (
+    typeof value === 'string' &&
+    value.length >= 1 &&
+    value.length <= MAX_LEASE_ID_LENGTH &&
+    value.trim() !== '' &&
+    !CONTROL_CHAR_RE.test(value)
+  );
+}
+
+function normalizeRecallType(value) {
+  return typeof value === 'string' && RECALL_TYPES.has(value) ? value : null;
+}
+
+function normalizeRecallSource(value) {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed !== '' && trimmed.length <= 64 && !CONTROL_CHAR_RE.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return 'inbound_event';
+}
+
+function normalizeAppendOf(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  if (typeof value.batch_id !== 'string' || value.batch_id === '') return null;
+  if (typeof value.root_id !== 'string' || value.root_id === '') return null;
+  if (
+    !Array.isArray(value.message_ids) ||
+    value.message_ids.some((id) => typeof id !== 'string')
+  ) {
+    return null;
+  }
+  return {
+    batch_id: value.batch_id,
+    message_ids: [...value.message_ids],
+    root_id: value.root_id,
+  };
+}
+
+/**
+ * Legacy v1.0.0 records predate the additive v1.1.0 fields. Normalize absent
+ * fields deterministically on read (never on disk until the next write):
+ * `recalled_at`/`recall_type`/`recall_source` null, `recalled_after_dispatch`
+ * false, `append_of` null.
+ */
+function withRecordDefaults(entry) {
+  if (!entry || typeof entry !== 'object') return entry;
+  return {
+    ...entry,
+    recalled_at: entry.recalled_at ?? null,
+    recall_type: entry.recall_type ?? null,
+    recalled_after_dispatch: entry.recalled_after_dispatch === true,
+    recall_source: entry.recall_source ?? null,
+    append_of: normalizeAppendOf(entry.append_of),
+  };
+}
+
+function isRecalledRecord(entry) {
+  return (
+    entry?.state === 'recalled' ||
+    (entry?.recalled_at !== undefined && entry?.recalled_at !== null)
+  );
 }
 
 function isDispatchable(entry) {
-  return entry?.state === 'received' && DISPATCHABLE_ENRICHMENT.has(entry.enrichment);
+  return (
+    entry?.state === 'received' &&
+    DISPATCHABLE_ENRICHMENT.has(entry.enrichment) &&
+    !isRecalledRecord(entry)
+  );
 }
 
 export function createInboundInbox({
@@ -150,6 +231,7 @@ export function createInboundInbox({
   deadLetterRetentionMs = retentionMs * 7,
   maxRevisionsPerRecord = DEFAULT_MAX_REVISIONS_PER_RECORD,
   batchByRoot = false,
+  appendMerge = true,
   ensureDir: ensureDirOnCreate = true,
   readFileSync = fs.readFileSync,
   writeFileSync = fs.writeFileSync,
@@ -164,6 +246,9 @@ export function createInboundInbox({
   }
   if (typeof batchByRoot !== 'boolean') {
     throw new TypeError('batchByRoot must be a boolean.');
+  }
+  if (typeof appendMerge !== 'boolean') {
+    throw new TypeError('appendMerge must be a boolean.');
   }
   if (!Number.isInteger(maxRetries) || maxRetries < 0) {
     throw new TypeError('maxRetries must be a non-negative integer.');
@@ -297,7 +382,7 @@ export function createInboundInbox({
     if (!scan.entry) {
       throw inboxError('INBOX_RECORD_NOT_FOUND', `No inbox record for message_id ${messageId}.`);
     }
-    return { ...scan.entry, state_version: scan.revision };
+    return withRecordDefaults({ ...scan.entry, state_version: scan.revision });
   }
 
   /**
@@ -391,6 +476,11 @@ export function createInboundInbox({
       enrichment_error: null,
       raw_content: input.raw_content ?? null,
       mentions: Array.isArray(input.mentions) ? input.mentions : [],
+      recalled_at: null,
+      recall_type: null,
+      recalled_after_dispatch: false,
+      recall_source: null,
+      append_of: null,
     };
     draft.context_hint =
       input.context_hint !== undefined
@@ -427,7 +517,11 @@ export function createInboundInbox({
     }
     const existing = readHighest(messageId);
     if (existing.entry) {
-      return { ...existing.entry, state_version: existing.revision, already_enqueued: true };
+      return withRecordDefaults({
+        ...existing.entry,
+        state_version: existing.revision,
+        already_enqueued: true,
+      });
     }
     const nowMs = clock();
     const draft = buildRecord(input, 1, nowMs);
@@ -450,7 +544,11 @@ export function createInboundInbox({
       throw error;
     }
     const current = readHighest(messageId);
-    return { ...(current.entry ?? published.entry), state_version: 1, already_enqueued: false };
+    return withRecordDefaults({
+      ...(current.entry ?? published.entry),
+      state_version: 1,
+      already_enqueued: false,
+    });
   }
 
   function readFileSafe(file) {
@@ -494,7 +592,7 @@ export function createInboundInbox({
       }
       const current = byId.get(id);
       if (!current || scan.revision > current.state_version) {
-        byId.set(id, { ...parsed, state_version: scan.revision });
+        byId.set(id, withRecordDefaults({ ...parsed, state_version: scan.revision }));
       }
     }
     return [...byId.values()];
@@ -520,14 +618,17 @@ export function createInboundInbox({
         continue;
       }
       if (current.state !== 'in_flight' || current.lease_id !== leaseId) continue;
+      const recalled = isRecalledRecord(current);
       const rollback = {
         ...current,
-        state: 'received',
+        state: recalled ? 'recalled' : 'received',
+        recalled_after_dispatch: false,
         batch_id: original.batch_id ?? null,
         attempts: original.attempts,
         lease_id: null,
         lease_expires_at: null,
         last_error: original.last_error ?? null,
+        append_of: original.append_of ?? null,
         state_version: current.state_version + 1,
       };
       try {
@@ -538,11 +639,282 @@ export function createInboundInbox({
     }
   }
 
+  function assetLeaseOrThrow(leaseId) {
+    if (!validateLeaseId(leaseId)) {
+      throw inboxError(
+        'INBOX_LEASE_REQUIRED',
+        'lease_id must be a non-empty string of at most 128 characters without control characters.',
+      );
+    }
+    return leaseId;
+  }
+
+  function compareIds(left, right) {
+    const a = String(left);
+    const b = String(right);
+    if (a < b) return -1;
+    if (a > b) return 1;
+    return 0;
+  }
+
+  function recordDeliveryIntent(record) {
+    return normalizeContextHint(record?.context_hint).delivery_intent;
+  }
+
+  function isSteerRecord(record) {
+    return recordDeliveryIntent(record) === 'steer';
+  }
+
+  function deriveRederivedBatchId(chatId, members) {
+    const roots = new Set(members.map((member) => trimmedRootId(member)));
+    const root = roots.size === 1 ? [...roots][0] : '';
+    const ids = members.map((member) => member.message_id);
+    if (batchByRoot && root !== '') {
+      return deriveTopicBatchId(chatId, root, ids);
+    }
+    return deriveBatchId(chatId, ids);
+  }
+
+  function batchIdMatchesMembershipFormula(chatId, members, storedBatchId) {
+    const ids = members.map((member) => member.message_id);
+    if (storedBatchId === deriveBatchId(chatId, ids)) return true;
+    const roots = new Set(members.map((member) => trimmedRootId(member)));
+    if (roots.size === 1) {
+      const root = [...roots][0];
+      if (root !== '' && storedBatchId === deriveTopicBatchId(chatId, root, ids)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function compareClaimCandidate(left, right) {
+    if (left.rank !== right.rank) return left.rank - right.rank;
+    if (left.kind === 'existing' && right.kind === 'existing') {
+      return compareIds(left.batch_id, right.batch_id);
+    }
+    if (left.kind === 'fresh' && right.kind === 'fresh') {
+      if (batchByRoot) {
+        const leftEmpty = left.root === '' ? 1 : 0;
+        const rightEmpty = right.root === '' ? 1 : 0;
+        if (leftEmpty !== rightEmpty) return leftEmpty - rightEmpty;
+        const rootCompare = compareIds(left.root, right.root);
+        if (rootCompare !== 0) return rootCompare;
+      }
+      return compareIds(
+        left.members[0]?.message_id ?? '',
+        right.members[0]?.message_id ?? '',
+      );
+    }
+    return left.kind === 'existing' ? -1 : 1;
+  }
+
   /**
-   * Claim a chat's dispatchable `received` records (P1-1 group lock):
-   * records sharing a non-null batch_id are claimed TOGETHER under that
-   * batch_id; records with no batch_id form ONE new coalesced batch with
-   * their own derived identity. Existing batch_id groups are claimed first.
+   * Build the deterministic claimable candidates for one chat (ADR-V11-008):
+   * rank 0 existing batch_id group with a steer member, rank 1 fresh steer
+   * group, rank 2 existing queue-only group, rank 3 fresh queue-only group.
+   * Members stay sorted by `(received_at, message_id)`. A received group
+   * carrying a persisted `batch_id` that lost a recalled member no longer
+   * matches a deterministic membership formula (flat or topic) and re-derives
+   * its batch identity from the exact remaining membership under the current
+   * config so a reduced payload never reuses a stale idempotency key; groups
+   * whose stored id still matches either formula keep it (no recall re-key).
+   */
+  function buildClaimCandidates(chatId, allRecords) {
+    const dispatchable = allRecords.filter(
+      (entry) => entry.chat_id === chatId && isDispatchable(entry),
+    );
+    const existing = new Map();
+    const fresh = [];
+    for (const entry of dispatchable) {
+      const storedBatchId =
+        typeof entry.batch_id === 'string' && entry.batch_id !== ''
+          ? entry.batch_id
+          : null;
+      if (storedBatchId !== null) {
+        if (!existing.has(storedBatchId)) existing.set(storedBatchId, []);
+        existing.get(storedBatchId).push(entry);
+      } else {
+        fresh.push(entry);
+      }
+    }
+    const candidates = [];
+    for (const [storedBatchId, groupMembers] of existing) {
+      const members = [...groupMembers].sort(compareClaimOrder);
+      const derivedBatchId = deriveRederivedBatchId(chatId, members);
+      const rederived = !batchIdMatchesMembershipFormula(
+        chatId,
+        members,
+        storedBatchId,
+      );
+      const batchId = rederived ? derivedBatchId : storedBatchId;
+      const steer = members.some(isSteerRecord);
+      candidates.push({
+        kind: 'existing',
+        rank: steer ? 0 : 2,
+        key: batchId,
+        batch_id: batchId,
+        stored_batch_id: storedBatchId,
+        root: '',
+        rederived,
+        steer,
+        members,
+      });
+    }
+    if (fresh.length > 0) {
+      if (batchByRoot) {
+        const byRoot = new Map();
+        for (const entry of fresh) {
+          const root = trimmedRootId(entry);
+          if (!byRoot.has(root)) byRoot.set(root, []);
+          byRoot.get(root).push(entry);
+        }
+        for (const [root, groupMembers] of byRoot) {
+          const members = [...groupMembers].sort(compareClaimOrder);
+          const ids = members.map((member) => member.message_id);
+          const batchId =
+            root !== ''
+              ? deriveTopicBatchId(chatId, root, ids)
+              : deriveBatchId(chatId, ids);
+          const steer = members.some(isSteerRecord);
+          candidates.push({
+            kind: 'fresh',
+            rank: steer ? 1 : 3,
+            key: root,
+            batch_id: batchId,
+            stored_batch_id: null,
+            root,
+            rederived: false,
+            steer,
+            members,
+          });
+        }
+      } else {
+        const members = [...fresh].sort(compareClaimOrder);
+        const batchId = deriveBatchId(
+          chatId,
+          members.map((member) => member.message_id),
+        );
+        const steer = members.some(isSteerRecord);
+        candidates.push({
+          kind: 'fresh',
+          rank: steer ? 1 : 3,
+          key: chatId,
+          batch_id: batchId,
+          stored_batch_id: null,
+          root: '',
+          rederived: false,
+          steer,
+          members,
+        });
+      }
+    }
+    candidates.sort(compareClaimCandidate);
+    return candidates;
+  }
+
+  /**
+   * Shared candidate listing for claim/preview/consumers. `steerOnly: true`
+   * restricts to steer-containing candidates (ranks 0/1) for Early Flush.
+   */
+  function listClaimCandidates(chatId, { steerOnly = false } = {}) {
+    let candidates = buildClaimCandidates(chatId, liveRecords());
+    if (steerOnly === true) {
+      candidates = candidates.filter((candidate) => candidate.rank <= 1);
+    }
+    return candidates.map((candidate) => ({
+      rank: candidate.rank,
+      kind: candidate.kind,
+      key: candidate.key,
+      members: candidate.members,
+    }));
+  }
+
+  /**
+   * Compute the `append_of` relation for a fresh/split batch: only when
+   * `appendMerge` is enabled, every member shares the same non-empty trimmed
+   * `root_id` in one chat, and there is a prior non-recalled batch
+   * (`in_flight`/`dispatched`/`acked`) in the same chat/root. Latest prior
+   * batch by `max(dispatched_at, acked_at, received_at)` descending, tie-break
+   * `batch_id` ascending; message_ids sorted ascending.
+   */
+  function resolveAppendOf({ chatId, records, excludeMessageIds, at } = {}) {
+    if (!appendMerge) return null;
+    if (!Array.isArray(records) || records.length === 0) return null;
+    if (typeof chatId !== 'string' || chatId === '') return null;
+    const root = trimmedRootId(records[0]);
+    if (root === '') return null;
+    for (const record of records) {
+      if (!record || typeof record !== 'object') return null;
+      if (isRecalledRecord(record)) return null;
+      if (record.chat_id !== chatId) return null;
+      if (trimmedRootId(record) !== root) return null;
+    }
+    const exclude = new Set();
+    if (Array.isArray(excludeMessageIds)) {
+      for (const id of excludeMessageIds) exclude.add(id);
+    } else if (excludeMessageIds instanceof Set) {
+      for (const id of excludeMessageIds) exclude.add(id);
+    }
+    for (const record of records) exclude.add(record.message_id);
+
+    const groups = new Map();
+    for (const entry of liveRecords()) {
+      if (entry.chat_id !== chatId) continue;
+      if (exclude.has(entry.message_id)) continue;
+      if (!PRIOR_BATCH_STATES.has(entry.state)) continue;
+      if (isRecalledRecord(entry)) continue;
+      if (typeof entry.batch_id !== 'string' || entry.batch_id === '') continue;
+      if (trimmedRootId(entry) !== root) continue;
+      const stamp = Math.max(
+        typeof entry.dispatched_at === 'number' && Number.isFinite(entry.dispatched_at)
+          ? entry.dispatched_at
+          : 0,
+        typeof entry.acked_at === 'number' && Number.isFinite(entry.acked_at)
+          ? entry.acked_at
+          : 0,
+        typeof entry.received_at === 'number' && Number.isFinite(entry.received_at)
+          ? entry.received_at
+          : 0,
+      );
+      let group = groups.get(entry.batch_id);
+      if (!group) {
+        group = { batch_id: entry.batch_id, message_ids: new Set(), sortKey: stamp };
+        groups.set(entry.batch_id, group);
+      }
+      group.message_ids.add(entry.message_id);
+      if (stamp > group.sortKey) group.sortKey = stamp;
+    }
+    if (groups.size === 0) return null;
+    const chosen = [...groups.values()].sort(
+      (left, right) =>
+        right.sortKey - left.sortKey || compareIds(left.batch_id, right.batch_id),
+    )[0];
+    return {
+      batch_id: chosen.batch_id,
+      message_ids: [...chosen.message_ids].sort(compareIds),
+      root_id: root,
+    };
+  }
+
+  function storedAppendOfForGroup(members) {
+    if (members.length === 0) return null;
+    const first = normalizeAppendOf(members[0].append_of);
+    if (!first) return null;
+    const key = JSON.stringify(first);
+    for (const member of members) {
+      const value = normalizeAppendOf(member.append_of);
+      if (!value || JSON.stringify(value) !== key) return null;
+    }
+    return first;
+  }
+
+  /**
+   * Claim a chat's next dispatchable candidate (P1-1 group lock): existing
+   * `batch_id` groups are claimed together under that batch_id; fresh
+   * records form one coalesced batch (or per-root under `batchByRoot`) with
+   * their derived identity. Priority ordering and Early Flush `steerOnly`
+   * come from the shared candidate comparator.
    *
    * All-or-nothing per group (Wave 3 ADR-W3-003/019): members are ordered
    * deterministically by `(received_at, message_id)` and published with
@@ -554,53 +926,27 @@ export function createInboundInbox({
    * are rethrown, never reported as an empty batch.
    */
   function claimBatch(chatId, options = {}) {
-    const { at } = options ?? {};
+    const { at, steerOnly = false } = options ?? {};
     const nowMs = at ?? clock();
-    const received = liveRecords().filter(
-      (entry) => entry.chat_id === chatId && isDispatchable(entry),
-    );
-    const existing = new Map();
-    const fresh = [];
-    for (const entry of received) {
-      if (entry.batch_id) {
-        if (!existing.has(entry.batch_id)) existing.set(entry.batch_id, []);
-        existing.get(entry.batch_id).push(entry);
-      } else {
-        fresh.push(entry);
-      }
-    }
-    let members;
-    let batchId;
-    if (existing.size > 0) {
-      const firstKey = [...existing.keys()].sort()[0];
-      members = existing.get(firstKey);
-      batchId = firstKey;
-    } else if (fresh.length > 0 && batchByRoot) {
-      const byRoot = new Map();
-      for (const entry of fresh) {
-        const root = trimmedRootId(entry);
-        if (!byRoot.has(root)) byRoot.set(root, []);
-        byRoot.get(root).push(entry);
-      }
-      const nonEmptyRoots = [...byRoot.keys()].filter((root) => root !== '').sort();
-      const selectedRoot =
-        nonEmptyRoots.length > 0 ? nonEmptyRoots[0] : '';
-      members = byRoot.get(selectedRoot) ?? [];
-      const memberIds = members.map((member) => member.message_id);
-      batchId =
-        selectedRoot !== ''
-          ? deriveTopicBatchId(chatId, selectedRoot, memberIds)
-          : deriveBatchId(chatId, memberIds);
-    } else if (fresh.length > 0) {
-      members = fresh;
-      batchId = deriveBatchId(
-        chatId,
-        members.map((member) => member.message_id),
-      );
-    } else {
-      return [];
-    }
-    const orderedMembers = [...members].sort(compareClaimOrder);
+    const candidates = buildClaimCandidates(chatId, liveRecords());
+    const eligible =
+      steerOnly === true
+        ? candidates.filter((candidate) => candidate.rank <= 1)
+        : candidates;
+    if (eligible.length === 0) return [];
+    const selected = eligible[0];
+    const orderedMembers = selected.members;
+    const batchId = selected.batch_id;
+    const appendOf = !appendMerge
+      ? null
+      : selected.kind === 'existing' && !selected.rederived
+        ? storedAppendOfForGroup(orderedMembers)
+        : resolveAppendOf({
+            chatId,
+            records: orderedMembers,
+            excludeMessageIds: orderedMembers.map((member) => member.message_id),
+            at: nowMs,
+          });
     const leaseId = randomUUID();
     const leaseExpiresAt = nowMs + leaseMs;
     const claimed = [];
@@ -614,6 +960,7 @@ export function createInboundInbox({
         lease_id: leaseId,
         lease_expires_at: leaseExpiresAt,
         last_error: null,
+        append_of: appendOf,
         state_version: member.state_version + 1,
       };
       let published;
@@ -628,7 +975,12 @@ export function createInboundInbox({
         return [];
       }
       publishedOriginals.push(member);
-      claimed.push({ ...(published.entry ?? next), state_version: published.revision });
+      claimed.push(
+        withRecordDefaults({
+          ...(published.entry ?? next),
+          state_version: published.revision,
+        }),
+      );
     }
     return claimed;
   }
@@ -646,78 +998,431 @@ export function createInboundInbox({
           conflict: true,
         });
       }
-      results.push({ ...(published.entry ?? next), state_version: published.revision });
+      results.push(
+        withRecordDefaults({
+          ...(published.entry ?? next),
+          state_version: published.revision,
+        }),
+      );
     }
     return messageIds.length === 1 ? results[0] : results;
   }
 
-  function markDispatched(messageIds, { batchId, at } = {}) {
+  function rollbackPublishedTransitions(publishedTransitions) {
+    for (let index = publishedTransitions.length - 1; index >= 0; index -= 1) {
+      const { original, revision } = publishedTransitions[index];
+      try {
+        const live = readRecord(original.message_id);
+        if (live.state_version !== revision) continue;
+        const restore = {
+          ...original,
+          state_version: live.state_version + 1,
+        };
+        publish(original.message_id, scrubEnvelope(restore), restore.state_version);
+      } catch {
+        // Leave the record for lease-expiry recovery.
+      }
+    }
+  }
+
+  /**
+   * Read-only pre-forward recheck (REQ-V11-002): validates every member is a
+   * live `in_flight` record under the matching unexpired lease with
+   * `recalled_at == null`. Never writes, never creates directories.
+   */
+  function assertDispatchable(messageIds, { leaseId, at } = {}) {
+    if (!validateLeaseId(leaseId)) {
+      throw inboxError(
+        'INBOX_LEASE_REQUIRED',
+        'assertDispatchable requires a lease_id of 1-128 characters.',
+      );
+    }
     const nowMs = at ?? clock();
-    return transitionMany(messageIds, 'in_flight', 'markDispatched', (current) => {
+    const ids = Array.isArray(messageIds) ? messageIds : [messageIds];
+    const members = [];
+    for (const messageId of ids) {
+      const current = readRecord(messageId);
+      if (isRecalledRecord(current)) {
+        throw inboxError(
+          'INBOX_RECALLED',
+          `Inbox message ${messageId} was recalled and cannot be dispatched.`,
+        );
+      }
+      if (current.state !== 'in_flight') {
+        throw inboxError(
+          'INBOX_INVALID_TRANSITION',
+          `Inbox message ${messageId} is ${current.state}, expected in_flight.`,
+        );
+      }
+      if (current.lease_id !== leaseId) {
+        throw inboxError(
+          'INBOX_LEASE_MISMATCH',
+          `Inbox message ${messageId} lease_id does not match the claimed lease.`,
+        );
+      }
+      const expiresAt = current.lease_expires_at;
+      if (!(typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt > nowMs)) {
+        throw inboxError(
+          'INBOX_LEASE_EXPIRED',
+          `Inbox message ${messageId} lease has expired.`,
+        );
+      }
+      members.push(current);
+    }
+    return { ok: true, members };
+  }
+
+  /**
+   * Mark claimed members dispatched with all-or-nothing pre-checks.
+   * Default (`afterDelivery:false`, pre-send) refuses any recalled member with
+   * `INBOX_RECALLED` and requires every member to be a live `in_flight`
+   * record under the matching unexpired lease. `afterDelivery:true` (only
+   * after a 2xx webhook response) finalizes recalled-annotated members as
+   * `recalled` with `recalled_after_dispatch=true` and non-recalled peers as
+   * `dispatched`, returning `{dispatched_ids, recalled_ids}`.
+   */
+  function markDispatched(
+    messageIds,
+    { batchId, at, leaseId, afterDelivery = false } = {},
+  ) {
+    const nowMs = at ?? clock();
+    const ids = Array.isArray(messageIds) ? messageIds : [messageIds];
+    const explicitLease =
+      leaseId !== undefined && leaseId !== null ? assetLeaseOrThrow(leaseId) : null;
+    const currents = ids.map((messageId) => readRecord(messageId));
+    for (const current of currents) {
+      const recalled = isRecalledRecord(current);
+      if (!afterDelivery) {
+        if (recalled) {
+          throw inboxError(
+            'INBOX_RECALLED',
+            `Cannot markDispatched: record ${current.message_id} was recalled.`,
+          );
+        }
+        if (current.state !== 'in_flight') {
+          throw inboxError(
+            'INBOX_INVALID_TRANSITION',
+            `Cannot markDispatched: record is ${current.state}, expected in_flight.`,
+          );
+        }
+        if (explicitLease !== null) {
+          if (current.lease_id !== explicitLease) {
+            throw inboxError(
+              'INBOX_LEASE_MISMATCH',
+              `markDispatched for ${current.message_id} lease_id does not match.`,
+            );
+          }
+        } else if (!validateLeaseId(current.lease_id)) {
+          throw inboxError(
+            'INBOX_LEASE_REQUIRED',
+            `markDispatched for ${current.message_id} requires a lease_id.`,
+          );
+        }
+        const expiresAt = current.lease_expires_at;
+        if (!(typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt > nowMs)) {
+          throw inboxError(
+            'INBOX_LEASE_EXPIRED',
+            `markDispatched for ${current.message_id} lease has expired.`,
+          );
+        }
+      } else if (recalled) {
+        if (explicitLease !== null && current.lease_id !== explicitLease && current.state === 'in_flight') {
+          throw inboxError(
+            'INBOX_LEASE_MISMATCH',
+            `markDispatched for ${current.message_id} lease_id does not match.`,
+          );
+        }
+      } else {
+        if (current.state !== 'in_flight') {
+          throw inboxError(
+            'INBOX_INVALID_TRANSITION',
+            `Cannot markDispatched: record is ${current.state}, expected in_flight.`,
+          );
+        }
+        if (explicitLease !== null && current.lease_id !== explicitLease) {
+          throw inboxError(
+            'INBOX_LEASE_MISMATCH',
+            `markDispatched for ${current.message_id} lease_id does not match.`,
+          );
+        }
+      }
+    }
+    const results = [];
+    const dispatchedIds = [];
+    const recalledIds = [];
+    if (afterDelivery) {
+      // Post-2xx finalization is irrevocable: never roll back an already-
+      // finalized member. A concurrent recall annotation can advance a
+      // member's revision between pre-check and publish, so re-read that
+      // member and finalize it from its fresh state (recalled-annotated →
+      // delivered-then-recalled; peer → dispatched).
+      for (const initial of currents) {
+        let current = initial;
+        let finalized = false;
+        for (let attempt = 0; attempt < RECALL_CAS_MAX_ATTEMPTS; attempt += 1) {
+          const recalled = isRecalledRecord(current);
+          let next;
+          if (recalled) {
+            if (current.state !== 'in_flight') {
+              // Terminal acked/dead_letter annotations and already-recalled
+              // records keep their state; afterDelivery must never rewrite them.
+              recalledIds.push(current.message_id);
+              finalized = true;
+              break;
+            }
+            if (explicitLease !== null && current.lease_id !== explicitLease) {
+              throw inboxError(
+                'INBOX_LEASE_MISMATCH',
+                `markDispatched for ${current.message_id} lease_id does not match.`,
+              );
+            }
+            next = {
+              ...current,
+              state: 'recalled',
+              recalled_at: current.recalled_at ?? nowMs,
+              recalled_after_dispatch: true,
+              lease_id: null,
+              lease_expires_at: null,
+              state_version: current.state_version + 1,
+            };
+          } else {
+            if (current.state !== 'in_flight') {
+              throw inboxError(
+                'INBOX_INVALID_TRANSITION',
+                `Cannot markDispatched: record is ${current.state}, expected in_flight.`,
+              );
+            }
+            if (explicitLease !== null && current.lease_id !== explicitLease) {
+              throw inboxError(
+                'INBOX_LEASE_MISMATCH',
+                `markDispatched for ${current.message_id} lease_id does not match.`,
+              );
+            }
+            const expectedBatch =
+              current.batch_id ?? batchId ?? deriveBatchId(current.chat_id, [current.message_id]);
+            next = {
+              ...current,
+              state: 'dispatched',
+              dispatched_at: nowMs,
+              lease_id: null,
+              lease_expires_at: null,
+              batch_id: expectedBatch,
+              state_version: current.state_version + 1,
+            };
+          }
+          const published = publish(current.message_id, scrubEnvelope(next), next.state_version);
+          if (!published.ok) {
+            current = readRecord(current.message_id);
+            continue;
+          }
+          if (recalled) recalledIds.push(current.message_id);
+          else dispatchedIds.push(current.message_id);
+          finalized = true;
+          break;
+        }
+        if (!finalized) {
+          throw inboxError(
+            'INBOX_CAS_CONFLICT',
+            `Inbox transition for ${initial.message_id} lost a CAS race.`,
+            { conflict: true },
+          );
+        }
+      }
+      return { dispatched_ids: dispatchedIds, recalled_ids: recalledIds };
+    }
+    const publishedTransitions = [];
+    const publishOne = (original, next, onResult) => {
+      let published;
+      try {
+        published = publish(original.message_id, scrubEnvelope(next), next.state_version);
+      } catch (error) {
+        rollbackPublishedTransitions(publishedTransitions);
+        throw error;
+      }
+      if (!published.ok) {
+        rollbackPublishedTransitions(publishedTransitions);
+        throw inboxError(
+          'INBOX_CAS_CONFLICT',
+          `Inbox transition for ${original.message_id} lost a CAS race.`,
+          { conflict: true },
+        );
+      }
+      publishedTransitions.push({ original, revision: published.revision });
+      onResult(
+        withRecordDefaults({
+          ...(published.entry ?? next),
+          state_version: published.revision,
+        }),
+      );
+    };
+    for (const current of currents) {
       const expectedBatch =
         current.batch_id ?? batchId ?? deriveBatchId(current.chat_id, [current.message_id]);
-      return {
+      const next = {
         ...current,
         state: 'dispatched',
         dispatched_at: nowMs,
         lease_id: null,
         lease_expires_at: null,
         batch_id: expectedBatch,
+        state_version: current.state_version + 1,
       };
-    });
+      publishOne(current, next, (record) => results.push(record));
+    }
+    return ids.length === 1 ? results[0] : results;
   }
 
-  function releaseClaim(messageIds, { at, error } = {}) {
+  /**
+   * Lease-fenced release / pre-forward abort. With a matching unexpired
+   * lease, recalled-annotated members map to `recalled` (lease cleared,
+   * never `received`) and non-recalled peers return to `received`. Without
+   * `leaseId`, legacy non-recalled behavior is preserved and recalled-
+   * annotated members fail closed (`INBOX_LEASE_REQUIRED`, untouched).
+   */
+  function releaseClaim(messageIds, { at, error, leaseId } = {}) {
     const nowMs = at ?? clock();
-    return transitionMany(messageIds, 'in_flight', 'releaseClaim', (current) => ({
-      ...current,
-      state: 'received',
-      lease_id: null,
-      lease_expires_at: null,
-      last_error: error === undefined || error === null ? `dispatch failed at ${nowMs}` : String(error),
-    }));
+    const ids = Array.isArray(messageIds) ? messageIds : [messageIds];
+    const explicitLease =
+      leaseId !== undefined && leaseId !== null ? assetLeaseOrThrow(leaseId) : null;
+    const validateReleaseCurrent = (current) => {
+      if (current.state !== 'in_flight') {
+        throw inboxError(
+          'INBOX_INVALID_TRANSITION',
+          `Cannot releaseClaim: record is ${current.state}, expected in_flight.`,
+        );
+      }
+      if (explicitLease !== null) {
+        if (current.lease_id !== explicitLease) {
+          throw inboxError(
+            'INBOX_LEASE_MISMATCH',
+            `releaseClaim for ${current.message_id} lease_id does not match.`,
+          );
+        }
+        const expiresAt = current.lease_expires_at;
+        if (!(typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt > nowMs)) {
+          throw inboxError(
+            'INBOX_LEASE_EXPIRED',
+            `releaseClaim for ${current.message_id} lease has expired.`,
+          );
+        }
+      } else if (isRecalledRecord(current)) {
+        throw inboxError(
+          'INBOX_LEASE_REQUIRED',
+          `releaseClaim for recalled record ${current.message_id} requires a lease_id.`,
+        );
+      }
+    };
+    const currents = ids.map((messageId) => readRecord(messageId));
+    for (const current of currents) {
+      validateReleaseCurrent(current);
+    }
+    const publishedTransitions = [];
+    const results = [];
+    for (const initial of currents) {
+      for (let attempt = 0; attempt < RECALL_CAS_MAX_ATTEMPTS; attempt += 1) {
+        let current;
+        try {
+          current = attempt === 0 ? initial : readRecord(initial.message_id);
+          validateReleaseCurrent(current);
+        } catch (validationError) {
+          rollbackPublishedTransitions(publishedTransitions);
+          throw validationError;
+        }
+        const recalled = isRecalledRecord(current);
+        const next = {
+          ...current,
+          state: recalled ? 'recalled' : 'received',
+          recalled_after_dispatch: recalled
+            ? current.recalled_after_dispatch === true
+            : false,
+          lease_id: null,
+          lease_expires_at: null,
+          last_error:
+            error === undefined || error === null ? `dispatch failed at ${nowMs}` : String(error),
+          state_version: current.state_version + 1,
+        };
+        let published;
+        try {
+          published = publish(current.message_id, scrubEnvelope(next), next.state_version);
+        } catch (publishError) {
+          rollbackPublishedTransitions(publishedTransitions);
+          throw publishError;
+        }
+        if (!published.ok) {
+          if (attempt + 1 < RECALL_CAS_MAX_ATTEMPTS) continue;
+          rollbackPublishedTransitions(publishedTransitions);
+          throw inboxError(
+            'INBOX_CAS_CONFLICT',
+            `Inbox transition for ${current.message_id} lost a CAS race.`,
+            { conflict: true },
+          );
+        }
+        publishedTransitions.push({ original: current, revision: published.revision });
+        results.push(
+          withRecordDefaults({
+            ...(published.entry ?? next),
+            state_version: published.revision,
+          }),
+        );
+        break;
+      }
+    }
+    return ids.length === 1 ? results[0] : results;
   }
 
-  /** Lease expiry recovery: in_flight → received (crash window). */
+  /** Lease expiry recovery: in_flight → received or, if recalled-annotated, recalled. */
   function reclaimExpiredLease({ at } = {}) {
     const nowMs = at ?? clock();
     const recovered = [];
     for (const parsed of liveRecords()) {
       if (parsed.state !== 'in_flight') continue;
       if ((parsed.lease_expires_at ?? 0) > nowMs) continue;
+      const recalled = isRecalledRecord(parsed);
       const next = {
         ...parsed,
-        state: 'received',
+        state: recalled ? 'recalled' : 'received',
+        recalled_after_dispatch: recalled ? false : parsed.recalled_after_dispatch === true,
         lease_id: null,
         lease_expires_at: null,
         state_version: parsed.state_version + 1,
       };
       const published = publish(parsed.message_id, scrubEnvelope(next), next.state_version);
-      if (published.ok) recovered.push({ ...(published.entry ?? next), state_version: published.revision });
+      if (published.ok) {
+        recovered.push(
+          withRecordDefaults({
+            ...(published.entry ?? next),
+            state_version: published.revision,
+          }),
+        );
+      }
     }
     return recovered;
   }
 
   /**
    * The ONE explicit ACK-timeout retry transition (P1-1): dispatched →
-   * received. It does NOT re-claim (the dispatcher's next tick re-claims, so
-   * a crash between requeue and re-claim leaves `received`, retryable). The
-   * batch_id is re-derived from the EXACT re-queued membership (P0-1): a
-   * full-batch retry keeps the same key; a partially-ACKed batch derives a
-   * fresh one for its smaller payload. The group lock is kept.
+   * received. Recalled records are skipped (never resurrected). It does NOT
+   * re-claim; the dispatcher's next tick re-claims. The batch_id is
+   * re-derived from the exact re-queued membership; `append_of` is preserved
+   * only when every requeued member carries the identical non-null object.
    */
   function requeueUnacked(messageIds, { at } = {}) {
-    const buckets = new Map();
     const currents = [];
     for (const messageId of messageIds) {
       const record = readRecord(messageId);
+      if (isRecalledRecord(record)) continue;
       assertTransition(record.state, 'dispatched', 'requeueUnacked');
       currents.push(record);
+    }
+    if (currents.length === 0) return [];
+    const sharedAppendOf = appendMerge ? storedAppendOfForGroup(currents) : null;
+    const buckets = new Map();
+    for (const record of currents) {
       const bucketKey = batchByRoot
         ? `${record.chat_id}\u0000${trimmedRootId(record)}`
         : record.chat_id;
       if (!buckets.has(bucketKey)) buckets.set(bucketKey, []);
-      buckets.get(bucketKey).push(messageId);
+      buckets.get(bucketKey).push(record.message_id);
     }
     const results = [];
     for (const current of currents) {
@@ -725,7 +1430,7 @@ export function createInboundInbox({
       const bucketKey = batchByRoot
         ? `${current.chat_id}\u0000${root}`
         : current.chat_id;
-      const members = (buckets.get(bucketKey) ?? []).sort();
+      const members = (buckets.get(bucketKey) ?? []).sort(compareIds);
       const nextBatchId =
         batchByRoot && root !== ''
           ? deriveTopicBatchId(current.chat_id, root, members)
@@ -737,6 +1442,7 @@ export function createInboundInbox({
         lease_id: null,
         lease_expires_at: null,
         batch_id: nextBatchId,
+        append_of: sharedAppendOf,
         state_version: current.state_version + 1,
       };
       const published = publish(current.message_id, scrubEnvelope(next), next.state_version);
@@ -747,9 +1453,14 @@ export function createInboundInbox({
           { conflict: true },
         );
       }
-      results.push({ ...(published.entry ?? next), state_version: published.revision });
+      results.push(
+        withRecordDefaults({
+          ...(published.entry ?? next),
+          state_version: published.revision,
+        }),
+      );
     }
-    return messageIds.length === 1 ? results[0] : results;
+    return messageIds.length === 1 && results.length === 1 ? results[0] : results;
   }
 
   function ack(messageIds, { at } = {}) {
@@ -810,13 +1521,19 @@ export function createInboundInbox({
     const { leaseId, at } = opts ?? {};
     const nowMs = at ?? clock();
     const current = readRecord(messageId);
+    if (isRecalledRecord(current)) {
+      throw inboxError(
+        'INBOX_INVALID_TRANSITION',
+        `Cannot ackClaimed: record ${messageId} was recalled.`,
+      );
+    }
     if (current.state !== 'in_flight') {
       throw inboxError(
         'INBOX_INVALID_TRANSITION',
         `Cannot ackClaimed: record is ${current.state}, expected in_flight.`,
       );
     }
-    if (typeof leaseId !== 'string' || leaseId.trim() === '') {
+    if (!validateLeaseId(leaseId)) {
       throw inboxError(
         'INBOX_LEASE_REQUIRED',
         `ackClaimed for ${messageId} requires a lease_id.`,
@@ -846,7 +1563,181 @@ export function createInboundInbox({
         conflict: true,
       });
     }
-    return { ...(published.entry ?? next), state_version: published.revision };
+    return withRecordDefaults({
+      ...(published.entry ?? next),
+      state_version: published.revision,
+    });
+  }
+
+  /**
+   * Durable recall transition (REQ-V11-002, ADR-V11-003). Bounded CAS retry;
+   * repeat events are no-ops with no new revision.
+   */
+  function markRecalled(
+    messageId,
+    { at, recallType, source, chatId, leaseId } = {},
+  ) {
+    const nowMs = at ?? clock();
+    if (leaseId !== undefined && leaseId !== null) assetLeaseOrThrow(leaseId);
+    const recall_type = normalizeRecallType(recallType);
+    const recall_source = normalizeRecallSource(source);
+    for (let attempt = 0; attempt < RECALL_CAS_MAX_ATTEMPTS; attempt += 1) {
+      const current = readRecord(messageId);
+      if (
+        typeof chatId === 'string' &&
+        chatId.trim() !== '' &&
+        current.chat_id !== chatId
+      ) {
+        return {
+          outcome: 'ignored_chat_mismatch',
+          message_id: messageId,
+          state: current.state,
+        };
+      }
+      if (current.state === 'recalled') {
+        return {
+          outcome: 'already_recalled',
+          message_id: messageId,
+          state: current.state,
+          recalled_after_dispatch: current.recalled_after_dispatch === true,
+          record: current,
+        };
+      }
+      if (
+        current.state === 'in_flight' &&
+        current.recalled_at !== null &&
+        (leaseId === undefined || leaseId === null)
+      ) {
+        return {
+          outcome: 'already_recalled',
+          message_id: messageId,
+          state: current.state,
+          recalled_after_dispatch: false,
+          record: current,
+        };
+      }
+      if (
+        (current.state === 'acked' || current.state === 'dead_letter') &&
+        current.recalled_at !== null
+      ) {
+        return {
+          outcome: 'already_recalled',
+          message_id: messageId,
+          state: current.state,
+          recalled_after_dispatch: current.recalled_after_dispatch === true,
+          record: current,
+        };
+      }
+      let next;
+      let outcome;
+      if (current.state === 'received') {
+        outcome = 'recalled';
+        next = {
+          ...current,
+          state: 'recalled',
+          recalled_at: nowMs,
+          recall_type,
+          recall_source,
+          recalled_after_dispatch: false,
+          lease_id: null,
+          lease_expires_at: null,
+          state_version: current.state_version + 1,
+        };
+      } else if (current.state === 'in_flight') {
+        if (leaseId !== undefined && leaseId !== null) {
+          if (current.lease_id !== leaseId) {
+            throw inboxError(
+              'INBOX_LEASE_MISMATCH',
+              `markRecalled for ${messageId} lease_id does not match.`,
+            );
+          }
+          const expiresAt = current.lease_expires_at;
+          if (
+            !(typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt > nowMs)
+          ) {
+            throw inboxError(
+              'INBOX_LEASE_EXPIRED',
+              `markRecalled for ${messageId} lease has expired.`,
+            );
+          }
+          outcome = 'recalled';
+          const alreadyAnnotated = current.recalled_at !== null;
+          next = {
+            ...current,
+            state: 'recalled',
+            recalled_at: alreadyAnnotated ? current.recalled_at : nowMs,
+            recall_type: alreadyAnnotated ? current.recall_type : recall_type,
+            recall_source: alreadyAnnotated ? current.recall_source : recall_source,
+            recalled_after_dispatch: false,
+            lease_id: null,
+            lease_expires_at: null,
+            state_version: current.state_version + 1,
+          };
+        } else {
+          outcome = 'annotated_in_flight';
+          next = {
+            ...current,
+            recalled_at: nowMs,
+            recall_type,
+            recall_source,
+            recalled_after_dispatch: false,
+            state_version: current.state_version + 1,
+          };
+        }
+      } else if (current.state === 'dispatched') {
+        outcome = 'recalled';
+        next = {
+          ...current,
+          state: 'recalled',
+          recalled_at: nowMs,
+          recall_type,
+          recall_source,
+          recalled_after_dispatch: true,
+          lease_id: null,
+          lease_expires_at: null,
+          state_version: current.state_version + 1,
+        };
+      } else if (current.state === 'acked') {
+        outcome = 'annotated_acked';
+        next = {
+          ...current,
+          recalled_at: nowMs,
+          recall_type,
+          recall_source,
+          state_version: current.state_version + 1,
+        };
+      } else if (current.state === 'dead_letter') {
+        outcome = 'annotated_dead_letter';
+        next = {
+          ...current,
+          recalled_at: nowMs,
+          recall_type,
+          recall_source,
+          state_version: current.state_version + 1,
+        };
+      } else {
+        throw inboxError('INBOX_CORRUPT', `Record is in an unknown state (${current.state}).`);
+      }
+      let published;
+      try {
+        published = publish(messageId, scrubEnvelope(next), next.state_version);
+      } catch (error) {
+        throw error;
+      }
+      if (!published.ok) continue;
+      const record = withRecordDefaults({
+        ...(published.entry ?? next),
+        state_version: published.revision,
+      });
+      return {
+        outcome,
+        message_id: messageId,
+        state: record.state,
+        recalled_after_dispatch: record.recalled_after_dispatch === true,
+        record,
+      };
+    }
+    return { outcome: 'conflict', message_id: messageId };
   }
 
   function markDeadLetter(messageIds, { error, at } = {}) {
@@ -872,6 +1763,12 @@ export function createInboundInbox({
   function claimEnrichment(messageId, { at } = {}) {
     const nowMs = at ?? clock();
     const current = readRecord(messageId);
+    if (isRecalledRecord(current)) {
+      throw inboxError(
+        'INBOX_INVALID_TRANSITION',
+        `Cannot claimEnrichment: record ${messageId} was recalled.`,
+      );
+    }
     if (!ENRICHMENT_STATES.has(current.enrichment)) {
       throw inboxError('INBOX_CORRUPT', `Enrichment state is invalid (${current.enrichment}).`);
     }
@@ -895,6 +1792,13 @@ export function createInboundInbox({
     };
     const published = publish(messageId, scrubEnvelope(next), next.state_version);
     if (!published.ok) {
+      const live = readRecord(messageId);
+      if (isRecalledRecord(live)) {
+        throw inboxError(
+          'INBOX_INVALID_TRANSITION',
+          `Cannot claimEnrichment: record ${messageId} was recalled.`,
+        );
+      }
       throw inboxError('INBOX_CAS_CONFLICT', `Enrichment claim for ${messageId} lost a CAS race.`, {
         conflict: true,
       });
@@ -905,6 +1809,7 @@ export function createInboundInbox({
   function completeEnrichment(messageId, { text, attachments, at } = {}) {
     const nowMs = at ?? clock();
     const current = readRecord(messageId);
+    if (isRecalledRecord(current)) return current;
     if (current.enrichment !== 'claimed') {
       throw inboxError(
         'INBOX_INVALID_TRANSITION',
@@ -923,6 +1828,8 @@ export function createInboundInbox({
     };
     const published = publish(messageId, scrubEnvelope(next), next.state_version);
     if (!published.ok) {
+      const live = readRecord(messageId);
+      if (isRecalledRecord(live)) return live;
       throw inboxError('INBOX_CAS_CONFLICT', `Enrichment completion for ${messageId} lost a CAS race.`, {
         conflict: true,
       });
@@ -937,6 +1844,7 @@ export function createInboundInbox({
    */
   function failEnrichment(messageId, { error, at } = {}) {
     const current = readRecord(messageId);
+    if (isRecalledRecord(current)) return current;
     if (current.enrichment !== 'claimed') {
       throw inboxError(
         'INBOX_INVALID_TRANSITION',
@@ -955,6 +1863,8 @@ export function createInboundInbox({
     };
     const published = publish(messageId, scrubEnvelope(next), next.state_version);
     if (!published.ok) {
+      const live = readRecord(messageId);
+      if (isRecalledRecord(live)) return live;
       throw inboxError('INBOX_CAS_CONFLICT', `Enrichment failure for ${messageId} lost a CAS race.`, {
         conflict: true,
       });
@@ -968,6 +1878,7 @@ export function createInboundInbox({
     const recovered = [];
     for (const parsed of liveRecords()) {
       if (parsed.enrichment !== 'claimed') continue;
+      if (isRecalledRecord(parsed)) continue;
       if ((parsed.enrichment_lease_expires_at ?? 0) > nowMs) continue;
       const next = {
         ...parsed,
@@ -1008,6 +1919,7 @@ export function createInboundInbox({
       : 'pending';
     return {
       ...entry,
+      append_of: appendMerge ? entry.append_of : null,
       enrichment,
       enrichment_attempts: Number.isInteger(entry.enrichment_attempts)
         ? entry.enrichment_attempts
@@ -1015,7 +1927,9 @@ export function createInboundInbox({
       enrichment_error: entry.enrichment_error ?? null,
       enrichment_lease_expires_at: entry.enrichment_lease_expires_at ?? null,
       claimable:
-        entry.state === 'received' && DISPATCHABLE_ENRICHMENT.has(enrichment),
+        entry.state === 'received' &&
+        DISPATCHABLE_ENRICHMENT.has(enrichment) &&
+        !isRecalledRecord(entry),
     };
   }
 
@@ -1043,13 +1957,34 @@ export function createInboundInbox({
         `limit must be an integer between 1 and ${PEEK_UNACKED_MAX_LIMIT}.`,
       );
     }
-    const pending = liveRecords().filter((entry) => {
+    const allRecords = liveRecords();
+    const pending = allRecords.filter((entry) => {
       if (!PENDING_PREVIEW_STATES.has(entry.state)) return false;
+      if (isRecalledRecord(entry)) return false;
       if (chatId !== undefined && chatId !== null && entry.chat_id !== chatId) return false;
       return true;
     });
+    const candidateChats = new Set();
+    for (const entry of pending) {
+      if (entry.state !== 'received') continue;
+      const enrichment = ENRICHMENT_STATES.has(entry.enrichment)
+        ? entry.enrichment
+        : 'pending';
+      if (!DISPATCHABLE_ENRICHMENT.has(enrichment)) continue;
+      candidateChats.add(entry.chat_id ?? '');
+    }
+    const candidateByMessage = new Map();
+    for (const chat of candidateChats) {
+      for (const candidate of buildClaimCandidates(chat, allRecords)) {
+        for (const member of candidate.members) {
+          candidateByMessage.set(member.message_id, {
+            candidate,
+            batchId: candidate.batch_id,
+          });
+        }
+      }
+    }
     const groups = new Map();
-    const freshGroups = new Map();
     const addRecord = (key, init, record) => {
       if (!groups.has(key)) groups.set(key, { ...init, records: [] });
       groups.get(key).records.push(record);
@@ -1058,7 +1993,21 @@ export function createInboundInbox({
       const record = previewRecordOf(entry);
       if (entry.state === 'received') {
         if (record.claimable) {
-          if (typeof entry.batch_id === 'string' && entry.batch_id !== '') {
+          const meta = candidateByMessage.get(entry.message_id);
+          if (meta) {
+            const key = `${entry.chat_id ?? ''}\u0000b\u0000${meta.batchId}`;
+            addRecord(
+              key,
+              {
+                chat_id: entry.chat_id ?? '',
+                batch_id: meta.batchId,
+                previewOnly: false,
+                enrichment: null,
+                candidate: meta.candidate,
+              },
+              record,
+            );
+          } else if (typeof entry.batch_id === 'string' && entry.batch_id !== '') {
             const key = `${entry.chat_id ?? ''}\u0000b\u0000${entry.batch_id}`;
             addRecord(
               key,
@@ -1073,13 +2022,21 @@ export function createInboundInbox({
           } else {
             const chat = entry.chat_id ?? '';
             const root = batchByRoot ? trimmedRootId(entry) : '';
-            const freshKey = batchByRoot
-              ? `${chat}\u0000r\u0000${root}`
-              : `${chat}\u0000c`;
-            if (!freshGroups.has(freshKey)) {
-              freshGroups.set(freshKey, { chat, root, records: [] });
-            }
-            freshGroups.get(freshKey).records.push(record);
+            const batchId =
+              batchByRoot && root !== ''
+                ? deriveTopicBatchId(chat, root, [entry.message_id])
+                : deriveBatchId(chat, [entry.message_id]);
+            const key = `${chat}\u0000b\u0000${batchId}`;
+            addRecord(
+              key,
+              {
+                chat_id: chat,
+                batch_id: batchId,
+                previewOnly: false,
+                enrichment: null,
+              },
+              record,
+            );
           }
         } else {
           const enrichment = record.enrichment;
@@ -1112,27 +2069,6 @@ export function createInboundInbox({
         );
       }
     }
-    for (const { chat, root, records } of freshGroups.values()) {
-      const batchId =
-        batchByRoot && root !== ''
-          ? deriveTopicBatchId(
-              chat,
-              root,
-              records.map((record) => record.message_id),
-            )
-          : deriveBatchId(
-              chat,
-              records.map((record) => record.message_id),
-            );
-      const key = `${chat}\u0000b\u0000${batchId}`;
-      for (const record of records) {
-        addRecord(
-          key,
-          { chat_id: chat, batch_id: batchId, previewOnly: false, enrichment: null },
-          record,
-        );
-      }
-    }
     const finalize = (group) => {
       const records = [...group.records].sort(comparePreviewRecords);
       let state = 'received';
@@ -1150,6 +2086,7 @@ export function createInboundInbox({
         batch: {
           chat_id: group.chat_id,
           batch_id: group.batch_id,
+          append_of: appendMerge ? normalizeAppendOf(records[0]?.append_of) : null,
           state,
           claimable,
           message_ids: records.map((record) => record.message_id),
@@ -1158,17 +2095,36 @@ export function createInboundInbox({
         },
         previewOnly: group.previewOnly === true,
         enrichment: group.enrichment,
+        candidate: claimable ? group.candidate ?? null : null,
       };
     };
     const finalized = [...groups.values()].map(finalize);
     const main = finalized
       .filter((item) => !item.previewOnly)
-      .sort(
-        (left, right) =>
-          String(left.batch.chat_id).localeCompare(String(right.batch.chat_id)) ||
-          PREVIEW_STATE_RANK[left.batch.state] - PREVIEW_STATE_RANK[right.batch.state] ||
-          String(left.batch.batch_id ?? '').localeCompare(String(right.batch.batch_id ?? '')),
-      );
+      .sort((left, right) => {
+        const chatCompare = String(left.batch.chat_id).localeCompare(
+          String(right.batch.chat_id),
+        );
+        if (chatCompare !== 0) return chatCompare;
+        const stateCompare =
+          PREVIEW_STATE_RANK[left.batch.state] - PREVIEW_STATE_RANK[right.batch.state];
+        if (stateCompare !== 0) return stateCompare;
+        if (
+          left.batch.state === 'received' &&
+          right.batch.state === 'received' &&
+          left.candidate &&
+          right.candidate
+        ) {
+          const candidateCompare = compareClaimCandidate(
+            left.candidate,
+            right.candidate,
+          );
+          if (candidateCompare !== 0) return candidateCompare;
+        }
+        return String(left.batch.batch_id ?? '').localeCompare(
+          String(right.batch.batch_id ?? ''),
+        );
+      });
     const previewOnly = finalized
       .filter((item) => item.previewOnly)
       .sort(
@@ -1248,6 +2204,9 @@ export function createInboundInbox({
     if (retentionMs > 0) {
       for (const entry of liveRecords()) {
         if (entry.state === 'acked' && nowMs - (entry.acked_at ?? entry.received_at) >= retentionMs) {
+          removed += unlinkAllRevisions(entry.message_id);
+        }
+        if (entry.state === 'recalled' && nowMs - (entry.recalled_at ?? entry.received_at) >= retentionMs) {
           removed += unlinkAllRevisions(entry.message_id);
         }
       }
@@ -1357,6 +2316,7 @@ export function createInboundInbox({
       in_flight: 0,
       dispatched: 0,
       acked: 0,
+      recalled: 0,
       dead_letter: 0,
       corrupt: 0,
       total: 0,
@@ -1390,6 +2350,10 @@ export function createInboundInbox({
     requeueUnacked,
     ack,
     ackClaimed,
+    markRecalled,
+    assertDispatchable,
+    listClaimCandidates,
+    resolveAppendOf,
     markDeadLetter,
     claimEnrichment,
     completeEnrichment,
@@ -1437,12 +2401,20 @@ export function ackInboundMessages({ inbox, messageIds, now, leaseId } = {}) {
     received: [],
     in_flight: [],
     dead_letter: [],
+    recalled: [],
     unknown: [],
     errors: [],
   };
   const fail = (messageId, code) => {
     buckets.ok = false;
     buckets.errors.push({ message_id: messageId, code });
+  };
+  const becameRecalled = (messageId) => {
+    try {
+      return isRecalledRecord(inbox.recordFor(messageId));
+    } catch {
+      return false;
+    }
   };
   for (const messageId of messageIds) {
     let current;
@@ -1464,6 +2436,10 @@ export function ackInboundMessages({ inbox, messageIds, now, leaseId } = {}) {
       buckets.dead_letter.push(messageId);
       continue;
     }
+    if (isRecalledRecord(current)) {
+      buckets.recalled.push(messageId);
+      continue;
+    }
     if (current.state === 'received') {
       buckets.received.push(messageId);
       fail(messageId, 'INBOX_INVALID_TRANSITION');
@@ -1480,6 +2456,11 @@ export function ackInboundMessages({ inbox, messageIds, now, leaseId } = {}) {
         buckets.in_flight.pop();
         buckets.acked.push(messageId);
       } catch (error) {
+        if (becameRecalled(messageId)) {
+          buckets.in_flight.pop();
+          buckets.recalled.push(messageId);
+          continue;
+        }
         fail(messageId, error?.code ?? 'INBOX_CAS_CONFLICT');
       }
       continue;
@@ -1489,6 +2470,10 @@ export function ackInboundMessages({ inbox, messageIds, now, leaseId } = {}) {
       inbox.ack([messageId], { at });
       buckets.acked.push(messageId);
     } catch (error) {
+      if (becameRecalled(messageId)) {
+        buckets.recalled.push(messageId);
+        continue;
+      }
       fail(messageId, error?.code ?? 'INBOX_CAS_CONFLICT');
     }
   }

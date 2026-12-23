@@ -8,6 +8,8 @@ import path from 'node:path';
 import { validateBlocks } from '../../blocks.mjs';
 import { createFeishuChannel } from '../../channels/feishu.mjs';
 import {
+  DEFAULT_ACK_EMOJI,
+  DEFAULT_DONE_EMOJI,
   isValidChatId,
   loadConfig,
   resolveDefaultChatId,
@@ -24,6 +26,9 @@ import {
 } from '../../hitl-card.mjs';
 import { validateDecisionRequest } from '../../hitl-protocol.mjs';
 import { INTENT_KINDS, headerTemplateForIntent } from '../../im-capability.mjs';
+import { commitInboundAck, waitForAckablePreflight } from '../../inbound-ack.mjs';
+import { createConfiguredInbox } from '../../inbox-consumer.mjs';
+import { completeMessageReaction } from '../../reactions.mjs';
 import { createFeishuClient, loadSdk } from '../../sdk.mjs';
 import {
   PR_REVIEW_TEMPLATE,
@@ -34,7 +39,11 @@ import {
   sanitizeTemplatePayload,
 } from '../../templates/sanitize.mjs';
 import { getRegisteredComposerAdapter } from '../../ui-composer.mjs';
-import { scrubFilesystemPaths } from '../sanitize.mjs';
+import {
+  sanitizeDeepValue,
+  scrubFilesystemPaths,
+  scrubText,
+} from '../sanitize.mjs';
 import { LAYOUT_HINTS } from '../schemas.mjs';
 import { invalidToolArguments, isPlainObject } from '../validator.mjs';
 
@@ -126,15 +135,72 @@ export function createSendHandler(ctx) {
     serverOptions,
     currentCatalog,
     clock,
+    inboxNow,
     resolveStorePath,
     sanitizer: {
       rememberConfig,
       activeSecrets,
+      scrubInboxErrorText,
       safeTemplateName,
       sanitizeTemplateOutward,
       sanitizeTemplateErrorEnvelope,
     },
   } = ctx;
+
+  const sanitizeReactionOutcome = (outcome) => {
+    if (!outcome || typeof outcome !== 'object') {
+      return { ok: false, removed: 0, added: 0, errors: [] };
+    }
+    try {
+      return sanitizeDeepValue(
+        {
+          ok: outcome.ok === true,
+          removed: Number.isFinite(outcome.removed) ? outcome.removed : 0,
+          added: Number.isFinite(outcome.added) ? outcome.added : 0,
+          errors: Array.isArray(outcome.errors) ? outcome.errors : [],
+        },
+        activeSecrets(),
+        { diagnostic: true },
+      );
+    } catch {
+      return { ok: false, removed: 0, added: 0, errors: [] };
+    }
+  };
+
+  const silentReactionLogger = {
+    warn(message, meta) {
+      if (
+        !serverOptions.logger ||
+        typeof serverOptions.logger.warn !== 'function'
+      ) {
+        return;
+      }
+      try {
+        const secretsForLog = activeSecrets();
+        const safeMessage = sanitizeDeepValue(
+          String(message ?? ''),
+          secretsForLog,
+          {
+            singleLine: true,
+            omitStack: true,
+            diagnostic: true,
+          },
+        );
+        if (meta === undefined) {
+          serverOptions.logger.warn(safeMessage);
+          return;
+        }
+        const safeMeta = sanitizeDeepValue(meta, secretsForLog, {
+          singleLine: true,
+          omitStack: true,
+          diagnostic: true,
+        });
+        serverOptions.logger.warn(safeMessage, safeMeta);
+      } catch {
+        // Reaction logging is best-effort and must never echo raw SDK errors.
+      }
+    },
+  };
 
   const failClosedInternal = (message) => ({
     ok: false,
@@ -272,6 +338,65 @@ export function createSendHandler(ctx) {
   };
 
   return async function sendDecisionCard(args) {
+    // v1.1.0 Layer ② (REQ-V11-010 / AC-26): validate the additive optional ACK
+    // fields before any fs/network access. Schema maxLengths are enforced by
+    // the generic validator; trimmed/non-control and combination rules live
+    // here so the closed schema stays free of an om_ regex.
+    let ackMessageId;
+    let ackLeaseId;
+    {
+      const rawAckMessageId = args.ack_message_id;
+      const rawAckLeaseId = args.ack_lease_id;
+      if (rawAckLeaseId !== undefined && rawAckMessageId === undefined) {
+        return invalidToolArguments('send_decision_card', [
+          {
+            path: 'arguments.ack_lease_id',
+            why: 'is allowed only together with ack_message_id',
+          },
+        ]);
+      }
+      if (rawAckMessageId !== undefined) {
+        if (args.dry_run === true) {
+          return invalidToolArguments('send_decision_card', [
+            {
+              path: 'arguments.ack_message_id',
+              why: 'is not allowed with dry_run: true',
+            },
+          ]);
+        }
+        if (
+          typeof rawAckMessageId !== 'string' ||
+          rawAckMessageId.length < 1 ||
+          rawAckMessageId.length > 256 ||
+          rawAckMessageId.trim() === '' ||
+          CONTROL_CHAR_RE.test(rawAckMessageId)
+        ) {
+          return invalidToolArguments('send_decision_card', [
+            {
+              path: 'arguments.ack_message_id',
+              why: 'must be a non-blank message id of at most 256 characters without control characters',
+            },
+          ]);
+        }
+        if (
+          rawAckLeaseId !== undefined &&
+          (typeof rawAckLeaseId !== 'string' ||
+            rawAckLeaseId.length < 1 ||
+            rawAckLeaseId.length > 128 ||
+            rawAckLeaseId.trim() === '' ||
+            CONTROL_CHAR_RE.test(rawAckLeaseId))
+        ) {
+          return invalidToolArguments('send_decision_card', [
+            {
+              path: 'arguments.ack_lease_id',
+              why: 'must be a non-blank lease id of at most 128 characters without control characters',
+            },
+          ]);
+        }
+        ackMessageId = rawAckMessageId;
+        ackLeaseId = rawAckLeaseId;
+      }
+    }
     const feedValidation = resolveFeedDedupOptions(args);
     if (feedValidation.errors.length > 0) {
       return invalidToolArguments('send_decision_card', feedValidation.errors);
@@ -713,11 +838,80 @@ export function createSendHandler(ctx) {
         'sanitized template card violates Card 2.0 bounds',
       );
     }
+    // v1.1.0 Layer ② (REQ-V11-010 / AC-26): read-only, fail-closed preflight
+    // after config + card validation and BEFORE any SDK/client/channel call,
+    // Feishu send, store write, or inbox mutation. `ensure:false` maps to the
+    // baseline inbox `ensureDir:false`; `inboxNow` is a dedicated epoch-ms
+    // clock (never the ISO `now` used by the store).
+    let ackInbox = null;
+    if (ackMessageId !== undefined) {
+      try {
+        ackInbox = createConfiguredInbox(config, {
+          now: inboxNow,
+          scrubber: (text) => scrubText(text, activeSecrets()),
+          ensure: false,
+        });
+      } catch (error) {
+        const code =
+          typeof error?.code === 'string' && error.code.startsWith('INBOX_')
+            ? error.code
+            : 'INBOX_NOT_CONFIGURED';
+        return {
+          ok: false,
+          code,
+          tool: 'send_decision_card',
+          message: scrubInboxErrorText(
+            error?.message ??
+              'INBOX_NOT_CONFIGURED: AGENT_LARK_INBOUND_INBOX_DIR is not configured.',
+          ),
+        };
+      }
+      const ackSleep =
+        typeof serverOptions.sleep === 'function'
+          ? serverOptions.sleep
+          : typeof serverOptions.waitSleep === 'function'
+            ? serverOptions.waitSleep
+            : undefined;
+      const preflight = await waitForAckablePreflight({
+        inbox: ackInbox,
+        messageId: ackMessageId,
+        ...(ackLeaseId !== undefined ? { leaseId: ackLeaseId } : {}),
+        now: inboxNow,
+        ...(ackSleep !== undefined ? { sleep: ackSleep } : {}),
+      });
+      if (!preflight.ok) {
+        return {
+          ok: false,
+          code:
+            typeof preflight.code === 'string'
+              ? preflight.code
+              : 'INBOX_ERROR',
+          tool: 'send_decision_card',
+          message: scrubInboxErrorText(
+            preflight.message ?? 'Inbound ACK preflight failed.',
+          ),
+        };
+      }
+      if (preflight.action === 'none') {
+        return {
+          ok: true,
+          idempotent: true,
+          skipped: true,
+          reason: 'already_acked',
+          tool: 'send_decision_card',
+          ack: {
+            ok: true,
+            message_id: ackMessageId,
+            status: 'already_acked',
+          },
+        };
+      }
+    }
     let channel;
+    let client;
     try {
       const sdk = serverOptions.sdk ?? (await loadSdk());
-      const client =
-        serverOptions.client ?? createFeishuClient(sdk, config);
+      client = serverOptions.client ?? createFeishuClient(sdk, config);
       channel = createFeishuChannel({ client, secrets });
     } catch (error) {
       return {
@@ -731,6 +925,9 @@ export function createSendHandler(ctx) {
           error?.message ?? 'channel initialization failed',
           secrets,
         ),
+        ...(ackMessageId !== undefined
+          ? { ack: { ok: false, skipped: true, reason: 'send_failed' } }
+          : {}),
       };
     }
 
@@ -752,14 +949,24 @@ export function createSendHandler(ctx) {
               );
         outboundCard = sanitizeTemplatePayload(badgedCard, secrets);
       } catch {
-        return failClosedInternal(
-          're-rendered card after allowed_approvers attach violates Card 2.0 bounds',
-        );
+        return {
+          ...failClosedInternal(
+            're-rendered card after allowed_approvers attach violates Card 2.0 bounds',
+          ),
+          ...(ackMessageId !== undefined
+            ? { ack: { ok: false, skipped: true, reason: 'send_failed' } }
+            : {}),
+        };
       }
       if (!isValidTemplateCard(outboundCard)) {
-        return failClosedInternal(
-          're-rendered card after allowed_approvers attach violates Card 2.0 bounds',
-        );
+        return {
+          ...failClosedInternal(
+            're-rendered card after allowed_approvers attach violates Card 2.0 bounds',
+          ),
+          ...(ackMessageId !== undefined
+            ? { ack: { ok: false, skipped: true, reason: 'send_failed' } }
+            : {}),
+        };
       }
     }
     let feedContext = {};
@@ -851,6 +1058,9 @@ export function createSendHandler(ctx) {
             );
           }
         }
+        if (ackMessageId !== undefined) {
+          failure.ack = { ok: false, skipped: true, reason: 'send_failed' };
+        }
         return failure;
       }
       const feedWarning = Array.isArray(result.warnings)
@@ -886,6 +1096,13 @@ export function createSendHandler(ctx) {
             ...warningPayload.warnings,
           ];
         }
+        if (ackMessageId !== undefined) {
+          warningPayload.ack = {
+            ok: false,
+            skipped: true,
+            reason: 'feed_suppressed',
+          };
+        }
         return warningPayload;
       }
       const responsePayload = {
@@ -912,6 +1129,62 @@ export function createSendHandler(ctx) {
         responsePayload.superseded_patch_errors =
           result.superseded_patch_errors;
       }
+      if (ackMessageId !== undefined) {
+        const outcome = commitInboundAck({
+          inbox: ackInbox,
+          messageId: ackMessageId,
+          ...(ackLeaseId !== undefined ? { leaseId: ackLeaseId } : {}),
+          now: inboxNow,
+        });
+        if (outcome.ok) {
+          responsePayload.ack = {
+            ok: true,
+            message_id: ackMessageId,
+            status: outcome.status,
+          };
+        } else {
+          const ackCode =
+            typeof outcome.code === 'string' ? outcome.code : 'INBOX_ACK_FAILED';
+          responsePayload.ack = {
+            ok: false,
+            message_id: ackMessageId,
+            code: ackCode,
+          };
+          const ackWarning = {
+            code: 'INBOUND_ACK_FAILED',
+            message_id: ackMessageId,
+            ack_code: ackCode,
+          };
+          responsePayload.warnings = [
+            ...(Array.isArray(responsePayload.warnings)
+              ? responsePayload.warnings
+              : []),
+            ackWarning,
+          ];
+        }
+        let reactionOutcome;
+        try {
+          reactionOutcome = await completeMessageReaction(client, {
+            messageId: ackMessageId,
+            workingEmoji: config.ackEmoji ?? DEFAULT_ACK_EMOJI,
+            doneEmoji: config.doneEmoji ?? DEFAULT_DONE_EMOJI,
+            logger: silentReactionLogger,
+          });
+        } catch (error) {
+          reactionOutcome = {
+            ok: false,
+            removed: 0,
+            added: 0,
+            errors: [
+              {
+                step: 'unexpected',
+                error: error?.message ?? String(error ?? 'reaction failed'),
+              },
+            ],
+          };
+        }
+        responsePayload.reaction = sanitizeReactionOutcome(reactionOutcome);
+      }
       return responsePayload;
     } catch (error) {
       return {
@@ -926,6 +1199,9 @@ export function createSendHandler(ctx) {
           error?.message,
           'Feishu send failed',
         ),
+        ...(ackMessageId !== undefined
+          ? { ack: { ok: false, skipped: true, reason: 'send_failed' } }
+          : {}),
       };
     }
   };

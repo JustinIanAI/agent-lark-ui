@@ -114,7 +114,11 @@ export {
 export {
   deriveContextHint,
   normalizeContextHint,
+  normalizeDeliveryIntent,
   deriveContextHintFromRecord,
+  DELIVERY_INTENTS,
+  DEFAULT_DELIVERY_INTENT,
+  STEER_TEXT_PREFIXES,
 } from './context-hint.mjs';
 
 export {
@@ -501,6 +505,15 @@ export {
   deriveBatchId,
   deriveBatchKey,
 } from './inbound-inbox.mjs';
+
+export {
+  DEFAULT_ACK_DISPATCH_WAIT_MS,
+  ACK_DISPATCH_POLL_MS,
+  preflightInboundAck,
+  commitInboundAck,
+  waitForAckablePreflight,
+  waitForDispatchedAck,
+} from './inbound-ack.mjs';
 
 export {
   INBOX_CONSUMER_JSON_LIMIT_DEFAULT,

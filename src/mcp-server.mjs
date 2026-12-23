@@ -119,6 +119,21 @@ export function createMcpServer(options = {}) {
       ? serverOptions.now
       : () => new Date().toISOString();
 
+  const inboxNow = () => {
+    if (typeof serverOptions.inboxNow !== 'function') return Date.now();
+    try {
+      const value = serverOptions.inboxNow();
+      if (typeof value === 'number' && Number.isFinite(value)) return value;
+      if (value instanceof Date) {
+        const ms = value.getTime();
+        if (Number.isFinite(ms)) return ms;
+      }
+    } catch {
+      // Fall back to wall clock for unusable injected clocks.
+    }
+    return Date.now();
+  };
+
   // Shared HITL store resolution: tool argument > programmatic storePath >
   // configured config > AGENT_HITL_STORE / FEISHU_HITL_STORE (env or envFile)
   // > <packageRoot>/.runtime/hitl-requests.json.
@@ -156,6 +171,7 @@ export function createMcpServer(options = {}) {
     serverOptions,
     currentCatalog,
     clock,
+    inboxNow,
     resolveStorePath,
     sanitizer,
   };

@@ -5,6 +5,14 @@ leads with **Why** the change exists and **What** changed for users.
 
 ## Unreleased
 
+**本次变更的主要目的（Why）。** `v1.0.0` 已发布并完成 npm 首发；在进入 `v1.1.0` 之前先完成仓库文档收口——归档已完成胶囊、把散落在本地工作区的设计基线收编入库并清理过期索引，避免文档漂移误导后续 Phase 0 立项与卡片预览对照。
+
+### 目的 → 基于该目的修改了什么（What）
+
+- 胶囊归档：将已完成的 `wave3-5-card-fidelity-and-store-readback` 与 `wave4-v1-release-gate-and-npm-publish` 以纯 `git mv` 原样归档到 `specs/archive/`，`specs/features/` 仅保留 `.gitkeep`。
+- 设计文档收编：在 `specs/design/` 新增内部设计文档索引，收编产品方向基线、架构与路线图基线、`v1.1.0` 候选设计稿，并把已废弃/历史文档归入 `specs/design/archive/`；路线图按 `v1.0.0` 已发布状态更新，移除已交付的 backlog 项并记录 `v1.1.0` 立项范围（Wave 3.6 `INB-001/002/003` + S2）。
+- 过期索引清理：用 `v1.0.0` 渲染器重新生成 `docs/card-previews.md`（`width_mode: "fill"`，同步默认 `allow_input: false`、表格与回复卡输出），并清理设计文档中的过期引用与原始来源信息。
+
 ## [1.0.0] - 2026-12-21
 
 **本次发版的主要目的（Why）。** 将 `v0.9.2` 已验证的运行时能力通过完整的

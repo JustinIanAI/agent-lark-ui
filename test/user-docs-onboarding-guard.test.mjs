@@ -1503,3 +1503,26 @@ test('P1: the AGENT-ONBOARDING dry-run command includes a self-contained --reque
   assert.equal(payload.dry_run, true);
   assert.equal(payload.request_id, 'req_onboarding_demo_001');
 });
+
+test('verified onboarding research boundary is documented without advertising an onboard command', (t) => {
+  const doc = fs.readFileSync(path.join(REPO_ROOT, 'docs/AGENT-ONBOARDING.md'), 'utf8');
+  assert.match(doc, /## Verified onboarding research boundary/);
+  for (const token of [
+    'registerApp',
+    'addons',
+    'gray-scale',
+    'cannot set sensitive',
+    'cannot publish',
+    'agent-lark-ui recall',
+    'recalled',
+    'im.message.recalled_v1',
+    'manual steps',
+  ]) {
+    assert.ok(doc.includes(token), `AGENT-ONBOARDING missing research boundary token: ${token}`);
+  }
+  assert.equal(/agent-lark-ui\s+onboard\b/.test(doc), false);
+  assert.equal(/--profile\s+(?:full|minimal)/.test(doc), false);
+  const root = makeValidRoot(t);
+  const result = runGuard({ root });
+  assert.equal(result.ok, true, JSON.stringify(result.findings));
+});

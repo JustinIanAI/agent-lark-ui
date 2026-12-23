@@ -429,7 +429,7 @@ test('agent-lark-ui no args, --help/-h and help print usage and exit 0', async (
     assert.equal(result.code, 0, `argv ${argv.join(' ')}`);
     assert.equal(result.stderr, '');
     assert.match(result.stdout, /Usage:/);
-    for (const command of ['init', 'doctor', 'setup', 'send', 'reply', 'bridge', 'mcp', 'inbox', 'help']) {
+    for (const command of ['init', 'doctor', 'setup', 'send', 'reply', 'bridge', 'mcp', 'inbox', 'recall', 'help']) {
       assert.ok(result.stdout.includes(command), `usage should mention ${command}`);
     }
   }
@@ -480,6 +480,7 @@ test('agent-lark-ui help <command> prints each command usage and rejects unknown
     ['bridge', /agent-lark-bridge/],
     ['mcp', /agent-lark-mcp/],
     ['inbox', /agent-lark-ui inbox <pull\|ack> \[options\]/],
+    ['recall', /agent-lark-ui recall --message-id/],
     ['help', /Usage:/],
   ];
   for (const [command, pattern] of expectations) {
@@ -505,6 +506,7 @@ test('agent-lark-ui dispatches each subcommand --help with remaining args and io
     ['bridge', '--help', /agent-lark-bridge/],
     ['mcp', '--help', /agent-lark-mcp/],
     ['inbox', '--help', /agent-lark-ui inbox <pull\|ack> \[options\]/],
+    ['recall', '--help', /agent-lark-ui recall --message-id/],
   ];
   for (const [command, flag, pattern] of cases) {
     const result = await runUi([command, flag], io);
@@ -646,6 +648,8 @@ test('agent-lark-ui rejects duplicate --env-file at global and subcommand levels
     ['--env-file', a, 'inbox', 'pull', '--env-file', b],
     ['inbox', 'pull', '--env-file', a, '--env-file', b],
     ['inbox', 'ack', '--message-id', 'om_1', '--env-file', a, '--env-file', b],
+    ['--env-file', a, 'recall', '--message-id', 'om_1', '--env-file', b],
+    ['recall', '--message-id', 'om_1', '--env-file', a, '--env-file', b],
   ]) {
     const result = await runUi(argv, { env: {}, cwd: dir });
     assert.equal(result.code, 2, `argv ${argv.join(' ')}`);

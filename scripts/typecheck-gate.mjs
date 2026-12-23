@@ -22,7 +22,7 @@ const DEFAULT_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
 
 export const RULES = Object.freeze(['TYPECHECK_PARSE_FAILED', 'TYPECHECK_NO_FILES']);
 
-const SCAN_DIRS = ['bin', 'src', 'scripts', 'test'];
+const SCAN_DIRS = ['bin', 'src', 'scripts', 'test', 'examples', 'docs', 'skills'];
 const SOURCE_EXTENSIONS = new Set(['.mjs', '.js', '.cjs']);
 const SKIP_DIRS = new Set(['node_modules', '.git', '.runtime', '.loopx']);
 const MAX_CONCURRENCY = Math.max(1, Math.min(8, os.availableParallelism?.() ?? 4));

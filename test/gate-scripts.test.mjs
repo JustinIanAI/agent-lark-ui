@@ -919,6 +919,111 @@ test('build-gate handles R10 private and control methods, new heritage and sourc
   });
 });
 
+test('lint-gate handles R11 alias receivers, only exports, CJS requires and callback forms', async () => {
+  const focusedFixtures = {
+    'test/r11-alias-describe-only.test.mjs': "import t from 'node:test';\nt.describe.only('x', () => {});\n",
+    'test/r11-alias-test-option.test.mjs': "import t from 'node:test';\nt.test('x', { only: true }, () => {});\n",
+    'test/r11-named-only.test.mjs': "import { only } from 'node:test';\nonly('x', () => {});\n",
+    'test/r11-namespace-only.test.mjs': "import * as nt from 'node:test';\nnt.only('x', () => {});\n",
+    'test/r11-namespace-bracket-only.test.mjs': "import * as nt from 'node:test';\nnt['only']('x', () => {});\n",
+    'test/r11-named-only-alias.test.mjs': "import { only as o } from 'node:test';\no('x', () => {});\n",
+    'test/r11-cjs-require.test.cjs': "const test = require('node:test');\ntest.only('x', () => {});\n",
+    'test/r11-cjs-require-destructure.test.cjs': "const { test: t } = require('node:test');\nt.only('x', () => {});\n",
+    'test/r11-paren-arrow-callback.test.mjs': "test('p', ((t) => { t.test('c', { only: true }, () => {}); }));\n",
+    'test/r11-paren-function-callback.test.mjs': "test('p', (function (t) { t.test('c', { only: true }, () => {}); }));\n",
+    'test/r11-arrow-asi-block.test.mjs': "test('p', (t) => {\n  const f = (t) => t\n  { t.test('c', { only: true }, () => {}); }\n  return f;\n});\n",
+    'test/r11-loop-asi-block.test.mjs': "test('p', (t) => {\n  for (const t of items) t\n  { t.test('c', { only: true }, () => {}); }\n});\n",
+    'test/r11-var-param-redeclare.test.mjs': "test('p', (t) => {\n  var t;\n  t.test('x', { only: true });\n});\n",
+    'test/r11-cjs-await-ident.test.cjs': "const await = 0;\ntest('p', (t) => {\n  const f = (t) => await\n  t.test('x', { only: true });\n});\n",
+    'test/r11-cjs-yield-ident.test.cjs': "const yield = 0;\ntest('p', (t) => {\n  const f = (t) => yield\n  t.test('x', { only: true });\n});\n",
+  };
+  await withFixture(focusedFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of Object.keys(focusedFixtures)) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'LINT_FOCUSED_TEST'),
+        `missing LINT_FOCUSED_TEST for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+
+  const cleanFixtures = {
+    'src/r11-cjs-async-arrow-regex.cjs': 'const f = async () => await /debugger/;\n',
+    'test/r11-non-test-import-shadow.test.mjs': "import { test } from './helper.mjs';\ntest.only('x', () => {});\n",
+    'test/r11-default-import-shadow.test.mjs': "import test from './helper.mjs';\ntest('x', { only: true }, () => {});\n",
+    'test/r11-param-default-shadow.test.mjs': "test('p', (t) => {\n  function helper(t, u = t.test('x', { only: true })) { return u; }\n  return helper;\n});\n",
+    'test/r11-arrow-param-default-shadow.test.mjs': "test('p', (t) => {\n  const helper = (t, u = t.test('x', { only: true })) => u;\n  return helper;\n});\n",
+    'test/r11-string-key-binding.test.mjs': "test('p', (t) => {\n  {\n    const { \"a\": [t] } = value;\n    t.test('x', { only: true });\n  }\n});\n",
+    'test/r11-numeric-key-binding.test.mjs': "test('p', (t) => {\n  {\n    const { 0: [t] } = value;\n    t.test('x', { only: true });\n  }\n});\n",
+    'test/r11-continuation-arrow.test.mjs': "test('p', (t) => {\n  for (const t of items) cb = x =>\n    t.test('x', { only: true });\n});\n",
+    'test/r11-continuation-not.test.mjs': "test('p', (t) => {\n  for (const t of items) cb = !\n    t.test('x', { only: true });\n});\n",
+    'test/r11-continuation-bitnot.test.mjs': "test('p', (t) => {\n  for (const t of items) cb = ~\n    t.test('x', { only: true });\n});\n",
+    'test/r11-using-shadow.test.mjs': "test('p', (t) => {\n  {\n    using t = resource;\n    t.test('x', { only: true });\n  }\n});\n",
+    'test/r11-await-using-shadow.test.mjs': "test('p', async (t) => {\n  {\n    await using t = resource;\n    t.test('x', { only: true });\n  }\n});\n",
+    'src/r11-cjs-html-open-comment.cjs': '<!-- debugger\nconst x = 1;\n',
+    'src/r11-cjs-html-close-comment.cjs': 'const x = 1;\n--> debugger\n',
+    'test/r11-method-only-definition.test.mjs': "const o = { only(v) { return v; } };\nclass C { only() {} }\nexport { o, C };\n",
+    'test/r11-local-only-shadow.test.mjs': "const only = helper;\nonly('x', () => {});\n",
+  };
+  await withFixture(cleanFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+});
+
+test('build-gate handles R11 script async arrows and HTML comments', async () => {
+  const cleanCases = [
+    ['cjs-async-arrow-regex', "src/entry.cjs", 'const f = async () => await /export * from "x"/;\n'],
+    ['cjs-html-open-comment', "src/entry.cjs", "<!-- import('./missing.mjs')\nconst ok = 1;\n"],
+    ['cjs-html-close-comment', "src/entry.cjs", "const ok = 1;\n--> import('./missing.mjs')\n"],
+  ];
+  for (const [name, rel, source] of cleanCases) {
+    const overrides = {
+      'src/index.mjs': "import './entry.cjs';\nexport const ok = 1;\n",
+      'src/entry.cjs': source,
+    };
+    await withFixture(validPackageFixture(overrides), async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, true, `${name} should pass: ${JSON.stringify(result.findings)}`);
+    });
+  }
+
+  const brokenCases = [
+    ['cjs-after-async-arrow-regex', "src/entry.cjs", 'const f = async () => await /debugger/;\nimport(\'./missing.mjs\');\n'],
+    ['cjs-after-html-comment', "src/entry.cjs", "<!-- import('./missing.mjs')\nimport('./missing.mjs');\n"],
+  ];
+  for (const [name, rel, source] of brokenCases) {
+    const overrides = {
+      'src/index.mjs': "import './entry.cjs';\nexport const ok = 1;\n",
+      'src/entry.cjs': source,
+    };
+    await withFixture(validPackageFixture(overrides), async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, false, `${name} should fail`);
+      assert.ok(codesFor(result).includes('BUILD_IMPORT_UNRESOLVED'), JSON.stringify(codesFor(result)));
+    });
+  }
+});
+
+test('typecheck-gate scans package-shipped examples, docs and skills directories', async () => {
+  const files = {
+    'examples/demo.mjs': 'export const = ;\n',
+    'docs/demo.mjs': 'export const = ;\n',
+    'skills/demo.mjs': 'export const = ;\n',
+  };
+  await withFixture(files, async (root) => {
+    const result = await runTypecheck({ root });
+    assert.equal(result.ok, false);
+    for (const rel of Object.keys(files)) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'TYPECHECK_PARSE_FAILED'),
+        `missing TYPECHECK_PARSE_FAILED for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+});
+
 test('build-gate passes on the repository and resolves the ESM entry graph', async () => {
   const ok = runBuild({ root: REPO_ROOT });
   assert.equal(ok.ok, true, JSON.stringify(ok.findings));

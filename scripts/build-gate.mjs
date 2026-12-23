@@ -602,6 +602,57 @@ function arrowFlags(tokens, arrowIndex) {
   return { functionBody: true, functionAsync: async, functionGenerator: false };
 }
 
+function activeConciseArrowContext(tokens) {
+  let parens = 0;
+  let brackets = 0;
+  let braces = 0;
+  for (let i = tokens.length - 1; i >= 0; i -= 1) {
+    const token = tokens[i];
+    if (token.type === 'punct') {
+      if (token.value === ')') {
+        parens += 1;
+        continue;
+      }
+      if (token.value === ']') {
+        brackets += 1;
+        continue;
+      }
+      if (token.value === '}') {
+        if (braces === 0 && parens === 0 && brackets === 0) return null;
+        braces += 1;
+        continue;
+      }
+      if (token.value === '(') {
+        if (parens > 0) parens -= 1;
+        continue;
+      }
+      if (token.value === '[') {
+        if (brackets > 0) brackets -= 1;
+        continue;
+      }
+      if (token.value === '{') {
+        if (braces > 0) {
+          braces -= 1;
+          continue;
+        }
+        if (token.braceKind === 'block' || token.braceKind === 'fn-expr') return null;
+        continue;
+      }
+      if (parens === 0 && brackets === 0 && braces === 0) {
+        if (token.value === '=>') return arrowFlags(tokens, i);
+        if (token.value === ';' || token.value === ',') return null;
+      }
+      continue;
+    }
+    if (parens === 0 && brackets === 0 && braces === 0 && token.type === 'ident'
+        && !isPropertyAccessAt(tokens, i)
+        && ['return', 'throw', 'case', 'else', 'do'].includes(token.value)) {
+      return null;
+    }
+  }
+  return null;
+}
+
 function braceKindFor(tokens, braceKinds, line, parenKinds) {
   const prev = tokens[tokens.length - 1];
   if (!prev) return { kind: 'block', ownerIndex: null };
@@ -834,7 +885,16 @@ function isModuleSpecifierString(tokens) {
 
 function pushIdentifier(tokens, value, line, braceKinds, parenKinds, isModule = true) {
   const token = { type: 'ident', value, line };
-  const fnContext = currentFunctionContext(braceKinds);
+  let fnContext = currentFunctionContext(braceKinds);
+  if (value === 'await' || value === 'yield') {
+    const arrowContext = activeConciseArrowContext(tokens);
+    if (arrowContext) {
+      fnContext = {
+        async: Boolean(arrowContext.functionAsync),
+        generator: Boolean(arrowContext.functionGenerator),
+      };
+    }
+  }
   if (value === 'await') token.isKeyword = Boolean(isModule || fnContext.async);
   else if (value === 'yield') token.isKeyword = Boolean(isModule || fnContext.generator);
   tokens.push(token);
@@ -925,6 +985,13 @@ function pushCloseBrace(tokens, braceKinds, line) {
   }
 }
 
+function atLineStart(text, index) {
+  for (let i = index - 1; i >= 0 && text[i] !== '\n' && text[i] !== '\r'; i -= 1) {
+    if (!/\s/.test(text[i])) return false;
+  }
+  return true;
+}
+
 /**
  * Tokenize code with line numbers, skipping comments, regex literals and
  * template text while scanning `${}` interpolations as code.
@@ -979,6 +1046,16 @@ function tokenize(text, isModule = true) {
     if (/\s/.test(ch)) {
       if (ch === '\n') line += 1;
       index += 1;
+      continue;
+    }
+    if (!isModule && ch === '<' && next === '!' && text[index + 2] === '-' && text[index + 3] === '-') {
+      index += 4;
+      while (index < text.length && text[index] !== '\n') index += 1;
+      continue;
+    }
+    if (!isModule && ch === '-' && next === '-' && text[index + 2] === '>' && atLineStart(text, index)) {
+      index += 3;
+      while (index < text.length && text[index] !== '\n') index += 1;
       continue;
     }
     if (ch === '/' && next === '/') {

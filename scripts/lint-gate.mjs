@@ -1621,14 +1621,18 @@ function collectShadowBindings(tokens, matches) {
   };
   const isMethodContext = (openParen) => {
     const prev = tokens[openParen - 1];
-    let nameIdx = openParen - 1;
-    if (prev?.type === 'punct' && prev.value === ']' && Number.isInteger(prev.openIndex)) {
-      nameIdx = prev.openIndex - 1;
-    } else if (!(prev?.type === 'ident')) {
-      return false;
+    if (prev?.type === 'punct' && prev.value === ']') {
+      const bracketOpen = matches.get(openParen - 1);
+      if (bracketOpen === undefined) return false;
+      const beforeBracket = tokens[bracketOpen - 1];
+      if (beforeBracket?.type === 'punct' && ['{', '}', ';', ',', '*'].includes(beforeBracket.value)) return true;
+      return beforeBracket?.type === 'ident'
+        && ['static', 'async', 'get', 'set'].includes(beforeBracket.value);
     }
+    if (!(prev?.type === 'ident')) return false;
+    const nameIdx = openParen - 1;
+    if (isPropertyAccessAt(tokens, nameIdx)) return false;
     const name = tokens[nameIdx];
-    if (!name || name.type !== 'ident') return false;
     if (['if', 'for', 'while', 'switch', 'catch', 'with', 'function'].includes(name.value)) return false;
     const before = tokens[nameIdx - 1];
     if (name.value === 'await' && before?.value === 'for') return false;

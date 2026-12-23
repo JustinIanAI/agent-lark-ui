@@ -617,7 +617,7 @@ test('lint-gate handles R8 scoped contexts, imports, nested grouping and hashban
     'test/nested-helper-shadow.test.mjs': "test('p', (t) => {\n  function helper(t) { return t.test('x', { only: true }); }\n  const other = (t) => t.test('y', { only: true });\n  return [helper, other];\n});\n",
     'test/block-const-shadow.test.mjs': "test('p', (t) => {\n  {\n    const t = schema;\n    t.test('x', { only: true });\n  }\n});\n",
     'test/namespace-param-shadow.test.mjs': "import * as nt from 'node:test';\nfunction helper(nt) { return nt.test('x', { only: true }); }\nexport { helper };\n",
-    'test/method-param-shadow.test.mjs': "test('p', (t) => {\n  const o = { m(t) { return t.test('x', { only: true }); } };\n  class C { m(t) { return t.test('y', { only: true }); } }\n  return [o, C];\n});\n",
+    'test/method-param-shadow.test.mjs': "test('p', (t) => {\n  const o = { m(t) { return t.test('x', { only: true }); } };\n  class C { m(t) { return t.test('y', { only: true }); } }\n  const k = 'm';\n  const c = { [k](t) { return t.test('z', { only: true }); } };\n  return [o, C, c];\n});\n",
     'test/for-loop-body-shadow.test.mjs': "test('p', (t) => {\n  for (const t of items) t.test('x', { only: true });\n});\n",
     'test/function-expression-name-shadow.test.mjs': "test('p', (t) => {\n  const h = function t(u) { return t.test('x', { only: true }); };\n  return h;\n});\n",
     'test/namespace-no-options.test.mjs': "import * as nt from 'node:test';\nnt['test']('x', () => {});\n",

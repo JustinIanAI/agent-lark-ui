@@ -42,7 +42,13 @@ function walk(dir, out) {
 function listModules(root) {
   const files = [];
   for (const dir of SCAN_DIRS) walk(path.join(root, dir), files);
-  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+  let entries;
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    entries = [];
+  }
+  for (const entry of entries) {
     if (entry.isFile() && SOURCE_EXTENSIONS.has(path.extname(entry.name))) {
       files.push(path.join(root, entry.name));
     }

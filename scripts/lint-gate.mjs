@@ -45,7 +45,6 @@ const REGEX_AFTER_KEYWORDS = new Set([
   'typeof',
   'instanceof',
   'in',
-  'of',
   'new',
   'delete',
   'void',
@@ -56,6 +55,9 @@ const REGEX_AFTER_KEYWORDS = new Set([
   'yield',
   'await',
   'default',
+  'break',
+  'continue',
+  'debugger',
 ]);
 const REGEX_AFTER_PUNCT = new Set([
   '(',
@@ -166,17 +168,68 @@ function decodeEscape(text, index) {
 
 function isPropertyAccessAt(tokens, index) {
   const before = tokens[index - 1];
-  return before?.type === 'punct' && before.value === '.';
+  return before?.type === 'punct' && (before.value === '.' || before.value === '#');
 }
 
-function isStatementBoundaryBefore(tokens, index) {
+function isStatementColon(tokens, colonIndex, braceKinds) {
+  const container = braceKinds[braceKinds.length - 1];
+  if (container === 'object') return false;
+  let depth = 0;
+  let pendingColons = 0;
+  for (let i = colonIndex - 1; i >= 0; i -= 1) {
+    const token = tokens[i];
+    if (token.type === 'punct') {
+      if (token.value === ')' || token.value === ']' || token.value === '}') {
+        depth += 1;
+        continue;
+      }
+      if (token.value === '(' || token.value === '[' || token.value === '{') {
+        if (depth > 0) {
+          depth -= 1;
+          continue;
+        }
+        break;
+      }
+      if (depth > 0) continue;
+      if (token.value === ';') break;
+      if (token.value === ':') {
+        pendingColons += 1;
+        continue;
+      }
+      if (token.value === '?') {
+        if (pendingColons > 0) pendingColons -= 1;
+        else return false;
+      }
+      continue;
+    }
+    if (depth > 0) continue;
+    if (token.type === 'ident' && (token.value === 'case' || token.value === 'default')) {
+      return true;
+    }
+  }
+  const before = tokens[colonIndex - 1];
+  if (before?.type === 'ident') {
+    const prev = tokens[colonIndex - 2];
+    if (!prev) return true;
+    if (prev.type === 'punct' && ['{', '}', ';', ':'].includes(prev.value)) return true;
+    if (prev.type === 'punct' && prev.value === ')' && prev.closesControl) return true;
+    if (prev.type === 'ident' && ['else', 'do'].includes(prev.value)) return true;
+    if (typeof before.line === 'number' && typeof prev.line === 'number' && before.line > prev.line) return true;
+  }
+  return false;
+}
+
+function isStatementBoundaryBefore(tokens, index, braceKinds) {
   let i = index - 1;
   while (i >= 0 && tokens[i].type === 'ident' && ['export', 'default', 'async'].includes(tokens[i].value)) {
     i -= 1;
   }
   if (i < 0) return true;
   const prev = tokens[i];
-  if (prev.type === 'punct' && (prev.value === ';' || prev.value === '{' || prev.value === '}')) return true;
+  if (prev.type === 'punct') {
+    if (prev.value === ';' || prev.value === '{' || prev.value === '}') return true;
+    if (prev.value === ':' && isStatementColon(tokens, i, braceKinds)) return true;
+  }
   const current = tokens[index];
   const endish =
     ['ident', 'number', 'string', 'template', 'regex'].includes(prev.type)
@@ -198,7 +251,7 @@ function findClassKeyword(tokens, endIndex) {
         else return null;
         continue;
       }
-      if ([';', '{', '}', '=', ',', ':'].includes(token.value)) return null;
+      if (parenDepth === 0 && [';', '{', '}', '=', ',', ':'].includes(token.value)) return null;
       continue;
     }
     if (token.type === 'ident' && token.value === 'class' && !isPropertyAccessAt(tokens, i)) {
@@ -239,32 +292,33 @@ function findFunctionKeywordForParen(tokens, openIndex) {
   return null;
 }
 
-function braceKindFor(tokens) {
+function braceKindFor(tokens, braceKinds) {
   const prev = tokens[tokens.length - 1];
   if (!prev) return 'block';
   if (prev.type === 'punct') {
-    if (prev.value === '=>') return 'expr';
+    if (prev.value === '=>') return 'fn-expr';
     if (prev.value === ')') {
       if (prev.closesControl) return 'block';
       const fn = findFunctionKeywordForParen(tokens, prev.openIndex);
-      if (fn) return fn.declaration ? 'block' : 'expr';
+      if (fn) return fn.declaration ? 'block' : 'fn-expr';
       const klass = findClassKeyword(tokens, tokens.length - 1);
       if (klass) return klass.declaration ? 'class-decl' : 'class-expr';
-      return 'expr';
+      return 'fn-expr';
     }
     if (prev.value === ';' || prev.value === '{' || prev.value === '}') return 'block';
-    return 'expr';
+    if (prev.value === ':' && isStatementColon(tokens, tokens.length - 1, braceKinds)) return 'block';
+    return 'object';
   }
   if (prev.type === 'ident') {
     if (!isPropertyAccessAt(tokens, tokens.length - 1)) {
-      if (['else', 'do', 'try', 'finally', 'catch'].includes(prev.value)) return 'block';
+      if (['else', 'do', 'try', 'finally', 'catch', 'static'].includes(prev.value)) return 'block';
       if (prev.value === 'class') return prev.declaration ? 'class-decl' : 'class-expr';
     }
     const klass = findClassKeyword(tokens, tokens.length - 1);
     if (klass) return klass.declaration ? 'class-decl' : 'class-expr';
-    return 'expr';
+    return 'object';
   }
-  return 'expr';
+  return 'object';
 }
 
 function isRegexStart(tokens) {
@@ -272,11 +326,13 @@ function isRegexStart(tokens) {
   if (!prev) return true;
   if (prev.type === 'ident') {
     if (isPropertyAccessAt(tokens, tokens.length - 1)) return false;
+    if (prev.value === 'of') return Boolean(prev.forOf);
     return REGEX_AFTER_KEYWORDS.has(prev.value);
   }
+  if (prev.type === 'string') return Boolean(prev.moduleSpecifier);
   if (prev.type === 'punct') {
     if (prev.value === ')') return Boolean(prev.closesControl);
-    if (prev.value === '}') return Boolean(prev.closesBlock);
+    if (prev.value === '}') return Boolean(prev.closesBlock || prev.moduleClauseEnd);
     if (prev.value === '--' || prev.value === '++') {
       const before = tokens[tokens.length - 2];
       if (!before) return false;
@@ -288,11 +344,100 @@ function isRegexStart(tokens) {
   return false;
 }
 
-function pushIdentifier(tokens, value, line) {
+function isModuleClauseBrace(tokens, braceIndex) {
+  const prevIndex = braceIndex - 1;
+  const prev = tokens[prevIndex];
+  if (prev?.type === 'ident' && !isPropertyAccessAt(tokens, prevIndex)) {
+    if (prev.value === 'import' || prev.value === 'export') return true;
+  }
+  if (prev?.type === 'punct' && prev.value === ',') {
+    for (let i = prevIndex - 1; i >= 0; i -= 1) {
+      const token = tokens[i];
+      if (token.type === 'ident') {
+        if (isPropertyAccessAt(tokens, i)) return false;
+        if (token.value === 'import') return true;
+        if (token.value === 'from' || token.value === 'as' || token.value === 'export') return false;
+        continue;
+      }
+      if (token.type === 'punct' && token.value === ',') continue;
+      return false;
+    }
+  }
+  return false;
+}
+
+function closesModuleDeclaration(tokens, closeIndex) {
+  let depth = 0;
+  let openIndex = -1;
+  for (let i = closeIndex; i >= 0; i -= 1) {
+    const token = tokens[i];
+    if (token.type !== 'punct') continue;
+    if (token.value === '}') depth += 1;
+    else if (token.value === '{') {
+      depth -= 1;
+      if (depth === 0) {
+        openIndex = i;
+        break;
+      }
+    }
+  }
+  if (openIndex < 0) return false;
+  if (isModuleClauseBrace(tokens, openIndex)) return true;
+  const beforeOpen = tokens[openIndex - 1];
+  if (beforeOpen?.type === 'ident' && !isPropertyAccessAt(tokens, openIndex - 1)) {
+    if (beforeOpen.value === 'with' || beforeOpen.value === 'assert') {
+      const specifier = tokens[openIndex - 2];
+      if (specifier?.type === 'string' && specifier.moduleSpecifier) return true;
+    }
+  }
+  return false;
+}
+
+function isModuleSpecifierString(tokens) {
+  const prevIndex = tokens.length - 1;
+  const prev = tokens[prevIndex];
+  if (prev?.type !== 'ident' || isPropertyAccessAt(tokens, prevIndex)) return false;
+  if (prev.value === 'import') return true;
+  if (prev.value !== 'from') return false;
+  for (let i = prevIndex - 1; i >= 0; i -= 1) {
+    const token = tokens[i];
+    if (token.type === 'punct') {
+      if ([';', '=', '=>', '(', ')'].includes(token.value)) return false;
+      continue;
+    }
+    if (token.type === 'ident' && !isPropertyAccessAt(tokens, i)) {
+      if (token.value === 'import' || token.value === 'export') return true;
+      if (token.value === 'function' || token.value === 'class') return false;
+    }
+  }
+  return false;
+}
+
+function pushIdentifier(tokens, value, line, braceKinds, parenKinds) {
   const token = { type: 'ident', value, line };
   tokens.push(token);
   if (value === 'function' || value === 'class') {
-    token.declaration = isStatementBoundaryBefore(tokens, tokens.length - 1);
+    token.declaration = isStatementBoundaryBefore(tokens, tokens.length - 1, braceKinds);
+  }
+  if (value === 'of') {
+    const topParen = parenKinds[parenKinds.length - 1];
+    const before = tokens[tokens.length - 2];
+    const beforeIndex = tokens.length - 2;
+    const isBinding = before?.type === 'ident' && ['const', 'let', 'var'].includes(before.value);
+    const beforeIsKeyword = before?.type === 'ident' && REGEX_AFTER_KEYWORDS.has(before.value);
+    const lvalueEnd = Boolean(
+      (before?.type === 'ident' && !beforeIsKeyword && !isPropertyAccessAt(tokens, beforeIndex))
+      || (before?.type === 'punct' && [']', ')', '}'].includes(before.value)),
+    );
+    token.forOf = Boolean(
+      topParen?.isControl
+      && topParen.keyword === 'for'
+      && !topParen.sawOfSeparator
+      && lvalueEnd
+      && !isBinding
+      && !isPropertyAccessAt(tokens, tokens.length - 1),
+    );
+    if (token.forOf) topParen.sawOfSeparator = true;
   }
   return token;
 }
@@ -301,34 +446,42 @@ function pushParen(tokens, parenKinds, line) {
   const prevIndex = tokens.length - 1;
   const prev = tokens[prevIndex];
   let isControl = false;
+  let keyword = null;
   if (prev?.type === 'ident' && !isPropertyAccessAt(tokens, prevIndex)) {
-    if (CONTROL_KEYWORDS.has(prev.value)) isControl = true;
-    else if (prev.value === 'await' && prevIndex > 0) {
+    if (CONTROL_KEYWORDS.has(prev.value)) {
+      isControl = true;
+      keyword = prev.value;
+    } else if (prev.value === 'await' && prevIndex > 0) {
       const before = tokens[prevIndex - 1];
       if (before?.type === 'ident' && before.value === 'for' && !isPropertyAccessAt(tokens, prevIndex - 1)) {
         isControl = true;
+        keyword = 'for';
       }
     }
   }
-  parenKinds.push({ isControl, openIndex: tokens.length });
+  parenKinds.push({ isControl, keyword, openIndex: tokens.length });
   tokens.push({ type: 'punct', value: '(', line });
 }
 
 function pushOpenBrace(tokens, braceKinds, line) {
-  const kind = braceKindFor(tokens);
+  const kind = braceKindFor(tokens, braceKinds);
   braceKinds.push(kind);
   tokens.push({ type: 'punct', value: '{', line, braceKind: kind });
 }
 
 function pushCloseBrace(tokens, braceKinds, line) {
-  const kind = braceKinds.pop() ?? 'expr';
-  tokens.push({
+  const kind = braceKinds.pop() ?? 'object';
+  const token = {
     type: 'punct',
     value: '}',
     line,
     braceKind: kind,
     closesBlock: kind === 'block' || kind === 'class-decl',
-  });
+  };
+  tokens.push(token);
+  if (kind === 'object' && closesModuleDeclaration(tokens, tokens.length - 1)) {
+    token.moduleClauseEnd = true;
+  }
 }
 
 /**
@@ -419,7 +572,12 @@ function tokenize(text) {
         value += char;
         index += 1;
       }
-      tokens.push({ type: 'string', value, line: startLine });
+      tokens.push({
+        type: 'string',
+        value,
+        line: startLine,
+        moduleSpecifier: isModuleSpecifierString(tokens),
+      });
       continue;
     }
     if (ch === '`') {
@@ -455,7 +613,7 @@ function tokenize(text) {
     if (IDENT_START_RE.test(ch)) {
       let end = index + 1;
       while (end < text.length && IDENT_PART_RE.test(text[end])) end += 1;
-      pushIdentifier(tokens, text.slice(index, end), line);
+      pushIdentifier(tokens, text.slice(index, end), line, braceKinds, parenKinds);
       index = end;
       continue;
     }
@@ -556,21 +714,35 @@ function staticStringValue(token) {
   return null;
 }
 
-function isModuleClauseBrace(tokens, braceIndex) {
-  for (let i = braceIndex - 1; i >= 0; i -= 1) {
-    const token = tokens[i];
-    if (token.type === 'punct') {
-      if ([';', '{', '}', '=', '=>', '${'].includes(token.value)) return false;
-      continue;
+function staticLiteralTokenWithGrouping(tokens, matches, start, end) {
+  let s = start;
+  let e = end;
+  while (s < e) {
+    if (tokens[s]?.type === 'punct' && tokens[s].value === '(') {
+      const close = matches.get(s);
+      if (close === e - 1) {
+        s += 1;
+        e -= 1;
+        continue;
+      }
     }
-    if (token.type === 'ident') {
-      if (token.value === 'function' || token.value === 'class') return false;
-      if ((token.value === 'import' || token.value === 'export') && !isPropertyAccessAt(tokens, i)) return true;
-      continue;
-    }
-    if (token.type === 'string' || token.type === 'number' || token.type === 'regex') return false;
+    break;
   }
-  return false;
+  if (e - s !== 1) return null;
+  return staticStringValue(tokens[s]) === null ? null : tokens[s];
+}
+
+function isCallStartAt(tokens, index) {
+  const token = tokens[index];
+  if (token?.type === 'punct' && token.value === '(') return true;
+  return Boolean(
+    token?.type === 'punct'
+      && token.value === '?'
+      && tokens[index + 1]?.type === 'punct'
+      && tokens[index + 1].value === '.'
+      && tokens[index + 2]?.type === 'punct'
+      && tokens[index + 2].value === '(',
+  );
 }
 
 function isDebuggerStatement(tokens, index, braceStack) {
@@ -607,10 +779,10 @@ function checkPropertyEntry(tokens, matches, start, end, flag) {
     keyEnd = start;
   } else if (first.type === 'punct' && first.value === '[') {
     const close = matches.get(start);
-    if (close === undefined || close >= end || close !== start + 2) return;
-    const inner = tokens[start + 1];
+    if (close === undefined || close >= end) return;
+    const inner = staticLiteralTokenWithGrouping(tokens, matches, start + 1, close);
+    if (!inner) return;
     keyValue = staticStringValue(inner);
-    if (keyValue === null) return;
     keyToken = inner;
     keyEnd = close;
   } else {
@@ -683,6 +855,33 @@ function checkOptionsArgument(tokens, matches, start, end, flag) {
   inspectOptionsObject(tokens, matches, s, closeBrace, flag);
 }
 
+function scanTestCallArguments(tokens, matches, open, flag) {
+  const close = matches.get(open);
+  if (close === undefined) return;
+  let argStart = open + 1;
+  let pos = open + 1;
+  while (pos <= close) {
+    const atEnd = pos === close;
+    const atComma = tokens[pos]?.type === 'punct' && tokens[pos].value === ',';
+    if (atEnd || atComma) {
+      checkOptionsArgument(tokens, matches, argStart, pos, flag);
+      if (atEnd) break;
+      argStart = pos + 1;
+      pos += 1;
+      continue;
+    }
+    const t = tokens[pos];
+    if (t?.type === 'punct' && (t.value === '(' || t.value === '[' || t.value === '{')) {
+      const m = matches.get(pos);
+      if (m !== undefined && m < close) {
+        pos = m + 1;
+        continue;
+      }
+    }
+    pos += 1;
+  }
+}
+
 function collectFocusedTestFindings(tokens, matches, rel, findings) {
   const flag = (token) => {
     findings.push({
@@ -702,61 +901,52 @@ function collectFocusedTestFindings(tokens, matches, rel, findings) {
     const nextToken = tokens[immediate];
     if (nextToken?.type === 'punct' && nextToken.value === '[') {
       const close = matches.get(immediate);
-      if (close === immediate + 2 && staticStringValue(tokens[immediate + 1]) !== null) {
-        const prop = tokens[immediate + 1];
-        const after = tokens[close + 1];
-        if (prop.value === 'only' && after?.type === 'punct' && after.value === '(') flag(prop);
+      if (close !== undefined) {
+        const lit = staticLiteralTokenWithGrouping(tokens, matches, immediate + 1, close);
+        if (lit && staticStringValue(lit) === 'only' && isCallStartAt(tokens, close + 1)) flag(lit);
       }
       continue;
     }
-    let cursor = immediate;
-    if (nextToken?.type === 'punct' && nextToken.value === '?' && tokens[immediate + 1]?.type === 'punct' && tokens[immediate + 1].value === '.') {
-      cursor = immediate + 2;
+    let memberIndex = null;
+    let openIndex = null;
+    if (nextToken?.type === 'punct' && nextToken.value === '(') {
+      openIndex = immediate;
+    } else if (
+      nextToken?.type === 'punct'
+      && nextToken.value === '?'
+      && tokens[immediate + 1]?.type === 'punct'
+      && tokens[immediate + 1].value === '.'
+    ) {
+      const afterOptional = immediate + 2;
+      if (tokens[afterOptional]?.type === 'punct' && tokens[afterOptional].value === '(') {
+        openIndex = afterOptional;
+      } else {
+        memberIndex = afterOptional;
+      }
     } else if (nextToken?.type === 'punct' && nextToken.value === '.') {
-      cursor = immediate + 1;
-    } else if (nextToken?.type === 'punct' && nextToken.value === '(') {
-      const close = matches.get(immediate);
-      if (close === undefined) continue;
-      let argStart = immediate + 1;
-      let pos = immediate + 1;
-      while (pos <= close) {
-        const atEnd = pos === close;
-        const atComma = tokens[pos]?.type === 'punct' && tokens[pos].value === ',';
-        if (atEnd || atComma) {
-          checkOptionsArgument(tokens, matches, argStart, pos, flag);
-          if (atEnd) break;
-          argStart = pos + 1;
-          pos += 1;
-          continue;
-        }
-        const t = tokens[pos];
-        if (t?.type === 'punct' && (t.value === '(' || t.value === '[' || t.value === '{')) {
-          const m = matches.get(pos);
-          if (m !== undefined && m < close) {
-            pos = m + 1;
-            continue;
-          }
-        }
-        pos += 1;
-      }
-      continue;
-    } else {
+      memberIndex = immediate + 1;
+    }
+    if (openIndex !== null) {
+      scanTestCallArguments(tokens, matches, openIndex, flag);
       continue;
     }
-    const prop = tokens[cursor];
+    if (memberIndex === null) continue;
+    const prop = tokens[memberIndex];
+    let propToken = null;
+    let callAt = -1;
     if (prop?.type === 'punct' && prop.value === '[') {
-      const close = matches.get(cursor);
-      if (close !== undefined && close === cursor + 2 && staticStringValue(tokens[cursor + 1]) !== null) {
-        const inner = tokens[cursor + 1];
-        const after = tokens[close + 1];
-        if (inner.value === 'only' && after?.type === 'punct' && after.value === '(') flag(inner);
+      const close = matches.get(memberIndex);
+      if (close === undefined) continue;
+      const lit = staticLiteralTokenWithGrouping(tokens, matches, memberIndex + 1, close);
+      if (lit && staticStringValue(lit) === 'only') {
+        propToken = lit;
+        callAt = close + 1;
       }
-      continue;
+    } else if (prop?.type === 'ident' && prop.value === 'only') {
+      propToken = prop;
+      callAt = memberIndex + 1;
     }
-    if (prop?.type === 'ident' && prop.value === 'only') {
-      const after = tokens[cursor + 1];
-      if (after?.type === 'punct' && after.value === '(') flag(prop);
-    }
+    if (propToken && isCallStartAt(tokens, callAt)) flag(propToken);
   }
 }
 
@@ -767,8 +957,8 @@ function lintCodeTokens(rel, isTest, text, findings) {
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
     if (token.type === 'punct' && token.value === '{') {
-      let kind = token.braceKind ?? 'expr';
-      if (kind === 'expr' && isModuleClauseBrace(tokens, index)) kind = 'module';
+      let kind = token.braceKind ?? 'object';
+      if (kind === 'object' && isModuleClauseBrace(tokens, index)) kind = 'module';
       braceStack.push(kind);
     } else if (token.type === 'punct' && token.value === '}') {
       braceStack.pop();

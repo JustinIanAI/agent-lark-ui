@@ -71,6 +71,11 @@ test('typecheck-gate passes on the repository and rejects unparsable modules', a
     assert.equal(result.ok, false);
     assert.deepEqual(codesFor(result), ['TYPECHECK_NO_FILES']);
   });
+  const missing = await runTypecheck({
+    root: path.join(os.tmpdir(), 'agent-lark-ui-typecheck-missing-root-does-not-exist'),
+  });
+  assert.equal(missing.ok, false);
+  assert.deepEqual(codesFor(missing), ['TYPECHECK_NO_FILES']);
 });
 
 test('lint-gate passes on the repository and reports hygiene findings', async () => {
@@ -151,6 +156,23 @@ test('lint-gate passes on the repository and reports hygiene findings', async ()
       'export default d;',
       '',
     ].join('\n'),
+    'src/clean-context.mjs': [
+      'const of = 10;',
+      'const half = of / 2;',
+      "while (false) { break",
+      "/half/.test('x'); }",
+      "export * from './mod.mjs'",
+      "/debugger/.test('x');",
+      'const exportedValue = 1; export { exportedValue }',
+      "/debugger/.test('y');",
+      'function mixin(a, b) { return a + b; }',
+      'class Base {}',
+      'class Derived extends mixin(Base, Number) { debugger; debugger() {} }',
+      'switch (half) { case 1: { const prop = { only: true }; break; } default: break; }',
+      'outer: { const prop = { only: true }; break outer; }',
+      'if (half) innerLabel: { const prop = { only: true }; break innerLabel; }',
+      '',
+    ].join('\n'),
   };
   await withFixture(cleanSamples, async (root) => {
     const result = runLint({ root });
@@ -175,6 +197,13 @@ test('lint-gate detects focused tests and statements across lexer contexts', asy
     'test/double-grouped-option.test.mjs': "test('x', (({ only: true })), () => {});\n",
     'test/property-division.test.mjs': 'const x = o.default / 2;\ntest.only(\'x\', () => {});\n',
     'test/catch-division.test.mjs': 'const y = p.catch(e) / 2;\ntest.only(\'y\', () => {});\n',
+    'test/optional-only-call.test.mjs': "test.only?.('x', () => {});\n",
+    'test/optional-computed-only-call.test.mjs': "test['only']?.('x', () => {});\n",
+    'test/optional-computed-member.test.mjs': "test?.['only']('x', () => {});\n",
+    'test/optional-member.test.mjs': "test?.only('x', () => {});\n",
+    'test/optional-call-option.test.mjs': "test?.('x', { only: true }, () => {});\n",
+    'test/grouped-computed-option.test.mjs': "test('x', { [('only')]: true }, () => {});\n",
+    'test/grouped-computed-property.test.mjs': "test[('only')]('x', () => {});\n",
   };
   await withFixture(focusedFixtures, async (root) => {
     const result = runLint({ root });
@@ -185,6 +214,21 @@ test('lint-gate detects focused tests and statements across lexer contexts', asy
         `missing LINT_FOCUSED_TEST for ${rel}: ${JSON.stringify(result.findings)}`,
       );
     }
+  });
+
+  const privateClean = {
+    'test/private-context.test.mjs': [
+      'class PrivateSuite {',
+      "  #test = { only(v) { return v; } };",
+      '  run() { return this.#test.only(1); }',
+      '}',
+      'export { PrivateSuite };',
+      '',
+    ].join('\n'),
+  };
+  await withFixture(privateClean, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
   });
 
   const debuggerFixtures = {
@@ -232,6 +276,8 @@ test('build-gate passes on the repository and resolves the ESM entry graph', asy
       "export default /from '.\\/missing.mjs'/;",
       'class A {}',
       "/from '.\\/missing.mjs'/.test('x');",
+      'class Mixed extends mixin(Base, Number) {}',
+      "/from '.\\/missing.mjs'/.test('y');",
       'const fnExpr = function () {} / 2;',
       "const arrowFn = (s) => /from '.\\/missing.mjs'/.test(s);",
       "const tagValue = tag`${/from '.\\/missing.mjs'/.test('x')}`;",
@@ -239,6 +285,10 @@ test('build-gate passes on the repository and resolves the ESM entry graph', asy
       "const quotient = 10 / /from '.\\/missing.mjs'/.test('x');",
       'const declaredClass = class {} / 2;',
       'const methodObj = { class() {} };',
+      'const of = 10; const ofQuotient = of / 2;',
+      "while (false) { break",
+      "/from '.\\/missing.mjs'/.test('x'); }",
+      'class PrivateImports { #import(v) { return v; } m() { return this.#import(1); } }',
       '',
     ].join('\n'),
   };
@@ -254,6 +304,21 @@ test('build-gate passes on the repository and resolves the ESM entry graph', asy
       "export * from './mod.mjs?cache=1';",
       "export const p = import(('./mod.mjs'));",
       "export const q = import((`./mod.mjs`), {});",
+      '',
+    ].join('\n'),
+  }), async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  await withFixture(validPackageFixture({
+    'src/index.mjs': [
+      "import './mod.mjs'",
+      "/from '.\\/missing.mjs'/.test('a');",
+      "export * from './mod.mjs'",
+      "/from '.\\/missing.mjs'/.test('b');",
+      'const named = 1; export { named }',
+      "/from '.\\/missing.mjs'/.test('c');",
       '',
     ].join('\n'),
   }), async (root) => {
@@ -305,6 +370,9 @@ test('build-gate fails closed on broken package wiring and imports', async () =>
     ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "const f = (s) => /'/.test(s); import './missing.mjs';\n" })],
     ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "const x = o.default / 2; import './missing.mjs';\n" })],
     ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "const y = p.catch(e) / 2; import './missing.mjs';\n" })],
+    ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "const of = 10; const q = of / 2; import './missing.mjs';\n" })],
+    ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "import '.';\n" })],
+    ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "import '..';\n" })],
     ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "const fnExpr = function () {} / 2; import './missing.mjs';\n" })],
     ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({
       'src/index.mjs': "import './mod.mjs'; import './missing.mjs';\n",
@@ -365,6 +433,50 @@ test('build-gate rejects symlink escapes for targets and imports', (t) => {
     assert.ok(
       targetEscape.findings.some((finding) => finding.path === 'src/escape.mjs' && finding.code === 'BUILD_EXPORTS_INVALID'),
       JSON.stringify(targetEscape.findings),
+    );
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+
+test('build-gate resolves canonical symlink paths and private import contexts', async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-ui-gate-canonical-'));
+  try {
+    const root = path.join(base, 'repo');
+    fs.mkdirSync(path.join(root, 'src', 'sub'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './src/index.mjs' },
+      bin: { demo: './bin/demo.mjs' },
+      files: ['src', 'bin'],
+    }));
+    fs.writeFileSync(path.join(root, 'src', 'mod.mjs'), 'export const mod = 1;\n');
+    fs.writeFileSync(path.join(root, 'src', 'sub', 'real.mjs'), [
+      "export * from '../mod.mjs';",
+      'class PrivateImport { #import(v) { return v; } m() { return this.#import(2); } }',
+      'export { PrivateImport };',
+      '',
+    ].join('\n'));
+    fs.writeFileSync(path.join(root, 'src', 'index.mjs'), "export * from './link.mjs';\n");
+    fs.writeFileSync(path.join(root, 'bin', 'demo.mjs'), "#!/usr/bin/env -S node --\nimport '../src/index.mjs';\n");
+    try {
+      fs.symlinkSync(path.join(root, 'src', 'sub', 'real.mjs'), path.join(root, 'src', 'link.mjs'));
+    } catch {
+      t.skip('symlink creation unsupported');
+      return;
+    }
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+    assert.equal(result.summary.modules, 4);
+
+    fs.writeFileSync(path.join(root, 'src', 'sub', 'real.mjs'), "export * from '../../../outside.mjs';\n");
+    const escaped = runBuild({ root });
+    assert.equal(escaped.ok, false);
+    assert.ok(
+      escaped.findings.some((finding) => finding.path === 'src/sub/real.mjs' && finding.code === 'BUILD_IMPORT_OUTSIDE_ROOT'),
+      JSON.stringify(escaped.findings),
     );
   } finally {
     fs.rmSync(base, { recursive: true, force: true });

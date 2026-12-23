@@ -22,14 +22,19 @@ const DEFAULT_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
 
 export const RULES = Object.freeze(['TYPECHECK_PARSE_FAILED', 'TYPECHECK_NO_FILES']);
 
-const SCAN_DIRS = ['bin', 'src', 'scripts', 'test', 'examples', 'docs', 'skills'];
 const SOURCE_EXTENSIONS = new Set(['.mjs', '.js', '.cjs']);
 const SKIP_DIRS = new Set(['node_modules', '.git', '.runtime', '.loopx']);
 const MAX_CONCURRENCY = Math.max(1, Math.min(8, os.availableParallelism?.() ?? 4));
 
 function walk(dir, out) {
   if (!fs.existsSync(dir)) return;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       if (!SKIP_DIRS.has(entry.name)) walk(full, out);
@@ -41,18 +46,7 @@ function walk(dir, out) {
 
 function listModules(root) {
   const files = [];
-  for (const dir of SCAN_DIRS) walk(path.join(root, dir), files);
-  let entries;
-  try {
-    entries = fs.readdirSync(root, { withFileTypes: true });
-  } catch {
-    entries = [];
-  }
-  for (const entry of entries) {
-    if (entry.isFile() && SOURCE_EXTENSIONS.has(path.extname(entry.name))) {
-      files.push(path.join(root, entry.name));
-    }
-  }
+  walk(root, files);
   return [...new Set(files)]
     .map((abs) => path.relative(root, abs).split(path.sep).join('/'))
     .sort();

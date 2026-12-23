@@ -1897,11 +1897,170 @@ function isKnownTestAliasRhs(tokens, matches, start, helpers) {
 
 function hasKnownTestAliasAssignment(tokens, matches, name, start, end, helpers) {
   for (let i = start; i < end; i += 1) {
-    if (!(tokens[i]?.type === 'ident' && tokens[i].value === name && !isPropertyAccessAt(tokens, i))) continue;
-    if (!(tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '=')) continue;
-    if (isKnownTestAliasRhs(tokens, matches, i + 2, helpers)) return true;
+    if (tokens[i]?.type === 'ident' && tokens[i].value === name && !isPropertyAccessAt(tokens, i)
+        && tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '='
+        && isKnownTestAliasRhs(tokens, matches, i + 2, helpers)) {
+      return true;
+    }
+    if (!(tokens[i]?.type === 'punct' && tokens[i].value === '=')) continue;
+    const prev = tokens[i - 1];
+    if (!(prev?.type === 'punct' && (prev.value === '}' || prev.value === ']'))) continue;
+    const open = matches.get(i - 1);
+    if (open === undefined) continue;
+    const names = [];
+    collectPatternNames(tokens, matches, open, i - 1, names);
+    if (!names.includes(name)) continue;
+    if (isNodeTestRequireRhs(tokens, matches, i + 1)
+        || isNodeTestAwaitedImportRhs(tokens, matches, i + 1)) {
+      if (prev.value === '}') return true;
+      continue;
+    }
+    if (prev.value === '}' && isKnownTestAliasRhs(tokens, matches, i + 1, helpers)) return true;
   }
   return false;
+}
+
+function collectExecutionRegions(tokens, matches, layout) {
+  const regions = [];
+  const add = (start, end) => {
+    if (!Number.isInteger(start) || !Number.isInteger(end) || end <= start) return;
+    if (start < 0 || start >= tokens.length) return;
+    regions.push({ start, end: Math.min(end, tokens.length) });
+  };
+  const arrowParamsStart = (arrowIndex) => {
+    const prev = tokens[arrowIndex - 1];
+    if (prev?.type === 'ident') return arrowIndex - 1;
+    if (prev?.type === 'punct' && prev.value === ')') {
+      const open = matches.get(arrowIndex - 1);
+      if (open !== undefined) return open;
+    }
+    return arrowIndex;
+  };
+  for (const open of layout.functionBodies) {
+    const close = matches.get(open);
+    if (close === undefined) continue;
+    let start = open;
+    if (tokens[open - 1]?.type === 'punct' && tokens[open - 1].value === '=>') {
+      start = arrowParamsStart(open - 1);
+    } else if (tokens[open - 1]?.type === 'punct' && tokens[open - 1].value === ')') {
+      const paramsOpen = matches.get(open - 1);
+      if (paramsOpen !== undefined) start = paramsOpen;
+    }
+    add(start, close);
+  }
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token?.type === 'punct' && token.value === '=>') {
+      const bodyStart = i + 1;
+      if (tokens[bodyStart]?.type !== 'punct' || tokens[bodyStart].value !== '{') {
+        add(arrowParamsStart(i), conciseArrowBodyEnd(tokens, matches, bodyStart));
+      }
+    }
+  }
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!(token?.type === 'punct')) continue;
+    if ((token.value === '&' && tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '&')
+        || (token.value === '|' && tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '|')
+        || (token.value === '?' && tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '?')) {
+      const start = i + 2;
+      if (start < tokens.length) add(start, conciseArrowBodyEnd(tokens, matches, start));
+      continue;
+    }
+    if (!isTernaryQuestionAt(tokens, i)) continue;
+    let j = i + 1;
+    let pending = 0;
+    let colon = -1;
+    while (j < tokens.length) {
+      const next = tokens[j];
+      if (next.type === 'punct' && (next.value === '(' || next.value === '[' || next.value === '{')) {
+        const close = matches.get(j);
+        j = close === undefined ? j + 1 : close + 1;
+        continue;
+      }
+      if (next.type === 'punct' && next.value === '?' && isTernaryQuestionAt(tokens, j)) {
+        pending += 1;
+        j += 1;
+        continue;
+      }
+      if (next.type === 'punct' && next.value === ':') {
+        if (pending > 0) pending -= 1;
+        else {
+          colon = j;
+          break;
+        }
+      } else if (next.type === 'punct' && (next.value === ';' || next.value === ')' || next.value === ']' || next.value === '}')) {
+        break;
+      }
+      j += 1;
+    }
+    if (colon >= 0) {
+      add(i + 1, colon);
+      if (colon + 1 < tokens.length) {
+        add(colon + 1, conciseArrowBodyEnd(tokens, matches, colon + 1));
+      }
+    }
+  }
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!(token?.type === 'ident') || isPropertyAccessAt(tokens, i)) continue;
+    if (token.value === 'if' && tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '(') {
+      const close = matches.get(i + 1);
+      if (close === undefined) continue;
+      const bodyStart = close + 1;
+      if (bodyStart < tokens.length) {
+        const bodyEnd = statementBodyEnd(tokens, matches, bodyStart);
+        add(bodyStart, bodyEnd);
+        if (tokens[bodyEnd]?.type === 'ident' && tokens[bodyEnd].value === 'else') {
+          const elseStart = bodyEnd + 1;
+          if (elseStart < tokens.length) {
+            add(elseStart, statementBodyEnd(tokens, matches, elseStart));
+          }
+        }
+      }
+      continue;
+    }
+    if ((token.value === 'while' || token.value === 'with')
+        && tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '(') {
+      const close = matches.get(i + 1);
+      if (close !== undefined && close + 1 < tokens.length) {
+        add(close + 1, statementBodyEnd(tokens, matches, close + 1));
+      }
+      continue;
+    }
+    if (token.value === 'for') {
+      let open = i + 1;
+      if (tokens[open]?.type === 'ident' && tokens[open].value === 'await') open += 1;
+      if (tokens[open]?.type === 'punct' && tokens[open].value === '(') {
+        const close = matches.get(open);
+        if (close !== undefined && close + 1 < tokens.length) {
+          add(close + 1, statementBodyEnd(tokens, matches, close + 1));
+        }
+      }
+      continue;
+    }
+    if (token.value === 'switch' && tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '(') {
+      const close = matches.get(i + 1);
+      const body = close === undefined ? -1 : close + 1;
+      if (body >= 0 && tokens[body]?.type === 'punct' && tokens[body].value === '{') {
+        const bodyClose = matches.get(body);
+        if (bodyClose !== undefined) add(body, bodyClose);
+      }
+      continue;
+    }
+    if (token.value === 'catch') {
+      let body = i + 1;
+      if (tokens[body]?.type === 'punct' && tokens[body].value === '(') {
+        const close = matches.get(body);
+        body = close === undefined ? -1 : close + 1;
+      }
+      if (body >= 0 && tokens[body]?.type === 'punct' && tokens[body].value === '{') {
+        const close = matches.get(body);
+        if (close !== undefined) add(body, close);
+      }
+    }
+  }
+  return regions;
 }
 
 function buildScopeLayout(tokens, matches) {
@@ -2124,10 +2283,25 @@ function collectTestImports(tokens, matches) {
   const aliasScopes = [];
   const nonTestBindings = [];
   const layout = buildScopeLayout(tokens, matches);
-  const declarationBindings = collectShadowBindings(tokens, matches, {
+  const executionRegions = collectExecutionRegions(tokens, matches, layout);
+  let declarationBindings = collectShadowBindings(tokens, matches, {
     aliases: new Map(),
     namespaces: new Set(),
   });
+  const restrictWriteScope = (scope, index) => {
+    let region = null;
+    for (const candidate of executionRegions) {
+      if (index < candidate.start || index >= candidate.end) continue;
+      if (!region || (candidate.end - candidate.start) < (region.end - region.start)) {
+        region = candidate;
+      }
+    }
+    if (!region) return scope;
+    const start = Math.max(scope.start, region.start);
+    const end = Math.min(scope.end, region.end);
+    if (start < end && index >= start && index < end) return { start, end };
+    return scope;
+  };
   let bindingSeq = 0;
   const pushAlias = (name, value, scope, pos) => {
     if (typeof name !== 'string' || !name) return;
@@ -2305,7 +2479,7 @@ function collectTestImports(tokens, matches) {
         ? { saw: false, last: null }
         : propertyChainAfterModuleCall(tokens, matches, i, callClose);
       const pos = callClose ?? i;
-      const scope = declScope ?? scopeForWrite(pattern.value, pos);
+      const scope = restrictWriteScope(declScope ?? scopeForWrite(pattern.value, pos), pos);
       if (!chain.saw) pushAlias(pattern.value, 'test', scope, pos);
       else if (chain.last !== null && TEST_CALLEES.has(chain.last)) {
         pushAlias(pattern.value, chain.last, scope, pos);
@@ -2316,7 +2490,9 @@ function collectTestImports(tokens, matches) {
     collectDestructuredTestAliases(
       tokens, matches, patternEnd, aliases,
       (name, value) => pushAlias(
-        name, value, declScope ?? scopeForWrite(name, callClose), callClose,
+        name, value,
+        restrictWriteScope(declScope ?? scopeForWrite(name, callClose), callClose),
+        callClose,
       ),
     );
   }
@@ -2336,7 +2512,7 @@ function collectTestImports(tokens, matches) {
         ? { saw: false, last: null }
         : propertyChainAfterModuleCall(tokens, matches, i, callClose);
       const pos = callClose ?? i;
-      const scope = declScope ?? scopeForWrite(pattern.value, pos);
+      const scope = restrictWriteScope(declScope ?? scopeForWrite(pattern.value, pos), pos);
       if (!chain.saw) pushNamespace(pattern.value, scope, pos);
       else if (chain.last === 'only' || (chain.last !== null && TEST_CALLEES.has(chain.last))) {
         pushAlias(pattern.value, chain.last, scope, pos);
@@ -2347,12 +2523,13 @@ function collectTestImports(tokens, matches) {
     collectDestructuredTestAliases(
       tokens, matches, patternEnd, aliases,
       (name, value) => pushAlias(
-        name, value, declScope ?? scopeForWrite(name, callClose), callClose,
+        name, value,
+        restrictWriteScope(declScope ?? scopeForWrite(name, callClose), callClose),
+        callClose,
       ),
     );
   }
-  const shadowProbe = declarationBindings;
-  const isRootShadowed = (start, name) => shadowProbe.some((binding) => binding.name === name
+  const isRootShadowed = (start, name) => declarationBindings.some((binding) => binding.name === name
     && start >= binding.start && start < binding.end);
   const rhsAliasInfo = (start) => {
     const root = tokens[start];
@@ -2369,6 +2546,24 @@ function collectTestImports(tokens, matches) {
     if (binding.value) return { alias: binding.value };
     return null;
   };
+  const isStatementLabelColonAt = (colonIndex) => {
+    if (!(tokens[colonIndex]?.type === 'punct' && tokens[colonIndex].value === ':')) return false;
+    const label = tokens[colonIndex - 1];
+    if (!(label?.type === 'ident') || isPropertyAccessAt(tokens, colonIndex - 1)) return false;
+    const braceOpen = layout.enclosingBrace[colonIndex];
+    if (braceOpen >= 0 && tokens[braceOpen]?.braceKind === 'object') return false;
+    const prev = tokens[colonIndex - 2];
+    if (!prev) return true;
+    if (prev.type === 'punct') {
+      if (['{', '}', ';'].includes(prev.value)) return true;
+      if (prev.value === ')' && prev.closesControl) return true;
+      if (prev.value === ':' && isStatementLabelColonAt(colonIndex - 2)) return true;
+    }
+    if (prev.type === 'ident' && !isPropertyAccessAt(tokens, colonIndex - 2)
+        && ['else', 'do'].includes(prev.value)) return true;
+    if (typeof label.line === 'number' && typeof prev.line === 'number' && label.line > prev.line) return true;
+    return false;
+  };
   const isAssignmentTargetStatementStart = (targetStartIndex) => {
     const before = tokens[targetStartIndex - 1];
     if (!before) return true;
@@ -2378,6 +2573,7 @@ function collectTestImports(tokens, matches) {
     if (before.type === 'punct') {
       if ([';', '{', '}', ','].includes(before.value)) return true;
       if (before.value === '(') return isForHeaderOpen(tokens, targetStartIndex - 1);
+      if (before.value === ':' && isStatementLabelColonAt(targetStartIndex - 1)) return true;
       if (before.value === ')') {
         const open = matches.get(targetStartIndex - 1);
         if (open !== undefined) {
@@ -2394,24 +2590,42 @@ function collectTestImports(tokens, matches) {
     return false;
   };
   for (let pass = 0; pass < 6; pass += 1) {
+    if (pass > 0) {
+      declarationBindings = collectShadowBindings(tokens, matches, {
+        aliases, namespaces, aliasScopes, namespaceScopes,
+      });
+    }
     let changed = false;
     for (let i = 0; i < tokens.length; i += 1) {
       if (!(tokens[i]?.type === 'punct' && tokens[i].value === '=')) continue;
       const prev = tokens[i - 1];
-      if (prev?.type === 'punct' && prev.value === '}') {
+      if (prev?.type === 'punct' && (prev.value === '}' || prev.value === ']')) {
         const open = matches.get(i - 1);
         if (open === undefined) continue;
         const beforeOpen = tokens[open - 1];
-        const declarationLike = !beforeOpen
-          || (beforeOpen.type === 'punct' && [',', ';', '{', '}'].includes(beforeOpen.value))
-          || (beforeOpen.type === 'ident' && ['const', 'let', 'var'].includes(beforeOpen.value));
-        if (!declarationLike) continue;
+        let patternContext = false;
+        if (!beforeOpen) {
+          patternContext = true;
+        } else if (beforeOpen.type === 'punct') {
+          if ([',', ';', '{', '}'].includes(beforeOpen.value)) {
+            patternContext = true;
+          } else if (beforeOpen.value === '(') {
+            const parenIndex = open - 1;
+            patternContext = isGroupingParen(tokens, parenIndex)
+              || isForHeaderOpen(tokens, parenIndex);
+          }
+        } else if (beforeOpen.type === 'ident'
+            && ['const', 'let', 'var'].includes(beforeOpen.value)) {
+          patternContext = true;
+        }
+        if (!patternContext) continue;
+        const isObjectPattern = prev.value === '}';
         const declKind = declarationKindAt(open);
         const declScope = declKind ? scopeRangeFor(tokens, matches, layout, i, declKind) : null;
         const info = rhsAliasInfo(i + 1);
-        if (info && !info.ignore) {
+        if (info && !info.ignore && isObjectPattern) {
           collectDestructuredTestAliases(tokens, matches, i - 1, aliases, (name, value) => {
-            const scope = declScope ?? scopeForWrite(name, i);
+            const scope = restrictWriteScope(declScope ?? scopeForWrite(name, i), i);
             if (!aliasStateMatches(name, value, scope, i)) {
               pushAlias(name, value, scope, i);
               changed = true;
@@ -2423,7 +2637,7 @@ function collectTestImports(tokens, matches) {
           for (const name of new Set(names)) {
             const latest = findLatestBinding(name, i, { aliasScopes, namespaceScopes });
             if (!latest || (latest.kind === 'clear' && latest.pos === i)) continue;
-            const scope = declScope ?? scopeForWrite(name, i);
+            const scope = restrictWriteScope(declScope ?? scopeForWrite(name, i), i);
             if (!clearStateMatches(name, scope, i)) {
               pushClear(name, scope, i);
               changed = true;
@@ -2449,7 +2663,7 @@ function collectTestImports(tokens, matches) {
       const lhs = tokens[lhsIndex].value;
       const declKind = lhsIndex === i - 1 ? declarationKindAt(i - 1) : null;
       const declScope = declKind ? scopeRangeFor(tokens, matches, layout, i, declKind) : null;
-      const targetScope = () => declScope ?? scopeForWrite(lhs, i);
+      const targetScope = () => restrictWriteScope(declScope ?? scopeForWrite(lhs, i), i);
       const info = rhsAliasInfo(i + 1);
       if (info && !info.ignore) {
         if (info.namespace) {

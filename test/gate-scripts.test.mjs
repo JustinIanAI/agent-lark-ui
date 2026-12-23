@@ -2183,3 +2183,237 @@ test('build-gate handles R20 slashless glob pruning, brace directory prefixes an
     assert.ok(codesFor(result).includes('BUILD_IMPORT_UNRESOLVED'), JSON.stringify(result.findings));
   });
 });
+
+test('typecheck-gate scans JavaScript modules outside legacy directories', async () => {
+  await withFixture({ 'lib/index.mjs': 'export const = ;\n' }, async (root) => {
+    const result = await runTypecheck({ root });
+    assert.equal(result.ok, false);
+    assert.deepEqual(codesFor(result), ['TYPECHECK_PARSE_FAILED']);
+    assert.equal(result.findings[0].path, 'lib/index.mjs');
+  });
+  await withFixture({
+    'tools/ok.mjs': 'export const ok = 1;\n',
+    'node_modules/pkg/broken.mjs': 'export const = ;\n',
+  }, async (root) => {
+    const result = await runTypecheck({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+});
+
+test('lint-gate handles R21 alias chains, deferred clears, destructuring and labels', async () => {
+  await withFixture({
+    'test/r21-alias-chain.test.mjs': [
+      "import { test } from 'node:test';",
+      'const focused = test.only;',
+      'const alias = focused;',
+      "alias('x', () => {});",
+      '',
+    ].join('\n'),
+    'test/r21-deferred-clear.test.mjs': [
+      "import { test } from 'node:test';",
+      'let focused = test.only;',
+      'function neverCalled() { focused = () => {}; }',
+      "focused('still focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r21-branch-clear.test.mjs': [
+      "import { test } from 'node:test';",
+      'let focused = test.only;',
+      'if (false) { focused = () => {}; }',
+      "focused('still focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r21-destructure-alias.test.mjs': [
+      'let t;',
+      "({ test: t } = require('node:test'));",
+      "t.only('x', () => {});",
+      '',
+    ].join('\n'),
+    'test/r21-destructure-clear-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t = test.only;',
+      '({ a: t } = other);',
+      "t('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r21-array-clear-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t = test.only;',
+      '[t] = other;',
+      "t('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r21-label-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t = test.only;',
+      'label: t = () => {};',
+      "t('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r21-block-clear-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t = test.only;',
+      '{ t = () => {}; }',
+      "t('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r21-arrow-deferred.test.mjs': [
+      "import { test } from 'node:test';",
+      'let focused = test.only;',
+      'const neverCalled = () => focused = () => {};',
+      "focused('still focused', () => {});",
+      '',
+    ].join('\n'),
+  }, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    const focused = result.findings
+      .filter((finding) => finding.code === 'LINT_FOCUSED_TEST')
+      .map((finding) => `${finding.path}:${finding.line}`)
+      .sort();
+    assert.deepEqual(focused, [
+      'test/r21-alias-chain.test.mjs:4',
+      'test/r21-arrow-deferred.test.mjs:4',
+      'test/r21-branch-clear.test.mjs:4',
+      'test/r21-deferred-clear.test.mjs:4',
+      'test/r21-destructure-alias.test.mjs:3',
+    ], JSON.stringify(result.findings));
+  });
+});
+
+test('build-gate handles R21 optional requires, browser, exclusions, extglobs and wildcard exports', async () => {
+  for (const [name, files, specifier, expectedOk] of [
+    ['optional-require', ['src/index.cjs', 'src/helper.cjs'], "require?.('./helper.cjs')", true],
+    ['module-optional-require', ['src/index.cjs', 'src/helper.cjs'], "module.require?.('./helper.cjs')", true],
+    ['grouped-optional-require', ['src/index.cjs', 'src/helper.cjs'], "(module.require)?.('./helper.cjs')", true],
+    ['optional-require-missing', ['src/index.cjs'], "require?.('./missing.cjs')", false],
+    ['module-optional-require-missing', ['src/index.cjs'], "module.require?.('./missing.cjs')", false],
+    ['grouped-optional-require-missing', ['src/index.cjs'], "(module.require)?.('./missing.cjs')", false],
+  ]) {
+    await withFixture({
+      'package.json': `${JSON.stringify({
+        name: 'fixture',
+        exports: { '.': './src/index.cjs' },
+        files,
+      })}\n`,
+      'src/index.cjs': `${specifier};\n`,
+      ...(files.includes('src/helper.cjs') ? { 'src/helper.cjs': 'module.exports = 1;\n' } : {}),
+    }, async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, expectedOk, `${name}: ${JSON.stringify(result.findings)}`);
+    });
+  }
+
+  await withFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      browser: './src/browser.mjs',
+      exports: { '.': './src/index.mjs' },
+      files: ['src/index.mjs'],
+    })}\n`,
+    'src/index.mjs': "import './browser.mjs';\n",
+    'src/browser.mjs': 'export const browser = 1;\n',
+  }, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+  await withFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      browser: './src/missing.mjs',
+      exports: { '.': './src/index.mjs' },
+      files: ['src/index.mjs'],
+    })}\n`,
+    'src/index.mjs': 'export const x = 1;\n',
+  }, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, false);
+    assert.ok(codesFor(result).includes('BUILD_BROWSER_INVALID'), JSON.stringify(result.findings));
+  });
+
+  for (const [name, files, imports, fixture, expectedOk] of [
+    ['package-lock-entry-excluded', ['package-lock.json'], [], {
+      'package-lock.json': 'export const x = 1;\n',
+    }, false],
+    ['npmrc-import-excluded', ['src/index.mjs', '.npmrc'], ['./../.npmrc'], {
+      'src/index.mjs': "import './../.npmrc';\n",
+      '.npmrc': 'x=1\n',
+    }, false],
+    ['node-modules-import-excluded', ['src/index.mjs'], ['./../node_modules/pkg/x.mjs'], {
+      'src/index.mjs': "import './../node_modules/pkg/x.mjs';\n",
+      'node_modules/pkg/x.mjs': 'export const x = 1;\n',
+    }, false],
+    ['default-dsstore-excluded', null, [], {
+      '.DS_Store': 'data\n',
+    }, false],
+    ['explicit-dsstore-included', ['.DS_Store'], [], {
+      '.DS_Store': 'data\n',
+    }, true],
+  ]) {
+    const exportsPath = files === null ? '.DS_Store' : files.find((entry) => !entry.includes('index.mjs')) ?? '.DS_Store';
+    const entry = name.includes('import')
+      ? './src/index.mjs'
+      : name.includes('package-lock') ? './package-lock.json' : './.DS_Store';
+    const pkg = { name: 'fixture', exports: { '.': entry } };
+    if (files !== null) pkg.files = files;
+    await withFixture({
+      'package.json': `${JSON.stringify(pkg)}\n`,
+      ...fixture,
+    }, async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, expectedOk, `${name} ${exportsPath}: ${JSON.stringify(result.findings)}`);
+    });
+  }
+
+  for (const [name, pattern, target, expectedOk] of [
+    ['extglob-suffix-slash-excluded', 'src/!(test)**', 'src/foo/index.mjs', false],
+    ['extglob-suffix-other-included', 'src/!(test)**', 'src/foox.mjs', true],
+    ['extglob-suffix-prefix-excluded', 'src/!(test)**', 'src/testing.mjs', false],
+    ['extglob-inverse-alt-included', 'src/!(foo|bar)*/index.mjs', 'src/foo/index.mjs', true],
+    ['extglob-inverse-other-included', 'src/!(foo|bar)*/index.mjs', 'src/test/index.mjs', true],
+    ['extglob-inverse-prefixed-excluded', 'src/!(foo|bar)*/index.mjs', 'src/foox/index.mjs', false],
+    ['class-slash-excluded', 'src[a/]index.mjs', 'src/index.mjs', false],
+    ['class-slash-literal-excluded', 'src[a/]index.mjs', 'srcaindex.mjs', false],
+  ]) {
+    await withFixture({
+      'package.json': `${JSON.stringify({
+        name: 'fixture',
+        exports: { '.': `./${target}` },
+        files: [pattern],
+      })}\n`,
+      [target]: 'export const x = 1;\n',
+    }, async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, expectedOk, `${name}: ${JSON.stringify(result.findings)}`);
+    });
+  }
+
+  await withFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { './*': './src/*.mjs' },
+      files: ['src'],
+    })}\n`,
+    'src/a.mjs': 'export const a = 1;\n',
+    'src/b.mjs': 'export const b = 2;\n',
+  }, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  await withFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './src/index.cjs' },
+      files: ['src/index.cjs', 'src/pkg/package.json', 'src/pkg/index.js'],
+    })}\n`,
+    'src/index.cjs': "require('./pkg');\n",
+    'src/pkg/package.json': '{ invalid\n',
+    'src/pkg/index.js': 'module.exports = 1;\n',
+  }, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, false);
+    assert.ok(result.findings.some((finding) => finding.code === 'BUILD_PACKAGE_INVALID'
+      && finding.path === 'src/pkg/package.json'), JSON.stringify(result.findings));
+  });
+});

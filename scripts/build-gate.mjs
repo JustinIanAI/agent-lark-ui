@@ -25,6 +25,7 @@ export const RULES = Object.freeze([
   'BUILD_BIN_INVALID',
   'BUILD_EXPORTS_INVALID',
   'BUILD_MAIN_INVALID',
+  'BUILD_BROWSER_INVALID',
   'BUILD_FILES_INVALID',
   'BUILD_NO_ENTRYPOINTS',
   'BUILD_IMPORT_UNRESOLVED',
@@ -265,6 +266,7 @@ function compileCharClass(pattern, start) {
   const src = pattern;
   WHILE: while (i < src.length) {
     const c = src[i];
+    if (c === '/') return null;
     if ((c === '!' || c === '^') && i === start + 1) {
       negate = true;
       i += 1;
@@ -321,14 +323,14 @@ function compileCharClass(pattern, start) {
   if (!ranges.length && !negs.length) return { source: '(?!)', next: pattern.length - 1 };
   if (negs.length === 0 && ranges.length === 1 && /^\\?.$/.test(ranges[0]) && !negate) {
     const raw = ranges[0].length === 2 ? ranges[0].slice(-1) : ranges[0];
-    return { source: escapeRegexClassLiteral(raw), next: endPos - 1, uflag };
+    return { source: `(?!/)${escapeRegexClassLiteral(raw)}`, next: endPos - 1, uflag };
   }
   const sranges = `[${negate ? '^' : ''}${ranges.join('')}]`;
   const snegs = `[${negate ? '' : '^'}${negs.join('')}]`;
   const combined = ranges.length && negs.length
     ? `(${sranges}|${snegs})`
     : ranges.length ? sranges : snegs;
-  return { source: combined, next: endPos - 1, uflag };
+  return { source: `(?!/)(?:${combined})`, next: endPos - 1, uflag };
 }
 
 function findExtglobClose(pattern, openIndex) {
@@ -409,7 +411,8 @@ function findSegmentEnd(pattern, start) {
   return pattern.length;
 }
 
-function compileGlobFragment(pattern) {
+function compileGlobFragment(pattern, options = {}) {
+  const { inSegment = false } = options;
   let out = '';
   for (let i = 0; i < pattern.length; i += 1) {
     const ch = pattern[i];
@@ -420,15 +423,19 @@ function compileGlobFragment(pattern) {
         const body = pattern.slice(i + 2, close);
         const alternatives = splitExtglobAlternatives(body);
         if (alternatives.length > 0) {
-          const altSource = alternatives.map(compileGlobFragment).join('|');
+          const altSource = alternatives
+            .map((alternative) => compileGlobFragment(alternative, { inSegment: true }))
+            .join('|');
           if (ch === '@') out += `(?:${altSource})`;
           else if (ch === '?') out += `(?:${altSource})?`;
           else if (ch === '+') out += `(?:${altSource})+`;
           else if (ch === '*') out += `(?:${altSource})*`;
           else {
             const segmentEnd = findSegmentEnd(pattern, close + 1);
-            const suffixSource = compileGlobFragment(pattern.slice(close + 1, segmentEnd));
-            out += `(?!(?:${altSource})${suffixSource}(?:/|$))(?:[^/]*)${suffixSource}`;
+            const suffixRaw = pattern.slice(close + 1, segmentEnd);
+            const suffixSource = compileGlobFragment(suffixRaw, { inSegment: true });
+            const lookaSuffix = /^\*+$/.test(suffixRaw) ? '[^/]+' : suffixSource;
+            out += `(?!(?:${altSource})${lookaSuffix}(?:/|$))(?:[^/]*)${suffixSource}`;
             i = segmentEnd - 1;
             continue;
           }
@@ -438,7 +445,7 @@ function compileGlobFragment(pattern) {
       }
     }
     if (ch === '*') {
-      const segmentStart = i === 0 || pattern[i - 1] === '/';
+      const segmentStart = !inSegment && (i === 0 || pattern[i - 1] === '/');
       if (pattern[i + 1] === '*'
           && segmentStart
           && (i + 2 === pattern.length || pattern[i + 2] === '/')) {
@@ -475,7 +482,6 @@ function compileGlobFragment(pattern) {
   }
   return out;
 }
-
 function globPatternToRegExp(pattern) {
   try {
     const source = compileGlobFragment(pattern);
@@ -490,7 +496,7 @@ function globSegmentToRegExp(segment) {
   let compiled = SEGMENT_REGEXP_CACHE.get(segment);
   if (!compiled) {
     try {
-      const source = compileGlobFragment(segment);
+      const source = compileGlobFragment(segment, { inSegment: true });
       compiled = new RegExp(`^${source}$`, /\\[pP]\{/.test(source) ? 'iu' : 'i');
     } catch {
       compiled = /(?!)/;
@@ -633,7 +639,42 @@ function isAlwaysIncludedPath(rel, pkg) {
     return true;
   }
   if (typeof pkg.main === 'string' && rel === normalizeRel(pkg.main)) return true;
+  if (typeof pkg.browser === 'string' && rel === normalizeRel(pkg.browser)) return true;
   return collectBinTargets(pkg.bin).some((target) => rel === normalizeRel(target));
+}
+
+function isStrictMandatoryExcludedPath(rel) {
+  const parts = rel.split('/');
+  if (parts.some((part) => part === '.git')) return true;
+  if (parts[0] === 'node_modules') return true;
+  if (parts[parts.length - 1] === '.npmrc') return true;
+  return rel === 'package-lock.json' || rel === 'yarn.lock'
+    || rel === 'pnpm-lock.yaml' || rel === 'bun.lockb';
+}
+
+function isDefaultExcludedDirectoryPath(rel) {
+  const parts = rel.split('/');
+  const parents = parts.slice(0, -1);
+  if (parents.some((part) => part === '.DS_Store')) return true;
+  if (parts.slice(0, -1).some((part) => part === '.git' || part === '.svn'
+      || part === '.hg' || part === 'CVS')) return true;
+  return rel === 'archived-packages' || rel.startsWith('archived-packages/');
+}
+
+function isDefaultExcludedFilePath(rel) {
+  const parts = rel.split('/');
+  const base = parts[parts.length - 1];
+  if (base === '.npmignore' || base === '.gitignore' || base === '.npmrc'
+      || base === 'npm-debug.log' || base === '.DS_Store') {
+    return true;
+  }
+  if (base.startsWith('._') || /^\..*\.swp$/.test(base) || base.endsWith('.orig')) return true;
+  if (rel === '.lock-wscript' || rel === 'build/config.gypi') return true;
+  return parts.length === 1 && parts[0].startsWith('.wafpickle-');
+}
+
+function isDefaultExcludedPath(rel) {
+  return isDefaultExcludedDirectoryPath(rel) || isDefaultExcludedFilePath(rel);
 }
 
 function normalizeFilesEntry(entry) {
@@ -651,7 +692,9 @@ function normalizeFilesEntry(entry) {
 
 function isPublishablePath(rel, pkg, root) {
   if (isAlwaysIncludedPath(rel, pkg)) return true;
-  if (!Array.isArray(pkg.files)) return true;
+  if (isStrictMandatoryExcludedPath(rel)) return false;
+  if (isDefaultExcludedDirectoryPath(rel)) return false;
+  if (!Array.isArray(pkg.files)) return !isDefaultExcludedPath(rel);
   const entries = [];
   for (const rawEntry of pkg.files) {
     if (typeof rawEntry !== 'string' || rawEntry.length === 0) continue;
@@ -683,6 +726,7 @@ function isPublishablePath(rel, pkg, root) {
     if (entry.specificFile) continue;
     if (matchesFileEntry(rel, entry, parentTraversed)) included = !entry.negated;
   }
+  if (included && isDefaultExcludedFilePath(rel)) return false;
   return included;
 }
 
@@ -722,6 +766,33 @@ function collectExportsTargets(exportsField, out = []) {
     for (const value of Object.values(exportsField)) collectExportsTargets(value, out);
   }
   return out;
+}
+
+const EXPORTS_WALK_SKIP = new Set(['node_modules', '.git', '.runtime', '.loopx']);
+
+function expandExportsWildcard(pattern, root) {
+  const variants = expandBraces(pattern);
+  const matches = [];
+  const walk = (dir, prefix) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!EXPORTS_WALK_SKIP.has(entry.name)) walk(full, rel);
+        continue;
+      }
+      if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+      if (variants.some((variant) => globPatternToRegExp(variant).test(rel))) matches.push(rel);
+    }
+  };
+  walk(root, '');
+  return matches.sort();
 }
 
 function isLineTerminatorChar(ch) {
@@ -2015,15 +2086,55 @@ function readDynamicLiteral(tokens, openIndex) {
   return null;
 }
 
-function isModuleRequireAccessAt(tokens, index) {
-  if (!(tokens[index]?.type === 'ident' && tokens[index].value === 'require')) return false;
+function moduleRequireCalleeStart(tokens, index) {
+  if (!(tokens[index]?.type === 'ident' && tokens[index].value === 'require')) return -1;
   const dot = tokens[index - 1];
-  if (!(dot?.type === 'punct' && dot.value === '.')) return false;
+  if (!(dot?.type === 'punct' && dot.value === '.')) return -1;
   let receiverIndex = index - 2;
   if (tokens[receiverIndex]?.type === 'punct' && tokens[receiverIndex].value === '?') receiverIndex -= 1;
   const receiver = tokens[receiverIndex];
-  return Boolean(receiver?.type === 'ident' && receiver.value === 'module'
-    && !isPropertyAccessAt(tokens, receiverIndex));
+  if (!(receiver?.type === 'ident' && receiver.value === 'module'
+      && !isPropertyAccessAt(tokens, receiverIndex))) return -1;
+  return receiverIndex;
+}
+
+function isGroupingParenOpen(tokens, openIndex) {
+  if (openIndex < 0) return false;
+  const before = tokens[openIndex - 1];
+  if (!before) return true;
+  if (before.type === 'punct') {
+    return !['.', '#', ')', ']', '}'].includes(before.value);
+  }
+  if (before.type === 'ident') {
+    if (isPropertyAccessAt(tokens, openIndex - 1)) return false;
+    return ['return', 'throw', 'typeof', 'void', 'delete', 'await', 'yield',
+      'case', 'of', 'in', 'else', 'do', 'export', 'default'].includes(before.value);
+  }
+  return false;
+}
+
+function callOpenAfterCallee(tokens, calleeStart, calleeEnd) {
+  const opens = [];
+  let open = calleeStart - 1;
+  while (tokens[open]?.type === 'punct' && tokens[open].value === '('
+      && isGroupingParenOpen(tokens, open)) {
+    opens.push(open);
+    open -= 1;
+  }
+  let after = calleeEnd + 1;
+  while (opens.length > 0 && tokens[after]?.type === 'punct' && tokens[after].value === ')'
+      && tokens[after].openIndex === opens[0]) {
+    opens.shift();
+    after += 1;
+  }
+  const token = tokens[after];
+  if (token?.type === 'punct' && token.value === '(') return after;
+  if (token?.type === 'punct' && token.value === '?'
+      && tokens[after + 1]?.type === 'punct' && tokens[after + 1].value === '.'
+      && tokens[after + 2]?.type === 'punct' && tokens[after + 2].value === '(') {
+    return after + 2;
+  }
+  return -1;
 }
 
 function extractSpecifiers(text, isModule = true) {
@@ -2032,11 +2143,18 @@ function extractSpecifiers(text, isModule = true) {
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
     if (token.type !== 'ident') continue;
-    const cjsRequire = !isModule && token.value === 'require'
-      && (tokens[index + 1]?.type === 'punct' && tokens[index + 1].value === '(');
-    const moduleRequire = !isModule && isModuleRequireAccessAt(tokens, index)
-      && tokens[index + 1]?.type === 'punct' && tokens[index + 1].value === '(';
-    if (isPropertyAccessAt(tokens, index) && !moduleRequire) continue;
+    let cjsCallOpen = -1;
+    let moduleCallOpen = -1;
+    if (!isModule && token.value === 'require' && !isPropertyAccessAt(tokens, index)) {
+      cjsCallOpen = callOpenAfterCallee(tokens, index, index);
+    }
+    if (!isModule) {
+      const moduleStart = moduleRequireCalleeStart(tokens, index);
+      if (moduleStart >= 0) {
+        moduleCallOpen = callOpenAfterCallee(tokens, moduleStart, index);
+      }
+    }
+    if (isPropertyAccessAt(tokens, index) && moduleCallOpen < 0) continue;
     if (token.value === 'import') {
       const next = tokens[index + 1];
       if (next?.type === 'string') {
@@ -2051,8 +2169,9 @@ function extractSpecifiers(text, isModule = true) {
       if (!isFromClauseAt(tokens, index)) continue;
       const next = tokens[index + 1];
       if (next?.type === 'string') specifiers.push({ specifier: next.value, kind: 'import' });
-    } else if (cjsRequire || moduleRequire) {
-      const literal = readDynamicLiteral(tokens, index + 1);
+    } else if (cjsCallOpen >= 0 || moduleCallOpen >= 0) {
+      const callOpen = cjsCallOpen >= 0 ? cjsCallOpen : moduleCallOpen;
+      const literal = readDynamicLiteral(tokens, callOpen);
       if (literal !== null) specifiers.push({ specifier: literal, kind: 'require' });
     }
   }
@@ -2075,15 +2194,14 @@ function resolveCommonJsTarget(candidate, realRoot, depth = 0) {
   const pkgInfo = inspectTarget(realRoot, realRoot, pkgPath);
   if (pkgInfo.state === 'outside') return { state: 'outside' };
   if (pkgInfo.state === 'file') {
-    let main = null;
+    let data;
     try {
-      const data = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-      if (data && typeof data.main === 'string' && data.main.trim()) main = data.main;
-    } catch {
-      // invalid package metadata falls back to index lookup
+      data = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    } catch (error) {
+      return { state: 'invalid', path: pkgPath, message: error?.message ?? 'invalid package.json' };
     }
-    if (main) {
-      const mainResolved = resolveCommonJsTarget(path.resolve(base, main), realRoot, depth + 1);
+    if (data && typeof data.main === 'string' && data.main.trim()) {
+      const mainResolved = resolveCommonJsTarget(path.resolve(base, data.main), realRoot, depth + 1);
       if (mainResolved.state !== 'missing') return mainResolved;
     }
   }
@@ -2130,8 +2248,20 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
   const addEntryPath = (rel) => {
     if (!entryPaths.includes(rel)) entryPaths.push(rel);
   };
+  const exportTargets = [];
   for (const target of collectExportsTargets(pkg.exports)) {
     const rel = normalizeRel(target);
+    if (hasGlobMagic(rel)) {
+      if (path.isAbsolute(rel) || rel.split('/').includes('..')) {
+        push('BUILD_EXPORTS_INVALID', rel, 'exports target escapes repository root');
+      } else {
+        for (const match of expandExportsWildcard(rel, resolvedRoot)) exportTargets.push(match);
+      }
+      continue;
+    }
+    exportTargets.push(rel);
+  }
+  for (const rel of exportTargets) {
     const full = path.resolve(resolvedRoot, rel);
     const info = inspectTarget(resolvedRoot, realRoot, full);
     if (info.state === 'outside') {
@@ -2151,6 +2281,15 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
     if (info.state === 'outside') push('BUILD_MAIN_INVALID', rel, 'main target escapes repository root');
     else if (info.state !== 'file') push('BUILD_MAIN_INVALID', rel, 'main target is missing');
     else if (isSymlinkTarget(realRoot, rel, info)) push('BUILD_MAIN_INVALID', rel, 'main target is a symlink excluded from the published package');
+    else addEntryPath(rel);
+  }
+  if (typeof pkg.browser === 'string') {
+    const rel = normalizeRel(pkg.browser);
+    const full = path.resolve(resolvedRoot, rel);
+    const info = inspectTarget(resolvedRoot, realRoot, full);
+    if (info.state === 'outside') push('BUILD_BROWSER_INVALID', rel, 'browser target escapes repository root');
+    else if (info.state !== 'file') push('BUILD_BROWSER_INVALID', rel, 'browser target is missing');
+    else if (isSymlinkTarget(realRoot, rel, info)) push('BUILD_BROWSER_INVALID', rel, 'browser target is a symlink excluded from the published package');
     else addEntryPath(rel);
   }
   const binEntries = [];
@@ -2266,6 +2405,11 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
         const resolved = resolveCommonJsTarget(candidate, realRoot);
         if (resolved.state === 'outside') {
           push('BUILD_IMPORT_OUTSIDE_ROOT', rel, `import escapes repository root: ${specifier}`);
+          continue;
+        }
+        if (resolved.state === 'invalid') {
+          const manifestRel = normalizeRel(path.relative(realRoot, resolved.path));
+          push('BUILD_PACKAGE_INVALID', manifestRel, `invalid nested package.json: ${resolved.message}`);
           continue;
         }
         if (resolved.state !== 'file') {

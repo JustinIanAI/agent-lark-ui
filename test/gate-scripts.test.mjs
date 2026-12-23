@@ -576,6 +576,146 @@ test('build-gate handles R7 module mode and strict from-clause grammar', async (
   });
 });
 
+test('lint-gate handles R8 scoped contexts, imports, nested grouping and hashbang', async () => {
+  const dbg = DEBUG_STATEMENT;
+  const focusedFixtures = {
+    'test/async-single-param.test.mjs': "test('parent', async t => {\n  t.test('child', { only: true }, () => {});\n});\n",
+    'test/sync-single-param.test.mjs': "test('parent', t => {\n  t.test('child', { only: true }, () => {});\n});\n",
+    'test/function-callback.test.mjs': "test('parent', function (t) {\n  t.test('child', { only: true }, () => {});\n});\n",
+    'test/concise-context.test.mjs': "test('parent', (t) => t.test('child', { only: true }, () => {}));\n",
+    'test/alias-import.test.mjs': "import { test as t } from 'node:test';\nt.only('x', () => {});\nt('y', { only: true });\n",
+    'test/alias-describe.test.mjs': "import { describe as d } from 'node:test';\nd.only('x', () => {});\n",
+    'test/computed-namespace.test.mjs': "import * as nt from 'node:test';\nnt['test']('x', { only: true });\n(nt).test('y', { only: true });\n(nt)['test']('z', { only: true });\nnt['test'].only('w', () => {});\n",
+    'test/context-computed.test.mjs': "test('p', (t) => {\n  t['test']('c', { only: true });\n  (t).test('d', { only: true });\n  t.test.only('e', () => {});\n});\n",
+    'test/nested-ternary-member.test.mjs': "(cond ? (test.only) : other)('x', () => {});\n",
+    'test/nested-alternate-member.test.mjs': "(cond ? other : (test.only))('x', () => {});\n",
+    'test/nested-or-member.test.mjs': "((test.only) || other)('x', () => {});\n",
+    'test/string-alias.test.mjs': "import { 'test' as t } from 'node:test';\nt('x', { only: true });\n",
+    'test/block-grouped-member.test.mjs': "if (x) {} (test.only)('x', () => {});\n",
+    'test/function-grouped-member.test.mjs': "function f() {} (test.only)('x');\n",
+    'test/class-grouped-member.test.mjs': "class A {} (test.only)('x');\n",
+  };
+  await withFixture(focusedFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of Object.keys(focusedFixtures)) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'LINT_FOCUSED_TEST'),
+        `missing LINT_FOCUSED_TEST for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+
+  const cleanFixtures = {
+    'test/unrelated-helper.test.mjs': "test('p', (t) => t.test('c', () => {}));\nfunction helper(t) { return t.test('x', { only: true }); }\n",
+    'test/unrelated-const.test.mjs': "test('p', (t) => t.test('c', () => {}));\nconst t = schema; t.test('x', { only: true });\n",
+    'test/non-node-alias.test.mjs': "import { test as t } from './helper.mjs';\nt('y', { only: true });\n",
+    'test/custom-computed.test.mjs': "schema['test']('x', { only: true });\n",
+    'test/nested-helper-shadow.test.mjs': "test('p', (t) => {\n  function helper(t) { return t.test('x', { only: true }); }\n  const other = (t) => t.test('y', { only: true });\n  return [helper, other];\n});\n",
+    'test/block-const-shadow.test.mjs': "test('p', (t) => {\n  {\n    const t = schema;\n    t.test('x', { only: true });\n  }\n});\n",
+    'test/namespace-param-shadow.test.mjs': "import * as nt from 'node:test';\nfunction helper(nt) { return nt.test('x', { only: true }); }\nexport { helper };\n",
+    'test/namespace-no-options.test.mjs': "import * as nt from 'node:test';\nnt['test']('x', () => {});\n",
+    'test/nested-no-invocation.test.mjs': "(cond ? (test.only) : other);\n",
+    'test/nested-and-member.test.mjs': "((test.only) && other);\n",
+    'test/nested-comma-arg.test.mjs': "foo((test.only))('x');\n",
+    'test/of-call-arg.test.mjs': "const of = (x) => () => {};\nof(test)('x', { only: true });\n",
+    'test/obj-of-arg.test.mjs': "obj.of(test.only)('x', () => {});\n",
+    'test/optional-call-arg.test.mjs': "fn?.(test.only)('x', () => {});\n",
+    'test/class-expression-call-arg.test.mjs': "const C = class {} (test.only)('x');\n",
+    'src/hashbang-debugger-text.mjs': `#!/usr/bin/env -S node --title=${dbg}\nconst x = 1;\n`,
+    'src/cjs-await-top-level.mjs': `const await = 1;\nconst x = await\nfunction f() {}\n/${dbg}/.test(x);\n`,
+    'src/class-field-no-debugger.mjs': 'class A {\n  class\n  m() {}\n}\n',
+    'src/cjs-for-of-await.mjs': `for (const await of /${dbg}/.test(s) ? [] : []) {}\n`,
+  };
+  cleanFixtures['src/cjs-await-top-level.cjs'] = cleanFixtures['src/cjs-await-top-level.mjs'];
+  delete cleanFixtures['src/cjs-await-top-level.mjs'];
+  cleanFixtures['src/cjs-for-of-await.cjs'] = cleanFixtures['src/cjs-for-of-await.mjs'];
+  delete cleanFixtures['src/cjs-for-of-await.mjs'];
+  await withFixture(cleanFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  const debuggerFixtures = {
+    'src/cjs-await-division.cjs': `const await = 10;\nconst x = await / 2; ${dbg};\n`,
+    'src/cjs-yield-division.cjs': `const yield = 10;\nconst x = yield / 2; ${dbg};\n`,
+    'src/cjs-await-block.cjs': `const await = 1;\nconst x = await\n{ ${dbg}; }\n/${dbg}/.test('x');\n`,
+    'src/class-extends-member.mjs': `class A {\n  class\n  extends() {\n    ${dbg};\n  }\n}\n`,
+    'src/class-get-extends-member.mjs': `class A {\n  class\n  get extends() {\n    ${dbg};\n  }\n}\n`,
+    'src/class-static-extends-member.mjs': `class A {\n  class\n  static extends() {\n    ${dbg};\n  }\n}\n`,
+    'src/class-extends-field-method.mjs': `class A {\n  class\n  extends\n  m() {\n    ${dbg};\n  }\n}\n`,
+    'src/object-heritage-expression.mjs': `const C = class extends {} {} / 2; ${dbg};\n`,
+    'src/hashbang-real-debugger.mjs': `#!/usr/bin/env node\n${dbg};\n`,
+  };
+  await withFixture(debuggerFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of Object.keys(debuggerFixtures)) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'LINT_DEBUGGER'),
+        `missing LINT_DEBUGGER for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+});
+
+test('build-gate handles R8 script await/yield, heritage, Annex B, octal escapes and hashbang', async () => {
+  const dbg = DEBUG_STATEMENT;
+  const brokenSources = [
+    ['cjs-await-division', "src/entry.cjs", "const await = 10;\nconst x = await / 2; import('./missing.mjs');\n"],
+    ['cjs-yield-division', "src/entry.cjs", "const yield = 10;\nconst x = yield / 2; import('./missing.mjs');\n"],
+    ['cjs-async-await-newline', "src/index.mjs", "async function f() {\n  await\n  function () {} / 2;\n  import('./missing.mjs');\n}\nexport { f };\n"],
+    ['cjs-async-arrow-await-newline', "src/index.mjs", "const f = async () => {\n  await\n  function () {} / 2;\n  import('./missing.mjs');\n};\nexport { f };\n"],
+    ['cjs-async-method-await-newline', "src/index.mjs", "const o = { async m() {\n  await\n  function () {} / 2;\n  import('./missing.mjs');\n} };\nexport { o };\n"],
+    ['cjs-generator-yield-newline', "src/index.mjs", "function* g() {\n  const x = yield\n  function () {} / 2;\n  import('./missing.mjs');\n}\nexport { g };\n"],
+    ['object-heritage', "src/index.mjs", "const C = class extends {} {} / 2; import('./missing.mjs');\nexport { C };\n"],
+    ['object-member-heritage', "src/index.mjs", "const C = class extends { a: 1 }.x {} / 2; import('./missing.mjs');\nexport { C };\n"],
+    ['object-computed-heritage', "src/index.mjs", "const C = class extends {}[0] {} / 2; import('./missing.mjs');\nexport { C };\n"],
+    ['octal-missing', "src/entry.cjs", "import('\\056/missing.mjs');\nexport const ok = 1;\n"],
+    ['hashbang-import', "src/entry.cjs", "#!/usr/bin/env node\nimport('./missing.mjs');\nexport const ok = 1;\n"],
+  ];
+  for (const [name, rel, source] of brokenSources) {
+    const overrides = { [rel]: source };
+    if (rel === 'src/entry.cjs') overrides['src/index.mjs'] = "import './entry.cjs';\nexport const ok = 1;\n";
+    await withFixture(validPackageFixture(overrides), async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, false, `${name} should fail`);
+      assert.ok(
+        codesFor(result).includes('BUILD_IMPORT_UNRESOLVED'),
+        `${name} missing BUILD_IMPORT_UNRESOLVED: ${JSON.stringify(codesFor(result))}`,
+      );
+    });
+  }
+
+  const outsideOctal = validPackageFixture({
+    'src/index.mjs': "import './entry.cjs';\nexport const ok = 1;\n",
+    'src/entry.cjs': "import('\\056\\056/\\056\\056/outside.mjs');\nexport const ok = 1;\n",
+  });
+  await withFixture(outsideOctal, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, false);
+    assert.ok(codesFor(result).includes('BUILD_IMPORT_OUTSIDE_ROOT'), JSON.stringify(codesFor(result)));
+  });
+
+  const cleanVariants = [
+    ['cjs-await-block', "src/entry.cjs", `const await = 1;\nconst x = await\n{ ${dbg}; }\n/import('\\.\\/missing.mjs')/.test('x');\n`],
+    ['cjs-for-of-await', "src/entry.cjs", `for (const await of /${dbg}/.test(s) ? [] : []) {}\n`],
+    ['cjs-annexb-if', "src/entry.cjs", `if (x) function f() {}\n/import('\\.\\/missing.mjs')/.test('x');\n`],
+    ['cjs-annexb-else', "src/entry.cjs", `if (x) foo(); else function f() {}\n/import('\\.\\/missing.mjs')/.test('x');\n`],
+    ['class-declaration-heritage', "src/index.mjs", `class C extends {} {}\n/import('\\.\\/missing.mjs')/.test('x');\nexport { C };\n`],
+    ['hashbang-debugger-text', "src/entry.cjs", `#!/usr/bin/env -S node --title=${dbg}\nconst x = 1;\n`],
+    ['octal-resolved', "src/entry.cjs", "import('\\056/mod.mjs');\nexport const ok = 1;\n"],
+  ];
+  for (const [name, rel, source] of cleanVariants) {
+    const overrides = { [rel]: source, 'src/mod.mjs': 'export const mod = 1;\n' };
+    if (rel === 'src/entry.cjs') overrides['src/index.mjs'] = "import './entry.cjs';\nexport const ok = 1;\n";
+    await withFixture(validPackageFixture(overrides), async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, true, `${name} should pass: ${JSON.stringify(result.findings)}`);
+    });
+  }
+});
+
 test('build-gate passes on the repository and resolves the ESM entry graph', async () => {
   const ok = runBuild({ root: REPO_ROOT });
   assert.equal(ok.ok, true, JSON.stringify(ok.findings));

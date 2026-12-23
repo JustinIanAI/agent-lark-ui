@@ -127,9 +127,12 @@ function decodeEscape(text, index) {
     if (text[i + 1] === '\n') return { decoded: '', next: i + 2, newlines: 1 };
     return { decoded: '', next: i + 1, newlines: 1 };
   }
-  const simple = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', 0: '\0' };
+  const simple = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v' };
   if (Object.prototype.hasOwnProperty.call(simple, ch)) {
     return { decoded: simple[ch], next: i + 1, newlines: 0 };
+  }
+  if (ch === '0' && !/[0-7]/.test(text[i + 1] ?? '')) {
+    return { decoded: '\0', next: i + 1, newlines: 0 };
   }
   if (ch === 'x') {
     const hex = text.slice(i + 1, i + 3);
@@ -154,7 +157,7 @@ function decodeEscape(text, index) {
       }
     }
   }
-  if (/[1-7]/.test(ch)) {
+  if (/[0-7]/.test(ch)) {
     let j = i;
     let oct = '';
     while (j < text.length && oct.length < 3 && /[0-7]/.test(text[j])) {
@@ -247,6 +250,24 @@ const STATEMENT_CONTINUATION_KEYWORDS = new Set([
   'extends', 'typeof', 'void', 'delete', 'new', 'in', 'instanceof', 'case', 'with',
 ]);
 
+function currentFunctionContext(braceKinds) {
+  for (let i = braceKinds.length - 1; i >= 0; i -= 1) {
+    const frame = braceKinds[i];
+    if (frame.functionBody) {
+      return { async: Boolean(frame.functionAsync), generator: Boolean(frame.functionGenerator) };
+    }
+  }
+  return { async: false, generator: false };
+}
+
+function isAwaitKeywordContext(braceKinds, isModule) {
+  return Boolean(isModule || currentFunctionContext(braceKinds).async);
+}
+
+function isYieldKeywordContext(braceKinds, isModule) {
+  return Boolean(isModule || currentFunctionContext(braceKinds).generator);
+}
+
 function isStatementBoundaryBefore(tokens, index, braceKinds, isModule = true) {
   const current = tokens[index];
   let i = index - 1;
@@ -262,8 +283,10 @@ function isStatementBoundaryBefore(tokens, index, braceKinds, isModule = true) {
   const prev = tokens[i];
   if (prev.type === 'punct') {
     if (prev.value === ';' || prev.value === '{' || prev.value === '}') return true;
+    if (prev.value === ')' && prev.closesControl) return true;
     if (prev.value === ':' && isStatementColon(tokens, i, braceKinds)) return true;
   }
+  if (prev.type === 'ident' && !isPropertyAccessAt(tokens, i) && prev.value === 'else') return true;
   const endish =
     ['ident', 'number', 'string', 'template', 'regex'].includes(prev.type)
     || (prev.type === 'punct' && (prev.value === ')' || prev.value === ']' || prev.value === '++' || prev.value === '--'));
@@ -271,13 +294,40 @@ function isStatementBoundaryBefore(tokens, index, braceKinds, isModule = true) {
   if (prev.type === 'ident' && !isPropertyAccessAt(tokens, i)) {
     if (prev.value === 'of') {
       if (prev.forOf) return false;
-    } else if (prev.value === 'await') {
-      if (isModule) return false;
+    } else if (prev.value === 'await' || prev.value === 'yield') {
+      if (prev.isKeyword) return false;
     } else if (STATEMENT_CONTINUATION_KEYWORDS.has(prev.value)) {
       return false;
     }
   }
   return true;
+}
+
+function isClassMemberNameStart(tokens, braceKinds) {
+  const top = braceKinds[braceKinds.length - 1];
+  if (!top || !(top.kind === 'class-decl' || top.kind === 'class-expr')) return false;
+  const token = tokens[tokens.length - 1];
+  const prevIndex = tokens.length - 2;
+  const prev = tokens[prevIndex];
+  if (!prev) return true;
+  if (prev.type === 'punct') {
+    if (prev.value === '{' || prev.value === '}' || prev.value === ';') return true;
+    if (prev.value === '*') {
+      const beforeStar = tokens[prevIndex - 1];
+      if (!beforeStar) return true;
+      if (beforeStar.type === 'ident' && !isPropertyAccessAt(tokens, prevIndex - 1)
+          && ['static', 'async', 'get', 'set'].includes(beforeStar.value)) return true;
+      if (beforeStar.type === 'punct' && ['{', '}', ';'].includes(beforeStar.value)) return true;
+      return typeof beforeStar.line === 'number' && beforeStar.line < token.line;
+    }
+    return false;
+  }
+  if (prev.type === 'ident') {
+    if (isPropertyAccessAt(tokens, prevIndex)) return false;
+    if (['static', 'get', 'set', 'async', 'accessor'].includes(prev.value)) return true;
+    return typeof prev.line === 'number' && prev.line < token.line;
+  }
+  return typeof prev.line === 'number' && prev.line < token.line;
 }
 
 function findClassKeyword(tokens, endIndex) {
@@ -294,7 +344,39 @@ function findClassKeyword(tokens, endIndex) {
         else return null;
         continue;
       }
-      if (parenDepth === 0 && [';', '{', '}', '=', ',', ':'].includes(token.value)) return null;
+      if (parenDepth === 0) {
+        if (token.value === '}') {
+          let depth = 1;
+          let open = -1;
+          for (let j = i - 1; j >= 0; j -= 1) {
+            const inner = tokens[j];
+            if (inner.type !== 'punct') continue;
+            if (inner.value === '}') depth += 1;
+            else if (inner.value === '{') {
+              depth -= 1;
+              if (depth === 0) {
+                open = j;
+                break;
+              }
+            }
+          }
+          if (open < 0) return null;
+          const beforeOpen = tokens[open - 1];
+          let skippable = false;
+          if (beforeOpen?.type === 'ident' && !isPropertyAccessAt(tokens, open - 1)
+              && (beforeOpen.value === 'extends' || beforeOpen.value === 'class')) {
+            skippable = true;
+          }
+          if (beforeOpen?.type === 'punct' && beforeOpen.value === ')' && !beforeOpen.closesControl
+              && findFunctionKeywordForParen(tokens, beforeOpen.openIndex)) {
+            skippable = true;
+          }
+          if (!skippable) return null;
+          i = open;
+          continue;
+        }
+        if ([';', '{', '=', ',', ':'].includes(token.value)) return null;
+      }
       continue;
     }
     if (
@@ -302,7 +384,12 @@ function findClassKeyword(tokens, endIndex) {
       && token.type === 'ident'
       && token.value === 'class'
       && !isPropertyAccessAt(tokens, i)
+      && !token.classMemberName
     ) {
+      const prev = tokens[i - 1];
+      if (prev?.type === 'ident' && prev.value === 'extends' && !isPropertyAccessAt(tokens, i - 1)) {
+        continue;
+      }
       const after = tokens[i + 1];
       if (!after) return token;
       if (after.type === 'punct') return after.value === '{' ? token : null;
@@ -360,9 +447,11 @@ function classFrame(tokens, klass) {
 }
 
 function functionFrame(tokens, fn) {
+  const fnIndex = tokens.lastIndexOf(fn);
   return {
     kind: fn.declaration ? 'block' : 'fn-expr',
-    ownerIndex: fn.declaration ? null : tokens.lastIndexOf(fn),
+    ownerIndex: fn.declaration ? null : fnIndex,
+    ...functionKeywordFlags(tokens, fnIndex),
   };
 }
 
@@ -410,6 +499,7 @@ function expressionCanEndBeforeBlock(tokens, index) {
   if (!token) return false;
   if (token.type === 'ident') {
     if (isPropertyAccessAt(tokens, index)) return true;
+    if ((token.value === 'await' || token.value === 'yield') && !token.isKeyword) return true;
     return ![
       'default',
       'import',
@@ -431,6 +521,83 @@ function expressionCanEndBeforeBlock(tokens, index) {
   return ['number', 'string', 'template', 'regex'].includes(token.type);
 }
 
+function functionKeywordFlags(tokens, fnIndex) {
+  const before = tokens[fnIndex - 1];
+  const functionToken = tokens[fnIndex];
+  const after = tokens[fnIndex + 1];
+  return {
+    functionBody: true,
+    functionAsync: Boolean(
+      before?.type === 'ident'
+      && before.value === 'async'
+      && !isPropertyAccessAt(tokens, fnIndex - 1)
+      && before.line === functionToken.line
+    ),
+    functionGenerator: Boolean(after?.type === 'punct' && after.value === '*'),
+  };
+}
+
+function methodFlagsForParen(tokens, openIndex) {
+  let nameEnd = openIndex - 1;
+  let nameStart = nameEnd;
+  if (tokens[nameEnd]?.type === 'punct' && tokens[nameEnd].value === ']') {
+    let depth = 1;
+    let j = nameEnd - 1;
+    for (; j >= 0; j -= 1) {
+      const token = tokens[j];
+      if (token.type !== 'punct') continue;
+      if (token.value === ']') depth += 1;
+      else if (token.value === '[') {
+        depth -= 1;
+        if (depth === 0) {
+          nameStart = j;
+          break;
+        }
+      }
+    }
+    if (depth !== 0) return { functionBody: true, functionAsync: false, functionGenerator: false };
+  }
+  const beforeName = tokens[nameStart - 1];
+  const generator = Boolean(
+    beforeName?.type === 'punct'
+    && beforeName.value === '*'
+    && !isPropertyAccessAt(tokens, nameStart - 1),
+  );
+  const nameToken = tokens[nameStart];
+  let asyncToken = generator ? tokens[nameStart - 2] : beforeName;
+  const async = Boolean(
+    asyncToken?.type === 'ident'
+    && asyncToken.value === 'async'
+    && !isPropertyAccessAt(tokens, nameStart - (generator ? 2 : 1))
+    && typeof asyncToken.line === 'number'
+    && typeof nameToken?.line === 'number'
+    && asyncToken.line === nameToken.line,
+  );
+  return { functionBody: true, functionAsync: async, functionGenerator: generator };
+}
+
+function arrowFlags(tokens, arrowIndex) {
+  const paramsEnd = tokens[arrowIndex - 1];
+  let async = false;
+  if (paramsEnd?.type === 'punct' && paramsEnd.value === ')' && Number.isInteger(paramsEnd.openIndex)) {
+    const openToken = tokens[paramsEnd.openIndex];
+    const beforeOpen = tokens[paramsEnd.openIndex - 1];
+    if (beforeOpen?.type === 'ident' && beforeOpen.value === 'async'
+        && !isPropertyAccessAt(tokens, paramsEnd.openIndex - 1)
+        && beforeOpen.line === openToken?.line) {
+      async = true;
+    }
+  } else if (paramsEnd?.type === 'ident') {
+    const beforeParam = tokens[arrowIndex - 2];
+    if (beforeParam?.type === 'ident' && beforeParam.value === 'async'
+        && !isPropertyAccessAt(tokens, arrowIndex - 2)
+        && beforeParam.line === paramsEnd.line) {
+      async = true;
+    }
+  }
+  return { functionBody: true, functionAsync: async, functionGenerator: false };
+}
+
 function braceKindFor(tokens, braceKinds, line, parenKinds) {
   const prev = tokens[tokens.length - 1];
   if (!prev) return { kind: 'block', ownerIndex: null };
@@ -441,7 +608,9 @@ function braceKindFor(tokens, braceKinds, line, parenKinds) {
   const blockFrame = { kind: 'block', ownerIndex: null };
   const objectFrame = { kind: 'object', ownerIndex: null };
   if (prev.type === 'punct') {
-    if (prev.value === '=>') return blockFrame;
+    if (prev.value === '=>') {
+      return { kind: 'block', ownerIndex: null, ...arrowFlags(tokens, tokens.length - 1) };
+    }
     if (prev.value === ')') {
       if (prev.closesControl) return blockFrame;
       const fn = findFunctionKeywordForParen(tokens, prev.openIndex);
@@ -449,7 +618,11 @@ function braceKindFor(tokens, braceKinds, line, parenKinds) {
       const klass = findClassKeyword(tokens, tokens.length - 1);
       if (klass) return classFrame(tokens, klass);
       if (atStatementLevel && lineBreak) return blockFrame;
-      return { kind: 'fn-expr', ownerIndex: null };
+      return {
+        kind: 'fn-expr',
+        ownerIndex: null,
+        ...methodFlagsForParen(tokens, prev.openIndex),
+      };
     }
     if (prev.value === ';' || prev.value === '{') return blockFrame;
     if (prev.value === '}') {
@@ -471,6 +644,7 @@ function braceKindFor(tokens, braceKinds, line, parenKinds) {
     if (!isPropertyAccessAt(tokens, tokens.length - 1)) {
       if (['else', 'do', 'try', 'finally', 'catch', 'static'].includes(prev.value)) return blockFrame;
       if (prev.value === 'class') return classFrame(tokens, prev);
+      if (prev.value === 'extends') return objectFrame;
     }
     const klass = findClassKeyword(tokens, tokens.length - 1);
     if (klass) return classFrame(tokens, klass);
@@ -491,6 +665,7 @@ function isRegexStart(tokens) {
   if (prev.type === 'ident') {
     if (isPropertyAccessAt(tokens, tokens.length - 1)) return false;
     if (prev.value === 'of') return Boolean(prev.forOf);
+    if (prev.value === 'await' || prev.value === 'yield') return Boolean(prev.isKeyword);
     return REGEX_AFTER_KEYWORDS.has(prev.value);
   }
   if (prev.type === 'string') return Boolean(prev.moduleSpecifier);
@@ -647,9 +822,15 @@ function isModuleSpecifierString(tokens) {
 
 function pushIdentifier(tokens, value, line, braceKinds, parenKinds, isModule = true) {
   const token = { type: 'ident', value, line };
+  const fnContext = currentFunctionContext(braceKinds);
+  if (value === 'await') token.isKeyword = Boolean(isModule || fnContext.async);
+  else if (value === 'yield') token.isKeyword = Boolean(isModule || fnContext.generator);
   tokens.push(token);
   if (value === 'function' || value === 'class') {
     token.declaration = isStatementBoundaryBefore(tokens, tokens.length - 1, braceKinds, isModule);
+  }
+  if (value === 'class' && isClassMemberNameStart(tokens, braceKinds)) {
+    token.classMemberName = true;
   }
   if (value === 'of') {
     const topParen = parenKinds[parenKinds.length - 1];
@@ -658,7 +839,9 @@ function pushIdentifier(tokens, value, line, braceKinds, parenKinds, isModule = 
     const isBinding = before?.type === 'ident' && ['const', 'let', 'var'].includes(before.value);
     const beforeIsKeyword = before?.type === 'ident'
       && !isPropertyAccessAt(tokens, beforeIndex)
-      && REGEX_AFTER_KEYWORDS.has(before.value);
+      && ((before.value === 'await' || before.value === 'yield')
+        ? Boolean(before.isKeyword)
+        : REGEX_AFTER_KEYWORDS.has(before.value));
     const lvalueEnd = Boolean(
       (before?.type === 'ident' && !beforeIsKeyword)
       || (before?.type === 'punct' && [']', ')', '}'].includes(before.value)),
@@ -685,7 +868,7 @@ function pushParen(tokens, parenKinds, line) {
     if (CONTROL_KEYWORDS.has(prev.value)) {
       isControl = true;
       keyword = prev.value;
-    } else if (prev.value === 'await' && prevIndex > 0) {
+    } else if (prev.value === 'await' && prev.isKeyword && prevIndex > 0) {
       const before = tokens[prevIndex - 1];
       if (before?.type === 'ident' && before.value === 'for' && !isPropertyAccessAt(tokens, prevIndex - 1)) {
         isControl = true;
@@ -703,6 +886,9 @@ function pushOpenBrace(tokens, braceKinds, line, parenKinds) {
     kind: frame.kind,
     ownerIndex: frame.ownerIndex,
     openIndex: tokens.length,
+    functionBody: Boolean(frame.functionBody),
+    functionAsync: Boolean(frame.functionAsync),
+    functionGenerator: Boolean(frame.functionGenerator),
   });
   tokens.push({ type: 'punct', value: '{', line, braceKind: frame.kind });
 }
@@ -726,11 +912,8 @@ function pushCloseBrace(tokens, braceKinds, line) {
 }
 
 /**
- * Tokenize just enough JavaScript to separate identifiers, string literals,
- * template text/interpolations, comments, regex literals and punctuators.
- * Comments, regex bodies and template text are discarded so prose like
- * "migrated from './x'" never looks like an import, while code inside `${}`
- * interpolations is scanned normally.
+ * Tokenize code with line numbers, skipping comments, regex literals and
+ * template text while scanning `${}` interpolations as code.
  */
 function tokenize(text, isModule = true) {
   const tokens = [];
@@ -739,6 +922,10 @@ function tokenize(text, isModule = true) {
   const braceKinds = [];
   let index = 0;
   let line = 1;
+  if (text.charCodeAt(0) === 0xfeff) index = 1;
+  if (text[index] === '#' && text[index + 1] === '!') {
+    while (index < text.length && text[index] !== '\n' && text[index] !== '\r') index += 1;
+  }
   while (index < text.length) {
     const frame = frames[frames.length - 1];
     if (frame && frame.kind === 'template') {

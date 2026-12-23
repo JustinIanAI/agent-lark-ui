@@ -7,6 +7,8 @@
  * `agent_hitl_v1` fields.
  */
 
+import { normalizeContextHint } from '../context-hint.mjs';
+
 export const WEBHOOK_FORMAT = 'orca-inbound';
 
 /**
@@ -48,6 +50,14 @@ export function formatOrcaInboundPayload(payload, context = {}) {
     }
     if (Array.isArray(payload.messages)) {
       formatted.messages = payload.messages;
+    }
+    // Additive v1.1 fields: forward only when present so payloads lacking
+    // them keep the exact v1.0 output shape.
+    if (payload.append_of !== undefined) {
+      formatted.append_of = payload.append_of;
+    }
+    if (payload.context_hint !== undefined && payload.context_hint !== null) {
+      formatted.context_hint = normalizeContextHint(payload.context_hint);
     }
     return formatted;
   }

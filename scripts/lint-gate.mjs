@@ -243,9 +243,20 @@ function isStatementColon(tokens, colonIndex, braceKinds) {
   return false;
 }
 
+const STATEMENT_CONTINUATION_KEYWORDS = new Set([
+  'extends', 'typeof', 'void', 'delete', 'new', 'await', 'in', 'instanceof',
+  'case', 'with', 'of',
+]);
+
 function isStatementBoundaryBefore(tokens, index, braceKinds) {
+  const current = tokens[index];
   let i = index - 1;
-  while (i >= 0 && tokens[i].type === 'ident' && ['export', 'default', 'async'].includes(tokens[i].value)) {
+  while (
+    i >= 0
+    && tokens[i].type === 'ident'
+    && ['export', 'default', 'async'].includes(tokens[i].value)
+    && tokens[i].line === current.line
+  ) {
     i -= 1;
   }
   if (i < 0) return true;
@@ -254,11 +265,18 @@ function isStatementBoundaryBefore(tokens, index, braceKinds) {
     if (prev.value === ';' || prev.value === '{' || prev.value === '}') return true;
     if (prev.value === ':' && isStatementColon(tokens, i, braceKinds)) return true;
   }
-  const current = tokens[index];
   const endish =
     ['ident', 'number', 'string', 'template', 'regex'].includes(prev.type)
     || (prev.type === 'punct' && (prev.value === ')' || prev.value === ']' || prev.value === '++' || prev.value === '--'));
-  return endish && current.line > prev.line;
+  if (!endish || !(current.line > prev.line)) return false;
+  if (
+    prev.type === 'ident'
+    && !isPropertyAccessAt(tokens, i)
+    && STATEMENT_CONTINUATION_KEYWORDS.has(prev.value)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function findClassKeyword(tokens, endIndex) {
@@ -410,7 +428,7 @@ function braceKindFor(tokens, braceKinds, line, parenKinds) {
   const blockFrame = { kind: 'block', ownerIndex: null };
   const objectFrame = { kind: 'object', ownerIndex: null };
   if (prev.type === 'punct') {
-    if (prev.value === '=>') return { kind: 'fn-expr', ownerIndex: null };
+    if (prev.value === '=>') return blockFrame;
     if (prev.value === ')') {
       if (prev.closesControl) return blockFrame;
       const fn = findFunctionKeywordForParen(tokens, prev.openIndex);
@@ -531,18 +549,41 @@ function isFromClauseAt(tokens, fromIndex) {
   if (!(from?.type === 'ident' && from.value === 'from' && !isPropertyAccessAt(tokens, fromIndex))) {
     return false;
   }
+  let braceDepth = 0;
   for (let i = fromIndex - 1; i >= 0; i -= 1) {
     const token = tokens[i];
     if (token.type === 'punct') {
-      if ([';', '=', '=>', '(', ')'].includes(token.value)) return false;
-      continue;
+      if (token.value === '}') {
+        braceDepth += 1;
+        continue;
+      }
+      if (token.value === '{') {
+        if (braceDepth === 0) return false;
+        braceDepth -= 1;
+        continue;
+      }
+      if (token.value === ',') continue;
+      if (token.value === '*' && braceDepth === 0) continue;
+      return false;
     }
-    if (token.type === 'ident' && !isPropertyAccessAt(tokens, i)) {
-      if (token.value === 'import' || token.value === 'export') return true;
+    if (token.type === 'ident') {
+      if (isPropertyAccessAt(tokens, i)) return false;
+      if (token.value === 'export') {
+        const after = tokens[i + 1];
+        if (after?.type === 'ident' && after.value === 'default') return false;
+        return true;
+      }
+      if (token.value === 'import') return true;
       if (token.value === 'function' || token.value === 'class') return false;
       continue;
     }
-    if (['string', 'template', 'number', 'regex'].includes(token.type)) return false;
+    if (token.type === 'string') {
+      if (braceDepth > 0) continue;
+      const before = tokens[i - 1];
+      if (before?.type === 'ident' && before.value === 'as' && !isPropertyAccessAt(tokens, i - 1)) continue;
+      return false;
+    }
+    return false;
   }
   return false;
 }
@@ -861,7 +902,7 @@ function tokenize(text) {
     const punct = { type: 'punct', value: ch, line };
     if (ch === '?') {
       const after = text[index + 1] ?? '';
-      punct.adjacentNext = after === '.' && !/[0-9]/.test(text[index + 2] ?? '') ? '.' : after;
+      punct.adjacentNext = after === '.' && /[0-9]/.test(text[index + 2] ?? '') ? '' : after;
     }
     tokens.push(punct);
     index += 1;
@@ -1107,7 +1148,8 @@ function collectFocusedTestFindings(tokens, matches, rel, findings) {
       const close = matches.get(immediate);
       if (close !== undefined) {
         const lit = staticLiteralTokenWithGrouping(tokens, matches, immediate + 1, close);
-        if (lit && staticStringValue(lit) === 'only' && isCallStartAt(tokens, close + 1)) flag(lit);
+        const callAt = groupedCalleeEnd(tokens, matches, close) + 1;
+        if (lit && staticStringValue(lit) === 'only' && isCallStartAt(tokens, callAt)) flag(lit);
       }
       continue;
     }
@@ -1137,20 +1179,23 @@ function collectFocusedTestFindings(tokens, matches, rel, findings) {
     if (memberIndex === null) continue;
     const prop = tokens[memberIndex];
     let propToken = null;
-    let callAt = -1;
+    let memberEnd = -1;
     if (prop?.type === 'punct' && prop.value === '[') {
       const close = matches.get(memberIndex);
       if (close === undefined) continue;
       const lit = staticLiteralTokenWithGrouping(tokens, matches, memberIndex + 1, close);
       if (lit && staticStringValue(lit) === 'only') {
         propToken = lit;
-        callAt = close + 1;
+        memberEnd = close;
       }
     } else if (prop?.type === 'ident' && prop.value === 'only') {
       propToken = prop;
-      callAt = memberIndex + 1;
+      memberEnd = memberIndex;
     }
-    if (propToken && isCallStartAt(tokens, callAt)) flag(propToken);
+    if (propToken) {
+      const callAt = groupedCalleeEnd(tokens, matches, memberEnd) + 1;
+      if (isCallStartAt(tokens, callAt)) flag(propToken);
+    }
   }
 }
 

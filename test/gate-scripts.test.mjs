@@ -320,6 +320,61 @@ test('lint-gate handles R5 namespace/grouped focused tests and lexer edge cases'
   });
 });
 
+test('lint-gate handles R6 boundaries, decimal ternary, arrow blocks and grouped focused forms', async () => {
+  const dbg = DEBUG_STATEMENT;
+  const groupedFocus = {
+    'test/grouped-member.test.mjs': "(test.only)('x', () => {});\n",
+    'test/double-grouped-member.test.mjs': "((test.only))('x', () => {});\n",
+    'test/grouped-computed-member.test.mjs': "(test['only'])('x', () => {});\n",
+    'test/grouped-namespace-member.test.mjs': "(nt.test.only)('x', () => {});\n",
+    'test/grouped-optional-member.test.mjs': "(test?.only)('x', () => {});\n",
+    'test/comma-member.test.mjs': "(0, test.only)('x', () => {});\n",
+    'test/comma-computed-member.test.mjs': "(0, test['only'])('x', () => {});\n",
+    'test/nested-comma-member.test.mjs': "((0, test.only))('x', () => {});\n",
+    'test/comma-direct-option.test.mjs': "(0, test)('x', { only: true }, () => {});\n",
+  };
+  await withFixture(groupedFocus, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of Object.keys(groupedFocus)) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'LINT_FOCUSED_TEST'),
+        `missing LINT_FOCUSED_TEST for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+
+  const cleanFocus = {
+    'test/call-result-only.test.mjs': "foo(test.only)('x');\n",
+    'test/comma-trailing.test.mjs': "(test.only, other)('x');\n",
+    'test/comma-property-options.test.mjs': "(0, schema.test)(value, { only: true });\n",
+    'test/bare-grouped-only.test.mjs': '(test.only);\n',
+  };
+  await withFixture(cleanFocus, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  const debuggerFixtures = {
+    'src/arrow-block-debugger.mjs': `const f = () => { ${dbg}; };\n`,
+  };
+  await withFixture(debuggerFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    assert.ok(result.findings.some((finding) => finding.path === 'src/arrow-block-debugger.mjs' && finding.code === 'LINT_DEBUGGER'));
+  });
+
+  const cleanContexts = {
+    'src/clean-extends-newline.mjs': `class A extends\nclass {} { ${dbg}() {} }\n`,
+    'src/clean-arrow-block-regex.mjs': `const f = () => {}\n/${dbg};/.test(x);\n`,
+    'src/clean-decimal-ternary.mjs': `switch (v) { case c?.5:{ ${dbg}() {} }: break; }\n`,
+  };
+  await withFixture(cleanContexts, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+});
+
 test('build-gate handles R5 class-heritage, for-of and from-identifier contexts', async () => {
   const cleanVariants = {
     'src/index.mjs': [
@@ -354,6 +409,69 @@ test('build-gate handles R5 class-heritage, for-of and from-identifier contexts'
         codesFor(result).includes('BUILD_IMPORT_UNRESOLVED'),
         `${name} missing BUILD_IMPORT_UNRESOLVED: ${JSON.stringify(codesFor(result))}`,
       );
+    });
+  }
+});
+
+test('build-gate handles R6 export names, continuation keywords, decimal ternary and arrow blocks', async () => {
+  const stringNameImports = validPackageFixture({
+    'src/index.mjs': [
+      'export { x as "y" } from "./missing1.mjs";',
+      'import { "a-b" as ab } from "./missing2.mjs";',
+      'export * as "ns" from "./missing3.mjs";',
+      'export { "a-b" } from "./missing4.mjs";',
+      '',
+    ].join('\n'),
+  });
+  await withFixture(stringNameImports, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, false);
+    assert.ok(codesFor(result).includes('BUILD_IMPORT_UNRESOLVED'), JSON.stringify(codesFor(result)));
+  });
+
+  const cleanStringNameImports = validPackageFixture({
+    'src/mod.mjs': 'export const mod = 1;\n',
+    'src/index.mjs': [
+      'import { "a-b" as ab } from "./mod.mjs";',
+      "export const ok = /from '.\\/missing.mjs'/.test('x');",
+      'export { ab };',
+      '',
+    ].join('\n'),
+  });
+  await withFixture(cleanStringNameImports, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  const brokenVariants = [
+    ['typeof-newline', "const f = typeof\nfunction() {} / 2; import('./missing.mjs');\nexport { f };\n"],
+    ['void-newline', "const f = void\nfunction() {} / 2; import('./missing.mjs');\nexport { f };\n"],
+    ['new-newline', "const f = new\nfunction() {} / 2; import('./missing.mjs');\nexport { f };\n"],
+    ['await-newline', "const f = await\nfunction() {} / 2; import('./missing.mjs');\nexport { f };\n"],
+    ['extends-newline', "const C = class A extends\nclass {} {} / 2; import('./missing.mjs');\nexport { C };\n"],
+    ['async-same-line', "const x = async function() {} / 2; import('./missing.mjs');\nexport { x };\n"],
+    ['decimal-ternary', "switch (v) { case c?.5:{a:1} / 2: break; import('./missing.mjs'); }\n"],
+  ];
+  for (const [name, source] of brokenVariants) {
+    await withFixture(validPackageFixture({ 'src/index.mjs': source }), async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, false, `${name} should fail`);
+      assert.ok(
+        codesFor(result).includes('BUILD_IMPORT_UNRESOLVED'),
+        `${name} missing BUILD_IMPORT_UNRESOLVED: ${JSON.stringify(codesFor(result))}`,
+      );
+    });
+  }
+
+  const cleanVariants = [
+    ['async-newline', "const x = async\nfunction f() {}\n/import('\\.\\/missing.mjs')/.test(x);\nexport { f };\n"],
+    ['arrow-block-regex', "const f = () => {}\n/import('\\.\\/missing.mjs')/.test(x);\nexport { f };\n"],
+    ['export-default-from', "const from = 1;\nexport default from\n'./missing.mjs';\n"],
+  ];
+  for (const [name, source] of cleanVariants) {
+    await withFixture(validPackageFixture({ 'src/index.mjs': source }), async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, true, `${name} should pass: ${JSON.stringify(result.findings)}`);
     });
   }
 });

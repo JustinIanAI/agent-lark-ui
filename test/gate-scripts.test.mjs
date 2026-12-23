@@ -124,21 +124,84 @@ test('lint-gate passes on the repository and reports hygiene findings', async ()
       `const focused = "${FOCUSED_STRING}";`,
       'const expected = { only: true };',
       'const expectedQuoted = { "only": true };',
+      "const cacheKey = cache.only('key');",
+      'const schemaMatch = schema.test(value, { only: true });',
       '',
     ].join('\n'),
     'src/clean-regex.mjs': [
       "const quote = /'/;",
       'const label = "debugger";',
       'const re = /debugger/;',
+      'const arrow = (s) => /debugger/.test(s);',
+      'const tagged = tag`${/debugger/.test(x)}`;',
+      'const spread = [.../debugger/.exec(s) ?? []];',
+      'const quotient = 10 / /debugger/.test(s);',
       'const nested = `outer ${`debugger`} tail`;',
       '/* debugger in block */',
       'const ok = 1;',
+      '',
+    ].join('\n'),
+    'src/clean-identifiers.mjs': [
+      'class A { debugger() {} }',
+      'class B { #debugger = 1; }',
+      'const o = { debugger() {} };',
+      'const x = 1;',
+      'export { x as debugger };',
+      "import { debugger as d } from './mod.mjs';",
+      'export default d;',
       '',
     ].join('\n'),
   };
   await withFixture(cleanSamples, async (root) => {
     const result = runLint({ root });
     assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  await withFixture({}, async (root) => {
+    const empty = runLint({ root });
+    assert.equal(empty.ok, false);
+    assert.deepEqual(codesFor(empty), ['LINT_NO_FILES']);
+  });
+  const missing = runLint({ root: path.join(os.tmpdir(), 'agent-lark-ui-gate-missing-root-does-not-exist') });
+  assert.equal(missing.ok, false);
+  assert.deepEqual(codesFor(missing), ['LINT_NO_FILES']);
+});
+
+test('lint-gate detects focused tests and statements across lexer contexts', async () => {
+  const focusedFixtures = {
+    'test/computed.test.mjs': "test['only']('x', () => {});\n",
+    'test/computed-option.test.mjs': "test('x', { ['only']: true }, () => {});\n",
+    'test/grouped-option.test.mjs': "test('x', ({ only: true }), () => {});\n",
+    'test/double-grouped-option.test.mjs': "test('x', (({ only: true })), () => {});\n",
+    'test/property-division.test.mjs': 'const x = o.default / 2;\ntest.only(\'x\', () => {});\n',
+    'test/catch-division.test.mjs': 'const y = p.catch(e) / 2;\ntest.only(\'y\', () => {});\n',
+  };
+  await withFixture(focusedFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of Object.keys(focusedFixtures)) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'LINT_FOCUSED_TEST'),
+        `missing LINT_FOCUSED_TEST for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+
+  const debuggerFixtures = {
+    'src/real-statement.mjs': 'const a = 1;\ndebugger;\n',
+    'src/method-statement.mjs': 'class A { m() { debugger; } }\n',
+    'src/static-block.mjs': 'class A { static { debugger; } }\n',
+    'src/exported-function.mjs': 'export function f() { debugger; }\n',
+  };
+  await withFixture(debuggerFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of Object.keys(debuggerFixtures)) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'LINT_DEBUGGER'),
+        `missing LINT_DEBUGGER for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
   });
 });
 
@@ -167,6 +230,15 @@ test('build-gate passes on the repository and resolves the ESM entry graph', asy
       "const name = 'mod'; const p = import('./' + name + '.mjs');",
       "const ok = true; const s = ''; if (ok) /from '.\\/missing.mjs'/.test(s); if (ok) {} /from '.\\/missing.mjs'/.test(s);",
       "export default /from '.\\/missing.mjs'/;",
+      'class A {}',
+      "/from '.\\/missing.mjs'/.test('x');",
+      'const fnExpr = function () {} / 2;',
+      "const arrowFn = (s) => /from '.\\/missing.mjs'/.test(s);",
+      "const tagValue = tag`${/from '.\\/missing.mjs'/.test('x')}`;",
+      "const spreadOk = [.../from '.\\/missing.mjs'/.exec('x') ?? []];",
+      "const quotient = 10 / /from '.\\/missing.mjs'/.test('x');",
+      'const declaredClass = class {} / 2;',
+      'const methodObj = { class() {} };',
       '',
     ].join('\n'),
   };
@@ -174,6 +246,19 @@ test('build-gate passes on the repository and resolves the ESM entry graph', asy
     const result = runBuild({ root });
     assert.equal(result.ok, true, JSON.stringify(result.findings));
     assert.equal(result.summary.modules, 3);
+  });
+
+  await withFixture(validPackageFixture({
+    'src/index.mjs': [
+      "import '\\u002e/mod.mjs';",
+      "export * from './mod.mjs?cache=1';",
+      "export const p = import(('./mod.mjs'));",
+      "export const q = import((`./mod.mjs`), {});",
+      '',
+    ].join('\n'),
+  }), async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
   });
 });
 
@@ -210,12 +295,24 @@ test('build-gate fails closed on broken package wiring and imports', async () =>
     ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "export * from './mod';\n" })],
     ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "export const p = import('./missing.mjs');\n" })],
     ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "export const p = import(`./missing.mjs`);\n" })],
+    ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "export const p = import(('./missing.mjs'));\n" })],
+    ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({
+      'src/index.mjs': "export const p = import((`./missing.mjs`), { with: { type: 'json' } });\n",
+    })],
+    ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "import '\\u002e/missing.mjs';\n" })],
     ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "const a = 1; const x = a-- / 2;\nimport './missing.mjs';\n" })],
     ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "const ratio = {} / 2;\nimport './missing.mjs';\n" })],
+    ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "const f = (s) => /'/.test(s); import './missing.mjs';\n" })],
+    ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "const x = o.default / 2; import './missing.mjs';\n" })],
+    ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "const y = p.catch(e) / 2; import './missing.mjs';\n" })],
+    ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "const fnExpr = function () {} / 2; import './missing.mjs';\n" })],
     ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({
       'src/index.mjs': "import './mod.mjs'; import './missing.mjs';\n",
     })],
     ['BUILD_IMPORT_OUTSIDE_ROOT', validPackageFixture({ 'src/index.mjs': "export * from '../../../outside.mjs';\n" })],
+    ['BUILD_IMPORT_OUTSIDE_ROOT', validPackageFixture({ 'src/index.mjs': "import '\\u002e\\u002e/\\u002e\\u002e/outside.mjs';\n" })],
+    ['BUILD_IMPORT_OUTSIDE_ROOT', validPackageFixture({ 'src/index.mjs': "import '/tmp/outside-step0-gate.mjs';\n" })],
+    ['BUILD_IMPORT_OUTSIDE_ROOT', validPackageFixture({ 'src/index.mjs': "import 'file:///tmp/outside-step0-gate.mjs';\n" })],
     ['BUILD_NO_ENTRYPOINTS', validPackageFixture({
       'package.json': `${JSON.stringify({ name: 'fixture', files: ['src'] })}\n`,
     })],

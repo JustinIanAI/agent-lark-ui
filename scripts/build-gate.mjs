@@ -15,7 +15,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const DEFAULT_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
@@ -69,6 +69,10 @@ const REGEX_AFTER_PUNCT = new Set([
   '~',
   '<',
   '>',
+  '=>',
+  '/',
+  '...',
+  '${',
 ]);
 const IDENT_START_RE = /[A-Za-z_$]/;
 const IDENT_PART_RE = /[A-Za-z0-9_$]/;
@@ -109,21 +113,165 @@ function collectExportsTargets(exportsField, out = []) {
   return out;
 }
 
-function isBlockBraceStart(prev) {
-  if (!prev) return true;
+function decodeEscape(text, index) {
+  let i = index + 1;
+  if (i >= text.length) return { decoded: '', next: i, newlines: 0 };
+  const ch = text[i];
+  if (ch === '\n') return { decoded: '', next: i + 1, newlines: 1 };
+  if (ch === '\r') {
+    if (text[i + 1] === '\n') return { decoded: '', next: i + 2, newlines: 1 };
+    return { decoded: '', next: i + 1, newlines: 1 };
+  }
+  const simple = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', 0: '\0' };
+  if (Object.prototype.hasOwnProperty.call(simple, ch)) {
+    return { decoded: simple[ch], next: i + 1, newlines: 0 };
+  }
+  if (ch === 'x') {
+    const hex = text.slice(i + 1, i + 3);
+    if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+      return { decoded: String.fromCharCode(parseInt(hex, 16)), next: i + 3, newlines: 0 };
+    }
+  }
+  if (ch === 'u') {
+    if (text[i + 1] === '{') {
+      const close = text.indexOf('}', i + 2);
+      if (close !== -1) {
+        const hex = text.slice(i + 2, close);
+        const code = parseInt(hex, 16);
+        if (/^[0-9A-Fa-f]+$/.test(hex) && code <= 0x10ffff) {
+          return { decoded: String.fromCodePoint(code), next: close + 1, newlines: 0 };
+        }
+      }
+    } else {
+      const hex = text.slice(i + 1, i + 5);
+      if (/^[0-9A-Fa-f]{4}$/.test(hex)) {
+        return { decoded: String.fromCharCode(parseInt(hex, 16)), next: i + 5, newlines: 0 };
+      }
+    }
+  }
+  if (/[1-7]/.test(ch)) {
+    let j = i;
+    let oct = '';
+    while (j < text.length && oct.length < 3 && /[0-7]/.test(text[j])) {
+      oct += text[j];
+      j += 1;
+    }
+    const code = parseInt(oct, 8);
+    if (code <= 255) return { decoded: String.fromCharCode(code), next: j, newlines: 0 };
+  }
+  return { decoded: ch, next: i + 1, newlines: 0 };
+}
+
+function isPropertyAccessAt(tokens, index) {
+  const before = tokens[index - 1];
+  return before?.type === 'punct' && before.value === '.';
+}
+
+function isStatementBoundaryBefore(tokens, index) {
+  let i = index - 1;
+  while (i >= 0 && tokens[i].type === 'ident' && ['export', 'default', 'async'].includes(tokens[i].value)) {
+    i -= 1;
+  }
+  if (i < 0) return true;
+  const prev = tokens[i];
+  if (prev.type === 'punct' && (prev.value === ';' || prev.value === '{' || prev.value === '}')) return true;
+  const current = tokens[index];
+  const endish =
+    ['ident', 'number', 'string', 'template', 'regex'].includes(prev.type)
+    || (prev.type === 'punct' && (prev.value === ')' || prev.value === ']' || prev.value === '++' || prev.value === '--'));
+  return endish && current.line > prev.line;
+}
+
+function findClassKeyword(tokens, endIndex) {
+  let parenDepth = 0;
+  for (let i = endIndex; i >= 0; i -= 1) {
+    const token = tokens[i];
+    if (token.type === 'punct') {
+      if (token.value === ')' || token.value === ']') {
+        parenDepth += 1;
+        continue;
+      }
+      if (token.value === '(' || token.value === '[') {
+        if (parenDepth > 0) parenDepth -= 1;
+        else return null;
+        continue;
+      }
+      if ([';', '{', '}', '=', ',', ':'].includes(token.value)) return null;
+      continue;
+    }
+    if (token.type === 'ident' && token.value === 'class' && !isPropertyAccessAt(tokens, i)) {
+      const after = tokens[i + 1];
+      if (after?.type === 'punct' && (after.value === '(' || after.value === '.')) return null;
+      return token;
+    }
+  }
+  return null;
+}
+
+function findFunctionKeywordForParen(tokens, openIndex) {
+  if (openIndex <= 0) return null;
+  const before = tokens[openIndex - 1];
+  if (before?.type !== 'ident') {
+    if (before?.type === 'punct' && before.value === '*') {
+      const fn = tokens[openIndex - 2];
+      if (fn?.type === 'ident' && fn.value === 'function' && !isPropertyAccessAt(tokens, openIndex - 2)) return fn;
+    }
+    return null;
+  }
+  if (before.value === 'function' && !isPropertyAccessAt(tokens, openIndex - 1)) {
+    const prev = tokens[openIndex - 2];
+    const isMethodName =
+      !prev
+      || (prev.type === 'punct' && ['{', ',', ';', '}'].includes(prev.value))
+      || (prev.type === 'ident' && ['static', 'get', 'set'].includes(prev.value));
+    return isMethodName ? null : before;
+  }
+  const beforeName = tokens[openIndex - 2];
+  if (beforeName?.type === 'ident' && beforeName.value === 'function' && !isPropertyAccessAt(tokens, openIndex - 2)) {
+    return beforeName;
+  }
+  if (beforeName?.type === 'punct' && beforeName.value === '*') {
+    const fn = tokens[openIndex - 3];
+    if (fn?.type === 'ident' && fn.value === 'function' && !isPropertyAccessAt(tokens, openIndex - 3)) return fn;
+  }
+  return null;
+}
+
+function braceKindFor(tokens) {
+  const prev = tokens[tokens.length - 1];
+  if (!prev) return 'block';
   if (prev.type === 'punct') {
-    return prev.value === ')' || prev.value === '=>' || prev.value === ';' || prev.value === '{' || prev.value === '}';
+    if (prev.value === '=>') return 'expr';
+    if (prev.value === ')') {
+      if (prev.closesControl) return 'block';
+      const fn = findFunctionKeywordForParen(tokens, prev.openIndex);
+      if (fn) return fn.declaration ? 'block' : 'expr';
+      const klass = findClassKeyword(tokens, tokens.length - 1);
+      if (klass) return klass.declaration ? 'class-decl' : 'class-expr';
+      return 'expr';
+    }
+    if (prev.value === ';' || prev.value === '{' || prev.value === '}') return 'block';
+    return 'expr';
   }
   if (prev.type === 'ident') {
-    return ['else', 'do', 'try', 'finally', 'catch', 'class'].includes(prev.value);
+    if (!isPropertyAccessAt(tokens, tokens.length - 1)) {
+      if (['else', 'do', 'try', 'finally', 'catch'].includes(prev.value)) return 'block';
+      if (prev.value === 'class') return prev.declaration ? 'class-decl' : 'class-expr';
+    }
+    const klass = findClassKeyword(tokens, tokens.length - 1);
+    if (klass) return klass.declaration ? 'class-decl' : 'class-expr';
+    return 'expr';
   }
-  return false;
+  return 'expr';
 }
 
 function isRegexStart(tokens) {
   const prev = tokens[tokens.length - 1];
   if (!prev) return true;
-  if (prev.type === 'ident') return REGEX_AFTER_KEYWORDS.has(prev.value);
+  if (prev.type === 'ident') {
+    if (isPropertyAccessAt(tokens, tokens.length - 1)) return false;
+    return REGEX_AFTER_KEYWORDS.has(prev.value);
+  }
   if (prev.type === 'punct') {
     if (prev.value === ')') return Boolean(prev.closesControl);
     if (prev.value === '}') return Boolean(prev.closesBlock);
@@ -136,6 +284,49 @@ function isRegexStart(tokens) {
     return REGEX_AFTER_PUNCT.has(prev.value);
   }
   return false;
+}
+
+function pushIdentifier(tokens, value, line) {
+  const token = { type: 'ident', value, line };
+  tokens.push(token);
+  if (value === 'function' || value === 'class') {
+    token.declaration = isStatementBoundaryBefore(tokens, tokens.length - 1);
+  }
+  return token;
+}
+
+function pushParen(tokens, parenKinds, line) {
+  const prevIndex = tokens.length - 1;
+  const prev = tokens[prevIndex];
+  let isControl = false;
+  if (prev?.type === 'ident' && !isPropertyAccessAt(tokens, prevIndex)) {
+    if (CONTROL_KEYWORDS.has(prev.value)) isControl = true;
+    else if (prev.value === 'await' && prevIndex > 0) {
+      const before = tokens[prevIndex - 1];
+      if (before?.type === 'ident' && before.value === 'for' && !isPropertyAccessAt(tokens, prevIndex - 1)) {
+        isControl = true;
+      }
+    }
+  }
+  parenKinds.push({ isControl, openIndex: tokens.length });
+  tokens.push({ type: 'punct', value: '(', line });
+}
+
+function pushOpenBrace(tokens, braceKinds, line) {
+  const kind = braceKindFor(tokens);
+  braceKinds.push(kind);
+  tokens.push({ type: 'punct', value: '{', line, braceKind: kind });
+}
+
+function pushCloseBrace(tokens, braceKinds, line) {
+  const kind = braceKinds.pop() ?? 'expr';
+  tokens.push({
+    type: 'punct',
+    value: '}',
+    line,
+    braceKind: kind,
+    closesBlock: kind === 'block' || kind === 'class-decl',
+  });
 }
 
 /**
@@ -151,13 +342,16 @@ function tokenize(text) {
   const parenKinds = [];
   const braceKinds = [];
   let index = 0;
+  let line = 1;
   while (index < text.length) {
     const frame = frames[frames.length - 1];
     if (frame && frame.kind === 'template') {
       const ch = text[index];
       if (ch === '\\') {
-        if (index + 1 < text.length) frame.value += text[index + 1];
-        index += 2;
+        const esc = decodeEscape(text, index);
+        frame.value += esc.decoded;
+        line += esc.newlines;
+        index = esc.next;
         continue;
       }
       if (ch === '`') {
@@ -166,6 +360,7 @@ function tokenize(text) {
           type: 'template',
           value: frame.hasInterpolation ? '' : frame.value,
           hasInterpolation: frame.hasInterpolation,
+          line: frame.startLine,
         });
         index += 1;
         continue;
@@ -173,9 +368,11 @@ function tokenize(text) {
       if (ch === '$' && text[index + 1] === '{') {
         frame.hasInterpolation = true;
         frames.push({ kind: 'interp', braces: 0 });
+        tokens.push({ type: 'punct', value: '${', line });
         index += 2;
         continue;
       }
+      if (ch === '\n') line += 1;
       frame.value += ch;
       index += 1;
       continue;
@@ -183,6 +380,7 @@ function tokenize(text) {
     const ch = text[index];
     const next = text[index + 1];
     if (/\s/.test(ch)) {
+      if (ch === '\n') line += 1;
       index += 1;
       continue;
     }
@@ -193,19 +391,25 @@ function tokenize(text) {
     }
     if (ch === '/' && next === '*') {
       index += 2;
-      while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) index += 1;
+      while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) {
+        if (text[index] === '\n') line += 1;
+        index += 1;
+      }
       index += 2;
       continue;
     }
     if (ch === "'" || ch === '"') {
       const quote = ch;
+      const startLine = line;
       let value = '';
       index += 1;
       while (index < text.length) {
         const char = text[index];
         if (char === '\\') {
-          if (index + 1 < text.length) value += text[index + 1];
-          index += 2;
+          const esc = decodeEscape(text, index);
+          value += esc.decoded;
+          line += esc.newlines;
+          index = esc.next;
           continue;
         }
         if (char === quote) {
@@ -216,20 +420,22 @@ function tokenize(text) {
         value += char;
         index += 1;
       }
-      tokens.push({ type: 'string', value });
+      tokens.push({ type: 'string', value, line: startLine });
       continue;
     }
     if (ch === '`') {
-      frames.push({ kind: 'template', value: '', hasInterpolation: false });
+      frames.push({ kind: 'template', value: '', hasInterpolation: false, startLine: line });
       index += 1;
       continue;
     }
     if (ch === '/' && isRegexStart(tokens)) {
+      const startLine = line;
       index += 1;
       let inClass = false;
       while (index < text.length) {
         const char = text[index];
         if (char === '\\') {
+          if (index + 1 < text.length && text[index + 1] === '\n') line += 1;
           index += 2;
           continue;
         }
@@ -244,49 +450,58 @@ function tokenize(text) {
         index += 1;
       }
       while (index < text.length && /[A-Za-z]/.test(text[index])) index += 1;
-      tokens.push({ type: 'regex', value: '' });
+      tokens.push({ type: 'regex', value: '', line: startLine });
       continue;
     }
     if (IDENT_START_RE.test(ch)) {
       let end = index + 1;
       while (end < text.length && IDENT_PART_RE.test(text[end])) end += 1;
-      tokens.push({ type: 'ident', value: text.slice(index, end) });
+      pushIdentifier(tokens, text.slice(index, end), line);
       index = end;
       continue;
     }
     if (NUMBER_RE.test(ch)) {
       let end = index + 1;
       while (end < text.length && /[0-9A-Za-z._]/.test(text[end])) end += 1;
-      tokens.push({ type: 'number', value: text.slice(index, end) });
+      tokens.push({ type: 'number', value: text.slice(index, end), line });
       index = end;
       continue;
     }
     if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
-      tokens.push({ type: 'punct', value: ch + next });
+      tokens.push({ type: 'punct', value: ch + next, line });
       index += 2;
       continue;
     }
     if (ch === '=' && next === '>') {
-      tokens.push({ type: 'punct', value: '=>' });
+      tokens.push({ type: 'punct', value: '=>', line });
       index += 2;
       continue;
     }
+    if (ch === '.' && next === '.' && text[index + 2] === '.') {
+      tokens.push({ type: 'punct', value: '...', line });
+      index += 3;
+      continue;
+    }
     if (ch === '(') {
-      const prev = tokens[tokens.length - 1];
-      parenKinds.push(prev?.type === 'ident' && CONTROL_KEYWORDS.has(prev.value));
-      tokens.push({ type: 'punct', value: '(' });
+      pushParen(tokens, parenKinds, line);
       index += 1;
       continue;
     }
     if (ch === ')') {
-      tokens.push({ type: 'punct', value: ')', closesControl: parenKinds.pop() ?? false });
+      const info = parenKinds.pop();
+      tokens.push({
+        type: 'punct',
+        value: ')',
+        line,
+        closesControl: info?.isControl ?? false,
+        openIndex: info?.openIndex,
+      });
       index += 1;
       continue;
     }
     if (ch === '{' && frame?.kind === 'interp') {
       frame.braces += 1;
-      braceKinds.push(isBlockBraceStart(tokens[tokens.length - 1]));
-      tokens.push({ type: 'punct', value: '{' });
+      pushOpenBrace(tokens, braceKinds, line);
       index += 1;
       continue;
     }
@@ -296,22 +511,21 @@ function tokenize(text) {
         frames.pop();
       } else {
         frame.braces -= 1;
-        tokens.push({ type: 'punct', value: '}', closesBlock: braceKinds.pop() ?? false });
+        pushCloseBrace(tokens, braceKinds, line);
       }
       continue;
     }
     if (ch === '{') {
-      braceKinds.push(isBlockBraceStart(tokens[tokens.length - 1]));
-      tokens.push({ type: 'punct', value: '{' });
+      pushOpenBrace(tokens, braceKinds, line);
       index += 1;
       continue;
     }
     if (ch === '}') {
-      tokens.push({ type: 'punct', value: '}', closesBlock: braceKinds.pop() ?? false });
+      pushCloseBrace(tokens, braceKinds, line);
       index += 1;
       continue;
     }
-    tokens.push({ type: 'punct', value: ch });
+    tokens.push({ type: 'punct', value: ch, line });
     index += 1;
   }
   return tokens;
@@ -320,6 +534,25 @@ function tokenize(text) {
 function literalSpecifier(token) {
   if (token?.type === 'string') return token.value;
   if (token?.type === 'template' && !token.hasInterpolation) return token.value;
+  return null;
+}
+
+function readDynamicLiteral(tokens, openIndex) {
+  let j = openIndex + 1;
+  let groups = 0;
+  while (tokens[j]?.type === 'punct' && tokens[j].value === '(') {
+    groups += 1;
+    j += 1;
+  }
+  const literal = literalSpecifier(tokens[j]);
+  if (literal === null) return null;
+  j += 1;
+  for (let g = 0; g < groups; g += 1) {
+    if (!(tokens[j]?.type === 'punct' && tokens[j].value === ')')) return null;
+    j += 1;
+  }
+  const after = tokens[j];
+  if (after?.type === 'punct' && (after.value === ')' || after.value === ',')) return literal;
   return null;
 }
 
@@ -338,11 +571,8 @@ function extractSpecifiers(text) {
         continue;
       }
       if (next?.type === 'punct' && next.value === '(') {
-        const literal = literalSpecifier(tokens[index + 2]);
-        const after = tokens[index + 3];
-        if (literal !== null && after?.type === 'punct' && (after.value === ')' || after.value === ',')) {
-          specifiers.push(literal);
-        }
+        const literal = readDynamicLiteral(tokens, index + 1);
+        if (literal !== null) specifiers.push(literal);
       }
     } else if (token.value === 'from') {
       if (prev?.type === 'punct' && prev.value === '.') continue;
@@ -351,6 +581,14 @@ function extractSpecifiers(text) {
     }
   }
   return specifiers;
+}
+
+function isRelativeSpecifier(specifier) {
+  return specifier.startsWith('./') || specifier.startsWith('../');
+}
+
+function isAbsoluteOrFileUrlSpecifier(specifier) {
+  return specifier.startsWith('/') || /^file:/i.test(specifier);
 }
 
 export function runGuard({ root = DEFAULT_ROOT } = {}) {
@@ -438,9 +676,21 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
       push('BUILD_IMPORT_UNRESOLVED', rel, 'imported module does not exist');
       continue;
     }
+    const importerUrl = pathToFileURL(full);
     for (const specifier of extractSpecifiers(fs.readFileSync(full, 'utf8'))) {
-      if (!specifier.startsWith('./') && !specifier.startsWith('../')) continue;
-      const candidate = path.resolve(resolvedRoot, path.dirname(rel), specifier);
+      const relative = isRelativeSpecifier(specifier);
+      if (!relative && !isAbsoluteOrFileUrlSpecifier(specifier)) continue;
+      let candidate;
+      try {
+        const url = new URL(specifier, importerUrl);
+        if (url.protocol !== 'file:') continue;
+        url.search = '';
+        url.hash = '';
+        candidate = path.resolve(fileURLToPath(url));
+      } catch {
+        push('BUILD_IMPORT_UNRESOLVED', rel, `unresolvable import specifier: ${specifier}`);
+        continue;
+      }
       const candidateInfo = inspectTarget(resolvedRoot, realRoot, candidate);
       if (candidateInfo.state === 'outside') {
         push('BUILD_IMPORT_OUTSIDE_ROOT', rel, `import escapes repository root: ${specifier}`);

@@ -28,6 +28,7 @@ export const RULES = Object.freeze([
   'LINT_DEBUGGER',
   'LINT_FOCUSED_TEST',
   'LINT_JSON_INVALID',
+  'LINT_NO_FILES',
 ]);
 
 const SCAN_DIRS = ['bin', 'src', 'scripts', 'test', 'docs', 'skills', 'examples'];
@@ -76,6 +77,10 @@ const REGEX_AFTER_PUNCT = new Set([
   '~',
   '<',
   '>',
+  '=>',
+  '/',
+  '...',
+  '${',
 ]);
 const IDENT_START_RE = /[A-Za-z_$]/;
 const IDENT_PART_RE = /[A-Za-z0-9_$]/;
@@ -110,21 +115,165 @@ function listFiles(root) {
     .sort();
 }
 
-function isBlockBraceStart(prev) {
-  if (!prev) return true;
+function decodeEscape(text, index) {
+  let i = index + 1;
+  if (i >= text.length) return { decoded: '', next: i, newlines: 0 };
+  const ch = text[i];
+  if (ch === '\n') return { decoded: '', next: i + 1, newlines: 1 };
+  if (ch === '\r') {
+    if (text[i + 1] === '\n') return { decoded: '', next: i + 2, newlines: 1 };
+    return { decoded: '', next: i + 1, newlines: 1 };
+  }
+  const simple = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', 0: '\0' };
+  if (Object.prototype.hasOwnProperty.call(simple, ch)) {
+    return { decoded: simple[ch], next: i + 1, newlines: 0 };
+  }
+  if (ch === 'x') {
+    const hex = text.slice(i + 1, i + 3);
+    if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+      return { decoded: String.fromCharCode(parseInt(hex, 16)), next: i + 3, newlines: 0 };
+    }
+  }
+  if (ch === 'u') {
+    if (text[i + 1] === '{') {
+      const close = text.indexOf('}', i + 2);
+      if (close !== -1) {
+        const hex = text.slice(i + 2, close);
+        const code = parseInt(hex, 16);
+        if (/^[0-9A-Fa-f]+$/.test(hex) && code <= 0x10ffff) {
+          return { decoded: String.fromCodePoint(code), next: close + 1, newlines: 0 };
+        }
+      }
+    } else {
+      const hex = text.slice(i + 1, i + 5);
+      if (/^[0-9A-Fa-f]{4}$/.test(hex)) {
+        return { decoded: String.fromCharCode(parseInt(hex, 16)), next: i + 5, newlines: 0 };
+      }
+    }
+  }
+  if (/[1-7]/.test(ch)) {
+    let j = i;
+    let oct = '';
+    while (j < text.length && oct.length < 3 && /[0-7]/.test(text[j])) {
+      oct += text[j];
+      j += 1;
+    }
+    const code = parseInt(oct, 8);
+    if (code <= 255) return { decoded: String.fromCharCode(code), next: j, newlines: 0 };
+  }
+  return { decoded: ch, next: i + 1, newlines: 0 };
+}
+
+function isPropertyAccessAt(tokens, index) {
+  const before = tokens[index - 1];
+  return before?.type === 'punct' && before.value === '.';
+}
+
+function isStatementBoundaryBefore(tokens, index) {
+  let i = index - 1;
+  while (i >= 0 && tokens[i].type === 'ident' && ['export', 'default', 'async'].includes(tokens[i].value)) {
+    i -= 1;
+  }
+  if (i < 0) return true;
+  const prev = tokens[i];
+  if (prev.type === 'punct' && (prev.value === ';' || prev.value === '{' || prev.value === '}')) return true;
+  const current = tokens[index];
+  const endish =
+    ['ident', 'number', 'string', 'template', 'regex'].includes(prev.type)
+    || (prev.type === 'punct' && (prev.value === ')' || prev.value === ']' || prev.value === '++' || prev.value === '--'));
+  return endish && current.line > prev.line;
+}
+
+function findClassKeyword(tokens, endIndex) {
+  let parenDepth = 0;
+  for (let i = endIndex; i >= 0; i -= 1) {
+    const token = tokens[i];
+    if (token.type === 'punct') {
+      if (token.value === ')' || token.value === ']') {
+        parenDepth += 1;
+        continue;
+      }
+      if (token.value === '(' || token.value === '[') {
+        if (parenDepth > 0) parenDepth -= 1;
+        else return null;
+        continue;
+      }
+      if ([';', '{', '}', '=', ',', ':'].includes(token.value)) return null;
+      continue;
+    }
+    if (token.type === 'ident' && token.value === 'class' && !isPropertyAccessAt(tokens, i)) {
+      const after = tokens[i + 1];
+      if (after?.type === 'punct' && (after.value === '(' || after.value === '.')) return null;
+      return token;
+    }
+  }
+  return null;
+}
+
+function findFunctionKeywordForParen(tokens, openIndex) {
+  if (openIndex <= 0) return null;
+  const before = tokens[openIndex - 1];
+  if (before?.type !== 'ident') {
+    if (before?.type === 'punct' && before.value === '*') {
+      const fn = tokens[openIndex - 2];
+      if (fn?.type === 'ident' && fn.value === 'function' && !isPropertyAccessAt(tokens, openIndex - 2)) return fn;
+    }
+    return null;
+  }
+  if (before.value === 'function' && !isPropertyAccessAt(tokens, openIndex - 1)) {
+    const prev = tokens[openIndex - 2];
+    const isMethodName =
+      !prev
+      || (prev.type === 'punct' && ['{', ',', ';', '}'].includes(prev.value))
+      || (prev.type === 'ident' && ['static', 'get', 'set'].includes(prev.value));
+    return isMethodName ? null : before;
+  }
+  const beforeName = tokens[openIndex - 2];
+  if (beforeName?.type === 'ident' && beforeName.value === 'function' && !isPropertyAccessAt(tokens, openIndex - 2)) {
+    return beforeName;
+  }
+  if (beforeName?.type === 'punct' && beforeName.value === '*') {
+    const fn = tokens[openIndex - 3];
+    if (fn?.type === 'ident' && fn.value === 'function' && !isPropertyAccessAt(tokens, openIndex - 3)) return fn;
+  }
+  return null;
+}
+
+function braceKindFor(tokens) {
+  const prev = tokens[tokens.length - 1];
+  if (!prev) return 'block';
   if (prev.type === 'punct') {
-    return prev.value === ')' || prev.value === '=>' || prev.value === ';' || prev.value === '{' || prev.value === '}';
+    if (prev.value === '=>') return 'expr';
+    if (prev.value === ')') {
+      if (prev.closesControl) return 'block';
+      const fn = findFunctionKeywordForParen(tokens, prev.openIndex);
+      if (fn) return fn.declaration ? 'block' : 'expr';
+      const klass = findClassKeyword(tokens, tokens.length - 1);
+      if (klass) return klass.declaration ? 'class-decl' : 'class-expr';
+      return 'expr';
+    }
+    if (prev.value === ';' || prev.value === '{' || prev.value === '}') return 'block';
+    return 'expr';
   }
   if (prev.type === 'ident') {
-    return ['else', 'do', 'try', 'finally', 'catch', 'class'].includes(prev.value);
+    if (!isPropertyAccessAt(tokens, tokens.length - 1)) {
+      if (['else', 'do', 'try', 'finally', 'catch'].includes(prev.value)) return 'block';
+      if (prev.value === 'class') return prev.declaration ? 'class-decl' : 'class-expr';
+    }
+    const klass = findClassKeyword(tokens, tokens.length - 1);
+    if (klass) return klass.declaration ? 'class-decl' : 'class-expr';
+    return 'expr';
   }
-  return false;
+  return 'expr';
 }
 
 function isRegexStart(tokens) {
   const prev = tokens[tokens.length - 1];
   if (!prev) return true;
-  if (prev.type === 'ident') return REGEX_AFTER_KEYWORDS.has(prev.value);
+  if (prev.type === 'ident') {
+    if (isPropertyAccessAt(tokens, tokens.length - 1)) return false;
+    return REGEX_AFTER_KEYWORDS.has(prev.value);
+  }
   if (prev.type === 'punct') {
     if (prev.value === ')') return Boolean(prev.closesControl);
     if (prev.value === '}') return Boolean(prev.closesBlock);
@@ -137,6 +286,49 @@ function isRegexStart(tokens) {
     return REGEX_AFTER_PUNCT.has(prev.value);
   }
   return false;
+}
+
+function pushIdentifier(tokens, value, line) {
+  const token = { type: 'ident', value, line };
+  tokens.push(token);
+  if (value === 'function' || value === 'class') {
+    token.declaration = isStatementBoundaryBefore(tokens, tokens.length - 1);
+  }
+  return token;
+}
+
+function pushParen(tokens, parenKinds, line) {
+  const prevIndex = tokens.length - 1;
+  const prev = tokens[prevIndex];
+  let isControl = false;
+  if (prev?.type === 'ident' && !isPropertyAccessAt(tokens, prevIndex)) {
+    if (CONTROL_KEYWORDS.has(prev.value)) isControl = true;
+    else if (prev.value === 'await' && prevIndex > 0) {
+      const before = tokens[prevIndex - 1];
+      if (before?.type === 'ident' && before.value === 'for' && !isPropertyAccessAt(tokens, prevIndex - 1)) {
+        isControl = true;
+      }
+    }
+  }
+  parenKinds.push({ isControl, openIndex: tokens.length });
+  tokens.push({ type: 'punct', value: '(', line });
+}
+
+function pushOpenBrace(tokens, braceKinds, line) {
+  const kind = braceKindFor(tokens);
+  braceKinds.push(kind);
+  tokens.push({ type: 'punct', value: '{', line, braceKind: kind });
+}
+
+function pushCloseBrace(tokens, braceKinds, line) {
+  const kind = braceKinds.pop() ?? 'expr';
+  tokens.push({
+    type: 'punct',
+    value: '}',
+    line,
+    braceKind: kind,
+    closesBlock: kind === 'block' || kind === 'class-decl',
+  });
 }
 
 /**
@@ -155,11 +347,10 @@ function tokenize(text) {
     if (frame && frame.kind === 'template') {
       const ch = text[index];
       if (ch === '\\') {
-        if (index + 1 < text.length) {
-          frame.value += text[index + 1];
-          if (text[index + 1] === '\n') line += 1;
-        }
-        index += 2;
+        const esc = decodeEscape(text, index);
+        frame.value += esc.decoded;
+        line += esc.newlines;
+        index = esc.next;
         continue;
       }
       if (ch === '`') {
@@ -176,6 +367,7 @@ function tokenize(text) {
       if (ch === '$' && text[index + 1] === '{') {
         frame.hasInterpolation = true;
         frames.push({ kind: 'interp', braces: 0 });
+        tokens.push({ type: 'punct', value: '${', line });
         index += 2;
         continue;
       }
@@ -213,11 +405,10 @@ function tokenize(text) {
       while (index < text.length) {
         const char = text[index];
         if (char === '\\') {
-          if (index + 1 < text.length) {
-            value += text[index + 1];
-            if (text[index + 1] === '\n') line += 1;
-          }
-          index += 2;
+          const esc = decodeEscape(text, index);
+          value += esc.decoded;
+          line += esc.newlines;
+          index = esc.next;
           continue;
         }
         if (char === quote) {
@@ -264,7 +455,7 @@ function tokenize(text) {
     if (IDENT_START_RE.test(ch)) {
       let end = index + 1;
       while (end < text.length && IDENT_PART_RE.test(text[end])) end += 1;
-      tokens.push({ type: 'ident', value: text.slice(index, end), line });
+      pushIdentifier(tokens, text.slice(index, end), line);
       index = end;
       continue;
     }
@@ -285,22 +476,31 @@ function tokenize(text) {
       index += 2;
       continue;
     }
+    if (ch === '.' && next === '.' && text[index + 2] === '.') {
+      tokens.push({ type: 'punct', value: '...', line });
+      index += 3;
+      continue;
+    }
     if (ch === '(') {
-      const prev = tokens[tokens.length - 1];
-      parenKinds.push(prev?.type === 'ident' && CONTROL_KEYWORDS.has(prev.value));
-      tokens.push({ type: 'punct', value: '(', line });
+      pushParen(tokens, parenKinds, line);
       index += 1;
       continue;
     }
     if (ch === ')') {
-      tokens.push({ type: 'punct', value: ')', closesControl: parenKinds.pop() ?? false, line });
+      const info = parenKinds.pop();
+      tokens.push({
+        type: 'punct',
+        value: ')',
+        line,
+        closesControl: info?.isControl ?? false,
+        openIndex: info?.openIndex,
+      });
       index += 1;
       continue;
     }
     if (ch === '{' && frame?.kind === 'interp') {
       frame.braces += 1;
-      braceKinds.push(isBlockBraceStart(tokens[tokens.length - 1]));
-      tokens.push({ type: 'punct', value: '{', line });
+      pushOpenBrace(tokens, braceKinds, line);
       index += 1;
       continue;
     }
@@ -310,18 +510,17 @@ function tokenize(text) {
         frames.pop();
       } else {
         frame.braces -= 1;
-        tokens.push({ type: 'punct', value: '}', closesBlock: braceKinds.pop() ?? false, line });
+        pushCloseBrace(tokens, braceKinds, line);
       }
       continue;
     }
     if (ch === '{') {
-      braceKinds.push(isBlockBraceStart(tokens[tokens.length - 1]));
-      tokens.push({ type: 'punct', value: '{', line });
+      pushOpenBrace(tokens, braceKinds, line);
       index += 1;
       continue;
     }
     if (ch === '}') {
-      tokens.push({ type: 'punct', value: '}', closesBlock: braceKinds.pop() ?? false, line });
+      pushCloseBrace(tokens, braceKinds, line);
       index += 1;
       continue;
     }
@@ -331,70 +530,254 @@ function tokenize(text) {
   return tokens;
 }
 
-function nearestBrace(bracketStack) {
-  for (let index = bracketStack.length - 1; index >= 0; index -= 1) {
-    if (bracketStack[index].char === '{') return bracketStack[index];
+function matchBrackets(tokens) {
+  const matches = new Map();
+  const stack = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token.type !== 'punct') continue;
+    if (token.value === '(' || token.value === '[' || token.value === '{') {
+      stack.push(index);
+    } else if (token.value === ')' || token.value === ']' || token.value === '}') {
+      const open = stack.pop();
+      if (open !== undefined) {
+        matches.set(open, index);
+        matches.set(index, open);
+      }
+    }
   }
+  return matches;
+}
+
+function staticStringValue(token) {
+  if (!token) return null;
+  if (token.type === 'string') return token.value;
+  if (token.type === 'template' && !token.hasInterpolation) return token.value;
   return null;
+}
+
+function isModuleClauseBrace(tokens, braceIndex) {
+  for (let i = braceIndex - 1; i >= 0; i -= 1) {
+    const token = tokens[i];
+    if (token.type === 'punct') {
+      if ([';', '{', '}', '=', '=>', '${'].includes(token.value)) return false;
+      continue;
+    }
+    if (token.type === 'ident') {
+      if (token.value === 'function' || token.value === 'class') return false;
+      if ((token.value === 'import' || token.value === 'export') && !isPropertyAccessAt(tokens, i)) return true;
+      continue;
+    }
+    if (token.type === 'string' || token.type === 'number' || token.type === 'regex') return false;
+  }
+  return false;
+}
+
+function isDebuggerStatement(tokens, index, braceStack) {
+  const prev = tokens[index - 1];
+  const next = tokens[index + 1];
+  if (prev?.type === 'punct' && (prev.value === '.' || prev.value === '#')) return false;
+  if (prev?.type === 'ident' && prev.value === 'as') return false;
+  if (next?.type === 'punct' && (next.value === ':' || next.value === '=')) return false;
+  if (next?.type === 'ident' && next.value === 'as') return false;
+  const container = braceStack[braceStack.length - 1];
+  if (container === 'class-decl' || container === 'class-expr' || container === 'module') return false;
+  if (next?.type === 'punct' && next.value === '(') {
+    const memberPrev = !prev
+      || (prev.type === 'punct' && ['{', ',', '*'].includes(prev.value))
+      || (prev.type === 'ident' && ['static', 'get', 'set', 'async'].includes(prev.value));
+    if (memberPrev) return false;
+  }
+  return true;
+}
+
+function checkPropertyEntry(tokens, matches, start, end, flag) {
+  if (start >= end) return;
+  const first = tokens[start];
+  let keyToken;
+  let keyValue;
+  let keyEnd;
+  if (first.type === 'ident') {
+    keyToken = first;
+    keyValue = first.value;
+    keyEnd = start;
+  } else if (first.type === 'string' || first.type === 'template') {
+    keyToken = first;
+    keyValue = staticStringValue(first);
+    keyEnd = start;
+  } else if (first.type === 'punct' && first.value === '[') {
+    const close = matches.get(start);
+    if (close === undefined || close >= end || close !== start + 2) return;
+    const inner = tokens[start + 1];
+    keyValue = staticStringValue(inner);
+    if (keyValue === null) return;
+    keyToken = inner;
+    keyEnd = close;
+  } else {
+    return;
+  }
+  if (keyValue !== 'only') return;
+  if (!(tokens[keyEnd + 1]?.type === 'punct' && tokens[keyEnd + 1].value === ':')) return;
+  let vs = keyEnd + 2;
+  let ve = end;
+  while (vs < ve) {
+    if (tokens[vs]?.type === 'punct' && tokens[vs].value === '(') {
+      const close = matches.get(vs);
+      if (close === ve - 1) {
+        vs += 1;
+        ve -= 1;
+        continue;
+      }
+    }
+    break;
+  }
+  if (ve - vs !== 1) return;
+  if (tokens[vs]?.type === 'ident' && tokens[vs].value === 'true') flag(keyToken);
+}
+
+function inspectOptionsObject(tokens, matches, open, close, flag) {
+  let i = open + 1;
+  while (i < close) {
+    if (tokens[i]?.type === 'punct' && tokens[i].value === ',') {
+      i += 1;
+      continue;
+    }
+    let j = i;
+    while (j < close) {
+      const t = tokens[j];
+      if (t.type === 'punct') {
+        if (t.value === '(' || t.value === '[' || t.value === '{') {
+          const m = matches.get(j);
+          if (m !== undefined && m < close) {
+            j = m + 1;
+            continue;
+          }
+        }
+        if (t.value === ',') break;
+      }
+      j += 1;
+    }
+    checkPropertyEntry(tokens, matches, i, j, flag);
+    i = j + 1;
+  }
+}
+
+function checkOptionsArgument(tokens, matches, start, end, flag) {
+  let s = start;
+  let e = end;
+  while (s < e) {
+    if (tokens[s]?.type === 'punct' && tokens[s].value === '(') {
+      const close = matches.get(s);
+      if (close === e - 1) {
+        s += 1;
+        e -= 1;
+        continue;
+      }
+    }
+    break;
+  }
+  if (s >= e) return;
+  if (!(tokens[s]?.type === 'punct' && tokens[s].value === '{')) return;
+  const closeBrace = matches.get(s);
+  if (closeBrace !== e - 1) return;
+  inspectOptionsObject(tokens, matches, s, closeBrace, flag);
+}
+
+function collectFocusedTestFindings(tokens, matches, rel, findings) {
+  const flag = (token) => {
+    findings.push({
+      code: 'LINT_FOCUSED_TEST',
+      path: rel,
+      line: token?.line ?? 0,
+      message: 'focused test (.only / only: true) found',
+    });
+  };
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token.type !== 'ident' || !TEST_CALLEES.has(token.value)) continue;
+    if (isPropertyAccessAt(tokens, i)) continue;
+    const prev = tokens[i - 1];
+    if (prev?.type === 'ident' && (prev.value === 'function' || prev.value === 'class')) continue;
+    const immediate = i + 1;
+    const nextToken = tokens[immediate];
+    if (nextToken?.type === 'punct' && nextToken.value === '[') {
+      const close = matches.get(immediate);
+      if (close === immediate + 2 && staticStringValue(tokens[immediate + 1]) !== null) {
+        const prop = tokens[immediate + 1];
+        const after = tokens[close + 1];
+        if (prop.value === 'only' && after?.type === 'punct' && after.value === '(') flag(prop);
+      }
+      continue;
+    }
+    let cursor = immediate;
+    if (nextToken?.type === 'punct' && nextToken.value === '?' && tokens[immediate + 1]?.type === 'punct' && tokens[immediate + 1].value === '.') {
+      cursor = immediate + 2;
+    } else if (nextToken?.type === 'punct' && nextToken.value === '.') {
+      cursor = immediate + 1;
+    } else if (nextToken?.type === 'punct' && nextToken.value === '(') {
+      const close = matches.get(immediate);
+      if (close === undefined) continue;
+      let argStart = immediate + 1;
+      let pos = immediate + 1;
+      while (pos <= close) {
+        const atEnd = pos === close;
+        const atComma = tokens[pos]?.type === 'punct' && tokens[pos].value === ',';
+        if (atEnd || atComma) {
+          checkOptionsArgument(tokens, matches, argStart, pos, flag);
+          if (atEnd) break;
+          argStart = pos + 1;
+          pos += 1;
+          continue;
+        }
+        const t = tokens[pos];
+        if (t?.type === 'punct' && (t.value === '(' || t.value === '[' || t.value === '{')) {
+          const m = matches.get(pos);
+          if (m !== undefined && m < close) {
+            pos = m + 1;
+            continue;
+          }
+        }
+        pos += 1;
+      }
+      continue;
+    } else {
+      continue;
+    }
+    const prop = tokens[cursor];
+    if (prop?.type === 'punct' && prop.value === '[') {
+      const close = matches.get(cursor);
+      if (close !== undefined && close === cursor + 2 && staticStringValue(tokens[cursor + 1]) !== null) {
+        const inner = tokens[cursor + 1];
+        const after = tokens[close + 1];
+        if (inner.value === 'only' && after?.type === 'punct' && after.value === '(') flag(inner);
+      }
+      continue;
+    }
+    if (prop?.type === 'ident' && prop.value === 'only') {
+      const after = tokens[cursor + 1];
+      if (after?.type === 'punct' && after.value === '(') flag(prop);
+    }
+  }
 }
 
 function lintCodeTokens(rel, isTest, text, findings) {
   const tokens = tokenize(text);
-  const bracketStack = [];
-  let depth = 0;
+  const matches = matchBrackets(tokens);
+  const braceStack = [];
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
-    const prev = tokens[index - 1];
-    const next = tokens[index + 1];
-    if (token.type === 'ident' && token.value === DEBUG_TOKEN) {
-      const isProperty = prev?.type === 'punct' && prev.value === '.';
-      const isKey = next?.type === 'punct' && next.value === ':';
-      if (!isProperty && !isKey) {
-        findings.push({ code: 'LINT_DEBUGGER', path: rel, line: token.line, message: 'stray debug statement found' });
-      }
+    if (token.type === 'punct' && token.value === '{') {
+      let kind = token.braceKind ?? 'expr';
+      if (kind === 'expr' && isModuleClauseBrace(tokens, index)) kind = 'module';
+      braceStack.push(kind);
+    } else if (token.type === 'punct' && token.value === '}') {
+      braceStack.pop();
     }
-    if (isTest && token.type === 'ident' && token.value === 'only') {
-      if (prev?.type === 'punct' && prev.value === '.' && next?.type === 'punct' && next.value === '(') {
-        findings.push({ code: 'LINT_FOCUSED_TEST', path: rel, line: token.line, message: 'focused test (.only / only: true) found' });
-      }
-      const after = tokens[index + 2];
-      if (next?.type === 'punct' && next.value === ':' && after?.type === 'ident' && after.value === 'true') {
-        const brace = nearestBrace(bracketStack);
-        if (brace?.isTestOptions) {
-          findings.push({ code: 'LINT_FOCUSED_TEST', path: rel, line: token.line, message: 'focused test (.only / only: true) found' });
-        }
-      }
-    }
-    if (isTest && token.type === 'string' && token.value === 'only') {
-      const after = tokens[index + 2];
-      if (next?.type === 'punct' && next.value === ':' && after?.type === 'ident' && after.value === 'true') {
-        const brace = nearestBrace(bracketStack);
-        if (brace?.isTestOptions) {
-          findings.push({ code: 'LINT_FOCUSED_TEST', path: rel, line: token.line, message: 'focused test (.only / only: true) found' });
-        }
-      }
-    }
-    if (token.type === 'punct') {
-      if (token.value === '(') {
-        const testOptionDepth = prev?.type === 'ident' && TEST_CALLEES.has(prev.value) ? depth + 1 : null;
-        bracketStack.push({ char: '(', testOptionDepth });
-        depth += 1;
-      } else if (token.value === '[') {
-        bracketStack.push({ char: '[' });
-        depth += 1;
-      } else if (token.value === '{') {
-        let isTestOptions = false;
-        if (isTest && prev?.type === 'punct' && (prev.value === ',' || prev.value === '(')) {
-          isTestOptions = bracketStack.some((entry) => entry.char === '(' && entry.testOptionDepth === depth);
-        }
-        bracketStack.push({ char: '{', isTestOptions });
-        depth += 1;
-      } else if (token.value === ')' || token.value === ']' || token.value === '}') {
-        bracketStack.pop();
-        depth = Math.max(0, depth - 1);
-      }
+    if (token.type === 'ident' && token.value === DEBUG_TOKEN && isDebuggerStatement(tokens, index, braceStack)) {
+      findings.push({ code: 'LINT_DEBUGGER', path: rel, line: token.line, message: 'stray debug statement found' });
     }
   }
+  if (isTest) collectFocusedTestFindings(tokens, matches, rel, findings);
 }
 
 function lintFile(root, rel, findings) {
@@ -432,6 +815,14 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
   const resolvedRoot = path.resolve(root);
   const files = listFiles(resolvedRoot);
   const findings = [];
+  if (files.length === 0) {
+    findings.push({
+      code: 'LINT_NO_FILES',
+      path: '.',
+      line: 0,
+      message: 'no files found to lint (missing or empty root)',
+    });
+  }
   for (const rel of files) lintFile(resolvedRoot, rel, findings);
   return {
     ok: findings.length === 0,

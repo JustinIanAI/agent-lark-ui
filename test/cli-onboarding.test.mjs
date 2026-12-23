@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { runDoctor } from '../src/cli-doctor.mjs';
 import { runInit } from '../src/cli-init.mjs';
+import { runAgentLarkUi } from '../src/cli.mjs';
 
 // Keep parallel timing-sensitive existing suites ahead of this file's CPU work.
 try {
@@ -1083,4 +1085,34 @@ test('init --help exits 0; unknown flags and bad option syntax exit 2', async (t
     assert.equal(stdout.text, '');
     assert.ok(stderr.text.length > 0);
   }
+});
+
+test('scope (D2 research-only): no onboard command or module is exposed', async (t) => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  for (const rel of ['src/cli-onboard.mjs', 'src/qr.mjs', 'test/onboard.test.mjs', 'test/qr.test.mjs']) {
+    assert.equal(fs.existsSync(path.join(repoRoot, rel)), false, `${rel} must not exist`);
+  }
+  const dir = tmpDir(t);
+  const helpOut = makeStream();
+  const helpErr = makeStream();
+  const helpCode = await runAgentLarkUi(['help'], {
+    env: {},
+    cwd: dir,
+    stdout: helpOut,
+    stderr: helpErr,
+  });
+  assert.equal(helpCode, 0, helpErr.text);
+  assert.equal(/agent-lark-ui\s+onboard\b/.test(helpOut.text), false);
+  assert.ok(helpOut.text.includes('recall'));
+  const unknownOut = makeStream();
+  const unknownErr = makeStream();
+  const unknownCode = await runAgentLarkUi(['onboard', '--help'], {
+    env: {},
+    cwd: dir,
+    stdout: unknownOut,
+    stderr: unknownErr,
+  });
+  assert.equal(unknownCode, 2);
+  assert.equal(unknownOut.text, '');
+  assert.match(unknownErr.text, /unknown command: onboard/);
 });

@@ -18,6 +18,7 @@ import { main as replyMain } from './reply.mjs';
 import { runBridgeCli } from './bridge-cli.mjs';
 import { handleMcpCli } from './mcp-cli.mjs';
 import { runInboxCli } from './cli-inbox.mjs';
+import { main as recallMain } from './recall.mjs';
 
 const TOP_USAGE = [
   'Usage: agent-lark-ui [--env-file <path>] <command> [args...]',
@@ -33,6 +34,7 @@ const TOP_USAGE = [
   '  send     Send decision cards and manage local HITL requests',
   '  reply    Reply to Feishu/Lark messages (text or pipe tables)',
   '  inbox    Pull or ACK durable inbound inbox batches',
+  '  recall   Recall one of the bot\'s outbound messages',
   '  bridge   Run the long-running inbound bridge',
   '  mcp      Run the local stdio MCP server',
   '  help     Show this help or help for a command',
@@ -51,6 +53,7 @@ const ENV_FILE_COMMANDS = new Set([
   'send',
   'reply',
   'inbox',
+  'recall',
   'bridge',
   'mcp',
 ]);
@@ -75,6 +78,8 @@ async function dispatchCommand(command, args, io) {
       return await replyMain(args, io);
     case 'inbox':
       return await runInboxCli(args, io);
+    case 'recall':
+      return await recallMain(args, io);
     case 'bridge':
       return await runBridgeCli(args, io);
     case 'mcp':

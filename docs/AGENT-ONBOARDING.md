@@ -155,7 +155,17 @@ Follow these steps in order:
    warnings. Live sends read back the persisted store and fail closed with
    `STORE_PERSIST_FAILED` / `STORE_READBACK_FAILED` orphan-card locking. Set
    `FEISHU_DOMAIN=lark` for the international Lark domain; the default `feishu`
-   uses `open.feishu.cn`.
+   uses `open.feishu.cn`. When the inbox is enabled, subscribe the bot to
+   `im.message.recalled_v1` and let the bridge record `recalled` (a terminal
+   bucket, never `acked`) for recalled inbound messages; outbound recall is
+   `agent-lark-ui recall --message-id <id> [--json]` (calls `im.message.delete`
+   once, fails closed with sanitized `FEISHU_API_ERROR`). Live card sends can
+   close the inbox record in one step with
+   `agent-lark-send --ack-message-id <id> [--ack-lease-id <id>]` (ACK last,
+   fail-closed); inbound records gain additive `context_hint.delivery_intent`
+   (`steer` | `queue`) and `append_of`, and recall records are one-way: do not
+   share the inbox directory with an older reader or downgrade in place — drain
+   or archive first.
 9. **Report actual outcomes only.** If a command fails, show the sanitized
    error and stop.
 10. **State the `v1.0.0` limits.** `FEISHU_CHAT_ID`
@@ -177,6 +187,24 @@ Follow these steps in order:
     `send_decision_card.intent` and CLI `--intent` accept
     `success|info|warning|error`, and option `recommended: true` highlights
     the first flagged option as primary without reordering.
+
+## Verified onboarding research boundary
+
+Automated app onboarding is research-only in this release: no `onboard`
+command or QR helper ships, and this guide keeps the manual path (create the
+app, enable the scopes from [`permissions/feishu-full-bridge.json`](permissions/feishu-full-bridge.json), then have
+the agent write the env file as above). Research verified the SDK
+`registerApp` API and its `addons` parameter: it can prefill only public
+metadata such as app name/description and public scopes, events and callbacks
+(gray-scale availability in the console), and it returns a URL rather than a
+QR code. It cannot set sensitive security configuration, long-connection mode
+or request URLs, cannot publish/review the app, and adds no automatic
+credential write. For reliable recall handling, also subscribe the app to
+`im.message.recalled_v1` and read the recall permissions notes in
+[`QUICKSTART.md`](QUICKSTART.md); outbound recall itself is
+`agent-lark-ui recall --message-id <id>` once the bot can delete its own
+messages. Treat any "one-click onboarding" claim as unverified until the
+console page is confirmed; keep the manual steps and residual checklist.
 
 ## Safety rules
 

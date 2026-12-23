@@ -217,6 +217,9 @@ test('package.json registers agent-lark-ui bin and bin file is executable with s
     'check:tarball': 'node scripts/tarball-hygiene-guard.mjs',
     'check:links': 'node scripts/docs-link-guard.mjs',
     'gate:release': 'node scripts/release-gate/run-gate.mjs',
+    typecheck: 'node scripts/typecheck-gate.mjs',
+    lint: 'node scripts/lint-gate.mjs',
+    build: 'node scripts/build-gate.mjs',
   });
   assert.deepEqual(PKG.files, [
     'src',

@@ -66,7 +66,10 @@
     "check:version": "node scripts/version-consistency-guard.mjs",
     "check:tarball": "node scripts/tarball-hygiene-guard.mjs",
     "check:links": "node scripts/docs-link-guard.mjs",
-    "gate:release": "node scripts/release-gate/run-gate.mjs"
+    "gate:release": "node scripts/release-gate/run-gate.mjs",
+    "typecheck": "node scripts/typecheck-gate.mjs",
+    "lint": "node scripts/lint-gate.mjs",
+    "build": "node scripts/build-gate.mjs"
   },
   "dependencies": {
     "@larksuiteoapi/node-sdk": "^1.46.0"

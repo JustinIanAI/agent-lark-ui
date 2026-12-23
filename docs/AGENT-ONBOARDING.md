@@ -196,10 +196,11 @@ Automated app onboarding is research-only in this release: no `onboard`
 command or QR helper ships, and this guide keeps the manual path (create the
 app, enable the scopes from [`permissions/feishu-full-bridge.json`](permissions/feishu-full-bridge.json), then have
 the agent write the env file as above). Research verified the SDK
-`registerApp` API and its `addons` parameter: it can prefill only public
-metadata such as app name/description and public scopes, events and callbacks
-(gray-scale availability in the console), and it returns a URL rather than a
-QR code. It cannot set sensitive security configuration, long-connection mode
+`registerApp` API with separate `appPreset` and `addons` parameters:
+`appPreset` can pre-fill public app name/description/avatar URL, while
+`addons` accepts only `preset`, scopes, events and callbacks (public
+scopes/events/callbacks, gray-scale availability in the console), and the flow
+returns a URL rather than a QR code. It cannot set sensitive security configuration, long-connection mode
 or request URLs, cannot publish/review the app, and adds no automatic
 credential write. For reliable recall handling, also subscribe the app to
 `im.message.recalled_v1` and read the recall permissions notes in

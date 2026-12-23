@@ -111,9 +111,10 @@ and, if you set it, the runtime/inbox directory
 ### Verified onboarding research boundary
 
 Feishu's SDK `registerApp` flow (OAuth 2.0 Device Authorization Grant) can
-pre-fill public configuration via `addons` on its single confirmation page:
-tenant/user scopes, tenant/user event subscriptions, callbacks and optional
-app name/description/avatar, for a new app or an existing self-built app
+pre-fill public configuration on its single confirmation page through two
+separate parameters: `appPreset` (app name, description and avatar URL(s)) and
+`addons` (only `preset`, tenant/user scopes, tenant/user event subscriptions
+and callbacks), for a new app or an existing self-built app
 (`appId` shows a diff; `createOnly` hides existing-app selection). It returns
 a **URL**, not a QR image, and its hard limits are real:
 

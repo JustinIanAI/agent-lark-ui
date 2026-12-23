@@ -17,6 +17,7 @@ import { createFeishuClient, loadSdk } from './sdk.mjs';
 const MAX_MESSAGE_ID_LENGTH = 256;
 const MAX_MESSAGE_LENGTH = 300;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
+const CONTROL_CHAR_RE_GLOBAL = /[\u0000-\u001f\u007f-\u009f]+/g;
 const FEISHU_API_ERROR_CODE = 'FEISHU_API_ERROR';
 const INVALID_MESSAGE_ID_CODE = 'INVALID_MESSAGE_ID';
 const INVALID_MESSAGE_ID_MESSAGE =
@@ -58,7 +59,7 @@ export function validateOutboundMessageId(value) {
 
 function oneLine(text, limit = MAX_MESSAGE_LENGTH) {
   return String(text ?? '')
-    .replace(CONTROL_CHAR_RE, ' ')
+    .replace(CONTROL_CHAR_RE_GLOBAL, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, limit);

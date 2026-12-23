@@ -202,6 +202,30 @@ test('recall: thrown error is sanitized, never nests error fields or leaks secre
   assert.equal(/stack|config|Authorization/.test(result.message), false);
 });
 
+test('recall: multiple control characters are stripped on response and thrown paths', async () => {
+  const esc = '\u001b';
+  const controls = `${esc}[31m${esc}${esc}red\u0000\u009btext${esc}[0m`;
+  const response = makeClient(async () => ({ code: 230002, msg: `bad ${controls}` }));
+  const responseResult = await recallOutboundMessage({
+    client: response.client,
+    messageId: 'om_x',
+  });
+  assert.equal(responseResult.ok, false);
+  assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(responseResult.message), false);
+  assert.match(responseResult.message, /bad/);
+
+  const thrown = makeClient(async () => {
+    throw new Error(`boom ${controls}`);
+  });
+  const thrownResult = await recallOutboundMessage({
+    client: thrown.client,
+    messageId: 'om_x',
+  });
+  assert.equal(thrownResult.ok, false);
+  assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(thrownResult.message), false);
+  assert.match(thrownResult.message, /boom/);
+});
+
 test('recall: missing SDK API and invalid ids fail closed without throwing', async () => {
   for (const client of [null, undefined, 42, {}, { im: {} }, { im: { message: {} } }]) {
     const result = await recallOutboundMessage({ client, messageId: 'om_x' });

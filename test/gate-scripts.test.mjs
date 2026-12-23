@@ -249,6 +249,115 @@ test('lint-gate detects focused tests and statements across lexer contexts', asy
   });
 });
 
+test('lint-gate handles R5 namespace/grouped focused tests and lexer edge cases', async () => {
+  const dbg = DEBUG_STATEMENT;
+  const focusedFixtures = {
+    'test/namespace.test.mjs': 'import * as nt from "node:test";\nnt.test.only("x", () => {});\n',
+    'test/grouped.test.mjs': '(test).only("x", () => {});\n',
+    'test/nested-grouped.test.mjs': '((describe)).only("x", () => {});\n',
+    'test/namespace-grouped.test.mjs': '(nt.test).only("x", () => {});\n',
+    'test/unicode-only.test.mjs': 'test.\\u006fnly("x", () => {});\n',
+    'test/unicode-name.test.mjs': 't\\u0065st.only("x", () => {});\n',
+    'test/grouped-unicode.test.mjs': '(t\\u0065st).\\u006fnly("x", () => {});\n',
+  };
+  await withFixture(focusedFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of Object.keys(focusedFixtures)) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'LINT_FOCUSED_TEST'),
+        `missing LINT_FOCUSED_TEST for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+
+  const cleanFocus = {
+    'test/namespace-options.test.mjs': 'nt.test("x", { only: true }, () => {});\n',
+    'test/grouped-property-options.test.mjs': '(schema.test)("x", { only: true }, () => {});\n',
+    'test/call-result-member.test.mjs': 'foo(test).only("x", () => {});\n',
+  };
+  await withFixture(cleanFocus, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  const debuggerFixtures = {
+    'src/property-default-mjs.mjs': `const x = a ? b ? obj.default : c : {v:1} / 2; ${dbg};\n`,
+    'src/mixin-class-key.mjs': `const C = class extends mixin({ class: 1 }) {} / 2; ${dbg};\n`,
+    'src/class-heritage-brace.mjs': `const C = class extends class {} {} / 2; ${dbg};\n`,
+    'src/debugger-paren.mjs': `${dbg}\n(foo());\n`,
+    'src/debugger-paren-block.mjs': `{\n${dbg}\n(foo());\n}\n`,
+    'src/case-nullish-debugger.mjs': `switch (x) {\n  case a ?? b: {\n    ${dbg};\n  }\n}\n`,
+    'src/asi-block-debugger.mjs': `foo()\n{\n  ${dbg};\n}\n`,
+    'src/for-of-debugger.mjs': `for (obj.prop of xs) { ${dbg}; }\n`,
+  };
+  await withFixture(debuggerFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of Object.keys(debuggerFixtures)) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'LINT_DEBUGGER'),
+        `missing LINT_DEBUGGER for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+
+  const cleanContexts = {
+    'src/clean-extends-class.mjs': `class A extends (class {}) {}\n/${dbg}/.test("x");\n`,
+    'src/clean-extends-regex.mjs': `class A extends /${dbg}/.constructor {}\n`,
+    'src/clean-class-field.mjs': 'class A extends class {} { debugger }\nclass B extends function() {} { debugger }\n',
+    'src/clean-property-default.mjs': `const x = a ? b ? obj.default : c : {v:1} / 2;\n/${dbg}/.test(x);\n`,
+    'src/clean-case-nullish.mjs': `switch (x) {\n  case a ?? b: {\n    work();\n  }\n  /${dbg}/.test("x");\n}\n`,
+    'src/clean-case-optional.mjs': `switch (x) {\n  case a?.b: {\n    work();\n  }\n  /${dbg}/.test("x");\n}\n`,
+    'src/clean-asi-call.mjs': `foo()\n{\n  bar();\n}\n/${dbg}/.test("x");\n`,
+    'src/clean-asi-const.mjs': `const x = 1\n{\n  bar();\n}\n/${dbg}/.test("x");\n`,
+    'src/clean-asi-array.mjs': `const x = []\n{\n  bar();\n}\n/${dbg}/.test("x");\n`,
+    'src/clean-for-of-regex.mjs': `for (obj.prop of /${dbg}/.test(x) ? [] : []) {}\n`,
+  };
+  await withFixture(cleanContexts, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+});
+
+test('build-gate handles R5 class-heritage, for-of and from-identifier contexts', async () => {
+  const cleanVariants = {
+    'src/index.mjs': [
+      'class CleanHeritageA extends (class {}) {}',
+      "class CleanHeritageB extends /from '.\\/missing.mjs'/.constructor {}",
+      "for (obj.prop of /from '.\\/missing.mjs'/.exec(s) || []) {}",
+      'export function f(from) {',
+      '  return from',
+      '  "./missing.mjs";',
+      '}',
+      'const mixinClass = class extends mixin({ class: 1 }) {} / 2;',
+      'const classExpr = class extends class {} {} / 2;',
+      "export const ok = /from '.\\/missing.mjs'/.test('x');",
+      '',
+    ].join('\n'),
+  };
+  await withFixture(validPackageFixture(cleanVariants), async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  const brokenVariants = [
+    ['property-default', 'const x = a ? b ? obj.default : c : {v:1} / 2; import("./missing.mjs");\nexport { x };\n'],
+    ['mixin-class-key', 'const C = class extends mixin({ class: 1 }) {} / 2; import("./missing.mjs");\nexport { C };\n'],
+    ['class-expr-heritage', 'const C = class extends class {} {} / 2; import("./missing.mjs");\nexport { C };\n'],
+  ];
+  for (const [name, source] of brokenVariants) {
+    await withFixture(validPackageFixture({ 'src/index.mjs': source }), async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, false, `${name} should fail`);
+      assert.ok(
+        codesFor(result).includes('BUILD_IMPORT_UNRESOLVED'),
+        `${name} missing BUILD_IMPORT_UNRESOLVED: ${JSON.stringify(codesFor(result))}`,
+      );
+    });
+  }
+});
+
 test('build-gate passes on the repository and resolves the ESM entry graph', async () => {
   const ok = runBuild({ root: REPO_ROOT });
   assert.equal(ok.ok, true, JSON.stringify(ok.findings));

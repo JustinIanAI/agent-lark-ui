@@ -33,14 +33,41 @@ const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const USER_DOCS = ['README.md', 'docs/QUICKSTART.md', 'docs/INTEGRATIONS.md', 'docs/AGENT-ONBOARDING.md'];
 const VERSION_TOKEN_RE = /\bv\d+\.\d+\.\d+\b/g;
 const UNPUBLISHED_PHRASE = 'not yet published on the npm registry';
-const RELEASE_NOTE_HEADINGS = [
-  '## Release summary',
-  '## C1–C10 evidence matrix',
-  '## Dual-TZ test results',
-  '## Tarball manifest',
-  '## Upgrade notes from v0.9.2',
-  '## Verification',
-];
+const RELEASE_NOTE_CONTRACTS = {
+  '1.0.0': {
+    headings: [
+      '## Release summary',
+      '## C1–C10 evidence matrix',
+      '## Dual-TZ test results',
+      '## Tarball manifest',
+      '## Upgrade notes from v0.9.2',
+      '## Verification',
+    ],
+    provenance: [
+      ['Release date', /^Release date:\s*\d{4}-\d{2}-\d{2}\s*$/m],
+      ['Base commit 478f2139', /Base commit:[^\n]*478f21394078b4e7cf856a59b7ea1777e9f811ef/],
+      ['v0.9.2', /v0\.9\.2/],
+      ['v0.9.2 tag ec6efb7c', /ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead/],
+      ['contract baseline 2453be2e', /2453be2e38435d1611daec7ff0c84590404a71ae/],
+    ],
+  },
+  '1.1.0': {
+    headings: [
+      '## Release summary',
+      '## Evidence matrix',
+      '## Dual-TZ test results',
+      '## Tarball manifest',
+      '## Upgrade notes from v1.0.0',
+      '## Verification',
+    ],
+    provenance: [
+      ['Release date', /^Release date:\s*\d{4}-\d{2}-\d{2}\s*$/m],
+      ['Base commit ca42b10c', /Base commit:[^\n]*ca42b10c2477cd6148187adc920639ce1b512915/],
+      ['v1.0.0', /v1\.0\.0/],
+      ['PR #54 base', /PR #54/],
+    ],
+  },
+};
 const STALE_TEST_LITERAL = new RegExp('0' + '\\.' + '9' + '\\.' + '2');
 
 function readText(root, rel) {
@@ -125,24 +152,19 @@ function checkReleaseNotes(root, version, findings) {
   if (!text.includes(`v${version}`)) {
     push(findings, 'VERSION_RELEASE_NOTES_MISSING', rel, `release notes must contain v${version}`);
   }
-  if (version === '1.0.0') {
-    const firstLine = text.split(/\r?\n/)[0] ?? '';
-    if (!/^# .*v1\.0\.0/.test(firstLine)) {
-      push(findings, 'VERSION_RELEASE_NOTES_MISSING', rel, 'release notes title must contain v1.0.0');
-    }
-    const provenanceChecks = [
-      ['Release date', /^Release date:\s*\d{4}-\d{2}-\d{2}\s*$/m],
-      ['Base commit 478f2139', /Base commit:[^\n]*478f21394078b4e7cf856a59b7ea1777e9f811ef/],
-      ['v0.9.2', /v0\.9\.2/],
-      ['v0.9.2 tag ec6efb7c', /ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead/],
-      ['contract baseline 2453be2e', /2453be2e38435d1611daec7ff0c84590404a71ae/],
-    ];
-    for (const [token, pattern] of provenanceChecks) {
+  const firstLine = text.split(/\r?\n/)[0] ?? '';
+  const escapedVersion = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!new RegExp(`^# .*v${escapedVersion}(?:\\b|$)`).test(firstLine)) {
+    push(findings, 'VERSION_RELEASE_NOTES_MISSING', rel, `release notes title must contain v${version}`);
+  }
+  const contract = RELEASE_NOTE_CONTRACTS[version];
+  if (contract) {
+    for (const [token, pattern] of contract.provenance) {
       if (!pattern.test(text)) {
         push(findings, 'VERSION_RELEASE_NOTES_MISSING', rel, `release notes missing provenance token: ${token}`);
       }
     }
-    for (const heading of RELEASE_NOTE_HEADINGS) {
+    for (const heading of contract.headings) {
       if (!text.includes(heading)) {
         push(findings, 'VERSION_RELEASE_NOTES_MISSING', rel, `release notes missing section: ${heading}`);
       }

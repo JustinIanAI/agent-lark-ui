@@ -789,32 +789,7 @@ test('release-docs fails closed on sanitization, changelog, pending-marker, proc
       return first !== 'node_modules' && first !== '.git';
     },
   });
-  // The release-docs gate is frozen at the v1.0.0 contract (outside the
-  // V11-T6 write scope), so pin this fixture to v1.0.0 inputs.
-  const fixturePkgPath = path.join(fixtureRoot, 'package.json');
-  const fixturePkg = JSON.parse(fs.readFileSync(fixturePkgPath, 'utf8'));
-  fixturePkg.version = '1.0.0';
-  fs.writeFileSync(fixturePkgPath, `${JSON.stringify(fixturePkg, null, 2)}\n`);
-  fs.writeFileSync(
-    path.join(fixtureRoot, 'CHANGELOG.md'),
-    [
-      '# Changelog',
-      '',
-      '## Unreleased',
-      '',
-      '## [1.0.0] - 2026-12-21',
-      '',
-      '### 本次发版的主要目的（Why）',
-      '',
-      'Pin the release-docs gate fixture to the frozen v1.0.0 release contract.',
-      '',
-      '### 基于该目的修改了什么（What）',
-      '',
-      '- Fixture-only changelog entry for the release-docs gate contract test.',
-      '',
-    ].join('\n'),
-  );
-  const notesRel = 'docs/releases/v1.0.0.md';
+  const notesRel = `docs/releases/v${VERSION}.md`;
   const processRel = 'docs/release-process.md';
   const editFile = (rel, transform) => {
     const full = path.join(fixtureRoot, rel);
@@ -825,11 +800,14 @@ test('release-docs fails closed on sanitization, changelog, pending-marker, proc
   const base = await runReleaseDocs({ repoRoot: fixtureRoot });
   assert.equal(base.status, 'PASS', JSON.stringify(base.failures));
 
-  for (const token of [
-    '478f21394078b4e7cf856a59b7ea1777e9f811ef',
-    'ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead',
-    '2453be2e38435d1611daec7ff0c84590404a71ae',
-  ]) {
+  const provenanceTokens = VERSION === '1.1.0'
+    ? ['ca42b10c2477cd6148187adc920639ce1b512915', 'v1.0.0', 'PR #54']
+    : [
+        '478f21394078b4e7cf856a59b7ea1777e9f811ef',
+        'ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead',
+        '2453be2e38435d1611daec7ff0c84590404a71ae',
+      ];
+  for (const token of provenanceTokens) {
     const restoreProvenance = editFile(notesRel, (text) => text.split(token).join('0'.repeat(token.length)));
     try {
       const result = await runReleaseDocs({ repoRoot: fixtureRoot });

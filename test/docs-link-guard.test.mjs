@@ -119,9 +119,11 @@ test('README and docs internal vocabulary fail with file-specific codes', () => 
 test('release notes allow historical docs but reject current-version specs links', () => {
   withFixture(
     {
+      'package.json': JSON.stringify({ name: 'agent-lark-ui', version: '1.1.0' }),
       'README.md': '# Readme\n',
       'docs/releases/v0.6.0.md': '# v0.6.0\n\n[Old](../specs/whatever.md)\n',
-      'docs/releases/v1.0.0.md': '# v1.0.0\n\n[Spec](../specs/feature.md)\n',
+      'docs/releases/v1.0.0.md': '# v1.0.0\n\n[Historical](../specs/feature.md)\n',
+      'docs/releases/v1.1.0.md': '# v1.1.0\n\n[Current](../specs/feature.md)\n',
       'docs/specs/feature.md': '# Feature\n',
     },
     (root) => {
@@ -129,7 +131,7 @@ test('release notes allow historical docs but reject current-version specs links
       assert.equal(result.ok, false);
       const vocab = result.findings.filter((finding) => finding.code === 'DOCS_INTERNAL_VOCAB');
       assert.equal(vocab.length, 1);
-      assert.equal(vocab[0].file, 'docs/releases/v1.0.0.md');
+      assert.equal(vocab[0].file, 'docs/releases/v1.1.0.md');
       assert.equal(vocab[0].target, 'specs/');
     },
   );

@@ -919,6 +919,83 @@ test('build-gate handles R10 private and control methods, new heritage and sourc
   });
 });
 
+test('lint-gate handles R12 arrow ASI, call/apply focused calls, dynamic imports and labeled-break regexes', async () => {
+  const focusedFixtures = {
+    'test/r12-call-options.test.mjs': "test.call(null, 'x', { only: true }, () => {});\n",
+    'test/r12-apply-options.test.mjs': "test.apply(null, ['x', { only: true }, () => {}]);\n",
+    'test/r12-alias-call-options.test.mjs': "import t from 'node:test';\nt.call(null, 'x', { only: true }, () => {});\n",
+    'test/r12-cjs-alias-apply-options.test.cjs': "const t = require('node:test');\nt.apply(null, ['x', { only: true }, () => {}]);\n",
+    'test/r12-property-call-options.test.mjs': "import t from 'node:test';\nt.test.call(null, 'x', { only: true }, () => {});\n",
+    'test/r12-bracket-call-options.test.mjs': "test['call'](null, 'x', { only: true }, () => {});\n",
+    'test/r12-optional-call-options.test.mjs': "test.call?.(null, 'x', { only: true }, () => {});\n",
+    'test/r12-call-context.test.mjs': "test.call(null, 'p', (t) => { t.test('x', { only: true }, () => {}); });\n",
+    'test/r12-apply-context.test.mjs': "test.apply(null, ['p', (t) => { t.test('x', { only: true }, () => {}); }]);\n",
+    'test/r12-only-call.test.mjs': "import { only } from 'node:test';\nonly.call(null, 'x', () => {});\n",
+    'test/r12-dynamic-test.test.mjs': "const { test } = await import('node:test');\ntest('x', { only: true }, () => {});\n",
+    'test/r12-dynamic-only.test.mjs': "const { only } = await import('node:test');\nonly('x', () => {});\n",
+    'test/r12-dynamic-only-alias.test.mjs': "const { only: o } = await import('node:test');\no('x', () => {});\n",
+    'test/r12-dynamic-test-alias.test.mjs': "const { test: t } = await import('node:test');\nt.test('x', { only: true }, () => {});\n",
+    'test/r12-dynamic-namespace.test.mjs': "const nt = await import('node:test');\nnt.test.only('x', () => {});\n",
+    'test/r12-dynamic-cjs.test.cjs': "async function f() {\n  const { test } = await import('node:test');\n  test('x', { only: true }, () => {});\n}\nf();\n",
+    'test/r12-dynamic-default-alias.test.mjs': "const { default: t } = await import('node:test');\nt('x', { only: true }, () => {});\n",
+  };
+  await withFixture(focusedFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of Object.keys(focusedFixtures)) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'LINT_FOCUSED_TEST'),
+        `missing LINT_FOCUSED_TEST for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+
+  const cleanFixtures = {
+    'test/r12-async-arrow-asi-await.test.cjs': "async function f() {\n  const cb = () => 1\n  await /debugger/.test('x')\n}\nf();\n",
+    'test/r12-multiline-call-async-arrow.test.cjs': "async function f() {\n  const cb = async () => foo(\n    bar\n  ) + await /debugger/.test('x')\n  return cb\n}\nf();\n",
+    'test/r12-uninvoked-call-reference.test.mjs': "const c = test.call;\nc(null, 'x', { only: true });\n",
+    'test/r12-call-false-options.test.mjs': "test.call(null, 'x', { only: false }, () => {});\n",
+    'test/r12-apply-false-options.test.mjs': "test.apply(null, ['x', { only: false }, () => {}]);\n",
+    'test/r12-method-only-call-chain.test.mjs': "const o = { only() { return 1; } };\no.call(null);\n",
+    'test/r12-dynamic-non-test-shadow.test.mjs': "const { test } = await import('./helper.mjs');\ntest.only('x', () => {});\n",
+    'test/r12-labeled-break-regex.test.mjs': "outer: while (condition) {\n  break outer\n  /debugger/.test('x');\n}\n",
+    'test/r12-labeled-continue-regex.test.mjs': "outer: while (condition) {\n  continue outer\n  /debugger/.test('x');\n}\n",
+    'test/r12-labeled-break-regex.test.cjs': "outer: while (condition) {\n  break outer\n  /debugger/.test('x');\n}\n",
+  };
+  await withFixture(cleanFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+});
+
+test('build-gate handles R12 arrow ASI boundaries and labeled-break regexes', async () => {
+  const brokenCases = [
+    ['cjs-division-after-arrow-asi', "src/entry.cjs",
+      "const await = 8\nconst f = async () => 1\nconst x = await / import('./missing.mjs') / 2\n"],
+  ];
+  for (const [name, rel, source] of brokenCases) {
+    const overrides = {
+      'src/index.mjs': "import './entry.cjs';\nexport const ok = 1;\n",
+      'src/entry.cjs': source,
+    };
+    await withFixture(validPackageFixture(overrides), async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, false, `${name} should fail`);
+      assert.ok(codesFor(result).includes('BUILD_IMPORT_UNRESOLVED'), JSON.stringify(codesFor(result)));
+    });
+  }
+
+  const cleanSource = "outer: while (false) {\n  break outer\n  /import('\\.\\/missing.mjs')/.test('x');\n}\n";
+  const clean = validPackageFixture({
+    'src/index.mjs': "import './entry.cjs';\nexport const ok = 1;\n",
+    'src/entry.cjs': cleanSource,
+  });
+  await withFixture(clean, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+});
+
 test('lint-gate handles R11 alias receivers, only exports, CJS requires and callback forms', async () => {
   const focusedFixtures = {
     'test/r11-alias-describe-only.test.mjs': "import t from 'node:test';\nt.describe.only('x', () => {});\n",

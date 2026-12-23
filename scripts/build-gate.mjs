@@ -602,11 +602,50 @@ function arrowFlags(tokens, arrowIndex) {
   return { functionBody: true, functionAsync: async, functionGenerator: false };
 }
 
-function activeConciseArrowContext(tokens) {
+const ARROW_CONTINUATION_LEFT = new Set([
+  '.', '?', ':', ',', '=', '+', '-', '*', '/', '%', '<', '>', '&', '|', '^',
+  '=>', '!', '~',
+]);
+const ARROW_CONTINUATION_START = new Set([
+  '.', '?', ':', '(', '[', '=', '+', '-', '*', '/', '%', '<', '>', '&', '|', '^',
+]);
+const ARROW_CONTINUATION_KEYWORDS = new Set(['in', 'instanceof', 'new', 'typeof', 'void', 'delete']);
+
+function arrowLineContinues(tokens, prevIndex, next) {
+  const prev = tokens[prevIndex];
+  if (!prev || !next) return false;
+  if (prev.type === 'punct') {
+    if (prev.value === '(' || prev.value === '[' || prev.value === '{') return true;
+    if (ARROW_CONTINUATION_LEFT.has(prev.value)) return true;
+  }
+  if (prev.type === 'ident' && !isPropertyAccessAt(tokens, prevIndex)) {
+    if (prev.value === 'await' || prev.value === 'yield') return Boolean(prev.isKeyword);
+    if (ARROW_CONTINUATION_KEYWORDS.has(prev.value)) return true;
+  }
+  if (next.type === 'template') return true;
+  if (next.type === 'punct' && ARROW_CONTINUATION_START.has(next.value)) return true;
+  return Boolean(next.type === 'ident' && (next.value === 'in' || next.value === 'instanceof'));
+}
+
+function activeConciseArrowContext(tokens, currentToken) {
+  if (tokens.length && currentToken
+      && typeof tokens[tokens.length - 1].line === 'number'
+      && typeof currentToken.line === 'number'
+      && currentToken.line > tokens[tokens.length - 1].line
+      && !arrowLineContinues(tokens, tokens.length - 1, currentToken)) {
+    return null;
+  }
   let parens = 0;
   let brackets = 0;
   let braces = 0;
   for (let i = tokens.length - 1; i >= 0; i -= 1) {
+    if (parens === 0 && brackets === 0 && braces === 0
+        && i + 1 < tokens.length
+        && typeof tokens[i + 1].line === 'number' && typeof tokens[i].line === 'number'
+        && tokens[i + 1].line > tokens[i].line
+        && !arrowLineContinues(tokens, i, tokens[i + 1])) {
+      return null;
+    }
     const token = tokens[i];
     if (token.type === 'punct') {
       if (token.value === ')') {
@@ -714,11 +753,17 @@ function braceKindFor(tokens, braceKinds, line, parenKinds) {
   return objectFrame;
 }
 
-function isRegexStart(tokens) {
+function isRegexStart(tokens, line) {
   const prev = tokens[tokens.length - 1];
   if (!prev) return true;
   if (prev.type === 'ident') {
     if (isPropertyAccessAt(tokens, tokens.length - 1)) return false;
+    const before = tokens[tokens.length - 2];
+    if (before?.type === 'ident' && (before.value === 'break' || before.value === 'continue')
+        && !isPropertyAccessAt(tokens, tokens.length - 2)
+        && typeof line === 'number' && typeof prev.line === 'number' && line > prev.line) {
+      return true;
+    }
     if (prev.value === 'of') return Boolean(prev.forOf);
     if (prev.value === 'await' || prev.value === 'yield') return Boolean(prev.isKeyword);
     return REGEX_AFTER_KEYWORDS.has(prev.value);
@@ -887,7 +932,7 @@ function pushIdentifier(tokens, value, line, braceKinds, parenKinds, isModule = 
   const token = { type: 'ident', value, line };
   let fnContext = currentFunctionContext(braceKinds);
   if (value === 'await' || value === 'yield') {
-    const arrowContext = activeConciseArrowContext(tokens);
+    const arrowContext = activeConciseArrowContext(tokens, { type: 'ident', value, line });
     if (arrowContext) {
       fnContext = {
         async: Boolean(arrowContext.functionAsync),
@@ -1107,7 +1152,7 @@ function tokenize(text, isModule = true) {
       index += 1;
       continue;
     }
-    if (ch === '/' && isRegexStart(tokens)) {
+    if (ch === '/' && isRegexStart(tokens, line)) {
       const startLine = line;
       index += 1;
       let inClass = false;

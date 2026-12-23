@@ -1848,10 +1848,11 @@ function propertyChainAfterModuleCall(tokens, matches, callIndex, callClose) {
   let last = null;
   for (;;) {
     const token = tokens[p];
-    if (!(token?.type === 'punct' && (token.value === '.' || token.value === '?'))) break;
     let propAt = -1;
-    if (token.value === '.') propAt = p + 1;
-    else if (tokens[p + 1]?.type === 'punct' && tokens[p + 1].value === '.') propAt = p + 2;
+    if (token?.type === 'punct' && token.value === '[') propAt = p;
+    else if (token?.type === 'punct' && token.value === '.') propAt = p + 1;
+    else if (token?.type === 'punct' && token.value === '?'
+        && tokens[p + 1]?.type === 'punct' && tokens[p + 1].value === '.') propAt = p + 2;
     else break;
     const prop = tokens[propAt];
     if (prop?.type === 'ident') {

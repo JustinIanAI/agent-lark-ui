@@ -142,7 +142,7 @@ function escapeClassLiteralChar(ch) {
 function compileCharClass(pattern, start) {
   let i = start + 1;
   let negated = false;
-  if (pattern[i] === '!') {
+  if (pattern[i] === '!' || pattern[i] === '^') {
     negated = true;
     i += 1;
   }
@@ -327,7 +327,7 @@ function compileGlobFragment(pattern) {
 
 function globPatternToRegExp(pattern) {
   try {
-    return new RegExp(`^${compileGlobFragment(pattern)}$`);
+    return new RegExp(`^${compileGlobFragment(pattern)}$`, 'i');
   } catch {
     return /(?!)/;
   }
@@ -337,7 +337,11 @@ function matchesFileEntry(rel, entry) {
   let pattern = String(entry).replace(/^\.\//, '').replace(/\/+$/, '');
   if (!pattern) return false;
   if (pattern.endsWith('/*')) pattern = `${pattern.slice(0, -2)}/**`;
-  if (!hasGlobMagic(pattern)) return rel === pattern || rel.startsWith(`${pattern}/`);
+  if (!hasGlobMagic(pattern)) {
+    const lowerRel = rel.toLowerCase();
+    const lowerPattern = pattern.toLowerCase();
+    return lowerRel === lowerPattern || lowerRel.startsWith(`${lowerPattern}/`);
+  }
   const matchBase = !pattern.includes('/');
   const target = matchBase ? rel.slice(rel.lastIndexOf('/') + 1) : rel;
   for (const expanded of expandBraces(pattern)) {

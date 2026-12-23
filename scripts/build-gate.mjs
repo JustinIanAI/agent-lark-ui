@@ -32,6 +32,7 @@ export const RULES = Object.freeze([
   'BUILD_IMPORT_OUTSIDE_ROOT',
   'BUILD_IMPORT_NOT_PACKED',
   'BUILD_ENTRY_NOT_PACKED',
+  'BUILD_FS_READ_FAILED',
 ]);
 
 const NODE_SHEBANG = '#!/usr/bin/env -S node --';
@@ -192,53 +193,113 @@ function findBraceOpen(pattern) {
   return -1;
 }
 
+function balancedBraceMatch(str) {
+  let ai = str.indexOf('{');
+  let bi = str.indexOf('}', ai + 1);
+  if (!(ai >= 0 && bi > 0)) return null;
+  const begs = [];
+  let left = str.length;
+  let right;
+  let result;
+  let i = ai;
+  while (i >= 0 && !result) {
+    if (i === ai) {
+      begs.push(i);
+      ai = str.indexOf('{', i + 1);
+    } else if (begs.length === 1) {
+      const r = begs.pop();
+      if (r !== undefined) result = [r, bi];
+    } else {
+      const beg = begs.pop();
+      if (beg !== undefined && beg < left) {
+        left = beg;
+        right = bi;
+      }
+      bi = str.indexOf('}', i + 1);
+    }
+    i = ai < bi && ai >= 0 ? ai : bi;
+  }
+  if (begs.length && right !== undefined) result = [left, right];
+  if (!result) return null;
+  const [start, end] = result;
+  return {
+    pre: str.slice(0, start),
+    body: str.slice(start + 1, end),
+    post: str.slice(end + 1),
+  };
+}
+
+function parseCommaPartsEscaped(str) {
+  if (!str) return [''];
+  const match = balancedBraceMatch(str);
+  if (!match) return str.split(',');
+  const { pre, body, post } = match;
+  const parts = pre.split(',');
+  parts[parts.length - 1] += `{${body}}`;
+  const postParts = parseCommaPartsEscaped(post);
+  if (post.length) {
+    parts[parts.length - 1] += postParts.shift();
+    parts.push(...postParts);
+  }
+  return parts;
+}
+
 function expandBracesTransformed(pattern) {
-  const open = findBraceOpen(pattern);
-  if (open < 0) return [pattern];
-  let depth = 0;
-  let close = -1;
-  for (let i = open; i < pattern.length; i += 1) {
-    if (pattern[i] === '{') depth += 1;
-    else if (pattern[i] === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        close = i;
-        break;
+  if (!pattern) return [];
+  const max = 100000;
+  const escapedClose = BRACE_ESCAPE_TOKENS['}'];
+  const expandInner = (str, isTop) => {
+    const expansions = [];
+    const match = balancedBraceMatch(str);
+    if (!match) return [str];
+    const pre = match.pre;
+    const body = match.body;
+    const post = match.post.length ? expandInner(match.post, false) : [''];
+    if (/\$$/.test(pre)) {
+      for (let k = 0; k < post.length && k < max; k += 1) {
+        expansions.push(`${pre}{${body}}${post[k]}`);
+      }
+      return expansions;
+    }
+    const isNumeric = /^-?\d+\.\.-?\d+(?:\.\.-?\d+)?$/.test(body);
+    const isAlpha = /^[a-zA-Z]\.\.[a-zA-Z](?:\.\.-?\d+)?$/.test(body);
+    const isSequence = isNumeric || isAlpha;
+    const isOptions = body.indexOf(',') >= 0;
+    if (!isSequence && !isOptions) {
+      if (/,(?!,).*\}/.test(match.post)) {
+        return expandInner(`${pre}{${body}${escapedClose}${match.post}`, true);
+      }
+      return [str];
+    }
+    let parts;
+    if (isSequence) {
+      parts = body.split(/\.\./);
+    } else {
+      parts = parseCommaPartsEscaped(body);
+      if (parts.length === 1 && parts[0] !== undefined) {
+        parts = expandInner(parts[0], false).map((part) => `{${part}}`);
+        if (parts.length === 1) return post.map((suffix) => `${pre}${parts[0]}${suffix}`);
       }
     }
-  }
-  if (close < 0) return [pattern];
-  const prefix = pattern.slice(0, open);
-  const suffix = pattern.slice(close + 1);
-  const body = pattern.slice(open + 1, close);
-  const parts = [];
-  let partStart = 0;
-  let innerDepth = 0;
-  for (let i = 0; i <= body.length; i += 1) {
-    if (i === body.length || (body[i] === ',' && innerDepth === 0)) {
-      parts.push(body.slice(partStart, i));
-      partStart = i + 1;
-      continue;
+    let values;
+    if (isSequence && parts[0] !== undefined && parts[1] !== undefined) {
+      values = expandBraceRange(body) ?? [];
+    } else {
+      values = [];
+      for (const part of parts) {
+        for (const expanded of expandInner(part, false)) values.push(expanded);
+      }
     }
-    if (body[i] === '{') innerDepth += 1;
-    else if (body[i] === '}') innerDepth -= 1;
-  }
-  let variants;
-  if (parts.length > 1) {
-    variants = parts;
-  } else {
-    const range = expandBraceRange(body);
-    if (!range) {
-      const suffixExpanded = expandBracesTransformed(suffix);
-      return suffixExpanded.map((expanded) => `${pattern.slice(0, close + 1)}${expanded}`);
+    for (const value of values) {
+      for (const suffix of post) {
+        if (expansions.length >= max) break;
+        const expansion = `${pre}${value}${suffix}`;
+        if (!isTop || isSequence || expansion) expansions.push(expansion);
+      }
     }
-    variants = range;
-  }
-  const out = [];
-  for (const part of variants) {
-    for (const expanded of expandBracesTransformed(`${prefix}${part}${suffix}`)) out.push(expanded);
-  }
-  return out;
+    return expansions;
+  };
+  return expandInner(pattern, true);
 }
 
 function expandBraces(pattern) {
@@ -770,13 +831,16 @@ function parseIgnoreRules(text) {
   return rules;
 }
 
-function readIgnoreFile(filePath) {
+function readIgnoreFile(filePath, report) {
+  let text;
   try {
-    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return null;
-    return parseIgnoreRules(fs.readFileSync(filePath, 'utf8'));
-  } catch {
+    text = fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if (error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return null;
+    if (report) report(filePath, `unable to read ignore file: ${error?.message ?? String(error)}`);
     return null;
   }
+  return parseIgnoreRules(text);
 }
 
 function ignoreRuleMatches(rel, rule) {
@@ -787,48 +851,119 @@ function ignoreRuleMatches(rel, rule) {
     const base = value.slice(value.lastIndexOf('/') + 1);
     return rule.regex.test(base);
   };
-  if (rule.negated && !rule.dirOnly) return match(target);
+  if (rule.dirOnly) {
+    if (!target.endsWith('/')) return false;
+    return match(target.slice(0, -1));
+  }
+  if (rule.negated) return match(target);
   const parts = target.split('/');
-  const limit = rule.dirOnly ? parts.length - 1 : parts.length;
-  for (let i = 1; i <= limit; i += 1) {
+  for (let i = 1; i <= parts.length; i += 1) {
     if (match(parts.slice(0, i).join('/'))) return true;
   }
   return false;
 }
 
-function applyIgnoreFiles(rel, pkg, root, initialIncluded) {
-  if (!root) return initialIncluded;
-  let included = initialIncluded;
-  const parts = rel.split('/');
-  for (let level = 0; level < parts.length; level += 1) {
-    const relative = parts.slice(level).join('/');
+function ignoreRuleMatchesPartial(rel, rule) {
+  if (rule.negated) {
+    if (ignoreRuleMatches(rel, rule)) return true;
+    const target = rel.toLowerCase().replace(/\/+$/, '');
+    for (const expanded of expandBraces(rule.pattern.toLowerCase())) {
+      if (!expanded.includes('/') && !rule.anchored) {
+        const base = target.slice(target.lastIndexOf('/') + 1);
+        if (globPartialDirectoryMatch(expanded, base)) return true;
+      } else if (globPartialDirectoryMatch(expanded, target)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return ignoreRuleMatches(rel, rule) || ignoreRuleMatches(`${rel}/`, rule);
+}
+
+function ignoreRulesForLevel(level, parts, pkg, root, report) {
+  const dir = level === 0 ? '' : parts.slice(0, level).join('/');
+  const npmRules = readIgnoreFile(path.resolve(root, dir, '.npmignore'), report);
+  const gitRules = readIgnoreFile(path.resolve(root, dir, '.gitignore'), report);
+  if (level === 0 && Array.isArray(pkg.files)) return [];
+  return npmRules ?? gitRules;
+}
+
+function applyRequiredRules(requiredByTopDir, parts, level, relative, included) {
+  if (!requiredByTopDir || level < 1) return included;
+  const rules = requiredByTopDir.get(parts[0].toLowerCase());
+  if (!rules) return included;
+  let next = included;
+  for (const rule of rules) {
+    if (ignoreRuleMatches(relative, rule)) next = true;
+  }
+  return next;
+}
+
+function directoryPrefixPasses(dirParts, pkg, root, report, requiredByTopDir) {
+  let included = true;
+  for (let level = 0; level < dirParts.length; level += 1) {
+    const relative = dirParts.slice(level).join('/');
     if (isDefaultExcludedPath(relative)) included = false;
-    let rules = null;
-    if (level === 0) {
-      if (!Array.isArray(pkg.files)) {
-        rules = readIgnoreFile(path.join(root, '.npmignore'))
-          ?? readIgnoreFile(path.join(root, '.gitignore'));
-      }
-    } else {
-      const dir = parts.slice(0, level).join('/');
-      rules = readIgnoreFile(path.resolve(root, dir, '.npmignore'))
-        ?? readIgnoreFile(path.resolve(root, dir, '.gitignore'));
-    }
-    if (!rules) continue;
-    for (const rule of rules) {
-      if (rule.negated !== included && ignoreRuleMatches(relative, rule)) {
-        included = rule.negated;
+    const rules = ignoreRulesForLevel(level, dirParts, pkg, root, report);
+    if (rules) {
+      for (const rule of rules) {
+        if (rule.negated !== included && ignoreRuleMatchesPartial(relative, rule)) {
+          included = rule.negated;
+        }
       }
     }
+    included = applyRequiredRules(requiredByTopDir, dirParts, level, relative, included);
   }
   return included;
 }
 
-function isPublishablePath(rel, pkg, root) {
+function applyIgnoreLevels(rel, pkg, root, initialIncluded, report, requiredByTopDir) {
+  const parts = rel.split('/');
+  let included = initialIncluded;
+  for (let level = 0; level < parts.length; level += 1) {
+    const relative = parts.slice(level).join('/');
+    if (isDefaultExcludedPath(relative)) included = false;
+    const rules = ignoreRulesForLevel(level, parts, pkg, root, report);
+    if (rules) {
+      for (const rule of rules) {
+        if (rule.negated !== included && ignoreRuleMatches(relative, rule)) {
+          included = rule.negated;
+        }
+      }
+    }
+    included = applyRequiredRules(requiredByTopDir, parts, level, relative, included);
+  }
+  return included;
+}
+
+function applyIgnoreFiles(rel, pkg, root, initialIncluded, report, requiredByTopDir) {
+  if (!root) return initialIncluded;
+  const parts = rel.split('/');
+  for (let prefixLength = 1; prefixLength < parts.length; prefixLength += 1) {
+    if (!directoryPrefixPasses(parts.slice(0, prefixLength), pkg, root, report, requiredByTopDir)) return false;
+  }
+  return applyIgnoreLevels(rel, pkg, root, initialIncluded, report, requiredByTopDir);
+}
+
+function directoryEntryIncludedAsFile(dirRel, entries) {
+  let included = false;
+  for (const entry of entries) {
+    if (entry.specificFile) continue;
+    if (matchesFileEntry(dirRel, entry, true)) included = !entry.negated;
+  }
+  return included;
+}
+
+function specificEntryTargetMatches(entry, lowerRel) {
+  return entry.specificFile
+    && entry.target.replace(/\/+$/, '').toLowerCase() === lowerRel;
+}
+
+function isPublishablePath(rel, pkg, root, report) {
   if (isAlwaysIncludedPath(rel, pkg)) return true;
   if (isStrictMandatoryExcludedPath(rel)) return false;
   if (!Array.isArray(pkg.files)) {
-    return applyIgnoreFiles(rel, pkg, root, true);
+    return applyIgnoreFiles(rel, pkg, root, true, report);
   }
   const entries = [];
   for (const rawEntry of pkg.files) {
@@ -842,27 +977,65 @@ function isPublishablePath(rel, pkg, root) {
         const stat = fs.lstatSync(path.resolve(root, normalized.target));
         specificFile = stat.isFile();
         directory = stat.isDirectory();
-      } catch {
+      } catch (error) {
         specificFile = false;
         directory = false;
+        if (error && error.code !== 'ENOENT' && error.code !== 'ENOTDIR' && report) {
+          report(path.resolve(root, normalized.target), `unable to stat files entry: ${error?.message ?? String(error)}`);
+        }
       }
     }
     entries.push({ negated: normalized.negated, target: normalized.target, specificFile, directory });
   }
-  const lowerRel = rel.toLowerCase();
+  const requiredByTopDir = new Map();
   for (const entry of entries) {
-    if (!entry.specificFile) continue;
-    if (entry.target.replace(/\/+$/, '').toLowerCase() !== lowerRel) continue;
-    return !entry.negated;
+    if (!entry.specificFile || entry.negated) continue;
+    const targetParts = entry.target.replace(/\/+$/, '').split('/');
+    if (targetParts.length !== 2 || !targetParts[0] || !targetParts[1]) continue;
+    const dirKey = targetParts[0].toLowerCase();
+    const base = targetParts[1];
+    const list = requiredByTopDir.get(dirKey) ?? [];
+    list.push({
+      negated: true,
+      pattern: base,
+      dirOnly: false,
+      anchored: false,
+      regex: globPatternToRegExp(base),
+    });
+    requiredByTopDir.set(dirKey, list);
+  }
+  const lowerRel = rel.toLowerCase();
+  let specificFound = false;
+  let specificIncluded = false;
+  for (const entry of entries) {
+    if (!specificEntryTargetMatches(entry, lowerRel)) continue;
+    specificFound = true;
+    specificIncluded = !entry.negated;
+    break;
   }
   const parentTraversed = fileParentsAreTraversed(rel, entries, pkg);
-  let included = false;
+  if (!parentTraversed) return false;
+  let entryIncluded = false;
   for (const entry of entries) {
     if (entry.specificFile) continue;
-    if (matchesFileEntry(rel, entry, parentTraversed)) included = !entry.negated;
+    if (matchesFileEntry(rel, entry, true)) entryIncluded = !entry.negated;
   }
-  if (!included) return false;
-  return applyIgnoreFiles(rel, pkg, root, true);
+  let rootIncluded = specificFound ? specificIncluded : entryIncluded;
+  const parts = rel.split('/');
+  if (parts.length === 1 && specificFound) return specificIncluded;
+  const directChild = parts.length === 2;
+  if (directChild) {
+    const exact = directoryEntryIncludedAsFile(parts[0], entries);
+    if (!rootIncluded && !exact) return false;
+  } else if (parts.length > 2 && !rootIncluded) {
+    return false;
+  }
+  if (directChild) {
+    const dirParts = [parts[0]];
+    if (!directoryPrefixPasses(dirParts, pkg, root, report, requiredByTopDir)) return false;
+    return applyIgnoreLevels(rel, pkg, root, rootIncluded, report, requiredByTopDir);
+  }
+  return applyIgnoreFiles(rel, pkg, root, rootIncluded, report, requiredByTopDir);
 }
 
 function isInsideRoot(root, target) {
@@ -918,14 +1091,17 @@ function exportsWildcardToRegExp(pattern) {
   }
 }
 
-function expandExportsWildcard(pattern, root) {
+function expandExportsWildcard(pattern, root, report) {
   const variants = expandBraces(pattern).map((variant) => exportsWildcardToRegExp(variant));
   const matches = [];
   const walk = (dir, prefix) => {
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      if (error && error.code !== 'ENOENT' && report) {
+        report(dir, `unable to read directory for exports wildcard: ${error?.message ?? String(error)}`);
+      }
       return;
     }
     for (const entry of entries) {
@@ -2374,6 +2550,15 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
   const resolvedRoot = path.resolve(root);
   const findings = [];
   const push = (code, filePath, message) => findings.push({ code, path: filePath, message });
+  const reportedFs = new Set();
+  const reportFs = (filePath, message) => {
+    let relPath = path.isAbsolute(filePath) ? path.relative(resolvedRoot, filePath) : filePath;
+    relPath = normalizeRel(relPath || filePath);
+    const key = `${relPath}\u0000${message}`;
+    if (reportedFs.has(key)) return;
+    reportedFs.add(key);
+    push('BUILD_FS_READ_FAILED', relPath, message);
+  };
   let pkg;
   try {
     pkg = JSON.parse(fs.readFileSync(path.join(resolvedRoot, 'package.json'), 'utf8'));
@@ -2403,7 +2588,7 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
       if (path.isAbsolute(rel) || rel.split('/').includes('..')) {
         push('BUILD_EXPORTS_INVALID', rel, 'exports target escapes repository root');
       } else {
-        for (const match of expandExportsWildcard(rel, resolvedRoot)) exportTargets.push(match);
+        for (const match of expandExportsWildcard(rel, resolvedRoot, reportFs)) exportTargets.push(match);
       }
       continue;
     }
@@ -2496,7 +2681,7 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
     push('BUILD_NO_ENTRYPOINTS', 'package.json', 'no exports or bin entry points found');
   }
   for (const rel of entryPaths) {
-    if (!isPublishablePath(rel, pkg, resolvedRoot)) {
+    if (!isPublishablePath(rel, pkg, resolvedRoot, reportFs)) {
       push('BUILD_ENTRY_NOT_PACKED', rel, 'entry point is excluded from the published package files list');
     }
   }
@@ -2575,7 +2760,7 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
         continue;
       }
       const targetRel = normalizeRel(path.relative(realRoot, candidateInfo.real ?? candidate));
-      if (!isPublishablePath(targetRel, pkg, resolvedRoot)) {
+      if (!isPublishablePath(targetRel, pkg, resolvedRoot, reportFs)) {
         push('BUILD_IMPORT_NOT_PACKED', rel, `imported module is excluded from the published package: ${specifier}`);
         continue;
       }

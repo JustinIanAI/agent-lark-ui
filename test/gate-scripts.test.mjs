@@ -2708,6 +2708,268 @@ test('build-gate handles R23 nested exports, subdirectory ignores, brace literal
   }
 });
 
+test('lint-gate handles R24 grouped assignments, known-value scopes, nested destructuring and static blocks', async () => {
+  await withFixture({
+    'test/r24-paren-grouped.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t;',
+      '(t = test.only);',
+      "t('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r24-conditional-grouped.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t;',
+      'cond && (t = test.only);',
+      "t('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r24-paren-lhs.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t;',
+      '(t) = test.only;',
+      "t('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r24-known-shadow.test.mjs': [
+      "import { test } from 'node:test';",
+      'let run = 0;',
+      '{ let run = 1; }',
+      'run ||= test.only;',
+      "run('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r24-known-shadow-truthy-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let run = 1;',
+      '{ let run = 0; }',
+      'run ||= test.only;',
+      "run('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r24-known-shadow-and-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let run = 0;',
+      '{ let run = 1; }',
+      'run &&= test.only;',
+      "run('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r24-known-reassign-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let run = 0;',
+      'run = 1;',
+      'run ||= test.only;',
+      "run('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r24-nested-object-array.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t;',
+      '({ a: [t] } = { a: [test.only] });',
+      "t('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r24-nested-object-object.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t;',
+      '({ a: { b: t } } = { a: { b: test.only } });',
+      "t('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r24-array-object.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t;',
+      '[{ a: t }] = [{ a: test.only }];',
+      "t('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r24-do-clear-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t = test.only;',
+      'do { t = () => {}; } while (false);',
+      "t('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r24-static-alias.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t;',
+      'class C { static { t = test.only; } }',
+      "t('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r24-static-clear-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t = test.only;',
+      'class C { static { t = () => {}; } }',
+      "t('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r24-static-in-function-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t;',
+      'function f() { class C { static { t = test.only; } } }',
+      "t('plain', () => {});",
+      '',
+    ].join('\n'),
+  }, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    const focused = result.findings
+      .filter((finding) => finding.code === 'LINT_FOCUSED_TEST')
+      .map((finding) => `${finding.path}:${finding.line}`)
+      .sort();
+    assert.deepEqual(focused, [
+      'test/r24-array-object.test.mjs:4',
+      'test/r24-conditional-grouped.test.mjs:4',
+      'test/r24-known-shadow.test.mjs:5',
+      'test/r24-nested-object-array.test.mjs:4',
+      'test/r24-nested-object-object.test.mjs:4',
+      'test/r24-paren-grouped.test.mjs:4',
+      'test/r24-paren-lhs.test.mjs:4',
+      'test/r24-static-alias.test.mjs:4',
+    ], JSON.stringify(result.findings));
+  });
+});
+
+test('build-gate handles R24 per-directory ignore defaults, fs failures, nested braces and files order', async () => {
+  for (const [name, target, pkg, fixture, expectedOk] of [
+    ['hidden-child-neg', 'src/._hidden/a.js', { files: ['src'] }, {
+      'src/._hidden/a.js': 'export const x = 1;\n',
+      'src/.npmignore': '!a.js\n',
+    }, false],
+    ['hidden-child-dirglob', 'src/._hidden/a.js', { files: ['src'] }, {
+      'src/._hidden/a.js': 'export const x = 1;\n',
+      'src/.npmignore': '!._*/**\n',
+    }, true],
+    ['hidden-child-dirname', 'src/._hidden/a.js', { files: ['src'] }, {
+      'src/._hidden/a.js': 'export const x = 1;\n',
+      'src/.npmignore': '!._hidden/\n',
+    }, false],
+    ['hidden-root-dirglob', 'src/._hidden/a.js', { files: ['src'] }, {
+      'src/._hidden/a.js': 'export const x = 1;\n',
+      '.npmignore': '!**/._*/**\n',
+    }, false],
+  ]) {
+    await withFixture({
+      'package.json': `${JSON.stringify({
+        name: 'fixture',
+        exports: { '.': `./${target}` },
+        files: pkg.files,
+      })}\n`,
+      ...fixture,
+    }, async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, expectedOk, `${name}: ${JSON.stringify(result.findings)}`);
+    });
+  }
+
+  for (const [name, fixt, expectedPath] of [
+    ['root', {
+      'package.json': `${JSON.stringify({
+        name: 'fixture',
+        exports: { '.': './src/index.mjs' },
+        files: ['src'],
+      })}\n`,
+      'src/index.mjs': 'export const x = 1;\n',
+      '.npmignore': 'tmp\n',
+    }, '.npmignore'],
+    ['child', {
+      'package.json': `${JSON.stringify({
+        name: 'fixture',
+        exports: { '.': './src/index.mjs' },
+        files: ['src'],
+      })}\n`,
+      'src/index.mjs': 'export const x = 1;\n',
+      'src/.npmignore': 'tmp\n',
+    }, 'src/.npmignore'],
+  ]) {
+    await withFixture(fixt, async (root) => {
+      const target = path.join(root, expectedPath);
+      fs.chmodSync(target, 0o000);
+      try {
+        const result = runBuild({ root });
+        assert.equal(result.ok, false, name);
+        assert.ok(result.findings.some((finding) => finding.code === 'BUILD_FS_READ_FAILED'
+          && finding.path === expectedPath), `${name}: ${JSON.stringify(result.findings)}`);
+      } finally {
+        fs.chmodSync(target, 0o644);
+      }
+    });
+  }
+
+  await withFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './src/locked/*.mjs' },
+      files: ['src'],
+    })}\n`,
+    'src/locked/a.mjs': 'export const x = 1;\n',
+  }, async (root) => {
+    const locked = path.join(root, 'src', 'locked');
+    fs.chmodSync(locked, 0o000);
+    try {
+      const result = runBuild({ root });
+      assert.equal(result.ok, false);
+      assert.ok(result.findings.some((finding) => finding.code === 'BUILD_FS_READ_FAILED'
+        && finding.path === 'src/locked'), JSON.stringify(result.findings));
+    } finally {
+      fs.chmodSync(locked, 0o755);
+    }
+  });
+
+  for (const [name, pattern, target, fixture, expectedOk] of [
+    ['nested-brace-a', 'src/{{a,b}}.js', 'src/{a}.js', {
+      'src/{a}.js': 'export const x = 1;\n',
+    }, true],
+    ['nested-brace-b', 'src/{{a,b}}.js', 'src/{b}.js', {
+      'src/{b}.js': 'export const x = 1;\n',
+    }, true],
+    ['nested-brace-product', 'src/{{a,b}{c,d}}.js', 'src/{ad}.js', {
+      'src/{ad}.js': 'export const x = 1;\n',
+    }, true],
+    ['nested-brace-unexpanded', 'src/{{a,b}}.js', 'src/a.js', {
+      'src/a.js': 'export const x = 1;\n',
+    }, false],
+    ['brace-literal-preserved', 'src/{v}/{a,b}.js', 'src/{v}/a.js', {
+      'src/{v}/a.js': 'export const x = 1;\n',
+    }, true],
+  ]) {
+    await withFixture({
+      'package.json': `${JSON.stringify({
+        name: 'fixture',
+        exports: { '.': `./${target}` },
+        files: [pattern],
+      })}\n`,
+      ...fixture,
+    }, async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, expectedOk, `${name}: ${JSON.stringify(result.findings)}`);
+    });
+  }
+
+  for (const [name, files, expectedOk] of [
+    ['dir-neg-spec', ['src', '!src/b.js', 'src/b.js'], true],
+    ['spec-neg', ['src/b.js', '!src/b.js'], true],
+    ['neg-spec', ['!src/b.js', 'src/b.js'], false],
+    ['neg-spec-neg', ['!src/b.js', 'src/b.js', '!src/b.js'], false],
+    ['dir-neg-only', ['src', '!src/b.js'], false],
+    ['dir-spec-only', ['src', 'src/b.js'], true],
+  ]) {
+    await withFixture({
+      'package.json': `${JSON.stringify({
+        name: 'fixture',
+        exports: { '.': './src/b.js' },
+        files,
+      })}\n`,
+      'src/b.js': 'export const x = 1;\n',
+    }, async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, expectedOk, `${name}: ${JSON.stringify(result.findings)}`);
+    });
+  }
+});
+
 test('typecheck-gate fails closed when a source directory cannot be read', async () => {
   await withFixture({
     'src/ok.mjs': 'export const ok = 1;\n',

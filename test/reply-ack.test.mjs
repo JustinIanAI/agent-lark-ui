@@ -517,6 +517,46 @@ test('V11-T4 AC-28: reply in_flight auto-ack waits boundedly for markDispatched,
   }
 });
 
+test('V11-T4 AC-28 (R2): non-JSON reply auto-ACK failure stays visible even with LOG_LEVEL=error', async (t) => {
+  const dir = tempDir(t);
+  const inboxPath = path.join(dir, 'inbox');
+  const start = 1_700_000_000_000;
+  const clock = clockHarness(start);
+  const inbox = createInboundInbox({
+    dir: inboxPath,
+    now: clock.now,
+    ackTimeoutMs: 60_000,
+    scrubber: (text) => text,
+  });
+  claimInFlight(inbox, 'om_hidden', start);
+  const envFile = writeEnv(
+    dir,
+    `AGENT_LARK_INBOUND_INBOX_DIR=${inboxPath}\nLOG_LEVEL=error\n`,
+  );
+  const { client, calls } = mockClient();
+  const out = capture();
+  const err = capture();
+  const code = await main(
+    ['--message-id', 'om_hidden', '--text', 'done', '--no-reaction', '--env-file', envFile],
+    {
+      env: {},
+      client,
+      stdout: out.stream,
+      stderr: err.stream,
+      inboxNow: clock.now,
+      sleep: clock.sleep,
+    },
+  );
+  assert.equal(code, 0, 'reply delivery remains exit 0');
+  assert.equal(calls.length, 1);
+  assert.match(out.read(), /Sent 1 text message\(s\) to message om_hidden/);
+  assert.match(
+    err.read(),
+    /agent-lark-reply: warning: INBOUND_ACK_FAILED: INBOX_LEASE_REQUIRED \(message_id=om_hidden\)/,
+  );
+  assert.equal(inbox.recordFor('om_hidden').state, 'in_flight');
+});
+
 test('V11-T4 AC-28: reply --message-id --lease-id commits an in_flight record immediately without waiting', async (t) => {
   const dir = tempDir(t);
   const inboxPath = path.join(dir, 'inbox');

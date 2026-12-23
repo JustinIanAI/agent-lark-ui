@@ -1431,7 +1431,16 @@ test('V11-T4 AC-25/AC-26: MCP post-send ACK failure is visible, non-fatal, and r
     createResult: () => ({ code: 0, data: { message_id: 'om_mcp_sent' } }),
     reactionError: new Error(`reaction failed with ${secret}`),
   });
-  const loggerCalls = [];
+  class CapturingLogger {
+    constructor() {
+      this.calls = [];
+    }
+
+    warn(message, meta) {
+      this.calls.push({ message, meta });
+    }
+  }
+  const capturingLogger = new CapturingLogger();
   const server = createMcpServer({
     env: {
       LARK_APP_ID: 'cli_mcp_app',
@@ -1442,11 +1451,7 @@ test('V11-T4 AC-25/AC-26: MCP post-send ACK failure is visible, non-fatal, and r
     cwd: dir,
     inboxNow: clock.now,
     now: () => new Date(clock.value).toISOString(),
-    logger: {
-      warn(message, meta) {
-        loggerCalls.push({ message, meta });
-      },
-    },
+    logger: capturingLogger,
     storePath: path.join(dir, 'store-race.json'),
   });
   const parsed = await callTool(server, 1, 'send_decision_card', {
@@ -1475,9 +1480,12 @@ test('V11-T4 AC-25/AC-26: MCP post-send ACK failure is visible, non-fatal, and r
   assert.equal(parsed.payload.reaction.ok, false);
   assert.equal(parsed.payload.reaction.added, 1);
   assert.equal(parsed.raw.includes(secret), false, 'secret must be scrubbed from reaction errors');
-  assert.ok(loggerCalls.length > 0, 'reaction warning still reaches the logger');
+  assert.ok(
+    capturingLogger.calls.length > 0,
+    'reaction warning still reaches a non-plain duck-typed logger',
+  );
   assert.equal(
-    JSON.stringify(loggerCalls).includes(secret),
+    JSON.stringify(capturingLogger.calls).includes(secret),
     false,
     'secret must be scrubbed before reaching a caller-supplied logger',
   );

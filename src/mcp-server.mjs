@@ -1112,7 +1112,7 @@ export function createMcpServer(options = {}) {
   const silentReactionLogger = {
     warn(message, meta) {
       if (
-        !isPlainObject(serverOptions.logger) ||
+        !serverOptions.logger ||
         typeof serverOptions.logger.warn !== 'function'
       ) {
         return;

@@ -2309,6 +2309,20 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     // bridge `markDispatched` race, and recall during the wait returns terminal
     // `recalled` immediately. Failures are structured in `result.ack` plus a
     // visible INBOUND_ACK_FAILED warning instead of a silent log line.
+    const reportAckFailure = (ackCode) => {
+      logger.warn('inbound auto-ack failed (non-fatal): INBOUND_ACK_FAILED', {
+        message_id: target.id,
+        code: ackCode,
+      });
+      if (!opts.json) {
+        stderrWrite(
+          scrubSecrets(
+            `agent-lark-reply: warning: INBOUND_ACK_FAILED: ${ackCode} (message_id=${target.id})`,
+            [config.appSecret, config.appId, config.webhookUrl],
+          ),
+        );
+      }
+    };
     if (target.type === 'message' && config.inboundInboxDir) {
       const inboxClock = () => {
         if (typeof io.inboxNow === 'function') {
@@ -2370,10 +2384,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
             ...(Array.isArray(result.warnings) ? result.warnings : []),
             ackWarning,
           ];
-          logger.warn('inbound auto-ack failed (non-fatal): INBOUND_ACK_FAILED', {
-            message_id: target.id,
-            code: ackCode,
-          });
+          reportAckFailure(ackCode);
         }
       } catch (error) {
         const ackCode =
@@ -2390,10 +2401,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
           ...(Array.isArray(result.warnings) ? result.warnings : []),
           ackWarning,
         ];
-        logger.warn('inbound auto-ack failed (non-fatal): INBOUND_ACK_FAILED', {
-          message_id: target.id,
-          code: ackCode,
-        });
+        reportAckFailure(ackCode);
       }
     }
 

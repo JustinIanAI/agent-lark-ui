@@ -19,6 +19,8 @@ import { BLOCKS_SCHEMA, validateBlocks } from './blocks.mjs';
 import { createFeishuChannel } from './channels/feishu.mjs';
 import { getRegisteredComposerAdapter } from './ui-composer.mjs';
 import {
+  DEFAULT_ACK_EMOJI,
+  DEFAULT_DONE_EMOJI,
   isValidChatId,
   loadConfig,
   resolveDefaultChatId,
@@ -65,6 +67,8 @@ import {
   claimInboundQueue,
   ackInboundQueue,
 } from './inbox-consumer.mjs';
+import { commitInboundAck, waitForAckablePreflight } from './inbound-ack.mjs';
+import { completeMessageReaction } from './reactions.mjs';
 import { createTemplateCatalog } from './templates/index.mjs';
 import {
   PR_REVIEW_TEMPLATE,
@@ -249,6 +253,20 @@ const SEND_DECISION_CARD_SCHEMA = Object.freeze({
       enum: ['success', 'info', 'warning', 'error'],
       description:
         'Optional semantic header intent mapped to a Card 2.0 header color via the active IM capability profile (success→green, info→blue, warning→orange, error→red). Overrides template/request-derived header color; does not change title or store record.',
+    },
+    ack_message_id: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 256,
+      description:
+        'Optional inbound inbox message_id closed in one step after the decision card is sent and persisted: commits the inbox ACK (strictly last) and completes its reaction. Requires AGENT_LARK_INBOUND_INBOX_DIR; not allowed with dry_run:true.',
+    },
+    ack_lease_id: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      description:
+        'Optional claim lease_id required when ack_message_id targets an in_flight inbound record (for example from claim_inbound_batch); only valid together with ack_message_id.',
     },
   },
   oneOf: [{ required: ['input'] }, { required: ['request'] }],
@@ -525,7 +543,7 @@ export const MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'send_decision_card',
     description:
-      'Compile a template input (or raw agent_hitl_v1 DecisionRequest) into a Card 2.0 and send it, or preview with dry_run:true without credentials. Missing template evidence returns structured MISSING_REQUIRED_EVIDENCE.',
+      'Compile a template input (or raw agent_hitl_v1 DecisionRequest) into a Card 2.0 and send it, or preview with dry_run:true without credentials. Missing template evidence returns structured MISSING_REQUIRED_EVIDENCE. Optional ack_message_id (+ ack_lease_id for in_flight) closes the inbound inbox record and its reaction in one step after the card is sent and persisted; already-acked targets return an idempotent no-op.',
     inputSchema: SEND_DECISION_CARD_SCHEMA,
   }),
   Object.freeze({
@@ -1072,6 +1090,31 @@ export function createMcpServer(options = {}) {
     return Date.now();
   };
 
+  const sanitizeReactionOutcome = (outcome) => {
+    if (!outcome || typeof outcome !== 'object') {
+      return { ok: false, removed: 0, added: 0, errors: [] };
+    }
+    try {
+      return sanitizeDeepValue(
+        {
+          ok: outcome.ok === true,
+          removed: Number.isFinite(outcome.removed) ? outcome.removed : 0,
+          added: Number.isFinite(outcome.added) ? outcome.added : 0,
+          errors: Array.isArray(outcome.errors) ? outcome.errors : [],
+        },
+        activeSecrets(),
+        { diagnostic: true },
+      );
+    } catch {
+      return { ok: false, removed: 0, added: 0, errors: [] };
+    }
+  };
+  const silentReactionLogger =
+    isPlainObject(serverOptions.logger) &&
+    typeof serverOptions.logger.warn === 'function'
+      ? serverOptions.logger
+      : { warn() {} };
+
   const openInboxForTool = (tool, ensure = false) => {
     let config;
     try {
@@ -1461,6 +1504,65 @@ export function createMcpServer(options = {}) {
   };
 
   const sendDecisionCard = async (args) => {
+    // v1.1.0 Layer ② (REQ-V11-010 / AC-26): validate the additive optional ACK
+    // fields before any fs/network access. Schema maxLengths are enforced by
+    // the generic validator; trimmed/non-control and combination rules live
+    // here so the closed schema stays free of an om_ regex.
+    let ackMessageId;
+    let ackLeaseId;
+    {
+      const rawAckMessageId = args.ack_message_id;
+      const rawAckLeaseId = args.ack_lease_id;
+      if (rawAckLeaseId !== undefined && rawAckMessageId === undefined) {
+        return invalidToolArguments('send_decision_card', [
+          {
+            path: 'arguments.ack_lease_id',
+            why: 'is allowed only together with ack_message_id',
+          },
+        ]);
+      }
+      if (rawAckMessageId !== undefined) {
+        if (args.dry_run === true) {
+          return invalidToolArguments('send_decision_card', [
+            {
+              path: 'arguments.ack_message_id',
+              why: 'is not allowed with dry_run: true',
+            },
+          ]);
+        }
+        if (
+          typeof rawAckMessageId !== 'string' ||
+          rawAckMessageId.length < 1 ||
+          rawAckMessageId.length > 256 ||
+          rawAckMessageId.trim() === '' ||
+          CONTROL_CHAR_RE.test(rawAckMessageId)
+        ) {
+          return invalidToolArguments('send_decision_card', [
+            {
+              path: 'arguments.ack_message_id',
+              why: 'must be a non-blank message id of at most 256 characters without control characters',
+            },
+          ]);
+        }
+        if (
+          rawAckLeaseId !== undefined &&
+          (typeof rawAckLeaseId !== 'string' ||
+            rawAckLeaseId.length < 1 ||
+            rawAckLeaseId.length > 128 ||
+            rawAckLeaseId.trim() === '' ||
+            CONTROL_CHAR_RE.test(rawAckLeaseId))
+        ) {
+          return invalidToolArguments('send_decision_card', [
+            {
+              path: 'arguments.ack_lease_id',
+              why: 'must be a non-blank lease id of at most 128 characters without control characters',
+            },
+          ]);
+        }
+        ackMessageId = rawAckMessageId;
+        ackLeaseId = rawAckLeaseId;
+      }
+    }
     const feedValidation = resolveFeedDedupOptions(args);
     if (feedValidation.errors.length > 0) {
       return invalidToolArguments('send_decision_card', feedValidation.errors);
@@ -1918,11 +2020,80 @@ export function createMcpServer(options = {}) {
         'sanitized template card violates Card 2.0 bounds',
       );
     }
+    // v1.1.0 Layer ② (REQ-V11-010 / AC-26): read-only, fail-closed preflight
+    // after config + card validation and BEFORE any SDK/client/channel call,
+    // Feishu send, store write, or inbox mutation. `ensure:false` maps to the
+    // baseline inbox `ensureDir:false`; `inboxNow` is a dedicated epoch-ms
+    // clock (never the ISO `now` used by the store).
+    let ackInbox = null;
+    if (ackMessageId !== undefined) {
+      try {
+        ackInbox = createConfiguredInbox(config, {
+          now: inboxNow,
+          scrubber: (text) => scrubText(text, activeSecrets()),
+          ensure: false,
+        });
+      } catch (error) {
+        const code =
+          typeof error?.code === 'string' && error.code.startsWith('INBOX_')
+            ? error.code
+            : 'INBOX_NOT_CONFIGURED';
+        return {
+          ok: false,
+          code,
+          tool: 'send_decision_card',
+          message: scrubInboxErrorText(
+            error?.message ??
+              'INBOX_NOT_CONFIGURED: AGENT_LARK_INBOUND_INBOX_DIR is not configured.',
+          ),
+        };
+      }
+      const ackSleep =
+        typeof serverOptions.sleep === 'function'
+          ? serverOptions.sleep
+          : typeof serverOptions.waitSleep === 'function'
+            ? serverOptions.waitSleep
+            : undefined;
+      const preflight = await waitForAckablePreflight({
+        inbox: ackInbox,
+        messageId: ackMessageId,
+        ...(ackLeaseId !== undefined ? { leaseId: ackLeaseId } : {}),
+        now: inboxNow,
+        ...(ackSleep !== undefined ? { sleep: ackSleep } : {}),
+      });
+      if (!preflight.ok) {
+        return {
+          ok: false,
+          code:
+            typeof preflight.code === 'string'
+              ? preflight.code
+              : 'INBOX_ERROR',
+          tool: 'send_decision_card',
+          message: scrubInboxErrorText(
+            preflight.message ?? 'Inbound ACK preflight failed.',
+          ),
+        };
+      }
+      if (preflight.action === 'none') {
+        return {
+          ok: true,
+          idempotent: true,
+          skipped: true,
+          reason: 'already_acked',
+          tool: 'send_decision_card',
+          ack: {
+            ok: true,
+            message_id: ackMessageId,
+            status: 'already_acked',
+          },
+        };
+      }
+    }
     let channel;
+    let client;
     try {
       const sdk = serverOptions.sdk ?? (await loadSdk());
-      const client =
-        serverOptions.client ?? createFeishuClient(sdk, config);
+      client = serverOptions.client ?? createFeishuClient(sdk, config);
       channel = createFeishuChannel({ client, secrets });
     } catch (error) {
       return {
@@ -2056,6 +2227,9 @@ export function createMcpServer(options = {}) {
             );
           }
         }
+        if (ackMessageId !== undefined) {
+          failure.ack = { ok: false, skipped: true, reason: 'send_failed' };
+        }
         return failure;
       }
       const feedWarning = Array.isArray(result.warnings)
@@ -2088,6 +2262,9 @@ export function createMcpServer(options = {}) {
         ) {
           payload.warnings = [...compiled.warnings, ...payload.warnings];
         }
+        if (ackMessageId !== undefined) {
+          payload.ack = { ok: false, skipped: true, reason: 'feed_suppressed' };
+        }
         return payload;
       }
       const payload = {
@@ -2116,6 +2293,60 @@ export function createMcpServer(options = {}) {
       if (result.superseded_patch_errors !== undefined) {
         payload.superseded_patch_errors = result.superseded_patch_errors;
       }
+      if (ackMessageId !== undefined) {
+        const outcome = commitInboundAck({
+          inbox: ackInbox,
+          messageId: ackMessageId,
+          ...(ackLeaseId !== undefined ? { leaseId: ackLeaseId } : {}),
+          now: inboxNow,
+        });
+        if (outcome.ok) {
+          payload.ack = {
+            ok: true,
+            message_id: ackMessageId,
+            status: outcome.status,
+          };
+        } else {
+          const ackCode =
+            typeof outcome.code === 'string' ? outcome.code : 'INBOX_ACK_FAILED';
+          payload.ack = {
+            ok: false,
+            message_id: ackMessageId,
+            code: ackCode,
+          };
+          const ackWarning = {
+            code: 'INBOUND_ACK_FAILED',
+            message_id: ackMessageId,
+            ack_code: ackCode,
+          };
+          payload.warnings = [
+            ...(Array.isArray(payload.warnings) ? payload.warnings : []),
+            ackWarning,
+          ];
+        }
+        let reactionOutcome;
+        try {
+          reactionOutcome = await completeMessageReaction(client, {
+            messageId: ackMessageId,
+            workingEmoji: config.ackEmoji ?? DEFAULT_ACK_EMOJI,
+            doneEmoji: config.doneEmoji ?? DEFAULT_DONE_EMOJI,
+            logger: silentReactionLogger,
+          });
+        } catch (error) {
+          reactionOutcome = {
+            ok: false,
+            removed: 0,
+            added: 0,
+            errors: [
+              {
+                step: 'unexpected',
+                error: error?.message ?? String(error ?? 'reaction failed'),
+              },
+            ],
+          };
+        }
+        payload.reaction = sanitizeReactionOutcome(reactionOutcome);
+      }
       return payload;
     } catch (error) {
       return {
@@ -2130,6 +2361,9 @@ export function createMcpServer(options = {}) {
           error?.message,
           'Feishu send failed',
         ),
+        ...(ackMessageId !== undefined
+          ? { ack: { ok: false, skipped: true, reason: 'send_failed' } }
+          : {}),
       };
     }
   };

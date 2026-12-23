@@ -151,6 +151,8 @@ test('S2-T8 schema adds exactly one optional feed_dedup property; tool count sta
   assert.equal(names.includes('send_decision_card'), true);
   const tool = MCP_TOOLS.find((entry) => entry.name === 'send_decision_card');
   assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), [
+    'ack_lease_id',
+    'ack_message_id',
     'allowed_approvers',
     'chat_id',
     'composer_adapter_name',

@@ -203,7 +203,7 @@ async function runUi(argv, io = {}) {
 test('package.json registers agent-lark-ui bin and bin file is executable with shebang', () => {
   assert.equal(PKG.bin['agent-lark-ui'], 'bin/agent-lark-ui.mjs');
   assert.equal(Object.keys(PKG.bin).length, 7);
-  assert.equal(PKG.version, '1.0.0');
+  assert.equal(PKG.version, '1.1.0');
   assert.deepEqual(PKG.dependencies, { '@larksuiteoapi/node-sdk': '^1.46.0' });
   assert.deepEqual(PKG.scripts, {
     test: 'node --test test/*.test.mjs',
@@ -229,6 +229,7 @@ test('package.json registers agent-lark-ui bin and bin file is executable with s
     'LICENSE',
     '.env.example',
     '!docs/releases/v1.0.0.md',
+    '!docs/releases/v1.1.0.md',
   ]);
   const binPath = path.join(BIN_DIR, 'agent-lark-ui.mjs');
   const source = fs.readFileSync(binPath, 'utf8');
@@ -258,7 +259,7 @@ test('all seven bins use the option-terminating shebang and are executable', () 
 test('P0-1: package metadata exposes executable bins and docs keep npx -- before package bins', () => {
   assert.ok(PKG.files.includes('bin'));
   assert.ok(PKG.files.includes('.env.example'));
-  assert.equal(PKG.version, '1.0.0');
+  assert.equal(PKG.version, '1.1.0');
   assert.deepEqual(Object.keys(PKG.bin).sort(), [
     'agent-lark-bridge',
     'agent-lark-image',

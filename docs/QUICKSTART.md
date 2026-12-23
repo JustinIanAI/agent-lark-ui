@@ -19,7 +19,7 @@ heredocs) or resolved from the installed package root.
 
 ## Install, upgrade, and uninstall
 
-Install the published `v1.0.0` release from the npm registry:
+Install the published `v1.1.0` release from the npm registry:
 
 1. **One-off run with `npx`** (no global install):
 
@@ -37,14 +37,14 @@ Install the published `v1.0.0` release from the npm registry:
 3. **Tag-tarball fallback** (pinned GitHub tag archive):
 
    ```sh
-   npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz -- agent-lark-send --help
-   npm install -g https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz
+   npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.1.0.tar.gz -- agent-lark-send --help
+   npm install -g https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.1.0.tar.gz
    ```
 
 4. **Clone** (for contributors and running the test suite):
 
    ```sh
-   git clone --branch v1.0.0 https://github.com/JustinIanAI/agent-lark-ui.git && cd agent-lark-ui && npm install && npm test
+   git clone --branch v1.1.0 https://github.com/JustinIanAI/agent-lark-ui.git && cd agent-lark-ui && npm install && npm test
    ```
 
 On Node.js 26+, `npx` itself runs under Node and can intercept `--env-file`
@@ -371,7 +371,7 @@ equivalent; the bridge also accepts `--version`/`-v` and `--help`/`-h`.
   credentials and that the event subscription uses long connection.
 - `FEISHU_DOMAIN` selects the SDK domain: `feishu` (default, connected log
   `open.feishu.cn`) or `lark` (international, `open.larksuite.com`).
-- **Optional Durable Inbound Delivery** (`v1.0.0`): set
+- **Optional Durable Inbound Delivery** (`v1.1.0`): set
   `AGENT_LARK_INBOUND_INBOX_DIR` to persist inbound events locally as immutable
   revision files before dispatch, coalesce bursts per chat, dispatch with an
   `Idempotency-Key`, and acknowledge with `agent-lark-reply`
@@ -445,7 +445,7 @@ agent-lark-ui inbox ack --message-id om_example_inbound_001 --lease-id lease_exa
   `received` ids and lease-less, mismatched or expired `in_flight` claims stay
   in their buckets, append typed entries to `errors`, and set `ok: false`.
   Exit is `0` only when `ok: true`, otherwise `1` (usage errors exit `2`).
-- **Doorbell + Pull/Ack invariant:** the gateway stays a v1.0.0 Doorbell.
+- **Doorbell + Pull/Ack invariant:** the gateway stays a v1.1.0 Doorbell.
   `Idempotency-Key` and `batch_id` never rotate, and delivery remains
   at-least-once; claim is all-or-nothing in deterministic
   `(received_at, message_id)` order with lease-expiry recovery and no partial
@@ -515,12 +515,12 @@ agent-lark-send --request /tmp/decision.json --chat-id oc_example_chat_001 \
   completes a leased `in_flight` record and reports `ack` outcomes with the
   same bounded-wait rules.
 
-**One-way inbox compatibility / downgrade:** v1.0.0-style records stay
-readable by newer releases, but a v1.0.0 reader rejects the new `recalled`
+**One-way inbox compatibility / downgrade:** 1.0.0-style records stay
+readable by newer releases, but a 1.0.0 reader rejects the new `recalled`
 state as corrupt. Do not share an inbox directory containing new
-`recalled`/annotated records with v1.0.0 or downgrade in place; to downgrade,
+`recalled`/annotated records with 1.0.0 or downgrade in place; to downgrade,
 quiesce the bridge and workers, drain/archive or delete the inbox records
-(preserving required audit externally), then start v1.0.0 on a clean inbox.
+(preserving required audit externally), then start 1.0.0 on a clean inbox.
 
 ### Local zero-webhook loop (`--local-hitl`)
 
@@ -548,7 +548,7 @@ AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge --local-hit
 - `FEISHU_DOMAIN=lark` switches to the international Lark domain
   (`open.larksuite.com`); the default is `feishu` (`open.feishu.cn`).
 
-## Current limitations (v1.0.0)
+## Current limitations (v1.1.0)
 
 - **Inbound delivery still needs a webhook; card clicks do not.** The default
   `agent-lark-bridge` mode resolves card clicks through `AGENT_WEBHOOK_URL`
@@ -579,9 +579,9 @@ AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge --local-hit
   messages; batch-sent messages unsupported; admin time limits apply), and
   there is no edit-event subscription.
 - **Inbox records are one-way compatible.** Newer `recalled` annotations are
-  not readable by a v1.0.0 reader; to downgrade, quiesce the bridge and
+  not readable by a 1.0.0 reader; to downgrade, quiesce the bridge and
   workers, drain/archive or delete the inbox records (preserving required audit
-  externally), then start v1.0.0 on a clean inbox.
+  externally), then start 1.0.0 on a clean inbox.
 - **Onboarding is manual; QR binding is only partial.** Feishu `registerApp`
   `addons` can pre-fill public scopes/events/callbacks on its confirm page
   (returns a URL, not a QR image; additive only; platform gray-scale

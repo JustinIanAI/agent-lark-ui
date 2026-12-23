@@ -14,7 +14,7 @@ const GUARD = fileURLToPath(
 const GUARD_SOURCE = fileURLToPath(import.meta.url);
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const TARBALL = `https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v${VERSION}.tar.gz`;
 const STALE_VERSION = ['0', '9', '1'].join('.');
 const STALE_VERSION_2 = ['0', '9', '2'].join('.');
@@ -1111,7 +1111,7 @@ test('R5: unreadable or invalid package.json yields exactly R5_PACKAGING with de
 
 // 13. R6 version drift
 
-test('R6: stale version token in any doc yields R6_VERSION_DRIFT; current v1.0.0 token passes', (t) => {
+test('R6: stale version token in any doc yields R6_VERSION_DRIFT; current v1.1.0 token passes', (t) => {
   for (const rel of [
     'README.md',
     'docs/QUICKSTART.md',

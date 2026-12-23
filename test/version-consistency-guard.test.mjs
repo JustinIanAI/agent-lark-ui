@@ -207,8 +207,8 @@ test('static checks emit every stable VERSION_* finding', () => {
   });
 });
 
-test(`release notes provenance fails closed on wrong base commit, tag, contract baseline, or v${STALE_LITERAL}`, () => {
-  const notesRel = `docs/releases/v${VERSION}.md`;
+test(`release notes 1.0.0 provenance fails closed on wrong base commit, tag, contract baseline, or v${STALE_LITERAL}`, () => {
+  const notesRel = 'docs/releases/v1.0.0.md';
   const tokens = [
     '478f21394078b4e7cf856a59b7ea1777e9f811ef',
     'ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead',
@@ -217,7 +217,7 @@ test(`release notes provenance fails closed on wrong base commit, tag, contract 
   ];
   for (const token of tokens) {
     withText(notesRel, (text) => text.split(token).join('x'.repeat(token.length)), () => {
-      const result = runGuard({ root: fixtureRoot, runRuntime: false });
+      const result = runGuard({ root: fixtureRoot, runRuntime: false, expectedVersion: '1.0.0' });
       const findings = result.findings.filter(
         (finding) => finding.code === 'VERSION_RELEASE_NOTES_MISSING' && finding.path === notesRel,
       );

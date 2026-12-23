@@ -327,6 +327,12 @@ test('pack manifest rules fail closed with stable PACK_*/TARBALL_* codes', () =>
     pack[0].entryCount = pack[0].files.length;
     return pack;
   }]);
+  variants.push(['PACK_EVIDENCE_INCLUDED', () => {
+    const pack = clonePack();
+    pack[0].files.push({ path: 'docs/releases/v1.1.0.md', size: 1, mode: 420 });
+    pack[0].entryCount = pack[0].files.length;
+    return pack;
+  }]);
   variants.push(['PACK_ENTRY_COUNT_MISMATCH', () => {
     const pack = clonePack();
     pack[0].entryCount += 1;

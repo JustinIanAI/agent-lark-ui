@@ -87,8 +87,11 @@ test('lint-gate passes on the repository and reports hygiene findings', async ()
       '<<<<<<< HEAD',
       '',
     ].join('\r\n'),
+    'src/conflict-comment.mjs': '/*\n<<<<<<< HEAD\n=======\n>>>>>>> main\n*/\n',
     'test/focused.test.mjs': `${FOCUSED_TEST}\n`,
     'test/focused-option.test.mjs': `${FOCUSED_OPTION_TEST}\n`,
+    'test/focused-quoted.test.mjs': "test('z', { 'only': true }, () => {});\n",
+    'test/focused-multiline.test.mjs': "test.only\n('x', () => {});\n",
     'examples/broken.json': '{ invalid\n',
   };
   await withFixture(fixture, async (root) => {
@@ -106,20 +109,34 @@ test('lint-gate passes on the repository and reports hygiene findings', async ()
     ]) {
       assert.ok(codes.has(code), `missing ${code}: ${JSON.stringify([...codes])}`);
     }
+    assert.ok(result.findings.some((finding) => finding.path === 'src/conflict-comment.mjs' && finding.code === 'LINT_CONFLICT_MARKER'));
     assert.ok(result.findings.some((finding) => finding.path === 'test/focused.test.mjs' && finding.code === 'LINT_FOCUSED_TEST'));
     assert.ok(result.findings.some((finding) => finding.path === 'test/focused-option.test.mjs' && finding.code === 'LINT_FOCUSED_TEST'));
+    assert.ok(result.findings.some((finding) => finding.path === 'test/focused-quoted.test.mjs' && finding.code === 'LINT_FOCUSED_TEST'));
+    assert.ok(result.findings.some((finding) => finding.path === 'test/focused-multiline.test.mjs' && finding.code === 'LINT_FOCUSED_TEST'));
     assert.ok(result.findings.some((finding) => finding.path === 'examples/broken.json' && finding.code === 'LINT_JSON_INVALID'));
   });
 
-  const cleanLiterals = {
+  const cleanSamples = {
     'test/clean-literals.test.mjs': [
       `// ${DEBUG_STATEMENT} in a comment`,
       `const note = "${DEBUG_STATEMENT}";`,
       `const focused = "${FOCUSED_STRING}";`,
+      'const expected = { only: true };',
+      'const expectedQuoted = { "only": true };',
+      '',
+    ].join('\n'),
+    'src/clean-regex.mjs': [
+      "const quote = /'/;",
+      'const label = "debugger";',
+      'const re = /debugger/;',
+      'const nested = `outer ${`debugger`} tail`;',
+      '/* debugger in block */',
+      'const ok = 1;',
       '',
     ].join('\n'),
   };
-  await withFixture(cleanLiterals, async (root) => {
+  await withFixture(cleanSamples, async (root) => {
     const result = runLint({ root });
     assert.equal(result.ok, true, JSON.stringify(result.findings));
   });
@@ -145,6 +162,11 @@ test('build-gate passes on the repository and resolves the ESM entry graph', asy
       `const note = "from './missing.mjs'";`,
       `export{value}from'./mod.mjs';`,
       `import './mod.mjs'; import('./mod.mjs');`,
+      "const nested = `a ${`b from './missing.mjs'`} c`;",
+      "const obj = { import: () => Promise.resolve() }; obj?.import('./missing.mjs');",
+      "const name = 'mod'; const p = import('./' + name + '.mjs');",
+      "const ok = true; const s = ''; if (ok) /from '.\\/missing.mjs'/.test(s); if (ok) {} /from '.\\/missing.mjs'/.test(s);",
+      "export default /from '.\\/missing.mjs'/;",
       '',
     ].join('\n'),
   };
@@ -187,6 +209,9 @@ test('build-gate fails closed on broken package wiring and imports', async () =>
     ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "export * from './missing.mjs';\n" })],
     ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "export * from './mod';\n" })],
     ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "export const p = import('./missing.mjs');\n" })],
+    ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "export const p = import(`./missing.mjs`);\n" })],
+    ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "const a = 1; const x = a-- / 2;\nimport './missing.mjs';\n" })],
+    ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "const ratio = {} / 2;\nimport './missing.mjs';\n" })],
     ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({
       'src/index.mjs': "import './mod.mjs'; import './missing.mjs';\n",
     })],
@@ -202,5 +227,49 @@ test('build-gate fails closed on broken package wiring and imports', async () =>
       assert.equal(result.ok, false, `${code} should fail`);
       assert.ok(codesFor(result).includes(code), `${code} missing: ${JSON.stringify(codesFor(result))}`);
     });
+  }
+});
+
+test('build-gate rejects symlink escapes for targets and imports', (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-ui-gate-link-'));
+  try {
+    const root = path.join(base, 'repo');
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'bin'), { recursive: true });
+    const outside = path.join(base, 'outside.mjs');
+    fs.writeFileSync(outside, 'export const escaped = 1;\n');
+    const packagePath = path.join(root, 'package.json');
+    const basePackage = {
+      name: 'fixture',
+      exports: { '.': './src/index.mjs' },
+      bin: { demo: './bin/demo.mjs' },
+      files: ['src', 'bin'],
+    };
+    fs.writeFileSync(packagePath, JSON.stringify(basePackage));
+    fs.writeFileSync(path.join(root, 'src', 'index.mjs'), "export * from './escape.mjs';\n");
+    fs.writeFileSync(path.join(root, 'bin', 'demo.mjs'), "#!/usr/bin/env -S node --\nimport '../src/index.mjs';\n");
+    try {
+      fs.symlinkSync(outside, path.join(root, 'src', 'escape.mjs'));
+    } catch {
+      t.skip('symlink creation unsupported');
+      return;
+    }
+
+    const importEscape = runBuild({ root });
+    assert.equal(importEscape.ok, false);
+    assert.ok(
+      importEscape.findings.some((finding) => finding.path === 'src/index.mjs' && finding.code === 'BUILD_IMPORT_OUTSIDE_ROOT'),
+      JSON.stringify(importEscape.findings),
+    );
+
+    fs.writeFileSync(packagePath, JSON.stringify({ ...basePackage, exports: { '.': './src/escape.mjs' } }));
+    const targetEscape = runBuild({ root });
+    assert.equal(targetEscape.ok, false);
+    assert.ok(
+      targetEscape.findings.some((finding) => finding.path === 'src/escape.mjs' && finding.code === 'BUILD_EXPORTS_INVALID'),
+      JSON.stringify(targetEscape.findings),
+    );
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
   }
 });

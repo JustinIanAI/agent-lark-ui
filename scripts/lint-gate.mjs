@@ -3,9 +3,11 @@
  * Lint gate for agent-lark-ui (Step 0 bootstrap).
  *
  * Zero-dependency source hygiene over the shipped code, tests, scripts and
- * documentation: line endings, indentation, trailing whitespace, conflict
+ * documentation: line endings, indentation, trailing whitespace, raw conflict
  * markers, stray debug statements, focused tests (`.only(` / `only: true`)
- * and JSON syntax. Findings fail closed with exit 1.
+ * and JSON syntax. Code-level rules are token-based so comments, strings,
+ * regex literals and template text never produce false positives or hide
+ * real statements. Findings fail closed with exit 1.
  *
  * Zero-dependency; imports only Node builtins.
  */
@@ -35,86 +37,49 @@ const TEXT_EXTENSIONS = new Set(['.mjs', '.js', '.cjs', '.json', '.md', '.exampl
 const SKIP_DIRS = new Set(['node_modules', '.git', '.runtime', '.loopx']);
 const CONFLICT_RE = /^(?:<{7}|>{7}|={7})(?:\s|$)/;
 const DEBUG_TOKEN = ['debug', 'ger'].join('');
-const DEBUG_RE = new RegExp(`\\b${DEBUG_TOKEN}\\b`);
-const FOCUSED_RE = /\.only\s*\(|\bonly\s*:\s*true\b/;
-
-/**
- * Blank out comments, string/template contents and regex-free prose while
- * preserving line structure, so code rules never fire on comments or literals.
- */
-function sanitizeCode(text) {
-  const chars = [...text];
-  let index = 0;
-  let state = 'code';
-  let quote = '';
-  while (index < chars.length) {
-    const ch = chars[index];
-    const next = chars[index + 1];
-    if (state === 'code') {
-      if (ch === '/' && next === '/') {
-        chars[index] = ' ';
-        chars[index + 1] = ' ';
-        state = 'lineComment';
-        index += 2;
-        continue;
-      }
-      if (ch === '/' && next === '*') {
-        chars[index] = ' ';
-        chars[index + 1] = ' ';
-        state = 'blockComment';
-        index += 2;
-        continue;
-      }
-      if (ch === "'" || ch === '"' || ch === '`') {
-        quote = ch;
-        chars[index] = ' ';
-        state = quote === '`' ? 'template' : 'string';
-        index += 1;
-        continue;
-      }
-      index += 1;
-      continue;
-    }
-    if (state === 'lineComment') {
-      if (ch === '\n') state = 'code';
-      else chars[index] = ' ';
-      index += 1;
-      continue;
-    }
-    if (state === 'blockComment') {
-      if (ch === '*' && next === '/') {
-        chars[index] = ' ';
-        chars[index + 1] = ' ';
-        state = 'code';
-        index += 2;
-        continue;
-      }
-      if (ch !== '\n') chars[index] = ' ';
-      index += 1;
-      continue;
-    }
-    if (ch === '\\') {
-      chars[index] = ' ';
-      if (index + 1 < chars.length && chars[index + 1] !== '\n') chars[index + 1] = ' ';
-      index += 2;
-      continue;
-    }
-    if (ch === quote) {
-      chars[index] = ' ';
-      state = 'code';
-      index += 1;
-      continue;
-    }
-    if (ch === '\n' && state === 'string') {
-      state = 'code';
-      index += 1;
-      continue;
-    }
-    if (ch !== '\n') chars[index] = ' ';
-    index += 1;
-  }
-  return chars.join('');
-}
+const TEST_CALLEES = new Set(['test', 'describe', 'it', 'suite']);
+const CONTROL_KEYWORDS = new Set(['if', 'while', 'for', 'with', 'switch', 'catch']);
+const REGEX_AFTER_KEYWORDS = new Set([
+  'return',
+  'typeof',
+  'instanceof',
+  'in',
+  'of',
+  'new',
+  'delete',
+  'void',
+  'throw',
+  'case',
+  'do',
+  'else',
+  'yield',
+  'await',
+  'default',
+]);
+const REGEX_AFTER_PUNCT = new Set([
+  '(',
+  '[',
+  '{',
+  ',',
+  ';',
+  ':',
+  '=',
+  '!',
+  '?',
+  '&',
+  '|',
+  '+',
+  '-',
+  '*',
+  '%',
+  '^',
+  '~',
+  '<',
+  '>',
+]);
+const IDENT_START_RE = /[A-Za-z_$]/;
+const IDENT_PART_RE = /[A-Za-z0-9_$]/;
+const NUMBER_RE = /[0-9]/;
 
 function walk(dir, out) {
   if (!fs.existsSync(dir)) return;
@@ -145,6 +110,293 @@ function listFiles(root) {
     .sort();
 }
 
+function isBlockBraceStart(prev) {
+  if (!prev) return true;
+  if (prev.type === 'punct') {
+    return prev.value === ')' || prev.value === '=>' || prev.value === ';' || prev.value === '{' || prev.value === '}';
+  }
+  if (prev.type === 'ident') {
+    return ['else', 'do', 'try', 'finally', 'catch', 'class'].includes(prev.value);
+  }
+  return false;
+}
+
+function isRegexStart(tokens) {
+  const prev = tokens[tokens.length - 1];
+  if (!prev) return true;
+  if (prev.type === 'ident') return REGEX_AFTER_KEYWORDS.has(prev.value);
+  if (prev.type === 'punct') {
+    if (prev.value === ')') return Boolean(prev.closesControl);
+    if (prev.value === '}') return Boolean(prev.closesBlock);
+    if (prev.value === '--' || prev.value === '++') {
+      const before = tokens[tokens.length - 2];
+      if (!before) return false;
+      if (['ident', 'number', 'string', 'template', 'regex'].includes(before.type)) return false;
+      return !(before.type === 'punct' && (before.value === ')' || before.value === ']'));
+    }
+    return REGEX_AFTER_PUNCT.has(prev.value);
+  }
+  return false;
+}
+
+/**
+ * Tokenize code with line numbers, skipping comments, regex literals and
+ * template text while scanning `${}` interpolations as code.
+ */
+function tokenize(text) {
+  const tokens = [];
+  const frames = [];
+  const parenKinds = [];
+  const braceKinds = [];
+  let index = 0;
+  let line = 1;
+  while (index < text.length) {
+    const frame = frames[frames.length - 1];
+    if (frame && frame.kind === 'template') {
+      const ch = text[index];
+      if (ch === '\\') {
+        if (index + 1 < text.length) {
+          frame.value += text[index + 1];
+          if (text[index + 1] === '\n') line += 1;
+        }
+        index += 2;
+        continue;
+      }
+      if (ch === '`') {
+        frames.pop();
+        tokens.push({
+          type: 'template',
+          value: frame.hasInterpolation ? '' : frame.value,
+          hasInterpolation: frame.hasInterpolation,
+          line: frame.startLine,
+        });
+        index += 1;
+        continue;
+      }
+      if (ch === '$' && text[index + 1] === '{') {
+        frame.hasInterpolation = true;
+        frames.push({ kind: 'interp', braces: 0 });
+        index += 2;
+        continue;
+      }
+      if (ch === '\n') line += 1;
+      frame.value += ch;
+      index += 1;
+      continue;
+    }
+    const ch = text[index];
+    const next = text[index + 1];
+    if (/\s/.test(ch)) {
+      if (ch === '\n') line += 1;
+      index += 1;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      index += 2;
+      while (index < text.length && text[index] !== '\n') index += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      index += 2;
+      while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) {
+        if (text[index] === '\n') line += 1;
+        index += 1;
+      }
+      index += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      const startLine = line;
+      let value = '';
+      index += 1;
+      while (index < text.length) {
+        const char = text[index];
+        if (char === '\\') {
+          if (index + 1 < text.length) {
+            value += text[index + 1];
+            if (text[index + 1] === '\n') line += 1;
+          }
+          index += 2;
+          continue;
+        }
+        if (char === quote) {
+          index += 1;
+          break;
+        }
+        if (char === '\n') break;
+        value += char;
+        index += 1;
+      }
+      tokens.push({ type: 'string', value, line: startLine });
+      continue;
+    }
+    if (ch === '`') {
+      frames.push({ kind: 'template', value: '', hasInterpolation: false, startLine: line });
+      index += 1;
+      continue;
+    }
+    if (ch === '/' && isRegexStart(tokens)) {
+      const startLine = line;
+      index += 1;
+      let inClass = false;
+      while (index < text.length) {
+        const char = text[index];
+        if (char === '\\') {
+          if (index + 1 < text.length && text[index + 1] === '\n') line += 1;
+          index += 2;
+          continue;
+        }
+        if (char === '[') inClass = true;
+        else if (char === ']') inClass = false;
+        else if (char === '/' && !inClass) {
+          index += 1;
+          break;
+        } else if (char === '\n') {
+          break;
+        }
+        index += 1;
+      }
+      while (index < text.length && /[A-Za-z]/.test(text[index])) index += 1;
+      tokens.push({ type: 'regex', value: '', line: startLine });
+      continue;
+    }
+    if (IDENT_START_RE.test(ch)) {
+      let end = index + 1;
+      while (end < text.length && IDENT_PART_RE.test(text[end])) end += 1;
+      tokens.push({ type: 'ident', value: text.slice(index, end), line });
+      index = end;
+      continue;
+    }
+    if (NUMBER_RE.test(ch)) {
+      let end = index + 1;
+      while (end < text.length && /[0-9A-Za-z._]/.test(text[end])) end += 1;
+      tokens.push({ type: 'number', value: text.slice(index, end), line });
+      index = end;
+      continue;
+    }
+    if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
+      tokens.push({ type: 'punct', value: ch + next, line });
+      index += 2;
+      continue;
+    }
+    if (ch === '=' && next === '>') {
+      tokens.push({ type: 'punct', value: '=>', line });
+      index += 2;
+      continue;
+    }
+    if (ch === '(') {
+      const prev = tokens[tokens.length - 1];
+      parenKinds.push(prev?.type === 'ident' && CONTROL_KEYWORDS.has(prev.value));
+      tokens.push({ type: 'punct', value: '(', line });
+      index += 1;
+      continue;
+    }
+    if (ch === ')') {
+      tokens.push({ type: 'punct', value: ')', closesControl: parenKinds.pop() ?? false, line });
+      index += 1;
+      continue;
+    }
+    if (ch === '{' && frame?.kind === 'interp') {
+      frame.braces += 1;
+      braceKinds.push(isBlockBraceStart(tokens[tokens.length - 1]));
+      tokens.push({ type: 'punct', value: '{', line });
+      index += 1;
+      continue;
+    }
+    if (ch === '}' && frame?.kind === 'interp') {
+      index += 1;
+      if (frame.braces === 0) {
+        frames.pop();
+      } else {
+        frame.braces -= 1;
+        tokens.push({ type: 'punct', value: '}', closesBlock: braceKinds.pop() ?? false, line });
+      }
+      continue;
+    }
+    if (ch === '{') {
+      braceKinds.push(isBlockBraceStart(tokens[tokens.length - 1]));
+      tokens.push({ type: 'punct', value: '{', line });
+      index += 1;
+      continue;
+    }
+    if (ch === '}') {
+      tokens.push({ type: 'punct', value: '}', closesBlock: braceKinds.pop() ?? false, line });
+      index += 1;
+      continue;
+    }
+    tokens.push({ type: 'punct', value: ch, line });
+    index += 1;
+  }
+  return tokens;
+}
+
+function nearestBrace(bracketStack) {
+  for (let index = bracketStack.length - 1; index >= 0; index -= 1) {
+    if (bracketStack[index].char === '{') return bracketStack[index];
+  }
+  return null;
+}
+
+function lintCodeTokens(rel, isTest, text, findings) {
+  const tokens = tokenize(text);
+  const bracketStack = [];
+  let depth = 0;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    const prev = tokens[index - 1];
+    const next = tokens[index + 1];
+    if (token.type === 'ident' && token.value === DEBUG_TOKEN) {
+      const isProperty = prev?.type === 'punct' && prev.value === '.';
+      const isKey = next?.type === 'punct' && next.value === ':';
+      if (!isProperty && !isKey) {
+        findings.push({ code: 'LINT_DEBUGGER', path: rel, line: token.line, message: 'stray debug statement found' });
+      }
+    }
+    if (isTest && token.type === 'ident' && token.value === 'only') {
+      if (prev?.type === 'punct' && prev.value === '.' && next?.type === 'punct' && next.value === '(') {
+        findings.push({ code: 'LINT_FOCUSED_TEST', path: rel, line: token.line, message: 'focused test (.only / only: true) found' });
+      }
+      const after = tokens[index + 2];
+      if (next?.type === 'punct' && next.value === ':' && after?.type === 'ident' && after.value === 'true') {
+        const brace = nearestBrace(bracketStack);
+        if (brace?.isTestOptions) {
+          findings.push({ code: 'LINT_FOCUSED_TEST', path: rel, line: token.line, message: 'focused test (.only / only: true) found' });
+        }
+      }
+    }
+    if (isTest && token.type === 'string' && token.value === 'only') {
+      const after = tokens[index + 2];
+      if (next?.type === 'punct' && next.value === ':' && after?.type === 'ident' && after.value === 'true') {
+        const brace = nearestBrace(bracketStack);
+        if (brace?.isTestOptions) {
+          findings.push({ code: 'LINT_FOCUSED_TEST', path: rel, line: token.line, message: 'focused test (.only / only: true) found' });
+        }
+      }
+    }
+    if (token.type === 'punct') {
+      if (token.value === '(') {
+        const testOptionDepth = prev?.type === 'ident' && TEST_CALLEES.has(prev.value) ? depth + 1 : null;
+        bracketStack.push({ char: '(', testOptionDepth });
+        depth += 1;
+      } else if (token.value === '[') {
+        bracketStack.push({ char: '[' });
+        depth += 1;
+      } else if (token.value === '{') {
+        let isTestOptions = false;
+        if (isTest && prev?.type === 'punct' && (prev.value === ',' || prev.value === '(')) {
+          isTestOptions = bracketStack.some((entry) => entry.char === '(' && entry.testOptionDepth === depth);
+        }
+        bracketStack.push({ char: '{', isTestOptions });
+        depth += 1;
+      } else if (token.value === ')' || token.value === ']' || token.value === '}') {
+        bracketStack.pop();
+        depth = Math.max(0, depth - 1);
+      }
+    }
+  }
+}
+
 function lintFile(root, rel, findings) {
   const text = fs.readFileSync(path.join(root, rel), 'utf8');
   const isCode = CODE_EXTENSIONS.has(path.extname(rel));
@@ -153,10 +405,8 @@ function lintFile(root, rel, findings) {
     findings.push({ code: 'LINT_CRLF', path: rel, line: 0, message: 'CRLF line ending found' });
   }
   const lines = text.split(/\r?\n/);
-  const codeLines = isCode ? sanitizeCode(text).split(/\r?\n/) : null;
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
-    const codeLine = codeLines ? codeLines[index] ?? '' : line;
     const lineNo = index + 1;
     if (/^[ \t]*\t/.test(line)) {
       findings.push({ code: 'LINT_TAB_INDENT', path: rel, line: lineNo, message: 'tab indentation is not allowed' });
@@ -164,16 +414,11 @@ function lintFile(root, rel, findings) {
     if (/[ \t]+$/.test(line)) {
       findings.push({ code: 'LINT_TRAILING_WHITESPACE', path: rel, line: lineNo, message: 'trailing whitespace found' });
     }
-    if (CONFLICT_RE.test(codeLine)) {
+    if (CONFLICT_RE.test(line)) {
       findings.push({ code: 'LINT_CONFLICT_MARKER', path: rel, line: lineNo, message: 'merge conflict marker found' });
     }
-    if (isCode && DEBUG_RE.test(codeLine)) {
-      findings.push({ code: 'LINT_DEBUGGER', path: rel, line: lineNo, message: 'stray debug statement found' });
-    }
-    if (isTest && isCode && FOCUSED_RE.test(codeLine)) {
-      findings.push({ code: 'LINT_FOCUSED_TEST', path: rel, line: lineNo, message: 'focused test (.only / only: true) found' });
-    }
   }
+  if (isCode) lintCodeTokens(rel, isTest, text, findings);
   if (path.extname(rel) === '.json') {
     try {
       JSON.parse(text);

@@ -31,6 +31,7 @@ export const RULES = Object.freeze([
 ]);
 
 const NODE_SHEBANG = '#!/usr/bin/env -S node --';
+const CONTROL_KEYWORDS = new Set(['if', 'while', 'for', 'with', 'switch', 'catch']);
 const REGEX_AFTER_KEYWORDS = new Set([
   'return',
   'typeof',
@@ -46,6 +47,7 @@ const REGEX_AFTER_KEYWORDS = new Set([
   'else',
   'yield',
   'await',
+  'default',
 ]);
 const REGEX_AFTER_PUNCT = new Set([
   '(',
@@ -81,6 +83,24 @@ function isInsideRoot(root, target) {
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
+function inspectTarget(lexicalRoot, realRoot, target) {
+  if (!isInsideRoot(lexicalRoot, target)) return { state: 'outside' };
+  let real;
+  try {
+    real = fs.realpathSync(target);
+  } catch {
+    return { state: 'missing' };
+  }
+  if (!isInsideRoot(realRoot, real)) return { state: 'outside' };
+  let stat;
+  try {
+    stat = fs.statSync(real);
+  } catch {
+    return { state: 'missing' };
+  }
+  return { state: stat.isFile() ? 'file' : 'directory', real };
+}
+
 function collectExportsTargets(exportsField, out = []) {
   if (typeof exportsField === 'string') out.push(exportsField);
   else if (exportsField && typeof exportsField === 'object') {
@@ -89,24 +109,77 @@ function collectExportsTargets(exportsField, out = []) {
   return out;
 }
 
+function isBlockBraceStart(prev) {
+  if (!prev) return true;
+  if (prev.type === 'punct') {
+    return prev.value === ')' || prev.value === '=>' || prev.value === ';' || prev.value === '{' || prev.value === '}';
+  }
+  if (prev.type === 'ident') {
+    return ['else', 'do', 'try', 'finally', 'catch', 'class'].includes(prev.value);
+  }
+  return false;
+}
+
 function isRegexStart(tokens) {
   const prev = tokens[tokens.length - 1];
   if (!prev) return true;
   if (prev.type === 'ident') return REGEX_AFTER_KEYWORDS.has(prev.value);
-  if (prev.type === 'punct') return REGEX_AFTER_PUNCT.has(prev.value);
+  if (prev.type === 'punct') {
+    if (prev.value === ')') return Boolean(prev.closesControl);
+    if (prev.value === '}') return Boolean(prev.closesBlock);
+    if (prev.value === '--' || prev.value === '++') {
+      const before = tokens[tokens.length - 2];
+      if (!before) return false;
+      if (['ident', 'number', 'string', 'template', 'regex'].includes(before.type)) return false;
+      return !(before.type === 'punct' && (before.value === ')' || before.value === ']'));
+    }
+    return REGEX_AFTER_PUNCT.has(prev.value);
+  }
   return false;
 }
 
 /**
  * Tokenize just enough JavaScript to separate identifiers, string literals,
- * comments, template literals and regex literals. Comments and regex bodies
- * are discarded so prose like "migrated from './x'" never looks like an
- * import.
+ * template text/interpolations, comments, regex literals and punctuators.
+ * Comments, regex bodies and template text are discarded so prose like
+ * "migrated from './x'" never looks like an import, while code inside `${}`
+ * interpolations is scanned normally.
  */
 function tokenize(text) {
   const tokens = [];
+  const frames = [];
+  const parenKinds = [];
+  const braceKinds = [];
   let index = 0;
   while (index < text.length) {
+    const frame = frames[frames.length - 1];
+    if (frame && frame.kind === 'template') {
+      const ch = text[index];
+      if (ch === '\\') {
+        if (index + 1 < text.length) frame.value += text[index + 1];
+        index += 2;
+        continue;
+      }
+      if (ch === '`') {
+        frames.pop();
+        tokens.push({
+          type: 'template',
+          value: frame.hasInterpolation ? '' : frame.value,
+          hasInterpolation: frame.hasInterpolation,
+        });
+        index += 1;
+        continue;
+      }
+      if (ch === '$' && text[index + 1] === '{') {
+        frame.hasInterpolation = true;
+        frames.push({ kind: 'interp', braces: 0 });
+        index += 2;
+        continue;
+      }
+      frame.value += ch;
+      index += 1;
+      continue;
+    }
     const ch = text[index];
     const next = text[index + 1];
     if (/\s/.test(ch)) {
@@ -124,7 +197,7 @@ function tokenize(text) {
       index += 2;
       continue;
     }
-    if (ch === "'" || ch === '"' || ch === '`') {
+    if (ch === "'" || ch === '"') {
       const quote = ch;
       let value = '';
       index += 1;
@@ -139,11 +212,16 @@ function tokenize(text) {
           index += 1;
           break;
         }
-        if (char === '\n' && quote !== '`') break;
+        if (char === '\n') break;
         value += char;
         index += 1;
       }
-      tokens.push({ type: quote === '`' ? 'template' : 'string', value });
+      tokens.push({ type: 'string', value });
+      continue;
+    }
+    if (ch === '`') {
+      frames.push({ kind: 'template', value: '', hasInterpolation: false });
+      index += 1;
       continue;
     }
     if (ch === '/' && isRegexStart(tokens)) {
@@ -183,10 +261,66 @@ function tokenize(text) {
       index = end;
       continue;
     }
+    if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
+      tokens.push({ type: 'punct', value: ch + next });
+      index += 2;
+      continue;
+    }
+    if (ch === '=' && next === '>') {
+      tokens.push({ type: 'punct', value: '=>' });
+      index += 2;
+      continue;
+    }
+    if (ch === '(') {
+      const prev = tokens[tokens.length - 1];
+      parenKinds.push(prev?.type === 'ident' && CONTROL_KEYWORDS.has(prev.value));
+      tokens.push({ type: 'punct', value: '(' });
+      index += 1;
+      continue;
+    }
+    if (ch === ')') {
+      tokens.push({ type: 'punct', value: ')', closesControl: parenKinds.pop() ?? false });
+      index += 1;
+      continue;
+    }
+    if (ch === '{' && frame?.kind === 'interp') {
+      frame.braces += 1;
+      braceKinds.push(isBlockBraceStart(tokens[tokens.length - 1]));
+      tokens.push({ type: 'punct', value: '{' });
+      index += 1;
+      continue;
+    }
+    if (ch === '}' && frame?.kind === 'interp') {
+      index += 1;
+      if (frame.braces === 0) {
+        frames.pop();
+      } else {
+        frame.braces -= 1;
+        tokens.push({ type: 'punct', value: '}', closesBlock: braceKinds.pop() ?? false });
+      }
+      continue;
+    }
+    if (ch === '{') {
+      braceKinds.push(isBlockBraceStart(tokens[tokens.length - 1]));
+      tokens.push({ type: 'punct', value: '{' });
+      index += 1;
+      continue;
+    }
+    if (ch === '}') {
+      tokens.push({ type: 'punct', value: '}', closesBlock: braceKinds.pop() ?? false });
+      index += 1;
+      continue;
+    }
     tokens.push({ type: 'punct', value: ch });
     index += 1;
   }
   return tokens;
+}
+
+function literalSpecifier(token) {
+  if (token?.type === 'string') return token.value;
+  if (token?.type === 'template' && !token.hasInterpolation) return token.value;
+  return null;
 }
 
 function extractSpecifiers(text) {
@@ -195,28 +329,28 @@ function extractSpecifiers(text) {
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
     if (token.type !== 'ident') continue;
+    const prev = tokens[index - 1];
     if (token.value === 'import') {
+      if (prev?.type === 'punct' && prev.value === '.') continue;
       const next = tokens[index + 1];
-      if (next?.type === 'string') specifiers.push(next.value);
-      else if (next?.type === 'punct' && next.value === '(' && tokens[index + 2]?.type === 'string') {
-        specifiers.push(tokens[index + 2].value);
+      if (next?.type === 'string') {
+        specifiers.push(next.value);
+        continue;
+      }
+      if (next?.type === 'punct' && next.value === '(') {
+        const literal = literalSpecifier(tokens[index + 2]);
+        const after = tokens[index + 3];
+        if (literal !== null && after?.type === 'punct' && (after.value === ')' || after.value === ',')) {
+          specifiers.push(literal);
+        }
       }
     } else if (token.value === 'from') {
-      const prev = tokens[index - 1];
       if (prev?.type === 'punct' && prev.value === '.') continue;
       const next = tokens[index + 1];
       if (next?.type === 'string') specifiers.push(next.value);
     }
   }
   return specifiers;
-}
-
-function isRegularFile(full) {
-  try {
-    return fs.statSync(full).isFile();
-  } catch {
-    return false;
-  }
 }
 
 export function runGuard({ root = DEFAULT_ROOT } = {}) {
@@ -234,14 +368,21 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
     push('BUILD_PACKAGE_INVALID', 'package.json', 'package.json must be an object');
     return { ok: false, root: resolvedRoot, findings, summary: { entrypoints: 0, modules: 0, findings: 1 } };
   }
+  let realRoot = resolvedRoot;
+  try {
+    realRoot = fs.realpathSync(resolvedRoot);
+  } catch {
+    // keep lexical root; missing files are reported individually below
+  }
 
   const entryPaths = [];
   for (const target of collectExportsTargets(pkg.exports)) {
     const rel = normalizeRel(target);
     const full = path.resolve(resolvedRoot, rel);
-    if (!isInsideRoot(resolvedRoot, full)) {
+    const info = inspectTarget(resolvedRoot, realRoot, full);
+    if (info.state === 'outside') {
       push('BUILD_EXPORTS_INVALID', rel, 'exports target escapes repository root');
-    } else if (!isRegularFile(full)) {
+    } else if (info.state !== 'file') {
       push('BUILD_EXPORTS_INVALID', rel, 'exports target is missing');
     } else {
       entryPaths.push(rel);
@@ -251,11 +392,12 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
     for (const [name, target] of Object.entries(pkg.bin)) {
       const rel = normalizeRel(target);
       const full = path.resolve(resolvedRoot, rel);
-      if (!isInsideRoot(resolvedRoot, full)) {
+      const info = inspectTarget(resolvedRoot, realRoot, full);
+      if (info.state === 'outside') {
         push('BUILD_BIN_INVALID', rel, `bin target escapes repository root: ${name}`);
         continue;
       }
-      if (!isRegularFile(full)) {
+      if (info.state !== 'file') {
         push('BUILD_BIN_INVALID', rel, `bin target is missing: ${name}`);
         continue;
       }
@@ -270,8 +412,9 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
     if (typeof entry !== 'string' || entry.startsWith('!')) continue;
     const rel = normalizeRel(entry);
     const full = path.resolve(resolvedRoot, rel);
-    if (!isInsideRoot(resolvedRoot, full)) push('BUILD_FILES_INVALID', rel, 'files entry escapes repository root');
-    else if (!fs.existsSync(full)) push('BUILD_FILES_INVALID', rel, 'files entry is missing');
+    const info = inspectTarget(resolvedRoot, realRoot, full);
+    if (info.state === 'outside') push('BUILD_FILES_INVALID', rel, 'files entry escapes repository root');
+    else if (info.state === 'missing') push('BUILD_FILES_INVALID', rel, 'files entry is missing');
   }
 
   if (entryPaths.length === 0) {
@@ -286,22 +429,24 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
     seen.add(rel);
     if (!/\.(?:mjs|js|cjs)$/.test(rel)) continue;
     const full = path.resolve(resolvedRoot, rel);
-    if (!isInsideRoot(resolvedRoot, full)) {
+    const info = inspectTarget(resolvedRoot, realRoot, full);
+    if (info.state === 'outside') {
       push('BUILD_IMPORT_OUTSIDE_ROOT', rel, 'module resolves outside the repository root');
       continue;
     }
-    if (!isRegularFile(full)) {
+    if (info.state !== 'file') {
       push('BUILD_IMPORT_UNRESOLVED', rel, 'imported module does not exist');
       continue;
     }
     for (const specifier of extractSpecifiers(fs.readFileSync(full, 'utf8'))) {
       if (!specifier.startsWith('./') && !specifier.startsWith('../')) continue;
       const candidate = path.resolve(resolvedRoot, path.dirname(rel), specifier);
-      if (!isInsideRoot(resolvedRoot, candidate)) {
+      const candidateInfo = inspectTarget(resolvedRoot, realRoot, candidate);
+      if (candidateInfo.state === 'outside') {
         push('BUILD_IMPORT_OUTSIDE_ROOT', rel, `import escapes repository root: ${specifier}`);
         continue;
       }
-      if (!isRegularFile(candidate)) {
+      if (candidateInfo.state !== 'file') {
         push('BUILD_IMPORT_UNRESOLVED', rel, `unresolved relative import: ${specifier}`);
         continue;
       }

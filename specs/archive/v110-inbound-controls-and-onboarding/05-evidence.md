@@ -103,8 +103,8 @@ final edits.
 
 | Command | Exit | Actual observed result |
 | --- | --- | --- |
-| `TZ=UTC npm test` | 0 | tests 1903, pass 1903, fail 0, cancelled 0, skipped 0, todo 0; duration 38269.559125 ms |
-| `TZ=Asia/Shanghai npm test` | 0 | tests 1903, pass 1903, fail 0, cancelled 0, skipped 0, todo 0; duration 38279.87775 ms |
+| `TZ=UTC npm test` | 0 | tests 1903, pass 1903, fail 0, cancelled 0, skipped 0, todo 0; duration 41496.233042 ms |
+| `TZ=Asia/Shanghai npm test` | 0 | tests 1903, pass 1903, fail 0, cancelled 0, skipped 0, todo 0; duration 43224.263208 ms |
 | `npm run check:leaks` | 0 | `check:leaks passed: 341 files scanned, 341 tracked, 0 findings` |
 | `npm run check:docs-onboarding` | 0 | `docs-onboarding-guard: OK` |
 | `npm run check:version` | 0 | `version-consistency-guard: OK (1.1.0)` |
@@ -129,8 +129,14 @@ final edits.
   contention and left its fake MCP server child alive; the hung run was
   stopped and the child killed. The case passes consistently in isolation and
   in the final clean dual-TZ runs; no production code was changed for it.
-- Both final full runs above completed green sequentially with no concurrent
-  host load.
+- A further round of host-wide CPU/memory contention during round-3
+  re-verification reproduced only those two pre-existing 150 ms child-spawn
+  timing flakes (`R4-BLOCK` in `audit-metrics`, `mcp-client` in
+  `release-gate-lib`) in normal full-suite attempts; hung runs were stopped
+  and their orphan children killed. Once host load dropped, both final full
+  runs above completed green sequentially with `TZ=UTC npm test` (1903/1903,
+  41496.23 ms) and `TZ=Asia/Shanghai npm test` (1903/1903, 43224.26 ms); no
+  production code or test assertion was changed for the flakes.
 
 ### Tooling availability
 
@@ -323,12 +329,12 @@ Populated/updated after each action; failed rounds are retained.
 | Item | Status / observed value |
 | --- | --- |
 | Branch | `release/v1.1.0-prep` from `origin/main` `ca42b10c2477cd6148187adc920639ce1b512915` |
-| Release-prep commit | `e82199d93e9dd5299edb91e8bd043b193da36705` `chore(release): prepare agent-lark-ui v1.1.0 (V11-T6)`, followed by review-fix commits `6efaba5a552a252cad56881b0fd355bc98f0c206` (round 1), `9e70f0e6bceb780190b02c33e8351237c72ac268` (round 2), and round-3 fix commit recorded below after push |
+| Release-prep commit | `e82199d93e9dd5299edb91e8bd043b193da36705` `chore(release): prepare agent-lark-ui v1.1.0 (V11-T6)`, followed by review-fix commits `6efaba5a552a252cad56881b0fd355bc98f0c206` (round 1), `9e70f0e6bceb780190b02c33e8351237c72ac268` (round 2), and `7b2f925cd60ea7541fe2126111d5a28334cb1de8` (round 3) |
 | PR | `https://github.com/JustinIanAI/agent-lark-ui/pull/55` (base `main`, branch `release/v1.1.0-prep`, OPEN; not self-merged) |
-| CI checks | `gh pr checks 55` at initial PR creation: `no checks reported on the 'release/v1.1.0-prep' branch`; final status recorded below |
-| External review bot (e.g. `heydeer[bot]`) | No bot review/comment observed before round 3; final status recorded below |
-| Codex review rounds (`--model 'group/deepseek-flash'`, never agx) | Round 1 `https://github.com/JustinIanAI/agent-lark-ui/pull/55#issuecomment-7978119305` — CHANGES_REQUESTED P0=0/P1=1/P2=2 (fixed `6efaba5`); Round 2 `https://github.com/JustinIanAI/agent-lark-ui/pull/55#issuecomment-7978419832` — CHANGES_REQUESTED P0=0/P1=0/P2=2 (fixed `9e70f0e`); Round 3 — CHANGES_REQUESTED P0=0/P1=1/P2=2 (version-aware release process, C4 always-forbid current notes, semver-suffix title rejection; fixed in round-3 fix commit); further rounds recorded below |
-| Final Codex verdict | PENDING_FINAL_REVIEW (must reach APPROVE with P0=0 / P1=0 / P2=0) |
+| CI checks | `gh pr checks 55` on `7b2f925`: `no checks reported on the 'release/v1.1.0-prep' branch` (repository has no checks configured on this branch); final status rechecked before submission |
+| External review bot (e.g. `heydeer[bot]`) | GitHub PR reviews/comments queried on `7b2f925`: none from any external bot (`heydeer[bot]` etc.); only owner-posted review-round comments observed; final status rechecked before submission |
+| Codex review rounds (`--model 'group/deepseek-flash'`, never agx) | Round 1 `https://github.com/JustinIanAI/agent-lark-ui/pull/55#issuecomment-7978119305` — CHANGES_REQUESTED P0=0/P1=1/P2=2 (fixed `6efaba5`); Round 2 `https://github.com/JustinIanAI/agent-lark-ui/pull/55#issuecomment-7978419832` — CHANGES_REQUESTED P0=0/P1=0/P2=2 (fixed `9e70f0e`); Round 3 `https://github.com/JustinIanAI/agent-lark-ui/pull/55#issuecomment-7979130181` — CHANGES_REQUESTED P0=0/P1=1/P2=2 (version-aware release process, C4 always-forbid current notes, semver-suffix title rejection; fixed in `7b2f925`); Round 4 `https://github.com/JustinIanAI/agent-lark-ui/pull/55#issuecomment-7979368935` — **APPROVE** `P0=0 / P1=0 / P2=0` on `7b2f925` ("No actionable regression was identified in the reviewed changes.") |
+| Final Codex verdict | **APPROVE — P0=0 / P1=0 / P2=0** at round 4 on `7b2f925` (fixed `--model 'group/deepseek-flash'`; never agx) |
 | Gate 2 / v1.1.0 Feishu approval card | PENDING_CARD (single final `pr-review` card only; no duplicate `agent-lark-reply`) |
 | Owner Gate 2 approval | **PENDING** (worker must not self-merge/tag/publish/restart live service) |
 

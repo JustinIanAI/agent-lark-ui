@@ -172,8 +172,28 @@ function expandBraceRange(body) {
   return null;
 }
 
+function findBraceOpen(pattern) {
+  for (let i = 0; i < pattern.length; i += 1) {
+    if (pattern[i] !== '{') continue;
+    if (i > 0 && pattern[i - 1] === '$') {
+      let depth = 1;
+      let j = i + 1;
+      while (j < pattern.length && depth > 0) {
+        if (pattern[j] === '{') depth += 1;
+        else if (pattern[j] === '}') depth -= 1;
+        j += 1;
+      }
+      if (depth > 0) return -1;
+      i = j - 1;
+      continue;
+    }
+    return i;
+  }
+  return -1;
+}
+
 function expandBracesTransformed(pattern) {
-  const open = pattern.indexOf('{');
+  const open = findBraceOpen(pattern);
   if (open < 0) return [pattern];
   let depth = 0;
   let close = -1;
@@ -421,26 +441,32 @@ function compileGlobFragment(pattern, options = {}) {
       const close = findExtglobClose(pattern, i + 1);
       if (close > i + 2) {
         const body = pattern.slice(i + 2, close);
-        const alternatives = splitExtglobAlternatives(body);
-        if (alternatives.length > 0) {
-          const altSource = alternatives
-            .map((alternative) => compileGlobFragment(alternative, { inSegment: true }))
-            .join('|');
-          if (ch === '@') out += `(?:${altSource})`;
-          else if (ch === '?') out += `(?:${altSource})?`;
-          else if (ch === '+') out += `(?:${altSource})+`;
-          else if (ch === '*') out += `(?:${altSource})*`;
-          else {
-            const segmentEnd = findSegmentEnd(pattern, close + 1);
-            const suffixRaw = pattern.slice(close + 1, segmentEnd);
-            const suffixSource = compileGlobFragment(suffixRaw, { inSegment: true });
-            const lookaSuffix = /^\*+$/.test(suffixRaw) ? '[^/]+' : suffixSource;
-            out += `(?!(?:${altSource})${lookaSuffix}(?:/|$))(?:[^/]*)${suffixSource}`;
-            i = segmentEnd - 1;
+        if (!body.includes('/')) {
+          const alternatives = splitExtglobAlternatives(body);
+          if (alternatives.length > 0) {
+            const altSource = alternatives
+              .map((alternative) => compileGlobFragment(alternative, { inSegment: true }))
+              .join('|');
+            if (ch === '@') out += `(?:${altSource})`;
+            else if (ch === '?') out += `(?:${altSource})?`;
+            else if (ch === '+') out += `(?:${altSource})+`;
+            else if (ch === '*') out += `(?:${altSource})*`;
+            else if (alternatives[alternatives.length - 1] === '') {
+              out += '[^/]+';
+              i = close;
+              continue;
+            } else {
+              const segmentEnd = findSegmentEnd(pattern, close + 1);
+              const suffixRaw = pattern.slice(close + 1, segmentEnd);
+              const suffixSource = compileGlobFragment(suffixRaw, { inSegment: true });
+              const lookaSuffix = /^\*+$/.test(suffixRaw) ? '[^/]+' : suffixSource;
+              out += `(?!(?:${altSource})${lookaSuffix}(?:/|$))(?:[^/]*)${suffixSource}`;
+              i = segmentEnd - 1;
+              continue;
+            }
+            i = close;
             continue;
           }
-          i = close;
-          continue;
         }
       }
     }
@@ -482,9 +508,31 @@ function compileGlobFragment(pattern, options = {}) {
   }
   return out;
 }
+function compileGlobPattern(pattern) {
+  const segments = pattern.split('/');
+  let out = '';
+  let skipSeparator = false;
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
+    if (segment === '**') {
+      if (index > 0 && !skipSeparator) out += '/';
+      if (index === segments.length - 1) out += '.*';
+      else {
+        out += '(?:.*/)?';
+        skipSeparator = true;
+      }
+      continue;
+    }
+    if (index > 0 && !skipSeparator) out += '/';
+    out += compileGlobFragment(segment, { inSegment: true });
+    skipSeparator = false;
+  }
+  return out;
+}
+
 function globPatternToRegExp(pattern) {
   try {
-    const source = compileGlobFragment(pattern);
+    const source = compileGlobPattern(pattern);
     return new RegExp(`^${source}$`, /\\[pP]\{/.test(source) ? 'iu' : 'i');
   } catch {
     return /(?!)/;

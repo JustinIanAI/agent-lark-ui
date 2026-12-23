@@ -2417,3 +2417,104 @@ test('build-gate handles R21 optional requires, browser, exclusions, extglobs an
       && finding.path === 'src/pkg/package.json'), JSON.stringify(result.findings));
   });
 });
+
+test('lint-gate handles R22 try regions, chained and array aliases and compound clears', async () => {
+  await withFixture({
+    'test/r22-chained.test.mjs': [
+      "import { test } from 'node:test';",
+      'let g, f;',
+      'g = f = test.only;',
+      "g('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r22-array-destructure.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t;',
+      '[t] = [test.only];',
+      "t('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r22-try-deferred.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t = test.only;',
+      'try {',
+      '  throw new Error();',
+      '  t = () => {};',
+      '} catch {}',
+      "t('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r22-and-clear-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t = test.only;',
+      't &&= () => {};',
+      "t('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r22-array-clear-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t = test.only;',
+      '[t] = [() => {}];',
+      "t('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r22-or-keep.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t = test.only;',
+      't ||= () => {};',
+      "t('focused', () => {});",
+      '',
+    ].join('\n'),
+  }, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    const focused = result.findings
+      .filter((finding) => finding.code === 'LINT_FOCUSED_TEST')
+      .map((finding) => `${finding.path}:${finding.line}`)
+      .sort();
+    assert.deepEqual(focused, [
+      'test/r22-array-destructure.test.mjs:4',
+      'test/r22-chained.test.mjs:4',
+      'test/r22-or-keep.test.mjs:4',
+      'test/r22-try-deferred.test.mjs:7',
+    ], JSON.stringify(result.findings));
+  });
+});
+
+test('build-gate handles R22 slash extglobs, empty alternatives and dollar braces', async () => {
+  for (const [name, pattern, target, fixture, expectedOk] of [
+    ['extglob-slash-zero-excluded', 'a/*(b/c)d', 'a/d', {
+      'a/d': 'export const x = 1;\n',
+    }, false],
+    ['extglob-slash-literal-included', 'a/*(b/c)d', 'a/(b/c)d', {
+      'a/(b/c)d': 'export const x = 1;\n',
+    }, true],
+    ['negative-empty-trailing-included', 'a/!(a|)b', 'a/ab', {
+      'a/ab': 'export const x = 1;\n',
+    }, true],
+    ['negative-empty-trailing-short-excluded', 'a/!(a|)b', 'a/b', {
+      'a/b': 'export const x = 1;\n',
+    }, false],
+    ['dollar-brace-literal-excluded', 'src/${a,b}.js', 'src/$a.js', {
+      'src/$a.js': 'export const x = 1;\n',
+    }, false],
+    ['dollar-brace-literal-included', 'src/${a,b}.js', 'src/${a,b}.js', {
+      'src/${a,b}.js': 'export const x = 1;\n',
+    }, true],
+    ['dollar-brace-then-expand-included', 'src/${a,b}{a,b}.js', 'src/${a,b}a.js', {
+      'src/${a,b}a.js': 'export const x = 1;\n',
+    }, true],
+  ]) {
+    await withFixture({
+      'package.json': `${JSON.stringify({
+        name: 'fixture',
+        exports: { '.': `./${target}` },
+        files: [pattern],
+      })}\n`,
+      ...fixture,
+    }, async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, expectedOk, `${name}: ${JSON.stringify(result.findings)}`);
+    });
+  }
+});

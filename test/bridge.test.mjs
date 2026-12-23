@@ -187,6 +187,12 @@ test('webhookFormat=orca-inbound adds Feishu Inbound pick fields', async () => {
     message_type: 'text',
     text: 'hello world',
     received_at: '2026-01-01T00:00:00.000Z',
+    context_hint: {
+      has_explicit_mention: false,
+      thread_root_id: '',
+      related_request_id: null,
+      delivery_intent: 'queue',
+    },
   });
 });
 

@@ -673,7 +673,6 @@ test('build-gate handles R8 script await/yield, heritage, Annex B, octal escapes
     ['cjs-async-await-newline', "src/index.mjs", "async function f() {\n  await\n  function () {} / 2;\n  import('./missing.mjs');\n}\nexport { f };\n"],
     ['cjs-async-arrow-await-newline', "src/index.mjs", "const f = async () => {\n  await\n  function () {} / 2;\n  import('./missing.mjs');\n};\nexport { f };\n"],
     ['cjs-async-method-await-newline', "src/index.mjs", "const o = { async m() {\n  await\n  function () {} / 2;\n  import('./missing.mjs');\n} };\nexport { o };\n"],
-    ['cjs-generator-yield-newline', "src/index.mjs", "function* g() {\n  const x = yield\n  function () {} / 2;\n  import('./missing.mjs');\n}\nexport { g };\n"],
     ['object-heritage', "src/index.mjs", "const C = class extends {} {} / 2; import('./missing.mjs');\nexport { C };\n"],
     ['object-member-heritage', "src/index.mjs", "const C = class extends { a: 1 }.x {} / 2; import('./missing.mjs');\nexport { C };\n"],
     ['object-computed-heritage', "src/index.mjs", "const C = class extends {}[0] {} / 2; import('./missing.mjs');\nexport { C };\n"],
@@ -709,6 +708,7 @@ test('build-gate handles R8 script await/yield, heritage, Annex B, octal escapes
     ['cjs-annexb-if', "src/entry.cjs", `if (x) function f() {}\n/import('\\.\\/missing.mjs')/.test('x');\n`],
     ['cjs-annexb-else', "src/entry.cjs", `if (x) foo(); else function f() {}\n/import('\\.\\/missing.mjs')/.test('x');\n`],
     ['class-declaration-heritage', "src/index.mjs", `class C extends {} {}\n/import('\\.\\/missing.mjs')/.test('x');\nexport { C };\n`],
+    ['generator-yield-newline', "src/index.mjs", `function* g() {\n  yield\n  function f() {}\n  /import('\\.\\/missing.mjs')/.test('x');\n}\nexport { g };\n`],
     ['hashbang-debugger-text', "src/entry.cjs", `#!/usr/bin/env -S node --title=${dbg}\nconst x = 1;\n`],
     ['octal-resolved', "src/entry.cjs", "import('\\056/mod.mjs');\nexport const ok = 1;\n"],
   ];
@@ -720,6 +720,88 @@ test('build-gate handles R8 script await/yield, heritage, Annex B, octal escapes
       assert.equal(result.ok, true, `${name} should pass: ${JSON.stringify(result.findings)}`);
     });
   }
+});
+
+test('lint-gate handles R9 nested scopes, canonical aliases, bracket call/apply and Unicode', async () => {
+  const dbg = DEBUG_STATEMENT;
+  const focusedFixtures = {
+    'test/nested-inner-context.test.mjs': "test('parent', (t) => {\n  t.test('child', (t) => {\n    t.test('grandchild', { only: true }, () => {});\n  });\n});\n",
+    'test/module-const-inner-context.test.mjs': "const t = 1;\ntest('parent', (t) => {\n  t.test('child', { only: true }, () => {});\n});\n",
+    'test/canonical-it-options.test.mjs': "test.it('x', { only: true }, () => {});\n",
+    'test/canonical-describe-options.test.mjs': "test.describe('s', { only: true }, () => {});\n",
+    'test/canonical-it-context.test.mjs': "test.it('parent', (t) => { t.test('child', { only: true }); });\n",
+    'test/canonical-test-options.test.mjs': "test.test('x', { only: true }, () => {});\n",
+    'test/canonical-computed-it.test.mjs': "test['it']('x', { only: true }, () => {});\n",
+    'test/bracket-call-only.test.mjs': "test.only[\"call\"](null, \"x\", () => {});\n",
+    'test/bracket-apply-only.test.mjs': "test.only[\"apply\"](null, [\"x\", () => {}]);\n",
+    'test/bracket-call-computed-only.test.mjs': "test[\"only\"][\"call\"](null, \"x\", () => {});\n",
+    'test/context-bracket-call.test.mjs': "test('p', (t) => { t.test[\"only\"][\"call\"](null, \"x\", () => {}); });\n",
+    'test/asi-call-block.test.mjs': "test('p', (t) => {\n  foo(t)\n  {\n    t.test('x', { only: true });\n  }\n});\n",
+  };
+  await withFixture(focusedFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of Object.keys(focusedFixtures)) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'LINT_FOCUSED_TEST'),
+        `missing LINT_FOCUSED_TEST for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+
+  const cleanFixtures = {
+    'test/canonical-clean.test.mjs': "test.it('parent', (t) => { t.test('child', () => {}); });\n",
+    'test/multiline-concise-arrow-shadow.test.mjs': "test('p', (t) => {\n  const f = (t) => cond\n    ? t.test('x', { only: true })\n    : null;\n  return f;\n});\n",
+    'test/multiline-for-if-shadow.test.mjs': "test('p', (t) => {\n  for (const t of items)\n    if (cond)\n      t.test('x', { only: true });\n});\n",
+    'test/declaration-function-shadow.test.mjs': "test('p', (t) => {\n  function t() {}\n  t.test('x', { only: true });\n});\n",
+    'test/declaration-class-shadow.test.mjs': "test('p', (t) => {\n  {\n    class t {}\n    t.test('x', { only: true });\n  }\n});\n",
+    'test/expression-class-name-shadow.test.mjs': "test('p', (t) => {\n  const h = class t { m() { return t.test('x', { only: true }); } };\n  return h;\n});\n",
+    'test/generator-yield-newline-debugger-text.test.mjs': `function* g() {\n  yield\n  function f() {}\n  /${dbg}/.test('x');\n}\n`,
+    'src/unicode-class-debugger-text.mjs': `class 类型 {}\n/${dbg}/.test('x');\n`,
+  };
+  await withFixture(cleanFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  const debuggerFixtures = {
+    'src/generator-yield-newline-real.mjs': `function* g() {\n  yield\n  function f() {}\n  ${dbg};\n}\n`,
+    'test/original-context-after-for.test.mjs': `test('p', (t) => {\n  for (const t of items)\n    if (cond)\n      t.test('x', () => {});\n  t.test('y', { only: true });\n});\n`,
+  };
+  const expectedByRel = {
+    'src/generator-yield-newline-real.mjs': 'LINT_DEBUGGER',
+    'test/original-context-after-for.test.mjs': 'LINT_FOCUSED_TEST',
+  };
+  await withFixture(debuggerFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of Object.keys(debuggerFixtures)) {
+      const expectedCode = expectedByRel[rel];
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === expectedCode),
+        `missing ${expectedCode} for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+});
+
+test('build-gate handles R9 yield newlines and Unicode identifiers', async () => {
+  const broken = validPackageFixture({
+    'src/index.mjs': "let 计数 = 0;\nconst x = 计数++ / 2; import('./missing.mjs');\nexport { x, 计数 };\n",
+  });
+  await withFixture(broken, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, false);
+    assert.ok(codesFor(result).includes('BUILD_IMPORT_UNRESOLVED'), JSON.stringify(codesFor(result)));
+  });
+
+  const clean = validPackageFixture({
+    'src/index.mjs': `class 类型 {}\nfunction* g() {\n  yield\n  function f() {}\n  /import('\\\\.\\\\/missing.mjs')/.test('x');\n}\nexport { g, 类型 };\n`,
+  });
+  await withFixture(clean, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
 });
 
 test('build-gate passes on the repository and resolves the ESM entry graph', async () => {

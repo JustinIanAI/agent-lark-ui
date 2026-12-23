@@ -85,8 +85,8 @@ const REGEX_AFTER_PUNCT = new Set([
   '...',
   '${',
 ]);
-const IDENT_START_RE = /[A-Za-z_$]/;
-const IDENT_PART_RE = /[A-Za-z0-9_$]/;
+const IDENT_START_RE = /[A-Za-z_$\p{ID_Start}]/u;
+const IDENT_PART_RE = /[A-Za-z0-9_$\u200C\u200D\p{ID_Continue}]/u;
 const NUMBER_RE = /[0-9]/;
 
 function walk(dir, out) {
@@ -294,7 +294,7 @@ function isStatementBoundaryBefore(tokens, index, braceKinds, isModule = true) {
   if (prev.type === 'ident' && !isPropertyAccessAt(tokens, i)) {
     if (prev.value === 'of') {
       if (prev.forOf) return false;
-    } else if (prev.value === 'await' || prev.value === 'yield') {
+    } else if (prev.value === 'await') {
       if (prev.isKeyword) return false;
     } else if (STATEMENT_CONTINUATION_KEYWORDS.has(prev.value)) {
       return false;
@@ -1041,21 +1041,23 @@ function tokenize(text, isModule = true) {
       tokens.push({ type: 'regex', value: '', line: startLine });
       continue;
     }
+    const firstChar = index < text.length ? String.fromCodePoint(text.codePointAt(index)) : '';
     const firstEscape = ch === '\\' ? readIdentifierEscape(text, index) : null;
-    if (IDENT_START_RE.test(ch) || firstEscape) {
+    if ((firstChar && IDENT_START_RE.test(firstChar)) || firstEscape) {
       let end;
       let value;
       if (firstEscape) {
         end = firstEscape.next;
         value = firstEscape.value;
       } else {
-        end = index + 1;
-        value = ch;
+        end = index + firstChar.length;
+        value = firstChar;
       }
       while (end < text.length) {
-        if (IDENT_PART_RE.test(text[end])) {
-          value += text[end];
-          end += 1;
+        const partChar = String.fromCodePoint(text.codePointAt(end));
+        if (IDENT_PART_RE.test(partChar)) {
+          value += partChar;
+          end += partChar.length;
           continue;
         }
         if (text[end] === '\\') {
@@ -1545,6 +1547,27 @@ function collectPatternNames(tokens, matches, start, end, names) {
   }
 }
 
+const CONTINUATION_LEFT_PUNCT = new Set([
+  '.', '?', ':', ',', '=', '+', '-', '*', '/', '%', '<', '>', '&', '|', '^',
+]);
+const CONTINUATION_LEFT_KEYWORDS = new Set([
+  'in', 'instanceof', 'await', 'yield', 'new', 'typeof', 'void', 'delete',
+]);
+const CONTINUATION_START_PUNCT = new Set([
+  '.', '?', ':', '(', '[', '=', '+', '-', '*', '/', '%', '<', '>', '&', '|', '^',
+]);
+
+function lineContinuesExpression(tokens, prevIndex, next) {
+  const prev = tokens[prevIndex];
+  if (!prev || !next) return false;
+  if (prev.type === 'punct' && CONTINUATION_LEFT_PUNCT.has(prev.value)) return true;
+  if (prev.type === 'ident' && CONTINUATION_LEFT_KEYWORDS.has(prev.value)
+      && !isPropertyAccessAt(tokens, prevIndex)) return true;
+  if (next.type === 'template') return true;
+  if (next.type === 'punct' && CONTINUATION_START_PUNCT.has(next.value)) return true;
+  return Boolean(next.type === 'ident' && (next.value === 'in' || next.value === 'instanceof'));
+}
+
 function conciseArrowBodyEnd(tokens, matches, start) {
   let i = start;
   while (i < tokens.length) {
@@ -1556,35 +1579,144 @@ function conciseArrowBodyEnd(tokens, matches, start) {
         continue;
       }
     }
-    if (token.type === 'punct' && (token.value === ';' || token.value === ','
+    if (token.type === 'punct' && (token.value === ',' || token.value === ';'
         || token.value === ')' || token.value === ']' || token.value === '}')) {
       return i;
     }
-    if (i > start && token.line > tokens[i - 1].line) return i;
+    if (i > start && token.line > tokens[i - 1].line
+        && !lineContinuesExpression(tokens, i - 1, token)) {
+      return i;
+    }
     i += 1;
   }
   return tokens.length;
 }
 
-function statementBodyEnd(tokens, matches, start) {
+function statementBodyEnd(tokens, matches, start, limit = tokens.length) {
+  if (start >= limit) return limit;
+  const token = tokens[start];
+  if (token.type === 'punct' && token.value === '{') {
+    const close = matches.get(start);
+    return close !== undefined && close < limit ? close + 1 : limit;
+  }
+  if (token.type === 'ident' && !isPropertyAccessAt(tokens, start)) {
+    const value = token.value;
+    if (value === 'if' && tokens[start + 1]?.type === 'punct' && tokens[start + 1].value === '(') {
+      const close = matches.get(start + 1);
+      if (close !== undefined && close + 1 < limit) {
+        let end = statementBodyEnd(tokens, matches, close + 1, limit);
+        if (tokens[end]?.type === 'ident' && tokens[end].value === 'else') {
+          end = statementBodyEnd(tokens, matches, end + 1, limit);
+        }
+        return end;
+      }
+    }
+    if (['for', 'while', 'with', 'switch'].includes(value)) {
+      let open = start + 1;
+      if (value === 'for' && tokens[open]?.type === 'ident' && tokens[open].value === 'await') open += 1;
+      if (tokens[open]?.type === 'punct' && tokens[open].value === '(') {
+        const close = matches.get(open);
+        if (close !== undefined && close + 1 < limit) {
+          if (value === 'switch') {
+            const body = close + 1;
+            if (tokens[body]?.type === 'punct' && tokens[body].value === '{') {
+              const end = matches.get(body);
+              return end !== undefined && end < limit ? end + 1 : limit;
+            }
+          }
+          return statementBodyEnd(tokens, matches, close + 1, limit);
+        }
+      }
+    }
+    if (value === 'do') {
+      const end = statementBodyEnd(tokens, matches, start + 1, limit);
+      if (tokens[end]?.type === 'ident' && tokens[end].value === 'while'
+          && tokens[end + 1]?.type === 'punct' && tokens[end + 1].value === '(') {
+        const close = matches.get(end + 1);
+        if (close !== undefined) {
+          let after = close + 1;
+          if (tokens[after]?.type === 'punct' && tokens[after].value === ';') after += 1;
+          return after;
+        }
+      }
+      return end;
+    }
+    if (value === 'try') {
+      let i = start + 1;
+      if (tokens[i]?.type === 'punct' && tokens[i].value === '{') {
+        const close = matches.get(i);
+        if (close === undefined || close >= limit) return limit;
+        i = close + 1;
+      }
+      while (i < limit) {
+        const kw = tokens[i];
+        if (kw?.type === 'ident' && kw.value === 'catch') {
+          let open = i + 1;
+          if (tokens[open]?.type === 'punct' && tokens[open].value === '(') {
+            const close = matches.get(open);
+            if (close === undefined) return limit;
+            open = close + 1;
+          }
+          if (tokens[open]?.type === 'punct' && tokens[open].value === '{') {
+            const close = matches.get(open);
+            if (close === undefined) return limit;
+            i = close + 1;
+            continue;
+          }
+          return limit;
+        }
+        if (kw?.type === 'ident' && kw.value === 'finally'
+            && tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '{') {
+          const close = matches.get(i + 1);
+          if (close === undefined) return limit;
+          i = close + 1;
+          continue;
+        }
+        break;
+      }
+      return i;
+    }
+    if (value === 'function' || value === 'class'
+        || (value === 'async' && tokens[start + 1]?.type === 'ident' && tokens[start + 1].value === 'function')) {
+      let i = start;
+      while (i < limit) {
+        const t = tokens[i];
+        if (t.type === 'punct' && (t.value === '(' || t.value === '[')) {
+          const close = matches.get(i);
+          if (close !== undefined) {
+            i = close + 1;
+            continue;
+          }
+        }
+        if (t.type === 'punct' && t.value === '{') {
+          const close = matches.get(i);
+          return close !== undefined && close < limit ? close + 1 : limit;
+        }
+        i += 1;
+      }
+      return limit;
+    }
+  }
   let i = start;
-  while (i < tokens.length) {
-    const token = tokens[i];
-    if (token.type === 'punct' && (token.value === '(' || token.value === '[' || token.value === '{')) {
+  while (i < limit) {
+    const t = tokens[i];
+    if (t.type === 'punct' && (t.value === '(' || t.value === '[' || t.value === '{')) {
       const close = matches.get(i);
-      if (close !== undefined) {
+      if (close !== undefined && close < limit) {
         i = close + 1;
         continue;
       }
     }
-    if (token.type === 'punct' && (token.value === ';' || token.value === ')'
-        || token.value === ']' || token.value === '}')) {
+    if (t.type === 'punct' && (t.value === ';' || t.value === ')' || t.value === ']' || t.value === '}')) {
+      return t.value === ';' ? i + 1 : i;
+    }
+    if (i > start && t.line > tokens[i - 1].line
+        && !lineContinuesExpression(tokens, i - 1, t)) {
       return i;
     }
-    if (i > start && token.line > tokens[i - 1].line) return i;
     i += 1;
   }
-  return tokens.length;
+  return limit;
 }
 
 function isForHeaderOpen(tokens, openParen) {
@@ -1647,7 +1779,11 @@ function collectShadowBindings(tokens, matches) {
       const pClose = matches.get(i);
       if (pClose === undefined) continue;
       const bodyOpen = pClose + 1;
-      if (tokens[bodyOpen]?.type === 'punct' && tokens[bodyOpen].value === '{' && isMethodContext(i)) {
+      const parentBrace = tokens[enclosingBrace[i]];
+      const inMethodContainer = parentBrace?.type === 'punct' && parentBrace.value === '{'
+        && ['object', 'class-decl', 'class-expr'].includes(parentBrace.braceKind);
+      if (inMethodContainer && tokens[bodyOpen]?.type === 'punct' && tokens[bodyOpen].value === '{'
+          && isMethodContext(i)) {
         const bodyClose = matches.get(bodyOpen);
         if (bodyClose !== undefined) {
           functionBodies.add(bodyOpen);
@@ -1696,9 +1832,47 @@ function collectShadowBindings(tokens, matches) {
       const bodyClose = matches.get(bodyOpen);
       if (bodyClose === undefined) continue;
       functionBodies.add(bodyOpen);
-      const names = functionName ? [functionName] : [];
-      collectPatternNames(tokens, matches, j + 1, pClose, names);
-      addNames(names, bodyOpen, bodyClose, 'param');
+      const paramNames = [];
+      collectPatternNames(tokens, matches, j + 1, pClose, paramNames);
+      addNames(paramNames, bodyOpen, bodyClose, 'param');
+      if (functionName) {
+        if (token.declaration) {
+          const enclosing = enclosingBrace[i];
+          const scopeStart = enclosing >= 0 ? enclosing : 0;
+          const scopeEnd = enclosing >= 0 ? (matches.get(enclosing) ?? tokens.length) : tokens.length;
+          addNames([functionName], scopeStart, scopeEnd, 'function');
+        } else {
+          addNames([functionName], bodyOpen, bodyClose, 'function');
+        }
+      }
+      continue;
+    }
+    if (token.value === 'class' && !token.classMemberName) {
+      const nameToken = tokens[i + 1];
+      if (!(nameToken?.type === 'ident') || nameToken.value === 'extends') continue;
+      let bodyOpen = -1;
+      let bodyClose = -1;
+      for (let b = i + 1; b < tokens.length; b += 1) {
+        const candidate = tokens[b];
+        if (candidate.type === 'punct' && candidate.value === '{'
+            && (candidate.braceKind === 'class-decl' || candidate.braceKind === 'class-expr')) {
+          const close = matches.get(b);
+          if (close !== undefined && tokens[close]?.braceOwnerIndex === i) {
+            bodyOpen = b;
+            bodyClose = close;
+            break;
+          }
+        }
+      }
+      if (bodyOpen < 0 || bodyClose < 0) continue;
+      if (token.declaration) {
+        const enclosing = enclosingBrace[i];
+        const scopeStart = enclosing >= 0 ? enclosing : 0;
+        const scopeEnd = enclosing >= 0 ? (matches.get(enclosing) ?? tokens.length) : tokens.length;
+        addNames([nameToken.value], scopeStart, scopeEnd, 'class');
+      } else {
+        addNames([nameToken.value], bodyOpen, bodyClose, 'class');
+      }
       continue;
     }
     if (token.value === 'catch' && tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '(') {
@@ -1908,6 +2082,7 @@ function unwrapGroupedIdentEnd(tokens, matches, endIndex) {
 function isKnownReceiverIndex(tokens, matches, index, helpers) {
   const token = tokens[index];
   if (!(token?.type === 'ident') || isPropertyAccessAt(tokens, index)) return false;
+  if (TEST_CALLEES.has(token.value)) return true;
   const bindings = helpers.shadowBindings ?? [];
   if (helpers.namespaces.has(token.value)) {
     return !bindings.some((binding) => binding.name === token.value
@@ -1917,6 +2092,7 @@ function isKnownReceiverIndex(tokens, matches, index, helpers) {
     if (scope.name !== token.value || index < scope.start || index >= scope.end) return false;
     return !bindings.some((binding) => binding.name === scope.name
       && index >= binding.start && index < binding.end
+      && binding.start >= scope.ownerStart
       && !(binding.kind === 'param'
         && binding.start === scope.ownerStart && binding.end === scope.ownerEnd));
   });
@@ -2089,7 +2265,7 @@ function memberCallPropertyEnd(tokens, matches, index) {
     at += 2;
   } else if (tokens[at]?.type === 'punct' && tokens[at].value === '.') {
     at += 1;
-  } else {
+  } else if (!(tokens[at]?.type === 'punct' && tokens[at].value === '[')) {
     return -1;
   }
   const prop = tokens[at];
@@ -2114,12 +2290,13 @@ function callOpenFromCallStart(tokens, index) {
   return -1;
 }
 
-function isCalleeInvokedAt(tokens, matches, index) {
-  if (callOpenFromCallStart(tokens, index) >= 0) return true;
+function calleeInvocationOpenAt(tokens, matches, index) {
+  const direct = callOpenFromCallStart(tokens, index);
+  if (direct >= 0) return direct;
   const propEnd = memberCallPropertyEnd(tokens, matches, index);
-  if (propEnd < 0) return false;
+  if (propEnd < 0) return -1;
   const callAt = groupedCalleeEnd(tokens, matches, propEnd) + 1;
-  return callOpenFromCallStart(tokens, callAt) >= 0;
+  return callOpenFromCallStart(tokens, callAt);
 }
 
 function groupedExpressionInvocationOpen(tokens, matches, baseIndex, memberEnd) {
@@ -2179,7 +2356,13 @@ function inspectTestCallee(tokens, matches, helpers, baseIndex, afterIndex, opti
   let invoked = false;
   let invocationOpen = callOpenFromCallStart(tokens, callAt);
   if (invocationOpen >= 0) invoked = true;
-  else if (isCalleeInvokedAt(tokens, matches, callAt)) invoked = true;
+  else {
+    const callOpen = calleeInvocationOpenAt(tokens, matches, callAt);
+    if (callOpen >= 0) {
+      invoked = true;
+      invocationOpen = callOpen;
+    }
+  }
   if (!invoked) {
     invocationOpen = groupedExpressionInvocationOpen(tokens, matches, baseIndex, member.end);
     if (invocationOpen >= 0) invoked = true;
@@ -2216,7 +2399,7 @@ function collectFocusedTestFindings(tokens, matches, rel, findings) {
       const optionsAllowed = !propertyAccess || knownReceiverBeforeProperty(tokens, matches, i, helpers);
       inspectTestCallee(tokens, matches, helpers, i, i, optionsAllowed, flag);
     }
-    if (!isCanonical && isKnownReceiverIndex(tokens, matches, i, helpers)) {
+    if (isKnownReceiverIndex(tokens, matches, i, helpers)) {
       const baseEnd = groupedCalleeEnd(tokens, matches, i);
       let bracketStart = -1;
       const next = tokens[baseEnd + 1];

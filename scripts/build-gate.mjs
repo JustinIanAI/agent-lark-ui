@@ -77,8 +77,8 @@ const REGEX_AFTER_PUNCT = new Set([
   '...',
   '${',
 ]);
-const IDENT_START_RE = /[A-Za-z_$]/;
-const IDENT_PART_RE = /[A-Za-z0-9_$]/;
+const IDENT_START_RE = /[A-Za-z_$\p{ID_Start}]/u;
+const IDENT_PART_RE = /[A-Za-z0-9_$\u200C\u200D\p{ID_Continue}]/u;
 const NUMBER_RE = /[0-9]/;
 
 function normalizeRel(value) {
@@ -294,7 +294,7 @@ function isStatementBoundaryBefore(tokens, index, braceKinds, isModule = true) {
   if (prev.type === 'ident' && !isPropertyAccessAt(tokens, i)) {
     if (prev.value === 'of') {
       if (prev.forOf) return false;
-    } else if (prev.value === 'await' || prev.value === 'yield') {
+    } else if (prev.value === 'await') {
       if (prev.isKeyword) return false;
     } else if (STATEMENT_CONTINUATION_KEYWORDS.has(prev.value)) {
       return false;
@@ -1041,21 +1041,23 @@ function tokenize(text, isModule = true) {
       tokens.push({ type: 'regex', value: '', line: startLine });
       continue;
     }
+    const firstChar = index < text.length ? String.fromCodePoint(text.codePointAt(index)) : '';
     const firstEscape = ch === '\\' ? readIdentifierEscape(text, index) : null;
-    if (IDENT_START_RE.test(ch) || firstEscape) {
+    if ((firstChar && IDENT_START_RE.test(firstChar)) || firstEscape) {
       let end;
       let value;
       if (firstEscape) {
         end = firstEscape.next;
         value = firstEscape.value;
       } else {
-        end = index + 1;
-        value = ch;
+        end = index + firstChar.length;
+        value = firstChar;
       }
       while (end < text.length) {
-        if (IDENT_PART_RE.test(text[end])) {
-          value += text[end];
-          end += 1;
+        const partChar = String.fromCodePoint(text.codePointAt(end));
+        if (IDENT_PART_RE.test(partChar)) {
+          value += partChar;
+          end += partChar.length;
           continue;
         }
         if (text[end] === '\\') {

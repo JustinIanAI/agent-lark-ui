@@ -422,8 +422,7 @@ function shouldResolveDefaultChatId(argv = []) {
 }
 
 export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
-  const { defaultChatId } = parserOptions ?? {};
-  const options = {
+  const { defaultChatId } = parserOptions ?? {};  const options = {
     request: undefined,
     chatId: undefined,
     store: DEFAULT_STORE_PATH,
@@ -845,13 +844,19 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
   }
   if (!options.request) throw new UsageError('--request <path|-> is required.');
   if (!options.dryRun) {
-    if (!options.chatId && defaultChatId) {
-      if (!isValidChatId(defaultChatId)) {
-        throw new UsageError(
-          'FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)',
-        );
+    if (!options.chatId) {
+      const resolvedChatId =
+        typeof parserOptions?.resolveDefaultChatId === 'function'
+          ? parserOptions.resolveDefaultChatId()
+          : defaultChatId;
+      if (resolvedChatId) {
+        if (!isValidChatId(resolvedChatId)) {
+          throw new UsageError(
+            'FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)',
+          );
+        }
+        options.chatId = resolvedChatId;
       }
-      options.chatId = defaultChatId;
     }
     if (!options.chatId) throw new UsageError('--chat-id <oc_...> is required to send.');
     if (!CHAT_ID_RE.test(options.chatId)) {
@@ -2233,18 +2238,19 @@ export async function main(argv = process.argv.slice(2), io = {}) {
 
   let options;
   try {
-    let defaultChatId = '';
-    if (shouldResolveDefaultChatId(argv)) {
-      defaultChatId = resolveDefaultChatId({
-        env: io.env ?? process.env,
-        envFile: prescanEnvFileArg(argv),
-        cwd: io.cwd,
-        packageRoot: io.packageRoot,
-        existsSync: io.existsSync,
-        readFileSync: io.readFileSync,
-      }).chat_id;
-    }
-    options = parseDecisionSendArgs(argv, { defaultChatId });
+    options = parseDecisionSendArgs(argv, {
+      resolveDefaultChatId: () => {
+        if (!shouldResolveDefaultChatId(argv)) return '';
+        return resolveDefaultChatId({
+          env: io.env ?? process.env,
+          envFile: prescanEnvFileArg(argv),
+          cwd: io.cwd,
+          packageRoot: io.packageRoot,
+          existsSync: io.existsSync,
+          readFileSync: io.readFileSync,
+        }).chat_id;
+      },
+    });
   } catch (error) {
     stderrWrite(`agent-lark-send: ${error.message}`);
     if (error instanceof UsageError) stderrWrite('Run with --help for usage.');

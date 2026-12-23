@@ -1431,6 +1431,7 @@ test('V11-T4 AC-25/AC-26: MCP post-send ACK failure is visible, non-fatal, and r
     createResult: () => ({ code: 0, data: { message_id: 'om_mcp_sent' } }),
     reactionError: new Error(`reaction failed with ${secret}`),
   });
+  const loggerCalls = [];
   const server = createMcpServer({
     env: {
       LARK_APP_ID: 'cli_mcp_app',
@@ -1441,6 +1442,11 @@ test('V11-T4 AC-25/AC-26: MCP post-send ACK failure is visible, non-fatal, and r
     cwd: dir,
     inboxNow: clock.now,
     now: () => new Date(clock.value).toISOString(),
+    logger: {
+      warn(message, meta) {
+        loggerCalls.push({ message, meta });
+      },
+    },
     storePath: path.join(dir, 'store-race.json'),
   });
   const parsed = await callTool(server, 1, 'send_decision_card', {
@@ -1469,6 +1475,12 @@ test('V11-T4 AC-25/AC-26: MCP post-send ACK failure is visible, non-fatal, and r
   assert.equal(parsed.payload.reaction.ok, false);
   assert.equal(parsed.payload.reaction.added, 1);
   assert.equal(parsed.raw.includes(secret), false, 'secret must be scrubbed from reaction errors');
+  assert.ok(loggerCalls.length > 0, 'reaction warning still reaches the logger');
+  assert.equal(
+    JSON.stringify(loggerCalls).includes(secret),
+    false,
+    'secret must be scrubbed before reaching a caller-supplied logger',
+  );
   assert.equal(calls.create.length, 1, 'no duplicate card send');
   assert.equal(inbox.recordFor('om_mcp_race').state, 'in_flight');
 });
@@ -1547,4 +1559,77 @@ test('V11-T4: template-mode live ACK preserves ack/reaction sanitization and non
   assert.match(textIo.out, /Sent decision card req_ack_1/);
   assert.match(textIo.out, /Inbound ACK: acked/);
   assert.equal(inbox.recordFor('om_tpl_text').state, 'acked');
+});
+
+
+test('V11-T4 (R1): invalid ack flags exit 2 before default chat resolution or any fs access', async (t) => {
+  const dir = tmpDir(t);
+  const requestFile = writeRequest(dir);
+  for (const argv of [
+    ['--request', requestFile, '--ack-message-id', '   '],
+    ['--request', requestFile, '--ack-lease-id', 'lease_1'],
+    ['--request', requestFile, '--ack-message-id', 'om_1', '--ack-lease-id', 'l'.repeat(129)],
+  ]) {
+    let fsCalls = 0;
+    const io = captureIo();
+    const code = await main(argv, {
+      env: {},
+      stdout: io.stdout,
+      stderr: io.stderr,
+      existsSync: () => {
+        fsCalls += 1;
+        return false;
+      },
+      readFileSync: () => {
+        fsCalls += 1;
+        return '';
+      },
+    });
+    assert.equal(code, 2, argv.join(' '));
+    assert.equal(fsCalls, 0, `no default chat fs read for ${argv.join(' ')}`);
+    assert.match(io.err, /INVALID_MESSAGE_ID|INVALID_LEASE_ID|--ack-lease-id requires --ack-message-id/);
+  }
+  // Lazy default chat resolution still works for valid sends.
+  const parsed = parseDecisionSendArgs(['--request', 'request.json'], {
+    resolveDefaultChatId: () => 'oc_default_chat',
+  });
+  assert.equal(parsed.chatId, 'oc_default_chat');
+});
+
+test('V11-T4 (R1): MCP channel init failure after preflight reports skipped ack and leaves inbox untouched', async (t) => {
+  const dir = tmpDir(t);
+  const start = 1_700_000_000_000;
+  const clock = makeClock(start);
+  const inboxDir = path.join(dir, 'inbox');
+  const inbox = createInboundInbox({ dir: inboxDir, now: clock.now, scrubber: (text) => text });
+  dispatchReady(inbox, 'om_channel_fail', 'oc_channel_fail', clock.value);
+  const server = createMcpServer({
+    env: {
+      LARK_APP_ID: 'cli_mcp_app',
+      LARK_APP_SECRET: 'mcp_secret_value',
+      AGENT_LARK_INBOUND_INBOX_DIR: inboxDir,
+    },
+    cwd: dir,
+    inboxNow: clock.now,
+    sdk: {
+      Client: class {
+        constructor() {
+          throw new Error('sdk init failed');
+        }
+      },
+    },
+    storePath: path.join(dir, 'store.json'),
+  });
+  const parsed = await callTool(server, 1, 'send_decision_card', {
+    template: 'pr-review',
+    input: baseInput(),
+    chat_id: 'oc_test_chat',
+    ack_message_id: 'om_channel_fail',
+  });
+  assert.equal(parsed.result.isError ?? parsed.payload.ok === false, true);
+  assert.equal(parsed.payload.ok, false);
+  assert.equal(parsed.payload.code, 'CHANNEL_INIT_ERROR');
+  assert.deepEqual(parsed.payload.ack, { ok: false, skipped: true, reason: 'send_failed' });
+  assert.equal(inbox.recordFor('om_channel_fail').state, 'dispatched');
+  assert.equal(fs.existsSync(path.join(dir, 'store.json')), false);
 });

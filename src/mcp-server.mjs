@@ -1109,11 +1109,36 @@ export function createMcpServer(options = {}) {
       return { ok: false, removed: 0, added: 0, errors: [] };
     }
   };
-  const silentReactionLogger =
-    isPlainObject(serverOptions.logger) &&
-    typeof serverOptions.logger.warn === 'function'
-      ? serverOptions.logger
-      : { warn() {} };
+  const silentReactionLogger = {
+    warn(message, meta) {
+      if (
+        !isPlainObject(serverOptions.logger) ||
+        typeof serverOptions.logger.warn !== 'function'
+      ) {
+        return;
+      }
+      try {
+        const secretsForLog = activeSecrets();
+        const safeMessage = sanitizeDeepValue(String(message ?? ''), secretsForLog, {
+          singleLine: true,
+          omitStack: true,
+          diagnostic: true,
+        });
+        if (meta === undefined) {
+          serverOptions.logger.warn(safeMessage);
+          return;
+        }
+        const safeMeta = sanitizeDeepValue(meta, secretsForLog, {
+          singleLine: true,
+          omitStack: true,
+          diagnostic: true,
+        });
+        serverOptions.logger.warn(safeMessage, safeMeta);
+      } catch {
+        // Reaction logging is best-effort and must never echo raw SDK errors.
+      }
+    },
+  };
 
   const openInboxForTool = (tool, ensure = false) => {
     let config;
@@ -2107,6 +2132,9 @@ export function createMcpServer(options = {}) {
           error?.message ?? 'channel initialization failed',
           secrets,
         ),
+        ...(ackMessageId !== undefined
+          ? { ack: { ok: false, skipped: true, reason: 'send_failed' } }
+          : {}),
       };
     }
 
@@ -2131,14 +2159,24 @@ export function createMcpServer(options = {}) {
           secrets,
         );
       } catch {
-        return failClosedInternal(
-          're-rendered card after allowed_approvers attach violates Card 2.0 bounds',
-        );
+        return {
+          ...failClosedInternal(
+            're-rendered card after allowed_approvers attach violates Card 2.0 bounds',
+          ),
+          ...(ackMessageId !== undefined
+            ? { ack: { ok: false, skipped: true, reason: 'send_failed' } }
+            : {}),
+        };
       }
       if (!isValidTemplateCard(outboundCard)) {
-        return failClosedInternal(
-          're-rendered card after allowed_approvers attach violates Card 2.0 bounds',
-        );
+        return {
+          ...failClosedInternal(
+            're-rendered card after allowed_approvers attach violates Card 2.0 bounds',
+          ),
+          ...(ackMessageId !== undefined
+            ? { ack: { ok: false, skipped: true, reason: 'send_failed' } }
+            : {}),
+        };
       }
     }
     let feedContext = {};

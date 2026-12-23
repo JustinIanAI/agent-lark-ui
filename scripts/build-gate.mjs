@@ -244,11 +244,10 @@ function isStatementColon(tokens, colonIndex, braceKinds) {
 }
 
 const STATEMENT_CONTINUATION_KEYWORDS = new Set([
-  'extends', 'typeof', 'void', 'delete', 'new', 'await', 'in', 'instanceof',
-  'case', 'with', 'of',
+  'extends', 'typeof', 'void', 'delete', 'new', 'in', 'instanceof', 'case', 'with',
 ]);
 
-function isStatementBoundaryBefore(tokens, index, braceKinds) {
+function isStatementBoundaryBefore(tokens, index, braceKinds, isModule = true) {
   const current = tokens[index];
   let i = index - 1;
   while (
@@ -269,12 +268,14 @@ function isStatementBoundaryBefore(tokens, index, braceKinds) {
     ['ident', 'number', 'string', 'template', 'regex'].includes(prev.type)
     || (prev.type === 'punct' && (prev.value === ')' || prev.value === ']' || prev.value === '++' || prev.value === '--'));
   if (!endish || !(current.line > prev.line)) return false;
-  if (
-    prev.type === 'ident'
-    && !isPropertyAccessAt(tokens, i)
-    && STATEMENT_CONTINUATION_KEYWORDS.has(prev.value)
-  ) {
-    return false;
+  if (prev.type === 'ident' && !isPropertyAccessAt(tokens, i)) {
+    if (prev.value === 'of') {
+      if (prev.forOf) return false;
+    } else if (prev.value === 'await') {
+      if (isModule) return false;
+    } else if (STATEMENT_CONTINUATION_KEYWORDS.has(prev.value)) {
+      return false;
+    }
   }
   return true;
 }
@@ -303,8 +304,20 @@ function findClassKeyword(tokens, endIndex) {
       && !isPropertyAccessAt(tokens, i)
     ) {
       const after = tokens[i + 1];
-      if (after?.type === 'punct' && (after.value === '(' || after.value === '.')) return null;
-      return token;
+      if (!after) return token;
+      if (after.type === 'punct') return after.value === '{' ? token : null;
+      if (after.type === 'ident') {
+        if (after.value === 'extends' && !isPropertyAccessAt(tokens, i + 1)) return token;
+        const afterName = tokens[i + 2];
+        if (!afterName) return token;
+        if (afterName.type === 'punct' && afterName.value === '{') return token;
+        if (afterName.type === 'ident' && afterName.value === 'extends'
+            && !isPropertyAccessAt(tokens, i + 2)) {
+          return token;
+        }
+        return null;
+      }
+      return null;
     }
   }
   return null;
@@ -544,44 +557,79 @@ function closesModuleDeclaration(tokens, closeIndex) {
   return false;
 }
 
+function findNamedClauseOpen(tokens, closeIndex) {
+  if (!(tokens[closeIndex]?.type === 'punct' && tokens[closeIndex].value === '}')) return -1;
+  for (let i = closeIndex - 1; i >= 0; i -= 1) {
+    const token = tokens[i];
+    if (token.type === 'punct') {
+      if (token.value === '{') return i;
+      if (token.value === ',') continue;
+      return -1;
+    }
+    if (token.type === 'ident' || token.type === 'string') continue;
+    return -1;
+  }
+  return -1;
+}
+
 function isFromClauseAt(tokens, fromIndex) {
   const from = tokens[fromIndex];
   if (!(from?.type === 'ident' && from.value === 'from' && !isPropertyAccessAt(tokens, fromIndex))) {
     return false;
   }
-  let braceDepth = 0;
-  for (let i = fromIndex - 1; i >= 0; i -= 1) {
-    const token = tokens[i];
-    if (token.type === 'punct') {
-      if (token.value === '}') {
-        braceDepth += 1;
-        continue;
-      }
-      if (token.value === '{') {
-        if (braceDepth === 0) return false;
-        braceDepth -= 1;
-        continue;
-      }
-      if (token.value === ',') continue;
-      if (token.value === '*' && braceDepth === 0) continue;
-      return false;
+  const i = fromIndex - 1;
+  const prev = tokens[i];
+  if (!prev) return false;
+  if (prev.type === 'punct' && prev.value === '}') {
+    const open = findNamedClauseOpen(tokens, i);
+    if (open < 0) return false;
+    const head = tokens[open - 1];
+    if (head?.type === 'ident' && (head.value === 'export' || head.value === 'import')
+        && !isPropertyAccessAt(tokens, open - 1)) {
+      return true;
     }
-    if (token.type === 'ident') {
-      if (isPropertyAccessAt(tokens, i)) return false;
-      if (token.value === 'export') {
-        const after = tokens[i + 1];
-        if (after?.type === 'ident' && after.value === 'default') return false;
+    if (head?.type === 'punct' && head.value === ',') {
+      const defaultBinding = tokens[open - 2];
+      const imp = tokens[open - 3];
+      return Boolean(
+        defaultBinding?.type === 'ident'
+        && !isPropertyAccessAt(tokens, open - 2)
+        && imp?.type === 'ident' && imp.value === 'import' && !isPropertyAccessAt(tokens, open - 3),
+      );
+    }
+    return false;
+  }
+  if (prev.type === 'punct' && prev.value === '*') {
+    const head = tokens[i - 1];
+    return Boolean(
+      head?.type === 'ident' && head.value === 'export' && !isPropertyAccessAt(tokens, i - 1),
+    );
+  }
+  if (prev.type === 'ident' || prev.type === 'string') {
+    const asToken = tokens[i - 1];
+    if (asToken?.type === 'ident' && asToken.value === 'as' && !isPropertyAccessAt(tokens, i - 1)) {
+      const star = tokens[i - 2];
+      if (star?.type === 'punct' && star.value === '*') {
+        const head = tokens[i - 3];
+        if (head?.type === 'ident' && (head.value === 'export' || head.value === 'import')
+            && !isPropertyAccessAt(tokens, i - 3)) {
+          return true;
+        }
+        const comma = tokens[i - 3];
+        const defaultBinding = tokens[i - 4];
+        const imp = tokens[i - 5];
+        if (comma?.type === 'punct' && comma.value === ','
+            && defaultBinding?.type === 'ident' && !isPropertyAccessAt(tokens, i - 4)
+            && imp?.type === 'ident' && imp.value === 'import' && !isPropertyAccessAt(tokens, i - 5)) {
+          return true;
+        }
+      }
+    }
+    if (prev.type === 'ident' && !isPropertyAccessAt(tokens, i)) {
+      const head = tokens[i - 1];
+      if (head?.type === 'ident' && head.value === 'import' && !isPropertyAccessAt(tokens, i - 1)) {
         return true;
       }
-      if (token.value === 'import') return true;
-      if (token.value === 'function' || token.value === 'class') return false;
-      continue;
-    }
-    if (token.type === 'string') {
-      if (braceDepth > 0) continue;
-      const before = tokens[i - 1];
-      if (before?.type === 'ident' && before.value === 'as' && !isPropertyAccessAt(tokens, i - 1)) continue;
-      return false;
     }
     return false;
   }
@@ -597,11 +645,11 @@ function isModuleSpecifierString(tokens) {
   return isFromClauseAt(tokens, prevIndex);
 }
 
-function pushIdentifier(tokens, value, line, braceKinds, parenKinds) {
+function pushIdentifier(tokens, value, line, braceKinds, parenKinds, isModule = true) {
   const token = { type: 'ident', value, line };
   tokens.push(token);
   if (value === 'function' || value === 'class') {
-    token.declaration = isStatementBoundaryBefore(tokens, tokens.length - 1, braceKinds);
+    token.declaration = isStatementBoundaryBefore(tokens, tokens.length - 1, braceKinds, isModule);
   }
   if (value === 'of') {
     const topParen = parenKinds[parenKinds.length - 1];
@@ -684,7 +732,7 @@ function pushCloseBrace(tokens, braceKinds, line) {
  * "migrated from './x'" never looks like an import, while code inside `${}`
  * interpolations is scanned normally.
  */
-function tokenize(text) {
+function tokenize(text, isModule = true) {
   const tokens = [];
   const frames = [];
   const parenKinds = [];
@@ -833,7 +881,7 @@ function tokenize(text) {
         }
         break;
       }
-      pushIdentifier(tokens, value, line, braceKinds, parenKinds);
+      pushIdentifier(tokens, value, line, braceKinds, parenKinds, isModule);
       index = end;
       continue;
     }
@@ -938,8 +986,8 @@ function readDynamicLiteral(tokens, openIndex) {
   return null;
 }
 
-function extractSpecifiers(text) {
-  const tokens = tokenize(text);
+function extractSpecifiers(text, isModule = true) {
+  const tokens = tokenize(text, isModule);
   const specifiers = [];
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
@@ -1066,7 +1114,8 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
       continue;
     }
     const importerUrl = pathToFileURL(info.real ?? full);
-    for (const specifier of extractSpecifiers(fs.readFileSync(full, 'utf8'))) {
+    const moduleMode = rel.endsWith('.mjs') || (rel.endsWith('.js') && pkg.type === 'module');
+    for (const specifier of extractSpecifiers(fs.readFileSync(full, 'utf8'), moduleMode)) {
       const relative = isRelativeSpecifier(specifier);
       if (!relative && !isAbsoluteOrFileUrlSpecifier(specifier)) continue;
       let candidate;

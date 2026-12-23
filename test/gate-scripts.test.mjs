@@ -272,7 +272,7 @@ test('lint-gate handles R5 namespace/grouped focused tests and lexer edge cases'
   });
 
   const cleanFocus = {
-    'test/namespace-options.test.mjs': 'nt.test("x", { only: true }, () => {});\n',
+    'test/custom-options.test.mjs': 'schema.test("x", { only: true }, () => {});\n',
     'test/grouped-property-options.test.mjs': '(schema.test)("x", { only: true }, () => {});\n',
     'test/call-result-member.test.mjs': 'foo(test).only("x", () => {});\n',
   };
@@ -474,6 +474,106 @@ test('build-gate handles R6 export names, continuation keywords, decimal ternary
       assert.equal(result.ok, true, `${name} should pass: ${JSON.stringify(result.findings)}`);
     });
   }
+});
+
+test('lint-gate handles R7 module continuation, class members and grouped focused callees', async () => {
+  const dbg = DEBUG_STATEMENT;
+  const focusedFixtures = {
+    'test/namespace-options.test.mjs': "import * as nt from 'node:test';\nnt.test('x', { only: true }, () => {});\n",
+    'test/named-namespace-options.test.mjs': "import def, * as nt from 'node:test';\nnt.test('x', { only: true }, () => {});\nexport { def };\n",
+    'test/context-options.test.mjs': "test('parent', async (t) => {\n  t.test('sub', { only: true }, () => {});\n});\n",
+    'test/if-grouped-member.test.mjs': "if (cond) (test.only)('x', () => {});\n",
+    'test/or-grouped-member.test.mjs': "(test.only || other)('x', () => {});\n",
+    'test/ternary-grouped-member.test.mjs': "(cond ? test.only : other)('x', () => {});\n",
+    'test/ternary-alternate-member.test.mjs': "(cond ? other : test.only)('x', () => {});\n",
+    'test/member-call.test.mjs': "test.only.call(null, 'x', () => {});\n",
+    'test/computed-member-apply.test.mjs': "test['only'].apply(null, ['x', () => {}]);\n",
+    'test/optional-grouped-member.test.mjs': "if (cond) (test?.only)('x', () => {});\n",
+  };
+  await withFixture(focusedFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of Object.keys(focusedFixtures)) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'LINT_FOCUSED_TEST'),
+        `missing LINT_FOCUSED_TEST for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+
+  const debuggerFixtures = {
+    'src/class-field-before-method.mjs': `class A {\n  class\n  m() {\n    ${dbg};\n  }\n}\n`,
+    'src/normal-class-method.mjs': `class A {\n  m() {\n    ${dbg};\n  }\n}\n`,
+  };
+  await withFixture(debuggerFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of Object.keys(debuggerFixtures)) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'LINT_DEBUGGER'),
+        `missing LINT_DEBUGGER for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+
+  const cleanFixtures = {
+    'src/of-esm-continuation.mjs': `const of = 1;\nconst x = of\nfunction f() {}\n/${dbg}/.test(x);\n`,
+    'src/await-cjs-continuation.cjs': `const await = 1;\nconst x = await\nfunction f() {}\n/${dbg}/.test(x);\n`,
+    'src/class-field-no-debugger.mjs': 'class A {\n  class\n  m() {}\n}\n',
+    'test/namespace-no-options.test.mjs': "import * as nt from 'node:test';\nnt.test('y', () => {});\n",
+    'test/non-test-namespace.test.mjs': "import * as nt from './helper.mjs';\nnt.test('x', { only: true });\n",
+    'test/context-no-options.test.mjs': "test('parent', async (t) => {\n  t.test('other', () => {});\n});\n",
+    'test/custom-schema-options.test.mjs': "schema.test('x', { only: true }, () => {});\n",
+    'test/custom-t-options.test.mjs': "const t = { test() {} };\nt.test('x', { only: true });\n",
+    'test/comma-trailing-grouped.test.mjs': "(test.only, other)('x', () => {});\n",
+    'test/ternary-callee-control.test.mjs': "(test.only ? a : b)('x', () => {});\n",
+    'test/and-callee-control.test.mjs': "(test.only && other)('x', () => {});\n",
+  };
+  await withFixture(cleanFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+});
+
+test('build-gate handles R7 module mode and strict from-clause grammar', async () => {
+  const brokenVariants = [
+    ['newline-export-from', "const x = 1;\nexport { x }\nfrom\n'./missing.mjs';\n"],
+    ['class-field-method-import', "class A {\n  class\n  m() {\n    import('./missing.mjs');\n  }\n}\nexport { A };\n"],
+  ];
+  for (const [name, source] of brokenVariants) {
+    await withFixture(validPackageFixture({ 'src/index.mjs': source }), async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, false, `${name} should fail`);
+      assert.ok(
+        codesFor(result).includes('BUILD_IMPORT_UNRESOLVED'),
+        `${name} missing BUILD_IMPORT_UNRESOLVED: ${JSON.stringify(codesFor(result))}`,
+      );
+    });
+  }
+
+  const cleanVariants = [
+    [
+      'of-esm-continuation',
+      "const of = 1;\nconst x = of\nfunction f() {}\n/import('\\.\\/missing.mjs')/.test(x);\nexport { f, x };\n",
+    ],
+    ['label-from', "const x = 1;\nexport { x }\nlabel\nfrom\n'./missing.mjs';\n"],
+    ['as-string-from', "export let as\nas\n'./missing.mjs'\nfrom\n'./missing.mjs';\n"],
+  ];
+  for (const [name, source] of cleanVariants) {
+    await withFixture(validPackageFixture({ 'src/index.mjs': source }), async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, true, `${name} should pass: ${JSON.stringify(result.findings)}`);
+    });
+  }
+
+  const cjsContinuation = validPackageFixture({
+    'src/index.mjs': "import './entry.cjs';\nexport const ok = 1;\n",
+    'src/entry.cjs': "const await = 1;\nconst x = await\nfunction f() {}\n/import('\\.\\/missing.mjs')/.test(x);\n",
+  });
+  await withFixture(cjsContinuation, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
 });
 
 test('build-gate passes on the repository and resolves the ESM entry graph', async () => {

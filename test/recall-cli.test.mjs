@@ -143,6 +143,45 @@ test('recall: nonzero response code returns flat sanitized FEISHU_API_ERROR', as
   assert.equal('error' in result, false);
 });
 
+test('recall: nonzero response msg scrubs secrets and Bearer before truncating', async () => {
+  const secret = 'very_secret_response_value_9876543210';
+  const cases = [
+    {
+      msg: 'auth failed Authorization: Bearer tenant_token_abc123',
+      forbidden: ['tenant_token_abc123'],
+    },
+    {
+      msg: `${'x'.repeat(185)}${secret}`,
+      forbidden: [secret, secret.slice(0, 12)],
+    },
+    {
+      msg: `app_error=${secret} rejected`,
+      forbidden: [secret],
+    },
+  ];
+  for (const { msg, forbidden } of cases) {
+    const { client, calls } = makeClient(async () => ({ code: 230002, msg }));
+    const result = await recallOutboundMessage({
+      client,
+      messageId: 'om_x',
+      secrets: [secret],
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'FEISHU_API_ERROR');
+    assert.deepEqual(Object.keys(result).sort(), ['code', 'message', 'ok']);
+    for (const needle of forbidden) {
+      assert.equal(
+        result.message.includes(needle),
+        false,
+        `response message leaked ${needle}`,
+      );
+    }
+    assert.equal(result.message.length <= 340, true);
+    assert.match(result.message, /code=230002/);
+  }
+});
+
 test('recall: thrown error is sanitized, never nests error fields or leaks secrets', async () => {
   const secret = 'very_secret_app_secret_value_987654321';
   const error = new Error(`Bearer ${secret} rejected`);

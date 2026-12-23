@@ -169,8 +169,9 @@ Feishu Open Platform server docs under
   covered by a read scope (`im:message` or `im:message:readonly`; the
   full-bridge template includes `im:message:readonly`). Outbound recall
   (`agent-lark-ui recall`, calling `im.message.delete`) is covered by
-  `im:message:send_as_bot`, already present in both templates; `im:message`
-  or `im:message:recall` would also satisfy it if you prefer least privilege.
+  `im:message:send_as_bot`, already present in both templates;
+  `im:message:recall` is the least-privilege alternative if you prefer not to
+  grant the broader `im:message` umbrella (which also satisfies it).
   Neither permission template JSON changes.
 
 ## Create the .env file
@@ -450,9 +451,12 @@ agent-lark-ui inbox ack --message-id om_example_inbound_001 --lease-id lease_exa
   subset, so consumers should acknowledge with the returned lease id and
   remain idempotent. See [`protocol.md`](protocol.md) for the wire and
   state-machine details.
-- `ack` / `ack_inbound_messages` add a terminal `recalled` bucket for
-  recalled targets (never counted as `acked`); repeated recall events are
-  idempotent and never add unbounded revisions.
+- `ackInboundMessages` / MCP `ack_inbound_messages` add a terminal
+  `recalled` bucket for recalled targets (never counted as `acked`);
+  the CLI `agent-lark-ui inbox ack` JSON/human payload currently omits that
+  bucket (so a recalled target is neither `acked` nor reported in `errors`
+  there; inspect the record or MCP output to observe it). Repeated recall
+  events are idempotent and never add unbounded revisions.
 
 ### Outbound recall (`agent-lark-ui recall`)
 

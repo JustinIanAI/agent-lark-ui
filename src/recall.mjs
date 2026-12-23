@@ -143,7 +143,17 @@ export async function recallOutboundMessage({ client, messageId, secrets = [] } 
       response && typeof response === 'object' && typeof response.msg === 'string'
         ? response.msg
         : '';
-    const detail = scrubConfiguredSecrets(oneLine(rawMessage, 200), secretList);
+    // Scrub configured secrets and Authorization/Bearer before any
+    // truncation so a credential crossing the length boundary cannot leak as
+    // a prefix, matching the thrown-error path and repo redaction rules.
+    const sanitized = sanitizeError(
+      { name: 'Error', message: rawMessage },
+      { secrets: secretList },
+    ).message ?? '';
+    const detail = oneLine(
+      scrubConfiguredSecrets(sanitized, secretList),
+      200,
+    );
     return {
       ok: false,
       code: FEISHU_API_ERROR_CODE,

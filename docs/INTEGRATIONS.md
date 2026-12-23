@@ -269,7 +269,9 @@ default `true` when the inbox is enabled), and fresh follow-up batches in the
 same thread root carry additive `append_of` (`AGENT_LARK_INBOUND_APPEND_MERGE`,
 default `true`). Incoming `im.message.recalled_v1` events mark matching inbox
 records `recalled` (terminal, excluded from claim/peek/retry/sweep/GC-resurrect;
-ACK returns a `recalled` bucket, never `acked`); outbound
+`ackInboundMessages` and MCP `ack_inbound_messages` return a `recalled` bucket,
+never `acked`, while CLI `agent-lark-ui inbox ack` currently omits that bucket
+from its output); outbound
 `agent-lark-ui recall` calls `im.message.delete` once and fails closed with
 sanitized `FEISHU_API_ERROR`. New `recalled` records are one-way compatible:
 do not share the inbox directory with a v1.0.0 reader or downgrade in place;

@@ -156,8 +156,10 @@ Follow these steps in order:
    `STORE_PERSIST_FAILED` / `STORE_READBACK_FAILED` orphan-card locking. Set
    `FEISHU_DOMAIN=lark` for the international Lark domain; the default `feishu`
    uses `open.feishu.cn`. When the inbox is enabled, subscribe the bot to
-   `im.message.recalled_v1` and let the bridge record `recalled` (a terminal
-   bucket, never `acked`) for recalled inbound messages; outbound recall is
+   `im.message.recalled_v1` and let the bridge mark matching inbound records
+   terminal `recalled` (never `acked`; MCP `ack_inbound_messages` reports a
+   `recalled` bucket while CLI `agent-lark-ui inbox ack` currently omits it
+   from its payload); outbound recall is
    `agent-lark-ui recall --message-id <id> [--json]` (calls `im.message.delete`
    once, fails closed with sanitized `FEISHU_API_ERROR`). Live card sends can
    close the inbox record in one step with

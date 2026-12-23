@@ -948,9 +948,12 @@ ids/order/keys/peek grouping, and watermark/ACK/retention/GC are unchanged.
 **Additive recall, append and intent fields.** Derived inbound payloads and
 inbox records extend `context_hint` deterministically to
 `{ has_explicit_mention, thread_root_id, related_request_id, delivery_intent
-}` where `delivery_intent` is `steer` when `has_explicit_mention` is true, the
-trimmed content starts with `/steer` or `!steer`, is `/stop`, or matches a
-`related_request_id`; otherwise `queue`. With
+}` where `delivery_intent` (first match wins, case-sensitive) is `steer` when
+`has_explicit_mention` is true, a `related_request_id` is non-null, or the
+message text (leading whitespace trimmed; rejected if it contains any C0/C1
+control character) starts with `/steer`, `!steer` or `/stop` followed by
+end-of-string or whitespace; otherwise `queue` (so `/steerx` and `/stopping`
+stay `queue`). With
 `AGENT_LARK_INBOUND_EARLY_FLUSH` (default `true` when the inbox is enabled)
 steer intents bypass the coalesce window and are eligible on the next claim
 without preempting an in-flight batch; `AGENT_LARK_INBOUND_APPEND_MERGE`
@@ -961,7 +964,9 @@ never edited. Incoming `im.message.recalled_v1` events mark matching
 `received`/`dispatched` records `recalled` and annotate
 `in_flight`/`acked`/`dead_letter` records with `recalled_at`/`recall_type`/
 `recall_source` (terminal; excluded from pull/peek/claim/requeue/retry/sweep;
-ACK returns a `recalled` bucket and never `acked`). A claimed batch with a
+`ackInboundMessages` and MCP `ack_inbound_messages` return a `recalled` bucket
+and never `acked`; CLI `agent-lark-ui inbox ack` currently rebuilds a narrower
+payload that omits that bucket). A claimed batch with a
 recalled member aborts before the webhook POST with zero calls and releases:
 recalled members become `recalled`, peers return to `received`. Outbound recall is
 `agent-lark-ui recall --message-id <id> [--json]`: it calls

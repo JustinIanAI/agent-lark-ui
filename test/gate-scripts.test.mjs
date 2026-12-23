@@ -1334,3 +1334,117 @@ test('build-gate resolves canonical symlink paths and private import contexts', 
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test('lint-gate handles R13 label lines, uninitialized regexes, dynamic import args and callback defaults', async () => {
+  const focusedFixtures = {
+    'test/r13-multiline-break-division.test.mjs': "while (cond) {\n  if (stop) break\n  foo\n  /test.only('x', { only: true })/g\n}\n",
+    'test/r13-multiline-continue-division.test.mjs': "while (cond) {\n  if (stop) continue\n  foo\n  /test.only('x', { only: true })/g\n}\n",
+    'test/r13-dynamic-trailing-comma.test.mjs': "const { test } = await import('node:test',);\ntest('x', { only: true }, () => {});\n",
+    'test/r13-dynamic-options.test.mjs': "const { test } = await import('node:test', { with: {} });\ntest('x', { only: true }, () => {});\n",
+    'test/r13-arrow-default-context.test.mjs': "test('p', (t, u = t.test('child', { only: true })) => {});\n",
+    'test/r13-function-default-context.test.mjs': "test('p', function (t, u = t.test('child', { only: true })) {});\n",
+    'test/r13-var-initialized-before-assign.test.mjs': "test('p', (t) => {\n  t.test('child', { only: true }, () => {});\n  var t = schema;\n});\n",
+    'test/r13-var-initializer-rhs-context.test.mjs': "test('p', (t) => {\n  var t = t.test('child', { only: true });\n});\n",
+    'test/r13-nested-dynamic-destructure.test.mjs': "const { test: { only: o } } = await import('node:test');\no('x', () => {});\n",
+    'test/r13-nested-require-destructure.test.cjs': "const { test: { only: o } } = require('node:test');\no('x', () => {});\n",
+  };
+  await withFixture(focusedFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of Object.keys(focusedFixtures)) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'LINT_FOCUSED_TEST'),
+        `missing LINT_FOCUSED_TEST for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+
+  await withFixture({
+    'test/r13-u2028-comment.test.mjs': '// note\u2028debugger;\n',
+    'test/r13-u2029-comment.test.mjs': '// note\u2029debugger;\n',
+  }, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of ['test/r13-u2028-comment.test.mjs', 'test/r13-u2029-comment.test.mjs']) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'LINT_DEBUGGER'),
+        `missing LINT_DEBUGGER for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+
+  const cleanFixtures = {
+    'test/r13-same-line-label-regex.test.mjs': "outer: while (cond) {\n  break outer\n  /debugger/.test('x');\n}\n",
+    'test/r13-let-uninitialized-regex.test.mjs': "let re\n/debugger/.test(value)\nlet re2\n/test.only('x', { only: true })/.test(value)\nconst ok = 1;\nexport { re, re2, ok };\n",
+    'test/r13-let-list-uninitialized-regex.test.mjs': "let a = 1, re\n/test.only('x', { only: true })/.test(value)\nconst ok = a;\nexport { re, ok };\n",
+  };
+  await withFixture(cleanFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+});
+
+test('build-gate handles R13 line terminators and published files allowlist', async () => {
+  const brokenCases = [
+    ['multiline-break-division', "src/index.mjs", "while (cond) {\n  if (stop) break\n  foo\n  /import('\\.\\/missing.mjs')/g\n}\nexport const x = 1;\n", 'BUILD_IMPORT_UNRESOLVED'],
+    ['u2028-comment', "src/index.mjs", '// note\u2028import("./missing.mjs");\nexport const x = 1;\n', 'BUILD_IMPORT_UNRESOLVED'],
+    ['u2029-comment', "src/index.mjs", '// note\u2029import("./missing.mjs");\nexport const x = 1;\n', 'BUILD_IMPORT_UNRESOLVED'],
+    ['lone-cr-comment', "src/index.mjs", '// note\rimport("./missing.mjs");\nexport const x = 1;\n', 'BUILD_IMPORT_UNRESOLVED'],
+  ];
+  for (const [name, rel, source, code] of brokenCases) {
+    await withFixture(validPackageFixture({ [rel]: source }), async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, false, `${name} should fail`);
+      assert.ok(codesFor(result).includes(code), `${name} missing ${code}: ${JSON.stringify(codesFor(result))}`);
+    });
+  }
+
+  await withFixture(validPackageFixture({
+    'src/index.mjs': "import '../scripts/lint-gate.mjs';\nexport const x = 1;\n",
+    'scripts/lint-gate.mjs': 'export const y = 2;\n',
+  }), async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, false);
+    assert.ok(codesFor(result).includes('BUILD_IMPORT_NOT_PACKED'), JSON.stringify(codesFor(result)));
+  });
+
+  await withFixture(validPackageFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './src/index.mjs' },
+      bin: { demo: './bin/demo.mjs' },
+      files: ['src', 'bin', 'README.md', '!src/excluded.mjs'],
+    })}\n`,
+    'src/index.mjs': "import './excluded.mjs';\nexport const x = 1;\n",
+    'src/excluded.mjs': 'export const y = 2;\n',
+  }), async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, false);
+    assert.ok(codesFor(result).includes('BUILD_IMPORT_NOT_PACKED'), JSON.stringify(codesFor(result)));
+  });
+
+  await withFixture(validPackageFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './src/index.mjs' },
+      bin: { demo: './bin/demo.mjs' },
+      files: ['bin', 'README.md'],
+    })}\n`,
+  }), async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, false);
+    assert.ok(codesFor(result).includes('BUILD_ENTRY_NOT_PACKED'), JSON.stringify(codesFor(result)));
+  });
+
+  const cleanCases = [
+    ['same-line-label-regex', "outer: while (false) {\n  break outer\n  /import('\\.\\/missing.mjs')/.test('x');\n}\nexport const ok = 1;\n"],
+    ['let-uninitialized-regex', "let re\n/import('\\.\\/missing.mjs')/.test(value)\nexport const ok = 1;\n"],
+    ['var-uninitialized-regex', "var re\n/import(\"\\.\\/missing.mjs\")/.test(value)\nexport const ok = 1;\n"],
+  ];
+  for (const [name, source] of cleanCases) {
+    await withFixture(validPackageFixture({ 'src/index.mjs': source }), async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, true, `${name} should pass: ${JSON.stringify(result.findings)}`);
+    });
+  }
+});

@@ -523,7 +523,21 @@ function compileGlobFragment(pattern, options = {}) {
               const segmentEnd = findSegmentEnd(pattern, close + 1);
               const suffixRaw = pattern.slice(close + 1, segmentEnd);
               const suffixSource = compileGlobFragment(suffixRaw, { inSegment: true });
-              const lookaSuffix = /^\*+$/.test(suffixRaw) ? '[^/]+' : suffixSource;
+              let prefixOnlyNeg = true;
+              for (let p = 0; p < i;) {
+                if (pattern[p] !== '!' || pattern[p + 1] !== '(') {
+                  prefixOnlyNeg = false;
+                  break;
+                }
+                const prefixClose = findExtglobClose(pattern, p + 1);
+                if (prefixClose < 0) {
+                  prefixOnlyNeg = false;
+                  break;
+                }
+                p = prefixClose + 1;
+              }
+              const atSegmentStart = i === 0 || (inSegment && prefixOnlyNeg);
+              const lookaSuffix = atSegmentStart && /^\*+$/.test(suffixRaw) ? '[^/]+' : suffixSource;
               out += `(?!(?:${altSource})${lookaSuffix}(?:/|$))(?:[^/]*)${suffixSource}`;
               i = segmentEnd - 1;
               continue;
@@ -826,7 +840,9 @@ function parseIgnoreRules(text) {
       pattern = pattern.slice(1);
     }
     if (!pattern) continue;
-    rules.push({ negated, pattern, dirOnly, anchored, regex: globPatternToRegExp(pattern) });
+    for (const expanded of expandBraces(pattern)) {
+      rules.push({ negated, pattern: expanded, dirOnly, anchored, regex: globPatternToRegExp(expanded) });
+    }
   }
   return rules;
 }
@@ -867,15 +883,12 @@ function ignoreRuleMatchesPartial(rel, rule) {
   if (rule.negated) {
     if (ignoreRuleMatches(rel, rule)) return true;
     const target = rel.toLowerCase().replace(/\/+$/, '');
-    for (const expanded of expandBraces(rule.pattern.toLowerCase())) {
-      if (!expanded.includes('/') && !rule.anchored) {
-        const base = target.slice(target.lastIndexOf('/') + 1);
-        if (globPartialDirectoryMatch(expanded, base)) return true;
-      } else if (globPartialDirectoryMatch(expanded, target)) {
-        return true;
-      }
+    const expanded = rule.pattern.toLowerCase();
+    if (!expanded.includes('/') && !rule.anchored) {
+      const base = target.slice(target.lastIndexOf('/') + 1);
+      return globPartialDirectoryMatch(expanded, base);
     }
-    return false;
+    return globPartialDirectoryMatch(expanded, target);
   }
   return ignoreRuleMatches(rel, rule) || ignoreRuleMatches(`${rel}/`, rule);
 }

@@ -2970,6 +2970,170 @@ test('build-gate handles R24 per-directory ignore defaults, fs failures, nested 
   }
 });
 
+test('lint-gate handles R25 grouped alias RHS, object rest namespaces and function truthiness', async () => {
+  await withFixture({
+    'test/r25-grouped-decl.test.mjs': [
+      "import { test } from 'node:test';",
+      'const t = (test.only);',
+      "t('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r25-grouped-chain.test.mjs': [
+      "import { test } from 'node:test';",
+      'const t = (test).only;',
+      "t('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r25-grouped-assign-object.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t;',
+      '({ a: t } = ({ a: test.only }));',
+      "t('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r25-rest-import.test.mjs': [
+      "import * as test from 'node:test';",
+      'const { ...rest } = test;',
+      "rest.only('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r25-rest-require.test.mjs': [
+      "const { ...rest } = require('node:test');",
+      "rest.only('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r25-rest-reassigned.test.mjs': [
+      "import * as test from 'node:test';",
+      'let rest;',
+      '({ ...rest } = test);',
+      "rest.only('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r25-rest-clean.test.mjs': [
+      "import * as test from 'node:test';",
+      "const { ...rest } = require('./other');",
+      "rest.only('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r25-truthy-arrow-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let run = () => {};',
+      'run ||= test.only;',
+      "run('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r25-truthy-function-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let run = function () {};',
+      'run ||= test.only;',
+      "run('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r25-truthy-class-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let run = class {};',
+      'run ||= test.only;',
+      "run('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r25-truthy-regex-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let run = /x/;',
+      'run ||= test.only;',
+      "run('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r25-truthy-async-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let run = async () => {};',
+      'run ||= test.only;',
+      "run('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r25-truthy-and-arrow.test.mjs': [
+      "import { test } from 'node:test';",
+      'let run = () => {};',
+      'run &&= test.only;',
+      "run('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r25-truthy-empty-string.test.mjs': [
+      "import { test } from 'node:test';",
+      "let run = '';",
+      'run ||= test.only;',
+      "run('focused', () => {});",
+      '',
+    ].join('\n'),
+  }, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    const focused = result.findings
+      .filter((finding) => finding.code === 'LINT_FOCUSED_TEST')
+      .map((finding) => `${finding.path}:${finding.line}`)
+      .sort();
+    assert.deepEqual(focused, [
+      'test/r25-grouped-assign-object.test.mjs:4',
+      'test/r25-grouped-chain.test.mjs:3',
+      'test/r25-grouped-decl.test.mjs:3',
+      'test/r25-rest-import.test.mjs:3',
+      'test/r25-rest-reassigned.test.mjs:4',
+      'test/r25-rest-require.test.mjs:2',
+      'test/r25-truthy-and-arrow.test.mjs:4',
+      'test/r25-truthy-empty-string.test.mjs:4',
+    ], JSON.stringify(result.findings));
+  });
+});
+
+test('build-gate handles R25 ignore braces and negative extglob suffixes', async () => {
+  for (const [name, fixture, pkg, target, expectedOk] of [
+    ['ignore-brace-pos', {
+      'src/index.mjs': 'export const x = 1;\n',
+      '.npmignore': '*.{cjs,mjs}\n',
+    }, {}, 'src/index.mjs', false],
+    ['ignore-brace-neg', {
+      'src/index.mjs': 'export const x = 1;\n',
+      '.npmignore': '*.mjs\n!index.{js,mjs}\n',
+    }, {}, 'src/index.mjs', true],
+    ['ignore-brace-neg-a', {
+      'src/a.js': 'export const x = 1;\n',
+      'src/b.js': 'export const x = 1;\n',
+      '.npmignore': '*.{js,mjs}\n!a.{js,mjs}\n',
+    }, {}, 'src/a.js', true],
+    ['ignore-brace-neg-b', {
+      'src/a.js': 'export const x = 1;\n',
+      'src/b.js': 'export const x = 1;\n',
+      '.npmignore': '*.{js,mjs}\n!a.{js,mjs}\n',
+    }, {}, 'src/b.js', false],
+    ['extglob-neg-suffix-aa', {
+      'src/aa.mjs': 'export const x = 1;\n',
+    }, { files: ['src/@(a|b)!(a.mjs|b.mjs)*'] }, 'src/aa.mjs', false],
+    ['extglob-neg-suffix-ax', {
+      'src/ax.mjs': 'export const x = 1;\n',
+    }, { files: ['src/@(a|b)!(a.mjs|b.mjs)*'] }, 'src/ax.mjs', true],
+    ['extglob-start-star-foo', {
+      'src/foo.mjs': 'export const x = 1;\n',
+    }, { files: ['src/!(foo)*'] }, 'src/foo.mjs', false],
+    ['extglob-start-star-foox', {
+      'src/foox.mjs': 'export const x = 1;\n',
+    }, { files: ['src/!(foo)*'] }, 'src/foox.mjs', false],
+    ['extglob-mid-star-ab', {
+      'src/ab.mjs': 'export const x = 1;\n',
+    }, { files: ['src/a!(b|c)*'] }, 'src/ab.mjs', false],
+  ]) {
+    await withFixture({
+      'package.json': `${JSON.stringify({
+        name: 'fixture',
+        exports: { '.': `./${target}` },
+        ...pkg,
+      })}\n`,
+      ...fixture,
+    }, async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, expectedOk, `${name}: ${JSON.stringify(result.findings)}`);
+    });
+  }
+});
+
 test('typecheck-gate fails closed when a source directory cannot be read', async () => {
   await withFixture({
     'src/ok.mjs': 'export const ok = 1;\n',

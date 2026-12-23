@@ -1292,7 +1292,7 @@ test('build-gate rejects symlink escapes for targets and imports', (t) => {
 });
 
 
-test('build-gate resolves canonical symlink paths and private import contexts', async (t) => {
+test('build-gate rejects symlink imports omitted by packlist and private import contexts', async (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-ui-gate-canonical-'));
   try {
     const root = path.join(base, 'repo');
@@ -1320,9 +1320,13 @@ test('build-gate resolves canonical symlink paths and private import contexts', 
       return;
     }
     const result = runBuild({ root });
-    assert.equal(result.ok, true, JSON.stringify(result.findings));
-    assert.equal(result.summary.modules, 4);
+    assert.equal(result.ok, false, JSON.stringify(result.findings));
+    assert.ok(
+      result.findings.some((finding) => finding.path === 'src/index.mjs' && finding.code === 'BUILD_IMPORT_NOT_PACKED'),
+      JSON.stringify(result.findings),
+    );
 
+    fs.writeFileSync(path.join(root, 'src', 'index.mjs'), "export * from './sub/real.mjs';\n");
     fs.writeFileSync(path.join(root, 'src', 'sub', 'real.mjs'), "export * from '../../../outside.mjs';\n");
     const escaped = runBuild({ root });
     assert.equal(escaped.ok, false);
@@ -1567,5 +1571,125 @@ test('build-gate handles R14 globs, main/string-bin metadata and template arrows
     const result = runBuild({ root });
     assert.equal(result.ok, false);
     assert.ok(codesFor(result).includes('BUILD_MAIN_INVALID'), JSON.stringify(codesFor(result)));
+  });
+});
+
+test('lint-gate handles R15 direct bracket receivers, extracted only aliases and template interpolation scopes', async () => {
+  const focusedFixtures = {
+    'test/r15-direct-bracket-property-only.test.cjs': "require('node:test')['test'].only('x', () => {});\n",
+    'test/r15-direct-bracket-test.test.cjs': "require('node:test')['test']('x', { only: true }, () => {});\n",
+    'test/r15-direct-bracket-option-import.test.mjs': "(await import('node:test'))?.['test']('x', { only: true }, () => {});\n",
+    'test/r15-direct-bracket-only.test.cjs': "require('node:test')['only']('x', () => {});\n",
+    'test/r15-extracted-require-only.test.cjs': "const o = require('node:test').only;\no('x', () => {});\n",
+    'test/r15-extracted-import-only.test.mjs': "const o = (await import('node:test')).only;\no('x', () => {});\n",
+    'test/r15-extracted-optional-only.test.cjs': "const o = require('node:test')?.only;\no('x', () => {});\n",
+  };
+  await withFixture(focusedFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of Object.keys(focusedFixtures)) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'LINT_FOCUSED_TEST'),
+        `missing LINT_FOCUSED_TEST for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+
+  await withFixture({
+    'test/r15-template-arrow-shadow.test.mjs': "const f = (test) => `\n${\n test.only('x', () => {});\n}\n`;\nexport { f };\n",
+    'test/r15-extracted-test-alias.test.cjs': "const t = require('node:test').test;\nt('x', () => {});\n",
+  }, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  await withFixture({
+    'test/r15-template-arrow-unshadowed.test.mjs': "const f = () => `\n${\n test.only('x', () => {});\n}\n`;\nexport { f };\n",
+  }, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    assert.ok(result.findings.some((finding) => finding.code === 'LINT_FOCUSED_TEST'), JSON.stringify(result.findings));
+  });
+});
+
+test('build-gate handles R15 globstar segments, symlink imports, invalid classes and extglobs', async () => {
+  await withFixture(validPackageFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './src/index.mjs' },
+      files: ['src/index.mjs'],
+    })}\n`,
+    'src/index.mjs': "import './sub/mod.mjs';\nexport const x = 1;\n",
+    'src/sub/mod.mjs': 'export const y = 2;\n',
+  }), async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, false);
+    assert.ok(codesFor(result).includes('BUILD_IMPORT_NOT_PACKED'), JSON.stringify(codesFor(result)));
+  });
+
+  await withFixture(validPackageFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './src/index.mjs' },
+      files: ['src/**/*.mjs'],
+    })}\n`,
+    'src/index.mjs': "import './sub/mod.mjs';\nexport const x = 1;\n",
+    'src/sub/mod.mjs': 'export const y = 2;\n',
+  }), async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  for (const [name, pattern, expectedOk] of [
+    ['extglob-plus', 'src/+(index|mod).mjs', true],
+    ['extglob-at', 'src/@(index|mod).mjs', true],
+    ['extglob-negative-match', 'src/!(other).mjs', true],
+    ['extglob-negative-exclude', 'src/!(index).mjs', false],
+  ]) {
+    await withFixture(validPackageFixture({
+      'package.json': `${JSON.stringify({
+        name: 'fixture',
+        exports: { '.': './src/index.mjs' },
+        files: [pattern, 'src/mod.mjs'],
+      })}\n`,
+      'src/index.mjs': "import './mod.mjs';\nexport const x = 1;\n",
+      'src/mod.mjs': 'export const y = 2;\n',
+    }), async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, expectedOk, `${name}: ${JSON.stringify(result.findings)}`);
+    });
+  }
+
+  await withFixture(validPackageFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './src/index.mjs' },
+      files: ['src/index.mjs', 'src/[z-a].mjs'],
+    })}\n`,
+    'src/index.mjs': "import './a.mjs';\nexport const x = 1;\n",
+    'src/a.mjs': 'export const y = 2;\n',
+  }), async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, false);
+    assert.ok(codesFor(result).includes('BUILD_IMPORT_NOT_PACKED'), JSON.stringify(codesFor(result)));
+  });
+
+  await withFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './src/index.mjs' },
+      files: ['src/index.mjs', 'src/sub/real.mjs'],
+    })}\n`,
+    'src/index.mjs': "import './link.mjs';\nexport const x = 1;\n",
+    'src/sub/real.mjs': 'export const y = 2;\n',
+  }, async (root) => {
+    try {
+      fs.symlinkSync(path.join(root, 'src', 'sub', 'real.mjs'), path.join(root, 'src', 'link.mjs'));
+    } catch {
+      return;
+    }
+    const result = runBuild({ root });
+    assert.equal(result.ok, false);
+    assert.ok(codesFor(result).includes('BUILD_IMPORT_NOT_PACKED'), JSON.stringify(result.findings));
   });
 });

@@ -1645,10 +1645,43 @@ function isNodeTestModuleReceiverEnd(tokens, matches, receiverEnd) {
   return false;
 }
 
+function nodeTestMemberReceiverEnd(tokens, matches, receiverEnd) {
+  if (isNodeTestModuleReceiverEnd(tokens, matches, receiverEnd)) return true;
+  if (!(tokens[receiverEnd]?.type === 'punct' && tokens[receiverEnd].value === ']')) return false;
+  const open = matches.get(receiverEnd);
+  if (open === undefined) return false;
+  const lit = staticLiteralTokenWithGrouping(tokens, matches, open + 1, receiverEnd);
+  const name = lit ? staticStringValue(lit) : null;
+  if (name === null || !TEST_CALLEES.has(name)) return false;
+  let baseEnd = open - 1;
+  if (tokens[baseEnd]?.type === 'punct' && tokens[baseEnd].value === '.'
+      && tokens[baseEnd - 1]?.type === 'punct' && tokens[baseEnd - 1].value === '?') {
+    baseEnd -= 2;
+  }
+  if (baseEnd < 0) return false;
+  return nodeTestMemberReceiverEnd(tokens, matches, baseEnd);
+}
+
 function nodeTestDirectReceiverBeforeProperty(tokens, matches, propertyIndex) {
   let receiverEnd = propertyIndex - 2;
   if (tokens[receiverEnd]?.type === 'punct' && tokens[receiverEnd].value === '?') receiverEnd -= 1;
-  return isNodeTestModuleReceiverEnd(tokens, matches, receiverEnd);
+  return nodeTestMemberReceiverEnd(tokens, matches, receiverEnd);
+}
+
+function nodeTestBracketCallInfo(tokens, matches, closeIndex) {
+  if (!(tokens[closeIndex]?.type === 'punct' && tokens[closeIndex].value === ']')) return null;
+  const open = matches.get(closeIndex);
+  if (open === undefined) return null;
+  const lit = staticLiteralTokenWithGrouping(tokens, matches, open + 1, closeIndex);
+  const name = lit ? staticStringValue(lit) : null;
+  if (name === null || (!TEST_CALLEES.has(name) && name !== 'only')) return null;
+  let baseEnd = open - 1;
+  if (tokens[baseEnd]?.type === 'punct' && tokens[baseEnd].value === '.'
+      && tokens[baseEnd - 1]?.type === 'punct' && tokens[baseEnd - 1].value === '?') {
+    baseEnd -= 2;
+  }
+  if (baseEnd < 0 || !nodeTestMemberReceiverEnd(tokens, matches, baseEnd)) return null;
+  return { baseEnd, name };
 }
 
 function isNodeTestModuleSpecifier(token) {
@@ -1801,6 +1834,48 @@ function collectDestructuredTestAliases(tokens, matches, patternEnd, aliases) {
   }
 }
 
+function propertyChainAfterModuleCall(tokens, matches, callIndex, callClose) {
+  let end = callClose;
+  for (;;) {
+    const next = tokens[end + 1];
+    if (!(next?.type === 'punct' && next.value === ')')) break;
+    const open = matches.get(end + 1);
+    if (open === undefined || open >= callIndex || !isGroupingParen(tokens, open)) break;
+    end += 1;
+  }
+  let p = end + 1;
+  let saw = false;
+  let last = null;
+  for (;;) {
+    const token = tokens[p];
+    if (!(token?.type === 'punct' && (token.value === '.' || token.value === '?'))) break;
+    let propAt = -1;
+    if (token.value === '.') propAt = p + 1;
+    else if (tokens[p + 1]?.type === 'punct' && tokens[p + 1].value === '.') propAt = p + 2;
+    else break;
+    const prop = tokens[propAt];
+    if (prop?.type === 'ident') {
+      last = prop.value;
+      saw = true;
+      p = propAt + 1;
+      continue;
+    }
+    if (prop?.type === 'punct' && prop.value === '[') {
+      const close = matches.get(propAt);
+      if (close === undefined) break;
+      const lit = staticLiteralTokenWithGrouping(tokens, matches, propAt + 1, close);
+      const name = lit ? staticStringValue(lit) : null;
+      if (name === null) break;
+      last = name;
+      saw = true;
+      p = close + 1;
+      continue;
+    }
+    break;
+  }
+  return { saw, last };
+}
+
 function collectTestImports(tokens, matches) {
   const namespaces = new Set();
   const aliases = new Map();
@@ -1917,7 +1992,12 @@ function collectTestImports(tokens, matches) {
     if (patternEnd < 0) continue;
     const pattern = tokens[patternEnd];
     if (pattern?.type === 'ident' && !isPropertyAccessAt(tokens, patternEnd)) {
-      aliases.set(pattern.value, 'test');
+      const callClose = matches.get(i + 1);
+      const chain = callClose === undefined
+        ? { saw: false, last: null }
+        : propertyChainAfterModuleCall(tokens, matches, i, callClose);
+      if (!chain.saw) aliases.set(pattern.value, 'test');
+      else if (chain.last !== null && TEST_CALLEES.has(chain.last)) aliases.set(pattern.value, chain.last);
       continue;
     }
     collectDestructuredTestAliases(tokens, matches, patternEnd, aliases);
@@ -1928,7 +2008,14 @@ function collectTestImports(tokens, matches) {
     if (patternEnd < 0) continue;
     const pattern = tokens[patternEnd];
     if (pattern?.type === 'ident' && !isPropertyAccessAt(tokens, patternEnd)) {
-      namespaces.add(pattern.value);
+      const callClose = matches.get(i + 1);
+      const chain = callClose === undefined
+        ? { saw: false, last: null }
+        : propertyChainAfterModuleCall(tokens, matches, i, callClose);
+      if (!chain.saw) namespaces.add(pattern.value);
+      else if (chain.last === 'only' || (chain.last !== null && TEST_CALLEES.has(chain.last))) {
+        aliases.set(pattern.value, chain.last);
+      }
       continue;
     }
     collectDestructuredTestAliases(tokens, matches, patternEnd, aliases);
@@ -2070,13 +2157,13 @@ function collectParamListNames(tokens, matches, start, end, names) {
 
 const CONTINUATION_LEFT_PUNCT = new Set([
   '.', '?', ':', ',', '=', '+', '-', '*', '/', '%', '<', '>', '&', '|', '^',
-  '=>', '!', '~',
+  '=>', '!', '~', '${',
 ]);
 const CONTINUATION_LEFT_KEYWORDS = new Set([
   'in', 'instanceof', 'new', 'typeof', 'void', 'delete',
 ]);
 const CONTINUATION_START_PUNCT = new Set([
-  '.', '?', ':', '(', '[', '=', '+', '-', '*', '/', '%', '<', '>', '&', '|', '^',
+  '.', '?', ':', '(', '[', '=', '+', '-', '*', '/', '%', '<', '>', '&', '|', '^', '${',
 ]);
 
 function lineContinuesExpression(tokens, prevIndex, next) {
@@ -2099,6 +2186,10 @@ function conciseArrowBodyEnd(tokens, matches, start) {
     if (i > start && token.line > tokens[i - 1].line
         && !lineContinuesExpression(tokens, i - 1, token)) {
       return i;
+    }
+    if (token.type === 'punct' && token.value === '${' && Number.isInteger(token.interpEnd)) {
+      i = Math.max(i + 1, token.interpEnd);
+      continue;
     }
     if (token.type === 'punct' && (token.value === '(' || token.value === '[' || token.value === '{')) {
       const close = matches.get(i);
@@ -3134,6 +3225,17 @@ function collectFocusedTestFindings(tokens, matches, rel, findings) {
   }
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
+    if (token.type === 'punct' && token.value === ']') {
+      const bracketCall = nodeTestBracketCallInfo(tokens, matches, i);
+      if (bracketCall) {
+        if (bracketCall.name === 'only') {
+          inspectTestCallee(tokens, matches, helpers, bracketCall.baseEnd, bracketCall.baseEnd, true, flag);
+        } else if (TEST_CALLEES.has(bracketCall.name)) {
+          inspectTestCallee(tokens, matches, helpers, i, i, true, flag);
+        }
+      }
+      continue;
+    }
     if (token.type !== 'ident') continue;
     const isCanonical = TEST_CALLEES.has(token.value);
     const isAlias = helpers.aliases.has(token.value);

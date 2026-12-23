@@ -89,7 +89,7 @@ function normalizeRel(value) {
 }
 
 function hasGlobMagic(pattern) {
-  return /[*?[\]{}]/.test(pattern);
+  return /[*?[\]{}]/.test(pattern) || /[@+?!*]\(/.test(pattern);
 }
 
 function expandBraces(pattern) {
@@ -130,12 +130,167 @@ function expandBraces(pattern) {
   return out;
 }
 
-function globPatternToRegExp(pattern) {
-  let out = '^';
+function escapeRegexLiteralChar(ch) {
+  return '\\^$.|+()[]{}*?-'.includes(ch) ? `\\${ch}` : ch;
+}
+
+function escapeClassLiteralChar(ch) {
+  if (ch === '\\' || ch === ']' || ch === '^' || ch === '[' || ch === '-') return `\\${ch}`;
+  return ch;
+}
+
+function compileCharClass(pattern, start) {
+  let i = start + 1;
+  let negated = false;
+  if (pattern[i] === '!') {
+    negated = true;
+    i += 1;
+  }
+  let body = '';
+  if (pattern[i] === ']') {
+    body += '\\]';
+    i += 1;
+  }
+  let closed = false;
+  for (; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === '\\' && i + 1 < pattern.length) {
+      body += escapeClassLiteralChar(pattern[i + 1]);
+      i += 1;
+      continue;
+    }
+    if (ch === ']') {
+      closed = true;
+      break;
+    }
+    if (ch === '\\' || ch === '^' || ch === '[') {
+      body += `\\${ch}`;
+      continue;
+    }
+    body += ch;
+  }
+  if (!closed) return null;
+  const source = `[${negated ? '^' : ''}${body}]`;
+  try {
+    new RegExp(source);
+  } catch {
+    const literal = pattern.slice(start, i + 1).split('').map(escapeRegexLiteralChar).join('');
+    return { source: literal, next: i };
+  }
+  return { source, next: i };
+}
+
+function findExtglobClose(pattern, openIndex) {
+  let depth = 0;
+  for (let i = openIndex; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      const cls = compileCharClass(pattern, i);
+      if (cls) {
+        i = cls.next;
+        continue;
+      }
+    }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function splitExtglobAlternatives(body) {
+  const parts = [];
+  let start = 0;
+  let depth = 0;
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      const cls = compileCharClass(body, i);
+      if (cls) {
+        i = cls.next;
+        continue;
+      }
+    }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      if (depth > 0) depth -= 1;
+    } else if (ch === '|' && depth === 0) {
+      parts.push(body.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(body.slice(start));
+  return parts;
+}
+
+function findSegmentEnd(pattern, start) {
+  let depth = 0;
+  for (let i = start; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      const cls = compileCharClass(pattern, i);
+      if (cls) {
+        i = cls.next;
+        continue;
+      }
+    }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      if (depth > 0) depth -= 1;
+    } else if (ch === '/' && depth === 0) {
+      return i;
+    }
+  }
+  return pattern.length;
+}
+
+function compileGlobFragment(pattern) {
+  let out = '';
   for (let i = 0; i < pattern.length; i += 1) {
     const ch = pattern[i];
+    if ((ch === '@' || ch === '?' || ch === '+' || ch === '*' || ch === '!')
+        && pattern[i + 1] === '(') {
+      const close = findExtglobClose(pattern, i + 1);
+      if (close > i + 2) {
+        const body = pattern.slice(i + 2, close);
+        const alternatives = splitExtglobAlternatives(body).filter((alt) => alt.length > 0);
+        if (alternatives.length > 0) {
+          const altSource = alternatives.map(compileGlobFragment).join('|');
+          if (ch === '@') out += `(?:${altSource})`;
+          else if (ch === '?') out += `(?:${altSource})?`;
+          else if (ch === '+') out += `(?:${altSource})+`;
+          else if (ch === '*') out += `(?:${altSource})*`;
+          else {
+            const segmentEnd = findSegmentEnd(pattern, close + 1);
+            const suffixSource = compileGlobFragment(pattern.slice(close + 1, segmentEnd));
+            out += `(?!(?:${altSource})${suffixSource}(?:/|$))(?:[^/]*)${suffixSource}`;
+            i = segmentEnd - 1;
+            continue;
+          }
+          i = close;
+          continue;
+        }
+      }
+    }
     if (ch === '*') {
-      if (pattern[i + 1] === '*') {
+      const segmentStart = i === 0 || pattern[i - 1] === '/';
+      if (pattern[i + 1] === '*'
+          && segmentStart
+          && (i + 2 === pattern.length || pattern[i + 2] === '/')) {
         i += 1;
         if (pattern[i + 1] === '/') {
           i += 1;
@@ -149,23 +304,33 @@ function globPatternToRegExp(pattern) {
     } else if (ch === '?') {
       out += '[^/]';
     } else if (ch === '[') {
-      const close = pattern.indexOf(']', i + 1);
-      if (close > i + 1) {
-        let body = pattern.slice(i + 1, close);
-        if (body.startsWith('!')) body = `^${body.slice(1)}`;
-        out += `[${body}]`;
-        i = close;
+      const cls = compileCharClass(pattern, i);
+      if (cls) {
+        out += cls.source;
+        i = cls.next;
       } else {
         out += '\\[';
       }
-    } else if ('\\^$.|+()[]{}'.includes(ch)) {
-      out += `\\${ch}`;
+    } else if (ch === '\\') {
+      if (i + 1 < pattern.length) {
+        out += escapeRegexLiteralChar(pattern[i + 1]);
+        i += 1;
+      } else {
+        out += '\\\\';
+      }
     } else {
-      out += ch;
+      out += escapeRegexLiteralChar(ch);
     }
   }
-  out += '$';
-  return new RegExp(out);
+  return out;
+}
+
+function globPatternToRegExp(pattern) {
+  try {
+    return new RegExp(`^${compileGlobFragment(pattern)}$`);
+  } catch {
+    return /(?!)/;
+  }
 }
 
 function matchesFileEntry(rel, entry) {
@@ -180,7 +345,6 @@ function matchesFileEntry(rel, entry) {
   }
   return false;
 }
-
 function collectBinTargets(bin) {
   const targets = [];
   if (typeof bin === 'string') targets.push(bin);
@@ -223,6 +387,11 @@ function isPublishablePath(rel, pkg) {
 function isInsideRoot(root, target) {
   const rel = path.relative(root, target);
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function isSymlinkTarget(realRoot, rel, info) {
+  if (!info || !info.real) return false;
+  return path.resolve(realRoot, rel) !== path.resolve(info.real);
 }
 
 function inspectTarget(lexicalRoot, realRoot, target) {
@@ -1612,6 +1781,8 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
       push('BUILD_EXPORTS_INVALID', rel, 'exports target escapes repository root');
     } else if (info.state !== 'file') {
       push('BUILD_EXPORTS_INVALID', rel, 'exports target is missing');
+    } else if (isSymlinkTarget(realRoot, rel, info)) {
+      push('BUILD_EXPORTS_INVALID', rel, 'exports target is a symlink excluded from the published package');
     } else {
       addEntryPath(rel);
     }
@@ -1622,6 +1793,7 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
     const info = inspectTarget(resolvedRoot, realRoot, full);
     if (info.state === 'outside') push('BUILD_MAIN_INVALID', rel, 'main target escapes repository root');
     else if (info.state !== 'file') push('BUILD_MAIN_INVALID', rel, 'main target is missing');
+    else if (isSymlinkTarget(realRoot, rel, info)) push('BUILD_MAIN_INVALID', rel, 'main target is a symlink excluded from the published package');
     else addEntryPath(rel);
   }
   const binEntries = [];
@@ -1646,6 +1818,10 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
       push('BUILD_BIN_INVALID', rel, `bin target is missing: ${name}`);
       continue;
     }
+    if (isSymlinkTarget(realRoot, rel, info)) {
+      push('BUILD_BIN_INVALID', rel, `bin target is a symlink excluded from the published package: ${name}`);
+      continue;
+    }
     const firstLine = fs.readFileSync(full, 'utf8').split(/\r?\n/, 1)[0];
     if (firstLine !== NODE_SHEBANG) {
       push('BUILD_BIN_INVALID', rel, `bin target must start with "${NODE_SHEBANG}": ${name}`);
@@ -1665,6 +1841,7 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
     const info = inspectTarget(resolvedRoot, realRoot, full);
     if (info.state === 'outside') push('BUILD_FILES_INVALID', rel, 'files entry escapes repository root');
     else if (info.state === 'missing') push('BUILD_FILES_INVALID', rel, 'files entry is missing');
+    else if (isSymlinkTarget(realRoot, rel, info)) push('BUILD_FILES_INVALID', rel, 'files entry is a symlink excluded from the published package');
   }
 
   if (entryPaths.length === 0) {
@@ -1724,6 +1901,10 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
       }
       if (candidateInfo.state !== 'file') {
         push('BUILD_IMPORT_UNRESOLVED', rel, `unresolved relative import: ${specifier}`);
+        continue;
+      }
+      if (path.resolve(candidate) !== path.resolve(candidateInfo.real ?? candidate)) {
+        push('BUILD_IMPORT_NOT_PACKED', rel, `imported module is a symlink excluded from the published package: ${specifier}`);
         continue;
       }
       const targetRel = normalizeRel(path.relative(realRoot, candidateInfo.real ?? candidate));

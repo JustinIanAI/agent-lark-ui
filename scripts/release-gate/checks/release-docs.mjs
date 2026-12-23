@@ -5,7 +5,7 @@ import process from 'node:process';
 import { runCommand, redact } from '../lib/exec.mjs';
 import { createSandbox, sandboxEnv, assertIsolatedEnv, readHostAccessLog } from '../lib/sandbox.mjs';
 
-const RELEASE_NOTES_HEADINGS = [
+const RELEASE_NOTES_HEADINGS_V100 = [
   '## Release summary',
   '## C1–C10 evidence matrix',
   '## Dual-TZ test results',
@@ -14,7 +14,43 @@ const RELEASE_NOTES_HEADINGS = [
   '## Verification',
 ];
 
-const RELEASE_PROCESS_HEADINGS = [
+const RELEASE_NOTES_HEADINGS_V110 = [
+  '## Release summary',
+  '## Evidence matrix',
+  '## Dual-TZ test results',
+  '## Tarball manifest',
+  '## Upgrade notes from v1.0.0',
+  '## Verification',
+];
+
+// Release-docs checks remain strict per released contract: historical
+// v1.0.0 assertions are kept exactly and v1.1.0 gets its own declared
+// provenance/section contract instead of relaxing or skipping the gate.
+const RELEASE_CONTRACTS = {
+  '1.0.0': {
+    notesHeadings: RELEASE_NOTES_HEADINGS_V100,
+    upgradeHeading: '## Upgrade notes from v0.9.2',
+    provenanceChecks: [
+      ['Base commit 478f2139', /Base commit:[^\n]*478f21394078b4e7cf856a59b7ea1777e9f811ef/],
+      ['v0.9.2', /v0\.9\.2/],
+      ['v0.9.2 tag ec6efb7c', /ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead/],
+      ['contract baseline 2453be2e', /2453be2e38435d1611daec7ff0c84590404a71ae/],
+    ],
+    matrix: { kind: 'C1-C10', count: 10 },
+  },
+  '1.1.0': {
+    notesHeadings: RELEASE_NOTES_HEADINGS_V110,
+    upgradeHeading: '## Upgrade notes from v1.0.0',
+    provenanceChecks: [
+      ['Base commit ca42b10c', /Base commit:[^\n]*ca42b10c2477cd6148187adc920639ce1b512915/],
+      ['v1.0.0', /v1\.0\.0/],
+      ['PR #54 base', /PR #54/],
+    ],
+    matrix: { kind: 'V11-T1..T6', count: 6 },
+  },
+};
+
+const RELEASE_PROCESS_HEADINGS_V100 = [
   '## Release gate stages',
   '## Exact-HEAD release sequence',
   '## npm publish pre-flight checklist',
@@ -23,6 +59,31 @@ const RELEASE_PROCESS_HEADINGS = [
   '## Human Gate 2 approval record',
   '## Scope boundary (Wave 3.6 deferred)',
 ];
+
+const RELEASE_PROCESS_HEADINGS_V110 = [
+  '## Release gate stages',
+  '## Exact-HEAD release sequence',
+  '## npm publish pre-flight checklist',
+  '## Post-publish verification',
+  '## Rollback and deprecation protocol',
+  '## Human Gate 2 approval record',
+  '## Scope boundary (Wave 3.6 shipped; S1/S3 deferred)',
+];
+
+function releaseProcessContract(version) {
+  if (version !== '1.0.0') {
+    return {
+      headings: RELEASE_PROCESS_HEADINGS_V110,
+      scopeHeading: '## Scope boundary (Wave 3.6 shipped; S1/S3 deferred)',
+      scopeKind: 'shipped',
+    };
+  }
+  return {
+    headings: RELEASE_PROCESS_HEADINGS_V100,
+    scopeHeading: '## Scope boundary (Wave 3.6 deferred)',
+    scopeKind: 'deferred',
+  };
+}
 
 const PENDING_MARKER = '<!-- W4-T12:PENDING -->';
 const USER_DOCS = ['README.md', 'docs/QUICKSTART.md', 'docs/INTEGRATIONS.md', 'docs/AGENT-ONBOARDING.md'];
@@ -131,7 +192,7 @@ export async function runReleaseDocs({
     addCheck(
       'changelog_version_heading',
       headingOk,
-      headingOk ? `${heading} directly under Unreleased` : 'missing topmost [1.0.0] heading directly under ## Unreleased',
+      headingOk ? `${heading} directly under Unreleased` : `missing topmost [${version}] heading directly under ## Unreleased`,
       'CHANGELOG_WHY_MISSING',
     );
     let section = '';
@@ -146,7 +207,7 @@ export async function runReleaseDocs({
       section
         .split(/\r?\n/)
         .some((line) => /Why|本次发版的主要目的/.test(line) && line.trim().length > 8);
-    addCheck('changelog_why', whyOk, whyOk ? 'Why paragraph present' : 'Why paragraph missing from [1.0.0]', 'CHANGELOG_WHY_MISSING');
+    addCheck('changelog_why', whyOk, whyOk ? 'Why paragraph present' : `Why paragraph missing from [${version}]`, 'CHANGELOG_WHY_MISSING');
     const whatOk =
       /What|修改了什么/.test(section) &&
       /^\s*[-*]\s+\S/m.test(section) &&
@@ -163,18 +224,21 @@ export async function runReleaseDocs({
   }
 
   // Release notes
+  const contract = RELEASE_CONTRACTS[version] ?? {
+    notesHeadings: RELEASE_NOTES_HEADINGS_V100,
+    upgradeHeading: '## Upgrade notes from v0.9.2',
+    provenanceChecks: [],
+    matrix: null,
+  };
   const notesRel = `docs/releases/v${version}.md`;
   const notesPath = path.join(repoRoot, notesRel);
   const notesText = fs.existsSync(notesPath) ? fs.readFileSync(notesPath, 'utf8') : '';
   const notesLines = notesText.split(/\r?\n/);
   {
-    const titleOk = notesLines.some((line) => /^#\s+.*v1\.0\.0/.test(line.trim()));
+    const escapedVersion = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const titleOk = notesLines.some((line) => new RegExp(`^#\\s+.*v${escapedVersion}(?:\\s|$)`).test(line.trim()));
     const dateOk = /^Release date:\s*\d{4}-\d{2}-\d{2}\s*$/m.test(notesText);
-    const provenanceOk =
-      /Base commit:[^\n]*478f21394078b4e7cf856a59b7ea1777e9f811ef/.test(notesText) &&
-      notesText.includes('v0.9.2') &&
-      notesText.includes('ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead') &&
-      notesText.includes('2453be2e38435d1611daec7ff0c84590404a71ae');
+    const provenanceOk = contract.provenanceChecks.every(([, pattern]) => pattern.test(notesText));
     addCheck(
       'release_notes_header',
       fs.existsSync(notesPath) && titleOk && dateOk && provenanceOk,
@@ -185,11 +249,11 @@ export async function runReleaseDocs({
         : `${notesRel} missing`,
       'RELEASE_NOTES_SECTION_MISSING',
     );
-    const missingHeadings = RELEASE_NOTES_HEADINGS.filter((heading) => headingIndex(notesText, heading) === -1);
+    const missingHeadings = contract.notesHeadings.filter((heading) => headingIndex(notesText, heading) === -1);
     const orderOk =
       missingHeadings.length === 0 &&
-      RELEASE_NOTES_HEADINGS.every((heading, index) =>
-        index === 0 || headingIndex(notesText, heading) > headingIndex(notesText, RELEASE_NOTES_HEADINGS[index - 1]),
+      contract.notesHeadings.every((heading, index) =>
+        index === 0 || headingIndex(notesText, heading) > headingIndex(notesText, contract.notesHeadings[index - 1]),
       );
     addCheck(
       'release_notes_sections',
@@ -198,35 +262,59 @@ export async function runReleaseDocs({
       'RELEASE_NOTES_SECTION_MISSING',
     );
     const matrixOk = (() => {
-      const rows = new Map();
-      for (const line of notesLines) {
-        const match = /^\|\s*(C(?:10|[1-9]))\s*\|([^|]*)\|([^|]*)\|/.exec(line);
-        if (match) rows.set(match[1], match[3].trim());
-      }
-      if (rows.size !== 10) return { ok: false, detail: `found ${rows.size}/10 matrix rows` };
-      const statuses = {};
-      for (const id of ['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C9', 'C10']) {
-        const cell = (rows.get(id) ?? '').trim();
-        if (cell.includes('W4-T12:PENDING')) {
-          if (final) return { ok: false, detail: `row ${id} still pending` };
-          continue;
+      if (!contract.matrix) return { ok: false, detail: `no matrix contract for ${version}` };
+      if (contract.matrix.kind === 'C1-C10') {
+        const rows = new Map();
+        for (const line of notesLines) {
+          const match = /^\|\s*(C(?:10|[1-9]))\s*\|([^|]*)\|([^|]*)\|/.exec(line);
+          if (match) rows.set(match[1], match[3].trim());
         }
-        const raw = cell.replace(/<!--.*?-->/g, '').trim();
-        statuses[id] = raw;
-        if (raw === '') return { ok: false, detail: `row ${id} has empty status` };
-        if (!/^(PASS|SKIP|MANUAL_PENDING|PENDING)$/.test(raw)) return { ok: false, detail: `row ${id} has invalid status ${raw}` };
-        if (final && id !== 'C9' && raw !== 'PASS') return { ok: false, detail: `row ${id} is ${raw}, expected PASS` };
-        if (final && id === 'C9' && !['PASS', 'MANUAL_PENDING', 'PENDING'].includes(raw)) return { ok: false, detail: `row C9 is ${raw}` };
+        if (rows.size !== 10) return { ok: false, detail: `found ${rows.size}/10 matrix rows` };
+        const statuses = {};
+        for (const id of ['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C9', 'C10']) {
+          const cell = (rows.get(id) ?? '').trim();
+          if (cell.includes('W4-T12:PENDING')) {
+            if (final) return { ok: false, detail: `row ${id} still pending` };
+            continue;
+          }
+          const raw = cell.replace(/<!--.*?-->/g, '').trim();
+          statuses[id] = raw;
+          if (raw === '') return { ok: false, detail: `row ${id} has empty status` };
+          if (!/^(PASS|SKIP|MANUAL_PENDING|PENDING)$/.test(raw)) return { ok: false, detail: `row ${id} has invalid status ${raw}` };
+          if (final && id !== 'C9' && raw !== 'PASS') return { ok: false, detail: `row ${id} is ${raw}, expected PASS` };
+          if (final && id === 'C9' && !['PASS', 'MANUAL_PENDING', 'PENDING'].includes(raw)) return { ok: false, detail: `row C9 is ${raw}` };
+        }
+        return { ok: true, detail: '10 matrix rows C1-C10 with statuses' };
       }
-      return { ok: true, detail: '10 matrix rows C1-C10 with statuses' };
+      if (contract.matrix.kind === 'V11-T1..T6') {
+        const rows = new Map();
+        for (const line of notesLines) {
+          const match = /^\|\s*(V11-T[1-6])\s*\|([^|]*)\|([^|]*)\|/.exec(line);
+          if (match) rows.set(match[1], match[3].trim());
+        }
+        if (rows.size !== 6) return { ok: false, detail: `found ${rows.size}/6 matrix rows` };
+        for (const id of ['V11-T1', 'V11-T2', 'V11-T3', 'V11-T4', 'V11-T5', 'V11-T6']) {
+          const cell = (rows.get(id) ?? '').trim();
+          if (cell.includes('W4-T12:PENDING')) {
+            if (final) return { ok: false, detail: `row ${id} still pending` };
+            continue;
+          }
+          const raw = cell.replace(/<!--.*?-->/g, '').trim();
+          if (raw === '') return { ok: false, detail: `row ${id} has empty status` };
+          if (!/^(PASS|SKIP|MANUAL_PENDING|PENDING)$/.test(raw)) return { ok: false, detail: `row ${id} has invalid status ${raw}` };
+          if (final && raw !== 'PASS') return { ok: false, detail: `row ${id} is ${raw}, expected PASS` };
+        }
+        return { ok: true, detail: '6 matrix rows V11-T1..V11-T6 with statuses' };
+      }
+      return { ok: false, detail: `unknown matrix contract ${contract.matrix.kind}` };
     })();
     addCheck('release_notes_matrix', matrixOk.ok, matrixOk.detail, 'RELEASE_NOTES_SECTION_MISSING');
 
-    const upgrade = sectionBetween(notesText, '## Upgrade notes from v0.9.2', RELEASE_NOTES_HEADINGS);
+    const upgrade = sectionBetween(notesText, contract.upgradeHeading, contract.notesHeadings);
     const upgradeOk = upgrade !== null && /^\s*1\.\s+\S/m.test(upgrade) && /^\s*2\.\s+\S/m.test(upgrade);
     addCheck('upgrade_notes', upgradeOk, upgradeOk ? 'numbered upgrade steps present' : 'numbered upgrade steps missing', 'RELEASE_NOTES_SECTION_MISSING');
 
-    const verification = sectionBetween(notesText, '## Verification', RELEASE_NOTES_HEADINGS);
+    const verification = sectionBetween(notesText, '## Verification', contract.notesHeadings);
     const noSecretsNote = /no-secrets note/i.test(notesText);
     addCheck(
       'verification_and_no_secrets_note',
@@ -247,13 +335,13 @@ export async function runReleaseDocs({
     );
 
     if (final) {
-      const dualTz = sectionBetween(notesText, '## Dual-TZ test results', RELEASE_NOTES_HEADINGS) ?? '';
+      const dualTz = sectionBetween(notesText, '## Dual-TZ test results', contract.notesHeadings) ?? '';
       const dualOk =
         dualTz.includes('TZ=UTC') &&
         dualTz.includes('TZ=Asia/Shanghai') &&
         /\d+\s*(?:\/\s*\d+)?\s*(?:pass|通过)/i.test(dualTz);
       addCheck('dual_tz_measured', dualOk, dualOk ? 'dual-TZ counts present' : 'dual-TZ sections lack measured counts', 'RELEASE_NOTES_SECTION_MISSING');
-      const manifest = sectionBetween(notesText, '## Tarball manifest', RELEASE_NOTES_HEADINGS) ?? '';
+      const manifest = sectionBetween(notesText, '## Tarball manifest', contract.notesHeadings) ?? '';
       const manifestOk =
         manifest.includes(`agent-lark-ui-${version}.tgz`) &&
         /[0-9a-f]{64}/i.test(manifest) &&
@@ -267,9 +355,10 @@ export async function runReleaseDocs({
 
   // Release process doc
   {
+    const processContract = releaseProcessContract(version);
     const processPath = path.join(repoRoot, 'docs', 'release-process.md');
     const processText = fs.existsSync(processPath) ? fs.readFileSync(processPath, 'utf8') : '';
-    const missingHeadings = RELEASE_PROCESS_HEADINGS.filter((heading) => headingIndex(processText, heading) === -1);
+    const missingHeadings = processContract.headings.filter((heading) => headingIndex(processText, heading) === -1);
     addCheck(
       'release_process_sections',
       fs.existsSync(processPath) && missingHeadings.length === 0,
@@ -291,16 +380,40 @@ export async function runReleaseDocs({
       processFlat.includes('shasum -a 256') &&
       processFlat.includes('dist.integrity') &&
       processFlat.includes('dist.shasum') &&
-      processFlat.includes('npm deprecate agent-lark-ui@1.0.0');
+      processFlat.includes(`npm deprecate agent-lark-ui@${version}`) &&
+      processFlat.includes(`docs/releases/v${version}.md`) &&
+      processFlat.includes(`agent-lark-ui-${version}.tgz`) &&
+      processFlat.includes(`agent-lark-ui@${version}`);
     addCheck(
       'release_process_preflight_rollback',
       preflightOk,
       preflightOk ? 'pre-flight, post-publish, and rollback tokens present' : 'required pre-flight/post-publish/rollback content missing',
       'RELEASE_PROCESS_SECTION_MISSING',
     );
-    const scope = sectionBetween(processText, '## Scope boundary (Wave 3.6 deferred)', RELEASE_PROCESS_HEADINGS) ?? '';
-    const scopeOk = /deferred/i.test(scope) && /INB-001/.test(scope) && /INB-002/.test(scope) && /INB-003/.test(scope);
-    addCheck('release_process_wave36_deferral', scopeOk, scopeOk ? 'Wave 3.6 deferral recorded' : 'Wave 3.6 deferral statement incomplete', 'RELEASE_PROCESS_SECTION_MISSING');
+    const scope = sectionBetween(processText, processContract.scopeHeading, processContract.headings) ?? '';
+    if (processContract.scopeKind === 'deferred') {
+      const scopeOk = /deferred/i.test(scope) && /INB-001/.test(scope) && /INB-002/.test(scope) && /INB-003/.test(scope);
+      addCheck('release_process_wave36_deferral', scopeOk, scopeOk ? 'Wave 3.6 deferral recorded' : 'Wave 3.6 deferral statement incomplete', 'RELEASE_PROCESS_SECTION_MISSING');
+    } else {
+      const shippedOk =
+        /\bships\b|\bshipped\b/i.test(scope) &&
+        /deferred/i.test(scope) &&
+        /v1\.1\.0/.test(scope) &&
+        /v1\.0\.0/.test(scope) &&
+        /S1/.test(scope) &&
+        /S3/.test(scope) &&
+        /INB-001/.test(scope) &&
+        /INB-002/.test(scope) &&
+        /INB-003/.test(scope);
+      addCheck(
+        'release_process_wave36_scope',
+        shippedOk,
+        shippedOk
+          ? 'v1.1.0 Wave 3.6 shipped scope and S1/S3 deferral recorded; v1.0.0 history retained'
+          : 'release-process Wave 3.6 shipped/deferred scope statement incomplete for current version',
+        'RELEASE_PROCESS_SECTION_MISSING',
+      );
+    }
 
     const packResult = await dryRunPack(repoRoot, { protectedRoots, keep });
     blockedAccesses = Number(packResult?.blockedAccesses ?? 0);
@@ -331,8 +444,10 @@ export async function runReleaseDocs({
     );
   }
 
-  // Wave 3.6 non-claim in user docs
-  {
+  // Wave 3.6 scope: v1.0.0 must not claim deferred features; v1.1.0 ships
+  // Wave 3.6 and must positively document the shipped scope + research-only
+  // onboarding boundary in its current release notes.
+  if (version === '1.0.0') {
     const offenders = [];
     for (const rel of USER_DOCS) {
       const full = path.join(repoRoot, rel);
@@ -345,6 +460,23 @@ export async function runReleaseDocs({
       offenders.length === 0,
       offenders.length === 0 ? 'user docs do not claim Wave 3.6 features' : `claimed in: ${offenders.join(', ')}`,
       'WAVE36_CLAIMED_SHIPPED',
+    );
+  } else {
+    const shippedOk =
+      /INB-001/.test(notesText) &&
+      /INB-002/.test(notesText) &&
+      /INB-003/.test(notesText) &&
+      /research-only/i.test(notesText) &&
+      /recall/i.test(notesText) &&
+      /append_of/.test(notesText) &&
+      /delivery_intent/.test(notesText);
+    addCheck(
+      'wave36_documented',
+      shippedOk,
+      shippedOk
+        ? 'v1.1.0 release notes document shipped Wave 3.6 scope and research-only onboarding boundary'
+        : 'v1.1.0 release notes do not document shipped Wave 3.6 scope/research-only onboarding boundary',
+      'WAVE36_DOCUMENTATION_MISSING',
     );
   }
 
@@ -367,5 +499,6 @@ export function releaseDocsFailureCodes() {
     'RELEASE_NOTES_SANITIZATION_FAILED',
     'RELEASE_PROCESS_SECTION_MISSING',
     'WAVE36_CLAIMED_SHIPPED',
+    'WAVE36_DOCUMENTATION_MISSING',
   ];
 }

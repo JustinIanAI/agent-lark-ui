@@ -778,7 +778,7 @@ test('mcp-client handles requests, notifications, tool calls, timeouts, protocol
   assert.ok(badClient.protocolErrors.length >= 1);
 });
 
-test('release-docs fails closed on sanitization, changelog, pending-marker, process and Wave 3.6 violations', async () => {
+test('release-docs fails closed on sanitization, changelog, pending-marker and process violations', async () => {
   const fixtureRoot = path.join(workDir, 'release-docs-fixture');
   fs.cpSync(REPO_ROOT, fixtureRoot, {
     recursive: true,
@@ -800,11 +800,14 @@ test('release-docs fails closed on sanitization, changelog, pending-marker, proc
   const base = await runReleaseDocs({ repoRoot: fixtureRoot });
   assert.equal(base.status, 'PASS', JSON.stringify(base.failures));
 
-  for (const token of [
-    '478f21394078b4e7cf856a59b7ea1777e9f811ef',
-    'ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead',
-    '2453be2e38435d1611daec7ff0c84590404a71ae',
-  ]) {
+  const provenanceTokens = VERSION === '1.1.0'
+    ? ['ca42b10c2477cd6148187adc920639ce1b512915', 'v1.0.0', 'PR #54']
+    : [
+        '478f21394078b4e7cf856a59b7ea1777e9f811ef',
+        'ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead',
+        '2453be2e38435d1611daec7ff0c84590404a71ae',
+      ];
+  for (const token of provenanceTokens) {
     const restoreProvenance = editFile(notesRel, (text) => text.split(token).join('0'.repeat(token.length)));
     try {
       const result = await runReleaseDocs({ repoRoot: fixtureRoot });
@@ -813,6 +816,17 @@ test('release-docs fails closed on sanitization, changelog, pending-marker, proc
     } finally {
       restoreProvenance();
     }
+  }
+
+  const restoreNotesTitleSuffix = editFile(notesRel, (text) =>
+    text.replace(`# agent-lark-ui v${VERSION}`, `# agent-lark-ui v${VERSION}-rc.1`),
+  );
+  try {
+    const result = await runReleaseDocs({ repoRoot: fixtureRoot });
+    assert.equal(result.status, 'FAIL');
+    assert.ok(result.failures.some((failure) => failure.code === 'RELEASE_NOTES_SECTION_MISSING'));
+  } finally {
+    restoreNotesTitleSuffix();
   }
 
   const restoreNotesSecret = editFile(notesRel, (text) => `${text}\nLARK_APP_SECRET=${'abc123def456ghi789'}\n`);
@@ -866,6 +880,16 @@ test('release-docs fails closed on sanitization, changelog, pending-marker, proc
     restoreProcessHeading();
   }
 
+  const restoreProcessDeprecate = editFile(processRel, (text) =>
+    text.replace(`npm deprecate agent-lark-ui@${VERSION}`, 'npm deprecate agent-lark-ui@9.9.9'),
+  );
+  try {
+    const result = await runReleaseDocs({ repoRoot: fixtureRoot });
+    assert.ok(result.failures.some((failure) => failure.code === 'RELEASE_PROCESS_SECTION_MISSING'));
+  } finally {
+    restoreProcessDeprecate();
+  }
+
   const restorePackGuidance = editFile(processRel, (text) =>
     text.replace('npm pack --json --pack-destination', 'npm pack --dry-run --json'),
   );
@@ -879,9 +903,23 @@ test('release-docs fails closed on sanitization, changelog, pending-marker, proc
   const restoreReadme = editFile('README.md', (text) => `${text}\nINB-001 planned\n`);
   try {
     const result = await runReleaseDocs({ repoRoot: fixtureRoot });
-    assert.ok(result.failures.some((failure) => failure.code === 'WAVE36_CLAIMED_SHIPPED'));
+    if (VERSION === '1.0.0') {
+      assert.ok(result.failures.some((failure) => failure.code === 'WAVE36_CLAIMED_SHIPPED'));
+    } else {
+      assert.equal(result.status, 'PASS', JSON.stringify(result.failures));
+    }
   } finally {
     restoreReadme();
+  }
+  if (VERSION !== '1.0.0') {
+    const restoreShippedDocumentation = editFile(notesRel, (text) => text.replaceAll('INB-001', 'INB-XXX'));
+    try {
+      const result = await runReleaseDocs({ repoRoot: fixtureRoot });
+      assert.equal(result.status, 'FAIL');
+      assert.ok(result.failures.some((failure) => failure.code === 'WAVE36_DOCUMENTATION_MISSING'));
+    } finally {
+      restoreShippedDocumentation();
+    }
   }
 });
 

@@ -6,9 +6,9 @@ This guide lets a human paste one safe prompt into an autonomous coding agent
 so the agent can configure `agent-lark-ui` without leaking credentials and
 without sending anything to Feishu without consent.
 
-Install the published `v1.0.0` release from the npm registry
+Install the published `v1.1.0` release from the npm registry
 (`npm install -g agent-lark-ui`), or use the pinned tag tarball
-(`https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz`)
+(`https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.1.0.tar.gz`)
 or an existing clone.
 
 ## For Human
@@ -20,7 +20,7 @@ Set up agent-lark-ui for me.
 
 1. Install it from the npm registry (npm install -g agent-lark-ui), or from
    the pinned tag tarball
-   https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz,
+   https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.1.0.tar.gz,
    or use my existing clone.
 2. Ask me for exactly three values and nothing else:
    - FEISHU_APP_ID
@@ -54,7 +54,7 @@ Set up agent-lark-ui for me.
    (req_onboarding_demo_001) visible, reusing the same request and heredoc
    without --dry-run, with the secret redacted, then wait for my explicit
    confirmation before running it.
-6. Report the installed version, the dry-run result, and these v1.0.0
+6. Report the installed version, the dry-run result, and these v1.1.0
    limitations: default card-click completion needs agent-lark-bridge with a
    reachable AGENT_WEBHOOK_URL, while a zero-webhook local loop runs
    agent-lark-bridge --local-hitl (or AGENT_HITL_LOCAL_ONLY=1) and awaits the
@@ -74,7 +74,7 @@ Follow these steps in order:
    `PATH` (global install from `npm install -g agent-lark-ui`); otherwise use
    `npx --yes --package agent-lark-ui -- agent-lark-send` or the pinned
    tarball fallback
-   `npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz -- agent-lark-send` (keep `--` before the bin on Node.js 26+ so `--env-file` reaches the bin).
+   `npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.1.0.tar.gz -- agent-lark-send` (keep `--` before the bin on Node.js 26+ so `--env-file` reaches the bin).
    Record the installed version (`package.json#version`).
 2. **Collect exactly three values.** Ask only for `FEISHU_APP_ID`,
    `FEISHU_APP_SECRET` and `FEISHU_CHAT_ID`. Never request app tokens,
@@ -170,7 +170,7 @@ Follow these steps in order:
    or archive first.
 9. **Report actual outcomes only.** If a command fails, show the sanitized
    error and stop.
-10. **State the `v1.0.0` limits.** `FEISHU_CHAT_ID`
+10. **State the `v1.1.0` limits.** `FEISHU_CHAT_ID`
     is only an optional default that an explicit `--chat-id` overrides;
     `FEISHU_DOMAIN` defaults to `feishu` (`open.feishu.cn`) and accepts `lark`
     for international Lark (`open.larksuite.com`); default card-click
@@ -223,18 +223,18 @@ console page is confirmed; keep the manual steps and residual checklist.
   `chmod 600`.
 - Do not guess chat ids or user ids; use the values the human supplied.
 - Install from the npm registry (`npm install -g agent-lark-ui`) or the
-  pinned `v1.0.0` tag tarball URL above.
+  pinned `v1.1.0` tag tarball URL above.
 
 ## Expected outputs
 
 Report back:
 
-- the installed version (`1.0.0`) and install mode;
+- the installed version (`1.1.0`) and install mode;
 - the env file path (not its contents) and that it is `chmod 600`;
 - the dry-run JSON result;
 - the live command preview with values redacted, and the actual result only
   after explicit confirmation;
-- any `v1.0.0` limitations that apply: MCP `feed_dedup` requires explicit
+- any `v1.1.0` limitations that apply: MCP `feed_dedup` requires explicit
   per-call live opt-in (no env/config auto-enable, `dry_run: true` rejected);
   default local HITL callbacks need
   bridge + `AGENT_WEBHOOK_URL`, while `agent-lark-bridge --local-hitl` (or

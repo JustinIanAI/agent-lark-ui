@@ -112,6 +112,12 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
   }
   const findings = [];
   const files = listMarkdownFiles(resolvedRoot);
+  let currentVersion = '1.0.0';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(resolvedRoot, 'package.json'), 'utf8'));
+    if (typeof pkg?.version === 'string' && /^\d+\.\d+\.\d+/.test(pkg.version)) currentVersion = pkg.version;
+  } catch {}
+  const currentReleaseRel = `docs/releases/v${currentVersion}.md`;
 
   for (const rel of files) {
     let text;
@@ -191,7 +197,7 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
     }
 
     const isReadme = rel === 'README.md';
-    const isCurrentRelease = rel === 'docs/releases/v1.0.0.md';
+    const isCurrentRelease = rel === currentReleaseRel;
     const banned = isReadme ? README_BANNED : isRelease ? (isCurrentRelease ? RELEASE_BANNED : []) : DOCS_BANNED;
     const vocabCode = isReadme ? 'README_INTERNAL_VOCAB' : 'DOCS_INTERNAL_VOCAB';
     for (let index = 0; index < lines.length; index += 1) {

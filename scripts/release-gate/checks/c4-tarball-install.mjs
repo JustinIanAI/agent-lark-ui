@@ -96,12 +96,15 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
           const depPath = path.join(sandbox.project, 'node_modules', '@larksuiteoapi', 'node-sdk', 'package.json');
           const depOk = fs.existsSync(depPath);
           addCheck('runtime_dependency', depOk, depOk ? '@larksuiteoapi/node-sdk present' : 'runtime dependency missing', 'C4_DEPENDENCY_MISSING');
+          const excludedReleaseNotes = (Array.isArray(rootPkg.files) ? rootPkg.files : [])
+            .filter((entry) => typeof entry === 'string' && entry.startsWith('!docs/releases/'))
+            .map((entry) => entry.slice(1));
           const forbidden = [
             'test',
             'specs',
             'scripts',
             'package-lock.json',
-            'docs/releases/v1.0.0.md',
+            ...new Set([`docs/releases/v${repoVersion}.md`, 'docs/releases/v1.0.0.md', ...excludedReleaseNotes]),
           ].filter((rel) => fs.existsSync(path.join(packageDir, rel)));
           const hygieneOk = forbidden.length === 0;
           addCheck(

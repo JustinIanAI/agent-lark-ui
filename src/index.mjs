@@ -516,6 +516,13 @@ export {
 } from './inbound-ack.mjs';
 
 export {
+  RECALL_USAGE,
+  validateOutboundMessageId,
+  recallOutboundMessage,
+  parseRecallArgs,
+} from './recall.mjs';
+
+export {
   INBOX_CONSUMER_JSON_LIMIT_DEFAULT,
   INBOX_CONSUMER_PEER_LIMIT_MAX,
   INBOX_CONSUMER_CLAIM_LIMIT_MAX,

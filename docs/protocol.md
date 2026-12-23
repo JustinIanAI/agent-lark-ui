@@ -946,6 +946,48 @@ Consumer `peekUnacked`/pull and claim expose/claim the same topic partitions
 while ACK stays by `message_id`; default `false` preserves existing batch
 ids/order/keys/peek grouping, and watermark/ACK/retention/GC are unchanged.
 
+**Additive recall, append and intent fields.** Derived inbound payloads and
+inbox records extend `context_hint` deterministically to
+`{ has_explicit_mention, thread_root_id, related_request_id, delivery_intent
+}` where `delivery_intent` (first match wins, case-sensitive) is `steer` when
+`has_explicit_mention` is true, a `related_request_id` is non-null, or the
+message text (leading whitespace trimmed; rejected if it contains any C0/C1
+control character) starts with `/steer`, `!steer` or `/stop` followed by
+end-of-string or whitespace; otherwise `queue` (so `/steerx` and `/stopping`
+stay `queue`). With
+`AGENT_LARK_INBOUND_EARLY_FLUSH` (default `true` when the inbox is enabled)
+steer intents bypass the coalesce window and are eligible on the next claim
+without preempting an in-flight batch; `AGENT_LARK_INBOUND_APPEND_MERGE`
+(default `true`) attaches additive `append_of` (`{ batch_id, message_ids,
+root_id }` or `null`) when a fresh follow-up batch belongs to the same thread
+root as a prior non-recalled batch; delivered batch bytes are immutable and
+never edited. Incoming `im.message.recalled_v1` events mark matching
+`received`/`dispatched` records `recalled` and annotate
+`in_flight`/`acked`/`dead_letter` records with `recalled_at`/`recall_type`/
+`recall_source` (terminal; excluded from pull/peek/claim/requeue/retry/sweep;
+`ackInboundMessages` and MCP `ack_inbound_messages` return a `recalled` bucket
+and never `acked`; CLI `agent-lark-ui inbox ack` currently rebuilds a narrower
+payload that omits that bucket). A claimed batch with a
+recalled member aborts before the webhook POST with zero calls and releases:
+recalled members become `recalled`, peers return to `received`. Outbound recall is
+`agent-lark-ui recall --message-id <id> [--json]`: it calls
+`im.message.delete({ path: { message_id } })` exactly once, never calls
+`im.message.update` or edits the HITL request store, and fails closed with a
+flat sanitized `FEISHU_API_ERROR` (exit 1; invalid id/config exit 2).
+
+**One-step send ACK.** Live card sends and replies can pass additive
+`ack_message_id` (1..256 chars) and optional `ack_lease_id` (1..128 chars;
+required for `in_flight` records) via CLI `--ack-message-id`/`--ack-lease-id`
+or MCP `send_decision_card` fields. The flow is send → persist/readback →
+ACK last → reaction: preflight validates without sending or creating the
+inbox dir, an already-acked target is an idempotent no-op with no duplicate
+card, `dead_letter` fails closed, and any send/feed/dry-run/failure path
+never ACKs. A post-send ACK failure returns `INBOUND_ACK_FAILED` without
+hiding the delivered card or retrying it; `--no-reaction` suppresses the
+reaction cue. Reply can pass `--lease-id` for fenced `in_flight` ACK with
+bounded wait, exiting zero after a delivered reply and reporting recall
+annotation as terminal `recalled`.
+
 **Doorbell invariant.** The gateway stays a v0.9.1 Doorbell: Slice 1 does not
 rotate `Idempotency-Key` or `batch_id`. For an exact dispatched membership the
 key is `inbound:<batch_id>` where

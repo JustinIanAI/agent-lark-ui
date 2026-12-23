@@ -63,7 +63,7 @@ import { createTemplateCatalog } from './templates/index.mjs';
 import { sanitizeTemplateDiagnostic } from './templates/sanitize.mjs';
 
 export const MCP_SERVER_NAME = 'agent-lark-ui';
-export const MCP_SERVER_VERSION = '1.0.0';
+export const MCP_SERVER_VERSION = '1.1.0';
 export {
   ACK_INBOUND_MESSAGES_SCHEMA,
   CLAIM_INBOUND_BATCH_SCHEMA,

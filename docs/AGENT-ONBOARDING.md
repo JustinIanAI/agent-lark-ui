@@ -6,9 +6,9 @@ This guide lets a human paste one safe prompt into an autonomous coding agent
 so the agent can configure `agent-lark-ui` without leaking credentials and
 without sending anything to Feishu without consent.
 
-Install the published `v1.0.0` release from the npm registry
+Install the published `v1.1.0` release from the npm registry
 (`npm install -g agent-lark-ui`), or use the pinned tag tarball
-(`https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz`)
+(`https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.1.0.tar.gz`)
 or an existing clone.
 
 ## For Human
@@ -20,7 +20,7 @@ Set up agent-lark-ui for me.
 
 1. Install it from the npm registry (npm install -g agent-lark-ui), or from
    the pinned tag tarball
-   https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz,
+   https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.1.0.tar.gz,
    or use my existing clone.
 2. Ask me for exactly three values and nothing else:
    - FEISHU_APP_ID
@@ -54,7 +54,7 @@ Set up agent-lark-ui for me.
    (req_onboarding_demo_001) visible, reusing the same request and heredoc
    without --dry-run, with the secret redacted, then wait for my explicit
    confirmation before running it.
-6. Report the installed version, the dry-run result, and these v1.0.0
+6. Report the installed version, the dry-run result, and these v1.1.0
    limitations: default card-click completion needs agent-lark-bridge with a
    reachable AGENT_WEBHOOK_URL, while a zero-webhook local loop runs
    agent-lark-bridge --local-hitl (or AGENT_HITL_LOCAL_ONLY=1) and awaits the
@@ -74,7 +74,7 @@ Follow these steps in order:
    `PATH` (global install from `npm install -g agent-lark-ui`); otherwise use
    `npx --yes --package agent-lark-ui -- agent-lark-send` or the pinned
    tarball fallback
-   `npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz -- agent-lark-send` (keep `--` before the bin on Node.js 26+ so `--env-file` reaches the bin).
+   `npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.1.0.tar.gz -- agent-lark-send` (keep `--` before the bin on Node.js 26+ so `--env-file` reaches the bin).
    Record the installed version (`package.json#version`).
 2. **Collect exactly three values.** Ask only for `FEISHU_APP_ID`,
    `FEISHU_APP_SECRET` and `FEISHU_CHAT_ID`. Never request app tokens,
@@ -155,10 +155,22 @@ Follow these steps in order:
    warnings. Live sends read back the persisted store and fail closed with
    `STORE_PERSIST_FAILED` / `STORE_READBACK_FAILED` orphan-card locking. Set
    `FEISHU_DOMAIN=lark` for the international Lark domain; the default `feishu`
-   uses `open.feishu.cn`.
+   uses `open.feishu.cn`. When the inbox is enabled, subscribe the bot to
+   `im.message.recalled_v1` and let the bridge mark matching inbound records
+   terminal `recalled` (never `acked`; MCP `ack_inbound_messages` reports a
+   `recalled` bucket while CLI `agent-lark-ui inbox ack` currently omits it
+   from its payload); outbound recall is
+   `agent-lark-ui recall --message-id <id> [--json]` (calls `im.message.delete`
+   once, fails closed with sanitized `FEISHU_API_ERROR`). Live card sends can
+   close the inbox record in one step with
+   `agent-lark-send --ack-message-id <id> [--ack-lease-id <id>]` (ACK last,
+   fail-closed); inbound records gain additive `context_hint.delivery_intent`
+   (`steer` | `queue`) and `append_of`, and recall records are one-way: do not
+   share the inbox directory with an older reader or downgrade in place — drain
+   or archive first.
 9. **Report actual outcomes only.** If a command fails, show the sanitized
    error and stop.
-10. **State the `v1.0.0` limits.** `FEISHU_CHAT_ID`
+10. **State the `v1.1.0` limits.** `FEISHU_CHAT_ID`
     is only an optional default that an explicit `--chat-id` overrides;
     `FEISHU_DOMAIN` defaults to `feishu` (`open.feishu.cn`) and accepts `lark`
     for international Lark (`open.larksuite.com`); default card-click
@@ -178,6 +190,25 @@ Follow these steps in order:
     `success|info|warning|error`, and option `recommended: true` highlights
     the first flagged option as primary without reordering.
 
+## Verified onboarding research boundary
+
+Automated app onboarding is research-only in this release: no `onboard`
+command or QR helper ships, and this guide keeps the manual path (create the
+app, enable the scopes from [`permissions/feishu-full-bridge.json`](permissions/feishu-full-bridge.json), then have
+the agent write the env file as above). Research verified the SDK
+`registerApp` API with separate `appPreset` and `addons` parameters:
+`appPreset` can pre-fill public app name/description/avatar URL, while
+`addons` accepts only `preset`, scopes, events and callbacks (public
+scopes/events/callbacks, gray-scale availability in the console), and the flow
+returns a URL rather than a QR code. It cannot set sensitive security configuration, long-connection mode
+or request URLs, cannot publish/review the app, and adds no automatic
+credential write. For reliable recall handling, also subscribe the app to
+`im.message.recalled_v1` and read the recall permissions notes in
+[`QUICKSTART.md`](QUICKSTART.md); outbound recall itself is
+`agent-lark-ui recall --message-id <id>` once the bot can delete its own
+messages. Treat any "one-click onboarding" claim as unverified until the
+console page is confirmed; keep the manual steps and residual checklist.
+
 ## Safety rules
 
 - Never echo, log, paste, or commit `FEISHU_APP_SECRET` or any token.
@@ -192,18 +223,18 @@ Follow these steps in order:
   `chmod 600`.
 - Do not guess chat ids or user ids; use the values the human supplied.
 - Install from the npm registry (`npm install -g agent-lark-ui`) or the
-  pinned `v1.0.0` tag tarball URL above.
+  pinned `v1.1.0` tag tarball URL above.
 
 ## Expected outputs
 
 Report back:
 
-- the installed version (`1.0.0`) and install mode;
+- the installed version (`1.1.0`) and install mode;
 - the env file path (not its contents) and that it is `chmod 600`;
 - the dry-run JSON result;
 - the live command preview with values redacted, and the actual result only
   after explicit confirmation;
-- any `v1.0.0` limitations that apply: MCP `feed_dedup` requires explicit
+- any `v1.1.0` limitations that apply: MCP `feed_dedup` requires explicit
   per-call live opt-in (no env/config auto-enable, `dry_run: true` rejected);
   default local HITL callbacks need
   bridge + `AGENT_WEBHOOK_URL`, while `agent-lark-bridge --local-hitl` (or

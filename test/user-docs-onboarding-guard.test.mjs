@@ -14,7 +14,7 @@ const GUARD = fileURLToPath(
 const GUARD_SOURCE = fileURLToPath(import.meta.url);
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const TARBALL = `https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v${VERSION}.tar.gz`;
 const STALE_VERSION = ['0', '9', '1'].join('.');
 const STALE_VERSION_2 = ['0', '9', '2'].join('.');
@@ -1111,7 +1111,7 @@ test('R5: unreadable or invalid package.json yields exactly R5_PACKAGING with de
 
 // 13. R6 version drift
 
-test('R6: stale version token in any doc yields R6_VERSION_DRIFT; current v1.0.0 token passes', (t) => {
+test('R6: stale version token in any doc yields R6_VERSION_DRIFT; current v1.1.0 token passes', (t) => {
   for (const rel of [
     'README.md',
     'docs/QUICKSTART.md',
@@ -1502,4 +1502,27 @@ test('P1: the AGENT-ONBOARDING dry-run command includes a self-contained --reque
   assert.equal(payload.ok, true);
   assert.equal(payload.dry_run, true);
   assert.equal(payload.request_id, 'req_onboarding_demo_001');
+});
+
+test('verified onboarding research boundary is documented without advertising an onboard command', (t) => {
+  const doc = fs.readFileSync(path.join(REPO_ROOT, 'docs/AGENT-ONBOARDING.md'), 'utf8');
+  assert.match(doc, /## Verified onboarding research boundary/);
+  for (const token of [
+    'registerApp',
+    'addons',
+    'gray-scale',
+    'cannot set sensitive',
+    'cannot publish',
+    'agent-lark-ui recall',
+    'recalled',
+    'im.message.recalled_v1',
+    'manual steps',
+  ]) {
+    assert.ok(doc.includes(token), `AGENT-ONBOARDING missing research boundary token: ${token}`);
+  }
+  assert.equal(/agent-lark-ui\s+onboard\b/.test(doc), false);
+  assert.equal(/--profile\s+(?:full|minimal)/.test(doc), false);
+  const root = makeValidRoot(t);
+  const result = runGuard({ root });
+  assert.equal(result.ok, true, JSON.stringify(result.findings));
 });

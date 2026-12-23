@@ -57,7 +57,9 @@ const EXPECTED_FILES = [
   'LICENSE',
   '.env.example',
   '!docs/releases/v1.0.0.md',
+  '!docs/releases/v1.1.0.md',
 ];
+const EXCLUDED_RELEASE_NOTES = ['docs/releases/v1.0.0.md', 'docs/releases/v1.1.0.md'];
 const EXPECTED_EXPORTS = {
   '.': './src/index.mjs',
   './adapters/orca-inbound': './src/adapters/orca-inbound.mjs',
@@ -257,7 +259,7 @@ function checkPackage(root, findings) {
   }
 
   if (JSON.stringify(pkg.files) !== JSON.stringify(EXPECTED_FILES)) {
-    pushFinding(findings, 'MF_FILES_INVALID', 'files', 'files must equal the exact 10-entry array including !docs/releases/v1.0.0.md');
+    pushFinding(findings, 'MF_FILES_INVALID', 'files', 'files must equal the exact 11-entry array including !docs/releases/v1.0.0.md and !docs/releases/v1.1.0.md');
   }
   if (JSON.stringify(pkg.exports) !== JSON.stringify(EXPECTED_EXPORTS)) {
     pushFinding(findings, 'MF_EXPORTS_INVALID', 'exports', 'exports must equal the 2 baseline entries');
@@ -331,8 +333,8 @@ function checkPackManifest(root, pkg, packJson, findings) {
   }
   const pathSet = new Set(paths);
   for (const p of uniquePaths) {
-    if (p === 'docs/releases/v1.0.0.md') {
-      pushFinding(findings, 'PACK_EVIDENCE_INCLUDED', p, 'docs/releases/v1.0.0.md must be excluded from the npm tarball');
+    if (EXCLUDED_RELEASE_NOTES.includes(p)) {
+      pushFinding(findings, 'PACK_EVIDENCE_INCLUDED', p, `${p} must be excluded from the npm tarball`);
       continue;
     }
     if (isForbiddenPackPath(p) || !isAllowedPackPath(p)) {
@@ -420,7 +422,7 @@ function checkEnvExample(text, findings) {
 function checkPackedContents(root, paths, pkg, findings) {
   for (const raw of paths) {
     const p = normalizePackPath(raw);
-    if (p === 'docs/releases/v1.0.0.md') continue;
+    if (EXCLUDED_RELEASE_NOTES.includes(p)) continue;
     const full = path.resolve(root, p);
     if (!full.startsWith(path.resolve(root) + path.sep)) continue;
     const ext = path.extname(p);

@@ -1718,6 +1718,8 @@ test('MCP send_decision_card live uses env/envFile default chat-id, explicit win
 
   const sendTool = MCP_TOOLS.find((tool) => tool.name === 'send_decision_card');
   assert.deepEqual(Object.keys(sendTool.inputSchema.properties).sort(), [
+    'ack_lease_id',
+    'ack_message_id',
     'allowed_approvers',
     'chat_id',
     'composer_adapter_name',

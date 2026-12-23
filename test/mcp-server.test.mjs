@@ -1536,6 +1536,8 @@ test('MCP send_decision_card SEND_DECISION_CARD_SCHEMA gains exactly layout_hint
   assert.ok(sendTool, 'send_decision_card must be listed');
   const properties = Object.keys(sendTool.inputSchema.properties).sort();
   assert.deepEqual(properties, [
+    'ack_lease_id',
+    'ack_message_id',
     'allowed_approvers',
     'chat_id',
     'composer_adapter_name',

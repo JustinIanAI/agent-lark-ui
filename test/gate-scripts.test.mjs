@@ -1499,7 +1499,7 @@ test('build-gate handles R14 globs, main/string-bin metadata and template arrows
       'src/index.mjs': "import './sub/mod.mjs';\nexport const x = 1;\n",
       'src/sub/mod.mjs': 'export const y = 2;\n',
     }],
-    ['glob-match-base', ['*.mjs'], {
+    ['glob-match-base', ['*.mjs', 'src/index.mjs'], {
       'src/index.mjs': "import './mod.mjs';\nexport const x = 1;\n",
       'src/mod.mjs': 'export const y = 2;\n',
     }],
@@ -2067,6 +2067,116 @@ test('build-gate handles R19 brace escapes, padded ranges, multi-bang files and 
       files: ['src/index.cjs'],
     })}\n`,
     'src/index.cjs': "require('./missing');\n",
+  }, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, false);
+    assert.ok(codesFor(result).includes('BUILD_IMPORT_UNRESOLVED'), JSON.stringify(result.findings));
+  });
+});
+
+test('lint-gate handles R20 shadowed declarations, parenthesized targets and for initializers', async () => {
+  await withFixture({
+    'test/r20-shadow-uninitialized.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t = test.only;',
+      "t('before', () => {});",
+      '{',
+      '  let t;',
+      '  t = () => {};',
+      '}',
+      "t('after', () => {});",
+      '',
+    ].join('\n'),
+    'test/r20-shadow-inner-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t = test.only;',
+      '{',
+      '  let t;',
+      '  t = () => {};',
+      "  t('inner', () => {});",
+      '}',
+      '',
+    ].join('\n'),
+    'test/r20-paren-target-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t = test.only;',
+      '(t) = () => {};',
+      "t('clean', () => {});",
+      '',
+    ].join('\n'),
+    'test/r20-for-init-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t = test.only;',
+      'for (t = () => {}; false;);',
+      "t('clean', () => {});",
+      '',
+    ].join('\n'),
+  }, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    const focused = result.findings
+      .filter((finding) => finding.code === 'LINT_FOCUSED_TEST')
+      .map((finding) => `${finding.path}:${finding.line}`)
+      .sort();
+    assert.deepEqual(focused, [
+      'test/r20-shadow-uninitialized.test.mjs:3',
+      'test/r20-shadow-uninitialized.test.mjs:8',
+    ], JSON.stringify(result.findings));
+  });
+});
+
+test('build-gate handles R20 slashless glob pruning, brace directory prefixes and module.require', async () => {
+  for (const [name, entry, files, fixture, expectedOk] of [
+    ['slashless-glob-nested-excluded', './src/index.mjs', ['*.mjs'], {
+      'src/index.mjs': 'export const x = 1;\n',
+    }, false],
+    ['slashless-glob-root-included', './index.mjs', ['*.mjs'], {
+      'index.mjs': 'export const x = 1;\n',
+    }, true],
+    ['slashless-glob-traversal-enabled', './src/index.mjs', ['src/*.txt', '*.mjs'], {
+      'src/index.mjs': "import './mod.mjs';\nexport const x = 1;\n",
+      'src/mod.mjs': 'export const y = 2;\n',
+    }, true],
+    ['brace-literal-directory-no-recursion', './src/adapters/index.mjs', ['src/{adapters,utils}'], {
+      'src/adapters/index.mjs': 'export const x = 1;\n',
+    }, false],
+    ['brace-globstar-directory', './src/adapters/index.mjs', ['src/{adapters,utils}/**'], {
+      'src/adapters/index.mjs': 'export const x = 1;\n',
+    }, true],
+  ]) {
+    await withFixture({
+      'package.json': `${JSON.stringify({
+        name: 'fixture',
+        exports: { '.': entry },
+        files,
+      })}\n`,
+      ...fixture,
+    }, async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, expectedOk, `${name}: ${JSON.stringify(result.findings)}`);
+    });
+  }
+
+  await withFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './src/index.cjs' },
+      files: ['src/index.cjs', 'src/helper.cjs'],
+    })}\n`,
+    'src/index.cjs': "module.require('./helper.cjs');\n",
+    'src/helper.cjs': 'module.exports = 1;\n',
+  }, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  await withFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './src/index.cjs' },
+      files: ['src/index.cjs'],
+    })}\n`,
+    'src/index.cjs': "module.require('./missing.cjs');\n",
   }, async (root) => {
     const result = runBuild({ root });
     assert.equal(result.ok, false);

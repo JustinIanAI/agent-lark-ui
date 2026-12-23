@@ -485,20 +485,134 @@ function globPatternToRegExp(pattern) {
   }
 }
 
-function matchesFileEntry(rel, entry) {
-  let pattern = String(entry).replace(/^\.\//, '').replace(/\/+$/, '');
-  if (!pattern) return false;
-  if (pattern.endsWith('/*')) pattern = `${pattern.slice(0, -2)}/**`;
-  const lowerRel = rel.toLowerCase();
-  for (const expanded of expandBraces(pattern)) {
-    if (!hasGlobMagic(expanded)) {
-      const lowerPattern = expanded.toLowerCase();
-      if (lowerRel === lowerPattern || lowerRel.startsWith(`${lowerPattern}/`)) return true;
+const SEGMENT_REGEXP_CACHE = new Map();
+function globSegmentToRegExp(segment) {
+  let compiled = SEGMENT_REGEXP_CACHE.get(segment);
+  if (!compiled) {
+    try {
+      const source = compileGlobFragment(segment);
+      compiled = new RegExp(`^${source}$`, /\\[pP]\{/.test(source) ? 'iu' : 'i');
+    } catch {
+      compiled = /(?!)/;
+    }
+    SEGMENT_REGEXP_CACHE.set(segment, compiled);
+  }
+  return compiled;
+}
+
+function globPartialDirectoryMatch(expanded, rel) {
+  if (!expanded.includes('/')) {
+    const base = rel.slice(rel.lastIndexOf('/') + 1);
+    return globPatternToRegExp(expanded).test(base);
+  }
+  const patSegs = expanded.split('/');
+  const relSegs = rel.split('/');
+  const memo = new Map();
+  const visit = (pi, si) => {
+    if (si === relSegs.length) return true;
+    if (pi === patSegs.length) return false;
+    const key = `${pi}:${si}`;
+    if (memo.has(key)) return memo.get(key);
+    let result;
+    if (patSegs[pi] === '**') {
+      result = visit(pi + 1, si) || visit(pi, si + 1);
+    } else {
+      result = globSegmentToRegExp(patSegs[pi]).test(relSegs[si]) && visit(pi + 1, si + 1);
+    }
+    memo.set(key, result);
+    return result;
+  };
+  return visit(0, 0);
+}
+
+function entryPartialDirectoryMatch(entry, dirRel) {
+  const lowerDir = dirRel.toLowerCase();
+  if (entry.directory) {
+    const lowerTarget = entry.target.replace(/\/+$/, '').toLowerCase();
+    if (lowerDir === lowerTarget || lowerDir.startsWith(`${lowerTarget}/`)) return true;
+  }
+  const base = dirRel.slice(dirRel.lastIndexOf('/') + 1);
+  for (const expanded of expandBraces(entry.target)) {
+    if (entry.negated) {
+      const regex = globPatternToRegExp(expanded);
+      if (!expanded.includes('/')) {
+        if (regex.test(base)) return true;
+      } else if (regex.test(dirRel) || regex.test(`${dirRel}/`)) {
+        return true;
+      }
       continue;
     }
-    const matchBase = !expanded.includes('/');
-    const target = matchBase ? rel.slice(rel.lastIndexOf('/') + 1) : rel;
-    if (globPatternToRegExp(expanded).test(target)) return true;
+    if (!expanded.includes('/')) {
+      if (globPatternToRegExp(expanded).test(base)) return true;
+    } else if (globPartialDirectoryMatch(expanded, dirRel)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function normalizeRequiredFile(value) {
+  return normalizeRel(String(value)).replace(/^\/+/, '');
+}
+
+function collectRequiredFileTargets(pkg) {
+  const targets = [];
+  if (typeof pkg.main === 'string' && pkg.main) targets.push(pkg.main);
+  if (typeof pkg.browser === 'string' && pkg.browser) targets.push(pkg.browser);
+  for (const target of collectBinTargets(pkg.bin)) targets.push(target);
+  return targets.map(normalizeRequiredFile).filter(Boolean);
+}
+
+function directoryIsTraversed(dirRel, entries, pkg) {
+  const lowerDir = dirRel.toLowerCase();
+  let included = false;
+  for (const entry of entries) {
+    if (entry.specificFile) continue;
+    if (entryPartialDirectoryMatch(entry, dirRel)) included = !entry.negated;
+  }
+  for (const entry of entries) {
+    if (!entry.specificFile || entry.negated) continue;
+    const lowerTarget = normalizeRequiredFile(entry.target).toLowerCase();
+    if (lowerTarget.startsWith(`${lowerDir}/`)) included = true;
+  }
+  for (const target of collectRequiredFileTargets(pkg)) {
+    if (target.toLowerCase().startsWith(`${lowerDir}/`)) included = true;
+  }
+  return included;
+}
+
+function fileParentsAreTraversed(rel, entries, pkg) {
+  const parts = rel.split('/');
+  for (let i = 1; i < parts.length; i += 1) {
+    if (!directoryIsTraversed(parts.slice(0, i).join('/'), entries, pkg)) return false;
+  }
+  return true;
+}
+
+function matchesFileEntry(rel, entry, parentTraversed) {
+  const pattern = entry.target;
+  if (!pattern) return false;
+  const lowerRel = rel.toLowerCase();
+  if (entry.directory) {
+    const lowerTarget = pattern.replace(/\/+$/, '').toLowerCase();
+    if (lowerRel === lowerTarget || lowerRel.startsWith(`${lowerTarget}/`)) return true;
+  }
+  const lowerBase = lowerRel.slice(lowerRel.lastIndexOf('/') + 1);
+  for (const expanded of expandBraces(pattern)) {
+    if (!expanded.includes('/')) {
+      if (!parentTraversed) continue;
+      if (hasGlobMagic(expanded)) {
+        if (globPatternToRegExp(expanded).test(lowerBase)) return true;
+      } else if (lowerBase === expanded.toLowerCase()) {
+        return true;
+      }
+      continue;
+    }
+    if (!hasGlobMagic(expanded)) {
+      if (lowerRel === expanded.toLowerCase()) return true;
+      continue;
+    }
+    if (globPatternToRegExp(expanded).test(rel)) return true;
   }
   return false;
 }
@@ -531,6 +645,7 @@ function normalizeFilesEntry(entry) {
   }
   if (target.startsWith('./')) target = target.slice(1);
   target = target.replace(/^\/+/, '');
+  if (target.endsWith('/*')) target += '*';
   return { negated: bangCount % 2 === 1, target };
 }
 
@@ -543,14 +658,18 @@ function isPublishablePath(rel, pkg, root) {
     const normalized = normalizeFilesEntry(rawEntry);
     if (!normalized.target) continue;
     let specificFile = false;
+    let directory = false;
     if (root) {
       try {
-        specificFile = fs.lstatSync(path.resolve(root, normalized.target)).isFile();
+        const stat = fs.lstatSync(path.resolve(root, normalized.target));
+        specificFile = stat.isFile();
+        directory = stat.isDirectory();
       } catch {
         specificFile = false;
+        directory = false;
       }
     }
-    entries.push({ negated: normalized.negated, target: normalized.target, specificFile });
+    entries.push({ negated: normalized.negated, target: normalized.target, specificFile, directory });
   }
   const lowerRel = rel.toLowerCase();
   for (const entry of entries) {
@@ -558,10 +677,11 @@ function isPublishablePath(rel, pkg, root) {
     if (entry.target.replace(/\/+$/, '').toLowerCase() !== lowerRel) continue;
     return !entry.negated;
   }
+  const parentTraversed = fileParentsAreTraversed(rel, entries, pkg);
   let included = false;
   for (const entry of entries) {
     if (entry.specificFile) continue;
-    if (matchesFileEntry(rel, entry.target)) included = !entry.negated;
+    if (matchesFileEntry(rel, entry, parentTraversed)) included = !entry.negated;
   }
   return included;
 }
@@ -1895,13 +2015,28 @@ function readDynamicLiteral(tokens, openIndex) {
   return null;
 }
 
+function isModuleRequireAccessAt(tokens, index) {
+  if (!(tokens[index]?.type === 'ident' && tokens[index].value === 'require')) return false;
+  const dot = tokens[index - 1];
+  if (!(dot?.type === 'punct' && dot.value === '.')) return false;
+  let receiverIndex = index - 2;
+  if (tokens[receiverIndex]?.type === 'punct' && tokens[receiverIndex].value === '?') receiverIndex -= 1;
+  const receiver = tokens[receiverIndex];
+  return Boolean(receiver?.type === 'ident' && receiver.value === 'module'
+    && !isPropertyAccessAt(tokens, receiverIndex));
+}
+
 function extractSpecifiers(text, isModule = true) {
   const tokens = tokenize(text, isModule);
   const specifiers = [];
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
     if (token.type !== 'ident') continue;
-    if (isPropertyAccessAt(tokens, index)) continue;
+    const cjsRequire = !isModule && token.value === 'require'
+      && (tokens[index + 1]?.type === 'punct' && tokens[index + 1].value === '(');
+    const moduleRequire = !isModule && isModuleRequireAccessAt(tokens, index)
+      && tokens[index + 1]?.type === 'punct' && tokens[index + 1].value === '(';
+    if (isPropertyAccessAt(tokens, index) && !moduleRequire) continue;
     if (token.value === 'import') {
       const next = tokens[index + 1];
       if (next?.type === 'string') {
@@ -1916,8 +2051,7 @@ function extractSpecifiers(text, isModule = true) {
       if (!isFromClauseAt(tokens, index)) continue;
       const next = tokens[index + 1];
       if (next?.type === 'string') specifiers.push({ specifier: next.value, kind: 'import' });
-    } else if (!isModule && token.value === 'require' && tokens[index + 1]?.type === 'punct'
-        && tokens[index + 1].value === '(') {
+    } else if (cjsRequire || moduleRequire) {
       const literal = readDynamicLiteral(tokens, index + 1);
       if (literal !== null) specifiers.push({ specifier: literal, kind: 'require' });
     }

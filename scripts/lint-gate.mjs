@@ -2154,8 +2154,11 @@ function collectTestImports(tokens, matches) {
   };
   const scopeForWrite = (name, index) => {
     const latest = findLatestBinding(name, index, { aliasScopes, namespaceScopes });
-    if (latest) return { start: latest.start, end: latest.end };
     const declared = findVisibleDeclarationScope(declarationBindings, name, index);
+    if (declared && (!latest || (declared.end - declared.start) < (latest.end - latest.start))) {
+      return declared;
+    }
+    if (latest) return { start: latest.start, end: latest.end };
     if (declared) return declared;
     return scopeRangeFor(tokens, matches, layout, index, 'var');
   };
@@ -2366,15 +2369,17 @@ function collectTestImports(tokens, matches) {
     if (binding.value) return { alias: binding.value };
     return null;
   };
-  const isAssignmentStatementStart = (i) => {
-    const before = tokens[i - 2];
+  const isAssignmentTargetStatementStart = (targetStartIndex) => {
+    const before = tokens[targetStartIndex - 1];
     if (!before) return true;
-    const lhs = tokens[i - 1];
-    if (lhs && lhs.line > before.line && !lineContinuesExpression(tokens, i - 2, lhs)) return true;
+    const first = tokens[targetStartIndex];
+    if (first && first.line > before.line
+        && !lineContinuesExpression(tokens, targetStartIndex - 1, first)) return true;
     if (before.type === 'punct') {
       if ([';', '{', '}', ','].includes(before.value)) return true;
+      if (before.value === '(') return isForHeaderOpen(tokens, targetStartIndex - 1);
       if (before.value === ')') {
-        const open = matches.get(i - 2);
+        const open = matches.get(targetStartIndex - 1);
         if (open !== undefined) {
           const beforeOpen = tokens[open - 1];
           if (beforeOpen?.type === 'ident'
@@ -2383,7 +2388,7 @@ function collectTestImports(tokens, matches) {
       }
       return false;
     }
-    if (before.type === 'ident' && !isPropertyAccessAt(tokens, i - 2)) {
+    if (before.type === 'ident' && !isPropertyAccessAt(tokens, targetStartIndex - 1)) {
       if (['const', 'let', 'var', 'else', 'do'].includes(before.value)) return true;
     }
     return false;
@@ -2427,10 +2432,22 @@ function collectTestImports(tokens, matches) {
         }
         continue;
       }
-      if (!(prev?.type === 'ident' && !isPropertyAccessAt(tokens, i - 1))) continue;
-      if (!isAssignmentStatementStart(i)) continue;
-      const lhs = prev.value;
-      const declKind = declarationKindAt(i - 1);
+      let lhsIndex = -1;
+      let targetStartIndex = -1;
+      if (prev?.type === 'ident' && !isPropertyAccessAt(tokens, i - 1)) {
+        lhsIndex = i - 1;
+        targetStartIndex = lhsIndex;
+      } else if (prev?.type === 'punct' && prev.value === ')') {
+        const unwrapped = unwrapGroupedIdentEnd(tokens, matches, i - 1);
+        if (unwrapped >= 0 && tokens[unwrapped]?.type === 'ident'
+            && !isPropertyAccessAt(tokens, unwrapped)) {
+          lhsIndex = unwrapped;
+          targetStartIndex = matches.get(i - 1) ?? unwrapped;
+        }
+      }
+      if (lhsIndex < 0 || !isAssignmentTargetStatementStart(targetStartIndex)) continue;
+      const lhs = tokens[lhsIndex].value;
+      const declKind = lhsIndex === i - 1 ? declarationKindAt(i - 1) : null;
       const declScope = declKind ? scopeRangeFor(tokens, matches, layout, i, declKind) : null;
       const targetScope = () => declScope ?? scopeForWrite(lhs, i);
       const info = rhsAliasInfo(i + 1);

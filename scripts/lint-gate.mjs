@@ -1566,15 +1566,50 @@ function conciseArrowBodyEnd(tokens, matches, start) {
   return tokens.length;
 }
 
+function statementBodyEnd(tokens, matches, start) {
+  let i = start;
+  while (i < tokens.length) {
+    const token = tokens[i];
+    if (token.type === 'punct' && (token.value === '(' || token.value === '[' || token.value === '{')) {
+      const close = matches.get(i);
+      if (close !== undefined) {
+        i = close + 1;
+        continue;
+      }
+    }
+    if (token.type === 'punct' && (token.value === ';' || token.value === ')'
+        || token.value === ']' || token.value === '}')) {
+      return i;
+    }
+    if (i > start && token.line > tokens[i - 1].line) return i;
+    i += 1;
+  }
+  return tokens.length;
+}
+
+function isForHeaderOpen(tokens, openParen) {
+  let k = openParen - 1;
+  if (tokens[k]?.type === 'ident' && tokens[k].value === 'await') k -= 1;
+  return tokens[k]?.type === 'ident' && tokens[k].value === 'for';
+}
+
 function collectShadowBindings(tokens, matches) {
   const bindings = [];
+  const functionBodies = new Set();
   const enclosingBrace = new Array(tokens.length).fill(-1);
+  const enclosingParen = new Array(tokens.length).fill(-1);
   const braceStack = [];
+  const parenStack = [];
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
-    if (token.type === 'punct' && token.value === '}') braceStack.pop();
+    if (token.type === 'punct' && (token.value === '}' || token.value === ')')) {
+      if (token.value === '}') braceStack.pop();
+      else parenStack.pop();
+    }
     enclosingBrace[i] = braceStack.length ? braceStack[braceStack.length - 1] : -1;
+    enclosingParen[i] = parenStack.length ? parenStack[parenStack.length - 1] : -1;
     if (token.type === 'punct' && token.value === '{') braceStack.push(i);
+    if (token.type === 'punct' && token.value === '(') parenStack.push(i);
   }
   const addNames = (names, scopeStart, scopeEnd, kind) => {
     for (const name of names) bindings.push({ name, start: scopeStart, end: scopeEnd, kind });
@@ -1584,8 +1619,39 @@ function collectShadowBindings(tokens, matches) {
     collectPatternNames(tokens, matches, start, end, names);
     addNames(names, scopeStart, scopeEnd, kind);
   };
+  const isMethodContext = (openParen) => {
+    const prev = tokens[openParen - 1];
+    let nameIdx = openParen - 1;
+    if (prev?.type === 'punct' && prev.value === ']' && Number.isInteger(prev.openIndex)) {
+      nameIdx = prev.openIndex - 1;
+    } else if (!(prev?.type === 'ident')) {
+      return false;
+    }
+    const name = tokens[nameIdx];
+    if (!name || name.type !== 'ident') return false;
+    if (['if', 'for', 'while', 'switch', 'catch', 'with', 'function'].includes(name.value)) return false;
+    const before = tokens[nameIdx - 1];
+    if (name.value === 'await' && before?.value === 'for') return false;
+    if (before?.type === 'ident' && before.value === 'extends') return false;
+    if (before?.type === 'ident' && before.value === 'function') return false;
+    if (before?.type === 'punct' && before.value === '*' && tokens[nameIdx - 2]?.value === 'function') return false;
+    return true;
+  };
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
+    if (token.type === 'punct' && token.value === '(') {
+      const pClose = matches.get(i);
+      if (pClose === undefined) continue;
+      const bodyOpen = pClose + 1;
+      if (tokens[bodyOpen]?.type === 'punct' && tokens[bodyOpen].value === '{' && isMethodContext(i)) {
+        const bodyClose = matches.get(bodyOpen);
+        if (bodyClose !== undefined) {
+          functionBodies.add(bodyOpen);
+          addPattern(i + 1, pClose, bodyOpen, bodyClose);
+        }
+      }
+      continue;
+    }
     if (token.type === 'punct' && token.value === '=>') {
       const prev = tokens[i - 1];
       const names = [];
@@ -1601,6 +1667,7 @@ function collectShadowBindings(tokens, matches) {
       if (tokens[bodyStart]?.type === 'punct' && tokens[bodyStart].value === '{') {
         const bodyClose = matches.get(bodyStart);
         if (bodyClose === undefined) continue;
+        functionBodies.add(bodyStart);
         bodyEnd = bodyClose;
       } else {
         bodyEnd = conciseArrowBodyEnd(tokens, matches, bodyStart);
@@ -1612,7 +1679,11 @@ function collectShadowBindings(tokens, matches) {
     if (token.value === 'function') {
       let j = i + 1;
       if (tokens[j]?.type === 'punct' && tokens[j].value === '*') j += 1;
-      if (tokens[j]?.type === 'ident') j += 1;
+      let functionName = null;
+      if (tokens[j]?.type === 'ident') {
+        functionName = tokens[j].value;
+        j += 1;
+      }
       if (!(tokens[j]?.type === 'punct' && tokens[j].value === '(')) continue;
       const pClose = matches.get(j);
       if (pClose === undefined) continue;
@@ -1620,7 +1691,10 @@ function collectShadowBindings(tokens, matches) {
       if (!(tokens[bodyOpen]?.type === 'punct' && tokens[bodyOpen].value === '{')) continue;
       const bodyClose = matches.get(bodyOpen);
       if (bodyClose === undefined) continue;
-      addPattern(j + 1, pClose, bodyOpen, bodyClose);
+      functionBodies.add(bodyOpen);
+      const names = functionName ? [functionName] : [];
+      collectPatternNames(tokens, matches, j + 1, pClose, names);
+      addNames(names, bodyOpen, bodyClose, 'param');
       continue;
     }
     if (token.value === 'catch' && tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '(') {
@@ -1633,11 +1707,34 @@ function collectShadowBindings(tokens, matches) {
       continue;
     }
     if (token.value === 'const' || token.value === 'let' || token.value === 'var') {
-      let enclosing = enclosingBrace[i];
-      let scopeStart = enclosing >= 0 ? enclosing : 0;
-      let scopeEnd = enclosing >= 0 ? (matches.get(enclosing) ?? tokens.length) : tokens.length;
-      if (enclosing >= 0 && tokens[enclosing].type === 'punct' && tokens[enclosing].value === '(') {
-        enclosing = -1;
+      let scopeStart;
+      let scopeEnd;
+      let kind = 'lexical';
+      if (token.value === 'var') {
+        kind = 'var';
+        let functionOpen = -1;
+        for (let b = enclosingBrace[i]; b >= 0; b = enclosingBrace[b]) {
+          if (functionBodies.has(b)) {
+            functionOpen = b;
+            break;
+          }
+        }
+        scopeStart = functionOpen >= 0 ? functionOpen : 0;
+        scopeEnd = functionOpen >= 0 ? (matches.get(functionOpen) ?? tokens.length) : tokens.length;
+      } else if (enclosingParen[i] >= 0 && isForHeaderOpen(tokens, enclosingParen[i])) {
+        const headerOpen = enclosingParen[i];
+        const headerClose = matches.get(headerOpen) ?? headerOpen;
+        const bodyStart = headerClose + 1;
+        scopeStart = headerOpen + 1;
+        if (tokens[bodyStart]?.type === 'punct' && tokens[bodyStart].value === '{') {
+          scopeEnd = matches.get(bodyStart) ?? bodyStart;
+        } else {
+          scopeEnd = statementBodyEnd(tokens, matches, bodyStart);
+        }
+      } else {
+        const enclosing = enclosingBrace[i];
+        scopeStart = enclosing >= 0 ? enclosing : 0;
+        scopeEnd = enclosing >= 0 ? (matches.get(enclosing) ?? tokens.length) : tokens.length;
       }
       let k = i + 1;
       while (k < tokens.length) {
@@ -1655,7 +1752,7 @@ function collectShadowBindings(tokens, matches) {
           if (t.type === 'punct' && (t.value === ')' || t.value === '}')) break;
           pEnd += 1;
         }
-        if (pEnd > declStart) addPattern(declStart, pEnd, scopeStart, scopeEnd, 'lexical');
+        if (pEnd > declStart) addPattern(declStart, pEnd, scopeStart, scopeEnd, kind);
         let q = pEnd;
         while (q < tokens.length) {
           const t = tokens[q];

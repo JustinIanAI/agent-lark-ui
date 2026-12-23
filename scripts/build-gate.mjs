@@ -798,22 +798,23 @@ function ignoreRuleMatches(rel, rule) {
 
 function applyIgnoreFiles(rel, pkg, root, initialIncluded) {
   if (!root) return initialIncluded;
-  const rulesets = [];
-  if (!Array.isArray(pkg.files)) {
-    const rootRules = readIgnoreFile(path.join(root, '.npmignore'))
-      ?? readIgnoreFile(path.join(root, '.gitignore'));
-    if (rootRules) rulesets.push({ dir: '', rules: rootRules });
-  }
-  const parts = rel.split('/');
-  for (let i = 1; i < parts.length; i += 1) {
-    const dir = parts.slice(0, i).join('/');
-    const rules = readIgnoreFile(path.resolve(root, dir, '.npmignore'))
-      ?? readIgnoreFile(path.resolve(root, dir, '.gitignore'));
-    if (rules) rulesets.push({ dir, rules });
-  }
   let included = initialIncluded;
-  for (const { dir, rules } of rulesets) {
-    const relative = dir ? rel.slice(dir.length + 1) : rel;
+  const parts = rel.split('/');
+  for (let level = 0; level < parts.length; level += 1) {
+    const relative = parts.slice(level).join('/');
+    if (isDefaultExcludedPath(relative)) included = false;
+    let rules = null;
+    if (level === 0) {
+      if (!Array.isArray(pkg.files)) {
+        rules = readIgnoreFile(path.join(root, '.npmignore'))
+          ?? readIgnoreFile(path.join(root, '.gitignore'));
+      }
+    } else {
+      const dir = parts.slice(0, level).join('/');
+      rules = readIgnoreFile(path.resolve(root, dir, '.npmignore'))
+        ?? readIgnoreFile(path.resolve(root, dir, '.gitignore'));
+    }
+    if (!rules) continue;
     for (const rule of rules) {
       if (rule.negated !== included && ignoreRuleMatches(relative, rule)) {
         included = rule.negated;
@@ -826,9 +827,8 @@ function applyIgnoreFiles(rel, pkg, root, initialIncluded) {
 function isPublishablePath(rel, pkg, root) {
   if (isAlwaysIncludedPath(rel, pkg)) return true;
   if (isStrictMandatoryExcludedPath(rel)) return false;
-  const defaultExcluded = isDefaultExcludedPath(rel);
   if (!Array.isArray(pkg.files)) {
-    return applyIgnoreFiles(rel, pkg, root, !defaultExcluded);
+    return applyIgnoreFiles(rel, pkg, root, true);
   }
   const entries = [];
   for (const rawEntry of pkg.files) {
@@ -862,7 +862,7 @@ function isPublishablePath(rel, pkg, root) {
     if (matchesFileEntry(rel, entry, parentTraversed)) included = !entry.negated;
   }
   if (!included) return false;
-  return applyIgnoreFiles(rel, pkg, root, !defaultExcluded);
+  return applyIgnoreFiles(rel, pkg, root, true);
 }
 
 function isInsideRoot(root, target) {

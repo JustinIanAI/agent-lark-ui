@@ -2672,6 +2672,40 @@ test('build-gate handles R23 nested exports, subdirectory ignores, brace literal
     assert.ok(result.findings.some((finding) => finding.code === 'BUILD_ENTRY_NOT_PACKED'
       && finding.path === 'src/._hidden/index.mjs'), JSON.stringify(result.findings));
   });
+
+
+  for (const [name, target, pkg, fixture, expectedOk] of [
+    ['root-ignore-negates-default', '.DS_Store', {}, {
+      '.DS_Store': 'data\n',
+      '.npmignore': '!.DS_Store\n',
+    }, true],
+    ['child-default-reapplies-after-root-negation', 'src/.DS_Store', {}, {
+      'src/.DS_Store': 'data\n',
+      '.npmignore': '!.DS_Store\n',
+    }, false],
+    ['child-ignore-negates-default', 'src/.DS_Store', { files: ['src'] }, {
+      'src/index.mjs': 'export const x = 1;\n',
+      'src/.DS_Store': 'data\n',
+      'src/.npmignore': '!.DS_Store\n',
+    }, true],
+    ['child-ignore-excludes-directory-tree', 'src/sub/a.js', { files: ['src'] }, {
+      'src/index.mjs': 'export const x = 1;\n',
+      'src/sub/a.js': 'export const a = 1;\n',
+      'src/.npmignore': 'sub\n',
+    }, false],
+  ]) {
+    await withFixture({
+      'package.json': `${JSON.stringify({
+        name: 'fixture',
+        exports: { '.': `./${target}` },
+        ...pkg,
+      })}\n`,
+      ...fixture,
+    }, async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, expectedOk, `${name}: ${JSON.stringify(result.findings)}`);
+    });
+  }
 });
 
 test('typecheck-gate fails closed when a source directory cannot be read', async () => {

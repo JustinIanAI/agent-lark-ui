@@ -362,8 +362,26 @@ export async function runReleaseDocs({
       'RELEASE_PROCESS_SECTION_MISSING',
     );
     const scope = sectionBetween(processText, '## Scope boundary (Wave 3.6 deferred)', RELEASE_PROCESS_HEADINGS) ?? '';
-    const scopeOk = /deferred/i.test(scope) && /INB-001/.test(scope) && /INB-002/.test(scope) && /INB-003/.test(scope);
-    addCheck('release_process_wave36_deferral', scopeOk, scopeOk ? 'Wave 3.6 deferral recorded' : 'Wave 3.6 deferral statement incomplete', 'RELEASE_PROCESS_SECTION_MISSING');
+    if (version === '1.0.0') {
+      const scopeOk = /deferred/i.test(scope) && /INB-001/.test(scope) && /INB-002/.test(scope) && /INB-003/.test(scope);
+      addCheck('release_process_wave36_deferral', scopeOk, scopeOk ? 'Wave 3.6 deferral recorded' : 'Wave 3.6 deferral statement incomplete', 'RELEASE_PROCESS_SECTION_MISSING');
+    } else {
+      const historyOk =
+        /deferred/i.test(scope) &&
+        /Follow-up scope decision/i.test(scope) &&
+        /v1\.1\.0/.test(scope) &&
+        /INB-001/.test(scope) &&
+        /INB-002/.test(scope) &&
+        /INB-003/.test(scope);
+      addCheck(
+        'release_process_wave36_history',
+        historyOk,
+        historyOk
+          ? 'v1.0.0 deferral retained as historical record; v1.1.0 follow-up assigns Wave 3.6'
+          : 'release-process Wave 3.6 historical/follow-up scope statement incomplete',
+        'RELEASE_PROCESS_SECTION_MISSING',
+      );
+    }
 
     const packResult = await dryRunPack(repoRoot, { protectedRoots, keep });
     blockedAccesses = Number(packResult?.blockedAccesses ?? 0);
@@ -394,8 +412,10 @@ export async function runReleaseDocs({
     );
   }
 
-  // Wave 3.6 non-claim in user docs
-  {
+  // Wave 3.6 scope: v1.0.0 must not claim deferred features; v1.1.0 ships
+  // Wave 3.6 and must positively document the shipped scope + research-only
+  // onboarding boundary in its current release notes.
+  if (version === '1.0.0') {
     const offenders = [];
     for (const rel of USER_DOCS) {
       const full = path.join(repoRoot, rel);
@@ -408,6 +428,23 @@ export async function runReleaseDocs({
       offenders.length === 0,
       offenders.length === 0 ? 'user docs do not claim Wave 3.6 features' : `claimed in: ${offenders.join(', ')}`,
       'WAVE36_CLAIMED_SHIPPED',
+    );
+  } else {
+    const shippedOk =
+      /INB-001/.test(notesText) &&
+      /INB-002/.test(notesText) &&
+      /INB-003/.test(notesText) &&
+      /research-only/i.test(notesText) &&
+      /recall/i.test(notesText) &&
+      /append_of/.test(notesText) &&
+      /delivery_intent/.test(notesText);
+    addCheck(
+      'wave36_documented',
+      shippedOk,
+      shippedOk
+        ? 'v1.1.0 release notes document shipped Wave 3.6 scope and research-only onboarding boundary'
+        : 'v1.1.0 release notes do not document shipped Wave 3.6 scope/research-only onboarding boundary',
+      'WAVE36_DOCUMENTATION_MISSING',
     );
   }
 
@@ -430,5 +467,6 @@ export function releaseDocsFailureCodes() {
     'RELEASE_NOTES_SANITIZATION_FAILED',
     'RELEASE_PROCESS_SECTION_MISSING',
     'WAVE36_CLAIMED_SHIPPED',
+    'WAVE36_DOCUMENTATION_MISSING',
   ];
 }

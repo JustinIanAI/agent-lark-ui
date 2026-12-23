@@ -91,8 +91,8 @@ final edits.
 
 | Command | Exit | Actual observed result |
 | --- | --- | --- |
-| `TZ=UTC npm test` | 0 | tests 1903, pass 1903, fail 0, cancelled 0, skipped 0, todo 0; duration 38340.390334 ms |
-| `TZ=Asia/Shanghai npm test` | 0 | tests 1903, pass 1903, fail 0, cancelled 0, skipped 0, todo 0; duration 38527.162083 ms |
+| `TZ=UTC npm test` | 0 | tests 1903, pass 1903, fail 0, cancelled 0, skipped 0, todo 0; duration 38269.559125 ms |
+| `TZ=Asia/Shanghai npm test` | 0 | tests 1903, pass 1903, fail 0, cancelled 0, skipped 0, todo 0; duration 38279.87775 ms |
 | `npm run check:leaks` | 0 | `check:leaks passed: 341 files scanned, 341 tracked, 0 findings` |
 | `npm run check:docs-onboarding` | 0 | `docs-onboarding-guard: OK` |
 | `npm run check:version` | 0 | `version-consistency-guard: OK (1.1.0)` |
@@ -159,9 +159,22 @@ What changed (all additive, fail-closed):
   `package.json#version`, so current-version release notes enforce the
   internal-vocabulary contract while historical release notes keep their
   allowance; the release notes also no longer contain the `specs/` token.
+- Round-2 follow-ups closed the remaining version-sync gaps:
+  `scripts/release-gate/checks/c4-tarball-install.mjs` now derives forbidden
+  installed release-note files from `package.json#files` negations (covers both
+  `v1.0.0` and current `v1.1.0`) instead of hardcoding only `v1.0.0`; and
+  `scripts/release-gate/checks/release-docs.mjs` gates Wave 3.6 checks by
+  version contract — `v1.0.0` keeps the exact deferral/non-claim assertions,
+  while `v1.1.0` verifies the historical deferral record plus the follow-up
+  scope assignment and positively requires the current release notes to
+  document shipped `INB-001`/`INB-002`/`INB-003`, recall/`append_of`/
+  `delivery_intent` and the research-only onboarding boundary (code
+  `WAVE36_DOCUMENTATION_MISSING`), so accurately labeled v1.1.0 docs are not
+  falsely rejected.
 - Tests: `test/release-gate-lib.test.mjs` exercises the actual v1.1.0 tree and
   retains all fail-closed mutations (provenance tokens, notes/process secrets,
-  changelog Why, pending marker, process heading/preflight, Wave 3.6 claim);
+  changelog Why, pending marker, process heading/preflight, current-release
+  documentation and v1.0.0-versus-v1.1.0 Wave 3.6 behavior);
   `test/version-consistency-guard.test.mjs` adds current-v1.1.0 provenance and
   section failure checks while retaining the historical v1.0.0 contract test;
   `test/docs-link-guard.test.mjs` verifies v1.1.0 is current and v1.0.0 is

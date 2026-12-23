@@ -778,7 +778,7 @@ test('mcp-client handles requests, notifications, tool calls, timeouts, protocol
   assert.ok(badClient.protocolErrors.length >= 1);
 });
 
-test('release-docs fails closed on sanitization, changelog, pending-marker, process and Wave 3.6 violations', async () => {
+test('release-docs fails closed on sanitization, changelog, pending-marker and process violations', async () => {
   const fixtureRoot = path.join(workDir, 'release-docs-fixture');
   fs.cpSync(REPO_ROOT, fixtureRoot, {
     recursive: true,
@@ -882,9 +882,23 @@ test('release-docs fails closed on sanitization, changelog, pending-marker, proc
   const restoreReadme = editFile('README.md', (text) => `${text}\nINB-001 planned\n`);
   try {
     const result = await runReleaseDocs({ repoRoot: fixtureRoot });
-    assert.ok(result.failures.some((failure) => failure.code === 'WAVE36_CLAIMED_SHIPPED'));
+    if (VERSION === '1.0.0') {
+      assert.ok(result.failures.some((failure) => failure.code === 'WAVE36_CLAIMED_SHIPPED'));
+    } else {
+      assert.equal(result.status, 'PASS', JSON.stringify(result.failures));
+    }
   } finally {
     restoreReadme();
+  }
+  if (VERSION !== '1.0.0') {
+    const restoreShippedDocumentation = editFile(notesRel, (text) => text.replaceAll('INB-001', 'INB-XXX'));
+    try {
+      const result = await runReleaseDocs({ repoRoot: fixtureRoot });
+      assert.equal(result.status, 'FAIL');
+      assert.ok(result.failures.some((failure) => failure.code === 'WAVE36_DOCUMENTATION_MISSING'));
+    } finally {
+      restoreShippedDocumentation();
+    }
   }
 });
 

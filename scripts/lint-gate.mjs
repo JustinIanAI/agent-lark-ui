@@ -4,8 +4,8 @@
  *
  * Zero-dependency source hygiene over the shipped code, tests, scripts and
  * documentation: line endings, indentation, trailing whitespace, conflict
- * markers, stray debug statements, focused tests (`.only(`) and JSON syntax.
- * Findings fail closed with exit 1.
+ * markers, stray debug statements, focused tests (`.only(` / `only: true`)
+ * and JSON syntax. Findings fail closed with exit 1.
  *
  * Zero-dependency; imports only Node builtins.
  */
@@ -36,6 +36,85 @@ const SKIP_DIRS = new Set(['node_modules', '.git', '.runtime', '.loopx']);
 const CONFLICT_RE = /^(?:<{7}|>{7}|={7})(?:\s|$)/;
 const DEBUG_TOKEN = ['debug', 'ger'].join('');
 const DEBUG_RE = new RegExp(`\\b${DEBUG_TOKEN}\\b`);
+const FOCUSED_RE = /\.only\s*\(|\bonly\s*:\s*true\b/;
+
+/**
+ * Blank out comments, string/template contents and regex-free prose while
+ * preserving line structure, so code rules never fire on comments or literals.
+ */
+function sanitizeCode(text) {
+  const chars = [...text];
+  let index = 0;
+  let state = 'code';
+  let quote = '';
+  while (index < chars.length) {
+    const ch = chars[index];
+    const next = chars[index + 1];
+    if (state === 'code') {
+      if (ch === '/' && next === '/') {
+        chars[index] = ' ';
+        chars[index + 1] = ' ';
+        state = 'lineComment';
+        index += 2;
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        chars[index] = ' ';
+        chars[index + 1] = ' ';
+        state = 'blockComment';
+        index += 2;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        quote = ch;
+        chars[index] = ' ';
+        state = quote === '`' ? 'template' : 'string';
+        index += 1;
+        continue;
+      }
+      index += 1;
+      continue;
+    }
+    if (state === 'lineComment') {
+      if (ch === '\n') state = 'code';
+      else chars[index] = ' ';
+      index += 1;
+      continue;
+    }
+    if (state === 'blockComment') {
+      if (ch === '*' && next === '/') {
+        chars[index] = ' ';
+        chars[index + 1] = ' ';
+        state = 'code';
+        index += 2;
+        continue;
+      }
+      if (ch !== '\n') chars[index] = ' ';
+      index += 1;
+      continue;
+    }
+    if (ch === '\\') {
+      chars[index] = ' ';
+      if (index + 1 < chars.length && chars[index + 1] !== '\n') chars[index + 1] = ' ';
+      index += 2;
+      continue;
+    }
+    if (ch === quote) {
+      chars[index] = ' ';
+      state = 'code';
+      index += 1;
+      continue;
+    }
+    if (ch === '\n' && state === 'string') {
+      state = 'code';
+      index += 1;
+      continue;
+    }
+    if (ch !== '\n') chars[index] = ' ';
+    index += 1;
+  }
+  return chars.join('');
+}
 
 function walk(dir, out) {
   if (!fs.existsSync(dir)) return;
@@ -74,8 +153,10 @@ function lintFile(root, rel, findings) {
     findings.push({ code: 'LINT_CRLF', path: rel, line: 0, message: 'CRLF line ending found' });
   }
   const lines = text.split(/\r?\n/);
+  const codeLines = isCode ? sanitizeCode(text).split(/\r?\n/) : null;
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
+    const codeLine = codeLines ? codeLines[index] ?? '' : line;
     const lineNo = index + 1;
     if (/^[ \t]*\t/.test(line)) {
       findings.push({ code: 'LINT_TAB_INDENT', path: rel, line: lineNo, message: 'tab indentation is not allowed' });
@@ -83,14 +164,14 @@ function lintFile(root, rel, findings) {
     if (/[ \t]+$/.test(line)) {
       findings.push({ code: 'LINT_TRAILING_WHITESPACE', path: rel, line: lineNo, message: 'trailing whitespace found' });
     }
-    if (CONFLICT_RE.test(line)) {
+    if (CONFLICT_RE.test(codeLine)) {
       findings.push({ code: 'LINT_CONFLICT_MARKER', path: rel, line: lineNo, message: 'merge conflict marker found' });
     }
-    if (isCode && DEBUG_RE.test(line)) {
+    if (isCode && DEBUG_RE.test(codeLine)) {
       findings.push({ code: 'LINT_DEBUGGER', path: rel, line: lineNo, message: 'stray debug statement found' });
     }
-    if (isTest && isCode && /\.only\s*\(/.test(line)) {
-      findings.push({ code: 'LINT_FOCUSED_TEST', path: rel, line: lineNo, message: 'focused test (.only) found' });
+    if (isTest && isCode && FOCUSED_RE.test(codeLine)) {
+      findings.push({ code: 'LINT_FOCUSED_TEST', path: rel, line: lineNo, message: 'focused test (.only / only: true) found' });
     }
   }
   if (path.extname(rel) === '.json') {

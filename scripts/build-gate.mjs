@@ -2,12 +2,12 @@
 /**
  * Build gate for agent-lark-ui (Step 0 bootstrap).
  *
- * The package ships source directly through `exports` and `bin` with no
+ * The package ships ESM source directly through `exports` and `bin` with no
  * compilation step, so the build gate verifies the publishable assembly:
- * package metadata parses, every `exports`/`bin`/`files` target exists, every
- * bin target carries the Node shebang, and the relative ESM import graph
- * reachable from all entry points resolves inside the repository. Findings
- * fail closed with exit 1.
+ * package metadata parses, every `exports`/`bin`/`files` target exists inside
+ * the repository, every bin target carries the Node shebang, and the relative
+ * ESM import graph reachable from all entry points resolves to exact existing
+ * files inside the repository. Findings fail closed with exit 1.
  *
  * Zero-dependency; imports only Node builtins.
  */
@@ -31,10 +31,46 @@ export const RULES = Object.freeze([
 ]);
 
 const NODE_SHEBANG = '#!/usr/bin/env -S node --';
-const RESOLVE_EXTENSIONS = ['.mjs', '.js', '.cjs', '.json'];
-const FROM_RE = /\bfrom\s+['"]([^'"]+)['"]/;
-const SIDE_EFFECT_IMPORT_RE = /^\s*import\s+['"]([^'"]+)['"]/;
-const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/;
+const REGEX_AFTER_KEYWORDS = new Set([
+  'return',
+  'typeof',
+  'instanceof',
+  'in',
+  'of',
+  'new',
+  'delete',
+  'void',
+  'throw',
+  'case',
+  'do',
+  'else',
+  'yield',
+  'await',
+]);
+const REGEX_AFTER_PUNCT = new Set([
+  '(',
+  '[',
+  '{',
+  ',',
+  ';',
+  ':',
+  '=',
+  '!',
+  '?',
+  '&',
+  '|',
+  '+',
+  '-',
+  '*',
+  '%',
+  '^',
+  '~',
+  '<',
+  '>',
+]);
+const IDENT_START_RE = /[A-Za-z_$]/;
+const IDENT_PART_RE = /[A-Za-z0-9_$]/;
+const NUMBER_RE = /[0-9]/;
 
 function normalizeRel(value) {
   return String(value).replace(/^\.\//, '').split(path.sep).join('/');
@@ -42,7 +78,7 @@ function normalizeRel(value) {
 
 function isInsideRoot(root, target) {
   const rel = path.relative(root, target);
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
 function collectExportsTargets(exportsField, out = []) {
@@ -53,34 +89,134 @@ function collectExportsTargets(exportsField, out = []) {
   return out;
 }
 
-function resolveRelative(root, fromRel, specifier) {
-  const base = path.resolve(root, path.dirname(fromRel), specifier);
-  const candidates = [base];
-  if (!RESOLVE_EXTENSIONS.includes(path.extname(base))) {
-    for (const ext of RESOLVE_EXTENSIONS) candidates.push(`${base}${ext}`);
-    for (const ext of RESOLVE_EXTENSIONS) candidates.push(path.join(base, `index${ext}`));
-  }
-  for (const candidate of candidates) {
-    try {
-      if (fs.statSync(candidate).isFile()) return candidate;
-    } catch {
-      // keep probing candidates
+function isRegexStart(tokens) {
+  const prev = tokens[tokens.length - 1];
+  if (!prev) return true;
+  if (prev.type === 'ident') return REGEX_AFTER_KEYWORDS.has(prev.value);
+  if (prev.type === 'punct') return REGEX_AFTER_PUNCT.has(prev.value);
+  return false;
+}
+
+/**
+ * Tokenize just enough JavaScript to separate identifiers, string literals,
+ * comments, template literals and regex literals. Comments and regex bodies
+ * are discarded so prose like "migrated from './x'" never looks like an
+ * import.
+ */
+function tokenize(text) {
+  const tokens = [];
+  let index = 0;
+  while (index < text.length) {
+    const ch = text[index];
+    const next = text[index + 1];
+    if (/\s/.test(ch)) {
+      index += 1;
+      continue;
     }
+    if (ch === '/' && next === '/') {
+      index += 2;
+      while (index < text.length && text[index] !== '\n') index += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      index += 2;
+      while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) index += 1;
+      index += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      let value = '';
+      index += 1;
+      while (index < text.length) {
+        const char = text[index];
+        if (char === '\\') {
+          if (index + 1 < text.length) value += text[index + 1];
+          index += 2;
+          continue;
+        }
+        if (char === quote) {
+          index += 1;
+          break;
+        }
+        if (char === '\n' && quote !== '`') break;
+        value += char;
+        index += 1;
+      }
+      tokens.push({ type: quote === '`' ? 'template' : 'string', value });
+      continue;
+    }
+    if (ch === '/' && isRegexStart(tokens)) {
+      index += 1;
+      let inClass = false;
+      while (index < text.length) {
+        const char = text[index];
+        if (char === '\\') {
+          index += 2;
+          continue;
+        }
+        if (char === '[') inClass = true;
+        else if (char === ']') inClass = false;
+        else if (char === '/' && !inClass) {
+          index += 1;
+          break;
+        } else if (char === '\n') {
+          break;
+        }
+        index += 1;
+      }
+      while (index < text.length && /[A-Za-z]/.test(text[index])) index += 1;
+      tokens.push({ type: 'regex', value: '' });
+      continue;
+    }
+    if (IDENT_START_RE.test(ch)) {
+      let end = index + 1;
+      while (end < text.length && IDENT_PART_RE.test(text[end])) end += 1;
+      tokens.push({ type: 'ident', value: text.slice(index, end) });
+      index = end;
+      continue;
+    }
+    if (NUMBER_RE.test(ch)) {
+      let end = index + 1;
+      while (end < text.length && /[0-9A-Za-z._]/.test(text[end])) end += 1;
+      tokens.push({ type: 'number', value: text.slice(index, end) });
+      index = end;
+      continue;
+    }
+    tokens.push({ type: 'punct', value: ch });
+    index += 1;
   }
-  return null;
+  return tokens;
 }
 
 function extractSpecifiers(text) {
+  const tokens = tokenize(text);
   const specifiers = [];
-  for (const line of text.split(/\r?\n/)) {
-    const staticMatch = FROM_RE.exec(line);
-    if (staticMatch) specifiers.push(staticMatch[1]);
-    const sideEffectMatch = SIDE_EFFECT_IMPORT_RE.exec(line);
-    if (sideEffectMatch) specifiers.push(sideEffectMatch[1]);
-    const dynamicMatch = DYNAMIC_IMPORT_RE.exec(line);
-    if (dynamicMatch) specifiers.push(dynamicMatch[1]);
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token.type !== 'ident') continue;
+    if (token.value === 'import') {
+      const next = tokens[index + 1];
+      if (next?.type === 'string') specifiers.push(next.value);
+      else if (next?.type === 'punct' && next.value === '(' && tokens[index + 2]?.type === 'string') {
+        specifiers.push(tokens[index + 2].value);
+      }
+    } else if (token.value === 'from') {
+      const prev = tokens[index - 1];
+      if (prev?.type === 'punct' && prev.value === '.') continue;
+      const next = tokens[index + 1];
+      if (next?.type === 'string') specifiers.push(next.value);
+    }
   }
   return specifiers;
+}
+
+function isRegularFile(full) {
+  try {
+    return fs.statSync(full).isFile();
+  } catch {
+    return false;
+  }
 }
 
 export function runGuard({ root = DEFAULT_ROOT } = {}) {
@@ -103,7 +239,9 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
   for (const target of collectExportsTargets(pkg.exports)) {
     const rel = normalizeRel(target);
     const full = path.resolve(resolvedRoot, rel);
-    if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
+    if (!isInsideRoot(resolvedRoot, full)) {
+      push('BUILD_EXPORTS_INVALID', rel, 'exports target escapes repository root');
+    } else if (!isRegularFile(full)) {
       push('BUILD_EXPORTS_INVALID', rel, 'exports target is missing');
     } else {
       entryPaths.push(rel);
@@ -113,7 +251,11 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
     for (const [name, target] of Object.entries(pkg.bin)) {
       const rel = normalizeRel(target);
       const full = path.resolve(resolvedRoot, rel);
-      if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
+      if (!isInsideRoot(resolvedRoot, full)) {
+        push('BUILD_BIN_INVALID', rel, `bin target escapes repository root: ${name}`);
+        continue;
+      }
+      if (!isRegularFile(full)) {
         push('BUILD_BIN_INVALID', rel, `bin target is missing: ${name}`);
         continue;
       }
@@ -126,8 +268,10 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
   }
   for (const entry of pkg.files ?? []) {
     if (typeof entry !== 'string' || entry.startsWith('!')) continue;
-    const full = path.resolve(resolvedRoot, normalizeRel(entry));
-    if (!fs.existsSync(full)) push('BUILD_FILES_INVALID', normalizeRel(entry), 'files entry is missing');
+    const rel = normalizeRel(entry);
+    const full = path.resolve(resolvedRoot, rel);
+    if (!isInsideRoot(resolvedRoot, full)) push('BUILD_FILES_INVALID', rel, 'files entry escapes repository root');
+    else if (!fs.existsSync(full)) push('BUILD_FILES_INVALID', rel, 'files entry is missing');
   }
 
   if (entryPaths.length === 0) {
@@ -146,7 +290,7 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
       push('BUILD_IMPORT_OUTSIDE_ROOT', rel, 'module resolves outside the repository root');
       continue;
     }
-    if (!fs.existsSync(full)) {
+    if (!isRegularFile(full)) {
       push('BUILD_IMPORT_UNRESOLVED', rel, 'imported module does not exist');
       continue;
     }
@@ -157,12 +301,11 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
         push('BUILD_IMPORT_OUTSIDE_ROOT', rel, `import escapes repository root: ${specifier}`);
         continue;
       }
-      const resolved = resolveRelative(resolvedRoot, rel, specifier);
-      if (!resolved || !isInsideRoot(resolvedRoot, resolved)) {
+      if (!isRegularFile(candidate)) {
         push('BUILD_IMPORT_UNRESOLVED', rel, `unresolved relative import: ${specifier}`);
         continue;
       }
-      const targetRel = normalizeRel(path.relative(resolvedRoot, resolved));
+      const targetRel = normalizeRel(path.relative(resolvedRoot, candidate));
       if (!seen.has(targetRel)) queue.push(targetRel);
     }
   }

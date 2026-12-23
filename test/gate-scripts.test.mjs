@@ -12,6 +12,8 @@ import { runGuard as runBuild } from '../scripts/build-gate.mjs';
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const DEBUG_STATEMENT = ['debug', 'ger'].join('');
 const FOCUSED_TEST = ['test', '.on' + 'ly(', "'x', () => {});", ''].join('');
+const FOCUSED_OPTION_TEST = ['test', "('y', { on" + 'ly: true }, () => {});', ''].join('');
+const FOCUSED_STRING = ['.on', 'ly('].join('');
 
 async function withFixture(files, fn) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-ui-gate-'));
@@ -86,6 +88,7 @@ test('lint-gate passes on the repository and reports hygiene findings', async ()
       '',
     ].join('\r\n'),
     'test/focused.test.mjs': `${FOCUSED_TEST}\n`,
+    'test/focused-option.test.mjs': `${FOCUSED_OPTION_TEST}\n`,
     'examples/broken.json': '{ invalid\n',
   };
   await withFixture(fixture, async (root) => {
@@ -104,7 +107,21 @@ test('lint-gate passes on the repository and reports hygiene findings', async ()
       assert.ok(codes.has(code), `missing ${code}: ${JSON.stringify([...codes])}`);
     }
     assert.ok(result.findings.some((finding) => finding.path === 'test/focused.test.mjs' && finding.code === 'LINT_FOCUSED_TEST'));
+    assert.ok(result.findings.some((finding) => finding.path === 'test/focused-option.test.mjs' && finding.code === 'LINT_FOCUSED_TEST'));
     assert.ok(result.findings.some((finding) => finding.path === 'examples/broken.json' && finding.code === 'LINT_JSON_INVALID'));
+  });
+
+  const cleanLiterals = {
+    'test/clean-literals.test.mjs': [
+      `// ${DEBUG_STATEMENT} in a comment`,
+      `const note = "${DEBUG_STATEMENT}";`,
+      `const focused = "${FOCUSED_STRING}";`,
+      '',
+    ].join('\n'),
+  };
+  await withFixture(cleanLiterals, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
   });
 });
 
@@ -121,14 +138,58 @@ test('build-gate passes on the repository and resolves the ESM entry graph', asy
     assert.equal(result.summary.entrypoints, 2);
     assert.equal(result.summary.modules, 3);
   });
+
+  const literalAndSyntaxVariants = {
+    'src/index.mjs': [
+      `// migrated from './missing.mjs'`,
+      `const note = "from './missing.mjs'";`,
+      `export{value}from'./mod.mjs';`,
+      `import './mod.mjs'; import('./mod.mjs');`,
+      '',
+    ].join('\n'),
+  };
+  await withFixture(validPackageFixture(literalAndSyntaxVariants), async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+    assert.equal(result.summary.modules, 3);
+  });
 });
 
 test('build-gate fails closed on broken package wiring and imports', async () => {
   const cases = [
     ['BUILD_EXPORTS_INVALID', validPackageFixture({ 'src/index.mjs': null })],
+    ['BUILD_EXPORTS_INVALID', validPackageFixture({
+      'package.json': `${JSON.stringify({
+        name: 'fixture',
+        exports: { '.': '../outside.mjs' },
+        bin: { demo: './bin/demo.mjs' },
+        files: ['src', 'bin'],
+      })}\n`,
+    })],
     ['BUILD_BIN_INVALID', validPackageFixture({ 'bin/demo.mjs': "import '../src/index.mjs';\n" })],
+    ['BUILD_BIN_INVALID', validPackageFixture({
+      'package.json': `${JSON.stringify({
+        name: 'fixture',
+        exports: { '.': './src/index.mjs' },
+        bin: { demo: '../outside.mjs' },
+        files: ['src', 'bin'],
+      })}\n`,
+    })],
     ['BUILD_FILES_INVALID', validPackageFixture({ 'README.md': null })],
+    ['BUILD_FILES_INVALID', validPackageFixture({
+      'package.json': `${JSON.stringify({
+        name: 'fixture',
+        exports: { '.': './src/index.mjs' },
+        bin: { demo: './bin/demo.mjs' },
+        files: ['src', '../outside'],
+      })}\n`,
+    })],
     ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "export * from './missing.mjs';\n" })],
+    ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "export * from './mod';\n" })],
+    ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({ 'src/index.mjs': "export const p = import('./missing.mjs');\n" })],
+    ['BUILD_IMPORT_UNRESOLVED', validPackageFixture({
+      'src/index.mjs': "import './mod.mjs'; import './missing.mjs';\n",
+    })],
     ['BUILD_IMPORT_OUTSIDE_ROOT', validPackageFixture({ 'src/index.mjs': "export * from '../../../outside.mjs';\n" })],
     ['BUILD_NO_ENTRYPOINTS', validPackageFixture({
       'package.json': `${JSON.stringify({ name: 'fixture', files: ['src'] })}\n`,

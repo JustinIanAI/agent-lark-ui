@@ -89,7 +89,45 @@ function normalizeRel(value) {
 }
 
 function hasGlobMagic(pattern) {
-  return /[*?[\]{}]/.test(pattern) || /[@+?!*]\(/.test(pattern);
+  return /[*?[\]{}]/.test(pattern) || pattern.includes('\\') || /[@+?!*]\(/.test(pattern);
+}
+
+const BRACE_ESCAPE_TOKENS = Object.freeze({
+  '\\': '\u0000BS\u0000',
+  '{': '\u0000BO\u0000',
+  '}': '\u0000BC\u0000',
+  ',': '\u0000BM\u0000',
+  '.': '\u0000BP\u0000',
+});
+const BRACE_UNESCAPE = Object.freeze([
+  ['\u0000BS\u0000', '\\'],
+  ['\u0000BO\u0000', '{'],
+  ['\u0000BC\u0000', '}'],
+  ['\u0000BM\u0000', ','],
+  ['\u0000BP\u0000', '.'],
+]);
+
+function escapeBraceSyntax(value) {
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i];
+    if (ch === '\\' && i + 1 < value.length) {
+      const token = BRACE_ESCAPE_TOKENS[value[i + 1]];
+      if (token) {
+        out += token;
+        i += 1;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function unescapeBraceSyntax(value) {
+  let out = value;
+  for (const [token, ch] of BRACE_UNESCAPE) out = out.split(token).join(ch);
+  return out;
 }
 
 function expandBraceRange(body) {
@@ -100,14 +138,20 @@ function expandBraceRange(body) {
     const rawStep = numeric[3] === undefined ? 1 : Math.abs(Number(numeric[3]));
     const step = rawStep === 0 ? 1 : rawStep;
     const direction = start <= end ? 1 : -1;
+    const width = Math.max(numeric[1].length, numeric[2].length);
+    const padded = [numeric[1], numeric[2], numeric[3]]
+      .some((part) => part !== undefined && /^-?0\d/.test(part));
     const values = [];
-    const width = Math.max(numeric[1].replace(/^-/, '').length, numeric[2].replace(/^-/, '').length);
-    const padded = /^-?0\d/.test(numeric[1]) || /^-?0\d/.test(numeric[2])
-      || (numeric[1].startsWith('-0')) || (numeric[2].startsWith('-0'));
     for (let value = start; direction > 0 ? value <= end : value >= end; value += direction * step) {
-      const magnitude = String(Math.abs(value));
-      const digits = padded ? magnitude.padStart(width, '0') : magnitude;
-      values.push(value < 0 ? `-${digits}` : digits);
+      let text = String(value);
+      if (padded) {
+        const need = width - text.length;
+        if (need > 0) {
+          const zeros = '0'.repeat(need);
+          text = value < 0 ? `-${zeros}${text.slice(1)}` : `${zeros}${text}`;
+        }
+      }
+      values.push(text);
     }
     return values;
   }
@@ -127,7 +171,7 @@ function expandBraceRange(body) {
   return null;
 }
 
-function expandBraces(pattern) {
+function expandBracesTransformed(pattern) {
   const open = pattern.indexOf('{');
   if (open < 0) return [pattern];
   let depth = 0;
@@ -168,87 +212,123 @@ function expandBraces(pattern) {
   }
   const out = [];
   for (const part of variants) {
-    for (const expanded of expandBraces(`${prefix}${part}${suffix}`)) out.push(expanded);
+    for (const expanded of expandBracesTransformed(`${prefix}${part}${suffix}`)) out.push(expanded);
   }
   return out;
 }
 
-const POSIX_CLASS_BODIES = Object.freeze({
-  alnum: 'A-Za-z0-9',
-  alpha: 'A-Za-z',
-  ascii: '\\x00-\\x7F',
-  blank: ' \\t',
-  cntrl: '\\x00-\\x1F\\x7F',
-  digit: '0-9',
-  graph: '!-~',
-  lower: 'a-z',
-  print: ' -~',
-  punct: '!-\\/:-@\\[-`{-~',
-  space: '\\s',
-  upper: 'A-Z',
-  word: 'A-Za-z0-9_',
-  xdigit: '0-9A-Fa-f',
-});
+function expandBraces(pattern) {
+  let source = pattern;
+  if (source.slice(0, 2) === '{}') source = `\\{\\}${source.slice(2)}`;
+  return expandBracesTransformed(escapeBraceSyntax(source)).map(unescapeBraceSyntax);
+}
+
+const POSIX_CLASSES = Object.freeze([
+  ['[:alnum:]', '\\p{L}\\p{Nl}\\p{Nd}', true, false],
+  ['[:alpha:]', '\\p{L}\\p{Nl}', true, false],
+  ['[:ascii:]', '\\x00-\\x7f', false, false],
+  ['[:blank:]', '\\p{Zs}\\t', true, false],
+  ['[:cntrl:]', '\\p{Cc}', true, false],
+  ['[:digit:]', '\\p{Nd}', true, false],
+  ['[:graph:]', '\\p{Z}\\p{C}', true, true],
+  ['[:lower:]', '\\p{Ll}', true, false],
+  ['[:print:]', '\\p{C}', true, false],
+  ['[:punct:]', '\\p{P}', true, false],
+  ['[:space:]', '\\p{Z}\\t\\r\\n\\v\\f', true, false],
+  ['[:upper:]', '\\p{Lu}', true, false],
+  ['[:word:]', '\\p{L}\\p{Nl}\\p{Nd}\\p{Pc}', true, false],
+  ['[:xdigit:]', 'A-Fa-f0-9', false, false],
+]);
 
 function escapeRegexLiteralChar(ch) {
   return '\\^$.|+()[]{}*?-'.includes(ch) ? `\\${ch}` : ch;
 }
 
-function escapeClassLiteralChar(ch) {
-  if (ch === '\\' || ch === ']' || ch === '^' || ch === '[' || ch === '-') return `\\${ch}`;
-  return ch;
+function escapeClassRangeChar(ch) {
+  return '[\\]-'.includes(ch) ? `\\${ch}` : ch;
+}
+
+function escapeRegexClassLiteral(ch) {
+  return /[-[\]{}()*+?.,\\^$|#\s]/.test(ch) ? `\\${ch}` : ch;
 }
 
 function compileCharClass(pattern, start) {
+  const ranges = [];
+  const negs = [];
   let i = start + 1;
-  let negated = false;
-  if (pattern[i] === '!' || pattern[i] === '^') {
-    negated = true;
-    i += 1;
-  }
-  let body = '';
-  if (pattern[i] === ']') {
-    body += '\\]';
-    i += 1;
-  }
-  let closed = false;
-  for (; i < pattern.length; i += 1) {
-    const ch = pattern[i];
-    if (ch === '\\' && i + 1 < pattern.length) {
-      body += escapeClassLiteralChar(pattern[i + 1]);
+  let sawStart = false;
+  let escaping = false;
+  let negate = false;
+  let endPos = start;
+  let rangeStart = '';
+  let uflag = false;
+  const src = pattern;
+  WHILE: while (i < src.length) {
+    const c = src[i];
+    if ((c === '!' || c === '^') && i === start + 1) {
+      negate = true;
       i += 1;
       continue;
     }
-    if (ch === ']') {
-      closed = true;
+    if (c === ']' && sawStart && !escaping) {
+      endPos = i + 1;
       break;
     }
-    if (ch === '[' && pattern[i + 1] === ':') {
-      const posixEnd = pattern.indexOf(':]', i + 2);
-      if (posixEnd > i + 2) {
-        const className = pattern.slice(i + 2, posixEnd);
-        if (Object.prototype.hasOwnProperty.call(POSIX_CLASS_BODIES, className)) {
-          body += POSIX_CLASS_BODIES[className];
-          i = posixEnd + 1;
-          continue;
-        }
+    sawStart = true;
+    if (c === '\\') {
+      if (!escaping) {
+        escaping = true;
+        i += 1;
+        continue;
       }
     }
-    if (ch === '\\' || ch === '^' || ch === '[') {
-      body += `\\${ch}`;
+    if (c === '[' && !escaping) {
+      for (const [cls, source, needsU, isNegated] of POSIX_CLASSES) {
+        if (!src.startsWith(cls, i)) continue;
+        if (rangeStart) return { source: '(?!)', next: pattern.length - 1 };
+        i += cls.length;
+        if (isNegated) negs.push(source);
+        else ranges.push(source);
+        if (needsU) uflag = true;
+        continue WHILE;
+      }
+    }
+    escaping = false;
+    if (rangeStart) {
+      if (c > rangeStart) {
+        ranges.push(`${escapeClassRangeChar(rangeStart)}-${escapeClassRangeChar(c)}`);
+      } else if (c === rangeStart) {
+        ranges.push(escapeClassRangeChar(c));
+      }
+      rangeStart = '';
+      i += 1;
       continue;
     }
-    body += ch;
+    if (src.startsWith('-]', i + 1)) {
+      ranges.push(escapeClassRangeChar(`${c}-`));
+      i += 2;
+      continue;
+    }
+    if (src.startsWith('-', i + 1)) {
+      rangeStart = c;
+      i += 2;
+      continue;
+    }
+    ranges.push(escapeClassRangeChar(c));
+    i += 1;
   }
-  if (!closed) return null;
-  const source = `[${negated ? '^' : ''}${body}]`;
-  try {
-    new RegExp(source);
-  } catch {
-    const literal = pattern.slice(start, i + 1).split('').map(escapeRegexLiteralChar).join('');
-    return { source: literal, next: i };
+  if (endPos < i) return null;
+  if (!ranges.length && !negs.length) return { source: '(?!)', next: pattern.length - 1 };
+  if (negs.length === 0 && ranges.length === 1 && /^\\?.$/.test(ranges[0]) && !negate) {
+    const raw = ranges[0].length === 2 ? ranges[0].slice(-1) : ranges[0];
+    return { source: escapeRegexClassLiteral(raw), next: endPos - 1, uflag };
   }
-  return { source, next: i };
+  const sranges = `[${negate ? '^' : ''}${ranges.join('')}]`;
+  const snegs = `[${negate ? '' : '^'}${negs.join('')}]`;
+  const combined = ranges.length && negs.length
+    ? `(${sranges}|${snegs})`
+    : ranges.length ? sranges : snegs;
+  return { source: combined, next: endPos - 1, uflag };
 }
 
 function findExtglobClose(pattern, openIndex) {
@@ -398,7 +478,8 @@ function compileGlobFragment(pattern) {
 
 function globPatternToRegExp(pattern) {
   try {
-    return new RegExp(`^${compileGlobFragment(pattern)}$`, 'i');
+    const source = compileGlobFragment(pattern);
+    return new RegExp(`^${source}$`, /\\[pP]\{/.test(source) ? 'iu' : 'i');
   } catch {
     return /(?!)/;
   }
@@ -408,14 +489,15 @@ function matchesFileEntry(rel, entry) {
   let pattern = String(entry).replace(/^\.\//, '').replace(/\/+$/, '');
   if (!pattern) return false;
   if (pattern.endsWith('/*')) pattern = `${pattern.slice(0, -2)}/**`;
-  if (!hasGlobMagic(pattern)) {
-    const lowerRel = rel.toLowerCase();
-    const lowerPattern = pattern.toLowerCase();
-    return lowerRel === lowerPattern || lowerRel.startsWith(`${lowerPattern}/`);
-  }
-  const matchBase = !pattern.includes('/');
-  const target = matchBase ? rel.slice(rel.lastIndexOf('/') + 1) : rel;
+  const lowerRel = rel.toLowerCase();
   for (const expanded of expandBraces(pattern)) {
+    if (!hasGlobMagic(expanded)) {
+      const lowerPattern = expanded.toLowerCase();
+      if (lowerRel === lowerPattern || lowerRel.startsWith(`${lowerPattern}/`)) return true;
+      continue;
+    }
+    const matchBase = !expanded.includes('/');
+    const target = matchBase ? rel.slice(rel.lastIndexOf('/') + 1) : rel;
     if (globPatternToRegExp(expanded).test(target)) return true;
   }
   return false;
@@ -442,14 +524,14 @@ function isAlwaysIncludedPath(rel, pkg) {
 
 function normalizeFilesEntry(entry) {
   let target = String(entry);
-  let negated = false;
-  if (target.startsWith('!')) {
-    negated = true;
+  let bangCount = 0;
+  while (target.startsWith('!')) {
+    bangCount += 1;
     target = target.slice(1);
   }
   if (target.startsWith('./')) target = target.slice(1);
   target = target.replace(/^\/+/, '');
-  return { negated, target };
+  return { negated: bangCount % 2 === 1, target };
 }
 
 function isPublishablePath(rel, pkg, root) {
@@ -1823,24 +1905,61 @@ function extractSpecifiers(text, isModule = true) {
     if (token.value === 'import') {
       const next = tokens[index + 1];
       if (next?.type === 'string') {
-        specifiers.push(next.value);
+        specifiers.push({ specifier: next.value, kind: 'import' });
         continue;
       }
       if (next?.type === 'punct' && next.value === '(') {
         const literal = readDynamicLiteral(tokens, index + 1);
-        if (literal !== null) specifiers.push(literal);
+        if (literal !== null) specifiers.push({ specifier: literal, kind: 'import' });
       }
     } else if (token.value === 'from') {
       if (!isFromClauseAt(tokens, index)) continue;
       const next = tokens[index + 1];
-      if (next?.type === 'string') specifiers.push(next.value);
+      if (next?.type === 'string') specifiers.push({ specifier: next.value, kind: 'import' });
     } else if (!isModule && token.value === 'require' && tokens[index + 1]?.type === 'punct'
         && tokens[index + 1].value === '(') {
       const literal = readDynamicLiteral(tokens, index + 1);
-      if (literal !== null) specifiers.push(literal);
+      if (literal !== null) specifiers.push({ specifier: literal, kind: 'require' });
     }
   }
   return specifiers;
+}
+
+function resolveCommonJsTarget(candidate, realRoot, depth = 0) {
+  if (depth > 8) return { state: 'missing' };
+  const base = path.resolve(candidate);
+  const fileCandidates = [base, `${base}.js`, `${base}.json`, `${base}.node`];
+  for (const item of fileCandidates) {
+    const info = inspectTarget(realRoot, realRoot, item);
+    if (info.state === 'outside') return { state: 'outside' };
+    if (info.state === 'file') return { state: 'file', path: item, info };
+  }
+  const dirInfo = inspectTarget(realRoot, realRoot, base);
+  if (dirInfo.state === 'outside') return { state: 'outside' };
+  if (dirInfo.state !== 'directory') return { state: 'missing' };
+  const pkgPath = path.join(base, 'package.json');
+  const pkgInfo = inspectTarget(realRoot, realRoot, pkgPath);
+  if (pkgInfo.state === 'outside') return { state: 'outside' };
+  if (pkgInfo.state === 'file') {
+    let main = null;
+    try {
+      const data = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      if (data && typeof data.main === 'string' && data.main.trim()) main = data.main;
+    } catch {
+      // invalid package metadata falls back to index lookup
+    }
+    if (main) {
+      const mainResolved = resolveCommonJsTarget(path.resolve(base, main), realRoot, depth + 1);
+      if (mainResolved.state !== 'missing') return mainResolved;
+    }
+  }
+  for (const name of ['index.js', 'index.json', 'index.node']) {
+    const item = path.join(base, name);
+    const info = inspectTarget(realRoot, realRoot, item);
+    if (info.state === 'outside') return { state: 'outside' };
+    if (info.state === 'file') return { state: 'file', path: item, info };
+  }
+  return { state: 'missing' };
 }
 
 function isRelativeSpecifier(specifier) {
@@ -1933,8 +2052,10 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
     addEntryPath(rel);
   }
   for (const entry of pkg.files ?? []) {
-    if (typeof entry !== 'string' || entry.startsWith('!')) continue;
-    const filesTarget = normalizeFilesEntry(entry).target;
+    if (typeof entry !== 'string') continue;
+    const normalizedEntry = normalizeFilesEntry(entry);
+    if (normalizedEntry.negated) continue;
+    const filesTarget = normalizedEntry.target;
     if (!filesTarget) continue;
     const rel = normalizeRel(filesTarget);
     if (hasGlobMagic(rel)) {
@@ -1986,7 +2107,9 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
     }
     const importerUrl = pathToFileURL(info.real ?? full);
     const moduleMode = rel.endsWith('.mjs') || (rel.endsWith('.js') && pkg.type === 'module');
-    for (const specifier of extractSpecifiers(fs.readFileSync(full, 'utf8'), moduleMode)) {
+    for (const dependency of extractSpecifiers(fs.readFileSync(full, 'utf8'), moduleMode)) {
+      const specifier = dependency.specifier;
+      const isRequire = dependency.kind === 'require';
       const relative = isRelativeSpecifier(specifier);
       if (!relative && !isAbsoluteOrFileUrlSpecifier(specifier)) continue;
       let candidate;
@@ -2000,12 +2123,24 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
         push('BUILD_IMPORT_UNRESOLVED', rel, `unresolvable import specifier: ${specifier}`);
         continue;
       }
-      const candidateInfo = inspectTarget(realRoot, realRoot, candidate);
+      let candidateInfo = inspectTarget(realRoot, realRoot, candidate);
       if (candidateInfo.state === 'outside') {
         push('BUILD_IMPORT_OUTSIDE_ROOT', rel, `import escapes repository root: ${specifier}`);
         continue;
       }
-      if (candidateInfo.state !== 'file') {
+      if (isRequire) {
+        const resolved = resolveCommonJsTarget(candidate, realRoot);
+        if (resolved.state === 'outside') {
+          push('BUILD_IMPORT_OUTSIDE_ROOT', rel, `import escapes repository root: ${specifier}`);
+          continue;
+        }
+        if (resolved.state !== 'file') {
+          push('BUILD_IMPORT_UNRESOLVED', rel, `unresolved relative import: ${specifier}`);
+          continue;
+        }
+        candidate = resolved.path;
+        candidateInfo = resolved.info;
+      } else if (candidateInfo.state !== 'file') {
         push('BUILD_IMPORT_UNRESOLVED', rel, `unresolved relative import: ${specifier}`);
         continue;
       }

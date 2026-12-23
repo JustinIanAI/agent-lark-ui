@@ -255,7 +255,7 @@ test('lint-gate handles R5 namespace/grouped focused tests and lexer edge cases'
     'test/namespace.test.mjs': 'import * as nt from "node:test";\nnt.test.only("x", () => {});\n',
     'test/grouped.test.mjs': '(test).only("x", () => {});\n',
     'test/nested-grouped.test.mjs': '((describe)).only("x", () => {});\n',
-    'test/namespace-grouped.test.mjs': '(nt.test).only("x", () => {});\n',
+    'test/namespace-grouped.test.mjs': 'import * as nt from "node:test";\n(nt.test).only("x", () => {});\n',
     'test/unicode-only.test.mjs': 'test.\\u006fnly("x", () => {});\n',
     'test/unicode-name.test.mjs': 't\\u0065st.only("x", () => {});\n',
     'test/grouped-unicode.test.mjs': '(t\\u0065st).\\u006fnly("x", () => {});\n',
@@ -326,7 +326,7 @@ test('lint-gate handles R6 boundaries, decimal ternary, arrow blocks and grouped
     'test/grouped-member.test.mjs': "(test.only)('x', () => {});\n",
     'test/double-grouped-member.test.mjs': "((test.only))('x', () => {});\n",
     'test/grouped-computed-member.test.mjs': "(test['only'])('x', () => {});\n",
-    'test/grouped-namespace-member.test.mjs': "(nt.test.only)('x', () => {});\n",
+    'test/grouped-namespace-member.test.mjs': "import * as nt from 'node:test';\n(nt.test.only)('x', () => {});\n",
     'test/grouped-optional-member.test.mjs': "(test?.only)('x', () => {});\n",
     'test/comma-member.test.mjs': "(0, test.only)('x', () => {});\n",
     'test/comma-computed-member.test.mjs': "(0, test['only'])('x', () => {});\n",
@@ -799,6 +799,121 @@ test('build-gate handles R9 yield newlines and Unicode identifiers', async () =>
     'src/index.mjs': `class 类型 {}\nfunction* g() {\n  yield\n  function f() {}\n  /import('\\\\.\\\\/missing.mjs')/.test('x');\n}\nexport { g, 类型 };\n`,
   });
   await withFixture(clean, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+});
+
+test('lint-gate handles R10 shadow params, method variants, call receivers and aliases', async () => {
+  const dbg = DEBUG_STATEMENT;
+  const focusedFixtures = {
+    'test/r10-var-private-method-leak.test.mjs': "test('p', (t) => { class C { #m() { var t = schema; } } t.test('x', { only: true }); return C; });\n",
+    'test/r10-static-block-var-leak.test.mjs': "test('p', (t) => { class C { static { var t = schema; } } t.test('x', { only: true }); return C; });\n",
+    'test/r10-multiline-const-continues.test.mjs': "test('p', (t) => {\n  const a = foo\n    + bar, u = schema;\n  t.test('x', { only: true });\n});\n",
+    'test/r10-default-alias.test.mjs': "import { default as t } from 'node:test';\nt.only('x', () => {});\nt('y', { only: true }, () => {});\n",
+    'test/r10-namespace-default.test.mjs': "import * as nt from 'node:test';\nnt.default.only('x', () => {});\nnt.default('y', { only: true }, () => {});\n",
+    'test/r10-outer-context-multi-param.test.mjs': "test('p', (t) => {\n  function f(u) { return t.test('x', { only: true }); }\n  return f;\n});\n",
+    'test/r10-named-fn-other-name.test.mjs': "test('p', (t) => {\n  const h = function h2(u = t.test('x', { only: true })) { return u; };\n  return h;\n});\n",
+  };
+  await withFixture(focusedFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of Object.keys(focusedFixtures)) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'LINT_FOCUSED_TEST'),
+        `missing LINT_FOCUSED_TEST for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+
+  const cleanFixtures = {
+    'test/r10-multi-param-shadow.test.mjs': [
+      "test('p', (t) => {",
+      "  const f = (u, t) => t.test('x', { only: true });",
+      "  function g(u, t) { return t.test('x', { only: true }); }",
+      "  class C { m(u, t) { return t.test('x', { only: true }); } #n(u, t) { return t.test('x', { only: true }); } 'q'(u, t) { return t.test('x', { only: true }); } 0(u, t) { return t.test('x', { only: true }); } if(u, t) { return t.test('x', { only: true }); } }",
+      "  return [f, g, C];",
+      "});",
+      '',
+    ].join('\n'),
+    'test/r10-static-block-local-shadow.test.mjs': "test('p', (t) => {\n  class C {\n    static { var t = schema; t.test('x', { only: true }); }\n  }\n  return C;\n});\n",
+    'test/r10-call-result-receiver.test.mjs': [
+      "import * as nt from 'node:test';",
+      "foo(nt).test('x', { only: true }, () => {});",
+      "foo(test).test('x', { only: true }, () => {});",
+      "test('p', (t) => { foo(t).test('x', { only: true }, () => {}); });",
+      '',
+    ].join('\n'),
+    'test/r10-unknown-receiver.test.mjs': [
+      "schema.test.only('x', () => {});",
+      "schema.it.only('x', () => {});",
+      "schema.test('x', { only: true }, () => {});",
+      '',
+    ].join('\n'),
+    'test/r10-alias-param-shadow.test.mjs': "import { test as t } from 'node:test';\nfunction helper(t) { t.only('x', () => {}); t('y', { only: true }, () => {}); }\nhelper(1);\n",
+    'test/r10-canonical-local-shadow.test.mjs': "function helper() {\n  const test = custom;\n  test.only('x', () => {});\n  test('y', { only: true }, () => {});\n}\nhelper();\n",
+    'test/r10-named-fn-default-shadow.test.mjs': "test('p', (t) => {\n  const h = function t(u = t.test('x', { only: true })) { return u; };\n  h.test = () => {};\n  h();\n});\n",
+    'test/r10-multiline-const-shadow.test.mjs': "test('p', (t) => {\n  {\n    const a = foo\n      + bar, t = schema;\n    t.test('x', { only: true });\n  }\n});\n",
+    'src/r10-export-star-debugger-clean.mjs': "export * as debugger from './mod.mjs';\n",
+  };
+  await withFixture(cleanFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  const debuggerFixtures = {
+    'src/r10-debugger-after-as-newline.mjs': `const as = 1;\nas\n${dbg};\n`,
+    'src/r10-debugger-before-as-newline.mjs': `${dbg}\nas;\nconst as = 1;\n`,
+  };
+  await withFixture(debuggerFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of Object.keys(debuggerFixtures)) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'LINT_DEBUGGER'),
+        `missing LINT_DEBUGGER for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+});
+
+test('build-gate handles R10 private and control methods, new heritage and source-phase imports', async () => {
+  const brokenCases = [
+    "class A { async #m() { const x = await\nfunction() {} / 2; import('./missing.mjs'); } }\nexport { A };\n",
+    "class A { async *#m() { const x = await\nfunction() {} / 2; import('./missing.mjs'); } }\nexport { A };\n",
+    "class A { async if() { const x = await\nfunction() {} / 2; import('./missing.mjs'); } }\nexport { A };\n",
+    "const C = class extends new function() {} {} / 2;\nimport('./missing.mjs');\nexport { C };\n",
+    "const C = class extends new class {} {} / 2;\nimport('./missing.mjs');\nexport { C };\n",
+    "import source x from './missing.mjs';\nexport { x };\n",
+  ];
+  for (const source of brokenCases) {
+    await withFixture(validPackageFixture({ 'src/index.mjs': source }), async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, false, `expected failure for ${JSON.stringify(source)}`);
+      assert.ok(codesFor(result).includes('BUILD_IMPORT_UNRESOLVED'), JSON.stringify(codesFor(result)));
+    });
+  }
+
+  const cleanSource = [
+    'class A {',
+    "  async #m() { const x = await /import('.\\/missing.mjs')/.test('x'); return x; }",
+    "  async *#g() { const x = await /import('.\\/missing.mjs')/.test('x'); return x; }",
+    "  *if() { const x = yield /import('.\\/missing.mjs')/.test('x'); return x; }",
+    '}',
+    'export { A };',
+    '',
+  ].join('\n');
+  const clean = validPackageFixture({ 'src/index.mjs': cleanSource });
+  await withFixture(clean, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  const sourcePhaseClean = validPackageFixture({
+    'src/index.mjs': "import source x from './mod.mjs';\nexport { x };\n",
+    'src/mod.mjs': 'export default 1;\n',
+  });
+  await withFixture(sourcePhaseClean, async (root) => {
     const result = runBuild({ root });
     assert.equal(result.ok, true, JSON.stringify(result.findings));
   });

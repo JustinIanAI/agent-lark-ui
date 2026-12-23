@@ -462,15 +462,13 @@ function classHeritageFrame(tokens, closeIndex) {
   if (close.braceKind === 'class-expr' || close.braceKind === 'fn-expr') {
     if (!Number.isInteger(close.braceOwnerIndex)) return null;
     let ownerIndex = close.braceOwnerIndex;
-    if (close.braceKind === 'fn-expr') {
+    while (ownerIndex > 0) {
       const beforeOwner = tokens[ownerIndex - 1];
-      if (
-        beforeOwner?.type === 'ident'
-        && beforeOwner.value === 'async'
-        && !isPropertyAccessAt(tokens, ownerIndex - 1)
-      ) {
-        ownerIndex -= 1;
-      }
+      const prefix = beforeOwner?.type === 'ident' && !isPropertyAccessAt(tokens, ownerIndex - 1)
+        && (beforeOwner.value === 'new'
+          || (close.braceKind === 'fn-expr' && beforeOwner.value === 'async'));
+      if (!prefix) break;
+      ownerIndex -= 1;
     }
     extendsIndex = ownerIndex - 1;
   } else if (close.braceKind === 'object') {
@@ -557,18 +555,24 @@ function methodFlagsForParen(tokens, openIndex) {
     }
     if (depth !== 0) return { functionBody: true, functionAsync: false, functionGenerator: false };
   }
-  const beforeName = tokens[nameStart - 1];
+  let prefixIndex = nameStart;
+  if (tokens[nameStart]?.type === 'ident'
+      && tokens[nameStart - 1]?.type === 'punct' && tokens[nameStart - 1].value === '#') {
+    prefixIndex = nameStart - 1;
+  }
+  const generatorIndex = prefixIndex - 1;
   const generator = Boolean(
-    beforeName?.type === 'punct'
-    && beforeName.value === '*'
-    && !isPropertyAccessAt(tokens, nameStart - 1),
+    tokens[generatorIndex]?.type === 'punct'
+    && tokens[generatorIndex].value === '*'
+    && !isPropertyAccessAt(tokens, generatorIndex),
   );
+  const asyncIndex = generator ? generatorIndex - 1 : prefixIndex - 1;
+  const asyncToken = tokens[asyncIndex];
   const nameToken = tokens[nameStart];
-  let asyncToken = generator ? tokens[nameStart - 2] : beforeName;
   const async = Boolean(
     asyncToken?.type === 'ident'
     && asyncToken.value === 'async'
-    && !isPropertyAccessAt(tokens, nameStart - (generator ? 2 : 1))
+    && !isPropertyAccessAt(tokens, asyncIndex)
     && typeof asyncToken.line === 'number'
     && typeof nameToken?.line === 'number'
     && asyncToken.line === nameToken.line,
@@ -801,6 +805,14 @@ function isFromClauseAt(tokens, fromIndex) {
       }
     }
     if (prev.type === 'ident' && !isPropertyAccessAt(tokens, i)) {
+      const source = tokens[i - 1];
+      const imp = tokens[i - 2];
+      if (source?.type === 'ident' && source.value === 'source'
+          && !isPropertyAccessAt(tokens, i - 1)
+          && imp?.type === 'ident' && imp.value === 'import'
+          && !isPropertyAccessAt(tokens, i - 2)) {
+        return true;
+      }
       const head = tokens[i - 1];
       if (head?.type === 'ident' && head.value === 'import' && !isPropertyAccessAt(tokens, i - 1)) {
         return true;
@@ -859,12 +871,14 @@ function pushIdentifier(tokens, value, line, braceKinds, parenKinds, isModule = 
   return token;
 }
 
-function pushParen(tokens, parenKinds, line) {
+function pushParen(tokens, parenKinds, line, braceKinds = []) {
   const prevIndex = tokens.length - 1;
   const prev = tokens[prevIndex];
+  const container = braceKinds[braceKinds.length - 1]?.kind;
+  const inMethodContainer = ['object', 'class-decl', 'class-expr'].includes(container);
   let isControl = false;
   let keyword = null;
-  if (prev?.type === 'ident' && !isPropertyAccessAt(tokens, prevIndex)) {
+  if (prev?.type === 'ident' && !isPropertyAccessAt(tokens, prevIndex) && !inMethodContainer) {
     if (CONTROL_KEYWORDS.has(prev.value)) {
       isControl = true;
       keyword = prev.value;
@@ -1097,7 +1111,7 @@ function tokenize(text, isModule = true) {
       continue;
     }
     if (ch === '(') {
-      pushParen(tokens, parenKinds, line);
+      pushParen(tokens, parenKinds, line, braceKinds);
       index += 1;
       continue;
     }

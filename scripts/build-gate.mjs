@@ -24,6 +24,7 @@ export const RULES = Object.freeze([
   'BUILD_PACKAGE_INVALID',
   'BUILD_BIN_INVALID',
   'BUILD_EXPORTS_INVALID',
+  'BUILD_MAIN_INVALID',
   'BUILD_FILES_INVALID',
   'BUILD_NO_ENTRYPOINTS',
   'BUILD_IMPORT_UNRESOLVED',
@@ -87,6 +88,48 @@ function normalizeRel(value) {
   return String(value).replace(/^\.\//, '').split(path.sep).join('/');
 }
 
+function hasGlobMagic(pattern) {
+  return /[*?[\]{}]/.test(pattern);
+}
+
+function expandBraces(pattern) {
+  const open = pattern.indexOf('{');
+  if (open < 0) return [pattern];
+  let depth = 0;
+  let close = -1;
+  for (let i = open; i < pattern.length; i += 1) {
+    if (pattern[i] === '{') depth += 1;
+    else if (pattern[i] === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        close = i;
+        break;
+      }
+    }
+  }
+  if (close < 0) return [pattern];
+  const prefix = pattern.slice(0, open);
+  const suffix = pattern.slice(close + 1);
+  const body = pattern.slice(open + 1, close);
+  const parts = [];
+  let partStart = 0;
+  let innerDepth = 0;
+  for (let i = 0; i <= body.length; i += 1) {
+    if (i === body.length || (body[i] === ',' && innerDepth === 0)) {
+      parts.push(body.slice(partStart, i));
+      partStart = i + 1;
+      continue;
+    }
+    if (body[i] === '{') innerDepth += 1;
+    else if (body[i] === '}') innerDepth -= 1;
+  }
+  const out = [];
+  for (const part of parts) {
+    for (const expanded of expandBraces(`${prefix}${part}${suffix}`)) out.push(expanded);
+  }
+  return out;
+}
+
 function globPatternToRegExp(pattern) {
   let out = '^';
   for (let i = 0; i < pattern.length; i += 1) {
@@ -105,6 +148,16 @@ function globPatternToRegExp(pattern) {
       }
     } else if (ch === '?') {
       out += '[^/]';
+    } else if (ch === '[') {
+      const close = pattern.indexOf(']', i + 1);
+      if (close > i + 1) {
+        let body = pattern.slice(i + 1, close);
+        if (body.startsWith('!')) body = `^${body.slice(1)}`;
+        out += `[${body}]`;
+        i = close;
+      } else {
+        out += '\\[';
+      }
     } else if ('\\^$.|+()[]{}'.includes(ch)) {
       out += `\\${ch}`;
     } else {
@@ -116,18 +169,40 @@ function globPatternToRegExp(pattern) {
 }
 
 function matchesFileEntry(rel, entry) {
-  const pattern = String(entry).replace(/^\.\//, '').replace(/\/+$/, '');
+  let pattern = String(entry).replace(/^\.\//, '').replace(/\/+$/, '');
   if (!pattern) return false;
-  if (!/[*?[\]{}]/.test(pattern)) return rel === pattern || rel.startsWith(`${pattern}/`);
-  return globPatternToRegExp(pattern).test(rel);
+  if (pattern.endsWith('/*')) pattern = `${pattern.slice(0, -2)}/**`;
+  if (!hasGlobMagic(pattern)) return rel === pattern || rel.startsWith(`${pattern}/`);
+  const matchBase = !pattern.includes('/');
+  const target = matchBase ? rel.slice(rel.lastIndexOf('/') + 1) : rel;
+  for (const expanded of expandBraces(pattern)) {
+    if (globPatternToRegExp(expanded).test(target)) return true;
+  }
+  return false;
 }
 
-function isPublishablePath(rel, pkg) {
+function collectBinTargets(bin) {
+  const targets = [];
+  if (typeof bin === 'string') targets.push(bin);
+  else if (bin && typeof bin === 'object') {
+    for (const value of Object.values(bin)) {
+      if (typeof value === 'string') targets.push(value);
+    }
+  }
+  return targets;
+}
+
+function isAlwaysIncludedPath(rel, pkg) {
   if (!rel.includes('/') && (rel === 'package.json'
       || /^readme(?:\..*)?$/i.test(rel) || /^licen[cs]e(?:\..*)?$/i.test(rel))) {
     return true;
   }
   if (typeof pkg.main === 'string' && rel === normalizeRel(pkg.main)) return true;
+  return collectBinTargets(pkg.bin).some((target) => rel === normalizeRel(target));
+}
+
+function isPublishablePath(rel, pkg) {
+  if (isAlwaysIncludedPath(rel, pkg)) return true;
   if (!Array.isArray(pkg.files)) return true;
   let included = false;
   for (const entry of pkg.files) {
@@ -669,10 +744,10 @@ function arrowFlags(tokens, arrowIndex) {
 
 const ARROW_CONTINUATION_LEFT = new Set([
   '.', '?', ':', ',', '=', '+', '-', '*', '/', '%', '<', '>', '&', '|', '^',
-  '=>', '!', '~',
+  '=>', '!', '~', '${',
 ]);
 const ARROW_CONTINUATION_START = new Set([
-  '.', '?', ':', '(', '[', '=', '+', '-', '*', '/', '%', '<', '>', '&', '|', '^',
+  '.', '?', ':', '(', '[', '=', '+', '-', '*', '/', '%', '<', '>', '&', '|', '^', '${',
 ]);
 const ARROW_CONTINUATION_KEYWORDS = new Set(['in', 'instanceof', 'new', 'typeof', 'void', 'delete']);
 
@@ -1199,8 +1274,9 @@ function tokenize(text, isModule = true) {
       }
       if (ch === '$' && text[index + 1] === '{') {
         frame.hasInterpolation = true;
-        frames.push({ kind: 'interp', braces: 0 });
-        tokens.push({ type: 'punct', value: '${', line });
+        const interpToken = { type: 'punct', value: '${', line };
+        frames.push({ kind: 'interp', braces: 0, interpToken });
+        tokens.push(interpToken);
         index += 2;
         continue;
       }
@@ -1414,6 +1490,7 @@ function tokenize(text, isModule = true) {
     if (ch === '}' && frame?.kind === 'interp') {
       index += 1;
       if (frame.braces === 0) {
+        frame.interpToken.interpEnd = tokens.length;
         frames.pop();
       } else {
         frame.braces -= 1;
@@ -1524,6 +1601,9 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
   }
 
   const entryPaths = [];
+  const addEntryPath = (rel) => {
+    if (!entryPaths.includes(rel)) entryPaths.push(rel);
+  };
   for (const target of collectExportsTargets(pkg.exports)) {
     const rel = normalizeRel(target);
     const full = path.resolve(resolvedRoot, rel);
@@ -1533,32 +1613,54 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
     } else if (info.state !== 'file') {
       push('BUILD_EXPORTS_INVALID', rel, 'exports target is missing');
     } else {
-      entryPaths.push(rel);
+      addEntryPath(rel);
     }
   }
-  if (pkg.bin && typeof pkg.bin === 'object') {
-    for (const [name, target] of Object.entries(pkg.bin)) {
-      const rel = normalizeRel(target);
-      const full = path.resolve(resolvedRoot, rel);
-      const info = inspectTarget(resolvedRoot, realRoot, full);
-      if (info.state === 'outside') {
-        push('BUILD_BIN_INVALID', rel, `bin target escapes repository root: ${name}`);
-        continue;
-      }
-      if (info.state !== 'file') {
-        push('BUILD_BIN_INVALID', rel, `bin target is missing: ${name}`);
-        continue;
-      }
-      const firstLine = fs.readFileSync(full, 'utf8').split(/\r?\n/, 1)[0];
-      if (firstLine !== NODE_SHEBANG) {
-        push('BUILD_BIN_INVALID', rel, `bin target must start with "${NODE_SHEBANG}": ${name}`);
-      }
-      entryPaths.push(rel);
+  if (typeof pkg.main === 'string') {
+    const rel = normalizeRel(pkg.main);
+    const full = path.resolve(resolvedRoot, rel);
+    const info = inspectTarget(resolvedRoot, realRoot, full);
+    if (info.state === 'outside') push('BUILD_MAIN_INVALID', rel, 'main target escapes repository root');
+    else if (info.state !== 'file') push('BUILD_MAIN_INVALID', rel, 'main target is missing');
+    else addEntryPath(rel);
+  }
+  const binEntries = [];
+  if (typeof pkg.bin === 'string') {
+    binEntries.push([typeof pkg.name === 'string' ? pkg.name : 'bin', pkg.bin]);
+  } else if (pkg.bin && typeof pkg.bin === 'object') {
+    for (const [name, target] of Object.entries(pkg.bin)) binEntries.push([name, target]);
+  }
+  for (const [name, target] of binEntries) {
+    if (typeof target !== 'string') {
+      push('BUILD_BIN_INVALID', 'package.json', `bin target must be a string: ${name}`);
+      continue;
     }
+    const rel = normalizeRel(target);
+    const full = path.resolve(resolvedRoot, rel);
+    const info = inspectTarget(resolvedRoot, realRoot, full);
+    if (info.state === 'outside') {
+      push('BUILD_BIN_INVALID', rel, `bin target escapes repository root: ${name}`);
+      continue;
+    }
+    if (info.state !== 'file') {
+      push('BUILD_BIN_INVALID', rel, `bin target is missing: ${name}`);
+      continue;
+    }
+    const firstLine = fs.readFileSync(full, 'utf8').split(/\r?\n/, 1)[0];
+    if (firstLine !== NODE_SHEBANG) {
+      push('BUILD_BIN_INVALID', rel, `bin target must start with "${NODE_SHEBANG}": ${name}`);
+    }
+    addEntryPath(rel);
   }
   for (const entry of pkg.files ?? []) {
     if (typeof entry !== 'string' || entry.startsWith('!')) continue;
     const rel = normalizeRel(entry);
+    if (hasGlobMagic(rel)) {
+      if (rel.startsWith('/') || rel.split('/').includes('..')) {
+        push('BUILD_FILES_INVALID', rel, 'files glob escapes repository root');
+      }
+      continue;
+    }
     const full = path.resolve(resolvedRoot, rel);
     const info = inspectTarget(resolvedRoot, realRoot, full);
     if (info.state === 'outside') push('BUILD_FILES_INVALID', rel, 'files entry escapes repository root');

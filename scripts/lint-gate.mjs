@@ -609,10 +609,10 @@ function arrowFlags(tokens, arrowIndex) {
 
 const ARROW_CONTINUATION_LEFT = new Set([
   '.', '?', ':', ',', '=', '+', '-', '*', '/', '%', '<', '>', '&', '|', '^',
-  '=>', '!', '~',
+  '=>', '!', '~', '${',
 ]);
 const ARROW_CONTINUATION_START = new Set([
-  '.', '?', ':', '(', '[', '=', '+', '-', '*', '/', '%', '<', '>', '&', '|', '^',
+  '.', '?', ':', '(', '[', '=', '+', '-', '*', '/', '%', '<', '>', '&', '|', '^', '${',
 ]);
 const ARROW_CONTINUATION_KEYWORDS = new Set(['in', 'instanceof', 'new', 'typeof', 'void', 'delete']);
 
@@ -1131,8 +1131,9 @@ function tokenize(text, isModule = true) {
       }
       if (ch === '$' && text[index + 1] === '{') {
         frame.hasInterpolation = true;
-        frames.push({ kind: 'interp', braces: 0 });
-        tokens.push({ type: 'punct', value: '${', line });
+        const interpToken = { type: 'punct', value: '${', line };
+        frames.push({ kind: 'interp', braces: 0, interpToken });
+        tokens.push(interpToken);
         index += 2;
         continue;
       }
@@ -1346,6 +1347,7 @@ function tokenize(text, isModule = true) {
     if (ch === '}' && frame?.kind === 'interp') {
       index += 1;
       if (frame.braces === 0) {
+        frame.interpToken.interpEnd = tokens.length;
         frames.pop();
       } else {
         frame.braces -= 1;
@@ -1506,6 +1508,10 @@ function inspectOptionsObject(tokens, matches, open, close, flag) {
     while (j < close) {
       const t = tokens[j];
       if (t.type === 'punct') {
+        if (t.value === '${' && Number.isInteger(t.interpEnd)) {
+          j = Math.max(j + 1, t.interpEnd);
+          continue;
+        }
         if (t.value === '(' || t.value === '[' || t.value === '{') {
           const m = matches.get(j);
           if (m !== undefined && m < close) {
@@ -1559,6 +1565,10 @@ function scanTestCallArguments(tokens, matches, open, flag) {
       continue;
     }
     const t = tokens[pos];
+    if (t?.type === 'punct' && t.value === '${' && Number.isInteger(t.interpEnd)) {
+      pos = Math.max(pos + 1, t.interpEnd);
+      continue;
+    }
     if (t?.type === 'punct' && (t.value === '(' || t.value === '[' || t.value === '{')) {
       const m = matches.get(pos);
       if (m !== undefined && m < close) {
@@ -1601,6 +1611,44 @@ function groupedCalleeEnd(tokens, matches, index, startIndex = index) {
     end += 1;
   }
   return end;
+}
+
+function isNodeTestModuleInterval(tokens, matches, start, end, allowImport) {
+  if (start > end || start < 0) return false;
+  const token = tokens[start];
+  if (token?.type === 'punct' && token.value === '(' && matches.get(start) === end
+      && isGroupingParen(tokens, start)) {
+    return isNodeTestModuleInterval(tokens, matches, start + 1, end - 1, allowImport);
+  }
+  if (token?.type === 'ident' && token.value === 'await' && token.isKeyword
+      && !isPropertyAccessAt(tokens, start)) {
+    return isNodeTestModuleInterval(tokens, matches, start + 1, end, true);
+  }
+  if (token?.type === 'ident' && !isPropertyAccessAt(tokens, start)
+      && tokens[start + 1]?.type === 'punct' && tokens[start + 1].value === '('
+      && matches.get(start + 1) === end) {
+    if (token.value === 'require') return isNodeTestRequireIndex(tokens, matches, start);
+    if (token.value === 'import' && allowImport) return isNodeTestImportCallIndex(tokens, matches, start);
+  }
+  return false;
+}
+
+function isNodeTestModuleReceiverEnd(tokens, matches, receiverEnd) {
+  const token = tokens[receiverEnd];
+  if (!(token?.type === 'punct' && token.value === ')')) return false;
+  const open = matches.get(receiverEnd);
+  if (open === undefined) return false;
+  if (isNodeTestRequireIndex(tokens, matches, open - 1)) return true;
+  if (isGroupingParen(tokens, open)) {
+    return isNodeTestModuleInterval(tokens, matches, open, receiverEnd, false);
+  }
+  return false;
+}
+
+function nodeTestDirectReceiverBeforeProperty(tokens, matches, propertyIndex) {
+  let receiverEnd = propertyIndex - 2;
+  if (tokens[receiverEnd]?.type === 'punct' && tokens[receiverEnd].value === '?') receiverEnd -= 1;
+  return isNodeTestModuleReceiverEnd(tokens, matches, receiverEnd);
 }
 
 function isNodeTestModuleSpecifier(token) {
@@ -1716,24 +1764,37 @@ function collectDestructuredTestAliases(tokens, matches, patternEnd, aliases) {
       propEnd += 1;
     }
     const first = tokens[k];
+    let original = null;
+    let valueStart = -1;
     if ((first?.type === 'ident' || first?.type === 'string') && k < propEnd) {
-      const original = first.type === 'string'
+      original = first.type === 'string'
         ? (staticStringValue(first) ?? first.value)
         : first.value;
-      const colon = tokens[k + 1]?.type === 'punct' && tokens[k + 1].value === ':';
-      if (!colon) {
-        if (TEST_CALLEES.has(original)) aliases.set(original, original);
-      } else {
-        const valueStart = k + 2;
-        const valueToken = tokens[valueStart];
-        if (valueToken?.type === 'punct' && valueToken.value === '{') {
-          const nestedEnd = matches.get(valueStart);
-          if (nestedEnd !== undefined && nestedEnd < propEnd) {
-            collectDestructuredTestAliases(tokens, matches, nestedEnd, aliases);
-          }
-        } else if (valueToken?.type === 'ident' && !isPropertyAccessAt(tokens, valueStart)) {
-          if (TEST_CALLEES.has(original)) aliases.set(valueToken.value, original);
+      if (tokens[k + 1]?.type === 'punct' && tokens[k + 1].value === ':') {
+        valueStart = k + 2;
+      } else if (TEST_CALLEES.has(original)) {
+        aliases.set(original, original);
+      }
+    } else if (first?.type === 'punct' && first.value === '[' && k < propEnd) {
+      const keyClose = matches.get(k);
+      if (keyClose !== undefined && keyClose < propEnd) {
+        const keyToken = staticLiteralTokenWithGrouping(tokens, matches, k + 1, keyClose);
+        const keyValue = keyToken ? staticStringValue(keyToken) : null;
+        if (keyValue !== null && tokens[keyClose + 1]?.type === 'punct' && tokens[keyClose + 1].value === ':') {
+          original = keyValue;
+          valueStart = keyClose + 2;
         }
+      }
+    }
+    if (original !== null && valueStart >= 0) {
+      const valueToken = tokens[valueStart];
+      if (valueToken?.type === 'punct' && valueToken.value === '{') {
+        const nestedEnd = matches.get(valueStart);
+        if (nestedEnd !== undefined && nestedEnd < propEnd) {
+          collectDestructuredTestAliases(tokens, matches, nestedEnd, aliases);
+        }
+      } else if (valueToken?.type === 'ident' && !isPropertyAccessAt(tokens, valueStart)) {
+        if (TEST_CALLEES.has(original)) aliases.set(valueToken.value, original);
       }
     }
     k = propEnd;
@@ -2434,6 +2495,10 @@ function collectShadowBindings(tokens, matches) {
         let q = pEnd;
         while (q < tokens.length) {
           const t = tokens[q];
+          if (t.type === 'punct' && t.value === '${' && Number.isInteger(t.interpEnd)) {
+            q = Math.max(q + 1, t.interpEnd);
+            continue;
+          }
           if (t.type === 'punct' && (t.value === '(' || t.value === '[' || t.value === '{')) {
             const close = matches.get(q);
             if (close === undefined) break;
@@ -2614,6 +2679,10 @@ function forEachCallArgument(tokens, matches, open, callback) {
       continue;
     }
     const token = tokens[pos];
+    if (token?.type === 'punct' && token.value === '${' && Number.isInteger(token.interpEnd)) {
+      pos = Math.max(pos + 1, token.interpEnd);
+      continue;
+    }
     if (token?.type === 'punct' && (token.value === '(' || token.value === '[' || token.value === '{')) {
       const nestedClose = matches.get(pos);
       if (nestedClose !== undefined && nestedClose < close) {
@@ -3074,7 +3143,9 @@ function collectFocusedTestFindings(tokens, matches, rel, findings) {
       if (prev?.type === 'ident' && (prev.value === 'function' || prev.value === 'class')) continue;
       const propertyAccess = isPropertyAccessAt(tokens, i);
       if (isAlias && propertyAccess && !isCanonical) continue;
-      const optionsAllowed = !propertyAccess || knownReceiverBeforeProperty(tokens, matches, i, helpers);
+      const optionsAllowed = !propertyAccess
+        || knownReceiverBeforeProperty(tokens, matches, i, helpers)
+        || nodeTestDirectReceiverBeforeProperty(tokens, matches, i);
       if (propertyAccess && !optionsAllowed) continue;
       if (!propertyAccess && isDirectCalleeShadowed(tokens, i, helpers)) continue;
       inspectTestCallee(tokens, matches, helpers, i, i, optionsAllowed, flag);

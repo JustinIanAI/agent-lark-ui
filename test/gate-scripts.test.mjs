@@ -1448,3 +1448,124 @@ test('build-gate handles R13 line terminators and published files allowlist', as
     });
   }
 });
+
+test('lint-gate handles R14 template arrows, direct node:test expressions, template commas and computed destructuring', async () => {
+  const focusedFixtures = {
+    'test/r14-direct-require-test.test.cjs': "require('node:test').test('x', { only: true }, () => {});\n",
+    'test/r14-direct-await-import-only.test.mjs': "(await import('node:test')).only('x', () => {});\n",
+    'test/r14-direct-await-import-test.test.mjs': "(await import('node:test')).test('x', { only: true }, () => {});\n",
+    'test/r14-direct-grouped-require-only.test.cjs': "(require('node:test')).only('x', () => {});\n",
+    'test/r14-var-template-comma.test.mjs': "test('p', (t) => {\n  var t = `${foo(), t.test('child', { only: true })}`;\n});\n",
+    'test/r14-computed-require-test.test.cjs': "const { ['test']: t } = require('node:test');\nt.only('x', () => {});\n",
+    'test/r14-computed-require-nested.test.cjs': "const { test: { ['only']: o } } = require('node:test');\no('x', () => {});\n",
+    'test/r14-computed-dynamic-only.test.mjs': "const { ['only']: o } = await import('node:test');\no('x', () => {});\n",
+    'test/r14-computed-dynamic-nested.test.mjs': "const { test: { ['test']: f } } = await import('node:test');\nf.only('x', () => {});\n",
+  };
+  await withFixture(focusedFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of Object.keys(focusedFixtures)) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'LINT_FOCUSED_TEST'),
+        `missing LINT_FOCUSED_TEST for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+
+  const cleanFixtures = {
+    'src/r14-template-arrow.cjs': "const f = async () => `\n  ${\n    await /debugger/.test('x')\n  }\n`;\nf();\n",
+    'test/r14-clean-direct-unawaited.test.mjs': "(import('node:test')).only('x', () => {});\n",
+    'test/r14-clean-direct-helper.test.mjs': "(await import('./helper.mjs')).only('x', { only: true }, () => {});\n",
+    'test/r14-clean-direct-require-other.test.cjs': "require('./helper').test('x', { only: true }, () => {});\n",
+    'test/r14-clean-direct-promise.test.mjs': "import('node:test').then((m) => { m.test('x', { only: true }, () => {}); });\n",
+  };
+  await withFixture(cleanFixtures, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+});
+
+test('build-gate handles R14 globs, main/string-bin metadata and template arrows', async () => {
+  const cleanCases = [
+    ['direct-glob', ['src/*.mjs'], {
+      'src/index.mjs': "import './mod.mjs';\nexport const x = 1;\n",
+      'src/mod.mjs': 'export const y = 2;\n',
+    }],
+    ['trailing-star-recursive', ['src/*'], {
+      'src/index.mjs': "import './sub/mod.mjs';\nexport const x = 1;\n",
+      'src/sub/mod.mjs': 'export const y = 2;\n',
+    }],
+    ['glob-match-base', ['*.mjs'], {
+      'src/index.mjs': "import './mod.mjs';\nexport const x = 1;\n",
+      'src/mod.mjs': 'export const y = 2;\n',
+    }],
+    ['glob-char-class', ['src/index.mjs', 'src/[ab].mjs'], {
+      'src/index.mjs': "import './a.mjs';\nexport const x = 1;\n",
+      'src/a.mjs': "export * from './b.mjs';\n",
+      'src/b.mjs': 'export const y = 2;\n',
+    }],
+    ['glob-braces', ['src/index.mjs', 'src/{a,b}.mjs'], {
+      'src/index.mjs': "import './a.mjs';\nexport const x = 1;\n",
+      'src/a.mjs': "export * from './b.mjs';\n",
+      'src/b.mjs': 'export const y = 2;\n',
+    }],
+  ];
+  for (const [name, files, overrides] of cleanCases) {
+    await withFixture(validPackageFixture({
+      'package.json': `${JSON.stringify({
+        name: 'fixture',
+        exports: { '.': './src/index.mjs' },
+        files,
+      })}\n`,
+      ...overrides,
+    }), async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, true, `${name} should pass: ${JSON.stringify(result.findings)}`);
+    });
+  }
+
+  await withFixture({
+    'package.json': `${JSON.stringify({ name: 'fixture', main: './index.mjs', files: ['src'] })}\n`,
+    'index.mjs': "import './src/mod.mjs';\nexport const x = 1;\n",
+    'src/mod.mjs': 'export const y = 2;\n',
+  }, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+    assert.equal(result.summary.entrypoints, 1);
+  });
+
+  await withFixture({
+    'package.json': `${JSON.stringify({ name: 'fixture', bin: './cli.mjs', files: ['src'] })}\n`,
+    'cli.mjs': "#!/usr/bin/env -S node --\nimport './src/mod.mjs';\n",
+    'src/mod.mjs': 'export const y = 2;\n',
+  }, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+    assert.equal(result.summary.entrypoints, 1);
+  });
+
+  await withFixture({
+    'package.json': `${JSON.stringify({ name: 'fixture', bin: { cli: './cli.mjs' }, files: ['src'] })}\n`,
+    'cli.mjs': "#!/usr/bin/env -S node --\nimport './src/mod.mjs';\n",
+    'src/mod.mjs': 'export const y = 2;\n',
+  }, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  await withFixture(validPackageFixture({
+    'src/index.mjs': "import './arrow.cjs';\nexport const x = 1;\n",
+    'src/arrow.cjs': "const f = async () => `\n  ${\n    await /import('\\.\\/missing.mjs')/.test('x')\n  }\n`;\nf();\n",
+  }), async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  await withFixture({
+    'package.json': `${JSON.stringify({ name: 'fixture', main: './missing.mjs' })}\n`,
+  }, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, false);
+    assert.ok(codesFor(result).includes('BUILD_MAIN_INVALID'), JSON.stringify(codesFor(result)));
+  });
+});

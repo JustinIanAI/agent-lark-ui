@@ -1834,16 +1834,8 @@ function collectDestructuredTestAliases(tokens, matches, patternEnd, aliases) {
   }
 }
 
-function propertyChainAfterModuleCall(tokens, matches, callIndex, callClose) {
-  let end = callClose;
-  for (;;) {
-    const next = tokens[end + 1];
-    if (!(next?.type === 'punct' && next.value === ')')) break;
-    const open = matches.get(end + 1);
-    if (open === undefined || open >= callIndex || !isGroupingParen(tokens, open)) break;
-    end += 1;
-  }
-  let p = end + 1;
+function propertyChainAt(tokens, matches, start) {
+  let p = start;
   let saw = false;
   let last = null;
   for (;;) {
@@ -1875,6 +1867,33 @@ function propertyChainAfterModuleCall(tokens, matches, callIndex, callClose) {
     break;
   }
   return { saw, last };
+}
+
+function propertyChainAfterModuleCall(tokens, matches, callIndex, callClose) {
+  let end = callClose;
+  for (;;) {
+    const next = tokens[end + 1];
+    if (!(next?.type === 'punct' && next.value === ')')) break;
+    const open = matches.get(end + 1);
+    if (open === undefined || open >= callIndex || !isGroupingParen(tokens, open)) break;
+    end += 1;
+  }
+  return propertyChainAt(tokens, matches, end + 1);
+}
+
+function isKnownTestAliasRhs(tokens, matches, start, helpers) {
+  const token = tokens[start];
+  if (!(token?.type === 'ident' && !isPropertyAccessAt(tokens, start))) return false;
+  return Boolean(helpers?.namespaces?.has(token.value) || helpers?.aliases?.has(token.value));
+}
+
+function hasKnownTestAliasAssignment(tokens, matches, name, start, end, helpers) {
+  for (let i = start; i < end; i += 1) {
+    if (!(tokens[i]?.type === 'ident' && tokens[i].value === name && !isPropertyAccessAt(tokens, i))) continue;
+    if (!(tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '=')) continue;
+    if (isKnownTestAliasRhs(tokens, matches, i + 2, helpers)) return true;
+  }
+  return false;
 }
 
 function collectTestImports(tokens, matches) {
@@ -2020,6 +2039,66 @@ function collectTestImports(tokens, matches) {
       continue;
     }
     collectDestructuredTestAliases(tokens, matches, patternEnd, aliases);
+  }
+  const shadowProbe = collectShadowBindings(tokens, matches, {
+    aliases: new Map(),
+    namespaces: new Set(),
+  });
+  const isRootShadowed = (start, name) => shadowProbe.some((binding) => binding.name === name
+    && start >= binding.start && start < binding.end);
+  const rhsAliasInfo = (start) => {
+    const root = tokens[start];
+    if (!(root?.type === 'ident' && !isPropertyAccessAt(tokens, start))) return null;
+    if (!(namespaces.has(root.value) || aliases.has(root.value))) return null;
+    if (isRootShadowed(start, root.value)) return null;
+    const chain = propertyChainAt(tokens, matches, start + 1);
+    if (chain.saw) {
+      if (chain.last !== null && TEST_CALLEES.has(chain.last)) return { alias: chain.last };
+      return { ignore: true };
+    }
+    if (namespaces.has(root.value)) return { namespace: true };
+    return { alias: aliases.get(root.value) };
+  };
+  for (let pass = 0; pass < 4; pass += 1) {
+    let changed = false;
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (!(tokens[i]?.type === 'punct' && tokens[i].value === '=')) continue;
+      const prev = tokens[i - 1];
+      if (prev?.type === 'punct' && prev.value === '}') {
+        const open = matches.get(i - 1);
+        if (open === undefined) continue;
+        const beforeOpen = tokens[open - 1];
+        const declarationLike = !beforeOpen
+          || (beforeOpen.type === 'punct' && [',', ';', '{', '}'].includes(beforeOpen.value))
+          || (beforeOpen.type === 'ident' && ['const', 'let', 'var'].includes(beforeOpen.value));
+        if (!declarationLike) continue;
+        if (!rhsAliasInfo(i + 1)) continue;
+        const beforeSize = aliases.size;
+        const beforeValues = new Map(aliases);
+        collectDestructuredTestAliases(tokens, matches, i - 1, aliases);
+        if (aliases.size !== beforeSize || [...aliases].some(([key, value]) => beforeValues.get(key) !== value)) {
+          changed = true;
+        }
+        continue;
+      }
+      if (!(prev?.type === 'ident' && !isPropertyAccessAt(tokens, i - 1))) continue;
+      const beforeLhs = tokens[i - 2];
+      if (beforeLhs?.type === 'punct' && ![';', '{', '}', ','].includes(beforeLhs.value)) continue;
+      if (beforeLhs?.type === 'ident' && !['const', 'let', 'var'].includes(beforeLhs.value)) continue;
+      const info = rhsAliasInfo(i + 1);
+      if (!info || info.ignore) continue;
+      const lhs = prev.value;
+      if (info.namespace) {
+        if (!namespaces.has(lhs)) {
+          namespaces.add(lhs);
+          changed = true;
+        }
+      } else if (info.alias && aliases.get(lhs) !== info.alias) {
+        aliases.set(lhs, info.alias);
+        changed = true;
+      }
+    }
+    if (!changed) break;
   }
   return { namespaces, aliases, contextScopes: [], nonTestBindings };
 }
@@ -2341,7 +2420,7 @@ function isForHeaderOpen(tokens, openParen) {
   return tokens[k]?.type === 'ident' && tokens[k].value === 'for';
 }
 
-function collectShadowBindings(tokens, matches) {
+function collectShadowBindings(tokens, matches, helpers) {
   const bindings = [];
   const functionBodies = new Set();
   const enclosingBrace = new Array(tokens.length).fill(-1);
@@ -2583,7 +2662,11 @@ function collectShadowBindings(tokens, matches) {
         }
         const isNodeTestBinding = tokens[pEnd]?.type === 'punct' && tokens[pEnd].value === '='
           && (isNodeTestRequireRhs(tokens, matches, pEnd + 1)
-            || isNodeTestAwaitedImportRhs(tokens, matches, pEnd + 1));
+            || isNodeTestAwaitedImportRhs(tokens, matches, pEnd + 1)
+            || isKnownTestAliasRhs(tokens, matches, pEnd + 1, helpers));
+        const simpleIdentBinding = pEnd === declStart + 1 && tokens[declStart]?.type === 'ident';
+        const laterKnownTestAlias = simpleIdentBinding && !isNodeTestBinding
+          && hasKnownTestAliasAssignment(tokens, matches, tokens[declStart].value, pEnd + 1, scopeEnd, helpers);
         let q = pEnd;
         while (q < tokens.length) {
           const t = tokens[q];
@@ -2603,7 +2686,7 @@ function collectShadowBindings(tokens, matches) {
               && !lineContinuesExpression(tokens, q - 1, t)) break;
           q += 1;
         }
-        if (pEnd > declStart && !isNodeTestBinding) {
+        if (pEnd > declStart && !isNodeTestBinding && !laterKnownTestAlias) {
           const hasInitializer = tokens[pEnd]?.type === 'punct' && tokens[pEnd].value === '=';
           if (kind === 'var') {
             const names = [];
@@ -3220,7 +3303,7 @@ function collectFocusedTestFindings(tokens, matches, rel, findings) {
     });
   };
   const helpers = collectTestImports(tokens, matches);
-  helpers.shadowBindings = collectShadowBindings(tokens, matches);
+  helpers.shadowBindings = collectShadowBindings(tokens, matches, helpers);
   for (const name of helpers.nonTestBindings) {
     helpers.shadowBindings.push({ name, start: 0, end: tokens.length, kind: 'import' });
   }

@@ -92,6 +92,41 @@ function hasGlobMagic(pattern) {
   return /[*?[\]{}]/.test(pattern) || /[@+?!*]\(/.test(pattern);
 }
 
+function expandBraceRange(body) {
+  const numeric = /^(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?$/.exec(body);
+  if (numeric) {
+    const start = Number(numeric[1]);
+    const end = Number(numeric[2]);
+    const rawStep = numeric[3] === undefined ? 1 : Math.abs(Number(numeric[3]));
+    const step = rawStep === 0 ? 1 : rawStep;
+    const direction = start <= end ? 1 : -1;
+    const values = [];
+    const width = Math.max(numeric[1].replace(/^-/, '').length, numeric[2].replace(/^-/, '').length);
+    const padded = /^-?0\d/.test(numeric[1]) || /^-?0\d/.test(numeric[2])
+      || (numeric[1].startsWith('-0')) || (numeric[2].startsWith('-0'));
+    for (let value = start; direction > 0 ? value <= end : value >= end; value += direction * step) {
+      const magnitude = String(Math.abs(value));
+      const digits = padded ? magnitude.padStart(width, '0') : magnitude;
+      values.push(value < 0 ? `-${digits}` : digits);
+    }
+    return values;
+  }
+  const chars = /^([\s\S])\.\.([\s\S])(?:\.\.(-?\d+))?$/.exec(body);
+  if (chars) {
+    const start = chars[1].codePointAt(0);
+    const end = chars[2].codePointAt(0);
+    const rawStep = chars[3] === undefined ? 1 : Math.abs(Number(chars[3]));
+    const step = rawStep === 0 ? 1 : rawStep;
+    const direction = start <= end ? 1 : -1;
+    const values = [];
+    for (let code = start; direction > 0 ? code <= end : code >= end; code += direction * step) {
+      values.push(String.fromCodePoint(code));
+    }
+    return values;
+  }
+  return null;
+}
+
 function expandBraces(pattern) {
   const open = pattern.indexOf('{');
   if (open < 0) return [pattern];
@@ -123,8 +158,16 @@ function expandBraces(pattern) {
     if (body[i] === '{') innerDepth += 1;
     else if (body[i] === '}') innerDepth -= 1;
   }
+  let variants;
+  if (parts.length > 1) {
+    variants = parts;
+  } else {
+    const range = expandBraceRange(body);
+    if (!range) return [pattern];
+    variants = range;
+  }
   const out = [];
-  for (const part of parts) {
+  for (const part of variants) {
     for (const expanded of expandBraces(`${prefix}${part}${suffix}`)) out.push(expanded);
   }
   return out;
@@ -374,18 +417,14 @@ function isPublishablePath(rel, pkg) {
   if (!Array.isArray(pkg.files)) return true;
   let included = false;
   for (const entry of pkg.files) {
-    if (typeof entry !== 'string' || entry.startsWith('!')) continue;
-    if (matchesFileEntry(rel, entry)) {
+    if (typeof entry !== 'string' || entry.length === 0) continue;
+    if (entry.startsWith('!')) {
+      if (matchesFileEntry(rel, entry.slice(1))) included = false;
+    } else if (matchesFileEntry(rel, entry)) {
       included = true;
-      break;
     }
   }
-  if (!included) return false;
-  for (const entry of pkg.files) {
-    if (typeof entry !== 'string' || !entry.startsWith('!')) continue;
-    if (matchesFileEntry(rel, entry.slice(1))) return false;
-  }
-  return true;
+  return included;
 }
 
 function isInsideRoot(root, target) {

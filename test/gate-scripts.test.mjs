@@ -1763,3 +1763,98 @@ test('build-gate handles R16 caret-negated classes and nocase file matching', as
     assert.equal(result.ok, true, JSON.stringify(result.findings));
   });
 });
+
+test('lint-gate handles R17 aliases derived from imported node:test bindings', async () => {
+  await withFixture({
+    'test/r17-named-alias.test.mjs': "import { test } from 'node:test';\nconst o = test.only;\no('x', () => {});\n",
+    'test/r17-namespace-alias.test.mjs': "import * as nt from 'node:test';\nconst o = nt.only;\no('x', () => {});\n",
+    'test/r17-destructured-namespace.test.mjs': "import * as nt from 'node:test';\nconst { test: { only: o } } = nt;\no('x', () => {});\n",
+    'test/r17-destructured-binding.test.mjs': "import { test } from 'node:test';\nconst { only: o } = test;\no('x', () => {});\n",
+    'test/r17-later-assignment.test.mjs': "import { test } from 'node:test';\nlet o;\no = test.only;\no('x', () => {});\n",
+    'test/r17-initialized-later.test.mjs': "import { test } from 'node:test';\nlet o = null;\no = test.only;\no('x', () => {});\n",
+    'test/r17-cjs-derived.test.cjs': "const { test } = require('node:test');\nconst o = test.only;\no('x', () => {});\n",
+    'test/r17-dynamic-namespace-derived.test.mjs': "const nt = await import('node:test');\nconst o = nt.only;\no('x', () => {});\n",
+  }, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    for (const rel of [
+      'test/r17-named-alias.test.mjs',
+      'test/r17-namespace-alias.test.mjs',
+      'test/r17-destructured-namespace.test.mjs',
+      'test/r17-destructured-binding.test.mjs',
+      'test/r17-later-assignment.test.mjs',
+      'test/r17-initialized-later.test.mjs',
+      'test/r17-cjs-derived.test.cjs',
+      'test/r17-dynamic-namespace-derived.test.mjs',
+    ]) {
+      assert.ok(
+        result.findings.some((finding) => finding.path === rel && finding.code === 'LINT_FOCUSED_TEST'),
+        `missing LINT_FOCUSED_TEST for ${rel}: ${JSON.stringify(result.findings)}`,
+      );
+    }
+  });
+
+  await withFixture({
+    'test/r17-clean-copy.test.mjs': "import { test } from 'node:test';\nconst t = test;\nt('x', () => {});\n",
+    'test/r17-clean-shadowed-param.test.mjs': "import { test } from 'node:test';\nconst f = (test) => {\n  const o = test.only;\n  o('x', () => {});\n};\nf(test);\n",
+    'test/r17-clean-shadowed-namespace.test.mjs': "import * as nt from 'node:test';\nconst f = (nt) => {\n  const o = nt.only;\n  o('x', () => {});\n};\nf(nt);\n",
+  }, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+});
+
+test('build-gate handles R17 brace ranges and ordered files rules', async () => {
+  await withFixture(validPackageFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './src/index.mjs' },
+      files: ['src/index.mjs', 'src/foo{1..2}.mjs'],
+    })}\n`,
+    'src/index.mjs': "import './foo1.mjs';\nexport const x = 1;\n",
+    'src/foo1.mjs': 'export const y = 2;\n',
+  }), async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  await withFixture(validPackageFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './src/index.mjs' },
+      files: ['src/index.mjs', 'src/letter-{a..c}.mjs'],
+    })}\n`,
+    'src/index.mjs': "import './letter-b.mjs';\nexport const x = 1;\n",
+    'src/letter-b.mjs': 'export const y = 2;\n',
+  }), async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  await withFixture(validPackageFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './src/index.mjs' },
+      files: ['src', '!src/generated', 'src/generated'],
+    })}\n`,
+    'src/index.mjs': "import './generated/mod.mjs';\nexport const x = 1;\n",
+    'src/generated/mod.mjs': 'export const y = 2;\n',
+  }), async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  await withFixture(validPackageFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './src/index.mjs' },
+      files: ['src', 'src/generated', '!src/generated'],
+    })}\n`,
+    'src/index.mjs': "import './generated/mod.mjs';\nexport const x = 1;\n",
+    'src/generated/mod.mjs': 'export const y = 2;\n',
+  }), async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, false);
+    assert.ok(codesFor(result).includes('BUILD_IMPORT_NOT_PACKED'), JSON.stringify(codesFor(result)));
+  });
+});

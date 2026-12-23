@@ -228,7 +228,10 @@ function expandBracesTransformed(pattern) {
     variants = parts;
   } else {
     const range = expandBraceRange(body);
-    if (!range) return [pattern];
+    if (!range) {
+      const suffixExpanded = expandBracesTransformed(suffix);
+      return suffixExpanded.map((expanded) => `${pattern.slice(0, close + 1)}${expanded}`);
+    }
     variants = range;
   }
   const out = [];
@@ -703,7 +706,7 @@ function isStrictMandatoryExcludedPath(rel) {
 function isDefaultExcludedDirectoryPath(rel) {
   const parts = rel.split('/');
   const parents = parts.slice(0, -1);
-  if (parents.some((part) => part === '.DS_Store')) return true;
+  if (parents.some((part) => part === '.DS_Store' || part.startsWith('._'))) return true;
   if (parts.slice(0, -1).some((part) => part === '.git' || part === '.svn'
       || part === '.hg' || part === 'CVS')) return true;
   return rel === 'archived-packages' || rel.startsWith('archived-packages/');
@@ -738,11 +741,95 @@ function normalizeFilesEntry(entry) {
   return { negated: bangCount % 2 === 1, target };
 }
 
+function parseIgnoreRules(text) {
+  const rules = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    let pattern = trimmed;
+    let negated = false;
+    if (pattern.startsWith('!')) {
+      negated = true;
+      pattern = pattern.slice(1);
+    }
+    if (!pattern) continue;
+    let dirOnly = false;
+    if (pattern.endsWith('/')) {
+      dirOnly = true;
+      pattern = pattern.replace(/\/+$/, '');
+    }
+    if (!pattern) continue;
+    let anchored = false;
+    if (pattern.startsWith('/')) {
+      anchored = true;
+      pattern = pattern.slice(1);
+    }
+    if (!pattern) continue;
+    rules.push({ negated, pattern, dirOnly, anchored, regex: globPatternToRegExp(pattern) });
+  }
+  return rules;
+}
+
+function readIgnoreFile(filePath) {
+  try {
+    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return null;
+    return parseIgnoreRules(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function ignoreRuleMatches(rel, rule) {
+  const target = rel.toLowerCase();
+  const pattern = rule.pattern.toLowerCase();
+  const match = (value) => {
+    if (pattern.includes('/') || rule.anchored) return rule.regex.test(value);
+    const base = value.slice(value.lastIndexOf('/') + 1);
+    return rule.regex.test(base);
+  };
+  if (rule.negated && !rule.dirOnly) return match(target);
+  const parts = target.split('/');
+  const limit = rule.dirOnly ? parts.length - 1 : parts.length;
+  for (let i = 1; i <= limit; i += 1) {
+    if (match(parts.slice(0, i).join('/'))) return true;
+  }
+  return false;
+}
+
+function applyIgnoreFiles(rel, pkg, root, initialIncluded) {
+  if (!root) return initialIncluded;
+  const rulesets = [];
+  if (!Array.isArray(pkg.files)) {
+    const rootRules = readIgnoreFile(path.join(root, '.npmignore'))
+      ?? readIgnoreFile(path.join(root, '.gitignore'));
+    if (rootRules) rulesets.push({ dir: '', rules: rootRules });
+  }
+  const parts = rel.split('/');
+  for (let i = 1; i < parts.length; i += 1) {
+    const dir = parts.slice(0, i).join('/');
+    const rules = readIgnoreFile(path.resolve(root, dir, '.npmignore'))
+      ?? readIgnoreFile(path.resolve(root, dir, '.gitignore'));
+    if (rules) rulesets.push({ dir, rules });
+  }
+  let included = initialIncluded;
+  for (const { dir, rules } of rulesets) {
+    const relative = dir ? rel.slice(dir.length + 1) : rel;
+    for (const rule of rules) {
+      if (rule.negated !== included && ignoreRuleMatches(relative, rule)) {
+        included = rule.negated;
+      }
+    }
+  }
+  return included;
+}
+
 function isPublishablePath(rel, pkg, root) {
   if (isAlwaysIncludedPath(rel, pkg)) return true;
   if (isStrictMandatoryExcludedPath(rel)) return false;
-  if (isDefaultExcludedDirectoryPath(rel)) return false;
-  if (!Array.isArray(pkg.files)) return !isDefaultExcludedPath(rel);
+  const defaultExcluded = isDefaultExcludedPath(rel);
+  if (!Array.isArray(pkg.files)) {
+    return applyIgnoreFiles(rel, pkg, root, !defaultExcluded);
+  }
   const entries = [];
   for (const rawEntry of pkg.files) {
     if (typeof rawEntry !== 'string' || rawEntry.length === 0) continue;
@@ -774,8 +861,8 @@ function isPublishablePath(rel, pkg, root) {
     if (entry.specificFile) continue;
     if (matchesFileEntry(rel, entry, parentTraversed)) included = !entry.negated;
   }
-  if (included && isDefaultExcludedFilePath(rel)) return false;
-  return included;
+  if (!included) return false;
+  return applyIgnoreFiles(rel, pkg, root, !defaultExcluded);
 }
 
 function isInsideRoot(root, target) {
@@ -818,8 +905,21 @@ function collectExportsTargets(exportsField, out = []) {
 
 const EXPORTS_WALK_SKIP = new Set(['node_modules', '.git', '.runtime', '.loopx']);
 
+function exportsWildcardToRegExp(pattern) {
+  let source = '';
+  for (const ch of pattern) {
+    if (ch === '*') source += '.*';
+    else source += escapeRegexLiteralChar(ch);
+  }
+  try {
+    return new RegExp(`^${source}$`);
+  } catch {
+    return /(?!)/;
+  }
+}
+
 function expandExportsWildcard(pattern, root) {
-  const variants = expandBraces(pattern);
+  const variants = expandBraces(pattern).map((variant) => exportsWildcardToRegExp(variant));
   const matches = [];
   const walk = (dir, prefix) => {
     let entries;
@@ -836,7 +936,7 @@ function expandExportsWildcard(pattern, root) {
         continue;
       }
       if (!entry.isFile() && !entry.isSymbolicLink()) continue;
-      if (variants.some((variant) => globPatternToRegExp(variant).test(rel))) matches.push(rel);
+      if (variants.some((regex) => regex.test(rel))) matches.push(rel);
     }
   };
   walk(root, '');

@@ -1909,6 +1909,22 @@ function hasKnownTestAliasAssignment(tokens, matches, name, start, end, helpers)
     }
     return false;
   };
+  const assignmentRhsForIdent = (identIndex) => {
+    const a = tokens[identIndex + 1];
+    const b = tokens[identIndex + 2];
+    const c = tokens[identIndex + 3];
+    if (a?.type === 'punct' && a.value === '=') {
+      if (b?.type === 'punct' && b.value === '=') return -1;
+      return identIndex + 2;
+    }
+    if (a?.type === 'punct' && b?.type === 'punct' && c?.type === 'punct'
+        && c.value === '=') {
+      if ((a.value === '&' && b.value === '&')
+          || (a.value === '|' && b.value === '|')
+          || (a.value === '?' && b.value === '?')) return identIndex + 4;
+    }
+    return -1;
+  };
   const arrayElementSegments = (open, close) => {
     const segments = [];
     let k = open + 1;
@@ -1925,11 +1941,32 @@ function hasKnownTestAliasAssignment(tokens, matches, name, start, end, helpers)
     }
     return segments;
   };
+  const segmentKnownAliasFor = (lhsSeg, rhsSeg, targetName) => {
+    if (!lhsSeg || !rhsSeg) return false;
+    if (tokens[lhsSeg.start]?.type === 'punct' && tokens[lhsSeg.start].value === '['
+        && tokens[rhsSeg.start]?.type === 'punct' && tokens[rhsSeg.start].value === '[') {
+      const lhsClose = matches.get(lhsSeg.start);
+      const rhsClose = matches.get(rhsSeg.start);
+      if (lhsClose !== undefined && rhsClose !== undefined) {
+        const lhsSub = arrayElementSegments(lhsSeg.start, lhsClose);
+        const rhsSub = arrayElementSegments(rhsSeg.start, rhsClose);
+        for (let idx = 0; idx < lhsSub.length; idx += 1) {
+          if (segmentKnownAliasFor(lhsSub[idx], rhsSub[idx], targetName)) return true;
+        }
+      }
+      return false;
+    }
+    const lhsNames = [];
+    collectPatternNames(tokens, matches, lhsSeg.start, lhsSeg.end, lhsNames);
+    if (!lhsNames.includes(targetName)) return false;
+    return isKnownAliasExpression(rhsSeg.start)
+      || isNodeTestRequireRhs(tokens, matches, rhsSeg.start)
+      || isNodeTestAwaitedImportRhs(tokens, matches, rhsSeg.start);
+  };
   for (let i = start; i < end; i += 1) {
-    if (tokens[i]?.type === 'ident' && tokens[i].value === name && !isPropertyAccessAt(tokens, i)
-        && tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '='
-        && isKnownAliasExpression(i + 2)) {
-      return true;
+    if (tokens[i]?.type === 'ident' && tokens[i].value === name && !isPropertyAccessAt(tokens, i)) {
+      const rhsStart = assignmentRhsForIdent(i);
+      if (rhsStart >= 0 && isKnownAliasExpression(rhsStart)) return true;
     }
     if (!(tokens[i]?.type === 'punct' && tokens[i].value === '=')) continue;
     const prev = tokens[i - 1];
@@ -1955,17 +1992,7 @@ function hasKnownTestAliasAssignment(tokens, matches, name, start, end, helpers)
     const lhsSegments = arrayElementSegments(open, i - 1);
     const rhsSegments = arrayElementSegments(rhsOpen, rhsClose);
     for (let idx = 0; idx < lhsSegments.length; idx += 1) {
-      const lhs = lhsSegments[idx];
-      const rhs = rhsSegments[idx];
-      if (!lhs || !rhs) continue;
-      const lhsNames = [];
-      collectPatternNames(tokens, matches, lhs.start, lhs.end, lhsNames);
-      if (!lhsNames.includes(name)) continue;
-      if (isKnownAliasExpression(rhs.start)
-          || isNodeTestRequireRhs(tokens, matches, rhs.start)
-          || isNodeTestAwaitedImportRhs(tokens, matches, rhs.start)) {
-        return true;
-      }
+      if (segmentKnownAliasFor(lhsSegments[idx], rhsSegments[idx], name)) return true;
     }
   }
   return false;
@@ -1973,10 +2000,10 @@ function hasKnownTestAliasAssignment(tokens, matches, name, start, end, helpers)
 
 function collectExecutionRegions(tokens, matches, layout) {
   const regions = [];
-  const add = (start, end) => {
+  const add = (start, end, kind = 'conditional') => {
     if (!Number.isInteger(start) || !Number.isInteger(end) || end <= start) return;
     if (start < 0 || start >= tokens.length) return;
-    regions.push({ start, end: Math.min(end, tokens.length) });
+    regions.push({ start, end: Math.min(end, tokens.length), kind });
   };
   const arrowParamsStart = (arrowIndex) => {
     const prev = tokens[arrowIndex - 1];
@@ -1997,14 +2024,14 @@ function collectExecutionRegions(tokens, matches, layout) {
       const paramsOpen = matches.get(open - 1);
       if (paramsOpen !== undefined) start = paramsOpen;
     }
-    add(start, close);
+    add(start, close, 'function');
   }
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
     if (token?.type === 'punct' && token.value === '=>') {
       const bodyStart = i + 1;
       if (tokens[bodyStart]?.type !== 'punct' || tokens[bodyStart].value !== '{') {
-        add(arrowParamsStart(i), conciseArrowBodyEnd(tokens, matches, bodyStart));
+        add(arrowParamsStart(i), conciseArrowBodyEnd(tokens, matches, bodyStart), 'function');
       }
     }
   }
@@ -2351,9 +2378,10 @@ function collectTestImports(tokens, matches) {
     aliases: new Map(),
     namespaces: new Set(),
   });
-  const restrictWriteScope = (scope, index) => {
+  const restrictToRegions = (scope, index, functionOnly) => {
     let region = null;
     for (const candidate of executionRegions) {
+      if (functionOnly && candidate.kind !== 'function') continue;
       if (index < candidate.start || index >= candidate.end) continue;
       if (!region || (candidate.end - candidate.start) < (region.end - region.start)) {
         region = candidate;
@@ -2365,6 +2393,8 @@ function collectTestImports(tokens, matches) {
     if (start < end && index >= start && index < end) return { start, end };
     return scope;
   };
+  const restrictWriteScope = (scope, index) => restrictToRegions(scope, index, false);
+  const restrictAliasScope = (scope, index) => restrictToRegions(scope, index, true);
   let bindingSeq = 0;
   const pushAlias = (name, value, scope, pos) => {
     if (typeof name !== 'string' || !name) return;
@@ -2612,6 +2642,56 @@ function collectTestImports(tokens, matches) {
     if (binding.value) return { alias: binding.value };
     return null;
   };
+  const knownValueBefore = (name, beforeIndex) => {
+    const literalInfoAt = (start) => {
+      const token = tokens[start];
+      if (!token) return null;
+      if (token.type === 'number') {
+        const value = Number(token.value.replace(/_/g, ''));
+        if (!Number.isNaN(value)) return { truthy: Boolean(value), nullish: false };
+        return null;
+      }
+      if (token.type === 'string') return { truthy: token.value.length > 0, nullish: false };
+      if (token.type === 'template' && !token.hasInterpolation) {
+        return { truthy: token.value.length > 0, nullish: false };
+      }
+      if (token.type === 'ident' && !isPropertyAccessAt(tokens, start)) {
+        if (token.value === 'true') return { truthy: true, nullish: false };
+        if (token.value === 'false') return { truthy: false, nullish: false };
+        if (token.value === 'null' || token.value === 'undefined') {
+          return { truthy: false, nullish: true };
+        }
+        return null;
+      }
+      if (token.type === 'punct' && (token.value === '{' || token.value === '[')) {
+        return { truthy: true, nullish: false };
+      }
+      return null;
+    };
+    for (let k = beforeIndex - 1; k >= 0; k -= 1) {
+      const token = tokens[k];
+      if (!(token?.type === 'ident' && token.value === name) || isPropertyAccessAt(tokens, k)) continue;
+      const next = tokens[k + 1];
+      const prev = tokens[k - 1];
+      const isDeclaration = prev?.type === 'ident' && ['let', 'const', 'var'].includes(prev.value)
+        && !isPropertyAccessAt(tokens, k - 1);
+      if (next?.type === 'punct' && next.value === '=') {
+        if (tokens[k + 2]?.type === 'punct' && tokens[k + 2].value === '=') continue;
+        if (isDeclaration) return literalInfoAt(k + 2);
+        return null;
+      }
+      if ((next?.type === 'punct' && (next.value === ';' || next.value === ',')) && isDeclaration) {
+        return { truthy: false, nullish: true };
+      }
+      if (next?.type === 'punct' && ['+', '-', '&', '|', '?'].includes(next.value)
+          && tokens[k + 2]?.type === 'punct'
+          && (tokens[k + 2].value === next.value || tokens[k + 2].value === '=')) {
+        return null;
+      }
+      if (next?.type === 'punct' && ['+', '-', '*', '/', '%', '^'].includes(next.value)) return null;
+    }
+    return null;
+  };
   const isStatementLabelColonAt = (colonIndex) => {
     if (!(tokens[colonIndex]?.type === 'punct' && tokens[colonIndex].value === ':')) return false;
     const label = tokens[colonIndex - 1];
@@ -2725,7 +2805,6 @@ function collectTestImports(tokens, matches) {
       if (!(tokens[i]?.type === 'punct' && tokens[i].value === '=')) continue;
       const op = assignmentOperatorAt(i);
       if (!op) continue;
-      if (op.kind === 'or' || op.kind === 'nullish') continue;
       const prev = tokens[op.start - 1];
       if (op.kind === 'plain' && prev?.type === 'punct' && (prev.value === '}' || prev.value === ']')) {
         const open = matches.get(op.start - 1);
@@ -2735,7 +2814,7 @@ function collectTestImports(tokens, matches) {
         if (!beforeOpen) {
           patternContext = true;
         } else if (beforeOpen.type === 'punct') {
-          if ([',', ';', '{', '}'].includes(beforeOpen.value)) {
+          if ([',', ';', '{', '}', '='].includes(beforeOpen.value)) {
             patternContext = true;
           } else if (beforeOpen.value === '(') {
             const parenIndex = open - 1;
@@ -2755,9 +2834,18 @@ function collectTestImports(tokens, matches) {
         collectPatternNames(tokens, matches, open, op.start - 1, names);
         const uniqueNames = [...new Set(names)];
         const assignAlias = (name, value) => {
-          const scope = restrictWriteScope(declScope ?? scopeForWrite(name, i), i);
+          const scope = restrictAliasScope(declScope ?? scopeForWrite(name, i), i);
           if (!aliasStateMatches(name, value, scope, i)) {
             pushAlias(name, value, scope, i);
+            changed = true;
+          }
+        };
+        const assignNamespace = (name) => {
+          const scope = restrictAliasScope(declScope ?? scopeForWrite(name, i), i);
+          const latest = findLatestBinding(name, i, { aliasScopes, namespaceScopes });
+          if (!(latest && latest.kind === 'namespace' && latest.pos === i
+              && latest.start === scope.start && latest.end === scope.end)) {
+            pushNamespace(name, scope, i);
             changed = true;
           }
         };
@@ -2778,40 +2866,62 @@ function collectTestImports(tokens, matches) {
           const rhsInfos = rhsArrayAliasInfos(i + 1);
           if (rhsInfos) {
             const handled = new Set();
-            let k = open + 1;
-            let idx = 0;
-            while (k < op.start - 1) {
-              if (tokens[k]?.type === 'punct' && tokens[k].value === ',') {
-                k += 1;
-                idx += 1;
-                continue;
-              }
-              const segEnd = patternSegmentEnd(tokens, matches, k, op.start - 1);
-              if (segEnd > k) {
-                const simpleIdent = segEnd === k + 1 && tokens[k]?.type === 'ident'
-                  && !isPropertyAccessAt(tokens, k);
-                const elementInfo = idx < rhsInfos.length ? rhsInfos[idx] : null;
-                if (simpleIdent && elementInfo && !elementInfo.ignore) {
-                  const name = tokens[k].value;
-                  if (elementInfo.alias) {
-                    assignAlias(name, elementInfo.alias);
-                    handled.add(name);
-                  } else if (elementInfo.namespace) {
-                    const scope = restrictWriteScope(declScope ?? scopeForWrite(name, i), i);
-                    const latest = findLatestBinding(name, i, { aliasScopes, namespaceScopes });
-                    if (!(latest && latest.kind === 'namespace' && latest.pos === i
-                        && latest.start === scope.start && latest.end === scope.end)) {
-                      pushNamespace(name, scope, i);
-                      changed = true;
-                    }
-                    handled.add(name);
-                  }
+            const rhsClose = matches.get(i + 1);
+            const arrayPatternEnd = (segStart, limit) => {
+              const end = patternSegmentEnd(tokens, matches, segStart, limit);
+              return end > segStart ? end : segStart + 1;
+            };
+            const propagatePair = (lhsSeg, rhsSeg) => {
+              if (!lhsSeg || !rhsSeg) return;
+              if (tokens[lhsSeg.start]?.type === 'punct' && tokens[lhsSeg.start].value === '['
+                  && tokens[rhsSeg.start]?.type === 'punct' && tokens[rhsSeg.start].value === '[') {
+                const lhsClose = matches.get(lhsSeg.start);
+                const rhsSubClose = matches.get(rhsSeg.start);
+                if (lhsClose !== undefined && rhsSubClose !== undefined) {
+                  propagateArray(lhsSeg.start, lhsClose, rhsSeg.start, rhsSubClose);
                 }
+                return;
               }
-              k = Math.max(segEnd, k + 1);
-              if (tokens[k]?.type === 'punct' && tokens[k].value === ',') k += 1;
-              idx += 1;
-            }
+              const simpleIdent = lhsSeg.end === lhsSeg.start + 1
+                && tokens[lhsSeg.start]?.type === 'ident'
+                && !isPropertyAccessAt(tokens, lhsSeg.start);
+              if (!simpleIdent) return;
+              const name = tokens[lhsSeg.start].value;
+              const elementInfo = rhsAliasInfo(rhsSeg.start);
+              if (!elementInfo || elementInfo.ignore) return;
+              if (elementInfo.alias) {
+                assignAlias(name, elementInfo.alias);
+                handled.add(name);
+              } else if (elementInfo.namespace) {
+                assignNamespace(name);
+                handled.add(name);
+              }
+            };
+            const propagateArray = (lhsOpen, lhsClose, rhsOpen, rhsSubClose) => {
+              let k = lhsOpen + 1;
+              let r = rhsOpen + 1;
+              while (k < lhsClose || r < rhsSubClose) {
+                let lhsSeg = null;
+                let rhsSeg = null;
+                while (k < lhsClose && tokens[k]?.type === 'punct' && tokens[k].value === ',') k += 1;
+                if (k < lhsClose) {
+                  const segEnd = arrayPatternEnd(k, lhsClose);
+                  lhsSeg = { start: k, end: segEnd };
+                  k = segEnd;
+                  if (tokens[k]?.type === 'punct' && tokens[k].value === ',') k += 1;
+                }
+                while (r < rhsSubClose && tokens[r]?.type === 'punct' && tokens[r].value === ',') r += 1;
+                if (r < rhsSubClose) {
+                  const segEnd = arrayPatternEnd(r, rhsSubClose);
+                  rhsSeg = { start: r, end: segEnd };
+                  r = segEnd;
+                  if (tokens[r]?.type === 'punct' && tokens[r].value === ',') r += 1;
+                }
+                if (!lhsSeg && !rhsSeg) break;
+                if (lhsSeg && rhsSeg) propagatePair(lhsSeg, rhsSeg);
+              }
+            };
+            propagateArray(open, op.start - 1, i + 1, rhsClose ?? (i + 1));
             for (const name of uniqueNames) {
               if (!handled.has(name)) clearName(name);
             }
@@ -2840,12 +2950,45 @@ function collectTestImports(tokens, matches) {
       const lhs = tokens[lhsIndex].value;
       const declKind = op.kind === 'plain' && lhsIndex === op.start - 1 ? declarationKindAt(lhsIndex) : null;
       const declScope = declKind ? scopeRangeFor(tokens, matches, layout, i, declKind) : null;
-      const targetScope = () => restrictWriteScope(declScope ?? scopeForWrite(lhs, i), i);
+      const targetScope = () => {
+        const base = declScope ?? scopeForWrite(lhs, i);
+        return op.kind === 'or' || op.kind === 'nullish'
+          ? restrictWriteScope(base, i)
+          : restrictAliasScope(base, i);
+      };
       const info = op.kind === 'compound' ? null : rhsAliasInfo(i + 1);
+      const latest = findLatestBinding(lhs, i, { aliasScopes, namespaceScopes });
+      if (op.kind === 'and' && !(latest && (latest.kind === 'alias' || latest.kind === 'namespace'))) {
+        const current = knownValueBefore(lhs, lhsIndex);
+        if (current && !current.truthy) continue;
+      }
+      if (op.kind === 'or' || op.kind === 'nullish') {
+        if (latest && (latest.kind === 'alias' || latest.kind === 'namespace')) continue;
+        const current = knownValueBefore(lhs, lhsIndex);
+        if (current) {
+          const rhsMayRun = op.kind === 'or' ? !current.truthy : current.nullish;
+          if (!rhsMayRun) continue;
+        }
+        if (info && !info.ignore) {
+          const scope = targetScope();
+          if (info.namespace) {
+            if (!(latest && latest.kind === 'namespace' && latest.pos === i
+                && latest.start === scope.start && latest.end === scope.end)) {
+              pushNamespace(lhs, scope, i);
+              changed = true;
+            }
+          } else if (info.alias) {
+            if (!aliasStateMatches(lhs, info.alias, scope, i)) {
+              pushAlias(lhs, info.alias, scope, i);
+              changed = true;
+            }
+          }
+        }
+        continue;
+      }
       if (info && !info.ignore) {
         if (info.namespace) {
           const scope = targetScope();
-          const latest = findLatestBinding(lhs, i, { aliasScopes, namespaceScopes });
           if (!(latest && latest.kind === 'namespace' && latest.pos === i
               && latest.start === scope.start && latest.end === scope.end)) {
             pushNamespace(lhs, scope, i);
@@ -2859,9 +3002,8 @@ function collectTestImports(tokens, matches) {
           }
         }
       } else {
-        const latest = findLatestBinding(lhs, i, { aliasScopes, namespaceScopes });
         if (latest && !(latest.kind === 'clear' && latest.pos === i)) {
-          const scope = targetScope();
+          const scope = restrictWriteScope(declScope ?? scopeForWrite(lhs, i), i);
           if (!clearStateMatches(lhs, scope, i)) {
             pushClear(lhs, scope, i);
             changed = true;
@@ -4005,8 +4147,10 @@ function inspectTestCallee(tokens, matches, helpers, baseIndex, afterIndex, opti
   if (directCallOpen >= 0) {
     if (optionsAllowed) {
       const directName = tokens[baseIndex]?.type === 'ident' ? tokens[baseIndex].value : null;
-      const isOnlyDirect = directName === 'only'
-        || scopedAliasValue(directName, baseIndex, helpers) === 'only';
+      const directAlias = directName ? scopedAliasValue(directName, baseIndex, helpers) : null;
+      const isOnlyDirect = directAlias !== null
+        ? directAlias === 'only'
+        : directName === 'only';
       if (isOnlyDirect && !isMethodDefinitionName(tokens, matches, baseIndex)) {
         flag(tokens[baseIndex]);
       }
@@ -4022,8 +4166,10 @@ function inspectTestCallee(tokens, matches, helpers, baseIndex, afterIndex, opti
     if (invocationOpen >= 0) {
       if (optionsAllowed) {
         const directName = tokens[baseIndex]?.type === 'ident' ? tokens[baseIndex].value : null;
-        const isOnlyDirect = directName === 'only'
-        || scopedAliasValue(directName, baseIndex, helpers) === 'only';
+        const directAlias = directName ? scopedAliasValue(directName, baseIndex, helpers) : null;
+        const isOnlyDirect = directAlias !== null
+          ? directAlias === 'only'
+          : directName === 'only';
         if (isOnlyDirect && !isMethodDefinitionName(tokens, matches, baseIndex)) {
           flag(tokens[baseIndex]);
         }

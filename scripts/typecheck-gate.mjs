@@ -20,33 +20,35 @@ import { fileURLToPath } from 'node:url';
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const DEFAULT_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
 
-export const RULES = Object.freeze(['TYPECHECK_PARSE_FAILED', 'TYPECHECK_NO_FILES']);
+export const RULES = Object.freeze(['TYPECHECK_PARSE_FAILED', 'TYPECHECK_NO_FILES', 'TYPECHECK_READ_FAILED']);
 
 const SOURCE_EXTENSIONS = new Set(['.mjs', '.js', '.cjs']);
 const SKIP_DIRS = new Set(['node_modules', '.git', '.runtime', '.loopx']);
 const MAX_CONCURRENCY = Math.max(1, Math.min(8, os.availableParallelism?.() ?? 4));
 
-function walk(dir, out) {
+function walk(dir, out, errors, root) {
   if (!fs.existsSync(dir)) return;
   let entries;
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    const rel = path.relative(root, dir).split(path.sep).join('/') || '.';
+    errors.push({ rel, message: error?.message ?? String(error) });
     return;
   }
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name)) walk(full, out);
+      if (!SKIP_DIRS.has(entry.name)) walk(full, out, errors, root);
     } else if (entry.isFile() && SOURCE_EXTENSIONS.has(path.extname(entry.name))) {
       out.push(full);
     }
   }
 }
 
-function listModules(root) {
+function listModules(root, errors) {
   const files = [];
-  walk(root, files);
+  walk(root, files, errors, root);
   return [...new Set(files)]
     .map((abs) => path.relative(root, abs).split(path.sep).join('/'))
     .sort();
@@ -97,7 +99,18 @@ async function runPool(items, limit, worker) {
 
 export async function runGuard({ root = DEFAULT_ROOT } = {}) {
   const resolvedRoot = path.resolve(root);
-  const modules = listModules(resolvedRoot);
+  const readErrors = [];
+  const modules = listModules(resolvedRoot, readErrors);
+  if (readErrors.length > 0) {
+    return {
+      ok: false,
+      root: resolvedRoot,
+      findings: readErrors.map(({ rel, message }) => ({
+        code: 'TYPECHECK_READ_FAILED', path: rel, message,
+      })),
+      summary: { modules: modules.length, findings: readErrors.length },
+    };
+  }
   if (modules.length === 0) {
     return {
       ok: false,

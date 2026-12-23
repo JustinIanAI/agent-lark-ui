@@ -2518,3 +2518,176 @@ test('build-gate handles R22 slash extglobs, empty alternatives and dollar brace
     });
   }
 });
+
+test('lint-gate handles R23 conditional aliases, compound assignments, nested destructuring and only bindings', async () => {
+  await withFixture({
+    'test/r23-conditional.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t;',
+      'if (process.env.FLAG) t = test.only;',
+      "t('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r23-function-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t;',
+      'function wire() { t = test.only; }',
+      "t('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r23-and-alias.test.mjs': [
+      "import { test } from 'node:test';",
+      'let run = 1;',
+      'run &&= test.only;',
+      "run('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r23-or-alias.test.mjs': [
+      "import { test } from 'node:test';",
+      'let run;',
+      'run ||= test.only;',
+      "run('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r23-nested-array.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t;',
+      '[[t]] = [[test.only]];',
+      "t('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r23-chained-array.test.mjs': [
+      "import { test } from 'node:test';",
+      'let g, t;',
+      'g = [t] = [test.only];',
+      "t('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r23-or-truthy-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let run = 1;',
+      'run ||= test.only;',
+      "run('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r23-and-falsy-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let run = 0;',
+      'run &&= test.only;',
+      "run('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r23-only-import-clean.test.mjs': [
+      "import { test as only } from 'node:test';",
+      "only('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r23-only-const-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'const only = test;',
+      "only('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r23-only-import-focused.test.mjs': [
+      "import { only } from 'node:test';",
+      "only('focused', () => {});",
+      '',
+    ].join('\n'),
+  }, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    const focused = result.findings
+      .filter((finding) => finding.code === 'LINT_FOCUSED_TEST')
+      .map((finding) => `${finding.path}:${finding.line}`)
+      .sort();
+    assert.deepEqual(focused, [
+      'test/r23-and-alias.test.mjs:4',
+      'test/r23-chained-array.test.mjs:4',
+      'test/r23-conditional.test.mjs:4',
+      'test/r23-nested-array.test.mjs:4',
+      'test/r23-only-import-focused.test.mjs:2',
+      'test/r23-or-alias.test.mjs:4',
+    ], JSON.stringify(result.findings));
+  });
+});
+
+test('build-gate handles R23 nested exports, subdirectory ignores, brace literals and dot-underscore dirs', async () => {
+  await withFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { './*': './src/*.mjs' },
+      files: ['src/index.mjs'],
+    })}\n`,
+    'src/index.mjs': 'export const a = 1;\n',
+    'src/nested/b.mjs': 'export const b = 2;\n',
+  }, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, false);
+    assert.ok(result.findings.some((finding) => finding.code === 'BUILD_ENTRY_NOT_PACKED'
+      && finding.path === 'src/nested/b.mjs'), JSON.stringify(result.findings));
+  });
+
+  await withFixture(validPackageFixture({
+    'src/index.mjs': "export { value } from './internal.mjs';\n",
+    'src/internal.mjs': 'export const value = 1;\n',
+    'src/.npmignore': 'internal.mjs\n',
+  }), async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, false);
+    assert.ok(result.findings.some((finding) => finding.code === 'BUILD_IMPORT_NOT_PACKED'
+      && finding.path === 'src/index.mjs'), JSON.stringify(result.findings));
+  });
+
+  await withFixture(validPackageFixture({
+    'src/index.mjs': "export { value } from './internal.mjs';\n",
+    'src/internal.mjs': 'export const value = 1;\n',
+    'src/.npmignore': '!internal.mjs\n',
+    'src/.gitignore': 'internal.mjs\n',
+  }), async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  await withFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './src/{v}/a.js' },
+      files: ['src/{v}/{a,b}.js'],
+    })}\n`,
+    'src/{v}/a.js': 'export const x = 1;\n',
+  }, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  await withFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './src/._hidden/index.mjs' },
+    })}\n`,
+    'src/._hidden/index.mjs': 'export const x = 1;\n',
+  }, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, false);
+    assert.ok(result.findings.some((finding) => finding.code === 'BUILD_ENTRY_NOT_PACKED'
+      && finding.path === 'src/._hidden/index.mjs'), JSON.stringify(result.findings));
+  });
+});
+
+test('typecheck-gate fails closed when a source directory cannot be read', async () => {
+  await withFixture({
+    'src/ok.mjs': 'export const ok = 1;\n',
+    'src/locked/bad.mjs': 'export const hidden = 2;\n',
+  }, async (root) => {
+    const locked = path.join(root, 'src', 'locked');
+    fs.chmodSync(locked, 0o000);
+    try {
+      const result = await runTypecheck({ root });
+      assert.equal(result.ok, false);
+      assert.deepEqual(codesFor(result), ['TYPECHECK_READ_FAILED']);
+      assert.equal(result.findings[0].path, 'src/locked');
+    } finally {
+      fs.chmodSync(locked, 0o755);
+    }
+  });
+});

@@ -1858,3 +1858,96 @@ test('build-gate handles R17 brace ranges and ordered files rules', async () => 
     assert.ok(codesFor(result).includes('BUILD_IMPORT_NOT_PACKED'), JSON.stringify(codesFor(result)));
   });
 });
+
+test('lint-gate handles R18 scoped focused-test aliases', async () => {
+  await withFixture({
+    'test/r18-focused-before-plain.test.mjs': [
+      "import { test } from 'node:test';",
+      '{',
+      '  const t = test.only;',
+      "  t('focused', () => {});",
+      '}',
+      '{',
+      '  const t = test;',
+      "  t('plain', () => {});",
+      '}',
+      '',
+    ].join('\n'),
+    'test/r18-plain-before-focused.test.mjs': [
+      "import { test } from 'node:test';",
+      '{',
+      '  const t = test;',
+      "  t('plain', () => {});",
+      '}',
+      '{',
+      '  const t = test.only;',
+      "  t('focused', () => {});",
+      '}',
+      '',
+    ].join('\n'),
+  }, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    const focused = result.findings.filter((finding) => finding.code === 'LINT_FOCUSED_TEST');
+    assert.deepEqual(
+      focused.map((finding) => `${finding.path}:${finding.line}`),
+      [
+        'test/r18-focused-before-plain.test.mjs:4',
+        'test/r18-plain-before-focused.test.mjs:8',
+      ],
+      JSON.stringify(result.findings),
+    );
+  });
+});
+
+test('build-gate handles R18 packlist ordering, root entries, glob classes and CJS requires', async () => {
+  for (const [name, files, expectedOk] of [
+    ['positive-specific-before-negative', ['src/index.mjs', 'src/mod.mjs', '!src/mod.mjs'], true],
+    ['negative-specific-before-positive', ['src/index.mjs', '!src/mod.mjs', 'src/mod.mjs'], false],
+    ['directory-then-specific-negative', ['src', '!src/mod.mjs', 'src'], false],
+    ['root-anchored-files-entry', ['/src'], true],
+    ['empty-extglob-alternative', ['src/index.mjs', 'src/@(|mod).mjs'], true],
+    ['posix-alpha-class', ['src/index.mjs', 'src/[[:alpha:]][[:alpha:]][[:alpha:]].mjs'], true],
+  ]) {
+    await withFixture({
+      'package.json': `${JSON.stringify({
+        name: 'fixture',
+        exports: { '.': './src/index.mjs' },
+        files,
+      })}\n`,
+      'src/index.mjs': "import './mod.mjs';\nexport const x = 1;\n",
+      'src/mod.mjs': 'export const y = 2;\n',
+    }, async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, expectedOk, `${name}: ${JSON.stringify(result.findings)}`);
+    });
+  }
+
+  await withFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './src/index.cjs' },
+      files: ['src/index.cjs', 'src/helper.cjs'],
+    })}\n`,
+    'src/index.cjs': "require('./helper.cjs');\nrequire('./missing.cjs');\n",
+    'src/helper.cjs': 'module.exports = 1;\n',
+  }, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, false);
+    assert.ok(codesFor(result).includes('BUILD_IMPORT_UNRESOLVED'), JSON.stringify(result.findings));
+  });
+
+  await withFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './src/index.cjs' },
+      files: ['src/index.cjs'],
+    })}\n`,
+    'src/index.cjs': "require('./helper.cjs');\n",
+    'src/helper.cjs': 'module.exports = 1;\n',
+  }, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, false);
+    assert.ok(codesFor(result).includes('BUILD_IMPORT_NOT_PACKED'), JSON.stringify(result.findings));
+  });
+});

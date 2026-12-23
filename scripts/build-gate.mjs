@@ -173,6 +173,23 @@ function expandBraces(pattern) {
   return out;
 }
 
+const POSIX_CLASS_BODIES = Object.freeze({
+  alnum: 'A-Za-z0-9',
+  alpha: 'A-Za-z',
+  ascii: '\\x00-\\x7F',
+  blank: ' \\t',
+  cntrl: '\\x00-\\x1F\\x7F',
+  digit: '0-9',
+  graph: '!-~',
+  lower: 'a-z',
+  print: ' -~',
+  punct: '!-\\/:-@\\[-`{-~',
+  space: '\\s',
+  upper: 'A-Z',
+  word: 'A-Za-z0-9_',
+  xdigit: '0-9A-Fa-f',
+});
+
 function escapeRegexLiteralChar(ch) {
   return '\\^$.|+()[]{}*?-'.includes(ch) ? `\\${ch}` : ch;
 }
@@ -205,6 +222,17 @@ function compileCharClass(pattern, start) {
     if (ch === ']') {
       closed = true;
       break;
+    }
+    if (ch === '[' && pattern[i + 1] === ':') {
+      const posixEnd = pattern.indexOf(':]', i + 2);
+      if (posixEnd > i + 2) {
+        const className = pattern.slice(i + 2, posixEnd);
+        if (Object.prototype.hasOwnProperty.call(POSIX_CLASS_BODIES, className)) {
+          body += POSIX_CLASS_BODIES[className];
+          i = posixEnd + 1;
+          continue;
+        }
+      }
     }
     if (ch === '\\' || ch === '^' || ch === '[') {
       body += `\\${ch}`;
@@ -310,7 +338,7 @@ function compileGlobFragment(pattern) {
       const close = findExtglobClose(pattern, i + 1);
       if (close > i + 2) {
         const body = pattern.slice(i + 2, close);
-        const alternatives = splitExtglobAlternatives(body).filter((alt) => alt.length > 0);
+        const alternatives = splitExtglobAlternatives(body);
         if (alternatives.length > 0) {
           const altSource = alternatives.map(compileGlobFragment).join('|');
           if (ch === '@') out += `(?:${altSource})`;
@@ -412,17 +440,46 @@ function isAlwaysIncludedPath(rel, pkg) {
   return collectBinTargets(pkg.bin).some((target) => rel === normalizeRel(target));
 }
 
-function isPublishablePath(rel, pkg) {
+function normalizeFilesEntry(entry) {
+  let target = String(entry);
+  let negated = false;
+  if (target.startsWith('!')) {
+    negated = true;
+    target = target.slice(1);
+  }
+  if (target.startsWith('./')) target = target.slice(1);
+  target = target.replace(/^\/+/, '');
+  return { negated, target };
+}
+
+function isPublishablePath(rel, pkg, root) {
   if (isAlwaysIncludedPath(rel, pkg)) return true;
   if (!Array.isArray(pkg.files)) return true;
-  let included = false;
-  for (const entry of pkg.files) {
-    if (typeof entry !== 'string' || entry.length === 0) continue;
-    if (entry.startsWith('!')) {
-      if (matchesFileEntry(rel, entry.slice(1))) included = false;
-    } else if (matchesFileEntry(rel, entry)) {
-      included = true;
+  const entries = [];
+  for (const rawEntry of pkg.files) {
+    if (typeof rawEntry !== 'string' || rawEntry.length === 0) continue;
+    const normalized = normalizeFilesEntry(rawEntry);
+    if (!normalized.target) continue;
+    let specificFile = false;
+    if (root) {
+      try {
+        specificFile = fs.lstatSync(path.resolve(root, normalized.target)).isFile();
+      } catch {
+        specificFile = false;
+      }
     }
+    entries.push({ negated: normalized.negated, target: normalized.target, specificFile });
+  }
+  const lowerRel = rel.toLowerCase();
+  for (const entry of entries) {
+    if (!entry.specificFile) continue;
+    if (entry.target.replace(/\/+$/, '').toLowerCase() !== lowerRel) continue;
+    return !entry.negated;
+  }
+  let included = false;
+  for (const entry of entries) {
+    if (entry.specificFile) continue;
+    if (matchesFileEntry(rel, entry.target)) included = !entry.negated;
   }
   return included;
 }
@@ -1777,6 +1834,10 @@ function extractSpecifiers(text, isModule = true) {
       if (!isFromClauseAt(tokens, index)) continue;
       const next = tokens[index + 1];
       if (next?.type === 'string') specifiers.push(next.value);
+    } else if (!isModule && token.value === 'require' && tokens[index + 1]?.type === 'punct'
+        && tokens[index + 1].value === '(') {
+      const literal = readDynamicLiteral(tokens, index + 1);
+      if (literal !== null) specifiers.push(literal);
     }
   }
   return specifiers;
@@ -1873,9 +1934,11 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
   }
   for (const entry of pkg.files ?? []) {
     if (typeof entry !== 'string' || entry.startsWith('!')) continue;
-    const rel = normalizeRel(entry);
+    const filesTarget = normalizeFilesEntry(entry).target;
+    if (!filesTarget) continue;
+    const rel = normalizeRel(filesTarget);
     if (hasGlobMagic(rel)) {
-      if (rel.startsWith('/') || rel.split('/').includes('..')) {
+      if (rel.split('/').includes('..')) {
         push('BUILD_FILES_INVALID', rel, 'files glob escapes repository root');
       }
       continue;
@@ -1891,7 +1954,7 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
     push('BUILD_NO_ENTRYPOINTS', 'package.json', 'no exports or bin entry points found');
   }
   for (const rel of entryPaths) {
-    if (!isPublishablePath(rel, pkg)) {
+    if (!isPublishablePath(rel, pkg, resolvedRoot)) {
       push('BUILD_ENTRY_NOT_PACKED', rel, 'entry point is excluded from the published package files list');
     }
   }
@@ -1951,7 +2014,7 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
         continue;
       }
       const targetRel = normalizeRel(path.relative(realRoot, candidateInfo.real ?? candidate));
-      if (!isPublishablePath(targetRel, pkg)) {
+      if (!isPublishablePath(targetRel, pkg, resolvedRoot)) {
         push('BUILD_IMPORT_NOT_PACKED', rel, `imported module is excluded from the published package: ${specifier}`);
         continue;
       }

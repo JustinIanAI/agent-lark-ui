@@ -1768,7 +1768,11 @@ function patternEndForAssignedTestImport(tokens, matches, callIndex, requireAwai
   return -1;
 }
 
-function collectDestructuredTestAliases(tokens, matches, patternEnd, aliases) {
+function collectDestructuredTestAliases(tokens, matches, patternEnd, aliases, onAlias) {
+  const recordAlias = (name, value) => {
+    aliases.set(name, value);
+    if (onAlias) onAlias(name, value);
+  };
   if (!(tokens[patternEnd]?.type === 'punct' && tokens[patternEnd].value === '}')) return;
   const open = matches.get(patternEnd);
   if (open === undefined) return;
@@ -1806,7 +1810,7 @@ function collectDestructuredTestAliases(tokens, matches, patternEnd, aliases) {
       if (tokens[k + 1]?.type === 'punct' && tokens[k + 1].value === ':') {
         valueStart = k + 2;
       } else if (TEST_CALLEES.has(original)) {
-        aliases.set(original, original);
+        recordAlias(original, original);
       }
     } else if (first?.type === 'punct' && first.value === '[' && k < propEnd) {
       const keyClose = matches.get(k);
@@ -1824,10 +1828,10 @@ function collectDestructuredTestAliases(tokens, matches, patternEnd, aliases) {
       if (valueToken?.type === 'punct' && valueToken.value === '{') {
         const nestedEnd = matches.get(valueStart);
         if (nestedEnd !== undefined && nestedEnd < propEnd) {
-          collectDestructuredTestAliases(tokens, matches, nestedEnd, aliases);
+          collectDestructuredTestAliases(tokens, matches, nestedEnd, aliases, recordAlias);
         }
       } else if (valueToken?.type === 'ident' && !isPropertyAccessAt(tokens, valueStart)) {
-        if (TEST_CALLEES.has(original)) aliases.set(valueToken.value, original);
+        if (TEST_CALLEES.has(original)) recordAlias(valueToken.value, original);
       }
     }
     k = propEnd;
@@ -1884,6 +1888,10 @@ function propertyChainAfterModuleCall(tokens, matches, callIndex, callClose) {
 function isKnownTestAliasRhs(tokens, matches, start, helpers) {
   const token = tokens[start];
   if (!(token?.type === 'ident' && !isPropertyAccessAt(tokens, start))) return false;
+  if (Array.isArray(helpers?.aliasScopes) || Array.isArray(helpers?.namespaceScopes)) {
+    return scopedNamespace(token.value, start, helpers)
+      || scopedAliasValue(token.value, start, helpers) !== null;
+  }
   return Boolean(helpers?.namespaces?.has(token.value) || helpers?.aliases?.has(token.value));
 }
 
@@ -1896,10 +1904,65 @@ function hasKnownTestAliasAssignment(tokens, matches, name, start, end, helpers)
   return false;
 }
 
+function bindingScopeRange(tokens, matches, index) {
+  let open = -1;
+  for (let i = 0; i < index; i += 1) {
+    const token = tokens[i];
+    if (!(token?.type === 'punct' && token.value === '{')) continue;
+    const close = matches.get(i);
+    if (close !== undefined && close > index && i > open) open = i;
+  }
+  if (open >= 0) return { start: open, end: matches.get(open) ?? tokens.length };
+  return { start: 0, end: tokens.length };
+}
+
+function findScopedBinding(scopes, name, index) {
+  if (!Array.isArray(scopes)) return null;
+  let best = null;
+  for (const scope of scopes) {
+    if (scope.name !== name || index < scope.start || index >= scope.end || scope.pos > index) continue;
+    if (!best || scope.pos > best.pos
+        || (scope.pos === best.pos && (scope.end - scope.start) < (best.end - best.start))) {
+      best = scope;
+    }
+  }
+  return best;
+}
+
+function scopedAliasValue(name, index, helpers) {
+  if (name === null || name === undefined) return null;
+  if (Array.isArray(helpers?.aliasScopes)) {
+    const found = findScopedBinding(helpers.aliasScopes, name, index);
+    return found ? found.value : null;
+  }
+  return helpers?.aliases?.get(name) ?? null;
+}
+
+function scopedNamespace(name, index, helpers) {
+  if (Array.isArray(helpers?.namespaceScopes)) {
+    return Boolean(findScopedBinding(helpers.namespaceScopes, name, index));
+  }
+  return Boolean(helpers?.namespaces?.has(name));
+}
+
 function collectTestImports(tokens, matches) {
   const namespaces = new Set();
+  const namespaceScopes = [];
   const aliases = new Map();
+  const aliasScopes = [];
   const nonTestBindings = [];
+  const addAlias = (name, value, pos, scopeIndex = pos) => {
+    if (typeof name !== 'string' || !name) return;
+    aliases.set(name, value);
+    const scope = bindingScopeRange(tokens, matches, scopeIndex);
+    aliasScopes.push({ name, value, start: scope.start, end: scope.end, pos });
+  };
+  const addNamespace = (name, pos, scopeIndex = pos) => {
+    if (typeof name !== 'string' || !name) return;
+    namespaces.add(name);
+    const scope = bindingScopeRange(tokens, matches, scopeIndex);
+    namespaceScopes.push({ name, start: scope.start, end: scope.end, pos });
+  };
   const collectBinding = (j) => {
     if (tokens[j]?.type === 'ident') {
       nonTestBindings.push(tokens[j].value);
@@ -1970,14 +2033,14 @@ function collectTestImports(tokens, matches) {
       continue;
     }
     if (tokens[j]?.type === 'ident') {
-      aliases.set(tokens[j].value, 'test');
+      addAlias(tokens[j].value, 'test', i, i);
       j += 1;
       if (tokens[j]?.type === 'punct' && tokens[j].value === ',') j += 1;
     }
     if (tokens[j]?.type === 'punct' && tokens[j].value === '*') {
       if (tokens[j + 1]?.type === 'ident' && tokens[j + 1].value === 'as'
           && tokens[j + 2]?.type === 'ident') {
-        namespaces.add(tokens[j + 2].value);
+        addNamespace(tokens[j + 2].value, i, i);
       }
       continue;
     }
@@ -1997,7 +2060,7 @@ function collectTestImports(tokens, matches) {
             local = tokens[m + 1].value;
             m += 2;
           }
-          if (TEST_CALLEES.has(original)) aliases.set(local, original);
+          if (TEST_CALLEES.has(original)) addAlias(local, original, i, i);
           k = m;
           if (tokens[k]?.type === 'punct' && tokens[k].value === ',') k += 1;
           continue;
@@ -2016,11 +2079,18 @@ function collectTestImports(tokens, matches) {
       const chain = callClose === undefined
         ? { saw: false, last: null }
         : propertyChainAfterModuleCall(tokens, matches, i, callClose);
-      if (!chain.saw) aliases.set(pattern.value, 'test');
-      else if (chain.last !== null && TEST_CALLEES.has(chain.last)) aliases.set(pattern.value, chain.last);
+      const pos = callClose ?? i;
+      if (!chain.saw) addAlias(pattern.value, 'test', pos, patternEnd);
+      else if (chain.last !== null && TEST_CALLEES.has(chain.last)) {
+        addAlias(pattern.value, chain.last, pos, patternEnd);
+      }
       continue;
     }
-    collectDestructuredTestAliases(tokens, matches, patternEnd, aliases);
+    const callClose = matches.get(i + 1) ?? i;
+    collectDestructuredTestAliases(
+      tokens, matches, patternEnd, aliases,
+      (name, value) => addAlias(name, value, callClose, patternEnd),
+    );
   }
   for (let i = 0; i < tokens.length; i += 1) {
     if (!isNodeTestImportCallIndex(tokens, matches, i)) continue;
@@ -2032,13 +2102,18 @@ function collectTestImports(tokens, matches) {
       const chain = callClose === undefined
         ? { saw: false, last: null }
         : propertyChainAfterModuleCall(tokens, matches, i, callClose);
-      if (!chain.saw) namespaces.add(pattern.value);
+      const pos = callClose ?? i;
+      if (!chain.saw) addNamespace(pattern.value, pos, patternEnd);
       else if (chain.last === 'only' || (chain.last !== null && TEST_CALLEES.has(chain.last))) {
-        aliases.set(pattern.value, chain.last);
+        addAlias(pattern.value, chain.last, pos, patternEnd);
       }
       continue;
     }
-    collectDestructuredTestAliases(tokens, matches, patternEnd, aliases);
+    const callClose = matches.get(i + 1) ?? i;
+    collectDestructuredTestAliases(
+      tokens, matches, patternEnd, aliases,
+      (name, value) => addAlias(name, value, callClose, patternEnd),
+    );
   }
   const shadowProbe = collectShadowBindings(tokens, matches, {
     aliases: new Map(),
@@ -2049,15 +2124,17 @@ function collectTestImports(tokens, matches) {
   const rhsAliasInfo = (start) => {
     const root = tokens[start];
     if (!(root?.type === 'ident' && !isPropertyAccessAt(tokens, start))) return null;
-    if (!(namespaces.has(root.value) || aliases.has(root.value))) return null;
     if (isRootShadowed(start, root.value)) return null;
+    const namespaceBinding = findScopedBinding(namespaceScopes, root.value, start);
+    const aliasBinding = findScopedBinding(aliasScopes, root.value, start);
+    if (!namespaceBinding && !aliasBinding) return null;
     const chain = propertyChainAt(tokens, matches, start + 1);
     if (chain.saw) {
       if (chain.last !== null && TEST_CALLEES.has(chain.last)) return { alias: chain.last };
       return { ignore: true };
     }
-    if (namespaces.has(root.value)) return { namespace: true };
-    return { alias: aliases.get(root.value) };
+    if (namespaceBinding) return { namespace: true };
+    return { alias: aliasBinding.value };
   };
   for (let pass = 0; pass < 4; pass += 1) {
     let changed = false;
@@ -2073,12 +2150,13 @@ function collectTestImports(tokens, matches) {
           || (beforeOpen.type === 'ident' && ['const', 'let', 'var'].includes(beforeOpen.value));
         if (!declarationLike) continue;
         if (!rhsAliasInfo(i + 1)) continue;
-        const beforeSize = aliases.size;
-        const beforeValues = new Map(aliases);
-        collectDestructuredTestAliases(tokens, matches, i - 1, aliases);
-        if (aliases.size !== beforeSize || [...aliases].some(([key, value]) => beforeValues.get(key) !== value)) {
-          changed = true;
-        }
+        collectDestructuredTestAliases(tokens, matches, i - 1, aliases, (name, value) => {
+          const current = findScopedBinding(aliasScopes, name, i);
+          if (!current || current.value !== value || current.pos !== i) {
+            addAlias(name, value, i, i);
+            changed = true;
+          }
+        });
         continue;
       }
       if (!(prev?.type === 'ident' && !isPropertyAccessAt(tokens, i - 1))) continue;
@@ -2089,18 +2167,24 @@ function collectTestImports(tokens, matches) {
       if (!info || info.ignore) continue;
       const lhs = prev.value;
       if (info.namespace) {
-        if (!namespaces.has(lhs)) {
-          namespaces.add(lhs);
+        const current = findScopedBinding(namespaceScopes, lhs, i);
+        if (!current || current.pos !== i) {
+          addNamespace(lhs, i, i);
           changed = true;
         }
-      } else if (info.alias && aliases.get(lhs) !== info.alias) {
-        aliases.set(lhs, info.alias);
-        changed = true;
+      } else if (info.alias) {
+        const current = findScopedBinding(aliasScopes, lhs, i);
+        if (!current || current.value !== info.alias || current.pos !== i) {
+          addAlias(lhs, info.alias, i, i);
+          changed = true;
+        }
       }
     }
     if (!changed) break;
   }
-  return { namespaces, aliases, contextScopes: [], nonTestBindings };
+  return {
+    namespaces, namespaceScopes, aliases, aliasScopes, contextScopes: [], nonTestBindings,
+  };
 }
 
 function firstParamName(tokens, matches, start, end) {
@@ -2919,7 +3003,8 @@ function isKnownReceiverIndex(tokens, matches, index, helpers) {
     return !bindings.some((binding) => binding.name === token.value
       && index >= binding.start && index < binding.end);
   }
-  if (helpers.namespaces.has(token.value) || helpers.aliases.has(token.value)) {
+  if (scopedNamespace(token.value, index, helpers)
+      || scopedAliasValue(token.value, index, helpers) !== null) {
     if (!bindings.some((binding) => binding.name === token.value
       && index >= binding.start && index < binding.end)) return true;
   }
@@ -3231,7 +3316,8 @@ function inspectTestCallee(tokens, matches, helpers, baseIndex, afterIndex, opti
   if (directCallOpen >= 0) {
     if (optionsAllowed) {
       const directName = tokens[baseIndex]?.type === 'ident' ? tokens[baseIndex].value : null;
-      const isOnlyDirect = directName === 'only' || helpers.aliases.get(directName) === 'only';
+      const isOnlyDirect = directName === 'only'
+        || scopedAliasValue(directName, baseIndex, helpers) === 'only';
       if (isOnlyDirect && !isMethodDefinitionName(tokens, matches, baseIndex)) {
         flag(tokens[baseIndex]);
       }
@@ -3247,7 +3333,8 @@ function inspectTestCallee(tokens, matches, helpers, baseIndex, afterIndex, opti
     if (invocationOpen >= 0) {
       if (optionsAllowed) {
         const directName = tokens[baseIndex]?.type === 'ident' ? tokens[baseIndex].value : null;
-        const isOnlyDirect = directName === 'only' || helpers.aliases.get(directName) === 'only';
+        const isOnlyDirect = directName === 'only'
+        || scopedAliasValue(directName, baseIndex, helpers) === 'only';
         if (isOnlyDirect && !isMethodDefinitionName(tokens, matches, baseIndex)) {
           flag(tokens[baseIndex]);
         }
@@ -3322,7 +3409,7 @@ function collectFocusedTestFindings(tokens, matches, rel, findings) {
     }
     if (token.type !== 'ident') continue;
     const isCanonical = TEST_CALLEES.has(token.value);
-    const isAlias = helpers.aliases.has(token.value);
+    const isAlias = scopedAliasValue(token.value, i, helpers) !== null;
     if (isCanonical || isAlias) {
       const prev = tokens[i - 1];
       if (prev?.type === 'punct' && prev.value === '#') continue;

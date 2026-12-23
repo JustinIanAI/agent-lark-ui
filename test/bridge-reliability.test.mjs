@@ -549,3 +549,73 @@ test('S1-T1: bridge-cli startup, shutdown, unhandled rejection and uncaught exce
     }
   }
 });
+
+test('V11-T3: dispatch passes the claim lease to post-2xx markDispatched and to lease-fenced releaseClaim on failure', async (t) => {
+  const t0 = 1_700_000_000_000;
+  // Success path: markDispatched receives leaseId + afterDelivery, no release.
+  {
+    const realInbox = makeInbox(t, { now: () => t0, maxRetries: 5 });
+    const markCalls = [];
+    let releaseCalls = 0;
+    const inbox = {
+      ...realInbox,
+      markDispatched(ids, options) {
+        markCalls.push({ ids: [...ids], options });
+        return realInbox.markDispatched(ids, options);
+      },
+      releaseClaim(ids, options) {
+        releaseCalls += 1;
+        return realInbox.releaseClaim(ids, options);
+      },
+    };
+    const handler = createIncomingHandler({
+      config: makeConfig({ inboundMaxRetries: 5 }),
+      logger: captureLogger().logger,
+      fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+      inbox,
+      sleep: async () => {},
+      nowMs: () => t0,
+    });
+    await handler(makeEvent({ message: { message_id: 'om_lease_ok' } }));
+    await handler.flush();
+    assert.equal(markCalls.length, 1);
+    assert.equal(markCalls[0].options.afterDelivery, true);
+    assert.equal(typeof markCalls[0].options.leaseId, 'string');
+    assert.ok(markCalls[0].options.leaseId.length >= 1);
+    assert.equal(releaseCalls, 0);
+    assert.equal(realInbox.recordFor('om_lease_ok').state, 'dispatched');
+    assert.equal(realInbox.recordFor('om_lease_ok').lease_id, null);
+  }
+
+  // Failure path: releaseClaim is lease-fenced with the same claim lease.
+  {
+    const realInbox = makeInbox(t, { now: () => t0, maxRetries: 5 });
+    const releaseCalls = [];
+    const inbox = {
+      ...realInbox,
+      releaseClaim(ids, options) {
+        releaseCalls.push({ ids: [...ids], options });
+        return realInbox.releaseClaim(ids, options);
+      },
+    };
+    const handler = createIncomingHandler({
+      config: makeConfig({ inboundMaxRetries: 5 }),
+      logger: captureLogger().logger,
+      fetchImpl: async () => {
+        throw makeAxiosLikeError(`POST ${WEBHOOK_URL} failed`);
+      },
+      inbox,
+      sleep: async () => {},
+      nowMs: () => t0,
+    });
+    await handler(makeEvent({ message: { message_id: 'om_lease_fail' } }));
+    await handler.flush();
+    assert.equal(releaseCalls.length, 1);
+    assert.equal(typeof releaseCalls[0].options.leaseId, 'string');
+    assert.ok(releaseCalls[0].options.leaseId.length >= 1);
+    assert.deepEqual(releaseCalls[0].ids, ['om_lease_fail']);
+    const record = realInbox.recordFor('om_lease_fail');
+    assert.equal(record.state, 'received');
+    assert.equal(record.lease_id, null);
+  }
+});

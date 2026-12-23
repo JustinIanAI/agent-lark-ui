@@ -193,3 +193,9 @@ Complete this record before execution; do not publish without all fields:
 post-`v1.0.0`). No `v1.0.0` requirement, acceptance criterion, task, or
 artifact depends on them. C9 uses only the existing inbox CLI and MCP tools,
 and user documentation does not claim those deferred capabilities as shipped.
+
+> Follow-up scope decision (2026-12-22): Wave 3.6 (`INB-001`/`INB-002`/`INB-003`)
+is now assigned to `v1.1.0` and merged with the v1.1 design S2
+(`delivery_intent` / Early Flush / priority dequeue) into one `v1.1.0` capsule.
+The `v1.0.0` scope statements above remain the frozen release-time record;
+the current roadmap state lives in the internal architecture/roadmap baseline.

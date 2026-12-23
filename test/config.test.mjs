@@ -924,3 +924,79 @@ test('loadConfig parses Feishu API and media stream timeouts with defaults, alia
     );
   }
 });
+
+test('V11-T3: inbox enabled defaults early flush and append merge true and exposes sanitized status booleans', (t) => {
+  const dir = tempDir(t);
+  const inboxPath = path.join(dir, 'inbound');
+  const envFile = writeEnv(dir, BASE_ENV);
+  const config = loadConfig({
+    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxPath },
+    envFile,
+  });
+  assert.equal(config.inboundEarlyFlush, true);
+  assert.equal(config.inboundAppendMerge, true);
+  const summary = describeConfig(config);
+  assert.equal(summary.inbound_early_flush, true);
+  assert.equal(summary.inbound_append_merge, true);
+  const serialized = JSON.stringify(summary);
+  assert.equal(serialized.includes('super-secret-value'), false);
+  assert.equal(serialized.includes('very-secret-token'), false);
+});
+
+test('V11-T3: inbox disabled forces early flush and append merge false even when envs are set', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(dir, BASE_ENV);
+  const config = loadConfig({
+    env: {
+      AGENT_LARK_INBOUND_EARLY_FLUSH: 'true',
+      AGENT_LARK_INBOUND_APPEND_MERGE: 'true',
+    },
+    envFile,
+  });
+  assert.equal(config.inboundInboxDir, null);
+  assert.equal(config.inboundEarlyFlush, false);
+  assert.equal(config.inboundAppendMerge, false);
+  const summary = describeConfig(config);
+  assert.equal(summary.inbound_early_flush, false);
+  assert.equal(summary.inbound_append_merge, false);
+});
+
+test('V11-T3: explicit and invalid early flush/append merge env values parse fail-safe when inbox enabled', (t) => {
+  const dir = tempDir(t);
+  const inboxPath = path.join(dir, 'inbound');
+  const envFile = writeEnv(dir, BASE_ENV);
+  const off = loadConfig({
+    env: {
+      AGENT_LARK_INBOUND_INBOX_DIR: inboxPath,
+      AGENT_LARK_INBOUND_EARLY_FLUSH: 'off',
+      AGENT_LARK_INBOUND_APPEND_MERGE: '0',
+    },
+    envFile,
+  });
+  assert.equal(off.inboundEarlyFlush, false);
+  assert.equal(off.inboundAppendMerge, false);
+  assert.equal(describeConfig(off).inbound_early_flush, false);
+  assert.equal(describeConfig(off).inbound_append_merge, false);
+
+  const unknown = loadConfig({
+    env: {
+      AGENT_LARK_INBOUND_INBOX_DIR: inboxPath,
+      AGENT_LARK_INBOUND_EARLY_FLUSH: 'maybe',
+      AGENT_LARK_INBOUND_APPEND_MERGE: '  ',
+    },
+    envFile,
+  });
+  assert.equal(unknown.inboundEarlyFlush, true);
+  assert.equal(unknown.inboundAppendMerge, true);
+
+  const on = loadConfig({
+    env: {
+      AGENT_LARK_INBOUND_INBOX_DIR: inboxPath,
+      AGENT_LARK_INBOUND_EARLY_FLUSH: 'YES',
+      AGENT_LARK_INBOUND_APPEND_MERGE: 'true',
+    },
+    envFile,
+  });
+  assert.equal(on.inboundEarlyFlush, true);
+  assert.equal(on.inboundAppendMerge, true);
+});

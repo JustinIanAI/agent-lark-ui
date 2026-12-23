@@ -783,6 +783,12 @@ export function loadConfig({
   const inboundBatchByRoot = inboundEnabled
     ? parseBoolean(raw('AGENT_LARK_INBOUND_BATCH_BY_ROOT'), false)
     : false;
+  const inboundEarlyFlush = inboundEnabled
+    ? parseBoolean(raw('AGENT_LARK_INBOUND_EARLY_FLUSH'), true)
+    : false;
+  const inboundAppendMerge = inboundEnabled
+    ? parseBoolean(raw('AGENT_LARK_INBOUND_APPEND_MERGE'), true)
+    : false;
 
   return Object.freeze({
     appId,
@@ -831,6 +837,8 @@ export function loadConfig({
     inboundSweepBootstrapMs,
     inboundSweepMaxPages,
     inboundBatchByRoot,
+    inboundEarlyFlush,
+    inboundAppendMerge,
   });
 }
 
@@ -880,5 +888,7 @@ export function describeConfig(config) {
     inbound_sweep_bootstrap_ms: config.inboundSweepBootstrapMs ?? null,
     inbound_sweep_max_pages: config.inboundSweepMaxPages ?? null,
     inbound_batch_by_root: config.inboundBatchByRoot === true,
+    inbound_early_flush: config.inboundEarlyFlush === true,
+    inbound_append_merge: config.inboundAppendMerge === true,
   };
 }

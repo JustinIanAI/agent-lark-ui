@@ -18,6 +18,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { redactSensitiveText } from './security/redact.mjs';
+
 export const DEFAULT_MEDIA_MAX_BYTES = 10 * 1024 * 1024;
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 export const DEFAULT_MEDIA_TTL_MS = 24 * 60 * 60 * 1000;
@@ -518,14 +520,14 @@ export async function downloadMessageImage({
     });
   } catch (error) {
     throw new MediaError(
-      `Failed to download ${label}: ${error?.message ?? error}`,
+      `Failed to download ${label}: ${redactSensitiveText(error?.message ?? error ?? 'unknown error')}`,
       { code: 'MEDIA_DOWNLOAD_FAILED', cause: error },
     );
   }
 
   if (response && typeof response.code === 'number' && response.code !== 0) {
     throw new MediaError(
-      `Feishu messageResource.get rejected ${label}: code=${response.code} msg=${response.msg ?? 'unknown'}`,
+      `Feishu messageResource.get rejected ${label}: code=${response.code} msg=${redactSensitiveText(response.msg ?? 'unknown')}`,
       { code: 'MEDIA_API_ERROR' },
     );
   }
@@ -534,7 +536,7 @@ export async function downloadMessageImage({
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   } catch (error) {
     throw new MediaError(
-      `Cannot create media directory ${dir}: ${error?.message ?? error}`,
+      `Cannot create media directory ${dir}: ${redactSensitiveText(error?.message ?? error ?? 'unknown error')}`,
       { code: 'MEDIA_WRITE_FAILED', cause: error },
     );
   }
@@ -585,7 +587,7 @@ export async function downloadMessageImage({
       // Best-effort temp cleanup.
     }
     throw new MediaError(
-      `Failed to write cached image ${finalPath}: ${error?.message ?? error}`,
+      `Failed to write cached image ${finalPath}: ${redactSensitiveText(error?.message ?? error ?? 'unknown error')}`,
       { code: 'MEDIA_WRITE_FAILED', cause: error },
     );
   }

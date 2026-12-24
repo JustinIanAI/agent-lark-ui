@@ -25,7 +25,7 @@
 import path from 'node:path';
 
 import { resolveHitlStorePath } from './config.mjs';
-import { redactSensitiveText } from './hitl-store.mjs';
+import { redactSensitiveText } from './security/redact.mjs';
 import { createInboxHandlers } from './mcp/handlers/inbox.mjs';
 import { createLifecycleHandlers } from './mcp/handlers/lifecycle.mjs';
 import { createMetricsHandler } from './mcp/handlers/metrics.mjs';

@@ -18,7 +18,7 @@ import {
   CHANNEL_INTERFACE_VERSION,
   ChannelAdapterError,
   defineChannelAdapter,
-} from './index.mjs';
+} from './contract.mjs';
 
 function isPlainObject(value) {
   return (

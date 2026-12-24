@@ -214,6 +214,7 @@ test('package.json registers agent-lark-ui bin and bin file is executable with s
     table: 'node bin/agent-lark-table.mjs',
     start: 'node bin/agent-lark-bridge.mjs',
     'check:version': 'node scripts/version-consistency-guard.mjs',
+    'check:arch': 'node scripts/check-arch.mjs',
     'check:tarball': 'node scripts/tarball-hygiene-guard.mjs',
     'check:links': 'node scripts/docs-link-guard.mjs',
     'gate:release': 'node scripts/release-gate/run-gate.mjs',

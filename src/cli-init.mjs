@@ -12,7 +12,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createInterface } from 'node:readline';
 
-import { scrubConfiguredSecrets } from './hitl-store.mjs';
+import { scrubConfiguredSecrets } from './security/redact.mjs';
 
 const USAGE = [
   'Usage: agent-lark-ui init [--env-file <path>]',

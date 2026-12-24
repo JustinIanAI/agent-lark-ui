@@ -17,7 +17,7 @@ import {
 } from './config.mjs';
 import { readPackageVersion } from './cli-meta.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
-import { scrubConfiguredSecrets } from './hitl-store.mjs';
+import { scrubConfiguredSecrets } from './security/redact.mjs';
 
 const USAGE = [
   'Usage: agent-lark-ui doctor [--env-file <path>] [--json] [--live] [--help|-h]',

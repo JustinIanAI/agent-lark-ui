@@ -11,7 +11,7 @@
 
 import { loadConfig } from './config.mjs';
 import { sanitizeError } from './error-redact.mjs';
-import { scrubConfiguredSecrets } from './hitl-store.mjs';
+import { scrubConfiguredSecrets } from './security/redact.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 
 const MAX_MESSAGE_ID_LENGTH = 256;

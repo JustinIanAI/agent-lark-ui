@@ -7,7 +7,7 @@
  */
 
 import { loadConfig } from './config.mjs';
-import { scrubConfiguredSecrets } from './hitl-store.mjs';
+import { scrubConfiguredSecrets } from './security/redact.mjs';
 import {
   createConfiguredInbox,
   peekInboundQueue,

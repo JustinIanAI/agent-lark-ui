@@ -73,6 +73,7 @@ const EXPECTED_SCRIPTS = {
   table: 'node bin/agent-lark-table.mjs',
   start: 'node bin/agent-lark-bridge.mjs',
   'check:version': 'node scripts/version-consistency-guard.mjs',
+  'check:arch': 'node scripts/check-arch.mjs',
   'check:tarball': 'node scripts/tarball-hygiene-guard.mjs',
   'check:links': 'node scripts/docs-link-guard.mjs',
   'gate:release': 'node scripts/release-gate/run-gate.mjs',
@@ -281,7 +282,7 @@ function checkPackage(root, findings) {
   }
   const scripts = pkg.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts) ? pkg.scripts : null;
   if (!scripts || JSON.stringify(scripts) !== JSON.stringify(EXPECTED_SCRIPTS)) {
-    pushFinding(findings, 'MF_SCRIPTS_INVALID', 'scripts', 'scripts must equal the exact 11-script set');
+    pushFinding(findings, 'MF_SCRIPTS_INVALID', 'scripts', 'scripts must equal the exact 12-script set');
   }
   return pkg;
 }

@@ -21,7 +21,7 @@
  * Pure functions only: no I/O, no credentials.
  */
 
-import { buildImageElement, measureVisualWidth } from './hitl-card.mjs';
+import { buildImageElement, measureVisualWidth } from './card-primitives.mjs';
 import {
   FEISHU_CARD_V2_PROFILE,
   resolveTableProfile,

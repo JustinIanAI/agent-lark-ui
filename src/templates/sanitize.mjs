@@ -16,7 +16,7 @@ import {
   redactSensitiveText,
   replaceConfiguredSecrets,
   scrubConfiguredSecrets,
-} from '../hitl-store.mjs';
+} from '../security/redact.mjs';
 
 export const MAX_DIAGNOSTIC_CHARS = 300;
 export const MAX_TEMPLATE_PAYLOAD_DEPTH = 16;

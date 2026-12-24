@@ -508,11 +508,66 @@ test('P1-1: sync core entry enforces the same limits for a tiny profile', async 
   assert.equal(validation.ok, true, `sync tiny-profile blocks must be valid: ${JSON.stringify(validation.errors)}`);
   assert.ok(result.blocks.length <= 64);
   assert.ok(result.blocks.some((block) => block.type === 'actions'));
+    for (const block of result.blocks) {
+      if (typeof block.markdown === 'string') {
+        assert.ok(
+          block.markdown.length <= Math.min(tiny.max_block_markdown, 20_000),
+          `sync block markdown must fit the profile limit (got ${block.markdown.length})`,
+        );
+      }
+    }
+  });
+
+test('executiveFoldBlock passes maxMarkdown to riskCalloutBlocks and avoids inflating executive chunks to 64 blocks under max_block_markdown: 300', async () => {
+  const { createImCapabilityProfile } = await import('../src/im-capability.mjs');
+  const profile = createImCapabilityProfile({
+    ...FEISHU_CARD_V2_PROFILE,
+    max_block_markdown: 300,
+  });
+  // Long risk lines (> chunkLimit = 44) that previously went uncapped when
+  // executiveFoldBlock omitted the 3rd maxMarkdown argument to riskCalloutBlocks,
+  // inflating executive collapsible chunks all the way to the 64-block cap.
+  const longRisks = Array.from(
+    { length: 20 },
+    (_, i) => `Risk ${i + 1}: ${'R'.repeat(200)}`,
+  );
+  const input = representativeInput({
+    risks: longRisks,
+    review: null,
+    diffSummary: null,
+    evidenceMarkdown: null,
+    checks: [],
+    metrics: undefined,
+  });
+  const result = await composeDecisionSurface(input, {
+    profile,
+    layoutHint: 'executive',
+  });
+  assert.equal(result.source, 'core');
+  assert.deepEqual(result.warnings, []);
+  const validation = validateBlocks(result.blocks);
+  assert.equal(
+    validation.ok,
+    true,
+    `executive blocks must be valid: ${JSON.stringify(validation.errors)}`,
+  );
+  const collapsibles = result.blocks.filter((b) => b.type === 'collapsible');
+  // With maxMarkdown (300) passed into riskCalloutBlocks, the merged risk text
+  // is capped at 300 chars before folding into executive chunks (~8 chunks
+  // instead of inflating to the 64-block schema cap).
+  assert.ok(
+    result.blocks.length < 20,
+    `expected compact executive block count well below 64 (got ${result.blocks.length})`,
+  );
+  assert.ok(
+    collapsibles.length >= 1 && collapsibles.length < 16,
+    `expected bounded executive collapsible chunks (got ${collapsibles.length})`,
+  );
   for (const block of result.blocks) {
     if (typeof block.markdown === 'string') {
       assert.ok(
-        block.markdown.length <= Math.min(tiny.max_block_markdown, 20_000),
-        `sync block markdown must fit the profile limit (got ${block.markdown.length})`,
+        block.markdown.length <= profile.max_block_markdown,
+        `block markdown must fit max_block_markdown 300 (got ${block.markdown.length})`,
       );
     }
   }

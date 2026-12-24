@@ -894,7 +894,8 @@ the decision loop without a webhook.
 - Timeout returns `ok: true`, `timed_out: true`, `code: "TIMEOUT"`,
   `tool: "wait_for_decision"`, `found`, the latest status fields and bounded
   `waited_ms`; callers should keep `timeout_ms` short and re-call. A missing
-  record on the first poll returns `code: "NOT_FOUND"`; store read/construct
+  record (on the first poll or if it vanishes during polling) returns
+  `code: "NOT_FOUND"` (with `expired: false`); store read/construct
   failures return a sanitized `code: "STORE_ERROR"`; an internal abort signal
   returns `code: "CANCELLED"`.
 - `runMcpStdio` handles newline-delimited JSON-RPC messages sequentially;

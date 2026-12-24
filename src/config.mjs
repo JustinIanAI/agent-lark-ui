@@ -326,6 +326,72 @@ export function resolveDefaultChatId({
 }
 
 /**
+ * Resolve the optional audit log path from environment/env-file without
+ * requiring Feishu credentials.
+ *
+ * Precedence: AGENT_LARK_AUDIT_PATH > FEISHU_AUDIT_PATH (process env wins over
+ * env-file values). Returns null when unset.
+ *
+ * @param {object} [options]
+ * @returns {string|null}
+ */
+export function resolveAuditPath({
+  env = process.env,
+  envFile,
+  packageRoot = PACKAGE_ROOT,
+  cwd = process.cwd(),
+  existsSync = fs.existsSync,
+  readFileSync = fs.readFileSync,
+} = {}) {
+  const { values } = resolveConfigValues({
+    env,
+    envFile,
+    packageRoot,
+    cwd,
+    existsSync,
+    readFileSync,
+  });
+  const raw =
+    String(values.AGENT_LARK_AUDIT_PATH ?? '').trim() ||
+    String(values.FEISHU_AUDIT_PATH ?? '').trim();
+  if (raw === '') return null;
+  return path.resolve(cwd ?? process.cwd(), raw);
+}
+
+/**
+ * Resolve the optional outbox store path from environment/env-file without
+ * requiring Feishu credentials.
+ *
+ * Precedence: AGENT_OUTBOX_PATH > FEISHU_OUTBOX_PATH (process env wins over
+ * env-file values). Returns null when unset.
+ *
+ * @param {object} [options]
+ * @returns {string|null}
+ */
+export function resolveOutboxPath({
+  env = process.env,
+  envFile,
+  packageRoot = PACKAGE_ROOT,
+  cwd = process.cwd(),
+  existsSync = fs.existsSync,
+  readFileSync = fs.readFileSync,
+} = {}) {
+  const { values } = resolveConfigValues({
+    env,
+    envFile,
+    packageRoot,
+    cwd,
+    existsSync,
+    readFileSync,
+  });
+  const raw =
+    String(values.AGENT_OUTBOX_PATH ?? '').trim() ||
+    String(values.FEISHU_OUTBOX_PATH ?? '').trim();
+  if (raw === '') return null;
+  return path.resolve(cwd ?? process.cwd(), raw);
+}
+
+/**
  * Redact a URL to `origin/...` so webhook path/token never lands in logs.
  *
  * @param {string} raw

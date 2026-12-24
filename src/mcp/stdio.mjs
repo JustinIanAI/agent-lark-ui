@@ -1,0 +1,117 @@
+/**
+ * Newline-delimited JSON-RPC 2.0 stdio transport framing for the local MCP
+ * server. Messages are processed sequentially.
+ */
+
+export const MAX_MCP_LINE_BYTES = 1024 * 1024;
+
+export function rpcError(id, code, message, data) {
+  return {
+    jsonrpc: '2.0',
+    id: id === undefined ? null : id,
+    error: {
+      code,
+      message,
+      ...(data !== undefined ? { data } : {}),
+    },
+  };
+}
+
+export function toolResult(payload, isError) {
+  const text = JSON.stringify(payload);
+  return {
+    content: [{ type: 'text', text }],
+    structuredContent: payload,
+    isError: isError === undefined ? payload?.ok === false : Boolean(isError),
+  };
+}
+
+export function lineTooLargeError() {
+  return rpcError(null, -32600, 'Invalid Request: message line is too large', {
+    code: 'LINE_TOO_LARGE',
+    max_bytes: MAX_MCP_LINE_BYTES,
+  });
+}
+
+/**
+ * Run newline-delimited stdio framing sequentially over `stdin`/`stdout`.
+ * Handles partial chunks, CRLF, oversized lines, malformed JSON, and EOF tail.
+ */
+export async function runMcpStdioLoop({ server, stdin, stdout }) {
+  if (!stdin || typeof stdin[Symbol.asyncIterator] !== 'function') {
+    return 1;
+  }
+
+  let parts = [];
+  let bufferedBytes = 0;
+  let discarding = false;
+  const writeResponse = (response) => {
+    if (response === null || response === undefined) return;
+    stdout.write(`${JSON.stringify(response)}\n`);
+  };
+  const resetLine = () => {
+    parts = [];
+    bufferedBytes = 0;
+  };
+  const processCompleteLine = async (lineBytes) => {
+    let line = lineBytes.toString('utf8');
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    if (line.trim() === '') return;
+    writeResponse(await server.handleLine(line));
+  };
+
+  try {
+    for await (const chunk of stdin) {
+      const buffer =
+        typeof chunk === 'string'
+          ? Buffer.from(chunk, 'utf8')
+          : Buffer.isBuffer(chunk)
+            ? chunk
+            : Buffer.from(chunk);
+      let offset = 0;
+      while (offset < buffer.length) {
+        const newlineIndex = buffer.indexOf(0x0a, offset);
+        const segmentEnd = newlineIndex === -1 ? buffer.length : newlineIndex;
+        const segment = buffer.subarray(offset, segmentEnd);
+        if (!discarding) {
+          if (bufferedBytes + segment.length > MAX_MCP_LINE_BYTES) {
+            // Discard the oversized frame immediately instead of retaining an
+            // unbounded line; keep consuming until its newline terminator.
+            discarding = true;
+            resetLine();
+          } else if (segment.length > 0) {
+            // Copy the bounded segment so a small pending line never pins a
+            // much larger incoming chunk buffer in memory.
+            parts.push(Buffer.from(segment));
+            bufferedBytes += segment.length;
+          }
+        }
+        if (newlineIndex === -1) break;
+        if (discarding) {
+          writeResponse(lineTooLargeError());
+          discarding = false;
+          resetLine();
+        } else {
+          const lineBytes =
+            parts.length === 1
+              ? parts[0]
+              : Buffer.concat(parts, bufferedBytes);
+          resetLine();
+          await processCompleteLine(lineBytes);
+        }
+        offset = newlineIndex + 1;
+      }
+    }
+    if (discarding) {
+      writeResponse(lineTooLargeError());
+    } else if (bufferedBytes > 0 || parts.length > 0) {
+      const lineBytes =
+        parts.length === 1 ? parts[0] : Buffer.concat(parts, bufferedBytes);
+      resetLine();
+      await processCompleteLine(lineBytes);
+    }
+    return 0;
+  } catch {
+    return 1;
+  }
+}

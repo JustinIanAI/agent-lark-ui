@@ -342,7 +342,37 @@ function escapeMarkdownText(value) {
     .replace(/([\\`*_\[\]()<>#|!~])/g, '\\$1');
 }
 
-const AUTHORIZATION_INDICATOR = '🔒 限指定审批人操作';
+export const AUTHORIZATION_INDICATOR = '🔒 限指定审批人操作';
+
+/**
+ * Pure, idempotent helper that injects the fixed authorization indicator into
+ * a compiled Card 2.0 payload without replacing its template elements or
+ * exposing raw open_id values or counts.
+ *
+ * @param {object} card Card 2.0 object
+ * @returns {object}
+ */
+export function attachAuthorizationBadgeToCard(card) {
+  if (!card || typeof card !== 'object' || Array.isArray(card)) return card;
+  const body =
+    card.body && typeof card.body === 'object' && !Array.isArray(card.body)
+      ? card.body
+      : {};
+  const elements = Array.isArray(body.elements) ? body.elements : [];
+  if (JSON.stringify(elements).includes(AUTHORIZATION_INDICATOR)) {
+    return card;
+  }
+  return {
+    ...card,
+    body: {
+      ...body,
+      elements: [
+        { tag: 'markdown', content: AUTHORIZATION_INDICATOR },
+        ...elements,
+      ],
+    },
+  };
+}
 
 function metadataMarkdown(request) {
   const parts = [];

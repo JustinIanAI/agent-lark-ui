@@ -7,7 +7,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createFeedDedup, FeedDedupError } from '../src/feed-dedup.mjs';
-import { main, sendDecisionRequest } from '../src/decision-send.mjs';
+import { sendDecisionRequest } from '../src/decision-send.mjs';
+import { main } from '../src/decision-send-cli.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 
 

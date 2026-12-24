@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { main } from '../src/decision-send.mjs';
+import { main } from '../src/decision-send-cli.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 
 function tmpDir(t) {
@@ -173,12 +173,14 @@ test('Feishu API rejection exits 1 and does not register the request', async (t)
 
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  DECISION_SEND_USAGE,
-  UsageError,
   getDecisionStatus,
-  parseDecisionSendArgs,
   updateDecisionExecution,
 } from '../src/decision-send.mjs';
+import {
+  DECISION_SEND_USAGE,
+  UsageError,
+  parseDecisionSendArgs,
+} from '../src/decision-send-cli.mjs';
 import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
 
 const RECEIPT_NOW = '2026-12-17T12:00:00.000Z';

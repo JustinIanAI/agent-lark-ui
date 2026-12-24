@@ -692,3 +692,225 @@ test('BaseDecisionTemplate supports useDecisionSurfaceComposer: true (sync, asyn
   assert.equal(bigEvidenceRes.ok, true);
   assert.ok(bigEvidenceRes.blocks.length <= MAX_BLOCKS);
 });
+
+test('pr-review.mjs is migrated to BaseDecisionTemplate and decoupled from rendering/pipeline/composer layers', async () => {
+  const source = fs.readFileSync(
+    path.join(ROOT, 'src/templates/pr-review.mjs'),
+    'utf8',
+  );
+  assert.equal(source.includes('hitl-card.mjs'), false);
+  assert.equal(source.includes('l4-pipeline.mjs'), false);
+  assert.equal(source.includes('card-budget.mjs'), false);
+  assert.equal(source.includes('ui-composer.mjs'), false);
+  assert.equal(source.includes('im-capability.mjs'), false);
+  assert.equal(source.includes('extends BaseDecisionTemplate'), true);
+  assert.equal(source.includes('buildEnvelopeJsonSchema('), true);
+
+  const prMod = await import('../src/templates/pr-review.mjs');
+  const requiredExports = [
+    'PR_REVIEW_TEMPLATE',
+    'PR_REVIEW_SCHEMA_VERSION',
+    'PR_CI_STATES',
+    'PR_REVIEW_STATES',
+    'DEFAULT_PR_REVIEW_OPTIONS',
+    'TemplateValidationError',
+    'detectLowSignalSummary',
+    'validateTemplateInput',
+    'assertValidTemplateInput',
+    'prReviewHeaderTemplate',
+    'compilePrReviewInput',
+    'compilePrReviewInputAsync',
+    'PR_REVIEW_JSON_SCHEMA',
+    'PR_REVIEW_MINIMAL_EXAMPLE',
+    'getPrReviewSchema',
+    'getSchema',
+    'prReviewTemplate',
+  ];
+  for (const name of requiredExports) {
+    assert.ok(name in prMod, `missing export ${name} from pr-review.mjs`);
+  }
+
+  // prReviewTemplate is a frozen plain object literal (compatible with cloneTemplateValue)
+  assert.equal(Object.isFrozen(prMod.prReviewTemplate), true);
+  assert.equal(Object.getPrototypeOf(prMod.prReviewTemplate), Object.prototype);
+  assert.equal(prMod.prReviewTemplate.name, 'pr-review');
+
+  // prReviewHeaderTemplate fallback still resolves standard DecisionRequest headers without importing hitl-card.mjs
+  assert.equal(prMod.prReviewHeaderTemplate({ kind: 'choice', urgency: 'normal' }, 'unknown'), 'blue');
+  assert.equal(prMod.prReviewHeaderTemplate({ kind: 'approval', urgency: 'normal' }, 'unknown'), 'orange');
+  assert.equal(prMod.prReviewHeaderTemplate({ kind: 'approval', urgency: 'normal' }, 'passed'), 'green');
+  assert.equal(prMod.prReviewHeaderTemplate({ kind: 'approval', urgency: 'critical' }, 'passed'), 'red');
+
+  // Throwing getters on pr.url / review.url fail closed
+  const throwingPr = {
+    ...prMod.PR_REVIEW_MINIMAL_EXAMPLE,
+    pr: {
+      ...prMod.PR_REVIEW_MINIMAL_EXAMPLE.pr,
+      get url() {
+        throw new Error('pr.url getter exploded');
+      },
+    },
+  };
+  const throwRes = prMod.validateTemplateInput(throwingPr);
+  assert.equal(throwRes.ok, false);
+  assert.equal(throwRes.code, 'INVALID_TEMPLATE_INPUT');
+
+  // getSubjectBinding() enforces SECRET_IN_SUBJECT fail-closed check when a secret overlaps subject_id
+  const overlapSecret = `pr:${prMod.PR_REVIEW_MINIMAL_EXAMPLE.pr.repo}#${prMod.PR_REVIEW_MINIMAL_EXAMPLE.pr.number}`;
+  const secretSubjectRes = prMod.compilePrReviewInput(prMod.PR_REVIEW_MINIMAL_EXAMPLE, {
+    secrets: [overlapSecret],
+  });
+  assert.equal(secretSubjectRes.ok, false);
+  assert.equal(secretSubjectRes.code, 'TEMPLATE_COMPILE_ERROR');
+  assert.equal(
+    secretSubjectRes.errors.find((e) => e.field === 'subject_id')?.code,
+    'SECRET_IN_SUBJECT',
+  );
+  assert.equal(
+    JSON.stringify(secretSubjectRes).includes(overlapSecret),
+    false,
+    'must fail closed without leaking the secret',
+  );
+
+  // review_rounds[].url sanitizes from rawInput without double-redacting clean URLs
+  const roundsRes = prMod.compilePrReviewInput(
+    {
+      ...prMod.PR_REVIEW_MINIMAL_EXAMPLE,
+      review_rounds: [
+        {
+          round: 1,
+          verdict: 'approved',
+          p0: 0,
+          p1: 0,
+          p2: 1,
+          resolved: { p0: 0, p1: 0, p2: 1 },
+          url: 'https://github.com/acme/repo/pull/1#discussion_r12345',
+        },
+      ],
+    },
+    { secrets: ['unrelated-secret-value'] },
+  );
+  assert.equal(roundsRes.ok, true, JSON.stringify(roundsRes.errors));
+  assert.equal(
+    JSON.stringify(roundsRes).includes('https://github.com/acme/repo/pull/1#discussion_r12345'),
+    true,
+  );
+});
+
+test('BaseDecisionTemplate supports resolveHeaderTemplate, optionsErrorsAsMissing, detailMarkdown, and propertyOrder', () => {
+  class HookTestTemplate extends BaseDecisionTemplate {
+    constructor(overrides = {}) {
+      super({
+        name: 'hook-test-tpl',
+        version: '1.0',
+        description: 'Tests new BaseDecisionTemplate hooks.',
+        titlePrefix: 'Hook',
+        defaultOptions: PILOT_OPTIONS,
+        optionsErrorsAsMissing: overrides.optionsErrorsAsMissing ?? true,
+        jsonSchema: buildEnvelopeJsonSchema({
+          $id: 'https://agent-lark-ui.dev/schemas/hook-test-v1.json',
+          title: 'hook test',
+          description: 'hook test schema',
+          required: ['topic'],
+          propertyOrder: ['request_id', 'options', 'topic', 'source_bot'],
+          defaultOptions: PILOT_OPTIONS,
+          properties: {
+            topic: { type: 'string', minLength: 1, maxLength: 200 },
+          },
+        }),
+        minimalExample: {
+          request_id: 'req_hook_1',
+          source_bot: 'hook-bot',
+          topic: 'Hook test',
+        },
+      });
+      this._headerColor = overrides.headerColor;
+    }
+
+    getDomainFields() {
+      return ['topic'];
+    }
+
+    getRequiredFields() {
+      return ['topic'];
+    }
+
+    validateDomainFields(input, missing) {
+      const topic = requiredText(missing, input.topic, 'topic', {
+        max: 200,
+        hint: 'Provide topic.',
+      });
+      return {
+        topic,
+        title: topic ?? '',
+        summary: topic ?? 'probe',
+        detailMarkdown: '## Details\n\nExtra context',
+      };
+    }
+
+    resolveHeaderTemplate() {
+      return this._headerColor;
+    }
+
+    buildContentBlocks(prepared) {
+      return [{ type: 'summary', markdown: prepared.topic }];
+    }
+  }
+
+  // resolveHeaderTemplate custom color vs fallback
+  const greenTpl = new HookTestTemplate({ headerColor: 'green' });
+  const greenRes = greenTpl.compile({
+    request_id: 'req_hook_1',
+    source_bot: 'hook-bot',
+    topic: 'Green header',
+  });
+  assert.equal(greenRes.ok, true);
+  assert.equal(greenRes.card.header.template, 'green');
+  assert.equal(greenRes.request.detail_markdown, '## Details\n\nExtra context');
+
+  const defaultHeaderTpl = new HookTestTemplate({ headerColor: undefined });
+  const defaultHeaderRes = defaultHeaderTpl.compile({
+    request_id: 'req_hook_2',
+    source_bot: 'hook-bot',
+    topic: 'Default header',
+  });
+  assert.equal(defaultHeaderRes.ok, true);
+  assert.equal(defaultHeaderRes.card.header.template, 'orange');
+
+  // optionsErrorsAsMissing: true routes non-array, sparse, and protocol-invalid options to MISSING_REQUIRED_EVIDENCE
+  const nonArrayOpts = greenTpl.compile({
+    request_id: 'req_hook_3',
+    source_bot: 'hook-bot',
+    topic: 'Bad opts',
+    options: 'not-an-array',
+  });
+  assert.equal(nonArrayOpts.ok, false);
+  assert.equal(nonArrayOpts.code, 'MISSING_REQUIRED_EVIDENCE');
+  assert.ok(nonArrayOpts.missing.some((e) => e.field === 'options'));
+
+  const sparseOpts = [];
+  sparseOpts[1] = { id: 'a', label: 'A' };
+  const sparseRes = greenTpl.compile({
+    request_id: 'req_hook_4',
+    source_bot: 'hook-bot',
+    topic: 'Sparse opts',
+    options: sparseOpts,
+  });
+  assert.equal(sparseRes.ok, false);
+  assert.equal(sparseRes.code, 'MISSING_REQUIRED_EVIDENCE');
+  assert.ok(sparseRes.missing.some((e) => e.field === 'options[0]'));
+
+  const tooManyOpts = greenTpl.compile({
+    request_id: 'req_hook_5',
+    source_bot: 'hook-bot',
+    topic: 'Too many opts',
+    options: Array.from({ length: 5 }, (_, i) => ({ id: `o${i}`, label: `O${i}` })),
+  });
+  assert.equal(tooManyOpts.ok, false);
+  assert.equal(tooManyOpts.code, 'MISSING_REQUIRED_EVIDENCE');
+  assert.ok(tooManyOpts.missing.some((e) => e.field === 'options'));
+
+  // propertyOrder preserves leading serialized JSON key order
+  const keys = Object.keys(greenTpl.jsonSchema.properties);
+  assert.deepEqual(keys.slice(0, 4), ['request_id', 'options', 'topic', 'source_bot']);
+});

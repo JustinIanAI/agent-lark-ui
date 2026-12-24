@@ -35,6 +35,7 @@ import { sha256Hex } from './internal/utils.mjs';
 
 export const STORE_VERSION = 2;
 export const HITL_MAX_ENTRY_BYTES = 1_048_576;
+export const HITL_MAX_LEGACY_FILE_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_PROCESSING_LEASE_MS = 120_000;
 export const COMPACT_AFTER_RECORDS = 2000;
 export const COMPACT_MIN_AGE_MS = 60_000;
@@ -310,16 +311,16 @@ export class HitlRequestStore {
 
   #readLegacyFile() {
     if (!this.#filePath) return null;
-    let raw;
-    try {
-      raw = fs.readFileSync(this.#filePath, 'utf8');
-    } catch (error) {
-      if (error?.code === 'ENOENT') return null;
+    const read = readHardenedText(this.#filePath, {
+      maxBytes: HITL_MAX_LEGACY_FILE_BYTES,
+    });
+    if (read.quarantined) {
       throw new HitlStoreError(
         `Unable to read legacy HITL request store (${this.#filePath}).`,
-        { cause: error },
       );
     }
+    if (read.text === null) return null;
+    const raw = read.text;
     let parsed;
     try {
       parsed = JSON.parse(raw);
@@ -340,10 +341,11 @@ export class HitlRequestStore {
         `HITL request store is corrupt (${this.#filePath}); expected {"requests": {...}}.`,
       );
     }
+    const requests = new Map(Object.entries(parsed.requests));
     return {
       raw,
       fingerprint: sha256Hex(raw),
-      requests: parsed.requests,
+      requests,
     };
   }
 
@@ -677,7 +679,7 @@ export class HitlRequestStore {
     }
     const legacy = this.#legacyAbsent ? null : this.#readLegacyFile();
     if (legacy) {
-      for (const [id, raw] of Object.entries(legacy.requests)) {
+      for (const [id, raw] of legacy.requests.entries()) {
         if (revisions.has(id)) continue;
         if (this.#hasTombstoneForHash(sha256Hex(id))) continue;
         if (!raw || typeof raw !== 'object') continue;
@@ -704,7 +706,7 @@ export class HitlRequestStore {
     if (state.compacted) return null;
     if (state.found) return normalizeRecord(state.record);
     if (!legacy) return null;
-    const raw = legacy.requests[requestId];
+    const raw = legacy.requests.get(requestId);
     if (!raw || typeof raw !== 'object') return null;
     return normalizeLegacyRecord(raw, requestId);
   }
@@ -1215,7 +1217,7 @@ export class HitlRequestStore {
       includeKnownCompacted: true,
     });
     const existingHashes = new Set(existingGroups.keys());
-    for (const [legacyId, raw] of Object.entries(legacy.requests)) {
+    for (const [legacyId, raw] of legacy.requests.entries()) {
       if (!raw || typeof raw !== 'object') continue;
       const requestId =
         typeof raw.request_id === 'string' && raw.request_id !== ''

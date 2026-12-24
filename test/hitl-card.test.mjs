@@ -941,7 +941,7 @@ test('4 real-world long Chinese options auto-split into A1 row_split rows with h
     assert.equal(left.elements[0].tag, 'markdown');
     assert.equal(
       left.elements[0].content,
-      `**${numbers[index]}** ${LONG_LABELS[index]}`,
+      `**${numbers[index]}** ${LONG_LABELS[index].replace(/#/g, '\\#')}`,
     );
 
     assert.equal(right.tag, 'column');
@@ -1322,7 +1322,7 @@ test('locked cards stay free of interactive controls for 4 long row_split option
   assert.equal(interactiveNodes(resolved).length, 0);
   assert.equal(collectByTag(resolved, 'column_set').length, 0);
   assert.equal(collectByTag(resolved, 'button').length, 0);
-  assert.ok(JSON.stringify(resolved.body).includes(LONG_LABEL_A));
+  assert.ok(markdownOf(resolved).includes(LONG_LABEL_A.replace(/#/g, '\\#')));
 
   const resolvedFromOption = renderResolvedDecisionCard(request, {
     choice_id: 'opt_4',
@@ -2004,4 +2004,162 @@ test('UX-002 rendering never mutates persisted UTC ISO timestamps', () => {
     timeZone: 'Asia/Shanghai',
   });
   assert.equal(resolution.resolved_at, '2026-12-17T15:18:00.000Z');
+});
+
+// ---------------------------------------------------------------------------
+// Security: escape user remarks, labels, target, and metadata in Card 2.0 markdown
+// ---------------------------------------------------------------------------
+
+test('renderDecisionCard escapes goal_id, item_id, and row_split option.label while preserving intentional markdown', () => {
+  const maliciousGoal =
+    'goal-1` [Meta Link](https://example.invalid) <at id=all></at>';
+  const maliciousItemId =
+    '17 [Item Link](https://example.invalid) <at id=all></at>';
+  const maliciousLabel =
+    'Option [Click](https://example.invalid) <at id=all></at> `code`';
+  const card = renderDecisionCard(
+    makeRequest({
+      kind: 'single_choice',
+      goal_id: maliciousGoal,
+      item_id: maliciousItemId,
+      summary: 'Formatted **summary** with [valid link](https://docs.example.invalid)',
+      detail_markdown: '### Detail\n- [diff link](https://diff.example.invalid)',
+      options: [
+        {
+          id: 'opt_1',
+          label: maliciousLabel,
+          description: 'Intentional **bold** and [doc](https://opt.example.invalid)',
+          style: 'primary',
+        },
+        { id: 'opt_2', label: '方案 B', style: 'default' },
+      ],
+    }),
+  );
+
+  const mdElements = collectByTag(card, 'markdown').map((entry) => entry.content);
+  const metadataContent = mdElements[0];
+  assert.equal(metadataContent.includes('[Meta Link](https://example.invalid)'), false);
+  assert.equal(metadataContent.includes('[Item Link](https://example.invalid)'), false);
+  assert.equal(metadataContent.includes('<at id=all></at>'), false);
+  assert.ok(metadataContent.includes('\\[Meta Link\\]'));
+  assert.ok(metadataContent.includes('\\[Item Link\\]'));
+  assert.ok(metadataContent.includes('\\<at id=all\\>'));
+
+  // Intentional markdown fields remain unescaped.
+  assert.equal(
+    mdElements[1],
+    'Formatted **summary** with [valid link](https://docs.example.invalid)',
+  );
+  assert.ok(
+    mdElements.some((content) =>
+      content.includes('### Detail\n- [diff link](https://diff.example.invalid)'),
+    ),
+  );
+
+  // row_split option.label is escaped, while option.description stays markdown.
+  const rows = collectByTag(card, 'column_set');
+  const leftContent = rows[0].columns[0].elements[0].content;
+  assert.equal(leftContent.includes('[Click](https://example.invalid)'), false);
+  assert.equal(leftContent.includes('<at id=all></at>'), false);
+  assert.ok(leftContent.includes('\\[Click\\]'));
+  assert.ok(leftContent.includes('\\<at id=all\\>'));
+  assert.ok(leftContent.includes('\\`code\\`'));
+  assert.ok(
+    leftContent.includes(
+      'Intentional **bold** and [doc](https://opt.example.invalid)',
+    ),
+  );
+
+  // Numeric item_id continues to render identically as **Item #17**.
+  const numericCard = renderDecisionCard(makeRequest({ item_id: 17 }));
+  const numericMeta = collectByTag(numericCard, 'markdown')[0].content;
+  assert.ok(numericMeta.includes('**Item #17**'));
+});
+
+test('renderProcessingDecisionCard escapes choice_label and targetLabel/target_label', () => {
+  const request = makeRequest();
+  const payload =
+    '[Review Audit](https://example.invalid)\n<at id=all></at>\n**Spoofed** `tick`\u0007';
+  const card = renderProcessingDecisionCard(
+    request,
+    {
+      choice_label: payload,
+      targetLabel: 'Bot [Ping](https://example.invalid) <at id=all></at>\nLine2',
+      at: '2026-12-17T15:18:00.000Z',
+    },
+    { timeZone: 'UTC' },
+  );
+  const receipt = collectByTag(card, 'markdown').at(-1).content;
+  assert.equal(receipt.includes('[Review Audit](https://example.invalid)'), false);
+  assert.equal(receipt.includes('[Ping](https://example.invalid)'), false);
+  assert.equal(receipt.includes('<at id=all></at>'), false);
+  assert.equal(receipt.includes('\n**Spoofed**'), false);
+  assert.equal(receipt.includes('\nLine2'), false);
+  assert.equal(receipt.includes('\u0007'), false);
+  assert.ok(receipt.includes('\\[Review Audit\\]'));
+  assert.ok(receipt.includes('\\[Ping\\]'));
+  assert.ok(receipt.includes('\\<at id=all\\>'));
+
+  const snakeTargetCard = renderProcessingDecisionCard(
+    request,
+    {
+      choice_label: '批准',
+      target_label: 'Target <at id=all></at> [link](https://example.invalid)',
+      at: '2026-12-17T15:18:00.000Z',
+    },
+    { timeZone: 'UTC' },
+  );
+  const snakeReceipt = collectByTag(snakeTargetCard, 'markdown').at(-1).content;
+  assert.equal(snakeReceipt.includes('<at id=all></at>'), false);
+  assert.equal(snakeReceipt.includes('[link](https://example.invalid)'), false);
+  assert.ok(snakeReceipt.includes('\\[link\\]'));
+});
+
+test('renderResolvedDecisionCard escapes remark and choice_label, strips controls, and preserves CJK punctuation', () => {
+  const request = makeRequest({
+    goal_id: 'goal-1` [Meta Link](https://example.invalid) <at id=all></at>',
+  });
+  const remarkMarker =
+    '[Review Audit](https://example.invalid)\n<at id=all></at>\n**Spoofed Receipt Line**\u0001\u0007';
+  const card = renderResolvedDecisionCard(
+    request,
+    {
+      choice_id: 'approve',
+      choice_label: 'Approve [Link](https://example.invalid) <at id=all></at>\n**Line2**',
+      input_text: remarkMarker,
+      resolved_at: '2026-12-17T15:18:00.000Z',
+    },
+    { timeZone: 'UTC' },
+  );
+
+  const mdElements = collectByTag(card, 'markdown').map((entry) => entry.content);
+  const metadataContent = mdElements[0];
+  const receiptContent = mdElements.at(-1);
+
+  assert.equal(metadataContent.includes('[Meta Link](https://example.invalid)'), false);
+  assert.equal(metadataContent.includes('<at id=all></at>'), false);
+
+  assert.equal(receiptContent.includes('[Review Audit](https://example.invalid)'), false);
+  assert.equal(receiptContent.includes('[Link](https://example.invalid)'), false);
+  assert.equal(receiptContent.includes('<at id=all></at>'), false);
+  assert.equal(receiptContent.includes('\n**Spoofed Receipt Line**'), false);
+  assert.equal(receiptContent.includes('\n**Line2**'), false);
+  assert.equal(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(receiptContent), false);
+  assert.ok(receiptContent.includes('\\[Review Audit\\]'));
+  assert.ok(receiptContent.includes('\\<at id=all\\>'));
+
+  // Normal punctuation and Unicode/CJK characters remain readable and intact.
+  const cjkCard = renderResolvedDecisionCard(
+    makeRequest(),
+    {
+      choice_id: 'approve',
+      choice_label: '✅ 批准：按方案执行',
+      input_text: '请周一 10:00 上线，注意观察 P95 指标。',
+      resolved_at: '2026-12-17T15:18:00.000Z',
+    },
+    { timeZone: 'UTC' },
+  );
+  const cjkReceipt = collectByTag(cjkCard, 'markdown').at(-1).content;
+  assert.ok(cjkReceipt.includes('**✅ 已选择：✅ 批准：按方案执行**'));
+  assert.ok(cjkReceipt.includes('💬 备注：请周一 10:00 上线，注意观察 P95 指标。'));
 });

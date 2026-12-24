@@ -35,6 +35,7 @@ export const DEFAULT_MERGE_FORWARD_MAX_MESSAGES = 50;
 export const DEFAULT_MERGE_FORWARD_MAX_ITEM_CHARS = 2000;
 export const DEFAULT_MERGE_FORWARD_MAX_TOTAL_CHARS = 12_000;
 export const DEFAULT_MERGE_FORWARD_TIMEOUT_MS = 10_000;
+export const DEFAULT_MERGE_FORWARD_MAX_CONCURRENCY = 4;
 export const MERGE_FORWARD_HEADER_PREFIX = '[合并转发聊天记录';
 export const MERGE_FORWARD_FALLBACK_PREFIX = '[merge_forward: 展开失败 — ';
 const TRUNCATION_FOOTER = '…[已截断]';
@@ -194,6 +195,7 @@ function withDeadline(promise, ms) {
  * @param {number} [params.maxItemChars]
  * @param {number} [params.maxTotalChars]
  * @param {number} [params.timeoutMs] total deadline shared by all API calls
+ * @param {number} [params.maxConcurrency] max concurrent nested container fetches per depth level
  * @param {(text: string) => string} [params.redact] secret scrubber for failure reasons
  * @returns {Promise<{ok: boolean, text: string, messageIds: string[]}>}
  */
@@ -205,6 +207,7 @@ export async function expandMergeForward({
   maxItemChars = DEFAULT_MERGE_FORWARD_MAX_ITEM_CHARS,
   maxTotalChars = DEFAULT_MERGE_FORWARD_MAX_TOTAL_CHARS,
   timeoutMs = DEFAULT_MERGE_FORWARD_TIMEOUT_MS,
+  maxConcurrency = DEFAULT_MERGE_FORWARD_MAX_CONCURRENCY,
   redact,
 }) {
   const rootId = String(message?.message_id ?? '');
@@ -264,64 +267,94 @@ export async function expandMergeForward({
   }
 
   const leaves = [];
-  // Containers already fetched (claimed at fetch time, never before) so a
-  // cyclic or repeated API response can never loop.
+  // Containers already fetched (claimed before starting each request) so a
+  // cyclic or repeated API response can never trigger duplicate calls.
   const fetched = new Set([rootId]);
   // Leaf messages discovered (containers never count): drives the honest
   // "shown/total" header and truncation footer.
   let totalDiscovered = 0;
 
-  /**
-   * True recursive chronological pre-order DFS via an explicit stack: when a
-   * node is visited, its children are pushed in REVERSE time order, so the
-   * next pop is the earliest child — and a container child is expanded (its
-   * whole subtree emitted) before the following sibling is ever visited.
-   * Visiting [A, ContainerB, C] therefore emits [A, B1, C], never [A, C, B1].
-   * Containers whose subtree the API did not return are fetched inline,
-   * strictly within maxDepth, merged into the same tree, and their children
-   * re-enter the stack in time order.
-   */
-  /**
-   * True recursive chronological pre-order DFS. Visiting a node emits its
-   * children in time order; a container child is expanded (its whole subtree
-   * emitted) IMMEDIATELY, before the next sibling — so visiting
-   * [A, ContainerB, C] yields [A, B1, C], never [A, C, B1]. Depth is real,
-   * maxDepth is enforced on every path, and containers whose subtree the API
-   * did not return are fetched inline (claimed at fetch time) and merged.
-   */
-  const truncated = { value: false }; // set when a leaf is dropped by the cap
-  const visit = async (nodeId, depth, ancestors) => {
-    if (
-      depth > 0 &&
-      !fetched.has(nodeId) &&
-      byId.get(nodeId)?.message_type === 'merge_forward' &&
-      (childrenOf.get(nodeId) ?? []).length === 0 &&
-      depth < maxDepth
-    ) {
-      // Subtree missing from the response: fetch it now, at expansion time.
-      fetched.add(nodeId);
-      let childResponse;
-      try {
-        childResponse = await withDeadline(
-          Promise.resolve(getMessage(nodeId)),
-          remainingMs(),
-        );
-      } catch {
-        return; // a failing nested container is skipped, never fatal
-      }
-      if (!isApiSuccess(childResponse)) return;
-      for (const item of (extractItems(childResponse) ?? [])
-        .map(normalizeMessageItem)
-        .filter(Boolean)) {
-        if (byId.has(item.message_id)) continue;
-        byId.set(item.message_id, item);
-        const parentId = item.upper_message_id || nodeId;
-        const siblings = childrenOf.get(parentId) ?? [];
-        siblings.push(item);
-        childrenOf.set(parentId, siblings);
+  const concurrencyLimit = Number.isFinite(maxConcurrency)
+    ? Math.max(1, Math.floor(maxConcurrency))
+    : DEFAULT_MERGE_FORWARD_MAX_CONCURRENCY;
+  const isExpired = () => Date.now() - startedAt >= timeoutMs;
+
+  const mergeChildResponse = (nodeId, childResponse) => {
+    if (!isApiSuccess(childResponse)) return;
+    for (const item of (extractItems(childResponse) ?? [])
+      .map(normalizeMessageItem)
+      .filter(Boolean)) {
+      if (byId.has(item.message_id)) continue;
+      byId.set(item.message_id, item);
+      const parentId = item.upper_message_id || nodeId;
+      const siblings = childrenOf.get(parentId) ?? [];
+      siblings.push(item);
+      childrenOf.set(parentId, siblings);
+    }
+  };
+
+  // Phase 1: Breadth-first level-by-level prefetch for missing nested
+  // merge_forward containers (depths 1 .. maxDepth - 1) using a bounded-
+  // concurrency worker pool under the shared timeoutMs deadline.
+  let currentLevel = [{ id: rootId, ancestors: new Set([rootId]) }];
+  for (let depth = 1; depth < maxDepth; depth += 1) {
+    if (currentLevel.length === 0 || isExpired()) break;
+
+    const nextLevel = [];
+    const toFetch = [];
+    for (const parent of currentLevel) {
+      const children = sortByCreateTime(childrenOf.get(parent.id) ?? []);
+      for (const child of children) {
+        if (parent.ancestors.has(child.message_id)) continue; // cycle guard
+        if (child.message_type !== 'merge_forward') continue;
+
+        const childAncestors = new Set(parent.ancestors);
+        childAncestors.add(child.message_id);
+        nextLevel.push({ id: child.message_id, ancestors: childAncestors });
+
+        if (
+          (childrenOf.get(child.message_id) ?? []).length === 0 &&
+          !fetched.has(child.message_id)
+        ) {
+          fetched.add(child.message_id);
+          toFetch.push(child.message_id);
+        }
       }
     }
 
+    if (toFetch.length > 0 && !isExpired()) {
+      let nextIndex = 0;
+      const workerCount = Math.min(concurrencyLimit, toFetch.length);
+      const worker = async () => {
+        while (nextIndex < toFetch.length) {
+          if (isExpired()) break;
+          const nodeId = toFetch[nextIndex];
+          nextIndex += 1;
+          let childResponse;
+          try {
+            childResponse = await withDeadline(
+              Promise.resolve(getMessage(nodeId)),
+              remainingMs(),
+            );
+          } catch {
+            continue; // a failing nested container is skipped, never fatal
+          }
+          mergeChildResponse(nodeId, childResponse);
+        }
+      };
+      await Promise.all(Array.from({ length: workerCount }, worker));
+    }
+
+    currentLevel = nextLevel;
+  }
+
+  // Phase 2: Synchronous chronological pre-order DFS. Visiting a node emits
+  // its children in time order; a container child is expanded (its whole
+  // subtree emitted) IMMEDIATELY, before the next sibling — so visiting
+  // [A, ContainerB, C] yields [A, B1, C], never [A, C, B1]. Depth is real,
+  // maxDepth is enforced on every path, and totalDiscovered stays honest.
+  const truncated = { value: false }; // set when a leaf is dropped by the cap
+  const visit = (nodeId, depth, ancestors) => {
     const children = sortByCreateTime(childrenOf.get(nodeId) ?? []);
     for (const child of children) {
       if (ancestors.has(child.message_id)) continue; // cycle guard
@@ -339,7 +372,7 @@ export async function expandMergeForward({
         // and the truncation footer stays honest.
         const childAncestors = new Set(ancestors);
         childAncestors.add(child.message_id);
-        await visit(child.message_id, childDepth, childAncestors);
+        visit(child.message_id, childDepth, childAncestors);
         continue;
       }
       totalDiscovered += 1;
@@ -351,7 +384,7 @@ export async function expandMergeForward({
     }
   };
 
-  await visit(rootId, 0, new Set([rootId]));
+  visit(rootId, 0, new Set([rootId]));
 
   if (leaves.length === 0) {
     return { ok: false, text: fallbackText('no expandable children'), messageIds: [] };

@@ -22,7 +22,10 @@ import {
   createOutboxDeliverer,
   createOutboxScheduler,
 } from './outbox-runtime.mjs';
-import { scrubConfiguredSecrets } from './security/redact.mjs';
+import {
+  redactSensitiveText,
+  scrubConfiguredSecrets,
+} from './security/redact.mjs';
 import { downloadMessageImage } from './media.mjs';
 import { extractMessageText, hasBotMention } from './messages.mjs';
 import {
@@ -255,6 +258,23 @@ export function createIncomingHandler({
     typeof sleep === 'function' ? sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const logSecrets = () => mergeForwardSecrets(config);
   const redactError = (error) => sanitizeError(error, { secrets: logSecrets() });
+  const sanitizeFailureReason = (error) => {
+    const redacted = redactError(error);
+    const rawMessage = typeof redacted?.message === 'string' ? redacted.message : '';
+    const cleaned = redactSensitiveText(rawMessage)
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 200);
+    if (!cleaned) return 'unknown error';
+    if (cleaned === '[object Object]' && error !== null && typeof error === 'object') {
+      try {
+        if (typeof error.message !== 'string') return 'unknown error';
+      } catch {
+        return 'unknown error';
+      }
+    }
+    return cleaned;
+  };
 
   function track(promise) {
     const started = Promise.resolve(promise)
@@ -360,7 +380,7 @@ export function createIncomingHandler({
       if (!claimed) return null;
       try {
         return inbox.failEnrichment(record.message_id, {
-          error: String(error?.message ?? error ?? 'enrichment failed'),
+          error: sanitizeFailureReason(error),
           at: nowMs(),
         });
       } catch {
@@ -859,19 +879,6 @@ export function createIncomingHandler({
       return { status: 'ignored_missing_message' };
     }
 
-    const dedupeKeys = dedupeKeysForEvent(data);
-    if (!dedupe.checkAndAddMany(dedupeKeys)) {
-      logger.info('Duplicate Feishu delivery ignored', {
-        event_id: data?.event_id,
-        message_id: message.message_id,
-      });
-      return { status: 'duplicate' };
-    }
-
-    const extracted = extractMessageText(message);
-    let text = extracted.text;
-    const attachments = [];
-
     if (config.allowedOpenIds.length === 0) {
       logger.warn(
         `Feishu message rejected: ALLOWED_USER_IDS is empty (fail-closed). Add this sender to .env to enable forwarding: ALLOWED_USER_IDS=${senderOpenId || '<open_id>'} (sender_open_id=${senderOpenId || '(unknown)'})`,
@@ -931,6 +938,19 @@ export function createIncomingHandler({
       );
       return { status: 'skipped_inbound_disabled', messageId: message.message_id };
     }
+
+    const dedupeKeys = dedupeKeysForEvent(data);
+    if (!dedupe.checkAndAddMany(dedupeKeys)) {
+      logger.info('Duplicate Feishu delivery ignored', {
+        event_id: data?.event_id,
+        message_id: message.message_id,
+      });
+      return { status: 'duplicate' };
+    }
+
+    const extracted = extractMessageText(message);
+    let text = extracted.text;
+    const attachments = [];
 
     if (inbox) {
       const record = inbox.enqueue({
@@ -1033,12 +1053,9 @@ export function createIncomingHandler({
           attachments.push(downloaded);
           notes.push(`[image: ${downloaded.path}]`);
         } catch (error) {
-          const reason = String(error?.message ?? error ?? 'unknown error')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 200);
+          const reason = sanitizeFailureReason(error);
           notes.push(
-            `[image download failed: ${image.imageKey} — ${reason || 'unknown error'}]`,
+            `[image download failed: ${image.imageKey} — ${reason}]`,
           );
           logger.warn('Feishu image download failed (non-fatal)', {
             message_id: message.message_id,

@@ -18,7 +18,6 @@ import {
   ConfigError,
   DEFAULT_ACK_EMOJI,
   DEFAULT_DONE_EMOJI,
-  PACKAGE_ROOT,
   defaultHitlStorePath,
   isValidChatId,
   loadConfig,
@@ -47,7 +46,6 @@ import { createConfiguredInbox } from './inbox-consumer.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 import {
   createTemplateCatalog,
-  getTemplate,
   listTemplates,
 } from './templates/index.mjs';
 import { PR_REVIEW_TEMPLATE, compilePrReviewInputAsync } from './templates/pr-review.mjs';
@@ -59,7 +57,6 @@ import {
   sanitizeTemplatePayload,
 } from './templates/sanitize.mjs';
 import {
-  createImCapabilityProfile,
   FEISHU_CARD_V2_PROFILE,
   headerTemplateForIntent,
 } from './im-capability.mjs';

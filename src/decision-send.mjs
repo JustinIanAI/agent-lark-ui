@@ -16,7 +16,6 @@ import path from 'node:path';
 import { BLOCKS_SCHEMA } from './blocks.mjs';
 import {
   ConfigError,
-  PACKAGE_ROOT,
   defaultHitlStorePath,
   isValidChatId,
   loadConfig,
@@ -56,7 +55,6 @@ import { createLogger } from './logger.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 import {
   createTemplateCatalog,
-  getTemplate,
   listTemplates,
 } from './templates/index.mjs';
 import { getHostRegisteredComposerAdapter } from './ui-composer.mjs';
@@ -67,7 +65,6 @@ import {
   sanitizeTemplatePayload,
 } from './templates/sanitize.mjs';
 import {
-  createImCapabilityProfile,
   FEISHU_CARD_V2_PROFILE,
   headerTemplateForIntent,
 } from './im-capability.mjs';

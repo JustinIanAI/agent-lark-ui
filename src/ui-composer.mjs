@@ -159,15 +159,6 @@ function validateLayoutHint(layoutHint) {
   return layoutHint;
 }
 
-function isPlainObject(value) {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    Object.getPrototypeOf(value) === Object.prototype
-  );
-}
-
 /**
  * Build the summary block (identical shape to the pr-review template).
  *

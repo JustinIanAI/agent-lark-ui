@@ -4,7 +4,7 @@ import process from 'node:process';
 
 import { runCommand, redact } from '../lib/exec.mjs';
 import { createSandbox, sandboxEnv, assertIsolatedEnv, readHostAccessLog } from '../lib/sandbox.mjs';
-import { packTarball, installTarball, readInstalledPackage, listInstalledBins, sha256File } from '../lib/tarball.mjs';
+import { packTarball, installTarball, readInstalledPackage, listInstalledBins } from '../lib/tarball.mjs';
 
 const EXPECTED_BINS = [
   'agent-lark-bridge',
@@ -208,21 +208,4 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
     tarballFilename,
     entryCount,
   };
-}
-
-export function c4FailureCodes() {
-  return [
-    'C4_PACK_FAILED',
-    'C4_TARBALL_NAME_INVALID',
-    'C4_INSTALL_FAILED',
-    'C4_INSTALLED_VERSION_MISMATCH',
-    'C4_DEPENDENCY_MISSING',
-    'C4_INSTALLED_TREE_LEAK',
-    'C4_NPM_LS_FAILED',
-    'C4_NETWORK_UNAVAILABLE',
-    'C4_BIN_SHIM_MISSING',
-    'C4_BIN_TARGET_MISSING',
-    'C4_BIN_VERSION_MISMATCH',
-    'C4_BIN_HELP_FAILED',
-  ];
 }

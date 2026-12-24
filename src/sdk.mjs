@@ -61,18 +61,84 @@ export function resolveSdkDomain(sdk, config) {
   return sdk?.Domain?.Feishu;
 }
 
+/** Default per-request HTTP timeout (ms) applied to Feishu/Lark SDK clients. */
+export const DEFAULT_FEISHU_API_TIMEOUT_MS = 15_000;
+
+const HTTP_INSTANCE_NO_BODY_METHODS = ['get', 'delete', 'head', 'options'];
+const HTTP_INSTANCE_BODY_METHODS = ['post', 'put', 'patch'];
+
+function resolveApiTimeoutMs(value) {
+  return Number.isSafeInteger(value) && value > 0
+    ? value
+    : DEFAULT_FEISHU_API_TIMEOUT_MS;
+}
+
+/**
+ * Wrap a Feishu SDK `HttpInstance` (typically `sdk.defaultHttpInstance`) in a
+ * thin adapter that merges a bounded `timeout` into every request without
+ * mutating shared SDK defaults or adding automatic retries.
+ *
+ * @param {object|Function} baseHttpInstance
+ * @param {number} [timeoutMs]
+ * @returns {object}
+ */
+export function createTimeoutHttpInstance(
+  baseHttpInstance,
+  timeoutMs = DEFAULT_FEISHU_API_TIMEOUT_MS,
+) {
+  const effectiveTimeout = resolveApiTimeoutMs(timeoutMs);
+  const withTimeout = (opts) => {
+    if (opts && typeof opts === 'object') {
+      return opts.timeout === undefined || opts.timeout === null || opts.timeout === 0
+        ? { ...opts, timeout: effectiveTimeout }
+        : opts;
+    }
+    return { timeout: effectiveTimeout };
+  };
+
+  const adapter = {};
+  if (typeof baseHttpInstance?.request === 'function') {
+    adapter.request = (opts) => baseHttpInstance.request(withTimeout(opts));
+  }
+  for (const method of HTTP_INSTANCE_NO_BODY_METHODS) {
+    if (typeof baseHttpInstance?.[method] === 'function') {
+      adapter[method] = (url, opts) =>
+        baseHttpInstance[method](url, withTimeout(opts));
+    }
+  }
+  for (const method of HTTP_INSTANCE_BODY_METHODS) {
+    if (typeof baseHttpInstance?.[method] === 'function') {
+      adapter[method] = (url, data, opts) =>
+        baseHttpInstance[method](url, data, withTimeout(opts));
+    }
+  }
+  return adapter;
+}
+
 /**
  * Create a Feishu/Lark client (default `open.feishu.cn`; `lark` selects the
  * international endpoint).
  *
  * @param {object} sdk imported SDK module
- * @param {{appId: string, appSecret: string, logLevel?: string, feishuDomain?: string}} config
+ * @param {{appId: string, appSecret: string, logLevel?: string, feishuDomain?: string, feishuApiTimeoutMs?: number}} config
  */
 export function createFeishuClient(sdk, config) {
-  return new sdk.Client({
+  const options = {
     appId: config.appId,
     appSecret: config.appSecret,
     domain: resolveSdkDomain(sdk, config),
     loggerLevel: toSdkLoggerLevel(sdk, config.logLevel),
-  });
+  };
+  const baseHttp = sdk?.defaultHttpInstance;
+  if (
+    baseHttp &&
+    (typeof baseHttp === 'object' || typeof baseHttp === 'function') &&
+    typeof baseHttp.request === 'function'
+  ) {
+    options.httpInstance = createTimeoutHttpInstance(
+      baseHttp,
+      config?.feishuApiTimeoutMs,
+    );
+  }
+  return new sdk.Client(options);
 }

@@ -36,6 +36,7 @@ import {
   HitlStoreError,
   redactSensitiveText,
 } from './hitl-store.mjs';
+import { sanitizeError } from './error-redact.mjs';
 
 const MAX_INPUT_CHARS = 2000;
 // BLOCK-2 (Codex R1): card-level allowlist entry shape — same as REQ-RA-008.
@@ -203,13 +204,14 @@ function failedResponse(record, content, fallbackAt) {
   };
 }
 
-function processingResponse(request, processing, content) {
+function processingResponse(request, processing, content, targetLabel) {
   return {
     toast: { type: 'info', content },
     card: rawCard(
       renderProcessingDecisionCard(request, {
         choice_label: processing?.choice_label ?? '所选项',
         at: processing?.started_at,
+        targetLabel,
       }),
     ),
   };
@@ -244,10 +246,15 @@ export function createCardActionHandler({
 }) {
   const effectiveLocalHitl =
     localHitl === undefined ? config?.localHitl === true : localHitl === true;
-  const sanitizeCallbackError = (error) =>
-    redactSensitiveText(
+  const callbackSecrets = [config?.webhookUrl, config?.appSecret].filter(
+    (value) => typeof value === 'string' && value.trim() !== '',
+  );
+  const sanitizeCallbackError = (error) => {
+    const raw = redactSensitiveText(
       String(error?.message ?? error ?? 'unknown error'),
     ).split(/\r?\n/)[0];
+    return sanitizeError(new Error(raw), { secrets: callbackSecrets }).message;
+  };
   if (
     typeof processingLeaseMs !== 'number' ||
     !Number.isFinite(processingLeaseMs) ||
@@ -300,7 +307,12 @@ export function createCardActionHandler({
     pending.add(task);
     task.then(
       () => settle(task),
-      () => settle(task),
+      (error) => {
+        logger?.error?.('Unhandled card action background task failure', {
+          error: sanitizeCallbackError(error),
+        });
+        settle(task);
+      },
     );
     return task;
   };
@@ -421,17 +433,32 @@ export function createCardActionHandler({
       }
 
       if (!delivery || delivery.ok !== true) {
-        const rolled = hitlStore.rollbackPending(request.request_id, {
-          reason: delivery?.error ?? 'unknown delivery failure',
-          lease_id: leaseId,
-        });
+        const deliveryError = sanitizeCallbackError(
+          delivery?.error ?? 'unknown delivery failure',
+        );
+        let rolled;
+        try {
+          rolled = hitlStore.rollbackPending(request.request_id, {
+            reason: deliveryError,
+            lease_id: leaseId,
+          });
+        } catch (rollbackError) {
+          rolled = {
+            ok: false,
+            reason: sanitizeCallbackError(rollbackError),
+          };
+          logger?.warn?.('Failed to roll back webhook card action resolution', {
+            request_id: request.request_id,
+            error: sanitizeCallbackError(rollbackError),
+          });
+        }
         logger?.error?.(
           'Failed to forward card action to webhook; request rolled back to pending',
           {
             request_id: request.request_id,
             choice_id: option.id,
-            error: delivery?.error ?? 'unknown delivery failure',
-            rollback: rolled.ok ? 'pending' : rolled.reason,
+            error: deliveryError,
+            rollback: rolled?.ok ? 'pending' : rolled?.reason,
           },
         );
         // v0.8.0: enqueue the failed webhook payload into the outbox so a
@@ -446,11 +473,11 @@ export function createCardActionHandler({
           } catch (error) {
             logger?.warn?.('Failed to enqueue webhook delivery error into outbox', {
               request_id: request.request_id,
-              error: error?.message ?? String(error),
+              error: sanitizeCallbackError(error),
             });
           }
         }
-        if (rolled.ok) {
+        if (rolled?.ok) {
           await safePatch(
             messageId,
             renderDecisionCard(request, {
@@ -462,9 +489,27 @@ export function createCardActionHandler({
         }
         return;
       }
-      committed = hitlStore.commitResolved(request.request_id, resolution, {
-        lease_id: leaseId,
-      });
+      try {
+        committed = hitlStore.commitResolved(request.request_id, resolution, {
+          lease_id: leaseId,
+        });
+      } catch (error) {
+        logger?.error?.(
+          'Card action webhook delivered but failed to commit resolved state',
+          {
+            request_id: request.request_id,
+            choice_id: option.id,
+            error: sanitizeCallbackError(error),
+          },
+        );
+        await safePatch(
+          messageId,
+          renderResolvedDecisionCard(request, resolution),
+          request.request_id,
+          'resolved',
+        );
+        return;
+      }
     }
 
     if (!committed.ok) {
@@ -788,6 +833,7 @@ export function createCardActionHandler({
         record.request,
         record.processing,
         '⏳ 正在处理中，请勿重复点击',
+        targetLabel,
       );
     }
     if (duplicate) {
@@ -845,6 +891,7 @@ export function createCardActionHandler({
           begun.record.request,
           begun.record.processing,
           '⏳ 正在处理中，请勿重复点击',
+          targetLabel,
         );
       }
       if (begun.reason === 'invalidated' && begun.record) {
@@ -881,6 +928,8 @@ export function createCardActionHandler({
       source_bot: request.source_bot,
       goal_id: request.goal_id ?? null,
       item_id: request.item_id ?? null,
+      subject_id: request.subject_id ?? null,
+      subject_revision: request.subject_revision ?? null,
       choice_id: option.id,
       choice_label: option.label,
       choice_payload: option.payload ?? null,

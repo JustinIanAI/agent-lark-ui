@@ -25,12 +25,12 @@ import {
   groupRevisionFiles,
   isoNow,
   publishCasFile,
-  readdirSafe as casReaddirSafe,
+  readDirSafe,
   readHardenedText,
-  sha256Hex,
   sweepOrphanTemps,
   unlinkBestEffort,
-} from './cas-store-primitives.mjs';
+} from './internal/cas-fs.mjs';
+import { sha256Hex } from './internal/utils.mjs';
 
 export const FEED_DEDUP_VERSION = 1;
 export const FEED_CHAT_ID_MAX = 128;
@@ -134,7 +134,8 @@ export function createFeedDedup({
 
   function readDirNames() {
     return (
-      casReaddirSafe(storeDir, {
+      readDirSafe(storeDir, {
+        emptyValue: null,
         onError: (error) =>
           new FeedDedupError(`Unable to read feed dedup directory (${storeDir}).`, { cause: error }),
       }) ?? []
@@ -294,8 +295,13 @@ export function createFeedDedup({
       return { ok: true, revision: envelope.revision };
     }
     const target = chatPath(envelope.chat_hash, envelope.revision);
-    const published = publishCasFile(storeDir, target, envelope, {
+    const published = publishCasFile({
+      dir: storeDir,
       tmpPrefix: CHAT_TMP_PREFIX,
+      ensureDir: true,
+      targetPath: target,
+      payload: envelope,
+      fsync: true,
       onError: (error) =>
         new FeedDedupError(`Unable to publish feed chat revision (${target}).`, { cause: error }),
     });
@@ -304,7 +310,9 @@ export function createFeedDedup({
 
   /**
    * wx temp + fsync + linkSync CAS publish.
-   * Returns { ok: false, conflict: true } on EEXIST so callers reconcile.
+   * Returns { ok: false, conflict: true } on EEXIST conflict so callers re-read
+   * and reconcile. In-memory mode (no filePath) persists straight into the
+   * window map.
    */
   function publish(revision, envelope) {
     if (!storeDir) {
@@ -315,8 +323,13 @@ export function createFeedDedup({
       return { ok: true, revision, entry: envelope };
     }
     const target = entryPath(envelope.canonical_key, revision);
-    const published = publishCasFile(storeDir, target, envelope, {
+    const published = publishCasFile({
+      dir: storeDir,
       tmpPrefix: TMP_FILE_PREFIX,
+      ensureDir: true,
+      targetPath: target,
+      payload: envelope,
+      fsync: true,
       onError: (error) =>
         new FeedDedupError(`Unable to publish feed dedup revision (${target}).`, { cause: error }),
     });

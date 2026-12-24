@@ -18,17 +18,17 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  ensureStoreDir,
+  ensurePrivateDir,
   groupRevisionFiles,
   isoMs,
   isoNow as nowIso,
   publishCasFile,
-  readdirSafe as casReaddirSafe,
+  readDirSafe,
   readHardenedText,
-  sha256Hex,
   sweepOrphanTemps,
   unlinkBestEffort,
-} from './cas-store-primitives.mjs';
+} from './internal/cas-fs.mjs';
+import { sha256Hex } from './internal/utils.mjs';
 
 export const STORE_VERSION = 2;
 export const HITL_MAX_ENTRY_BYTES = 1_048_576;
@@ -260,19 +260,19 @@ export class HitlRequestStore {
   // -------------------------------------------------------------------------
 
   #readdirSafe(dir) {
-    return casReaddirSafe(dir, {
+    return readDirSafe(dir, {
+      emptyValue: null,
       onError: (error) =>
-        new HitlStoreError(`Unable to read HITL store directory (${dir}).`, { cause: error }),
+        new HitlStoreError(`Unable to read HITL store directory (${dir}).`, {
+          cause: error,
+        }),
     });
   }
 
   #readText(file) {
     const read = readHardenedText(file, { maxBytes: HITL_MAX_ENTRY_BYTES });
-    if (read.kind === 'enoent') return null;
-    if (!read.ok) {
-      throw new HitlStoreError(`HITL store file is corrupt or unreadable (${file}).`, {
-        cause: read.error,
-      });
+    if (read.quarantined) {
+      throw new HitlStoreError(`HITL store file is corrupt or unreadable (${file}).`);
     }
     return read.text;
   }
@@ -637,7 +637,7 @@ export class HitlRequestStore {
   // -------------------------------------------------------------------------
 
   #ensureStoreDir() {
-    ensureStoreDir(this.#storeDirPath);
+    ensurePrivateDir(this.#storeDirPath);
   }
 
   #publishRevision(requestId, nextRevision, nextRecord, stampMs = null) {
@@ -655,8 +655,13 @@ export class HitlRequestStore {
       write_id: randomUUID(),
       record: nextRecord,
     };
-    const published = publishCasFile(this.#storeDirPath, target, envelope, {
+    const published = publishCasFile({
+      dir: this.#storeDirPath,
       tmpPrefix: TMP_FILE_PREFIX,
+      ensureDir: true,
+      targetPath: target,
+      payload: envelope,
+      fsync: true,
       stampMs,
       onError: (error) =>
         new HitlStoreError(
@@ -1008,21 +1013,21 @@ export class HitlRequestStore {
 
   #writeMigrationMarker(legacy, importedCount, opNow) {
     try {
-      publishCasFile(
-        this.#storeDirPath,
-        path.join(this.#storeDirPath, '.migration-v2.json'),
-        {
+      publishCasFile({
+        dir: this.#storeDirPath,
+        tmpPrefix: TMP_FILE_PREFIX,
+        ensureDir: true,
+        targetPath: path.join(this.#storeDirPath, '.migration-v2.json'),
+        payload: {
           version: STORE_VERSION,
           legacy_fingerprint: legacy.fingerprint,
           imported_count: importedCount,
           completed_at: nowIso(opNow),
         },
-        {
-          tmpPrefix: TMP_FILE_PREFIX,
-          stampMs: isoMs(opNow, Date.now()),
-          linkSync: fs.renameSync,
-        },
-      );
+        fsync: true,
+        stampMs: isoMs(opNow, Date.now()),
+        linkSync: fs.renameSync,
+      });
     } catch {
       // marker is non-authoritative and non-fatal
     }
@@ -1118,8 +1123,13 @@ export class HitlRequestStore {
         subject_revision: revision,
         created_at: atIso,
       };
-      const published = publishCasFile(this.#storeDirPath, target, envelope, {
+      const published = publishCasFile({
+        dir: this.#storeDirPath,
         tmpPrefix: TMP_FILE_PREFIX,
+        ensureDir: true,
+        targetPath: target,
+        payload: envelope,
+        fsync: true,
         stampMs: isoMs(atIso, Date.now()),
         onError: (error) =>
           new HitlStoreError(

@@ -13,10 +13,10 @@ import {
 } from '../src/cli-meta.mjs';
 import { MCP_TOOLS } from '../src/mcp-server.mjs';
 import { runAgentLarkUi } from '../src/cli.mjs';
-import { main as sendMain } from '../src/decision-send.mjs';
-import { main as replyMain } from '../src/reply.mjs';
-import { main as imageMain } from '../src/image-send.mjs';
-import { main as tableMain } from '../src/table-send.mjs';
+import { main as sendMain } from '../src/decision-send-cli.mjs';
+import { main as replyMain } from '../src/reply-cli.mjs';
+import { main as imageMain } from '../src/image-send-cli.mjs';
+import { main as tableMain } from '../src/table-send-cli.mjs';
 import { runBridgeCli } from '../src/bridge-cli.mjs';
 import { handleMcpCli } from '../src/mcp-cli.mjs';
 
@@ -103,7 +103,7 @@ test('every bin reports the dynamic package version for --version and -v', async
   const before = snapshotDir(cwd);
 
   // send/reply/image/table handle version in their bin wrappers using the
-  // shared cli-meta helpers already unit-tested above.
+  // shared cli-meta runVersionedCli helper already unit-tested above.
   for (const name of [
     'agent-lark-send.mjs',
     'agent-lark-reply.mjs',
@@ -111,9 +111,8 @@ test('every bin reports the dynamic package version for --version and -v', async
     'agent-lark-table.mjs',
   ]) {
     const source = fs.readFileSync(path.join(BIN_DIR, name), 'utf8');
-    assert.match(source, /isSoleVersionFlag\(argv\)/, name);
-    assert.match(source, /writeVersion\(process\.stdout, readPackageVersion\(\)\)/, name);
-    assert.match(source, /process\.exitCode = 0;/, name);
+    assert.match(source, /import\s*\{\s*runVersionedCli\s*\}\s*from\s*'\.\.\/src\/cli-meta\.mjs';/, name);
+    assert.match(source, /await\s+runVersionedCli\(main\);/, name);
   }
 
   const commands = [

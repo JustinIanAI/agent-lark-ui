@@ -65,9 +65,9 @@ const FORBIDDEN_EDGES = [
     reason: 'src/card-primitives.mjs must remain a stateless leaf',
   },
   {
-    from: (rel) => rel === 'src/cas-store-primitives.mjs',
+    from: (rel) => rel.startsWith('src/internal/'),
     to: (rel) => rel.startsWith('src/'),
-    reason: 'src/cas-store-primitives.mjs must remain a zero-dependency leaf with no internal src/ imports',
+    reason: 'src/internal/* modules must remain zero-dependency leaves with no internal src/ imports',
   },
 ];
 

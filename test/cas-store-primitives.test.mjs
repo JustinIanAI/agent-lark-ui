@@ -9,9 +9,9 @@ import {
   groupRevisionFiles,
   publishCasFile,
   readHardenedText,
-  sha256Hex,
   sweepOrphanTemps,
-} from '../src/cas-store-primitives.mjs';
+} from '../src/internal/cas-fs.mjs';
+import { sha256Hex } from '../src/internal/utils.mjs';
 import { createFeedDedup, FEED_MAX_ENTRY_BYTES } from '../src/feed-dedup.mjs';
 import { HITL_MAX_ENTRY_BYTES, HitlRequestStore } from '../src/hitl-store.mjs';
 import { createInboundInbox, INBOUND_MAX_RECORD_BYTES } from '../src/inbound-inbox.mjs';
@@ -49,33 +49,30 @@ test('cas-store-primitives: readHardenedText rejects symlinks, directories, over
   const regular = path.join(dir, 'ok.json');
   fs.writeFileSync(regular, '{"ok":true}', 'utf8');
   const okRes = readHardenedText(regular, { maxBytes: 1024 });
-  assert.equal(okRes.ok, true);
-  assert.equal(okRes.kind, 'ok');
+  assert.equal(okRes.quarantined, false);
   assert.equal(okRes.text, '{"ok":true}');
 
   const missingRes = readHardenedText(path.join(dir, 'missing.json'), { maxBytes: 1024 });
-  assert.equal(missingRes.ok, false);
-  assert.equal(missingRes.kind, 'enoent');
+  assert.equal(missingRes.text, null);
   assert.equal(missingRes.quarantined, false);
 
   const sym = path.join(dir, 'link.json');
   fs.symlinkSync(externalSecret, sym, 'file');
   const symRes = readHardenedText(sym, { maxBytes: 1024 });
-  assert.equal(symRes.ok, false);
-  assert.equal(symRes.kind, 'quarantined');
+  assert.equal(symRes.quarantined, true);
   assert.equal(symRes.text, null);
 
   const subDir = path.join(dir, 'subdir');
   fs.mkdirSync(subDir);
   const dirRes = readHardenedText(subDir, { maxBytes: 1024 });
-  assert.equal(dirRes.ok, false);
-  assert.equal(dirRes.kind, 'quarantined');
+  assert.equal(dirRes.quarantined, true);
+  assert.equal(dirRes.text, null);
 
   const big = path.join(dir, 'big.json');
   fs.writeFileSync(big, 'x'.repeat(2048), 'utf8');
   const bigRes = readHardenedText(big, { maxBytes: 1024 });
-  assert.equal(bigRes.ok, false);
-  assert.equal(bigRes.kind, 'quarantined');
+  assert.equal(bigRes.quarantined, true);
+  assert.equal(bigRes.text, null);
 });
 
 test('cas-store-primitives: publishCasFile enforces wx, 0600, fsyncSync before linkSync, and EEXIST conflict', (t) => {
@@ -93,12 +90,12 @@ test('cas-store-primitives: publishCasFile enforces wx, 0600, fsyncSync before l
     return origLink.apply(fs, args);
   };
   try {
-    const first = publishCasFile(dir, target, { v: 1 });
-    assert.deepEqual(first, { ok: true, conflict: false });
+    const first = publishCasFile({ dir, ensureDir: true, targetPath: target, payload: { v: 1 } });
+    assert.deepEqual(first, { ok: true });
     assert.deepEqual(order, ['fsync', 'link']);
     assert.equal(fs.statSync(target).mode & 0o777, 0o600);
 
-    const second = publishCasFile(dir, target, { v: 2 });
+    const second = publishCasFile({ dir, ensureDir: true, targetPath: target, payload: { v: 2 } });
     assert.deepEqual(second, { ok: false, conflict: true });
     assert.deepEqual(JSON.parse(fs.readFileSync(target, 'utf8')), { v: 1 });
     assert.equal(fs.readdirSync(dir).some((n) => n.startsWith('.tmp-')), false);

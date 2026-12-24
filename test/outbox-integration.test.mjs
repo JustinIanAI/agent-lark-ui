@@ -201,7 +201,7 @@ test('S1-T5: WITH auditLog — resolved decision emits decision_resolved', async
 });
 
 test('S1-T5: CLI --outbox-status prints store counts as JSON, exit 0, zero writes', async (t) => {
-  const { main } = await import('../src/decision-send.mjs');
+  const { main } = await import('../src/decision-send-cli.mjs');
   const dir = tmpDir(t);
   const storePath = path.join(dir, 'hitl.json');
   const outboxPath = storePath.replace(/\.json$/, '.outbox.json');
@@ -221,7 +221,7 @@ test('S1-T5: CLI --outbox-status prints store counts as JSON, exit 0, zero write
 });
 
 test('S1-T5: CLI --metrics prints computeDecisionMetrics JSON, exit 0', async (t) => {
-  const { main } = await import('../src/decision-send.mjs');
+  const { main } = await import('../src/decision-send-cli.mjs');
   const dir = tmpDir(t);
   const storePath = path.join(dir, 'hitl.json');
   const auditPath = path.join(dir, 'audit.jsonl');
@@ -256,7 +256,7 @@ test('S1-T5: CLI --metrics prints computeDecisionMetrics JSON, exit 0', async (t
 });
 
 test('S1-T5: CLI flag exclusions — --outbox-status with --request throws UsageError', async (t) => {
-  const { parseDecisionSendArgs, UsageError } = await import('../src/decision-send.mjs');
+  const { parseDecisionSendArgs, UsageError } = await import('../src/decision-send-cli.mjs');
   assert.throws(
     () => parseDecisionSendArgs(['--outbox-status', '--request', '/tmp/decision.json']),
     (error) => error instanceof UsageError,
@@ -272,7 +272,7 @@ test('S1-T5: CLI flag exclusions — --outbox-status with --request throws Usage
 });
 
 test('S1-T5: --dry-run never constructs outbox/audit stores', async (t) => {
-  const { main } = await import('../src/decision-send.mjs');
+  const { main } = await import('../src/decision-send-cli.mjs');
   const dir = tmpDir(t);
   const storePath = path.join(dir, 'hitl.json');
   const requestPath = path.join(dir, 'request.json');
@@ -304,7 +304,7 @@ test('S1-T5: --dry-run never constructs outbox/audit stores', async (t) => {
 });
 
 test('S1-T5: --metrics --reconcile reconciles from the store (the only write)', async (t) => {
-  const { main } = await import('../src/decision-send.mjs');
+  const { main } = await import('../src/decision-send-cli.mjs');
   const dir = tmpDir(t);
   const storePath = path.join(dir, 'hitl.json');
   const auditPath = path.join(dir, 'audit.jsonl');
@@ -493,7 +493,7 @@ test('B5: every terminal branch safePatch carries real requestId/targetState/car
 });
 
 test('B6: --outbox-status / --metrics / --dry-run produce ZERO new files', async (t) => {
-  const { main } = await import('../src/decision-send.mjs');
+  const { main } = await import('../src/decision-send-cli.mjs');
   const dir = tmpDir(t);
   const storePath = path.join(dir, 'hitl.json');
   const auditPath = path.join(dir, 'audit.jsonl');
@@ -519,7 +519,7 @@ test('B6: --outbox-status / --metrics / --dry-run produce ZERO new files', async
 });
 
 test('B6: --outbox-drain without valid webhook endpoint fails cleanly, never marks delivered', async (t) => {
-  const { main } = await import('../src/decision-send.mjs');
+  const { main } = await import('../src/decision-send-cli.mjs');
   const dir = tmpDir(t);
   const storePath = path.join(dir, 'hitl.json');
   const outboxPath = path.join(dir, 'outbox.json');
@@ -539,7 +539,7 @@ test('B6: --outbox-drain without valid webhook endpoint fails cleanly, never mar
 });
 
 test('B6: --outbox-drain with a real local mock HTTP server genuinely delivers', async (t) => {
-  const { main } = await import('../src/decision-send.mjs');
+  const { main } = await import('../src/decision-send-cli.mjs');
   const dir = tmpDir(t);
   const storePath = path.join(dir, 'hitl.json');
   const outboxPath = path.join(dir, 'outbox.json');
@@ -581,7 +581,7 @@ test('B6: --outbox-drain with a real local mock HTTP server genuinely delivers',
 });
 
 test('B6: AGENT_OUTBOX_PATH env is respected for outbox path resolution', async (t) => {
-  const { main } = await import('../src/decision-send.mjs');
+  const { main } = await import('../src/decision-send-cli.mjs');
   const dir = tmpDir(t);
   const storePath = path.join(dir, 'hitl.json');
   const customOutbox = path.join(dir, 'custom-outbox.json');
@@ -646,7 +646,7 @@ test('R2-B5: temporary markFailed -> pending emits NO terminal audit event', asy
 });
 
 test('R2-B6: --outbox-drain --dry-run creates ZERO new files/revisions', async (t) => {
-  const { main } = await import('../src/decision-send.mjs');
+  const { main } = await import('../src/decision-send-cli.mjs');
   const dir = tmpDir(t);
   const storePath = path.join(dir, 'hitl.json');
   const outboxPath = path.join(dir, 'outbox.json');
@@ -671,7 +671,7 @@ test('R2-B6: --outbox-drain --dry-run creates ZERO new files/revisions', async (
 });
 
 test('R2-B6: --outbox-drain delivers card_patch via an injectable Feishu client', async (t) => {
-  const { main } = await import('../src/decision-send.mjs');
+  const { main } = await import('../src/decision-send-cli.mjs');
   const dir = tmpDir(t);
   const storePath = path.join(dir, 'hitl.json');
   const outboxPath = path.join(dir, 'outbox.json');
@@ -716,7 +716,7 @@ test('R2-B6: --outbox-drain delivers card_patch via an injectable Feishu client'
 });
 
 test('R2-B6: webhook drain forwards idempotencyKey hitl:<request_id>', async (t) => {
-  const { main } = await import('../src/decision-send.mjs');
+  const { main } = await import('../src/decision-send-cli.mjs');
   const dir = tmpDir(t);
   const storePath = path.join(dir, 'hitl.json');
   const outboxPath = path.join(dir, 'outbox.json');
@@ -764,7 +764,7 @@ test('R2-B6: webhook drain forwards idempotencyKey hitl:<request_id>', async (t)
 // ============================================================
 
 test('R3-BLOCK3: --outbox-drain --audit-path audits recover() dead-letter into the audit log', async (t) => {
-  const { main } = await import('../src/decision-send.mjs');
+  const { main } = await import('../src/decision-send-cli.mjs');
   const dir = tmpDir(t);
   const storePath = path.join(dir, 'hitl.json');
   const outboxPath = path.join(dir, 'outbox.json');
@@ -795,7 +795,7 @@ test('R3-BLOCK3: --outbox-drain --audit-path audits recover() dead-letter into t
 });
 
 test('CLI --outbox-drain respects configured webhook format and timeout with identical JSON output schema', async (t) => {
-  const { main } = await import('../src/decision-send.mjs');
+  const { main } = await import('../src/decision-send-cli.mjs');
   const dir = tmpDir(t);
   const storePath = path.join(dir, 'hitl.json');
   const outboxPath = path.join(dir, 'outbox.json');
@@ -854,5 +854,132 @@ test('CLI --outbox-drain respects configured webhook format and timeout with ide
   assert.equal(seen[0].headers['Idempotency-Key'], 'hitl:req_cli_orca');
   assert.equal(typeof seen[0].body.text, 'string');
   assert.ok(seen[0].body.text.length > 0);
+});
+
+test('CLI --outbox-drain reconciles HitlRequestStore, skips already resolved requests, and locks the Feishu card', async (t) => {
+  const { main } = await import('../src/decision-send-cli.mjs');
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'hitl.json');
+  const outboxPath = path.join(dir, 'outbox.json');
+
+  const hitlStore = new HitlRequestStore({ filePath: storePath, now: () => NOW_ISO });
+  hitlStore.register(
+    {
+      request_id: 'req_cli_pending',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Approve deploy',
+      summary: 'Ship v2.0',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_cli_pending', chat_id: 'oc_1', created_at: NOW_ISO },
+  );
+  hitlStore.register(
+    {
+      request_id: 'req_cli_resolved',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Already resolved',
+      summary: 'Done earlier',
+      options: [{ id: 'approve', label: 'Approve' }],
+    },
+    { message_id: 'om_cli_resolved', chat_id: 'oc_1', created_at: NOW_ISO },
+  );
+  const begun = hitlStore.beginProcessing('req_cli_resolved', { choice_id: 'approve' });
+  hitlStore.commitResolved(
+    'req_cli_resolved',
+    {
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      operator_id: 'ou_user',
+      resolved_at: NOW_ISO,
+      event_id: 'evt_already',
+    },
+    { lease_id: begun.record.processing.lease_id },
+  );
+
+  const outboxStore = createOutboxStore({ filePath: outboxPath, now: () => NOW_ISO });
+  outboxStore.enqueueUnique('webhook', {
+    request_id: 'req_cli_pending',
+    execution_id: null,
+    payload: {
+      protocol: 'agent_hitl_v1',
+      event_type: 'card.action.trigger',
+      request_id: 'req_cli_pending',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      input_text: '',
+      operator_open_id: 'ou_user',
+      event_id: 'evt_cli_pending',
+      triggered_at: NOW_ISO,
+    },
+  });
+  outboxStore.enqueueUnique('webhook', {
+    request_id: 'req_cli_resolved',
+    execution_id: null,
+    payload: {
+      protocol: 'agent_hitl_v1',
+      event_type: 'card.action.trigger',
+      request_id: 'req_cli_resolved',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      input_text: '',
+      operator_open_id: 'ou_user',
+      event_id: 'evt_cli_resolved',
+      triggered_at: NOW_ISO,
+    },
+  });
+
+  const webhookCalls = [];
+  const fetchImpl = async (url, init) => {
+    webhookCalls.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+  };
+  const patchedCards = [];
+  const feishuClient = {
+    im: {
+      message: {
+        patch: async ({ path: p, data }) => {
+          patchedCards.push({ messageId: p.message_id, card: JSON.parse(data.content) });
+          return { code: 0 };
+        },
+      },
+    },
+  };
+
+  const stdout = [];
+  const code = await main(['--outbox-drain', '--store', storePath, '--json'], {
+    stdout: { write: (s) => stdout.push(s) },
+    stderr: { write: () => {} },
+    env: {
+      ...process.env,
+      AGENT_OUTBOX_PATH: outboxPath,
+      AGENT_WEBHOOK_URL: 'https://agent.example.com/hook',
+      AGENT_WEBHOOK_MAX_RETRIES: '0',
+    },
+    fetchImpl,
+    feishuClient,
+    now: () => NOW_ISO,
+  });
+
+  assert.equal(code, 0);
+  const summary = JSON.parse(stdout.join(''));
+  assert.equal(summary.claimed, 2);
+  assert.equal(summary.delivered, 2);
+  assert.equal(summary.failed, 0);
+  // Only the pending request should have been forwarded; resolved request was skipped.
+  assert.equal(webhookCalls.length, 1);
+  assert.equal(webhookCalls[0].body.request_id, 'req_cli_pending');
+  // HitlRequestStore must be reconciled to resolved.
+  const reloaded = new HitlRequestStore({ filePath: storePath, now: () => NOW_ISO });
+  assert.equal(reloaded.get('req_cli_pending').status, 'resolved');
+  assert.equal(reloaded.get('req_cli_pending').resolution.choice_id, 'approve');
+  // Feishu card for the pending request must be locked.
+  assert.equal(patchedCards.length, 1);
+  assert.equal(patchedCards[0].messageId, 'om_cli_pending');
+  assert.equal(patchedCards[0].card.schema, '2.0');
 });
 

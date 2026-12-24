@@ -24,12 +24,12 @@ import {
   isoMs,
   isoNow,
   publishCasFile,
-  readdirSafe as casReaddirSafe,
+  readDirSafe,
   readHardenedText,
-  sha256Hex,
   sweepOrphanTemps,
   unlinkBestEffort,
-} from './cas-store-primitives.mjs';
+} from './internal/cas-fs.mjs';
+import { sha256Hex } from './internal/utils.mjs';
 import { defaultScrubber } from './secret-scrub.mjs';
 
 export const OUTBOX_STORE_VERSION = 1;
@@ -215,7 +215,8 @@ export function createOutboxStore({
 
   function readDirNames() {
     return (
-      casReaddirSafe(storeDir, {
+      readDirSafe(storeDir, {
+        emptyValue: null,
         onError: (error) =>
           new OutboxStoreError(`Unable to read outbox directory (${storeDir}).`, { cause: error }),
       }) ?? []
@@ -312,8 +313,13 @@ export function createOutboxStore({
       return { ok: true, revision: nextRevision };
     }
     const target = entryPath(storeDir, envelope.outbox_id, nextRevision);
-    const published = publishCasFile(storeDir, target, envelope, {
+    const published = publishCasFile({
+      dir: storeDir,
       tmpPrefix: TMP_FILE_PREFIX,
+      ensureDir: true,
+      targetPath: target,
+      payload: envelope,
+      fsync: true,
       onError: (error) =>
         new OutboxStoreError(`Unable to publish outbox revision (${target}).`, { cause: error }),
     });

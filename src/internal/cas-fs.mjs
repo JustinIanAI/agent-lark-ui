@@ -1,0 +1,359 @@
+/**
+ * Package-private POSIX CAS and hardened file I/O primitives shared by
+ * file-backed stores (`outbox-store`, `feed-dedup`, `inbound-inbox`,
+ * `hitl-store`).
+ *
+ * Intentionally stateless, zero external dependencies, and not re-exported
+ * from `src/index.mjs` or `package.json`.
+ */
+
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const DEFAULT_ORPHAN_TMP_MAX_AGE_MS = 600_000;
+export const DEFAULT_MAX_ENTRY_BYTES = 256_000;
+export const DEFAULT_TMP_PREFIX = '.tmp-';
+
+const READ_CHUNK_BYTES = 64 * 1024;
+const NATIVE_READ_FILE_SYNC = fs.readFileSync;
+
+export function isoMs(value, fallback = NaN) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+export function isoNow(value, fallbackMs = Date.now()) {
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return new Date(value).toISOString();
+  }
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? new Date(parsed).toISOString() : value;
+  }
+  return new Date(fallbackMs).toISOString();
+}
+
+export function unlinkBestEffort(file, unlinkSync = fs.unlinkSync) {
+  try {
+    unlinkSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Recursively create a private directory (`0o700`) and apply best-effort
+ * `chmodSync` mode hardening.
+ */
+export function ensurePrivateDir(
+  dir,
+  { mkdirSync = fs.mkdirSync, chmodSync = fs.chmodSync } = {},
+) {
+  if (!dir) return;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(dir, 0o700);
+  } catch {
+    // best-effort mode hardening
+  }
+}
+
+/**
+ * Read directory entries, returning `emptyValue` (`null` or `[]`) on `ENOENT`
+ * and delegating all other errors to `onError(error, dir)` when provided.
+ */
+export function readDirSafe(
+  dir,
+  {
+    emptyValue = null,
+    onError = null,
+    readdirSync = fs.readdirSync,
+  } = {},
+) {
+  try {
+    return readdirSync(dir);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return emptyValue;
+    if (typeof onError === 'function') {
+      throw onError(error, dir);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Hardened UTF-8 file read: `lstatSync` regular-file check, `O_RDONLY | O_NOFOLLOW`
+ * open, `fstatSync` regular-file and `maxBytes` enforcement, and 64 KiB chunked
+ * bounded reads.
+ *
+ * Returns `{ text: null, quarantined: false }` on `ENOENT`, and fails closed
+ * with `{ text: null, quarantined: true }` for symlinks, non-regular files,
+ * oversized files, or other read errors.
+ */
+export function readHardenedText(
+  file,
+  { maxBytes = DEFAULT_MAX_ENTRY_BYTES, readFileSync = null } = {},
+) {
+  let fd = null;
+  try {
+    const lstat = fs.lstatSync(file);
+    if (!lstat.isFile()) return { text: null, quarantined: true };
+    if (Number.isFinite(maxBytes) && lstat.size > maxBytes) {
+      return { text: null, quarantined: true };
+    }
+    const customRead =
+      readFileSync && readFileSync !== fs.readFileSync
+        ? readFileSync
+        : fs.readFileSync !== NATIVE_READ_FILE_SYNC
+          ? fs.readFileSync
+          : null;
+    if (customRead) {
+      const text = customRead(file, 'utf8');
+      if (
+        typeof text !== 'string' ||
+        (Number.isFinite(maxBytes) && Buffer.byteLength(text, 'utf8') > maxBytes)
+      ) {
+        return { text: null, quarantined: true };
+      }
+      return { text, quarantined: false };
+    }
+    let flags = fs.constants.O_RDONLY;
+    if (typeof fs.constants.O_NOFOLLOW === 'number') {
+      flags |= fs.constants.O_NOFOLLOW;
+    }
+    fd = fs.openSync(file, flags);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return { text: null, quarantined: true };
+    if (Number.isFinite(maxBytes) && stat.size > maxBytes) {
+      return { text: null, quarantined: true };
+    }
+    const chunks = [];
+    let total = 0;
+    while (total < stat.size) {
+      const chunk = Buffer.alloc(Math.min(READ_CHUNK_BYTES, stat.size - total));
+      const read = fs.readSync(fd, chunk, 0, chunk.length, total);
+      if (read === 0) break;
+      total += read;
+      if (Number.isFinite(maxBytes) && total > maxBytes) {
+        return { text: null, quarantined: true };
+      }
+      chunks.push(chunk.subarray(0, read));
+    }
+    return { text: Buffer.concat(chunks).toString('utf8'), quarantined: false };
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { text: null, quarantined: false };
+    // ELOOP / ENOENT-on-symlink / permission errors are deterministic
+    // corruption: fail closed, never silently skip.
+    return { text: null, quarantined: true };
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+    }
+  }
+}
+
+/**
+ * Atomic POSIX compare-and-swap file publish:
+ *   1. Optionally ensure `dir` exists (`0o700`) and allocate `tempPath`.
+ *   2. Open `tempPath` exclusively (`wx`, mode `0o600`).
+ *   3. Write UTF-8 `text` (or JSON-serialized `payload`) and optionally `fsyncSync(fd)`.
+ *   4. Close `fd` and optionally apply best-effort `utimesSync` stamping.
+ *   5. Hard-link `tempPath` -> `targetPath` via `linkSync`.
+ *   6. Unlink `tempPath` on every exit path (when created).
+ *
+ * Returns `{ ok: true }` on success, `{ ok: false, conflict: true }` on
+ * `EEXIST`, and delegates non-conflict errors to `onWriteError` / `onLinkError`
+ * / `onError`.
+ */
+export function publishCasFile({
+  dir = null,
+  tmpPrefix = DEFAULT_TMP_PREFIX,
+  ensureDir = false,
+  tempPath = null,
+  targetPath,
+  text,
+  payload,
+  fsync = true,
+  stampMs = null,
+  onError = null,
+  onWriteError = null,
+  onLinkError = null,
+  mkdirSync = fs.mkdirSync,
+  chmodSync = fs.chmodSync,
+  openSync = fs.openSync,
+  writeFileSync = fs.writeFileSync,
+  fsyncSync = fs.fsyncSync,
+  closeSync = fs.closeSync,
+  utimesSync = fs.utimesSync,
+  linkSync = fs.linkSync,
+  unlinkSync = fs.unlinkSync,
+}) {
+  if (ensureDir && dir) {
+    ensurePrivateDir(dir, { mkdirSync, chmodSync });
+  }
+  const resolvedTemp =
+    tempPath ?? path.join(dir, `${tmpPrefix}${process.pid}-${randomUUID()}`);
+  const body =
+    text !== undefined
+      ? text
+      : typeof payload === 'string'
+        ? payload
+        : JSON.stringify(payload);
+  let fd = null;
+  let created = false;
+  let phase = 'write';
+  try {
+    fd = openSync(resolvedTemp, 'wx', 0o600);
+    created = true;
+    writeFileSync(fd, body, 'utf8');
+    if (fsync) {
+      fsyncSync(fd);
+    }
+    closeSync(fd);
+    fd = null;
+    if (Number.isFinite(stampMs)) {
+      try {
+        const at = new Date(stampMs);
+        utimesSync(resolvedTemp, at, at);
+      } catch {
+        // best-effort logical mtime stamp for orphan-temp age checks
+      }
+    }
+    phase = 'link';
+    linkSync(resolvedTemp, targetPath);
+  } catch (error) {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+    }
+    if (created) {
+      unlinkBestEffort(resolvedTemp, unlinkSync);
+    }
+    if (error?.code === 'EEXIST' && (phase === 'link' || !onWriteError)) {
+      return { ok: false, conflict: true };
+    }
+    const errorFactory =
+      phase === 'write'
+        ? (onWriteError ?? onError)
+        : (onLinkError ?? onError);
+    if (typeof errorFactory === 'function') {
+      throw errorFactory(error, { phase, tempPath: resolvedTemp, targetPath });
+    }
+    throw error;
+  }
+  unlinkBestEffort(resolvedTemp, unlinkSync);
+  return { ok: true };
+}
+
+/**
+ * Single-pass grouping of revision filenames by logical key with ascending or
+ * descending revision sort.
+ */
+export function groupRevisionFiles(
+  names,
+  pattern,
+  {
+    keyFn = (match) => match[1],
+    revFn = (match) => Number(match[2]),
+    sortOrder = 'asc',
+    filterKey = null,
+  } = {},
+) {
+  const groups = new Map();
+  if (!names) return groups;
+  for (const name of names) {
+    const match = pattern.exec(name);
+    if (!match) continue;
+    const key = keyFn(match);
+    if (filterKey && !filterKey(key)) continue;
+    const revision = revFn(match);
+    if (!Number.isInteger(revision) || revision < 1) continue;
+    let list = groups.get(key);
+    if (!list) {
+      list = [];
+      groups.set(key, list);
+    }
+    list.push({ name, revision });
+  }
+  const cmp =
+    sortOrder === 'desc'
+      ? (a, b) => b.revision - a.revision
+      : (a, b) => a.revision - b.revision;
+  for (const list of groups.values()) list.sort(cmp);
+  return groups;
+}
+
+/**
+ * Returns true if the PID encoded in a temp filename (`<prefix><pid>-...`)
+ * still refers to a live process.
+ */
+export function tempOwnerAlive(name, prefix = DEFAULT_TMP_PREFIX) {
+  if (!name.startsWith(prefix)) return false;
+  const match = /^(\d+)-/.exec(name.slice(prefix.length));
+  if (!match) return false;
+  const pid = Number(match[1]);
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === 'EPERM';
+  }
+}
+
+/**
+ * Bounded orphan temp file cleanup with optional PID-liveness protection
+ * against skewed logical clocks.
+ */
+export function sweepOrphanTemps(
+  dir,
+  names,
+  {
+    prefixes = [DEFAULT_TMP_PREFIX],
+    nowMs,
+    realNowMs = Date.now(),
+    maxAgeMs = DEFAULT_ORPHAN_TMP_MAX_AGE_MS,
+    checkOwnerAlive = true,
+    statSync = fs.statSync,
+    unlinkSync = fs.unlinkSync,
+  } = {},
+) {
+  if (!dir || !names) return 0;
+  let removed = 0;
+  for (const name of names) {
+    const matchedPrefix = prefixes.find((prefix) => name.startsWith(prefix));
+    if (!matchedPrefix) continue;
+    const file = path.join(dir, name);
+    try {
+      const stat = statSync(file);
+      if (nowMs - stat.mtimeMs <= maxAgeMs) continue;
+      if (
+        checkOwnerAlive &&
+        tempOwnerAlive(name, matchedPrefix) &&
+        realNowMs - stat.mtimeMs <= maxAgeMs
+      ) {
+        continue;
+      }
+      unlinkSync(file);
+      removed += 1;
+    } catch {
+      // best-effort
+    }
+  }
+  return removed;
+}

@@ -30,19 +30,19 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  ensureStoreDir,
-  groupRevisionFiles,
-  publishCasFile,
-  readdirSafe as casReaddirSafe,
-  readHardenedText,
-  sha256Hex,
-  sweepOrphanTemps,
-  unlinkBestEffort,
-} from './cas-store-primitives.mjs';
-import {
   deriveContextHintFromRecord,
   normalizeContextHint,
 } from './context-hint.mjs';
+import {
+  ensurePrivateDir,
+  groupRevisionFiles,
+  publishCasFile,
+  readDirSafe,
+  readHardenedText,
+  sweepOrphanTemps,
+  unlinkBestEffort,
+} from './internal/cas-fs.mjs';
+import { sha256Hex } from './internal/utils.mjs';
 
 export const INBOUND_INBOX_VERSION = 1;
 export const INBOUND_MAX_RECORD_BYTES = 256_000;
@@ -286,16 +286,17 @@ export function createInboundInbox({
   const customReadFileSync = readFileSync !== fs.readFileSync ? readFileSync : null;
 
   function ensureDir() {
-    ensureStoreDir(inboxDir, { mkdirSync });
+    ensurePrivateDir(inboxDir, { mkdirSync });
   }
 
   if (ensureDirOnCreate) ensureDir();
 
   function readdirSafe(target) {
-    return casReaddirSafe(target, {
+    return readDirSafe(target, {
+      emptyValue: [],
       readdirSync,
-      missingValue: [],
-      onError: (error) => inboxError('INBOX_CORRUPT', 'Unable to read inbox directory.', { cause: error }),
+      onError: (error) =>
+        inboxError('INBOX_CORRUPT', 'Unable to read inbox directory.', { cause: error }),
     });
   }
 
@@ -316,15 +317,15 @@ export function createInboundInbox({
   }
 
   function readRevisionCandidate({ name, revision }) {
-    const read = readHardenedText(path.join(inboxDir, name), {
+    const { text, quarantined } = readHardenedText(path.join(inboxDir, name), {
       maxBytes: INBOUND_MAX_RECORD_BYTES,
       readFileSync: customReadFileSync,
     });
-    if (read.kind === 'enoent') return { kind: 'enoent' };
-    if (!read.ok) return { kind: 'corrupt' };
+    if (quarantined) return { kind: 'corrupt' };
+    if (text === null) return { kind: 'enoent' };
     let parsed;
     try {
-      parsed = JSON.parse(read.text);
+      parsed = JSON.parse(text);
     } catch {
       return { kind: 'corrupt' };
     }
@@ -380,13 +381,19 @@ export function createInboundInbox({
    */
   function publish(messageId, envelope, rev) {
     const target = recordPath(messageId, rev);
-    const published = publishCasFile(inboxDir, target, envelope, {
+    const published = publishCasFile({
+      dir: inboxDir,
       tmpPrefix: TMP_FILE_PREFIX,
+      ensureDir: true,
+      targetPath: target,
+      payload: envelope,
+      fsync: true,
       mkdirSync,
       writeFileSync,
       linkSync,
       unlinkSync,
-      onError: (error) => inboxError('INBOX_IO_ERROR', 'Unable to publish inbox revision.', { cause: error }),
+      onError: (error) =>
+        inboxError('INBOX_IO_ERROR', 'Unable to publish inbox revision.', { cause: error }),
     });
     if (!published.ok) return { ok: false, conflict: true };
     // Mandatory post-link highest-revision re-scan.
@@ -517,7 +524,7 @@ export function createInboundInbox({
       maxBytes: INBOUND_MAX_RECORD_BYTES,
       readFileSync: customReadFileSync,
     });
-    if (!read.ok) return null;
+    if (read.quarantined || read.text === null) return null;
     try {
       return JSON.parse(read.text);
     } catch {

@@ -52,6 +52,8 @@ import {
 
 export { DEFAULT_INBOUND_GC_MS };
 
+export const DEFAULT_MEDIA_DOWNLOAD_CONCURRENCY = 4;
+
 /** Service secrets that must never appear in an expansion failure reason. */
 function mergeForwardSecrets(config) {
   return [config.webhookUrl, config.appSecret, config.appId].filter(
@@ -270,6 +272,131 @@ export function createIncomingHandler({
     return started;
   }
 
+  function scheduleAckReaction(messageId, { defer = false } = {}) {
+    if (!config.ackEmoji || typeof ackReaction !== 'function') return null;
+    const run = () => {
+      try {
+        return Promise.resolve(
+          ackReaction({
+            messageId,
+            emoji: config.ackEmoji,
+          }),
+        );
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    };
+    const task = defer
+      ? new Promise((resolve) => setImmediate(resolve)).then(run)
+      : run();
+    return track(
+      task.catch((error) => {
+        // Reactions are cosmetic; never block the actual forward or persist path.
+        logger?.warn?.('Feishu acknowledgement reaction failed (non-fatal)', {
+          error: redactError(error),
+          message_id: messageId,
+        });
+      }),
+    );
+  }
+
+  async function resolveInboundImages({
+    messageId,
+    images,
+    failFast = false,
+    concurrency = DEFAULT_MEDIA_DOWNLOAD_CONCURRENCY,
+  }) {
+    if (config.mediaEnabled === false || !Array.isArray(images) || images.length === 0) {
+      return { attachments: [], notes: [] };
+    }
+    const slots = new Array(images.length);
+    const parsedLimit = Number(concurrency);
+    const limit = Math.max(
+      1,
+      Math.min(
+        images.length,
+        Number.isFinite(parsedLimit) && parsedLimit >= 1
+          ? Math.trunc(parsedLimit)
+          : DEFAULT_MEDIA_DOWNLOAD_CONCURRENCY,
+      ),
+    );
+    let nextIndex = 0;
+    let firstError = null;
+
+    async function downloadOne(image) {
+      if (typeof downloadImage === 'function') {
+        return downloadImage({
+          messageId,
+          imageKey: image.imageKey,
+        });
+      }
+      if (client) {
+        return downloadMessageImage({
+          client,
+          messageId,
+          imageKey: image.imageKey,
+          mediaDir: config.mediaDir,
+          maxBytes: config.mediaMaxBytes,
+          ttlMs: config.mediaTtlMs,
+          maxFiles: config.mediaMaxFiles,
+          streamTimeoutMs: config.mediaStreamTimeoutMs,
+          logger,
+        });
+      }
+      throw new Error('image downloader is not configured');
+    }
+
+    async function runWorker() {
+      while (true) {
+        if (failFast && firstError) return;
+        const index = nextIndex;
+        if (index >= images.length) return;
+        nextIndex += 1;
+        const image = images[index];
+        try {
+          const downloaded = await downloadOne(image);
+          slots[index] = {
+            attachment: downloaded,
+            note: `[image: ${downloaded.path}]`,
+          };
+        } catch (error) {
+          if (failFast) {
+            if (!firstError) firstError = error;
+            return;
+          }
+          const reason = String(error?.message ?? error ?? 'unknown error')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 200);
+          slots[index] = {
+            attachment: null,
+            note: `[image download failed: ${image.imageKey} — ${reason || 'unknown error'}]`,
+          };
+          logger?.warn?.('Feishu image download failed (non-fatal)', {
+            message_id: messageId,
+            image_key: image.imageKey,
+            error: redactError(error),
+          });
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: limit }, () => runWorker()));
+
+    if (failFast && firstError) {
+      throw firstError;
+    }
+
+    const attachments = [];
+    const notes = [];
+    for (const slot of slots) {
+      if (!slot) continue;
+      if (slot.attachment) attachments.push(slot.attachment);
+      if (slot.note) notes.push(slot.note);
+    }
+    return { attachments, notes };
+  }
+
   async function enrichRecord(record) {
     if (!inbox) return null;
     let live;
@@ -319,37 +446,17 @@ export function createIncomingHandler({
           });
         }
       }
-      const mediaEnabled = config.mediaEnabled !== false;
-      if (mediaEnabled && Array.isArray(extracted.images) && extracted.images.length > 0) {
-        const notes = [];
-        for (const image of extracted.images) {
-          let downloaded;
-          if (typeof downloadImage === 'function') {
-            downloaded = await downloadImage({
-              messageId: live.message_id,
-              imageKey: image.imageKey,
-            });
-          } else if (client) {
-            downloaded = await downloadMessageImage({
-              client,
-              messageId: live.message_id,
-              imageKey: image.imageKey,
-              mediaDir: config.mediaDir,
-              maxBytes: config.mediaMaxBytes,
-              ttlMs: config.mediaTtlMs,
-              maxFiles: config.mediaMaxFiles,
-              streamTimeoutMs: config.mediaStreamTimeoutMs,
-              logger,
-            });
-          } else {
-            throw new Error('image downloader is not configured');
-          }
-          attachments.push(downloaded);
-          notes.push(`[image: ${downloaded.path}]`);
-        }
-        if (notes.length > 0) {
-          text = text ? `${text}\n${notes.join('\n')}` : notes.join('\n');
-        }
+      const resolvedImages = await resolveInboundImages({
+        messageId: live.message_id,
+        images: extracted.images,
+        failFast: true,
+        concurrency: config.mediaDownloadConcurrency,
+      });
+      attachments.push(...resolvedImages.attachments);
+      if (resolvedImages.notes.length > 0) {
+        text = text
+          ? `${text}\n${resolvedImages.notes.join('\n')}`
+          : resolvedImages.notes.join('\n');
       }
       return inbox.completeEnrichment(live.message_id, {
         text,
@@ -946,18 +1053,7 @@ export function createIncomingHandler({
         mentions: Array.isArray(message.mentions) ? message.mentions : [],
         context_hint: deriveContextHint({ message, store: hitlStore }),
       });
-      if (config.ackEmoji && typeof ackReaction === 'function') {
-        track(
-          new Promise((resolve) => setImmediate(resolve))
-            .then(() => ackReaction({ messageId: message.message_id, emoji: config.ackEmoji }))
-            .catch((error) => {
-              logger.warn('Feishu acknowledgement reaction failed (non-fatal)', {
-                error: redactError(error),
-                message_id: message.message_id,
-              });
-            }),
-        );
-      }
+      scheduleAckReaction(message.message_id, { defer: true });
       schedule(record);
       return { status: 'persisted', record };
     }
@@ -1004,68 +1100,20 @@ export function createIncomingHandler({
 
     // Media download happens only after every access-control gate (allowlists,
     // chat allowlist and group mention requirement) has passed.
-    const mediaEnabled = config.mediaEnabled !== false;
-    if (mediaEnabled && Array.isArray(extracted.images) && extracted.images.length > 0) {
-      const notes = [];
-      for (const image of extracted.images) {
-        try {
-          let downloaded;
-          if (typeof downloadImage === 'function') {
-            downloaded = await downloadImage({
-              messageId: message.message_id,
-              imageKey: image.imageKey,
-            });
-          } else if (client) {
-            downloaded = await downloadMessageImage({
-              client,
-              messageId: message.message_id,
-              imageKey: image.imageKey,
-              mediaDir: config.mediaDir,
-              maxBytes: config.mediaMaxBytes,
-              ttlMs: config.mediaTtlMs,
-              maxFiles: config.mediaMaxFiles,
-              streamTimeoutMs: config.mediaStreamTimeoutMs,
-              logger,
-            });
-          } else {
-            throw new Error('image downloader is not configured');
-          }
-          attachments.push(downloaded);
-          notes.push(`[image: ${downloaded.path}]`);
-        } catch (error) {
-          const reason = String(error?.message ?? error ?? 'unknown error')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 200);
-          notes.push(
-            `[image download failed: ${image.imageKey} — ${reason || 'unknown error'}]`,
-          );
-          logger.warn('Feishu image download failed (non-fatal)', {
-            message_id: message.message_id,
-            image_key: image.imageKey,
-            error: redactError(error),
-          });
-        }
-      }
-      if (notes.length > 0) {
-        text = text ? `${text}\n${notes.join('\n')}` : notes.join('\n');
-      }
+    const resolvedImages = await resolveInboundImages({
+      messageId: message.message_id,
+      images: extracted.images,
+      failFast: false,
+      concurrency: config.mediaDownloadConcurrency,
+    });
+    attachments.push(...resolvedImages.attachments);
+    if (resolvedImages.notes.length > 0) {
+      text = text
+        ? `${text}\n${resolvedImages.notes.join('\n')}`
+        : resolvedImages.notes.join('\n');
     }
 
-    if (config.ackEmoji && typeof ackReaction === 'function') {
-      try {
-        await ackReaction({
-          messageId: message.message_id,
-          emoji: config.ackEmoji,
-        });
-      } catch (error) {
-        // Reactions are cosmetic; never block the actual forward.
-        logger.warn('Feishu acknowledgement reaction failed (non-fatal)', {
-          error: redactError(error),
-          message_id: message.message_id,
-        });
-      }
-    }
+    scheduleAckReaction(message.message_id);
 
     const payload = buildIncomingMessagePayload({
       message,

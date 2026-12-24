@@ -1431,6 +1431,7 @@ export class BaseDecisionTemplate {
    *   description: string,
    *   validate: (input: unknown, context?: object) => object,
    *   compile: (input: unknown, context?: object) => object,
+   *   compileAsync: (input: unknown, context?: object) => Promise<object>,
    *   getSchema: (context?: object) => object,
    * }>}
    */
@@ -1441,6 +1442,7 @@ export class BaseDecisionTemplate {
       description: this.description,
       validate: (input, context) => this.validate(input, context),
       compile: (input, context) => this.compile(input, context),
+      compileAsync: (input, context) => this.compileAsync(input, context),
       getSchema: (context) => this.getSchema(context),
     });
   }

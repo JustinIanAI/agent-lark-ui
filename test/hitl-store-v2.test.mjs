@@ -52,30 +52,121 @@ function normalized(overrides = {}) {
 }
 
 function revPath(file, requestId, revision) {
+  const hash = sha256(requestId);
   return path.join(
     storeDir(file),
-    `r-${sha256(requestId)}.r${String(revision).padStart(6, '0')}.json`,
+    'active',
+    hash.slice(0, 2),
+    `r-${hash}.r${String(revision).padStart(6, '0')}.json`,
   );
+}
+
+function tombPath(file, requestId, revision) {
+  const hash = sha256(requestId);
+  return path.join(
+    storeDir(file),
+    'tombstones',
+    hash.slice(0, 2),
+    `r-${hash}.r${String(revision).padStart(6, '0')}.json`,
+  );
+}
+
+function subjectGenPath(file, subjectId, generation) {
+  const hash = sha256(subjectId);
+  return path.join(
+    storeDir(file),
+    'subjects',
+    hash.slice(0, 2),
+    `s-${hash}.g${String(generation).padStart(6, '0')}.json`,
+  );
+}
+
+function findStoreFile(file, filename) {
+  const dir = storeDir(file);
+  const revMatch = /^r-([0-9a-f]{64})\.r\d{6}\.json$/.exec(filename);
+  if (revMatch) {
+    const shard = revMatch[1].slice(0, 2);
+    for (const candidate of [
+      path.join(dir, 'active', shard, filename),
+      path.join(dir, 'tombstones', shard, filename),
+      path.join(dir, filename),
+    ]) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  const genMatch = /^s-([0-9a-f]{64})\.g\d{6}\.json$/.exec(filename);
+  if (genMatch) {
+    const shard = genMatch[1].slice(0, 2);
+    for (const candidate of [
+      path.join(dir, 'subjects', shard, filename),
+      path.join(dir, filename),
+    ]) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return path.join(dir, filename);
+}
+
+function listAllStoreFiles(file) {
+  const dir = storeDir(file);
+  if (!fs.existsSync(dir)) return [];
+  const out = [];
+  const walk = (current) => {
+    for (const name of fs.readdirSync(current)) {
+      const full = path.join(current, name);
+      const stat = fs.statSync(full);
+      if (stat.isDirectory()) walk(full);
+      else out.push(name);
+    }
+  };
+  walk(dir);
+  return out.sort();
 }
 
 function subjectGenFiles(file, subjectId = null) {
   const dir = storeDir(file);
   if (!fs.existsSync(dir)) return [];
   const hash = subjectId === null ? null : sha256(subjectId);
-  return fs
-    .readdirSync(dir)
-    .filter((name) => SUBJECT_GEN_RE.test(name) && (hash === null || name.startsWith(`s-${hash}.`)))
-    .sort();
+  const found = new Set();
+  const scan = (scanDir) => {
+    if (!fs.existsSync(scanDir)) return;
+    for (const name of fs.readdirSync(scanDir)) {
+      if (SUBJECT_GEN_RE.test(name) && (hash === null || name.startsWith(`s-${hash}.`))) {
+        found.add(name);
+      }
+    }
+  };
+  if (hash !== null) {
+    scan(path.join(dir, 'subjects', hash.slice(0, 2)));
+  } else {
+    const subRoot = path.join(dir, 'subjects');
+    if (fs.existsSync(subRoot)) {
+      for (const shard of fs.readdirSync(subRoot)) {
+        scan(path.join(subRoot, shard));
+      }
+    }
+  }
+  scan(dir);
+  return [...found].sort();
 }
 
 function revFiles(file, requestId) {
   const dir = storeDir(file);
   if (!fs.existsSync(dir)) return [];
-  const prefix = `r-${sha256(requestId)}.r`;
-  return fs
-    .readdirSync(dir)
-    .filter((name) => name.startsWith(prefix) && REVISION_RE.test(name))
-    .sort();
+  const hash = sha256(requestId);
+  const prefix = `r-${hash}.r`;
+  const found = new Set();
+  for (const scanDir of [
+    path.join(dir, 'active', hash.slice(0, 2)),
+    path.join(dir, 'tombstones', hash.slice(0, 2)),
+    dir,
+  ]) {
+    if (!fs.existsSync(scanDir)) continue;
+    for (const name of fs.readdirSync(scanDir)) {
+      if (name.startsWith(prefix) && REVISION_RE.test(name)) found.add(name);
+    }
+  }
+  return [...found].sort();
 }
 
 function readEnvelope(filePath) {
@@ -139,6 +230,7 @@ function writeRawRevision(file, requestId, revision, record) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
   const target = revPath(file, requestId, revision);
+  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
   const envelope = {
     store_version: 2,
     revision,
@@ -191,6 +283,7 @@ function seedManyTerminal(file, count, { status = 'invalidated', baseMs, offsetM
     const id = `req_seed_${String(i).padStart(4, '0')}`;
     const updated_at = new Date(baseMs + i * offsetMs).toISOString();
     const target = revPath(file, id, 1);
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
     const envelope = {
       store_version: 2,
       revision: 1,
@@ -279,16 +372,15 @@ test('S1-T1.1 STORE_VERSION=2 and immutable per-request revision files', (t) => 
   assert.equal(a.created, true);
   assert.equal(b.created, true);
 
-  const dir = storeDir(file);
-  const names = fs.readdirSync(dir).sort();
+  const names = listAllStoreFiles(file);
   assert.equal(names.length, 2);
   for (const name of names) assert.match(name, REVISION_RE);
   const aName = `r-${sha256('req_a')}.r000001.json`;
   const bName = `r-${sha256('req_b')}.r000001.json`;
   assert.ok(names.includes(aName));
   assert.ok(names.includes(bName));
-  const aEnv = readEnvelope(path.join(dir, aName));
-  const bEnv = readEnvelope(path.join(dir, bName));
+  const aEnv = readEnvelope(revPath(file, 'req_a', 1));
+  const bEnv = readEnvelope(revPath(file, 'req_b', 1));
   assert.equal(aEnv.store_version, 2);
   assert.equal(aEnv.revision, 1);
   assert.match(aEnv.write_id, /^[0-9a-f-]{8,}$/);
@@ -296,8 +388,8 @@ test('S1-T1.1 STORE_VERSION=2 and immutable per-request revision files', (t) => 
   assert.equal(aEnv.record.request_id, 'req_a');
   assert.equal(bEnv.record.request_id, 'req_b');
 
-  const aFile = path.join(dir, aName);
-  const bFile = path.join(dir, bName);
+  const aFile = revPath(file, 'req_a', 1);
+  const bFile = revPath(file, 'req_b', 1);
   const bBefore = fs.readFileSync(bFile, 'utf8');
   const bStatBefore = fs.statSync(bFile);
   const resolved = store.resolve('req_a', { choice_id: 'approve' });
@@ -369,8 +461,7 @@ test('S1-T1.3 no lock/reclaim/claim artifacts and static source invariants', (t)
   store.markExpired('req_5', 'timeout');
   assertNoLockArtifacts(path.dirname(file));
 
-  const dir = storeDir(file);
-  const files = fs.readdirSync(dir);
+  const files = listAllStoreFiles(file);
   assert.ok(files.every((name) => REVISION_RE.test(name) || SUBJECT_GEN_RE.test(name)));
   assert.equal(
     files.some((name) => /(lock|reclaim|claim)/i.test(name)),
@@ -407,7 +498,7 @@ test('S1-T2.1 active lifecycle retains every revision file r000001..r(k)', (t) =
   const snapshotRevs = () => {
     const map = {};
     for (const name of revFiles(file, 'req_life')) {
-      map[name] = fs.readFileSync(path.join(storeDir(file), name), 'utf8');
+      map[name] = fs.readFileSync(findStoreFile(file, name), 'utf8');
     }
     snapshots.push(map);
     return map;
@@ -446,7 +537,7 @@ test('S1-T2.1 active lifecycle retains every revision file r000001..r(k)', (t) =
   for (let index = 0; index < snapshots.length; index += 1) {
     for (const [name, content] of Object.entries(snapshots[index])) {
       assert.equal(
-        fs.readFileSync(path.join(storeDir(file), name), 'utf8'),
+        fs.readFileSync(findStoreFile(file, name), 'utf8'),
         content,
         `historical revision ${name} unchanged`,
       );
@@ -750,7 +841,7 @@ test('S1-T4.1 lazy migration on write imports legacy records once and never touc
   for (const id of ['req_legacy_pending', 'req_legacy_done']) {
     const files = revFiles(file, id);
     assert.equal(files.length, 1);
-    const env = readEnvelope(path.join(storeDir(file), files[0]));
+    const env = readEnvelope(findStoreFile(file, files[0]));
     assert.equal(env.store_version, 2);
     assert.equal(env.revision, 1);
     assert.equal(env.record.execution, null);
@@ -872,7 +963,7 @@ test('S1-T5.1 sequential subject generations: register-first, bind, invalidate o
     `s-${sha256(subject)}.g000001.json`,
   ]);
   const genEnvelope = readEnvelope(
-    path.join(storeDir(file), `s-${sha256(subject)}.g000001.json`),
+    subjectGenPath(file, subject, 1),
   );
   assert.equal(genEnvelope.store_version, 2);
   assert.equal(genEnvelope.generation, 1);
@@ -907,7 +998,7 @@ test('S1-T5.1 sequential subject generations: register-first, bind, invalidate o
   // Duplicate bound request id: no generation allocation, idempotent reconciliation.
   const genSnapshot = subjectGenFiles(file, subject).map((name) => [
     name,
-    fs.readFileSync(path.join(storeDir(file), name), 'utf8'),
+    fs.readFileSync(findStoreFile(file, name), 'utf8'),
   ]);
   const g2Revs = revFiles(file, 'req_g2');
   const duplicate = store.registerAndSupersede(
@@ -927,7 +1018,7 @@ test('S1-T5.1 sequential subject generations: register-first, bind, invalidate o
   assert.deepEqual(
     subjectGenFiles(file, subject).map((name) => [
       name,
-      fs.readFileSync(path.join(storeDir(file), name), 'utf8'),
+      fs.readFileSync(findStoreFile(file, name), 'utf8'),
     ]),
     genSnapshot,
   );
@@ -982,7 +1073,7 @@ test('S1-T5.1 bound-only Gmax ignores orphans/mismatched generations and keeps t
   );
   const orphanSnapshot = subjectGenFiles(file, subject).map((name) => [
     name,
-    fs.readFileSync(path.join(storeDir(file), name), 'utf8'),
+    fs.readFileSync(findStoreFile(file, name), 'utf8'),
   ]);
 
   const retry = store.registerAndSupersede(
@@ -1003,7 +1094,7 @@ test('S1-T5.1 bound-only Gmax ignores orphans/mismatched generations and keeps t
   const afterGens = subjectGenFiles(file, subject);
   for (const [name, content] of orphanSnapshot) {
     assert.ok(afterGens.includes(name), `${name} must never be pruned`);
-    assert.equal(fs.readFileSync(path.join(storeDir(file), name), 'utf8'), content);
+    assert.equal(fs.readFileSync(findStoreFile(file, name), 'utf8'), content);
   }
   assert.ok(afterGens.includes(`s-${sha256(subject)}.g000778.json`));
   assert.equal(subjectGenFiles(file, subject).length, 4);
@@ -1069,7 +1160,7 @@ test('S1-T5.1 CP1, CP2, CP3 crash-point retries converge idempotently', (t) => {
   assert.equal(cp2Result.ok, true);
   assert.equal(cp2Result.record.subject_generation, 2);
   assert.equal(fs.existsSync(orphan), true);
-  assert.equal(fs.existsSync(path.join(storeDir(cp2File), `s-${sha256(subject)}.g000002.json`)), true);
+  assert.equal(fs.existsSync(subjectGenPath(cp2File, subject, 2)), true);
 
   // CP3: rev2 bound exists, older pending card not yet invalidated.
   const cp3File = path.join(dir, 'cp3.json');
@@ -1237,17 +1328,17 @@ console.log(JSON.stringify({ ok: res.ok, created: res.created, status: res.recor
   // Bound-only Gmax: only the winner's generation references a record with a matching bound generation.
   let boundCount = 0;
   for (const name of gens) {
-    const env = readEnvelope(path.join(storeDir(file), name));
+    const env = readEnvelope(findStoreFile(file, name));
     const state = store.get(env.request_id);
     if (state && state.subject_generation === env.generation) boundCount += 1;
   }
   assert.equal(boundCount, 1);
   // Window cleanup/compaction must not delete any generation file.
-  const genSnapshot = gens.map((name) => [name, fs.readFileSync(path.join(storeDir(file), name), 'utf8')]);
+  const genSnapshot = gens.map((name) => [name, fs.readFileSync(findStoreFile(file, name), 'utf8')]);
   store.register(normalized({ request_id: 'req_after' }), { message_id: 'om_after', chat_id: 'oc' });
   for (const [name, content] of genSnapshot) {
-    assert.equal(fs.existsSync(path.join(storeDir(file), name)), true);
-    assert.equal(fs.readFileSync(path.join(storeDir(file), name), 'utf8'), content);
+    assert.equal(fs.existsSync(findStoreFile(file, name)), true);
+    assert.equal(fs.readFileSync(findStoreFile(file, name), 'utf8'), content);
   }
 });
 
@@ -1300,7 +1391,7 @@ test('S1-T6.1 mixed 1500 pending + 1000 terminal does not compact or tombstone',
   store.register(normalized({ request_id: 'req_trigger' }), { message_id: 'om', chat_id: 'oc' });
   assert.equal(store.get('req_term_0000').status, 'resolved');
   assert.equal(store.get('req_term_0001').status, 'invalidated');
-  const names = fs.readdirSync(dir);
+  const names = listAllStoreFiles(file);
   assert.equal(names.some((name) => name.endsWith('.r000002.json')), false);
   assert.equal(names.filter((name) => REVISION_RE.test(name)).length, 2501);
 });
@@ -1367,13 +1458,14 @@ test('S1-T6.1 compaction threshold, eligibility/grace and exact enumerated unlin
     'req_inv_0001',
   ];
   for (const id of expectedCompacted) {
-    const tomb = readEnvelope(revPath(file, id, 2));
+    const tomb = readEnvelope(tombPath(file, id, 2));
     assert.equal(tomb.revision, 2);
     assert.equal(tomb.store_version, 2);
     assert.equal(tomb.record.status, COMPACTED_STATUS);
     assert.equal(tomb.record.request_id, id);
     assert.equal(typeof tomb.record.compacted_at, 'string');
     assert.equal(fs.existsSync(revPath(file, id, 1)), false, `${id} old rev unlinked`);
+    assert.equal(fs.existsSync(revPath(file, id, 2)), false, `${id} active tombstone copy removed`);
     assert.equal(store.get(id), null);
     assert.equal(store.getStatus(id).found, false);
     assert.equal(store.list().some((record) => record.request_id === id), false);
@@ -1538,15 +1630,15 @@ test('S1-T6.1 lagging writer recreating lower slot after compaction fails closed
   });
   const candidate = 'req_seed_0000';
   assert.equal(fs.existsSync(revPath(file, candidate, 1)), false);
-  assert.equal(fs.existsSync(revPath(file, candidate, 2)), true);
-  assert.equal(readEnvelope(revPath(file, candidate, 2)).record.status, COMPACTED_STATUS);
+  assert.equal(fs.existsSync(tombPath(file, candidate, 2)), true);
+  assert.equal(readEnvelope(tombPath(file, candidate, 2)).record.status, COMPACTED_STATUS);
   // Simulate a lagging writer whose snapshot read misses the tombstone; its lower-slot
   // linkSync succeeds, but the mandatory post-link re-scan returns dominated/compacted.
-  const dir = storeDir(file);
+  const tombShard = path.dirname(tombPath(file, candidate, 2));
   const originalReaddir = fs.readdirSync;
   let hid = false;
   fs.readdirSync = (target, ...rest) => {
-    if (!hid && path.resolve(String(target)) === path.resolve(dir)) {
+    if (!hid && path.resolve(String(target)) === path.resolve(tombShard)) {
       hid = true;
       return [];
     }
@@ -1564,7 +1656,7 @@ test('S1-T6.1 lagging writer recreating lower slot after compaction fails closed
   assert.equal(hid, true);
   assert.equal(result.ok, false);
   assert.equal(result.reason, 'compacted');
-  assert.equal(readEnvelope(revPath(file, candidate, 2)).record.status, COMPACTED_STATUS);
+  assert.equal(readEnvelope(tombPath(file, candidate, 2)).record.status, COMPACTED_STATUS);
   assert.equal(new HitlRequestStore({ filePath: file }).get(candidate), null);
   assert.equal(new HitlRequestStore({ filePath: file }).getStatus(candidate).found, false);
 });
@@ -1607,7 +1699,7 @@ test('S1-T6.1 crash between tombstone and unlink: reads absent, next write clean
   const writer = new HitlRequestStore({ filePath: file, now: () => new Date(NOW_ISO) });
   writer.register(normalized({ request_id: 'req_other' }), { message_id: 'om', chat_id: 'oc' });
   assert.equal(fs.existsSync(revPath(file, candidate, 1)), false);
-  assert.equal(fs.existsSync(revPath(file, candidate, 2)), true);
+  assert.equal(fs.existsSync(tombPath(file, candidate, 2)), true);
   assert.equal(fs.readFileSync(genPath, 'utf8'), genBefore);
   assert.equal(writer.get(candidate), null);
 });
@@ -1682,10 +1774,16 @@ test('S1-T6.1 POSIX file modes are 0600 and store directory mode is 0700', (t) =
   store.register(normalized({ request_id: 'req_mode' }), { message_id: 'om', chat_id: 'oc' });
   store.resolve('req_mode', { choice_id: 'approve' });
   const dir = storeDir(file);
-  assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
-  for (const name of fs.readdirSync(dir)) {
-    assert.equal(fs.statSync(path.join(dir, name)).mode & 0o777, 0o600, name);
-  }
+  const checkModes = (current) => {
+    assert.equal(fs.statSync(current).mode & 0o777, 0o700, current);
+    for (const name of fs.readdirSync(current)) {
+      const full = path.join(current, name);
+      const stat = fs.statSync(full);
+      if (stat.isDirectory()) checkModes(full);
+      else assert.equal(stat.mode & 0o777, 0o600, full);
+    }
+  };
+  checkModes(dir);
 });
 
 // ---------------------------------------------------------------------------

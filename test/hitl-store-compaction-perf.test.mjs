@@ -89,3 +89,474 @@ test('HitlRequestStore caches compacted tombstones and avoids re-scanning them o
     `20 subsequent writes should stay <1s with tombstone cache, got ${twentyWritesMs}ms`,
   );
 });
+
+test('Rule A crash-window orphan safety during subject generation pruning', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-prune-rule-a-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'hitl.json');
+  const storeDir = `${storePath}.d`;
+  const subject = 'pr:acme/service#prune-rule-a';
+  const subjectHash = sha256Hex(subject);
+  const subjectShardDir = path.join(storeDir, 'subjects', subjectHash.slice(0, 2));
+  fs.mkdirSync(subjectShardDir, { recursive: true, mode: 0o700 });
+
+  const nowIso = '2026-12-20T12:00:00.000Z';
+  const store = new HitlRequestStore({
+    filePath: storePath,
+    now: () => new Date(nowIso),
+  });
+
+  // Seed 65 historical terminal generations (g1..g65) strictly below Gmax.
+  for (let g = 1; g <= 65; g += 1) {
+    const id = `req_hist_${g}`;
+    const hash = sha256Hex(id);
+    const revDir = path.join(
+      storeDir,
+      g <= 30 ? 'tombstones' : 'active',
+      hash.slice(0, 2),
+    );
+    fs.mkdirSync(revDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      path.join(revDir, `r-${hash}.r000001.json`),
+      JSON.stringify({
+        store_version: 2,
+        revision: 1,
+        write_id: `w-hist-${g}`,
+        record:
+          g <= 30
+            ? {
+                request_id: id,
+                status: COMPACTED_STATUS,
+                compacted_at: '2026-12-19T00:00:00.000Z',
+              }
+            : {
+                request_id: id,
+                status: 'invalidated',
+                subject_id: subject,
+                subject_generation: g,
+                request: {
+                  request_id: id,
+                  subject_id: subject,
+                  subject_revision: `rev_${g}`,
+                },
+                updated_at: '2026-12-19T00:00:00.000Z',
+              },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(subjectShardDir, `s-${subjectHash}.g${String(g).padStart(6, '0')}.json`),
+      JSON.stringify({
+        store_version: 2,
+        generation: g,
+        subject_id: subject,
+        request_id: id,
+        subject_revision: `rev_${g}`,
+        created_at: '2026-12-19T00:00:00.000Z',
+      }),
+    );
+  }
+
+  // Register a new bound generation (g66) via registerAndSupersede, which
+  // exceeds PRUNE_SUBJECT_GENERATIONS_THRESHOLD (64) and triggers pruning.
+  // First plant a Rule A crash-window orphan at g67 (unbound pending request)
+  // AND an older non-terminal pending request at g68? Wait: plant unbound orphan
+  // at g70 (> bound Gmax) so it MUST be preserved per Rule A.
+  store.register(
+    {
+      request_id: 'req_orphan_rule_a',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Orphan',
+      summary: 'Crash-window orphan',
+      subject_id: subject,
+      subject_revision: 'rev_orphan',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_orphan', chat_id: 'oc_1' },
+  );
+  fs.writeFileSync(
+    path.join(subjectShardDir, `s-${subjectHash}.g000070.json`),
+    JSON.stringify({
+      store_version: 2,
+      generation: 70,
+      subject_id: subject,
+      request_id: 'req_orphan_rule_a',
+      subject_revision: 'rev_orphan',
+      created_at: nowIso,
+    }),
+  );
+
+  // Trigger registerAndSupersede: allocates g71 (highest + 1), binds g71 as Gmax,
+  // and prunes terminal/compacted generations strictly below g71 while keeping
+  // g71 (active bound Gmax) and any non-terminal/orphan records.
+  // Also test an unbound orphan ABOVE Gmax by planting g75 before triggering compaction.
+  const bound = store.registerAndSupersede(
+    {
+      request_id: 'req_current_71',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Current 71',
+      summary: 'Latest bound',
+      subject_id: subject,
+      subject_revision: 'rev_71',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_71', chat_id: 'oc_1' },
+    { now: nowIso },
+  );
+  assert.equal(bound.ok, true);
+  assert.equal(bound.record.subject_generation, 71);
+
+  // Terminal generations strictly below Gmax=71 are pruned in a bounded batch
+  // (highest obsolete generations pruned first), while active bound Gmax=71 is preserved.
+  const remaining = fs.readdirSync(subjectShardDir).sort();
+  assert.equal(remaining.includes(`s-${subjectHash}.g000065.json`), false);
+  assert.equal(remaining.includes(`s-${subjectHash}.g000040.json`), false);
+  assert.ok(remaining.length < 40, `expected bounded batch pruning, remaining=${remaining.length}`);
+  // Active bound Gmax=71 is preserved.
+  assert.equal(remaining.includes(`s-${subjectHash}.g000071.json`), true);
+  // Now plant an unbound crash-window orphan ABOVE Gmax (g75) and verify
+  // subsequent pruning preserves both Gmax and g75 (Rule A).
+  store.register(
+    {
+      request_id: 'req_orphan_above',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Orphan above Gmax',
+      summary: 'Rule A orphan above Gmax',
+      subject_id: subject,
+      subject_revision: 'rev_75',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_75', chat_id: 'oc_1' },
+  );
+  fs.writeFileSync(
+    path.join(subjectShardDir, `s-${subjectHash}.g000075.json`),
+    JSON.stringify({
+      store_version: 2,
+      generation: 75,
+      subject_id: subject,
+      request_id: 'req_orphan_above',
+      subject_revision: 'rev_75',
+      created_at: nowIso,
+    }),
+  );
+  // Re-calling registerAndSupersede for bound req_current_71 must not invalidate
+  // req_orphan_above (Rule A) and must not prune g75.
+  const idempotent = store.registerAndSupersede(
+    {
+      request_id: 'req_current_71',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Current 71',
+      summary: 'Latest bound',
+      subject_id: subject,
+      subject_revision: 'rev_71',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_71', chat_id: 'oc_1' },
+    { now: nowIso },
+  );
+  assert.equal(idempotent.ok, true);
+  assert.equal(store.get('req_orphan_above').status, 'pending');
+  assert.equal(
+    fs.existsSync(path.join(subjectShardDir, `s-${subjectHash}.g000075.json`)),
+    true,
+  );
+});
+
+test('sharded store keeps cold/warm beginProcessing <50ms, registerAndSupersede <100ms, and getStatus <2ms at 10,000 tombstones + 200 generations', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-shard-bench-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'hitl.json');
+  const storeDir = `${storePath}.d`;
+  const subject = 'pr:acme/service#bench-200';
+  const subjectHash = sha256Hex(subject);
+  const subjectShard = path.join(storeDir, 'subjects', subjectHash.slice(0, 2));
+  fs.mkdirSync(subjectShard, { recursive: true, mode: 0o700 });
+
+  // Pre-create 256 tombstone shards and seed 10,000 compacted tombstones.
+  for (let b = 0; b < 256; b += 1) {
+    fs.mkdirSync(
+      path.join(storeDir, 'tombstones', b.toString(16).padStart(2, '0')),
+      { recursive: true, mode: 0o700 },
+    );
+  }
+  for (let i = 0; i < 10_000; i += 1) {
+    const id = `req_tomb_${i}`;
+    const hash = sha256Hex(id);
+    const tombFile = path.join(
+      storeDir,
+      'tombstones',
+      hash.slice(0, 2),
+      `r-${hash}.r000002.json`,
+    );
+    fs.writeFileSync(
+      tombFile,
+      JSON.stringify({
+        store_version: 2,
+        revision: 2,
+        write_id: `w-tomb-${i}`,
+        record: {
+          request_id: id,
+          status: COMPACTED_STATUS,
+          compacted_at: '2026-12-01T00:00:00.000Z',
+        },
+      }),
+    );
+  }
+  // Seed 200 historical subject generations pointing to compacted tombstones.
+  for (let g = 1; g <= 200; g += 1) {
+    fs.writeFileSync(
+      path.join(subjectShard, `s-${subjectHash}.g${String(g).padStart(6, '0')}.json`),
+      JSON.stringify({
+        store_version: 2,
+        generation: g,
+        subject_id: subject,
+        request_id: `req_tomb_${g}`,
+        subject_revision: `rev_${g}`,
+        created_at: '2026-12-01T00:00:00.000Z',
+      }),
+    );
+  }
+
+  const seedStore = new HitlRequestStore({ filePath: storePath });
+  seedStore.register(
+    {
+      request_id: 'req_cold_cb',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Cold callback target',
+      summary: 'Test cold beginProcessing',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_cold', chat_id: 'oc_1' },
+  );
+  seedStore.register(
+    {
+      request_id: 'req_warm_cb',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Warm callback target',
+      summary: 'Test warm beginProcessing',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_warm', chat_id: 'oc_1' },
+  );
+
+  // Cold beginProcessing (fresh store instance, zero tombstone parsing).
+  const tColdBegin = performance.now();
+  const coldStore = new HitlRequestStore({ filePath: storePath });
+  const coldBegin = coldStore.beginProcessing('req_cold_cb', {
+    operator_id: 'ou_1',
+    choice_id: 'approve',
+  });
+  const coldBeginMs = performance.now() - tColdBegin;
+  assert.equal(coldBegin.ok, true);
+  assert.ok(
+    coldBeginMs < 50,
+    `cold beginProcessing must stay <50ms, got ${coldBeginMs.toFixed(2)}ms`,
+  );
+
+  // Warm beginProcessing.
+  const tWarmBegin = performance.now();
+  const warmBegin = coldStore.beginProcessing('req_warm_cb', {
+    operator_id: 'ou_1',
+    choice_id: 'approve',
+  });
+  const warmBeginMs = performance.now() - tWarmBegin;
+  assert.equal(warmBegin.ok, true);
+  assert.ok(
+    warmBeginMs < 50,
+    `warm beginProcessing must stay <50ms, got ${warmBeginMs.toFixed(2)}ms`,
+  );
+
+  // Cold registerAndSupersede with 200 historical generations + 10,000 tombstones.
+  const tColdSup = performance.now();
+  const coldSupStore = new HitlRequestStore({ filePath: storePath });
+  const coldSup = coldSupStore.registerAndSupersede(
+    {
+      request_id: 'req_sup_201',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Supersede 201',
+      summary: 'Cold supersede',
+      subject_id: subject,
+      subject_revision: 'rev_201',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_201', chat_id: 'oc_1' },
+  );
+  const coldSupMs = performance.now() - tColdSup;
+  assert.equal(coldSup.ok, true);
+  assert.equal(coldSup.record.subject_generation, 201);
+  assert.ok(
+    coldSupMs < 100,
+    `cold registerAndSupersede must stay <100ms, got ${coldSupMs.toFixed(2)}ms`,
+  );
+
+  // Warm registerAndSupersede (historical generations were pruned on first supersede).
+  const tWarmSup = performance.now();
+  const warmSup = coldSupStore.registerAndSupersede(
+    {
+      request_id: 'req_sup_202',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Supersede 202',
+      summary: 'Warm supersede',
+      subject_id: subject,
+      subject_revision: 'rev_202',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_202', chat_id: 'oc_1' },
+  );
+  const warmSupMs = performance.now() - tWarmSup;
+  assert.equal(warmSup.ok, true);
+  assert.equal(warmSup.record.subject_generation, 202);
+  assert.deepEqual(
+    warmSup.superseded.map((entry) => entry.request_id),
+    ['req_sup_201'],
+  );
+  assert.ok(
+    warmSupMs < 100,
+    `warm registerAndSupersede must stay <100ms, got ${warmSupMs.toFixed(2)}ms`,
+  );
+
+  // Average getStatus poll latency across 50 polls.
+  const tPoll = performance.now();
+  for (let i = 0; i < 50; i += 1) {
+    const st = coldSupStore.getStatus('req_sup_202');
+    assert.equal(st.found, true);
+    assert.equal(st.status, 'pending');
+  }
+  const avgGetStatusMs = (performance.now() - tPoll) / 50;
+  assert.ok(
+    avgGetStatusMs < 2,
+    `getStatus average must stay <2ms, got ${avgGetStatusMs.toFixed(2)}ms`,
+  );
+});
+
+test('transparent flat v2 store read fallback preserves pure-read semantics and upgrades cleanly on write', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-flat-fallback-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'hitl.json');
+  const storeDir = `${storePath}.d`;
+  fs.mkdirSync(storeDir, { recursive: true, mode: 0o700 });
+
+  const subject = 'pr:acme/service#flat';
+  const flatActiveId = 'req_flat_active';
+  const flatTombId = 'req_flat_tomb';
+  const activeHash = sha256Hex(flatActiveId);
+  const tombHash = sha256Hex(flatTombId);
+  const subjectHash = sha256Hex(subject);
+
+  // Seed legacy flat files directly in <file>.d/ (no active/, tombstones/, subjects/).
+  fs.writeFileSync(
+    path.join(storeDir, `r-${activeHash}.r000001.json`),
+    JSON.stringify({
+      store_version: 2,
+      revision: 1,
+      write_id: 'w-flat-1',
+      record: {
+        request_id: flatActiveId,
+        status: 'pending',
+        subject_id: subject,
+        subject_generation: 1,
+        message_id: 'om_flat_1',
+        chat_id: 'oc_flat',
+        request: {
+          request_id: flatActiveId,
+          subject_id: subject,
+          subject_revision: 'rev1',
+        },
+        created_at: '2026-12-10T00:00:00.000Z',
+        updated_at: '2026-12-10T00:00:00.000Z',
+      },
+    }),
+  );
+  fs.writeFileSync(
+    path.join(storeDir, `r-${tombHash}.r000001.json`),
+    JSON.stringify({
+      store_version: 2,
+      revision: 1,
+      write_id: 'w-flat-tomb',
+      record: {
+        request_id: flatTombId,
+        status: COMPACTED_STATUS,
+        compacted_at: '2026-12-10T00:00:00.000Z',
+      },
+    }),
+  );
+  fs.writeFileSync(
+    path.join(storeDir, `s-${subjectHash}.g000001.json`),
+    JSON.stringify({
+      store_version: 2,
+      generation: 1,
+      subject_id: subject,
+      request_id: flatActiveId,
+      subject_revision: 'rev1',
+      created_at: '2026-12-10T00:00:00.000Z',
+    }),
+  );
+
+  // Pure reads must work transparently with zero writes or directory creation.
+  const reader = new HitlRequestStore({ filePath: storePath });
+  assert.equal(reader.get(flatActiveId).status, 'pending');
+  assert.equal(reader.getStatus(flatActiveId).found, true);
+  assert.equal(reader.get(flatTombId), null);
+  assert.equal(reader.list().map((r) => r.request_id).join(','), flatActiveId);
+  assert.equal(fs.existsSync(path.join(storeDir, 'active')), false);
+  assert.equal(fs.existsSync(path.join(storeDir, 'tombstones')), false);
+  assert.equal(fs.existsSync(path.join(storeDir, 'subjects')), false);
+
+  // Write path supersedes the flat record and allocates generation 2 in subjects/<shard>/.
+  const next = reader.registerAndSupersede(
+    {
+      request_id: 'req_sharded_2',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Sharded 2',
+      summary: 'Supersedes flat',
+      subject_id: subject,
+      subject_revision: 'rev2',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_2', chat_id: 'oc_flat' },
+  );
+  assert.equal(next.ok, true);
+  assert.equal(next.record.subject_generation, 2);
+  assert.deepEqual(
+    next.superseded.map((entry) => entry.request_id),
+    [flatActiveId],
+  );
+  assert.equal(reader.get(flatActiveId).status, 'invalidated');
+  assert.equal(reader.get('req_sharded_2').status, 'pending');
+});
+

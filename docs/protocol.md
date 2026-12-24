@@ -580,7 +580,12 @@ created**; every cross-process mutation is a kernel-atomic `linkSync` CAS
 - Each request id maps to its own files named
   `r-<sha256>.r<6-digit>.json` where `<sha256>` is the **lowercase hex sha256**
   of the UTF-8 `request_id` (`r-<sha256>.r000001.json`, `r-<sha256>.r000002.json`,
-  …). Case-distinct ids (`aaa` vs `aaG`) therefore never collide, and one
+  …), stored under prefix-sharded subdirectories of `<file>.d/`:
+  `active/<sha256[0..1]>/` for active revisions, `tombstones/<sha256[0..1]>/`
+  for compacted tombstones, and `subjects/<sha256[0..1]>/` for subject
+  generation envelopes. Legacy flat `r-*.json` and `s-*.json` files directly
+  under `<file>.d/` remain transparently readable with lazy write-path
+  migration. Case-distinct ids (`aaa` vs `aaG`) therefore never collide, and one
   request's files are never shared with another.
 - Every file is written to a fresh `.tmp-<pid>-<uuid>` (mode `0600`) and
   published with `linkSync(temp, target)`; the temp is unlinked afterwards.
@@ -733,8 +738,11 @@ Requests may carry `subject_id` and `subject_revision` (for example
    `null`/missing generation treated as `0`). Never invalidate a record bound
    `>= Gmax`; superseded entries report
    `{ request_id, message_id, chat_id, request, record }`.
-5. **Generation files are never deleted, never pruned** and generation numbers
-   are never reused. Crash-recovery retries (CP1 unbound rev1, CP2 orphan
+5. **Active bound `Gmax` and crash-window orphan generation files at or above
+   `Gmax` are never pruned** and generation numbers are never reused. During
+   compaction, obsolete generation files strictly below bound `Gmax` whose
+   referenced requests are terminal or compacted may be pruned to keep
+   `subjects/` bounded. Crash-recovery retries (CP1 unbound rev1, CP2 orphan
    generation, CP3 bound rev2 with older pending cards) converge idempotently.
    The duplicate unbound `r000001` race (multiple senders see unbound rev1 and
    bind concurrently) has exactly one rev2 winner; losers adopt `G_winner` on
@@ -821,12 +829,13 @@ still invalidates unbound older pending candidates.
   revision, or revision set changed since ranking, it is skipped (no
   over-pruning). The compaction publishes a **tombstone** as the next revision
   with `record = { request_id, status: 'compacted', compacted_at }` using the
-  same `linkSync` CAS and mandatory post-link re-scan. If a concurrent writer
-  won that slot (`EEXIST`) or a higher revision exists, compaction aborts with
-  no unlink. Only after a successful tombstone publish does it unlink the
-  exact enumerated old slots `r000001..r<k>` for that request id — never
-  wildcards, never generation files, never non-enumerated files, and the
-  tombstone itself is retained forever.
+  same `linkSync` CAS into `active/<sha256[0..1]>/` and mandatory post-link
+  re-scan. If a concurrent writer won that slot (`EEXIST`) or a higher revision
+  exists, compaction aborts with no unlink. Only after a successful tombstone
+  publish does it promote the tombstone into `tombstones/<sha256[0..1]>/`,
+  remove the active copy, and unlink the exact enumerated old slots
+  `r000001..r<k>` for that request id — never wildcards, never non-enumerated
+  files, and the tombstone itself is retained forever in `tombstones/`.
 - Readers treat a highest-revision `compacted` tombstone as absent: `get`
   returns `null`, `list`/`getStatus` omit it, and every mutation returns
   `{ ok: false, reason: 'compacted' }` with zero writes. A lagging writer that

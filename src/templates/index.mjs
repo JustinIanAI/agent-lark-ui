@@ -155,6 +155,14 @@ export function registerTemplate(templateDef) {
       `Template "${name}" must provide a compile(input) function.`,
     );
   }
+  if (
+    cloned.compileAsync !== undefined &&
+    typeof cloned.compileAsync !== 'function'
+  ) {
+    throw new TemplateRegistryError(
+      `Template "${name}" compileAsync must be a function when provided.`,
+    );
+  }
   if (cloned.validate !== undefined && typeof cloned.validate !== 'function') {
     throw new TemplateRegistryError(
       `Template "${name}" validate must be a function when provided.`,
@@ -247,6 +255,14 @@ function validateCompiledRequest(request) {
     return validateDecisionRequest(legacy);
   }
   return validateDecisionRequest(request);
+}
+
+function firstErrorLine(error, fallback = 'template compilation failed') {
+  if (!(error instanceof Error) || typeof error.message !== 'string') {
+    return fallback;
+  }
+  const first = error.message.split(/\r?\n/)[0];
+  return first.trim() !== '' ? first : fallback;
 }
 
 function compileBoundsFailure(templateName, secrets, code, why, hint) {
@@ -403,7 +419,58 @@ export function compileTemplate(name, input, context = {}) {
       template.name,
       secrets,
       error?.code ?? 'COMPILE_ERROR',
-      error instanceof Error ? error.message : 'template compilation failed',
+      firstErrorLine(error),
+    );
+  }
+  return finalizeCompileResult(result, template.name, secrets);
+}
+
+/**
+ * Asynchronously compile input with a named template. Invokes
+ * `template.compileAsync(input, context)` when defined or falls back to
+ * synchronous `template.compile(input, context)`, then runs
+ * `finalizeCompileResult`.
+ *
+ * @param {string} name
+ * @param {unknown} input
+ * @param {object} [context]
+ * @returns {Promise<object>}
+ */
+export async function compileTemplateAsync(name, input, context = {}) {
+  const template = getTemplate(name);
+  const secrets = normalizeTemplateSecrets(context?.secrets);
+  if (!template) {
+    const safeName = sanitizeTemplateDiagnostic(name, secrets, 128);
+    return sanitizeTemplatePayload(
+      {
+        ok: false,
+        code: 'UNKNOWN_TEMPLATE',
+        template: safeName,
+        missing: [],
+        errors: [
+          {
+            field: 'template',
+            code: 'UNKNOWN_TEMPLATE',
+            why: `template "${safeName}" is not registered`,
+            hint: `Available templates: ${listTemplates().join(', ')}`,
+          },
+        ],
+      },
+      secrets,
+    );
+  }
+  let result;
+  try {
+    result =
+      typeof template.compileAsync === 'function'
+        ? await template.compileAsync(input, context)
+        : template.compile(input, context);
+  } catch (error) {
+    return compileBoundsFailure(
+      template.name,
+      secrets,
+      error?.code ?? 'COMPILE_ERROR',
+      firstErrorLine(error),
     );
   }
   return finalizeCompileResult(result, template.name, secrets);
@@ -471,6 +538,14 @@ export function createTemplateCatalog({ external = [] } = {}) {
     if (typeof item.compile !== 'function') {
       throw new TemplateRegistryError(
         `Template "${name}" must provide a compile(input) function.`,
+      );
+    }
+    if (
+      item.compileAsync !== undefined &&
+      typeof item.compileAsync !== 'function'
+    ) {
+      throw new TemplateRegistryError(
+        `Template "${name}" compileAsync must be a function when provided.`,
       );
     }
     if (item.validate !== undefined && typeof item.validate !== 'function') {
@@ -553,7 +628,47 @@ export function createTemplateCatalog({ external = [] } = {}) {
         template.name,
         secrets,
         error?.code ?? 'COMPILE_ERROR',
-        error instanceof Error ? error.message : 'template compilation failed',
+        firstErrorLine(error),
+      );
+    }
+    return finalizeCompileResult(result, template.name, secrets);
+  };
+
+  const compileCatalogTemplateAsync = async (name, input, context = {}) => {
+    const secrets = catalogContextSecrets(context);
+    const template = getCatalogTemplate(name);
+    if (!template) {
+      const safeName = sanitizeTemplateDiagnostic(name, secrets, 128);
+      return sanitizeTemplatePayload(
+        {
+          ok: false,
+          code: 'UNKNOWN_TEMPLATE',
+          template: safeName,
+          missing: [],
+          errors: [
+            {
+              field: 'template',
+              code: 'UNKNOWN_TEMPLATE',
+              why: `template "${safeName}" is not registered`,
+              hint: `Available templates: ${namesSorted().join(', ')}`,
+            },
+          ],
+        },
+        secrets,
+      );
+    }
+    let result;
+    try {
+      result =
+        typeof template.compileAsync === 'function'
+          ? await template.compileAsync(input, context)
+          : template.compile(input, context);
+    } catch (error) {
+      return compileBoundsFailure(
+        template.name,
+        secrets,
+        error?.code ?? 'COMPILE_ERROR',
+        firstErrorLine(error),
       );
     }
     return finalizeCompileResult(result, template.name, secrets);
@@ -564,6 +679,7 @@ export function createTemplateCatalog({ external = [] } = {}) {
     getTemplate: getCatalogTemplate,
     listTemplateDescriptors,
     compileTemplate: compileCatalogTemplate,
+    compileTemplateAsync: compileCatalogTemplateAsync,
   });
 }
 

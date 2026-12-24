@@ -24,7 +24,13 @@
 
 import path from 'node:path';
 
+import {
+  ChannelAdapterError,
+  createChannelRegistry,
+  createFeishuChannel,
+} from './channels/index.mjs';
 import { resolveHitlStorePath } from './config.mjs';
+import { createFeishuClient, loadSdk } from './sdk.mjs';
 import { normalizeSecrets, scrubConfiguredSecrets } from './secret-scrub.mjs';
 import { redactSensitiveText } from './security/redact.mjs';
 import { createInboxHandlers } from './mcp/handlers/inbox.mjs';
@@ -164,6 +170,70 @@ export function createMcpServer(options = {}) {
     });
   };
 
+  const injectedRegistry =
+    serverOptions.channelRegistry &&
+    typeof serverOptions.channelRegistry === 'object'
+      ? serverOptions.channelRegistry
+      : null;
+  const channelRegistry = injectedRegistry ?? createChannelRegistry();
+  const explicitChannelId =
+    typeof serverOptions.channelId === 'string' &&
+    serverOptions.channelId.trim() !== ''
+      ? serverOptions.channelId.trim()
+      : null;
+
+  const resolveActiveChannelId = (requestedId) => {
+    if (typeof requestedId === 'string' && requestedId.trim() !== '') {
+      return requestedId.trim();
+    }
+    if (explicitChannelId !== null) return explicitChannelId;
+    if (channelRegistry.has('feishu')) return 'feishu';
+    if (injectedRegistry !== null && typeof channelRegistry.list === 'function') {
+      const registered = channelRegistry.list();
+      if (registered.length === 1) return registered[0];
+    }
+    return 'feishu';
+  };
+
+  const hasChannel = (requestedId) =>
+    channelRegistry.has(resolveActiveChannelId(requestedId));
+
+  const pendingChannelInits = new Map();
+  const resolveChannel = async ({ config, secrets, channelId } = {}) => {
+    const id = resolveActiveChannelId(channelId);
+    if (channelRegistry.has(id)) {
+      return channelRegistry.get(id);
+    }
+    if (id !== 'feishu') {
+      throw new ChannelAdapterError(`Channel "${id}" is not registered.`);
+    }
+    if (pendingChannelInits.has(id)) {
+      return pendingChannelInits.get(id);
+    }
+    const initPromise = (async () => {
+      const client =
+        serverOptions.client ??
+        createFeishuClient(serverOptions.sdk ?? (await loadSdk()), config);
+      const adapter = createFeishuChannel({
+        client,
+        secrets: secrets ?? activeSecrets(),
+        config,
+      });
+      if (channelRegistry.has(id)) {
+        return channelRegistry.get(id);
+      }
+      return channelRegistry.register(adapter);
+    })();
+    pendingChannelInits.set(id, initPromise);
+    try {
+      return await initPromise;
+    } finally {
+      if (pendingChannelInits.get(id) === initPromise) {
+        pendingChannelInits.delete(id);
+      }
+    }
+  };
+
   const ctx = {
     env,
     configuredConfig,
@@ -172,6 +242,9 @@ export function createMcpServer(options = {}) {
     clock,
     inboxNow,
     resolveStorePath,
+    channelRegistry,
+    hasChannel,
+    resolveChannel,
     sanitizer,
   };
 

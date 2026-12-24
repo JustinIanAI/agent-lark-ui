@@ -40,38 +40,53 @@ function storeDir(file) {
 }
 
 function revPath(file, requestId, revision) {
+  const hash = sha256(requestId);
   return path.join(
     storeDir(file),
-    `r-${sha256(requestId)}.r${String(revision).padStart(6, '0')}.json`,
+    'active',
+    hash.slice(0, 2),
+    `r-${hash}.r${String(revision).padStart(6, '0')}.json`,
   );
 }
 
 function revFiles(file, requestId) {
   const dir = storeDir(file);
   if (!fs.existsSync(dir)) return [];
-  const prefix = `r-${sha256(requestId)}.r`;
-  return fs
-    .readdirSync(dir)
-    .filter((name) => name.startsWith(prefix) && REVISION_RE.test(name))
-    .sort();
+  const hash = sha256(requestId);
+  const prefix = `r-${hash}.r`;
+  const found = new Set();
+  for (const scanDir of [
+    path.join(dir, 'active', hash.slice(0, 2)),
+    path.join(dir, 'tombstones', hash.slice(0, 2)),
+    dir,
+  ]) {
+    if (!fs.existsSync(scanDir)) continue;
+    for (const name of fs.readdirSync(scanDir)) {
+      if (name.startsWith(prefix) && REVISION_RE.test(name)) found.add(name);
+    }
+  }
+  return [...found].sort();
 }
 
 function snapshotDir(file) {
   const dir = storeDir(file);
   if (!fs.existsSync(dir)) return null;
-  return fs
-    .readdirSync(dir)
-    .sort()
-    .map((name) => {
-      const full = path.join(dir, name);
+  const entries = [];
+  const walk = (current) => {
+    for (const name of fs.readdirSync(current).sort()) {
+      const full = path.join(current, name);
       const stat = fs.statSync(full);
-      return {
-        name,
+      entries.push({
+        name: path.relative(dir, full),
         ino: stat.ino,
         mtimeMs: stat.mtimeMs,
         content: stat.isFile() ? fs.readFileSync(full, 'utf8') : null,
-      };
-    });
+      });
+      if (stat.isDirectory()) walk(full);
+    }
+  };
+  walk(dir);
+  return entries;
 }
 
 function normalized(overrides = {}) {
@@ -109,6 +124,7 @@ function writeRawRevision(file, requestId, revision, record) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
   const target = revPath(file, requestId, revision);
+  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
   fs.writeFileSync(
     target,
     JSON.stringify({

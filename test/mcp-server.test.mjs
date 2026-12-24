@@ -1522,6 +1522,39 @@ test('MCP send_decision_card composer_adapter_name unknown fails closed UNKNOWN_
   assert.equal(unknown.payload.message.includes('ghost-adapter'), true);
 });
 
+test('MCP send_decision_card runs registered async ComposerAdapter for info-request via catalog compileTemplateAsync', async () => {
+  const { registerComposerAdapter } = await import('../src/ui-composer.mjs');
+  const { INFO_REQUEST_MINIMAL_EXAMPLE } = await import('../src/templates/info-request.mjs');
+  const adapterName = 'mcp-info-request-async-adapter';
+  let invoked = false;
+  registerComposerAdapter({
+    name: adapterName,
+    async compose(blocks) {
+      invoked = true;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const actionsBlock = blocks.find((b) => b.type === 'actions');
+      return [
+        { type: 'summary', markdown: 'MCP async info-request adapter summary' },
+        actionsBlock,
+      ];
+    },
+  });
+  const server = createMcpServer({ env: {} });
+  const res = await callTool(server, 1, 'send_decision_card', {
+    template: 'info-request',
+    input: INFO_REQUEST_MINIMAL_EXAMPLE,
+    dry_run: true,
+    composer_adapter_name: adapterName,
+  });
+  assert.equal(invoked, true);
+  assert.equal(res.result.isError, false, JSON.stringify(res.payload));
+  assert.equal(res.payload.ok, true);
+  assert.equal(
+    JSON.stringify(res.payload.card).includes('MCP async info-request adapter summary'),
+    true,
+  );
+});
+
 test('MCP send_decision_card SEND_DECISION_CARD_SCHEMA gains exactly layout_hint + composer_adapter_name', async () => {
   const server = createMcpServer({ env: {} });
   const listed = await server.handleMessage({

@@ -8,8 +8,8 @@
  */
 
 import { isPlainObject } from '../internal/utils.mjs';
-import { deliverReply } from '../reply.mjs';
-import { sendDecisionRequest } from '../decision-send.mjs';
+import { deliverReply } from '../reply-delivery.mjs';
+import { sendDecisionRequest } from '../decision-delivery.mjs';
 import {
   addMessageReaction,
   completeMessageReaction,

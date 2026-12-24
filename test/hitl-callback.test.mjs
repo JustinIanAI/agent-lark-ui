@@ -663,22 +663,25 @@ test('a daemon store resolves a card registered by a separate sender process', a
 function snapshotStoreDir(store) {
   const dir = `${store.filePath}.d`;
   if (!fs.existsSync(dir)) return { exists: false, entries: [] };
-  return {
-    exists: true,
-    entries: fs
-      .readdirSync(dir)
-      .sort()
-      .map((name) => {
-        const full = path.join(dir, name);
-        const stat = fs.statSync(full);
-        return {
-          name,
+  const entries = [];
+  const walk = (current) => {
+    for (const name of fs.readdirSync(current).sort()) {
+      const full = path.join(current, name);
+      const stat = fs.statSync(full);
+      if (stat.isDirectory()) {
+        walk(full);
+      } else {
+        entries.push({
+          name: path.relative(dir, full),
           ino: stat.ino,
           mtimeMs: stat.mtimeMs,
           content: fs.readFileSync(full, 'utf8'),
-        };
-      }),
+        });
+      }
+    }
   };
+  walk(dir);
+  return { exists: true, entries };
 }
 
 function seedReceipt(t, outcome) {

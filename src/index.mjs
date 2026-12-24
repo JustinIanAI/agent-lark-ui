@@ -147,6 +147,7 @@ export {
   getTemplate,
   listTemplates,
   compileTemplate,
+  compileTemplateAsync,
   createTemplateCatalog,
 } from './templates/index.mjs';
 

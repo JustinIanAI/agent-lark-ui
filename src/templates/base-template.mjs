@@ -111,6 +111,7 @@ export function buildEnvelopeJsonSchema(spec) {
     description,
     required = [],
     properties = {},
+    propertyOrder,
     defaultOptions = [],
     optionsDescription,
     allowInputDefault = false,
@@ -155,6 +156,64 @@ export function buildEnvelopeJsonSchema(spec) {
       : {}),
   };
 
+  const mergedProperties = {
+    request_id: {
+      type: 'string',
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
+    },
+    source_bot: { type: 'string', minLength: 1, maxLength: 64 },
+    source_agent: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 64,
+      description: 'Alias for source_bot.',
+    },
+    goal_id: { type: ['string', 'null'] },
+    item_id: { type: ['string', 'number', 'null'] },
+    ...properties,
+    images: {
+      type: 'array',
+      maxItems: MAX_IMAGES,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['img_key'],
+        properties: {
+          img_key: {
+            type: 'string',
+            pattern: '^img_[A-Za-z0-9._-]{1,252}$',
+            maxLength: 256,
+          },
+          alt: { type: 'string', maxLength: 200 },
+        },
+      },
+    },
+    tables: {
+      type: 'array',
+      maxItems: MAX_TABLES,
+      items: { type: 'object' },
+    },
+    options: optionsSchema,
+    urgency: { enum: ['normal', 'warning', 'critical'] },
+    expires_at: { type: 'string', format: 'date-time' },
+    allow_input: allowInputSchema,
+  };
+
+  let orderedProperties = mergedProperties;
+  if (Array.isArray(propertyOrder) && propertyOrder.length > 0) {
+    orderedProperties = {};
+    for (const key of propertyOrder) {
+      if (Object.prototype.hasOwnProperty.call(mergedProperties, key)) {
+        orderedProperties[key] = mergedProperties[key];
+      }
+    }
+    for (const key of Object.keys(mergedProperties)) {
+      if (!Object.prototype.hasOwnProperty.call(orderedProperties, key)) {
+        orderedProperties[key] = mergedProperties[key];
+      }
+    }
+  }
+
   return deepFreeze({
     $schema: 'https://json-schema.org/draft/2020-12/schema',
     $id,
@@ -164,48 +223,7 @@ export function buildEnvelopeJsonSchema(spec) {
     additionalProperties: false,
     required: mergedRequired,
     anyOf: [{ required: ['source_bot'] }, { required: ['source_agent'] }],
-    properties: {
-      request_id: {
-        type: 'string',
-        pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
-      },
-      source_bot: { type: 'string', minLength: 1, maxLength: 64 },
-      source_agent: {
-        type: 'string',
-        minLength: 1,
-        maxLength: 64,
-        description: 'Alias for source_bot.',
-      },
-      goal_id: { type: ['string', 'null'] },
-      item_id: { type: ['string', 'number', 'null'] },
-      ...properties,
-      images: {
-        type: 'array',
-        maxItems: MAX_IMAGES,
-        items: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['img_key'],
-          properties: {
-            img_key: {
-              type: 'string',
-              pattern: '^img_[A-Za-z0-9._-]{1,252}$',
-              maxLength: 256,
-            },
-            alt: { type: 'string', maxLength: 200 },
-          },
-        },
-      },
-      tables: {
-        type: 'array',
-        maxItems: MAX_TABLES,
-        items: { type: 'object' },
-      },
-      options: optionsSchema,
-      urgency: { enum: ['normal', 'warning', 'critical'] },
-      expires_at: { type: 'string', format: 'date-time' },
-      allow_input: allowInputSchema,
-    },
+    properties: orderedProperties,
   });
 }
 
@@ -219,15 +237,38 @@ function isValidLayoutHint(layoutHint) {
   return typeof layoutHint === 'string' && LAYOUT_HINTS.includes(layoutHint);
 }
 
-function formatProtocolErrors(protocolErrors, allowInputHint) {
-  const formatted = [];
+function isOptionsProtocolField(field) {
+  return (
+    field === 'options' ||
+    field.startsWith('options.') ||
+    field.startsWith('options[')
+  );
+}
+
+function formatProtocolErrors(
+  protocolErrors,
+  allowInputHint,
+  { optionsErrorsAsMissing = false } = {},
+) {
+  const missing = [];
+  const errors = [];
   for (const entry of protocolErrors) {
     const diagnostic = sanitizeProtocolDiagnostic(entry);
+    if (optionsErrorsAsMissing && isOptionsProtocolField(diagnostic.field)) {
+      missing.push(
+        missingEntry(
+          diagnostic.field,
+          diagnostic.why,
+          protocolHint('options', { allowInputHint }),
+        ),
+      );
+      continue;
+    }
     const topField =
       diagnostic.field === '$'
         ? '$'
         : diagnostic.field.split('.')[0].split('[')[0];
-    formatted.push(
+    errors.push(
       errorEntry(
         diagnostic.field,
         diagnostic.code,
@@ -236,7 +277,7 @@ function formatProtocolErrors(protocolErrors, allowInputHint) {
       ),
     );
   }
-  return formatted;
+  return { missing, errors };
 }
 
 /**
@@ -266,6 +307,9 @@ export class BaseDecisionTemplate {
     this.exampleRequestId =
       config.exampleRequestId ?? `req_${this.name.replace(/-/g, '_')}_123`;
     this.redactTemplate = config.redactTemplate ?? true;
+    this.sanitizeInputKeys = config.sanitizeInputKeys ?? false;
+    this.sourceBotCheckOwnProperty = config.sourceBotCheckOwnProperty ?? true;
+    this.optionsErrorsAsMissing = config.optionsErrorsAsMissing ?? false;
     this.useDecisionSurfaceComposer =
       config.useDecisionSurfaceComposer ?? false;
     this.jsonSchema = config.jsonSchema ?? null;
@@ -416,6 +460,18 @@ export class BaseDecisionTemplate {
   }
 
   /**
+   * Optional hook returning a template-specific header template color (e.g.
+   * `'red'`, `'orange'`, `'green'`). Returning `null` or `undefined` delegates
+   * to the rendering layer's default header template.
+   *
+   * @param {object} _prepared
+   * @returns {string | null | undefined}
+   */
+  resolveHeaderTemplate(_prepared) {
+    return undefined;
+  }
+
+  /**
    * Sanitize raw input using the shared value sanitizer + domain hook.
    *
    * @param {unknown} rawInput
@@ -424,7 +480,9 @@ export class BaseDecisionTemplate {
    */
   sanitizeInput(rawInput, secrets) {
     if (!isPlainObject(rawInput)) return rawInput;
-    const input = sanitizeInputValue(rawInput, secrets);
+    const input = sanitizeInputValue(rawInput, secrets, {
+      sanitizeKeys: this.sanitizeInputKeys,
+    });
     return this.sanitizeDomainInput(input, rawInput, secrets);
   }
 
@@ -586,12 +644,39 @@ export class BaseDecisionTemplate {
     const requestId = this.validateRequestId(input, missing);
     const sourceBot = validateSourceBot(input, missing, {
       exampleBot: this.exampleBot,
+      checkOwnProperty: this.sourceBotCheckOwnProperty,
     });
 
     const domain = this.validateDomainFields(input, missing, errors) ?? {};
     const kind = domain.kind ?? 'approval';
 
     for (const field of ['images', 'tables', 'options']) {
+      if (field === 'options' && this.optionsErrorsAsMissing) {
+        if (input.options !== undefined) {
+          if (!Array.isArray(input.options)) {
+            missing.push(
+              missingEntry(
+                'options',
+                'must be an array of 2-4 options when provided; omit options to use the defaults',
+                protocolHint('options', { allowInputHint: this.allowInputHint }),
+              ),
+            );
+          } else {
+            for (let index = 0; index < input.options.length; index += 1) {
+              if (!Object.prototype.hasOwnProperty.call(input.options, index)) {
+                missing.push(
+                  missingEntry(
+                    `options[${index}]`,
+                    'sparse array holes are not allowed',
+                    protocolHint('options', { allowInputHint: this.allowInputHint }),
+                  ),
+                );
+              }
+            }
+          }
+        }
+        continue;
+      }
       checkSparseArray(errors, input[field], field);
       if (input[field] === null) {
         errors.push(
@@ -643,7 +728,11 @@ export class BaseDecisionTemplate {
           ? input.allow_input
           : this.allowInputDefault,
     };
-    if (input.options !== undefined && input.options !== null) {
+    if (
+      input.options !== undefined &&
+      input.options !== null &&
+      (!this.optionsErrorsAsMissing || Array.isArray(input.options))
+    ) {
       probe.options = input.options;
     }
     if (input.images !== undefined && input.images !== null) {
@@ -660,7 +749,13 @@ export class BaseDecisionTemplate {
 
     const probeResult = validateDecisionRequest(probe);
     if (!probeResult.ok) {
-      errors.push(...formatProtocolErrors(probeResult.errors, this.allowInputHint));
+      const formatted = formatProtocolErrors(
+        probeResult.errors,
+        this.allowInputHint,
+        { optionsErrorsAsMissing: this.optionsErrorsAsMissing },
+      );
+      missing.push(...formatted.missing);
+      errors.push(...formatted.errors);
     }
 
     if (missing.length > 0) {
@@ -693,6 +788,9 @@ export class BaseDecisionTemplate {
     if (domain.subjectRevision !== undefined) {
       candidate.subject_revision = domain.subjectRevision;
     }
+    if (domain.detailMarkdown !== undefined && domain.detailMarkdown !== null) {
+      candidate.detail_markdown = domain.detailMarkdown;
+    }
     if (input.goal_id !== undefined) candidate.goal_id = input.goal_id;
     if (input.item_id !== undefined) candidate.item_id = input.item_id;
     if (input.urgency !== undefined) candidate.urgency = input.urgency;
@@ -702,9 +800,18 @@ export class BaseDecisionTemplate {
 
     const protocolResult = validateDecisionRequest(candidate);
     if (!protocolResult.ok) {
-      return this.buildInvalidInputResult(
-        formatProtocolErrors(protocolResult.errors, this.allowInputHint),
+      const formatted = formatProtocolErrors(
+        protocolResult.errors,
+        this.allowInputHint,
+        { optionsErrorsAsMissing: this.optionsErrorsAsMissing },
       );
+      if (formatted.missing.length > 0) {
+        return this.buildMissingEvidenceResult(
+          formatted.missing,
+          formatted.errors,
+        );
+      }
+      return this.buildInvalidInputResult(formatted.errors);
     }
 
     return {
@@ -806,11 +913,15 @@ export class BaseDecisionTemplate {
    * @returns {object}
    */
   renderCard(prepared, blocks, { profile, warnings, applyBudgetGuard }) {
+    const headerTemplate = this.resolveHeaderTemplate(prepared);
     return buildCard(prepared.request, blocks, {
       titlePrefix: this.titlePrefix,
       profile,
       warnings,
       applyBudgetGuard,
+      ...(headerTemplate !== undefined && headerTemplate !== null
+        ? { headerTemplate }
+        : {}),
     });
   }
 

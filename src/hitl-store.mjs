@@ -663,7 +663,12 @@ export class HitlRequestStore {
       payload: envelope,
       fsync: true,
       stampMs,
-      onError: (error) =>
+      onWriteError: (error, { tempPath }) =>
+        new HitlStoreError(
+          `Unable to write HITL store temp file (${tempPath}): ${error?.message ?? error}`,
+          { cause: error },
+        ),
+      onLinkError: (error) =>
         new HitlStoreError(
           `Unable to publish HITL revision (${target}): ${error?.message ?? error}`,
           { cause: error },
@@ -1131,7 +1136,12 @@ export class HitlRequestStore {
         payload: envelope,
         fsync: true,
         stampMs: isoMs(atIso, Date.now()),
-        onError: (error) =>
+        onWriteError: (error, { tempPath }) =>
+          new HitlStoreError(
+            `Unable to write HITL store temp file (${tempPath}): ${error?.message ?? error}`,
+            { cause: error },
+          ),
+        onLinkError: (error) =>
           new HitlStoreError(
             `Unable to publish subject generation (${target}): ${error?.message ?? error}`,
             { cause: error },

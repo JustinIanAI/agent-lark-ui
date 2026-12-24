@@ -401,12 +401,15 @@ export {
 } from './table-card.mjs';
 
 export {
-  TABLE_SEND_USAGE,
-  UsageError,
   TableSendError,
-  parseTableSendArgs,
   sendTableCard,
 } from './table-send.mjs';
+
+export {
+  TABLE_SEND_USAGE,
+  UsageError,
+  parseTableSendArgs,
+} from './table-send-cli.mjs';
 
 export {
   WEBHOOK_TIMEOUT_MS,

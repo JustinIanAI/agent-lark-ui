@@ -22,6 +22,14 @@ const FORBIDDEN_EDGES = [
     reason: 'Templates must import redaction helpers from src/security/redact.mjs, not src/hitl-store.mjs',
   },
   {
+    from: (rel) =>
+      rel.startsWith('src/templates/') &&
+      rel !== 'src/templates/pr-review.mjs' &&
+      rel !== 'src/templates/index.mjs',
+    to: (rel) => rel === 'src/templates/pr-review.mjs',
+    reason: 'Non-PR templates must import TemplateValidationError from src/templates/shared.mjs, not src/templates/pr-review.mjs',
+  },
+  {
     from: (rel) => rel.startsWith('src/security/'),
     to: (rel) => rel === 'src/hitl-store.mjs' || rel.startsWith('src/channels/'),
     reason: 'src/security/* must stay a stateless leaf with no store or channel dependencies',

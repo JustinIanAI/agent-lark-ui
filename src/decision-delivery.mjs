@@ -13,10 +13,10 @@ import {
   defaultHitlStorePath,
   resolveHitlStorePath,
 } from './config.mjs';
+import { decorateDecisionCard } from './decision-pipeline.mjs';
 import {
   renderAppliedDecisionCard,
   renderCancelledDecisionCard,
-  renderDecisionCard,
   renderFailedDecisionCard,
   renderInvalidatedDecisionCard,
 } from './hitl-card.mjs';
@@ -41,20 +41,6 @@ const SERVICE_SECRET_ENV_KEYS = [
   'FEISHU_APP_ID',
   'AGENT_WEBHOOK_URL',
 ];
-
-export function applyIntentToCard(card, intent) {
-  if (intent === undefined) return card;
-  const mapped = headerTemplateForIntent(intent);
-  return {
-    ...card,
-    header: {
-      ...(card && typeof card.header === 'object' && card.header !== null
-        ? card.header
-        : {}),
-      template: mapped,
-    },
-  };
-}
 
 async function patchDecisionCard(client, messageId, card) {
   if (
@@ -972,17 +958,19 @@ export async function sendDecisionRequest({
     };
   }
 
-  // BLOCK-3 (Codex R1): whenever the orthogonal allowlist is attached
-  // post-compilation, ALWAYS re-render the Card 2.0 from the updated
-  // outboundRequest — never reuse the pre-attach prebuiltCard, so the
-  // sent card always displays the 🔒 indicator (without leaking open_ids).
-  const renderOpts = intent === undefined ? {} : { intent };
-  const card =
-    allowedApprovers !== null && allowedApprovers !== undefined
-      ? renderDecisionCard(outboundRequest, renderOpts)
-      : prebuiltCard != null
-        ? applyIntentToCard(prebuiltCard, intent)
-        : renderDecisionCard(outboundRequest, renderOpts);
+  // Preserve template/prebuilt Card 2.0 elements when attaching the
+  // authorization badge; only raw requests without a prebuilt card render
+  // through renderDecisionCard.
+  const { card } = decorateDecisionCard({
+    request: outboundRequest,
+    card: prebuiltCard,
+    isTemplate: prebuiltCard != null,
+    allowedApprovers:
+      allowedApprovers !== null && allowedApprovers !== undefined
+        ? outboundRequest.allowed_approvers
+        : null,
+    intent,
+  });
   const response = await client.im.message.create({
     params: { receive_id_type: 'chat_id' },
     data: {

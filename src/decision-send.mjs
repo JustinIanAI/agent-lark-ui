@@ -15,7 +15,6 @@ export {
   REPORTED_BY_MAX_CHARS,
   CONTROL_CHAR_RE,
   UsageError,
-  applyIntentToCard,
   collectServiceSecrets,
   normalizeServicePatchError,
   validateDecisionExecutionInput,

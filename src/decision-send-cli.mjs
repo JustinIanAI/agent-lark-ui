@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { createAuditLog, computeDecisionMetrics } from './audit-metrics.mjs';
-import { BLOCKS_SCHEMA, validateBlocks } from './blocks.mjs';
+import { BLOCKS_SCHEMA } from './blocks.mjs';
 import {
   UsageError,
   prescanEnvFileArg,
@@ -17,8 +17,6 @@ import {
 } from './cli-helpers.mjs';
 import {
   ConfigError,
-  DEFAULT_ACK_EMOJI,
-  DEFAULT_DONE_EMOJI,
   isValidChatId,
   loadConfig,
   resolveDefaultChatId,
@@ -27,11 +25,18 @@ import {
   resolveHitlStorePath,
 } from './config.mjs';
 import {
+  buildFeedDedupContext,
+  compileDecisionPayload,
+  decorateDecisionCard,
+  finalizeInboundAck,
+  resanitizeCompiledPayloadIfNeeded,
+  runInboundAckPreflight,
+} from './decision-pipeline.mjs';
+import {
   CONTROL_CHAR_RE,
   DEFAULT_STORE_PATH,
   EXECUTION_ID_RE,
   REQUEST_ID_RE,
-  applyIntentToCard,
   collectServiceSecrets,
   getDecisionStatus,
   normalizeServicePatchError,
@@ -41,21 +46,14 @@ import {
   validateDecisionExecutionInput,
 } from './decision-send.mjs';
 import { createFeedDedup } from './feed-dedup.mjs';
-import { renderDecisionCard } from './hitl-card.mjs';
-import {
-  assertValidDecisionRequest,
-  validateDecisionRequest,
-} from './hitl-protocol.mjs';
+import { assertValidDecisionRequest } from './hitl-protocol.mjs';
 import { HitlRequestStore } from './hitl-store.mjs';
 import {
   FEISHU_CARD_V2_PROFILE,
   headerTemplateForIntent,
 } from './im-capability.mjs';
-import { commitInboundAck, waitForAckablePreflight } from './inbound-ack.mjs';
-import { createConfiguredInbox } from './inbox-consumer.mjs';
 import { createLogger } from './logger.mjs';
 import { createOutboxStore } from './outbox-store.mjs';
-import { completeMessageReaction } from './reactions.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 import { redactSensitiveText, scrubConfiguredSecrets } from './security/redact.mjs';
 import { loadExternalTemplates } from './templates/external-loader.mjs';
@@ -63,7 +61,6 @@ import {
   createTemplateCatalog,
   listTemplates,
 } from './templates/index.mjs';
-import { PR_REVIEW_TEMPLATE, compilePrReviewInputAsync } from './templates/pr-review.mjs';
 import {
   normalizeTemplateSecrets,
   sanitizeTemplateDiagnostic,
@@ -234,14 +231,6 @@ const LAYOUT_HINTS = ['compact', 'executive', 'detailed'];
 // name fails closed instead of silently falling back).
 const CAPABILITY_PROFILES = ['feishu_card_v2'];
 
-/**
- * BLOCK-5 (Codex R1): the CLI feedDedupKey comes from real request semantics —
- * subject_id + request_id + kind — so unrelated decisions never collide and
- * re-sends of the same subject+request+kind dedupe together.
- */
-function buildCliFeedDedupKey(request) {
-  return `cli:${request.subject_id ?? 'none'}:${request.request_id}:${request.kind ?? 'decision'}`;
-}
 function parseAllowedApprovers(value) {
   const raw = typeof value === 'string' ? value : '';
   // BLOCK-2 (Codex R1): reject empty segments like `ou_a,,ou_b` — a stray
@@ -1655,170 +1644,43 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   let compiled = null;
   if (options.template !== undefined) {
     const template = selectedTemplate;
-    // Slice 2 (REQ-CU-011): --layout-hint / --capability-profile /
-    // --composer-timeout thread into the template compile context.
-    // --layout-hint is the ONLY composer knob on the public CLI surface
-    // (P1-2 lock: NO --composer-adapter flag — adapters are a
-    // programmatic JS/ESM seam, passed by reference, never named from argv).
-    // --capability-profile is validated fail-closed at parse time; resolve
-    // to the frozen profile object here so an unknown name never silently
-    // falls back.
-    let rawCompiled;
+    let capabilityProfile;
     try {
-      const capabilityProfile =
+      capabilityProfile =
         options.capabilityProfile === undefined
           ? undefined
           : resolveCapabilityProfile(options.capabilityProfile);
-      // P1-2: the pr-review template exposes an explicit async entry that
-      // awaits composeDecisionSurface so a registered ComposerAdapter
-      // actually runs (timeout race + lossless fallback). Other templates
-      // keep the synchronous registry contract.
-      if (template.name === PR_REVIEW_TEMPLATE) {
-        // P1-2 (R3): the CLI is a host process — adapters are registered
-        // programmatically at startup (registerComposerAdapter) and live in the
-        // same module registry, so main() resolves the REGISTERED adapter by
-        // reference here. There is deliberately no --composer-adapter argv flag
-        // (P1-2 lock): the wire never names an adapter, the host injects it.
-        // With nothing registered the async entry runs the deterministic core
-        // with zero warnings, and --composer-timeout still threads through.
-        const registeredAdapter = getHostRegisteredComposerAdapter();
-        rawCompiled = await compilePrReviewInputAsync(parsed, {
-          secrets: templateSecrets,
-          layoutHint: options.layoutHint,
-          capabilityProfile,
-          composerTimeoutMs: options.composerTimeoutMs,
-          ...(registeredAdapter !== null ? { adapter: registeredAdapter } : {}),
-        });
-      } else {
-        rawCompiled = template.compile(parsed, {
-          secrets: templateSecrets,
-          layoutHint: options.layoutHint,
-          capabilityProfile,
-          composerTimeoutMs: options.composerTimeoutMs,
-        });
-      }
     } catch (error) {
       if (error instanceof UsageError) {
-        // Fail-closed profile/flag validation (Slice 2): report the usage
-        // error directly, exit 2 before any Feishu call.
         stderrWrite(`agent-lark-send: ${error.message}`);
         stderrWrite('Run with --help for usage.');
         return 2;
       }
-      const failure = compileThrowResult(options.template, error, templateSecrets);
-      stdout.write(`${JSON.stringify(failure)}\n`);
-      stderrWrite(
-        templateDiagnostic(
-          `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
-        ),
-      );
-      return 2;
+      throw error;
     }
-    try {
-      compiled = sanitizeTemplatePayload(rawCompiled, templateSecrets);
-    } catch (error) {
-      const failure = sanitizedCompileFailure(
-        options.template,
-        templateSecrets,
-        'SANITIZED_BOUNDS_ERROR',
-        error instanceof Error ? error.message : 'template result sanitization failed',
-      );
-      stdout.write(`${JSON.stringify(failure)}\n`);
-      stderrWrite(
-        templateDiagnostic(
-          `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
-        ),
-      );
-      return 2;
-    }
-    if (!compiled || typeof compiled !== 'object' || Array.isArray(compiled)) {
-      const failure = sanitizedCompileFailure(
-        options.template,
-        templateSecrets,
-        'INVALID_TEMPLATE_RESULT',
-        'template compile() must return a result object',
-      );
-      stdout.write(`${JSON.stringify(failure)}\n`);
-      stderrWrite(
-        templateDiagnostic(
-          `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
-        ),
-      );
-      return 2;
-    }
-    if (compiled.ok === false) {
-      stdout.write(`${JSON.stringify(compiled)}\n`);
-      stderrWrite(
-        templateDiagnostic(
-          `agent-lark-send: template "${options.template}" validation failed (${compiled?.code ?? 'INVALID_TEMPLATE_INPUT'}).`,
-        ),
-      );
-      return 2;
-    }
-    if (compiled.ok !== true) {
-      const failure = sanitizedCompileFailure(
-        options.template,
-        templateSecrets,
-        'INVALID_TEMPLATE_RESULT',
-        'template compile() result must include ok: true or ok: false',
-      );
-      stdout.write(`${JSON.stringify(failure)}\n`);
-      stderrWrite(
-        templateDiagnostic(
-          `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
-        ),
-      );
-      return 2;
-    }
-    if (!compiled.request || !compiled.card) {
-      const failure = sanitizedCompileFailure(
-        options.template,
-        templateSecrets,
-        'INVALID_TEMPLATE_RESULT',
-        'template did not return a request and card',
-      );
-      stdout.write(`${JSON.stringify(failure)}\n`);
-      stderrWrite(
-        templateDiagnostic(
-          `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
-        ),
-      );
-      return 2;
-    }
-    let requestForCheck = compiled.request;
-    if (
-      requestForCheck &&
-      typeof requestForCheck === 'object' &&
-      !Array.isArray(requestForCheck) &&
-      requestForCheck.protocol === 'agent_hitl_v1'
-    ) {
-      requestForCheck = { ...requestForCheck };
-      delete requestForCheck.protocol;
-    }
-    const requestCheck = validateDecisionRequest(requestForCheck);
-    if (!requestCheck.ok) {
-      const failure = sanitizedCompileFailure(
-        options.template,
-        templateSecrets,
-        'SANITIZED_BOUNDS_ERROR',
-        'sanitized template request violates agent_hitl_v1 bounds',
-      );
-      stdout.write(`${JSON.stringify(failure)}\n`);
-      stderrWrite(
-        templateDiagnostic(
-          `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
-        ),
-      );
-      return 2;
-    }
-    if (compiled.blocks !== undefined) {
-      const blocksCheck = validateBlocks(compiled.blocks);
-      if (!blocksCheck.ok) {
-        const failure = sanitizedCompileFailure(
+
+    const compileResult = await compileDecisionPayload({
+      catalog: templateCatalog,
+      templateName: template.name,
+      template,
+      payload: parsed,
+      secrets: templateSecrets,
+      layoutHint: options.layoutHint,
+      capabilityProfile,
+      composerTimeoutMs: options.composerTimeoutMs,
+      adapter: getHostRegisteredComposerAdapter(),
+    });
+    if (!compileResult.ok) {
+      if (compileResult.kind === 'compile_threw') {
+        if (compileResult.error instanceof UsageError) {
+          stderrWrite(`agent-lark-send: ${compileResult.error.message}`);
+          stderrWrite('Run with --help for usage.');
+          return 2;
+        }
+        const failure = compileThrowResult(
           options.template,
+          compileResult.error,
           templateSecrets,
-          'SANITIZED_BOUNDS_ERROR',
-          'sanitized template blocks violate safe semantic blocks bounds',
         );
         stdout.write(`${JSON.stringify(failure)}\n`);
         stderrWrite(
@@ -1828,20 +1690,30 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         );
         return 2;
       }
-    }
-    if (
-      !compiled.card ||
-      typeof compiled.card !== 'object' ||
-      Array.isArray(compiled.card) ||
-      compiled.card.schema !== '2.0' ||
-      (typeof compiled.card.header?.title?.content === 'string' &&
-        compiled.card.header.title.content.length > 200)
-    ) {
+      if (compileResult.kind === 'template_validation_error') {
+        stdout.write(`${JSON.stringify(compileResult.result)}\n`);
+        stderrWrite(
+          templateDiagnostic(
+            `agent-lark-send: template "${options.template}" validation failed (${compileResult.result?.code ?? 'INVALID_TEMPLATE_INPUT'}).`,
+          ),
+        );
+        return 2;
+      }
+      const code =
+        compileResult.kind === 'invalid_template_result'
+          ? 'INVALID_TEMPLATE_RESULT'
+          : 'SANITIZED_BOUNDS_ERROR';
+      const detail =
+        compileResult.kind === 'sanitize_bounds_error'
+          ? compileResult.error instanceof Error
+            ? compileResult.error.message
+            : 'template result sanitization failed'
+          : compileResult.message;
       const failure = sanitizedCompileFailure(
         options.template,
         templateSecrets,
-        'SANITIZED_BOUNDS_ERROR',
-        'sanitized template card violates Card 2.0 bounds',
+        code,
+        detail,
       );
       stdout.write(`${JSON.stringify(failure)}\n`);
       stderrWrite(
@@ -1851,7 +1723,8 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       );
       return 2;
     }
-    request = compiled.request;
+    compiled = compileResult.compiled;
+    request = compileResult.request;
   } else {
     try {
       request = normalizeOrThrow(parsed);
@@ -1865,26 +1738,21 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     }
   }
 
-  // BLOCK-3 (Codex R1): when --allowed-approvers attaches orthogonally,
-  // re-render the Card 2.0 from the updated request so the dry-run preview
-  // ALWAYS displays the 🔒 indicator.
-  let dryRunRequest = request;
-  let card = compiled?.card ?? renderDecisionCard(request);
-  if (options.dryRun && options.allowedApprovers && options.allowedApprovers.length > 0) {
-    dryRunRequest = {
-      ...request,
-      allowed_approvers: options.allowedApprovers,
-    };
-    card = renderDecisionCard(dryRunRequest);
-  }
-  if (options.intent !== undefined) {
-    card = applyIntentToCard(card, options.intent);
-  }
+  // Decorate once: preserve template-compiled Card 2.0 elements when attaching
+  // the authorization badge and apply any semantic header intent override.
+  const decorated = decorateDecisionCard({
+    request,
+    card: compiled?.card ?? null,
+    isTemplate: compiled !== null,
+    allowedApprovers: options.allowedApprovers,
+    intent: options.intent,
+  });
+  const card = decorated.card;
   if (options.dryRun) {
     const result = {
       ok: true,
       dry_run: true,
-      request_id: request.request_id,
+      request_id: decorated.request.request_id,
       card_schema: '2.0',
     };
     if (compiled) {
@@ -1909,7 +1777,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         }
       }
       stdout.write(
-        `agent-lark-send: [dry-run] ${request.request_id} -> ${request.kind} Card 2.0\n`,
+        `agent-lark-send: [dry-run] ${decorated.request.request_id} -> ${decorated.request.kind} Card 2.0\n`,
       );
       stdout.write(`${JSON.stringify(outputResult.card, null, 2)}\n`);
     }
@@ -1935,57 +1803,35 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   const liveSecrets = templateMode
     ? normalizeTemplateSecrets([...templateSecrets, config.appSecret])
     : [config.appSecret];
-  let outboundRequest = request;
-  let outboundCard = compiled?.card ?? null;
+  let outboundRequest = decorated.request;
+  let outboundCard = compiled !== null ? decorated.card : null;
   if (templateMode) {
-    try {
-      outboundRequest = sanitizeTemplatePayload(request, liveSecrets);
-      if (outboundCard !== null) {
-        outboundCard = sanitizeTemplatePayload(outboundCard, liveSecrets);
-      }
-    } catch (error) {
+    const resanitized = resanitizeCompiledPayloadIfNeeded({
+      request: outboundRequest,
+      card: outboundCard,
+      isTemplate: true,
+      previousSecrets: templateSecrets,
+      nextSecrets: liveSecrets,
+    });
+    if (!resanitized.ok) {
+      const detail =
+        resanitized.kind === 'sanitize_bounds_error'
+          ? resanitized.error instanceof Error
+            ? resanitized.error.message
+            : 'template payload sanitization failed'
+          : 'live template payload violates sanitized bounds.';
       stderrWrite(
-        sanitizeTemplateDiagnostic(
-          `agent-lark-send: ${error instanceof Error ? error.message : 'template payload sanitization failed'}`,
-          liveSecrets,
-        ),
+        sanitizeTemplateDiagnostic(`agent-lark-send: ${detail}`, liveSecrets),
       );
       return 2;
     }
-    let liveCheckRequest = outboundRequest;
-    if (
-      liveCheckRequest &&
-      typeof liveCheckRequest === 'object' &&
-      !Array.isArray(liveCheckRequest) &&
-      liveCheckRequest.protocol === 'agent_hitl_v1'
-    ) {
-      liveCheckRequest = { ...liveCheckRequest };
-      delete liveCheckRequest.protocol;
-    }
-    if (
-      !validateDecisionRequest(liveCheckRequest).ok ||
-      !outboundCard ||
-      typeof outboundCard !== 'object' ||
-      Array.isArray(outboundCard) ||
-      outboundCard.schema !== '2.0' ||
-      (typeof outboundCard.header?.title?.content === 'string' &&
-        outboundCard.header.title.content.length > 200)
-    ) {
-      stderrWrite(
-        sanitizeTemplateDiagnostic(
-          'agent-lark-send: live template payload violates sanitized bounds.',
-          liveSecrets,
-        ),
-      );
-      return 2;
-    }
+    outboundRequest = resanitized.request;
+    outboundCard = resanitized.card;
   }
 
   // v1.1.0 Layer ② (REQ-V11-009 / AC-21): fail-closed, read-only inbound ACK
   // preflight runs after config + request/template validation and before any
-  // SDK load, Feishu call, store write, or inbox mutation. The inbox is
-  // constructed with ensureDir:false (baseline option name) and a dedicated
-  // epoch-millisecond clock; decision-send's ISO `now` is never reused.
+  // SDK load, Feishu call, store write, or inbox mutation.
   const ackMessageId = options.ackMessageId;
   const ackLeaseId = options.ackLeaseId;
   const inboxNow = () => {
@@ -2013,61 +1859,25 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       : typeof io.waitSleep === 'function'
         ? io.waitSleep
         : undefined;
-  let ackInbox = null;
-  if (ackMessageId !== undefined) {
-    if (
-      typeof config.inboundInboxDir === 'string' &&
-      config.inboundInboxDir.trim() !== ''
-    ) {
-      try {
-        ackInbox = createConfiguredInbox(config, {
-          now: inboxNow,
-          scrubber: (text) => scrubConfiguredSecrets(text, liveSecrets),
-          ensure: false,
-        });
-      } catch (error) {
-        const code =
-          typeof error?.code === 'string' && error.code.startsWith('INBOX_')
-            ? error.code
-            : 'INBOX_NOT_CONFIGURED';
-        const message = scrubSecrets(
-          error?.message ?? 'AGENT_LARK_INBOUND_INBOX_DIR is not configured.',
-          liveSecrets,
-        ).split(/\r?\n/)[0];
-        stderrWrite(`agent-lark-send: ${code}: ${message}`);
-        return 2;
-      }
-    }
-    const preflight = await waitForAckablePreflight({
-      inbox: ackInbox,
-      messageId: ackMessageId,
-      ...(ackLeaseId !== undefined ? { leaseId: ackLeaseId } : {}),
-      now: inboxNow,
-      ...(ackSleep !== undefined ? { sleep: ackSleep } : {}),
-    });
-    if (!preflight.ok) {
-      const code =
-        typeof preflight.code === 'string' ? preflight.code : 'INBOX_ERROR';
-      const message = scrubSecrets(
-        preflight.message ?? 'Inbound ACK preflight failed.',
-        liveSecrets,
-      ).split(/\r?\n/)[0];
-      stderrWrite(`agent-lark-send: ${code}: ${message}`);
-      return 2;
-    }
-    if (preflight.action === 'none') {
-      const idempotent = {
-        ok: true,
-        idempotent: true,
-        skipped: true,
-        reason: 'already_acked',
-        ack: { ok: true, message_id: ackMessageId, status: 'already_acked' },
-      };
-      if (options.json) stdout.write(`${JSON.stringify(idempotent)}\n`);
-      else stdout.write(`Already acked: ${ackMessageId}\n`);
-      return 0;
-    }
+  const ackPreflight = await runInboundAckPreflight({
+    config,
+    ackMessageId,
+    ackLeaseId,
+    inboxNow,
+    ackSleep,
+    inboxScrubber: (text) => scrubConfiguredSecrets(text, liveSecrets),
+    scrubError: (text) => scrubSecrets(text, liveSecrets).split(/\r?\n/)[0],
+  });
+  if (!ackPreflight.ok) {
+    stderrWrite(`agent-lark-send: ${ackPreflight.code}: ${ackPreflight.message}`);
+    return 2;
   }
+  if (ackPreflight.action === 'none') {
+    if (options.json) stdout.write(`${JSON.stringify(ackPreflight.idempotentResult)}\n`);
+    else stdout.write(`Already acked: ${ackMessageId}\n`);
+    return 0;
+  }
+  const ackInbox = ackPreflight.inbox;
 
   const logger = createLogger({
     level: config.logLevel,
@@ -2109,6 +1919,12 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     const feedDedup = feedDedupPath
       ? createFeedDedup({ filePath: feedDedupPath, now })
       : null;
+    const feedContext = buildFeedDedupContext({
+      surfacePrefix: 'cli',
+      feedDedup,
+      chatId: options.chatId,
+      request: outboundRequest,
+    });
     const result = await sendDecisionRequest({
       client,
       request: outboundRequest,
@@ -2118,24 +1934,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       now,
       secrets: liveSecrets,
       auditStore,
-      ...(feedDedup
-        ? {
-            feedDedup,
-            feedChatId: options.chatId,
-            // BLOCK-5 (Codex R1): the CLI feedDedupKey comes from real request
-            // semantics — subject_id + request_id + kind — NOT the bare
-            // chatId (which would collide every unrelated decision in the
-            // same chat into one dedup window).
-            feedDedupKey: buildCliFeedDedupKey(outboundRequest),
-            // BLOCK-5: priority/eventType derive from request.kind so
-            // `kind === 'approval'` ALWAYS bypasses the feed guard.
-            feedPriority: outboundRequest.kind === 'approval' ? 'approval' : 'normal',
-            feedEventType: outboundRequest.kind === 'approval' ? 'approval' : null,
-          }
-        : {}),
-      ...(options.allowedApprovers
-        ? { allowedApprovers: options.allowedApprovers }
-        : {}),
+      ...feedContext,
       ...(options.intent !== undefined ? { intent: options.intent } : {}),
     });
     // Wave 3.5 (REQ-W35-006): live JSON/outward result merges compiled
@@ -2161,55 +1960,27 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       ) {
         result.ack = { ok: false, skipped: true, reason: 'feed_suppressed' };
       } else {
-        const outcome = commitInboundAck({
-          inbox: ackInbox,
-          messageId: ackMessageId,
-          ...(ackLeaseId !== undefined ? { leaseId: ackLeaseId } : {}),
-          now: inboxNow,
+        const finalized = await finalizeInboundAck({
+          ackInbox,
+          ackMessageId,
+          ackLeaseId,
+          inboxNow,
+          client,
+          config,
+          logger,
+          skipReaction: Boolean(options.noReaction),
+          sanitizeReaction: (outcome) =>
+            sanitizeReactionOutcome(outcome, liveSecrets),
         });
-        if (outcome.ok) {
-          result.ack = {
-            ok: true,
-            message_id: ackMessageId,
-            status: outcome.status,
-          };
-        } else {
-          const ackCode =
-            typeof outcome.code === 'string' ? outcome.code : 'INBOX_ACK_FAILED';
-          result.ack = { ok: false, message_id: ackMessageId, code: ackCode };
-          const ackWarning = {
-            code: 'INBOUND_ACK_FAILED',
-            message_id: ackMessageId,
-            ack_code: ackCode,
-          };
+        result.ack = finalized.ack;
+        if (finalized.warning) {
           result.warnings = [
             ...(Array.isArray(result.warnings) ? result.warnings : []),
-            ackWarning,
+            finalized.warning,
           ];
         }
-        if (!options.noReaction) {
-          let reactionOutcome;
-          try {
-            reactionOutcome = await completeMessageReaction(client, {
-              messageId: ackMessageId,
-              workingEmoji: config.ackEmoji ?? DEFAULT_ACK_EMOJI,
-              doneEmoji: config.doneEmoji ?? DEFAULT_DONE_EMOJI,
-              logger,
-            });
-          } catch (error) {
-            reactionOutcome = {
-              ok: false,
-              removed: 0,
-              added: 0,
-              errors: [
-                {
-                  step: 'unexpected',
-                  error: error?.message ?? String(error ?? 'reaction failed'),
-                },
-              ],
-            };
-          }
-          result.reaction = sanitizeReactionOutcome(reactionOutcome, liveSecrets);
+        if (finalized.reaction !== undefined) {
+          result.reaction = finalized.reaction;
         }
       }
     }

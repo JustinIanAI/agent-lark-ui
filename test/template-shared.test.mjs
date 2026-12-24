@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  MIN_CHUNK_LIMIT,
   buildCard,
   checkSparseArray,
   chunkMarkdown,
@@ -136,6 +137,20 @@ test('chunkMarkdown respects limit, prefers newline boundaries, and avoids split
   assert.equal(emojiChunks[0], 'abc');
   assert.equal(emojiChunks[1], '😀de');
   assert.equal(emojiChunks[2], 'f');
+
+  // Optional minLimit guard (used by pr-review composer with MIN_CHUNK_LIMIT = 16)
+  assert.equal(MIN_CHUNK_LIMIT, 16);
+  const longText = 'A'.repeat(40);
+  assert.deepEqual(
+    chunkMarkdown(longText, MIN_CHUNK_LIMIT - 1, { minLimit: MIN_CHUNK_LIMIT }),
+    [longText],
+  );
+  const splitAtMin = chunkMarkdown(longText, MIN_CHUNK_LIMIT, {
+    minLimit: MIN_CHUNK_LIMIT,
+  });
+  assert.equal(splitAtMin.join(''), longText);
+  assert.ok(splitAtMin.length > 1);
+  assert.ok(splitAtMin.every((c) => c.length > 0 && c.length <= MIN_CHUNK_LIMIT));
 });
 
 test('isHttpUrl validates http(s) URLs, rejects unsafe/control characters, and honors max option', () => {

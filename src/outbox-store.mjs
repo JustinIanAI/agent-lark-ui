@@ -20,6 +20,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  ensurePrivateDir,
+  publishCasFile,
+  readDirSafe,
+  readHardenedText,
+} from './internal/cas-fs.mjs';
 
 export const OUTBOX_STORE_VERSION = 1;
 export const DEFAULT_MAX_ATTEMPTS = 8;
@@ -237,21 +243,15 @@ export function createOutboxStore({
 
   function ensureStoreDir() {
     if (!storeDir || readOnly) return;
-    fs.mkdirSync(storeDir, { recursive: true, mode: 0o700 });
-    try {
-      fs.chmodSync(storeDir, 0o700);
-    } catch {
-      // best-effort mode hardening
-    }
+    ensurePrivateDir(storeDir);
   }
 
   function readdirSafe(dir) {
-    try {
-      return fs.readdirSync(dir);
-    } catch (error) {
-      if (error?.code === 'ENOENT') return null;
-      throw new OutboxStoreError(`Unable to read outbox directory (${dir}).`, { cause: error });
-    }
+    return readDirSafe(dir, {
+      emptyValue: null,
+      onError: (error) =>
+        new OutboxStoreError(`Unable to read outbox directory (${dir}).`, { cause: error }),
+    });
   }
 
   /**
@@ -260,45 +260,7 @@ export function createOutboxStore({
    * corrupt and are never parsed.
    */
   function readText(file) {
-    let fd = null;
-    let lstat = null;
-    try {
-      lstat = fs.lstatSync(file);
-      if (!lstat.isFile()) return { text: null, quarantined: true };
-      let flags = fs.constants.O_RDONLY;
-      if (typeof fs.constants.O_NOFOLLOW === 'number') {
-        flags |= fs.constants.O_NOFOLLOW;
-      }
-      fd = fs.openSync(file, flags);
-      const stat = fs.fstatSync(fd);
-      if (!stat.isFile()) return { text: null, quarantined: true };
-      if (stat.size > OUTBOX_MAX_ENTRY_BYTES) {
-        return { text: null, quarantined: true };
-      }
-      const chunks = [];
-      let total = 0;
-      while (total < stat.size) {
-        const chunk = Buffer.alloc(Math.min(64 * 1024, stat.size - total));
-        const read = fs.readSync(fd, chunk, 0, chunk.length, total);
-        if (read === 0) break;
-        chunks.push(chunk.subarray(0, read));
-        total += read;
-      }
-      return { text: Buffer.concat(chunks).toString('utf8'), quarantined: false };
-    } catch (error) {
-      if (error?.code === 'ENOENT') return { text: null, quarantined: false };
-      // ELOOP / ENOENT-on-symlink / permission errors are deterministic
-      // corruption: fail closed, never silently skip.
-      return { text: null, quarantined: true };
-    } finally {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {
-          // ignore close failure
-        }
-      }
-    }
+    return readHardenedText(file, { maxBytes: OUTBOX_MAX_ENTRY_BYTES });
   }
 
   function parseEnvelope(text, file) {
@@ -398,35 +360,15 @@ export function createOutboxStore({
       storeDir,
       `${TMP_FILE_PREFIX}${process.pid}-${randomUUID()}`,
     );
-    let fd = null;
-    try {
-      fd = fs.openSync(temp, 'wx', 0o600);
-      fs.writeFileSync(fd, JSON.stringify(envelope), 'utf8');
-      fs.fsyncSync(fd);
-      fs.closeSync(fd);
-      fd = null;
-      fs.linkSync(temp, target);
-    } catch (error) {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {
-          // ignore
-        }
-      }
-      try {
-        fs.unlinkSync(temp);
-      } catch {
-        // ignore cleanup failure
-      }
-      if (error?.code === 'EEXIST') return { ok: false, conflict: true };
-      throw new OutboxStoreError(`Unable to publish outbox revision (${target}).`, { cause: error });
-    }
-    try {
-      fs.unlinkSync(temp);
-    } catch {
-      // ignore cleanup failure
-    }
+    const result = publishCasFile({
+      tempPath: temp,
+      targetPath: target,
+      text: JSON.stringify(envelope),
+      fsync: true,
+      onError: (error) =>
+        new OutboxStoreError(`Unable to publish outbox revision (${target}).`, { cause: error }),
+    });
+    if (!result.ok) return result;
     // Mandatory post-link highest-revision re-scan.
     const state = highestRevision(envelope.outbox_id);
     if (state.entry && state.entry.revision === nextRevision) {

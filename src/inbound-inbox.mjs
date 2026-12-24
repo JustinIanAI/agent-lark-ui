@@ -33,6 +33,11 @@ import {
   deriveContextHintFromRecord,
   normalizeContextHint,
 } from './context-hint.mjs';
+import {
+  ensurePrivateDir,
+  publishCasFile,
+  readDirSafe,
+} from './internal/cas-fs.mjs';
 
 export const INBOUND_INBOX_VERSION = 1;
 export const INBOUND_MAX_RECORD_BYTES = 256_000;
@@ -279,23 +284,18 @@ export function createInboundInbox({
     typeof ackTimeoutMs === 'number' && ackTimeoutMs > 0 ? ackTimeoutMs : DEFAULT_LEASE_MS;
 
   function ensureDir() {
-    mkdirSync(inboxDir, { recursive: true, mode: 0o700 });
-    try {
-      fs.chmodSync(inboxDir, 0o700);
-    } catch {
-      // best-effort mode hardening
-    }
+    ensurePrivateDir(inboxDir, { mkdirSync });
   }
 
   if (ensureDirOnCreate) ensureDir();
 
   function readdirSafe(target) {
-    try {
-      return readdirSync(target);
-    } catch (error) {
-      if (error?.code === 'ENOENT') return [];
-      throw inboxError('INBOX_CORRUPT', 'Unable to read inbox directory.', { cause: error });
-    }
+    return readDirSafe(target, {
+      emptyValue: [],
+      readdirSync,
+      onError: (error) =>
+        inboxError('INBOX_CORRUPT', 'Unable to read inbox directory.', { cause: error }),
+    });
   }
 
   function recordPath(messageId, rev) {
@@ -395,39 +395,22 @@ export function createInboundInbox({
     ensureDir();
     const target = recordPath(messageId, rev);
     const temp = path.join(inboxDir, `${TMP_FILE_PREFIX}${process.pid}-${randomUUID()}`);
-    let fd = null;
-    try {
-      fd = fs.openSync(temp, 'wx', 0o600);
-      writeFileSync(fd, JSON.stringify(envelope), 'utf8');
-      fs.fsyncSync(fd);
-      fs.closeSync(fd);
-      fd = null;
-      linkSync(temp, target);
-    } catch (error) {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {
-          // ignore close failure
-        }
-      }
-      try {
-        unlinkSync(temp);
-      } catch {
-        // ignore cleanup failure
-      }
-      if (error?.code === 'EEXIST') return { ok: false, conflict: true };
-      throw inboxError(
-        'INBOX_IO_ERROR',
-        'Unable to publish inbox revision.',
-        { cause: error },
-      );
-    }
-    try {
-      unlinkSync(temp);
-    } catch {
-      // ignore cleanup failure
-    }
+    const result = publishCasFile({
+      tempPath: temp,
+      targetPath: target,
+      text: JSON.stringify(envelope),
+      fsync: true,
+      writeFileSync,
+      linkSync,
+      unlinkSync,
+      onError: (error) =>
+        inboxError(
+          'INBOX_IO_ERROR',
+          'Unable to publish inbox revision.',
+          { cause: error },
+        ),
+    });
+    if (!result.ok) return result;
     // Mandatory post-link highest-revision re-scan.
     const fresh = readHighest(messageId);
     if (fresh.entry && fresh.revision === rev) {

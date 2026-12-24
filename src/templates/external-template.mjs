@@ -140,7 +140,6 @@ const IMG_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
 const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const MULTILINE_DISALLOWED_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
-const WHITESPACE_RE = /^\s*$/;
 
 const REDACTED = '[REDACTED]';
 const ACCESSOR_SENTINEL = Object.freeze({ code: 'ACCESSOR' });

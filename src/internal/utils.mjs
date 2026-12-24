@@ -1,0 +1,129 @@
+/**
+ * Package-internal shared utility helpers.
+ *
+ * Not part of the public API surface (do not re-export from `src/index.mjs`
+ * or `package.json`). Stateless leaf module with zero relative imports.
+ */
+
+import { createHash } from 'node:crypto';
+
+const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
+const UNSAFE_URL_RE = /[\s()[\]<>`\\]/;
+const DEFAULT_MAX_URL = 2000;
+
+/**
+ * Returns true if `value` is a plain object.
+ *
+ * Pass `{ allowNullPrototype: false }` for strict validators that must reject
+ * `Object.create(null)`, or `{ allowNullPrototype: true }` (default) for
+ * callers that accept null-prototype dictionaries.
+ */
+export function isPlainObject(value, { allowNullPrototype = true } = {}) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return (
+    prototype === Object.prototype ||
+    (allowNullPrototype && prototype === null)
+  );
+}
+
+function deepFreezeInner(value, seen, ownDataOnly) {
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value)) return value;
+  seen.add(value);
+  for (const key of Reflect.ownKeys(value)) {
+    if (ownDataOnly) {
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      if (desc && Object.prototype.hasOwnProperty.call(desc, 'value')) {
+        deepFreezeInner(desc.value, seen, ownDataOnly);
+      }
+    } else {
+      deepFreezeInner(value[key], seen, ownDataOnly);
+    }
+  }
+  return Object.freeze(value);
+}
+
+/**
+ * Recursively freezes `value` and its own properties, handling cycles safely.
+ *
+ * Pass `{ ownDataOnly: true }` (default) to inspect own property descriptors
+ * and skip getters without invoking them, or `{ ownDataOnly: false }` for
+ * direct property traversal (`value[key]`).
+ */
+export function deepFreeze(value, { ownDataOnly = true } = {}) {
+  return deepFreezeInner(value, new WeakSet(), ownDataOnly);
+}
+
+/**
+ * Returns true if `value` is a trimmed, safe `http:` or `https:` URL within
+ * `max` characters, without markdown-unsafe or control characters.
+ */
+export function isHttpUrl(value, { max = DEFAULT_MAX_URL } = {}) {
+  if (typeof value !== 'string') return false;
+  if (
+    value.trim() === '' ||
+    value.trim() !== value ||
+    value.length > max ||
+    SINGLE_LINE_CONTROL_RE.test(value) ||
+    UNSAFE_URL_RE.test(value)
+  ) {
+    return false;
+  }
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Creates a structured 3-field validation issue object.
+ */
+export function issue(code, path, message) {
+  return { code, path, message };
+}
+
+/**
+ * Validates that `value` is a string satisfying blankness, max length, and
+ * control-character constraints, pushing structured issues onto `errors`.
+ */
+export function checkString(
+  errors,
+  value,
+  path,
+  { max, allowEmpty = false } = {},
+) {
+  if (typeof value !== 'string') {
+    errors.push(issue('INVALID_TYPE', path, 'must be a string'));
+    return false;
+  }
+  if (!allowEmpty && value.trim() === '') {
+    errors.push(issue('INVALID_CONTENT', path, 'must not be blank'));
+    return false;
+  }
+  if (max && value.length > max) {
+    errors.push(
+      issue('INVALID_LENGTH', path, `must be at most ${max} characters`),
+    );
+    return false;
+  }
+  if (CONTROL_CHAR_RE.test(value)) {
+    errors.push(
+      issue('INVALID_CONTENT', path, 'must not contain control characters'),
+    );
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Computes the lowercase hex SHA-256 digest of `String(value)` encoded as UTF-8.
+ */
+export function sha256Hex(value) {
+  return createHash('sha256').update(String(value), 'utf8').digest('hex');
+}

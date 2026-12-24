@@ -7,6 +7,7 @@
  * and future channels can implement the same interface in `./index.mjs`.
  */
 
+import { isPlainObject } from '../internal/utils.mjs';
 import { deliverReply } from '../reply.mjs';
 import { sendDecisionRequest } from '../decision-send.mjs';
 import {
@@ -19,16 +20,6 @@ import {
   ChannelAdapterError,
   defineChannelAdapter,
 } from './contract.mjs';
-
-function isPlainObject(value) {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    (Object.getPrototypeOf(value) === Object.prototype ||
-      Object.getPrototypeOf(value) === null)
-  );
-}
 
 function fail(message) {
   throw new ChannelAdapterError(message);
@@ -81,7 +72,7 @@ function scrubValue(value, scrub, seen = new WeakMap()) {
     for (const item of value) cloned.push(scrubValue(item, scrub, seen));
     return cloned;
   }
-  if (isPlainObject(value)) {
+  if (isPlainObject(value, { allowNullPrototype: true })) {
     const cloned = {};
     seen.set(value, cloned);
     for (const [key, item] of Object.entries(value)) {
@@ -99,7 +90,7 @@ function assertString(value, label) {
 }
 
 function assertOptionsObject(value, method) {
-  if (!isPlainObject(value)) {
+  if (!isPlainObject(value, { allowNullPrototype: true })) {
     fail(`Feishu channel ${method} options must be a plain object.`);
   }
 }
@@ -166,7 +157,7 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
     assertAllowedKeys(options, ['chatId', 'card'], 'sendCard');
     const { chatId, card } = options;
     assertString(chatId, 'sendCard chatId');
-    if (!isPlainObject(card)) {
+    if (!isPlainObject(card, { allowNullPrototype: true })) {
       fail('Feishu channel sendCard card must be a plain object.');
     }
     if (typeof client.im?.message?.create !== 'function') {
@@ -205,7 +196,7 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
     assertAllowedKeys(options, ['messageId', 'card'], 'patchCard');
     const { messageId, card } = options;
     assertString(messageId, 'patchCard messageId');
-    if (!isPlainObject(card)) {
+    if (!isPlainObject(card, { allowNullPrototype: true })) {
       fail('Feishu channel patchCard card must be a plain object.');
     }
     if (typeof client.im?.message?.patch !== 'function') {
@@ -265,12 +256,12 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
       feedEventType,
       intent,
     } = options;
-    if (!isPlainObject(request)) {
+    if (!isPlainObject(request, { allowNullPrototype: true })) {
       fail('Feishu channel sendDecisionCard request must be a plain object.');
     }
     assertString(chatId, 'sendDecisionCard chatId');
     assertString(storePath, 'sendDecisionCard storePath');
-    if (card !== null && card !== undefined && !isPlainObject(card)) {
+    if (card !== null && card !== undefined && !isPlainObject(card, { allowNullPrototype: true })) {
       fail('Feishu channel sendDecisionCard card must be a plain object.');
     }
     let result;
@@ -369,7 +360,7 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
   };
 
   const completeReaction = async (options = {}) => {
-    if (!isPlainObject(options)) {
+    if (!isPlainObject(options, { allowNullPrototype: true })) {
       fail('Feishu channel completeReaction options must be a plain object.');
     }
     const wrappedLogger = wrapLogger(options.logger);

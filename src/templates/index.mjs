@@ -8,6 +8,7 @@
 
 import { validateBlocks } from '../blocks.mjs';
 import { validateDecisionRequest } from '../hitl-protocol.mjs';
+import { deepFreeze } from '../internal/utils.mjs';
 import { sanitizeL4Warnings } from '../l4-pipeline.mjs';
 import { contractChangeTemplate } from './contract-change.mjs';
 import { executionBlockedTemplate } from './execution-blocked.mjs';
@@ -118,16 +119,6 @@ function cloneTemplateValue(value, seen, path) {
   return cloned;
 }
 
-function deepFreezeValue(value, seen = new WeakSet()) {
-  if (value === null || typeof value !== 'object') return value;
-  if (seen.has(value)) return value;
-  seen.add(value);
-  for (const key of Reflect.ownKeys(value)) {
-    deepFreezeValue(value[key], seen);
-  }
-  return Object.freeze(value);
-}
-
 /**
  * Register a template definition.
  *
@@ -150,8 +141,9 @@ export function registerTemplate(templateDef) {
   ) {
     throw new TemplateRegistryError('Template definition must be an object.');
   }
-  const cloned = deepFreezeValue(
+  const cloned = deepFreeze(
     cloneTemplateValue(templateDef, new WeakMap(), 'template'),
+    { ownDataOnly: false },
   );
   const { name } = cloned;
   if (typeof name !== 'string' || !TEMPLATE_NAME_RE.test(name)) {

@@ -8,7 +8,11 @@ import {
   REPLY_FOLD_MIN_BYTES,
   foldLongReplyBlocks,
   foldedEntriesToPanelElements,
+  hasUnescapedPipe,
+  isHorizontalRule,
   normalizeMarkdownForCard,
+  parseDelimiterRow,
+  splitTableRow,
 } from '../src/markdown-normalize.mjs';
 
 function codes(warnings) {
@@ -290,4 +294,47 @@ test('P1-1 regression: long appendix containing a long code block never nests fo
     ),
     true,
   );
+});
+
+test('hasUnescapedPipe distinguishes unescaped pipes from escaped pipes', () => {
+  assert.equal(hasUnescapedPipe('a | b'), true);
+  assert.equal(hasUnescapedPipe('| a |'), true);
+  assert.equal(hasUnescapedPipe('a \\| b'), false);
+  assert.equal(hasUnescapedPipe('a \\\\| b'), true);
+  assert.equal(hasUnescapedPipe('plain text'), false);
+});
+
+test('splitTableRow handles escaped pipes, escaped backslashes, and outer pipe trimming', () => {
+  assert.deepEqual(splitTableRow('| a | b |'), ['a', 'b']);
+  assert.deepEqual(splitTableRow('  a | b  '), ['a', 'b']);
+  assert.deepEqual(splitTableRow('| a \\| b | c \\\\ d | e \\n f |'), [
+    'a | b',
+    'c \\ d',
+    'e \\n f',
+  ]);
+  assert.deepEqual(splitTableRow('| trailing escaped \\|'), ['trailing escaped |']);
+});
+
+test('isHorizontalRule matches standalone dashed, starred, and underscored rules', () => {
+  assert.equal(isHorizontalRule('---'), true);
+  assert.equal(isHorizontalRule('  ***  '), true);
+  assert.equal(isHorizontalRule('_____'), true);
+  assert.equal(isHorizontalRule('--'), false);
+  assert.equal(isHorizontalRule('- - -'), false);
+  assert.equal(isHorizontalRule('| --- |'), false);
+});
+
+test('parseDelimiterRow parses alignments and enforces optional expectedColumns', () => {
+  assert.deepEqual(
+    parseDelimiterRow('| --- | :--- | :---: | ---: |', 4),
+    ['left', 'left', 'center', 'right'],
+  );
+  assert.deepEqual(
+    parseDelimiterRow('--- | :---: | ---:'),
+    ['left', 'center', 'right'],
+  );
+  assert.equal(parseDelimiterRow('| --- | --- |', 3), null);
+  assert.equal(parseDelimiterRow('| --- | abc |', 2), null);
+  assert.equal(parseDelimiterRow('---', 1), null);
+  assert.equal(parseDelimiterRow('| | |', 2), null);
 });

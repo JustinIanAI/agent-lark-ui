@@ -280,3 +280,68 @@ test('createOutboxScheduler passes AbortController signal and stops draining whe
   scheduler.stop();
   assert.equal(observedSignal.aborted, true);
 });
+
+test('createOutboxDeliverer reconciles hitlStore and locks card on webhook replay success', async (t) => {
+  const { HitlRequestStore } = await import('../src/hitl-store.mjs');
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'hitl.json');
+  const hitlStore = new HitlRequestStore({ filePath: storePath });
+  hitlStore.register(
+    {
+      request_id: 'req_reconcile_1',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Deploy v1.2',
+      summary: 'Confirm deployment',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_reconcile_1', chat_id: 'oc_1' },
+  );
+
+  let webhookCalls = 0;
+  const patches = [];
+  const deliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => {
+      webhookCalls += 1;
+      return { ok: true, status: 200, text: async () => '{}' };
+    },
+    hitlStore,
+    patchCard: async ({ messageId, card }) => {
+      patches.push({ messageId, card });
+    },
+  });
+
+  const entry = {
+    kind: 'webhook',
+    identity: { request_id: 'req_reconcile_1' },
+    payload: {
+      event_type: 'card.action.trigger',
+      protocol: 'agent_hitl_v1',
+      request_id: 'req_reconcile_1',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      input_text: '',
+      operator_open_id: 'ou_tester',
+      event_id: 'evt_reconcile_1',
+      triggered_at: '2026-12-24T00:00:00.000Z',
+    },
+  };
+
+  const first = await deliver(entry);
+  assert.equal(first.ok, true);
+  assert.equal(webhookCalls, 1);
+  assert.equal(hitlStore.get('req_reconcile_1').status, 'resolved');
+  assert.equal(hitlStore.get('req_reconcile_1').resolution.choice_id, 'approve');
+  assert.equal(patches.length, 1);
+  assert.equal(patches[0].messageId, 'om_reconcile_1');
+
+  // Second replay for already-resolved request must skip calling webhook.
+  const second = await deliver(entry);
+  assert.equal(second.ok, true);
+  assert.equal(second.skipped, true);
+  assert.equal(webhookCalls, 1);
+});

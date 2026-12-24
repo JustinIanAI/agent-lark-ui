@@ -20,10 +20,6 @@ import { headerTemplateForIntent } from './im-capability.mjs';
 import { commitInboundAck, waitForAckablePreflight } from './inbound-ack.mjs';
 import { createConfiguredInbox } from './inbox-consumer.mjs';
 import { completeMessageReaction } from './reactions.mjs';
-import {
-  PR_REVIEW_TEMPLATE,
-  compilePrReviewInputAsync,
-} from './templates/pr-review.mjs';
 import { sanitizeTemplatePayload } from './templates/sanitize.mjs';
 
 function isPlainObject(value) {
@@ -143,9 +139,10 @@ export function validateCompiledPayload({ request, card, blocks, hooks } = {}) {
  * Compile either a template input or a raw DecisionRequest into a validated
  * `{ request, card, blocks?, warnings? }` payload.
  *
- * Uses `compilePrReviewInputAsync` unconditionally for `PR_REVIEW_TEMPLATE` so
- * MCP and CLI share identical async composition, `capabilityProfile`, and
- * `composerTimeoutMs` handling.
+ * Uses `template.compileAsync` whenever a template exposes it (falling back to
+ * synchronous `template.compile`), so MCP and CLI share identical async
+ * composition, `capabilityProfile`, and `composerTimeoutMs` handling across all
+ * templates.
  *
  * @param {object} params
  * @param {object|null|undefined} [params.template]
@@ -178,11 +175,10 @@ export async function compileDecisionPayload({
         ...(composerTimeoutMs !== undefined ? { composerTimeoutMs } : {}),
         ...(adapter !== null && adapter !== undefined ? { adapter } : {}),
       };
-      if (template.name === PR_REVIEW_TEMPLATE) {
-        rawCompiled = await compilePrReviewInputAsync(payload, compileContext);
-      } else {
-        rawCompiled = template.compile(payload, compileContext);
-      }
+      rawCompiled =
+        typeof template.compileAsync === 'function'
+          ? await template.compileAsync(payload, compileContext)
+          : template.compile(payload, compileContext);
     } catch (error) {
       return {
         ok: false,

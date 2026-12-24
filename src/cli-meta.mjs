@@ -32,3 +32,17 @@ export function isSoleVersionFlag(argv) {
 export function writeVersion(stdout, version) {
   stdout.write(`${version}\n`);
 }
+
+/** Run a CLI entry point with sole `--version`/`-v` handling and exit-code assignment. */
+export async function runVersionedCli(mainFn, options = {}) {
+  const argv = options.argv ?? process.argv.slice(2);
+  const stdout = options.stdout ?? process.stdout;
+  const setExitCode = options.setExitCode ?? ((code) => { process.exitCode = code; });
+  const readVersion = options.readVersion ?? readPackageVersion;
+
+  const code = isSoleVersionFlag(argv)
+    ? (writeVersion(stdout, readVersion()), 0)
+    : await mainFn(argv);
+  setExitCode(code);
+  return code;
+}

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { createCardActionHandler } from '../src/hitl-callback.mjs';
+import { formatOrcaInboundPayload } from '../src/adapters/orca-inbound.mjs';
 import { createLogger } from '../src/logger.mjs';
 import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
@@ -286,6 +287,8 @@ test('fast-ACK payload carries every agent_hitl_v1 field and passes message cont
     source_bot: 'reporter',
     goal_id: 'goal_feed',
     item_id: 17,
+    subject_id: null,
+    subject_revision: null,
     choice_id: 'plan_b',
     choice_label: '方案 B',
     choice_payload: { variant: 'b' },
@@ -860,4 +863,243 @@ test('S2-T3.1 late background commit refusal renders the applied receipt card', 
 
 test('S2-T3.1 late background commit refusal renders the failed receipt card', async (t) => {
   await lateCommitReceipt(t, 'failed');
+});
+
+test('outbound card.action.trigger webhook forwards subject_id and subject_revision in generic and orca-inbound formats', async (t) => {
+  const { handler, forwarded, forwardedContexts } = setup(t, {
+    requestOverrides: {
+      subject_id: 'pr:agent-lark-ui#77',
+      subject_revision: 'sha-abc123',
+    },
+  });
+
+  const ack = await handler(
+    cardActionEvent({
+      eventId: 'evt_subject_1',
+      valueOverrides: { subject_revision: 'sha-abc123' },
+    }),
+  );
+  assertStrictFeishuResponse(ack);
+  await handler.waitForIdle();
+
+  assert.equal(forwarded.length, 1);
+  assert.equal(forwarded[0].subject_id, 'pr:agent-lark-ui#77');
+  assert.equal(forwarded[0].subject_revision, 'sha-abc123');
+
+  const orcaPayload = formatOrcaInboundPayload(forwarded[0], forwardedContexts[0]);
+  assert.equal(orcaPayload.subject_id, 'pr:agent-lark-ui#77');
+  assert.equal(orcaPayload.subject_revision, 'sha-abc123');
+  assert.equal(orcaPayload.request_id, 'req_choice_1');
+  assert.equal(orcaPayload.sender_open_id, 'ou_owner');
+  assert.equal(orcaPayload.message_id, 'om_card_1');
+  assert.equal(orcaPayload.chat_id, 'oc_chat_1');
+});
+
+test('outbound card.action.trigger webhook sets subject_id and subject_revision to null when omitted in generic and orca-inbound formats', async (t) => {
+  const { handler, forwarded, forwardedContexts } = setup(t);
+
+  const ack = await handler(cardActionEvent({ eventId: 'evt_no_subject_1' }));
+  assertStrictFeishuResponse(ack);
+  await handler.waitForIdle();
+
+  assert.equal(forwarded.length, 1);
+  assert.equal(forwarded[0].subject_id, null);
+  assert.equal(forwarded[0].subject_revision, null);
+
+  const orcaPayload = formatOrcaInboundPayload(forwarded[0], forwardedContexts[0]);
+  assert.equal(orcaPayload.subject_id, null);
+  assert.equal(orcaPayload.subject_revision, null);
+});
+
+test('duplicate click while processing retains configured targetLabel in locked processing card', async (t) => {
+  const gate = deferred();
+  const { handler } = setup(t, {
+    configOverrides: { targetLabel: 'ReleaseBot' },
+    forwardImpl: async () => gate.promise,
+  });
+
+  try {
+    const first = await handler(cardActionEvent({ eventId: 'evt_dup_label_1' }));
+    assertStrictFeishuResponse(first);
+    assert.match(JSON.stringify(first.card.data), /正在通知 ReleaseBot…/);
+
+    const second = await handler(cardActionEvent({ eventId: 'evt_dup_label_2' }));
+    assertStrictFeishuResponse(second);
+    assert.equal(second.toast.type, 'info');
+    assert.equal(hasInteractive(second.card.data), false);
+    const renderedSecond = JSON.stringify(second.card.data);
+    assert.match(renderedSecond, /正在通知 ReleaseBot…/);
+    assert.equal(renderedSecond.includes('正在通知 Agent…'), false);
+  } finally {
+    if (gate.settled === false) gate.resolve({ ok: true });
+    await handler.waitForIdle();
+  }
+});
+
+test('concurrent beginProcessing already_processing race retains configured targetLabel in locked processing card', async (t) => {
+  const { store, request } = seedStore(t);
+  const { logger } = captureLogger();
+  const realBeginProcessing = store.beginProcessing.bind(store);
+  let intercepted = false;
+  store.beginProcessing = (...args) => {
+    if (!intercepted) {
+      intercepted = true;
+      // Simulate another worker claiming the processing lease between get() and beginProcessing().
+      const claimed = realBeginProcessing(...args);
+      assert.equal(claimed.ok, true);
+      return {
+        ok: false,
+        reason: 'already_processing',
+        record: claimed.record,
+      };
+    }
+    return realBeginProcessing(...args);
+  };
+
+  const handler = createCardActionHandler({
+    config: makeConfig({ targetLabel: 'DeployAgent' }),
+    hitlStore: store,
+    forwardToWebhook: async () => ({ ok: true }),
+    logger,
+    now: () => '2026-12-15T14:32:05.000Z',
+  });
+
+  const response = await handler(cardActionEvent({ eventId: 'evt_race_label_1' }));
+  assertStrictFeishuResponse(response);
+  assert.equal(response.toast.type, 'info');
+  assert.equal(hasInteractive(response.card.data), false);
+  const rendered = JSON.stringify(response.card.data);
+  assert.match(rendered, /正在通知 DeployAgent…/);
+  assert.equal(rendered.includes('正在通知 Agent…'), false);
+  assert.equal(request.request_id, 'req_choice_1');
+});
+
+test('webhook rollbackPending throw logs sanitized error, preserves outbox enqueue, and avoids unhandled rejection', async (t) => {
+  const { createOutboxStore } = await import('../src/outbox-store.mjs');
+  const dir = tmpDir(t);
+  const { store } = seedStore(t);
+  const outboxStore = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => '2026-12-15T14:32:00.000Z',
+  });
+  const { lines, logger } = captureLogger();
+  const secretUrl = 'https://hooks.internal.example/secret-token-xyz';
+  const secretApp = 'cli_app_secret_999';
+
+  store.rollbackPending = () => {
+    throw new Error(`store locked while rolling back ${secretUrl} secret=${secretApp}`);
+  };
+
+  let unhandled = null;
+  const onUnhandled = (err) => {
+    unhandled = err;
+  };
+  process.once('unhandledRejection', onUnhandled);
+  t.after(() => process.removeListener('unhandledRejection', onUnhandled));
+
+  const handler = createCardActionHandler({
+    config: makeConfig({ webhookUrl: secretUrl, appSecret: secretApp }),
+    hitlStore: store,
+    outboxStore,
+    logger,
+    forwardToWebhook: async () => ({
+      ok: false,
+      error: `502 from ${secretUrl}`,
+    }),
+    patchCard: async () => {},
+    now: () => '2026-12-15T14:32:00.000Z',
+  });
+
+  const ack = await handler(cardActionEvent({ eventId: 'evt_rollback_throw' }));
+  assertStrictFeishuResponse(ack);
+  await handler.waitForIdle();
+
+  assert.equal(unhandled, null);
+  const queued = outboxStore.list().filter((e) => e.kind === 'webhook');
+  assert.equal(queued.length, 1, 'failed webhook must still be enqueued when rollbackPending throws');
+  assert.equal(queued[0].identity.request_id, 'req_choice_1');
+
+  const combinedLogs = lines.join('\n');
+  assert.match(combinedLogs, /Failed to roll back webhook card action resolution/);
+  assert.match(combinedLogs, /Failed to forward card action to webhook/);
+  assert.equal(combinedLogs.includes(secretUrl), false, 'webhook URL must be scrubbed from logs');
+  assert.equal(combinedLogs.includes(secretApp), false, 'appSecret must be scrubbed from logs');
+});
+
+test('webhook commitResolved throw logs sanitized error, locks card, and avoids unhandled rejection', async (t) => {
+  const { store } = seedStore(t);
+  const { lines, logger } = captureLogger();
+  const secretUrl = 'https://hooks.internal.example/commit-secret-abc';
+  const secretApp = 'cli_commit_secret_888';
+  const patched = [];
+
+  store.commitResolved = () => {
+    throw new Error(`disk I/O failed for ${secretUrl} app_secret=${secretApp}`);
+  };
+
+  let unhandled = null;
+  const onUnhandled = (err) => {
+    unhandled = err;
+  };
+  process.once('unhandledRejection', onUnhandled);
+  t.after(() => process.removeListener('unhandledRejection', onUnhandled));
+
+  const handler = createCardActionHandler({
+    config: makeConfig({ webhookUrl: secretUrl, appSecret: secretApp }),
+    hitlStore: store,
+    logger,
+    forwardToWebhook: async () => ({ ok: true }),
+    patchCard: async (args) => {
+      patched.push(args);
+    },
+    now: () => '2026-12-15T14:32:00.000Z',
+  });
+
+  const ack = await handler(cardActionEvent({ eventId: 'evt_commit_throw' }));
+  assertStrictFeishuResponse(ack);
+  await handler.waitForIdle();
+
+  assert.equal(unhandled, null);
+  assert.equal(patched.length, 1, 'card should still be patched to resolved state');
+  assert.equal(hasInteractive(patched[0].card), false);
+  const combinedLogs = lines.join('\n');
+  assert.match(combinedLogs, /Card action webhook delivered but failed to commit resolved state/);
+  assert.equal(combinedLogs.includes(secretUrl), false, 'webhook URL must be scrubbed from logs');
+  assert.equal(combinedLogs.includes(secretApp), false, 'appSecret must be scrubbed from logs');
+});
+
+test('track logs sanitized error on unexpected background task rejection before settling', async (t) => {
+  const { store } = seedStore(t);
+  const { lines, logger } = captureLogger();
+  const secretUrl = 'https://hooks.internal.example/track-secret-123';
+
+  // Force an unexpected throw after commitResolved returns { ok: false, record: null }
+  // by making store.get throw inside deliverInBackground.
+  const origGet = store.get.bind(store);
+  let getCalls = 0;
+  store.get = (id) => {
+    getCalls += 1;
+    if (getCalls >= 2) {
+      throw new Error(`unexpected background crash at ${secretUrl}`);
+    }
+    return origGet(id);
+  };
+  store.commitResolved = () => ({ ok: false, reason: 'unexpected', record: null });
+
+  const handler = createCardActionHandler({
+    config: makeConfig({ webhookUrl: secretUrl }),
+    hitlStore: store,
+    logger,
+    forwardToWebhook: async () => ({ ok: true }),
+    patchCard: async () => {},
+    now: () => '2026-12-15T14:32:00.000Z',
+  });
+
+  const ack = await handler(cardActionEvent({ eventId: 'evt_track_reject' }));
+  assertStrictFeishuResponse(ack);
+  await handler.waitForIdle();
+
+  const combinedLogs = lines.join('\n');
+  assert.match(combinedLogs, /Unhandled card action background task failure/);
+  assert.equal(combinedLogs.includes(secretUrl), false, 'webhook URL must be scrubbed from track logs');
 });

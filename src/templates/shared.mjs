@@ -75,32 +75,7 @@ export function normalizeMultiline(value) {
   return value.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 }
 
-export function chunkMarkdown(text, limit) {
-  if (text.length <= limit) return [text];
-  const chunks = [];
-  let start = 0;
-  while (start < text.length) {
-    let end = Math.min(start + limit, text.length);
-    if (end < text.length) {
-      const previous = text.charCodeAt(end - 1);
-      const next = text.charCodeAt(end);
-      if (
-        previous >= 0xd800 &&
-        previous <= 0xdbff &&
-        next >= 0xdc00 &&
-        next <= 0xdfff
-      ) {
-        end -= 1;
-      }
-      if (end <= start) end = start + 1;
-      const newline = text.lastIndexOf('\n', end - 1);
-      if (newline >= start + Math.floor(limit / 2)) end = newline + 1;
-    }
-    chunks.push(text.slice(start, end));
-    start = end;
-  }
-  return chunks;
-}
+export { MIN_CHUNK_LIMIT, chunkMarkdown } from './markdown-chunk.mjs';
 
 export function sanitizeInputValue(value, secrets, options = {}) {
   const { sanitizeKeys = false } = options;
@@ -163,6 +138,20 @@ export function scanForbiddenKeys(value, path, errors, seen = new WeakSet()) {
       seen,
     );
   }
+}
+
+export function isDenseArray(value, { rejectAccessors = false } = {}) {
+  if (!Array.isArray(value)) return false;
+  for (let index = 0; index < value.length; index += 1) {
+    if (!Object.prototype.hasOwnProperty.call(value, index)) return false;
+    if (rejectAccessors) {
+      const desc = Object.getOwnPropertyDescriptor(value, String(index));
+      if (!desc || !Object.prototype.hasOwnProperty.call(desc, 'value')) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 export function checkSparseArray(errors, value, field) {

@@ -1616,3 +1616,131 @@ test('P2: inbox dispatch attempts match actual POST count across retries when we
   assert.equal(posts, 2);
   assert.equal(posts, dead.attempts);
 });
+
+test('startBridge schedules outbox draining on startup, interval, and onReconnected, and stops cleanly in stopBackgroundTimers', async (t) => {
+  const { createOutboxStore } = await import('../src/outbox-store.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-outbox-sched-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const outboxPath = path.join(tmp, 'outbox.json');
+
+  // Pre-seed a pending card_patch entry before startBridge to verify startup drain.
+  const seedStore = createOutboxStore({ filePath: outboxPath });
+  seedStore.enqueueUnique('card_patch', {
+    request_id: 'req_startup_patch',
+    message_id: 'om_startup',
+    target_state: 'resolved',
+    card_revision: 'rev1',
+    payload: { messageId: 'om_startup', card: { schema: '2.0', kind: 'startup' } },
+  });
+
+  const patchCalls = [];
+  const webhookCalls = [];
+  const instances = {};
+
+  class FakeClient {
+    constructor(options) {
+      this.options = options;
+      this.im = {
+        messageReaction: { create: async () => ({ code: 0 }) },
+        message: {
+          patch: async ({ path: p, data }) => {
+            patchCalls.push({ messageId: p.message_id, content: JSON.parse(data.content) });
+            return { code: 0 };
+          },
+        },
+      };
+    }
+  }
+  class FakeEventDispatcher {
+    constructor(options) { this.options = options; }
+    register(handlers) { this.handlers = handlers; return this; }
+  }
+  class FakeWSClient {
+    constructor(options) { this.options = options; instances.ws = this; }
+    async start({ eventDispatcher }) { this.dispatcher = eventDispatcher; this.started = true; }
+  }
+  const sdk = {
+    Client: FakeClient,
+    EventDispatcher: FakeEventDispatcher,
+    WSClient: FakeWSClient,
+    Domain: { Feishu: 0 },
+    LoggerLevel: { fatal: 0, error: 1, warn: 2, info: 3, debug: 4, trace: 5 },
+  };
+  const { logger } = captureLogger();
+  const fetchImpl = async (url, init) => {
+    webhookCalls.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+  };
+
+  const bridge = await startBridge({
+    config: makeConfig({
+      allowedSenderOpenIds: ['ou_user'],
+      hitlStorePath: null,
+      outboxPath,
+      outboxDrainMs: 25,
+      outboxCompactMs: 0,
+      webhookFormat: 'orca-inbound',
+      webhookMaxRetries: 0,
+    }),
+    logger,
+    sdk,
+    fetchImpl,
+  });
+  t.after(() => bridge.stopBackgroundTimers());
+
+  assert.ok(bridge.outboxScheduler);
+  assert.equal(bridge.outboxScheduler.isRunning(), true);
+
+  // Wait for startup drain to deliver the seeded card_patch entry.
+  await bridge.outboxScheduler.triggerDrain();
+  assert.equal(patchCalls.length, 1);
+  assert.equal(patchCalls[0].messageId, 'om_startup');
+  assert.equal(bridge.outboxStore.status().delivered, 1);
+
+  // Enqueue a webhook entry and wait for the periodic interval to drain it.
+  bridge.outboxStore.enqueueUnique('webhook', {
+    request_id: 'req_interval_hook',
+    execution_id: null,
+    payload: {
+      protocol: 'agent_hitl_v1',
+      event_type: 'card.action.trigger',
+      request_id: 'req_interval_hook',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      operator_id: 'ou_user',
+      chat_id: 'oc_1',
+      message_id: 'om_1',
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(webhookCalls.length, 1, 'periodic interval must drain pending webhook entry');
+  assert.equal(webhookCalls[0].headers['Idempotency-Key'], 'hitl:req_interval_hook');
+  assert.equal(typeof webhookCalls[0].body.text, 'string');
+
+  // Enqueue another entry and trigger onReconnected.
+  bridge.outboxStore.enqueueUnique('card_patch', {
+    request_id: 'req_reconnect_patch',
+    message_id: 'om_reconnect',
+    target_state: 'resolved',
+    card_revision: 'rev2',
+    payload: { messageId: 'om_reconnect', card: { schema: '2.0', kind: 'reconnect' } },
+  });
+  instances.ws.options.onReconnected();
+  await bridge.outboxScheduler.triggerDrain();
+  assert.equal(patchCalls.length, 2, 'onReconnected must trigger outbox drain');
+  assert.equal(patchCalls[1].messageId, 'om_reconnect');
+
+  // stopBackgroundTimers stops the scheduler cleanly.
+  bridge.stopBackgroundTimers();
+  assert.equal(bridge.outboxScheduler.isRunning(), false);
+  bridge.outboxStore.enqueueUnique('card_patch', {
+    request_id: 'req_after_stop',
+    message_id: 'om_after_stop',
+    target_state: 'resolved',
+    card_revision: 'rev3',
+    payload: { messageId: 'om_after_stop', card: { schema: '2.0' } },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(patchCalls.length, 2, 'stopped scheduler must not drain further entries');
+});
+

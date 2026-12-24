@@ -37,9 +37,8 @@ export const AUDIT_EVENT_KINDS = new Set([
 
 export class AuditLogError extends Error {
   constructor(message, { cause } = {}) {
-    super(message);
+    super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'AuditLogError';
-    if (cause !== undefined) this.cause = cause;
   }
 }
 

@@ -453,16 +453,3 @@ export async function runC6({ repoRoot, packageDir, keep = false, protectedRoots
     };
   }
 }
-
-export function c6FailureCodes() {
-  return [
-    'C6_DOCTOR_CONFIG_ERROR',
-    'C6_DOCTOR_CONTRACT_MISMATCH',
-    'C6_DOCTOR_WROTE_STORE',
-    'C6_INIT_FAILED',
-    'C6_SETUP_FAILED',
-    'C6_SKILL_COPY_MISMATCH',
-    'C6_SECRET_ECHOED',
-    'C6_PATH_ESCAPED',
-  ];
-}

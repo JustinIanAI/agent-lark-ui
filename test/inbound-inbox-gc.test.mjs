@@ -8,6 +8,7 @@ import path from 'node:path';
 import {
   createInboundInbox,
   DEFAULT_MAX_REVISIONS_PER_RECORD,
+  INBOUND_MAX_RECORD_BYTES,
   MAX_REVISIONS_PER_RECORD_LIMIT,
 } from '../src/inbound-inbox.mjs';
 
@@ -458,3 +459,151 @@ test('S1-T5 gc: missing directory is a zero-result no-op', (t) => {
   assert.deepEqual(inbox.gc({ at: T0 }), { removed: 0, prunedRevisions: 0 });
   assert.equal(fs.existsSync(missing), false);
 });
+
+test('regression: gc() removes expired records and old revisions in a single directory scan', (t) => {
+  const dir = tempDir(t);
+  let readdirCount = 0;
+  const inbox = makeInbox(dir, {
+    maxRevisionsPerRecord: 2,
+    retentionMs: 1_000,
+    deadLetterRetentionMs: 5_000,
+    readdirSync: (target) => {
+      readdirCount += 1;
+      return fs.readdirSync(target);
+    },
+  });
+
+  // 1. Expired acked record (r1..r6)
+  seedDispatchable(inbox, 'om_ack', 'oc_1');
+  const claimed = inbox.claimBatch('oc_1', { at: T0 });
+  inbox.markDispatched(['om_ack'], { batchId: claimed[0].batch_id, at: T0 + 1 });
+  inbox.ack(['om_ack'], { at: T0 + 2 });
+
+  // 2. Expired recalled record (r1..r2)
+  inbox.enqueue(recordInput('om_recall', 'oc_2'));
+  inbox.markRecalled('om_recall', { at: T0 + 3, chatId: 'oc_2', recallType: 'message_owner' });
+
+  // 3. Expired dead_letter record (r1..r2)
+  inbox.enqueue(recordInput('om_dl', 'oc_3'));
+  inbox.markDeadLetter(['om_dl'], { at: T0 + 4, error: 'failed' });
+
+  // 4. Live record with 5 revisions (should prune r1..r3, keep r4..r5)
+  seedFiveRevisions(inbox, 'om_live', 'oc_4');
+
+  // 5. Orphan temp file
+  const tmpFile = path.join(dir, '.tmp-orphan-single-scan');
+  fs.writeFileSync(tmpFile, 'orphan', 'utf8');
+  const oldDate = new Date(T0 - 700_000);
+  fs.utimesSync(tmpFile, oldDate, oldDate);
+
+  readdirCount = 0;
+  const result = inbox.gc({ at: T0 + 10_000 });
+  assert.equal(readdirCount, 1, 'gc() must scan inboxDir exactly once');
+  assert.equal(fs.existsSync(tmpFile), false, 'orphan temp removed');
+  assert.deepEqual(revisionNumbers(dir, 'om_ack'), [], 'expired acked removed');
+  assert.deepEqual(revisionNumbers(dir, 'om_recall'), [], 'expired recalled removed');
+  assert.deepEqual(revisionNumbers(dir, 'om_dl'), [], 'expired dead_letter removed');
+  assert.deepEqual(revisionNumbers(dir, 'om_live'), [4, 5], 'old revisions pruned');
+  assert.equal(result.prunedRevisions, 3);
+  assert.ok(result.removed >= 14);
+});
+
+test('regression: readRevisionCandidate() rejects symlinks and oversized files as corrupt without JSON.parse and never falls back', (t) => {
+  // 1. Symlink as highest revision (even pointing to a valid JSON record)
+  {
+    const dir = tempDir(t);
+    const inbox = makeInbox(dir);
+    seedFiveRevisions(inbox, 'om_sym', 'oc_1');
+    const targetFile = path.join(dir, 'outside-valid.json');
+    fs.copyFileSync(revPath(dir, 'om_sym', 5), targetFile);
+    fs.symlinkSync(targetFile, revPath(dir, 'om_sym', 6));
+
+    const origParse = JSON.parse;
+    let parseCalls = 0;
+    JSON.parse = (...args) => {
+      parseCalls += 1;
+      return origParse(...args);
+    };
+    try {
+      assert.throws(
+        () => inbox.recordFor('om_sym'),
+        (error) => error?.code === 'INBOX_CORRUPT',
+        'symlink highest revision must fail closed without falling back to r5',
+      );
+      assert.equal(parseCalls, 0, 'JSON.parse must not be called for symlink');
+      const st = inbox.status();
+      assert.equal(st.corrupt, 1);
+      assert.equal(st.total, 1);
+      assert.equal(parseCalls, 0, 'status() must not call JSON.parse for symlink');
+    } finally {
+      JSON.parse = origParse;
+    }
+  }
+
+  // 2. Oversized file (> INBOUND_MAX_RECORD_BYTES) as highest revision
+  {
+    const dir = tempDir(t);
+    const inbox = makeInbox(dir);
+    seedFiveRevisions(inbox, 'om_big', 'oc_1');
+    const oversized = JSON.stringify({
+      inbox_version: 1,
+      message_id: 'om_big',
+      state: 'received',
+      state_version: 6,
+      pad: 'x'.repeat(INBOUND_MAX_RECORD_BYTES + 1024),
+    });
+    assert.ok(Buffer.byteLength(oversized, 'utf8') > INBOUND_MAX_RECORD_BYTES);
+    fs.writeFileSync(revPath(dir, 'om_big', 6), oversized, 'utf8');
+
+    const origParse = JSON.parse;
+    let parseCalls = 0;
+    JSON.parse = (...args) => {
+      parseCalls += 1;
+      return origParse(...args);
+    };
+    try {
+      assert.throws(
+        () => inbox.recordFor('om_big'),
+        (error) => error?.code === 'INBOX_CORRUPT',
+        'oversized highest revision must fail closed without falling back to r5',
+      );
+      assert.equal(parseCalls, 0, 'JSON.parse must not be called for oversized file');
+      const st = inbox.status();
+      assert.equal(st.corrupt, 1);
+      assert.equal(st.total, 1);
+      assert.equal(parseCalls, 0, 'status() must not call JSON.parse for oversized file');
+    } finally {
+      JSON.parse = origParse;
+    }
+  }
+});
+
+test('gc: deletes expired versionless legacy terminal records while skipping bounded pruning on versionless records', (t) => {
+  const dir = tempDir(t);
+  const inbox = makeInbox(dir, { retentionMs: 1_000, maxRevisionsPerRecord: 1 });
+
+  // 1. Expired legacy acked record missing state_version -> deleted by retention expiry.
+  seedDispatchable(inbox, 'om_legacy_acked', 'oc_1');
+  const claimed = inbox.claimBatch('oc_1', { at: T0 });
+  inbox.markDispatched(['om_legacy_acked'], { batchId: claimed[0].batch_id, at: T0 });
+  inbox.ack(['om_legacy_acked'], { at: T0 });
+  const ackedFile = revPath(dir, 'om_legacy_acked', 6);
+  const ackedEntry = JSON.parse(fs.readFileSync(ackedFile, 'utf8'));
+  delete ackedEntry.state_version;
+  fs.writeFileSync(ackedFile, JSON.stringify(ackedEntry), 'utf8');
+
+  // 2. Non-expired legacy received record missing state_version -> not pruned by bounded pruning.
+  seedFiveRevisions(inbox, 'om_legacy_live', 'oc_1');
+  const liveFile = revPath(dir, 'om_legacy_live', 5);
+  const liveEntry = JSON.parse(fs.readFileSync(liveFile, 'utf8'));
+  delete liveEntry.state_version;
+  fs.writeFileSync(liveFile, JSON.stringify(liveEntry), 'utf8');
+
+  const res = inbox.gc({ at: T0 + 2_000 });
+  assert.equal(res.removed, 6, 'all 6 revisions of expired versionless acked record should be removed');
+  assert.equal(res.prunedRevisions, 0, 'versionless non-expired record should not be revision-pruned');
+  assert.deepEqual(revisionNumbers(dir, 'om_legacy_acked'), []);
+  assert.deepEqual(revisionNumbers(dir, 'om_legacy_live'), [1, 2, 3, 4, 5]);
+});
+
+

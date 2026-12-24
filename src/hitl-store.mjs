@@ -71,9 +71,8 @@ function sha256Hex(value) {
 
 export class HitlStoreError extends Error {
   constructor(message, { cause } = {}) {
-    super(message);
+    super(message, cause ? { cause } : undefined);
     this.name = 'HitlStoreError';
-    if (cause) this.cause = cause;
   }
 }
 

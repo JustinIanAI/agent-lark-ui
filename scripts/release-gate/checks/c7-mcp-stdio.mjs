@@ -529,19 +529,3 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
     };
   }
 }
-
-export function c7FailureCodes() {
-  return [
-    'C7_SPAWN_FAILED',
-    'C7_PROTOCOL_ERROR',
-    'C7_INITIALIZE_MISMATCH',
-    'C7_TOOLS_LIST_MISMATCH',
-    'C7_SCHEMA_MISMATCH',
-    'C7_TOOL_RESULT_MISMATCH',
-    'C7_WAIT_CONTRACT_MISMATCH',
-    'C7_METRICS_CONTRACT_MISMATCH',
-    'C7_INBOX_CONTRACT_MISMATCH',
-    'C7_NETWORK_ATTEMPTED',
-    'C7_SECRET_ECHOED',
-  ];
-}

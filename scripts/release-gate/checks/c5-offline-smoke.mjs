@@ -409,14 +409,3 @@ export async function runC5({ repoRoot, packageDir, keep = false, protectedRoots
     };
   }
 }
-
-export function c5FailureCodes() {
-  return [
-    'C5_COMMAND_FAILED',
-    'C5_OUTPUT_ASSERTION_FAILED',
-    'C5_NETWORK_BLOCKER_UNAVAILABLE',
-    'C5_SECRET_ECHOED',
-    'C5_STORE_READBACK_FAILED',
-    'C5_NETWORK_ATTEMPTED',
-  ];
-}

@@ -96,10 +96,9 @@ export class ImageSendError extends Error {
    * @param {{code?: string, cause?: unknown}} [options]
    */
   constructor(message, { code = 'IMAGE_SEND_ERROR', cause } = {}) {
-    super(message);
+    super(message, cause ? { cause } : undefined);
     this.name = 'ImageSendError';
     this.code = code;
-    if (cause) this.cause = cause;
   }
 }
 

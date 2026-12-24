@@ -548,11 +548,10 @@ export class UsageError extends Error {
 
 export class ReplyError extends Error {
   constructor(message, { cause, delivered = 0, messageIds = [] } = {}) {
-    super(message);
+    super(message, cause ? { cause } : undefined);
     this.name = 'ReplyError';
     this.delivered = delivered;
     this.messageIds = messageIds;
-    if (cause) this.cause = cause;
   }
 }
 

@@ -75,10 +75,9 @@ const DISPATCHABLE_ENRICHMENT = new Set(['done', 'failed']);
 
 export class InboundInboxError extends Error {
   constructor(code, message, { cause, conflict, record } = {}) {
-    super(message);
+    super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'InboundInboxError';
     this.code = code;
-    if (cause !== undefined) this.cause = cause;
     if (conflict !== undefined) this.conflict = conflict;
     if (record !== undefined) this.record = record;
   }

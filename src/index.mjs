@@ -371,12 +371,15 @@ export {
 } from './media.mjs';
 
 export {
-  IMAGE_SEND_USAGE,
   ImageSendError,
-  parseImageSendArgs,
   buildImageCard,
   sendImageMessage,
 } from './image-send.mjs';
+
+export {
+  IMAGE_SEND_USAGE,
+  parseImageSendArgs,
+} from './image-send-cli.mjs';
 
 export {
   NATIVE_TABLE_MAX_COLUMNS,

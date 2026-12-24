@@ -13,8 +13,7 @@ import {
   updateDecisionExecution,
   updateDecisionLifecycle,
   validateDecisionExecutionInput,
-} from '../../decision-send.mjs';
-import { createFeishuClient, loadSdk } from '../../sdk.mjs';
+} from '../../decision-delivery.mjs';
 import { scrubText } from '../sanitize.mjs';
 import { invalidToolArguments } from '../validator.mjs';
 
@@ -27,6 +26,8 @@ export function createLifecycleHandlers(ctx) {
     serverOptions,
     clock,
     resolveStorePath,
+    hasChannel,
+    resolveChannel,
     sanitizer: { rememberConfig, activeSecrets },
   } = ctx;
 
@@ -75,8 +76,10 @@ export function createLifecycleHandlers(ctx) {
       }
     }
 
+    const hasPreRegisteredChannel =
+      typeof hasChannel === 'function' && hasChannel();
     const baseSecrets = activeSecrets();
-    let config;
+    let config = null;
     try {
       config =
         configuredConfig ??
@@ -87,23 +90,24 @@ export function createLifecycleHandlers(ctx) {
         });
       rememberConfig(config);
     } catch (error) {
-      return {
-        ok: false,
-        code: 'CONFIG_ERROR',
-        tool: toolName,
-        request_id: requestId,
-        message: scrubText(
-          error?.message ?? 'configuration error',
-          baseSecrets,
-        ).split('\n')[0],
-      };
+      if (!hasPreRegisteredChannel) {
+        return {
+          ok: false,
+          code: 'CONFIG_ERROR',
+          tool: toolName,
+          request_id: requestId,
+          message: scrubText(
+            error?.message ?? 'configuration error',
+            baseSecrets,
+          ).split('\n')[0],
+        };
+      }
     }
 
     const secrets = activeSecrets();
-    let client;
+    let channel;
     try {
-      const sdk = serverOptions.sdk ?? (await loadSdk());
-      client = serverOptions.client ?? createFeishuClient(sdk, config);
+      channel = await resolveChannel({ config, secrets });
     } catch (error) {
       return {
         ok: false,
@@ -119,7 +123,7 @@ export function createLifecycleHandlers(ctx) {
 
     try {
       const result = await updateDecisionLifecycle({
-        client,
+        channel,
         storePath,
         requestId,
         action,
@@ -201,6 +205,8 @@ export function createLifecycleHandlers(ctx) {
       }
     }
 
+    const hasPreRegisteredChannel =
+      typeof hasChannel === 'function' && hasChannel();
     const baseSecrets = activeSecrets();
     let config = null;
     try {
@@ -213,7 +219,7 @@ export function createLifecycleHandlers(ctx) {
         });
       rememberConfig(config);
     } catch (error) {
-      if (!serverOptions.client) {
+      if (!serverOptions.client && !hasPreRegisteredChannel) {
         return {
           ok: false,
           code: 'CONFIG_ERROR',
@@ -228,10 +234,9 @@ export function createLifecycleHandlers(ctx) {
     }
 
     const secrets = activeSecrets();
-    let client;
+    let channel;
     try {
-      const sdk = serverOptions.sdk ?? (await loadSdk());
-      client = serverOptions.client ?? createFeishuClient(sdk, config);
+      channel = await resolveChannel({ config, secrets });
     } catch (error) {
       return {
         ok: false,
@@ -247,7 +252,7 @@ export function createLifecycleHandlers(ctx) {
 
     try {
       const result = await updateDecisionExecution({
-        client,
+        channel,
         storePath,
         requestId,
         action,

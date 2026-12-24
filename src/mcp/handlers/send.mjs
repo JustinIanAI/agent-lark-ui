@@ -6,7 +6,6 @@
 import path from 'node:path';
 
 import { validateBlocks } from '../../blocks.mjs';
-import { createFeishuChannel } from '../../channels/feishu.mjs';
 import {
   DEFAULT_ACK_EMOJI,
   DEFAULT_DONE_EMOJI,
@@ -28,8 +27,6 @@ import { validateDecisionRequest } from '../../hitl-protocol.mjs';
 import { INTENT_KINDS, headerTemplateForIntent } from '../../im-capability.mjs';
 import { commitInboundAck, waitForAckablePreflight } from '../../inbound-ack.mjs';
 import { createConfiguredInbox } from '../../inbox-consumer.mjs';
-import { completeMessageReaction } from '../../reactions.mjs';
-import { createFeishuClient, loadSdk } from '../../sdk.mjs';
 import {
   PR_REVIEW_TEMPLATE,
   compilePrReviewInputAsync,
@@ -137,6 +134,8 @@ export function createSendHandler(ctx) {
     clock,
     inboxNow,
     resolveStorePath,
+    hasChannel,
+    resolveChannel,
     sanitizer: {
       rememberConfig,
       activeSecrets,
@@ -750,8 +749,10 @@ export function createSendHandler(ctx) {
         },
       ]);
     }
+    const hasPreRegisteredChannel =
+      typeof hasChannel === 'function' && hasChannel();
     const baseSecrets = activeSecrets();
-    let config;
+    let config = null;
     try {
       config =
         configuredConfig ??
@@ -762,18 +763,20 @@ export function createSendHandler(ctx) {
         });
       rememberConfig(config);
     } catch (error) {
-      return {
-        ok: false,
-        code: 'CONFIG_ERROR',
-        template:
-          templateField === null
-            ? null
-            : safeTemplateName(templateField, baseSecrets),
-        message: sanitizeTemplateDiagnostic(
-          error?.message ?? 'configuration error',
-          baseSecrets,
-        ),
-      };
+      if (!hasPreRegisteredChannel) {
+        return {
+          ok: false,
+          code: 'CONFIG_ERROR',
+          template:
+            templateField === null
+              ? null
+              : safeTemplateName(templateField, baseSecrets),
+          message: sanitizeTemplateDiagnostic(
+            error?.message ?? 'configuration error',
+            baseSecrets,
+          ),
+        };
+      }
     }
 
     const secrets = activeSecrets();
@@ -908,11 +911,8 @@ export function createSendHandler(ctx) {
       }
     }
     let channel;
-    let client;
     try {
-      const sdk = serverOptions.sdk ?? (await loadSdk());
-      client = serverOptions.client ?? createFeishuClient(sdk, config);
-      channel = createFeishuChannel({ client, secrets });
+      channel = await resolveChannel({ config, secrets });
     } catch (error) {
       return {
         ok: false,
@@ -1164,10 +1164,10 @@ export function createSendHandler(ctx) {
         }
         let reactionOutcome;
         try {
-          reactionOutcome = await completeMessageReaction(client, {
+          reactionOutcome = await channel.completeReaction({
             messageId: ackMessageId,
-            workingEmoji: config.ackEmoji ?? DEFAULT_ACK_EMOJI,
-            doneEmoji: config.doneEmoji ?? DEFAULT_DONE_EMOJI,
+            workingEmoji: config?.ackEmoji ?? DEFAULT_ACK_EMOJI,
+            doneEmoji: config?.doneEmoji ?? DEFAULT_DONE_EMOJI,
             logger: silentReactionLogger,
           });
         } catch (error) {

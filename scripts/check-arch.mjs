@@ -59,6 +59,16 @@ const FORBIDDEN_EDGES = [
       rel === 'src/table-card.mjs',
     reason: 'src/card-primitives.mjs must remain a stateless leaf',
   },
+  {
+    from: (rel) => rel.startsWith('src/channels/'),
+    to: (rel) => rel === 'src/reply.mjs' || rel === 'src/decision-send.mjs',
+    reason: 'Channel adapters must import extracted delivery modules, not CLI modules src/reply.mjs or src/decision-send.mjs',
+  },
+  {
+    from: (rel) => rel.startsWith('src/mcp/handlers/'),
+    to: (rel) => rel === 'src/sdk.mjs' || rel === 'src/channels/feishu.mjs',
+    reason: 'MCP handlers must resolve channels via ctx / createChannelRegistry, not import src/sdk.mjs or src/channels/feishu.mjs directly',
+  },
 ];
 
 function walkMjs(dir) {

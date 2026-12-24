@@ -914,3 +914,137 @@ test('BaseDecisionTemplate supports resolveHeaderTemplate, optionsErrorsAsMissin
   const keys = Object.keys(greenTpl.jsonSchema.properties);
   assert.deepEqual(keys.slice(0, 4), ['request_id', 'options', 'topic', 'source_bot']);
 });
+
+test('all six newly migrated built-in templates extend BaseDecisionTemplate, support layoutHint/CARD_BUDGET_UNFIT/SECRET_IN_SUBJECT, and export frozen plain objects', async () => {
+  const migratedTemplates = [
+    {
+      name: 'contract-change',
+      file: 'src/templates/contract-change.mjs',
+      templateExport: 'contractChangeTemplate',
+      compileExport: 'compileContractChangeInput',
+      exampleExport: 'CONTRACT_CHANGE_MINIMAL_EXAMPLE',
+      subjectPrefix: 'contract:',
+    },
+    {
+      name: 'risk-authorization',
+      file: 'src/templates/risk-authorization.mjs',
+      templateExport: 'riskAuthorizationTemplate',
+      compileExport: 'compileRiskAuthorizationInput',
+      exampleExport: 'RISK_AUTHORIZATION_MINIMAL_EXAMPLE',
+      subjectPrefix: 'risk-authorization:',
+    },
+    {
+      name: 'release-approval',
+      file: 'src/templates/release-approval.mjs',
+      templateExport: 'releaseApprovalTemplate',
+      compileExport: 'compileReleaseApprovalInput',
+      exampleExport: 'RELEASE_APPROVAL_MINIMAL_EXAMPLE',
+      subjectPrefix: 'release:',
+    },
+    {
+      name: 'resource-coordination',
+      file: 'src/templates/resource-coordination.mjs',
+      templateExport: 'resourceCoordinationTemplate',
+      compileExport: 'compileResourceCoordinationInput',
+      exampleExport: 'RESOURCE_COORDINATION_MINIMAL_EXAMPLE',
+      subjectPrefix: 'resource-coordination:',
+    },
+    {
+      name: 'tech-decision',
+      file: 'src/templates/tech-decision.mjs',
+      templateExport: 'techDecisionTemplate',
+      compileExport: 'compileTechDecisionInput',
+      exampleExport: 'TECH_DECISION_MINIMAL_EXAMPLE',
+      subjectPrefix: 'tech-decision:',
+    },
+    {
+      name: 'execution-blocked',
+      file: 'src/templates/execution-blocked.mjs',
+      templateExport: 'executionBlockedTemplate',
+      compileExport: 'compileExecutionBlockedInput',
+      exampleExport: 'EXECUTION_BLOCKED_MINIMAL_EXAMPLE',
+      subjectPrefix: 'execution-blocked:',
+    },
+  ];
+
+  const tightProfile = createImCapabilityProfile({
+    ...FEISHU_CARD_V2_PROFILE,
+    card_byte_limit: 512,
+    element_limit: 1,
+  });
+
+  for (const spec of migratedTemplates) {
+    const source = fs.readFileSync(path.join(ROOT, spec.file), 'utf8');
+    assert.equal(source.includes('extends BaseDecisionTemplate'), true, `${spec.name} should extend BaseDecisionTemplate`);
+    assert.equal(source.includes('buildEnvelopeJsonSchema('), true, `${spec.name} should use buildEnvelopeJsonSchema`);
+    assert.equal(source.includes('hitl-card.mjs'), false, `${spec.name} must not import hitl-card.mjs`);
+    assert.equal(source.includes('l4-pipeline.mjs'), false, `${spec.name} must not import l4-pipeline.mjs`);
+    assert.equal(source.includes('card-budget.mjs'), false, `${spec.name} must not import card-budget.mjs`);
+    assert.equal(source.includes('ui-composer.mjs'), false, `${spec.name} must not import ui-composer.mjs`);
+    assert.equal(source.includes('./pr-review.mjs'), false, `${spec.name} must not import ./pr-review.mjs`);
+
+    const mod = await import(`../${spec.file}`);
+    const tpl = mod[spec.templateExport];
+    const compile = mod[spec.compileExport];
+    const example = mod[spec.exampleExport];
+
+    // Frozen plain object literal (compatible with cloneTemplateValue / registerTemplate)
+    assert.equal(Object.isFrozen(tpl), true, `${spec.name} template export must be frozen`);
+    assert.equal(Object.getPrototypeOf(tpl), Object.prototype, `${spec.name} template export must be a plain object`);
+    assert.equal(tpl.name, spec.name);
+    assert.equal(getTemplate(spec.name).name, spec.name);
+
+    // layoutHint support: compact, executive, detailed succeed; invalid returns INVALID_LAYOUT_HINT
+    for (const layoutHint of ['compact', 'executive', 'detailed']) {
+      const res = compile(example, { layoutHint });
+      assert.equal(res.ok, true, `${spec.name} failed with layoutHint=${layoutHint}`);
+      assert.equal(res.card.schema, '2.0');
+    }
+    const badHint = compile(example, { layoutHint: 'invalid-mode' });
+    assert.equal(badHint.ok, false, `${spec.name} must reject invalid layoutHint`);
+    assert.equal(badHint.code, 'INVALID_LAYOUT_HINT');
+
+    // CARD_BUDGET_UNFIT warning under tight capability profile
+    const tightRes = compile(example, { capabilityProfile: tightProfile });
+    assert.equal(tightRes.ok, true, `${spec.name} should still return ok under tight profile`);
+    assert.equal(fitsCardBudget(tightRes.card, tightProfile), false);
+    const unfitWarnings = (tightRes.warnings ?? []).filter(
+      (w) => w.code === 'CARD_BUDGET_UNFIT',
+    );
+    assert.equal(unfitWarnings.length, 1, `${spec.name} should emit exactly one CARD_BUDGET_UNFIT warning`);
+
+    // SECRET_IN_SUBJECT fail-closed enforcement
+    const baseline = compile(example);
+    assert.equal(baseline.ok, true);
+    const overlapSecret = baseline.request.subject_id;
+    assert.equal(
+      overlapSecret.startsWith(spec.subjectPrefix),
+      true,
+      `${spec.name} subject_id should start with ${spec.subjectPrefix}`,
+    );
+    const secretSubjectRes = compile(example, { secrets: [overlapSecret] });
+    assert.equal(secretSubjectRes.ok, false, `${spec.name} must fail closed on SECRET_IN_SUBJECT`);
+    assert.equal(secretSubjectRes.code, 'TEMPLATE_COMPILE_ERROR');
+    assert.equal(
+      secretSubjectRes.errors.find((e) => e.field === 'subject_id')?.code,
+      'SECRET_IN_SUBJECT',
+      `${spec.name} must report SECRET_IN_SUBJECT on subject_id`,
+    );
+    assert.equal(
+      JSON.stringify(secretSubjectRes).includes(overlapSecret),
+      false,
+      `${spec.name} must not leak secret in SECRET_IN_SUBJECT response`,
+    );
+  }
+});
+
+test('external-template.mjs imports shared helpers and buildEnvelopeJsonSchema without importing pr-review.mjs', () => {
+  const source = fs.readFileSync(
+    path.join(ROOT, 'src/templates/external-template.mjs'),
+    'utf8',
+  );
+  assert.equal(source.includes('./pr-review.mjs'), false);
+  assert.equal(source.includes('./shared.mjs'), true);
+  assert.equal(source.includes('buildEnvelopeJsonSchema'), true);
+});
+

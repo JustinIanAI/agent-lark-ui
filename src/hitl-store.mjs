@@ -23,12 +23,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   ensurePrivateDir,
+  isoMs,
+  isoNow as nowIso,
   publishCasFile,
   readDirSafe,
+  readHardenedText,
+  sweepOrphanTemps,
+  unlinkBestEffort,
 } from './internal/cas-fs.mjs';
 import { sha256Hex } from './internal/utils.mjs';
 
 export const STORE_VERSION = 2;
+export const HITL_MAX_ENTRY_BYTES = 1_048_576;
 export const DEFAULT_PROCESSING_LEASE_MS = 120_000;
 export const COMPACT_AFTER_RECORDS = 2000;
 export const COMPACT_MIN_AGE_MS = 60_000;
@@ -88,24 +94,6 @@ export class HitlStoreError extends Error {
   }
 }
 
-function nowIso(value) {
-  if (value instanceof Date) return value.toISOString();
-  if (typeof value === 'number') return new Date(value).toISOString();
-  if (typeof value === 'string') {
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? new Date(parsed).toISOString() : value;
-  }
-  return new Date().toISOString();
-}
-
-function isoMs(value, fallback = NaN) {
-  if (value === null || value === undefined) return fallback;
-  if (value instanceof Date) return value.getTime();
-  if (typeof value === 'number') return value;
-  const parsed = Date.parse(String(value));
-  return Number.isFinite(parsed) ? parsed : fallback;
-}
-
 function validateLeaseMs(value) {
   if (
     typeof value !== 'number' ||
@@ -161,19 +149,6 @@ function normalizeLegacyRecord(raw, key) {
   }
   if (next.execution === undefined) next.execution = null;
   return next;
-}
-
-function tempOwnerAlive(name) {
-  const match = /^\.tmp-(\d+)-/.exec(name);
-  if (!match) return false;
-  const pid = Number(match[1]);
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === 'EPERM';
-  }
 }
 
 function shardPrefix(hash) {
@@ -326,14 +301,11 @@ export class HitlRequestStore {
   }
 
   #readText(file) {
-    try {
-      return fs.readFileSync(file, 'utf8');
-    } catch (error) {
-      if (error?.code === 'ENOENT') return null;
-      throw new HitlStoreError(`Unable to read HITL store file (${file}).`, {
-        cause: error,
-      });
+    const read = readHardenedText(file, { maxBytes: HITL_MAX_ENTRY_BYTES });
+    if (read.quarantined) {
+      throw new HitlStoreError(`HITL store file is corrupt or unreadable (${file}).`);
     }
+    return read.text;
   }
 
   #readLegacyFile() {
@@ -870,25 +842,23 @@ export class HitlRequestStore {
     const hash = sha256Hex(requestId);
     this.#ensureShardDir(ACTIVE_SUBDIR, hash);
     const target = revisionPath(this.#storeDirPath, requestId, nextRevision);
-    const temp = path.join(
-      this.#storeDirPath,
-      `${TMP_FILE_PREFIX}${process.pid}-${randomUUID()}`,
-    );
     const envelope = {
       store_version: STORE_VERSION,
       revision: nextRevision,
       write_id: randomUUID(),
       record: nextRecord,
     };
-    const result = publishCasFile({
-      tempPath: temp,
+    const published = publishCasFile({
+      dir: this.#storeDirPath,
+      tmpPrefix: TMP_FILE_PREFIX,
+      ensureDir: true,
       targetPath: target,
-      text: JSON.stringify(envelope),
-      fsync: false,
+      payload: envelope,
+      fsync: true,
       stampMs,
-      onWriteError: (error) =>
+      onWriteError: (error, { tempPath }) =>
         new HitlStoreError(
-          `Unable to write HITL store temp file (${temp}): ${error?.message ?? error}`,
+          `Unable to write HITL store temp file (${tempPath}): ${error?.message ?? error}`,
           { cause: error },
         ),
       onLinkError: (error) =>
@@ -897,7 +867,7 @@ export class HitlRequestStore {
           { cause: error },
         ),
     });
-    if (!result.ok) return result;
+    if (!published.ok) return { ok: false, conflict: true };
     // Mandatory post-link highest-revision re-scan.
     const state = this.#readState(requestId);
     const publishingTombstone = nextRecord.status === COMPACTED_STATUS;
@@ -1091,15 +1061,7 @@ export class HitlRequestStore {
         this.#moveTombstoneToShard(groupHash, highest.revision, highest.file);
       }
       this.#knownCompactedHashes.add(groupHash);
-      for (const lower of toUnlink) {
-        try {
-          fs.unlinkSync(lower);
-        } catch (error) {
-          if (error?.code !== 'ENOENT') {
-            // best-effort cleanup on write path
-          }
-        }
-      }
+      for (const lower of toUnlink) unlinkBestEffort(lower);
     }
   }
 
@@ -1109,25 +1071,13 @@ export class HitlRequestStore {
     if (!names) return;
     const realNowMs = Date.now();
     const nowMs = isoMs(opNow, realNowMs);
-    for (const name of names) {
-      if (!name.startsWith(TMP_FILE_PREFIX)) continue;
-      const file = path.join(this.#storeDirPath, name);
-      try {
-        const stat = fs.statSync(file);
-        // Never delete a temp whose owning process is still alive based only on
-        // a skewed logical clock; require real-wall age too in that case.
-        const ownerAlive = tempOwnerAlive(name);
-        const staleLogically = nowMs - stat.mtimeMs > ORPHAN_TMP_MAX_AGE_MS;
-        const staleReally = realNowMs - stat.mtimeMs > ORPHAN_TMP_MAX_AGE_MS;
-        if (staleLogically && (staleReally || !ownerAlive)) {
-          fs.unlinkSync(file);
-        }
-      } catch (error) {
-        if (error?.code !== 'ENOENT') {
-          // ignore cleanup errors on write path
-        }
-      }
-    }
+    sweepOrphanTemps(this.#storeDirPath, names, {
+      prefixes: [TMP_FILE_PREFIX],
+      nowMs,
+      realNowMs,
+      maxAgeMs: ORPHAN_TMP_MAX_AGE_MS,
+      checkOwnerAlive: true,
+    });
     if (!this.#crashCleanupDone) {
       this.#crashCleanupDone = true;
       this.#cleanupCompactedLeftovers(names);
@@ -1234,18 +1184,8 @@ export class HitlRequestStore {
       for (let rev = 1; rev <= current.revision; rev += 1) {
         const padded = String(rev).padStart(6, '0');
         const filename = `r-${hash}.r${padded}.json`;
-        for (const oldPath of [
-          path.join(actDir, filename),
-          path.join(this.#storeDirPath, filename),
-        ]) {
-          try {
-            fs.unlinkSync(oldPath);
-          } catch (error) {
-            if (error?.code !== 'ENOENT') {
-              // best-effort exact-enumerated cleanup
-            }
-          }
-        }
+        unlinkBestEffort(path.join(actDir, filename));
+        unlinkBestEffort(path.join(this.#storeDirPath, filename));
       }
     }
     this.#pruneAllSubjectGenerations(names);
@@ -1328,45 +1268,21 @@ export class HitlRequestStore {
 
   #writeMigrationMarker(legacy, importedCount, opNow) {
     try {
-      this.#ensureStoreDir();
-      const markerPath = path.join(this.#storeDirPath, '.migration-v2.json');
-      const temp = path.join(
-        this.#storeDirPath,
-        `${TMP_FILE_PREFIX}${process.pid}-${randomUUID()}`,
-      );
-      const payload = {
-        version: STORE_VERSION,
-        legacy_fingerprint: legacy.fingerprint,
-        imported_count: importedCount,
-        completed_at: nowIso(opNow),
-      };
-      let fd = null;
-      try {
-        fd = fs.openSync(temp, 'wx', 0o600);
-        fs.writeFileSync(fd, JSON.stringify(payload), 'utf8');
-        fs.closeSync(fd);
-        fd = null;
-        try {
-          const at = new Date(isoMs(opNow, Date.now()));
-          fs.utimesSync(temp, at, at);
-        } catch {
-          // best effort
-        }
-        fs.renameSync(temp, markerPath);
-      } catch {
-        if (fd !== null) {
-          try {
-            fs.closeSync(fd);
-          } catch {
-            // ignore
-          }
-        }
-        try {
-          fs.unlinkSync(temp);
-        } catch {
-          // ignore
-        }
-      }
+      publishCasFile({
+        dir: this.#storeDirPath,
+        tmpPrefix: TMP_FILE_PREFIX,
+        ensureDir: true,
+        targetPath: path.join(this.#storeDirPath, '.migration-v2.json'),
+        payload: {
+          version: STORE_VERSION,
+          legacy_fingerprint: legacy.fingerprint,
+          imported_count: importedCount,
+          completed_at: nowIso(opNow),
+        },
+        fsync: true,
+        stampMs: isoMs(opNow, Date.now()),
+        linkSync: fs.renameSync,
+      });
     } catch {
       // marker is non-authoritative and non-fatal
     }
@@ -1460,19 +1376,17 @@ export class HitlRequestStore {
         subject_revision: revision,
         created_at: atIso,
       };
-      const temp = path.join(
-        this.#storeDirPath,
-        `${TMP_FILE_PREFIX}${process.pid}-${randomUUID()}`,
-      );
-      const result = publishCasFile({
-        tempPath: temp,
+      const published = publishCasFile({
+        dir: this.#storeDirPath,
+        tmpPrefix: TMP_FILE_PREFIX,
+        ensureDir: true,
         targetPath: target,
-        text: JSON.stringify(envelope),
-        fsync: false,
+        payload: envelope,
+        fsync: true,
         stampMs: isoMs(atIso, Date.now()),
-        onWriteError: (error) =>
+        onWriteError: (error, { tempPath }) =>
           new HitlStoreError(
-            `Unable to write HITL store temp file (${temp}): ${error?.message ?? error}`,
+            `Unable to write HITL store temp file (${tempPath}): ${error?.message ?? error}`,
             { cause: error },
           ),
         onLinkError: (error) =>
@@ -1481,8 +1395,7 @@ export class HitlRequestStore {
             { cause: error },
           ),
       });
-      if (result.ok) return generation;
-      if (result.conflict) continue;
+      if (published.ok) return generation;
     }
     throw new HitlStoreError(
       'Unable to allocate a unique subject generation after bounded retries.',

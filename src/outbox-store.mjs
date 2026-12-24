@@ -18,13 +18,16 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import {
-  ensurePrivateDir,
+  groupRevisionFiles,
+  isoMs,
+  isoNow,
   publishCasFile,
   readDirSafe,
   readHardenedText,
+  sweepOrphanTemps,
+  unlinkBestEffort,
 } from './internal/cas-fs.mjs';
 import { sha256Hex } from './internal/utils.mjs';
 import { defaultScrubber } from './secret-scrub.mjs';
@@ -37,6 +40,7 @@ export const OUTBOX_COMPACT_AFTER_MS = 86_400_000;
 export const ORPHAN_TMP_MAX_AGE_MS = 600_000;
 
 const OUTBOX_ENTRY_RE = /^o-([0-9a-f]{64})-r(\d{6})\.json$/;
+const OUTBOX_REV_PREFIX_RE = /^o-([0-9a-f]{64})-r(\d{6})/;
 const TMP_FILE_PREFIX = '.tmp-';
 
 const OUTBOX_STATES = new Set([
@@ -63,26 +67,6 @@ export class OutboxStoreConflictError extends OutboxStoreError {
   }
 }
 
-function isoNow(nowValue, fallbackMs = Date.now()) {
-  if (nowValue === undefined || nowValue === null) return new Date(fallbackMs).toISOString();
-  if (typeof nowValue === 'number' && Number.isFinite(nowValue)) {
-    return new Date(nowValue).toISOString();
-  }
-  if (typeof nowValue === 'string') return nowValue;
-  if (nowValue instanceof Date) return nowValue.toISOString();
-  return new Date(fallbackMs).toISOString();
-}
-
-function isoMs(value, fallbackMs = Date.now()) {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string') {
-    const parsed = Date.parse(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  if (value instanceof Date) return value.getTime();
-  return fallbackMs;
-}
-
 function entryFileName(outboxId, revision) {
   const identity = outboxId.startsWith('o-') ? outboxId.slice(2) : outboxId;
   return `o-${identity}-r${String(revision).padStart(6, '0')}.json`;
@@ -90,10 +74,6 @@ function entryFileName(outboxId, revision) {
 
 function entryPath(storeDir, outboxId, revision) {
   return path.join(storeDir, entryFileName(outboxId, revision));
-}
-
-function entryDirName(outboxId) {
-  return `o-${outboxId.startsWith('o-') ? outboxId.slice(2) : outboxId}`;
 }
 
 function canonicalTuple(kind, identity) {
@@ -233,26 +213,29 @@ export function createOutboxStore({
     }
   }
 
-  function ensureStoreDir() {
-    if (!storeDir || readOnly) return;
-    ensurePrivateDir(storeDir);
+  function readDirNames() {
+    return (
+      readDirSafe(storeDir, {
+        emptyValue: null,
+        onError: (error) =>
+          new OutboxStoreError(`Unable to read outbox directory (${storeDir}).`, { cause: error }),
+      }) ?? []
+    );
   }
 
-  function readdirSafe(dir) {
-    return readDirSafe(dir, {
-      emptyValue: null,
-      onError: (error) =>
-        new OutboxStoreError(`Unable to read outbox directory (${dir}).`, { cause: error }),
-    });
+  function groupEntries(names, pattern = OUTBOX_ENTRY_RE) {
+    return groupRevisionFiles(names, pattern, { keyFn: (match) => `o-${match[1]}` });
   }
 
-  /**
-   * Hardened read: O_NOFOLLOW open + lstat/fstat regular-file check + bounded
-   * byte cap before JSON.parse. Oversized or non-regular files count as
-   * corrupt and are never parsed.
-   */
   function readText(file) {
     return readHardenedText(file, { maxBytes: OUTBOX_MAX_ENTRY_BYTES });
+  }
+
+  function readLatestEntry(items) {
+    const file = path.join(storeDir, items[items.length - 1].name);
+    const read = readText(file);
+    if (read.quarantined || read.text === null) return null;
+    try { return parseEnvelope(read.text, file); } catch { return null; }
   }
 
   function parseEnvelope(text, file) {
@@ -285,29 +268,17 @@ export function createOutboxStore({
    * masked by older valid revisions (fail-closed on the highest raw
    * revision).
    */
-  function readRevisions(outboxId) {
+  function readRevisions(outboxId, preGroupedItems = null) {
     if (!storeDir) return [];
-    const names = readdirSafe(storeDir) ?? [];
-    const prefix = entryDirName(outboxId);
-    const matched = [];
-    for (const name of names) {
-      if (!name.startsWith(`${prefix}-r`)) continue;
-      const revision = Number(name.slice(prefix.length + 2, prefix.length + 8));
-      if (!Number.isInteger(revision) || revision < 1) continue;
-      matched.push({ name, revision });
-    }
-    matched.sort((a, b) => a.revision - b.revision);
+    const matched =
+      preGroupedItems ??
+      groupEntries(readDirNames(), OUTBOX_REV_PREFIX_RE).get(outboxId) ??
+      [];
     const entries = [];
     let corruptCount = 0;
     for (const item of matched) {
       const file = path.join(storeDir, item.name);
-      let read;
-      try {
-        read = readText(file);
-      } catch {
-        corruptCount += 1;
-        continue;
-      }
+      const read = readText(file);
       if (read.quarantined || read.text === null) {
         corruptCount += 1;
         continue;
@@ -317,11 +288,6 @@ export function createOutboxStore({
       } catch {
         corruptCount += 1;
       }
-    }
-    if (corruptCount > 0 && entries.length > 0) {
-      // Fail closed: a corrupt revision at or above the newest readable
-      // one means the entry's live state is unknown.
-      return { entries, corruptCount };
     }
     return { entries, corruptCount };
   }
@@ -339,28 +305,25 @@ export function createOutboxStore({
   }
 
   /**
-   * wx temp + fsync + linkSync CAS publish. Returns null on EEXIST conflict.
+   * wx temp + fsync + linkSync CAS publish. Returns conflict on EEXIST.
    * fsync failures are NOT swallowed: an unwritten temp must never link.
    */
   function publish(nextRevision, envelope) {
     if (!storeDir || readOnly) {
       return { ok: true, revision: nextRevision };
     }
-    ensureStoreDir();
     const target = entryPath(storeDir, envelope.outbox_id, nextRevision);
-    const temp = path.join(
-      storeDir,
-      `${TMP_FILE_PREFIX}${process.pid}-${randomUUID()}`,
-    );
-    const result = publishCasFile({
-      tempPath: temp,
+    const published = publishCasFile({
+      dir: storeDir,
+      tmpPrefix: TMP_FILE_PREFIX,
+      ensureDir: true,
       targetPath: target,
-      text: JSON.stringify(envelope),
+      payload: envelope,
       fsync: true,
       onError: (error) =>
         new OutboxStoreError(`Unable to publish outbox revision (${target}).`, { cause: error }),
     });
-    if (!result.ok) return result;
+    if (!published.ok) return { ok: false, conflict: true };
     // Mandatory post-link highest-revision re-scan.
     const state = highestRevision(envelope.outbox_id);
     if (state.entry && state.entry.revision === nextRevision) {
@@ -459,33 +422,10 @@ export function createOutboxStore({
       throw new TypeError('leaseMs must be a positive number.');
     }
     if (!storeDir) return null;
-    const names = readdirSafe(storeDir) ?? [];
-    const groups = new Map();
-    for (const name of names) {
-      const match = OUTBOX_ENTRY_RE.exec(name);
-      if (!match) continue;
-      const outboxId = `o-${match[1]}`;
-      if (!groups.has(outboxId)) groups.set(outboxId, []);
-      groups.get(outboxId).push({ name, revision: Number(match[2]) });
-    }
     const claimable = [];
-    for (const [outboxId, items] of groups.entries()) {
-      items.sort((a, b) => a.revision - b.revision);
-      const latest = items[items.length - 1];
-      const file = path.join(storeDir, latest.name);
-      let read;
-      try {
-        read = readText(file);
-      } catch {
-        continue;
-      }
-      if (read.quarantined || read.text === null) continue;
-      let entry;
-      try {
-        entry = parseEnvelope(read.text, file);
-      } catch {
-        continue;
-      }
+    for (const [outboxId, items] of groupEntries(readDirNames()).entries()) {
+      const entry = readLatestEntry(items);
+      if (!entry) continue;
       if (entry.state !== 'pending') continue;
       if (isoMs(entry.next_attempt_at, 0) > isoMs(nowValue, Date.now())) continue;
       // B-02 lock: bound enforcement BEFORE claiming. An entry that has
@@ -723,48 +663,18 @@ export function createOutboxStore({
 
   function recover(nowValue) {
     if (!storeDir) return { recovered: 0, dead_lettered: 0 };
-    // Bounded orphan temp cleanup: only stale temp files (older than
-    // ORPHAN_TMP_MAX_AGE_MS) are removed — fresh temps from a live writer
-    // are preserved.
     const nowMs = isoMs(nowValue, Date.now());
-    const names = readdirSafe(storeDir) ?? [];
-    for (const name of names) {
-      if (!name.startsWith(TMP_FILE_PREFIX)) continue;
-      try {
-        const stat = fs.statSync(path.join(storeDir, name));
-        if (stat.mtimeMs >= nowMs - ORPHAN_TMP_MAX_AGE_MS) continue;
-        fs.unlinkSync(path.join(storeDir, name));
-      } catch {
-        // best-effort
-      }
-    }
-    const groups = new Map();
-    for (const name of names) {
-      const match = OUTBOX_ENTRY_RE.exec(name);
-      if (!match) continue;
-      const outboxId = `o-${match[1]}`;
-      if (!groups.has(outboxId)) groups.set(outboxId, []);
-      groups.get(outboxId).push({ name, revision: Number(match[2]) });
-    }
+    const names = readDirNames();
+    sweepOrphanTemps(storeDir, names, {
+      prefixes: [TMP_FILE_PREFIX],
+      nowMs,
+      maxAgeMs: ORPHAN_TMP_MAX_AGE_MS,
+    });
     let recovered = 0;
     let deadLettered = 0;
-    for (const [outboxId, items] of groups.entries()) {
-      items.sort((a, b) => a.revision - b.revision);
-      const latest = items[items.length - 1];
-      const file = path.join(storeDir, latest.name);
-      let read;
-      try {
-        read = readText(file);
-      } catch {
-        continue;
-      }
-      if (read.quarantined || read.text === null) continue;
-      let entry;
-      try {
-        entry = parseEnvelope(read.text, file);
-      } catch {
-        continue;
-      }
+    for (const [outboxId, items] of groupEntries(names).entries()) {
+      const entry = readLatestEntry(items);
+      if (!entry) continue;
       if (entry.state !== 'in_flight') continue;
       if (isoMs(entry.lease_expires_at, NaN) <= nowMs) {
         if (entry.attempts >= entry.max_attempts) {
@@ -804,34 +714,11 @@ export function createOutboxStore({
 
   function compact(nowValue) {
     if (!storeDir) return { compacted: 0 };
-    const names = readdirSafe(storeDir) ?? [];
-    const groups = new Map();
-    for (const name of names) {
-      const match = OUTBOX_ENTRY_RE.exec(name);
-      if (!match) continue;
-      const outboxId = `o-${match[1]}`;
-      if (!groups.has(outboxId)) groups.set(outboxId, []);
-      groups.get(outboxId).push({ name, revision: Number(match[2]) });
-    }
     const nowMs = isoMs(nowValue, Date.now());
     let compacted = 0;
-    for (const [outboxId, items] of groups.entries()) {
-      items.sort((a, b) => a.revision - b.revision);
-      const highest = items[items.length - 1];
-      const file = path.join(storeDir, highest.name);
-      let read;
-      try {
-        read = readText(file);
-      } catch {
-        continue;
-      }
-      if (read.quarantined || read.text === null) continue;
-      let entry;
-      try {
-        entry = parseEnvelope(read.text, file);
-      } catch {
-        continue;
-      }
+    for (const [outboxId, items] of groupEntries(readDirNames()).entries()) {
+      const entry = readLatestEntry(items);
+      if (!entry) continue;
       if (!TERMINAL_STATES.has(entry.state)) continue;
       if (entry.state === 'compacted') continue;
       if (isoMs(entry.updated_at, NaN) > nowMs - OUTBOX_COMPACT_AFTER_MS) continue;
@@ -847,19 +734,8 @@ export function createOutboxStore({
       tombstone.revision = entry.revision + 1;
       const published = publish(tombstone.revision, tombstone);
       if (!published.ok) continue;
-      const hash = `${entryDirName(outboxId)}-r`;
       for (let revision = 1; revision <= entry.revision; revision += 1) {
-        const oldPath = path.join(
-          storeDir,
-          `o-${outboxId.slice(2)}-r${String(revision).padStart(6, '0')}.json`,
-        );
-        try {
-          fs.unlinkSync(oldPath);
-        } catch (error) {
-          if (error?.code !== 'ENOENT') {
-            // best-effort exact-enumerated cleanup
-          }
-        }
+        unlinkBestEffort(entryPath(storeDir, outboxId, revision));
       }
       compacted += 1;
     }
@@ -876,15 +752,8 @@ export function createOutboxStore({
       corrupt: 0,
     };
     if (!storeDir) return counts;
-    const names = readdirSafe(storeDir) ?? [];
-    const seen = new Set();
-    for (const name of names) {
-      const match = OUTBOX_ENTRY_RE.exec(name);
-      if (!match) continue;
-      const outboxId = `o-${match[1]}`;
-      if (seen.has(outboxId)) continue;
-      seen.add(outboxId);
-      const scan = readRevisions(outboxId);
+    for (const [outboxId, items] of groupEntries(readDirNames(), OUTBOX_REV_PREFIX_RE).entries()) {
+      const scan = readRevisions(outboxId, items);
       if (scan.corruptCount > 0) {
         counts.corrupt += 1;
         continue;
@@ -901,19 +770,9 @@ export function createOutboxStore({
 
   function list({ state = null, limit = 100 } = {}) {
     if (!storeDir) return [];
-    const names = readdirSafe(storeDir) ?? [];
-    const groups = new Map();
-    for (const name of names) {
-      const match = OUTBOX_ENTRY_RE.exec(name);
-      if (!match) continue;
-      const outboxId = `o-${match[1]}`;
-      if (!groups.has(outboxId)) groups.set(outboxId, []);
-      groups.get(outboxId).push({ name, revision: Number(match[2]) });
-    }
     const out = [];
-    for (const [outboxId, items] of groups.entries()) {
-      items.sort((a, b) => a.revision - b.revision);
-      const scan = readRevisions(outboxId);
+    for (const [outboxId, items] of groupEntries(readDirNames(), OUTBOX_REV_PREFIX_RE).entries()) {
+      const scan = readRevisions(outboxId, items);
       if (scan.corruptCount > 0) continue;
       const entry = scan.entries[scan.entries.length - 1];
       if (!entry) continue;

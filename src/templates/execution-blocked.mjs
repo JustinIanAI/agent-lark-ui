@@ -300,7 +300,7 @@ function validateUnblockOptionItems(value, field, label, missing, errors) {
   const normalized = [];
   let valid = true;
   for (let index = 0; index < value.length; index += 1) {
-    if (!Object.prototype.hasOwnProperty.call(value, index)) {
+    if (!Object.hasOwn(value, index)) {
       valid = false;
       continue;
     }
@@ -373,7 +373,7 @@ function validateUnblockOptions(options, missing, errors) {
   let namesComplete = true;
 
   for (let index = 0; index < options.length; index += 1) {
-    if (!Object.prototype.hasOwnProperty.call(options, index)) {
+    if (!Object.hasOwn(options, index)) {
       namesComplete = false;
       continue;
     }

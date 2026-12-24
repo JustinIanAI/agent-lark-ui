@@ -58,7 +58,7 @@ const FEED_DEDUP_KEYS = Object.freeze([
 ]);
 
 function hasOwnInput(args) {
-  return Object.prototype.hasOwnProperty.call(args, 'input');
+  return Object.hasOwn(args, 'input');
 }
 
 function applyIntentToCard(card, intent) {
@@ -211,7 +211,7 @@ export function createSendHandler(ctx) {
 
   const resolveFeedDedupOptions = (args) => {
     if (
-      !Object.prototype.hasOwnProperty.call(args, 'feed_dedup') ||
+      !Object.hasOwn(args, 'feed_dedup') ||
       args.feed_dedup === undefined
     ) {
       return { enabled: false, errors: [], options: null };
@@ -234,7 +234,7 @@ export function createSendHandler(ctx) {
       }
     }
     let resolvedFilePath = null;
-    if (!Object.prototype.hasOwnProperty.call(raw, 'file_path')) {
+    if (!Object.hasOwn(raw, 'file_path')) {
       errors.push({
         path: 'arguments.feed_dedup.file_path',
         why: 'is required',

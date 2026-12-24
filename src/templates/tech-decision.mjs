@@ -288,7 +288,7 @@ function validateAlternativeList(alternatives, missing, errors) {
   let namesComplete = true;
 
   for (let index = 0; index < alternatives.length; index += 1) {
-    if (!Object.prototype.hasOwnProperty.call(alternatives, index)) {
+    if (!Object.hasOwn(alternatives, index)) {
       namesComplete = false;
       continue;
     }
@@ -471,7 +471,7 @@ function validateAlternativeItems(value, field, label, missing, errors) {
   const normalized = [];
   let valid = true;
   for (let index = 0; index < value.length; index += 1) {
-    if (!Object.prototype.hasOwnProperty.call(value, index)) {
+    if (!Object.hasOwn(value, index)) {
       valid = false;
       continue;
     }

@@ -128,7 +128,7 @@ function leaseIdFrom(options) {
   if (
     options &&
     typeof options === 'object' &&
-    Object.prototype.hasOwnProperty.call(options, 'lease_id')
+    Object.hasOwn(options, 'lease_id')
   ) {
     return options.lease_id;
   }
@@ -2279,14 +2279,14 @@ export class HitlRequestStore {
       const normalized = options ?? {};
       reason = normalized.reason ?? null;
       optionNow = normalized.now;
-      if (Object.prototype.hasOwnProperty.call(normalized, 'lease_id')) {
+      if (Object.hasOwn(normalized, 'lease_id')) {
         expectedLeaseId = normalized.lease_id;
       } else if (typeof extra === 'string') {
         expectedLeaseId = extra;
       } else if (
         extra &&
         typeof extra === 'object' &&
-        Object.prototype.hasOwnProperty.call(extra, 'lease_id')
+        Object.hasOwn(extra, 'lease_id')
       ) {
         expectedLeaseId = extra.lease_id;
       }

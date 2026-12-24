@@ -193,7 +193,7 @@ export function createMcpServer(options = {}) {
     if (!isPlainObject(message)) {
       return rpcError(null, -32600, 'Invalid Request');
     }
-    const hasId = Object.prototype.hasOwnProperty.call(message, 'id');
+    const hasId = Object.hasOwn(message, 'id');
     const id = hasId ? message.id : undefined;
     if (
       hasId &&
@@ -301,10 +301,10 @@ export function createMcpServer(options = {}) {
         const reportedBy = scrubForSchema(args.reported_by);
         if (summary !== args.summary || reportedBy !== args.reported_by) {
           schemaArgs = { ...args };
-          if (Object.prototype.hasOwnProperty.call(args, 'summary')) {
+          if (Object.hasOwn(args, 'summary')) {
             schemaArgs.summary = summary;
           }
-          if (Object.prototype.hasOwnProperty.call(args, 'reported_by')) {
+          if (Object.hasOwn(args, 'reported_by')) {
             schemaArgs.reported_by = reportedBy;
           }
         }
@@ -400,7 +400,7 @@ export function createMcpServer(options = {}) {
     } catch (error) {
       const hasValidId =
         isPlainObject(message) &&
-        Object.prototype.hasOwnProperty.call(message, 'id') &&
+        Object.hasOwn(message, 'id') &&
         (typeof message.id === 'string' ||
           typeof message.id === 'number' ||
           message.id === null);

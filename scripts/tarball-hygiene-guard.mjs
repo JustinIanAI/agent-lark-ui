@@ -235,7 +235,7 @@ function checkPackage(root, findings) {
   );
   field(pkg.engines?.node === '>=22.0.0', 'engines.node', 'engines.node must be >=22.0.0');
   field(!pkg.private || pkg.private === false, 'private', 'private must be absent or false');
-  field(!Object.prototype.hasOwnProperty.call(pkg, 'publishConfig'), 'publishConfig', 'publishConfig must be absent');
+  field(!Object.hasOwn(pkg, 'publishConfig'), 'publishConfig', 'publishConfig must be absent');
 
   const bins = pkg.bin && typeof pkg.bin === 'object' ? Object.keys(pkg.bin).sort() : [];
   if (JSON.stringify(bins) !== JSON.stringify(EXPECTED_BINS)) {

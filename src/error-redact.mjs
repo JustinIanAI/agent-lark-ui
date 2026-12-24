@@ -369,12 +369,12 @@ export function isErrorLike(value) {
   if (value instanceof Error) return true;
   try {
     if (value.isAxiosError === true) return true;
-    const hasConfig = Object.prototype.hasOwnProperty.call(value, 'config');
+    const hasConfig = Object.hasOwn(value, 'config');
     if (!hasConfig) return false;
     return (
-      Object.prototype.hasOwnProperty.call(value, 'headers') ||
-      Object.prototype.hasOwnProperty.call(value, 'request') ||
-      Object.prototype.hasOwnProperty.call(value, 'response')
+      Object.hasOwn(value, 'headers') ||
+      Object.hasOwn(value, 'request') ||
+      Object.hasOwn(value, 'response')
     );
   } catch {
     return true;

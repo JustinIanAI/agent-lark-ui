@@ -673,7 +673,7 @@ function validateProfile(input) {
         }
       }
       for (const kind of INTENT_KINDS) {
-        if (!Object.prototype.hasOwnProperty.call(templates, kind)) {
+        if (!Object.hasOwn(templates, kind)) {
           errors.push({
             code: 'INVALID_TYPE',
             path: `$.intent_header_templates.${kind}`,

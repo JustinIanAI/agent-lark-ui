@@ -84,7 +84,7 @@ function cloneFrozenValue(value, seen = new WeakMap()) {
     const cloned = [];
     seen.set(value, cloned);
     for (let index = 0; index < value.length; index += 1) {
-      if (!Object.prototype.hasOwnProperty.call(value, index)) continue;
+      if (!Object.hasOwn(value, index)) continue;
       cloned[index] = cloneFrozenValue(value[index], seen);
     }
     return Object.freeze(cloned);
@@ -147,7 +147,7 @@ function normalizeCapabilities(id, capabilities) {
   }
   const normalizedProtocols = [];
   for (let index = 0; index < protocols.length; index += 1) {
-    if (!Object.prototype.hasOwnProperty.call(protocols, index)) {
+    if (!Object.hasOwn(protocols, index)) {
       fail(
         `Channel "${id}" capabilities.protocols must not contain sparse holes.`,
       );

@@ -633,7 +633,7 @@ function validateChecks(checks, errors) {
   const normalized = [];
   for (let checkIndex = 0; checkIndex < checks.length; checkIndex += 1) {
     const prefix = `checks[${checkIndex}]`;
-    if (!Object.prototype.hasOwnProperty.call(checks, checkIndex)) {
+    if (!Object.hasOwn(checks, checkIndex)) {
       errors.push(
         errorEntry(
           prefix,
@@ -775,7 +775,7 @@ function validateRisks(risks, errors) {
   const normalized = [];
   for (let riskIndex = 0; riskIndex < risks.length; riskIndex += 1) {
     const field = `risks[${riskIndex}]`;
-    if (!Object.prototype.hasOwnProperty.call(risks, riskIndex)) {
+    if (!Object.hasOwn(risks, riskIndex)) {
       errors.push(
         errorEntry(
           field,
@@ -928,7 +928,7 @@ function validateChangeHighlights(value, errors) {
   const normalized = [];
   for (let index = 0; index < value.length; index += 1) {
     const prefix = `change_highlights[${index}]`;
-    if (!Object.prototype.hasOwnProperty.call(value, index)) {
+    if (!Object.hasOwn(value, index)) {
       errors.push(
         errorEntry(
           prefix,
@@ -960,7 +960,7 @@ function validateChangeHighlights(value, errors) {
       }
     }
     let moduleValue = null;
-    if (!Object.prototype.hasOwnProperty.call(entry, 'module')) {
+    if (!Object.hasOwn(entry, 'module')) {
       errors.push(errorEntry(`${prefix}.module`, 'INVALID_LENGTH', 'is required', hint));
       valid = false;
     } else if (typeof entry.module !== 'string') {
@@ -997,7 +997,7 @@ function validateChangeHighlights(value, errors) {
       moduleValue = entry.module.trim();
     }
     let summaryValue = null;
-    if (!Object.prototype.hasOwnProperty.call(entry, 'summary')) {
+    if (!Object.hasOwn(entry, 'summary')) {
       errors.push(errorEntry(`${prefix}.summary`, 'INVALID_LENGTH', 'is required', hint));
       valid = false;
     } else if (typeof entry.summary !== 'string') {
@@ -1034,7 +1034,7 @@ function validateChangeHighlights(value, errors) {
       summaryValue = entry.summary.trim();
     }
     let filesValue;
-    if (Object.prototype.hasOwnProperty.call(entry, 'files')) {
+    if (Object.hasOwn(entry, 'files')) {
       if (!Array.isArray(entry.files)) {
         errors.push(
           errorEntry(`${prefix}.files`, 'INVALID_TYPE', 'must be an array', hint),
@@ -1055,7 +1055,7 @@ function validateChangeHighlights(value, errors) {
         const files = [];
         entry.files.forEach((file, fileIndex) => {
           const filePath = `${prefix}.files[${fileIndex}]`;
-          if (!Object.prototype.hasOwnProperty.call(entry.files, fileIndex)) {
+          if (!Object.hasOwn(entry.files, fileIndex)) {
             errors.push(
               errorEntry(
                 filePath,
@@ -1511,7 +1511,7 @@ function validateInternal(rawInput, secrets = []) {
       );
     } else {
       for (let index = 0; index < input.options.length; index += 1) {
-        if (!Object.prototype.hasOwnProperty.call(input.options, index)) {
+        if (!Object.hasOwn(input.options, index)) {
           missing.push(
             missingEntry(
               `options[${index}]`,
@@ -1528,7 +1528,7 @@ function validateInternal(rawInput, secrets = []) {
     const value = input[field];
     if (!Array.isArray(value)) continue;
     for (let index = 0; index < value.length; index += 1) {
-      if (!Object.prototype.hasOwnProperty.call(value, index)) {
+      if (!Object.hasOwn(value, index)) {
         errors.push(
           errorEntry(
             `${field}[${index}]`,

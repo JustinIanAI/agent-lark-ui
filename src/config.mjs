@@ -42,6 +42,8 @@ export const DEFAULT_OUTBOX_DRAIN_MS = 5_000;
 export const DEFAULT_OUTBOX_COMPACT_MS = 3_600_000;
 /** Default periodic inbound inbox GC interval (ms) when inboundInboxDir is enabled. */
 export const DEFAULT_INBOUND_GC_MS = 300_000;
+/** Default max concurrent chats polled during an inbound reconciliation sweep. */
+export const DEFAULT_INBOUND_SWEEP_CONCURRENCY = 4;
 
 const EMOJI_OPT_OUT_VALUES = new Set(['none', 'off', 'false']);
 const EMOJI_TYPE_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -865,6 +867,13 @@ export function loadConfig({
   const inboundSweepMaxPages = inboundEnabled
     ? parseNonNegativeInt(raw('AGENT_LARK_INBOUND_SWEEP_MAX_PAGES'), 20, 'AGENT_LARK_INBOUND_SWEEP_MAX_PAGES')
     : null;
+  const inboundSweepConcurrency = inboundEnabled
+    ? parsePositiveInt(
+        raw('AGENT_LARK_INBOUND_SWEEP_CONCURRENCY'),
+        DEFAULT_INBOUND_SWEEP_CONCURRENCY,
+        'AGENT_LARK_INBOUND_SWEEP_CONCURRENCY',
+      )
+    : null;
   const inboundBatchByRoot = inboundEnabled
     ? parseBoolean(raw('AGENT_LARK_INBOUND_BATCH_BY_ROOT'), false)
     : false;
@@ -924,6 +933,7 @@ export function loadConfig({
     inboundGcMs,
     inboundSweepBootstrapMs,
     inboundSweepMaxPages,
+    inboundSweepConcurrency,
     inboundBatchByRoot,
     inboundEarlyFlush,
     inboundAppendMerge,
@@ -978,6 +988,7 @@ export function describeConfig(config) {
     inbound_gc_ms: config.inboundGcMs ?? null,
     inbound_sweep_bootstrap_ms: config.inboundSweepBootstrapMs ?? null,
     inbound_sweep_max_pages: config.inboundSweepMaxPages ?? null,
+    inbound_sweep_concurrency: config.inboundSweepConcurrency ?? null,
     inbound_batch_by_root: config.inboundBatchByRoot === true,
     inbound_early_flush: config.inboundEarlyFlush === true,
     inbound_append_merge: config.inboundAppendMerge === true,

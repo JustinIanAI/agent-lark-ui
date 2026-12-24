@@ -6,6 +6,7 @@ import {
   HITL_PROTOCOL,
   LEGACY_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
+  REQUEST_ID_RE,
   SUPPORTED_PROTOCOLS,
   assertValidDecisionRequest,
   buildActionValue,
@@ -194,6 +195,12 @@ test('parseActionValue accepts both agent_hitl_v1 and legacy orca_hitl_v1', () =
   });
   assert.equal(parseActionValue({ ...value, protocol: 'other' }), null);
   assert.equal(parseActionValue({ ...value, request_id: '' }), null);
+  assert.equal(parseActionValue({ ...value, request_id: '__proto__' }), null);
+  assert.equal(parseActionValue({ ...value, request_id: ' req_1' }), null);
+  assert.equal(parseActionValue({ ...value, request_id: 'req 1' }), null);
+  assert.equal(parseActionValue({ ...value, request_id: 'a'.repeat(129) }), null);
+  assert.equal(REQUEST_ID_RE.test('req_1'), true);
+  assert.equal(REQUEST_ID_RE.test('__proto__'), false);
   assert.equal(parseActionValue({ ...value, choice_id: '' }), null);
   assert.equal(parseActionValue(null), null);
 });

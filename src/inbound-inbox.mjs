@@ -26,9 +26,10 @@
  * write; every timestamp comes from the injected `now`.
  */
 
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { sha256Hex } from './internal/utils.mjs';
 import {
   deriveContextHintFromRecord,
   normalizeContextHint,
@@ -81,10 +82,9 @@ const DISPATCHABLE_ENRICHMENT = new Set(['done', 'failed']);
 
 export class InboundInboxError extends Error {
   constructor(code, message, { cause, conflict, record } = {}) {
-    super(message);
+    super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'InboundInboxError';
     this.code = code;
-    if (cause !== undefined) this.cause = cause;
     if (conflict !== undefined) this.conflict = conflict;
     if (record !== undefined) this.record = record;
   }
@@ -92,10 +92,6 @@ export class InboundInboxError extends Error {
 
 function inboxError(code, message, extra) {
   return new InboundInboxError(code, message, extra);
-}
-
-function sha256Hex(value) {
-  return createHash('sha256').update(String(value), 'utf8').digest('hex');
 }
 
 /**

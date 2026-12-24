@@ -13,7 +13,7 @@ import {
   createConfiguredInbox,
   peekInboundQueue,
 } from '../../inbox-consumer.mjs';
-import { scrubText } from '../sanitize.mjs';
+import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import { invalidToolArguments } from '../validator.mjs';
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
@@ -57,7 +57,7 @@ export function createInboxHandlers(ctx) {
     try {
       const inbox = createConfiguredInbox(config, {
         now: inboxNow,
-        scrubber: (text) => scrubText(text, activeSecrets()),
+        scrubber: (text) => scrubConfiguredSecrets(text, activeSecrets()),
         ensure,
       });
       return { ok: true, inbox };

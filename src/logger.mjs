@@ -13,6 +13,7 @@
  */
 
 import { isErrorLike, sanitizeError } from './error-redact.mjs';
+import { normalizeSecrets, scrubConfiguredSecrets } from './secret-scrub.mjs';
 
 export const LOG_LEVELS = Object.freeze({
   debug: 10,
@@ -80,17 +81,8 @@ export function createLogger({
   now = () => new Date().toISOString(),
 } = {}) {
   const threshold = LOG_LEVELS[level] ?? LOG_LEVELS.info;
-  const secretList = secrets
-    .filter((secret) => typeof secret === 'string' && secret.length > 0)
-    .sort((a, b) => b.length - a.length);
-
-  const redact = (value) => {
-    let text = String(value);
-    for (const secret of secretList) {
-      text = text.split(secret).join('[REDACTED]');
-    }
-    return text;
-  };
+  const secretList = normalizeSecrets(secrets);
+  const redact = (value) => scrubConfiguredSecrets(value, secretList);
 
   const emit = (levelName, message, fields) => {
     if ((LOG_LEVELS[levelName] ?? LOG_LEVELS.info) < threshold) return;

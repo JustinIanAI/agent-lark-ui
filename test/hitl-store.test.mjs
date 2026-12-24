@@ -52,10 +52,14 @@ test('register persists a request across store instances', (t) => {
   ]);
 
   const dirPath = path.join(path.dirname(file), `${path.basename(file)}.d`);
-  const files = fs.readdirSync(dirPath);
+  const activeDir = path.join(dirPath, 'active');
+  const shards = fs.readdirSync(activeDir);
+  assert.equal(shards.length, 1);
+  const shardDir = path.join(activeDir, shards[0]);
+  const files = fs.readdirSync(shardDir);
   assert.equal(files.length, 1);
   assert.match(files[0], /^r-[0-9a-f]{64}\.r000001\.json$/);
-  const envelope = JSON.parse(fs.readFileSync(path.join(dirPath, files[0]), 'utf8'));
+  const envelope = JSON.parse(fs.readFileSync(path.join(shardDir, files[0]), 'utf8'));
   assert.equal(envelope.store_version, 2);
   assert.equal(envelope.revision, 1);
   assert.equal(envelope.record.status, 'pending');

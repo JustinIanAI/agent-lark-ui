@@ -238,15 +238,20 @@ test('P1-2 beginProcessing issues a unique lease_id and fences commitResolved/ro
   assert.equal(store.get('req_r1').status, 'processing');
   assert.equal(store.get('req_r1').last_error, null);
   const storeDir = `${file}.d`;
+  const walkJson = (root) => {
+    const out = [];
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      const full = path.join(root, entry.name);
+      if (entry.isDirectory()) out.push(...walkJson(full));
+      else if (entry.name.endsWith('.json')) out.push(entry.name);
+    }
+    return out;
+  };
+  const jsonNames = walkJson(storeDir);
   assert.ok(
-    fs
-      .readdirSync(storeDir)
-      .some((name) => /^r-[0-9a-f]{64}\.r000002\.json$/.test(name)),
+    jsonNames.some((name) => /^r-[0-9a-f]{64}\.r000002\.json$/.test(name)),
   );
-  assert.equal(
-    fs.readdirSync(storeDir).filter((name) => name.endsWith('.json')).length,
-    2,
-  );
+  assert.equal(jsonNames.length, 2);
 
   const goodRollback = store.rollbackPending('req_r1', {
     reason: 'transient',

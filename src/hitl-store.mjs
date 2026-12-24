@@ -1,9 +1,13 @@
 /**
  * Lock-free, immutable per-request revision store for `agent_hitl_v1`.
  *
- * State lives under `<dirname(filePath)>/<basename(filePath)>.d/` as one
- * immutable file per request revision:
- * `r-<sha256_hex(request_id)>.r<6-digit-revision>.json`.
+ * State lives under `<dirname(filePath)>/<basename(filePath)>.d/` in bounded
+ * prefix-sharded subdirectories:
+ * - `active/<hash[0..1]>/r-<sha256_hex(request_id)>.r<6-digit-revision>.json`
+ * - `tombstones/<hash[0..1]>/r-<sha256_hex(request_id)>.r<6-digit-revision>.json`
+ * - `subjects/<hash[0..1]>/s-<sha256_hex(subject_id)>.g<6-digit-generation>.json`
+ * Legacy flat `r-*.json` and `s-*.json` files directly under `.d/` remain
+ * transparently readable with lazy write-path migration.
  * Writers publish by hard-linking a complete, fully written temp file into
  * place (`fs.linkSync`), which the kernel resolves atomically without
  * clobbering an existing revision. There are no external lock files, no
@@ -44,6 +48,10 @@ const COMPACTION_STATUSES = new Set([
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const REVISION_FILE_RE = /^r-([0-9a-f]{64})\.r(\d{6})\.json$/;
 const SUBJECT_GEN_FILE_RE = /^s-([0-9a-f]{64})\.g(\d{6})\.json$/;
+const SHARD_DIR_RE = /^[0-9a-f]{2}$/;
+const ACTIVE_SUBDIR = 'active';
+const TOMBSTONES_SUBDIR = 'tombstones';
+const SUBJECTS_SUBDIR = 'subjects';
 const TMP_FILE_PREFIX = '.tmp-';
 const ORPHAN_TMP_MAX_AGE_MS = 10 * 60_000;
 const GENERATION_ALLOC_ATTEMPTS = 8;
@@ -166,16 +174,37 @@ function tempOwnerAlive(name) {
   }
 }
 
+function shardPrefix(hash) {
+  return hash.slice(0, 2);
+}
+
+function activeShardDir(storeDir, hash) {
+  return path.join(storeDir, ACTIVE_SUBDIR, shardPrefix(hash));
+}
+
+function tombstoneShardDir(storeDir, hash) {
+  return path.join(storeDir, TOMBSTONES_SUBDIR, shardPrefix(hash));
+}
+
+function subjectShardDir(storeDir, subjectHash) {
+  return path.join(storeDir, SUBJECTS_SUBDIR, shardPrefix(subjectHash));
+}
+
 function revisionPath(storeDir, requestId, revision) {
   const hash = sha256Hex(requestId);
   const padded = String(revision).padStart(6, '0');
-  return path.join(storeDir, `r-${hash}.r${padded}.json`);
+  return path.join(activeShardDir(storeDir, hash), `r-${hash}.r${padded}.json`);
+}
+
+function tombstoneRevisionPath(storeDir, hash, revision) {
+  const padded = String(revision).padStart(6, '0');
+  return path.join(tombstoneShardDir(storeDir, hash), `r-${hash}.r${padded}.json`);
 }
 
 function subjectGenPath(storeDir, subjectId, generation) {
   const hash = sha256Hex(subjectId);
   const padded = String(generation).padStart(6, '0');
-  return path.join(storeDir, `s-${hash}.g${padded}.json`);
+  return path.join(subjectShardDir(storeDir, hash), `s-${hash}.g${padded}.json`);
 }
 
 function terminalGuard(method, record) {
@@ -396,82 +425,192 @@ export class HitlRequestStore {
     };
   }
 
+  #collectRevisionMatchesForHash(hash, rootNamesOverride = null) {
+    const dir = this.#storeDirPath;
+    const prefix = `r-${hash}.r`;
+    const byRevision = new Map();
+    const scan = (scanDir, names, { isTombstoneDir, isFlat }) => {
+      if (!names) return;
+      for (const name of names) {
+        if (!name.startsWith(prefix)) continue;
+        const match = REVISION_FILE_RE.exec(name);
+        if (!match || match[1] !== hash) continue;
+        const revision = Number(match[2]);
+        const existing = byRevision.get(revision);
+        // Tombstone shard always wins same-revision ties; sharded active wins over flat.
+        if (
+          !existing ||
+          (isTombstoneDir && !existing.isTombstoneDir) ||
+          (!isFlat && existing.isFlat && !existing.isTombstoneDir)
+        ) {
+          byRevision.set(revision, {
+            name,
+            file: path.join(scanDir, name),
+            revision,
+            isTombstoneDir,
+            isFlat,
+          });
+        }
+      }
+    };
+    const actDir = activeShardDir(dir, hash);
+    scan(actDir, this.#readdirSafe(actDir), { isTombstoneDir: false, isFlat: false });
+    const tombDir = tombstoneShardDir(dir, hash);
+    scan(tombDir, this.#readdirSafe(tombDir), { isTombstoneDir: true, isFlat: false });
+    const rootNames = rootNamesOverride ?? this.#readdirSafe(dir);
+    scan(dir, rootNames, { isTombstoneDir: false, isFlat: true });
+    return [...byRevision.values()].sort((a, b) => a.revision - b.revision);
+  }
+
+  #hasTombstoneForHash(hash) {
+    const tombDir = tombstoneShardDir(this.#storeDirPath, hash);
+    const names = this.#readdirSafe(tombDir);
+    if (!names) return false;
+    const prefix = `r-${hash}.r`;
+    for (const name of names) {
+      if (!name.startsWith(prefix)) continue;
+      const match = REVISION_FILE_RE.exec(name);
+      if (match && match[1] === hash) return true;
+    }
+    return false;
+  }
+
   #readRevisionEntriesForRequest(requestId) {
     const hash = sha256Hex(requestId);
-    const dir = this.#storeDirPath;
-    const names = this.#readdirSafe(dir);
-    if (!names) return { hash, entries: [] };
-    const matched = [];
-    for (const name of names) {
-      const match = REVISION_FILE_RE.exec(name);
-      if (!match || match[1] !== hash) continue;
-      matched.push({ name, revision: Number(match[2]) });
-    }
-    matched.sort((a, b) => a.revision - b.revision);
-    const entries = [];
-    for (const item of matched) {
-      const file = path.join(dir, item.name);
-      const text = this.#readText(file);
-      if (text === null) continue;
-      const parsed = this.#parseRevisionText(text, file, {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const matched = this.#collectRevisionMatchesForHash(hash);
+      if (matched.length === 0) return { hash, highest: null, revisionSet: [] };
+      const highestMeta = matched[matched.length - 1];
+      const text = this.#readText(highestMeta.file);
+      if (text === null) {
+        // Concurrent compaction may have unlinked this slot after publishing a
+        // higher tombstone; re-scan once to pick up the new highest revision.
+        continue;
+      }
+      const parsed = this.#parseRevisionText(text, highestMeta.file, {
         expectedHash: hash,
-        expectedRevision: item.revision,
+        expectedRevision: highestMeta.revision,
         requestedId: requestId,
       });
-      entries.push({ ...parsed, file });
+      return {
+        hash,
+        highest: {
+          ...parsed,
+          file: highestMeta.file,
+          isTombstoneDir: highestMeta.isTombstoneDir,
+          isFlat: highestMeta.isFlat,
+        },
+        revisionSet: matched.map((item) => item.revision),
+      };
     }
-    return { hash, entries };
+    return { hash, highest: null, revisionSet: [] };
+  }
+
+  #collectActiveRevisionFiles(rootNamesOverride = null, { includeKnownCompacted = false } = {}) {
+    const dir = this.#storeDirPath;
+    const groups = new Map();
+    const addFromDir = (scanDir, names, isFlat) => {
+      if (!names) return;
+      for (const name of names) {
+        if (name.startsWith(TMP_FILE_PREFIX) || !name.startsWith('r-')) continue;
+        const match = REVISION_FILE_RE.exec(name);
+        if (!match) continue;
+        const hash = match[1];
+        if (!includeKnownCompacted && this.#knownCompactedHashes.has(hash)) continue;
+        if (!groups.has(hash)) groups.set(hash, []);
+        groups.get(hash).push({
+          name,
+          file: path.join(scanDir, name),
+          revision: Number(match[2]),
+          isTombstoneDir: false,
+          isFlat,
+        });
+      }
+    };
+    const activeRoot = path.join(dir, ACTIVE_SUBDIR);
+    const activeShards = this.#readdirSafe(activeRoot);
+    if (activeShards) {
+      for (const shard of activeShards) {
+        if (!SHARD_DIR_RE.test(shard)) continue;
+        const shardDir = path.join(activeRoot, shard);
+        addFromDir(shardDir, this.#readdirSafe(shardDir), false);
+      }
+    }
+    const rootNames = rootNamesOverride ?? this.#readdirSafe(dir);
+    addFromDir(dir, rootNames, true);
+    return groups;
+  }
+
+  #attachMatchingTombstones(groups) {
+    if (groups.size === 0) return;
+    const shardsNeeded = new Set();
+    for (const hash of groups.keys()) {
+      shardsNeeded.add(shardPrefix(hash));
+    }
+    const tombRoot = path.join(this.#storeDirPath, TOMBSTONES_SUBDIR);
+    for (const shard of shardsNeeded) {
+      const shardDir = path.join(tombRoot, shard);
+      const names = this.#readdirSafe(shardDir);
+      if (!names) continue;
+      for (const name of names) {
+        if (!name.startsWith('r-')) continue;
+        const match = REVISION_FILE_RE.exec(name);
+        if (!match) continue;
+        const hash = match[1];
+        if (!groups.has(hash)) continue;
+        groups.get(hash).push({
+          name,
+          file: path.join(shardDir, name),
+          revision: Number(match[2]),
+          isTombstoneDir: true,
+          isFlat: false,
+        });
+      }
+    }
   }
 
   #readAllRevisionGroups(namesOverride = null) {
-    const dir = this.#storeDirPath;
-    const names = namesOverride ?? this.#readdirSafe(dir);
-    const groups = new Map();
-    if (!names) return new Map();
-    for (const name of names) {
-      if (name.startsWith(TMP_FILE_PREFIX)) continue;
-      const match = REVISION_FILE_RE.exec(name);
-      if (!match) continue;
-      const hash = match[1];
-      if (this.#knownCompactedHashes.has(hash)) continue;
-      if (!groups.has(hash)) groups.set(hash, []);
-      groups.get(hash).push({ name, revision: Number(match[2]) });
-    }
+    const groups = this.#collectActiveRevisionFiles(namesOverride);
+    this.#attachMatchingTombstones(groups);
     const result = new Map();
     for (const [hash, files] of groups.entries()) {
-      files.sort((a, b) => a.revision - b.revision);
-      const entries = [];
-      for (const item of files) {
-        const file = path.join(dir, item.name);
-        const text = this.#readText(file);
+      files.sort(
+        (a, b) =>
+          a.revision - b.revision ||
+          Number(a.isTombstoneDir) - Number(b.isTombstoneDir) ||
+          Number(b.isFlat) - Number(a.isFlat),
+      );
+      let highest = null;
+      for (let i = files.length - 1; i >= 0; i -= 1) {
+        const item = files[i];
+        const text = this.#readText(item.file);
         if (text === null) continue;
-        const parsed = this.#parseRevisionText(text, file, {
+        const parsed = this.#parseRevisionText(text, item.file, {
           expectedHash: hash,
           expectedRevision: item.revision,
         });
-        entries.push({ ...parsed, file });
+        highest = { ...parsed, ...item };
+        break;
       }
-      if (entries.length === 0) continue;
-      const highest = entries[entries.length - 1];
+      if (!highest) continue;
       const id = highest.record.request_id;
-      for (const entry of entries) {
-        if (entry.record.request_id !== id) {
-          throw new HitlStoreError(
-            `HITL revision file is corrupt (${entry.file}); mixed request_id in group.`,
-          );
-        }
-      }
       const compacted = highest.record.status === COMPACTED_STATUS;
       if (compacted) {
         this.#knownCompactedHashes.add(hash);
       }
+      const revSet = [...new Set(files.map((entry) => entry.revision))].sort(
+        (a, b) => a - b,
+      );
       result.set(id, {
         found: true,
         compacted,
         revision: highest.revision,
         record: compacted ? null : highest.record,
         tombstone: compacted ? highest.record : null,
-        revisionSet: entries.map((entry) => entry.revision),
+        revisionSet: revSet,
+        highestFile: highest.file,
+        isTombstoneDir: highest.isTombstoneDir,
+        hash,
       });
     }
     return result;
@@ -501,8 +640,8 @@ export class HitlRequestStore {
 
   #readState(requestId) {
     if (!this.#filePath) return this.#readMemoryState(requestId);
-    const { entries } = this.#readRevisionEntriesForRequest(requestId);
-    if (entries.length === 0) {
+    const { highest, revisionSet } = this.#readRevisionEntriesForRequest(requestId);
+    if (!highest) {
       return {
         found: false,
         compacted: false,
@@ -511,7 +650,6 @@ export class HitlRequestStore {
         revisionSet: [],
       };
     }
-    const highest = entries[entries.length - 1];
     const compacted = highest.record.status === COMPACTED_STATUS;
     return {
       found: true,
@@ -519,7 +657,7 @@ export class HitlRequestStore {
       revision: highest.revision,
       record: compacted ? null : highest.record,
       tombstone: compacted ? highest.record : null,
-      revisionSet: entries.map((entry) => entry.revision),
+      revisionSet,
     };
   }
 
@@ -561,6 +699,7 @@ export class HitlRequestStore {
     if (legacy) {
       for (const [id, raw] of Object.entries(legacy.requests)) {
         if (revisions.has(id)) continue;
+        if (this.#hasTombstoneForHash(sha256Hex(id))) continue;
         if (!raw || typeof raw !== 'object') continue;
         merged.set(id, normalizeLegacyRecord(raw, id));
       }
@@ -677,13 +816,48 @@ export class HitlRequestStore {
   // Write-path helpers
   // -------------------------------------------------------------------------
 
-  #ensureStoreDir() {
-    fs.mkdirSync(this.#storeDirPath, { recursive: true, mode: 0o700 });
+  #ensureDir(dir) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     try {
-      fs.chmodSync(this.#storeDirPath, 0o700);
+      fs.chmodSync(dir, 0o700);
     } catch {
       // best effort mode hardening
     }
+  }
+
+  #ensureStoreDir() {
+    this.#ensureDir(this.#storeDirPath);
+  }
+
+  #ensureShardDir(category, hash) {
+    this.#ensureStoreDir();
+    const categoryDir = path.join(this.#storeDirPath, category);
+    this.#ensureDir(categoryDir);
+    const shardDir = path.join(categoryDir, shardPrefix(hash));
+    this.#ensureDir(shardDir);
+    return shardDir;
+  }
+
+  #moveTombstoneToShard(hash, revision, sourcePath) {
+    this.#ensureShardDir(TOMBSTONES_SUBDIR, hash);
+    const tombTarget = tombstoneRevisionPath(this.#storeDirPath, hash, revision);
+    if (path.resolve(sourcePath) !== path.resolve(tombTarget)) {
+      try {
+        fs.linkSync(sourcePath, tombTarget);
+      } catch (error) {
+        if (error?.code !== 'EEXIST') {
+          return sourcePath;
+        }
+      }
+      try {
+        fs.unlinkSync(sourcePath);
+      } catch (error) {
+        if (error?.code !== 'ENOENT') {
+          // best-effort cleanup of old tombstone copy
+        }
+      }
+    }
+    return tombTarget;
   }
 
   #writeTempFile(text, stampMs = null) {
@@ -735,6 +909,8 @@ export class HitlRequestStore {
       });
       return { ok: true, revision: nextRevision };
     }
+    const hash = sha256Hex(requestId);
+    this.#ensureShardDir(ACTIVE_SUBDIR, hash);
     const target = revisionPath(this.#storeDirPath, requestId, nextRevision);
     const envelope = {
       store_version: STORE_VERSION,
@@ -764,8 +940,29 @@ export class HitlRequestStore {
     }
     // Mandatory post-link highest-revision re-scan.
     const state = this.#readState(requestId);
-    if (state.found && state.revision === nextRevision) {
+    const publishingTombstone = nextRecord.status === COMPACTED_STATUS;
+    if (
+      state.found &&
+      state.revision === nextRevision &&
+      state.compacted === publishingTombstone
+    ) {
       return { ok: true, revision: nextRevision, path: target };
+    }
+    if (state.compacted && !publishingTombstone) {
+      if (state.revision === nextRevision) {
+        try {
+          fs.unlinkSync(target);
+        } catch {
+          // best-effort cleanup of inert dominated file
+        }
+      }
+      return {
+        ok: false,
+        dominated: true,
+        revision: nextRevision,
+        maxRevision: state.revision,
+        reason: 'compacted',
+      };
     }
     if (state.revision > nextRevision) {
       return {
@@ -891,24 +1088,25 @@ export class HitlRequestStore {
     };
   }
 
-  #cleanupCompactedLeftovers(names) {
-    const groups = new Map();
-    for (const name of names) {
-      const match = REVISION_FILE_RE.exec(name);
-      if (!match) continue;
-      if (!groups.has(match[1])) groups.set(match[1], []);
-      groups.get(match[1]).push({ name, revision: Number(match[2]) });
-    }
+  #cleanupCompactedLeftovers(rootNames) {
+    const groups = this.#collectActiveRevisionFiles(rootNames, {
+      includeKnownCompacted: true,
+    });
+    this.#attachMatchingTombstones(groups);
     for (const [groupHash, files] of groups.entries()) {
       if (files.length < 2) continue;
-      files.sort((a, b) => a.revision - b.revision);
+      files.sort(
+        (a, b) =>
+          a.revision - b.revision ||
+          Number(a.isTombstoneDir) - Number(b.isTombstoneDir) ||
+          Number(b.isFlat) - Number(a.isFlat),
+      );
       const highest = files[files.length - 1];
-      const file = path.join(this.#storeDirPath, highest.name);
-      const text = this.#readText(file);
+      const text = this.#readText(highest.file);
       if (text === null) continue;
       // Validate the full tombstone envelope AND filename/payload hash binding
       // before touching any lower revision.
-      const parsed = this.#parseRevisionText(text, file, {
+      const parsed = this.#parseRevisionText(text, highest.file, {
         expectedRevision: highest.revision,
         expectedHash: groupHash,
       });
@@ -918,17 +1116,21 @@ export class HitlRequestStore {
       // Validate every lower revision in the group before any unlink so a
       // corrupt/mismatched member fails closed with zero deletions.
       for (const item of files) {
-        if (item.revision >= highest.revision) continue;
-        const lower = path.join(this.#storeDirPath, item.name);
-        const lowerText = this.#readText(lower);
+        if (item.file === highest.file) continue;
+        if (item.revision > highest.revision) continue;
+        const lowerText = this.#readText(item.file);
         if (lowerText === null) continue;
-        this.#parseRevisionText(lowerText, lower, {
+        this.#parseRevisionText(lowerText, item.file, {
           expectedRevision: item.revision,
           expectedHash: groupHash,
           requestedId: tombstoneRequestId,
         });
-        toUnlink.push(lower);
+        toUnlink.push(item.file);
       }
+      if (!highest.isTombstoneDir) {
+        this.#moveTombstoneToShard(groupHash, highest.revision, highest.file);
+      }
+      this.#knownCompactedHashes.add(groupHash);
       for (const lower of toUnlink) {
         try {
           fs.unlinkSync(lower);
@@ -974,7 +1176,6 @@ export class HitlRequestStore {
   }
 
   #maybeCompact(nowMs, opNow, namesOverride = null, { subjectHash = null } = {}) {
-    const groups = new Set();
     const names = namesOverride ?? this.#readdirSafe(this.#storeDirPath);
     if (!names) return;
     if (subjectHash) {
@@ -983,15 +1184,9 @@ export class HitlRequestStore {
         this.#pruneSubjectGenerationsForEntries(subjectEntries);
       }
     }
-    for (const name of names) {
-      const match = REVISION_FILE_RE.exec(name);
-      if (!match) continue;
-      const hash = match[1];
-      if (this.#knownCompactedHashes.has(hash)) continue;
-      groups.add(hash);
-    }
-    if (groups.size <= COMPACT_AFTER_RECORDS) return;
-    const growthSinceLastCheck = groups.size - this.#lastCompactCheckCount;
+    const activeGroups = this.#collectActiveRevisionFiles(names);
+    if (activeGroups.size <= COMPACT_AFTER_RECORDS) return;
+    const growthSinceLastCheck = activeGroups.size - this.#lastCompactCheckCount;
     const elapsedSinceLastCheck = nowMs - this.#lastCompactCheckMs;
     if (
       this.#lastCompactCheckCount > 0 &&
@@ -1001,9 +1196,21 @@ export class HitlRequestStore {
     ) {
       return;
     }
-    this.#lastCompactCheckCount = groups.size;
+    this.#lastCompactCheckCount = activeGroups.size;
     this.#lastCompactCheckMs = nowMs;
-    const active = this.#readAllActiveStates(names);
+    const allGroups = this.#readAllRevisionGroups(names);
+    const active = new Map();
+    for (const [id, state] of allGroups.entries()) {
+      if (state.compacted) {
+        // Lazily migrate any legacy flat or active-dir tombstone into tombstones/<shard>/.
+        if (!state.isTombstoneDir && state.highestFile) {
+          this.#moveTombstoneToShard(state.hash, state.revision, state.highestFile);
+          this.#lastCompactCheckCount = Math.max(0, this.#lastCompactCheckCount - 1);
+        }
+        continue;
+      }
+      active.set(id, state);
+    }
     let terminalCount = 0;
     for (const state of active.values()) {
       if (TERMINAL_STATUSES.has(state.record.status)) terminalCount += 1;
@@ -1057,19 +1264,23 @@ export class HitlRequestStore {
       );
       if (!pub.ok) continue;
       const hash = sha256Hex(candidate.id);
+      this.#moveTombstoneToShard(hash, current.revision + 1, pub.path);
       this.#knownCompactedHashes.add(hash);
       this.#lastCompactCheckCount = Math.max(0, this.#lastCompactCheckCount - 1);
+      const actDir = activeShardDir(this.#storeDirPath, hash);
       for (let rev = 1; rev <= current.revision; rev += 1) {
         const padded = String(rev).padStart(6, '0');
-        const oldPath = path.join(
-          this.#storeDirPath,
-          `r-${hash}.r${padded}.json`,
-        );
-        try {
-          fs.unlinkSync(oldPath);
-        } catch (error) {
-          if (error?.code !== 'ENOENT') {
-            // best-effort exact-enumerated cleanup
+        const filename = `r-${hash}.r${padded}.json`;
+        for (const oldPath of [
+          path.join(actDir, filename),
+          path.join(this.#storeDirPath, filename),
+        ]) {
+          try {
+            fs.unlinkSync(oldPath);
+          } catch (error) {
+            if (error?.code !== 'ENOENT') {
+              // best-effort exact-enumerated cleanup
+            }
           }
         }
       }
@@ -1092,12 +1303,10 @@ export class HitlRequestStore {
     if (!legacy) {
       return { ok: true, imported: 0, skipped: 0, legacy_found: false };
     }
-    const names = this.#readdirSafe(this.#storeDirPath) ?? [];
-    const existingHashes = new Set();
-    for (const name of names) {
-      const match = REVISION_FILE_RE.exec(name);
-      if (match) existingHashes.add(match[1]);
-    }
+    const existingGroups = this.#collectActiveRevisionFiles(null, {
+      includeKnownCompacted: true,
+    });
+    const existingHashes = new Set(existingGroups.keys());
     for (const [legacyId, raw] of Object.entries(legacy.requests)) {
       if (!raw || typeof raw !== 'object') continue;
       const requestId =
@@ -1105,7 +1314,7 @@ export class HitlRequestStore {
           ? raw.request_id
           : legacyId;
       const hash = sha256Hex(requestId);
-      if (existingHashes.has(hash)) {
+      if (existingHashes.has(hash) || this.#hasTombstoneForHash(hash)) {
         skipped += 1;
         continue;
       }
@@ -1264,18 +1473,16 @@ export class HitlRequestStore {
   #allocateSubjectGeneration(subject, requestId, revision, atIso) {
     const subjectHash = sha256Hex(subject);
     for (let attempt = 0; attempt < GENERATION_ALLOC_ATTEMPTS; attempt += 1) {
-      const names = this.#readdirSafe(this.#storeDirPath) ?? [];
+      const entries = this.#listSubjectGenerationEntries(subjectHash);
       let highest = 0;
-      for (const name of names) {
-        const match = SUBJECT_GEN_FILE_RE.exec(name);
-        if (!match || match[1] !== subjectHash) continue;
-        const gen = Number(match[2]);
-        if (gen > highest) highest = gen;
+      for (const entry of entries) {
+        if (entry.generation > highest) highest = entry.generation;
       }
       const generation = highest + 1;
       if (generation > 999999) {
         throw new HitlStoreError('Subject generation limit exceeded.');
       }
+      this.#ensureShardDir(SUBJECTS_SUBDIR, subjectHash);
       const target = subjectGenPath(this.#storeDirPath, subject, generation);
       const envelope = {
         store_version: STORE_VERSION,
@@ -1348,22 +1555,32 @@ export class HitlRequestStore {
     return parsed;
   }
 
-  #listSubjectGenerationEntries(subjectHash, namesOverride = null) {
-    const names = namesOverride ?? this.#readdirSafe(this.#storeDirPath);
-    if (!names) return [];
+  #listSubjectGenerationEntries(subjectHash, rootNamesOverride = null) {
     const prefix = `s-${subjectHash}.g`;
-    const entries = [];
-    for (const name of names) {
-      if (!name.startsWith(prefix)) continue;
-      const match = SUBJECT_GEN_FILE_RE.exec(name);
-      if (!match || match[1] !== subjectHash) continue;
-      entries.push({
-        name,
-        file: path.join(this.#storeDirPath, name),
-        generation: Number(match[2]),
-      });
-    }
-    return entries;
+    const byGen = new Map();
+    const scan = (scanDir, names, isFlat) => {
+      if (!names) return;
+      for (const name of names) {
+        if (!name.startsWith(prefix)) continue;
+        const match = SUBJECT_GEN_FILE_RE.exec(name);
+        if (!match || match[1] !== subjectHash) continue;
+        const generation = Number(match[2]);
+        const existing = byGen.get(generation);
+        if (!existing || (!isFlat && existing.isFlat)) {
+          byGen.set(generation, {
+            name,
+            file: path.join(scanDir, name),
+            generation,
+            isFlat,
+          });
+        }
+      }
+    };
+    const subDir = subjectShardDir(this.#storeDirPath, subjectHash);
+    scan(subDir, this.#readdirSafe(subDir), false);
+    const rootNames = rootNamesOverride ?? this.#readdirSafe(this.#storeDirPath);
+    scan(this.#storeDirPath, rootNames, true);
+    return [...byGen.values()];
   }
 
   #pruneSubjectGenerationsForEntries(entries) {
@@ -1410,22 +1627,34 @@ export class HitlRequestStore {
     }
   }
 
-  #pruneAllSubjectGenerations(namesOverride = null) {
-    const names = namesOverride ?? this.#readdirSafe(this.#storeDirPath);
-    if (!names) return;
+  #pruneAllSubjectGenerations(rootNamesOverride = null) {
     const bySubject = new Map();
-    for (const name of names) {
-      if (!name.startsWith('s-')) continue;
-      const match = SUBJECT_GEN_FILE_RE.exec(name);
-      if (!match) continue;
-      const subjectHash = match[1];
-      if (!bySubject.has(subjectHash)) bySubject.set(subjectHash, []);
-      bySubject.get(subjectHash).push({
-        name,
-        file: path.join(this.#storeDirPath, name),
-        generation: Number(match[2]),
-      });
+    const scan = (scanDir, names) => {
+      if (!names) return;
+      for (const name of names) {
+        if (!name.startsWith('s-')) continue;
+        const match = SUBJECT_GEN_FILE_RE.exec(name);
+        if (!match) continue;
+        const subjectHash = match[1];
+        if (!bySubject.has(subjectHash)) bySubject.set(subjectHash, []);
+        bySubject.get(subjectHash).push({
+          name,
+          file: path.join(scanDir, name),
+          generation: Number(match[2]),
+        });
+      }
+    };
+    const subjectsRoot = path.join(this.#storeDirPath, SUBJECTS_SUBDIR);
+    const shards = this.#readdirSafe(subjectsRoot);
+    if (shards) {
+      for (const shard of shards) {
+        if (!SHARD_DIR_RE.test(shard)) continue;
+        const shardDir = path.join(subjectsRoot, shard);
+        scan(shardDir, this.#readdirSafe(shardDir));
+      }
     }
+    const rootNames = rootNamesOverride ?? this.#readdirSafe(this.#storeDirPath);
+    scan(this.#storeDirPath, rootNames);
     for (const entries of bySubject.values()) {
       if (entries.length <= 1) continue;
       this.#pruneSubjectGenerationsForEntries(entries);

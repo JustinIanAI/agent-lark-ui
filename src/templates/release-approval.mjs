@@ -84,7 +84,6 @@ const MAX_LIST_ITEM = 1000;
 const MAX_GATES = 8;
 const MIN_GATES = 2;
 const MAX_EVIDENCE = 20_000;
-const MAX_TABLE_CELL_CHARS = 10_000;
 const GATE_STATUS_LOCALIZED = Object.freeze({
   pass: '通过',
   fail: '未通过',

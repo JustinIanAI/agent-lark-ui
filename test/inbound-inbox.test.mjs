@@ -726,3 +726,84 @@ test('S1-T1: claimBatch rejects ENOSPC/EACCES on any member and rolls back alrea
     assert.equal(claimed[0].lease_id, claimed[1].lease_id);
   }
 });
+
+test('regression: status() executes 1 directory scan for N records instead of N + 1 scans', (t) => {
+  const dir = inboxDir(t);
+  let readdirCount = 0;
+  const inbox = createInboundInbox({
+    dir,
+    now: fixedNow(),
+    scrubber: (text) => text,
+    readdirSync: (target) => {
+      readdirCount += 1;
+      return fs.readdirSync(target);
+    },
+  });
+
+  const N = 25;
+  for (let i = 0; i < N; i += 1) {
+    const id = `om_status_${i}`;
+    inbox.enqueue(baseRecord({ message_id: id, chat_id: `oc_${i % 5}` }));
+    if (i % 3 === 0) {
+      markReady(inbox, id);
+      inbox.claimBatch(`oc_${i % 5}`);
+    } else if (i % 3 === 1) {
+      inbox.markDeadLetter([id], { error: 'boom' });
+    }
+  }
+  // Corrupt one extra record group.
+  const corruptHash = createHash('sha256').update(JSON.stringify(['om_corrupt'])).digest('hex');
+  fs.writeFileSync(path.join(dir, `i-${corruptHash}.r000001.json`), '{corrupt', 'utf8');
+
+  readdirCount = 0;
+  const counts = inbox.status();
+  assert.equal(readdirCount, 1, 'status() must scan inboxDir exactly once');
+  assert.equal(counts.total, N + 1);
+  assert.equal(counts.corrupt, 1);
+  assert.equal(
+    counts.received + counts.in_flight + counts.dispatched + counts.acked + counts.recalled + counts.dead_letter + counts.corrupt,
+    counts.total,
+  );
+});
+
+test('regression: claimBatch() + resolveAppendOf() share a single snapshot without extra directory scans', (t) => {
+  const dir = inboxDir(t);
+  let readdirCount = 0;
+  const inbox = createInboundInbox({
+    dir,
+    now: fixedNow(),
+    scrubber: (text) => text,
+    appendMerge: true,
+    readdirSync: (target) => {
+      readdirCount += 1;
+      return fs.readdirSync(target);
+    },
+  });
+
+  // Seed a prior dispatched batch in root_1.
+  inbox.enqueue(baseRecord({ message_id: 'om_prev', chat_id: 'oc_1', root_id: 'root_1' }));
+  markReady(inbox, 'om_prev');
+  const prevClaimed = inbox.claimBatch('oc_1');
+  inbox.markDispatched(['om_prev'], { batchId: prevClaimed[0].batch_id });
+
+  // Seed a new ready message in the same root_1.
+  inbox.enqueue(baseRecord({ message_id: 'om_next', chat_id: 'oc_1', root_id: 'root_1' }));
+  markReady(inbox, 'om_next');
+
+  // Reusing a pre-loaded snapshot should incur 0 scans during reclaim + claimBatch + resolveAppendOf
+  // (only the 1 post-link readHighest scan inside publish() for the 1 claimed message).
+  readdirCount = 0;
+  const snap = inbox.snapshot();
+  assert.equal(readdirCount, 1, 'snapshot() runs 1 directory scan');
+
+  inbox.reclaimExpiredLease({ at: 1_700_000_000_000, records: snap });
+  inbox.reclaimExpiredEnrichment({ at: 1_700_000_000_000, records: snap });
+  assert.equal(readdirCount, 1, 'reclaim helpers reuse snapshot without scanning');
+
+  const claimed = inbox.claimBatch('oc_1', { at: 1_700_000_000_000, records: snap });
+  assert.equal(claimed.length, 1);
+  assert.equal(claimed[0].append_of?.batch_id, prevClaimed[0].batch_id);
+  // 1 scan for snapshot() + 1 post-link readHighest() scan inside publish() = 2 total.
+  assert.equal(readdirCount, 2, 'claimBatch + resolveAppendOf reuse snapshot without extra scans');
+});
+

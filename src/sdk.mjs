@@ -11,11 +11,10 @@ export async function loadSdk() {
   try {
     return await import(SDK_PACKAGE);
   } catch (error) {
-    const wrapped = new Error(
+    throw new Error(
       `Cannot load ${SDK_PACKAGE}. Run "npm install" first.`,
+      { cause: error },
     );
-    wrapped.cause = error;
-    throw wrapped;
   }
 }
 

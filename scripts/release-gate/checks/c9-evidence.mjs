@@ -342,14 +342,3 @@ export async function runC9({
     failures,
   };
 }
-
-export function c9FailureCodes() {
-  return [
-    'C9_EVIDENCE_PENDING',
-    'C9_PUBLISH_TARBALL_MISMATCH',
-    'C9_TARBALL_SHA_MISMATCH',
-    'C9_DELTA_SCOPE_INVALID',
-    'C9_COMMIT_MISMATCH',
-    'C9_EVIDENCE_SANITIZATION',
-  ];
-}

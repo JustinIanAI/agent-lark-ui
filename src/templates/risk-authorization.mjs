@@ -108,7 +108,6 @@ const MAX_LIST_ITEM = 1000;
 const MAX_EVIDENCE = 20_000;
 const MAX_IMAGES = 5;
 const MAX_TABLES = 3;
-const MAX_TABLE_CELL_CHARS = 10_000;
 const RISK_LEVELS = Object.freeze(['low', 'medium', 'high', 'critical']);
 
 const TOP_LEVEL_FIELDS = Object.freeze([

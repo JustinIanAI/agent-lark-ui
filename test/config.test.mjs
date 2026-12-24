@@ -706,6 +706,7 @@ test('S1-T2: inbound keys are null when AGENT_LARK_INBOUND_INBOX_DIR is unset', 
   assert.equal(config.inboundMaxRetries, null);
   assert.equal(config.inboundSweepMs, null);
   assert.equal(config.inboundRetentionMs, null);
+  assert.equal(config.inboundGcMs, null);
   assert.equal(config.inboundSweepBootstrapMs, null);
   assert.equal(config.inboundSweepMaxPages, null);
   const summary = describeConfig(config);
@@ -715,6 +716,7 @@ test('S1-T2: inbound keys are null when AGENT_LARK_INBOUND_INBOX_DIR is unset', 
   assert.equal(summary.inbound_ack_timeout_ms, null);
   assert.equal(summary.inbound_max_retries, null);
   assert.equal(summary.inbound_retention_ms, null);
+  assert.equal(summary.inbound_gc_ms, null);
   assert.equal(summary.inbound_sweep_bootstrap_ms, null);
   assert.equal(summary.inbound_sweep_max_pages, null);
 });
@@ -733,6 +735,7 @@ test('S1-T2: enabling the inbox applies independent numeric defaults', (t) => {
   assert.equal(config.inboundMaxRetries, 5);
   assert.equal(config.inboundSweepMs, 60_000);
   assert.equal(config.inboundRetentionMs, 86_400_000);
+  assert.equal(config.inboundGcMs, 300_000);
   assert.equal(config.inboundSweepBootstrapMs, 86_400_000);
   assert.equal(config.inboundSweepMaxPages, 20);
 });
@@ -749,6 +752,7 @@ test('S1-T2: per-key 0 disables only that mechanism when the inbox is on', (t) =
       AGENT_LARK_INBOUND_MAX_RETRIES: '0',
       AGENT_LARK_INBOUND_SWEEP_MS: '0',
       AGENT_LARK_INBOUND_RETENTION_MS: '0',
+      AGENT_LARK_INBOUND_GC_MS: '0',
       AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS: '0',
       AGENT_LARK_INBOUND_SWEEP_MAX_PAGES: '0',
     },
@@ -760,6 +764,7 @@ test('S1-T2: per-key 0 disables only that mechanism when the inbox is on', (t) =
   assert.equal(config.inboundMaxRetries, 0);
   assert.equal(config.inboundSweepMs, 0);
   assert.equal(config.inboundRetentionMs, 0);
+  assert.equal(config.inboundGcMs, 0);
   assert.equal(config.inboundSweepBootstrapMs, 0);
   assert.equal(config.inboundSweepMaxPages, 0);
 });
@@ -786,6 +791,9 @@ test('S1-T2: sweep bootstrap and max-pages boundaries', (t) => {
     ['AGENT_LARK_INBOUND_SWEEP_MAX_PAGES', 'nope'],
     ['AGENT_LARK_INBOUND_SWEEP_MAX_PAGES', '-2'],
     ['AGENT_LARK_INBOUND_COALESCE_MS', ' 1500 '],
+    ['AGENT_LARK_INBOUND_GC_MS', '-1'],
+    ['AGENT_LARK_INBOUND_GC_MS', 'fast'],
+    ['AGENT_LARK_INBOUND_GC_MS', ' 300000 '],
   ]) {
     assert.throws(
       () =>
@@ -817,6 +825,7 @@ test('S1-T2: describeConfig exposes eight inbound keys and no secret', (t) => {
   assert.match(summary, /"inbound_max_retries":5/);
   assert.match(summary, /"inbound_sweep_ms":60000/);
   assert.match(summary, /"inbound_retention_ms":86400000/);
+  assert.match(summary, /"inbound_gc_ms":300000/);
   assert.match(summary, /"inbound_sweep_bootstrap_ms":86400000/);
   assert.match(summary, /"inbound_sweep_max_pages":20/);
   assert.equal(summary.includes('super-secret-value'), false);

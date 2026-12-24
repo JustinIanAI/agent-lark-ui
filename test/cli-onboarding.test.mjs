@@ -631,6 +631,35 @@ test('doctor --live builds client via injected sdk when no client is injected', 
   assert.ok(!stdout.includes('t-sdk-token'));
 });
 
+test('doctor --live token_probe fails with timeout detail when probe hangs', async (t) => {
+  const dir = tmpDir(t);
+  const pkgRoot = makePkgRoot(dir);
+  const { envFile } = fullEnvFile(dir);
+  const client = {
+    auth: {
+      tenantAccessToken: {
+        internal: {
+          create() {
+            return new Promise(() => {});
+          },
+        },
+      },
+    },
+  };
+  const started = Date.now();
+  const { code, json } = await runDoctorJson(
+    ['--env-file', envFile, '--json', '--live'],
+    { env: {}, cwd: dir, packageRoot: pkgRoot, client, timeoutMs: 50 },
+  );
+  const elapsed = Date.now() - started;
+  assert.equal(code, 1);
+  const probe = json.checks.at(-1);
+  assert.equal(probe.name, 'token_probe');
+  assert.equal(probe.status, 'fail');
+  assert.match(probe.detail, /timed out after 50ms/);
+  assert.ok(elapsed < 5000, `must fail at the deadline, not hang (took ${elapsed}ms)`);
+});
+
 // ── S1-T6: init ────────────────────────────────────────────────────────────
 
 async function runInitJson(argv, io) {

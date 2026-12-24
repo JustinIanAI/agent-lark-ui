@@ -203,13 +203,14 @@ function failedResponse(record, content, fallbackAt) {
   };
 }
 
-function processingResponse(request, processing, content) {
+function processingResponse(request, processing, content, targetLabel) {
   return {
     toast: { type: 'info', content },
     card: rawCard(
       renderProcessingDecisionCard(request, {
         choice_label: processing?.choice_label ?? '所选项',
         at: processing?.started_at,
+        targetLabel,
       }),
     ),
   };
@@ -788,6 +789,7 @@ export function createCardActionHandler({
         record.request,
         record.processing,
         '⏳ 正在处理中，请勿重复点击',
+        targetLabel,
       );
     }
     if (duplicate) {
@@ -845,6 +847,7 @@ export function createCardActionHandler({
           begun.record.request,
           begun.record.processing,
           '⏳ 正在处理中，请勿重复点击',
+          targetLabel,
         );
       }
       if (begun.reason === 'invalidated' && begun.record) {
@@ -881,6 +884,8 @@ export function createCardActionHandler({
       source_bot: request.source_bot,
       goal_id: request.goal_id ?? null,
       item_id: request.item_id ?? null,
+      subject_id: request.subject_id ?? null,
+      subject_revision: request.subject_revision ?? null,
       choice_id: option.id,
       choice_label: option.label,
       choice_payload: option.payload ?? null,

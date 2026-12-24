@@ -36,7 +36,7 @@ export const DEFAULT_APPROVAL_OPTIONS = Object.freeze([
   Object.freeze({ id: 'reject', label: '❌ 拒绝', style: 'danger' }),
 ]);
 
-const REQUEST_FIELDS = Object.freeze([
+export const REQUEST_FIELDS = Object.freeze([
   'request_id',
   'source_bot',
   'goal_id',
@@ -66,7 +66,7 @@ const OPTION_FIELDS = Object.freeze([
   'recommended',
 ]);
 const IMAGE_FIELDS = Object.freeze(['img_key', 'alt']);
-const MAX_OPTIONS = 10;
+export const MAX_OPTIONS = 10;
 const MAX_APPROVAL_OPTIONS = 4;
 const MAX_IMAGES = 5;
 const MAX_TABLES = 3;
@@ -80,7 +80,7 @@ const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 const SINGLE_LINE_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const IMAGE_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
 
-const LIMITS = Object.freeze({
+export const LIMITS = Object.freeze({
   source_bot: 64,
   title: 200,
   summary: 4000,

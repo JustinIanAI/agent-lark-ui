@@ -1674,3 +1674,167 @@ test('V11-T3 sweep: deleted list items are skipped without enqueue while the cur
   assert.equal(inbox.recordFor('om_valid').state, 'dispatched');
   assert.equal(inbox.sweepCursor('oc_1'), 1_700_000_000_900);
 });
+
+test('regression: handler.tick() executes 1 directory scan per cycle across 50 chats', async (t) => {
+  const dir = tempDir(t);
+  let readdirCount = 0;
+  const now = 1_700_000_000_000;
+  const inbox = createInboundInbox({
+    dir,
+    now: () => now,
+    scrubber: (text) => text,
+    ackTimeoutMs: 60_000,
+    readdirSync: (target) => {
+      readdirCount += 1;
+      return fs.readdirSync(target);
+    },
+  });
+
+  // Seed 50 chats with 2 dispatched (not yet timed out) messages each = 100 messages across 50 chats.
+  for (let c = 0; c < 50; c += 1) {
+    const chatId = `oc_chat_${c}`;
+    for (let m = 0; m < 2; m += 1) {
+      const msgId = `om_${c}_${m}`;
+      inbox.enqueue({
+        message_id: msgId,
+        chat_id: chatId,
+        chat_type: 'p2p',
+        sender_open_id: 'ou_user',
+        message_type: 'text',
+        text: `msg ${msgId}`,
+        at: now,
+      });
+      inbox.claimEnrichment(msgId, { at: now });
+      inbox.completeEnrichment(msgId, { text: `msg ${msgId}`, at: now });
+    }
+    const claimed = inbox.claimBatch(chatId, { at: now });
+    inbox.markDispatched(
+      claimed.map((r) => r.message_id),
+      { batchId: claimed[0].batch_id, at: now },
+    );
+  }
+
+  const { logger } = captureLogger();
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundAckTimeoutMs: 60_000, inboundCoalesceMs: 0 }),
+    logger,
+    inbox,
+    nowMs: () => now + 1_000,
+    sleep: async () => {},
+    fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+  });
+
+  readdirCount = 0;
+  handler.tick({ at: now + 1_000 });
+  assert.equal(readdirCount, 1, 'tick() must execute exactly 1 directory scan across 50 chats');
+});
+
+test('regression: startBridge() schedules inbox.gc(), sanitizes GC errors, and clears timer in stopBackgroundTimers()', async (t) => {
+  const dir = tempDir(t);
+  const { lines, logger } = captureLogger();
+  class FakeClient {
+    constructor() {
+      this.im = {
+        message: {
+          list: async () => ({ data: { has_more: false, items: [] } }),
+          patch: async () => ({ code: 0 }),
+          get: async () => ({ code: 0, data: { items: [] } }),
+        },
+        messageReaction: {
+          create: async () => ({ code: 0 }),
+          delete: async () => ({ code: 0 }),
+          list: async () => ({ code: 0, data: { items: [] } }),
+        },
+      };
+    }
+  }
+  class FakeEventDispatcher {
+    register() {
+      return this;
+    }
+  }
+  class FakeWSClient {
+    async start() {}
+    close() {}
+  }
+
+  // Pre-seed a record with 4 revisions so GC (default maxRevisionsPerRecord=2) prunes r1..r2.
+  const seed = createInboundInbox({
+    dir,
+    now: () => 1_700_000_000_000,
+    scrubber: (text) => text,
+  });
+  seed.enqueue({
+    message_id: 'om_gc_sched',
+    chat_id: 'oc_1',
+    chat_type: 'p2p',
+    sender_open_id: 'ou_user',
+    message_type: 'text',
+    text: 'hello',
+  });
+  seed.claimEnrichment('om_gc_sched', { at: 1_700_000_000_000 });
+  seed.completeEnrichment('om_gc_sched', { text: 'hello', at: 1_700_000_000_000 });
+  seed.claimBatch('oc_1', { at: 1_700_000_000_000 });
+  seed.releaseClaim(['om_gc_sched'], { at: 1_700_000_000_001, error: 'retry' });
+  assert.equal(
+    fs.readdirSync(dir).filter((name) => name.endsWith('.json')).length,
+    5,
+    '5 revisions before scheduled GC',
+  );
+
+  const secret = 'app-secret-value';
+  const bridge = await startBridge({
+    config: makeConfig({
+      appSecret: secret,
+      inboundInboxDir: dir,
+      inboundSweepMs: 0,
+      inboundAckTimeoutMs: 0,
+      inboundCoalesceMs: 0,
+      inboundGcMs: 25,
+      hitlStorePath: null,
+    }),
+    logger,
+    sdk: {
+      Client: FakeClient,
+      WSClient: FakeWSClient,
+      EventDispatcher: FakeEventDispatcher,
+      Domain: { Feishu: 'feishu' },
+      LoggerLevel: { debug: 0, info: 1, warn: 2, error: 3 },
+    },
+    fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+  });
+
+  try {
+    // Wait for scheduled GC to prune r1..r3, leaving r4..r5.
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(
+      fs.readdirSync(dir).filter((name) => name.endsWith('.json')).length,
+      2,
+      'scheduled GC timer pruned older revisions to maxRevisionsPerRecord=2',
+    );
+
+    // Inject a GC failure containing a configured secret and verify it is sanitized without crashing.
+    let gcErrorCalls = 0;
+    bridge.inbox.gc = () => {
+      gcErrorCalls += 1;
+      throw new Error(`gc failed with ${secret}`);
+    };
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.ok(gcErrorCalls >= 1, 'scheduled GC continued firing');
+    const warnLine = lines.find((line) => line.includes('inbound inbox gc failed'));
+    assert.ok(warnLine, 'GC failure was logged');
+    assert.equal(warnLine.includes(secret), false, 'GC error log must sanitize configured secrets');
+  } finally {
+    bridge.stopBackgroundTimers();
+  }
+
+  // Verify stopBackgroundTimers() cleared the GC timer.
+  let callsAfterStop = 0;
+  bridge.inbox.gc = () => {
+    callsAfterStop += 1;
+    return { removed: 0, prunedRevisions: 0 };
+  };
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(callsAfterStop, 0, 'stopBackgroundTimers() must clear the GC timer');
+});
+

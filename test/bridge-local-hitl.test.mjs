@@ -1202,8 +1202,8 @@ test('startBridge local-hitl with a valid webhook keeps inbound forwarding, time
   const bridge = await startBridge({ config, logger, sdk, fetchImpl });
   await new Promise((resolve) => setImmediate(resolve));
 
-  // 2 inbound timers (tick + sweep) + 2 outbox scheduler timers (drain + compact).
-  assert.equal(intervals.length, 4);
+  // 3 inbound timers (tick + sweep + gc) + 2 outbox scheduler timers (drain + compact).
+  assert.equal(intervals.length, 5);
   assert.ok(instances.listCalls.length >= 1, 'startup sweep ran');
   const startupList = instances.listCalls.length;
   const startLog = lines.find((line) => line.message === 'Starting Feishu/Lark bridge');
@@ -1250,7 +1250,7 @@ test('startBridge local-hitl with a valid webhook keeps inbound forwarding, time
   assert.equal(instances.patches.length, 1);
 
   bridge.stopBackgroundTimers();
-  assert.equal(intervals.filter((handle) => handle.cleared).length, 4);
+  assert.equal(intervals.filter((handle) => handle.cleared).length, 5);
 });
 
 test('startBridge default mode keeps v0.9.1 timers/connected log and logs additive feishu_domain/local_hitl fields', async (t) => {
@@ -1283,7 +1283,8 @@ test('startBridge default mode keeps v0.9.1 timers/connected log and logs additi
     ),
     true,
   );
-  assert.equal(intervals.length, 2);
+  // 3 inbound timers (tick + sweep + gc).
+  assert.equal(intervals.length, 3);
   assert.ok(instances.listCalls.length >= 1, 'startup sweep ran');
   assert.equal(
     lines.some(

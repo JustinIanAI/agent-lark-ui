@@ -16,7 +16,6 @@
 import {
   validateBlocks,
 } from '../blocks.mjs';
-import { fitsCardBudget } from '../card-budget.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
 import { renderL4Blocks, sanitizeL4Warnings } from '../l4-pipeline.mjs';
 import { headerTemplateFor } from '../hitl-card.mjs';

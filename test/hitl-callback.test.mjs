@@ -861,3 +861,133 @@ test('S2-T3.1 late background commit refusal renders the applied receipt card', 
 test('S2-T3.1 late background commit refusal renders the failed receipt card', async (t) => {
   await lateCommitReceipt(t, 'failed');
 });
+
+test('webhook rollbackPending throw logs sanitized error, preserves outbox enqueue, and avoids unhandled rejection', async (t) => {
+  const { createOutboxStore } = await import('../src/outbox-store.mjs');
+  const dir = tmpDir(t);
+  const { store } = seedStore(t);
+  const outboxStore = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => '2026-12-15T14:32:00.000Z',
+  });
+  const { lines, logger } = captureLogger();
+  const secretUrl = 'https://hooks.internal.example/secret-token-xyz';
+  const secretApp = 'cli_app_secret_999';
+
+  store.rollbackPending = () => {
+    throw new Error(`store locked while rolling back ${secretUrl} secret=${secretApp}`);
+  };
+
+  let unhandled = null;
+  const onUnhandled = (err) => {
+    unhandled = err;
+  };
+  process.once('unhandledRejection', onUnhandled);
+  t.after(() => process.removeListener('unhandledRejection', onUnhandled));
+
+  const handler = createCardActionHandler({
+    config: makeConfig({ webhookUrl: secretUrl, appSecret: secretApp }),
+    hitlStore: store,
+    outboxStore,
+    logger,
+    forwardToWebhook: async () => ({
+      ok: false,
+      error: `502 from ${secretUrl}`,
+    }),
+    patchCard: async () => {},
+    now: () => '2026-12-15T14:32:00.000Z',
+  });
+
+  const ack = await handler(cardActionEvent({ eventId: 'evt_rollback_throw' }));
+  assertStrictFeishuResponse(ack);
+  await handler.waitForIdle();
+
+  assert.equal(unhandled, null);
+  const queued = outboxStore.list().filter((e) => e.kind === 'webhook');
+  assert.equal(queued.length, 1, 'failed webhook must still be enqueued when rollbackPending throws');
+  assert.equal(queued[0].identity.request_id, 'req_choice_1');
+
+  const combinedLogs = lines.join('\n');
+  assert.match(combinedLogs, /Failed to roll back webhook card action resolution/);
+  assert.match(combinedLogs, /Failed to forward card action to webhook/);
+  assert.equal(combinedLogs.includes(secretUrl), false, 'webhook URL must be scrubbed from logs');
+  assert.equal(combinedLogs.includes(secretApp), false, 'appSecret must be scrubbed from logs');
+});
+
+test('webhook commitResolved throw logs sanitized error, locks card, and avoids unhandled rejection', async (t) => {
+  const { store } = seedStore(t);
+  const { lines, logger } = captureLogger();
+  const secretUrl = 'https://hooks.internal.example/commit-secret-abc';
+  const secretApp = 'cli_commit_secret_888';
+  const patched = [];
+
+  store.commitResolved = () => {
+    throw new Error(`disk I/O failed for ${secretUrl} app_secret=${secretApp}`);
+  };
+
+  let unhandled = null;
+  const onUnhandled = (err) => {
+    unhandled = err;
+  };
+  process.once('unhandledRejection', onUnhandled);
+  t.after(() => process.removeListener('unhandledRejection', onUnhandled));
+
+  const handler = createCardActionHandler({
+    config: makeConfig({ webhookUrl: secretUrl, appSecret: secretApp }),
+    hitlStore: store,
+    logger,
+    forwardToWebhook: async () => ({ ok: true }),
+    patchCard: async (args) => {
+      patched.push(args);
+    },
+    now: () => '2026-12-15T14:32:00.000Z',
+  });
+
+  const ack = await handler(cardActionEvent({ eventId: 'evt_commit_throw' }));
+  assertStrictFeishuResponse(ack);
+  await handler.waitForIdle();
+
+  assert.equal(unhandled, null);
+  assert.equal(patched.length, 1, 'card should still be patched to resolved state');
+  assert.equal(hasInteractive(patched[0].card), false);
+  const combinedLogs = lines.join('\n');
+  assert.match(combinedLogs, /Card action webhook delivered but failed to commit resolved state/);
+  assert.equal(combinedLogs.includes(secretUrl), false, 'webhook URL must be scrubbed from logs');
+  assert.equal(combinedLogs.includes(secretApp), false, 'appSecret must be scrubbed from logs');
+});
+
+test('track logs sanitized error on unexpected background task rejection before settling', async (t) => {
+  const { store } = seedStore(t);
+  const { lines, logger } = captureLogger();
+  const secretUrl = 'https://hooks.internal.example/track-secret-123';
+
+  // Force an unexpected throw after commitResolved returns { ok: false, record: null }
+  // by making store.get throw inside deliverInBackground.
+  const origGet = store.get.bind(store);
+  let getCalls = 0;
+  store.get = (id) => {
+    getCalls += 1;
+    if (getCalls >= 2) {
+      throw new Error(`unexpected background crash at ${secretUrl}`);
+    }
+    return origGet(id);
+  };
+  store.commitResolved = () => ({ ok: false, reason: 'unexpected', record: null });
+
+  const handler = createCardActionHandler({
+    config: makeConfig({ webhookUrl: secretUrl }),
+    hitlStore: store,
+    logger,
+    forwardToWebhook: async () => ({ ok: true }),
+    patchCard: async () => {},
+    now: () => '2026-12-15T14:32:00.000Z',
+  });
+
+  const ack = await handler(cardActionEvent({ eventId: 'evt_track_reject' }));
+  assertStrictFeishuResponse(ack);
+  await handler.waitForIdle();
+
+  const combinedLogs = lines.join('\n');
+  assert.match(combinedLogs, /Unhandled card action background task failure/);
+  assert.equal(combinedLogs.includes(secretUrl), false, 'webhook URL must be scrubbed from track logs');
+});

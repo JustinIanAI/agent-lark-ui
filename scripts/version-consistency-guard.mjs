@@ -11,6 +11,8 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
+import { runGuardCli } from './lib/guard-cli.mjs';
+
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const DEFAULT_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
 
@@ -443,72 +445,35 @@ export function runGuard({
   };
 }
 
-class UsageError extends Error {}
-
-function parseArgs(argv) {
-  const options = { root: DEFAULT_ROOT, json: false, help: false, runRuntime: true, expectedVersion: undefined };
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (arg === '--help' || arg === '-h') options.help = true;
-    else if (arg === '--json') options.json = true;
-    else if (arg === '--skip-runtime') options.runRuntime = false;
-    else if (arg === '--root' || arg === '--expected-version') {
-      const next = argv[index + 1];
-      if (!next || next.startsWith('--')) throw new UsageError(`${arg} requires a value`);
-      if (arg === '--root') options.root = next;
-      else options.expectedVersion = next;
-      index += 1;
-    } else if (arg.startsWith('--root=') || arg.startsWith('--expected-version=')) {
-      const [flag, value] = arg.split('=');
-      if (!value) throw new UsageError(`${flag} requires a value`);
-      if (flag === '--root') options.root = value;
-      else options.expectedVersion = value;
-    } else {
-      throw new UsageError(`unknown argument: ${arg}`);
-    }
-  }
-  return options;
-}
-
 const USAGE = `Usage: node scripts/version-consistency-guard.mjs [--root <dir>] [--json] [--skip-runtime] [--expected-version <semver>] [--help]
 
 Exit codes: 0 = OK, 1 = findings, 2 = usage error
 `;
 
-function isEntrypoint() {
-  const entry = process.argv[1];
-  if (!entry) return false;
-  try {
-    return fs.realpathSync(path.resolve(entry)) === fs.realpathSync(SCRIPT_PATH);
-  } catch {
-    return path.resolve(entry) === SCRIPT_PATH;
-  }
+function formatHuman(result) {
+  if (result.ok) return `version-consistency-guard: OK (${result.version})\n`;
+  const lines = result.findings.map(
+    (finding) => `${finding.code} ${finding.path}: ${finding.message}\n`,
+  );
+  lines.push(`version-consistency-guard: ${result.findings.length} finding(s)\n`);
+  return lines.join('');
 }
 
-if (isEntrypoint()) {
-  try {
-    const options = parseArgs(process.argv.slice(2));
-    if (options.help) {
-      process.stdout.write(USAGE);
-      process.exitCode = 0;
-    } else {
-      const result = runGuard({
-        root: options.root,
-        runRuntime: options.runRuntime,
-        expectedVersion: options.expectedVersion,
-      });
-      if (options.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-      else if (result.ok) process.stdout.write(`version-consistency-guard: OK (${result.version})\n`);
-      else {
-        for (const finding of result.findings) {
-          process.stdout.write(`${finding.code} ${finding.path}: ${finding.message}\n`);
-        }
-        process.stdout.write(`version-consistency-guard: ${result.findings.length} finding(s)\n`);
-      }
-      process.exitCode = result.ok ? 0 : 1;
-    }
-  } catch (error) {
-    process.stderr.write(`version-consistency-guard: ${error?.message ?? String(error)}\n`);
-    process.exitCode = 2;
-  }
-}
+runGuardCli({
+  name: 'version-consistency-guard',
+  scriptPath: SCRIPT_PATH,
+  defaultRoot: DEFAULT_ROOT,
+  usage: USAGE,
+  booleanFlags: {
+    '--skip-runtime': { key: 'runRuntime', defaultValue: true, value: false },
+  },
+  valueFlags: {
+    '--expected-version': { key: 'expectedVersion', defaultValue: undefined },
+  },
+  run: (options) => runGuard({
+    root: options.root,
+    runRuntime: options.runRuntime,
+    expectedVersion: options.expectedVersion,
+  }),
+  formatHuman,
+});

@@ -12,7 +12,7 @@ import { renderL4Blocks, sanitizeL4Warnings } from '../l4-pipeline.mjs';
 import { normalizeMarkdownForCard } from '../markdown-normalize.mjs';
 import { headerTemplateFor } from '../hitl-card.mjs';
 import { DECISION_KINDS, validateDecisionRequest } from '../hitl-protocol.mjs';
-import { TemplateValidationError } from './pr-review.mjs';
+import { buildEnvelopeJsonSchema } from './base-template.mjs';
 import {
   normalizeTemplateSecrets,
   sanitizeProtocolDiagnostic,
@@ -21,10 +21,15 @@ import {
   sanitizeTemplateText,
 } from './sanitize.mjs';
 import {
+  TemplateValidationError,
   contextSecrets,
   deepFreeze,
   errorEntry,
+  isDenseArray as sharedIsDenseArray,
   isPlainObject,
+  missingEntry as sharedMissingEntry,
+  normalizeMultiline,
+  protocolHint as sharedProtocolHint,
   truncateText,
 } from './shared.mjs';
 
@@ -136,7 +141,6 @@ const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const MULTILINE_DISALLOWED_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 const WHITESPACE_RE = /^\s*$/;
-const NEWLINE_GLOBAL_RE = /\r\n?/g;
 
 const REDACTED = '[REDACTED]';
 const ACCESSOR_SENTINEL = Object.freeze({ code: 'ACCESSOR' });
@@ -182,13 +186,7 @@ function readArraySlot(array, index) {
 }
 
 function isDenseArray(array) {
-  if (!Array.isArray(array)) return false;
-  for (let index = 0; index < array.length; index += 1) {
-    if (!hasOwn(array, index)) return false;
-    const desc = Object.getOwnPropertyDescriptor(array, String(index));
-    if (!desc || !Object.prototype.hasOwnProperty.call(desc, 'value')) return false;
-  }
-  return true;
+  return sharedIsDenseArray(array, { rejectAccessors: true });
 }
 
 function compareStrings(left, right) {
@@ -206,10 +204,6 @@ function containsPlaceholder(value) {
   return typeof value === 'string' && (value.includes('{{') || value.includes('}}'));
 }
 
-function normalizeNewlines(value) {
-  return value.replace(NEWLINE_GLOBAL_RE, '\n');
-}
-
 function deepClone(value) {
   if (value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) return value.map((item) => deepClone(item));
@@ -220,9 +214,7 @@ function deepClone(value) {
   return clone;
 }
 
-function issue(field, code, why, hint) {
-  return { field, code, why, hint };
-}
+const issue = errorEntry;
 
 function finalizeErrors(errors, secrets) {
   const seen = new Set();
@@ -342,7 +334,7 @@ function tokenizeTemplate(raw, path, declaredNames, multiline, errors, secrets) 
   function pushLiteral(text) {
     if (text.length === 0) return true;
     let literal = sanitizeTemplateText(text, secrets);
-    if (multiline) literal = normalizeNewlines(literal);
+    if (multiline) literal = normalizeMultiline(literal);
     const badControl = multiline
       ? MULTILINE_DISALLOWED_RE.test(literal)
       : SINGLE_LINE_CONTROL_RE.test(literal);
@@ -469,12 +461,9 @@ function protocolHint(field) {
   if (field === 'options') {
     return 'Provide static options with unique ids and valid styles for this template kind.';
   }
-  if (field === 'goal_id') return 'Provide a non-empty goal_id string or omit it.';
-  if (field === 'item_id') return 'Provide a non-empty string/number item_id or omit it.';
-  if (field === 'urgency') return 'Use one of: normal, warning, critical.';
-  if (field === 'expires_at') return 'Use an ISO-8601 UTC timestamp such as "2026-01-01T00:00:00Z".';
-  if (field === 'allow_input') return 'Use a boolean allow_input value.';
-  return 'Provide a valid value for this field.';
+  return sharedProtocolHint(field, {
+    allowInputHint: 'Use a boolean allow_input value.',
+  });
 }
 
 function topProtocolField(field) {
@@ -1437,7 +1426,7 @@ function fieldHint(field) {
 }
 
 function missingEntry(field, why, hint) {
-  return { field, code: 'MISSING_FIELD', why, hint };
+  return { ...sharedMissingEntry(field, why, hint), code: 'MISSING_FIELD' };
 }
 
 function scanInputForbidden(value, path, depth, seen, state) {
@@ -1699,7 +1688,7 @@ function renderTokensRaw(tokens, values, leafMax, path, state, secrets, mode) {
 
   let finalValue;
   if (mode === 'multiline') {
-    output = normalizeNewlines(output);
+    output = normalizeMultiline(output);
     if (MULTILINE_DISALLOWED_RE.test(output)) {
       return {
         ok: false,
@@ -2040,7 +2029,7 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
       }
       let scrubbed = sanitizeTemplateText(desc.value, secrets);
       countScrubbed(scrubbed.length);
-      if (!field.single_line) scrubbed = normalizeNewlines(scrubbed);
+      if (!field.single_line) scrubbed = normalizeMultiline(scrubbed);
       const badControl = field.single_line
         ? SINGLE_LINE_CONTROL_RE.test(scrubbed)
         : MULTILINE_DISALLOWED_RE.test(scrubbed);
@@ -2762,50 +2751,7 @@ function runValidate(prepared, input, context) {
 }
 
 function baseJsonSchema(prepared) {
-  const properties = {
-    request_id: {
-      type: 'string',
-      pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
-      description: 'Unique request identifier (1-128 chars of [A-Za-z0-9._:-], starting alphanumeric).',
-    },
-    source_bot: {
-      type: 'string',
-      minLength: 1,
-      maxLength: 64,
-      description: 'Producing bot/agent identifier.',
-    },
-    source_agent: {
-      type: 'string',
-      minLength: 1,
-      maxLength: 64,
-      description: 'Alias for source_bot.',
-    },
-    goal_id: {
-      type: ['string', 'null'],
-      description: 'Optional non-empty goal identifier.',
-    },
-    item_id: {
-      type: ['string', 'number', 'null'],
-      description: 'Optional non-empty string or finite number item identifier.',
-    },
-    urgency: {
-      type: 'string',
-      enum: ['normal', 'warning', 'critical'],
-      default: 'normal',
-      description: 'Optional urgency level.',
-    },
-    expires_at: {
-      type: 'string',
-      format: 'date-time',
-      description: 'Optional ISO-8601 UTC timestamp after which the decision expires.',
-    },
-    allow_input: {
-      type: 'boolean',
-      default: false,
-      description: 'Optional approval input toggle; defaults to false.',
-    },
-  };
-
+  const properties = {};
   const required = ['request_id'];
   for (const field of prepared.fields) {
     const property = {
@@ -2830,19 +2776,17 @@ function baseJsonSchema(prepared) {
     if (field.required) required.push(field.name);
   }
 
-  return {
-    $schema: 'https://json-schema.org/draft/2020-12/schema',
+  return buildEnvelopeJsonSchema({
     title: `agent-lark-ui ${prepared.name} external template input`,
     description: prepared.description,
-    type: 'object',
-    additionalProperties: false,
     required,
-    anyOf: [
-      { required: ['source_bot'] },
-      { required: ['source_agent'] },
-    ],
     properties,
-  };
+    includeImages: false,
+    includeTables: false,
+    includeOptions: false,
+    allowInputDefault: false,
+    allowInputDescription: 'Optional approval input toggle; defaults to false.',
+  });
 }
 
 export function buildExternalTemplate(input, options = {}) {

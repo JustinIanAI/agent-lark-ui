@@ -448,6 +448,14 @@ function splitExtglobAlternatives(body) {
   for (let i = 0; i < body.length; i += 1) {
     const ch = body[i];
     if (ch === '\\') {
+      if (body[i + 1] === '|') {
+        if (depth === 0) {
+          parts.push(body.slice(start, i));
+          start = i + 2;
+        }
+        i += 1;
+        continue;
+      }
       i += 1;
       continue;
     }
@@ -496,7 +504,7 @@ function findSegmentEnd(pattern, start) {
 }
 
 function compileGlobFragment(pattern, options = {}) {
-  const { inSegment = false } = options;
+  const { inSegment = false, trailingSuffix = '' } = options;
   let out = '';
   for (let i = 0; i < pattern.length; i += 1) {
     const ch = pattern[i];
@@ -508,8 +516,14 @@ function compileGlobFragment(pattern, options = {}) {
         if (!body.includes('/')) {
           const alternatives = splitExtglobAlternatives(body);
           if (alternatives.length > 0) {
+            const segmentEnd = findSegmentEnd(pattern, close + 1);
+            const suffixRaw = pattern.slice(close + 1, segmentEnd);
+            const suffixSource = compileGlobFragment(suffixRaw, { inSegment: true });
             const altSource = alternatives
-              .map((alternative) => compileGlobFragment(alternative, { inSegment: true }))
+              .map((alternative) => compileGlobFragment(alternative, {
+                inSegment: true,
+                trailingSuffix: suffixSource + trailingSuffix,
+              }))
               .join('|');
             if (ch === '@') out += `(?:${altSource})`;
             else if (ch === '?') out += `(?:${altSource})?`;
@@ -520,9 +534,6 @@ function compileGlobFragment(pattern, options = {}) {
               i = close;
               continue;
             } else {
-              const segmentEnd = findSegmentEnd(pattern, close + 1);
-              const suffixRaw = pattern.slice(close + 1, segmentEnd);
-              const suffixSource = compileGlobFragment(suffixRaw, { inSegment: true });
               let prefixOnlyNeg = true;
               for (let p = 0; p < i;) {
                 if (pattern[p] !== '!' || pattern[p + 1] !== '(') {
@@ -537,7 +548,8 @@ function compileGlobFragment(pattern, options = {}) {
                 p = prefixClose + 1;
               }
               const atSegmentStart = i === 0 || (inSegment && prefixOnlyNeg);
-              const lookaSuffix = atSegmentStart && /^\*+$/.test(suffixRaw) ? '[^/]+' : suffixSource;
+              const suffixPart = atSegmentStart && /^\*+$/.test(suffixRaw) ? '[^/]+' : suffixSource;
+              const lookaSuffix = suffixPart + trailingSuffix;
               out += `(?!(?:${altSource})${lookaSuffix}(?:/|$))(?:[^/]*)${suffixSource}`;
               i = segmentEnd - 1;
               continue;
@@ -759,11 +771,12 @@ function collectBinTargets(bin) {
   return targets;
 }
 
-function isAlwaysIncludedPath(rel, pkg) {
-  if (!rel.includes('/') && (rel === 'package.json'
-      || /^readme(?:\..*)?$/i.test(rel) || /^licen[cs]e(?:\..*)?$/i.test(rel))) {
-    return true;
-  }
+function isAlwaysIncludedPath(rel) {
+  return !rel.includes('/') && (rel === 'package.json'
+    || /^readme(?:\..*)?$/i.test(rel) || /^licen[cs]e(?:\..*)?$/i.test(rel));
+}
+
+function isRootMainBinBrowserPath(rel, pkg) {
   if (typeof pkg.main === 'string' && rel === normalizeRel(pkg.main)) return true;
   if (typeof pkg.browser === 'string' && rel === normalizeRel(pkg.browser)) return true;
   return collectBinTargets(pkg.bin).some((target) => rel === normalizeRel(target));
@@ -903,7 +916,7 @@ function ignoreRulesForLevel(level, parts, pkg, root, report) {
 }
 
 function applyRequiredRules(requiredByTopDir, parts, level, relative, included) {
-  if (!requiredByTopDir || level < 1) return included;
+  if (!requiredByTopDir || level !== 1) return included;
   const rules = requiredByTopDir.get(parts[0].toLowerCase());
   if (!rules) return included;
   let next = included;
@@ -913,11 +926,11 @@ function applyRequiredRules(requiredByTopDir, parts, level, relative, included) 
   return next;
 }
 
-function directoryPrefixPasses(dirParts, pkg, root, report, requiredByTopDir) {
+function directoryPrefixPasses(dirParts, pkg, root, report, requiredByTopDir, filesEntries = null) {
   let included = true;
   for (let level = 0; level < dirParts.length; level += 1) {
     const relative = dirParts.slice(level).join('/');
-    if (isDefaultExcludedPath(relative)) included = false;
+    if (isDefaultExcludedPath(relative) && !(filesEntries && level === 0)) included = false;
     const rules = ignoreRulesForLevel(level, dirParts, pkg, root, report);
     if (rules) {
       for (const rule of rules) {
@@ -931,23 +944,37 @@ function directoryPrefixPasses(dirParts, pkg, root, report, requiredByTopDir) {
   return included;
 }
 
+function matchesDirectoryEntryPrefix(entry, prefix) {
+  if (entry.specificFile) return false;
+  let target = entry.target;
+  for (;;) {
+    if (matchesFileEntry(prefix, { ...entry, target }, true)) return true;
+    if (!target.endsWith('/**')) return false;
+    target = target.slice(0, -3).replace(/\/+$/, '');
+    if (!target) return false;
+  }
+}
+
 function directoryWalkerIsExact(entries, dirParts) {
   if (!dirParts.length) return true;
   const prefix = dirParts.join('/');
-  return entries.some((entry) => {
-    if (entry.specificFile) return false;
-    if (matchesFileEntry(prefix, entry, true)) return true;
-    if (!entry.target.endsWith('/**')) return false;
-    return matchesFileEntry(prefix, { ...entry, target: entry.target.slice(0, -3).replace(/\/+$/, '') }, true);
-  });
+  return entries.some((entry) => matchesDirectoryEntryPrefix(entry, prefix));
 }
 
-function applyIgnoreLevels(rel, pkg, root, initialIncluded, report, requiredByTopDir, filesEntries = null) {
+function hasTraversableDirectoryMatch(entries, parts) {
+  for (let prefixLength = 1; prefixLength < parts.length; prefixLength += 1) {
+    const prefix = parts.slice(0, prefixLength).join('/');
+    if (entries.some((entry) => matchesDirectoryEntryPrefix(entry, prefix))) return true;
+  }
+  return false;
+}
+
+function applyIgnoreLevels(rel, pkg, root, initialIncluded, report, requiredByTopDir, filesEntries = null, rootStrictIncluded = false) {
   const parts = rel.split('/');
   let included = initialIncluded;
   for (let level = 0; level < parts.length; level += 1) {
     const relative = parts.slice(level).join('/');
-    if (isDefaultExcludedPath(relative)) included = false;
+    if (isDefaultExcludedPath(relative) && !(filesEntries && level === 0)) included = false;
     const rules = ignoreRulesForLevel(level, parts, pkg, root, report);
     if (rules && (!filesEntries || included || level === 0
         || directoryWalkerIsExact(filesEntries, parts.slice(0, level)))) {
@@ -958,17 +985,18 @@ function applyIgnoreLevels(rel, pkg, root, initialIncluded, report, requiredByTo
       }
     }
     included = applyRequiredRules(requiredByTopDir, parts, level, relative, included);
+    if (level === 0 && rootStrictIncluded) included = true;
   }
   return included;
 }
 
-function applyIgnoreFiles(rel, pkg, root, initialIncluded, report, requiredByTopDir, filesEntries = null) {
+function applyIgnoreFiles(rel, pkg, root, initialIncluded, report, requiredByTopDir, filesEntries = null, rootStrictIncluded = false) {
   if (!root) return initialIncluded;
   const parts = rel.split('/');
   for (let prefixLength = 1; prefixLength < parts.length; prefixLength += 1) {
-    if (!directoryPrefixPasses(parts.slice(0, prefixLength), pkg, root, report, requiredByTopDir)) return false;
+    if (!directoryPrefixPasses(parts.slice(0, prefixLength), pkg, root, report, requiredByTopDir, filesEntries)) return false;
   }
-  return applyIgnoreLevels(rel, pkg, root, initialIncluded, report, requiredByTopDir, filesEntries);
+  return applyIgnoreLevels(rel, pkg, root, initialIncluded, report, requiredByTopDir, filesEntries, rootStrictIncluded);
 }
 
 function directoryEntryIncludedAsFile(dirRel, entries) {
@@ -986,10 +1014,11 @@ function specificEntryTargetMatches(entry, lowerRel) {
 }
 
 function isPublishablePath(rel, pkg, root, report) {
-  if (isAlwaysIncludedPath(rel, pkg)) return true;
+  const rootStrictIncluded = isRootMainBinBrowserPath(rel, pkg);
+  if (isAlwaysIncludedPath(rel)) return true;
   if (isStrictMandatoryExcludedPath(rel)) return false;
   if (!Array.isArray(pkg.files)) {
-    return applyIgnoreFiles(rel, pkg, root, true, report);
+    return applyIgnoreFiles(rel, pkg, root, true, report, null, null, rootStrictIncluded);
   }
   const entries = [];
   for (const rawEntry of pkg.files) {
@@ -1001,8 +1030,9 @@ function isPublishablePath(rel, pkg, root, report) {
     if (root) {
       try {
         const stat = fs.lstatSync(path.resolve(root, normalized.target));
-        specificFile = stat.isFile();
-        directory = stat.isDirectory();
+        const literal = !hasGlobMagic(normalized.target);
+        specificFile = literal && stat.isFile();
+        directory = literal && stat.isDirectory();
       } catch (error) {
         specificFile = false;
         directory = false;
@@ -1047,21 +1077,22 @@ function isPublishablePath(rel, pkg, root, report) {
     if (matchesFileEntry(rel, entry, true)) entryIncluded = !entry.negated;
   }
   let rootIncluded = specificFound ? specificIncluded : entryIncluded;
+  if (rootStrictIncluded) rootIncluded = true;
   const parts = rel.split('/');
-  if (parts.length === 1 && specificFound) return specificIncluded;
+  if (parts.length === 1 && specificFound) return rootStrictIncluded || specificIncluded;
   const directChild = parts.length === 2;
   if (directChild) {
     const exact = directoryEntryIncludedAsFile(parts[0], entries);
     if (!rootIncluded && !exact) return false;
-  } else if (parts.length > 2 && !rootIncluded) {
+  } else if (parts.length > 2 && !rootIncluded && !hasTraversableDirectoryMatch(entries, parts)) {
     return false;
   }
   if (directChild) {
     const dirParts = [parts[0]];
-    if (!directoryPrefixPasses(dirParts, pkg, root, report, requiredByTopDir)) return false;
-    return applyIgnoreLevels(rel, pkg, root, rootIncluded, report, requiredByTopDir);
+    if (!directoryPrefixPasses(dirParts, pkg, root, report, requiredByTopDir, entries)) return false;
+    return applyIgnoreLevels(rel, pkg, root, rootIncluded, report, requiredByTopDir, entries, rootStrictIncluded);
   }
-  return applyIgnoreFiles(rel, pkg, root, rootIncluded, report, requiredByTopDir, entries);
+  return applyIgnoreFiles(rel, pkg, root, rootIncluded, report, requiredByTopDir, entries, rootStrictIncluded);
 }
 
 function isInsideRoot(root, target) {

@@ -40,9 +40,18 @@ function walk(dir, out, errors, root) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       if (!SKIP_DIRS.has(entry.name)) walk(full, out, errors, root);
-    } else if (entry.isFile() && SOURCE_EXTENSIONS.has(path.extname(entry.name))) {
+    } else if ((entry.isFile() || (entry.isSymbolicLink() && symlinkIsFile(full)))
+        && SOURCE_EXTENSIONS.has(path.extname(entry.name))) {
       out.push(full);
     }
+  }
+}
+
+function symlinkIsFile(full) {
+  try {
+    return fs.statSync(full).isFile();
+  } catch {
+    return false;
   }
 }
 

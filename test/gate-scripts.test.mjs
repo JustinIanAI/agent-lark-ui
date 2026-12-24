@@ -3266,6 +3266,164 @@ test('build-gate handles R26 ignore bangs, nested explicit files and extglob suf
   }
 });
 
+test('lint-gate handles R27 require forms, source-phase imports and symlinked test files', async () => {
+  await withFixture({
+    'target-focus.mjs': "import { test } from 'node:test';\ntest.only('x', () => {});\n",
+    'test/r27-module-require.test.cjs': "const t = module.require('node:test'); t.only('x', () => {});\n",
+    'test/r27-grouped-require.test.cjs': "const t = (require)('node:test'); t.only('x', () => {});\n",
+    'test/r27-optional-require.test.cjs': "const t = require?.('node:test'); t.only('x', () => {});\n",
+    'test/r27-direct-module-require.test.cjs': "module.require('node:test').only('x', () => {});\n",
+    'test/r27-clean-require.test.mjs': "const t = require('node:fs'); t.only('x', () => {});\n",
+    'src/r27-source-import.mjs': "import source mod from './mod.wasm'\n/debugger/.test('x');\n",
+  }, async (root) => {
+    fs.symlinkSync(path.join(root, 'target-focus.mjs'), path.join(root, 'test', 'r27-link.test.mjs'));
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    const focused = result.findings
+      .filter((finding) => finding.code === 'LINT_FOCUSED_TEST')
+      .map((finding) => `${finding.path}:${finding.line}`)
+      .sort();
+    assert.deepEqual(focused, [
+      'test/r27-direct-module-require.test.cjs:1',
+      'test/r27-grouped-require.test.cjs:1',
+      'test/r27-link.test.mjs:2',
+      'test/r27-module-require.test.cjs:1',
+      'test/r27-optional-require.test.cjs:1',
+    ], JSON.stringify(result.findings));
+    assert.deepEqual(codesFor(result), [
+      'LINT_FOCUSED_TEST',
+      'LINT_FOCUSED_TEST',
+      'LINT_FOCUSED_TEST',
+      'LINT_FOCUSED_TEST',
+      'LINT_FOCUSED_TEST',
+    ]);
+  });
+});
+
+test('build-gate handles R27 files glob exactness, required rules, extglobs and default overrides', async () => {
+  for (const [name, fixture, pkg, target, expectedOk] of [
+    ['starstarstar', {
+      'src/index.mjs': 'export const x = 1;\n',
+      'src/sub/entry.mjs': 'export const y = 1;\n',
+      'src/.npmignore': 'entry.mjs\n',
+      'src/sub/.npmignore': '!entry.mjs\n',
+    }, { files: ['src/sub/**/*'] }, 'src/sub/entry.mjs', true],
+    ['required-only-depth-one', {
+      'src/index.mjs': 'export const x = 1;\n',
+      'src/sub/index.mjs': 'export const y = 1;\n',
+      'src/sub/.npmignore': 'index.mjs\n',
+    }, { files: ['src/index.mjs', 'src/sub'] }, 'src/sub/index.mjs', false],
+    ['exact-dir-brace', {
+      'src/index.mjs': 'export const x = 1;\n',
+      'src/sub/entry.mjs': 'export const y = 1;\n',
+      'src/sub/.npmignore': '!entry.mjs\n',
+    }, { files: ['src/{sub,zzz}'] }, 'src/sub/entry.mjs', true],
+    ['exact-dir-question', {
+      'src/index.mjs': 'export const x = 1;\n',
+      'src/sub/entry.mjs': 'export const y = 1;\n',
+      'src/sub/.npmignore': '!entry.mjs\n',
+    }, { files: ['src/su?'] }, 'src/sub/entry.mjs', true],
+    ['exact-dir-extglob', {
+      'src/index.mjs': 'export const x = 1;\n',
+      'src/sub/entry.mjs': 'export const y = 1;\n',
+      'src/sub/.npmignore': '!entry.mjs\n',
+    }, { files: ['src/@(sub)'] }, 'src/sub/entry.mjs', true],
+    ['main-nested-ignore', {
+      'dist/index.js': 'export const x = 1;\n',
+      'dist/.npmignore': 'index.js\n',
+    }, { files: ['dist'], main: 'dist/index.js' }, 'dist/index.js', false],
+    ['bin-nested-ignore', {
+      'dist/index.js': '#!/usr/bin/env node\nexport const x = 1;\n',
+      'dist/.npmignore': 'index.js\n',
+    }, { files: ['dist'], bin: { demo: 'dist/index.js' } }, 'dist/index.js', false],
+    ['browser-nested-ignore', {
+      'dist/index.js': 'export const x = 1;\n',
+      'dist/.npmignore': 'index.js\n',
+    }, { files: ['dist'], browser: 'dist/index.js' }, 'dist/index.js', false],
+    ['extglob-escaped-pipe-a', {
+      'd/index.mjs': 'export const x = 1;\n',
+      'd/a.mjs': 'export const y = 1;\n',
+      'd/b.mjs': 'export const z = 1;\n',
+    }, { files: ['d/index.mjs', 'd/@(a\\|b|c).mjs'] }, 'd/a.mjs', true],
+    ['extglob-escaped-pipe-literal', {
+      'd/index.mjs': 'export const x = 1;\n',
+      'd/a|b.mjs': 'export const y = 1;\n',
+    }, { files: ['d/index.mjs', 'd/@(a\\|b|c).mjs'] }, 'd/a|b.mjs', false],
+    ['extglob-nested-neg', {
+      'd/index.mjs': 'export const x = 1;\n',
+      'd/b.mjs': 'export const y = 1;\n',
+    }, { files: ['d/index.mjs', 'd/@(a|!(b)).mjs'] }, 'd/b.mjs', false],
+    ['extglob-nested-neg-other', {
+      'd/index.mjs': 'export const x = 1;\n',
+      'd/c.mjs': 'export const y = 1;\n',
+    }, { files: ['d/index.mjs', 'd/@(a|!(b)).mjs'] }, 'd/c.mjs', true],
+    ['magic-file-brace-a', {
+      'd/index.mjs': 'export const x = 1;\n',
+      'd/{a,b}.mjs': 'export const lit = 1;\n',
+      'd/a.mjs': 'export const y = 1;\n',
+      'd/b.mjs': 'export const z = 1;\n',
+    }, { files: ['d/{a,b}.mjs'] }, 'd/a.mjs', true],
+    ['defaults-CVS', {
+      'src/index.mjs': 'export const x = 1;\n',
+      'CVS/legacy.mjs': 'export const y = 1;\n',
+    }, { files: ['src', 'CVS'] }, 'CVS/legacy.mjs', true],
+    ['defaults-build', {
+      'src/index.mjs': 'export const x = 1;\n',
+      'build/config.gypi': 'export const y = 1;\n',
+    }, { files: ['src', 'build'] }, 'build/config.gypi', true],
+    ['defaults-archived', {
+      'src/index.mjs': 'export const x = 1;\n',
+      'archived-packages/x.mjs': 'export const y = 1;\n',
+    }, { files: ['src', 'archived-packages'] }, 'archived-packages/x.mjs', true],
+  ]) {
+    await withFixture({
+      'package.json': `${JSON.stringify({
+        name: 'fixture',
+        exports: { '.': `./${target}` },
+        ...pkg,
+      })}\n`,
+      ...fixture,
+    }, async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, expectedOk, `${name}: ${JSON.stringify(result.findings)}`);
+    });
+  }
+  await withFixture({
+    'package.json': `${JSON.stringify({
+      name: 'fixture',
+      exports: { '.': './z.mjs' },
+      files: ['d/{a,b}.mjs'],
+    })}\n`,
+    'z.mjs': "import './d/{a,b}.mjs';\n",
+    'd/{a,b}.mjs': 'export const x = 1;\n',
+    'd/a.mjs': 'export const y = 1;\n',
+    'd/b.mjs': 'export const z = 1;\n',
+  }, async (root) => {
+    const result = runBuild({ root });
+    assert.equal(result.ok, false, JSON.stringify(result.findings));
+    assert.ok(result.findings.some((finding) => finding.code === 'BUILD_IMPORT_NOT_PACKED'));
+    assert.ok(result.findings.some((finding) => finding.code === 'BUILD_ENTRY_NOT_PACKED'));
+  });
+});
+
+test('typecheck-gate follows symlinked source files', async () => {
+  await withFixture({
+    'src/ok.mjs': 'export const ok = 1;\n',
+    'node_modules/outside-bad.mjs': 'export const = 1;\n',
+  }, async (root) => {
+    fs.symlinkSync(
+      path.join(root, 'node_modules', 'outside-bad.mjs'),
+      path.join(root, 'src', 'linked.mjs'),
+    );
+    const result = await runTypecheck({ root });
+    assert.equal(result.ok, false, JSON.stringify(result.findings));
+    assert.deepEqual(
+      result.findings.map((finding) => `${finding.code}:${finding.path}`),
+      ['TYPECHECK_PARSE_FAILED:src/linked.mjs'],
+    );
+  });
+});
+
 test('typecheck-gate fails closed when a source directory cannot be read', async () => {
   await withFixture({
     'src/ok.mjs': 'export const ok = 1;\n',

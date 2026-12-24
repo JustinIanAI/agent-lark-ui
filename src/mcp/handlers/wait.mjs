@@ -11,7 +11,7 @@ import {
   storeErrorPayload,
   waitForDecision,
 } from '../../mcp-wait.mjs';
-import { scrubText } from '../sanitize.mjs';
+import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import { invalidToolArguments } from '../validator.mjs';
 
 export function createWaitHandler(ctx) {
@@ -58,7 +58,7 @@ export function createWaitHandler(ctx) {
     try {
       storePath = resolveStorePath(args.store_path);
     } catch (error) {
-      const scrubbedMessage = scrubText(
+      const scrubbedMessage = scrubConfiguredSecrets(
         error?.message ?? 'decision store resolution failed',
         activeSecrets(),
       ).split(/\r?\n/)[0];

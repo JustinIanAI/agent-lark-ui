@@ -21,6 +21,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { defaultScrubber } from './secret-scrub.mjs';
+
 export const OUTBOX_STORE_VERSION = 1;
 export const DEFAULT_MAX_ATTEMPTS = 8;
 export const DEFAULT_LEASE_MS = 120_000;
@@ -160,10 +162,6 @@ function validateIdentity(kind, identity) {
     };
   }
   throw new OutboxStoreError(`Unknown outbox kind: ${String(kind)}`);
-}
-
-function defaultScrubber(text) {
-  return String(text);
 }
 
 export function createOutboxStore({

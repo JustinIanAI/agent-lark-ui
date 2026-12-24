@@ -18,6 +18,7 @@ import { riskAuthorizationTemplate } from './risk-authorization.mjs';
 import { infoRequestTemplate } from './info-request.mjs';
 import { resourceCoordinationTemplate } from './resource-coordination.mjs';
 import {
+  isTemplatePayloadSanitized,
   normalizeTemplateSecrets,
   sanitizeTemplateDiagnostic,
   sanitizeTemplatePayload,
@@ -301,7 +302,9 @@ function finalizeCompileResult(result, templateName, secrets) {
   }
   let sanitized;
   try {
-    sanitized = sanitizeTemplatePayload(result, secrets);
+    sanitized = isTemplatePayloadSanitized(result, secrets)
+      ? result
+      : sanitizeTemplatePayload(result, secrets);
   } catch (error) {
     return compileBoundsFailure(
       templateName,

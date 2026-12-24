@@ -1000,7 +1000,6 @@ export class BaseDecisionTemplate {
       schema_version: this.version,
       request: prepared.request,
       blocks,
-      elements: card.body.elements,
       card,
     };
     if (guardWarnings.length > 0) {
@@ -1021,6 +1020,15 @@ export class BaseDecisionTemplate {
     }
 
     const sanitized = sanitizeTemplatePayload(result, secrets);
+    if (
+      sanitized.card &&
+      typeof sanitized.card === 'object' &&
+      sanitized.card.body &&
+      typeof sanitized.card.body === 'object' &&
+      Object.hasOwn(sanitized.card.body, 'elements')
+    ) {
+      sanitized.elements = structuredClone(sanitized.card.body.elements);
+    }
     const blockCheck = validateBlocks(sanitized.blocks);
     if (!blockCheck.ok) {
       return compileError(

@@ -30,6 +30,12 @@ import {
   sanitizeValue,
 } from '../scripts/release-gate/lib/report.mjs';
 import { createMcpClient } from '../scripts/release-gate/lib/mcp-client.mjs';
+import {
+  createStageCollector,
+  deepEqual,
+  listFilesRecursive,
+  sortedKeys,
+} from '../scripts/release-gate/lib/check-helpers.mjs';
 import { evaluateHostPollution, runC10 } from '../scripts/release-gate/checks/c10-host-pollution.mjs';
 import { runReleaseDocs } from '../scripts/release-gate/checks/release-docs.mjs';
 import { runC9 } from '../scripts/release-gate/checks/c9-evidence.mjs';
@@ -959,4 +965,77 @@ test('isInsideOrEqual accepts equal/descendant paths only', () => {
   assert.equal(isInsideOrEqual('/a/b/c', '/a/b'), true);
   assert.equal(isInsideOrEqual('/a/bc', '/a/b'), false);
   assert.equal(isInsideOrEqual('/a', '/a/b'), false);
+});
+
+test('check-helpers sortedKeys, deepEqual, listFilesRecursive, and createStageCollector behave consistently', () => {
+  assert.deepEqual(sortedKeys({ b: 1, a: 2 }), ['a', 'b']);
+  assert.deepEqual(sortedKeys(null), []);
+  assert.deepEqual(sortedKeys(undefined), []);
+
+  assert.equal(deepEqual({ a: [1, 2] }, { a: [1, 2] }), true);
+  assert.equal(deepEqual({ a: 1 }, { a: 2 }), false);
+
+  const treeDir = tempDir('check-helpers-tree');
+  fs.mkdirSync(path.join(treeDir, 'sub', 'nested'), { recursive: true });
+  fs.writeFileSync(path.join(treeDir, 'b.txt'), 'b');
+  fs.writeFileSync(path.join(treeDir, 'a.txt'), 'a');
+  fs.writeFileSync(path.join(treeDir, 'sub', 'nested', 'c.txt'), 'c');
+  assert.deepEqual(listFilesRecursive(treeDir), [
+    'a.txt',
+    'b.txt',
+    path.join('sub', 'nested', 'c.txt'),
+  ]);
+  assert.deepEqual(listFilesRecursive(path.join(treeDir, 'does-not-exist')), []);
+
+  const standard = createStageCollector({
+    id: 'c5',
+    title: 'C5 stage',
+    defaultFailureCode: 'C5_DEFAULT',
+  });
+  standard.addCheck('first', true, 'ok');
+  const passResult = standard.finalize(2);
+  assert.deepEqual(passResult, {
+    blockedAccesses: 2,
+    id: 'c5',
+    title: 'C5 stage',
+    status: 'PASS',
+    checks: [{ name: 'first', status: 'PASS', detail: 'ok' }],
+    failures: [],
+  });
+  assert.equal('code' in passResult, false);
+
+  standard.addCheck('second', false, 'broken');
+  const failResult = standard.finalize(0);
+  assert.equal(failResult.status, 'FAIL');
+  assert.deepEqual(failResult.failures, [
+    { code: 'C5_DEFAULT', stage: 'c5', message: 'broken' },
+  ]);
+
+  const withCode = createStageCollector({
+    id: 'c8',
+    title: 'C8 stage',
+    defaultFailureCode: 'C8_DEFAULT',
+    includeCode: true,
+  });
+  assert.equal(withCode.finalize(0).code, null);
+  withCode.addCheck('codex', false, 'failed', 'C8_CUSTOM');
+  withCode.addCheck('codex2', false, 'second');
+  const withCodeResult = withCode.finalize(1);
+  assert.equal(withCodeResult.status, 'FAIL');
+  assert.equal(withCodeResult.code, 'C8_CUSTOM');
+  assert.equal(withCodeResult.blockedAccesses, 1);
+  assert.equal(withCodeResult.failures.length, 2);
+
+  const helperSource = fs.readFileSync(
+    path.join(REPO_ROOT, 'scripts/release-gate/lib/check-helpers.mjs'),
+    'utf8',
+  );
+  const helperSpecs = [...helperSource.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1]);
+  assert.deepEqual(helperSpecs.sort(), ['node:fs', 'node:path']);
+
+  const hostGuardSource = fs.readFileSync(HOST_GUARD_PATH, 'utf8');
+  assert.equal(/\bimport\s+/.test(hostGuardSource), false);
+  const requires = [...hostGuardSource.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1]);
+  assert.ok(requires.length > 0);
+  assert.ok(requires.every((spec) => spec.startsWith('node:')));
 });

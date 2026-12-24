@@ -18,6 +18,7 @@
 
 import { renderBlocksToElementsGuarded } from './blocks.mjs';
 import { FEISHU_CARD_V2_PROFILE } from './im-capability.mjs';
+import { isPlainObject } from './internal/utils.mjs';
 import {
   COMPOSER_DEFAULT_TIMEOUT_MS,
   composeBlockSurface,
@@ -56,15 +57,6 @@ export const L4_WARNING_WHITELIST = Object.freeze([
   'cell_path',
 ]);
 
-function isPlainObject(value) {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    Object.getPrototypeOf(value) === Object.prototype
-  );
-}
-
 function fallbackElement() {
   return { tag: L4_FALLBACK_ELEMENT.tag, content: L4_FALLBACK_ELEMENT.content };
 }
@@ -82,7 +74,7 @@ function defaultCardConfig() {
  * @returns {object|null}
  */
 export function sanitizeL4Warning(warning) {
-  if (!isPlainObject(warning)) return null;
+  if (!isPlainObject(warning, { allowNullPrototype: false })) return null;
   const filtered = {};
   for (const key of L4_WARNING_WHITELIST) {
     if (
@@ -206,7 +198,7 @@ export async function runL4Pipeline(
 ) {
   const activeProfile = profile === undefined ? FEISHU_CARD_V2_PROFILE : profile;
   const warningSink = Array.isArray(warnings) ? warnings : [];
-  const cardConfig = isPlainObject(config) ? config : defaultCardConfig();
+  const cardConfig = isPlainObject(config, { allowNullPrototype: false }) ? config : defaultCardConfig();
   const fallbackResult = (stage) => {
     warningSink.push({ code: L4_PIPELINE_FALLBACK_CODE, stage });
     const elements = [fallbackElement()];
@@ -275,7 +267,7 @@ export async function runL4Pipeline(
  */
 export async function renderRawL4Surface(blocks, options = {}) {
   const { config = null, ...rest } = options ?? {};
-  const resolvedConfig = isPlainObject(config) ? config : defaultCardConfig();
+  const resolvedConfig = isPlainObject(config, { allowNullPrototype: false }) ? config : defaultCardConfig();
   const result = await runL4Pipeline(blocks, { ...rest, config: resolvedConfig });
   return {
     ok: true,

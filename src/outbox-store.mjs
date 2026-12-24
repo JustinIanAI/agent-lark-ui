@@ -30,6 +30,7 @@ import {
   sweepOrphanTemps,
   unlinkBestEffort,
 } from './cas-store-primitives.mjs';
+import { defaultScrubber } from './secret-scrub.mjs';
 
 export const OUTBOX_STORE_VERSION = 1;
 export const DEFAULT_MAX_ATTEMPTS = 8;
@@ -53,9 +54,8 @@ const TERMINAL_STATES = new Set(['delivered', 'dead_letter', 'compacted']);
 
 export class OutboxStoreError extends Error {
   constructor(message, { cause } = {}) {
-    super(message);
+    super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'OutboxStoreError';
-    if (cause !== undefined) this.cause = cause;
   }
 }
 
@@ -142,10 +142,6 @@ function validateIdentity(kind, identity) {
     };
   }
   throw new OutboxStoreError(`Unknown outbox kind: ${String(kind)}`);
-}
-
-function defaultScrubber(text) {
-  return String(text);
 }
 
 export function createOutboxStore({

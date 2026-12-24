@@ -15,6 +15,7 @@
  */
 
 import { FEISHU_CARD_V2_PROFILE, resolveTableProfile } from './im-capability.mjs';
+import { isHttpUrl } from './internal/utils.mjs';
 
 export const FOLDED_PLACEHOLDER_RE = /^<!-- folded: (\d+) chars -->$/;
 export const REPLY_FOLD_MIN_BYTES = 2048;
@@ -39,26 +40,6 @@ const WARNING_SUGGESTIONS = Object.freeze({
   GFM_NORMALIZED: 'GFM task-list markers and <br> tags were normalized for Feishu.',
   OVERSIZED_BLOCK_FOLDED: 'Oversized Markdown block folded into a collapsible panel.',
 });
-
-function isHttpUrl(value) {
-  if (typeof value !== 'string') return false;
-  const trimmed = value.trim();
-  if (
-    trimmed === '' ||
-    trimmed !== value ||
-    trimmed.length > 2000 ||
-    /[\s()[\]<>`\\]/.test(trimmed) ||
-    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(trimmed)
-  ) {
-    return false;
-  }
-  try {
-    const url = new URL(trimmed);
-    return url.protocol === 'http:' || url.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
 
 const DELIMITER_CELL_RE = /^(:?)(-+)(:?)$/;
 

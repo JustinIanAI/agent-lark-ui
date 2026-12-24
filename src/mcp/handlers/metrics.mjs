@@ -10,7 +10,7 @@ import {
   reconcileFromStore,
 } from '../../audit-metrics.mjs';
 import { resolveAuditPath, resolveOutboxPath } from '../../config.mjs';
-import { scrubText } from '../sanitize.mjs';
+import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import { invalidToolArguments } from '../validator.mjs';
 
 export function createMetricsHandler(ctx) {
@@ -89,7 +89,7 @@ export function createMetricsHandler(ctx) {
       resolveAuditPath,
     );
     const secrets = activeSecrets();
-    const scrubber = (text) => scrubText(text, secrets);
+    const scrubber = (text) => scrubConfiguredSecrets(text, secrets);
     let auditLog = null;
     try {
       auditLog = auditPath
@@ -172,7 +172,7 @@ export function createMetricsHandler(ctx) {
         ok: false,
         code: 'STORE_ERROR',
         tool: 'get_decision_metrics',
-        message: scrubText(
+        message: scrubConfiguredSecrets(
           error?.message ?? 'decision metrics failed',
           secrets,
         ).split(/\r?\n/)[0],

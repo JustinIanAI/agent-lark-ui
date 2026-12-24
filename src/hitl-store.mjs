@@ -67,10 +67,10 @@ const EXECUTION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const EXECUTION_OUTCOMES = new Set(['applied', 'failed']);
 import {
   REDACTED,
-  redactSensitiveText,
   replaceConfiguredSecrets,
   scrubConfiguredSecrets,
-} from './security/redact.mjs';
+} from './secret-scrub.mjs';
+import { redactSensitiveText } from './security/redact.mjs';
 
 export {
   redactSensitiveText,
@@ -80,9 +80,8 @@ export {
 
 export class HitlStoreError extends Error {
   constructor(message, { cause } = {}) {
-    super(message);
+    super(message, cause ? { cause } : undefined);
     this.name = 'HitlStoreError';
-    if (cause) this.cause = cause;
   }
 }
 

@@ -19,15 +19,7 @@ const ELLIPSIS = '…';
 const APPENDIX_FOLD_NOTE = '附录已折叠';
 
 import { resolveTableProfile } from './im-capability.mjs';
-
-function isPlainObject(value) {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    Object.getPrototypeOf(value) === Object.prototype
-  );
-}
+import { isPlainObject } from './internal/utils.mjs';
 
 function deepClone(value) {
   return structuredClone(value);
@@ -42,7 +34,7 @@ function deepClone(value) {
  * @returns {number}
  */
 export function countCardElements(card) {
-  if (!isPlainObject(card)) return 0;
+  if (!isPlainObject(card, { allowNullPrototype: false })) return 0;
   const elements = card.body && Array.isArray(card.body.elements) ? card.body.elements : [];
   let count = elements.length;
   for (const element of elements) {
@@ -52,7 +44,7 @@ export function countCardElements(card) {
 }
 
 function countNestedElements(element) {
-  if (!isPlainObject(element)) return 0;
+  if (!isPlainObject(element, { allowNullPrototype: false })) return 0;
   let count = 0;
   if (Array.isArray(element.elements)) {
     count += element.elements.length;
@@ -144,12 +136,12 @@ function shrinkPassiveMarkdown(content, targetBytes) {
 }
 
 function isPassiveMarkdown(element) {
-  return isPlainObject(element) && element.tag === 'markdown';
+  return isPlainObject(element, { allowNullPrototype: false }) && element.tag === 'markdown';
 }
 
 function isAppendixCollapsible(element, preserveCollapsibles = null) {
   if (
-    !isPlainObject(element) ||
+    !isPlainObject(element, { allowNullPrototype: false }) ||
     element.tag !== 'collapsible_panel' ||
     element.expanded === true ||
     elementContainsInteractiveControl(element)
@@ -172,7 +164,7 @@ function isAppendixCollapsible(element, preserveCollapsibles = null) {
  * @returns {boolean}
  */
 function elementContainsInteractiveControl(element) {
-  if (!isPlainObject(element)) return false;
+  if (!isPlainObject(element, { allowNullPrototype: false })) return false;
   if (
     element.tag === 'button' ||
     element.tag === 'form' ||
@@ -200,7 +192,7 @@ function elementContainsInteractiveControl(element) {
 
 function isNativeTable(element) {
   return (
-    isPlainObject(element) &&
+    isPlainObject(element, { allowNullPrototype: false }) &&
     element.tag === 'table' &&
     Array.isArray(element.columns) &&
     Array.isArray(element.rows)
@@ -307,7 +299,7 @@ function degradeOversizedTables(elements, profile) {
  * @returns {object[]}
  */
 function stripCodeFencesElement(element) {
-  if (!isPlainObject(element)) return element;
+  if (!isPlainObject(element, { allowNullPrototype: false })) return element;
   if (isPassiveMarkdown(element)) {
     const lines = element.content.split('\n');
     const kept = [];
@@ -369,7 +361,7 @@ function collectPassiveMarkdown(card) {
     if (!Array.isArray(elements)) return;
     for (let i = 0; i < elements.length; i += 1) {
       const element = elements[i];
-      if (!isPlainObject(element)) continue;
+      if (!isPlainObject(element, { allowNullPrototype: false })) continue;
       if (isPassiveMarkdown(element)) {
         found.push({ card: cardRef, path: `${pathPrefix}[${i}]`, element });
         continue;
@@ -474,7 +466,7 @@ export function degradeCardBudget(card, profile, options = {}) {
   let working = deepClone(card);
   const appliedRungs = [];
   const warnings = [];
-  if (!isPlainObject(working) || !Array.isArray(working.body?.elements)) {
+  if (!isPlainObject(working, { allowNullPrototype: false }) || !Array.isArray(working.body?.elements)) {
     return { card: working, applied_rungs: appliedRungs, warnings };
   }
 

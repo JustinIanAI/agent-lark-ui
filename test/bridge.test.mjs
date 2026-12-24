@@ -9,6 +9,7 @@ import {
   dedupeKeysForEvent,
   startBridge,
 } from '../src/bridge.mjs';
+import { DedupeCache } from '../src/dedupe.mjs';
 import { createInboundInbox } from '../src/inbound-inbox.mjs';
 import { createLogger } from '../src/logger.mjs';
 
@@ -1949,4 +1950,149 @@ test('image download error sanitizer scrubs credentials across the 200-char boun
   assert.match(calls[4].body.text, /\[image download failed: img_edge_4 — plain string with /);
 });
 
+
+test('unallowlisted flood (1,001 events) does not evict allowlisted dedupe keys', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const dedupe = new DedupeCache();
+  const handler = createIncomingHandler({
+    config: makeConfig({ allowedOpenIds: ['ou_user'], allowedChatIds: ['oc_allowed'] }),
+    logger,
+    dedupe,
+    fetchImpl,
+  });
+
+  const legitEvent = makeEvent({
+    event_id: 'evt_legit_1',
+    message: { message_id: 'om_legit_1', chat_id: 'oc_allowed' },
+  });
+
+  const first = await handler(legitEvent);
+  assert.equal(first.status, 'forwarded');
+  assert.equal(dedupe.size, 2);
+
+  for (let i = 0; i < 1001; i += 1) {
+    const res = await handler(
+      makeEvent({
+        event_id: `evt_attacker_${i}`,
+        sender: { sender_id: { open_id: 'ou_attacker' } },
+        message: { message_id: `om_attacker_${i}`, chat_id: 'oc_allowed' },
+      }),
+    );
+    assert.equal(res.status, 'rejected_not_allowlisted');
+  }
+
+  // Also flood with unallowlisted chat and unmentioned group messages.
+  const badChat = await handler(
+    makeEvent({
+      event_id: 'evt_bad_chat',
+      message: { message_id: 'om_bad_chat', chat_id: 'oc_other' },
+    }),
+  );
+  assert.equal(badChat.status, 'rejected_chat_not_allowlisted');
+
+  const noMention = await handler(
+    makeEvent({
+      event_id: 'evt_no_mention',
+      message: {
+        message_id: 'om_no_mention',
+        chat_id: 'oc_allowed',
+        chat_type: 'group',
+        mentions: [],
+      },
+    }),
+  );
+  assert.equal(noMention.status, 'ignored_no_mention');
+
+  assert.equal(dedupe.size, 2, 'rejected and ignored events must not insert keys into DedupeCache');
+
+  const redelivered = await handler(legitEvent);
+  assert.equal(redelivered.status, 'duplicate');
+  assert.equal(calls.length, 1);
+});
+
+test('rejected and inbound-disabled events leave DedupeCache untouched and keep their rejection status on redelivery', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+
+  // 1. Empty allowlist (fail-closed)
+  {
+    const dedupe = new DedupeCache();
+    const handler = createIncomingHandler({
+      config: makeConfig({ allowedOpenIds: [] }),
+      logger,
+      dedupe,
+      fetchImpl,
+    });
+    const evt = makeEvent({ event_id: 'evt_empty_1', message: { message_id: 'om_empty_1' } });
+    assert.equal((await handler(evt)).status, 'rejected_no_allowlist');
+    assert.equal((await handler(evt)).status, 'rejected_no_allowlist');
+    assert.equal(dedupe.size, 0);
+  }
+
+  // 2. Unallowlisted sender
+  {
+    const dedupe = new DedupeCache();
+    const handler = createIncomingHandler({
+      config: makeConfig({ allowedOpenIds: ['ou_other'] }),
+      logger,
+      dedupe,
+      fetchImpl,
+    });
+    const evt = makeEvent({ event_id: 'evt_unauth_1', message: { message_id: 'om_unauth_1' } });
+    assert.equal((await handler(evt)).status, 'rejected_not_allowlisted');
+    assert.equal((await handler(evt)).status, 'rejected_not_allowlisted');
+    assert.equal(dedupe.size, 0);
+  }
+
+  // 3. Unallowlisted chat
+  {
+    const dedupe = new DedupeCache();
+    const handler = createIncomingHandler({
+      config: makeConfig({ allowedChatIds: ['oc_only'] }),
+      logger,
+      dedupe,
+      fetchImpl,
+    });
+    const evt = makeEvent({ event_id: 'evt_chat_1', message: { message_id: 'om_chat_1', chat_id: 'oc_denied' } });
+    assert.equal((await handler(evt)).status, 'rejected_chat_not_allowlisted');
+    assert.equal((await handler(evt)).status, 'rejected_chat_not_allowlisted');
+    assert.equal(dedupe.size, 0);
+  }
+
+  // 4. Unmentioned group message
+  {
+    const dedupe = new DedupeCache();
+    const handler = createIncomingHandler({
+      config: makeConfig({ groupRequireMention: true }),
+      logger,
+      dedupe,
+      fetchImpl,
+    });
+    const evt = makeEvent({
+      event_id: 'evt_grp_1',
+      message: { message_id: 'om_grp_1', chat_type: 'group', mentions: [] },
+    });
+    assert.equal((await handler(evt)).status, 'ignored_no_mention');
+    assert.equal((await handler(evt)).status, 'ignored_no_mention');
+    assert.equal(dedupe.size, 0);
+  }
+
+  // 5. inboundDisabled (local-hitl mode without AGENT_WEBHOOK_URL)
+  {
+    const dedupe = new DedupeCache();
+    const handler = createIncomingHandler({
+      config: makeConfig({ localHitl: true, webhookUrl: '' }),
+      logger,
+      dedupe,
+      fetchImpl,
+    });
+    const evt = makeEvent({ event_id: 'evt_disabled_1', message: { message_id: 'om_disabled_1' } });
+    assert.equal((await handler(evt)).status, 'skipped_inbound_disabled');
+    assert.equal((await handler(evt)).status, 'skipped_inbound_disabled');
+    assert.equal(dedupe.size, 0);
+  }
+
+  assert.equal(calls.length, 0);
+});
 

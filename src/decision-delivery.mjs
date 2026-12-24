@@ -20,7 +20,7 @@ import {
   renderFailedDecisionCard,
   renderInvalidatedDecisionCard,
 } from './hitl-card.mjs';
-import { validateDecisionRequest } from './hitl-protocol.mjs';
+import { REQUEST_ID_RE, validateDecisionRequest } from './hitl-protocol.mjs';
 import { HitlRequestStore } from './hitl-store.mjs';
 import { headerTemplateForIntent } from './im-capability.mjs';
 import { redactSensitiveText } from './security/redact.mjs';
@@ -28,7 +28,7 @@ import { redactSensitiveText } from './security/redact.mjs';
 export { UsageError };
 
 export const DEFAULT_STORE_PATH = defaultHitlStorePath();
-export const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+export { REQUEST_ID_RE };
 export const EXECUTION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 export const SUMMARY_MAX_CHARS = 500;
 export const REPORTED_BY_MAX_CHARS = 128;
@@ -134,6 +134,15 @@ export async function updateDecisionLifecycle({
         'reason must be a non-blank string of at most 500 characters without C0/C1 control characters.',
       );
     }
+  }
+  if (typeof requestId !== 'string' || !REQUEST_ID_RE.test(requestId)) {
+    return {
+      ok: false,
+      code: 'NOT_FOUND',
+      action,
+      request_id: requestId,
+      message: `Decision request not found: ${requestId}`,
+    };
   }
   const store = new HitlRequestStore({ filePath: storePath, now });
   const current = store.get(requestId);
@@ -718,7 +727,7 @@ export function getDecisionStatus({
     typeof requestId === 'string'
       ? requestId.replace(CONTROL_CHAR_RE, ' ').trim().slice(0, 128)
       : null;
-  if (typeof requestId !== 'string' || requestId === '') {
+  if (typeof requestId !== 'string' || !REQUEST_ID_RE.test(requestId)) {
     return {
       ok: false,
       code: 'NOT_FOUND',

@@ -340,10 +340,11 @@ export class HitlRequestStore {
         `HITL request store is corrupt (${this.#filePath}); expected {"requests": {...}}.`,
       );
     }
+    const requests = new Map(Object.entries(parsed.requests));
     return {
       raw,
       fingerprint: sha256Hex(raw),
-      requests: parsed.requests,
+      requests,
     };
   }
 
@@ -677,7 +678,7 @@ export class HitlRequestStore {
     }
     const legacy = this.#legacyAbsent ? null : this.#readLegacyFile();
     if (legacy) {
-      for (const [id, raw] of Object.entries(legacy.requests)) {
+      for (const [id, raw] of legacy.requests.entries()) {
         if (revisions.has(id)) continue;
         if (this.#hasTombstoneForHash(sha256Hex(id))) continue;
         if (!raw || typeof raw !== 'object') continue;
@@ -704,7 +705,7 @@ export class HitlRequestStore {
     if (state.compacted) return null;
     if (state.found) return normalizeRecord(state.record);
     if (!legacy) return null;
-    const raw = legacy.requests[requestId];
+    const raw = legacy.requests.get(requestId);
     if (!raw || typeof raw !== 'object') return null;
     return normalizeLegacyRecord(raw, requestId);
   }
@@ -1215,7 +1216,7 @@ export class HitlRequestStore {
       includeKnownCompacted: true,
     });
     const existingHashes = new Set(existingGroups.keys());
-    for (const [legacyId, raw] of Object.entries(legacy.requests)) {
+    for (const [legacyId, raw] of legacy.requests.entries()) {
       if (!raw || typeof raw !== 'object') continue;
       const requestId =
         typeof raw.request_id === 'string' && raw.request_id !== ''

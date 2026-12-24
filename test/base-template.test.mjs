@@ -754,6 +754,47 @@ test('pr-review.mjs is migrated to BaseDecisionTemplate and decoupled from rende
   const throwRes = prMod.validateTemplateInput(throwingPr);
   assert.equal(throwRes.ok, false);
   assert.equal(throwRes.code, 'INVALID_TEMPLATE_INPUT');
+
+  // getSubjectBinding() enforces SECRET_IN_SUBJECT fail-closed check when a secret overlaps subject_id
+  const overlapSecret = `pr:${prMod.PR_REVIEW_MINIMAL_EXAMPLE.pr.repo}#${prMod.PR_REVIEW_MINIMAL_EXAMPLE.pr.number}`;
+  const secretSubjectRes = prMod.compilePrReviewInput(prMod.PR_REVIEW_MINIMAL_EXAMPLE, {
+    secrets: [overlapSecret],
+  });
+  assert.equal(secretSubjectRes.ok, false);
+  assert.equal(secretSubjectRes.code, 'TEMPLATE_COMPILE_ERROR');
+  assert.equal(
+    secretSubjectRes.errors.find((e) => e.field === 'subject_id')?.code,
+    'SECRET_IN_SUBJECT',
+  );
+  assert.equal(
+    JSON.stringify(secretSubjectRes).includes(overlapSecret),
+    false,
+    'must fail closed without leaking the secret',
+  );
+
+  // review_rounds[].url sanitizes from rawInput without double-redacting clean URLs
+  const roundsRes = prMod.compilePrReviewInput(
+    {
+      ...prMod.PR_REVIEW_MINIMAL_EXAMPLE,
+      review_rounds: [
+        {
+          round: 1,
+          verdict: 'approved',
+          p0: 0,
+          p1: 0,
+          p2: 1,
+          resolved: { p0: 0, p1: 0, p2: 1 },
+          url: 'https://github.com/acme/repo/pull/1#discussion_r12345',
+        },
+      ],
+    },
+    { secrets: ['unrelated-secret-value'] },
+  );
+  assert.equal(roundsRes.ok, true, JSON.stringify(roundsRes.errors));
+  assert.equal(
+    JSON.stringify(roundsRes).includes('https://github.com/acme/repo/pull/1#discussion_r12345'),
+    true,
+  );
 });
 
 test('BaseDecisionTemplate supports resolveHeaderTemplate, optionsErrorsAsMissing, detailMarkdown, and propertyOrder', () => {

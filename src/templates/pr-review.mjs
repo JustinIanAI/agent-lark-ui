@@ -1914,8 +1914,21 @@ class PrReviewTemplate extends BaseDecisionTemplate {
       }
     }
     if (Array.isArray(input.review_rounds)) {
-      for (const round of input.review_rounds) {
-        if (isPlainObject(round) && typeof round.url === 'string') {
+      for (let i = 0; i < input.review_rounds.length; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(input.review_rounds, i)) {
+          continue;
+        }
+        const round = input.review_rounds[i];
+        if (!isPlainObject(round)) continue;
+        let rawRoundUrl;
+        try {
+          rawRoundUrl = rawInput?.review_rounds?.[i]?.url;
+        } catch {
+          rawRoundUrl = undefined;
+        }
+        if (typeof rawRoundUrl === 'string') {
+          round.url = sanitizeTemplateUrl(rawRoundUrl, secrets);
+        } else if (typeof round.url === 'string') {
           round.url = sanitizeTemplateUrl(round.url, secrets);
         }
       }
@@ -2041,6 +2054,15 @@ class PrReviewTemplate extends BaseDecisionTemplate {
 
   resolveHeaderTemplate(prepared) {
     return prReviewHeaderTemplate(prepared.request, prepared.ciStatus.state);
+  }
+
+  getSubjectBinding(prepared) {
+    if (!prepared?.pr) return null;
+    return {
+      subjectId: `pr:${prepared.pr.repo}#${prepared.pr.number}`,
+      rawId: prepared.pr.repo,
+      idField: 'pr.repo',
+    };
   }
 
   collectCompileWarnings(prepared) {

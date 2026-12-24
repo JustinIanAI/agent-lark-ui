@@ -22,6 +22,14 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  DEFAULT_ORPHAN_TMP_MAX_AGE_MS,
+  groupRevisionFiles,
+  publishCasFile,
+  readdirSafe as casReaddirSafe,
+  readHardenedText,
+  sweepOrphanTemps,
+} from './cas-store-primitives.mjs';
 
 export const FEED_DEDUP_VERSION = 1;
 export const FEED_CHAT_ID_MAX = 128;
@@ -132,68 +140,32 @@ export function createFeedDedup({
   // per chat atomically serializes cross-key burst-cap admission.
   const memoryChatWindows = new Map();
 
-  function ensureStoreDir() {
-    if (!storeDir) return;
-    fs.mkdirSync(storeDir, { recursive: true, mode: 0o700 });
-    try {
-      fs.chmodSync(storeDir, 0o700);
-    } catch {
-      // best-effort mode hardening
-    }
+  function readDirNames() {
+    return (
+      casReaddirSafe(storeDir, {
+        onError: (error) =>
+          new FeedDedupError(`Unable to read feed dedup directory (${storeDir}).`, { cause: error }),
+      }) ?? []
+    );
   }
 
-  function readdirSafe(dir) {
-    try {
-      return fs.readdirSync(dir);
-    } catch (error) {
-      if (error?.code === 'ENOENT') return null;
-      throw new FeedDedupError(`Unable to read feed dedup directory (${dir}).`, {
-        cause: error,
-      });
-    }
-  }
-
-  /**
-   * Hardened read: O_NOFOLLOW open + lstat/fstat regular-file check + bounded
-   * byte cap before JSON.parse (mirrors the outbox store).
-   */
   function readText(file) {
-    let fd = null;
-    try {
-      const lstat = fs.lstatSync(file);
-      if (!lstat.isFile()) return { text: null, quarantined: true };
-      let flags = fs.constants.O_RDONLY;
-      if (typeof fs.constants.O_NOFOLLOW === 'number') {
-        flags |= fs.constants.O_NOFOLLOW;
-      }
-      fd = fs.openSync(file, flags);
-      const stat = fs.fstatSync(fd);
-      if (!stat.isFile()) return { text: null, quarantined: true };
-      if (stat.size > FEED_MAX_ENTRY_BYTES) {
-        return { text: null, quarantined: true };
-      }
-      const chunks = [];
-      let total = 0;
-      while (total < stat.size) {
-        const chunk = Buffer.alloc(Math.min(64 * 1024, stat.size - total));
-        const read = fs.readSync(fd, chunk, 0, chunk.length, total);
-        if (read === 0) break;
-        chunks.push(chunk.subarray(0, read));
-        total += read;
-      }
-      return { text: Buffer.concat(chunks).toString('utf8'), quarantined: false };
-    } catch (error) {
-      if (error?.code === 'ENOENT') return { text: null, quarantined: false };
-      return { text: null, quarantined: true };
-    } finally {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {
-          // ignore close failure
-        }
+    return readHardenedText(file, { maxBytes: FEED_MAX_ENTRY_BYTES });
+  }
+
+  function parseRevisionItems(items, parser) {
+    const entries = [];
+    for (const item of items) {
+      const file = path.join(storeDir, item.name);
+      const read = readText(file);
+      if (read.quarantined || read.text === null) continue;
+      try {
+        entries.push(parser(read.text, file));
+      } catch {
+        // corrupt revision: skip
       }
     }
+    return entries;
   }
 
   function parseEnvelope(text, file) {
@@ -259,33 +231,9 @@ export function createFeedDedup({
   function readChatRevisions(chat) {
     if (!storeDir) return [];
     const chatHash = chatHashOf(chat);
-    const names = readdirSafe(storeDir) ?? [];
-    const matched = [];
-    for (const name of names) {
-      const match = FEED_CHAT_RE.exec(name);
-      if (!match || match[1] !== chatHash) continue;
-      const revision = Number(match[2]);
-      if (!Number.isInteger(revision) || revision < 1) continue;
-      matched.push({ name, revision });
-    }
-    matched.sort((a, b) => a.revision - b.revision);
-    const entries = [];
-    for (const item of matched) {
-      const file = path.join(storeDir, item.name);
-      let read;
-      try {
-        read = readText(file);
-      } catch {
-        continue;
-      }
-      if (read.quarantined || read.text === null) continue;
-      try {
-        entries.push(parseChatEnvelope(read.text, file));
-      } catch {
-        // corrupt revision: skip
-      }
-    }
-    return entries;
+    const items =
+      groupRevisionFiles(readDirNames(), FEED_CHAT_RE, { filterKey: (k) => k === chatHash }).get(chatHash) ?? [];
+    return parseRevisionItems(items, parseChatEnvelope);
   }
 
   function highestChatRevision(chat) {
@@ -366,50 +314,18 @@ export function createFeedDedup({
       });
       return { ok: true, revision: envelope.revision };
     }
-    ensureStoreDir();
     const target = chatPath(envelope.chat_hash, envelope.revision);
-    const temp = path.join(
-      storeDir,
-      `${CHAT_TMP_PREFIX}${process.pid}-${createHash('sha256').update(`chat:${envelope.revision}:${envelope.chat_hash}`).digest('hex').slice(0, 16)}`,
-    );
-    let fd = null;
-    try {
-      fd = fs.openSync(temp, 'wx', 0o600);
-      fs.writeFileSync(fd, JSON.stringify(envelope), 'utf8');
-      fs.fsyncSync(fd);
-      fs.closeSync(fd);
-      fd = null;
-      fs.linkSync(temp, target);
-    } catch (error) {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {
-          // ignore
-        }
-      }
-      try {
-        fs.unlinkSync(temp);
-      } catch {
-        // ignore cleanup failure
-      }
-      if (error?.code === 'EEXIST') return { ok: false, conflict: true };
-      throw new FeedDedupError(`Unable to publish feed chat revision (${target}).`, {
-        cause: error,
-      });
-    }
-    try {
-      fs.unlinkSync(temp);
-    } catch {
-      // ignore cleanup failure
-    }
-    return { ok: true, revision: envelope.revision };
+    const published = publishCasFile(storeDir, target, envelope, {
+      tmpPrefix: CHAT_TMP_PREFIX,
+      onError: (error) =>
+        new FeedDedupError(`Unable to publish feed chat revision (${target}).`, { cause: error }),
+    });
+    return published.ok ? { ok: true, revision: envelope.revision } : { ok: false, conflict: true };
   }
 
   /**
-   * wx temp + fsync + linkSync CAS publish (mirror of the outbox store).
-   * Returns null on EEXIST conflict so callers re-read and reconcile.
-   * In-memory mode (no filePath) persists straight into the window map.
+   * wx temp + fsync + linkSync CAS publish.
+   * Returns { ok: false, conflict: true } on EEXIST so callers reconcile.
    */
   function publish(revision, envelope) {
     if (!storeDir) {
@@ -419,88 +335,29 @@ export function createFeedDedup({
       });
       return { ok: true, revision, entry: envelope };
     }
-    ensureStoreDir();
     const target = entryPath(envelope.canonical_key, revision);
-    const temp = path.join(
-      storeDir,
-      `${TMP_FILE_PREFIX}${process.pid}-${createHash('sha256').update(`${revision}:${envelope.canonical_key}`).digest('hex').slice(0, 16)}`,
-    );
-    let fd = null;
-    try {
-      fd = fs.openSync(temp, 'wx', 0o600);
-      fs.writeFileSync(fd, JSON.stringify(envelope), 'utf8');
-      fs.fsyncSync(fd);
-      fs.closeSync(fd);
-      fd = null;
-      fs.linkSync(temp, target);
-    } catch (error) {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {
-          // ignore
-        }
-      }
-      try {
-        fs.unlinkSync(temp);
-      } catch {
-        // ignore cleanup failure
-      }
-      if (error?.code === 'EEXIST') return { ok: false, conflict: true };
-      throw new FeedDedupError(`Unable to publish feed dedup revision (${target}).`, {
-        cause: error,
-      });
-    }
-    try {
-      fs.unlinkSync(temp);
-    } catch {
-      // ignore cleanup failure
-    }
+    const published = publishCasFile(storeDir, target, envelope, {
+      tmpPrefix: TMP_FILE_PREFIX,
+      onError: (error) =>
+        new FeedDedupError(`Unable to publish feed dedup revision (${target}).`, { cause: error }),
+    });
+    if (!published.ok) return { ok: false, conflict: true };
     // Mandatory post-link highest-revision re-scan.
     const current = highestRevision(envelope.canonical_key);
-    if (current.entry && current.entry.revision === revision) {
-      return { ok: true, revision, entry: current.entry };
-    }
-    // In-memory mode: persist the envelope straight into the window map.
-    if (!storeDir) {
-      memoryWindows.set(envelope.canonical_key, {
-        revision,
-        entry: envelope,
-      });
-      return { ok: true, revision, entry: envelope };
-    }
-    return { ok: true, revision, entry: null };
+    return {
+      ok: true,
+      revision,
+      entry: current.entry && current.entry.revision === revision ? current.entry : null,
+    };
   }
 
-  function readRevisions(canonicalKey) {
+  function readRevisions(canonicalKey, preGroupedItems = null) {
     if (!storeDir) return [];
-    const names = readdirSafe(storeDir) ?? [];
-    const matched = [];
-    for (const name of names) {
-      const match = FEED_ENTRY_RE.exec(name);
-      if (!match || match[1] !== canonicalKey) continue;
-      const revision = Number(match[2]);
-      if (!Number.isInteger(revision) || revision < 1) continue;
-      matched.push({ name, revision });
-    }
-    matched.sort((a, b) => a.revision - b.revision);
-    const entries = [];
-    for (const item of matched) {
-      const file = path.join(storeDir, item.name);
-      let read;
-      try {
-        read = readText(file);
-      } catch {
-        continue;
-      }
-      if (read.quarantined || read.text === null) continue;
-      try {
-        entries.push(parseEnvelope(read.text, file));
-      } catch {
-        // corrupt revision: skip
-      }
-    }
-    return entries;
+    const items =
+      preGroupedItems ??
+      groupRevisionFiles(readDirNames(), FEED_ENTRY_RE, { filterKey: (k) => k === canonicalKey }).get(canonicalKey) ??
+      [];
+    return parseRevisionItems(items, parseEnvelope);
   }
 
   function highestRevision(canonicalKey) {
@@ -580,13 +437,13 @@ export function createFeedDedup({
     // pass the burst cap with different keys. A non-allowed reservation
     // (full chat window, or our key already reserved by a racing winner)
     // coalesces; an allowed reservation then publishes the key envelope.
-    const preCount = countChatWideSends(chat, atMs);
+    const preScan = countChatWideSends(chat, atMs, true);
     const reservation = reserveChatWindow(chat, canonicalKey, atMs, subjectId);
     if (!reservation.allowed) {
       return {
         action: 'coalesce',
         reason: 'burst_cap_exceeded',
-        suppressed_count: Math.max(preCount, 1),
+        suppressed_count: Math.max(preScan.count, 1),
         next_allowed_at: isoNow(atMs + cooldownMs),
       };
     }
@@ -601,6 +458,13 @@ export function createFeedDedup({
       // last_sent_at now enforces our cooldown, so this terminates).
       return decide({ chatId, dedupKey, priority, urgency, subjectId, eventType, at });
     }
+    if (storeDir && preScan.names) {
+      sweepOrphanTemps(storeDir, preScan.names, {
+        prefixes: [TMP_FILE_PREFIX, CHAT_TMP_PREFIX],
+        nowMs: atMs,
+        maxAgeMs: DEFAULT_ORPHAN_TMP_MAX_AGE_MS,
+      });
+    }
     return {
       action: 'send',
       reason: 'within_burst_budget',
@@ -611,10 +475,10 @@ export function createFeedDedup({
 
   /**
    * Chat-wide send count within burstWindowMs (excluding priority-bypassed
-   * sends, which never consume budget): scans every key of THIS chat and
-   * counts its live-window sends.
+   * sends, which never consume budget): single-pass directory scan across
+   * all keys of THIS chat.
    */
-  function countChatWideSends(chat, atMs) {
+  function countChatWideSends(chat, atMs, withNames = false) {
     if (!storeDir) {
       let count = 0;
       for (const memory of memoryWindows.values()) {
@@ -624,27 +488,19 @@ export function createFeedDedup({
           if (Date.parse(item.at) > atMs - burstWindowMs) count += 1;
         }
       }
-      return count;
+      return withNames ? { count, names: null } : count;
     }
-    const names = readdirSafe(storeDir) ?? [];
+    const names = readDirNames();
     let count = 0;
-    const seen = new Set();
-    for (const name of names) {
-      const match = FEED_ENTRY_RE.exec(name);
-      if (!match) continue;
-      const key = match[1];
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const entries = readRevisions(key);
+    for (const [key, items] of groupRevisionFiles(names, FEED_ENTRY_RE).entries()) {
+      const entries = readRevisions(key, items);
       const newest = entries[entries.length - 1];
-      if (!newest) continue;
-      if (newest.chat_id !== chat) continue;
-      const window = newest.window ?? [];
-      for (const item of window) {
+      if (!newest || newest.chat_id !== chat) continue;
+      for (const item of newest.window ?? []) {
         if (Date.parse(item.at) > atMs - burstWindowMs) count += 1;
       }
     }
-    return count;
+    return withNames ? { count, names } : count;
   }
 
   /**
@@ -655,26 +511,17 @@ export function createFeedDedup({
    */
   function compact() {
     if (!storeDir) return { compacted: 0 };
-    const names = readdirSafe(storeDir) ?? [];
-    const groups = new Map();
-    for (const name of names) {
-      const match = FEED_ENTRY_RE.exec(name);
-      if (!match) continue;
-      const key = match[1];
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push({ name, revision: Number(match[2]) });
-    }
+    const names = readDirNames();
+    sweepOrphanTemps(storeDir, names, {
+      prefixes: [TMP_FILE_PREFIX, CHAT_TMP_PREFIX],
+      nowMs: Date.parse(clock()),
+      maxAgeMs: DEFAULT_ORPHAN_TMP_MAX_AGE_MS,
+    });
     let compacted = 0;
-    for (const [key, items] of groups.entries()) {
-      items.sort((a, b) => a.revision - b.revision);
+    for (const [key, items] of groupRevisionFiles(names, FEED_ENTRY_RE).entries()) {
       const highest = items[items.length - 1];
       const file = path.join(storeDir, highest.name);
-      let read;
-      try {
-        read = readText(file);
-      } catch {
-        continue;
-      }
+      const read = readText(file);
       if (read.quarantined || read.text === null) continue;
       let entry;
       try {

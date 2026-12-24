@@ -165,6 +165,20 @@ export function scanForbiddenKeys(value, path, errors, seen = new WeakSet()) {
   }
 }
 
+export function isDenseArray(value, { rejectAccessors = false } = {}) {
+  if (!Array.isArray(value)) return false;
+  for (let index = 0; index < value.length; index += 1) {
+    if (!Object.prototype.hasOwnProperty.call(value, index)) return false;
+    if (rejectAccessors) {
+      const desc = Object.getOwnPropertyDescriptor(value, String(index));
+      if (!desc || !Object.prototype.hasOwnProperty.call(desc, 'value')) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export function checkSparseArray(errors, value, field) {
   if (!Array.isArray(value)) return;
   for (let index = 0; index < value.length; index += 1) {

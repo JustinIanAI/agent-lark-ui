@@ -203,7 +203,7 @@ function validateReviewRoundRecords(value, path, errors) {
   const structurallyValid = [];
   for (let index = 0; index < value.length; index += 1) {
     const recordPath = `${path}[${index}]`;
-    if (!Object.prototype.hasOwnProperty.call(value, index)) {
+    if (!Object.hasOwn(value, index)) {
       errors.push(issue('INVALID_TYPE', recordPath, 'sparse array holes are not allowed'));
       continue;
     }
@@ -221,13 +221,13 @@ function validateReviewRoundRecords(value, path, errors) {
     }
     let recordOk = true;
     for (const key of requiredKeys) {
-      if (!Object.prototype.hasOwnProperty.call(record, key)) {
+      if (!Object.hasOwn(record, key)) {
         errors.push(issue('INVALID_LENGTH', `${recordPath}.${key}`, 'is required'));
         recordOk = false;
       }
     }
     let roundValue = null;
-    if (Object.prototype.hasOwnProperty.call(record, 'round')) {
+    if (Object.hasOwn(record, 'round')) {
       if (typeof record.round !== 'number' || !Number.isInteger(record.round)) {
         errors.push(issue('INVALID_TYPE', `${recordPath}.round`, 'must be an integer'));
         recordOk = false;
@@ -250,7 +250,7 @@ function validateReviewRoundRecords(value, path, errors) {
         roundValue = record.round;
       }
     }
-    if (Object.prototype.hasOwnProperty.call(record, 'verdict')) {
+    if (Object.hasOwn(record, 'verdict')) {
       if (typeof record.verdict !== 'string') {
         errors.push(issue('INVALID_TYPE', `${recordPath}.verdict`, 'must be a string'));
         recordOk = false;
@@ -266,7 +266,7 @@ function validateReviewRoundRecords(value, path, errors) {
       }
     }
     for (const key of ['p0', 'p1', 'p2']) {
-      if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+      if (!Object.hasOwn(record, key)) continue;
       const count = record[key];
       if (typeof count !== 'number' || !Number.isInteger(count)) {
         errors.push(issue('INVALID_TYPE', `${recordPath}.${key}`, 'must be an integer'));
@@ -282,7 +282,7 @@ function validateReviewRoundRecords(value, path, errors) {
         recordOk = false;
       }
     }
-    if (Object.prototype.hasOwnProperty.call(record, 'resolved')) {
+    if (Object.hasOwn(record, 'resolved')) {
       const resolved = record.resolved;
       if (!isPlainObject(resolved, { allowNullPrototype: false })) {
         errors.push(
@@ -298,7 +298,7 @@ function validateReviewRoundRecords(value, path, errors) {
           }
         }
         for (const key of ['p0', 'p1', 'p2']) {
-          if (!Object.prototype.hasOwnProperty.call(resolved, key)) {
+          if (!Object.hasOwn(resolved, key)) {
             errors.push(issue('INVALID_LENGTH', `${recordPath}.resolved.${key}`, 'is required'));
             recordOk = false;
             continue;
@@ -322,7 +322,7 @@ function validateReviewRoundRecords(value, path, errors) {
         }
       }
     }
-    if (Object.prototype.hasOwnProperty.call(record, 'url')) {
+    if (Object.hasOwn(record, 'url')) {
       if (typeof record.url !== 'string') {
         errors.push(issue('INVALID_TYPE', `${recordPath}.url`, 'must be a string'));
         recordOk = false;
@@ -368,7 +368,7 @@ function validateReviewLinksInto(errors, links, path) {
   }
   links.forEach((link, index) => {
     const linkPath = `${path}[${index}]`;
-    if (!Object.prototype.hasOwnProperty.call(links, index)) {
+    if (!Object.hasOwn(links, index)) {
       errors.push(issue('INVALID_TYPE', linkPath, 'sparse array holes are not allowed'));
       return;
     }
@@ -619,7 +619,7 @@ function validateBlock(errors, block, path, depth) {
             );
           }
           for (let index = 0; index < block.blocks.length; index += 1) {
-            if (!Object.prototype.hasOwnProperty.call(block.blocks, index)) {
+            if (!Object.hasOwn(block.blocks, index)) {
               errors.push(
                 issue(
                   'SPARSE_ARRAY',
@@ -888,7 +888,7 @@ function validateBlock(errors, block, path, depth) {
     }
 
     case 'review_round_matrix': {
-      if (!Object.prototype.hasOwnProperty.call(block, 'rounds') || block.rounds === undefined) {
+      if (!Object.hasOwn(block, 'rounds') || block.rounds === undefined) {
         errors.push(issue('INVALID_LENGTH', `${path}.rounds`, 'is required'));
         break;
       }
@@ -922,7 +922,7 @@ export function validateBlocks(blocks) {
     );
   }
   for (let index = 0; index < blocks.length; index += 1) {
-    if (!Object.prototype.hasOwnProperty.call(blocks, index)) {
+    if (!Object.hasOwn(blocks, index)) {
       errors.push(
         issue('SPARSE_ARRAY', `$[${index}]`, 'sparse array holes are not allowed'),
       );

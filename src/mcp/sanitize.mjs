@@ -29,7 +29,7 @@ function sanitizeLoaderErrorEntries(errors, secrets) {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
       const copy = {};
       for (const key of LOADER_ERROR_STRING_KEYS) {
-        if (!Object.prototype.hasOwnProperty.call(entry, key)) continue;
+        if (!Object.hasOwn(entry, key)) continue;
         const value = entry[key];
         if (value === null && key === 'basename') {
           copy.basename = null;

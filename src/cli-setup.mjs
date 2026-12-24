@@ -872,7 +872,7 @@ function planJson({ target, exists, desiredEntry, force }) {
       `Client config root must be a JSON object: ${target}`,
     );
   }
-  if (Object.prototype.hasOwnProperty.call(parsed, 'mcpServers')) {
+  if (Object.hasOwn(parsed, 'mcpServers')) {
     const servers = parsed.mcpServers;
     if (servers === null || typeof servers !== 'object' || Array.isArray(servers)) {
       throw new SetupError(
@@ -884,7 +884,7 @@ function planJson({ target, exists, desiredEntry, force }) {
     parsed.mcpServers = {};
   }
   const servers = parsed.mcpServers;
-  if (Object.prototype.hasOwnProperty.call(servers, SERVER_KEY)) {
+  if (Object.hasOwn(servers, SERVER_KEY)) {
     if (isDeepStrictEqual(servers[SERVER_KEY], desiredEntry)) {
       return {
         status: 'already_configured',

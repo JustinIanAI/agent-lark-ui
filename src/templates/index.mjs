@@ -71,7 +71,7 @@ function cloneTemplateValue(value, seen, path) {
     const cloned = [];
     seen.set(value, cloned);
     for (let index = 0; index < value.length; index += 1) {
-      if (!Object.prototype.hasOwnProperty.call(value, index)) {
+      if (!Object.hasOwn(value, index)) {
         throw new TemplateRegistryError(
           `Template definition array at ${path} must not be sparse.`,
         );
@@ -324,7 +324,7 @@ function finalizeCompileResult(result, templateName, secrets) {
   }
   if (sanitized.ok === true) {
     if (
-      Object.prototype.hasOwnProperty.call(sanitized, 'request') &&
+      Object.hasOwn(sanitized, 'request') &&
       sanitized.request !== undefined &&
       !validateCompiledRequest(sanitized.request).ok
     ) {
@@ -336,7 +336,7 @@ function finalizeCompileResult(result, templateName, secrets) {
       );
     }
     if (
-      Object.prototype.hasOwnProperty.call(sanitized, 'blocks') &&
+      Object.hasOwn(sanitized, 'blocks') &&
       sanitized.blocks !== undefined
     ) {
       if (!Array.isArray(sanitized.blocks) || !validateBlocks(sanitized.blocks).ok) {
@@ -349,7 +349,7 @@ function finalizeCompileResult(result, templateName, secrets) {
       }
     }
     if (
-      Object.prototype.hasOwnProperty.call(sanitized, 'card') &&
+      Object.hasOwn(sanitized, 'card') &&
       sanitized.card !== undefined &&
       (!sanitized.card ||
         typeof sanitized.card !== 'object' ||
@@ -480,7 +480,7 @@ function catalogContextSecrets(context) {
   if (
     typeof context !== 'object' ||
     context === null ||
-    !Object.prototype.hasOwnProperty.call(context, 'secrets')
+    !Object.hasOwn(context, 'secrets')
   ) {
     return [];
   }
@@ -516,7 +516,7 @@ export function createTemplateCatalog({ external = [] } = {}) {
   const names = new Set(baseEntries.keys());
 
   for (let index = 0; index < external.length; index += 1) {
-    if (!Object.prototype.hasOwnProperty.call(external, index)) {
+    if (!Object.hasOwn(external, index)) {
       throw new TemplateRegistryError(
         `Template catalog external array must not be sparse at external[${index}].`,
       );

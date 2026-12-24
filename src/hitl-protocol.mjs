@@ -157,7 +157,7 @@ function normalizeOptions(errors, request) {
   const normalized = [];
   for (let index = 0; index < options.length; index += 1) {
     const path = `$.options[${index}]`;
-    if (!Object.prototype.hasOwnProperty.call(options, index)) {
+    if (!Object.hasOwn(options, index)) {
       errors.push(
         issue('SPARSE_ARRAY', path, 'sparse array holes are not allowed'),
       );
@@ -296,7 +296,7 @@ function normalizeImages(errors, input) {
   const normalized = [];
   for (let index = 0; index < images.length; index += 1) {
     const path = `$.images[${index}]`;
-    if (!Object.prototype.hasOwnProperty.call(images, index)) {
+    if (!Object.hasOwn(images, index)) {
       errors.push(
         issue('SPARSE_ARRAY', path, 'sparse array holes are not allowed'),
       );
@@ -390,7 +390,7 @@ function normalizeTables(errors, input) {
   const normalized = [];
   for (let index = 0; index < tables.length; index += 1) {
     const prefix = `$.tables[${index}]`;
-    if (!Object.prototype.hasOwnProperty.call(tables, index)) {
+    if (!Object.hasOwn(tables, index)) {
       errors.push(
         issue('SPARSE_ARRAY', prefix, 'sparse array holes are not allowed'),
       );
@@ -492,7 +492,7 @@ function normalizeAllowedApprovers(errors, value) {
   const seen = new Set();
   for (let index = 0; index < value.length; index += 1) {
     const path = `$.allowed_approvers[${index}]`;
-    if (!Object.prototype.hasOwnProperty.call(value, index)) {
+    if (!Object.hasOwn(value, index)) {
       errors.push(
         issue('SPARSE_ARRAY', path, 'sparse array holes are not allowed'),
       );

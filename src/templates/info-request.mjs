@@ -224,7 +224,7 @@ function validateCandidateChoices(choices, missing, errors) {
   let structural = true;
 
   for (let index = 0; index < choices.length; index += 1) {
-    if (!Object.prototype.hasOwnProperty.call(choices, index)) {
+    if (!Object.hasOwn(choices, index)) {
       structural = false;
       continue;
     }

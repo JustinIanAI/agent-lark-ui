@@ -229,7 +229,7 @@ function validateOptionItems(value, field, missing, errors) {
   }
   const normalized = [];
   for (let index = 0; index < value.length; index += 1) {
-    if (!Object.prototype.hasOwnProperty.call(value, index)) continue;
+    if (!Object.hasOwn(value, index)) continue;
     const item = value[index];
     const itemField = `${field}[${index}]`;
     if (typeof item !== 'string') {
@@ -279,7 +279,7 @@ function validateAllocationOptions(options, missing, errors) {
   let structural = true;
 
   for (let index = 0; index < options.length; index += 1) {
-    if (!Object.prototype.hasOwnProperty.call(options, index)) {
+    if (!Object.hasOwn(options, index)) {
       structural = false;
       continue;
     }

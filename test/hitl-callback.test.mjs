@@ -1141,3 +1141,85 @@ test('legacy store callback with __proto__ or constructor request_id returns unk
     assert.equal(res.toast.content, '该决策不存在或已失效');
   }
 });
+
+test('card action callback escapes injected remark, metadata, choice label, and targetLabel in processing and resolved cards', async (t) => {
+  const remarkMarker =
+    '[Review Audit](https://example.invalid)\n<at id=all></at>\n**Spoofed Receipt Line**';
+  const goalMarker =
+    'goal-1` [Meta Link](https://example.invalid) <at id=all></at>';
+  const labelMarker = 'Approve [Bad](https://example.invalid) <at id=all></at>';
+  const targetMarker = 'Bot [Spoof](https://example.invalid) <at id=all></at>';
+
+  const { store } = seedStore(t, {
+    kind: 'approval',
+    allow_input: true,
+    goal_id: goalMarker,
+    options: [
+      { id: 'approve', label: labelMarker, style: 'primary' },
+      { id: 'reject', label: '拒绝', style: 'danger' },
+    ],
+  });
+  const { logger } = captureLogger();
+  const patched = [];
+
+  const handler = createCardActionHandler({
+    config: makeConfig({ targetLabel: targetMarker }),
+    hitlStore: store,
+    logger,
+    forwardToWebhook: async () => ({ ok: true }),
+    patchCard: async (args) => {
+      patched.push(args);
+    },
+    now: () => '2026-12-15T14:32:00.000Z',
+  });
+
+  const ack = await handler(
+    cardActionEvent({
+      choiceId: 'approve',
+      eventId: 'evt_markdown_escape_1',
+      formValue: { remark: remarkMarker },
+    }),
+  );
+  assertStrictFeishuResponse(ack);
+  await handler.waitForIdle();
+
+  assert.equal(patched.length, 1);
+
+  const collectMarkdown = (card) => {
+    const out = [];
+    const walk = (node) => {
+      if (Array.isArray(node)) {
+        node.forEach(walk);
+        return;
+      }
+      if (!node || typeof node !== 'object') return;
+      if (node.tag === 'markdown' && typeof node.content === 'string') {
+        out.push(node.content);
+      }
+      Object.values(node).forEach(walk);
+    };
+    walk(card);
+    return out;
+  };
+
+  // Fast-ACK processing card must escape metadata, choice_label, and targetLabel.
+  const ackMarkdown = collectMarkdown(ack.card.data);
+  const ackAll = ackMarkdown.join('\n');
+  assert.equal(ackAll.includes('[Meta Link](https://example.invalid)'), false);
+  assert.equal(ackAll.includes('[Bad](https://example.invalid)'), false);
+  assert.equal(ackAll.includes('[Spoof](https://example.invalid)'), false);
+  assert.equal(ackAll.includes('<at id=all></at>'), false);
+
+  // Patched resolved receipt card must escape remark, metadata, and choice_label.
+  const resolvedMarkdown = collectMarkdown(patched[0].card);
+  const metadataContent = resolvedMarkdown[0];
+  const receiptContent = resolvedMarkdown.at(-1);
+  assert.equal(metadataContent.includes('[Meta Link](https://example.invalid)'), false);
+  assert.equal(metadataContent.includes('<at id=all></at>'), false);
+  assert.equal(receiptContent.includes('[Review Audit](https://example.invalid)'), false);
+  assert.equal(receiptContent.includes('[Bad](https://example.invalid)'), false);
+  assert.equal(receiptContent.includes('<at id=all></at>'), false);
+  assert.equal(receiptContent.includes('\n**Spoofed Receipt Line**'), false);
+  assert.ok(receiptContent.includes('\\[Review Audit\\]'));
+  assert.ok(receiptContent.includes('\\<at id=all\\>'));
+});

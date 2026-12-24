@@ -78,7 +78,7 @@ export function sanitizeL4Warning(warning) {
   const filtered = {};
   for (const key of L4_WARNING_WHITELIST) {
     if (
-      Object.prototype.hasOwnProperty.call(warning, key) &&
+      Object.hasOwn(warning, key) &&
       warning[key] !== undefined
     ) {
       filtered[key] = warning[key];

@@ -18,7 +18,7 @@ import {
 } from '../src/index.mjs';
 import {
   main as decisionSendMain,
-} from '../src/decision-send.mjs';
+} from '../src/decision-send-cli.mjs';
 import { createMcpServer } from '../src/mcp-server.mjs';
 
 function tmpDir(t) {

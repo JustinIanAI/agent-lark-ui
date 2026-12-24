@@ -13,6 +13,7 @@
  */
 
 import { normalizeTableSpec } from './table-card.mjs';
+import { checkString, isPlainObject, issue } from './internal/utils.mjs';
 
 export const PROTOCOL_VERSION = 'agent_hitl_v1';
 export const LEGACY_PROTOCOL_VERSION = 'orca_hitl_v1';
@@ -36,7 +37,7 @@ export const DEFAULT_APPROVAL_OPTIONS = Object.freeze([
   Object.freeze({ id: 'reject', label: '❌ 拒绝', style: 'danger' }),
 ]);
 
-const REQUEST_FIELDS = Object.freeze([
+export const REQUEST_FIELDS = Object.freeze([
   'request_id',
   'source_bot',
   'goal_id',
@@ -66,7 +67,7 @@ const OPTION_FIELDS = Object.freeze([
   'recommended',
 ]);
 const IMAGE_FIELDS = Object.freeze(['img_key', 'alt']);
-const MAX_OPTIONS = 10;
+export const MAX_OPTIONS = 10;
 const MAX_APPROVAL_OPTIONS = 4;
 const MAX_IMAGES = 5;
 const MAX_TABLES = 3;
@@ -80,7 +81,7 @@ const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 const SINGLE_LINE_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const IMAGE_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
 
-const LIMITS = Object.freeze({
+export const LIMITS = Object.freeze({
   source_bot: 64,
   title: 200,
   summary: 4000,
@@ -108,39 +109,6 @@ export class HitlProtocolError extends Error {
     this.name = 'HitlProtocolError';
     this.errors = errors;
   }
-}
-
-function isPlainObject(value) {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    Object.getPrototypeOf(value) === Object.prototype
-  );
-}
-
-function issue(code, path, message) {
-  return { code, path, message };
-}
-
-function checkString(errors, value, path, { max, allowEmpty = false } = {}) {
-  if (typeof value !== 'string') {
-    errors.push(issue('INVALID_TYPE', path, 'must be a string'));
-    return false;
-  }
-  if (!allowEmpty && value.trim() === '') {
-    errors.push(issue('INVALID_CONTENT', path, 'must not be blank'));
-    return false;
-  }
-  if (max && value.length > max) {
-    errors.push(issue('INVALID_LENGTH', path, `must be at most ${max} characters`));
-    return false;
-  }
-  if (CONTROL_CHAR_RE.test(value)) {
-    errors.push(issue('INVALID_CONTENT', path, 'must not contain control characters'));
-    return false;
-  }
-  return true;
 }
 
 function isIsoTimestamp(value) {
@@ -196,7 +164,7 @@ function normalizeOptions(errors, request) {
       continue;
     }
     const option = options[index];
-    if (!isPlainObject(option)) {
+    if (!isPlainObject(option, { allowNullPrototype: false })) {
       errors.push(issue('INVALID_TYPE', path, 'must be an object'));
       continue;
     }
@@ -335,7 +303,7 @@ function normalizeImages(errors, input) {
       continue;
     }
     const image = images[index];
-    if (!isPlainObject(image)) {
+    if (!isPlainObject(image, { allowNullPrototype: false })) {
       errors.push(issue('INVALID_TYPE', path, 'must be an object'));
       continue;
     }
@@ -564,7 +532,7 @@ function normalizeAllowedApprovers(errors, value) {
  */
 export function validateDecisionRequest(input) {
   const errors = [];
-  if (!isPlainObject(input)) {
+  if (!isPlainObject(input, { allowNullPrototype: false })) {
     return {
       ok: false,
       errors: [issue('INVALID_TYPE', '$', 'DecisionRequest must be a plain object')],
@@ -787,7 +755,7 @@ export function buildActionValue(request, choiceId) {
  * @returns {null | {protocol: string, request_id: string, choice_id: string, source_bot: string, item_id: any, goal_id: any}}
  */
 export function parseActionValue(value) {
-  if (!isPlainObject(value)) return null;
+  if (!isPlainObject(value, { allowNullPrototype: false })) return null;
   if (!SUPPORTED_PROTOCOLS.has(value.protocol)) return null;
   if (typeof value.request_id !== 'string' || value.request_id.trim() === '') {
     return null;

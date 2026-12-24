@@ -35,6 +35,17 @@ function parseOptionalNonNegativeInt(value) {
   return Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
+function isProcessingLeaseStale(hitlStore, record) {
+  if (typeof hitlStore?.isProcessingStale === 'function') {
+    return hitlStore.isProcessingStale(record);
+  }
+  const leaseExpiresMs = Date.parse(record?.processing?.lease_expires_at ?? '');
+  if (Number.isFinite(leaseExpiresMs)) {
+    return Date.now() >= leaseExpiresMs;
+  }
+  return false;
+}
+
 /**
  * Create a unified outbox entry deliverer supporting `webhook` and `card_patch`
  * entries.
@@ -96,6 +107,7 @@ export function createOutboxDeliverer({
     nonEmptyString(config?.appSecret);
 
   const resolvedFeishuDomain = config?.feishuDomain ?? 'feishu';
+  const delivererSecrets = [resolvedWebhookUrl, resolvedAppSecret].filter(Boolean);
 
   let cachedClient = client ?? feishuClient ?? null;
 
@@ -134,27 +146,33 @@ export function createOutboxDeliverer({
       const payload = entry.payload ?? {};
       const requestId = entry.identity?.request_id ?? payload?.request_id ?? null;
 
-      // Pre-delivery staleness check: if the decision is no longer pending/processing
-      // (already resolved, applied, failed, cancelled, invalidated, or expired),
-      // skip replaying the stale click payload to the agent.
+      // Pre-delivery staleness check: defer active processing leases so an
+      // in-flight callback can finish, allow stale processing leases to be
+      // replayed, and skip decisions already in terminal states.
       if (hitlStore && requestId && typeof hitlStore.get === 'function') {
         try {
           const existing = hitlStore.get(requestId);
-          if (
-            existing &&
-            existing.status !== 'pending' &&
-            existing.status !== 'processing'
-          ) {
-            logger?.info?.(
-              'Skipping stale outbox webhook delivery for non-pending decision',
-              { request_id: requestId, status: existing.status },
-            );
-            return { ok: true, skipped: true, reason: `status_${existing.status}` };
+          if (existing) {
+            if (existing.status === 'processing') {
+              if (!isProcessingLeaseStale(hitlStore, existing)) {
+                logger?.info?.(
+                  'Deferring outbox webhook delivery while decision processing lease is active',
+                  { request_id: requestId, status: existing.status },
+                );
+                return { ok: false, error: 'decision processing lease active' };
+              }
+            } else if (existing.status !== 'pending') {
+              logger?.info?.(
+                'Skipping stale outbox webhook delivery for non-pending decision',
+                { request_id: requestId, status: existing.status },
+              );
+              return { ok: true, skipped: true, reason: `status_${existing.status}` };
+            }
           }
         } catch (error) {
           logger?.warn?.('Outbox webhook pre-delivery store check failed', {
             request_id: requestId,
-            error: error?.message ?? String(error),
+            error: sanitizeError(error, { secrets: delivererSecrets }),
           });
         }
       }
@@ -195,7 +213,12 @@ export function createOutboxDeliverer({
         ) {
           try {
             const current = hitlStore.get(requestId);
-            if (current && current.status === 'pending') {
+            const canReconcile =
+              current &&
+              (current.status === 'pending' ||
+                (current.status === 'processing' &&
+                  isProcessingLeaseStale(hitlStore, current)));
+            if (canReconcile) {
               const resolution = {
                 choice_id: payload.choice_id,
                 choice_label: payload.choice_label ?? payload.choice_id,
@@ -212,7 +235,6 @@ export function createOutboxDeliverer({
                   choice_id: resolution.choice_id,
                   choice_label: resolution.choice_label,
                   input_text: resolution.input_text,
-                  now: resolution.resolved_at,
                 });
                 if (begun?.ok) {
                   committed = hitlStore.commitResolved(requestId, resolution, {
@@ -248,19 +270,27 @@ export function createOutboxDeliverer({
                     'Outbox webhook reconciled store, but failed to lock card',
                     {
                       request_id: requestId,
-                      error: patchError?.message ?? String(patchError),
+                      error: sanitizeError(patchError, { secrets: delivererSecrets }),
                     },
                   );
                   if (outboxStore && typeof outboxStore.enqueueUnique === 'function') {
                     try {
                       outboxStore.enqueueUnique('card_patch', {
+                        request_id: requestId,
                         message_id: current.message_id,
                         target_state: 'resolved',
                         card_revision: resolution.event_id ?? resolution.resolved_at,
                         payload: { messageId: current.message_id, card: lockedCard },
                       });
-                    } catch {
-                      // Best-effort retry enqueue.
+                    } catch (enqueueError) {
+                      logger?.warn?.(
+                        'Outbox webhook reconciled store, but failed to enqueue card_patch retry',
+                        {
+                          request_id: requestId,
+                          message_id: current.message_id,
+                          error: sanitizeError(enqueueError, { secrets: delivererSecrets }),
+                        },
+                      );
                     }
                   }
                 }
@@ -269,7 +299,7 @@ export function createOutboxDeliverer({
           } catch (reconcileError) {
             logger?.warn?.('Outbox webhook delivered, but store reconciliation failed', {
               request_id: requestId,
-              error: reconcileError?.message ?? String(reconcileError),
+              error: sanitizeError(reconcileError, { secrets: delivererSecrets }),
             });
           }
         }

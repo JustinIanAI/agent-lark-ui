@@ -18,6 +18,8 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { defaultScrubber } from './secret-scrub.mjs';
+
 export const AUDIT_MAX_FILE_BYTES = 50_000_000;
 export const AUDIT_SALT_FILE = '.audit-salt';
 export const AUDIT_EVENT_KINDS = new Set([
@@ -37,9 +39,8 @@ export const AUDIT_EVENT_KINDS = new Set([
 
 export class AuditLogError extends Error {
   constructor(message, { cause } = {}) {
-    super(message);
+    super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'AuditLogError';
-    if (cause !== undefined) this.cause = cause;
   }
 }
 
@@ -56,10 +57,6 @@ function maskedDisplayForm(openId) {
   if (text.length === 0) return '***';
   if (text.length <= 10) return `***${text.slice(-2)}`;
   return `${text.slice(0, 4)}****${text.slice(-4)}`;
-}
-
-function defaultScrubber(text) {
-  return String(text);
 }
 
 export function computeDecisionMetrics({ events, outboxStatus, now, corruptLinesSkipped } = {}) {

@@ -26,13 +26,20 @@
  * write; every timestamp comes from the injected `now`.
  */
 
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { sha256Hex } from './internal/utils.mjs';
 import {
   deriveContextHintFromRecord,
   normalizeContextHint,
 } from './context-hint.mjs';
+import {
+  ensurePrivateDir,
+  publishCasFile,
+  readDirSafe,
+  readHardenedText,
+} from './internal/cas-fs.mjs';
 
 export const INBOUND_INBOX_VERSION = 1;
 export const INBOUND_MAX_RECORD_BYTES = 256_000;
@@ -75,10 +82,9 @@ const DISPATCHABLE_ENRICHMENT = new Set(['done', 'failed']);
 
 export class InboundInboxError extends Error {
   constructor(code, message, { cause, conflict, record } = {}) {
-    super(message);
+    super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'InboundInboxError';
     this.code = code;
-    if (cause !== undefined) this.cause = cause;
     if (conflict !== undefined) this.conflict = conflict;
     if (record !== undefined) this.record = record;
   }
@@ -86,10 +92,6 @@ export class InboundInboxError extends Error {
 
 function inboxError(code, message, extra) {
   return new InboundInboxError(code, message, extra);
-}
-
-function sha256Hex(value) {
-  return createHash('sha256').update(String(value), 'utf8').digest('hex');
 }
 
 /**
@@ -279,23 +281,18 @@ export function createInboundInbox({
     typeof ackTimeoutMs === 'number' && ackTimeoutMs > 0 ? ackTimeoutMs : DEFAULT_LEASE_MS;
 
   function ensureDir() {
-    mkdirSync(inboxDir, { recursive: true, mode: 0o700 });
-    try {
-      fs.chmodSync(inboxDir, 0o700);
-    } catch {
-      // best-effort mode hardening
-    }
+    ensurePrivateDir(inboxDir, { mkdirSync });
   }
 
   if (ensureDirOnCreate) ensureDir();
 
   function readdirSafe(target) {
-    try {
-      return readdirSync(target);
-    } catch (error) {
-      if (error?.code === 'ENOENT') return [];
-      throw inboxError('INBOX_CORRUPT', 'Unable to read inbox directory.', { cause: error });
-    }
+    return readDirSafe(target, {
+      emptyValue: [],
+      readdirSync,
+      onError: (error) =>
+        inboxError('INBOX_CORRUPT', 'Unable to read inbox directory.', { cause: error }),
+    });
   }
 
   function recordPath(messageId, rev) {
@@ -325,15 +322,13 @@ export function createInboundInbox({
   }
 
   function readRevisionCandidate({ name, rev }) {
-    let text;
-    try {
-      text = readFileSync(path.join(inboxDir, name), 'utf8');
-    } catch (error) {
-      // A lower revision vanished between the directory listing and the read
-      // (for example concurrent GC pruning): skip it and continue.
-      if (error?.code === 'ENOENT') return { kind: 'enoent' };
-      return { kind: 'corrupt' };
-    }
+    const filePath = path.join(inboxDir, name);
+    const { text, quarantined } = readHardenedText(filePath, {
+      maxBytes: INBOUND_MAX_RECORD_BYTES,
+      readFileSync,
+    });
+    if (quarantined) return { kind: 'corrupt' };
+    if (text === null) return { kind: 'enoent' };
     let parsed;
     try {
       parsed = JSON.parse(text);
@@ -395,39 +390,22 @@ export function createInboundInbox({
     ensureDir();
     const target = recordPath(messageId, rev);
     const temp = path.join(inboxDir, `${TMP_FILE_PREFIX}${process.pid}-${randomUUID()}`);
-    let fd = null;
-    try {
-      fd = fs.openSync(temp, 'wx', 0o600);
-      writeFileSync(fd, JSON.stringify(envelope), 'utf8');
-      fs.fsyncSync(fd);
-      fs.closeSync(fd);
-      fd = null;
-      linkSync(temp, target);
-    } catch (error) {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {
-          // ignore close failure
-        }
-      }
-      try {
-        unlinkSync(temp);
-      } catch {
-        // ignore cleanup failure
-      }
-      if (error?.code === 'EEXIST') return { ok: false, conflict: true };
-      throw inboxError(
-        'INBOX_IO_ERROR',
-        'Unable to publish inbox revision.',
-        { cause: error },
-      );
-    }
-    try {
-      unlinkSync(temp);
-    } catch {
-      // ignore cleanup failure
-    }
+    const result = publishCasFile({
+      tempPath: temp,
+      targetPath: target,
+      text: JSON.stringify(envelope),
+      fsync: true,
+      writeFileSync,
+      linkSync,
+      unlinkSync,
+      onError: (error) =>
+        inboxError(
+          'INBOX_IO_ERROR',
+          'Unable to publish inbox revision.',
+          { cause: error },
+        ),
+    });
+    if (!result.ok) return result;
     // Mandatory post-link highest-revision re-scan.
     const fresh = readHighest(messageId);
     if (fresh.entry && fresh.revision === rev) {
@@ -549,20 +527,6 @@ export function createInboundInbox({
       state_version: 1,
       already_enqueued: false,
     });
-  }
-
-  function readFileSafe(file) {
-    let text;
-    try {
-      text = readFileSync(file, 'utf8');
-    } catch {
-      return null;
-    }
-    try {
-      return JSON.parse(text);
-    } catch {
-      return null;
-    }
   }
 
   function liveRecords() {
@@ -838,7 +802,7 @@ export function createInboundInbox({
    * batch by `max(dispatched_at, acked_at, received_at)` descending, tie-break
    * `batch_id` ascending; message_ids sorted ascending.
    */
-  function resolveAppendOf({ chatId, records, excludeMessageIds, at } = {}) {
+  function resolveAppendOf({ chatId, records, excludeMessageIds, at, allRecords } = {}) {
     if (!appendMerge) return null;
     if (!Array.isArray(records) || records.length === 0) return null;
     if (typeof chatId !== 'string' || chatId === '') return null;
@@ -858,8 +822,9 @@ export function createInboundInbox({
     }
     for (const record of records) exclude.add(record.message_id);
 
+    const source = Array.isArray(allRecords) ? allRecords : liveRecords();
     const groups = new Map();
-    for (const entry of liveRecords()) {
+    for (const entry of source) {
       if (entry.chat_id !== chatId) continue;
       if (exclude.has(entry.message_id)) continue;
       if (!PRIOR_BATCH_STATES.has(entry.state)) continue;
@@ -926,9 +891,10 @@ export function createInboundInbox({
    * are rethrown, never reported as an empty batch.
    */
   function claimBatch(chatId, options = {}) {
-    const { at, steerOnly = false } = options ?? {};
+    const { at, steerOnly = false, records } = options ?? {};
     const nowMs = at ?? clock();
-    const candidates = buildClaimCandidates(chatId, liveRecords());
+    const allRecords = Array.isArray(records) ? records : liveRecords();
+    const candidates = buildClaimCandidates(chatId, allRecords);
     const eligible =
       steerOnly === true
         ? candidates.filter((candidate) => candidate.rank <= 1)
@@ -946,6 +912,7 @@ export function createInboundInbox({
             records: orderedMembers,
             excludeMessageIds: orderedMembers.map((member) => member.message_id),
             at: nowMs,
+            allRecords,
           });
     const leaseId = randomUUID();
     const leaseExpiresAt = nowMs + leaseMs;
@@ -1371,10 +1338,11 @@ export function createInboundInbox({
   }
 
   /** Lease expiry recovery: in_flight → received or, if recalled-annotated, recalled. */
-  function reclaimExpiredLease({ at } = {}) {
+  function reclaimExpiredLease({ at, records } = {}) {
     const nowMs = at ?? clock();
     const recovered = [];
-    for (const parsed of liveRecords()) {
+    const source = Array.isArray(records) ? records : liveRecords();
+    for (const parsed of source) {
       if (parsed.state !== 'in_flight') continue;
       if ((parsed.lease_expires_at ?? 0) > nowMs) continue;
       const recalled = isRecalledRecord(parsed);
@@ -1873,10 +1841,11 @@ export function createInboundInbox({
   }
 
   /** Expired enrichment leases return to pending for re-claim. */
-  function reclaimExpiredEnrichment({ at } = {}) {
+  function reclaimExpiredEnrichment({ at, records } = {}) {
     const nowMs = at ?? clock();
     const recovered = [];
-    for (const parsed of liveRecords()) {
+    const source = Array.isArray(records) ? records : liveRecords();
+    for (const parsed of source) {
       if (parsed.enrichment !== 'claimed') continue;
       if (isRecalledRecord(parsed)) continue;
       if ((parsed.enrichment_lease_expires_at ?? 0) > nowMs) continue;
@@ -1896,6 +1865,11 @@ export function createInboundInbox({
   /** PURE read: one record's live state. Never writes. */
   function recordFor(messageId) {
     return readRecord(messageId);
+  }
+
+  /** PURE read: single-pass snapshot of all live records. Never writes. */
+  function snapshot() {
+    return liveRecords();
   }
 
   /** PURE read: a chat's records, newest first. Never writes. */
@@ -2166,21 +2140,6 @@ export function createInboundInbox({
     return at;
   }
 
-  function unlinkAllRevisions(messageId) {
-    const prefix = `i-${sha256Hex(canonicalTuple([messageId]))}.r`;
-    let removed = 0;
-    for (const name of readdirSafe(inboxDir)) {
-      if (!name.startsWith(prefix)) continue;
-      try {
-        unlinkSync(path.join(inboxDir, name));
-        removed += 1;
-      } catch {
-        // best-effort
-      }
-    }
-    return removed;
-  }
-
   /**
    * Retention GC + orphan `.tmp-*` reclamation + bounded per-record revision
    * pruning (keeps the newest `maxRevisionsPerRecord` validated revisions,
@@ -2190,41 +2149,22 @@ export function createInboundInbox({
   function gc({ at } = {}) {
     const nowMs = at ?? clock();
     let removed = 0;
-    for (const name of readdirSafe(inboxDir)) {
-      if (!name.startsWith(TMP_FILE_PREFIX)) continue;
-      try {
-        const stat = statSync(path.join(inboxDir, name));
-        if (stat.mtimeMs >= nowMs - ORPHAN_TMP_MAX_AGE_MS) continue;
-        unlinkSync(path.join(inboxDir, name));
-        removed += 1;
-      } catch {
-        // best-effort
-      }
-    }
-    if (retentionMs > 0) {
-      for (const entry of liveRecords()) {
-        if (entry.state === 'acked' && nowMs - (entry.acked_at ?? entry.received_at) >= retentionMs) {
-          removed += unlinkAllRevisions(entry.message_id);
-        }
-        if (entry.state === 'recalled' && nowMs - (entry.recalled_at ?? entry.received_at) >= retentionMs) {
-          removed += unlinkAllRevisions(entry.message_id);
-        }
-      }
-    }
-    if (deadLetterRetentionMs > 0) {
-      for (const entry of liveRecords()) {
-        if (
-          entry.state === 'dead_letter' &&
-          nowMs - (entry.dead_letter_at ?? entry.received_at) >= deadLetterRetentionMs
-        ) {
-          removed += unlinkAllRevisions(entry.message_id);
-        }
-      }
-    }
-
-    // --- Bounded revision pruning -----------------------------------------
+    let prunedRevisions = 0;
     const revisionGroups = new Map();
+
+    // Single directory scan: reclaim orphan temps and group revision files by hash.
     for (const name of readdirSafe(inboxDir)) {
+      if (name.startsWith(TMP_FILE_PREFIX)) {
+        try {
+          const stat = statSync(path.join(inboxDir, name));
+          if (stat.mtimeMs >= nowMs - ORPHAN_TMP_MAX_AGE_MS) continue;
+          unlinkSync(path.join(inboxDir, name));
+          removed += 1;
+        } catch {
+          // best-effort
+        }
+        continue;
+      }
       const match = RECORD_RE.exec(name);
       if (!match) continue;
       const rev = Number(match[2]);
@@ -2232,33 +2172,94 @@ export function createInboundInbox({
       if (!revisionGroups.has(match[1])) revisionGroups.set(match[1], []);
       revisionGroups.get(match[1]).push({ name, rev, hash: match[1] });
     }
-    let prunedRevisions = 0;
-    for (const candidates of revisionGroups.values()) {
-      let groupValid = true;
-      const validated = [];
-      // Pre-validate EVERY revision of the group before deleting anything.
-      for (const candidate of candidates) {
-        let text;
-        try {
-          text = readFileSync(path.join(inboxDir, candidate.name), 'utf8');
-        } catch (error) {
-          if (error?.code === 'ENOENT') continue; // vanished concurrently
-          groupValid = false;
+
+    for (const [hash, candidates] of revisionGroups) {
+      candidates.sort((left, right) => right.rev - left.rev);
+
+      // Find the highest non-ENOENT revision first.
+      let latest = null;
+      let latestIndex = -1;
+      let highestCorrupt = false;
+      for (let index = 0; index < candidates.length; index += 1) {
+        const candidate = candidates[index];
+        const result = readRevisionCandidate(candidate);
+        if (result.kind === 'enoent') continue;
+        if (result.kind === 'corrupt') {
+          highestCorrupt = true;
           break;
         }
-        let parsed;
-        try {
-          parsed = JSON.parse(text);
-        } catch {
-          groupValid = false;
-          break;
-        }
+        const parsed = result.entry;
         if (
-          !parsed ||
-          typeof parsed !== 'object' ||
-          Array.isArray(parsed) ||
-          parsed.inbox_version !== INBOUND_INBOX_VERSION ||
-          !DELIVERY_STATES.has(parsed.state) ||
+          typeof parsed.message_id !== 'string' ||
+          parsed.message_id === '' ||
+          sha256Hex(canonicalTuple([parsed.message_id])) !== hash ||
+          // Match liveRecords()/status(): allow legacy/versionless records here so
+          // expired terminal records without state_version are still reclaimed by
+          // retention expiry below (bounded revision pruning still requires strict
+          // entry.state_version === latest.rev).
+          (parsed.state_version !== undefined && parsed.state_version !== candidate.rev)
+        ) {
+          highestCorrupt = true;
+          break;
+        }
+        latest = { ...candidate, entry: parsed };
+        latestIndex = index;
+        break;
+      }
+      if (highestCorrupt || !latest) continue;
+
+      // Retention expiry: delete all revisions of expired terminal records directly.
+      const entry = latest.entry;
+      const expiredAckOrRecall =
+        retentionMs > 0 &&
+        ((entry.state === 'acked' && nowMs - (entry.acked_at ?? entry.received_at) >= retentionMs) ||
+          (entry.state === 'recalled' && nowMs - (entry.recalled_at ?? entry.received_at) >= retentionMs));
+      const expiredDeadLetter =
+        deadLetterRetentionMs > 0 &&
+        entry.state === 'dead_letter' &&
+        nowMs - (entry.dead_letter_at ?? entry.received_at) >= deadLetterRetentionMs;
+      if (expiredAckOrRecall || expiredDeadLetter) {
+        for (const candidate of candidates) {
+          try {
+            unlinkSync(path.join(inboxDir, candidate.name));
+            removed += 1;
+          } catch {
+            // best-effort
+          }
+        }
+        continue;
+      }
+
+      // --- Bounded revision pruning ---------------------------------------
+      // Require an explicit, matching state_version before pruning older revisions.
+      if (entry.state_version !== latest.rev) continue;
+      if (
+        entry.state === 'in_flight' &&
+        Number.isFinite(entry.lease_expires_at) &&
+        entry.lease_expires_at > nowMs
+      ) {
+        // Active delivery lease: defer pruning this record group.
+        continue;
+      }
+      // Keep the highest revision and the newest `maxRevisionsPerRecord`.
+      const keepFromRev = latest.rev - maxRevisionsPerRecord + 1;
+      if (!candidates.some((candidate) => candidate.rev < keepFromRev)) {
+        continue;
+      }
+
+      // Pre-validate EVERY remaining revision of the group before deleting anything.
+      let groupValid = true;
+      const validated = [latest];
+      for (let index = latestIndex + 1; index < candidates.length; index += 1) {
+        const candidate = candidates[index];
+        const result = readRevisionCandidate(candidate);
+        if (result.kind === 'enoent') continue; // vanished concurrently
+        if (result.kind === 'corrupt') {
+          groupValid = false;
+          break;
+        }
+        const parsed = result.entry;
+        if (
           typeof parsed.message_id !== 'string' ||
           parsed.message_id === '' ||
           sha256Hex(canonicalTuple([parsed.message_id])) !== candidate.hash ||
@@ -2269,19 +2270,8 @@ export function createInboundInbox({
         }
         validated.push({ ...candidate, entry: parsed });
       }
-      if (!groupValid || validated.length === 0) continue;
-      validated.sort((left, right) => right.rev - left.rev);
-      const latest = validated[0];
-      if (
-        latest.entry.state === 'in_flight' &&
-        Number.isFinite(latest.entry.lease_expires_at) &&
-        latest.entry.lease_expires_at > nowMs
-      ) {
-        // Active delivery lease: defer pruning this record group.
-        continue;
-      }
-      // Keep the highest revision and the newest `maxRevisionsPerRecord`.
-      const keepFromRev = latest.rev - maxRevisionsPerRecord + 1;
+      if (!groupValid) continue;
+
       const pruneCandidates = validated
         .filter((candidate) => candidate.rev < keepFromRev)
         .sort((left, right) => left.rev - right.rev);
@@ -2321,16 +2311,27 @@ export function createInboundInbox({
       corrupt: 0,
       total: 0,
     };
-    const seen = new Set();
+    const groups = new Map();
     for (const name of readdirSafe(inboxDir)) {
       const match = RECORD_RE.exec(name);
       if (!match) continue;
-      if (seen.has(match[1])) continue;
-      seen.add(match[1]);
-      const parsed = readFileSafe(path.join(inboxDir, name));
-      const messageId = parsed?.message_id;
-      const scan = messageId ? readHighest(messageId) : { corrupt: true, entry: null };
-      if (scan.corrupt || !scan.entry) {
+      const rev = Number(match[2]);
+      if (!Number.isInteger(rev) || rev < 1) continue;
+      if (!groups.has(match[1])) groups.set(match[1], []);
+      groups.get(match[1]).push({ name, rev });
+    }
+    for (const [hash, candidates] of groups) {
+      candidates.sort((left, right) => right.rev - left.rev);
+      const scan = readHighestFromCandidates(candidates);
+      if (!scan.corrupt && !scan.entry) continue;
+      if (
+        scan.corrupt ||
+        !scan.entry ||
+        typeof scan.entry.message_id !== 'string' ||
+        scan.entry.message_id === '' ||
+        sha256Hex(canonicalTuple([scan.entry.message_id])) !== hash ||
+        (scan.entry.state_version !== undefined && scan.entry.state_version !== scan.revision)
+      ) {
         counts.corrupt += 1;
         counts.total += 1;
         continue;
@@ -2359,6 +2360,7 @@ export function createInboundInbox({
     completeEnrichment,
     failEnrichment,
     reclaimExpiredEnrichment,
+    snapshot,
     recordFor,
     listByChat,
     peekUnacked,

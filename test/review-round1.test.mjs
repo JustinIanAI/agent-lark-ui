@@ -13,7 +13,7 @@ import {
   renderBlocksToElements,
   validateBlocks,
 } from '../src/blocks.mjs';
-import { main as cliMain } from '../src/decision-send.mjs';
+import { main as cliMain } from '../src/decision-send-cli.mjs';
 import {
   DEFAULT_PR_REVIEW_OPTIONS,
   PR_REVIEW_JSON_SCHEMA,

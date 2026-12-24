@@ -39,14 +39,16 @@ working; new cards, action values and forwarded events emit `agent_hitl_v1`.
 | `kind` | yes | `approval` \| `single_choice` \| `action_trigger`. |
 | `title` | yes | ≤ 200 chars. |
 | `summary` | yes | 3-second readable summary, ≤ 4000 chars. |
-| `detail_markdown` | no | Long spec/diff; folded into a Card 2.0 `collapsible_panel` (`expanded: false`). |
+| `detail_markdown` | no | Long spec/diff, ≤ 20,000 chars; folded into a Card 2.0 `collapsible_panel` (`expanded: false`). |
 | `urgency` | no | `normal` (default) \| `warning` \| `critical`. |
 | `expires_at` | no | ISO-8601 timestamp with timezone. |
 | `allow_input` | no | Boolean. Defaults to `false` for all kinds (including `approval`). Set `true` explicitly to opt into the desktop remark `form`. |
-| `options` | per kind | `Array<{ id, label, style?, payload?, description?, button_label?, recommended? }>`, unique ids, `style` ∈ `primary` \| `danger` \| `default`; `recommended: true` (boolean) makes the first flagged option the effective `primary` highlight without reordering. |
+| `options` | per kind | `Array<{ id, label, style?, payload?, description?, button_label?, recommended? }>`, max `MAX_OPTIONS = 10` (`approval` max 4), unique ids (`id` ≤ 64 chars, `label` ≤ 200 chars), `style` ∈ `primary` \| `danger` \| `default`; `recommended: true` (boolean) makes the first flagged option the effective `primary` highlight without reordering. |
 | `images` | no | Optional `Array<{ img_key, alt? }>`, max 5. `img_key` must start with `img_` (`[A-Za-z0-9._-]`, ≤ 256 chars, no `..`); `alt` is an optional trimmed non-empty string ≤ 200 chars (surrounding whitespace is stripped before validation and storage). Rendered as Card 2.0 `img` elements above the decision controls. |
 | `tables` | no | Optional `Array<TableSpec>`, max 3 (staying well under Feishu's 5-table card limit). Each `TableSpec` is validated fail-closed via `normalizeTableSpec()` (unknown fields rejected). Rendered with the three-tier adaptive table renderer after `summary` / `images` and above the decision controls; locked cards render the same tables with zero interactive components. |
-| `allowed_approvers` | no | Optional `Array<open_id>` (max 32, each `^ou_[A-Za-z0-9_-]{6,64}$`, trimmed + deduped). When present, ONLY listed users may act on the card; omitted means open-chat approval. Attached orthogonally post-compilation (CLI `--allowed-approvers`, MCP `send_decision_card.allowed_approvers`, `sendDecisionRequest({ allowedApprovers })`) before rendering/persistence; every revision declares its own value and a superseding card that omits it reverts to open-chat (no silent inheritance). |
+| `subject_id` | no | Optional trimmed non-empty single-line string (≤ 200 chars) identifying the logical subject/object being decided on (e.g. a PR or release identifier); used for subject-scoped superseding/invalidation and forwarded on webhooks. |
+| `subject_revision` | no | Optional trimmed non-empty single-line string (≤ 200 chars) identifying the specific revision/version of `subject_id`; embedded in button `action.value` and forwarded on webhooks so upstream agents can correlate decisions with a revision. |
+| `allowed_approvers` | no | Optional `Array<open_id>` (max 32, each `^ou_[A-Za-z0-9_-]{6,64}$`, trimmed + deduped). Only `undefined`/omitted means open-chat approval; explicit `null`, non-arrays, and empty `[]` are rejected fail-closed. When present, ONLY listed users may act on the card. Attached orthogonally post-compilation (CLI `--allowed-approvers`, MCP `send_decision_card.allowed_approvers`, `sendDecisionRequest({ allowedApprovers })`) before rendering/persistence; every revision declares its own value and a superseding card that omits it reverts to open-chat (no silent inheritance). |
 Compile-context knobs (NOT request JSON fields — BLOCK-4 lock):
 `layout_hint` (`compact` \| `executive` \| `detailed`, default `detailed`)
 arrives via CLI `--layout-hint` / MCP `send_decision_card.layout_hint` and
@@ -64,17 +66,17 @@ deterministic core composer with zero warnings. An explicit adapter that
 times out, throws, or emits invalid blocks falls back losslessly to the core
 blocks plus one structured `COMPOSER_ADAPTER_FALLBACK` warning.
 
-Option rules:
+Option rules (`MAX_OPTIONS = 10`, option `id` ≤ 64 chars, option `label` ≤ 200 chars):
 
 - `approval`: `options` may be omitted → defaults to
   `[{ id: "approve", label: "✅ 批准", style: "primary" },
   { id: "reject", label: "❌ 拒绝", style: "danger" }]`.
   A third/fourth button (e.g. `{ id: "revise", label: "✏️ 需修改" }`) is
   supported (2–4 options) and uses the three-tier adaptive button layout below.
-- `single_choice`: non-empty `options` required. `≤ 4` → three-tier adaptive
+- `single_choice`: non-empty `options` required (1–10 options, `MAX_OPTIONS = 10`). `≤ 4` → three-tier adaptive
   buttons (`horizontal` / `vertical` / A1 `row_split`); `> 4` → Card 2.0
   `form` with `select_static` dropdown + confirm button.
-- `action_trigger`: non-empty `options` required → quick-trigger buttons using
+- `action_trigger`: non-empty `options` required (1–10 options, `MAX_OPTIONS = 10`) → quick-trigger buttons using
   the same three-tier adaptive layout.
 - Optional option fields (100% backward-compatible; all other unknown fields
   remain fail-closed rejected):
@@ -547,6 +549,8 @@ serialization can never fail into `200672`.
   "source_bot": "assistant",
   "goal_id": "goal_example_release",
   "item_id": 1,
+  "subject_id": "pr:example-repo#42",
+  "subject_revision": "rev-1",
   "choice_id": "approve",
   "choice_label": "✅ 批准",
   "choice_payload": null,
@@ -852,19 +856,25 @@ Record shape (same fields persisted inside revision envelopes):
   "request_id": "req_example_approval_001",
   "status": "pending | processing | resolved | applied | failed | expired | invalidated | cancelled",
   "processing": {
+    "lease_id": "00000000-0000-4000-8000-000000000001",
     "operator_id": "ou_example_user_001",
     "event_id": "evt_example_001",
     "choice_id": "approve",
     "choice_label": "✅ 批准",
     "input_text": "",
-    "started_at": "2026-12-15T14:32:05.000Z"
+    "started_at": "2026-12-15T14:32:05.000Z",
+    "lease_expires_at": "2026-12-15T14:32:35.000Z"
   },
   "last_error": null,
   "request": { "...DecisionRequest snapshot..." },
   "message_id": "om_example_msg_001",
   "chat_id": "oc_example_chat_001",
   "created_at": "2026-12-15T14:00:00.000Z",
+  "updated_at": "2026-12-15T14:32:05.000Z",
   "expires_at": "2026-12-16T12:00:00+08:00",
+  "subject_generation": 1,
+  "invalidated_at": null,
+  "cancelled_at": null,
   "resolution": {
     "choice_id": "approve",
     "choice_label": "✅ 批准",
@@ -895,8 +905,10 @@ the decision loop without a webhook.
   `AGENT_HITL_STORE` > `FEISHU_HITL_STORE` > default. No network call and no
   store write occurs.
 - Terminal statuses are `resolved`, `applied`, `failed`, `cancelled`,
-  `invalidated` and `expired`; a pending/processing record whose `expires_at`
-  has passed is reported as effective `expired` without mutating the store.
+  `invalidated` and `expired`; only a `pending` record whose `expires_at` has
+  passed is reported as effective `expired` without mutating the store. A
+  `processing` record past `expires_at` continues polling until it commits to a
+  terminal status, reverts to `pending`, or hits `timeout_ms`.
   A terminal result returns `ok: true`, `timed_out: false`, `status`,
   `decision_resolved`, `resolution`, `execution`, request/message/chat
   metadata, `waited_ms` and `poll_count` (no error `code`).

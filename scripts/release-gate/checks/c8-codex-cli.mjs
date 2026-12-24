@@ -5,6 +5,7 @@ import process from 'node:process';
 
 import { runCommand, redact, which } from '../lib/exec.mjs';
 import { createSandbox, sandboxEnv, assertIsolatedEnv, readHostAccessLog } from '../lib/sandbox.mjs';
+import { createStageCollector, listFilesRecursive } from '../lib/check-helpers.mjs';
 
 export const C8_SENTINELS = Object.freeze({
   appId: 'app_id_sentinel_gate_001',
@@ -12,18 +13,6 @@ export const C8_SENTINELS = Object.freeze({
   chatId: 'oc_gate_sentinel_0001',
   webhookToken: 'webhook-sentinel-gate-77aa',
 });
-
-function listFilesRecursive(dir, base = dir) {
-  const out = [];
-  if (!fs.existsSync(dir)) return out;
-  for (const name of fs.readdirSync(dir).sort()) {
-    const full = path.join(dir, name);
-    const st = fs.lstatSync(full);
-    if (st.isDirectory()) out.push(...listFilesRecursive(full, base));
-    else out.push(path.relative(base, full));
-  }
-  return out;
-}
 
 function resolveMode(codexMode) {
   const raw = codexMode ?? process.env.GATE_CODEX_MODE ?? 'auto';
@@ -78,16 +67,17 @@ export async function runC8({
   }
 
   const sandbox = createSandbox({ prefix: 'agent-lark-ui-gate-c8-', keep });
-  const checks = [];
-  const failures = [];
+  const stage = createStageCollector({
+    id: 'c8',
+    title: 'C8 isolated CODEX_HOME Codex CLI MCP smoke',
+    defaultFailureCode: 'C8_SETUP_FAILED',
+    includeCode: true,
+  });
+  const { addCheck } = stage;
   const outputs = [];
   let effectivePackageDir = packageDir;
   let blockedAccesses = 0;
   let ownedC4 = null;
-  const addCheck = (name, ok, detail = '', code = 'C8_SETUP_FAILED') => {
-    checks.push({ name, status: ok ? 'PASS' : 'FAIL', detail });
-    if (!ok) failures.push({ code, stage: 'c8', message: detail });
-  };
   try {
     if (!effectivePackageDir) {
       const { runC4 } = await import('./c4-tarball-install.mjs');
@@ -95,7 +85,7 @@ export async function runC8({
       effectivePackageDir = ownedC4?.packageDir ?? null;
       if (!effectivePackageDir) {
         addCheck('package_dir', false, 'installed package directory unavailable', 'C8_SETUP_FAILED');
-        return finalize();
+        return stage.finalize(blockedAccesses);
       }
     }
     const packageRootReal = fs.realpathSync(effectivePackageDir);
@@ -352,34 +342,5 @@ export async function runC8({
     }
     if (!keep) sandbox.cleanup();
   }
-  return finalize();
-
-  function finalize() {
-    return {
-      blockedAccesses,
-      id: 'c8',
-      title: 'C8 isolated CODEX_HOME Codex CLI MCP smoke',
-      status: failures.length === 0 ? 'PASS' : 'FAIL',
-      code: failures.length === 0 ? null : failures[0].code,
-      checks,
-      failures,
-    };
-  }
-}
-
-export function c8FailureCodes() {
-  return [
-    'C8_SKIPPED_BY_FLAG',
-    'SKIPPED_CODEX_UNAVAILABLE',
-    'C8_CODEX_MISSING',
-    'C8_SETUP_FAILED',
-    'C8_CONFIG_MISSING',
-    'C8_SKILL_MISMATCH',
-    'C8_CODEX_LIST_FAILED',
-    'C8_CODEX_LIST_MISSING_SERVER',
-    'C8_CODEX_TRANSPORT_MISMATCH',
-    'C8_CODEX_GET_FAILED',
-    'C8_CODEX_ISOLATION_FAILED',
-    'C8_NETWORK_ATTEMPTED',
-  ];
+  return stage.finalize(blockedAccesses);
 }

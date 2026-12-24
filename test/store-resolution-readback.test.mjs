@@ -13,9 +13,9 @@ import {
 } from '../src/config.mjs';
 import {
   DEFAULT_STORE_PATH,
-  main as sendMain,
   sendDecisionRequest,
 } from '../src/decision-send.mjs';
+import { main as sendMain } from '../src/decision-send-cli.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { createMcpServer } from '../src/mcp-server.mjs';
 import { startBridge } from '../src/bridge.mjs';

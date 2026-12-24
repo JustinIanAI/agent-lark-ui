@@ -313,7 +313,9 @@ export function attachAuthorizationBadgeToCard(card) {
 
 function metadataMarkdown(request) {
   const parts = [];
-  if (request.goal_id) parts.push(`**Goal** \`${request.goal_id}\``);
+  if (request.goal_id) {
+    parts.push(`**Goal** ${escapeMarkdownText(request.goal_id)}`);
+  }
   if (request.subject_id) {
     parts.push(`**Subject** ${escapeMarkdownText(request.subject_id)}`);
   }
@@ -321,7 +323,7 @@ function metadataMarkdown(request) {
     parts.push(`**Rev** ${escapeMarkdownText(request.subject_revision)}`);
   }
   if (request.item_id !== null && request.item_id !== undefined) {
-    parts.push(`**Item #${request.item_id}**`);
+    parts.push(`**Item #${escapeMarkdownText(request.item_id)}**`);
   }
   parts.push(`🔖 \`${shortRequestId(request.request_id)}\``);
   if (request.urgency && request.urgency !== 'normal') {
@@ -450,9 +452,10 @@ function buildRowSplitElements(options, { request, inForm }) {
   options.forEach((option, index) => {
     const numberLabel = ROW_SPLIT_INDEX_LABELS[index] ?? String(index + 1);
     const style = effectiveButtonStyle(options, index, option);
+    const safeLabel = escapeMarkdownText(option.label);
     const markdown = hasNonEmptyDescription(option)
-      ? `**${numberLabel} ${option.label}**\n${option.description}`
-      : `**${numberLabel}** ${option.label}`;
+      ? `**${numberLabel} ${safeLabel}**\n${option.description}`
+      : `**${numberLabel}** ${safeLabel}`;
     const button = optionButton(request, option, {
       inForm,
       width: 'default',
@@ -680,13 +683,10 @@ export function renderDecisionCard(request, { notice, intent } = {}) {
  */
 export function renderProcessingDecisionCard(request, info = {}, options = {}) {
   const normalized = normalizeDecisionRequest(request);
-  const label =
-    typeof info.choice_label === 'string' && info.choice_label.trim() !== ''
-      ? info.choice_label.trim()
-      : '所选项';
+  const label = receiptInlineText(info.choice_label) || '所选项';
   const target =
-    (typeof info.targetLabel === 'string' && info.targetLabel.trim()) ||
-    (typeof info.target_label === 'string' && info.target_label.trim()) ||
+    receiptInlineText(info.targetLabel) ||
+    receiptInlineText(info.target_label) ||
     'Agent';
   const clock = formatClock(info.at, options);
   const lines = [
@@ -723,8 +723,9 @@ function isNegativeChoice(request, resolution) {
 export function renderResolvedDecisionCard(request, resolution, options = {}) {
   const normalized = normalizeDecisionRequest(request);
   const option = resolutionOption(normalized, resolution);
-  const label =
+  const rawLabel =
     resolution?.choice_label ?? option?.label ?? resolution?.choice_id ?? '已处理';
+  const label = receiptInlineText(String(rawLabel)) || '已处理';
   const negative = isNegativeChoice(normalized, resolution);
   const icon = negative ? '❌' : '✅';
   const clock = formatClock(resolution?.resolved_at, options);
@@ -733,8 +734,7 @@ export function renderResolvedDecisionCard(request, resolution, options = {}) {
     '',
     `${clock} · 由你确认`,
   ];
-  const remark =
-    typeof resolution?.input_text === 'string' ? resolution.input_text.trim() : '';
+  const remark = receiptInlineText(resolution?.input_text);
   if (remark !== '') lines.push('', `💬 备注：${remark}`);
 
   return baseCard({

@@ -9,6 +9,7 @@ import {
   dedupeKeysForEvent,
   startBridge,
 } from '../src/bridge.mjs';
+import { DedupeCache } from '../src/dedupe.mjs';
 import { createInboundInbox } from '../src/inbound-inbox.mjs';
 import { createLogger } from '../src/logger.mjs';
 
@@ -1742,5 +1743,356 @@ test('startBridge schedules outbox draining on startup, interval, and onReconnec
   });
   await new Promise((resolve) => setTimeout(resolve, 80));
   assert.equal(patchCalls.length, 2, 'stopped scheduler must not drain further entries');
+});
+
+test('webhook mode scrubs secrets, bearer tokens, credential assignments, and URLs from image download errors', async (t) => {
+  const INERT_APP_SECRET = 'inert-app-secret-marker-001';
+  const INERT_BEARER_TOKEN = 'inert-bearer-token-marker-001';
+  const INERT_TENANT_TOKEN = 'inert-tenant-token-marker-001';
+  const INERT_SIGNED_URL = 'https://cdn.example.invalid/files/img?sig=inert_sig_marker_001';
+  const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-media-err-'));
+  t.after(() => fs.rmSync(mediaDir, { recursive: true, force: true }));
+
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const mockClient = {
+    im: {
+      messageResource: {
+        async get() {
+          throw new Error(
+            `HTTP 401 Authorization: Bearer ${INERT_BEARER_TOKEN} app_secret=${INERT_APP_SECRET} tenant_access_token=${INERT_TENANT_TOKEN} url=${INERT_SIGNED_URL}`,
+          );
+        },
+      },
+    },
+  };
+
+  const handler = createIncomingHandler({
+    config: makeConfig({
+      appSecret: INERT_APP_SECRET,
+      allowedOpenIds: ['ou_inert_allowed_user'],
+      mediaDir,
+    }),
+    logger,
+    fetchImpl,
+    client: mockClient,
+    inbox: null,
+  });
+
+  const result = await handler({
+    event_id: 'evt_inert_image_err_001',
+    sender: { sender_type: 'user', sender_id: { open_id: 'ou_inert_allowed_user' } },
+    message: {
+      message_id: 'om_inert_image_err_001',
+      chat_id: 'oc_inert_chat_001',
+      chat_type: 'p2p',
+      message_type: 'image',
+      content: JSON.stringify({ image_key: 'img_v2_inert_001' }),
+    },
+  });
+
+  assert.equal(result.status, 'forwarded');
+  assert.equal(calls.length, 1);
+  const posted = JSON.stringify(calls[0].body);
+  assert.equal(
+    calls[0].body.text.includes('[image download failed: img_v2_inert_001 — '),
+    true,
+  );
+  for (const forbidden of [
+    INERT_APP_SECRET,
+    INERT_BEARER_TOKEN,
+    INERT_TENANT_TOKEN,
+    'cdn.example.invalid',
+    'inert_sig_marker_001',
+  ]) {
+    assert.equal(posted.includes(forbidden), false, `webhook body leaked ${forbidden}`);
+  }
+});
+
+test('inbox mode scrubs secrets, bearer tokens, credential assignments, and URLs from enrichment_error and dispatched payload', async (t) => {
+  const INERT_APP_SECRET = 'inert-app-secret-marker-002';
+  const INERT_BEARER_TOKEN = 'inert-bearer-token-marker-002';
+  const INERT_TENANT_TOKEN = 'inert-tenant-token-marker-002';
+  const INERT_SIGNED_URL = 'https://cdn.example.invalid/files/img?sig=inert_sig_marker_002';
+  const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-media-inbox-'));
+  t.after(() => fs.rmSync(mediaDir, { recursive: true, force: true }));
+
+  const inbox = makeInbox(t, { maxRetries: 0 });
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const mockClient = {
+    im: {
+      messageResource: {
+        async get() {
+          throw new Error(
+            `HTTP 401 Authorization: Bearer ${INERT_BEARER_TOKEN} app_secret=${INERT_APP_SECRET} tenant_access_token=${INERT_TENANT_TOKEN} url=${INERT_SIGNED_URL}`,
+          );
+        },
+      },
+    },
+  };
+
+  const handler = createIncomingHandler({
+    config: makeConfig({
+      appSecret: INERT_APP_SECRET,
+      allowedOpenIds: ['ou_inert_allowed_user'],
+      mediaDir,
+      inboundCoalesceMs: 0,
+      inboundMaxRetries: 0,
+    }),
+    logger,
+    fetchImpl,
+    client: mockClient,
+    inbox,
+    sleep: async () => {},
+  });
+
+  const result = await handler({
+    event_id: 'evt_inert_inbox_err_001',
+    sender: { sender_type: 'user', sender_id: { open_id: 'ou_inert_allowed_user' } },
+    message: {
+      message_id: 'om_inert_inbox_err_001',
+      chat_id: 'oc_inert_chat_001',
+      chat_type: 'p2p',
+      message_type: 'image',
+      content: JSON.stringify({ image_key: 'img_v2_inert_002' }),
+    },
+  });
+
+  assert.equal(result.status, 'persisted');
+  await handler.flush();
+
+  const record = inbox.recordFor('om_inert_inbox_err_001');
+  assert.equal(record.enrichment, 'failed');
+  assert.equal(typeof record.enrichment_error, 'string');
+  assert.equal(calls.length, 1);
+
+  const persistedFiles = fs
+    .readdirSync(inbox.dir)
+    .filter((name) => name.endsWith('.json'))
+    .map((name) => fs.readFileSync(path.join(inbox.dir, name), 'utf8'))
+    .join('\n');
+  const posted = JSON.stringify(calls[0].body);
+  assert.match(calls[0].body.text, /\[enrichment failed: /);
+
+  for (const forbidden of [
+    INERT_APP_SECRET,
+    INERT_BEARER_TOKEN,
+    INERT_TENANT_TOKEN,
+    'cdn.example.invalid',
+    'inert_sig_marker_002',
+  ]) {
+    assert.equal(
+      record.enrichment_error.includes(forbidden),
+      false,
+      `enrichment_error leaked ${forbidden}`,
+    );
+    assert.equal(
+      persistedFiles.includes(forbidden),
+      false,
+      `persisted inbox file leaked ${forbidden}`,
+    );
+    assert.equal(posted.includes(forbidden), false, `dispatched webhook leaked ${forbidden}`);
+  }
+});
+
+test('image download error sanitizer scrubs credentials across the 200-char boundary and handles non-Error throws', async () => {
+  const INERT_APP_SECRET = 'inert-boundary-secret-99999';
+  const INERT_BEARER_PREFIX = 'inert_boundary_bearer_';
+  const INERT_BEARER_TOKEN = `${INERT_BEARER_PREFIX}tail99999`;
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+
+  const thrownValues = [
+    new Error(`${'x'.repeat(185)} Bearer ${INERT_BEARER_TOKEN} ${INERT_APP_SECRET}`),
+    null,
+    undefined,
+    { raw: 'plain object without message' },
+    `plain string with ${INERT_APP_SECRET}`,
+  ];
+  let idx = 0;
+
+  const handler = createIncomingHandler({
+    config: makeConfig({ appSecret: INERT_APP_SECRET }),
+    logger,
+    fetchImpl,
+    downloadImage: async () => {
+      const value = thrownValues[idx];
+      idx += 1;
+      throw value;
+    },
+  });
+
+  for (let i = 0; i < thrownValues.length; i += 1) {
+    const res = await handler(
+      makeEvent({
+        event_id: `evt_edge_${i}`,
+        message: {
+          message_id: `om_edge_${i}`,
+          message_type: 'image',
+          content: JSON.stringify({ image_key: `img_edge_${i}` }),
+        },
+      }),
+    );
+    assert.equal(res.status, 'forwarded');
+  }
+
+  assert.equal(calls.length, thrownValues.length);
+  // Boundary error must not leak even a prefix of the bearer token or app secret.
+  assert.equal(calls[0].body.text.includes('inert_boundary'), false);
+  assert.equal(calls[0].body.text.includes('inert-boundary'), false);
+  // null, undefined, and plain object fall back cleanly to 'unknown error'.
+  assert.equal(calls[1].body.text, '[image download failed: img_edge_1 — unknown error]');
+  assert.equal(calls[2].body.text, '[image download failed: img_edge_2 — unknown error]');
+  assert.equal(calls[3].body.text, '[image download failed: img_edge_3 — unknown error]');
+  // Plain string is scrubbed rather than leaking the secret.
+  assert.equal(calls[4].body.text.includes(INERT_APP_SECRET), false);
+  assert.match(calls[4].body.text, /\[image download failed: img_edge_4 — plain string with /);
+});
+
+
+test('unallowlisted flood (1,001 events) does not evict allowlisted dedupe keys', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const dedupe = new DedupeCache();
+  const handler = createIncomingHandler({
+    config: makeConfig({ allowedOpenIds: ['ou_user'], allowedChatIds: ['oc_allowed'] }),
+    logger,
+    dedupe,
+    fetchImpl,
+  });
+
+  const legitEvent = makeEvent({
+    event_id: 'evt_legit_1',
+    message: { message_id: 'om_legit_1', chat_id: 'oc_allowed' },
+  });
+
+  const first = await handler(legitEvent);
+  assert.equal(first.status, 'forwarded');
+  assert.equal(dedupe.size, 2);
+
+  for (let i = 0; i < 1001; i += 1) {
+    const res = await handler(
+      makeEvent({
+        event_id: `evt_attacker_${i}`,
+        sender: { sender_id: { open_id: 'ou_attacker' } },
+        message: { message_id: `om_attacker_${i}`, chat_id: 'oc_allowed' },
+      }),
+    );
+    assert.equal(res.status, 'rejected_not_allowlisted');
+  }
+
+  // Also flood with unallowlisted chat and unmentioned group messages.
+  const badChat = await handler(
+    makeEvent({
+      event_id: 'evt_bad_chat',
+      message: { message_id: 'om_bad_chat', chat_id: 'oc_other' },
+    }),
+  );
+  assert.equal(badChat.status, 'rejected_chat_not_allowlisted');
+
+  const noMention = await handler(
+    makeEvent({
+      event_id: 'evt_no_mention',
+      message: {
+        message_id: 'om_no_mention',
+        chat_id: 'oc_allowed',
+        chat_type: 'group',
+        mentions: [],
+      },
+    }),
+  );
+  assert.equal(noMention.status, 'ignored_no_mention');
+
+  assert.equal(dedupe.size, 2, 'rejected and ignored events must not insert keys into DedupeCache');
+
+  const redelivered = await handler(legitEvent);
+  assert.equal(redelivered.status, 'duplicate');
+  assert.equal(calls.length, 1);
+});
+
+test('rejected and inbound-disabled events leave DedupeCache untouched and keep their rejection status on redelivery', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+
+  // 1. Empty allowlist (fail-closed)
+  {
+    const dedupe = new DedupeCache();
+    const handler = createIncomingHandler({
+      config: makeConfig({ allowedOpenIds: [] }),
+      logger,
+      dedupe,
+      fetchImpl,
+    });
+    const evt = makeEvent({ event_id: 'evt_empty_1', message: { message_id: 'om_empty_1' } });
+    assert.equal((await handler(evt)).status, 'rejected_no_allowlist');
+    assert.equal((await handler(evt)).status, 'rejected_no_allowlist');
+    assert.equal(dedupe.size, 0);
+  }
+
+  // 2. Unallowlisted sender
+  {
+    const dedupe = new DedupeCache();
+    const handler = createIncomingHandler({
+      config: makeConfig({ allowedOpenIds: ['ou_other'] }),
+      logger,
+      dedupe,
+      fetchImpl,
+    });
+    const evt = makeEvent({ event_id: 'evt_unauth_1', message: { message_id: 'om_unauth_1' } });
+    assert.equal((await handler(evt)).status, 'rejected_not_allowlisted');
+    assert.equal((await handler(evt)).status, 'rejected_not_allowlisted');
+    assert.equal(dedupe.size, 0);
+  }
+
+  // 3. Unallowlisted chat
+  {
+    const dedupe = new DedupeCache();
+    const handler = createIncomingHandler({
+      config: makeConfig({ allowedChatIds: ['oc_only'] }),
+      logger,
+      dedupe,
+      fetchImpl,
+    });
+    const evt = makeEvent({ event_id: 'evt_chat_1', message: { message_id: 'om_chat_1', chat_id: 'oc_denied' } });
+    assert.equal((await handler(evt)).status, 'rejected_chat_not_allowlisted');
+    assert.equal((await handler(evt)).status, 'rejected_chat_not_allowlisted');
+    assert.equal(dedupe.size, 0);
+  }
+
+  // 4. Unmentioned group message
+  {
+    const dedupe = new DedupeCache();
+    const handler = createIncomingHandler({
+      config: makeConfig({ groupRequireMention: true }),
+      logger,
+      dedupe,
+      fetchImpl,
+    });
+    const evt = makeEvent({
+      event_id: 'evt_grp_1',
+      message: { message_id: 'om_grp_1', chat_type: 'group', mentions: [] },
+    });
+    assert.equal((await handler(evt)).status, 'ignored_no_mention');
+    assert.equal((await handler(evt)).status, 'ignored_no_mention');
+    assert.equal(dedupe.size, 0);
+  }
+
+  // 5. inboundDisabled (local-hitl mode without AGENT_WEBHOOK_URL)
+  {
+    const dedupe = new DedupeCache();
+    const handler = createIncomingHandler({
+      config: makeConfig({ localHitl: true, webhookUrl: '' }),
+      logger,
+      dedupe,
+      fetchImpl,
+    });
+    const evt = makeEvent({ event_id: 'evt_disabled_1', message: { message_id: 'om_disabled_1' } });
+    assert.equal((await handler(evt)).status, 'skipped_inbound_disabled');
+    assert.equal((await handler(evt)).status, 'skipped_inbound_disabled');
+    assert.equal(dedupe.size, 0);
+  }
+
+  assert.equal(calls.length, 0);
 });
 

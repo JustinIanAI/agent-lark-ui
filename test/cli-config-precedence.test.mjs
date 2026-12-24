@@ -429,7 +429,7 @@ test('createMcpServer loads credentials from the envFile given through the MCP C
     'mcp.env',
     `LARK_APP_ID=cli_env_file_app\nLARK_APP_SECRET=env-file-secret-sentinel\n`,
   );
-  const storePath = path.join(dir, 'mcp-store.json');
+  const storePath = path.join(dir, '.runtime', 'mcp-store.json');
   const created = [];
   const client = {
     im: {
@@ -441,7 +441,13 @@ test('createMcpServer loads credentials from the envFile given through the MCP C
       },
     },
   };
-  const server = createMcpServer({ env: {}, envFile, client, now: () => '2026-12-20T00:00:00.000Z' });
+  const server = createMcpServer({
+    env: {},
+    envFile,
+    cwd: dir,
+    client,
+    now: () => '2026-12-20T00:00:00.000Z',
+  });
   const response = await server.handleMessage({
     jsonrpc: '2.0',
     id: 1,

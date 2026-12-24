@@ -305,6 +305,9 @@ export class HitlRequestStore {
   #memoryGeneration = new Map();
   #memoryAllocations = new Map();
   #crashCleanupDone = false;
+  #knownCompactedHashes = new Set();
+  #lastCompactCheckCount = 0;
+  #lastCompactCheckMs = 0;
 
   /**
    * @param {object} [options]
@@ -490,9 +493,9 @@ export class HitlRequestStore {
     return { hash, entries };
   }
 
-  #readAllRevisionGroups() {
+  #readAllRevisionGroups(namesOverride = null) {
     const dir = this.#storeDirPath;
-    const names = this.#readdirSafe(dir);
+    const names = namesOverride ?? this.#readdirSafe(dir);
     const groups = new Map();
     if (!names) return new Map();
     for (const name of names) {
@@ -500,6 +503,7 @@ export class HitlRequestStore {
       const match = REVISION_FILE_RE.exec(name);
       if (!match) continue;
       const hash = match[1];
+      if (this.#knownCompactedHashes.has(hash)) continue;
       if (!groups.has(hash)) groups.set(hash, []);
       groups.get(hash).push({ name, revision: Number(match[2]) });
     }
@@ -528,6 +532,9 @@ export class HitlRequestStore {
         }
       }
       const compacted = highest.record.status === COMPACTED_STATUS;
+      if (compacted) {
+        this.#knownCompactedHashes.add(hash);
+      }
       result.set(id, {
         found: true,
         compacted,
@@ -586,7 +593,7 @@ export class HitlRequestStore {
     };
   }
 
-  #readAllActiveStates() {
+  #readAllActiveStates(namesOverride = null) {
     if (!this.#filePath) {
       const map = new Map();
       for (const [id] of this.#memory.entries()) {
@@ -595,7 +602,7 @@ export class HitlRequestStore {
       }
       return map;
     }
-    const all = this.#readAllRevisionGroups();
+    const all = this.#readAllRevisionGroups(namesOverride);
     const map = new Map();
     for (const [id, state] of all.entries()) {
       if (!state.compacted) map.set(id, state);
@@ -1033,20 +1040,34 @@ export class HitlRequestStore {
       this.#crashCleanupDone = true;
       this.#cleanupCompactedLeftovers(names);
     }
-    this.#maybeCompact(nowMs, opNow);
+    this.#maybeCompact(nowMs, opNow, names);
   }
 
-  #maybeCompact(nowMs, opNow) {
-    const groups = new Map();
-    const names = this.#readdirSafe(this.#storeDirPath);
+  #maybeCompact(nowMs, opNow, namesOverride = null) {
+    const groups = new Set();
+    const names = namesOverride ?? this.#readdirSafe(this.#storeDirPath);
     if (!names) return;
     for (const name of names) {
       const match = REVISION_FILE_RE.exec(name);
       if (!match) continue;
-      if (!groups.has(match[1])) groups.set(match[1], true);
+      const hash = match[1];
+      if (this.#knownCompactedHashes.has(hash)) continue;
+      groups.add(hash);
     }
     if (groups.size <= COMPACT_AFTER_RECORDS) return;
-    const active = this.#readAllActiveStates();
+    const growthSinceLastCheck = groups.size - this.#lastCompactCheckCount;
+    const elapsedSinceLastCheck = nowMs - this.#lastCompactCheckMs;
+    if (
+      this.#lastCompactCheckCount > 0 &&
+      growthSinceLastCheck < 64 &&
+      elapsedSinceLastCheck >= 0 &&
+      elapsedSinceLastCheck < 60_000
+    ) {
+      return;
+    }
+    this.#lastCompactCheckCount = groups.size;
+    this.#lastCompactCheckMs = nowMs;
+    const active = this.#readAllActiveStates(names);
     let terminalCount = 0;
     for (const state of active.values()) {
       if (TERMINAL_STATUSES.has(state.record.status)) terminalCount += 1;
@@ -1100,6 +1121,8 @@ export class HitlRequestStore {
       );
       if (!pub.ok) continue;
       const hash = sha256Hex(candidate.id);
+      this.#knownCompactedHashes.add(hash);
+      this.#lastCompactCheckCount = Math.max(0, this.#lastCompactCheckCount - 1);
       for (let rev = 1; rev <= current.revision; rev += 1) {
         const padded = String(rev).padStart(6, '0');
         const oldPath = path.join(
@@ -1424,7 +1447,8 @@ export class HitlRequestStore {
     // invalidatable.
     const subjectHash = sha256Hex(subject);
     const allocatedByRequest = new Map();
-    for (const name of this.#readdirSafe(this.#storeDirPath) ?? []) {
+    const dirNames = this.#readdirSafe(this.#storeDirPath) ?? [];
+    for (const name of dirNames) {
       const match = SUBJECT_GEN_FILE_RE.exec(name);
       if (!match || match[1] !== subjectHash) continue;
       const envelope = this.#parseSubjectGenerationFile(
@@ -1437,7 +1461,7 @@ export class HitlRequestStore {
         allocatedByRequest.set(envelope.request_id, envelope.generation);
       }
     }
-    const active = this.#readAllActiveStates();
+    const active = this.#readAllActiveStates(dirNames);
     const invalidated = [];
     const ordered = [...active.entries()].sort(([left], [right]) =>
       left.localeCompare(right),

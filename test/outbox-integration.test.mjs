@@ -793,3 +793,66 @@ test('R3-BLOCK3: --outbox-drain --audit-path audits recover() dead-letter into t
   assert.equal(deadLetters.length, 1, 'recover() must emit outbox_dead_letter into the wired auditLog');
   assert.equal(deadLetters[0].request_id, 'r3dl', 'audit event must carry the real request_id');
 });
+
+test('CLI --outbox-drain respects configured webhook format and timeout with identical JSON output schema', async (t) => {
+  const { main } = await import('../src/decision-send.mjs');
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'hitl.json');
+  const outboxPath = path.join(dir, 'outbox.json');
+  const outboxStore = createOutboxStore({ filePath: outboxPath, now: () => NOW_ISO });
+  outboxStore.enqueueUnique('webhook', {
+    request_id: 'req_cli_orca',
+    execution_id: null,
+    payload: {
+      protocol: 'agent_hitl_v1',
+      event_type: 'card.action.trigger',
+      request_id: 'req_cli_orca',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      operator_id: 'ou_user',
+      chat_id: 'oc_1',
+      message_id: 'om_1',
+    },
+  });
+
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    seen.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+  };
+
+  const env = {
+    ...process.env,
+    AGENT_OUTBOX_PATH: outboxPath,
+    AGENT_WEBHOOK_URL: 'https://agent.example.com/hook',
+    AGENT_WEBHOOK_FORMAT: 'orca-inbound',
+    AGENT_WEBHOOK_TIMEOUT_MS: '4500',
+    AGENT_WEBHOOK_MAX_RETRIES: '0',
+  };
+  const stdout = [];
+  const code = await main(['--outbox-drain', '--store', storePath, '--json'], {
+    stdout: { write: (s) => stdout.push(s) },
+    stderr: { write: () => {} },
+    env,
+    fetchImpl,
+  });
+
+  assert.equal(code, 0);
+  const summary = JSON.parse(stdout.join(''));
+  assert.deepEqual(Object.keys(summary).sort(), [
+    'cancelled',
+    'claimed',
+    'dead_lettered',
+    'delivered',
+    'failed',
+    'skipped_future',
+  ]);
+  assert.equal(summary.claimed, 1);
+  assert.equal(summary.delivered, 1);
+  assert.equal(summary.failed, 0);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].headers['Idempotency-Key'], 'hitl:req_cli_orca');
+  assert.equal(typeof seen[0].body.text, 'string');
+  assert.ok(seen[0].body.text.length > 0);
+});
+

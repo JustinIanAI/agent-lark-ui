@@ -36,6 +36,10 @@ const TRUE_VALUES = new Set(['true', '1', 'yes', 'on']);
 export const DEFAULT_ACK_EMOJI = 'OnIt';
 /** Default reaction added after an outbound reply replaces the working icon. */
 export const DEFAULT_DONE_EMOJI = 'DONE';
+/** Default periodic outbox drain interval (ms) when outboxPath is enabled. */
+export const DEFAULT_OUTBOX_DRAIN_MS = 5_000;
+/** Default periodic outbox compaction interval (ms) when outboxPath is enabled. */
+export const DEFAULT_OUTBOX_COMPACT_MS = 3_600_000;
 
 const EMOJI_OPT_OUT_VALUES = new Set(['none', 'off', 'false']);
 const EMOJI_TYPE_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -742,6 +746,16 @@ export function loadConfig({
   // Unset keys mean null — zero new disk files are created anywhere.
   const outboxRaw = getAny(['AGENT_OUTBOX_PATH', 'FEISHU_OUTBOX_PATH']).trim();
   const outboxPath = outboxRaw ? path.resolve(outboxRaw) : null;
+  const outboxDrainMs = parseNonNegativeInt(
+    getAny(['AGENT_OUTBOX_DRAIN_MS', 'FEISHU_OUTBOX_DRAIN_MS']),
+    DEFAULT_OUTBOX_DRAIN_MS,
+    'AGENT_OUTBOX_DRAIN_MS (or FEISHU_OUTBOX_DRAIN_MS)',
+  );
+  const outboxCompactMs = parseNonNegativeInt(
+    getAny(['AGENT_OUTBOX_COMPACT_MS', 'FEISHU_OUTBOX_COMPACT_MS']),
+    DEFAULT_OUTBOX_COMPACT_MS,
+    'AGENT_OUTBOX_COMPACT_MS (or FEISHU_OUTBOX_COMPACT_MS)',
+  );
 
   const auditRaw =
     getAny(['AGENT_LARK_AUDIT_PATH', 'FEISHU_AUDIT_PATH']).trim();
@@ -892,6 +906,8 @@ export function loadConfig({
     mergeForwardMaxTotalChars,
     mergeForwardTimeoutMs,
     outboxPath,
+    outboxDrainMs,
+    outboxCompactMs,
     auditPath,
     feedDedupPath,
     inboundInboxDir,
@@ -938,6 +954,8 @@ export function describeConfig(config) {
     media_max_files: config.mediaMaxFiles ?? null,
     media_stream_timeout_ms: config.mediaStreamTimeoutMs ?? null,
     outbox_store: config.outboxPath ?? '(disabled)',
+    outbox_drain_ms: config.outboxDrainMs ?? null,
+    outbox_compact_ms: config.outboxCompactMs ?? null,
     audit_log: config.auditPath ?? '(disabled)',
     feed_dedup: config.feedDedupPath ?? '(disabled)',
     merge_forward_depth: config.mergeForwardMaxDepth ?? null,

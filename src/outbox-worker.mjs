@@ -43,6 +43,21 @@ export function createOutboxWorker({
   if (maxBackoffMs !== undefined && (!Number.isFinite(maxBackoffMs) || maxBackoffMs < 0)) {
     throw new OutboxWorkerError('maxBackoffMs must be a non-negative number.');
   }
+  if (leaseMs !== undefined && (!Number.isFinite(leaseMs) || leaseMs <= 0)) {
+    throw new OutboxWorkerError('leaseMs must be a positive number.');
+  }
+  if (
+    backoffOverride !== undefined &&
+    typeof backoffOverride !== 'function' &&
+    (!Number.isFinite(backoffOverride) || backoffOverride < 0)
+  ) {
+    throw new OutboxWorkerError('backoffMs must be a function or a non-negative number.');
+  }
+
+  const FENCED_ERROR_CODES = new Set(['STALE_LEASE', 'CAS_CONFLICT', 'ALREADY_TERMINAL']);
+  function isFencedError(error) {
+    return Boolean(error && typeof error.code === 'string' && FENCED_ERROR_CODES.has(error.code));
+  }
 
   const nowFn = now;
   const nowMsFn =
@@ -52,32 +67,60 @@ export function createOutboxWorker({
       return typeof value === 'number' ? value : Date.parse(value);
     });
 
-  const backoffFn = backoffOverride ?? ((attempts) => Math.min(maxBackoffMs, baseBackoffMs * 2 ** Math.max(0, attempts - 1)));
+  const backoffFn =
+    typeof backoffOverride === 'function'
+      ? backoffOverride
+      : typeof backoffOverride === 'number'
+        ? () => backoffOverride
+        : ((attempts) => Math.min(maxBackoffMs, baseBackoffMs * 2 ** Math.max(0, attempts - 1)));
 
   function backoffMs(attempts) {
     return backoffFn(attempts);
   }
 
   async function deliverEntry(entry) {
+    let delivered = false;
+    let failureError = null;
     try {
       const result = await deliver(entry);
       if (result && result.ok === true) {
-        // R2-B1: pass the claimed entry's generation so completion fencing
-        // is strict (never completes on a superseded generation).
-        store.markDelivered(entry.outbox_id, entry.lease_id, { generation: entry.generation });
-        return 'delivered';
+        delivered = true;
+      } else {
+        failureError = result?.error ?? 'delivery failed';
       }
-      const error = result?.error ?? 'delivery failed';
+    } catch (error) {
+      failureError = error?.message ?? String(error);
+    }
+
+    if (delivered) {
+      try {
+        // R2-B1: pass the claimed entry's generation and worker clock so
+        // completion fencing is strict (never completes on a superseded
+        // generation or expired lease).
+        store.markDelivered(entry.outbox_id, entry.lease_id, {
+          generation: entry.generation,
+          now: nowFn(),
+        });
+        return 'delivered';
+      } catch (error) {
+        if (isFencedError(error)) return 'fenced';
+        throw error;
+      }
+    }
+
+    const resolvedBackoffMs =
+      backoffOverride !== undefined ? backoffMs(entry.attempts) : undefined;
+    try {
       store.markFailed(
         entry.outbox_id,
         entry.lease_id,
-        error,
+        failureError,
         {
           generation: entry.generation,
           now: nowFn(),
           baseBackoffMs,
           maxBackoffMs,
-          backoffMs: backoffOverride,
+          ...(resolvedBackoffMs !== undefined ? { backoffMs: resolvedBackoffMs } : {}),
           // R2-B1: worker maxAttempts tightens the effective bound —
           // min(entry.max_attempts, workerMaxAttempts).
           maxAttempts: maxAttempts === undefined ? undefined : maxAttempts,
@@ -85,34 +128,26 @@ export function createOutboxWorker({
       );
       return 'failed';
     } catch (error) {
-      store.markFailed(
-        entry.outbox_id,
-        entry.lease_id,
-        error?.message ?? String(error),
-        {
-          generation: entry.generation,
-          now: nowFn(),
-          baseBackoffMs,
-          maxBackoffMs,
-          backoffMs: backoffOverride,
-          maxAttempts: maxAttempts === undefined ? undefined : maxAttempts,
-        },
-      );
-      return 'failed';
+      if (isFencedError(error)) return 'fenced';
+      throw error;
     }
   }
 
   async function drainOnce() {
-    const claimed = store.claimNext(nowFn());
+    const claimed =
+      leaseMs !== undefined
+        ? store.claimNext(nowFn(), { leaseMs })
+        : store.claimNext(nowFn());
     // B1 guard: never deliver a terminal (dead_letter) entry.
     if (!claimed || claimed.state !== 'in_flight') {
-      return { claimed: 0, delivered: 0, failed: 0 };
+      return { claimed: 0, delivered: 0, failed: 0, fenced: 0 };
     }
     const outcome = await deliverEntry(claimed);
     return {
       claimed: 1,
       delivered: outcome === 'delivered' ? 1 : 0,
       failed: outcome === 'failed' ? 1 : 0,
+      fenced: outcome === 'fenced' ? 1 : 0,
       outbox_id: claimed.outbox_id,
     };
   }

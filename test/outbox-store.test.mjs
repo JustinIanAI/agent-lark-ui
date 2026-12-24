@@ -578,3 +578,56 @@ test('R2-B7: recover() preserves fresh .tmp-* files and deletes stale ones (10mi
   assert.ok(fs.existsSync(fresh), 'fresh .tmp-* (age < 10 min) must be preserved');
   assert.ok(!fs.existsSync(stale), 'stale .tmp-* (age > 10 min) must be deleted');
 });
+
+test('claimNext honors optional opts.leaseMs override and validates invalid values', async (t) => {
+  const file = outboxFile(t);
+  const store = createOutboxStore({
+    filePath: file,
+    now: () => NOW_ISO,
+    leaseMs: 120_000,
+  });
+  store.enqueueUnique('webhook', { request_id: 'lease_override', execution_id: null });
+
+  assert.throws(
+    () => store.claimNext(NOW_ISO, { leaseMs: 0 }),
+    /leaseMs must be a positive number/,
+  );
+  assert.throws(
+    () => store.claimNext(NOW_ISO, { leaseMs: -10 }),
+    /leaseMs must be a positive number/,
+  );
+
+  const claimed = store.claimNext(NOW_ISO, { leaseMs: 5_000 });
+  assert.ok(claimed);
+  assert.equal(claimed.lease_expires_at, new Date(NOW_MS + 5_000).toISOString());
+});
+
+test('markFailed accepts both numeric and callable opts.backoffMs', async (t) => {
+  const file = outboxFile(t);
+  const store = createOutboxStore({
+    filePath: file,
+    now: () => NOW_ISO,
+    maxAttempts: 5,
+  });
+  store.enqueueUnique('webhook', { request_id: 'backoff_fn', execution_id: null });
+
+  const claimed1 = store.claimNext(NOW_ISO);
+  assert.ok(claimed1);
+  const failed1 = store.markFailed(claimed1.outbox_id, claimed1.lease_id, 'err1', {
+    now: NOW_ISO,
+    backoffMs: (attempts) => attempts * 2_500,
+  });
+  assert.equal(failed1.state, 'pending');
+  assert.equal(failed1.next_attempt_at, new Date(NOW_MS + 2_500).toISOString());
+
+  const t2 = new Date(NOW_MS + 3_000).toISOString();
+  const claimed2 = store.claimNext(t2);
+  assert.ok(claimed2);
+  const failed2 = store.markFailed(claimed2.outbox_id, claimed2.lease_id, 'err2', {
+    now: t2,
+    backoffMs: 7_000,
+  });
+  assert.equal(failed2.state, 'pending');
+  assert.equal(failed2.next_attempt_at, new Date(NOW_MS + 10_000).toISOString());
+});
+

@@ -894,6 +894,39 @@ test('S1-T2: requireCredentials:false allows zero-credential local inbox config 
   );
 });
 
+test('outboxDrainMs and outboxCompactMs expose safe defaults while keeping outboxPath opt-in', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(dir, BASE_ENV);
+
+  const defaults = loadConfig({ env: {}, envFile });
+  assert.equal(defaults.outboxPath, null);
+  assert.equal(defaults.outboxDrainMs, 5_000);
+  assert.equal(defaults.outboxCompactMs, 3_600_000);
+  assert.equal(describeConfig(defaults).outbox_drain_ms, 5_000);
+  assert.equal(describeConfig(defaults).outbox_compact_ms, 3_600_000);
+
+  const overridden = loadConfig({
+    env: {
+      AGENT_OUTBOX_PATH: path.join(dir, 'outbox.json'),
+      AGENT_OUTBOX_DRAIN_MS: '0',
+      AGENT_OUTBOX_COMPACT_MS: '60000',
+    },
+    envFile,
+  });
+  assert.equal(overridden.outboxPath, path.resolve(path.join(dir, 'outbox.json')));
+  assert.equal(overridden.outboxDrainMs, 0);
+  assert.equal(overridden.outboxCompactMs, 60_000);
+
+  assert.throws(
+    () => loadConfig({ env: { AGENT_OUTBOX_DRAIN_MS: '-1' }, envFile }),
+    (error) => error instanceof ConfigError,
+  );
+  assert.throws(
+    () => loadConfig({ env: { AGENT_OUTBOX_COMPACT_MS: 'abc' }, envFile }),
+    (error) => error instanceof ConfigError,
+  );
+});
+
 test('loadConfig parses Feishu API and media stream timeouts with defaults, aliases, and fail-closed validation', (t) => {
   const dir = tempDir(t);
   const envFile = writeEnv(dir, BASE_ENV);

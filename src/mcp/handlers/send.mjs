@@ -8,7 +8,6 @@
 
 import path from 'node:path';
 
-import { createFeishuChannel } from '../../channels/feishu.mjs';
 import {
   isValidChatId,
   loadConfig,
@@ -29,7 +28,6 @@ import {
   DEFAULT_COOLDOWN_MS,
 } from '../../feed-dedup.mjs';
 import { INTENT_KINDS } from '../../im-capability.mjs';
-import { createFeishuClient, loadSdk } from '../../sdk.mjs';
 import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import { sanitizeTemplateDiagnostic } from '../../templates/sanitize.mjs';
 import { getRegisteredComposerAdapter } from '../../ui-composer.mjs';
@@ -323,6 +321,8 @@ export function createSendHandler(ctx) {
     clock,
     inboxNow,
     resolveStorePath,
+    hasChannel,
+    resolveChannel,
     sanitizer: {
       rememberConfig,
       activeSecrets,
@@ -681,9 +681,11 @@ export function createSendHandler(ctx) {
         },
       ]);
     }
+    const hasPreRegisteredChannel =
+      typeof hasChannel === 'function' && hasChannel();
 
     const baseSecrets = activeSecrets();
-    let config;
+    let config = null;
     try {
       config =
         configuredConfig ??
@@ -694,18 +696,20 @@ export function createSendHandler(ctx) {
         });
       rememberConfig(config);
     } catch (error) {
-      return {
-        ok: false,
-        code: 'CONFIG_ERROR',
-        template:
-          templateField === null
-            ? null
-            : safeTemplateName(templateField, baseSecrets),
-        message: sanitizeTemplateDiagnostic(
-          error?.message ?? 'configuration error',
-          baseSecrets,
-        ),
-      };
+      if (!hasPreRegisteredChannel) {
+        return {
+          ok: false,
+          code: 'CONFIG_ERROR',
+          template:
+            templateField === null
+              ? null
+              : safeTemplateName(templateField, baseSecrets),
+          message: sanitizeTemplateDiagnostic(
+            error?.message ?? 'configuration error',
+            baseSecrets,
+          ),
+        };
+      }
     }
 
     const secrets = activeSecrets();
@@ -762,11 +766,8 @@ export function createSendHandler(ctx) {
     const ackInbox = ackPreflight.inbox;
 
     let channel;
-    let client;
     try {
-      const sdk = serverOptions.sdk ?? (await loadSdk());
-      client = serverOptions.client ?? createFeishuClient(sdk, config);
-      channel = createFeishuChannel({ client, secrets });
+      channel = await resolveChannel({ config, secrets });
     } catch (error) {
       return {
         ok: false,
@@ -950,7 +951,7 @@ export function createSendHandler(ctx) {
           ackMessageId,
           ackLeaseId,
           inboxNow,
-          client,
+          channel,
           config,
           logger: silentReactionLogger,
           skipReaction: false,

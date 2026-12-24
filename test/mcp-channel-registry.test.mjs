@@ -1,0 +1,546 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  CHANNEL_INTERFACE_VERSION,
+  createChannelRegistry,
+  defineChannelAdapter,
+} from '../src/channels/contract.mjs';
+import {
+  updateDecisionExecution,
+  updateDecisionLifecycle,
+} from '../src/decision-delivery.mjs';
+import { HitlRequestStore } from '../src/hitl-store.mjs';
+import { createInboundInbox } from '../src/inbound-inbox.mjs';
+import { createMcpServer } from '../src/mcp-server.mjs';
+
+async function callTool(server, id, name, args) {
+  const response = await server.handleMessage({
+    jsonrpc: '2.0',
+    id,
+    method: 'tools/call',
+    params: { name, arguments: args },
+  });
+  return {
+    response,
+    result: response.result,
+    payload: response.result?.structuredContent,
+  };
+}
+
+function makeCustomAdapter(id, overrides = {}) {
+  const calls = {
+    sendCard: [],
+    sendDecisionCard: [],
+    patchCard: [],
+    reply: [],
+    addReaction: [],
+    removeReaction: [],
+    completeReaction: [],
+  };
+  const adapter = defineChannelAdapter({
+    id,
+    capabilities: {
+      channel: id,
+      display_name: `Custom ${id}`,
+      interface_version: CHANNEL_INTERFACE_VERSION,
+      card_schema: '2.0',
+      protocols: ['agent_hitl_v1'],
+      features: {
+        send_card: true,
+        patch_card: true,
+        reply: true,
+        reactions: true,
+        decision_cards: true,
+        images: false,
+        tables: false,
+        forms: false,
+      },
+    },
+    async sendCard(options) {
+      calls.sendCard.push(options);
+      return { ok: true, channel: id, message_id: `om_${id}_card_${calls.sendCard.length}` };
+    },
+    async sendDecisionCard(options) {
+      calls.sendDecisionCard.push(options);
+      if (overrides.sendDecisionCard) {
+        return overrides.sendDecisionCard(options);
+      }
+      return {
+        ok: true,
+        request_id: options.request.request_id,
+        message_id: `om_${id}_dec_${calls.sendDecisionCard.length}`,
+        card_schema: '2.0',
+      };
+    },
+    async patchCard(options) {
+      calls.patchCard.push(options);
+      if (overrides.patchCard) {
+        return overrides.patchCard(options);
+      }
+      return { ok: true, channel: id, message_id: options.messageId };
+    },
+    async reply(options) {
+      calls.reply.push(options);
+      return { ok: true, chunks: 1, message_ids: [`om_${id}_reply_1`] };
+    },
+    async addReaction(messageId, emojiType) {
+      calls.addReaction.push({ messageId, emojiType });
+      return { code: 0 };
+    },
+    async removeReaction(messageId, reactionId) {
+      calls.removeReaction.push({ messageId, reactionId });
+      return { code: 0 };
+    },
+    async completeReaction(options) {
+      calls.completeReaction.push(options);
+      if (overrides.completeReaction) {
+        return overrides.completeReaction(options);
+      }
+      return { ok: true, removed: 1, added: 1, errors: [] };
+    },
+  });
+  return { adapter, calls };
+}
+
+function seedPendingDecision(storePath, requestId, messageId = 'om_seed_1') {
+  const store = new HitlRequestStore({
+    filePath: storePath,
+    now: () => '2026-12-20T00:00:00.000Z',
+  });
+  store.register(
+    {
+      request_id: requestId,
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Approve deploy',
+      summary: 'Deploy v1.2.0 to staging',
+      options: [
+        { id: 'approve', label: 'Approve', style: 'primary' },
+        { id: 'reject', label: 'Reject', style: 'danger' },
+      ],
+      allow_input: false,
+      urgency: 'normal',
+    },
+    {
+      message_id: messageId,
+      chat_id: 'oc_test_chat',
+      created_at: '2026-12-20T00:00:00.000Z',
+    },
+  );
+  return store;
+}
+
+function seedResolvedDecision(storePath, requestId, messageId = 'om_resolved_1') {
+  const store = seedPendingDecision(storePath, requestId, messageId);
+  const begin = store.beginProcessing(requestId, {
+    actor_open_id: 'ou_approver_1',
+    now: '2026-12-20T00:01:00.000Z',
+  });
+  assert.equal(begin.ok, true);
+  const resolved = store.resolve(
+    requestId,
+    {
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      actor_open_id: 'ou_approver_1',
+      resolved_at: '2026-12-20T00:01:01.000Z',
+    },
+    '2026-12-20T00:01:01.000Z',
+  );
+  assert.equal(resolved.ok, true);
+  return store;
+}
+
+test('layering boundaries: feishu adapter and MCP handlers have zero forbidden imports', () => {
+  const feishuSource = fs.readFileSync(
+    new URL('../src/channels/feishu.mjs', import.meta.url),
+    'utf8',
+  );
+  const feishuImports = [
+    ...feishuSource.matchAll(/from\s+['"]([^'"]+)['"]/g),
+  ].map((m) => m[1]).sort();
+  assert.deepEqual(feishuImports, [
+    '../decision-delivery.mjs',
+    '../internal/utils.mjs',
+    '../reactions.mjs',
+    '../reply-delivery.mjs',
+    '../secret-scrub.mjs',
+    './contract.mjs',
+  ]);
+
+  for (const rel of ['../src/mcp/handlers/send.mjs', '../src/mcp/handlers/lifecycle.mjs']) {
+    const src = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+    assert.equal(src.includes('/sdk.mjs'), false, `${rel} must not import sdk.mjs`);
+    assert.equal(
+      src.includes('/channels/feishu.mjs'),
+      false,
+      `${rel} must not import channels/feishu.mjs`,
+    );
+  }
+});
+
+test('MCP send_decision_card dispatches sendDecisionCard and completeReaction via injected custom channelRegistry', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-chreg-send-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const storePath = path.join(dir, 'store.json');
+  const inboxDir = path.join(dir, 'inbox');
+  const inbox = createInboundInbox({
+    dir: inboxDir,
+    now: () => 1_700_000_000_000,
+    scrubber: (text) => String(text ?? ''),
+  });
+  const at = 1_700_000_000_000;
+  inbox.enqueue({
+    message_id: 'om_inbound_ack_1',
+    chat_id: 'oc_custom_chat',
+    chat_type: 'p2p',
+    sender_open_id: 'ou_user_1',
+    message_type: 'text',
+    text: 'Please send approval',
+    raw_content: JSON.stringify({ text: 'Please send approval' }),
+    mentions: [],
+  });
+  inbox.claimEnrichment('om_inbound_ack_1', { at });
+  inbox.completeEnrichment('om_inbound_ack_1', { text: 'Please send approval', at });
+  const claimed = inbox.claimBatch('oc_custom_chat', { at });
+  const member = claimed.find((entry) => entry.message_id === 'om_inbound_ack_1');
+  assert.ok(member);
+  inbox.markDispatched(['om_inbound_ack_1'], {
+    batchId: member.batch_id,
+    leaseId: member.lease_id,
+    at,
+  });
+
+  const { adapter, calls } = makeCustomAdapter('wecom');
+  const registry = createChannelRegistry([adapter]);
+  const server = createMcpServer({
+    env: {},
+    config: {
+      appId: 'cli_unused',
+      appSecret: 'sec_custom_send_secret',
+      webhookUrl: '',
+      hitlStorePath: storePath,
+      inboundInboxDir: inboxDir,
+      ackEmoji: 'OnIt',
+      doneEmoji: 'DONE',
+    },
+    channelRegistry: registry,
+    inboxNow: () => 1_700_000_000_100,
+  });
+
+  const res = await callTool(server, 1, 'send_decision_card', {
+    request: {
+      request_id: 'req_custom_send_1',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Custom Channel Approval',
+      summary: 'Dispatch through WeCom adapter',
+    },
+    chat_id: 'oc_custom_chat',
+    ack_message_id: 'om_inbound_ack_1',
+    ack_lease_id: member.lease_id,
+    dry_run: false,
+  });
+
+  assert.equal(res.result.isError, false, JSON.stringify(res.payload));
+  assert.equal(res.payload.ok, true);
+  assert.equal(res.payload.message_id, 'om_wecom_dec_1');
+  assert.equal(res.payload.ack.ok, true);
+  assert.equal(res.payload.reaction.ok, true);
+  assert.equal(calls.sendDecisionCard.length, 1);
+  assert.equal(calls.sendDecisionCard[0].chatId, 'oc_custom_chat');
+  assert.equal(calls.completeReaction.length, 1);
+  assert.equal(calls.completeReaction[0].messageId, 'om_inbound_ack_1');
+  assert.equal(calls.completeReaction[0].workingEmoji, 'OnIt');
+  assert.equal(calls.completeReaction[0].doneEmoji, 'DONE');
+});
+
+test('MCP lifecycle and execution tools patch cards via injected custom channelRegistry without Feishu credentials', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-chreg-life-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const storePath = path.join(dir, 'store.json');
+  seedPendingDecision(storePath, 'req_life_inv_1', 'om_life_inv_1');
+  seedPendingDecision(storePath, 'req_life_can_1', 'om_life_can_1');
+  seedResolvedDecision(storePath, 'req_exec_app_1', 'om_exec_app_1');
+  seedResolvedDecision(storePath, 'req_exec_fail_1', 'om_exec_fail_1');
+
+  const { adapter, calls } = makeCustomAdapter('dingtalk');
+  const registry = createChannelRegistry([adapter]);
+  // Zero Feishu credentials in env or config; custom registry alone handles live patches.
+  const server = createMcpServer({
+    env: {},
+    storePath,
+    channelRegistry: registry,
+    now: () => '2026-12-20T00:05:00.000Z',
+  });
+
+  // dry_run does not invoke channel.patchCard
+  const dryInv = await callTool(server, 1, 'invalidate_decision_card', {
+    request_id: 'req_life_inv_1',
+    reason: 'Preview invalidation',
+    dry_run: true,
+  });
+  assert.equal(dryInv.result.isError, false);
+  assert.equal(dryInv.payload.dry_run, true);
+  assert.equal(calls.patchCard.length, 0);
+
+  const dryApp = await callTool(server, 2, 'mark_decision_applied', {
+    request_id: 'req_exec_app_1',
+    summary: 'Preview apply',
+    dry_run: true,
+  });
+  assert.equal(dryApp.result.isError, false);
+  assert.equal(dryApp.payload.dry_run, true);
+  assert.equal(calls.patchCard.length, 0);
+
+  // Live invalidate + cancel
+  const liveInv = await callTool(server, 3, 'invalidate_decision_card', {
+    request_id: 'req_life_inv_1',
+    reason: 'Superseded by newer plan',
+  });
+  assert.equal(liveInv.result.isError, false, JSON.stringify(liveInv.payload));
+  assert.equal(liveInv.payload.patched, true);
+  assert.equal(liveInv.payload.status, 'invalidated');
+
+  const liveCan = await callTool(server, 4, 'cancel_decision_card', {
+    request_id: 'req_life_can_1',
+    reason: 'Withdrawn',
+  });
+  assert.equal(liveCan.result.isError, false, JSON.stringify(liveCan.payload));
+  assert.equal(liveCan.payload.patched, true);
+  assert.equal(liveCan.payload.status, 'cancelled');
+
+  // Live mark_decision_applied + mark_decision_failed
+  const liveApp = await callTool(server, 5, 'mark_decision_applied', {
+    request_id: 'req_exec_app_1',
+    summary: 'Deployed commit abc123',
+    execution_id: 'exec-1',
+    reported_by: 'ci-bot',
+  });
+  assert.equal(liveApp.result.isError, false, JSON.stringify(liveApp.payload));
+  assert.equal(liveApp.payload.patched, true);
+  assert.equal(liveApp.payload.status, 'applied');
+
+  const liveFail = await callTool(server, 6, 'mark_decision_failed', {
+    request_id: 'req_exec_fail_1',
+    summary: 'Health check failed',
+    execution_id: 'exec-2',
+    reported_by: 'ci-bot',
+  });
+  assert.equal(liveFail.result.isError, false, JSON.stringify(liveFail.payload));
+  assert.equal(liveFail.payload.patched, true);
+  assert.equal(liveFail.payload.status, 'failed');
+
+  assert.deepEqual(
+    calls.patchCard.map((c) => c.messageId),
+    ['om_life_inv_1', 'om_life_can_1', 'om_exec_app_1', 'om_exec_fail_1'],
+  );
+});
+
+test('MCP channel registry preserves secret scrubbing and structured errors', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-chreg-err-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const storePath = path.join(dir, 'store.json');
+  seedPendingDecision(storePath, 'req_scrub_1', 'om_scrub_1');
+  const secret = 'super-secret-token-xyz-987';
+
+  // 1. Unregistered explicit channelId -> CHANNEL_INIT_ERROR
+  const missingChannelServer = createMcpServer({
+    env: { LARK_APP_ID: 'cli_a', LARK_APP_SECRET: secret },
+    storePath,
+    channelRegistry: createChannelRegistry(),
+    channelId: 'wecom',
+  });
+  const missingSend = await callTool(missingChannelServer, 1, 'send_decision_card', {
+    request: {
+      request_id: 'req_missing_ch',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Test',
+      summary: 'Test',
+    },
+    chat_id: 'oc_test_chat',
+    dry_run: false,
+  });
+  assert.equal(missingSend.result.isError, true);
+  assert.equal(missingSend.payload.code, 'CHANNEL_INIT_ERROR');
+  assert.match(missingSend.payload.message, /wecom/);
+
+  const missingLife = await callTool(missingChannelServer, 2, 'invalidate_decision_card', {
+    request_id: 'req_scrub_1',
+  });
+  assert.equal(missingLife.result.isError, true);
+  assert.equal(missingLife.payload.code, 'CHANNEL_INIT_ERROR');
+
+  // 2. Adapter errors scrub secrets in SEND_FAILED and patch_error
+  const { adapter } = makeCustomAdapter('feishu', {
+    async sendDecisionCard() {
+      throw new Error(`upstream failure leaked ${secret}`);
+    },
+    async patchCard() {
+      throw new Error(`patch failed with ${secret}`);
+    },
+  });
+  const failingServer = createMcpServer({
+    env: { LARK_APP_ID: 'cli_a', LARK_APP_SECRET: secret },
+    storePath,
+    channelRegistry: createChannelRegistry([adapter]),
+  });
+
+  const failedSend = await callTool(failingServer, 3, 'send_decision_card', {
+    request: {
+      request_id: 'req_fail_scrub',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Test',
+      summary: 'Test',
+    },
+    chat_id: 'oc_test_chat',
+    dry_run: false,
+  });
+  assert.equal(failedSend.result.isError, true);
+  assert.equal(failedSend.payload.code, 'SEND_FAILED');
+  assert.equal(JSON.stringify(failedSend.payload).includes(secret), false);
+
+  const failedPatch = await callTool(failingServer, 4, 'invalidate_decision_card', {
+    request_id: 'req_scrub_1',
+  });
+  assert.equal(failedPatch.result.isError, false);
+  assert.equal(failedPatch.payload.patched, false);
+  assert.equal(typeof failedPatch.payload.patch_error, 'string');
+  assert.equal(failedPatch.payload.patch_error.includes(secret), false);
+});
+
+test('updateDecisionLifecycle and updateDecisionExecution support both channel adapter and legacy raw client', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dec-delivery-ch-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const storePath = path.join(dir, 'store.json');
+  seedPendingDecision(storePath, 'req_ch_life', 'om_ch_life');
+  seedPendingDecision(storePath, 'req_cli_life', 'om_cli_life');
+  seedResolvedDecision(storePath, 'req_ch_exec', 'om_ch_exec');
+  seedResolvedDecision(storePath, 'req_cli_exec', 'om_cli_exec');
+
+  const { adapter, calls } = makeCustomAdapter('feishu');
+  const legacyPatches = [];
+  const legacyClient = {
+    im: {
+      message: {
+        async patch(req) {
+          legacyPatches.push(req);
+          return { code: 0 };
+        },
+      },
+    },
+  };
+
+  const r1 = await updateDecisionLifecycle({
+    channel: adapter,
+    storePath,
+    requestId: 'req_ch_life',
+    action: 'invalidate',
+    reason: 'via channel',
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.patched, true);
+
+  const r2 = await updateDecisionLifecycle({
+    client: legacyClient,
+    storePath,
+    requestId: 'req_cli_life',
+    action: 'cancel',
+    reason: 'via legacy client',
+  });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.patched, true);
+
+  const r3 = await updateDecisionExecution({
+    channel: adapter,
+    storePath,
+    requestId: 'req_ch_exec',
+    action: 'apply',
+    summary: 'applied via channel',
+  });
+  assert.equal(r3.ok, true);
+  assert.equal(r3.patched, true);
+
+  const r4 = await updateDecisionExecution({
+    client: legacyClient,
+    storePath,
+    requestId: 'req_cli_exec',
+    action: 'fail',
+    summary: 'failed via legacy client',
+  });
+  assert.equal(r4.ok, true);
+  assert.equal(r4.patched, true);
+
+  assert.deepEqual(
+    calls.patchCard.map((c) => c.messageId),
+    ['om_ch_life', 'om_ch_exec'],
+  );
+  assert.deepEqual(
+    legacyPatches.map((p) => p.path.message_id),
+    ['om_cli_life', 'om_cli_exec'],
+  );
+});
+
+test('concurrent MCP calls lazily register default Feishu adapter in shared channelRegistry without racing', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-chreg-race-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const storePath = path.join(dir, 'store.json');
+  seedPendingDecision(storePath, 'req_race_1', 'om_race_1');
+  seedPendingDecision(storePath, 'req_race_2', 'om_race_2');
+
+  const registry = createChannelRegistry();
+  let clientCreated = 0;
+  const patchedIds = [];
+  const fakeSdk = {
+    Domain: { Feishu: 'https://open.feishu.cn', Lark: 'https://open.larksuite.com' },
+    Client: class FakeClient {
+      constructor() {
+        clientCreated += 1;
+        this.im = {
+          message: {
+            patch: async (req) => {
+              patchedIds.push(req.path.message_id);
+              return { code: 0 };
+            },
+          },
+        };
+      }
+    },
+  };
+
+  const server = createMcpServer({
+    env: {},
+    config: {
+      appId: 'cli_race',
+      appSecret: 'sec_race',
+      webhookUrl: '',
+      hitlStorePath: storePath,
+    },
+    sdk: fakeSdk,
+    channelRegistry: registry,
+  });
+
+  const [res1, res2] = await Promise.all([
+    callTool(server, 1, 'invalidate_decision_card', { request_id: 'req_race_1' }),
+    callTool(server, 2, 'cancel_decision_card', { request_id: 'req_race_2' }),
+  ]);
+
+  assert.equal(res1.result.isError, false, JSON.stringify(res1.payload));
+  assert.equal(res2.result.isError, false, JSON.stringify(res2.payload));
+  assert.equal(res1.payload.patched, true);
+  assert.equal(res2.payload.patched, true);
+  assert.equal(registry.has('feishu'), true);
+  assert.equal(clientCreated, 1, 'concurrent init must deduplicate Feishu client creation');
+  assert.deepEqual(patchedIds.sort(), ['om_race_1', 'om_race_2']);
+});

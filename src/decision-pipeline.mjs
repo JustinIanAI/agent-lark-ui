@@ -633,8 +633,9 @@ export async function runInboundAckPreflight({
  * @param {string} params.ackMessageId
  * @param {string|undefined} [params.ackLeaseId]
  * @param {() => number} params.inboxNow
- * @param {object} params.client
- * @param {object} params.config
+ * @param {object} [params.client]
+ * @param {object} [params.channel]
+ * @param {object|null} [params.config]
  * @param {object} [params.logger]
  * @param {boolean} [params.skipReaction]
  * @param {(outcome: object) => object} params.sanitizeReaction
@@ -646,6 +647,7 @@ export async function finalizeInboundAck({
   ackLeaseId,
   inboxNow,
   client,
+  channel,
   config,
   logger,
   skipReaction = false,
@@ -687,12 +689,16 @@ export async function finalizeInboundAck({
 
   let reactionOutcome;
   try {
-    reactionOutcome = await completeMessageReaction(client, {
+    const reactionOptions = {
       messageId: ackMessageId,
-      workingEmoji: config.ackEmoji ?? DEFAULT_ACK_EMOJI,
-      doneEmoji: config.doneEmoji ?? DEFAULT_DONE_EMOJI,
+      workingEmoji: config?.ackEmoji ?? DEFAULT_ACK_EMOJI,
+      doneEmoji: config?.doneEmoji ?? DEFAULT_DONE_EMOJI,
       logger,
-    });
+    };
+    reactionOutcome =
+      channel && typeof channel.completeReaction === 'function'
+        ? await channel.completeReaction(reactionOptions)
+        : await completeMessageReaction(client, reactionOptions);
   } catch (error) {
     reactionOutcome = {
       ok: false,

@@ -30,7 +30,6 @@ const IMG_TAG_RE = /<img\b[^>]*>/gi;
 const BR_TAG_RE = /<br\s*\/?>/gi;
 const TASK_DONE_RE = /^- \[x\] /gm;
 const TASK_TODO_RE = /^- \[ \] /gm;
-const FENCE_OPEN_RE = /^\s*(```|~~~)/;
 
 const WARNING_SUGGESTIONS = Object.freeze({
   BACKTICKED_URL: 'Remove the backticks around bare URLs so Feishu autolinks them.',

@@ -757,11 +757,6 @@ function normalizeHeaderOptionsWithWarnings(options) {
   return { title, headerTemplate, warnings };
 }
 
-function normalizeHeaderOptions(options) {
-  const { title, headerTemplate } = normalizeHeaderOptionsWithWarnings(options);
-  return { title, headerTemplate };
-}
-
 function argFlagName(token) {
   if (typeof token !== 'string') return '';
   if (token.startsWith('--') && token.includes('=')) {
@@ -1557,28 +1552,6 @@ export function parseMarkdownSegments(markdown) {
 
   flushMarkdown();
   return segments;
-}
-
-/**
- * Convert parsed segments into Card 2.0 body elements. Tables go through the
- * three-tier adaptive renderer from `table-card.mjs`.
- */
-function segmentsToElements(segments) {
-  const elements = [];
-  let tableIndex = 0;
-  for (const segment of segments) {
-    if (segment.type === 'markdown') {
-      elements.push({ tag: 'markdown', content: segment.content });
-    } else if (segment.type === 'hr') {
-      elements.push({ tag: 'hr' });
-    } else if (segment.type === 'table') {
-      elements.push(
-        ...renderTableElements(segment.spec, { table_index: tableIndex }),
-      );
-      tableIndex += 1;
-    }
-  }
-  return elements;
 }
 
 /**

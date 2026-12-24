@@ -146,20 +146,6 @@ const TOP_LEVEL_FIELDS = Object.freeze([
 
 const TOP_LEVEL_HINT = `Allowed fields: ${TOP_LEVEL_FIELDS.join(', ')}.`;
 
-const CI_TONES = Object.freeze({
-  passed: 'success',
-  failed: 'danger',
-  pending: 'warning',
-  unknown: 'info',
-});
-
-const REVIEW_TONES = Object.freeze({
-  approved: 'success',
-  changes_requested: 'danger',
-  commented: 'info',
-  pending: 'warning',
-});
-
 function hasControlChar(value) {
   return typeof value === 'string' && CONTROL_CHAR_RE.test(value);
 }
@@ -1895,16 +1881,6 @@ async function composeBlocks(prepared, context = {}) {
   });
   if (result.warnings.length > 0) warnings.push(...result.warnings);
   return result.blocks;
-}
-
-function adapterFallbackWarning(adapter, error) {
-  return {
-    code: 'COMPOSER_ADAPTER_FALLBACK',
-    reason: 'error',
-    adapter:
-      typeof adapter === 'string' ? adapter : adapter?.name ?? 'adapter',
-    message: error instanceof Error ? error.message : 'adapter composition failed',
-  };
 }
 
 /**

@@ -886,8 +886,10 @@ the decision loop without a webhook.
   `AGENT_HITL_STORE` > `FEISHU_HITL_STORE` > default. No network call and no
   store write occurs.
 - Terminal statuses are `resolved`, `applied`, `failed`, `cancelled`,
-  `invalidated` and `expired`; a pending/processing record whose `expires_at`
-  has passed is reported as effective `expired` without mutating the store.
+  `invalidated` and `expired`; only a `pending` record whose `expires_at` has
+  passed is reported as effective `expired` without mutating the store. A
+  `processing` record past `expires_at` continues polling until it commits to a
+  terminal status, reverts to `pending`, or hits `timeout_ms`.
   A terminal result returns `ok: true`, `timed_out: false`, `status`,
   `decision_resolved`, `resolution`, `execution`, request/message/chat
   metadata, `waited_ms` and `poll_count` (no error `code`).

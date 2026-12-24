@@ -1419,6 +1419,8 @@ export async function startBridge({
           client,
           fetchImpl,
           logger,
+          hitlStore,
+          outboxStore,
         }),
         drainIntervalMs: config.outboxDrainMs,
         compactIntervalMs: config.outboxCompactMs,

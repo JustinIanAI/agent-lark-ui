@@ -8,17 +8,13 @@
  * DecisionRequest. All strings use the shared domain-separated sanitizer.
  */
 
+import { MAX_BLOCK_MARKDOWN } from '../blocks.mjs';
 import {
-  MAX_BLOCK_MARKDOWN,
-  MAX_BLOCKS,
-  validateBlocks,
-} from '../blocks.mjs';
-import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
-import { sanitizeL4Warnings } from '../l4-pipeline.mjs';
-import {
-  HITL_PROTOCOL,
-  validateDecisionRequest,
-} from '../hitl-protocol.mjs';
+  BaseDecisionTemplate,
+  MAX_REQUEST_ID,
+  REQUEST_ID_RE,
+  buildEnvelopeJsonSchema,
+} from './base-template.mjs';
 import {
   generateCandidate,
   isSafeHttpUrlValue,
@@ -26,21 +22,10 @@ import {
   pickSafeUrl,
   safeText,
 } from './example-safe.mjs';
-import { TemplateValidationError } from './pr-review.mjs';
+import { sanitizeTemplateUrl } from './sanitize.mjs';
 import {
-  normalizeTemplateSecrets,
-  sanitizeProtocolDiagnostic,
-  sanitizeTemplateDiagnostic,
-  sanitizeTemplatePayload,
-  sanitizeTemplateText,
-  sanitizeTemplateUrl,
-} from './sanitize.mjs';
-import {
-  buildCard,
   checkSparseArray,
   chunkMarkdown,
-  compileError,
-  contextSecrets,
   deepFreeze,
   ensureTechOptionalText,
   ensureTechText,
@@ -51,16 +36,11 @@ import {
   normalizeMultiline,
   optionalStringList,
   optionalText,
-  protocolHint,
   repairTechStringList,
   requiredStringList,
   requiredText,
   safeTechIdentifier,
-  sanitizeDiagnostics,
-  sanitizeInputValue,
-  scanForbiddenKeys,
   truncateText,
-  validateSourceBot,
 } from './shared.mjs';
 
 export const EXECUTION_BLOCKED_TEMPLATE = 'execution-blocked';
@@ -89,15 +69,10 @@ export const DEFAULT_EXECUTION_BLOCKED_OPTIONS = Object.freeze([
   }),
 ]);
 
-const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
-const UNSAFE_MARKDOWN_URL_RE = /[\s()[\]<>`\\]/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const BLOCK_MARKDOWN_CHUNK = MAX_BLOCK_MARKDOWN - 256;
 
-const MAX_REQUEST_ID = 128;
-const MAX_SOURCE_BOT = 64;
 const MAX_DECISION_ID = 128;
 const MAX_DECISION_TITLE = 300;
 const MAX_DECISION_REVISION = 128;
@@ -115,19 +90,11 @@ const MAX_OPTION_ITEMS = 10;
 const MAX_OPTION_ITEM = 500;
 const MAX_OPTION_SUMMARY = 1000;
 const MAX_OPTION_RISK = 500;
-const MAX_RECOMMENDED_OPTION = 120;
 const MAX_REVERSIBILITY = 2000;
 const MAX_EVIDENCE = 20_000;
-const MAX_IMAGES = 5;
-const MAX_TABLES = 3;
 const MAX_TABLE_CELL_CHARS = 10_000;
 
-const TOP_LEVEL_FIELDS = Object.freeze([
-  'request_id',
-  'source_bot',
-  'source_agent',
-  'goal_id',
-  'item_id',
+const DOMAIN_FIELDS = Object.freeze([
   'decision',
   'blocker_summary',
   'blocked_stage',
@@ -140,12 +107,16 @@ const TOP_LEVEL_FIELDS = Object.freeze([
   'constraints',
   'risks',
   'evidence_markdown',
-  'images',
-  'tables',
-  'options',
-  'urgency',
-  'expires_at',
-  'allow_input',
+]);
+const REQUIRED_DOMAIN_FIELDS = Object.freeze([
+  'decision',
+  'blocker_summary',
+  'blocked_stage',
+  'root_cause',
+  'impact',
+  'attempted_steps',
+  'unblock_options',
+  'recommended_option',
 ]);
 const DECISION_FIELDS = Object.freeze(['id', 'title', 'revision', 'url']);
 const UNBLOCK_OPTION_FIELDS = Object.freeze([
@@ -155,29 +126,8 @@ const UNBLOCK_OPTION_FIELDS = Object.freeze([
   'summary',
   'risk',
 ]);
-const TOP_LEVEL_HINT = `Allowed fields: ${TOP_LEVEL_FIELDS.join(', ')}.`;
 const DECISION_HINT = `Allowed decision fields: ${DECISION_FIELDS.join(', ')}.`;
 const UNBLOCK_OPTION_HINT = `Allowed unblock_options fields: ${UNBLOCK_OPTION_FIELDS.join(', ')}.`;
-
-function sanitizeInput(rawInput, secrets) {
-  if (!isPlainObject(rawInput)) return rawInput;
-  const input = sanitizeInputValue(rawInput, secrets);
-  if (isPlainObject(input.decision) && typeof rawInput.decision?.url === 'string') {
-    input.decision.url = sanitizeTemplateUrl(rawInput.decision.url, secrets);
-  }
-  for (const field of [
-    'blocker_summary',
-    'root_cause',
-    'impact',
-    'reversibility',
-    'evidence_markdown',
-  ]) {
-    if (typeof input[field] === 'string') {
-      input[field] = normalizeMultiline(input[field]);
-    }
-  }
-  return input;
-}
 
 function validateDecision(decision, missing, errors) {
   const nestedHint = 'Provide decision: { id, title, revision?, url? }.';
@@ -516,457 +466,6 @@ function validateUnblockOptions(options, missing, errors) {
   return { list, names, namesComplete, structural: true };
 }
 
-function validateInternal(rawInput, secrets = []) {
-  const missing = [];
-  const errors = [];
-
-  if (isPlainObject(rawInput)) {
-    scanForbiddenKeys(rawInput, '$', errors);
-  }
-  const input = sanitizeInput(rawInput, secrets);
-
-  if (!isPlainObject(input)) {
-    const hint =
-      'Provide a JSON object with request_id, source_bot (or source_agent), decision, blocker_summary, blocked_stage, root_cause, impact, attempted_steps, unblock_options and recommended_option.';
-    return {
-      ok: false,
-      code: 'MISSING_REQUIRED_EVIDENCE',
-      template: EXECUTION_BLOCKED_TEMPLATE,
-      missing: [
-        missingEntry('request_id', 'template input must be a plain object', hint),
-        missingEntry('source_bot', 'template input must be a plain object', hint),
-        missingEntry('decision', 'template input must be a plain object', hint),
-        missingEntry('blocker_summary', 'template input must be a plain object', hint),
-        missingEntry('blocked_stage', 'template input must be a plain object', hint),
-        missingEntry('root_cause', 'template input must be a plain object', hint),
-        missingEntry('impact', 'template input must be a plain object', hint),
-        missingEntry('attempted_steps', 'template input must be a plain object', hint),
-        missingEntry('unblock_options', 'template input must be a plain object', hint),
-        missingEntry('recommended_option', 'template input must be a plain object', hint),
-      ],
-      ...(errors.length > 0 ? { errors } : {}),
-    };
-  }
-
-  for (const key of Object.keys(input)) {
-    if (FORBIDDEN_KEYS.has(key)) continue;
-    if (!TOP_LEVEL_FIELDS.includes(key)) {
-      errors.push(
-        errorEntry(
-          '$',
-          'UNKNOWN_FIELD',
-          'is not part of execution-blocked',
-          TOP_LEVEL_HINT,
-        ),
-      );
-    }
-  }
-
-  let requestId = null;
-  if (input.request_id === undefined || input.request_id === null) {
-    missing.push(
-      missingEntry(
-        'request_id',
-        'is required',
-        'Generate a unique request_id (1-128 chars of [A-Za-z0-9._:-], starting alphanumeric), e.g. "req_execution_blocked_123".',
-      ),
-    );
-  } else if (typeof input.request_id !== 'string') {
-    missing.push(
-      missingEntry(
-        'request_id',
-        'must be a string',
-        'Generate a unique request_id, e.g. "req_execution_blocked_123".',
-      ),
-    );
-  } else if (input.request_id.trim() === '') {
-    missing.push(
-      missingEntry(
-        'request_id',
-        'must not be blank',
-        'Generate a unique request_id, e.g. "req_execution_blocked_123".',
-      ),
-    );
-  } else if (input.request_id.length > MAX_REQUEST_ID) {
-    missing.push(
-      missingEntry(
-        'request_id',
-        'must be at most 128 characters',
-        'Generate a unique request_id, e.g. "req_execution_blocked_123".',
-      ),
-    );
-  } else if (SINGLE_LINE_CONTROL_RE.test(input.request_id)) {
-    missing.push(
-      missingEntry(
-        'request_id',
-        'must not contain control characters',
-        'Generate a unique request_id, e.g. "req_execution_blocked_123".',
-      ),
-    );
-  } else if (!REQUEST_ID_RE.test(input.request_id)) {
-    missing.push(
-      missingEntry(
-        'request_id',
-        'must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric',
-        'Generate a unique request_id, e.g. "req_execution_blocked_123".',
-      ),
-    );
-  } else {
-    requestId = input.request_id;
-  }
-
-  const sourceBot = validateSourceBot(input, missing, { exampleBot: 'deploy-bot' });
-  const decision = validateDecision(input.decision, missing, errors);
-
-  const blockerSummary = requiredText(
-    missing,
-    input.blocker_summary,
-    'blocker_summary',
-    {
-      max: MAX_BLOCKER_SUMMARY,
-      singleLine: false,
-      multiline: true,
-      hint: 'Summarize the blocking problem and context (max 4000 chars).',
-    },
-  );
-
-  const blockedStage = requiredText(missing, input.blocked_stage, 'blocked_stage', {
-    max: MAX_BLOCKED_STAGE,
-    hint: 'Name the blocked task/stage (max 300 chars, single line).',
-  });
-
-  const rootCause = requiredText(missing, input.root_cause, 'root_cause', {
-    max: MAX_ROOT_CAUSE,
-    singleLine: false,
-    multiline: true,
-    hint: 'Describe the root cause / error evidence (max 4000 chars).',
-  });
-
-  const impact = requiredText(missing, input.impact, 'impact', {
-    max: MAX_IMPACT,
-    singleLine: false,
-    multiline: true,
-    hint: 'Describe blast radius, timeout risk and affected scope (max 2000 chars).',
-  });
-
-  const attemptedStepsHint =
-    'Provide attempted_steps as up to 20 concise single-line strings (each <= 1000 chars) describing recovery steps already tried.';
-  let attemptedSteps = [];
-  if (input.attempted_steps === undefined || input.attempted_steps === null) {
-    missing.push(
-      missingEntry('attempted_steps', 'is required', attemptedStepsHint),
-    );
-  } else if (!Array.isArray(input.attempted_steps)) {
-    // Required array: wrong type is required evidence missing per frozen contract.
-    missing.push(
-      missingEntry('attempted_steps', 'must be an array', attemptedStepsHint),
-    );
-  } else {
-    attemptedSteps = requiredStringList(
-      missing,
-      errors,
-      input.attempted_steps,
-      'attempted_steps',
-      {
-        maxItems: MAX_LIST_ITEMS,
-        maxItem: MAX_LIST_ITEM,
-        hint: attemptedStepsHint,
-      },
-    );
-    if (
-      input.attempted_steps !== undefined &&
-      input.attempted_steps !== null &&
-      attemptedSteps.length === 0 &&
-      Array.isArray(input.attempted_steps) &&
-      input.attempted_steps.length > 0
-    ) {
-      // every item invalid: keep missing entries pushed by requiredStringList
-    }
-  }
-
-  const optionResult = validateUnblockOptions(
-    input.unblock_options,
-    missing,
-    errors,
-  );
-
-  const recommendedHint =
-    'Set recommended_option to one of the 2-8 unblock option names.';
-  let recommendedOption = null;
-  if (
-    input.recommended_option === undefined ||
-    input.recommended_option === null ||
-    typeof input.recommended_option !== 'string' ||
-    input.recommended_option.trim() === '' ||
-    input.recommended_option.length > MAX_OPTION_NAME ||
-    SINGLE_LINE_CONTROL_RE.test(input.recommended_option)
-  ) {
-    missing.push(
-      missingEntry(
-        'recommended_option',
-        'must exactly match one unblock_options[].name',
-        recommendedHint,
-      ),
-    );
-  } else {
-    const candidate = input.recommended_option.trim();
-    if (
-      optionResult.structural &&
-      optionResult.namesComplete &&
-      !optionResult.names.includes(candidate)
-    ) {
-      missing.push(
-        missingEntry(
-          'recommended_option',
-          'must exactly match one unblock_options[].name',
-          recommendedHint,
-        ),
-      );
-    } else {
-      recommendedOption = candidate;
-    }
-  }
-
-  const reversibilityHint =
-    'Describe reversibility and migration implications (max 2000 chars).';
-  let reversibility = null;
-  if (input.reversibility !== undefined) {
-    reversibility = optionalText(
-      errors,
-      input.reversibility,
-      'reversibility',
-      {
-        max: MAX_REVERSIBILITY,
-        singleLine: false,
-        multiline: true,
-        hint: reversibilityHint,
-      },
-    );
-  }
-
-  let constraints = [];
-  if (input.constraints !== undefined) {
-    constraints = optionalStringList(errors, input.constraints, 'constraints', {
-      maxItems: MAX_LIST_ITEMS,
-      maxItem: MAX_LIST_ITEM,
-      hint: 'Provide up to 20 concise constraint strings (each <= 1000 chars).',
-    });
-  }
-
-  let risks = [];
-  if (input.risks !== undefined) {
-    risks = optionalStringList(errors, input.risks, 'risks', {
-      maxItems: MAX_LIST_ITEMS,
-      maxItem: MAX_LIST_ITEM,
-      hint: 'Provide up to 20 concise risk strings (each <= 1000 chars).',
-    });
-  }
-
-  let evidenceMarkdown = null;
-  if (input.evidence_markdown !== undefined) {
-    evidenceMarkdown = optionalText(
-      errors,
-      input.evidence_markdown,
-      'evidence_markdown',
-      {
-        max: MAX_EVIDENCE,
-        singleLine: false,
-        multiline: true,
-        hint: 'Provide markdown evidence (max 20000 chars).',
-      },
-    );
-  }
-
-  for (const field of ['images', 'tables', 'options']) {
-    checkSparseArray(errors, input[field], field);
-    if (input[field] === null) {
-      errors.push(
-        errorEntry(field, 'INVALID_TYPE', 'must be an array', protocolHint(field)),
-      );
-    } else if (input[field] !== undefined && !Array.isArray(input[field])) {
-      errors.push(
-        errorEntry(field, 'INVALID_TYPE', 'must be an array', protocolHint(field)),
-      );
-    } else if (field === 'images' && input[field]?.length > MAX_IMAGES) {
-      errors.push(
-        errorEntry(
-          field,
-          'INVALID_LENGTH',
-          'must contain at most 5 items',
-          protocolHint('images'),
-        ),
-      );
-    } else if (field === 'tables' && input[field]?.length > MAX_TABLES) {
-      errors.push(
-        errorEntry(
-          field,
-          'INVALID_LENGTH',
-          'must contain at most 3 items',
-          protocolHint('tables'),
-        ),
-      );
-    }
-  }
-
-  const probe = {
-    request_id: requestId ?? 'req_execution_blocked_probe',
-    source_bot: sourceBot ?? 'exec-probe',
-    kind: 'approval',
-    title: 'probe',
-    summary: 'probe',
-    allow_input:
-      typeof input.allow_input === 'boolean' ? input.allow_input : false,
-  };
-  if (input.options !== undefined && input.options !== null) {
-    probe.options = input.options;
-  }
-  if (input.images !== undefined && input.images !== null) {
-    probe.images = input.images;
-  }
-  if (input.tables !== undefined && input.tables !== null) {
-    probe.tables = input.tables;
-  }
-  if (input.goal_id !== undefined) probe.goal_id = input.goal_id;
-  if (input.item_id !== undefined) probe.item_id = input.item_id;
-  if (input.urgency !== undefined) probe.urgency = input.urgency;
-  if (input.expires_at !== undefined) probe.expires_at = input.expires_at;
-  if (input.allow_input !== undefined) probe.allow_input = input.allow_input;
-
-  const probeResult = validateDecisionRequest(probe);
-  if (!probeResult.ok) {
-    for (const entry of probeResult.errors) {
-      const diagnostic = sanitizeProtocolDiagnostic(entry);
-      const topField =
-        diagnostic.field === '$'
-          ? '$'
-          : diagnostic.field.split('.')[0].split('[')[0];
-      errors.push(
-        errorEntry(
-          diagnostic.field,
-          diagnostic.code,
-          diagnostic.why,
-          protocolHint(topField),
-        ),
-      );
-    }
-  }
-
-  if (missing.length > 0) {
-    const result = {
-      ok: false,
-      code: 'MISSING_REQUIRED_EVIDENCE',
-      template: EXECUTION_BLOCKED_TEMPLATE,
-      missing,
-    };
-    if (errors.length > 0) result.errors = errors;
-    return result;
-  }
-  if (errors.length > 0) {
-    return {
-      ok: false,
-      code: 'INVALID_TEMPLATE_INPUT',
-      template: EXECUTION_BLOCKED_TEMPLATE,
-      missing: [],
-      errors,
-    };
-  }
-
-  const options =
-    input.options !== undefined
-      ? input.options
-      : DEFAULT_EXECUTION_BLOCKED_OPTIONS.map((option) => ({ ...option }));
-  const candidate = {
-    request_id: requestId,
-    source_bot: sourceBot,
-    kind: 'approval',
-    title: truncateText(`${decision.id}: ${decision.title}`, 200),
-    summary: blockerSummary,
-    subject_id: `execution-blocked:${decision.id}`,
-    options,
-    allow_input: input.allow_input !== undefined ? input.allow_input : false,
-  };
-  if (decision.revision !== undefined) {
-    candidate.subject_revision = decision.revision;
-  }
-  if (input.goal_id !== undefined) candidate.goal_id = input.goal_id;
-  if (input.item_id !== undefined) candidate.item_id = input.item_id;
-  if (input.urgency !== undefined) candidate.urgency = input.urgency;
-  if (input.expires_at !== undefined) candidate.expires_at = input.expires_at;
-  if (input.images !== undefined) candidate.images = input.images;
-  if (input.tables !== undefined) candidate.tables = input.tables;
-
-  const protocolResult = validateDecisionRequest(candidate);
-  if (!protocolResult.ok) {
-    const protocolErrors = [];
-    for (const entry of protocolResult.errors) {
-      const diagnostic = sanitizeProtocolDiagnostic(entry);
-      const topField =
-        diagnostic.field === '$'
-          ? '$'
-          : diagnostic.field.split('.')[0].split('[')[0];
-      protocolErrors.push(
-        errorEntry(
-          diagnostic.field,
-          diagnostic.code,
-          diagnostic.why,
-          protocolHint(topField),
-        ),
-      );
-    }
-    return {
-      ok: false,
-      code: 'INVALID_TEMPLATE_INPUT',
-      template: EXECUTION_BLOCKED_TEMPLATE,
-      missing: [],
-      errors: protocolErrors,
-    };
-  }
-
-  return {
-    ok: true,
-    prepared: {
-      decision,
-      blockerSummary,
-      blockedStage,
-      rootCause,
-      impact,
-      attemptedSteps,
-      options: optionResult.list,
-      recommendedOption,
-      reversibility,
-      constraints,
-      risks,
-      evidenceMarkdown,
-      request: protocolResult.request,
-    },
-  };
-}
-
-export function validateExecutionBlockedInput(input, context = {}) {
-  const secrets = contextSecrets(context);
-  const result = validateInternal(input, secrets);
-  if (!result.ok) return sanitizeDiagnostics(result, secrets, { redactTemplate: true });
-  const sanitized = sanitizeTemplatePayload(
-    {
-      ok: true,
-      template: EXECUTION_BLOCKED_TEMPLATE,
-      schema_version: EXECUTION_BLOCKED_SCHEMA_VERSION,
-    },
-    secrets,
-  );
-  return {
-    ok: true,
-    template: sanitized.template,
-    schema_version: sanitized.schema_version,
-  };
-}
-
-export function assertValidExecutionBlockedInput(input, context = {}) {
-  const result = validateExecutionBlockedInput(input, context);
-  if (!result.ok) throw new TemplateValidationError(result);
-  return result;
-}
-
 function buildComparisonTable(options) {
   const hasSummary = options.some((option) => option.summary !== undefined);
   const hasRisk = options.some((option) => option.risk !== undefined);
@@ -994,216 +493,11 @@ function buildComparisonTable(options) {
   };
 }
 
-function buildBlocks(prepared) {
-  const {
-    decision,
-    blockerSummary,
-    blockedStage,
-    rootCause,
-    impact,
-    attemptedSteps,
-    options,
-    recommendedOption,
-    reversibility,
-    constraints,
-    risks,
-    evidenceMarkdown,
-    request,
-  } = prepared;
-  const blocks = [];
-
-  const summaryLines = [
-    `**Execution Blocked · ${decision.id}** — ${decision.title}`,
-  ];
-  const detailParts = [];
-  if (decision.revision !== undefined) {
-    detailParts.push(`\`${decision.revision}\``);
-  }
-  if (decision.url !== undefined) {
-    detailParts.push(`[查看决策](${decision.url})`);
-  }
-  if (detailParts.length > 0) summaryLines.push(detailParts.join(' · '));
-  summaryLines.push('', blockerSummary);
-  blocks.push({ type: 'summary', markdown: summaryLines.join('\n') });
-
-  blocks.push({
-    type: 'callout',
-    tone: 'warning',
-    title: '阻塞环节',
-    markdown: blockedStage,
-  });
-
-  blocks.push({
-    type: 'callout',
-    tone: 'danger',
-    title: '根因与错误证据',
-    markdown: rootCause,
-  });
-
-  blocks.push({
-    type: 'callout',
-    tone: 'warning',
-    title: '影响与超时风险',
-    markdown: impact,
-  });
-
-  if (attemptedSteps.length > 0) {
-    const chunks = chunkMarkdown(
-      attemptedSteps.map((item) => `- ${item}`).join('\n'),
-      BLOCK_MARKDOWN_CHUNK,
-    );
-    chunks.forEach((markdown, index) => {
-      blocks.push({
-        type: 'callout',
-        tone: 'info',
-        title:
-          chunks.length === 1
-            ? '已尝试的恢复步骤'
-            : `已尝试的恢复步骤 (${index + 1}/${chunks.length})`,
-        markdown,
-      });
-    });
-  }
-
-  if (reversibility !== null) {
-    let reversibilityMarkdown = reversibility;
-    if (constraints.length > 0) {
-      reversibilityMarkdown += `\n\n约束：\n${constraints
-        .map((item) => `- ${item}`)
-        .join('\n')}`;
-    }
-    blocks.push({
-      type: 'callout',
-      tone: 'info',
-      title: '可逆性',
-      markdown: reversibilityMarkdown,
-    });
-  }
-
-  blocks.push({ type: 'table', table: buildComparisonTable(options) });
-
-  if (risks.length > 0) {
-    const chunks = chunkMarkdown(
-      risks.map((item) => `- ${item}`).join('\n'),
-      BLOCK_MARKDOWN_CHUNK,
-    );
-    chunks.forEach((markdown, index) => {
-      blocks.push({
-        type: 'callout',
-        tone: 'warning',
-        title:
-          chunks.length === 1 ? '风险提示' : `风险提示 (${index + 1}/${chunks.length})`,
-        markdown,
-      });
-    });
-  }
-
-  if (evidenceMarkdown !== null) {
-    const chunks = chunkMarkdown(evidenceMarkdown, BLOCK_MARKDOWN_CHUNK);
-    chunks.forEach((markdown, index) => {
-      blocks.push({
-        type: 'collapsible',
-        title:
-          chunks.length === 1
-            ? '查看完整证据'
-            : `查看完整证据 (${index + 1}/${chunks.length})`,
-        expanded: false,
-        markdown,
-      });
-    });
-  }
-
-  for (const image of request.images) {
-    const block = { type: 'image', img_key: image.img_key };
-    if (image.alt !== undefined) block.alt = image.alt;
-    blocks.push(block);
-  }
-
-  for (const table of request.tables) {
-    blocks.push({ type: 'table', table });
-  }
-
-  blocks.push({ type: 'actions', request });
-  return blocks;
-}
-
-export function compileExecutionBlockedInput(input, context = {}) {
-  const secrets = contextSecrets(context);
-  try {
-    const validated = validateInternal(input, secrets);
-    if (!validated.ok) return sanitizeDiagnostics(validated, secrets, { redactTemplate: true });
-    const { prepared } = validated;
-    const blocks = buildBlocks(prepared);
-    if (blocks.length > MAX_BLOCKS) {
-      return compileError(EXECUTION_BLOCKED_TEMPLATE, secrets, `compiled card exceeds the maximum of ${MAX_BLOCKS} blocks`, 'MAX_BLOCKS_EXCEEDED', '$', { redactTemplate: true });
-    }
-    const guardWarnings = [];
-    const activeProfile =
-      context.capabilityProfile === undefined
-        ? context.profile === undefined
-          ? FEISHU_CARD_V2_PROFILE
-          : context.profile
-        : context.capabilityProfile;
-    let card;
-    try {
-      card = buildCard(prepared.request, blocks, {
-        titlePrefix: 'Execution Blocked',
-        profile: activeProfile,
-        warnings: guardWarnings,
-      });
-    } catch (error) {
-      const isTableError =
-        error?.name === 'TableSpecError' ||
-        error?.name === 'BlocksValidationError' ||
-        /table/i.test(error?.message ?? '');
-      return compileError(EXECUTION_BLOCKED_TEMPLATE, secrets, isTableError
-          ? 'comparison table exceeds safe TableSpec limits; shorten unblock option values'
-          : error instanceof Error
-            ? error.message
-            : 'card rendering failed', error?.code ?? 'COMPILE_ERROR', isTableError ? 'unblock_options' : '$', { redactTemplate: true });
-    }
-    const result = {
-      ok: true,
-      template: EXECUTION_BLOCKED_TEMPLATE,
-      schema_version: EXECUTION_BLOCKED_SCHEMA_VERSION,
-      request: prepared.request,
-      blocks,
-      elements: card.body.elements,
-      card,
-    };
-    if (guardWarnings.length > 0) {
-      result.warnings = sanitizeL4Warnings(guardWarnings);
-    }
-    const sanitized = sanitizeTemplatePayload(result, secrets);
-    const blockCheck = validateBlocks(sanitized.blocks);
-    if (!blockCheck.ok) {
-      return compileError(EXECUTION_BLOCKED_TEMPLATE, secrets, 'sanitized output exceeds safe semantic block bounds', 'SANITIZED_BOUNDS_ERROR', '$', { redactTemplate: true });
-    }
-    const requestCheck = validateDecisionRequest(sanitized.request);
-    if (!requestCheck.ok) {
-      return compileError(EXECUTION_BLOCKED_TEMPLATE, secrets, 'sanitized request exceeds agent_hitl_v1 bounds', 'SANITIZED_BOUNDS_ERROR', '$', { redactTemplate: true });
-    }
-    if (
-      !sanitized.card ||
-      sanitized.card.schema !== '2.0' ||
-      sanitized.card.header?.title?.content?.length > 200
-    ) {
-      return compileError(EXECUTION_BLOCKED_TEMPLATE, secrets, 'sanitized card violates Card 2.0 bounds', 'SANITIZED_BOUNDS_ERROR', '$', { redactTemplate: true });
-    }
-    return sanitized;
-  } catch (error) {
-    return compileError(EXECUTION_BLOCKED_TEMPLATE, secrets, error instanceof Error ? error.message : 'template compilation failed', error?.code ?? 'COMPILE_ERROR', '$', { redactTemplate: true });
-  }
-}
-
-export const EXECUTION_BLOCKED_JSON_SCHEMA = deepFreeze({
-  $schema: 'https://json-schema.org/draft/2020-12/schema',
+export const EXECUTION_BLOCKED_JSON_SCHEMA = buildEnvelopeJsonSchema({
   $id: 'https://agent-lark-ui.dev/schemas/execution-blocked-v1.json',
   title: 'agent-lark-ui execution-blocked template input',
   description:
     'Execution Blocked approval template for PRD v2 §10.4 engineering operations. Required evidence: request_id, source_bot (or source_agent), decision { id, title, revision?, url? }, blocker_summary, blocked_stage, root_cause, impact, attempted_steps, unblock_options (2-8 with pros/cons) and recommended_option (exact option name). Defaults to approval buttons [retry_execution, switch_approach, escalate_manual, abort_operation] and allow_input=false.',
-  type: 'object',
-  additionalProperties: false,
   required: [
     'request_id',
     'decision',
@@ -1215,21 +509,13 @@ export const EXECUTION_BLOCKED_JSON_SCHEMA = deepFreeze({
     'unblock_options',
     'recommended_option',
   ],
-  anyOf: [{ required: ['source_bot'] }, { required: ['source_agent'] }],
+  defaultOptions: DEFAULT_EXECUTION_BLOCKED_OPTIONS,
+  optionsDescription:
+    'Optional approval options following agent_hitl_v1 rules. Omit options to use the default four buttons [retry_execution, switch_approach, escalate_manual, abort_operation]; explicit invalid options fail closed. allow_input defaults to false.',
+  allowInputDefault: false,
+  allowInputDescription:
+    'Defaults to false (one-click mobile approval buttons); true opts into the remark form on desktop.',
   properties: {
-    request_id: {
-      type: 'string',
-      pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
-    },
-    source_bot: { type: 'string', minLength: 1, maxLength: 64 },
-    source_agent: {
-      type: 'string',
-      minLength: 1,
-      maxLength: 64,
-      description: 'Alias for source_bot.',
-    },
-    goal_id: { type: ['string', 'null'] },
-    item_id: { type: ['string', 'number', 'null'] },
     decision: {
       type: 'object',
       additionalProperties: false,
@@ -1326,58 +612,6 @@ export const EXECUTION_BLOCKED_JSON_SCHEMA = deepFreeze({
       minLength: 1,
       maxLength: MAX_EVIDENCE,
       description: 'Rendered inside a collapsed collapsible block.',
-    },
-    images: {
-      type: 'array',
-      maxItems: MAX_IMAGES,
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['img_key'],
-        properties: {
-          img_key: {
-            type: 'string',
-            pattern: '^img_[A-Za-z0-9._-]{1,252}$',
-            maxLength: 256,
-          },
-          alt: { type: 'string', maxLength: 200 },
-        },
-      },
-    },
-    tables: {
-      type: 'array',
-      maxItems: MAX_TABLES,
-      items: { type: 'object' },
-    },
-    options: {
-      type: 'array',
-      minItems: 2,
-      maxItems: 4,
-      default: DEFAULT_EXECUTION_BLOCKED_OPTIONS.map((option) => ({ ...option })),
-      description:
-        'Optional approval options following agent_hitl_v1 rules. Omit options to use the default four buttons [retry_execution, switch_approach, escalate_manual, abort_operation]; explicit invalid options fail closed. allow_input defaults to false.',
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['id', 'label'],
-        properties: {
-          id: { type: 'string', minLength: 1, maxLength: 64 },
-          label: { type: 'string', minLength: 1, maxLength: 200 },
-          style: { enum: ['primary', 'danger', 'default'] },
-          payload: {},
-          description: { type: 'string', minLength: 1, maxLength: 1000 },
-          button_label: { type: 'string', minLength: 1, maxLength: 32 },
-          recommended: { type: 'boolean' },
-        },
-      },
-    },
-    urgency: { enum: ['normal', 'warning', 'critical'] },
-    expires_at: { type: 'string', format: 'date-time' },
-    allow_input: {
-      type: 'boolean',
-      default: false,
-      description:
-        'Defaults to false (one-click mobile approval buttons); true opts into the remark form on desktop.',
     },
   },
 });
@@ -1735,41 +969,410 @@ function repairExecutionBlockedExample(sanitized, secrets) {
   return sanitized;
 }
 
-function sanitizeExecutionBlockedExample(example, secrets) {
-  const secretList = normalizeTemplateSecrets(secrets);
-  let sanitized = sanitizeTemplatePayload(
-    JSON.parse(JSON.stringify(example)),
-    secretList,
-  );
-  sanitized = repairExecutionBlockedExample(sanitized, secretList);
-  if (validateInternal(sanitized, secretList).ok) return sanitized;
-  const fallback = buildFallbackExecutionBlockedExample(secretList);
-  if (validateInternal(fallback, secretList).ok) return fallback;
-  return sanitized;
+class ExecutionBlockedTemplate extends BaseDecisionTemplate {
+  constructor() {
+    super({
+      name: EXECUTION_BLOCKED_TEMPLATE,
+      version: EXECUTION_BLOCKED_SCHEMA_VERSION,
+      description:
+        'Execution Blocked approval template with unblock options comparison table, self-healing evidence validation and Card 2.0 blocks rendering.',
+      titlePrefix: 'Execution Blocked',
+      defaultOptions: DEFAULT_EXECUTION_BLOCKED_OPTIONS,
+      allowInputDefault: false,
+      exampleBot: 'deploy-bot',
+      exampleRequestId: 'req_execution_blocked_123',
+      redactTemplate: true,
+      jsonSchema: EXECUTION_BLOCKED_JSON_SCHEMA,
+      minimalExample: EXECUTION_BLOCKED_MINIMAL_EXAMPLE,
+    });
+  }
+
+  getDomainFields() {
+    return DOMAIN_FIELDS;
+  }
+
+  getRequiredFields() {
+    return REQUIRED_DOMAIN_FIELDS;
+  }
+
+  getNonObjectHint() {
+    return 'Provide a JSON object with request_id, source_bot (or source_agent), decision, blocker_summary, blocked_stage, root_cause, impact, attempted_steps, unblock_options and recommended_option.';
+  }
+
+  sanitizeDomainInput(input, rawInput, secrets) {
+    if (isPlainObject(input.decision) && typeof rawInput.decision?.url === 'string') {
+      input.decision.url = sanitizeTemplateUrl(rawInput.decision.url, secrets);
+    }
+    for (const field of [
+      'blocker_summary',
+      'root_cause',
+      'impact',
+      'reversibility',
+      'evidence_markdown',
+    ]) {
+      if (typeof input[field] === 'string') {
+        input[field] = normalizeMultiline(input[field]);
+      }
+    }
+    return input;
+  }
+
+  validateDomainFields(input, missing, errors) {
+    const decision = validateDecision(input.decision, missing, errors);
+
+    const blockerSummary = requiredText(
+      missing,
+      input.blocker_summary,
+      'blocker_summary',
+      {
+        max: MAX_BLOCKER_SUMMARY,
+        singleLine: false,
+        multiline: true,
+        hint: 'Summarize the blocking problem and context (max 4000 chars).',
+      },
+    );
+
+    const blockedStage = requiredText(missing, input.blocked_stage, 'blocked_stage', {
+      max: MAX_BLOCKED_STAGE,
+      hint: 'Name the blocked task/stage (max 300 chars, single line).',
+    });
+
+    const rootCause = requiredText(missing, input.root_cause, 'root_cause', {
+      max: MAX_ROOT_CAUSE,
+      singleLine: false,
+      multiline: true,
+      hint: 'Describe the root cause / error evidence (max 4000 chars).',
+    });
+
+    const impact = requiredText(missing, input.impact, 'impact', {
+      max: MAX_IMPACT,
+      singleLine: false,
+      multiline: true,
+      hint: 'Describe blast radius, timeout risk and affected scope (max 2000 chars).',
+    });
+
+    const attemptedStepsHint =
+      'Provide attempted_steps as up to 20 concise single-line strings (each <= 1000 chars) describing recovery steps already tried.';
+    let attemptedSteps = [];
+    if (input.attempted_steps === undefined || input.attempted_steps === null) {
+      missing.push(
+        missingEntry('attempted_steps', 'is required', attemptedStepsHint),
+      );
+    } else if (!Array.isArray(input.attempted_steps)) {
+      missing.push(
+        missingEntry('attempted_steps', 'must be an array', attemptedStepsHint),
+      );
+    } else {
+      attemptedSteps = requiredStringList(
+        missing,
+        errors,
+        input.attempted_steps,
+        'attempted_steps',
+        {
+          maxItems: MAX_LIST_ITEMS,
+          maxItem: MAX_LIST_ITEM,
+          hint: attemptedStepsHint,
+        },
+      );
+    }
+
+    const optionResult = validateUnblockOptions(
+      input.unblock_options,
+      missing,
+      errors,
+    );
+
+    const recommendedHint =
+      'Set recommended_option to one of the 2-8 unblock option names.';
+    let recommendedOption = null;
+    if (
+      input.recommended_option === undefined ||
+      input.recommended_option === null ||
+      typeof input.recommended_option !== 'string' ||
+      input.recommended_option.trim() === '' ||
+      input.recommended_option.length > MAX_OPTION_NAME ||
+      SINGLE_LINE_CONTROL_RE.test(input.recommended_option)
+    ) {
+      missing.push(
+        missingEntry(
+          'recommended_option',
+          'must exactly match one unblock_options[].name',
+          recommendedHint,
+        ),
+      );
+    } else {
+      const candidate = input.recommended_option.trim();
+      if (
+        optionResult.structural &&
+        optionResult.namesComplete &&
+        !optionResult.names.includes(candidate)
+      ) {
+        missing.push(
+          missingEntry(
+            'recommended_option',
+            'must exactly match one unblock_options[].name',
+            recommendedHint,
+          ),
+        );
+      } else {
+        recommendedOption = candidate;
+      }
+    }
+
+    const reversibilityHint =
+      'Describe reversibility and migration implications (max 2000 chars).';
+    let reversibility = null;
+    if (input.reversibility !== undefined) {
+      reversibility = optionalText(
+        errors,
+        input.reversibility,
+        'reversibility',
+        {
+          max: MAX_REVERSIBILITY,
+          singleLine: false,
+          multiline: true,
+          hint: reversibilityHint,
+        },
+      );
+    }
+
+    let constraints = [];
+    if (input.constraints !== undefined) {
+      constraints = optionalStringList(errors, input.constraints, 'constraints', {
+        maxItems: MAX_LIST_ITEMS,
+        maxItem: MAX_LIST_ITEM,
+        hint: 'Provide up to 20 concise constraint strings (each <= 1000 chars).',
+      });
+    }
+
+    let risks = [];
+    if (input.risks !== undefined) {
+      risks = optionalStringList(errors, input.risks, 'risks', {
+        maxItems: MAX_LIST_ITEMS,
+        maxItem: MAX_LIST_ITEM,
+        hint: 'Provide up to 20 concise risk strings (each <= 1000 chars).',
+      });
+    }
+
+    let evidenceMarkdown = null;
+    if (input.evidence_markdown !== undefined) {
+      evidenceMarkdown = optionalText(
+        errors,
+        input.evidence_markdown,
+        'evidence_markdown',
+        {
+          max: MAX_EVIDENCE,
+          singleLine: false,
+          multiline: true,
+          hint: 'Provide markdown evidence (max 20000 chars).',
+        },
+      );
+    }
+
+    return {
+      title:
+        decision !== null
+          ? truncateText(`${decision.id}: ${decision.title}`, 200)
+          : 'probe',
+      summary: blockerSummary ?? 'probe',
+      subjectId:
+        decision !== null ? `execution-blocked:${decision.id}` : undefined,
+      subjectRevision: decision?.revision,
+      decision,
+      blockerSummary,
+      blockedStage,
+      rootCause,
+      impact,
+      attemptedSteps,
+      options: optionResult.list,
+      recommendedOption,
+      reversibility,
+      constraints,
+      risks,
+      evidenceMarkdown,
+    };
+  }
+
+  buildContentBlocks(prepared) {
+    const {
+      decision,
+      blockerSummary,
+      blockedStage,
+      rootCause,
+      impact,
+      attemptedSteps,
+      options,
+      reversibility,
+      constraints,
+      risks,
+      evidenceMarkdown,
+      request,
+    } = prepared;
+    const blocks = [];
+
+    const summaryLines = [
+      `**Execution Blocked · ${decision.id}** — ${decision.title}`,
+    ];
+    const detailParts = [];
+    if (decision.revision !== undefined) {
+      detailParts.push(`\`${decision.revision}\``);
+    }
+    if (decision.url !== undefined) {
+      detailParts.push(`[查看决策](${decision.url})`);
+    }
+    if (detailParts.length > 0) summaryLines.push(detailParts.join(' · '));
+    summaryLines.push('', blockerSummary);
+    blocks.push({ type: 'summary', markdown: summaryLines.join('\n') });
+
+    blocks.push({
+      type: 'callout',
+      tone: 'warning',
+      title: '阻塞环节',
+      markdown: blockedStage,
+    });
+
+    blocks.push({
+      type: 'callout',
+      tone: 'danger',
+      title: '根因与错误证据',
+      markdown: rootCause,
+    });
+
+    blocks.push({
+      type: 'callout',
+      tone: 'warning',
+      title: '影响与超时风险',
+      markdown: impact,
+    });
+
+    if (attemptedSteps.length > 0) {
+      const chunks = chunkMarkdown(
+        attemptedSteps.map((item) => `- ${item}`).join('\n'),
+        BLOCK_MARKDOWN_CHUNK,
+      );
+      chunks.forEach((markdown, index) => {
+        blocks.push({
+          type: 'callout',
+          tone: 'info',
+          title:
+            chunks.length === 1
+              ? '已尝试的恢复步骤'
+              : `已尝试的恢复步骤 (${index + 1}/${chunks.length})`,
+          markdown,
+        });
+      });
+    }
+
+    if (reversibility !== null) {
+      let reversibilityMarkdown = reversibility;
+      if (constraints.length > 0) {
+        reversibilityMarkdown += `\n\n约束：\n${constraints
+          .map((item) => `- ${item}`)
+          .join('\n')}`;
+      }
+      blocks.push({
+        type: 'callout',
+        tone: 'info',
+        title: '可逆性',
+        markdown: reversibilityMarkdown,
+      });
+    }
+
+    blocks.push({ type: 'table', table: buildComparisonTable(options) });
+
+    if (risks.length > 0) {
+      const chunks = chunkMarkdown(
+        risks.map((item) => `- ${item}`).join('\n'),
+        BLOCK_MARKDOWN_CHUNK,
+      );
+      chunks.forEach((markdown, index) => {
+        blocks.push({
+          type: 'callout',
+          tone: 'warning',
+          title:
+            chunks.length === 1 ? '风险提示' : `风险提示 (${index + 1}/${chunks.length})`,
+          markdown,
+        });
+      });
+    }
+
+    if (evidenceMarkdown !== null) {
+      const chunks = chunkMarkdown(evidenceMarkdown, BLOCK_MARKDOWN_CHUNK);
+      chunks.forEach((markdown, index) => {
+        blocks.push({
+          type: 'collapsible',
+          title:
+            chunks.length === 1
+              ? '查看完整证据'
+              : `查看完整证据 (${index + 1}/${chunks.length})`,
+          expanded: false,
+          markdown,
+        });
+      });
+    }
+
+    for (const image of request.images) {
+      const block = { type: 'image', img_key: image.img_key };
+      if (image.alt !== undefined) block.alt = image.alt;
+      blocks.push(block);
+    }
+
+    for (const table of request.tables) {
+      blocks.push({ type: 'table', table });
+    }
+
+    return blocks;
+  }
+
+  formatRenderError(error) {
+    const isTableError =
+      error?.name === 'TableSpecError' ||
+      error?.name === 'BlocksValidationError' ||
+      /table/i.test(error?.message ?? '');
+    if (isTableError) {
+      return {
+        message:
+          'comparison table exceeds safe TableSpec limits; shorten unblock option values',
+        code: error?.code ?? 'COMPILE_ERROR',
+        field: 'unblock_options',
+      };
+    }
+    return super.formatRenderError(error);
+  }
+
+  getSubjectBinding(prepared) {
+    return {
+      subjectId: `execution-blocked:${prepared.decision.id}`,
+      rawId: prepared.decision.id,
+      idField: 'decision.id',
+    };
+  }
+
+  repairExample(sanitized, secrets) {
+    return repairExecutionBlockedExample(sanitized, secrets);
+  }
+
+  buildFallbackExample(secrets) {
+    return buildFallbackExecutionBlockedExample(secrets);
+  }
+}
+
+const executionBlockedInstance = new ExecutionBlockedTemplate();
+
+export function validateExecutionBlockedInput(input, context = {}) {
+  return executionBlockedInstance.validate(input, context);
+}
+
+export function assertValidExecutionBlockedInput(input, context = {}) {
+  return executionBlockedInstance.assertValid(input, context);
+}
+
+export function compileExecutionBlockedInput(input, context = {}) {
+  return executionBlockedInstance.compile(input, context);
 }
 
 export function getExecutionBlockedSchema(context = {}) {
-  const secrets = contextSecrets(context);
-  return {
-    template: sanitizeTemplateText(EXECUTION_BLOCKED_TEMPLATE, secrets),
-    schema_version: sanitizeTemplateText(EXECUTION_BLOCKED_SCHEMA_VERSION, secrets),
-    json_schema: sanitizeTemplatePayload(
-      JSON.parse(JSON.stringify(EXECUTION_BLOCKED_JSON_SCHEMA)),
-      secrets,
-    ),
-    minimal_example: sanitizeExecutionBlockedExample(
-      JSON.parse(JSON.stringify(EXECUTION_BLOCKED_MINIMAL_EXAMPLE)),
-      secrets,
-    ),
-  };
+  return executionBlockedInstance.getSchema(context);
 }
 
-export const executionBlockedTemplate = Object.freeze({
-  name: EXECUTION_BLOCKED_TEMPLATE,
-  version: EXECUTION_BLOCKED_SCHEMA_VERSION,
-  description:
-    'Execution Blocked approval template with unblock options comparison table, self-healing evidence validation and Card 2.0 blocks rendering.',
-  validate: validateExecutionBlockedInput,
-  compile: compileExecutionBlockedInput,
-  getSchema: getExecutionBlockedSchema,
-});
+export const executionBlockedTemplate = executionBlockedInstance.toTemplate();

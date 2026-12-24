@@ -525,11 +525,12 @@ export function createSendHandler(ctx) {
     }
 
     const compileSecrets = activeSecrets();
+    let catalog = null;
     let template = null;
     let safeName = null;
     if (templateName !== undefined) {
       safeName = safeTemplateName(templateName, compileSecrets);
-      const catalog = currentCatalog();
+      catalog = currentCatalog();
       template = catalog.getTemplate(templateName);
       if (!template) {
         return sanitizeTemplateOutward(
@@ -545,6 +546,8 @@ export function createSendHandler(ctx) {
     }
 
     const compileResult = await compileDecisionPayload({
+      catalog,
+      templateName: template ? templateName : null,
       template,
       payload,
       secrets: compileSecrets,

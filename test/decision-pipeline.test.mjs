@@ -21,7 +21,8 @@ import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../src/im-capability.mjs';
 import { createInboundInbox } from '../src/inbound-inbox.mjs';
 import { createMcpServer } from '../src/mcp-server.mjs';
-import { prReviewTemplate } from '../src/templates/pr-review.mjs';
+import { createTemplateCatalog } from '../src/templates/index.mjs';
+import { INFO_REQUEST_MINIMAL_EXAMPLE } from '../src/templates/info-request.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -126,6 +127,16 @@ test('applyIntentToCard is defined only in src/decision-pipeline.mjs (zero copie
   assert.doesNotMatch(mcpSendSrc, /function applyIntentToCard\(/);
   assert.doesNotMatch(decisionSendSrc, /function applyIntentToCard\(/);
   assert.doesNotMatch(cliSendSrc, /function applyIntentToCard\(/);
+  assert.doesNotMatch(
+    pipelineSrc,
+    /PR_REVIEW_TEMPLATE|compilePrReviewInputAsync/,
+    'decision-pipeline must delegate via compileTemplateAsync, not PR_REVIEW_TEMPLATE special-casing',
+  );
+  assert.match(
+    pipelineSrc,
+    /import \{ isPlainObject \} from '\.\/internal\/utils\.mjs';/,
+    'decision-pipeline reuses shared isPlainObject from src/internal/utils.mjs',
+  );
 
   const card = {
     schema: '2.0',
@@ -365,11 +376,126 @@ test('sendDecisionRequest with prebuiltCard and allowedApprovers preserves prebu
   assert.deepEqual(sentCard.body.elements.slice(1), prebuiltCard.body.elements);
 });
 
-test('MCP and CLI parity for PR_REVIEW_TEMPLATE async compilation, feed_dedup metadata, and inbound ACK lifecycle', async (t) => {
-  // 1. PR_REVIEW_TEMPLATE async compilation parity with capabilityProfile & composerTimeoutMs
+test('compileDecisionPayload delegates to catalog.compileTemplateAsync and default compileTemplateAsync across templates', async () => {
+  const baseCatalog = createTemplateCatalog();
+  const catalogCalls = [];
+  const spyCatalog = {
+    compileTemplateAsync: async (name, payload, ctx) => {
+      catalogCalls.push({ name, ctx });
+      return baseCatalog.compileTemplateAsync(name, payload, ctx);
+    },
+  };
+
+  let infoAdapterCalls = 0;
+  const infoAdapter = {
+    name: 'pipeline-parity-info-adapter',
+    async compose(blocks) {
+      infoAdapterCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const actionsBlock = blocks.find((block) => block.type === 'actions');
+      return [
+        { type: 'summary', markdown: 'Pipeline async info adapter summary' },
+        ...(actionsBlock ? [actionsBlock] : []),
+      ];
+    },
+  };
+
+  let prAdapterCalls = 0;
+  const prAdapter = {
+    name: 'pipeline-parity-pr-adapter',
+    async compose(prepared) {
+      prAdapterCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return [
+        { type: 'summary', markdown: 'Pipeline async pr adapter summary' },
+        { type: 'actions', request: prepared.request },
+      ];
+    },
+  };
+
+  // 1. Injected catalog delegates info-request via catalog.compileTemplateAsync with async adapter
+  const infoRes = await compileDecisionPayload({
+    catalog: spyCatalog,
+    templateName: 'info-request',
+    payload: INFO_REQUEST_MINIMAL_EXAMPLE,
+    secrets: [],
+    adapter: infoAdapter,
+  });
+  assert.equal(infoRes.ok, true);
+  assert.equal(infoRes.isTemplate, true);
+  assert.equal(catalogCalls.length, 1);
+  assert.equal(catalogCalls[0].name, 'info-request');
+  assert.equal(infoAdapterCalls, 1);
+  assert.ok(
+    JSON.stringify(infoRes.card).includes('Pipeline async info adapter summary'),
+    'info-request must execute async ComposerAdapter through catalog.compileTemplateAsync',
+  );
+
+  // 2. Default registry compileTemplateAsync works when no catalog is injected
+  const prRes = await compileDecisionPayload({
+    templateName: 'pr-review',
+    payload: prReviewInput({ request_id: 'req_default_async_pr_1' }),
+    secrets: [],
+    layoutHint: 'executive',
+    capabilityProfile: FEISHU_CARD_V2_PROFILE,
+    composerTimeoutMs: 500,
+    adapter: prAdapter,
+  });
+  assert.equal(prRes.ok, true);
+  assert.equal(prRes.isTemplate, true);
+  assert.equal(prAdapterCalls, 1);
+  assert.ok(
+    JSON.stringify(prRes.card).includes('Pipeline async pr adapter summary'),
+    'pr-review must execute async ComposerAdapter through default compileTemplateAsync',
+  );
+
+  // 3. Sync-only external template in catalog falls back cleanly via catalog.compileTemplateAsync
+  const syncOnlyCatalog = createTemplateCatalog({
+    external: [
+      {
+        name: 'sync-only-pipeline-test',
+        compile(input) {
+          return {
+            ok: true,
+            request: {
+              request_id: input.request_id,
+              source_bot: 'sync-bot',
+              kind: 'approval',
+              title: 'Sync template title',
+              summary: 'Sync template summary',
+            },
+            card: {
+              schema: '2.0',
+              header: {
+                template: 'blue',
+                title: { tag: 'plain_text', content: 'Sync template title' },
+              },
+              body: {
+                elements: [{ tag: 'markdown', content: 'Sync template body' }],
+              },
+            },
+          };
+        },
+      },
+    ],
+  });
+  const syncRes = await compileDecisionPayload({
+    catalog: syncOnlyCatalog,
+    templateName: 'sync-only-pipeline-test',
+    payload: { request_id: 'req_sync_only_1' },
+    secrets: [],
+  });
+  assert.equal(syncRes.ok, true);
+  assert.equal(syncRes.isTemplate, true);
+  assert.equal(syncRes.request.request_id, 'req_sync_only_1');
+});
+
+test('MCP and CLI parity for compileTemplateAsync, feed_dedup metadata, and inbound ACK lifecycle', async (t) => {
+  // 1. compileTemplateAsync parity with capabilityProfile & composerTimeoutMs
   const input = prReviewInput({ request_id: 'req_parity_pr_1' });
   const directCompiled = await compileDecisionPayload({
-    template: prReviewTemplate,
+    catalog: createTemplateCatalog(),
+    templateName: 'pr-review',
     payload: input,
     secrets: [],
     layoutHint: 'executive',

@@ -1660,6 +1660,8 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     }
 
     const compileResult = await compileDecisionPayload({
+      catalog: templateCatalog,
+      templateName: template.name,
       template,
       payload: parsed,
       secrets: templateSecrets,

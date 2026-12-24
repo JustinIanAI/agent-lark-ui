@@ -19,18 +19,10 @@ import { validateDecisionRequest } from './hitl-protocol.mjs';
 import { headerTemplateForIntent } from './im-capability.mjs';
 import { commitInboundAck, waitForAckablePreflight } from './inbound-ack.mjs';
 import { createConfiguredInbox } from './inbox-consumer.mjs';
+import { isPlainObject } from './internal/utils.mjs';
 import { completeMessageReaction } from './reactions.mjs';
+import { compileTemplateAsync, getTemplate } from './templates/index.mjs';
 import { sanitizeTemplatePayload } from './templates/sanitize.mjs';
-
-function isPlainObject(value) {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    (Object.getPrototypeOf(value) === Object.prototype ||
-      Object.getPrototypeOf(value) === null)
-  );
-}
 
 /**
  * Apply an optional semantic intent header color override to a Card 2.0 object.
@@ -139,12 +131,14 @@ export function validateCompiledPayload({ request, card, blocks, hooks } = {}) {
  * Compile either a template input or a raw DecisionRequest into a validated
  * `{ request, card, blocks?, warnings? }` payload.
  *
- * Uses `template.compileAsync` whenever a template exposes it (falling back to
- * synchronous `template.compile`), so MCP and CLI share identical async
- * composition, `capabilityProfile`, and `composerTimeoutMs` handling across all
- * templates.
+ * Delegates template compilation to `catalog.compileTemplateAsync` when a
+ * catalog is injected (or the default registry `compileTemplateAsync` when
+ * omitted), so MCP and CLI share identical async composition,
+ * `capabilityProfile`, and `composerTimeoutMs` handling across all templates.
  *
  * @param {object} params
+ * @param {object|null|undefined} [params.catalog]
+ * @param {string|null|undefined} [params.templateName]
  * @param {object|null|undefined} [params.template]
  * @param {unknown} params.payload
  * @param {string[]} [params.secrets]
@@ -156,6 +150,8 @@ export function validateCompiledPayload({ request, card, blocks, hooks } = {}) {
  * @returns {Promise<object>}
  */
 export async function compileDecisionPayload({
+  catalog = null,
+  templateName = null,
   template = null,
   payload,
   secrets = [],
@@ -165,7 +161,14 @@ export async function compileDecisionPayload({
   adapter = null,
   hooks,
 } = {}) {
-  if (template) {
+  const resolvedTemplateName =
+    typeof templateName === 'string' && templateName.length > 0
+      ? templateName
+      : typeof template?.name === 'string' && template.name.length > 0
+        ? template.name
+        : null;
+
+  if (resolvedTemplateName !== null || template) {
     let rawCompiled;
     try {
       const compileContext = {
@@ -175,10 +178,31 @@ export async function compileDecisionPayload({
         ...(composerTimeoutMs !== undefined ? { composerTimeoutMs } : {}),
         ...(adapter !== null && adapter !== undefined ? { adapter } : {}),
       };
-      rawCompiled =
-        typeof template.compileAsync === 'function'
-          ? await template.compileAsync(payload, compileContext)
-          : template.compile(payload, compileContext);
+      if (
+        catalog &&
+        typeof catalog.compileTemplateAsync === 'function' &&
+        resolvedTemplateName !== null
+      ) {
+        rawCompiled = await catalog.compileTemplateAsync(
+          resolvedTemplateName,
+          payload,
+          compileContext,
+        );
+      } else if (
+        resolvedTemplateName !== null &&
+        (!template || getTemplate(resolvedTemplateName) !== null)
+      ) {
+        rawCompiled = await compileTemplateAsync(
+          resolvedTemplateName,
+          payload,
+          compileContext,
+        );
+      } else {
+        rawCompiled =
+          typeof template.compileAsync === 'function'
+            ? await template.compileAsync(payload, compileContext)
+            : template.compile(payload, compileContext);
+      }
     } catch (error) {
       return {
         ok: false,

@@ -160,14 +160,15 @@ function fallbackText(reason) {
 /**
  * Run a promise under a hard wall-clock deadline with proper timer cleanup.
  * A hung im.message.get rejects after `ms` instead of blocking forever;
- * the timer is unref'd so it can never keep the process alive.
+ * the timer stays referenced until settlement so the deadline can always fire,
+ * and is cleared on both settlement branches so settled calls never hold the
+ * event loop open.
  */
 function withDeadline(promise, ms) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       reject(new Error(`im.message.get timed out after ${ms}ms`));
     }, ms);
-    if (typeof timer.unref === 'function') timer.unref();
     promise.then(
       (value) => {
         clearTimeout(timer);

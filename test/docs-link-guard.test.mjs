@@ -159,11 +159,15 @@ test('CLI supports --json, --help and exit codes 0/1/2', () => {
   assert.equal(usage.status, 2);
 });
 
-test('guard imports only Node builtins', () => {
+test('guard imports only Node builtins and shared guard-cli helper', () => {
   const source = fs.readFileSync(GUARD_PATH, 'utf8');
   const specs = [...source.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
   assert.ok(specs.length > 0);
-  assert.ok(specs.every((specifier) => specifier.startsWith('node:')));
+  assert.ok(specs.every((specifier) => specifier.startsWith('node:') || specifier === './lib/guard-cli.mjs'));
+  const helperSource = fs.readFileSync(path.join(REPO_ROOT, 'scripts/lib/guard-cli.mjs'), 'utf8');
+  const helperSpecs = [...helperSource.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
+  assert.ok(helperSpecs.length > 0);
+  assert.ok(helperSpecs.every((specifier) => specifier.startsWith('node:')));
 });
 
 test('repository docs document recall, one-step ACK, additive fields and the onboarding boundary', () => {

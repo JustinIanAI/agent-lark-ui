@@ -11,7 +11,8 @@ import {
   HitlProtocolError,
 } from '../src/hitl-protocol.mjs';
 import { renderDecisionCard } from '../src/hitl-card.mjs';
-import { main, sendDecisionRequest } from '../src/decision-send.mjs';
+import { sendDecisionRequest } from '../src/decision-send.mjs';
+import { main } from '../src/decision-send-cli.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { createCardActionHandler } from '../src/hitl-callback.mjs';
 import { createLogger } from '../src/logger.mjs';

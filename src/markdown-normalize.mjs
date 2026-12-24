@@ -15,6 +15,7 @@
  */
 
 import { FEISHU_CARD_V2_PROFILE, resolveTableProfile } from './im-capability.mjs';
+import { isHttpUrl } from './internal/utils.mjs';
 
 export const FOLDED_PLACEHOLDER_RE = /^<!-- folded: (\d+) chars -->$/;
 export const REPLY_FOLD_MIN_BYTES = 2048;
@@ -30,7 +31,6 @@ const IMG_TAG_RE = /<img\b[^>]*>/gi;
 const BR_TAG_RE = /<br\s*\/?>/gi;
 const TASK_DONE_RE = /^- \[x\] /gm;
 const TASK_TODO_RE = /^- \[ \] /gm;
-const FENCE_OPEN_RE = /^\s*(```|~~~)/;
 
 const WARNING_SUGGESTIONS = Object.freeze({
   BACKTICKED_URL: 'Remove the backticks around bare URLs so Feishu autolinks them.',
@@ -41,27 +41,9 @@ const WARNING_SUGGESTIONS = Object.freeze({
   OVERSIZED_BLOCK_FOLDED: 'Oversized Markdown block folded into a collapsible panel.',
 });
 
-function isHttpUrl(value) {
-  if (typeof value !== 'string') return false;
-  const trimmed = value.trim();
-  if (
-    trimmed === '' ||
-    trimmed !== value ||
-    trimmed.length > 2000 ||
-    /[\s()[\]<>`\\]/.test(trimmed) ||
-    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(trimmed)
-  ) {
-    return false;
-  }
-  try {
-    const url = new URL(trimmed);
-    return url.protocol === 'http:' || url.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
+const DELIMITER_CELL_RE = /^(:?)(-+)(:?)$/;
 
-function hasUnescapedPipe(line) {
+export function hasUnescapedPipe(line) {
   for (let index = 0; index < line.length; index += 1) {
     const char = line[index];
     if (char === '\\') {
@@ -73,7 +55,11 @@ function hasUnescapedPipe(line) {
   return false;
 }
 
-function splitTableRow(line) {
+/**
+ * Split one Markdown table row into trimmed cells, honoring `\|` escapes and
+ * optional leading/trailing pipes. Linear scan; no regex backtracking.
+ */
+export function splitTableRow(line) {
   const text = line.trim();
   const cells = [];
   let current = '';
@@ -110,10 +96,31 @@ function splitTableRow(line) {
 }
 
 function isDelimiterRow(cells) {
-  return cells.length > 0 && cells.every((cell) => /^:?-+:?$/.test(cell));
+  return cells.length > 0 && cells.every((cell) => DELIMITER_CELL_RE.test(cell));
 }
 
-function isHorizontalRule(line) {
+export function parseDelimiterRow(line, expectedColumns) {
+  if (!hasUnescapedPipe(line)) return null;
+  const cells = splitTableRow(line);
+  if (
+    cells.length === 0 ||
+    (expectedColumns !== undefined && cells.length !== expectedColumns)
+  ) {
+    return null;
+  }
+  const alignments = [];
+  for (const cell of cells) {
+    const match = DELIMITER_CELL_RE.exec(cell);
+    if (!match) return null;
+    const [, leading, , trailing] = match;
+    if (leading && trailing) alignments.push('center');
+    else if (trailing) alignments.push('right');
+    else alignments.push('left');
+  }
+  return alignments;
+}
+
+export function isHorizontalRule(line) {
   return /^(?:-{3,}|\*{3,}|_{3,})$/.test(line.trim());
 }
 

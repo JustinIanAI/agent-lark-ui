@@ -17,16 +17,18 @@
  * never mutate module state: corruption counts are computed per scan.
  */
 
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { sha256Hex } from './internal/utils.mjs';
+
+import { defaultScrubber } from './secret-scrub.mjs';
 
 export const OUTBOX_STORE_VERSION = 1;
 export const DEFAULT_MAX_ATTEMPTS = 8;
 export const DEFAULT_LEASE_MS = 120_000;
 export const OUTBOX_MAX_ENTRY_BYTES = 256_000;
 export const OUTBOX_COMPACT_AFTER_MS = 86_400_000;
-export const OUTBOX_RETRY_LIMIT = 8;
 export const ORPHAN_TMP_MAX_AGE_MS = 600_000;
 
 const OUTBOX_ENTRY_RE = /^o-([0-9a-f]{64})-r(\d{6})\.json$/;
@@ -43,9 +45,8 @@ const TERMINAL_STATES = new Set(['delivered', 'dead_letter', 'compacted']);
 
 export class OutboxStoreError extends Error {
   constructor(message, { cause } = {}) {
-    super(message);
+    super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'OutboxStoreError';
-    if (cause !== undefined) this.cause = cause;
   }
 }
 
@@ -55,10 +56,6 @@ export class OutboxStoreConflictError extends OutboxStoreError {
     this.name = 'OutboxStoreConflictError';
     this.code = 'CAS_CONFLICT';
   }
-}
-
-function sha256Hex(value) {
-  return createHash('sha256').update(String(value), 'utf8').digest('hex');
 }
 
 function isoNow(nowValue, fallbackMs = Date.now()) {
@@ -160,10 +157,6 @@ function validateIdentity(kind, identity) {
     };
   }
   throw new OutboxStoreError(`Unknown outbox kind: ${String(kind)}`);
-}
-
-function defaultScrubber(text) {
-  return String(text);
 }
 
 export function createOutboxStore({

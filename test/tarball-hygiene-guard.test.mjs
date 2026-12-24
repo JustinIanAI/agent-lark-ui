@@ -469,5 +469,9 @@ test('guard has zero external dependencies', () => {
   const source = fs.readFileSync(GUARD_PATH, 'utf8');
   const matches = [...source.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
   assert.ok(matches.length > 0);
-  assert.ok(matches.every((specifier) => specifier.startsWith('node:')));
+  assert.ok(matches.every((specifier) => specifier.startsWith('node:') || specifier === './lib/guard-cli.mjs'));
+  const helperSource = fs.readFileSync(path.join(REPO_ROOT, 'scripts/lib/guard-cli.mjs'), 'utf8');
+  const helperSpecs = [...helperSource.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
+  assert.ok(helperSpecs.length > 0);
+  assert.ok(helperSpecs.every((specifier) => specifier.startsWith('node:')));
 });

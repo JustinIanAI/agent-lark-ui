@@ -22,6 +22,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { sha256Hex } from './internal/utils.mjs';
 
 export const FEED_DEDUP_VERSION = 1;
 export const FEED_CHAT_ID_MAX = 128;
@@ -42,14 +43,9 @@ const FEED_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 export class FeedDedupError extends Error {
   constructor(message, { cause } = {}) {
-    super(message);
+    super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'FeedDedupError';
-    if (cause !== undefined) this.cause = cause;
   }
-}
-
-function sha256Hex(value) {
-  return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
 function isoNow(ms) {

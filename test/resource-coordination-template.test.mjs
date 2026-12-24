@@ -691,3 +691,19 @@ test('Round 1 hardening: subject_id overlapping a configured secret fails closed
     'must fail closed, never degrade to [REDACTED]RC-77',
   );
 });
+
+test('resource-coordination syncs actions block request.subject_id on re-binding', () => {
+  const compiled = compileResourceCoordinationInput(
+    example({ decision: { id: 'RC-SYNC-1', title: 'Sync test' } }),
+  );
+  assert.equal(compiled.ok, true, JSON.stringify(compiled.errors));
+  assert.equal(compiled.request.subject_id, 'resource-coordination:RC-SYNC-1');
+  const actionsBlock = compiled.blocks.find((b) => b.type === 'actions');
+  assert.ok(actionsBlock, 'expected actions block');
+  assert.equal(
+    actionsBlock.request.subject_id,
+    'resource-coordination:RC-SYNC-1',
+    'actions block must reflect re-bound subject_id',
+  );
+});
+

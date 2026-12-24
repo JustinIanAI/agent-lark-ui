@@ -369,6 +369,21 @@ export class BaseDecisionTemplate {
   }
 
   /**
+   * Optional hook for mapping card-rendering errors to domain-specific fields,
+   * codes, and messages while preserving `redactTemplate` behavior.
+   *
+   * @param {unknown} error
+   * @returns {{ message?: string, code?: string, field?: string }}
+   */
+  formatRenderError(error) {
+    return {
+      message: error instanceof Error ? error.message : 'card rendering failed',
+      code: error?.code ?? 'COMPILE_ERROR',
+      field: '$',
+    };
+  }
+
+  /**
    * Optional hook for collecting template-specific compile warnings.
    *
    * @param {object} _prepared
@@ -829,12 +844,14 @@ export class BaseDecisionTemplate {
         applyBudgetGuard,
       });
     } catch (error) {
+      const formatted = this.formatRenderError(error) ?? {};
       return compileError(
         this.name,
         secrets,
-        error instanceof Error ? error.message : 'card rendering failed',
-        error?.code ?? 'COMPILE_ERROR',
-        '$',
+        formatted.message ??
+          (error instanceof Error ? error.message : 'card rendering failed'),
+        formatted.code ?? error?.code ?? 'COMPILE_ERROR',
+        formatted.field ?? '$',
         { redactTemplate: this.redactTemplate },
       );
     }
@@ -881,7 +898,66 @@ export class BaseDecisionTemplate {
       );
     }
 
-    const sanitized = sanitizeTemplatePayload(result, secrets);
+    let sanitized = sanitizeTemplatePayload(result, secrets);
+    const subjectBinding = this.getSubjectBinding(prepared);
+    if (
+      subjectBinding &&
+      typeof sanitized.request?.subject_id === 'string' &&
+      sanitized.request.subject_id !== subjectBinding.subjectId
+    ) {
+      const safeRawId = sanitizeTemplateText(subjectBinding.rawId, secrets);
+      if (safeRawId !== subjectBinding.rawId) {
+        return compileError(
+          this.name,
+          secrets,
+          `${subjectBinding.idField} must not contain configured secrets`,
+          'SECRET_IN_SUBJECT',
+          subjectBinding.idField,
+          { redactTemplate: this.redactTemplate },
+        );
+      }
+      const secretList = normalizeTemplateSecrets(secrets);
+      const subjectOverlap = secretList.some((secret) =>
+        subjectBinding.subjectId.includes(secret),
+      );
+      if (subjectOverlap) {
+        return compileError(
+          this.name,
+          secrets,
+          'subject_id must not overlap configured secrets',
+          'SECRET_IN_SUBJECT',
+          'subject_id',
+          { redactTemplate: this.redactTemplate },
+        );
+      }
+      const boundRequest = {
+        ...sanitized.request,
+        subject_id: subjectBinding.subjectId,
+      };
+      const boundRequestCheck = validateDecisionRequest(boundRequest);
+      if (!boundRequestCheck.ok) {
+        return compileError(
+          this.name,
+          secrets,
+          'sanitized request exceeds agent_hitl_v1 bounds',
+          'SANITIZED_BOUNDS_ERROR',
+          '$',
+          { redactTemplate: this.redactTemplate },
+        );
+      }
+      sanitized = {
+        ...sanitized,
+        request: boundRequest,
+        blocks: Array.isArray(sanitized.blocks)
+          ? sanitized.blocks.map((block) =>
+              block?.type === 'actions'
+                ? { ...block, request: boundRequest }
+                : block,
+            )
+          : sanitized.blocks,
+      };
+    }
+
     const blockCheck = validateBlocks(sanitized.blocks);
     if (!blockCheck.ok) {
       return compileError(
@@ -917,40 +993,6 @@ export class BaseDecisionTemplate {
         '$',
         { redactTemplate: this.redactTemplate },
       );
-    }
-
-    const subjectBinding = this.getSubjectBinding(prepared);
-    if (
-      subjectBinding &&
-      typeof sanitized.request?.subject_id === 'string' &&
-      sanitized.request.subject_id !== subjectBinding.subjectId
-    ) {
-      const safeRawId = sanitizeTemplateText(subjectBinding.rawId, secrets);
-      if (safeRawId !== subjectBinding.rawId) {
-        return compileError(
-          this.name,
-          secrets,
-          `${subjectBinding.idField} must not contain configured secrets`,
-          'SECRET_IN_SUBJECT',
-          subjectBinding.idField,
-          { redactTemplate: this.redactTemplate },
-        );
-      }
-      const secretList = normalizeTemplateSecrets(secrets);
-      const subjectOverlap = secretList.some((secret) =>
-        subjectBinding.subjectId.includes(secret),
-      );
-      if (subjectOverlap) {
-        return compileError(
-          this.name,
-          secrets,
-          'subject_id must not overlap configured secrets',
-          'SECRET_IN_SUBJECT',
-          'subject_id',
-          { redactTemplate: this.redactTemplate },
-        );
-      }
-      sanitized.request.subject_id = subjectBinding.subjectId;
     }
 
     return sanitized;

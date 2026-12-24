@@ -692,3 +692,80 @@ test('BaseDecisionTemplate supports useDecisionSurfaceComposer: true (sync, asyn
   assert.equal(bigEvidenceRes.ok, true);
   assert.ok(bigEvidenceRes.blocks.length <= MAX_BLOCKS);
 });
+
+test('BaseDecisionTemplate._finalizeCompilation re-binds subject_id and syncs actions block before validation', () => {
+  class AuthorizationPrefixTemplate extends PilotTemplate {
+    validateDomainFields(input, missing) {
+      const base = super.validateDomainFields(input, missing);
+      return {
+        ...base,
+        subjectId: `risk-authorization:${base.subjectCode}`,
+      };
+    }
+
+    getSubjectBinding(prepared) {
+      return {
+        subjectId: `risk-authorization:${prepared.subjectCode}`,
+        rawId: prepared.subjectCode,
+        idField: 'subject_code',
+      };
+    }
+  }
+
+  const tpl = new AuthorizationPrefixTemplate({
+    name: 'auth-prefix-sync-pilot',
+  });
+  const compiled = tpl.compile({
+    ...PILOT_EXAMPLE,
+    subject_code: 'OP-900',
+  });
+  assert.equal(compiled.ok, true, JSON.stringify(compiled.errors));
+  assert.equal(compiled.request.subject_id, 'risk-authorization:OP-900');
+  const actionsBlock = compiled.blocks.find((b) => b.type === 'actions');
+  assert.ok(actionsBlock, 'compiled blocks must include an actions block');
+  assert.equal(
+    actionsBlock.request.subject_id,
+    'risk-authorization:OP-900',
+    'actions block request.subject_id must stay synced with re-bound request.subject_id',
+  );
+});
+
+test('BaseDecisionTemplate.formatRenderError maps card rendering errors to domain fields with redactTemplate active', () => {
+  class TableMappingTemplate extends PilotTemplate {
+    formatRenderError(error) {
+      if (error?.name === 'TableSpecError') {
+        return {
+          message: 'comparison table exceeds safe TableSpec limits; shorten topic values',
+          code: error.code ?? 'TABLE_SPEC_ERROR',
+          field: 'topic',
+        };
+      }
+      return super.formatRenderError(error);
+    }
+  }
+
+  const tpl = new TableMappingTemplate({
+    name: 'table-mapping-pilot',
+    customRenderCard() {
+      const err = new Error('TableSpec exceeded cell cap');
+      err.name = 'TableSpecError';
+      err.code = 'TABLE_TOO_LARGE';
+      throw err;
+    },
+  });
+
+  const res = tpl.compile(PILOT_EXAMPLE, {
+    secrets: ['table-mapping-pilot'],
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.code, 'TEMPLATE_COMPILE_ERROR');
+  assert.equal(
+    res.template,
+    '[REDACTED]',
+    'formatRenderError path must keep redactTemplate: true active',
+  );
+  assert.equal(res.errors[0].field, 'topic');
+  assert.equal(res.errors[0].code, 'TABLE_TOO_LARGE');
+  assert.match(res.errors[0].why, /TableSpec limits/);
+});
+

@@ -506,3 +506,21 @@ test('RA validate success output scrubs configured secrets from fixed template f
   assert.equal(result.template, 'risk-authorization'.replace('risk-authorization', '[REDACTED]'));
   assert.equal(result.schema_version, '1.0');
 });
+
+test('risk-authorization syncs actions block request.subject_id after BaseDecisionTemplate re-binding', () => {
+  const compiled = compileRiskAuthorizationInput(
+    example({
+      operation: {
+        id: 'RA-SYNC-9',
+        title: 'Sync actions block subject_id',
+        summary: 'Verify actions block matches re-bound request.subject_id.',
+      },
+    }),
+  );
+  assert.equal(compiled.ok, true, JSON.stringify(compiled.errors));
+  assert.equal(compiled.request.subject_id, 'risk-authorization:RA-SYNC-9');
+  const actionsBlock = compiled.blocks.find((b) => b.type === 'actions');
+  assert.ok(actionsBlock, 'expected actions block');
+  assert.equal(actionsBlock.request.subject_id, 'risk-authorization:RA-SYNC-9');
+});
+

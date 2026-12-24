@@ -188,26 +188,40 @@ export function createOutboxStore({
         : ((attempts) => Math.min(maxBackoffResolved, baseBackoffResolved * 2 ** Math.max(0, attempts - 1)));
 
   function auditEvent(kind, data) {
-    if (!auditLog || typeof auditLog.record !== 'function') return;
+    if (!auditLog) return;
+    const hasAsync = typeof auditLog.recordAsync === 'function';
+    const hasSync = typeof auditLog.record === 'function';
+    if (!hasAsync && !hasSync) return;
+    const payload = {
+      event: kind,
+      event_ts: clock(),
+      // B5/R2: outbox audit events always carry the real request_id at
+      // top level (identity first, then payload, then extra) — never null.
+      request_id:
+        data?.identity?.request_id ??
+        data?.request_id ??
+        data?.extra?.request_id ??
+        data?.data?.request_id ??
+        null,
+      data: {
+        outbox_id: data?.outbox_id ?? null,
+        kind: data?.kind ?? null,
+        state: data?.state ?? null,
+        ...(data?.extra ?? {}),
+      },
+    };
+    if (hasAsync) {
+      try {
+        Promise.resolve(auditLog.recordAsync(payload)).catch(() => {
+          // audit is best-effort; never break queue operations
+        });
+      } catch {
+        // audit is best-effort; never break queue operations
+      }
+      return;
+    }
     try {
-      auditLog.record({
-        event: kind,
-        event_ts: clock(),
-        // B5/R2: outbox audit events always carry the real request_id at
-        // top level (identity first, then payload, then extra) — never null.
-        request_id:
-          data?.identity?.request_id ??
-          data?.request_id ??
-          data?.extra?.request_id ??
-          data?.data?.request_id ??
-          null,
-        data: {
-          outbox_id: data?.outbox_id ?? null,
-          kind: data?.kind ?? null,
-          state: data?.state ?? null,
-          ...(data?.extra ?? {}),
-        },
-      });
+      auditLog.record(payload);
     } catch {
       // audit is best-effort; never break queue operations
     }

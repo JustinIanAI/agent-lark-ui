@@ -1211,6 +1211,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         now,
       });
       const summary = await worker.drainAll();
+      await auditLog?.waitForIdle?.();
       if (options.json) stdout.write(`${JSON.stringify(summary)}\n`);
       else {
         stdout.write(

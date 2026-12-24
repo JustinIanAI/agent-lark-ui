@@ -366,12 +366,12 @@ test('REQ-W35-011: decision render, send, channel, CLI and MCP apply intent with
   assert.equal(JSON.stringify(prebuilt), prebuiltBefore);
   assert.equal(JSON.parse(mock.created[3].data.content).header.template, 'green');
 
-  // MCP schema has exactly 11 properties including intent; tool count stays 14; invalid intent rejected before effects.
+  // MCP schema has exactly 13 properties including intent and additive ack fields; tool count stays 14; invalid intent rejected before effects.
   const server = createMcpServer({ env: {} });
   const list = await server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
   assert.equal(list.result.tools.length, 14);
   const sendTool = list.result.tools.find((tool) => tool.name === 'send_decision_card');
-  assert.equal(Object.keys(sendTool.inputSchema.properties).length, 11);
+  assert.equal(Object.keys(sendTool.inputSchema.properties).length, 13);
   assert.deepEqual(sendTool.inputSchema.properties.intent.enum, ['success', 'info', 'warning', 'error']);
 
   const invalidMcp = await callTool(server, 2, 'send_decision_card', {

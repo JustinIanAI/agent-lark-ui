@@ -14,8 +14,7 @@ import {
   validateBlocks,
 } from '../blocks.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
-import { renderL4Blocks, sanitizeL4Warnings } from '../l4-pipeline.mjs';
-import { headerTemplateFor } from '../hitl-card.mjs';
+import { sanitizeL4Warnings } from '../l4-pipeline.mjs';
 import {
   HITL_PROTOCOL,
   validateDecisionRequest,
@@ -36,6 +35,31 @@ import {
   sanitizeTemplateText,
   sanitizeTemplateUrl,
 } from './sanitize.mjs';
+import {
+  buildCard,
+  checkSparseArray,
+  chunkMarkdown,
+  compileError,
+  contextSecrets,
+  deepFreeze,
+  ensureTechText,
+  errorEntry,
+  isHttpUrl,
+  isPlainObject,
+  missingEntry,
+  normalizeMultiline,
+  optionalStringList,
+  optionalText,
+  protocolHint,
+  repairTechStringList,
+  requiredText,
+  safeTechIdentifier,
+  sanitizeDiagnostics,
+  sanitizeInputValue,
+  scanForbiddenKeys,
+  truncateText,
+  validateSourceBot,
+} from './shared.mjs';
 
 export const INFO_REQUEST_TEMPLATE = 'info-request';
 export const INFO_REQUEST_SCHEMA_VERSION = '1.0';
@@ -112,125 +136,6 @@ const TOP_LEVEL_HINT = `Allowed fields: ${TOP_LEVEL_FIELDS.join(', ')}.`;
 const DECISION_HINT = `Allowed decision fields: ${DECISION_FIELDS.join(', ')}.`;
 const CANDIDATE_CHOICE_HINT = `Allowed candidate_choices fields: ${CANDIDATE_CHOICE_FIELDS.join(', ')}.`;
 
-function isPlainObject(value) {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
-function missingEntry(field, why, hint) {
-  return { field, why, hint };
-}
-
-function errorEntry(field, code, why, hint) {
-  return { field, code, why, hint };
-}
-
-function contextSecrets(context) {
-  if (
-    typeof context !== 'object' ||
-    context === null ||
-    !Object.prototype.hasOwnProperty.call(context, 'secrets')
-  ) {
-    return [];
-  }
-  return normalizeTemplateSecrets(context.secrets);
-}
-
-function truncateText(text, max) {
-  if (text.length <= max) return text;
-  return `${text.slice(0, max - 1)}…`;
-}
-
-function deepFreeze(value, seen = new WeakSet()) {
-  if (value === null || typeof value !== 'object') return value;
-  if (seen.has(value)) return value;
-  seen.add(value);
-  for (const key of Reflect.ownKeys(value)) deepFreeze(value[key], seen);
-  return Object.freeze(value);
-}
-
-function chunkMarkdown(text, limit) {
-  if (text.length <= limit) return [text];
-  const chunks = [];
-  let start = 0;
-  while (start < text.length) {
-    let end = Math.min(start + limit, text.length);
-    if (end < text.length) {
-      const previous = text.charCodeAt(end - 1);
-      const next = text.charCodeAt(end);
-      if (
-        previous >= 0xd800 &&
-        previous <= 0xdbff &&
-        next >= 0xdc00 &&
-        next <= 0xdfff
-      ) {
-        end -= 1;
-      }
-      if (end <= start) end = start + 1;
-      const newline = text.lastIndexOf('\n', end - 1);
-      if (newline >= start + Math.floor(limit / 2)) end = newline + 1;
-    }
-    chunks.push(text.slice(start, end));
-    start = end;
-  }
-  return chunks;
-}
-
-function isHttpUrl(value) {
-  if (typeof value !== 'string') return false;
-  if (
-    value.trim() === '' ||
-    value.trim() !== value ||
-    value.length > MAX_URL ||
-    SINGLE_LINE_CONTROL_RE.test(value) ||
-    UNSAFE_MARKDOWN_URL_RE.test(value)
-  ) {
-    return false;
-  }
-  try {
-    const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
-
-function sanitizeInputValue(value, secrets) {
-  if (typeof value === 'string') {
-    return sanitizeTemplateText(value, secrets);
-  }
-  if (Array.isArray(value)) {
-    const cloned = new Array(value.length);
-    for (let index = 0; index < value.length; index += 1) {
-      if (Object.prototype.hasOwnProperty.call(value, index)) {
-        cloned[index] = sanitizeInputValue(value[index], secrets);
-      }
-    }
-    return cloned;
-  }
-  if (isPlainObject(value)) {
-    const cloned = {};
-    for (const key of Object.keys(value)) {
-      Object.defineProperty(cloned, key, {
-        value: sanitizeInputValue(value[key], secrets),
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
-    }
-    return cloned;
-  }
-  return value;
-}
-
-function normalizeMultiline(value) {
-  if (typeof value !== 'string') return value;
-  return value.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-}
-
 function sanitizeInput(rawInput, secrets) {
   if (!isPlainObject(rawInput)) return rawInput;
   const input = sanitizeInputValue(rawInput, secrets);
@@ -249,272 +154,6 @@ function sanitizeInput(rawInput, secrets) {
     }
   }
   return input;
-}
-
-function scanForbiddenKeys(value, path, errors, seen = new WeakSet()) {
-  if (value === null || typeof value !== 'object') return;
-  if (seen.has(value)) return;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    for (let index = 0; index < value.length; index += 1) {
-      if (!Object.prototype.hasOwnProperty.call(value, index)) continue;
-      scanForbiddenKeys(value[index], `${path}[${index}]`, errors, seen);
-    }
-    return;
-  }
-  if (!isPlainObject(value)) return;
-  for (const key of Object.keys(value)) {
-    if (FORBIDDEN_KEYS.has(key)) {
-      errors.push(
-        errorEntry(
-          path,
-          'FORBIDDEN_KEY',
-          'forbidden key is not allowed',
-          'Remove forbidden keys from template input.',
-        ),
-      );
-      continue;
-    }
-    scanForbiddenKeys(value[key], path === '$' ? key : `${path}.${key}`, errors, seen);
-  }
-}
-
-function checkSparseArray(errors, value, field) {
-  if (!Array.isArray(value)) return;
-  for (let index = 0; index < value.length; index += 1) {
-    if (!Object.prototype.hasOwnProperty.call(value, index)) {
-      errors.push(
-        errorEntry(
-          `${field}[${index}]`,
-          'SPARSE_ARRAY',
-          'sparse array holes are not allowed',
-          `Provide a dense ${field} array with no empty slots.`,
-        ),
-      );
-    }
-  }
-}
-
-function protocolHint(field) {
-  switch (field) {
-    case 'options':
-      return 'Provide 2-4 approval options with unique ids, non-blank labels and style primary|danger|default.';
-    case 'images':
-      return 'Provide at most 5 images as { img_key: "img_...", alt? } (img_key pattern [A-Za-z0-9._-], no "..").';
-    case 'tables':
-      return 'Provide at most 3 valid TableSpec objects (columns[], rows[], optional title).';
-    case 'expires_at':
-      return 'Use an ISO-8601 timestamp with timezone, e.g. 2026-12-16T12:00:00+08:00.';
-    case 'urgency':
-      return 'Use one of normal, warning, critical.';
-    case 'goal_id':
-      return 'Use a non-empty string or null.';
-    case 'item_id':
-      return 'Use a string, number or null.';
-    case 'allow_input':
-      return 'Use a boolean; defaults to false (Path 1); true opts into the remark form on desktop.';
-    default:
-      return `Fix the field to satisfy ${HITL_PROTOCOL}.`;
-  }
-}
-
-function requiredText(missing, value, field, options) {
-  const {
-    max,
-    hint,
-    pattern,
-    patternWhy,
-    singleLine = true,
-    multiline = false,
-    trim = true,
-  } = options;
-  if (value === undefined || value === null) {
-    missing.push(missingEntry(field, 'is required', hint));
-    return null;
-  }
-  if (typeof value !== 'string') {
-    missing.push(missingEntry(field, 'must be a string', hint));
-    return null;
-  }
-  if (value.trim() === '') {
-    missing.push(missingEntry(field, 'must not be blank', hint));
-    return null;
-  }
-  if (value.length > max) {
-    missing.push(missingEntry(field, `must be at most ${max} characters`, hint));
-    return null;
-  }
-  const hasControl = singleLine
-    ? SINGLE_LINE_CONTROL_RE.test(value)
-    : multiline
-      ? CONTROL_CHAR_RE.test(value)
-      : SINGLE_LINE_CONTROL_RE.test(value);
-  if (hasControl) {
-    missing.push(missingEntry(field, 'must not contain control characters', hint));
-    return null;
-  }
-  if (pattern && !pattern.test(value)) {
-    missing.push(missingEntry(field, patternWhy ?? 'has an invalid format', hint));
-    return null;
-  }
-  return trim ? value.trim() : value;
-}
-
-function optionalText(errors, value, field, options) {
-  const {
-    max,
-    hint,
-    singleLine = true,
-    multiline = false,
-    pattern,
-    patternWhy,
-  } = options;
-  if (value === undefined) return undefined;
-  if (typeof value !== 'string') {
-    errors.push(errorEntry(field, 'INVALID_TYPE', 'must be a string', hint));
-    return null;
-  }
-  if (value.trim() === '') {
-    errors.push(errorEntry(field, 'INVALID_CONTENT', 'must not be blank', hint));
-    return null;
-  }
-  if (value.length > max) {
-    errors.push(
-      errorEntry(field, 'INVALID_LENGTH', `must be at most ${max} characters`, hint),
-    );
-    return null;
-  }
-  const hasControl = singleLine
-    ? SINGLE_LINE_CONTROL_RE.test(value)
-    : multiline
-      ? CONTROL_CHAR_RE.test(value)
-      : SINGLE_LINE_CONTROL_RE.test(value);
-  if (hasControl) {
-    errors.push(
-      errorEntry(field, 'INVALID_CONTENT', 'must not contain control characters', hint),
-    );
-    return null;
-  }
-  if (pattern && !pattern.test(value)) {
-    errors.push(
-      errorEntry(field, patternWhy ?? 'has an invalid format', hint),
-    );
-    return null;
-  }
-  return value.trim();
-}
-
-function optionalStringList(errors, value, field, options) {
-  const { maxItems, maxItem, hint } = options;
-  if (!Array.isArray(value)) {
-    errors.push(
-      errorEntry(field, 'INVALID_TYPE', 'must be an array of strings', hint),
-    );
-    return [];
-  }
-  checkSparseArray(errors, value, field);
-  if (value.length > maxItems) {
-    errors.push(
-      errorEntry(
-        field,
-        'INVALID_LENGTH',
-        `must contain at most ${maxItems} items`,
-        hint,
-      ),
-    );
-  }
-  const normalized = [];
-  for (let index = 0; index < value.length; index += 1) {
-    if (!Object.prototype.hasOwnProperty.call(value, index)) continue;
-    const item = value[index];
-    const itemField = `${field}[${index}]`;
-    if (typeof item !== 'string') {
-      errors.push(errorEntry(itemField, 'INVALID_TYPE', 'must be a string', hint));
-    } else if (item.trim() === '') {
-      errors.push(errorEntry(itemField, 'INVALID_CONTENT', 'must not be blank', hint));
-    } else if (item.length > maxItem) {
-      errors.push(
-        errorEntry(
-          itemField,
-          'INVALID_LENGTH',
-          `must be at most ${maxItem} characters`,
-          hint,
-        ),
-      );
-    } else if (SINGLE_LINE_CONTROL_RE.test(item)) {
-      errors.push(
-        errorEntry(
-          itemField,
-          'INVALID_CONTENT',
-          'must not contain control characters',
-          hint,
-        ),
-      );
-    } else {
-      normalized.push(item.trim());
-    }
-  }
-  return normalized;
-}
-
-function validateSourceBot(input, missing) {
-  const hasOwnSourceBot = Object.prototype.hasOwnProperty.call(
-    input,
-    'source_bot',
-  );
-  const raw = hasOwnSourceBot ? input.source_bot : input.source_agent;
-  const field = hasOwnSourceBot ? 'source_bot' : 'source_agent';
-  if (raw === undefined || raw === null) {
-    missing.push(
-      missingEntry(
-        'source_bot',
-        'is required',
-        'Provide source_bot (or the source_agent alias) identifying the producing bot/agent.',
-      ),
-    );
-    return null;
-  }
-  if (typeof raw !== 'string') {
-    missing.push(
-      missingEntry(
-        field,
-        'must be a string',
-        'Provide source_bot (or the source_agent alias) as a non-empty string.',
-      ),
-    );
-    return null;
-  }
-  if (raw.trim() === '') {
-    missing.push(
-      missingEntry(
-        field,
-        'must not be blank',
-        'Provide source_bot (or the source_agent alias) as a non-empty string.',
-      ),
-    );
-    return null;
-  }
-  if (raw.length > MAX_SOURCE_BOT) {
-    missing.push(
-      missingEntry(
-        field,
-        'must be at most 64 characters',
-        'Use a short bot/agent identifier such as "ops-lead".',
-      ),
-    );
-    return null;
-  }
-  if (SINGLE_LINE_CONTROL_RE.test(raw)) {
-    missing.push(
-      missingEntry(
-        field,
-        'must not contain control characters',
-        'Use a plain bot/agent identifier.',
-      ),
-    );
-    return null;
-  }
-  return raw.trim();
 }
 
 function validateDecision(decision, missing, errors) {
@@ -784,7 +423,7 @@ function validateInternal(rawInput, secrets = []) {
     requestId = input.request_id;
   }
 
-  const sourceBot = validateSourceBot(input, missing);
+  const sourceBot = validateSourceBot(input, missing, { exampleBot: 'ops-lead' });
   const decision = validateDecision(input.decision, missing, errors);
 
   const question = requiredText(missing, input.question, 'question', {
@@ -852,11 +491,11 @@ function validateInternal(rawInput, secrets = []) {
     checkSparseArray(errors, input[field], field);
     if (input[field] === null) {
       errors.push(
-        errorEntry(field, 'INVALID_TYPE', 'must be an array', protocolHint(field)),
+        errorEntry(field, 'INVALID_TYPE', 'must be an array', protocolHint(field, { allowInputHint: 'Use a boolean; defaults to false (Path 1); true opts into the remark form on desktop.' })),
       );
     } else if (input[field] !== undefined && !Array.isArray(input[field])) {
       errors.push(
-        errorEntry(field, 'INVALID_TYPE', 'must be an array', protocolHint(field)),
+        errorEntry(field, 'INVALID_TYPE', 'must be an array', protocolHint(field, { allowInputHint: 'Use a boolean; defaults to false (Path 1); true opts into the remark form on desktop.' })),
       );
     } else if (field === 'images' && input[field]?.length > MAX_IMAGES) {
       errors.push(
@@ -864,7 +503,7 @@ function validateInternal(rawInput, secrets = []) {
           field,
           'INVALID_LENGTH',
           'must contain at most 5 items',
-          protocolHint('images'),
+          protocolHint('images', { allowInputHint: 'Use a boolean; defaults to false (Path 1); true opts into the remark form on desktop.' }),
         ),
       );
     } else if (field === 'tables' && input[field]?.length > MAX_TABLES) {
@@ -873,7 +512,7 @@ function validateInternal(rawInput, secrets = []) {
           field,
           'INVALID_LENGTH',
           'must contain at most 3 items',
-          protocolHint('tables'),
+          protocolHint('tables', { allowInputHint: 'Use a boolean; defaults to false (Path 1); true opts into the remark form on desktop.' }),
         ),
       );
     }
@@ -915,7 +554,7 @@ function validateInternal(rawInput, secrets = []) {
           diagnostic.field,
           diagnostic.code,
           diagnostic.why,
-          protocolHint(topField),
+          protocolHint(topField, { allowInputHint: 'Use a boolean; defaults to false (Path 1); true opts into the remark form on desktop.' }),
         ),
       );
     }
@@ -979,7 +618,7 @@ function validateInternal(rawInput, secrets = []) {
           diagnostic.field,
           diagnostic.code,
           diagnostic.why,
-          protocolHint(topField),
+          protocolHint(topField, { allowInputHint: 'Use a boolean; defaults to false (Path 1); true opts into the remark form on desktop.' }),
         ),
       );
     }
@@ -1008,35 +647,10 @@ function validateInternal(rawInput, secrets = []) {
   };
 }
 
-function sanitizeDiagnostics(result, secrets) {
-  if (!result || typeof result !== 'object') return result;
-  if (typeof result.template === 'string') {
-    result.template = sanitizeTemplateDiagnostic(result.template, secrets, 128);
-  }
-  if (Array.isArray(result.missing)) {
-    result.missing = result.missing.map((entry) => ({
-      ...entry,
-      field: sanitizeTemplateDiagnostic(entry.field, secrets, 400),
-      why: sanitizeTemplateDiagnostic(entry.why, secrets),
-      hint: sanitizeTemplateDiagnostic(entry.hint, secrets),
-    }));
-  }
-  if (Array.isArray(result.errors)) {
-    result.errors = result.errors.map((entry) => ({
-      ...entry,
-      field: sanitizeTemplateDiagnostic(entry.field, secrets, 400),
-      code: sanitizeTemplateDiagnostic(entry.code, secrets, 128),
-      why: sanitizeTemplateDiagnostic(entry.why, secrets),
-      hint: sanitizeTemplateDiagnostic(entry.hint, secrets),
-    }));
-  }
-  return result;
-}
-
 export function validateInfoRequestInput(input, context = {}) {
   const secrets = contextSecrets(context);
   const result = validateInternal(input, secrets);
-  if (!result.ok) return sanitizeDiagnostics(result, secrets);
+  if (!result.ok) return sanitizeDiagnostics(result, secrets, { redactTemplate: true });
   const sanitized = sanitizeTemplatePayload(
     {
       ok: true,
@@ -1165,71 +779,15 @@ function buildBlocks(prepared) {
   return blocks;
 }
 
-function buildCard(request, blocks, context = {}) {
-  const {
-    profile = FEISHU_CARD_V2_PROFILE,
-    warnings = [],
-    applyBudgetGuard = true,
-  } = context;
-  const header = {
-      title: {
-        tag: 'plain_text',
-        content: truncateText(
-          `[Info Request · ${request.source_bot}] ${request.title}`,
-          200,
-        ),
-      },
-      template: headerTemplateFor(request),
-  };
-  const config = { width_mode: 'fill', update_multi: true };
-  const rendered = renderL4Blocks(blocks, {
-    profile,
-    warnings,
-    header,
-    config,
-    applyBudgetGuard,
-  });
-  return {
-    schema: '2.0',
-    config,
-    header,
-    body: { elements: rendered.elements },
-  };
-}
-
-function compileError(secrets, why, code = 'COMPILE_ERROR', field = '$') {
-  return sanitizeDiagnostics(
-    {
-      ok: false,
-      code: 'TEMPLATE_COMPILE_ERROR',
-      template: INFO_REQUEST_TEMPLATE,
-      missing: [],
-      errors: [
-        errorEntry(
-          field,
-          code,
-          sanitizeTemplateDiagnostic(why, secrets),
-          'Fix template input so it compiles within the safe semantic blocks limits.',
-        ),
-      ],
-    },
-    secrets,
-  );
-}
-
 export function compileInfoRequestInput(input, context = {}) {
   const secrets = contextSecrets(context);
   try {
     const validated = validateInternal(input, secrets);
-    if (!validated.ok) return sanitizeDiagnostics(validated, secrets);
+    if (!validated.ok) return sanitizeDiagnostics(validated, secrets, { redactTemplate: true });
     const { prepared } = validated;
     const blocks = buildBlocks(prepared);
     if (blocks.length > MAX_BLOCKS) {
-      return compileError(
-        secrets,
-        `compiled card exceeds the maximum of ${MAX_BLOCKS} blocks`,
-        'MAX_BLOCKS_EXCEEDED',
-      );
+      return compileError(INFO_REQUEST_TEMPLATE, secrets, `compiled card exceeds the maximum of ${MAX_BLOCKS} blocks`, 'MAX_BLOCKS_EXCEEDED', '$', { redactTemplate: true });
     }
     const guardWarnings = [];
     const activeProfile =
@@ -1241,15 +799,12 @@ export function compileInfoRequestInput(input, context = {}) {
     let card;
     try {
       card = buildCard(prepared.request, blocks, {
+        titlePrefix: 'Info Request',
         profile: activeProfile,
         warnings: guardWarnings,
       });
     } catch (error) {
-      return compileError(
-        secrets,
-        error instanceof Error ? error.message : 'card rendering failed',
-        error?.code ?? 'COMPILE_ERROR',
-      );
+      return compileError(INFO_REQUEST_TEMPLATE, secrets, error instanceof Error ? error.message : 'card rendering failed', error?.code ?? 'COMPILE_ERROR', '$', { redactTemplate: true });
     }
     const result = {
       ok: true,
@@ -1266,30 +821,18 @@ export function compileInfoRequestInput(input, context = {}) {
     const sanitized = sanitizeTemplatePayload(result, secrets);
     const blockCheck = validateBlocks(sanitized.blocks);
     if (!blockCheck.ok) {
-      return compileError(
-        secrets,
-        'sanitized output exceeds safe semantic block bounds',
-        'SANITIZED_BOUNDS_ERROR',
-      );
+      return compileError(INFO_REQUEST_TEMPLATE, secrets, 'sanitized output exceeds safe semantic block bounds', 'SANITIZED_BOUNDS_ERROR', '$', { redactTemplate: true });
     }
     const requestCheck = validateDecisionRequest(sanitized.request);
     if (!requestCheck.ok) {
-      return compileError(
-        secrets,
-        'sanitized request exceeds agent_hitl_v1 bounds',
-        'SANITIZED_BOUNDS_ERROR',
-      );
+      return compileError(INFO_REQUEST_TEMPLATE, secrets, 'sanitized request exceeds agent_hitl_v1 bounds', 'SANITIZED_BOUNDS_ERROR', '$', { redactTemplate: true });
     }
     if (
       !sanitized.card ||
       sanitized.card.schema !== '2.0' ||
       sanitized.card.header?.title?.content?.length > 200
     ) {
-      return compileError(
-        secrets,
-        'sanitized card violates Card 2.0 bounds',
-        'SANITIZED_BOUNDS_ERROR',
-      );
+      return compileError(INFO_REQUEST_TEMPLATE, secrets, 'sanitized card violates Card 2.0 bounds', 'SANITIZED_BOUNDS_ERROR', '$', { redactTemplate: true });
     }
     // The frozen sanitizer treats "info-request:" inside subject_id as an
     // embedded credential assignment and redacts it. That is a false positive
@@ -1311,12 +854,7 @@ export function compileInfoRequestInput(input, context = {}) {
         secrets,
       );
       if (safeRequestId !== prepared.decision.id) {
-        return compileError(
-          secrets,
-          'decision.id must not contain configured secrets',
-          'SECRET_IN_SUBJECT',
-          'decision.id',
-        );
+        return compileError(INFO_REQUEST_TEMPLATE, secrets, 'decision.id must not contain configured secrets', 'SECRET_IN_SUBJECT', 'decision.id', { redactTemplate: true });
       }
       // A configured secret overlapping the fixed prefix (e.g. "info-request:")
       // must never reach the outward result. The frozen sanitizer's built-in
@@ -1328,22 +866,13 @@ export function compileInfoRequestInput(input, context = {}) {
         lockedSubjectId.includes(secret),
       );
       if (subjectOverlap) {
-        return compileError(
-          secrets,
-          'subject_id must not overlap configured secrets',
-          'SECRET_IN_SUBJECT',
-          'subject_id',
-        );
+        return compileError(INFO_REQUEST_TEMPLATE, secrets, 'subject_id must not overlap configured secrets', 'SECRET_IN_SUBJECT', 'subject_id', { redactTemplate: true });
       }
       sanitized.request.subject_id = lockedSubjectId;
     }
     return sanitized;
   } catch (error) {
-    return compileError(
-      secrets,
-      error instanceof Error ? error.message : 'template compilation failed',
-      error?.code ?? 'COMPILE_ERROR',
-    );
+    return compileError(INFO_REQUEST_TEMPLATE, secrets, error instanceof Error ? error.message : 'template compilation failed', error?.code ?? 'COMPILE_ERROR', '$', { redactTemplate: true });
   }
 }
 
@@ -1532,68 +1061,6 @@ export const INFO_REQUEST_MINIMAL_EXAMPLE = deepFreeze({
   default_assumption:
     'If no reply arrives before the freeze, the new nodes ship with adaptive shaping and a staged canary slice.',
 });
-
-function safeTechIdentifier(secrets, seeds, pattern, maxLength, prefix) {
-  return (
-    pickCandidate(seeds, secrets, { pattern, maxLength }) ??
-    generateCandidate(
-      {
-        pattern,
-        alphabet: 'abcdefghijklmnopqrstuvwxyz0123456789',
-        length: Math.min(24, maxLength),
-        minLength: 1,
-        maxLength,
-        prefix,
-      },
-      secrets,
-    ) ??
-    seeds[0]
-  );
-}
-
-function ensureTechText(container, field, max, secrets, candidates) {
-  const value = container[field];
-  if (
-    typeof value === 'string' &&
-    value.trim() !== '' &&
-    value.length <= max &&
-    !CONTROL_CHAR_RE.test(value)
-  ) {
-    return;
-  }
-  const safe = safeText(secrets, candidates);
-  if (safe) container[field] = safe.slice(0, max);
-  else if (typeof value === 'string') container[field] = value.slice(0, max);
-}
-
-function repairTechStringList(container, field, maxItems, maxItem, secrets, fallbackText) {
-  let list = container[field];
-  if (!Array.isArray(list) || list.length === 0) {
-    list = [safeText(secrets, [fallbackText, 'Safe detail.']) ?? 'Safe detail.'];
-  }
-  const repaired = [];
-  for (let index = 0; index < list.length && repaired.length < maxItems; index += 1) {
-    const item = list[index];
-    if (
-      typeof item === 'string' &&
-      item.trim() !== '' &&
-      item.length <= maxItem &&
-      !SINGLE_LINE_CONTROL_RE.test(item)
-    ) {
-      repaired.push(item);
-    } else {
-      const safe =
-        safeText(secrets, [fallbackText, 'Safe detail.']) ?? 'Safe detail.';
-      repaired.push(safe.slice(0, maxItem));
-    }
-  }
-  if (repaired.length === 0) {
-    const safe =
-      safeText(secrets, [fallbackText, 'Safe detail.']) ?? 'Safe detail.';
-    repaired.push(safe.slice(0, maxItem));
-  }
-  container[field] = repaired;
-}
 
 function safeChoiceLabel(secrets, used, index) {
   const seeds = [

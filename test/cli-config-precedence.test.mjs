@@ -307,7 +307,7 @@ test('runBridgeCli surfaces config and startup failures with existing exit codes
 test('runBridgeCli handles --version, --help and usage errors', async () => {
   const version = bridgeHarness();
   assert.equal(await runBridgeCli(['--version'], version.io), 0);
-  assert.equal(version.stdout.text, '1.0.0\n');
+  assert.equal(version.stdout.text, '1.1.0\n');
   assert.equal(version.calls.loadConfig.length, 0);
 
   const help = bridgeHarness();
@@ -1718,6 +1718,8 @@ test('MCP send_decision_card live uses env/envFile default chat-id, explicit win
 
   const sendTool = MCP_TOOLS.find((tool) => tool.name === 'send_decision_card');
   assert.deepEqual(Object.keys(sendTool.inputSchema.properties).sort(), [
+    'ack_lease_id',
+    'ack_message_id',
     'allowed_approvers',
     'chat_id',
     'composer_adapter_name',

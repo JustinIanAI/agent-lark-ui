@@ -28,6 +28,7 @@ import {
   resolveReactionEmoji,
 } from './config.mjs';
 import { ackInboundMessages, createInboundInbox } from './inbound-inbox.mjs';
+import { waitForDispatchedAck } from './inbound-ack.mjs';
 import { scrubConfiguredSecrets } from './hitl-store.mjs';
 import { createLogger } from './logger.mjs';
 import { completeMessageReaction } from './reactions.mjs';
@@ -593,6 +594,7 @@ Options:
   --no-reaction           Skip the working→done reaction transition
   --done-emoji <type|none> Override FEISHU_DONE_EMOJI for this reply ("none"/"off"/"false" skips the entire reaction transition)
   --ack-message-id <om_...>  Ack an inbound inbox record without sending (requires AGENT_LARK_INBOUND_INBOX_DIR). Mutually exclusive with --message-id, --chat-id, --text, --text-file and --dry-run.
+  --lease-id <lease_id>   Lease id (1-128 chars) for the inbox record. Valid only with --message-id (auto-ack) or --ack-message-id; required to complete an in_flight record without waiting.
   --dry-run               Validate and print rendered payload JSON without Feishu
   --json                  Print a machine-readable delivery result. --json /
                           --dry-run --json results include a structured
@@ -620,6 +622,7 @@ const VALUE_FLAGS = new Set([
   '--env-file',
   '--done-emoji',
   '--ack-message-id',
+  '--lease-id',
 ]);
 
 const BOOLEAN_FLAGS = new Set([
@@ -631,6 +634,24 @@ const BOOLEAN_FLAGS = new Set([
   '--help',
   '-h',
 ]);
+
+const LEASE_ID_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
+const MAX_LEASE_ID_LENGTH = 128;
+
+function validateLeaseIdFlag(value) {
+  if (
+    typeof value !== 'string' ||
+    value.length < 1 ||
+    value.length > MAX_LEASE_ID_LENGTH ||
+    value.trim() === '' ||
+    LEASE_ID_CONTROL_RE.test(value)
+  ) {
+    throw new UsageError(
+      `INVALID_LEASE_ID: --lease-id must be a non-empty string of at most ${MAX_LEASE_ID_LENGTH} characters without control characters.`,
+    );
+  }
+  return value;
+}
 
 function parseDoneEmojiFlag(value, { label = '--done-emoji' } = {}) {
   if (String(value ?? '').trim() === '') {
@@ -807,6 +828,7 @@ export function parseReplyArgs(argv, parserOptions = {}) {
     noReaction: false,
     doneEmoji: undefined,
     ackMessageId: '',
+    leaseId: undefined,
     dryRun: false,
     json: false,
     help: false,
@@ -853,6 +875,11 @@ export function parseReplyArgs(argv, parserOptions = {}) {
             'INVALID_INTENT: --intent requires one of success, info, warning, error.',
           );
         }
+        if (flag === '--lease-id') {
+          throw new UsageError(
+            `INVALID_LEASE_ID: --lease-id must be a non-empty string of at most ${MAX_LEASE_ID_LENGTH} characters without control characters.`,
+          );
+        }
         throw new UsageError(`Missing value for ${flag}.`);
       }
     }
@@ -860,6 +887,11 @@ export function parseReplyArgs(argv, parserOptions = {}) {
       if (flag === '--intent') {
         throw new UsageError(
           'INVALID_INTENT: --intent requires one of success, info, warning, error.',
+        );
+      }
+      if (flag === '--lease-id') {
+        throw new UsageError(
+          `INVALID_LEASE_ID: --lease-id must be a non-empty string of at most ${MAX_LEASE_ID_LENGTH} characters without control characters.`,
         );
       }
       throw new UsageError(`Empty value for ${flag}.`);
@@ -899,12 +931,21 @@ export function parseReplyArgs(argv, parserOptions = {}) {
       case '--ack-message-id':
         opts.ackMessageId = value;
         break;
+      case '--lease-id':
+        opts.leaseId = validateLeaseIdFlag(value);
+        break;
       default:
         throw new UsageError(`Unknown option: ${flag}`);
     }
   }
 
   if (opts.help) return opts;
+
+  if (opts.leaseId !== undefined && !opts.messageId && !opts.ackMessageId) {
+    throw new UsageError(
+      '--lease-id requires --message-id or --ack-message-id.',
+    );
+  }
 
   if (opts.ackMessageId) {
     if (opts.intent !== undefined) {
@@ -2143,6 +2184,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       const envelope = ackInboundMessages({
         inbox,
         messageIds: [opts.ackMessageId],
+        ...(opts.leaseId !== undefined ? { leaseId: opts.leaseId } : {}),
       });
       stdout.write(`${JSON.stringify(envelope)}\n`);
       return envelope.ok ? 0 : 1;
@@ -2260,17 +2302,106 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     // Reaction lifecycle: only a live reply to a specific message replaces the
     // bridge's working reaction with the done reaction. Best-effort only —
     // `completeMessageReaction` never throws and never fails delivery.
+    //
+    // v1.1.0 Layer ② (REQ-V11-012 / AC-27/28): auto-ACK uses the shared
+    // lease-aware bounded-wait helper. With --lease-id it commits immediately;
+    // without a lease an in_flight record is polled read-only for the push
+    // bridge `markDispatched` race, and recall during the wait returns terminal
+    // `recalled` immediately. Failures are structured in `result.ack` plus a
+    // visible INBOUND_ACK_FAILED warning instead of a silent log line.
+    const reportAckFailure = (ackCode) => {
+      logger.warn('inbound auto-ack failed (non-fatal): INBOUND_ACK_FAILED', {
+        message_id: target.id,
+        code: ackCode,
+      });
+      if (!opts.json) {
+        stderrWrite(
+          scrubSecrets(
+            `agent-lark-reply: warning: INBOUND_ACK_FAILED: ${ackCode} (message_id=${target.id})`,
+            [config.appSecret, config.appId, config.webhookUrl],
+          ),
+        );
+      }
+    };
     if (target.type === 'message' && config.inboundInboxDir) {
+      const inboxClock = () => {
+        if (typeof io.inboxNow === 'function') {
+          try {
+            const value = io.inboxNow();
+            if (typeof value === 'number' && Number.isFinite(value)) return value;
+          } catch {
+            // fall through
+          }
+        }
+        if (typeof io.now === 'function') {
+          try {
+            const value = io.now();
+            if (typeof value === 'number' && Number.isFinite(value)) return value;
+          } catch {
+            // fall through
+          }
+        }
+        return Date.now();
+      };
       try {
         const inbox = createInboundInbox({
           dir: config.inboundInboxDir,
-          now: () => Date.now(),
+          now: inboxClock,
           scrubber: (text) =>
             scrubConfiguredSecrets(text, [config.webhookUrl, config.appSecret, config.appId]),
         });
-        ackInboundMessages({ inbox, messageIds: [target.id] });
+        const ackSleep =
+          typeof io.sleep === 'function'
+            ? io.sleep
+            : typeof io.waitSleep === 'function'
+              ? io.waitSleep
+              : undefined;
+        const ackOutcome = await waitForDispatchedAck({
+          inbox,
+          messageId: target.id,
+          ...(opts.leaseId !== undefined ? { leaseId: opts.leaseId } : {}),
+          now: inboxClock,
+          ...(ackSleep !== undefined ? { sleep: ackSleep } : {}),
+        });
+        if (ackOutcome.ok) {
+          result.ack = {
+            ok: true,
+            message_id: target.id,
+            status: ackOutcome.status,
+          };
+        } else {
+          const ackCode =
+            typeof ackOutcome.code === 'string'
+              ? ackOutcome.code
+              : 'INBOX_ACK_FAILED';
+          result.ack = { ok: false, message_id: target.id, code: ackCode };
+          const ackWarning = {
+            code: 'INBOUND_ACK_FAILED',
+            message_id: target.id,
+            ack_code: ackCode,
+          };
+          result.warnings = [
+            ...(Array.isArray(result.warnings) ? result.warnings : []),
+            ackWarning,
+          ];
+          reportAckFailure(ackCode);
+        }
       } catch (error) {
-        logger.warn('inbound auto-ack failed (non-fatal)', { error });
+        const ackCode =
+          typeof error?.code === 'string' && error.code.startsWith('INBOX_')
+            ? error.code
+            : 'INBOX_ACK_FAILED';
+        result.ack = { ok: false, message_id: target.id, code: ackCode };
+        const ackWarning = {
+          code: 'INBOUND_ACK_FAILED',
+          message_id: target.id,
+          ack_code: ackCode,
+        };
+        result.warnings = [
+          ...(Array.isArray(result.warnings) ? result.warnings : []),
+          ackWarning,
+        ];
+        reportAckFailure(ackCode);
       }
     }
 

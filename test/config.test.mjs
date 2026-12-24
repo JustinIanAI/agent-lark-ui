@@ -915,6 +915,49 @@ test('outboxDrainMs and outboxCompactMs expose safe defaults while keeping outbo
   );
 });
 
+test('loadConfig parses Feishu API and media stream timeouts with defaults, aliases, and fail-closed validation', (t) => {
+  const dir = tempDir(t);
+  const envFile = writeEnv(dir, BASE_ENV);
+
+  const defaults = loadConfig({ env: {}, envFile });
+  assert.equal(defaults.feishuApiTimeoutMs, 15_000);
+  assert.equal(defaults.mediaStreamTimeoutMs, 30_000);
+  assert.equal(describeConfig(defaults).feishu_api_timeout_ms, 15_000);
+  assert.equal(describeConfig(defaults).media_stream_timeout_ms, 30_000);
+
+  const primary = loadConfig({
+    env: {
+      FEISHU_API_TIMEOUT_MS: '8000',
+      AGENT_MEDIA_STREAM_TIMEOUT_MS: '12000',
+    },
+    envFile,
+  });
+  assert.equal(primary.feishuApiTimeoutMs, 8_000);
+  assert.equal(primary.mediaStreamTimeoutMs, 12_000);
+
+  const aliases = loadConfig({
+    env: {
+      AGENT_FEISHU_API_TIMEOUT_MS: '9500',
+      MEDIA_STREAM_TIMEOUT_MS: '18500',
+    },
+    envFile,
+  });
+  assert.equal(aliases.feishuApiTimeoutMs, 9_500);
+  assert.equal(aliases.mediaStreamTimeoutMs, 18_500);
+
+  for (const bad of ['0', '-5', 'abc', '1.5']) {
+    assert.throws(
+      () => loadConfig({ env: { FEISHU_API_TIMEOUT_MS: bad }, envFile }),
+      (error) => error instanceof ConfigError && /FEISHU_API_TIMEOUT_MS/.test(error.message),
+    );
+    assert.throws(
+      () => loadConfig({ env: { AGENT_MEDIA_STREAM_TIMEOUT_MS: bad }, envFile }),
+      (error) =>
+        error instanceof ConfigError && /AGENT_MEDIA_STREAM_TIMEOUT_MS/.test(error.message),
+    );
+  }
+});
+
 test('V11-T3: inbox enabled defaults early flush and append merge true and exposes sanitized status booleans', (t) => {
   const dir = tempDir(t);
   const inboxPath = path.join(dir, 'inbound');

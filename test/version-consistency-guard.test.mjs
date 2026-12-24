@@ -207,8 +207,51 @@ test('static checks emit every stable VERSION_* finding', () => {
   });
 });
 
-test(`release notes provenance fails closed on wrong base commit, tag, contract baseline, or v${STALE_LITERAL}`, () => {
+test(`release notes current v${VERSION} provenance and sections fail closed`, () => {
   const notesRel = `docs/releases/v${VERSION}.md`;
+  const tokens = VERSION === '1.1.0'
+    ? [
+        'ca42b10c2477cd6148187adc920639ce1b512915',
+        'v1.0.0',
+        'PR #54',
+      ]
+    : [
+        '478f21394078b4e7cf856a59b7ea1777e9f811ef',
+        'ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead',
+        '2453be2e38435d1611daec7ff0c84590404a71ae',
+        `v${STALE_LITERAL}`,
+      ];
+  for (const token of tokens) {
+    withText(notesRel, (text) => text.split(token).join('x'.repeat(token.length)), () => {
+      const result = runGuard({ root: fixtureRoot, runRuntime: false });
+      const findings = result.findings.filter(
+        (finding) => finding.code === 'VERSION_RELEASE_NOTES_MISSING' && finding.path === notesRel,
+      );
+      assert.ok(findings.length >= 1, `missing current-release provenance token not rejected: ${token}`);
+    });
+  }
+  withText(notesRel, (text) => text.replace(`# agent-lark-ui v${VERSION}`, `# agent-lark-ui v${VERSION}-rc.1`), () => {
+    const result = runGuard({ root: fixtureRoot, runRuntime: false });
+    assert.ok(
+      result.findings.some(
+        (finding) => finding.code === 'VERSION_RELEASE_NOTES_MISSING' && finding.path === notesRel,
+      ),
+      'semver-suffixed release-note title must be rejected',
+    );
+  });
+  const heading = VERSION === '1.1.0' ? '## Evidence matrix' : '## C1–C10 evidence matrix';
+  withText(notesRel, (text) => text.replace(heading, '## Replaced heading'), () => {
+    const result = runGuard({ root: fixtureRoot, runRuntime: false });
+    assert.ok(
+      result.findings.some(
+        (finding) => finding.code === 'VERSION_RELEASE_NOTES_MISSING' && finding.path === notesRel,
+      ),
+    );
+  });
+});
+
+test('release notes historical 1.0.0 provenance contract remains enforced', () => {
+  const notesRel = 'docs/releases/v1.0.0.md';
   const tokens = [
     '478f21394078b4e7cf856a59b7ea1777e9f811ef',
     'ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead',
@@ -217,11 +260,11 @@ test(`release notes provenance fails closed on wrong base commit, tag, contract 
   ];
   for (const token of tokens) {
     withText(notesRel, (text) => text.split(token).join('x'.repeat(token.length)), () => {
-      const result = runGuard({ root: fixtureRoot, runRuntime: false });
+      const result = runGuard({ root: fixtureRoot, runRuntime: false, expectedVersion: '1.0.0' });
       const findings = result.findings.filter(
         (finding) => finding.code === 'VERSION_RELEASE_NOTES_MISSING' && finding.path === notesRel,
       );
-      assert.ok(findings.length >= 1, `missing provenance token not rejected: ${token}`);
+      assert.ok(findings.length >= 1, `missing historical provenance token not rejected: ${token}`);
     });
   }
 });

@@ -5,13 +5,20 @@ leads with **Why** the change exists and **What** changed for users.
 
 ## Unreleased
 
-**本次变更的主要目的（Why）。** `v1.0.0` 已发布并完成 npm 首发；在进入 `v1.1.0` 之前先完成仓库文档收口——归档已完成胶囊、把散落在本地工作区的设计基线收编入库并清理过期索引，避免文档漂移误导后续 Phase 0 立项与卡片预览对照。
+## [1.1.0] - 2026-12-23
+
+**本次发版的主要目的（Why）。** `v1.0.0` 已冻结了可靠的出站卡片与持久入站队列基线，但用户撤回消息后仍在途/待投递的记录无法被阻止，追问无法显式关联到既有批次，`steer` 类打断缺少加速且会与普通队列争抢，卡片送达、表情收尾与入站 ACK 仍需多次调用并存在 `in_flight` 竞态；同时，飞书扫码预填应用配置的能力边界需要如实收口。`v1.1.0` 以纯增量方式补齐 Wave 3.6（`INB-001`/`INB-002`/`INB-003`）、S2 优先级调度与 Layer ② 单步卡片闭环，保持冻结的 7 个 bin、14 个 MCP 工具、既有标志/退出码与单向记录兼容，不新增运行时依赖，也不发布未经验证的自动入驻命令。
 
 ### 目的 → 基于该目的修改了什么（What）
 
-- 胶囊归档：将已完成的 `wave3-5-card-fidelity-and-store-readback` 与 `wave4-v1-release-gate-and-npm-publish` 以纯 `git mv` 原样归档到 `specs/archive/`，`specs/features/` 仅保留 `.gitkeep`。
-- 设计文档收编：在 `specs/design/` 新增内部设计文档索引，收编产品方向基线、架构与路线图基线、`v1.1.0` 候选设计稿，并把已废弃/历史文档归入 `specs/design/archive/`；路线图按 `v1.0.0` 已发布状态更新，移除已交付的 backlog 项并记录 `v1.1.0` 立项范围（Wave 3.6 `INB-001/002/003` + S2）。
-- 过期索引清理：用 `v1.0.0` 渲染器重新生成 `docs/card-previews.md`（`width_mode: "fill"`，同步默认 `allow_input: false`、表格与回复卡输出），并清理设计文档中的过期引用与原始来源信息。
+- **入站撤回与状态机（`INB-001`）**：桥接长连接注册官方 `im.message.recalled_v1` 事件并仅做本地状态协调（不拉取/转发内容）；持久入站队列新增终态 `recalled` 与 `recalled_at`/`recall_type`/`recalled_after_dispatch`/`recall_source` 字段，按不可变修订 CAS 处理 `received`/`in_flight`/`dispatched`/`acked`/`dead_letter` 全状态转移与幂等重复事件，撤回记录不再被 claim/peek/requeue/tick/重试/补扫/富化复活；`status()`、`ackInboundMessages` 与 MCP `ack_inbound_messages` 新增 `recalled` 桶（CLI `inbox ack` 输出仍按既有形状省略该桶）。
+- **出站撤回（`INB-001`）**：新增库函数与统一 CLI 子命令 `agent-lark-ui recall --message-id <id> [--json] [--env-file <path>]`，仅调用一次 `im.message.delete`、不调用 `im.message.update`、不改动 HITL 请求存储，失败返回扁平脱敏的 `FEISHU_API_ERROR`，退出码 `0`/`1`/`2` 清晰区分；无新增 bin 或 MCP 工具。
+- **追问追加关联（`INB-002`）**：保持既有待处理合并、批次标识与幂等键公式不变；新批次在同一会话、同一非空 `root_id` 下可附带顶层 `append_of: { batch_id, message_ids, root_id }` 指向最近一个非撤回的既有批次，并随记录与 `peek_inbound_inbox`/`claim_inbound_batch` 返回，适配器仅在前向载荷存在时显式转发 `append_of` 与 `context_hint`；撤回导致的批次重派生只在投递前发生，已投递批次永不改写。不虚构编辑事件，不订阅 `im.message.updated_v1`。
+- **投递意图、Early Flush 与优先级出队（`INB-003` + S2）**：`context_hint` 确定性新增第四个字段 `delivery_intent: 'steer' | 'queue'`（默认 `queue`；显式 @、匹配的 `related_request_id`、`/steer`、`!steer`、`/stop` 判定为 `steer`），既有字段与默认值不变；`AGENT_LARK_INBOUND_EARLY_FLUSH`（默认开启）使 `steer` 跳过合并等待窗口，`AGENT_LARK_INBOUND_APPEND_MERGE`（默认开启）控制 `append_of`；共享比较器按既有 steer 批次 → 新 steer 批次 → 既有 queue 批次 → 新 queue 批次确定性出队，预览与认领一致，认领仍为租约全有或全无，绝不抢占或重键在途批次。
+- **Layer ② 单步交付与确认**：新增共享 `src/inbound-ack.mjs` 与 `agent-lark-send --ack-message-id <id> [--ack-lease-id <lease>] [--no-reaction]`，先只读预检（`ensureDir:false`、epoch-ms 时钟、对 `in_flight` 最多 2000 ms 的有界等待，不写盘），卡片发送与存储回读成功后才最后 ACK，再执行最佳努力的表情收尾；已 `acked` 目标幂等短路且不重复发卡，失败/抑制/dry-run 不 ACK；发送后 ACK 失败保持卡片已送达（退出 0）并以 `ack.ok:false` + `INBOUND_ACK_FAILED` 警告显式暴露。MCP `send_decision_card` 关闭 schema 仅新增可选 `ack_message_id`（≤256）与 `ack_lease_id`（≤128），工具总数保持 14；`agent-lark-reply` 新增 `--lease-id` 并有界等待/识别 `in_flight` 撤回标注，修复 v1.0.0 回复自动 ACK 竞态。
+- **入驻能力研究边界（D2 默认仅研究）**：文档如实记录 SDK `registerApp`/`addons` 只能预填公开权限/事件/回调且依赖平台灰度、不能设置长连接/请求地址/加密等敏感项、也不能替代发布审核的结论；不发布 `agent-lark-ui onboard` 命令或二维码模块，手册保留手工控制台步骤与残余清单。权限模板 JSON 保持不变。
+- **仓库文档收口（PR #48）**：归档此前已完成的规格胶囊、将本地内部设计基线收编入库并清理过期索引引用；`docs/card-previews.md` 按 v1.0.0 渲染器重新生成（同步默认 `allow_input: false` 与表格/回复卡输出）。
+- **文档、兼容性与发版收口**：更新 `README.md`、`docs/QUICKSTART.md`、`docs/INTEGRATIONS.md`、`docs/AGENT-ONBOARDING.md`、`docs/protocol.md`、`.env.example` 与技能文档；明确单向兼容与降级流程（v1.1 读取 v1.0 记录；1.0 读取器不识别新 `recalled` 状态，需静默写入、导出/删除记录后在干净收件箱上回退）；版本号统一为 `1.1.0`，tarball 排除 `docs/releases/v1.1.0.md`；归档已完成规格胶囊并新增 [`docs/releases/v1.1.0.md`](docs/releases/v1.1.0.md) 记录双时区测试、tarball 清单、负向不变量兑现与待主人真租户验证清单。S1/S3 与 `--reply-to` 仍为显式非目标。
 
 ## [1.0.0] - 2026-12-21
 

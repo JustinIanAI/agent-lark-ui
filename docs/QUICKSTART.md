@@ -19,7 +19,7 @@ heredocs) or resolved from the installed package root.
 
 ## Install, upgrade, and uninstall
 
-Install the published `v1.0.0` release from the npm registry:
+Install the published `v1.1.0` release from the npm registry:
 
 1. **One-off run with `npx`** (no global install):
 
@@ -37,14 +37,14 @@ Install the published `v1.0.0` release from the npm registry:
 3. **Tag-tarball fallback** (pinned GitHub tag archive):
 
    ```sh
-   npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz -- agent-lark-send --help
-   npm install -g https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz
+   npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.1.0.tar.gz -- agent-lark-send --help
+   npm install -g https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.1.0.tar.gz
    ```
 
 4. **Clone** (for contributors and running the test suite):
 
    ```sh
-   git clone --branch v1.0.0 https://github.com/JustinIanAI/agent-lark-ui.git && cd agent-lark-ui && npm install && npm test
+   git clone --branch v1.1.0 https://github.com/JustinIanAI/agent-lark-ui.git && cd agent-lark-ui && npm install && npm test
    ```
 
 On Node.js 26+, `npx` itself runs under Node and can intercept `--env-file`
@@ -55,7 +55,7 @@ name as shown above, or use a global/local install or
 Every installed bin accepts `--version`/`-v` (alone) and `--help`/`-h`
 (for example `agent-lark-send --help`). The unified `agent-lark-ui` bin wraps
 the same tools as subcommands: `init`, `doctor`, `setup`, `send`, `reply`,
-`bridge`, `mcp`, `inbox` and `help`.
+`bridge`, `mcp`, `inbox`, `recall` and `help`.
 
 **Upgrade:** run `npm install -g agent-lark-ui@latest` (or reinstall a newer
 tag tarball with the same
@@ -99,11 +99,38 @@ and, if you set it, the runtime/inbox directory
    `feishu-full-bridge.json` or append `im:resource` to the minimal template.
 3. **Events & Callbacks.** Subscribe to `im.message.receive_v1` with
    **receive events over long connection**, and add the `card.action.trigger`
-   callback with **receive callbacks over long connection**. One `WSClient`
-   handles both (`src/bridge.mjs:1035-1044`); no public inbound webhook URL
-   is needed for this delivery (`docs/protocol.md:1136-1139`).
+   callback with **receive callbacks over long connection**. For durable
+   inbound recall handling, also subscribe `im.message.recalled_v1` over long
+   connection (requires a read scope such as `im:message:readonly`, included
+   in the full-bridge template; the minimal-send template does not include it).
+   One `WSClient` handles both (`src/bridge.mjs:1035-1044`); no public inbound
+   webhook URL is needed for this delivery (`docs/protocol.md:1136-1139`).
 4. **Publish.** Create and publish an app version so the scopes and event
    subscriptions take effect.
+
+### Verified onboarding research boundary
+
+Feishu's SDK `registerApp` flow (OAuth 2.0 Device Authorization Grant) can
+pre-fill public configuration on its single confirmation page through two
+separate parameters: `appPreset` (app name, description and avatar URL(s)) and
+`addons` (only `preset`, tenant/user scopes, tenant/user event subscriptions
+and callbacks), for a new app or an existing self-built app
+(`appId` shows a diff; `createOnly` hides existing-app selection). It returns
+a **URL**, not a QR image, and its hard limits are real:
+
+- **No sensitive config:** event subscription mode (long connection vs
+  webhook), request URL, encrypt key/verification token, security and
+  visibility settings cannot be carried by `addons` and must be set in the
+  console.
+- **Additive only:** base-template permissions/events cannot be removed;
+  unknown names are silently ignored; the extra-config behavior depends on
+  platform gray-scale availability.
+- **No publish/review:** app versions still need to be created, published and
+  reviewed where applicable before scopes/events take effect, and long
+  connection mode still needs the console Events & Callbacks setting.
+
+No automatic QR onboarding command is shipped in this release; the manual
+console path above (steps 1–4) remains the supported and verified path.
 
 ### Scope table
 
@@ -139,6 +166,14 @@ Feishu Open Platform server docs under
   under either reading. `.env.example` is unchanged.
 - No scope outside this table is used in either template, and no scope is
   invented.
+- **Recall permissions:** the inbound `im.message.recalled_v1` event is
+  covered by a read scope (`im:message` or `im:message:readonly`; the
+  full-bridge template includes `im:message:readonly`). Outbound recall
+  (`agent-lark-ui recall`, calling `im.message.delete`) is covered by
+  `im:message:send_as_bot`, already present in both templates;
+  `im:message:recall` is the least-privilege alternative if you prefer not to
+  grant the broader `im:message` umbrella (which also satisfies it).
+  Neither permission template JSON changes.
 
 ## Create the .env file
 
@@ -187,7 +222,11 @@ Then fill in:
   `AGENT_ENV_FILE`, and the optional Durable Inbound Delivery keys
   `AGENT_LARK_INBOUND_INBOX_DIR`, `AGENT_LARK_INBOUND_BATCH_BY_ROOT`
   (default `false`; `true` partitions dispatch and consumer peek/claim by
-  trimmed thread root), `AGENT_LARK_INBOUND_COALESCE_MS`,
+  trimmed thread root), `AGENT_LARK_INBOUND_EARLY_FLUSH` (default `true` when
+  the inbox is enabled; steer messages bypass the coalesce window),
+  `AGENT_LARK_INBOUND_APPEND_MERGE` (default `true` when the inbox is enabled;
+  fresh follow-up batches in the same thread root carry `append_of`),
+  `AGENT_LARK_INBOUND_COALESCE_MS`,
   `AGENT_LARK_INBOUND_ACK_TIMEOUT_MS`, `AGENT_LARK_INBOUND_MAX_RETRIES`,
   `AGENT_LARK_INBOUND_SWEEP_MS`, `AGENT_LARK_INBOUND_RETENTION_MS`,
   `AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS` and
@@ -326,20 +365,35 @@ equivalent; the bridge also accepts `--version`/`-v` and `--help`/`-h`.
   exits at startup without it. Use `--local-hitl` (or
   `AGENT_HITL_LOCAL_ONLY=1`) for a zero-webhook card-click loop.
 - The bridge runs a single WebSocket long connection (`WSClient`) for
-  `im.message.receive_v1` and `card.action.trigger`, with graceful shutdown on
-  SIGINT/SIGTERM.
+  `im.message.receive_v1`, `im.message.recalled_v1` and `card.action.trigger`,
+  with graceful shutdown on SIGINT/SIGTERM.
 - If it has not logged a connection within 10 seconds, check the app
   credentials and that the event subscription uses long connection.
 - `FEISHU_DOMAIN` selects the SDK domain: `feishu` (default, connected log
   `open.feishu.cn`) or `lark` (international, `open.larksuite.com`).
-- **Optional Durable Inbound Delivery** (`v1.0.0`): set
+- **Optional Durable Inbound Delivery** (`v1.1.0`): set
   `AGENT_LARK_INBOUND_INBOX_DIR` to persist inbound events locally as immutable
   revision files before dispatch, coalesce bursts per chat, dispatch with an
   `Idempotency-Key`, and acknowledge with `agent-lark-reply`
   (`--ack-message-id`) or the Pull/Ack tools below. Every derived inbound
   payload and inbox record carries the additive deterministic `context_hint`
-  (`has_explicit_mention`, `thread_root_id`, `related_request_id`; the batch
-  payload propagates the first ordered record's hint). Set
+  (`has_explicit_mention`, `thread_root_id`, `related_request_id`,
+  `delivery_intent` = `steer` | `queue`, default `queue`; the batch payload
+  propagates the first ordered record's hint). `delivery_intent` is `steer`
+  for an explicit mention, a matched `related_request_id`, or message text
+  starting with `/steer`, `!steer` or `/stop` (end of text or whitespace
+  next); otherwise `queue`. With `AGENT_LARK_INBOUND_EARLY_FLUSH` (default
+  `true` when the inbox is enabled), steer records bypass the coalesce window
+  and drain first (`steerOnly`); queue records keep the window and normal
+  priority ordering is existing steer → fresh steer → existing queue → fresh
+  queue. Pending merges stay deterministic; once a prior batch in the same
+  non-empty thread root is `in_flight`/`dispatched`/`acked`, a fresh follow-up
+  batch carries additive `append_of: { batch_id, message_ids, root_id }`
+  (disabled with `AGENT_LARK_INBOUND_APPEND_MERGE=false`; earlier delivered
+  batches are never mutated or re-keyed). Inbound `im.message.recalled_v1`
+  events mark matching records terminal `recalled` (or annotate without
+  resurrecting); recalled records are never dispatched, retried, requeued or
+  ACKed as delivered. Set
   `AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` to partition fresh/requeued messages
   and consumer peek/claim by `(chat_id, trimmed root_id)` using
   `deriveTopicBatchId`; non-empty roots never mix, empty roots keep the
@@ -391,13 +445,82 @@ agent-lark-ui inbox ack --message-id om_example_inbound_001 --lease-id lease_exa
   `received` ids and lease-less, mismatched or expired `in_flight` claims stay
   in their buckets, append typed entries to `errors`, and set `ok: false`.
   Exit is `0` only when `ok: true`, otherwise `1` (usage errors exit `2`).
-- **Doorbell + Pull/Ack invariant:** the gateway stays a v1.0.0 Doorbell.
+- **Doorbell + Pull/Ack invariant:** the gateway stays a v1.1.0 Doorbell.
   `Idempotency-Key` and `batch_id` never rotate, and delivery remains
   at-least-once; claim is all-or-nothing in deterministic
   `(received_at, message_id)` order with lease-expiry recovery and no partial
   subset, so consumers should acknowledge with the returned lease id and
   remain idempotent. See [`protocol.md`](protocol.md) for the wire and
   state-machine details.
+- `ackInboundMessages` / MCP `ack_inbound_messages` add a terminal
+  `recalled` bucket for recalled targets (never counted as `acked`);
+  the CLI `agent-lark-ui inbox ack` JSON/human payload currently omits that
+  bucket (so a recalled target is neither `acked` nor reported in `errors`
+  there; inspect the record or MCP output to observe it). Repeated recall
+  events are idempotent and never add unbounded revisions.
+
+### Outbound recall (`agent-lark-ui recall`)
+
+Recall one of the bot's own outbound messages with the official
+`im.message.delete` API:
+
+```sh
+agent-lark-ui recall --message-id om_example_msg_001 --json
+agent-lark-ui recall --message-id om_example_msg_001 --env-file /absolute/path/to/agent-lark-ui.env
+```
+
+- `--message-id` is required (1–256 characters, trimmed non-empty, no control
+  characters); `--json` prints `{ "ok": true, "message_id": "..." }` and exits
+  `0`. Usage, invalid id or config errors exit `2` before any Feishu call.
+- Feishu rejections or transport failures print flat sanitized
+  `{ "ok": false, "code": "FEISHU_API_ERROR", "message_id": "...", "message":
+  "..." }` with `--json` (or one sanitized stderr line) and exit `1`; secrets
+  and raw SDK error fields are never echoed.
+- The command calls `im.message.delete` once, never edits messages, and never
+  mutates the HITL request store. Feishu limits apply: the bot can recall its
+  own messages (subject to bot capability, user availability and any
+  admin-configured time limit); batch-sent messages are not supported by the
+  single-message delete API.
+- With the durable inbox configured, the bridge handles incoming
+  `im.message.recalled_v1` events locally (no content fetch or forwarding) and
+  marks matching records `recalled`. A recall observed before dispatch aborts
+  the affected group; a recall during a webhook POST is finalized as
+  `recalled` without re-sending peers.
+
+### One-step card send + inbox ACK
+
+Close an inbound message with one card send instead of a separate reply call:
+
+```sh
+agent-lark-send --request /tmp/decision.json --chat-id oc_example_chat_001 \
+  --ack-message-id om_example_inbound_001 --ack-lease-id lease_example_001 \
+  --no-reaction --json
+```
+
+- Without `--ack-message-id`, output and behavior are unchanged. With it, the
+  inbox target is preflighted read-only before any Feishu call:
+  `dispatched` targets ACK after the card is sent and its store write/readback
+  succeeds; `in_flight` targets require a matching unexpired `--ack-lease-id`
+  (or a bounded wait for the bridge to dispatch); already `acked` targets
+  short-circuit idempotently with no duplicate card; `recalled`, `received`,
+  unknown or `dead_letter` targets fail closed with exit `2`.
+- `--ack-lease-id` is valid only with `--ack-message-id`; `--no-reaction`
+  skips the working→done reaction cleanup (which otherwise runs best-effort
+  after the ACK). Ack happens last: send/persist/orphan failure, `--dry-run`
+  or feed suppression/coalescing never ACKs and never adds the done reaction.
+  A post-send ACK failure still leaves the card delivered (exit `0`) and
+  reports `ack.ok: false` with an `INBOUND_ACK_FAILED` warning.
+- MCP `send_decision_card` accepts the same additive optional
+  `ack_message_id` / `ack_lease_id` fields. `agent-lark-reply --lease-id`
+  completes a leased `in_flight` record and reports `ack` outcomes with the
+  same bounded-wait rules.
+
+**One-way inbox compatibility / downgrade:** 1.0.0-style records stay
+readable by newer releases, but a 1.0.0 reader rejects the new `recalled`
+state as corrupt. Do not share an inbox directory containing new
+`recalled`/annotated records with 1.0.0 or downgrade in place; to downgrade,
+quiesce the bridge and workers, drain/archive or delete the inbox records
+(preserving required audit externally), then start 1.0.0 on a clean inbox.
 
 ### Local zero-webhook loop (`--local-hitl`)
 
@@ -425,7 +548,7 @@ AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge --local-hit
 - `FEISHU_DOMAIN=lark` switches to the international Lark domain
   (`open.larksuite.com`); the default is `feishu` (`open.feishu.cn`).
 
-## Current limitations (v1.0.0)
+## Current limitations (v1.1.0)
 
 - **Inbound delivery still needs a webhook; card clicks do not.** The default
   `agent-lark-bridge` mode resolves card clicks through `AGENT_WEBHOOK_URL`
@@ -449,6 +572,23 @@ AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge --local-hit
   `FEISHU_DOMAIN=lark` for international Lark (`sdk.Domain.Lark`,
   `open.larksuite.com`). Any other value fails closed, and `lark` fails
   closed if the installed SDK lacks that domain enum.
+- **Recall needs the event subscription and official API limits.**
+  `im.message.recalled_v1` only arrives after it is subscribed over long
+  connection with a read scope and the app version is published. Outbound
+  `agent-lark-ui recall` only recalls bot messages allowed by Feishu (own
+  messages; batch-sent messages unsupported; admin time limits apply), and
+  there is no edit-event subscription.
+- **Inbox records are one-way compatible.** Newer `recalled` annotations are
+  not readable by a 1.0.0 reader; to downgrade, quiesce the bridge and
+  workers, drain/archive or delete the inbox records (preserving required audit
+  externally), then start 1.0.0 on a clean inbox.
+- **Onboarding is manual; QR binding is only partial.** Feishu `registerApp`
+  `addons` can pre-fill public scopes/events/callbacks on its confirm page
+  (returns a URL, not a QR image; additive only; platform gray-scale
+  dependent), but cannot set long-connection mode, request URL, encrypt keys,
+  security or visibility, and cannot publish/review an app version. No
+  automatic onboarding command is shipped; complete the console steps above
+  and publish.
 
 ## Troubleshooting
 
@@ -485,6 +625,10 @@ AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge --local-hit
 - **Cards send but reactions or reads fail** — grant
   `im:message.reactions:write_only` and `im:message.reactions:read`, plus
   `im:message:readonly` (and `im:message.group_msg` for group reads).
+- **Recalled messages still arrive or recall fails** — subscribe
+  `im.message.recalled_v1` over long connection (full-bridge scope
+  `im:message:readonly`), publish the app version, and remember `agent-lark-ui
+  recall` uses `im.message.delete` subject to Feishu's message-recall limits.
 - **MCP client shows no tools** — the client config has the wrong `command`
   or is missing `AGENT_ENV_FILE`; `agent-lark-mcp` speaks JSON-RPC on stdin
   and only parses `--version`/`-v`, `--help`/`-h` and `--env-file`. See

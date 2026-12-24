@@ -16,6 +16,8 @@ import path from 'node:path';
 import { BLOCKS_SCHEMA, validateBlocks } from './blocks.mjs';
 import {
   ConfigError,
+  DEFAULT_ACK_EMOJI,
+  DEFAULT_DONE_EMOJI,
   PACKAGE_ROOT,
   defaultHitlStorePath,
   isValidChatId,
@@ -45,6 +47,9 @@ import {
   scrubConfiguredSecrets,
 } from './hitl-store.mjs';
 import { createLogger } from './logger.mjs';
+import { completeMessageReaction } from './reactions.mjs';
+import { commitInboundAck, waitForAckablePreflight } from './inbound-ack.mjs';
+import { createConfiguredInbox } from './inbox-consumer.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 import {
   createTemplateCatalog,
@@ -126,6 +131,18 @@ Template options:
                            the template/request header color; card sends only.
 
 Options:
+  --ack-message-id <om_...>
+                           After a successful live send and store readback, ACK
+                           this inbound inbox record and complete its reaction
+                           (requires AGENT_LARK_INBOUND_INBOX_DIR). Not valid
+                           with --dry-run or lifecycle/read-only modes.
+  --ack-lease-id <lease_id>
+                           Lease id (1-128 chars) required when
+                           --ack-message-id targets an in_flight record (for
+                           example from claim_inbound_batch). Only valid with
+                           --ack-message-id.
+  --no-reaction            With --ack-message-id, skip removing the working
+                           reaction and adding the completion reaction.
   --store <path>           HitlRequestStore file (default .runtime/hitl-requests.json)
   --env-file <path>        Override the agent-lark-ui .env file
   --dry-run                Print the Card 2.0 JSON without calling Feishu
@@ -187,6 +204,8 @@ const VALUE_FLAGS = new Set([
   '--capability-profile',
   '--composer-timeout',
   '--intent',
+  '--ack-message-id',
+  '--ack-lease-id',
 ]);
 const BOOLEAN_FLAGS = new Set([
   '--dry-run',
@@ -200,6 +219,7 @@ const BOOLEAN_FLAGS = new Set([
   '--outbox-drain',
   '--metrics',
   '--reconcile',
+  '--no-reaction',
 ]);
 const CHAT_ID_RE = /^oc_[A-Za-z0-9_-]{3,}$/;
 const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -277,6 +297,47 @@ function parseComposerTimeoutMs(value) {
     );
   }
   return parsed;
+}
+
+const ACK_MESSAGE_ID_MAX_CHARS = 256;
+const ACK_LEASE_ID_MAX_CHARS = 128;
+
+function invalidAckMessageIdError() {
+  return new UsageError(
+    `INVALID_MESSAGE_ID: --ack-message-id must be a non-empty string of at most ${ACK_MESSAGE_ID_MAX_CHARS} characters without control characters.`,
+  );
+}
+
+function invalidAckLeaseIdError() {
+  return new UsageError(
+    `INVALID_LEASE_ID: --ack-lease-id must be a non-empty string of at most ${ACK_LEASE_ID_MAX_CHARS} characters without control characters.`,
+  );
+}
+
+function validateAckMessageId(value) {
+  if (
+    typeof value !== 'string' ||
+    value.length < 1 ||
+    value.length > ACK_MESSAGE_ID_MAX_CHARS ||
+    value.trim() === '' ||
+    CONTROL_CHAR_RE.test(value)
+  ) {
+    throw invalidAckMessageIdError();
+  }
+  return value;
+}
+
+function validateAckLeaseId(value) {
+  if (
+    typeof value !== 'string' ||
+    value.length < 1 ||
+    value.length > ACK_LEASE_ID_MAX_CHARS ||
+    value.trim() === '' ||
+    CONTROL_CHAR_RE.test(value)
+  ) {
+    throw invalidAckLeaseIdError();
+  }
+  return value;
 }
 
 function resolveCapabilityProfile(name) {
@@ -361,8 +422,7 @@ function shouldResolveDefaultChatId(argv = []) {
 }
 
 export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
-  const { defaultChatId } = parserOptions ?? {};
-  const options = {
+  const { defaultChatId } = parserOptions ?? {};  const options = {
     request: undefined,
     chatId: undefined,
     store: DEFAULT_STORE_PATH,
@@ -398,6 +458,9 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
     capabilityProfile: undefined,
     composerTimeoutMs: undefined,
     intent: undefined,
+    ackMessageId: undefined,
+    ackLeaseId: undefined,
+    noReaction: false,
   };
   const args = [...argv];
   for (let index = 0; index < args.length; index += 1) {
@@ -415,6 +478,7 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
       else if (token === '--outbox-drain') options.outboxDrain = true;
       else if (token === '--metrics') options.metrics = true;
       else if (token === '--reconcile') options.reconcile = true;
+      else if (token === '--no-reaction') options.noReaction = true;
       else options.help = true;
       continue;
     }
@@ -439,6 +503,8 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
             'INVALID_INTENT: --intent requires one of success, info, warning, error.',
           );
         }
+        if (flag === '--ack-message-id') throw invalidAckMessageIdError();
+        if (flag === '--ack-lease-id') throw invalidAckLeaseIdError();
         throw new UsageError(`Missing value for ${flag}.`);
       }
     }
@@ -448,6 +514,8 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
           'INVALID_INTENT: --intent requires one of success, info, warning, error.',
         );
       }
+      if (flag === '--ack-message-id') throw invalidAckMessageIdError();
+      if (flag === '--ack-lease-id') throw invalidAckLeaseIdError();
       throw new UsageError(`Empty value for ${flag}.`);
     }
 
@@ -530,6 +598,12 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
         }
         options.intent = value;
         break;
+      case '--ack-message-id':
+        options.ackMessageId = validateAckMessageId(value);
+        break;
+      case '--ack-lease-id':
+        options.ackLeaseId = validateAckLeaseId(value);
+        break;
       default:
         throw new UsageError(`Unknown option: ${flag}`);
     }
@@ -545,6 +619,34 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
   if (options.help) {
     if (usesLoaderFlags) throw loaderFlagsUsageError();
     return options;
+  }
+
+  if (options.ackLeaseId !== undefined && options.ackMessageId === undefined) {
+    throw new UsageError('--ack-lease-id requires --ack-message-id.');
+  }
+  if (options.noReaction && options.ackMessageId === undefined) {
+    throw new UsageError('--no-reaction requires --ack-message-id.');
+  }
+  if (options.ackMessageId !== undefined) {
+    const ackNoSendMode =
+      options.dryRun ||
+      options.schema ||
+      options.listTemplates ||
+      options.blocksSchema ||
+      options.invalidate !== undefined ||
+      options.cancel !== undefined ||
+      options.apply !== undefined ||
+      options.fail !== undefined ||
+      options.status !== undefined ||
+      options.outboxStatus ||
+      options.outboxDrain ||
+      options.metrics ||
+      options.request === undefined;
+    if (ackNoSendMode) {
+      throw new UsageError(
+        '--ack-message-id is valid only for a live decision card send (--request/--template) and cannot be combined with --dry-run or lifecycle/read-only modes.',
+      );
+    }
   }
 
   const intentDisallowedMode =
@@ -742,13 +844,19 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
   }
   if (!options.request) throw new UsageError('--request <path|-> is required.');
   if (!options.dryRun) {
-    if (!options.chatId && defaultChatId) {
-      if (!isValidChatId(defaultChatId)) {
-        throw new UsageError(
-          'FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)',
-        );
+    if (!options.chatId) {
+      const resolvedChatId =
+        typeof parserOptions?.resolveDefaultChatId === 'function'
+          ? parserOptions.resolveDefaultChatId()
+          : defaultChatId;
+      if (resolvedChatId) {
+        if (!isValidChatId(resolvedChatId)) {
+          throw new UsageError(
+            'FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)',
+          );
+        }
+        options.chatId = resolvedChatId;
       }
-      options.chatId = defaultChatId;
     }
     if (!options.chatId) throw new UsageError('--chat-id <oc_...> is required to send.');
     if (!CHAT_ID_RE.test(options.chatId)) {
@@ -816,6 +924,32 @@ function normalizeOrThrow(parsed) {
 
 function scrubSecrets(message, secrets) {
   return scrubConfiguredSecrets(message, secrets);
+}
+
+function sanitizeReactionOutcome(outcome, secrets) {
+  const scrub = (value) =>
+    redactSensitiveText(scrubSecrets(String(value ?? ''), secrets));
+  if (!outcome || typeof outcome !== 'object') {
+    return { ok: false, removed: 0, added: 0, errors: [] };
+  }
+  const errors = Array.isArray(outcome.errors)
+    ? outcome.errors.map((entry) => {
+        if (!entry || typeof entry !== 'object') {
+          return { step: 'unexpected', error: scrub(entry) };
+        }
+        const copy = {};
+        for (const [key, value] of Object.entries(entry)) {
+          copy[key] = typeof value === 'string' ? scrub(value) : value;
+        }
+        return copy;
+      })
+    : [];
+  return {
+    ok: outcome.ok === true,
+    removed: Number.isFinite(outcome.removed) ? outcome.removed : 0,
+    added: Number.isFinite(outcome.added) ? outcome.added : 0,
+    errors,
+  };
 }
 
 function applyIntentToCard(card, intent) {
@@ -2017,18 +2151,19 @@ export async function main(argv = process.argv.slice(2), io = {}) {
 
   let options;
   try {
-    let defaultChatId = '';
-    if (shouldResolveDefaultChatId(argv)) {
-      defaultChatId = resolveDefaultChatId({
-        env: io.env ?? process.env,
-        envFile: prescanEnvFileArg(argv),
-        cwd: io.cwd,
-        packageRoot: io.packageRoot,
-        existsSync: io.existsSync,
-        readFileSync: io.readFileSync,
-      }).chat_id;
-    }
-    options = parseDecisionSendArgs(argv, { defaultChatId });
+    options = parseDecisionSendArgs(argv, {
+      resolveDefaultChatId: () => {
+        if (!shouldResolveDefaultChatId(argv)) return '';
+        return resolveDefaultChatId({
+          env: io.env ?? process.env,
+          envFile: prescanEnvFileArg(argv),
+          cwd: io.cwd,
+          packageRoot: io.packageRoot,
+          existsSync: io.existsSync,
+          readFileSync: io.readFileSync,
+        }).chat_id;
+      },
+    });
   } catch (error) {
     stderrWrite(`agent-lark-send: ${error.message}`);
     if (error instanceof UsageError) stderrWrite('Run with --help for usage.');
@@ -3003,6 +3138,94 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     }
   }
 
+  // v1.1.0 Layer ② (REQ-V11-009 / AC-21): fail-closed, read-only inbound ACK
+  // preflight runs after config + request/template validation and before any
+  // SDK load, Feishu call, store write, or inbox mutation. The inbox is
+  // constructed with ensureDir:false (baseline option name) and a dedicated
+  // epoch-millisecond clock; decision-send's ISO `now` is never reused.
+  const ackMessageId = options.ackMessageId;
+  const ackLeaseId = options.ackLeaseId;
+  const inboxNow = () => {
+    if (typeof io.inboxNow === 'function') {
+      try {
+        const value = io.inboxNow();
+        if (typeof value === 'number' && Number.isFinite(value)) return value;
+      } catch {
+        // fall through
+      }
+    }
+    if (typeof io.now === 'function') {
+      try {
+        const value = io.now();
+        if (typeof value === 'number' && Number.isFinite(value)) return value;
+      } catch {
+        // fall through
+      }
+    }
+    return Date.now();
+  };
+  const ackSleep =
+    typeof io.sleep === 'function'
+      ? io.sleep
+      : typeof io.waitSleep === 'function'
+        ? io.waitSleep
+        : undefined;
+  let ackInbox = null;
+  if (ackMessageId !== undefined) {
+    if (
+      typeof config.inboundInboxDir === 'string' &&
+      config.inboundInboxDir.trim() !== ''
+    ) {
+      try {
+        ackInbox = createConfiguredInbox(config, {
+          now: inboxNow,
+          scrubber: (text) => scrubConfiguredSecrets(text, liveSecrets),
+          ensure: false,
+        });
+      } catch (error) {
+        const code =
+          typeof error?.code === 'string' && error.code.startsWith('INBOX_')
+            ? error.code
+            : 'INBOX_NOT_CONFIGURED';
+        const message = scrubSecrets(
+          error?.message ?? 'AGENT_LARK_INBOUND_INBOX_DIR is not configured.',
+          liveSecrets,
+        ).split(/\r?\n/)[0];
+        stderrWrite(`agent-lark-send: ${code}: ${message}`);
+        return 2;
+      }
+    }
+    const preflight = await waitForAckablePreflight({
+      inbox: ackInbox,
+      messageId: ackMessageId,
+      ...(ackLeaseId !== undefined ? { leaseId: ackLeaseId } : {}),
+      now: inboxNow,
+      ...(ackSleep !== undefined ? { sleep: ackSleep } : {}),
+    });
+    if (!preflight.ok) {
+      const code =
+        typeof preflight.code === 'string' ? preflight.code : 'INBOX_ERROR';
+      const message = scrubSecrets(
+        preflight.message ?? 'Inbound ACK preflight failed.',
+        liveSecrets,
+      ).split(/\r?\n/)[0];
+      stderrWrite(`agent-lark-send: ${code}: ${message}`);
+      return 2;
+    }
+    if (preflight.action === 'none') {
+      const idempotent = {
+        ok: true,
+        idempotent: true,
+        skipped: true,
+        reason: 'already_acked',
+        ack: { ok: true, message_id: ackMessageId, status: 'already_acked' },
+      };
+      if (options.json) stdout.write(`${JSON.stringify(idempotent)}\n`);
+      else stdout.write(`Already acked: ${ackMessageId}\n`);
+      return 0;
+    }
+  }
+
   const logger = createLogger({
     level: config.logLevel,
     secrets: liveSecrets,
@@ -3082,6 +3305,71 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         ...(Array.isArray(result.warnings) ? result.warnings : []),
       ];
     }
+    // v1.1.0 Layer ② (REQ-V11-009 / AC-22..25): ACK is strictly last — only
+    // after the card was sent, persisted and read back. Failures/suppression
+    // never ACK or touch reactions; post-send ACK failures stay visible and
+    // never turn a delivered card into a failure or a duplicate-send retry.
+    if (ackMessageId !== undefined) {
+      if (result.ok !== true) {
+        result.ack = { ok: false, skipped: true, reason: 'send_failed' };
+      } else if (
+        typeof result.message_id !== 'string' ||
+        result.message_id === ''
+      ) {
+        result.ack = { ok: false, skipped: true, reason: 'feed_suppressed' };
+      } else {
+        const outcome = commitInboundAck({
+          inbox: ackInbox,
+          messageId: ackMessageId,
+          ...(ackLeaseId !== undefined ? { leaseId: ackLeaseId } : {}),
+          now: inboxNow,
+        });
+        if (outcome.ok) {
+          result.ack = {
+            ok: true,
+            message_id: ackMessageId,
+            status: outcome.status,
+          };
+        } else {
+          const ackCode =
+            typeof outcome.code === 'string' ? outcome.code : 'INBOX_ACK_FAILED';
+          result.ack = { ok: false, message_id: ackMessageId, code: ackCode };
+          const ackWarning = {
+            code: 'INBOUND_ACK_FAILED',
+            message_id: ackMessageId,
+            ack_code: ackCode,
+          };
+          result.warnings = [
+            ...(Array.isArray(result.warnings) ? result.warnings : []),
+            ackWarning,
+          ];
+        }
+        if (!options.noReaction) {
+          let reactionOutcome;
+          try {
+            reactionOutcome = await completeMessageReaction(client, {
+              messageId: ackMessageId,
+              workingEmoji: config.ackEmoji ?? DEFAULT_ACK_EMOJI,
+              doneEmoji: config.doneEmoji ?? DEFAULT_DONE_EMOJI,
+              logger,
+            });
+          } catch (error) {
+            reactionOutcome = {
+              ok: false,
+              removed: 0,
+              added: 0,
+              errors: [
+                {
+                  step: 'unexpected',
+                  error: error?.message ?? String(error ?? 'reaction failed'),
+                },
+              ],
+            };
+          }
+          result.reaction = sanitizeReactionOutcome(reactionOutcome, liveSecrets);
+        }
+      }
+    }
     const outwardResult = templateMode
       ? sanitizeTemplatePayload(result, liveSecrets)
       : result;
@@ -3142,6 +3430,20 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       stdout.write(
         `${templateMode ? sanitizeTemplateDiagnostic(line, liveSecrets) : line}\n`,
       );
+      if (outwardResult.ack?.ok === true && typeof outwardResult.ack.status === 'string') {
+        const ackLine = `Inbound ACK: ${outwardResult.ack.status}`;
+        stdout.write(
+          `${templateMode ? sanitizeTemplateDiagnostic(ackLine, liveSecrets) : ackLine}\n`,
+        );
+      } else if (
+        outwardResult.ack?.ok === false &&
+        typeof outwardResult.ack.code === 'string'
+      ) {
+        const warnLine = `agent-lark-send: warning: INBOUND_ACK_FAILED: ${outwardResult.ack.code}`;
+        stderrWrite(
+          templateMode ? sanitizeTemplateDiagnostic(warnLine, liveSecrets) : warnLine,
+        );
+      }
     }
     return 0;
   } catch (error) {

@@ -7,14 +7,14 @@ path and credential below is a placeholder.
 ## Before you start
 
 1. Install the published package from the npm registry (or use the pinned
-   `v1.0.0` tag-tarball fallback):
+   `v1.1.0` tag-tarball fallback):
 
    ```sh
    npm install -g agent-lark-ui
    ```
 
    ```sh
-   npm install -g https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz
+   npm install -g https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.1.0.tar.gz
    ```
 
 2. Create an operator-owned env file outside any repository, then lock it
@@ -29,10 +29,15 @@ path and credential below is a placeholder.
    the default bridge, optional with `agent-lark-bridge --local-hitl`) and
    `ALLOWED_USER_IDS`; optionally set `FEISHU_DOMAIN=feishu|lark` (`feishu`
    default → `open.feishu.cn`; `lark` → `open.larksuite.com`),
-   `AGENT_LARK_INBOUND_INBOX_DIR` for Durable Inbound Delivery, and
-   optionally `AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` to partition inbox
-   dispatch and consumer peek/claim by trimmed thread root (see
-   [`QUICKSTART.md`](QUICKSTART.md)).
+   `AGENT_LARK_INBOUND_INBOX_DIR` for Durable Inbound Delivery,
+   `AGENT_LARK_INBOUND_BATCH_BY_ROOT=true` to partition inbox dispatch and
+   consumer peek/claim by trimmed thread root, and
+   `AGENT_LARK_INBOUND_EARLY_FLUSH` / `AGENT_LARK_INBOUND_APPEND_MERGE`
+   (default `true` when the inbox is enabled; steer Early Flush and
+   `append_of` linkage). For recall handling subscribe
+   `im.message.recalled_v1` over long connection and read the event/permission
+   notes in [`QUICKSTART.md`](QUICKSTART.md); outbound recall is
+   `agent-lark-ui recall --message-id <id> [--json]`.
 
 3. Set `AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env` in every client
    configuration and every bridge process.
@@ -44,10 +49,10 @@ package:
 npx --yes --package agent-lark-ui -- agent-lark-mcp
 ```
 
-The pinned `v1.0.0` tag-tarball fallback is:
+The pinned `v1.1.0` tag-tarball fallback is:
 
 ```sh
-npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz -- agent-lark-mcp
+npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.1.0.tar.gz -- agent-lark-mcp
 ```
 
 On Node.js 26+, `npx` itself runs under Node and scans its own options; keep
@@ -99,7 +104,7 @@ Register the server with the CLI:
 ```sh
 codex mcp add agent-lark-ui \
   --env AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env \
-  -- npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz -- agent-lark-mcp
+  -- npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.1.0.tar.gz -- agent-lark-mcp
 ```
 
 Or edit `~/.codex/config.toml` directly:
@@ -107,7 +112,7 @@ Or edit `~/.codex/config.toml` directly:
 ```toml
 [mcp_servers.agent-lark-ui]
 command = "npx"
-args = ["--yes", "--package", "https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz", "--", "agent-lark-mcp"]
+args = ["--yes", "--package", "https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.1.0.tar.gz", "--", "agent-lark-mcp"]
 env = { AGENT_ENV_FILE = "/absolute/path/to/agent-lark-ui.env" }
 ```
 
@@ -124,7 +129,7 @@ Register the server with the CLI:
 ```sh
 claude mcp add --transport stdio agent-lark-ui \
   -e AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env \
-  -- npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz -- agent-lark-mcp
+  -- npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.1.0.tar.gz -- agent-lark-mcp
 ```
 
 Or commit a project-local `.mcp.json`:
@@ -137,7 +142,7 @@ Or commit a project-local `.mcp.json`:
       "args": [
         "--yes",
         "--package",
-        "https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz",
+        "https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.1.0.tar.gz",
         "--",
         "agent-lark-mcp"
       ],
@@ -166,7 +171,7 @@ Add the same `mcpServers` entry to `~/.cursor/mcp.json`:
       "args": [
         "--yes",
         "--package",
-        "https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz",
+        "https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.1.0.tar.gz",
         "--",
         "agent-lark-mcp"
       ],
@@ -195,7 +200,11 @@ default 50), `claim_inbound_batch` (optional `chat_id`, `limit` 1..50 default
 
 `send_decision_card` accepts one additive optional property `feed_dedup`
 (`{ file_path, dedup_key?, cooldown_ms?, burst_window_ms?,
-burst_cap_per_window? }`) for opt-in live-send feed dedup/coalescing. It is
+burst_cap_per_window? }`) for opt-in live-send feed dedup/coalescing, plus
+optional `ack_message_id` (≤ 256 chars) and `ack_lease_id` (≤ 128 chars, only
+with `ack_message_id`) to close the inbound inbox record and reaction in one
+step after a successful live send and store readback; an already-acked target
+returns an idempotent no-op with no duplicate card. `feed_dedup` is
 never auto-enabled from `AGENT_LARK_FEED_DEDUP_PATH` or config; `dry_run:
 true`, malformed values, unknown keys, blank/control paths and
 `burst_window_ms < cooldown_ms` return `INVALID_TOOL_ARGUMENTS` before compile,
@@ -203,10 +212,14 @@ channel init or filesystem writes. When present, suppression happens before
 Feishu send and HITL store persistence: the result is `{ ok: true, dry_run:
 false, template, request_id, card_schema: "2.0", warnings: [{ code:
 "FEED_SUPPRESSED" | "FEED_COALESCED", reason, suppressed_count,
-next_allowed_at }] }` (plus compiled warnings, no `message_id`). Approval
-priority bypasses suppression; omitted `feed_dedup` leaves behavior, response
-shape and disk writes unchanged. The same surface is available in CLI as
-`--feed-dedup-path <path>`.
+next_allowed_at }] }` (plus compiled warnings, no `message_id`), and a
+suppressed/coalesced send never ACKs the inbox or completes the reaction.
+Approval priority bypasses suppression; omitted `feed_dedup` leaves behavior,
+response shape and disk writes unchanged. The same surface is available in CLI
+as `--feed-dedup-path <path>`; the one-step CLI equivalent is
+`agent-lark-send --ack-message-id <id> [--ack-lease-id <lease>] [--no-reaction]`
+(ACK last, after send + persist/readback; failures never ACK or hide the
+outcome).
 
 MCP subtraction defaults match templates and CLI: omitted `allow_input`
 resolves to `false` with no rendered input control across all eight built-ins,
@@ -248,8 +261,22 @@ the same `(chat_id, trimmed root_id)` topic partitions as bridge dispatch
 (`deriveTopicBatchId`, empty-root fallback last, ACK stays by `message_id`).
 Derived inbound payloads and inbox records include additive deterministic
 `context_hint` (`has_explicit_mention`, `thread_root_id`,
-`related_request_id`), and batch payloads propagate the first ordered record's
-hint. The gateway remains a v1.0.0
+`related_request_id`, `delivery_intent` = `steer` | `queue`, default `queue`),
+and batch payloads propagate the first ordered record's hint. Steer intents
+(`/steer`, `!steer`, `/stop`, explicit mention or matched `related_request_id`)
+bypass the coalesce window under Early Flush (`AGENT_LARK_INBOUND_EARLY_FLUSH`,
+default `true` when the inbox is enabled), and fresh follow-up batches in the
+same thread root carry additive `append_of` (`AGENT_LARK_INBOUND_APPEND_MERGE`,
+default `true`). Incoming `im.message.recalled_v1` events mark matching inbox
+records `recalled` (terminal, excluded from claim/peek/retry/sweep/GC-resurrect;
+`ackInboundMessages` and MCP `ack_inbound_messages` return a `recalled` bucket,
+never `acked`, while CLI `agent-lark-ui inbox ack` currently omits that bucket
+from its output); outbound
+`agent-lark-ui recall` calls `im.message.delete` once and fails closed with
+sanitized `FEISHU_API_ERROR`. New `recalled` records are one-way compatible:
+do not share the inbox directory with a 1.0.0 reader or downgrade in place;
+quiesce, drain/archive or delete the records, then start the older reader on
+a clean inbox. The gateway remains a v1.1.0
 Doorbell: its `Idempotency-Key` and `batch_id` never rotate, and delivery is
 at-least-once. Inbox logs are structured (`inbound_dispatch` /
 `inbound_dead_letter`) with sanitized errors; all errors use the closed
@@ -376,5 +403,5 @@ environment variables and `ExecStart` equivalent.
   MCP client.
 - **`npx` on Node.js 26+ intercepts `--env-file`** — keep `--` between the
   package spec and the bin name (as in the commands above, for example
-  `npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.0.0.tar.gz -- agent-lark-mcp --env-file /absolute/path/to/agent-lark-ui.env`),
+  `npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.1.0.tar.gz -- agent-lark-mcp --env-file /absolute/path/to/agent-lark-ui.env`),
   or use the installed bin / `AGENT_ENV_FILE` instead.

@@ -119,9 +119,11 @@ test('README and docs internal vocabulary fail with file-specific codes', () => 
 test('release notes allow historical docs but reject current-version specs links', () => {
   withFixture(
     {
+      'package.json': JSON.stringify({ name: 'agent-lark-ui', version: '1.1.0' }),
       'README.md': '# Readme\n',
       'docs/releases/v0.6.0.md': '# v0.6.0\n\n[Old](../specs/whatever.md)\n',
-      'docs/releases/v1.0.0.md': '# v1.0.0\n\n[Spec](../specs/feature.md)\n',
+      'docs/releases/v1.0.0.md': '# v1.0.0\n\n[Historical](../specs/feature.md)\n',
+      'docs/releases/v1.1.0.md': '# v1.1.0\n\n[Current](../specs/feature.md)\n',
       'docs/specs/feature.md': '# Feature\n',
     },
     (root) => {
@@ -129,7 +131,7 @@ test('release notes allow historical docs but reject current-version specs links
       assert.equal(result.ok, false);
       const vocab = result.findings.filter((finding) => finding.code === 'DOCS_INTERNAL_VOCAB');
       assert.equal(vocab.length, 1);
-      assert.equal(vocab[0].file, 'docs/releases/v1.0.0.md');
+      assert.equal(vocab[0].file, 'docs/releases/v1.1.0.md');
       assert.equal(vocab[0].target, 'specs/');
     },
   );
@@ -162,4 +164,54 @@ test('guard imports only Node builtins', () => {
   const specs = [...source.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
   assert.ok(specs.length > 0);
   assert.ok(specs.every((specifier) => specifier.startsWith('node:')));
+});
+
+test('repository docs document recall, one-step ACK, additive fields and the onboarding boundary', () => {
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+  const quickstart = read('docs/QUICKSTART.md');
+  const integrations = read('docs/INTEGRATIONS.md');
+  const onboarding = read('docs/AGENT-ONBOARDING.md');
+  const protocol = read('docs/protocol.md');
+  const skill = read('skills/agent-lark-ui/SKILL.md');
+  for (const token of [
+    'im.message.recalled_v1',
+    'agent-lark-ui recall --message-id',
+    '--ack-message-id',
+    '--ack-lease-id',
+    '--no-reaction',
+    'AGENT_LARK_INBOUND_EARLY_FLUSH',
+    'AGENT_LARK_INBOUND_APPEND_MERGE',
+    'delivery_intent',
+    'append_of',
+    'recalled',
+    'registerApp',
+    'addons',
+  ]) {
+    assert.ok(quickstart.includes(token), `QUICKSTART missing ${token}`);
+  }
+  assert.match(quickstart, /one-way|downgrade/i);
+  for (const token of ['agent-lark-ui recall', '--ack-message-id', 'delivery_intent', 'append_of', 'recalled']) {
+    assert.ok(integrations.includes(token), `INTEGRATIONS missing ${token}`);
+  }
+  for (const token of ['registerApp', 'addons', 'recalled', 'agent-lark-ui recall']) {
+    assert.ok(onboarding.includes(token), `AGENT-ONBOARDING missing ${token}`);
+  }
+  for (const token of ['im.message.recalled_v1', 'ack_message_id', 'ack_lease_id', 'INBOUND_ACK_FAILED']) {
+    assert.ok(protocol.includes(token), `protocol missing ${token}`);
+  }
+  for (const token of ['agent-lark-ui recall', 'recalled', 'delivery_intent', 'append_of', '--ack-message-id']) {
+    assert.ok(skill.includes(token), `SKILL missing ${token}`);
+  }
+  for (const rel of [
+    'README.md',
+    'docs/QUICKSTART.md',
+    'docs/INTEGRATIONS.md',
+    'docs/AGENT-ONBOARDING.md',
+    'docs/protocol.md',
+    'skills/agent-lark-ui/SKILL.md',
+  ]) {
+    const text = read(rel);
+    assert.equal(/agent-lark-ui\s+onboard\b/.test(text), false, `${rel} must not advertise onboard`);
+    assert.equal(/--profile\s+(?:full|minimal)/.test(text), false, `${rel} must not advertise onboard profiles`);
+  }
 });

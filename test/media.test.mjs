@@ -8,6 +8,7 @@ import { Readable } from 'node:stream';
 import {
   DEFAULT_MEDIA_MAX_BYTES,
   DEFAULT_MEDIA_MAX_FILES,
+  DEFAULT_MEDIA_STREAM_TIMEOUT_MS,
   DEFAULT_MEDIA_TTL_MS,
   MAX_UPLOAD_BYTES,
   MediaError,
@@ -15,6 +16,7 @@ import {
   downloadMessageImage,
   inspectImageFile,
   pruneMediaDir,
+  readStreamCapped,
   sanitizeMediaSegment,
   uploadImage,
 } from '../src/media.mjs';
@@ -617,4 +619,108 @@ test('uploadImage contains late stream errors after a resolved upload', { timeou
   stream.emit('error', new Error('late disk failure'));
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(stream.destroyed, true);
+});
+
+test('readStreamCapped destroys a hung async iterable and throws MediaError on idle timeout', { timeout: 3000 }, async () => {
+  assert.equal(DEFAULT_MEDIA_STREAM_TIMEOUT_MS, 30_000);
+  let destroyed = false;
+  let returned = false;
+  const hungStream = {
+    destroy() {
+      destroyed = true;
+    },
+    [Symbol.asyncIterator]() {
+      let emittedFirst = false;
+      return {
+        next() {
+          if (!emittedFirst) {
+            emittedFirst = true;
+            return Promise.resolve({ value: PNG_HEADER, done: false });
+          }
+          // Stall indefinitely before the second chunk.
+          return new Promise(() => {});
+        },
+        return() {
+          returned = true;
+          return Promise.resolve({ value: undefined, done: true });
+        },
+      };
+    },
+  };
+
+  await assert.rejects(
+    () => readStreamCapped(hungStream, 1024, 'hung-image', 30),
+    (error) =>
+      error instanceof MediaError &&
+      error.code === 'MEDIA_STREAM_TIMEOUT' &&
+      /timed out after 30ms/.test(error.message),
+  );
+  assert.equal(destroyed, true);
+  assert.equal(returned, true);
+});
+
+test('readStreamCapped resets idle timer per chunk and clears its timer on normal completion', { timeout: 3000 }, async (t) => {
+  const clearSpy = t.mock.method(globalThis, 'clearTimeout');
+  const slowChunks = {
+    [Symbol.asyncIterator]() {
+      const payloads = [PNG_HEADER, Buffer.from('part-1'), Buffer.from('part-2')];
+      let index = 0;
+      return {
+        next() {
+          if (index >= payloads.length) {
+            return Promise.resolve({ value: undefined, done: true });
+          }
+          const value = payloads[index++];
+          return new Promise((resolve) =>
+            setTimeout(() => resolve({ value, done: false }), 15),
+          );
+        },
+      };
+    },
+  };
+
+  // Total time (~45ms) exceeds the per-chunk idle timeout (35ms), so this only
+  // passes when the idle timer resets on every chunk.
+  const buf = await readStreamCapped(slowChunks, 1024, 'chunked-image', 35);
+  assert.deepEqual(
+    buf,
+    Buffer.concat([PNG_HEADER, Buffer.from('part-1'), Buffer.from('part-2')]),
+  );
+  assert.ok(clearSpy.mock.callCount() >= 4, 'idle timer must be cleared after each chunk and completion');
+});
+
+test('downloadMessageImage times out a hung writeFile response and cleans up temp files', { timeout: 3000 }, async (t) => {
+  const dir = tempDir(t);
+  let destroyed = false;
+  let capturedTmpPath = null;
+  const { client } = makeGetClient(() => ({
+    destroy() {
+      destroyed = true;
+    },
+    writeFile: (tmpPath) => {
+      capturedTmpPath = tmpPath;
+      fs.writeFileSync(tmpPath, PNG_HEADER);
+      return new Promise(() => {});
+    },
+  }));
+
+  await assert.rejects(
+    () =>
+      downloadMessageImage({
+        client,
+        messageId: 'om_hung_wf',
+        imageKey: 'img_hung_wf',
+        mediaDir: dir,
+        streamTimeoutMs: 30,
+      }),
+    (error) =>
+      error instanceof MediaError &&
+      error.code === 'MEDIA_STREAM_TIMEOUT' &&
+      /writeFile timed out after 30ms/.test(error.message),
+  );
+
+  assert.equal(destroyed, true);
+  assert.ok(capturedTmpPath);
+  assert.equal(fs.existsSync(capturedTmpPath), false, 'temp file must be removed on timeout');
+  assert.deepEqual(fs.readdirSync(dir), []);
 });

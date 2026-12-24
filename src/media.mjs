@@ -22,6 +22,7 @@ export const DEFAULT_MEDIA_MAX_BYTES = 10 * 1024 * 1024;
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 export const DEFAULT_MEDIA_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_MEDIA_MAX_FILES = 200;
+export const DEFAULT_MEDIA_STREAM_TIMEOUT_MS = 30_000;
 
 export const SUPPORTED_IMAGE_EXTENSIONS = Object.freeze([
   'png',
@@ -210,24 +211,98 @@ export function pruneMediaDir(
   return result;
 }
 
-async function readStreamCapped(stream, maxBytes, label) {
+export async function readStreamCapped(
+  stream,
+  maxBytes,
+  label,
+  timeoutMs = DEFAULT_MEDIA_STREAM_TIMEOUT_MS,
+) {
   if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') {
     throw new MediaError(`${label}: Feishu response is not a readable stream.`, {
       code: 'MEDIA_STREAM_INVALID',
     });
   }
+  const effectiveTimeoutMs =
+    Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : DEFAULT_MEDIA_STREAM_TIMEOUT_MS;
+
+  const destroyStream = () => {
+    if (typeof stream.destroy === 'function') {
+      try {
+        stream.destroy();
+      } catch {
+        // Best-effort cancel.
+      }
+    }
+  };
+
+  const iterator = stream[Symbol.asyncIterator]();
   const chunks = [];
   let total = 0;
+  let timer = null;
+
+  const clearIdleTimer = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const nextWithIdleTimeout = () =>
+    new Promise((resolve, reject) => {
+      let settled = false;
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        timer = null;
+        destroyStream();
+        if (typeof iterator.return === 'function') {
+          try {
+            Promise.resolve(iterator.return()).catch(() => {});
+          } catch {
+            // Best-effort iterator cleanup.
+          }
+        }
+        reject(
+          new MediaError(
+            `${label}: image stream timed out after ${effectiveTimeoutMs}ms without data.`,
+            { code: 'MEDIA_STREAM_TIMEOUT' },
+          ),
+        );
+      }, effectiveTimeoutMs);
+
+      Promise.resolve()
+        .then(() => iterator.next())
+        .then(
+          (result) => {
+            if (settled) return;
+            settled = true;
+            clearIdleTimer();
+            resolve(result);
+          },
+          (error) => {
+            if (settled) return;
+            settled = true;
+            clearIdleTimer();
+            reject(error);
+          },
+        );
+    });
+
   try {
-    for await (const chunk of stream) {
+    while (true) {
+      const { value: chunk, done } = await nextWithIdleTimeout();
+      if (done) break;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.length;
       if (total > maxBytes) {
-        if (typeof stream.destroy === 'function') {
+        destroyStream();
+        if (typeof iterator.return === 'function') {
           try {
-            stream.destroy();
+            await iterator.return();
           } catch {
-            // Best-effort cancel.
+            // Best-effort iterator cleanup.
           }
         }
         throw new MediaError(
@@ -238,22 +313,79 @@ async function readStreamCapped(stream, maxBytes, label) {
       chunks.push(buf);
     }
   } catch (error) {
+    clearIdleTimer();
     if (error instanceof MediaError) throw error;
     throw new MediaError(
       `${label}: failed while reading image stream: ${error?.message ?? error}`,
       { code: 'MEDIA_DOWNLOAD_FAILED', cause: error },
     );
+  } finally {
+    clearIdleTimer();
   }
   return Buffer.concat(chunks, total);
 }
 
-async function readViaWriteFile(response, dir, maxBytes, label) {
+async function readViaWriteFile(
+  response,
+  dir,
+  maxBytes,
+  label,
+  timeoutMs = DEFAULT_MEDIA_STREAM_TIMEOUT_MS,
+) {
+  const effectiveTimeoutMs =
+    Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : DEFAULT_MEDIA_STREAM_TIMEOUT_MS;
   const tmpPath = path.join(
     dir,
     `.download-${process.pid}-${crypto.randomBytes(8).toString('hex')}.tmp`,
   );
+  let timer = null;
+  const clearDeadline = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
   try {
-    await response.writeFile(tmpPath);
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        timer = null;
+        if (typeof response?.destroy === 'function') {
+          try {
+            response.destroy();
+          } catch {
+            // Best-effort cancel.
+          }
+        }
+        reject(
+          new MediaError(
+            `${label}: SDK writeFile timed out after ${effectiveTimeoutMs}ms.`,
+            { code: 'MEDIA_STREAM_TIMEOUT' },
+          ),
+        );
+      }, effectiveTimeoutMs);
+
+      Promise.resolve()
+        .then(() => response.writeFile(tmpPath))
+        .then(
+          (result) => {
+            if (settled) return;
+            settled = true;
+            clearDeadline();
+            resolve(result);
+          },
+          (error) => {
+            if (settled) return;
+            settled = true;
+            clearDeadline();
+            reject(error);
+          },
+        );
+    });
     const stat = fs.lstatSync(tmpPath);
     if (!stat.isFile()) {
       throw new MediaError(`${label}: SDK writeFile did not produce a regular file.`, {
@@ -279,6 +411,7 @@ async function readViaWriteFile(response, dir, maxBytes, label) {
       { code: 'MEDIA_DOWNLOAD_FAILED', cause: error },
     );
   } finally {
+    clearDeadline();
     try {
       fs.rmSync(tmpPath, { force: true });
     } catch {
@@ -287,7 +420,7 @@ async function readViaWriteFile(response, dir, maxBytes, label) {
   }
 }
 
-async function readImageBytes(response, { dir, maxBytes, label }) {
+async function readImageBytes(response, { dir, maxBytes, label, streamTimeoutMs }) {
   if (Buffer.isBuffer(response) || response instanceof Uint8Array) {
     const buf = Buffer.from(response);
     if (buf.length > maxBytes) {
@@ -309,7 +442,7 @@ async function readImageBytes(response, { dir, maxBytes, label }) {
         { code: 'MEDIA_STREAM_INVALID', cause: error },
       );
     }
-    return readStreamCapped(stream, maxBytes, label);
+    return readStreamCapped(stream, maxBytes, label, streamTimeoutMs);
   }
 
   if (
@@ -317,11 +450,11 @@ async function readImageBytes(response, { dir, maxBytes, label }) {
     (typeof response[Symbol.asyncIterator] === 'function' ||
       typeof response.pipe === 'function')
   ) {
-    return readStreamCapped(response, maxBytes, label);
+    return readStreamCapped(response, maxBytes, label, streamTimeoutMs);
   }
 
   if (response && typeof response.writeFile === 'function') {
-    return readViaWriteFile(response, dir, maxBytes, label);
+    return readViaWriteFile(response, dir, maxBytes, label, streamTimeoutMs);
   }
 
   throw new MediaError(
@@ -341,6 +474,7 @@ async function readImageBytes(response, { dir, maxBytes, label }) {
  * @param {number} [params.maxBytes]
  * @param {number} [params.ttlMs]
  * @param {number} [params.maxFiles]
+ * @param {number} [params.streamTimeoutMs]
  * @param {number|(() => number)} [params.now]
  * @param {object} [params.logger]
  * @returns {Promise<{type: 'image', image_key: string, path: string, bytes: number, ext: string}>}
@@ -353,6 +487,7 @@ export async function downloadMessageImage({
   maxBytes = DEFAULT_MEDIA_MAX_BYTES,
   ttlMs = DEFAULT_MEDIA_TTL_MS,
   maxFiles = DEFAULT_MEDIA_MAX_FILES,
+  streamTimeoutMs = DEFAULT_MEDIA_STREAM_TIMEOUT_MS,
   now = Date.now,
   logger,
 } = {}) {
@@ -405,7 +540,12 @@ export async function downloadMessageImage({
     );
   }
 
-  const buffer = await readImageBytes(response, { dir, maxBytes, label });
+  const buffer = await readImageBytes(response, {
+    dir,
+    maxBytes,
+    label,
+    streamTimeoutMs,
+  });
   if (buffer.length === 0) {
     throw new MediaError(`${label}: downloaded image is empty.`, {
       code: 'MEDIA_EMPTY',

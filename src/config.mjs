@@ -19,6 +19,8 @@ import {
   DEFAULT_WEBHOOK_MAX_RETRIES,
   WEBHOOK_FORMATS,
 } from './adapters/webhook.mjs';
+import { DEFAULT_MEDIA_STREAM_TIMEOUT_MS } from './media.mjs';
+import { DEFAULT_FEISHU_API_TIMEOUT_MS } from './sdk.mjs';
 
 /** Package root (`agent-lark-ui`). */
 export const PACKAGE_ROOT = path.resolve(
@@ -574,6 +576,11 @@ export function loadConfig({
   );
 
   const feishuDomain = parseFeishuDomain(getAny(['FEISHU_DOMAIN']));
+  const feishuApiTimeoutMs = parsePositiveInt(
+    getAny(['FEISHU_API_TIMEOUT_MS', 'AGENT_FEISHU_API_TIMEOUT_MS']),
+    DEFAULT_FEISHU_API_TIMEOUT_MS,
+    'FEISHU_API_TIMEOUT_MS (or AGENT_FEISHU_API_TIMEOUT_MS)',
+  );
 
   const rawLocalHitl = raw('AGENT_HITL_LOCAL_ONLY').trim();
   let envLocalHitl = false;
@@ -724,6 +731,11 @@ export function loadConfig({
     200,
     'AGENT_MEDIA_MAX_FILES (or MEDIA_MAX_FILES)',
   );
+  const mediaStreamTimeoutMs = parsePositiveInt(
+    getAny(['AGENT_MEDIA_STREAM_TIMEOUT_MS', 'MEDIA_STREAM_TIMEOUT_MS']),
+    DEFAULT_MEDIA_STREAM_TIMEOUT_MS,
+    'AGENT_MEDIA_STREAM_TIMEOUT_MS (or MEDIA_STREAM_TIMEOUT_MS)',
+  );
 
   // --- UX-003: merge_forward auto-expansion bounds -------------------------
   // All four bounds fail closed to the documented safe defaults.
@@ -796,6 +808,7 @@ export function loadConfig({
     appId,
     appSecret,
     feishuDomain,
+    feishuApiTimeoutMs,
     localHitl: effectiveLocalHitl,
     webhookUrl,
     webhookDisplay: webhookUrl ? redactUrl(webhookUrl) : '',
@@ -820,6 +833,7 @@ export function loadConfig({
     mediaUploadMaxBytes,
     mediaTtlMs,
     mediaMaxFiles,
+    mediaStreamTimeoutMs,
     mergeForwardMaxDepth,
     mergeForwardMaxMessages,
     mergeForwardMaxItemChars,
@@ -851,6 +865,7 @@ export function describeConfig(config) {
   return {
     app_id: config.appId,
     feishu_domain: config.feishuDomain ?? 'feishu',
+    feishu_api_timeout_ms: config.feishuApiTimeoutMs ?? null,
     local_hitl: config.localHitl === true,
     env_file: config.envFile ?? '(none)',
     webhook: config.webhookDisplay || '(not configured)',
@@ -871,6 +886,7 @@ export function describeConfig(config) {
     media_max_bytes: config.mediaMaxBytes ?? null,
     media_ttl_ms: config.mediaTtlMs ?? null,
     media_max_files: config.mediaMaxFiles ?? null,
+    media_stream_timeout_ms: config.mediaStreamTimeoutMs ?? null,
     outbox_store: config.outboxPath ?? '(disabled)',
     outbox_drain_ms: config.outboxDrainMs ?? null,
     outbox_compact_ms: config.outboxCompactMs ?? null,

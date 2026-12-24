@@ -1206,6 +1206,14 @@ export function createIncomingHandler({
   return handleFeishuEvent;
 }
 
+function compareNewestFirst(a, b) {
+  return (
+    b.received_at - a.received_at ||
+    b.state_version - a.state_version ||
+    String(b.message_id).localeCompare(String(a.message_id))
+  );
+}
+
 /**
  * Watermark reconciliation sweep: per-chat cursors, shared gates, bounded paging.
  */
@@ -1236,7 +1244,27 @@ export async function runInboundSweep({
       if (id) chats.add(id);
     }
   }
-  for (const id of inbox.listChatIds()) chats.add(id);
+  let chatTypeByChat = null;
+  if (typeof inbox.snapshot === 'function') {
+    const snapshotRecords = inbox.snapshot();
+    chatTypeByChat = new Map();
+    const bestRecordByChat = new Map();
+    if (Array.isArray(snapshotRecords)) {
+      for (const record of snapshotRecords) {
+        const chatId = record?.chat_id;
+        if (!chatId) continue;
+        chats.add(chatId);
+        if (!record.chat_type) continue;
+        const currentBest = bestRecordByChat.get(chatId);
+        if (!currentBest || compareNewestFirst(record, currentBest) < 0) {
+          bestRecordByChat.set(chatId, record);
+          chatTypeByChat.set(chatId, record.chat_type);
+        }
+      }
+    }
+  } else {
+    for (const id of inbox.listChatIds()) chats.add(id);
+  }
   const maxPages = Number(config.inboundSweepMaxPages ?? 20);
   const bootstrapMs = Number(config.inboundSweepBootstrapMs ?? 86_400_000);
   const nowValue = nowMs();
@@ -1245,8 +1273,9 @@ export async function runInboundSweep({
     const cursor = inbox.sweepCursor(chatId);
     const startTime = cursor > 0 ? cursor : bootstrapMs > 0 ? nowValue - bootstrapMs : nowValue;
     const startTimeSeconds = Math.max(0, Math.floor(startTime / 1000));
-    const chatType =
-      inbox.listByChat(chatId).find((record) => record.chat_type)?.chat_type ?? '';
+    const chatType = chatTypeByChat
+      ? chatTypeByChat.get(chatId) ?? ''
+      : inbox.listByChat(chatId).find((record) => record.chat_type)?.chat_type ?? '';
     let pageToken;
     const seenTokens = new Set();
     let pages = 0;

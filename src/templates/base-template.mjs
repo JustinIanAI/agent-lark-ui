@@ -1085,6 +1085,11 @@ export class BaseDecisionTemplate {
         );
       }
       sanitized.request.subject_id = subjectBinding.subjectId;
+      for (const block of sanitized.blocks) {
+        if (block?.type === 'actions' && block.request && typeof block.request === 'object') {
+          block.request.subject_id = subjectBinding.subjectId;
+        }
+      }
     }
 
     return sanitized;

@@ -13,22 +13,12 @@
  *   - a self-describing JSON Schema + minimal example via `getSchema()`
  */
 
+import { validateBlocks } from '../blocks.mjs';
 import {
-  validateBlocks,
-} from '../blocks.mjs';
-import { fitsCardBudget } from '../card-budget.mjs';
-import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
-import { renderL4Blocks, sanitizeL4Warnings } from '../l4-pipeline.mjs';
-import { headerTemplateFor } from '../hitl-card.mjs';
-import {
-  HITL_PROTOCOL,
-  validateDecisionRequest,
-} from '../hitl-protocol.mjs';
-import {
-  ComposerError,
-  composeDecisionSurface,
-  composeDecisionSurfaceSync,
-} from '../ui-composer.mjs';
+  BaseDecisionTemplate,
+  REQUEST_ID_RE,
+  buildEnvelopeJsonSchema,
+} from './base-template.mjs';
 import {
   generateCandidate,
   isSafeHttpUrlValue,
@@ -36,28 +26,16 @@ import {
   pickSafeUrl,
   safeText,
 } from './example-safe.mjs';
-import {
-  normalizeTemplateSecrets,
-  sanitizeProtocolDiagnostic,
-  sanitizeTemplateDiagnostic,
-  sanitizeTemplatePayload,
-  sanitizeTemplateText,
-  sanitizeTemplateUrl,
-} from './sanitize.mjs';
+import { sanitizeTemplateUrl } from './sanitize.mjs';
 import {
   TemplateValidationError,
-  contextSecrets,
   deepFreeze,
   errorEntry,
   isHttpUrl,
   isPlainObject,
   missingEntry,
   normalizeMultiline,
-  protocolHint,
-  sanitizeDiagnostics,
-  sanitizeInputValue,
-  truncateText,
-  validateSourceBot,
+  resolveDefaultHeaderTemplate,
 } from './shared.mjs';
 
 export { TemplateValidationError };
@@ -83,11 +61,9 @@ export const DEFAULT_PR_REVIEW_OPTIONS = Object.freeze([
   Object.freeze({ id: 'hold', label: '⏸️ 暂缓合并', style: 'danger' }),
 ]);
 
-const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const HEAD_SHA_RE = /^[0-9a-fA-F]{7,40}$/;
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
-const UNSAFE_MARKDOWN_URL_RE = /[\s()[\]<>`\\]/;
 
 const MAX_VERDICT_SUMMARY = 4000;
 const MAX_PR_TITLE = 300;
@@ -114,29 +90,16 @@ const MAX_HIGHLIGHT_MODULE = 200;
 const MAX_HIGHLIGHT_SUMMARY = 1000;
 const MAX_HIGHLIGHT_FILES = 20;
 const MAX_HIGHLIGHT_FILE = 500;
-const MAX_IMAGES = 5;
-const MAX_TABLES = 3;
 
-const TOP_LEVEL_FIELDS = Object.freeze([
-  'request_id',
-  'source_bot',
-  'source_agent',
-  'goal_id',
-  'item_id',
+const DOMAIN_FIELDS = Object.freeze([
   'pr',
   'verdict_summary',
   'ci_status',
-  'options',
   'review',
   'checks',
   'risks',
   'diff_summary',
   'evidence_markdown',
-  'images',
-  'tables',
-  'urgency',
-  'expires_at',
-  'allow_input',
   'review_bug_matrix',
   'review_links',
   'review_rounds',
@@ -144,21 +107,11 @@ const TOP_LEVEL_FIELDS = Object.freeze([
   'change_highlights',
 ]);
 
-const TOP_LEVEL_HINT = `Allowed fields: ${TOP_LEVEL_FIELDS.join(', ')}.`;
-
-const CI_TONES = Object.freeze({
-  passed: 'success',
-  failed: 'danger',
-  pending: 'warning',
-  unknown: 'info',
-});
-
-const REVIEW_TONES = Object.freeze({
-  approved: 'success',
-  changes_requested: 'danger',
-  commented: 'info',
-  pending: 'warning',
-});
+const REQUIRED_DOMAIN_FIELDS = Object.freeze([
+  'pr',
+  'verdict_summary',
+  'ci_status',
+]);
 
 function hasControlChar(value) {
   return typeof value === 'string' && CONTROL_CHAR_RE.test(value);
@@ -166,36 +119,6 @@ function hasControlChar(value) {
 
 function hasSingleLineControl(value) {
   return typeof value === 'string' && SINGLE_LINE_CONTROL_RE.test(value);
-}
-
-function sanitizeInput(input, secrets) {
-  if (!isPlainObject(input)) return input;
-  const cloned = sanitizeInputValue(input, secrets, { sanitizeKeys: true });
-  if (isPlainObject(cloned.pr) && typeof input.pr?.url === 'string') {
-    cloned.pr.url = sanitizeTemplateUrl(input.pr.url, secrets);
-  }
-  if (isPlainObject(cloned.review) && typeof input.review?.url === 'string') {
-    cloned.review.url = sanitizeTemplateUrl(input.review.url, secrets);
-  }
-  for (const field of ['verdict_summary', 'diff_summary', 'evidence_markdown', 'plan_summary']) {
-    if (typeof cloned[field] === 'string') {
-      cloned[field] = normalizeMultiline(cloned[field]);
-    }
-  }
-  if (Array.isArray(cloned.review_rounds)) {
-    for (const round of cloned.review_rounds) {
-      if (isPlainObject(round) && typeof round.url === 'string') {
-        round.url = sanitizeTemplateUrl(round.url, secrets);
-      }
-    }
-  }
-  if (isPlainObject(cloned.ci_status) && typeof cloned.ci_status.summary === 'string') {
-    cloned.ci_status.summary = normalizeMultiline(cloned.ci_status.summary);
-  }
-  if (isPlainObject(cloned.review) && typeof cloned.review.summary === 'string') {
-    cloned.review.summary = normalizeMultiline(cloned.review.summary);
-  }
-  return cloned;
 }
 
 /**
@@ -1382,306 +1305,6 @@ export function detectLowSignalSummary(fields) {
   return warnings;
 }
 
-function validateInternal(rawInput, secrets = []) {
-  const missing = [];
-  const errors = [];
-  const input = sanitizeInput(rawInput, secrets);
-
-  if (!isPlainObject(input)) {
-    const hint =
-      'Provide a JSON object with request_id, source_bot (or source_agent), pr, verdict_summary and ci_status.';
-    return {
-      ok: false,
-      code: 'MISSING_REQUIRED_EVIDENCE',
-      template: PR_REVIEW_TEMPLATE,
-      missing: [
-        missingEntry('request_id', 'template input must be a plain object', hint),
-        missingEntry('source_bot', 'template input must be a plain object', hint),
-        missingEntry('pr', 'template input must be a plain object', hint),
-        missingEntry('verdict_summary', 'template input must be a plain object', hint),
-        missingEntry('ci_status', 'template input must be a plain object', hint),
-      ],
-    };
-  }
-
-  for (const key of Object.keys(input)) {
-    if (!TOP_LEVEL_FIELDS.includes(key)) {
-      errors.push(
-        errorEntry(
-          '$',
-          'UNKNOWN_FIELD',
-          'is not part of pr-review',
-          TOP_LEVEL_HINT,
-        ),
-      );
-    }
-  }
-
-  let requestId = null;
-  if (input.request_id === undefined || input.request_id === null) {
-    missing.push(
-      missingEntry(
-        'request_id',
-        'is required',
-        'Generate a unique request_id (1-128 chars of [A-Za-z0-9._:-], starting alphanumeric), e.g. "req_pr_review_123".',
-      ),
-    );
-  } else if (
-    typeof input.request_id !== 'string' ||
-    !REQUEST_ID_RE.test(input.request_id)
-  ) {
-    missing.push(
-      missingEntry(
-        'request_id',
-        'must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric',
-        'Generate a unique request_id, e.g. "req_pr_review_123".',
-      ),
-    );
-  } else {
-    requestId = input.request_id;
-  }
-
-  const sourceBot = validateSourceBot(input, missing, {
-    exampleBot: 'pr-reviewer',
-    checkOwnProperty: false,
-  });
-  const pr = validatePr(input.pr, missing, errors);
-  const verdictSummary = checkRequiredString(
-    missing,
-    input.verdict_summary,
-    'verdict_summary',
-    {
-      max: MAX_VERDICT_SUMMARY,
-      hint: 'Provide a concise 1-3 line review conclusion for the approver.',
-    },
-  );
-  const ciStatus = validateCiStatus(input.ci_status, missing, errors);
-
-  // Validate optional slots even when required fields are missing so the
-  // caller gets one complete self-healing report.
-  const review = validateReview(input.review, errors);
-  const checks = validateChecks(input.checks, errors);
-  const risks = validateRisks(input.risks, errors);
-  const diffSummary = validateTextSlot(
-    input.diff_summary,
-    'diff_summary',
-    errors,
-    { hint: 'Provide a markdown diff summary (max 20000 chars).' },
-  );
-  const evidenceMarkdown = validateTextSlot(
-    input.evidence_markdown,
-    'evidence_markdown',
-    errors,
-    { hint: 'Provide markdown evidence (max 20000 chars).' },
-  );
-
-  // UX-006 (Slice 2): review_bug_matrix + review_links are additive optional
-  // evidence slots. Validation reuses the safe-blocks IR validators so
-  // malformed matrix/link evidence fails closed through this structured report.
-  const reviewBugMatrix = validateReviewBugMatrix(input.review_bug_matrix, errors);
-  const reviewLinks = validateReviewLinks(input.review_links, errors);
-  const reviewRounds = validateReviewRounds(input.review_rounds, errors);
-  if (
-    input.review_rounds !== undefined &&
-    input.review_rounds !== null &&
-    input.review_bug_matrix !== undefined &&
-    input.review_bug_matrix !== null
-  ) {
-    errors.push(
-      errorEntry(
-        'review_rounds',
-        'CONFLICTING_REVIEW_EVIDENCE',
-        'review_rounds cannot be combined with review_bug_matrix',
-        'Provide either review_rounds or review_bug_matrix, not both.',
-      ),
-    );
-  }
-  const planSummary = validatePlanSummary(input.plan_summary, errors);
-  const changeHighlights = validateChangeHighlights(input.change_highlights, errors);
-
-  if (input.options !== undefined) {
-    if (!Array.isArray(input.options)) {
-
-      missing.push(
-        missingEntry(
-          'options',
-          'must be an array of 2-4 options when provided; omit options to use the defaults',
-          protocolHint('options'),
-        ),
-      );
-    } else {
-      for (let index = 0; index < input.options.length; index += 1) {
-        if (!Object.prototype.hasOwnProperty.call(input.options, index)) {
-          missing.push(
-            missingEntry(
-              `options[${index}]`,
-              'sparse array holes are not allowed',
-              protocolHint('options'),
-            ),
-          );
-        }
-      }
-    }
-  }
-
-  for (const field of ['images', 'tables']) {
-    const value = input[field];
-    if (!Array.isArray(value)) continue;
-    for (let index = 0; index < value.length; index += 1) {
-      if (!Object.prototype.hasOwnProperty.call(value, index)) {
-        errors.push(
-          errorEntry(
-            `${field}[${index}]`,
-            'SPARSE_ARRAY',
-            'sparse array holes are not allowed',
-            `Provide a dense ${field} array with no empty slots.`,
-          ),
-        );
-      }
-    }
-  }
-
-  if (missing.length > 0) {
-    const result = {
-      ok: false,
-      code: 'MISSING_REQUIRED_EVIDENCE',
-      template: PR_REVIEW_TEMPLATE,
-      missing,
-    };
-    if (errors.length > 0) result.errors = errors;
-    return result;
-  }
-
-  const detailParts = [];
-  if (diffSummary !== null) detailParts.push(diffSummary);
-  if (evidenceMarkdown !== null) detailParts.push(evidenceMarkdown);
-  let detailMarkdown = detailParts.join('\n\n---\n\n');
-  if (detailMarkdown.length > MAX_EVIDENCE) {
-    detailMarkdown = `${detailMarkdown.slice(0, MAX_EVIDENCE - 1)}…`;
-  }
-  if (detailMarkdown.trim() === '') detailMarkdown = null;
-
-  const options =
-    input.options !== undefined
-      ? input.options
-      : DEFAULT_PR_REVIEW_OPTIONS.map((option) => ({ ...option }));
-
-  const candidate = {
-    request_id: requestId,
-    source_bot: sourceBot,
-    kind: 'approval',
-    title: truncateText(
-      `${pr.repo}#${pr.number}: ${pr.title}`,
-      200,
-    ),
-    summary: verdictSummary,
-    subject_id: `pr:${pr.repo}#${pr.number}`,
-    subject_revision: pr.headSha,
-    options,
-    allow_input: input.allow_input !== undefined ? input.allow_input : false,
-  };
-  if (detailMarkdown !== null) candidate.detail_markdown = detailMarkdown;
-  if (input.goal_id !== undefined) candidate.goal_id = input.goal_id;
-  if (input.item_id !== undefined) candidate.item_id = input.item_id;
-  if (input.urgency !== undefined) candidate.urgency = input.urgency;
-  if (input.expires_at !== undefined) candidate.expires_at = input.expires_at;
-  if (input.images !== undefined) candidate.images = input.images;
-  if (input.tables !== undefined) candidate.tables = input.tables;
-
-  const priorErrors = errors.splice(0, errors.length);
-  const protocolResult = validateDecisionRequest(candidate);
-  const protocolMissing = [];
-  const protocolErrors = [];
-  if (!protocolResult.ok) {
-    for (const entry of protocolResult.errors) {
-      const diagnostic = sanitizeProtocolDiagnostic(entry);
-      const field = diagnostic.field;
-      if (
-        field === 'options' ||
-        field.startsWith('options.') ||
-        field.startsWith('options[')
-      ) {
-        protocolMissing.push(
-          missingEntry(field, diagnostic.why, protocolHint('options')),
-        );
-      } else {
-        const topField =
-          field === '$' ? '$' : field.split('.')[0].split('[')[0];
-        protocolErrors.push(
-          errorEntry(
-            field,
-            diagnostic.code,
-            diagnostic.why,
-            protocolHint(topField),
-          ),
-        );
-      }
-    }
-  }
-  const allErrors = [...priorErrors, ...protocolErrors];
-  if (protocolMissing.length > 0) {
-    return {
-      ok: false,
-      code: 'MISSING_REQUIRED_EVIDENCE',
-      template: PR_REVIEW_TEMPLATE,
-      missing: protocolMissing,
-      ...(allErrors.length > 0 ? { errors: allErrors } : {}),
-    };
-  }
-  if (allErrors.length > 0) {
-    return {
-      ok: false,
-      code: 'INVALID_TEMPLATE_INPUT',
-      template: PR_REVIEW_TEMPLATE,
-      missing: [],
-      errors: allErrors,
-    };
-  }
-
-  return {
-    ok: true,
-    prepared: {
-      pr,
-      verdictSummary,
-      ciStatus,
-      review,
-      checks,
-      risks,
-      diffSummary,
-      evidenceMarkdown,
-      reviewBugMatrix,
-      reviewLinks,
-      reviewRounds,
-      planSummary,
-      changeHighlights,
-      rawDetailFields: {
-        plan_summary:
-          input.plan_summary !== undefined && input.plan_summary !== null
-            ? input.plan_summary
-            : null,
-        change_highlights:
-          input.change_highlights !== undefined && input.change_highlights !== null
-            ? input.change_highlights
-            : null,
-        diff_summary:
-          input.diff_summary !== undefined && input.diff_summary !== null
-            ? input.diff_summary
-            : null,
-        evidence_markdown:
-          input.evidence_markdown !== undefined && input.evidence_markdown !== null
-            ? input.evidence_markdown
-            : null,
-      },
-      // P2-3b: review_links without review_bug_matrix are ignored by the
-      // composer (links render under the matrix); carry the flag so the
-      // compile pipeline can surface a warning instead of dropping silently.
-      reviewLinksWithoutMatrix:
-        reviewLinks !== null && reviewBugMatrix === null && reviewRounds === null,
-      request: protocolResult.request,
-    },
-  };
-}
-
 /**
  * UX-006: validate the optional review_bug_matrix evidence slot. Delegates to
  * the safe-blocks IR validator (one implementation, two entry points) so a
@@ -1778,34 +1401,6 @@ function validateReviewLinks(value, errors) {
 }
 
 /**
- * Validate a pr-review template input with structured, self-healing output.
- *
- * @param {unknown} input
- * @returns {{ok: true, template: string, schema_version: string} | {ok: false, code: string, template: string, missing: object[], errors?: object[]}}
- */
-export function validateTemplateInput(input, context = {}) {
-  const secrets = contextSecrets(context);
-  const result = validateInternal(input, secrets);
-  if (!result.ok) return sanitizeDiagnostics(result, secrets);
-  return {
-    ok: true,
-    template: PR_REVIEW_TEMPLATE,
-    schema_version: PR_REVIEW_SCHEMA_VERSION,
-  };
-}
-
-/**
- * @param {unknown} input
- * @returns {object}
- * @throws {TemplateValidationError}
- */
-export function assertValidTemplateInput(input, context = {}) {
-  const result = validateTemplateInput(input, context);
-  if (!result.ok) throw new TemplateValidationError(result);
-  return result;
-}
-
-/**
  * Header colour precedence for PR review cards:
  *   critical urgency or CI failed -> red
  *   warning urgency or CI pending -> orange
@@ -1817,349 +1412,48 @@ export function prReviewHeaderTemplate(request, ciState) {
   if (urgency === 'critical' || ciState === 'failed') return 'red';
   if (urgency === 'warning' || ciState === 'pending') return 'orange';
   if (ciState === 'passed' && urgency === 'normal') return 'green';
-  return headerTemplateFor(request);
+  return resolveDefaultHeaderTemplate(request);
 }
 
-function buildReviewCard(prepared, blocks, context = {}) {
-  const request = prepared.request;
-  const {
-    profile = FEISHU_CARD_V2_PROFILE,
-    applyBudgetGuard = true,
-    warnings = [],
-  } = context;
-  const header = {
-    title: {
-      tag: 'plain_text',
-      content: truncateText(
-        `[PR Review · ${request.source_bot}] ${request.title}`,
-        200,
-      ),
-    },
-    template: prReviewHeaderTemplate(request, prepared.ciStatus.state),
-  };
-  const config = { width_mode: 'fill', update_multi: true };
-  const rendered = renderL4Blocks(blocks, {
-    profile,
-    applyBudgetGuard,
-    warnings,
-    // P1-6: guard against the REAL header/config envelope (same fix the
-    // external-template path already applies) — a default-header synthetic
-    // card under-measures and the final card can silently overflow.
-    header,
-    config,
-  });
-  return {
-    schema: '2.0',
-    config,
-    header,
-    body: { elements: rendered.elements },
-  };
-}
-
-/**
- * Compose the block sequence for a prepared pr-review input. Slice 2 wires the
- * deterministic composer: the `detailed` rule table reproduces today's
- * buildBlocks order exactly, and `layoutHint` arrives via the compile context
- * (never the input JSON — BLOCK-4 lock).
- *
- * @param {object} prepared validated template evidence
- * @param {{layoutHint?: string, adapter?: object|string|null}} [context]
- * @returns {Promise<object[]>} always a thenable: without an adapter it
- *   resolves the deterministic core blocks immediately; with an explicit
- *   adapter it races the adapter against the clamped timeout budget with a
- *   lossless fallback to the (profile-filtered) core (REQ-CU-009 / AC-18 /
- *   AC-26) — never a silently dropped adapter.
- */
-async function composeBlocks(prepared, context = {}) {
-  const {
-    layoutHint = 'detailed',
-    adapter = null,
-    profile = FEISHU_CARD_V2_PROFILE,
-    timeoutMs,
-    warnings = [],
-  } = context;
-  // Absent adapter is the NORMAL path: deterministic core, ZERO warnings.
-  if (adapter === null || adapter === undefined) {
-    return composeDecisionSurfaceSync(prepared, { profile, layoutHint }).blocks;
-  }
-  // Explicit adapter: race it against the clamped timeout budget with a
-  // lossless fallback to the core (REQ-CU-009 / AC-18 / AC-26). Any
-  // timeout/error/invalid output degrades to core blocks plus one structured
-  // COMPOSER_ADAPTER_FALLBACK warning delivered through the caller's warnings
-  // sink.
-  const result = await composeDecisionSurface(prepared, {
-    profile,
-    layoutHint,
-    adapter,
-    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-  });
-  if (result.warnings.length > 0) warnings.push(...result.warnings);
-  return result.blocks;
-}
-
-function adapterFallbackWarning(adapter, error) {
-  return {
-    code: 'COMPOSER_ADAPTER_FALLBACK',
-    reason: 'error',
-    adapter:
-      typeof adapter === 'string' ? adapter : adapter?.name ?? 'adapter',
-    message: error instanceof Error ? error.message : 'adapter composition failed',
-  };
-}
-
-/**
- * Shared compile pipeline. `sync` keeps the synchronous template registry
- * contract (compilePrReviewInput — NEVER returns a thenable, so
- * createTemplateCatalog().compileTemplate always succeeds synchronously);
- * the async entry (compilePrReviewInputAsync) awaits composeDecisionSurface
- * so a registered ComposerAdapter actually runs with timeout/fallback.
- *
- * P2-2 (R3): the sync entry validates layoutHint INLINE against the closed
- * enum and degrades an invalid hint to the SAME structured
- * INVALID_LAYOUT_HINT envelope the async entry's rejection maps to, so both
- * entry points share one error contract (a raw ComposerError throw from the
- * sync path was the R3 residual).
- *
- * @param {unknown} input
- * @param {object} context compile context
- * @param {boolean} sync true = synchronous contract, false = async entry
- * @returns {object|Promise<object>}
- */
-function compilePrReview(input, context, sync) {
-  const secrets = contextSecrets(context);
-  // BLOCK-4 lock: layout_hint arrives via the compile context (the same channel
-  // secrets already flows through), never as a template input field.
-  const {
-    layoutHint = 'detailed',
-    profile = FEISHU_CARD_V2_PROFILE,
-    applyBudgetGuard = true,
-    composerTimeoutMs,
-    adapter,
-  } = context;
-  // P1-5: an injected capability profile (CLI --capability-profile, host
-  // programmatic callers) overrides the built-in default — the composer and
-  // budget guard read limits/allowlist from THIS profile, never a hardcode.
-  const activeProfile =
-    context.capabilityProfile === undefined ? profile : context.capabilityProfile;
-  const guardWarnings = [];
-  let prepared = null;
-  const buildResult = (blocks) => {
-    // P2-3b: review_links without review_bug_matrix are ignored by the
-    // composer — surface the drop instead of failing silently.
-    if (prepared?.reviewLinksWithoutMatrix === true) {
-      guardWarnings.push({
-        code: 'REVIEW_LINKS_WITHOUT_MATRIX',
-        message: 'review_links were provided without review_bug_matrix and are not rendered',
-        suggestion: 'Provide review_bug_matrix alongside review_links so the links render under the bug matrix table.',
-      });
-    }
-    if (prepared?.rawDetailFields) {
-      guardWarnings.push(...detectLowSignalSummary(prepared.rawDetailFields));
-    }
-    const card = buildReviewCard(prepared, blocks, {
-      profile: activeProfile,
-      applyBudgetGuard,
-      warnings: guardWarnings,
-    });
-    const result = {
-      ok: true,
-      template: PR_REVIEW_TEMPLATE,
-      schema_version: PR_REVIEW_SCHEMA_VERSION,
-      request: prepared.request,
-      blocks,
-      elements: card.body.elements,
-      card,
-    };
-    if (guardWarnings.length > 0) {
-      result.warnings = sanitizeL4Warnings(
-        guardWarnings.map((warning) => {
-          // Guard warnings carry message/suggestion; COMPOSER_ADAPTER_FALLBACK
-          // carries reason/adapter instead — map each shape, omitting absent
-          // keys (the payload sanitizer rejects undefined values).
-          if (warning.code === 'COMPOSER_ADAPTER_FALLBACK') {
-            return {
-              code: warning.code,
-              ...(warning.reason !== undefined ? { reason: warning.reason } : {}),
-              ...(warning.adapter !== undefined ? { adapter: warning.adapter } : {}),
-            };
-          }
-          return warning;
-        }),
-      );
-    }
-    return result;
-  };
-  if (sync) {
-    // Synchronous contract: NEVER returns a thenable — the template
-    // registry (createTemplateCatalog().compileTemplate) relies on compile()
-    // returning a result object synchronously. Validation runs inline; an
-    // explicit adapter cannot run here, so it degrades deterministically to
-    // the profile-filtered core plus one structured warning (the async entry
-    // is the only place an adapter result is delivered).
-    //
-    // P2-2 (R3): validate the closed layoutHint enum INLINE and degrade an
-    // invalid hint to the same structured INVALID_LAYOUT_HINT envelope the
-    // async entry's ComposerError rejection maps to — one error contract for
-    // both entries instead of a raw throw from the sync path.
-    if (
-      layoutHint !== undefined &&
-      (typeof layoutHint !== 'string' || !['compact', 'executive', 'detailed'].includes(layoutHint))
-    ) {
-      return sanitizeDiagnostics(
-        {
-          ok: false,
-          code: 'INVALID_LAYOUT_HINT',
-          template: PR_REVIEW_TEMPLATE,
-          missing: [],
-          errors: [
-            errorEntry(
-              '$',
-              'INVALID_LAYOUT_HINT',
-              `layout_hint must be one of compact | executive | detailed`,
-              'Pass a valid layout_hint through the compile context (CLI --layout-hint / MCP send_decision_card.layout_hint).',
-            ),
-          ],
-        },
-        secrets,
-      );
-    }
-    try {
-      const validated = validateInternal(input, secrets);
-      if (!validated.ok) return sanitizeDiagnostics(validated, secrets);
-      prepared = validated.prepared;
-    } catch (error) {
-      return sanitizeDiagnostics(
-        {
-          ok: false,
-          code: 'TEMPLATE_COMPILE_ERROR',
-          template: PR_REVIEW_TEMPLATE,
-          missing: [],
-          errors: [
-            errorEntry(
-              '$',
-              error?.code ?? 'COMPILE_ERROR',
-              error instanceof Error ? error.message : 'template compilation failed',
-              'Fix template input so it compiles within the safe semantic blocks limits.',
-            ),
-          ],
-        },
-        secrets,
-      );
-    }
-    if (adapter !== null && adapter !== undefined) {
-      guardWarnings.push({
-        code: 'COMPOSER_ADAPTER_FALLBACK',
-        reason: 'error',
-        adapter:
-          typeof adapter === 'string' ? adapter : adapter?.name ?? 'adapter',
-        message: 'adapter composition is only delivered through compilePrReviewInputAsync',
-      });
-    }
-    const blocks = composeDecisionSurfaceSync(prepared, {
-      profile: activeProfile,
-      layoutHint,
-    }).blocks;
-    return sanitizeTemplatePayload(buildResult(blocks), secrets);
-  }  const run = (async () => {
-    const validated = validateInternal(input, secrets);
-    if (!validated.ok) return { __diagnostic: sanitizeDiagnostics(validated, secrets) };
-    prepared = validated.prepared;
-    return composeBlocks(prepared, {
-      layoutHint,
-      adapter,
-      profile: activeProfile,
-      timeoutMs: composerTimeoutMs,
-      warnings: guardWarnings,
-    });
-  })();
-  return run.then(
-    (value) => {
-      if (value && value.__diagnostic) return value.__diagnostic;
-      return sanitizeTemplatePayload(buildResult(value), secrets);
-    },
-    (error) => {
-      // P2-3a: uniform async error contract — a ComposerError (e.g. an
-      // invalid layoutHint) rejects the async entry; only genuine compile
-      // failures degrade to the structured envelope.
-      if (error instanceof ComposerError) throw error;
-      const why =
-        error instanceof Error ? error.message : 'template compilation failed';
-      return sanitizeDiagnostics(
-        {
-          ok: false,
-          code: 'TEMPLATE_COMPILE_ERROR',
-          template: PR_REVIEW_TEMPLATE,
-          missing: [],
-          errors: [
-            errorEntry(
-              '$',
-              error?.code ?? 'COMPILE_ERROR',
-              why,
-              'Fix template input so it compiles within the safe semantic blocks limits.',
-            ),
-          ],
-        },
-        secrets,
-      );
-    },
-  );
-}
-
-/**
- * Compile a pr-review input into blocks[], a normalized DecisionRequest and a
- * complete Card 2.0. Returns structured JSON errors when evidence is missing.
- *
- * Strictly synchronous — NEVER returns a thenable — so
- * createTemplateCatalog().compileTemplate and every sync caller succeed
- * without TEMPLATE_COMPILE_ERROR. An explicit ComposerAdapter cannot run
- * inline here; it degrades to the profile-filtered core plus one structured
- * COMPOSER_ADAPTER_FALLBACK warning. Use compilePrReviewInputAsync to run a
- * registered adapter (timeout race + lossless fallback).
- *
- * @param {unknown} input
- * @returns {object}
- */
-export function compilePrReviewInput(input, context = {}) {
-  return compilePrReview(input, context, true);
-}
-
-/**
- * Async compile entry: awaits composeDecisionSurface so a registered
- * ComposerAdapter actually runs (timeout race + lossless fallback to the
- * profile-filtered core). Always returns a thenable, uniform with the async
- * error contract (ComposerError rejects propagate to the caller).
- *
- * @param {unknown} input
- * @returns {Promise<object>}
- */
-export function compilePrReviewInputAsync(input, context = {}) {
-  return compilePrReview(input, context, false);
-}
-
-export const PR_REVIEW_JSON_SCHEMA = deepFreeze({
-  $schema: 'https://json-schema.org/draft/2020-12/schema',
+export const PR_REVIEW_JSON_SCHEMA = buildEnvelopeJsonSchema({
   $id: 'https://agent-lark-ui.dev/schemas/pr-review-v1.json',
   title: 'agent-lark-ui pr-review template input',
   description:
     'PR Review / Gate 2 approval template. Required evidence: request_id, source_bot (or source_agent), pr metadata, verdict_summary and ci_status. Optional slots enrich the card via safe semantic blocks.',
-  type: 'object',
-  additionalProperties: false,
   required: ['request_id', 'pr', 'verdict_summary', 'ci_status'],
-  anyOf: [{ required: ['source_bot'] }, { required: ['source_agent'] }],
+  propertyOrder: [
+    'request_id',
+    'source_bot',
+    'source_agent',
+    'goal_id',
+    'item_id',
+    'pr',
+    'verdict_summary',
+    'ci_status',
+    'options',
+    'review',
+    'checks',
+    'risks',
+    'diff_summary',
+    'evidence_markdown',
+    'images',
+    'tables',
+    'urgency',
+    'expires_at',
+    'allow_input',
+    'review_bug_matrix',
+    'review_rounds',
+    'plan_summary',
+    'change_highlights',
+    'review_links',
+  ],
+  defaultOptions: DEFAULT_PR_REVIEW_OPTIONS,
+  optionsDescription:
+    'Optional approval options following agent_hitl_v1 rules. Omit options to use the default two approval buttons [approve_merge, hold]; explicit invalid options fail closed.',
+  allowInputDefault: false,
+  allowInputDescription:
+    'Defaults to false (one-click mobile approval buttons); true opts into the remark form on desktop.',
   properties: {
-    request_id: {
-      type: 'string',
-      pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
-    },
-    source_bot: { type: 'string', minLength: 1, maxLength: 64 },
-    source_agent: {
-      type: 'string',
-      minLength: 1,
-      maxLength: 64,
-      description: 'Alias for source_bot.',
-    },
-    goal_id: { type: ['string', 'null'] },
-    item_id: { type: ['string', 'number', 'null'] },
     pr: {
       type: 'object',
       additionalProperties: false,
@@ -2188,28 +1482,6 @@ export const PR_REVIEW_JSON_SCHEMA = deepFreeze({
       properties: {
         state: { enum: [...PR_CI_STATES] },
         summary: { type: 'string', minLength: 1, maxLength: MAX_CI_SUMMARY },
-      },
-    },
-    options: {
-      type: 'array',
-      minItems: 2,
-      maxItems: 4,
-      default: DEFAULT_PR_REVIEW_OPTIONS.map((option) => ({ ...option })),
-      description:
-        'Optional approval options following agent_hitl_v1 rules. Omit options to use the default two approval buttons [approve_merge, hold]; explicit invalid options fail closed.',
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['id', 'label'],
-        properties: {
-          id: { type: 'string', minLength: 1, maxLength: 64 },
-          label: { type: 'string', minLength: 1, maxLength: 200 },
-          style: { enum: ['primary', 'danger', 'default'] },
-          payload: {},
-          description: { type: 'string', minLength: 1, maxLength: 1000 },
-          button_label: { type: 'string', minLength: 1, maxLength: 32 },
-          recommended: { type: 'boolean' },
-        },
       },
     },
     review: {
@@ -2257,36 +1529,6 @@ export const PR_REVIEW_JSON_SCHEMA = deepFreeze({
       type: 'string',
       maxLength: MAX_EVIDENCE,
       description: 'Rendered inside a collapsed collapsible block.',
-    },
-    images: {
-      type: 'array',
-      maxItems: MAX_IMAGES,
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['img_key'],
-        properties: {
-          img_key: {
-            type: 'string',
-            pattern: '^img_[A-Za-z0-9._-]{1,252}$',
-            maxLength: 256,
-          },
-          alt: { type: 'string', maxLength: 200 },
-        },
-      },
-    },
-    tables: {
-      type: 'array',
-      maxItems: MAX_TABLES,
-      items: { type: 'object' },
-    },
-    urgency: { enum: ['normal', 'warning', 'critical'] },
-    expires_at: { type: 'string', format: 'date-time' },
-    allow_input: {
-      type: 'boolean',
-      default: false,
-      description:
-        'Defaults to false (one-click mobile approval buttons); true opts into the remark form on desktop.',
     },
     review_bug_matrix: {
       type: 'object',
@@ -2609,38 +1851,305 @@ function repairPrReviewExample(sanitized, secrets) {
   return sanitized;
 }
 
-function sanitizePrReviewExample(example, secrets) {
-  const secretList = normalizeTemplateSecrets(secrets);
-  let sanitized = sanitizeTemplatePayload(
-    JSON.parse(JSON.stringify(example)),
-    secretList,
-  );
-  sanitized = repairPrReviewExample(sanitized, secretList);
-  if (validateInternal(sanitized, secretList).ok) return sanitized;
-  const fallback = buildFallbackPrExample(secretList);
-  if (validateInternal(fallback, secretList).ok) return fallback;
-  return sanitized;
+class PrReviewTemplate extends BaseDecisionTemplate {
+  constructor() {
+    super({
+      name: PR_REVIEW_TEMPLATE,
+      version: PR_REVIEW_SCHEMA_VERSION,
+      description:
+        'PR Review / Gate 2 approval template with self-healing evidence validation and Card 2.0 blocks rendering.',
+      titlePrefix: 'PR Review',
+      defaultOptions: DEFAULT_PR_REVIEW_OPTIONS,
+      allowInputDefault: false,
+      exampleBot: 'pr-reviewer',
+      exampleRequestId: 'req_pr_review_123',
+      redactTemplate: true,
+      sanitizeInputKeys: true,
+      sourceBotCheckOwnProperty: false,
+      optionsErrorsAsMissing: true,
+      useDecisionSurfaceComposer: true,
+      jsonSchema: PR_REVIEW_JSON_SCHEMA,
+      minimalExample: PR_REVIEW_MINIMAL_EXAMPLE,
+    });
+  }
+
+  getDomainFields() {
+    return DOMAIN_FIELDS;
+  }
+
+  getRequiredFields() {
+    return REQUIRED_DOMAIN_FIELDS;
+  }
+
+  getNonObjectHint() {
+    return 'Provide a JSON object with request_id, source_bot (or source_agent), pr, verdict_summary and ci_status.';
+  }
+
+  sanitizeDomainInput(input, rawInput, secrets) {
+    if (isPlainObject(input.pr)) {
+      let rawPrUrl;
+      try {
+        rawPrUrl = rawInput?.pr?.url;
+      } catch {
+        rawPrUrl = undefined;
+      }
+      if (typeof rawPrUrl === 'string') {
+        input.pr.url = sanitizeTemplateUrl(rawPrUrl, secrets);
+      }
+    }
+    if (isPlainObject(input.review)) {
+      let rawReviewUrl;
+      try {
+        rawReviewUrl = rawInput?.review?.url;
+      } catch {
+        rawReviewUrl = undefined;
+      }
+      if (typeof rawReviewUrl === 'string') {
+        input.review.url = sanitizeTemplateUrl(rawReviewUrl, secrets);
+      }
+    }
+    for (const field of ['verdict_summary', 'diff_summary', 'evidence_markdown', 'plan_summary']) {
+      if (typeof input[field] === 'string') {
+        input[field] = normalizeMultiline(input[field]);
+      }
+    }
+    if (Array.isArray(input.review_rounds)) {
+      for (let i = 0; i < input.review_rounds.length; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(input.review_rounds, i)) {
+          continue;
+        }
+        const round = input.review_rounds[i];
+        if (!isPlainObject(round)) continue;
+        let rawRoundUrl;
+        try {
+          rawRoundUrl = rawInput?.review_rounds?.[i]?.url;
+        } catch {
+          rawRoundUrl = undefined;
+        }
+        if (typeof rawRoundUrl === 'string') {
+          round.url = sanitizeTemplateUrl(rawRoundUrl, secrets);
+        } else if (typeof round.url === 'string') {
+          round.url = sanitizeTemplateUrl(round.url, secrets);
+        }
+      }
+    }
+    if (isPlainObject(input.ci_status) && typeof input.ci_status.summary === 'string') {
+      input.ci_status.summary = normalizeMultiline(input.ci_status.summary);
+    }
+    if (isPlainObject(input.review) && typeof input.review.summary === 'string') {
+      input.review.summary = normalizeMultiline(input.review.summary);
+    }
+    return input;
+  }
+
+  validateDomainFields(input, missing, errors) {
+    const pr = validatePr(input.pr, missing, errors);
+    const verdictSummary = checkRequiredString(
+      missing,
+      input.verdict_summary,
+      'verdict_summary',
+      {
+        max: MAX_VERDICT_SUMMARY,
+        hint: 'Provide a concise 1-3 line review conclusion for the approver.',
+      },
+    );
+    const ciStatus = validateCiStatus(input.ci_status, missing, errors);
+
+    // Validate optional slots even when required fields are missing so the
+    // caller gets one complete self-healing report.
+    const review = validateReview(input.review, errors);
+    const checks = validateChecks(input.checks, errors);
+    const risks = validateRisks(input.risks, errors);
+    const diffSummary = validateTextSlot(
+      input.diff_summary,
+      'diff_summary',
+      errors,
+      { hint: 'Provide a markdown diff summary (max 20000 chars).' },
+    );
+    const evidenceMarkdown = validateTextSlot(
+      input.evidence_markdown,
+      'evidence_markdown',
+      errors,
+      { hint: 'Provide markdown evidence (max 20000 chars).' },
+    );
+
+    // UX-006 (Slice 2): review_bug_matrix + review_links are additive optional
+    // evidence slots. Validation reuses the safe-blocks IR validators so
+    // malformed matrix/link evidence fails closed through this structured report.
+    const reviewBugMatrix = validateReviewBugMatrix(input.review_bug_matrix, errors);
+    const reviewLinks = validateReviewLinks(input.review_links, errors);
+    const reviewRounds = validateReviewRounds(input.review_rounds, errors);
+    if (
+      input.review_rounds !== undefined &&
+      input.review_rounds !== null &&
+      input.review_bug_matrix !== undefined &&
+      input.review_bug_matrix !== null
+    ) {
+      errors.push(
+        errorEntry(
+          'review_rounds',
+          'CONFLICTING_REVIEW_EVIDENCE',
+          'review_rounds cannot be combined with review_bug_matrix',
+          'Provide either review_rounds or review_bug_matrix, not both.',
+        ),
+      );
+    }
+    const planSummary = validatePlanSummary(input.plan_summary, errors);
+    const changeHighlights = validateChangeHighlights(input.change_highlights, errors);
+
+    const detailParts = [];
+    if (diffSummary !== null) detailParts.push(diffSummary);
+    if (evidenceMarkdown !== null) detailParts.push(evidenceMarkdown);
+    let detailMarkdown = detailParts.join('\n\n---\n\n');
+    if (detailMarkdown.length > MAX_EVIDENCE) {
+      detailMarkdown = `${detailMarkdown.slice(0, MAX_EVIDENCE - 1)}…`;
+    }
+    if (detailMarkdown.trim() === '') detailMarkdown = null;
+
+    return {
+      pr,
+      verdictSummary,
+      ciStatus,
+      review,
+      checks,
+      risks,
+      diffSummary,
+      evidenceMarkdown,
+      detailMarkdown,
+      reviewBugMatrix,
+      reviewLinks,
+      reviewRounds,
+      planSummary,
+      changeHighlights,
+      rawDetailFields: {
+        plan_summary:
+          input.plan_summary !== undefined && input.plan_summary !== null
+            ? input.plan_summary
+            : null,
+        change_highlights:
+          input.change_highlights !== undefined && input.change_highlights !== null
+            ? input.change_highlights
+            : null,
+        diff_summary:
+          input.diff_summary !== undefined && input.diff_summary !== null
+            ? input.diff_summary
+            : null,
+        evidence_markdown:
+          input.evidence_markdown !== undefined && input.evidence_markdown !== null
+            ? input.evidence_markdown
+            : null,
+      },
+      // P2-3b: review_links without review_bug_matrix are ignored by the
+      // composer (links render under the matrix); carry the flag so the
+      // compile pipeline can surface a warning instead of dropping silently.
+      reviewLinksWithoutMatrix:
+        reviewLinks !== null && reviewBugMatrix === null && reviewRounds === null,
+      title: pr ? `${pr.repo}#${pr.number}: ${pr.title}` : '',
+      summary: verdictSummary ?? '',
+      probeSummary: verdictSummary ?? 'probe',
+      subjectId: pr ? `pr:${pr.repo}#${pr.number}` : undefined,
+      subjectRevision: pr?.headSha,
+    };
+  }
+
+  resolveHeaderTemplate(prepared) {
+    return prReviewHeaderTemplate(prepared.request, prepared.ciStatus.state);
+  }
+
+  getSubjectBinding(prepared) {
+    if (!prepared?.pr) return null;
+    return {
+      subjectId: `pr:${prepared.pr.repo}#${prepared.pr.number}`,
+      rawId: prepared.pr.repo,
+      idField: 'pr.repo',
+    };
+  }
+
+  collectCompileWarnings(prepared) {
+    const warnings = [];
+    if (prepared?.reviewLinksWithoutMatrix === true) {
+      warnings.push({
+        code: 'REVIEW_LINKS_WITHOUT_MATRIX',
+        message: 'review_links were provided without review_bug_matrix and are not rendered',
+        suggestion: 'Provide review_bug_matrix alongside review_links so the links render under the bug matrix table.',
+      });
+    }
+    if (prepared?.rawDetailFields) {
+      warnings.push(...detectLowSignalSummary(prepared.rawDetailFields));
+    }
+    return warnings;
+  }
+
+  repairExample(sanitized, secrets) {
+    return repairPrReviewExample(sanitized, secrets);
+  }
+
+  buildFallbackExample(secrets) {
+    return buildFallbackPrExample(secrets);
+  }
+}
+
+const prReviewInstance = new PrReviewTemplate();
+
+/**
+ * Validate a pr-review template input with structured, self-healing output.
+ *
+ * @param {unknown} input
+ * @param {object} [context]
+ * @returns {{ok: true, template: string, schema_version: string} | {ok: false, code: string, template: string, missing: object[], errors?: object[]}}
+ */
+export function validateTemplateInput(input, context = {}) {
+  return prReviewInstance.validate(input, context);
+}
+
+/**
+ * @param {unknown} input
+ * @param {object} [context]
+ * @returns {object}
+ * @throws {TemplateValidationError}
+ */
+export function assertValidTemplateInput(input, context = {}) {
+  return prReviewInstance.assertValid(input, context);
+}
+
+/**
+ * Compile a pr-review input into blocks[], a normalized DecisionRequest and a
+ * complete Card 2.0. Returns structured JSON errors when evidence is missing.
+ *
+ * Strictly synchronous — NEVER returns a thenable — so
+ * createTemplateCatalog().compileTemplate and every sync caller succeed
+ * without TEMPLATE_COMPILE_ERROR.
+ *
+ * @param {unknown} input
+ * @param {object} [context]
+ * @returns {object}
+ */
+export function compilePrReviewInput(input, context = {}) {
+  return prReviewInstance.compile(input, context);
+}
+
+/**
+ * Async compile entry: awaits composeDecisionSurface so a registered
+ * ComposerAdapter actually runs (timeout race + lossless fallback to the
+ * profile-filtered core). Always returns a thenable, uniform with the async
+ * error contract (ComposerError rejects propagate to the caller).
+ *
+ * @param {unknown} input
+ * @param {object} [context]
+ * @returns {Promise<object>}
+ */
+export function compilePrReviewInputAsync(input, context = {}) {
+  return prReviewInstance.compileAsync(input, context);
 }
 
 /**
  * Self-describing schema for the `pr-review` template.
  *
+ * @param {object} [context]
  * @returns {{template: string, schema_version: string, json_schema: object, minimal_example: object}}
  */
 export function getPrReviewSchema(context = {}) {
-  const secrets = contextSecrets(context);
-  return {
-    template: sanitizeTemplateText(PR_REVIEW_TEMPLATE, secrets),
-    schema_version: sanitizeTemplateText(PR_REVIEW_SCHEMA_VERSION, secrets),
-    json_schema: sanitizeTemplatePayload(
-      JSON.parse(JSON.stringify(PR_REVIEW_JSON_SCHEMA)),
-      secrets,
-    ),
-    minimal_example: sanitizePrReviewExample(
-      JSON.parse(JSON.stringify(PR_REVIEW_MINIMAL_EXAMPLE)),
-      secrets,
-    ),
-  };
+  return prReviewInstance.getSchema(context);
 }
 
 /** Alias matching the template `getSchema()` method name. */
@@ -2649,12 +2158,4 @@ export const getSchema = getPrReviewSchema;
 /**
  * Built-in template definition registered by `src/templates/index.mjs`.
  */
-export const prReviewTemplate = Object.freeze({
-  name: PR_REVIEW_TEMPLATE,
-  version: PR_REVIEW_SCHEMA_VERSION,
-  description:
-    'PR Review / Gate 2 approval template with self-healing evidence validation and Card 2.0 blocks rendering.',
-  validate: validateTemplateInput,
-  compile: compilePrReviewInput,
-  getSchema: getPrReviewSchema,
-});
+export const prReviewTemplate = prReviewInstance.toTemplate();

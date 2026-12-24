@@ -111,7 +111,6 @@ const MIN_GATES = 2;
 const MAX_EVIDENCE = 20_000;
 const MAX_IMAGES = 5;
 const MAX_TABLES = 3;
-const MAX_TABLE_CELL_CHARS = 10_000;
 const GATE_STATUS_LOCALIZED = Object.freeze({
   pass: '通过',
   fail: '未通过',

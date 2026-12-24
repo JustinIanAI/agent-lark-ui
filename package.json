@@ -67,7 +67,10 @@
     "check:arch": "node scripts/check-arch.mjs",
     "check:tarball": "node scripts/tarball-hygiene-guard.mjs",
     "check:links": "node scripts/docs-link-guard.mjs",
-    "gate:release": "node scripts/release-gate/run-gate.mjs"
+    "gate:release": "node scripts/release-gate/run-gate.mjs",
+    "typecheck": "npm run check:arch",
+    "lint": "npm run check:leaks && npm run check:docs-onboarding && npm run check:links",
+    "build": "npm run check:version && npm run check:tarball"
   },
   "dependencies": {
     "@larksuiteoapi/node-sdk": "^1.46.0"

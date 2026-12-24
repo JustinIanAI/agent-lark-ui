@@ -31,6 +31,7 @@ import { INTENT_KINDS } from '../../im-capability.mjs';
 import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import { sanitizeTemplateDiagnostic } from '../../templates/sanitize.mjs';
 import { getRegisteredComposerAdapter } from '../../ui-composer.mjs';
+import { resolveContainedRuntimePath } from '../path-containment.mjs';
 import {
   sanitizeDeepValue,
   scrubFilesystemPaths,
@@ -194,7 +195,7 @@ function validateAllowedApproversArg(rawAllowedApprovers) {
   return null;
 }
 
-function resolveFeedDedupOptions(args, cwd) {
+function resolveFeedDedupOptions(args, cwd, allowedRoot) {
   if (
     !Object.prototype.hasOwnProperty.call(args, 'feed_dedup') ||
     args.feed_dedup === undefined
@@ -221,18 +222,20 @@ function resolveFeedDedupOptions(args, cwd) {
       path: 'arguments.feed_dedup.file_path',
       why: 'is required',
     });
-  } else if (
-    typeof raw.file_path !== 'string' ||
-    raw.file_path.trim() === '' ||
-    raw.file_path.length > 4096 ||
-    CONTROL_CHAR_RE.test(raw.file_path)
-  ) {
-    errors.push({
-      path: 'arguments.feed_dedup.file_path',
-      why: 'must be a non-empty string of at most 4096 characters without control characters',
-    });
   } else {
-    resolvedFilePath = path.resolve(cwd, raw.file_path);
+    const contained = resolveContainedRuntimePath(raw.file_path, {
+      allowedRoot,
+      baseCwd: cwd,
+      maxLength: 4096,
+    });
+    if (!contained.ok) {
+      errors.push({
+        path: 'arguments.feed_dedup.file_path',
+        why: contained.why,
+      });
+    } else {
+      resolvedFilePath = contained.path;
+    }
   }
   let providedDedupKey = null;
   if (raw.dedup_key !== undefined) {
@@ -320,6 +323,7 @@ export function createSendHandler(ctx) {
     currentCatalog,
     clock,
     inboxNow,
+    resolveAllowedRuntimeRoot,
     resolveStorePath,
     hasChannel,
     resolveChannel,
@@ -460,6 +464,7 @@ export function createSendHandler(ctx) {
     const feedValidation = resolveFeedDedupOptions(
       args,
       serverOptions.cwd ?? process.cwd(),
+      resolveAllowedRuntimeRoot(),
     );
     if (feedValidation.errors.length > 0) {
       return invalidToolArguments('send_decision_card', feedValidation.errors);
@@ -467,6 +472,11 @@ export function createSendHandler(ctx) {
     const feedDedupOptions = feedValidation.enabled
       ? feedValidation.options
       : null;
+
+    // Validate caller-supplied `store_path` up front before any compile,
+    // config load, channel init, or filesystem side effect.
+    const prevalidatedStorePath =
+      args.store_path !== undefined ? resolveStorePath(args.store_path) : null;
 
     const templateName = args.template;
     const payload = hasOwnInput(args) ? args.input : args.request;
@@ -786,7 +796,7 @@ export function createSendHandler(ctx) {
       };
     }
 
-    const storePath = resolveStorePath(args.store_path);
+    const storePath = prevalidatedStorePath ?? resolveStorePath(args.store_path);
     let feedContext = {};
     if (feedDedupOptions !== null) {
       let feedDedup;

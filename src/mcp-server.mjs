@@ -29,7 +29,10 @@ import {
   createChannelRegistry,
   createFeishuChannel,
 } from './channels/index.mjs';
-import { resolveHitlStorePath } from './config.mjs';
+import {
+  resolveConfigValues,
+  resolveHitlStorePath,
+} from './config.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 import { normalizeSecrets, scrubConfiguredSecrets } from './secret-scrub.mjs';
 import { redactSensitiveText } from './security/redact.mjs';
@@ -39,6 +42,10 @@ import { createMetricsHandler } from './mcp/handlers/metrics.mjs';
 import { createSendHandler } from './mcp/handlers/send.mjs';
 import { createTemplateHandlers } from './mcp/handlers/templates.mjs';
 import { createWaitHandler } from './mcp/handlers/wait.mjs';
+import {
+  McpPathContainmentError,
+  resolveContainedRuntimePath,
+} from './mcp/path-containment.mjs';
 import {
   ExternalTemplateLoadError,
   collectSecrets,
@@ -139,13 +146,65 @@ export function createMcpServer(options = {}) {
     return Date.now();
   };
 
-  // Shared HITL store resolution: tool argument > programmatic storePath >
-  // configured config > AGENT_HITL_STORE / FEISHU_HITL_STORE (env or envFile)
-  // > <packageRoot>/.runtime/hitl-requests.json.
+  // Trusted runtime root for caller-supplied `store_path` and
+  // `feed_dedup.file_path`: dirname of the server-configured store
+  // (`serverOptions.storePath`, `configuredConfig.hitlStorePath`,
+  // `AGENT_HITL_STORE`, or `FEISHU_HITL_STORE`), or `<cwd>/.runtime`.
+  const resolveAllowedRuntimeRoot = () => {
+    const baseCwd = serverOptions.cwd ?? process.cwd();
+    if (
+      typeof serverOptions.storePath === 'string' &&
+      serverOptions.storePath.trim() !== ''
+    ) {
+      return path.dirname(path.resolve(baseCwd, serverOptions.storePath));
+    }
+    if (
+      configuredConfig &&
+      typeof configuredConfig.hitlStorePath === 'string' &&
+      configuredConfig.hitlStorePath.trim() !== ''
+    ) {
+      return path.dirname(path.resolve(baseCwd, configuredConfig.hitlStorePath));
+    }
+    try {
+      const { values } = resolveConfigValues({
+        env: serverOptions.env ?? process.env,
+        envFile: serverOptions.envFile,
+        packageRoot: serverOptions.packageRoot,
+        cwd: serverOptions.cwd,
+        existsSync: serverOptions.existsSync,
+        readFileSync: serverOptions.readFileSync,
+      });
+      const fromEnv =
+        String(values?.AGENT_HITL_STORE ?? '').trim() ||
+        String(values?.FEISHU_HITL_STORE ?? '').trim();
+      if (fromEnv !== '') {
+        return path.dirname(path.resolve(baseCwd, fromEnv));
+      }
+    } catch {
+      // Fall back to `<cwd>/.runtime` if optional envFile resolution fails.
+    }
+    return path.resolve(baseCwd, '.runtime');
+  };
+
+  // Shared HITL store resolution: tool argument (confined to allowed runtime
+  // root) > programmatic storePath > configured config >
+  // AGENT_HITL_STORE / FEISHU_HITL_STORE (env or envFile) >
+  // <packageRoot>/.runtime/hitl-requests.json.
   const resolveStorePath = (toolStorePath) => {
     const baseCwd = serverOptions.cwd ?? process.cwd();
-    if (typeof toolStorePath === 'string' && toolStorePath.trim() !== '') {
-      return path.resolve(baseCwd, toolStorePath);
+    if (toolStorePath !== undefined) {
+      const contained = resolveContainedRuntimePath(toolStorePath, {
+        allowedRoot: resolveAllowedRuntimeRoot(),
+        baseCwd,
+        maxLength: 1024,
+      });
+      if (!contained.ok) {
+        throw new McpPathContainmentError(
+          'arguments.store_path',
+          contained.why,
+        );
+      }
+      return contained.path;
     }
     if (
       typeof serverOptions.storePath === 'string' &&
@@ -241,6 +300,7 @@ export function createMcpServer(options = {}) {
     currentCatalog,
     clock,
     inboxNow,
+    resolveAllowedRuntimeRoot,
     resolveStorePath,
     channelRegistry,
     hasChannel,
@@ -420,15 +480,31 @@ export function createMcpServer(options = {}) {
           controller ? { signal: controller.signal } : {},
         );
       } catch (error) {
-        payload = {
-          ok: false,
-          code: 'INTERNAL_ERROR',
-          tool: tool.name,
-          message: scrubConfiguredSecrets(
-            error?.message ?? 'internal error',
-            activeSecrets(),
-          ).split('\n')[0],
-        };
+        if (error instanceof McpPathContainmentError) {
+          payload = invalidToolArguments(tool.name, [
+            { path: error.field, why: error.why },
+          ]);
+          if (
+            tool.name === 'mark_decision_applied' ||
+            tool.name === 'mark_decision_failed' ||
+            tool.name === 'get_decision_status'
+          ) {
+            if (typeof args.request_id === 'string') {
+              payload.request_id = args.request_id;
+            }
+            payload.message = 'Invalid tool arguments.';
+          }
+        } else {
+          payload = {
+            ok: false,
+            code: 'INTERNAL_ERROR',
+            tool: tool.name,
+            message: scrubConfiguredSecrets(
+              error?.message ?? 'internal error',
+              activeSecrets(),
+            ).split('\n')[0],
+          };
+        }
       } finally {
         if (
           controller &&

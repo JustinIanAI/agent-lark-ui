@@ -7,13 +7,15 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import {
-  TABLE_SEND_USAGE,
   TableSendError,
+  sendTableCard,
+} from '../src/table-send.mjs';
+import {
+  TABLE_SEND_USAGE,
   UsageError,
   main,
   parseTableSendArgs,
-  sendTableCard,
-} from '../src/table-send.mjs';
+} from '../src/table-send-cli.mjs';
 import * as publicApi from '../src/index.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

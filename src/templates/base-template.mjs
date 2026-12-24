@@ -116,6 +116,9 @@ export function buildEnvelopeJsonSchema(spec) {
     optionsDescription,
     allowInputDefault = false,
     allowInputDescription,
+    includeImages = true,
+    includeTables = true,
+    includeOptions = true,
   } = spec;
 
   const mergedRequired = required.includes('request_id')
@@ -171,29 +174,37 @@ export function buildEnvelopeJsonSchema(spec) {
     goal_id: { type: ['string', 'null'] },
     item_id: { type: ['string', 'number', 'null'] },
     ...properties,
-    images: {
-      type: 'array',
-      maxItems: MAX_IMAGES,
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['img_key'],
-        properties: {
-          img_key: {
-            type: 'string',
-            pattern: '^img_[A-Za-z0-9._-]{1,252}$',
-            maxLength: 256,
+    ...(includeImages
+      ? {
+          images: {
+            type: 'array',
+            maxItems: MAX_IMAGES,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['img_key'],
+              properties: {
+                img_key: {
+                  type: 'string',
+                  pattern: '^img_[A-Za-z0-9._-]{1,252}$',
+                  maxLength: 256,
+                },
+                alt: { type: 'string', maxLength: 200 },
+              },
+            },
           },
-          alt: { type: 'string', maxLength: 200 },
-        },
-      },
-    },
-    tables: {
-      type: 'array',
-      maxItems: MAX_TABLES,
-      items: { type: 'object' },
-    },
-    options: optionsSchema,
+        }
+      : {}),
+    ...(includeTables
+      ? {
+          tables: {
+            type: 'array',
+            maxItems: MAX_TABLES,
+            items: { type: 'object' },
+          },
+        }
+      : {}),
+    ...(includeOptions ? { options: optionsSchema } : {}),
     urgency: { enum: ['normal', 'warning', 'critical'] },
     expires_at: { type: 'string', format: 'date-time' },
     allow_input: allowInputSchema,
@@ -216,7 +227,7 @@ export function buildEnvelopeJsonSchema(spec) {
 
   return deepFreeze({
     $schema: 'https://json-schema.org/draft/2020-12/schema',
-    $id,
+    ...($id !== undefined ? { $id } : {}),
     title,
     description,
     type: 'object',
@@ -454,6 +465,22 @@ export class BaseDecisionTemplate {
    */
   resolveHeaderTemplate(_prepared) {
     return undefined;
+  }
+
+  /**
+   * Optional hook mapping a `renderCard()` failure to a `{ message, code, field }`
+   * error descriptor (e.g. mapping TableSpec failures to `'alternatives'`,
+   * `'allocation_options'`, or `'unblock_options'`).
+   *
+   * @param {unknown} error
+   * @returns {{ message: string, code: string, field: string }}
+   */
+  formatRenderError(error) {
+    return {
+      message: error instanceof Error ? error.message : 'card rendering failed',
+      code: error?.code ?? 'COMPILE_ERROR',
+      field: '$',
+    };
   }
 
   /**
@@ -940,12 +967,13 @@ export class BaseDecisionTemplate {
         applyBudgetGuard,
       });
     } catch (error) {
+      const formatted = this.formatRenderError(error);
       return compileError(
         this.name,
         secrets,
-        error instanceof Error ? error.message : 'card rendering failed',
-        error?.code ?? 'COMPILE_ERROR',
-        '$',
+        formatted.message,
+        formatted.code,
+        formatted.field,
         { redactTemplate: this.redactTemplate },
       );
     }
@@ -1062,6 +1090,11 @@ export class BaseDecisionTemplate {
         );
       }
       sanitized.request.subject_id = subjectBinding.subjectId;
+      for (const block of sanitized.blocks) {
+        if (block?.type === 'actions' && block.request && typeof block.request === 'object') {
+          block.request.subject_id = subjectBinding.subjectId;
+        }
+      }
     }
 
     return sanitized;

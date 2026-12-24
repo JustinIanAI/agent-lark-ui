@@ -11,7 +11,7 @@ import {
   getPrReviewSchema,
 } from '../src/index.mjs';
 import { compilePrReviewInputAsync } from '../src/templates/pr-review.mjs';
-import { main as sendMain } from '../src/decision-send.mjs';
+import { main as sendMain } from '../src/decision-send-cli.mjs';
 import { createMcpServer } from '../src/mcp-server.mjs';
 
 function baseInput(overrides = {}) {

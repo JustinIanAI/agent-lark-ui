@@ -9,10 +9,10 @@
 import { ConfigError, PACKAGE_ROOT, resolveEnvFilePath } from './config.mjs';
 import { MCP_TOOLS, runMcpStdio } from './mcp-server.mjs';
 import {
-  isSoleVersionFlag,
-  readPackageVersion,
-  writeVersion,
-} from './cli-meta.mjs';
+  consumeEnvFileFlag,
+  parseWrapperMetaFlags,
+  writeUsageError,
+} from './cli-helpers.mjs';
 
 function usageText() {
   const toolNames = MCP_TOOLS.map((tool) => `  - ${tool.name}`).join('\n');
@@ -36,11 +36,6 @@ function usageText() {
   ].join('\n');
 }
 
-function usageError(stderr, message) {
-  stderr.write(`agent-lark-mcp: ${message}\nRun with --help for usage.\n`);
-  return 2;
-}
-
 /**
  * @param {string[]} argv
  * @param {object} [io] injectable streams and runner (`runMcpStdio`)
@@ -56,39 +51,26 @@ export async function handleMcpCli(argv = [], io = {}) {
     return await runner(runnerIo);
   }
 
-  if (isSoleVersionFlag(argv)) {
-    writeVersion(stdout, readPackageVersion());
-    return 0;
-  }
-
-  if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
-    stdout.write(usageText());
-    return 0;
-  }
+  const metaCode = parseWrapperMetaFlags(argv, { stdout, usageText });
+  if (metaCode !== null) return metaCode;
 
   let envFile;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === '--env-file') {
-      if (envFile !== undefined) return usageError(stderr, 'duplicate --env-file');
-      const value = argv[index + 1];
-      if (value === undefined || value === '' || value.startsWith('--')) {
-        return usageError(stderr, '--env-file requires a value');
-      }
-      envFile = value;
-      index += 1;
-    } else if (arg.startsWith('--env-file=')) {
-      if (envFile !== undefined) return usageError(stderr, 'duplicate --env-file');
-      const value = arg.slice('--env-file='.length);
-      if (value === '') return usageError(stderr, '--env-file requires a value');
-      envFile = value;
-    } else if (arg === '--version' || arg === '-v' || arg === '--help' || arg === '-h') {
-      return usageError(stderr, `${arg} must be used alone`);
-    } else if (arg.startsWith('-')) {
-      return usageError(stderr, `Unknown option: ${arg}`);
-    } else {
-      return usageError(stderr, `Unknown argument: ${arg}`);
+    const envFlag = consumeEnvFileFlag(argv, index, envFile);
+    if (envFlag) {
+      if (envFlag.error) return writeUsageError(stderr, 'agent-lark-mcp', envFlag.error);
+      envFile = envFlag.envFile;
+      index = envFlag.nextIndex;
+      continue;
     }
+    if (arg === '--version' || arg === '-v' || arg === '--help' || arg === '-h') {
+      return writeUsageError(stderr, 'agent-lark-mcp', `${arg} must be used alone`);
+    }
+    if (arg.startsWith('-')) {
+      return writeUsageError(stderr, 'agent-lark-mcp', `Unknown option: ${arg}`);
+    }
+    return writeUsageError(stderr, 'agent-lark-mcp', `Unknown argument: ${arg}`);
   }
 
   if (envFile !== undefined) {

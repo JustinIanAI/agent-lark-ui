@@ -10,14 +10,16 @@ import { fileURLToPath } from 'node:url';
 import {
   MAX_MESSAGE_CHARS,
   ReplyError,
-  UsageError,
   buildCardContent,
   chunkText,
   deliverReply,
+} from '../src/reply.mjs';
+import {
+  UsageError,
   main,
   parseReplyArgs,
   resolveReplyText,
-} from '../src/reply.mjs';
+} from '../src/reply-cli.mjs';
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-reply-'));

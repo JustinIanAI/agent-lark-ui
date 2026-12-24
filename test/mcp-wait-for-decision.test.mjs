@@ -311,6 +311,128 @@ test('effective expiry via expires_at returns status expired without mutating th
   assert.equal('code' in result, false);
 });
 
+test('processing record past expires_at continues polling and returns resolved when committed', async () => {
+  const clock = makeClock(Date.parse('2026-12-15T03:00:00.000Z'));
+  const expiresAt = '2026-12-15T02:59:59.000Z';
+  const sequence = [
+    status({
+      status: 'processing',
+      decision_resolved: false,
+      resolution: null,
+      expires_at: expiresAt,
+    }),
+    status({
+      status: 'processing',
+      decision_resolved: false,
+      resolution: null,
+      expires_at: expiresAt,
+    }),
+    status({
+      status: 'resolved',
+      decision_resolved: true,
+      expires_at: expiresAt,
+    }),
+  ];
+  let calls = 0;
+  const result = await waitForDecision({
+    requestId: 'req_wait_1',
+    storePath: '/tmp/unused.json',
+    timeoutMs: 5000,
+    pollIntervalMs: 100,
+    now: clock.now,
+    sleep: clock.sleep,
+    loadStatus: () => sequence[Math.min(calls++, sequence.length - 1)],
+  });
+  assert.equal(calls, 3);
+  assert.deepEqual(clock.sleeps, [100, 100]);
+  assert.equal(result.ok, true);
+  assert.equal(result.timed_out, false);
+  assert.equal(result.found, true);
+  assert.equal(result.status, 'resolved');
+  assert.equal(result.expired, false);
+  assert.equal(result.decision_resolved, true);
+  assert.equal(result.resolution?.choice_id, 'approve');
+  assert.equal(result.waited_ms, 200);
+  assert.equal(result.poll_count, 3);
+  assert.equal('code' in result, false);
+});
+
+test('processing record past expires_at reports expired after rolling back to pending', async () => {
+  const clock = makeClock(Date.parse('2026-12-15T03:00:00.000Z'));
+  const expiresAt = '2026-12-15T02:59:59.000Z';
+  const sequence = [
+    status({
+      status: 'processing',
+      decision_resolved: false,
+      resolution: null,
+      expires_at: expiresAt,
+    }),
+    status({
+      status: 'pending',
+      decision_resolved: false,
+      resolution: null,
+      expires_at: expiresAt,
+    }),
+  ];
+  let calls = 0;
+  const result = await waitForDecision({
+    requestId: 'req_wait_1',
+    storePath: '/tmp/unused.json',
+    timeoutMs: 5000,
+    pollIntervalMs: 100,
+    now: clock.now,
+    sleep: clock.sleep,
+    loadStatus: () => sequence[Math.min(calls++, sequence.length - 1)],
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(clock.sleeps, [100]);
+  assert.equal(result.ok, true);
+  assert.equal(result.timed_out, false);
+  assert.equal(result.found, true);
+  assert.equal(result.status, 'expired');
+  assert.equal(result.expired, true);
+  assert.equal(result.decision_resolved, false);
+  assert.equal(result.resolution, null);
+  assert.equal(result.waited_ms, 100);
+  assert.equal(result.poll_count, 2);
+  assert.equal('code' in result, false);
+});
+
+test('processing record past expires_at returns TIMEOUT with expired false when wait budget elapses', async () => {
+  const clock = makeClock(Date.parse('2026-12-15T03:00:00.000Z'));
+  const processingPastExpiry = status({
+    status: 'processing',
+    decision_resolved: false,
+    resolution: null,
+    expires_at: '2026-12-15T02:59:59.000Z',
+  });
+  let calls = 0;
+  const result = await waitForDecision({
+    requestId: 'req_wait_1',
+    storePath: '/tmp/unused.json',
+    timeoutMs: 250,
+    pollIntervalMs: 100,
+    now: clock.now,
+    sleep: clock.sleep,
+    loadStatus: () => {
+      calls += 1;
+      return processingPastExpiry;
+    },
+  });
+  assert.equal(calls, 4);
+  assert.deepEqual(clock.sleeps, [100, 100, 50]);
+  assert.equal(result.ok, true);
+  assert.equal(result.timed_out, true);
+  assert.equal(result.code, 'TIMEOUT');
+  assert.equal(result.found, true);
+  assert.equal(result.status, 'processing');
+  assert.equal(result.expired, false);
+  assert.equal(result.decision_resolved, false);
+  assert.equal(result.resolution, null);
+  assert.equal(result.waited_ms, 250);
+  assert.equal(result.poll_count, 4);
+});
+
 test('missing request returns NOT_FOUND on the first read', async () => {
   const clock = makeClock();
   let calls = 0;

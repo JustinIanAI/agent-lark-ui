@@ -302,7 +302,7 @@ export async function waitForDecision({
       });
     }
 
-    if (currentStatus === 'pending' || currentStatus === 'processing') {
+    if (currentStatus === 'pending') {
       const expiresAtMs = parseExpiresAt(latest.expires_at);
       if (expiresAtMs !== null && expiresAtMs <= currentNow) {
         return terminalPayload({

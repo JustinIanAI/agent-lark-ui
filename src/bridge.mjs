@@ -859,19 +859,6 @@ export function createIncomingHandler({
       return { status: 'ignored_missing_message' };
     }
 
-    const dedupeKeys = dedupeKeysForEvent(data);
-    if (!dedupe.checkAndAddMany(dedupeKeys)) {
-      logger.info('Duplicate Feishu delivery ignored', {
-        event_id: data?.event_id,
-        message_id: message.message_id,
-      });
-      return { status: 'duplicate' };
-    }
-
-    const extracted = extractMessageText(message);
-    let text = extracted.text;
-    const attachments = [];
-
     if (config.allowedOpenIds.length === 0) {
       logger.warn(
         `Feishu message rejected: ALLOWED_USER_IDS is empty (fail-closed). Add this sender to .env to enable forwarding: ALLOWED_USER_IDS=${senderOpenId || '<open_id>'} (sender_open_id=${senderOpenId || '(unknown)'})`,
@@ -931,6 +918,19 @@ export function createIncomingHandler({
       );
       return { status: 'skipped_inbound_disabled', messageId: message.message_id };
     }
+
+    const dedupeKeys = dedupeKeysForEvent(data);
+    if (!dedupe.checkAndAddMany(dedupeKeys)) {
+      logger.info('Duplicate Feishu delivery ignored', {
+        event_id: data?.event_id,
+        message_id: message.message_id,
+      });
+      return { status: 'duplicate' };
+    }
+
+    const extracted = extractMessageText(message);
+    let text = extracted.text;
+    const attachments = [];
 
     if (inbox) {
       const record = inbox.enqueue({

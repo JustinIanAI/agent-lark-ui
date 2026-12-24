@@ -61,7 +61,6 @@ import { redactSensitiveText, scrubConfiguredSecrets } from './security/redact.m
 import { loadExternalTemplates } from './templates/external-loader.mjs';
 import {
   createTemplateCatalog,
-  getTemplate,
   listTemplates,
 } from './templates/index.mjs';
 import { PR_REVIEW_TEMPLATE, compilePrReviewInputAsync } from './templates/pr-review.mjs';

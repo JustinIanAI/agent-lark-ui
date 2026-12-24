@@ -566,16 +566,3 @@ export async function runC10({ keep = false } = {}) {
     if (!keep) sandbox.cleanup();
   }
 }
-
-export function c10FailureCodes() {
-  return [
-    'C10_HOST_MUTATED',
-    'C10_HOST_ACCESS_BLOCKED',
-    'C10_HOST_GUARD_SURFACE_DRIFT',
-    'C10_ENVIRONMENT_MUTATED',
-    'C10_ENV_LEAK',
-    'C10_SNAPSHOT_INCOMPLETE',
-    'C10_WORKTREE_DIRTY',
-    'C10_SANDBOX_LEAK',
-  ];
-}

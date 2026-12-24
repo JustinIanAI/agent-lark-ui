@@ -22,7 +22,15 @@ import {
 } from './config.mjs';
 import { scrubConfiguredSecrets } from './security/redact.mjs';
 import { renderTableElements } from './table-card.mjs';
-import { REPLY_FOLD_MIN_BYTES, foldedEntriesToPanelElements, normalizeMarkdownForCard } from './markdown-normalize.mjs';
+import {
+  REPLY_FOLD_MIN_BYTES,
+  foldedEntriesToPanelElements,
+  hasUnescapedPipe,
+  isHorizontalRule,
+  normalizeMarkdownForCard,
+  parseDelimiterRow,
+  splitTableRow,
+} from './markdown-normalize.mjs';
 
 // R2 P1-1: placeholders are rewritten to a unique indexed form per chunk so
 // two equal-length oversized blocks never collide across chunk boundaries.
@@ -620,11 +628,6 @@ function normalizeHeaderOptionsWithWarnings(options) {
   return { title, headerTemplate, warnings };
 }
 
-function normalizeHeaderOptions(options) {
-  const { title, headerTemplate } = normalizeHeaderOptionsWithWarnings(options);
-  return { title, headerTemplate };
-}
-
 /**
  * Split text into chunks no longer than `maxChars` code points.
  *
@@ -908,58 +911,6 @@ export function buildTextContent(text) {
   return JSON.stringify({ text });
 }
 
-function hasUnescapedPipe(line) {
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index];
-    if (char === '\\') {
-      index += 1;
-      continue;
-    }
-    if (char === '|') return true;
-  }
-  return false;
-}
-
-/**
- * Split one Markdown table row into trimmed cells, honoring `\|` escapes and
- * optional leading/trailing pipes. Linear scan; no regex backtracking.
- */
-function splitTableRow(line) {
-  const text = line.trim();
-  const cells = [];
-  let current = '';
-  let lastWasUnescapedPipe = false;
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index];
-    if (char === '\\' && index + 1 < text.length) {
-      const next = text[index + 1];
-      if (next === '|') {
-        current += '|';
-      } else if (next === '\\') {
-        current += '\\';
-      } else {
-        current += char;
-        current += next;
-      }
-      index += 1;
-      lastWasUnescapedPipe = false;
-      continue;
-    }
-    if (char === '|') {
-      cells.push(current);
-      current = '';
-      lastWasUnescapedPipe = true;
-      continue;
-    }
-    current += char;
-    lastWasUnescapedPipe = false;
-  }
-  cells.push(current);
-  if (text.startsWith('|')) cells.shift();
-  if (lastWasUnescapedPipe) cells.pop();
-  return cells.map((cell) => cell.trim());
-}
-
 function matchOpeningFence(line) {
   const match = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
   if (!match) return null;
@@ -976,11 +927,6 @@ function isClosingFence(line, fence) {
   return candidate[0] === fence.char && candidate.length >= fence.length;
 }
 
-function isHorizontalRule(line) {
-  const trimmed = line.trim();
-  return /^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed);
-}
-
 function sanitizeTableDisplayName(value, index) {
   const sanitized = value.replace(CELL_CONTROL_RE, ' ').trim();
   if (sanitized === '') return `Column ${index + 1}`;
@@ -989,22 +935,6 @@ function sanitizeTableDisplayName(value, index) {
 
 function sanitizeTableCell(value) {
   return value.replace(CELL_CONTROL_RE, ' ').slice(0, MAX_TABLE_CELL_LENGTH);
-}
-
-function parseDelimiterRow(line, expectedColumns) {
-  if (!hasUnescapedPipe(line)) return null;
-  const cells = splitTableRow(line);
-  if (cells.length === 0 || cells.length !== expectedColumns) return null;
-  const alignments = [];
-  for (const cell of cells) {
-    const match = /^(:?)(-+)(:?)$/.exec(cell);
-    if (!match) return null;
-    const [, leading, , trailing] = match;
-    if (leading && trailing) alignments.push('center');
-    else if (trailing) alignments.push('right');
-    else alignments.push('left');
-  }
-  return alignments;
 }
 
 function normalizeTableRow(cells, columnCount) {
@@ -1126,28 +1056,6 @@ export function parseMarkdownSegments(markdown) {
 
   flushMarkdown();
   return segments;
-}
-
-/**
- * Convert parsed segments into Card 2.0 body elements. Tables go through the
- * three-tier adaptive renderer from `table-card.mjs`.
- */
-function segmentsToElements(segments) {
-  const elements = [];
-  let tableIndex = 0;
-  for (const segment of segments) {
-    if (segment.type === 'markdown') {
-      elements.push({ tag: 'markdown', content: segment.content });
-    } else if (segment.type === 'hr') {
-      elements.push({ tag: 'hr' });
-    } else if (segment.type === 'table') {
-      elements.push(
-        ...renderTableElements(segment.spec, { table_index: tableIndex }),
-      );
-      tableIndex += 1;
-    }
-  }
-  return elements;
 }
 
 /**

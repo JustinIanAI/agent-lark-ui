@@ -108,7 +108,7 @@ test('sanitizeMediaSegment accepts allowlisted segments and rejects traversal', 
   assert.equal(sanitizeMediaSegment('x'.repeat(128)).length, 128);
 });
 
-test('pruneMediaDir removes expired files by TTL', (t) => {
+test('pruneMediaDir removes expired files by TTL', async (t) => {
   const dir = tempDir(t);
   const now = Date.UTC(2026, 11, 15, 12, 0, 0);
   const oldFile = path.join(dir, 'old.png');
@@ -120,7 +120,7 @@ test('pruneMediaDir removes expired files by TTL', (t) => {
   const freshTime = new Date(now - 1000);
   fs.utimesSync(freshFile, freshTime, freshTime);
 
-  const result = pruneMediaDir(dir, {
+  const result = await pruneMediaDir(dir, {
     ttlMs: 60 * 60 * 1000,
     maxFiles: 200,
     now,
@@ -132,7 +132,7 @@ test('pruneMediaDir removes expired files by TTL', (t) => {
   assert.equal(fs.existsSync(freshFile), true);
 });
 
-test('pruneMediaDir enforces maxFiles keeping the newest files', (t) => {
+test('pruneMediaDir enforces maxFiles keeping the newest files', async (t) => {
   const dir = tempDir(t);
   const now = Date.UTC(2026, 11, 15, 12, 0, 0);
   const names = ['a.png', 'b.png', 'c.png', 'd.png'];
@@ -143,7 +143,7 @@ test('pruneMediaDir enforces maxFiles keeping the newest files', (t) => {
     fs.utimesSync(file, time, time);
   });
 
-  const result = pruneMediaDir(dir, {
+  const result = await pruneMediaDir(dir, {
     ttlMs: 24 * 60 * 60 * 1000,
     maxFiles: 2,
     now,
@@ -157,10 +157,10 @@ test('pruneMediaDir enforces maxFiles keeping the newest files', (t) => {
   assert.equal(fs.existsSync(path.join(dir, 'd.png')), true);
 });
 
-test('pruneMediaDir is best-effort on a missing directory and ignores subdirectories', (t) => {
+test('pruneMediaDir is best-effort on a missing directory and ignores subdirectories', async (t) => {
   const dir = tempDir(t);
   const missing = path.join(dir, 'nope');
-  assert.deepEqual(pruneMediaDir(missing, { ttlMs: 1, maxFiles: 1 }), {
+  assert.deepEqual(await pruneMediaDir(missing, { ttlMs: 1, maxFiles: 1 }), {
     removed: 0,
     remaining: 0,
   });
@@ -169,7 +169,7 @@ test('pruneMediaDir is best-effort on a missing directory and ignores subdirecto
   fs.mkdirSync(subdir);
   const oldTime = new Date(0);
   fs.utimesSync(subdir, oldTime, oldTime);
-  const result = pruneMediaDir(dir, { ttlMs: 1, maxFiles: 1, now: Date.now() });
+  const result = await pruneMediaDir(dir, { ttlMs: 1, maxFiles: 1, now: Date.now() });
   assert.equal(result.removed, 0);
   assert.equal(fs.existsSync(subdir), true);
 });
@@ -723,4 +723,113 @@ test('downloadMessageImage times out a hung writeFile response and cleans up tem
   assert.ok(capturedTmpPath);
   assert.equal(fs.existsSync(capturedTmpPath), false, 'temp file must be removed on timeout');
   assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('async media I/O preserves 0o600 permissions, maxBytes caps, symlink skipping, and event-loop responsiveness', { timeout: 10_000 }, async (t) => {
+  const dir = tempDir(t);
+  const outsideTarget = writeTempImage(t, 'outside.png', Buffer.concat([PNG_HEADER, Buffer.from('secret')]));
+
+  // 1. Symlink skipping in pruneMediaDir + concurrent ENOENT safety.
+  const linkInCache = path.join(dir, 'linked.png');
+  fs.symlinkSync(outsideTarget, linkInCache);
+
+  const now = Date.UTC(2026, 11, 15, 12, 0, 0);
+  const cachedFiles = [];
+  for (let i = 0; i < 200; i += 1) {
+    const file = path.join(dir, `om_cached_${String(i).padStart(3, '0')}_img_c.png`);
+    fs.writeFileSync(file, PNG_HEADER);
+    const mtime = new Date(now - (200 - i) * 1000);
+    fs.utimesSync(file, mtime, mtime);
+    cachedFiles.push(file);
+  }
+
+  // 2. Reject symlinks and enforce maxBytes on the writeFile path.
+  const { client: symlinkClient } = makeGetClient(() => ({
+    writeFile: async (tmpPath) => {
+      fs.symlinkSync(outsideTarget, tmpPath);
+      return tmpPath;
+    },
+  }));
+  await assert.rejects(
+    () =>
+      downloadMessageImage({
+        client: symlinkClient,
+        messageId: 'om_sym',
+        imageKey: 'img_sym',
+        mediaDir: dir,
+      }),
+    (error) => error instanceof MediaError && error.code === 'MEDIA_DOWNLOAD_FAILED',
+  );
+  assert.equal(fs.existsSync(outsideTarget), true, 'symlink target must remain intact');
+
+  const { client: oversizedWfClient } = makeGetClient(() => ({
+    writeFile: async (tmpPath) => {
+      await fs.promises.writeFile(tmpPath, Buffer.concat([PNG_HEADER, Buffer.alloc(128, 2)]));
+      return tmpPath;
+    },
+  }));
+  await assert.rejects(
+    () =>
+      downloadMessageImage({
+        client: oversizedWfClient,
+        messageId: 'om_wf_big',
+        imageKey: 'img_wf_big',
+        mediaDir: dir,
+        maxBytes: 64,
+      }),
+    (error) => error instanceof MediaError && error.code === 'MEDIA_TOO_LARGE',
+  );
+
+  // 3. 5 MiB download via writeFile + 200-file prune must yield to the event loop
+  // and preserve 0o600 permissions while leaving the symlink untouched.
+  const payload5MiB = Buffer.concat([
+    PNG_HEADER,
+    Buffer.alloc(5 * 1024 * 1024 - PNG_HEADER.length, 0x5a),
+  ]);
+  const { client: largeWfClient } = makeGetClient(() => ({
+    writeFile: async (tmpPath) => {
+      await fs.promises.writeFile(tmpPath, payload5MiB);
+      return tmpPath;
+    },
+  }));
+
+  let immediateTicks = 0;
+  let running = true;
+  const pump = () => {
+    if (!running) return;
+    immediateTicks += 1;
+    setImmediate(pump);
+  };
+  setImmediate(pump);
+
+  const downloadResult = await downloadMessageImage({
+    client: largeWfClient,
+    messageId: 'om_5mb',
+    imageKey: 'img_5mb',
+    mediaDir: dir,
+    maxFiles: 100,
+    ttlMs: 24 * 60 * 60 * 1000,
+    now,
+  });
+
+  // Also run two concurrent prunes to exercise ENOENT tolerance on overlapping unlinks.
+  const [pruneA, pruneB] = await Promise.all([
+    pruneMediaDir(dir, { ttlMs: 24 * 60 * 60 * 1000, maxFiles: 50, now }),
+    pruneMediaDir(dir, { ttlMs: 24 * 60 * 60 * 1000, maxFiles: 50, now }),
+  ]);
+  running = false;
+
+  assert.equal(downloadResult.bytes, payload5MiB.length);
+  assert.equal(downloadResult.ext, 'png');
+  assert.equal(fs.statSync(downloadResult.path).mode & 0o777, 0o600);
+  assert.equal(fs.lstatSync(linkInCache).isSymbolicLink(), true, 'symlink in cache dir must be skipped');
+  assert.ok(
+    immediateTicks >= 5,
+    `expected event loop to yield repeatedly during 5 MiB download and 200-file prune (got ${immediateTicks} ticks)`,
+  );
+  assert.equal(pruneA.removed + pruneB.removed, 50, 'overlapping prunes must account for each removed file without error');
+  const remainingRegularFiles = fs
+    .readdirSync(dir)
+    .filter((name) => fs.lstatSync(path.join(dir, name)).isFile());
+  assert.equal(remainingRegularFiles.length, 50);
 });

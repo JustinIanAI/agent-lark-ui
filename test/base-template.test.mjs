@@ -769,3 +769,45 @@ test('BaseDecisionTemplate.formatRenderError maps card rendering errors to domai
   assert.match(res.errors[0].why, /TableSpec limits/);
 });
 
+test('all six migrated built-in templates extend BaseDecisionTemplate and have zero forbidden direct imports', () => {
+  const templatesDir = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '../src/templates',
+  );
+  const migratedFiles = [
+    'resource-coordination.mjs',
+    'risk-authorization.mjs',
+    'contract-change.mjs',
+    'tech-decision.mjs',
+    'execution-blocked.mjs',
+    'release-approval.mjs',
+  ];
+  const forbiddenImportPatterns = [
+    /from\s+['"]\.\.\/im-capability\.mjs['"]/,
+    /from\s+['"]\.\.\/l4-pipeline\.mjs['"]/,
+    /from\s+['"]\.\.\/hitl-protocol\.mjs['"]/,
+    /from\s+['"]\.\/pr-review\.mjs['"]/,
+  ];
+
+  for (const file of migratedFiles) {
+    const source = fs.readFileSync(path.join(templatesDir, file), 'utf8');
+    assert.match(
+      source,
+      /extends\s+BaseDecisionTemplate/,
+      `${file} must extend BaseDecisionTemplate`,
+    );
+    assert.match(
+      source,
+      /buildEnvelopeJsonSchema\s*\(/,
+      `${file} must use buildEnvelopeJsonSchema()`,
+    );
+    for (const pattern of forbiddenImportPatterns) {
+      assert.equal(
+        pattern.test(source),
+        false,
+        `${file} must not directly import ${pattern}`,
+      );
+    }
+  }
+});
+

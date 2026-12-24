@@ -41,7 +41,6 @@ const CLIENTS = new Set(['codex', 'claude', 'cursor']);
 const CONTROL_PATTERN = /[\u0000-\u001f\u007f]/;
 const CANONICAL_HEADER_PATTERN = /^\s*\[mcp_servers\.agent-lark-ui\]\s*(#.*)?$/;
 const SERVER_KEY = 'agent-lark-ui';
-const CONTAINER_KEY = 'mcp_servers';
 const TOML_CONTAINER_KEY = 'mcp_servers';
 const TOML_SERVER_KEY = 'agent-lark-ui';
 

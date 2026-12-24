@@ -20,7 +20,6 @@ import {
   normalizeTemplateSecrets,
   sanitizeTemplateDiagnostic,
   sanitizeTemplatePayload,
-  sanitizeTemplateText,
 } from './sanitize.mjs';
 import { techDecisionTemplate } from './tech-decision.mjs';
 

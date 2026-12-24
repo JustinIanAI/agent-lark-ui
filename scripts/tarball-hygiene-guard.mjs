@@ -77,6 +77,9 @@ const EXPECTED_SCRIPTS = {
   'check:tarball': 'node scripts/tarball-hygiene-guard.mjs',
   'check:links': 'node scripts/docs-link-guard.mjs',
   'gate:release': 'node scripts/release-gate/run-gate.mjs',
+  typecheck: 'npm run check:arch',
+  lint: 'npm run check:leaks && npm run check:docs-onboarding && npm run check:links',
+  build: 'npm run check:version && npm run check:tarball',
 };
 const EXPECTED_DEPENDENCIES = { '@larksuiteoapi/node-sdk': '^1.46.0' };
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -282,7 +285,7 @@ function checkPackage(root, findings) {
   }
   const scripts = pkg.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts) ? pkg.scripts : null;
   if (!scripts || JSON.stringify(scripts) !== JSON.stringify(EXPECTED_SCRIPTS)) {
-    pushFinding(findings, 'MF_SCRIPTS_INVALID', 'scripts', 'scripts must equal the exact 12-script set');
+    pushFinding(findings, 'MF_SCRIPTS_INVALID', 'scripts', 'scripts must equal the exact 15-script set');
   }
   return pkg;
 }

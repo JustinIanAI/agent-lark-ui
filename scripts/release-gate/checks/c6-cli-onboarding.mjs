@@ -4,6 +4,7 @@ import process from 'node:process';
 
 import { runCommand, redact } from '../lib/exec.mjs';
 import { createSandbox, sandboxEnv, assertIsolatedEnv, isInsideOrEqual, readHostAccessLog } from '../lib/sandbox.mjs';
+import { createStageCollector, deepEqual, listFilesRecursive, sortedKeys } from '../lib/check-helpers.mjs';
 
 export const C6_SENTINELS = Object.freeze({
   previousAppId: 'app_id_sentinel_gate_000',
@@ -27,38 +28,18 @@ const DOCTOR_ORDER = [
   'webhook_url',
 ];
 
-function sortedKeys(value) {
-  return Object.keys(value ?? {}).sort();
-}
-
-function deepEqual(a, b) {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
-function listFilesRecursive(dir, base = dir) {
-  const out = [];
-  if (!fs.existsSync(dir)) return out;
-  for (const name of fs.readdirSync(dir).sort()) {
-    const full = path.join(dir, name);
-    const st = fs.lstatSync(full);
-    if (st.isDirectory()) out.push(...listFilesRecursive(full, base));
-    else out.push(path.relative(base, full));
-  }
-  return out;
-}
-
 export async function runC6({ repoRoot, packageDir, keep = false, protectedRoots = [] } = {}) {
   const sandbox = createSandbox({ prefix: 'agent-lark-ui-gate-c6-', keep });
-  const checks = [];
-  const failures = [];
+  const stage = createStageCollector({
+    id: 'c6',
+    title: 'C6 CLI onboarding E2E',
+    defaultFailureCode: 'C6_SETUP_FAILED',
+  });
+  const { failures, addCheck } = stage;
   const outputs = [];
   let effectivePackageDir = packageDir;
   let blockedAccesses = 0;
   let ownedC4 = null;
-  const addCheck = (name, ok, detail = '', code = 'C6_SETUP_FAILED') => {
-    checks.push({ name, status: ok ? 'PASS' : 'FAIL', detail });
-    if (!ok) failures.push({ code, stage: 'c6', message: detail });
-  };
   const uiBin = () => path.join(effectivePackageDir, 'bin', 'agent-lark-ui.mjs');
   try {
     if (!effectivePackageDir) {
@@ -67,7 +48,7 @@ export async function runC6({ repoRoot, packageDir, keep = false, protectedRoots
       effectivePackageDir = ownedC4?.packageDir ?? null;
       if (!effectivePackageDir) {
         addCheck('package_dir', false, 'installed package directory unavailable', 'C6_PATH_ESCAPED');
-        return finalize();
+        return stage.finalize(blockedAccesses);
       }
     }
     const env = sandboxEnv(sandbox, { network: false, protectedRoots });
@@ -440,16 +421,5 @@ export async function runC6({ repoRoot, packageDir, keep = false, protectedRoots
     }
     if (!keep) sandbox.cleanup();
   }
-  return finalize();
-
-  function finalize() {
-    return {
-      blockedAccesses,
-      id: 'c6',
-      title: 'C6 CLI onboarding E2E',
-      status: failures.length === 0 ? 'PASS' : 'FAIL',
-      checks,
-      failures,
-    };
-  }
+  return stage.finalize(blockedAccesses);
 }

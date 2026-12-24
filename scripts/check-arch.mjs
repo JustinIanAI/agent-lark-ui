@@ -64,6 +64,11 @@ const FORBIDDEN_EDGES = [
       rel === 'src/table-card.mjs',
     reason: 'src/card-primitives.mjs must remain a stateless leaf',
   },
+  {
+    from: (rel) => rel.startsWith('src/internal/'),
+    to: (rel) => rel.startsWith('src/'),
+    reason: 'src/internal/* modules must remain zero-dependency leaves with no internal src/ imports',
+  },
 ];
 
 function walkMjs(dir) {

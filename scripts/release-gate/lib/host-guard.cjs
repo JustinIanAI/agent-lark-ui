@@ -587,7 +587,7 @@
     if (options === null || typeof options !== 'object') {
       throw globError(api, '<invalid-options>', 'invalid glob options');
     }
-    if (Object.prototype.hasOwnProperty.call(options, 'exclude') && options.exclude !== undefined) {
+    if (Object.hasOwn(options, 'exclude') && options.exclude !== undefined) {
       if (typeof options.exclude === 'string') {
         if (options.exclude.length === 0) throw globError(api, '<invalid-exclude>', 'invalid glob exclude');
         validateGlobPatternList(api, options.exclude);

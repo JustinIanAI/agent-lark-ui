@@ -157,14 +157,10 @@ const HINT_SOURCE_INVALID =
 const HINT_SOURCE_SHORT = 'Use a short bot/agent identifier such as "pr-reviewer".';
 const HINT_SOURCE_CONTROL = 'Use a plain bot/agent identifier.';
 
-function hasOwn(value, key) {
-  return Object.prototype.hasOwnProperty.call(value, key);
-}
-
 function readOwnData(object, key) {
   const desc = Object.getOwnPropertyDescriptor(object, key);
   if (!desc) return { present: false, value: undefined };
-  if (!Object.prototype.hasOwnProperty.call(desc, 'value')) {
+  if (!Object.hasOwn(desc, 'value')) {
     return { present: true, accessor: true, value: undefined };
   }
   return { present: true, value: desc.value };
@@ -173,14 +169,14 @@ function readOwnData(object, key) {
 function readInputOwn(object, key) {
   const desc = Object.getOwnPropertyDescriptor(object, key);
   if (!desc) return { present: false, value: undefined };
-  if (!Object.prototype.hasOwnProperty.call(desc, 'value')) throw ACCESSOR_SENTINEL;
+  if (!Object.hasOwn(desc, 'value')) throw ACCESSOR_SENTINEL;
   return { present: true, value: desc.value };
 }
 
 function readArraySlot(array, index) {
   const desc = Object.getOwnPropertyDescriptor(array, String(index));
   if (!desc) return { present: false, value: undefined };
-  if (!Object.prototype.hasOwnProperty.call(desc, 'value')) throw ACCESSOR_SENTINEL;
+  if (!Object.hasOwn(desc, 'value')) throw ACCESSOR_SENTINEL;
   return { present: true, value: desc.value };
 }
 
@@ -247,7 +243,7 @@ function sanitizeEnvelope(envelope, secrets) {
 function safeRawTemplateName(raw) {
   if (!isPlainObject(raw)) return null;
   const desc = Object.getOwnPropertyDescriptor(raw, 'template');
-  if (!desc || !Object.prototype.hasOwnProperty.call(desc, 'value')) return null;
+  if (!desc || !Object.hasOwn(desc, 'value')) return null;
   if (typeof desc.value !== 'string' || !TEMPLATE_NAME_RE.test(desc.value)) return null;
   return desc.value;
 }
@@ -259,7 +255,7 @@ function scanForbiddenDeclaration(value, path, errors, seen, depth) {
   if (Array.isArray(value)) {
     for (let index = 0; index < value.length; index += 1) {
       const desc = Object.getOwnPropertyDescriptor(value, String(index));
-      if (!desc || !Object.prototype.hasOwnProperty.call(desc, 'value')) continue;
+      if (!desc || !Object.hasOwn(desc, 'value')) continue;
       scanForbiddenDeclaration(desc.value, `${path}[${index}]`, errors, seen, depth + 1);
     }
     seen.delete(value);
@@ -285,7 +281,7 @@ function scanForbiddenDeclaration(value, path, errors, seen, depth) {
       continue;
     }
     const desc = Object.getOwnPropertyDescriptor(value, name);
-    if (!desc || !Object.prototype.hasOwnProperty.call(desc, 'value')) continue;
+    if (!desc || !Object.hasOwn(desc, 'value')) continue;
     scanForbiddenDeclaration(desc.value, childPathSafe(path, name), errors, seen, depth + 1);
   }
   seen.delete(value);
@@ -448,7 +444,7 @@ function sanitizeOptionsClone(options, secrets) {
   return options.map((option) => {
     const cloned = {};
     for (const key of OPTION_ALLOWED_KEYS) {
-      if (!hasOwn(option, key)) continue;
+      if (!Object.hasOwn(option, key)) continue;
       const value = option[key];
       cloned[key] = typeof value === 'string' ? sanitizeTemplateText(value, secrets) : value;
     }
@@ -697,9 +693,9 @@ function validateExternalDeclaration(rawInput, secrets) {
       }
 
       let fieldName = null;
-      if (!hasOwn(values, 'name') && !blocked.has('name')) {
+      if (!Object.hasOwn(values, 'name') && !blocked.has('name')) {
         errors.push(issue(`${path}.name`, 'MISSING_FIELD', 'is required', 'Provide a field name.'));
-      } else if (hasOwn(values, 'name')) {
+      } else if (Object.hasOwn(values, 'name')) {
         const rawName = values.name;
         if (typeof rawName !== 'string') {
           errors.push(issue(`${path}.name`, 'INVALID_TYPE', 'must be a string', 'Provide a lowercase field name.'));
@@ -736,9 +732,9 @@ function validateExternalDeclaration(rawInput, secrets) {
       }
 
       let fieldType = null;
-      if (!hasOwn(values, 'type') && !blocked.has('type')) {
+      if (!Object.hasOwn(values, 'type') && !blocked.has('type')) {
         errors.push(issue(`${path}.type`, 'MISSING_FIELD', 'is required', 'Use "string" or "string_list".'));
-      } else if (hasOwn(values, 'type')) {
+      } else if (Object.hasOwn(values, 'type')) {
         if (typeof values.type !== 'string') {
           errors.push(issue(`${path}.type`, 'INVALID_TYPE', 'must be a string', 'Use "string" or "string_list".'));
         } else if (!DECLARED_FIELD_TYPES.includes(values.type)) {
@@ -751,7 +747,7 @@ function validateExternalDeclaration(rawInput, secrets) {
       }
 
       let required = false;
-      if (hasOwn(values, 'required')) {
+      if (Object.hasOwn(values, 'required')) {
         if (typeof values.required !== 'boolean') {
           errors.push(issue(`${path}.required`, 'INVALID_TYPE', 'must be a boolean', 'Use true or false.'));
         } else {
@@ -760,7 +756,7 @@ function validateExternalDeclaration(rawInput, secrets) {
       }
 
       let singleLine = false;
-      if (hasOwn(values, 'single_line')) {
+      if (Object.hasOwn(values, 'single_line')) {
         if (typeof values.single_line !== 'boolean') {
           errors.push(issue(`${path}.single_line`, 'INVALID_TYPE', 'must be a boolean', 'Use true or false.'));
         } else if (fieldType === 'string_list') {
@@ -779,7 +775,7 @@ function validateExternalDeclaration(rawInput, secrets) {
 
       let maxLength = fieldType === 'string_list' ? 200 : 2000;
       let maxLengthExplicit = false;
-      if (hasOwn(values, 'max_length')) {
+      if (Object.hasOwn(values, 'max_length')) {
         if (typeof values.max_length !== 'number' || !Number.isInteger(values.max_length)) {
           errors.push(issue(`${path}.max_length`, 'INVALID_TYPE', 'must be an integer', 'Provide a positive integer.'));
         } else {
@@ -801,7 +797,7 @@ function validateExternalDeclaration(rawInput, secrets) {
       }
 
       let fieldDescription = '';
-      if (hasOwn(values, 'description')) {
+      if (Object.hasOwn(values, 'description')) {
         if (typeof values.description !== 'string') {
           errors.push(issue(`${path}.description`, 'INVALID_TYPE', 'must be a string', 'Provide a short description.'));
         } else {
@@ -810,7 +806,7 @@ function validateExternalDeclaration(rawInput, secrets) {
         }
       }
       let hint = '';
-      if (hasOwn(values, 'hint')) {
+      if (Object.hasOwn(values, 'hint')) {
         if (typeof values.hint !== 'string') {
           errors.push(issue(`${path}.hint`, 'INVALID_TYPE', 'must be a string', 'Provide a short hint.'));
         } else {
@@ -1454,7 +1450,7 @@ function scanInputForbidden(value, path, depth, seen, state) {
     }
     const desc = Object.getOwnPropertyDescriptor(value, name);
     if (!desc) continue;
-    if (!Object.prototype.hasOwnProperty.call(desc, 'value')) continue;
+    if (!Object.hasOwn(desc, 'value')) continue;
     const nextPath = Array.isArray(value) ? `${path}[${name}]` : childPathSafe(path, name);
     scanInputForbidden(desc.value, nextPath, depth + 1, seen, state);
     if (state.found || state.tooDeep) break;
@@ -1973,7 +1969,7 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
   }
 
   // source_bot / source_agent
-  const hasSourceBotOwn = hasOwn(input, 'source_bot');
+  const hasSourceBotOwn = Object.hasOwn(input, 'source_bot');
   const sourceField = hasSourceBotOwn ? 'source_bot' : 'source_agent';
   let sourceBot = null;
   let chosenSourceScrubbed = null;

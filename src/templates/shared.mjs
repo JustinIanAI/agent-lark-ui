@@ -61,7 +61,7 @@ export function errorEntry(field, code, why, hint) {
 export function contextSecrets(context) {
   if (context === null || typeof context !== 'object') return [];
   const desc = Object.getOwnPropertyDescriptor(context, 'secrets');
-  if (!desc || !Object.prototype.hasOwnProperty.call(desc, 'value')) return [];
+  if (!desc || !Object.hasOwn(desc, 'value')) return [];
   return normalizeTemplateSecrets(desc.value);
 }
 
@@ -85,7 +85,7 @@ export function sanitizeInputValue(value, secrets, options = {}) {
   if (Array.isArray(value)) {
     const cloned = new Array(value.length);
     for (let index = 0; index < value.length; index += 1) {
-      if (Object.prototype.hasOwnProperty.call(value, index)) {
+      if (Object.hasOwn(value, index)) {
         cloned[index] = sanitizeInputValue(value[index], secrets, options);
       }
     }
@@ -113,7 +113,7 @@ export function scanForbiddenKeys(value, path, errors, seen = new WeakSet()) {
   seen.add(value);
   if (Array.isArray(value)) {
     for (let index = 0; index < value.length; index += 1) {
-      if (!Object.prototype.hasOwnProperty.call(value, index)) continue;
+      if (!Object.hasOwn(value, index)) continue;
       scanForbiddenKeys(value[index], `${path}[${index}]`, errors, seen);
     }
     return;
@@ -143,10 +143,10 @@ export function scanForbiddenKeys(value, path, errors, seen = new WeakSet()) {
 export function isDenseArray(value, { rejectAccessors = false } = {}) {
   if (!Array.isArray(value)) return false;
   for (let index = 0; index < value.length; index += 1) {
-    if (!Object.prototype.hasOwnProperty.call(value, index)) return false;
+    if (!Object.hasOwn(value, index)) return false;
     if (rejectAccessors) {
       const desc = Object.getOwnPropertyDescriptor(value, String(index));
-      if (!desc || !Object.prototype.hasOwnProperty.call(desc, 'value')) {
+      if (!desc || !Object.hasOwn(desc, 'value')) {
         return false;
       }
     }
@@ -157,7 +157,7 @@ export function isDenseArray(value, { rejectAccessors = false } = {}) {
 export function checkSparseArray(errors, value, field) {
   if (!Array.isArray(value)) return;
   for (let index = 0; index < value.length; index += 1) {
-    if (!Object.prototype.hasOwnProperty.call(value, index)) {
+    if (!Object.hasOwn(value, index)) {
       errors.push(
         errorEntry(
           `${field}[${index}]`,
@@ -329,7 +329,7 @@ export function optionalStringList(errors, value, field, options) {
   }
   const normalized = [];
   for (let index = 0; index < value.length; index += 1) {
-    if (!Object.prototype.hasOwnProperty.call(value, index)) continue;
+    if (!Object.hasOwn(value, index)) continue;
     const item = value[index];
     const itemField = `${field}[${index}]`;
     if (typeof item !== 'string') {
@@ -380,7 +380,7 @@ export function requiredStringList(missing, errors, value, field, options) {
   }
   const normalized = [];
   for (let index = 0; index < value.length; index += 1) {
-    if (!Object.prototype.hasOwnProperty.call(value, index)) continue;
+    if (!Object.hasOwn(value, index)) continue;
     const item = value[index];
     const itemField = `${field}[${index}]`;
     if (typeof item !== 'string') {
@@ -408,7 +408,7 @@ export function validateSourceBot(
   { exampleBot = 'ops-lead', checkOwnProperty = true } = {},
 ) {
   const hasSourceBot = checkOwnProperty
-    ? Object.prototype.hasOwnProperty.call(input, 'source_bot')
+    ? Object.hasOwn(input, 'source_bot')
     : input.source_bot !== undefined;
   const raw = hasSourceBot ? input.source_bot : input.source_agent;
   const field = hasSourceBot ? 'source_bot' : 'source_agent';

@@ -273,7 +273,7 @@ function validateOptionsCell(errors, value, path) {
     const pills = [];
     for (let index = 0; index < value.length; index += 1) {
       const pillPath = `${path}[${index}]`;
-      if (!Object.prototype.hasOwnProperty.call(value, index)) {
+      if (!Object.hasOwn(value, index)) {
         errors.push(
           issue('SPARSE_ARRAY', pillPath, 'sparse array holes are not allowed'),
         );
@@ -531,7 +531,7 @@ export function validateTableSpec(input, options = {}) {
   } else {
     for (let index = 0; index < input.columns.length; index += 1) {
       const path = `$.columns[${index}]`;
-      if (!Object.prototype.hasOwnProperty.call(input.columns, index)) {
+      if (!Object.hasOwn(input.columns, index)) {
         errors.push(
           issue('SPARSE_ARRAY', path, 'sparse array holes are not allowed'),
         );
@@ -710,7 +710,7 @@ export function validateTableSpec(input, options = {}) {
   } else {
     for (let rowIndex = 0; rowIndex < input.rows.length; rowIndex += 1) {
       const rowPath = `$.rows[${rowIndex}]`;
-      if (!Object.prototype.hasOwnProperty.call(input.rows, rowIndex)) {
+      if (!Object.hasOwn(input.rows, rowIndex)) {
         errors.push(
           issue('SPARSE_ARRAY', rowPath, 'sparse array holes are not allowed'),
         );

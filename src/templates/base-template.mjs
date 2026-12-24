@@ -214,12 +214,12 @@ export function buildEnvelopeJsonSchema(spec) {
   if (Array.isArray(propertyOrder) && propertyOrder.length > 0) {
     orderedProperties = {};
     for (const key of propertyOrder) {
-      if (Object.prototype.hasOwnProperty.call(mergedProperties, key)) {
+      if (Object.hasOwn(mergedProperties, key)) {
         orderedProperties[key] = mergedProperties[key];
       }
     }
     for (const key of Object.keys(mergedProperties)) {
-      if (!Object.prototype.hasOwnProperty.call(orderedProperties, key)) {
+      if (!Object.hasOwn(orderedProperties, key)) {
         orderedProperties[key] = mergedProperties[key];
       }
     }
@@ -675,7 +675,7 @@ export class BaseDecisionTemplate {
             );
           } else {
             for (let index = 0; index < input.options.length; index += 1) {
-              if (!Object.prototype.hasOwnProperty.call(input.options, index)) {
+              if (!Object.hasOwn(input.options, index)) {
                 missing.push(
                   missingEntry(
                     `options[${index}]`,

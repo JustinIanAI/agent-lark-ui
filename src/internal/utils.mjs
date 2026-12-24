@@ -37,7 +37,7 @@ function deepFreezeInner(value, seen, ownDataOnly) {
   for (const key of Reflect.ownKeys(value)) {
     if (ownDataOnly) {
       const desc = Object.getOwnPropertyDescriptor(value, key);
-      if (desc && Object.prototype.hasOwnProperty.call(desc, 'value')) {
+      if (desc && Object.hasOwn(desc, 'value')) {
         deepFreezeInner(desc.value, seen, ownDataOnly);
       }
     } else {

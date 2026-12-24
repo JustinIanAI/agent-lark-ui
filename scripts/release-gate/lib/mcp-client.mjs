@@ -52,7 +52,7 @@ export function createMcpClient({ command, args = [], env, cwd, requestTimeoutMs
       protocolErrors.push('non-object JSON-RPC message');
       return;
     }
-    if (Object.prototype.hasOwnProperty.call(message, 'id') && pending.has(message.id)) {
+    if (Object.hasOwn(message, 'id') && pending.has(message.id)) {
       const entry = pending.get(message.id);
       clearTimeout(entry.timer);
       pending.delete(message.id);
@@ -66,7 +66,7 @@ export function createMcpClient({ command, args = [], env, cwd, requestTimeoutMs
       }
       return;
     }
-    if (Object.prototype.hasOwnProperty.call(message, 'id') && message.id !== null) {
+    if (Object.hasOwn(message, 'id') && message.id !== null) {
       if (message.method) {
         notifications.push(message);
       } else {

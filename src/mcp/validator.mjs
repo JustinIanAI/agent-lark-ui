@@ -92,7 +92,7 @@ export function validateSchema(schema, value, pathName, errors = []) {
       : {};
     if (Array.isArray(schema.required)) {
       for (const field of schema.required) {
-        if (!Object.prototype.hasOwnProperty.call(value, field)) {
+        if (!Object.hasOwn(value, field)) {
           errors.push({
             path: `${pathName}.${field}`,
             why: 'is required',
@@ -102,7 +102,7 @@ export function validateSchema(schema, value, pathName, errors = []) {
     }
     if (schema.additionalProperties === false) {
       for (const key of Object.keys(value)) {
-        if (!Object.prototype.hasOwnProperty.call(properties, key)) {
+        if (!Object.hasOwn(properties, key)) {
           errors.push({
             path: `${pathName}.${key}`,
             why: 'is not allowed',
@@ -111,7 +111,7 @@ export function validateSchema(schema, value, pathName, errors = []) {
       }
     }
     for (const [key, propertySchema] of Object.entries(properties)) {
-      if (Object.prototype.hasOwnProperty.call(value, key)) {
+      if (Object.hasOwn(value, key)) {
         validateSchema(
           propertySchema,
           value[key],

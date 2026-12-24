@@ -277,7 +277,7 @@ function validateVerificationGates(gates, missing, errors) {
   let namesComplete = true;
 
   for (let index = 0; index < gates.length; index += 1) {
-    if (!Object.prototype.hasOwnProperty.call(gates, index)) {
+    if (!Object.hasOwn(gates, index)) {
       namesComplete = false;
       continue;
     }

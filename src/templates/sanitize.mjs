@@ -604,7 +604,7 @@ function normalizeProtocolDiagnosticPath(path) {
   const rootMatch = /^[A-Za-z_][A-Za-z0-9_]*/.exec(source);
   if (!rootMatch) return '$';
   const rootField = rootMatch[0];
-  if (!Object.prototype.hasOwnProperty.call(PROTOCOL_ROOT_FIELDS, rootField)) {
+  if (!Object.hasOwn(PROTOCOL_ROOT_FIELDS, rootField)) {
     return '$';
   }
   let output = rootField;
@@ -628,7 +628,7 @@ function normalizeProtocolDiagnosticPath(path) {
       const match = /^\.([A-Za-z_][A-Za-z0-9_]*)/.exec(source.slice(pos));
       if (!match) break;
       const name = match[1];
-      if (!Object.prototype.hasOwnProperty.call(fields, name)) break;
+      if (!Object.hasOwn(fields, name)) break;
       lastFieldContainer = output;
       lastTokenWasField = true;
       const fieldSpec = protocolFieldSpec(fields[name]);
@@ -742,7 +742,7 @@ function sanitizePayloadValue(value, secretList, depth, seen) {
     const cloned = [];
     seen.add(value);
     for (let index = 0; index < value.length; index += 1) {
-      if (!Object.prototype.hasOwnProperty.call(value, index)) {
+      if (!Object.hasOwn(value, index)) {
         throw new TypeError('sparse template payload array');
       }
       cloned.push(
@@ -762,7 +762,7 @@ function sanitizePayloadValue(value, secretList, depth, seen) {
     const safeKey = isSchemaKey
       ? key
       : normalizePayloadText(sanitizePayloadString(key, secretList));
-    if (Object.prototype.hasOwnProperty.call(cloned, safeKey)) {
+    if (Object.hasOwn(cloned, safeKey)) {
       throw new TypeError('template payload key collision after sanitization');
     }
     if (isSchemaKey) {

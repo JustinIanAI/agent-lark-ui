@@ -468,15 +468,19 @@ export class BaseDecisionTemplate {
   }
 
   /**
-   * Optional hook mapping a `renderCard()` failure to a domain field path
-   * (e.g. `'alternatives'`, `'allocation_options'`, `'unblock_options'`) when
-   * rendering a domain table fails. Defaults to `'$'`.
+   * Optional hook mapping a `renderCard()` failure to a `{ message, code, field }`
+   * error descriptor (e.g. mapping TableSpec failures to `'alternatives'`,
+   * `'allocation_options'`, or `'unblock_options'`).
    *
-   * @param {unknown} _error
-   * @returns {string}
+   * @param {unknown} error
+   * @returns {{ message: string, code: string, field: string }}
    */
-  resolveRenderErrorField(_error) {
-    return '$';
+  formatRenderError(error) {
+    return {
+      message: error instanceof Error ? error.message : 'card rendering failed',
+      code: error?.code ?? 'COMPILE_ERROR',
+      field: '$',
+    };
   }
 
   /**
@@ -963,12 +967,13 @@ export class BaseDecisionTemplate {
         applyBudgetGuard,
       });
     } catch (error) {
+      const formatted = this.formatRenderError(error);
       return compileError(
         this.name,
         secrets,
-        error instanceof Error ? error.message : 'card rendering failed',
-        error?.code ?? 'COMPILE_ERROR',
-        this.resolveRenderErrorField(error),
+        formatted.message,
+        formatted.code,
+        formatted.field,
         { redactTemplate: this.redactTemplate },
       );
     }

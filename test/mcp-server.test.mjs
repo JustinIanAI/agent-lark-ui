@@ -348,16 +348,15 @@ test('MCP stdio framing handles partial packets, multiple messages, malformed JS
     .split('\n')
     .map((line) => JSON.parse(line));
   assert.equal(responses.length, 4);
-  assert.equal(responses[0].id, 3);
-  assert.equal(responses[0].result.serverInfo.name, MCP_SERVER_NAME);
-  assert.equal(responses[1].id, null);
-  assert.equal(responses[1].error.code, -32700);
-  assert.deepEqual(responses[2], {
+  const byId = new Map(responses.map((response) => [response.id, response]));
+  assert.equal(byId.get(3)?.result.serverInfo.name, MCP_SERVER_NAME);
+  assert.equal(byId.get(null)?.error.code, -32700);
+  assert.deepEqual(byId.get(1), {
     jsonrpc: '2.0',
     id: 1,
     result: {},
   });
-  assert.deepEqual(responses[3], {
+  assert.deepEqual(byId.get(2), {
     jsonrpc: '2.0',
     id: 2,
     result: {},

@@ -21,7 +21,7 @@ export function createWaitHandler(ctx) {
     sanitizer: { activeSecrets },
   } = ctx;
 
-  return async function runWaitTool(args) {
+  return async function runWaitTool(args, callContext = {}) {
     const timeoutMs =
       args.timeout_ms === undefined
         ? WAIT_FOR_DECISION_DEFAULT_TIMEOUT_MS
@@ -101,6 +101,7 @@ export function createWaitHandler(ctx) {
       timeoutMs,
       pollIntervalMs,
       now: waitNow,
+      ...(callContext?.signal ? { signal: callContext.signal } : {}),
       ...(waitSleep ? { sleep: waitSleep } : {}),
     });
   };

@@ -365,11 +365,12 @@ expired variants live in [`card-previews.md`](./card-previews.md).
   "choice_id": "approve",
   "source_bot": "assistant",
   "item_id": 1,
-  "goal_id": "goal_example_release"
+  "goal_id": "goal_example_release",
+  "subject_revision": "rev-1"
 }
 ```
 
-`item_id` / `goal_id` are omitted when absent. Every button — standalone or
+`item_id` / `goal_id` / `subject_revision` are omitted when absent. Every button — standalone or
 inside a Card 2.0 `form` — carries the same object both as `button.value` and
 as `button.behaviors[{ type: "callback", value }]`; Feishu Card 2.0 requires
 `behaviors` to dispatch the callback, otherwise `action.value` arrives empty
@@ -1165,7 +1166,7 @@ closed-schema (`additionalProperties: false`) tools: the original six tools
 (`list_decision_templates`, `get_decision_template_schema`,
 `get_ui_blocks_schema`, `send_decision_card`, `invalidate_decision_card`,
 `cancel_decision_card`) plus `mark_decision_applied`,
-`mark_decision_failed`, and `get_decision_status` (the 8 pre-existing tools
+`mark_decision_failed`, and `get_decision_status` (the 9 pre-existing tools
 unchanged), the 10th read-only tool `get_decision_metrics` (`since` ISO bound,
 `reconcile` backfill, `store_path`; reads real outbox counts via a read-only
 store when configured), the 11th tool `wait_for_decision` (§3.1), and the

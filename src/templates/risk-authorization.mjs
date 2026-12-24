@@ -1161,11 +1161,11 @@ export const RISK_AUTHORIZATION_MINIMAL_EXAMPLE = deepFreeze({
 
 function buildFallbackRiskAuthorizationExample(secrets) {
   return {
-    request_id: safeTechIdentifier(secrets, ['req_safe_example', 'req_example_001', 'req_risk_example'], REQUEST_ID_RE, MAX_REQUEST_ID, 'req', { swapPickCandidateArgs: true }),
+    request_id: safeTechIdentifier(secrets, ['req_safe_example', 'req_example_001', 'req_risk_example'], REQUEST_ID_RE, MAX_REQUEST_ID, 'req'),
     source_bot:
       safeText(secrets, ['ops-lead', 'safe-bot', 'risk-bot']) ?? 'bot',
     operation: {
-      id: safeTechIdentifier(secrets, ['RA-001', 'RA-101', 'RA-EXAMPLE', 'RISK-001'], REQUEST_ID_RE, MAX_OPERATION_ID, 'RA', { swapPickCandidateArgs: true }),
+      id: safeTechIdentifier(secrets, ['RA-001', 'RA-101', 'RA-EXAMPLE', 'RISK-001'], REQUEST_ID_RE, MAX_OPERATION_ID, 'RA'),
       title:
         safeText(secrets, [
           'Sanitized risk operation',
@@ -1211,7 +1211,7 @@ function repairRiskAuthorizationExample(sanitized, secrets) {
     !REQUEST_ID_RE.test(sanitized.request_id) ||
     SINGLE_LINE_CONTROL_RE.test(sanitized.request_id)
   ) {
-    sanitized.request_id = safeTechIdentifier(secrets, ['req_safe_example', 'req_example_001', 'req_risk_example'], REQUEST_ID_RE, MAX_REQUEST_ID, 'req', { swapPickCandidateArgs: true });
+    sanitized.request_id = safeTechIdentifier(secrets, ['req_safe_example', 'req_example_001', 'req_risk_example'], REQUEST_ID_RE, MAX_REQUEST_ID, 'req');
   }
   if (!isPlainObject(sanitized.operation)) {
     return buildFallbackRiskAuthorizationExample(secrets);
@@ -1222,7 +1222,7 @@ function repairRiskAuthorizationExample(sanitized, secrets) {
     !REQUEST_ID_RE.test(operation.id) ||
     SINGLE_LINE_CONTROL_RE.test(operation.id)
   ) {
-    operation.id = safeTechIdentifier(secrets, ['RA-001', 'RA-101', 'RA-EXAMPLE', 'RISK-001'], REQUEST_ID_RE, MAX_OPERATION_ID, 'RA', { swapPickCandidateArgs: true });
+    operation.id = safeTechIdentifier(secrets, ['RA-001', 'RA-101', 'RA-EXAMPLE', 'RISK-001'], REQUEST_ID_RE, MAX_OPERATION_ID, 'RA');
   }
   if (
     typeof operation.title !== 'string' ||
@@ -1256,7 +1256,7 @@ function repairRiskAuthorizationExample(sanitized, secrets) {
       !REQUEST_ID_RE.test(operation.revision) ||
       SINGLE_LINE_CONTROL_RE.test(operation.revision)
     ) {
-      operation.revision = safeTechIdentifier(secrets, ['v1.0', 'rev-1', 'revision-1'], REQUEST_ID_RE, MAX_OPERATION_REVISION, 'rev', { swapPickCandidateArgs: true });
+      operation.revision = safeTechIdentifier(secrets, ['v1.0', 'rev-1', 'revision-1'], REQUEST_ID_RE, MAX_OPERATION_REVISION, 'rev');
     }
   }
   if (operation.url !== undefined && !isSafeHttpUrlValue(operation.url, secrets)) {

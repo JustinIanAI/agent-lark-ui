@@ -589,11 +589,8 @@ export function safeTechIdentifier(
   pattern,
   maxLength,
   prefix,
-  { swapPickCandidateArgs = false } = {},
 ) {
-  const picked = swapPickCandidateArgs
-    ? pickCandidate(secrets, seeds, { pattern, maxLength })
-    : pickCandidate(seeds, secrets, { pattern, maxLength });
+  const picked = pickCandidate(seeds, secrets, { pattern, maxLength });
   return (
     picked ??
     generateCandidate(

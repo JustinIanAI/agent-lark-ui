@@ -1300,11 +1300,11 @@ export const RELEASE_APPROVAL_MINIMAL_EXAMPLE = deepFreeze({
 
 function buildFallbackReleaseApprovalExample(secrets) {
   return {
-    request_id: safeTechIdentifier(secrets, ['req_safe_example', 'req_example_001', 'req_release_example'], REQUEST_ID_RE, MAX_REQUEST_ID, 'req', { swapPickCandidateArgs: true }),
+    request_id: safeTechIdentifier(secrets, ['req_safe_example', 'req_example_001', 'req_release_example'], REQUEST_ID_RE, MAX_REQUEST_ID, 'req'),
     source_bot:
       safeText(secrets, ['release-bot', 'safe-bot', 'ship-bot']) ?? 'bot',
     release: {
-      project: safeTechIdentifier(secrets, ['agent-lark-ui', 'project-x', 'EXAMPLE-PROJECT'], /^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/, MAX_PROJECT, 'proj', { swapPickCandidateArgs: true }),
+      project: safeTechIdentifier(secrets, ['agent-lark-ui', 'project-x', 'EXAMPLE-PROJECT'], /^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/, MAX_PROJECT, 'proj'),
       version:
         safeText(secrets, ['0.8.0', 'v1.0.0', 'EXAMPLE-VERSION']) ?? '0.8.0',
       title:
@@ -1313,7 +1313,7 @@ function buildFallbackReleaseApprovalExample(secrets) {
           'Release approval example',
           'Safe release title',
         ]) ?? 'Release example',
-      revision: safeTechIdentifier(secrets, ['a1b2c3d4e5f6', 'deadbeef01', 'EXAMPLE-REV'], /^[0-9a-fA-F]{7,64}$/, MAX_REVISION_HEX, 'rev', { swapPickCandidateArgs: true }),
+      revision: safeTechIdentifier(secrets, ['a1b2c3d4e5f6', 'deadbeef01', 'EXAMPLE-REV'], /^[0-9a-fA-F]{7,64}$/, MAX_REVISION_HEX, 'rev'),
       summary:
         safeText(secrets, [
           'Sanitized release summary.',
@@ -1324,12 +1324,12 @@ function buildFallbackReleaseApprovalExample(secrets) {
     verification_gates: [
       {
         name:
-          safeTechIdentifier(secrets, ['CI pipeline', 'EXAMPLE-GATE-1'], /^.{1,120}$/, MAX_GATE_NAME, 'gate', { swapPickCandidateArgs: true }) ?? 'CI pipeline',
+          safeTechIdentifier(secrets, ['CI pipeline', 'EXAMPLE-GATE-1'], /^.{1,120}$/, MAX_GATE_NAME, 'gate') ?? 'CI pipeline',
         status: 'pass',
       },
       {
         name:
-          safeTechIdentifier(secrets, ['Security scan', 'EXAMPLE-GATE-2'], /^.{1,120}$/, MAX_GATE_NAME, 'gate', { swapPickCandidateArgs: true }) ?? 'Security scan',
+          safeTechIdentifier(secrets, ['Security scan', 'EXAMPLE-GATE-2'], /^.{1,120}$/, MAX_GATE_NAME, 'gate') ?? 'Security scan',
         status: 'pass',
       },
     ],
@@ -1353,7 +1353,7 @@ function repairReleaseApprovalExample(sanitized, secrets) {
     !REQUEST_ID_RE.test(sanitized.request_id) ||
     SINGLE_LINE_CONTROL_RE.test(sanitized.request_id)
   ) {
-    sanitized.request_id = safeTechIdentifier(secrets, ['req_safe_example', 'req_example_001', 'req_release_example'], REQUEST_ID_RE, MAX_REQUEST_ID, 'req', { swapPickCandidateArgs: true });
+    sanitized.request_id = safeTechIdentifier(secrets, ['req_safe_example', 'req_example_001', 'req_release_example'], REQUEST_ID_RE, MAX_REQUEST_ID, 'req');
   }
   if (!isPlainObject(sanitized.release)) {
     return buildFallbackReleaseApprovalExample(secrets);
@@ -1365,7 +1365,7 @@ function repairReleaseApprovalExample(sanitized, secrets) {
     !projectPattern.test(release.project) ||
     SINGLE_LINE_CONTROL_RE.test(release.project)
   ) {
-    release.project = safeTechIdentifier(secrets, ['agent-lark-ui', 'project-x', 'EXAMPLE-PROJECT'], projectPattern, MAX_PROJECT, 'proj', { swapPickCandidateArgs: true });
+    release.project = safeTechIdentifier(secrets, ['agent-lark-ui', 'project-x', 'EXAMPLE-PROJECT'], projectPattern, MAX_PROJECT, 'proj');
   }
   if (
     typeof release.version !== 'string' ||
@@ -1394,7 +1394,7 @@ function repairReleaseApprovalExample(sanitized, secrets) {
     !revisionPattern.test(release.revision) ||
     SINGLE_LINE_CONTROL_RE.test(release.revision)
   ) {
-    release.revision = safeTechIdentifier(secrets, ['a1b2c3d4e5f6', 'deadbeef01', 'EXAMPLE-REV'], revisionPattern, MAX_REVISION_HEX, 'rev', { swapPickCandidateArgs: true });
+    release.revision = safeTechIdentifier(secrets, ['a1b2c3d4e5f6', 'deadbeef01', 'EXAMPLE-REV'], revisionPattern, MAX_REVISION_HEX, 'rev');
   }
   if (
     typeof release.summary !== 'string' ||
@@ -1438,12 +1438,12 @@ function repairReleaseApprovalExample(sanitized, secrets) {
       SINGLE_LINE_CONTROL_RE.test(name)
     ) {
       name =
-        safeTechIdentifier(secrets, [`EXAMPLE-GATE-${index + 1}`], /^.{1,120}$/, MAX_GATE_NAME, 'gate', { swapPickCandidateArgs: true }) ?? `Gate ${index + 1}`;
+        safeTechIdentifier(secrets, [`EXAMPLE-GATE-${index + 1}`], /^.{1,120}$/, MAX_GATE_NAME, 'gate') ?? `Gate ${index + 1}`;
     } else {
       const trimmed = name.trim();
       if (usedNames.has(trimmed)) {
         name =
-          safeTechIdentifier(secrets, [`EXAMPLE-GATE-${index + 1}`], /^.{1,120}$/, MAX_GATE_NAME, 'gate', { swapPickCandidateArgs: true }) ?? `Gate ${index + 1}`;
+          safeTechIdentifier(secrets, [`EXAMPLE-GATE-${index + 1}`], /^.{1,120}$/, MAX_GATE_NAME, 'gate') ?? `Gate ${index + 1}`;
       } else {
         name = trimmed;
       }

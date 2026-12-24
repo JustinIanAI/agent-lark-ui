@@ -78,6 +78,11 @@ const FORBIDDEN_EDGES = [
     to: (rel) => rel === 'src/sdk.mjs' || rel === 'src/channels/feishu.mjs',
     reason: 'MCP handlers must resolve channels via ctx / createChannelRegistry, not import src/sdk.mjs or src/channels/feishu.mjs directly',
   },
+  {
+    from: (rel) => rel.startsWith('src/internal/'),
+    to: (rel) => rel.startsWith('src/'),
+    reason: 'src/internal/* modules must remain zero-dependency leaves with no internal src/ imports',
+  },
 ];
 
 function walkMjs(dir) {

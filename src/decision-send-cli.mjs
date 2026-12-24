@@ -1206,11 +1206,14 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       const deliverConfig = config
         ? { ...config, feishuDomain: validatedFeishuDomain }
         : { feishuDomain: validatedFeishuDomain };
+      const hitlStore = new HitlRequestStore({ filePath: storePath, now });
       const deliver = createOutboxDeliverer({
         env,
         config: deliverConfig,
         feishuClient: io.feishuClient ?? null,
         sdk: io.sdk ?? null,
+        hitlStore,
+        outboxStore: store,
         ...(io.fetchImpl !== undefined ? { fetchImpl: io.fetchImpl } : {}),
       });
       const worker = createOutboxWorker({

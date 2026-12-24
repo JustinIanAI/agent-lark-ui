@@ -345,3 +345,236 @@ test('createOutboxDeliverer reconciles hitlStore and locks card on webhook repla
   assert.equal(second.skipped, true);
   assert.equal(webhookCalls, 1);
 });
+
+test('createOutboxDeliverer enqueues valid card_patch with request_id on card lock failure and succeeds on subsequent drain', async (t) => {
+  const { HitlRequestStore } = await import('../src/hitl-store.mjs');
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  const hitlStore = new HitlRequestStore({
+    filePath: path.join(dir, 'hitl.json'),
+    now: () => NOW_ISO,
+  });
+  hitlStore.register(
+    {
+      request_id: 'req_patch_retry_1',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Deploy v2',
+      summary: 'Confirm deploy',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_patch_retry_1', chat_id: 'oc_1', created_at: NOW_ISO },
+  );
+
+  const outboxStore = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => NOW_ISO,
+  });
+  outboxStore.enqueueUnique('webhook', {
+    request_id: 'req_patch_retry_1',
+    execution_id: null,
+    payload: {
+      event_type: 'card.action.trigger',
+      protocol: 'agent_hitl_v1',
+      request_id: 'req_patch_retry_1',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      input_text: '',
+      operator_open_id: 'ou_tester',
+      event_id: 'evt_patch_retry_1',
+      triggered_at: NOW_ISO,
+    },
+  });
+
+  const warnings = [];
+  const logger = {
+    info: () => {},
+    warn: (msg, fields) => warnings.push({ msg, fields }),
+  };
+
+  let patchAttempts = 0;
+  const patched = [];
+  const client = {
+    im: {
+      message: {
+        patch: async ({ path: p, data }) => {
+          patchAttempts += 1;
+          if (patchAttempts === 1) {
+            throw new Error('Feishu API 503 with secret=super_secret_token');
+          }
+          patched.push({ messageId: p.message_id, card: JSON.parse(data.content) });
+          return { code: 0 };
+        },
+      },
+    },
+  };
+
+  const deliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    config: { appSecret: 'super_secret_token', webhookMaxRetries: 0 },
+    fetchImpl: async () => ({ ok: true, status: 200, text: async () => '{}' }),
+    client,
+    hitlStore,
+    outboxStore,
+    logger,
+  });
+
+  const worker = createOutboxWorker({ store: outboxStore, deliver, now: () => NOW_ISO });
+  const summary = await worker.drainAll();
+
+  // First entry (webhook) succeeded and reconciled store; its card patch failed,
+  // enqueuing a valid card_patch with request_id that drainAll then delivered!
+  assert.equal(summary.claimed, 2);
+  assert.equal(summary.delivered, 2);
+  assert.equal(summary.failed, 0);
+  assert.equal(hitlStore.get('req_patch_retry_1').status, 'resolved');
+  assert.equal(patchAttempts, 2);
+  assert.equal(patched.length, 1);
+  assert.equal(patched[0].messageId, 'om_patch_retry_1');
+
+  const cardPatchEntries = outboxStore.list().filter((e) => e.kind === 'card_patch');
+  assert.equal(cardPatchEntries.length, 1);
+  assert.equal(cardPatchEntries[0].identity.request_id, 'req_patch_retry_1');
+  assert.equal(cardPatchEntries[0].identity.message_id, 'om_patch_retry_1');
+  assert.equal(cardPatchEntries[0].identity.target_state, 'resolved');
+  assert.equal(cardPatchEntries[0].state, 'delivered');
+
+  // Verify secret was scrubbed from warning logs.
+  assert.ok(warnings.length >= 1);
+  assert.equal(JSON.stringify(warnings).includes('super_secret_token'), false);
+
+  // Also verify that if outboxStore.enqueueUnique throws, the error is logged via logger.warn.
+  const enqueueWarnings = [];
+  hitlStore.register(
+    {
+      request_id: 'req_patch_enq_err',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Deploy v3',
+      summary: 'Confirm deploy',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_patch_enq_err', chat_id: 'oc_1', created_at: NOW_ISO },
+  );
+  const deliverEnqErr = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => ({ ok: true, status: 200, text: async () => '{}' }),
+    hitlStore,
+    patchCard: async () => {
+      throw new Error('card patch failed');
+    },
+    outboxStore: {
+      enqueueUnique: () => {
+        throw new Error('disk full');
+      },
+    },
+    logger: {
+      info: () => {},
+      warn: (msg, fields) => enqueueWarnings.push({ msg, fields }),
+    },
+  });
+  const enqRes = await deliverEnqErr({
+    kind: 'webhook',
+    identity: { request_id: 'req_patch_enq_err' },
+    payload: {
+      event_type: 'card.action.trigger',
+      protocol: 'agent_hitl_v1',
+      request_id: 'req_patch_enq_err',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      triggered_at: NOW_ISO,
+    },
+  });
+  assert.equal(enqRes.ok, true);
+  assert.ok(
+    enqueueWarnings.some((w) => w.msg.includes('failed to enqueue card_patch retry')),
+    'expected logger.warn when fallback card_patch enqueue throws',
+  );
+});
+
+test('createOutboxDeliverer defers active processing lease and reconciles stale processing lease on webhook replay', async (t) => {
+  const { HitlRequestStore } = await import('../src/hitl-store.mjs');
+  const dir = tmpDir(t);
+  let clockMs = NOW_MS;
+  const hitlStore = new HitlRequestStore({
+    filePath: path.join(dir, 'hitl.json'),
+    now: () => new Date(clockMs).toISOString(),
+    processingLeaseMs: 10_000,
+  });
+  hitlStore.register(
+    {
+      request_id: 'req_lease_1',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Lease check',
+      summary: 'Test active vs stale processing lease',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_lease_1', chat_id: 'oc_1', created_at: NOW_ISO },
+  );
+  const begun = hitlStore.beginProcessing('req_lease_1', {
+    choice_id: 'approve',
+    choice_label: 'Approve',
+    operator_id: 'ou_tester',
+    event_id: 'evt_lease_1',
+  });
+  assert.equal(begun.ok, true);
+  assert.equal(hitlStore.get('req_lease_1').status, 'processing');
+
+  let webhookCalls = 0;
+  const patches = [];
+  const deliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => {
+      webhookCalls += 1;
+      return { ok: true, status: 200, text: async () => '{}' };
+    },
+    hitlStore,
+    patchCard: async ({ messageId, card }) => {
+      patches.push({ messageId, card });
+    },
+  });
+
+  const entry = {
+    kind: 'webhook',
+    identity: { request_id: 'req_lease_1' },
+    payload: {
+      event_type: 'card.action.trigger',
+      protocol: 'agent_hitl_v1',
+      request_id: 'req_lease_1',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      input_text: '',
+      operator_open_id: 'ou_tester',
+      event_id: 'evt_lease_1',
+      triggered_at: NOW_ISO,
+    },
+  };
+
+  // While lease is active (5s < 10s), delivery must defer without calling webhook.
+  clockMs = NOW_MS + 5_000;
+  const activeRes = await deliver(entry);
+  assert.deepEqual(activeRes, { ok: false, error: 'decision processing lease active' });
+  assert.equal(webhookCalls, 0);
+  assert.equal(hitlStore.get('req_lease_1').status, 'processing');
+  assert.equal(patches.length, 0);
+
+  // Once lease is stale (15s > 10s), delivery replays, reclaims lease, commits resolved, and locks card.
+  clockMs = NOW_MS + 15_000;
+  const staleRes = await deliver(entry);
+  assert.deepEqual(staleRes, { ok: true });
+  assert.equal(webhookCalls, 1);
+  assert.equal(hitlStore.get('req_lease_1').status, 'resolved');
+  assert.equal(hitlStore.get('req_lease_1').resolution.choice_id, 'approve');
+  assert.equal(patches.length, 1);
+  assert.equal(patches[0].messageId, 'om_lease_1');
+});

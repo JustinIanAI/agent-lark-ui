@@ -20,6 +20,13 @@ import {
   sanitizeTemplatePayload,
   sanitizeTemplateText,
 } from './sanitize.mjs';
+import {
+  contextSecrets,
+  deepFreeze,
+  errorEntry,
+  isPlainObject,
+  truncateText,
+} from './shared.mjs';
 
 export const EXTERNAL_TEMPLATE_SCHEMA_VERSION = '1.0';
 export const MAX_EXTERNAL_FIELDS = 32;
@@ -151,12 +158,6 @@ function hasOwn(value, key) {
   return Object.prototype.hasOwnProperty.call(value, key);
 }
 
-function isPlainObject(value) {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
 function readOwnData(object, key) {
   const desc = Object.getOwnPropertyDescriptor(object, key);
   if (!desc) return { present: false, value: undefined };
@@ -209,11 +210,6 @@ function normalizeNewlines(value) {
   return value.replace(NEWLINE_GLOBAL_RE, '\n');
 }
 
-function truncateText(text, max) {
-  if (text.length <= max) return text;
-  return `${text.slice(0, max - 1)}…`;
-}
-
 function deepClone(value) {
   if (value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) return value.map((item) => deepClone(item));
@@ -222,26 +218,6 @@ function deepClone(value) {
     clone[key] = deepClone(value[key]);
   }
   return clone;
-}
-
-function deepFreeze(value, seen = new WeakSet()) {
-  if (value === null || typeof value !== 'object') return value;
-  if (seen.has(value)) return value;
-  seen.add(value);
-  for (const key of Reflect.ownKeys(value)) {
-    const desc = Object.getOwnPropertyDescriptor(value, key);
-    if (desc && Object.prototype.hasOwnProperty.call(desc, 'value')) {
-      deepFreeze(desc.value, seen);
-    }
-  }
-  return Object.freeze(value);
-}
-
-function contextSecrets(context) {
-  if (context === null || typeof context !== 'object') return [];
-  const desc = Object.getOwnPropertyDescriptor(context, 'secrets');
-  if (!desc || !Object.prototype.hasOwnProperty.call(desc, 'value')) return [];
-  return normalizeTemplateSecrets(desc.value);
 }
 
 function issue(field, code, why, hint) {
@@ -1462,10 +1438,6 @@ function fieldHint(field) {
 
 function missingEntry(field, why, hint) {
   return { field, code: 'MISSING_FIELD', why, hint };
-}
-
-function errorEntry(field, code, why, hint) {
-  return { field, code, why, hint };
 }
 
 function scanInputForbidden(value, path, depth, seen, state) {

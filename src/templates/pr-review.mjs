@@ -44,6 +44,20 @@ import {
   sanitizeTemplateText,
   sanitizeTemplateUrl,
 } from './sanitize.mjs';
+import {
+  contextSecrets,
+  deepFreeze,
+  errorEntry,
+  isHttpUrl,
+  isPlainObject,
+  missingEntry,
+  normalizeMultiline,
+  protocolHint,
+  sanitizeDiagnostics,
+  sanitizeInputValue,
+  truncateText,
+  validateSourceBot,
+} from './shared.mjs';
 
 export const PR_REVIEW_TEMPLATE = 'pr-review';
 export const PR_REVIEW_SCHEMA_VERSION = '1.0';
@@ -164,26 +178,6 @@ export class TemplateValidationError extends Error {
   }
 }
 
-function isPlainObject(value) {
-  if (
-    typeof value !== 'object' ||
-    value === null ||
-    Array.isArray(value)
-  ) {
-    return false;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
-function missingEntry(field, why, hint) {
-  return { field, why, hint };
-}
-
-function errorEntry(field, code, why, hint) {
-  return { field, code, why, hint };
-}
-
 function hasControlChar(value) {
   return typeof value === 'string' && CONTROL_CHAR_RE.test(value);
 }
@@ -192,54 +186,9 @@ function hasSingleLineControl(value) {
   return typeof value === 'string' && SINGLE_LINE_CONTROL_RE.test(value);
 }
 
-function contextSecrets(context) {
-  if (
-    typeof context !== 'object' ||
-    context === null ||
-    !Object.prototype.hasOwnProperty.call(context, 'secrets')
-  ) {
-    return [];
-  }
-  return normalizeTemplateSecrets(context.secrets);
-}
-
-function sanitizeInputValue(value, secrets) {
-  if (typeof value === 'string') {
-    return sanitizeTemplateText(value, secrets);
-  }
-  if (Array.isArray(value)) {
-    const cloned = new Array(value.length);
-    for (let index = 0; index < value.length; index += 1) {
-      if (Object.prototype.hasOwnProperty.call(value, index)) {
-        cloned[index] = sanitizeInputValue(value[index], secrets);
-      }
-    }
-    return cloned;
-  }
-  if (isPlainObject(value)) {
-    const cloned = {};
-    for (const key of Object.keys(value)) {
-      const safeKey = sanitizeTemplateText(key, secrets);
-      Object.defineProperty(cloned, safeKey, {
-        value: sanitizeInputValue(value[key], secrets),
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
-    }
-    return cloned;
-  }
-  return value;
-}
-
-function normalizeMultiline(value) {
-  if (typeof value !== 'string') return value;
-  return value.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-}
-
 function sanitizeInput(input, secrets) {
   if (!isPlainObject(input)) return input;
-  const cloned = sanitizeInputValue(input, secrets);
+  const cloned = sanitizeInputValue(input, secrets, { sanitizeKeys: true });
   if (isPlainObject(cloned.pr) && typeof input.pr?.url === 'string') {
     cloned.pr.url = sanitizeTemplateUrl(input.pr.url, secrets);
   }
@@ -265,33 +214,6 @@ function sanitizeInput(input, secrets) {
     cloned.review.summary = normalizeMultiline(cloned.review.summary);
   }
   return cloned;
-}
-
-function sanitizeDiagnostics(result, secrets) {
-  if (!result || typeof result !== 'object') return result;
-  if (Array.isArray(result.missing)) {
-    result.missing = result.missing.map((entry) => ({
-      ...entry,
-      field: sanitizeTemplateDiagnostic(entry.field, secrets, 400),
-      why: sanitizeTemplateDiagnostic(entry.why, secrets),
-      hint: sanitizeTemplateDiagnostic(entry.hint, secrets),
-    }));
-  }
-  if (Array.isArray(result.errors)) {
-    result.errors = result.errors.map((entry) => ({
-      ...entry,
-      field: sanitizeTemplateDiagnostic(entry.field, secrets, 400),
-      code: sanitizeTemplateDiagnostic(entry.code, secrets, 128),
-      why: sanitizeTemplateDiagnostic(entry.why, secrets),
-      hint: sanitizeTemplateDiagnostic(entry.hint, secrets),
-    }));
-  }
-  return result;
-}
-
-function truncateText(text, max) {
-  if (text.length <= max) return text;
-  return `${text.slice(0, max - 1)}…`;
 }
 
 /**
@@ -329,35 +251,6 @@ function capRisksToFairShare(risks) {
     }
     return '…';
   });
-}
-
-function deepFreeze(value, seen = new WeakSet()) {
-  if (value === null || typeof value !== 'object') return value;
-  if (seen.has(value)) return value;
-  seen.add(value);
-  for (const key of Reflect.ownKeys(value)) {
-    deepFreeze(value[key], seen);
-  }
-  return Object.freeze(value);
-}
-
-function isHttpUrl(value) {
-  if (typeof value !== 'string') return false;
-  if (
-    value.trim() === '' ||
-    value.trim() !== value ||
-    value.length > MAX_URL ||
-    hasControlChar(value) ||
-    UNSAFE_MARKDOWN_URL_RE.test(value)
-  ) {
-    return false;
-  }
-  try {
-    const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:';
-  } catch {
-    return false;
-  }
 }
 
 function checkRequiredString(missing, value, field, { max, hint, singleLine = false }) {
@@ -424,29 +317,6 @@ function checkOptionalString(
   }
   const trimmed = value.trim();
   return trimmed === '' ? null : trimmed;
-}
-
-function protocolHint(field) {
-  switch (field) {
-    case 'options':
-      return 'Provide 2-4 approval options with unique ids, non-blank labels and style primary|danger|default.';
-    case 'images':
-      return 'Provide at most 5 images as { img_key: "img_...", alt? } (img_key pattern [A-Za-z0-9._-], no "..").';
-    case 'tables':
-      return 'Provide at most 3 valid TableSpec objects (columns[], rows[], optional title).';
-    case 'expires_at':
-      return 'Use an ISO-8601 timestamp with timezone, e.g. 2026-12-16T12:00:00+08:00.';
-    case 'urgency':
-      return 'Use one of normal, warning, critical.';
-    case 'goal_id':
-      return 'Use a non-empty string or null.';
-    case 'item_id':
-      return 'Use a string, number or null.';
-    case 'allow_input':
-      return 'Use a boolean; true opts into the remark form on desktop.';
-    default:
-      return `Fix the field to satisfy ${HITL_PROTOCOL}.`;
-  }
 }
 
 function validatePr(pr, missing, errors) {
@@ -569,63 +439,6 @@ function validatePr(pr, missing, errors) {
     return null;
   }
   return { repo, number, title, url, headSha };
-}
-
-function validateSourceBot(input, missing) {
-  const hasSourceBot = input.source_bot !== undefined;
-  const raw = hasSourceBot ? input.source_bot : input.source_agent;
-  const field = hasSourceBot ? 'source_bot' : 'source_agent';
-  if (raw === undefined || raw === null) {
-    missing.push(
-      missingEntry(
-        'source_bot',
-        'is required',
-        'Provide source_bot (or the source_agent alias) identifying the producing bot/agent.',
-      ),
-    );
-    return null;
-  }
-  if (typeof raw !== 'string') {
-    missing.push(
-      missingEntry(
-        field,
-        'must be a string',
-        'Provide source_bot (or the source_agent alias) as a non-empty string.',
-      ),
-    );
-    return null;
-  }
-  if (raw.trim() === '') {
-    missing.push(
-      missingEntry(
-        field,
-        'must not be blank',
-        'Provide source_bot (or the source_agent alias) as a non-empty string.',
-      ),
-    );
-    return null;
-  }
-  if (raw.length > 64) {
-    missing.push(
-      missingEntry(
-        field,
-        'must be at most 64 characters',
-        'Use a short bot/agent identifier such as "pr-reviewer".',
-      ),
-    );
-    return null;
-  }
-  if (hasSingleLineControl(raw)) {
-    missing.push(
-      missingEntry(
-        field,
-        'must not contain control characters',
-        'Use a plain bot/agent identifier.',
-      ),
-    );
-    return null;
-  }
-  return raw.trim();
 }
 
 function validateCiStatus(ci, missing, errors) {
@@ -1646,7 +1459,10 @@ function validateInternal(rawInput, secrets = []) {
     requestId = input.request_id;
   }
 
-  const sourceBot = validateSourceBot(input, missing);
+  const sourceBot = validateSourceBot(input, missing, {
+    exampleBot: 'pr-reviewer',
+    checkOwnProperty: false,
+  });
   const pr = validatePr(input.pr, missing, errors);
   const verdictSummary = checkRequiredString(
     missing,

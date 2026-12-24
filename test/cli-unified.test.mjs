@@ -13,7 +13,7 @@ import {
 } from '../src/cli-meta.mjs';
 import { MCP_TOOLS } from '../src/mcp-server.mjs';
 import { runAgentLarkUi } from '../src/cli.mjs';
-import { main as sendMain } from '../src/decision-send.mjs';
+import { main as sendMain } from '../src/decision-send-cli.mjs';
 import { main as replyMain } from '../src/reply-cli.mjs';
 import { main as imageMain } from '../src/image-send-cli.mjs';
 import { main as tableMain } from '../src/table-send-cli.mjs';

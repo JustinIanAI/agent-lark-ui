@@ -292,10 +292,13 @@ export {
   updateDecisionLifecycle,
   updateDecisionExecution,
   getDecisionStatus,
-  parseDecisionSendArgs,
-  DECISION_SEND_USAGE,
   DEFAULT_STORE_PATH,
 } from './decision-send.mjs';
+
+export {
+  parseDecisionSendArgs,
+  DECISION_SEND_USAGE,
+} from './decision-send-cli.mjs';
 
 export {
   deliverReply,

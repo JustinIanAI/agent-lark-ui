@@ -24,7 +24,8 @@ import {
 } from '../src/reply-cli.mjs';
 import { renderDecisionCard } from '../src/hitl-card.mjs';
 import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
-import { parseDecisionSendArgs, sendDecisionRequest, main as sendMain } from '../src/decision-send.mjs';
+import { sendDecisionRequest } from '../src/decision-send.mjs';
+import { parseDecisionSendArgs, main as sendMain } from '../src/decision-send-cli.mjs';
 import { createFeishuChannel } from '../src/channels/feishu.mjs';
 import { createMcpServer } from '../src/mcp-server.mjs';
 

@@ -18,7 +18,8 @@ import {
   sendDecisionRequest,
   validateDecisionRequest,
 } from '../src/index.mjs';
-import { updateDecisionLifecycle, main } from '../src/decision-send.mjs';
+import { updateDecisionLifecycle } from '../src/decision-send.mjs';
+import { main } from '../src/decision-send-cli.mjs';
 import { compilePrReviewInput } from '../src/templates/pr-review.mjs';
 import { createMcpServer, MCP_TOOLS } from '../src/mcp-server.mjs';
 

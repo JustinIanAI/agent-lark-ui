@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { main } from '../src/decision-send.mjs';
+import { main } from '../src/decision-send-cli.mjs';
 import { createCardActionHandler } from '../src/hitl-callback.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 

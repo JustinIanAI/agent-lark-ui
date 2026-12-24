@@ -366,20 +366,3 @@ export async function runC8({
     };
   }
 }
-
-export function c8FailureCodes() {
-  return [
-    'C8_SKIPPED_BY_FLAG',
-    'SKIPPED_CODEX_UNAVAILABLE',
-    'C8_CODEX_MISSING',
-    'C8_SETUP_FAILED',
-    'C8_CONFIG_MISSING',
-    'C8_SKILL_MISMATCH',
-    'C8_CODEX_LIST_FAILED',
-    'C8_CODEX_LIST_MISSING_SERVER',
-    'C8_CODEX_TRANSPORT_MISMATCH',
-    'C8_CODEX_GET_FAILED',
-    'C8_CODEX_ISOLATION_FAILED',
-    'C8_NETWORK_ATTEMPTED',
-  ];
-}

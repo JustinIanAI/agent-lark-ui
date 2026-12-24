@@ -130,13 +130,6 @@ const FIXED_REQUIRED_ENTRIES = [
 ];
 const ALLOWED_EXACT = new Set(['package.json', 'README.md', 'CHANGELOG.md', 'LICENSE', '.env.example']);
 const ALLOWED_PREFIXES = ['bin/', 'src/', 'docs/', 'examples/', 'skills/'];
-const ALLOWED_TOGETHER = new Set([
-  'package.json',
-  'README.md',
-  'CHANGELOG.md',
-  'LICENSE',
-  '.env.example',
-]);
 const ENV_PLACEHOLDER_KEYS = [
   'LARK_APP_ID',
   'LARK_APP_SECRET',

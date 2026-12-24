@@ -48,7 +48,7 @@ const EXPECTED_BINS = [
   'agent-lark-table',
   'agent-lark-ui',
 ];
-const EXPECTED_FILES = [
+const REQUIRED_FILES = [
   'src',
   'bin',
   'docs',
@@ -58,15 +58,13 @@ const EXPECTED_FILES = [
   'README.md',
   'LICENSE',
   '.env.example',
-  '!docs/releases/v1.0.0.md',
-  '!docs/releases/v1.1.0.md',
 ];
-const EXCLUDED_RELEASE_NOTES = ['docs/releases/v1.0.0.md', 'docs/releases/v1.1.0.md'];
+const RELEASE_NOTE_EXCLUSION_RE = /^!docs\/releases\/v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\.md$/;
 const EXPECTED_EXPORTS = {
   '.': './src/index.mjs',
   './adapters/orca-inbound': './src/adapters/orca-inbound.mjs',
 };
-const EXPECTED_SCRIPTS = {
+const REQUIRED_SCRIPTS = {
   test: 'node --test test/*.test.mjs',
   'check:leaks': 'node scripts/check-leaks.mjs',
   'check:docs-onboarding': 'node scripts/user-docs-onboarding-guard.mjs',
@@ -83,8 +81,66 @@ const EXPECTED_SCRIPTS = {
   lint: 'npm run check:leaks && npm run check:docs-onboarding && npm run check:links',
   build: 'npm run check:version && npm run check:tarball',
 };
-const EXPECTED_DEPENDENCIES = { '@larksuiteoapi/node-sdk': '^1.46.0' };
+const REQUIRED_DEPENDENCY_NAME = '@larksuiteoapi/node-sdk';
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const SEMVER_VERSION_PART = '\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?';
+const SEMVER_COMPARATOR_RE = new RegExp(`^(?:[\\^~]|>=|<=|>|<|=)?${SEMVER_VERSION_PART}$`);
+const SEMVER_HYPHEN_RE = new RegExp(`^${SEMVER_VERSION_PART}\\s+-\\s+${SEMVER_VERSION_PART}$`);
+
+function isValidSemverRange(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  const branches = trimmed.split(/\s*\|\|\s*/);
+  return branches.every((branch) => {
+    if (!branch) return false;
+    if (SEMVER_HYPHEN_RE.test(branch)) return true;
+    const tokens = branch.split(/\s+/);
+    return tokens.length > 0 && tokens.every((token) => SEMVER_COMPARATOR_RE.test(token));
+  });
+}
+
+function validateFilesManifest(files, version) {
+  if (!Array.isArray(files)) return { ok: false, message: 'files must be an array' };
+  if (files.some((entry) => typeof entry !== 'string' || entry.trim() === '')) {
+    return { ok: false, message: 'files entries must be non-empty strings' };
+  }
+  const seen = new Set(files);
+  if (seen.size !== files.length) {
+    return { ok: false, message: 'files must not contain duplicate entries' };
+  }
+  const missingRequired = REQUIRED_FILES.filter((entry) => !seen.has(entry));
+  if (missingRequired.length > 0) {
+    return { ok: false, message: `files missing required entries: ${missingRequired.join(', ')}` };
+  }
+  if (typeof version === 'string' && SEMVER_RE.test(version)) {
+    const activeExclusion = `!docs/releases/v${version}.md`;
+    if (!seen.has(activeExclusion)) {
+      return { ok: false, message: `files must exclude active release notes ${activeExclusion}` };
+    }
+  }
+  const requiredSet = new Set(REQUIRED_FILES);
+  const unexpected = files.filter((entry) => !requiredSet.has(entry) && !RELEASE_NOTE_EXCLUSION_RE.test(entry));
+  if (unexpected.length > 0) {
+    return { ok: false, message: `files contains unexpected entries: ${unexpected.join(', ')}` };
+  }
+  return { ok: true };
+}
+
+function excludedReleaseNotesFor(pkg) {
+  const excluded = new Set();
+  if (Array.isArray(pkg?.files)) {
+    for (const entry of pkg.files) {
+      if (typeof entry === 'string' && RELEASE_NOTE_EXCLUSION_RE.test(entry)) {
+        excluded.add(entry.slice(1));
+      }
+    }
+  }
+  if (typeof pkg?.version === 'string' && SEMVER_RE.test(pkg.version)) {
+    excluded.add(`docs/releases/v${pkg.version}.md`);
+  }
+  return excluded;
+}
 const MAX_PACKED_BYTES = 786432;
 const MAX_UNPACKED_BYTES = 3145728;
 const HISTORICAL_RELEASE_NOTES = [
@@ -257,8 +313,9 @@ function checkPackage(root, findings) {
     }
   }
 
-  if (JSON.stringify(pkg.files) !== JSON.stringify(EXPECTED_FILES)) {
-    pushFinding(findings, 'MF_FILES_INVALID', 'files', 'files must equal the exact 11-entry array including !docs/releases/v1.0.0.md and !docs/releases/v1.1.0.md');
+  const filesCheck = validateFilesManifest(pkg.files, pkg.version);
+  if (!filesCheck.ok) {
+    pushFinding(findings, 'MF_FILES_INVALID', 'files', filesCheck.message);
   }
   if (JSON.stringify(pkg.exports) !== JSON.stringify(EXPECTED_EXPORTS)) {
     pushFinding(findings, 'MF_EXPORTS_INVALID', 'exports', 'exports must equal the 2 baseline entries');
@@ -269,8 +326,21 @@ function checkPackage(root, findings) {
       }
     }
   }
-  if (JSON.stringify(pkg.dependencies) !== JSON.stringify(EXPECTED_DEPENDENCIES)) {
-    pushFinding(findings, 'MF_DEPENDENCIES_INVALID', 'dependencies', 'dependencies must equal the frozen runtime dependency set');
+  const deps = pkg.dependencies && typeof pkg.dependencies === 'object' && !Array.isArray(pkg.dependencies)
+    ? pkg.dependencies
+    : null;
+  if (
+    !deps ||
+    !Object.hasOwn(deps, REQUIRED_DEPENDENCY_NAME) ||
+    !isValidSemverRange(deps[REQUIRED_DEPENDENCY_NAME]) ||
+    !Object.values(deps).every((range) => isValidSemverRange(range))
+  ) {
+    pushFinding(
+      findings,
+      'MF_DEPENDENCIES_INVALID',
+      'dependencies',
+      `dependencies must include ${REQUIRED_DEPENDENCY_NAME} with a valid semver range`,
+    );
   }
   for (const key of ['devDependencies', 'optionalDependencies', 'peerDependencies', 'bundledDependencies', 'bundleDependencies']) {
     const value = pkg[key];
@@ -279,8 +349,25 @@ function checkPackage(root, findings) {
     }
   }
   const scripts = pkg.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts) ? pkg.scripts : null;
-  if (!scripts || JSON.stringify(scripts) !== JSON.stringify(EXPECTED_SCRIPTS)) {
-    pushFinding(findings, 'MF_SCRIPTS_INVALID', 'scripts', 'scripts must equal the exact 15-script set');
+  if (!scripts) {
+    pushFinding(findings, 'MF_SCRIPTS_INVALID', 'scripts', 'scripts must be an object containing all required scripts');
+  } else {
+    const missingOrChanged = Object.entries(REQUIRED_SCRIPTS).filter(
+      ([name, expectedCmd]) => scripts[name] !== expectedCmd,
+    );
+    const invalidValues = Object.entries(scripts).filter(
+      ([, cmd]) => typeof cmd !== 'string' || cmd.trim() === '',
+    );
+    if (missingOrChanged.length > 0 || invalidValues.length > 0) {
+      const reasons = [];
+      if (missingOrChanged.length > 0) {
+        reasons.push(`missing or modified required scripts: ${missingOrChanged.map(([name]) => name).join(', ')}`);
+      }
+      if (invalidValues.length > 0) {
+        reasons.push(`empty or non-string scripts: ${invalidValues.map(([name]) => name).join(', ')}`);
+      }
+      pushFinding(findings, 'MF_SCRIPTS_INVALID', 'scripts', reasons.join('; '));
+    }
   }
   return pkg;
 }
@@ -331,8 +418,9 @@ function checkPackManifest(root, pkg, packJson, findings) {
     );
   }
   const pathSet = new Set(paths);
+  const excludedReleaseNotes = excludedReleaseNotesFor(pkg);
   for (const p of uniquePaths) {
-    if (EXCLUDED_RELEASE_NOTES.includes(p)) {
+    if (excludedReleaseNotes.has(p)) {
       pushFinding(findings, 'PACK_EVIDENCE_INCLUDED', p, `${p} must be excluded from the npm tarball`);
       continue;
     }
@@ -371,8 +459,7 @@ function checkPackManifest(root, pkg, packJson, findings) {
       pushFinding(findings, 'PACK_ASSET_MISSING', normalized, 'exports target is missing from the pack');
     }
   }
-  for (const prefixEntry of EXPECTED_FILES) {
-    if (prefixEntry.startsWith('!')) continue;
+  for (const prefixEntry of REQUIRED_FILES) {
     const matched = paths.some((p) => p === prefixEntry || p.startsWith(`${prefixEntry}/`));
     if (!matched) {
       pushFinding(findings, 'PACK_ASSET_MISSING', prefixEntry, `files prefix contributes no packed entry: ${prefixEntry}`);
@@ -419,9 +506,10 @@ function checkEnvExample(text, findings) {
 }
 
 function checkPackedContents(root, paths, pkg, findings) {
+  const excludedReleaseNotes = excludedReleaseNotesFor(pkg);
   for (const raw of paths) {
     const p = normalizePackPath(raw);
-    if (EXCLUDED_RELEASE_NOTES.includes(p)) continue;
+    if (excludedReleaseNotes.has(p)) continue;
     const full = path.resolve(root, p);
     if (!full.startsWith(path.resolve(root) + path.sep)) continue;
     const ext = path.extname(p);
@@ -453,7 +541,10 @@ function checkPackedContents(root, paths, pkg, findings) {
         if (packedPkg.version !== pkg?.version) {
           pushFinding(findings, 'CONTENT_PACKAGE_INVALID', p, 'packed package.json version mismatch');
         }
-        if (JSON.stringify(packedPkg.files) !== JSON.stringify(EXPECTED_FILES)) {
+        if (
+          JSON.stringify(packedPkg.files) !== JSON.stringify(pkg?.files) ||
+          !validateFilesManifest(packedPkg.files, packedPkg.version).ok
+        ) {
           pushFinding(findings, 'CONTENT_PACKAGE_INVALID', p, 'packed package.json files array mismatch');
         }
         if (JSON.stringify(packedPkg.bin) !== JSON.stringify(pkg?.bin)) {

@@ -74,7 +74,7 @@ const MAX_TABLES = 3;
 const MAX_ALLOWED_APPROVERS = 32;
 const OPEN_ID_RE = /^ou_[A-Za-z0-9_-]{6,64}$/;
 
-const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+export const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const ISO_8601_RE =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
@@ -757,7 +757,10 @@ export function buildActionValue(request, choiceId) {
 export function parseActionValue(value) {
   if (!isPlainObject(value, { allowNullPrototype: false })) return null;
   if (!SUPPORTED_PROTOCOLS.has(value.protocol)) return null;
-  if (typeof value.request_id !== 'string' || value.request_id.trim() === '') {
+  if (
+    typeof value.request_id !== 'string' ||
+    !REQUEST_ID_RE.test(value.request_id)
+  ) {
     return null;
   }
   if (typeof value.choice_id !== 'string' || value.choice_id.trim() === '') {

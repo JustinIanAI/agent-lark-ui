@@ -1106,3 +1106,38 @@ test('track logs sanitized error on unexpected background task rejection before 
   assert.match(combinedLogs, /Unhandled card action background task failure/);
   assert.equal(combinedLogs.includes(secretUrl), false, 'webhook URL must be scrubbed from track logs');
 });
+
+test('legacy store callback with __proto__ or constructor request_id returns unknown-request error toast without throwing', async (t) => {
+  const legacyStorePath = path.join(tmpDir(t), 'legacy-requests.json');
+  fs.writeFileSync(legacyStorePath, JSON.stringify({ requests: {} }), 'utf8');
+  const store = new HitlRequestStore({ filePath: legacyStorePath });
+  const { logger } = captureLogger();
+
+  const handler = createCardActionHandler({
+    config: makeConfig({
+      allowedSenderOpenIds: ['ou_testoperator123'],
+      webhookUrl: 'http://127.0.0.1:1/unused',
+    }),
+    hitlStore: store,
+    logger,
+  });
+
+  for (const [index, badId] of ['__proto__', 'constructor', 'toString'].entries()) {
+    const res = await handler({
+      header: { event_id: `evt_proto_probe_${index}` },
+      event: {
+        operator: { open_id: 'ou_testoperator123' },
+        action: {
+          value: {
+            protocol: 'agent_hitl_v1',
+            request_id: badId,
+            choice_id: 'approve',
+          },
+        },
+      },
+    });
+    assertStrictFeishuResponse(res);
+    assert.equal(res.toast.type, 'error');
+    assert.equal(res.toast.content, '该决策不存在或已失效');
+  }
+});

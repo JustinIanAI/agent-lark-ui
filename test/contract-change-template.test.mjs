@@ -494,3 +494,22 @@ test('contract-change scrubs errors/diagnostics and configured overlap', () => {
   assert.equal(text.includes('Bearer tok'), false);
   assert.equal(text.includes('\n'), false);
 });
+
+test('contract-change redacts template name on validation and compile error paths when configured as secret', () => {
+  const invalid = validateContractChangeInput(
+    {},
+    { secrets: ['contract-change'] },
+  );
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.template, '[REDACTED]');
+  assert.equal(JSON.stringify(invalid).includes('contract-change'), false);
+
+  const compileInvalid = compileContractChangeInput(
+    {},
+    { secrets: ['contract-change'] },
+  );
+  assert.equal(compileInvalid.ok, false);
+  assert.equal(compileInvalid.template, '[REDACTED]');
+  assert.equal(JSON.stringify(compileInvalid).includes('contract-change'), false);
+});
+

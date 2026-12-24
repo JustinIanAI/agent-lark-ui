@@ -645,3 +645,46 @@ test('tech-decision sanitizes outputs, diagnostics and preserves clean URLs', ()
   assert.equal(diagText.includes('Bearer tok'), false);
   assert.equal(diagText.includes('\n'), false);
 });
+
+test('tech-decision redacts template name on error paths and maps alternatives table errors', () => {
+  const invalid = validateTechDecisionInput(
+    {},
+    { secrets: ['tech-decision'] },
+  );
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.template, '[REDACTED]');
+  assert.equal(JSON.stringify(invalid).includes('tech-decision'), false);
+
+  const compileInvalid = compileTechDecisionInput(
+    {},
+    { secrets: ['tech-decision'] },
+  );
+  assert.equal(compileInvalid.ok, false);
+  assert.equal(compileInvalid.template, '[REDACTED]');
+  assert.equal(JSON.stringify(compileInvalid).includes('tech-decision'), false);
+
+  // Trigger alternatives table overflow and verify redaction + field mapping
+  const hugeAlts = Array.from({ length: 2 }, (_, i) => ({
+    name: `Option ${i + 1}`,
+    summary: 'S'.repeat(900),
+    pros: Array.from({ length: 10 }, () => 'P'.repeat(500)),
+    cons: Array.from({ length: 10 }, () => 'C'.repeat(500)),
+    cost: 'K'.repeat(450),
+    risk: 'R'.repeat(450),
+  }));
+  const tableErr = compileTechDecisionInput(
+    example({
+      alternatives: hugeAlts,
+      recommended_option: 'Option 1',
+    }),
+    { secrets: ['tech-decision'] },
+  );
+  assert.equal(tableErr.ok, false);
+  assert.equal(tableErr.template, '[REDACTED]');
+  assert.equal(JSON.stringify(tableErr).includes('tech-decision'), false);
+  assert.ok(
+    tableErr.errors.some((e) => e.field === 'alternatives'),
+    `expected alternatives field error, got ${JSON.stringify(tableErr.errors)}`,
+  );
+});
+

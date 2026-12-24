@@ -96,6 +96,35 @@ test('readHardenedText reads multi-chunk UTF-8, returns null on ENOENT, and quar
     fs.mkdirSync(subDir);
     const dirRead = readHardenedText(subDir, { maxBytes: 128 * 1024 });
     assert.deepEqual(dirRead, { text: null, quarantined: true });
+
+    // Injectable readFileSync callback: happy path, ENOENT, oversized, non-string
+    const smallFile = path.join(root, 'small.json');
+    fs.writeFileSync(smallFile, '{"ok":true}', 'utf8');
+    const injectedOk = readHardenedText(smallFile, {
+      maxBytes: 1024,
+      readFileSync: () => '{"injected":true}',
+    });
+    assert.deepEqual(injectedOk, { text: '{"injected":true}', quarantined: false });
+
+    const injectedEnoent = readHardenedText(smallFile, {
+      maxBytes: 1024,
+      readFileSync: () => {
+        throw Object.assign(new Error('vanished'), { code: 'ENOENT' });
+      },
+    });
+    assert.deepEqual(injectedEnoent, { text: null, quarantined: false });
+
+    const injectedOver = readHardenedText(smallFile, {
+      maxBytes: 4,
+      readFileSync: () => '12345',
+    });
+    assert.deepEqual(injectedOver, { text: null, quarantined: true });
+
+    const injectedNonString = readHardenedText(smallFile, {
+      maxBytes: 1024,
+      readFileSync: () => Buffer.from('bytes'),
+    });
+    assert.deepEqual(injectedNonString, { text: null, quarantined: true });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -37,6 +37,7 @@ import {
   ensurePrivateDir,
   publishCasFile,
   readDirSafe,
+  readHardenedText,
 } from './internal/cas-fs.mjs';
 
 export const INBOUND_INBOX_VERSION = 1;
@@ -326,53 +327,12 @@ export function createInboundInbox({
 
   function readRevisionCandidate({ name, rev }) {
     const filePath = path.join(inboxDir, name);
-    let text;
-    let fd = null;
-    try {
-      const lstat = fs.lstatSync(filePath);
-      if (!lstat.isFile()) return { kind: 'corrupt' };
-      if (lstat.size > INBOUND_MAX_RECORD_BYTES) return { kind: 'corrupt' };
-      if (readFileSync !== fs.readFileSync) {
-        text = readFileSync(filePath, 'utf8');
-        if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > INBOUND_MAX_RECORD_BYTES) {
-          return { kind: 'corrupt' };
-        }
-      } else {
-        let flags = fs.constants.O_RDONLY;
-        if (typeof fs.constants.O_NOFOLLOW === 'number') {
-          flags |= fs.constants.O_NOFOLLOW;
-        }
-        fd = fs.openSync(filePath, flags);
-        const stat = fs.fstatSync(fd);
-        if (!stat.isFile()) return { kind: 'corrupt' };
-        if (stat.size > INBOUND_MAX_RECORD_BYTES) return { kind: 'corrupt' };
-        const chunks = [];
-        let total = 0;
-        while (total < stat.size) {
-          const chunk = Buffer.alloc(Math.min(64 * 1024, stat.size - total));
-          const read = fs.readSync(fd, chunk, 0, chunk.length, total);
-          if (read === 0) break;
-          chunks.push(chunk.subarray(0, read));
-          total += read;
-        }
-        text = Buffer.concat(chunks).toString('utf8');
-      }
-    } catch (error) {
-      // A lower revision vanished between the directory listing and the read
-      // (for example concurrent GC pruning): skip it and continue.
-      if (error?.code === 'ENOENT') return { kind: 'enoent' };
-      // ELOOP / permission / non-regular failures are deterministic corruption:
-      // fail closed, never silently skip.
-      return { kind: 'corrupt' };
-    } finally {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {
-          // ignore close failure
-        }
-      }
-    }
+    const { text, quarantined } = readHardenedText(filePath, {
+      maxBytes: INBOUND_MAX_RECORD_BYTES,
+      readFileSync,
+    });
+    if (quarantined) return { kind: 'corrupt' };
+    if (text === null) return { kind: 'enoent' };
     let parsed;
     try {
       parsed = JSON.parse(text);

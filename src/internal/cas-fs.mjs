@@ -59,11 +59,27 @@ export function readDirSafe(
  * with `{ text: null, quarantined: true }` for symlinks, non-regular files,
  * oversized files, or other read errors.
  */
-export function readHardenedText(file, { maxBytes } = {}) {
+export function readHardenedText(
+  file,
+  { maxBytes, readFileSync = fs.readFileSync } = {},
+) {
   let fd = null;
   try {
     const lstat = fs.lstatSync(file);
     if (!lstat.isFile()) return { text: null, quarantined: true };
+    if (Number.isFinite(maxBytes) && lstat.size > maxBytes) {
+      return { text: null, quarantined: true };
+    }
+    if (readFileSync !== fs.readFileSync) {
+      const text = readFileSync(file, 'utf8');
+      if (
+        typeof text !== 'string' ||
+        (Number.isFinite(maxBytes) && Buffer.byteLength(text, 'utf8') > maxBytes)
+      ) {
+        return { text: null, quarantined: true };
+      }
+      return { text, quarantined: false };
+    }
     let flags = fs.constants.O_RDONLY;
     if (typeof fs.constants.O_NOFOLLOW === 'number') {
       flags |= fs.constants.O_NOFOLLOW;

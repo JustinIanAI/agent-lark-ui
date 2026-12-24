@@ -149,6 +149,42 @@ async function git(repoRoot, args) {
   return runCommand({ command: 'git', args, cwd: repoRoot, env: process.env, timeoutMs: 30000 });
 }
 
+async function detectPostReleaseBranch(repoRoot, version, releaseNotesRel) {
+  const tag = `v${version}`;
+  try {
+    const tagRes = await git(repoRoot, ['rev-parse', '--verify', `refs/tags/${tag}^{commit}`]);
+    if (tagRes.code !== 0) return null;
+    const tagCommit = tagRes.stdout.trim();
+    if (!tagCommit) return null;
+
+    const headRes = await git(repoRoot, ['rev-parse', '--verify', 'HEAD']);
+    if (headRes.code !== 0) return null;
+    const headCommit = headRes.stdout.trim();
+    if (!headCommit || headCommit === tagCommit) return null;
+
+    const ancestorRes = await git(repoRoot, ['merge-base', '--is-ancestor', tagCommit, headCommit]);
+    if (ancestorRes.code !== 0) return null;
+
+    const countRes = await git(repoRoot, ['rev-list', '--count', `${tagCommit}..${headCommit}`]);
+    if (countRes.code !== 0) return null;
+    const commitsAhead = Number.parseInt(countRes.stdout.trim(), 10);
+    if (!Number.isInteger(commitsAhead) || commitsAhead < 1) return null;
+
+    const diffRes = await git(repoRoot, ['diff', '--name-only', `${tagCommit}..${headCommit}`]);
+    if (diffRes.code !== 0) return null;
+    const changed = diffRes.stdout
+      .split(/\r?\n/)
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    const hasNonNotesChanges = changed.some((entry) => entry !== releaseNotesRel);
+    if (!hasNonNotesChanges) return null;
+
+    return { tag, tagCommit, commitsAhead };
+  } catch {
+    return null;
+  }
+}
+
 export async function runC9({
   repoRoot,
   final = false,
@@ -180,6 +216,42 @@ export async function runC9({
   let text = '';
   const exists = fs.existsSync(notesPath);
   if (exists) text = fs.readFileSync(notesPath, 'utf8');
+
+  if (!expectedSha && !expectedCommit) {
+    const postRelease = await detectPostReleaseBranch(repoRoot, version, releaseNotesRel);
+    if (postRelease !== null) {
+      const forbidden = scanForbidden(text);
+      const sanitized = forbidden.length === 0;
+      addCheck(
+        'sanitization',
+        sanitized,
+        sanitized ? 'no credentials, ids, webhooks, or host paths' : `forbidden patterns: ${forbidden.join(', ')}`,
+        'C9_EVIDENCE_SANITIZATION',
+      );
+      checks.push({
+        name: 'post_release_branch',
+        status: 'SKIP',
+        detail: `HEAD is ${postRelease.commitsAhead} commit(s) ahead of tag ${postRelease.tag} (${postRelease.tagCommit}) with non-release-notes changes; skipping C9 pending, delta_scope, and fresh_pack checks`,
+      });
+      if (!sanitized) {
+        status = 'FAIL';
+        code = 'C9_EVIDENCE_SANITIZATION';
+      } else {
+        status = 'SKIP';
+        code = 'C9_POST_RELEASE_BRANCH';
+      }
+      return {
+        blockedAccesses,
+        id: 'c9',
+        title: 'C9 owner sign-off evidence and immutable tarball',
+        status,
+        code: failures.length > 0 ? failures[0].code : code,
+        checks,
+        failures,
+      };
+    }
+  }
+
   const { block, result } = parseSignoff(text);
   const blockUsable = block !== null && !result.pending && result.parseErrors.length === 0;
 

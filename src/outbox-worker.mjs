@@ -110,7 +110,7 @@ export function createOutboxWorker({
     const resolvedBackoffMs =
       backoffOverride !== undefined ? backoffMs(entry.attempts) : undefined;
     try {
-      store.markFailed(
+      const updated = store.markFailed(
         entry.outbox_id,
         entry.lease_id,
         failureError,
@@ -125,27 +125,36 @@ export function createOutboxWorker({
           maxAttempts: maxAttempts === undefined ? undefined : maxAttempts,
         },
       );
-      return 'failed';
+      return updated?.state === 'dead_letter' ? 'dead_lettered' : 'failed';
     } catch (error) {
       if (isFencedError(error)) return 'fenced';
       throw error;
     }
   }
 
-  async function drainOnce() {
-    const claimed =
-      leaseMs !== undefined
-        ? store.claimNext(nowFn(), { leaseMs })
-        : store.claimNext(nowFn());
+  async function drainOnce({ claimStats = null } = {}) {
+    const stats = claimStats ?? { deadLettered: 0, skippedFuture: null };
+    const claimOpts = {
+      ...(leaseMs !== undefined ? { leaseMs } : {}),
+      stats,
+    };
+    const claimed = store.claimNext(nowFn(), claimOpts);
     // B1 guard: never deliver a terminal (dead_letter) entry.
     if (!claimed || claimed.state !== 'in_flight') {
-      return { claimed: 0, delivered: 0, failed: 0, fenced: 0 };
+      return {
+        claimed: 0,
+        delivered: 0,
+        failed: 0,
+        dead_lettered: stats.deadLettered,
+        fenced: 0,
+      };
     }
     const outcome = await deliverEntry(claimed);
     return {
       claimed: 1,
       delivered: outcome === 'delivered' ? 1 : 0,
-      failed: outcome === 'failed' ? 1 : 0,
+      failed: outcome === 'failed' || outcome === 'dead_lettered' ? 1 : 0,
+      dead_lettered: stats.deadLettered + (outcome === 'dead_lettered' ? 1 : 0),
       fenced: outcome === 'fenced' ? 1 : 0,
       outbox_id: claimed.outbox_id,
     };
@@ -158,21 +167,22 @@ export function createOutboxWorker({
         summary.cancelled = true;
         break;
       }
-      const before = store.status();
-      const attempt = await drainOnce();
+      const claimStats = { deadLettered: 0, skippedFuture: null };
+      const attempt = await drainOnce({ claimStats });
+      summary.dead_lettered += attempt.dead_lettered;
       if (attempt.claimed === 0) {
         // Entries still pending but not claimable = future-dated (backoff).
-        summary.skipped_future = before.pending;
+        summary.skipped_future =
+          claimStats.skippedFuture !== null
+            ? claimStats.skippedFuture
+            : typeof store.status === 'function'
+              ? store.status().pending
+              : 0;
         break;
       }
       summary.claimed += attempt.claimed;
       summary.delivered += attempt.delivered;
       summary.failed += attempt.failed;
-      // Dead-letters are visible via status(); detect transitions.
-      const after = store.status();
-      if (after.dead_letter > before.dead_letter) {
-        summary.dead_lettered += after.dead_letter - before.dead_letter;
-      }
       if (signal?.aborted) {
         summary.cancelled = true;
         break;

@@ -428,3 +428,65 @@ test('worker resolves function backoffMs override and forwards per-worker leaseM
   assert.equal(pending.next_attempt_at, new Date(NOW_MS + 3_000).toISOString());
 });
 
+test('drainAll executes zero store.status() calls and reports exact claimed/delivered/failed/dead_lettered/skipped_future counts', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'outbox.json');
+  const store = createOutboxStore({
+    filePath: file,
+    now: () => NOW_ISO,
+    maxAttempts: 3,
+    leaseMs: 1_000,
+  });
+
+  // Seed pre-claim dead-letter entry first so it is claimed & reclaimed at attempts=1/1.
+  const preEntry = store.enqueueUnique('webhook', {
+    request_id: 'pre-bound',
+    execution_id: null,
+    maxAttempts: 1,
+  });
+  const cPre = store.claimNext(NOW_ISO);
+  assert.equal(cPre.outbox_id, preEntry.outbox_id);
+  store.reclaimExpiredLease(preEntry.outbox_id, NOW_MS + 5_000);
+
+  // Now enqueue the remaining active entries.
+  store.enqueueUnique('webhook', { request_id: 'deliver-ok', execution_id: null });
+  store.enqueueUnique('webhook', { request_id: 'fail-backoff', execution_id: null, maxAttempts: 3 });
+  store.enqueueUnique('webhook', { request_id: 'fail-dead', execution_id: null, maxAttempts: 1 });
+
+  let statusCalls = 0;
+  const realStatus = store.status.bind(store);
+  store.status = () => {
+    statusCalls += 1;
+    return realStatus();
+  };
+
+  const worker = createOutboxWorker({
+    store,
+    now: () => NOW_ISO,
+    baseBackoffMs: 5_000,
+    maxBackoffMs: 5_000,
+    deliver: async (entry) => {
+      if (entry.identity?.request_id === 'deliver-ok') return { ok: true };
+      return { ok: false, error: 'transient or fatal' };
+    },
+  });
+
+  const summary = await worker.drainAll();
+  assert.equal(statusCalls, 0, `drainAll must execute 0 store.status() calls, got ${statusCalls}`);
+  assert.equal(summary.claimed, 3);
+  assert.equal(summary.delivered, 1);
+  assert.equal(summary.failed, 2);
+  assert.equal(summary.dead_lettered, 2);
+  assert.equal(summary.skipped_future, 1);
+  assert.equal(summary.cancelled, false);
+
+  // Confirm on-disk state matches summary.
+  const finalStatus = realStatus();
+  assert.equal(finalStatus.delivered, 1);
+  assert.equal(finalStatus.dead_letter, 2);
+  assert.equal(finalStatus.pending, 1);
+  assert.equal(finalStatus.in_flight, 0);
+});
+
+

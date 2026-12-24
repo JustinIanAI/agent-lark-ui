@@ -1844,11 +1844,12 @@ function collectDestructuredTestAliases(tokens, matches, patternEnd, aliases, on
   }
 }
 
-function propertyChainAt(tokens, matches, start) {
+function propertyChainAt(tokens, matches, start, skipCloses = null) {
   let p = start;
   let saw = false;
   let last = null;
   for (;;) {
+    while (skipCloses && skipCloses.has(p)) p += 1;
     const token = tokens[p];
     let propAt = -1;
     if (token?.type === 'punct' && token.value === '[') propAt = p;
@@ -1971,6 +1972,7 @@ function computedStaticKey(tokens, matches, openBracket, segmentEnd) {
   const lit = staticLiteralTokenWithGrouping(tokens, matches, openBracket + 1, close);
   if (!lit) return null;
   if (lit.type === 'string') return staticStringValue(lit);
+  if (lit.type === 'template' && !lit.hasInterpolation) return lit.value;
   if (lit.type === 'number') return lit.value;
   if (lit.type === 'ident' && (lit.value === 'true' || lit.value === 'false' || lit.value === 'null')) return lit.value;
   return null;
@@ -2860,9 +2862,7 @@ function collectTestImports(tokens, matches) {
     if (isRootShadowed(s, root.value)) return null;
     const binding = findLatestBinding(root.value, s, { aliasScopes, namespaceScopes });
     if (!binding || binding.kind === 'clear') return null;
-    let chainStart = s + 1;
-    while (skippedCloses.has(chainStart)) chainStart += 1;
-    const chain = propertyChainAt(tokens, matches, chainStart);
+    const chain = propertyChainAt(tokens, matches, s + 1, skippedCloses);
     if (chain.saw) {
       if (chain.last !== null && TEST_CALLEES.has(chain.last)) return { alias: chain.last };
       return { ignore: true };
@@ -2874,7 +2874,8 @@ function collectTestImports(tokens, matches) {
   const knownValueBefore = (name, beforeIndex) => {
     const isArrowFunctionAt = (index) => {
       let k = index;
-      if (tokens[k]?.type === 'ident' && tokens[k].value === 'async' && !isPropertyAccessAt(tokens, k)) {
+      if (tokens[k]?.type === 'ident' && tokens[k].value === 'async' && !isPropertyAccessAt(tokens, k)
+          && !(tokens[k + 1]?.type === 'punct' && tokens[k + 1].value === '=>')) {
         k += 1;
       }
       if (tokens[k]?.type === 'punct' && tokens[k].value === '(') {

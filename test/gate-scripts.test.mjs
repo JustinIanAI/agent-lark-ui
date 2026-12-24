@@ -3134,6 +3134,138 @@ test('build-gate handles R25 ignore braces and negative extglob suffixes', async
   }
 });
 
+test('lint-gate handles R26 grouped member chains, bare async params and computed template keys', async () => {
+  await withFixture({
+    'test/r26-group-chain-ns.test.mjs': [
+      "import * as nt from 'node:test';",
+      'const focused = (nt.test).only;',
+      "focused('x', () => {});",
+      '',
+    ].join('\n'),
+    'test/r26-group-chain-nested.test.mjs': [
+      "import * as nt from 'node:test';",
+      'const focused = ((nt.test)).only;',
+      "focused('x', () => {});",
+      '',
+    ].join('\n'),
+    'test/r26-group-chain-clean.test.mjs': [
+      "import * as nt from 'node:test';",
+      'const callee = (nt.test);',
+      "callee('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r26-async-param-clean.test.mjs': [
+      "import { test } from 'node:test';",
+      'let run = async => {};',
+      'run ||= test.only;',
+      "run('plain', () => {});",
+      '',
+    ].join('\n'),
+    'test/r26-async-param-focused.test.mjs': [
+      "import { test } from 'node:test';",
+      'let run = async => {};',
+      'run &&= test.only;',
+      "run('focused', () => {});",
+      '',
+    ].join('\n'),
+    'test/r26-template-key.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t;',
+      '({ [`x`]: t } = { x: test.only });',
+      "t('x', () => {});",
+      '',
+    ].join('\n'),
+    'test/r26-template-key-nested.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t;',
+      '({ a: { [`x`]: t } } = { a: { x: test.only } });',
+      "t('x', () => {});",
+      '',
+    ].join('\n'),
+    'test/r26-template-key-pattern.test.mjs': [
+      "import { test } from 'node:test';",
+      'let t;',
+      '({ [`x`]: t } = { [`x`]: test.only });',
+      "t('x', () => {});",
+      '',
+    ].join('\n'),
+  }, async (root) => {
+    const result = runLint({ root });
+    assert.equal(result.ok, false);
+    const focused = result.findings
+      .filter((finding) => finding.code === 'LINT_FOCUSED_TEST')
+      .map((finding) => `${finding.path}:${finding.line}`)
+      .sort();
+    assert.deepEqual(focused, [
+      'test/r26-async-param-focused.test.mjs:4',
+      'test/r26-group-chain-nested.test.mjs:3',
+      'test/r26-group-chain-ns.test.mjs:3',
+      'test/r26-template-key-nested.test.mjs:4',
+      'test/r26-template-key-pattern.test.mjs:4',
+      'test/r26-template-key.test.mjs:4',
+    ], JSON.stringify(result.findings));
+  });
+});
+
+test('build-gate handles R26 ignore bangs, nested explicit files and extglob suffixes', async () => {
+  for (const [name, fixture, pkg, target, expectedOk] of [
+    ['ignore-bang2', {
+      'secret.mjs': 'export const x = 1;\n',
+      '.npmignore': '!!secret.mjs\n',
+    }, {}, 'secret.mjs', false],
+    ['ignore-bang3', {
+      'secret.mjs': 'export const x = 1;\n',
+      '.npmignore': '!!!secret.mjs\n',
+    }, {}, 'secret.mjs', true],
+    ['ignore-bang2-space', {
+      'secret.mjs': 'export const x = 1;\n',
+      '.npmignore': ' !secret.mjs\n',
+    }, {}, 'secret.mjs', true],
+    ['nested-explicit-parent-neg', {
+      'src/index.mjs': 'export const x = 1;\n',
+      'src/sub/entry.mjs': 'export const y = 1;\n',
+      'src/.npmignore': 'entry.mjs\n',
+      'src/sub/.npmignore': '!entry.mjs\n',
+    }, { files: ['src/index.mjs', 'src/sub/entry.mjs'] }, 'src/sub/entry.mjs', false],
+    ['nested-explicit-dir-neg', {
+      'src/index.mjs': 'export const x = 1;\n',
+      'src/sub/entry.mjs': 'export const y = 1;\n',
+      'src/.npmignore': 'entry.mjs\n',
+      'src/sub/.npmignore': '!entry.mjs\n',
+    }, { files: ['src/sub'] }, 'src/sub/entry.mjs', true],
+    ['nested-explicit-glob-neg', {
+      'src/index.mjs': 'export const x = 1;\n',
+      'src/sub/entry.mjs': 'export const y = 1;\n',
+      'src/.npmignore': 'entry.mjs\n',
+      'src/sub/.npmignore': '!entry.mjs\n',
+    }, { files: ['src/sub/**'] }, 'src/sub/entry.mjs', true],
+    ['extglob-empty-suffix-a', {
+      'src/a': 'export const y = 1;\n',
+      'src/index.cjs': 'export const x = 1;\n',
+    }, { files: ['src/index.cjs', 'src/@(a|b)!(a.mjs|b.mjs)*'] }, 'src/a', true],
+    ['extglob-empty-suffix-amjs', {
+      'src/a.mjs': 'export const y = 1;\n',
+      'src/index.cjs': 'export const x = 1;\n',
+    }, { files: ['src/index.cjs', 'src/@(a|b)!(a.mjs|b.mjs)*'] }, 'src/a.mjs', true],
+    ['extglob-empty-suffix-aamjs', {
+      'src/aa.mjs': 'export const y = 1;\n',
+      'src/index.cjs': 'export const x = 1;\n',
+    }, { files: ['src/index.cjs', 'src/@(a|b)!(a.mjs|b.mjs)*'] }, 'src/aa.mjs', false],
+  ]) {
+    await withFixture({
+      'package.json': `${JSON.stringify({
+        name: 'fixture',
+        exports: { '.': `./${target}` },
+        ...pkg,
+      })}\n`,
+      ...fixture,
+    }, async (root) => {
+      const result = runBuild({ root });
+      assert.equal(result.ok, expectedOk, `${name}: ${JSON.stringify(result.findings)}`);
+    });
+  }
+});
+
 test('typecheck-gate fails closed when a source directory cannot be read', async () => {
   await withFixture({
     'src/ok.mjs': 'export const ok = 1;\n',

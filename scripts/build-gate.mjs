@@ -822,11 +822,12 @@ function parseIgnoreRules(text) {
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
     let pattern = trimmed;
-    let negated = false;
-    if (pattern.startsWith('!')) {
-      negated = true;
+    let bangCount = 0;
+    while (pattern.startsWith('!')) {
+      bangCount += 1;
       pattern = pattern.slice(1);
     }
+    const negated = bangCount % 2 === 1;
     if (!pattern) continue;
     let dirOnly = false;
     if (pattern.endsWith('/')) {
@@ -930,14 +931,26 @@ function directoryPrefixPasses(dirParts, pkg, root, report, requiredByTopDir) {
   return included;
 }
 
-function applyIgnoreLevels(rel, pkg, root, initialIncluded, report, requiredByTopDir) {
+function directoryWalkerIsExact(entries, dirParts) {
+  if (!dirParts.length) return true;
+  const prefix = dirParts.join('/');
+  return entries.some((entry) => {
+    if (entry.specificFile) return false;
+    if (matchesFileEntry(prefix, entry, true)) return true;
+    if (!entry.target.endsWith('/**')) return false;
+    return matchesFileEntry(prefix, { ...entry, target: entry.target.slice(0, -3).replace(/\/+$/, '') }, true);
+  });
+}
+
+function applyIgnoreLevels(rel, pkg, root, initialIncluded, report, requiredByTopDir, filesEntries = null) {
   const parts = rel.split('/');
   let included = initialIncluded;
   for (let level = 0; level < parts.length; level += 1) {
     const relative = parts.slice(level).join('/');
     if (isDefaultExcludedPath(relative)) included = false;
     const rules = ignoreRulesForLevel(level, parts, pkg, root, report);
-    if (rules) {
+    if (rules && (!filesEntries || included || level === 0
+        || directoryWalkerIsExact(filesEntries, parts.slice(0, level)))) {
       for (const rule of rules) {
         if (rule.negated !== included && ignoreRuleMatches(relative, rule)) {
           included = rule.negated;
@@ -949,13 +962,13 @@ function applyIgnoreLevels(rel, pkg, root, initialIncluded, report, requiredByTo
   return included;
 }
 
-function applyIgnoreFiles(rel, pkg, root, initialIncluded, report, requiredByTopDir) {
+function applyIgnoreFiles(rel, pkg, root, initialIncluded, report, requiredByTopDir, filesEntries = null) {
   if (!root) return initialIncluded;
   const parts = rel.split('/');
   for (let prefixLength = 1; prefixLength < parts.length; prefixLength += 1) {
     if (!directoryPrefixPasses(parts.slice(0, prefixLength), pkg, root, report, requiredByTopDir)) return false;
   }
-  return applyIgnoreLevels(rel, pkg, root, initialIncluded, report, requiredByTopDir);
+  return applyIgnoreLevels(rel, pkg, root, initialIncluded, report, requiredByTopDir, filesEntries);
 }
 
 function directoryEntryIncludedAsFile(dirRel, entries) {
@@ -1048,7 +1061,7 @@ function isPublishablePath(rel, pkg, root, report) {
     if (!directoryPrefixPasses(dirParts, pkg, root, report, requiredByTopDir)) return false;
     return applyIgnoreLevels(rel, pkg, root, rootIncluded, report, requiredByTopDir);
   }
-  return applyIgnoreFiles(rel, pkg, root, rootIncluded, report, requiredByTopDir);
+  return applyIgnoreFiles(rel, pkg, root, rootIncluded, report, requiredByTopDir, entries);
 }
 
 function isInsideRoot(root, target) {

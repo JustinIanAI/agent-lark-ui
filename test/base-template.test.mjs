@@ -1,0 +1,465 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  ComposerError,
+  FEISHU_CARD_V2_PROFILE,
+  MAX_BLOCKS,
+  TemplateValidationError,
+  compileTemplate,
+  createImCapabilityProfile,
+  fitsCardBudget,
+  getTemplate,
+  registerTemplate,
+} from '../src/index.mjs';
+import {
+  BaseDecisionTemplate,
+  COMMON_ENVELOPE_FIELDS,
+  buildEnvelopeJsonSchema,
+} from '../src/templates/base-template.mjs';
+import { requiredText } from '../src/templates/shared.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+const PILOT_OPTIONS = Object.freeze([
+  Object.freeze({ id: 'approve', label: 'Approve', style: 'primary' }),
+  Object.freeze({ id: 'reject', label: 'Reject', style: 'danger' }),
+]);
+
+const PILOT_SCHEMA = buildEnvelopeJsonSchema({
+  $id: 'https://agent-lark-ui.dev/schemas/base-test-pilot-v1.json',
+  title: 'base test pilot schema',
+  description: 'Test template for BaseDecisionTemplate unit tests.',
+  required: ['topic'],
+  defaultOptions: PILOT_OPTIONS,
+  allowInputDefault: false,
+  properties: {
+    topic: { type: 'string', minLength: 1, maxLength: 200 },
+    notes: { type: 'string', minLength: 1, maxLength: 2000 },
+    subject_code: { type: 'string', minLength: 1, maxLength: 64 },
+  },
+});
+
+const PILOT_EXAMPLE = Object.freeze({
+  request_id: 'req_base_pilot_001',
+  source_bot: 'pilot-bot',
+  topic: 'Confirm deployment window',
+  notes: 'All staging checks passed.',
+  subject_code: 'PILOT-42',
+});
+
+class PilotTemplate extends BaseDecisionTemplate {
+  constructor(overrides = {}) {
+    super({
+      name: overrides.name ?? 'base-test-pilot',
+      version: overrides.version ?? '1.0',
+      description: 'Pilot template subclass for BaseDecisionTemplate tests.',
+      titlePrefix: 'Pilot',
+      defaultOptions: PILOT_OPTIONS,
+      allowInputDefault: false,
+      jsonSchema: PILOT_SCHEMA,
+      minimalExample: PILOT_EXAMPLE,
+      ...overrides,
+    });
+    this._extraBlocks = overrides.extraBlocks ?? null;
+    this._includeActions = overrides.includeActions ?? false;
+    this._customRenderCard = overrides.customRenderCard ?? null;
+  }
+
+  getDomainFields() {
+    return ['topic', 'notes', 'subject_code'];
+  }
+
+  getRequiredFields() {
+    return ['topic'];
+  }
+
+  validateDomainFields(input, missing) {
+    const topic = requiredText(missing, input.topic, 'topic', {
+      max: 200,
+      hint: 'Provide a concise topic.',
+    });
+    const subjectCode =
+      typeof input.subject_code === 'string' && input.subject_code.trim() !== ''
+        ? input.subject_code.trim()
+        : 'PILOT-1';
+    return {
+      topic,
+      notes: typeof input.notes === 'string' ? input.notes : null,
+      subjectCode,
+      title: topic ?? '',
+      summary: topic ?? 'probe',
+      probeSummary: topic ?? 'probe',
+      subjectId: `pilot:${subjectCode}`,
+    };
+  }
+
+  buildContentBlocks(prepared) {
+    if (this._extraBlocks) {
+      return this._extraBlocks(prepared);
+    }
+    const blocks = [
+      { type: 'summary', markdown: `**${prepared.topic}**` },
+    ];
+    if (prepared.notes) {
+      blocks.push({
+        type: 'callout',
+        tone: 'info',
+        title: 'Notes',
+        markdown: prepared.notes,
+      });
+    }
+    if (this._includeActions) {
+      blocks.push({ type: 'actions', request: prepared.request });
+    }
+    return blocks;
+  }
+
+  getSubjectBinding(prepared) {
+    return {
+      subjectId: `pilot:${prepared.subjectCode}`,
+      rawId: prepared.subjectCode,
+      idField: 'subject_code',
+    };
+  }
+
+  renderCard(prepared, blocks, options) {
+    if (this._customRenderCard) {
+      return this._customRenderCard(prepared, blocks, options);
+    }
+    return super.renderCard(prepared, blocks, options);
+  }
+}
+
+test('BaseDecisionTemplate constructor validates required config', () => {
+  assert.throws(() => new BaseDecisionTemplate(null), TypeError);
+  assert.throws(() => new BaseDecisionTemplate({}), TypeError);
+  assert.throws(() => new BaseDecisionTemplate({ name: '   ' }), TypeError);
+});
+
+test('BaseDecisionTemplate.toTemplate() returns frozen plain object compatible with registerTemplate/cloneTemplateValue', () => {
+  const instance = new PilotTemplate({ name: 'base-test-registry-compat' });
+  const plain = instance.toTemplate();
+
+  assert.equal(Object.isFrozen(plain), true);
+  assert.equal(Object.getPrototypeOf(plain), Object.prototype);
+  assert.equal(plain.name, 'base-test-registry-compat');
+  assert.equal(plain.version, '1.0');
+  assert.equal(typeof plain.validate, 'function');
+  assert.equal(typeof plain.compile, 'function');
+  assert.equal(typeof plain.getSchema, 'function');
+
+  // registerTemplate runs cloneTemplateValue() which rejects class instances
+  assert.throws(() => registerTemplate(instance), /plain object/i);
+  const registered = registerTemplate(plain);
+  assert.equal(getTemplate('base-test-registry-compat'), registered);
+
+  const compiled = compileTemplate('base-test-registry-compat', PILOT_EXAMPLE);
+  assert.equal(compiled.ok, true);
+  assert.equal(compiled.template, 'base-test-registry-compat');
+  assert.equal(compiled.card.schema, '2.0');
+});
+
+test('BaseDecisionTemplate unifies envelope validation and MISSING_REQUIRED_EVIDENCE diagnostics', () => {
+  const tpl = new PilotTemplate();
+
+  // Non-object input produces standardized MISSING_REQUIRED_EVIDENCE
+  const nonObj = tpl.validate('not-an-object');
+  assert.equal(nonObj.ok, false);
+  assert.equal(nonObj.code, 'MISSING_REQUIRED_EVIDENCE');
+  assert.equal(nonObj.template, 'base-test-pilot');
+  assert.deepEqual(
+    nonObj.missing.map((entry) => entry.field),
+    ['request_id', 'source_bot', 'topic'],
+  );
+
+  // Empty object reports missing request_id, source_bot, and domain required fields
+  const empty = tpl.validate({});
+  assert.equal(empty.ok, false);
+  assert.equal(empty.code, 'MISSING_REQUIRED_EVIDENCE');
+  assert.ok(empty.missing.some((e) => e.field === 'request_id'));
+  assert.ok(empty.missing.some((e) => e.field === 'source_bot'));
+  assert.ok(empty.missing.some((e) => e.field === 'topic'));
+
+  // Invalid request_id variations
+  for (const badId of [123, '   ', 'a'.repeat(129), 'req\nbad', '-bad-start']) {
+    const res = tpl.validate({ ...PILOT_EXAMPLE, request_id: badId });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'MISSING_REQUIRED_EVIDENCE');
+    assert.ok(res.missing.some((e) => e.field === 'request_id'));
+  }
+
+  // source_agent alias accepted
+  const withAlias = tpl.validate({
+    request_id: 'req_alias_1',
+    source_agent: 'alias-agent',
+    topic: 'Use alias',
+  });
+  assert.deepEqual(withAlias, {
+    ok: true,
+    template: 'base-test-pilot',
+    schema_version: '1.0',
+  });
+
+  // Unknown field, forbidden key, sparse array, over-limit images/tables
+  const unknown = tpl.validate({ ...PILOT_EXAMPLE, extra_field: 'nope' });
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.code, 'INVALID_TEMPLATE_INPUT');
+  assert.ok(unknown.errors.some((e) => e.code === 'UNKNOWN_FIELD'));
+
+  const polluted = JSON.parse(
+    JSON.stringify(PILOT_EXAMPLE).replace(
+      '"topic"',
+      '"__proto__":{"polluted":true},"topic"',
+    ),
+  );
+  const forbidden = tpl.validate(polluted);
+  assert.equal(forbidden.code, 'INVALID_TEMPLATE_INPUT');
+  assert.ok(forbidden.errors.some((e) => e.code === 'FORBIDDEN_KEY'));
+  assert.equal({}.polluted, undefined);
+
+  const sparseImages = [];
+  sparseImages[1] = { img_key: 'img_valid_1' };
+  const sparse = tpl.validate({ ...PILOT_EXAMPLE, images: sparseImages });
+  assert.equal(sparse.code, 'INVALID_TEMPLATE_INPUT');
+  assert.ok(sparse.errors.some((e) => e.code === 'SPARSE_ARRAY'));
+
+  const tooManyImages = tpl.validate({
+    ...PILOT_EXAMPLE,
+    images: Array.from({ length: 6 }, (_, i) => ({ img_key: `img_k_${i}` })),
+  });
+  assert.equal(tooManyImages.code, 'INVALID_TEMPLATE_INPUT');
+  assert.ok(
+    tooManyImages.errors.some(
+      (e) => e.field === 'images' && e.code === 'INVALID_LENGTH',
+    ),
+  );
+
+  // assertValid throws TemplateValidationError on failure and passes on success
+  assert.deepEqual(tpl.assertValid(PILOT_EXAMPLE), {
+    ok: true,
+    template: 'base-test-pilot',
+    schema_version: '1.0',
+  });
+  assert.throws(
+    () => tpl.assertValid({}),
+    (err) =>
+      err instanceof TemplateValidationError &&
+      err.code === 'MISSING_REQUIRED_EVIDENCE' &&
+      err.template === 'base-test-pilot',
+  );
+});
+
+test('BaseDecisionTemplate sync & async compilation lifecycle, layoutHint, and adapters', async () => {
+  const tpl = new PilotTemplate();
+
+  // Sync compile appends actions block automatically and builds Card 2.0
+  const syncRes = tpl.compile(PILOT_EXAMPLE);
+  assert.equal(syncRes.ok, true);
+  assert.equal(syncRes.blocks.length, 3);
+  assert.equal(syncRes.blocks[2].type, 'actions');
+  assert.equal(syncRes.card.schema, '2.0');
+  assert.equal(
+    syncRes.card.header.title.content,
+    '[Pilot · pilot-bot] Confirm deployment window',
+  );
+  assert.deepEqual(syncRes.elements, syncRes.card.body.elements);
+
+  // Subclass returning its own actions block does not get a duplicate
+  const withOwnActions = new PilotTemplate({ includeActions: true });
+  const ownRes = withOwnActions.compile(PILOT_EXAMPLE);
+  assert.equal(ownRes.ok, true);
+  assert.equal(
+    ownRes.blocks.filter((b) => b.type === 'actions').length,
+    1,
+  );
+
+  // Invalid layoutHint: sync returns structured INVALID_LAYOUT_HINT envelope
+  const badHintSync = tpl.compile(PILOT_EXAMPLE, { layoutHint: 'invalid-mode' });
+  assert.equal(badHintSync.ok, false);
+  assert.equal(badHintSync.code, 'INVALID_LAYOUT_HINT');
+  assert.equal(badHintSync.errors[0].code, 'INVALID_LAYOUT_HINT');
+
+  // Invalid layoutHint: async rejects with ComposerError
+  await assert.rejects(
+    () => tpl.compileAsync(PILOT_EXAMPLE, { layoutHint: 'invalid-mode' }),
+    (err) => err instanceof ComposerError && err.code === 'INVALID_LAYOUT_HINT',
+  );
+
+  // Sync compile with explicit adapter degrades to core + COMPOSER_ADAPTER_FALLBACK warning
+  const adapter = {
+    name: 'test-async-adapter',
+    async compose(blocks) {
+      return [
+        { type: 'summary', markdown: '**Adapted summary**' },
+        blocks[blocks.length - 1],
+      ];
+    },
+  };
+  const syncWithAdapter = tpl.compile(PILOT_EXAMPLE, { adapter });
+  assert.equal(syncWithAdapter.ok, true);
+  assert.ok(
+    syncWithAdapter.warnings?.some(
+      (w) => w.code === 'COMPOSER_ADAPTER_FALLBACK' && w.adapter === 'test-async-adapter',
+    ),
+  );
+  assert.equal(syncWithAdapter.blocks[0].markdown, '**Confirm deployment window**');
+
+  // Async compile runs the adapter and delivers its blocks with zero warnings
+  const asyncWithAdapter = await tpl.compileAsync(PILOT_EXAMPLE, { adapter });
+  assert.equal(asyncWithAdapter.ok, true);
+  assert.equal(asyncWithAdapter.warnings, undefined);
+  assert.equal(asyncWithAdapter.blocks[0].markdown, '**Adapted summary**');
+
+  // Async compile with throwing adapter falls back losslessly with COMPOSER_ADAPTER_FALLBACK
+  const failingAdapter = {
+    name: 'failing-adapter',
+    async compose() {
+      throw new Error('adapter exploded');
+    },
+  };
+  const asyncFallback = await tpl.compileAsync(PILOT_EXAMPLE, {
+    adapter: failingAdapter,
+  });
+  assert.equal(asyncFallback.ok, true);
+  assert.ok(
+    asyncFallback.warnings?.some(
+      (w) =>
+        w.code === 'COMPOSER_ADAPTER_FALLBACK' &&
+        w.adapter === 'failing-adapter' &&
+        w.reason === 'error',
+    ),
+  );
+  assert.equal(asyncFallback.blocks[0].markdown, '**Confirm deployment window**');
+
+  // MAX_BLOCKS enforcement
+  const tooManyBlocks = new PilotTemplate({
+    extraBlocks: () =>
+      Array.from({ length: MAX_BLOCKS + 1 }, (_, i) => ({
+        type: 'summary',
+        markdown: `block ${i}`,
+      })),
+  });
+  const maxBlocksRes = tooManyBlocks.compile(PILOT_EXAMPLE);
+  assert.equal(maxBlocksRes.ok, false);
+  assert.equal(maxBlocksRes.code, 'TEMPLATE_COMPILE_ERROR');
+  assert.equal(maxBlocksRes.errors[0].code, 'MAX_BLOCKS_EXCEEDED');
+});
+
+test('BaseDecisionTemplate checks fitsCardBudget and emits single CARD_BUDGET_UNFIT warning when card exceeds budget', () => {
+  const tightProfile = createImCapabilityProfile({
+    ...FEISHU_CARD_V2_PROFILE,
+    card_byte_limit: 512,
+    element_limit: 1,
+  });
+
+  // Case 1: Normal renderCard with tight profile -> degradeCardBudget / fitsCardBudget emits exactly one CARD_BUDGET_UNFIT
+  const tpl = new PilotTemplate();
+  const res = tpl.compile(PILOT_EXAMPLE, { capabilityProfile: tightProfile });
+  assert.equal(res.ok, true);
+  assert.equal(fitsCardBudget(res.card, tightProfile), false);
+  const unfitWarnings = (res.warnings ?? []).filter(
+    (w) => w.code === 'CARD_BUDGET_UNFIT',
+  );
+  assert.equal(unfitWarnings.length, 1);
+
+  // Case 2: Custom renderCard that bypasses degradeCardBudget -> base fitsCardBudget check still catches overflow
+  const customRenderTpl = new PilotTemplate({
+    customRenderCard: () => ({
+      schema: '2.0',
+      config: { width_mode: 'fill', update_multi: true },
+      header: {
+        title: { tag: 'plain_text', content: 'Huge card' },
+        template: 'blue',
+      },
+      body: {
+        elements: [
+          { tag: 'markdown', content: 'x'.repeat(1000) },
+          { tag: 'markdown', content: 'y'.repeat(1000) },
+        ],
+      },
+    }),
+  });
+  const res2 = customRenderTpl.compile(PILOT_EXAMPLE, {
+    capabilityProfile: tightProfile,
+  });
+  assert.equal(res2.ok, true);
+  const unfit2 = (res2.warnings ?? []).filter(
+    (w) => w.code === 'CARD_BUDGET_UNFIT',
+  );
+  assert.equal(unfit2.length, 1);
+  assert.ok(unfit2[0].bytes_over > 0);
+  assert.ok(unfit2[0].elements_over > 0);
+});
+
+test('BaseDecisionTemplate sanitizes secrets, re-binds subject_id, and fails closed on SECRET_IN_SUBJECT', () => {
+  const tpl = new PilotTemplate();
+  const secret = 'super-secret-token-xyz';
+
+  const compiled = tpl.compile(
+    {
+      ...PILOT_EXAMPLE,
+      topic: `Deploy with ${secret}`,
+      notes: `Bearer ${secret} token=inline`,
+    },
+    { secrets: [secret] },
+  );
+  assert.equal(compiled.ok, true);
+  assert.equal(JSON.stringify(compiled).includes(secret), false);
+  assert.equal(compiled.request.subject_id, 'pilot:PILOT-42');
+
+  // Configured secret overlapping subject_id prefix fails closed with SECRET_IN_SUBJECT
+  const overlap = tpl.compile(PILOT_EXAMPLE, { secrets: ['pilot:PILOT-42'] });
+  assert.equal(overlap.ok, false);
+  assert.equal(overlap.code, 'TEMPLATE_COMPILE_ERROR');
+  assert.equal(overlap.errors[0].code, 'SECRET_IN_SUBJECT');
+});
+
+test('buildEnvelopeJsonSchema and getSchema() sanitize and return defensive copies', () => {
+  assert.equal(Object.isFrozen(COMMON_ENVELOPE_FIELDS), true);
+  assert.equal(Object.isFrozen(PILOT_SCHEMA), true);
+  assert.equal(
+    PILOT_SCHEMA.$schema,
+    'https://json-schema.org/draft/2020-12/schema',
+  );
+  assert.deepEqual(PILOT_SCHEMA.required, ['request_id', 'topic']);
+  assert.deepEqual(PILOT_SCHEMA.anyOf, [
+    { required: ['source_bot'] },
+    { required: ['source_agent'] },
+  ]);
+  for (const field of COMMON_ENVELOPE_FIELDS) {
+    assert.ok(
+      Object.prototype.hasOwnProperty.call(PILOT_SCHEMA.properties, field),
+      `missing envelope property ${field}`,
+    );
+  }
+
+  const tpl = new PilotTemplate();
+  const schema1 = tpl.getSchema();
+  assert.equal(schema1.template, 'base-test-pilot');
+  assert.equal(schema1.schema_version, '1.0');
+  schema1.json_schema.title = 'mutated';
+  schema1.minimal_example.topic = 'mutated';
+
+  const schema2 = tpl.getSchema();
+  assert.notEqual(schema2.json_schema.title, 'mutated');
+  assert.notEqual(schema2.minimal_example.topic, 'mutated');
+
+  const scrubbed = tpl.getSchema({ secrets: ['base-test-pilot'] });
+  assert.equal(JSON.stringify(scrubbed).includes('base-test-pilot'), false);
+});
+
+test('info-request.mjs pilot is decoupled from concrete IM rendering and composer layers', () => {
+  const source = fs.readFileSync(
+    path.join(ROOT, 'src/templates/info-request.mjs'),
+    'utf8',
+  );
+  assert.equal(source.includes('hitl-card.mjs'), false);
+  assert.equal(source.includes('l4-pipeline.mjs'), false);
+  assert.equal(source.includes('card-budget.mjs'), false);
+  assert.equal(source.includes('ui-composer.mjs'), false);
+  assert.equal(source.includes('extends BaseDecisionTemplate'), true);
+});

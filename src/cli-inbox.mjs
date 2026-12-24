@@ -12,7 +12,7 @@ import {
   oneLine,
   parseValueToken,
   splitFlag,
-} from './cli-common.mjs';
+} from './cli-helpers.mjs';
 import { scrubConfiguredSecrets } from './security/redact.mjs';
 import {
   createConfiguredInbox,

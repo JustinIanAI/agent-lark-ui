@@ -5,10 +5,10 @@
  * Reuses the bridge `.env` (`LARK_APP_ID` / `LARK_APP_SECRET` or `FEISHU_*`).
  */
 
-import { parseDoneEmojiFlag } from './cli-common.mjs';
 import {
   UsageError,
   assertTargetShape,
+  parseDoneEmojiFlag,
   prescanEnvFileArg,
   scrubSecrets,
   shouldResolveDefaultChatId,

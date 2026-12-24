@@ -15,7 +15,7 @@ import {
   oneLine,
   parseValueToken,
   splitFlag,
-} from './cli-common.mjs';
+} from './cli-helpers.mjs';
 import { sanitizeError } from './error-redact.mjs';
 import { normalizeSecrets, scrubConfiguredSecrets } from './secret-scrub.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';

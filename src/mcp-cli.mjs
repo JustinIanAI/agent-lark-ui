@@ -12,7 +12,7 @@ import {
   consumeEnvFileFlag,
   parseWrapperMetaFlags,
   writeUsageError,
-} from './cli-common.mjs';
+} from './cli-helpers.mjs';
 
 function usageText() {
   const toolNames = MCP_TOOLS.map((tool) => `  - ${tool.name}`).join('\n');

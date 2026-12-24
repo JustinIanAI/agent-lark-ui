@@ -6,10 +6,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { parseDoneEmojiFlag } from './cli-common.mjs';
 import {
   UsageError,
   assertTargetShape,
+  parseDoneEmojiFlag,
   prescanEnvFileArg,
   scrubSecrets,
   shouldResolveDefaultChatId,

@@ -56,6 +56,7 @@ const TMP_FILE_PREFIX = '.tmp-';
 const ORPHAN_TMP_MAX_AGE_MS = 10 * 60_000;
 const GENERATION_ALLOC_ATTEMPTS = 8;
 const PRUNE_SUBJECT_GENERATIONS_THRESHOLD = 64;
+const PRUNE_SUBJECT_GENERATIONS_BATCH = 32;
 
 const SUMMARY_MAX_CHARS = 500;
 const REPORTED_BY_MAX_CHARS = 128;
@@ -267,6 +268,7 @@ export class HitlRequestStore {
   #knownCompactedHashes = new Set();
   #lastCompactCheckCount = 0;
   #lastCompactCheckMs = 0;
+  #legacyAbsent = false;
 
   /**
    * @param {object} [options]
@@ -296,7 +298,7 @@ export class HitlRequestStore {
     this.#scrubber = scrubber;
     if (this.#filePath) {
       // Constructor is read-only, but a corrupt legacy store still fails closed.
-      this.#readLegacyFile();
+      this.#legacyAbsent = this.#readLegacyFile() === null;
     }
   }
 
@@ -475,10 +477,13 @@ export class HitlRequestStore {
     return false;
   }
 
-  #readRevisionEntriesForRequest(requestId) {
+  #readRevisionEntriesForRequest(requestId, rootNamesOverride = null) {
     const hash = sha256Hex(requestId);
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const matched = this.#collectRevisionMatchesForHash(hash);
+      const matched = this.#collectRevisionMatchesForHash(
+        hash,
+        attempt === 0 ? rootNamesOverride : null,
+      );
       if (matched.length === 0) return { hash, highest: null, revisionSet: [] };
       const highestMeta = matched[matched.length - 1];
       const text = this.#readText(highestMeta.file);
@@ -638,9 +643,12 @@ export class HitlRequestStore {
     };
   }
 
-  #readState(requestId) {
+  #readState(requestId, rootNamesOverride = null) {
     if (!this.#filePath) return this.#readMemoryState(requestId);
-    const { highest, revisionSet } = this.#readRevisionEntriesForRequest(requestId);
+    const { highest, revisionSet } = this.#readRevisionEntriesForRequest(
+      requestId,
+      rootNamesOverride,
+    );
     if (!highest) {
       return {
         found: false,
@@ -695,7 +703,7 @@ export class HitlRequestStore {
       if (state.compacted) continue;
       merged.set(id, normalizeRecord(state.record));
     }
-    const legacy = this.#readLegacyFile();
+    const legacy = this.#legacyAbsent ? null : this.#readLegacyFile();
     if (legacy) {
       for (const [id, raw] of Object.entries(legacy.requests)) {
         if (revisions.has(id)) continue;
@@ -720,7 +728,7 @@ export class HitlRequestStore {
         : null;
     }
     const state = this.#readState(requestId);
-    const legacy = this.#readLegacyFile();
+    const legacy = this.#legacyAbsent ? null : this.#readLegacyFile();
     if (state.compacted) return null;
     if (state.found) return normalizeRecord(state.record);
     if (!legacy) return null;
@@ -1181,7 +1189,10 @@ export class HitlRequestStore {
     if (subjectHash) {
       const subjectEntries = this.#listSubjectGenerationEntries(subjectHash, names);
       if (subjectEntries.length > PRUNE_SUBJECT_GENERATIONS_THRESHOLD) {
-        this.#pruneSubjectGenerationsForEntries(subjectEntries);
+        this.#pruneSubjectGenerationsForEntries(subjectEntries, {
+          maxPrune: PRUNE_SUBJECT_GENERATIONS_BATCH,
+          rootNames: names,
+        });
       }
     }
     const activeGroups = this.#collectActiveRevisionFiles(names);
@@ -1292,8 +1303,11 @@ export class HitlRequestStore {
   // Legacy clean-cutover migration (write paths / explicit migrate)
   // -------------------------------------------------------------------------
 
-  #migrateWritePath(opNow) {
+  #migrateWritePath(opNow, { forceLegacyCheck = false } = {}) {
     if (!this.#filePath) {
+      return { ok: true, imported: 0, skipped: 0, legacy_found: false };
+    }
+    if (!forceLegacyCheck && this.#legacyAbsent) {
       return { ok: true, imported: 0, skipped: 0, legacy_found: false };
     }
     const legacy = this.#readLegacyFile();
@@ -1301,8 +1315,10 @@ export class HitlRequestStore {
     let skipped = 0;
     let failureReason = null;
     if (!legacy) {
+      this.#legacyAbsent = true;
       return { ok: true, imported: 0, skipped: 0, legacy_found: false };
     }
+    this.#legacyAbsent = false;
     const existingGroups = this.#collectActiveRevisionFiles(null, {
       includeKnownCompacted: true,
     });
@@ -1411,7 +1427,7 @@ export class HitlRequestStore {
     if (!this.#filePath) {
       return { ok: true, imported: 0, skipped: 0, legacy_found: false };
     }
-    return this.#migrateWritePath(this.#now());
+    return this.#migrateWritePath(this.#now(), { forceLegacyCheck: true });
   }
 
   #runWrite(nowValue, fn) {
@@ -1583,42 +1599,51 @@ export class HitlRequestStore {
     return [...byGen.values()];
   }
 
-  #pruneSubjectGenerationsForEntries(entries) {
+  #pruneSubjectGenerationsForEntries(
+    entries,
+    { maxPrune = Infinity, rootNames = null } = {},
+  ) {
     if (!entries || entries.length <= 1) return;
     const descending = [...entries].sort((a, b) => b.generation - a.generation);
-    // Track highest bound Gmax per exact subject_id (handles any hash group safely).
-    const boundGmaxBySubject = new Map();
-    const parsedByEntry = new Map();
-    for (const entry of descending) {
+    // Find the highest bound Gmax in descending order, stopping immediately once
+    // found so we avoid scanning/parsing lower generations unnecessarily.
+    let gmax = 0;
+    let gmaxSubject = null;
+    let gmaxIndex = -1;
+    for (let i = 0; i < descending.length; i += 1) {
+      const entry = descending[i];
       const envelope = this.#parseSubjectGenerationFile(entry.file);
       if (!envelope) continue;
-      parsedByEntry.set(entry, envelope);
       const subjectId = envelope.subject_id;
-      if (boundGmaxBySubject.has(subjectId)) continue;
-      const state = this.#readState(envelope.request_id);
+      const state = this.#readState(envelope.request_id, rootNames);
       if (!state.found || state.compacted) continue;
       if (state.record.subject_generation !== envelope.generation) continue;
       const recordSubject =
         state.record.subject_id ?? state.record.request?.subject_id ?? null;
       if (recordSubject !== subjectId) continue;
-      boundGmaxBySubject.set(subjectId, envelope.generation);
+      gmax = envelope.generation;
+      gmaxSubject = subjectId;
+      gmaxIndex = i;
+      break;
     }
-    if (boundGmaxBySubject.size === 0) return;
-    for (const entry of descending) {
-      const envelope = parsedByEntry.get(entry);
-      if (!envelope) continue;
-      const gmax = boundGmaxBySubject.get(envelope.subject_id);
-      if (!Number.isInteger(gmax) || entry.generation >= gmax) continue;
+    if (gmax <= 0 || gmaxIndex < 0) return;
+    let pruned = 0;
+    for (let i = gmaxIndex + 1; i < descending.length && pruned < maxPrune; i += 1) {
+      const entry = descending[i];
+      if (entry.generation >= gmax) continue;
+      const envelope = this.#parseSubjectGenerationFile(entry.file);
+      if (!envelope || envelope.subject_id !== gmaxSubject) continue;
       // Only prune generation files strictly below bound Gmax whose request is
       // terminal or compacted. Active bound Gmax and unbound crash-window
       // orphans at or above Gmax are preserved per Rule A.
-      const state = this.#readState(envelope.request_id);
+      const state = this.#readState(envelope.request_id, rootNames);
       const prunable =
         state.compacted ||
         (state.found && TERMINAL_STATUSES.has(state.record.status));
       if (!prunable) continue;
       try {
         fs.unlinkSync(entry.file);
+        pruned += 1;
       } catch (error) {
         if (error?.code !== 'ENOENT') {
           // best-effort pruning on write path

@@ -51,11 +51,18 @@ function markdownText(node, out = []) {
 function snapshotStoreDir(filePath) {
   const dirPath = `${filePath}.d`;
   if (!fs.existsSync(dirPath)) return [];
-  return fs
-    .readdirSync(dirPath)
-    .filter((name) => !name.startsWith('.tmp-'))
-    .sort()
-    .map((name) => [name, fs.readFileSync(path.join(dirPath, name), 'utf8')]);
+  const entries = [];
+  const walk = (current) => {
+    for (const name of fs.readdirSync(current).sort()) {
+      if (name.startsWith('.tmp-')) continue;
+      const full = path.join(current, name);
+      const stat = fs.statSync(full);
+      if (stat.isDirectory()) walk(full);
+      else entries.push([path.relative(dirPath, full), fs.readFileSync(full, 'utf8')]);
+    }
+  };
+  walk(dirPath);
+  return entries;
 }
 
 function withFailingPublish(fn) {

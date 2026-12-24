@@ -154,6 +154,8 @@ function buildMediaFilename(messageId, imageKey, ext) {
  * @param {{ttlMs?: number, maxFiles?: number, now?: number|(() => number)}} [options]
  * @returns {Promise<{removed: number, remaining: number}>}
  */
+const activePrunesByDir = new Map();
+
 export async function pruneMediaDir(
   mediaDir,
   {
@@ -162,8 +164,35 @@ export async function pruneMediaDir(
     now = Date.now,
   } = {},
 ) {
+  if (typeof mediaDir !== 'string' || mediaDir.trim() === '') {
+    return { removed: 0, remaining: 0 };
+  }
+  const dirKey = path.resolve(mediaDir);
+  const previous = activePrunesByDir.get(dirKey) ?? Promise.resolve();
+  const run = previous
+    .catch(() => {})
+    .then(() =>
+      pruneMediaDirOnce(mediaDir, { ttlMs, maxFiles, now }),
+    );
+  activePrunesByDir.set(dirKey, run);
+  try {
+    return await run;
+  } finally {
+    if (activePrunesByDir.get(dirKey) === run) {
+      activePrunesByDir.delete(dirKey);
+    }
+  }
+}
+
+async function pruneMediaDirOnce(
+  mediaDir,
+  {
+    ttlMs = DEFAULT_MEDIA_TTL_MS,
+    maxFiles = DEFAULT_MEDIA_MAX_FILES,
+    now = Date.now,
+  } = {},
+) {
   const result = { removed: 0, remaining: 0 };
-  if (typeof mediaDir !== 'string' || mediaDir.trim() === '') return result;
 
   let names;
   try {

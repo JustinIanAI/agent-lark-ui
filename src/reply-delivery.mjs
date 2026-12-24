@@ -737,99 +737,178 @@ function chunkCardMarkdown(
   if (normalized === '') return [];
 
   const foldedEntries = Array.isArray(folded) ? folded : [];
+  const effectiveNoHeader = noHeader === true || title === undefined;
+
+  // Fast path: check maxChars code-point count first, then build the final
+  // single-chunk Card 2.0 JSON once and return it directly when within budget.
+  if (maxChars === undefined || Array.from(normalized).length <= maxChars) {
+    const singleContent = buildCardContent(normalized, {
+      title,
+      headerTemplate,
+      noHeader: effectiveNoHeader,
+      folded: foldedEntries,
+    });
+    if (Buffer.byteLength(singleContent, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT) {
+      return [
+        {
+          chunk: normalized,
+          content: singleContent,
+          measuredTitle: title,
+        },
+      ];
+    }
+  }
+
   const placeholderSet = new Set(foldedEntries.map((entry) => entry.placeholder));
   const measureOptions = {
     title: budgetMeasureTitle(title),
     headerTemplate,
-    noHeader: title === undefined,
+    noHeader: effectiveNoHeader,
     folded: foldedEntries,
   };
-  const fits = (candidate) => {
+  const measureFit = (candidate) => {
     if (maxChars !== undefined && Array.from(candidate).length > maxChars) {
-      return false;
+      return null;
     }
     const cardJson = buildCardContent(candidate, measureOptions);
-    return Buffer.byteLength(cardJson, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT;
+    return Buffer.byteLength(cardJson, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT
+      ? cardJson
+      : null;
   };
 
   const units = splitCardUnits(normalized, placeholderSet);
   const chunks = [];
-  let current = '';
-  const flush = () => {
-    if (current.trim() !== '') chunks.push(current.trimEnd());
-    current = '';
+  let unitIndex = 0;
+  // LIFO stack for expanded atomic sub-lines (top is pending[pending.length - 1]).
+  const pending = [];
+  const remainingCount = () => pending.length + (units.length - unitIndex);
+  const peekUnit = (offset) => {
+    if (offset < pending.length) {
+      return pending[pending.length - 1 - offset];
+    }
+    return units[unitIndex + (offset - pending.length)];
   };
-  const joinUnit = (base, unitText) =>
-    base === '' ? unitText : `${base}\n${unitText}`;
+  const consumeUnits = (count) => {
+    const fromPending = Math.min(count, pending.length);
+    if (fromPending > 0) {
+      pending.length -= fromPending;
+    }
+    unitIndex += count - fromPending;
+  };
+  const joinUnits = (count) => {
+    if (count === 1) return peekUnit(0).text;
+    const parts = new Array(count);
+    for (let i = 0; i < count; i += 1) {
+      parts[i] = peekUnit(i).text;
+    }
+    return parts.join('\n');
+  };
 
-  const queue = [...units];
-  while (queue.length > 0) {
-    const unit = queue.shift();
-    if (unit.kind === 'placeholder') {
-      const candidate = joinUnit(current, unit.text);
-      if (fits(candidate)) {
-        current = candidate;
-        continue;
-      }
-      if (current !== '') flush();
-      if (fits(unit.text)) {
-        current = unit.text;
-      } else {
+  while (remainingCount() > 0) {
+    const first = peekUnit(0);
+    const firstContent = measureFit(first.text);
+    if (firstContent === null) {
+      consumeUnits(1);
+      if (first.kind === 'placeholder') {
         // Placeholder lines are never split; degrade downstream if needed.
-        chunks.push(unit.text);
-      }
-      continue;
-    }
-    if (unit.kind === 'atomic') {
-      const candidate = joinUnit(current, unit.text);
-      if (fits(candidate)) {
-        current = candidate;
-        continue;
-      }
-      if (current !== '') flush();
-      if (fits(unit.text)) {
-        current = unit.text;
-        continue;
-      }
-      const subLines = unit.text.split('\n');
-      for (let index = subLines.length - 1; index >= 0; index -= 1) {
-        const text = subLines[index];
-        queue.unshift({
-          text,
-          kind: placeholderSet.has(text) ? 'placeholder' : 'line',
+        chunks.push({
+          chunk: first.text,
+          content: null,
+          measuredTitle: undefined,
         });
+        continue;
+      }
+      if (first.kind === 'atomic') {
+        const subLines = first.text.split('\n');
+        for (let index = subLines.length - 1; index >= 0; index -= 1) {
+          const text = subLines[index];
+          pending.push({
+            text,
+            kind: placeholderSet.has(text) ? 'placeholder' : 'line',
+          });
+        }
+        continue;
+      }
+      // Overlong single line: split at Unicode-safe code-point boundaries.
+      const points = Array.from(first.text);
+      let offset = 0;
+      while (offset < points.length) {
+        let low = 0;
+        let high = points.length - offset;
+        if (maxChars !== undefined) high = Math.min(high, maxChars);
+        let bestContent = null;
+        while (low < high) {
+          const mid = Math.ceil((low + high) / 2);
+          const prefix = points.slice(offset, offset + mid).join('');
+          const measured = measureFit(prefix);
+          if (measured !== null) {
+            low = mid;
+            bestContent = measured;
+          } else {
+            high = mid - 1;
+          }
+        }
+        const take = Math.max(1, low);
+        const sliceText = points.slice(offset, offset + take).join('');
+        chunks.push({
+          chunk: sliceText,
+          content: low >= 1 ? bestContent : null,
+          measuredTitle: low >= 1 ? measureOptions.title : undefined,
+        });
+        offset += take;
       }
       continue;
     }
-    const candidate = joinUnit(current, unit.text);
-    if (fits(candidate)) {
-      current = candidate;
-      continue;
-    }
-    if (current !== '') flush();
-    if (fits(unit.text)) {
-      current = unit.text;
-      continue;
-    }
-    // Overlong single line: split at Unicode-safe code-point boundaries.
-    let remaining = Array.from(unit.text);
-    while (remaining.length > 0) {
-      let low = 0;
-      let high = remaining.length;
-      if (maxChars !== undefined) high = Math.min(high, maxChars);
+
+    const totalRemaining = remainingCount();
+    let low = 1;
+    let bestText = first.text;
+    let bestContent = firstContent;
+
+    if (totalRemaining > 1) {
+      // Exponential search (galloping) with doubling step sizes (1, 2, 4, ...).
+      let step = 1;
+      let high = totalRemaining;
+      while (low < totalRemaining) {
+        const probe = Math.min(totalRemaining, low + step);
+        const candidate = joinUnits(probe);
+        const measured = measureFit(candidate);
+        if (measured !== null) {
+          low = probe;
+          bestText = candidate;
+          bestContent = measured;
+          step *= 2;
+        } else {
+          high = probe - 1;
+          break;
+        }
+      }
+      // Binary search on the failing bracket [low, high].
       while (low < high) {
         const mid = Math.ceil((low + high) / 2);
-        const prefix = remaining.slice(0, mid).join('');
-        if (fits(prefix)) low = mid;
-        else high = mid - 1;
+        const candidate = joinUnits(mid);
+        const measured = measureFit(candidate);
+        if (measured !== null) {
+          low = mid;
+          bestText = candidate;
+          bestContent = measured;
+        } else {
+          high = mid - 1;
+        }
       }
-      const take = Math.max(1, low);
-      chunks.push(remaining.slice(0, take).join(''));
-      remaining = remaining.slice(take);
     }
-    current = '';
+
+    consumeUnits(low);
+    if (bestText.trim() !== '') {
+      const trimmed = bestText.trimEnd();
+      chunks.push({
+        chunk: trimmed,
+        content: trimmed === bestText ? bestContent : null,
+        measuredTitle: trimmed === bestText ? measureOptions.title : undefined,
+      });
+    }
   }
-  flush();
+
   return chunks;
 }
 
@@ -1266,22 +1345,28 @@ export function buildReplyPayloads({
   }
   if (chunks.length === 0) throw new ReplyError('Reply text is empty.');
 
-  const payloads = chunks.map((chunk, index) => {
+  const payloads = chunks.map((entry, index) => {
     if (format === 'text') {
-      return { msg_type: 'text', content: buildTextContent(chunk) };
+      return { msg_type: 'text', content: buildTextContent(entry) };
     }
+    const { chunk, content: prebuiltContent, measuredTitle } = entry;
     const chunkTitle = formatCardChunkTitle(
       resolvedHeader.title,
       index,
       chunks.length,
     );
-    const cardOptions = {
-      title: chunkTitle,
-      headerTemplate: resolvedHeader.headerTemplate,
-      noHeader: resolvedHeader.title === undefined,
-      folded: foldedEntries,
-    };
-    let content = buildCardContent(chunk, cardOptions);
+    let content;
+    if (prebuiltContent !== null && chunkTitle === measuredTitle) {
+      content = prebuiltContent;
+    } else {
+      const cardOptions = {
+        title: chunkTitle,
+        headerTemplate: resolvedHeader.headerTemplate,
+        noHeader: resolvedHeader.title === undefined,
+        folded: foldedEntries,
+      };
+      content = buildCardContent(chunk, cardOptions);
+    }
     if (Buffer.byteLength(content, 'utf8') > CARD_PAYLOAD_BYTE_LIMIT) {
       content = degradeOverBudgetCard({
         chunk,

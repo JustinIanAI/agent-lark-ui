@@ -2254,6 +2254,10 @@ export function createInboundInbox({
           typeof parsed.message_id !== 'string' ||
           parsed.message_id === '' ||
           sha256Hex(canonicalTuple([parsed.message_id])) !== hash ||
+          // Match liveRecords()/status(): allow legacy/versionless records here so
+          // expired terminal records without state_version are still reclaimed by
+          // retention expiry below (bounded revision pruning still requires strict
+          // entry.state_version === latest.rev).
           (parsed.state_version !== undefined && parsed.state_version !== candidate.rev)
         ) {
           highestCorrupt = true;
@@ -2288,6 +2292,7 @@ export function createInboundInbox({
       }
 
       // --- Bounded revision pruning ---------------------------------------
+      // Require an explicit, matching state_version before pruning older revisions.
       if (entry.state_version !== latest.rev) continue;
       if (
         entry.state === 'in_flight' &&

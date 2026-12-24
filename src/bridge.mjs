@@ -15,7 +15,7 @@
 import { DedupeCache } from './dedupe.mjs';
 import { createCardActionHandler } from './hitl-callback.mjs';
 import { HitlRequestStore } from './hitl-store.mjs';
-import { PACKAGE_ROOT, resolveHitlStorePath } from './config.mjs';
+import { DEFAULT_INBOUND_GC_MS, PACKAGE_ROOT, resolveHitlStorePath } from './config.mjs';
 import { createAuditLog } from './audit-metrics.mjs';
 import { createOutboxStore } from './outbox-store.mjs';
 import {
@@ -50,7 +50,7 @@ import {
   normalizeContextHint,
 } from './context-hint.mjs';
 
-export const DEFAULT_INBOUND_GC_MS = 300_000;
+export { DEFAULT_INBOUND_GC_MS };
 
 /** Service secrets that must never appear in an expansion failure reason. */
 function mergeForwardSecrets(config) {

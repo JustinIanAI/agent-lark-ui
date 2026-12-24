@@ -578,3 +578,32 @@ test('regression: readRevisionCandidate() rejects symlinks and oversized files a
   }
 });
 
+test('gc: deletes expired versionless legacy terminal records while skipping bounded pruning on versionless records', (t) => {
+  const dir = tempDir(t);
+  const inbox = makeInbox(dir, { retentionMs: 1_000, maxRevisionsPerRecord: 1 });
+
+  // 1. Expired legacy acked record missing state_version -> deleted by retention expiry.
+  seedDispatchable(inbox, 'om_legacy_acked', 'oc_1');
+  const claimed = inbox.claimBatch('oc_1', { at: T0 });
+  inbox.markDispatched(['om_legacy_acked'], { batchId: claimed[0].batch_id, at: T0 });
+  inbox.ack(['om_legacy_acked'], { at: T0 });
+  const ackedFile = revPath(dir, 'om_legacy_acked', 6);
+  const ackedEntry = JSON.parse(fs.readFileSync(ackedFile, 'utf8'));
+  delete ackedEntry.state_version;
+  fs.writeFileSync(ackedFile, JSON.stringify(ackedEntry), 'utf8');
+
+  // 2. Non-expired legacy received record missing state_version -> not pruned by bounded pruning.
+  seedFiveRevisions(inbox, 'om_legacy_live', 'oc_1');
+  const liveFile = revPath(dir, 'om_legacy_live', 5);
+  const liveEntry = JSON.parse(fs.readFileSync(liveFile, 'utf8'));
+  delete liveEntry.state_version;
+  fs.writeFileSync(liveFile, JSON.stringify(liveEntry), 'utf8');
+
+  const res = inbox.gc({ at: T0 + 2_000 });
+  assert.equal(res.removed, 6, 'all 6 revisions of expired versionless acked record should be removed');
+  assert.equal(res.prunedRevisions, 0, 'versionless non-expired record should not be revision-pruned');
+  assert.deepEqual(revisionNumbers(dir, 'om_legacy_acked'), []);
+  assert.deepEqual(revisionNumbers(dir, 'om_legacy_live'), [1, 2, 3, 4, 5]);
+});
+
+

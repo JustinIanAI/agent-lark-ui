@@ -40,6 +40,8 @@ export const DEFAULT_DONE_EMOJI = 'DONE';
 export const DEFAULT_OUTBOX_DRAIN_MS = 5_000;
 /** Default periodic outbox compaction interval (ms) when outboxPath is enabled. */
 export const DEFAULT_OUTBOX_COMPACT_MS = 3_600_000;
+/** Default periodic inbound inbox GC interval (ms) when inboundInboxDir is enabled. */
+export const DEFAULT_INBOUND_GC_MS = 300_000;
 
 const EMOJI_OPT_OUT_VALUES = new Set(['none', 'off', 'false']);
 const EMOJI_TYPE_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -850,6 +852,9 @@ export function loadConfig({
   const inboundRetentionMs = inboundEnabled
     ? parseNonNegativeInt(raw('AGENT_LARK_INBOUND_RETENTION_MS'), 86_400_000, 'AGENT_LARK_INBOUND_RETENTION_MS')
     : null;
+  const inboundGcMs = inboundEnabled
+    ? parseNonNegativeInt(raw('AGENT_LARK_INBOUND_GC_MS'), DEFAULT_INBOUND_GC_MS, 'AGENT_LARK_INBOUND_GC_MS')
+    : null;
   const inboundSweepBootstrapMs = inboundEnabled
     ? parseNonNegativeInt(
         raw('AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS'),
@@ -916,6 +921,7 @@ export function loadConfig({
     inboundMaxRetries,
     inboundSweepMs,
     inboundRetentionMs,
+    inboundGcMs,
     inboundSweepBootstrapMs,
     inboundSweepMaxPages,
     inboundBatchByRoot,
@@ -969,6 +975,7 @@ export function describeConfig(config) {
     inbound_max_retries: config.inboundMaxRetries ?? null,
     inbound_sweep_ms: config.inboundSweepMs ?? null,
     inbound_retention_ms: config.inboundRetentionMs ?? null,
+    inbound_gc_ms: config.inboundGcMs ?? null,
     inbound_sweep_bootstrap_ms: config.inboundSweepBootstrapMs ?? null,
     inbound_sweep_max_pages: config.inboundSweepMaxPages ?? null,
     inbound_batch_by_root: config.inboundBatchByRoot === true,

@@ -909,16 +909,23 @@ test('BLOCK-5: feed guard rejects control chars incl \\t \\n \\r in chatId and d
 function countStoreRevisions(store, requestId) {
   const dir = `${store.filePath}.d`;
   const hash = createHash('sha256').update(requestId).digest('hex');
-  try {
-    return fs
-      .readdirSync(dir)
-      .filter((name) => {
+  const shard = hash.slice(0, 2);
+  let count = 0;
+  for (const scanDir of [
+    path.join(dir, 'active', shard),
+    path.join(dir, 'tombstones', shard),
+    dir,
+  ]) {
+    try {
+      count += fs.readdirSync(scanDir).filter((name) => {
         const match = /^r-([0-9a-f]{64})\.r(\d{6})\.json$/.exec(name);
         return match && match[1] === hash;
       }).length;
-  } catch {
-    return 0;
+    } catch {
+      // dir absent
+    }
   }
+  return count;
 }
 
 function seedAuthorizedStore(t, requestOverrides = {}) {

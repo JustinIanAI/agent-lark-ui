@@ -629,3 +629,42 @@ test('REQ-W35-015: bridge uses canonical resolver when config lacks hitlStorePat
   assert.equal(fs.existsSync(path.dirname(storePath)), true);
   assert.equal(fs.existsSync(storePath), false);
 });
+
+test('REQ-W35-016 regression: real HitlRequestStore performs one fresh disk read for post-write readback', async (t) => {
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'single-readback.json');
+  const { client } = makeClient();
+  let getCalls = 0;
+  let getStatusCalls = 0;
+  let factoryCalls = 0;
+
+  const result = await sendDecisionRequest({
+    client,
+    request: request({ request_id: 'req_single_rb' }),
+    chatId: 'oc_test_chat',
+    storePath,
+    now: () => '2026-12-15T14:00:00.000Z',
+    storeFactory: ({ filePath, now }) => {
+      factoryCalls += 1;
+      const real = new HitlRequestStore({ filePath, now });
+      const origGet = real.get.bind(real);
+      const origGetStatus = real.getStatus.bind(real);
+      real.get = (id) => {
+        getCalls += 1;
+        return origGet(id);
+      };
+      real.getStatus = (id) => {
+        getStatusCalls += 1;
+        return origGetStatus(id);
+      };
+      return real;
+    },
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.request_id, 'req_single_rb');
+  assert.equal(factoryCalls, 1, 'must reuse store instance without constructing a second cold store');
+  assert.equal(getCalls, 1, 'must perform exactly one fresh disk get() readback');
+  assert.equal(getStatusCalls, 0, 'must not perform a redundant getStatus() disk read');
+});
+

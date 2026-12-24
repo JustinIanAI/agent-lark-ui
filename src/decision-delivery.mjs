@@ -1042,9 +1042,10 @@ export async function sendDecisionRequest({
     return failure;
   };
 
+  let store;
   let registered;
   try {
-    const store = openStore();
+    store = openStore();
     registered = store.registerAndSupersede(
       outboundRequest,
       {
@@ -1065,13 +1066,30 @@ export async function sendDecisionRequest({
     return orphanFailure('STORE_PERSIST_FAILED', message);
   }
 
-  // Wave 3.5 (REQ-W35-016): post-write readback against a fresh store handle.
+  // Wave 3.5 (REQ-W35-016): post-write readback directly from disk.
+  // HitlRequestStore.get() performs a fresh disk read with no in-memory record
+  // cache, so we reuse the store instance and verify both status and record
+  // fields from a single readback instead of constructing a second cold store
+  // and scanning twice.
   let readbackStatus;
   let readbackRecord;
   try {
-    const rbStore = readbackStore ?? openStore();
-    readbackStatus = rbStore.getStatus(outboundRequest.request_id);
-    readbackRecord = rbStore.get(outboundRequest.request_id);
+    const rbStore =
+      readbackStore ?? (store instanceof HitlRequestStore ? store : openStore());
+    if (rbStore instanceof HitlRequestStore) {
+      readbackRecord = rbStore.get(outboundRequest.request_id);
+      readbackStatus = readbackRecord
+        ? {
+            found: true,
+            status: readbackRecord.status,
+            message_id: readbackRecord.message_id ?? null,
+            chat_id: readbackRecord.chat_id ?? null,
+          }
+        : { found: false };
+    } else {
+      readbackStatus = rbStore.getStatus(outboundRequest.request_id);
+      readbackRecord = rbStore.get(outboundRequest.request_id);
+    }
   } catch (error) {
     const detail = scrubSecrets(
       error?.message ?? (typeof error === 'string' ? error : 'read failed'),

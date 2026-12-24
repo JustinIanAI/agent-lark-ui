@@ -724,3 +724,42 @@ test('downloadMessageImage times out a hung writeFile response and cleans up tem
   assert.equal(fs.existsSync(capturedTmpPath), false, 'temp file must be removed on timeout');
   assert.deepEqual(fs.readdirSync(dir), []);
 });
+
+test('downloadMessageImage scrubs bearer tokens, credential assignments, and URLs from MediaError messages', async (t) => {
+  const dir = tempDir(t);
+  const INERT_BEARER = 'inert-media-bearer-token-001';
+  const INERT_TENANT = 'inert-media-tenant-token-001';
+  const INERT_URL = 'https://cdn.example.invalid/media/resource?sig=inert_media_sig_001';
+
+  const failingClient = {
+    im: {
+      messageResource: {
+        async get() {
+          throw new Error(
+            `HTTP 401 Authorization: Bearer ${INERT_BEARER} tenant_access_token=${INERT_TENANT} url=${INERT_URL}`,
+          );
+        },
+      },
+    },
+  };
+
+  await assert.rejects(
+    () =>
+      downloadMessageImage({
+        client: failingClient,
+        messageId: 'om_media_scrub',
+        imageKey: 'img_media_scrub',
+        mediaDir: dir,
+      }),
+    (error) => {
+      assert.equal(error instanceof MediaError, true);
+      assert.equal(error.code, 'MEDIA_DOWNLOAD_FAILED');
+      assert.equal(error.message.includes(INERT_BEARER), false);
+      assert.equal(error.message.includes(INERT_TENANT), false);
+      assert.equal(error.message.includes('cdn.example.invalid'), false);
+      assert.equal(error.message.includes('inert_media_sig_001'), false);
+      return true;
+    },
+  );
+});
+

@@ -520,7 +520,7 @@ test('REQ-W35-015/017: MCP descriptions, live readback success and orphan failur
   }
 
   const req = request({ request_id: 'req_mcp_store_1' });
-  const storePath = path.join(dir, 'mcp-store.json');
+  const storePath = path.join(dir, '.runtime', 'mcp-store.json');
   const { client, calls } = makeClient();
   const liveServer = createMcpServer({
     env: { LARK_APP_ID: 'app_test', LARK_APP_SECRET: 'secret_test' },
@@ -557,11 +557,11 @@ test('REQ-W35-015/017: MCP descriptions, live readback success and orphan failur
   const orphanServer = createMcpServer({
     env: { LARK_APP_ID: 'app_test', LARK_APP_SECRET: 'secret_test' },
     client: orphanClient,
+    storePath: '/dev/null/agent-lark-mcp-store.json',
   });
   const orphan = await callTool(orphanServer, 4, 'send_decision_card', {
     request: request({ request_id: 'req_mcp_orphan' }),
     chat_id: 'oc_test_chat',
-    store_path: '/dev/null/agent-lark-mcp-store.json',
   });
   assert.equal(orphan.isError, true);
   assert.equal(orphan.payload.ok, false);

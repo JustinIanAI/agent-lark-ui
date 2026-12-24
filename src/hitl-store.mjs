@@ -47,6 +47,7 @@ const SUBJECT_GEN_FILE_RE = /^s-([0-9a-f]{64})\.g(\d{6})\.json$/;
 const TMP_FILE_PREFIX = '.tmp-';
 const ORPHAN_TMP_MAX_AGE_MS = 10 * 60_000;
 const GENERATION_ALLOC_ATTEMPTS = 8;
+const PRUNE_SUBJECT_GENERATIONS_THRESHOLD = 64;
 
 const SUMMARY_MAX_CHARS = 500;
 const REPORTED_BY_MAX_CHARS = 128;
@@ -940,7 +941,7 @@ export class HitlRequestStore {
     }
   }
 
-  #afterWrite(opNow) {
+  #afterWrite(opNow, { subjectHash = null } = {}) {
     if (!this.#filePath) return;
     const names = this.#readdirSafe(this.#storeDirPath);
     if (!names) return;
@@ -969,13 +970,19 @@ export class HitlRequestStore {
       this.#crashCleanupDone = true;
       this.#cleanupCompactedLeftovers(names);
     }
-    this.#maybeCompact(nowMs, opNow, names);
+    this.#maybeCompact(nowMs, opNow, names, { subjectHash });
   }
 
-  #maybeCompact(nowMs, opNow, namesOverride = null) {
+  #maybeCompact(nowMs, opNow, namesOverride = null, { subjectHash = null } = {}) {
     const groups = new Set();
     const names = namesOverride ?? this.#readdirSafe(this.#storeDirPath);
     if (!names) return;
+    if (subjectHash) {
+      const subjectEntries = this.#listSubjectGenerationEntries(subjectHash, names);
+      if (subjectEntries.length > PRUNE_SUBJECT_GENERATIONS_THRESHOLD) {
+        this.#pruneSubjectGenerationsForEntries(subjectEntries);
+      }
+    }
     for (const name of names) {
       const match = REVISION_FILE_RE.exec(name);
       if (!match) continue;
@@ -1067,6 +1074,7 @@ export class HitlRequestStore {
         }
       }
     }
+    this.#pruneAllSubjectGenerations(names);
   }
 
   // -------------------------------------------------------------------------
@@ -1340,16 +1348,96 @@ export class HitlRequestStore {
     return parsed;
   }
 
-  #computeBoundGmax(subject) {
-    const subjectHash = sha256Hex(subject);
-    const names = this.#readdirSafe(this.#storeDirPath) ?? [];
-    let generation = 0;
-    let requestId = null;
+  #listSubjectGenerationEntries(subjectHash, namesOverride = null) {
+    const names = namesOverride ?? this.#readdirSafe(this.#storeDirPath);
+    if (!names) return [];
+    const prefix = `s-${subjectHash}.g`;
+    const entries = [];
     for (const name of names) {
+      if (!name.startsWith(prefix)) continue;
       const match = SUBJECT_GEN_FILE_RE.exec(name);
       if (!match || match[1] !== subjectHash) continue;
-      const file = path.join(this.#storeDirPath, name);
-      const envelope = this.#parseSubjectGenerationFile(file);
+      entries.push({
+        name,
+        file: path.join(this.#storeDirPath, name),
+        generation: Number(match[2]),
+      });
+    }
+    return entries;
+  }
+
+  #pruneSubjectGenerationsForEntries(entries) {
+    if (!entries || entries.length <= 1) return;
+    const descending = [...entries].sort((a, b) => b.generation - a.generation);
+    // Track highest bound Gmax per exact subject_id (handles any hash group safely).
+    const boundGmaxBySubject = new Map();
+    const parsedByEntry = new Map();
+    for (const entry of descending) {
+      const envelope = this.#parseSubjectGenerationFile(entry.file);
+      if (!envelope) continue;
+      parsedByEntry.set(entry, envelope);
+      const subjectId = envelope.subject_id;
+      if (boundGmaxBySubject.has(subjectId)) continue;
+      const state = this.#readState(envelope.request_id);
+      if (!state.found || state.compacted) continue;
+      if (state.record.subject_generation !== envelope.generation) continue;
+      const recordSubject =
+        state.record.subject_id ?? state.record.request?.subject_id ?? null;
+      if (recordSubject !== subjectId) continue;
+      boundGmaxBySubject.set(subjectId, envelope.generation);
+    }
+    if (boundGmaxBySubject.size === 0) return;
+    for (const entry of descending) {
+      const envelope = parsedByEntry.get(entry);
+      if (!envelope) continue;
+      const gmax = boundGmaxBySubject.get(envelope.subject_id);
+      if (!Number.isInteger(gmax) || entry.generation >= gmax) continue;
+      // Only prune generation files strictly below bound Gmax whose request is
+      // terminal or compacted. Active bound Gmax and unbound crash-window
+      // orphans at or above Gmax are preserved per Rule A.
+      const state = this.#readState(envelope.request_id);
+      const prunable =
+        state.compacted ||
+        (state.found && TERMINAL_STATUSES.has(state.record.status));
+      if (!prunable) continue;
+      try {
+        fs.unlinkSync(entry.file);
+      } catch (error) {
+        if (error?.code !== 'ENOENT') {
+          // best-effort pruning on write path
+        }
+      }
+    }
+  }
+
+  #pruneAllSubjectGenerations(namesOverride = null) {
+    const names = namesOverride ?? this.#readdirSafe(this.#storeDirPath);
+    if (!names) return;
+    const bySubject = new Map();
+    for (const name of names) {
+      if (!name.startsWith('s-')) continue;
+      const match = SUBJECT_GEN_FILE_RE.exec(name);
+      if (!match) continue;
+      const subjectHash = match[1];
+      if (!bySubject.has(subjectHash)) bySubject.set(subjectHash, []);
+      bySubject.get(subjectHash).push({
+        name,
+        file: path.join(this.#storeDirPath, name),
+        generation: Number(match[2]),
+      });
+    }
+    for (const entries of bySubject.values()) {
+      if (entries.length <= 1) continue;
+      this.#pruneSubjectGenerationsForEntries(entries);
+    }
+  }
+
+  #computeBoundGmax(subject) {
+    const subjectHash = sha256Hex(subject);
+    const entries = this.#listSubjectGenerationEntries(subjectHash);
+    entries.sort((a, b) => b.generation - a.generation);
+    for (const entry of entries) {
+      const envelope = this.#parseSubjectGenerationFile(entry.file);
       if (!envelope) continue;
       if (envelope.subject_id !== subject) continue;
       const state = this.#readState(envelope.request_id);
@@ -1358,12 +1446,12 @@ export class HitlRequestStore {
       const recordSubject =
         state.record.subject_id ?? state.record.request?.subject_id ?? null;
       if (recordSubject !== subject) continue;
-      if (envelope.generation > generation) {
-        generation = envelope.generation;
-        requestId = state.record.request_id;
-      }
+      return {
+        generation: envelope.generation,
+        requestId: state.record.request_id,
+      };
     }
-    return { generation, requestId };
+    return { generation: 0, requestId: null };
   }
 
   #invalidateOlderGenerations(subject, gmax, excludeRequestId, supersededBy, reason, atIso) {
@@ -1377,12 +1465,10 @@ export class HitlRequestStore {
     const subjectHash = sha256Hex(subject);
     const allocatedByRequest = new Map();
     const dirNames = this.#readdirSafe(this.#storeDirPath) ?? [];
-    for (const name of dirNames) {
-      const match = SUBJECT_GEN_FILE_RE.exec(name);
-      if (!match || match[1] !== subjectHash) continue;
-      const envelope = this.#parseSubjectGenerationFile(
-        path.join(this.#storeDirPath, name),
-      );
+    const subjectEntries = this.#listSubjectGenerationEntries(subjectHash, dirNames);
+    for (const entry of subjectEntries) {
+      if (entry.generation < gmax) continue;
+      const envelope = this.#parseSubjectGenerationFile(entry.file);
       if (!envelope) continue;
       if (envelope.subject_id !== subject) continue;
       const existing = allocatedByRequest.get(envelope.request_id) ?? 0;
@@ -1854,7 +1940,7 @@ export class HitlRequestStore {
       reasonValue,
       atIso,
     );
-    this.#afterWrite(opNow);
+    this.#afterWrite(opNow, { subjectHash: sha256Hex(subject) });
     return {
       ok: true,
       created,

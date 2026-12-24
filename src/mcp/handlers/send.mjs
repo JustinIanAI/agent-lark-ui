@@ -31,10 +31,6 @@ import { createConfiguredInbox } from '../../inbox-consumer.mjs';
 import { completeMessageReaction } from '../../reactions.mjs';
 import { createFeishuClient, loadSdk } from '../../sdk.mjs';
 import {
-  PR_REVIEW_TEMPLATE,
-  compilePrReviewInputAsync,
-} from '../../templates/pr-review.mjs';
-import {
   sanitizeTemplateDiagnostic,
   sanitizeTemplatePayload,
 } from '../../templates/sanitize.mjs';
@@ -521,19 +517,15 @@ export function createSendHandler(ctx) {
       }
       let rawCompiled;
       try {
-        if (template.name === PR_REVIEW_TEMPLATE && resolvedAdapter !== null) {
-          rawCompiled = await compilePrReviewInputAsync(payload, {
+        rawCompiled = await catalog.compileTemplateAsync(
+          templateName,
+          payload,
+          {
             secrets,
             layoutHint,
             adapter: resolvedAdapter,
-          });
-        } else {
-          rawCompiled = template.compile(payload, {
-            secrets,
-            layoutHint,
-            adapter: resolvedAdapter,
-          });
-        }
+          },
+        );
       } catch (error) {
         return sanitizeTemplateErrorEnvelope(
           compileFailure(safeName, error),

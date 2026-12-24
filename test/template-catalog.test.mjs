@@ -7,11 +7,14 @@ import path from 'node:path';
 import {
   BUILTIN_TEMPLATE_NAMES,
   TemplateRegistryError,
+  compileTemplateAsync,
   createTemplateCatalog,
   getTemplate,
   listTemplates,
   registerTemplate,
 } from '../src/templates/index.mjs';
+import { INFO_REQUEST_MINIMAL_EXAMPLE } from '../src/templates/info-request.mjs';
+import { PR_REVIEW_MINIMAL_EXAMPLE } from '../src/templates/pr-review.mjs';
 import {
   buildExternalTemplate,
   validateExternalTemplateDefinition,
@@ -399,4 +402,120 @@ test('repeated loads are deterministic and catalog descriptors/results sanitize 
   assert.equal(unknown.code, 'UNKNOWN_TEMPLATE');
   assert.equal(JSON.stringify(unknown).includes(secret), false);
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(JSON.stringify(unknown)), false);
+});
+
+test('compileTemplateAsync runs async ComposerAdapter for pr-review and info-request and falls back to sync compile() for sync-only templates', async () => {
+  const catalog = createTemplateCatalog();
+
+  // Both pr-review and info-request expose compileAsync on their registered template objects
+  assert.equal(typeof catalog.getTemplate('pr-review').compileAsync, 'function');
+  assert.equal(typeof catalog.getTemplate('info-request').compileAsync, 'function');
+
+  // Sync compileTemplate remains strictly synchronous (never returns a Promise/thenable)
+  const syncResult = catalog.compileTemplate('info-request', INFO_REQUEST_MINIMAL_EXAMPLE);
+  assert.equal(typeof syncResult?.then, 'undefined');
+  assert.equal(syncResult.ok, true);
+
+  // Async adapter for pr-review
+  let prAdapterCalled = false;
+  const prAdapter = {
+    name: 'catalog-async-pr-adapter',
+    async compose(prepared) {
+      prAdapterCalled = true;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return [
+        { type: 'summary', markdown: 'Async PR adapter summary' },
+        { type: 'actions', request: prepared.request },
+      ];
+    },
+  };
+  const prAsync = await catalog.compileTemplateAsync(
+    'pr-review',
+    PR_REVIEW_MINIMAL_EXAMPLE,
+    { adapter: prAdapter },
+  );
+  assert.equal(prAdapterCalled, true);
+  assert.equal(prAsync.ok, true, JSON.stringify(prAsync));
+  assert.equal(prAsync.blocks[0].markdown, 'Async PR adapter summary');
+  assert.equal(prAsync.warnings, undefined);
+
+  // Async adapter for info-request (receives blocks[] via composeBlockSurface)
+  let infoAdapterCalled = false;
+  const infoAdapter = {
+    name: 'catalog-async-info-adapter',
+    async compose(blocks) {
+      infoAdapterCalled = true;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const actionsBlock = blocks.find((b) => b.type === 'actions');
+      return [
+        { type: 'summary', markdown: 'Async info-request adapter summary' },
+        actionsBlock,
+      ];
+    },
+  };
+  const infoAsync = await catalog.compileTemplateAsync(
+    'info-request',
+    INFO_REQUEST_MINIMAL_EXAMPLE,
+    { adapter: infoAdapter },
+  );
+  assert.equal(infoAdapterCalled, true);
+  assert.equal(infoAsync.ok, true, JSON.stringify(infoAsync));
+  assert.equal(infoAsync.blocks[0].markdown, 'Async info-request adapter summary');
+  assert.equal(infoAsync.warnings, undefined);
+
+  // Sync-only custom template falls back cleanly to compile() and runs finalizeCompileResult
+  const syncCustomName = 'catalog-sync-only-async-fallback';
+  const secret = 'SUPER_SECRET_SYNC_FALLBACK_TOKEN';
+  registerTemplate({
+    name: syncCustomName,
+    version: '1.0',
+    compile(input) {
+      return {
+        ok: true,
+        template: syncCustomName,
+        note: `echo ${input.note}`,
+      };
+    },
+  });
+  const catalogWithSyncCustom = createTemplateCatalog();
+  const fallbackResult = await catalogWithSyncCustom.compileTemplateAsync(
+    syncCustomName,
+    { note: `leak-${secret}` },
+    { secrets: [secret] },
+  );
+  assert.equal(fallbackResult.ok, true);
+  assert.equal(JSON.stringify(fallbackResult).includes(secret), false);
+
+  // Module-level compileTemplateAsync works identically
+  const modResult = await compileTemplateAsync(
+    'info-request',
+    INFO_REQUEST_MINIMAL_EXAMPLE,
+    { adapter: infoAdapter },
+  );
+  assert.equal(modResult.ok, true);
+  assert.equal(modResult.blocks[0].markdown, 'Async info-request adapter summary');
+
+  // Non-function compileAsync fails closed in registerTemplate and createTemplateCatalog
+  assert.throws(
+    () =>
+      registerTemplate({
+        name: 'bad-compile-async-reg',
+        compile: () => ({ ok: true }),
+        compileAsync: 'not-a-function',
+      }),
+    TemplateRegistryError,
+  );
+  assert.throws(
+    () =>
+      createTemplateCatalog({
+        external: [
+          {
+            name: 'bad-compile-async-ext',
+            compile: () => ({ ok: true }),
+            compileAsync: 42,
+          },
+        ],
+      }),
+    TemplateRegistryError,
+  );
 });

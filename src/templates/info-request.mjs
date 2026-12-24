@@ -693,8 +693,16 @@ class InfoRequestTemplate extends BaseDecisionTemplate {
   }
 
   sanitizeDomainInput(input, rawInput, secrets) {
-    if (isPlainObject(input.decision) && typeof rawInput.decision?.url === 'string') {
-      input.decision.url = sanitizeTemplateUrl(rawInput.decision.url, secrets);
+    if (isPlainObject(input.decision)) {
+      let rawUrl;
+      try {
+        rawUrl = rawInput?.decision?.url;
+      } catch {
+        rawUrl = undefined;
+      }
+      if (typeof rawUrl === 'string') {
+        input.decision.url = sanitizeTemplateUrl(rawUrl, secrets);
+      }
     }
     for (const field of [
       'question',

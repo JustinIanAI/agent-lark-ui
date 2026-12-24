@@ -24,6 +24,27 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_URL = 2000;
 const MAX_SOURCE_BOT = 64;
 
+export class TemplateValidationError extends Error {
+  constructor(result) {
+    const detail = Array.isArray(result?.missing) && result.missing.length > 0
+      ? result.missing
+          .map((entry) => `${entry.field}: ${entry.why}`)
+          .join('; ')
+      : Array.isArray(result?.errors)
+        ? result.errors.map((entry) => `${entry.field}: ${entry.why}`).join('; ')
+        : 'invalid template input';
+    super(
+      `${result?.template ?? 'pr-review'} template validation failed (${result?.code ?? 'INVALID_TEMPLATE_INPUT'}): ${detail}`,
+    );
+    this.name = 'TemplateValidationError';
+    this.code = result?.code ?? 'INVALID_TEMPLATE_INPUT';
+    this.template = result?.template ?? 'pr-review';
+    this.missing = result?.missing ?? [];
+    this.errors = result?.errors ?? [];
+    this.result = result;
+  }
+}
+
 export function isPlainObject(value) {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false;

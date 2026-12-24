@@ -30,7 +30,6 @@ import {
   composeDecisionSurface,
   composeDecisionSurfaceSync,
 } from '../ui-composer.mjs';
-import { TemplateValidationError } from './pr-review.mjs';
 import {
   normalizeTemplateSecrets,
   sanitizeProtocolDiagnostic,
@@ -38,6 +37,7 @@ import {
   sanitizeTemplateText,
 } from './sanitize.mjs';
 import {
+  TemplateValidationError,
   buildCard,
   checkSparseArray,
   compileError,
@@ -356,6 +356,10 @@ export class BaseDecisionTemplate {
   /**
    * Optional hook returning locked `subject_id` binding metadata so outward
    * sanitization never silently degrades protocol identity strings.
+   *
+   * Security note: subclasses that emit a `subject_id` on `prepared.request`
+   * MUST override this hook if they require the `SECRET_IN_SUBJECT` fail-closed
+   * check; omitting it (returning `null`) skips the `SECRET_IN_SUBJECT` check.
    *
    * @param {object} _prepared
    * @returns {{ subjectId: string, rawId: string, idField: string } | null}
@@ -706,7 +710,23 @@ export class BaseDecisionTemplate {
    */
   validate(input, context = {}) {
     const secrets = contextSecrets(context);
-    const result = this.validateInternal(input, secrets);
+    let result;
+    try {
+      result = this.validateInternal(input, secrets);
+    } catch (error) {
+      return sanitizeDiagnostics(
+        this.buildInvalidInputResult([
+          errorEntry(
+            '$',
+            'INVALID_INPUT',
+            error instanceof Error ? error.message : 'invalid template input',
+            'Provide a plain JSON object without throwing getters or invalid proxies.',
+          ),
+        ]),
+        secrets,
+        { redactTemplate: this.redactTemplate },
+      );
+    }
     if (!result.ok) {
       return sanitizeDiagnostics(result, secrets, {
         redactTemplate: this.redactTemplate,
@@ -937,6 +957,131 @@ export class BaseDecisionTemplate {
   }
 
   /**
+   * Synchronous surface composition shared by `compile()` and the no-adapter
+   * fast path of `compileAsync()`.
+   *
+   * @param {object} prepared
+   * @param {{ activeProfile: object, layoutHint: string, secrets: string[] }} options
+   * @returns {{ ok: true, blocks: object[] } | { ok: false, error: object }}
+   */
+  _composeBlocksSync(prepared, { activeProfile, layoutHint, secrets }) {
+    if (this.useDecisionSurfaceComposer) {
+      const blocks = composeDecisionSurfaceSync(prepared, {
+        profile: activeProfile,
+        layoutHint,
+      }).blocks;
+      if (blocks.length > MAX_BLOCKS) {
+        return {
+          ok: false,
+          error: compileError(
+            this.name,
+            secrets,
+            `compiled card exceeds the maximum of ${MAX_BLOCKS} blocks`,
+            'MAX_BLOCKS_EXCEEDED',
+            '$',
+            { redactTemplate: this.redactTemplate },
+          ),
+        };
+      }
+      return { ok: true, blocks };
+    }
+    const rawBlocks = this._assembleBlocks(prepared);
+    if (rawBlocks.length > MAX_BLOCKS) {
+      return {
+        ok: false,
+        error: compileError(
+          this.name,
+          secrets,
+          `compiled card exceeds the maximum of ${MAX_BLOCKS} blocks`,
+          'MAX_BLOCKS_EXCEEDED',
+          '$',
+          { redactTemplate: this.redactTemplate },
+        ),
+      };
+    }
+    return {
+      ok: true,
+      blocks: composeBlockSurfaceSync(rawBlocks, {
+        profile: activeProfile,
+        layoutHint,
+      }).blocks,
+    };
+  }
+
+  /**
+   * Asynchronous surface composition for `compileAsync()`, delegating to
+   * `_composeBlocksSync()` when no adapter is provided.
+   *
+   * @param {object} prepared
+   * @param {{
+   *   activeProfile: object,
+   *   layoutHint: string,
+   *   adapter: object|string|null|undefined,
+   *   composerTimeoutMs?: number|null,
+   *   secrets: string[],
+   *   guardWarnings: object[],
+   * }} options
+   * @returns {Promise<{ ok: true, blocks: object[] } | { ok: false, error: object }>}
+   */
+  async _composeBlocksAsync(
+    prepared,
+    { activeProfile, layoutHint, adapter, composerTimeoutMs, secrets, guardWarnings },
+  ) {
+    if (adapter === null || adapter === undefined) {
+      return this._composeBlocksSync(prepared, {
+        activeProfile,
+        layoutHint,
+        secrets,
+      });
+    }
+    const composeOpts = {
+      profile: activeProfile,
+      layoutHint,
+      adapter,
+      ...(composerTimeoutMs !== undefined
+        ? { timeoutMs: composerTimeoutMs }
+        : {}),
+    };
+    let composed;
+    if (this.useDecisionSurfaceComposer) {
+      composed = await composeDecisionSurface(prepared, composeOpts);
+    } else {
+      const rawBlocks = this._assembleBlocks(prepared);
+      if (rawBlocks.length > MAX_BLOCKS) {
+        return {
+          ok: false,
+          error: compileError(
+            this.name,
+            secrets,
+            `compiled card exceeds the maximum of ${MAX_BLOCKS} blocks`,
+            'MAX_BLOCKS_EXCEEDED',
+            '$',
+            { redactTemplate: this.redactTemplate },
+          ),
+        };
+      }
+      composed = await composeBlockSurface(rawBlocks, composeOpts);
+    }
+    if (composed.warnings.length > 0) {
+      guardWarnings.push(...composed.warnings);
+    }
+    if (composed.blocks.length > MAX_BLOCKS) {
+      return {
+        ok: false,
+        error: compileError(
+          this.name,
+          secrets,
+          `compiled card exceeds the maximum of ${MAX_BLOCKS} blocks`,
+          'MAX_BLOCKS_EXCEEDED',
+          '$',
+          { redactTemplate: this.redactTemplate },
+        ),
+      };
+    }
+    return { ok: true, blocks: composed.blocks };
+  }
+
+  /**
    * Synchronous compilation lifecycle (compatible with the synchronous
    * template registry contract).
    *
@@ -996,31 +1141,14 @@ export class BaseDecisionTemplate {
         });
       }
 
-      let blocks;
-      if (this.useDecisionSurfaceComposer) {
-        blocks = composeDecisionSurfaceSync(prepared, {
-          profile: activeProfile,
-          layoutHint,
-        }).blocks;
-      } else {
-        const rawBlocks = this._assembleBlocks(prepared);
-        if (rawBlocks.length > MAX_BLOCKS) {
-          return compileError(
-            this.name,
-            secrets,
-            `compiled card exceeds the maximum of ${MAX_BLOCKS} blocks`,
-            'MAX_BLOCKS_EXCEEDED',
-            '$',
-            { redactTemplate: this.redactTemplate },
-          );
-        }
-        blocks = composeBlockSurfaceSync(rawBlocks, {
-          profile: activeProfile,
-          layoutHint,
-        }).blocks;
-      }
+      const composed = this._composeBlocksSync(prepared, {
+        activeProfile,
+        layoutHint,
+        secrets,
+      });
+      if (!composed.ok) return composed.error;
 
-      return this._finalizeCompilation(prepared, blocks, secrets, {
+      return this._finalizeCompilation(prepared, composed.blocks, secrets, {
         activeProfile,
         applyBudgetGuard,
         guardWarnings,
@@ -1076,61 +1204,17 @@ export class BaseDecisionTemplate {
       const { prepared } = validated;
       const guardWarnings = [];
 
-      let blocks;
-      if (this.useDecisionSurfaceComposer) {
-        if (adapter === null || adapter === undefined) {
-          blocks = composeDecisionSurfaceSync(prepared, {
-            profile: activeProfile,
-            layoutHint,
-          }).blocks;
-        } else {
-          const composed = await composeDecisionSurface(prepared, {
-            profile: activeProfile,
-            layoutHint,
-            adapter,
-            ...(composerTimeoutMs !== undefined
-              ? { timeoutMs: composerTimeoutMs }
-              : {}),
-          });
-          if (composed.warnings.length > 0) {
-            guardWarnings.push(...composed.warnings);
-          }
-          blocks = composed.blocks;
-        }
-      } else {
-        const rawBlocks = this._assembleBlocks(prepared);
-        if (rawBlocks.length > MAX_BLOCKS) {
-          return compileError(
-            this.name,
-            secrets,
-            `compiled card exceeds the maximum of ${MAX_BLOCKS} blocks`,
-            'MAX_BLOCKS_EXCEEDED',
-            '$',
-            { redactTemplate: this.redactTemplate },
-          );
-        }
-        if (adapter === null || adapter === undefined) {
-          blocks = composeBlockSurfaceSync(rawBlocks, {
-            profile: activeProfile,
-            layoutHint,
-          }).blocks;
-        } else {
-          const composed = await composeBlockSurface(rawBlocks, {
-            profile: activeProfile,
-            layoutHint,
-            adapter,
-            ...(composerTimeoutMs !== undefined
-              ? { timeoutMs: composerTimeoutMs }
-              : {}),
-          });
-          if (composed.warnings.length > 0) {
-            guardWarnings.push(...composed.warnings);
-          }
-          blocks = composed.blocks;
-        }
-      }
+      const composed = await this._composeBlocksAsync(prepared, {
+        activeProfile,
+        layoutHint,
+        adapter,
+        composerTimeoutMs,
+        secrets,
+        guardWarnings,
+      });
+      if (!composed.ok) return composed.error;
 
-      return this._finalizeCompilation(prepared, blocks, secrets, {
+      return this._finalizeCompilation(prepared, composed.blocks, secrets, {
         activeProfile,
         applyBudgetGuard,
         guardWarnings,

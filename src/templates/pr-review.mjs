@@ -45,6 +45,7 @@ import {
   sanitizeTemplateUrl,
 } from './sanitize.mjs';
 import {
+  TemplateValidationError,
   contextSecrets,
   deepFreeze,
   errorEntry,
@@ -58,6 +59,8 @@ import {
   truncateText,
   validateSourceBot,
 } from './shared.mjs';
+
+export { TemplateValidationError };
 
 export const PR_REVIEW_TEMPLATE = 'pr-review';
 export const PR_REVIEW_SCHEMA_VERSION = '1.0';
@@ -156,27 +159,6 @@ const REVIEW_TONES = Object.freeze({
   commented: 'info',
   pending: 'warning',
 });
-
-export class TemplateValidationError extends Error {
-  constructor(result) {
-    const detail = Array.isArray(result?.missing) && result.missing.length > 0
-      ? result.missing
-          .map((entry) => `${entry.field}: ${entry.why}`)
-          .join('; ')
-      : Array.isArray(result?.errors)
-        ? result.errors.map((entry) => `${entry.field}: ${entry.why}`).join('; ')
-        : 'invalid template input';
-    super(
-      `${result?.template ?? PR_REVIEW_TEMPLATE} template validation failed (${result?.code ?? 'INVALID_TEMPLATE_INPUT'}): ${detail}`,
-    );
-    this.name = 'TemplateValidationError';
-    this.code = result?.code ?? 'INVALID_TEMPLATE_INPUT';
-    this.template = result?.template ?? PR_REVIEW_TEMPLATE;
-    this.missing = result?.missing ?? [];
-    this.errors = result?.errors ?? [];
-    this.result = result;
-  }
-}
 
 function hasControlChar(value) {
   return typeof value === 'string' && CONTROL_CHAR_RE.test(value);

@@ -20,7 +20,15 @@ import {
   COMMON_ENVELOPE_FIELDS,
   buildEnvelopeJsonSchema,
 } from '../src/templates/base-template.mjs';
-import { requiredText } from '../src/templates/shared.mjs';
+import {
+  INFO_REQUEST_MINIMAL_EXAMPLE,
+  validateInfoRequestInput,
+} from '../src/templates/info-request.mjs';
+import { TemplateValidationError as PrReviewTemplateValidationError } from '../src/templates/pr-review.mjs';
+import {
+  TemplateValidationError as SharedTemplateValidationError,
+  requiredText,
+} from '../src/templates/shared.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -462,4 +470,225 @@ test('info-request.mjs pilot is decoupled from concrete IM rendering and compose
   assert.equal(source.includes('card-budget.mjs'), false);
   assert.equal(source.includes('ui-composer.mjs'), false);
   assert.equal(source.includes('extends BaseDecisionTemplate'), true);
+});
+
+test('TemplateValidationError is defined in shared.mjs, re-exported from pr-review.mjs, and base-template.mjs has no pr-review import', () => {
+  assert.equal(TemplateValidationError, SharedTemplateValidationError);
+  assert.equal(TemplateValidationError, PrReviewTemplateValidationError);
+
+  const baseSource = fs.readFileSync(
+    path.join(ROOT, 'src/templates/base-template.mjs'),
+    'utf8',
+  );
+  assert.equal(baseSource.includes('./pr-review.mjs'), false);
+});
+
+test('validateInfoRequestInput fails closed on throwing getters/Proxies on decision and decision.url', () => {
+  // Case 1: getter on decision.url throws immediately on first read
+  const immediateThrow = {
+    ...INFO_REQUEST_MINIMAL_EXAMPLE,
+    decision: {
+      id: 'IR-THROW-1',
+      title: 'Immediate throw test',
+      get url() {
+        throw new Error('getter exploded');
+      },
+    },
+  };
+  const res1 = validateInfoRequestInput(immediateThrow);
+  assert.equal(res1.ok, false);
+  assert.equal(res1.code, 'INVALID_TEMPLATE_INPUT');
+  assert.ok(res1.errors.some((e) => e.code === 'INVALID_INPUT'));
+
+  // Case 2: getter on decision.url succeeds during scanForbiddenKeys +
+  // sanitizeInputValue and throws on the third read inside sanitizeDomainInput
+  let reads = 0;
+  const thirdReadThrow = {
+    ...INFO_REQUEST_MINIMAL_EXAMPLE,
+    decision: {
+      id: 'IR-THROW-2',
+      title: 'Third read throw test',
+      get url() {
+        reads += 1;
+        if (reads > 2) throw new Error('sanitizeDomainInput read exploded');
+        return 'https://example.com/decision/2';
+      },
+    },
+  };
+  const res2 = validateInfoRequestInput(thirdReadThrow);
+  assert.equal(res2.ok, true);
+  assert.ok(reads >= 3);
+
+  // Case 3: Proxy throwing on decision access
+  const proxyInput = new Proxy(
+    { ...INFO_REQUEST_MINIMAL_EXAMPLE },
+    {
+      get(target, prop, receiver) {
+        if (prop === 'decision') throw new Error('proxy decision exploded');
+        return Reflect.get(target, prop, receiver);
+      },
+    },
+  );
+  const res3 = validateInfoRequestInput(proxyInput);
+  assert.equal(res3.ok, false);
+  assert.equal(res3.code, 'INVALID_TEMPLATE_INPUT');
+});
+
+test('BaseDecisionTemplate supports useDecisionSurfaceComposer: true (sync, async, adapter fallback, and MAX_BLOCKS)', async () => {
+  class DecisionSurfacePilot extends BaseDecisionTemplate {
+    constructor() {
+      super({
+        name: 'decision-surface-pilot',
+        version: '1.0',
+        description: 'Test template exercising useDecisionSurfaceComposer.',
+        titlePrefix: 'PR Review',
+        defaultOptions: PILOT_OPTIONS,
+        useDecisionSurfaceComposer: true,
+        jsonSchema: PILOT_SCHEMA,
+        minimalExample: PILOT_EXAMPLE,
+      });
+    }
+
+    getDomainFields() {
+      return ['topic', 'notes', 'subject_code'];
+    }
+
+    getRequiredFields() {
+      return ['topic'];
+    }
+
+    validateDomainFields(input, missing) {
+      const topic = requiredText(missing, input.topic, 'topic', {
+        max: 200,
+        hint: 'Provide a concise topic.',
+      });
+      return {
+        pr: {
+          repo: 'org/repo',
+          number: 63,
+          title: topic ?? '',
+          url: 'https://github.com/org/repo/pull/63',
+          headSha: 'df799e779eff',
+        },
+        verdictSummary: topic ?? 'Summary',
+        ciStatus: {
+          state: 'passed',
+          summary: 'All checks passed',
+        },
+        review: null,
+        checks: [],
+        risks: [],
+        evidenceMarkdown: typeof input.notes === 'string' ? input.notes : null,
+        title: topic ?? '',
+        summary: topic ?? 'probe',
+        probeSummary: topic ?? 'probe',
+        subjectId: 'pr:org/repo#63',
+      };
+    }
+  }
+
+  const tpl = new DecisionSurfacePilot();
+
+  // Sync compile (detailed + compact)
+  const detailedSync = tpl.compile(PILOT_EXAMPLE, { layoutHint: 'detailed' });
+  assert.equal(detailedSync.ok, true);
+  assert.equal(detailedSync.card.schema, '2.0');
+  assert.ok(detailedSync.blocks.length <= MAX_BLOCKS);
+  assert.equal(detailedSync.blocks[detailedSync.blocks.length - 1].type, 'actions');
+
+  const compactSync = tpl.compile(PILOT_EXAMPLE, { layoutHint: 'compact' });
+  assert.equal(compactSync.ok, true);
+  assert.ok(compactSync.blocks.length <= detailedSync.blocks.length);
+
+  // Sync compile with explicit adapter emits COMPOSER_ADAPTER_FALLBACK
+  const validAdapter = {
+    name: 'ds-adapter',
+    async compose(prepared) {
+      return [
+        { type: 'summary', markdown: '**Custom Decision Surface**' },
+        { type: 'actions', request: prepared.request },
+      ];
+    },
+  };
+  const syncAdapterRes = tpl.compile(PILOT_EXAMPLE, { adapter: validAdapter });
+  assert.equal(syncAdapterRes.ok, true);
+  assert.ok(
+    syncAdapterRes.warnings?.some(
+      (w) => w.code === 'COMPOSER_ADAPTER_FALLBACK' && w.adapter === 'ds-adapter',
+    ),
+  );
+
+  // Async compile without adapter matches core with zero warnings
+  const asyncCore = await tpl.compileAsync(PILOT_EXAMPLE);
+  assert.equal(asyncCore.ok, true);
+  assert.equal(asyncCore.warnings, undefined);
+  assert.deepEqual(asyncCore.blocks, detailedSync.blocks);
+
+  // Async compile with valid adapter delivers adapted blocks with zero warnings
+  const asyncAdapted = await tpl.compileAsync(PILOT_EXAMPLE, {
+    adapter: validAdapter,
+  });
+  assert.equal(asyncAdapted.ok, true);
+  assert.equal(asyncAdapted.warnings, undefined);
+  assert.equal(asyncAdapted.blocks[0].markdown, '**Custom Decision Surface**');
+
+  // Async compile with failing adapter falls back to core + COMPOSER_ADAPTER_FALLBACK
+  const failingAdapter = {
+    name: 'ds-failing',
+    async compose() {
+      throw new Error('decision surface adapter failure');
+    },
+  };
+  const asyncFailed = await tpl.compileAsync(PILOT_EXAMPLE, {
+    adapter: failingAdapter,
+  });
+  assert.equal(asyncFailed.ok, true);
+  assert.ok(
+    asyncFailed.warnings?.some(
+      (w) =>
+        w.code === 'COMPOSER_ADAPTER_FALLBACK' &&
+        w.adapter === 'ds-failing' &&
+        w.reason === 'error',
+    ),
+  );
+  assert.deepEqual(asyncFailed.blocks, detailedSync.blocks);
+
+  // Async compile with adapter exceeding MAX_BLOCKS falls back with invalid_output
+  const overflowAdapter = {
+    name: 'ds-overflow',
+    async compose(prepared) {
+      return [
+        ...Array.from({ length: MAX_BLOCKS + 2 }, (_, i) => ({
+          type: 'summary',
+          markdown: `overflow ${i}`,
+        })),
+        { type: 'actions', request: prepared.request },
+      ];
+    },
+  };
+  const asyncOverflow = await tpl.compileAsync(PILOT_EXAMPLE, {
+    adapter: overflowAdapter,
+  });
+  assert.equal(asyncOverflow.ok, true);
+  assert.ok(
+    asyncOverflow.warnings?.some(
+      (w) =>
+        w.code === 'COMPOSER_ADAPTER_FALLBACK' &&
+        w.adapter === 'ds-overflow' &&
+        w.reason === 'invalid_output',
+    ),
+  );
+  assert.ok(asyncOverflow.blocks.length <= MAX_BLOCKS);
+
+  // Core composition caps blocks at <= MAX_BLOCKS even with large evidence + small max_block_markdown
+  const smallChunkProfile = createImCapabilityProfile({
+    ...FEISHU_CARD_V2_PROFILE,
+    max_block_markdown: 300,
+  });
+  const bigEvidenceRes = tpl.compile(
+    { ...PILOT_EXAMPLE, notes: 'line of evidence\n'.repeat(100) },
+    { capabilityProfile: smallChunkProfile },
+  );
+  assert.equal(bigEvidenceRes.ok, true);
+  assert.ok(bigEvidenceRes.blocks.length <= MAX_BLOCKS);
 });

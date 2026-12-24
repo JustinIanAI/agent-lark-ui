@@ -18,7 +18,7 @@ import {
   main as sendMain,
   parseDecisionSendArgs,
 } from '../src/decision-send.mjs';
-import { main as replyMain, parseReplyArgs } from '../src/reply.mjs';
+import { main as replyMain, parseReplyArgs } from '../src/reply-cli.mjs';
 import { main as tableMain, parseTableSendArgs } from '../src/table-send-cli.mjs';
 import { main as imageMain, parseImageSendArgs } from '../src/image-send-cli.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';

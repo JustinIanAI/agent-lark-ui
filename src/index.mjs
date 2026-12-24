@@ -305,12 +305,15 @@ export {
   buildTextContent,
   parseMarkdownSegments,
   extractLeadingCardHeading,
-  parseReplyArgs,
-  REPLY_USAGE,
   REPLY_HEADER_TEMPLATES,
   MAX_MESSAGE_CHARS,
   MAX_REPLY_TITLE_LENGTH,
 } from './reply.mjs';
+
+export {
+  parseReplyArgs,
+  REPLY_USAGE,
+} from './reply-cli.mjs';
 
 export {
   ConfigError,

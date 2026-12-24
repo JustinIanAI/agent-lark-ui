@@ -14,7 +14,7 @@ import { runInit } from './cli-init.mjs';
 import { runDoctor } from './cli-doctor.mjs';
 import { runSetup } from './cli-setup.mjs';
 import { main as sendMain } from './decision-send.mjs';
-import { main as replyMain } from './reply.mjs';
+import { main as replyMain } from './reply-cli.mjs';
 import { runBridgeCli } from './bridge-cli.mjs';
 import { handleMcpCli } from './mcp-cli.mjs';
 import { runInboxCli } from './cli-inbox.mjs';

@@ -578,3 +578,42 @@ test('createOutboxDeliverer defers active processing lease and reconciles stale 
   assert.equal(patches.length, 1);
   assert.equal(patches[0].messageId, 'om_lease_1');
 });
+
+test('createOutboxScheduler forwards concurrency option to worker and preserves single-flight coalescing', async (t) => {
+  const dir = tmpDir(t);
+  const store = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => NOW_ISO,
+  });
+  for (let i = 1; i <= 4; i += 1) {
+    store.enqueueUnique('webhook', { request_id: `req_sched_conc_${i}`, execution_id: null });
+  }
+
+  let active = 0;
+  let maxActive = 0;
+  let deliveredCount = 0;
+  const scheduler = createOutboxScheduler({
+    store,
+    concurrency: 2,
+    drainIntervalMs: 0,
+    compactIntervalMs: 0,
+    now: () => NOW_ISO,
+    deliver: async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      deliveredCount += 1;
+      active -= 1;
+      return { ok: true };
+    },
+  });
+
+  const p1 = scheduler.triggerDrain();
+  const p2 = scheduler.triggerDrain();
+  assert.equal(p1, p2, 'single-flight coalescing must share the active drain promise');
+  await p1;
+  assert.equal(deliveredCount, 4);
+  assert.equal(store.status().delivered, 4);
+  assert.equal(maxActive, 2, 'scheduler must forward concurrency: 2 to the outbox worker');
+});
+

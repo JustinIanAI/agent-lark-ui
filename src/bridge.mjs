@@ -1480,6 +1480,9 @@ export async function startBridge({
         }),
         drainIntervalMs: config.outboxDrainMs,
         compactIntervalMs: config.outboxCompactMs,
+        ...(config.outboxConcurrency !== undefined
+          ? { concurrency: config.outboxConcurrency }
+          : {}),
         logger,
         secrets: configuredSecrets,
       })

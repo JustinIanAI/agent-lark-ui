@@ -428,3 +428,344 @@ test('worker resolves function backoffMs override and forwards per-worker leaseM
   assert.equal(pending.next_attempt_at, new Date(NOW_MS + 3_000).toISOString());
 });
 
+// ============================================================
+// Bounded concurrent drain pool & per-request serialization tests
+// ============================================================
+
+test('createOutboxWorker validates concurrency option as a positive integer', async (t) => {
+  const { createOutboxWorker, OutboxWorkerError, DEFAULT_OUTBOX_CONCURRENCY } = await import(
+    '../src/outbox-worker.mjs'
+  );
+  assert.equal(DEFAULT_OUTBOX_CONCURRENCY, 4);
+
+  const dir = tmpDir(t);
+  const store = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => NOW_ISO,
+  });
+
+  for (const invalid of [0, -1, 1.5, NaN, Infinity, null, '4', {}]) {
+    assert.throws(
+      () =>
+        createOutboxWorker({
+          store,
+          deliver: async () => ({ ok: true }),
+          concurrency: invalid,
+        }),
+      (error) => error instanceof OutboxWorkerError && /concurrency/.test(error.message),
+      `expected concurrency=${String(invalid)} to be rejected`,
+    );
+  }
+});
+
+test('drainAll drains 3 fast entries concurrently while 1 blocked webhook stays in flight', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  const store = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => NOW_ISO,
+  });
+
+  store.enqueueUnique('webhook', { request_id: 'req_blocked_slow', execution_id: null });
+  store.enqueueUnique('webhook', { request_id: 'req_fast_1', execution_id: null });
+  store.enqueueUnique('webhook', { request_id: 'req_fast_2', execution_id: null });
+  store.enqueueUnique('webhook', { request_id: 'req_fast_3', execution_id: null });
+
+  let releaseSlow = null;
+  let slowStartedResolve = null;
+  const slowStarted = new Promise((resolve) => {
+    slowStartedResolve = resolve;
+  });
+  let fastDoneResolve = null;
+  const allFastDone = new Promise((resolve) => {
+    fastDoneResolve = resolve;
+  });
+
+  let active = 0;
+  let maxActive = 0;
+  const completedWhileSlowBlocked = [];
+  let slowFinished = false;
+
+  const worker = createOutboxWorker({
+    store,
+    now: () => NOW_ISO,
+    concurrency: 4,
+    deliver: async (entry) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      const reqId = entry.identity.request_id;
+      try {
+        if (reqId === 'req_blocked_slow') {
+          slowStartedResolve();
+          await new Promise((resolve) => {
+            releaseSlow = resolve;
+          });
+          slowFinished = true;
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          assert.equal(
+            slowFinished,
+            false,
+            `fast entry ${reqId} should complete while slow webhook is still blocked`,
+          );
+          completedWhileSlowBlocked.push(reqId);
+          if (completedWhileSlowBlocked.length === 3) {
+            fastDoneResolve();
+          }
+        }
+        return { ok: true };
+      } finally {
+        active -= 1;
+      }
+    },
+  });
+
+  const drainPromise = worker.drainAll();
+  await slowStarted;
+  await allFastDone;
+
+  // All 3 fast entries completed while the slow webhook is still in flight.
+  assert.equal(completedWhileSlowBlocked.length, 3);
+  assert.equal(slowFinished, false);
+  assert.ok(maxActive >= 2 && maxActive <= 4, `expected bounded concurrency 2..4, got ${maxActive}`);
+
+  releaseSlow();
+  const summary = await drainPromise;
+  assert.deepEqual(summary, {
+    claimed: 4,
+    delivered: 4,
+    failed: 0,
+    dead_lettered: 0,
+    skipped_future: 0,
+    cancelled: false,
+  });
+  assert.equal(store.status().delivered, 4);
+});
+
+test('drainAll serializes entries sharing a request_id while unrelated entries run concurrently', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  const store = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => NOW_ISO,
+  });
+
+  // Two entries sharing req_shared (webhook + card_patch) plus an unrelated entry.
+  store.enqueueUnique('webhook', { request_id: 'req_shared', execution_id: null });
+  store.enqueueUnique('card_patch', {
+    request_id: 'req_shared',
+    message_id: 'om_shared_1',
+    target_state: 'resolved',
+    card_revision: 'rev1',
+  });
+  store.enqueueUnique('webhook', { request_id: 'req_independent', execution_id: null });
+
+  const inFlightByRequest = new Map();
+  let sharedOverlapDetected = false;
+  let independentRanDuringShared = false;
+  let releaseFirstShared = null;
+  let firstSharedStartedResolve = null;
+  const firstSharedStarted = new Promise((resolve) => {
+    firstSharedStartedResolve = resolve;
+  });
+  let independentDoneResolve = null;
+  const independentDone = new Promise((resolve) => {
+    independentDoneResolve = resolve;
+  });
+  let sharedDeliveries = 0;
+
+  const worker = createOutboxWorker({
+    store,
+    now: () => NOW_ISO,
+    concurrency: 4,
+    deliver: async (entry) => {
+      const reqId = entry.identity.request_id;
+      const count = (inFlightByRequest.get(reqId) ?? 0) + 1;
+      inFlightByRequest.set(reqId, count);
+      if (reqId === 'req_shared' && count > 1) {
+        sharedOverlapDetected = true;
+      }
+      try {
+        if (reqId === 'req_shared') {
+          sharedDeliveries += 1;
+          if (sharedDeliveries === 1) {
+            firstSharedStartedResolve();
+            await new Promise((resolve) => {
+              releaseFirstShared = resolve;
+            });
+          } else {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+          }
+        } else if (reqId === 'req_independent') {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          if ((inFlightByRequest.get('req_shared') ?? 0) >= 1) {
+            independentRanDuringShared = true;
+          }
+          independentDoneResolve();
+        }
+        return { ok: true };
+      } finally {
+        inFlightByRequest.set(reqId, (inFlightByRequest.get(reqId) ?? 1) - 1);
+      }
+    },
+  });
+
+  const drainPromise = worker.drainAll();
+  await firstSharedStarted;
+  await independentDone;
+  assert.equal(sharedDeliveries, 1, 'second entry for req_shared must wait until first completes');
+  releaseFirstShared();
+
+  const summary = await drainPromise;
+  assert.equal(sharedOverlapDetected, false, 'entries sharing request_id must never overlap');
+  assert.equal(
+    independentRanDuringShared,
+    true,
+    'unrelated request_id should drain concurrently while req_shared is in flight',
+  );
+  assert.equal(summary.claimed, 3);
+  assert.equal(summary.delivered, 3);
+  assert.equal(summary.failed, 0);
+});
+
+test('drainAll calls store.status() once per pass instead of twice per entry', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  const store = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => NOW_ISO,
+    maxAttempts: 1,
+  });
+
+  for (let i = 0; i < 6; i += 1) {
+    store.enqueueUnique('webhook', { request_id: `req_spy_${i}`, execution_id: null });
+  }
+
+  let statusCalls = 0;
+  const realStatus = store.status.bind(store);
+  store.status = () => {
+    statusCalls += 1;
+    return realStatus();
+  };
+
+  const worker = createOutboxWorker({
+    store,
+    now: () => NOW_ISO,
+    maxAttempts: 1,
+    concurrency: 4,
+    deliver: async (entry) => {
+      if (entry.identity.request_id === 'req_spy_0') {
+        return { ok: false, error: 'permanent failure' };
+      }
+      return { ok: true };
+    },
+  });
+
+  const summary = await worker.drainAll();
+  assert.equal(statusCalls, 1, `expected exactly 1 store.status() call per drainAll pass, got ${statusCalls}`);
+  assert.deepEqual(summary, {
+    claimed: 6,
+    delivered: 5,
+    failed: 1,
+    dead_lettered: 1,
+    skipped_future: 0,
+    cancelled: false,
+  });
+});
+
+test('drainAll with concurrency: 1 reproduces strict sequential draining and identical summary counters', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  const store = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => NOW_ISO,
+    maxAttempts: 2,
+  });
+
+  store.enqueueUnique('webhook', { request_id: 'req_seq_1', execution_id: null });
+  store.enqueueUnique('webhook', { request_id: 'req_seq_2', execution_id: null });
+  store.enqueueUnique('webhook', { request_id: 'req_seq_fail', execution_id: null });
+
+  let active = 0;
+  let maxActive = 0;
+  const worker = createOutboxWorker({
+    store,
+    now: () => NOW_ISO,
+    maxAttempts: 2,
+    baseBackoffMs: 5_000,
+    maxBackoffMs: 5_000,
+    concurrency: 1,
+    deliver: async (entry) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      active -= 1;
+      if (entry.identity.request_id === 'req_seq_fail') {
+        return { ok: false, error: 'temporary' };
+      }
+      return { ok: true };
+    },
+  });
+
+  const summary = await worker.drainAll();
+  assert.equal(maxActive, 1, 'concurrency: 1 must strictly serialize all deliveries');
+  assert.deepEqual(summary, {
+    claimed: 3,
+    delivered: 2,
+    failed: 1,
+    dead_lettered: 0,
+    skipped_future: 1,
+    cancelled: false,
+  });
+});
+
+test('drainAll stops claiming new entries on AbortSignal and waits for active slots to settle cleanly', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  const store = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => NOW_ISO,
+  });
+
+  for (let i = 1; i <= 5; i += 1) {
+    store.enqueueUnique('webhook', { request_id: `req_abort_${i}`, execution_id: null });
+  }
+
+  const controller = new AbortController();
+  const releases = [];
+  let twoStartedResolve = null;
+  const twoStarted = new Promise((resolve) => {
+    twoStartedResolve = resolve;
+  });
+  let startedCount = 0;
+  let settledCount = 0;
+
+  const worker = createOutboxWorker({
+    store,
+    now: () => NOW_ISO,
+    concurrency: 2,
+    deliver: async () => {
+      startedCount += 1;
+      if (startedCount === 2) twoStartedResolve();
+      await new Promise((resolve) => {
+        releases.push(resolve);
+      });
+      settledCount += 1;
+      return { ok: true };
+    },
+  });
+
+  const drainPromise = worker.drainAll({ signal: controller.signal });
+  await twoStarted;
+  controller.abort();
+  for (const release of releases) release();
+
+  const summary = await drainPromise;
+  assert.equal(summary.cancelled, true);
+  assert.equal(summary.claimed, 2, 'must not claim new entries after abort');
+  assert.equal(summary.delivered, 2, 'active slots must settle cleanly before returning');
+  assert.equal(settledCount, 2);
+  assert.equal(store.status().pending, 3);
+});
+
+

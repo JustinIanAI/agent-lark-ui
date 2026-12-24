@@ -421,6 +421,14 @@ export function createOutboxStore({
     if (!Number.isFinite(claimLeaseMs) || claimLeaseMs <= 0) {
       throw new TypeError('leaseMs must be a positive number.');
     }
+    const excludeRequestIds = opts?.excludeRequestIds;
+    if (
+      excludeRequestIds !== undefined &&
+      excludeRequestIds !== null &&
+      !(excludeRequestIds instanceof Set)
+    ) {
+      throw new TypeError('excludeRequestIds must be a Set.');
+    }
     if (!storeDir) return null;
     const claimable = [];
     for (const [outboxId, items] of groupEntries(readDirNames()).entries()) {
@@ -428,6 +436,16 @@ export function createOutboxStore({
       if (!entry) continue;
       if (entry.state !== 'pending') continue;
       if (isoMs(entry.next_attempt_at, 0) > isoMs(nowValue, Date.now())) continue;
+      const requestId = entry.identity?.request_id ?? entry.payload?.request_id ?? null;
+      if (
+        excludeRequestIds &&
+        excludeRequestIds.size > 0 &&
+        typeof requestId === 'string' &&
+        requestId !== '' &&
+        excludeRequestIds.has(requestId)
+      ) {
+        continue;
+      }
       // B-02 lock: bound enforcement BEFORE claiming. An entry that has
       // already exhausted its attempts is dead-lettered directly; the
       // return value is null (never the dead_letter entry as work).

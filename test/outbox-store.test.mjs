@@ -631,3 +631,38 @@ test('markFailed accepts both numeric and callable opts.backoffMs', async (t) =>
   assert.equal(failed2.next_attempt_at, new Date(NOW_MS + 10_000).toISOString());
 });
 
+test('claimNext honors optional opts.excludeRequestIds Set and validates non-Set values', async (t) => {
+  const file = outboxFile(t);
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+  store.enqueueUnique('webhook', { request_id: 'req_excl_a', execution_id: null });
+  store.enqueueUnique('card_patch', {
+    request_id: 'req_excl_a',
+    message_id: 'om_excl_a',
+    target_state: 'resolved',
+    card_revision: 'rev1',
+  });
+  store.enqueueUnique('webhook', { request_id: 'req_excl_b', execution_id: null });
+
+  assert.throws(
+    () => store.claimNext(NOW_ISO, { excludeRequestIds: ['req_excl_a'] }),
+    (error) => error instanceof TypeError && /excludeRequestIds must be a Set/.test(error.message),
+  );
+
+  // Excluding req_excl_a skips both its webhook and card_patch and claims req_excl_b.
+  const excluded = new Set(['req_excl_a']);
+  const first = store.claimNext(NOW_ISO, { excludeRequestIds: excluded });
+  assert.ok(first);
+  assert.equal(first.identity.request_id, 'req_excl_b');
+
+  // With req_excl_a still excluded and req_excl_b already in_flight, nothing is claimable.
+  const none = store.claimNext(NOW_ISO, { excludeRequestIds: excluded });
+  assert.equal(none, null);
+
+  // Removing req_excl_a from the set makes its entries claimable again.
+  excluded.delete('req_excl_a');
+  const second = store.claimNext(NOW_ISO, { excludeRequestIds: excluded });
+  assert.ok(second);
+  assert.equal(second.identity.request_id, 'req_excl_a');
+});
+
+

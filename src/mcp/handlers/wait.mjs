@@ -12,6 +12,7 @@ import {
   waitForDecision,
 } from '../../mcp-wait.mjs';
 import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
+import { McpPathContainmentError } from '../path-containment.mjs';
 import { invalidToolArguments } from '../validator.mjs';
 
 export function createWaitHandler(ctx) {
@@ -58,6 +59,11 @@ export function createWaitHandler(ctx) {
     try {
       storePath = resolveStorePath(args.store_path);
     } catch (error) {
+      if (error instanceof McpPathContainmentError) {
+        return invalidToolArguments('wait_for_decision', [
+          { path: error.field, why: error.why },
+        ]);
+      }
       const scrubbedMessage = scrubConfiguredSecrets(
         error?.message ?? 'decision store resolution failed',
         activeSecrets(),

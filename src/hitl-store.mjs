@@ -35,6 +35,7 @@ import { sha256Hex } from './internal/utils.mjs';
 
 export const STORE_VERSION = 2;
 export const HITL_MAX_ENTRY_BYTES = 1_048_576;
+export const HITL_MAX_LEGACY_FILE_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_PROCESSING_LEASE_MS = 120_000;
 export const COMPACT_AFTER_RECORDS = 2000;
 export const COMPACT_MIN_AGE_MS = 60_000;
@@ -310,16 +311,16 @@ export class HitlRequestStore {
 
   #readLegacyFile() {
     if (!this.#filePath) return null;
-    let raw;
-    try {
-      raw = fs.readFileSync(this.#filePath, 'utf8');
-    } catch (error) {
-      if (error?.code === 'ENOENT') return null;
+    const read = readHardenedText(this.#filePath, {
+      maxBytes: HITL_MAX_LEGACY_FILE_BYTES,
+    });
+    if (read.quarantined) {
       throw new HitlStoreError(
         `Unable to read legacy HITL request store (${this.#filePath}).`,
-        { cause: error },
       );
     }
+    if (read.text === null) return null;
+    const raw = read.text;
     let parsed;
     try {
       parsed = JSON.parse(raw);

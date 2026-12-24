@@ -1,6 +1,8 @@
 /**
  * Newline-delimited JSON-RPC 2.0 stdio transport framing for the local MCP
- * server. Messages are processed sequentially.
+ * server. Complete lines are dispatched concurrently so long-running tool calls
+ * (for example `wait_for_decision`) do not block `ping`, other tool calls, or
+ * `notifications/cancelled`.
  */
 
 export const MAX_MCP_LINE_BYTES = 1024 * 1024;
@@ -34,7 +36,7 @@ export function lineTooLargeError() {
 }
 
 /**
- * Run newline-delimited stdio framing sequentially over `stdin`/`stdout`.
+ * Run newline-delimited stdio framing concurrently over `stdin`/`stdout`.
  * Handles partial chunks, CRLF, oversized lines, malformed JSON, and EOF tail.
  */
 export async function runMcpStdioLoop({ server, stdin, stdout }) {
@@ -45,6 +47,7 @@ export async function runMcpStdioLoop({ server, stdin, stdout }) {
   let parts = [];
   let bufferedBytes = 0;
   let discarding = false;
+  const pending = new Set();
   const writeResponse = (response) => {
     if (response === null || response === undefined) return;
     stdout.write(`${JSON.stringify(response)}\n`);
@@ -53,11 +56,26 @@ export async function runMcpStdioLoop({ server, stdin, stdout }) {
     parts = [];
     bufferedBytes = 0;
   };
-  const processCompleteLine = async (lineBytes) => {
+  const dispatchCompleteLine = (lineBytes) => {
     let line = lineBytes.toString('utf8');
     if (line.endsWith('\r')) line = line.slice(0, -1);
     if (line.trim() === '') return;
-    writeResponse(await server.handleLine(line));
+    let promise;
+    try {
+      promise = Promise.resolve(server.handleLine(line));
+    } catch (error) {
+      promise = Promise.reject(error);
+    }
+    const task = promise
+      .then(writeResponse)
+      .catch(() => {
+        // server.handleLine handles protocol/internal errors; swallow unexpected
+        // transport write failures from detached tasks to avoid unhandled rejections.
+      })
+      .finally(() => {
+        pending.delete(task);
+      });
+    pending.add(task);
   };
 
   try {
@@ -97,7 +115,7 @@ export async function runMcpStdioLoop({ server, stdin, stdout }) {
               ? parts[0]
               : Buffer.concat(parts, bufferedBytes);
           resetLine();
-          await processCompleteLine(lineBytes);
+          dispatchCompleteLine(lineBytes);
         }
         offset = newlineIndex + 1;
       }
@@ -108,10 +126,16 @@ export async function runMcpStdioLoop({ server, stdin, stdout }) {
       const lineBytes =
         parts.length === 1 ? parts[0] : Buffer.concat(parts, bufferedBytes);
       resetLine();
-      await processCompleteLine(lineBytes);
+      dispatchCompleteLine(lineBytes);
+    }
+    if (pending.size > 0) {
+      await Promise.allSettled([...pending]);
     }
     return 0;
   } catch {
+    if (pending.size > 0) {
+      await Promise.allSettled([...pending]);
+    }
     return 1;
   }
 }

@@ -1,9 +1,9 @@
 /**
  * Lightweight zero-dependency local stdio MCP server facade for `agent-lark-ui`.
  *
- * Transport: newline-delimited JSON-RPC 2.0 over stdin/stdout (sequential).
- * Supported methods: initialize, notifications/initialized, ping, tools/list,
- * tools/call.
+ * Transport: newline-delimited JSON-RPC 2.0 over stdin/stdout (concurrent).
+ * Supported methods: initialize, notifications/initialized,
+ * notifications/cancelled, ping, tools/list, tools/call.
  *
  * Tools (14):
  *   - list_decision_templates
@@ -185,6 +185,10 @@ export function createMcpServer(options = {}) {
     ...createInboxHandlers(ctx),
   };
 
+  const inFlightRequests = new Map();
+  const requestIdKey = (requestId) =>
+    typeof requestId === 'number' ? `n:${requestId}` : `s:${requestId}`;
+
   const rawHandleMessage = async (message) => {
     if (!isPlainObject(message)) {
       return rpcError(null, -32600, 'Invalid Request');
@@ -209,6 +213,20 @@ export function createMcpServer(options = {}) {
     if (method === 'notifications/initialized') {
       if (params !== undefined && !isPlainObject(params)) {
         return rpcError(hasId ? id : null, -32602, 'Invalid params');
+      }
+      return hasId ? { jsonrpc: '2.0', id, result: {} } : null;
+    }
+    if (method === 'notifications/cancelled') {
+      if (
+        isPlainObject(params) &&
+        (typeof params.requestId === 'string' ||
+          typeof params.requestId === 'number')
+      ) {
+        const key = requestIdKey(params.requestId);
+        const controller = inFlightRequests.get(key);
+        if (controller && !controller.signal.aborted) {
+          controller.abort(params.reason ?? 'cancelled by client');
+        }
       }
       return hasId ? { jsonrpc: '2.0', id, result: {} } : null;
     }
@@ -315,9 +333,20 @@ export function createMcpServer(options = {}) {
           result: toolResult(sanitizeToolPayload(invalid, true), true),
         };
       }
+      const cancellableKey =
+        typeof id === 'string' || typeof id === 'number'
+          ? requestIdKey(id)
+          : null;
+      const controller = cancellableKey ? new AbortController() : null;
+      if (controller && cancellableKey && !inFlightRequests.has(cancellableKey)) {
+        inFlightRequests.set(cancellableKey, controller);
+      }
       let payload;
       try {
-        payload = await toolHandlers[tool.name](args);
+        payload = await toolHandlers[tool.name](
+          args,
+          controller ? { signal: controller.signal } : {},
+        );
       } catch (error) {
         payload = {
           ok: false,
@@ -328,6 +357,18 @@ export function createMcpServer(options = {}) {
             activeSecrets(),
           ).split('\n')[0],
         };
+      } finally {
+        if (
+          controller &&
+          cancellableKey &&
+          inFlightRequests.get(cancellableKey) === controller
+        ) {
+          inFlightRequests.delete(cancellableKey);
+        }
+      }
+      if (controller?.signal.aborted) {
+        // Per MCP cancellation semantics, do not emit a response for a cancelled request.
+        return null;
       }
       if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
         payload = {

@@ -165,8 +165,10 @@ test('layering boundaries: feishu adapter and MCP handlers have zero forbidden i
   ].map((m) => m[1]).sort();
   assert.deepEqual(feishuImports, [
     '../decision-delivery.mjs',
+    '../internal/utils.mjs',
     '../reactions.mjs',
     '../reply-delivery.mjs',
+    '../secret-scrub.mjs',
     './contract.mjs',
   ]);
 

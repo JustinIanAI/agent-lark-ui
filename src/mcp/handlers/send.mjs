@@ -27,6 +27,7 @@ import { validateDecisionRequest } from '../../hitl-protocol.mjs';
 import { INTENT_KINDS, headerTemplateForIntent } from '../../im-capability.mjs';
 import { commitInboundAck, waitForAckablePreflight } from '../../inbound-ack.mjs';
 import { createConfiguredInbox } from '../../inbox-consumer.mjs';
+import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import {
   PR_REVIEW_TEMPLATE,
   compilePrReviewInputAsync,
@@ -39,7 +40,6 @@ import { getRegisteredComposerAdapter } from '../../ui-composer.mjs';
 import {
   sanitizeDeepValue,
   scrubFilesystemPaths,
-  scrubText,
 } from '../sanitize.mjs';
 import { LAYOUT_HINTS } from '../schemas.mjs';
 import { invalidToolArguments, isPlainObject } from '../validator.mjs';
@@ -851,7 +851,7 @@ export function createSendHandler(ctx) {
       try {
         ackInbox = createConfiguredInbox(config, {
           now: inboxNow,
-          scrubber: (text) => scrubText(text, activeSecrets()),
+          scrubber: (text) => scrubConfiguredSecrets(text, activeSecrets()),
           ensure: false,
         });
       } catch (error) {

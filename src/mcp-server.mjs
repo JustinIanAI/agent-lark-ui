@@ -31,6 +31,7 @@ import {
 } from './channels/index.mjs';
 import { resolveHitlStorePath } from './config.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
+import { normalizeSecrets, scrubConfiguredSecrets } from './secret-scrub.mjs';
 import { redactSensitiveText } from './security/redact.mjs';
 import { createInboxHandlers } from './mcp/handlers/inbox.mjs';
 import { createLifecycleHandlers } from './mcp/handlers/lifecycle.mjs';
@@ -42,8 +43,6 @@ import {
   ExternalTemplateLoadError,
   collectSecrets,
   createSanitizer,
-  normalizeSecrets,
-  scrubText,
 } from './mcp/sanitize.mjs';
 import {
   ACK_INBOUND_MESSAGES_SCHEMA,
@@ -368,7 +367,7 @@ export function createMcpServer(options = {}) {
       ) {
         const scrubForSchema = (value) =>
           typeof value === 'string'
-            ? redactSensitiveText(scrubText(value, activeSecrets()))
+            ? redactSensitiveText(scrubConfiguredSecrets(value, activeSecrets()))
             : value;
         const summary = scrubForSchema(args.summary);
         const reportedBy = scrubForSchema(args.reported_by);
@@ -425,7 +424,7 @@ export function createMcpServer(options = {}) {
           ok: false,
           code: 'INTERNAL_ERROR',
           tool: tool.name,
-          message: scrubText(
+          message: scrubConfiguredSecrets(
             error?.message ?? 'internal error',
             activeSecrets(),
           ).split('\n')[0],
@@ -482,7 +481,7 @@ export function createMcpServer(options = {}) {
         id: hasValidId ? message.id : null,
         error: sanitizeRpcError({
           code: -32603,
-          message: `Internal error: ${scrubText(
+          message: `Internal error: ${scrubConfiguredSecrets(
             error?.message ?? 'unexpected failure',
             activeSecrets(),
           ).split(/\r?\n/)[0]}`,

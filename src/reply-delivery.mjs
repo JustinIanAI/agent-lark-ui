@@ -7,8 +7,10 @@
  */
 
 import fs from 'node:fs';
+import { UsageError } from './cli-helpers.mjs';
 import { headerTemplateForIntent } from './im-capability.mjs';
 import { parseEnvFile, resolveEnvFilePath } from './config.mjs';
+import { scrubConfiguredSecrets } from './secret-scrub.mjs';
 import { renderTableElements } from './table-card.mjs';
 import {
   REPLY_FOLD_MIN_BYTES,
@@ -523,12 +525,7 @@ function resolveCardHeader(markdown, { title, noHeader, headerTemplate, intent, 
   };
 }
 
-export class UsageError extends Error {
-  constructor(message) {
-    super(message);
-    this.name = 'UsageError';
-  }
-}
+export { UsageError };
 
 export class ReplyError extends Error {
   constructor(message, { cause, delivered = 0, messageIds = [] } = {}) {
@@ -1307,13 +1304,7 @@ export function buildReplyPayloads({
 }
 
 export function scrubSecrets(message, secrets) {
-  let value = String(message);
-  for (const secret of secrets) {
-    if (typeof secret === 'string' && secret.length > 0) {
-      value = value.split(secret).join('[redacted]');
-    }
-  }
-  return value;
+  return scrubConfiguredSecrets(message, secrets);
 }
 
 async function sendChunk(client, target, msgType, content) {

@@ -5,6 +5,7 @@ import process from 'node:process';
 import { runCommand, redact } from '../lib/exec.mjs';
 import { createSandbox, sandboxEnv, assertIsolatedEnv, readHostAccessLog } from '../lib/sandbox.mjs';
 import { createMcpClient } from '../lib/mcp-client.mjs';
+import { createStageCollector, deepEqual, sortedKeys } from '../lib/check-helpers.mjs';
 
 const TOOL_ORDER = [
   'list_decision_templates',
@@ -47,14 +48,6 @@ const SENTINELS = {
   msg2: 'om_gate_0002',
 };
 
-function sortedKeys(value) {
-  return Object.keys(value ?? {}).sort();
-}
-
-function deepEqual(a, b) {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
 function writeHarness(root, packageDir, name, code) {
   const dir = path.join(root, 'lib');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -65,16 +58,16 @@ function writeHarness(root, packageDir, name, code) {
 
 export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots = [] } = {}) {
   const sandbox = createSandbox({ prefix: 'agent-lark-ui-gate-c7-', keep });
-  const checks = [];
-  const failures = [];
+  const stage = createStageCollector({
+    id: 'c7',
+    title: 'C7 MCP stdio E2E',
+    defaultFailureCode: 'C7_TOOL_RESULT_MISMATCH',
+  });
+  const { addCheck } = stage;
   const outputs = [];
   let effectivePackageDir = packageDir;
   let blockedAccesses = 0;
   let ownedC4 = null;
-  const addCheck = (name, ok, detail = '', code = 'C7_TOOL_RESULT_MISMATCH') => {
-    checks.push({ name, status: ok ? 'PASS' : 'FAIL', detail });
-    if (!ok) failures.push({ code, stage: 'c7', message: detail });
-  };
   try {
     if (!effectivePackageDir) {
       const { runC4 } = await import('./c4-tarball-install.mjs');
@@ -82,7 +75,7 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
       effectivePackageDir = ownedC4?.packageDir ?? null;
       if (!effectivePackageDir) {
         addCheck('package_dir', false, 'installed package directory unavailable', 'C7_SPAWN_FAILED');
-        return finalize();
+        return stage.finalize(blockedAccesses);
       }
     }
     const pkg = JSON.parse(fs.readFileSync(path.join(effectivePackageDir, 'package.json'), 'utf8'));
@@ -516,16 +509,5 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
     }
     if (!keep) sandbox.cleanup();
   }
-  return finalize();
-
-  function finalize() {
-    return {
-      blockedAccesses,
-      id: 'c7',
-      title: 'C7 MCP stdio E2E',
-      status: failures.length === 0 ? 'PASS' : 'FAIL',
-      checks,
-      failures,
-    };
-  }
+  return stage.finalize(blockedAccesses);
 }

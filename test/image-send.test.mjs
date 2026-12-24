@@ -5,14 +5,16 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
-  IMAGE_SEND_USAGE,
   ImageSendError,
-  UsageError,
   buildImageCard,
-  main,
-  parseImageSendArgs,
   sendImageMessage,
 } from '../src/image-send.mjs';
+import {
+  IMAGE_SEND_USAGE,
+  UsageError,
+  main,
+  parseImageSendArgs,
+} from '../src/image-send-cli.mjs';
 
 const PNG = Buffer.concat([
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),

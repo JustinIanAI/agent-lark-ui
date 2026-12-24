@@ -17,6 +17,11 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  ensurePrivateDir,
+  publishCasFile,
+  readDirSafe,
+} from './internal/cas-fs.mjs';
 import { sha256Hex } from './internal/utils.mjs';
 
 export const STORE_VERSION = 2;
@@ -279,14 +284,13 @@ export class HitlRequestStore {
   // -------------------------------------------------------------------------
 
   #readdirSafe(dir) {
-    try {
-      return fs.readdirSync(dir);
-    } catch (error) {
-      if (error?.code === 'ENOENT') return null;
-      throw new HitlStoreError(`Unable to read HITL store directory (${dir}).`, {
-        cause: error,
-      });
-    }
+    return readDirSafe(dir, {
+      emptyValue: null,
+      onError: (error) =>
+        new HitlStoreError(`Unable to read HITL store directory (${dir}).`, {
+          cause: error,
+        }),
+    });
   }
 
   #readText(file) {
@@ -673,53 +677,7 @@ export class HitlRequestStore {
   // -------------------------------------------------------------------------
 
   #ensureStoreDir() {
-    fs.mkdirSync(this.#storeDirPath, { recursive: true, mode: 0o700 });
-    try {
-      fs.chmodSync(this.#storeDirPath, 0o700);
-    } catch {
-      // best effort mode hardening
-    }
-  }
-
-  #writeTempFile(text, stampMs = null) {
-    this.#ensureStoreDir();
-    const temp = path.join(
-      this.#storeDirPath,
-      `${TMP_FILE_PREFIX}${process.pid}-${randomUUID()}`,
-    );
-    let fd = null;
-    try {
-      fd = fs.openSync(temp, 'wx', 0o600);
-      fs.writeFileSync(fd, text, 'utf8');
-      fs.closeSync(fd);
-      fd = null;
-      if (Number.isFinite(stampMs)) {
-        try {
-          const at = new Date(stampMs);
-          fs.utimesSync(temp, at, at);
-        } catch {
-          // best-effort logical mtime stamp for orphan-temp age checks
-        }
-      }
-      return temp;
-    } catch (error) {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {
-          // ignore close failure
-        }
-      }
-      try {
-        fs.unlinkSync(temp);
-      } catch {
-        // ignore cleanup failure
-      }
-      throw new HitlStoreError(
-        `Unable to write HITL store temp file (${temp}): ${error?.message ?? error}`,
-        { cause: error },
-      );
-    }
+    ensurePrivateDir(this.#storeDirPath);
   }
 
   #publishRevision(requestId, nextRevision, nextRecord, stampMs = null) {
@@ -730,33 +688,36 @@ export class HitlRequestStore {
       });
       return { ok: true, revision: nextRevision };
     }
+    this.#ensureStoreDir();
     const target = revisionPath(this.#storeDirPath, requestId, nextRevision);
+    const temp = path.join(
+      this.#storeDirPath,
+      `${TMP_FILE_PREFIX}${process.pid}-${randomUUID()}`,
+    );
     const envelope = {
       store_version: STORE_VERSION,
       revision: nextRevision,
       write_id: randomUUID(),
       record: nextRecord,
     };
-    const temp = this.#writeTempFile(JSON.stringify(envelope), stampMs);
-    try {
-      fs.linkSync(temp, target);
-    } catch (error) {
-      try {
-        fs.unlinkSync(temp);
-      } catch {
-        // ignore temp cleanup failure
-      }
-      if (error?.code === 'EEXIST') return { ok: false, conflict: true };
-      throw new HitlStoreError(
-        `Unable to publish HITL revision (${target}): ${error?.message ?? error}`,
-        { cause: error },
-      );
-    }
-    try {
-      fs.unlinkSync(temp);
-    } catch {
-      // ignore temp cleanup failure
-    }
+    const result = publishCasFile({
+      tempPath: temp,
+      targetPath: target,
+      text: JSON.stringify(envelope),
+      fsync: false,
+      stampMs,
+      onWriteError: (error) =>
+        new HitlStoreError(
+          `Unable to write HITL store temp file (${temp}): ${error?.message ?? error}`,
+          { cause: error },
+        ),
+      onLinkError: (error) =>
+        new HitlStoreError(
+          `Unable to publish HITL revision (${target}): ${error?.message ?? error}`,
+          { cause: error },
+        ),
+    });
+    if (!result.ok) return result;
     // Mandatory post-link highest-revision re-scan.
     const state = this.#readState(requestId);
     if (state.found && state.revision === nextRevision) {
@@ -1273,30 +1234,30 @@ export class HitlRequestStore {
         subject_revision: revision,
         created_at: atIso,
       };
-      const temp = this.#writeTempFile(
-        JSON.stringify(envelope),
-        isoMs(atIso, Date.now()),
+      this.#ensureStoreDir();
+      const temp = path.join(
+        this.#storeDirPath,
+        `${TMP_FILE_PREFIX}${process.pid}-${randomUUID()}`,
       );
-      try {
-        fs.linkSync(temp, target);
-        try {
-          fs.unlinkSync(temp);
-        } catch {
-          // ignore
-        }
-        return generation;
-      } catch (error) {
-        try {
-          fs.unlinkSync(temp);
-        } catch {
-          // ignore
-        }
-        if (error?.code === 'EEXIST') continue;
-        throw new HitlStoreError(
-          `Unable to publish subject generation (${target}): ${error?.message ?? error}`,
-          { cause: error },
-        );
-      }
+      const result = publishCasFile({
+        tempPath: temp,
+        targetPath: target,
+        text: JSON.stringify(envelope),
+        fsync: false,
+        stampMs: isoMs(atIso, Date.now()),
+        onWriteError: (error) =>
+          new HitlStoreError(
+            `Unable to write HITL store temp file (${temp}): ${error?.message ?? error}`,
+            { cause: error },
+          ),
+        onLinkError: (error) =>
+          new HitlStoreError(
+            `Unable to publish subject generation (${target}): ${error?.message ?? error}`,
+            { cause: error },
+          ),
+      });
+      if (result.ok) return generation;
+      if (result.conflict) continue;
     }
     throw new HitlStoreError(
       'Unable to allocate a unique subject generation after bounded retries.',

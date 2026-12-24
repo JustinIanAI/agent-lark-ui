@@ -13,7 +13,7 @@ import {
   UsageError,
   main,
   parseReplyArgs,
-} from '../src/reply.mjs';
+} from '../src/reply-cli.mjs';
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-reply-ack-'));

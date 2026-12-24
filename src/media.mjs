@@ -44,10 +44,9 @@ export class MediaError extends Error {
    * @param {{code?: string, cause?: unknown}} [options]
    */
   constructor(message, { code = 'MEDIA_ERROR', cause } = {}) {
-    super(message);
+    super(message, cause ? { cause } : undefined);
     this.name = 'MediaError';
     this.code = code;
-    if (cause) this.cause = cause;
   }
 }
 

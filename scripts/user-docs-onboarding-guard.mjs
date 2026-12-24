@@ -8,8 +8,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+
+import { runGuardCli } from './lib/guard-cli.mjs';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const DEFAULT_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
@@ -858,36 +859,6 @@ function scanHygiene(content, rel, add) {
   }
 }
 
-class UsageError extends Error {}
-
-function parseArgs(argv) {
-  const options = { root: null, json: false, help: false };
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (arg === '--help' || arg === '-h') {
-      options.help = true;
-    } else if (arg === '--json') {
-      options.json = true;
-    } else if (arg === '--root') {
-      const next = argv[index + 1];
-      if (next === undefined || next.startsWith('--')) {
-        throw new UsageError('--root requires a directory argument');
-      }
-      options.root = next;
-      index += 1;
-    } else if (arg.startsWith('--root=')) {
-      const value = arg.slice('--root='.length);
-      if (value === '') {
-        throw new UsageError('--root requires a directory argument');
-      }
-      options.root = value;
-    } else {
-      throw new UsageError(`unknown argument: ${arg}`);
-    }
-  }
-  return options;
-}
-
 function formatHuman(result) {
   if (result.ok) return 'docs-onboarding-guard: OK\n';
   const lines = result.findings.map(
@@ -897,34 +868,11 @@ function formatHuman(result) {
   return lines.join('');
 }
 
-function isEntrypoint() {
-  const entry = process.argv[1];
-  if (!entry) return false;
-  try {
-    return fs.realpathSync(path.resolve(entry)) === fs.realpathSync(SCRIPT_PATH);
-  } catch {
-    return path.resolve(entry) === SCRIPT_PATH;
-  }
-}
-
-if (isEntrypoint()) {
-  try {
-    const options = parseArgs(process.argv.slice(2));
-    if (options.help) {
-      process.stdout.write(USAGE);
-      process.exitCode = 0;
-    } else {
-      const result = runGuard({ root: options.root ?? DEFAULT_ROOT });
-      if (options.json) {
-        process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-      } else {
-        process.stdout.write(formatHuman(result));
-      }
-      process.exitCode = result.ok ? 0 : 1;
-    }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`docs-onboarding-guard: ${message}\n`);
-    process.exitCode = 2;
-  }
-}
+runGuardCli({
+  name: 'docs-onboarding-guard',
+  scriptPath: SCRIPT_PATH,
+  defaultRoot: DEFAULT_ROOT,
+  usage: USAGE,
+  run: (options) => runGuard({ root: options.root }),
+  formatHuman,
+});

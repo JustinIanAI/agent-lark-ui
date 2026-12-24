@@ -14,7 +14,8 @@ import {
   hasNewSecrets,
   resanitizeCompiledPayloadIfNeeded,
 } from '../src/decision-pipeline.mjs';
-import { main, sendDecisionRequest } from '../src/decision-send.mjs';
+import { main } from '../src/decision-send-cli.mjs';
+import { sendDecisionRequest } from '../src/decision-send.mjs';
 import { AUTHORIZATION_INDICATOR } from '../src/hitl-card.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../src/im-capability.mjs';
@@ -103,7 +104,7 @@ function createMockClient(messageId = 'om_pipe_msg_1') {
   return { client, created, reactions };
 }
 
-test('applyIntentToCard is defined only in src/decision-pipeline.mjs (zero copies in send.mjs and decision-send.mjs)', () => {
+test('applyIntentToCard is defined only in src/decision-pipeline.mjs (zero copies in send.mjs, decision-send.mjs, and decision-send-cli.mjs)', () => {
   const pipelineSrc = fs.readFileSync(
     path.join(ROOT, 'src/decision-pipeline.mjs'),
     'utf8',
@@ -112,13 +113,18 @@ test('applyIntentToCard is defined only in src/decision-pipeline.mjs (zero copie
     path.join(ROOT, 'src/mcp/handlers/send.mjs'),
     'utf8',
   );
-  const cliSendSrc = fs.readFileSync(
+  const decisionSendSrc = fs.readFileSync(
     path.join(ROOT, 'src/decision-send.mjs'),
+    'utf8',
+  );
+  const cliSendSrc = fs.readFileSync(
+    path.join(ROOT, 'src/decision-send-cli.mjs'),
     'utf8',
   );
 
   assert.match(pipelineSrc, /export function applyIntentToCard\(/);
   assert.doesNotMatch(mcpSendSrc, /function applyIntentToCard\(/);
+  assert.doesNotMatch(decisionSendSrc, /function applyIntentToCard\(/);
   assert.doesNotMatch(cliSendSrc, /function applyIntentToCard\(/);
 
   const card = {

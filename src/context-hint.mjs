@@ -7,6 +7,7 @@
  * back to the exact default hint shape.
  */
 
+import { isPlainObject } from './internal/utils.mjs';
 import { extractMessageText, hasBotMention } from './messages.mjs';
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
@@ -18,14 +19,6 @@ export const STEER_TEXT_PREFIXES = Object.freeze(['/steer', '!steer', '/stop']);
 const STEER_TEXT_PREFIX_RE = new RegExp(
   `^(?:${STEER_TEXT_PREFIXES.map((prefix) => prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?:$|\\s)`,
 );
-
-function isPlainObject(value) {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
 
 function defaultHint() {
   return {
@@ -109,7 +102,7 @@ function classifyDeliveryIntent({ has_explicit_mention, related_request_id, text
  * @returns {{has_explicit_mention: boolean, thread_root_id: string, related_request_id: string|null, delivery_intent: 'steer'|'queue'}}
  */
 export function deriveContextHint({ message, text, store } = {}) {
-  if (!isPlainObject(message)) return defaultHint();
+  if (!isPlainObject(message, { allowNullPrototype: true })) return defaultHint();
 
   const has_explicit_mention = hasBotMention(message);
   const thread_root_id = normalizeThreadId(message.root_id);
@@ -175,7 +168,7 @@ export function deriveContextHint({ message, text, store } = {}) {
  * @returns {{has_explicit_mention: boolean, thread_root_id: string, related_request_id: null, delivery_intent: 'steer'|'queue'}}
  */
 export function deriveContextHintFromRecord(record) {
-  if (!isPlainObject(record)) return defaultHint();
+  if (!isPlainObject(record, { allowNullPrototype: true })) return defaultHint();
   return deriveContextHint({
     message: {
       content: typeof record.raw_content === 'string' ? record.raw_content : '',

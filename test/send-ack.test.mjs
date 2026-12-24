@@ -9,7 +9,7 @@ import {
   UsageError,
   main,
   parseDecisionSendArgs,
-} from '../src/decision-send.mjs';
+} from '../src/decision-send-cli.mjs';
 import { createInboundInbox } from '../src/inbound-inbox.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { MCP_TOOLS, createMcpServer } from '../src/mcp-server.mjs';

@@ -26,6 +26,7 @@ import {
   FEISHU_CARD_V2_PROFILE,
   resolveTableProfile,
 } from './im-capability.mjs';
+import { checkString, isPlainObject, issue } from './internal/utils.mjs';
 
 // R2 P2-1: the built-in profile is the single source of these limits —
 // exported as derived views for back-compat, never as independent constants.
@@ -153,41 +154,8 @@ export class TableSpecError extends Error {
   }
 }
 
-function isPlainObject(value) {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    Object.getPrototypeOf(value) === Object.prototype
-  );
-}
-
-function issue(code, path, message) {
-  return { code, path, message };
-}
-
-function checkString(errors, value, path, { max, allowEmpty = false } = {}) {
-  if (typeof value !== 'string') {
-    errors.push(issue('INVALID_TYPE', path, 'must be a string'));
-    return false;
-  }
-  if (!allowEmpty && value.trim() === '') {
-    errors.push(issue('INVALID_CONTENT', path, 'must not be blank'));
-    return false;
-  }
-  if (max && value.length > max) {
-    errors.push(issue('INVALID_LENGTH', path, `must be at most ${max} characters`));
-    return false;
-  }
-  if (CONTROL_CHAR_RE.test(value)) {
-    errors.push(issue('INVALID_CONTENT', path, 'must not contain control characters'));
-    return false;
-  }
-  return true;
-}
-
 function validateWideImage(errors, value) {
-  if (!isPlainObject(value)) {
+  if (!isPlainObject(value, { allowNullPrototype: false })) {
     errors.push(issue('INVALID_TYPE', '$.wide_image', 'must be an object'));
     return null;
   }
@@ -237,7 +205,7 @@ function validateWideImage(errors, value) {
 }
 
 function normalizePill(errors, value, path) {
-  if (!isPlainObject(value)) {
+  if (!isPlainObject(value, { allowNullPrototype: false })) {
     errors.push(issue('INVALID_TYPE', path, 'must be an option pill object'));
     return null;
   }
@@ -291,7 +259,7 @@ function normalizePill(errors, value, path) {
 }
 
 function validateOptionsCell(errors, value, path) {
-  if (isPlainObject(value)) {
+  if (isPlainObject(value, { allowNullPrototype: false })) {
     const pill = normalizePill(errors, value, path);
     return pill ? [pill] : [];
   }
@@ -392,7 +360,7 @@ function validateCell(errors, value, dataType, path) {
  */
 export function validateTableSpec(input, options = {}) {
   const errors = [];
-  if (!isPlainObject(input)) {
+  if (!isPlainObject(input, { allowNullPrototype: false })) {
     return {
       ok: false,
       errors: [issue('INVALID_TYPE', '$', 'TableSpec must be a plain object')],
@@ -570,7 +538,7 @@ export function validateTableSpec(input, options = {}) {
         continue;
       }
       const column = input.columns[index];
-      if (!isPlainObject(column)) {
+      if (!isPlainObject(column, { allowNullPrototype: false })) {
         errors.push(issue('INVALID_TYPE', path, 'must be an object'));
         continue;
       }
@@ -749,7 +717,7 @@ export function validateTableSpec(input, options = {}) {
         continue;
       }
       const row = input.rows[rowIndex];
-      if (!isPlainObject(row)) {
+      if (!isPlainObject(row, { allowNullPrototype: false })) {
         errors.push(issue('INVALID_TYPE', rowPath, 'must be an object'));
         continue;
       }

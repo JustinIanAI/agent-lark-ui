@@ -30,12 +30,12 @@ import {
 } from '../../feed-dedup.mjs';
 import { INTENT_KINDS } from '../../im-capability.mjs';
 import { createFeishuClient, loadSdk } from '../../sdk.mjs';
+import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import { sanitizeTemplateDiagnostic } from '../../templates/sanitize.mjs';
 import { getRegisteredComposerAdapter } from '../../ui-composer.mjs';
 import {
   sanitizeDeepValue,
   scrubFilesystemPaths,
-  scrubText,
 } from '../sanitize.mjs';
 import { LAYOUT_HINTS } from '../schemas.mjs';
 import { invalidToolArguments, isPlainObject } from '../validator.mjs';
@@ -739,7 +739,7 @@ export function createSendHandler(ctx) {
       ackLeaseId,
       inboxNow,
       ackSleep,
-      inboxScrubber: (text) => scrubText(text, activeSecrets()),
+      inboxScrubber: (text) => scrubConfiguredSecrets(text, activeSecrets()),
       scrubError: scrubInboxErrorText,
     });
     if (!ackPreflight.ok) {

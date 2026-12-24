@@ -14,9 +14,10 @@
  * memory. Legacy import is lazy on write paths or via explicit `migrate()`.
  */
 
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { sha256Hex } from './internal/utils.mjs';
 
 export const STORE_VERSION = 2;
 export const DEFAULT_PROCESSING_LEASE_MS = 120_000;
@@ -54,10 +55,10 @@ const EXECUTION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const EXECUTION_OUTCOMES = new Set(['applied', 'failed']);
 import {
   REDACTED,
-  redactSensitiveText,
   replaceConfiguredSecrets,
   scrubConfiguredSecrets,
-} from './security/redact.mjs';
+} from './secret-scrub.mjs';
+import { redactSensitiveText } from './security/redact.mjs';
 
 export {
   redactSensitiveText,
@@ -65,15 +66,10 @@ export {
   scrubConfiguredSecrets,
 };
 
-function sha256Hex(value) {
-  return createHash('sha256').update(String(value), 'utf8').digest('hex');
-}
-
 export class HitlStoreError extends Error {
   constructor(message, { cause } = {}) {
-    super(message);
+    super(message, cause ? { cause } : undefined);
     this.name = 'HitlStoreError';
-    if (cause) this.cause = cause;
   }
 }
 

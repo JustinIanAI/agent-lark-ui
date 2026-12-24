@@ -10,9 +10,8 @@
 
 export class OutboxWorkerError extends Error {
   constructor(message, { cause } = {}) {
-    super(message);
+    super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'OutboxWorkerError';
-    if (cause !== undefined) this.cause = cause;
   }
 }
 

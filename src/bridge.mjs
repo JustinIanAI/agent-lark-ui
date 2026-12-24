@@ -22,7 +22,7 @@ import {
   createOutboxDeliverer,
   createOutboxScheduler,
 } from './outbox-runtime.mjs';
-import { scrubConfiguredSecrets } from './hitl-store.mjs';
+import { scrubConfiguredSecrets } from './security/redact.mjs';
 import { downloadMessageImage } from './media.mjs';
 import { extractMessageText, hasBotMention } from './messages.mjs';
 import {

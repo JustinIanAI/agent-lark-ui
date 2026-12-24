@@ -29,7 +29,7 @@ import {
 } from './config.mjs';
 import { ackInboundMessages, createInboundInbox } from './inbound-inbox.mjs';
 import { waitForDispatchedAck } from './inbound-ack.mjs';
-import { scrubConfiguredSecrets } from './hitl-store.mjs';
+import { scrubConfiguredSecrets } from './security/redact.mjs';
 import { createLogger } from './logger.mjs';
 import { completeMessageReaction } from './reactions.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';

@@ -5,28 +5,9 @@
  * release bumps never require editing literal constants.
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { readPackageVersion } from './pkg-meta.mjs';
 
-import { PACKAGE_ROOT } from './config.mjs';
-
-/**
- * Read `package.json#version` from disk.
- *
- * @param {object} [options]
- * @param {string} [options.packageRoot] defaults to this package's root
- * @returns {string}
- */
-export function readPackageVersion({ packageRoot = PACKAGE_ROOT } = {}) {
-  const root = packageRoot ?? PACKAGE_ROOT;
-  const packagePath = path.resolve(root, 'package.json');
-  const parsed = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
-  if (typeof parsed?.version !== 'string' || parsed.version === '') {
-    throw new Error(`package.json at ${packagePath} has no version string.`);
-  }
-  return parsed.version;
-}
+export { readPackageVersion };
 
 /**
  * True only when the version flag is the sole argument.

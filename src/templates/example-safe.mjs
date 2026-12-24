@@ -8,7 +8,7 @@
  * `getSchema()` remains byte-identical when no secret matches.
  */
 
-import { scrubConfiguredSecrets } from '../hitl-store.mjs';
+import { scrubConfiguredSecrets } from '../security/redact.mjs';
 import { normalizeTemplateSecrets } from './sanitize.mjs';
 
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;

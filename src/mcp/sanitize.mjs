@@ -5,7 +5,7 @@
 
 import path from 'node:path';
 
-import { scrubConfiguredSecrets } from '../hitl-store.mjs';
+import { scrubConfiguredSecrets } from '../security/redact.mjs';
 import {
   sanitizeTemplateDiagnostic,
   sanitizeTemplatePayload,

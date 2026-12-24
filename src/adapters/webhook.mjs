@@ -11,7 +11,7 @@
  */
 
 import { formatOrcaInboundPayload } from './orca-inbound.mjs';
-import { readPackageVersion } from '../cli-meta.mjs';
+import { readPackageVersion } from '../pkg-meta.mjs';
 import { sanitizeError } from '../error-redact.mjs';
 import { normalizeContextHint } from '../context-hint.mjs';
 

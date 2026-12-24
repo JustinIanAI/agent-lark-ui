@@ -6,15 +6,17 @@ import path from 'node:path';
 
 import {
   MAX_REPLY_TITLE_LENGTH,
-  REPLY_USAGE,
-  UsageError,
   extractLeadingCardHeading,
   buildCardContent,
   buildReplyPayloads,
   deliverReply,
+} from '../src/reply.mjs';
+import {
+  REPLY_USAGE,
+  UsageError,
   main,
   parseReplyArgs,
-} from '../src/reply.mjs';
+} from '../src/reply-cli.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 

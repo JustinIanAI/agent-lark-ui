@@ -10,7 +10,7 @@ import {
   main,
   parseDecisionSendArgs,
   UsageError,
-} from '../src/decision-send.mjs';
+} from '../src/decision-send-cli.mjs';
 
 const ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),

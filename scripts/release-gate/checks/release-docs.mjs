@@ -490,15 +490,3 @@ export async function runReleaseDocs({
     failures,
   };
 }
-
-export function releaseDocsFailureCodes() {
-  return [
-    'CHANGELOG_WHY_MISSING',
-    'CHANGELOG_WHAT_MISSING',
-    'RELEASE_NOTES_SECTION_MISSING',
-    'RELEASE_NOTES_SANITIZATION_FAILED',
-    'RELEASE_PROCESS_SECTION_MISSING',
-    'WAVE36_CLAIMED_SHIPPED',
-    'WAVE36_DOCUMENTATION_MISSING',
-  ];
-}

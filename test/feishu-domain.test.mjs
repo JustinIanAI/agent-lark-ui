@@ -347,7 +347,7 @@ test('--outbox-drain fails closed on invalid FEISHU_DOMAIN before claiming card_
   const stdout = [];
   const stderr = [];
 
-  const { main } = await import('../src/decision-send.mjs');
+  const { main } = await import('../src/decision-send-cli.mjs');
   const code = await main(
     ['--outbox-drain', '--store', storePath, '--json'],
     {
@@ -391,7 +391,7 @@ FEISHU_DOMAIN=not-a-domain
   const stdout = [];
   const stderr = [];
 
-  const { main } = await import('../src/decision-send.mjs');
+  const { main } = await import('../src/decision-send-cli.mjs');
   const code = await main(
     ['--outbox-drain', '--store', storePath, '--env-file', envFile, '--json'],
     {
@@ -422,7 +422,7 @@ test('--outbox-drain passes resolved lark domain to the card_patch client', asyn
   const stdout = [];
   const stderr = [];
 
-  const { main } = await import('../src/decision-send.mjs');
+  const { main } = await import('../src/decision-send-cli.mjs');
   const code = await main(
     ['--outbox-drain', '--store', storePath, '--json'],
     {
@@ -474,7 +474,7 @@ test('--outbox-drain keeps credential-less webhook-only drain working without FE
   const stderr = [];
 
   try {
-    const { main } = await import('../src/decision-send.mjs');
+    const { main } = await import('../src/decision-send-cli.mjs');
     const code = await main(
       ['--outbox-drain', '--store', storePath, '--json'],
       {

@@ -11,14 +11,16 @@ import {
   REPLY_FOLD_MIN_BYTES,
   REPLY_HEADER_TEMPLATES,
   ReplyError,
-  UsageError,
   buildCardContent,
   buildReplyPayloads,
   deliverReply,
-  main,
   parseMarkdownSegments,
-  parseReplyArgs,
 } from '../src/reply.mjs';
+import {
+  UsageError,
+  main,
+  parseReplyArgs,
+} from '../src/reply-cli.mjs';
 import { resolveTableLayoutMode } from '../src/table-card.mjs';
 import * as publicSurface from '../src/index.mjs';
 

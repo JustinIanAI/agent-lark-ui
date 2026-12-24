@@ -6,6 +6,10 @@ import path from 'node:path';
 
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
+import {
+  getDecisionStatus,
+  updateDecisionLifecycle,
+} from '../src/decision-send.mjs';
 
 function tmpDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-store-'));
@@ -426,4 +430,72 @@ test('hot-sync picks up terminal resolutions written by the owning process', (t)
 
   assert.equal(observer.get('req_store_1').status, 'resolved');
   assert.equal(observer.get('req_store_1').resolution.choice_id, 'approve');
+});
+
+test('legacy store rejects prototype-chain keys and preserves valid legacy records', async (t) => {
+  const dir = tmpDir(t);
+  const emptyLegacyPath = path.join(dir, 'legacy-empty.json');
+  fs.writeFileSync(emptyLegacyPath, JSON.stringify({ requests: {} }), 'utf8');
+
+  const store = new HitlRequestStore({ filePath: emptyLegacyPath });
+  for (const key of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'valueOf']) {
+    assert.equal(store.get(key), null, `store.get(${key}) must return null`);
+    assert.equal(store.getStatus(key).found, false, `store.getStatus(${key}).found must be false`);
+  }
+
+  const protoStatus = getDecisionStatus({
+    storePath: emptyLegacyPath,
+    requestId: '__proto__',
+  });
+  assert.equal(protoStatus.ok, false);
+  assert.equal(protoStatus.code, 'NOT_FOUND');
+  assert.equal(protoStatus.found, false);
+
+  const ctorStatus = getDecisionStatus({
+    storePath: emptyLegacyPath,
+    requestId: 'constructor',
+  });
+  assert.equal(ctorStatus.ok, false);
+  assert.equal(ctorStatus.code, 'NOT_FOUND');
+  assert.equal(ctorStatus.found, false);
+
+  const lifecycle = await updateDecisionLifecycle({
+    storePath: emptyLegacyPath,
+    requestId: '__proto__',
+    action: 'cancel',
+  });
+  assert.equal(lifecycle.ok, false);
+  assert.equal(lifecycle.code, 'NOT_FOUND');
+
+  // Valid legacy records continue to be readable via get(), list(), and migrate().
+  const validLegacyPath = path.join(dir, 'legacy-valid.json');
+  const legacyReq = request({ request_id: 'req_legacy_1' });
+  fs.writeFileSync(
+    validLegacyPath,
+    JSON.stringify({
+      requests: {
+        req_legacy_1: {
+          request_id: 'req_legacy_1',
+          status: 'pending',
+          request: legacyReq,
+          message_id: 'om_legacy_1',
+          chat_id: 'oc_legacy_1',
+          created_at: '2026-12-15T14:00:00.000Z',
+          updated_at: '2026-12-15T14:00:00.000Z',
+        },
+      },
+    }),
+    'utf8',
+  );
+  const validStore = new HitlRequestStore({ filePath: validLegacyPath });
+  assert.equal(validStore.get('__proto__'), null);
+  assert.equal(validStore.get('req_legacy_1')?.request_id, 'req_legacy_1');
+  assert.deepEqual(
+    validStore.list().map((entry) => entry.request_id),
+    ['req_legacy_1'],
+  );
+  const migrated = validStore.migrate();
+  assert.equal(migrated.ok, true);
+  assert.equal(migrated.imported, 1);
+  assert.equal(validStore.get('req_legacy_1')?.request_id, 'req_legacy_1');
 });

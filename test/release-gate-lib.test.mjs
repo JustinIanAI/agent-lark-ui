@@ -396,6 +396,95 @@ test('C9 delta scope passes for docs-only H2 and fails closed for out-of-scope o
   assert.ok(missingResult.checks.some((check) => check.name === 'delta_scope' && check.status === 'FAIL'));
 });
 
+test('C9 skips post-release branch checks while preserving sanitization, explicit overrides, and strict RC validation', async () => {
+  const pendingNotes = [
+    `# agent-lark-ui v${VERSION} Release Notes`,
+    '',
+    '<!-- C9-SIGNOFF:START -->',
+    `- Tarball SHA-256: \`${'a'.repeat(64)}\``,
+    '- Tarball source commit: `PENDING`',
+    '- Sign-off date (UTC): `PENDING`',
+    '- Operator role: `owner`',
+    '<!-- C9-SIGNOFF:END -->',
+    '',
+  ].join('\n');
+
+  // 1. Untagged release candidate still fails closed in --final mode even with non-notes commits.
+  const untagged = createGitRepo('c9-untagged-rc');
+  fs.writeFileSync(path.join(untagged.repo, 'package.json'), JSON.stringify({ name: 'agent-lark-ui', version: VERSION }));
+  fs.mkdirSync(path.join(untagged.repo, 'docs', 'releases'), { recursive: true });
+  fs.writeFileSync(path.join(untagged.repo, 'docs', 'releases', `v${VERSION}.md`), pendingNotes);
+  untagged.commitAll('initial rc');
+  fs.mkdirSync(path.join(untagged.repo, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(untagged.repo, 'src', 'feature.mjs'), 'export const rc = true;\n');
+  untagged.commitAll('rc change');
+  const untaggedResult = await runC9({ repoRoot: untagged.repo, final: true, checkEvidence: true });
+  assert.equal(untaggedResult.status, 'FAIL');
+  assert.equal(untaggedResult.code, 'C9_EVIDENCE_PENDING');
+  assert.ok(untaggedResult.failures.some((failure) => failure.code === 'C9_EVIDENCE_PENDING'));
+
+  // 2. Tagged release: HEAD on tag and docs-only post-tag commits still run strict checks.
+  const tagged = createGitRepo('c9-post-release');
+  fs.writeFileSync(path.join(tagged.repo, 'package.json'), JSON.stringify({ name: 'agent-lark-ui', version: VERSION }));
+  fs.mkdirSync(path.join(tagged.repo, 'docs', 'releases'), { recursive: true });
+  fs.writeFileSync(path.join(tagged.repo, 'docs', 'releases', `v${VERSION}.md`), pendingNotes);
+  const tagCommit = tagged.commitAll(`release v${VERSION}`);
+  tagged.runGit(['tag', '-a', `v${VERSION}`, '-m', `Release v${VERSION}`]);
+
+  const onTagResult = await runC9({ repoRoot: tagged.repo, final: true });
+  assert.equal(onTagResult.status, 'FAIL');
+  assert.equal(onTagResult.code, 'C9_EVIDENCE_PENDING');
+
+  fs.writeFileSync(path.join(tagged.repo, 'docs', 'releases', `v${VERSION}.md`), `${pendingNotes}\nExtra note\n`);
+  tagged.commitAll('docs-only post-tag');
+  const docsOnlyResult = await runC9({ repoRoot: tagged.repo, final: true });
+  assert.equal(docsOnlyResult.status, 'FAIL');
+  assert.equal(docsOnlyResult.code, 'C9_EVIDENCE_PENDING');
+
+  // 3. Non-release-notes post-release commit triggers SKIP with post_release_branch detail.
+  fs.mkdirSync(path.join(tagged.repo, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(tagged.repo, 'src', 'post-release.mjs'), 'export const shipped = true;\n');
+  tagged.commitAll('post-release feature');
+  const skipResult = await runC9({ repoRoot: tagged.repo, final: true, checkEvidence: true });
+  assert.equal(skipResult.status, 'SKIP', JSON.stringify(skipResult.failures));
+  assert.deepEqual(skipResult.failures, []);
+  const postBranchCheck = skipResult.checks.find((check) => check.name === 'post_release_branch');
+  assert.ok(postBranchCheck, JSON.stringify(skipResult.checks));
+  assert.equal(postBranchCheck.status, 'SKIP');
+  assert.ok(postBranchCheck.detail.includes(tagCommit), postBranchCheck.detail);
+  assert.match(postBranchCheck.detail, /\b2 commit\(s\)/);
+  assert.ok(skipResult.checks.some((check) => check.name === 'sanitization' && check.status === 'PASS'));
+
+  // 4. Explicit --expect-tarball-sha256 or --expect-source-commit bypasses SKIP and enforces strict checks.
+  const expectShaResult = await runC9({
+    repoRoot: tagged.repo,
+    final: true,
+    expectTarballSha256: 'b'.repeat(64),
+  });
+  assert.equal(expectShaResult.status, 'FAIL');
+  assert.ok(expectShaResult.failures.some((failure) => failure.code === 'C9_EVIDENCE_PENDING'));
+
+  const expectCommitResult = await runC9({
+    repoRoot: tagged.repo,
+    final: true,
+    expectSourceCommit: tagCommit,
+  });
+  assert.equal(expectCommitResult.status, 'FAIL');
+  assert.ok(expectCommitResult.failures.some((failure) => failure.code === 'C9_EVIDENCE_PENDING'));
+
+  // 5. Sanitization failure in docs/releases/v<version>.md still fails closed on post-release main.
+  fs.writeFileSync(
+    path.join(tagged.repo, 'docs', 'releases', `v${VERSION}.md`),
+    `${pendingNotes}\nLeaked path: ${HOST_PATH}/secret\n`,
+  );
+  tagged.commitAll('leak in release notes');
+  const sanitizeFailResult = await runC9({ repoRoot: tagged.repo, final: true });
+  assert.equal(sanitizeFailResult.status, 'FAIL');
+  assert.equal(sanitizeFailResult.code, 'C9_EVIDENCE_SANITIZATION');
+  assert.ok(sanitizeFailResult.failures.some((failure) => failure.code === 'C9_EVIDENCE_SANITIZATION'));
+  assert.ok(sanitizeFailResult.checks.some((check) => check.name === 'sanitization' && check.status === 'FAIL'));
+});
+
 test('C4 captures blocked accesses before deleting its sandbox while keep=false', async () => {
   const repo = tempDir('c4-blocked');
   fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'agent-lark-ui', version: VERSION }));

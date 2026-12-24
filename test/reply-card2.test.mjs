@@ -1013,3 +1013,228 @@ test('P1-1 regression: long appendix plus long code block yields no literal plac
     'appendix body must remain visible',
   );
 });
+
+function countCardSerializations(fn) {
+  const originalStringify = JSON.stringify;
+  let cardSerializations = 0;
+  JSON.stringify = function spyStringify(value, replacer, space) {
+    if (value && typeof value === 'object' && value.schema === '2.0') {
+      cardSerializations += 1;
+    }
+    return originalStringify.call(this, value, replacer, space);
+  };
+  try {
+    return { result: fn(), cardSerializations };
+  } finally {
+    JSON.stringify = originalStringify;
+  }
+}
+
+function buildBenchmarkMarkdown(totalLines) {
+  const lines = [
+    '| Service | Region | Status | Latency |',
+    '| --- | --- | --- | ---: |',
+  ];
+  for (let i = 1; i <= 10; i += 1) {
+    lines.push(`| svc-${i} | us-east | ok | ${i * 12}ms |`);
+  }
+  lines.push('');
+  let item = 1;
+  while (lines.length < totalLines) {
+    lines.push(`- Item ${item}: verified service check ok value=${item}`);
+    item += 1;
+  }
+  return lines.join('\n');
+}
+
+test('single-card fast path renders Card 2.0 JSON once and reuses it in buildReplyPayloads', () => {
+  const doc = buildBenchmarkMarkdown(200);
+
+  const titled = countCardSerializations(() =>
+    buildReplyPayloads({ text: doc, format: 'card', title: 'Status Report', headerTemplate: 'green' }),
+  );
+  assert.equal(titled.result.length, 1);
+  assert.equal(titled.cardSerializations, 1, 'titled single-card reply must call buildCardContent exactly once');
+  assert.equal(
+    titled.result[0].content,
+    buildCardContent(doc, { title: 'Status Report', headerTemplate: 'green' }),
+  );
+
+  const headerless = countCardSerializations(() =>
+    buildReplyPayloads({ text: doc, format: 'card', noHeader: true }),
+  );
+  assert.equal(headerless.result.length, 1);
+  assert.equal(headerless.cardSerializations, 1, 'headerless single-card reply must call buildCardContent exactly once');
+  assert.equal(
+    headerless.result[0].content,
+    buildCardContent(doc, { noHeader: true }),
+  );
+});
+
+test('single-card fast path benchmark stays well below the quadratic 35.66ms-68.83ms baseline', () => {
+  for (const lineCount of [200, 300]) {
+    const doc = buildBenchmarkMarkdown(lineCount);
+    // Warm up JIT
+    buildReplyPayloads({ text: doc, format: 'card', title: 'Benchmark' });
+    const samples = [];
+    for (let run = 0; run < 9; run += 1) {
+      const start = performance.now();
+      const payloads = buildReplyPayloads({
+        text: doc,
+        format: 'card',
+        title: 'Benchmark',
+      });
+      samples.push(performance.now() - start);
+      assert.equal(payloads.length, 1);
+      assert.ok(Buffer.byteLength(payloads[0].content, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT);
+    }
+    samples.sort((a, b) => a - b);
+    const medianMs = samples[Math.floor(samples.length / 2)];
+    assert.ok(
+      medianMs < 15,
+      `expected ${lineCount}-line single-card median < 15ms (baseline 35.66ms-68.83ms), got ${medianMs.toFixed(2)}ms`,
+    );
+  }
+});
+
+test('binary-search chunking preserves exact boundaries, multi-chunk titles, and logarithmic render count', () => {
+  // Exact line boundaries with blank lines and explicit maxChars.
+  const exactDoc = ['alpha', 'beta', '', 'gamma', 'delta', 'epsilon'].join('\n');
+  const exactPayloads = buildReplyPayloads({
+    text: exactDoc,
+    format: 'card',
+    title: 'Parts',
+    maxChars: 11,
+  });
+  // 'alpha\nbeta' (10) + '\n' (11) fits -> trimmed to 'alpha\nbeta';
+  // 'gamma\ndelta' (11) fits; 'epsilon' (7) fits.
+  assert.equal(exactPayloads.length, 3);
+  assert.deepEqual(
+    exactPayloads.map((p) => JSON.parse(p.content).header.title.content),
+    ['Parts (1/3)', 'Parts (2/3)', 'Parts (3/3)'],
+  );
+  assert.deepEqual(
+    exactPayloads.map((p) => JSON.parse(p.content).body.elements[0].content),
+    ['alpha\nbeta', 'gamma\ndelta', 'epsilon'],
+  );
+  for (const p of exactPayloads) {
+    assert.equal(p.content.includes('(9999/9999)'), false, 'must never leak budgetMeasureTitle suffix');
+  }
+
+  // Multi-chunk 250-line document uses logarithmic renders instead of O(N) linear renders.
+  const multiLines = Array.from(
+    { length: 250 },
+    (_, i) => `- Line ${String(i + 1).padStart(3, '0')}: payload text for multi-chunk binary search`,
+  ).join('\n');
+  const { result: multiPayloads, cardSerializations } = countCardSerializations(() =>
+    buildReplyPayloads({
+      text: multiLines,
+      format: 'card',
+      title: 'Multi',
+      maxChars: 3500,
+    }),
+  );
+  assert.ok(multiPayloads.length >= 3, `expected >= 3 chunks, got ${multiPayloads.length}`);
+  assert.ok(
+    cardSerializations < 80,
+    `expected logarithmic render count (< 80) for 250-line multi-chunk card, got ${cardSerializations}`,
+  );
+  const reassembled = [];
+  for (let i = 0; i < multiPayloads.length; i += 1) {
+    const payload = multiPayloads[i];
+    assert.ok(Buffer.byteLength(payload.content, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT);
+    const card = JSON.parse(payload.content);
+    assert.equal(card.header.title.content, `Multi (${i + 1}/${multiPayloads.length})`);
+    const md = card.body.elements.map((el) => el.content ?? '').join('\n');
+    assert.ok(Array.from(md).length <= 3500);
+    reassembled.push(md);
+  }
+  assert.equal(reassembled.join('\n'), multiLines);
+
+  // Headerless multi-chunk cards reuse prebuilt JSON without leaking any header.
+  const headerlessMulti = buildReplyPayloads({
+    text: multiLines,
+    format: 'card',
+    noHeader: true,
+    maxChars: 3500,
+  });
+  assert.equal(headerlessMulti.length, multiPayloads.length);
+  for (const payload of headerlessMulti) {
+    const card = JSON.parse(payload.content);
+    assert.equal('header' in card, false);
+    assert.ok(Buffer.byteLength(payload.content, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT);
+  }
+});
+
+test('binary-search chunking expands oversized atomic tables and fenced code blocks without data loss', () => {
+  // Oversized atomic table (> maxChars) must expand into sub-lines cleanly.
+  const tableLines = [
+    '| Key | Value |',
+    '| --- | --- |',
+    ...Array.from({ length: 20 }, (_, i) => `| row_${i + 1} | value_${i + 1} |`),
+  ];
+  const tableDoc = `Intro line\n${tableLines.join('\n')}\nOutro line`;
+  const tablePayloads = buildReplyPayloads({
+    text: tableDoc,
+    format: 'card',
+    title: 'BigTable',
+    maxChars: 120,
+  });
+  assert.ok(tablePayloads.length >= 3);
+  const tableRendered = tablePayloads
+    .map((p) => {
+      assert.ok(Buffer.byteLength(p.content, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT);
+      const card = JSON.parse(p.content);
+      assert.equal(p.content.includes('(9999/9999)'), false);
+      return card.body.elements
+        .map((el) => (el.tag === 'markdown' ? el.content : JSON.stringify(el)))
+        .join('\n');
+    })
+    .join('\n');
+  assert.equal(tableRendered.includes('Intro line'), true);
+  assert.equal(tableRendered.includes('row_1'), true);
+  assert.equal(tableRendered.includes('row_20'), true);
+  assert.equal(tableRendered.includes('Outro line'), true);
+
+  // Oversized atomic fenced code block (> maxChars) must expand into sub-lines cleanly.
+  const fenceLines = [
+    '```txt',
+    ...Array.from({ length: 15 }, (_, i) => `code_line_${i + 1} = ${i + 1};`),
+    '```',
+  ];
+  const fenceDoc = `Before fence\n${fenceLines.join('\n')}\nAfter fence`;
+  const fencePayloads = buildReplyPayloads({
+    text: fenceDoc,
+    format: 'card',
+    title: 'BigFence',
+    maxChars: 90,
+  });
+  assert.ok(fencePayloads.length >= 3);
+  const fenceRendered = fencePayloads
+    .map((p) => {
+      assert.ok(Buffer.byteLength(p.content, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT);
+      const card = JSON.parse(p.content);
+      return card.body.elements.map((el) => el.content ?? '').join('\n');
+    })
+    .join('\n');
+  assert.equal(fenceRendered.includes('Before fence'), true);
+  assert.equal(fenceRendered.includes('code_line_1 = 1;'), true);
+  assert.equal(fenceRendered.includes('code_line_15 = 15;'), true);
+  assert.equal(fenceRendered.includes('After fence'), true);
+
+  // Oversized single line with astral Unicode code points splits safely using index offset.
+  const emojiLine = '🚀'.repeat(45);
+  const emojiPayloads = buildReplyPayloads({
+    text: emojiLine,
+    format: 'card',
+    title: 'Emoji',
+    maxChars: 10,
+  });
+  assert.equal(emojiPayloads.length, 5);
+  assert.equal(
+    emojiPayloads
+      .map((p) => JSON.parse(p.content).body.elements[0].content)
+      .join(''),
+    emojiLine,
+  );
+});

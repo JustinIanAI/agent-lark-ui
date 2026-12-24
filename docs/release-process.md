@@ -159,6 +159,12 @@ pre-publish, then re-verified on `H2` by `c9-evidence --final`.
    commit.
 5. Record the published metadata, smoke result, merge commit SHA, tag object
    SHA, and release URL in the release record without secrets.
+6. **Commit finalized sign-off closure.** Immediately after publish, commit the
+   finalized Human Gate 2 approval record in `docs/release-process.md` and the
+   completed C9 sign-off block in `docs/releases/v1.1.0.md` (with the shipped
+   commit SHA, tree SHA, sign-off date, approved tarball SHA-256, and
+   owner-verified checkpoint results) so `main` does not retain `PENDING`
+   release sign-off placeholders.
 
 ## Rollback and deprecation protocol
 
@@ -179,13 +185,13 @@ pre-publish, then re-verified on `H2` by `c9-evidence --final`.
 
 Complete this record before execution; do not publish without all fields:
 
-- Gate 2 decision: `PENDING`
-- Approved exact HEAD (`H2`): `PENDING`
-- `H2` tree SHA: `PENDING`
-- C9 source commit (`H1`): `PENDING`
-- Approved immutable tarball SHA-256: `PENDING`
+- Gate 2 decision: `APPROVED` (shipped `v1.1.0` tag `13db345d5bc1a72def5d0830c3394cc198e02e88`; reconciled post-release)
+- Approved exact HEAD (`H2`): `13db345d5bc1a72def5d0830c3394cc198e02e88`
+- `H2` tree SHA: `b52712723742e45cadbce9f9b9da3a9aa68b0935`
+- C9 source commit (`H1`): `13db345d5bc1a72def5d0830c3394cc198e02e88`
+- Approved immutable tarball SHA-256: `033a4414abf3452a43fefd3eb6dead0a7e772ce23e57a10a1e5fead925661074`
 - Approving owner role: `owner`
-- Approval date (UTC): `PENDING`
+- Approval date (UTC): `2026-12-23`
 - Execution owner: `bot:发版运维官`
 
 ## Scope boundary (Wave 3.6 shipped; S1/S3 deferred)

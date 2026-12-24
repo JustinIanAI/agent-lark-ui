@@ -31,6 +31,7 @@ import {
   DEFAULT_MERGE_FORWARD_MAX_ITEM_CHARS,
   DEFAULT_MERGE_FORWARD_MAX_TOTAL_CHARS,
   DEFAULT_MERGE_FORWARD_TIMEOUT_MS,
+  DEFAULT_MERGE_FORWARD_MAX_CONCURRENCY,
 } from '../src/merge-forward.mjs';
 import { createIncomingHandler } from '../src/bridge.mjs';
 import { createLogger } from '../src/logger.mjs';
@@ -743,6 +744,7 @@ test('defaults are the documented safe bounds', () => {
   assert.equal(DEFAULT_MERGE_FORWARD_MAX_ITEM_CHARS, 2000);
   assert.equal(DEFAULT_MERGE_FORWARD_MAX_TOTAL_CHARS, 12_000);
   assert.equal(DEFAULT_MERGE_FORWARD_TIMEOUT_MS, 10_000);
+  assert.equal(DEFAULT_MERGE_FORWARD_MAX_CONCURRENCY, 4);
 });
 
 test('Round 2 P1: a parent appearing AFTER its children keeps depth semantics', async () => {
@@ -1116,6 +1118,242 @@ test('Round 2 P2: tiny maxTotalChars 1..5 never exceeds the bound', async () => 
       `final length must never exceed maxTotalChars=${budget} (got ${result.text.length})`,
     );
   }
+});
+
+test('BFS prefetch fetches missing depth-1 siblings and depth-2 cousins concurrently within maxConcurrency', async () => {
+  const responses = new Map();
+  const rootItems = [
+    apiItem({ id: 'om_root', msgType: 'merge_forward', content: {}, createTime: 1700000000 }),
+  ];
+  let ts = 1700000001;
+  const expectedIds = [];
+  for (let i = 1; i <= 4; i += 1) {
+    const bId = `om_B${i}`;
+    rootItems.push(
+      apiItem({ id: bId, msgType: 'merge_forward', content: {}, upper: 'om_root', createTime: ts++ }),
+    );
+    const bItems = [
+      apiItem({ id: bId, msgType: 'merge_forward', content: {}, createTime: ts }),
+    ];
+    for (let j = 1; j <= 2; j += 1) {
+      const cId = `om_C${i}_${j}`;
+      const leafId = `om_L${i}_${j}`;
+      expectedIds.push(leafId);
+      bItems.push(
+        apiItem({ id: cId, msgType: 'merge_forward', content: {}, upper: bId, createTime: ts++ }),
+      );
+      responses.set(cId, [
+        apiItem({ id: cId, msgType: 'merge_forward', content: {}, createTime: ts }),
+        apiItem({ id: leafId, content: { text: `leaf ${i}.${j}` }, upper: cId, createTime: ts++ }),
+      ]);
+    }
+    responses.set(bId, bItems);
+  }
+  responses.set('om_root', rootItems);
+
+  const delayMs = 35;
+  const maxConcurrency = 3;
+  let inFlight = 0;
+  let peakDepth1 = 0;
+  let peakDepth2 = 0;
+  let peakOverall = 0;
+  const calls = [];
+
+  const getMessage = async (messageId) => {
+    calls.push(messageId);
+    inFlight += 1;
+    peakOverall = Math.max(peakOverall, inFlight);
+    if (messageId.startsWith('om_B')) peakDepth1 = Math.max(peakDepth1, inFlight);
+    if (messageId.startsWith('om_C')) peakDepth2 = Math.max(peakDepth2, inFlight);
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    inFlight -= 1;
+    return apiResponse(responses.get(messageId) ?? []);
+  };
+
+  const started = Date.now();
+  const result = await expandMergeForward({
+    message: mergeForwardEvent().message,
+    getMessage,
+    maxDepth: 3,
+    maxConcurrency,
+  });
+  const elapsed = Date.now() - started;
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.messageIds, expectedIds);
+  assert.equal(calls.length, 13, 'root + 4 siblings + 8 cousins fetched once each');
+  assert.equal(
+    peakDepth1,
+    maxConcurrency,
+    'depth-1 sibling containers must fetch concurrently up to maxConcurrency (fails if serial)',
+  );
+  assert.equal(
+    peakDepth2,
+    maxConcurrency,
+    'depth-2 cousin containers must fetch concurrently up to maxConcurrency (fails if serial)',
+  );
+  assert.ok(
+    peakOverall <= maxConcurrency,
+    `in-flight concurrency must never exceed maxConcurrency=${maxConcurrency} (got ${peakOverall})`,
+  );
+  // Serial execution of 13 calls * 35ms would take >= 455ms; bounded waves (1 + 2 + 3 = 6 waves)
+  // take ~210ms.
+  assert.ok(
+    elapsed < 13 * delayMs,
+    `concurrent prefetch should finish faster than serial sum (took ${elapsed}ms)`,
+  );
+});
+
+test('BFS prefetch preserves pre-order [A, B1, C], maxDepth, maxMessages, cycle guards, and partial failure skipping under out-of-order resolution', async () => {
+  const rootItems = [
+    apiItem({ id: 'om_root', msgType: 'merge_forward', content: {}, createTime: 1700000000 }),
+    apiItem({ id: 'om_A', content: { text: 'A leaf' }, upper: 'om_root', createTime: 1700000001 }),
+    apiItem({ id: 'om_B', msgType: 'merge_forward', content: {}, upper: 'om_root', createTime: 1700000002 }),
+    apiItem({ id: 'om_C', content: { text: 'C leaf' }, upper: 'om_root', createTime: 1700000003 }),
+    apiItem({ id: 'om_D_err', msgType: 'merge_forward', content: {}, upper: 'om_root', createTime: 1700000004 }),
+    apiItem({ id: 'om_E_code', msgType: 'merge_forward', content: {}, upper: 'om_root', createTime: 1700000005 }),
+    apiItem({ id: 'om_F', msgType: 'merge_forward', content: {}, upper: 'om_root', createTime: 1700000006 }),
+  ];
+  const bItems = [
+    apiItem({ id: 'om_B', msgType: 'merge_forward', content: {}, createTime: 1700000002 }),
+    apiItem({ id: 'om_B1', content: { text: 'B1 leaf' }, upper: 'om_B', createTime: 1700000010 }),
+    // Cyclic reference back to root; must be ignored without re-fetching or looping.
+    apiItem({ id: 'om_root', msgType: 'merge_forward', content: {}, upper: 'om_B', createTime: 1700000011 }),
+    // Depth-2 container whose child container sits at depth 3 (maxDepth): must not be fetched.
+    apiItem({ id: 'om_B_sub', msgType: 'merge_forward', content: {}, upper: 'om_B', createTime: 1700000012 }),
+  ];
+  const bSubItems = [
+    apiItem({ id: 'om_B_sub', msgType: 'merge_forward', content: {}, createTime: 1700000012 }),
+    apiItem({ id: 'om_B2', content: { text: 'B2 leaf' }, upper: 'om_B_sub', createTime: 1700000013 }),
+    apiItem({ id: 'om_B_too_deep', msgType: 'merge_forward', content: {}, upper: 'om_B_sub', createTime: 1700000014 }),
+  ];
+  const fItems = [
+    apiItem({ id: 'om_F', msgType: 'merge_forward', content: {}, createTime: 1700000006 }),
+    apiItem({ id: 'om_F1', content: { text: 'F1 leaf' }, upper: 'om_F', createTime: 1700000020 }),
+  ];
+
+  const makeGetMessage = (calls) => async (messageId) => {
+    calls.push(messageId);
+    if (messageId === 'om_root') return apiResponse(rootItems);
+    // Resolve om_F much faster than om_B so responses merge out of chronological order.
+    if (messageId === 'om_B') {
+      await new Promise((resolve) => setTimeout(resolve, 45));
+      return apiResponse(bItems);
+    }
+    if (messageId === 'om_F') {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return apiResponse(fItems);
+    }
+    if (messageId === 'om_D_err') {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      throw new Error('transient nested error');
+    }
+    if (messageId === 'om_E_code') {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      return { code: 99991663, msg: 'forbidden', data: { items: [] } };
+    }
+    if (messageId === 'om_B_sub') {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return apiResponse(bSubItems);
+    }
+    return apiResponse([]);
+  };
+
+  const callsFull = [];
+  const full = await expandMergeForward({
+    message: mergeForwardEvent().message,
+    getMessage: makeGetMessage(callsFull),
+    maxDepth: 3,
+  });
+
+  assert.equal(full.ok, true);
+  assert.deepEqual(
+    full.messageIds,
+    ['om_A', 'om_B1', 'om_B2', 'om_C', 'om_F1'],
+    'out-of-order resolution must still yield exact pre-order [A, B1, B2, C, F1]',
+  );
+  assert.ok(!callsFull.includes('om_B_too_deep'), 'depth >= maxDepth container must never be fetched');
+  assert.equal(callsFull.filter((id) => id === 'om_root').length, 1, 'cyclic reference must not re-fetch root');
+
+  const callsCapped = [];
+  const capped = await expandMergeForward({
+    message: mergeForwardEvent().message,
+    getMessage: makeGetMessage(callsCapped),
+    maxDepth: 3,
+    maxMessages: 2,
+  });
+
+  assert.equal(capped.ok, true);
+  assert.deepEqual(capped.messageIds, ['om_A', 'om_B1'], 'maxMessages cap selects earliest pre-order leaves');
+  assert.match(capped.text, /\[合并转发聊天记录 · 2\/5 条\]/);
+  assert.match(capped.text, /共 5 条/);
+});
+
+test('BFS prefetch stops scheduling new getMessage calls once timeoutMs budget expires', async () => {
+  const rootItems = [
+    apiItem({ id: 'om_root', msgType: 'merge_forward', content: {}, createTime: 1700000000 }),
+    apiItem({ id: 'om_A', content: { text: 'root leaf kept' }, upper: 'om_root', createTime: 1700000001 }),
+    apiItem({ id: 'om_B1', msgType: 'merge_forward', content: {}, upper: 'om_root', createTime: 1700000002 }),
+    apiItem({ id: 'om_B2', msgType: 'merge_forward', content: {}, upper: 'om_root', createTime: 1700000003 }),
+    apiItem({ id: 'om_B3', msgType: 'merge_forward', content: {}, upper: 'om_root', createTime: 1700000004 }),
+  ];
+  const calls = [];
+  const getMessage = async (messageId) => {
+    calls.push(messageId);
+    if (messageId === 'om_root') return apiResponse(rootItems);
+    // Stall past the shared 45ms budget on the first nested container.
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    return apiResponse([]);
+  };
+
+  const result = await expandMergeForward({
+    message: mergeForwardEvent().message,
+    getMessage,
+    timeoutMs: 45,
+    maxConcurrency: 1,
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.messageIds, ['om_A']);
+  assert.deepEqual(
+    calls,
+    ['om_root', 'om_B1'],
+    'expired budget must stop workers from launching om_B2 or om_B3',
+  );
+});
+
+test('BFS prefetch skips already-populated containers while still fetching missing depth-2 descendants', async () => {
+  const rootItems = [
+    apiItem({ id: 'om_root', msgType: 'merge_forward', content: {}, createTime: 1700000000 }),
+    apiItem({ id: 'om_A', msgType: 'merge_forward', content: {}, upper: 'om_root', createTime: 1700000001 }),
+    apiItem({ id: 'om_A_sub', msgType: 'merge_forward', content: {}, upper: 'om_A', createTime: 1700000002 }),
+  ];
+  const aSubItems = [
+    apiItem({ id: 'om_A_sub', msgType: 'merge_forward', content: {}, createTime: 1700000002 }),
+    apiItem({ id: 'om_leaf', content: { text: 'nested depth-3 leaf' }, upper: 'om_A_sub', createTime: 1700000003 }),
+  ];
+  const calls = [];
+  const getMessage = async (messageId) => {
+    calls.push(messageId);
+    if (messageId === 'om_root') return apiResponse(rootItems);
+    if (messageId === 'om_A_sub') return apiResponse(aSubItems);
+    return apiResponse([]);
+  };
+
+  const result = await expandMergeForward({
+    message: mergeForwardEvent().message,
+    getMessage,
+    maxDepth: 3,
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.messageIds, ['om_leaf']);
+  assert.match(result.text, /\(depth 3\)/);
+  assert.deepEqual(
+    calls,
+    ['om_root', 'om_A_sub'],
+    'populated om_A must not be fetched, while its missing depth-2 child om_A_sub is fetched once',
+  );
 });
 
 // --- Bridge integration tests --------------------------------------------

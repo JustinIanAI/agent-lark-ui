@@ -16,6 +16,10 @@ import {
   removeMessageReaction,
 } from '../reactions.mjs';
 import {
+  normalizeSecrets,
+  scrubConfiguredSecrets,
+} from '../secret-scrub.mjs';
+import {
   CHANNEL_INTERFACE_VERSION,
   ChannelAdapterError,
   defineChannelAdapter,
@@ -23,37 +27,6 @@ import {
 
 function fail(message) {
   throw new ChannelAdapterError(message);
-}
-
-function normalizeSecrets(values) {
-  return [
-    ...new Set(
-      values.filter(
-        (value) => typeof value === 'string' && value.length > 0,
-      ),
-    ),
-  ].sort((left, right) => right.length - left.length);
-}
-
-function scrubText(value, secrets) {
-  let text = String(value);
-  const variants = new Set();
-  for (const secret of secrets) {
-    if (typeof secret !== 'string' || secret.length === 0) continue;
-    variants.add(secret);
-    try {
-      const encoded = encodeURIComponent(secret);
-      if (encoded !== secret) variants.add(encoded);
-    } catch {
-      // Ignore malformed lone surrogates; the raw secret is still scrubbed.
-    }
-  }
-  for (const secret of [...variants].sort(
-    (left, right) => right.length - left.length,
-  )) {
-    text = text.split(secret).join('[REDACTED]');
-  }
-  return text;
 }
 
 function scrubValue(value, scrub, seen = new WeakMap()) {
@@ -121,7 +94,7 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
     config?.webhookUrl,
   ]);
 
-  const scrub = (value) => scrubText(value, secretList);
+  const scrub = (value) => scrubConfiguredSecrets(value, secretList);
   const scrubDeep = (value) => scrubValue(value, scrub);
   const wrapLogger = (logger) => {
     if (

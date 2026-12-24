@@ -8,6 +8,7 @@
 import {
   UsageError,
   assertTargetShape,
+  parseDoneEmojiFlag,
   prescanEnvFileArg,
   scrubSecrets,
   shouldResolveDefaultChatId,
@@ -20,7 +21,6 @@ import {
   loadConfig,
   resolveDefaultChatId,
   resolveEnvFilePath,
-  resolveReactionEmoji,
 } from './config.mjs';
 import { buildImageCard, sendImageMessage } from './image-send.mjs';
 import { createLogger } from './logger.mjs';
@@ -74,17 +74,6 @@ const BOOLEAN_FLAGS = new Set([
   '--help',
   '-h',
 ]);
-
-function parseDoneEmojiFlag(value) {
-  if (String(value ?? '').trim() === '') {
-    throw new UsageError('--done-emoji must not be blank.');
-  }
-  try {
-    return resolveReactionEmoji(value, '', '--done-emoji');
-  } catch (error) {
-    throw new UsageError(error.message);
-  }
-}
 
 /**
  * Parse CLI arguments and validate required combinations.

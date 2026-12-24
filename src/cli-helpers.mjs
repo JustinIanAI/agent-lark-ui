@@ -1,13 +1,20 @@
 /**
- * Shared CLI argument parsing, target validation, and secret scrubbing helpers
- * used across the outbound CLI entrypoints (`table-send-cli.mjs`,
- * `image-send-cli.mjs`, `reply-cli.mjs`, `decision-send-cli.mjs`).
+ * Shared internal CLI helpers for argument/flag parsing, `--env-file` handling,
+ * target validation, `--done-emoji` validation, wrapper meta flags, single-line
+ * sanitization, config/secret loading, and secret scrubbing across CLI
+ * entrypoints (`table-send-cli.mjs`, `image-send-cli.mjs`, `reply-cli.mjs`,
+ * `decision-send-cli.mjs`, `bridge-cli.mjs`, `mcp-cli.mjs`, `cli-inbox.mjs`,
+ * `recall.mjs`).
+ * Internal module only (not exported via `package.json`).
  */
 
+import { isSoleVersionFlag, readPackageVersion, writeVersion } from './cli-meta.mjs';
+import { loadConfig, resolveReactionEmoji } from './config.mjs';
 import { scrubConfiguredSecrets } from './security/redact.mjs';
 
 const DEFAULT_SKIP_FLAGS = new Set(['--help', '-h', '--dry-run']);
 const DEFAULT_TARGET_FLAGS = new Set(['--message-id', '--chat-id']);
+const CONTROL_CHAR_RE_GLOBAL = /[\u0000-\u001f\u007f-\u009f]+/g;
 
 export class UsageError extends Error {
   constructor(message) {
@@ -123,4 +130,168 @@ export function assertTargetShape(type, id) {
  */
 export function scrubSecrets(message, secrets = []) {
   return scrubConfiguredSecrets(message, secrets);
+}
+
+/**
+ * Split a long CLI flag (`--flag=value`) into its flag name and inline value.
+ *
+ * @param {unknown} arg
+ * @returns {{ flag: unknown, inlineValue: string | undefined, hasInline: boolean }}
+ */
+export function splitFlag(arg) {
+  if (typeof arg !== 'string' || !arg.startsWith('--')) {
+    return { flag: arg, inlineValue: undefined, hasInline: false };
+  }
+  const eq = arg.indexOf('=');
+  if (eq === -1) return { flag: arg, inlineValue: undefined, hasInline: false };
+  return { flag: arg.slice(0, eq), inlineValue: arg.slice(eq + 1), hasInline: true };
+}
+
+/**
+ * Parse a required flag value either from an inline `=value` token or the next
+ * argv token, rejecting empty values and flag-like (`--*`) next tokens.
+ *
+ * @param {string} flag
+ * @param {string | undefined} value
+ * @param {string[]} argv
+ * @param {number} index
+ * @returns {{ value: string, nextIndex: number } | { error: string }}
+ */
+export function parseValueToken(flag, value, argv, index) {
+  if (value !== undefined) {
+    if (value === '') return { error: `${flag} requires a value` };
+    return { value, nextIndex: index };
+  }
+  const next = argv[index + 1];
+  if (next === undefined || next === '' || next.startsWith('--')) {
+    return { error: `${flag} requires a value` };
+  }
+  return { value: next, nextIndex: index + 1 };
+}
+
+/**
+ * Consume `--env-file <path>` or `--env-file=<path>` at `argv[index]`,
+ * rejecting duplicates and empty/missing/flag-like values.
+ *
+ * @param {string[]} argv
+ * @param {number} index
+ * @param {string | undefined} currentEnvFile
+ * @returns {null | { envFile: string, nextIndex: number } | { error: string }}
+ */
+export function consumeEnvFileFlag(argv, index, currentEnvFile) {
+  const arg = argv[index];
+  if (arg !== '--env-file' && (typeof arg !== 'string' || !arg.startsWith('--env-file='))) {
+    return null;
+  }
+  if (currentEnvFile !== undefined) return { error: 'duplicate --env-file' };
+  if (arg === '--env-file') {
+    const value = argv[index + 1];
+    if (value === undefined || value === '' || value.startsWith('--')) {
+      return { error: '--env-file requires a value' };
+    }
+    return { envFile: value, nextIndex: index + 1 };
+  }
+  const value = arg.slice('--env-file='.length);
+  if (value === '') return { error: '--env-file requires a value' };
+  return { envFile: value, nextIndex: index };
+}
+
+/**
+ * Validate and normalize `--done-emoji` flag values via `resolveReactionEmoji`,
+ * wrapping validation errors in `UsageError`.
+ *
+ * @param {unknown} value
+ * @param {{ label?: string }} [options]
+ * @returns {string}
+ */
+export function parseDoneEmojiFlag(value, { label = '--done-emoji' } = {}) {
+  if (String(value ?? '').trim() === '') {
+    throw new UsageError(`${label} must not be blank.`);
+  }
+  try {
+    return resolveReactionEmoji(value, '', label);
+  } catch (error) {
+    throw new UsageError(error.message);
+  }
+}
+
+/**
+ * Write a standardized wrapper CLI usage error to stderr and return exit code 2.
+ *
+ * @param {{ write: (chunk: string) => unknown }} stderr
+ * @param {string} programName
+ * @param {string} message
+ * @returns {number}
+ */
+export function writeUsageError(stderr, programName, message) {
+  stderr.write(`${programName}: ${message}\nRun with --help for usage.\n`);
+  return 2;
+}
+
+/**
+ * Handle sole `--version`/`-v` and `--help`/`-h` meta flags for daemon wrapper
+ * CLIs, returning `0` when handled or `null` otherwise.
+ *
+ * @param {string[]} argv
+ * @param {{ stdout?: { write: (chunk: string) => unknown }, usageText?: string | (() => string) }} [options]
+ * @returns {0 | null}
+ */
+export function parseWrapperMetaFlags(argv, { stdout, usageText } = {}) {
+  if (isSoleVersionFlag(argv)) {
+    writeVersion(stdout, readPackageVersion());
+    return 0;
+  }
+  if (Array.isArray(argv) && argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
+    stdout.write(typeof usageText === 'function' ? usageText() : String(usageText ?? ''));
+    return 0;
+  }
+  return null;
+}
+
+/**
+ * Sanitize text onto a single bounded line by replacing C0/C1 control
+ * characters with spaces (optionally collapsing whitespace runs).
+ *
+ * @param {unknown} text
+ * @param {number} [limit]
+ * @param {{ collapseWhitespace?: boolean }} [options]
+ * @returns {string}
+ */
+export function oneLine(text, limit = 300, { collapseWhitespace = false } = {}) {
+  let value = String(text ?? '').replace(CONTROL_CHAR_RE_GLOBAL, ' ');
+  if (collapseWhitespace) value = value.replace(/\s+/g, ' ');
+  return value.trim().slice(0, limit);
+}
+
+/**
+ * Load CLI configuration while forwarding injectable I/O options (`env`, `cwd`,
+ * `packageRoot`, `existsSync`, `readFileSync`, `loadConfig`) and overrides.
+ *
+ * @param {object} [io]
+ * @param {object} [overrides]
+ * @returns {any}
+ */
+export function loadCliConfig(io = {}, overrides = {}) {
+  const loader = typeof io.loadConfig === 'function' ? io.loadConfig : loadConfig;
+  return loader({
+    env: io.env ?? process.env,
+    cwd: io.cwd ?? process.cwd(),
+    ...(io.packageRoot !== undefined ? { packageRoot: io.packageRoot } : {}),
+    ...(io.existsSync !== undefined ? { existsSync: io.existsSync } : {}),
+    ...(io.readFileSync !== undefined ? { readFileSync: io.readFileSync } : {}),
+    ...overrides,
+  });
+}
+
+/**
+ * Collect non-empty secret strings from a loaded config object for redaction.
+ *
+ * @param {Record<string, unknown> | null | undefined} config
+ * @returns {string[]}
+ */
+export function collectConfigSecrets(config) {
+  if (!config || typeof config !== 'object') return [];
+  return [config.appSecret, config.webhookUrl, config.appId].filter(
+    (value) => typeof value === 'string' && value.length > 0,
+  );
 }

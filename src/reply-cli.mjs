@@ -9,6 +9,7 @@ import path from 'node:path';
 import {
   UsageError,
   assertTargetShape,
+  parseDoneEmojiFlag,
   prescanEnvFileArg,
   scrubSecrets,
   shouldResolveDefaultChatId,
@@ -21,7 +22,6 @@ import {
   loadConfig,
   resolveDefaultChatId,
   resolveEnvFilePath,
-  resolveReactionEmoji,
 } from './config.mjs';
 import { headerTemplateForIntent } from './im-capability.mjs';
 import { waitForDispatchedAck } from './inbound-ack.mjs';
@@ -141,17 +141,6 @@ function validateLeaseIdFlag(value) {
     );
   }
   return value;
-}
-
-function parseDoneEmojiFlag(value, { label = '--done-emoji' } = {}) {
-  if (String(value ?? '').trim() === '') {
-    throw new UsageError(`${label} must not be blank.`);
-  }
-  try {
-    return resolveReactionEmoji(value, '', label);
-  } catch (error) {
-    throw new UsageError(error.message);
-  }
 }
 
 /**

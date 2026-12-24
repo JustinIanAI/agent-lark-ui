@@ -6,7 +6,13 @@
  * `src/inbox-consumer.mjs` module so CLI and MCP semantics stay identical.
  */
 
-import { loadConfig } from './config.mjs';
+import {
+  collectConfigSecrets,
+  loadCliConfig,
+  oneLine,
+  parseValueToken,
+  splitFlag,
+} from './cli-helpers.mjs';
 import { scrubConfiguredSecrets } from './security/redact.mjs';
 import {
   createConfiguredInbox,
@@ -34,31 +40,8 @@ const USAGE = [
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const SAFE_CHAT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
-function oneLine(text, limit = 300) {
-  return String(text ?? '')
-    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
-    .trim()
-    .slice(0, limit);
-}
-
 function invalid(message) {
   return { error: message };
-}
-
-function parseValueToken(flag, value, argv, index) {
-  if (value !== undefined) return { value, nextIndex: index };
-  const next = argv[index + 1];
-  if (next === undefined || next === '' || next.startsWith('--')) {
-    return { error: `${flag} requires a value` };
-  }
-  return { value: next, nextIndex: index + 1 };
-}
-
-function splitFlag(arg) {
-  if (!arg.startsWith('--')) return { flag: arg, inlineValue: undefined, hasInline: false };
-  const eq = arg.indexOf('=');
-  if (eq === -1) return { flag: arg, inlineValue: undefined, hasInline: false };
-  return { flag: arg.slice(0, eq), inlineValue: arg.slice(eq + 1), hasInline: true };
 }
 
 function validateMessageId(id) {
@@ -120,7 +103,6 @@ function parsePullArgs(argv) {
     }
     const { flag, inlineValue, hasInline } = splitFlag(arg);
     if (flag === '--chat-id' || flag === '--limit' || flag === '--env-file') {
-      if (hasInline && inlineValue === '') return invalid(`${flag} requires a value`);
       const parsed = parseValueToken(flag, hasInline ? inlineValue : undefined, argv, index);
       if (parsed.error) return invalid(parsed.error);
       index = parsed.nextIndex;
@@ -181,7 +163,6 @@ function parseAckArgs(argv) {
     }
     const { flag, inlineValue, hasInline } = splitFlag(arg);
     if (flag === '--message-id' || flag === '--message-ids' || flag === '--lease-id' || flag === '--env-file') {
-      if (hasInline && inlineValue === '') return invalid(`${flag} requires a value`);
       const parsed = parseValueToken(flag, hasInline ? inlineValue : undefined, argv, index);
       if (parsed.error) return invalid(parsed.error);
       index = parsed.nextIndex;
@@ -217,26 +198,9 @@ function scrubErrorMessage(error, scrubber) {
   return oneLine(scrubbed);
 }
 
-async function resolveConfig(io, envFile) {
-  const loader = typeof io.loadConfig === 'function' ? io.loadConfig : loadConfig;
-  const options = {
-    env: io.env ?? process.env,
-    envFile,
-    cwd: io.cwd ?? process.cwd(),
-    requireWebhook: false,
-    requireCredentials: false,
-  };
-  if (io.packageRoot !== undefined) options.packageRoot = io.packageRoot;
-  if (io.existsSync !== undefined) options.existsSync = io.existsSync;
-  if (io.readFileSync !== undefined) options.readFileSync = io.readFileSync;
-  return loader(options);
-}
-
 function buildScrubber(io, config) {
   if (typeof io.scrubber === 'function') return io.scrubber;
-  const secrets = [config?.webhookUrl, config?.appSecret, config?.appId].filter(
-    (value) => typeof value === 'string' && value !== '',
-  );
+  const secrets = collectConfigSecrets(config);
   return (text) => scrubConfiguredSecrets(String(text), secrets);
 }
 
@@ -268,7 +232,6 @@ export async function runInboxCli(argv = [], io = {}) {
     }
     if (arg === '--env-file' || arg.startsWith('--env-file=')) {
       const { flag, inlineValue, hasInline } = splitFlag(arg);
-      if (hasInline && inlineValue === '') return fail(`${flag} requires a value`);
       const parsed = parseValueToken(flag, hasInline ? inlineValue : undefined, args, index);
       if (parsed.error) return fail(parsed.error);
       index = parsed.nextIndex;
@@ -306,7 +269,11 @@ export async function runInboxCli(argv = [], io = {}) {
 
   let config;
   try {
-    config = await resolveConfig(io, envFile);
+    config = await loadCliConfig(io, {
+      envFile,
+      requireWebhook: false,
+      requireCredentials: false,
+    });
   } catch (error) {
     return fail(scrubErrorMessage(error, io.scrubber));
   }

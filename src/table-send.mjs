@@ -15,6 +15,15 @@ import {
   resolveDefaultChatId,
   resolveEnvFilePath,
 } from './config.mjs';
+import {
+  UsageError,
+  assertTargetShape,
+  prescanEnvFileArg,
+  scrubSecrets,
+  shouldResolveDefaultChatId,
+} from './cli-common.mjs';
+
+export { UsageError };
 import { createLogger } from './logger.mjs';
 import {
   MAX_UPLOAD_BYTES,
@@ -65,13 +74,6 @@ const VALUE_FLAGS = new Set([
 ]);
 const BOOLEAN_FLAGS = new Set(['--dry-run', '--json', '--help', '-h']);
 
-export class UsageError extends Error {
-  constructor(message) {
-    super(message);
-    this.name = 'UsageError';
-  }
-}
-
 export class TableSendError extends Error {
   /**
    * @param {string} message
@@ -83,52 +85,6 @@ export class TableSendError extends Error {
     this.code = code;
     if (cause) this.cause = cause;
   }
-}
-
-function assertTargetShape(type, id) {
-  const prefix = type === 'message' ? 'om_' : 'oc_';
-  const label = type === 'message' ? '--message-id' : '--chat-id';
-  if (!id.startsWith(prefix)) {
-    throw new UsageError(`${label} must start with "${prefix}" (got "${id}").`);
-  }
-}
-
-function argFlagName(token) {
-  if (typeof token !== 'string') return '';
-  if (token.startsWith('--') && token.includes('=')) {
-    return token.slice(0, token.indexOf('='));
-  }
-  return token;
-}
-
-function prescanEnvFileArg(argv = []) {
-  let envFile;
-  for (let index = 0; index < argv.length; index += 1) {
-    const token = argv[index];
-    if (token === '--env-file') {
-      const value = argv[index + 1];
-      if (typeof value === 'string' && value !== '' && !value.startsWith('--')) {
-        envFile = value;
-      }
-      index += 1;
-    } else if (typeof token === 'string' && token.startsWith('--env-file=')) {
-      const value = token.slice('--env-file='.length);
-      if (value !== '') envFile = value;
-    }
-  }
-  return envFile;
-}
-
-function shouldResolveDefaultChatId(argv = []) {
-  let hasTable = false;
-  let hasTarget = false;
-  for (const token of argv) {
-    const name = argFlagName(token);
-    if (name === '--help' || name === '-h' || name === '--dry-run') return false;
-    if (name === '--table') hasTable = true;
-    if (name === '--message-id' || name === '--chat-id') hasTarget = true;
-  }
-  return hasTable && !hasTarget;
 }
 
 /**
@@ -286,16 +242,6 @@ async function readTable(options, io) {
       : error?.message ?? String(error);
     throw new UsageError(`Invalid TableSpec: ${detail}`);
   }
-}
-
-function scrubSecrets(message, secrets) {
-  let value = String(message);
-  for (const secret of secrets) {
-    if (typeof secret === 'string' && secret.length > 0) {
-      value = value.split(secret).join('[redacted]');
-    }
-  }
-  return value;
 }
 
 function applyModeOverride(spec, mode) {
@@ -481,7 +427,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   let opts;
   try {
     let defaultChatId = '';
-    if (shouldResolveDefaultChatId(argv)) {
+    if (shouldResolveDefaultChatId(argv, { requiredFlags: ['--table'] })) {
       defaultChatId = resolveDefaultChatId({
         env: io.env ?? process.env,
         envFile: prescanEnvFileArg(argv),

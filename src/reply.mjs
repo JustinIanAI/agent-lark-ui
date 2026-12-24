@@ -25,8 +25,17 @@ import {
   parseEnvFile,
   resolveDefaultChatId,
   resolveEnvFilePath,
-  resolveReactionEmoji,
 } from './config.mjs';
+import {
+  UsageError,
+  assertTargetShape,
+  parseDoneEmojiFlag,
+  prescanEnvFileArg,
+  scrubSecrets,
+  shouldResolveDefaultChatId,
+} from './cli-common.mjs';
+
+export { UsageError };
 import { ackInboundMessages, createInboundInbox } from './inbound-inbox.mjs';
 import { waitForDispatchedAck } from './inbound-ack.mjs';
 import { scrubConfiguredSecrets } from './security/redact.mjs';
@@ -539,13 +548,6 @@ function resolveCardHeader(markdown, { title, noHeader, headerTemplate, intent, 
   };
 }
 
-export class UsageError extends Error {
-  constructor(message) {
-    super(message);
-    this.name = 'UsageError';
-  }
-}
-
 export class ReplyError extends Error {
   constructor(message, { cause, delivered = 0, messageIds = [] } = {}) {
     super(message);
@@ -653,27 +655,6 @@ function validateLeaseIdFlag(value) {
   return value;
 }
 
-function parseDoneEmojiFlag(value, { label = '--done-emoji' } = {}) {
-  if (String(value ?? '').trim() === '') {
-    throw new UsageError(`${label} must not be blank.`);
-  }
-  try {
-    return resolveReactionEmoji(value, '', label);
-  } catch (error) {
-    throw new UsageError(error.message);
-  }
-}
-
-function assertTargetShape(type, id) {
-  const prefix = type === 'message' ? 'om_' : 'oc_';
-  const label = type === 'message' ? '--message-id' : '--chat-id';
-  if (!id.startsWith(prefix)) {
-    throw new UsageError(
-      `${label} must start with "${prefix}" (got "${id}").`,
-    );
-  }
-}
-
 function validateReplyTitle(title) {
   if (typeof title !== 'string') {
     throw new RangeError('title must be a string.');
@@ -762,48 +743,12 @@ function normalizeHeaderOptions(options) {
   return { title, headerTemplate };
 }
 
-function argFlagName(token) {
-  if (typeof token !== 'string') return '';
-  if (token.startsWith('--') && token.includes('=')) {
-    return token.slice(0, token.indexOf('='));
-  }
-  return token;
-}
-
-function prescanEnvFileArg(argv = []) {
-  let envFile;
-  for (let index = 0; index < argv.length; index += 1) {
-    const token = argv[index];
-    if (token === '--env-file') {
-      const value = argv[index + 1];
-      if (typeof value === 'string' && value !== '' && !value.startsWith('--')) {
-        envFile = value;
-      }
-      index += 1;
-    } else if (typeof token === 'string' && token.startsWith('--env-file=')) {
-      const value = token.slice('--env-file='.length);
-      if (value !== '') envFile = value;
-    }
-  }
-  return envFile;
-}
-
-function shouldResolveDefaultChatId(argv = []) {
-  let hasTarget = false;
-  for (const token of argv) {
-    const name = argFlagName(token);
-    if (
-      name === '--help' ||
-      name === '-h' ||
-      name === '--dry-run' ||
-      name === '--ack-message-id'
-    ) {
-      return false;
-    }
-    if (name === '--message-id' || name === '--chat-id') hasTarget = true;
-  }
-  return !hasTarget;
-}
+const REPLY_SKIP_DEFAULT_CHAT_FLAGS = new Set([
+  '--help',
+  '-h',
+  '--dry-run',
+  '--ack-message-id',
+]);
 
 /**
  * Parse CLI arguments and validate required combinations.
@@ -1875,16 +1820,6 @@ export async function resolveReplyText(
   return String(text);
 }
 
-function scrubSecrets(message, secrets) {
-  let value = String(message);
-  for (const secret of secrets) {
-    if (typeof secret === 'string' && secret.length > 0) {
-      value = value.split(secret).join('[redacted]');
-    }
-  }
-  return value;
-}
-
 async function sendChunk(client, target, msgType, content) {
   if (target.type === 'message') {
     return client.im.message.reply({
@@ -2116,7 +2051,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   let opts;
   try {
     let defaultChatId = '';
-    if (shouldResolveDefaultChatId(argv)) {
+    if (shouldResolveDefaultChatId(argv, { skipFlags: REPLY_SKIP_DEFAULT_CHAT_FLAGS })) {
       defaultChatId = resolveDefaultChatId({
         env: io.env ?? process.env,
         envFile: prescanEnvFileArg(argv),

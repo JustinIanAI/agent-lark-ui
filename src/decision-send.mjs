@@ -15,6 +15,13 @@ import path from 'node:path';
 
 import { BLOCKS_SCHEMA, validateBlocks } from './blocks.mjs';
 import {
+  UsageError,
+  prescanEnvFileArg,
+  shouldResolveDefaultChatId,
+} from './cli-common.mjs';
+
+export { UsageError };
+import {
   ConfigError,
   DEFAULT_ACK_EMOJI,
   DEFAULT_DONE_EMOJI,
@@ -359,39 +366,6 @@ const SERVICE_SECRET_ENV_KEYS = [
   'AGENT_WEBHOOK_URL',
 ];
 
-export class UsageError extends Error {
-  constructor(message) {
-    super(message);
-    this.name = 'UsageError';
-  }
-}
-
-function argFlagName(token) {
-  if (typeof token !== 'string') return '';
-  if (token.startsWith('--') && token.includes('=')) {
-    return token.slice(0, token.indexOf('='));
-  }
-  return token;
-}
-
-function prescanEnvFileArg(argv = []) {
-  let envFile;
-  for (let index = 0; index < argv.length; index += 1) {
-    const token = argv[index];
-    if (token === '--env-file') {
-      const value = argv[index + 1];
-      if (typeof value === 'string' && value !== '' && !value.startsWith('--')) {
-        envFile = value;
-      }
-      index += 1;
-    } else if (typeof token === 'string' && token.startsWith('--env-file=')) {
-      const value = token.slice('--env-file='.length);
-      if (value !== '') envFile = value;
-    }
-  }
-  return envFile;
-}
-
 const SEND_NON_DEFAULT_FLAGS = new Set([
   '--help',
   '-h',
@@ -408,18 +382,6 @@ const SEND_NON_DEFAULT_FLAGS = new Set([
   '--list-templates',
   '--blocks-schema',
 ]);
-
-function shouldResolveDefaultChatId(argv = []) {
-  let hasRequest = false;
-  let hasChatId = false;
-  for (const token of argv) {
-    const name = argFlagName(token);
-    if (SEND_NON_DEFAULT_FLAGS.has(name)) return false;
-    if (name === '--request' || name === '--template') hasRequest = true;
-    if (name === '--chat-id') hasChatId = true;
-  }
-  return hasRequest && !hasChatId;
-}
 
 export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
   const { defaultChatId } = parserOptions ?? {};  const options = {
@@ -922,13 +884,9 @@ function normalizeOrThrow(parsed) {
   }
 }
 
-function scrubSecrets(message, secrets) {
-  return scrubConfiguredSecrets(message, secrets);
-}
-
 function sanitizeReactionOutcome(outcome, secrets) {
   const scrub = (value) =>
-    redactSensitiveText(scrubSecrets(String(value ?? ''), secrets));
+    redactSensitiveText(scrubConfiguredSecrets(String(value ?? ''), secrets));
   if (!outcome || typeof outcome !== 'object') {
     return { ok: false, removed: 0, added: 0, errors: [] };
   }
@@ -1207,7 +1165,7 @@ function scrubServiceFreeText(value, secrets, maxLength) {
     return { ok: true, value: null };
   }
   if (typeof value !== 'string') return { ok: false };
-  let text = scrubSecrets(value, secrets);
+  let text = scrubConfiguredSecrets(value, secrets);
   text = redactSensitiveText(text);
   if (text.length > maxLength) return { ok: false };
   if (CONTROL_CHAR_RE.test(text)) return { ok: false };
@@ -1267,7 +1225,7 @@ export function validateDecisionExecutionInput(
 function normalizeServicePatchError(value, secrets = []) {
   let text = String(value ?? 'card patch failed');
   text = text.split(/\r\n|[\r\n\u2028\u2029]/)[0];
-  text = scrubSecrets(text, secrets);
+  text = scrubConfiguredSecrets(text, secrets);
   text = redactSensitiveText(text);
   text = text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
   if (text.length > 500) text = text.slice(0, 500);
@@ -1367,7 +1325,7 @@ export async function updateDecisionExecution({
   if (!validated.ok) throw new UsageError(validated.error);
 
   const outcome = action === 'apply' ? 'applied' : 'failed';
-  const scrubber = (text) => scrubSecrets(text, secrets);
+  const scrubber = (text) => scrubConfiguredSecrets(text, secrets);
   const storeErrorResult = (error) =>
     executionConflictResult({
       code: 'STORE_ERROR',
@@ -1508,7 +1466,7 @@ export async function updateDecisionExecution({
       action,
       requestId,
       status,
-      message: scrubSecrets(message, secrets),
+      message: scrubConfiguredSecrets(message, secrets),
     });
   }
 
@@ -1830,7 +1788,7 @@ export async function sendDecisionRequest({
       ok: false,
       error: {
         code: 'STORE_PATH_UNRESOLVED',
-        message: scrubSecrets(
+        message: scrubConfiguredSecrets(
           error?.message ?? 'Failed to resolve HITL store path.',
           secrets,
         ),
@@ -1924,7 +1882,7 @@ export async function sendDecisionRequest({
     };
     if (reason !== undefined) failure.error.reason = reason;
     if (patchOutcome.ok !== true) {
-      failure.orphan_patch_error = scrubSecrets(
+      failure.orphan_patch_error = scrubConfiguredSecrets(
         patchOutcome.error ?? 'Orphan patch failed.',
         secrets,
       );
@@ -1951,7 +1909,7 @@ export async function sendDecisionRequest({
     const detail =
       error?.message ??
       (typeof error === 'string' ? error : 'Failed to persist decision request');
-    const message = scrubSecrets(detail, secrets);
+    const message = scrubConfiguredSecrets(detail, secrets);
     return orphanFailure('STORE_PERSIST_FAILED', message);
   }
 
@@ -1963,7 +1921,7 @@ export async function sendDecisionRequest({
     readbackStatus = rbStore.getStatus(outboundRequest.request_id);
     readbackRecord = rbStore.get(outboundRequest.request_id);
   } catch (error) {
-    const detail = scrubSecrets(
+    const detail = scrubConfiguredSecrets(
       error?.message ?? (typeof error === 'string' ? error : 'read failed'),
       secrets,
     );
@@ -2023,7 +1981,7 @@ export async function sendDecisionRequest({
         supersededPatchErrors.push({
           request_id: entry.request_id,
           message_id: entry.message_id,
-          error: scrubSecrets(patchOutcome.error ?? 'patch failed', secrets),
+          error: scrubConfiguredSecrets(patchOutcome.error ?? 'patch failed', secrets),
         });
       }
     }
@@ -2153,7 +2111,15 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   try {
     options = parseDecisionSendArgs(argv, {
       resolveDefaultChatId: () => {
-        if (!shouldResolveDefaultChatId(argv)) return '';
+        if (
+          !shouldResolveDefaultChatId(argv, {
+            skipFlags: SEND_NON_DEFAULT_FLAGS,
+            requiredFlags: ['--request', '--template'],
+            targetFlags: ['--chat-id'],
+          })
+        ) {
+          return '';
+        }
         return resolveDefaultChatId({
           env: io.env ?? process.env,
           envFile: prescanEnvFileArg(argv),
@@ -2431,13 +2397,13 @@ export async function main(argv = process.argv.slice(2), io = {}) {
           stdout.write(`${JSON.stringify(preview.card, null, 2)}\n`);
         } else {
           stderrWrite(
-            `agent-lark-send: ${scrubSecrets(preview.message ?? preview.code, secrets)}`,
+            `agent-lark-send: ${scrubConfiguredSecrets(preview.message ?? preview.code, secrets)}`,
           );
         }
         return preview.ok ? 0 : 1;
       } catch (error) {
         stderrWrite(
-          `agent-lark-send: ${scrubSecrets(error?.message ?? error, secrets)}`,
+          `agent-lark-send: ${scrubConfiguredSecrets(error?.message ?? error, secrets)}`,
         );
         return error instanceof UsageError ? 2 : 1;
       }
@@ -2464,7 +2430,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       secrets,
     );
     if (!validation.ok) {
-      stderrWrite(`agent-lark-send: ${scrubSecrets(validation.error, secrets)}`);
+      stderrWrite(`agent-lark-send: ${scrubConfiguredSecrets(validation.error, secrets)}`);
       return 2;
     }
     let client = io.client ?? null;
@@ -2523,7 +2489,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     }
     if (!result.ok) {
       stderrWrite(
-        `agent-lark-send: ${scrubSecrets(
+        `agent-lark-send: ${scrubConfiguredSecrets(
           result.message ?? `${action} failed: ${result.code}`,
           secrets,
         )}`,
@@ -2609,7 +2575,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         const sdk = io.sdk ?? (await loadSdk());
         client = createFeishuClient(sdk, config);
       } catch (error) {
-        initError = scrubSecrets(error?.message ?? error, secrets);
+        initError = scrubConfiguredSecrets(error?.message ?? error, secrets);
       }
     }
     let result;
@@ -2625,7 +2591,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         auditStore,
       });
     } catch (error) {
-      stderrWrite(`agent-lark-send: ${scrubSecrets(error?.message ?? error, secrets)}`);
+      stderrWrite(`agent-lark-send: ${scrubConfiguredSecrets(error?.message ?? error, secrets)}`);
       return 1;
     }
     if (initError !== null && result.ok) {
@@ -2635,11 +2601,11 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       }
     }
     if (typeof result.patch_error === 'string') {
-      result.patch_error = scrubSecrets(result.patch_error, secrets);
+      result.patch_error = scrubConfiguredSecrets(result.patch_error, secrets);
     }
     if (!result.ok) {
       stderrWrite(
-        `agent-lark-send: ${scrubSecrets(result.message ?? `${action} failed: ${result.code}`, secrets)}`,
+        `agent-lark-send: ${scrubConfiguredSecrets(result.message ?? `${action} failed: ${result.code}`, secrets)}`,
       );
       if (options.json) stdout.write(`${JSON.stringify(result)}\n`);
       return 1;
@@ -3187,7 +3153,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
           typeof error?.code === 'string' && error.code.startsWith('INBOX_')
             ? error.code
             : 'INBOX_NOT_CONFIGURED';
-        const message = scrubSecrets(
+        const message = scrubConfiguredSecrets(
           error?.message ?? 'AGENT_LARK_INBOUND_INBOX_DIR is not configured.',
           liveSecrets,
         ).split(/\r?\n/)[0];
@@ -3205,7 +3171,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     if (!preflight.ok) {
       const code =
         typeof preflight.code === 'string' ? preflight.code : 'INBOX_ERROR';
-      const message = scrubSecrets(
+      const message = scrubConfiguredSecrets(
         preflight.message ?? 'Inbound ACK preflight failed.',
         liveSecrets,
       ).split(/\r?\n/)[0];
@@ -3383,7 +3349,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       stderrWrite(
         templateMode
           ? sanitizeTemplateDiagnostic(failureLine, liveSecrets)
-          : `agent-lark-send: ${scrubSecrets(
+          : `agent-lark-send: ${scrubConfiguredSecrets(
               `${result.error?.message ?? 'send failed'}${orphanSuffix}`,
               [config.appSecret],
             )}`,
@@ -3453,7 +3419,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
             `agent-lark-send: ${error?.message ?? error}`,
             liveSecrets,
           )
-        : `agent-lark-send: ${scrubSecrets(error?.message ?? error, [config.appSecret])}`,
+        : `agent-lark-send: ${scrubConfiguredSecrets(error?.message ?? error, [config.appSecret])}`,
     );
     return 1;
   }

@@ -103,7 +103,7 @@ test('every bin reports the dynamic package version for --version and -v', async
   const before = snapshotDir(cwd);
 
   // send/reply/image/table handle version in their bin wrappers using the
-  // shared cli-meta helpers already unit-tested above.
+  // shared cli-meta runVersionedCli helper already unit-tested above.
   for (const name of [
     'agent-lark-send.mjs',
     'agent-lark-reply.mjs',
@@ -111,9 +111,8 @@ test('every bin reports the dynamic package version for --version and -v', async
     'agent-lark-table.mjs',
   ]) {
     const source = fs.readFileSync(path.join(BIN_DIR, name), 'utf8');
-    assert.match(source, /isSoleVersionFlag\(argv\)/, name);
-    assert.match(source, /writeVersion\(process\.stdout, readPackageVersion\(\)\)/, name);
-    assert.match(source, /process\.exitCode = 0;/, name);
+    assert.match(source, /import\s*\{\s*runVersionedCli\s*\}\s*from\s*'\.\.\/src\/cli-meta\.mjs';/, name);
+    assert.match(source, /await\s+runVersionedCli\(main\);/, name);
   }
 
   const commands = [

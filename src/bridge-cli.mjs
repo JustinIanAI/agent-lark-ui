@@ -11,10 +11,11 @@ import { sanitizeError } from './error-redact.mjs';
 import { startBridge } from './bridge.mjs';
 import { loadSdk } from './sdk.mjs';
 import {
-  isSoleVersionFlag,
-  readPackageVersion,
-  writeVersion,
-} from './cli-meta.mjs';
+  collectConfigSecrets,
+  consumeEnvFileFlag,
+  parseWrapperMetaFlags,
+  writeUsageError,
+} from './cli-common.mjs';
 
 function usageText() {
   return [
@@ -37,11 +38,6 @@ function usageText() {
   ].join('\n');
 }
 
-function usageError(stderr, message) {
-  stderr.write(`agent-lark-bridge: ${message}\nRun with --help for usage.\n`);
-  return 2;
-}
-
 /**
  * @param {string[]} argv
  * @param {object} [io] injectable streams, env, cwd and bridge dependencies
@@ -60,15 +56,8 @@ export async function runBridgeCli(argv = [], io = {}) {
   const startBridgeFn = io.startBridge ?? startBridge;
   const loadSdkFn = io.loadSdk ?? loadSdk;
 
-  if (isSoleVersionFlag(argv)) {
-    writeVersion(stdout, readPackageVersion());
-    return 0;
-  }
-
-  if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
-    stdout.write(usageText());
-    return 0;
-  }
+  const metaCode = parseWrapperMetaFlags(argv, { stdout, usageText });
+  if (metaCode !== null) return metaCode;
 
   let envFile;
   let localHitl = false;
@@ -76,26 +65,22 @@ export async function runBridgeCli(argv = [], io = {}) {
     const arg = argv[index];
     if (arg === '--local-hitl') {
       localHitl = true;
-    } else if (arg === '--env-file') {
-      if (envFile !== undefined) return usageError(stderr, 'duplicate --env-file');
-      const value = argv[index + 1];
-      if (value === undefined || value === '' || value.startsWith('--')) {
-        return usageError(stderr, '--env-file requires a value');
-      }
-      envFile = value;
-      index += 1;
-    } else if (arg.startsWith('--env-file=')) {
-      if (envFile !== undefined) return usageError(stderr, 'duplicate --env-file');
-      const value = arg.slice('--env-file='.length);
-      if (value === '') return usageError(stderr, '--env-file requires a value');
-      envFile = value;
-    } else if (arg === '--version' || arg === '-v' || arg === '--help' || arg === '-h') {
-      return usageError(stderr, `${arg} must be used alone`);
-    } else if (arg.startsWith('-')) {
-      return usageError(stderr, `Unknown option: ${arg}`);
-    } else {
-      return usageError(stderr, `Unknown argument: ${arg}`);
+      continue;
     }
+    const envFlag = consumeEnvFileFlag(argv, index, envFile);
+    if (envFlag) {
+      if (envFlag.error) return writeUsageError(stderr, 'agent-lark-bridge', envFlag.error);
+      envFile = envFlag.envFile;
+      index = envFlag.nextIndex;
+      continue;
+    }
+    if (arg === '--version' || arg === '-v' || arg === '--help' || arg === '-h') {
+      return writeUsageError(stderr, 'agent-lark-bridge', `${arg} must be used alone`);
+    }
+    if (arg.startsWith('-')) {
+      return writeUsageError(stderr, 'agent-lark-bridge', `Unknown option: ${arg}`);
+    }
+    return writeUsageError(stderr, 'agent-lark-bridge', `Unknown argument: ${arg}`);
   }
 
   let config;
@@ -113,9 +98,7 @@ export async function runBridgeCli(argv = [], io = {}) {
     return 2;
   }
 
-  const bridgeSecrets = [config.appSecret, config.webhookUrl, config.appId].filter(
-    (value) => typeof value === 'string' && value.length > 0,
-  );
+  const bridgeSecrets = collectConfigSecrets(config);
   const redactError = (error) => sanitizeError(error, { secrets: bridgeSecrets });
   const logger = createLoggerFn({
     level: config.logLevel,

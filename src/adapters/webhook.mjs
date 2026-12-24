@@ -56,10 +56,9 @@ function isRetryableStatus(status) {
 
 export class WebhookError extends Error {
   constructor(message, { status, cause } = {}) {
-    super(message);
+    super(message, cause ? { cause } : undefined);
     this.name = 'WebhookError';
     this.status = status;
-    if (cause) this.cause = cause;
   }
 }
 

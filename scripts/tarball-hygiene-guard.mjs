@@ -10,6 +10,8 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
+import { runGuardCli } from './lib/guard-cli.mjs';
+
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const DEFAULT_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
 
@@ -532,31 +534,6 @@ export function runGuard({ root = DEFAULT_ROOT, packJson = undefined, skipPack =
   };
 }
 
-class UsageError extends Error {}
-
-function parseArgs(argv) {
-  const options = { root: DEFAULT_ROOT, json: false, help: false, skipPack: false };
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (arg === '--help' || arg === '-h') options.help = true;
-    else if (arg === '--json') options.json = true;
-    else if (arg === '--no-pack') options.skipPack = true;
-    else if (arg === '--root') {
-      const next = argv[index + 1];
-      if (!next || next.startsWith('--')) throw new UsageError('--root requires a directory argument');
-      options.root = next;
-      index += 1;
-    } else if (arg.startsWith('--root=')) {
-      const value = arg.slice('--root='.length);
-      if (!value) throw new UsageError('--root requires a directory argument');
-      options.root = value;
-    } else {
-      throw new UsageError(`unknown argument: ${arg}`);
-    }
-  }
-  return options;
-}
-
 const USAGE = `Usage: node scripts/tarball-hygiene-guard.mjs [--root <dir>] [--json] [--no-pack] [--help]
 
 Options:
@@ -568,36 +545,23 @@ Options:
 Exit codes: 0 = OK, 1 = findings, 2 = usage error
 `;
 
-function isEntrypoint() {
-  const entry = process.argv[1];
-  if (!entry) return false;
-  try {
-    return fs.realpathSync(path.resolve(entry)) === fs.realpathSync(SCRIPT_PATH);
-  } catch {
-    return path.resolve(entry) === SCRIPT_PATH;
-  }
+function formatHuman(result) {
+  if (result.ok) return `tarball-hygiene-guard: OK (${result.summary.filesChecked} pack entries)\n`;
+  const lines = result.findings.map(
+    (finding) => `${finding.code} ${finding.path}: ${finding.message}\n`,
+  );
+  lines.push(`tarball-hygiene-guard: ${result.findings.length} finding(s)\n`);
+  return lines.join('');
 }
 
-if (isEntrypoint()) {
-  try {
-    const options = parseArgs(process.argv.slice(2));
-    if (options.help) {
-      process.stdout.write(USAGE);
-      process.exitCode = 0;
-    } else {
-      const result = runGuard({ root: options.root, skipPack: options.skipPack });
-      if (options.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-      else if (result.ok) process.stdout.write(`tarball-hygiene-guard: OK (${result.summary.filesChecked} pack entries)\n`);
-      else {
-        for (const finding of result.findings) {
-          process.stdout.write(`${finding.code} ${finding.path}: ${finding.message}\n`);
-        }
-        process.stdout.write(`tarball-hygiene-guard: ${result.findings.length} finding(s)\n`);
-      }
-      process.exitCode = result.ok ? 0 : 1;
-    }
-  } catch (error) {
-    process.stderr.write(`tarball-hygiene-guard: ${error?.message ?? String(error)}\n`);
-    process.exitCode = 2;
-  }
-}
+runGuardCli({
+  name: 'tarball-hygiene-guard',
+  scriptPath: SCRIPT_PATH,
+  defaultRoot: DEFAULT_ROOT,
+  usage: USAGE,
+  booleanFlags: {
+    '--no-pack': { key: 'skipPack', defaultValue: false, value: true },
+  },
+  run: (options) => runGuard({ root: options.root, skipPack: options.skipPack }),
+  formatHuman,
+});

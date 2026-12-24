@@ -2,9 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  UsageError,
-  argFlagName,
-  assertTargetShape,
   collectConfigSecrets,
   consumeEnvFileFlag,
   loadCliConfig,
@@ -12,17 +9,11 @@ import {
   parseDoneEmojiFlag,
   parseValueToken,
   parseWrapperMetaFlags,
-  prescanEnvFileArg,
-  scrubSecrets,
-  shouldResolveDefaultChatId,
   splitFlag,
   writeUsageError,
 } from '../src/cli-common.mjs';
+import { UsageError } from '../src/cli-helpers.mjs';
 import { readPackageVersion, runVersionedCli } from '../src/cli-meta.mjs';
-import { UsageError as DecisionUsageError } from '../src/decision-send.mjs';
-import { UsageError as ImageUsageError } from '../src/image-send.mjs';
-import { UsageError as ReplyUsageError } from '../src/reply.mjs';
-import { UsageError as TableUsageError } from '../src/table-send.mjs';
 
 function makeStream() {
   let text = '';
@@ -35,27 +26,6 @@ function makeStream() {
     },
   };
 }
-
-test('UsageError is shared and re-exported by all four outbound senders', () => {
-  assert.equal(DecisionUsageError, UsageError);
-  assert.equal(ImageUsageError, UsageError);
-  assert.equal(ReplyUsageError, UsageError);
-  assert.equal(TableUsageError, UsageError);
-  const err = new UsageError('bad flag');
-  assert.equal(err.name, 'UsageError');
-  assert.equal(err.message, 'bad flag');
-  assert.ok(err instanceof Error);
-});
-
-test('argFlagName extracts long flag name before = and handles non-strings', () => {
-  assert.equal(argFlagName('--env-file=/tmp/a.env'), '--env-file');
-  assert.equal(argFlagName('--chat-id=oc_123'), '--chat-id');
-  assert.equal(argFlagName('--help'), '--help');
-  assert.equal(argFlagName('-h'), '-h');
-  assert.equal(argFlagName('-x=1'), '-x=1');
-  assert.equal(argFlagName(null), '');
-  assert.equal(argFlagName(undefined), '');
-});
 
 test('splitFlag splits --flag=value and leaves plain flags/positional tokens intact', () => {
   assert.deepEqual(splitFlag('--env-file=/tmp/a.env'), {
@@ -133,59 +103,6 @@ test('consumeEnvFileFlag handles valid, empty --env-file=, duplicate --env-file,
   });
 });
 
-test('prescanEnvFileArg extracts the last valid --env-file value and ignores blank/flag values', () => {
-  assert.equal(prescanEnvFileArg(['--text', 'hi']), undefined);
-  assert.equal(prescanEnvFileArg(['--env-file', '/tmp/a.env']), '/tmp/a.env');
-  assert.equal(prescanEnvFileArg(['--env-file=/tmp/b.env']), '/tmp/b.env');
-  assert.equal(prescanEnvFileArg(['--env-file=']), undefined);
-  assert.equal(prescanEnvFileArg(['--env-file', '--dry-run']), undefined);
-  assert.equal(
-    prescanEnvFileArg(['--env-file', '/tmp/a.env', '--env-file=/tmp/b.env']),
-    '/tmp/b.env',
-  );
-});
-
-test('shouldResolveDefaultChatId respects skipFlags, requiredFlags, and targetFlags', () => {
-  assert.equal(shouldResolveDefaultChatId(['--text', 'hello']), true);
-  assert.equal(shouldResolveDefaultChatId(['--text', 'hello', '--chat-id', 'oc_1']), false);
-  assert.equal(shouldResolveDefaultChatId(['--text', 'hello', '--message-id=om_1']), false);
-  assert.equal(shouldResolveDefaultChatId(['--text', 'hello', '--dry-run']), false);
-  assert.equal(
-    shouldResolveDefaultChatId(['--ack-message-id', 'om_1'], {
-      skipFlags: ['--help', '-h', '--dry-run', '--ack-message-id'],
-    }),
-    false,
-  );
-  assert.equal(
-    shouldResolveDefaultChatId(['--image', 'a.png'], { requiredFlags: ['--image'] }),
-    true,
-  );
-  assert.equal(
-    shouldResolveDefaultChatId(['--json'], { requiredFlags: ['--image'] }),
-    false,
-  );
-  assert.equal(
-    shouldResolveDefaultChatId(['--request', 'req.json', '--message-id', 'om_1'], {
-      requiredFlags: ['--request', '--template'],
-      targetFlags: ['--chat-id'],
-    }),
-    true,
-  );
-});
-
-test('assertTargetShape validates om_ and oc_ prefixes', () => {
-  assert.doesNotThrow(() => assertTargetShape('message', 'om_123'));
-  assert.doesNotThrow(() => assertTargetShape('chat', 'oc_456'));
-  assert.throws(
-    () => assertTargetShape('message', 'oc_456'),
-    (err) => err instanceof UsageError && err.message === '--message-id must start with "om_" (got "oc_456").',
-  );
-  assert.throws(
-    () => assertTargetShape('chat', 'om_123'),
-    (err) => err instanceof UsageError && err.message === '--chat-id must start with "oc_" (got "om_123").',
-  );
-});
-
 test('parseDoneEmojiFlag rejects blank values and wraps invalid emoji errors as UsageError', () => {
   assert.equal(parseDoneEmojiFlag('DONE'), 'DONE');
   assert.equal(parseDoneEmojiFlag('none'), '');
@@ -197,14 +114,6 @@ test('parseDoneEmojiFlag rejects blank values and wraps invalid emoji errors as 
     () => parseDoneEmojiFlag('bad emoji!'),
     (err) => err instanceof UsageError,
   );
-});
-
-test('scrubSecrets performs exact substring replacement with [redacted]', () => {
-  assert.equal(
-    scrubSecrets('failed with secret123 and secret123', ['secret123', '', null]),
-    'failed with [redacted] and [redacted]',
-  );
-  assert.equal(scrubSecrets('clean message', []), 'clean message');
 });
 
 test('collectConfigSecrets filters non-empty secret fields', () => {

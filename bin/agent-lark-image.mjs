@@ -4,7 +4,7 @@
  * message or a Card 2.0 `img` component.
  */
 
-import { main } from '../src/image-send.mjs';
+import { main } from '../src/image-send-cli.mjs';
 import { runVersionedCli } from '../src/cli-meta.mjs';
 
 await runVersionedCli(main);

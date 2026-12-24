@@ -17,7 +17,7 @@ import {
   splitFlag,
 } from './cli-common.mjs';
 import { sanitizeError } from './error-redact.mjs';
-import { scrubConfiguredSecrets } from './security/redact.mjs';
+import { normalizeSecrets, scrubConfiguredSecrets } from './secret-scrub.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 
 const MAX_MESSAGE_ID_LENGTH = 256;
@@ -60,11 +60,6 @@ export function validateOutboundMessageId(value) {
     value.trim() !== '' &&
     !CONTROL_CHAR_RE.test(value)
   );
-}
-
-function normalizeSecrets(secrets) {
-  if (!Array.isArray(secrets)) return [];
-  return secrets.filter((value) => typeof value === 'string' && value.length > 0);
 }
 
 function sanitizedErrorMessage(error, secrets) {

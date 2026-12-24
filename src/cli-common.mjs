@@ -1,30 +1,15 @@
 /**
- * Shared internal CLI helpers for flag parsing, `--env-file` resolution,
- * target validation, secret scrubbing, and config loading.
+ * Shared internal CLI helpers for flag/value parsing, `--env-file` handling,
+ * `--done-emoji` validation, wrapper meta flags, single-line sanitization,
+ * and config/secret loading.
  * Internal module only (not exported via `package.json`).
  */
 
+import { UsageError } from './cli-helpers.mjs';
 import { loadConfig, resolveReactionEmoji } from './config.mjs';
 import { isSoleVersionFlag, readPackageVersion, writeVersion } from './cli-meta.mjs';
 
 const CONTROL_CHAR_RE_GLOBAL = /[\u0000-\u001f\u007f-\u009f]+/g;
-const DEFAULT_SKIP_FLAGS = new Set(['--help', '-h', '--dry-run']);
-const DEFAULT_TARGET_FLAGS = new Set(['--message-id', '--chat-id']);
-
-export class UsageError extends Error {
-  constructor(message) {
-    super(message);
-    this.name = 'UsageError';
-  }
-}
-
-export function argFlagName(token) {
-  if (typeof token !== 'string') return '';
-  if (token.startsWith('--') && token.includes('=')) {
-    return token.slice(0, token.indexOf('='));
-  }
-  return token;
-}
 
 export function splitFlag(arg) {
   if (typeof arg !== 'string' || !arg.startsWith('--')) {
@@ -65,56 +50,6 @@ export function consumeEnvFileFlag(argv, index, currentEnvFile) {
   return { envFile: value, nextIndex: index };
 }
 
-export function prescanEnvFileArg(argv = []) {
-  let envFile;
-  for (let index = 0; index < argv.length; index += 1) {
-    const token = argv[index];
-    if (token === '--env-file') {
-      const value = argv[index + 1];
-      if (typeof value === 'string' && value !== '' && !value.startsWith('--')) {
-        envFile = value;
-      }
-      index += 1;
-    } else if (typeof token === 'string' && token.startsWith('--env-file=')) {
-      const value = token.slice('--env-file='.length);
-      if (value !== '') envFile = value;
-    }
-  }
-  return envFile;
-}
-
-export function shouldResolveDefaultChatId(
-  argv = [],
-  { skipFlags = DEFAULT_SKIP_FLAGS, requiredFlags = null, targetFlags = DEFAULT_TARGET_FLAGS } = {},
-) {
-  const skip = skipFlags instanceof Set ? skipFlags : new Set(skipFlags);
-  const target = targetFlags instanceof Set ? targetFlags : new Set(targetFlags);
-  const required =
-    requiredFlags === null || requiredFlags === undefined
-      ? null
-      : requiredFlags instanceof Set
-        ? requiredFlags
-        : new Set(requiredFlags);
-
-  let hasRequired = required === null || required.size === 0;
-  let hasTarget = false;
-  for (const token of argv) {
-    const name = argFlagName(token);
-    if (skip.has(name)) return false;
-    if (required && required.has(name)) hasRequired = true;
-    if (target.has(name)) hasTarget = true;
-  }
-  return hasRequired && !hasTarget;
-}
-
-export function assertTargetShape(type, id) {
-  const prefix = type === 'message' ? 'om_' : 'oc_';
-  const label = type === 'message' ? '--message-id' : '--chat-id';
-  if (!id.startsWith(prefix)) {
-    throw new UsageError(`${label} must start with "${prefix}" (got "${id}").`);
-  }
-}
-
 export function parseDoneEmojiFlag(value, { label = '--done-emoji' } = {}) {
   if (String(value ?? '').trim() === '') {
     throw new UsageError(`${label} must not be blank.`);
@@ -124,16 +59,6 @@ export function parseDoneEmojiFlag(value, { label = '--done-emoji' } = {}) {
   } catch (error) {
     throw new UsageError(error.message);
   }
-}
-
-export function scrubSecrets(message, secrets = []) {
-  let value = String(message);
-  for (const secret of secrets) {
-    if (typeof secret === 'string' && secret.length > 0) {
-      value = value.split(secret).join('[redacted]');
-    }
-  }
-  return value;
 }
 
 export function writeUsageError(stderr, programName, message) {

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { main } from '../src/decision-send.mjs';
+import { main } from '../src/decision-send-cli.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { compilePrReviewInput } from '../src/templates/pr-review.mjs';
 import { registerComposerAdapter } from '../src/ui-composer.mjs';
@@ -678,7 +678,7 @@ test('P1-2 (R3): main() falls back to core with a warning when the registered ad
   // contract (a host registers one adapter at startup).
   const script = `
     import { registerComposerAdapter } from './src/ui-composer.mjs';
-    import { main } from './src/decision-send.mjs';
+    import { main } from './src/decision-send-cli.mjs';
     registerComposerAdapter({
       name: 'probe-r3-cli-throw',
       compose: () => { throw new Error('boom'); },

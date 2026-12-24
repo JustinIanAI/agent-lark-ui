@@ -136,14 +136,6 @@ function limitationsHeadingFor(version) {
   return `## Current limitations (v${version})`;
 }
 
-function quickstartHeadingsFor(version) {
-  return [
-    ...QUICKSTART_BASE_HEADINGS,
-    limitationsHeadingFor(version),
-    ...QUICKSTART_TAIL_HEADINGS,
-  ];
-}
-
 export function limitationTokensFor(version) {
   return [
     `v${version}`,

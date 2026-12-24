@@ -133,7 +133,6 @@ function withTimeout(promise, ms) {
     timer = setTimeout(() => {
       reject(new Error(`token probe timed out after ${ms}ms`));
     }, ms);
-    if (typeof timer.unref === 'function') timer.unref();
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }

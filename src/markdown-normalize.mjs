@@ -61,7 +61,9 @@ function isHttpUrl(value) {
   }
 }
 
-function hasUnescapedPipe(line) {
+const DELIMITER_CELL_RE = /^(:?)(-+)(:?)$/;
+
+export function hasUnescapedPipe(line) {
   for (let index = 0; index < line.length; index += 1) {
     const char = line[index];
     if (char === '\\') {
@@ -73,7 +75,11 @@ function hasUnescapedPipe(line) {
   return false;
 }
 
-function splitTableRow(line) {
+/**
+ * Split one Markdown table row into trimmed cells, honoring `\|` escapes and
+ * optional leading/trailing pipes. Linear scan; no regex backtracking.
+ */
+export function splitTableRow(line) {
   const text = line.trim();
   const cells = [];
   let current = '';
@@ -110,10 +116,31 @@ function splitTableRow(line) {
 }
 
 function isDelimiterRow(cells) {
-  return cells.length > 0 && cells.every((cell) => /^:?-+:?$/.test(cell));
+  return cells.length > 0 && cells.every((cell) => DELIMITER_CELL_RE.test(cell));
 }
 
-function isHorizontalRule(line) {
+export function parseDelimiterRow(line, expectedColumns) {
+  if (!hasUnescapedPipe(line)) return null;
+  const cells = splitTableRow(line);
+  if (
+    cells.length === 0 ||
+    (expectedColumns !== undefined && cells.length !== expectedColumns)
+  ) {
+    return null;
+  }
+  const alignments = [];
+  for (const cell of cells) {
+    const match = DELIMITER_CELL_RE.exec(cell);
+    if (!match) return null;
+    const [, leading, , trailing] = match;
+    if (leading && trailing) alignments.push('center');
+    else if (trailing) alignments.push('right');
+    else alignments.push('left');
+  }
+  return alignments;
+}
+
+export function isHorizontalRule(line) {
   return /^(?:-{3,}|\*{3,}|_{3,})$/.test(line.trim());
 }
 

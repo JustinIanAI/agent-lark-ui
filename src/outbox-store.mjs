@@ -17,15 +17,18 @@
  * never mutate module state: corruption counts are computed per scan.
  */
 
-import { createHash, randomUUID } from 'node:crypto';
-import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
   groupRevisionFiles,
+  isoMs,
+  isoNow,
   publishCasFile,
   readdirSafe as casReaddirSafe,
   readHardenedText,
+  sha256Hex,
   sweepOrphanTemps,
+  unlinkBestEffort,
 } from './cas-store-primitives.mjs';
 
 export const OUTBOX_STORE_VERSION = 1;
@@ -65,30 +68,6 @@ export class OutboxStoreConflictError extends OutboxStoreError {
   }
 }
 
-function sha256Hex(value) {
-  return createHash('sha256').update(String(value), 'utf8').digest('hex');
-}
-
-function isoNow(nowValue, fallbackMs = Date.now()) {
-  if (nowValue === undefined || nowValue === null) return new Date(fallbackMs).toISOString();
-  if (typeof nowValue === 'number' && Number.isFinite(nowValue)) {
-    return new Date(nowValue).toISOString();
-  }
-  if (typeof nowValue === 'string') return nowValue;
-  if (nowValue instanceof Date) return nowValue.toISOString();
-  return new Date(fallbackMs).toISOString();
-}
-
-function isoMs(value, fallbackMs = Date.now()) {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string') {
-    const parsed = Date.parse(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  if (value instanceof Date) return value.getTime();
-  return fallbackMs;
-}
-
 function entryFileName(outboxId, revision) {
   const identity = outboxId.startsWith('o-') ? outboxId.slice(2) : outboxId;
   return `o-${identity}-r${String(revision).padStart(6, '0')}.json`;
@@ -96,10 +75,6 @@ function entryFileName(outboxId, revision) {
 
 function entryPath(storeDir, outboxId, revision) {
   return path.join(storeDir, entryFileName(outboxId, revision));
-}
-
-function entryDirName(outboxId) {
-  return `o-${outboxId.startsWith('o-') ? outboxId.slice(2) : outboxId}`;
 }
 
 function canonicalTuple(kind, identity) {
@@ -260,6 +235,13 @@ export function createOutboxStore({
     return readHardenedText(file, { maxBytes: OUTBOX_MAX_ENTRY_BYTES });
   }
 
+  function readLatestEntry(items) {
+    const file = path.join(storeDir, items[items.length - 1].name);
+    const read = readText(file);
+    if (read.quarantined || read.text === null) return null;
+    try { return parseEnvelope(read.text, file); } catch { return null; }
+  }
+
   function parseEnvelope(text, file) {
     let parsed;
     try {
@@ -292,18 +274,10 @@ export function createOutboxStore({
    */
   function readRevisions(outboxId, preGroupedItems = null) {
     if (!storeDir) return [];
-    let matched = preGroupedItems;
-    if (!matched) {
-      const prefix = entryDirName(outboxId);
-      matched = [];
-      for (const name of readDirNames()) {
-        if (!name.startsWith(`${prefix}-r`)) continue;
-        const revision = Number(name.slice(prefix.length + 2, prefix.length + 8));
-        if (!Number.isInteger(revision) || revision < 1) continue;
-        matched.push({ name, revision });
-      }
-      matched.sort((a, b) => a.revision - b.revision);
-    }
+    const matched =
+      preGroupedItems ??
+      groupEntries(readDirNames(), OUTBOX_REV_PREFIX_RE).get(outboxId) ??
+      [];
     const entries = [];
     let corruptCount = 0;
     for (const item of matched) {
@@ -447,19 +421,10 @@ export function createOutboxStore({
       throw new TypeError('leaseMs must be a positive number.');
     }
     if (!storeDir) return null;
-    const groups = groupEntries(readDirNames());
     const claimable = [];
-    for (const [outboxId, items] of groups.entries()) {
-      const latest = items[items.length - 1];
-      const file = path.join(storeDir, latest.name);
-      const read = readText(file);
-      if (read.quarantined || read.text === null) continue;
-      let entry;
-      try {
-        entry = parseEnvelope(read.text, file);
-      } catch {
-        continue;
-      }
+    for (const [outboxId, items] of groupEntries(readDirNames()).entries()) {
+      const entry = readLatestEntry(items);
+      if (!entry) continue;
       if (entry.state !== 'pending') continue;
       if (isoMs(entry.next_attempt_at, 0) > isoMs(nowValue, Date.now())) continue;
       // B-02 lock: bound enforcement BEFORE claiming. An entry that has
@@ -704,20 +669,11 @@ export function createOutboxStore({
       nowMs,
       maxAgeMs: ORPHAN_TMP_MAX_AGE_MS,
     });
-    const groups = groupEntries(names);
     let recovered = 0;
     let deadLettered = 0;
-    for (const [outboxId, items] of groups.entries()) {
-      const latest = items[items.length - 1];
-      const file = path.join(storeDir, latest.name);
-      const read = readText(file);
-      if (read.quarantined || read.text === null) continue;
-      let entry;
-      try {
-        entry = parseEnvelope(read.text, file);
-      } catch {
-        continue;
-      }
+    for (const [outboxId, items] of groupEntries(names).entries()) {
+      const entry = readLatestEntry(items);
+      if (!entry) continue;
       if (entry.state !== 'in_flight') continue;
       if (isoMs(entry.lease_expires_at, NaN) <= nowMs) {
         if (entry.attempts >= entry.max_attempts) {
@@ -757,20 +713,11 @@ export function createOutboxStore({
 
   function compact(nowValue) {
     if (!storeDir) return { compacted: 0 };
-    const groups = groupEntries(readDirNames());
     const nowMs = isoMs(nowValue, Date.now());
     let compacted = 0;
-    for (const [outboxId, items] of groups.entries()) {
-      const highest = items[items.length - 1];
-      const file = path.join(storeDir, highest.name);
-      const read = readText(file);
-      if (read.quarantined || read.text === null) continue;
-      let entry;
-      try {
-        entry = parseEnvelope(read.text, file);
-      } catch {
-        continue;
-      }
+    for (const [outboxId, items] of groupEntries(readDirNames()).entries()) {
+      const entry = readLatestEntry(items);
+      if (!entry) continue;
       if (!TERMINAL_STATES.has(entry.state)) continue;
       if (entry.state === 'compacted') continue;
       if (isoMs(entry.updated_at, NaN) > nowMs - OUTBOX_COMPACT_AFTER_MS) continue;
@@ -787,17 +734,7 @@ export function createOutboxStore({
       const published = publish(tombstone.revision, tombstone);
       if (!published.ok) continue;
       for (let revision = 1; revision <= entry.revision; revision += 1) {
-        const oldPath = path.join(
-          storeDir,
-          `o-${outboxId.slice(2)}-r${String(revision).padStart(6, '0')}.json`,
-        );
-        try {
-          fs.unlinkSync(oldPath);
-        } catch (error) {
-          if (error?.code !== 'ENOENT') {
-            // best-effort exact-enumerated cleanup
-          }
-        }
+        unlinkBestEffort(entryPath(storeDir, outboxId, revision));
       }
       compacted += 1;
     }

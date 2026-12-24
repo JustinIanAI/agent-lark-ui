@@ -26,7 +26,7 @@
  * write; every timestamp comes from the injected `now`.
  */
 
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -35,7 +35,9 @@ import {
   publishCasFile,
   readdirSafe as casReaddirSafe,
   readHardenedText,
+  sha256Hex,
   sweepOrphanTemps,
+  unlinkBestEffort,
 } from './cas-store-primitives.mjs';
 import {
   deriveContextHintFromRecord,
@@ -94,10 +96,6 @@ export class InboundInboxError extends Error {
 
 function inboxError(code, message, extra) {
   return new InboundInboxError(code, message, extra);
-}
-
-function sha256Hex(value) {
-  return createHash('sha256').update(String(value), 'utf8').digest('hex');
 }
 
 /**
@@ -2120,12 +2118,8 @@ export function createInboundInbox({
     const prefix = `i-${sha256Hex(canonicalTuple([messageId]))}.r`;
     let removed = 0;
     for (const name of readdirSafe(inboxDir)) {
-      if (!name.startsWith(prefix)) continue;
-      try {
-        unlinkSync(path.join(inboxDir, name));
+      if (name.startsWith(prefix) && unlinkBestEffort(path.join(inboxDir, name), unlinkSync)) {
         removed += 1;
-      } catch {
-        // best-effort
       }
     }
     return removed;

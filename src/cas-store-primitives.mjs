@@ -4,7 +4,7 @@
  * single-pass revision grouping, and PID-liveness-aware orphan temp cleanup.
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -12,14 +12,37 @@ export const DEFAULT_ORPHAN_TMP_MAX_AGE_MS = 600_000;
 export const DEFAULT_MAX_ENTRY_BYTES = 256_000;
 export const DEFAULT_TMP_PREFIX = '.tmp-';
 
+const NATIVE_READ_FILE_SYNC = fs.readFileSync;
+const QUARANTINED = Object.freeze({ ok: false, kind: 'quarantined', text: null, quarantined: true, error: null });
+
+export function sha256Hex(value) {
+  return createHash('sha256').update(String(value), 'utf8').digest('hex');
+}
+
+export function isoMs(value, fallback = NaN) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+export function isoNow(value, fallbackMs = Date.now()) {
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'number' && Number.isFinite(value)) return new Date(value).toISOString();
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? new Date(parsed).toISOString() : value;
+  }
+  return new Date(fallbackMs).toISOString();
+}
+
 export function ensureStoreDir(dir, { mkdirSync = fs.mkdirSync, chmodSync = fs.chmodSync } = {}) {
   if (!dir) return;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  try {
-    chmodSync(dir, 0o700);
-  } catch {
-    // best-effort mode hardening
-  }
+  try { chmodSync(dir, 0o700); } catch { /* best-effort */ }
 }
 
 export function readdirSafe(dir, { readdirSync = fs.readdirSync, missingValue = null, onError = null } = {}) {
@@ -32,26 +55,31 @@ export function readdirSafe(dir, { readdirSync = fs.readdirSync, missingValue = 
   }
 }
 
+export function unlinkBestEffort(file, unlinkSync = fs.unlinkSync) {
+  try {
+    unlinkSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function readHardenedText(file, { maxBytes = DEFAULT_MAX_ENTRY_BYTES, readFileSync = null } = {}) {
   let fd = null;
   try {
     const lstat = fs.lstatSync(file);
-    if (!lstat.isFile()) return { ok: false, kind: 'quarantined', text: null, quarantined: true, error: null };
-    if (lstat.size > maxBytes) return { ok: false, kind: 'quarantined', text: null, quarantined: true, error: null };
-    if (readFileSync) {
-      const text = readFileSync(file, 'utf8');
-      if (Buffer.byteLength(text, 'utf8') > maxBytes) {
-        return { ok: false, kind: 'quarantined', text: null, quarantined: true, error: null };
-      }
+    if (!lstat.isFile() || lstat.size > maxBytes) return QUARANTINED;
+    const customRead = readFileSync ?? (fs.readFileSync !== NATIVE_READ_FILE_SYNC ? fs.readFileSync : null);
+    if (customRead) {
+      const text = customRead(file, 'utf8');
+      if (Buffer.byteLength(text, 'utf8') > maxBytes) return QUARANTINED;
       return { ok: true, kind: 'ok', text, quarantined: false, error: null };
     }
     let flags = fs.constants.O_RDONLY;
     if (typeof fs.constants.O_NOFOLLOW === 'number') flags |= fs.constants.O_NOFOLLOW;
     fd = fs.openSync(file, flags);
     const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.size > maxBytes) {
-      return { ok: false, kind: 'quarantined', text: null, quarantined: true, error: null };
-    }
+    if (!stat.isFile() || stat.size > maxBytes) return QUARANTINED;
     const chunks = [];
     let total = 0;
     while (total < stat.size) {
@@ -59,9 +87,7 @@ export function readHardenedText(file, { maxBytes = DEFAULT_MAX_ENTRY_BYTES, rea
       const read = fs.readSync(fd, chunk, 0, chunk.length, total);
       if (read === 0) break;
       total += read;
-      if (total > maxBytes) {
-        return { ok: false, kind: 'quarantined', text: null, quarantined: true, error: null };
-      }
+      if (total > maxBytes) return QUARANTINED;
       chunks.push(chunk.subarray(0, read));
     }
     return { ok: true, kind: 'ok', text: Buffer.concat(chunks).toString('utf8'), quarantined: false, error: null };
@@ -70,35 +96,18 @@ export function readHardenedText(file, { maxBytes = DEFAULT_MAX_ENTRY_BYTES, rea
     return { ok: false, kind: 'quarantined', text: null, quarantined: true, error };
   } finally {
     if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // ignore close failure
-      }
+      try { fs.closeSync(fd); } catch { /* ignore */ }
     }
   }
 }
 
-export function publishCasFile(
-  dir,
-  targetPath,
-  payload,
-  {
-    tmpPrefix = DEFAULT_TMP_PREFIX,
-    stampMs = null,
-    ensureDir = true,
-    mkdirSync = fs.mkdirSync,
-    chmodSync = fs.chmodSync,
-    openSync = fs.openSync,
-    writeFileSync = fs.writeFileSync,
-    fsyncSync = fs.fsyncSync,
-    closeSync = fs.closeSync,
-    linkSync = fs.linkSync,
-    unlinkSync = fs.unlinkSync,
-    utimesSync = fs.utimesSync,
-    onError = null,
-  } = {},
-) {
+export function publishCasFile(dir, targetPath, payload, opts = {}) {
+  const {
+    tmpPrefix = DEFAULT_TMP_PREFIX, stampMs = null, ensureDir = true,
+    mkdirSync = fs.mkdirSync, chmodSync = fs.chmodSync, openSync = fs.openSync,
+    writeFileSync = fs.writeFileSync, fsyncSync = fs.fsyncSync, closeSync = fs.closeSync,
+    linkSync = fs.linkSync, unlinkSync = fs.unlinkSync, utimesSync = fs.utimesSync, onError = null,
+  } = opts;
   if (ensureDir) ensureStoreDir(dir, { mkdirSync, chmodSync });
   const temp = path.join(dir, `${tmpPrefix}${process.pid}-${randomUUID()}`);
   const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
@@ -110,36 +119,17 @@ export function publishCasFile(
     closeSync(fd);
     fd = null;
     if (Number.isFinite(stampMs)) {
-      try {
-        const at = new Date(stampMs);
-        utimesSync(temp, at, at);
-      } catch {
-        // best-effort logical mtime stamp
-      }
+      try { const at = new Date(stampMs); utimesSync(temp, at, at); } catch { /* best-effort */ }
     }
     linkSync(temp, targetPath);
   } catch (error) {
-    if (fd !== null) {
-      try {
-        closeSync(fd);
-      } catch {
-        // ignore close failure
-      }
-    }
-    try {
-      unlinkSync(temp);
-    } catch {
-      // ignore cleanup failure
-    }
+    if (fd !== null) { try { closeSync(fd); } catch { /* ignore */ } }
+    unlinkBestEffort(temp, unlinkSync);
     if (error?.code === 'EEXIST') return { ok: false, conflict: true };
     if (onError) throw onError(error);
     throw error;
   }
-  try {
-    unlinkSync(temp);
-  } catch {
-    // ignore cleanup failure
-  }
+  unlinkBestEffort(temp, unlinkSync);
   return { ok: true, conflict: false };
 }
 
@@ -158,10 +148,7 @@ export function groupRevisionFiles(
     const revision = revFn(match);
     if (!Number.isInteger(revision) || revision < 1) continue;
     let list = groups.get(key);
-    if (!list) {
-      list = [];
-      groups.set(key, list);
-    }
+    if (!list) { list = []; groups.set(key, list); }
     list.push({ name, revision });
   }
   const cmp = sortOrder === 'desc' ? (a, b) => b.revision - a.revision : (a, b) => a.revision - b.revision;
@@ -175,25 +162,16 @@ export function tempOwnerAlive(name, prefix = DEFAULT_TMP_PREFIX) {
   if (!match) return false;
   const pid = Number(match[1]);
   if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === 'EPERM';
-  }
+  try { process.kill(pid, 0); return true; } catch (error) { return error?.code === 'EPERM'; }
 }
 
 export function sweepOrphanTemps(
   dir,
   names,
   {
-    prefixes = [DEFAULT_TMP_PREFIX],
-    nowMs,
-    realNowMs = Date.now(),
-    maxAgeMs = DEFAULT_ORPHAN_TMP_MAX_AGE_MS,
-    checkOwnerAlive = true,
-    statSync = fs.statSync,
-    unlinkSync = fs.unlinkSync,
+    prefixes = [DEFAULT_TMP_PREFIX], nowMs, realNowMs = Date.now(),
+    maxAgeMs = DEFAULT_ORPHAN_TMP_MAX_AGE_MS, checkOwnerAlive = true,
+    statSync = fs.statSync, unlinkSync = fs.unlinkSync,
   } = {},
 ) {
   if (!dir || !names) return 0;
@@ -204,18 +182,11 @@ export function sweepOrphanTemps(
     const file = path.join(dir, name);
     try {
       const stat = statSync(file);
-      const staleLogically = nowMs - stat.mtimeMs > maxAgeMs;
-      if (!staleLogically) continue;
-      if (checkOwnerAlive) {
-        const ownerAlive = tempOwnerAlive(name, matchedPrefix);
-        const staleReally = realNowMs - stat.mtimeMs > maxAgeMs;
-        if (ownerAlive && !staleReally) continue;
-      }
+      if (nowMs - stat.mtimeMs <= maxAgeMs) continue;
+      if (checkOwnerAlive && tempOwnerAlive(name, matchedPrefix) && realNowMs - stat.mtimeMs <= maxAgeMs) continue;
       unlinkSync(file);
       removed += 1;
-    } catch {
-      // best-effort cleanup
-    }
+    } catch { /* best-effort */ }
   }
   return removed;
 }

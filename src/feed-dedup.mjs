@@ -19,16 +19,17 @@
  * cooldown/burst state.
  */
 
-import { createHash } from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import {
   DEFAULT_ORPHAN_TMP_MAX_AGE_MS,
   groupRevisionFiles,
+  isoNow,
   publishCasFile,
   readdirSafe as casReaddirSafe,
   readHardenedText,
+  sha256Hex,
   sweepOrphanTemps,
+  unlinkBestEffort,
 } from './cas-store-primitives.mjs';
 
 export const FEED_DEDUP_VERSION = 1;
@@ -54,14 +55,6 @@ export class FeedDedupError extends Error {
     this.name = 'FeedDedupError';
     if (cause !== undefined) this.cause = cause;
   }
-}
-
-function sha256Hex(value) {
-  return createHash('sha256').update(value, 'utf8').digest('hex');
-}
-
-function isoNow(ms) {
-  return new Date(ms).toISOString();
 }
 
 function nfcNormalize(value) {
@@ -168,12 +161,12 @@ export function createFeedDedup({
     return entries;
   }
 
-  function parseEnvelope(text, file) {
+  function parseVersionedEnvelope(text, file, label, hashField) {
     let parsed;
     try {
       parsed = JSON.parse(text);
     } catch {
-      throw new FeedDedupError(`Feed dedup entry file is corrupt (${file}); refusing to read.`);
+      throw new FeedDedupError(`${label} is corrupt (${file}); refusing to read.`);
     }
     if (
       !parsed ||
@@ -181,12 +174,16 @@ export function createFeedDedup({
       parsed.store_version !== FEED_DEDUP_VERSION ||
       !Number.isInteger(parsed.revision) ||
       parsed.revision < 1 ||
-      typeof parsed.canonical_key !== 'string' ||
-      !/^[0-9a-f]{64}$/.test(parsed.canonical_key)
+      typeof parsed[hashField] !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(parsed[hashField])
     ) {
-      throw new FeedDedupError(`Feed dedup entry file is corrupt (${file}); invalid envelope.`);
+      throw new FeedDedupError(`${label} is corrupt (${file}); invalid envelope.`);
     }
     return parsed;
+  }
+
+  function parseEnvelope(text, file) {
+    return parseVersionedEnvelope(text, file, 'Feed dedup entry file', 'canonical_key');
   }
 
   function entryPath(canonicalKey, revision) {
@@ -204,28 +201,11 @@ export function createFeedDedup({
   }
 
   function chatHashOf(chat) {
-    return createHash('sha256').update(chat, 'utf8').digest('hex');
+    return sha256Hex(chat);
   }
 
   function parseChatEnvelope(text, file) {
-    let parsed;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      throw new FeedDedupError(`Feed chat file is corrupt (${file}); refusing to read.`);
-    }
-    if (
-      !parsed ||
-      typeof parsed !== 'object' ||
-      parsed.store_version !== FEED_DEDUP_VERSION ||
-      !Number.isInteger(parsed.revision) ||
-      parsed.revision < 1 ||
-      typeof parsed.chat_hash !== 'string' ||
-      !/^[0-9a-f]{64}$/.test(parsed.chat_hash)
-    ) {
-      throw new FeedDedupError(`Feed chat file is corrupt (${file}); invalid envelope.`);
-    }
-    return parsed;
+    return parseVersionedEnvelope(text, file, 'Feed chat file', 'chat_hash');
   }
 
   function readChatRevisions(chat) {
@@ -520,15 +500,8 @@ export function createFeedDedup({
     let compacted = 0;
     for (const [key, items] of groupRevisionFiles(names, FEED_ENTRY_RE).entries()) {
       const highest = items[items.length - 1];
-      const file = path.join(storeDir, highest.name);
-      const read = readText(file);
-      if (read.quarantined || read.text === null) continue;
-      let entry;
-      try {
-        entry = parseEnvelope(read.text, file);
-      } catch {
-        continue;
-      }
+      const entry = parseRevisionItems([highest], parseEnvelope)[0];
+      if (!entry) continue;
       if (entry.type === 'snapshot') continue;
       if (items.length < FEED_COMPACT_AFTER_REVISIONS) continue;
       // Snapshot FIRST (linkSync CAS), then unlink the old revisions.
@@ -540,16 +513,7 @@ export function createFeedDedup({
       });
       const published = publish(highest.revision + 1, snapshot);
       if (!published.ok) continue;
-      for (const item of items) {
-        const oldPath = path.join(storeDir, item.name);
-        try {
-          fs.unlinkSync(oldPath);
-        } catch (error) {
-          if (error?.code !== 'ENOENT') {
-            // best-effort exact-enumerated cleanup
-          }
-        }
-      }
+      for (const item of items) unlinkBestEffort(path.join(storeDir, item.name));
       compacted += 1;
     }
     return { compacted };

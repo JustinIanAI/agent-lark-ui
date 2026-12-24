@@ -27,7 +27,6 @@ export const DEFAULT_MAX_ATTEMPTS = 8;
 export const DEFAULT_LEASE_MS = 120_000;
 export const OUTBOX_MAX_ENTRY_BYTES = 256_000;
 export const OUTBOX_COMPACT_AFTER_MS = 86_400_000;
-export const OUTBOX_RETRY_LIMIT = 8;
 export const ORPHAN_TMP_MAX_AGE_MS = 600_000;
 
 const OUTBOX_ENTRY_RE = /^o-([0-9a-f]{64})-r(\d{6})\.json$/;

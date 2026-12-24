@@ -505,6 +505,10 @@ export function sanitizeDiagnostics(
   return result;
 }
 
+export function resolveDefaultHeaderTemplate(request) {
+  return headerTemplateFor(request);
+}
+
 export function buildCard(
   request,
   blocks,
@@ -513,6 +517,7 @@ export function buildCard(
     profile = FEISHU_CARD_V2_PROFILE,
     warnings = [],
     applyBudgetGuard = true,
+    headerTemplate,
   },
 ) {
   const header = {
@@ -523,7 +528,7 @@ export function buildCard(
         200,
       ),
     },
-    template: headerTemplateFor(request),
+    template: headerTemplate ?? headerTemplateFor(request),
   };
   const config = { width_mode: 'fill', update_multi: true };
   const rendered = renderL4Blocks(blocks, {

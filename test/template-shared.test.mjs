@@ -497,7 +497,7 @@ test('compileError formats structured error with templateName, field, and redact
   assert.equal(errCustom.errors[0].code, 'SECRET_IN_SUBJECT');
 });
 
-test('safeTechIdentifier supports normal and swapPickCandidateArgs modes', () => {
+test('safeTechIdentifier picks first secret-free seed matching pattern', () => {
   const pattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
   assert.equal(
     safeTechIdentifier([], ['seed-1', 'seed-2'], pattern, 32, 'id-'),
@@ -507,13 +507,9 @@ test('safeTechIdentifier supports normal and swapPickCandidateArgs modes', () =>
     safeTechIdentifier(['seed-1'], ['seed-1', 'seed-2'], pattern, 32, 'id-'),
     'seed-2',
   );
-  // With swapPickCandidateArgs: true, pickCandidate receives (secrets, seeds)
-  // so when secrets is empty it falls through to generateCandidate
-  const swapped = safeTechIdentifier([], ['seed-1'], pattern, 16, 'id-', {
-    swapPickCandidateArgs: true,
-  });
-  assert.ok(pattern.test(swapped));
-  assert.notEqual(swapped, 'seed-1');
+  const generated = safeTechIdentifier(['seed-1'], ['seed-1'], pattern, 16, 'id-');
+  assert.ok(pattern.test(generated));
+  assert.notEqual(generated, 'seed-1');
 });
 
 test('ensureTechText, ensureTechOptionalText, and repairTechStringList repair invalid fields', () => {

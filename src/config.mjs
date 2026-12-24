@@ -649,12 +649,12 @@ export function loadConfig({
   );
 
   const ackEmoji = resolveReactionEmoji(
-    getAny(['AGENT_ACK_EMOJI', 'FEISHU_ACK_EMOJI']),
+    getAny(['FEISHU_ACK_EMOJI', 'AGENT_ACK_EMOJI']),
     DEFAULT_ACK_EMOJI,
     'FEISHU_ACK_EMOJI (or AGENT_ACK_EMOJI)',
   );
   const doneEmoji = resolveReactionEmoji(
-    getAny(['AGENT_DONE_EMOJI', 'FEISHU_DONE_EMOJI']),
+    getAny(['FEISHU_DONE_EMOJI', 'AGENT_DONE_EMOJI']),
     DEFAULT_DONE_EMOJI,
     'FEISHU_DONE_EMOJI (or AGENT_DONE_EMOJI)',
   );

@@ -357,6 +357,18 @@ test('reaction emoji defaults, opt-outs and fail-closed validation', (t) => {
   assert.equal(legacy.ackEmoji, 'OK');
   assert.equal(legacy.doneEmoji, 'DONE');
 
+  const primaryWins = loadConfig({
+    env: {
+      FEISHU_ACK_EMOJI: 'THUMBSUP',
+      AGENT_ACK_EMOJI: 'OK',
+      FEISHU_DONE_EMOJI: 'CheckMark',
+      AGENT_DONE_EMOJI: 'DONE',
+    },
+    envFile,
+  });
+  assert.equal(primaryWins.ackEmoji, 'THUMBSUP');
+  assert.equal(primaryWins.doneEmoji, 'CheckMark');
+
   for (const invalid of ['On It', 'OnIt!', '👍', 'a\tb', 'a'.repeat(65), 'bad/type']) {
     for (const key of ['FEISHU_ACK_EMOJI', 'FEISHU_DONE_EMOJI']) {
       assert.throws(

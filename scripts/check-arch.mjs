@@ -47,6 +47,11 @@ const FORBIDDEN_EDGES = [
     reason: 'Channel adapters must import from ./contract.mjs, not the barrel ./index.mjs',
   },
   {
+    from: (rel) => rel === 'src/secret-scrub.mjs',
+    to: () => true,
+    reason: 'src/secret-scrub.mjs must remain a zero-dependency leaf module',
+  },
+  {
     from: (rel) => rel === 'src/pkg-meta.mjs',
     to: (rel) => rel === 'src/config.mjs',
     reason: 'src/pkg-meta.mjs must remain a zero-dependency leaf',

@@ -293,10 +293,13 @@ export {
   updateDecisionLifecycle,
   updateDecisionExecution,
   getDecisionStatus,
-  parseDecisionSendArgs,
-  DECISION_SEND_USAGE,
   DEFAULT_STORE_PATH,
 } from './decision-send.mjs';
+
+export {
+  parseDecisionSendArgs,
+  DECISION_SEND_USAGE,
+} from './decision-send-cli.mjs';
 
 export {
   deliverReply,
@@ -306,12 +309,15 @@ export {
   buildTextContent,
   parseMarkdownSegments,
   extractLeadingCardHeading,
-  parseReplyArgs,
-  REPLY_USAGE,
   REPLY_HEADER_TEMPLATES,
   MAX_MESSAGE_CHARS,
   MAX_REPLY_TITLE_LENGTH,
 } from './reply.mjs';
+
+export {
+  parseReplyArgs,
+  REPLY_USAGE,
+} from './reply-cli.mjs';
 
 export {
   ConfigError,
@@ -372,12 +378,15 @@ export {
 } from './media.mjs';
 
 export {
-  IMAGE_SEND_USAGE,
   ImageSendError,
-  parseImageSendArgs,
   buildImageCard,
   sendImageMessage,
 } from './image-send.mjs';
+
+export {
+  IMAGE_SEND_USAGE,
+  parseImageSendArgs,
+} from './image-send-cli.mjs';
 
 export {
   NATIVE_TABLE_MAX_COLUMNS,
@@ -402,12 +411,15 @@ export {
 } from './table-card.mjs';
 
 export {
-  TABLE_SEND_USAGE,
-  UsageError,
   TableSendError,
-  parseTableSendArgs,
   sendTableCard,
 } from './table-send.mjs';
+
+export {
+  TABLE_SEND_USAGE,
+  UsageError,
+  parseTableSendArgs,
+} from './table-send-cli.mjs';
 
 export {
   WEBHOOK_TIMEOUT_MS,

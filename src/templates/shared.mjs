@@ -6,6 +6,11 @@
  * flags where template implementations currently diverge.
  */
 
+import {
+  deepFreeze,
+  isHttpUrl,
+  isPlainObject,
+} from '../internal/utils.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
 import { renderL4Blocks } from '../l4-pipeline.mjs';
 import { headerTemplateFor } from '../hitl-card.mjs';
@@ -19,10 +24,10 @@ import {
 
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
-const UNSAFE_MARKDOWN_URL_RE = /[\s()[\]<>`\\]/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const MAX_URL = 2000;
 const MAX_SOURCE_BOT = 64;
+
+export { deepFreeze, isHttpUrl, isPlainObject };
 
 export class TemplateValidationError extends Error {
   constructor(result) {
@@ -45,14 +50,6 @@ export class TemplateValidationError extends Error {
   }
 }
 
-export function isPlainObject(value) {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
 export function missingEntry(field, why, hint) {
   return { field, why, hint };
 }
@@ -73,44 +70,12 @@ export function truncateText(text, max) {
   return `${text.slice(0, max - 1)}…`;
 }
 
-export function deepFreeze(value, seen = new WeakSet()) {
-  if (value === null || typeof value !== 'object') return value;
-  if (seen.has(value)) return value;
-  seen.add(value);
-  for (const key of Reflect.ownKeys(value)) {
-    const desc = Object.getOwnPropertyDescriptor(value, key);
-    if (desc && Object.prototype.hasOwnProperty.call(desc, 'value')) {
-      deepFreeze(desc.value, seen);
-    }
-  }
-  return Object.freeze(value);
-}
-
 export function normalizeMultiline(value) {
   if (typeof value !== 'string') return value;
   return value.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 }
 
 export { MIN_CHUNK_LIMIT, chunkMarkdown } from './markdown-chunk.mjs';
-
-export function isHttpUrl(value, { max = MAX_URL } = {}) {
-  if (typeof value !== 'string') return false;
-  if (
-    value.trim() === '' ||
-    value.trim() !== value ||
-    value.length > max ||
-    SINGLE_LINE_CONTROL_RE.test(value) ||
-    UNSAFE_MARKDOWN_URL_RE.test(value)
-  ) {
-    return false;
-  }
-  try {
-    const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
 
 export function sanitizeInputValue(value, secrets, options = {}) {
   const { sanitizeKeys = false } = options;

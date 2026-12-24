@@ -15,7 +15,7 @@ import {
   validateDecisionExecutionInput,
 } from '../../decision-send.mjs';
 import { createFeishuClient, loadSdk } from '../../sdk.mjs';
-import { scrubText } from '../sanitize.mjs';
+import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import { invalidToolArguments } from '../validator.mjs';
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
@@ -67,7 +67,7 @@ export function createLifecycleHandlers(ctx) {
           code: 'STORE_ERROR',
           tool: toolName,
           request_id: requestId,
-          message: scrubText(
+          message: scrubConfiguredSecrets(
             error?.message ?? 'decision store error',
             activeSecrets(),
           ).split('\n')[0],
@@ -92,7 +92,7 @@ export function createLifecycleHandlers(ctx) {
         code: 'CONFIG_ERROR',
         tool: toolName,
         request_id: requestId,
-        message: scrubText(
+        message: scrubConfiguredSecrets(
           error?.message ?? 'configuration error',
           baseSecrets,
         ).split('\n')[0],
@@ -110,7 +110,7 @@ export function createLifecycleHandlers(ctx) {
         code: 'CHANNEL_INIT_ERROR',
         tool: toolName,
         request_id: requestId,
-        message: scrubText(
+        message: scrubConfiguredSecrets(
           error?.message ?? 'channel initialization failed',
           secrets,
         ).split('\n')[0],
@@ -128,7 +128,7 @@ export function createLifecycleHandlers(ctx) {
         now: clock,
       });
       if (typeof result?.patch_error === 'string') {
-        result.patch_error = scrubText(result.patch_error, secrets).split(
+        result.patch_error = scrubConfiguredSecrets(result.patch_error, secrets).split(
           '\n',
         )[0];
       }
@@ -139,7 +139,7 @@ export function createLifecycleHandlers(ctx) {
         code: 'LIFECYCLE_FAILED',
         tool: toolName,
         request_id: requestId,
-        message: scrubText(
+        message: scrubConfiguredSecrets(
           error?.message ?? 'decision lifecycle update failed',
           secrets,
         ).split('\n')[0],
@@ -193,7 +193,7 @@ export function createLifecycleHandlers(ctx) {
           code: 'STORE_ERROR',
           tool: toolName,
           request_id: requestId,
-          message: scrubText(
+          message: scrubConfiguredSecrets(
             error?.message ?? 'decision store error',
             activeSecrets(),
           ).split(/\r?\n/)[0],
@@ -219,7 +219,7 @@ export function createLifecycleHandlers(ctx) {
           code: 'CONFIG_ERROR',
           tool: toolName,
           request_id: requestId,
-          message: scrubText(
+          message: scrubConfiguredSecrets(
             error?.message ?? 'configuration error',
             baseSecrets,
           ).split(/\r?\n/)[0],
@@ -238,7 +238,7 @@ export function createLifecycleHandlers(ctx) {
         code: 'CHANNEL_INIT_ERROR',
         tool: toolName,
         request_id: requestId,
-        message: scrubText(
+        message: scrubConfiguredSecrets(
           error?.message ?? 'channel initialization failed',
           secrets,
         ).split(/\r?\n/)[0],
@@ -259,7 +259,7 @@ export function createLifecycleHandlers(ctx) {
         secrets,
       });
       if (typeof result?.patch_error === 'string') {
-        result.patch_error = scrubText(result.patch_error, secrets).split(
+        result.patch_error = scrubConfiguredSecrets(result.patch_error, secrets).split(
           /\r?\n/,
         )[0];
       }
@@ -270,7 +270,7 @@ export function createLifecycleHandlers(ctx) {
         code: 'STORE_ERROR',
         tool: toolName,
         request_id: requestId,
-        message: scrubText(
+        message: scrubConfiguredSecrets(
           error?.message ?? 'decision execution update failed',
           secrets,
         ).split(/\r?\n/)[0],
@@ -290,7 +290,7 @@ export function createLifecycleHandlers(ctx) {
         code: 'STORE_ERROR',
         tool: 'get_decision_status',
         request_id: requestId,
-        message: scrubText(
+        message: scrubConfiguredSecrets(
           error?.message ?? 'decision store error',
           activeSecrets(),
         ).split(/\r?\n/)[0],

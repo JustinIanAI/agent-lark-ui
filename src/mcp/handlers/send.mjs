@@ -30,6 +30,7 @@ import { commitInboundAck, waitForAckablePreflight } from '../../inbound-ack.mjs
 import { createConfiguredInbox } from '../../inbox-consumer.mjs';
 import { completeMessageReaction } from '../../reactions.mjs';
 import { createFeishuClient, loadSdk } from '../../sdk.mjs';
+import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import {
   sanitizeTemplateDiagnostic,
   sanitizeTemplatePayload,
@@ -38,7 +39,6 @@ import { getRegisteredComposerAdapter } from '../../ui-composer.mjs';
 import {
   sanitizeDeepValue,
   scrubFilesystemPaths,
-  scrubText,
 } from '../sanitize.mjs';
 import { LAYOUT_HINTS } from '../schemas.mjs';
 import { invalidToolArguments, isPlainObject } from '../validator.mjs';
@@ -840,7 +840,7 @@ export function createSendHandler(ctx) {
       try {
         ackInbox = createConfiguredInbox(config, {
           now: inboxNow,
-          scrubber: (text) => scrubText(text, activeSecrets()),
+          scrubber: (text) => scrubConfiguredSecrets(text, activeSecrets()),
           ensure: false,
         });
       } catch (error) {

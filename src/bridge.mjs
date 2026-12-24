@@ -15,7 +15,7 @@
 import { DedupeCache } from './dedupe.mjs';
 import { createCardActionHandler } from './hitl-callback.mjs';
 import { HitlRequestStore } from './hitl-store.mjs';
-import { PACKAGE_ROOT, resolveHitlStorePath } from './config.mjs';
+import { DEFAULT_INBOUND_GC_MS, PACKAGE_ROOT, resolveHitlStorePath } from './config.mjs';
 import { createAuditLog } from './audit-metrics.mjs';
 import { createOutboxStore } from './outbox-store.mjs';
 import {
@@ -49,6 +49,8 @@ import {
   deriveContextHintFromRecord,
   normalizeContextHint,
 } from './context-hint.mjs';
+
+export { DEFAULT_INBOUND_GC_MS };
 
 /** Service secrets that must never appear in an expansion failure reason. */
 function mergeForwardSecrets(config) {
@@ -409,16 +411,35 @@ export function createIncomingHandler({
     return promise;
   }
 
+  function mergeSnapshotRecords(records, updates) {
+    if (!Array.isArray(records) || !Array.isArray(updates) || updates.length === 0) {
+      return records;
+    }
+    const byId = new Map(updates.map((record) => [record.message_id, record]));
+    return records.map((record) => byId.get(record.message_id) ?? record);
+  }
+
   async function dispatchChat(chatId, { steerOnly = false } = {}) {
     if (inboundDisabled) return;
     if (!inbox) return;
-    inbox.reclaimExpiredLease({ at: nowMs() });
-    inbox.reclaimExpiredEnrichment({ at: nowMs() });
+    let records = typeof inbox.snapshot === 'function' ? inbox.snapshot() : null;
+    const recoveredLeases = inbox.reclaimExpiredLease(
+      records ? { at: nowMs(), records } : { at: nowMs() },
+    );
+    records = mergeSnapshotRecords(records, recoveredLeases);
+    const recoveredEnrichments = inbox.reclaimExpiredEnrichment(
+      records ? { at: nowMs(), records } : { at: nowMs() },
+    );
+    records = mergeSnapshotRecords(records, recoveredEnrichments);
     // Bounded drain: claim one group at a time; on success keep draining,
     // on failure release/dead-letter and stop so the remaining groups stay
     // unclaimed for the next tick/notify.
     for (let groupIndex = 0; groupIndex < 100; groupIndex += 1) {
-      const claimed = inbox.claimBatch(chatId, { at: nowMs(), steerOnly });
+      const claimOptions =
+        groupIndex === 0 && records
+          ? { at: nowMs(), steerOnly, records }
+          : { at: nowMs(), steerOnly };
+      const claimed = inbox.claimBatch(chatId, claimOptions);
       if (claimed.length === 0) break;
       const ids = claimed.map((record) => record.message_id);
       const batchId = claimed[0].batch_id;
@@ -724,10 +745,45 @@ export function createIncomingHandler({
     if (inboundDisabled) return [];
     if (!inbox) return [];
     const nowValue = at ?? nowMs();
-    inbox.reclaimExpiredLease({ at: nowValue });
-    inbox.reclaimExpiredEnrichment({ at: nowValue });
-    for (const chatId of inbox.listChatIds()) {
-      for (const record of inbox.listByChat(chatId)) {
+    let records = typeof inbox.snapshot === 'function' ? inbox.snapshot() : null;
+    const recoveredLeases = inbox.reclaimExpiredLease(
+      records ? { at: nowValue, records } : { at: nowValue },
+    );
+    records = mergeSnapshotRecords(records, recoveredLeases);
+    const recoveredEnrichments = inbox.reclaimExpiredEnrichment(
+      records ? { at: nowValue, records } : { at: nowValue },
+    );
+    records = mergeSnapshotRecords(records, recoveredEnrichments);
+
+    let byChat;
+    if (records) {
+      byChat = new Map();
+      for (const record of records) {
+        if (!record?.chat_id) continue;
+        let list = byChat.get(record.chat_id);
+        if (!list) {
+          list = [];
+          byChat.set(record.chat_id, list);
+        }
+        list.push(record);
+      }
+      for (const list of byChat.values()) {
+        list.sort(
+          (a, b) =>
+            b.received_at - a.received_at ||
+            b.state_version - a.state_version ||
+            b.message_id.localeCompare(a.message_id),
+        );
+      }
+    } else {
+      byChat = new Map();
+      for (const chatId of inbox.listChatIds()) {
+        byChat.set(chatId, inbox.listByChat(chatId));
+      }
+    }
+
+    for (const [chatId, chatRecords] of byChat) {
+      for (const record of chatRecords) {
         if (record.state !== 'received') continue;
         if (record.enrichment === 'pending') {
           scheduleNow(record);
@@ -740,8 +796,8 @@ export function createIncomingHandler({
     if (ackTimeoutMs > 0) {
       const groups = new Map();
       const timeoutDeadLetters = new Map();
-      for (const chatId of inbox.listChatIds()) {
-        for (const record of inbox.listByChat(chatId)) {
+      for (const chatRecords of byChat.values()) {
+        for (const record of chatRecords) {
           if (record.state !== 'dispatched') continue;
           const age = nowValue - (record.dispatched_at ?? 0);
           if (age < ackTimeoutMs * 2 ** Math.max(0, record.attempts - 1)) continue;
@@ -1487,6 +1543,7 @@ export async function startBridge({
 
   let tickTimer = null;
   let sweepTimer = null;
+  let gcTimer = null;
   const scheduleSweep = createSweepScheduler(
     () =>
       runInboundSweep({
@@ -1520,6 +1577,10 @@ export async function startBridge({
     if (sweepTimer) {
       clearInterval(sweepTimer);
       sweepTimer = null;
+    }
+    if (gcTimer) {
+      clearInterval(gcTimer);
+      gcTimer = null;
     }
     outboxScheduler?.stop();
   };
@@ -1604,6 +1665,22 @@ export async function startBridge({
     runSweep();
     sweepTimer = setInterval(() => runSweep(), Number(config.inboundSweepMs));
     if (typeof sweepTimer.unref === 'function') sweepTimer.unref();
+  }
+  const gcIntervalMs =
+    config.inboundGcMs === undefined || config.inboundGcMs === null
+      ? DEFAULT_INBOUND_GC_MS
+      : Number(config.inboundGcMs);
+  if (inbox && !inboundDisabled && Number.isFinite(gcIntervalMs) && gcIntervalMs > 0) {
+    gcTimer = setInterval(() => {
+      try {
+        inbox.gc({ at: Date.now() });
+      } catch (error) {
+        logger.warn('inbound inbox gc failed', {
+          error: sanitizeError(error, { secrets: mergeForwardSecrets(config) }),
+        });
+      }
+    }, gcIntervalMs);
+    if (typeof gcTimer.unref === 'function') gcTimer.unref();
   }
 
   return {

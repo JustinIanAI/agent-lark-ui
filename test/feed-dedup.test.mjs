@@ -6,7 +6,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { createFeedDedup, FeedDedupError } from '../src/feed-dedup.mjs';
+import {
+  createFeedDedup,
+  FEED_COMPACT_AFTER_REVISIONS,
+  FEED_DEDUP_VERSION,
+  FeedDedupError,
+} from '../src/feed-dedup.mjs';
+import { sha256Hex } from '../src/internal/utils.mjs';
 import { sendDecisionRequest } from '../src/decision-send.mjs';
 import { main } from '../src/decision-send-cli.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
@@ -512,4 +518,278 @@ fs.appendFileSync(outcomeFile, JSON.stringify({ dedupKey, action: guard.decide({
   const coalescesCount = sends.filter((action) => action === 'coalesce').length;
   assert.equal(sendsCount, 1, `exactly 1 send across 4 concurrent keys (got ${sendsCount})`);
   assert.equal(coalescesCount, 3, `exactly 3 coalesces (got ${coalescesCount})`);
+});
+
+test('perf regression: decide() reads only latest target key and chat revisions without scanning unrelated keys', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'feed.json');
+  const storeDir = `${file}.d`;
+  fs.mkdirSync(storeDir, { recursive: true });
+
+  const chatId = 'oc_chat_perf';
+  const targetKey = 'target-key';
+  const targetHash = sha256Hex(JSON.stringify([chatId, targetKey]));
+  const chatHash = sha256Hex(chatId);
+  const nowMs = Date.parse(NOW);
+  const oldAt = new Date(nowMs - 600_000).toISOString();
+  const recentAt = new Date(nowMs - 5_000).toISOString();
+
+  // Seed 20 unrelated keys x 3 revisions each.
+  for (let i = 0; i < 20; i += 1) {
+    const otherHash = sha256Hex(JSON.stringify([chatId, `unrelated-${i}`]));
+    for (let r = 1; r <= 3; r += 1) {
+      fs.writeFileSync(
+        path.join(storeDir, `f-${otherHash}-r${String(r).padStart(6, '0')}.json`),
+        JSON.stringify({
+          store_version: FEED_DEDUP_VERSION,
+          revision: r,
+          canonical_key: otherHash,
+          chat_id: chatId,
+          type: 'entry',
+          last_sent_at: oldAt,
+          window: [{ at: oldAt, priority: 'normal', subject_id: null }],
+          created_at: oldAt,
+          updated_at: oldAt,
+        }),
+        'utf8',
+      );
+    }
+  }
+
+  // Seed 5 revisions for target key (all expired so target key can send).
+  for (let r = 1; r <= 5; r += 1) {
+    fs.writeFileSync(
+      path.join(storeDir, `f-${targetHash}-r${String(r).padStart(6, '0')}.json`),
+      JSON.stringify({
+        store_version: FEED_DEDUP_VERSION,
+        revision: r,
+        canonical_key: targetHash,
+        chat_id: chatId,
+        type: 'entry',
+        last_sent_at: oldAt,
+        window: [{ at: oldAt, priority: 'normal', subject_id: null }],
+        created_at: oldAt,
+        updated_at: oldAt,
+      }),
+      'utf8',
+    );
+  }
+
+  // Seed 10 chat revisions; latest revision has 1 live send (cap is 2).
+  for (let r = 1; r <= 10; r += 1) {
+    fs.writeFileSync(
+      path.join(storeDir, `chat-${chatHash}-r${String(r).padStart(6, '0')}.json`),
+      JSON.stringify({
+        store_version: FEED_DEDUP_VERSION,
+        revision: r,
+        chat_hash: chatHash,
+        chat_id: chatId,
+        type: 'chat',
+        window: [{ key: sha256Hex(JSON.stringify([chatId, 'other'])), at: recentAt, priority: 'normal', subject_id: null }],
+        created_at: recentAt,
+        updated_at: recentAt,
+      }),
+      'utf8',
+    );
+  }
+
+  const guard = createFeedDedup({
+    filePath: file,
+    now: () => NOW,
+    cooldownMs: 30_000,
+    burstWindowMs: 300_000,
+    burstCapPerWindow: 2,
+  });
+
+  const trackReads = (fn) => {
+    const readFiles = [];
+    const origLstat = fs.lstatSync;
+    fs.lstatSync = (targetPath, ...rest) => {
+      if (typeof targetPath === 'string' && targetPath.startsWith(storeDir)) {
+        readFiles.push(path.basename(targetPath));
+      }
+      return origLstat.call(fs, targetPath, ...rest);
+    };
+    try {
+      return { result: fn(), readFiles };
+    } finally {
+      fs.lstatSync = origLstat;
+    }
+  };
+
+  // 1. Normal send reads only latest target revision (r000005), latest chat revision (r000010),
+  // and post-link verification of the newly published target revision (r000006).
+  const sendRun = trackReads(() =>
+    guard.decide({
+      chatId,
+      dedupKey: targetKey,
+      priority: 'normal',
+      urgency: 'normal',
+      subjectId: null,
+      eventType: 'run',
+      at: NOW,
+    }),
+  );
+  assert.equal(sendRun.result.action, 'send');
+  assert.deepEqual(sendRun.readFiles, [
+    `f-${targetHash}-r000005.json`,
+    `chat-${chatHash}-r000010.json`,
+    `f-${targetHash}-r000006.json`,
+  ]);
+
+  // 2. Burst-cap coalesce for a fresh key reads only latest chat revision (r000011),
+  // never scans unrelated f-* files, and reports accurate suppressed_count.
+  const coalesceRun = trackReads(() =>
+    guard.decide({
+      chatId,
+      dedupKey: 'brand-new-key',
+      priority: 'normal',
+      urgency: 'normal',
+      subjectId: null,
+      eventType: 'run',
+      at: NOW,
+    }),
+  );
+  assert.equal(coalesceRun.result.action, 'coalesce');
+  assert.equal(coalesceRun.result.reason, 'burst_cap_exceeded');
+  assert.equal(coalesceRun.result.suppressed_count, 2);
+  assert.deepEqual(coalesceRun.readFiles, [`chat-${chatHash}-r000011.json`]);
+});
+
+test('perf regression: descending revision lookup falls back when highest revision is corrupt', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'feed.json');
+  const storeDir = `${file}.d`;
+  fs.mkdirSync(storeDir, { recursive: true });
+
+  const chatId = 'oc_corrupt_fallback';
+  const keyHash = sha256Hex(JSON.stringify([chatId, 'k-fallback']));
+  const chatHash = sha256Hex(chatId);
+
+  // Valid r1 (within cooldown) + corrupt r2 for the entry key.
+  fs.writeFileSync(
+    path.join(storeDir, `f-${keyHash}-r000001.json`),
+    JSON.stringify({
+      store_version: FEED_DEDUP_VERSION,
+      revision: 1,
+      canonical_key: keyHash,
+      chat_id: chatId,
+      type: 'entry',
+      last_sent_at: NOW,
+      window: [{ at: NOW, priority: 'normal', subject_id: null }],
+      created_at: NOW,
+      updated_at: NOW,
+    }),
+    'utf8',
+  );
+  fs.writeFileSync(path.join(storeDir, `f-${keyHash}-r000002.json`), '{corrupt-json', 'utf8');
+
+  // Valid r1 (at burst cap) + corrupt r2 for the chat file.
+  fs.writeFileSync(
+    path.join(storeDir, `chat-${chatHash}-r000001.json`),
+    JSON.stringify({
+      store_version: FEED_DEDUP_VERSION,
+      revision: 1,
+      chat_hash: chatHash,
+      chat_id: chatId,
+      type: 'chat',
+      window: [{ key: keyHash, at: NOW, priority: 'normal', subject_id: null }],
+      created_at: NOW,
+      updated_at: NOW,
+    }),
+    'utf8',
+  );
+  fs.writeFileSync(path.join(storeDir, `chat-${chatHash}-r000002.json`), '{corrupt-json', 'utf8');
+
+  const guard = createFeedDedup({
+    filePath: file,
+    now: () => NOW,
+    cooldownMs: 30_000,
+    burstWindowMs: 300_000,
+    burstCapPerWindow: 1,
+  });
+
+  // Cooldown from f-*-r000001 still applies despite corrupt r000002.
+  const cooldownDecision = guard.decide({
+    chatId,
+    dedupKey: 'k-fallback',
+    priority: 'normal',
+    urgency: 'normal',
+    subjectId: null,
+    eventType: 'run',
+    at: NOW,
+  });
+  assert.equal(cooldownDecision.action, 'suppress');
+  assert.equal(cooldownDecision.reason, 'cooldown_active');
+
+  // Burst cap from chat-*-r000001 still applies despite corrupt r000002.
+  const burstDecision = guard.decide({
+    chatId,
+    dedupKey: 'k-other',
+    priority: 'normal',
+    urgency: 'normal',
+    subjectId: null,
+    eventType: 'run',
+    at: NOW,
+  });
+  assert.equal(burstDecision.action, 'coalesce');
+  assert.equal(burstDecision.reason, 'burst_cap_exceeded');
+  assert.equal(burstDecision.suppressed_count, 1);
+});
+
+test('perf regression: compact() compacts chat-* revisions into a single chat_snapshot preserving burst window', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'feed.json');
+  const storeDir = `${file}.d`;
+  const totalSends = FEED_COMPACT_AFTER_REVISIONS + 4;
+  const guard = createFeedDedup({
+    filePath: file,
+    now: () => NOW,
+    cooldownMs: 1_000,
+    burstWindowMs: 300_000,
+    burstCapPerWindow: totalSends,
+  });
+
+  // Send across distinct keys so only the chat-* revision chain reaches >= FEED_COMPACT_AFTER_REVISIONS.
+  for (let i = 0; i < totalSends; i += 1) {
+    const decision = guard.decide({
+      chatId: 'oc_compact_chat',
+      dedupKey: `distinct-key-${i}`,
+      priority: 'normal',
+      urgency: 'normal',
+      subjectId: null,
+      eventType: 'run',
+      at: NOW,
+    });
+    assert.equal(decision.action, 'send');
+  }
+
+  const beforeChatFiles = fs.readdirSync(storeDir).filter((name) => name.startsWith('chat-'));
+  assert.equal(beforeChatFiles.length, totalSends);
+
+  const compactResult = guard.compact();
+  assert.equal(compactResult.compacted, 1, 'compacts the single chat-* group');
+
+  const afterFiles = fs.readdirSync(storeDir);
+  const afterChatFiles = afterFiles.filter((name) => name.startsWith('chat-'));
+  assert.equal(afterChatFiles.length, 1, 'superseded chat-* revisions must be unlinked');
+
+  const chatSnapshot = JSON.parse(fs.readFileSync(path.join(storeDir, afterChatFiles[0]), 'utf8'));
+  assert.equal(chatSnapshot.type, 'chat_snapshot');
+  assert.equal(chatSnapshot.revision, totalSends + 1);
+  assert.equal(chatSnapshot.window.length, totalSends);
+
+  // Active burst window entries must still enforce the burst cap after compaction.
+  const next = guard.decide({
+    chatId: 'oc_compact_chat',
+    dedupKey: 'post-compact-key',
+    priority: 'normal',
+    urgency: 'normal',
+    subjectId: null,
+    eventType: 'run',
+    at: NOW,
+  });
+  assert.equal(next.action, 'coalesce');
+  assert.equal(next.reason, 'burst_cap_exceeded');
+  assert.equal(next.suppressed_count, totalSends);
 });

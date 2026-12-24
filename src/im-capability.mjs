@@ -11,6 +11,8 @@
  * stub adapters for other IMs.
  */
 
+import { deepFreeze, isPlainObject } from './internal/utils.mjs';
+
 export class ImCapabilityProfile extends Error {
   /**
    * @param {{code: string, path: string, message: string}} issue
@@ -194,7 +196,7 @@ function checkIntegerField(errors, value, path, [min, max]) {
 function normalizeTableProfileInput(input, errors, path = '$.table') {
   const normalized = cloneTableProfileDefaults();
   if (input === undefined) return normalized;
-  if (!isPlainObject(input)) {
+  if (!isPlainObject(input, { allowNullPrototype: false })) {
     errors.push({ code: 'INVALID_TYPE', path, message: 'must be a plain object' });
     return normalized;
   }
@@ -228,7 +230,7 @@ function normalizeTableProfileInput(input, errors, path = '$.table') {
   }
 
   if (input.column_px_bounds !== undefined) {
-    if (!isPlainObject(input.column_px_bounds)) {
+    if (!isPlainObject(input.column_px_bounds, { allowNullPrototype: false })) {
       errors.push({
         code: 'INVALID_TYPE',
         path: `${path}.column_px_bounds`,
@@ -266,7 +268,7 @@ function normalizeTableProfileInput(input, errors, path = '$.table') {
   }
 
   if (input.freeze_first_column !== undefined) {
-    if (!isPlainObject(input.freeze_first_column)) {
+    if (!isPlainObject(input.freeze_first_column, { allowNullPrototype: false })) {
       errors.push({
         code: 'INVALID_TYPE',
         path: `${path}.freeze_first_column`,
@@ -308,7 +310,7 @@ function normalizeTableProfileInput(input, errors, path = '$.table') {
   }
 
   if (input.pagination !== undefined) {
-    if (!isPlainObject(input.pagination)) {
+    if (!isPlainObject(input.pagination, { allowNullPrototype: false })) {
       errors.push({
         code: 'INVALID_TYPE',
         path: `${path}.pagination`,
@@ -421,7 +423,7 @@ function normalizeTableProfileInput(input, errors, path = '$.table') {
   }
 
   if (input.hard_limits !== undefined) {
-    if (!isPlainObject(input.hard_limits)) {
+    if (!isPlainObject(input.hard_limits, { allowNullPrototype: false })) {
       errors.push({
         code: 'INVALID_TYPE',
         path: `${path}.hard_limits`,
@@ -502,7 +504,7 @@ export function resolveTableProfile(profile = FEISHU_CARD_V2_PROFILE) {
   const activeProfile =
     profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
   const table = activeProfile.table;
-  if (!isPlainObject(table)) {
+  if (!isPlainObject(table, { allowNullPrototype: false })) {
     return cloneTableProfileDefaults();
   }
   const defaults = cloneTableProfileDefaults();
@@ -511,19 +513,19 @@ export function resolveTableProfile(profile = FEISHU_CARD_V2_PROFILE) {
     ...table,
     column_px_bounds: {
       ...defaults.column_px_bounds,
-      ...(isPlainObject(table.column_px_bounds) ? table.column_px_bounds : {}),
+      ...(isPlainObject(table.column_px_bounds, { allowNullPrototype: false }) ? table.column_px_bounds : {}),
     },
     freeze_first_column: {
       ...defaults.freeze_first_column,
-      ...(isPlainObject(table.freeze_first_column) ? table.freeze_first_column : {}),
+      ...(isPlainObject(table.freeze_first_column, { allowNullPrototype: false }) ? table.freeze_first_column : {}),
     },
     pagination: {
       ...defaults.pagination,
-      ...(isPlainObject(table.pagination) ? table.pagination : {}),
+      ...(isPlainObject(table.pagination, { allowNullPrototype: false }) ? table.pagination : {}),
     },
     hard_limits: {
       ...defaults.hard_limits,
-      ...(isPlainObject(table.hard_limits) ? table.hard_limits : {}),
+      ...(isPlainObject(table.hard_limits, { allowNullPrototype: false }) ? table.hard_limits : {}),
     },
   };
 }
@@ -557,15 +559,6 @@ export const DEFAULT_INTENT_HEADER_TEMPLATES = Object.freeze({
   error: 'red',
 });
 
-function isPlainObject(value) {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    Object.getPrototypeOf(value) === Object.prototype
-  );
-}
-
 function reject(issue) {
   throw new ImCapabilityProfile(issue);
 }
@@ -595,7 +588,7 @@ function requireFlag(errors, value, path) {
 }
 
 function validateProfile(input) {
-  if (!isPlainObject(input)) {
+  if (!isPlainObject(input, { allowNullPrototype: false })) {
     reject({ code: 'INVALID_TYPE', path: '$', message: 'profile must be a plain object' });
   }
   const errors = [];
@@ -655,7 +648,7 @@ function validateProfile(input) {
 
 
   if (input.intent_header_templates !== undefined) {
-    if (!isPlainObject(input.intent_header_templates)) {
+    if (!isPlainObject(input.intent_header_templates, { allowNullPrototype: false })) {
       errors.push({
         code: 'INVALID_TYPE',
         path: '$.intent_header_templates',
@@ -726,16 +719,6 @@ function validateProfile(input) {
   }
 }
 
-function deepFreeze(value, seen = new WeakSet()) {
-  if (value === null || typeof value !== 'object') return value;
-  if (seen.has(value)) return value;
-  seen.add(value);
-  for (const key of Reflect.ownKeys(value)) {
-    deepFreeze(value[key], seen);
-  }
-  return Object.freeze(value);
-}
-
 /**
  * Validate, deep-freeze and return an IM capability profile.
  *
@@ -750,7 +733,7 @@ export function createImCapabilityProfile(input) {
     normalized.intent_header_templates = { ...DEFAULT_INTENT_HEADER_TEMPLATES };
   }
   normalized.table = normalizeTableProfileInput(input.table, []);
-  return deepFreeze(normalized);
+  return deepFreeze(normalized, { ownDataOnly: false });
 }
 
 export const FEISHU_CARD_V2_PROFILE = Object.freeze(
@@ -849,7 +832,7 @@ export function headerTemplateForIntent(
   let mapped;
   if (templates === undefined) {
     mapped = DEFAULT_INTENT_HEADER_TEMPLATES[intent];
-  } else if (!isPlainObject(templates)) {
+  } else if (!isPlainObject(templates, { allowNullPrototype: false })) {
     throw new ImCapabilityProfile({
       code: 'INVALID_TYPE',
       path: '$.intent_header_templates',

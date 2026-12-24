@@ -5,7 +5,7 @@
 
 import path from 'node:path';
 
-import { scrubConfiguredSecrets } from '../security/redact.mjs';
+import { normalizeSecrets, scrubConfiguredSecrets } from '../secret-scrub.mjs';
 import {
   sanitizeTemplateDiagnostic,
   sanitizeTemplatePayload,
@@ -73,12 +73,6 @@ export class ExternalTemplateLoadError extends Error {
   }
 }
 
-export function normalizeSecrets(values) {
-  return [...new Set(
-    values.filter((value) => typeof value === 'string' && value.length > 0),
-  )].sort((left, right) => right.length - left.length);
-}
-
 export function collectInboxPathForms(env, config) {
   const values = [];
   const add = (value) => {
@@ -136,10 +130,6 @@ export function collectSecrets(env, config, extra = []) {
   return normalizeSecrets(values);
 }
 
-export function scrubText(value, secrets) {
-  return scrubConfiguredSecrets(value, secrets);
-}
-
 const FILESYSTEM_PATH_LEAK_RE =
   /(^|[\s"'(=:[{])(?:[A-Za-z]:[\\/]|\/)(?:[^\s"'`<>|,;:()[\]{}]+)/g;
 
@@ -155,7 +145,7 @@ export function sanitizeDeepValue(
 ) {
   if (typeof value === 'string') {
     if (diagnostic) return sanitizeTemplateDiagnostic(value, secrets);
-    const scrubbed = scrubText(value, secrets);
+    const scrubbed = scrubConfiguredSecrets(value, secrets);
     return singleLine ? scrubbed.split(/\r?\n/)[0] : scrubbed;
   }
   if (value === null || typeof value !== 'object') return value;
@@ -166,8 +156,8 @@ export function sanitizeDeepValue(
       message: diagnostic
         ? sanitizeTemplateDiagnostic(value.message ?? 'error', secrets)
         : singleLine
-          ? scrubText(value.message ?? 'error', secrets).split(/\r?\n/)[0]
-          : scrubText(value.message ?? 'error', secrets),
+          ? scrubConfiguredSecrets(value.message ?? 'error', secrets).split(/\r?\n/)[0]
+          : scrubConfiguredSecrets(value.message ?? 'error', secrets),
     };
   }
   if (Array.isArray(value)) {
@@ -192,8 +182,8 @@ export function sanitizeDeepValue(
       const safeKey = String(key);
       if (omitStack && (safeKey === 'stack' || safeKey === 'cause')) continue;
       const scrubbedKey = singleLine
-        ? scrubText(safeKey, secrets).split(/\r?\n/)[0]
-        : scrubText(safeKey, secrets);
+        ? scrubConfiguredSecrets(safeKey, secrets).split(/\r?\n/)[0]
+        : scrubConfiguredSecrets(safeKey, secrets);
       Object.defineProperty(cloned, scrubbedKey, {
         value: sanitizeDeepValue(
           item,
@@ -243,7 +233,7 @@ export function createSanitizer({ env, configuredConfig, extraSecrets }) {
     });
 
   const scrubInboxErrorText = (value) =>
-    scrubFilesystemPaths(scrubText(value, activeSecrets())).split(/\r?\n/)[0];
+    scrubFilesystemPaths(scrubConfiguredSecrets(value, activeSecrets())).split(/\r?\n/)[0];
 
   const safeTemplateName = (name, secrets = activeSecrets()) =>
     sanitizeTemplateDiagnostic(

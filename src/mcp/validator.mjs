@@ -2,15 +2,9 @@
  * Lightweight zero-dependency JSON Schema validator for MCP tool inputs.
  */
 
-export function isPlainObject(value) {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    (Object.getPrototypeOf(value) === Object.prototype ||
-      Object.getPrototypeOf(value) === null)
-  );
-}
+import { isPlainObject } from '../internal/utils.mjs';
+
+export { isPlainObject };
 
 export function validateSchema(schema, value, pathName, errors = []) {
   if (!schema || typeof schema !== 'object') return errors;

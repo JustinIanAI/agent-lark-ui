@@ -87,6 +87,8 @@
     roots.push({ lexical, canonical });
   }
 
+  // Kept self-contained for synchronous CommonJS NODE_OPTIONS=--require preload;
+  // intentionally matches isInsideOrEqual in scripts/release-gate/lib/sandbox.mjs.
   function isInsideOrEqual(candidate, root) {
     const rel = path.relative(root, candidate);
     return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));

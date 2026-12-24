@@ -78,10 +78,9 @@ export class TableSendError extends Error {
    * @param {{code?: string, cause?: unknown}} [options]
    */
   constructor(message, { code = 'TABLE_SEND_ERROR', cause } = {}) {
-    super(message);
+    super(message, cause ? { cause } : undefined);
     this.name = 'TableSendError';
     this.code = code;
-    if (cause) this.cause = cause;
   }
 }
 

@@ -9,6 +9,8 @@
  * `config.headers.Authorization: Bearer ...` therefore cannot leak.
  */
 
+import { normalizeSecrets, scrubConfiguredSecrets } from './secret-scrub.mjs';
+
 export const ERROR_WHITELIST_FIELDS = Object.freeze([
   'name',
   'message',
@@ -36,29 +38,6 @@ function safeString(value, maxLength) {
   const stripped = value.replace(CONTROL_CHARS_RE, '').trim();
   if (stripped === '') return null;
   return stripped.slice(0, maxLength);
-}
-
-function safeSecretForms(secrets) {
-  const forms = new Set();
-  const add = (value) => {
-    if (typeof value === 'string' && value.length > 0) forms.add(value);
-  };
-  if (Array.isArray(secrets)) {
-    for (const secret of secrets) {
-      add(secret);
-      if (typeof secret === 'string' && secret.length > 0) {
-        try {
-          const encoded = encodeURIComponent(secret);
-          add(encoded);
-          add(encoded.replace(/%20/g, '+'));
-        } catch {
-          // Malformed surrogates cannot be percent-encoded; raw form is kept.
-        }
-      }
-    }
-  }
-  // Longest first so a full secret is redacted before any shorter prefix.
-  return [...forms].sort((a, b) => b.length - a.length);
 }
 
 function skipAuthSpaces(text, index) {
@@ -243,12 +222,8 @@ function scrubAuthorizationHeaders(text) {
   return out + text.slice(cursor);
 }
 
-function scrubText(text, secretForms) {
-  let value = String(text);
-  for (const secret of secretForms) {
-    if (secret.length === 0) continue;
-    value = value.split(secret).join('[REDACTED]');
-  }
+function scrubText(text, secretList) {
+  let value = scrubConfiguredSecrets(text, secretList);
   value = scrubAuthorizationHeaders(value);
   value = value.replace(BEARER_RE, 'Bearer [REDACTED]');
   value = value.replace(
@@ -311,7 +286,7 @@ export function sanitizeError(error, { secrets = [], maxMessageLength } = {}) {
     maxMessageLength <= MAX_DEFAULT_MESSAGE_LENGTH
       ? maxMessageLength
       : MAX_DEFAULT_MESSAGE_LENGTH;
-  const secretForms = safeSecretForms(secrets);
+  const secretList = normalizeSecrets(secrets);
 
   if (error === null || error === undefined) {
     return { name: 'Error', message: '' };
@@ -319,7 +294,7 @@ export function sanitizeError(error, { secrets = [], maxMessageLength } = {}) {
 
   if (typeof error !== 'object') {
     const raw = safeString(String(error), Number.MAX_SAFE_INTEGER) ?? '';
-    const scrubbed = scrubText(raw, secretForms).slice(0, limit);
+    const scrubbed = scrubText(raw, secretList).slice(0, limit);
     return { name: 'Error', message: scrubbed };
   }
 
@@ -339,7 +314,7 @@ export function sanitizeError(error, { secrets = [], maxMessageLength } = {}) {
   }
   // Scrub BEFORE truncating so a credential crossing the boundary cannot
   // survive as a prefix, then cap at the limit.
-  const message = scrubText(messageSource, secretForms).slice(0, limit);
+  const message = scrubText(messageSource, secretList).slice(0, limit);
 
   const result = { name, message };
 
@@ -381,26 +356,26 @@ export function isErrorLike(value) {
   }
 }
 
-function sanitizeScalarOrObject(value, secrets, depth, seen) {
+function sanitizeScalarOrObject(value, secretList, depth, seen) {
   if (value === null || value === undefined) return value;
   const valueType = typeof value;
   if (valueType === 'number' || valueType === 'boolean') return value;
-  if (valueType === 'string') return scrubText(value, safeSecretForms(secrets));
+  if (valueType === 'string') return scrubText(value, secretList);
   if (valueType === 'bigint') return value.toString();
   if (valueType !== 'object') return String(value);
-  if (isErrorLike(value)) return sanitizeError(value, { secrets });
+  if (isErrorLike(value)) return sanitizeError(value, { secrets: secretList });
   if (seen.has(value)) return '[circular]';
   if (depth <= 0) return '[object]';
   seen.add(value);
   try {
     if (Array.isArray(value)) {
-      return value.map((item) => sanitizeScalarOrObject(item, secrets, depth - 1, seen));
+      return value.map((item) => sanitizeScalarOrObject(item, secretList, depth - 1, seen));
     }
     const out = {};
     for (const [key, item] of Object.entries(value)) {
-      out[scrubText(key, safeSecretForms(secrets))] = sanitizeScalarOrObject(
+      out[scrubText(key, secretList)] = sanitizeScalarOrObject(
         item,
-        secrets,
+        secretList,
         depth - 1,
         seen,
       );
@@ -421,17 +396,18 @@ function sanitizeScalarOrObject(value, secrets, depth, seen) {
  * @returns {object}
  */
 export function sanitizeLogFields(fields, { secrets = [] } = {}) {
+  const secretList = normalizeSecrets(secrets);
   if (fields === null || typeof fields !== 'object' || Array.isArray(fields)) {
-    if (isErrorLike(fields)) return sanitizeError(fields, { secrets });
+    if (isErrorLike(fields)) return sanitizeError(fields, { secrets: secretList });
     return {};
   }
   const seen = new WeakSet();
   seen.add(fields);
   const out = {};
   for (const [key, value] of Object.entries(fields)) {
-    out[scrubText(key, safeSecretForms(secrets))] = sanitizeScalarOrObject(
+    out[scrubText(key, secretList)] = sanitizeScalarOrObject(
       value,
-      secrets,
+      secretList,
       4,
       seen,
     );

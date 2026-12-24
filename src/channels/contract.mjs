@@ -6,6 +6,8 @@
  * dependency with the barrel re-export.
  */
 
+import { isPlainObject } from '../internal/utils.mjs';
+
 export const CHANNEL_INTERFACE_VERSION = '1.0';
 
 export const CHANNEL_SLOTS = Object.freeze({
@@ -54,16 +56,6 @@ export class ChannelAdapterError extends Error {
   }
 }
 
-function isPlainObject(value) {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    (Object.getPrototypeOf(value) === Object.prototype ||
-      Object.getPrototypeOf(value) === null)
-  );
-}
-
 function fail(message) {
   throw new ChannelAdapterError(message);
 }
@@ -89,7 +81,7 @@ function cloneFrozenValue(value, seen = new WeakMap()) {
     }
     return Object.freeze(cloned);
   }
-  if (isPlainObject(value)) {
+  if (isPlainObject(value, { allowNullPrototype: true })) {
     const cloned = {};
     seen.set(value, cloned);
     for (const key of Object.keys(value)) {
@@ -113,7 +105,7 @@ function cloneFrozenValue(value, seen = new WeakMap()) {
 }
 
 function normalizeCapabilities(id, capabilities) {
-  if (!isPlainObject(capabilities)) {
+  if (!isPlainObject(capabilities, { allowNullPrototype: true })) {
     fail(`Channel "${id}" capabilities must be a plain object.`);
   }
   if (capabilities.channel !== id) {
@@ -160,7 +152,7 @@ function normalizeCapabilities(id, capabilities) {
     }
     normalizedProtocols.push(protocol);
   }
-  if (!isPlainObject(capabilities.features)) {
+  if (!isPlainObject(capabilities.features, { allowNullPrototype: true })) {
     fail(`Channel "${id}" capabilities.features must be a plain object.`);
   }
   for (const feature of CHANNEL_REQUIRED_FEATURES) {
@@ -193,7 +185,7 @@ function normalizeCapabilities(id, capabilities) {
 }
 
 export function defineChannelAdapter(definition) {
-  if (!isPlainObject(definition)) {
+  if (!isPlainObject(definition, { allowNullPrototype: true })) {
     fail('Channel adapter definition must be a plain object.');
   }
   const { id } = definition;
@@ -245,7 +237,7 @@ export function defineChannelAdapter(definition) {
 }
 
 export function assertChannelAdapter(adapter) {
-  if (!isPlainObject(adapter)) {
+  if (!isPlainObject(adapter, { allowNullPrototype: true })) {
     fail('Channel adapter must be a plain object.');
   }
   if (canonicalAdapters.has(adapter)) return adapter;

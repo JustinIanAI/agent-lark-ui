@@ -4,6 +4,7 @@ import process from 'node:process';
 
 import { runCommand, redact } from '../lib/exec.mjs';
 import { createSandbox, sandboxEnv, assertIsolatedEnv, readHostAccessLog } from '../lib/sandbox.mjs';
+import { createStageCollector, deepEqual, sortedKeys } from '../lib/check-helpers.mjs';
 
 export const C5_SENTINELS = Object.freeze({
   appId: 'app_id_sentinel_gate_001',
@@ -38,26 +39,18 @@ const DOCTOR_STATUSES = [
   ['webhook_url', 'ok'],
 ];
 
-function keysOf(value) {
-  return Object.keys(value ?? {}).sort();
-}
-
-function deepEqual(a, b) {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
 export async function runC5({ repoRoot, packageDir, keep = false, protectedRoots = [], fallbackInstall = null } = {}) {
   const sandbox = createSandbox({ prefix: 'agent-lark-ui-gate-c5-', keep });
-  const checks = [];
-  const failures = [];
+  const stage = createStageCollector({
+    id: 'c5',
+    title: 'C5 offline tarball smoke',
+    defaultFailureCode: 'C5_OUTPUT_ASSERTION_FAILED',
+  });
+  const { addCheck } = stage;
   const outputs = [];
   let ownedC4 = null;
   let effectivePackageDir = packageDir;
   let blockedAccesses = 0;
-  const addCheck = (name, ok, detail = '', code = 'C5_OUTPUT_ASSERTION_FAILED') => {
-    checks.push({ name, status: ok ? 'PASS' : 'FAIL', detail });
-    if (!ok) failures.push({ code, stage: 'c5', message: detail });
-  };
   const bin = (name) => path.join(effectivePackageDir, 'bin', `${name}.mjs`);
   try {
     if (!effectivePackageDir) {
@@ -70,7 +63,7 @@ export async function runC5({ repoRoot, packageDir, keep = false, protectedRoots
       effectivePackageDir = ownedC4?.packageDir ?? null;
       if (!effectivePackageDir) {
         addCheck('package_dir', false, 'installed package directory unavailable', 'C5_COMMAND_FAILED');
-        return finalize();
+        return stage.finalize(blockedAccesses);
       }
     }
 
@@ -156,7 +149,7 @@ export async function runC5({ repoRoot, packageDir, keep = false, protectedRoots
     {
       const res = await runBin('agent-lark-ui', ['doctor', '--env-file', envFile, '--json']);
       const payload = parseJson(res);
-      const keysOk = payload && deepEqual(keysOf(payload), ['checks', 'env_file', 'ok', 'store_path', 'version']);
+      const keysOk = payload && deepEqual(sortedKeys(payload), ['checks', 'env_file', 'ok', 'store_path', 'version']);
       const checksList = Array.isArray(payload?.checks) ? payload.checks : [];
       const orderOk = payload?.checks?.length === 9 && checksList.every((check, index) => check.name === DOCTOR_CHECK_ORDER[index]);
       const statusesOk = payload?.checks?.length === 9 && checksList.every((check, index) => check.status === DOCTOR_STATUSES[index][1]);
@@ -167,7 +160,7 @@ export async function runC5({ repoRoot, packageDir, keep = false, protectedRoots
       record(
         'doctor_local',
         ok,
-        ok ? 'doctor ok with 9 ordered checks; store untouched' : `code=${res.code} keys=${keysOf(payload).join(',')} order=${orderOk} statuses=${statusesOk} noStore=${noStore} storePathOk=${storePathOk}`,
+        ok ? 'doctor ok with 9 ordered checks; store untouched' : `code=${res.code} keys=${sortedKeys(payload).join(',')} order=${orderOk} statuses=${statusesOk} noStore=${noStore} storePathOk=${storePathOk}`,
       );
     }
 
@@ -188,7 +181,7 @@ export async function runC5({ repoRoot, packageDir, keep = false, protectedRoots
       const templates = payload?.templates?.map((item) => item.name ?? item);
       const ok =
         res.code === 0 &&
-        deepEqual(keysOf(payload), ['ok', 'templates']) &&
+        deepEqual(sortedKeys(payload), ['ok', 'templates']) &&
         payload.ok === true &&
         Array.isArray(templates) &&
         expected.every((name) => templates.includes(name)) &&
@@ -203,10 +196,10 @@ export async function runC5({ repoRoot, packageDir, keep = false, protectedRoots
       const ok =
         res.code === 0 &&
         payload &&
-        deepEqual(keysOf(payload), ['json_schema', 'minimal_example', 'schema_version', 'template']) &&
+        deepEqual(sortedKeys(payload), ['json_schema', 'minimal_example', 'schema_version', 'template']) &&
         payload.template === 'pr-review' &&
         payload.schema_version === '1.0';
-      record('template_schema', ok, ok ? 'bare template schema' : `code=${res.code} keys=${keysOf(payload).join(',')}`);
+      record('template_schema', ok, ok ? 'bare template schema' : `code=${res.code} keys=${sortedKeys(payload).join(',')}`);
     }
 
     // blocks_schema
@@ -217,13 +210,13 @@ export async function runC5({ repoRoot, packageDir, keep = false, protectedRoots
       const ok =
         res.code === 0 &&
         payload &&
-        deepEqual(keysOf(payload), required) &&
+        deepEqual(sortedKeys(payload), required) &&
         typeof payload.$schema === 'string' &&
         payload.$schema.includes('2020-12') &&
         typeof payload.$id === 'string' &&
         payload.$id.endsWith('/schemas/blocks-v1.json') &&
         payload.type === 'array';
-      record('blocks_schema', ok, ok ? 'bare blocks JSON schema' : `code=${res.code} keys=${keysOf(payload).join(',')}`);
+      record('blocks_schema', ok, ok ? 'bare blocks JSON schema' : `code=${res.code} keys=${sortedKeys(payload).join(',')}`);
     }
 
     const expectDryRunSend = async (name, template, exampleName) => {
@@ -239,7 +232,7 @@ export async function runC5({ repoRoot, packageDir, keep = false, protectedRoots
       const ok =
         res.code === 0 &&
         payload &&
-        deepEqual(keysOf(payload), ['blocks', 'card', 'card_schema', 'dry_run', 'ok', 'request_id', 'template']) &&
+        deepEqual(sortedKeys(payload), ['blocks', 'card', 'card_schema', 'dry_run', 'ok', 'request_id', 'template']) &&
         payload.ok === true &&
         payload.dry_run === true &&
         payload.card_schema === '2.0' &&
@@ -264,7 +257,7 @@ export async function runC5({ repoRoot, packageDir, keep = false, protectedRoots
       const ok =
         res.code === 0 &&
         payload &&
-        deepEqual(keysOf(payload), ['card_schema', 'chunks', 'dry_run', 'format', 'ok', 'payloads', 'target', 'warnings']) &&
+        deepEqual(sortedKeys(payload), ['card_schema', 'chunks', 'dry_run', 'format', 'ok', 'payloads', 'target', 'warnings']) &&
         payload.ok === true &&
         payload.dry_run === true &&
         payload.target === null &&
@@ -288,7 +281,7 @@ export async function runC5({ repoRoot, packageDir, keep = false, protectedRoots
       const ok =
         res.code === 0 &&
         payload &&
-        deepEqual(keysOf(payload), ['card', 'card_schema', 'dry_run', 'message', 'mode', 'ok', 'requested_mode', 'table', 'target']) &&
+        deepEqual(sortedKeys(payload), ['card', 'card_schema', 'dry_run', 'message', 'mode', 'ok', 'requested_mode', 'table', 'target']) &&
         payload.ok === true &&
         payload.dry_run === true &&
         payload.mode === 'native_table' &&
@@ -309,11 +302,11 @@ export async function runC5({ repoRoot, packageDir, keep = false, protectedRoots
       const missingOk =
         Array.isArray(missing) &&
         missing.length > 0 &&
-        missing.every((entry) => deepEqual(keysOf(entry), ['field', 'hint', 'why']) && typeof entry.field === 'string' && typeof entry.why === 'string' && typeof entry.hint === 'string');
+        missing.every((entry) => deepEqual(sortedKeys(entry), ['field', 'hint', 'why']) && typeof entry.field === 'string' && typeof entry.why === 'string' && typeof entry.hint === 'string');
       const ok =
         res.code === 2 &&
         payload &&
-        deepEqual(keysOf(payload), ['code', 'missing', 'ok', 'template']) &&
+        deepEqual(sortedKeys(payload), ['code', 'missing', 'ok', 'template']) &&
         payload.ok === false &&
         payload.code === 'MISSING_REQUIRED_EVIDENCE' &&
         payload.template === 'pr-review' &&
@@ -396,27 +389,5 @@ export async function runC5({ repoRoot, packageDir, keep = false, protectedRoots
     }
     if (!keep) sandbox.cleanup();
   }
-  return finalize();
-
-  function finalize() {
-    return {
-      blockedAccesses,
-      id: 'c5',
-      title: 'C5 offline tarball smoke',
-      status: failures.length === 0 ? 'PASS' : 'FAIL',
-      checks,
-      failures,
-    };
-  }
-}
-
-export function c5FailureCodes() {
-  return [
-    'C5_COMMAND_FAILED',
-    'C5_OUTPUT_ASSERTION_FAILED',
-    'C5_NETWORK_BLOCKER_UNAVAILABLE',
-    'C5_SECRET_ECHOED',
-    'C5_STORE_READBACK_FAILED',
-    'C5_NETWORK_ATTEMPTED',
-  ];
+  return stage.finalize(blockedAccesses);
 }

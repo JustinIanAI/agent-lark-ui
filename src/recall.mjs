@@ -11,7 +11,7 @@
 
 import { loadConfig } from './config.mjs';
 import { sanitizeError } from './error-redact.mjs';
-import { scrubConfiguredSecrets } from './security/redact.mjs';
+import { normalizeSecrets, scrubConfiguredSecrets } from './secret-scrub.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 
 const MAX_MESSAGE_ID_LENGTH = 256;
@@ -63,11 +63,6 @@ function oneLine(text, limit = MAX_MESSAGE_LENGTH) {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, limit);
-}
-
-function normalizeSecrets(secrets) {
-  if (!Array.isArray(secrets)) return [];
-  return secrets.filter((value) => typeof value === 'string' && value.length > 0);
 }
 
 function sanitizedErrorMessage(error, secrets) {

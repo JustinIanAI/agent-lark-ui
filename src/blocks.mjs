@@ -19,6 +19,13 @@ import { renderTableElements, resolveTableLayoutMode, validateTableSpec } from '
 import { normalizeMarkdownForCard, foldedEntriesToPanelElements } from './markdown-normalize.mjs';
 import { FEISHU_CARD_V2_PROFILE } from './im-capability.mjs';
 import { degradeCardBudget } from './card-budget.mjs';
+import {
+  checkString,
+  deepFreeze,
+  isHttpUrl,
+  isPlainObject,
+  issue,
+} from './internal/utils.mjs';
 
 export const BLOCK_TYPES = Object.freeze([
   'summary',
@@ -78,28 +85,6 @@ export const MAX_BLOCK_TITLE = 200;
 export const MAX_BLOCK_ALT = 200;
 export const MAX_BLOCK_IMAGE_KEY = 256;
 
-const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
-const UNSAFE_URL_RE = /[\s()[\]<>`\\]/;
-
-function isHttpUrl(value) {
-  if (typeof value !== 'string') return false;
-  const trimmed = value.trim();
-  if (
-    trimmed === '' ||
-    trimmed !== value ||
-    trimmed.length > 2000 ||
-    UNSAFE_URL_RE.test(trimmed) ||
-    CONTROL_CHAR_RE.test(trimmed)
-  ) {
-    return false;
-  }
-  try {
-    const url = new URL(trimmed);
-    return url.protocol === 'http:' || url.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
 const IMAGE_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
 
 const BLOCK_FIELDS = Object.freeze({
@@ -152,19 +137,6 @@ export class BlocksValidationError extends Error {
   }
 }
 
-function isPlainObject(value) {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    Object.getPrototypeOf(value) === Object.prototype
-  );
-}
-
-function issue(code, path, message) {
-  return { code, path, message };
-}
-
 /**
  * R3 P1-3: a safe default header/config envelope reserved for callers that
  * add a real header AFTER the guarded render (external-template.mjs). It is
@@ -179,26 +151,6 @@ function defaultHeaderEnvelope() {
     },
     template: 'blue',
   };
-}
-
-function checkString(errors, value, path, { max, allowEmpty = false } = {}) {
-  if (typeof value !== 'string') {
-    errors.push(issue('INVALID_TYPE', path, 'must be a string'));
-    return false;
-  }
-  if (!allowEmpty && value.trim() === '') {
-    errors.push(issue('INVALID_CONTENT', path, 'must not be blank'));
-    return false;
-  }
-  if (max && value.length > max) {
-    errors.push(issue('INVALID_LENGTH', path, `must be at most ${max} characters`));
-    return false;
-  }
-  if (CONTROL_CHAR_RE.test(value)) {
-    errors.push(issue('INVALID_CONTENT', path, 'must not contain control characters'));
-    return false;
-  }
-  return true;
 }
 
 function validateUnknownFields(errors, object, allowed, path) {
@@ -256,7 +208,7 @@ function validateReviewRoundRecords(value, path, errors) {
       continue;
     }
     const record = value[index];
-    if (!isPlainObject(record)) {
+    if (!isPlainObject(record, { allowNullPrototype: false })) {
       errors.push(issue('INVALID_TYPE', recordPath, 'must be a plain object'));
       continue;
     }
@@ -332,7 +284,7 @@ function validateReviewRoundRecords(value, path, errors) {
     }
     if (Object.hasOwn(record, 'resolved')) {
       const resolved = record.resolved;
-      if (!isPlainObject(resolved)) {
+      if (!isPlainObject(resolved, { allowNullPrototype: false })) {
         errors.push(
           issue('INVALID_TYPE', `${recordPath}.resolved`, 'must be an object { p0, p1, p2 }'),
         );
@@ -420,7 +372,7 @@ function validateReviewLinksInto(errors, links, path) {
       errors.push(issue('INVALID_TYPE', linkPath, 'sparse array holes are not allowed'));
       return;
     }
-    if (!isPlainObject(link)) {
+    if (!isPlainObject(link, { allowNullPrototype: false })) {
       errors.push(issue('INVALID_TYPE', linkPath, 'must be a plain object'));
       return;
     }
@@ -558,7 +510,7 @@ function validateBlock(errors, block, path, depth) {
     );
     return;
   }
-  if (!isPlainObject(block)) {
+  if (!isPlainObject(block, { allowNullPrototype: false })) {
     errors.push(issue('INVALID_TYPE', path, 'must be a plain object'));
     return;
   }
@@ -593,7 +545,7 @@ function validateBlock(errors, block, path, depth) {
     case 'table': {
       if (!('table' in block)) {
         errors.push(issue('MISSING_FIELD', `${path}.table`, 'is required'));
-      } else if (!isPlainObject(block.table)) {
+      } else if (!isPlainObject(block.table, { allowNullPrototype: false })) {
         errors.push(issue('INVALID_TYPE', `${path}.table`, 'must be an object'));
       } else {
         const result = validateTableSpec(block.table);
@@ -721,7 +673,7 @@ function validateBlock(errors, block, path, depth) {
     case 'actions': {
       if (!('request' in block)) {
         errors.push(issue('MISSING_FIELD', `${path}.request`, 'is required'));
-      } else if (!isPlainObject(block.request)) {
+      } else if (!isPlainObject(block.request, { allowNullPrototype: false })) {
         errors.push(
           issue('INVALID_TYPE', `${path}.request`, 'must be a plain object'),
         );
@@ -758,7 +710,7 @@ function validateBlock(errors, block, path, depth) {
       }
       block.items.forEach((item, index) => {
         const itemPath = `${path}.items[${index}]`;
-        if (!isPlainObject(item)) {
+        if (!isPlainObject(item, { allowNullPrototype: false })) {
           errors.push(issue('INVALID_TYPE', itemPath, 'must be a plain object'));
           return;
         }
@@ -801,7 +753,7 @@ function validateBlock(errors, block, path, depth) {
       }
       block.items.forEach((item, index) => {
         const itemPath = `${path}.items[${index}]`;
-        if (!isPlainObject(item)) {
+        if (!isPlainObject(item, { allowNullPrototype: false })) {
           errors.push(issue('INVALID_TYPE', itemPath, 'must be a plain object'));
           return;
         }
@@ -883,7 +835,7 @@ function validateBlock(errors, block, path, depth) {
       }
       block.categories.forEach((category, index) => {
         const categoryPath = `${path}.categories[${index}]`;
-        if (!isPlainObject(category)) {
+        if (!isPlainObject(category, { allowNullPrototype: false })) {
           errors.push(issue('INVALID_TYPE', categoryPath, 'must be a plain object'));
           return;
         }
@@ -914,7 +866,7 @@ function validateBlock(errors, block, path, depth) {
         } else {
           block.review_links.forEach((link, index) => {
             const linkPath = `${path}.review_links[${index}]`;
-            if (!isPlainObject(link)) {
+            if (!isPlainObject(link, { allowNullPrototype: false })) {
               errors.push(issue('INVALID_TYPE', linkPath, 'must be a plain object'));
               return;
             }
@@ -1615,8 +1567,8 @@ export function renderBlocksToElementsGuarded(blocks, options = {}) {
   // envelope so a caller-added header never silently overflows the budget.
   const card = {
     schema: '2.0',
-    config: isPlainObject(config) ? structuredClone(config) : { width_mode: 'fill', update_multi: true },
-    header: isPlainObject(header) ? structuredClone(header) : defaultHeaderEnvelope(),
+    config: isPlainObject(config, { allowNullPrototype: false }) ? structuredClone(config) : { width_mode: 'fill', update_multi: true },
+    header: isPlainObject(header, { allowNullPrototype: false }) ? structuredClone(header) : defaultHeaderEnvelope(),
     body: { elements },
   };
 
@@ -1707,16 +1659,6 @@ const stringSchema = (maxLength) => ({
   minLength: 1,
   maxLength,
 });
-
-function deepFreeze(value, seen = new WeakSet()) {
-  if (value === null || typeof value !== 'object') return value;
-  if (seen.has(value)) return value;
-  seen.add(value);
-  for (const key of Reflect.ownKeys(value)) {
-    deepFreeze(value[key], seen);
-  }
-  return Object.freeze(value);
-}
 
 export const BLOCKS_SCHEMA = deepFreeze({
   $schema: 'https://json-schema.org/draft/2020-12/schema',
@@ -2039,4 +1981,4 @@ export const BLOCKS_SCHEMA = deepFreeze({
       },
     },
   },
-});
+}, { ownDataOnly: false });

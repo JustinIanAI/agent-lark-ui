@@ -1815,7 +1815,9 @@ test('lifecycle tools align INVALID_TOOL_ARGUMENTS fields, client-injection conf
   assert.equal(storeErr.payload.request_id, 'req_lc_align_1');
 
 test('async-metrics: concurrent MCP calls complete while get_decision_metrics scans populated HITL and outbox stores', async (t) => {
+  const { createHash } = await import('node:crypto');
   const { createOutboxStore } = await import('../src/outbox-store.mjs');
+  const sha256 = (value) => createHash('sha256').update(value).digest('hex');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-async-store-scans-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const auditPath = path.join(dir, 'audit.jsonl');
@@ -1823,9 +1825,11 @@ test('async-metrics: concurrent MCP calls complete while get_decision_metrics sc
   const outboxPath = path.join(dir, 'outbox.json');
   const baseNow = '2026-12-18T00:00:00.000Z';
 
-  // Populate HITL store with 250 records across shards
+  // Seed canonical resolved (i=0) and pending (i=50) HITL records via the real API,
+  // then replicate the remaining records directly with fs.writeFileSync to avoid
+  // ~2,100 fsyncSync syscalls starving parallel timing-sensitive test suites.
   const hitlStore = new HitlRequestStore({ filePath: storePath, now: () => baseNow });
-  for (let i = 0; i < 250; i += 1) {
+  for (const i of [0, 50]) {
     const reqId = `req_scan_${String(i).padStart(4, '0')}`;
     hitlStore.register(
       normalizeDecisionRequest({
@@ -1846,16 +1850,61 @@ test('async-metrics: concurrent MCP calls complete while get_decision_metrics sc
       });
     }
   }
+  const hitlActiveDir = path.join(`${storePath}.d`, 'active');
+  const resolvedHash0 = sha256('req_scan_0000');
+  const pendingHash50 = sha256('req_scan_0050');
+  const resolvedTemplate = JSON.parse(
+    fs.readFileSync(path.join(hitlActiveDir, resolvedHash0.slice(0, 2), `r-${resolvedHash0}.r000002.json`), 'utf8'),
+  );
+  const pendingTemplate = JSON.parse(
+    fs.readFileSync(path.join(hitlActiveDir, pendingHash50.slice(0, 2), `r-${pendingHash50}.r000001.json`), 'utf8'),
+  );
+  for (let i = 1; i < 250; i += 1) {
+    if (i === 50) continue;
+    const reqId = `req_scan_${String(i).padStart(4, '0')}`;
+    const hash = sha256(reqId);
+    const shardDir = path.join(hitlActiveDir, hash.slice(0, 2));
+    fs.mkdirSync(shardDir, { recursive: true });
+    const isResolved = i < 50;
+    const template = isResolved ? resolvedTemplate : pendingTemplate;
+    const envelope = {
+      ...template,
+      write_id: `w-seed-${i}`,
+      record: {
+        ...template.record,
+        request_id: reqId,
+        request: { ...template.record.request, request_id: reqId, title: `Decision ${i}` },
+      },
+    };
+    const rev = isResolved ? 'r000002' : 'r000001';
+    fs.writeFileSync(path.join(shardDir, `r-${hash}.${rev}.json`), JSON.stringify(envelope), 'utf8');
+  }
 
-  // Populate outbox store with 250 3-revision delivered entries
+  // Seed canonical 3-revision delivered outbox entry (i=0) via the real API,
+  // then replicate the remaining 249 3-revision entries with fs.writeFileSync.
   const outboxStore = createOutboxStore({ filePath: outboxPath, now: () => baseNow });
-  for (let i = 0; i < 250; i += 1) {
-    outboxStore.enqueueUnique('webhook', {
-      request_id: `req_scan_${String(i).padStart(4, '0')}`,
-      execution_id: null,
-    });
-    const claimed = outboxStore.claimNext(baseNow);
-    outboxStore.markDelivered(claimed.outbox_id, claimed.lease_id);
+  const seedEnqueued = outboxStore.enqueueUnique('webhook', {
+    request_id: 'req_scan_0000',
+    execution_id: null,
+  });
+  const seedClaimed = outboxStore.claimNext(baseNow);
+  outboxStore.markDelivered(seedClaimed.outbox_id, seedClaimed.lease_id);
+  const outboxDir = `${outboxPath}.d`;
+  const outboxTemplates = [1, 2, 3].map((rev) =>
+    JSON.parse(fs.readFileSync(path.join(outboxDir, `${seedEnqueued.outbox_id}-r00000${rev}.json`), 'utf8')),
+  );
+  for (let i = 1; i < 250; i += 1) {
+    const reqId = `req_scan_${String(i).padStart(4, '0')}`;
+    const outboxId = `o-${sha256(`outbox:${reqId}`)}`;
+    for (let rev = 1; rev <= 3; rev += 1) {
+      const tpl = outboxTemplates[rev - 1];
+      const cloned = {
+        ...tpl,
+        outbox_id: outboxId,
+        identity: { ...tpl.identity, request_id: reqId },
+      };
+      fs.writeFileSync(path.join(outboxDir, `${outboxId}-r00000${rev}.json`), JSON.stringify(cloned), 'utf8');
+    }
   }
 
   const server = createMcpServer({

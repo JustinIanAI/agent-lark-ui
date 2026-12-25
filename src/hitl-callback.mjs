@@ -417,11 +417,15 @@ export function createCardActionHandler({
         // later drain can retry it. Best-effort — never breaks the callback.
         if (outboxStore && typeof outboxStore.enqueueUnique === 'function') {
           try {
-            outboxStore.enqueueUnique('webhook', {
-              request_id: payload?.request_id ?? request.request_id,
-              execution_id: null,
-              payload,
-            });
+            outboxStore.enqueueUnique(
+              'webhook',
+              {
+                request_id: payload?.request_id ?? request.request_id,
+                execution_id: null,
+                payload,
+              },
+              { replacePending: true },
+            );
           } catch (error) {
             logger?.warn?.('Failed to enqueue webhook delivery error into outbox', {
               request_id: request.request_id,

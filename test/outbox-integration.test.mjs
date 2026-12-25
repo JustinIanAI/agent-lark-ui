@@ -1086,3 +1086,201 @@ test('CLI --outbox-drain forwards --outbox-concurrency and rejects invalid value
   assert.equal(summary.delivered, 4);
   assert.equal(maxActive, 2, 'CLI --outbox-concurrency 2 must cap active deliveries at 2');
 });
+
+test('outbox replay supersedes stale approve choice with reject after consecutive 503 failures', async (t) => {
+  const { createOutboxDeliverer } = await import('../src/outbox-runtime.mjs');
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  let clockMs = Date.parse(NOW_ISO);
+  const clock = () => new Date(clockMs).toISOString();
+  const hitlStore = new HitlRequestStore({ filePath: path.join(dir, 'hitl.json'), now: clock });
+  registerRequest(hitlStore, 'req_supersede_1');
+  const outboxStore = createOutboxStore({ filePath: path.join(dir, 'outbox.json'), now: clock });
+
+  const patchedCards = [];
+  const handler = createCardActionHandler({
+    config: makeConfig(),
+    hitlStore,
+    forwardToWebhook: async () => ({ ok: false, error: 'HTTP 503' }),
+    patchCard: async ({ messageId, card }) => {
+      patchedCards.push({ messageId, card });
+    },
+    now: clock,
+    outboxStore,
+  });
+
+  // 1. Operator clicks approve -> 503 -> rolled back to pending, approve queued in outbox.
+  await handler(makeEvent({ requestId: 'req_supersede_1', choiceId: 'approve' }));
+  await handler.waitForIdle();
+  assert.equal(hitlStore.get('req_supersede_1').status, 'pending');
+  assert.equal(outboxStore.list({ state: 'pending' })[0].payload.choice_id, 'approve');
+
+  // 2. Operator changes mind and clicks reject -> 503 -> replaces queued payload with reject.
+  clockMs += 1_000;
+  const rejectEvent = makeEvent({ requestId: 'req_supersede_1', choiceId: 'reject' });
+  rejectEvent.event_id = 'evt_2';
+  await handler(rejectEvent);
+  await handler.waitForIdle();
+  assert.equal(hitlStore.get('req_supersede_1').status, 'pending');
+  const pendingEntries = outboxStore.list({ state: 'pending' });
+  assert.equal(pendingEntries.length, 1);
+  assert.equal(pendingEntries[0].payload.choice_id, 'reject');
+  assert.equal(pendingEntries[0].attempts, 0);
+
+  // 3. Webhook recovers -> drainAll() delivers and commits ONLY reject, and locks the card.
+  const deliveredChoices = [];
+  const deliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    webhookMaxRetries: 0,
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      deliveredChoices.push(body.choice_id);
+      return { ok: true, status: 200, text: async () => '{}' };
+    },
+    hitlStore,
+    outboxStore,
+    patchCard: async ({ messageId, card }) => {
+      patchedCards.push({ messageId, card });
+    },
+  });
+  const worker = createOutboxWorker({ store: outboxStore, deliver, now: clock });
+  const summary = await worker.drainAll();
+
+  assert.equal(summary.delivered, 1);
+  assert.deepEqual(deliveredChoices, ['reject']);
+  const finalRecord = hitlStore.get('req_supersede_1');
+  assert.equal(finalRecord.status, 'resolved');
+  assert.equal(finalRecord.resolution.choice_id, 'reject');
+  assert.ok(patchedCards.length >= 3, 'card should be patched to locked resolved state');
+});
+
+test('outbox replay holds processing lease during webhook delivery blocking concurrent card click, and active lease defers without dead-lettering', async (t) => {
+  const { createOutboxDeliverer } = await import('../src/outbox-runtime.mjs');
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  let clockMs = Date.parse(NOW_ISO);
+  const clock = () => new Date(clockMs).toISOString();
+  const hitlStore = new HitlRequestStore({
+    filePath: path.join(dir, 'hitl.json'),
+    now: clock,
+    processingLeaseMs: 30_000,
+  });
+  registerRequest(hitlStore, 'req_race_1');
+  const outboxStore = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: clock,
+    maxAttempts: 2,
+  });
+
+  // Seed an outbox webhook entry for approve.
+  outboxStore.enqueueUnique('webhook', {
+    request_id: 'req_race_1',
+    execution_id: null,
+    payload: {
+      event_type: 'card.action.trigger',
+      protocol: 'agent_hitl_v1',
+      request_id: 'req_race_1',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      operator_open_id: 'ou_user',
+      event_id: 'evt_race_1',
+      triggered_at: NOW_ISO,
+    },
+  });
+
+  // Part A: Live callback holds active processing lease -> worker defers 3 times under maxAttempts: 2
+  // with attempts unchanged and zero dead-lettering.
+  const liveLease = hitlStore.beginProcessing('req_race_1', {
+    choice_id: 'reject',
+    choice_label: 'Reject',
+    operator_id: 'ou_user',
+    event_id: 'evt_live_1',
+  });
+  assert.equal(liveLease.ok, true);
+
+  /** @type {any} */
+  let webhookStartedResolve = null;
+  const webhookStarted = new Promise((resolve) => {
+    webhookStartedResolve = resolve;
+  });
+  /** @type {any} */
+  let releaseWebhook = null;
+  const forwardedChoices = [];
+
+  const deliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    webhookMaxRetries: 0,
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      forwardedChoices.push(body.choice_id);
+      webhookStartedResolve?.();
+      await new Promise((resolve) => {
+        releaseWebhook = resolve;
+      });
+      return { ok: true, status: 200, text: async () => '{}' };
+    },
+    hitlStore,
+    outboxStore,
+    patchCard: async () => {},
+  });
+  const worker = createOutboxWorker({
+    store: outboxStore,
+    deliver,
+    now: clock,
+    maxAttempts: 2,
+    baseBackoffMs: 1_000,
+    maxBackoffMs: 1_000,
+  });
+
+  for (let i = 0; i < 3; i += 1) {
+    const once = await worker.drainOnce();
+    assert.equal(once.deferred, 1);
+    assert.equal(once.failed, 0);
+    assert.equal(once.dead_lettered, 0);
+    assert.equal(outboxStore.list({ state: 'pending' })[0].attempts, 0);
+    clockMs += 1_001;
+  }
+  assert.equal(forwardedChoices.length, 0);
+  assert.equal(outboxStore.status().dead_letter, 0);
+
+  // Release live lease (simulate failed live attempt rolled back to pending).
+  hitlStore.rollbackPending('req_race_1', {
+    reason: 'simulated 503',
+    lease_id: liveLease.record.processing.lease_id,
+  });
+
+  // Part B: Start outbox replay; while forwardWebhook is in-flight, a concurrent card click
+  // is blocked by the processing lease held by deliverOutboxEntry (zero split-brain deliveries).
+  const callbackForwarded = [];
+  const handler = createCardActionHandler({
+    config: makeConfig(),
+    hitlStore,
+    forwardToWebhook: async (payload) => {
+      callbackForwarded.push(payload.choice_id);
+      return { ok: true };
+    },
+    patchCard: async () => {},
+    now: clock,
+    outboxStore,
+  });
+
+  const drainPromise = worker.drainOnce();
+  await webhookStarted;
+
+  // Outbox replay holds the processing lease right now.
+  assert.equal(hitlStore.get('req_race_1').status, 'processing');
+  const concurrentClickEvent = makeEvent({ requestId: 'req_race_1', choiceId: 'reject' });
+  concurrentClickEvent.event_id = 'evt_concurrent_click';
+  const clickRes = await handler(concurrentClickEvent);
+  await handler.waitForIdle();
+  assert.match(clickRes.toast.content, /正在处理中/);
+  assert.equal(callbackForwarded.length, 0, 'concurrent click must not forward a conflicting webhook');
+
+  // Complete outbox webhook delivery.
+  releaseWebhook?.();
+  const drainRes = await drainPromise;
+  assert.equal(drainRes.delivered, 1);
+  assert.deepEqual(forwardedChoices, ['approve']);
+  assert.equal(hitlStore.get('req_race_1').status, 'resolved');
+  assert.equal(hitlStore.get('req_race_1').resolution.choice_id, 'approve');
+});

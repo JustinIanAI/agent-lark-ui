@@ -1022,3 +1022,151 @@ test('statusAsync matches status() across all states, archive, symlinks, dirs, o
   const memStore = createOutboxStore();
   assert.deepEqual(await memStore.statusAsync(), memStore.status());
 });
+
+test('enqueueUnique with replacePending replaces pending webhook payload, resets attempts, and never overwrites non-pending entries', async (t) => {
+  const file = outboxFile(t);
+  let clockMs = NOW_MS;
+  const store = createOutboxStore({
+    filePath: file,
+    now: () => new Date(clockMs).toISOString(),
+    maxAttempts: 3,
+  });
+
+  const first = store.enqueueUnique('webhook', {
+    request_id: 'req_replace_1',
+    execution_id: null,
+    payload: { request_id: 'req_replace_1', choice_id: 'approve' },
+  });
+  assert.equal(first.revision, 1);
+  assert.equal(first.payload.choice_id, 'approve');
+
+  // Simulate a failed attempt so attempts=1 and next_attempt_at is in the future.
+  const claimed = store.claimNext(new Date(clockMs).toISOString());
+  assert.ok(claimed);
+  const failed = store.markFailed(claimed.outbox_id, claimed.lease_id, 'http 503');
+  assert.equal(failed.state, 'pending');
+  assert.equal(failed.attempts, 1);
+  assert.equal(failed.generation, 0);
+  assert.ok(failed.next_attempt_at > new Date(clockMs).toISOString());
+
+  // Default enqueueUnique without replacePending preserves the existing payload and attempts.
+  const unchanged = store.enqueueUnique('webhook', {
+    request_id: 'req_replace_1',
+    execution_id: null,
+    payload: { request_id: 'req_replace_1', choice_id: 'ignored' },
+  });
+  assert.equal(unchanged.already_enqueued, true);
+  assert.equal(unchanged.payload.choice_id, 'approve');
+  assert.equal(unchanged.attempts, 1);
+
+  // With replacePending: true, payload is superseded, attempts reset to 0, and next_attempt_at is immediate.
+  clockMs += 500;
+  const replaced = store.enqueueUnique(
+    'webhook',
+    {
+      request_id: 'req_replace_1',
+      execution_id: null,
+      payload: { request_id: 'req_replace_1', choice_id: 'reject' },
+    },
+    { replacePending: true },
+  );
+  assert.equal(replaced.replaced, true);
+  assert.equal(replaced.state, 'pending');
+  assert.equal(replaced.attempts, 0);
+  assert.equal(replaced.payload.choice_id, 'reject');
+  assert.equal(replaced.next_attempt_at, new Date(clockMs).toISOString());
+  assert.equal(replaced.error, null);
+
+  // While in_flight, replacePending must NOT overwrite the active revision.
+  const claimed2 = store.claimNext(new Date(clockMs).toISOString());
+  assert.ok(claimed2);
+  assert.equal(claimed2.payload.choice_id, 'reject');
+  const duringInFlight = store.enqueueUnique(
+    'webhook',
+    {
+      request_id: 'req_replace_1',
+      execution_id: null,
+      payload: { request_id: 'req_replace_1', choice_id: 'other' },
+    },
+    { replacePending: true },
+  );
+  assert.equal(duringInFlight.state, 'in_flight');
+  assert.equal(duringInFlight.payload.choice_id, 'reject');
+
+  // Once delivered (terminal), replacePending must NOT resurrect or overwrite.
+  store.markDelivered(claimed2.outbox_id, claimed2.lease_id);
+  const afterDelivered = store.enqueueUnique(
+    'webhook',
+    {
+      request_id: 'req_replace_1',
+      execution_id: null,
+      payload: { request_id: 'req_replace_1', choice_id: 'late' },
+    },
+    { replacePending: true },
+  );
+  assert.equal(afterDelivered.state, 'delivered');
+  assert.equal(afterDelivered.payload.choice_id, 'reject');
+});
+
+test('store.defer reschedules without incrementing attempts or dead-lettering and enforces CAS/lease fencing', async (t) => {
+  const file = outboxFile(t);
+  let clockMs = NOW_MS;
+  const store = createOutboxStore({
+    filePath: file,
+    now: () => new Date(clockMs).toISOString(),
+    maxAttempts: 1,
+    leaseMs: 5_000,
+  });
+
+  store.enqueueUnique('webhook', {
+    request_id: 'req_defer_1',
+    execution_id: null,
+    payload: { request_id: 'req_defer_1', choice_id: 'approve' },
+  });
+
+  // Even with maxAttempts=1, repeated claim -> defer never increments attempts or dead-letters.
+  for (let i = 0; i < 4; i += 1) {
+    const claimed = store.claimNext(new Date(clockMs).toISOString());
+    assert.ok(claimed, `expected claim on iteration ${i}`);
+    assert.equal(claimed.attempts, 1);
+
+    // Wrong lease id or generation is rejected with STALE_LEASE.
+    assert.throws(
+      () => store.defer(claimed.outbox_id, 'wrong-lease', { generation: claimed.generation }),
+      (/** @type {any} */ err) => err.code === 'STALE_LEASE',
+    );
+    assert.throws(
+      () => store.defer(claimed.outbox_id, claimed.lease_id, { generation: claimed.generation + 1 }),
+      (/** @type {any} */ err) => err.code === 'STALE_LEASE',
+    );
+
+    const deferred = store.defer(claimed.outbox_id, claimed.lease_id, {
+      generation: claimed.generation,
+      now: new Date(clockMs).toISOString(),
+      delayMs: 2_000,
+      reason: 'decision processing lease active',
+    });
+    assert.equal(deferred.state, 'pending');
+    assert.equal(deferred.attempts, 0, 'defer must restore attempts to pre-claim count');
+    assert.equal(deferred.lease_id, null);
+    assert.equal(deferred.generation, claimed.generation, 'defer must preserve monotonic generation');
+    assert.equal(deferred.next_attempt_at, new Date(clockMs + 2_000).toISOString());
+    clockMs += 2_001;
+  }
+
+  assert.equal(store.status().pending, 1);
+  assert.equal(store.status().dead_letter, 0);
+
+  // Expired lease cannot defer.
+  const claimedExp = store.claimNext(new Date(clockMs).toISOString());
+  assert.ok(claimedExp);
+  clockMs += 10_000;
+  assert.throws(
+    () =>
+      store.defer(claimedExp.outbox_id, claimedExp.lease_id, {
+        generation: claimedExp.generation,
+        now: new Date(clockMs).toISOString(),
+      }),
+    (/** @type {any} */ err) => err.code === 'STALE_LEASE',
+  );
+});

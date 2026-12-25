@@ -572,7 +572,7 @@ test('createOutboxDeliverer defers active processing lease and reconciles stale 
   // While lease is active (5s < 10s), delivery must defer without calling webhook.
   clockMs = NOW_MS + 5_000;
   const activeRes = await deliver(entry);
-  assert.deepEqual(activeRes, { ok: false, error: 'decision processing lease active' });
+  assert.deepEqual(activeRes, { ok: false, deferred: true, error: 'decision processing lease active' });
   assert.equal(webhookCalls, 0);
   assert.equal(hitlStore.get('req_lease_1').status, 'processing');
   assert.equal(patches.length, 0);
@@ -686,4 +686,86 @@ test('createOutboxDeliverer passes logLevel silent (levels.fatal) and feishuApiT
     'logLevel must be mapped from "silent" to LoggerLevel.fatal (0), not info (3)',
   );
   assert.equal(capturedRequestOpts?.timeout, 7_500, 'feishuApiTimeoutMs must be forwarded to timeout HttpInstance');
+});
+
+test('createOutboxDeliverer acquires HitlRequestStore processing lease before forwardWebhook and rolls back on failure', async (t) => {
+  const { HitlRequestStore } = await import('../src/hitl-store.mjs');
+  const dir = tmpDir(t);
+  const hitlStore = new HitlRequestStore({
+    filePath: path.join(dir, 'hitl.json'),
+    now: () => NOW_ISO,
+    processingLeaseMs: 30_000,
+  });
+  hitlStore.register(
+    {
+      request_id: 'req_in_flight_lease',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'In-flight lease',
+      summary: 'Verify lease held during HTTP forward',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_in_flight_1', chat_id: 'oc_1', created_at: NOW_ISO },
+  );
+
+  let statusDuringFetch = null;
+  /** @type {any} */
+  let concurrentBeginResult = null;
+  let shouldFail = true;
+
+  const deliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    webhookMaxRetries: 0,
+    fetchImpl: async () => {
+      const current = hitlStore.get('req_in_flight_lease');
+      statusDuringFetch = current?.status;
+      concurrentBeginResult = hitlStore.beginProcessing('req_in_flight_lease', {
+        choice_id: 'reject',
+        choice_label: 'Reject',
+        operator_id: 'ou_tester',
+      });
+      if (shouldFail) {
+        return { ok: false, status: 503, text: async () => 'service unavailable' };
+      }
+      return { ok: true, status: 200, text: async () => '{}' };
+    },
+    hitlStore,
+    patchCard: async () => {},
+  });
+
+  const entry = {
+    kind: 'webhook',
+    identity: { request_id: 'req_in_flight_lease' },
+    payload: {
+      event_type: 'card.action.trigger',
+      protocol: 'agent_hitl_v1',
+      request_id: 'req_in_flight_lease',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      operator_open_id: 'ou_tester',
+      event_id: 'evt_in_flight_1',
+      triggered_at: NOW_ISO,
+    },
+  };
+
+  // First attempt fails (503): lease was held during fetch, blocking concurrent beginProcessing,
+  // and rolled back to pending after failure so decision does not stay locked.
+  const failRes = await deliver(entry);
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.deferred, undefined);
+  assert.equal(statusDuringFetch, 'processing');
+  assert.equal(concurrentBeginResult?.ok, false);
+  assert.equal(concurrentBeginResult?.reason, 'already_processing');
+  assert.equal(hitlStore.get('req_in_flight_lease').status, 'pending');
+
+  // Second attempt succeeds (200): lease held during fetch and committed to resolved.
+  shouldFail = false;
+  const okRes = await deliver(entry);
+  assert.deepEqual(okRes, { ok: true });
+  assert.equal(statusDuringFetch, 'processing');
+  assert.equal(hitlStore.get('req_in_flight_lease').status, 'resolved');
+  assert.equal(hitlStore.get('req_in_flight_lease').resolution.choice_id, 'approve');
 });

@@ -98,11 +98,21 @@ export function createOutboxWorker({
 
   async function deliverEntry(entry) {
     let delivered = false;
+    let deferred = false;
+    let deferReason = null;
+    /** @type {number | undefined} */
+    let deferDelayMs;
     let failureError = null;
     try {
       const result = await deliver(entry);
       if (result && result.ok === true) {
         delivered = true;
+      } else if (result && result.deferred === true) {
+        deferred = true;
+        deferReason = result.reason ?? result.error ?? 'deferred';
+        if (typeof result.delayMs === 'number' && Number.isFinite(result.delayMs) && result.delayMs >= 0) {
+          deferDelayMs = result.delayMs;
+        }
       } else {
         failureError = result?.error ?? 'delivery failed';
       }
@@ -120,6 +130,34 @@ export function createOutboxWorker({
           now: nowFn(),
         });
         return 'delivered';
+      } catch (error) {
+        if (isFencedError(error)) return 'fenced';
+        throw error;
+      }
+    }
+
+    if (deferred) {
+      const resolvedDelayMs =
+        deferDelayMs !== undefined ? deferDelayMs : backoffOverride !== undefined ? backoffMs(1) : baseBackoffMs;
+      try {
+        if (typeof store.defer === 'function') {
+          store.defer(entry.outbox_id, entry.lease_id, {
+            generation: entry.generation,
+            now: nowFn(),
+            delayMs: resolvedDelayMs,
+            reason: deferReason,
+          });
+          return 'deferred';
+        }
+        store.markFailed(entry.outbox_id, entry.lease_id, deferReason, {
+          generation: entry.generation,
+          now: nowFn(),
+          baseBackoffMs,
+          maxBackoffMs,
+          ...(resolvedDelayMs !== undefined ? { backoffMs: resolvedDelayMs } : {}),
+          maxAttempts: maxAttempts === undefined ? undefined : maxAttempts,
+        });
+        return 'deferred';
       } catch (error) {
         if (isFencedError(error)) return 'fenced';
         throw error;
@@ -145,6 +183,10 @@ export function createOutboxWorker({
     }
   }
 
+  /**
+   * @param {{ claimStats?: any }} [options]
+   * @returns {Promise<{ claimed: number, delivered: number, failed: number, dead_lettered: number, fenced: number, deferred?: number, outbox_id?: string }>}
+   */
   async function drainOnce({ claimStats = null } = {}) {
     const stats = claimStats ?? { deadLettered: 0, skippedFuture: null };
     const claimOpts = {
@@ -169,6 +211,7 @@ export function createOutboxWorker({
       failed: outcome === 'failed' || outcome === 'dead_lettered' ? 1 : 0,
       dead_lettered: stats.deadLettered + (outcome === 'dead_lettered' ? 1 : 0),
       fenced: outcome === 'fenced' ? 1 : 0,
+      ...(outcome === 'deferred' ? { deferred: 1 } : {}),
       outbox_id: claimed.outbox_id,
     };
   }
@@ -177,6 +220,7 @@ export function createOutboxWorker({
    * @param {{ signal?: AbortSignal }} [options]
    */
   async function drainAll({ signal } = {}) {
+    /** @type {{ claimed: number, delivered: number, failed: number, dead_lettered: number, skipped_future: number, cancelled: boolean, deferred?: number }} */
     const summary = {
       claimed: 0,
       delivered: 0,
@@ -193,6 +237,7 @@ export function createOutboxWorker({
 
     const activeSlots = new Set();
     const activeRequestIds = new Set();
+    const deferredRequestIds = new Set();
     let hitSafetyValve = false;
     let firstError = null;
 
@@ -209,6 +254,11 @@ export function createOutboxWorker({
           const outcome = await deliverEntry(claimed);
           if (outcome === 'delivered') {
             summary.delivered += 1;
+          } else if (outcome === 'deferred') {
+            summary.deferred = (summary.deferred ?? 0) + 1;
+            if (hasRequestId) {
+              deferredRequestIds.add(requestId);
+            }
           } else if (outcome === 'failed') {
             summary.failed += 1;
           } else if (outcome === 'dead_lettered') {
@@ -246,7 +296,10 @@ export function createOutboxWorker({
         const claimStats = { deadLettered: 0, skippedFuture: null };
         const claimOpts = { stats: claimStats };
         if (leaseMs !== undefined) claimOpts.leaseMs = leaseMs;
-        if (activeRequestIds.size > 0) claimOpts.excludeRequestIds = activeRequestIds;
+        if (activeRequestIds.size > 0 || deferredRequestIds.size > 0) {
+          claimOpts.excludeRequestIds =
+            deferredRequestIds.size === 0 ? activeRequestIds : new Set([...activeRequestIds, ...deferredRequestIds]);
+        }
         const claimed = store.claimNext(nowFn(), claimOpts);
         summary.dead_lettered += claimStats.deadLettered;
         // B1 guard: never deliver a terminal (dead_letter) entry.

@@ -831,3 +831,85 @@ test('drainAll executes zero store.status() calls and reports exact claimed/deli
   assert.equal(finalStatus.pending, 1);
   assert.equal(finalStatus.in_flight, 0);
 });
+
+test('worker reschedules deferred entries via store.defer without incrementing attempts or dead-lettering', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  let clockMs = NOW_MS;
+  const store = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => new Date(clockMs).toISOString(),
+    maxAttempts: 2,
+  });
+  store.enqueueUnique('webhook', { request_id: 'req_worker_defer', execution_id: null });
+
+  let shouldDefer = true;
+  const worker = createOutboxWorker({
+    store,
+    now: () => new Date(clockMs).toISOString(),
+    maxAttempts: 2,
+    baseBackoffMs: 1_000,
+    maxBackoffMs: 5_000,
+    deliver: async () =>
+      shouldDefer ? { ok: false, deferred: true, error: 'decision processing lease active' } : { ok: true },
+  });
+
+  // Repeated deferrals well beyond maxAttempts=2 never increment attempts or dead-letter.
+  for (let i = 0; i < 5; i += 1) {
+    const once = await worker.drainOnce();
+    assert.equal(once.claimed, 1);
+    assert.equal(once.delivered, 0);
+    assert.equal(once.failed, 0);
+    assert.equal(once.dead_lettered, 0);
+    assert.equal(once.deferred, 1);
+    const pending = store.list({ state: 'pending' });
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].attempts, 0);
+    assert.equal(pending[0].next_attempt_at, new Date(clockMs + 1_000).toISOString());
+    clockMs += 1_001;
+  }
+
+  assert.equal(store.status().dead_letter, 0);
+  assert.equal(store.status().pending, 1);
+
+  // Once lease clears, entry delivers cleanly on the next drain.
+  shouldDefer = false;
+  const summary = await worker.drainAll();
+  assert.equal(summary.delivered, 1);
+  assert.equal(summary.failed, 0);
+  assert.equal(summary.dead_lettered, 0);
+  assert.equal(store.status().delivered, 1);
+});
+
+test('drainAll with baseBackoffMs: 0 terminates cleanly on deferred entry without spin-looping', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  const store = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => NOW_ISO,
+    maxAttempts: 2,
+  });
+  store.enqueueUnique('webhook', { request_id: 'req_zero_defer', execution_id: null });
+
+  let deliverCalls = 0;
+  const worker = createOutboxWorker({
+    store,
+    now: () => NOW_ISO,
+    maxAttempts: 2,
+    baseBackoffMs: 0,
+    maxBackoffMs: 0,
+    deliver: async () => {
+      deliverCalls += 1;
+      return { ok: false, deferred: true, error: 'decision processing lease active' };
+    },
+  });
+
+  const summary = await worker.drainAll();
+  assert.equal(deliverCalls, 1);
+  assert.equal(summary.claimed, 1);
+  assert.equal(summary.delivered, 0);
+  assert.equal(summary.failed, 0);
+  assert.equal(summary.dead_lettered, 0);
+  assert.equal(summary.deferred, 1);
+  assert.equal(store.list({ state: 'pending' })[0].attempts, 0);
+});

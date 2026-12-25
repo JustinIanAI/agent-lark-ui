@@ -15,6 +15,26 @@ import { renderResolvedDecisionCard } from './hitl-card.mjs';
 export const DEFAULT_OUTBOX_DRAIN_MS = 5_000;
 export const DEFAULT_OUTBOX_COMPACT_MS = 3_600_000;
 
+// Reasons from HitlRequestStore lease/commit calls that represent a durable
+// terminal decision (safe to skip outbox delivery/reconciliation) versus
+// transient contention that must be retried.
+const TERMINAL_HITL_REASONS = new Set([
+  'already_resolved',
+  'already_applied',
+  'already_failed',
+  'already_expired',
+  'expired',
+  'invalidated',
+  'cancelled',
+  'compacted',
+  'resolved',
+  'applied',
+  'failed',
+  'not_found',
+]);
+const TRANSIENT_HITL_CONFLICT_REASONS = new Set(['conflict', 'revision_conflict']);
+const RETRYABLE_HITL_COMMIT_REASONS = new Set(['conflict', 'revision_conflict', 'lease_mismatch', 'not_processing']);
+
 function nonEmptyString(value) {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : '';
 }
@@ -146,37 +166,128 @@ export function createOutboxDeliverer({
       }
       const payload = entry.payload ?? {};
       const requestId = entry.identity?.request_id ?? payload?.request_id ?? null;
+      const resolution =
+        typeof payload.choice_id === 'string' && payload.choice_id !== ''
+          ? {
+              choice_id: payload.choice_id,
+              choice_label: payload.choice_label ?? payload.choice_id,
+              input_text: payload.input_text ?? '',
+              operator_id: payload.operator_open_id ?? payload.operator_id ?? null,
+              resolved_at: payload.triggered_at ?? new Date().toISOString(),
+              event_id: payload.event_id ?? null,
+            }
+          : null;
 
-      // Pre-delivery staleness check: defer active processing leases so an
-      // in-flight callback can finish, allow stale processing leases to be
-      // replayed, and skip decisions already in terminal states.
-      if (hitlStore && requestId && typeof hitlStore.get === 'function') {
-        try {
-          const existing = hitlStore.get(requestId);
-          if (existing) {
-            if (existing.status === 'processing') {
-              if (!isProcessingLeaseStale(hitlStore, existing)) {
-                logger?.info?.('Deferring outbox webhook delivery while decision processing lease is active', {
+      let acquiredLeaseId = null;
+      let leasedRecord = null;
+      /** @type {'none' | 'acquired' | 'untracked' | 'legacy'} */
+      let leaseAcquisition = 'none';
+
+      // Acquire a HitlRequestStore processing lease BEFORE forwarding the
+      // webhook so outbox replay and live card clicks are serialized on the
+      // same request_id with zero in-flight split-brain window.
+      if (hitlStore && requestId) {
+        if (typeof hitlStore.beginProcessing !== 'function') {
+          leaseAcquisition = 'legacy';
+        }
+        if (typeof hitlStore.beginProcessing === 'function') {
+          try {
+            const begun = hitlStore.beginProcessing(requestId, {
+              operator_id: resolution?.operator_id ?? null,
+              event_id: resolution?.event_id ?? null,
+              choice_id: resolution?.choice_id ?? null,
+              choice_label: resolution?.choice_label ?? null,
+              input_text: resolution?.input_text ?? '',
+            });
+            if (begun?.ok) {
+              acquiredLeaseId = begun.record?.processing?.lease_id ?? null;
+              leasedRecord = begun.record ?? null;
+              leaseAcquisition = 'acquired';
+            } else if (begun?.reason === 'already_processing') {
+              logger?.info?.('Deferring outbox webhook delivery while decision processing lease is active', {
+                request_id: requestId,
+                status: begun.record?.status ?? 'processing',
+              });
+              return { ok: false, deferred: true, error: 'decision processing lease active' };
+            } else if (begun?.reason === 'not_found') {
+              // Untracked decision: proceed with webhook delivery without a lease.
+              leaseAcquisition = 'untracked';
+            } else if (TERMINAL_HITL_REASONS.has(begun?.reason)) {
+              const status = begun?.record?.status ?? begun?.reason ?? 'unknown';
+              logger?.info?.('Skipping stale outbox webhook delivery for non-pending decision', {
+                request_id: requestId,
+                status,
+              });
+              return { ok: true, skipped: true, reason: `status_${status}` };
+            } else if (TRANSIENT_HITL_CONFLICT_REASONS.has(begun?.reason)) {
+              logger?.info?.('Deferring outbox webhook delivery after transient processing lease conflict', {
+                request_id: requestId,
+                reason: begun.reason,
+              });
+              return {
+                ok: false,
+                deferred: true,
+                error: `decision processing lease conflict (${begun.reason})`,
+              };
+            } else {
+              const reason = begun?.reason ?? 'unknown';
+              logger?.warn?.('Outbox webhook processing lease acquisition was inconclusive', {
+                request_id: requestId,
+                reason,
+              });
+              return { ok: false, error: `processing lease acquisition failed: ${reason}` };
+            }
+          } catch (error) {
+            const safeErr = sanitizeError(error, { secrets: delivererSecrets });
+            logger?.warn?.('Outbox webhook processing lease acquisition failed', {
+              request_id: requestId,
+              error: safeErr,
+            });
+            return { ok: false, error: safeErr.message };
+          }
+        } else if (typeof hitlStore.get === 'function') {
+          try {
+            const existing = hitlStore.get(requestId);
+            if (existing) {
+              if (existing.status === 'processing') {
+                if (!isProcessingLeaseStale(hitlStore, existing)) {
+                  logger?.info?.('Deferring outbox webhook delivery while decision processing lease is active', {
+                    request_id: requestId,
+                    status: existing.status,
+                  });
+                  return { ok: false, deferred: true, error: 'decision processing lease active' };
+                }
+              } else if (existing.status !== 'pending') {
+                logger?.info?.('Skipping stale outbox webhook delivery for non-pending decision', {
                   request_id: requestId,
                   status: existing.status,
                 });
-                return { ok: false, error: 'decision processing lease active' };
+                return { ok: true, skipped: true, reason: `status_${existing.status}` };
               }
-            } else if (existing.status !== 'pending') {
-              logger?.info?.('Skipping stale outbox webhook delivery for non-pending decision', {
-                request_id: requestId,
-                status: existing.status,
-              });
-              return { ok: true, skipped: true, reason: `status_${existing.status}` };
             }
+          } catch (error) {
+            logger?.warn?.('Outbox webhook pre-delivery store check failed', {
+              request_id: requestId,
+              error: sanitizeError(error, { secrets: delivererSecrets }),
+            });
           }
-        } catch (error) {
-          logger?.warn?.('Outbox webhook pre-delivery store check failed', {
-            request_id: requestId,
-            error: sanitizeError(error, { secrets: delivererSecrets }),
-          });
         }
       }
+
+      const releaseLease = (reason) => {
+        if (acquiredLeaseId === null || typeof hitlStore?.rollbackPending !== 'function') return;
+        try {
+          hitlStore.rollbackPending(requestId, {
+            reason,
+            lease_id: acquiredLeaseId,
+          });
+        } catch (rollbackError) {
+          logger?.warn?.('Outbox webhook failed to roll back processing lease', {
+            request_id: requestId,
+            error: sanitizeError(rollbackError, { secrets: delivererSecrets }),
+          });
+        }
+      };
 
       const idempotencyKey = requestId ? `hitl:${requestId}` : undefined;
       try {
@@ -196,107 +307,133 @@ export function createOutboxDeliverer({
           typeof result === 'object' &&
           (result.ok === true || (Number.isInteger(result.status) && result.status >= 200 && result.status < 300));
         if (!ok) {
+          const deliveryError = result?.error ?? `webhook returned status ${result?.status ?? 'unknown'}`;
+          releaseLease(deliveryError);
           return {
             ok: false,
-            error: result?.error ?? `webhook returned status ${result?.status ?? 'unknown'}`,
+            error: deliveryError,
           };
         }
 
-        // Reconcile HitlRequestStore and lock the card so agent, store, and
-        // card do not split-brain after an outbox webhook replay succeeds.
-        if (
-          hitlStore &&
-          requestId &&
-          typeof hitlStore.get === 'function' &&
-          typeof hitlStore.commitResolved === 'function' &&
-          typeof payload.choice_id === 'string' &&
-          payload.choice_id !== ''
-        ) {
+        // Reconcile HitlRequestStore using the held lease_id and lock the card
+        // so agent, store, and card stay consistent after replay succeeds.
+        if (hitlStore && requestId && resolution && typeof hitlStore.commitResolved === 'function') {
+          let committed = null;
+          let attemptedCommit = false;
           try {
-            const current = hitlStore.get(requestId);
-            const canReconcile =
-              current &&
-              (current.status === 'pending' ||
-                (current.status === 'processing' && isProcessingLeaseStale(hitlStore, current)));
-            if (canReconcile) {
-              const resolution = {
-                choice_id: payload.choice_id,
-                choice_label: payload.choice_label ?? payload.choice_id,
-                input_text: payload.input_text ?? '',
-                operator_id: payload.operator_open_id ?? null,
-                resolved_at: payload.triggered_at ?? new Date().toISOString(),
-                event_id: payload.event_id ?? null,
-              };
-              let committed = null;
-              if (typeof hitlStore.beginProcessing === 'function') {
-                const begun = hitlStore.beginProcessing(requestId, {
-                  operator_id: resolution.operator_id,
-                  event_id: resolution.event_id,
-                  choice_id: resolution.choice_id,
-                  choice_label: resolution.choice_label,
-                  input_text: resolution.input_text,
-                });
-                if (begun?.ok) {
-                  committed = hitlStore.commitResolved(requestId, resolution, {
-                    lease_id: begun.record?.processing?.lease_id ?? null,
-                  });
-                }
-              } else {
+            if (acquiredLeaseId !== null) {
+              attemptedCommit = true;
+              committed = hitlStore.commitResolved(requestId, resolution, {
+                lease_id: acquiredLeaseId,
+              });
+            } else if (typeof hitlStore.beginProcessing !== 'function') {
+              const current = typeof hitlStore.get === 'function' ? hitlStore.get(requestId) : null;
+              const canReconcile =
+                current &&
+                (current.status === 'pending' ||
+                  (current.status === 'processing' && isProcessingLeaseStale(hitlStore, current)));
+              if (canReconcile) {
+                attemptedCommit = true;
+                leasedRecord = current;
                 committed = hitlStore.commitResolved(requestId, resolution);
               }
-              if (committed?.ok && current.message_id && current.request) {
-                const lockedCard = renderResolvedDecisionCard(current.request, resolution);
-                try {
-                  if (typeof patchCard === 'function') {
-                    await patchCard({ messageId: current.message_id, card: lockedCard });
-                  } else {
-                    const resolved = await resolveFeishuClient();
-                    if (!resolved.ok) {
-                      throw new Error(resolved.error);
-                    }
-                    const response = await resolved.client.im.message.patch({
-                      path: { message_id: current.message_id },
-                      data: { content: JSON.stringify(lockedCard) },
-                    });
-                    if (response && typeof response.code === 'number' && response.code !== 0) {
-                      throw new Error(`message patch API returned code ${response.code}`);
-                    }
-                  }
-                } catch (patchError) {
-                  logger?.warn?.('Outbox webhook reconciled store, but failed to lock card', {
-                    request_id: requestId,
-                    error: sanitizeError(patchError, { secrets: delivererSecrets }),
-                  });
-                  if (outboxStore && typeof outboxStore.enqueueUnique === 'function') {
-                    try {
-                      outboxStore.enqueueUnique('card_patch', {
-                        request_id: requestId,
-                        message_id: current.message_id,
-                        target_state: 'resolved',
-                        card_revision: resolution.event_id ?? resolution.resolved_at,
-                        payload: { messageId: current.message_id, card: lockedCard },
-                      });
-                    } catch (enqueueError) {
-                      logger?.warn?.('Outbox webhook reconciled store, but failed to enqueue card_patch retry', {
-                        request_id: requestId,
-                        message_id: current.message_id,
-                        error: sanitizeError(enqueueError, { secrets: delivererSecrets }),
-                      });
-                    }
-                  }
-                }
-              }
+            } else if (leaseAcquisition === 'acquired') {
+              logger?.warn?.('Outbox webhook acquired a processing lease without a lease_id', {
+                request_id: requestId,
+              });
+              return { ok: false, error: 'processing lease missing lease_id' };
             }
           } catch (reconcileError) {
             logger?.warn?.('Outbox webhook delivered, but store reconciliation failed', {
               request_id: requestId,
               error: sanitizeError(reconcileError, { secrets: delivererSecrets }),
             });
+            releaseLease('store reconciliation failed after webhook delivery');
+            return { ok: false, error: 'store reconciliation failed after webhook delivery' };
           }
+
+          if (attemptedCommit && committed?.ok !== true) {
+            const reason = committed?.reason ?? 'unknown';
+            if (TERMINAL_HITL_REASONS.has(reason)) {
+              logger?.info?.(
+                'Outbox webhook delivered, but decision is already terminal; skipping stale reconciliation',
+                {
+                  request_id: requestId,
+                  reason,
+                },
+              );
+              return { ok: true, skipped: true, reason: `commit_${reason}` };
+            }
+            logger?.warn?.('Outbox webhook delivered, but decision commit did not apply', {
+              request_id: requestId,
+              reason,
+            });
+            releaseLease(`decision commit not applied: ${reason}`);
+            if (RETRYABLE_HITL_COMMIT_REASONS.has(reason)) {
+              return { ok: false, deferred: true, error: `decision commit not applied (${reason})` };
+            }
+            return { ok: false, error: `decision commit not applied (${reason})` };
+          }
+
+          if (!attemptedCommit) {
+            // Legacy store without beginProcessing: nothing to reconcile.
+            return { ok: true };
+          }
+
+          const resolvedRecord =
+            committed?.record ??
+            leasedRecord ??
+            (typeof hitlStore.get === 'function' ? hitlStore.get(requestId) : null);
+          if (resolvedRecord?.message_id && resolvedRecord?.request) {
+            const lockedCard = renderResolvedDecisionCard(resolvedRecord.request, resolution);
+            try {
+              if (typeof patchCard === 'function') {
+                await patchCard({ messageId: resolvedRecord.message_id, card: lockedCard });
+              } else {
+                const resolved = await resolveFeishuClient();
+                if (!resolved.ok) {
+                  throw new Error(resolved.error);
+                }
+                const response = await resolved.client.im.message.patch({
+                  path: { message_id: resolvedRecord.message_id },
+                  data: { content: JSON.stringify(lockedCard) },
+                });
+                if (response && typeof response.code === 'number' && response.code !== 0) {
+                  throw new Error(`message patch API returned code ${response.code}`);
+                }
+              }
+            } catch (patchError) {
+              logger?.warn?.('Outbox webhook reconciled store, but failed to lock card', {
+                request_id: requestId,
+                error: sanitizeError(patchError, { secrets: delivererSecrets }),
+              });
+              if (outboxStore && typeof outboxStore.enqueueUnique === 'function') {
+                try {
+                  outboxStore.enqueueUnique('card_patch', {
+                    request_id: requestId,
+                    message_id: resolvedRecord.message_id,
+                    target_state: 'resolved',
+                    card_revision: resolution.event_id ?? resolution.resolved_at,
+                    payload: { messageId: resolvedRecord.message_id, card: lockedCard },
+                  });
+                } catch (enqueueError) {
+                  logger?.warn?.('Outbox webhook reconciled store, but failed to enqueue card_patch retry', {
+                    request_id: requestId,
+                    message_id: resolvedRecord.message_id,
+                    error: sanitizeError(enqueueError, { secrets: delivererSecrets }),
+                  });
+                }
+              }
+            }
+          }
+        } else if (acquiredLeaseId !== null) {
+          releaseLease('missing choice_id in webhook payload');
         }
         return { ok: true };
       } catch (error) {
-        return { ok: false, error: error?.message ?? String(error) };
+        const deliveryError = error?.message ?? String(error);
+        releaseLease(deliveryError);
+        return { ok: false, error: deliveryError };
       }
     }
 

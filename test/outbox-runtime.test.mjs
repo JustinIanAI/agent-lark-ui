@@ -572,7 +572,7 @@ test('createOutboxDeliverer defers active processing lease and reconciles stale 
   // While lease is active (5s < 10s), delivery must defer without calling webhook.
   clockMs = NOW_MS + 5_000;
   const activeRes = await deliver(entry);
-  assert.deepEqual(activeRes, { ok: false, error: 'decision processing lease active' });
+  assert.deepEqual(activeRes, { ok: false, deferred: true, error: 'decision processing lease active' });
   assert.equal(webhookCalls, 0);
   assert.equal(hitlStore.get('req_lease_1').status, 'processing');
   assert.equal(patches.length, 0);
@@ -686,4 +686,297 @@ test('createOutboxDeliverer passes logLevel silent (levels.fatal) and feishuApiT
     'logLevel must be mapped from "silent" to LoggerLevel.fatal (0), not info (3)',
   );
   assert.equal(capturedRequestOpts?.timeout, 7_500, 'feishuApiTimeoutMs must be forwarded to timeout HttpInstance');
+});
+
+test('createOutboxDeliverer acquires HitlRequestStore processing lease before forwardWebhook and rolls back on failure', async (t) => {
+  const { HitlRequestStore } = await import('../src/hitl-store.mjs');
+  const dir = tmpDir(t);
+  const hitlStore = new HitlRequestStore({
+    filePath: path.join(dir, 'hitl.json'),
+    now: () => NOW_ISO,
+    processingLeaseMs: 30_000,
+  });
+  hitlStore.register(
+    {
+      request_id: 'req_in_flight_lease',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'In-flight lease',
+      summary: 'Verify lease held during HTTP forward',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_in_flight_1', chat_id: 'oc_1', created_at: NOW_ISO },
+  );
+
+  let statusDuringFetch = null;
+  /** @type {any} */
+  let concurrentBeginResult = null;
+  let shouldFail = true;
+
+  const deliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    webhookMaxRetries: 0,
+    fetchImpl: async () => {
+      const current = hitlStore.get('req_in_flight_lease');
+      statusDuringFetch = current?.status;
+      concurrentBeginResult = hitlStore.beginProcessing('req_in_flight_lease', {
+        choice_id: 'reject',
+        choice_label: 'Reject',
+        operator_id: 'ou_tester',
+      });
+      if (shouldFail) {
+        return { ok: false, status: 503, text: async () => 'service unavailable' };
+      }
+      return { ok: true, status: 200, text: async () => '{}' };
+    },
+    hitlStore,
+    patchCard: async () => {},
+  });
+
+  const entry = {
+    kind: 'webhook',
+    identity: { request_id: 'req_in_flight_lease' },
+    payload: {
+      event_type: 'card.action.trigger',
+      protocol: 'agent_hitl_v1',
+      request_id: 'req_in_flight_lease',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      operator_open_id: 'ou_tester',
+      event_id: 'evt_in_flight_1',
+      triggered_at: NOW_ISO,
+    },
+  };
+
+  // First attempt fails (503): lease was held during fetch, blocking concurrent beginProcessing,
+  // and rolled back to pending after failure so decision does not stay locked.
+  const failRes = await deliver(entry);
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.deferred, undefined);
+  assert.equal(statusDuringFetch, 'processing');
+  assert.equal(concurrentBeginResult?.ok, false);
+  assert.equal(concurrentBeginResult?.reason, 'already_processing');
+  assert.equal(hitlStore.get('req_in_flight_lease').status, 'pending');
+
+  // Second attempt succeeds (200): lease held during fetch and committed to resolved.
+  shouldFail = false;
+  const okRes = await deliver(entry);
+  assert.deepEqual(okRes, { ok: true });
+  assert.equal(statusDuringFetch, 'processing');
+  assert.equal(hitlStore.get('req_in_flight_lease').status, 'resolved');
+  assert.equal(hitlStore.get('req_in_flight_lease').resolution.choice_id, 'approve');
+});
+
+test('createOutboxDeliverer defers transient processing-lease conflicts and fails inconclusive reasons instead of dropping', async () => {
+  const entry = {
+    kind: 'webhook',
+    identity: { request_id: 'req_lex_conflict_1' },
+    payload: {
+      event_type: 'card.action.trigger',
+      protocol: 'agent_hitl_v1',
+      request_id: 'req_lex_conflict_1',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      operator_open_id: 'ou_tester',
+      event_id: 'evt_lex_conflict_1',
+      triggered_at: NOW_ISO,
+    },
+  };
+
+  for (const reason of ['conflict', 'revision_conflict']) {
+    let fetchCalls = 0;
+    const deliver = createOutboxDeliverer({
+      webhookUrl: 'https://agent.example.com/hook',
+      fetchImpl: async () => {
+        fetchCalls += 1;
+        return { ok: true, status: 200, text: async () => '{}' };
+      },
+      hitlStore: {
+        beginProcessing: () => ({
+          ok: false,
+          reason,
+          record: reason === 'conflict' ? { status: 'pending', request_id: 'req_lex_conflict_1' } : null,
+        }),
+        commitResolved: () => ({ ok: true }),
+        rollbackPending: () => ({ ok: true }),
+      },
+    });
+    const res = await deliver(entry);
+    assert.equal(res.ok, false, `${reason} must not be treated as a successful skipped delivery`);
+    assert.equal(res.deferred, true, `${reason} must defer for retry`);
+    assert.equal(res.skipped, undefined);
+    assert.equal(fetchCalls, 0, `${reason} must not forward webhook`);
+  }
+
+  // Conclusive terminal reasons still skip without forwarding.
+  let terminalFetches = 0;
+  const terminalDeliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => {
+      terminalFetches += 1;
+      return { ok: true, status: 200, text: async () => '{}' };
+    },
+    hitlStore: {
+      beginProcessing: () => ({
+        ok: false,
+        reason: 'already_resolved',
+        record: { status: 'resolved', request_id: 'req_lex_conflict_1' },
+      }),
+      commitResolved: () => ({ ok: true }),
+      rollbackPending: () => ({ ok: true }),
+    },
+  });
+  const terminalRes = await terminalDeliver(entry);
+  assert.equal(terminalRes.ok, true);
+  assert.equal(terminalRes.skipped, true);
+  assert.equal(terminalFetches, 0);
+
+  // Inconclusive/unknown store reasons must fail closed (bounded retry) rather than succeed.
+  let unknownFetches = 0;
+  const unknownDeliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => {
+      unknownFetches += 1;
+      return { ok: true, status: 200, text: async () => '{}' };
+    },
+    hitlStore: {
+      beginProcessing: () => ({ ok: false, reason: 'unexpected_store_state', record: { status: 'pending' } }),
+      commitResolved: () => ({ ok: true }),
+      rollbackPending: () => ({ ok: true }),
+    },
+  });
+  const unknownRes = await unknownDeliver(entry);
+  assert.equal(unknownRes.ok, false);
+  assert.equal(unknownRes.deferred, undefined);
+  assert.match(unknownRes.error, /unexpected_store_state/);
+  assert.equal(unknownFetches, 0);
+});
+
+test('createOutboxDeliverer never reports success when lease commit fails after webhook delivery', async () => {
+  const entry = {
+    kind: 'webhook',
+    identity: { request_id: 'req_commit_conflict_1' },
+    payload: {
+      event_type: 'card.action.trigger',
+      protocol: 'agent_hitl_v1',
+      request_id: 'req_commit_conflict_1',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      operator_open_id: 'ou_tester',
+      event_id: 'evt_commit_conflict_1',
+      triggered_at: NOW_ISO,
+    },
+  };
+  const makeStore = (commitResult) => {
+    const rollbacks = [];
+    return {
+      rollbacks,
+      store: {
+        beginProcessing: () => ({
+          ok: true,
+          record: {
+            status: 'processing',
+            processing: { lease_id: 'lease-commit-1' },
+            message_id: 'om_commit_1',
+            request: { request_id: 'req_commit_conflict_1', options: [] },
+          },
+        }),
+        commitResolved: () => commitResult,
+        rollbackPending: (_requestId, opts) => {
+          rollbacks.push(opts);
+          return { ok: true };
+        },
+        get: () => ({ status: 'processing', processing: { lease_id: 'lease-commit-1' } }),
+      },
+    };
+  };
+
+  // Transient commit conflict: release the held lease and defer for retry, never silently succeed.
+  let patches = 0;
+  const conflict = makeStore({ ok: false, reason: 'conflict', record: { status: 'processing' } });
+  const conflictDeliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => ({ ok: true, status: 200, text: async () => '{}' }),
+    hitlStore: conflict.store,
+    patchCard: async () => {
+      patches += 1;
+    },
+  });
+  const conflictRes = await conflictDeliver(entry);
+  assert.equal(conflictRes.ok, false);
+  assert.equal(conflictRes.deferred, true);
+  assert.equal(conflict.rollbacks.length, 1);
+  assert.equal(conflict.rollbacks[0].lease_id, 'lease-commit-1');
+  assert.equal(patches, 0);
+
+  // Lost lease (another actor took over): defer so the next pass observes the winner's state.
+  const mismatch = makeStore({ ok: false, reason: 'lease_mismatch', record: { status: 'processing' } });
+  const mismatchDeliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => ({ ok: true, status: 200, text: async () => '{}' }),
+    hitlStore: mismatch.store,
+    patchCard: async () => {
+      patches += 1;
+    },
+  });
+  const mismatchRes = await mismatchDeliver(entry);
+  assert.equal(mismatchRes.ok, false);
+  assert.equal(mismatchRes.deferred, true);
+  assert.equal(mismatch.rollbacks.length, 1);
+  assert.equal(patches, 0);
+
+  // Terminal commit outcome: another actor finalized the decision; skip stale card patch cleanly.
+  const terminal = makeStore({ ok: false, reason: 'already_resolved', record: { status: 'resolved' } });
+  const terminalDeliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => ({ ok: true, status: 200, text: async () => '{}' }),
+    hitlStore: terminal.store,
+    patchCard: async () => {
+      patches += 1;
+    },
+  });
+  const terminalRes = await terminalDeliver(entry);
+  assert.equal(terminalRes.ok, true);
+  assert.equal(terminalRes.skipped, true);
+  assert.equal(terminalRes.reason, 'commit_already_resolved');
+  assert.equal(terminal.rollbacks.length, 0);
+  assert.equal(patches, 0);
+
+  // Thrown commit error: release the lease and fail (bounded retry), never silently succeed.
+  const rollbacks = [];
+  const throwDeliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => ({ ok: true, status: 200, text: async () => '{}' }),
+    hitlStore: {
+      beginProcessing: () => ({
+        ok: true,
+        record: {
+          status: 'processing',
+          processing: { lease_id: 'lease-commit-2' },
+          message_id: 'om_commit_2',
+          request: { request_id: 'req_commit_conflict_1', options: [] },
+        },
+      }),
+      commitResolved: () => {
+        throw new Error('disk full');
+      },
+      rollbackPending: (_requestId, opts) => {
+        rollbacks.push(opts);
+        return { ok: true };
+      },
+      get: () => ({ status: 'processing', processing: { lease_id: 'lease-commit-2' } }),
+    },
+    patchCard: async () => {
+      patches += 1;
+    },
+  });
+  const throwRes = await throwDeliver(entry);
+  assert.equal(throwRes.ok, false);
+  assert.equal(throwRes.error, 'store reconciliation failed after webhook delivery');
+  assert.equal(rollbacks.length, 1);
+  assert.equal(rollbacks[0].lease_id, 'lease-commit-2');
+  assert.equal(patches, 0);
 });

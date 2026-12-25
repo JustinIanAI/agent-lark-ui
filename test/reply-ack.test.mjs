@@ -56,6 +56,7 @@ function makeInbox(dir) {
   return createInboundInbox({
     dir,
     now: () => 1_700_000_000_000,
+    coalesceMs: 0,
     scrubber: (text) => text,
   });
 }
@@ -73,7 +74,7 @@ function dispatchReady(inbox, messageId = 'om_1') {
   });
   inbox.claimEnrichment(messageId);
   inbox.completeEnrichment(messageId, { text: 'hello' });
-  inbox.claimBatch('oc_1');
+  inbox.claimBatch('oc_1', { bypassCoalesce: true });
   inbox.markDispatched([messageId]);
 }
 
@@ -250,7 +251,7 @@ function claimInFlight(inbox, messageId, at, chatId = 'oc_lease') {
   inbox.enqueue(readyRecord(messageId));
   inbox.claimEnrichment(messageId, { at });
   inbox.completeEnrichment(messageId, { text: `hello ${messageId}`, at });
-  const claimed = inbox.claimBatch(chatId, { at });
+  const claimed = inbox.claimBatch(chatId, { at, bypassCoalesce: true });
   const member = claimed.find((entry) => entry.message_id === messageId);
   assert.ok(member, `claimed ${messageId}`);
   return member;

@@ -57,6 +57,7 @@ function makeInbox(t, options = {}) {
       dir,
       now: options.now ?? fixedNow(),
       scrubber,
+      coalesceMs: 0,
       ...options,
     }),
   };
@@ -487,6 +488,7 @@ test('V11-T2 recall: markDispatched is all-or-nothing on member publish failure'
     dir,
     now: fixedNow(),
     scrubber,
+    coalesceMs: 0,
     linkSync: (existingPath, newPath) => {
       publishCalls += 1;
       if (failNext && publishCalls > 1) {
@@ -700,6 +702,7 @@ test('V11-T2 recall: post-2xx afterDelivery retries a recall CAS race without ro
     dir,
     now: () => 1_000,
     scrubber,
+    coalesceMs: 0,
     linkSync: (src, dest) => {
       if (armed) {
         calls += 1;
@@ -811,6 +814,7 @@ test('V11-T2 recall: claim rollback turns a concurrently annotated member into r
     dir,
     now: () => state.t,
     scrubber,
+    coalesceMs: 0,
     linkSync: (src, dest) => {
       if (armed) {
         calls += 1;
@@ -855,6 +859,7 @@ test('V11-T2 recall: bulk ACK CAS race with recall maps to recalled bucket, not 
       dir,
       now: () => 1_000,
       scrubber,
+      coalesceMs: 0,
       linkSync: (src, dest) => {
         if (armed && !triggered) {
           triggered = true;
@@ -889,6 +894,7 @@ test('V11-T2 recall: bulk ACK CAS race with recall maps to recalled bucket, not 
       dir,
       now: () => 1_000,
       scrubber,
+      coalesceMs: 0,
       linkSync: (src, dest) => {
         if (armed && !triggered) {
           triggered = true;
@@ -928,6 +934,7 @@ test('V11-T2 recall: existing group batch_id is preserved across batchByRoot con
     dir,
     now: () => 1_000,
     scrubber,
+    coalesceMs: 0,
     batchByRoot: false,
   });
   enqueueReady(legacy, { message_id: 'om_a', root_id: 'root-r' });
@@ -945,6 +952,7 @@ test('V11-T2 recall: existing group batch_id is preserved across batchByRoot con
     dir,
     now: () => 2_000,
     scrubber,
+    coalesceMs: 0,
     batchByRoot: true,
   });
   const candidates = upgraded.listClaimCandidates('oc_1');
@@ -1028,6 +1036,7 @@ test('V11-T2 recall: releaseClaim retries a concurrent recall CAS race into reca
     dir,
     now: () => 1_000,
     scrubber,
+    coalesceMs: 0,
     linkSync: (src, dest) => {
       if (armed && !triggered) {
         triggered = true;

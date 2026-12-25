@@ -48,6 +48,7 @@ function makeEnv(t, options = {}) {
     dir,
     now: () => state.t,
     scrubber,
+    coalesceMs: 0,
     ...options,
   });
   return { dir, inbox, state };
@@ -446,6 +447,7 @@ test('V11-T2 priority: all-or-nothing rollback still applies to priority claim',
     dir,
     now: () => 1_000,
     scrubber,
+    coalesceMs: 0,
     linkSync: (existingPath, newPath) => {
       if (failNext) {
         failNext = false;
@@ -547,6 +549,7 @@ test('V11-T2 priority: MCP claim_inbound_batch uses shared comparator and expose
     env: {
       AGENT_LARK_INBOUND_INBOX_DIR: dir,
       AGENT_LARK_INBOUND_BATCH_BY_ROOT: 'true',
+      AGENT_LARK_INBOUND_COALESCE_MS: '0',
     },
     cwd: dir,
     inboxNow: () => 3_000,

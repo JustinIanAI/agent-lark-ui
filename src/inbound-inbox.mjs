@@ -604,6 +604,14 @@ export function createInboundInbox({
     return left.kind === 'existing' ? -1 : 1;
   }
 
+  function isDeferredByCoalesce(members, nowMs, bypassCoalesce) {
+    if (bypassCoalesce === true || !(coalesceMs > 0)) return false;
+    if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) return false;
+    if (!Array.isArray(members) || members.length === 0) return false;
+    const oldestReceivedAt = Number(members[0]?.received_at) || 0;
+    return nowMs - oldestReceivedAt < coalesceMs;
+  }
+
   /**
    * Build the deterministic claimable candidates for one chat (ADR-V11-008):
    * rank 0 existing batch_id group with a steer member, rank 1 fresh steer
@@ -614,8 +622,12 @@ export function createInboundInbox({
    * its batch identity from the exact remaining membership under the current
    * config so a reduced payload never reuses a stale idempotency key; groups
    * whose stored id still matches either formula keep it (no recall re-key).
+   * When `nowMs` is supplied and `coalesceMs > 0` (and `bypassCoalesce` is
+   * false), fresh non-steer (`queue`) groups whose oldest member is younger
+   * than `coalesceMs` are deferred; `steer` and existing `batch_id` retry
+   * groups remain immediately claimable.
    */
-  function buildClaimCandidates(chatId, allRecords) {
+  function buildClaimCandidates(chatId, allRecords, { nowMs = undefined, bypassCoalesce = false } = {}) {
     const dispatchable = allRecords.filter((entry) => entry.chat_id === chatId && isDispatchable(entry));
     const existing = new Map();
     const fresh = [];
@@ -657,9 +669,10 @@ export function createInboundInbox({
         }
         for (const [root, groupMembers] of byRoot) {
           const members = [...groupMembers].sort(compareClaimOrder);
+          const steer = members.some(isSteerRecord);
+          if (!steer && isDeferredByCoalesce(members, nowMs, bypassCoalesce)) continue;
           const ids = members.map((member) => member.message_id);
           const batchId = root !== '' ? deriveTopicBatchId(chatId, root, ids) : deriveBatchId(chatId, ids);
-          const steer = members.some(isSteerRecord);
           candidates.push({
             kind: 'fresh',
             rank: steer ? 1 : 3,
@@ -674,22 +687,24 @@ export function createInboundInbox({
         }
       } else {
         const members = [...fresh].sort(compareClaimOrder);
-        const batchId = deriveBatchId(
-          chatId,
-          members.map((member) => member.message_id),
-        );
         const steer = members.some(isSteerRecord);
-        candidates.push({
-          kind: 'fresh',
-          rank: steer ? 1 : 3,
-          key: chatId,
-          batch_id: batchId,
-          stored_batch_id: null,
-          root: '',
-          rederived: false,
-          steer,
-          members,
-        });
+        if (steer || !isDeferredByCoalesce(members, nowMs, bypassCoalesce)) {
+          const batchId = deriveBatchId(
+            chatId,
+            members.map((member) => member.message_id),
+          );
+          candidates.push({
+            kind: 'fresh',
+            rank: steer ? 1 : 3,
+            key: chatId,
+            batch_id: batchId,
+            stored_batch_id: null,
+            root: '',
+            rederived: false,
+            steer,
+            members,
+          });
+        }
       }
     }
     candidates.sort(compareClaimCandidate);
@@ -700,8 +715,8 @@ export function createInboundInbox({
    * Shared candidate listing for claim/preview/consumers. `steerOnly: true`
    * restricts to steer-containing candidates (ranks 0/1) for Early Flush.
    */
-  function listClaimCandidates(chatId, { steerOnly = false } = {}) {
-    let candidates = buildClaimCandidates(chatId, liveRecords());
+  function listClaimCandidates(chatId, { steerOnly = false, at = undefined } = {}) {
+    let candidates = buildClaimCandidates(chatId, liveRecords(), { nowMs: at });
     if (steerOnly === true) {
       candidates = candidates.filter((candidate) => candidate.rank <= 1);
     }
@@ -809,10 +824,13 @@ export function createInboundInbox({
    * are rethrown, never reported as an empty batch.
    */
   function claimBatch(chatId, options = {}) {
-    const { at, steerOnly = false, records } = options ?? {};
+    const { at, steerOnly = false, records, bypassCoalesce = false } = options ?? {};
     const nowMs = at ?? clock();
     const allRecords = Array.isArray(records) ? records : liveRecords();
-    const candidates = buildClaimCandidates(chatId, allRecords);
+    const candidates = buildClaimCandidates(chatId, allRecords, {
+      nowMs,
+      bypassCoalesce: bypassCoalesce === true,
+    });
     const eligible = steerOnly === true ? candidates.filter((candidate) => candidate.rank <= 1) : candidates;
     if (eligible.length === 0) return [];
     const selected = eligible[0];

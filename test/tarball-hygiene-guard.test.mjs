@@ -272,6 +272,8 @@ test('metadata manifest rules fail closed with stable MF_* codes', () => {
     ['MF_EXPORTS_INVALID', (pkg) => { pkg.exports = { '.': './src/index.mjs' }; }],
     ['MF_DEPENDENCIES_INVALID', (pkg) => { pkg.devDependencies = { eslint: '^9.0.0' }; }],
     ['MF_SCRIPTS_INVALID', (pkg) => { delete pkg.scripts['check:version']; }],
+    ['MF_SCRIPTS_INVALID', (pkg) => { delete pkg.scripts.prepare; }],
+    ['MF_SCRIPTS_INVALID', (pkg) => { pkg.scripts.prepare = 'husky'; }],
   ];
   for (const [code, mutator] of cases) {
     withPackage(mutator, () => {
@@ -312,6 +314,18 @@ test('pack manifest rules fail closed with stable PACK_*/TARBALL_* codes', () =>
   variants.push(['PACK_FORBIDDEN_ENTRY', () => {
     const pack = clonePack();
     pack[0].files.push({ path: 'test/evil.test.mjs', size: 1, mode: 420 });
+    pack[0].entryCount = pack[0].files.length;
+    return pack;
+  }]);
+  variants.push(['PACK_FORBIDDEN_ENTRY', () => {
+    const pack = clonePack();
+    pack[0].files.push({ path: '.githooks/pre-commit', size: 1, mode: 493 });
+    pack[0].entryCount = pack[0].files.length;
+    return pack;
+  }]);
+  variants.push(['PACK_FORBIDDEN_ENTRY', () => {
+    const pack = clonePack();
+    pack[0].files.push({ path: 'scripts/install-git-hooks.mjs', size: 1, mode: 493 });
     pack[0].entryCount = pack[0].files.length;
     return pack;
   }]);

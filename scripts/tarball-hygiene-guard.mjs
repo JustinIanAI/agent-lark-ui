@@ -82,6 +82,7 @@ const EXPECTED_SCRIPTS = {
   typecheck: 'npm run check:arch',
   lint: 'npm run check:leaks && npm run check:docs-onboarding && npm run check:links',
   build: 'npm run check:version && npm run check:tarball',
+  prepare: 'node scripts/install-git-hooks.mjs',
 };
 const EXPECTED_DEPENDENCIES = { '@larksuiteoapi/node-sdk': '^1.46.0' };
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -169,7 +170,7 @@ function isAllowedPackPath(p) {
 
 function isForbiddenPackPath(p) {
   if (p === 'package-lock.json') return true;
-  if (/^(?:test|specs|scripts|\.github|\.git|\.runtime|\.loopx|node_modules)\//.test(p)) return true;
+  if (/^(?:test|specs|scripts|\.githooks|\.github|\.git|\.runtime|\.loopx|node_modules)\//.test(p)) return true;
   if (/(?:^|\/)\.env(?:\.|$)/.test(p) && p !== '.env.example') return true;
   if (/\.log$/.test(p) || /\.tgz$/.test(p)) return true;
   return false;
@@ -280,7 +281,7 @@ function checkPackage(root, findings) {
   }
   const scripts = pkg.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts) ? pkg.scripts : null;
   if (!scripts || JSON.stringify(scripts) !== JSON.stringify(EXPECTED_SCRIPTS)) {
-    pushFinding(findings, 'MF_SCRIPTS_INVALID', 'scripts', 'scripts must equal the exact 15-script set');
+    pushFinding(findings, 'MF_SCRIPTS_INVALID', 'scripts', 'scripts must equal the exact 16-script set');
   }
   return pkg;
 }

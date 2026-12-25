@@ -70,7 +70,8 @@
     "gate:release": "node scripts/release-gate/run-gate.mjs",
     "typecheck": "npm run check:arch",
     "lint": "npm run check:leaks && npm run check:docs-onboarding && npm run check:links",
-    "build": "npm run check:version && npm run check:tarball"
+    "build": "npm run check:version && npm run check:tarball",
+    "prepare": "node scripts/install-git-hooks.mjs"
   },
   "dependencies": {
     "@larksuiteoapi/node-sdk": "^1.46.0"

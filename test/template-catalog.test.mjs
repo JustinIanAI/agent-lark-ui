@@ -415,17 +415,15 @@ test('compileTemplateAsync runs async ComposerAdapter for pr-review and info-req
   assert.equal(typeof syncResult?.then, 'undefined');
   assert.equal(syncResult.ok, true);
 
-  // Async adapter for pr-review
+  // Async adapter for pr-review (receives blocks[] via unified composeBlockSurface)
   let prAdapterCalled = false;
   const prAdapter = {
     name: 'catalog-async-pr-adapter',
-    async compose(prepared) {
+    async compose(blocks) {
       prAdapterCalled = true;
       await new Promise((resolve) => setTimeout(resolve, 5));
-      return [
-        { type: 'summary', markdown: 'Async PR adapter summary' },
-        { type: 'actions', request: prepared.request },
-      ];
+      const actionsBlock = blocks.find((b) => b.type === 'actions');
+      return [{ type: 'summary', markdown: 'Async PR adapter summary' }, actionsBlock];
     },
   };
   const prAsync = await catalog.compileTemplateAsync('pr-review', PR_REVIEW_MINIMAL_EXAMPLE, { adapter: prAdapter });

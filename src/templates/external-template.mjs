@@ -4,7 +4,6 @@ import {
   MAX_BLOCK_MARKDOWN,
   MAX_BLOCK_TITLE,
   MAX_BLOCKS,
-  interpolateRawBlock,
   validateBlocks,
 } from '../blocks.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
@@ -32,6 +31,39 @@ import {
   protocolHint as sharedProtocolHint,
   truncateText,
 } from './shared.mjs';
+
+/**
+ * Interpolate declared {{field}} placeholders inside a structured external
+ * block's string leaves (P2-7). Unknown placeholder names are left literal so
+ * pre-existing templates keep compiling; declared names resolve to the
+ * compiled input value (string_list values join with ", ").
+ *
+ * @param {object} raw raw structured block declaration
+ * @param {Record<string, string|string[]>} values compiled field values
+ * @param {Set<string>} fieldNames declared field names
+ * @returns {object} deep-cloned block with placeholders interpolated
+ */
+function interpolateRawBlock(raw, values, fieldNames) {
+  const interpolateString = (text) =>
+    text.replace(/\{\{([a-z][a-z0-9_]{0,39})\}\}/g, (match, name) => {
+      if (!fieldNames.has(name)) return match;
+      const value = values[name];
+      if (typeof value === 'string') return value;
+      if (Array.isArray(value)) return value.join(', ');
+      return match;
+    });
+  const visit = (value) => {
+    if (typeof value === 'string') return interpolateString(value);
+    if (Array.isArray(value)) return value.map(visit);
+    if (value !== null && typeof value === 'object') {
+      const clone = {};
+      for (const key of Object.keys(value)) clone[key] = visit(value[key]);
+      return clone;
+    }
+    return value;
+  };
+  return visit(raw);
+}
 
 export const EXTERNAL_TEMPLATE_SCHEMA_VERSION = '1.0';
 export const MAX_EXTERNAL_FIELDS = 32;

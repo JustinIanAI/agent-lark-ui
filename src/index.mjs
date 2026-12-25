@@ -115,9 +115,12 @@ export {
   BlocksValidationError,
   validateBlocks,
   renderBlocksToElements,
+} from './blocks.mjs';
+
+export {
   aggregateReviewRounds,
   renderReviewRoundMatrix,
-} from './blocks.mjs';
+} from './review-blocks.mjs';
 
 export {
   deriveContextHint,
@@ -506,12 +509,15 @@ export {
   ComposerError,
   composeBlockSurface,
   composeBlockSurfaceSync,
-  composeDecisionSurface,
-  composeDecisionSurfaceSync,
   registerComposerAdapter,
   getRegisteredComposerAdapter,
   getHostRegisteredComposerAdapter,
 } from './ui-composer.mjs';
+
+export {
+  composeDecisionSurface,
+  composeDecisionSurfaceSync,
+} from './templates/pr-review-composer.mjs';
 
 export {
   createInboundInbox,

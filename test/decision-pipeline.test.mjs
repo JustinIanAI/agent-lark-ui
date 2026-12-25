@@ -447,12 +447,13 @@ test('compileDecisionPayload delegates to catalog.compileTemplateAsync and defau
   let prAdapterCalls = 0;
   const prAdapter = {
     name: 'pipeline-parity-pr-adapter',
-    async compose(prepared) {
+    async compose(blocks) {
       prAdapterCalls += 1;
       await new Promise((resolve) => setTimeout(resolve, 5));
+      const actionsBlock = blocks.find((block) => block.type === 'actions');
       return [
         { type: 'summary', markdown: 'Pipeline async pr adapter summary' },
-        { type: 'actions', request: prepared.request },
+        ...(actionsBlock ? [actionsBlock] : []),
       ];
     },
   };

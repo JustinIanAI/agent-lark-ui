@@ -60,9 +60,11 @@ export const SRC_TOP_LEVEL_LAYERS = Object.freeze({
   'src/hitl-protocol.mjs': 'protocol',
 
   // Card 2.0 rendering & compositional UI layer
+  'src/blocks-guarded.mjs': 'card-rendering',
   'src/blocks.mjs': 'card-rendering',
   'src/hitl-card.mjs': 'card-rendering',
   'src/l4-pipeline.mjs': 'card-rendering',
+  'src/review-blocks.mjs': 'card-rendering',
   'src/table-card.mjs': 'card-rendering',
   'src/ui-composer.mjs': 'card-rendering',
 
@@ -284,6 +286,15 @@ const FINE_GRAINED_RULES = Object.freeze([
     to: (rel) => rel === 'src/sdk.mjs' || rel === 'src/channels/feishu.mjs',
     reason:
       'MCP handlers must resolve channels via ctx / createChannelRegistry, not import src/sdk.mjs or src/channels/feishu.mjs directly',
+  },
+  {
+    from: (rel) =>
+      rel === 'src/ui-composer.mjs' ||
+      rel === 'src/blocks.mjs' ||
+      rel === 'src/review-blocks.mjs' ||
+      rel === 'src/blocks-guarded.mjs',
+    to: (rel) => rel.startsWith('src/templates/'),
+    reason: 'Card rendering primitives (src/ui-composer.mjs, src/blocks.mjs) must not import from src/templates/*',
   },
   {
     from: (rel) => rel === 'src/audit/metrics.mjs',

@@ -8,6 +8,8 @@
  */
 
 import { MAX_BLOCK_MARKDOWN } from '../blocks.mjs';
+import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
+import { capBlocksAtSchemaLimit, composeSurface, composeSurfaceSync } from '../ui-composer.mjs';
 import { MIN_CHUNK_LIMIT, chunkMarkdown } from './markdown-chunk.mjs';
 
 const CHUNK_OPTIONS = Object.freeze({ minLimit: MIN_CHUNK_LIMIT });
@@ -419,4 +421,47 @@ export function composeCoreBlocks(input, layoutHint, profile) {
   blocks.push(...tableBlocks(input));
   blocks.push({ type: 'actions', request: input.request });
   return blocks;
+}
+
+/**
+ * Build schema-capped `pr-review` semantic blocks for `PrReviewTemplate.buildContentBlocks`.
+ *
+ * @param {object} input prepared template evidence
+ * @param {{profile?: object, layoutHint?: string}} [options]
+ * @returns {object[]}
+ */
+export function buildPrReviewBlocks(input, { profile = FEISHU_CARD_V2_PROFILE, layoutHint = 'detailed' } = {}) {
+  const resolvedProfile = profile === undefined ? FEISHU_CARD_V2_PROFILE : profile;
+  return capBlocksAtSchemaLimit(
+    composeCoreBlocks(input, layoutHint, resolvedProfile),
+    Math.min(resolvedProfile.max_block_markdown, MAX_BLOCK_MARKDOWN),
+  );
+}
+
+/**
+ * Synchronous PR-review decision surface facade (backward-compatible public API).
+ *
+ * @param {object} input template-prepared evidence (the `prepared` shape)
+ * @param {{profile?: object, layoutHint?: string}} [options]
+ * @returns {{blocks: object[], warnings: object[], source: 'core'}}
+ */
+export function composeDecisionSurfaceSync(input, options = {}) {
+  return composeSurfaceSync(input, {
+    ...options,
+    buildCoreBlocks: composeCoreBlocks,
+  });
+}
+
+/**
+ * Asynchronous PR-review decision surface facade (backward-compatible public API).
+ *
+ * @param {object} input template-prepared evidence (the `prepared` shape)
+ * @param {{profile?: object, layoutHint?: string, adapter?: object|string|null, timeoutMs?: number|null}} [options]
+ * @returns {Promise<{blocks: object[], warnings: object[], source: 'core'|'adapter', adapter_name?: string}>}
+ */
+export function composeDecisionSurface(input, options = {}) {
+  return composeSurface(input, {
+    ...options,
+    buildCoreBlocks: composeCoreBlocks,
+  });
 }

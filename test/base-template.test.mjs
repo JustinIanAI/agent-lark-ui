@@ -491,16 +491,17 @@ test('validateInfoRequestInput fails closed on throwing getters/Proxies on decis
   assert.equal(res3.code, 'INVALID_TEMPLATE_INPUT');
 });
 
-test('BaseDecisionTemplate supports useDecisionSurfaceComposer: true (sync, async, adapter fallback, and MAX_BLOCKS)', async () => {
+test('BaseDecisionTemplate runs all templates through unified buildContentBlocks(prepared, { profile, layoutHint })', async () => {
+  const { buildPrReviewBlocks } = await import('../src/templates/pr-review-composer.mjs');
+
   class DecisionSurfacePilot extends BaseDecisionTemplate {
     constructor() {
       super({
         name: 'decision-surface-pilot',
         version: '1.0',
-        description: 'Test template exercising useDecisionSurfaceComposer.',
+        description: 'Test template exercising unified buildContentBlocks with profile and layoutHint.',
         titlePrefix: 'PR Review',
         defaultOptions: PILOT_OPTIONS,
-        useDecisionSurfaceComposer: true,
         jsonSchema: PILOT_SCHEMA,
         minimalExample: PILOT_EXAMPLE,
       });
@@ -542,9 +543,14 @@ test('BaseDecisionTemplate supports useDecisionSurfaceComposer: true (sync, asyn
         subjectId: 'pr:org/repo#63',
       };
     }
+
+    buildContentBlocks(prepared, options = {}) {
+      return buildPrReviewBlocks(prepared, options);
+    }
   }
 
   const tpl = new DecisionSurfacePilot();
+  assert.equal('useDecisionSurfaceComposer' in tpl, false);
 
   // Sync compile (detailed + compact)
   const detailedSync = tpl.compile(PILOT_EXAMPLE, { layoutHint: 'detailed' });
@@ -560,11 +566,9 @@ test('BaseDecisionTemplate supports useDecisionSurfaceComposer: true (sync, asyn
   // Sync compile with explicit adapter emits COMPOSER_ADAPTER_FALLBACK
   const validAdapter = {
     name: 'ds-adapter',
-    async compose(prepared) {
-      return [
-        { type: 'summary', markdown: '**Custom Decision Surface**' },
-        { type: 'actions', request: prepared.request },
-      ];
+    async compose(blocks) {
+      const actionsBlock = blocks.find((b) => b.type === 'actions');
+      return [{ type: 'summary', markdown: '**Custom Decision Surface**' }, actionsBlock];
     },
   };
   const syncAdapterRes = tpl.compile(PILOT_EXAMPLE, { adapter: validAdapter });
@@ -606,13 +610,14 @@ test('BaseDecisionTemplate supports useDecisionSurfaceComposer: true (sync, asyn
   // Async compile with adapter exceeding MAX_BLOCKS falls back with invalid_output
   const overflowAdapter = {
     name: 'ds-overflow',
-    async compose(prepared) {
+    async compose(blocks) {
+      const actionsBlock = blocks.find((b) => b.type === 'actions');
       return [
         ...Array.from({ length: MAX_BLOCKS + 2 }, (_, i) => ({
           type: 'summary',
           markdown: `overflow ${i}`,
         })),
-        { type: 'actions', request: prepared.request },
+        actionsBlock,
       ];
     },
   };

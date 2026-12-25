@@ -419,7 +419,17 @@ export function requiredStringList(missing, errors, value, field, options) {
   return normalized;
 }
 
-export function validateSourceBot(input, missing, { exampleBot = 'ops-lead', checkOwnProperty = true } = {}) {
+/**
+ * @param {Record<string, any>} input
+ * @param {object[]} missing
+ * @param {{ exampleBot?: string, checkOwnProperty?: boolean, code?: string }} [options]
+ * @returns {string | null}
+ */
+export function validateSourceBot(
+  input,
+  missing,
+  { exampleBot = 'ops-lead', checkOwnProperty = true, code = undefined } = {},
+) {
   const hasSourceBot = checkOwnProperty ? Object.hasOwn(input, 'source_bot') : input.source_bot !== undefined;
   const raw = hasSourceBot ? input.source_bot : input.source_agent;
   const field = hasSourceBot ? 'source_bot' : 'source_agent';
@@ -429,30 +439,46 @@ export function validateSourceBot(input, missing, { exampleBot = 'ops-lead', che
         'source_bot',
         'is required',
         'Provide source_bot (or the source_agent alias) identifying the producing bot/agent.',
+        code,
       ),
     );
     return null;
   }
   if (typeof raw !== 'string') {
     missing.push(
-      missingEntry(field, 'must be a string', 'Provide source_bot (or the source_agent alias) as a non-empty string.'),
+      missingEntry(
+        field,
+        'must be a string',
+        'Provide source_bot (or the source_agent alias) as a non-empty string.',
+        code,
+      ),
     );
     return null;
   }
   if (raw.trim() === '') {
     missing.push(
-      missingEntry(field, 'must not be blank', 'Provide source_bot (or the source_agent alias) as a non-empty string.'),
+      missingEntry(
+        field,
+        'must not be blank',
+        'Provide source_bot (or the source_agent alias) as a non-empty string.',
+        code,
+      ),
     );
     return null;
   }
   if (raw.length > MAX_SOURCE_BOT) {
     missing.push(
-      missingEntry(field, 'must be at most 64 characters', `Use a short bot/agent identifier such as "${exampleBot}".`),
+      missingEntry(
+        field,
+        'must be at most 64 characters',
+        `Use a short bot/agent identifier such as "${exampleBot}".`,
+        code,
+      ),
     );
     return null;
   }
   if (SINGLE_LINE_CONTROL_RE.test(raw)) {
-    missing.push(missingEntry(field, 'must not contain control characters', 'Use a plain bot/agent identifier.'));
+    missing.push(missingEntry(field, 'must not contain control characters', 'Use a plain bot/agent identifier.', code));
     return null;
   }
   return raw.trim();

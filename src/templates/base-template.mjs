@@ -273,6 +273,9 @@ export class BaseDecisionTemplate {
     }
     this.name = config.name;
     this.version = config.version ?? '1.0';
+    this.schemaVersion = config.schemaVersion ?? this.version;
+    this.source = config.source;
+    this.templateSchemaVersion = config.templateSchemaVersion;
     this.description = config.description ?? '';
     this.titlePrefix = config.titlePrefix ?? config.name;
     this.defaultOptions = config.defaultOptions ?? Object.freeze([]);
@@ -286,6 +289,8 @@ export class BaseDecisionTemplate {
     this.optionsErrorsAsMissing = config.optionsErrorsAsMissing ?? false;
     this.tableErrorField = config.tableErrorField ?? null;
     this.tableErrorValueLabel = config.tableErrorValueLabel ?? null;
+    this.sanitizedBoundsErrorCode = config.sanitizedBoundsErrorCode ?? 'SANITIZED_BOUNDS_ERROR';
+    this.missingCode = config.missingCode;
     this.jsonSchema = config.jsonSchema ?? null;
     this.minimalExample = config.minimalExample ?? null;
   }
@@ -435,7 +440,7 @@ export class BaseDecisionTemplate {
    * `'allocation_options'`, or `'unblock_options'`).
    *
    * @param {any} error
-   * @returns {{ message: string, code: string, field: string }}
+   * @returns {{ message: string, code: string, field: string, hint?: string }}
    */
   formatRenderError(error) {
     if (this.tableErrorField) {
@@ -457,6 +462,58 @@ export class BaseDecisionTemplate {
       code: error?.code ?? 'COMPILE_ERROR',
       field: '$',
     };
+  }
+
+  /**
+   * Optional hook formatting unexpected compilation errors caught by `compile()`
+   * and `compileAsync()`.
+   *
+   * @param {any} error
+   * @returns {{ message: string, code: string, field: string, hint?: string }}
+   */
+  formatUnexpectedCompileError(error) {
+    return {
+      message: error instanceof Error ? error.message : 'template compilation failed',
+      code: error?.code ?? 'COMPILE_ERROR',
+      field: '$',
+    };
+  }
+
+  /**
+   * Optional hook formatting compile warnings for the outward compile result.
+   * Returning `undefined` omits the `warnings` property.
+   *
+   * @param {object[]} guardWarnings
+   * @param {string[]} _secrets
+   * @returns {object[] | undefined}
+   */
+  formatCompileWarnings(guardWarnings, _secrets) {
+    if (guardWarnings.length === 0) return undefined;
+    return sanitizeL4Warnings(
+      guardWarnings.map((warning) => {
+        if (warning.code === 'COMPOSER_ADAPTER_FALLBACK') {
+          return {
+            code: warning.code,
+            ...(warning.reason !== undefined ? { reason: warning.reason } : {}),
+            ...(warning.adapter !== undefined ? { adapter: warning.adapter } : {}),
+          };
+        }
+        return warning;
+      }),
+    );
+  }
+
+  /**
+   * Optional hook sanitizing a failed validation envelope.
+   *
+   * @param {object} result
+   * @param {string[]} secrets
+   * @returns {object}
+   */
+  sanitizeFailedValidation(result, secrets) {
+    return sanitizeDiagnostics(result, secrets, {
+      redactTemplate: this.redactTemplate,
+    });
   }
 
   /**
@@ -483,22 +540,26 @@ export class BaseDecisionTemplate {
    */
   validateRequestId(input, missing) {
     const ex = this.exampleRequestId;
+    const code = this.missingCode;
     if (input.request_id === undefined || input.request_id === null) {
       missing.push(
         missingEntry(
           'request_id',
           'is required',
           `Generate a unique request_id (1-128 chars of [A-Za-z0-9._:-], starting alphanumeric), e.g. "${ex}".`,
+          code,
         ),
       );
       return null;
     }
     if (typeof input.request_id !== 'string') {
-      missing.push(missingEntry('request_id', 'must be a string', `Generate a unique request_id, e.g. "${ex}".`));
+      missing.push(missingEntry('request_id', 'must be a string', `Generate a unique request_id, e.g. "${ex}".`, code));
       return null;
     }
     if (input.request_id.trim() === '') {
-      missing.push(missingEntry('request_id', 'must not be blank', `Generate a unique request_id, e.g. "${ex}".`));
+      missing.push(
+        missingEntry('request_id', 'must not be blank', `Generate a unique request_id, e.g. "${ex}".`, code),
+      );
       return null;
     }
     if (input.request_id.length > MAX_REQUEST_ID) {
@@ -507,6 +568,7 @@ export class BaseDecisionTemplate {
           'request_id',
           `must be at most ${MAX_REQUEST_ID} characters`,
           `Generate a unique request_id, e.g. "${ex}".`,
+          code,
         ),
       );
       return null;
@@ -517,6 +579,7 @@ export class BaseDecisionTemplate {
           'request_id',
           'must not contain control characters',
           `Generate a unique request_id, e.g. "${ex}".`,
+          code,
         ),
       );
       return null;
@@ -527,6 +590,7 @@ export class BaseDecisionTemplate {
           'request_id',
           'must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric',
           `Generate a unique request_id, e.g. "${ex}".`,
+          code,
         ),
       );
       return null;
@@ -574,9 +638,10 @@ export class BaseDecisionTemplate {
    *
    * @param {unknown} rawInput
    * @param {string[]} [secrets]
+   * @param {object} [_profile]
    * @returns {{ ok: true, prepared: object } | { ok: false, code: string, template: string, missing: object[], errors?: object[] }}
    */
-  validateInternal(rawInput, secrets = []) {
+  validateInternal(rawInput, secrets = [], _profile = FEISHU_CARD_V2_PROFILE) {
     const missing = [];
     const errors = [];
 
@@ -804,7 +869,7 @@ export class BaseDecisionTemplate {
       {
         ok: true,
         template: this.name,
-        schema_version: this.version,
+        schema_version: this.schemaVersion,
       },
       secrets,
     );
@@ -812,6 +877,7 @@ export class BaseDecisionTemplate {
       ok: true,
       template: sanitized.template,
       schema_version: sanitized.schema_version,
+      ...(this.source !== undefined ? { source: this.source } : {}),
     };
   }
 
@@ -920,30 +986,34 @@ export class BaseDecisionTemplate {
       });
     }
 
+    /** @type {Record<string, any>} */
     const result = {
       ok: true,
       template: this.name,
-      schema_version: this.version,
+      schema_version: this.schemaVersion,
+      ...(this.source !== undefined ? { source: this.source } : {}),
       request: prepared.request,
       blocks,
       card,
     };
-    if (guardWarnings.length > 0) {
-      result.warnings = sanitizeL4Warnings(
-        guardWarnings.map((warning) => {
-          if (warning.code === 'COMPOSER_ADAPTER_FALLBACK') {
-            return {
-              code: warning.code,
-              ...(warning.reason !== undefined ? { reason: warning.reason } : {}),
-              ...(warning.adapter !== undefined ? { adapter: warning.adapter } : {}),
-            };
-          }
-          return warning;
-        }),
-      );
+    const formattedWarnings = this.formatCompileWarnings(guardWarnings, secrets);
+    if (formattedWarnings !== undefined) {
+      result.warnings = formattedWarnings;
     }
 
-    const sanitized = sanitizeTemplatePayload(result, secrets);
+    let sanitized;
+    try {
+      sanitized = sanitizeTemplatePayload(result, secrets);
+    } catch {
+      return compileError(
+        this.name,
+        secrets,
+        'compiled output failed sanitization',
+        this.sanitizedBoundsErrorCode,
+        '$',
+        { redactTemplate: this.redactTemplate },
+      );
+    }
     if (
       sanitized.card &&
       typeof sanitized.card === 'object' &&
@@ -959,7 +1029,7 @@ export class BaseDecisionTemplate {
         this.name,
         secrets,
         'sanitized output exceeds safe semantic block bounds',
-        'SANITIZED_BOUNDS_ERROR',
+        this.sanitizedBoundsErrorCode,
         '$',
         { redactTemplate: this.redactTemplate },
       );
@@ -970,17 +1040,24 @@ export class BaseDecisionTemplate {
         this.name,
         secrets,
         'sanitized request exceeds agent_hitl_v1 bounds',
-        'SANITIZED_BOUNDS_ERROR',
+        this.sanitizedBoundsErrorCode,
         '$',
         { redactTemplate: this.redactTemplate },
       );
     }
-    if (!sanitized.card || sanitized.card.schema !== '2.0' || sanitized.card.header?.title?.content?.length > 200) {
+    const headerContent = sanitized.card?.header?.title?.content;
+    if (
+      !sanitized.card ||
+      sanitized.card.schema !== '2.0' ||
+      typeof headerContent !== 'string' ||
+      headerContent.length === 0 ||
+      headerContent.length > 200
+    ) {
       return compileError(
         this.name,
         secrets,
         'sanitized card violates Card 2.0 bounds',
-        'SANITIZED_BOUNDS_ERROR',
+        this.sanitizedBoundsErrorCode,
         '$',
         { redactTemplate: this.redactTemplate },
       );
@@ -1136,7 +1213,6 @@ export class BaseDecisionTemplate {
     const ctx = context && typeof context === 'object' ? context : {};
     const secrets = contextSecrets(ctx);
     const { layoutHint = 'detailed', applyBudgetGuard = true, adapter = null } = ctx;
-    const activeProfile = resolveActiveProfile(ctx);
 
     if (ctx.layoutHint !== undefined && !isValidLayoutHint(layoutHint)) {
       return sanitizeDiagnostics(
@@ -1160,11 +1236,10 @@ export class BaseDecisionTemplate {
     }
 
     try {
-      const validated = this.validateInternal(input, secrets);
+      const activeProfile = resolveActiveProfile(ctx);
+      const validated = this.validateInternal(input, secrets, activeProfile);
       if (!validated.ok) {
-        return sanitizeDiagnostics(validated, secrets, {
-          redactTemplate: this.redactTemplate,
-        });
+        return this.sanitizeFailedValidation(validated, secrets);
       }
       const { prepared } = validated;
       const guardWarnings = [];
@@ -1191,14 +1266,11 @@ export class BaseDecisionTemplate {
         guardWarnings,
       });
     } catch (error) {
-      return compileError(
-        this.name,
-        secrets,
-        error instanceof Error ? error.message : 'template compilation failed',
-        error?.code ?? 'COMPILE_ERROR',
-        '$',
-        { redactTemplate: this.redactTemplate },
-      );
+      const formatted = this.formatUnexpectedCompileError(error);
+      return compileError(this.name, secrets, formatted.message, formatted.code, formatted.field, {
+        redactTemplate: this.redactTemplate,
+        ...(formatted.hint !== undefined ? { hint: formatted.hint } : {}),
+      });
     }
   }
 
@@ -1217,18 +1289,16 @@ export class BaseDecisionTemplate {
     const ctx = context && typeof context === 'object' ? context : {};
     const secrets = contextSecrets(ctx);
     const { layoutHint = 'detailed', applyBudgetGuard = true, composerTimeoutMs, adapter = null } = ctx;
-    const activeProfile = resolveActiveProfile(ctx);
 
     if (ctx.layoutHint !== undefined && !isValidLayoutHint(layoutHint)) {
       throw new ComposerError('INVALID_LAYOUT_HINT', 'layout_hint must be one of compact | executive | detailed');
     }
 
     try {
-      const validated = this.validateInternal(input, secrets);
+      const activeProfile = resolveActiveProfile(ctx);
+      const validated = this.validateInternal(input, secrets, activeProfile);
       if (!validated.ok) {
-        return sanitizeDiagnostics(validated, secrets, {
-          redactTemplate: this.redactTemplate,
-        });
+        return this.sanitizeFailedValidation(validated, secrets);
       }
       const { prepared } = validated;
       const guardWarnings = [];
@@ -1250,14 +1320,11 @@ export class BaseDecisionTemplate {
       });
     } catch (error) {
       if (error instanceof ComposerError) throw error;
-      return compileError(
-        this.name,
-        secrets,
-        error instanceof Error ? error.message : 'template compilation failed',
-        error?.code ?? 'COMPILE_ERROR',
-        '$',
-        { redactTemplate: this.redactTemplate },
-      );
+      const formatted = this.formatUnexpectedCompileError(error);
+      return compileError(this.name, secrets, formatted.message, formatted.code, formatted.field, {
+        redactTemplate: this.redactTemplate,
+        ...(formatted.hint !== undefined ? { hint: formatted.hint } : {}),
+      });
     }
   }
 
@@ -1291,7 +1358,7 @@ export class BaseDecisionTemplate {
     const secrets = contextSecrets(context);
     return {
       template: sanitizeTemplateText(this.name, secrets),
-      schema_version: sanitizeTemplateText(this.version, secrets),
+      schema_version: sanitizeTemplateText(this.schemaVersion, secrets),
       json_schema: sanitizeTemplatePayload(JSON.parse(JSON.stringify(this.jsonSchema)), secrets),
       minimal_example: this.sanitizeExample(JSON.parse(JSON.stringify(this.minimalExample)), secrets),
     };
@@ -1301,21 +1368,15 @@ export class BaseDecisionTemplate {
    * Return a frozen plain object literal compatible with
    * `src/templates/index.mjs`'s `cloneTemplateValue()` validation.
    *
-   * @returns {Readonly<{
-   *   name: string,
-   *   version: string,
-   *   description: string,
-   *   validate: (input: unknown, context?: object) => object,
-   *   compile: (input: unknown, context?: object) => object,
-   *   compileAsync: (input: unknown, context?: object) => Promise<object>,
-   *   getSchema: (context?: object) => object,
-   * }>}
+   * @returns {Readonly<Record<string, any>>}
    */
   toTemplate() {
     return Object.freeze({
       name: this.name,
       version: this.version,
       description: this.description,
+      ...(this.source !== undefined ? { source: this.source } : {}),
+      ...(this.templateSchemaVersion !== undefined ? { template_schema_version: this.templateSchemaVersion } : {}),
       validate: (input, context) => this.validate(input, context),
       compile: (input, context) => this.compile(input, context),
       compileAsync: (input, context) => this.compileAsync(input, context),

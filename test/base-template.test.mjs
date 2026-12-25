@@ -988,6 +988,80 @@ test('external-template.mjs imports shared helpers and buildEnvelopeJsonSchema w
   assert.equal(source.includes('./pr-review.mjs'), false);
   assert.equal(source.includes('./shared.mjs'), true);
   assert.equal(source.includes('buildEnvelopeJsonSchema'), true);
+  assert.equal(source.includes('extends BaseDecisionTemplate'), true);
+  assert.equal(source.includes('hitl-card.mjs'), false);
+  assert.equal(source.includes('renderL4Blocks'), false);
+  for (const removedLocal of [
+    'function isDenseArray(',
+    'function deepClone(',
+    'function scanForbiddenDeclaration(',
+    'function scanInputForbidden(',
+    'function protocolHint(',
+    'function missingEntry(',
+    'function compileErrorEnvelope(',
+    'function activeCompileProfile(',
+  ]) {
+    assert.equal(source.includes(removedLocal), false, `external-template.mjs must not redefine ${removedLocal}`);
+  }
+});
+
+test('external template subsystem modules each stay under 1,000 lines', () => {
+  const templatesDir = path.join(ROOT, 'src/templates');
+  const externalFiles = fs
+    .readdirSync(templatesDir)
+    .filter((file) => file.startsWith('external-') && file.endsWith('.mjs'));
+  assert.equal(externalFiles.length >= 4, true, `expected split external modules, found: ${externalFiles.join(', ')}`);
+  for (const file of externalFiles) {
+    const lines = fs.readFileSync(path.join(templatesDir, file), 'utf8').split('\n').length;
+    assert.equal(lines < 1000, true, `${file} has ${lines} lines (must be < 1000)`);
+  }
+});
+
+test('ExternalDecisionTemplate extends BaseDecisionTemplate with compile/compileAsync and profile parity', async () => {
+  const { ExternalDecisionTemplate, buildExternalTemplate, validateExternalTemplateDefinition } = await import(
+    '../src/templates/external-template.mjs'
+  );
+  assert.equal(Object.getPrototypeOf(ExternalDecisionTemplate), BaseDecisionTemplate);
+
+  const rawDef = {
+    template_schema_version: '1.0',
+    template: 'parity-gate',
+    version: '1.0',
+    description: 'Parity verification external template.',
+    kind: 'approval',
+    title_template: 'Parity {{service}}',
+    summary_template: 'Check {{service}} rollout.',
+    fields: [
+      { name: 'service', type: 'string', required: true, single_line: true, max_length: 80, description: 'Service' },
+    ],
+    blocks: [{ type: 'summary', markdown: '**Service**: {{service}}' }],
+    minimal_example: {
+      request_id: 'req_parity_001',
+      source_bot: 'parity-bot',
+      service: 'checkout-api',
+    },
+  };
+  const validated = validateExternalTemplateDefinition(rawDef);
+  assert.equal(validated.ok, true);
+  const tpl = buildExternalTemplate(validated.definition);
+  assert.equal(tpl.source, 'external');
+  assert.equal(typeof tpl.compileAsync, 'function');
+
+  const input = {
+    request_id: 'req_parity_002',
+    source_bot: 'parity-bot',
+    service: 'billing-api',
+  };
+  const syncRes = tpl.compile(input, { capabilityProfile: FEISHU_CARD_V2_PROFILE });
+  const asyncRes = await tpl.compileAsync(input, { profile: FEISHU_CARD_V2_PROFILE });
+  assert.equal(syncRes.ok, true);
+  assert.equal(asyncRes.ok, true);
+  assert.equal(syncRes.source, 'external');
+  assert.deepEqual(asyncRes, syncRes);
+
+  const badHint = tpl.compile(input, { layoutHint: 'invalid-mode' });
+  assert.equal(badHint.ok, false);
+  assert.equal(badHint.code, 'INVALID_LAYOUT_HINT');
 });
 
 test('BaseDecisionTemplate.formatRenderError supports optional table-error mapping with backward-compatible fallback', () => {

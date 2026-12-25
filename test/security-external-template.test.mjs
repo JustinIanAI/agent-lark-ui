@@ -62,6 +62,9 @@ test('source audit: external modules contain no dynamic code execution or regexp
   for (const file of [
     'strict-json.mjs',
     'external-template.mjs',
+    'external-declaration-validator.mjs',
+    'external-declaration-blocks.mjs',
+    'external-interpolation.mjs',
     'external-loader.mjs',
     'sanitize.mjs',
     'pr-review.mjs',

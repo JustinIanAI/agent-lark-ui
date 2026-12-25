@@ -22,7 +22,10 @@ import { createConfiguredInbox } from './inbox-consumer.mjs';
 import { isPlainObject } from './internal/utils.mjs';
 import { completeMessageReaction } from './reactions.mjs';
 import { compileTemplateAsync, getTemplate } from './templates/index.mjs';
-import { sanitizeTemplatePayload } from './templates/sanitize.mjs';
+import {
+  isTemplatePayloadSanitized,
+  sanitizeTemplatePayload,
+} from './templates/sanitize.mjs';
 
 /**
  * Apply an optional semantic intent header color override to a Card 2.0 object.
@@ -213,7 +216,9 @@ export async function compileDecisionPayload({
 
     let compiled;
     try {
-      compiled = sanitizeTemplatePayload(rawCompiled, secrets);
+      compiled = isTemplatePayloadSanitized(rawCompiled, secrets)
+        ? rawCompiled
+        : sanitizeTemplatePayload(rawCompiled, secrets);
     } catch (error) {
       return {
         ok: false,
@@ -419,9 +424,25 @@ export function resanitizeCompiledPayloadIfNeeded({
   nextSecrets = [],
   hooks,
 } = {}) {
-  const shouldResanitize = isTemplate
-    ? hasNewSecrets(previousSecrets, nextSecrets)
+  const secretSetExpanded = hasNewSecrets(previousSecrets, nextSecrets);
+  const requestNeedsSanitize = isTemplate
+    ? secretSetExpanded || !isTemplatePayloadSanitized(request, nextSecrets)
     : sanitizeRaw;
+  const cardNeedsSanitize =
+    card !== null && card !== undefined
+      ? isTemplate
+        ? secretSetExpanded || !isTemplatePayloadSanitized(card, nextSecrets)
+        : sanitizeRaw
+      : false;
+  const blocksNeedsSanitize =
+    blocks !== undefined
+      ? isTemplate
+        ? secretSetExpanded || !isTemplatePayloadSanitized(blocks, nextSecrets)
+        : sanitizeRaw
+      : false;
+
+  const shouldResanitize =
+    requestNeedsSanitize || cardNeedsSanitize || blocksNeedsSanitize;
 
   if (!shouldResanitize) {
     return {
@@ -433,15 +454,17 @@ export function resanitizeCompiledPayloadIfNeeded({
     };
   }
 
-  let outboundRequest;
+  let outboundRequest = request;
   let outboundCard = card;
-  let outboundBlocks;
+  let outboundBlocks = blocks;
   try {
-    outboundRequest = sanitizeTemplatePayload(request, nextSecrets);
-    if (card !== null && card !== undefined) {
+    if (requestNeedsSanitize) {
+      outboundRequest = sanitizeTemplatePayload(request, nextSecrets);
+    }
+    if (cardNeedsSanitize) {
       outboundCard = sanitizeTemplatePayload(card, nextSecrets);
     }
-    if (blocks !== undefined) {
+    if (blocksNeedsSanitize) {
       outboundBlocks = sanitizeTemplatePayload(blocks, nextSecrets);
     }
   } catch (error) {

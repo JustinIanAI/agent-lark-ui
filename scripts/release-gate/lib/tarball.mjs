@@ -58,26 +58,25 @@ export async function installTarball({
   timeoutMs = 180000,
 } = {}) {
   fs.mkdirSync(projectDir, { recursive: true });
-  if (offline) {
-    const projectPkgPath = path.join(projectDir, 'package.json');
-    if (!fs.existsSync(projectPkgPath)) {
-      fs.writeFileSync(
-        projectPkgPath,
-        `${JSON.stringify({ name: 'agent-lark-ui-gate-sandbox', private: true }, null, 2)}\n`,
-      );
-    }
-    if (offlineDependenciesDir && fs.existsSync(offlineDependenciesDir)) {
-      const targetNodeModules = path.join(projectDir, 'node_modules');
-      fs.cpSync(offlineDependenciesDir, targetNodeModules, {
-        recursive: true,
-        filter: (src) => {
-          const rel = path.relative(offlineDependenciesDir, src);
-          if (rel === '') return true;
-          const first = rel.split(path.sep)[0];
-          return first !== '.package-lock.json' && first !== '.bin' && first !== 'agent-lark-ui';
-        },
-      });
-    }
+  const manifestPath = path.join(projectDir, 'package.json');
+  if (!fs.existsSync(manifestPath)) {
+    fs.writeFileSync(
+      manifestPath,
+      `${JSON.stringify({ name: 'release-gate-sandbox', version: '0.0.0', private: true }, null, 2)}\n`,
+      { mode: 0o600 },
+    );
+  }
+  if (offline && offlineDependenciesDir && fs.existsSync(offlineDependenciesDir)) {
+    const targetNodeModules = path.join(projectDir, 'node_modules');
+    fs.cpSync(offlineDependenciesDir, targetNodeModules, {
+      recursive: true,
+      filter: (src) => {
+        const rel = path.relative(offlineDependenciesDir, src);
+        if (rel === '') return true;
+        const first = rel.split(path.sep)[0];
+        return first !== '.package-lock.json' && first !== '.bin' && first !== 'agent-lark-ui';
+      },
+    });
   }
   const args = [
     'install',
@@ -89,8 +88,6 @@ export async function installTarball({
   ];
   if (offline) {
     args.push('--offline', '--prefer-offline');
-  } else {
-    args.push('--no-save');
   }
   args.push(tarballPath);
   return runCommand({

@@ -60,6 +60,74 @@ export function normalizeSecrets(values) {
   ].sort((left, right) => right.length - left.length);
 }
 
+const EMPTY_SECRETS = Object.freeze([]);
+const EMPTY_MATCHERS = Object.freeze([]);
+const EMPTY_SECRET_SCRUBBER = Object.freeze({
+  secrets: EMPTY_SECRETS,
+  matchers: EMPTY_MATCHERS,
+  replace(value) {
+    return String(value);
+  },
+  scrub(value) {
+    return String(value);
+  },
+  isSecretFree(text) {
+    return typeof text === 'string';
+  },
+});
+
+/**
+ * Precompile normalized secrets and cached regex matchers once so callers
+ * traversing large payloads avoid re-normalizing and re-fetching matchers on
+ * every leaf string.
+ *
+ * @param {unknown} secrets
+ * @returns {{
+ *   secrets: readonly string[],
+ *   matchers: readonly RegExp[],
+ *   replace: (value: unknown, marker?: string) => string,
+ *   scrub: (value: unknown) => string,
+ *   isSecretFree: (text: unknown) => boolean,
+ * }}
+ */
+export function compileSecretScrubber(secrets) {
+  const ordered = normalizeSecrets(secrets);
+  if (ordered.length === 0) return EMPTY_SECRET_SCRUBBER;
+  const frozenSecrets = Object.freeze(ordered);
+  const matchers = Object.freeze(
+    ordered.map((secret) => configuredSecretMatcher(secret)),
+  );
+  return Object.freeze({
+    secrets: frozenSecrets,
+    matchers,
+    replace(value, marker = REDACTED) {
+      let text = String(value);
+      const replacement = () => String(marker);
+      for (let index = 0; index < matchers.length; index += 1) {
+        text = text.replace(matchers[index], replacement);
+      }
+      return text;
+    },
+    scrub(value) {
+      return this.replace(value, REDACTED);
+    },
+    isSecretFree(text) {
+      if (typeof text !== 'string') return false;
+      for (let index = 0; index < frozenSecrets.length; index += 1) {
+        if (text.includes(frozenSecrets[index])) return false;
+      }
+      for (let index = 0; index < matchers.length; index += 1) {
+        const matcher = matchers[index];
+        matcher.lastIndex = 0;
+        const matched = matcher.test(text);
+        matcher.lastIndex = 0;
+        if (matched) return false;
+      }
+      return true;
+    },
+  });
+}
+
 /**
  * Redact configured service secrets and all linear percent-encoded variants
  * (mixed-case hex, unreserved percent escapes, and query-form `+` spaces)

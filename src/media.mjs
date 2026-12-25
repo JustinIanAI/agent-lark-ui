@@ -26,13 +26,7 @@ export const DEFAULT_MEDIA_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_MEDIA_MAX_FILES = 200;
 export const DEFAULT_MEDIA_STREAM_TIMEOUT_MS = 30_000;
 
-export const SUPPORTED_IMAGE_EXTENSIONS = Object.freeze([
-  'png',
-  'jpg',
-  'gif',
-  'webp',
-  'bmp',
-]);
+export const SUPPORTED_IMAGE_EXTENSIONS = Object.freeze(['png', 'jpg', 'gif', 'webp', 'bmp']);
 
 const MAX_SEGMENT_LENGTH = 128;
 const SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
@@ -45,7 +39,7 @@ export class MediaError extends Error {
    * @param {string} message
    * @param {{code?: string, cause?: unknown}} [options]
    */
-  constructor(message, { code = 'MEDIA_ERROR', cause } = {}) {
+  constructor(message, { code = 'MEDIA_ERROR', cause = undefined } = {}) {
     super(message, cause ? { cause } : undefined);
     this.name = 'MediaError';
     this.code = code;
@@ -70,37 +64,16 @@ export function detectImageExtension(buffer) {
   const buf = asBuffer(buffer);
   if (!buf || buf.length < 2) return null;
 
-  if (
-    buf.length >= 4 &&
-    buf[0] === 0x89 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
-    buf[3] === 0x47
-  ) {
+  if (buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
     return 'png';
   }
-  if (
-    buf.length >= 3 &&
-    buf[0] === 0xff &&
-    buf[1] === 0xd8 &&
-    buf[2] === 0xff
-  ) {
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
     return 'jpg';
   }
-  if (
-    buf.length >= 4 &&
-    buf[0] === 0x47 &&
-    buf[1] === 0x49 &&
-    buf[2] === 0x46 &&
-    buf[3] === 0x38
-  ) {
+  if (buf.length >= 4 && buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
     return 'gif';
   }
-  if (
-    buf.length >= 12 &&
-    buf.toString('ascii', 0, 4) === 'RIFF' &&
-    buf.toString('ascii', 8, 12) === 'WEBP'
-  ) {
+  if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
     return 'webp';
   }
   if (buf.length >= 2 && buf[0] === 0x42 && buf[1] === 0x4d) {
@@ -144,6 +117,8 @@ function buildMediaFilename(messageId, imageKey, ext) {
   return `${prefix}_${hash}.${ext}`;
 }
 
+const activePrunesByDir = new Map();
+
 /**
  * Best-effort cache cleanup: delete files older than `ttlMs`, then trim the
  * oldest remaining files until at most `maxFiles` are left.
@@ -154,26 +129,16 @@ function buildMediaFilename(messageId, imageKey, ext) {
  * @param {{ttlMs?: number, maxFiles?: number, now?: number|(() => number)}} [options]
  * @returns {Promise<{removed: number, remaining: number}>}
  */
-const activePrunesByDir = new Map();
-
 export async function pruneMediaDir(
   mediaDir,
-  {
-    ttlMs = DEFAULT_MEDIA_TTL_MS,
-    maxFiles = DEFAULT_MEDIA_MAX_FILES,
-    now = Date.now,
-  } = {},
+  { ttlMs = DEFAULT_MEDIA_TTL_MS, maxFiles = DEFAULT_MEDIA_MAX_FILES, now = Date.now } = {},
 ) {
   if (typeof mediaDir !== 'string' || mediaDir.trim() === '') {
     return { removed: 0, remaining: 0 };
   }
   const dirKey = path.resolve(mediaDir);
   const previous = activePrunesByDir.get(dirKey) ?? Promise.resolve();
-  const run = previous
-    .catch(() => {})
-    .then(() =>
-      pruneMediaDirOnce(mediaDir, { ttlMs, maxFiles, now }),
-    );
+  const run = previous.catch(() => {}).then(() => pruneMediaDirOnce(mediaDir, { ttlMs, maxFiles, now }));
   activePrunesByDir.set(dirKey, run);
   try {
     return await run;
@@ -184,13 +149,13 @@ export async function pruneMediaDir(
   }
 }
 
+/**
+ * @param {string} mediaDir
+ * @param {{ttlMs?: number, maxFiles?: number, now?: number|(() => number)}} [options]
+ */
 async function pruneMediaDirOnce(
   mediaDir,
-  {
-    ttlMs = DEFAULT_MEDIA_TTL_MS,
-    maxFiles = DEFAULT_MEDIA_MAX_FILES,
-    now = Date.now,
-  } = {},
+  { ttlMs = DEFAULT_MEDIA_TTL_MS, maxFiles = DEFAULT_MEDIA_MAX_FILES, now = Date.now } = {},
 ) {
   const result = { removed: 0, remaining: 0 };
 
@@ -215,10 +180,7 @@ async function pruneMediaDirOnce(
   }
 
   // Newest first so the tail is the oldest.
-  entries.sort(
-    (left, right) =>
-      right.mtimeMs - left.mtimeMs || left.full.localeCompare(right.full),
-  );
+  entries.sort((left, right) => right.mtimeMs - left.mtimeMs || left.full.localeCompare(right.full));
 
   const limit = Number.isFinite(maxFiles) ? Math.max(0, Math.floor(maxFiles)) : 0;
   const ttl = Number.isFinite(ttlMs) ? ttlMs : DEFAULT_MEDIA_TTL_MS;
@@ -245,21 +207,13 @@ async function pruneMediaDirOnce(
   return result;
 }
 
-export async function readStreamCapped(
-  stream,
-  maxBytes,
-  label,
-  timeoutMs = DEFAULT_MEDIA_STREAM_TIMEOUT_MS,
-) {
+export async function readStreamCapped(stream, maxBytes, label, timeoutMs = DEFAULT_MEDIA_STREAM_TIMEOUT_MS) {
   if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') {
     throw new MediaError(`${label}: Feishu response is not a readable stream.`, {
       code: 'MEDIA_STREAM_INVALID',
     });
   }
-  const effectiveTimeoutMs =
-    Number.isFinite(timeoutMs) && timeoutMs > 0
-      ? timeoutMs
-      : DEFAULT_MEDIA_STREAM_TIMEOUT_MS;
+  const effectiveTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_MEDIA_STREAM_TIMEOUT_MS;
 
   const destroyStream = () => {
     if (typeof stream.destroy === 'function') {
@@ -299,10 +253,9 @@ export async function readStreamCapped(
           }
         }
         reject(
-          new MediaError(
-            `${label}: image stream timed out after ${effectiveTimeoutMs}ms without data.`,
-            { code: 'MEDIA_STREAM_TIMEOUT' },
-          ),
+          new MediaError(`${label}: image stream timed out after ${effectiveTimeoutMs}ms without data.`, {
+            code: 'MEDIA_STREAM_TIMEOUT',
+          }),
         );
       }, effectiveTimeoutMs);
 
@@ -339,41 +292,26 @@ export async function readStreamCapped(
             // Best-effort iterator cleanup.
           }
         }
-        throw new MediaError(
-          `${label} exceeds the ${maxBytes}-byte download limit.`,
-          { code: 'MEDIA_TOO_LARGE' },
-        );
+        throw new MediaError(`${label} exceeds the ${maxBytes}-byte download limit.`, { code: 'MEDIA_TOO_LARGE' });
       }
       chunks.push(buf);
     }
   } catch (error) {
     clearIdleTimer();
     if (error instanceof MediaError) throw error;
-    throw new MediaError(
-      `${label}: failed while reading image stream: ${error?.message ?? error}`,
-      { code: 'MEDIA_DOWNLOAD_FAILED', cause: error },
-    );
+    throw new MediaError(`${label}: failed while reading image stream: ${error?.message ?? error}`, {
+      code: 'MEDIA_DOWNLOAD_FAILED',
+      cause: error,
+    });
   } finally {
     clearIdleTimer();
   }
   return Buffer.concat(chunks, total);
 }
 
-async function readViaWriteFile(
-  response,
-  dir,
-  maxBytes,
-  label,
-  timeoutMs = DEFAULT_MEDIA_STREAM_TIMEOUT_MS,
-) {
-  const effectiveTimeoutMs =
-    Number.isFinite(timeoutMs) && timeoutMs > 0
-      ? timeoutMs
-      : DEFAULT_MEDIA_STREAM_TIMEOUT_MS;
-  const tmpPath = path.join(
-    dir,
-    `.download-${process.pid}-${crypto.randomBytes(8).toString('hex')}.tmp`,
-  );
+async function readViaWriteFile(response, dir, maxBytes, label, timeoutMs = DEFAULT_MEDIA_STREAM_TIMEOUT_MS) {
+  const effectiveTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_MEDIA_STREAM_TIMEOUT_MS;
+  const tmpPath = path.join(dir, `.download-${process.pid}-${crypto.randomBytes(8).toString('hex')}.tmp`);
   let timer = null;
   const clearDeadline = () => {
     if (timer !== null) {
@@ -396,10 +334,9 @@ async function readViaWriteFile(
           }
         }
         reject(
-          new MediaError(
-            `${label}: SDK writeFile timed out after ${effectiveTimeoutMs}ms.`,
-            { code: 'MEDIA_STREAM_TIMEOUT' },
-          ),
+          new MediaError(`${label}: SDK writeFile timed out after ${effectiveTimeoutMs}ms.`, {
+            code: 'MEDIA_STREAM_TIMEOUT',
+          }),
         );
       }, effectiveTimeoutMs);
 
@@ -432,18 +369,15 @@ async function readViaWriteFile(
       });
     }
     if (stat.size > maxBytes) {
-      throw new MediaError(
-        `${label} exceeds the ${maxBytes}-byte download limit.`,
-        { code: 'MEDIA_TOO_LARGE' },
-      );
+      throw new MediaError(`${label} exceeds the ${maxBytes}-byte download limit.`, { code: 'MEDIA_TOO_LARGE' });
     }
     return await fs.promises.readFile(tmpPath);
   } catch (error) {
     if (error instanceof MediaError) throw error;
-    throw new MediaError(
-      `${label}: SDK writeFile failed: ${error?.message ?? error}`,
-      { code: 'MEDIA_DOWNLOAD_FAILED', cause: error },
-    );
+    throw new MediaError(`${label}: SDK writeFile failed: ${error?.message ?? error}`, {
+      code: 'MEDIA_DOWNLOAD_FAILED',
+      cause: error,
+    });
   } finally {
     clearDeadline();
     try {
@@ -458,10 +392,7 @@ async function readImageBytes(response, { dir, maxBytes, label, streamTimeoutMs 
   if (Buffer.isBuffer(response) || response instanceof Uint8Array) {
     const buf = Buffer.from(response);
     if (buf.length > maxBytes) {
-      throw new MediaError(
-        `${label} exceeds the ${maxBytes}-byte download limit.`,
-        { code: 'MEDIA_TOO_LARGE' },
-      );
+      throw new MediaError(`${label} exceeds the ${maxBytes}-byte download limit.`, { code: 'MEDIA_TOO_LARGE' });
     }
     return buf;
   }
@@ -471,19 +402,15 @@ async function readImageBytes(response, { dir, maxBytes, label, streamTimeoutMs 
     try {
       stream = response.getReadableStream();
     } catch (error) {
-      throw new MediaError(
-        `${label}: cannot open SDK readable stream: ${error?.message ?? error}`,
-        { code: 'MEDIA_STREAM_INVALID', cause: error },
-      );
+      throw new MediaError(`${label}: cannot open SDK readable stream: ${error?.message ?? error}`, {
+        code: 'MEDIA_STREAM_INVALID',
+        cause: error,
+      });
     }
     return readStreamCapped(stream, maxBytes, label, streamTimeoutMs);
   }
 
-  if (
-    response &&
-    (typeof response[Symbol.asyncIterator] === 'function' ||
-      typeof response.pipe === 'function')
-  ) {
+  if (response && (typeof response[Symbol.asyncIterator] === 'function' || typeof response.pipe === 'function')) {
     return readStreamCapped(response, maxBytes, label, streamTimeoutMs);
   }
 
@@ -491,20 +418,19 @@ async function readImageBytes(response, { dir, maxBytes, label, streamTimeoutMs 
     return readViaWriteFile(response, dir, maxBytes, label, streamTimeoutMs);
   }
 
-  throw new MediaError(
-    `${label}: unsupported Feishu messageResource.get response shape.`,
-    { code: 'MEDIA_STREAM_INVALID' },
-  );
+  throw new MediaError(`${label}: unsupported Feishu messageResource.get response shape.`, {
+    code: 'MEDIA_STREAM_INVALID',
+  });
 }
 
 /**
  * Download one inbound Feishu message image to the local media cache.
  *
- * @param {object} params
- * @param {object} params.client Feishu SDK client
- * @param {string} params.messageId
- * @param {string} params.imageKey
- * @param {string} params.mediaDir
+ * @param {object} [params]
+ * @param {object} [params.client] Feishu SDK client
+ * @param {string} [params.messageId]
+ * @param {string} [params.imageKey]
+ * @param {string} [params.mediaDir]
  * @param {number} [params.maxBytes]
  * @param {number} [params.ttlMs]
  * @param {number} [params.maxFiles]
@@ -514,16 +440,16 @@ async function readImageBytes(response, { dir, maxBytes, label, streamTimeoutMs 
  * @returns {Promise<{type: 'image', image_key: string, path: string, bytes: number, ext: string}>}
  */
 export async function downloadMessageImage({
-  client,
-  messageId,
-  imageKey,
-  mediaDir,
+  client = undefined,
+  messageId = undefined,
+  imageKey = undefined,
+  mediaDir = undefined,
   maxBytes = DEFAULT_MEDIA_MAX_BYTES,
   ttlMs = DEFAULT_MEDIA_TTL_MS,
   maxFiles = DEFAULT_MEDIA_MAX_FILES,
   streamTimeoutMs = DEFAULT_MEDIA_STREAM_TIMEOUT_MS,
   now = Date.now,
-  logger,
+  logger = undefined,
 } = {}) {
   const safeMessageId = sanitizeMediaSegment(messageId);
   const safeImageKey = sanitizeMediaSegment(imageKey);
@@ -536,10 +462,9 @@ export async function downloadMessageImage({
     throw new MediaError('mediaDir is required.', { code: 'INVALID_MEDIA_DIR' });
   }
   if (typeof client?.im?.messageResource?.get !== 'function') {
-    throw new MediaError(
-      'Feishu SDK client is not available for messageResource.get.',
-      { code: 'MEDIA_CLIENT_UNAVAILABLE' },
-    );
+    throw new MediaError('Feishu SDK client is not available for messageResource.get.', {
+      code: 'MEDIA_CLIENT_UNAVAILABLE',
+    });
   }
 
   const dir = path.resolve(mediaDir);
@@ -586,19 +511,13 @@ export async function downloadMessageImage({
     });
   }
   if (buffer.length > maxBytes) {
-    throw new MediaError(
-      `${label} exceeds the ${maxBytes}-byte download limit.`,
-      { code: 'MEDIA_TOO_LARGE' },
-    );
+    throw new MediaError(`${label} exceeds the ${maxBytes}-byte download limit.`, { code: 'MEDIA_TOO_LARGE' });
   }
 
   const ext = detectImageExtension(buffer) || 'bin';
   const filename = buildMediaFilename(safeMessageId, safeImageKey, ext);
   const finalPath = path.join(dir, filename);
-  const tmpPath = path.join(
-    dir,
-    `.${filename}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`,
-  );
+  const tmpPath = path.join(dir, `.${filename}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
 
   try {
     await fs.promises.writeFile(tmpPath, buffer, { mode: 0o600, flag: 'wx' });
@@ -657,10 +576,7 @@ export async function downloadMessageImage({
  * @param {{maxBytes?: number}} [options]
  * @returns {{path: string, bytes: number, ext: string}}
  */
-export function inspectImageFile(
-  filePath,
-  { maxBytes = MAX_UPLOAD_BYTES } = {},
-) {
+export function inspectImageFile(filePath, { maxBytes = MAX_UPLOAD_BYTES } = {}) {
   if (typeof filePath !== 'string' || filePath.trim() === '') {
     throw new MediaError('An image file path is required.', {
       code: 'INVALID_IMAGE_PATH',
@@ -683,10 +599,10 @@ export function inspectImageFile(
         cause: error,
       });
     }
-    throw new MediaError(
-      `Cannot read image file ${resolved}: ${error?.message ?? error}`,
-      { code: 'MEDIA_READ_FAILED', cause: error },
-    );
+    throw new MediaError(`Cannot read image file ${resolved}: ${error?.message ?? error}`, {
+      code: 'MEDIA_READ_FAILED',
+      cause: error,
+    });
   }
 
   if (!stat.isFile()) {
@@ -700,10 +616,9 @@ export function inspectImageFile(
     });
   }
   if (stat.size > maxBytes) {
-    throw new MediaError(
-      `Image file is ${stat.size} bytes, exceeding the ${maxBytes}-byte limit: ${resolved}`,
-      { code: 'MEDIA_TOO_LARGE' },
-    );
+    throw new MediaError(`Image file is ${stat.size} bytes, exceeding the ${maxBytes}-byte limit: ${resolved}`, {
+      code: 'MEDIA_TOO_LARGE',
+    });
   }
 
   let header;
@@ -714,10 +629,10 @@ export function inspectImageFile(
     const bytesRead = fs.readSync(fd, chunk, 0, HEADER_SNIFF_BYTES, 0);
     header = chunk.subarray(0, bytesRead);
   } catch (error) {
-    throw new MediaError(
-      `Cannot read image header from ${resolved}: ${error?.message ?? error}`,
-      { code: 'MEDIA_READ_FAILED', cause: error },
-    );
+    throw new MediaError(`Cannot read image header from ${resolved}: ${error?.message ?? error}`, {
+      code: 'MEDIA_READ_FAILED',
+      cause: error,
+    });
   } finally {
     if (typeof fd === 'number') {
       try {
@@ -730,10 +645,9 @@ export function inspectImageFile(
 
   const ext = detectImageExtension(header);
   if (!ext || !SUPPORTED_IMAGE_EXTENSIONS.includes(ext)) {
-    throw new MediaError(
-      `Unsupported image format (magic bytes must match PNG, JPEG, GIF, WebP or BMP): ${resolved}`,
-      { code: 'UNSUPPORTED_IMAGE_FORMAT' },
-    );
+    throw new MediaError(`Unsupported image format (magic bytes must match PNG, JPEG, GIF, WebP or BMP): ${resolved}`, {
+      code: 'UNSUPPORTED_IMAGE_FORMAT',
+    });
   }
 
   return { path: resolved, bytes: stat.size, ext };
@@ -742,35 +656,31 @@ export function inspectImageFile(
 /**
  * Upload a local image to Feishu and return its `image_key`.
  *
- * @param {object} params
- * @param {object} params.client Feishu SDK client
- * @param {string} params.filePath
+ * @param {object} [params]
+ * @param {object} [params.client] Feishu SDK client
+ * @param {string} [params.filePath]
  * @param {'message'|'avatar'} [params.imageType]
  * @param {number} [params.maxBytes]
  * @param {(path: string) => import('node:stream').Readable} [params.createReadStream]
  * @returns {Promise<{ok: true, image_key: string, bytes: number, ext: string}>}
  */
 export async function uploadImage({
-  client,
-  filePath,
+  client = undefined,
+  filePath = undefined,
   imageType = 'message',
   maxBytes = MAX_UPLOAD_BYTES,
   createReadStream = fs.createReadStream,
 } = {}) {
   if (imageType !== 'message' && imageType !== 'avatar') {
-    throw new MediaError(
-      `Invalid image_type "${imageType}". Expected "message" or "avatar".`,
-      { code: 'INVALID_IMAGE_TYPE' },
-    );
+    throw new MediaError(`Invalid image_type "${imageType}". Expected "message" or "avatar".`, {
+      code: 'INVALID_IMAGE_TYPE',
+    });
   }
 
   const info = inspectImageFile(filePath, { maxBytes });
 
   if (typeof client?.im?.image?.create !== 'function') {
-    throw new MediaError(
-      'Feishu SDK client is not available for image.create.',
-      { code: 'MEDIA_CLIENT_UNAVAILABLE' },
-    );
+    throw new MediaError('Feishu SDK client is not available for image.create.', { code: 'MEDIA_CLIENT_UNAVAILABLE' });
   }
   if (typeof createReadStream !== 'function') {
     throw new MediaError('createReadStream must be a function.', {
@@ -793,10 +703,10 @@ export async function uploadImage({
   });
   const onStreamError = (error) => {
     rejectStreamError(
-      new MediaError(
-        `Failed to upload image ${info.path}: ${error?.message ?? error}`,
-        { code: 'MEDIA_UPLOAD_FAILED', cause: error },
-      ),
+      new MediaError(`Failed to upload image ${info.path}: ${error?.message ?? error}`, {
+        code: 'MEDIA_UPLOAD_FAILED',
+        cause: error,
+      }),
     );
   };
 
@@ -805,13 +715,11 @@ export async function uploadImage({
     if (
       !stream ||
       typeof stream.on !== 'function' ||
-      (typeof stream[Symbol.asyncIterator] !== 'function' &&
-        typeof stream.pipe !== 'function')
+      (typeof stream[Symbol.asyncIterator] !== 'function' && typeof stream.pipe !== 'function')
     ) {
-      throw new MediaError(
-        `Failed to upload image ${info.path}: createReadStream did not return a readable stream.`,
-        { code: 'MEDIA_UPLOAD_FAILED' },
-      );
+      throw new MediaError(`Failed to upload image ${info.path}: createReadStream did not return a readable stream.`, {
+        code: 'MEDIA_UPLOAD_FAILED',
+      });
     }
     stream.on('error', onStreamError);
 
@@ -828,10 +736,10 @@ export async function uploadImage({
   } catch (error) {
     throw error instanceof MediaError
       ? error
-      : new MediaError(
-          `Failed to upload image ${info.path}: ${error?.message ?? error}`,
-          { code: 'MEDIA_UPLOAD_FAILED', cause: error },
-        );
+      : new MediaError(`Failed to upload image ${info.path}: ${error?.message ?? error}`, {
+          code: 'MEDIA_UPLOAD_FAILED',
+          cause: error,
+        });
   } finally {
     // Release the file descriptor on both success and failure paths.
     if (stream && typeof stream.destroy === 'function') {
@@ -856,17 +764,12 @@ export async function uploadImage({
   }
 
   const payload =
-    response.data &&
-    typeof response.data === 'object' &&
-    'image_key' in response.data
-      ? response.data
-      : response;
+    response.data && typeof response.data === 'object' && 'image_key' in response.data ? response.data : response;
   const imageKey = payload?.image_key;
   if (typeof imageKey !== 'string' || !IMAGE_KEY_RE.test(imageKey)) {
-    throw new MediaError(
-      `Feishu image.create returned an invalid image_key: ${JSON.stringify(imageKey)}`,
-      { code: 'INVALID_IMAGE_KEY' },
-    );
+    throw new MediaError(`Feishu image.create returned an invalid image_key: ${JSON.stringify(imageKey)}`, {
+      code: 'INVALID_IMAGE_KEY',
+    });
   }
 
   return {

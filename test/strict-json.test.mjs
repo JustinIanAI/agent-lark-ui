@@ -5,13 +5,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { parseStrictJson } from '../src/templates/strict-json.mjs';
 
-const SAFE_CODE_SET = new Set([
-  'INVALID_JSON',
-  'DUPLICATE_KEY',
-  'FORBIDDEN_KEY',
-  'MAX_DEPTH',
-  'INVALID_UNICODE',
-]);
+const SAFE_CODE_SET = new Set(['INVALID_JSON', 'DUPLICATE_KEY', 'FORBIDDEN_KEY', 'MAX_DEPTH', 'INVALID_UNICODE']);
 
 function ok(text, options) {
   const result = parseStrictJson(text, options);
@@ -31,9 +25,7 @@ function fail(text, code, options) {
 }
 
 test('parses valid JSON values into null-prototype containers', () => {
-  const value = ok(
-    '{"a":1,"b":-2.5,"c":true,"d":false,"e":null,"f":[1,2,3],"g":{"h":"x"}}',
-  );
+  const value = ok('{"a":1,"b":-2.5,"c":true,"d":false,"e":null,"f":[1,2,3],"g":{"h":"x"}}');
   assert.equal(Object.getPrototypeOf(value), null);
   assert.deepEqual(Object.keys(value), ['a', 'b', 'c', 'd', 'e', 'f', 'g']);
   assert.equal(value.a, 1);
@@ -188,21 +180,19 @@ test('rejects forbidden keys at every depth including escaped forms', () => {
 });
 
 test('object prototype is never polluted and containers are null-prototype', () => {
-  const value = ok(
-    '{"safe":{"deep":[{"x":1}]},"__proto__x":"not forbidden","constructorX":"ok"}',
-  );
+  const value = ok('{"safe":{"deep":[{"x":1}]},"__proto__x":"not forbidden","constructorX":"ok"}');
   assert.equal(Object.getPrototypeOf(value), null);
   assert.equal(Object.getPrototypeOf(value.safe), null);
   assert.equal(Object.getPrototypeOf(value.safe.deep[0]), null);
-  assert.equal(({}).polluted, undefined);
-  assert.equal(({}).toString, Object.prototype.toString);
+  assert.equal({}.polluted, undefined);
+  assert.equal({}.toString, Object.prototype.toString);
   assert.equal(Object.getOwnPropertyNames(Object.prototype).includes('polluted'), false);
 
   // A forbidden payload must not alter Object.prototype either.
   fail('{"__proto__":{"polluted":true}}', 'FORBIDDEN_KEY');
   fail('{"a":{"__proto__":{"polluted":true}}}', 'FORBIDDEN_KEY');
   fail('[{"constructor":{"prototype":{"polluted":true}}}]', 'FORBIDDEN_KEY');
-  assert.equal(({}).polluted, undefined);
+  assert.equal({}.polluted, undefined);
   assert.equal(Object.getOwnPropertyNames(Object.prototype).includes('polluted'), false);
 });
 
@@ -243,12 +233,12 @@ test('handles JSON number edge cases and string escapes', () => {
   fail('1e309', 'INVALID_JSON');
   fail('1e400', 'INVALID_JSON');
   fail('-1e400', 'INVALID_JSON');
-  fail('10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001', 'INVALID_JSON');
-
-  assert.equal(
-    ok('{"s":"\\"\\\\\\/\\b\\f\\n\\r\\t\\u0041\\u4e2d"}').s,
-    '"\\/\b\f\n\r\tA中',
+  fail(
+    '10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001',
+    'INVALID_JSON',
   );
+
+  assert.equal(ok('{"s":"\\"\\\\\\/\\b\\f\\n\\r\\t\\u0041\\u4e2d"}').s, '"\\/\b\f\n\r\tA中');
   assert.equal(ok('""'), '');
   assert.equal(ok('{"a":"é😀"}').a, 'é😀');
 });
@@ -261,10 +251,7 @@ test('error field paths sanitize unsafe key segments and never echo secrets', ()
   assert.equal(result.why.includes('SUPERSECRET'), false);
   assert.equal(JSON.stringify(result).includes(secretKey), false);
 
-  const nestedSecret = fail(
-    `{"ok":[{"${secretKey}@x":true}],"${secretKey} $":]}`,
-    'INVALID_JSON',
-  );
+  const nestedSecret = fail(`{"ok":[{"${secretKey}@x":true}],"${secretKey} $":]}`, 'INVALID_JSON');
   assert.equal(JSON.stringify(nestedSecret).includes('SUPERSECRET'), false);
 
   const wrongShape = fail(`{"${secretKey}":}`, 'INVALID_JSON');
@@ -302,7 +289,31 @@ test('parser never throws across a deterministic mutation set', () => {
     seed = (seed * 1664525 + 1013904223) >>> 0;
     return seed;
   };
-  const alphabet = ['{', '}', '[', ']', '"', ':', ',', '\\', 'u', '0', 'a', '\u0000', '\uD800', '/', '*', ' ', '\n', '+', '-', '.', 'e', 't', 'n'];
+  const alphabet = [
+    '{',
+    '}',
+    '[',
+    ']',
+    '"',
+    ':',
+    ',',
+    '\\',
+    'u',
+    '0',
+    'a',
+    '\u0000',
+    '\uD800',
+    '/',
+    '*',
+    ' ',
+    '\n',
+    '+',
+    '-',
+    '.',
+    'e',
+    't',
+    'n',
+  ];
   for (const base of seeds) {
     for (let i = 0; i < 120; i += 1) {
       let mutated = base;
@@ -322,6 +333,7 @@ test('parser never throws across a deterministic mutation set', () => {
           mutated = mutated.slice(0, pos);
         }
       }
+      /** @type {any} */
       let result;
       assert.doesNotThrow(() => {
         result = parseStrictJson(mutated);

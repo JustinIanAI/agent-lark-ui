@@ -5,12 +5,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 import { runCommand, which, redact } from './lib/exec.mjs';
-import {
-  createSandbox,
-  sandboxEnv,
-  assertIsolatedEnv,
-  readHostAccessLog,
-} from './lib/sandbox.mjs';
+import { createSandbox, sandboxEnv, assertIsolatedEnv, readHostAccessLog } from './lib/sandbox.mjs';
 import { protectedRoots, takeSnapshot } from './lib/host-snapshot.mjs';
 import { createStage, createReport, finalizeReport, printReport } from './lib/report.mjs';
 import { runC4 } from './checks/c4-tarball-install.mjs';
@@ -256,7 +251,9 @@ function listGateTmpEntries() {
 }
 
 function collapse(text, limit = 240) {
-  const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const flat = String(text ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (flat.length <= limit) return redact(flat);
   return redact(`${flat.slice(0, limit - 1)}…`);
 }
@@ -363,9 +360,7 @@ async function runGuardStage({ id, title, commands, repoRoot, protectedRoots: ro
         for (const finding of findings) {
           const code = String(finding?.code ?? finding?.rule ?? item.fallbackCode);
           const file = finding?.path ?? finding?.file ?? '';
-          const message = collapse(
-            `${file ? `${file}: ` : ''}${finding?.message ?? JSON.stringify(finding)}`,
-          );
+          const message = collapse(`${file ? `${file}: ` : ''}${finding?.message ?? JSON.stringify(finding)}`);
           failures.push({ code, stage: id, message });
           added += 1;
         }
@@ -400,7 +395,9 @@ async function runGuardStage({ id, title, commands, repoRoot, protectedRoots: ro
       checks.push({
         name: item.name,
         status: 'FAIL',
-        detail: collapse(`${failures[failures.length - 1]?.code ?? item.fallbackCode}: ${failures[failures.length - 1]?.message ?? ''}`),
+        detail: collapse(
+          `${failures[failures.length - 1]?.code ?? item.fallbackCode}: ${failures[failures.length - 1]?.message ?? ''}`,
+        ),
       });
     }
   } catch (error) {
@@ -443,7 +440,14 @@ async function runStaticStage({ repoRoot, protectedRoots: roots, keep }) {
   const failures = [];
   let envLeak = null;
   let blockedAccesses = 0;
-  const scripts = ['check:tarball', 'check:version', 'check:links', 'check:docs-onboarding', 'check:leaks', 'check:arch'];
+  const scripts = [
+    'check:tarball',
+    'check:version',
+    'check:links',
+    'check:docs-onboarding',
+    'check:leaks',
+    'check:arch',
+  ];
   try {
     const env = sandboxEnv(sandbox, { network: false, protectedRoots: roots });
     try {
@@ -565,11 +569,11 @@ async function runUnitTestsStage({ repoRoot, keep }) {
       const detail = collapse(
         summaryLines.length > 0
           ? summaryLines.join(' ')
-          : String(res.stdout ?? '')
+          : (String(res.stdout ?? '')
               .split(/\r?\n/)
               .map((line) => line.trim())
               .filter(Boolean)
-              .pop() ?? 'ok',
+              .pop() ?? 'ok'),
       );
       checks.push({ name: 'npm_test', status: 'PASS', detail });
     } else {
@@ -743,7 +747,10 @@ async function main(argv) {
   try {
     before = takeSnapshot(roots);
   } catch (error) {
-    snapshotError = error?.code === 'C10_SNAPSHOT_INCOMPLETE' ? String(error?.message ?? error) : `snapshot failed: ${error?.message ?? error}`;
+    snapshotError =
+      error?.code === 'C10_SNAPSHOT_INCOMPLETE'
+        ? String(error?.message ?? error)
+        : `snapshot failed: ${error?.message ?? error}`;
     before = error?.snapshot ?? null;
   }
   const statusBeforeRaw = await gitOutput(repoRoot, ['status', '--porcelain']);
@@ -833,18 +840,13 @@ async function main(argv) {
             protectedRoots: rootPaths,
             keep: options.keep,
             commands: [
-              guardCommand(
-                repoRoot,
-                'tarball-hygiene-guard.mjs',
-                ['--root', repoRoot, '--json'],
-                {
-                  name: 'tarball_hygiene_guard',
-                  findingsFrom: (parsed) => parsed?.findings ?? [],
-                  passDetail: (parsed) =>
-                    `rules=${parsed?.summary?.rules ?? '?'} entries=${parsed?.summary?.filesChecked ?? '?'} findings=0`,
-                  fallbackCode: 'C1_TARBALL_HYGIENE_FAILED',
-                },
-              ),
+              guardCommand(repoRoot, 'tarball-hygiene-guard.mjs', ['--root', repoRoot, '--json'], {
+                name: 'tarball_hygiene_guard',
+                findingsFrom: (parsed) => parsed?.findings ?? [],
+                passDetail: (parsed) =>
+                  `rules=${parsed?.summary?.rules ?? '?'} entries=${parsed?.summary?.filesChecked ?? '?'} findings=0`,
+                fallbackCode: 'C1_TARBALL_HYGIENE_FAILED',
+              }),
             ],
           }),
         );
@@ -857,18 +859,13 @@ async function main(argv) {
             protectedRoots: rootPaths,
             keep: options.keep,
             commands: [
-              guardCommand(
-                repoRoot,
-                'version-consistency-guard.mjs',
-                ['--root', repoRoot, '--json'],
-                {
-                  name: 'version_consistency_guard',
-                  findingsFrom: (parsed) => parsed?.findings ?? [],
-                  passDetail: (parsed) =>
-                    `version=${parsed?.version ?? '?'} rules=${parsed?.summary?.rules ?? '?'} findings=0`,
-                  fallbackCode: 'C2_VERSION_GUARD_FAILED',
-                },
-              ),
+              guardCommand(repoRoot, 'version-consistency-guard.mjs', ['--root', repoRoot, '--json'], {
+                name: 'version_consistency_guard',
+                findingsFrom: (parsed) => parsed?.findings ?? [],
+                passDetail: (parsed) =>
+                  `version=${parsed?.version ?? '?'} rules=${parsed?.summary?.rules ?? '?'} findings=0`,
+                fallbackCode: 'C2_VERSION_GUARD_FAILED',
+              }),
             ],
           }),
         );
@@ -881,30 +878,20 @@ async function main(argv) {
             protectedRoots: rootPaths,
             keep: options.keep,
             commands: [
-              guardCommand(
-                repoRoot,
-                'docs-link-guard.mjs',
-                ['--root', repoRoot, '--json'],
-                {
-                  name: 'docs_link_guard',
-                  findingsFrom: (parsed) => parsed?.findings ?? [],
-                  passDetail: (parsed) =>
-                    `rules=${parsed?.summary?.rules ?? '?'} files=${parsed?.summary?.filesChecked ?? '?'} findings=0`,
-                  fallbackCode: 'C3_DOCS_LINK_FAILED',
-                },
-              ),
-              guardCommand(
-                repoRoot,
-                'user-docs-onboarding-guard.mjs',
-                ['--root', repoRoot, '--json'],
-                {
-                  name: 'docs_onboarding_guard',
-                  findingsFrom: (parsed) => parsed?.findings ?? [],
-                  passDetail: (parsed) =>
-                    `rules=${parsed?.summary?.rules ?? '?'} files=${parsed?.summary?.filesChecked ?? '?'} findings=0`,
-                  fallbackCode: 'C3_DOCS_ONBOARDING_FAILED',
-                },
-              ),
+              guardCommand(repoRoot, 'docs-link-guard.mjs', ['--root', repoRoot, '--json'], {
+                name: 'docs_link_guard',
+                findingsFrom: (parsed) => parsed?.findings ?? [],
+                passDetail: (parsed) =>
+                  `rules=${parsed?.summary?.rules ?? '?'} files=${parsed?.summary?.filesChecked ?? '?'} findings=0`,
+                fallbackCode: 'C3_DOCS_LINK_FAILED',
+              }),
+              guardCommand(repoRoot, 'user-docs-onboarding-guard.mjs', ['--root', repoRoot, '--json'], {
+                name: 'docs_onboarding_guard',
+                findingsFrom: (parsed) => parsed?.findings ?? [],
+                passDetail: (parsed) =>
+                  `rules=${parsed?.summary?.rules ?? '?'} files=${parsed?.summary?.filesChecked ?? '?'} findings=0`,
+                fallbackCode: 'C3_DOCS_ONBOARDING_FAILED',
+              }),
             ],
           }),
         );
@@ -986,8 +973,7 @@ async function main(argv) {
   const statusAfterRaw = await gitOutput(repoRoot, ['status', '--porcelain']);
   const statusAfter = statusAfterRaw.ok ? statusAfterRaw.out : '';
   const worktreeDirty =
-    wrapperActive &&
-    (!statusAfterRaw.ok || statusBefore.trim() !== '' || statusAfter.trim() !== statusBefore.trim());
+    wrapperActive && (!statusAfterRaw.ok || statusBefore.trim() !== '' || statusAfter.trim() !== statusBefore.trim());
   const tmpAfter = listGateTmpEntries().filter((name) => !tmpBefore.has(name));
   const sandboxLeaks = options.keep ? [] : tmpAfter;
   const keepPaths = options.keep ? tmpAfter : undefined;
@@ -1030,7 +1016,7 @@ async function main(argv) {
       id: 'c10',
       title: stageTitles.c10,
       status,
-      code: failures.length === 0 ? null : code ?? failures[0].code,
+      code: failures.length === 0 ? null : (code ?? failures[0].code),
       checks,
       failures,
       blockedAccesses: Number(hostPollution.blocked_accesses ?? 0) || 0,

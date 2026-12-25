@@ -38,10 +38,7 @@ test('resource-coordination exports, defaults, schema and minimal example', () =
     { id: 'defer_allocation', label: '⏸️ 暂缓分配', style: 'default' },
   ]);
   assert.equal(Object.isFrozen(RESOURCE_COORDINATION_JSON_SCHEMA), true);
-  assert.equal(
-    RESOURCE_COORDINATION_JSON_SCHEMA.$schema,
-    'https://json-schema.org/draft/2020-12/schema',
-  );
+  assert.equal(RESOURCE_COORDINATION_JSON_SCHEMA.$schema, 'https://json-schema.org/draft/2020-12/schema');
   assert.equal(RESOURCE_COORDINATION_JSON_SCHEMA.type, 'object');
   assert.equal(RESOURCE_COORDINATION_JSON_SCHEMA.additionalProperties, false);
   assert.deepEqual(RESOURCE_COORDINATION_JSON_SCHEMA.required, [
@@ -57,36 +54,20 @@ test('resource-coordination exports, defaults, schema and minimal example', () =
     { required: ['source_bot'] },
     { required: ['source_agent'] },
   ]);
-  assert.equal(
-    RESOURCE_COORDINATION_JSON_SCHEMA.properties.decision.additionalProperties,
-    false,
-  );
-  assert.equal(
-    RESOURCE_COORDINATION_JSON_SCHEMA.properties.decision.required.includes('id'),
-    true,
-  );
-  assert.equal(
-    RESOURCE_COORDINATION_JSON_SCHEMA.properties.allocation_options.minItems,
-    2,
-  );
-  assert.equal(
-    RESOURCE_COORDINATION_JSON_SCHEMA.properties.allocation_options.maxItems,
-    8,
-  );
-  assert.equal(
-    RESOURCE_COORDINATION_JSON_SCHEMA.properties.allocation_options.items.additionalProperties,
-    false,
-  );
+  assert.equal(RESOURCE_COORDINATION_JSON_SCHEMA.properties.decision.additionalProperties, false);
+  assert.equal(RESOURCE_COORDINATION_JSON_SCHEMA.properties.decision.required.includes('id'), true);
+  assert.equal(RESOURCE_COORDINATION_JSON_SCHEMA.properties.allocation_options.minItems, 2);
+  assert.equal(RESOURCE_COORDINATION_JSON_SCHEMA.properties.allocation_options.maxItems, 8);
+  assert.equal(RESOURCE_COORDINATION_JSON_SCHEMA.properties.allocation_options.items.additionalProperties, false);
   assert.deepEqual(
-    Object.keys(
-      RESOURCE_COORDINATION_JSON_SCHEMA.properties.allocation_options.items.properties,
-    ).sort(),
+    Object.keys(RESOURCE_COORDINATION_JSON_SCHEMA.properties.allocation_options.items.properties).sort(),
     ['cons', 'name', 'pros', 'risk', 'summary'],
   );
-  assert.deepEqual(
-    RESOURCE_COORDINATION_JSON_SCHEMA.properties.allocation_options.items.required,
-    ['name', 'pros', 'cons'],
-  );
+  assert.deepEqual(RESOURCE_COORDINATION_JSON_SCHEMA.properties.allocation_options.items.required, [
+    'name',
+    'pros',
+    'cons',
+  ]);
 
   const schema = getResourceCoordinationSchema();
   assert.equal(schema.template, 'resource-coordination');
@@ -101,10 +82,7 @@ test('resource-coordination exports, defaults, schema and minimal example', () =
   schema.json_schema.title = 'hacked';
   schema.minimal_example.decision.title = 'hacked';
   assert.notEqual(getResourceCoordinationSchema().json_schema.title, 'hacked');
-  assert.notEqual(
-    getResourceCoordinationSchema().minimal_example.decision.title,
-    'hacked',
-  );
+  assert.notEqual(getResourceCoordinationSchema().minimal_example.decision.title, 'hacked');
 });
 
 test('resource-coordination required evidence self-heals', () => {
@@ -150,9 +128,7 @@ test('resource-coordination required evidence self-heals', () => {
     example({ allocation_options: [{ name: 'A', pros: ['p'], cons: ['c'] }] }),
   );
   assert.equal(shortOptions.code, 'MISSING_REQUIRED_EVIDENCE');
-  const optionEntry = shortOptions.missing.find(
-    (e) => e.field === 'allocation_options',
-  );
+  const optionEntry = shortOptions.missing.find((e) => e.field === 'allocation_options');
   assert.ok(optionEntry, 'allocation_options range entry');
 });
 
@@ -171,11 +147,7 @@ test('resource-coordination structural, unknown, forbidden and sparse errors', (
     }),
   );
   assert.equal(nestedDecision.code, 'INVALID_TEMPLATE_INPUT');
-  assert.ok(
-    nestedDecision.errors.some(
-      (e) => e.field === 'decision' && e.code === 'UNKNOWN_FIELD',
-    ),
-  );
+  assert.ok(nestedDecision.errors.some((e) => e.field === 'decision' && e.code === 'UNKNOWN_FIELD'));
   assert.equal(JSON.stringify(nestedDecision).includes('nestedSecretKey'), false);
 
   const nestedOption = compileResourceCoordinationInput(
@@ -187,17 +159,10 @@ test('resource-coordination structural, unknown, forbidden and sparse errors', (
     }),
   );
   assert.equal(nestedOption.code, 'INVALID_TEMPLATE_INPUT');
-  assert.ok(
-    nestedOption.errors.some(
-      (e) => e.field === 'allocation_options[0]' && e.code === 'UNKNOWN_FIELD',
-    ),
-  );
+  assert.ok(nestedOption.errors.some((e) => e.field === 'allocation_options[0]' && e.code === 'UNKNOWN_FIELD'));
 
   const forbidden = JSON.parse(
-    JSON.stringify(example()).replace(
-      '"source_bot"',
-      '"__proto__":{"polluted":true},"source_bot"',
-    ),
+    JSON.stringify(example()).replace('"source_bot"', '"__proto__":{"polluted":true},"source_bot"'),
   );
   const forbiddenResult = validateResourceCoordinationInput(forbidden);
   assert.equal(forbiddenResult.code, 'INVALID_TEMPLATE_INPUT');
@@ -205,9 +170,7 @@ test('resource-coordination structural, unknown, forbidden and sparse errors', (
   assert.equal({}.polluted, undefined);
 
   const sparseOptions = rawExample();
-  sparseOptions.allocation_options = [
-    { name: 'A', pros: ['p'], cons: ['c'] },
-  ];
+  sparseOptions.allocation_options = [{ name: 'A', pros: ['p'], cons: ['c'] }];
   sparseOptions.allocation_options[2] = { name: 'C', pros: ['p'], cons: ['c'] };
   const sparseResult = validateResourceCoordinationInput(sparseOptions);
   assert.equal(sparseResult.code, 'INVALID_TEMPLATE_INPUT');
@@ -244,9 +207,7 @@ test('resource-coordination duplicate name, item-level evidence and aggregate ta
     }),
   );
   assert.equal(duplicate.code, 'INVALID_TEMPLATE_INPUT');
-  const dupEntry = duplicate.errors.find(
-    (e) => e.code === 'DUPLICATE_ALLOCATION_NAME',
-  );
+  const dupEntry = duplicate.errors.find((e) => e.code === 'DUPLICATE_ALLOCATION_NAME');
   assert.ok(dupEntry, 'DUPLICATE_ALLOCATION_NAME entry');
   assert.equal(dupEntry.field, 'allocation_options[1].name');
 
@@ -259,9 +220,7 @@ test('resource-coordination duplicate name, item-level evidence and aggregate ta
     }),
   );
   assert.equal(blankName.code, 'MISSING_REQUIRED_EVIDENCE');
-  assert.ok(
-    blankName.missing.some((e) => e.field === 'allocation_options[0].name'),
-  );
+  assert.ok(blankName.missing.some((e) => e.field === 'allocation_options[0].name'));
 
   const nonStringPros = compileResourceCoordinationInput(
     example({
@@ -272,11 +231,7 @@ test('resource-coordination duplicate name, item-level evidence and aggregate ta
     }),
   );
   assert.equal(nonStringPros.code, 'MISSING_REQUIRED_EVIDENCE');
-  assert.ok(
-    nonStringPros.missing.some(
-      (e) => e.field === 'allocation_options[0].pros[0]',
-    ),
-  );
+  assert.ok(nonStringPros.missing.some((e) => e.field === 'allocation_options[0].pros[0]'));
 
   const longPros = compileResourceCoordinationInput(
     example({
@@ -287,21 +242,14 @@ test('resource-coordination duplicate name, item-level evidence and aggregate ta
     }),
   );
   assert.equal(longPros.code, 'MISSING_REQUIRED_EVIDENCE');
-  assert.ok(
-    longPros.missing.some(
-      (e) => e.field === 'allocation_options[0].pros[0]',
-    ),
-  );
+  assert.ok(longPros.missing.some((e) => e.field === 'allocation_options[0].pros[0]'));
 
   // Locked aggregate limit: per option, prosCell + consCell > 10_000 must
   // fail at INPUT VALIDATION with INVALID_LENGTH on allocation_options —
   // never at compile stage, never silently truncated. Per-cell ~5,029
   // chars stays below MAX_CELL_TEXT_LENGTH = 10_000 so TableSpec per-cell
   // validation does not fire.
-  const longItems = Array.from(
-    { length: 10 },
-    () => 'y'.repeat(499),
-  );
+  const longItems = Array.from({ length: 10 }, () => 'y'.repeat(499));
   const aggregate = compileResourceCoordinationInput(
     example({
       allocation_options: [
@@ -312,14 +260,9 @@ test('resource-coordination duplicate name, item-level evidence and aggregate ta
   );
   assert.equal(aggregate.ok, false);
   assert.equal(aggregate.code, 'INVALID_TEMPLATE_INPUT');
-  const aggregateEntry = aggregate.errors.find(
-    (e) => e.field === 'allocation_options' && e.code === 'INVALID_LENGTH',
-  );
+  const aggregateEntry = aggregate.errors.find((e) => e.field === 'allocation_options' && e.code === 'INVALID_LENGTH');
   assert.ok(aggregateEntry, 'aggregate INVALID_LENGTH entry');
-  assert.equal(
-    aggregateEntry.why,
-    'comparison table cells exceed safe table limits',
-  );
+  assert.equal(aggregateEntry.why, 'comparison table cells exceed safe table limits');
   assert.equal(aggregateEntry.hint.includes('allocation_options[].pros/cons'), true);
 });
 
@@ -355,18 +298,12 @@ test('resource-coordination compile/card mapping and block order', () => {
     compiled.request.subject_id,
     `resource-coordination:${RESOURCE_COORDINATION_MINIMAL_EXAMPLE.decision.id}`,
   );
-  assert.equal(
-    compiled.request.subject_revision,
-    RESOURCE_COORDINATION_MINIMAL_EXAMPLE.decision.revision,
-  );
+  assert.equal(compiled.request.subject_revision, RESOURCE_COORDINATION_MINIMAL_EXAMPLE.decision.revision);
   assert.equal(
     compiled.request.title,
     `${RESOURCE_COORDINATION_MINIMAL_EXAMPLE.decision.id}: ${RESOURCE_COORDINATION_MINIMAL_EXAMPLE.decision.title}`,
   );
-  assert.equal(
-    compiled.request.summary,
-    RESOURCE_COORDINATION_MINIMAL_EXAMPLE.impact_scope,
-  );
+  assert.equal(compiled.request.summary, RESOURCE_COORDINATION_MINIMAL_EXAMPLE.impact_scope);
   assert.deepEqual(compiled.request.options, DEFAULT_RESOURCE_COORDINATION_OPTIONS);
   assert.equal(compiled.request.allow_input, true);
   assert.equal(compiled.request.goal_id, 'goal-rc');
@@ -378,18 +315,12 @@ test('resource-coordination compile/card mapping and block order', () => {
   assert.equal(compiled.card.schema, '2.0');
   assert.equal(compiled.card.config.width_mode, 'fill');
   assert.equal(compiled.card.config.update_multi, true);
-  assert.equal(
-    compiled.card.header.title.content,
-    `[Resource Coordination · ops-lead] ${compiled.request.title}`,
-  );
+  assert.equal(compiled.card.header.title.content, `[Resource Coordination · ops-lead] ${compiled.request.title}`);
   assert.equal(compiled.card.header.title.content.length <= 200, true);
 
   const blocks = compiled.blocks;
   assert.equal(blocks[0].type, 'summary');
-  assert.match(
-    blocks[0].markdown,
-    /\*\*Resource Coordination · RC-001\*\* —/,
-  );
+  assert.match(blocks[0].markdown, /\*\*Resource Coordination · RC-001\*\* —/);
   const resource = blocks.find((b) => b.title === '资源与归属');
   assert.equal(resource.tone, 'info');
   assert.equal(
@@ -410,10 +341,7 @@ test('resource-coordination compile/card mapping and block order', () => {
     ['方案', '概述', '优点', '缺点', '风险'],
   );
   assert.equal(tableBlock.table.rows.length, 3);
-  assert.equal(
-    tableBlock.table.rows[0].option,
-    RESOURCE_COORDINATION_MINIMAL_EXAMPLE.allocation_options[0].name,
-  );
+  assert.equal(tableBlock.table.rows[0].option, RESOURCE_COORDINATION_MINIMAL_EXAMPLE.allocation_options[0].name);
   const fallback = blocks.find((b) => b.title === '降级与备选方案');
   assert.equal(fallback.tone, 'info');
   assert.equal(fallback.markdown, 'Degrade to regional quota first.');
@@ -427,9 +355,18 @@ test('resource-coordination compile/card mapping and block order', () => {
   const minimal = compileResourceCoordinationInput(example());
   assert.equal(minimal.ok, true);
   assert.equal(minimal.request.allow_input, false);
-  assert.equal(minimal.blocks.some((b) => b.title === '等待队列'), true);
-  assert.equal(minimal.blocks.some((b) => b.title === '降级与备选方案'), true);
-  assert.equal(minimal.blocks.some((b) => b.type === 'collapsible'), false);
+  assert.equal(
+    minimal.blocks.some((b) => b.title === '等待队列'),
+    true,
+  );
+  assert.equal(
+    minimal.blocks.some((b) => b.title === '降级与备选方案'),
+    true,
+  );
+  assert.equal(
+    minimal.blocks.some((b) => b.type === 'collapsible'),
+    false,
+  );
 });
 
 test('resource-coordination assert, determinism, controls and CRLF normalization', () => {
@@ -440,18 +377,17 @@ test('resource-coordination assert, determinism, controls and CRLF normalization
   });
   assert.throws(
     () => assertValidResourceCoordinationInput({}),
-    (error) => {
-      assert.ok(error instanceof TemplateValidationError);
-      assert.equal(error.template, 'resource-coordination');
-      assert.equal(error.code, 'MISSING_REQUIRED_EVIDENCE');
-      assert.ok(error.result && error.result.ok === false);
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.ok(error instanceof TemplateValidationError);
+        assert.equal(error.template, 'resource-coordination');
+        assert.equal(error.code, 'MISSING_REQUIRED_EVIDENCE');
+        assert.ok(error.result && error.result.ok === false);
+        return true;
+      }
+    ),
   );
-  assert.deepEqual(
-    compileResourceCoordinationInput(example()),
-    compileResourceCoordinationInput(example()),
-  );
+  assert.deepEqual(compileResourceCoordinationInput(example()), compileResourceCoordinationInput(example()));
 
   const normalized = compileResourceCoordinationInput(
     example({
@@ -477,7 +413,10 @@ test('resource-coordination assert, determinism, controls and CRLF normalization
     const result = validateResourceCoordinationInput(bad);
     assert.equal(result.ok, false, field);
     const entries = [...(result.missing ?? []), ...(result.errors ?? [])];
-    assert.ok(entries.some((e) => e.field === field), field);
+    assert.ok(
+      entries.some((e) => e.field === field),
+      field,
+    );
     assert.equal(JSON.stringify(result).includes('\u0007'), false);
   }
 
@@ -522,10 +461,7 @@ test('resource-coordination sanitizes outputs, diagnostics and preserves clean U
   assert.equal(text.includes('user:pass'), false);
   assert.equal(text.includes('token=abc'), false);
   assert.match(result.request.title, /\[REDACTED\]/);
-  assert.equal(
-    result.request.subject_id,
-    `resource-coordination:${RESOURCE_COORDINATION_MINIMAL_EXAMPLE.decision.id}`,
-  );
+  assert.equal(result.request.subject_id, `resource-coordination:${RESOURCE_COORDINATION_MINIMAL_EXAMPLE.decision.id}`);
 
   const clean = compileResourceCoordinationInput(
     example({
@@ -536,11 +472,7 @@ test('resource-coordination sanitizes outputs, diagnostics and preserves clean U
     }),
   );
   assert.equal(clean.ok, true);
-  assert.ok(
-    clean.blocks[0].markdown.includes(
-      'https://github.com/acme/repo/pull/9?view=full#section',
-    ),
-  );
+  assert.ok(clean.blocks[0].markdown.includes('https://github.com/acme/repo/pull/9?view=full#section'));
 
   const secretDiag = 'prefixSecret token=abc suffixSecret';
   const invalid = validateResourceCoordinationInput(
@@ -557,10 +489,9 @@ test('resource-coordination sanitizes outputs, diagnostics and preserves clean U
 
 test('resource-coordination direct helpers scrub configured secrets from fixed template fields', () => {
   const secret = 'resource-coordination';
-  const validateResult = validateResourceCoordinationInput(
-    example({ request_id: 'req_direct_helper_scrub_1' }),
-    { secrets: [secret] },
-  );
+  const validateResult = validateResourceCoordinationInput(example({ request_id: 'req_direct_helper_scrub_1' }), {
+    secrets: [secret],
+  });
   assert.equal(validateResult.ok, true);
   assert.equal(JSON.stringify(validateResult).includes(secret), false);
   assert.equal(validateResult.template, 'resource-coordination'.replace('resource-coordination', '[REDACTED]'));
@@ -576,11 +507,7 @@ test('resource-coordination minimal example compiles under secrets overlapping h
     const schema = getResourceCoordinationSchema({ secrets: [secret] });
     assert.equal(schema.template.includes(secret), false, secret);
     assert.equal(JSON.stringify(schema).includes(secret), false, secret);
-    assert.equal(
-      compileResourceCoordinationInput(schema.minimal_example, { secrets: [secret] }).ok,
-      true,
-      secret,
-    );
+    assert.equal(compileResourceCoordinationInput(schema.minimal_example, { secrets: [secret] }).ok, true, secret);
   }
 });
 
@@ -625,9 +552,7 @@ test('Round 1 regression: chunkMarkdown splits on real newlines', () => {
     }),
   );
   assert.equal(compiled.ok, true, JSON.stringify(compiled.errors));
-  const chunks = compiled.blocks.filter((b) =>
-    String(b.title).startsWith('等待队列'),
-  );
+  const chunks = compiled.blocks.filter((b) => String(b.title).startsWith('等待队列'));
   assert.ok(chunks.length > 1, 'long wait_queue must split into multiple chunks');
   for (const block of chunks) {
     assert.ok(!block.markdown.includes('\r'), 'chunk must not contain CR');
@@ -647,9 +572,7 @@ test('Round 1 regression: UNSAFE_MARKDOWN_URL_RE rejects markdown-injection URLs
     'http://host.test/a\\b',
   ];
   for (const url of injectionCases) {
-    const result = compileResourceCoordinationInput(
-      example({ decision: { id: 'RC-1', title: 'T', url } }),
-    );
+    const result = compileResourceCoordinationInput(example({ decision: { id: 'RC-1', title: 'T', url } }));
     assert.equal(result.ok, false, `url=${url} must be rejected`);
     assert.ok(
       result.errors.some((e) => e.field === 'decision.url'),
@@ -667,7 +590,12 @@ test('Round 1 regression: UNSAFE_MARKDOWN_URL_RE rejects markdown-injection URLs
 test('Round 1 regression: summary markdown renders real revision interpolation', () => {
   const compiled = compileResourceCoordinationInput(
     example({
-      decision: { id: 'RC-1', title: 'T', revision: 'v2.0', url: 'https://github.com/JustinIanAI/agent-lark-ui/pull/42' },
+      decision: {
+        id: 'RC-1',
+        title: 'T',
+        revision: 'v2.0',
+        url: 'https://github.com/JustinIanAI/agent-lark-ui/pull/42',
+      },
     }),
   );
   assert.equal(compiled.ok, true, JSON.stringify(compiled.errors));
@@ -679,10 +607,9 @@ test('Round 1 regression: summary markdown renders real revision interpolation',
 
 test('Round 1 hardening: subject_id overlapping a configured secret fails closed SECRET_IN_SUBJECT', () => {
   const secret = 'resource-coordination:RC-77';
-  const result = compileResourceCoordinationInput(
-    example({ decision: { id: 'RC-77', title: 'T' } }),
-    { secrets: [secret] },
-  );
+  const result = compileResourceCoordinationInput(example({ decision: { id: 'RC-77', title: 'T' } }), {
+    secrets: [secret],
+  });
   assert.equal(result.ok, false);
   assert.equal(result.errors.find((e) => e.field === 'subject_id')?.code, 'SECRET_IN_SUBJECT');
   assert.equal(

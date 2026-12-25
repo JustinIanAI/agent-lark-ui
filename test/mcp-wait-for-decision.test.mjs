@@ -99,14 +99,10 @@ test('mcp-wait exports the documented constants', () => {
   assert.equal(WAIT_FOR_DECISION_DEFAULT_POLL_INTERVAL_MS, 500);
   assert.equal(WAIT_FOR_DECISION_MIN_POLL_INTERVAL_MS, 10);
   assert.equal(WAIT_FOR_DECISION_MAX_POLL_INTERVAL_MS, 5000);
-  assert.deepEqual([...WAIT_TERMINAL_STATUSES], [
-    'resolved',
-    'applied',
-    'failed',
-    'cancelled',
-    'invalidated',
-    'expired',
-  ]);
+  assert.deepEqual(
+    [...WAIT_TERMINAL_STATUSES],
+    ['resolved', 'applied', 'failed', 'cancelled', 'invalidated', 'expired'],
+  );
   assert.equal(Object.isFrozen(WAIT_TERMINAL_STATUSES), true);
 });
 
@@ -124,14 +120,8 @@ test('waitForDecision returns immediate terminal payloads for every terminal sta
         return status({
           status: terminal,
           decision_resolved: terminal === 'resolved' || terminal === 'applied',
-          resolution:
-            terminal === 'resolved' || terminal === 'applied'
-              ? status().resolution
-              : null,
-          execution:
-            terminal === 'applied'
-              ? { outcome: 'applied', execution_id: 'exec_1' }
-              : null,
+          resolution: terminal === 'resolved' || terminal === 'applied' ? status().resolution : null,
+          execution: terminal === 'applied' ? { outcome: 'applied', execution_id: 'exec_1' } : null,
         });
       },
     });
@@ -233,7 +223,10 @@ test('waitForDecision timeout clamps sleeps to remaining budget and reports late
   assert.equal(result.waited_ms, 100);
   assert.equal(result.waited_ms <= 100, true);
   assert.deepEqual(clock.sleeps, [30, 30, 30, 10]);
-  assert.equal(clock.sleeps.reduce((sum, ms) => sum + ms, 0), 100);
+  assert.equal(
+    clock.sleeps.reduce((sum, ms) => sum + ms, 0),
+    100,
+  );
   assert.equal(result.poll_count, 5);
 });
 
@@ -700,10 +693,7 @@ test('MCP tools/list exposes 11 tools including wait_for_decision with strict sc
   assert.equal(schema.properties.request_id.type, 'string');
   assert.equal(schema.properties.request_id.minLength, 1);
   assert.equal(schema.properties.request_id.maxLength, 128);
-  assert.equal(
-    schema.properties.request_id.pattern,
-    '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
-  );
+  assert.equal(schema.properties.request_id.pattern, '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$');
   assert.equal(schema.properties.store_path.minLength, 1);
   assert.equal(schema.properties.store_path.maxLength, 1024);
   assert.equal(schema.properties.timeout_ms.type, 'integer');
@@ -748,12 +738,7 @@ test('wait_for_decision schema validation rejects invalid arguments with no stor
     [{ request_id: 'req_1', poll_interval_ms: 10.5 }, 'arguments.poll_interval_ms'],
   ];
   for (const [args, expectedPath] of cases) {
-    const { payload, result } = await callTool(
-      server,
-      1,
-      'wait_for_decision',
-      args,
-    );
+    const { payload, result } = await callTool(server, 1, 'wait_for_decision', args);
     assert.equal(result.isError, true, JSON.stringify(args));
     assert.equal(payload.ok, false);
     assert.equal(payload.code, 'INVALID_TOOL_ARGUMENTS');
@@ -939,7 +924,10 @@ test('MCP wait_for_decision applies default timeout/poll and respects explicit s
   assert.equal(defaulted.payload.waited_ms, 30000);
   assert.equal(defaulted.payload.poll_count, 61);
   assert.equal(sleeps.length, 60);
-  assert.equal(sleeps.every((ms) => ms === 500), true);
+  assert.equal(
+    sleeps.every((ms) => ms === 500),
+    true,
+  );
 
   const overridden = await callTool(server, 2, 'wait_for_decision', {
     request_id: 'req_default',

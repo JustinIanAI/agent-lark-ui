@@ -62,6 +62,7 @@ function captureLogger() {
   return logger;
 }
 
+/** @param {Record<string, any>} [params] */
 function makeEvent({ message: messageOverrides = {}, ...rest } = {}) {
   return {
     event_id: 'evt_1',
@@ -113,48 +114,22 @@ test('context-hint: malformed message returns the exact default shape', () => {
 });
 
 test('context-hint: has_explicit_mention follows mentions array and @_all content', () => {
-  assert.equal(
-    deriveContextHint({ message: { mentions: [{ key: '@_bot' }] } }).has_explicit_mention,
-    true,
-  );
-  assert.equal(
-    deriveContextHint({ message: { mentions: [] } }).has_explicit_mention,
-    false,
-  );
-  assert.equal(
-    deriveContextHint({ message: { content: 'ping @_all now' } }).has_explicit_mention,
-    true,
-  );
-  assert.equal(
-    deriveContextHint({ message: { content: 'ping @_allx now' } }).has_explicit_mention,
-    false,
-  );
-  assert.equal(
-    deriveContextHint({ message: { content: JSON.stringify({ text: 'hi' }) } })
-      .has_explicit_mention,
-    false,
-  );
+  assert.equal(deriveContextHint({ message: { mentions: [{ key: '@_bot' }] } }).has_explicit_mention, true);
+  assert.equal(deriveContextHint({ message: { mentions: [] } }).has_explicit_mention, false);
+  assert.equal(deriveContextHint({ message: { content: 'ping @_all now' } }).has_explicit_mention, true);
+  assert.equal(deriveContextHint({ message: { content: 'ping @_allx now' } }).has_explicit_mention, false);
+  assert.equal(deriveContextHint({ message: { content: JSON.stringify({ text: 'hi' }) } }).has_explicit_mention, false);
 });
 
 test('context-hint: thread_root_id trims root_id and never falls back to parent_id', () => {
   assert.equal(
-    deriveContextHint({ message: { root_id: '  om_root  ', parent_id: 'om_parent' } })
-      .thread_root_id,
+    deriveContextHint({ message: { root_id: '  om_root  ', parent_id: 'om_parent' } }).thread_root_id,
     'om_root',
   );
-  assert.equal(
-    deriveContextHint({ message: { root_id: '', parent_id: 'om_parent' } }).thread_root_id,
-    '',
-  );
-  assert.equal(
-    deriveContextHint({ message: { root_id: '   ', parent_id: 'om_parent' } }).thread_root_id,
-    '',
-  );
+  assert.equal(deriveContextHint({ message: { root_id: '', parent_id: 'om_parent' } }).thread_root_id, '');
+  assert.equal(deriveContextHint({ message: { root_id: '   ', parent_id: 'om_parent' } }).thread_root_id, '');
   assert.equal(deriveContextHint({ message: { root_id: 5 } }).thread_root_id, '');
-  assert.equal(
-    deriveContextHint({ message: { root_id: 'om_\u0007bad' } }).thread_root_id,
-    '',
-  );
+  assert.equal(deriveContextHint({ message: { root_id: 'om_\u0007bad' } }).thread_root_id, '');
 });
 
 test('context-hint: lookup prefers root over parent and breaks ties lexically', () => {
@@ -198,11 +173,15 @@ test('context-hint: malformed store or list errors yield null without throwing',
   assert.equal(hintWith(null), null);
   assert.equal(hintWith({}), null);
   assert.equal(hintWith({ list: () => 'not-array' }), null);
-  assert.equal(hintWith({ list: () => { throw new Error('boom'); } }), null);
   assert.equal(
-    hintWith({ list: () => [{ message_id: 'om_root', request_id: '' }, null, 1] }),
+    hintWith({
+      list: () => {
+        throw new Error('boom');
+      },
+    }),
     null,
   );
+  assert.equal(hintWith({ list: () => [{ message_id: 'om_root', request_id: '' }, null, 1] }), null);
 });
 
 test('context-hint: buildIncomingMessagePayload omits context_hint when argument omitted', () => {
@@ -303,7 +282,9 @@ test('context-hint: legacy bridge path adds top-level context_hint from message 
 });
 
 function writeLegacyRecord(dir, record) {
-  const hash = createHash('sha256').update(JSON.stringify([record.message_id])).digest('hex');
+  const hash = createHash('sha256')
+    .update(JSON.stringify([record.message_id]))
+    .digest('hex');
   const file = `i-${hash}.r000001.json`;
   fs.writeFileSync(path.join(dir, file), JSON.stringify(record), 'utf8');
 }
@@ -503,20 +484,7 @@ test('context-hint: normalizeDeliveryIntent and frozen constants are closed', ()
   assert.equal(Object.isFrozen(DELIVERY_INTENTS), true);
   assert.equal(Object.isFrozen(STEER_TEXT_PREFIXES), true);
   assert.equal(normalizeDeliveryIntent('steer'), 'steer');
-  for (const value of [
-    undefined,
-    null,
-    '',
-    'queue',
-    'STEER',
-    'Steer',
-    ' steer',
-    'steer ',
-    1,
-    true,
-    {},
-    [],
-  ]) {
+  for (const value of [undefined, null, '', 'queue', 'STEER', 'Steer', ' steer', 'steer ', 1, true, {}, []]) {
     assert.equal(normalizeDeliveryIntent(value), 'queue');
   }
 });
@@ -536,10 +504,7 @@ test('context-hint: delivery_intent classification matrix (REQ-V11-006, AC-15)',
     }).delivery_intent,
     'steer',
   );
-  assert.equal(
-    deriveContextHint({ message: { content: 'ping @_all now' } }).delivery_intent,
-    'steer',
-  );
+  assert.equal(deriveContextHint({ message: { content: 'ping @_all now' } }).delivery_intent, 'steer');
   // Non-null related_request_id (store lookup) wins for queue text.
   assert.equal(
     deriveContextHint({
@@ -561,11 +526,7 @@ test('context-hint: delivery_intent classification matrix (REQ-V11-006, AC-15)',
     '\n/stop now',
     '/steer\u00a0now',
   ]) {
-    assert.equal(
-      hintForText(text).delivery_intent,
-      'steer',
-      `expected steer for ${JSON.stringify(text)}`,
-    );
+    assert.equal(hintForText(text).delivery_intent, 'steer', `expected steer for ${JSON.stringify(text)}`);
   }
   // Case-sensitive, prefix-only, and boundary non-matches.
   for (const text of [
@@ -587,11 +548,7 @@ test('context-hint: delivery_intent classification matrix (REQ-V11-006, AC-15)',
     '/steer\tnow',
     '!steer\u0000 x',
   ]) {
-    assert.equal(
-      hintForText(text).delivery_intent,
-      'queue',
-      `expected queue for ${JSON.stringify(text)}`,
-    );
+    assert.equal(hintForText(text).delivery_intent, 'queue', `expected queue for ${JSON.stringify(text)}`);
   }
 });
 
@@ -600,10 +557,7 @@ test('context-hint: explicit text argument overrides content extraction and malf
     message_type: 'text',
     content: JSON.stringify({ text: '/steer now' }),
   };
-  assert.equal(
-    deriveContextHint({ message: steerContent, text: 'plain message' }).delivery_intent,
-    'queue',
-  );
+  assert.equal(deriveContextHint({ message: steerContent, text: 'plain message' }).delivery_intent, 'queue');
   assert.equal(
     deriveContextHint({
       message: { message_type: 'text', content: JSON.stringify({ text: 'plain' }) },
@@ -614,7 +568,7 @@ test('context-hint: explicit text argument overrides content extraction and malf
   // Non-string text falls back to message content extraction without throwing.
   for (const value of [undefined, null, 42, true, {}, []]) {
     assert.equal(
-      deriveContextHint({ message: steerContent, text: value }).delivery_intent,
+      deriveContextHint({ message: steerContent, text: /** @type {any} */ (value) }).delivery_intent,
       'steer',
     );
   }
@@ -650,14 +604,15 @@ test('context-hint: derivation is pure and deterministic with no throws', () => 
   assert.equal(
     deriveContextHint({
       message: { root_id: 'om_root', content: '{not-json' },
-      store: { list: () => { throw new Error('boom'); } },
+      store: {
+        list: () => {
+          throw new Error('boom');
+        },
+      },
     }).delivery_intent,
     'queue',
   );
-  assert.equal(
-    deriveContextHint({ message: { message_type: 'text', content: '{not-json' } }).delivery_intent,
-    'queue',
-  );
+  assert.equal(deriveContextHint({ message: { message_type: 'text', content: '{not-json' } }).delivery_intent, 'queue');
 });
 
 test('context-hint: deriveContextHintFromRecord emits four fields from stored fields and text', () => {
@@ -692,10 +647,7 @@ test('context-hint: deriveContextHintFromRecord emits four fields from stored fi
     }).delivery_intent,
     'steer',
   );
-  assert.equal(
-    deriveContextHintFromRecord({ mentions: [{ key: '@_bot' }] }).delivery_intent,
-    'steer',
-  );
+  assert.equal(deriveContextHintFromRecord({ mentions: [{ key: '@_bot' }] }).delivery_intent, 'steer');
   // Legacy record shape without new fields normalizes to queue.
   assert.deepEqual(deriveContextHintFromRecord({}), {
     has_explicit_mention: false,

@@ -53,10 +53,7 @@ export function unlinkBestEffort(file, unlinkSync = fs.unlinkSync) {
  * Recursively create a private directory (`0o700`) and apply best-effort
  * `chmodSync` mode hardening.
  */
-export function ensurePrivateDir(
-  dir,
-  { mkdirSync = fs.mkdirSync, chmodSync = fs.chmodSync } = {},
-) {
+export function ensurePrivateDir(dir, { mkdirSync = fs.mkdirSync, chmodSync = fs.chmodSync } = {}) {
   if (!dir) return;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
@@ -70,14 +67,7 @@ export function ensurePrivateDir(
  * Read directory entries, returning `emptyValue` (`null` or `[]`) on `ENOENT`
  * and delegating all other errors to `onError(error, dir)` when provided.
  */
-export function readDirSafe(
-  dir,
-  {
-    emptyValue = null,
-    onError = null,
-    readdirSync = fs.readdirSync,
-  } = {},
-) {
+export function readDirSafe(dir, { emptyValue = null, onError = null, readdirSync = fs.readdirSync } = {}) {
   try {
     return readdirSync(dir);
   } catch (error) {
@@ -98,10 +88,7 @@ export function readDirSafe(
  * with `{ text: null, quarantined: true }` for symlinks, non-regular files,
  * oversized files, or other read errors.
  */
-export function readHardenedText(
-  file,
-  { maxBytes = DEFAULT_MAX_ENTRY_BYTES, readFileSync = null } = {},
-) {
+export function readHardenedText(file, { maxBytes = DEFAULT_MAX_ENTRY_BYTES, readFileSync = null } = {}) {
   let fd = null;
   try {
     const lstat = fs.lstatSync(file);
@@ -117,10 +104,7 @@ export function readHardenedText(
           : null;
     if (customRead) {
       const text = customRead(file, 'utf8');
-      if (
-        typeof text !== 'string' ||
-        (Number.isFinite(maxBytes) && Buffer.byteLength(text, 'utf8') > maxBytes)
-      ) {
+      if (typeof text !== 'string' || (Number.isFinite(maxBytes) && Buffer.byteLength(text, 'utf8') > maxBytes)) {
         return { text: null, quarantined: true };
       }
       return { text, quarantined: false };
@@ -182,9 +166,9 @@ export function publishCasFile({
   tmpPrefix = DEFAULT_TMP_PREFIX,
   ensureDir = false,
   tempPath = null,
-  targetPath,
-  text,
-  payload,
+  targetPath = undefined,
+  text = undefined,
+  payload = undefined,
   fsync = true,
   stampMs = null,
   onError = null,
@@ -203,14 +187,8 @@ export function publishCasFile({
   if (ensureDir && dir) {
     ensurePrivateDir(dir, { mkdirSync, chmodSync });
   }
-  const resolvedTemp =
-    tempPath ?? path.join(dir, `${tmpPrefix}${process.pid}-${randomUUID()}`);
-  const body =
-    text !== undefined
-      ? text
-      : typeof payload === 'string'
-        ? payload
-        : JSON.stringify(payload);
+  const resolvedTemp = tempPath ?? path.join(dir, `${tmpPrefix}${process.pid}-${randomUUID()}`);
+  const body = text !== undefined ? text : typeof payload === 'string' ? payload : JSON.stringify(payload);
   let fd = null;
   let created = false;
   let phase = 'write';
@@ -247,10 +225,7 @@ export function publishCasFile({
     if (error?.code === 'EEXIST' && (phase === 'link' || !onWriteError)) {
       return { ok: false, conflict: true };
     }
-    const errorFactory =
-      phase === 'write'
-        ? (onWriteError ?? onError)
-        : (onLinkError ?? onError);
+    const errorFactory = phase === 'write' ? (onWriteError ?? onError) : (onLinkError ?? onError);
     if (typeof errorFactory === 'function') {
       throw errorFactory(error, { phase, tempPath: resolvedTemp, targetPath });
     }
@@ -267,12 +242,7 @@ export function publishCasFile({
 export function groupRevisionFiles(
   names,
   pattern,
-  {
-    keyFn = (match) => match[1],
-    revFn = (match) => Number(match[2]),
-    sortOrder = 'asc',
-    filterKey = null,
-  } = {},
+  { keyFn = (match) => match[1], revFn = (match) => Number(match[2]), sortOrder = 'asc', filterKey = null } = {},
 ) {
   const groups = new Map();
   if (!names) return groups;
@@ -290,10 +260,7 @@ export function groupRevisionFiles(
     }
     list.push({ name, revision });
   }
-  const cmp =
-    sortOrder === 'desc'
-      ? (a, b) => b.revision - a.revision
-      : (a, b) => a.revision - b.revision;
+  const cmp = sortOrder === 'desc' ? (a, b) => b.revision - a.revision : (a, b) => a.revision - b.revision;
   for (const list of groups.values()) list.sort(cmp);
   return groups;
 }
@@ -325,7 +292,7 @@ export function sweepOrphanTemps(
   names,
   {
     prefixes = [DEFAULT_TMP_PREFIX],
-    nowMs,
+    nowMs = undefined,
     realNowMs = Date.now(),
     maxAgeMs = DEFAULT_ORPHAN_TMP_MAX_AGE_MS,
     checkOwnerAlive = true,
@@ -342,11 +309,7 @@ export function sweepOrphanTemps(
     try {
       const stat = statSync(file);
       if (nowMs - stat.mtimeMs <= maxAgeMs) continue;
-      if (
-        checkOwnerAlive &&
-        tempOwnerAlive(name, matchedPrefix) &&
-        realNowMs - stat.mtimeMs <= maxAgeMs
-      ) {
+      if (checkOwnerAlive && tempOwnerAlive(name, matchedPrefix) && realNowMs - stat.mtimeMs <= maxAgeMs) {
         continue;
       }
       unlinkSync(file);

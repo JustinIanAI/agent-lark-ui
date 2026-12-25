@@ -54,9 +54,7 @@ function gitLines(args, { cwd = process.cwd(), env = process.env } = {}) {
   }
   if (result.status !== 0) {
     const detail = (result.stderr || result.stdout || '').trim();
-    throw new Error(
-      `git ${args.join(' ')} exited with status ${result.status}${detail ? `: ${detail}` : ''}`,
-    );
+    throw new Error(`git ${args.join(' ')} exited with status ${result.status}${detail ? `: ${detail}` : ''}`);
   }
   return result.stdout.split('\0').filter(Boolean);
 }
@@ -69,9 +67,7 @@ function toGlobalRegex(re) {
 export function runCheckLeaks({ cwd = process.cwd(), env = process.env } = {}) {
   const tracked = gitLines(['ls-files', '-z'], { cwd, env });
   if (tracked.length === 0) {
-    throw new Error(
-      'git ls-files returned 0 tracked files; refusing to pass an empty scan',
-    );
+    throw new Error('git ls-files returned 0 tracked files; refusing to pass an empty scan');
   }
   const untracked = gitLines(['ls-files', '-z', '--others', '--exclude-standard'], {
     cwd,
@@ -154,9 +150,7 @@ if (isEntrypoint(SCRIPT_PATH)) {
     }
     if (result.findings.length > 0) {
       for (const finding of result.findings) {
-        process.stderr.write(
-          `${finding.file}${finding.line ? `:${finding.line}` : ''} [${finding.rule}]\n`,
-        );
+        process.stderr.write(`${finding.file}${finding.line ? `:${finding.line}` : ''} [${finding.rule}]\n`);
       }
     }
     if (result.readErrors.length > 0) {

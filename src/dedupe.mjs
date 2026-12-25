@@ -77,9 +77,7 @@ export class DedupeCache {
     const now = this.#now();
     this.#prune(now);
 
-    const present = keys.filter(
-      (key) => typeof key === 'string' && key.length > 0,
-    );
+    const present = keys.filter((key) => typeof key === 'string' && key.length > 0);
     for (const key of present) {
       const expiresAt = this.#entries.get(key);
       if (expiresAt !== undefined && expiresAt > now) return false;

@@ -8,11 +8,7 @@
 
 import path from 'node:path';
 
-import {
-  isValidChatId,
-  loadConfig,
-  resolveDefaultChatId,
-} from '../../config.mjs';
+import { isValidChatId, loadConfig, resolveDefaultChatId } from '../../config.mjs';
 import {
   buildFeedDedupContext,
   compileDecisionPayload,
@@ -32,13 +28,11 @@ import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import { sanitizeTemplateDiagnostic } from '../../templates/sanitize.mjs';
 import { getRegisteredComposerAdapter } from '../../ui-composer.mjs';
 import { resolveContainedRuntimePath } from '../path-containment.mjs';
-import {
-  sanitizeDeepValue,
-  scrubFilesystemPaths,
-} from '../sanitize.mjs';
+import { sanitizeDeepValue, scrubFilesystemPaths } from '../sanitize.mjs';
 import { LAYOUT_HINTS } from '../schemas.mjs';
 import { invalidToolArguments, isPlainObject } from '../validator.mjs';
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const ALLOWED_APPROVER_RE = /^ou_[A-Za-z0-9_-]{6,64}$/;
 
@@ -56,18 +50,14 @@ function hasOwnInput(args) {
 
 function compileFailure(template, error) {
   const firstLine = (value, fallback) => {
-    const text =
-      typeof value === 'string' && value.trim() !== '' ? value : fallback;
+    const text = typeof value === 'string' && value.trim() !== '' ? value : fallback;
     return text.split('\n')[0];
   };
   const entries =
     Array.isArray(error?.errors) && error.errors.length > 0
       ? error.errors.map((entry) => ({
           field: typeof entry?.path === 'string' ? entry.path : '$',
-          code:
-            typeof entry?.code === 'string' && entry.code.length > 0
-              ? entry.code
-              : 'COMPILE_ERROR',
+          code: typeof entry?.code === 'string' && entry.code.length > 0 ? entry.code : 'COMPILE_ERROR',
           why: firstLine(entry?.message, 'template compilation failed'),
           hint: 'Fix template input or template output to satisfy the safe semantic blocks contract.',
         }))
@@ -179,11 +169,7 @@ function validateAllowedApproversArg(rawAllowedApprovers) {
     ]);
   }
   for (const entry of rawAllowedApprovers) {
-    if (
-      typeof entry !== 'string' ||
-      !ALLOWED_APPROVER_RE.test(entry.trim()) ||
-      entry.trim() === ''
-    ) {
+    if (typeof entry !== 'string' || !ALLOWED_APPROVER_RE.test(entry.trim()) || entry.trim() === '') {
       return invalidToolArguments('send_decision_card', [
         {
           path: 'arguments.allowed_approvers',
@@ -196,10 +182,7 @@ function validateAllowedApproversArg(rawAllowedApprovers) {
 }
 
 function resolveFeedDedupOptions(args, cwd, allowedRoot) {
-  if (
-    !Object.hasOwn(args, 'feed_dedup') ||
-    args.feed_dedup === undefined
-  ) {
+  if (!Object.hasOwn(args, 'feed_dedup') || args.feed_dedup === undefined) {
     return { enabled: false, errors: [], options: null };
   }
   const errors = [];
@@ -231,7 +214,7 @@ function resolveFeedDedupOptions(args, cwd, allowedRoot) {
     if (!contained.ok) {
       errors.push({
         path: 'arguments.feed_dedup.file_path',
-        why: contained.why,
+        why: /** @type {any} */ (contained).why,
       });
     } else {
       resolvedFilePath = contained.path;
@@ -256,12 +239,7 @@ function resolveFeedDedupOptions(args, cwd, allowedRoot) {
   const checkIntegerInRange = (key, min, max) => {
     const value = raw[key];
     if (value === undefined) return;
-    if (
-      typeof value !== 'number' ||
-      !Number.isInteger(value) ||
-      value < min ||
-      value > max
-    ) {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
       errors.push({
         path: `arguments.feed_dedup.${key}`,
         why: `must be an integer between ${min} and ${max}`,
@@ -271,16 +249,10 @@ function resolveFeedDedupOptions(args, cwd, allowedRoot) {
   checkIntegerInRange('cooldown_ms', 0, 86400000);
   checkIntegerInRange('burst_window_ms', 0, 604800000);
   checkIntegerInRange('burst_cap_per_window', 1, 1000);
-  const cooldownMs =
-    raw.cooldown_ms === undefined ? DEFAULT_COOLDOWN_MS : raw.cooldown_ms;
-  const burstWindowMs =
-    raw.burst_window_ms === undefined
-      ? DEFAULT_BURST_WINDOW_MS
-      : raw.burst_window_ms;
+  const cooldownMs = raw.cooldown_ms === undefined ? DEFAULT_COOLDOWN_MS : raw.cooldown_ms;
+  const burstWindowMs = raw.burst_window_ms === undefined ? DEFAULT_BURST_WINDOW_MS : raw.burst_window_ms;
   const burstCapPerWindow =
-    raw.burst_cap_per_window === undefined
-      ? DEFAULT_BURST_CAP_PER_WINDOW
-      : raw.burst_cap_per_window;
+    raw.burst_cap_per_window === undefined ? DEFAULT_BURST_CAP_PER_WINDOW : raw.burst_cap_per_window;
   if (
     typeof cooldownMs === 'number' &&
     Number.isInteger(cooldownMs) &&
@@ -361,19 +333,16 @@ export function createSendHandler(ctx) {
 
   const silentReactionLogger = {
     warn(message, meta) {
-      if (
-        !serverOptions.logger ||
-        typeof serverOptions.logger.warn !== 'function'
-      ) {
+      if (!serverOptions.logger || typeof serverOptions.logger.warn !== 'function') {
         return;
       }
       try {
         const secretsForLog = activeSecrets();
-        const safeMessage = sanitizeDeepValue(
-          String(message ?? ''),
-          secretsForLog,
-          { singleLine: true, omitStack: true, diagnostic: true },
-        );
+        const safeMessage = sanitizeDeepValue(String(message ?? ''), secretsForLog, {
+          singleLine: true,
+          omitStack: true,
+          diagnostic: true,
+        });
         if (meta === undefined) {
           serverOptions.logger.warn(safeMessage);
           return;
@@ -398,8 +367,7 @@ export function createSendHandler(ctx) {
   });
 
   const resolveLiveChatId = (argChatId) => {
-    let chatId =
-      typeof argChatId === 'string' && argChatId !== '' ? argChatId : '';
+    let chatId = typeof argChatId === 'string' && argChatId !== '' ? argChatId : '';
     if (chatId === '') {
       let defaultChatId = '';
       if (
@@ -439,19 +407,14 @@ export function createSendHandler(ctx) {
       const candidates = [
         ...new Set(
           rawPaths.flatMap((entry) =>
-            typeof entry === 'string' && entry.length > 0
-              ? [entry, path.resolve(entry)]
-              : [],
+            typeof entry === 'string' && entry.length > 0 ? [entry, path.resolve(entry)] : [],
           ),
         ),
       ].sort((a, b) => b.length - a.length);
       for (const candidate of candidates) {
         message = message.split(candidate).join('[REDACTED_PATH]');
       }
-      message = message.replace(
-        /\[REDACTED_PATH\](?:[\\/][^\s"'`<>|,;:()[\]{}]*)+/g,
-        '[REDACTED_PATH]',
-      );
+      message = message.replace(/\[REDACTED_PATH\](?:[\\/][^\s"'`<>|,;:()[\]{}]*)+/g, '[REDACTED_PATH]');
     }
     return scrubFilesystemPaths(sanitizeTemplateDiagnostic(message, secrets));
   };
@@ -469,23 +432,17 @@ export function createSendHandler(ctx) {
     if (feedValidation.errors.length > 0) {
       return invalidToolArguments('send_decision_card', feedValidation.errors);
     }
-    const feedDedupOptions = feedValidation.enabled
-      ? feedValidation.options
-      : null;
+    const feedDedupOptions = feedValidation.enabled ? feedValidation.options : null;
 
     // Validate caller-supplied `store_path` up front before any compile,
     // config load, channel init, or filesystem side effect.
-    const prevalidatedStorePath =
-      args.store_path !== undefined ? resolveStorePath(args.store_path) : null;
+    const prevalidatedStorePath = args.store_path !== undefined ? resolveStorePath(args.store_path) : null;
 
     const templateName = args.template;
     const payload = hasOwnInput(args) ? args.input : args.request;
 
     const intent = args.intent;
-    if (
-      intent !== undefined &&
-      (typeof intent !== 'string' || !INTENT_KINDS.includes(intent))
-    ) {
+    if (intent !== undefined && (typeof intent !== 'string' || !INTENT_KINDS.includes(intent))) {
       return invalidToolArguments('send_decision_card', [
         {
           path: 'arguments.intent',
@@ -505,9 +462,7 @@ export function createSendHandler(ctx) {
     const composerAdapterName = args.composer_adapter_name;
     if (
       composerAdapterName !== undefined &&
-      (typeof composerAdapterName !== 'string' ||
-        composerAdapterName.length === 0 ||
-        composerAdapterName.length > 64)
+      (typeof composerAdapterName !== 'string' || composerAdapterName.length === 0 || composerAdapterName.length > 64)
     ) {
       return invalidToolArguments('send_decision_card', [
         {
@@ -567,10 +522,7 @@ export function createSendHandler(ctx) {
     });
     if (!compileResult.ok) {
       if (compileResult.kind === 'compile_threw') {
-        return sanitizeTemplateErrorEnvelope(
-          compileFailure(safeName, compileResult.error),
-          compileSecrets,
-        );
+        return sanitizeTemplateErrorEnvelope(compileFailure(safeName, compileResult.error), compileSecrets);
       }
       if (compileResult.kind === 'sanitize_bounds_error') {
         return sanitizeTemplateErrorEnvelope(
@@ -597,10 +549,7 @@ export function createSendHandler(ctx) {
         );
       }
       if (compileResult.kind === 'template_validation_error') {
-        return sanitizeTemplateErrorEnvelope(
-          compileResult.result,
-          compileSecrets,
-        );
+        return sanitizeTemplateErrorEnvelope(compileResult.result, compileSecrets);
       }
       if (compileResult.kind === 'invalid_template_result') {
         return sanitizeTemplateErrorEnvelope(
@@ -631,9 +580,7 @@ export function createSendHandler(ctx) {
         missing: [],
         errors: compileResult.errors.map((entry) => {
           const field =
-            typeof entry.path === 'string' && entry.path.startsWith('$.')
-              ? entry.path.slice(2)
-              : entry.path;
+            typeof entry.path === 'string' && entry.path.startsWith('$.') ? entry.path.slice(2) : entry.path;
           return {
             field,
             code: entry.code,
@@ -652,6 +599,7 @@ export function createSendHandler(ctx) {
       intent,
       hooks: pipelineHooks,
     });
+    /** @type {any} */
     const compiled = {
       ...compileResult,
       request: decorated.request,
@@ -676,9 +624,7 @@ export function createSendHandler(ctx) {
       try {
         return sanitizeTemplateOutward(preview, activeSecrets());
       } catch {
-        return failClosedInternal(
-          'sanitized template preview violates outward payload bounds',
-        );
+        return failClosedInternal('sanitized template preview violates outward payload bounds');
       }
     }
 
@@ -691,8 +637,7 @@ export function createSendHandler(ctx) {
         },
       ]);
     }
-    const hasPreRegisteredChannel =
-      typeof hasChannel === 'function' && hasChannel();
+    const hasPreRegisteredChannel = typeof hasChannel === 'function' && hasChannel();
 
     const baseSecrets = activeSecrets();
     let config = null;
@@ -710,23 +655,14 @@ export function createSendHandler(ctx) {
         return {
           ok: false,
           code: 'CONFIG_ERROR',
-          template:
-            templateField === null
-              ? null
-              : safeTemplateName(templateField, baseSecrets),
-          message: sanitizeTemplateDiagnostic(
-            error?.message ?? 'configuration error',
-            baseSecrets,
-          ),
+          template: templateField === null ? null : safeTemplateName(templateField, baseSecrets),
+          message: sanitizeTemplateDiagnostic(error?.message ?? 'configuration error', baseSecrets),
         };
       }
     }
 
     const secrets = activeSecrets();
-    const scrubFeedDedupFailure = makeFeedDedupScrubber(
-      feedDedupOptions,
-      secrets,
-    );
+    const scrubFeedDedupFailure = makeFeedDedupScrubber(feedDedupOptions, secrets);
 
     const resanitized = resanitizeCompiledPayloadIfNeeded({
       request: compiled.request,
@@ -782,17 +718,9 @@ export function createSendHandler(ctx) {
       return {
         ok: false,
         code: 'CHANNEL_INIT_ERROR',
-        template:
-          templateField === null
-            ? null
-            : safeTemplateName(templateField, secrets),
-        message: sanitizeTemplateDiagnostic(
-          error?.message ?? 'channel initialization failed',
-          secrets,
-        ),
-        ...(ackMessageId !== undefined
-          ? { ack: { ok: false, skipped: true, reason: 'send_failed' } }
-          : {}),
+        template: templateField === null ? null : safeTemplateName(templateField, secrets),
+        message: sanitizeTemplateDiagnostic(error?.message ?? 'channel initialization failed', secrets),
+        ...(ackMessageId !== undefined ? { ack: { ok: false, skipped: true, reason: 'send_failed' } } : {}),
       };
     }
 
@@ -812,10 +740,7 @@ export function createSendHandler(ctx) {
         return invalidToolArguments('send_decision_card', [
           {
             path: 'arguments.feed_dedup',
-            why: scrubFeedDedupFailure(
-              error?.message,
-              'invalid feed_dedup options',
-            ),
+            why: scrubFeedDedupFailure(error?.message, 'invalid feed_dedup options'),
           },
         ]);
       }
@@ -840,25 +765,13 @@ export function createSendHandler(ctx) {
       });
       if (!result || result.ok !== true) {
         const apiError = result?.error ?? {};
-        const code =
-          typeof apiError.code === 'string' && apiError.code.length > 0
-            ? apiError.code
-            : 'SEND_FAILED';
+        const code = typeof apiError.code === 'string' && apiError.code.length > 0 ? apiError.code : 'SEND_FAILED';
         const failure = {
           ok: false,
           code,
-          template:
-            templateField === null
-              ? null
-              : safeTemplateName(templateField, secrets),
-          request_id:
-            typeof result?.request_id === 'string'
-              ? result.request_id
-              : outboundRequest.request_id,
-          message: scrubFeedDedupFailure(
-            apiError.message,
-            'Feishu send failed',
-          ),
+          template: templateField === null ? null : safeTemplateName(templateField, secrets),
+          request_id: typeof result?.request_id === 'string' ? result.request_id : outboundRequest.request_id,
+          message: scrubFeedDedupFailure(apiError.message, 'Feishu send failed'),
         };
         if (result?.persisted === false) {
           failure.persisted = false;
@@ -871,14 +784,8 @@ export function createSendHandler(ctx) {
           if (typeof result.orphan_card_patched === 'boolean') {
             failure.orphan_card_patched = result.orphan_card_patched;
           }
-          if (
-            typeof result.orphan_patch_error === 'string' &&
-            result.orphan_patch_error !== ''
-          ) {
-            failure.orphan_patch_error = scrubFeedDedupFailure(
-              result.orphan_patch_error,
-              'orphan patch failed',
-            );
+          if (typeof result.orphan_patch_error === 'string' && result.orphan_patch_error !== '') {
+            failure.orphan_patch_error = scrubFeedDedupFailure(result.orphan_patch_error, 'orphan patch failed');
           }
         }
         if (ackMessageId !== undefined) {
@@ -889,10 +796,7 @@ export function createSendHandler(ctx) {
 
       const feedWarning = Array.isArray(result.warnings)
         ? result.warnings.find(
-            (entry) =>
-              entry &&
-              (entry.code === 'FEED_SUPPRESSED' ||
-                entry.code === 'FEED_COALESCED'),
+            (entry) => entry && (entry.code === 'FEED_SUPPRESSED' || entry.code === 'FEED_COALESCED'),
           )
         : undefined;
       if (feedWarning) {
@@ -911,14 +815,8 @@ export function createSendHandler(ctx) {
             },
           ],
         };
-        if (
-          Array.isArray(compiled.warnings) &&
-          compiled.warnings.length > 0
-        ) {
-          warningPayload.warnings = [
-            ...compiled.warnings,
-            ...warningPayload.warnings,
-          ];
+        if (Array.isArray(compiled.warnings) && compiled.warnings.length > 0) {
+          warningPayload.warnings = [...compiled.warnings, ...warningPayload.warnings];
         }
         if (ackMessageId !== undefined) {
           warningPayload.ack = {
@@ -938,12 +836,8 @@ export function createSendHandler(ctx) {
         message_id: result.message_id,
         card_schema: '2.0',
       };
-      const compiledWarnings = Array.isArray(compiled.warnings)
-        ? compiled.warnings
-        : [];
-      const transportWarnings = Array.isArray(result.warnings)
-        ? result.warnings
-        : [];
+      const compiledWarnings = Array.isArray(compiled.warnings) ? compiled.warnings : [];
+      const transportWarnings = Array.isArray(result.warnings) ? result.warnings : [];
       if (compiledWarnings.length > 0 || transportWarnings.length > 0) {
         responsePayload.warnings = [...compiledWarnings, ...transportWarnings];
       }
@@ -951,8 +845,7 @@ export function createSendHandler(ctx) {
         responsePayload.superseded_request_ids = result.superseded_request_ids;
       }
       if (result.superseded_patch_errors !== undefined) {
-        responsePayload.superseded_patch_errors =
-          result.superseded_patch_errors;
+        responsePayload.superseded_patch_errors = result.superseded_patch_errors;
       }
 
       if (ackMessageId !== undefined) {
@@ -970,9 +863,7 @@ export function createSendHandler(ctx) {
         responsePayload.ack = finalized.ack;
         if (finalized.warning) {
           responsePayload.warnings = [
-            ...(Array.isArray(responsePayload.warnings)
-              ? responsePayload.warnings
-              : []),
+            ...(Array.isArray(responsePayload.warnings) ? responsePayload.warnings : []),
             finalized.warning,
           ];
         }
@@ -983,18 +874,10 @@ export function createSendHandler(ctx) {
       return {
         ok: false,
         code: 'SEND_FAILED',
-        template:
-          templateField === null
-            ? null
-            : safeTemplateName(templateField, secrets),
+        template: templateField === null ? null : safeTemplateName(templateField, secrets),
         request_id: outboundRequest.request_id,
-        message: scrubFeedDedupFailure(
-          error?.message,
-          'Feishu send failed',
-        ),
-        ...(ackMessageId !== undefined
-          ? { ack: { ok: false, skipped: true, reason: 'send_failed' } }
-          : {}),
+        message: scrubFeedDedupFailure(error?.message, 'Feishu send failed'),
+        ...(ackMessageId !== undefined ? { ack: { ok: false, skipped: true, reason: 'send_failed' } } : {}),
       };
     }
   };

@@ -9,10 +9,7 @@
  */
 
 import { UsageError, scrubSecrets } from './cli-helpers.mjs';
-import {
-  defaultHitlStorePath,
-  resolveHitlStorePath,
-} from './config.mjs';
+import { defaultHitlStorePath, resolveHitlStorePath } from './config.mjs';
 import { decorateDecisionCard } from './decision-pipeline.mjs';
 import {
   renderAppliedDecisionCard,
@@ -32,6 +29,7 @@ export { REQUEST_ID_RE };
 export const EXECUTION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 export const SUMMARY_MAX_CHARS = 500;
 export const REPORTED_BY_MAX_CHARS = 128;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 export const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 const SERVICE_SECRET_ENV_KEYS = [
@@ -43,11 +41,7 @@ const SERVICE_SECRET_ENV_KEYS = [
 ];
 
 async function patchDecisionCard(client, messageId, card) {
-  if (
-    !client ||
-    !messageId ||
-    typeof client.im?.message?.patch !== 'function'
-  ) {
+  if (!client || !messageId || typeof client.im?.message?.patch !== 'function') {
     return { ok: false, error: 'Feishu message.patch is unavailable.' };
   }
   try {
@@ -124,12 +118,7 @@ export async function updateDecisionLifecycle({
     throw new UsageError('action must be "invalidate" or "cancel".');
   }
   if (reason !== undefined) {
-    if (
-      typeof reason !== 'string' ||
-      reason.trim() === '' ||
-      reason.length > 500 ||
-      CONTROL_CHAR_RE.test(reason)
-    ) {
+    if (typeof reason !== 'string' || reason.trim() === '' || reason.length > 500 || CONTROL_CHAR_RE.test(reason)) {
       throw new UsageError(
         'reason must be a non-blank string of at most 500 characters without C0/C1 control characters.',
       );
@@ -182,22 +171,13 @@ export async function updateDecisionLifecycle({
         status: targetStatus,
         message_id: current.message_id ?? null,
         card: renderLocked(current, {
-          reason:
-            action === 'cancel'
-              ? current.cancelled_reason ?? reason
-              : current.invalidated_reason ?? reason,
+          reason: action === 'cancel' ? (current.cancelled_reason ?? reason) : (current.invalidated_reason ?? reason),
           superseded_by: current.superseded_by ?? null,
-          at:
-            action === 'cancel'
-              ? current.cancelled_at ?? now()
-              : current.invalidated_at ?? now(),
+          at: action === 'cancel' ? (current.cancelled_at ?? now()) : (current.invalidated_at ?? now()),
         }),
       };
     }
-    if (
-      current.status === 'processing' &&
-      !store.isProcessingStale(current, now())
-    ) {
+    if (current.status === 'processing' && !store.isProcessingStale(current, now())) {
       return {
         ok: false,
         code: 'PROCESSING',
@@ -246,8 +226,7 @@ export async function updateDecisionLifecycle({
   }
   const record = updated.record;
   const card = renderLocked(record, {
-    reason:
-      action === 'cancel' ? record.cancelled_reason : record.invalidated_reason,
+    reason: action === 'cancel' ? record.cancelled_reason : record.invalidated_reason,
     superseded_by: record.superseded_by ?? null,
     at: action === 'cancel' ? record.cancelled_at : record.invalidated_at,
   });
@@ -326,25 +305,17 @@ function scrubServiceFreeText(value, secrets, maxLength) {
 }
 
 export function validateDecisionExecutionInput(
-  { summary, executionId, reportedBy } = {},
+  { summary = undefined, executionId = undefined, reportedBy = undefined } = {},
   secrets = [],
 ) {
-  const scrubbedSummary = scrubServiceFreeText(
-    summary,
-    secrets,
-    SUMMARY_MAX_CHARS,
-  );
+  const scrubbedSummary = scrubServiceFreeText(summary, secrets, SUMMARY_MAX_CHARS);
   if (!scrubbedSummary.ok) {
     return {
       ok: false,
       error: `summary must be a non-blank string of at most ${SUMMARY_MAX_CHARS} characters without control characters after redaction.`,
     };
   }
-  const scrubbedReportedBy = scrubServiceFreeText(
-    reportedBy,
-    secrets,
-    REPORTED_BY_MAX_CHARS,
-  );
+  const scrubbedReportedBy = scrubServiceFreeText(reportedBy, secrets, REPORTED_BY_MAX_CHARS);
   if (!scrubbedReportedBy.ok) {
     return {
       ok: false,
@@ -353,14 +324,10 @@ export function validateDecisionExecutionInput(
   }
   let normalizedExecutionId = null;
   if (executionId !== undefined && executionId !== null) {
-    if (
-      typeof executionId !== 'string' ||
-      !EXECUTION_ID_RE.test(executionId)
-    ) {
+    if (typeof executionId !== 'string' || !EXECUTION_ID_RE.test(executionId)) {
       return {
         ok: false,
-        error:
-          'execution_id must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric.',
+        error: 'execution_id must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric.',
       };
     }
     normalizedExecutionId = executionId;
@@ -378,6 +345,7 @@ export function normalizeServicePatchError(value, secrets = []) {
   text = text.split(/\r\n|[\r\n\u2028\u2029]/)[0];
   text = scrubSecrets(text, secrets);
   text = redactSensitiveText(text);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   text = text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
   if (text.length > 500) text = text.slice(0, 500);
   return text === '' ? 'card patch failed' : text;
@@ -404,13 +372,7 @@ function executionReasonCode(reason) {
   }
 }
 
-function executionConflictResult({
-  code,
-  action,
-  requestId,
-  status = null,
-  message,
-}) {
+function executionConflictResult({ code, action, requestId, status = null, message }) {
   return {
     ok: false,
     code,
@@ -441,14 +403,14 @@ function renderExecutionReceiptCard(record, execution) {
 export async function updateDecisionExecution({
   client = null,
   channel = null,
-  storePath,
-  requestId,
-  action,
-  summary,
-  executionId,
-  reportedBy,
-  execution_id,
-  reported_by,
+  storePath = undefined,
+  requestId = undefined,
+  action = undefined,
+  summary = undefined,
+  executionId = undefined,
+  reportedBy = undefined,
+  execution_id = undefined,
+  reported_by = undefined,
   dryRun = false,
   now = () => new Date().toISOString(),
   secrets = [],
@@ -459,12 +421,9 @@ export async function updateDecisionExecution({
     throw new UsageError('action must be "apply" or "fail".');
   }
   if (typeof requestId !== 'string' || !REQUEST_ID_RE.test(requestId)) {
-    throw new UsageError(
-      'request_id must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric.',
-    );
+    throw new UsageError('request_id must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric.');
   }
-  const resolvedExecutionId =
-    executionId !== undefined ? executionId : execution_id;
+  const resolvedExecutionId = executionId !== undefined ? executionId : execution_id;
   const resolvedReportedBy = reportedBy !== undefined ? reportedBy : reported_by;
   const validated = validateDecisionExecutionInput(
     {
@@ -484,10 +443,7 @@ export async function updateDecisionExecution({
       action,
       requestId,
       status: null,
-      message: normalizeServicePatchError(
-        error?.message ?? 'decision store error',
-        secrets,
-      ),
+      message: normalizeServicePatchError(error?.message ?? 'decision store error', secrets),
     });
   let store;
   try {
@@ -534,17 +490,13 @@ export async function updateDecisionExecution({
         request_id: requestId,
         status: outcome,
         message_id: current.message_id ?? null,
-        card: renderExecutionReceiptCard(
-          { ...current, status: outcome, resolution: current.resolution },
-          execution,
-        ),
+        card: renderExecutionReceiptCard({ ...current, status: outcome, resolution: current.resolution }, execution),
         execution,
       };
     }
     if (current.status === 'applied' || current.status === 'failed') {
       if (current.status !== outcome) {
-        const code =
-          current.status === 'applied' ? 'ALREADY_APPLIED' : 'ALREADY_FAILED';
+        const code = current.status === 'applied' ? 'ALREADY_APPLIED' : 'ALREADY_FAILED';
         return executionConflictResult({
           code,
           action,
@@ -628,31 +580,21 @@ export async function updateDecisionExecution({
   let patched = false;
   let patchError = null;
   const patchedAlready = record.execution?.card_patched_at != null;
-  const shouldPatch =
-    (changed || (idempotent && !patchedAlready)) && Boolean(record.message_id);
+  const shouldPatch = (changed || (idempotent && !patchedAlready)) && Boolean(record.message_id);
 
   if (shouldPatch) {
     let patchResult;
     if (channel) {
       const card = renderExecutionReceiptCard(record, record.execution);
-      patchResult = await patchDecisionCardViaChannel(
-        channel,
-        record.message_id,
-        card,
-      );
+      patchResult = await patchDecisionCardViaChannel(channel, record.message_id, card);
     } else if (client) {
       const card = renderExecutionReceiptCard(record, record.execution);
-      patchResult = await patchDecisionCard(
-        client,
-        record.message_id,
-        card,
-      );
+      patchResult = await patchDecisionCard(client, record.message_id, card);
     } else {
       patchResult = {
         ok: false,
         error:
-          typeof patchUnavailableError === 'string' &&
-          patchUnavailableError !== ''
+          typeof patchUnavailableError === 'string' && patchUnavailableError !== ''
             ? `Feishu client unavailable: ${patchUnavailableError}`
             : 'Feishu client unavailable.',
       };
@@ -719,14 +661,12 @@ export async function updateDecisionExecution({
  * store, never loads credentials, never calls Feishu.
  */
 export function getDecisionStatus({
-  storePath,
-  requestId,
+  storePath = undefined,
+  requestId = undefined,
   now = () => new Date().toISOString(),
 } = {}) {
   const safeRequestId =
-    typeof requestId === 'string'
-      ? requestId.replace(CONTROL_CHAR_RE, ' ').trim().slice(0, 128)
-      : null;
+    typeof requestId === 'string' ? requestId.replace(CONTROL_CHAR_RE, ' ').trim().slice(0, 128) : null;
   if (typeof requestId !== 'string' || !REQUEST_ID_RE.test(requestId)) {
     return {
       ok: false,
@@ -746,10 +686,7 @@ export function getDecisionStatus({
       code: 'STORE_ERROR',
       found: false,
       request_id: requestId,
-      message: normalizeServicePatchError(
-        error?.message ?? 'decision store read failed',
-        [],
-      ),
+      message: normalizeServicePatchError(error?.message ?? 'decision store read failed', []),
     };
   }
   if (!status.found) {
@@ -779,11 +716,31 @@ export function getDecisionStatus({
 
 /**
  * @param {object} params
- * @param {object} params.client Feishu SDK client
- * @param {object} params.request normalized DecisionRequest
+ * @param {any} params.client Feishu SDK client
+ * @param {any} params.request normalized DecisionRequest
  * @param {string} params.chatId
- * @param {string} params.storePath
+ * @param {string} [params.storePath]
+ * @param {any} [params.card]
  * @param {() => string} [params.now]
+ * @param {string[]} [params.secrets]
+ * @param {any} [params.auditStore]
+ * @param {any} [params.feedDedup]
+ * @param {string | null} [params.feedChatId]
+ * @param {string | null} [params.feedDedupKey]
+ * @param {string} [params.feedPriority]
+ * @param {string} [params.feedUrgency]
+ * @param {string | null} [params.feedSubjectId]
+ * @param {string | null} [params.feedEventType]
+ * @param {string[] | null} [params.allowedApprovers]
+ * @param {string} [params.intent]
+ * @param {Record<string, string | undefined>} [params.env]
+ * @param {string} [params.envFile]
+ * @param {string} [params.packageRoot]
+ * @param {string} [params.cwd]
+ * @param {(path: string) => boolean} [params.existsSync]
+ * @param {(path: string, encoding?: any) => any} [params.readFileSync]
+ * @param {any} [params.readbackStore]
+ * @param {any} [params.storeFactory]
  */
 export async function sendDecisionRequest({
   client,
@@ -833,9 +790,7 @@ export async function sendDecisionRequest({
         ok: false,
         error: {
           code: 'INVALID_ALLOWED_APPROVERS',
-          message: validation.errors
-            .map((e) => `${e.code}@${e.path}: ${e.message}`)
-            .join('; '),
+          message: validation.errors.map((e) => `${e.code}@${e.path}: ${e.message}`).join('; '),
         },
       };
     }
@@ -852,9 +807,7 @@ export async function sendDecisionRequest({
         ok: false,
         error: {
           code: 'INVALID_INTENT',
-          message:
-            error?.message ??
-            'intent must be one of success, info, warning, error.',
+          message: error?.message ?? 'intent must be one of success, info, warning, error.',
         },
       };
     }
@@ -897,15 +850,16 @@ export async function sendDecisionRequest({
             next_allowed_at: feedDecision.next_allowed_at ?? null,
           },
         });
-      } catch { /* audit is best-effort */ }
+      } catch {
+        /* audit is best-effort */
+      }
     }
     return {
       ok: true,
       request_id: outboundRequest.request_id,
       warnings: [
         {
-          code:
-            feedDecision.action === 'suppress' ? 'FEED_SUPPRESSED' : 'FEED_COALESCED',
+          code: feedDecision.action === 'suppress' ? 'FEED_SUPPRESSED' : 'FEED_COALESCED',
           reason: feedDecision.reason,
           suppressed_count: feedDecision.suppressed_count ?? 0,
           next_allowed_at: feedDecision.next_allowed_at ?? null,
@@ -916,11 +870,7 @@ export async function sendDecisionRequest({
 
   // Wave 3.5 (REQ-W35-015): canonical Store path preflight runs strictly
   // AFTER feed-dedup and BEFORE render, send, persist, or readback.
-  if (
-    storePath !== undefined &&
-    storePath !== null &&
-    (typeof storePath !== 'string' || storePath.trim() === '')
-  ) {
+  if (storePath !== undefined && storePath !== null && (typeof storePath !== 'string' || storePath.trim() === '')) {
     return {
       ok: false,
       error: {
@@ -932,9 +882,7 @@ export async function sendDecisionRequest({
   let resolvedStorePath;
   try {
     resolvedStorePath = resolveHitlStorePath({
-      ...(typeof storePath === 'string' && storePath.trim() !== ''
-        ? { explicitPath: storePath }
-        : {}),
+      ...(typeof storePath === 'string' && storePath.trim() !== '' ? { explicitPath: storePath } : {}),
       env: env ?? process.env,
       envFile,
       packageRoot,
@@ -947,17 +895,11 @@ export async function sendDecisionRequest({
       ok: false,
       error: {
         code: 'STORE_PATH_UNRESOLVED',
-        message: scrubSecrets(
-          error?.message ?? 'Failed to resolve HITL store path.',
-          secrets,
-        ),
+        message: scrubSecrets(error?.message ?? 'Failed to resolve HITL store path.', secrets),
       },
     };
   }
-  if (
-    typeof resolvedStorePath !== 'string' ||
-    resolvedStorePath.trim() === ''
-  ) {
+  if (typeof resolvedStorePath !== 'string' || resolvedStorePath.trim() === '') {
     return {
       ok: false,
       error: {
@@ -975,9 +917,7 @@ export async function sendDecisionRequest({
     card: prebuiltCard,
     isTemplate: prebuiltCard != null,
     allowedApprovers:
-      allowedApprovers !== null && allowedApprovers !== undefined
-        ? outboundRequest.allowed_approvers
-        : null,
+      allowedApprovers !== null && allowedApprovers !== undefined ? outboundRequest.allowed_approvers : null,
     intent,
   });
   const response = await client.im.message.create({
@@ -1017,6 +957,7 @@ export async function sendDecisionRequest({
   };
 
   const orphanFailure = async (code, message, reason) => {
+    /** @type {{ ok: boolean; error?: string }} */
     let patchOutcome = { ok: false, error: 'Orphan patch failed.' };
     try {
       const lockedCard = renderInvalidatedDecisionCard(outboundRequest, {
@@ -1043,10 +984,7 @@ export async function sendDecisionRequest({
     };
     if (reason !== undefined) failure.error.reason = reason;
     if (patchOutcome.ok !== true) {
-      failure.orphan_patch_error = scrubSecrets(
-        patchOutcome.error ?? 'Orphan patch failed.',
-        secrets,
-      );
+      failure.orphan_patch_error = scrubSecrets(patchOutcome.error ?? 'Orphan patch failed.', secrets);
     }
     return failure;
   };
@@ -1068,9 +1006,7 @@ export async function sendDecisionRequest({
       },
     );
   } catch (error) {
-    const detail =
-      error?.message ??
-      (typeof error === 'string' ? error : 'Failed to persist decision request');
+    const detail = error?.message ?? (typeof error === 'string' ? error : 'Failed to persist decision request');
     const message = scrubSecrets(detail, secrets);
     return orphanFailure('STORE_PERSIST_FAILED', message);
   }
@@ -1083,8 +1019,7 @@ export async function sendDecisionRequest({
   let readbackStatus;
   let readbackRecord;
   try {
-    const rbStore =
-      readbackStore ?? (store instanceof HitlRequestStore ? store : openStore());
+    const rbStore = readbackStore ?? (store instanceof HitlRequestStore ? store : openStore());
     if (rbStore instanceof HitlRequestStore) {
       readbackRecord = rbStore.get(outboundRequest.request_id);
       readbackStatus = readbackRecord
@@ -1100,30 +1035,17 @@ export async function sendDecisionRequest({
       readbackRecord = rbStore.get(outboundRequest.request_id);
     }
   } catch (error) {
-    const detail = scrubSecrets(
-      error?.message ?? (typeof error === 'string' ? error : 'read failed'),
-      secrets,
-    );
-    return orphanFailure(
-      'STORE_READBACK_FAILED',
-      `Store readback failed: ${detail}`,
-      'read_error',
-    );
+    const detail = scrubSecrets(error?.message ?? (typeof error === 'string' ? error : 'read failed'), secrets);
+    return orphanFailure('STORE_READBACK_FAILED', `Store readback failed: ${detail}`, 'read_error');
   }
   let readbackReason = null;
   if (!readbackStatus || readbackStatus.found !== true || !readbackRecord) {
     readbackReason = 'missing_record';
   } else if (readbackStatus.status !== 'pending') {
     readbackReason = 'status_mismatch';
-  } else if (
-    readbackStatus.message_id !== messageId ||
-    readbackRecord.message_id !== messageId
-  ) {
+  } else if (readbackStatus.message_id !== messageId || readbackRecord.message_id !== messageId) {
     readbackReason = 'message_id_mismatch';
-  } else if (
-    readbackStatus.chat_id !== chatId ||
-    readbackRecord.chat_id !== chatId
-  ) {
+  } else if (readbackStatus.chat_id !== chatId || readbackRecord.chat_id !== chatId) {
     readbackReason = 'chat_id_mismatch';
   } else if (
     readbackRecord.request_id !== outboundRequest.request_id ||
@@ -1151,11 +1073,7 @@ export async function sendDecisionRequest({
         superseded_by: entry.record.superseded_by,
         at: entry.record.invalidated_at,
       });
-      const patchOutcome = await patchDecisionCard(
-        client,
-        entry.message_id,
-        supersededCard,
-      );
+      const patchOutcome = await patchDecisionCard(client, entry.message_id, supersededCard);
       if (!patchOutcome.ok) {
         supersededPatchErrors.push({
           request_id: entry.request_id,

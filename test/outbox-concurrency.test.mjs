@@ -15,7 +15,11 @@ function tmpDir(t) {
   return dir;
 }
 
-function loadStore(filePath, { now = () => NOW_ISO, leaseMs, maxAttempts } = {}) {
+/**
+ * @param {string} filePath
+ * @param {{ now?: () => string, leaseMs?: number, maxAttempts?: number }} [options]
+ */
+function loadStore(filePath, { now = () => NOW_ISO, leaseMs = undefined, maxAttempts = undefined } = {}) {
   return createOutboxStore({ filePath, now, leaseMs, maxAttempts });
 }
 
@@ -58,7 +62,7 @@ test('S1-T3: expired-lease takeover — A claims, lease expires, B claims and de
   // A's late completion is rejected: the entry is already terminal.
   assert.throws(
     () => storeA.markDelivered(claimed.outbox_id, claimed.lease_id),
-    (error) => error.code === 'ALREADY_TERMINAL',
+    /** @type {(error: any) => any} */ ((error) => error.code === 'ALREADY_TERMINAL'),
   );
 });
 
@@ -72,11 +76,11 @@ test('S1-T3: slow stale completion rejection — delivered entry cannot be resur
 
   assert.throws(
     () => store.markFailed(claimed.outbox_id, claimed.lease_id, 'late'),
-    (error) => error.code === 'ALREADY_TERMINAL',
+    /** @type {(error: any) => any} */ ((error) => error.code === 'ALREADY_TERMINAL'),
   );
   assert.throws(
     () => store.markDelivered(claimed.outbox_id, claimed.lease_id),
-    (error) => error.code === 'ALREADY_TERMINAL',
+    /** @type {(error: any) => any} */ ((error) => error.code === 'ALREADY_TERMINAL'),
   );
   assert.equal(store.status().delivered, 1);
   assert.equal(store.status().pending, 0);
@@ -181,13 +185,8 @@ test('S1-T3: compaction fence race — concurrent completion during compaction g
   const archiveDir = path.join(`${file}.d`, 'archive');
   const archivedNames = fs.readdirSync(archiveDir);
   assert.ok(archivedNames.some((name) => /-r\d{6}\.json$/.test(name)));
-  const survivor = JSON.parse(
-    fs.readFileSync(path.join(archiveDir, archivedNames[archivedNames.length - 1]), 'utf8'),
-  );
-  assert.ok(
-    survivor.state === 'delivered' || survivor.state === 'compacted',
-    `survivor state: ${survivor.state}`,
-  );
+  const survivor = JSON.parse(fs.readFileSync(path.join(archiveDir, archivedNames[archivedNames.length - 1]), 'utf8'));
+  assert.ok(survivor.state === 'delivered' || survivor.state === 'compacted', `survivor state: ${survivor.state}`);
 });
 
 test('S1-T3: crash at each write point leaves a consistent queue', async (t) => {
@@ -222,7 +221,7 @@ test('concurrent external writes invalidate incremental index even within the sa
   const storeDir = `${file}.d`;
   const origStatSync = fs.statSync;
   const frozenMs = Date.now();
-  fs.statSync = (targetPath, ...rest) => {
+  /** @type {any} */ (fs).statSync = (targetPath, ...rest) => {
     const res = origStatSync(targetPath, ...rest);
     if (path.resolve(String(targetPath)) === path.resolve(storeDir)) {
       return new Proxy(res, {
@@ -236,7 +235,7 @@ test('concurrent external writes invalidate incremental index even within the sa
     return res;
   };
   t.after(() => {
-    fs.statSync = origStatSync;
+    /** @type {any} */ (fs).statSync = origStatSync;
   });
 
   // External write #1 via storeB within the same millisecond.

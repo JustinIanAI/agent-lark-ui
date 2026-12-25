@@ -9,7 +9,7 @@ import { runBridgeCli } from '../src/bridge-cli.mjs';
 import { forwardWebhook } from '../src/adapters/webhook.mjs';
 import { createInboundInbox } from '../src/inbound-inbox.mjs';
 import { createLogger } from '../src/logger.mjs';
-import { ERROR_WHITELIST_FIELDS, sanitizeError } from '../src/error-redact.mjs';
+import { ERROR_WHITELIST_FIELDS } from '../src/error-redact.mjs';
 
 const WEBHOOK_URL = 'https://agent.example.com/api/hooks/top-secret-token';
 const BODY_SECRET = 'message-body-secret-sentinel';
@@ -107,9 +107,10 @@ function makeEvent({ message: messageOverrides = {}, ...rest } = {}) {
 }
 
 function makeAxiosLikeError(message) {
+  /** @type {any} */
   const error = new Error(message);
   error.name = 'AxiosError';
-  error.code = 'ERR_BAD_RESPONSE';
+  /** @type {any} */ (error).code = 'ERR_BAD_RESPONSE';
   error.status = 502;
   error.stack = 'stack-secret-line';
   error.config = {
@@ -256,7 +257,10 @@ test('S1-T1/S1-T2: retryable dispatch failure logs sanitized failed_retry error'
   assertErrorSafe(entry.json, [WEBHOOK_URL, APP_SECRET, BODY_SECRET, 'dXNlcjpwYXNz']);
   assert.equal(entry.json.error.name, 'WebhookError');
   assert.match(entry.json.error.message, /^Webhook request failed:/);
-  assert.equal(logs.some((item) => item.json?.event === 'inbound_dead_letter'), false);
+  assert.equal(
+    logs.some((item) => item.json?.event === 'inbound_dead_letter'),
+    false,
+  );
   const allLogs = lines.join('\n');
   for (const forbidden of [
     BODY_SECRET,
@@ -331,7 +335,7 @@ test('S1-T2: exhausted dispatch emits inbound_dead_letter reason dispatch_failed
 test('S1-T2: ACK-timeout tick emits inbound_dead_letter reason ack_timeout with error null', async (t) => {
   const t0 = 1_700_000_000_000;
   let clock = t0;
-  const inbox = makeInbox(t, { now: () => clock, maxRetries: 0 });
+  const inbox = makeInbox(t, { now: /** @type {any} */ (() => clock), maxRetries: 0 });
   const { lines, logger } = captureLogger();
   const calls = [];
   const fetchImpl = async (url, options) => {
@@ -419,13 +423,7 @@ test('S1-T6: forwardWebhook keeps one Idempotency-Key across retries and logs sa
   assert.equal(warns.length, 2);
   for (const entry of warns) {
     assert.equal(entry.level, 'warn');
-    assert.deepEqual(Object.keys(entry.json), [
-      'attempt',
-      'max_retries',
-      'delay_ms',
-      'elapsed_ms',
-      'error',
-    ]);
+    assert.deepEqual(Object.keys(entry.json), ['attempt', 'max_retries', 'delay_ms', 'elapsed_ms', 'error']);
     assertErrorSafe(entry.json, [WEBHOOK_URL, 'super-app-secret', 'dXNlcjpwYXNz', BODY_SECRET]);
   }
   const allLogs = lines.join('\n');
@@ -463,8 +461,16 @@ test('S1-T1: bridge-cli startup, shutdown, unhandled rejection and uncaught exce
       sink: { debug: push, info: push, warn: push, error: push },
     });
     const handlers = {};
-    const stdout = { write() { return true; } };
-    const stderr = { write() { return true; } };
+    const stdout = {
+      write() {
+        return true;
+      },
+    };
+    const stderr = {
+      write() {
+        return true;
+      },
+    };
     return {
       lines,
       handlers,
@@ -536,15 +542,15 @@ test('S1-T1: bridge-cli startup, shutdown, unhandled rejection and uncaught exce
     }
     const allLogs = harness.lines.join('\n');
     for (const forbidden of [
-    WEBHOOK_URL,
-    APP_SECRET,
-    'token-abc',
-    'cookie-secret',
-    'stack-secret-line',
-    'Authorization: Basic',
-    'Authorization: Bearer',
-    'Bearer ',
-  ]) {
+      WEBHOOK_URL,
+      APP_SECRET,
+      'token-abc',
+      'cookie-secret',
+      'stack-secret-line',
+      'Authorization: Basic',
+      'Authorization: Bearer',
+      'Bearer ',
+    ]) {
       assert.equal(allLogs.includes(forbidden), false, `bridge-cli log leaked ${forbidden}`);
     }
   }

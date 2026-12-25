@@ -64,7 +64,15 @@ after(() => {
 test('sandbox creates isolated dirs, cleans up, and keep preserves the sandbox', () => {
   const sandbox = createSandbox({ prefix: 'agent-lark-ui-gate-lib-', keep: false });
   assert.ok(sandbox.root.startsWith(path.join(os.tmpdir(), 'agent-lark-ui-gate-lib-')));
-  for (const dir of [sandbox.home, sandbox.xdgConfigHome, sandbox.codexHome, sandbox.npmCache, sandbox.project, sandbox.tmp, sandbox.logs]) {
+  for (const dir of [
+    sandbox.home,
+    sandbox.xdgConfigHome,
+    sandbox.codexHome,
+    sandbox.npmCache,
+    sandbox.project,
+    sandbox.tmp,
+    sandbox.logs,
+  ]) {
     assert.equal(fs.existsSync(dir), true);
   }
   assert.equal(fs.statSync(sandbox.home).mode & 0o777, 0o700);
@@ -126,10 +134,7 @@ test('sandboxEnv builds a fresh isolated env and assertIsolatedEnv enforces cont
       { ...env, NODE_OPTIONS: `--require ${HOST_GUARD_PATH} --require ${HOST_GUARD_PATH}` },
       'duplicate canonical preload',
     );
-    expectLeak(
-      { ...env, NODE_OPTIONS: '--require scripts/release-gate/lib/host-guard.cjs' },
-      'relative preload',
-    );
+    expectLeak({ ...env, NODE_OPTIONS: '--require scripts/release-gate/lib/host-guard.cjs' }, 'relative preload');
     expectLeak(
       { ...env, NODE_OPTIONS: `--require ${path.dirname(HOST_GUARD_PATH)}/../lib/host-guard.cjs` },
       'non-canonical absolute preload',
@@ -189,7 +194,7 @@ test('exec helpers redact, avoid shells, enforce timeouts, and resolve which', a
       env: process.env,
       timeoutMs: 80,
     }),
-    (error) => error.code === 'GATE_TIMEOUT',
+    /** @type {(error: any) => any} */ ((error) => error.code === 'GATE_TIMEOUT'),
   );
   const executable = path.join(workDir, 'bin-tool');
   fs.writeFileSync(executable, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
@@ -205,17 +210,25 @@ test('network blocker preload blocks fetch and network APIs and logs attempts', 
     assertIsolatedEnv(env, { sandbox, protectedRoots: [] });
     const script = [
       "const net = require('node:net');",
-      "const out = [];",
+      'const out = [];',
       "try { net.connect(9, '127.0.0.1'); } catch (error) { out.push(error.code); }",
       "fetch('http://127.0.0.1:9').then(() => out.push('fetch-allowed')).catch((error) => out.push(error.code)).finally(() => { console.log(JSON.stringify(out)); });",
     ].join('\n');
-    const child = spawnSync(process.execPath, ['-e', script], { env, encoding: 'utf8', timeout: 10000 });
+    const child = spawnSync(process.execPath, ['-e', script], {
+      env: /** @type {any} */ (env),
+      encoding: 'utf8',
+      timeout: 10000,
+    });
     assert.equal(child.status, 0, child.stderr);
     const codes = JSON.parse(child.stdout.trim());
     assert.ok(codes.includes('GATE_NETWORK_BLOCKED'));
     const logPath = env.GATE_NETWORK_LOG;
     assert.equal(fs.existsSync(logPath), true);
-    const entries = fs.readFileSync(logPath, 'utf8').split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+    const entries = fs
+      .readFileSync(logPath, 'utf8')
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
     const apis = entries.map((entry) => entry.api);
     assert.ok(apis.includes('net.connect'));
     assert.ok(apis.includes('fetch'));
@@ -239,14 +252,14 @@ test('host guard preload blocks protected paths, allows sandbox paths, and logs 
     assertIsolatedEnv(env, { sandbox, protectedRoots: [protectedRoot] });
     const script = [
       "const fs = require('node:fs');",
-      "const [protectedFile, allowedFile] = process.argv.slice(1);",
-      "const out = {};",
-      "try { fs.readFileSync(protectedFile); out.blocked = false; } catch (error) { out.blocked = true; out.code = error.code; }",
+      'const [protectedFile, allowedFile] = process.argv.slice(1);',
+      'const out = {};',
+      'try { fs.readFileSync(protectedFile); out.blocked = false; } catch (error) { out.blocked = true; out.code = error.code; }',
       "try { fs.writeFileSync(allowedFile, 'ok'); out.allowed = fs.readFileSync(allowedFile, 'utf8'); } catch (error) { out.allowed = 'error:' + error.code; }",
-      "console.log(JSON.stringify(out));",
+      'console.log(JSON.stringify(out));',
     ].join('\n');
     const child = spawnSync(process.execPath, ['-e', script, protectedFile, allowedFile], {
-      env,
+      env: /** @type {any} */ (env),
       encoding: 'utf8',
       timeout: 10000,
     });
@@ -278,39 +291,39 @@ test('host guard rejects extglob syntax before invoking original glob implementa
     const script = [
       "const fs = require('node:fs');",
       "const fsp = require('node:fs/promises');",
-      "const [guardPath, allowedDir] = process.argv.slice(1);",
-      "let originalCalls = 0;",
-      "const origGlobSync = fs.globSync;",
+      'const [guardPath, allowedDir] = process.argv.slice(1);',
+      'let originalCalls = 0;',
+      'const origGlobSync = fs.globSync;',
       "if (typeof origGlobSync === 'function') {",
-      "  fs.globSync = function countedGlobSync(...args) { originalCalls += 1; return origGlobSync.apply(fs, args); };",
-      "}",
-      "const origPromiseGlob = fsp.glob;",
+      '  fs.globSync = function countedGlobSync(...args) { originalCalls += 1; return origGlobSync.apply(fs, args); };',
+      '}',
+      'const origPromiseGlob = fsp.glob;',
       "if (typeof origPromiseGlob === 'function') {",
-      "  fsp.glob = function countedPromiseGlob(...args) { originalCalls += 1; return origPromiseGlob.apply(fsp, args); };",
-      "}",
-      "require(guardPath);",
+      '  fsp.glob = function countedPromiseGlob(...args) { originalCalls += 1; return origPromiseGlob.apply(fsp, args); };',
+      '}',
+      'require(guardPath);',
       "const patterns = ['@(a|b).txt', '+(a).txt', '?(a).txt', '*(a).txt', '!(a).txt', '(a).txt', 'a).txt', 'a|b.txt', '{@(a),b}.txt'];",
-      "const results = [];",
-      "for (const pattern of patterns) {",
-      "  try { fs.globSync(pattern, { cwd: allowedDir }); results.push({ pattern, blocked: false }); }",
+      'const results = [];',
+      'for (const pattern of patterns) {',
+      '  try { fs.globSync(pattern, { cwd: allowedDir }); results.push({ pattern, blocked: false }); }',
       "  catch (error) { results.push({ pattern, blocked: Boolean(error && error.code === 'GATE_HOST_ACCESS_BLOCKED'), code: error && error.code }); }",
-      "}",
-      "(async () => {",
+      '}',
+      '(async () => {',
       "  if (typeof fsp.glob === 'function') {",
-      "    let yielded = false;",
-      "    try {",
+      '    let yielded = false;',
+      '    try {',
       "      for await (const entry of fsp.glob('@(a|b).txt', { cwd: allowedDir })) { yielded = true; break; }",
       "      results.push({ pattern: 'promises:@(a|b).txt', blocked: !yielded, code: yielded ? 'YIELDED' : 'EMPTY' });",
       "    } catch (error) { results.push({ pattern: 'promises:@(a|b).txt', blocked: Boolean(error && error.code === 'GATE_HOST_ACCESS_BLOCKED'), code: error && error.code }); }",
-      "  }",
-      "  console.log(JSON.stringify({ originalCalls, results }));",
-      "})();",
+      '  }',
+      '  console.log(JSON.stringify({ originalCalls, results }));',
+      '})();',
     ].join('\n');
-    const child = spawnSync(
-      process.execPath,
-      ['-e', script, HOST_GUARD_PATH, sandbox.project],
-      { env, encoding: 'utf8', timeout: 10000 },
-    );
+    const child = spawnSync(process.execPath, ['-e', script, HOST_GUARD_PATH, sandbox.project], {
+      env: /** @type {any} */ (env),
+      encoding: 'utf8',
+      timeout: 10000,
+    });
     assert.equal(child.status, 0, child.stderr);
     const payload = JSON.parse(child.stdout.trim());
     assert.equal(payload.originalCalls, 0, JSON.stringify(payload.results));
@@ -387,7 +400,10 @@ test('C9 delta scope passes for docs-only H2 and fails closed for out-of-scope o
   assert.ok(outOfScope.checks.some((check) => check.name === 'delta_scope' && check.status === 'FAIL'));
 
   const missing = createGitRepo('c9-missing-h1');
-  fs.writeFileSync(path.join(missing.repo, 'package.json'), JSON.stringify({ name: 'agent-lark-ui', version: VERSION }));
+  fs.writeFileSync(
+    path.join(missing.repo, 'package.json'),
+    JSON.stringify({ name: 'agent-lark-ui', version: VERSION }),
+  );
   fs.mkdirSync(path.join(missing.repo, 'docs', 'releases'), { recursive: true });
   fs.writeFileSync(path.join(missing.repo, 'docs', 'releases', `v${VERSION}.md`), signoffNotes('f'.repeat(40), sha));
   missing.commitAll('only commit with missing H1');
@@ -412,7 +428,10 @@ test('C9 skips post-release branch checks while preserving sanitization, explici
 
   // 1. Untagged release candidate still fails closed in --final mode even with non-notes commits.
   const untagged = createGitRepo('c9-untagged-rc');
-  fs.writeFileSync(path.join(untagged.repo, 'package.json'), JSON.stringify({ name: 'agent-lark-ui', version: VERSION }));
+  fs.writeFileSync(
+    path.join(untagged.repo, 'package.json'),
+    JSON.stringify({ name: 'agent-lark-ui', version: VERSION }),
+  );
   fs.mkdirSync(path.join(untagged.repo, 'docs', 'releases'), { recursive: true });
   fs.writeFileSync(path.join(untagged.repo, 'docs', 'releases', `v${VERSION}.md`), pendingNotes);
   untagged.commitAll('initial rc');
@@ -519,13 +538,15 @@ function runC1Fixture(repo, ephemeralHome) {
 
 test('run-gate propagates blocked guard accesses to stage.blockedAccesses and host_pollution', () => {
   const ephemeralHome = tempDir('run-gate-home');
-  const repo = createGuardFixtureRepo([
-    "import fs from 'node:fs';",
-    "import path from 'node:path';",
-    "const root = process.argv[process.argv.indexOf('--root') + 1];",
-    "try { fs.readFileSync(path.join(root, '.loopx', 'registry.json')); } catch {}",
-    "process.stdout.write(JSON.stringify({ ok: true, findings: [], summary: { rules: 21, filesChecked: 116 } }));",
-  ].join('\n'));
+  const repo = createGuardFixtureRepo(
+    [
+      "import fs from 'node:fs';",
+      "import path from 'node:path';",
+      "const root = process.argv[process.argv.indexOf('--root') + 1];",
+      "try { fs.readFileSync(path.join(root, '.loopx', 'registry.json')); } catch {}",
+      'process.stdout.write(JSON.stringify({ ok: true, findings: [], summary: { rules: 21, filesChecked: 116 } }));',
+    ].join('\n'),
+  );
   const { res, report } = runC1Fixture(repo, ephemeralHome);
   assert.equal(res.status, 1, res.stderr);
   assert.ok(report, res.stdout);
@@ -541,8 +562,8 @@ test('run-gate fails closed when a guard exits 0 with invalid, missing, or wrong
   const outputs = [
     "process.stdout.write('not valid json');",
     "process.stdout.write('');",
-    "process.stdout.write(JSON.stringify({}));",
-    "process.stdout.write(JSON.stringify({ ok: true }));",
+    'process.stdout.write(JSON.stringify({}));',
+    'process.stdout.write(JSON.stringify({ ok: true }));',
   ];
   for (const scriptSource of outputs) {
     const repo = createGuardFixtureRepo(scriptSource);
@@ -695,13 +716,13 @@ test('evaluateHostPollution classifies deterministic gate failures and environme
   assert.deepEqual(envResult.host_pollution.mutated_roots, ['~/.codex']);
   assert.ok(envResult.failures.some((failure) => failure.code === 'C10_ENVIRONMENT_MUTATED'));
 
-  const cases = [
+  const cases = /** @type {any[]} */ ([
     [{ blockedAccesses: 2 }, 'FAIL', 'C10_HOST_ACCESS_BLOCKED'],
     [{ environmentLeak: true }, 'FAIL', 'C10_ENV_LEAK'],
     [{ worktreeDirty: true }, 'FAIL', 'C10_WORKTREE_DIRTY'],
     [{ sandboxLeaks: ['agent-lark-ui-gate-leak'] }, 'FAIL', 'C10_SANDBOX_LEAK'],
     [{ snapshotError: 'snapshot incomplete' }, 'FAIL', 'C10_SNAPSHOT_INCOMPLETE'],
-  ];
+  ]);
   for (const [overrides, status, code] of cases) {
     const options = { before: gateRestored, after: gateRestored, ...overrides };
     if (overrides.environmentLeak) {
@@ -732,7 +753,12 @@ test('report helpers sanitize secrets, home paths, ordering and status semantics
     durationMs: 12.4,
   });
   assert.equal(stage.duration_ms, 12);
-  const report = createReport({ version: VERSION, headSha: 'a'.repeat(40), mode: { codex: 'auto', keep: false }, startedAt: '2026-12-21T00:00:00.000Z' });
+  const report = createReport({
+    version: VERSION,
+    headSha: 'a'.repeat(40),
+    mode: { codex: 'auto', keep: false },
+    startedAt: '2026-12-21T00:00:00.000Z',
+  });
   assert.equal(report.report_version, 1);
   assert.equal(report.ok, true);
   const hostPollution = {
@@ -774,8 +800,20 @@ test('report helpers sanitize secrets, home paths, ordering and status semantics
   assert.equal(first.ok, true);
 
   const skip = createStage({ id: 'c8', title: 'C8', status: 'SKIP', checks: [], failures: [] });
-  const pending = createStage({ id: 'c9', title: 'C9', status: 'MANUAL_PENDING', code: 'MANUAL_PENDING', checks: [], failures: [] });
-  const soft = finalizeReport(report, { stages: [stage, skip, pending], hostPollution, finishedAt: '2026-12-21T00:00:01.000Z', options });
+  const pending = createStage({
+    id: 'c9',
+    title: 'C9',
+    status: 'MANUAL_PENDING',
+    code: 'MANUAL_PENDING',
+    checks: [],
+    failures: [],
+  });
+  const soft = finalizeReport(report, {
+    stages: [stage, skip, pending],
+    hostPollution,
+    finishedAt: '2026-12-21T00:00:01.000Z',
+    options,
+  });
   assert.equal(soft.ok, true);
 
   const failing = finalizeReport(report, {
@@ -801,7 +839,16 @@ test('report helpers sanitize secrets, home paths, ordering and status semantics
   assert.ok(text.includes('~/x'));
 
   const invalidated = finalizeReport(report, {
-    stages: [createStage({ id: 'c10', title: 'C10', status: 'ENV_INVALIDATED', code: 'C10_ENVIRONMENT_MUTATED', checks: [], failures: [] })],
+    stages: [
+      createStage({
+        id: 'c10',
+        title: 'C10',
+        status: 'ENV_INVALIDATED',
+        code: 'C10_ENVIRONMENT_MUTATED',
+        checks: [],
+        failures: [],
+      }),
+    ],
     hostPollution: { ...hostPollution, invalidation: 'environmental' },
     finishedAt: '2026-12-21T00:00:01.000Z',
     options,
@@ -809,12 +856,28 @@ test('report helpers sanitize secrets, home paths, ordering and status semantics
   assert.equal(invalidated.ok, false);
 
   const jsonChunks = [];
-  printReport(first, { json: true, stdout: { write(chunk) { jsonChunks.push(chunk); } } });
+  printReport(first, {
+    json: true,
+    stdout: /** @type {any} */ ({
+      write(chunk) {
+        jsonChunks.push(chunk);
+        return true;
+      },
+    }),
+  });
   assert.equal(jsonChunks.length, 1);
   assert.equal(jsonChunks[0].trim().split('\n').length, 1);
   assert.equal(JSON.parse(jsonChunks[0]).report_version, 1);
   const human = [];
-  printReport(first, { json: false, stdout: { write(chunk) { human.push(chunk); } } });
+  printReport(first, {
+    json: false,
+    stdout: /** @type {any} */ ({
+      write(chunk) {
+        human.push(chunk);
+        return true;
+      },
+    }),
+  });
   assert.match(human.join(''), /\[PASS\] c1/);
   assert.match(human.join(''), /host_pollution:/);
 });
@@ -829,12 +892,12 @@ test('mcp-client handles requests, notifications, tool calls, timeouts, protocol
       "process.stdin.on('data', (chunk) => {",
       '  buffer += chunk.toString("utf8");',
       "  let index = buffer.indexOf('\\n');",
-      "  while (index !== -1) {",
+      '  while (index !== -1) {',
       '    const line = buffer.slice(0, index).trim();',
       '    buffer = buffer.slice(index + 1);',
       '    if (line.length > 0) {',
       '      const message = JSON.parse(line);',
-      "      if (message.id !== undefined) {",
+      '      if (message.id !== undefined) {',
       "        if (message.method === 'initialize') {",
       "          send({ jsonrpc: '2.0', id: message.id, result: { serverInfo: { name: 'fake', version: '1.0.0' } } });",
       "        } else if (message.method === 'tools/call') {",
@@ -853,23 +916,42 @@ test('mcp-client handles requests, notifications, tool calls, timeouts, protocol
       "process.stdin.on('end', () => process.exit(0));",
     ].join('\n'),
   );
-  const client = createMcpClient({ command: process.execPath, args: [serverPath], env: process.env, requestTimeoutMs: 150 });
+  const client = createMcpClient({
+    command: process.execPath,
+    args: [serverPath],
+    env: process.env,
+    requestTimeoutMs: 150,
+  });
   const init = await client.request('initialize', { protocolVersion: '2024-11-05' });
   assert.equal(init.serverInfo.version, '1.0.0');
   assert.equal(client.notify('notifications/initialized', { ok: true }), true);
   const call = await client.callTool('echo', { value: 7 });
   assert.equal(call.payload.ok, true);
   assert.equal(call.payload.args.value, 7);
-  await assert.rejects(client.request('ping'), (error) => error.code === -32000);
-  await assert.rejects(client.request('slow'), (error) => error.code === 'MCP_TIMEOUT');
+  await assert.rejects(client.request('ping'), /** @type {(error: any) => any} */ ((error) => error.code === -32000));
+  await assert.rejects(
+    client.request('slow'),
+    /** @type {(error: any) => any} */ ((error) => error.code === 'MCP_TIMEOUT'),
+  );
   const closed = await client.close();
   assert.ok(closed.notifications.some((message) => message.method === 'notifications/seen'));
   assert.deepEqual(client.protocolErrors, []);
 
   const badServer = path.join(workDir, 'bad-mcp-server.mjs');
-  fs.writeFileSync(badServer, "process.stdin.once('data', () => { process.stdout.write('not-json\\n'); });\nsetTimeout(() => process.exit(0), 500);\n");
-  const badClient = createMcpClient({ command: process.execPath, args: [badServer], env: process.env, requestTimeoutMs: 200 });
-  await assert.rejects(badClient.request('initialize', {}), (error) => error.code === 'MCP_PROTOCOL_ERROR');
+  fs.writeFileSync(
+    badServer,
+    "process.stdin.once('data', () => { process.stdout.write('not-json\\n'); });\nsetTimeout(() => process.exit(0), 500);\n",
+  );
+  const badClient = createMcpClient({
+    command: process.execPath,
+    args: [badServer],
+    env: process.env,
+    requestTimeoutMs: 200,
+  });
+  await assert.rejects(
+    badClient.request('initialize', {}),
+    /** @type {(error: any) => any} */ ((error) => error.code === 'MCP_PROTOCOL_ERROR'),
+  );
   await badClient.close();
   assert.ok(badClient.protocolErrors.length >= 1);
 });
@@ -896,13 +978,14 @@ test('release-docs fails closed on sanitization, changelog, pending-marker and p
   const base = await runReleaseDocs({ repoRoot: fixtureRoot });
   assert.equal(base.status, 'PASS', JSON.stringify(base.failures));
 
-  const provenanceTokens = VERSION === '1.1.0'
-    ? ['ca42b10c2477cd6148187adc920639ce1b512915', 'v1.0.0', 'PR #54']
-    : [
-        '478f21394078b4e7cf856a59b7ea1777e9f811ef',
-        'ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead',
-        '2453be2e38435d1611daec7ff0c84590404a71ae',
-      ];
+  const provenanceTokens =
+    VERSION === '1.1.0'
+      ? ['ca42b10c2477cd6148187adc920639ce1b512915', 'v1.0.0', 'PR #54']
+      : [
+          '478f21394078b4e7cf856a59b7ea1777e9f811ef',
+          'ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead',
+          '2453be2e38435d1611daec7ff0c84590404a71ae',
+        ];
   for (const token of provenanceTokens) {
     const restoreProvenance = editFile(notesRel, (text) => text.split(token).join('0'.repeat(token.length)));
     try {
@@ -968,7 +1051,9 @@ test('release-docs fails closed on sanitization, changelog, pending-marker and p
     restorePending();
   }
 
-  const restoreProcessHeading = editFile(processRel, (text) => text.replace('## Post-publish verification', '## Post-publish notes'));
+  const restoreProcessHeading = editFile(processRel, (text) =>
+    text.replace('## Post-publish verification', '## Post-publish notes'),
+  );
   try {
     const result = await runReleaseDocs({ repoRoot: fixtureRoot });
     assert.ok(result.failures.some((failure) => failure.code === 'RELEASE_PROCESS_SECTION_MISSING'));
@@ -1187,10 +1272,7 @@ test('release-docs validates synthetic 1.2.0 without Wave 3.6 tokens and enforce
     fs.writeFileSync(
       notesPath,
       makeFutureNotes({
-        matrixRows: [
-          '| V12-T1 | Dynamic manifest invariants | PASS | ok |',
-          badRow,
-        ],
+        matrixRows: ['| V12-T1 | Dynamic manifest invariants | PASS | ok |', badRow],
       }),
     );
     const badFinal = await runReleaseDocs({ repoRoot: fixtureRoot, final: true });
@@ -1219,7 +1301,9 @@ test('run-gate --help, usage errors and c10 report contract', () => {
   assert.equal(missingStage.status, 2);
   const badStage = spawnSync(process.execPath, [RUN_GATE_PATH, '--stage', 'nope'], { encoding: 'utf8' });
   assert.equal(badStage.status, 2);
-  const badMode = spawnSync(process.execPath, [RUN_GATE_PATH, '--stage', 'c10', '--codex-mode', 'sometimes'], { encoding: 'utf8' });
+  const badMode = spawnSync(process.execPath, [RUN_GATE_PATH, '--stage', 'c10', '--codex-mode', 'sometimes'], {
+    encoding: 'utf8',
+  });
   assert.equal(badMode.status, 2);
   const reportPath = path.join(workDir, 'c10-report.json');
   const run = spawnSync(process.execPath, [RUN_GATE_PATH, '--stage', 'c10', '--json', '--report', reportPath], {
@@ -1262,11 +1346,7 @@ test('check-helpers sortedKeys, deepEqual, listFilesRecursive, and createStageCo
   fs.writeFileSync(path.join(treeDir, 'b.txt'), 'b');
   fs.writeFileSync(path.join(treeDir, 'a.txt'), 'a');
   fs.writeFileSync(path.join(treeDir, 'sub', 'nested', 'c.txt'), 'c');
-  assert.deepEqual(listFilesRecursive(treeDir), [
-    'a.txt',
-    'b.txt',
-    path.join('sub', 'nested', 'c.txt'),
-  ]);
+  assert.deepEqual(listFilesRecursive(treeDir), ['a.txt', 'b.txt', path.join('sub', 'nested', 'c.txt')]);
   assert.deepEqual(listFilesRecursive(path.join(treeDir, 'does-not-exist')), []);
 
   const standard = createStageCollector({
@@ -1289,9 +1369,7 @@ test('check-helpers sortedKeys, deepEqual, listFilesRecursive, and createStageCo
   standard.addCheck('second', false, 'broken');
   const failResult = standard.finalize(0);
   assert.equal(failResult.status, 'FAIL');
-  assert.deepEqual(failResult.failures, [
-    { code: 'C5_DEFAULT', stage: 'c5', message: 'broken' },
-  ]);
+  assert.deepEqual(failResult.failures, [{ code: 'C5_DEFAULT', stage: 'c5', message: 'broken' }]);
 
   const withCode = createStageCollector({
     id: 'c8',
@@ -1308,10 +1386,7 @@ test('check-helpers sortedKeys, deepEqual, listFilesRecursive, and createStageCo
   assert.equal(withCodeResult.blockedAccesses, 1);
   assert.equal(withCodeResult.failures.length, 2);
 
-  const helperSource = fs.readFileSync(
-    path.join(REPO_ROOT, 'scripts/release-gate/lib/check-helpers.mjs'),
-    'utf8',
-  );
+  const helperSource = fs.readFileSync(path.join(REPO_ROOT, 'scripts/release-gate/lib/check-helpers.mjs'), 'utf8');
   const helperSpecs = [...helperSource.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1]);
   assert.deepEqual(helperSpecs.sort(), ['node:fs', 'node:path']);
 
@@ -1351,6 +1426,7 @@ test('static stage executes check:arch and fails on architecture violations', ()
   commitAll('arch violation fixture');
 
   const nodeBinDir = path.dirname(process.execPath);
+  /** @type {Record<string, string | undefined>} */
   const cleanEnv = {
     ...process.env,
     HOME: ephemeralHome,
@@ -1411,6 +1487,7 @@ test('unit-tests stage executes npm test and reports PASS and FAIL accurately', 
   commitAll('passing unit test fixture');
 
   const nodeBinDir = path.dirname(process.execPath);
+  /** @type {Record<string, string | undefined>} */
   const cleanEnv = {
     ...process.env,
     HOME: ephemeralHome,
@@ -1503,10 +1580,7 @@ test('C4 offline mode installs tarball with network blocking active and fails cl
 });
 
 test('C10 harness skips absent optional fs APIs without synthetic GATE_HOST_ACCESS_BLOCKED errors', async () => {
-  const c10Source = fs.readFileSync(
-    path.join(REPO_ROOT, 'scripts/release-gate/checks/c10-host-pollution.mjs'),
-    'utf8',
-  );
+  const c10Source = fs.readFileSync(path.join(REPO_ROOT, 'scripts/release-gate/checks/c10-host-pollution.mjs'), 'utf8');
   assert.match(c10Source, /typeof fs\.lchmod === 'function'/);
   assert.match(c10Source, /typeof fs\.lchown === 'function'/);
   assert.match(c10Source, /typeof fs\.lutimes === 'function'/);
@@ -1581,4 +1655,3 @@ test('installTarball writes a private sandbox manifest and passes strict npm ls 
     sandbox.cleanup();
   }
 });
-

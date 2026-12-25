@@ -9,17 +9,8 @@
  */
 
 import { MAX_BLOCK_MARKDOWN } from '../blocks.mjs';
-import {
-  BaseDecisionTemplate,
-  MAX_REQUEST_ID,
-  REQUEST_ID_RE,
-  buildEnvelopeJsonSchema,
-} from './base-template.mjs';
-import {
-  isSafeHttpUrlValue,
-  pickSafeUrl,
-  safeText,
-} from './example-safe.mjs';
+import { BaseDecisionTemplate, MAX_REQUEST_ID, REQUEST_ID_RE, buildEnvelopeJsonSchema } from './base-template.mjs';
+import { isSafeHttpUrlValue, pickSafeUrl, safeText } from './example-safe.mjs';
 import { sanitizeTemplateUrl } from './sanitize.mjs';
 import {
   checkSparseArray,
@@ -60,7 +51,9 @@ export const DEFAULT_RELEASE_APPROVAL_OPTIONS = Object.freeze([
   }),
 ]);
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const BLOCK_MARKDOWN_CHUNK = MAX_BLOCK_MARKDOWN - 256;
@@ -100,21 +93,8 @@ const DOMAIN_FIELDS = Object.freeze([
   'risks',
   'evidence_markdown',
 ]);
-const REQUIRED_DOMAIN_FIELDS = Object.freeze([
-  'release',
-  'verification_gates',
-  'rollout_plan',
-  'breaking_changes',
-]);
-const RELEASE_FIELDS = Object.freeze([
-  'project',
-  'version',
-  'title',
-  'revision',
-  'summary',
-  'path',
-  'url',
-]);
+const REQUIRED_DOMAIN_FIELDS = Object.freeze(['release', 'verification_gates', 'rollout_plan', 'breaking_changes']);
+const RELEASE_FIELDS = Object.freeze(['project', 'version', 'title', 'revision', 'summary', 'path', 'url']);
 const GATE_FIELDS = Object.freeze(['name', 'status', 'evidence']);
 const RELEASE_HINT = `Allowed release fields: ${RELEASE_FIELDS.join(', ')}.`;
 const GATE_HINT = `Allowed verification_gates fields: ${GATE_FIELDS.join(', ')}.`;
@@ -124,53 +104,26 @@ function validateRelease(release, missing, errors) {
     'Provide release: { project, version, title, revision, summary, path?, url? } with revision as a 7-64 hex string.';
   if (release === undefined || release === null) {
     missing.push(missingEntry('release', 'is required', nestedHint));
-    missing.push(
-      missingEntry('release.project', 'is required', 'Provide release.project.'),
-    );
-    missing.push(
-      missingEntry('release.version', 'is required', 'Provide release.version.'),
-    );
-    missing.push(
-      missingEntry('release.title', 'is required', 'Provide release.title.'),
-    );
-    missing.push(
-      missingEntry('release.revision', 'is required', 'Provide release.revision.'),
-    );
-    missing.push(
-      missingEntry('release.summary', 'is required', 'Provide release.summary.'),
-    );
+    missing.push(missingEntry('release.project', 'is required', 'Provide release.project.'));
+    missing.push(missingEntry('release.version', 'is required', 'Provide release.version.'));
+    missing.push(missingEntry('release.title', 'is required', 'Provide release.title.'));
+    missing.push(missingEntry('release.revision', 'is required', 'Provide release.revision.'));
+    missing.push(missingEntry('release.summary', 'is required', 'Provide release.summary.'));
     return null;
   }
   if (!isPlainObject(release)) {
     missing.push(missingEntry('release', 'must be a plain object', nestedHint));
-    missing.push(
-      missingEntry('release.project', 'is required', 'Provide release.project.'),
-    );
-    missing.push(
-      missingEntry('release.version', 'is required', 'Provide release.version.'),
-    );
-    missing.push(
-      missingEntry('release.title', 'is required', 'Provide release.title.'),
-    );
-    missing.push(
-      missingEntry('release.revision', 'is required', 'Provide release.revision.'),
-    );
-    missing.push(
-      missingEntry('release.summary', 'is required', 'Provide release.summary.'),
-    );
+    missing.push(missingEntry('release.project', 'is required', 'Provide release.project.'));
+    missing.push(missingEntry('release.version', 'is required', 'Provide release.version.'));
+    missing.push(missingEntry('release.title', 'is required', 'Provide release.title.'));
+    missing.push(missingEntry('release.revision', 'is required', 'Provide release.revision.'));
+    missing.push(missingEntry('release.summary', 'is required', 'Provide release.summary.'));
     return null;
   }
   for (const key of Object.keys(release)) {
     if (FORBIDDEN_KEYS.has(key)) continue;
     if (!RELEASE_FIELDS.includes(key)) {
-      errors.push(
-        errorEntry(
-          'release',
-          'UNKNOWN_FIELD',
-          'is not part of release-approval.release',
-          RELEASE_HINT,
-        ),
-      );
+      errors.push(errorEntry('release', 'UNKNOWN_FIELD', 'is not part of release-approval.release', RELEASE_HINT));
     }
   }
 
@@ -215,13 +168,8 @@ function validateRelease(release, missing, errors) {
   if (release.url !== undefined) {
     if (typeof release.url !== 'string') {
       errors.push(
-      errorEntry(
-        'release.url',
-        'INVALID_TYPE',
-        'must be a string',
-        'Provide release.url as an http(s) URL.',
-      ),
-    );
+        errorEntry('release.url', 'INVALID_TYPE', 'must be a string', 'Provide release.url as an http(s) URL.'),
+      );
     } else if (!isHttpUrl(release.url)) {
       errors.push(
         errorEntry(
@@ -236,16 +184,18 @@ function validateRelease(release, missing, errors) {
     }
   }
 
-  if (
-    project === null ||
-    version === null ||
-    title === null ||
-    revision === null ||
-    summary === null
-  ) {
+  if (project === null || version === null || title === null || revision === null || summary === null) {
     return null;
   }
-  return { project, version, title, revision, summary, ...(path !== null && path !== undefined ? { path } : {}), ...(url !== undefined ? { url } : {}) };
+  return {
+    project,
+    version,
+    title,
+    revision,
+    summary,
+    ...(path !== null && path !== undefined ? { path } : {}),
+    ...(url !== undefined ? { url } : {}),
+  };
 }
 
 function validateVerificationGates(gates, missing, errors) {
@@ -261,13 +211,7 @@ function validateVerificationGates(gates, missing, errors) {
   }
   checkSparseArray(errors, gates, 'verification_gates');
   if (gates.length < MIN_GATES || gates.length > MAX_GATES) {
-    missing.push(
-      missingEntry(
-        'verification_gates',
-        `must contain ${MIN_GATES}-${MAX_GATES} gates`,
-        hint,
-      ),
-    );
+    missing.push(missingEntry('verification_gates', `must contain ${MIN_GATES}-${MAX_GATES} gates`, hint));
     return { list: [], names: [], namesComplete: false, structural: false };
   }
 
@@ -284,23 +228,16 @@ function validateVerificationGates(gates, missing, errors) {
     const prefix = `verification_gates[${index}]`;
     const gate = gates[index];
     if (!isPlainObject(gate)) {
-      errors.push(
-        errorEntry(prefix, 'INVALID_TYPE', 'must be a plain object', hint),
-      );
+      errors.push(errorEntry(prefix, 'INVALID_TYPE', 'must be a plain object', hint));
       namesComplete = false;
       continue;
     }
     for (const key of Object.keys(gate)) {
       if (FORBIDDEN_KEYS.has(key)) continue;
       if (!GATE_FIELDS.includes(key)) {
-      errors.push(
-        errorEntry(
-          prefix,
-          'UNKNOWN_FIELD',
-          'is not part of a release-approval verification gate',
-          GATE_HINT,
-        ),
-      );
+        errors.push(
+          errorEntry(prefix, 'UNKNOWN_FIELD', 'is not part of a release-approval verification gate', GATE_HINT),
+        );
       }
     }
 
@@ -334,33 +271,25 @@ function validateVerificationGates(gates, missing, errors) {
       namesComplete = false;
     } else if (gate.name.length > MAX_GATE_NAME) {
       missing.push(
-        missingEntry(
-          `${prefix}.name`,
-          `must be at most ${MAX_GATE_NAME} characters`,
-          'Shorten the gate name.',
-        ),
+        missingEntry(`${prefix}.name`, `must be at most ${MAX_GATE_NAME} characters`, 'Shorten the gate name.'),
       );
       namesComplete = false;
     } else if (SINGLE_LINE_CONTROL_RE.test(gate.name)) {
       missing.push(
-        missingEntry(
-          `${prefix}.name`,
-          'must not contain control characters',
-          'Use a plain single-line gate name.',
-        ),
+        missingEntry(`${prefix}.name`, 'must not contain control characters', 'Use a plain single-line gate name.'),
       );
       namesComplete = false;
     } else {
       name = gate.name.trim();
       if (seenNames.has(name)) {
-      errors.push(
-        errorEntry(
-          `${prefix}.name`,
-          'DUPLICATE_GATE_NAME',
-          'gate names must be unique',
-          'Give each verification gate a unique name.',
-        ),
-      );
+        errors.push(
+          errorEntry(
+            `${prefix}.name`,
+            'DUPLICATE_GATE_NAME',
+            'gate names must be unique',
+            'Give each verification gate a unique name.',
+          ),
+        );
       } else {
         seenNames.add(name);
       }
@@ -368,31 +297,15 @@ function validateVerificationGates(gates, missing, errors) {
 
     let status = null;
     if (gate.status === undefined || gate.status === null) {
-      missing.push(
-      missingEntry(
-        `${prefix}.status`,
-        'is required',
-        'Use one of pass, fail, pending.',
-      ),
-    );
+      missing.push(missingEntry(`${prefix}.status`, 'is required', 'Use one of pass, fail, pending.'));
       namesComplete = false;
     } else if (typeof gate.status !== 'string') {
-      missing.push(
-      missingEntry(
-        `${prefix}.status`,
-        'must be a string',
-        'Use one of pass, fail, pending.',
-      ),
-    );
+      missing.push(missingEntry(`${prefix}.status`, 'must be a string', 'Use one of pass, fail, pending.'));
       namesComplete = false;
     } else if (!['pass', 'fail', 'pending'].includes(gate.status)) {
       missing.push(
-      missingEntry(
-        `${prefix}.status`,
-        'must be one of pass, fail, pending',
-        'Use one of pass, fail, pending.',
-      ),
-    );
+        missingEntry(`${prefix}.status`, 'must be one of pass, fail, pending', 'Use one of pass, fail, pending.'),
+      );
       namesComplete = false;
     } else {
       status = gate.status;
@@ -401,9 +314,9 @@ function validateVerificationGates(gates, missing, errors) {
     let evidence;
     if (gate.evidence !== undefined) {
       evidence = optionalText(errors, gate.evidence, `${prefix}.evidence`, {
-          max: MAX_GATE_EVIDENCE,
-          hint: 'Provide gate evidence (max 1000 chars, single line).',
-        });
+        max: MAX_GATE_EVIDENCE,
+        hint: 'Provide gate evidence (max 1000 chars, single line).',
+      });
     }
 
     if (name !== null) names.push(name);
@@ -422,13 +335,7 @@ export const RELEASE_APPROVAL_JSON_SCHEMA = buildEnvelopeJsonSchema({
   title: 'agent-lark-ui release-approval template input',
   description:
     'Release Approval approval template for PRD v2 §10.6 release gating. Required evidence: request_id, source_bot (or source_agent), release { project, version, title, revision (7-64 hex), summary, path?, url? }, verification_gates (2-8 with status pass|fail|pending), rollout_plan and breaking_changes. subject_id auto-binds to release:<project>@<version> and subject_revision always binds revision. Defaults to approval buttons [approve_release, hold_release, rollback_release] and allow_input=false.',
-  required: [
-    'request_id',
-    'release',
-    'verification_gates',
-    'rollout_plan',
-    'breaking_changes',
-  ],
+  required: ['request_id', 'release', 'verification_gates', 'rollout_plan', 'breaking_changes'],
   defaultOptions: DEFAULT_RELEASE_APPROVAL_OPTIONS,
   optionsDescription:
     'Optional approval options following agent_hitl_v1 rules. Omit options to use the default three buttons [approve_release, hold_release, rollback_release]; explicit invalid options fail closed. allow_input defaults to false.',
@@ -542,8 +449,7 @@ export const RELEASE_APPROVAL_MINIMAL_EXAMPLE = deepFreeze({
     { name: 'Security scan', status: 'pass', evidence: '142 files scanned, 0 findings' },
     { name: 'Packaging check', status: 'pending', evidence: 'npm pack dry-run pending' },
   ],
-  rollout_plan:
-    'Merge Slice 1, tag v0.8.0, and roll docs/SKILL references to the six-template platform.',
+  rollout_plan: 'Merge Slice 1, tag v0.8.0, and roll docs/SKILL references to the six-template platform.',
   breaking_changes: [],
   unresolved_issues: ['External template collision list grows from 3 to 6 reserved names'],
   rollback_plan:
@@ -555,49 +461,53 @@ export const RELEASE_APPROVAL_MINIMAL_EXAMPLE = deepFreeze({
 
 function buildFallbackReleaseApprovalExample(secrets) {
   return {
-    request_id: safeTechIdentifier(secrets, ['req_safe_example', 'req_example_001', 'req_release_example'], REQUEST_ID_RE, MAX_REQUEST_ID, 'req'),
-    source_bot:
-      safeText(secrets, ['release-bot', 'safe-bot', 'ship-bot']) ?? 'bot',
+    request_id: safeTechIdentifier(
+      secrets,
+      ['req_safe_example', 'req_example_001', 'req_release_example'],
+      REQUEST_ID_RE,
+      MAX_REQUEST_ID,
+      'req',
+    ),
+    source_bot: safeText(secrets, ['release-bot', 'safe-bot', 'ship-bot']) ?? 'bot',
     release: {
-      project: safeTechIdentifier(secrets, ['agent-lark-ui', 'project-x', 'EXAMPLE-PROJECT'], /^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/, MAX_PROJECT, 'proj'),
-      version:
-        safeText(secrets, ['0.8.0', 'v1.0.0', 'EXAMPLE-VERSION']) ?? '0.8.0',
+      project: safeTechIdentifier(
+        secrets,
+        ['agent-lark-ui', 'project-x', 'EXAMPLE-PROJECT'],
+        /^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/,
+        MAX_PROJECT,
+        'proj',
+      ),
+      version: safeText(secrets, ['0.8.0', 'v1.0.0', 'EXAMPLE-VERSION']) ?? '0.8.0',
       title:
-        safeText(secrets, [
-          'Sanitized release',
-          'Release approval example',
-          'Safe release title',
-        ]) ?? 'Release example',
-      revision: safeTechIdentifier(secrets, ['a1b2c3d4e5f6', 'deadbeef01', 'EXAMPLE-REV'], /^[0-9a-fA-F]{7,64}$/, MAX_REVISION_HEX, 'rev'),
+        safeText(secrets, ['Sanitized release', 'Release approval example', 'Safe release title']) ?? 'Release example',
+      revision: safeTechIdentifier(
+        secrets,
+        ['a1b2c3d4e5f6', 'deadbeef01', 'EXAMPLE-REV'],
+        /^[0-9a-fA-F]{7,64}$/,
+        MAX_REVISION_HEX,
+        'rev',
+      ),
       summary:
-        safeText(secrets, [
-          'Sanitized release summary.',
-          'Safe release summary.',
-          'Details omitted.',
-        ]) ?? 'Safe content.',
+        safeText(secrets, ['Sanitized release summary.', 'Safe release summary.', 'Details omitted.']) ??
+        'Safe content.',
     },
     verification_gates: [
       {
         name:
-          safeTechIdentifier(secrets, ['CI pipeline', 'EXAMPLE-GATE-1'], /^.{1,120}$/, MAX_GATE_NAME, 'gate') ?? 'CI pipeline',
+          safeTechIdentifier(secrets, ['CI pipeline', 'EXAMPLE-GATE-1'], /^.{1,120}$/, MAX_GATE_NAME, 'gate') ??
+          'CI pipeline',
         status: 'pass',
       },
       {
         name:
-          safeTechIdentifier(secrets, ['Security scan', 'EXAMPLE-GATE-2'], /^.{1,120}$/, MAX_GATE_NAME, 'gate') ?? 'Security scan',
+          safeTechIdentifier(secrets, ['Security scan', 'EXAMPLE-GATE-2'], /^.{1,120}$/, MAX_GATE_NAME, 'gate') ??
+          'Security scan',
         status: 'pass',
       },
     ],
     rollout_plan:
-      safeText(secrets, [
-        'Sanitized rollout plan.',
-        'Safe rollout plan.',
-        'Details omitted.',
-      ]) ?? 'Safe content.',
-    breaking_changes: [
-      safeText(secrets, ['Safe disclosure.', 'Sanitized disclosure.']) ??
-        'Safe detail.',
-    ],
+      safeText(secrets, ['Sanitized rollout plan.', 'Safe rollout plan.', 'Details omitted.']) ?? 'Safe content.',
+    breaking_changes: [safeText(secrets, ['Safe disclosure.', 'Sanitized disclosure.']) ?? 'Safe detail.'],
   };
 }
 
@@ -608,7 +518,13 @@ function repairReleaseApprovalExample(sanitized, secrets) {
     !REQUEST_ID_RE.test(sanitized.request_id) ||
     SINGLE_LINE_CONTROL_RE.test(sanitized.request_id)
   ) {
-    sanitized.request_id = safeTechIdentifier(secrets, ['req_safe_example', 'req_example_001', 'req_release_example'], REQUEST_ID_RE, MAX_REQUEST_ID, 'req');
+    sanitized.request_id = safeTechIdentifier(
+      secrets,
+      ['req_safe_example', 'req_example_001', 'req_release_example'],
+      REQUEST_ID_RE,
+      MAX_REQUEST_ID,
+      'req',
+    );
   }
   if (!isPlainObject(sanitized.release)) {
     return buildFallbackReleaseApprovalExample(secrets);
@@ -620,15 +536,20 @@ function repairReleaseApprovalExample(sanitized, secrets) {
     !projectPattern.test(release.project) ||
     SINGLE_LINE_CONTROL_RE.test(release.project)
   ) {
-    release.project = safeTechIdentifier(secrets, ['agent-lark-ui', 'project-x', 'EXAMPLE-PROJECT'], projectPattern, MAX_PROJECT, 'proj');
+    release.project = safeTechIdentifier(
+      secrets,
+      ['agent-lark-ui', 'project-x', 'EXAMPLE-PROJECT'],
+      projectPattern,
+      MAX_PROJECT,
+      'proj',
+    );
   }
   if (
     typeof release.version !== 'string' ||
     !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(release.version) ||
     SINGLE_LINE_CONTROL_RE.test(release.version)
   ) {
-    release.version =
-      safeText(secrets, ['0.8.0', 'v1.0.0', 'EXAMPLE-VERSION']) ?? '0.8.0';
+    release.version = safeText(secrets, ['0.8.0', 'v1.0.0', 'EXAMPLE-VERSION']) ?? '0.8.0';
   }
   if (
     typeof release.title !== 'string' ||
@@ -637,11 +558,7 @@ function repairReleaseApprovalExample(sanitized, secrets) {
     SINGLE_LINE_CONTROL_RE.test(release.title)
   ) {
     release.title =
-      safeText(secrets, [
-        'Sanitized release',
-        'Release approval example',
-        'Safe release title',
-      ]) ?? 'Release example';
+      safeText(secrets, ['Sanitized release', 'Release approval example', 'Safe release title']) ?? 'Release example';
   }
   const revisionPattern = /^[0-9a-fA-F]{7,64}$/;
   if (
@@ -649,7 +566,13 @@ function repairReleaseApprovalExample(sanitized, secrets) {
     !revisionPattern.test(release.revision) ||
     SINGLE_LINE_CONTROL_RE.test(release.revision)
   ) {
-    release.revision = safeTechIdentifier(secrets, ['a1b2c3d4e5f6', 'deadbeef01', 'EXAMPLE-REV'], revisionPattern, MAX_REVISION_HEX, 'rev');
+    release.revision = safeTechIdentifier(
+      secrets,
+      ['a1b2c3d4e5f6', 'deadbeef01', 'EXAMPLE-REV'],
+      revisionPattern,
+      MAX_REVISION_HEX,
+      'rev',
+    );
   }
   if (
     typeof release.summary !== 'string' ||
@@ -658,20 +581,10 @@ function repairReleaseApprovalExample(sanitized, secrets) {
     CONTROL_CHAR_RE.test(release.summary)
   ) {
     release.summary =
-      safeText(secrets, [
-        'Sanitized release summary.',
-        'Safe release summary.',
-        'Details omitted.',
-      ]) ?? 'Safe content.';
+      safeText(secrets, ['Sanitized release summary.', 'Safe release summary.', 'Details omitted.']) ?? 'Safe content.';
   }
   if (release.path !== undefined) {
-    ensureTechText(
-      release,
-      'path',
-      MAX_RELEASE_PATH,
-      secrets,
-      ['Sanitized path.', 'Safe path.', 'Details omitted.'],
-    );
+    ensureTechText(release, 'path', MAX_RELEASE_PATH, secrets, ['Sanitized path.', 'Safe path.', 'Details omitted.']);
   }
   if (release.url !== undefined && !isSafeHttpUrlValue(release.url, secrets)) {
     const safeUrl = pickSafeUrl(secrets);
@@ -693,12 +606,14 @@ function repairReleaseApprovalExample(sanitized, secrets) {
       SINGLE_LINE_CONTROL_RE.test(name)
     ) {
       name =
-        safeTechIdentifier(secrets, [`EXAMPLE-GATE-${index + 1}`], /^.{1,120}$/, MAX_GATE_NAME, 'gate') ?? `Gate ${index + 1}`;
+        safeTechIdentifier(secrets, [`EXAMPLE-GATE-${index + 1}`], /^.{1,120}$/, MAX_GATE_NAME, 'gate') ??
+        `Gate ${index + 1}`;
     } else {
       const trimmed = name.trim();
       if (usedNames.has(trimmed)) {
         name =
-          safeTechIdentifier(secrets, [`EXAMPLE-GATE-${index + 1}`], /^.{1,120}$/, MAX_GATE_NAME, 'gate') ?? `Gate ${index + 1}`;
+          safeTechIdentifier(secrets, [`EXAMPLE-GATE-${index + 1}`], /^.{1,120}$/, MAX_GATE_NAME, 'gate') ??
+          `Gate ${index + 1}`;
       } else {
         name = trimmed;
       }
@@ -709,69 +624,33 @@ function repairReleaseApprovalExample(sanitized, secrets) {
       gate.status = 'pending';
     }
     if (gate.evidence !== undefined) {
-      ensureTechText(
-        gate,
-        'evidence',
-        MAX_GATE_EVIDENCE,
-        secrets,
-        ['Sanitized evidence.', 'Safe evidence.', 'Details omitted.'],
-      );
+      ensureTechText(gate, 'evidence', MAX_GATE_EVIDENCE, secrets, [
+        'Sanitized evidence.',
+        'Safe evidence.',
+        'Details omitted.',
+      ]);
     }
   });
 
-  ensureTechText(
-    sanitized,
-    'rollout_plan',
-    MAX_ROLLOUT_PLAN,
-    secrets,
-    ['Sanitized rollout plan.', 'Safe rollout plan.', 'Details omitted.'],
-  );
-  repairTechStringList(
-    sanitized,
-    'breaking_changes',
-    MAX_LIST_ITEMS,
-    MAX_LIST_ITEM,
-    secrets,
-    'Safe disclosure.',
-  );
-  repairTechStringList(
-    sanitized,
-    'unresolved_issues',
-    MAX_LIST_ITEMS,
-    MAX_LIST_ITEM,
-    secrets,
-    'Safe issue.',
-  );
-  ensureTechText(
-    sanitized,
-    'rollback_plan',
-    MAX_ROLLBACK_PLAN,
-    secrets,
-    ['Sanitized rollback plan.', 'Safe rollback plan.', 'Details omitted.'],
-  );
-  ensureTechText(
-    sanitized,
-    'acceptance_evidence',
-    MAX_ACCEPTANCE_EVIDENCE,
-    secrets,
-    ['Sanitized acceptance evidence.', 'Safe acceptance evidence.', 'Details omitted.'],
-  );
-  repairTechStringList(
-    sanitized,
-    'constraints',
-    MAX_LIST_ITEMS,
-    MAX_LIST_ITEM,
-    secrets,
-    'Safe constraint.',
-  );
-  repairTechStringList(
-    sanitized,
-    'risks',
-    MAX_LIST_ITEMS,
-    MAX_LIST_ITEM,
-    secrets,
-    'Safe risk.',
-  );
+  ensureTechText(sanitized, 'rollout_plan', MAX_ROLLOUT_PLAN, secrets, [
+    'Sanitized rollout plan.',
+    'Safe rollout plan.',
+    'Details omitted.',
+  ]);
+  repairTechStringList(sanitized, 'breaking_changes', MAX_LIST_ITEMS, MAX_LIST_ITEM, secrets, 'Safe disclosure.');
+  repairTechStringList(sanitized, 'unresolved_issues', MAX_LIST_ITEMS, MAX_LIST_ITEM, secrets, 'Safe issue.');
+  ensureTechText(sanitized, 'rollback_plan', MAX_ROLLBACK_PLAN, secrets, [
+    'Sanitized rollback plan.',
+    'Safe rollback plan.',
+    'Details omitted.',
+  ]);
+  ensureTechText(sanitized, 'acceptance_evidence', MAX_ACCEPTANCE_EVIDENCE, secrets, [
+    'Sanitized acceptance evidence.',
+    'Safe acceptance evidence.',
+    'Details omitted.',
+  ]);
+  repairTechStringList(sanitized, 'constraints', MAX_LIST_ITEMS, MAX_LIST_ITEM, secrets, 'Safe constraint.');
+  repairTechStringList(sanitized, 'risks', MAX_LIST_ITEMS, MAX_LIST_ITEM, secrets, 'Safe risk.');
   return sanitized;
 }
 
@@ -817,12 +696,7 @@ class ReleaseApprovalTemplate extends BaseDecisionTemplate {
         input.release.url = sanitizeTemplateUrl(rawUrl, secrets);
       }
     }
-    for (const field of [
-      'rollout_plan',
-      'rollback_plan',
-      'acceptance_evidence',
-      'evidence_markdown',
-    ]) {
+    for (const field of ['rollout_plan', 'rollback_plan', 'acceptance_evidence', 'evidence_markdown']) {
       if (typeof input[field] === 'string') {
         input[field] = normalizeMultiline(input[field]);
       }
@@ -832,11 +706,7 @@ class ReleaseApprovalTemplate extends BaseDecisionTemplate {
 
   validateDomainFields(input, missing, errors) {
     const release = validateRelease(input.release, missing, errors);
-    const gateResult = validateVerificationGates(
-      input.verification_gates,
-      missing,
-      errors,
-    );
+    const gateResult = validateVerificationGates(input.verification_gates, missing, errors);
 
     const rolloutPlan = requiredText(missing, input.rollout_plan, 'rollout_plan', {
       max: MAX_ROLLOUT_PLAN,
@@ -853,17 +723,11 @@ class ReleaseApprovalTemplate extends BaseDecisionTemplate {
     } else if (!Array.isArray(input.breaking_changes)) {
       missing.push(missingEntry('breaking_changes', 'must be an array', breakingHint));
     } else {
-      breakingChanges = requiredStringList(
-        missing,
-        errors,
-        input.breaking_changes,
-        'breaking_changes',
-        {
-          maxItems: MAX_LIST_ITEMS,
-          maxItem: MAX_LIST_ITEM,
-          hint: breakingHint,
-        },
-      );
+      breakingChanges = requiredStringList(missing, errors, input.breaking_changes, 'breaking_changes', {
+        maxItems: MAX_LIST_ITEMS,
+        maxItem: MAX_LIST_ITEM,
+        hint: breakingHint,
+      });
     }
 
     const unresolvedIssues =
@@ -934,14 +798,10 @@ class ReleaseApprovalTemplate extends BaseDecisionTemplate {
       constraints,
       risks,
       evidenceMarkdown,
-      title: release
-        ? `${release.project}@${release.version}: ${release.title}`
-        : '',
+      title: release ? `${release.project}@${release.version}: ${release.title}` : '',
       summary: release?.summary ?? '',
       probeSummary: 'probe',
-      subjectId: release
-        ? `release:${release.project}@${release.version}`
-        : undefined,
+      subjectId: release ? `release:${release.project}@${release.version}` : undefined,
       subjectRevision: release?.revision,
     };
   }
@@ -961,9 +821,7 @@ class ReleaseApprovalTemplate extends BaseDecisionTemplate {
     } = prepared;
     const blocks = [];
 
-    const summaryLines = [
-      `**Release · ${release.project}@${release.version}** — ${release.title}`,
-    ];
+    const summaryLines = [`**Release · ${release.project}@${release.version}** — ${release.title}`];
     const detailParts = [`\`${release.revision}\``];
     if (release.url !== undefined) {
       detailParts.push(`[查看发布](${release.url})`);
@@ -998,36 +856,24 @@ class ReleaseApprovalTemplate extends BaseDecisionTemplate {
     });
 
     if (unresolvedIssues.length > 0) {
-      const chunks = chunkMarkdown(
-        unresolvedIssues.map((item) => `- ${item}`).join('\n'),
-        BLOCK_MARKDOWN_CHUNK,
-      );
+      const chunks = chunkMarkdown(unresolvedIssues.map((item) => `- ${item}`).join('\n'), BLOCK_MARKDOWN_CHUNK);
       chunks.forEach((markdown, index) => {
         blocks.push({
           type: 'callout',
           tone: 'warning',
-          title:
-            chunks.length === 1
-              ? '未解决问题'
-              : `未解决问题 (${index + 1}/${chunks.length})`,
+          title: chunks.length === 1 ? '未解决问题' : `未解决问题 (${index + 1}/${chunks.length})`,
           markdown,
         });
       });
     }
 
     if (breakingChanges.length > 0) {
-      const chunks = chunkMarkdown(
-        breakingChanges.map((item) => `- ${item}`).join('\n'),
-        BLOCK_MARKDOWN_CHUNK,
-      );
+      const chunks = chunkMarkdown(breakingChanges.map((item) => `- ${item}`).join('\n'), BLOCK_MARKDOWN_CHUNK);
       chunks.forEach((markdown, index) => {
         blocks.push({
           type: 'callout',
           tone: 'warning',
-          title:
-            chunks.length === 1
-              ? '破坏性变更 / 披露'
-              : `破坏性变更 / 披露 (${index + 1}/${chunks.length})`,
+          title: chunks.length === 1 ? '破坏性变更 / 披露' : `破坏性变更 / 披露 (${index + 1}/${chunks.length})`,
           markdown,
         });
       });
@@ -1059,18 +905,12 @@ class ReleaseApprovalTemplate extends BaseDecisionTemplate {
     }
 
     if (risks.length > 0) {
-      const chunks = chunkMarkdown(
-        risks.map((item) => `- ${item}`).join('\n'),
-        BLOCK_MARKDOWN_CHUNK,
-      );
+      const chunks = chunkMarkdown(risks.map((item) => `- ${item}`).join('\n'), BLOCK_MARKDOWN_CHUNK);
       chunks.forEach((markdown, index) => {
         blocks.push({
           type: 'callout',
           tone: 'warning',
-          title:
-            chunks.length === 1
-              ? '风险提示'
-              : `风险提示 (${index + 1}/${chunks.length})`,
+          title: chunks.length === 1 ? '风险提示' : `风险提示 (${index + 1}/${chunks.length})`,
           markdown,
         });
       });
@@ -1081,10 +921,7 @@ class ReleaseApprovalTemplate extends BaseDecisionTemplate {
       chunks.forEach((markdown, index) => {
         blocks.push({
           type: 'collapsible',
-          title:
-            chunks.length === 1
-              ? '查看完整证据'
-              : `查看完整证据 (${index + 1}/${chunks.length})`,
+          title: chunks.length === 1 ? '查看完整证据' : `查看完整证据 (${index + 1}/${chunks.length})`,
           expanded: false,
           markdown,
         });

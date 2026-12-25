@@ -10,6 +10,7 @@
 import { isPlainObject } from './internal/utils.mjs';
 import { extractMessageText, hasBotMention } from './messages.mjs';
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const LEADING_WHITESPACE_RE = /^\s+/;
 
@@ -20,6 +21,9 @@ const STEER_TEXT_PREFIX_RE = new RegExp(
   `^(?:${STEER_TEXT_PREFIXES.map((prefix) => prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?:$|\\s)`,
 );
 
+/**
+ * @returns {{has_explicit_mention: boolean, thread_root_id: string, related_request_id: null, delivery_intent: 'steer'|'queue'}}
+ */
 function defaultHint() {
   return {
     has_explicit_mention: false,
@@ -50,7 +54,7 @@ function normalizeThreadId(value) {
 /**
  * Normalize any supplied hint to the exact four-field contract shape.
  *
- * @param {unknown} hint
+ * @param {any} hint
  * @returns {{has_explicit_mention: boolean, thread_root_id: string, related_request_id: string|null, delivery_intent: 'steer'|'queue'}}
  */
 export function normalizeContextHint(hint) {
@@ -58,9 +62,7 @@ export function normalizeContextHint(hint) {
     has_explicit_mention: hint?.has_explicit_mention === true,
     thread_root_id: typeof hint?.thread_root_id === 'string' ? hint.thread_root_id : '',
     related_request_id:
-      typeof hint?.related_request_id === 'string' && hint.related_request_id !== ''
-        ? hint.related_request_id
-        : null,
+      typeof hint?.related_request_id === 'string' && hint.related_request_id !== '' ? hint.related_request_id : null,
     delivery_intent: normalizeDeliveryIntent(hint?.delivery_intent),
   };
 }
@@ -98,10 +100,10 @@ function classifyDeliveryIntent({ has_explicit_mention, related_request_id, text
  *      `!steer`, or `/stop` followed by end-of-string or whitespace → `'steer'`;
  *   4. otherwise `'queue'`.
  *
- * @param {{message?: unknown, text?: string, store?: unknown}} [params]
+ * @param {{message?: unknown, text?: string, store?: any}} [params]
  * @returns {{has_explicit_mention: boolean, thread_root_id: string, related_request_id: string|null, delivery_intent: 'steer'|'queue'}}
  */
-export function deriveContextHint({ message, text, store } = {}) {
+export function deriveContextHint({ message = undefined, text = undefined, store = undefined } = {}) {
   if (!isPlainObject(message, { allowNullPrototype: true })) return defaultHint();
 
   const has_explicit_mention = hasBotMention(message);
@@ -112,11 +114,7 @@ export function deriveContextHint({ message, text, store } = {}) {
   if (parentId !== '' && !candidates.includes(parentId)) candidates.push(parentId);
 
   let related_request_id = null;
-  if (
-    candidates.length > 0 &&
-    store &&
-    typeof store.list === 'function'
-  ) {
+  if (candidates.length > 0 && store && typeof store.list === 'function') {
     try {
       const records = store.list();
       if (Array.isArray(records)) {
@@ -165,7 +163,7 @@ export function deriveContextHint({ message, text, store } = {}) {
  * rule applies.
  *
  * @param {object} record
- * @returns {{has_explicit_mention: boolean, thread_root_id: string, related_request_id: null, delivery_intent: 'steer'|'queue'}}
+ * @returns {{has_explicit_mention: boolean, thread_root_id: string, related_request_id: string|null, delivery_intent: 'steer'|'queue'}}
  */
 export function deriveContextHintFromRecord(record) {
   if (!isPlainObject(record, { allowNullPrototype: true })) return defaultHint();

@@ -11,14 +11,12 @@
 import { scrubConfiguredSecrets } from '../security/redact.mjs';
 import { normalizeTemplateSecrets } from './sanitize.mjs';
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const UNSAFE_URL_MARKDOWN_RE = /[\s()[\]<>`\\]/;
 
 function isClean(value, secretList) {
-  return (
-    !secretList.some((secret) => value.includes(secret)) &&
-    scrubConfiguredSecrets(value, secretList) === value
-  );
+  return !secretList.some((secret) => value.includes(secret)) && scrubConfiguredSecrets(value, secretList) === value;
 }
 
 export function safeText(secretList, candidates) {
@@ -46,12 +44,7 @@ export function safeText(secretList, candidates) {
 }
 
 export function pickCandidate(candidates, secretList, options = {}) {
-  const {
-    pattern = null,
-    minLength = 1,
-    maxLength = Number.POSITIVE_INFINITY,
-    singleLine = true,
-  } = options;
+  const { pattern = null, minLength = 1, maxLength = Number.POSITIVE_INFINITY, singleLine = true } = options;
   const secrets = normalizeTemplateSecrets(secretList);
   for (const candidate of candidates) {
     if (typeof candidate !== 'string') continue;
@@ -130,16 +123,7 @@ export function isSafeHttpUrlValue(value, secretList) {
 
 export function pickSafeUrl(secretList) {
   const secrets = normalizeTemplateSecrets(secretList);
-  const schemes = [
-    'https://',
-    'http://',
-    'HTTPS://',
-    'HTTP://',
-    'Https://',
-    'Http://',
-    'hTTPS://',
-    'hTTP://',
-  ];
+  const schemes = ['https://', 'http://', 'HTTPS://', 'HTTP://', 'Https://', 'Http://', 'hTTPS://', 'hTTP://'];
   const hosts = [
     'example.test',
     'sample.test',
@@ -155,8 +139,7 @@ export function pickSafeUrl(secretList) {
     'localhost.localdomain',
   ];
   const paths = ['/resource', '/', '/pull/1', '/r/1'];
-  const tryCandidate = (candidate) =>
-    isSafeHttpUrlValue(candidate, secrets) ? candidate : null;
+  const tryCandidate = (candidate) => (isSafeHttpUrlValue(candidate, secrets) ? candidate : null);
 
   for (const scheme of schemes) {
     for (const host of hosts) {
@@ -199,9 +182,7 @@ export function pickSafeUrl(secretList) {
   if (host.length > 0) {
     const letters = ['h', 't', 't', 'p'];
     for (let mask = 0; mask < 16; mask += 1) {
-      const scheme = letters
-        .map((ch, index) => ((mask >> index) & 1 ? ch.toUpperCase() : ch))
-        .join('');
+      const scheme = letters.map((ch, index) => ((mask >> index) & 1 ? ch.toUpperCase() : ch)).join('');
       for (const suffix of ['://', 's://']) {
         const match = tryCandidate(`${scheme}${suffix}${host}/`);
         if (match) return match;

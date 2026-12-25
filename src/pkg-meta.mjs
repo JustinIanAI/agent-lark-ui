@@ -9,10 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const PACKAGE_ROOT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '..',
-);
+export const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const VERSION_CACHE = new Map();
 
@@ -28,12 +25,7 @@ export function readPackageVersion({ packageRoot = PACKAGE_ROOT } = {}) {
   const packagePath = path.resolve(root, 'package.json');
   const stat = fs.statSync(packagePath);
   const cached = VERSION_CACHE.get(packagePath);
-  if (
-    cached &&
-    cached.mtimeMs === stat.mtimeMs &&
-    cached.size === stat.size &&
-    cached.ino === stat.ino
-  ) {
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size && cached.ino === stat.ino) {
     return cached.version;
   }
   const parsed = JSON.parse(fs.readFileSync(packagePath, 'utf8'));

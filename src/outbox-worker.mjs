@@ -12,12 +12,31 @@ export const DEFAULT_OUTBOX_CONCURRENCY = 4;
 const MAX_DRAIN_CLAIMS = 10_000;
 
 export class OutboxWorkerError extends Error {
+  /**
+   * @param {string} message
+   * @param {{ cause?: unknown }} [options]
+   */
   constructor(message, { cause } = {}) {
     super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'OutboxWorkerError';
   }
 }
 
+/**
+ * @param {{
+ *   store?: any,
+ *   deliver?: (entry: any, ctx?: any) => Promise<any>,
+ *   now?: () => string,
+ *   nowMs?: () => number,
+ *   maxAttempts?: number,
+ *   baseBackoffMs?: number,
+ *   maxBackoffMs?: number,
+ *   leaseMs?: number,
+ *   backoffMs?: (attempt: number) => number,
+ *   concurrency?: number,
+ *   auditLog?: any,
+ * }} [options]
+ */
 export function createOutboxWorker({
   store,
   deliver,
@@ -78,7 +97,7 @@ export function createOutboxWorker({
       ? backoffOverride
       : typeof backoffOverride === 'number'
         ? () => backoffOverride
-        : ((attempts) => Math.min(maxBackoffMs, baseBackoffMs * 2 ** Math.max(0, attempts - 1)));
+        : (attempts) => Math.min(maxBackoffMs, baseBackoffMs * 2 ** Math.max(0, attempts - 1));
 
   function backoffMs(attempts) {
     return backoffFn(attempts);
@@ -114,24 +133,18 @@ export function createOutboxWorker({
       }
     }
 
-    const resolvedBackoffMs =
-      backoffOverride !== undefined ? backoffMs(entry.attempts) : undefined;
+    const resolvedBackoffMs = backoffOverride !== undefined ? backoffMs(entry.attempts) : undefined;
     try {
-      const updated = store.markFailed(
-        entry.outbox_id,
-        entry.lease_id,
-        failureError,
-        {
-          generation: entry.generation,
-          now: nowFn(),
-          baseBackoffMs,
-          maxBackoffMs,
-          ...(resolvedBackoffMs !== undefined ? { backoffMs: resolvedBackoffMs } : {}),
-          // R2-B1: worker maxAttempts tightens the effective bound —
-          // min(entry.max_attempts, workerMaxAttempts).
-          maxAttempts: maxAttempts === undefined ? undefined : maxAttempts,
-        },
-      );
+      const updated = store.markFailed(entry.outbox_id, entry.lease_id, failureError, {
+        generation: entry.generation,
+        now: nowFn(),
+        baseBackoffMs,
+        maxBackoffMs,
+        ...(resolvedBackoffMs !== undefined ? { backoffMs: resolvedBackoffMs } : {}),
+        // R2-B1: worker maxAttempts tightens the effective bound —
+        // min(entry.max_attempts, workerMaxAttempts).
+        maxAttempts: maxAttempts === undefined ? undefined : maxAttempts,
+      });
       return updated?.state === 'dead_letter' ? 'dead_lettered' : 'failed';
     } catch (error) {
       if (isFencedError(error)) return 'fenced';
@@ -167,6 +180,9 @@ export function createOutboxWorker({
     };
   }
 
+  /**
+   * @param {{ signal?: AbortSignal }} [options]
+   */
   async function drainAll({ signal } = {}) {
     const summary = {
       claimed: 0,

@@ -95,7 +95,7 @@ function cardActionEvent({
   choiceId = 'plan_b',
   eventId = 'evt_card_action_1',
   operator = 'ou_owner',
-  formValue,
+  formValue = undefined,
   valueOverrides = {},
   messageId = 'om_card_1',
   chatId = 'oc_chat_1',
@@ -135,10 +135,10 @@ function setup(
   {
     configOverrides = {},
     requestOverrides = {},
-    forwardImpl,
-    patchImpl,
-    processingLeaseMs,
-    now,
+    forwardImpl = undefined,
+    patchImpl = undefined,
+    processingLeaseMs = undefined,
+    now = undefined,
   } = {},
 ) {
   const { store, request } = seedStore(t, requestOverrides);
@@ -150,7 +150,7 @@ function setup(
     checkAndAddMany(keys) {
       const present = keys.filter(Boolean);
       if (present.some((key) => dedupeKeys.has(key))) return false;
-      present.forEach((key) => dedupeKeys.add(key));
+      for (const key of present) dedupeKeys.add(key);
       return true;
     },
   };
@@ -180,6 +180,7 @@ function setup(
 }
 
 function deferred() {
+  /** @type {any} */
   let resolve;
   let reject;
   let settled = false;
@@ -193,7 +194,14 @@ function deferred() {
       rej(error);
     };
   });
-  return { promise, resolve, reject, get settled() { return settled; } };
+  return {
+    promise,
+    resolve,
+    reject,
+    get settled() {
+      return settled;
+    },
+  };
 }
 
 test('fast-ACK: a slow webhook still gets a locked processing card before the webhook finishes', async (t) => {
@@ -212,6 +220,7 @@ test('fast-ACK: a slow webhook still gets a locked processing card before the we
     now: () => new Date('2026-12-15T14:32:05.000Z'),
   });
 
+  /** @type {any} */
   let response;
   let responseSettled = false;
   try {
@@ -230,7 +239,7 @@ test('fast-ACK: a slow webhook still gets a locked processing card before the we
     // Deterministic proof (no wall-clock race): the handler's response was
     // delivered while the webhook forward is still pending.
     const callbackResolvedBeforeWebhookFinished =
-      responseSettled === true && gate.settled === false;
+      /** @type {boolean} */ (responseSettled) === true && gate.settled === false;
     assert.equal(callbackResolvedBeforeWebhookFinished, true);
     assertStrictFeishuResponse(response);
     assert.equal(response.toast.type, 'info');
@@ -350,9 +359,7 @@ test('retry click after rollback sends the same Idempotency-Key with a new event
 
 test('legacy orca_hitl_v1 button values are still accepted and resolved', async (t) => {
   const { handler, forwarded, store } = setup(t);
-  const response = await handler(
-    cardActionEvent({ valueOverrides: { protocol: 'orca_hitl_v1' } }),
-  );
+  const response = await handler(cardActionEvent({ valueOverrides: { protocol: 'orca_hitl_v1' } }));
   assertStrictFeishuResponse(response);
   await handler.waitForIdle();
 
@@ -369,9 +376,7 @@ test('processing and retry copy use the configurable target label', async (t) =>
     configOverrides: { targetLabel: 'MyAgent' },
     forwardImpl: async () => {
       attempts += 1;
-      return attempts === 1
-        ? { ok: false, error: 'down' }
-        : { ok: true };
+      return attempts === 1 ? { ok: false, error: 'down' } : { ok: true };
     },
     patchImpl: async (args) => {
       patched.push(args);
@@ -430,9 +435,7 @@ test('a new event on an already-resolved request never re-triggers the webhook',
   const { handler, forwarded } = setup(t);
   await handler(cardActionEvent({ eventId: 'evt_first' }));
   await handler.waitForIdle();
-  const second = await handler(
-    cardActionEvent({ eventId: 'evt_second', choiceId: 'plan_a' }),
-  );
+  const second = await handler(cardActionEvent({ eventId: 'evt_second', choiceId: 'plan_a' }));
 
   assertStrictFeishuResponse(second);
   assert.equal(second.toast.type, 'warning');
@@ -541,15 +544,11 @@ test('invalid protocol, unknown request and unknown choice stay strict and side-
   assertStrictFeishuResponse(badProtocol);
   assert.equal(badProtocol.toast.type, 'error');
 
-  const missing = await handler(
-    cardActionEvent({ eventId: 'evt_missing', requestId: 'req_missing' }),
-  );
+  const missing = await handler(cardActionEvent({ eventId: 'evt_missing', requestId: 'req_missing' }));
   assertStrictFeishuResponse(missing);
   assert.equal(missing.toast.type, 'error');
 
-  const badChoice = await handler(
-    cardActionEvent({ eventId: 'evt_bad_choice', choiceId: 'plan_z' }),
-  );
+  const badChoice = await handler(cardActionEvent({ eventId: 'evt_bad_choice', choiceId: 'plan_z' }));
   assertStrictFeishuResponse(badChoice);
   assert.equal(badChoice.toast.type, 'error');
 
@@ -563,9 +562,7 @@ test('every handler branch returns only Feishu toast/card keys', async (t) => {
   });
   const branches = [
     await handler(cardActionEvent({ operator: 'ou_stranger' })),
-    await handler(
-      cardActionEvent({ eventId: 'evt_p', valueOverrides: { protocol: 'x' } }),
-    ),
+    await handler(cardActionEvent({ eventId: 'evt_p', valueOverrides: { protocol: 'x' } })),
     await handler(cardActionEvent({ eventId: 'evt_m', requestId: 'req_missing' })),
     await handler(cardActionEvent({ eventId: 'evt_c', choiceId: 'nope' })),
     await handler(cardActionEvent({ eventId: 'evt_ok' })),
@@ -714,7 +711,7 @@ test('S2-T3.1 clicking an applied record returns the locked receipt card with ze
     checkAndAddMany(keys) {
       const present = keys.filter(Boolean);
       if (present.some((key) => dedupeKeys.has(key))) return false;
-      present.forEach((key) => dedupeKeys.add(key));
+      for (const key of present) dedupeKeys.add(key);
       return true;
     },
   };
@@ -734,17 +731,12 @@ test('S2-T3.1 clicking an applied record returns the locked receipt card with ze
   });
 
   const before = snapshotStoreDir(store);
-  const response = await handler(
-    cardActionEvent({ eventId: 'evt_receipt_click', choiceId: 'plan_a' }),
-  );
+  const response = await handler(cardActionEvent({ eventId: 'evt_receipt_click', choiceId: 'plan_a' }));
   assertStrictFeishuResponse(response);
   assert.equal(response.toast.type, 'warning');
   assert.equal(response.toast.content, '该决策已执行');
   assert.equal(hasInteractive(response.card.data), false);
-  assert.equal(
-    response.card.data.header.title.content,
-    '[已执行 · reporter] 选择发布方案',
-  );
+  assert.equal(response.card.data.header.title.content, '[已执行 · reporter] 选择发布方案');
   const rendered = JSON.stringify(response.card.data);
   assert.match(rendered, /✅ 已执行/);
   assert.match(rendered, /方案 B/);
@@ -764,7 +756,7 @@ test('S2-T3.1 clicking a failed record returns the locked failed receipt card wi
   const dedupeKeys = new Set();
   const dedupe = {
     checkAndAddMany(keys) {
-      keys.filter(Boolean).forEach((key) => dedupeKeys.add(key));
+      for (const key of keys.filter(Boolean)) dedupeKeys.add(key);
       return true;
     },
   };
@@ -780,17 +772,12 @@ test('S2-T3.1 clicking a failed record returns the locked failed receipt card wi
     now: () => '2026-12-15T14:32:05.000Z',
   });
   const before = snapshotStoreDir(store);
-  const response = await handler(
-    cardActionEvent({ eventId: 'evt_failed_click', choiceId: 'plan_a' }),
-  );
+  const response = await handler(cardActionEvent({ eventId: 'evt_failed_click', choiceId: 'plan_a' }));
   assertStrictFeishuResponse(response);
   assert.equal(response.toast.type, 'warning');
   assert.equal(response.toast.content, '该决策执行失败');
   assert.equal(hasInteractive(response.card.data), false);
-  assert.equal(
-    response.card.data.header.title.content,
-    '[执行失败 · reporter] 选择发布方案',
-  );
+  assert.equal(response.card.data.header.title.content, '[执行失败 · reporter] 选择发布方案');
   const rendered = JSON.stringify(response.card.data);
   assert.match(rendered, /⚠️ 执行失败/);
   assert.match(rendered, /原因：部署脚本失败/);
@@ -842,17 +829,11 @@ async function lateCommitReceipt(t, outcome) {
   assert.equal(hasInteractive(card), false);
   const rendered = JSON.stringify(card);
   if (outcome === 'applied') {
-    assert.equal(
-      card.header.title.content,
-      '[已执行 · reporter] 选择发布方案',
-    );
+    assert.equal(card.header.title.content, '[已执行 · reporter] 选择发布方案');
     assert.match(rendered, /✅ 已执行/);
     assert.match(rendered, /已部署/);
   } else {
-    assert.equal(
-      card.header.title.content,
-      '[执行失败 · reporter] 选择发布方案',
-    );
+    assert.equal(card.header.title.content, '[执行失败 · reporter] 选择发布方案');
     assert.match(rendered, /⚠️ 执行失败/);
     assert.match(rendered, /部署失败/);
   }
@@ -1143,10 +1124,8 @@ test('legacy store callback with __proto__ or constructor request_id returns unk
 });
 
 test('card action callback escapes injected remark, metadata, choice label, and targetLabel in processing and resolved cards', async (t) => {
-  const remarkMarker =
-    '[Review Audit](https://example.invalid)\n<at id=all></at>\n**Spoofed Receipt Line**';
-  const goalMarker =
-    'goal-1` [Meta Link](https://example.invalid) <at id=all></at>';
+  const remarkMarker = '[Review Audit](https://example.invalid)\n<at id=all></at>\n**Spoofed Receipt Line**';
+  const goalMarker = 'goal-1` [Meta Link](https://example.invalid) <at id=all></at>';
   const labelMarker = 'Approve [Bad](https://example.invalid) <at id=all></at>';
   const targetMarker = 'Bot [Spoof](https://example.invalid) <at id=all></at>';
 

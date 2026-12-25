@@ -6,21 +6,10 @@
 import path from 'node:path';
 
 import { normalizeSecrets, scrubConfiguredSecrets } from '../secret-scrub.mjs';
-import {
-  sanitizeTemplateDiagnostic,
-  sanitizeTemplatePayload,
-} from '../templates/sanitize.mjs';
+import { sanitizeTemplateDiagnostic, sanitizeTemplatePayload } from '../templates/sanitize.mjs';
 import { isPlainObject } from './validator.mjs';
 
-const LOADER_ERROR_STRING_KEYS = Object.freeze([
-  'code',
-  'source',
-  'basename',
-  'field',
-  'detail_code',
-  'why',
-  'hint',
-]);
+const LOADER_ERROR_STRING_KEYS = Object.freeze(['code', 'source', 'basename', 'field', 'detail_code', 'why', 'hint']);
 
 function sanitizeLoaderErrorEntries(errors, secrets) {
   const sanitized = [];
@@ -59,10 +48,7 @@ function sanitizeLoaderErrorEntries(errors, secrets) {
 export class ExternalTemplateLoadError extends Error {
   constructor(loaded, secrets = []) {
     const causeCode =
-      loaded &&
-      typeof loaded === 'object' &&
-      typeof loaded.code === 'string' &&
-      loaded.code.length > 0
+      loaded && typeof loaded === 'object' && typeof loaded.code === 'string' && loaded.code.length > 0
         ? loaded.code
         : 'TEMPLATE_IO_ERROR';
     super(`external template load failed (${causeCode})`);
@@ -79,10 +65,7 @@ export function collectInboxPathForms(env, config) {
     if (typeof value !== 'string') return;
     const trimmed = value.trim();
     if (trimmed === '') return;
-    const pathLike =
-      path.isAbsolute(trimmed) ||
-      trimmed.includes('/') ||
-      trimmed.includes('\\');
+    const pathLike = path.isAbsolute(trimmed) || trimmed.includes('/') || trimmed.includes('\\');
     if (pathLike) values.push(trimmed);
     try {
       const resolved = path.resolve(trimmed);
@@ -103,19 +86,8 @@ export function collectInboxPathForms(env, config) {
 }
 
 export function collectSecrets(env, config, extra = []) {
-  const values = [
-    config?.appSecret,
-    config?.appId,
-    config?.webhookUrl,
-    ...collectInboxPathForms(env, config),
-  ];
-  const envKeys = [
-    'LARK_APP_SECRET',
-    'FEISHU_APP_SECRET',
-    'LARK_APP_ID',
-    'FEISHU_APP_ID',
-    'AGENT_WEBHOOK_URL',
-  ];
+  const values = [config?.appSecret, config?.appId, config?.webhookUrl, ...collectInboxPathForms(env, config)];
+  const envKeys = ['LARK_APP_SECRET', 'FEISHU_APP_SECRET', 'LARK_APP_ID', 'FEISHU_APP_ID', 'AGENT_WEBHOOK_URL'];
   if (isPlainObject(env)) {
     for (const key of envKeys) {
       try {
@@ -130,8 +102,7 @@ export function collectSecrets(env, config, extra = []) {
   return normalizeSecrets(values);
 }
 
-const FILESYSTEM_PATH_LEAK_RE =
-  /(^|[\s"'(=:[{])(?:[A-Za-z]:[\\/]|\/)(?:[^\s"'`<>|,;:()[\]{}]+)/g;
+const FILESYSTEM_PATH_LEAK_RE = /(^|[\s"'(=:[{])(?:[A-Za-z]:[\\/]|\/)(?:[^\s"'`<>|,;:()[\]{}]+)/g;
 
 export function scrubFilesystemPaths(value) {
   return String(value).replace(FILESYSTEM_PATH_LEAK_RE, '$1[REDACTED_PATH]');
@@ -164,14 +135,7 @@ export function sanitizeDeepValue(
     const cloned = [];
     seen.set(value, cloned);
     for (const item of value) {
-      cloned.push(
-        sanitizeDeepValue(
-          item,
-          secrets,
-          { singleLine, omitStack, diagnostic },
-          seen,
-        ),
-      );
+      cloned.push(sanitizeDeepValue(item, secrets, { singleLine, omitStack, diagnostic }, seen));
     }
     return cloned;
   }
@@ -185,12 +149,7 @@ export function sanitizeDeepValue(
         ? scrubConfiguredSecrets(safeKey, secrets).split(/\r?\n/)[0]
         : scrubConfiguredSecrets(safeKey, secrets);
       Object.defineProperty(cloned, scrubbedKey, {
-        value: sanitizeDeepValue(
-          item,
-          secrets,
-          { singleLine, omitStack, diagnostic },
-          seen,
-        ),
+        value: sanitizeDeepValue(item, secrets, { singleLine, omitStack, diagnostic }, seen),
         enumerable: true,
         configurable: true,
         writable: true,
@@ -202,9 +161,7 @@ export function sanitizeDeepValue(
 }
 
 export function createSanitizer({ env, configuredConfig, extraSecrets }) {
-  const discoveredSecrets = new Set(
-    collectSecrets(env, configuredConfig, extraSecrets),
-  );
+  const discoveredSecrets = new Set(collectSecrets(env, configuredConfig, extraSecrets));
 
   const rememberConfig = (config) => {
     for (const secret of collectSecrets(env, config, extraSecrets)) {
@@ -213,17 +170,10 @@ export function createSanitizer({ env, configuredConfig, extraSecrets }) {
   };
 
   const activeSecrets = () =>
-    normalizeSecrets([
-      ...discoveredSecrets,
-      ...collectSecrets(env, configuredConfig, extraSecrets),
-    ]);
+    normalizeSecrets([...discoveredSecrets, ...collectSecrets(env, configuredConfig, extraSecrets)]);
 
   const sanitizeToolPayload = (payload, isError) =>
-    sanitizeDeepValue(
-      payload,
-      activeSecrets(),
-      isError ? { singleLine: true, omitStack: true, diagnostic: true } : {},
-    );
+    sanitizeDeepValue(payload, activeSecrets(), isError ? { singleLine: true, omitStack: true, diagnostic: true } : {});
 
   const sanitizeRpcError = (error) =>
     sanitizeDeepValue(error, activeSecrets(), {
@@ -236,14 +186,9 @@ export function createSanitizer({ env, configuredConfig, extraSecrets }) {
     scrubFilesystemPaths(scrubConfiguredSecrets(value, activeSecrets())).split(/\r?\n/)[0];
 
   const safeTemplateName = (name, secrets = activeSecrets()) =>
-    sanitizeTemplateDiagnostic(
-      typeof name === 'string' ? name : String(name ?? ''),
-      secrets,
-      128,
-    );
+    sanitizeTemplateDiagnostic(typeof name === 'string' ? name : String(name ?? ''), secrets, 128);
 
-  const sanitizeTemplateOutward = (payload, secrets = activeSecrets()) =>
-    sanitizeTemplatePayload(payload, secrets);
+  const sanitizeTemplateOutward = (payload, secrets = activeSecrets()) => sanitizeTemplatePayload(payload, secrets);
 
   const sanitizeTemplateErrorEnvelope = (result, secrets = activeSecrets()) => {
     if (!result || typeof result !== 'object' || Array.isArray(result)) {

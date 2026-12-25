@@ -250,3 +250,20 @@ Report back:
   by trimmed thread root, with deterministic `context_hint` on inbound
   records); and MCP `feed_dedup` is opt-in live-only (never env/config-enabled
   and rejected for `dry_run: true`).
+
+## Local repository guardrails (Git clones)
+
+When working in a Git clone of `agent-lark-ui` (contributing or running a coding agent on the repository itself):
+
+- Running `npm install` (or `npm ci`) runs the `prepare` script (`node scripts/install-git-hooks.mjs`), which configures Git `core.hooksPath` to `.githooks` automatically unless a custom `core.hooksPath` is already set.
+- Published npm installs and non-Git directories skip hook installation cleanly with exit code `0`.
+- Every local `git commit` runs `.githooks/pre-commit`, which executes `npm run lint` (`check:leaks`, `check:docs-onboarding`, `check:links`) and `npm run typecheck` (`check:arch`) and blocks the commit if any check exits non-zero.
+- To register the hook manually or run the full CI-parity guardrail suite locally, see `AGENTS.md` and run:
+
+```sh
+node scripts/install-git-hooks.mjs
+npm run lint
+npm run typecheck
+npm run build
+npm test
+```

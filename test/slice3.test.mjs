@@ -141,13 +141,13 @@ test('protocol accepts optional trimmed subject_id and subject_revision', () => 
 
 test('protocol rejects malformed subject_id and subject_revision', () => {
   for (const field of ['subject_id', 'subject_revision']) {
-    for (const [label, value] of [
+    for (const [label, value] of /** @type {any[]} */ ([
       ['number', 42],
       ['blank', '   '],
       ['too long', 'x'.repeat(201)],
       ['C0 control', 'abc\u0001def'],
       ['C1 control', 'abc\u0085def'],
-    ]) {
+    ])) {
       const result = validateDecisionRequest(approval({ [field]: value }));
       assert.equal(result.ok, false, `${field} ${label} must be rejected`);
       assert.ok(
@@ -166,7 +166,7 @@ test('buildActionValue and parseActionValue carry subject_revision only when pre
   const value = buildActionValue(withSubject, 'approve');
   assert.equal(value.subject_revision, 'abc1234');
   const parsed = parseActionValue(value);
-  assert.equal(parsed.subject_revision, 'abc1234');
+  assert.equal(/** @type {any} */ (parsed).subject_revision, 'abc1234');
 
   const bare = normalized();
   const bareValue = buildActionValue(bare, 'approve');
@@ -399,7 +399,8 @@ test('DEFAULT_PROCESSING_LEASE_MS is 2 minutes and invalid lease configs fail cl
   assert.equal(DEFAULT_PROCESSING_LEASE_MS, 120_000);
   for (const bad of [0, -1, 1.5, NaN, Infinity, '1000', null]) {
     assert.throws(
-      () => new HitlRequestStore({ filePath: path.join(tmpDir(t), 'r.json'), processingLeaseMs: bad }),
+      () =>
+        new HitlRequestStore({ filePath: path.join(tmpDir(t), 'r.json'), processingLeaseMs: /** @type {any} */ (bad) }),
       HitlStoreError,
     );
   }
@@ -457,11 +458,7 @@ test('beginProcessing reclaims a stale reservation but blocks an active one', (t
     '2026-12-17T05:59:50.000Z',
   );
 
-  const blocked = store.beginProcessing(
-    'req_s3_1',
-    { choice_id: 'reject' },
-    '2026-12-17T05:59:55.000Z',
-  );
+  const blocked = store.beginProcessing('req_s3_1', { choice_id: 'reject' }, '2026-12-17T05:59:55.000Z');
   assert.equal(blocked.ok, false);
   assert.equal(blocked.reason, 'already_processing');
 
@@ -523,7 +520,11 @@ test('renderCancelledDecisionCard is locked, grey and shows the cancellation rea
 // 5. Callback handler lifecycle + revision guard + lease recovery
 // ---------------------------------------------------------------------------
 
-function setupCallback(t, { requestOverrides = {}, handlerOptions = [], seed } = {}) {
+/**
+ * @param {any} t
+ * @param {{ requestOverrides?: Record<string, any>, handlerOptions?: { storeOptions?: Record<string, any>, handler?: Record<string, any> }, seed?: (store: HitlRequestStore) => void }} [options]
+ */
+function setupCallback(t, { requestOverrides = {}, handlerOptions = {}, seed = undefined } = {}) {
   const store = new HitlRequestStore({
     filePath: path.join(tmpDir(t), 'r.json'),
     now: () => new Date('2026-12-17T06:00:00.000Z'),
@@ -591,9 +592,7 @@ test('callback handler fails closed on subject_revision mismatch', async (t) => 
       subject_revision: 'rev2',
     },
   });
-  const response = await handler(
-    cardActionEvent({ valueOverrides: { subject_revision: 'rev1' } }),
-  );
+  const response = await handler(cardActionEvent({ valueOverrides: { subject_revision: 'rev1' } }));
   assertStrictFeishuResponse(response);
   assert.equal(response.toast.type, 'warning');
   assert.match(response.toast.content, /对象版本已更新/);
@@ -668,7 +667,7 @@ test('callback handler honors a custom shorter processingLeaseMs', async (t) => 
 // 6. CLI / sendDecisionRequest lifecycle + superseding
 // ---------------------------------------------------------------------------
 
-function mockClient({ patchImpl } = {}) {
+function mockClient({ patchImpl = undefined } = {}) {
   const created = [];
   const patched = [];
   return {
@@ -857,10 +856,12 @@ test('CLI --invalidate / --cancel support dry-run and live patching', async (t) 
 
   const { client, patched } = mockClient();
   const liveIo = captureIo();
-  code = await main(
-    ['--cancel', 'req_cli_can', '--reason', '撤回', '--store', storePath, '--json'],
-    { env: {}, client, stdout: liveIo.stdout, stderr: liveIo.stderr },
-  );
+  code = await main(['--cancel', 'req_cli_can', '--reason', '撤回', '--store', storePath, '--json'], {
+    env: {},
+    client,
+    stdout: liveIo.stdout,
+    stderr: liveIo.stderr,
+  });
   assert.equal(code, 0, liveIo.err);
   const live = JSON.parse(liveIo.out);
   assert.equal(live.ok, true);
@@ -870,10 +871,11 @@ test('CLI --invalidate / --cancel support dry-run and live patching', async (t) 
   assert.equal(new HitlRequestStore({ filePath: storePath }).get('req_cli_can').status, 'cancelled');
 
   const badIo = captureIo();
-  code = await main(
-    ['--invalidate', 'req_x', '--cancel', 'req_y'],
-    { env: {}, stdout: badIo.stdout, stderr: badIo.stderr },
-  );
+  code = await main(['--invalidate', 'req_x', '--cancel', 'req_y'], {
+    env: {},
+    stdout: badIo.stdout,
+    stderr: badIo.stderr,
+  });
   assert.equal(code, 2);
 });
 
@@ -887,10 +889,12 @@ test('CLI --cancel refuses to overwrite a resolved decision', async (t) => {
   });
   store.resolve('req_done', { choice_id: 'approve' });
   const io = captureIo();
-  const code = await main(
-    ['--cancel', 'req_done', '--store', storePath, '--json'],
-    { env: {}, client: mockClient().client, stdout: io.stdout, stderr: io.stderr },
-  );
+  const code = await main(['--cancel', 'req_done', '--store', storePath, '--json'], {
+    env: {},
+    client: mockClient().client,
+    stdout: io.stdout,
+    stderr: io.stderr,
+  });
   assert.equal(code, 1);
   const result = JSON.parse(io.out);
   assert.equal(result.ok, false);
@@ -904,8 +908,7 @@ test('CLI --cancel refuses to overwrite a resolved decision', async (t) => {
 
 function parseToolResponse(response) {
   assert.ok(response && !response.error, JSON.stringify(response));
-  const payload = response.result.structuredContent ??
-    JSON.parse(response.result.content[0].text);
+  const payload = response.result.structuredContent ?? JSON.parse(response.result.content[0].text);
   return { result: response.result, payload };
 }
 
@@ -988,14 +991,14 @@ test('MCP lifecycle tools fail closed on invalid args and resolved records', asy
   store.resolve('req_mcp_done', { choice_id: 'approve' });
   const server = createMcpServer({ env: {}, storePath });
 
-  for (const [label, name, args] of [
+  for (const [label, name, args] of /** @type {any[]} */ ([
     ['missing request_id', 'invalidate_decision_card', {}],
     ['extra key', 'invalidate_decision_card', { request_id: 'req_x', extra: true }],
     ['bad request_id', 'cancel_decision_card', { request_id: '!bad!' }],
     ['wrong dry_run type', 'cancel_decision_card', { request_id: 'req_x', dry_run: 'true' }],
     ['blank reason', 'invalidate_decision_card', { request_id: 'req_x', reason: '   ' }],
     ['control reason', 'invalidate_decision_card', { request_id: 'req_x', reason: 'a\u0001b' }],
-  ]) {
+  ])) {
     const called = await callTool(server, 1, name, args);
     assert.equal(called.result.isError, true, label);
     assert.equal(called.payload.ok, false, label);

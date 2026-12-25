@@ -5,16 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 
-import {
-  createInboundInbox,
-  deriveBatchId,
-  deriveBatchKey,
-  deriveTopicBatchId,
-} from '../src/inbound-inbox.mjs';
-import {
-  claimInboundQueue,
-  createConfiguredInbox,
-} from '../src/inbox-consumer.mjs';
+import { createInboundInbox, deriveBatchId, deriveBatchKey, deriveTopicBatchId } from '../src/inbound-inbox.mjs';
+import { claimInboundQueue, createConfiguredInbox } from '../src/inbox-consumer.mjs';
 
 function scrubber(text) {
   return String(text).replace(/top-secret-token/g, '[redacted]');
@@ -64,7 +56,10 @@ function enqueueReady(inbox, overrides = {}) {
   markReady(inbox, overrides.message_id ?? 'om_1');
 }
 
-function deliverBatch(inbox, { chatId = 'oc_1', ids, rootId = '', at = 1_000, dispatchAt = 1_100, ackAt } = {}) {
+function deliverBatch(
+  inbox,
+  { chatId = 'oc_1', ids = undefined, rootId = '', at = 1_000, dispatchAt = 1_100, ackAt = undefined } = {},
+) {
   for (const id of ids) {
     enqueueReady(inbox, { message_id: id, chat_id: chatId, root_id: rootId });
   }
@@ -94,9 +89,7 @@ test('V11-T2 append: fresh follow-up same trimmed root references prior batch an
   const prior = deliverBatch(inbox, { ids: ['om_a', 'om_b'], rootId: '  root-x  ' });
   const priorBatchId = prior[0].batch_id;
   const priorFiles = revisionFiles(dir);
-  const priorContents = priorFiles.map((name) =>
-    fs.readFileSync(path.join(dir, name), 'utf8'),
-  );
+  const priorContents = priorFiles.map((name) => fs.readFileSync(path.join(dir, name), 'utf8'));
 
   state.t = 2_000;
   enqueueReady(inbox, { message_id: 'om_c', root_id: ' root-x ' });
@@ -124,10 +117,7 @@ test('V11-T2 append: fresh follow-up same trimmed root references prior batch an
   const claimed = consumerClaim.batches[0].records;
   assert.equal(claimed.length, 2);
   assert.equal(inbox.batchIdFor('oc_1', ['om_c', 'om_d']), expectedBatchId);
-  assert.equal(
-    inbox.batchKeyFor('oc_1', ['om_c', 'om_d']),
-    `inbound:${expectedBatchId}`,
-  );
+  assert.equal(inbox.batchKeyFor('oc_1', ['om_c', 'om_d']), `inbound:${expectedBatchId}`);
   for (const record of claimed) {
     assert.deepEqual(record.append_of, expectedAppend);
     assert.deepEqual(inbox.recordFor(record.message_id).append_of, expectedAppend);
@@ -235,9 +225,7 @@ test('V11-T2 append: equal sort keys tie-break by batch_id ascending', (t) => {
   const follow = inbox.claimBatch('oc_1', { at: 600 });
   const expectedId = [claimedA[0].batch_id, claimedB[0].batch_id].sort()[0];
   assert.equal(follow[0].append_of.batch_id, expectedId);
-  assert.deepEqual(follow[0].append_of.message_ids, [
-    expectedId === claimedA[0].batch_id ? 'om_a' : 'om_b',
-  ]);
+  assert.deepEqual(follow[0].append_of.message_ids, [expectedId === claimedA[0].batch_id ? 'om_a' : 'om_b']);
 });
 
 test('V11-T2 append: mixed, empty, whitespace, cross-chat and cross-root cases yield null', (t) => {
@@ -317,10 +305,7 @@ test('V11-T2 append: recalled prior batches and recalled annotated batches are e
 
 test('V11-T2 append: appendMerge option false disables append_of and non-boolean throws', (t) => {
   const dir = inboxDir(t);
-  assert.throws(
-    () => createInboundInbox({ dir, scrubber, appendMerge: 'false' }),
-    /appendMerge must be a boolean/,
-  );
+  assert.throws(() => createInboundInbox({ dir, scrubber, appendMerge: 'false' }), /appendMerge must be a boolean/);
   const inbox = createInboundInbox({
     dir,
     now: () => 2_000,
@@ -421,10 +406,7 @@ test('V11-T2 append: requeueUnacked preserves identical non-null and clears mixe
     for (const record of requeued) assert.equal(record.append_of, null);
     assert.equal(inbox.recordFor('om_x').append_of, null);
     assert.equal(inbox.recordFor('om_z').append_of, null);
-    assert.equal(
-      inbox.recordFor('om_x').batch_id,
-      deriveBatchId('oc_1', ['om_x', 'om_z']),
-    );
+    assert.equal(inbox.recordFor('om_x').batch_id, deriveBatchId('oc_1', ['om_x', 'om_z']));
   }
 });
 
@@ -469,7 +451,6 @@ test('V11-T2 append: batchByRoot topic batch ids remain unchanged with append_of
     root_id: 'root-r',
   });
 });
-
 
 test('V11-T2 append: append_of message_ids use deterministic code-unit ordering', (t) => {
   const { inbox, state } = makeEnv(t);
@@ -545,9 +526,7 @@ test('V11-T2 append: appendMerge false suppresses persisted append_of on preview
       appendMerge: false,
     });
     const preview = disabled.peekUnacked({ chatId: 'oc_1' });
-    const receivedBatch = preview.batches.find((batch) =>
-      batch.message_ids.includes('om_a'),
-    );
+    const receivedBatch = preview.batches.find((batch) => batch.message_ids.includes('om_a'));
     assert.equal(receivedBatch.append_of, null);
     for (const record of receivedBatch.records) assert.equal(record.append_of, null);
     const claimed = disabled.claimBatch('oc_1', { at: 3_000 });

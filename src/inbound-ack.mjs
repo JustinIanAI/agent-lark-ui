@@ -15,6 +15,7 @@
 export const DEFAULT_ACK_DISPATCH_WAIT_MS = 2000;
 export const ACK_DISPATCH_POLL_MS = 50;
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const SAFE_ERROR_CODES = new Set([
   'INBOX_CORRUPT',
@@ -33,8 +34,7 @@ const MESSAGES = Object.freeze({
   INBOX_NOT_CONFIGURED: 'AGENT_LARK_INBOUND_INBOX_DIR is not configured.',
   INBOX_INVALID_MESSAGE_ID:
     'message_id must be a non-empty string of at most 256 characters without control characters.',
-  INBOX_INVALID_LEASE_ID:
-    'lease_id must be a non-empty string of at most 128 characters without control characters.',
+  INBOX_INVALID_LEASE_ID: 'lease_id must be a non-empty string of at most 128 characters without control characters.',
   INBOX_ACK_TARGET_UNKNOWN: 'No inbox record exists for this message_id.',
   INBOX_RECALLED: 'The inbox target message was recalled.',
   INBOX_INVALID_TRANSITION: 'The inbox target is not in an ackable state.',
@@ -122,10 +122,7 @@ function commitFailure(messageId, code) {
 }
 
 function isRecalledRecord(record) {
-  return (
-    record?.state === 'recalled' ||
-    (record?.recalled_at !== undefined && record?.recalled_at !== null)
-  );
+  return record?.state === 'recalled' || (record?.recalled_at !== undefined && record?.recalled_at !== null);
 }
 
 function normalizeWaitArgs({ timeoutMs, pollMs }) {
@@ -134,9 +131,7 @@ function normalizeWaitArgs({ timeoutMs, pollMs }) {
       ? timeoutMs
       : DEFAULT_ACK_DISPATCH_WAIT_MS;
   const pollMsSafe =
-    typeof pollMs === 'number' && Number.isFinite(pollMs) && pollMs > 0
-      ? pollMs
-      : ACK_DISPATCH_POLL_MS;
+    typeof pollMs === 'number' && Number.isFinite(pollMs) && pollMs > 0 ? pollMs : ACK_DISPATCH_POLL_MS;
   return { timeoutMs: timeoutMsSafe, pollMs: pollMsSafe };
 }
 
@@ -147,14 +142,19 @@ function defaultSleep(ms) {
 /**
  * Read-only preflight for acknowledging one inbox message.
  *
- * @param {object} params
+ * @param {object} [params]
  * @param {object} [params.inbox] durable inbox produced by `createInboundInbox`
- * @param {string} params.messageId inbox target message_id
+ * @param {string} [params.messageId] inbox target message_id
  * @param {string} [params.leaseId] claim lease id (required for `in_flight`)
  * @param {number|Function} [params.now] epoch-millisecond clock
  * @returns {{ok: boolean, action?: 'ack'|'ackClaimed'|'none', status?: string, code?: string, message?: string}}
  */
-export function preflightInboundAck({ inbox, messageId, leaseId, now } = {}) {
+export function preflightInboundAck({
+  inbox = undefined,
+  messageId = undefined,
+  leaseId = undefined,
+  now = undefined,
+} = {}) {
   const id = normalizeMessageId(messageId);
   if (id === null) return preflightError('INBOX_INVALID_MESSAGE_ID');
 
@@ -198,6 +198,11 @@ export function preflightInboundAck({ inbox, messageId, leaseId, now } = {}) {
   return preflightError('INBOX_INVALID_TRANSITION');
 }
 
+/**
+ * @param {any} record
+ * @param {string} id
+ * @returns {{ ok: true, status: 'recalled' | 'already_acked' | 'dead_letter', message_id: string } | null}
+ */
 function terminalOutcomeFor(record, id) {
   if (isRecalledRecord(record)) return { ok: true, status: 'recalled', message_id: id };
   if (record?.state === 'acked') return { ok: true, status: 'already_acked', message_id: id };
@@ -222,14 +227,19 @@ function rereadTerminal(inbox, id) {
  * Terminal records (`acked`, `dead_letter`, `recalled`) are read-only no-ops;
  * `received`/unknown/lease failures return sanitized failed results.
  *
- * @param {object} params
- * @param {object} [params.inbox]
- * @param {string} params.messageId
+ * @param {object} [params]
+ * @param {any} [params.inbox]
+ * @param {string} [params.messageId]
  * @param {string} [params.leaseId]
  * @param {number|Function} [params.now] epoch-millisecond clock
- * @returns {{ok: boolean, status: 'acked'|'already_acked'|'dead_letter'|'recalled'|'failed', message_id?: string, code?: string, message?: string}}
+ * @returns {{ok: boolean, status: string, message_id?: string, code?: string, message?: string}}
  */
-export function commitInboundAck({ inbox, messageId, leaseId, now } = {}) {
+export function commitInboundAck({
+  inbox = undefined,
+  messageId = undefined,
+  leaseId = undefined,
+  now = undefined,
+} = {}) {
   const id = normalizeMessageId(messageId);
   if (id === null) {
     return {
@@ -329,23 +339,24 @@ export function commitInboundAck({ inbox, messageId, leaseId, now } = {}) {
  * `in_flight` (e.g. the push bridge marks it dispatched) or the timeout
  * elapses. Never writes, never creates directories, never throws.
  *
- * @param {object} params
- * @param {object} [params.inbox]
- * @param {string} params.messageId
+ * @param {object} [params]
+ * @param {any} [params.inbox]
+ * @param {string} [params.messageId]
  * @param {string} [params.leaseId]
  * @param {number} [params.timeoutMs]
  * @param {number} [params.pollMs]
  * @param {(ms: number) => Promise<void>|void} [params.sleep]
  * @param {number|Function} [params.now]
+ * @returns {Promise<Record<string, any>>}
  */
 export async function waitForAckablePreflight({
-  inbox,
-  messageId,
-  leaseId,
+  inbox = undefined,
+  messageId = undefined,
+  leaseId = undefined,
   timeoutMs = DEFAULT_ACK_DISPATCH_WAIT_MS,
   pollMs = ACK_DISPATCH_POLL_MS,
   sleep = defaultSleep,
-  now,
+  now = undefined,
 } = {}) {
   try {
     const preflightNow = () => readNow(now);
@@ -384,9 +395,9 @@ export async function waitForAckablePreflight({
  * `in_flight` (push bridge `markDispatched` race). A recall observed before
  * or during the wait returns terminal `{ok: true, status: 'recalled'}`.
  *
- * @param {object} params
- * @param {object} [params.inbox]
- * @param {string} params.messageId
+ * @param {object} [params]
+ * @param {any} [params.inbox]
+ * @param {string} [params.messageId]
  * @param {string} [params.leaseId]
  * @param {number} [params.timeoutMs]
  * @param {number} [params.pollMs]
@@ -394,13 +405,13 @@ export async function waitForAckablePreflight({
  * @param {number|Function} [params.now]
  */
 export async function waitForDispatchedAck({
-  inbox,
-  messageId,
-  leaseId,
+  inbox = undefined,
+  messageId = undefined,
+  leaseId = undefined,
   timeoutMs = DEFAULT_ACK_DISPATCH_WAIT_MS,
   pollMs = ACK_DISPATCH_POLL_MS,
   sleep = defaultSleep,
-  now,
+  now = undefined,
 } = {}) {
   let id = null;
   try {

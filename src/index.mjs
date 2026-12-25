@@ -263,7 +263,6 @@ export {
   getReleaseApprovalSchema,
 } from './templates/release-approval.mjs';
 
-
 export {
   INFO_REQUEST_TEMPLATE,
   INFO_REQUEST_SCHEMA_VERSION,

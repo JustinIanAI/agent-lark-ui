@@ -11,12 +11,7 @@ import {
   buildReplyPayloads,
   deliverReply,
 } from '../src/reply.mjs';
-import {
-  REPLY_USAGE,
-  UsageError,
-  main,
-  parseReplyArgs,
-} from '../src/reply-cli.mjs';
+import { REPLY_USAGE, UsageError, main, parseReplyArgs } from '../src/reply-cli.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 
@@ -41,7 +36,14 @@ function mockClient() {
 
 function capture() {
   let text = '';
-  return { stream: { write: (chunk) => { text += chunk; } }, read: () => text };
+  return {
+    stream: {
+      write: (chunk) => {
+        text += chunk;
+      },
+    },
+    read: () => text,
+  };
 }
 
 test('card format auto-promotes a leading ATX heading into header.title with default blue template', async () => {
@@ -58,9 +60,7 @@ test('card format auto-promotes a leading ATX heading into header.title with def
     template: 'blue',
     title: { tag: 'plain_text', content: '发布周报' },
   });
-  assert.deepEqual(card.body.elements, [
-    { tag: 'markdown', content: '本周发布 **3** 个服务。' },
-  ]);
+  assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: '本周发布 **3** 个服务。' }]);
 });
 
 test('card format honors --template on an auto-promoted heading', async () => {
@@ -92,8 +92,7 @@ test('card format fails closed with MISSING_CARD_TITLE under --strict when there
           strict: true,
         });
       })(),
-      (error) =>
-        error instanceof UsageError && /MISSING_CARD_TITLE/.test(error.message),
+      (error) => error instanceof UsageError && /MISSING_CARD_TITLE/.test(error.message),
       `text=${JSON.stringify(text)}`,
     );
   }
@@ -121,9 +120,7 @@ test('card format rejects --no-header combined with --title or --template', asyn
     ['--template', 'green'],
   ]) {
     assert.throws(
-      () => parseReplyArgs([
-        '--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--no-header', ...extra,
-      ]),
+      () => parseReplyArgs(['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--no-header', ...extra]),
       (error) => error instanceof UsageError && /--no-header/.test(error.message),
       `extra=${JSON.stringify(extra)}`,
     );
@@ -136,7 +133,8 @@ test('card format rejects --template with --format text or --no-header', async (
     /--template is only supported with --format card/,
   );
   assert.throws(
-    () => parseReplyArgs(['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--no-header', '--template', 'green']),
+    () =>
+      parseReplyArgs(['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--no-header', '--template', 'green']),
     /--no-header/,
   );
 });
@@ -228,9 +226,7 @@ test('explicit --title keeps a different leading heading instead of stripping it
 
   const card = JSON.parse(calls[0].params.data.content);
   assert.equal(card.header.title.content, 'Demo');
-  assert.deepEqual(card.body.elements, [
-    { tag: 'markdown', content: '# Other\n\nbody' },
-  ]);
+  assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: '# Other\n\nbody' }]);
 });
 
 test('multi-chunk card replies preserve the promoted header with (n/N) suffixes', async () => {
@@ -396,8 +392,7 @@ test('F2: an over-long auto-promoted heading fails closed with UsageError', () =
   const longHeading = '# ' + 'a'.repeat(MAX_REPLY_TITLE_LENGTH + 1);
   assert.throws(
     () => buildReplyPayloads({ text: `${longHeading}\n\nbody`, format: 'card' }),
-    (error) =>
-      error instanceof UsageError && /--title/i.test(error.message),
+    (error) => error instanceof UsageError && /--title/i.test(error.message),
   );
 });
 
@@ -409,11 +404,12 @@ test('F2: a heading with control characters (BEL) fails closed with UsageError, 
   );
   const longBel = '# ' + 'a'.repeat(215) + '\u0007';
   assert.throws(
-    () => buildReplyPayloads({
-      text: `${longBel}\n\nbody`,
-      format: 'card',
-      maxChars: 8,
-    }),
+    () =>
+      buildReplyPayloads({
+        text: `${longBel}\n\nbody`,
+        format: 'card',
+        maxChars: 8,
+      }),
     (error) => error instanceof UsageError && /--title/i.test(error.message),
   );
 });
@@ -555,10 +551,7 @@ function assertNoUnpairedSurrogates(value, label) {
     const code = value.charCodeAt(i);
     if (code >= 0xd800 && code <= 0xdbff) {
       const next = value.charCodeAt(i + 1);
-      assert.ok(
-        next >= 0xdc00 && next <= 0xdfff,
-        `${label}: unpaired high surrogate at ${i}`,
-      );
+      assert.ok(next >= 0xdc00 && next <= 0xdfff, `${label}: unpaired high surrogate at ${i}`);
       i += 1;
     } else if (code >= 0xdc00 && code <= 0xdfff) {
       assert.fail(`${label}: lone low surrogate at ${i}`);
@@ -631,9 +624,7 @@ test('R2 F4: explicit title is compared as plain text (no markdown stripping)', 
     title: 'foo_bar_baz',
   });
   const noDedupCard = JSON.parse(noDedup.calls[0].params.data.content);
-  assert.deepEqual(noDedupCard.body.elements, [
-    { tag: 'markdown', content: '# foobarbaz\n\nbody' },
-  ]);
+  assert.deepEqual(noDedupCard.body.elements, [{ tag: 'markdown', content: '# foobarbaz\n\nbody' }]);
 
   // `Demo` explicit title vs ``# `Demo` `` heading: DOES dedup.
   const dedup = mockClient();
@@ -686,10 +677,9 @@ test('R3 F4-2: explicit-title dedup is single-pass (no double stripping)', async
     format: 'card',
     title: 'literal',
   });
-  assert.deepEqual(
-    JSON.parse(noDedup1.calls[0].params.data.content).body.elements,
-    [{ tag: 'markdown', content: '# `**literal**`\n\nbody' }],
-  );
+  assert.deepEqual(JSON.parse(noDedup1.calls[0].params.data.content).body.elements, [
+    { tag: 'markdown', content: '# `**literal**`\n\nbody' },
+  ]);
 
   // Visible heading is *literal* (escape unescaped) !== 'literal'.
   const noDedup2 = mockClient();
@@ -700,10 +690,9 @@ test('R3 F4-2: explicit-title dedup is single-pass (no double stripping)', async
     format: 'card',
     title: 'literal',
   });
-  assert.deepEqual(
-    JSON.parse(noDedup2.calls[0].params.data.content).body.elements,
-    [{ tag: 'markdown', content: '# \\*literal\\*\n\nbody' }],
-  );
+  assert.deepEqual(JSON.parse(noDedup2.calls[0].params.data.content).body.elements, [
+    { tag: 'markdown', content: '# \\*literal\\*\n\nbody' },
+  ]);
 
   // Visible heading is **literal** === '**literal**' -> DOES dedup.
   const dedup = mockClient();
@@ -714,59 +703,31 @@ test('R3 F4-2: explicit-title dedup is single-pass (no double stripping)', async
     format: 'card',
     title: '**literal**',
   });
-  assert.deepEqual(
-    JSON.parse(dedup.calls[0].params.data.content).body.elements,
-    [{ tag: 'markdown', content: 'body' }],
-  );
+  assert.deepEqual(JSON.parse(dedup.calls[0].params.data.content).body.elements, [
+    { tag: 'markdown', content: 'body' },
+  ]);
 });
 
 test('R3 F4-1: multi-backtick code spans match by exact length', () => {
-  assert.equal(
-    extractLeadingCardHeading('# ``code ` tick``\n\nbody').title,
-    'code ` tick',
-  );
+  assert.equal(extractLeadingCardHeading('# ``code ` tick``\n\nbody').title, 'code ` tick');
   // A lone backtick run with no matching close stays literal.
-  assert.equal(
-    extractLeadingCardHeading('# `unclosed\n\nbody').title,
-    '`unclosed',
-  );
+  assert.equal(extractLeadingCardHeading('# `unclosed\n\nbody').title, '`unclosed');
 });
 
 test('R3 F4-1: full CommonMark ASCII punctuation escapes unescape', () => {
-  assert.equal(
-    extractLeadingCardHeading('# A \\& B \\? C \\: D \\/ E\n\nbody').title,
-    'A & B ? C : D / E',
-  );
+  assert.equal(extractLeadingCardHeading('# A \\& B \\? C \\: D \\/ E\n\nbody').title, 'A & B ? C : D / E');
 });
 
 test('R3 F4-1: Unicode-aware intraword underscore flanking', () => {
-  assert.equal(
-    extractLeadingCardHeading('# 中文_foo_中文\n\nbody').title,
-    '中文_foo_中文',
-  );
-  assert.equal(
-    extractLeadingCardHeading('# 中文 _foo_ 中文\n\nbody').title,
-    '中文 foo 中文',
-  );
-  assert.equal(
-    extractLeadingCardHeading('# a__b__c\n\nbody').title,
-    'a__b__c',
-  );
+  assert.equal(extractLeadingCardHeading('# 中文_foo_中文\n\nbody').title, '中文_foo_中文');
+  assert.equal(extractLeadingCardHeading('# 中文 _foo_ 中文\n\nbody').title, '中文 foo 中文');
+  assert.equal(extractLeadingCardHeading('# a__b__c\n\nbody').title, 'a__b__c');
 });
 
 test('R3 F4-1: emphasis wrapping a literal token strips cleanly', () => {
-  assert.equal(
-    extractLeadingCardHeading('# **Release** `v1`\n\nbody').title,
-    'Release v1',
-  );
-  assert.equal(
-    extractLeadingCardHeading('# **`v1`**\n\nbody').title,
-    'v1',
-  );
-  assert.equal(
-    extractLeadingCardHeading('# **foo \\& bar**\n\nbody').title,
-    'foo & bar',
-  );
+  assert.equal(extractLeadingCardHeading('# **Release** `v1`\n\nbody').title, 'Release v1');
+  assert.equal(extractLeadingCardHeading('# **`v1`**\n\nbody').title, 'v1');
+  assert.equal(extractLeadingCardHeading('# **foo \\& bar**\n\nbody').title, 'foo & bar');
 });
 
 // --- Strategy B: never-block fallback + warnings[] + --strict -------------
@@ -784,8 +745,10 @@ test('Strategy B: default card format never blocks on unheaded prose', async () 
   assert.deepEqual(result.warnings, [
     {
       code: 'IMPLICIT_TITLE_FALLBACK',
-      message: 'Card 2.0 reply had no --title and no leading Markdown heading; derived a fallback header title so delivery was not blocked.',
-      suggestion: 'Pass --title "<title>" --template <color> (or start the Markdown with a #/## heading) to control the card header explicitly.',
+      message:
+        'Card 2.0 reply had no --title and no leading Markdown heading; derived a fallback header title so delivery was not blocked.',
+      suggestion:
+        'Pass --title "<title>" --template <color> (or start the Markdown with a #/## heading) to control the card header explicitly.',
     },
   ]);
   const card = JSON.parse(calls[0].params.data.content);
@@ -794,9 +757,7 @@ test('Strategy B: default card format never blocks on unheaded prose', async () 
     title: { tag: 'plain_text', content: '部署完成，全部测试通过' },
   });
   // Full body intact — the first prose sentence is NOT stripped.
-  assert.deepEqual(card.body.elements, [
-    { tag: 'markdown', content: '部署完成，全部测试通过' },
-  ]);
+  assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: '部署完成，全部测试通过' }]);
 });
 
 test('Strategy B: fallback title is UTF-16-safe truncated to <=40 units with …', () => {
@@ -816,9 +777,7 @@ test('Strategy B: fallback strips list/quote markers and inline Markdown', () =>
   });
   const card = JSON.parse(payloads[0].content);
   assert.equal(card.header.title.content, '部署完成：全部测试通过');
-  assert.deepEqual(card.body.elements, [
-    { tag: 'markdown', content: '- **部署完成**：*全部*测试通过\n\nmore body' },
-  ]);
+  assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: '- **部署完成**：*全部*测试通过\n\nmore body' }]);
 });
 
 test('Strategy B: code-block-only first line falls back to 通知', () => {
@@ -828,9 +787,7 @@ test('Strategy B: code-block-only first line falls back to 通知', () => {
   });
   const card = JSON.parse(payloads[0].content);
   assert.equal(card.header.title.content, '通知');
-  assert.deepEqual(card.body.elements, [
-    { tag: 'markdown', content: '```js\nconst x = 1;\n```\n\nbody text' },
-  ]);
+  assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: '```js\nconst x = 1;\n```\n\nbody text' }]);
 });
 
 test('Strategy B: AGENT_LARK_DEFAULT_TITLE overrides the fallback default', () => {
@@ -839,17 +796,13 @@ test('Strategy B: AGENT_LARK_DEFAULT_TITLE overrides the fallback default', () =
     format: 'card',
     env: { AGENT_LARK_DEFAULT_TITLE: '自定义标题' },
   });
-  assert.equal(
-    JSON.parse(payloads[0].content).header.title.content,
-    '自定义标题',
-  );
+  assert.equal(JSON.parse(payloads[0].content).header.title.content, '自定义标题');
 });
 
 test('Strategy B: strict mode fails closed on unheaded prose', () => {
   assert.throws(
     () => buildReplyPayloads({ text: '部署完成', format: 'card', strict: true }),
-    (error) =>
-      error instanceof UsageError && /MISSING_CARD_TITLE/.test(error.message),
+    (error) => error instanceof UsageError && /MISSING_CARD_TITLE/.test(error.message),
   );
 });
 
@@ -863,10 +816,7 @@ test('Strategy B: explicit title and promoted headings emit zero warnings', asyn
     title: 'Other',
   });
   assert.deepEqual(explicitResult.warnings, []);
-  assert.equal(
-    JSON.parse(explicit.calls[0].params.data.content).header.title.content,
-    'Other',
-  );
+  assert.equal(JSON.parse(explicit.calls[0].params.data.content).header.title.content, 'Other');
 
   const promoted = mockClient();
   const promotedResult = await deliverReply({
@@ -876,10 +826,7 @@ test('Strategy B: explicit title and promoted headings emit zero warnings', asyn
     format: 'card',
   });
   assert.deepEqual(promotedResult.warnings, []);
-  assert.equal(
-    JSON.parse(promoted.calls[0].params.data.content).header.title.content,
-    'Heading',
-  );
+  assert.equal(JSON.parse(promoted.calls[0].params.data.content).header.title.content, 'Heading');
 });
 
 test('Strategy B: --no-header emits a headerless card with zero warnings', async () => {
@@ -897,16 +844,11 @@ test('Strategy B: --no-header emits a headerless card with zero warnings', async
 
 test('Strategy B: --strict rejects --no-header and --format text', () => {
   assert.throws(
-    () => parseReplyArgs([
-      '--chat-id', 'oc_x', '--text', 'x', '--format', 'card',
-      '--no-header', '--strict',
-    ]),
+    () => parseReplyArgs(['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--no-header', '--strict']),
     (error) => error instanceof UsageError && /--strict/.test(error.message),
   );
   assert.throws(
-    () => parseReplyArgs([
-      '--chat-id', 'oc_x', '--text', 'x', '--format', 'text', '--strict',
-    ]),
+    () => parseReplyArgs(['--chat-id', 'oc_x', '--text', 'x', '--format', 'text', '--strict']),
     (error) => error instanceof UsageError && /--strict/.test(error.message),
   );
 });
@@ -951,7 +893,10 @@ test('Strategy B: CLI --json surfaces warnings on live delivery', async () => {
   assert.equal(code, 0);
   const result = JSON.parse(out.read());
   assert.equal(result.ok, true);
-  assert.deepEqual(result.warnings.map((w) => w.code), ['IMPLICIT_TITLE_FALLBACK']);
+  assert.deepEqual(
+    result.warnings.map((w) => w.code),
+    ['IMPLICIT_TITLE_FALLBACK'],
+  );
   assert.match(err.read(), /\[warn\] IMPLICIT_TITLE_FALLBACK/);
 });
 
@@ -959,9 +904,13 @@ test('Strategy B: CLI --json surfaces warnings on live delivery', async () => {
 
 test('R5 F1: buildReplyPayloads rejects noHeader + strict with UsageError', () => {
   assert.throws(
-    () => buildReplyPayloads({
-      text: 'body', format: 'card', noHeader: true, strict: true,
-    }),
+    () =>
+      buildReplyPayloads({
+        text: 'body',
+        format: 'card',
+        noHeader: true,
+        strict: true,
+      }),
     (error) => error instanceof UsageError && /--strict/.test(error.message),
   );
 });
@@ -969,14 +918,15 @@ test('R5 F1: buildReplyPayloads rejects noHeader + strict with UsageError', () =
 test('R5 F1: deliverReply rejects noHeader + strict with UsageError and makes zero API calls', async () => {
   const { client, calls } = mockClient();
   await assert.rejects(
-    (async () => deliverReply({
-      client,
-      target: { type: 'chat', id: 'oc_target' },
-      text: 'body',
-      format: 'card',
-      noHeader: true,
-      strict: true,
-    }))(),
+    (async () =>
+      deliverReply({
+        client,
+        target: { type: 'chat', id: 'oc_target' },
+        text: 'body',
+        format: 'card',
+        noHeader: true,
+        strict: true,
+      }))(),
     (error) => error instanceof UsageError && /--strict/.test(error.message),
   );
   assert.equal(calls.length, 0);
@@ -985,21 +935,21 @@ test('R5 F1: deliverReply rejects noHeader + strict with UsageError and makes ze
 test('R5 F1: buildReplyPayloads rejects format text + strict with UsageError (not ReplyError)', () => {
   assert.throws(
     () => buildReplyPayloads({ text: 'body', format: 'text', strict: true }),
-    (error) =>
-      error instanceof UsageError && /--strict/.test(error.message),
+    (error) => error instanceof UsageError && /--strict/.test(error.message),
   );
 });
 
 test('R5 F1: deliverReply rejects format text + strict with UsageError and makes zero API calls', async () => {
   const { client, calls } = mockClient();
   await assert.rejects(
-    (async () => deliverReply({
-      client,
-      target: { type: 'chat', id: 'oc_target' },
-      text: 'body',
-      format: 'text',
-      strict: true,
-    }))(),
+    (async () =>
+      deliverReply({
+        client,
+        target: { type: 'chat', id: 'oc_target' },
+        text: 'body',
+        format: 'text',
+        strict: true,
+      }))(),
     (error) => error instanceof UsageError && /--strict/.test(error.message),
   );
   assert.equal(calls.length, 0);
@@ -1059,19 +1009,22 @@ test('R5 F3: docs/protocol.md agrees on AGENT_LARK_DEFAULT_TITLE and the warning
 });
 
 test('R5 NB-1: --env-file AGENT_LARK_DEFAULT_TITLE drives the fallback title in live delivery', async () => {
-  const envFile = path.join(
-    fs.realpathSync(os.tmpdir()),
-    `agent-lark-reply-r5-${process.pid}-${Date.now()}.env`,
-  );
+  const envFile = path.join(fs.realpathSync(os.tmpdir()), `agent-lark-reply-r5-${process.pid}-${Date.now()}.env`);
   fs.writeFileSync(envFile, 'AGENT_LARK_DEFAULT_TITLE=部署通知\n');
   try {
     const { client, calls } = mockClient();
     const out = capture();
     const code = await main(
       [
-        '--message-id', 'om_target',
-        '--text', '```js\nconst x = 1;\n```\n\nbody',
-        '--format', 'card', '--json', '--env-file', envFile,
+        '--message-id',
+        'om_target',
+        '--text',
+        '```js\nconst x = 1;\n```\n\nbody',
+        '--format',
+        'card',
+        '--json',
+        '--env-file',
+        envFile,
       ],
       {
         env: { FEISHU_APP_ID: 'cli_x', FEISHU_APP_SECRET: 'secret' },
@@ -1082,21 +1035,18 @@ test('R5 NB-1: --env-file AGENT_LARK_DEFAULT_TITLE drives the fallback title in 
     );
     assert.equal(code, 0);
     const result = JSON.parse(out.read());
-    assert.deepEqual(result.warnings.map((w) => w.code), ['IMPLICIT_TITLE_FALLBACK']);
-    assert.equal(
-      JSON.parse(calls[0].params.data.content).header.title.content,
-      '部署通知',
+    assert.deepEqual(
+      result.warnings.map((w) => w.code),
+      ['IMPLICIT_TITLE_FALLBACK'],
     );
+    assert.equal(JSON.parse(calls[0].params.data.content).header.title.content, '部署通知');
   } finally {
     fs.rmSync(envFile, { force: true });
   }
 });
 
 test('R5 NB-1: process env overrides --env-file for the fallback title', () => {
-  const envFile = path.join(
-    fs.realpathSync(os.tmpdir()),
-    `agent-lark-reply-r5-${process.pid}-${Date.now()}.env`,
-  );
+  const envFile = path.join(fs.realpathSync(os.tmpdir()), `agent-lark-reply-r5-${process.pid}-${Date.now()}.env`);
   fs.writeFileSync(envFile, 'AGENT_LARK_DEFAULT_TITLE=文件标题\n');
   try {
     const payloads = buildReplyPayloads({
@@ -1105,20 +1055,14 @@ test('R5 NB-1: process env overrides --env-file for the fallback title', () => {
       envFile,
       env: { AGENT_LARK_DEFAULT_TITLE: '进程标题' },
     });
-    assert.equal(
-      JSON.parse(payloads[0].content).header.title.content,
-      '进程标题',
-    );
+    assert.equal(JSON.parse(payloads[0].content).header.title.content, '进程标题');
     const fromFile = buildReplyPayloads({
       text: '```js\ncode\n```\n\nbody',
       format: 'card',
       envFile,
       env: {},
     });
-    assert.equal(
-      JSON.parse(fromFile[0].content).header.title.content,
-      '文件标题',
-    );
+    assert.equal(JSON.parse(fromFile[0].content).header.title.content, '文件标题');
   } finally {
     fs.rmSync(envFile, { force: true });
   }
@@ -1127,10 +1071,7 @@ test('R5 NB-1: process env overrides --env-file for the fallback title', () => {
 // --- Round 6: default .env / AGENT_ENV_FILE lookup + REPLY_USAGE warnings[]
 
 test('R6: AGENT_ENV_FILE drives the fallback default title (buildReplyPayloads)', () => {
-  const envFile = path.join(
-    fs.realpathSync(os.tmpdir()),
-    `agent-lark-reply-r6-agent-env-file-${process.pid}.env`,
-  );
+  const envFile = path.join(fs.realpathSync(os.tmpdir()), `agent-lark-reply-r6-agent-env-file-${process.pid}.env`);
   fs.writeFileSync(envFile, 'AGENT_LARK_DEFAULT_TITLE=环境文件标题\n');
   try {
     const payloads = buildReplyPayloads({
@@ -1139,40 +1080,27 @@ test('R6: AGENT_ENV_FILE drives the fallback default title (buildReplyPayloads)'
       env: {},
     });
     // Without AGENT_ENV_FILE wiring this yields 通知.
-    assert.equal(
-      JSON.parse(payloads[0].content).header.title.content,
-      '通知',
-    );
+    assert.equal(JSON.parse(payloads[0].content).header.title.content, '通知');
 
     const withFile = buildReplyPayloads({
       text: '```js\ncode\n```\n\nbody',
       format: 'card',
       env: { AGENT_ENV_FILE: envFile },
     });
-    assert.equal(
-      JSON.parse(withFile[0].content).header.title.content,
-      '环境文件标题',
-    );
+    assert.equal(JSON.parse(withFile[0].content).header.title.content, '环境文件标题');
   } finally {
     fs.rmSync(envFile, { force: true });
   }
 });
 
 test('R6: AGENT_ENV_FILE drives the fallback default title via main() live delivery', async () => {
-  const envFile = path.join(
-    fs.realpathSync(os.tmpdir()),
-    `agent-lark-reply-r6-agent-env-file-main-${process.pid}.env`,
-  );
+  const envFile = path.join(fs.realpathSync(os.tmpdir()), `agent-lark-reply-r6-agent-env-file-main-${process.pid}.env`);
   fs.writeFileSync(envFile, 'AGENT_LARK_DEFAULT_TITLE=部署通知\n');
   try {
     const { client, calls } = mockClient();
     const out = capture();
     const code = await main(
-      [
-        '--message-id', 'om_target',
-        '--text', '```js\nconst x = 1;\n```\n\nbody',
-        '--format', 'card', '--json',
-      ],
+      ['--message-id', 'om_target', '--text', '```js\nconst x = 1;\n```\n\nbody', '--format', 'card', '--json'],
       {
         env: {
           FEISHU_APP_ID: 'cli_x',
@@ -1186,44 +1114,34 @@ test('R6: AGENT_ENV_FILE drives the fallback default title via main() live deliv
     );
     assert.equal(code, 0);
     const result = JSON.parse(out.read());
-    assert.deepEqual(result.warnings.map((w) => w.code), ['IMPLICIT_TITLE_FALLBACK']);
-    assert.equal(
-      JSON.parse(calls[0].params.data.content).header.title.content,
-      '部署通知',
+    assert.deepEqual(
+      result.warnings.map((w) => w.code),
+      ['IMPLICIT_TITLE_FALLBACK'],
     );
+    assert.equal(JSON.parse(calls[0].params.data.content).header.title.content, '部署通知');
   } finally {
     fs.rmSync(envFile, { force: true });
   }
 });
 
 test('R6: default .env (package root) drives the fallback default title', () => {
-  const envDir = fs.mkdtempSync(
-    path.join(fs.realpathSync(os.tmpdir()), 'agent-lark-reply-r6-'),
-  );
+  const envDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'agent-lark-reply-r6-'));
   try {
-    fs.writeFileSync(
-      path.join(envDir, '.env'),
-      'AGENT_LARK_DEFAULT_TITLE=默认标题\n',
-    );
+    fs.writeFileSync(path.join(envDir, '.env'), 'AGENT_LARK_DEFAULT_TITLE=默认标题\n');
     const payloads = buildReplyPayloads({
       text: '```js\ncode\n```\n\nbody',
       format: 'card',
       env: {},
       packageRoot: envDir,
     });
-    assert.equal(
-      JSON.parse(payloads[0].content).header.title.content,
-      '默认标题',
-    );
+    assert.equal(JSON.parse(payloads[0].content).header.title.content, '默认标题');
   } finally {
     fs.rmSync(envDir, { recursive: true, force: true });
   }
 });
 
 test('R6: absent default .env never throws and falls back to 通知', () => {
-  const envDir = fs.mkdtempSync(
-    path.join(fs.realpathSync(os.tmpdir()), 'agent-lark-reply-r6-empty-'),
-  );
+  const envDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'agent-lark-reply-r6-empty-'));
   try {
     const payloads = buildReplyPayloads({
       text: '```js\ncode\n```\n\nbody',
@@ -1231,10 +1149,7 @@ test('R6: absent default .env never throws and falls back to 通知', () => {
       env: {},
       packageRoot: envDir,
     });
-    assert.equal(
-      JSON.parse(payloads[0].content).header.title.content,
-      '通知',
-    );
+    assert.equal(JSON.parse(payloads[0].content).header.title.content, '通知');
   } finally {
     fs.rmSync(envDir, { recursive: true, force: true });
   }
@@ -1248,14 +1163,8 @@ test('R6: REPLY_USAGE documents the structured warnings[] JSON field', () => {
 // --- Round 7: single authoritative env file, zero fallthrough
 
 test('R7: explicit --env-file omitting AGENT_LARK_DEFAULT_TITLE never falls through to AGENT_ENV_FILE', () => {
-  const explicitFile = path.join(
-    fs.realpathSync(os.tmpdir()),
-    `agent-lark-reply-r7-explicit-${process.pid}.env`,
-  );
-  const lowerFile = path.join(
-    fs.realpathSync(os.tmpdir()),
-    `agent-lark-reply-r7-lower-${process.pid}.env`,
-  );
+  const explicitFile = path.join(fs.realpathSync(os.tmpdir()), `agent-lark-reply-r7-explicit-${process.pid}.env`);
+  const lowerFile = path.join(fs.realpathSync(os.tmpdir()), `agent-lark-reply-r7-lower-${process.pid}.env`);
   fs.writeFileSync(explicitFile, 'FEISHU_APP_ID=cli_x\n');
   fs.writeFileSync(lowerFile, 'AGENT_LARK_DEFAULT_TITLE=其他标题\n');
   try {
@@ -1267,10 +1176,7 @@ test('R7: explicit --env-file omitting AGENT_LARK_DEFAULT_TITLE never falls thro
     });
     // Zero fallthrough: the explicit file omits the key, so the built-in
     // default wins — the lower-priority AGENT_ENV_FILE value must NOT leak in.
-    assert.equal(
-      JSON.parse(payloads[0].content).header.title.content,
-      '通知',
-    );
+    assert.equal(JSON.parse(payloads[0].content).header.title.content, '通知');
   } finally {
     fs.rmSync(explicitFile, { force: true });
     fs.rmSync(lowerFile, { force: true });
@@ -1278,13 +1184,8 @@ test('R7: explicit --env-file omitting AGENT_LARK_DEFAULT_TITLE never falls thro
 });
 
 test('R7: explicit --env-file omitting the key never falls through to package-root .env', () => {
-  const explicitFile = path.join(
-    fs.realpathSync(os.tmpdir()),
-    `agent-lark-reply-r7-explicit-root-${process.pid}.env`,
-  );
-  const envDir = fs.mkdtempSync(
-    path.join(fs.realpathSync(os.tmpdir()), 'agent-lark-reply-r7-'),
-  );
+  const explicitFile = path.join(fs.realpathSync(os.tmpdir()), `agent-lark-reply-r7-explicit-root-${process.pid}.env`);
+  const envDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'agent-lark-reply-r7-'));
   fs.writeFileSync(explicitFile, 'FEISHU_APP_ID=cli_x\n');
   fs.writeFileSync(path.join(envDir, '.env'), 'AGENT_LARK_DEFAULT_TITLE=其他标题\n');
   try {
@@ -1295,10 +1196,7 @@ test('R7: explicit --env-file omitting the key never falls through to package-ro
       envFile: explicitFile,
       packageRoot: envDir,
     });
-    assert.equal(
-      JSON.parse(payloads[0].content).header.title.content,
-      '通知',
-    );
+    assert.equal(JSON.parse(payloads[0].content).header.title.content, '通知');
   } finally {
     fs.rmSync(explicitFile, { force: true });
     fs.rmSync(envDir, { recursive: true, force: true });
@@ -1306,9 +1204,7 @@ test('R7: explicit --env-file omitting the key never falls through to package-ro
 });
 
 test('R7: AGENT_ENV_FILE selecting the authoritative file omits the key -> no package-root fallthrough', () => {
-  const envDir = fs.mkdtempSync(
-    path.join(fs.realpathSync(os.tmpdir()), 'agent-lark-reply-r7-2-'),
-  );
+  const envDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'agent-lark-reply-r7-2-'));
   const agentEnvFile = path.join(envDir, 'agent.env');
   fs.writeFileSync(agentEnvFile, 'FEISHU_APP_ID=cli_x\n');
   fs.writeFileSync(path.join(envDir, '.env'), 'AGENT_LARK_DEFAULT_TITLE=其他标题\n');
@@ -1319,10 +1215,7 @@ test('R7: AGENT_ENV_FILE selecting the authoritative file omits the key -> no pa
       env: { AGENT_ENV_FILE: agentEnvFile },
       packageRoot: envDir,
     });
-    assert.equal(
-      JSON.parse(payloads[0].content).header.title.content,
-      '通知',
-    );
+    assert.equal(JSON.parse(payloads[0].content).header.title.content, '通知');
   } finally {
     fs.rmSync(envDir, { recursive: true, force: true });
   }

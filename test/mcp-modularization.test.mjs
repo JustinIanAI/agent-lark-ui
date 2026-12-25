@@ -4,17 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  MCP_TOOLS,
-  SEND_DECISION_CARD_SCHEMA,
-  WAIT_FOR_DECISION_SCHEMA,
-} from '../src/mcp/schemas.mjs';
+import { MCP_TOOLS, SEND_DECISION_CARD_SCHEMA, WAIT_FOR_DECISION_SCHEMA } from '../src/mcp/schemas.mjs';
 import { validateSchema } from '../src/mcp/validator.mjs';
 import { createMcpServer } from '../src/mcp-server.mjs';
-import {
-  AUTHORIZATION_INDICATOR,
-  attachAuthorizationBadgeToCard,
-} from '../src/hitl-card.mjs';
+import { AUTHORIZATION_INDICATOR, attachAuthorizationBadgeToCard } from '../src/hitl-card.mjs';
 import { resolveAuditPath, resolveOutboxPath } from '../src/config.mjs';
 import { createAuditLog } from '../src/audit-metrics.mjs';
 import { createOutboxStore } from '../src/outbox-store.mjs';
@@ -43,46 +36,26 @@ test('validateSchema enforces enum, minimum, and maximum keywords', () => {
   assert.equal(enumErrors[0].path, 'arguments.layout_hint');
   assert.match(enumErrors[0].why, /compact, executive, detailed/);
 
-  const minErrors = validateSchema(
-    { type: 'integer', minimum: 10, maximum: 5000 },
-    5,
-    'arguments.poll_interval_ms',
-  );
+  const minErrors = validateSchema({ type: 'integer', minimum: 10, maximum: 5000 }, 5, 'arguments.poll_interval_ms');
   assert.equal(minErrors.length, 1);
   assert.equal(minErrors[0].path, 'arguments.poll_interval_ms');
   assert.match(minErrors[0].why, />= 10/);
 
-  const maxErrors = validateSchema(
-    { type: 'integer', minimum: 0, maximum: 600000 },
-    600001,
-    'arguments.timeout_ms',
-  );
+  const maxErrors = validateSchema({ type: 'integer', minimum: 0, maximum: 600000 }, 600001, 'arguments.timeout_ms');
   assert.equal(maxErrors.length, 1);
   assert.equal(maxErrors[0].path, 'arguments.timeout_ms');
   assert.match(maxErrors[0].why, /<= 600000/);
 
   assert.deepEqual(
-    validateSchema(
-      { type: 'string', enum: ['compact', 'executive', 'detailed'] },
-      'compact',
-      'arguments.layout_hint',
-    ),
+    validateSchema({ type: 'string', enum: ['compact', 'executive', 'detailed'] }, 'compact', 'arguments.layout_hint'),
     [],
   );
   assert.deepEqual(
-    validateSchema(
-      { type: 'integer', minimum: 10, maximum: 5000 },
-      10,
-      'arguments.poll_interval_ms',
-    ),
+    validateSchema({ type: 'integer', minimum: 10, maximum: 5000 }, 10, 'arguments.poll_interval_ms'),
     [],
   );
   assert.deepEqual(
-    validateSchema(
-      { type: 'integer', minimum: 10, maximum: 5000 },
-      5000,
-      'arguments.poll_interval_ms',
-    ),
+    validateSchema({ type: 'integer', minimum: 10, maximum: 5000 }, 5000, 'arguments.poll_interval_ms'),
     [],
   );
 });
@@ -103,9 +76,7 @@ test('MCP schema boundary rejects invalid enum and out-of-range integer bounds',
   });
   assert.equal(badLayout.result.isError, true);
   assert.equal(badLayout.payload.code, 'INVALID_TOOL_ARGUMENTS');
-  assert.ok(
-    badLayout.payload.errors.some((e) => e.path === 'arguments.layout_hint'),
-  );
+  assert.ok(badLayout.payload.errors.some((e) => e.path === 'arguments.layout_hint'));
 
   const badTimeout = await callTool(server, 2, 'wait_for_decision', {
     request_id: 'req_bounds_1',
@@ -113,9 +84,7 @@ test('MCP schema boundary rejects invalid enum and out-of-range integer bounds',
   });
   assert.equal(badTimeout.result.isError, true);
   assert.equal(badTimeout.payload.code, 'INVALID_TOOL_ARGUMENTS');
-  assert.ok(
-    badTimeout.payload.errors.some((e) => e.path === 'arguments.timeout_ms'),
-  );
+  assert.ok(badTimeout.payload.errors.some((e) => e.path === 'arguments.timeout_ms'));
 
   const highPoll = await callTool(server, 3, 'wait_for_decision', {
     request_id: 'req_bounds_2',
@@ -123,20 +92,12 @@ test('MCP schema boundary rejects invalid enum and out-of-range integer bounds',
   });
   assert.equal(highPoll.result.isError, true);
   assert.equal(highPoll.payload.code, 'INVALID_TOOL_ARGUMENTS');
-  assert.ok(
-    highPoll.payload.errors.some((e) => e.path === 'arguments.poll_interval_ms'),
-  );
+  assert.ok(highPoll.payload.errors.some((e) => e.path === 'arguments.poll_interval_ms'));
 });
 
 test('SEND_DECISION_CARD_SCHEMA chat_id description documents env fallback', () => {
-  assert.match(
-    SEND_DECISION_CARD_SCHEMA.properties.chat_id.description,
-    /FEISHU_CHAT_ID/,
-  );
-  assert.match(
-    SEND_DECISION_CARD_SCHEMA.properties.chat_id.description,
-    /LARK_CHAT_ID/,
-  );
+  assert.match(SEND_DECISION_CARD_SCHEMA.properties.chat_id.description, /FEISHU_CHAT_ID/);
+  assert.match(SEND_DECISION_CARD_SCHEMA.properties.chat_id.description, /LARK_CHAT_ID/);
   assert.equal(MCP_TOOLS.length, 14);
   assert.equal(WAIT_FOR_DECISION_SCHEMA.properties.timeout_ms.minimum, 0);
 });
@@ -163,10 +124,7 @@ test('attachAuthorizationBadgeToCard is pure, idempotent, and preserves all elem
     schema: '2.0',
     header: { template: 'green', title: { tag: 'plain_text', content: '[PR Review · bot] Title' } },
     body: {
-      elements: [
-        { tag: 'markdown', content: 'Summary block' },
-        { tag: 'hr' },
-      ],
+      elements: [{ tag: 'markdown', content: 'Summary block' }, { tag: 'hr' }],
     },
   };
   const badged = attachAuthorizationBadgeToCard(original);
@@ -206,10 +164,7 @@ test('send_decision_card with template + allowed_approvers preserves template Ca
     baseline.payload.card.header.title.content,
     'template header must not be overwritten by renderDecisionCard',
   );
-  assert.equal(
-    dryCard.body.elements[0].content,
-    AUTHORIZATION_INDICATOR,
-  );
+  assert.equal(dryCard.body.elements[0].content, AUTHORIZATION_INDICATOR);
   assert.deepEqual(
     dryCard.body.elements.slice(1),
     baseline.payload.card.body.elements,
@@ -303,11 +258,7 @@ test('resolveAuditPath, resolveOutboxPath, and get_decision_metrics work with .e
 
   fs.writeFileSync(
     envFile,
-    [
-      `FEISHU_AUDIT_PATH=${auditFile}`,
-      `FEISHU_OUTBOX_PATH=${outboxFile}`,
-      `FEISHU_HITL_STORE=${storeFile}`,
-    ].join('\n'),
+    [`FEISHU_AUDIT_PATH=${auditFile}`, `FEISHU_OUTBOX_PATH=${outboxFile}`, `FEISHU_HITL_STORE=${storeFile}`].join('\n'),
     'utf8',
   );
 

@@ -21,9 +21,9 @@ function resolveMode(codexMode) {
 }
 
 export async function runC8({
-  repoRoot,
-  packageDir,
-  codexMode,
+  repoRoot = undefined,
+  packageDir = undefined,
+  codexMode = undefined,
   keep = false,
   protectedRoots = [],
 } = {}) {
@@ -40,9 +40,7 @@ export async function runC8({
     };
   }
   const envBin = process.env.GATE_CODEX_BIN;
-  const codexPath = envBin
-    ? which(envBin, { PATH: '' })
-    : which('codex', process.env);
+  const codexPath = envBin ? which(envBin, { PATH: '' }) : which('codex', process.env);
   if (!codexPath) {
     if (mode === 'auto') {
       return {
@@ -154,7 +152,9 @@ export async function runC8({
       addCheck(
         'setup_dry_run',
         ok,
-        ok ? 'dry-run wrote nothing' : `code=${res.code} configExists=${fs.existsSync(expectedConfig)} skillExists=${fs.existsSync(expectedSkillDir)}`,
+        ok
+          ? 'dry-run wrote nothing'
+          : `code=${res.code} configExists=${fs.existsSync(expectedConfig)} skillExists=${fs.existsSync(expectedSkillDir)}`,
         'C8_SETUP_FAILED',
       );
     }
@@ -196,12 +196,18 @@ export async function runC8({
       addCheck(
         'setup_config',
         configOk,
-        configOk ? 'codex config written mode 0600' : `code=${res.code} config=${payload?.config_path} mode=${configMode?.toString(8)}`,
+        configOk
+          ? 'codex config written mode 0600'
+          : `code=${res.code} config=${payload?.config_path} mode=${configMode?.toString(8)}`,
         configExists ? 'C8_SETUP_FAILED' : 'C8_CONFIG_MISSING',
       );
       addCheck(
         'setup_skill',
-        skillDirExists && skillDirMode === 0o700 && filesEqual && Array.isArray(payload?.skill_files) && payload.skill_files.length === 10,
+        skillDirExists &&
+          skillDirMode === 0o700 &&
+          filesEqual &&
+          Array.isArray(payload?.skill_files) &&
+          payload.skill_files.length === 10,
         skillDirExists && skillDirMode === 0o700 && filesEqual
           ? '10 skill files byte-equal in 0700 dir'
           : `dir=${skillDirExists} mode=${skillDirMode?.toString(8)} filesEqual=${filesEqual} count=${files.length}`,
@@ -243,7 +249,12 @@ export async function runC8({
       } catch {}
       const listOk = res.code === 0 && Array.isArray(parsed);
       if (!listOk) {
-        addCheck('codex_mcp_list', false, `code=${res.code} stderr=${redact(res.stderr.trim().slice(0, 200))}`, 'C8_CODEX_LIST_FAILED');
+        addCheck(
+          'codex_mcp_list',
+          false,
+          `code=${res.code} stderr=${redact(res.stderr.trim().slice(0, 200))}`,
+          'C8_CODEX_LIST_FAILED',
+        );
       } else {
         const entries = parsed.filter((entry) => entry?.name === 'agent-lark-ui');
         const ok = entries.length === 1 && parsed.length === 1 && transportOk(entries[0]);
@@ -260,7 +271,12 @@ export async function runC8({
       }
       const hostHome = os.homedir();
       const leaked = hostHome && hostHome.length > 1 ? `${res.stdout}\n${res.stderr}`.includes(hostHome) : false;
-      addCheck('codex_output_no_host_path', !leaked, leaked ? 'host home prefix appeared in codex output' : 'no host home prefix in codex output', 'C8_CODEX_TRANSPORT_MISMATCH');
+      addCheck(
+        'codex_output_no_host_path',
+        !leaked,
+        leaked ? 'host home prefix appeared in codex output' : 'no host home prefix in codex output',
+        'C8_CODEX_TRANSPORT_MISMATCH',
+      );
     }
 
     // codex mcp get agent-lark-ui --json
@@ -278,7 +294,12 @@ export async function runC8({
         parsed = JSON.parse(res.stdout);
       } catch {}
       if (res.code !== 0 || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        addCheck('codex_mcp_get', false, `code=${res.code} stderr=${redact(res.stderr.trim().slice(0, 200))}`, 'C8_CODEX_GET_FAILED');
+        addCheck(
+          'codex_mcp_get',
+          false,
+          `code=${res.code} stderr=${redact(res.stderr.trim().slice(0, 200))}`,
+          'C8_CODEX_GET_FAILED',
+        );
       } else {
         const ok = transportOk(parsed);
         addCheck(
@@ -318,17 +339,32 @@ export async function runC8({
       const sentinels = [C8_SENTINELS.appId, C8_SENTINELS.secret, C8_SENTINELS.chatId];
       const combined = outputs.join('\n');
       const leaked = sentinels.some((value) => combined.includes(value));
-      addCheck('secret_zero', !leaked, leaked ? 'a sentinel value appeared in command output' : 'zero sentinel echo', 'C8_SETUP_FAILED');
+      addCheck(
+        'secret_zero',
+        !leaked,
+        leaked ? 'a sentinel value appeared in command output' : 'zero sentinel echo',
+        'C8_SETUP_FAILED',
+      );
     }
     {
       const logs = [env.GATE_NETWORK_LOG, envEmpty.GATE_NETWORK_LOG].filter(Boolean);
       const lines = [];
       for (const logPath of new Set(logs)) {
         if (fs.existsSync(logPath)) {
-          lines.push(...fs.readFileSync(logPath, 'utf8').split(/\r?\n/).filter((line) => line.trim() !== ''));
+          lines.push(
+            ...fs
+              .readFileSync(logPath, 'utf8')
+              .split(/\r?\n/)
+              .filter((line) => line.trim() !== ''),
+          );
         }
       }
-      addCheck('network_zero', lines.length === 0, lines.length === 0 ? 'zero Node-child network attempts' : `${lines.length} network log line(s)`, 'C8_NETWORK_ATTEMPTED');
+      addCheck(
+        'network_zero',
+        lines.length === 0,
+        lines.length === 0 ? 'zero Node-child network attempts' : `${lines.length} network log line(s)`,
+        'C8_NETWORK_ATTEMPTED',
+      );
     }
   } catch (error) {
     if (error?.code === 'GATE_ENV_LEAK') addCheck('env_isolated', false, redact(error.message), 'C8_SETUP_FAILED');

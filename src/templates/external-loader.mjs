@@ -26,10 +26,7 @@ import {
   buildExternalTemplate,
   validateExternalTemplateDefinition,
 } from './external-template.mjs';
-import {
-  BUILTIN_TEMPLATE_NAMES,
-  getTemplate,
-} from './index.mjs';
+import { BUILTIN_TEMPLATE_NAMES, getTemplate } from './index.mjs';
 import { MAX_DIAGNOSTIC_CHARS as EXT_MAX_DIAGNOSTIC_CHARS } from './sanitize.mjs';
 import {
   normalizeTemplateSecrets,
@@ -58,6 +55,7 @@ export const FORBIDDEN_KEYS = Object.freeze([...EXTERNAL_FORBIDDEN_KEYS]);
 export const RESERVED_FIELD_NAMES = Object.freeze([...EXTERNAL_RESERVED_FIELD_NAMES]);
 
 const SAFE_BASENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const PATH_CONTROL_RE = /[\u0000-\u001f\u007f]/;
 const COMPARE_FALLBACK = 0;
 
@@ -69,11 +67,9 @@ const HINT_IO_ERROR = 'Verify the configured path exists and is readable.';
 const WHY_TOO_LARGE = `template file exceeds ${MAX_TEMPLATE_FILE_BYTES} bytes`;
 const HINT_TOO_LARGE = `Reduce the template file to at most ${MAX_TEMPLATE_FILE_BYTES} bytes.`;
 const WHY_TOO_MANY_ENTRIES = `template directory contains more than ${MAX_TEMPLATE_DIR_ENTRIES} entries`;
-const HINT_TOO_MANY_ENTRIES =
-  'Reduce the number of direct directory entries to at most 1024.';
+const HINT_TOO_MANY_ENTRIES = 'Reduce the number of direct directory entries to at most 1024.';
 const WHY_TOO_MANY_FILES = `template directory contains more than ${MAX_TEMPLATE_FILES} template files`;
-const HINT_TOO_MANY_FILES =
-  'Reduce the number of matching .json template files to at most 64.';
+const HINT_TOO_MANY_FILES = 'Reduce the number of matching .json template files to at most 64.';
 const WHY_DIR_EMPTY = 'template directory contains no matching .json template files';
 const HINT_DIR_EMPTY = 'Add at least one regular .json file matching the template filename pattern.';
 const WHY_CONFLICT = 'template name collides with an existing or reserved template';
@@ -89,6 +85,7 @@ function rejectTraversal(rawPath) {
 }
 
 function lockedFlagsAvailable() {
+  /** @type {Record<string, any>} */
   const constants = fs.constants || {};
   return (
     typeof constants.O_RDONLY === 'number' &&
@@ -138,12 +135,11 @@ function containedRelative(root, candidate) {
 function sanitizeErrorEntry(entry, secrets) {
   const cleaned = {
     code: sanitizeTemplateDiagnostic(entry.code, secrets, 128),
-    source: entry.source === 'file' || entry.source === 'dir' || entry.source === 'env'
-      ? entry.source
-      : 'file',
-    basename: entry.basename === undefined || entry.basename === null
-      ? null
-      : sanitizeTemplateDiagnostic(entry.basename, secrets, TEMPLATE_BASENAME_DIAG_MAX),
+    source: entry.source === 'file' || entry.source === 'dir' || entry.source === 'env' ? entry.source : 'file',
+    basename:
+      entry.basename === undefined || entry.basename === null
+        ? null
+        : sanitizeTemplateDiagnostic(entry.basename, secrets, TEMPLATE_BASENAME_DIAG_MAX),
   };
   if (entry.field !== undefined) {
     cleaned.field = sanitizeTemplateDiagnostic(entry.field, secrets, 400);
@@ -184,13 +180,7 @@ function failure(entry, secrets) {
 }
 
 function pathUnsafe(source, basename, secrets, why = WHY_PATH_UNSAFE) {
-  return errorEntry(
-    'TEMPLATE_PATH_UNSAFE',
-    source,
-    basename,
-    { why, hint: HINT_PATH_UNSAFE },
-    secrets,
-  );
+  return errorEntry('TEMPLATE_PATH_UNSAFE', source, basename, { why, hint: HINT_PATH_UNSAFE }, secrets);
 }
 
 function ioError(source, basename, secrets, why = WHY_IO_ERROR) {
@@ -198,13 +188,7 @@ function ioError(source, basename, secrets, why = WHY_IO_ERROR) {
 }
 
 function tooLarge(source, basename, secrets) {
-  return errorEntry(
-    'TEMPLATE_FILE_TOO_LARGE',
-    source,
-    basename,
-    { why: WHY_TOO_LARGE, hint: HINT_TOO_LARGE },
-    secrets,
-  );
+  return errorEntry('TEMPLATE_FILE_TOO_LARGE', source, basename, { why: WHY_TOO_LARGE, hint: HINT_TOO_LARGE }, secrets);
 }
 
 function mapOpenFailure(error, source, basename, secrets) {
@@ -246,10 +230,7 @@ function readRegularFileFd(filePath, source, basename, secrets) {
   let fd = null;
   try {
     try {
-      fd = fs.openSync(
-        filePath,
-        fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
-      );
+      fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
     } catch (error) {
       return { ok: false, error: mapOpenFailure(error, source, basename, secrets) };
     }
@@ -333,12 +314,7 @@ function parserWhy(detailCode) {
 }
 
 function processTemplateBuffer(buffer, source, basename, secrets, seenNames) {
-  if (
-    buffer.length >= 3 &&
-    buffer[0] === 0xef &&
-    buffer[1] === 0xbb &&
-    buffer[2] === 0xbf
-  ) {
+  if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
     return {
       ok: false,
       errors: [
@@ -463,21 +439,11 @@ function processTemplateBuffer(buffer, source, basename, secrets, seenNames) {
   }
 
   const name = template.name;
-  if (
-    BUILTIN_TEMPLATE_NAMES.includes(name) ||
-    getTemplate(name) !== null ||
-    seenNames.has(name)
-  ) {
+  if (BUILTIN_TEMPLATE_NAMES.includes(name) || getTemplate(name) !== null || seenNames.has(name)) {
     return {
       ok: false,
       errors: [
-        errorEntry(
-          'TEMPLATE_NAME_CONFLICT',
-          source,
-          basename,
-          { why: WHY_CONFLICT, hint: HINT_CONFLICT },
-          secrets,
-        ),
+        errorEntry('TEMPLATE_NAME_CONFLICT', source, basename, { why: WHY_CONFLICT, hint: HINT_CONFLICT }, secrets),
       ],
     };
   }
@@ -518,10 +484,7 @@ function loadExplicitFile(rawPath, secrets, seenNames) {
   if (!firstStat.stat.isFile()) {
     return {
       ok: false,
-      result: failure(
-        pathUnsafe('file', basename, secrets, 'template path is not a regular file'),
-        secrets,
-      ),
+      result: failure(pathUnsafe('file', basename, secrets, 'template path is not a regular file'), secrets),
     };
   }
 
@@ -538,11 +501,7 @@ function loadExplicitFile(rawPath, secrets, seenNames) {
   }
   const resolvedPath = path.join(canonicalRoot, validated.leaf);
   const relativeLeaf = containedRelative(canonicalRoot, resolvedPath);
-  if (
-    relativeLeaf === null ||
-    relativeLeaf !== validated.leaf ||
-    path.dirname(resolvedPath) !== canonicalRoot
-  ) {
+  if (relativeLeaf === null || relativeLeaf !== validated.leaf || path.dirname(resolvedPath) !== canonicalRoot) {
     return { ok: false, result: failure(pathUnsafe('file', basename, secrets), secrets) };
   }
 
@@ -551,10 +510,7 @@ function loadExplicitFile(rawPath, secrets, seenNames) {
   if (!canonicalStat.stat.isFile()) {
     return {
       ok: false,
-      result: failure(
-        pathUnsafe('file', basename, secrets, 'template path is not a regular file'),
-        secrets,
-      ),
+      result: failure(pathUnsafe('file', basename, secrets, 'template path is not a regular file'), secrets),
     };
   }
 
@@ -576,10 +532,7 @@ function loadDirectorySource(rawPath, source, secrets, seenNames) {
   if (!rootStat.stat.isDirectory()) {
     return {
       ok: false,
-      result: failure(
-        pathUnsafe(source, rootBasename, secrets, 'template directory path is not a directory'),
-        secrets,
-      ),
+      result: failure(pathUnsafe(source, rootBasename, secrets, 'template directory path is not a directory'), secrets),
     };
   }
 
@@ -610,10 +563,7 @@ function loadDirectorySource(rawPath, source, secrets, seenNames) {
   let rootFd = null;
   try {
     try {
-      rootFd = fs.openSync(
-        canonicalRoot,
-        fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
-      );
+      rootFd = fs.openSync(canonicalRoot, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
     } catch (error) {
       return { ok: false, result: failure(mapOpenFailure(error, source, rootBasename, secrets), secrets) };
     }
@@ -686,13 +636,7 @@ function loadDirectorySource(rawPath, source, secrets, seenNames) {
     return {
       ok: false,
       result: failure(
-        errorEntry(
-          'TEMPLATE_DIR_EMPTY',
-          source,
-          null,
-          { why: WHY_DIR_EMPTY, hint: HINT_DIR_EMPTY },
-          secrets,
-        ),
+        errorEntry('TEMPLATE_DIR_EMPTY', source, null, { why: WHY_DIR_EMPTY, hint: HINT_DIR_EMPTY }, secrets),
         secrets,
       ),
     };
@@ -719,21 +663,12 @@ function loadDirectorySource(rawPath, source, secrets, seenNames) {
     if (!candidateStat.stat.isFile()) {
       return {
         ok: false,
-        result: failure(
-          pathUnsafe(source, candidateBasename, secrets, 'template path is not a regular file'),
-          secrets,
-        ),
+        result: failure(pathUnsafe(source, candidateBasename, secrets, 'template path is not a regular file'), secrets),
       };
     }
     const read = readRegularFileFd(entryPath, source, candidateBasename, secrets);
     if (!read.ok) return { ok: false, result: failure(read.error, secrets) };
-    const processed = processTemplateBuffer(
-      read.buffer,
-      source,
-      candidateBasename,
-      secrets,
-      seenNames,
-    );
+    const processed = processTemplateBuffer(read.buffer, source, candidateBasename, secrets, seenNames);
     if (!processed.ok) return { ok: false, result: failureResult(processed.errors, secrets) };
     loaded.push(processed.template);
   }
@@ -778,9 +713,7 @@ export function loadExternalTemplates(options = {}) {
       let envValue;
       try {
         const envObj = opts.env;
-        envValue = envObj && typeof envObj === 'object'
-          ? envObj[AGENT_LARK_TEMPLATES_ENV]
-          : undefined;
+        envValue = envObj && typeof envObj === 'object' ? envObj[AGENT_LARK_TEMPLATES_ENV] : undefined;
       } catch {
         envValue = undefined;
       }

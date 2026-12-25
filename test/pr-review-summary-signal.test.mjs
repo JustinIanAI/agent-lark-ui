@@ -74,12 +74,15 @@ test('REQ-W35-006: detector covers reason classes, ordering and safeguards', () 
     change_highlights: [{ module: 'src', summary: '' }],
     plan_summary: 'TBD',
   });
-  assert.deepEqual(all.map((w) => [w.field, w.reason]), [
-    ['plan_summary', 'trivial_text'],
-    ['change_highlights', 'trivial_text'],
-    ['diff_summary', 'bare_url_only'],
-    ['evidence_markdown', 'diff_stats_only'],
-  ]);
+  assert.deepEqual(
+    all.map((w) => [w.field, w.reason]),
+    [
+      ['plan_summary', 'trivial_text'],
+      ['change_highlights', 'trivial_text'],
+      ['diff_summary', 'bare_url_only'],
+      ['evidence_markdown', 'diff_stats_only'],
+    ],
+  );
   for (const warning of all) {
     assert.equal(warning.code, 'LOW_SIGNAL_SUMMARY');
     assert.equal(typeof warning.message, 'string');
@@ -127,7 +130,10 @@ test('REQ-W35-006 regression: diff-stat classifier is linear-time and preserves 
   const proseStart = performance.now();
   const proseWarnings = detectLowSignalSummary({ diff_summary: withProse });
   const proseElapsed = performance.now() - proseStart;
-  assert.equal(proseWarnings.some((w) => w.reason === 'diff_stats_only'), false);
+  assert.equal(
+    proseWarnings.some((w) => w.reason === 'diff_stats_only'),
+    false,
+  );
   assert.ok(proseElapsed < 50, `repeated stats + prose took ${proseElapsed.toFixed(2)}ms`);
 
   const statsOnly = repeatedLine.repeat(14).trim();
@@ -139,19 +145,24 @@ test('REQ-W35-006 regression: diff-stat classifier is linear-time and preserves 
 
   // Adjacent tokens may split a signed digit run (`+12` + `1 file changed`).
   assert.equal(detectLowSignalSummary({ diff_summary: '+121 file changed' })[0]?.reason, 'diff_stats_only');
-  assert.equal(detectLowSignalSummary({ diff_summary: '+1 file changed' }).some((w) => w.reason === 'diff_stats_only'), false);
+  assert.equal(
+    detectLowSignalSummary({ diff_summary: '+1 file changed' }).some((w) => w.reason === 'diff_stats_only'),
+    false,
+  );
 });
 
 test('REQ-W35-005/008: structured plan and highlights compile in order without breaking legacy', () => {
-  const compiled = compilePrReviewInput(baseInput({
-    plan_summary: '第一步：补充校验。\r\n第二步：添加回归测试。',
-    change_highlights: [
-      { module: '  src/auth ', summary: '修复\n令牌刷新竞态', files: ['src/auth.mjs', 'test/auth.test.mjs'] },
-      { module: 'docs', summary: '更新协议说明' },
-    ],
-    diff_summary: '修改认证与文档。',
-    evidence_markdown: '完整证据正文。',
-  }));
+  const compiled = compilePrReviewInput(
+    baseInput({
+      plan_summary: '第一步：补充校验。\r\n第二步：添加回归测试。',
+      change_highlights: [
+        { module: '  src/auth ', summary: '修复\n令牌刷新竞态', files: ['src/auth.mjs', 'test/auth.test.mjs'] },
+        { module: 'docs', summary: '更新协议说明' },
+      ],
+      diff_summary: '修改认证与文档。',
+      evidence_markdown: '完整证据正文。',
+    }),
+  );
   assert.equal(compiled.ok, true, JSON.stringify(compiled.errors ?? compiled));
   const collapsibles = compiled.blocks.filter((b) => b.type === 'collapsible');
   assert.equal(collapsibles.length, 1);
@@ -166,12 +177,18 @@ test('REQ-W35-005/008: structured plan and highlights compile in order without b
 
   const blankPlan = compilePrReviewInput(baseInput({ plan_summary: '   \n  ' }));
   assert.equal(blankPlan.ok, true);
-  assert.equal(blankPlan.blocks.some((b) => b.type === 'collapsible'), false);
+  assert.equal(
+    blankPlan.blocks.some((b) => b.type === 'collapsible'),
+    false,
+  );
 
   const minimal = compilePrReviewInput(baseInput());
   assert.equal(minimal.ok, true);
   assert.deepEqual(minimal.warnings ?? [], []);
-  assert.equal(minimal.blocks.some((b) => b.type === 'collapsible'), false);
+  assert.equal(
+    minimal.blocks.some((b) => b.type === 'collapsible'),
+    false,
+  );
 
   for (const bad of [
     { plan_summary: 42 },
@@ -201,7 +218,10 @@ test('REQ-W35-007: warnings propagate through sync/async compile, CLI and MCP', 
   for (const result of [sync, asyncResult]) {
     assert.equal(result.ok, true);
     const warnings = result.warnings.filter((w) => w.code === 'LOW_SIGNAL_SUMMARY');
-    assert.deepEqual(warnings.map((w) => w.field), ['plan_summary', 'diff_summary']);
+    assert.deepEqual(
+      warnings.map((w) => w.field),
+      ['plan_summary', 'diff_summary'],
+    );
   }
 
   const dir = tmpDir(t);
@@ -209,10 +229,11 @@ test('REQ-W35-007: warnings propagate through sync/async compile, CLI and MCP', 
   fs.writeFileSync(file, JSON.stringify(input), 'utf8');
 
   const dryIo = captureIo();
-  const dryCode = await sendMain(
-    ['--template', 'pr-review', '--request', file, '--dry-run', '--json'],
-    { env: {}, stdout: dryIo.stdout, stderr: dryIo.stderr },
-  );
+  const dryCode = await sendMain(['--template', 'pr-review', '--request', file, '--dry-run', '--json'], {
+    env: {},
+    stdout: dryIo.stdout,
+    stderr: dryIo.stderr,
+  });
   assert.equal(dryCode, 0, dryIo.err);
   const dryResult = JSON.parse(dryIo.out);
   assert.equal(dryResult.ok, true);
@@ -222,10 +243,11 @@ test('REQ-W35-007: warnings propagate through sync/async compile, CLI and MCP', 
   );
 
   const humanIo = captureIo();
-  const humanCode = await sendMain(
-    ['--template', 'pr-review', '--request', file, '--dry-run'],
-    { env: {}, stdout: humanIo.stdout, stderr: humanIo.stderr },
-  );
+  const humanCode = await sendMain(['--template', 'pr-review', '--request', file, '--dry-run'], {
+    env: {},
+    stdout: humanIo.stdout,
+    stderr: humanIo.stderr,
+  });
   assert.equal(humanCode, 0);
   assert.match(humanIo.err, /\[warn\] LOW_SIGNAL_SUMMARY:/);
 
@@ -241,10 +263,7 @@ test('REQ-W35-007: warnings propagate through sync/async compile, CLI and MCP', 
     },
   };
   const liveCode = await sendMain(
-    [
-      '--template', 'pr-review', '--request', liveFile,
-      '--chat-id', 'oc_test_chat', '--store', storeFile, '--json',
-    ],
+    ['--template', 'pr-review', '--request', liveFile, '--chat-id', 'oc_test_chat', '--store', storeFile, '--json'],
     {
       env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
       client,

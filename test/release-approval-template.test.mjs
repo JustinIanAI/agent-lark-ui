@@ -38,10 +38,7 @@ test('release-approval exports, defaults, schema and minimal example', () => {
     { id: 'rollback_release', label: '⏪ 回滚版本', style: 'danger' },
   ]);
   assert.equal(Object.isFrozen(RELEASE_APPROVAL_JSON_SCHEMA), true);
-  assert.equal(
-    RELEASE_APPROVAL_JSON_SCHEMA.$schema,
-    'https://json-schema.org/draft/2020-12/schema',
-  );
+  assert.equal(RELEASE_APPROVAL_JSON_SCHEMA.$schema, 'https://json-schema.org/draft/2020-12/schema');
   assert.equal(RELEASE_APPROVAL_JSON_SCHEMA.type, 'object');
   assert.equal(RELEASE_APPROVAL_JSON_SCHEMA.additionalProperties, false);
   assert.deepEqual(RELEASE_APPROVAL_JSON_SCHEMA.required, [
@@ -51,26 +48,11 @@ test('release-approval exports, defaults, schema and minimal example', () => {
     'rollout_plan',
     'breaking_changes',
   ]);
-  assert.deepEqual(RELEASE_APPROVAL_JSON_SCHEMA.anyOf, [
-    { required: ['source_bot'] },
-    { required: ['source_agent'] },
-  ]);
-  assert.equal(
-    RELEASE_APPROVAL_JSON_SCHEMA.properties.release.additionalProperties,
-    false,
-  );
-  assert.equal(
-    RELEASE_APPROVAL_JSON_SCHEMA.properties.verification_gates.minItems,
-    2,
-  );
-  assert.equal(
-    RELEASE_APPROVAL_JSON_SCHEMA.properties.verification_gates.maxItems,
-    8,
-  );
-  assert.deepEqual(
-    RELEASE_APPROVAL_JSON_SCHEMA.properties.verification_gates.items.enum ?? [],
-    [],
-  );
+  assert.deepEqual(RELEASE_APPROVAL_JSON_SCHEMA.anyOf, [{ required: ['source_bot'] }, { required: ['source_agent'] }]);
+  assert.equal(RELEASE_APPROVAL_JSON_SCHEMA.properties.release.additionalProperties, false);
+  assert.equal(RELEASE_APPROVAL_JSON_SCHEMA.properties.verification_gates.minItems, 2);
+  assert.equal(RELEASE_APPROVAL_JSON_SCHEMA.properties.verification_gates.maxItems, 8);
+  assert.deepEqual(RELEASE_APPROVAL_JSON_SCHEMA.properties.verification_gates.items.enum ?? [], []);
 
   const schema = getReleaseApprovalSchema();
   assert.equal(schema.template, 'release-approval');
@@ -85,10 +67,7 @@ test('release-approval exports, defaults, schema and minimal example', () => {
   schema.json_schema.title = 'hacked';
   schema.minimal_example.release.title = 'hacked';
   assert.notEqual(getReleaseApprovalSchema().json_schema.title, 'hacked');
-  assert.notEqual(
-    getReleaseApprovalSchema().minimal_example.release.title,
-    'hacked',
-  );
+  assert.notEqual(getReleaseApprovalSchema().minimal_example.release.title, 'hacked');
 });
 
 test('release-approval required evidence self-heals', () => {
@@ -151,19 +130,12 @@ test('release-approval required evidence self-heals', () => {
   delete missingName.verification_gates[0].name;
   const noName = validateReleaseApprovalInput(missingName);
   assert.equal(noName.code, 'MISSING_REQUIRED_EVIDENCE');
-  assert.ok(
-    noName.missing.some((e) => e.field === 'verification_gates[0].name'),
-  );
+  assert.ok(noName.missing.some((e) => e.field === 'verification_gates[0].name'));
 
-  const badStatus = validateReleaseApprovalInput(
-    example({ verification_gates: [{ name: 'G', status: 'maybe' }] }),
-  );
+  const badStatus = validateReleaseApprovalInput(example({ verification_gates: [{ name: 'G', status: 'maybe' }] }));
   assert.equal(badStatus.code, 'MISSING_REQUIRED_EVIDENCE');
   const statusEntry = badStatus.missing.find((e) => e.field === 'verification_gates');
-  assert.equal(
-    statusEntry.why,
-    'must contain 2-8 gates',
-  );
+  assert.equal(statusEntry.why, 'must contain 2-8 gates');
   assert.match(statusEntry.hint, /status pass\|fail\|pending/);
 });
 
@@ -197,18 +169,11 @@ test('release-approval duplicate gate error and structural errors', () => {
     }),
   );
   assert.equal(nestedRelease.code, 'INVALID_TEMPLATE_INPUT');
-  assert.ok(
-    nestedRelease.errors.some(
-      (e) => e.field === 'release' && e.code === 'UNKNOWN_FIELD',
-    ),
-  );
+  assert.ok(nestedRelease.errors.some((e) => e.field === 'release' && e.code === 'UNKNOWN_FIELD'));
   assert.equal(JSON.stringify(nestedRelease).includes('nestedSecretKey'), false);
 
   const forbidden = JSON.parse(
-    JSON.stringify(example()).replace(
-      '"source_bot"',
-      '"__proto__":{"polluted":true},"source_bot"',
-    ),
+    JSON.stringify(example()).replace('"source_bot"', '"__proto__":{"polluted":true},"source_bot"'),
   );
   const forbiddenResult = validateReleaseApprovalInput(forbidden);
   assert.equal(forbiddenResult.code, 'INVALID_TEMPLATE_INPUT');
@@ -230,16 +195,9 @@ test('release-approval duplicate gate error and structural errors', () => {
   const badTypesResult = compileReleaseApprovalInput(badTypes);
   assert.equal(badTypesResult.ok, false);
   assert.equal(badTypesResult.code, 'MISSING_REQUIRED_EVIDENCE');
-  for (const field of [
-    'breaking_changes',
-    'unresolved_issues',
-    'release.url',
-    'evidence_markdown',
-  ]) {
+  for (const field of ['breaking_changes', 'unresolved_issues', 'release.url', 'evidence_markdown']) {
     assert.ok(
-      [...(badTypesResult.missing ?? []), ...(badTypesResult.errors ?? [])].some(
-        (e) => e.field === field,
-      ),
+      [...(badTypesResult.missing ?? []), ...(badTypesResult.errors ?? [])].some((e) => e.field === field),
       field,
     );
   }
@@ -251,9 +209,7 @@ test('release-approval duplicate gate error and structural errors', () => {
   // Item-level failures on a required array stay INVALID_TEMPLATE_INPUT errors
   // (only the field-level wrong-type mapping is MISSING_REQUIRED_EVIDENCE).
   assert.ok(
-    [...(badItemResult.missing ?? []), ...(badItemResult.errors ?? [])].some(
-      (e) => e.field === 'breaking_changes[0]',
-    ),
+    [...(badItemResult.missing ?? []), ...(badItemResult.errors ?? [])].some((e) => e.field === 'breaking_changes[0]'),
   );
 
   const overLimit = rawExample();
@@ -268,18 +224,14 @@ test('release-approval duplicate gate error and structural errors', () => {
   const blankItemResult = compileReleaseApprovalInput(blankItem);
   assert.equal(blankItemResult.ok, false);
   assert.equal(blankItemResult.code, 'MISSING_REQUIRED_EVIDENCE');
-  assert.ok(
-    blankItemResult.missing.some((e) => e.field === 'breaking_changes[0]'),
-  );
+  assert.ok(blankItemResult.missing.some((e) => e.field === 'breaking_changes[0]'));
 
   const nonStringItem = rawExample();
   nonStringItem.breaking_changes = [123];
   const nonStringItemResult = compileReleaseApprovalInput(nonStringItem);
   assert.equal(nonStringItemResult.ok, false);
   assert.equal(nonStringItemResult.code, 'MISSING_REQUIRED_EVIDENCE');
-  assert.ok(
-    nonStringItemResult.missing.some((e) => e.field === 'breaking_changes[0]'),
-  );
+  assert.ok(nonStringItemResult.missing.some((e) => e.field === 'breaking_changes[0]'));
 });
 
 test('release-approval compile/card mapping and block order', () => {
@@ -312,18 +264,12 @@ test('release-approval compile/card mapping and block order', () => {
     compiled.request.subject_id,
     `release:${RELEASE_APPROVAL_MINIMAL_EXAMPLE.release.project}@${RELEASE_APPROVAL_MINIMAL_EXAMPLE.release.version}`,
   );
-  assert.equal(
-    compiled.request.subject_revision,
-    RELEASE_APPROVAL_MINIMAL_EXAMPLE.release.revision,
-  );
+  assert.equal(compiled.request.subject_revision, RELEASE_APPROVAL_MINIMAL_EXAMPLE.release.revision);
   assert.equal(
     compiled.request.title,
     `${RELEASE_APPROVAL_MINIMAL_EXAMPLE.release.project}@${RELEASE_APPROVAL_MINIMAL_EXAMPLE.release.version}: ${RELEASE_APPROVAL_MINIMAL_EXAMPLE.release.title}`,
   );
-  assert.equal(
-    compiled.request.summary,
-    RELEASE_APPROVAL_MINIMAL_EXAMPLE.release.summary,
-  );
+  assert.equal(compiled.request.summary, RELEASE_APPROVAL_MINIMAL_EXAMPLE.release.summary);
   assert.deepEqual(compiled.request.options, DEFAULT_RELEASE_APPROVAL_OPTIONS);
   assert.equal(compiled.request.allow_input, true);
   assert.equal(compiled.request.goal_id, 'goal-release');
@@ -335,10 +281,7 @@ test('release-approval compile/card mapping and block order', () => {
   assert.equal(compiled.card.schema, '2.0');
   assert.equal(compiled.card.config.width_mode, 'fill');
   assert.equal(compiled.card.config.update_multi, true);
-  assert.equal(
-    compiled.card.header.title.content,
-    `[Release Approval · release-bot] ${compiled.request.title}`,
-  );
+  assert.equal(compiled.card.header.title.content, `[Release Approval · release-bot] ${compiled.request.title}`);
   assert.equal(compiled.card.header.title.content.length <= 200, true);
 
   const blocks = compiled.blocks;
@@ -367,10 +310,7 @@ test('release-approval compile/card mapping and block order', () => {
   assert.equal(pendingRow.status, '待验证');
   const unresolved = blocks.find((b) => b.title === '未解决问题');
   assert.equal(unresolved.tone, 'warning');
-  assert.equal(
-    unresolved.markdown,
-    '- External template collision list grows from 3 to 6 reserved names',
-  );
+  assert.equal(unresolved.markdown, '- External template collision list grows from 3 to 6 reserved names');
   const breaking = blocks.find((b) => b.title === '破坏性变更 / 披露');
   assert.equal(breaking, undefined);
   const plan = blocks.find((b) => b.title === '发布计划');
@@ -381,17 +321,11 @@ test('release-approval compile/card mapping and block order', () => {
   assert.equal(rollback.markdown, RELEASE_APPROVAL_MINIMAL_EXAMPLE.rollback_plan);
   const acceptance = blocks.find((b) => b.title === '验收证据');
   assert.equal(acceptance.tone, 'success');
-  assert.equal(
-    acceptance.markdown,
-    RELEASE_APPROVAL_MINIMAL_EXAMPLE.acceptance_evidence,
-  );
+  assert.equal(acceptance.markdown, RELEASE_APPROVAL_MINIMAL_EXAMPLE.acceptance_evidence);
   const riskBlock = blocks.filter((b) => b.title === '风险提示');
   assert.equal(riskBlock.length, 1);
   assert.equal(riskBlock[0].tone, 'warning');
-  assert.equal(
-    riskBlock[0].markdown,
-    '- A stale hardcoded test list could fail full npm test',
-  );
+  assert.equal(riskBlock[0].markdown, '- A stale hardcoded test list could fail full npm test');
   assert.ok(blocks.some((b) => b.type === 'collapsible' && b.markdown === 'Evidence body'));
   assert.ok(blocks.some((b) => b.type === 'image' && b.img_key === 'img_rel123'));
   assert.ok(blocks.some((b) => b.type === 'table' && b.table.title === 'Extra'));
@@ -403,14 +337,23 @@ test('release-approval compile/card mapping and block order', () => {
   assert.equal(minimal.ok, true);
   const minimalUnresolved = minimal.blocks.filter((b) => b.title === '未解决问题');
   assert.equal(minimalUnresolved.length, 1);
+  assert.equal(minimalUnresolved[0].markdown, '- External template collision list grows from 3 to 6 reserved names');
   assert.equal(
-    minimalUnresolved[0].markdown,
-    '- External template collision list grows from 3 to 6 reserved names',
+    minimal.blocks.some((b) => b.title === '破坏性变更 / 披露'),
+    false,
   );
-  assert.equal(minimal.blocks.some((b) => b.title === '破坏性变更 / 披露'), false);
-  assert.equal(minimal.blocks.some((b) => b.title === '回滚方案'), true);
-  assert.equal(minimal.blocks.some((b) => b.title === '验收证据'), true);
-  assert.equal(minimal.blocks.some((b) => b.type === 'collapsible'), false);
+  assert.equal(
+    minimal.blocks.some((b) => b.title === '回滚方案'),
+    true,
+  );
+  assert.equal(
+    minimal.blocks.some((b) => b.title === '验收证据'),
+    true,
+  );
+  assert.equal(
+    minimal.blocks.some((b) => b.type === 'collapsible'),
+    false,
+  );
 });
 
 test('release-approval assert, determinism, controls and CRLF normalization', () => {
@@ -421,18 +364,17 @@ test('release-approval assert, determinism, controls and CRLF normalization', ()
   });
   assert.throws(
     () => assertValidReleaseApprovalInput({}),
-    (error) => {
-      assert.ok(error instanceof TemplateValidationError);
-      assert.equal(error.template, 'release-approval');
-      assert.equal(error.code, 'MISSING_REQUIRED_EVIDENCE');
-      assert.ok(error.result && error.result.ok === false);
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.ok(error instanceof TemplateValidationError);
+        assert.equal(error.template, 'release-approval');
+        assert.equal(error.code, 'MISSING_REQUIRED_EVIDENCE');
+        assert.ok(error.result && error.result.ok === false);
+        return true;
+      }
+    ),
   );
-  assert.deepEqual(
-    compileReleaseApprovalInput(example()),
-    compileReleaseApprovalInput(example()),
-  );
+  assert.deepEqual(compileReleaseApprovalInput(example()), compileReleaseApprovalInput(example()));
 
   const normalized = compileReleaseApprovalInput(
     example({
@@ -457,7 +399,10 @@ test('release-approval assert, determinism, controls and CRLF normalization', ()
     const result = validateReleaseApprovalInput(bad);
     assert.equal(result.ok, false, field);
     const entries = [...(result.missing ?? []), ...(result.errors ?? [])];
-    assert.ok(entries.some((e) => e.field === field), field);
+    assert.ok(
+      entries.some((e) => e.field === field),
+      field,
+    );
     assert.equal(JSON.stringify(result).includes('\u0007'), false);
   }
 
@@ -515,11 +460,7 @@ test('release-approval sanitizes outputs, diagnostics and preserves clean URLs',
     }),
   );
   assert.equal(clean.ok, true);
-  assert.ok(
-    clean.blocks[0].markdown.includes(
-      'https://github.com/acme/repo/releases/tag/v0.8.0?view=full#section',
-    ),
-  );
+  assert.ok(clean.blocks[0].markdown.includes('https://github.com/acme/repo/releases/tag/v0.8.0?view=full#section'));
 
   const secretDiag = 'prefixSecret token=abc suffixSecret';
   const invalid = validateReleaseApprovalInput(
@@ -536,10 +477,9 @@ test('release-approval sanitizes outputs, diagnostics and preserves clean URLs',
 
 test('release-approval direct helpers scrub configured secrets from fixed template fields', () => {
   const secret = 'release';
-  const validateResult = validateReleaseApprovalInput(
-    example({ request_id: 'req_direct_helper_scrub_1' }),
-    { secrets: [secret] },
-  );
+  const validateResult = validateReleaseApprovalInput(example({ request_id: 'req_direct_helper_scrub_1' }), {
+    secrets: [secret],
+  });
   assert.equal(validateResult.ok, true);
   assert.equal(JSON.stringify(validateResult).includes(secret), false);
   assert.equal(validateResult.template, '[REDACTED]-approval');

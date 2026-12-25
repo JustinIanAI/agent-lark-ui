@@ -107,6 +107,9 @@ function recordFiles(inbox) {
     .sort();
 }
 
+/**
+ * @param {Record<string, any>} [params]
+ */
 function makeEvent({ message: messageOverrides = {}, ...rest } = {}) {
   return {
     event_id: 'evt_1',
@@ -136,6 +139,7 @@ async function waitFor(predicate, { attempts = 1000 } = {}) {
 
 test('V11-T3: startBridge registers im.message.recalled_v1 alongside existing handlers and wires recall transitions', async (t) => {
   const dir = tempDir(t);
+  /** @type {any} */
   let registered = null;
   class FakeClient {
     constructor() {
@@ -201,9 +205,7 @@ test('V11-T3: startBridge registers im.message.recalled_v1 alongside existing ha
       raw_content: '{"text":"hi"}',
       mentions: [],
     });
-    const result = await registered['im.message.recalled_v1'](
-      recallEvent({ message_id: 'om_wire' }),
-    );
+    const result = await registered['im.message.recalled_v1'](recallEvent({ message_id: 'om_wire' }));
     assert.equal(result.status, 'recalled');
     const record = bridge.inbox.recordFor('om_wire');
     assert.equal(record.state, 'recalled');
@@ -248,9 +250,7 @@ test('V11-T3: recall handler transitions received/in_flight/dispatched/acked/dea
   assert.equal(record.lease_id, null);
   const filesAfterRecall = recordFiles(inbox).length;
   const versionAfterRecall = record.state_version;
-  const repeat = await handler.handleRecallEvent(
-    recallEvent({ message_id: 'om_received', chat_id: 'oc_received' }),
-  );
+  const repeat = await handler.handleRecallEvent(recallEvent({ message_id: 'om_received', chat_id: 'oc_received' }));
   assert.equal(repeat.status, 'already_recalled');
   assert.equal(inbox.recordFor('om_received').state_version, versionAfterRecall);
   assert.equal(recordFiles(inbox).length, filesAfterRecall);
@@ -325,26 +325,20 @@ test('V11-T3: recall handler transitions received/in_flight/dispatched/acked/dea
   assert.equal(record.recalled_at, T0 + 500);
   assert.equal(record.recall_type, 'enterprise_manager');
   const ackedVersion = record.state_version;
-  const ackedRepeat = await handler.handleRecallEvent(
-    recallEvent({ message_id: 'om_acked', chat_id: 'oc_acked' }),
-  );
+  const ackedRepeat = await handler.handleRecallEvent(recallEvent({ message_id: 'om_acked', chat_id: 'oc_acked' }));
   assert.equal(ackedRepeat.status, 'already_recalled');
   assert.equal(inbox.recordFor('om_acked').state_version, ackedVersion);
 
   // dead_letter -> annotated_dead_letter (never resurrect)
   seedRecord(inbox, { message_id: 'om_dead', chat_id: 'oc_dead' });
   inbox.markDeadLetter(['om_dead'], { at: T0 + 30, error: 'attempts exhausted' });
-  const dead = await handler.handleRecallEvent(
-    recallEvent({ message_id: 'om_dead', chat_id: 'oc_dead' }),
-  );
+  const dead = await handler.handleRecallEvent(recallEvent({ message_id: 'om_dead', chat_id: 'oc_dead' }));
   assert.equal(dead.status, 'annotated_dead_letter');
   record = inbox.recordFor('om_dead');
   assert.equal(record.state, 'dead_letter');
   assert.equal(record.recalled_at, T0 + 500);
   const deadVersion = record.state_version;
-  const deadRepeat = await handler.handleRecallEvent(
-    recallEvent({ message_id: 'om_dead', chat_id: 'oc_dead' }),
-  );
+  const deadRepeat = await handler.handleRecallEvent(recallEvent({ message_id: 'om_dead', chat_id: 'oc_dead' }));
   assert.equal(deadRepeat.status, 'already_recalled');
   assert.equal(inbox.recordFor('om_dead').state_version, deadVersion);
 });
@@ -367,9 +361,7 @@ test('V11-T3: recall handler ignores unknown, malformed, chat-mismatched events 
     },
   });
 
-  const unknown = await handler.handleRecallEvent(
-    recallEvent({ message_id: 'om_missing', chat_id: 'oc_1' }),
-  );
+  const unknown = await handler.handleRecallEvent(recallEvent({ message_id: 'om_missing', chat_id: 'oc_1' }));
   assert.equal(unknown.status, 'unknown_message');
 
   const malformedInputs = [
@@ -384,19 +376,13 @@ test('V11-T3: recall handler ignores unknown, malformed, chat-mismatched events 
     { message_id: 'om_keep\u007f', content: BODY_SECRET },
   ];
   for (const input of malformedInputs) {
-    const payload =
-      input && typeof input === 'object' ? { event_id: 'evt_bad', ...input } : input;
+    const payload = input && typeof input === 'object' ? { event_id: 'evt_bad', ...input } : input;
     const result = await handler.handleRecallEvent(payload);
     assert.equal(result.status, 'ignored_malformed');
   }
-  assert.ok(
-    lines.filter((line) => line.includes('inbound_recall_ignored')).length >=
-      malformedInputs.length,
-  );
+  assert.ok(lines.filter((line) => line.includes('inbound_recall_ignored')).length >= malformedInputs.length);
 
-  const mismatch = await handler.handleRecallEvent(
-    recallEvent({ message_id: 'om_keep', chat_id: 'oc_other' }),
-  );
+  const mismatch = await handler.handleRecallEvent(recallEvent({ message_id: 'om_keep', chat_id: 'oc_other' }));
   assert.equal(mismatch.status, 'ignored_chat_mismatch');
   assert.equal(inbox.recordFor('om_keep').state, 'received');
   assert.equal(inbox.recordFor('om_keep').state_version, versionBefore);
@@ -425,9 +411,7 @@ test('V11-T3: recall handler ignores unknown, malformed, chat-mismatched events 
       throw new Error('no fetch allowed');
     },
   });
-  const skipped = await disabled.handleRecallEvent(
-    recallEvent({ message_id: 'om_keep', chat_id: 'oc_1' }),
-  );
+  const skipped = await disabled.handleRecallEvent(recallEvent({ message_id: 'om_keep', chat_id: 'oc_1' }));
   assert.equal(skipped.status, 'skipped_inbound_disabled');
   assert.equal(inbox.recordFor('om_keep').state, 'received');
   assert.equal(inbox.recordFor('om_keep').state_version, versionBefore);
@@ -539,9 +523,7 @@ test('V11-T3: recall handler never calls webhook, reactions, or client content f
       return { code: 0, data: { items: [] } };
     },
   });
-  const result = await handler.handleRecallEvent(
-    recallEvent({ message_id: 'om_quiet', chat_id: 'oc_1' }),
-  );
+  const result = await handler.handleRecallEvent(recallEvent({ message_id: 'om_quiet', chat_id: 'oc_1' }));
   assert.equal(result.status, 'recalled');
   assert.equal(fetchCalls, 0);
   assert.equal(reactionCalls, 0);
@@ -566,9 +548,7 @@ test('V11-T3: recall handler errors are sanitized with no secret or payload leak
     inbox: readFailInbox,
     nowMs: () => T0 + 900,
   });
-  const readResult = await handler.handleRecallEvent(
-    recallEvent({ message_id: 'om_err', chat_id: 'oc_1' }),
-  );
+  const readResult = await handler.handleRecallEvent(recallEvent({ message_id: 'om_err', chat_id: 'oc_1' }));
   assert.equal(readResult.status, 'error');
   assert.equal(readResult.message_id, 'om_err');
 
@@ -602,6 +582,7 @@ test('V11-T3: recall handler errors are sanitized with no secret or payload leak
 test('V11-T3: recall before forward aborts the claimed batch with zero webhook calls and releases peers', async (t) => {
   const realInbox = makeInbox(t);
   const { logger } = captureLogger();
+  /** @type {any} */
   let releaseWindow;
   const windowGate = new Promise((resolve) => {
     releaseWindow = resolve;
@@ -633,12 +614,8 @@ test('V11-T3: recall before forward aborts the claimed batch with zero webhook c
       return { ok: true, status: 202, text: async () => '' };
     },
   });
-  await handler(
-    makeEvent({ event_id: 'evt_a', message: { message_id: 'om_a', root_id: 'root_1' } }),
-  );
-  await handler(
-    makeEvent({ event_id: 'evt_b', message: { message_id: 'om_b', root_id: 'root_1' } }),
-  );
+  await handler(makeEvent({ event_id: 'evt_a', message: { message_id: 'om_a', root_id: 'root_1' } }));
+  await handler(makeEvent({ event_id: 'evt_b', message: { message_id: 'om_b', root_id: 'root_1' } }));
   releaseWindow();
   await handler.flush();
   assert.equal(fetchCalls.length, 0, 'recalled member must abort the whole batch');
@@ -655,10 +632,7 @@ test('V11-T3: recall before forward aborts the claimed batch with zero webhook c
     fetchCalls[0].body.messages.map((message) => message.message_id),
     ['om_b'],
   );
-  assert.equal(
-    fetchCalls[0].options.headers['Idempotency-Key'],
-    `inbound:${realInbox.batchIdFor('oc_1', ['om_b'])}`,
-  );
+  assert.equal(fetchCalls[0].options.headers['Idempotency-Key'], `inbound:${realInbox.batchIdFor('oc_1', ['om_b'])}`);
   assert.equal(realInbox.recordFor('om_b').state, 'dispatched');
   assert.equal(realInbox.recordFor('om_a').state, 'recalled');
 });
@@ -666,6 +640,7 @@ test('V11-T3: recall before forward aborts the claimed batch with zero webhook c
 test('V11-T3: recall during a 2xx webhook POST finalizes the recalled member after delivery and dispatches peers without release/re-send', async (t) => {
   const realInbox = makeInbox(t);
   const { logger } = captureLogger();
+  /** @type {any} */
   let releaseWindow;
   const windowGate = new Promise((resolve) => {
     releaseWindow = resolve;
@@ -704,12 +679,8 @@ test('V11-T3: recall during a 2xx webhook POST finalizes the recalled member aft
     nowMs: () => T0 + 100,
     fetchImpl,
   });
-  await handler(
-    makeEvent({ event_id: 'evt_a', message: { message_id: 'om_a', root_id: 'root_1' } }),
-  );
-  await handler(
-    makeEvent({ event_id: 'evt_b', message: { message_id: 'om_b', root_id: 'root_1' } }),
-  );
+  await handler(makeEvent({ event_id: 'evt_a', message: { message_id: 'om_a', root_id: 'root_1' } }));
+  await handler(makeEvent({ event_id: 'evt_b', message: { message_id: 'om_b', root_id: 'root_1' } }));
   releaseWindow();
   await handler.flush();
 
@@ -722,10 +693,7 @@ test('V11-T3: recall during a 2xx webhook POST finalizes the recalled member aft
   assert.equal(markDispatchedCalls.length, 1);
   assert.equal(markDispatchedCalls[0].options.afterDelivery, true);
   assert.equal(typeof markDispatchedCalls[0].options.leaseId, 'string');
-  assert.equal(
-    markDispatchedCalls[0].options.batchId,
-    realInbox.batchIdFor('oc_1', ['om_a', 'om_b']),
-  );
+  assert.equal(markDispatchedCalls[0].options.batchId, realInbox.batchIdFor('oc_1', ['om_a', 'om_b']));
 
   const recalled = realInbox.recordFor('om_a');
   assert.equal(recalled.state, 'recalled');
@@ -746,6 +714,7 @@ test('V11-T3: recall during a 2xx webhook POST finalizes the recalled member aft
 test('V11-T3: recall during a non-2xx webhook POST transitions the recalled member to recalled and retries peers cleanly', async (t) => {
   const realInbox = makeInbox(t);
   const { logger } = captureLogger();
+  /** @type {any} */
   let releaseWindow;
   const windowGate = new Promise((resolve) => {
     releaseWindow = resolve;
@@ -789,12 +758,8 @@ test('V11-T3: recall during a non-2xx webhook POST transitions the recalled memb
     nowMs: () => T0 + 100,
     fetchImpl,
   });
-  await handler(
-    makeEvent({ event_id: 'evt_a', message: { message_id: 'om_a', root_id: 'root_1' } }),
-  );
-  await handler(
-    makeEvent({ event_id: 'evt_b', message: { message_id: 'om_b', root_id: 'root_1' } }),
-  );
+  await handler(makeEvent({ event_id: 'evt_a', message: { message_id: 'om_a', root_id: 'root_1' } }));
+  await handler(makeEvent({ event_id: 'evt_b', message: { message_id: 'om_b', root_id: 'root_1' } }));
   releaseWindow();
   await handler.flush();
 
@@ -819,10 +784,7 @@ test('V11-T3: recall during a non-2xx webhook POST transitions the recalled memb
     fetchCalls[1].body.messages.map((message) => message.message_id),
     ['om_b'],
   );
-  assert.equal(
-    fetchCalls[1].options.headers['Idempotency-Key'],
-    `inbound:${realInbox.batchIdFor('oc_1', ['om_b'])}`,
-  );
+  assert.equal(fetchCalls[1].options.headers['Idempotency-Key'], `inbound:${realInbox.batchIdFor('oc_1', ['om_b'])}`);
   assert.equal(realInbox.recordFor('om_b').state, 'dispatched');
   assert.equal(realInbox.recordFor('om_b').attempts, 2);
   assert.equal(realInbox.recordFor('om_a').state, 'recalled');
@@ -831,6 +793,7 @@ test('V11-T3: recall during a non-2xx webhook POST transitions the recalled memb
 test('V11-T3: recall during a thrown webhook POST transitions recalled member and retries peers with sanitized logs', async (t) => {
   const realInbox = makeInbox(t);
   const { lines, logger } = captureLogger();
+  /** @type {any} */
   let releaseWindow;
   const windowGate = new Promise((resolve) => {
     releaseWindow = resolve;
@@ -842,9 +805,7 @@ test('V11-T3: recall during a thrown webhook POST transitions recalled member an
     fetchCalls.push({ url, options });
     if (firstPost) {
       firstPost = false;
-      await handler.handleRecallEvent(
-        recallEvent({ message_id: 'om_a', chat_id: 'oc_1' }),
-      );
+      await handler.handleRecallEvent(recallEvent({ message_id: 'om_a', chat_id: 'oc_1' }));
       throw new Error(`POST failed ${APP_SECRET} ${WEBHOOK_URL}`);
     }
     return { ok: true, status: 202, text: async () => '' };
@@ -857,12 +818,8 @@ test('V11-T3: recall during a thrown webhook POST transitions recalled member an
     nowMs: () => T0 + 100,
     fetchImpl,
   });
-  await handler(
-    makeEvent({ event_id: 'evt_a', message: { message_id: 'om_a', root_id: 'root_1' } }),
-  );
-  await handler(
-    makeEvent({ event_id: 'evt_b', message: { message_id: 'om_b', root_id: 'root_1' } }),
-  );
+  await handler(makeEvent({ event_id: 'evt_a', message: { message_id: 'om_a', root_id: 'root_1' } }));
+  await handler(makeEvent({ event_id: 'evt_b', message: { message_id: 'om_b', root_id: 'root_1' } }));
   releaseWindow();
   await handler.flush();
 
@@ -884,6 +841,7 @@ test('V11-T3: recall during a thrown webhook POST transitions recalled member an
 test('V11-T3: pre-forward recall abort with inboundMaxRetries=0 returns peers to received without dead-lettering', async (t) => {
   const realInbox = makeInbox(t, { maxRetries: 0 });
   const { logger } = captureLogger();
+  /** @type {any} */
   let releaseWindow;
   const windowGate = new Promise((resolve) => {
     releaseWindow = resolve;
@@ -915,12 +873,8 @@ test('V11-T3: pre-forward recall abort with inboundMaxRetries=0 returns peers to
       return { ok: true, status: 202, text: async () => '' };
     },
   });
-  await handler(
-    makeEvent({ event_id: 'evt_a', message: { message_id: 'om_a', root_id: 'root_1' } }),
-  );
-  await handler(
-    makeEvent({ event_id: 'evt_b', message: { message_id: 'om_b', root_id: 'root_1' } }),
-  );
+  await handler(makeEvent({ event_id: 'evt_a', message: { message_id: 'om_a', root_id: 'root_1' } }));
+  await handler(makeEvent({ event_id: 'evt_b', message: { message_id: 'om_b', root_id: 'root_1' } }));
   releaseWindow();
   await handler.flush();
 
@@ -945,6 +899,7 @@ test('V11-T3: pre-forward recall abort with inboundMaxRetries=0 returns peers to
 test('V11-T3: a failed lease-fenced releaseClaim during webhook failure never dead-letters exhausted peers', async (t) => {
   const realInbox = makeInbox(t, { maxRetries: 0 });
   const { lines, logger } = captureLogger();
+  /** @type {any} */
   let releaseWindow;
   const windowGate = new Promise((resolve) => {
     releaseWindow = resolve;
@@ -955,7 +910,7 @@ test('V11-T3: a failed lease-fenced releaseClaim during webhook failure never de
     ...realInbox,
     releaseClaim() {
       const error = new Error(`stale lease ${APP_SECRET} ${WEBHOOK_URL}`);
-      error.code = 'INBOX_LEASE_EXPIRED';
+      /** @type {any} */ (error).code = 'INBOX_LEASE_EXPIRED';
       throw error;
     },
     markDeadLetter(ids, options) {
@@ -987,12 +942,8 @@ test('V11-T3: a failed lease-fenced releaseClaim during webhook failure never de
     nowMs: () => T0 + 100,
     fetchImpl,
   });
-  await handler(
-    makeEvent({ event_id: 'evt_a', message: { message_id: 'om_a', root_id: 'root_1' } }),
-  );
-  await handler(
-    makeEvent({ event_id: 'evt_b', message: { message_id: 'om_b', root_id: 'root_1' } }),
-  );
+  await handler(makeEvent({ event_id: 'evt_a', message: { message_id: 'om_a', root_id: 'root_1' } }));
+  await handler(makeEvent({ event_id: 'evt_b', message: { message_id: 'om_b', root_id: 'root_1' } }));
   releaseWindow();
   await handler.flush();
 
@@ -1022,7 +973,7 @@ test('V11-T3: a stale claim cannot dead-letter an exhausted peer when lease owne
       assertCalls += 1;
       if (assertCalls > 1) {
         const error = new Error(`lease mismatch ${APP_SECRET} ${WEBHOOK_URL}`);
-        error.code = 'INBOX_LEASE_MISMATCH';
+        /** @type {any} */ (error).code = 'INBOX_LEASE_MISMATCH';
         throw error;
       }
       return realInbox.assertDispatchable(ids, options);
@@ -1048,9 +999,7 @@ test('V11-T3: a stale claim cannot dead-letter an exhausted peer when lease owne
       return { ok: false, status: 500, text: async () => 'server down' };
     },
   });
-  await handler(
-    makeEvent({ event_id: 'evt_stale', message: { message_id: 'om_stale' } }),
-  );
+  await handler(makeEvent({ event_id: 'evt_stale', message: { message_id: 'om_stale' } }));
   await handler.flush();
   assert.equal(fetchCalls.length, 1);
   assert.equal(assertCalls, 2);
@@ -1089,9 +1038,7 @@ test('V11-T3: a post-2xx markDispatched failure is logged sanitized and never ro
       return { ok: true, status: 202, text: async () => '' };
     },
   });
-  await handler(
-    makeEvent({ event_id: 'evt_finalize', message: { message_id: 'om_finalize' } }),
-  );
+  await handler(makeEvent({ event_id: 'evt_finalize', message: { message_id: 'om_finalize' } }));
   await handler.flush();
   assert.equal(fetchCalls.length, 1);
   assert.equal(releaseCalls, 0);

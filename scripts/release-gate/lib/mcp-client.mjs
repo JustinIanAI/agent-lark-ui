@@ -1,12 +1,29 @@
 import { spawn } from 'node:child_process';
 
-function protocolError(message) {
+/**
+ * @param {string} code
+ * @param {string} message
+ * @param {unknown} [response]
+ */
+function codedError(code, message, response = undefined) {
+  /** @type {Error & { code?: string; response?: unknown }} */
   const error = new Error(message);
-  error.code = 'MCP_PROTOCOL_ERROR';
+  error.code = code;
+  if (response !== undefined) error.response = response;
   return error;
 }
 
-export function createMcpClient({ command, args = [], env, cwd, requestTimeoutMs = 10000 } = {}) {
+function protocolError(message) {
+  return codedError('MCP_PROTOCOL_ERROR', message);
+}
+
+export function createMcpClient({
+  command = undefined,
+  args = [],
+  env = undefined,
+  cwd = undefined,
+  requestTimeoutMs = 10000,
+} = {}) {
   const child = spawn(command, args, {
     cwd,
     env,
@@ -42,8 +59,7 @@ export function createMcpClient({ command, args = [], env, cwd, requestTimeoutMs
   child.on('exit', (code, signal) => {
     exited = true;
     exitInfo = { code, signal };
-    const error = new Error(`MCP child exited (code=${code}, signal=${signal})`);
-    error.code = 'MCP_PROCESS_EXITED';
+    const error = codedError('MCP_PROCESS_EXITED', `MCP child exited (code=${code}, signal=${signal})`);
     rejectPending(error);
   });
 
@@ -57,9 +73,11 @@ export function createMcpClient({ command, args = [], env, cwd, requestTimeoutMs
       clearTimeout(entry.timer);
       pending.delete(message.id);
       if (message.error) {
-        const error = new Error(message.error.message ?? 'MCP error response');
-        error.code = message.error.code ?? 'MCP_ERROR';
-        error.response = message;
+        const error = codedError(
+          message.error.code ?? 'MCP_ERROR',
+          message.error.message ?? 'MCP error response',
+          message,
+        );
         entry.reject(error);
       } else {
         entry.resolve(message.result);
@@ -103,9 +121,7 @@ export function createMcpClient({ command, args = [], env, cwd, requestTimeoutMs
   function request(method, params) {
     if (rejectedSpawn) return Promise.reject(rejectedSpawn);
     if (exited) {
-      const error = new Error('MCP child already exited');
-      error.code = 'MCP_PROCESS_EXITED';
-      return Promise.reject(error);
+      return Promise.reject(codedError('MCP_PROCESS_EXITED', 'MCP child already exited'));
     }
     const id = nextId;
     nextId += 1;
@@ -115,9 +131,7 @@ export function createMcpClient({ command, args = [], env, cwd, requestTimeoutMs
       const timer = setTimeout(() => {
         if (pending.has(id)) {
           pending.delete(id);
-          const error = new Error(`MCP request timed out: ${method}`);
-          error.code = 'MCP_TIMEOUT';
-          reject(error);
+          reject(codedError('MCP_TIMEOUT', `MCP request timed out: ${method}`));
         }
       }, requestTimeoutMs);
       pending.set(id, { resolve, reject, timer });
@@ -178,9 +192,7 @@ export function createMcpClient({ command, args = [], env, cwd, requestTimeoutMs
       child.stderr?.destroy();
       child.stdin?.destroy();
     } catch {}
-    const error = new Error('MCP client closed');
-    error.code = 'MCP_CLOSED';
-    rejectPending(error);
+    rejectPending(codedError('MCP_CLOSED', 'MCP client closed'));
     return { stderr: stderrText, exit: exitInfo, notifications, protocolErrors };
   }
 
@@ -189,17 +201,13 @@ export function createMcpClient({ command, args = [], env, cwd, requestTimeoutMs
     const result = response?.result ?? response;
     const content = result?.content;
     if (!Array.isArray(content) || content.length === 0 || content[0]?.type !== 'text') {
-      const error = new Error(`tools/call ${name} did not return text content`);
-      error.code = 'MCP_PROTOCOL_ERROR';
-      throw error;
+      throw protocolError(`tools/call ${name} did not return text content`);
     }
     const raw = content[0].text;
     const payload = JSON.parse(raw);
     if (result.structuredContent !== undefined) {
       if (JSON.stringify(result.structuredContent) !== JSON.stringify(payload)) {
-        const error = new Error(`tools/call ${name} structuredContent mismatch`);
-        error.code = 'MCP_PROTOCOL_ERROR';
-        throw error;
+        throw protocolError(`tools/call ${name} structuredContent mismatch`);
       }
     }
     return { response, result, payload };

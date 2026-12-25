@@ -48,9 +48,7 @@ export const MOBILE_BUTTON_MAX_VISUAL_WIDTH = 28;
 const ROW_SPLIT_INDEX_LABELS = Object.freeze(['①', '②', '③', '④']);
 
 function hasNonEmptyDescription(option) {
-  return (
-    typeof option?.description === 'string' && option.description.trim() !== ''
-  );
+  return typeof option?.description === 'string' && option.description.trim() !== '';
 }
 
 /**
@@ -63,19 +61,14 @@ export function resolveButtonLayoutMode(options) {
   const list = Array.isArray(options) ? options : [];
   if (
     list.some(
-      (option) =>
-        hasNonEmptyDescription(option) ||
-        measureVisualWidth(option?.label) > MOBILE_BUTTON_MAX_VISUAL_WIDTH,
+      (option) => hasNonEmptyDescription(option) || measureVisualWidth(option?.label) > MOBILE_BUTTON_MAX_VISUAL_WIDTH,
     )
   ) {
     return 'row_split';
   }
   if (
     list.length <= HORIZONTAL_BUTTON_MAX_COUNT &&
-    list.every(
-      (option) =>
-        measureVisualWidth(option?.label) <= HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH,
-    )
+    list.every((option) => measureVisualWidth(option?.label) <= HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH)
   ) {
     return 'horizontal';
   }
@@ -242,9 +235,7 @@ export function formatClock(timestamp, options = {}) {
     return zone.utc ? `${parts.time} UTC` : parts.time;
   } catch {
     const fallback = fallbackDisplayParts(date, zone);
-    return fallback.utc
-      ? `${fallback.parts.time} UTC`
-      : fallback.parts.time;
+    return fallback.utc ? `${fallback.parts.time} UTC` : fallback.parts.time;
   }
 }
 
@@ -264,6 +255,7 @@ function formatStamp(timestamp, options = {}) {
 function safeTimestampFallback(value) {
   const text = String(value)
     .replace(/[\r\n\t\u2028\u2029]+/g, ' ')
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
   return escapeMarkdownText(text);
 }
@@ -291,10 +283,7 @@ export const AUTHORIZATION_INDICATOR = '🔒 限指定审批人操作';
  */
 export function attachAuthorizationBadgeToCard(card) {
   if (!card || typeof card !== 'object' || Array.isArray(card)) return card;
-  const body =
-    card.body && typeof card.body === 'object' && !Array.isArray(card.body)
-      ? card.body
-      : {};
+  const body = card.body && typeof card.body === 'object' && !Array.isArray(card.body) ? card.body : {};
   const elements = Array.isArray(body.elements) ? body.elements : [];
   if (JSON.stringify(elements).includes(AUTHORIZATION_INDICATOR)) {
     return card;
@@ -303,10 +292,7 @@ export function attachAuthorizationBadgeToCard(card) {
     ...card,
     body: {
       ...body,
-      elements: [
-        { tag: 'markdown', content: AUTHORIZATION_INDICATOR },
-        ...elements,
-      ],
+      elements: [{ tag: 'markdown', content: AUTHORIZATION_INDICATOR }, ...elements],
     },
   };
 }
@@ -327,9 +313,7 @@ function metadataMarkdown(request) {
   }
   parts.push(`🔖 \`${shortRequestId(request.request_id)}\``);
   if (request.urgency && request.urgency !== 'normal') {
-    parts.push(
-      request.urgency === 'critical' ? '🚨 **紧急**' : '⚠️ **需关注**',
-    );
+    parts.push(request.urgency === 'critical' ? '🚨 **紧急**' : '⚠️ **需关注**');
   }
   // REQ-RA-010: fixed indicator text, no ids/counts/names — the card is a
   // public Feishu artifact and raw open_id would be an enumeration surface.
@@ -369,14 +353,14 @@ function mapButtonType(style) {
 }
 
 function buttonName(prefix, optionId) {
-  const safe = String(optionId).replace(/[^A-Za-z0-9_]/g, '_').slice(0, 18);
+  const safe = String(optionId)
+    .replace(/[^A-Za-z0-9_]/g, '_')
+    .slice(0, 18);
   return `${prefix}_${safe}`.slice(0, 40);
 }
 
 function recommendedOptionIndex(options) {
-  return Array.isArray(options)
-    ? options.findIndex((option) => option?.recommended === true)
-    : -1;
+  return Array.isArray(options) ? options.findIndex((option) => option?.recommended === true) : -1;
 }
 
 function effectiveButtonStyle(options, index, option) {
@@ -442,9 +426,7 @@ function rowSplitButtonLabel(option, numberLabel, style = option?.style ?? 'defa
   ) {
     return option.button_label.trim();
   }
-  return style === 'primary'
-    ? `⭐ 选 ${numberLabel}`
-    : `选 ${numberLabel}`;
+  return style === 'primary' ? `⭐ 选 ${numberLabel}` : `选 ${numberLabel}`;
 }
 
 function buildRowSplitElements(options, { request, inForm }) {
@@ -602,13 +584,12 @@ function controlsFor(request) {
     return elements;
   }
 
-  elements.push(
-    ...buildButtonElements(request.options, { request, inForm: false }),
-  );
+  elements.push(...buildButtonElements(request.options, { request, inForm: false }));
   return elements;
 }
 
-function baseCard({ request, titlePrefix, template, extraElements, notice }) {
+function baseCard({ request, titlePrefix, template, extraElements, notice = undefined }) {
+  /** @type {any[]} */
   const elements = [
     { tag: 'markdown', content: metadataMarkdown(request) },
     { tag: 'markdown', content: request.summary },
@@ -625,9 +606,7 @@ function baseCard({ request, titlePrefix, template, extraElements, notice }) {
   }
   if (Array.isArray(request.tables)) {
     for (let index = 0; index < request.tables.length; index += 1) {
-      elements.push(
-        ...renderTableElements(request.tables[index], { table_index: index }),
-      );
+      elements.push(...renderTableElements(request.tables[index], { table_index: index }));
     }
   }
   if (typeof notice === 'string' && notice.trim() !== '') {
@@ -655,14 +634,11 @@ function baseCard({ request, titlePrefix, template, extraElements, notice }) {
  * Live decision card.
  *
  * @param {object} request DecisionRequest (normalized or raw)
- * @param {{notice?: string}} [options] optional banner (e.g. retry hint)
+ * @param {{notice?: string, intent?: string}} [options] optional banner (e.g. retry hint) and semantic intent
  */
-export function renderDecisionCard(request, { notice, intent } = {}) {
+export function renderDecisionCard(request, { notice = undefined, intent = undefined } = {}) {
   const normalized = normalizeDecisionRequest(request);
-  const template =
-    intent === undefined
-      ? headerTemplateFor(normalized)
-      : headerTemplateForIntent(intent);
+  const template = intent === undefined ? headerTemplateFor(normalized) : headerTemplateForIntent(intent);
   const card = baseCard({
     request: normalized,
     titlePrefix: `[待决策 · ${normalized.source_bot}] `,
@@ -684,16 +660,9 @@ export function renderDecisionCard(request, { notice, intent } = {}) {
 export function renderProcessingDecisionCard(request, info = {}, options = {}) {
   const normalized = normalizeDecisionRequest(request);
   const label = receiptInlineText(info.choice_label) || '所选项';
-  const target =
-    receiptInlineText(info.targetLabel) ||
-    receiptInlineText(info.target_label) ||
-    'Agent';
+  const target = receiptInlineText(info.targetLabel) || receiptInlineText(info.target_label) || 'Agent';
   const clock = formatClock(info.at, options);
-  const lines = [
-    `**⏳ 已提交：${label}**`,
-    '',
-    `${clock} · 正在通知 ${target}…`,
-  ];
+  const lines = [`**⏳ 已提交：${label}**`, '', `${clock} · 正在通知 ${target}…`];
   return baseCard({
     request: normalized,
     titlePrefix: `[处理中 · ${normalized.source_bot}] `,
@@ -723,17 +692,12 @@ function isNegativeChoice(request, resolution) {
 export function renderResolvedDecisionCard(request, resolution, options = {}) {
   const normalized = normalizeDecisionRequest(request);
   const option = resolutionOption(normalized, resolution);
-  const rawLabel =
-    resolution?.choice_label ?? option?.label ?? resolution?.choice_id ?? '已处理';
+  const rawLabel = resolution?.choice_label ?? option?.label ?? resolution?.choice_id ?? '已处理';
   const label = receiptInlineText(String(rawLabel)) || '已处理';
   const negative = isNegativeChoice(normalized, resolution);
   const icon = negative ? '❌' : '✅';
   const clock = formatClock(resolution?.resolved_at, options);
-  const lines = [
-    `**${icon} 已选择：${label}**`,
-    '',
-    `${clock} · 由你确认`,
-  ];
+  const lines = [`**${icon} 已选择：${label}**`, '', `${clock} · 由你确认`];
   const remark = receiptInlineText(resolution?.input_text);
   if (remark !== '') lines.push('', `💬 备注：${remark}`);
 
@@ -760,11 +724,7 @@ export function renderExpiredDecisionCard(request, info = {}, options = {}) {
       : '该决策已超过有效期或已被处理。';
   const at = info.at ?? new Date().toISOString();
   const stamp = formatStamp(at, options) ?? safeTimestampFallback(at);
-  const lines = [
-    '**⚠️ 该决策已处理或已失效**',
-    '',
-    `${escapeMarkdownText(reason)} · ${stamp}`,
-  ];
+  const lines = ['**⚠️ 该决策已处理或已失效**', '', `${escapeMarkdownText(reason)} · ${stamp}`];
   return baseCard({
     request: normalized,
     titlePrefix: `[已失效 · ${normalized.source_bot}] `,
@@ -793,15 +753,11 @@ export function renderInvalidatedDecisionCard(request, info = {}, options = {}) 
       ? info.reason.trim()
       : '对象版本已更新，该决策已失效。';
   const supersededBy =
-    typeof info.superseded_by === 'string' && info.superseded_by.trim() !== ''
-      ? info.superseded_by.trim()
-      : null;
+    typeof info.superseded_by === 'string' && info.superseded_by.trim() !== '' ? info.superseded_by.trim() : null;
   const lines = ['**🚫 该决策已失效（对象版本已更新）**', ''];
   const safeReason = escapeMarkdownText(reason);
   if (supersededBy !== null) {
-    lines.push(
-      `失效原因：${safeReason} · 已被 ${escapeMarkdownText(supersededBy)} 取代 · ${infoStamp(info, options)}`,
-    );
+    lines.push(`失效原因：${safeReason} · 已被 ${escapeMarkdownText(supersededBy)} 取代 · ${infoStamp(info, options)}`);
   } else {
     lines.push(`失效原因：${safeReason} · ${infoStamp(info, options)}`);
   }
@@ -823,15 +779,8 @@ export function renderInvalidatedDecisionCard(request, info = {}, options = {}) 
  */
 export function renderCancelledDecisionCard(request, info = {}, options = {}) {
   const normalized = normalizeDecisionRequest(request);
-  const reason =
-    typeof info.reason === 'string' && info.reason.trim() !== ''
-      ? info.reason.trim()
-      : '该决策已被取消。';
-  const lines = [
-    '**🚫 该决策已取消**',
-    '',
-    `取消原因：${escapeMarkdownText(reason)} · ${infoStamp(info, options)}`,
-  ];
+  const reason = typeof info.reason === 'string' && info.reason.trim() !== '' ? info.reason.trim() : '该决策已被取消。';
+  const lines = ['**🚫 该决策已取消**', '', `取消原因：${escapeMarkdownText(reason)} · ${infoStamp(info, options)}`];
   return baseCard({
     request: normalized,
     titlePrefix: `[已取消 · ${normalized.source_bot}] `,
@@ -846,6 +795,7 @@ function receiptInlineText(value, maxLength = RECEIPT_INLINE_MAX_CHARS) {
   if (typeof value !== 'string') return '';
   let text = value
     .replace(/[\r\n\t\u2028\u2029]+/g, ' ')
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
     .trim();
   if (text.length > maxLength) text = text.slice(0, maxLength);
@@ -854,12 +804,8 @@ function receiptInlineText(value, maxLength = RECEIPT_INLINE_MAX_CHARS) {
 
 function receiptInfo(info) {
   const source = info && typeof info === 'object' ? info : {};
-  const exec =
-    source.execution && typeof source.execution === 'object'
-      ? source.execution
-      : source;
-  const pick = (key) =>
-    source[key] !== undefined ? source[key] : exec[key];
+  const exec = source.execution && typeof source.execution === 'object' ? source.execution : source;
+  const pick = (key) => (source[key] !== undefined ? source[key] : exec[key]);
   return {
     summary: pick('summary'),
     choiceLabel: pick('choice_label'),
@@ -913,10 +859,7 @@ export function renderFailedDecisionCard(request, info = {}, options = {}) {
   const choice = receiptInlineText(receipt.choiceLabel);
   const summary = receiptInlineText(receipt.summary);
   if (choice !== '') lines.push(`选择：${choice}`);
-  const reason =
-    summary !== ''
-      ? summary
-      : '执行未成功完成，请联系发起方确认。';
+  const reason = summary !== '' ? summary : '执行未成功完成，请联系发起方确认。';
   lines.push(`原因：${reason}`);
   const reportedBy = receiptInlineText(receipt.reportedBy, 128);
   if (reportedBy !== '') lines.push(`报告人：${reportedBy}`);

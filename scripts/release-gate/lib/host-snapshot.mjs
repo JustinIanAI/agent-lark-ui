@@ -35,7 +35,7 @@ function labelFor(absPath, { home, repoRoot }) {
   return `<env:${path.basename(absPath)}>`;
 }
 
-export function protectedRoots({ home = os.homedir(), repoRoot, env = process.env } = {}) {
+export function protectedRoots({ home = os.homedir(), repoRoot = undefined, env = process.env } = {}) {
   const roots = [];
   const add = (absPath, rootClass, label) => {
     if (typeof absPath !== 'string' || absPath.length === 0) return;
@@ -145,13 +145,7 @@ function snapshotRoot(root) {
       record.error_code = error?.code ?? 'SNAPSHOT_ERROR';
       return;
     }
-    const type = st.isSymbolicLink()
-      ? 'symlink'
-      : st.isDirectory()
-        ? 'dir'
-        : st.isFile()
-          ? 'file'
-          : 'other';
+    const type = st.isSymbolicLink() ? 'symlink' : st.isDirectory() ? 'dir' : st.isFile() ? 'file' : 'other';
     const entry = {
       rel,
       type,
@@ -193,6 +187,7 @@ export function takeSnapshot(roots, { allowTruncated = false } = {}) {
   const snapshot = { roots: records, digest };
   const truncated = records.filter((record) => record.truncated);
   if (truncated.length > 0 && !allowTruncated) {
+    /** @type {Error & { code?: string; snapshot?: unknown }} */
     const error = new Error(`host snapshot incomplete: ${truncated.map((r) => r.label).join(', ')}`);
     error.code = 'C10_SNAPSHOT_INCOMPLETE';
     error.snapshot = snapshot;

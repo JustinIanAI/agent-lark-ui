@@ -83,11 +83,18 @@ const REQUIRED_SCRIPTS = {
   'check:tarball': 'node scripts/tarball-hygiene-guard.mjs',
   'check:links': 'node scripts/docs-link-guard.mjs',
   'gate:release': 'node scripts/release-gate/run-gate.mjs',
-  typecheck: 'npm run check:arch',
-  lint: 'npm run check:leaks && npm run check:docs-onboarding && npm run check:links',
+  typecheck: 'tsc --noEmit && npm run check:arch',
+  lint: 'biome check && npm run check:leaks && npm run check:docs-onboarding && npm run check:links',
+  format: 'biome format --write',
   build: 'npm run check:version && npm run check:tarball',
+  prepare: 'node scripts/install-git-hooks.mjs',
 };
 const REQUIRED_DEPENDENCY_NAME = '@larksuiteoapi/node-sdk';
+const EXPECTED_DEV_DEPENDENCIES = {
+  '@biomejs/biome': '2.6.12',
+  '@types/node': '22.20.8',
+  typescript: '5.9.3',
+};
 const EXPECTED_PUBLISH_CONFIG = { access: 'public', provenance: true };
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const SEMVER_VERSION_PART = '\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?';
@@ -222,7 +229,7 @@ function isAllowedPackPath(p) {
 
 function isForbiddenPackPath(p) {
   if (p === 'package-lock.json') return true;
-  if (/^(?:test|specs|scripts|\.github|\.git|\.runtime|\.loopx|node_modules)\//.test(p)) return true;
+  if (/^(?:test|specs|scripts|\.githooks|\.github|\.git|\.runtime|\.loopx|node_modules)\//.test(p)) return true;
   if (/(?:^|\/)\.env(?:\.|$)/.test(p) && p !== '.env.example') return true;
   if (/\.log$/.test(p) || /\.tgz$/.test(p)) return true;
   return false;
@@ -275,12 +282,17 @@ function checkPackage(root, findings) {
   };
   field(pkg.name === 'agent-lark-ui', 'name', 'name must be agent-lark-ui');
   field(typeof pkg.version === 'string' && SEMVER_RE.test(pkg.version), 'version', 'version must be strict semver');
-  field(typeof pkg.description === 'string' && pkg.description.trim().length > 0, 'description', 'description must be non-empty');
+  field(
+    typeof pkg.description === 'string' && pkg.description.trim().length > 0,
+    'description',
+    'description must be non-empty',
+  );
   field(pkg.type === 'module', 'type', 'type must be module');
   field(pkg.license === 'MIT', 'license', 'license must be MIT');
   field(typeof pkg.author === 'string' && pkg.author.trim().length > 1, 'author', 'author must be non-empty');
   const repoUrl = pkg.repository?.url;
-  const repoUrlPattern = /^(?:https:\/\/github\.com\/JustinIanAI\/agent-lark-ui(?:\.git)?|git\+https:\/\/github\.com\/JustinIanAI\/agent-lark-ui(?:\.git)?|git:\/\/github\.com\/JustinIanAI\/agent-lark-ui(?:\.git)?|git@github\.com:JustinIanAI\/agent-lark-ui(?:\.git)?)$/;
+  const repoUrlPattern =
+    /^(?:https:\/\/github\.com\/JustinIanAI\/agent-lark-ui(?:\.git)?|git\+https:\/\/github\.com\/JustinIanAI\/agent-lark-ui(?:\.git)?|git:\/\/github\.com\/JustinIanAI\/agent-lark-ui(?:\.git)?|git@github\.com:JustinIanAI\/agent-lark-ui(?:\.git)?)$/;
   field(
     typeof repoUrl === 'string' && repoUrlPattern.test(repoUrl),
     'repository.url',
@@ -306,7 +318,12 @@ function checkPackage(root, findings) {
 
   const bins = pkg.bin && typeof pkg.bin === 'object' ? Object.keys(pkg.bin).sort() : [];
   if (JSON.stringify(bins) !== JSON.stringify(EXPECTED_BINS)) {
-    pushFinding(findings, 'MF_BIN_INVALID', 'bin', `bin keys must equal the 7 baseline bins: ${EXPECTED_BINS.join(', ')}`);
+    pushFinding(
+      findings,
+      'MF_BIN_INVALID',
+      'bin',
+      `bin keys must equal the 7 baseline bins: ${EXPECTED_BINS.join(', ')}`,
+    );
   } else {
     for (const name of EXPECTED_BINS) {
       const rel = normalizePackPath(pkg.bin[name]);
@@ -339,9 +356,10 @@ function checkPackage(root, findings) {
       }
     }
   }
-  const deps = pkg.dependencies && typeof pkg.dependencies === 'object' && !Array.isArray(pkg.dependencies)
-    ? pkg.dependencies
-    : null;
+  const deps =
+    pkg.dependencies && typeof pkg.dependencies === 'object' && !Array.isArray(pkg.dependencies)
+      ? pkg.dependencies
+      : null;
   if (
     !deps ||
     !Object.hasOwn(deps, REQUIRED_DEPENDENCY_NAME) ||
@@ -355,9 +373,25 @@ function checkPackage(root, findings) {
       `dependencies must include ${REQUIRED_DEPENDENCY_NAME} with a valid semver range`,
     );
   }
-  for (const key of ['devDependencies', 'optionalDependencies', 'peerDependencies', 'bundledDependencies', 'bundleDependencies']) {
+  const devDeps =
+    pkg.devDependencies && typeof pkg.devDependencies === 'object' && !Array.isArray(pkg.devDependencies)
+      ? pkg.devDependencies
+      : null;
+  if (!devDeps || JSON.stringify(devDeps) !== JSON.stringify(EXPECTED_DEV_DEPENDENCIES)) {
+    pushFinding(
+      findings,
+      'MF_DEPENDENCIES_INVALID',
+      'devDependencies',
+      'devDependencies must equal the allowlisted devDependencies set',
+    );
+  }
+  for (const key of ['optionalDependencies', 'peerDependencies', 'bundledDependencies', 'bundleDependencies']) {
     const value = pkg[key];
-    if (value !== undefined && !(Array.isArray(value) && value.length === 0) && !(value && typeof value === 'object' && Object.keys(value).length === 0)) {
+    if (
+      value !== undefined &&
+      !(Array.isArray(value) && value.length === 0) &&
+      !(value && typeof value === 'object' && Object.keys(value).length === 0)
+    ) {
       pushFinding(findings, 'MF_DEPENDENCIES_INVALID', key, `${key} must be absent or empty`);
     }
   }
@@ -368,9 +402,7 @@ function checkPackage(root, findings) {
     const missingOrChanged = Object.entries(REQUIRED_SCRIPTS).filter(
       ([name, expectedCmd]) => scripts[name] !== expectedCmd,
     );
-    const invalidValues = Object.entries(scripts).filter(
-      ([, cmd]) => typeof cmd !== 'string' || cmd.trim() === '',
-    );
+    const invalidValues = Object.entries(scripts).filter(([, cmd]) => typeof cmd !== 'string' || cmd.trim() === '');
     if (missingOrChanged.length > 0 || invalidValues.length > 0) {
       const reasons = [];
       if (missingOrChanged.length > 0) {
@@ -456,7 +488,12 @@ function checkPackManifest(root, pkg, packJson, findings) {
   if (!validSize(entry.unpackedSize)) {
     pushFinding(findings, 'PACK_MANIFEST_INVALID', 'pack', 'unpacked size must be a finite non-negative number');
   } else if (entry.unpackedSize > MAX_UNPACKED_BYTES) {
-    pushFinding(findings, 'TARBALL_SIZE_EXCEEDED', 'pack', `unpacked size ${entry.unpackedSize} exceeds ${MAX_UNPACKED_BYTES}`);
+    pushFinding(
+      findings,
+      'TARBALL_SIZE_EXCEEDED',
+      'pack',
+      `unpacked size ${entry.unpackedSize} exceeds ${MAX_UNPACKED_BYTES}`,
+    );
   }
   if (pkg?.bin) {
     for (const rel of Object.values(pkg.bin)) {
@@ -475,10 +512,18 @@ function checkPackManifest(root, pkg, packJson, findings) {
   for (const prefixEntry of REQUIRED_FILES) {
     const matched = paths.some((p) => p === prefixEntry || p.startsWith(`${prefixEntry}/`));
     if (!matched) {
-      pushFinding(findings, 'PACK_ASSET_MISSING', prefixEntry, `files prefix contributes no packed entry: ${prefixEntry}`);
+      pushFinding(
+        findings,
+        'PACK_ASSET_MISSING',
+        prefixEntry,
+        `files prefix contributes no packed entry: ${prefixEntry}`,
+      );
     }
   }
-  const treeRefs = listFilesRecursive(path.join(root, 'skills', 'agent-lark-ui', 'references'), 'skills/agent-lark-ui/references')
+  const treeRefs = listFilesRecursive(
+    path.join(root, 'skills', 'agent-lark-ui', 'references'),
+    'skills/agent-lark-ui/references',
+  )
     .map((rel) => rel.slice('skills/agent-lark-ui/references/'.length))
     .filter((name) => name.endsWith('.json'))
     .sort();
@@ -490,7 +535,12 @@ function checkPackManifest(root, pkg, packJson, findings) {
     pushFinding(findings, 'PACK_ASSET_MISSING', 'skills/agent-lark-ui/references', 'skill reference count mismatch');
   }
   if (treeRefs.length > 0 && JSON.stringify(packedRefs) !== JSON.stringify(treeRefs)) {
-    pushFinding(findings, 'PACK_ASSET_MISSING', 'skills/agent-lark-ui/references', 'packed skill references do not equal working-tree files');
+    pushFinding(
+      findings,
+      'PACK_ASSET_MISSING',
+      'skills/agent-lark-ui/references',
+      'packed skill references do not equal working-tree files',
+    );
   }
   if (!pathSet.has('skills/agent-lark-ui/SKILL.md')) {
     pushFinding(findings, 'PACK_REQUIRED_MISSING', 'skills/agent-lark-ui/SKILL.md', 'SKILL.md missing from pack');
@@ -506,7 +556,12 @@ function checkEnvExample(text, findings) {
     if (!match) continue;
     const [, key, value] = match;
     if (ENV_PLACEHOLDER_KEYS.includes(key) && !PLACEHOLDER_RE.test(value)) {
-      if (key.endsWith('_SECRET') || key === 'AGENT_WEBHOOK_URL' || key === 'FEISHU_CHAT_ID' || key === 'LARK_CHAT_ID') {
+      if (
+        key.endsWith('_SECRET') ||
+        key === 'AGENT_WEBHOOK_URL' ||
+        key === 'FEISHU_CHAT_ID' ||
+        key === 'LARK_CHAT_ID'
+      ) {
         if (!/^x+$/i.test(value) && !/example/i.test(value) && !/^your_/.test(value)) {
           pushFinding(findings, 'CONTENT_ENV_EXAMPLE_INVALID', '.env.example', `${key} must be empty or a placeholder`);
         }
@@ -514,7 +569,12 @@ function checkEnvExample(text, findings) {
     }
   }
   if (FEISHU_ID_PATTERNS.some((pattern) => pattern.re.test(text))) {
-    pushFinding(findings, 'CONTENT_SECRET_FOUND', '.env.example', '.env.example contains a real-looking credential or chat id');
+    pushFinding(
+      findings,
+      'CONTENT_SECRET_FOUND',
+      '.env.example',
+      '.env.example contains a real-looking credential or chat id',
+    );
   }
 }
 
@@ -606,7 +666,12 @@ export function runGuard({ root = DEFAULT_ROOT, packJson = undefined, skipPack =
       }
       const entry = Array.isArray(pack) ? pack[0] : pack;
       if (entry && Array.isArray(entry.files)) {
-        checkPackedContents(resolvedRoot, entry.files.map((file) => file.path), pkg, findings);
+        checkPackedContents(
+          resolvedRoot,
+          entry.files.map((file) => file.path),
+          pkg,
+          findings,
+        );
       }
     }
   } else if (pack !== undefined) {
@@ -617,7 +682,12 @@ export function runGuard({ root = DEFAULT_ROOT, packJson = undefined, skipPack =
     }
     const entry = Array.isArray(pack) ? pack[0] : pack;
     if (entry && Array.isArray(entry.files)) {
-      checkPackedContents(resolvedRoot, entry.files.map((file) => file.path), pkg, findings);
+      checkPackedContents(
+        resolvedRoot,
+        entry.files.map((file) => file.path),
+        pkg,
+        findings,
+      );
     }
   }
   findings.sort((a, b) => {
@@ -632,7 +702,7 @@ export function runGuard({ root = DEFAULT_ROOT, packJson = undefined, skipPack =
     findings,
     summary: {
       rules: RULES.length,
-      filesChecked: Array.isArray(pack) ? pack[0]?.files?.length ?? 0 : pack?.files?.length ?? 0,
+      filesChecked: Array.isArray(pack) ? (pack[0]?.files?.length ?? 0) : (pack?.files?.length ?? 0),
       findings: findings.length,
       packChecked: pack !== undefined,
     },
@@ -652,9 +722,7 @@ Exit codes: 0 = OK, 1 = findings, 2 = usage error
 
 function formatHuman(result) {
   if (result.ok) return `tarball-hygiene-guard: OK (${result.summary.filesChecked} pack entries)\n`;
-  const lines = result.findings.map(
-    (finding) => `${finding.code} ${finding.path}: ${finding.message}\n`,
-  );
+  const lines = result.findings.map((finding) => `${finding.code} ${finding.path}: ${finding.message}\n`);
   lines.push(`tarball-hygiene-guard: ${result.findings.length} finding(s)\n`);
   return lines.join('');
 }

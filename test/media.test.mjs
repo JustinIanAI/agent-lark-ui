@@ -101,7 +101,9 @@ test('sanitizeMediaSegment accepts allowlisted segments and rejects traversal', 
   ]) {
     assert.throws(
       () => sanitizeMediaSegment(bad),
-      (error) => error instanceof MediaError && error.code === 'INVALID_MEDIA_SEGMENT',
+      /** @type {(error: any) => any} */ (
+        (error) => error instanceof MediaError && error.code === 'INVALID_MEDIA_SEGMENT'
+      ),
       `expected rejection for ${JSON.stringify(bad)}`,
     );
   }
@@ -311,7 +313,7 @@ test('downloadMessageImage aborts fail-closed when maxBytes is exceeded', async 
         mediaDir: dir,
         maxBytes: 64,
       }),
-    (error) => error instanceof MediaError && error.code === 'MEDIA_TOO_LARGE',
+    /** @type {(error: any) => any} */ ((error) => error instanceof MediaError && error.code === 'MEDIA_TOO_LARGE'),
   );
 
   assert.deepEqual(fs.readdirSync(dir), []);
@@ -331,7 +333,7 @@ test('downloadMessageImage rejects empty downloads', async (t) => {
         imageKey: 'img_empty',
         mediaDir: dir,
       }),
-    (error) => error instanceof MediaError && error.code === 'MEDIA_EMPTY',
+    /** @type {(error: any) => any} */ ((error) => error instanceof MediaError && error.code === 'MEDIA_EMPTY'),
   );
   assert.deepEqual(fs.readdirSync(dir), []);
 });
@@ -349,7 +351,9 @@ test('downloadMessageImage validates message_id and image_key before calling the
           imageKey: 'img_ok',
           mediaDir: dir,
         }),
-      (error) => error instanceof MediaError && error.code === 'INVALID_MEDIA_SEGMENT',
+      /** @type {(error: any) => any} */ (
+        (error) => error instanceof MediaError && error.code === 'INVALID_MEDIA_SEGMENT'
+      ),
     );
     await assert.rejects(
       () =>
@@ -359,7 +363,9 @@ test('downloadMessageImage validates message_id and image_key before calling the
           imageKey: bad,
           mediaDir: dir,
         }),
-      (error) => error instanceof MediaError && error.code === 'INVALID_MEDIA_SEGMENT',
+      /** @type {(error: any) => any} */ (
+        (error) => error instanceof MediaError && error.code === 'INVALID_MEDIA_SEGMENT'
+      ),
     );
   }
   assert.equal(calls.length, 0);
@@ -378,10 +384,9 @@ test('downloadMessageImage surfaces SDK error envelopes without writing files', 
         imageKey: 'img_err',
         mediaDir: dir,
       }),
-    (error) =>
-      error instanceof MediaError &&
-      error.code === 'MEDIA_API_ERROR' &&
-      /234043/.test(error.message),
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof MediaError && error.code === 'MEDIA_API_ERROR' && /234043/.test(error.message)
+    ),
   );
   assert.deepEqual(fs.readdirSync(dir), []);
 });
@@ -487,15 +492,19 @@ test('uploadImage rejects unknown magic bytes, empty files and directories', asy
 
   await assert.rejects(
     () => uploadImage({ client, filePath: notImage }),
-    (error) => error instanceof MediaError && error.code === 'UNSUPPORTED_IMAGE_FORMAT',
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof MediaError && error.code === 'UNSUPPORTED_IMAGE_FORMAT'
+    ),
   );
   await assert.rejects(
     () => uploadImage({ client, filePath: empty }),
-    (error) => error instanceof MediaError && error.code === 'MEDIA_EMPTY',
+    /** @type {(error: any) => any} */ ((error) => error instanceof MediaError && error.code === 'MEDIA_EMPTY'),
   );
   await assert.rejects(
     () => uploadImage({ client, filePath: dir }),
-    (error) => error instanceof MediaError && error.code === 'MEDIA_NOT_REGULAR_FILE',
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof MediaError && error.code === 'MEDIA_NOT_REGULAR_FILE'
+    ),
   );
 });
 
@@ -505,11 +514,11 @@ test('uploadImage rejects missing files and oversized files before calling the S
 
   await assert.rejects(
     () => uploadImage({ client, filePath: path.join(os.tmpdir(), 'agent-lark-missing.png') }),
-    (error) => error instanceof MediaError && error.code === 'MEDIA_NOT_FOUND',
+    /** @type {(error: any) => any} */ ((error) => error instanceof MediaError && error.code === 'MEDIA_NOT_FOUND'),
   );
   await assert.rejects(
     () => uploadImage({ client, filePath: file, maxBytes: 32 }),
-    (error) => error instanceof MediaError && error.code === 'MEDIA_TOO_LARGE',
+    /** @type {(error: any) => any} */ ((error) => error instanceof MediaError && error.code === 'MEDIA_TOO_LARGE'),
   );
   assert.equal(calls.length, 0);
 });
@@ -519,29 +528,28 @@ test('uploadImage rejects invalid image_type and malformed SDK responses', async
 
   const badType = makeUploadClient(() => ({ image_key: 'img_x' }));
   await assert.rejects(
-    () => uploadImage({ client: badType.client, filePath: file, imageType: 'video' }),
-    (error) => error instanceof MediaError && error.code === 'INVALID_IMAGE_TYPE',
+    () => uploadImage({ client: badType.client, filePath: file, imageType: /** @type {any} */ ('video') }),
+    /** @type {(error: any) => any} */ ((error) => error instanceof MediaError && error.code === 'INVALID_IMAGE_TYPE'),
   );
 
   const nullResponse = makeUploadClient(() => null);
   await assert.rejects(
     () => uploadImage({ client: nullResponse.client, filePath: file }),
-    (error) => error instanceof MediaError && error.code === 'MEDIA_API_ERROR',
+    /** @type {(error: any) => any} */ ((error) => error instanceof MediaError && error.code === 'MEDIA_API_ERROR'),
   );
 
   const badKey = makeUploadClient(() => ({ image_key: 'not_an_image_key' }));
   await assert.rejects(
     () => uploadImage({ client: badKey.client, filePath: file }),
-    (error) => error instanceof MediaError && error.code === 'INVALID_IMAGE_KEY',
+    /** @type {(error: any) => any} */ ((error) => error instanceof MediaError && error.code === 'INVALID_IMAGE_KEY'),
   );
 
   const errorCode = makeUploadClient(() => ({ code: 99991663, msg: 'invalid token' }));
   await assert.rejects(
     () => uploadImage({ client: errorCode.client, filePath: file }),
-    (error) =>
-      error instanceof MediaError &&
-      error.code === 'MEDIA_API_ERROR' &&
-      /99991663/.test(error.message),
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof MediaError && error.code === 'MEDIA_API_ERROR' && /99991663/.test(error.message)
+    ),
   );
 });
 
@@ -555,16 +563,15 @@ test('inspectImageFile reports size and sniffed extension without uploading', (t
   const bad = writeTempImage(t, 'bad.png', Buffer.from('nope'));
   assert.throws(
     () => inspectImageFile(bad),
-    (error) => error instanceof MediaError && error.code === 'UNSUPPORTED_IMAGE_FORMAT',
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof MediaError && error.code === 'UNSUPPORTED_IMAGE_FORMAT'
+    ),
   );
 });
 
 test('uploadImage converts a mid-stream error into a controlled MediaError', { timeout: 3000 }, async (t) => {
-  const file = writeTempImage(
-    t,
-    'stream-error.png',
-    Buffer.concat([PNG_HEADER, Buffer.from('stream-body')]),
-  );
+  const file = writeTempImage(t, 'stream-error.png', Buffer.concat([PNG_HEADER, Buffer.from('stream-body')]));
+  /** @type {any} */
   let stream;
   const client = {
     im: {
@@ -582,20 +589,19 @@ test('uploadImage converts a mid-stream error into a controlled MediaError', { t
 
   await assert.rejects(
     () => uploadImage({ client, filePath: file, createReadStream }),
-    (error) =>
-      error instanceof MediaError &&
-      error.code === 'MEDIA_UPLOAD_FAILED' &&
-      /simulated disk read failure/.test(error.message),
+    /** @type {(error: any) => any} */ (
+      (error) =>
+        error instanceof MediaError &&
+        error.code === 'MEDIA_UPLOAD_FAILED' &&
+        /simulated disk read failure/.test(error.message)
+    ),
   );
   assert.equal(stream.destroyed, true);
 });
 
 test('uploadImage contains late stream errors after a resolved upload', { timeout: 3000 }, async (t) => {
-  const file = writeTempImage(
-    t,
-    'late-stream-error.png',
-    Buffer.concat([PNG_HEADER, Buffer.from('late-body')]),
-  );
+  const file = writeTempImage(t, 'late-stream-error.png', Buffer.concat([PNG_HEADER, Buffer.from('late-body')]));
+  /** @type {any} */
   let stream;
   const createReadStream = () => {
     stream = new Readable({ read() {} });
@@ -621,7 +627,9 @@ test('uploadImage contains late stream errors after a resolved upload', { timeou
   assert.equal(stream.destroyed, true);
 });
 
-test('readStreamCapped destroys a hung async iterable and throws MediaError on idle timeout', { timeout: 3000 }, async () => {
+test('readStreamCapped destroys a hung async iterable and throws MediaError on idle timeout', {
+  timeout: 3000,
+}, async () => {
   assert.equal(DEFAULT_MEDIA_STREAM_TIMEOUT_MS, 30_000);
   let destroyed = false;
   let returned = false;
@@ -650,16 +658,20 @@ test('readStreamCapped destroys a hung async iterable and throws MediaError on i
 
   await assert.rejects(
     () => readStreamCapped(hungStream, 1024, 'hung-image', 30),
-    (error) =>
-      error instanceof MediaError &&
-      error.code === 'MEDIA_STREAM_TIMEOUT' &&
-      /timed out after 30ms/.test(error.message),
+    /** @type {(error: any) => any} */ (
+      (error) =>
+        error instanceof MediaError &&
+        error.code === 'MEDIA_STREAM_TIMEOUT' &&
+        /timed out after 30ms/.test(error.message)
+    ),
   );
   assert.equal(destroyed, true);
   assert.equal(returned, true);
 });
 
-test('readStreamCapped resets idle timer per chunk and clears its timer on normal completion', { timeout: 3000 }, async (t) => {
+test('readStreamCapped resets idle timer per chunk and clears its timer on normal completion', {
+  timeout: 3000,
+}, async (t) => {
   const clearSpy = t.mock.method(globalThis, 'clearTimeout');
   const slowChunks = {
     [Symbol.asyncIterator]() {
@@ -671,9 +683,7 @@ test('readStreamCapped resets idle timer per chunk and clears its timer on norma
             return Promise.resolve({ value: undefined, done: true });
           }
           const value = payloads[index++];
-          return new Promise((resolve) =>
-            setTimeout(() => resolve({ value, done: false }), 15),
-          );
+          return new Promise((resolve) => setTimeout(() => resolve({ value, done: false }), 15));
         },
       };
     },
@@ -682,14 +692,13 @@ test('readStreamCapped resets idle timer per chunk and clears its timer on norma
   // Total time (~45ms) exceeds the per-chunk idle timeout (35ms), so this only
   // passes when the idle timer resets on every chunk.
   const buf = await readStreamCapped(slowChunks, 1024, 'chunked-image', 35);
-  assert.deepEqual(
-    buf,
-    Buffer.concat([PNG_HEADER, Buffer.from('part-1'), Buffer.from('part-2')]),
-  );
+  assert.deepEqual(buf, Buffer.concat([PNG_HEADER, Buffer.from('part-1'), Buffer.from('part-2')]));
   assert.ok(clearSpy.mock.callCount() >= 4, 'idle timer must be cleared after each chunk and completion');
 });
 
-test('downloadMessageImage times out a hung writeFile response and cleans up temp files', { timeout: 3000 }, async (t) => {
+test('downloadMessageImage times out a hung writeFile response and cleans up temp files', {
+  timeout: 3000,
+}, async (t) => {
   const dir = tempDir(t);
   let destroyed = false;
   let capturedTmpPath = null;
@@ -713,10 +722,12 @@ test('downloadMessageImage times out a hung writeFile response and cleans up tem
         mediaDir: dir,
         streamTimeoutMs: 30,
       }),
-    (error) =>
-      error instanceof MediaError &&
-      error.code === 'MEDIA_STREAM_TIMEOUT' &&
-      /writeFile timed out after 30ms/.test(error.message),
+    /** @type {(error: any) => any} */ (
+      (error) =>
+        error instanceof MediaError &&
+        error.code === 'MEDIA_STREAM_TIMEOUT' &&
+        /writeFile timed out after 30ms/.test(error.message)
+    ),
   );
 
   assert.equal(destroyed, true);
@@ -725,7 +736,9 @@ test('downloadMessageImage times out a hung writeFile response and cleans up tem
   assert.deepEqual(fs.readdirSync(dir), []);
 });
 
-test('async media I/O preserves 0o600 permissions, maxBytes caps, symlink skipping, and event-loop responsiveness', { timeout: 10_000 }, async (t) => {
+test('async media I/O preserves 0o600 permissions, maxBytes caps, symlink skipping, and event-loop responsiveness', {
+  timeout: 10_000,
+}, async (t) => {
   const dir = tempDir(t);
   const outsideTarget = writeTempImage(t, 'outside.png', Buffer.concat([PNG_HEADER, Buffer.from('secret')]));
 
@@ -758,7 +771,9 @@ test('async media I/O preserves 0o600 permissions, maxBytes caps, symlink skippi
         imageKey: 'img_sym',
         mediaDir: dir,
       }),
-    (error) => error instanceof MediaError && error.code === 'MEDIA_DOWNLOAD_FAILED',
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof MediaError && error.code === 'MEDIA_DOWNLOAD_FAILED'
+    ),
   );
   assert.equal(fs.existsSync(outsideTarget), true, 'symlink target must remain intact');
 
@@ -777,15 +792,12 @@ test('async media I/O preserves 0o600 permissions, maxBytes caps, symlink skippi
         mediaDir: dir,
         maxBytes: 64,
       }),
-    (error) => error instanceof MediaError && error.code === 'MEDIA_TOO_LARGE',
+    /** @type {(error: any) => any} */ ((error) => error instanceof MediaError && error.code === 'MEDIA_TOO_LARGE'),
   );
 
   // 3. 5 MiB download via writeFile + 200-file prune must yield to the event loop
   // and preserve 0o600 permissions while leaving the symlink untouched.
-  const payload5MiB = Buffer.concat([
-    PNG_HEADER,
-    Buffer.alloc(5 * 1024 * 1024 - PNG_HEADER.length, 0x5a),
-  ]);
+  const payload5MiB = Buffer.concat([PNG_HEADER, Buffer.alloc(5 * 1024 * 1024 - PNG_HEADER.length, 0x5a)]);
   const { client: largeWfClient } = makeGetClient(() => ({
     writeFile: async (tmpPath) => {
       await fs.promises.writeFile(tmpPath, payload5MiB);
@@ -827,10 +839,12 @@ test('async media I/O preserves 0o600 permissions, maxBytes caps, symlink skippi
     immediateTicks >= 5,
     `expected event loop to yield repeatedly during 5 MiB download and 200-file prune (got ${immediateTicks} ticks)`,
   );
-  assert.equal(pruneA.removed + pruneB.removed, 50, 'overlapping prunes must account for each removed file without error');
-  const remainingRegularFiles = fs
-    .readdirSync(dir)
-    .filter((name) => fs.lstatSync(path.join(dir, name)).isFile());
+  assert.equal(
+    pruneA.removed + pruneB.removed,
+    50,
+    'overlapping prunes must account for each removed file without error',
+  );
+  const remainingRegularFiles = fs.readdirSync(dir).filter((name) => fs.lstatSync(path.join(dir, name)).isFile());
   assert.equal(remainingRegularFiles.length, 50);
 });
 
@@ -860,14 +874,16 @@ test('downloadMessageImage scrubs bearer tokens, credential assignments, and URL
         imageKey: 'img_media_scrub',
         mediaDir: dir,
       }),
-    (error) => {
-      assert.equal(error instanceof MediaError, true);
-      assert.equal(error.code, 'MEDIA_DOWNLOAD_FAILED');
-      assert.equal(error.message.includes(INERT_BEARER), false);
-      assert.equal(error.message.includes(INERT_TENANT), false);
-      assert.equal(error.message.includes('cdn.example.invalid'), false);
-      assert.equal(error.message.includes('inert_media_sig_001'), false);
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.equal(error instanceof MediaError, true);
+        assert.equal(error.code, 'MEDIA_DOWNLOAD_FAILED');
+        assert.equal(error.message.includes(INERT_BEARER), false);
+        assert.equal(error.message.includes(INERT_TENANT), false);
+        assert.equal(error.message.includes('cdn.example.invalid'), false);
+        assert.equal(error.message.includes('inert_media_sig_001'), false);
+        return true;
+      }
+    ),
   );
 });

@@ -14,9 +14,11 @@ export const INBOX_CONSUMER_JSON_LIMIT_DEFAULT = 50;
 export const INBOX_CONSUMER_PEER_LIMIT_MAX = 500;
 export const INBOX_CONSUMER_CLAIM_LIMIT_MAX = 50;
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 function argumentError(message, ErrorCtor = TypeError) {
+  /** @type {Error & { code?: string }} */
   const error = new ErrorCtor(message);
   error.code = 'INBOX_INVALID_ARGUMENT';
   return error;
@@ -32,12 +34,7 @@ function assertLimit(value, { name = 'limit', min, max, fallback }) {
 
 function assertOptionalChatId(chatId) {
   if (chatId === undefined || chatId === null) return undefined;
-  if (
-    typeof chatId !== 'string' ||
-    chatId.length < 1 ||
-    chatId.length > 128 ||
-    CONTROL_CHARS_RE.test(chatId)
-  ) {
+  if (typeof chatId !== 'string' || chatId.length < 1 || chatId.length > 128 || CONTROL_CHARS_RE.test(chatId)) {
     throw argumentError('chatId must be a string of 1..128 characters with no control characters.');
   }
   return chatId;
@@ -45,12 +42,7 @@ function assertOptionalChatId(chatId) {
 
 function assertOptionalLeaseId(leaseId) {
   if (leaseId === undefined || leaseId === null) return undefined;
-  if (
-    typeof leaseId !== 'string' ||
-    leaseId.length < 1 ||
-    leaseId.length > 128 ||
-    CONTROL_CHARS_RE.test(leaseId)
-  ) {
+  if (typeof leaseId !== 'string' || leaseId.length < 1 || leaseId.length > 128 || CONTROL_CHARS_RE.test(leaseId)) {
     throw argumentError('leaseId must be a string of 1..128 characters with no control characters.');
   }
   return leaseId;
@@ -63,15 +55,8 @@ function assertMessageIds(messageIds) {
   const seen = new Set();
   const normalized = [];
   for (const id of messageIds) {
-    if (
-      typeof id !== 'string' ||
-      id.length < 1 ||
-      id.length > 256 ||
-      CONTROL_CHARS_RE.test(id)
-    ) {
-      throw argumentError(
-        'Each message id must be a string of 1..256 characters with no control characters.',
-      );
+    if (typeof id !== 'string' || id.length < 1 || id.length > 256 || CONTROL_CHARS_RE.test(id)) {
+      throw argumentError('Each message id must be a string of 1..256 characters with no control characters.');
     }
     if (seen.has(id)) continue;
     seen.add(id);
@@ -83,13 +68,12 @@ function assertMessageIds(messageIds) {
 /**
  * Build the durable inbox from a resolved config.
  * Missing inbox dir throws a typed `INBOX_NOT_CONFIGURED` error.
+ * @param {any} config
+ * @param {{ now?: () => number, scrubber?: (text: string) => string, ensure?: boolean }} [options]
  */
 export function createConfiguredInbox(config, { now, scrubber, ensure = true } = {}) {
-  if (
-    !config ||
-    typeof config.inboundInboxDir !== 'string' ||
-    config.inboundInboxDir.trim() === ''
-  ) {
+  if (!config || typeof config.inboundInboxDir !== 'string' || config.inboundInboxDir.trim() === '') {
+    /** @type {Error & { code?: string }} */
     const error = new Error('INBOX_NOT_CONFIGURED: AGENT_LARK_INBOUND_INBOX_DIR is not set.');
     error.code = 'INBOX_NOT_CONFIGURED';
     throw error;
@@ -109,7 +93,10 @@ export function createConfiguredInbox(config, { now, scrubber, ensure = true } =
   });
 }
 
-/** Pure read-only queue preview (`peekUnacked`); no writes, no clock. */
+/**
+ * Pure read-only queue preview (`peekUnacked`); no writes, no clock.
+ * @param {{ inbox?: any, chatId?: string, limit?: number }} [options]
+ */
 export function peekInboundQueue({ inbox, chatId, limit } = {}) {
   const effectiveLimit = assertLimit(limit, {
     min: 1,
@@ -143,6 +130,7 @@ function mergeSnapshotRecords(records, updates) {
 /**
  * Reclaim expired delivery/enrichment leases, then claim up to `limit`
  * whole dispatchable groups (each sharing one lease_id/expiry).
+ * @param {{ inbox?: any, chatId?: string, limit?: number, at?: number }} [options]
  */
 export function claimInboundQueue({ inbox, chatId, limit = 1, at } = {}) {
   const effectiveLimit = assertLimit(limit, {
@@ -184,9 +172,7 @@ export function claimInboundQueue({ inbox, chatId, limit = 1, at } = {}) {
   } else {
     inbox.reclaimExpiredLease({ at: atMs });
     inbox.reclaimExpiredEnrichment({ at: atMs });
-    chats = effectiveChatId
-      ? [effectiveChatId]
-      : [...inbox.listChatIds()].sort();
+    chats = effectiveChatId ? [effectiveChatId] : [...inbox.listChatIds()].sort();
   }
   const batches = [];
   if (chats.length === 0) {
@@ -205,10 +191,7 @@ export function claimInboundQueue({ inbox, chatId, limit = 1, at } = {}) {
           : inbox.claimBatch(chat, { at: atMs });
         if (!Array.isArray(claimed) || claimed.length === 0) break;
         if (recordsByChat) {
-          recordsByChat.set(
-            chat,
-            mergeSnapshotRecords(recordsByChat.get(chat) ?? [], claimed),
-          );
+          recordsByChat.set(chat, mergeSnapshotRecords(recordsByChat.get(chat) ?? [], claimed));
         }
         const first = claimed[0];
         batches.push({
@@ -230,6 +213,7 @@ export function claimInboundQueue({ inbox, chatId, limit = 1, at } = {}) {
 /**
  * ACK ids through the locked envelope; returns the envelope plus
  * `mode: 'ack'`.
+ * @param {{ inbox?: any, messageIds?: string[], leaseId?: string, at?: number }} [options]
  */
 export function ackInboundQueue({ inbox, messageIds, leaseId, at } = {}) {
   const normalizedIds = assertMessageIds(messageIds);

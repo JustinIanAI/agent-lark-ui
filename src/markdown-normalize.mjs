@@ -102,10 +102,7 @@ function isDelimiterRow(cells) {
 export function parseDelimiterRow(line, expectedColumns) {
   if (!hasUnescapedPipe(line)) return null;
   const cells = splitTableRow(line);
-  if (
-    cells.length === 0 ||
-    (expectedColumns !== undefined && cells.length !== expectedColumns)
-  ) {
+  if (cells.length === 0 || (expectedColumns !== undefined && cells.length !== expectedColumns)) {
     return null;
   }
   const alignments = [];
@@ -162,10 +159,7 @@ function normalizeBacktickedUrls(text, sink) {
 
 function normalizeExternalImages(text, sink) {
   return text.replace(IMG_TAG_RE, (match) => {
-    sink.add(
-      'EXTERNAL_IMAGE_UNSUPPORTED',
-      `Dropped external image tag "${match.slice(0, 64)}"`,
-    );
+    sink.add('EXTERNAL_IMAGE_UNSUPPORTED', `Dropped external image tag "${match.slice(0, 64)}"`);
     return '';
   });
 }
@@ -211,16 +205,11 @@ function normalizeTables(text, profile, sink) {
       if (row.trim() === '' || !hasUnescapedPipe(row) || isHorizontalRule(row)) break;
       const cells = splitTableRow(row);
       if (cells.length !== headerCells.length) {
-        sink.add(
-          'MALFORMED_TABLE',
-          `Pipe table row has ${cells.length} cells, header has ${headerCells.length}`,
-        );
+        sink.add('MALFORMED_TABLE', `Pipe table row has ${cells.length} cells, header has ${headerCells.length}`);
         const repaired = cells.slice(0, headerCells.length);
         while (repaired.length < headerCells.length) repaired.push('');
         if (cells.length > headerCells.length) {
-          repaired[headerCells.length - 1] = cells
-            .slice(headerCells.length - 1)
-            .join(' | ');
+          repaired[headerCells.length - 1] = cells.slice(headerCells.length - 1).join(' | ');
         }
         lines[cursor] = `| ${repaired.join(' | ')} |`;
       }
@@ -243,13 +232,12 @@ function normalizeTables(text, profile, sink) {
  */
 export function foldLongReplyBlocks(
   markdown,
-  { minBytes = REPLY_FOLD_MIN_BYTES, warnings, folded } = {},
+  { minBytes = REPLY_FOLD_MIN_BYTES, warnings = undefined, folded = undefined } = {},
 ) {
   const source = String(markdown ?? '');
   const warningList = Array.isArray(warnings) ? warnings : [];
   const foldedList = Array.isArray(folded) ? folded : [];
-  const limit =
-    Number.isInteger(minBytes) && minBytes > 0 ? minBytes : REPLY_FOLD_MIN_BYTES;
+  const limit = Number.isInteger(minBytes) && minBytes > 0 ? minBytes : REPLY_FOLD_MIN_BYTES;
   try {
     const lines = source.split('\n');
     const afterCode = [];
@@ -292,10 +280,7 @@ export function foldLongReplyBlocks(
       const line = afterCode[index];
       if (LONG_FENCE_LINE_RE.test(line)) {
         let cursor = index + 1;
-        while (
-          cursor < afterCode.length &&
-          !LONG_FENCE_LINE_RE.test(afterCode[cursor])
-        ) {
+        while (cursor < afterCode.length && !LONG_FENCE_LINE_RE.test(afterCode[cursor])) {
           cursor += 1;
         }
         const end = cursor < afterCode.length ? cursor + 1 : afterCode.length;
@@ -311,10 +296,7 @@ export function foldLongReplyBlocks(
           const candidate = afterCode[end];
           if (LONG_FENCE_LINE_RE.test(candidate)) {
             let cursor = end + 1;
-            while (
-              cursor < afterCode.length &&
-              !LONG_FENCE_LINE_RE.test(afterCode[cursor])
-            ) {
+            while (cursor < afterCode.length && !LONG_FENCE_LINE_RE.test(afterCode[cursor])) {
               cursor += 1;
             }
             end = cursor < afterCode.length ? cursor + 1 : afterCode.length;
@@ -395,11 +377,7 @@ function foldOversizedBlocks(text, profile, sink, folded) {
       // P1-1: never fold content around an already folded placeholder — doing
       // so would bury the literal placeholder comment inside the new panel
       // and orphan the original folded entry.
-      if (
-        block
-          .split('\n')
-          .some((line) => FOLDED_PLACEHOLDER_RE.test(line.trim()))
-      ) {
+      if (block.split('\n').some((line) => FOLDED_PLACEHOLDER_RE.test(line.trim()))) {
         return block;
       }
       const placeholder = `<!-- folded: ${block.length} chars -->`;
@@ -408,10 +386,7 @@ function foldOversizedBlocks(text, profile, sink, folded) {
         content: block,
         chars: block.length,
       });
-      sink.add(
-        'OVERSIZED_BLOCK_FOLDED',
-        `Folded a ${block.length}-character Markdown block`,
-      );
+      sink.add('OVERSIZED_BLOCK_FOLDED', `Folded a ${block.length}-character Markdown block`);
       return placeholder;
     })
     .join('\n\n');
@@ -422,12 +397,12 @@ function foldOversizedBlocks(text, profile, sink, folded) {
  * Thin, non-blocking UX-005 normalization pass.
  *
  * @param {unknown} markdown source Markdown
- * @param {{profile?: object, warnings?: object[]}} [options]
+ * @param {{profile?: object, warnings?: object[], folded?: object[]}} [options]
  * @returns {{text: string, warnings: object[], folded: object[]}}
  */
 export function normalizeMarkdownForCard(
   markdown,
-  { profile, warnings, folded: foldedSink } = {},
+  { profile = undefined, warnings = undefined, folded: foldedSink = undefined } = {},
 ) {
   const activeProfile = profile ?? FEISHU_CARD_V2_PROFILE;
   const sink = new WarningsSink(warnings);

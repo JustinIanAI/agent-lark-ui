@@ -7,7 +7,6 @@ import path from 'node:path';
 
 import {
   HitlRequestStore,
-  HitlStoreError,
   normalizeDecisionRequest,
   renderCancelledDecisionCard,
   renderInvalidatedDecisionCard,
@@ -69,7 +68,7 @@ function withFailingPublish(fn) {
   const original = fs.linkSync;
   fs.linkSync = () => {
     const error = new Error('simulated persist failure');
-    error.code = 'EIO';
+    /** @type {any} */ (error).code = 'EIO';
     throw error;
   };
   try {
@@ -95,14 +94,14 @@ test('P1-1 commitResolved/rollbackPending reject missing lease_id after beginPro
   const leaseId = begun.record.processing.lease_id;
   const before = snapshotStoreDir(file);
 
-  for (const [label, call] of [
+  for (const [label, call] of /** @type {any[]} */ ([
     ['commit missing option', () => store.commitResolved('req_r2', { choice_id: 'approve' })],
     ['commit empty option', () => store.commitResolved('req_r2', { choice_id: 'approve' }, {})],
     ['commit undefined lease', () => store.commitResolved('req_r2', { choice_id: 'approve' }, { lease_id: undefined })],
     ['rollback missing option', () => store.rollbackPending('req_r2')],
     ['rollback reason only', () => store.rollbackPending('req_r2', { reason: 'down' })],
     ['rollback undefined lease', () => store.rollbackPending('req_r2', { reason: 'down', lease_id: undefined })],
-  ]) {
+  ])) {
     const result = call();
     assert.equal(result.ok, false, label);
     assert.equal(result.reason, 'lease_mismatch', label);
@@ -111,11 +110,7 @@ test('P1-1 commitResolved/rollbackPending reject missing lease_id after beginPro
     assert.deepEqual(snapshotStoreDir(file), before, `${label} zero write`);
   }
 
-  const committed = store.commitResolved(
-    'req_r2',
-    { choice_id: 'approve' },
-    { lease_id: leaseId },
-  );
+  const committed = store.commitResolved('req_r2', { choice_id: 'approve' }, { lease_id: leaseId });
   assert.equal(committed.ok, true);
   assert.equal(committed.record.status, 'resolved');
   assert.equal(committed.record.processing, null);
@@ -128,31 +123,35 @@ test('P1-1 legacy v0.5.1 processing records without lease_id still allow omittin
     const now = '2026-12-17T15:10:00.000Z';
     fs.writeFileSync(
       file,
-      `${JSON.stringify({
-        version: 1,
-        updated_at: now,
-        requests: {
-          req_legacy: {
-            request_id: 'req_legacy',
-            status: 'processing',
-            request: normalized({ request_id: 'req_legacy' }),
-            message_id: 'om_legacy',
-            chat_id: 'oc_legacy',
-            created_at: now,
-            expires_at: null,
-            resolution: null,
-            updated_at: now,
-            processing: {
-              operator_id: 'ou_owner',
-              event_id: 'evt_legacy',
-              choice_id: 'approve',
-              choice_label: 'approve',
-              input_text: '',
-              started_at: now,
+      `${JSON.stringify(
+        {
+          version: 1,
+          updated_at: now,
+          requests: {
+            req_legacy: {
+              request_id: 'req_legacy',
+              status: 'processing',
+              request: normalized({ request_id: 'req_legacy' }),
+              message_id: 'om_legacy',
+              chat_id: 'oc_legacy',
+              created_at: now,
+              expires_at: null,
+              resolution: null,
+              updated_at: now,
+              processing: {
+                operator_id: 'ou_owner',
+                event_id: 'evt_legacy',
+                choice_id: 'approve',
+                choice_label: 'approve',
+                input_text: '',
+                started_at: now,
+              },
             },
           },
         },
-      }, null, 2)}\n`,
+        null,
+        2,
+      )}\n`,
       'utf8',
     );
     const store = new HitlRequestStore({
@@ -182,35 +181,20 @@ test('P1-2 beginProcessing syncs stale local processing with the operation clock
     processingLeaseMs: 1_000,
   });
   daemon.register(normalized(), { message_id: 'om_1', chat_id: 'oc_1' });
-  assert.equal(
-    daemon.beginProcessing(
-      'req_r2',
-      { choice_id: 'approve', started_at: t0 },
-      t0,
-    ).ok,
-    true,
-  );
+  assert.equal(daemon.beginProcessing('req_r2', { choice_id: 'approve', started_at: t0 }, t0).ok, true);
 
   const other = new HitlRequestStore({
     filePath: file,
     now: () => new Date(tOp),
     processingLeaseMs: 1_000,
   });
-  const takeover = other.beginProcessing(
-    'req_r2',
-    { choice_id: 'reject', started_at: tOp },
-    tOp,
-  );
+  const takeover = other.beginProcessing('req_r2', { choice_id: 'reject', started_at: tOp }, tOp);
   assert.equal(takeover.ok, true);
   const otherLease = takeover.record.processing.lease_id;
 
   // The constructor clock still says t0 (local lease looks fresh), but the
   // operation clock says tOp and must adopt the newer disk processing record.
-  const attempt = daemon.beginProcessing(
-    'req_r2',
-    { choice_id: 'approve' },
-    tOp,
-  );
+  const attempt = daemon.beginProcessing('req_r2', { choice_id: 'approve' }, tOp);
   assert.equal(attempt.ok, false);
   assert.equal(attempt.reason, 'already_processing');
   assert.equal(attempt.record.processing.lease_id, otherLease);
@@ -234,11 +218,7 @@ test('P1-2 reclaimStaleProcessing syncs with its operation clock', (t) => {
     now: () => new Date(tOp),
     processingLeaseMs: 1_000,
   });
-  const takeover = other.beginProcessing(
-    'req_r2',
-    { choice_id: 'reject', started_at: tOp },
-    tOp,
-  );
+  const takeover = other.beginProcessing('req_r2', { choice_id: 'reject', started_at: tOp }, tOp);
   const otherLease = takeover.record.processing.lease_id;
 
   assert.deepEqual(daemon.reclaimStaleProcessing(tOp), []);
@@ -329,7 +309,10 @@ test('P1-3 two processes registering concurrently never overwrite each other', a
     assert.equal(result.code, 0, result.stderr);
   }
   const disk = new HitlRequestStore({ filePath: file });
-  const keys = disk.list().map((record) => record.request_id).sort();
+  const keys = disk
+    .list()
+    .map((record) => record.request_id)
+    .sort();
   const expected = [
     ...Array.from({ length: 6 }, (_, i) => `req_a_${i}`),
     ...Array.from({ length: 6 }, (_, i) => `req_b_${i}`),
@@ -369,11 +352,7 @@ test('P1-3 two processes invalidating concurrently never clobber each other', as
   }
   const disk = new HitlRequestStore({ filePath: file });
   for (let i = 0; i < 8; i += 1) {
-    assert.equal(
-      disk.get(`req_shared_${i}`).status,
-      'invalidated',
-      `req_shared_${i}`,
-    );
+    assert.equal(disk.get(`req_shared_${i}`).status, 'invalidated', `req_shared_${i}`);
   }
 });
 
@@ -397,10 +376,7 @@ test('P2-1 locked cards escape every markdown/tag metacharacter', () => {
   const invalidatedBody = markdownText(invalidated.body);
   for (const char of MARKDOWN_META_CHARS) {
     const escaped = `\\${char}`;
-    assert.ok(
-      invalidatedBody.includes(escaped),
-      `invalidated card must escape ${JSON.stringify(char)}`,
-    );
+    assert.ok(invalidatedBody.includes(escaped), `invalidated card must escape ${JSON.stringify(char)}`);
   }
 
   const cancelled = renderCancelledDecisionCard(normalized(), {
@@ -410,10 +386,7 @@ test('P2-1 locked cards escape every markdown/tag metacharacter', () => {
   const cancelledBody = markdownText(cancelled.body);
   for (const char of MARKDOWN_META_CHARS) {
     const escaped = `\\${char}`;
-    assert.ok(
-      cancelledBody.includes(escaped),
-      `cancelled card must escape ${JSON.stringify(char)}`,
-    );
+    assert.ok(cancelledBody.includes(escaped), `cancelled card must escape ${JSON.stringify(char)}`);
   }
 });
 
@@ -492,26 +465,18 @@ test('P2-2 other write operations restore memory when persist fails', (t) => {
   });
   store.register(normalized(), { message_id: 'om_1', chat_id: 'oc_1' });
 
-  for (const [label, call] of [
+  for (const [label, call] of /** @type {any[]} */ ([
     ['invalidate', () => store.invalidate('req_r2', { reason: 'bad' })],
     ['cancel', () => store.cancel('req_r2', { reason: 'bad' })],
     ['beginProcessing', () => store.beginProcessing('req_r2', { choice_id: 'approve' })],
     ['markExpired', () => store.markExpired('req_r2', 'timeout')],
-  ]) {
-    assert.throws(
-      () => withFailingPublish(call),
-      /simulated persist failure/,
-      label,
-    );
+  ])) {
+    assert.throws(() => withFailingPublish(call), /simulated persist failure/, label);
     const record = store.get('req_r2');
     assert.equal(record.status, 'pending', label);
     assert.equal(record.processing ?? null, null, label);
     assert.equal(fs.existsSync(`${file}.lock`), false, `${label} lock released`);
-    assert.equal(
-      new HitlRequestStore({ filePath: file }).get('req_r2').status,
-      'pending',
-      `${label} disk unchanged`,
-    );
+    assert.equal(new HitlRequestStore({ filePath: file }).get('req_r2').status, 'pending', `${label} disk unchanged`);
   }
 });
 
@@ -520,10 +485,10 @@ test('P2-2 sendDecisionRequest records scrubbed superseded_patch_errors and keep
   const storePath = path.join(dir, 'store.json');
   const now = () => '2026-12-17T16:00:00.000Z';
   const store = new HitlRequestStore({ filePath: storePath, now });
-  for (const [requestId, messageId] of [
+  for (const [requestId, messageId] of /** @type {any[]} */ ([
     ['req_old_a', 'om_old_a'],
     ['req_old_b', 'om_old_b'],
-  ]) {
+  ])) {
     store.register(
       normalized({
         request_id: requestId,
@@ -563,10 +528,7 @@ test('P2-2 sendDecisionRequest records scrubbed superseded_patch_errors and keep
     secrets: [secret],
   });
   assert.equal(result.ok, true);
-  assert.deepEqual(
-    [...result.superseded_request_ids].sort(),
-    ['req_old_a', 'req_old_b'],
-  );
+  assert.deepEqual([...result.superseded_request_ids].sort(), ['req_old_a', 'req_old_b']);
   assert.equal(patchAttempts.length, 2);
   assert.equal(result.superseded_patch_errors.length, 1);
   const entry = result.superseded_patch_errors[0];

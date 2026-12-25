@@ -8,19 +8,8 @@
  */
 
 import { MAX_BLOCK_MARKDOWN } from '../blocks.mjs';
-import {
-  BaseDecisionTemplate,
-  MAX_REQUEST_ID,
-  REQUEST_ID_RE,
-  buildEnvelopeJsonSchema,
-} from './base-template.mjs';
-import {
-  generateCandidate,
-  isSafeHttpUrlValue,
-  pickCandidate,
-  pickSafeUrl,
-  safeText,
-} from './example-safe.mjs';
+import { BaseDecisionTemplate, MAX_REQUEST_ID, REQUEST_ID_RE, buildEnvelopeJsonSchema } from './base-template.mjs';
+import { generateCandidate, isSafeHttpUrlValue, pickCandidate, pickSafeUrl, safeText } from './example-safe.mjs';
 import { sanitizeTemplateUrl } from './sanitize.mjs';
 import {
   checkSparseArray,
@@ -62,6 +51,7 @@ export const DEFAULT_TECH_DECISION_OPTIONS = Object.freeze([
   }),
 ]);
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const BLOCK_MARKDOWN_CHUNK = MAX_BLOCK_MARKDOWN - 256;
@@ -105,51 +95,28 @@ const REQUIRED_DOMAIN_FIELDS = Object.freeze([
   'reversibility',
 ]);
 const DECISION_FIELDS = Object.freeze(['id', 'title', 'revision', 'url']);
-const ALTERNATIVE_FIELDS = Object.freeze([
-  'name',
-  'pros',
-  'cons',
-  'summary',
-  'cost',
-  'risk',
-]);
+const ALTERNATIVE_FIELDS = Object.freeze(['name', 'pros', 'cons', 'summary', 'cost', 'risk']);
 const DECISION_HINT = `Allowed decision fields: ${DECISION_FIELDS.join(', ')}.`;
 const ALTERNATIVE_HINT = `Allowed alternative fields: ${ALTERNATIVE_FIELDS.join(', ')}.`;
 
 function validateDecision(decision, missing, errors) {
-  const nestedHint =
-    'Provide decision: { id, title, revision?, url? }.';
+  const nestedHint = 'Provide decision: { id, title, revision?, url? }.';
   if (decision === undefined || decision === null) {
     missing.push(missingEntry('decision', 'is required', nestedHint));
-    missing.push(
-      missingEntry('decision.id', 'is required', 'Provide decision.id.'),
-    );
-    missing.push(
-      missingEntry('decision.title', 'is required', 'Provide decision.title.'),
-    );
+    missing.push(missingEntry('decision.id', 'is required', 'Provide decision.id.'));
+    missing.push(missingEntry('decision.title', 'is required', 'Provide decision.title.'));
     return null;
   }
   if (!isPlainObject(decision)) {
     missing.push(missingEntry('decision', 'must be a plain object', nestedHint));
-    missing.push(
-      missingEntry('decision.id', 'is required', 'Provide decision.id.'),
-    );
-    missing.push(
-      missingEntry('decision.title', 'is required', 'Provide decision.title.'),
-    );
+    missing.push(missingEntry('decision.id', 'is required', 'Provide decision.id.'));
+    missing.push(missingEntry('decision.title', 'is required', 'Provide decision.title.'));
     return null;
   }
   for (const key of Object.keys(decision)) {
     if (FORBIDDEN_KEYS.has(key)) continue;
     if (!DECISION_FIELDS.includes(key)) {
-      errors.push(
-        errorEntry(
-          'decision',
-          'UNKNOWN_FIELD',
-          'is not part of tech-decision.decision',
-          DECISION_HINT,
-        ),
-      );
+      errors.push(errorEntry('decision', 'UNKNOWN_FIELD', 'is not part of tech-decision.decision', DECISION_HINT));
     }
   }
 
@@ -178,12 +145,7 @@ function validateDecision(decision, missing, errors) {
   if (decision.url !== undefined) {
     if (typeof decision.url !== 'string') {
       errors.push(
-        errorEntry(
-          'decision.url',
-          'INVALID_TYPE',
-          'must be a string',
-          'Provide decision.url as an http(s) URL.',
-        ),
+        errorEntry('decision.url', 'INVALID_TYPE', 'must be a string', 'Provide decision.url as an http(s) URL.'),
       );
     } else if (!isHttpUrl(decision.url)) {
       errors.push(
@@ -213,27 +175,16 @@ function validateAlternativeItems(value, field, label, missing, errors) {
     return null;
   }
   if (!Array.isArray(value)) {
-    missing.push(
-      missingEntry(field, 'must be an array of strings', hint),
-    );
+    missing.push(missingEntry(field, 'must be an array of strings', hint));
     return null;
   }
   if (value.length === 0) {
-    missing.push(
-      missingEntry(field, 'must contain at least one item', hint),
-    );
+    missing.push(missingEntry(field, 'must contain at least one item', hint));
     return null;
   }
   checkSparseArray(errors, value, field);
   if (value.length > MAX_ALT_ITEMS) {
-    errors.push(
-      errorEntry(
-        field,
-        'INVALID_LENGTH',
-        `must contain at most ${MAX_ALT_ITEMS} items`,
-        hint,
-      ),
-    );
+    errors.push(errorEntry(field, 'INVALID_LENGTH', `must contain at most ${MAX_ALT_ITEMS} items`, hint));
   }
   const normalized = [];
   let valid = true;
@@ -248,29 +199,13 @@ function validateAlternativeItems(value, field, label, missing, errors) {
       errors.push(errorEntry(itemField, 'INVALID_TYPE', 'must be a string', hint));
       valid = false;
     } else if (item.trim() === '') {
-      errors.push(
-        errorEntry(itemField, 'INVALID_CONTENT', 'must not be blank', hint),
-      );
+      errors.push(errorEntry(itemField, 'INVALID_CONTENT', 'must not be blank', hint));
       valid = false;
     } else if (item.length > MAX_ALT_ITEM) {
-      errors.push(
-        errorEntry(
-          itemField,
-          'INVALID_LENGTH',
-          `must be at most ${MAX_ALT_ITEM} characters`,
-          hint,
-        ),
-      );
+      errors.push(errorEntry(itemField, 'INVALID_LENGTH', `must be at most ${MAX_ALT_ITEM} characters`, hint));
       valid = false;
     } else if (SINGLE_LINE_CONTROL_RE.test(item)) {
-      errors.push(
-        errorEntry(
-          itemField,
-          'INVALID_CONTENT',
-          'must not contain control characters',
-          hint,
-        ),
-      );
+      errors.push(errorEntry(itemField, 'INVALID_CONTENT', 'must not contain control characters', hint));
       valid = false;
     } else {
       normalized.push(item.trim());
@@ -280,8 +215,7 @@ function validateAlternativeItems(value, field, label, missing, errors) {
 }
 
 function validateAlternativeList(alternatives, missing, errors) {
-  const hint =
-    'Provide alternatives as an array of 2-8 objects: { name, pros, cons, summary?, cost?, risk? }.';
+  const hint = 'Provide alternatives as an array of 2-8 objects: { name, pros, cons, summary?, cost?, risk? }.';
   if (alternatives === undefined || alternatives === null) {
     missing.push(missingEntry('alternatives', 'is required', hint));
     return { list: [], names: [], namesComplete: false, structural: false };
@@ -291,16 +225,9 @@ function validateAlternativeList(alternatives, missing, errors) {
     return { list: [], names: [], namesComplete: false, structural: false };
   }
   checkSparseArray(errors, alternatives, 'alternatives');
-  if (
-    alternatives.length < MIN_ALTERNATIVES ||
-    alternatives.length > MAX_ALTERNATIVES
-  ) {
+  if (alternatives.length < MIN_ALTERNATIVES || alternatives.length > MAX_ALTERNATIVES) {
     missing.push(
-      missingEntry(
-        'alternatives',
-        `must contain ${MIN_ALTERNATIVES}-${MAX_ALTERNATIVES} alternatives`,
-        hint,
-      ),
+      missingEntry('alternatives', `must contain ${MIN_ALTERNATIVES}-${MAX_ALTERNATIVES} alternatives`, hint),
     );
     return { list: [], names: [], namesComplete: false, structural: false };
   }
@@ -318,9 +245,7 @@ function validateAlternativeList(alternatives, missing, errors) {
     const prefix = `alternatives[${index}]`;
     const alt = alternatives[index];
     if (!isPlainObject(alt)) {
-      errors.push(
-        errorEntry(prefix, 'INVALID_TYPE', 'must be a plain object', hint),
-      );
+      errors.push(errorEntry(prefix, 'INVALID_TYPE', 'must be a plain object', hint));
       namesComplete = false;
       continue;
     }
@@ -328,12 +253,7 @@ function validateAlternativeList(alternatives, missing, errors) {
       if (FORBIDDEN_KEYS.has(key)) continue;
       if (!ALTERNATIVE_FIELDS.includes(key)) {
         errors.push(
-          errorEntry(
-            prefix,
-            'UNKNOWN_FIELD',
-            'is not part of a tech-decision alternative',
-            ALTERNATIVE_HINT,
-          ),
+          errorEntry(prefix, 'UNKNOWN_FIELD', 'is not part of a tech-decision alternative', ALTERNATIVE_HINT),
         );
       }
     }
@@ -368,11 +288,7 @@ function validateAlternativeList(alternatives, missing, errors) {
       namesComplete = false;
     } else if (alt.name.length > MAX_ALT_NAME) {
       missing.push(
-        missingEntry(
-          `${prefix}.name`,
-          `must be at most ${MAX_ALT_NAME} characters`,
-          'Shorten the alternative name.',
-        ),
+        missingEntry(`${prefix}.name`, `must be at most ${MAX_ALT_NAME} characters`, 'Shorten the alternative name.'),
       );
       namesComplete = false;
     } else if (SINGLE_LINE_CONTROL_RE.test(alt.name)) {
@@ -400,20 +316,8 @@ function validateAlternativeList(alternatives, missing, errors) {
       }
     }
 
-    const pros = validateAlternativeItems(
-      alt.pros,
-      `${prefix}.pros`,
-      'pros',
-      missing,
-      errors,
-    );
-    const cons = validateAlternativeItems(
-      alt.cons,
-      `${prefix}.cons`,
-      'cons',
-      missing,
-      errors,
-    );
+    const pros = validateAlternativeItems(alt.pros, `${prefix}.pros`, 'pros', missing, errors);
+    const cons = validateAlternativeItems(alt.cons, `${prefix}.cons`, 'cons', missing, errors);
 
     let summary;
     if (alt.summary !== undefined) {
@@ -464,15 +368,10 @@ function validateAlternativeList(alternatives, missing, errors) {
 
 function buildComparisonTable(alternatives) {
   const hasSummary = alternatives.some((alt) => alt.summary !== undefined);
-  const hasRiskCost = alternatives.some(
-    (alt) => alt.risk !== undefined || alt.cost !== undefined,
-  );
+  const hasRiskCost = alternatives.some((alt) => alt.risk !== undefined || alt.cost !== undefined);
   const columns = [{ name: 'option', display_name: '方案' }];
   if (hasSummary) columns.push({ name: 'summary', display_name: '概述' });
-  columns.push(
-    { name: 'pros', display_name: '优点' },
-    { name: 'cons', display_name: '缺点' },
-  );
+  columns.push({ name: 'pros', display_name: '优点' }, { name: 'cons', display_name: '缺点' });
   if (hasRiskCost) columns.push({ name: 'risk_cost', display_name: '风险 / 成本' });
   const rows = alternatives.map((alt) => {
     const row = {
@@ -630,10 +529,7 @@ export const TECH_DECISION_MINIMAL_EXAMPLE = deepFreeze({
       name: 'Single blanket redactor',
       summary: 'Apply the existing redactor to every string.',
       pros: ['Simplest implementation'],
-      cons: [
-        'Destroys valid PR and schema URLs',
-        'Cannot preserve clean pr-review output compatibility',
-      ],
+      cons: ['Destroys valid PR and schema URLs', 'Cannot preserve clean pr-review output compatibility'],
       risk: 'Breaks legitimate links in cards',
       cost: 'Low initial effort, high compatibility cost',
     },
@@ -695,8 +591,7 @@ function buildFallbackTechExample(secrets) {
       MAX_REQUEST_ID,
       'req',
     ),
-    source_bot:
-      safeText(secrets, ['tech-lead', 'safe-bot', 'review-bot']) ?? 'bot',
+    source_bot: safeText(secrets, ['tech-lead', 'safe-bot', 'review-bot']) ?? 'bot',
     decision: {
       id: safeTechIdentifier(
         secrets,
@@ -706,11 +601,8 @@ function buildFallbackTechExample(secrets) {
         'TD',
       ),
       title:
-        safeText(secrets, [
-          'Sanitized design decision',
-          'Technical decision approval',
-          'Safe decision title',
-        ]) ?? 'Design decision',
+        safeText(secrets, ['Sanitized design decision', 'Technical decision approval', 'Safe decision title']) ??
+        'Design decision',
       revision: safeTechIdentifier(
         secrets,
         ['v1.0', 'rev-1', 'revision-1'],
@@ -720,54 +612,29 @@ function buildFallbackTechExample(secrets) {
       ),
     },
     problem_statement:
-      safeText(secrets, [
-        'Sanitized problem statement.',
-        'Safe problem statement.',
-        'Details omitted.',
-      ]) ?? 'Safe content.',
+      safeText(secrets, ['Sanitized problem statement.', 'Safe problem statement.', 'Details omitted.']) ??
+      'Safe content.',
     alternatives: [
       {
         name: first,
-        summary:
-          safeText(secrets, ['Sanitized summary.', 'Safe summary.']) ??
-          'Safe summary.',
-        pros: [
-          safeText(secrets, ['Safe benefit.', 'Sanitized benefit.']) ??
-            'Safe detail.',
-        ],
-        cons: [
-          safeText(secrets, ['Safe trade-off.', 'Sanitized trade-off.']) ??
-            'Safe detail.',
-        ],
+        summary: safeText(secrets, ['Sanitized summary.', 'Safe summary.']) ?? 'Safe summary.',
+        pros: [safeText(secrets, ['Safe benefit.', 'Sanitized benefit.']) ?? 'Safe detail.'],
+        cons: [safeText(secrets, ['Safe trade-off.', 'Sanitized trade-off.']) ?? 'Safe detail.'],
       },
       {
         name: second,
-        summary:
-          safeText(secrets, ['Sanitized summary.', 'Safe summary.']) ??
-          'Safe summary.',
-        pros: [
-          safeText(secrets, ['Safe benefit.', 'Sanitized benefit.']) ??
-            'Safe detail.',
-        ],
-        cons: [
-          safeText(secrets, ['Safe trade-off.', 'Sanitized trade-off.']) ??
-            'Safe detail.',
-        ],
+        summary: safeText(secrets, ['Sanitized summary.', 'Safe summary.']) ?? 'Safe summary.',
+        pros: [safeText(secrets, ['Safe benefit.', 'Sanitized benefit.']) ?? 'Safe detail.'],
+        cons: [safeText(secrets, ['Safe trade-off.', 'Sanitized trade-off.']) ?? 'Safe detail.'],
       },
     ],
     recommended_option: first,
     recommendation_rationale:
-      safeText(secrets, [
-        'Sanitized recommendation rationale.',
-        'Safe rationale.',
-        'Details omitted.',
-      ]) ?? 'Safe content.',
+      safeText(secrets, ['Sanitized recommendation rationale.', 'Safe rationale.', 'Details omitted.']) ??
+      'Safe content.',
     reversibility:
-      safeText(secrets, [
-        'Sanitized reversibility statement.',
-        'Safe reversibility.',
-        'Details omitted.',
-      ]) ?? 'Safe content.',
+      safeText(secrets, ['Sanitized reversibility statement.', 'Safe reversibility.', 'Details omitted.']) ??
+      'Safe content.',
   };
 }
 
@@ -788,11 +655,7 @@ function repairTechDecisionExample(sanitized, secrets) {
   }
   if (!isPlainObject(sanitized.decision)) return buildFallbackTechExample(secrets);
   const decision = sanitized.decision;
-  if (
-    typeof decision.id !== 'string' ||
-    !REQUEST_ID_RE.test(decision.id) ||
-    SINGLE_LINE_CONTROL_RE.test(decision.id)
-  ) {
+  if (typeof decision.id !== 'string' || !REQUEST_ID_RE.test(decision.id) || SINGLE_LINE_CONTROL_RE.test(decision.id)) {
     decision.id = safeTechIdentifier(
       secrets,
       ['TD-001', 'TD-101', 'TD-EXAMPLE', 'DECISION-001'],
@@ -808,11 +671,8 @@ function repairTechDecisionExample(sanitized, secrets) {
     SINGLE_LINE_CONTROL_RE.test(decision.title)
   ) {
     decision.title =
-      safeText(secrets, [
-        'Sanitized design decision',
-        'Technical decision approval',
-        'Safe decision title',
-      ]) ?? 'Design decision';
+      safeText(secrets, ['Sanitized design decision', 'Technical decision approval', 'Safe decision title']) ??
+      'Design decision';
   }
   if (decision.revision !== undefined) {
     if (
@@ -835,13 +695,11 @@ function repairTechDecisionExample(sanitized, secrets) {
     else delete decision.url;
   }
 
-  ensureTechText(
-    sanitized,
-    'problem_statement',
-    MAX_PROBLEM,
-    secrets,
-    ['Sanitized problem statement.', 'Safe problem statement.', 'Details omitted.'],
-  );
+  ensureTechText(sanitized, 'problem_statement', MAX_PROBLEM, secrets, [
+    'Sanitized problem statement.',
+    'Safe problem statement.',
+    'Details omitted.',
+  ]);
 
   if (!Array.isArray(sanitized.alternatives)) {
     return buildFallbackTechExample(secrets);
@@ -867,22 +725,8 @@ function repairTechDecisionExample(sanitized, secrets) {
     }
     alt.name = name;
     usedNames.add(name);
-    repairTechStringList(
-      alt,
-      'pros',
-      MAX_ALT_ITEMS,
-      MAX_ALT_ITEM,
-      secrets,
-      'Safe benefit.',
-    );
-    repairTechStringList(
-      alt,
-      'cons',
-      MAX_ALT_ITEMS,
-      MAX_ALT_ITEM,
-      secrets,
-      'Safe trade-off.',
-    );
+    repairTechStringList(alt, 'pros', MAX_ALT_ITEMS, MAX_ALT_ITEM, secrets, 'Safe benefit.');
+    repairTechStringList(alt, 'cons', MAX_ALT_ITEMS, MAX_ALT_ITEM, secrets, 'Safe trade-off.');
     ensureTechOptionalText(alt, 'summary', MAX_ALT_SUMMARY, secrets);
     ensureTechOptionalText(alt, 'cost', MAX_ALT_RISK_COST, secrets);
     ensureTechOptionalText(alt, 'risk', MAX_ALT_RISK_COST, secrets);
@@ -892,9 +736,7 @@ function repairTechDecisionExample(sanitized, secrets) {
     .filter((alt) => isPlainObject(alt) && typeof alt.name === 'string')
     .map((alt) => alt.name.trim());
   const currentRecommendation =
-    typeof sanitized.recommended_option === 'string'
-      ? sanitized.recommended_option.trim()
-      : '';
+    typeof sanitized.recommended_option === 'string' ? sanitized.recommended_option.trim() : '';
   if (
     typeof sanitized.recommended_option !== 'string' ||
     sanitized.recommended_option.length > MAX_ALT_NAME ||
@@ -907,20 +749,16 @@ function repairTechDecisionExample(sanitized, secrets) {
     sanitized.recommended_option = currentRecommendation;
   }
 
-  ensureTechText(
-    sanitized,
-    'recommendation_rationale',
-    MAX_RECOMMENDATION,
-    secrets,
-    ['Sanitized recommendation rationale.', 'Safe rationale.', 'Details omitted.'],
-  );
-  ensureTechText(
-    sanitized,
-    'reversibility',
-    MAX_REVERSIBILITY,
-    secrets,
-    ['Sanitized reversibility statement.', 'Safe reversibility.', 'Details omitted.'],
-  );
+  ensureTechText(sanitized, 'recommendation_rationale', MAX_RECOMMENDATION, secrets, [
+    'Sanitized recommendation rationale.',
+    'Safe rationale.',
+    'Details omitted.',
+  ]);
+  ensureTechText(sanitized, 'reversibility', MAX_REVERSIBILITY, secrets, [
+    'Sanitized reversibility statement.',
+    'Safe reversibility.',
+    'Details omitted.',
+  ]);
   return sanitized;
 }
 
@@ -958,12 +796,7 @@ class TechDecisionTemplate extends BaseDecisionTemplate {
     if (isPlainObject(input.decision) && typeof rawInput.decision?.url === 'string') {
       input.decision.url = sanitizeTemplateUrl(rawInput.decision.url, secrets);
     }
-    for (const field of [
-      'problem_statement',
-      'recommendation_rationale',
-      'reversibility',
-      'evidence_markdown',
-    ]) {
+    for (const field of ['problem_statement', 'recommendation_rationale', 'reversibility', 'evidence_markdown']) {
       if (typeof input[field] === 'string') {
         input[field] = normalizeMultiline(input[field]);
       }
@@ -974,26 +807,16 @@ class TechDecisionTemplate extends BaseDecisionTemplate {
   validateDomainFields(input, missing, errors) {
     const decision = validateDecision(input.decision, missing, errors);
 
-    const problemStatement = requiredText(
-      missing,
-      input.problem_statement,
-      'problem_statement',
-      {
-        max: MAX_PROBLEM,
-        singleLine: false,
-        multiline: true,
-        hint: 'Describe the problem and context (max 4000 chars).',
-      },
-    );
+    const problemStatement = requiredText(missing, input.problem_statement, 'problem_statement', {
+      max: MAX_PROBLEM,
+      singleLine: false,
+      multiline: true,
+      hint: 'Describe the problem and context (max 4000 chars).',
+    });
 
-    const altResult = validateAlternativeList(
-      input.alternatives,
-      missing,
-      errors,
-    );
+    const altResult = validateAlternativeList(input.alternatives, missing, errors);
 
-    const recommendedHint =
-      'Set recommended_option to one of the 2-8 alternative names.';
+    const recommendedHint = 'Set recommended_option to one of the 2-8 alternative names.';
     let recommendedOption = null;
     if (
       input.recommended_option === undefined ||
@@ -1003,67 +826,36 @@ class TechDecisionTemplate extends BaseDecisionTemplate {
       input.recommended_option.length > MAX_ALT_NAME ||
       SINGLE_LINE_CONTROL_RE.test(input.recommended_option)
     ) {
-      missing.push(
-        missingEntry(
-          'recommended_option',
-          'must exactly match one alternatives[].name',
-          recommendedHint,
-        ),
-      );
+      missing.push(missingEntry('recommended_option', 'must exactly match one alternatives[].name', recommendedHint));
     } else {
       const candidate = input.recommended_option.trim();
-      if (
-        altResult.structural &&
-        altResult.namesComplete &&
-        !altResult.names.includes(candidate)
-      ) {
-        missing.push(
-          missingEntry(
-            'recommended_option',
-            'must exactly match one alternatives[].name',
-            recommendedHint,
-          ),
-        );
+      if (altResult.structural && altResult.namesComplete && !altResult.names.includes(candidate)) {
+        missing.push(missingEntry('recommended_option', 'must exactly match one alternatives[].name', recommendedHint));
       } else {
         recommendedOption = candidate;
       }
     }
 
-    const recommendationRationale = requiredText(
-      missing,
-      input.recommendation_rationale,
-      'recommendation_rationale',
-      {
-        max: MAX_RECOMMENDATION,
-        singleLine: false,
-        multiline: true,
-        hint: 'Explain why the recommended alternative was chosen (max 4000 chars).',
-      },
-    );
-    const reversibility = requiredText(
-      missing,
-      input.reversibility,
-      'reversibility',
-      {
-        max: MAX_REVERSIBILITY,
-        singleLine: false,
-        multiline: true,
-        hint: 'Describe reversibility and migration implications (max 2000 chars).',
-      },
-    );
+    const recommendationRationale = requiredText(missing, input.recommendation_rationale, 'recommendation_rationale', {
+      max: MAX_RECOMMENDATION,
+      singleLine: false,
+      multiline: true,
+      hint: 'Explain why the recommended alternative was chosen (max 4000 chars).',
+    });
+    const reversibility = requiredText(missing, input.reversibility, 'reversibility', {
+      max: MAX_REVERSIBILITY,
+      singleLine: false,
+      multiline: true,
+      hint: 'Describe reversibility and migration implications (max 2000 chars).',
+    });
 
     let constraints = [];
     if (input.constraints !== undefined) {
-      constraints = optionalStringList(
-        errors,
-        input.constraints,
-        'constraints',
-        {
-          maxItems: MAX_LIST_ITEMS,
-          maxItem: MAX_LIST_ITEM,
-          hint: 'Provide up to 20 concise constraint strings (each <= 1000 chars).',
-        },
-      );
+      constraints = optionalStringList(errors, input.constraints, 'constraints', {
+        maxItems: MAX_LIST_ITEMS,
+        maxItem: MAX_LIST_ITEM,
+        hint: 'Provide up to 20 concise constraint strings (each <= 1000 chars).',
+      });
     }
 
     let risks = [];
@@ -1077,24 +869,16 @@ class TechDecisionTemplate extends BaseDecisionTemplate {
 
     let evidenceMarkdown = null;
     if (input.evidence_markdown !== undefined) {
-      evidenceMarkdown = optionalText(
-        errors,
-        input.evidence_markdown,
-        'evidence_markdown',
-        {
-          max: MAX_EVIDENCE,
-          singleLine: false,
-          multiline: true,
-          hint: 'Provide markdown evidence (max 20000 chars).',
-        },
-      );
+      evidenceMarkdown = optionalText(errors, input.evidence_markdown, 'evidence_markdown', {
+        max: MAX_EVIDENCE,
+        singleLine: false,
+        multiline: true,
+        hint: 'Provide markdown evidence (max 20000 chars).',
+      });
     }
 
     return {
-      title:
-        decision !== null
-          ? truncateText(`${decision.id}: ${decision.title}`, 200)
-          : 'probe',
+      title: decision !== null ? truncateText(`${decision.id}: ${decision.title}`, 200) : 'probe',
       summary: problemStatement ?? 'probe',
       subjectId: decision !== null ? `tech-decision:${decision.id}` : undefined,
       subjectRevision: decision?.revision,
@@ -1125,9 +909,7 @@ class TechDecisionTemplate extends BaseDecisionTemplate {
     } = prepared;
     const blocks = [];
 
-    const summaryLines = [
-      `**Tech Decision · ${decision.id}** — ${decision.title}`,
-    ];
+    const summaryLines = [`**Tech Decision · ${decision.id}** — ${decision.title}`];
     const detailParts = [];
     if (decision.revision !== undefined) {
       detailParts.push(`\`${decision.revision}\``);
@@ -1153,9 +935,7 @@ class TechDecisionTemplate extends BaseDecisionTemplate {
 
     let reversibilityMarkdown = reversibility;
     if (constraints.length > 0) {
-      reversibilityMarkdown += `\n\n约束：\n${constraints
-        .map((item) => `- ${item}`)
-        .join('\n')}`;
+      reversibilityMarkdown += `\n\n约束：\n${constraints.map((item) => `- ${item}`).join('\n')}`;
     }
     blocks.push({
       type: 'callout',
@@ -1165,16 +945,12 @@ class TechDecisionTemplate extends BaseDecisionTemplate {
     });
 
     if (risks.length > 0) {
-      const chunks = chunkMarkdown(
-        risks.map((item) => `- ${item}`).join('\n'),
-        BLOCK_MARKDOWN_CHUNK,
-      );
+      const chunks = chunkMarkdown(risks.map((item) => `- ${item}`).join('\n'), BLOCK_MARKDOWN_CHUNK);
       chunks.forEach((markdown, index) => {
         blocks.push({
           type: 'callout',
           tone: 'warning',
-          title:
-            chunks.length === 1 ? '风险提示' : `风险提示 (${index + 1}/${chunks.length})`,
+          title: chunks.length === 1 ? '风险提示' : `风险提示 (${index + 1}/${chunks.length})`,
           markdown,
         });
       });
@@ -1185,10 +961,7 @@ class TechDecisionTemplate extends BaseDecisionTemplate {
       chunks.forEach((markdown, index) => {
         blocks.push({
           type: 'collapsible',
-          title:
-            chunks.length === 1
-              ? '查看完整证据'
-              : `查看完整证据 (${index + 1}/${chunks.length})`,
+          title: chunks.length === 1 ? '查看完整证据' : `查看完整证据 (${index + 1}/${chunks.length})`,
           expanded: false,
           markdown,
         });
@@ -1215,8 +988,7 @@ class TechDecisionTemplate extends BaseDecisionTemplate {
       /table/i.test(error?.message ?? '');
     if (isTableError) {
       return {
-        message:
-          'comparison table exceeds safe TableSpec limits; shorten alternatives values',
+        message: 'comparison table exceeds safe TableSpec limits; shorten alternatives values',
         code: error?.code ?? 'COMPILE_ERROR',
         field: 'alternatives',
       };

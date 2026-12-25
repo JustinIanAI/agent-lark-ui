@@ -81,11 +81,7 @@ export async function runMcpStdioLoop({ server, stdin, stdout }) {
   try {
     for await (const chunk of stdin) {
       const buffer =
-        typeof chunk === 'string'
-          ? Buffer.from(chunk, 'utf8')
-          : Buffer.isBuffer(chunk)
-            ? chunk
-            : Buffer.from(chunk);
+        typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       let offset = 0;
       while (offset < buffer.length) {
         const newlineIndex = buffer.indexOf(0x0a, offset);
@@ -110,10 +106,7 @@ export async function runMcpStdioLoop({ server, stdin, stdout }) {
           discarding = false;
           resetLine();
         } else {
-          const lineBytes =
-            parts.length === 1
-              ? parts[0]
-              : Buffer.concat(parts, bufferedBytes);
+          const lineBytes = parts.length === 1 ? parts[0] : Buffer.concat(parts, bufferedBytes);
           resetLine();
           dispatchCompleteLine(lineBytes);
         }
@@ -123,8 +116,7 @@ export async function runMcpStdioLoop({ server, stdin, stdout }) {
     if (discarding) {
       writeResponse(lineTooLargeError());
     } else if (bufferedBytes > 0 || parts.length > 0) {
-      const lineBytes =
-        parts.length === 1 ? parts[0] : Buffer.concat(parts, bufferedBytes);
+      const lineBytes = parts.length === 1 ? parts[0] : Buffer.concat(parts, bufferedBytes);
       resetLine();
       dispatchCompleteLine(lineBytes);
     }

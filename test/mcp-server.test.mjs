@@ -11,17 +11,9 @@ import { getTemplate, registerTemplate } from '../src/index.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
 import { createAuditLog } from '../src/audit-metrics.mjs';
-import {
-  MCP_SERVER_NAME,
-  MCP_TOOLS,
-  createMcpServer,
-  runMcpStdio,
-} from '../src/mcp-server.mjs';
+import { MCP_SERVER_NAME, MCP_TOOLS, createMcpServer, runMcpStdio } from '../src/mcp-server.mjs';
 
-const ROOT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '..',
-);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MCP_BIN = path.join(ROOT, 'bin', 'agent-lark-mcp.mjs');
 
 function baseInput(overrides = {}) {
@@ -103,8 +95,8 @@ test('MCP server handles initialize, notifications, ping and tools/list', async 
   });
   assert.deepEqual(ping, { jsonrpc: '2.0', id: 'ping-1', result: {} });
 
-  const listed = await server.handleLine(
-    JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+  const listed = /** @type {any} */ (
+    await server.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }))
   );
   const names = listed.result.tools.map((tool) => tool.name).sort();
   assert.deepEqual(names, [
@@ -123,10 +115,7 @@ test('MCP server handles initialize, notifications, ping and tools/list', async 
     'send_decision_card',
     'wait_for_decision',
   ]);
-  assert.deepEqual(
-    MCP_TOOLS.map((tool) => tool.name).sort(),
-    names,
-  );
+  assert.deepEqual(MCP_TOOLS.map((tool) => tool.name).sort(), names);
   for (const tool of listed.result.tools) {
     assert.equal(tool.inputSchema.type, 'object');
     assert.equal(typeof tool.description, 'string');
@@ -140,30 +129,17 @@ test('MCP schema tools expose templates and blocks from single sources', async (
   const lists = await callTool(server, 1, 'list_decision_templates', {});
   assert.equal(lists.result.isError, false);
   assert.equal(lists.payload.ok, true);
-  const prEntry = lists.payload.templates.find(
-    (item) => item.name === 'pr-review',
-  );
+  const prEntry = lists.payload.templates.find((item) => item.name === 'pr-review');
   assert.ok(prEntry);
   assert.equal(prEntry.version, '1.0');
   assert.equal(typeof prEntry.description, 'string');
 
-  const templateSchema = await callTool(
-    server,
-    2,
-    'get_decision_template_schema',
-    { template: 'pr-review' },
-  );
+  const templateSchema = await callTool(server, 2, 'get_decision_template_schema', { template: 'pr-review' });
   assert.equal(templateSchema.result.isError, false);
   assert.equal(templateSchema.payload.ok, true);
   assert.equal(templateSchema.payload.template, 'pr-review');
-  assert.deepEqual(
-    templateSchema.payload.json_schema,
-    getTemplate('pr-review').getSchema().json_schema,
-  );
-  assert.deepEqual(
-    templateSchema.payload.minimal_example,
-    getTemplate('pr-review').getSchema().minimal_example,
-  );
+  assert.deepEqual(templateSchema.payload.json_schema, getTemplate('pr-review').getSchema().json_schema);
+  assert.deepEqual(templateSchema.payload.minimal_example, getTemplate('pr-review').getSchema().minimal_example);
 
   const unknown = await callTool(server, 3, 'get_decision_template_schema', {
     template: 'ghost',
@@ -172,7 +148,16 @@ test('MCP schema tools expose templates and blocks from single sources', async (
   assert.equal(unknown.payload.ok, false);
   assert.equal(unknown.payload.code, 'UNKNOWN_TEMPLATE');
   assert.equal(unknown.payload.template, 'ghost');
-  assert.deepEqual(unknown.payload.available_templates, ['contract-change', 'execution-blocked', 'info-request', 'pr-review', 'release-approval', 'resource-coordination', 'risk-authorization', 'tech-decision']);
+  assert.deepEqual(unknown.payload.available_templates, [
+    'contract-change',
+    'execution-blocked',
+    'info-request',
+    'pr-review',
+    'release-approval',
+    'resource-coordination',
+    'risk-authorization',
+    'tech-decision',
+  ]);
 
   const blocks = await callTool(server, 4, 'get_ui_blocks_schema', {});
   assert.equal(blocks.result.isError, false);
@@ -182,16 +167,11 @@ test('MCP schema tools expose templates and blocks from single sources', async (
 
 test('MCP send_decision_card supports zero-credential template and raw dry-run previews', async () => {
   const server = createMcpServer({ env: {} });
-  const templatePreview = await callTool(
-    server,
-    1,
-    'send_decision_card',
-    {
-      template: 'pr-review',
-      input: baseInput(),
-      dry_run: true,
-    },
-  );
+  const templatePreview = await callTool(server, 1, 'send_decision_card', {
+    template: 'pr-review',
+    input: baseInput(),
+    dry_run: true,
+  });
   assert.equal(templatePreview.result.isError, false);
   assert.equal(templatePreview.payload.ok, true);
   assert.equal(templatePreview.payload.dry_run, true);
@@ -209,15 +189,10 @@ test('MCP send_decision_card supports zero-credential template and raw dry-run p
     title: 'Approve deploy',
     summary: 'Deploy slice 2',
   };
-  const rawPreview = await callTool(
-    server,
-    2,
-    'send_decision_card',
-    {
-      request: rawRequest,
-      dry_run: true,
-    },
-  );
+  const rawPreview = await callTool(server, 2, 'send_decision_card', {
+    request: rawRequest,
+    dry_run: true,
+  });
   assert.equal(rawPreview.result.isError, false);
   assert.equal(rawPreview.payload.ok, true);
   assert.equal(rawPreview.payload.dry_run, true);
@@ -238,9 +213,7 @@ test('MCP send_decision_card returns structured MISSING_REQUIRED_EVIDENCE and un
   assert.equal(missing.payload.ok, false);
   assert.equal(missing.payload.code, 'MISSING_REQUIRED_EVIDENCE');
   assert.equal(missing.payload.template, 'pr-review');
-  assert.ok(
-    Array.isArray(missing.payload.missing) && missing.payload.missing.length > 0,
-  );
+  assert.ok(Array.isArray(missing.payload.missing) && missing.payload.missing.length > 0);
 
   const unknown = await callTool(server, 2, 'send_decision_card', {
     template: 'ghost',
@@ -251,21 +224,34 @@ test('MCP send_decision_card returns structured MISSING_REQUIRED_EVIDENCE and un
   assert.equal(unknown.payload.ok, false);
   assert.equal(unknown.payload.code, 'UNKNOWN_TEMPLATE');
   assert.equal(unknown.payload.template, 'ghost');
-  assert.deepEqual(unknown.payload.available_templates, ['contract-change', 'execution-blocked', 'info-request', 'pr-review', 'release-approval', 'resource-coordination', 'risk-authorization', 'tech-decision']);
+  assert.deepEqual(unknown.payload.available_templates, [
+    'contract-change',
+    'execution-blocked',
+    'info-request',
+    'pr-review',
+    'release-approval',
+    'resource-coordination',
+    'risk-authorization',
+    'tech-decision',
+  ]);
 });
 
 test('MCP tool arguments fail closed and JSON-RPC errors are structured', async () => {
   const server = createMcpServer({ env: {} });
 
-  const invalidCases = [
+  const invalidCases = /** @type {any[]} */ ([
     ['extra key', 'send_decision_card', { template: 'pr-review', input: baseInput(), dry_run: true, extra: true }],
     ['missing payload', 'send_decision_card', { template: 'pr-review', dry_run: true }],
-    ['both payload aliases', 'send_decision_card', { template: 'pr-review', input: baseInput(), request: baseInput(), dry_run: true }],
+    [
+      'both payload aliases',
+      'send_decision_card',
+      { template: 'pr-review', input: baseInput(), request: baseInput(), dry_run: true },
+    ],
     ['wrong boolean type', 'send_decision_card', { template: 'pr-review', input: baseInput(), dry_run: 'true' }],
     ['missing template', 'get_decision_template_schema', {}],
     ['unexpected argument', 'get_ui_blocks_schema', { extra: 1 }],
     ['unexpected list argument', 'list_decision_templates', { extra: 1 }],
-  ];
+  ]);
   let id = 1;
   for (const [label, name, args] of invalidCases) {
     const { result, payload } = await callTool(server, id, name, args);
@@ -283,11 +269,7 @@ test('MCP tool arguments fail closed and JSON-RPC errors are structured', async 
   });
   assert.equal(missingChat.result.isError, true);
   assert.equal(missingChat.payload.code, 'INVALID_TOOL_ARGUMENTS');
-  assert.ok(
-    missingChat.payload.errors.some((entry) =>
-      entry.path.includes('chat_id'),
-    ),
-  );
+  assert.ok(missingChat.payload.errors.some((entry) => entry.path.includes('chat_id')));
 
   const unknownTool = await server.handleMessage({
     jsonrpc: '2.0',
@@ -461,9 +443,7 @@ test('MCP send errors and logs never leak secrets', async (t) => {
 });
 
 test('MCP bin is wired in package metadata and works over real stdio', () => {
-  const pkg = JSON.parse(
-    fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'),
-  );
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.bin['agent-lark-mcp'], './bin/agent-lark-mcp.mjs');
   assert.ok(pkg.files.includes('skills'));
 
@@ -579,14 +559,7 @@ test('S2-T6.1 MCP registers 11 tools with strict receipt schemas and updated ins
     assert.ok(tool, name);
     assert.equal(tool.inputSchema.additionalProperties, false);
     assert.deepEqual(tool.inputSchema.required, ['request_id']);
-    for (const key of [
-      'request_id',
-      'summary',
-      'execution_id',
-      'reported_by',
-      'store_path',
-      'dry_run',
-    ]) {
+    for (const key of ['request_id', 'summary', 'execution_id', 'reported_by', 'store_path', 'dry_run']) {
       assert.ok(tool.inputSchema.properties[key], `${name}.${key}`);
     }
     assert.equal(tool.inputSchema.properties.dry_run.type, 'boolean');
@@ -595,10 +568,7 @@ test('S2-T6.1 MCP registers 11 tools with strict receipt schemas and updated ins
   assert.ok(statusTool);
   assert.equal(statusTool.inputSchema.additionalProperties, false);
   assert.deepEqual(statusTool.inputSchema.required, ['request_id']);
-  assert.deepEqual(Object.keys(statusTool.inputSchema.properties).sort(), [
-    'request_id',
-    'store_path',
-  ]);
+  assert.deepEqual(Object.keys(statusTool.inputSchema.properties).sort(), ['request_id', 'store_path']);
 
   const init = await server.handleMessage({
     jsonrpc: '2.0',
@@ -705,7 +675,7 @@ test('S2-T6.1 MCP mark receipt tools transition, patch idempotently and map conf
 test('S2-T6.1 MCP mark tools reject invalid args, support credential-free dry_run and scrub secrets', async (t) => {
   const { dir, storePath, id } = seedResolvedStore(t);
   const invalidServer = createMcpServer({ env: {}, storePath });
-  for (const [label, name, args] of [
+  for (const [label, name, args] of /** @type {any[]} */ ([
     ['missing request_id', 'mark_decision_applied', {}],
     ['extra key', 'mark_decision_applied', { request_id: id, extra: true }],
     ['bad request_id', 'mark_decision_failed', { request_id: '!bad!' }],
@@ -715,7 +685,7 @@ test('S2-T6.1 MCP mark tools reject invalid args, support credential-free dry_ru
     ['bad execution_id', 'mark_decision_applied', { request_id: id, execution_id: 'bad id!' }],
     ['too long reported_by', 'mark_decision_applied', { request_id: id, reported_by: 'x'.repeat(129) }],
     ['extra status key', 'get_decision_status', { request_id: id, extra: true }],
-  ]) {
+  ])) {
     const called = await callTool(invalidServer, 1, name, args);
     assert.equal(called.result.isError, true, label);
     assert.equal(called.payload.ok, false, label);
@@ -774,7 +744,9 @@ test('S2-T6.1 MCP mark tools reject invalid args, support credential-free dry_ru
   assert.match(marked.payload.patch_error, /\[REDACTED\]/);
   assert.equal(marked.payload.patch_error.includes('\n'), false);
   assert.equal(JSON.stringify(marked.response).includes(secret), false);
-  const rawStore = snapshotDir(dir).map((entry) => entry.content).join('\n');
+  const rawStore = snapshotDir(dir)
+    .map((entry) => entry.content)
+    .join('\n');
   assert.equal(rawStore.includes(secret), false);
   const stored = new HitlRequestStore({ filePath: storePath }).get(id);
   assert.equal(stored.status, 'failed');
@@ -884,6 +856,7 @@ test('R1-F2/F3 MCP receipt response and persisted metadata contain no controls o
   assert.equal(marked.payload.patched, false);
   assert.match(marked.payload.patch_error, /first/);
   assert.match(marked.payload.patch_error, /end/);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(marked.payload.patch_error), false);
   assert.equal(JSON.stringify(marked.response).toLowerCase().includes('abc%2fdef'), false);
   assert.equal(marked.payload.patch_error.toLowerCase().includes('abc%2fdef'), false);
@@ -891,11 +864,15 @@ test('R1-F2/F3 MCP receipt response and persisted metadata contain no controls o
   assert.equal(marked.payload.execution.reported_by.toLowerCase().includes('abc%2fdef'), false);
   assert.match(marked.payload.execution.summary, /\[REDACTED\]/);
   assert.match(marked.payload.execution.reported_by, /\[REDACTED\]/);
-  const rawStore = snapshotDir(dir).map((entry) => entry.content).join('\n').toLowerCase();
+  const rawStore = snapshotDir(dir)
+    .map((entry) => entry.content)
+    .join('\n')
+    .toLowerCase();
   assert.equal(rawStore.includes('abc%2fdef'), false);
   const stored = new HitlRequestStore({ filePath: storePath }).get(id);
   assert.equal(stored.execution.card_patched_at, null);
   assert.equal(stored.execution.card_patch_error, marked.payload.patch_error);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(stored.execution.card_patch_error), false);
   assert.equal(JSON.stringify(stored).toLowerCase().includes('abc%2fdef'), false);
 });
@@ -918,10 +895,10 @@ test('MCP built-in contract-change and tech-decision schemas and dry-run preview
     ],
   );
 
-  for (const [id, name, optionId] of [
+  for (const [id, name, optionId] of /** @type {any[]} */ ([
     [2, 'contract-change', 'approve_contract'],
     [3, 'tech-decision', 'approve_decision'],
-  ]) {
+  ])) {
     const schema = await callTool(server, id, 'get_decision_template_schema', {
       template: name,
     });
@@ -1059,12 +1036,12 @@ test('MCP custom template catalog source, schema errors and fail-closed bounds s
   assert.match(preview.payload.request.summary, /\[REDACTED\]/);
   assert.equal(JSON.stringify(preview.response).includes(secret), false);
 
-  for (const [id, mode] of [
+  for (const [id, mode] of /** @type {any[]} */ ([
     [4, 'bad-request'],
     [5, 'bad-blocks'],
     [6, 'bad-card-title'],
     [7, 'throw'],
-  ]) {
+  ])) {
     const response = await callTool(server, id, 'send_decision_card', {
       template: 'mcp-s1-custom',
       input: { mode },
@@ -1073,8 +1050,7 @@ test('MCP custom template catalog source, schema errors and fail-closed bounds s
     assert.equal(response.result.isError, true, mode);
     assert.equal(response.payload.ok, false, mode);
     assert.ok(
-      response.payload.code === 'INTERNAL_ERROR' ||
-        response.payload.code === 'TEMPLATE_COMPILE_ERROR',
+      response.payload.code === 'INTERNAL_ERROR' || response.payload.code === 'TEMPLATE_COMPILE_ERROR',
       `${mode}: ${response.payload.code}`,
     );
     const text = JSON.stringify(response.response);
@@ -1097,18 +1073,14 @@ test('MCP custom template catalog source, schema errors and fail-closed bounds s
 // ---------------------------------------------------------------------------
 
 test('S2-T5: SEND_DECISION_CARD_SCHEMA gains exactly one additive allowed_approvers property', () => {
-  const schema = MCP_TOOLS.find((tool) => tool.name === 'send_decision_card')
-    .inputSchema;
+  const schema = MCP_TOOLS.find((tool) => tool.name === 'send_decision_card').inputSchema;
   assert.equal(schema.additionalProperties, false);
   assert.ok(schema.properties.allowed_approvers, 'additive property present');
   assert.equal(schema.properties.allowed_approvers.type, 'array');
   assert.equal(schema.properties.allowed_approvers.minItems, 1);
   assert.equal(schema.properties.allowed_approvers.maxItems, 32);
   // required unchanged
-  assert.deepEqual(schema.oneOf, [
-    { required: ['input'] },
-    { required: ['request'] },
-  ]);
+  assert.deepEqual(schema.oneOf, [{ required: ['input'] }, { required: ['request'] }]);
   // the other 13 schemas stay strict objects without the property
   const others = MCP_TOOLS.filter((tool) => tool.name !== 'send_decision_card');
   assert.equal(others.length, 13);
@@ -1132,10 +1104,7 @@ test('S2-T5: send_decision_card dry-run attaches allowed_approvers on the templa
   });
   assert.equal(result.result.isError, false);
   const parsed = result.payload;
-  assert.ok(
-    Array.isArray(parsed.request?.allowed_approvers),
-    'dry-run preview carries the attached allowlist',
-  );
+  assert.ok(Array.isArray(parsed.request?.allowed_approvers), 'dry-run preview carries the attached allowlist');
   assert.deepEqual(parsed.request.allowed_approvers, ['ou_aaaa11', 'ou_bbbb22']);
   const cardJson = JSON.stringify(parsed.card);
   assert.ok(!/ou_[A-Za-z0-9_-]{6,64}/.test(cardJson), 'no raw open_id in card JSON');
@@ -1166,10 +1135,7 @@ test('S2-T5: send_decision_card rejects an empty allowed_approvers array', async
   const payload = result.payload;
   assert.equal(payload.code, 'INVALID_TOOL_ARGUMENTS');
   assert.ok(
-    payload.errors.some(
-      (entry) =>
-        typeof entry?.path === 'string' && entry.path.includes('allowed_approvers'),
-    ),
+    payload.errors.some((entry) => typeof entry?.path === 'string' && entry.path.includes('allowed_approvers')),
     'error points at allowed_approvers',
   );
 });
@@ -1284,9 +1250,7 @@ test('S2-T6: get_decision_metrics rejects an unparseable since', async () => {
   const payload = result.payload;
   assert.equal(payload.code, 'INVALID_TOOL_ARGUMENTS');
   assert.ok(
-    payload.errors.some(
-      (entry) => typeof entry?.path === 'string' && entry.path.includes('since'),
-    ),
+    payload.errors.some((entry) => typeof entry?.path === 'string' && entry.path.includes('since')),
     'error points at since',
   );
 });
@@ -1450,17 +1414,12 @@ test('MCP send_decision_card layout_hint threads into template composition', asy
     evidence_markdown: '## 证据\n\n- race 已修',
   });
   const server = createMcpServer({ env: {} });
-  const compact = await callTool(
-    server,
-    1,
-    'send_decision_card',
-    {
-      template: 'pr-review',
-      input: richInput,
-      dry_run: true,
-      layout_hint: 'compact',
-    },
-  );
+  const compact = await callTool(server, 1, 'send_decision_card', {
+    template: 'pr-review',
+    input: richInput,
+    dry_run: true,
+    layout_hint: 'compact',
+  });
   assert.equal(compact.result.isError, false, JSON.stringify(compact.result));
   assert.equal(compact.payload.ok, true);
   assert.deepEqual(
@@ -1469,17 +1428,12 @@ test('MCP send_decision_card layout_hint threads into template composition', asy
     'compact folds the CI callout away (ADR-CU-007 rule table)',
   );
 
-  const executive = await callTool(
-    server,
-    2,
-    'send_decision_card',
-    {
-      template: 'pr-review',
-      input: richInput,
-      dry_run: true,
-      layout_hint: 'executive',
-    },
-  );
+  const executive = await callTool(server, 2, 'send_decision_card', {
+    template: 'pr-review',
+    input: richInput,
+    dry_run: true,
+    layout_hint: 'executive',
+  });
   assert.equal(executive.result.isError, false);
   assert.equal(executive.payload.ok, true);
   assert.deepEqual(
@@ -1487,17 +1441,12 @@ test('MCP send_decision_card layout_hint threads into template composition', asy
     ['summary', 'callout', 'collapsible', 'actions'],
   );
 
-  const invalid = await callTool(
-    server,
-    3,
-    'send_decision_card',
-    {
-      template: 'pr-review',
-      input: baseInput(),
-      dry_run: true,
-      layout_hint: 'ultra',
-    },
-  );
+  const invalid = await callTool(server, 3, 'send_decision_card', {
+    template: 'pr-review',
+    input: baseInput(),
+    dry_run: true,
+    layout_hint: 'ultra',
+  });
   assert.equal(invalid.result.isError, true);
   assert.equal(invalid.payload.ok, false);
   assert.equal(invalid.payload.code, 'INVALID_TOOL_ARGUMENTS');
@@ -1505,17 +1454,12 @@ test('MCP send_decision_card layout_hint threads into template composition', asy
 
 test('MCP send_decision_card composer_adapter_name unknown fails closed UNKNOWN_COMPOSER_ADAPTER', async () => {
   const server = createMcpServer({ env: {} });
-  const unknown = await callTool(
-    server,
-    1,
-    'send_decision_card',
-    {
-      template: 'pr-review',
-      input: baseInput(),
-      dry_run: true,
-      composer_adapter_name: 'ghost-adapter',
-    },
-  );
+  const unknown = await callTool(server, 1, 'send_decision_card', {
+    template: 'pr-review',
+    input: baseInput(),
+    dry_run: true,
+    composer_adapter_name: 'ghost-adapter',
+  });
   assert.equal(unknown.result.isError, true);
   assert.equal(unknown.payload.ok, false);
   assert.equal(unknown.payload.code, 'UNKNOWN_COMPOSER_ADAPTER');
@@ -1533,10 +1477,7 @@ test('MCP send_decision_card runs registered async ComposerAdapter for info-requ
       invoked = true;
       await new Promise((resolve) => setTimeout(resolve, 5));
       const actionsBlock = blocks.find((b) => b.type === 'actions');
-      return [
-        { type: 'summary', markdown: 'MCP async info-request adapter summary' },
-        actionsBlock,
-      ];
+      return [{ type: 'summary', markdown: 'MCP async info-request adapter summary' }, actionsBlock];
     },
   });
   const server = createMcpServer({ env: {} });
@@ -1549,10 +1490,7 @@ test('MCP send_decision_card runs registered async ComposerAdapter for info-requ
   assert.equal(invoked, true);
   assert.equal(res.result.isError, false, JSON.stringify(res.payload));
   assert.equal(res.payload.ok, true);
-  assert.equal(
-    JSON.stringify(res.payload.card).includes('MCP async info-request adapter summary'),
-    true,
-  );
+  assert.equal(JSON.stringify(res.payload.card).includes('MCP async info-request adapter summary'), true);
 });
 
 test('MCP send_decision_card SEND_DECISION_CARD_SCHEMA gains exactly layout_hint + composer_adapter_name', async () => {
@@ -1562,9 +1500,7 @@ test('MCP send_decision_card SEND_DECISION_CARD_SCHEMA gains exactly layout_hint
     id: 1,
     method: 'tools/list',
   });
-  const sendTool = listed.result.tools.find(
-    (tool) => tool.name === 'send_decision_card',
-  );
+  const sendTool = listed.result.tools.find((tool) => tool.name === 'send_decision_card');
   assert.ok(sendTool, 'send_decision_card must be listed');
   const properties = Object.keys(sendTool.inputSchema.properties).sort();
   assert.deepEqual(properties, [
@@ -1582,11 +1518,7 @@ test('MCP send_decision_card SEND_DECISION_CARD_SCHEMA gains exactly layout_hint
     'store_path',
     'template',
   ]);
-  assert.deepEqual(sendTool.inputSchema.properties.layout_hint.enum, [
-    'compact',
-    'executive',
-    'detailed',
-  ]);
+  assert.deepEqual(sendTool.inputSchema.properties.layout_hint.enum, ['compact', 'executive', 'detailed']);
   assert.equal(sendTool.inputSchema.properties.composer_adapter_name.maxLength, 64);
   assert.equal(listed.result.tools.length, 14, 'tool count stays 14');
 });
@@ -1601,23 +1533,15 @@ test('MCP composer_adapter_name resolves a registered adapter end-to-end (P1-1)'
     compose: () => [{ type: 'summary', markdown: 'ADAPTER-PROBE-MARKER' }],
   });
   const server = createServer({ env: {} });
-  const probe = await callTool(
-    server,
-    90,
-    'send_decision_card',
-    {
-      template: 'pr-review',
-      input: baseInput(),
-      dry_run: true,
-      composer_adapter_name: 'probe-pr24-mcp-adapter',
-    },
-  );
+  const probe = await callTool(server, 90, 'send_decision_card', {
+    template: 'pr-review',
+    input: baseInput(),
+    dry_run: true,
+    composer_adapter_name: 'probe-pr24-mcp-adapter',
+  });
   assert.equal(probe.payload.ok, true);
   const markerCard = JSON.stringify(probe.payload.card);
-  assert.ok(
-    markerCard.includes('ADAPTER-PROBE-MARKER'),
-    'the registered adapter output must reach the compiled card',
-  );
+  assert.ok(markerCard.includes('ADAPTER-PROBE-MARKER'), 'the registered adapter output must reach the compiled card');
 });
 
 test('MCP adapter timeout falls back to core with a structured fallback warning (P1-1)', async () => {
@@ -1625,27 +1549,18 @@ test('MCP adapter timeout falls back to core with a structured fallback warning 
   const { registerComposerAdapter } = await import('../src/ui-composer.mjs');
   registerComposerAdapter({
     name: 'probe-pr24-mcp-slow-adapter',
-    compose: () => new Promise((resolve) =>
-      setTimeout(() => resolve([{ type: 'summary', markdown: 'LATE' }]), 400),
-    ),
+    compose: () => new Promise((resolve) => setTimeout(() => resolve([{ type: 'summary', markdown: 'LATE' }]), 400)),
   });
   const server = createServer({ env: {} });
-  const probe = await callTool(
-    server,
-    91,
-    'send_decision_card',
-    {
-      template: 'pr-review',
-      input: baseInput(),
-      dry_run: true,
-      composer_adapter_name: 'probe-pr24-mcp-slow-adapter',
-    },
-  );
+  const probe = await callTool(server, 91, 'send_decision_card', {
+    template: 'pr-review',
+    input: baseInput(),
+    dry_run: true,
+    composer_adapter_name: 'probe-pr24-mcp-slow-adapter',
+  });
   assert.equal(probe.payload.ok, true);
   assert.ok(
-    probe.payload.warnings?.some(
-      (w) => w.code === 'COMPOSER_ADAPTER_FALLBACK' && w.reason === 'timeout',
-    ),
+    probe.payload.warnings?.some((w) => w.code === 'COMPOSER_ADAPTER_FALLBACK' && w.reason === 'timeout'),
     'an explicit adapter timeout must warn, never run core silently',
   );
 });
@@ -1657,7 +1572,9 @@ test('P2-3c: MCP live send response carries an explicit adapter fallback warning
   const { registerComposerAdapter } = await import('../src/ui-composer.mjs');
   registerComposerAdapter({
     name: 'probe-r2-live-warning-adapter',
-    compose: () => { throw new Error('live adapter boom'); },
+    compose: () => {
+      throw new Error('live adapter boom');
+    },
   });
   const created = [];
   const client = {
@@ -1687,9 +1604,7 @@ test('P2-3c: MCP live send response carries an explicit adapter fallback warning
   });
   assert.equal(probe.payload.ok, true, JSON.stringify(probe.payload).slice(0, 500));
   assert.ok(
-    probe.payload.warnings?.some(
-      (entry) => entry.code === 'COMPOSER_ADAPTER_FALLBACK' && entry.reason === 'error',
-    ),
+    probe.payload.warnings?.some((entry) => entry.code === 'COMPOSER_ADAPTER_FALLBACK' && entry.reason === 'error'),
     'the live send response must carry the adapter fallback warning',
   );
   fs.rmSync(dir, { recursive: true, force: true });
@@ -1814,4 +1729,3 @@ test('async-metrics: 10 MiB get_decision_metrics with reconcile=true reads each 
     fsPromises.default.open = origOpen;
   }
 });
-

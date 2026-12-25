@@ -8,24 +8,14 @@
  * output consists solely of allowlisted Card 2.0 elements.
  */
 
-import {
-  buildImageElement,
-  measureVisualWidth,
-  renderDecisionControls,
-} from './hitl-card.mjs';
+import { buildImageElement, measureVisualWidth, renderDecisionControls } from './hitl-card.mjs';
 import { measureCardBudget } from './card-budget.mjs';
 import { validateDecisionRequest } from './hitl-protocol.mjs';
 import { renderTableElements, resolveTableLayoutMode, validateTableSpec } from './table-card.mjs';
 import { normalizeMarkdownForCard, foldedEntriesToPanelElements } from './markdown-normalize.mjs';
 import { FEISHU_CARD_V2_PROFILE } from './im-capability.mjs';
 import { degradeCardBudget } from './card-budget.mjs';
-import {
-  checkString,
-  deepFreeze,
-  isHttpUrl,
-  isPlainObject,
-  issue,
-} from './internal/utils.mjs';
+import { checkString, deepFreeze, isHttpUrl, isPlainObject, issue } from './internal/utils.mjs';
 
 export const BLOCK_TYPES = Object.freeze([
   'summary',
@@ -64,19 +54,9 @@ export const REVIEW_LINK_URL_MAX = 2000;
 export const REVIEW_ROUNDS_MAX = 4;
 export const REVIEW_ROUND_MAX = 999;
 export const REVIEW_ROUND_COUNT_MAX = 1_000_000;
-export const REVIEW_ROUND_VERDICTS = Object.freeze([
-  'approved',
-  'changes_requested',
-  'commented',
-  'pending',
-]);
+export const REVIEW_ROUND_VERDICTS = Object.freeze(['approved', 'changes_requested', 'commented', 'pending']);
 
-export const CALLOUT_TONES = Object.freeze([
-  'info',
-  'warning',
-  'danger',
-  'success',
-]);
+export const CALLOUT_TONES = Object.freeze(['info', 'warning', 'danger', 'success']);
 
 export const MAX_BLOCK_DEPTH = 2;
 export const MAX_BLOCKS = 64;
@@ -91,26 +71,13 @@ const BLOCK_FIELDS = Object.freeze({
   summary: Object.freeze(['type', 'markdown']),
   table: Object.freeze(['type', 'table']),
   callout: Object.freeze(['type', 'tone', 'title', 'markdown']),
-  collapsible: Object.freeze([
-    'type',
-    'title',
-    'expanded',
-    'blocks',
-    'markdown',
-  ]),
+  collapsible: Object.freeze(['type', 'title', 'expanded', 'blocks', 'markdown']),
   image: Object.freeze(['type', 'img_key', 'alt']),
   divider: Object.freeze(['type']),
   actions: Object.freeze(['type', 'request']),
   metric_row: Object.freeze(['type', 'items']),
   checklist: Object.freeze(['type', 'items']),
-  diff_summary: Object.freeze([
-    'type',
-    'files',
-    'added',
-    'deleted',
-    'key_files',
-    'details',
-  ]),
+  diff_summary: Object.freeze(['type', 'files', 'added', 'deleted', 'key_files', 'details']),
   review_bug_matrix: Object.freeze(['type', 'categories', 'review_links']),
   review_round_matrix: Object.freeze(['type', 'rounds', 'review_links']),
 });
@@ -127,11 +94,7 @@ export class BlocksValidationError extends Error {
    * @param {{code: string, path: string, message: string}[]} errors
    */
   constructor(errors) {
-    super(
-      `blocks validation failed: ${errors
-        .map((entry) => `${entry.code}@${entry.path}`)
-        .join(', ')}`,
-    );
+    super(`blocks validation failed: ${errors.map((entry) => `${entry.code}@${entry.path}`).join(', ')}`);
     this.name = 'BlocksValidationError';
     this.errors = errors;
   }
@@ -163,17 +126,8 @@ function validateUnknownFields(errors, object, allowed, path) {
 
 function validateImageKey(errors, value, path) {
   const valid = checkString(errors, value, path, { max: MAX_BLOCK_IMAGE_KEY });
-  if (
-    valid &&
-    (!IMAGE_KEY_RE.test(value) || value.includes('..'))
-  ) {
-    errors.push(
-      issue(
-        'INVALID_IMAGE_KEY',
-        path,
-        'must start with "img_" and contain only [A-Za-z0-9._-] (no "..")',
-      ),
-    );
+  if (valid && (!IMAGE_KEY_RE.test(value) || value.includes('..'))) {
+    errors.push(issue('INVALID_IMAGE_KEY', path, 'must start with "img_" and contain only [A-Za-z0-9._-] (no "..")'));
   }
 }
 
@@ -188,13 +142,7 @@ function validateReviewRoundRecords(value, path, errors) {
     return false;
   }
   if (value.length < 1 || value.length > REVIEW_ROUNDS_MAX) {
-    errors.push(
-      issue(
-        'INVALID_LENGTH',
-        path,
-        `must contain between 1 and ${REVIEW_ROUNDS_MAX} review round records`,
-      ),
-    );
+    errors.push(issue('INVALID_LENGTH', path, `must contain between 1 and ${REVIEW_ROUNDS_MAX} review round records`));
     return false;
   }
   const before = errors.length;
@@ -214,9 +162,7 @@ function validateReviewRoundRecords(value, path, errors) {
     }
     for (const key of Object.keys(record)) {
       if (!requiredKeys.includes(key)) {
-        errors.push(
-          issue('UNKNOWN_FIELD', `${recordPath}.${key}`, 'is not part of a review round record'),
-        );
+        errors.push(issue('UNKNOWN_FIELD', `${recordPath}.${key}`, 'is not part of a review round record'));
       }
     }
     let recordOk = true;
@@ -232,18 +178,10 @@ function validateReviewRoundRecords(value, path, errors) {
         errors.push(issue('INVALID_TYPE', `${recordPath}.round`, 'must be an integer'));
         recordOk = false;
       } else if (record.round < 1 || record.round > REVIEW_ROUND_MAX) {
-        errors.push(
-          issue(
-            'INVALID_COUNT',
-            `${recordPath}.round`,
-            `must be between 1 and ${REVIEW_ROUND_MAX}`,
-          ),
-        );
+        errors.push(issue('INVALID_COUNT', `${recordPath}.round`, `must be between 1 and ${REVIEW_ROUND_MAX}`));
         recordOk = false;
       } else if (seenRounds.has(record.round)) {
-        errors.push(
-          issue('DUPLICATE_ROUND', `${recordPath}.round`, `duplicate round ${record.round}`),
-        );
+        errors.push(issue('DUPLICATE_ROUND', `${recordPath}.round`, `duplicate round ${record.round}`));
         recordOk = false;
       } else {
         seenRounds.add(record.round);
@@ -256,11 +194,7 @@ function validateReviewRoundRecords(value, path, errors) {
         recordOk = false;
       } else if (!REVIEW_ROUND_VERDICTS.includes(record.verdict)) {
         errors.push(
-          issue(
-            'INVALID_VERDICT',
-            `${recordPath}.verdict`,
-            `must be one of ${REVIEW_ROUND_VERDICTS.join(', ')}`,
-          ),
+          issue('INVALID_VERDICT', `${recordPath}.verdict`, `must be one of ${REVIEW_ROUND_VERDICTS.join(', ')}`),
         );
         recordOk = false;
       }
@@ -272,29 +206,19 @@ function validateReviewRoundRecords(value, path, errors) {
         errors.push(issue('INVALID_TYPE', `${recordPath}.${key}`, 'must be an integer'));
         recordOk = false;
       } else if (count < 0 || count > REVIEW_ROUND_COUNT_MAX) {
-        errors.push(
-          issue(
-            'INVALID_COUNT',
-            `${recordPath}.${key}`,
-            `must be between 0 and ${REVIEW_ROUND_COUNT_MAX}`,
-          ),
-        );
+        errors.push(issue('INVALID_COUNT', `${recordPath}.${key}`, `must be between 0 and ${REVIEW_ROUND_COUNT_MAX}`));
         recordOk = false;
       }
     }
     if (Object.hasOwn(record, 'resolved')) {
       const resolved = record.resolved;
       if (!isPlainObject(resolved, { allowNullPrototype: false })) {
-        errors.push(
-          issue('INVALID_TYPE', `${recordPath}.resolved`, 'must be an object { p0, p1, p2 }'),
-        );
+        errors.push(issue('INVALID_TYPE', `${recordPath}.resolved`, 'must be an object { p0, p1, p2 }'));
         recordOk = false;
       } else {
         for (const key of Object.keys(resolved)) {
           if (!['p0', 'p1', 'p2'].includes(key)) {
-            errors.push(
-              issue('UNKNOWN_FIELD', `${recordPath}.resolved.${key}`, 'is not part of resolved counts'),
-            );
+            errors.push(issue('UNKNOWN_FIELD', `${recordPath}.resolved.${key}`, 'is not part of resolved counts'));
           }
         }
         for (const key of ['p0', 'p1', 'p2']) {
@@ -305,9 +229,7 @@ function validateReviewRoundRecords(value, path, errors) {
           }
           const count = resolved[key];
           if (typeof count !== 'number' || !Number.isInteger(count)) {
-            errors.push(
-              issue('INVALID_TYPE', `${recordPath}.resolved.${key}`, 'must be an integer'),
-            );
+            errors.push(issue('INVALID_TYPE', `${recordPath}.resolved.${key}`, 'must be an integer'));
             recordOk = false;
           } else if (count < 0 || count > REVIEW_ROUND_COUNT_MAX) {
             errors.push(
@@ -327,9 +249,7 @@ function validateReviewRoundRecords(value, path, errors) {
         errors.push(issue('INVALID_TYPE', `${recordPath}.url`, 'must be a string'));
         recordOk = false;
       } else if (!isHttpUrl(record.url)) {
-        errors.push(
-          issue('INVALID_URL', `${recordPath}.url`, 'must be an http(s) URL <= 2000 chars'),
-        );
+        errors.push(issue('INVALID_URL', `${recordPath}.url`, 'must be an http(s) URL <= 2000 chars'));
         recordOk = false;
       }
     }
@@ -338,7 +258,8 @@ function validateReviewRoundRecords(value, path, errors) {
     }
   }
   if (errors.length !== before || structurallyValid.length !== value.length) return false;
-  const sorted = [...structurallyValid].sort((a, b) => a.round - b.round);
+  /** @type {any[]} */
+  const sorted = [...structurallyValid].sort((a, b) => /** @type {any} */ (a).round - /** @type {any} */ (b).round);
   const discovered = { p0: 0, p1: 0, p2: 0 };
   const resolved = { p0: 0, p1: 0, p2: 0 };
   for (const record of sorted) {
@@ -422,7 +343,7 @@ export function aggregateReviewRounds(rounds) {
             `cumulative resolved ${severity} exceeds cumulative discovered at round ${record.round}`,
           ),
         ]);
-        error.code = 'RESOLVED_EXCEEDS_DISCOVERED';
+        /** @type {any} */ (error).code = 'RESOLVED_EXCEEDS_DISCOVERED';
         throw error;
       }
     }
@@ -501,13 +422,7 @@ export function aggregateReviewRounds(rounds) {
 
 function validateBlock(errors, block, path, depth) {
   if (depth > MAX_BLOCK_DEPTH) {
-    errors.push(
-      issue(
-        'MAX_DEPTH',
-        path,
-        `block nesting exceeds max depth ${MAX_BLOCK_DEPTH}`,
-      ),
-    );
+    errors.push(issue('MAX_DEPTH', path, `block nesting exceeds max depth ${MAX_BLOCK_DEPTH}`));
     return;
   }
   if (!isPlainObject(block, { allowNullPrototype: false })) {
@@ -519,13 +434,7 @@ function validateBlock(errors, block, path, depth) {
     return;
   }
   if (!BLOCK_TYPES.includes(block.type)) {
-    errors.push(
-      issue(
-        'UNKNOWN_BLOCK_TYPE',
-        `${path}.type`,
-        `must be one of ${BLOCK_TYPES.join(', ')}`,
-      ),
-    );
+    errors.push(issue('UNKNOWN_BLOCK_TYPE', `${path}.type`, `must be one of ${BLOCK_TYPES.join(', ')}`));
     return;
   }
 
@@ -551,10 +460,7 @@ function validateBlock(errors, block, path, depth) {
         const result = validateTableSpec(block.table);
         if (!result.ok) {
           for (const entry of result.errors) {
-            const suffix =
-              typeof entry.path === 'string' && entry.path.startsWith('$')
-                ? entry.path.slice(1)
-                : '';
+            const suffix = typeof entry.path === 'string' && entry.path.startsWith('$') ? entry.path.slice(1) : '';
             errors.push(issue(entry.code, `${path}.table${suffix}`, entry.message));
           }
         }
@@ -564,13 +470,7 @@ function validateBlock(errors, block, path, depth) {
 
     case 'callout':
       if (block.tone !== undefined && !CALLOUT_TONES.includes(block.tone)) {
-        errors.push(
-          issue(
-            'INVALID_TONE',
-            `${path}.tone`,
-            `must be one of ${CALLOUT_TONES.join(', ')}`,
-          ),
-        );
+        errors.push(issue('INVALID_TONE', `${path}.tone`, `must be one of ${CALLOUT_TONES.join(', ')}`));
       }
       if (block.title !== undefined) {
         checkString(errors, block.title, `${path}.title`, {
@@ -595,9 +495,7 @@ function validateBlock(errors, block, path, depth) {
         });
       }
       if (block.expanded !== undefined && typeof block.expanded !== 'boolean') {
-        errors.push(
-          issue('INVALID_TYPE', `${path}.expanded`, 'must be a boolean'),
-        );
+        errors.push(issue('INVALID_TYPE', `${path}.expanded`, 'must be a boolean'));
       }
       if (block.markdown !== undefined) {
         checkString(errors, block.markdown, `${path}.markdown`, {
@@ -610,46 +508,21 @@ function validateBlock(errors, block, path, depth) {
           errors.push(issue('INVALID_TYPE', `${path}.blocks`, 'must be an array'));
         } else {
           if (block.blocks.length > MAX_BLOCKS) {
-            errors.push(
-              issue(
-                'INVALID_LENGTH',
-                `${path}.blocks`,
-                `must contain at most ${MAX_BLOCKS} blocks`,
-              ),
-            );
+            errors.push(issue('INVALID_LENGTH', `${path}.blocks`, `must contain at most ${MAX_BLOCKS} blocks`));
           }
           for (let index = 0; index < block.blocks.length; index += 1) {
             if (!Object.hasOwn(block.blocks, index)) {
-              errors.push(
-                issue(
-                  'SPARSE_ARRAY',
-                  `${path}.blocks[${index}]`,
-                  'sparse array holes are not allowed',
-                ),
-              );
+              errors.push(issue('SPARSE_ARRAY', `${path}.blocks[${index}]`, 'sparse array holes are not allowed'));
               continue;
             }
-            validateBlock(
-              errors,
-              block.blocks[index],
-              `${path}.blocks[${index}]`,
-              depth + 1,
-            );
+            validateBlock(errors, block.blocks[index], `${path}.blocks[${index}]`, depth + 1);
           }
         }
       }
-      const hasMarkdown =
-        typeof block.markdown === 'string' && block.markdown.trim() !== '';
-      const hasBlocks =
-        Array.isArray(block.blocks) && block.blocks.length > 0;
+      const hasMarkdown = typeof block.markdown === 'string' && block.markdown.trim() !== '';
+      const hasBlocks = Array.isArray(block.blocks) && block.blocks.length > 0;
       if (!hasMarkdown && !hasBlocks) {
-        errors.push(
-          issue(
-            'MISSING_FIELD',
-            `${path}.blocks`,
-            'collapsible requires non-empty blocks or markdown',
-          ),
-        );
+        errors.push(issue('MISSING_FIELD', `${path}.blocks`, 'collapsible requires non-empty blocks or markdown'));
       }
       break;
     }
@@ -661,8 +534,7 @@ function validateBlock(errors, block, path, depth) {
         validateImageKey(errors, block.img_key, `${path}.img_key`);
       }
       if (block.alt !== undefined) {
-        const altValue =
-          typeof block.alt === 'string' ? block.alt.trim() : block.alt;
+        const altValue = typeof block.alt === 'string' ? block.alt.trim() : block.alt;
         checkString(errors, altValue, `${path}.alt`, { max: MAX_BLOCK_ALT });
       }
       break;
@@ -674,20 +546,13 @@ function validateBlock(errors, block, path, depth) {
       if (!('request' in block)) {
         errors.push(issue('MISSING_FIELD', `${path}.request`, 'is required'));
       } else if (!isPlainObject(block.request, { allowNullPrototype: false })) {
-        errors.push(
-          issue('INVALID_TYPE', `${path}.request`, 'must be a plain object'),
-        );
+        errors.push(issue('INVALID_TYPE', `${path}.request`, 'must be a plain object'));
       } else {
         const result = validateDecisionRequest(block.request);
         if (!result.ok) {
           for (const entry of result.errors) {
-            const suffix =
-              typeof entry.path === 'string' && entry.path.startsWith('$')
-                ? entry.path.slice(1)
-                : '';
-            errors.push(
-              issue(entry.code, `${path}.request${suffix}`, entry.message),
-            );
+            const suffix = typeof entry.path === 'string' && entry.path.startsWith('$') ? entry.path.slice(1) : '';
+            errors.push(issue(entry.code, `${path}.request${suffix}`, entry.message));
           }
         }
       }
@@ -701,11 +566,7 @@ function validateBlock(errors, block, path, depth) {
       }
       if (block.items.length < 2 || block.items.length > METRIC_ROW_MAX_ITEMS) {
         errors.push(
-          issue(
-            'INVALID_LENGTH',
-            `${path}.items`,
-            `must contain between 2 and ${METRIC_ROW_MAX_ITEMS} items`,
-          ),
+          issue('INVALID_LENGTH', `${path}.items`, `must contain between 2 and ${METRIC_ROW_MAX_ITEMS} items`),
         );
       }
       block.items.forEach((item, index) => {
@@ -725,13 +586,7 @@ function validateBlock(errors, block, path, depth) {
           checkString(errors, item.delta, `${itemPath}.delta`, { max: METRIC_ROW_DELTA_MAX });
         }
         if (item.tone !== undefined && !METRIC_ROW_TONES.includes(item.tone)) {
-          errors.push(
-            issue(
-              'INVALID_CONTENT',
-              `${itemPath}.tone`,
-              `must be one of ${METRIC_ROW_TONES.join(', ')}`,
-            ),
-          );
+          errors.push(issue('INVALID_CONTENT', `${itemPath}.tone`, `must be one of ${METRIC_ROW_TONES.join(', ')}`));
         }
       });
       break;
@@ -743,13 +598,7 @@ function validateBlock(errors, block, path, depth) {
         break;
       }
       if (block.items.length > CHECKLIST_MAX_ITEMS) {
-        errors.push(
-          issue(
-            'INVALID_LENGTH',
-            `${path}.items`,
-            `must contain at most ${CHECKLIST_MAX_ITEMS} items`,
-          ),
-        );
+        errors.push(issue('INVALID_LENGTH', `${path}.items`, `must contain at most ${CHECKLIST_MAX_ITEMS} items`));
       }
       block.items.forEach((item, index) => {
         const itemPath = `${path}.items[${index}]`;
@@ -767,13 +616,7 @@ function validateBlock(errors, block, path, depth) {
         if (item.state === undefined) {
           errors.push(issue('MISSING_FIELD', `${itemPath}.state`, 'is required'));
         } else if (!CHECKLIST_STATES.includes(item.state)) {
-          errors.push(
-            issue(
-              'INVALID_CONTENT',
-              `${itemPath}.state`,
-              `must be one of ${CHECKLIST_STATES.join(', ')}`,
-            ),
-          );
+          errors.push(issue('INVALID_CONTENT', `${itemPath}.state`, `must be one of ${CHECKLIST_STATES.join(', ')}`));
         }
       });
       break;
@@ -783,13 +626,7 @@ function validateBlock(errors, block, path, depth) {
       for (const key of ['files', 'added', 'deleted']) {
         const value = block[key];
         if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
-          errors.push(
-            issue(
-              'INVALID_CONTENT',
-              `${path}.${key}`,
-              'must be a non-negative integer',
-            ),
-          );
+          errors.push(issue('INVALID_CONTENT', `${path}.${key}`, 'must be a non-negative integer'));
         }
       }
       if (block.key_files !== undefined) {
@@ -797,11 +634,7 @@ function validateBlock(errors, block, path, depth) {
           errors.push(issue('INVALID_TYPE', `${path}.key_files`, 'must be an array'));
         } else if (block.key_files.length > DIFF_SUMMARY_MAX_KEY_FILES) {
           errors.push(
-            issue(
-              'INVALID_LENGTH',
-              `${path}.key_files`,
-              `must contain at most ${DIFF_SUMMARY_MAX_KEY_FILES} files`,
-            ),
+            issue('INVALID_LENGTH', `${path}.key_files`, `must contain at most ${DIFF_SUMMARY_MAX_KEY_FILES} files`),
           );
         } else {
           block.key_files.forEach((file, index) => {
@@ -850,13 +683,7 @@ function validateBlock(errors, block, path, depth) {
         for (const key of ['p0', 'p1', 'p2']) {
           const value = category[key];
           if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
-            errors.push(
-              issue(
-                'INVALID_CONTENT',
-                `${categoryPath}.${key}`,
-                'must be a non-negative integer',
-              ),
-            );
+            errors.push(issue('INVALID_CONTENT', `${categoryPath}.${key}`, 'must be a non-negative integer'));
           }
         }
       });
@@ -917,24 +744,17 @@ export function validateBlocks(blocks) {
   }
   const errors = [];
   if (blocks.length > MAX_BLOCKS) {
-    errors.push(
-      issue('INVALID_LENGTH', '$', `must contain at most ${MAX_BLOCKS} blocks`),
-    );
+    errors.push(issue('INVALID_LENGTH', '$', `must contain at most ${MAX_BLOCKS} blocks`));
   }
   for (let index = 0; index < blocks.length; index += 1) {
     if (!Object.hasOwn(blocks, index)) {
-      errors.push(
-        issue('SPARSE_ARRAY', `$[${index}]`, 'sparse array holes are not allowed'),
-      );
+      errors.push(issue('SPARSE_ARRAY', `$[${index}]`, 'sparse array holes are not allowed'));
       continue;
     }
     validateBlock(errors, blocks[index], `$[${index}]`, 0);
   }
   if (errors.length > 0) {
-    errors.sort(
-      (left, right) =>
-        left.path.localeCompare(right.path) || left.code.localeCompare(right.code),
-    );
+    errors.sort((left, right) => left.path.localeCompare(right.path) || left.code.localeCompare(right.code));
     return { ok: false, errors };
   }
   return { ok: true, errors: [] };
@@ -1003,9 +823,7 @@ function renderBlock(block, depth, options = {}) {
     }
 
     case 'image':
-      return [
-        buildImageElement({ img_key: block.img_key, alt: block.alt }),
-      ];
+      return [buildImageElement({ img_key: block.img_key, alt: block.alt })];
 
     case 'divider':
       return [{ tag: 'hr' }];
@@ -1019,8 +837,7 @@ function renderBlock(block, depth, options = {}) {
       );
       if (tooLong) {
         const lines = block.items.map(
-          (item) =>
-            `**${item.label}**: ${item.value}${item.delta ? ` (${item.delta})` : ''}`,
+          (item) => `**${item.label}**: ${item.value}${item.delta ? ` (${item.delta})` : ''}`,
         );
         return [{ tag: 'markdown', content: lines.join('\n') }];
       }
@@ -1030,12 +847,13 @@ function renderBlock(block, depth, options = {}) {
         // R2 P2-2: tone is rendered visibly (icon + word) instead of being
         // validated-only.
         const delta = item.delta ? ` (${item.delta})` : '';
-        const toneEmoji = {
-          warning: '⚠️',
-          success: '✅',
-          danger: '🚨',
-          info: 'ℹ️',
-        }[item.tone] ?? '';
+        const toneEmoji =
+          {
+            warning: '⚠️',
+            success: '✅',
+            danger: '🚨',
+            info: 'ℹ️',
+          }[item.tone] ?? '';
         const text = { tag: 'markdown', content: `**${item.value}**${delta}` };
         return {
           tag: 'column',
@@ -1045,9 +863,7 @@ function renderBlock(block, depth, options = {}) {
           elements: [
             {
               tag: 'markdown',
-              content: item.tone
-                ? `**${item.label}** ${toneEmoji} ${item.tone}`
-                : `**${item.label}**`,
+              content: item.tone ? `**${item.label}** ${toneEmoji} ${item.tone}` : `**${item.label}**`,
             },
             text,
           ],
@@ -1085,9 +901,7 @@ function renderBlock(block, depth, options = {}) {
     }
 
     case 'diff_summary': {
-      const lines = [
-        `**变更摘要**: ${block.files} 个文件，+${block.added} / -${block.deleted}`,
-      ];
+      const lines = [`**变更摘要**: ${block.files} 个文件，+${block.added} / -${block.deleted}`];
       if (Array.isArray(block.key_files) && block.key_files.length > 0) {
         lines.push('');
         lines.push('**关键文件**:');
@@ -1097,6 +911,7 @@ function renderBlock(block, depth, options = {}) {
       // detail block collapses so the card stays readable. R2 P2-1: the
       // collapse threshold reads the profile limit, not a literal constant.
       const detailCollapseThreshold = profile.max_block_markdown - 256;
+      /** @type {Record<string, any>[]} */
       const elements = [{ tag: 'markdown', content: lines.join('\n') }];
       if (typeof block.details === 'string' && block.details.length > 0) {
         if (block.details.length >= detailCollapseThreshold) {
@@ -1125,30 +940,16 @@ function renderBlock(block, depth, options = {}) {
     }
 
     case 'review_bug_matrix': {
-      return renderReviewBugMatrix(
-        block,
-        profile,
-        warnings,
-        options.tableCounter ?? null,
-        depth > 0,
-      );
+      return renderReviewBugMatrix(block, profile, warnings, options.tableCounter ?? null, depth > 0);
     }
 
     case 'review_round_matrix': {
-      return renderReviewRoundMatrix(
-        block,
-        profile,
-        warnings,
-        options.tableCounter ?? null,
-        depth > 0,
-      );
+      return renderReviewRoundMatrix(block, profile, warnings, options.tableCounter ?? null, depth > 0);
     }
 
     default:
       // Unreachable after validation; fail closed anyway.
-      throw new BlocksValidationError([
-        issue('UNKNOWN_BLOCK_TYPE', '$', `unsupported block type "${block.type}"`),
-      ]);
+      throw new BlocksValidationError([issue('UNKNOWN_BLOCK_TYPE', '$', `unsupported block type "${block.type}"`)]);
   }
 }
 
@@ -1260,8 +1061,7 @@ export function renderReviewRoundMatrix(
   forceKvCards = false,
 ) {
   const aggregation = aggregateReviewRounds(block.rounds ?? []);
-  const activeProfile =
-    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const activeProfile = profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
   const elements = [{ tag: 'markdown', content: aggregation.summaryText }];
   const tableSpec = {
     columns: [
@@ -1284,8 +1084,7 @@ export function renderReviewRoundMatrix(
       code: 'REVIEW_MATRIX_CELL_WIDTH_EXCEEDED',
       message:
         'Review round matrix cells exceed the active capability profile limits; rendered with the resolved fallback layout.',
-      suggestion:
-        'Enable native tables or raise table.hard_limits in the capability profile to keep the native table.',
+      suggestion: 'Enable native tables or raise table.hard_limits in the capability profile to keep the native table.',
     });
   }
   elements.push(
@@ -1338,13 +1137,7 @@ export function renderReviewRoundMatrix(
 
 function renderBlocks(blocks, depth, options = {}) {
   if (depth > MAX_BLOCK_DEPTH) {
-    throw new BlocksValidationError([
-      issue(
-        'MAX_DEPTH',
-        '$',
-        `block nesting exceeds max depth ${MAX_BLOCK_DEPTH}`,
-      ),
-    ]);
+    throw new BlocksValidationError([issue('MAX_DEPTH', '$', `block nesting exceeds max depth ${MAX_BLOCK_DEPTH}`)]);
   }
   const elements = [];
   for (const block of blocks) {
@@ -1428,9 +1221,7 @@ function normalizeMarkdownElement(element, profile, warnings, foldedSink) {
   if (Array.isArray(element.elements) && element.tag === 'collapsible_panel') {
     return {
       ...element,
-      elements: element.elements.map((child) =>
-        normalizeMarkdownElement(child, profile, warnings, foldedSink),
-      ),
+      elements: element.elements.map((child) => normalizeMarkdownElement(child, profile, warnings, foldedSink)),
     };
   }
   if (Array.isArray(element.columns)) {
@@ -1440,9 +1231,7 @@ function normalizeMarkdownElement(element, profile, warnings, foldedSink) {
         Array.isArray(column?.elements)
           ? {
               ...column,
-              elements: column.elements.map((child) =>
-                normalizeMarkdownElement(child, profile, warnings, foldedSink),
-              ),
+              elements: column.elements.map((child) => normalizeMarkdownElement(child, profile, warnings, foldedSink)),
             }
           : column,
       ),
@@ -1516,9 +1305,7 @@ function substituteFoldedNested(element, folded) {
     return {
       ...element,
       columns: element.columns.map((column) =>
-        Array.isArray(column?.elements)
-          ? { ...column, elements: substituteInArray(column.elements) }
-          : column,
+        Array.isArray(column?.elements) ? { ...column, elements: substituteInArray(column.elements) } : column,
       ),
     };
   }
@@ -1567,7 +1354,9 @@ export function renderBlocksToElementsGuarded(blocks, options = {}) {
   // envelope so a caller-added header never silently overflows the budget.
   const card = {
     schema: '2.0',
-    config: isPlainObject(config, { allowNullPrototype: false }) ? structuredClone(config) : { width_mode: 'fill', update_multi: true },
+    config: isPlainObject(config, { allowNullPrototype: false })
+      ? structuredClone(config)
+      : { width_mode: 'fill', update_multi: true },
     header: isPlainObject(header, { allowNullPrototype: false }) ? structuredClone(header) : defaultHeaderEnvelope(),
     body: { elements },
   };
@@ -1579,9 +1368,7 @@ export function renderBlocksToElementsGuarded(blocks, options = {}) {
   let newElements = elements;
   if (!preFolded) {
     normalizedFolded = [];
-    newElements = elements.map((element) =>
-      normalizeMarkdownElement(element, profile, warnings, normalizedFolded),
-    );
+    newElements = elements.map((element) => normalizeMarkdownElement(element, profile, warnings, normalizedFolded));
   } else {
     normalizedFolded = preFolded;
   }
@@ -1613,9 +1400,7 @@ export function renderBlocksToElementsGuarded(blocks, options = {}) {
       const candidate = {
         ...card,
         body: {
-          elements: finalElements.map((el) =>
-            el.tag === 'collapsible_panel' ? { ...el, __primaryPanel: true } : el,
-          ),
+          elements: finalElements.map((el) => (el.tag === 'collapsible_panel' ? { ...el, __primaryPanel: true } : el)),
         },
       };
       const degraded = degradeCardBudget(candidate, profile);
@@ -1636,14 +1421,13 @@ export function renderBlocksToElementsGuarded(blocks, options = {}) {
     // emits it when its own re-measure says unfittable; only backfill when
     // the degrade ladder stayed silent (e.g. interactive-only overflow).
     const measure = measureCardBudget(card, profile);
-    const alreadyUnfit = warnings.some(
-      (w) => w.code === 'CARD_BUDGET_UNFIT',
-    );
+    const alreadyUnfit = warnings.some((w) => w.code === 'CARD_BUDGET_UNFIT');
     if (measure.over_budget && !alreadyUnfit) {
       warnings.push({
         code: 'CARD_BUDGET_UNFIT',
         message: `card still exceeds the profile budget after degradation (${measure.byte_length} bytes / ${measure.element_count} elements)`,
-        suggestion: 'Reduce passive card content (appendices, tables, code blocks) — interactive decision controls cannot be folded.',
+        suggestion:
+          'Reduce passive card content (appendices, tables, code blocks) — interactive decision controls cannot be folded.',
         bytes_over: measure.bytes_over,
         elements_over: measure.elements_over,
       });
@@ -1660,325 +1444,326 @@ const stringSchema = (maxLength) => ({
   maxLength,
 });
 
-export const BLOCKS_SCHEMA = deepFreeze({
-  $schema: 'https://json-schema.org/draft/2020-12/schema',
-  $id: 'https://agent-lark-ui.dev/schemas/blocks-v1.json',
-  title: 'agent-lark-ui Safe Semantic Blocks',
-  description:
-    'Fail-closed UI block IR for agent-lark-ui Card 2.0 templates. Unknown types/fields, control characters and nesting deeper than 2 are rejected. Never emits raw HTML or script elements.',
-  type: 'array',
-  maxItems: MAX_BLOCKS,
-  items: { $ref: '#/$defs/block' },
-  $defs: {
-    block: {
-      oneOf: [
-        { $ref: '#/$defs/summary' },
-        { $ref: '#/$defs/table' },
-        { $ref: '#/$defs/callout' },
-        { $ref: '#/$defs/collapsible' },
-        { $ref: '#/$defs/image' },
-        { $ref: '#/$defs/divider' },
-        { $ref: '#/$defs/actions' },
-        { $ref: '#/$defs/metric_row' },
-        { $ref: '#/$defs/checklist' },
-        { $ref: '#/$defs/diff_summary' },
-        { $ref: '#/$defs/review_bug_matrix' },
-        { $ref: '#/$defs/review_round_matrix' },
-      ],
-    },
-    summary: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['type', 'markdown'],
-      properties: {
-        type: { const: 'summary' },
-        markdown: stringSchema(MAX_BLOCK_MARKDOWN),
+export const BLOCKS_SCHEMA = deepFreeze(
+  {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    $id: 'https://agent-lark-ui.dev/schemas/blocks-v1.json',
+    title: 'agent-lark-ui Safe Semantic Blocks',
+    description:
+      'Fail-closed UI block IR for agent-lark-ui Card 2.0 templates. Unknown types/fields, control characters and nesting deeper than 2 are rejected. Never emits raw HTML or script elements.',
+    type: 'array',
+    maxItems: MAX_BLOCKS,
+    items: { $ref: '#/$defs/block' },
+    $defs: {
+      block: {
+        oneOf: [
+          { $ref: '#/$defs/summary' },
+          { $ref: '#/$defs/table' },
+          { $ref: '#/$defs/callout' },
+          { $ref: '#/$defs/collapsible' },
+          { $ref: '#/$defs/image' },
+          { $ref: '#/$defs/divider' },
+          { $ref: '#/$defs/actions' },
+          { $ref: '#/$defs/metric_row' },
+          { $ref: '#/$defs/checklist' },
+          { $ref: '#/$defs/diff_summary' },
+          { $ref: '#/$defs/review_bug_matrix' },
+          { $ref: '#/$defs/review_round_matrix' },
+        ],
       },
-    },
-    table: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['type', 'table'],
-      properties: {
-        type: { const: 'table' },
-        table: { $ref: '#/$defs/tableSpec' },
-      },
-    },
-    callout: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['type', 'markdown'],
-      properties: {
-        type: { const: 'callout' },
-        tone: { enum: [...CALLOUT_TONES], default: 'info' },
-        title: stringSchema(MAX_BLOCK_TITLE),
-        markdown: stringSchema(MAX_BLOCK_MARKDOWN),
-      },
-    },
-    collapsible: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['type', 'title'],
-      properties: {
-        type: { const: 'collapsible' },
-        title: stringSchema(MAX_BLOCK_TITLE),
-        expanded: { type: 'boolean', default: false },
-        blocks: {
-          type: 'array',
-          maxItems: MAX_BLOCKS,
-          items: { $ref: '#/$defs/block' },
-          description: `Nested blocks; maximum nesting depth is ${MAX_BLOCK_DEPTH}.`,
-        },
-        markdown: stringSchema(MAX_BLOCK_MARKDOWN),
-      },
-      anyOf: [{ required: ['blocks'] }, { required: ['markdown'] }],
-    },
-    image: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['type', 'img_key'],
-      properties: {
-        type: { const: 'image' },
-        img_key: {
-          type: 'string',
-          pattern: '^img_[A-Za-z0-9._-]{1,252}$',
-          maxLength: MAX_BLOCK_IMAGE_KEY,
-        },
-        alt: { type: 'string', maxLength: MAX_BLOCK_ALT },
-      },
-    },
-    divider: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['type'],
-      properties: {
-        type: { const: 'divider' },
-      },
-    },
-    actions: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['type', 'request'],
-      properties: {
-        type: { const: 'actions' },
-        request: {
-          type: 'object',
-          description:
-            'Normalized agent_hitl_v1 DecisionRequest rendered with the shared adaptive button renderer.',
+      summary: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['type', 'markdown'],
+        properties: {
+          type: { const: 'summary' },
+          markdown: stringSchema(MAX_BLOCK_MARKDOWN),
         },
       },
-    },
-    metric_row: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['type', 'items'],
-      properties: {
-        type: { const: 'metric_row' },
-        items: {
-          type: 'array',
-          minItems: 2,
-          maxItems: METRIC_ROW_MAX_ITEMS,
-          items: {
+      table: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['type', 'table'],
+        properties: {
+          type: { const: 'table' },
+          table: { $ref: '#/$defs/tableSpec' },
+        },
+      },
+      callout: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['type', 'markdown'],
+        properties: {
+          type: { const: 'callout' },
+          tone: { enum: [...CALLOUT_TONES], default: 'info' },
+          title: stringSchema(MAX_BLOCK_TITLE),
+          markdown: stringSchema(MAX_BLOCK_MARKDOWN),
+        },
+      },
+      collapsible: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['type', 'title'],
+        properties: {
+          type: { const: 'collapsible' },
+          title: stringSchema(MAX_BLOCK_TITLE),
+          expanded: { type: 'boolean', default: false },
+          blocks: {
+            type: 'array',
+            maxItems: MAX_BLOCKS,
+            items: { $ref: '#/$defs/block' },
+            description: `Nested blocks; maximum nesting depth is ${MAX_BLOCK_DEPTH}.`,
+          },
+          markdown: stringSchema(MAX_BLOCK_MARKDOWN),
+        },
+        anyOf: [{ required: ['blocks'] }, { required: ['markdown'] }],
+      },
+      image: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['type', 'img_key'],
+        properties: {
+          type: { const: 'image' },
+          img_key: {
+            type: 'string',
+            pattern: '^img_[A-Za-z0-9._-]{1,252}$',
+            maxLength: MAX_BLOCK_IMAGE_KEY,
+          },
+          alt: { type: 'string', maxLength: MAX_BLOCK_ALT },
+        },
+      },
+      divider: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['type'],
+        properties: {
+          type: { const: 'divider' },
+        },
+      },
+      actions: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['type', 'request'],
+        properties: {
+          type: { const: 'actions' },
+          request: {
             type: 'object',
-            additionalProperties: false,
-            required: ['label', 'value'],
-            properties: {
-              label: stringSchema(METRIC_ROW_LABEL_MAX),
-              value: stringSchema(METRIC_ROW_VALUE_MAX),
-              delta: stringSchema(METRIC_ROW_DELTA_MAX),
-              tone: { enum: [...METRIC_ROW_TONES], default: 'info' },
+            description: 'Normalized agent_hitl_v1 DecisionRequest rendered with the shared adaptive button renderer.',
+          },
+        },
+      },
+      metric_row: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['type', 'items'],
+        properties: {
+          type: { const: 'metric_row' },
+          items: {
+            type: 'array',
+            minItems: 2,
+            maxItems: METRIC_ROW_MAX_ITEMS,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['label', 'value'],
+              properties: {
+                label: stringSchema(METRIC_ROW_LABEL_MAX),
+                value: stringSchema(METRIC_ROW_VALUE_MAX),
+                delta: stringSchema(METRIC_ROW_DELTA_MAX),
+                tone: { enum: [...METRIC_ROW_TONES], default: 'info' },
+              },
             },
           },
         },
       },
-    },
-    checklist: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['type', 'items'],
-      properties: {
-        type: { const: 'checklist' },
-        items: {
-          type: 'array',
-          maxItems: CHECKLIST_MAX_ITEMS,
+      checklist: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['type', 'items'],
+        properties: {
+          type: { const: 'checklist' },
           items: {
-            type: 'object',
-            additionalProperties: false,
-            required: ['id', 'label', 'state'],
-            properties: {
-              id: stringSchema(CHECKLIST_ITEM_ID_MAX),
-              label: stringSchema(CHECKLIST_ITEM_LABEL_MAX),
-              state: { enum: [...CHECKLIST_STATES] },
+            type: 'array',
+            maxItems: CHECKLIST_MAX_ITEMS,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['id', 'label', 'state'],
+              properties: {
+                id: stringSchema(CHECKLIST_ITEM_ID_MAX),
+                label: stringSchema(CHECKLIST_ITEM_LABEL_MAX),
+                state: { enum: [...CHECKLIST_STATES] },
+              },
             },
           },
         },
       },
-    },
-    diff_summary: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['type', 'files', 'added', 'deleted'],
-      properties: {
-        type: { const: 'diff_summary' },
-        files: { type: 'integer', minimum: 0 },
-        added: { type: 'integer', minimum: 0 },
-        deleted: { type: 'integer', minimum: 0 },
-        key_files: {
-          type: 'array',
-          maxItems: DIFF_SUMMARY_MAX_KEY_FILES,
-          items: stringSchema(DIFF_SUMMARY_KEY_FILE_MAX),
+      diff_summary: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['type', 'files', 'added', 'deleted'],
+        properties: {
+          type: { const: 'diff_summary' },
+          files: { type: 'integer', minimum: 0 },
+          added: { type: 'integer', minimum: 0 },
+          deleted: { type: 'integer', minimum: 0 },
+          key_files: {
+            type: 'array',
+            maxItems: DIFF_SUMMARY_MAX_KEY_FILES,
+            items: stringSchema(DIFF_SUMMARY_KEY_FILE_MAX),
+          },
+          details: stringSchema(MAX_BLOCK_MARKDOWN),
         },
-        details: stringSchema(MAX_BLOCK_MARKDOWN),
       },
-    },
-    review_bug_matrix: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['type', 'categories'],
-      properties: {
-        type: { const: 'review_bug_matrix' },
-        categories: {
-          type: 'array',
-          maxItems: REVIEW_BUG_MATRIX_MAX_CATEGORIES,
-          items: {
-            type: 'object',
-            additionalProperties: false,
-            required: ['category', 'p0', 'p1', 'p2'],
-            properties: {
-              category: stringSchema(MATRIX_CATEGORY_MAX),
-              p0: { type: 'integer', minimum: 0 },
-              p1: { type: 'integer', minimum: 0 },
-              p2: { type: 'integer', minimum: 0 },
+      review_bug_matrix: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['type', 'categories'],
+        properties: {
+          type: { const: 'review_bug_matrix' },
+          categories: {
+            type: 'array',
+            maxItems: REVIEW_BUG_MATRIX_MAX_CATEGORIES,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['category', 'p0', 'p1', 'p2'],
+              properties: {
+                category: stringSchema(MATRIX_CATEGORY_MAX),
+                p0: { type: 'integer', minimum: 0 },
+                p1: { type: 'integer', minimum: 0 },
+                p2: { type: 'integer', minimum: 0 },
+              },
+            },
+          },
+          review_links: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['label', 'url'],
+              properties: {
+                label: stringSchema(REVIEW_LINK_LABEL_MAX),
+                url: stringSchema(REVIEW_LINK_URL_MAX),
+              },
             },
           },
         },
-        review_links: {
-          type: 'array',
-          items: {
-            type: 'object',
-            additionalProperties: false,
-            required: ['label', 'url'],
-            properties: {
-              label: stringSchema(REVIEW_LINK_LABEL_MAX),
-              url: stringSchema(REVIEW_LINK_URL_MAX),
-            },
-          },
-        },
       },
-    },
-    review_round_matrix: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['type', 'rounds'],
-      properties: {
-        type: { const: 'review_round_matrix' },
-        rounds: {
-          type: 'array',
-          minItems: 1,
-          maxItems: REVIEW_ROUNDS_MAX,
-          items: {
-            type: 'object',
-            additionalProperties: false,
-            required: ['round', 'verdict', 'p0', 'p1', 'p2', 'resolved', 'url'],
-            properties: {
-              round: { type: 'integer', minimum: 1, maximum: REVIEW_ROUND_MAX },
-              verdict: { enum: [...REVIEW_ROUND_VERDICTS] },
-              p0: { type: 'integer', minimum: 0, maximum: REVIEW_ROUND_COUNT_MAX },
-              p1: { type: 'integer', minimum: 0, maximum: REVIEW_ROUND_COUNT_MAX },
-              p2: { type: 'integer', minimum: 0, maximum: REVIEW_ROUND_COUNT_MAX },
-              resolved: {
-                type: 'object',
-                additionalProperties: false,
-                required: ['p0', 'p1', 'p2'],
-                properties: {
-                  p0: { type: 'integer', minimum: 0, maximum: REVIEW_ROUND_COUNT_MAX },
-                  p1: { type: 'integer', minimum: 0, maximum: REVIEW_ROUND_COUNT_MAX },
-                  p2: { type: 'integer', minimum: 0, maximum: REVIEW_ROUND_COUNT_MAX },
+      review_round_matrix: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['type', 'rounds'],
+        properties: {
+          type: { const: 'review_round_matrix' },
+          rounds: {
+            type: 'array',
+            minItems: 1,
+            maxItems: REVIEW_ROUNDS_MAX,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['round', 'verdict', 'p0', 'p1', 'p2', 'resolved', 'url'],
+              properties: {
+                round: { type: 'integer', minimum: 1, maximum: REVIEW_ROUND_MAX },
+                verdict: { enum: [...REVIEW_ROUND_VERDICTS] },
+                p0: { type: 'integer', minimum: 0, maximum: REVIEW_ROUND_COUNT_MAX },
+                p1: { type: 'integer', minimum: 0, maximum: REVIEW_ROUND_COUNT_MAX },
+                p2: { type: 'integer', minimum: 0, maximum: REVIEW_ROUND_COUNT_MAX },
+                resolved: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['p0', 'p1', 'p2'],
+                  properties: {
+                    p0: { type: 'integer', minimum: 0, maximum: REVIEW_ROUND_COUNT_MAX },
+                    p1: { type: 'integer', minimum: 0, maximum: REVIEW_ROUND_COUNT_MAX },
+                    p2: { type: 'integer', minimum: 0, maximum: REVIEW_ROUND_COUNT_MAX },
+                  },
                 },
+                url: { type: 'string', format: 'uri', minLength: 1, maxLength: REVIEW_LINK_URL_MAX },
               },
-              url: { type: 'string', format: 'uri', minLength: 1, maxLength: REVIEW_LINK_URL_MAX },
             },
           },
-        },
-        review_links: {
-          type: 'array',
-          items: {
-            type: 'object',
-            additionalProperties: false,
-            required: ['label', 'url'],
-            properties: {
-              label: stringSchema(REVIEW_LINK_LABEL_MAX),
-              url: stringSchema(REVIEW_LINK_URL_MAX),
+          review_links: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['label', 'url'],
+              properties: {
+                label: stringSchema(REVIEW_LINK_LABEL_MAX),
+                url: stringSchema(REVIEW_LINK_URL_MAX),
+              },
             },
           },
         },
       },
-    },
-    tableSpec: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['columns', 'rows'],
-      properties: {
-        title: stringSchema(200),
-        columns: {
-          type: 'array',
-          minItems: 1,
-          items: {
+      tableSpec: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['columns', 'rows'],
+        properties: {
+          title: stringSchema(200),
+          columns: {
+            type: 'array',
+            minItems: 1,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['name', 'display_name'],
+              properties: {
+                name: { type: 'string', minLength: 1, maxLength: 64 },
+                display_name: { type: 'string', minLength: 1, maxLength: 200 },
+                data_type: {
+                  enum: ['text', 'lark_md', 'number', 'markdown', 'options'],
+                },
+                width: { type: 'string', minLength: 1, maxLength: 32 },
+                horizontal_align: { enum: ['left', 'center', 'right'] },
+              },
+            },
+          },
+          rows: {
+            type: 'array',
+            items: {
+              type: 'object',
+              description: 'Row keys must match columns[].name; cell values follow the column data_type.',
+            },
+          },
+          page_size: { type: 'integer', minimum: 1, maximum: 10, default: 10 },
+          row_height: {
+            description:
+              'Row height preset (low/middle/high/auto), legacy alias medium (rendered as middle), or an explicit 32px..124px height.',
+            anyOf: [
+              { enum: ['low', 'middle', 'high', 'auto', 'medium'] },
+              { type: 'string', pattern: '^(?:3[2-9]|[4-9]\\d|1[01]\\d|12[0-4])px$' },
+            ],
+            default: 'auto',
+          },
+          row_max_height: {
+            type: 'string',
+            pattern: '^(?:3[2-9]|[4-9]\\d|[1-9]\\d{2})px$',
+          },
+          freeze_first_column: { type: 'boolean' },
+          mode: {
+            enum: ['auto', 'native_table', 'kv_cards', 'wide_fallback'],
+            default: 'auto',
+          },
+          wide_image: {
             type: 'object',
             additionalProperties: false,
-            required: ['name', 'display_name'],
+            required: ['img_key'],
             properties: {
-              name: { type: 'string', minLength: 1, maxLength: 64 },
-              display_name: { type: 'string', minLength: 1, maxLength: 200 },
-              data_type: {
-                enum: ['text', 'lark_md', 'number', 'markdown', 'options'],
+              img_key: {
+                type: 'string',
+                pattern: '^img_[A-Za-z0-9._-]{1,252}$',
+                maxLength: MAX_BLOCK_IMAGE_KEY,
               },
-              width: { type: 'string', minLength: 1, maxLength: 32 },
-              horizontal_align: { enum: ['left', 'center', 'right'] },
+              alt: { type: 'string', maxLength: MAX_BLOCK_ALT },
             },
-          },
-        },
-        rows: {
-          type: 'array',
-          items: {
-            type: 'object',
-            description:
-              'Row keys must match columns[].name; cell values follow the column data_type.',
-          },
-        },
-        page_size: { type: 'integer', minimum: 1, maximum: 10, default: 10 },
-        row_height: {
-          description:
-            'Row height preset (low/middle/high/auto), legacy alias medium (rendered as middle), or an explicit 32px..124px height.',
-          anyOf: [
-            { enum: ['low', 'middle', 'high', 'auto', 'medium'] },
-            { type: 'string', pattern: '^(?:3[2-9]|[4-9]\\d|1[01]\\d|12[0-4])px$' },
-          ],
-          default: 'auto',
-        },
-        row_max_height: {
-          type: 'string',
-          pattern: '^(?:3[2-9]|[4-9]\\d|[1-9]\\d{2})px$',
-        },
-        freeze_first_column: { type: 'boolean' },
-        mode: {
-          enum: ['auto', 'native_table', 'kv_cards', 'wide_fallback'],
-          default: 'auto',
-        },
-        wide_image: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['img_key'],
-          properties: {
-            img_key: {
-              type: 'string',
-              pattern: '^img_[A-Za-z0-9._-]{1,252}$',
-              maxLength: MAX_BLOCK_IMAGE_KEY,
-            },
-            alt: { type: 'string', maxLength: MAX_BLOCK_ALT },
           },
         },
       },
     },
   },
-}, { ownDataOnly: false });
+  { ownDataOnly: false },
+);

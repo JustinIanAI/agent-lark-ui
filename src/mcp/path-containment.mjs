@@ -11,6 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const PATH_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 /**
@@ -91,10 +92,7 @@ function canonicalizeAllowedRoot(resolvedRoot) {
     }
     return {
       ok: true,
-      canonicalRoot:
-        missingSegments.length === 0
-          ? realExisting
-          : path.join(realExisting, ...missingSegments),
+      canonicalRoot: missingSegments.length === 0 ? realExisting : path.join(realExisting, ...missingSegments),
     };
   }
 }
@@ -104,12 +102,12 @@ function canonicalizeAllowedRoot(resolvedRoot) {
  * runtime root. Performs zero filesystem writes.
  *
  * @param {unknown} rawPath
- * @param {{ allowedRoot: string, baseCwd?: string, maxLength?: number }} options
+ * @param {{ allowedRoot?: string, baseCwd?: string, maxLength?: number }} [options]
  * @returns {{ ok: true, path: string } | { ok: false, why: string }}
  */
 export function resolveContainedRuntimePath(
   rawPath,
-  { allowedRoot, baseCwd = process.cwd(), maxLength = 1024 } = {},
+  { allowedRoot = undefined, baseCwd = process.cwd(), maxLength = 1024 } = {},
 ) {
   if (
     typeof rawPath !== 'string' ||
@@ -143,7 +141,7 @@ export function resolveContainedRuntimePath(
 
   const resolvedRoot = path.resolve(allowedRoot);
   const rootCanonical = canonicalizeAllowedRoot(resolvedRoot);
-  if (!rootCanonical.ok) return rootCanonical;
+  if (!rootCanonical.ok) return { ok: false, why: rootCanonical.why };
   const { canonicalRoot } = rootCanonical;
 
   let candidate;
@@ -153,10 +151,7 @@ export function resolveContainedRuntimePath(
     } else {
       const resolvedBaseCwd = path.resolve(baseCwd);
       const cwdCandidate = path.resolve(resolvedBaseCwd, rawPath);
-      if (
-        resolvedBaseCwd !== resolvedRoot &&
-        containedRelative(resolvedRoot, cwdCandidate) !== null
-      ) {
+      if (resolvedBaseCwd !== resolvedRoot && containedRelative(resolvedRoot, cwdCandidate) !== null) {
         candidate = cwdCandidate;
       } else {
         candidate = path.resolve(resolvedRoot, rawPath);

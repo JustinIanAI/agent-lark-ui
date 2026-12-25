@@ -8,11 +8,7 @@
 
 import { ConfigError, PACKAGE_ROOT, resolveEnvFilePath } from './config.mjs';
 import { MCP_TOOLS, runMcpStdio } from './mcp-server.mjs';
-import {
-  consumeEnvFileFlag,
-  parseWrapperMetaFlags,
-  writeUsageError,
-} from './cli-helpers.mjs';
+import { consumeEnvFileFlag, parseWrapperMetaFlags, writeUsageError } from './cli-helpers.mjs';
 
 function usageText() {
   const toolNames = MCP_TOOLS.map((tool) => `  - ${tool.name}`).join('\n');
@@ -59,7 +55,7 @@ export async function handleMcpCli(argv = [], io = {}) {
     const arg = argv[index];
     const envFlag = consumeEnvFileFlag(argv, index, envFile);
     if (envFlag) {
-      if (envFlag.error) return writeUsageError(stderr, 'agent-lark-mcp', envFlag.error);
+      if ('error' in envFlag) return writeUsageError(stderr, 'agent-lark-mcp', envFlag.error);
       envFile = envFlag.envFile;
       index = envFlag.nextIndex;
       continue;

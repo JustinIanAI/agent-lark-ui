@@ -17,15 +17,10 @@ import {
   compileTechDecisionInput,
 } from '../src/index.mjs';
 
-const ROOT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '..',
-);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function loadExample(name) {
-  return JSON.parse(
-    fs.readFileSync(path.join(ROOT, 'examples', name), 'utf8'),
-  );
+  return JSON.parse(fs.readFileSync(path.join(ROOT, 'examples', name), 'utf8'));
 }
 
 function collectByTag(node, tag, out = []) {
@@ -57,17 +52,13 @@ test('all shipped examples validate and render a Card 2.0', () => {
 });
 
 test('examples demonstrate every Card 2.0 control variant', () => {
-  const approval = renderDecisionCard(
-    normalizeDecisionRequest(loadExample('approval-request.json')),
-  );
+  const approval = renderDecisionCard(normalizeDecisionRequest(loadExample('approval-request.json')));
   assert.equal(collectByTag(approval, 'form').length, 0);
   assert.equal(collectByTag(approval, 'input').length, 0);
   assert.equal(collectByTag(approval, 'button').length, 2);
   assert.equal(collectByTag(approval, 'column_set').length, 1);
   for (const button of collectByTag(approval, 'button')) {
-    assert.deepEqual(button.behaviors, [
-      { type: 'callback', value: button.value },
-    ]);
+    assert.deepEqual(button.behaviors, [{ type: 'callback', value: button.value }]);
   }
   const approvalWithForm = renderDecisionCard(
     normalizeDecisionRequest({
@@ -79,40 +70,30 @@ test('examples demonstrate every Card 2.0 control variant', () => {
   assert.equal(collectByTag(approvalWithForm, 'form').length, 1);
   for (const button of collectByTag(approvalWithForm, 'button')) {
     assert.equal(button.form_action_type, 'submit');
-    assert.deepEqual(button.behaviors, [
-      { type: 'callback', value: button.value },
-    ]);
+    assert.deepEqual(button.behaviors, [{ type: 'callback', value: button.value }]);
   }
 
-  const choice = renderDecisionCard(
-    normalizeDecisionRequest(loadExample('single-choice-request.json')),
-  );
+  const choice = renderDecisionCard(normalizeDecisionRequest(loadExample('single-choice-request.json')));
   assert.equal(collectByTag(choice, 'column_set').length, 0);
   const choiceButtons = collectByTag(choice, 'button');
   assert.equal(choiceButtons.length, 3);
   for (const button of choiceButtons) {
     assert.equal(button.width, 'fill');
   }
-  assert.equal(
-    choice.body.elements.filter((el) => el.tag === 'button').length,
-    3,
-  );
+  assert.equal(choice.body.elements.filter((el) => el.tag === 'button').length, 3);
 
-  const dropdown = renderDecisionCard(
-    normalizeDecisionRequest(loadExample('select-dropdown-request.json')),
-  );
+  const dropdown = renderDecisionCard(normalizeDecisionRequest(loadExample('select-dropdown-request.json')));
   assert.equal(collectByTag(dropdown, 'select_static').length, 1);
   assert.equal(collectByTag(dropdown, 'button')[0].width, 'fill');
 
-  const action = renderDecisionCard(
-    normalizeDecisionRequest(loadExample('action-trigger-request.json')),
-  );
+  const action = renderDecisionCard(normalizeDecisionRequest(loadExample('action-trigger-request.json')));
   assert.equal(action.header.template, 'red');
 
-  const rowSplit = renderDecisionCard(
-    normalizeDecisionRequest(loadExample('long-options-row-split.json')),
+  const rowSplit = renderDecisionCard(normalizeDecisionRequest(loadExample('long-options-row-split.json')));
+  assert.equal(
+    rowSplit.body.elements.some((el) => el.tag === 'button'),
+    false,
   );
-  assert.equal(rowSplit.body.elements.some((el) => el.tag === 'button'), false);
   const rows = collectByTag(rowSplit, 'column_set');
   assert.equal(rows.length, 4);
   assert.equal(collectByTag(rowSplit, 'hr').length, 4);
@@ -133,9 +114,7 @@ test('examples demonstrate every Card 2.0 control variant', () => {
   );
   for (const button of rowButtons) {
     assert.equal(button.value.protocol, 'agent_hitl_v1');
-    assert.deepEqual(button.behaviors, [
-      { type: 'callback', value: button.value },
-    ]);
+    assert.deepEqual(button.behaviors, [{ type: 'callback', value: button.value }]);
   }
 });
 
@@ -143,13 +122,7 @@ test('agent-lark-send --dry-run --json works against the long-options-row-split 
   const bin = path.join(ROOT, 'bin', 'agent-lark-send.mjs');
   const result = spawnSync(
     process.execPath,
-    [
-      bin,
-      '--request',
-      'examples/long-options-row-split.json',
-      '--dry-run',
-      '--json',
-    ],
+    [bin, '--request', 'examples/long-options-row-split.json', '--dry-run', '--json'],
     { cwd: ROOT, encoding: 'utf8' },
   );
 
@@ -186,13 +159,7 @@ test('agent-lark-send --dry-run --json works against the single-choice example',
   const bin = path.join(ROOT, 'bin', 'agent-lark-send.mjs');
   const result = spawnSync(
     process.execPath,
-    [
-      bin,
-      '--request',
-      'examples/single-choice-request.json',
-      '--dry-run',
-      '--json',
-    ],
+    [bin, '--request', 'examples/single-choice-request.json', '--dry-run', '--json'],
     { cwd: ROOT, encoding: 'utf8' },
   );
 
@@ -204,10 +171,11 @@ test('agent-lark-send --dry-run --json works against the single-choice example',
   assert.equal(parsed.card_schema, '2.0');
   assert.equal(parsed.card.schema, '2.0');
   assert.equal(parsed.card.header.template, 'blue');
-  assert.equal(parsed.card.body.elements.some((el) => el.tag === 'column_set'), false);
-  const choiceButtons = parsed.card.body.elements.filter(
-    (el) => el.tag === 'button',
+  assert.equal(
+    parsed.card.body.elements.some((el) => el.tag === 'column_set'),
+    false,
   );
+  const choiceButtons = parsed.card.body.elements.filter((el) => el.tag === 'button');
   assert.equal(choiceButtons.length, 3);
   for (const button of choiceButtons) {
     assert.equal(button.width, 'fill');
@@ -215,7 +183,7 @@ test('agent-lark-send --dry-run --json works against the single-choice example',
 });
 
 test('scene template examples compile, render and show no secrets/controls', () => {
-  for (const [name, compile] of [
+  for (const [name, compile] of /** @type {any[]} */ ([
     ['contract-change-request.json', compileContractChangeInput],
     ['tech-decision-request.json', compileTechDecisionInput],
     ['execution-blocked-request.json', compileExecutionBlockedInput],
@@ -223,9 +191,10 @@ test('scene template examples compile, render and show no secrets/controls', () 
     ['resource-coordination-request.json', compileResourceCoordinationInput],
     ['risk-authorization-request.json', compileRiskAuthorizationInput],
     ['info-request-request.json', compileInfoRequestInput],
-  ]) {
+  ])) {
     const filePath = path.join(ROOT, 'examples', name);
     const raw = fs.readFileSync(filePath, 'utf8');
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
     assert.equal(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(raw), false, name);
     assert.equal(/Bearer\s+[A-Za-z0-9._-]{4,}|token=[A-Za-z0-9._-]{4,}/i.test(raw), false, name);
     const input = loadExample(name);
@@ -240,7 +209,7 @@ test('scene template examples compile, render and show no secrets/controls', () 
 
 test('agent-lark-send --dry-run --json works against scene template examples', () => {
   const bin = path.join(ROOT, 'bin', 'agent-lark-send.mjs');
-  for (const [template, requestId] of [
+  for (const [template, requestId] of /** @type {any[]} */ ([
     ['contract-change', 'req_contract_change_example_001'],
     ['tech-decision', 'req_tech_decision_example_001'],
     ['execution-blocked', 'req_execution_blocked_example_001'],
@@ -248,18 +217,10 @@ test('agent-lark-send --dry-run --json works against scene template examples', (
     ['risk-authorization', 'req_risk_authorization_example_001'],
     ['resource-coordination', 'req_resource_coordination_example_001'],
     ['info-request', 'req_info_request_example_001'],
-  ]) {
+  ])) {
     const result = spawnSync(
       process.execPath,
-      [
-        bin,
-        '--template',
-        template,
-        '--request',
-        `examples/${template}-request.json`,
-        '--dry-run',
-        '--json',
-      ],
+      [bin, '--template', template, '--request', `examples/${template}-request.json`, '--dry-run', '--json'],
       { cwd: ROOT, encoding: 'utf8' },
     );
     assert.equal(result.status, 0, `${template}: ${result.stderr}`);
@@ -277,11 +238,10 @@ test('agent-lark-send --dry-run --json works against scene template examples', (
 
 test('CLI entrypoints expose --help with exit code 0', () => {
   for (const name of ['agent-lark-send.mjs', 'agent-lark-reply.mjs']) {
-    const result = spawnSync(
-      process.execPath,
-      [path.join(ROOT, 'bin', name), '--help'],
-      { cwd: ROOT, encoding: 'utf8' },
-    );
+    const result = spawnSync(process.execPath, [path.join(ROOT, 'bin', name), '--help'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+    });
     assert.equal(result.status, 0, `${name}: ${result.stderr}`);
     assert.match(result.stdout, /Usage:/);
   }

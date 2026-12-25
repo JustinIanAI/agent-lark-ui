@@ -11,21 +11,15 @@
 
 import { normalizeSecrets, scrubConfiguredSecrets } from './secret-scrub.mjs';
 
-export const ERROR_WHITELIST_FIELDS = Object.freeze([
-  'name',
-  'message',
-  'status',
-  'code',
-  'feishu_code',
-]);
+export const ERROR_WHITELIST_FIELDS = Object.freeze(['name', 'message', 'status', 'code', 'feishu_code']);
 
 const MAX_DEFAULT_MESSAGE_LENGTH = 500;
 const MAX_SAFE_NAME_LENGTH = 64;
 const SAFE_TOKEN_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/g;
 
-const AUTHORIZATION_KEY_RE =
-  /(?:"authorization"|'authorization'|authorization)[ \t]*[:=][ \t]*/gi;
+const AUTHORIZATION_KEY_RE = /(?:"authorization"|'authorization'|authorization)[ \t]*[:=][ \t]*/gi;
 const AUTH_SCHEME_RE =
   /^(?:Basic|Bearer|Digest|Negotiate|NTLM|Token|OAuth|HOBA|Mutual|SCRAM-SHA-256|AWS4-HMAC-SHA256)$/i;
 const AUTH_PARAM_NAME_CHAR_RE = /[A-Za-z0-9_-]/;
@@ -97,9 +91,7 @@ function findUnquotedAuthorizationEnd(text, valueStart) {
   const scheme = text.slice(valueStart, tokenEnd);
   const afterScheme = skipAuthSpaces(text, tokenEnd);
   const hasSchemeSeparator = afterScheme > tokenEnd;
-  const authParams =
-    AUTH_SCHEME_RE.test(scheme) ||
-    (hasSchemeSeparator && looksLikeAuthParam(text, afterScheme));
+  const authParams = AUTH_SCHEME_RE.test(scheme) || (hasSchemeSeparator && looksLikeAuthParam(text, afterScheme));
   const paramStart = hasSchemeSeparator ? afterScheme : valueStart;
   let cursor = valueStart;
   let previousSignificant = '';
@@ -112,11 +104,7 @@ function findUnquotedAuthorizationEnd(text, valueStart) {
   while (cursor < length) {
     const ch = text[cursor];
     if (ch === '\r' || ch === '\n') return cursor;
-    if (
-      authParams &&
-      collectingParamName &&
-      cursor >= paramStart
-    ) {
+    if (authParams && collectingParamName && cursor >= paramStart) {
       if (AUTH_PARAM_NAME_CHAR_RE.test(ch)) {
         paramNameBuffer += ch;
       } else if (ch === ' ' || ch === '\t') {
@@ -142,10 +130,7 @@ function findUnquotedAuthorizationEnd(text, valueStart) {
     }
     if (ch === '"' || ch === "'") {
       const atInitialCredentialStart = hasSchemeSeparator && cursor === afterScheme;
-      if (
-        atInitialCredentialStart ||
-        (authParams && (previousSignificant === '=' || previousSignificant === ','))
-      ) {
+      if (atInitialCredentialStart || (authParams && (previousSignificant === '=' || previousSignificant === ','))) {
         cursor = scanQuotedAuthorizationValue(text, cursor, ch);
         previousSignificant = ch;
         continue;
@@ -226,14 +211,11 @@ function scrubText(text, secretList) {
   let value = scrubConfiguredSecrets(text, secretList);
   value = scrubAuthorizationHeaders(value);
   value = value.replace(BEARER_RE, 'Bearer [REDACTED]');
-  value = value.replace(
-    SECRET_ASSIGN_RE,
-    (match, prefix, doubleQuoted, singleQuoted) => {
-      if (doubleQuoted !== undefined) return `${prefix}"[REDACTED]"`;
-      if (singleQuoted !== undefined) return `${prefix}'[REDACTED]'`;
-      return `${prefix}[REDACTED]`;
-    },
-  );
+  value = value.replace(SECRET_ASSIGN_RE, (match, prefix, doubleQuoted, singleQuoted) => {
+    if (doubleQuoted !== undefined) return `${prefix}"[REDACTED]"`;
+    if (singleQuoted !== undefined) return `${prefix}'[REDACTED]'`;
+    return `${prefix}[REDACTED]`;
+  });
   return value;
 }
 
@@ -279,11 +261,9 @@ function safeCodeValue(value) {
  * @param {{ secrets?: string[], maxMessageLength?: number }} [options]
  * @returns {{ name: string, message: string, status?: number, code?: number|string, feishu_code?: number }}
  */
-export function sanitizeError(error, { secrets = [], maxMessageLength } = {}) {
+export function sanitizeError(error, { secrets = [], maxMessageLength = undefined } = {}) {
   const limit =
-    Number.isInteger(maxMessageLength) &&
-    maxMessageLength > 0 &&
-    maxMessageLength <= MAX_DEFAULT_MESSAGE_LENGTH
+    Number.isInteger(maxMessageLength) && maxMessageLength > 0 && maxMessageLength <= MAX_DEFAULT_MESSAGE_LENGTH
       ? maxMessageLength
       : MAX_DEFAULT_MESSAGE_LENGTH;
   const secretList = normalizeSecrets(secrets);
@@ -346,11 +326,7 @@ export function isErrorLike(value) {
     if (value.isAxiosError === true) return true;
     const hasConfig = Object.hasOwn(value, 'config');
     if (!hasConfig) return false;
-    return (
-      Object.hasOwn(value, 'headers') ||
-      Object.hasOwn(value, 'request') ||
-      Object.hasOwn(value, 'response')
-    );
+    return Object.hasOwn(value, 'headers') || Object.hasOwn(value, 'request') || Object.hasOwn(value, 'response');
   } catch {
     return true;
   }
@@ -373,12 +349,7 @@ function sanitizeScalarOrObject(value, secretList, depth, seen) {
     }
     const out = {};
     for (const [key, item] of Object.entries(value)) {
-      out[scrubText(key, secretList)] = sanitizeScalarOrObject(
-        item,
-        secretList,
-        depth - 1,
-        seen,
-      );
+      out[scrubText(key, secretList)] = sanitizeScalarOrObject(item, secretList, depth - 1, seen);
     }
     return out;
   } finally {
@@ -405,12 +376,7 @@ export function sanitizeLogFields(fields, { secrets = [] } = {}) {
   seen.add(fields);
   const out = {};
   for (const [key, value] of Object.entries(fields)) {
-    out[scrubText(key, secretList)] = sanitizeScalarOrObject(
-      value,
-      secretList,
-      4,
-      seen,
-    );
+    out[scrubText(key, secretList)] = sanitizeScalarOrObject(value, secretList, 4, seen);
   }
   return out;
 }

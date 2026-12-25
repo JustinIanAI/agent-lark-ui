@@ -42,9 +42,7 @@ function tableSpec(columns, rows, overrides = {}) {
       display_name: typeof column === 'string' ? column : column.display_name,
       ...(typeof column === 'object' ? column : {}),
     })),
-    rows: rows.map((cells) =>
-      Object.fromEntries(cells.map((cell, index) => [`c${index}`, cell])),
-    ),
+    rows: rows.map((cells) => Object.fromEntries(cells.map((cell, index) => [`c${index}`, cell]))),
     ...overrides,
   };
 }
@@ -68,35 +66,41 @@ function renderedTable(spec, options) {
 }
 
 test('UX-009 table capability profile exposes the locked defaults', () => {
-  assert.deepEqual({ ...DEFAULT_TABLE_PROFILE }, {
-    native_table_supported: true,
-    width_strategy: 'px_scroll',
-    column_px_bounds: { min: 100, max: 260 },
-    freeze_first_column: { supported: true, auto_min_columns: 3 },
-    pagination: {
-      supported: true,
-      default_page_size: 10,
-      max_page_size: 10,
+  assert.deepEqual(
+    { ...DEFAULT_TABLE_PROFILE },
+    {
+      native_table_supported: true,
+      width_strategy: 'px_scroll',
+      column_px_bounds: { min: 100, max: 260 },
+      freeze_first_column: { supported: true, auto_min_columns: 3 },
+      pagination: {
+        supported: true,
+        default_page_size: 10,
+        max_page_size: 10,
+      },
+      row_height: 'auto',
+      row_max_height: null,
+      header_lines: 2,
+      cell_rich_text: 'lark_md',
+      hard_limits: {
+        max_columns: 50,
+        max_rows: 100,
+        max_tables_per_card: 5,
+        disallow_code_fence: true,
+      },
     },
-    row_height: 'auto',
-    row_max_height: null,
-    header_lines: 2,
-    cell_rich_text: 'lark_md',
-    hard_limits: {
-      max_columns: 50,
-      max_rows: 100,
-      max_tables_per_card: 5,
-      disallow_code_fence: true,
-    },
-  });
+  );
   assert.deepEqual([...TABLE_WIDTH_STRATEGIES], ['px_scroll', 'percent_fit', 'auto']);
   assert.deepEqual([...TABLE_CELL_RICH_TEXT_MODES], ['lark_md', 'plain_text']);
   assert.equal(DEFAULT_ROW_HEIGHT, 'auto');
   assert.equal(DEFAULT_ROW_MAX_HEIGHT, null);
 
-  assert.deepEqual({ ...resolveTableProfile(FEISHU_CARD_V2_PROFILE) }, {
-    ...DEFAULT_TABLE_PROFILE,
-  });
+  assert.deepEqual(
+    { ...resolveTableProfile(FEISHU_CARD_V2_PROFILE) },
+    {
+      ...DEFAULT_TABLE_PROFILE,
+    },
+  );
   // Legacy/custom profiles that omit `table` transparently receive defaults.
   assert.deepEqual({ ...resolveTableProfile({}) }, { ...DEFAULT_TABLE_PROFILE });
   assert.equal(resolveTableProfile(null).width_strategy, 'px_scroll');
@@ -130,7 +134,7 @@ test('createImCapabilityProfile validates and deep-freezes profile.table', () =>
   assert.equal(Object.isFrozen(profile.table.column_px_bounds), true);
   assert.equal(Object.isFrozen(profile.table.hard_limits), true);
 
-  const invalidCases = [
+  const invalidCases = /** @type {any[]} */ ([
     [{ table: { unknown: true } }, 'UNKNOWN_FIELD'],
     [{ table: { width_strategy: 'fluid' } }, 'INVALID_CONTENT'],
     [{ table: { native_table_supported: 'yes' } }, 'INVALID_TYPE'],
@@ -149,11 +153,11 @@ test('createImCapabilityProfile validates and deep-freezes profile.table', () =>
     [{ table: { cell_rich_text: 'html' } }, 'INVALID_CONTENT'],
     [{ table: { hard_limits: { max_columns: 0 } } }, 'INVALID_LENGTH'],
     [{ table: { hard_limits: { disallow_code_fence: 'no' } } }, 'INVALID_TYPE'],
-  ];
+  ]);
   for (const [override, code] of invalidCases) {
     assert.throws(
       () => createImCapabilityProfile({ ...FEISHU_CARD_V2_PROFILE, ...override }),
-      (error) => error.name === 'ImCapabilityProfile' && error.code === code,
+      /** @type {(error: any) => any} */ ((error) => error.name === 'ImCapabilityProfile' && error.code === code),
       JSON.stringify(override),
     );
   }
@@ -183,12 +187,13 @@ test('px_scroll widths stay within profile bounds for 2/3/4/5-column tables', ()
   // 2-column short table fits the viewport (both widths near the minimum).
   const shortTwo = tableSpec(
     ['名称', '值'],
-    [['A', '1'], ['B', '2']],
+    [
+      ['A', '1'],
+      ['B', '2'],
+    ],
   );
   const shortTwoTable = renderedTable(shortTwo);
-  const shortTwoPx = shortTwoTable.columns.map((column) =>
-    Number.parseInt(column.width, 10),
-  );
+  const shortTwoPx = shortTwoTable.columns.map((column) => Number.parseInt(column.width, 10));
   for (const px of shortTwoPx) {
     assert.equal(px >= 100 && px <= 260, true);
     assert.match(String(px), /^\d+$/);
@@ -219,11 +224,7 @@ test('px_scroll widths stay within profile bounds for 2/3/4/5-column tables', ()
   for (const count of [2, 3, 4, 5]) {
     const spec = tableSpec(
       Array.from({ length: count }, (_, index) => `Col ${index}`),
-      [
-        Array.from({ length: count }, (_, index) =>
-          index % 2 === 0 ? 'x' : longCell,
-        ),
-      ],
+      [Array.from({ length: count }, (_, index) => (index % 2 === 0 ? 'x' : longCell))],
     );
     const table = renderedTable(spec);
     for (const column of table.columns) {
@@ -236,12 +237,7 @@ test('px_scroll widths stay within profile bounds for 2/3/4/5-column tables', ()
 
 test('px_scroll preserves explicit column widths and honors custom bounds', () => {
   const spec = tableSpec(
-    [
-      { display_name: '名称', width: '120px' },
-      { display_name: '占比', width: '33%' },
-      '说明',
-      '状态',
-    ],
+    [{ display_name: '名称', width: '120px' }, { display_name: '占比', width: '33%' }, '说明', '状态'],
     [['api', '10%', '很长的说明文字'.repeat(4), '正常']],
   );
   const table = renderedTable(spec);
@@ -249,38 +245,27 @@ test('px_scroll preserves explicit column widths and honors custom bounds', () =
   assert.equal(table.columns[1].width, '33%');
   assert.match(table.columns[2].width, /^\d+px$/);
   assert.match(table.columns[3].width, /^\d+px$/);
-  assert.deepEqual(
-    resolveColumnWidths(normalizeTableSpec(spec)).slice(0, 2),
-    ['120px', '33%'],
-  );
+  assert.deepEqual(resolveColumnWidths(normalizeTableSpec(spec)).slice(0, 2), ['120px', '33%']);
 
   const custom = profileWithTable({
     column_px_bounds: { min: 80, max: 200 },
   });
-  const customTable = renderedTable(
-    tableSpec(['名称', '说明'], [['a', '很长的说明文字'.repeat(5)]]),
-    { profile: custom },
-  );
+  const customTable = renderedTable(tableSpec(['名称', '说明'], [['a', '很长的说明文字'.repeat(5)]]), {
+    profile: custom,
+  });
   for (const column of customTable.columns) {
     const px = Number.parseInt(column.width, 10);
     assert.equal(px >= 80 && px <= 200, true, column.width);
   }
   // Explicit widths stay verbatim under custom bounds too.
-  const explicit = renderedTable(
-    tableSpec(
-      [{ display_name: '名称', width: '150px' }, '说明'],
-      [['a', 'x']],
-    ),
-    { profile: custom },
-  );
+  const explicit = renderedTable(tableSpec([{ display_name: '名称', width: '150px' }, '说明'], [['a', 'x']]), {
+    profile: custom,
+  });
   assert.equal(explicit.columns[0].width, '150px');
 });
 
 test('width_strategy percent_fit and auto switch behavior through the profile', () => {
-  const spec = tableSpec(
-    ['A', 'B', 'C'],
-    [['x', 'y', 'z']],
-  );
+  const spec = tableSpec(['A', 'B', 'C'], [['x', 'y', 'z']]);
   const percentProfile = profileWithTable({ width_strategy: 'percent_fit' });
   const percentTable = renderedTable(spec, { profile: percentProfile });
   assert.deepEqual(
@@ -288,24 +273,16 @@ test('width_strategy percent_fit and auto switch behavior through the profile', 
     ['34%', '33%', '33%'],
   );
 
-  const percentExplicit = renderedTable(
-    tableSpec(
-      [{ display_name: 'A', width: '50%' }, 'B'],
-      [['x', 'y']],
-    ),
-    { profile: percentProfile },
-  );
+  const percentExplicit = renderedTable(tableSpec([{ display_name: 'A', width: '50%' }, 'B'], [['x', 'y']]), {
+    profile: percentProfile,
+  });
   assert.equal(percentExplicit.columns[0].width, '50%');
   assert.equal(percentExplicit.columns[1].width, '50%');
 
   const autoProfile = profileWithTable({ width_strategy: 'auto' });
-  const autoTable = renderedTable(
-    tableSpec(
-      [{ display_name: 'A', width: '120px' }, 'B'],
-      [['x', 'y']],
-    ),
-    { profile: autoProfile },
-  );
+  const autoTable = renderedTable(tableSpec([{ display_name: 'A', width: '120px' }, 'B'], [['x', 'y']]), {
+    profile: autoProfile,
+  });
   assert.equal(autoTable.columns[0].width, '120px');
   assert.equal('width' in autoTable.columns[1], false);
 });
@@ -327,22 +304,15 @@ test('freeze_first_column resolves automatically, honors overrides, and respects
   assert.equal(renderedTable(fiveCols).freeze_first_column, true);
 
   // Explicit overrides win.
-  assert.equal(
-    renderedTable({ ...twoCols, freeze_first_column: true }).freeze_first_column,
-    true,
-  );
-  assert.equal(
-    renderedTable({ ...fourCols, freeze_first_column: false }).freeze_first_column,
-    false,
-  );
+  assert.equal(renderedTable({ ...twoCols, freeze_first_column: true }).freeze_first_column, true);
+  assert.equal(renderedTable({ ...fourCols, freeze_first_column: false }).freeze_first_column, false);
 
   // Unsupported profile forces false even with an explicit true.
   const noFreeze = profileWithTable({
     freeze_first_column: { supported: false, auto_min_columns: 3 },
   });
   assert.equal(
-    renderedTable({ ...fourCols, freeze_first_column: true }, { profile: noFreeze })
-      .freeze_first_column,
+    renderedTable({ ...fourCols, freeze_first_column: true }, { profile: noFreeze }).freeze_first_column,
     false,
   );
 
@@ -350,28 +320,18 @@ test('freeze_first_column resolves automatically, honors overrides, and respects
   const thresholdFour = profileWithTable({
     freeze_first_column: { supported: true, auto_min_columns: 4 },
   });
-  assert.equal(
-    renderedTable(threeCols, { profile: thresholdFour }).freeze_first_column,
-    false,
-  );
-  assert.equal(
-    renderedTable(fourCols, { profile: thresholdFour }).freeze_first_column,
-    true,
-  );
+  assert.equal(renderedTable(threeCols, { profile: thresholdFour }).freeze_first_column, false);
+  assert.equal(renderedTable(fourCols, { profile: thresholdFour }).freeze_first_column, true);
 
   // Validation accepts boolean freeze_first_column and rejects other types.
-  assert.equal(
-    validateTableSpec({ ...fourCols, freeze_first_column: true }).ok,
-    true,
-  );
+  assert.equal(validateTableSpec({ ...fourCols, freeze_first_column: true }).ok, true);
   const invalid = validateTableSpec({ ...fourCols, freeze_first_column: 'yes' });
   assert.equal(invalid.ok, false);
   assert.ok(invalid.errors.some((entry) => entry.code === 'INVALID_TYPE'));
 });
 
 test('pagination defaults to 10, uses native pages above 10 rows, and clamps overrides', () => {
-  const rowsOf = (count) =>
-    Array.from({ length: count }, (_, index) => [`row${index}`, String(index)]);
+  const rowsOf = (count) => Array.from({ length: count }, (_, index) => [`row${index}`, String(index)]);
   const columns = ['名称', '值'];
 
   const ten = renderedTable(tableSpec(columns, rowsOf(10)));
@@ -382,26 +342,18 @@ test('pagination defaults to 10, uses native pages above 10 rows, and clamps ove
   assert.equal(fifteen.rows.length, 15);
 
   for (const pageSize of [1, 3, 10]) {
-    const table = renderedTable(
-      tableSpec(columns, rowsOf(5), { page_size: pageSize }),
-    );
+    const table = renderedTable(tableSpec(columns, rowsOf(5), { page_size: pageSize }));
     assert.equal(table.page_size, pageSize);
   }
   for (const bad of [0, 11, 2.5, '5']) {
-    assert.equal(
-      validateTableSpec(tableSpec(columns, rowsOf(2), { page_size: bad })).ok,
-      false,
-    );
+    assert.equal(validateTableSpec(tableSpec(columns, rowsOf(2), { page_size: bad })).ok, false);
   }
 
   // Explicit page_size is validated against profile.table.pagination.max_page_size.
   const smallPages = profileWithTable({
     pagination: { supported: true, default_page_size: 5, max_page_size: 5 },
   });
-  assert.equal(
-    renderedTable(tableSpec(columns, rowsOf(12)), { profile: smallPages }).page_size,
-    5,
-  );
+  assert.equal(renderedTable(tableSpec(columns, rowsOf(12)), { profile: smallPages }).page_size, 5);
   assert.equal(
     renderedTable(tableSpec(columns, rowsOf(2), { page_size: 3 }), {
       profile: smallPages,
@@ -414,10 +366,7 @@ test('pagination defaults to 10, uses native pages above 10 rows, and clamps ove
     }).ok,
     false,
   );
-  assert.equal(
-    validateTableSpec(tableSpec(columns, rowsOf(2), { page_size: 11 })).ok,
-    false,
-  );
+  assert.equal(validateTableSpec(tableSpec(columns, rowsOf(2), { page_size: 11 })).ok, false);
 
   // Pagination unsupported still emits a valid page_size within the profile max.
   const noPagination = profileWithTable({
@@ -447,10 +396,7 @@ test('markdown tables default to lark_md, preserve explicit data_type, and strip
   assert.equal(table.columns[0].data_type, 'lark_md');
   assert.equal(table.columns[1].data_type, 'lark_md');
   assert.equal(table.rows[0].col_0, '`api`');
-  assert.equal(
-    table.rows[0].col_1,
-    '使用 `lark_md` 渲染 [文档](https://example.com/doc)',
-  );
+  assert.equal(table.rows[0].col_1, '使用 `lark_md` 渲染 [文档](https://example.com/doc)');
 
   // Explicit data_type values are preserved.
   const explicit = renderedTable(
@@ -495,17 +441,11 @@ test('markdown tables default to lark_md, preserve explicit data_type, and strip
 
   // Safe links still render under lark_md; unsafe links are rejected with a warning.
   const warnings = [];
-  const safe = renderedTable(
-    tableSpec(['说明'], [['[文档](https://example.com/doc)']]),
-    { warnings },
-  );
+  const safe = renderedTable(tableSpec(['说明'], [['[文档](https://example.com/doc)']]), { warnings });
   assert.equal(safe.rows[0].c0, '[文档](https://example.com/doc)');
   assert.deepEqual(warnings, []);
   const rejected = renderedTable(
-    tableSpec(
-      [{ display_name: '说明', data_type: 'lark_md' }],
-      [['[点我](javascript:alert(1))']],
-    ),
+    tableSpec([{ display_name: '说明', data_type: 'lark_md' }], [['[点我](javascript:alert(1))']]),
     { warnings },
   );
   assert.equal(rejected.rows[0].c0.includes('javascript:'), false);
@@ -542,23 +482,12 @@ test('row_height defaults to auto without row_max_height cap and header lines de
   // Profile row_max_height applies only when the spec omits it.
   const profileCap = profileWithTable({ row_max_height: '140px' });
   assert.equal(renderedTable(spec, { profile: profileCap }).row_max_height, '140px');
-  assert.equal(
-    renderedTable({ ...spec, row_max_height: '90px' }, { profile: profileCap })
-      .row_max_height,
-    '90px',
-  );
+  assert.equal(renderedTable({ ...spec, row_max_height: '90px' }, { profile: profileCap }).row_max_height, '90px');
 
   // Profile header_lines and explicit render option overrides.
   const threeLineProfile = profileWithTable({ header_lines: 3 });
-  assert.equal(
-    renderedTable(spec, { profile: threeLineProfile }).header_style.lines,
-    3,
-  );
-  assert.equal(
-    renderedTable(spec, { profile: threeLineProfile, header_lines: 1 })
-      .header_style.lines,
-    1,
-  );
+  assert.equal(renderedTable(spec, { profile: threeLineProfile }).header_style.lines, 3);
+  assert.equal(renderedTable(spec, { profile: threeLineProfile, header_lines: 1 }).header_style.lines, 1);
   const card = renderTableCard(spec, { header_lines: 4 });
   assert.equal(collectByTag(card, 'table')[0].header_style.lines, 4);
 });
@@ -595,10 +524,7 @@ test('hard limits degrade to kv_cards at 50/100/5 boundaries and on code fences'
   assert.equal(collectByTag(renderTableElements(rows100), 'table').length, 1);
 
   // Code fence in a cell triggers kv_cards when disallow_code_fence is true.
-  const fenced = tableSpec(
-    ['名称', '代码'],
-    [['a', '```js\nconst x = 1;\n```']],
-  );
+  const fenced = tableSpec(['名称', '代码'], [['a', '```js\nconst x = 1;\n```']]);
   assert.equal(resolveTableLayoutMode(fenced), 'kv_cards');
   assert.equal(collectByTag(renderTableElements(fenced), 'table').length, 0);
 
@@ -631,23 +557,15 @@ test('more than five tables per card degrades the 6th table through blocks and r
   const card = JSON.parse(buildCardContent(md));
   assert.equal(collectByTag(card, 'table').length, 5);
   assert.equal(
-    card.body.elements.some(
-      (element) => element.tag === 'markdown' && element.content.includes('**1. 1**'),
-    ),
+    card.body.elements.some((element) => element.tag === 'markdown' && element.content.includes('**1. 1**')),
     true,
   );
 });
 
 test('explicit kv_cards, explicit wide_fallback, and unsupported profiles switch layout', () => {
-  const spec = tableSpec(
-    ['A', 'B', 'C'],
-    [['1', '2', '3']],
-  );
+  const spec = tableSpec(['A', 'B', 'C'], [['1', '2', '3']]);
   assert.equal(resolveTableLayoutMode({ ...spec, mode: 'kv_cards' }), 'kv_cards');
-  assert.equal(
-    resolveTableLayoutMode({ ...spec, mode: 'wide_fallback' }),
-    'wide_fallback',
-  );
+  assert.equal(resolveTableLayoutMode({ ...spec, mode: 'wide_fallback' }), 'wide_fallback');
   const kvElements = renderTableElements({ ...spec, mode: 'kv_cards' });
   assert.equal(collectByTag(kvElements, 'table').length, 0);
   assert.ok(kvElements.some((element) => element.tag === 'markdown'));
@@ -675,14 +593,8 @@ test('explicit kv_cards, explicit wide_fallback, and unsupported profiles switch
     },
   });
   assert.equal(resolveTableLayoutMode(spec, plainIm), 'kv_cards');
-  assert.equal(
-    resolveTableLayoutMode({ ...spec, mode: 'native_table' }, plainIm),
-    'kv_cards',
-  );
-  const plainElements = renderTableElements(
-    tableSpec(['A', 'B'], [['`1`', '2']]),
-    { profile: plainIm },
-  );
+  assert.equal(resolveTableLayoutMode({ ...spec, mode: 'native_table' }, plainIm), 'kv_cards');
+  const plainElements = renderTableElements(tableSpec(['A', 'B'], [['`1`', '2']]), { profile: plainIm });
   assert.equal(collectByTag(plainElements, 'table').length, 0);
   const plainKv = plainElements
     .filter((element) => element.tag === 'markdown')
@@ -748,22 +660,23 @@ test('UX-009 P2: review_round_matrix precheck uses the same table_index as rende
   const simpleTable = { type: 'table', table: tableSpec(['A', 'B'], [['1', '2']]) };
   const roundBlock = {
     type: 'review_round_matrix',
-    rounds: [{
-      round: 1,
-      verdict: 'approved',
-      p0: 0,
-      p1: 0,
-      p2: 0,
-      resolved: { p0: 0, p1: 0, p2: 0 },
-      url: 'https://example.com/review/1',
-    }],
+    rounds: [
+      {
+        round: 1,
+        verdict: 'approved',
+        p0: 0,
+        p1: 0,
+        p2: 0,
+        resolved: { p0: 0, p1: 0, p2: 0 },
+        url: 'https://example.com/review/1',
+      },
+    ],
   };
 
   const fifthWarnings = [];
-  const fifth = renderBlocksToElements(
-    [...Array.from({ length: 4 }, () => simpleTable), roundBlock],
-    { warnings: fifthWarnings },
-  );
+  const fifth = renderBlocksToElements([...Array.from({ length: 4 }, () => simpleTable), roundBlock], {
+    warnings: fifthWarnings,
+  });
   assert.equal(collectByTag(fifth, 'table').length, 5, '5th table stays native');
   assert.equal(
     fifthWarnings.some((entry) => entry.code === 'REVIEW_MATRIX_CELL_WIDTH_EXCEEDED'),
@@ -771,10 +684,9 @@ test('UX-009 P2: review_round_matrix precheck uses the same table_index as rende
   );
 
   const sixthWarnings = [];
-  const sixth = renderBlocksToElements(
-    [...Array.from({ length: 5 }, () => simpleTable), roundBlock],
-    { warnings: sixthWarnings },
-  );
+  const sixth = renderBlocksToElements([...Array.from({ length: 5 }, () => simpleTable), roundBlock], {
+    warnings: sixthWarnings,
+  });
   assert.equal(collectByTag(sixth, 'table').length, 5, '6th table degrades');
   assert.equal(
     sixthWarnings.some((entry) => entry.code === 'REVIEW_MATRIX_CELL_WIDTH_EXCEEDED'),
@@ -800,9 +712,6 @@ test('UX-009 P2: containsCodeFence ignores spec.title and column display_name, o
   assert.equal(table.columns[0].display_name, '```js\n标题代码```');
 
   // Actual fenced code in a cell still triggers the hard limit.
-  const cellFenced = tableSpec(
-    ['名称', '代码'],
-    [['a', '```js\nconst x = 1;\n```']],
-  );
+  const cellFenced = tableSpec(['名称', '代码'], [['a', '```js\nconst x = 1;\n```']]);
   assert.equal(resolveTableLayoutMode(cellFenced), 'kv_cards');
 });

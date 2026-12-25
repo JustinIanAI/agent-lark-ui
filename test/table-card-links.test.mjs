@@ -68,10 +68,7 @@ test('data: and vbscript: schemes are likewise rejected', () => {
       profile: FEISHU_CARD_V2_PROFILE,
       warnings,
     });
-    assert.equal(
-      elements.find((el) => el.tag === 'table').rows[0].link.includes(url),
-      false,
-    );
+    assert.equal(elements.find((el) => el.tag === 'table').rows[0].link.includes(url), false);
     assert.equal(warnings[0].code, 'UNSAFE_CELL_LINK_REJECTED');
   }
 });
@@ -82,10 +79,7 @@ test('scheme-less //host/path and malformed URLs are rejected', () => {
     profile: FEISHU_CARD_V2_PROFILE,
     warnings,
   });
-  assert.equal(
-    elements.find((el) => el.tag === 'table').rows[0].link.includes('//github.com'),
-    false,
-  );
+  assert.equal(elements.find((el) => el.tag === 'table').rows[0].link.includes('//github.com'), false);
   assert.equal(warnings[0].code, 'UNSAFE_CELL_LINK_REJECTED');
 });
 
@@ -102,9 +96,7 @@ test('over-2000-char, control-char, whitespace and backtick URLs are rejected', 
       profile: FEISHU_CARD_V2_PROFILE,
       warnings,
     });
-    const rendered = JSON.stringify(
-      elements.find((el) => el.tag === 'table'),
-    );
+    const rendered = JSON.stringify(elements.find((el) => el.tag === 'table'));
     if (cell.includes('a\nb') || cell.includes('a b')) {
       assert.equal(rendered.includes('https://example.com/a'), false);
     }
@@ -173,11 +165,7 @@ test('P1-3: one-arg renderTableElements rejects javascript: in markdown cell', (
   });
   const table = els.find((el) => el.tag === 'table');
   assert.ok(table, 'native table expected');
-  assert.equal(
-    table.rows[0].c.includes('javascript:'),
-    false,
-    'unsafe scheme never renders',
-  );
+  assert.equal(table.rows[0].c.includes('javascript:'), false, 'unsafe scheme never renders');
   assert.equal(table.rows[0].c.includes('点我'), true, 'label preserved');
 });
 
@@ -186,9 +174,7 @@ test('P1-3: kv_cards path rejects javascript: and emits warning', () => {
   const els = renderTableElements(
     {
       columns: [{ name: 'link', display_name: '链接', data_type: 'markdown' }],
-      rows: [
-        { link: '[查看 Review](javascript:alert(1))'.repeat(8) },
-      ],
+      rows: [{ link: '[查看 Review](javascript:alert(1))'.repeat(8) }],
       page_size: 5,
       row_height: 'low',
       mode: 'kv_cards',
@@ -249,23 +235,10 @@ test('P1-7: table-card.mjs reads profile limits not hardcoded constants', () => 
     false,
     'resolveNormalizedMode must not use hardcoded NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH',
   );
-  assert.ok(
-    body.includes('resolveTableProfile'),
-    'must resolve the lower-layer table capability profile',
-  );
-  assert.ok(
-    body.includes('native_table_supported'),
-    'must honor profile.table.native_table_supported',
-  );
-  assert.ok(
-    src.includes('hard_limits'),
-    'must read hard limits from the capability profile',
-  );
-  assert.equal(
-    body.includes('120'),
-    false,
-    'resolveNormalizedMode must not hardcode the visual-width threshold',
-  );
+  assert.ok(body.includes('resolveTableProfile'), 'must resolve the lower-layer table capability profile');
+  assert.ok(body.includes('native_table_supported'), 'must honor profile.table.native_table_supported');
+  assert.ok(src.includes('hard_limits'), 'must read hard limits from the capability profile');
+  assert.equal(body.includes('120'), false, 'resolveNormalizedMode must not hardcode the visual-width threshold');
 });
 
 // ── Codex Round 1 P1 regression: embedded link sanitization ──
@@ -294,9 +267,11 @@ test('UX-009 P1: mixed safe and unsafe links in lark_md cell keep safe links and
     const elements = renderTableElements(
       {
         columns: [{ name: 'link', display_name: '链接', data_type: dataType }],
-        rows: [{
-          link: `前 ${safeOne} 中 [坏](javascript:alert(1)) 后 ${safeTwo}`,
-        }],
+        rows: [
+          {
+            link: `前 ${safeOne} 中 [坏](javascript:alert(1)) 后 ${safeTwo}`,
+          },
+        ],
         page_size: 5,
         row_height: 'low',
         mode: 'native_table',
@@ -318,10 +293,10 @@ test('UX-009 P1: mixed safe and unsafe links in lark_md cell keep safe links and
 
 test('UX-009 P1: multiple unsafe embedded links each warn and escape labels', () => {
   const warnings = [];
-  const elements = render(
-    ['A [**一**](javascript:alert(1)) B [二](data:text/html,<b>x</b>) C'],
-    { profile: FEISHU_CARD_V2_PROFILE, warnings },
-  );
+  const elements = render(['A [**一**](javascript:alert(1)) B [二](data:text/html,<b>x</b>) C'], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+  });
   const cell = elements.find((el) => el.tag === 'table').rows[0].link;
   assert.equal(cell.includes('javascript:'), false);
   assert.equal(cell.includes('data:text/html'), false);
@@ -374,10 +349,10 @@ test('UX-009 Round2 P1: nested bracket label cannot hide unsafe destination', ()
 
 test('UX-009 Round2 P1: image-wrapped label does not match inner safe link and miss outer unsafe link', () => {
   const warnings = [];
-  const elements = render(
-    ['[![alt](https://example.com/i.png)](javascript:alert(1))'],
-    { profile: FEISHU_CARD_V2_PROFILE, warnings },
-  );
+  const elements = render(['[![alt](https://example.com/i.png)](javascript:alert(1))'], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+  });
   const cell = elements.find((el) => el.tag === 'table').rows[0].link;
   assert.equal(cell.includes('javascript:'), false, 'outer unsafe URL removed');
   assert.equal(cell.includes('alt'), true, 'image alt label preserved');
@@ -447,7 +422,6 @@ test('UX-009 Round2 P1: angle-bracket destinations are validated with the same a
   assert.equal(safeEls.find((el) => el.tag === 'table').rows[0].link, safe);
   assert.deepEqual(safeWarnings, []);
 });
-
 
 // ── Codex Round 3 P2 regressions: code spans, titles, linear bracket scan ──
 
@@ -520,7 +494,10 @@ test('UX-009 Round3 P2: unsafe link with a title is still rejected and warned', 
 
 test('UX-009 Round3 P2: unmatched opening brackets scan in linear time', () => {
   const column = { name: 'link', display_name: '链接', data_type: 'markdown' };
-  for (const [size, limitMs] of [[20000, 150], [80000, 500]]) {
+  for (const [size, limitMs] of [
+    [20000, 150],
+    [80000, 500],
+  ]) {
     const input = '['.repeat(size);
     const warnings = [];
     const started = performance.now();
@@ -528,10 +505,7 @@ test('UX-009 Round3 P2: unmatched opening brackets scan in linear time', () => {
     const elapsed = performance.now() - started;
     assert.equal(output, input, `${size}: unmatched brackets pass through unchanged`);
     assert.deepEqual(warnings, []);
-    assert.ok(
-      elapsed < limitMs,
-      `${size} unmatched '[' took ${elapsed.toFixed(1)}ms (limit ${limitMs}ms)`,
-    );
+    assert.ok(elapsed < limitMs, `${size} unmatched '[' took ${elapsed.toFixed(1)}ms (limit ${limitMs}ms)`);
   }
 });
 
@@ -539,10 +513,10 @@ test('UX-009 Round3 P2: unmatched opening brackets scan in linear time', () => {
 
 test('UX-009 Round4 P1: rejected outer link with code span label cannot expose inner unsafe link', () => {
   const warnings = [];
-  const elements = render(
-    ['[see `[x](javascript:bad)` more](javascript:outer)'],
-    { profile: FEISHU_CARD_V2_PROFILE, warnings },
-  );
+  const elements = render(['[see `[x](javascript:bad)` more](javascript:outer)'], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+  });
   const cell = elements.find((el) => el.tag === 'table').rows[0].link;
   assert.equal(cell, 'see x more');
   assert.equal(cell.includes('javascript:'), false);
@@ -571,10 +545,7 @@ test('UX-009 Round4 P1: links unsupported profile does not expose code-span link
     markdown_cell_links_supported: false,
   });
   const warnings = [];
-  const elements = render(
-    ['[see `[x](javascript:bad)`](https://ok) more'],
-    { profile, warnings },
-  );
+  const elements = render(['[see `[x](javascript:bad)`](https://ok) more'], { profile, warnings });
   const cell = elements.find((el) => el.tag === 'table').rows[0].link;
   assert.equal(cell, 'see x more');
   assert.equal(cell.includes('javascript:'), false);
@@ -584,10 +555,10 @@ test('UX-009 Round4 P1: links unsupported profile does not expose code-span link
 
 test('UX-009 Round4 P1: rejected outer link with image-in-code-span cannot expose unsafe image syntax', () => {
   const warnings = [];
-  const elements = render(
-    ['[a `![i](javascript:bad)` b](javascript:outer)'],
-    { profile: FEISHU_CARD_V2_PROFILE, warnings },
-  );
+  const elements = render(['[a `![i](javascript:bad)` b](javascript:outer)'], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+  });
   const cell = elements.find((el) => el.tag === 'table').rows[0].link;
   assert.equal(cell, 'a !i b');
   assert.equal(cell.includes('javascript:'), false);

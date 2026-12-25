@@ -19,11 +19,7 @@
 import { renderBlocksToElementsGuarded } from './blocks.mjs';
 import { FEISHU_CARD_V2_PROFILE } from './im-capability.mjs';
 import { isPlainObject } from './internal/utils.mjs';
-import {
-  COMPOSER_DEFAULT_TIMEOUT_MS,
-  composeBlockSurface,
-  composeBlockSurfaceSync,
-} from './ui-composer.mjs';
+import { COMPOSER_DEFAULT_TIMEOUT_MS, composeBlockSurface, composeBlockSurfaceSync } from './ui-composer.mjs';
 
 export const L4_PIPELINE_FALLBACK_CODE = 'L4_PIPELINE_FALLBACK';
 
@@ -77,10 +73,7 @@ export function sanitizeL4Warning(warning) {
   if (!isPlainObject(warning, { allowNullPrototype: false })) return null;
   const filtered = {};
   for (const key of L4_WARNING_WHITELIST) {
-    if (
-      Object.hasOwn(warning, key) &&
-      warning[key] !== undefined
-    ) {
+    if (Object.hasOwn(warning, key) && warning[key] !== undefined) {
       filtered[key] = warning[key];
     }
   }
@@ -218,11 +211,10 @@ export async function runL4Pipeline(
       profile: activeProfile,
       layoutHint,
       adapter,
-      timeoutMs:
-        timeoutMs === undefined ? COMPOSER_DEFAULT_TIMEOUT_MS : timeoutMs,
+      timeoutMs: timeoutMs === undefined ? COMPOSER_DEFAULT_TIMEOUT_MS : timeoutMs,
     });
   } catch (error) {
-    return fallbackResult(classifyGuardedError(error));
+    return /** @type {any} */ (fallbackResult(classifyGuardedError(error)));
   }
   if (Array.isArray(composedResult.warnings) && composedResult.warnings.length > 0) {
     warningSink.push(...composedResult.warnings);
@@ -242,7 +234,7 @@ export async function runL4Pipeline(
     });
     elements = rendered.elements;
   } catch (error) {
-    return fallbackResult(classifyGuardedError(error));
+    return /** @type {any} */ (fallbackResult(classifyGuardedError(error)));
   }
 
   return {

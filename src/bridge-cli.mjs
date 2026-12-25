@@ -10,12 +10,7 @@ import { createLogger } from './logger.mjs';
 import { sanitizeError } from './error-redact.mjs';
 import { startBridge } from './bridge.mjs';
 import { loadSdk } from './sdk.mjs';
-import {
-  collectConfigSecrets,
-  consumeEnvFileFlag,
-  parseWrapperMetaFlags,
-  writeUsageError,
-} from './cli-helpers.mjs';
+import { collectConfigSecrets, consumeEnvFileFlag, parseWrapperMetaFlags, writeUsageError } from './cli-helpers.mjs';
 
 function usageText() {
   return [
@@ -69,7 +64,7 @@ export async function runBridgeCli(argv = [], io = {}) {
     }
     const envFlag = consumeEnvFileFlag(argv, index, envFile);
     if (envFlag) {
-      if (envFlag.error) return writeUsageError(stderr, 'agent-lark-bridge', envFlag.error);
+      if ('error' in envFlag) return writeUsageError(stderr, 'agent-lark-bridge', envFlag.error);
       envFile = envFlag.envFile;
       index = envFlag.nextIndex;
       continue;

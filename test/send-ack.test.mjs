@@ -4,12 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  DECISION_SEND_USAGE,
-  UsageError,
-  main,
-  parseDecisionSendArgs,
-} from '../src/decision-send-cli.mjs';
+import { DECISION_SEND_USAGE, UsageError, main, parseDecisionSendArgs } from '../src/decision-send-cli.mjs';
 import { createInboundInbox } from '../src/inbound-inbox.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { MCP_TOOLS, createMcpServer } from '../src/mcp-server.mjs';
@@ -109,7 +104,13 @@ function dispatchReady(inbox, messageId, chatId, at) {
   return inbox.recordFor(messageId);
 }
 
-function makeClient({ onCreate, createResult, createError, reaction = true, reactionError } = {}) {
+function makeClient({
+  onCreate = undefined,
+  createResult = undefined,
+  createError = undefined,
+  reaction = true,
+  reactionError = undefined,
+} = {}) {
   const calls = {
     create: [],
     patch: [],
@@ -396,17 +397,17 @@ test('V11-T4 AC-21: CLI preflight failure matrix exits 2 with one sanitized stde
     assert.equal(io.out, '', `${scenario.name} must not print stdout JSON`);
     const errLines = io.err.trim().split('\n');
     assert.equal(errLines.length, 1, `${scenario.name}: ${io.err}`);
-    assert.ok(
-      errLines[0].startsWith(`agent-lark-send: ${scenario.expected}: `),
-      `${scenario.name}: ${errLines[0]}`,
-    );
+    assert.ok(errLines[0].startsWith(`agent-lark-send: ${scenario.expected}: `), `${scenario.name}: ${errLines[0]}`);
     assert.equal(calls.create.length, 0, `${scenario.name}: zero Feishu send`);
     assert.equal(calls.lists.length, 0, `${scenario.name}: zero reaction`);
     assert.equal(calls.adds.length, 0, `${scenario.name}: zero reaction`);
     assert.equal(fs.existsSync(storePath), false, `${scenario.name}: zero store write`);
     if (scenario.expectSleeps !== undefined) {
       assert.equal(clock.sleeps.length, scenario.expectSleeps, scenario.name);
-      assert.ok(clock.sleeps.every((ms) => ms === 50), scenario.name);
+      assert.ok(
+        clock.sleeps.every((ms) => ms === 50),
+        scenario.name,
+      );
       if (scenario.expectSleeps === 40) {
         assert.equal(clock.value - baseTime, 2000, scenario.name);
       }
@@ -587,7 +588,17 @@ test('V11-T4 AC-22: already-acked CLI target short-circuits idempotently with ze
     const { client, calls } = makeClient();
     const io = captureIo();
     const code = await main(
-      ['--request', requestFile, '--chat-id', 'oc_test_chat', '--store', path.join(dir, 'store-text.json'), '--ack-message-id', 'om_done', '--no-reaction'],
+      [
+        '--request',
+        requestFile,
+        '--chat-id',
+        'oc_test_chat',
+        '--store',
+        path.join(dir, 'store-text.json'),
+        '--ack-message-id',
+        'om_done',
+        '--no-reaction',
+      ],
       {
         env: ackEnv(inboxDir),
         client,
@@ -664,9 +675,10 @@ test('V11-T4 AC-22/AC-23: success commits ACK after send/persist/readback and th
   assert.equal(calls.lists.length, 1);
   assert.equal(calls.lists[0].path.message_id, 'om_target');
   assert.equal(calls.lists[0].params.reaction_type, 'OnIt');
-  assert.deepEqual(calls.deletes.map((call) => call.path), [
-    { message_id: 'om_target', reaction_id: 'app_reaction_1' },
-  ]);
+  assert.deepEqual(
+    calls.deletes.map((call) => call.path),
+    [{ message_id: 'om_target', reaction_id: 'app_reaction_1' }],
+  );
   assert.equal(calls.adds.length, 1);
   assert.equal(calls.adds[0].path.message_id, 'om_target');
   assert.equal(calls.adds[0].data.reaction_type.emoji_type, 'DONE');
@@ -912,9 +924,7 @@ test('V11-T4 AC-24: feed-suppressed send skips ACK/reaction and omitting the fla
   assert.equal(second, 0, io2.err);
   const secondResult = JSON.parse(io2.out);
   assert.equal(secondResult.ok, true);
-  assert.ok(
-    (secondResult.warnings ?? []).some((warning) => warning.code === 'FEED_SUPPRESSED'),
-  );
+  assert.ok((secondResult.warnings ?? []).some((warning) => warning.code === 'FEED_SUPPRESSED'));
   assert.deepEqual(secondResult.ack, {
     ok: false,
     skipped: true,
@@ -1194,8 +1204,20 @@ test('V11-T4 AC-26: MCP rejects invalid/extra ack arguments before fs/network', 
     { template: 'pr-review', input: baseInput(), chat_id: 'oc_chat_1', ack_message_id: 'x'.repeat(257) },
     { template: 'pr-review', input: baseInput(), chat_id: 'oc_chat_1', ack_message_id: 'om_1', ack_lease_id: '' },
     { template: 'pr-review', input: baseInput(), chat_id: 'oc_chat_1', ack_message_id: 'om_1', ack_lease_id: '   ' },
-    { template: 'pr-review', input: baseInput(), chat_id: 'oc_chat_1', ack_message_id: 'om_1', ack_lease_id: 'lease\u0007' },
-    { template: 'pr-review', input: baseInput(), chat_id: 'oc_chat_1', ack_message_id: 'om_1', ack_lease_id: 'l'.repeat(129) },
+    {
+      template: 'pr-review',
+      input: baseInput(),
+      chat_id: 'oc_chat_1',
+      ack_message_id: 'om_1',
+      ack_lease_id: 'lease\u0007',
+    },
+    {
+      template: 'pr-review',
+      input: baseInput(),
+      chat_id: 'oc_chat_1',
+      ack_message_id: 'om_1',
+      ack_lease_id: 'l'.repeat(129),
+    },
   ];
   for (const args of invalidCases) {
     const parsed = await callTool(server, 1, 'send_decision_card', args);
@@ -1480,10 +1502,7 @@ test('V11-T4 AC-25/AC-26: MCP post-send ACK failure is visible, non-fatal, and r
   assert.equal(parsed.payload.reaction.ok, false);
   assert.equal(parsed.payload.reaction.added, 1);
   assert.equal(parsed.raw.includes(secret), false, 'secret must be scrubbed from reaction errors');
-  assert.ok(
-    capturingLogger.calls.length > 0,
-    'reaction warning still reaches a non-plain duck-typed logger',
-  );
+  assert.ok(capturingLogger.calls.length > 0, 'reaction warning still reaches a non-plain duck-typed logger');
   assert.equal(
     JSON.stringify(capturingLogger.calls).includes(secret),
     false,
@@ -1568,7 +1587,6 @@ test('V11-T4: template-mode live ACK preserves ack/reaction sanitization and non
   assert.match(textIo.out, /Inbound ACK: acked/);
   assert.equal(inbox.recordFor('om_tpl_text').state, 'acked');
 });
-
 
 test('V11-T4 (R1): invalid ack flags exit 2 before default chat resolution or any fs access', async (t) => {
   const dir = tmpDir(t);

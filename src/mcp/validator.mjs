@@ -15,9 +15,7 @@ export function validateSchema(schema, value, pathName, errors = []) {
       (schema.type === 'array' && Array.isArray(value)) ||
       (schema.type === 'string' && typeof value === 'string') ||
       (schema.type === 'boolean' && typeof value === 'boolean') ||
-      (schema.type === 'number' &&
-        typeof value === 'number' &&
-        Number.isFinite(value)) ||
+      (schema.type === 'number' && typeof value === 'number' && Number.isFinite(value)) ||
       (schema.type === 'integer' && Number.isInteger(value)) ||
       (schema.type === 'null' && value === null);
     if (!typeOk) {
@@ -52,19 +50,13 @@ export function validateSchema(schema, value, pathName, errors = []) {
   }
 
   if (typeof value === 'string') {
-    if (
-      typeof schema.minLength === 'number' &&
-      value.length < schema.minLength
-    ) {
+    if (typeof schema.minLength === 'number' && value.length < schema.minLength) {
       errors.push({
         path: pathName,
         why: `must be at least ${schema.minLength} characters`,
       });
     }
-    if (
-      typeof schema.maxLength === 'number' &&
-      value.length > schema.maxLength
-    ) {
+    if (typeof schema.maxLength === 'number' && value.length > schema.maxLength) {
       errors.push({
         path: pathName,
         why: `must be at most ${schema.maxLength} characters`,
@@ -87,9 +79,7 @@ export function validateSchema(schema, value, pathName, errors = []) {
   }
 
   if (isPlainObject(value)) {
-    const properties = isPlainObject(schema.properties)
-      ? schema.properties
-      : {};
+    const properties = isPlainObject(schema.properties) ? schema.properties : {};
     if (Array.isArray(schema.required)) {
       for (const field of schema.required) {
         if (!Object.hasOwn(value, field)) {
@@ -112,30 +102,19 @@ export function validateSchema(schema, value, pathName, errors = []) {
     }
     for (const [key, propertySchema] of Object.entries(properties)) {
       if (Object.hasOwn(value, key)) {
-        validateSchema(
-          propertySchema,
-          value[key],
-          `${pathName}.${key}`,
-          errors,
-        );
+        validateSchema(propertySchema, value[key], `${pathName}.${key}`, errors);
       }
     }
   }
 
   if (Array.isArray(value) && schema.type === 'array') {
-    if (
-      typeof schema.minItems === 'number' &&
-      value.length < schema.minItems
-    ) {
+    if (typeof schema.minItems === 'number' && value.length < schema.minItems) {
       errors.push({
         path: pathName,
         why: `must contain at least ${schema.minItems} items`,
       });
     }
-    if (
-      typeof schema.maxItems === 'number' &&
-      value.length > schema.maxItems
-    ) {
+    if (typeof schema.maxItems === 'number' && value.length > schema.maxItems) {
       errors.push({
         path: pathName,
         why: `must contain at most ${schema.maxItems} items`,
@@ -143,19 +122,14 @@ export function validateSchema(schema, value, pathName, errors = []) {
     }
     if (schema.items) {
       for (let index = 0; index < value.length; index += 1) {
-        validateSchema(
-          schema.items,
-          value[index],
-          `${pathName}[${index}]`,
-          errors,
-        );
+        validateSchema(schema.items, value[index], `${pathName}[${index}]`, errors);
       }
     }
   }
 
   if (Array.isArray(schema.oneOf)) {
-    const matches = schema.oneOf.filter((candidate) =>
-      validateSchema(candidate, value, pathName, []).length === 0,
+    const matches = schema.oneOf.filter(
+      (candidate) => validateSchema(candidate, value, pathName, []).length === 0,
     ).length;
     if (matches !== 1) {
       errors.push({
@@ -165,9 +139,7 @@ export function validateSchema(schema, value, pathName, errors = []) {
     }
   }
   if (Array.isArray(schema.anyOf)) {
-    const matches = schema.anyOf.some(
-      (candidate) => validateSchema(candidate, value, pathName, []).length === 0,
-    );
+    const matches = schema.anyOf.some((candidate) => validateSchema(candidate, value, pathName, []).length === 0);
     if (!matches) {
       errors.push({
         path: pathName,

@@ -11,10 +11,7 @@ import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { compilePrReviewInput } from '../src/templates/pr-review.mjs';
 import { registerComposerAdapter } from '../src/ui-composer.mjs';
 
-const ROOT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '..',
-);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = path.join(ROOT, 'bin', 'agent-lark-send.mjs');
 
 function runCli(args, options = {}) {
@@ -80,7 +77,16 @@ test('--schema requires --template and unknown templates fail cleanly', () => {
     ok: false,
     code: 'UNKNOWN_TEMPLATE',
     template: 'nope',
-    available_templates: ['contract-change', 'execution-blocked', 'info-request', 'pr-review', 'release-approval', 'resource-coordination', 'risk-authorization', 'tech-decision'],
+    available_templates: [
+      'contract-change',
+      'execution-blocked',
+      'info-request',
+      'pr-review',
+      'release-approval',
+      'resource-coordination',
+      'risk-authorization',
+      'tech-decision',
+    ],
   });
 });
 
@@ -135,28 +141,16 @@ test('--template pr-review --dry-run renders a Card 2.0 with blocks and no crede
     ['approve_merge', 'hold'],
   );
   for (const button of buttons) {
-    assert.deepEqual(button.behaviors, [
-      { type: 'callback', value: button.value },
-    ]);
+    assert.deepEqual(button.behaviors, [{ type: 'callback', value: button.value }]);
   }
 });
 
 test('missing evidence prints MISSING_REQUIRED_EVIDENCE JSON and exits non-zero', (t) => {
   const dir = tmpDir(t);
   const file = path.join(dir, 'incomplete.json');
-  fs.writeFileSync(
-    file,
-    JSON.stringify({ request_id: 'req_partial', verdict_summary: 'LGTM' }),
-    'utf8',
-  );
+  fs.writeFileSync(file, JSON.stringify({ request_id: 'req_partial', verdict_summary: 'LGTM' }), 'utf8');
   for (const extraArgs of [['--dry-run', '--json'], ['--dry-run']]) {
-    const result = runCli([
-      '--template',
-      'pr-review',
-      '--request',
-      file,
-      ...extraArgs,
-    ]);
+    const result = runCli(['--template', 'pr-review', '--request', file, ...extraArgs]);
     assert.notEqual(result.status, 0);
     const parsed = JSON.parse(result.stdout);
     assert.equal(parsed.ok, false);
@@ -225,9 +219,7 @@ test('live --template pr-review send uses the compiled card and registers the re
   assert.equal(content.header.template, 'green');
   assert.equal(collectByTag(content, 'button').length, 2);
   for (const button of collectByTag(content, 'button')) {
-    assert.deepEqual(button.behaviors, [
-      { type: 'callback', value: button.value },
-    ]);
+    assert.deepEqual(button.behaviors, [{ type: 'callback', value: button.value }]);
   }
 
   const store = new HitlRequestStore({ filePath: storeFile });
@@ -251,25 +243,23 @@ test('--list-templates prints pretty sorted builtin descriptors without credenti
     assert.equal(payload.ok, true);
     assert.deepEqual(
       payload.templates.map((entry) => entry.name),
-      ['contract-change', 'execution-blocked', 'info-request', 'pr-review', 'release-approval', 'resource-coordination', 'risk-authorization', 'tech-decision'],
+      [
+        'contract-change',
+        'execution-blocked',
+        'info-request',
+        'pr-review',
+        'release-approval',
+        'resource-coordination',
+        'risk-authorization',
+        'tech-decision',
+      ],
     );
-    assert.deepEqual(payload.templates.map((entry) => entry.source), [
-      'builtin',
-      'builtin',
-      'builtin',
-      'builtin',
-      'builtin',
-      'builtin',
-      'builtin',
-      'builtin',
-    ]);
+    assert.deepEqual(
+      payload.templates.map((entry) => entry.source),
+      ['builtin', 'builtin', 'builtin', 'builtin', 'builtin', 'builtin', 'builtin', 'builtin'],
+    );
     for (const entry of payload.templates) {
-      assert.deepEqual(Object.keys(entry).sort(), [
-        'description',
-        'name',
-        'source',
-        'version',
-      ]);
+      assert.deepEqual(Object.keys(entry).sort(), ['description', 'name', 'source', 'version']);
       assert.equal(entry.version, '1.0');
       assert.equal(typeof entry.description, 'string');
     }
@@ -300,10 +290,10 @@ test('CLI rejects invalid --list-templates and --schema combinations', () => {
 
 test('--template contract-change/tech-decision --schema matches runtime schema and scrub', () => {
   const secret = 'cli-schema-secret';
-  for (const [name, getSchema] of [
+  for (const [name, getSchema] of /** @type {any[]} */ ([
     ['contract-change', () => JSON.parse(JSON.stringify(exampleSchema('contract-change')))],
     ['tech-decision', () => JSON.parse(JSON.stringify(exampleSchema('tech-decision')))],
-  ]) {
+  ])) {
     const result = runCli(['--template', name, '--schema'], {
       env: { LARK_APP_SECRET: secret, FEISHU_APP_SECRET: secret },
     });
@@ -324,43 +314,34 @@ test('--template contract-change/tech-decision --schema matches runtime schema a
     ok: false,
     code: 'UNKNOWN_TEMPLATE',
     template: 'ghost',
-    available_templates: ['contract-change', 'execution-blocked', 'info-request', 'pr-review', 'release-approval', 'resource-coordination', 'risk-authorization', 'tech-decision'],
+    available_templates: [
+      'contract-change',
+      'execution-blocked',
+      'info-request',
+      'pr-review',
+      'release-approval',
+      'resource-coordination',
+      'risk-authorization',
+      'tech-decision',
+    ],
   });
 });
 
 function exampleSchema(name) {
   // Deferred import keeps this helper synchronous inside test closures.
-  const schemaPath = path.join(
-    ROOT,
-    'skills',
-    'agent-lark-ui',
-    'references',
-    `${name}.json`,
-  );
+  const schemaPath = path.join(ROOT, 'skills', 'agent-lark-ui', 'references', `${name}.json`);
   return JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
 }
 
 test('--dry-run works for contract-change and tech-decision examples', () => {
-  const expectations = [
-    [
-      'contract-change',
-      'req_contract_change_example_001',
-      'approve_contract',
-    ],
+  const expectations = /** @type {any[]} */ ([
+    ['contract-change', 'req_contract_change_example_001', 'approve_contract'],
     ['tech-decision', 'req_tech_decision_example_001', 'approve_decision'],
-  ];
+  ]);
   for (const [name, requestId, firstOption] of expectations) {
-    const result = runCli(
-      [
-        '--template',
-        name,
-        '--request',
-        `examples/${name}-request.json`,
-        '--dry-run',
-        '--json',
-      ],
-      { env: { LARK_APP_SECRET: 'dryrun-secret-value' } },
-    );
+    const result = runCli(['--template', name, '--request', `examples/${name}-request.json`, '--dry-run', '--json'], {
+      env: { LARK_APP_SECRET: 'dryrun-secret-value' },
+    });
     assert.equal(result.status, 0, `${name}: ${result.stderr}`);
     assert.equal(result.stdout.includes('dryrun-secret-value'), false);
     const parsed = JSON.parse(result.stdout);
@@ -426,15 +407,12 @@ test('CLI template stdout/stderr sanitize active env secrets and controls', (t) 
   input.evidence_markdown = `Evidence ${secret}\r\nline2`;
   const file = path.join(dir, 'secret.json');
   fs.writeFileSync(file, JSON.stringify(input), 'utf8');
-  const result = runCli(
-    ['--template', 'contract-change', '--request', file, '--dry-run', '--json'],
-    {
-      env: {
-        LARK_APP_SECRET: secret,
-        AGENT_WEBHOOK_URL: 'https://open.feishu.cn/hook/secret-hook',
-      },
+  const result = runCli(['--template', 'contract-change', '--request', file, '--dry-run', '--json'], {
+    env: {
+      LARK_APP_SECRET: secret,
+      AGENT_WEBHOOK_URL: 'https://open.feishu.cn/hook/secret-hook',
     },
-  );
+  });
   assert.equal(result.status, 0, result.stderr);
   const text = `${result.stdout}\n${result.stderr}`;
   for (const forbidden of [
@@ -493,17 +471,7 @@ test('live template send sanitizes outbound card/request with config secret', as
   };
   const io = captureIo();
   const code = await main(
-    [
-      '--template',
-      'tech-decision',
-      '--request',
-      file,
-      '--chat-id',
-      'oc_test_chat',
-      '--store',
-      storeFile,
-      '--json',
-    ],
+    ['--template', 'tech-decision', '--request', file, '--chat-id', 'oc_test_chat', '--store', storeFile, '--json'],
     {
       env: {
         LARK_APP_ID: 'cli_test',
@@ -546,10 +514,14 @@ test('CLI --layout-hint compact/executive/detailed thread into the compile conte
   };
   for (const [hint, types] of Object.entries(expectations)) {
     const result = runCli([
-      '--template', 'pr-review',
-      '--request', 'examples/pr-review-request.json',
-      '--dry-run', '--json',
-      '--layout-hint', hint,
+      '--template',
+      'pr-review',
+      '--request',
+      'examples/pr-review-request.json',
+      '--dry-run',
+      '--json',
+      '--layout-hint',
+      hint,
     ]);
     assert.equal(result.status, 0, `${hint}: ${result.stderr}`);
     const parsed = JSON.parse(result.stdout);
@@ -564,10 +536,14 @@ test('CLI --layout-hint compact/executive/detailed thread into the compile conte
 
 test('CLI rejects an invalid --layout-hint fail-closed before Feishu', () => {
   const result = runCli([
-    '--template', 'pr-review',
-    '--request', 'examples/pr-review-request.json',
-    '--dry-run', '--json',
-    '--layout-hint', 'ultra',
+    '--template',
+    'pr-review',
+    '--request',
+    'examples/pr-review-request.json',
+    '--dry-run',
+    '--json',
+    '--layout-hint',
+    'ultra',
   ]);
   assert.equal(result.status, 2);
   assert.match(result.stderr, /--layout-hint must be one of/);
@@ -575,26 +551,37 @@ test('CLI rejects an invalid --layout-hint fail-closed before Feishu', () => {
 
 test('CLI --capability-profile default is feishu_card_v2 and unknown fails closed', () => {
   const def = runCli([
-    '--template', 'pr-review',
-    '--request', 'examples/pr-review-request.json',
-    '--dry-run', '--json',
+    '--template',
+    'pr-review',
+    '--request',
+    'examples/pr-review-request.json',
+    '--dry-run',
+    '--json',
   ]);
   assert.equal(def.status, 0, def.stderr);
 
   const known = runCli([
-    '--template', 'pr-review',
-    '--request', 'examples/pr-review-request.json',
-    '--dry-run', '--json',
-    '--capability-profile', 'feishu_card_v2',
+    '--template',
+    'pr-review',
+    '--request',
+    'examples/pr-review-request.json',
+    '--dry-run',
+    '--json',
+    '--capability-profile',
+    'feishu_card_v2',
   ]);
   assert.equal(known.status, 0, known.stderr);
   assert.equal(JSON.parse(known.stdout).ok, true);
 
   const unknown = runCli([
-    '--template', 'pr-review',
-    '--request', 'examples/pr-review-request.json',
-    '--dry-run', '--json',
-    '--capability-profile', 'wechat_card_v1',
+    '--template',
+    'pr-review',
+    '--request',
+    'examples/pr-review-request.json',
+    '--dry-run',
+    '--json',
+    '--capability-profile',
+    'wechat_card_v1',
   ]);
   assert.equal(unknown.status, 2);
   assert.match(unknown.stderr, /--capability-profile "wechat_card_v1" is not a known profile/);
@@ -602,20 +589,28 @@ test('CLI --capability-profile default is feishu_card_v2 and unknown fails close
 
 test('CLI --composer-timeout validates the budget and threads through dry-run', () => {
   const ok = runCli([
-    '--template', 'pr-review',
-    '--request', 'examples/pr-review-request.json',
-    '--dry-run', '--json',
-    '--composer-timeout', '500',
+    '--template',
+    'pr-review',
+    '--request',
+    'examples/pr-review-request.json',
+    '--dry-run',
+    '--json',
+    '--composer-timeout',
+    '500',
   ]);
   assert.equal(ok.status, 0, ok.stderr);
   assert.equal(JSON.parse(ok.stdout).ok, true);
 
   for (const bad of ['abc', '-5', '1.5']) {
     const result = runCli([
-      '--template', 'pr-review',
-      '--request', 'examples/pr-review-request.json',
-      '--dry-run', '--json',
-      '--composer-timeout', bad,
+      '--template',
+      'pr-review',
+      '--request',
+      'examples/pr-review-request.json',
+      '--dry-run',
+      '--json',
+      '--composer-timeout',
+      bad,
     ]);
     assert.equal(result.status, 2, `--composer-timeout ${bad}`);
     assert.match(result.stderr, /--composer-timeout/);
@@ -624,9 +619,12 @@ test('CLI --composer-timeout validates the budget and threads through dry-run', 
 
 test('CLI composer flags require --template (no silent ignore)', () => {
   const result = runCli([
-    '--request', 'examples/pr-review-request.json',
-    '--dry-run', '--json',
-    '--layout-hint', 'compact',
+    '--request',
+    'examples/pr-review-request.json',
+    '--dry-run',
+    '--json',
+    '--layout-hint',
+    'compact',
   ]);
   assert.equal(result.status, 2);
   assert.match(result.stderr, /--layout-hint requires --template/);
@@ -649,10 +647,14 @@ test('P1-2 (R3): main() invokes a programmatically registered ComposerAdapter th
   const io = captureIo();
   const code = await main(
     [
-      '--template', 'pr-review',
-      '--request', 'examples/pr-review-request.json',
-      '--dry-run', '--json',
-      '--composer-timeout', '500',
+      '--template',
+      'pr-review',
+      '--request',
+      'examples/pr-review-request.json',
+      '--dry-run',
+      '--json',
+      '--composer-timeout',
+      '500',
     ],
     io,
   );
@@ -699,9 +701,11 @@ test('P1-2 (R3): main() falls back to core with a warning when the registered ad
   const lines = result.stdout.trim().split('\n');
   const payload = JSON.parse(lines[lines.length - 1]);
   assert.equal(payload.ok, true);
-  assert.deepEqual(payload.warnings ?? [], [
-    { code: 'COMPOSER_ADAPTER_FALLBACK', reason: 'error', adapter: 'probe-r3-cli-throw' },
-  ], 'the CLI path surfaces the adapter fallback warning');
+  assert.deepEqual(
+    payload.warnings ?? [],
+    [{ code: 'COMPOSER_ADAPTER_FALLBACK', reason: 'error', adapter: 'probe-r3-cli-throw' }],
+    'the CLI path surfaces the adapter fallback warning',
+  );
   assert.equal(
     JSON.stringify(payload.card).includes('CLI-ADAPTER-MARKER'),
     false,

@@ -56,14 +56,7 @@ const ONBOARDING = 'docs/AGENT-ONBOARDING.md';
 const MINIMAL_JSON = 'docs/permissions/feishu-minimal-send.json';
 const FULL_JSON = 'docs/permissions/feishu-full-bridge.json';
 
-const REQUIRED_FILES = Object.freeze([
-  README,
-  QUICKSTART,
-  INTEGRATIONS,
-  ONBOARDING,
-  MINIMAL_JSON,
-  FULL_JSON,
-]);
+const REQUIRED_FILES = Object.freeze([README, QUICKSTART, INTEGRATIONS, ONBOARDING, MINIMAL_JSON, FULL_JSON]);
 const USER_DOCS = Object.freeze([README, QUICKSTART, INTEGRATIONS, ONBOARDING]);
 const FILES_CHECKED = 1 + REQUIRED_FILES.length;
 const EXPECTED_NPM_SCRIPT = 'node scripts/user-docs-onboarding-guard.mjs';
@@ -158,13 +151,7 @@ export function limitationTokensFor(version) {
 }
 
 export function onboardingPhrasesFor(version) {
-  return [
-    'never echo',
-    'explicit confirmation',
-    'npm install -g agent-lark-ui',
-    `v${version}`,
-    'FEISHU_DOMAIN',
-  ];
+  return ['never echo', 'explicit confirmation', 'npm install -g agent-lark-ui', `v${version}`, 'FEISHU_DOMAIN'];
 }
 
 export const PUBLISHED_ERA_FORBIDDEN = Object.freeze([
@@ -256,12 +243,7 @@ function isPlainObject(value) {
 
 function isWithinRoot(realRoot, target) {
   const relative = path.relative(realRoot, target);
-  return (
-    relative !== '' &&
-    relative !== '..' &&
-    !relative.startsWith(`..${path.sep}`) &&
-    !path.isAbsolute(relative)
-  );
+  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 function readRootFile(root, rel) {
@@ -432,11 +414,7 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
       continue;
     }
     if (!arrayEquals(parsed.scopes.tenant, spec.scopes)) {
-      add(
-        'R1_SCOPE_SET',
-        spec.rel,
-        `${path.basename(spec.rel)} tenant scopes must equal the locked ${spec.label} set`,
-      );
+      add('R1_SCOPE_SET', spec.rel, `${path.basename(spec.rel)} tenant scopes must equal the locked ${spec.label} set`);
     }
   }
 
@@ -493,19 +471,11 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
           'README.md configuration section is missing required row/text: AGENT_LARK_DEFAULT_TITLE table row',
         );
       } else if (!configRows.some((cells) => cells[1].includes(README_CONFIG_TEXT))) {
-        add(
-          'R2_CONFIG_TABLE',
-          README,
-          'README.md configuration section is missing required row/text: 通知',
-        );
+        add('R2_CONFIG_TABLE', README, 'README.md configuration section is missing required row/text: 通知');
       }
     }
     if (readme.includes(README_FORBIDDEN_LITERAL)) {
-      add(
-        'R2_FORBIDDEN_TOKEN',
-        README,
-        'README.md must not contain the literal NUL/C0/C1',
-      );
+      add('R2_FORBIDDEN_TOKEN', README, 'README.md must not contain the literal NUL/C0/C1');
     }
   }
 
@@ -641,18 +611,10 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
         add('R3_NODE_BIN', rel, `${rel} contains a repository-relative 'node bin/' command`);
       }
       if (CP_ENV_PATTERN.test(line)) {
-        add(
-          'R3_CP_ENV',
-          rel,
-          `${rel} contains the broken bare '.env.example -> .env' copy command`,
-        );
+        add('R3_CP_ENV', rel, `${rel} contains the broken bare '.env.example -> .env' copy command`);
       }
       if (SAMPLE_PATH_PATTERN.test(line)) {
-        add(
-          'R3_SAMPLE_PATH',
-          rel,
-          `${rel} contains a clone-relative examples/ path in a normative command`,
-        );
+        add('R3_SAMPLE_PATH', rel, `${rel} contains a clone-relative examples/ path in a normative command`);
       }
       if (REGISTRY_INSTALL_PATTERN.test(line) || NPX_REGISTRY_INSTALL_PATTERN.test(line)) {
         hasRegistryInstall = true;
@@ -660,11 +622,7 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
       const lowerLine = line.toLowerCase();
       for (const phrase of PUBLISHED_ERA_FORBIDDEN) {
         if (lowerLine.includes(phrase.toLowerCase())) {
-          add(
-            'R2_UNPUBLISHED_CLAIM',
-            rel,
-            `${rel}:${lineIndex + 1} contains unpublished-era claim: ${phrase}`,
-          );
+          add('R2_UNPUBLISHED_CLAIM', rel, `${rel}:${lineIndex + 1} contains unpublished-era claim: ${phrase}`);
         }
       }
     }
@@ -844,9 +802,7 @@ function scanHygiene(content, rel, add) {
 
 function formatHuman(result) {
   if (result.ok) return 'docs-onboarding-guard: OK\n';
-  const lines = result.findings.map(
-    (finding) => `${finding.rule} ${finding.file}: ${finding.message}\n`,
-  );
+  const lines = result.findings.map((finding) => `${finding.rule} ${finding.file}: ${finding.message}\n`);
   lines.push(`docs-onboarding-guard: ${result.findings.length} finding(s)\n`);
   return lines.join('');
 }

@@ -13,7 +13,7 @@ export class ImageSendError extends Error {
    * @param {string} message
    * @param {{code?: string, cause?: unknown}} [options]
    */
-  constructor(message, { code = 'IMAGE_SEND_ERROR', cause } = {}) {
+  constructor(message, { code = 'IMAGE_SEND_ERROR', cause = undefined } = {}) {
     super(message, cause ? { cause } : undefined);
     this.name = 'ImageSendError';
     this.code = code;
@@ -24,20 +24,18 @@ export class ImageSendError extends Error {
  * Build a Card 2.0 message containing one `img` component and an optional
  * Markdown caption.
  *
- * @param {object} params
- * @param {string} params.imageKey
+ * @param {object} [params]
+ * @param {string} [params.imageKey]
  * @param {string} [params.title]
  * @param {string} [params.caption]
  * @param {string} [params.alt]
  */
-export function buildImageCard({ imageKey, title, caption, alt } = {}) {
+export function buildImageCard({ imageKey = undefined, title = undefined, caption = undefined, alt = undefined } = {}) {
   const cleanTitle = typeof title === 'string' ? title.trim() : '';
-  const altText =
-    typeof alt === 'string' && alt.trim() !== ''
-      ? alt.trim()
-      : cleanTitle || 'image';
+  const altText = typeof alt === 'string' && alt.trim() !== '' ? alt.trim() : cleanTitle || 'image';
   const img = buildImageElement({ img_key: imageKey, alt: altText });
 
+  /** @type {Record<string, any>[]} */
   const elements = [img];
   if (typeof caption === 'string' && caption.trim() !== '') {
     elements.push({ tag: 'markdown', content: caption.trim() });
@@ -60,11 +58,11 @@ export function buildImageCard({ imageKey, title, caption, alt } = {}) {
 /**
  * Upload a local image and send it to a Feishu chat or as a reply.
  *
- * @param {object} params
- * @param {object} params.client Feishu SDK client
- * @param {{type: 'chat'|'message', id: string}} params.target
- * @param {string} params.imagePath
- * @param {'image'|'card'} [params.mode]
+ * @param {object} [params]
+ * @param {object} [params.client] Feishu SDK client
+ * @param {{type: string, id: string}} [params.target]
+ * @param {string} [params.imagePath]
+ * @param {string} [params.mode]
  * @param {string} [params.title]
  * @param {string} [params.caption]
  * @param {string} [params.alt]
@@ -74,16 +72,16 @@ export function buildImageCard({ imageKey, title, caption, alt } = {}) {
  * @param {string[]} [params.secrets]
  */
 export async function sendImageMessage({
-  client,
-  target,
-  imagePath,
+  client = undefined,
+  target = undefined,
+  imagePath = undefined,
   mode = 'image',
-  title,
-  caption,
-  alt,
+  title = undefined,
+  caption = undefined,
+  alt = undefined,
   maxBytes = MAX_UPLOAD_BYTES,
   imageType = 'message',
-  logger,
+  logger = undefined,
   secrets = [],
 } = {}) {
   if (!client?.im?.image?.create) {
@@ -91,20 +89,12 @@ export async function sendImageMessage({
       code: 'CLIENT_UNAVAILABLE',
     });
   }
-  if (
-    !target ||
-    !['chat', 'message'].includes(target.type) ||
-    typeof target.id !== 'string' ||
-    target.id === ''
-  ) {
+  if (!target || !['chat', 'message'].includes(target.type) || typeof target.id !== 'string' || target.id === '') {
     throw new ImageSendError('Invalid image send target.', {
       code: 'INVALID_TARGET',
     });
   }
-  const sender =
-    target.type === 'message'
-      ? client?.im?.message?.reply
-      : client?.im?.message?.create;
+  const sender = target.type === 'message' ? client?.im?.message?.reply : client?.im?.message?.create;
   if (typeof sender !== 'function') {
     throw new ImageSendError('Feishu SDK client is not available.', {
       code: 'CLIENT_UNAVAILABLE',
@@ -126,9 +116,7 @@ export async function sendImageMessage({
     });
   } catch (error) {
     const raw = scrubConfiguredSecrets(error?.message ?? String(error), secrets);
-    const message = /^Failed to upload image/i.test(raw)
-      ? raw
-      : `Failed to upload image: ${raw}`;
+    const message = /^Failed to upload image/i.test(raw) ? raw : `Failed to upload image: ${raw}`;
     throw new ImageSendError(message, {
       code: error instanceof MediaError ? error.code : 'UPLOAD_FAILED',
       cause: error,
@@ -175,10 +163,9 @@ export async function sendImageMessage({
   if (!response || (typeof response.code === 'number' && response.code !== 0)) {
     const code = response?.code ?? 'unknown';
     const msg = scrubConfiguredSecrets(response?.msg ?? 'unknown error', secrets);
-    throw new ImageSendError(
-      `Feishu API rejected the image message: code=${code} msg=${msg}`,
-      { code: 'FEISHU_API_ERROR' },
-    );
+    throw new ImageSendError(`Feishu API rejected the image message: code=${code} msg=${msg}`, {
+      code: 'FEISHU_API_ERROR',
+    });
   }
 
   const messageId = response?.data?.message_id ?? null;

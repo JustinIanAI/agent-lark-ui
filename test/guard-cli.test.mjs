@@ -6,13 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import {
-  UsageError,
-  executeGuardCli,
-  isEntrypoint,
-  parseGuardArgs,
-  runGuardCli,
-} from '../scripts/lib/guard-cli.mjs';
+import { UsageError, executeGuardCli, isEntrypoint, parseGuardArgs, runGuardCli } from '../scripts/lib/guard-cli.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const GUARD_SCRIPTS = [
@@ -69,14 +63,11 @@ test('parseGuardArgs supports script-specific booleanFlags and valueFlags', () =
   });
   assert.equal(tarballOpts.skipPack, true);
 
-  const versionOpts = parseGuardArgs(
-    ['--skip-runtime', '--expected-version=1.2.3+build=42'],
-    {
-      defaultRoot: '/default',
-      booleanFlags: { '--skip-runtime': { key: 'runRuntime', defaultValue: true, value: false } },
-      valueFlags: { '--expected-version': { key: 'expectedVersion', defaultValue: undefined } },
-    },
-  );
+  const versionOpts = parseGuardArgs(['--skip-runtime', '--expected-version=1.2.3+build=42'], {
+    defaultRoot: '/default',
+    booleanFlags: { '--skip-runtime': { key: 'runRuntime', defaultValue: true, value: false } },
+    valueFlags: { '--expected-version': { key: 'expectedVersion', defaultValue: undefined } },
+  });
   assert.equal(versionOpts.runRuntime, false);
   assert.equal(versionOpts.expectedVersion, '1.2.3+build=42');
 

@@ -4,11 +4,7 @@
 
 import path from 'node:path';
 
-import {
-  computeDecisionMetrics,
-  createAuditLog,
-  reconcileFromStoreAsync,
-} from '../../audit-metrics.mjs';
+import { computeDecisionMetrics, createAuditLog, reconcileFromStoreAsync } from '../../audit-metrics.mjs';
 import { resolveAuditPath, resolveOutboxPath } from '../../config.mjs';
 import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import { invalidToolArguments } from '../validator.mjs';
@@ -28,13 +24,9 @@ export function createMetricsHandler(ctx) {
     // `{ since: 'bad-time', reconcile: true }` must fail with
     // INVALID_TOOL_ARGUMENTS and ZERO disk writes (no audit load, no
     // reconcile pass, no store open).
-    const sinceRaw =
-      typeof args.since === 'string' && args.since !== '' ? args.since : null;
+    const sinceRaw = typeof args.since === 'string' && args.since !== '' ? args.since : null;
     const sinceMs = sinceRaw === null ? null : Date.parse(sinceRaw);
-    if (
-      sinceRaw !== null &&
-      (sinceMs === null || !Number.isFinite(sinceMs))
-    ) {
+    if (sinceRaw !== null && (sinceMs === null || !Number.isFinite(sinceMs))) {
       return invalidToolArguments('get_decision_metrics', [
         {
           path: 'arguments.since',
@@ -65,17 +57,11 @@ export function createMetricsHandler(ctx) {
     const resolveOptionalPath = (envKeys, configValue, resolver) => {
       for (const key of envKeys) {
         if (typeof env_[key] === 'string' && env_[key].trim() !== '') {
-          return path.resolve(
-            serverOptions.cwd ?? process.cwd(),
-            env_[key].trim(),
-          );
+          return path.resolve(serverOptions.cwd ?? process.cwd(), env_[key].trim());
         }
       }
       if (typeof configValue === 'string' && configValue.trim() !== '') {
-        return path.resolve(
-          serverOptions.cwd ?? process.cwd(),
-          configValue.trim(),
-        );
+        return path.resolve(serverOptions.cwd ?? process.cwd(), configValue.trim());
       }
       try {
         return resolver(configResolverOpts);
@@ -173,10 +159,7 @@ export function createMetricsHandler(ctx) {
         ok: false,
         code: 'STORE_ERROR',
         tool: 'get_decision_metrics',
-        message: scrubConfiguredSecrets(
-          error?.message ?? 'decision metrics failed',
-          secrets,
-        ).split(/\r?\n/)[0],
+        message: scrubConfiguredSecrets(error?.message ?? 'decision metrics failed', secrets).split(/\r?\n/)[0],
       };
     }
   };

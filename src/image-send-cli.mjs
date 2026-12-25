@@ -67,13 +67,7 @@ const VALUE_FLAGS = new Set([
   '--env-file',
   '--done-emoji',
 ]);
-const BOOLEAN_FLAGS = new Set([
-  '--dry-run',
-  '--json',
-  '--no-reaction',
-  '--help',
-  '-h',
-]);
+const BOOLEAN_FLAGS = new Set(['--dry-run', '--json', '--no-reaction', '--help', '-h']);
 
 /**
  * Parse CLI arguments and validate required combinations.
@@ -131,11 +125,7 @@ export function parseImageSendArgs(argv = [], parserOptions = {}) {
     if (value === undefined) {
       index += 1;
       value = args[index];
-      if (
-        value === undefined ||
-        BOOLEAN_FLAGS.has(value) ||
-        VALUE_FLAGS.has(value.split('=')[0])
-      ) {
+      if (value === undefined || BOOLEAN_FLAGS.has(value) || VALUE_FLAGS.has(value.split('=')[0])) {
         throw new UsageError(`Missing value for ${flag}.`);
       }
     }
@@ -176,9 +166,7 @@ export function parseImageSendArgs(argv = [], parserOptions = {}) {
   if (!opts.image) throw new UsageError('--image <path> is required.');
   if (!opts.dryRun && !opts.messageId && !opts.chatId && defaultChatId) {
     if (!isValidChatId(defaultChatId)) {
-      throw new UsageError(
-        'FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)',
-      );
+      throw new UsageError('FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)');
     }
     opts.chatId = defaultChatId;
   }
@@ -252,9 +240,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     }
   }
 
-  const target = opts.messageId
-    ? { type: 'message', id: opts.messageId }
-    : { type: 'chat', id: opts.chatId };
+  const target = opts.messageId ? { type: 'message', id: opts.messageId } : { type: 'chat', id: opts.chatId };
   const maxBytes = io.maxBytes ?? MAX_UPLOAD_BYTES;
 
   let imageInfo;
@@ -343,10 +329,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     // bridge's working reaction with the done reaction. Best-effort only —
     // `completeMessageReaction` never throws and never fails delivery.
     if (target.type === 'message' && !opts.noReaction && opts.doneEmoji !== '') {
-      const doneEmoji =
-        opts.doneEmoji !== undefined
-          ? opts.doneEmoji
-          : (config.doneEmoji ?? DEFAULT_DONE_EMOJI);
+      const doneEmoji = opts.doneEmoji !== undefined ? opts.doneEmoji : (config.doneEmoji ?? DEFAULT_DONE_EMOJI);
       result.reaction = await completeMessageReaction(client, {
         messageId: target.id,
         workingEmoji: config.ackEmoji ?? DEFAULT_ACK_EMOJI,
@@ -364,9 +347,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     }
     return 0;
   } catch (error) {
-    stderrWrite(
-      `agent-lark-image: ${scrubSecrets(error?.message ?? error, [config.appSecret])}`,
-    );
+    stderrWrite(`agent-lark-image: ${scrubSecrets(error?.message ?? error, [config.appSecret])}`);
     return error instanceof UsageError ? 2 : 1;
   }
 }

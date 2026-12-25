@@ -43,6 +43,10 @@ export const AUDIT_EVENT_KINDS = new Set([
 ]);
 
 export class AuditLogError extends Error {
+  /**
+   * @param {string} message
+   * @param {{ cause?: unknown }} [options]
+   */
   constructor(message, { cause } = {}) {
     super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'AuditLogError';
@@ -64,6 +68,9 @@ function maskedDisplayForm(openId) {
   return `${text.slice(0, 4)}****${text.slice(-4)}`;
 }
 
+/**
+ * @param {{ events?: any[], outboxStatus?: any, now?: any, corruptLinesSkipped?: number }} [options]
+ */
 export function computeDecisionMetrics({ events, outboxStatus, now, corruptLinesSkipped } = {}) {
   const list = Array.isArray(events) ? events : [];
   const counts = {
@@ -133,8 +140,7 @@ export function computeDecisionMetrics({ events, outboxStatus, now, corruptLines
     if (latest.event === 'decision_applied') appliedSet.add(id);
     else if (latest.event === 'decision_failed') failedSet.add(id);
   }
-  const closed_loop_rate =
-    resolvedCount === 0 ? null : (appliedSet.size + failedSet.size) / resolvedCount;
+  const closed_loop_rate = resolvedCount === 0 ? null : (appliedSet.size + failedSet.size) / resolvedCount;
 
   // Latency samples: response latency dedupes STRICTLY by request_id
   // (resolved + applied for one request_id = one sample); execution
@@ -192,13 +198,13 @@ export function computeDecisionMetrics({ events, outboxStatus, now, corruptLines
     counts_by_state: counts,
     closed_loop_rate,
     response_latency_ms: {
-      p50: percentile(responseSamples, 0.50),
+      p50: percentile(responseSamples, 0.5),
       p95: percentile(responseSamples, 0.95),
       avg: avgOf(responseSamples),
       samples: responseSamples.length,
     },
     execution_latency_ms: {
-      p50: percentile(executionSamples, 0.50),
+      p50: percentile(executionSamples, 0.5),
       p95: percentile(executionSamples, 0.95),
       avg: avgOf(executionSamples),
       samples: executionSamples.length,
@@ -252,13 +258,7 @@ function buildReconcilePayload(record, { kind, nowIso, auditLog, deferActorHash 
     resolved_at: resolution?.resolved_at ?? null,
     reported_at: execution?.reported_at ?? null,
     outcome:
-      status === 'resolved'
-        ? 'resolved'
-        : status === 'applied'
-          ? 'applied'
-          : status === 'failed'
-            ? 'failed'
-            : status,
+      status === 'resolved' ? 'resolved' : status === 'applied' ? 'applied' : status === 'failed' ? 'failed' : status,
     ...actorFields,
     kind: record?.request?.kind ?? null,
     choice_id: resolution?.choice_id ?? null,
@@ -266,6 +266,9 @@ function buildReconcilePayload(record, { kind, nowIso, auditLog, deferActorHash 
   };
 }
 
+/**
+ * @param {{ store?: any, auditLog?: any, now?: () => string }} [options]
+ */
 export function reconcileFromStore({ store, auditLog, now } = {}) {
   if (!store || typeof store.list !== 'function') {
     throw new AuditLogError('store must expose list().');
@@ -296,6 +299,9 @@ export function reconcileFromStore({ store, auditLog, now } = {}) {
   return { backfilled };
 }
 
+/**
+ * @param {{ store?: any, auditLog?: any, now?: () => string, existingEvents?: any[] }} [options]
+ */
 export async function reconcileFromStoreAsync({ store, auditLog, now, existingEvents } = {}) {
   if (!store || typeof store.list !== 'function') {
     throw new AuditLogError('store must expose list().');
@@ -336,9 +342,7 @@ export async function reconcileFromStoreAsync({ store, auditLog, now, existingEv
       auditLog,
       deferActorHash: hasRecordAsync,
     });
-    const recorded = hasRecordAsync
-      ? await auditLog.recordAsync(payload)
-      : auditLog.record(payload);
+    const recorded = hasRecordAsync ? await auditLog.recordAsync(payload) : auditLog.record(payload);
     backfilledEvents.push(recorded);
     existing.add(key);
   }
@@ -348,6 +352,9 @@ export async function reconcileFromStoreAsync({ store, auditLog, now, existingEv
   };
 }
 
+/**
+ * @param {{ filePath?: string | null, now?: () => string, scrubber?: ((text: string) => string) | null, salt?: string, maxFileBytes?: number }} [options]
+ */
 export function createAuditLog({
   filePath = null,
   now = () => new Date().toISOString(),
@@ -1052,7 +1059,11 @@ export function createAuditLog({
       shiftRename(resolvedPath, first);
       if (!stillOurs()) return;
       try {
-        const fd = fs.openSync(resolvedPath, fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_TRUNC, 0o600);
+        const fd = fs.openSync(
+          resolvedPath,
+          fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_TRUNC,
+          0o600,
+        );
         fs.closeSync(fd);
       } catch {
         // best-effort; append will surface real errors
@@ -1148,15 +1159,8 @@ export function createAuditLog({
     const tmp = `${claimPath}.reclaim-${process.pid}-${randomUUID().slice(0, 8)}`;
     let handle = null;
     try {
-      handle = await fsPromises.open(
-        tmp,
-        fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
-        0o600,
-      );
-      await handle.writeFile(
-        JSON.stringify({ pid: process.pid, token: randomUUID(), created_at: Date.now() }),
-        'utf8',
-      );
+      handle = await fsPromises.open(tmp, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
+      await handle.writeFile(JSON.stringify({ pid: process.pid, token: randomUUID(), created_at: Date.now() }), 'utf8');
       await handle.sync();
       await handle.close();
       handle = null;
@@ -1188,10 +1192,7 @@ export function createAuditLog({
     try {
       handle = await fsPromises.open(claimPath, flags, 0o600);
       const token = randomUUID();
-      await handle.writeFile(
-        JSON.stringify({ pid: process.pid, token, created_at: Date.now() }),
-        'utf8',
-      );
+      await handle.writeFile(JSON.stringify({ pid: process.pid, token, created_at: Date.now() }), 'utf8');
       await handle.sync();
       await handle.close();
       handle = null;
@@ -1209,9 +1210,7 @@ export function createAuditLog({
         const foreign = await readRotateClaimAsync(claimPath);
         if (foreign && !isClaimPidDead(foreign)) {
           if ((await claimAgeMsAsync(claimPath)) <= ROTATE_CLAIM_HARD_CAP_MS) return null;
-          return (await stealClaimAtomicallyAsync(claimPath))
-            ? await readRotateClaimAsync(claimPath)
-            : null;
+          return (await stealClaimAtomicallyAsync(claimPath)) ? await readRotateClaimAsync(claimPath) : null;
         }
         try {
           await fsPromises.unlink(claimPath);

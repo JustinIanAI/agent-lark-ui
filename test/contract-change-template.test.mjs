@@ -1,11 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  validateBlocks,
-  renderBlocksToElements,
-} from '../src/blocks.mjs';
-import { validateDecisionRequest, HITL_PROTOCOL } from '../src/hitl-protocol.mjs';
+import { validateBlocks, renderBlocksToElements } from '../src/blocks.mjs';
+import { validateDecisionRequest } from '../src/hitl-protocol.mjs';
 import {
   TemplateValidationError,
   assertValidContractChangeInput,
@@ -61,10 +58,7 @@ test('contract-change exports, defaults, schema and minimal example', () => {
     ],
   );
   assert.equal(Object.isFrozen(CONTRACT_CHANGE_JSON_SCHEMA), true);
-  assert.equal(
-    CONTRACT_CHANGE_JSON_SCHEMA.$schema,
-    'https://json-schema.org/draft/2020-12/schema',
-  );
+  assert.equal(CONTRACT_CHANGE_JSON_SCHEMA.$schema, 'https://json-schema.org/draft/2020-12/schema');
   assert.equal(CONTRACT_CHANGE_JSON_SCHEMA.type, 'object');
   assert.equal(CONTRACT_CHANGE_JSON_SCHEMA.additionalProperties, false);
   assert.deepEqual(CONTRACT_CHANGE_JSON_SCHEMA.required, [
@@ -73,10 +67,7 @@ test('contract-change exports, defaults, schema and minimal example', () => {
     'locked_decisions',
     'scope_impact',
   ]);
-  assert.deepEqual(CONTRACT_CHANGE_JSON_SCHEMA.anyOf, [
-    { required: ['source_bot'] },
-    { required: ['source_agent'] },
-  ]);
+  assert.deepEqual(CONTRACT_CHANGE_JSON_SCHEMA.anyOf, [{ required: ['source_bot'] }, { required: ['source_agent'] }]);
   assert.equal(CONTRACT_CHANGE_JSON_SCHEMA.properties.contract.additionalProperties, false);
   assert.deepEqual(CONTRACT_CHANGE_JSON_SCHEMA.properties.contract.required, [
     'project',
@@ -98,10 +89,7 @@ test('contract-change exports, defaults, schema and minimal example', () => {
 
   schema.json_schema.properties.contract.title = 'hacked';
   schema.minimal_example.contract.title = 'hacked';
-  assert.notEqual(
-    getContractChangeSchema().json_schema.properties.contract.title,
-    'hacked',
-  );
+  assert.notEqual(getContractChangeSchema().json_schema.properties.contract.title, 'hacked');
 });
 
 test('contract-change required evidence self-heals with nested field paths', () => {
@@ -154,18 +142,17 @@ test('contract-change source_agent alias and locked precedence', () => {
   assert.equal(compiled.ok, true);
   assert.equal(compiled.request.source_bot, 'contract-agent');
 
-  const both = compileContractChangeInput(
-    example({ source_bot: 'contract-primary', source_agent: 'contract-alias' }),
-  );
+  const both = compileContractChangeInput(example({ source_bot: 'contract-primary', source_agent: 'contract-alias' }));
   assert.equal(both.ok, true);
   assert.equal(both.request.source_bot, 'contract-primary');
 
-  const emptyWins = validateContractChangeInput(
-    example({ source_bot: '   ', source_agent: 'contract-alias' }),
-  );
+  const emptyWins = validateContractChangeInput(example({ source_bot: '   ', source_agent: 'contract-alias' }));
   assert.equal(emptyWins.ok, false);
   assert.ok(emptyWins.missing.some((e) => e.field === 'source_bot'));
-  assert.equal(emptyWins.missing.some((e) => e.field === 'source_agent'), false);
+  assert.equal(
+    emptyWins.missing.some((e) => e.field === 'source_agent'),
+    false,
+  );
 
   const undefinedInput = example();
   undefinedInput.source_bot = undefined;
@@ -182,9 +169,7 @@ test('contract-change optional/unknown/forbidden/sparse/protocol error mapping',
   });
   assert.equal(unknownTop.ok, false);
   assert.equal(unknownTop.code, 'INVALID_TEMPLATE_INPUT');
-  assert.ok(
-    unknownTop.errors.some((e) => e.field === '$' && e.code === 'UNKNOWN_FIELD'),
-  );
+  assert.ok(unknownTop.errors.some((e) => e.field === '$' && e.code === 'UNKNOWN_FIELD'));
   assert.equal(JSON.stringify(unknownTop).includes('evilKey123'), false);
 
   const unknownNested = compileContractChangeInput(
@@ -193,24 +178,15 @@ test('contract-change optional/unknown/forbidden/sparse/protocol error mapping',
     }),
   );
   assert.equal(unknownNested.code, 'INVALID_TEMPLATE_INPUT');
-  assert.ok(
-    unknownNested.errors.some(
-      (e) => e.field === 'contract' && e.code === 'UNKNOWN_FIELD',
-    ),
-  );
+  assert.ok(unknownNested.errors.some((e) => e.field === 'contract' && e.code === 'UNKNOWN_FIELD'));
   assert.equal(JSON.stringify(unknownNested).includes('nestedEvil'), false);
 
   const forbidden = JSON.parse(
-    JSON.stringify(example()).replace(
-      '"source_bot"',
-      '"__proto__":{"polluted":true},"source_bot"',
-    ),
+    JSON.stringify(example()).replace('"source_bot"', '"__proto__":{"polluted":true},"source_bot"'),
   );
   const forbiddenResult = validateContractChangeInput(forbidden);
   assert.equal(forbiddenResult.ok, false);
-  assert.ok(
-    (forbiddenResult.errors ?? []).some((e) => e.code === 'FORBIDDEN_KEY'),
-  );
+  assert.ok((forbiddenResult.errors ?? []).some((e) => e.code === 'FORBIDDEN_KEY'));
   assert.equal({}.polluted, undefined);
 
   const sparse = ['one'];
@@ -265,17 +241,14 @@ test('contract-change compiles request, blocks, card and preserves optional fiel
   assert.equal(compiled.request.protocol, undefined);
   assert.equal(compiled.request.kind, 'approval');
   assert.equal(compiled.request.allow_input, true);
-  assert.equal(
-    compiled.request.subject_id,
-    'contract:JustinIanAI/agent-lark-ui:scene-templates',
-  );
-  assert.equal(
-    compiled.request.subject_revision,
-    CONTRACT_CHANGE_MINIMAL_EXAMPLE.contract.revision,
-  );
+  assert.equal(compiled.request.subject_id, 'contract:JustinIanAI/agent-lark-ui:scene-templates');
+  assert.equal(compiled.request.subject_revision, CONTRACT_CHANGE_MINIMAL_EXAMPLE.contract.revision);
   assert.equal(compiled.request.source_bot, 'contract-writer');
   assert.equal(compiled.request.request_id, CONTRACT_CHANGE_MINIMAL_EXAMPLE.request_id);
-  assert.equal(compiled.request.title, 'JustinIanAI/agent-lark-ui/scene-templates: Add built-in contract-change and tech-decision scene templates');
+  assert.equal(
+    compiled.request.title,
+    'JustinIanAI/agent-lark-ui/scene-templates: Add built-in contract-change and tech-decision scene templates',
+  );
   assert.ok(compiled.request.title.length <= 200);
   assert.equal(compiled.request.summary, input.locked_decisions);
   assert.deepEqual(compiled.request.options, DEFAULT_CONTRACT_CHANGE_OPTIONS);
@@ -286,9 +259,7 @@ test('contract-change compiles request, blocks, card and preserves optional fiel
   assert.deepEqual(compiled.request.images, input.images);
   assert.equal(compiled.request.tables.length, 1);
   assert.equal(compiled.request.tables[0].title, 'Files');
-  assert.deepEqual(compiled.request.tables[0].columns, [
-    { name: 'path', display_name: 'Path', data_type: 'lark_md' },
-  ]);
+  assert.deepEqual(compiled.request.tables[0].columns, [{ name: 'path', display_name: 'Path', data_type: 'lark_md' }]);
   assert.deepEqual(compiled.request.tables[0].rows, [{ path: 'src/a.mjs' }]);
   assert.equal(compiled.request.tables[0].page_size, 10);
   assert.equal(compiled.request.tables[0].row_height, 'auto');
@@ -364,9 +335,7 @@ test('contract-change compiles request, blocks, card and preserves optional fiel
 test('contract-change chunks long markdown safely and validates outcomes', () => {
   const evidence = `${'x'.repeat(19798)}😀${'y'.repeat(200)}`;
   assert.equal(evidence.length, 20000);
-  const compiled = compileContractChangeInput(
-    example({ evidence_markdown: evidence }),
-  );
+  const compiled = compileContractChangeInput(example({ evidence_markdown: evidence }));
   assert.equal(compiled.ok, true);
   const evidenceBlocks = compiled.blocks.filter((b) => b.type === 'collapsible');
   assert.ok(evidenceBlocks.length >= 2);
@@ -380,9 +349,7 @@ test('contract-change chunks long markdown safely and validates outcomes', () =>
   }
   assert.equal(validateBlocks(compiled.blocks).ok, true);
 
-  const longRisks = compileContractChangeInput(
-    example({ risks: Array.from({ length: 20 }, () => 'r'.repeat(1000)) }),
-  );
+  const longRisks = compileContractChangeInput(example({ risks: Array.from({ length: 20 }, () => 'r'.repeat(1000)) }));
   assert.equal(longRisks.ok, true);
   assert.ok(longRisks.blocks.filter((b) => String(b.title).startsWith('风险提示')).length > 0);
   assert.equal(validateBlocks(longRisks.blocks).ok, true);
@@ -401,13 +368,15 @@ test('contract-change validation/assert/determinism and shared error class', () 
   });
   assert.throws(
     () => assertValidContractChangeInput({}),
-    (error) => {
-      assert.ok(error instanceof TemplateValidationError);
-      assert.equal(error.template, 'contract-change');
-      assert.equal(error.code, 'MISSING_REQUIRED_EVIDENCE');
-      assert.ok(error.result && error.result.ok === false);
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.ok(error instanceof TemplateValidationError);
+        assert.equal(error.template, 'contract-change');
+        assert.equal(error.code, 'MISSING_REQUIRED_EVIDENCE');
+        assert.ok(error.result && error.result.ok === false);
+        return true;
+      }
+    ),
   );
   const first = compileContractChangeInput(example());
   const second = compileContractChangeInput(example());
@@ -425,12 +394,12 @@ test('contract-change controls and CRLF normalization', () => {
   assert.equal(normalized.request.summary, 'line1\nline2\nline3\ttab');
   assert.equal(normalized.blocks[1].markdown, 'scope\nimpact');
 
-  for (const [field, value] of [
+  for (const [field, value] of /** @type {any[]} */ ([
     ['contract.title', 'bad\u0007title'],
     ['contract.path', 'bad\tpath'],
     ['breaking_changes', ['bad\nitem']],
     ['risks', ['bad\u0085item']],
-  ]) {
+  ])) {
     const input = example();
     if (field === 'contract.title') input.contract.title = value;
     else if (field === 'contract.path') input.contract.path = value;
@@ -439,15 +408,11 @@ test('contract-change controls and CRLF normalization', () => {
     assert.equal(result.ok, false, field);
   }
 
-  const badMultiline = validateContractChangeInput(
-    example({ scope_impact: 'ok\u0000bad' }),
-  );
+  const badMultiline = validateContractChangeInput(example({ scope_impact: 'ok\u0000bad' }));
   assert.equal(badMultiline.ok, false);
   assert.ok(badMultiline.missing.some((e) => e.field === 'scope_impact'));
 
-  const noTabIssue = validateContractChangeInput(
-    example({ scope_impact: 'ok\tallowed\nnext' }),
-  );
+  const noTabIssue = validateContractChangeInput(example({ scope_impact: 'ok\tallowed\nnext' }));
   assert.equal(noTabIssue.ok, true);
 });
 
@@ -475,7 +440,9 @@ test('contract-change scrub-before-validate and URL domain sanitization', () => 
   assert.equal(result.request.options[0].label, DEFAULT_CONTRACT_CHANGE_OPTIONS[0].label);
   assert.match(result.request.summary, /\[REDACTED\]/);
   const unconditional = compileContractChangeInput(
-    example({ contract: { ...CONTRACT_CHANGE_MINIMAL_EXAMPLE.contract, url: 'https://github.com/acme/service/pull/7' } }),
+    example({
+      contract: { ...CONTRACT_CHANGE_MINIMAL_EXAMPLE.contract, url: 'https://github.com/acme/service/pull/7' },
+    }),
   );
   assert.equal(unconditional.request.url, undefined);
   assert.ok(unconditional.blocks[0].markdown.includes('https://github.com/acme/service/pull/7'));

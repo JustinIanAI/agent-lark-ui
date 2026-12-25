@@ -51,6 +51,10 @@ function baseRecord(overrides = {}) {
   };
 }
 
+/**
+ * @param {any} t
+ * @param {{ maxRetries?: number, now?: () => number }} [options]
+ */
 function makeInbox(t, { maxRetries = 5, now } = {}) {
   const dir = inboxDir(t);
   return {
@@ -72,12 +76,16 @@ function recordFiles(dir) {
 }
 
 function hashedName(messageId, rev = 1) {
-  const digest = createHash('sha256').update(JSON.stringify([messageId])).digest('hex');
+  const digest = createHash('sha256')
+    .update(JSON.stringify([messageId]))
+    .digest('hex');
   return `i-${digest}.r${String(rev).padStart(6, '0')}.json`;
 }
 
 function readHighest(dir, messageId) {
-  const prefix = `i-${createHash('sha256').update(JSON.stringify([messageId])).digest('hex')}.r`;
+  const prefix = `i-${createHash('sha256')
+    .update(JSON.stringify([messageId]))
+    .digest('hex')}.r`;
   const files = fs
     .readdirSync(dir)
     .filter((name) => name.startsWith(prefix))
@@ -95,13 +103,11 @@ test('S1-T1: createInboundInbox without a scrubber throws INBOX_SCRUBBER_REQUIRE
   const dir = inboxDir(t);
   assert.throws(
     () => createInboundInbox({ dir, now: fixedNow() }),
-    (error) =>
-      error instanceof InboundInboxError && error.code === 'INBOX_SCRUBBER_REQUIRED',
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_SCRUBBER_REQUIRED',
   );
   assert.throws(
     () => createInboundInbox({ dir, now: fixedNow(), scrubber: null }),
-    (error) =>
-      error instanceof InboundInboxError && error.code === 'INBOX_SCRUBBER_REQUIRED',
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_SCRUBBER_REQUIRED',
   );
 });
 
@@ -144,8 +150,7 @@ test('S1-T1: message_id shape validation throws INBOX_INVALID_MESSAGE_ID before 
   for (const bad of ['', 'x'.repeat(257), 'bad\nid', 'bad\u0000id', null, 42]) {
     assert.throws(
       () => inbox.enqueue(baseRecord({ message_id: bad })),
-      (error) =>
-        error instanceof InboundInboxError && error.code === 'INBOX_INVALID_MESSAGE_ID',
+      (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_MESSAGE_ID',
       `message_id=${JSON.stringify(bad)}`,
     );
   }
@@ -169,10 +174,7 @@ test('S1-T1: full migration matrix — legal transitions (P1-1)', (t) => {
   const dispatched = inbox.markDispatched(['om_1']);
   assert.equal(dispatched.state, 'dispatched');
   assert.equal(dispatched.batch_id, inbox.batchIdFor('oc_1', ['om_1']));
-  assert.equal(
-    inbox.batchKeyFor('oc_1', ['om_1']),
-    `inbound:${inbox.batchIdFor('oc_1', ['om_1'])}`,
-  );
+  assert.equal(inbox.batchKeyFor('oc_1', ['om_1']), `inbound:${inbox.batchIdFor('oc_1', ['om_1'])}`);
   assert.ok(dispatched.dispatched_at > 0);
 
   const acked = inbox.ack(['om_1']);
@@ -214,8 +216,7 @@ test('S1-T1: ack is idempotent on an already-acked record; unknown id throws', (
 
   assert.throws(
     () => inbox.ack(['om_missing']),
-    (error) =>
-      error instanceof InboundInboxError && error.code === 'INBOX_RECORD_NOT_FOUND',
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_RECORD_NOT_FOUND',
   );
 });
 
@@ -317,10 +318,7 @@ test('S1-T1: requeueUnacked re-derives the batch_id of its EXACT membership (P0-
   const fullKey = inbox.batchIdFor('oc_1', ['om_1', 'om_2']);
 
   const requeued = inbox.requeueUnacked(['om_1', 'om_2']);
-  assert.deepEqual(
-    [...requeued].map((entry) => entry.message_id).sort(),
-    ['om_1', 'om_2'],
-  );
+  assert.deepEqual([...requeued].map((entry) => entry.message_id).sort(), ['om_1', 'om_2']);
   assert.equal(requeued[0].batch_id, fullKey);
   assert.equal(requeued[1].batch_id, fullKey);
 
@@ -333,12 +331,11 @@ test('S1-T1: requeueUnacked re-derives the batch_id of its EXACT membership (P0-
   assert.notEqual(partial.batch_id, fullKey);
   assert.equal(
     partial.batch_id,
-    createHash('sha256').update(JSON.stringify(['oc_1', 'om_2'])).digest('hex'),
+    createHash('sha256')
+      .update(JSON.stringify(['oc_1', 'om_2']))
+      .digest('hex'),
   );
-  assert.equal(
-    inbox.batchKeyFor('oc_1', ['om_2']),
-    `inbound:${partial.batch_id}`,
-  );
+  assert.equal(inbox.batchKeyFor('oc_1', ['om_2']), `inbound:${partial.batch_id}`);
 });
 
 test('S1-T1: requeueUnacked throws INBOX_INVALID_TRANSITION on non-dispatched records', (t) => {
@@ -488,8 +485,7 @@ test('S1-T1: oversized records throw INBOX_RECORD_TOO_LARGE before any write', (
   const { inbox } = makeInbox(t);
   assert.throws(
     () => inbox.enqueue(baseRecord({ text: 'x'.repeat(INBOUND_MAX_RECORD_BYTES) })),
-    (error) =>
-      error instanceof InboundInboxError && error.code === 'INBOX_RECORD_TOO_LARGE',
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_RECORD_TOO_LARGE',
   );
   assert.deepEqual(recordFiles(inbox.dir), []);
 });
@@ -509,15 +505,10 @@ test('S1-T1: sweepCursor reads/writes the per-chat cursor', (t) => {
   const { inbox } = makeInbox(t);
   inbox.sweepCursor('oc_1', { at: 1_700_000_000_000 });
   const cursorDir = path.join(inbox.dir, 'watermarks');
-  const cursorFile = fs
-    .readdirSync(cursorDir)
-    .find((name) => name.endsWith('.json'));
+  const cursorFile = fs.readdirSync(cursorDir).find((name) => name.endsWith('.json'));
   assert.ok(cursorFile);
   assert.equal(cursorFile, `${createHash('sha256').update('oc_1').digest('hex')}.json`);
-  assert.equal(
-    JSON.parse(fs.readFileSync(path.join(cursorDir, cursorFile), 'utf8')).create_time,
-    1_700_000_000_000,
-  );
+  assert.equal(JSON.parse(fs.readFileSync(path.join(cursorDir, cursorFile), 'utf8')).create_time, 1_700_000_000_000);
   assert.equal(inbox.sweepCursor('oc_1'), 1_700_000_000_000);
 });
 
@@ -585,7 +576,10 @@ test('S1-T1: listByChat lists a chat records newest-first without writing', (t) 
   inbox.enqueue(baseRecord({ message_id: 'om_1', text: 'first' }));
   inbox.enqueue(baseRecord({ message_id: 'om_2', text: 'second' }));
   const list = inbox.listByChat('oc_1');
-  assert.deepEqual(list.map((entry) => entry.message_id), ['om_2', 'om_1']);
+  assert.deepEqual(
+    list.map((entry) => entry.message_id),
+    ['om_2', 'om_1'],
+  );
 });
 
 test('S1-T9: src/index.mjs re-exports the inbox API additively', async () => {
@@ -627,9 +621,7 @@ test('S1-T1: ackInboundMessages returns the full envelope (P2-3)', (t) => {
   const pending = ackInboundMessages({ inbox, messageIds: ['om_4'] });
   assert.deepEqual(pending.received, ['om_4']);
   assert.equal(pending.ok, false);
-  assert.deepEqual(pending.errors, [
-    { message_id: 'om_4', code: 'INBOX_INVALID_TRANSITION' },
-  ]);
+  assert.deepEqual(pending.errors, [{ message_id: 'om_4', code: 'INBOX_INVALID_TRANSITION' }]);
 
   const idempotent = ackInboundMessages({ inbox, messageIds: ['om_3'] });
   assert.deepEqual(idempotent.dead_letter, ['om_3']);
@@ -656,6 +648,7 @@ test('S1-T1: claimBatch rejects ENOSPC/EACCES on any member and rolls back alrea
       linkSync: (temp, target) => {
         linkCalls += 1;
         if (fail && linkCalls === failCall) {
+          /** @type {Error & { code?: string }} */
           const error = new Error(`simulated ${code} during publish`);
           error.code = code;
           throw error;
@@ -676,7 +669,7 @@ test('S1-T1: claimBatch rejects ENOSPC/EACCES on any member and rolls back alrea
     linkCalls = 0;
     assert.throws(
       () => inbox.claimBatch('oc_1', { at: t0 }),
-      (error) => {
+      (/** @type {any} */ error) => {
         assert.equal(error instanceof InboundInboxError, true, `${code}/${failCall}: error type`);
         assert.equal(error.code, 'INBOX_IO_ERROR', `${code}/${failCall}: code`);
         assert.notEqual(error.code, 'INBOX_CAS_CONFLICT');
@@ -752,7 +745,9 @@ test('regression: status() executes 1 directory scan for N records instead of N 
     }
   }
   // Corrupt one extra record group.
-  const corruptHash = createHash('sha256').update(JSON.stringify(['om_corrupt'])).digest('hex');
+  const corruptHash = createHash('sha256')
+    .update(JSON.stringify(['om_corrupt']))
+    .digest('hex');
   fs.writeFileSync(path.join(dir, `i-${corruptHash}.r000001.json`), '{corrupt', 'utf8');
 
   readdirCount = 0;
@@ -761,7 +756,13 @@ test('regression: status() executes 1 directory scan for N records instead of N 
   assert.equal(counts.total, N + 1);
   assert.equal(counts.corrupt, 1);
   assert.equal(
-    counts.received + counts.in_flight + counts.dispatched + counts.acked + counts.recalled + counts.dead_letter + counts.corrupt,
+    counts.received +
+      counts.in_flight +
+      counts.dispatched +
+      counts.acked +
+      counts.recalled +
+      counts.dead_letter +
+      counts.corrupt,
     counts.total,
   );
 });
@@ -882,5 +883,3 @@ test('regression: peekUnacked indexes by chat_id in a single scan and preserves 
   assert.equal(filtered.batches[0].chat_id, 'oc_04');
   assert.equal(filtered.batches[0].claimable, true);
 });
-
-

@@ -18,16 +18,9 @@ import { checkString, isPlainObject, issue } from './internal/utils.mjs';
 export const PROTOCOL_VERSION = 'agent_hitl_v1';
 export const LEGACY_PROTOCOL_VERSION = 'orca_hitl_v1';
 export const HITL_PROTOCOL = PROTOCOL_VERSION;
-export const SUPPORTED_PROTOCOLS = new Set([
-  PROTOCOL_VERSION,
-  LEGACY_PROTOCOL_VERSION,
-]);
+export const SUPPORTED_PROTOCOLS = new Set([PROTOCOL_VERSION, LEGACY_PROTOCOL_VERSION]);
 
-export const DECISION_KINDS = Object.freeze([
-  'approval',
-  'single_choice',
-  'action_trigger',
-]);
+export const DECISION_KINDS = Object.freeze(['approval', 'single_choice', 'action_trigger']);
 
 export const URGENCIES = Object.freeze(['normal', 'warning', 'critical']);
 export const BUTTON_STYLES = Object.freeze(['primary', 'danger', 'default']);
@@ -57,15 +50,7 @@ export const REQUEST_FIELDS = Object.freeze([
   'allowed_approvers',
 ]);
 
-const OPTION_FIELDS = Object.freeze([
-  'id',
-  'label',
-  'style',
-  'payload',
-  'description',
-  'button_label',
-  'recommended',
-]);
+const OPTION_FIELDS = Object.freeze(['id', 'label', 'style', 'payload', 'description', 'button_label', 'recommended']);
 const IMAGE_FIELDS = Object.freeze(['img_key', 'alt']);
 export const MAX_OPTIONS = 10;
 const MAX_APPROVAL_OPTIONS = 4;
@@ -75,9 +60,10 @@ const MAX_ALLOWED_APPROVERS = 32;
 const OPEN_ID_RE = /^ou_[A-Za-z0-9_-]{6,64}$/;
 
 export const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const ISO_8601_RE =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
+const ISO_8601_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const SINGLE_LINE_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const IMAGE_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
 
@@ -101,11 +87,7 @@ export class HitlProtocolError extends Error {
    * @param {{code: string, path: string, message: string}[]} errors
    */
   constructor(errors) {
-    super(
-      `${PROTOCOL_VERSION} validation failed: ${errors
-        .map((entry) => `${entry.code}@${entry.path}`)
-        .join(', ')}`,
-    );
+    super(`${PROTOCOL_VERSION} validation failed: ${errors.map((entry) => `${entry.code}@${entry.path}`).join(', ')}`);
     this.name = 'HitlProtocolError';
     this.errors = errors;
   }
@@ -123,13 +105,7 @@ function normalizeOptions(errors, request) {
     if (kind === 'approval') {
       return DEFAULT_APPROVAL_OPTIONS.map((option) => ({ ...option }));
     }
-    errors.push(
-      issue(
-        'MISSING_OPTIONS',
-        '$.options',
-        `options is required when kind is ${kind}`,
-      ),
-    );
+    errors.push(issue('MISSING_OPTIONS', '$.options', `options is required when kind is ${kind}`));
     return [];
   }
 
@@ -143,14 +119,10 @@ function normalizeOptions(errors, request) {
   }
   const max = kind === 'approval' ? MAX_APPROVAL_OPTIONS : MAX_OPTIONS;
   if (options.length > max) {
-    errors.push(
-      issue('INVALID_LENGTH', '$.options', `must contain at most ${max} options`),
-    );
+    errors.push(issue('INVALID_LENGTH', '$.options', `must contain at most ${max} options`));
   }
   if (kind === 'approval' && options.length < 2) {
-    errors.push(
-      issue('INVALID_LENGTH', '$.options', 'approval requires at least two options'),
-    );
+    errors.push(issue('INVALID_LENGTH', '$.options', 'approval requires at least two options'));
   }
 
   const seen = new Set();
@@ -158,9 +130,7 @@ function normalizeOptions(errors, request) {
   for (let index = 0; index < options.length; index += 1) {
     const path = `$.options[${index}]`;
     if (!Object.hasOwn(options, index)) {
-      errors.push(
-        issue('SPARSE_ARRAY', path, 'sparse array holes are not allowed'),
-      );
+      errors.push(issue('SPARSE_ARRAY', path, 'sparse array holes are not allowed'));
       continue;
     }
     const option = options[index];
@@ -170,9 +140,7 @@ function normalizeOptions(errors, request) {
     }
     for (const key of Object.keys(option)) {
       if (!OPTION_FIELDS.includes(key)) {
-        errors.push(
-          issue('UNKNOWN_FIELD', `${path}.${key}`, `is not part of ${PROTOCOL_VERSION}`),
-        );
+        errors.push(issue('UNKNOWN_FIELD', `${path}.${key}`, `is not part of ${PROTOCOL_VERSION}`));
       }
     }
     const idValid = checkString(errors, option.id, `${path}.id`, {
@@ -183,9 +151,7 @@ function normalizeOptions(errors, request) {
     }
     if (idValid) {
       if (seen.has(option.id)) {
-        errors.push(
-          issue('DUPLICATE_OPTION_ID', `${path}.id`, `duplicate option id "${option.id}"`),
-        );
+        errors.push(issue('DUPLICATE_OPTION_ID', `${path}.id`, `duplicate option id "${option.id}"`));
       }
       seen.add(option.id);
     }
@@ -193,13 +159,7 @@ function normalizeOptions(errors, request) {
       max: LIMITS.optionLabel,
     });
     if (option.style !== undefined && !BUTTON_STYLES.includes(option.style)) {
-      errors.push(
-        issue(
-          'INVALID_OPTION_STYLE',
-          `${path}.style`,
-          `must be one of ${BUTTON_STYLES.join(', ')}`,
-        ),
-      );
+      errors.push(issue('INVALID_OPTION_STYLE', `${path}.style`, `must be one of ${BUTTON_STYLES.join(', ')}`));
     }
     if (option.description !== undefined) {
       checkString(errors, option.description, `${path}.description`, {
@@ -210,13 +170,7 @@ function normalizeOptions(errors, request) {
         option.description.trim() !== '' &&
         option.description.trim() !== option.description
       ) {
-        errors.push(
-          issue(
-            'INVALID_CONTENT',
-            `${path}.description`,
-            'must not have surrounding spaces',
-          ),
-        );
+        errors.push(issue('INVALID_CONTENT', `${path}.description`, 'must not have surrounding spaces'));
       }
     }
     if (option.button_label !== undefined) {
@@ -228,23 +182,11 @@ function normalizeOptions(errors, request) {
         option.button_label.trim() !== '' &&
         option.button_label.trim() !== option.button_label
       ) {
-        errors.push(
-          issue(
-            'INVALID_CONTENT',
-            `${path}.button_label`,
-            'must not have surrounding spaces',
-          ),
-        );
+        errors.push(issue('INVALID_CONTENT', `${path}.button_label`, 'must not have surrounding spaces'));
       }
     }
     if (option.recommended !== undefined && typeof option.recommended !== 'boolean') {
-      errors.push(
-        issue(
-          'INVALID_TYPE',
-          `${path}.recommended`,
-          'must be a boolean',
-        ),
-      );
+      errors.push(issue('INVALID_TYPE', `${path}.recommended`, 'must be a boolean'));
     }
 
     const entry = {
@@ -274,11 +216,7 @@ function normalizeOptions(errors, request) {
  * @returns {Array<{img_key: string, alt?: string}>}
  */
 function normalizeImages(errors, input) {
-  if (
-    !('images' in input) ||
-    input.images === null ||
-    input.images === undefined
-  ) {
+  if (!('images' in input) || input.images === null || input.images === undefined) {
     return [];
   }
 
@@ -288,18 +226,14 @@ function normalizeImages(errors, input) {
     return [];
   }
   if (images.length > MAX_IMAGES) {
-    errors.push(
-      issue('INVALID_LENGTH', '$.images', `must contain at most ${MAX_IMAGES} images`),
-    );
+    errors.push(issue('INVALID_LENGTH', '$.images', `must contain at most ${MAX_IMAGES} images`));
   }
 
   const normalized = [];
   for (let index = 0; index < images.length; index += 1) {
     const path = `$.images[${index}]`;
     if (!Object.hasOwn(images, index)) {
-      errors.push(
-        issue('SPARSE_ARRAY', path, 'sparse array holes are not allowed'),
-      );
+      errors.push(issue('SPARSE_ARRAY', path, 'sparse array holes are not allowed'));
       continue;
     }
     const image = images[index];
@@ -309,13 +243,7 @@ function normalizeImages(errors, input) {
     }
     for (const key of Object.keys(image)) {
       if (!IMAGE_FIELDS.includes(key)) {
-        errors.push(
-          issue(
-            'UNKNOWN_FIELD',
-            `${path}.${key}`,
-            `is not part of ${PROTOCOL_VERSION}`,
-          ),
-        );
+        errors.push(issue('UNKNOWN_FIELD', `${path}.${key}`, `is not part of ${PROTOCOL_VERSION}`));
       }
     }
 
@@ -325,10 +253,7 @@ function normalizeImages(errors, input) {
       const validString = checkString(errors, image.img_key, `${path}.img_key`, {
         max: LIMITS.imageKey,
       });
-      if (
-        validString &&
-        (!IMAGE_KEY_RE.test(image.img_key) || image.img_key.includes('..'))
-      ) {
+      if (validString && (!IMAGE_KEY_RE.test(image.img_key) || image.img_key.includes('..'))) {
         errors.push(
           issue(
             'INVALID_IMAGE_KEY',
@@ -344,8 +269,7 @@ function normalizeImages(errors, input) {
       // Normalize exactly like the renderer: trim first, then validate and
       // store the trimmed value so `normalizeDecisionRequest()` and
       // `buildImageElement()` always agree.
-      const altValue =
-        typeof image.alt === 'string' ? image.alt.trim() : image.alt;
+      const altValue = typeof image.alt === 'string' ? image.alt.trim() : image.alt;
       if (checkString(errors, altValue, `${path}.alt`, { max: LIMITS.imageAlt })) {
         entry.alt = altValue;
       }
@@ -364,11 +288,7 @@ function normalizeImages(errors, input) {
  * @returns {object[]}
  */
 function normalizeTables(errors, input) {
-  if (
-    !('tables' in input) ||
-    input.tables === null ||
-    input.tables === undefined
-  ) {
+  if (!('tables' in input) || input.tables === null || input.tables === undefined) {
     return [];
   }
 
@@ -378,22 +298,14 @@ function normalizeTables(errors, input) {
     return [];
   }
   if (tables.length > MAX_TABLES) {
-    errors.push(
-      issue(
-        'INVALID_LENGTH',
-        '$.tables',
-        `must contain at most ${MAX_TABLES} tables`,
-      ),
-    );
+    errors.push(issue('INVALID_LENGTH', '$.tables', `must contain at most ${MAX_TABLES} tables`));
   }
 
   const normalized = [];
   for (let index = 0; index < tables.length; index += 1) {
     const prefix = `$.tables[${index}]`;
     if (!Object.hasOwn(tables, index)) {
-      errors.push(
-        issue('SPARSE_ARRAY', prefix, 'sparse array holes are not allowed'),
-      );
+      errors.push(issue('SPARSE_ARRAY', prefix, 'sparse array holes are not allowed'));
       continue;
     }
     const table = tables[index];
@@ -409,13 +321,7 @@ function normalizeTables(errors, input) {
           errors.push(issue(entry.code, path, entry.message));
         }
       } else {
-        errors.push(
-          issue(
-            'INVALID_TABLE',
-            prefix,
-            error?.message ?? 'is not a valid TableSpec',
-          ),
-        );
+        errors.push(issue('INVALID_TABLE', prefix, error?.message ?? 'is not a valid TableSpec'));
       }
     }
   }
@@ -429,9 +335,7 @@ function normalizeSubjectField(errors, value, path, max) {
     return undefined;
   }
   if (SINGLE_LINE_CONTROL_CHAR_RE.test(value)) {
-    errors.push(
-      issue('INVALID_CONTENT', path, 'must not contain control characters'),
-    );
+    errors.push(issue('INVALID_CONTENT', path, 'must not contain control characters'));
     return undefined;
   }
   const trimmed = value.trim();
@@ -440,9 +344,7 @@ function normalizeSubjectField(errors, value, path, max) {
     return undefined;
   }
   if (trimmed.length > max) {
-    errors.push(
-      issue('INVALID_LENGTH', path, `must be at most ${max} characters`),
-    );
+    errors.push(issue('INVALID_LENGTH', path, `must be at most ${max} characters`));
     return undefined;
   }
   return trimmed;
@@ -471,21 +373,13 @@ function normalizeAllowedApprovers(errors, value) {
   }
   if (value.length === 0) {
     errors.push(
-      issue(
-        'INVALID_REQUEST',
-        '$.allowed_approvers',
-        'must not be empty; omit the field to allow open-chat approval',
-      ),
+      issue('INVALID_REQUEST', '$.allowed_approvers', 'must not be empty; omit the field to allow open-chat approval'),
     );
     return undefined;
   }
   if (value.length > MAX_ALLOWED_APPROVERS) {
     errors.push(
-      issue(
-        'INVALID_LENGTH',
-        '$.allowed_approvers',
-        `must contain at most ${MAX_ALLOWED_APPROVERS} open ids`,
-      ),
+      issue('INVALID_LENGTH', '$.allowed_approvers', `must contain at most ${MAX_ALLOWED_APPROVERS} open ids`),
     );
   }
   const normalized = [];
@@ -493,9 +387,7 @@ function normalizeAllowedApprovers(errors, value) {
   for (let index = 0; index < value.length; index += 1) {
     const path = `$.allowed_approvers[${index}]`;
     if (!Object.hasOwn(value, index)) {
-      errors.push(
-        issue('SPARSE_ARRAY', path, 'sparse array holes are not allowed'),
-      );
+      errors.push(issue('SPARSE_ARRAY', path, 'sparse array holes are not allowed'));
       continue;
     }
     const item = value[index];
@@ -505,13 +397,7 @@ function normalizeAllowedApprovers(errors, value) {
     }
     const trimmed = item.trim();
     if (!OPEN_ID_RE.test(trimmed) || CONTROL_CHAR_RE.test(trimmed)) {
-      errors.push(
-        issue(
-          'INVALID_CONTENT',
-          path,
-          'must be a Feishu open_id matching ^ou_[A-Za-z0-9_-]{6,64}$',
-        ),
-      );
+      errors.push(issue('INVALID_CONTENT', path, 'must be a Feishu open_id matching ^ou_[A-Za-z0-9_-]{6,64}$'));
       continue;
     }
     if (seen.has(trimmed)) continue;
@@ -548,16 +434,9 @@ export function validateDecisionRequest(input) {
 
   if (!('request_id' in input)) {
     errors.push(issue('MISSING_FIELD', '$.request_id', 'is required'));
-  } else if (
-    typeof input.request_id !== 'string' ||
-    !REQUEST_ID_RE.test(input.request_id)
-  ) {
+  } else if (typeof input.request_id !== 'string' || !REQUEST_ID_RE.test(input.request_id)) {
     errors.push(
-      issue(
-        'INVALID_REQUEST_ID',
-        '$.request_id',
-        'must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric',
-      ),
+      issue('INVALID_REQUEST_ID', '$.request_id', 'must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric'),
     );
   }
 
@@ -573,31 +452,22 @@ export function validateDecisionRequest(input) {
     if (typeof input.goal_id !== 'string' || input.goal_id.trim() === '') {
       errors.push(issue('INVALID_TYPE', '$.goal_id', 'must be a non-empty string or null'));
     } else if (CONTROL_CHAR_RE.test(input.goal_id)) {
-      errors.push(
-        issue('INVALID_CONTENT', '$.goal_id', 'must not contain control characters'),
-      );
+      errors.push(issue('INVALID_CONTENT', '$.goal_id', 'must not contain control characters'));
     }
   }
 
   if ('item_id' in input && input.item_id !== null && input.item_id !== undefined) {
     if (typeof input.item_id !== 'string' && typeof input.item_id !== 'number') {
       errors.push(issue('INVALID_TYPE', '$.item_id', 'must be a string, number or null'));
-    } else if (
-      typeof input.item_id === 'string' &&
-      CONTROL_CHAR_RE.test(input.item_id)
-    ) {
-      errors.push(
-        issue('INVALID_CONTENT', '$.item_id', 'must not contain control characters'),
-      );
+    } else if (typeof input.item_id === 'string' && CONTROL_CHAR_RE.test(input.item_id)) {
+      errors.push(issue('INVALID_CONTENT', '$.item_id', 'must not contain control characters'));
     }
   }
 
   if (!('kind' in input)) {
     errors.push(issue('MISSING_FIELD', '$.kind', 'is required'));
   } else if (!DECISION_KINDS.includes(input.kind)) {
-    errors.push(
-      issue('INVALID_KIND', '$.kind', `must be one of ${DECISION_KINDS.join(', ')}`),
-    );
+    errors.push(issue('INVALID_KIND', '$.kind', `must be one of ${DECISION_KINDS.join(', ')}`));
   }
 
   if (!('title' in input)) {
@@ -612,11 +482,7 @@ export function validateDecisionRequest(input) {
     checkString(errors, input.summary, '$.summary', { max: LIMITS.summary });
   }
 
-  if (
-    'detail_markdown' in input &&
-    input.detail_markdown !== null &&
-    input.detail_markdown !== undefined
-  ) {
+  if ('detail_markdown' in input && input.detail_markdown !== null && input.detail_markdown !== undefined) {
     checkString(errors, input.detail_markdown, '$.detail_markdown', {
       max: LIMITS.detail,
       allowEmpty: true,
@@ -624,9 +490,7 @@ export function validateDecisionRequest(input) {
   }
 
   if ('urgency' in input && !URGENCIES.includes(input.urgency)) {
-    errors.push(
-      issue('INVALID_URGENCY', '$.urgency', `must be one of ${URGENCIES.join(', ')}`),
-    );
+    errors.push(issue('INVALID_URGENCY', '$.urgency', `must be one of ${URGENCIES.join(', ')}`));
   }
 
   if (
@@ -635,9 +499,7 @@ export function validateDecisionRequest(input) {
     input.expires_at !== undefined &&
     !isIsoTimestamp(input.expires_at)
   ) {
-    errors.push(
-      issue('INVALID_TIMESTAMP', '$.expires_at', 'must be an ISO-8601 timestamp'),
-    );
+    errors.push(issue('INVALID_TIMESTAMP', '$.expires_at', 'must be an ISO-8601 timestamp'));
   }
 
   if ('allow_input' in input && typeof input.allow_input !== 'boolean') {
@@ -654,12 +516,7 @@ export function validateDecisionRequest(input) {
   normalizeImages(errors, input);
   normalizeTables(errors, input);
 
-  const subjectId = normalizeSubjectField(
-    errors,
-    input.subject_id,
-    '$.subject_id',
-    LIMITS.subjectId,
-  );
+  const subjectId = normalizeSubjectField(errors, input.subject_id, '$.subject_id', LIMITS.subjectId);
   const subjectRevision = normalizeSubjectField(
     errors,
     input.subject_revision,
@@ -670,10 +527,7 @@ export function validateDecisionRequest(input) {
   const allowedApprovers = normalizeAllowedApprovers(errors, input.allowed_approvers);
 
   if (errors.length > 0) {
-    errors.sort(
-      (left, right) =>
-        left.path.localeCompare(right.path) || left.code.localeCompare(right.code),
-    );
+    errors.sort((left, right) => left.path.localeCompare(right.path) || left.code.localeCompare(right.code));
     return { ok: false, errors, request: null };
   }
 
@@ -757,10 +611,7 @@ export function buildActionValue(request, choiceId) {
 export function parseActionValue(value) {
   if (!isPlainObject(value, { allowNullPrototype: false })) return null;
   if (!SUPPORTED_PROTOCOLS.has(value.protocol)) return null;
-  if (
-    typeof value.request_id !== 'string' ||
-    !REQUEST_ID_RE.test(value.request_id)
-  ) {
+  if (typeof value.request_id !== 'string' || !REQUEST_ID_RE.test(value.request_id)) {
     return null;
   }
   if (typeof value.choice_id !== 'string' || value.choice_id.trim() === '') {
@@ -774,10 +625,7 @@ export function parseActionValue(value) {
     item_id: value.item_id ?? null,
     goal_id: value.goal_id ?? null,
   };
-  if (
-    typeof value.subject_revision === 'string' &&
-    value.subject_revision.trim() !== ''
-  ) {
+  if (typeof value.subject_revision === 'string' && value.subject_revision.trim() !== '') {
     parsed.subject_revision = value.subject_revision.trim();
   }
   return parsed;

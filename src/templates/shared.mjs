@@ -6,23 +6,17 @@
  * flags where template implementations currently diverge.
  */
 
-import {
-  deepFreeze,
-  isHttpUrl,
-  isPlainObject,
-} from '../internal/utils.mjs';
+import { deepFreeze, isHttpUrl, isPlainObject } from '../internal/utils.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
 import { renderL4Blocks } from '../l4-pipeline.mjs';
 import { headerTemplateFor } from '../hitl-card.mjs';
 import { HITL_PROTOCOL } from '../hitl-protocol.mjs';
 import { generateCandidate, pickCandidate, safeText } from './example-safe.mjs';
-import {
-  normalizeTemplateSecrets,
-  sanitizeTemplateDiagnostic,
-  sanitizeTemplateText,
-} from './sanitize.mjs';
+import { normalizeTemplateSecrets, sanitizeTemplateDiagnostic, sanitizeTemplateText } from './sanitize.mjs';
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_SOURCE_BOT = 64;
@@ -31,13 +25,12 @@ export { deepFreeze, isHttpUrl, isPlainObject };
 
 export class TemplateValidationError extends Error {
   constructor(result) {
-    const detail = Array.isArray(result?.missing) && result.missing.length > 0
-      ? result.missing
-          .map((entry) => `${entry.field}: ${entry.why}`)
-          .join('; ')
-      : Array.isArray(result?.errors)
-        ? result.errors.map((entry) => `${entry.field}: ${entry.why}`).join('; ')
-        : 'invalid template input';
+    const detail =
+      Array.isArray(result?.missing) && result.missing.length > 0
+        ? result.missing.map((entry) => `${entry.field}: ${entry.why}`).join('; ')
+        : Array.isArray(result?.errors)
+          ? result.errors.map((entry) => `${entry.field}: ${entry.why}`).join('; ')
+          : 'invalid template input';
     super(
       `${result?.template ?? 'pr-review'} template validation failed (${result?.code ?? 'INVALID_TEMPLATE_INPUT'}): ${detail}`,
     );
@@ -122,21 +115,11 @@ export function scanForbiddenKeys(value, path, errors, seen = new WeakSet()) {
   for (const key of Object.keys(value)) {
     if (FORBIDDEN_KEYS.has(key)) {
       errors.push(
-        errorEntry(
-          path,
-          'FORBIDDEN_KEY',
-          'forbidden key is not allowed',
-          'Remove forbidden keys from template input.',
-        ),
+        errorEntry(path, 'FORBIDDEN_KEY', 'forbidden key is not allowed', 'Remove forbidden keys from template input.'),
       );
       continue;
     }
-    scanForbiddenKeys(
-      value[key],
-      path === '$' ? key : `${path}.${key}`,
-      errors,
-      seen,
-    );
+    scanForbiddenKeys(value[key], path === '$' ? key : `${path}.${key}`, errors, seen);
   }
 }
 
@@ -172,9 +155,7 @@ export function checkSparseArray(errors, value, field) {
 
 export function protocolHint(
   field,
-  {
-    allowInputHint = 'Use a boolean; true opts into the remark form on desktop.',
-  } = {},
+  { allowInputHint = 'Use a boolean; true opts into the remark form on desktop.' } = {},
 ) {
   switch (field) {
     case 'options':
@@ -199,15 +180,7 @@ export function protocolHint(
 }
 
 export function requiredText(missing, value, field, options) {
-  const {
-    max,
-    hint,
-    pattern,
-    patternWhy,
-    singleLine = true,
-    multiline = false,
-    trim = true,
-  } = options;
+  const { max, hint, pattern, patternWhy, singleLine = true, multiline = false, trim = true } = options;
   if (value === undefined || value === null) {
     missing.push(missingEntry(field, 'is required', hint));
     return null;
@@ -221,9 +194,7 @@ export function requiredText(missing, value, field, options) {
     return null;
   }
   if (value.length > max) {
-    missing.push(
-      missingEntry(field, `must be at most ${max} characters`, hint),
-    );
+    missing.push(missingEntry(field, `must be at most ${max} characters`, hint));
     return null;
   }
   const hasControl = singleLine
@@ -232,50 +203,29 @@ export function requiredText(missing, value, field, options) {
       ? CONTROL_CHAR_RE.test(value)
       : SINGLE_LINE_CONTROL_RE.test(value);
   if (hasControl) {
-    missing.push(
-      missingEntry(field, 'must not contain control characters', hint),
-    );
+    missing.push(missingEntry(field, 'must not contain control characters', hint));
     return null;
   }
   if (pattern && !pattern.test(value)) {
-    missing.push(
-      missingEntry(field, patternWhy ?? 'has an invalid format', hint),
-    );
+    missing.push(missingEntry(field, patternWhy ?? 'has an invalid format', hint));
     return null;
   }
   return trim ? value.trim() : value;
 }
 
 export function optionalText(errors, value, field, options) {
-  const {
-    max,
-    hint,
-    singleLine = true,
-    multiline = false,
-    minLength = 1,
-    pattern,
-    patternWhy,
-  } = options;
+  const { max, hint, singleLine = true, multiline = false, minLength = 1, pattern, patternWhy } = options;
   if (value === undefined) return undefined;
   if (typeof value !== 'string') {
     errors.push(errorEntry(field, 'INVALID_TYPE', 'must be a string', hint));
     return null;
   }
   if (minLength > 0 && value.trim() === '') {
-    errors.push(
-      errorEntry(field, 'INVALID_CONTENT', 'must not be blank', hint),
-    );
+    errors.push(errorEntry(field, 'INVALID_CONTENT', 'must not be blank', hint));
     return null;
   }
   if (value.length > max) {
-    errors.push(
-      errorEntry(
-        field,
-        'INVALID_LENGTH',
-        `must be at most ${max} characters`,
-        hint,
-      ),
-    );
+    errors.push(errorEntry(field, 'INVALID_LENGTH', `must be at most ${max} characters`, hint));
     return null;
   }
   const hasControl = singleLine
@@ -284,25 +234,11 @@ export function optionalText(errors, value, field, options) {
       ? CONTROL_CHAR_RE.test(value)
       : SINGLE_LINE_CONTROL_RE.test(value);
   if (hasControl) {
-    errors.push(
-      errorEntry(
-        field,
-        'INVALID_CONTENT',
-        'must not contain control characters',
-        hint,
-      ),
-    );
+    errors.push(errorEntry(field, 'INVALID_CONTENT', 'must not contain control characters', hint));
     return null;
   }
   if (pattern && !pattern.test(value)) {
-    errors.push(
-      errorEntry(
-        field,
-        'INVALID_CONTENT',
-        patternWhy ?? 'has an invalid format',
-        hint,
-      ),
-    );
+    errors.push(errorEntry(field, 'INVALID_CONTENT', patternWhy ?? 'has an invalid format', hint));
     return null;
   }
   return value.trim();
@@ -311,21 +247,12 @@ export function optionalText(errors, value, field, options) {
 export function optionalStringList(errors, value, field, options) {
   const { maxItems, maxItem, hint } = options;
   if (!Array.isArray(value)) {
-    errors.push(
-      errorEntry(field, 'INVALID_TYPE', 'must be an array of strings', hint),
-    );
+    errors.push(errorEntry(field, 'INVALID_TYPE', 'must be an array of strings', hint));
     return [];
   }
   checkSparseArray(errors, value, field);
   if (value.length > maxItems) {
-    errors.push(
-      errorEntry(
-        field,
-        'INVALID_LENGTH',
-        `must contain at most ${maxItems} items`,
-        hint,
-      ),
-    );
+    errors.push(errorEntry(field, 'INVALID_LENGTH', `must contain at most ${maxItems} items`, hint));
   }
   const normalized = [];
   for (let index = 0; index < value.length; index += 1) {
@@ -333,31 +260,13 @@ export function optionalStringList(errors, value, field, options) {
     const item = value[index];
     const itemField = `${field}[${index}]`;
     if (typeof item !== 'string') {
-      errors.push(
-        errorEntry(itemField, 'INVALID_TYPE', 'must be a string', hint),
-      );
+      errors.push(errorEntry(itemField, 'INVALID_TYPE', 'must be a string', hint));
     } else if (item.trim() === '') {
-      errors.push(
-        errorEntry(itemField, 'INVALID_CONTENT', 'must not be blank', hint),
-      );
+      errors.push(errorEntry(itemField, 'INVALID_CONTENT', 'must not be blank', hint));
     } else if (item.length > maxItem) {
-      errors.push(
-        errorEntry(
-          itemField,
-          'INVALID_LENGTH',
-          `must be at most ${maxItem} characters`,
-          hint,
-        ),
-      );
+      errors.push(errorEntry(itemField, 'INVALID_LENGTH', `must be at most ${maxItem} characters`, hint));
     } else if (SINGLE_LINE_CONTROL_RE.test(item)) {
-      errors.push(
-        errorEntry(
-          itemField,
-          'INVALID_CONTENT',
-          'must not contain control characters',
-          hint,
-        ),
-      );
+      errors.push(errorEntry(itemField, 'INVALID_CONTENT', 'must not contain control characters', hint));
     } else {
       normalized.push(item.trim());
     }
@@ -373,9 +282,7 @@ export function requiredStringList(missing, errors, value, field, options) {
   }
   checkSparseArray(errors, value, field);
   if (value.length > maxItems) {
-    missing.push(
-      missingEntry(field, `must contain at most ${maxItems} items`, hint),
-    );
+    missing.push(missingEntry(field, `must contain at most ${maxItems} items`, hint));
     return [];
   }
   const normalized = [];
@@ -388,13 +295,9 @@ export function requiredStringList(missing, errors, value, field, options) {
     } else if (item.trim() === '') {
       missing.push(missingEntry(itemField, 'must not be blank', hint));
     } else if (item.length > maxItem) {
-      missing.push(
-        missingEntry(itemField, `must be at most ${maxItem} characters`, hint),
-      );
+      missing.push(missingEntry(itemField, `must be at most ${maxItem} characters`, hint));
     } else if (SINGLE_LINE_CONTROL_RE.test(item)) {
-      missing.push(
-        missingEntry(itemField, 'must not contain control characters', hint),
-      );
+      missing.push(missingEntry(itemField, 'must not contain control characters', hint));
     } else {
       normalized.push(item.trim());
     }
@@ -402,14 +305,8 @@ export function requiredStringList(missing, errors, value, field, options) {
   return normalized;
 }
 
-export function validateSourceBot(
-  input,
-  missing,
-  { exampleBot = 'ops-lead', checkOwnProperty = true } = {},
-) {
-  const hasSourceBot = checkOwnProperty
-    ? Object.hasOwn(input, 'source_bot')
-    : input.source_bot !== undefined;
+export function validateSourceBot(input, missing, { exampleBot = 'ops-lead', checkOwnProperty = true } = {}) {
+  const hasSourceBot = checkOwnProperty ? Object.hasOwn(input, 'source_bot') : input.source_bot !== undefined;
   const raw = hasSourceBot ? input.source_bot : input.source_agent;
   const field = hasSourceBot ? 'source_bot' : 'source_agent';
   if (raw === undefined || raw === null) {
@@ -424,52 +321,30 @@ export function validateSourceBot(
   }
   if (typeof raw !== 'string') {
     missing.push(
-      missingEntry(
-        field,
-        'must be a string',
-        'Provide source_bot (or the source_agent alias) as a non-empty string.',
-      ),
+      missingEntry(field, 'must be a string', 'Provide source_bot (or the source_agent alias) as a non-empty string.'),
     );
     return null;
   }
   if (raw.trim() === '') {
     missing.push(
-      missingEntry(
-        field,
-        'must not be blank',
-        'Provide source_bot (or the source_agent alias) as a non-empty string.',
-      ),
+      missingEntry(field, 'must not be blank', 'Provide source_bot (or the source_agent alias) as a non-empty string.'),
     );
     return null;
   }
   if (raw.length > MAX_SOURCE_BOT) {
     missing.push(
-      missingEntry(
-        field,
-        'must be at most 64 characters',
-        `Use a short bot/agent identifier such as "${exampleBot}".`,
-      ),
+      missingEntry(field, 'must be at most 64 characters', `Use a short bot/agent identifier such as "${exampleBot}".`),
     );
     return null;
   }
   if (SINGLE_LINE_CONTROL_RE.test(raw)) {
-    missing.push(
-      missingEntry(
-        field,
-        'must not contain control characters',
-        'Use a plain bot/agent identifier.',
-      ),
-    );
+    missing.push(missingEntry(field, 'must not contain control characters', 'Use a plain bot/agent identifier.'));
     return null;
   }
   return raw.trim();
 }
 
-export function sanitizeDiagnostics(
-  result,
-  secrets,
-  { redactTemplate = false } = {},
-) {
+export function sanitizeDiagnostics(result, secrets, { redactTemplate = false } = {}) {
   if (!result || typeof result !== 'object') return result;
   if (redactTemplate && typeof result.template === 'string') {
     result.template = sanitizeTemplateDiagnostic(result.template, secrets, 128);
@@ -501,21 +376,12 @@ export function resolveDefaultHeaderTemplate(request) {
 export function buildCard(
   request,
   blocks,
-  {
-    titlePrefix,
-    profile = FEISHU_CARD_V2_PROFILE,
-    warnings = [],
-    applyBudgetGuard = true,
-    headerTemplate,
-  },
+  { titlePrefix, profile = FEISHU_CARD_V2_PROFILE, warnings = [], applyBudgetGuard = true, headerTemplate = undefined },
 ) {
   const header = {
     title: {
       tag: 'plain_text',
-      content: truncateText(
-        `[${titlePrefix} · ${request.source_bot}] ${request.title}`,
-        200,
-      ),
+      content: truncateText(`[${titlePrefix} · ${request.source_bot}] ${request.title}`, 200),
     },
     template: headerTemplate ?? headerTemplateFor(request),
   };
@@ -535,14 +401,7 @@ export function buildCard(
   };
 }
 
-export function compileError(
-  templateName,
-  secrets,
-  why,
-  code = 'COMPILE_ERROR',
-  field = '$',
-  options = {},
-) {
+export function compileError(templateName, secrets, why, code = 'COMPILE_ERROR', field = '$', options = {}) {
   return sanitizeDiagnostics(
     {
       ok: false,
@@ -563,13 +422,7 @@ export function compileError(
   );
 }
 
-export function safeTechIdentifier(
-  secrets,
-  seeds,
-  pattern,
-  maxLength,
-  prefix,
-) {
+export function safeTechIdentifier(secrets, seeds, pattern, maxLength, prefix) {
   const picked = pickCandidate(seeds, secrets, { pattern, maxLength });
   return (
     picked ??
@@ -590,12 +443,7 @@ export function safeTechIdentifier(
 
 export function ensureTechText(container, field, max, secrets, candidates) {
   const value = container[field];
-  if (
-    typeof value === 'string' &&
-    value.trim() !== '' &&
-    value.length <= max &&
-    !CONTROL_CHAR_RE.test(value)
-  ) {
+  if (typeof value === 'string' && value.trim() !== '' && value.length <= max && !CONTROL_CHAR_RE.test(value)) {
     return;
   }
   const safe = safeText(secrets, candidates);
@@ -606,41 +454,21 @@ export function ensureTechText(container, field, max, secrets, candidates) {
 export function ensureTechOptionalText(container, field, max, secrets) {
   if (container[field] === undefined) return;
   const value = container[field];
-  if (
-    typeof value === 'string' &&
-    value.trim() !== '' &&
-    value.length <= max &&
-    !SINGLE_LINE_CONTROL_RE.test(value)
-  ) {
+  if (typeof value === 'string' && value.trim() !== '' && value.length <= max && !SINGLE_LINE_CONTROL_RE.test(value)) {
     return;
   }
-  const safe = safeText(secrets, [
-    'Sanitized detail.',
-    'Safe detail.',
-    'Details omitted.',
-  ]);
+  const safe = safeText(secrets, ['Sanitized detail.', 'Safe detail.', 'Details omitted.']);
   if (safe) container[field] = safe.slice(0, max);
   else delete container[field];
 }
 
-export function repairTechStringList(
-  container,
-  field,
-  maxItems,
-  maxItem,
-  secrets,
-  fallbackText,
-) {
+export function repairTechStringList(container, field, maxItems, maxItem, secrets, fallbackText) {
   let list = container[field];
   if (!Array.isArray(list) || list.length === 0) {
     list = [safeText(secrets, [fallbackText, 'Safe detail.']) ?? 'Safe detail.'];
   }
   const repaired = [];
-  for (
-    let index = 0;
-    index < list.length && repaired.length < maxItems;
-    index += 1
-  ) {
+  for (let index = 0; index < list.length && repaired.length < maxItems; index += 1) {
     const item = list[index];
     if (
       typeof item === 'string' &&
@@ -650,14 +478,12 @@ export function repairTechStringList(
     ) {
       repaired.push(item);
     } else {
-      const safe =
-        safeText(secrets, [fallbackText, 'Safe detail.']) ?? 'Safe detail.';
+      const safe = safeText(secrets, [fallbackText, 'Safe detail.']) ?? 'Safe detail.';
       repaired.push(safe.slice(0, maxItem));
     }
   }
   if (repaired.length === 0) {
-    const safe =
-      safeText(secrets, [fallbackText, 'Safe detail.']) ?? 'Safe detail.';
+    const safe = safeText(secrets, [fallbackText, 'Safe detail.']) ?? 'Safe detail.';
     repaired.push(safe.slice(0, maxItem));
   }
   container[field] = repaired;

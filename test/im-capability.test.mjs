@@ -1,12 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  createImCapabilityProfile,
-  FEISHU_CARD_V2_PROFILE,
-  ImCapabilityProfile,
-  tableCellExceedsProfile,
-} from '../src/im-capability.mjs';
+import { createImCapabilityProfile, FEISHU_CARD_V2_PROFILE, tableCellExceedsProfile } from '../src/im-capability.mjs';
 
 const PROFILE_FIELDS = [
   'profile_id',
@@ -67,8 +62,17 @@ function baseProfile(overrides = {}) {
     form_supported: true,
     markdown_cell_links_supported: true,
     allowed_block_types: [
-      'summary', 'table', 'callout', 'collapsible', 'image', 'divider',
-      'actions', 'metric_row', 'checklist', 'diff_summary', 'review_bug_matrix',
+      'summary',
+      'table',
+      'callout',
+      'collapsible',
+      'image',
+      'divider',
+      'actions',
+      'metric_row',
+      'checklist',
+      'diff_summary',
+      'review_bug_matrix',
     ],
     ...overrides,
   };
@@ -86,38 +90,40 @@ test('createImCapabilityProfile accepts the built-in shape and deep-freezes it',
 test('createImCapabilityProfile rejects unknown fields with UNKNOWN_FIELD', () => {
   assert.throws(
     () => createImCapabilityProfile(baseProfile({ extra: 1 })),
-    (error) => {
-      assert.equal(error.code, 'UNKNOWN_FIELD');
-      assert.equal(error.name, 'ImCapabilityProfile');
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.equal(error.code, 'UNKNOWN_FIELD');
+        assert.equal(error.name, 'ImCapabilityProfile');
+        return true;
+      }
+    ),
   );
 });
 
 test('createImCapabilityProfile rejects control characters with INVALID_CONTENT', () => {
   assert.throws(
-    () => createImCapabilityProfile(
-      baseProfile({ profile_id: 'feishu\u0007card_v2' }),
-    ),
-    (error) => error.code === 'INVALID_CONTENT',
+    () => createImCapabilityProfile(baseProfile({ profile_id: 'feishu\u0007card_v2' })),
+    /** @type {(error: any) => any} */ ((error) => error.code === 'INVALID_CONTENT'),
   );
   assert.throws(
-    () => createImCapabilityProfile(
-      baseProfile({ supported_markdown_subset: ['link\u0001'] }),
-    ),
-    (error) => error.code === 'INVALID_CONTENT',
+    () => createImCapabilityProfile(baseProfile({ supported_markdown_subset: ['link\u0001'] })),
+    /** @type {(error: any) => any} */ ((error) => error.code === 'INVALID_CONTENT'),
   );
 });
 
 for (const [field, min, max] of RANGES) {
   test(`createImCapabilityProfile range-checks ${field} (${min}..${max})`, () => {
     assert.throws(
-      () => createImCapabilityProfile(baseProfile({ [field]: min - 1 })),
-      (error) => error.code === 'INVALID_LENGTH' || error.code === 'INVALID_CONTENT' || error.code === 'INVALID_TYPE',
+      () => createImCapabilityProfile(baseProfile({ [field]: Number(min) - 1 })),
+      /** @type {(error: any) => any} */ (
+        (error) => error.code === 'INVALID_LENGTH' || error.code === 'INVALID_CONTENT' || error.code === 'INVALID_TYPE'
+      ),
     );
     assert.throws(
-      () => createImCapabilityProfile(baseProfile({ [field]: max + 1 })),
-      (error) => error.code === 'INVALID_LENGTH' || error.code === 'INVALID_CONTENT' || error.code === 'INVALID_TYPE',
+      () => createImCapabilityProfile(baseProfile({ [field]: Number(max) + 1 })),
+      /** @type {(error: any) => any} */ (
+        (error) => error.code === 'INVALID_LENGTH' || error.code === 'INVALID_CONTENT' || error.code === 'INVALID_TYPE'
+      ),
     );
     const accepted = createImCapabilityProfile(baseProfile({ [field]: min }));
     assert.equal(accepted[field], min);
@@ -142,40 +148,64 @@ test('FEISHU_CARD_V2_PROFILE pins the locked values', () => {
   assert.equal(FEISHU_CARD_V2_PROFILE.button_supported, true);
   assert.equal(FEISHU_CARD_V2_PROFILE.form_supported, true);
   assert.equal(FEISHU_CARD_V2_PROFILE.markdown_cell_links_supported, true);
-  assert.deepEqual([...FEISHU_CARD_V2_PROFILE.allowed_block_types], [
-    'summary', 'table', 'callout', 'collapsible', 'image', 'divider',
-    'actions', 'metric_row', 'checklist', 'diff_summary', 'review_bug_matrix',
-    'review_round_matrix',
-  ]);
-  assert.deepEqual({ ...FEISHU_CARD_V2_PROFILE.intent_header_templates }, {
-    success: 'green',
-    info: 'blue',
-    warning: 'orange',
-    error: 'red',
-  });
+  assert.deepEqual(
+    [...FEISHU_CARD_V2_PROFILE.allowed_block_types],
+    [
+      'summary',
+      'table',
+      'callout',
+      'collapsible',
+      'image',
+      'divider',
+      'actions',
+      'metric_row',
+      'checklist',
+      'diff_summary',
+      'review_bug_matrix',
+      'review_round_matrix',
+    ],
+  );
+  assert.deepEqual(
+    { ...FEISHU_CARD_V2_PROFILE.intent_header_templates },
+    {
+      success: 'green',
+      info: 'blue',
+      warning: 'orange',
+      error: 'red',
+    },
+  );
   assert.equal(Object.isFrozen(FEISHU_CARD_V2_PROFILE.intent_header_templates), true);
   assert.equal(FEISHU_CARD_V2_PROFILE.table.native_table_supported, true);
   assert.equal(FEISHU_CARD_V2_PROFILE.table.width_strategy, 'px_scroll');
   assert.deepEqual({ ...FEISHU_CARD_V2_PROFILE.table.column_px_bounds }, { min: 100, max: 260 });
-  assert.deepEqual({ ...FEISHU_CARD_V2_PROFILE.table.freeze_first_column }, {
-    supported: true,
-    auto_min_columns: 3,
-  });
-  assert.deepEqual({ ...FEISHU_CARD_V2_PROFILE.table.pagination }, {
-    supported: true,
-    default_page_size: 10,
-    max_page_size: 10,
-  });
+  assert.deepEqual(
+    { ...FEISHU_CARD_V2_PROFILE.table.freeze_first_column },
+    {
+      supported: true,
+      auto_min_columns: 3,
+    },
+  );
+  assert.deepEqual(
+    { ...FEISHU_CARD_V2_PROFILE.table.pagination },
+    {
+      supported: true,
+      default_page_size: 10,
+      max_page_size: 10,
+    },
+  );
   assert.equal(FEISHU_CARD_V2_PROFILE.table.row_height, 'auto');
   assert.equal(FEISHU_CARD_V2_PROFILE.table.row_max_height, null);
   assert.equal(FEISHU_CARD_V2_PROFILE.table.header_lines, 2);
   assert.equal(FEISHU_CARD_V2_PROFILE.table.cell_rich_text, 'lark_md');
-  assert.deepEqual({ ...FEISHU_CARD_V2_PROFILE.table.hard_limits }, {
-    max_columns: 50,
-    max_rows: 100,
-    max_tables_per_card: 5,
-    disallow_code_fence: true,
-  });
+  assert.deepEqual(
+    { ...FEISHU_CARD_V2_PROFILE.table.hard_limits },
+    {
+      max_columns: 50,
+      max_rows: 100,
+      max_tables_per_card: 5,
+      disallow_code_fence: true,
+    },
+  );
 });
 
 test('supported_markdown_subset is a non-empty frozen array', () => {

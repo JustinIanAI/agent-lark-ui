@@ -6,16 +6,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import {
-  TableSendError,
-  sendTableCard,
-} from '../src/table-send.mjs';
-import {
-  TABLE_SEND_USAGE,
-  UsageError,
-  main,
-  parseTableSendArgs,
-} from '../src/table-send-cli.mjs';
+import { TableSendError, sendTableCard } from '../src/table-send.mjs';
+import { TABLE_SEND_USAGE, main, parseTableSendArgs } from '../src/table-send-cli.mjs';
 import * as publicApi from '../src/index.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -110,7 +102,7 @@ const WIDE_TABLE = {
   rows: [{ region: 'cn-east', a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 }],
 };
 
-function makeClient({ uploadResponse, sendResponse } = {}) {
+function makeClient({ uploadResponse = undefined, sendResponse = undefined } = {}) {
   const calls = { uploads: [], replies: [], creates: [] };
   const client = {
     im: {
@@ -173,12 +165,7 @@ test('parseTableSendArgs parses all documented flags', () => {
 });
 
 test('parseTableSendArgs defaults, stdin, mode override and validation errors', () => {
-  const defaults = parseTableSendArgs([
-    '--table',
-    '-',
-    '--message-id',
-    'om_msg_1',
-  ]);
+  const defaults = parseTableSendArgs(['--table', '-', '--message-id', 'om_msg_1']);
   assert.equal(defaults.table, '-');
   assert.equal(defaults.messageId, 'om_msg_1');
   assert.equal(defaults.mode, 'auto');
@@ -194,20 +181,9 @@ test('parseTableSendArgs defaults, stdin, mode override and validation errors', 
   assert.equal(dry.messageId, '');
 
   assert.throws(() => parseTableSendArgs([]), /--table <path\|-> is required/);
+  assert.throws(() => parseTableSendArgs(['--table', 'x.json']), /One of --message-id or --chat-id is required/);
   assert.throws(
-    () => parseTableSendArgs(['--table', 'x.json']),
-    /One of --message-id or --chat-id is required/,
-  );
-  assert.throws(
-    () =>
-      parseTableSendArgs([
-        '--table',
-        'x.json',
-        '--chat-id',
-        'oc_1',
-        '--message-id',
-        'om_1',
-      ]),
+    () => parseTableSendArgs(['--table', 'x.json', '--chat-id', 'oc_1', '--message-id', 'om_1']),
     /exactly one/,
   );
   assert.throws(
@@ -219,25 +195,11 @@ test('parseTableSendArgs defaults, stdin, mode override and validation errors', 
     /--message-id must start with "om_"/,
   );
   assert.throws(
-    () =>
-      parseTableSendArgs([
-        '--table',
-        'x.json',
-        '--chat-id',
-        'oc_1',
-        '--mode',
-        'grid',
-      ]),
+    () => parseTableSendArgs(['--table', 'x.json', '--chat-id', 'oc_1', '--mode', 'grid']),
     /--mode must be one of/,
   );
-  assert.throws(
-    () => parseTableSendArgs(['--table', 'x.json', '--bogus', 'x']),
-    /Unknown option/,
-  );
-  assert.throws(
-    () => parseTableSendArgs(['--table', 'x.json', '--dry-run=yes']),
-    /does not take a value/,
-  );
+  assert.throws(() => parseTableSendArgs(['--table', 'x.json', '--bogus', 'x']), /Unknown option/);
+  assert.throws(() => parseTableSendArgs(['--table', 'x.json', '--dry-run=yes']), /does not take a value/);
   assert.throws(() => parseTableSendArgs(['--table']), /Missing value/);
 
   assert.equal(parseTableSendArgs(['--help']).help, true);
@@ -290,7 +252,10 @@ test('sendTableCard replies to a message and honors explicit mode override', asy
   assert.deepEqual(reply.path, { message_id: 'om_parent_1' });
   const card = JSON.parse(reply.data.content);
   assert.equal(collectByTag(card, 'table').length, 0);
-  assert.equal(card.body.elements.some((element) => element.tag === 'markdown'), true);
+  assert.equal(
+    card.body.elements.some((element) => element.tag === 'markdown'),
+    true,
+  );
   assert.equal(result.mode, 'kv_cards');
   assert.equal(result.message_id, 'om_reply_1');
 });
@@ -313,9 +278,7 @@ test('sendTableCard uploads --image only for wide_fallback and embeds a zoomable
   assert.equal(imgs[0].img_key, 'img_v2_uploaded');
   assert.equal(
     wideCard.body.elements.some(
-      (element) =>
-        element.tag === 'markdown' &&
-        element.content === '共 7 列 × 1 行，点击图片可全屏缩放查看',
+      (element) => element.tag === 'markdown' && element.content === '共 7 列 × 1 行，点击图片可全屏缩放查看',
     ),
     true,
   );
@@ -367,10 +330,7 @@ test('sendTableCard surfaces upload, API and validation failures as TableSendErr
         target: { type: 'chat', id: 'oc_chat_1' },
         table: NATIVE_TABLE,
       }),
-    (error) =>
-      error instanceof TableSendError &&
-      error.code === 'FEISHU_API_ERROR' &&
-      /230001/.test(error.message),
+    (error) => error instanceof TableSendError && error.code === 'FEISHU_API_ERROR' && /230001/.test(error.message),
   );
 
   await assert.rejects(
@@ -414,18 +374,15 @@ test('CLI main --help prints usage without touching config', async () => {
 });
 
 test('CLI main --dry-run --json prints machine-readable plans for every mode', async (t) => {
-  const cases = [
+  const cases = /** @type {any[]} */ ([
     ['examples/table-native-metrics.json', 'native_table', 4, 5],
     ['examples/table-long-comparison.json', 'kv_cards', 3, 3],
     ['examples/table-wide-matrix.json', 'wide_fallback', 7, 3],
-  ];
+  ]);
   for (const [tablePath, expectedMode, columns, rows] of cases) {
     const stdout = capture();
     const stderr = capture();
-    const code = await main(
-      ['--table', tablePath, '--dry-run', '--json'],
-      { stdout, stderr, env: {} },
-    );
+    const code = await main(['--table', tablePath, '--dry-run', '--json'], { stdout, stderr, env: {} });
     assert.equal(code, 0, `${tablePath}: ${stderr.text}`);
     assert.equal(stderr.text, '', tablePath);
     const result = JSON.parse(stdout.text);
@@ -481,9 +438,7 @@ test('CLI main --dry-run --mode override and --image attachment', async (t) => {
   assert.match(imgs[0].img_key, /^img_/);
   assert.equal(
     result.card.body.elements.some(
-      (element) =>
-        element.tag === 'markdown' &&
-        element.content.includes('点击图片可全屏缩放查看'),
+      (element) => element.tag === 'markdown' && element.content.includes('点击图片可全屏缩放查看'),
     ),
     true,
   );
@@ -492,19 +447,17 @@ test('CLI main --dry-run --mode override and --image attachment', async (t) => {
 test('CLI main rejects missing/invalid table files, bad table specs and missing images with exit 2', async (t) => {
   const stdout = capture();
   const stderr = capture();
-  const missing = await main(
-    ['--table', path.join(os.tmpdir(), 'does-not-exist-table.json'), '--dry-run'],
-    { stdout, stderr, env: {} },
-  );
+  const missing = await main(['--table', path.join(os.tmpdir(), 'does-not-exist-table.json'), '--dry-run'], {
+    stdout,
+    stderr,
+    env: {},
+  });
   assert.equal(missing, 2);
   assert.match(stderr.text, /agent-lark-table:/);
 
   const badJson = writeJson(t, 'bad.json', {});
   fs.writeFileSync(badJson, '{not json');
-  const badJsonCode = await main(
-    ['--table', badJson, '--dry-run'],
-    { stdout: capture(), stderr: capture(), env: {} },
-  );
+  const badJsonCode = await main(['--table', badJson, '--dry-run'], { stdout: capture(), stderr: capture(), env: {} });
   assert.equal(badJsonCode, 2);
 
   const invalidSpec = writeJson(t, 'invalid.json', {
@@ -512,10 +465,11 @@ test('CLI main rejects missing/invalid table files, bad table specs and missing 
     rows: [],
   });
   const invalidStderr = capture();
-  const invalidCode = await main(
-    ['--table', invalidSpec, '--dry-run'],
-    { stdout: capture(), stderr: invalidStderr, env: {} },
-  );
+  const invalidCode = await main(['--table', invalidSpec, '--dry-run'], {
+    stdout: capture(),
+    stderr: invalidStderr,
+    env: {},
+  });
   assert.equal(invalidCode, 2);
   assert.match(invalidStderr.text, /Invalid TableSpec/);
 
@@ -574,17 +528,16 @@ test('CLI main sends with injected client and prints a JSON result', async (t) =
 test('bin/agent-lark-table.mjs dry-run proofs exit 0 for the three shipped examples', () => {
   const bin = path.join(ROOT, 'bin', 'agent-lark-table.mjs');
   assert.equal(fs.existsSync(bin), true);
-  const cases = [
+  const cases = /** @type {any[]} */ ([
     ['examples/table-native-metrics.json', 'native_table'],
     ['examples/table-long-comparison.json', 'kv_cards'],
     ['examples/table-wide-matrix.json', 'wide_fallback'],
-  ];
+  ]);
   for (const [tablePath, expectedMode] of cases) {
-    const result = spawnSync(
-      process.execPath,
-      [bin, '--table', tablePath, '--dry-run', '--json'],
-      { cwd: ROOT, encoding: 'utf8' },
-    );
+    const result = spawnSync(process.execPath, [bin, '--table', tablePath, '--dry-run', '--json'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+    });
     assert.equal(result.status, 0, `${tablePath}: ${result.stderr}`);
     const parsed = JSON.parse(result.stdout);
     assert.equal(parsed.ok, true, tablePath);

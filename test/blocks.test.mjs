@@ -65,32 +65,28 @@ const sampleTable = {
     { name: 'service', display_name: '服务' },
     { name: 'status', display_name: '状态', data_type: 'options' },
   ],
-  rows: [
-    { service: 'api', status: { text: '正常', color: 'green' } },
-  ],
+  rows: [{ service: 'api', status: { text: '正常', color: 'green' } }],
 };
 
 test('BLOCK_TYPES and BLOCKS_SCHEMA describe exactly the 12 safe blocks', () => {
-  assert.deepEqual([...BLOCK_TYPES], [
-    'summary',
-    'table',
-    'callout',
-    'collapsible',
-    'image',
-    'divider',
-    'actions',
-    'metric_row',
-    'checklist',
-    'diff_summary',
-    'review_bug_matrix',
-    'review_round_matrix',
-  ]);
-  assert.deepEqual([...CALLOUT_TONES], [
-    'info',
-    'warning',
-    'danger',
-    'success',
-  ]);
+  assert.deepEqual(
+    [...BLOCK_TYPES],
+    [
+      'summary',
+      'table',
+      'callout',
+      'collapsible',
+      'image',
+      'divider',
+      'actions',
+      'metric_row',
+      'checklist',
+      'diff_summary',
+      'review_bug_matrix',
+      'review_round_matrix',
+    ],
+  );
+  assert.deepEqual([...CALLOUT_TONES], ['info', 'warning', 'danger', 'success']);
   const serialized = JSON.parse(JSON.stringify(BLOCKS_SCHEMA));
   assert.equal(serialized.type, 'array');
   assert.equal(serialized.items.$ref, '#/$defs/block');
@@ -118,39 +114,26 @@ test('summary, table, callout, image and divider render to Card 2.0 elements', (
   const first = elements[0];
   assert.deepEqual(first, { tag: 'markdown', content: '**摘要** 内容' });
   assert.equal(collectByTag(elements, 'table').length, 1);
-  const callout = collectByTag(elements, 'markdown').find((el) =>
-    el.content.includes('注意'),
-  );
+  const callout = collectByTag(elements, 'markdown').find((el) => el.content.includes('注意'));
   assert.match(callout.content, /⚠️/);
   assert.match(callout.content, /- 风险一/);
   const img = collectByTag(elements, 'img')[0];
-  assert.deepEqual(
-    img,
-    buildImageElement({ img_key: 'img_v2_block_1', alt: '截图' }),
-  );
+  assert.deepEqual(img, buildImageElement({ img_key: 'img_v2_block_1', alt: '截图' }));
   assert.equal(img.scale_type, 'fit_horizontal');
   assert.equal(collectByTag(elements, 'hr').length, 1);
 });
 
 test('callout tones map to distinct icons and default to info', () => {
   for (const tone of CALLOUT_TONES) {
-    const [element] = renderBlocksToElements([
-      { type: 'callout', tone, markdown: 'body' },
-    ]);
+    const [element] = renderBlocksToElements([{ type: 'callout', tone, markdown: 'body' }]);
     assert.equal(element.tag, 'markdown');
     assert.ok(element.content.length > 0);
   }
-  const [defaultCallout] = renderBlocksToElements([
-    { type: 'callout', markdown: 'body' },
-  ]);
+  const [defaultCallout] = renderBlocksToElements([{ type: 'callout', markdown: 'body' }]);
   assert.match(defaultCallout.content, /ℹ️/);
-  const [dangerCallout] = renderBlocksToElements([
-    { type: 'callout', tone: 'danger', markdown: 'body' },
-  ]);
+  const [dangerCallout] = renderBlocksToElements([{ type: 'callout', tone: 'danger', markdown: 'body' }]);
   assert.match(dangerCallout.content, /🚨/);
-  const [successCallout] = renderBlocksToElements([
-    { type: 'callout', tone: 'success', markdown: 'body' },
-  ]);
+  const [successCallout] = renderBlocksToElements([{ type: 'callout', tone: 'success', markdown: 'body' }]);
   assert.match(successCallout.content, /✅/);
 });
 
@@ -163,21 +146,16 @@ test('table block delegates to the three-tier adaptive table renderer', () => {
     rows: [
       {
         plan: 'A',
-        detail:
-          '这是一段很长的说明文字，用来触发 kv_cards 自适应降级渲染以避免移动端横向滚动。'.repeat(6),
+        detail: '这是一段很长的说明文字，用来触发 kv_cards 自适应降级渲染以避免移动端横向滚动。'.repeat(6),
       },
     ],
   };
-  const elements = renderBlocksToElements([
-    { type: 'table', table: longTable },
-  ]);
+  const elements = renderBlocksToElements([{ type: 'table', table: longTable }]);
   // UX-009: ordinary long text stays a native table by default.
   assert.equal(collectByTag(elements, 'table').length, 1);
   assert.equal(collectByTag(elements, 'markdown').length, 0);
 
-  const kvElements = renderBlocksToElements([
-    { type: 'table', table: { ...longTable, mode: 'kv_cards' } },
-  ]);
+  const kvElements = renderBlocksToElements([{ type: 'table', table: { ...longTable, mode: 'kv_cards' } }]);
   assert.equal(collectByTag(kvElements, 'table').length, 0);
   assert.equal(collectByTag(kvElements, 'markdown').length, 1);
 });
@@ -207,13 +185,9 @@ test('collapsible maps to Card 2.0 collapsible_panel and supports nested blocks'
   assert.deepEqual(nested[0], { tag: 'markdown', content: '内部摘要' });
   assert.equal(nested[1].tag, 'collapsible_panel');
   assert.equal(nested[1].header.title.content, '**内层**');
-  assert.deepEqual(nested[1].elements, [
-    { tag: 'markdown', content: '内层 markdown' },
-  ]);
+  assert.deepEqual(nested[1].elements, [{ tag: 'markdown', content: '内层 markdown' }]);
 
-  const expanded = renderBlocksToElements([
-    { type: 'collapsible', title: 'T', expanded: true, markdown: 'M' },
-  ]);
+  const expanded = renderBlocksToElements([{ type: 'collapsible', title: 'T', expanded: true, markdown: 'M' }]);
   assert.equal(expanded[0].expanded, true);
 });
 
@@ -228,9 +202,7 @@ test('collapsible nesting beyond max depth = 2 fails closed', () => {
         {
           type: 'collapsible',
           title: 'L1',
-          blocks: [
-            { type: 'collapsible', title: 'L2', markdown: 'deep' },
-          ],
+          blocks: [{ type: 'collapsible', title: 'L2', markdown: 'deep' }],
         },
       ],
     },
@@ -262,18 +234,18 @@ test('collapsible nesting beyond max depth = 2 fails closed', () => {
   assert.ok(result.errors.some((entry) => entry.code === 'MAX_DEPTH'));
   assert.throws(
     () => renderBlocksToElements(tooDeep),
-    (error) => {
-      assert.equal(error.name, 'BlocksValidationError');
-      assert.ok(error.errors.some((entry) => entry.code === 'MAX_DEPTH'));
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.equal(error.name, 'BlocksValidationError');
+        assert.ok(error.errors.some((entry) => entry.code === 'MAX_DEPTH'));
+        return true;
+      }
+    ),
   );
 });
 
 test('actions block delegates to adaptive A1/horizontal/vertical/select_static renderer', () => {
-  const defaultApproval = renderBlocksToElements([
-    { type: 'actions', request: approvalRequest() },
-  ]);
+  const defaultApproval = renderBlocksToElements([{ type: 'actions', request: approvalRequest() }]);
   assert.equal(collectByTag(defaultApproval, 'form').length, 0);
   assert.equal(collectByTag(defaultApproval, 'input').length, 0);
   const buttons = collectByTag(defaultApproval, 'button');
@@ -282,22 +254,16 @@ test('actions block delegates to adaptive A1/horizontal/vertical/select_static r
   assert.equal(row.length, 1);
   assert.equal(row[0].flex_mode, 'flow');
   for (const button of buttons) {
-    assert.deepEqual(button.behaviors, [
-      { type: 'callback', value: button.value },
-    ]);
+    assert.deepEqual(button.behaviors, [{ type: 'callback', value: button.value }]);
   }
 
-  const formApproval = renderBlocksToElements([
-    { type: 'actions', request: approvalRequest({ allow_input: true }) },
-  ]);
+  const formApproval = renderBlocksToElements([{ type: 'actions', request: approvalRequest({ allow_input: true }) }]);
   assert.equal(collectByTag(formApproval, 'form').length, 1);
   assert.equal(collectByTag(formApproval, 'input').length, 1);
   const formButtons = collectByTag(formApproval, 'button');
   for (const button of formButtons) {
     assert.equal(button.form_action_type, 'submit');
-    assert.deepEqual(button.behaviors, [
-      { type: 'callback', value: button.value },
-    ]);
+    assert.deepEqual(button.behaviors, [{ type: 'callback', value: button.value }]);
   }
 
   const selectStatic = renderBlocksToElements([
@@ -368,10 +334,7 @@ test('validateBlocks fails closed on unknown types, non-objects and unknown fiel
       `${expectedCode} not in ${JSON.stringify(result.errors)}`,
     );
   }
-  assert.throws(
-    () => renderBlocksToElements([{ type: 'html', markdown: 'x' }]),
-    BlocksValidationError,
-  );
+  assert.throws(() => renderBlocksToElements([{ type: 'html', markdown: 'x' }]), BlocksValidationError);
 });
 
 test('control characters are rejected in every free-text slot', () => {
@@ -393,11 +356,7 @@ test('control characters are rejected in every free-text slot', () => {
     const result = validateBlocks(blocks);
     assert.equal(result.ok, false, JSON.stringify(blocks));
     assert.ok(
-      result.errors.some(
-        (entry) =>
-          entry.code === 'INVALID_CONTENT' &&
-          /control characters/.test(entry.message),
-      ),
+      result.errors.some((entry) => entry.code === 'INVALID_CONTENT' && /control characters/.test(entry.message)),
       JSON.stringify(result.errors),
     );
   }

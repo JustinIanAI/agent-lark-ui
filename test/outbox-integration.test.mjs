@@ -8,7 +8,7 @@ import path from 'node:path';
 import { createCardActionHandler } from '../src/hitl-callback.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { createOutboxStore } from '../src/outbox-store.mjs';
-import { createAuditLog, computeDecisionMetrics } from '../src/audit-metrics.mjs';
+import { createAuditLog } from '../src/audit-metrics.mjs';
 
 const NOW_ISO = '2026-12-18T00:00:00.000Z';
 
@@ -32,7 +32,12 @@ function makeStore(t, dir) {
   });
 }
 
-function makeEvent({ requestId = 'req_1', choiceId = 'approve', operatorOpenId = 'ou_user', subjectRevision = 'rev1' } = {}) {
+function makeEvent({
+  requestId = 'req_1',
+  choiceId = 'approve',
+  operatorOpenId = 'ou_user',
+  subjectRevision = 'rev1',
+} = {}) {
   return {
     event_id: 'evt_1',
     operator: { open_id: operatorOpenId },
@@ -49,23 +54,26 @@ function makeEvent({ requestId = 'req_1', choiceId = 'approve', operatorOpenId =
 }
 
 function registerRequest(store, requestId = 'req_1') {
-  store.registerAndSupersede({
-    request_id: requestId,
-    source_bot: 'router',
-    kind: 'approval',
-    title: 'Test',
-    summary: 'Integration test',
-    options: [
-      { id: 'approve', label: 'Approve' },
-      { id: 'reject', label: 'Reject' },
-    ],
-    subject_id: 'release:proj@v1',
-    subject_revision: 'rev1',
-  }, {
-    message_id: 'om_1',
-    chat_id: 'oc_1',
-    created_at: NOW_ISO,
-  });
+  store.registerAndSupersede(
+    {
+      request_id: requestId,
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Test',
+      summary: 'Integration test',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+      subject_id: 'release:proj@v1',
+      subject_revision: 'rev1',
+    },
+    {
+      message_id: 'om_1',
+      chat_id: 'oc_1',
+      created_at: NOW_ISO,
+    },
+  );
 }
 
 test('S1-T5: createCardActionHandler WITHOUT outboxStore/auditLog — backward compat (zero outbox files)', async (t) => {
@@ -123,7 +131,10 @@ test('S1-T5: WITH outboxStore — failing webhook enqueues kind:webhook; drainAl
   const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
   const worker = createOutboxWorker({
     store: outboxStore,
-    deliver: async () => { deliverCalls += 1; return { ok: true }; },
+    deliver: async () => {
+      deliverCalls += 1;
+      return { ok: true };
+    },
     now: () => NOW_ISO,
   });
   const summary = await worker.drainAll();
@@ -277,25 +288,24 @@ test('S1-T5: --dry-run never constructs outbox/audit stores', async (t) => {
   const dir = tmpDir(t);
   const storePath = path.join(dir, 'hitl.json');
   const requestPath = path.join(dir, 'request.json');
-  fs.writeFileSync(requestPath, JSON.stringify({
-    request_id: 'req_dry',
-    source_bot: 'router',
-    kind: 'approval',
-    title: 'Dry',
-    summary: 'dry-run test',
-    options: [
-      { id: 'approve', label: 'Approve' },
-      { id: 'reject', label: 'Reject' },
-    ],
-  }), 'utf8');
+  fs.writeFileSync(
+    requestPath,
+    JSON.stringify({
+      request_id: 'req_dry',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Dry',
+      summary: 'dry-run test',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    }),
+    'utf8',
+  );
 
   const stdout = [];
-  const code = await main([
-    '--request', requestPath,
-    '--dry-run',
-    '--json',
-    '--store', storePath,
-  ], {
+  const code = await main(['--request', requestPath, '--dry-run', '--json', '--store', storePath], {
     stdout: { write: (s) => stdout.push(s) },
     stderr: { write: () => {} },
   });
@@ -312,22 +322,29 @@ test('S1-T5: --metrics --reconcile reconciles from the store (the only write)', 
 
   // Seed the store with a resolved decision (no audit events yet).
   const store = new HitlRequestStore({ filePath: storePath, now: () => NOW_ISO });
-  store.registerAndSupersede({
-    request_id: 'req_rec',
-    source_bot: 'router',
-    kind: 'approval',
-    title: 'Reconcile',
-    summary: 'Backfill',
-    options: [{ id: 'approve', label: 'Approve' }],
-  }, { message_id: 'om_1', chat_id: 'oc_1', created_at: NOW_ISO });
+  store.registerAndSupersede(
+    {
+      request_id: 'req_rec',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Reconcile',
+      summary: 'Backfill',
+      options: [{ id: 'approve', label: 'Approve' }],
+    },
+    { message_id: 'om_1', chat_id: 'oc_1', created_at: NOW_ISO },
+  );
   store.beginProcessing('req_rec', { choice_id: 'approve' });
-  store.commitResolved('req_rec', {
-    choice_id: 'approve',
-    choice_label: 'Approve',
-    operator_id: 'ou_user',
-    resolved_at: NOW_ISO,
-    event_id: 'ev_1',
-  }, { lease_id: store.get('req_rec').processing.lease_id });
+  store.commitResolved(
+    'req_rec',
+    {
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      operator_id: 'ou_user',
+      resolved_at: NOW_ISO,
+      event_id: 'ev_1',
+    },
+    { lease_id: store.get('req_rec').processing.lease_id },
+  );
 
   const stdout = [];
   const code = await main(['--metrics', '--reconcile', '--store', storePath, '--audit-path', auditPath, '--json'], {
@@ -385,7 +402,9 @@ test('B5: retry-card patch failure alongside webhook failure enqueues card_patch
     config: makeConfig(),
     hitlStore: store,
     forwardToWebhook: async () => ({ ok: false, error: 'webhook down' }),
-    patchCard: async () => { throw new Error('patch API down'); },
+    patchCard: async () => {
+      throw new Error('patch API down');
+    },
     now: () => NOW_ISO,
     outboxStore,
     auditLog,
@@ -443,8 +462,14 @@ test('B5: outbox_enqueued / outbox_delivered / outbox_dead_letter audit events',
   await auditLog.waitForIdle();
 
   const events = auditLog.readEvents();
-  assert.ok(events.some((e) => e.event === 'outbox_enqueued'), 'expected outbox_enqueued');
-  assert.ok(events.some((e) => e.event === 'outbox_delivered'), 'expected outbox_delivered');
+  assert.ok(
+    events.some((e) => e.event === 'outbox_enqueued'),
+    'expected outbox_enqueued',
+  );
+  assert.ok(
+    events.some((e) => e.event === 'outbox_delivered'),
+    'expected outbox_delivered',
+  );
 
   // Dead-letter path: fail past the bound.
   const dir2 = tmpDir(t);
@@ -468,7 +493,10 @@ test('B5: outbox_enqueued / outbox_delivered / outbox_dead_letter audit events',
   await auditLog2.waitForIdle();
   assert.ok(store2.status().dead_letter >= 1);
   const events2 = auditLog2.readEvents();
-  assert.ok(events2.some((e) => e.event === 'outbox_dead_letter'), 'expected outbox_dead_letter');
+  assert.ok(
+    events2.some((e) => e.event === 'outbox_dead_letter'),
+    'expected outbox_dead_letter',
+  );
 });
 
 test('B5: every terminal branch safePatch carries real requestId/targetState/cardRevision', async (t) => {
@@ -482,7 +510,9 @@ test('B5: every terminal branch safePatch carries real requestId/targetState/car
     config: makeConfig(),
     hitlStore: store,
     forwardToWebhook: async () => ({ ok: true }),
-    patchCard: async () => { throw new Error('patch down'); },
+    patchCard: async () => {
+      throw new Error('patch down');
+    },
     now: () => NOW_ISO,
     outboxStore,
   });
@@ -555,14 +585,16 @@ test('B6: --outbox-drain with a real local mock HTTP server genuinely delivers',
   const server = http.createServer((req, res) => {
     hits += 1;
     let body = '';
-    req.on('data', (chunk) => { body += chunk; });
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
     req.on('end', () => {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: true }));
     });
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const port = server.address().port;
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+  const port = /** @type {any} */ (server.address()).port;
   // The CLI resolves the outbox path from AGENT_OUTBOX_PATH (or the
   // store-derived default); point it at the seeded store.
   const env = {
@@ -737,15 +769,17 @@ test('R2-B6: webhook drain forwards idempotencyKey hitl:<request_id>', async (t)
   const seen = [];
   const server = http.createServer((req, res) => {
     let body = '';
-    req.on('data', (chunk) => { body += chunk; });
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
     req.on('end', () => {
       seen.push({ url: req.url, headers: req.headers, body });
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: true }));
     });
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const port = server.address().port;
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+  const port = /** @type {any} */ (server.address()).port;
   const env = {
     ...process.env,
     AGENT_OUTBOX_PATH: outboxPath,
@@ -1033,21 +1067,18 @@ test('CLI --outbox-drain forwards --outbox-concurrency and rejects invalid value
   };
 
   const stdout = [];
-  const code = await main(
-    ['--outbox-drain', '--outbox-concurrency', '2', '--store', storePath, '--json'],
-    {
-      stdout: { write: (s) => stdout.push(s) },
-      stderr: { write: () => {} },
-      env: {
-        ...process.env,
-        AGENT_OUTBOX_PATH: outboxPath,
-        AGENT_WEBHOOK_URL: 'https://agent.example.com/hook',
-        AGENT_WEBHOOK_MAX_RETRIES: '0',
-      },
-      fetchImpl,
-      now: () => NOW_ISO,
+  const code = await main(['--outbox-drain', '--outbox-concurrency', '2', '--store', storePath, '--json'], {
+    stdout: { write: (s) => stdout.push(s) },
+    stderr: { write: () => {} },
+    env: {
+      ...process.env,
+      AGENT_OUTBOX_PATH: outboxPath,
+      AGENT_WEBHOOK_URL: 'https://agent.example.com/hook',
+      AGENT_WEBHOOK_MAX_RETRIES: '0',
     },
-  );
+    fetchImpl,
+    now: () => NOW_ISO,
+  });
 
   assert.equal(code, 0);
   const summary = JSON.parse(stdout.join(''));
@@ -1055,5 +1086,3 @@ test('CLI --outbox-drain forwards --outbox-concurrency and rejects invalid value
   assert.equal(summary.delivered, 4);
   assert.equal(maxActive, 2, 'CLI --outbox-concurrency 2 must cap active deliveries at 2');
 });
-
-

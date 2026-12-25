@@ -23,15 +23,8 @@ export function createWaitHandler(ctx) {
   } = ctx;
 
   return async function runWaitTool(args, callContext = {}) {
-    const timeoutMs =
-      args.timeout_ms === undefined
-        ? WAIT_FOR_DECISION_DEFAULT_TIMEOUT_MS
-        : args.timeout_ms;
-    if (
-      !Number.isInteger(timeoutMs) ||
-      timeoutMs < 0 ||
-      timeoutMs > WAIT_FOR_DECISION_MAX_TIMEOUT_MS
-    ) {
+    const timeoutMs = args.timeout_ms === undefined ? WAIT_FOR_DECISION_DEFAULT_TIMEOUT_MS : args.timeout_ms;
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > WAIT_FOR_DECISION_MAX_TIMEOUT_MS) {
       return invalidToolArguments('wait_for_decision', [
         {
           path: 'arguments.timeout_ms',
@@ -40,9 +33,7 @@ export function createWaitHandler(ctx) {
       ]);
     }
     const pollIntervalMs =
-      args.poll_interval_ms === undefined
-        ? WAIT_FOR_DECISION_DEFAULT_POLL_INTERVAL_MS
-        : args.poll_interval_ms;
+      args.poll_interval_ms === undefined ? WAIT_FOR_DECISION_DEFAULT_POLL_INTERVAL_MS : args.poll_interval_ms;
     if (
       !Number.isInteger(pollIntervalMs) ||
       pollIntervalMs < WAIT_FOR_DECISION_MIN_POLL_INTERVAL_MS ||
@@ -60,9 +51,7 @@ export function createWaitHandler(ctx) {
       storePath = resolveStorePath(args.store_path);
     } catch (error) {
       if (error instanceof McpPathContainmentError) {
-        return invalidToolArguments('wait_for_decision', [
-          { path: error.field, why: error.why },
-        ]);
+        return invalidToolArguments('wait_for_decision', [{ path: error.field, why: error.why }]);
       }
       const scrubbedMessage = scrubConfiguredSecrets(
         error?.message ?? 'decision store resolution failed',

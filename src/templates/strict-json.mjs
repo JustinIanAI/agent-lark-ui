@@ -399,9 +399,7 @@ export function parseStrictJson(text, options = {}) {
     };
   }
   const maxDepth = normalizeMaxDepth(
-    options && typeof options === 'object' && 'maxDepth' in options
-      ? options.maxDepth
-      : DEFAULT_MAX_DEPTH,
+    options && typeof options === 'object' && 'maxDepth' in options ? options.maxDepth : DEFAULT_MAX_DEPTH,
   );
   try {
     const parser = new StrictJsonParser(text, maxDepth);

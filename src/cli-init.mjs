@@ -37,7 +37,9 @@ const USAGE = [
 
 const ID_PATTERN = /^[A-Za-z0-9._-]{1,256}$/;
 const CHAT_ID_PATTERN = /^oc_[A-Za-z0-9_-]{3,}$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_PATTERN = /[\u0000-\u001f\u007f]/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const WHITESPACE_CONTROL_PATTERN = /[\s\u0000-\u001f\u007f]/;
 
 const VALUE_FLAGS = new Map([
@@ -111,9 +113,7 @@ function parseInitArgs(argv) {
 
 function defaultTarget({ env, cwd, homeDir }) {
   const xdg = String(env.XDG_CONFIG_HOME ?? '').trim();
-  const base = xdg !== ''
-    ? xdg
-    : path.join(homeDir, '.config');
+  const base = xdg !== '' ? xdg : path.join(homeDir, '.config');
   return path.resolve(cwd, path.join(base, 'agent-lark-ui', '.env'));
 }
 
@@ -135,7 +135,7 @@ function defaultPrompt({ label, secret }, io) {
     if (secret) {
       output.write(`${label}: `);
       // Suppress echoed characters for hidden secret input.
-      rl._writeToOutput = function writeToOutput() {};
+      /** @type {any} */ (rl)._writeToOutput = function writeToOutput() {};
     }
     rl.on('error', (error) => {
       rl.close();
@@ -222,10 +222,7 @@ function buildContent({ appId, appSecret, chatId, webhookUrl }) {
 function writeAtomic(target, content) {
   const dir = path.dirname(target);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmp = path.join(
-    dir,
-    `.${path.basename(target)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
-  );
+  const tmp = path.join(dir, `.${path.basename(target)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
   let fd;
   try {
     fd = fs.openSync(tmp, 'wx', 0o600);
@@ -256,7 +253,13 @@ function writeAtomic(target, content) {
 }
 
 function oneLine(text) {
-  return String(text).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 300);
+  return (
+    String(text)
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
+      .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+      .trim()
+      .slice(0, 300)
+  );
 }
 
 /**
@@ -283,14 +286,11 @@ export async function runInit(argv = [], io = {}) {
 
   const env = io.env ?? process.env;
   const cwd = io.cwd ?? process.cwd();
-  const homeDir =
-    io.homeDir ?? (String(env.HOME ?? '').trim() || os.homedir());
+  const homeDir = io.homeDir ?? (String(env.HOME ?? '').trim() || os.homedir());
   const existsSync = io.existsSync ?? fs.existsSync;
 
   const target =
-    options.envFile !== undefined
-      ? path.resolve(cwd, options.envFile)
-      : defaultTarget({ env, cwd, homeDir });
+    options.envFile !== undefined ? path.resolve(cwd, options.envFile) : defaultTarget({ env, cwd, homeDir });
   const targetExists = Boolean(existsSync(target));
 
   const emitUsageError = (message, keyNames = []) => {
@@ -306,13 +306,9 @@ export async function runInit(argv = [], io = {}) {
   // Step 1: existing target without --force refuses before anything else.
   if (targetExists && !options.force) {
     if (options.json) {
-      stdout.write(
-        `${JSON.stringify({ ok: false, code: 'ENV_FILE_EXISTS', env_file: target })}\n`,
-      );
+      stdout.write(`${JSON.stringify({ ok: false, code: 'ENV_FILE_EXISTS', env_file: target })}\n`);
     } else {
-      stderr.write(
-        `agent-lark-ui init: env file already exists: ${target} (use --force to overwrite)\n`,
-      );
+      stderr.write(`agent-lark-ui init: env file already exists: ${target} (use --force to overwrite)\n`);
     }
     return 1;
   }
@@ -365,24 +361,18 @@ export async function runInit(argv = [], io = {}) {
   }
   const appSecretError = validateAppSecret(raw.appSecret);
   if (appSecretError) {
-    return emitUsageError(`invalid --app-secret (LARK_APP_SECRET): ${appSecretError}`, [
-      'LARK_APP_SECRET',
-    ]);
+    return emitUsageError(`invalid --app-secret (LARK_APP_SECRET): ${appSecretError}`, ['LARK_APP_SECRET']);
   }
   if (raw.chatId !== undefined) {
     const chatError = validateChatId(raw.chatId);
     if (chatError) {
-      return emitUsageError(`invalid --chat-id (FEISHU_CHAT_ID): ${chatError}`, [
-        'FEISHU_CHAT_ID',
-      ]);
+      return emitUsageError(`invalid --chat-id (FEISHU_CHAT_ID): ${chatError}`, ['FEISHU_CHAT_ID']);
     }
   }
   if (raw.webhookUrl !== undefined) {
     const webhookError = validateWebhookUrl(raw.webhookUrl);
     if (webhookError) {
-      return emitUsageError(`invalid --webhook-url (AGENT_WEBHOOK_URL): ${webhookError}`, [
-        'AGENT_WEBHOOK_URL',
-      ]);
+      return emitUsageError(`invalid --webhook-url (AGENT_WEBHOOK_URL): ${webhookError}`, ['AGENT_WEBHOOK_URL']);
     }
   }
 
@@ -408,9 +398,7 @@ export async function runInit(argv = [], io = {}) {
         })}\n`,
       );
     } else {
-      stdout.write(
-        `Dry run: would ${overwritten ? 'overwrite' : 'create'} ${target} (mode 0600).\n`,
-      );
+      stdout.write(`Dry run: would ${overwritten ? 'overwrite' : 'create'} ${target} (mode 0600).\n`);
       for (const key of keys) stdout.write(`  ${key}=(provided)\n`);
     }
     return 0;
@@ -423,9 +411,7 @@ export async function runInit(argv = [], io = {}) {
     const message = oneLine(scrubConfiguredSecrets(error?.message ?? String(error), [appSecret]));
     stderr.write(`agent-lark-ui init: failed to write env file ${target}: ${message}\n`);
     if (options.json) {
-      stdout.write(
-        `${JSON.stringify({ ok: false, code: 'IO_ERROR', message })}\n`,
-      );
+      stdout.write(`${JSON.stringify({ ok: false, code: 'IO_ERROR', message })}\n`);
     }
     return 1;
   }
@@ -442,9 +428,7 @@ export async function runInit(argv = [], io = {}) {
       })}\n`,
     );
   } else {
-    stdout.write(
-      `${overwritten ? 'Overwrote' : 'Created'} ${target} (mode 0600).\n`,
-    );
+    stdout.write(`${overwritten ? 'Overwrote' : 'Created'} ${target} (mode 0600).\n`);
   }
   return 0;
 }

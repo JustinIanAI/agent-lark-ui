@@ -44,7 +44,10 @@ function recordInput(messageId = 'om_1', chatId = 'oc_1') {
 }
 
 function hashId(messageId) {
-  return crypto.createHash('sha256').update(JSON.stringify([messageId])).digest('hex');
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify([messageId]))
+    .digest('hex');
 }
 
 function revFileName(messageId, rev) {
@@ -96,9 +99,10 @@ test('S1-T5 gc: default max revisions constant and bounds validation', (t) => {
   for (const value of invalid) {
     assert.throws(
       () => makeInbox(dir, { maxRevisionsPerRecord: value }),
-      (error) =>
-        error instanceof TypeError &&
-        /maxRevisionsPerRecord must be an integer between 1 and 100/.test(error.message),
+      /** @type {(error: any) => any} */ (
+        (error) =>
+          error instanceof TypeError && /maxRevisionsPerRecord must be an integer between 1 and 100/.test(error.message)
+      ),
       `value=${String(value)}`,
     );
   }
@@ -164,29 +168,41 @@ test('S1-T5 gc: active in_flight lease defers pruning until lease expiry', (t) =
 });
 
 test('S1-T5 gc: corrupt or inconsistent revision anywhere skips the whole group without deleting', (t) => {
-  const mutations = [
+  const mutations = /** @type {any[]} */ ([
     ['invalid-json', (file) => fs.writeFileSync(file, '{not json')],
-    ['illegal-state', (file) => {
-      const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
-      entry.state = 'bogus';
-      fs.writeFileSync(file, JSON.stringify(entry));
-    }],
-    ['wrong-inbox-version', (file) => {
-      const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
-      entry.inbox_version = 99;
-      fs.writeFileSync(file, JSON.stringify(entry));
-    }],
-    ['wrong-state-version', (file) => {
-      const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
-      entry.state_version = 999;
-      fs.writeFileSync(file, JSON.stringify(entry));
-    }],
-    ['wrong-message-id-hash', (file) => {
-      const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
-      entry.message_id = 'om_other';
-      fs.writeFileSync(file, JSON.stringify(entry));
-    }],
-  ];
+    [
+      'illegal-state',
+      (file) => {
+        const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
+        entry.state = 'bogus';
+        fs.writeFileSync(file, JSON.stringify(entry));
+      },
+    ],
+    [
+      'wrong-inbox-version',
+      (file) => {
+        const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
+        entry.inbox_version = 99;
+        fs.writeFileSync(file, JSON.stringify(entry));
+      },
+    ],
+    [
+      'wrong-state-version',
+      (file) => {
+        const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
+        entry.state_version = 999;
+        fs.writeFileSync(file, JSON.stringify(entry));
+      },
+    ],
+    [
+      'wrong-message-id-hash',
+      (file) => {
+        const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
+        entry.message_id = 'om_other';
+        fs.writeFileSync(file, JSON.stringify(entry));
+      },
+    ],
+  ]);
   for (const [label, mutate] of mutations) {
     const dir = tempDir(t);
     const inbox = makeInbox(dir, { maxRevisionsPerRecord: 1 });
@@ -207,7 +223,7 @@ test('S1-T5 gc: corrupt or inconsistent revision anywhere skips the whole group 
     assert.deepEqual(allRevisionFiles(dirHighest), beforeHighest, label);
     assert.throws(
       () => highestInbox.recordFor('om_1'),
-      (error) => error?.code === 'INBOX_CORRUPT',
+      /** @type {(error: any) => any} */ ((error) => error?.code === 'INBOX_CORRUPT'),
       label,
     );
   }
@@ -305,7 +321,7 @@ test('S1-T5: readHighest and gc tolerate concurrent ENOENT and preserve concurre
         if (!vanished && filePath.endsWith(revFileName('om_1', 5))) {
           vanished = true;
           const error = new Error('gone');
-          error.code = 'ENOENT';
+          /** @type {any} */ (error).code = 'ENOENT';
           throw error;
         }
         return fs.readFileSync(filePath, encoding);
@@ -329,7 +345,7 @@ test('S1-T5: readHighest and gc tolerate concurrent ENOENT and preserve concurre
         if (!vanished && filePath.endsWith(revFileName('om_1', 2))) {
           vanished = true;
           const error = new Error('gone');
-          error.code = 'ENOENT';
+          /** @type {any} */ (error).code = 'ENOENT';
           throw error;
         }
         return fs.readFileSync(filePath, encoding);
@@ -354,7 +370,7 @@ test('S1-T5: readHighest and gc tolerate concurrent ENOENT and preserve concurre
         if (!raced && filePath.endsWith(revFileName('om_1', 1))) {
           raced = true;
           const error = new Error('already pruned');
-          error.code = 'ENOENT';
+          /** @type {any} */ (error).code = 'ENOENT';
           throw error;
         }
         fs.unlinkSync(filePath);
@@ -448,7 +464,10 @@ test('S1-T5 gc: pruned inbox keeps working; next publish uses highest+1 and stal
     assert.equal(current.state_version, 6);
     assert.equal(current.last_error, 'competitor-writer');
     assert.equal(stale.recordFor('om_1').state, 'received');
-    assert.equal(fs.readdirSync(dir).some((name) => name.startsWith('.tmp-')), false);
+    assert.equal(
+      fs.readdirSync(dir).some((name) => name.startsWith('.tmp-')),
+      false,
+    );
   }
 });
 
@@ -527,7 +546,7 @@ test('regression: readRevisionCandidate() rejects symlinks and oversized files a
     try {
       assert.throws(
         () => inbox.recordFor('om_sym'),
-        (error) => error?.code === 'INBOX_CORRUPT',
+        /** @type {(error: any) => any} */ ((error) => error?.code === 'INBOX_CORRUPT'),
         'symlink highest revision must fail closed without falling back to r5',
       );
       assert.equal(parseCalls, 0, 'JSON.parse must not be called for symlink');
@@ -564,7 +583,7 @@ test('regression: readRevisionCandidate() rejects symlinks and oversized files a
     try {
       assert.throws(
         () => inbox.recordFor('om_big'),
-        (error) => error?.code === 'INBOX_CORRUPT',
+        /** @type {(error: any) => any} */ ((error) => error?.code === 'INBOX_CORRUPT'),
         'oversized highest revision must fail closed without falling back to r5',
       );
       assert.equal(parseCalls, 0, 'JSON.parse must not be called for oversized file');
@@ -605,5 +624,3 @@ test('gc: deletes expired versionless legacy terminal records while skipping bou
   assert.deepEqual(revisionNumbers(dir, 'om_legacy_acked'), []);
   assert.deepEqual(revisionNumbers(dir, 'om_legacy_live'), [1, 2, 3, 4, 5]);
 });
-
-

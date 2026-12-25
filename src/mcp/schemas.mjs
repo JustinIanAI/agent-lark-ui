@@ -30,8 +30,7 @@ export const SEND_DECISION_CARD_SCHEMA = Object.freeze({
       type: 'string',
       minLength: 1,
       maxLength: 64,
-      description:
-        'Registered template name, e.g. "pr-review". Omit to send a raw agent_hitl_v1 DecisionRequest.',
+      description: 'Registered template name, e.g. "pr-review". Omit to send a raw agent_hitl_v1 DecisionRequest.',
     },
     input: {
       type: 'object',
@@ -40,8 +39,7 @@ export const SEND_DECISION_CARD_SCHEMA = Object.freeze({
     },
     request: {
       type: 'object',
-      description:
-        'Alias for input. Provide exactly one of input/request.',
+      description: 'Alias for input. Provide exactly one of input/request.',
     },
     chat_id: {
       type: 'string',
@@ -53,8 +51,7 @@ export const SEND_DECISION_CARD_SCHEMA = Object.freeze({
     dry_run: {
       type: 'boolean',
       default: false,
-      description:
-        'When true, compile and render the Card 2.0 without loading credentials or calling Feishu.',
+      description: 'When true, compile and render the Card 2.0 without loading credentials or calling Feishu.',
     },
     store_path: {
       type: 'string',
@@ -190,23 +187,20 @@ export const EXECUTION_CARD_SCHEMA = Object.freeze({
       type: 'string',
       minLength: 1,
       maxLength: 500,
-      description:
-        'Optional concise execution summary (at most 500 characters after secret redaction).',
+      description: 'Optional concise execution summary (at most 500 characters after secret redaction).',
     },
     execution_id: {
       type: 'string',
       minLength: 1,
       maxLength: 128,
       pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
-      description:
-        'Optional idempotency/correlation id (not an authorization fence).',
+      description: 'Optional idempotency/correlation id (not an authorization fence).',
     },
     reported_by: {
       type: 'string',
       minLength: 1,
       maxLength: 128,
-      description:
-        'Optional reporter label (at most 128 characters after secret redaction).',
+      description: 'Optional reporter label (at most 128 characters after secret redaction).',
     },
     store_path: {
       type: 'string',
@@ -259,8 +253,7 @@ export const DECISION_METRICS_SCHEMA = Object.freeze({
       type: 'string',
       minLength: 1,
       maxLength: 64,
-      description:
-        'Optional ISO timestamp lower bound: only audit events with event_ts >= since are counted.',
+      description: 'Optional ISO timestamp lower bound: only audit events with event_ts >= since are counted.',
     },
     reconcile: {
       type: 'boolean',
@@ -295,16 +288,14 @@ export const WAIT_FOR_DECISION_SCHEMA = Object.freeze({
       minimum: 0,
       maximum: WAIT_FOR_DECISION_MAX_TIMEOUT_MS,
       default: WAIT_FOR_DECISION_DEFAULT_TIMEOUT_MS,
-      description:
-        'Maximum wait in milliseconds (0 performs a single read; capped at 600000).',
+      description: 'Maximum wait in milliseconds (0 performs a single read; capped at 600000).',
     }),
     poll_interval_ms: Object.freeze({
       type: 'integer',
       minimum: WAIT_FOR_DECISION_MIN_POLL_INTERVAL_MS,
       maximum: WAIT_FOR_DECISION_MAX_POLL_INTERVAL_MS,
       default: WAIT_FOR_DECISION_DEFAULT_POLL_INTERVAL_MS,
-      description:
-        'Local store poll interval in milliseconds (10-5000).',
+      description: 'Local store poll interval in milliseconds (10-5000).',
     }),
   }),
 });
@@ -377,14 +368,12 @@ export const ACK_INBOUND_MESSAGES_SCHEMA = Object.freeze({
 export const MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'list_decision_templates',
-    description:
-      'List registered decision card templates (name, version, description).',
+    description: 'List registered decision card templates (name, version, description).',
     inputSchema: EMPTY_ARGUMENTS_SCHEMA,
   }),
   Object.freeze({
     name: 'get_decision_template_schema',
-    description:
-      'Return the self-describing JSON Schema and minimal example for a registered decision template.',
+    description: 'Return the self-describing JSON Schema and minimal example for a registered decision template.',
     inputSchema: Object.freeze({
       type: 'object',
       additionalProperties: false,
@@ -401,8 +390,7 @@ export const MCP_TOOLS = Object.freeze([
   }),
   Object.freeze({
     name: 'get_ui_blocks_schema',
-    description:
-      'Return the safe semantic blocks[] JSON Schema catalog used by all card templates.',
+    description: 'Return the safe semantic blocks[] JSON Schema catalog used by all card templates.',
     inputSchema: EMPTY_ARGUMENTS_SCHEMA,
   }),
   Object.freeze({

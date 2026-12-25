@@ -19,12 +19,7 @@ function safeJsonParse(raw) {
 }
 
 function isValidImageKey(value) {
-  return (
-    typeof value === 'string' &&
-    SAFE_IMAGE_KEY_RE.test(value) &&
-    value !== '.' &&
-    !value.includes('..')
-  );
+  return typeof value === 'string' && SAFE_IMAGE_KEY_RE.test(value) && value !== '.' && !value.includes('..');
 }
 
 function imageEntry(imageKey, alt) {
@@ -64,15 +59,8 @@ function parsePostContent(raw) {
 
   // Some payloads are locale-wrapped: { zh_cn: { title, content } }.
   if (!Array.isArray(payload.content)) {
-    const candidates = [
-      payload.zh_cn,
-      payload.en_us,
-      payload.ja_jp,
-      ...Object.values(payload),
-    ];
-    const localized = candidates.find(
-      (candidate) => candidate && Array.isArray(candidate.content),
-    );
+    const candidates = [payload.zh_cn, payload.en_us, payload.ja_jp, ...Object.values(payload)];
+    const localized = candidates.find((candidate) => candidate && Array.isArray(candidate.content));
     if (localized) payload = localized;
   }
 
@@ -127,8 +115,7 @@ export function stripMentions(text) {
  * @returns {{messageType: string, text: string, supported: boolean, images: Array<{imageKey: string, alt?: string}>}}
  */
 export function extractMessageText(message) {
-  const messageType =
-    typeof message?.message_type === 'string' ? message.message_type : 'unknown';
+  const messageType = typeof message?.message_type === 'string' ? message.message_type : 'unknown';
 
   if (messageType === 'text') {
     const payload = safeJsonParse(message?.content);

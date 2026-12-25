@@ -27,10 +27,7 @@ import { compilePrReviewInput } from '../src/templates/pr-review.mjs';
 import { validateDecisionRequest } from '../src/hitl-protocol.mjs';
 import { validateTableSpec } from '../src/table-card.mjs';
 
-const ROOT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '..',
-);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = path.join(ROOT, 'bin', 'agent-lark-send.mjs');
 
 function baseInput(overrides = {}) {
@@ -95,12 +92,9 @@ function tmpDir(t) {
 // P1-1: max-length valid inputs must compile without throwing, and block
 // markdown must stay within MAX_BLOCK_MARKDOWN.
 test('P1-1: maximum-length evidence and risks compile successfully within block markdown limits', () => {
-  const cases = [
+  const cases = /** @type {any[]} */ ([
     ['max diff_summary', baseInput({ diff_summary: 'd'.repeat(20000) })],
-    [
-      'max evidence_markdown',
-      baseInput({ evidence_markdown: 'e'.repeat(20000) }),
-    ],
+    ['max evidence_markdown', baseInput({ evidence_markdown: 'e'.repeat(20000) })],
     [
       'two 10000-char evidence slots',
       baseInput({
@@ -111,15 +105,13 @@ test('P1-1: maximum-length evidence and risks compile successfully within block 
     [
       '20 max-length risks',
       baseInput({
-        risks: Array.from(
-          { length: 20 },
-          (_, index) => `${String(index).padStart(2, '0')}:${'r'.repeat(1996)}`,
-        ),
+        risks: Array.from({ length: 20 }, (_, index) => `${String(index).padStart(2, '0')}:${'r'.repeat(1996)}`),
       }),
     ],
-  ];
+  ]);
 
   for (const [name, input] of cases) {
+    /** @type {any} */
     let compiled;
     assert.doesNotThrow(() => {
       compiled = compilePrReviewInput(input);
@@ -141,11 +133,7 @@ test('P1-1: maximum-length evidence and risks compile successfully within block 
         `${name}: rendered markdown ${element.content.length} > ${MAX_BLOCK_MARKDOWN}`,
       );
     }
-    assert.equal(
-      Boolean(collectByTag(compiled.card, 'button').length),
-      true,
-      name,
-    );
+    assert.equal(Boolean(collectByTag(compiled.card, 'button').length), true, name);
   }
 
   // Risk/evidence content is preserved across chunks, not silently lost.
@@ -193,17 +181,11 @@ test('P1-1: CLI converts template/block compile throws into structured JSON with
 
   for (const template of ['throw-demo-template', 'null-return-template']) {
     const io = captureIo();
-    const code = await cliMain(
-      [
-        '--template',
-        template,
-        '--request',
-        requestFile,
-        '--dry-run',
-        '--json',
-      ],
-      { env: {}, stdout: io.stdout, stderr: io.stderr },
-    );
+    const code = await cliMain(['--template', template, '--request', requestFile, '--dry-run', '--json'], {
+      env: {},
+      stdout: io.stdout,
+      stderr: io.stderr,
+    });
     assert.notEqual(code, 0, template);
     const parsed = JSON.parse(io.out);
     assert.equal(parsed.ok, false, template);
@@ -240,14 +222,10 @@ test('P1-2: pr.url and review.url reject markdown-breaking URL characters', () =
       `${url}: ${JSON.stringify(result.missing)}`,
     );
 
-    const reviewResult = compilePrReviewInput(
-      baseInput({ review: { status: 'approved', url } }),
-    );
+    const reviewResult = compilePrReviewInput(baseInput({ review: { status: 'approved', url } }));
     assert.equal(reviewResult.ok, false, `review: ${url}`);
     assert.ok(
-      reviewResult.errors?.some(
-        (entry) => entry.field === 'review.url' && entry.code === 'INVALID_URL',
-      ),
+      reviewResult.errors?.some((entry) => entry.field === 'review.url' && entry.code === 'INVALID_URL'),
       `review url: ${url}: ${JSON.stringify(reviewResult)}`,
     );
   }
@@ -306,11 +284,7 @@ test('P2-1: options schema documents default and explicit invalid options return
   for (const options of invalidOptions) {
     const result = compilePrReviewInput(baseInput({ options }));
     assert.equal(result.ok, false, JSON.stringify(options));
-    assert.equal(
-      result.code,
-      'MISSING_REQUIRED_EVIDENCE',
-      `${JSON.stringify(options)}: ${JSON.stringify(result)}`,
-    );
+    assert.equal(result.code, 'MISSING_REQUIRED_EVIDENCE', `${JSON.stringify(options)}: ${JSON.stringify(result)}`);
     assert.ok(Array.isArray(result.missing) && result.missing.length > 0);
     assert.ok(
       result.missing.every(
@@ -359,7 +333,7 @@ test('P2-2: template registry deep-freezes definitions and isolates mutations', 
     metadata: { nested: { flag: true } },
   };
   const registered = registerTemplate(def);
-  def.compile = () => ({ ok: false, template: 'hacked' });
+  def.compile = /** @type {any} */ (() => ({ ok: false, template: 'hacked' }));
   def.metadata.nested.flag = false;
   assert.equal(Object.isFrozen(registered), true);
   assert.equal(Object.isFrozen(getTemplate('tamper-proof-template')), true);
@@ -399,9 +373,7 @@ test('P2-3: sparse arrays are rejected in blocks and pr-review inputs', () => {
   const sparseNested = Object.assign(new Array(2), {
     0: { type: 'summary', markdown: 'ok' },
   });
-  const nestedResult = validateBlocks([
-    { type: 'collapsible', title: 'T', blocks: sparseNested },
-  ]);
+  const nestedResult = validateBlocks([{ type: 'collapsible', title: 'T', blocks: sparseNested }]);
   assert.equal(nestedResult.ok, false);
   assert.ok(nestedResult.errors.some((entry) => entry.code === 'SPARSE_ARRAY'));
 
@@ -440,26 +412,18 @@ test('P2-3: sparse arrays are rejected in blocks and pr-review inputs', () => {
 
 // P2-4: C1 control characters rejected alongside C0.
 test('P2-4: C0 and C1 control characters are rejected across blocks and pr-review', () => {
-  const blockCases = [
+  const blockCases = /** @type {any[]} */ ([
     [null, 'summary', { markdown: 'ok\u0085' }],
     [null, 'callout', { markdown: 'ok', title: 't\u009b' }],
     [null, 'callout', { markdown: 'm\u009f' }],
-    [
-      null,
-      'collapsible',
-      { title: 'T', markdown: 'm\u0080' },
-    ],
+    [null, 'collapsible', { title: 'T', markdown: 'm\u0080' }],
     [null, 'image', { img_key: 'img_v2_ok', alt: 'a\u009c' }],
-  ];
+  ]);
   for (const [, type, fields] of blockCases) {
     const result = validateBlocks([{ type, ...fields }]);
     assert.equal(result.ok, false, JSON.stringify(fields));
     assert.ok(
-      result.errors.some(
-        (entry) =>
-          entry.code === 'INVALID_CONTENT' &&
-          /control characters/.test(entry.message),
-      ),
+      result.errors.some((entry) => entry.code === 'INVALID_CONTENT' && /control characters/.test(entry.message)),
       JSON.stringify(result.errors),
     );
   }
@@ -475,9 +439,7 @@ test('P2-4: C0 and C1 control characters are rejected across blocks and pr-revie
   ]);
   assert.equal(tableC1.ok, false);
 
-  const verdict = compilePrReviewInput(
-    baseInput({ verdict_summary: 'bad\u0085summary' }),
-  );
+  const verdict = compilePrReviewInput(baseInput({ verdict_summary: 'bad\u0085summary' }));
   assert.equal(verdict.ok, false);
   assert.equal(verdict.code, 'MISSING_REQUIRED_EVIDENCE');
   assert.ok(verdict.missing.some((entry) => entry.field === 'verdict_summary'));
@@ -487,14 +449,14 @@ test('P2-4: C0 and C1 control characters are rejected across blocks and pr-revie
   assert.equal(source.code, 'MISSING_REQUIRED_EVIDENCE');
   assert.ok(source.missing.some((entry) => entry.field === 'source_bot'));
 
-  const optionalCases = [
+  const optionalCases = /** @type {any[]} */ ([
     [{ review: { status: 'approved', summary: 'r\u0085' } }, 'review.summary'],
     [{ diff_summary: 'd\u009b' }, 'diff_summary'],
     [{ evidence_markdown: 'e\u0080' }, 'evidence_markdown'],
     [{ risks: ['risk\u0085'] }, 'risks[0]'],
     [{ checks: [{ name: 'n\u0085', status: 'passed' }] }, 'checks[0].name'],
     [{ checks: [{ name: 'n', status: 'passed', detail: 'd\u009c' }] }, 'checks[0].detail'],
-  ];
+  ]);
   for (const [overrides, field] of optionalCases) {
     const result = compilePrReviewInput(baseInput(overrides));
     assert.equal(result.ok, false, field);
@@ -529,23 +491,8 @@ test('P2-4: C0 and C1 control characters are rejected across blocks and pr-revie
 test('P2-5: unknown --template returns structured UNKNOWN_TEMPLATE JSON for schema/dry-run/send modes', () => {
   const invocations = [
     ['--template', 'ghost', '--schema'],
-    [
-      '--template',
-      'ghost',
-      '--request',
-      'examples/pr-review-request.json',
-      '--dry-run',
-      '--json',
-    ],
-    [
-      '--template',
-      'ghost',
-      '--request',
-      'examples/pr-review-request.json',
-      '--chat-id',
-      'oc_test_chat',
-      '--json',
-    ],
+    ['--template', 'ghost', '--request', 'examples/pr-review-request.json', '--dry-run', '--json'],
+    ['--template', 'ghost', '--request', 'examples/pr-review-request.json', '--chat-id', 'oc_test_chat', '--json'],
   ];
   for (const args of invocations) {
     const result = runCli(args);
@@ -555,7 +502,16 @@ test('P2-5: unknown --template returns structured UNKNOWN_TEMPLATE JSON for sche
       ok: false,
       code: 'UNKNOWN_TEMPLATE',
       template: 'ghost',
-      available_templates: ['contract-change', 'execution-blocked', 'info-request', 'pr-review', 'release-approval', 'resource-coordination', 'risk-authorization', 'tech-decision'],
+      available_templates: [
+        'contract-change',
+        'execution-blocked',
+        'info-request',
+        'pr-review',
+        'release-approval',
+        'resource-coordination',
+        'risk-authorization',
+        'tech-decision',
+      ],
     });
     assert.equal(/\n\s+at\s/.test(`${result.stdout}\n${result.stderr}`), false);
   }
@@ -589,46 +545,19 @@ test('P2-6: BLOCKS_SCHEMA tableSpec matches table-card runtime fields', () => {
     'name',
     'width',
   ]);
-  assert.deepEqual(columns.items.properties.data_type.enum, [
-    'text',
-    'lark_md',
-    'number',
-    'markdown',
-    'options',
-  ]);
-  assert.deepEqual(columns.items.properties.horizontal_align.enum, [
-    'left',
-    'center',
-    'right',
-  ]);
+  assert.deepEqual(columns.items.properties.data_type.enum, ['text', 'lark_md', 'number', 'markdown', 'options']);
+  assert.deepEqual(columns.items.properties.horizontal_align.enum, ['left', 'center', 'right']);
   assert.equal(tableSpec.properties.page_size.minimum, 1);
   assert.equal(tableSpec.properties.page_size.maximum, 10);
   assert.equal(tableSpec.properties.page_size.default, 10);
-  assert.deepEqual(tableSpec.properties.row_height.anyOf[0].enum, [
-    'low',
-    'middle',
-    'high',
-    'auto',
-    'medium',
-  ]);
-  assert.equal(
-    tableSpec.properties.row_height.anyOf[1].pattern,
-    '^(?:3[2-9]|[4-9]\\d|1[01]\\d|12[0-4])px$',
-  );
+  assert.deepEqual(tableSpec.properties.row_height.anyOf[0].enum, ['low', 'middle', 'high', 'auto', 'medium']);
+  assert.equal(tableSpec.properties.row_height.anyOf[1].pattern, '^(?:3[2-9]|[4-9]\\d|1[01]\\d|12[0-4])px$');
   assert.equal(tableSpec.properties.row_height.default, 'auto');
   assert.equal(tableSpec.properties.row_max_height.type, 'string');
-  assert.equal(
-    tableSpec.properties.row_max_height.pattern,
-    '^(?:3[2-9]|[4-9]\\d|[1-9]\\d{2})px$',
-  );
+  assert.equal(tableSpec.properties.row_max_height.pattern, '^(?:3[2-9]|[4-9]\\d|[1-9]\\d{2})px$');
   assert.equal('default' in tableSpec.properties.row_max_height, false);
   assert.equal(tableSpec.properties.freeze_first_column.type, 'boolean');
-  assert.deepEqual(tableSpec.properties.mode.enum, [
-    'auto',
-    'native_table',
-    'kv_cards',
-    'wide_fallback',
-  ]);
+  assert.deepEqual(tableSpec.properties.mode.enum, ['auto', 'native_table', 'kv_cards', 'wide_fallback']);
 
   const wideImage = tableSpec.properties.wide_image;
   assert.equal(wideImage.type, 'object');

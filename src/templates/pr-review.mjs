@@ -14,18 +14,8 @@
  */
 
 import { validateBlocks } from '../blocks.mjs';
-import {
-  BaseDecisionTemplate,
-  REQUEST_ID_RE,
-  buildEnvelopeJsonSchema,
-} from './base-template.mjs';
-import {
-  generateCandidate,
-  isSafeHttpUrlValue,
-  pickCandidate,
-  pickSafeUrl,
-  safeText,
-} from './example-safe.mjs';
+import { BaseDecisionTemplate, REQUEST_ID_RE, buildEnvelopeJsonSchema } from './base-template.mjs';
+import { generateCandidate, isSafeHttpUrlValue, pickCandidate, pickSafeUrl, safeText } from './example-safe.mjs';
 import { sanitizeTemplateUrl } from './sanitize.mjs';
 import {
   TemplateValidationError,
@@ -43,18 +33,8 @@ export { TemplateValidationError };
 export const PR_REVIEW_TEMPLATE = 'pr-review';
 export const PR_REVIEW_SCHEMA_VERSION = '1.0';
 
-export const PR_CI_STATES = Object.freeze([
-  'passed',
-  'failed',
-  'pending',
-  'unknown',
-]);
-export const PR_REVIEW_STATES = Object.freeze([
-  'approved',
-  'changes_requested',
-  'commented',
-  'pending',
-]);
+export const PR_CI_STATES = Object.freeze(['passed', 'failed', 'pending', 'unknown']);
+export const PR_REVIEW_STATES = Object.freeze(['approved', 'changes_requested', 'commented', 'pending']);
 
 export const DEFAULT_PR_REVIEW_OPTIONS = Object.freeze([
   Object.freeze({ id: 'approve_merge', label: '✅ 批准合并', style: 'primary' }),
@@ -62,7 +42,9 @@ export const DEFAULT_PR_REVIEW_OPTIONS = Object.freeze([
 ]);
 
 const HEAD_SHA_RE = /^[0-9a-fA-F]{7,40}$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 const MAX_VERDICT_SUMMARY = 4000;
@@ -107,11 +89,7 @@ const DOMAIN_FIELDS = Object.freeze([
   'change_highlights',
 ]);
 
-const REQUIRED_DOMAIN_FIELDS = Object.freeze([
-  'pr',
-  'verdict_summary',
-  'ci_status',
-]);
+const REQUIRED_DOMAIN_FIELDS = Object.freeze(['pr', 'verdict_summary', 'ci_status']);
 
 function hasControlChar(value) {
   return typeof value === 'string' && CONTROL_CHAR_RE.test(value);
@@ -135,8 +113,7 @@ function hasSingleLineControl(value) {
  */
 function capRisksToFairShare(risks) {
   if (risks.length === 0) return risks;
-  const lineBytes = (text) =>
-    Buffer.byteLength(JSON.stringify({ c: `- ${text}` }), 'utf8');
+  const lineBytes = (text) => Buffer.byteLength(JSON.stringify({ c: `- ${text}` }), 'utf8');
   const totalBytes = risks.reduce((sum, risk) => sum + lineBytes(risk), 0);
   if (totalBytes <= RISKS_FAIR_SHARE_THRESHOLD) return risks;
   const share = Math.max(128, Math.floor(RISKS_FAIR_SHARE_BUDGET / risks.length));
@@ -176,20 +153,13 @@ function checkRequiredString(missing, value, field, { max, hint, singleLine = fa
     return null;
   }
   if (singleLine ? hasSingleLineControl(value) : hasControlChar(value)) {
-    missing.push(
-      missingEntry(field, 'must not contain control characters', hint),
-    );
+    missing.push(missingEntry(field, 'must not contain control characters', hint));
     return null;
   }
   return value.trim();
 }
 
-function checkOptionalString(
-  errors,
-  value,
-  field,
-  { max, hint, allowEmpty = true, singleLine = false },
-) {
+function checkOptionalString(errors, value, field, { max, hint, allowEmpty = true, singleLine = false }) {
   if (typeof value !== 'string') {
     errors.push(errorEntry(field, 'INVALID_TYPE', 'must be a string', hint));
     return null;
@@ -199,25 +169,11 @@ function checkOptionalString(
     return null;
   }
   if (value.length > max) {
-    errors.push(
-      errorEntry(
-        field,
-        'INVALID_LENGTH',
-        `must be at most ${max} characters`,
-        hint,
-      ),
-    );
+    errors.push(errorEntry(field, 'INVALID_LENGTH', `must be at most ${max} characters`, hint));
     return null;
   }
   if (singleLine ? hasSingleLineControl(value) : hasControlChar(value)) {
-    errors.push(
-      errorEntry(
-        field,
-        'INVALID_CONTENT',
-        'must not contain control characters',
-        hint,
-      ),
-    );
+    errors.push(errorEntry(field, 'INVALID_CONTENT', 'must not contain control characters', hint));
     return null;
   }
   const trimmed = value.trim();
@@ -226,35 +182,18 @@ function checkOptionalString(
 
 function validatePr(pr, missing, errors) {
   if (pr === undefined || pr === null) {
-    missing.push(
-      missingEntry(
-        'pr',
-        'is required',
-        'Provide pr: { repo, number, title, url, head_sha }.',
-      ),
-    );
+    missing.push(missingEntry('pr', 'is required', 'Provide pr: { repo, number, title, url, head_sha }.'));
     return null;
   }
   if (!isPlainObject(pr)) {
-    missing.push(
-      missingEntry(
-        'pr',
-        'must be a plain object',
-        'Provide pr: { repo, number, title, url, head_sha }.',
-      ),
-    );
+    missing.push(missingEntry('pr', 'must be a plain object', 'Provide pr: { repo, number, title, url, head_sha }.'));
     return null;
   }
   const allowed = ['repo', 'number', 'title', 'url', 'head_sha'];
   for (const key of Object.keys(pr)) {
     if (!allowed.includes(key)) {
       errors.push(
-        errorEntry(
-          'pr',
-          'UNKNOWN_FIELD',
-          'is not part of pr-review.pr',
-          `Allowed pr fields: ${allowed.join(', ')}.`,
-        ),
+        errorEntry('pr', 'UNKNOWN_FIELD', 'is not part of pr-review.pr', `Allowed pr fields: ${allowed.join(', ')}.`),
       );
     }
   }
@@ -266,25 +205,9 @@ function validatePr(pr, missing, errors) {
   });
   let number = null;
   if (pr.number === undefined || pr.number === null) {
-    missing.push(
-      missingEntry(
-        'pr.number',
-        'is required',
-        'Provide the pull request number as a positive integer.',
-      ),
-    );
-  } else if (
-    typeof pr.number !== 'number' ||
-    !Number.isInteger(pr.number) ||
-    pr.number < 1
-  ) {
-    missing.push(
-      missingEntry(
-        'pr.number',
-        'must be a positive integer',
-        'Provide the pull request number, e.g. 123.',
-      ),
-    );
+    missing.push(missingEntry('pr.number', 'is required', 'Provide the pull request number as a positive integer.'));
+  } else if (typeof pr.number !== 'number' || !Number.isInteger(pr.number) || pr.number < 1) {
+    missing.push(missingEntry('pr.number', 'must be a positive integer', 'Provide the pull request number, e.g. 123.'));
   } else {
     number = pr.number;
   }
@@ -295,20 +218,10 @@ function validatePr(pr, missing, errors) {
   });
   let url = null;
   if (pr.url === undefined || pr.url === null) {
-    missing.push(
-      missingEntry(
-        'pr.url',
-        'is required',
-        'Provide the full https:// URL of the pull request.',
-      ),
-    );
+    missing.push(missingEntry('pr.url', 'is required', 'Provide the full https:// URL of the pull request.'));
   } else if (!isHttpUrl(pr.url)) {
     missing.push(
-      missingEntry(
-        'pr.url',
-        'must be an http(s) URL',
-        'Provide the full https:// URL of the pull request.',
-      ),
+      missingEntry('pr.url', 'must be an http(s) URL', 'Provide the full https:// URL of the pull request.'),
     );
   } else {
     url = pr.url.trim();
@@ -316,11 +229,7 @@ function validatePr(pr, missing, errors) {
   let headSha = null;
   if (pr.head_sha === undefined || pr.head_sha === null) {
     missing.push(
-      missingEntry(
-        'pr.head_sha',
-        'is required',
-        'Provide the 7-40 character hex commit SHA at the PR head.',
-      ),
+      missingEntry('pr.head_sha', 'is required', 'Provide the 7-40 character hex commit SHA at the PR head.'),
     );
   } else if (typeof pr.head_sha !== 'string' || !HEAD_SHA_RE.test(pr.head_sha)) {
     missing.push(
@@ -334,13 +243,7 @@ function validatePr(pr, missing, errors) {
     headSha = pr.head_sha;
   }
 
-  if (
-    repo === null ||
-    number === null ||
-    title === null ||
-    url === null ||
-    headSha === null
-  ) {
+  if (repo === null || number === null || title === null || url === null || headSha === null) {
     return null;
   }
   return { repo, number, title, url, headSha };
@@ -358,13 +261,7 @@ function validateCiStatus(ci, missing, errors) {
     return null;
   }
   if (!isPlainObject(ci)) {
-    missing.push(
-      missingEntry(
-        'ci_status',
-        'must be a plain object',
-        'Provide ci_status: { state, summary }.',
-      ),
-    );
+    missing.push(missingEntry('ci_status', 'must be a plain object', 'Provide ci_status: { state, summary }.'));
     return null;
   }
   const allowed = ['state', 'summary'];
@@ -383,11 +280,7 @@ function validateCiStatus(ci, missing, errors) {
   let state = null;
   if (ci.state === undefined || ci.state === null) {
     missing.push(
-      missingEntry(
-        'ci_status.state',
-        'is required',
-        `Provide ci_status.state as one of ${PR_CI_STATES.join('|')}.`,
-      ),
+      missingEntry('ci_status.state', 'is required', `Provide ci_status.state as one of ${PR_CI_STATES.join('|')}.`),
     );
   } else if (typeof ci.state !== 'string' || !PR_CI_STATES.includes(ci.state)) {
     missing.push(
@@ -425,12 +318,7 @@ function validateReview(review, errors) {
   for (const key of Object.keys(review)) {
     if (!allowed.includes(key)) {
       errors.push(
-        errorEntry(
-          'review',
-          'UNKNOWN_FIELD',
-          'is not part of review',
-          `Allowed review fields: ${allowed.join(', ')}.`,
-        ),
+        errorEntry('review', 'UNKNOWN_FIELD', 'is not part of review', `Allowed review fields: ${allowed.join(', ')}.`),
       );
     }
   }
@@ -477,12 +365,7 @@ function validateReview(review, errors) {
   if (review.summary !== undefined && review.summary !== null) {
     if (typeof review.summary !== 'string') {
       errors.push(
-        errorEntry(
-          'review.summary',
-          'INVALID_TYPE',
-          'must be a string',
-          'Provide a concise review summary.',
-        ),
+        errorEntry('review.summary', 'INVALID_TYPE', 'must be a string', 'Provide a concise review summary.'),
       );
       valid = false;
     } else {
@@ -499,12 +382,7 @@ function validateReview(review, errors) {
   if (review.url !== undefined && review.url !== null) {
     if (typeof review.url !== 'string') {
       errors.push(
-        errorEntry(
-          'review.url',
-          'INVALID_TYPE',
-          'must be a string',
-          'Provide the review URL as an http(s) URL.',
-        ),
+        errorEntry('review.url', 'INVALID_TYPE', 'must be a string', 'Provide the review URL as an http(s) URL.'),
       );
       valid = false;
     } else if (review.url.trim() !== '' && !isHttpUrl(review.url)) {
@@ -583,12 +461,7 @@ function validateChecks(checks, errors) {
     for (const key of Object.keys(check)) {
       if (!allowed.includes(key)) {
         errors.push(
-          errorEntry(
-            prefix,
-            'UNKNOWN_FIELD',
-            'is not part of a check',
-            `Allowed check fields: ${allowed.join(', ')}.`,
-          ),
+          errorEntry(prefix, 'UNKNOWN_FIELD', 'is not part of a check', `Allowed check fields: ${allowed.join(', ')}.`),
         );
       }
     }
@@ -624,10 +497,7 @@ function validateChecks(checks, errors) {
           'Provide the check status, e.g. "passed" or "failed".',
         ),
       );
-    } else if (
-      check.status.length > MAX_CHECK_STATUS ||
-      hasSingleLineControl(check.status)
-    ) {
+    } else if (check.status.length > MAX_CHECK_STATUS || hasSingleLineControl(check.status)) {
       errors.push(
         errorEntry(
           `${prefix}.status`,
@@ -643,12 +513,7 @@ function validateChecks(checks, errors) {
     if (check.detail !== undefined && check.detail !== null) {
       if (typeof check.detail !== 'string') {
         errors.push(
-          errorEntry(
-            `${prefix}.detail`,
-            'INVALID_TYPE',
-            'must be a string',
-            'Provide a short detail string.',
-          ),
+          errorEntry(`${prefix}.detail`, 'INVALID_TYPE', 'must be a string', 'Provide a short detail string.'),
         );
       } else if (check.detail.length > MAX_CHECK_DETAIL || hasSingleLineControl(check.detail)) {
         errors.push(
@@ -712,12 +577,7 @@ function validateRisks(risks, errors) {
     const risk = risks[riskIndex];
     if (typeof risk !== 'string' || risk.trim() === '') {
       errors.push(
-        errorEntry(
-          field,
-          'INVALID_CONTENT',
-          'must be a non-blank string',
-          'Provide each risk as a concise string.',
-        ),
+        errorEntry(field, 'INVALID_CONTENT', 'must be a non-blank string', 'Provide each risk as a concise string.'),
       );
     } else if (risk.length > MAX_RISK_TEXT || hasSingleLineControl(risk)) {
       errors.push(
@@ -742,25 +602,11 @@ function validateTextSlot(value, field, errors, { hint }) {
     return null;
   }
   if (value.length > MAX_EVIDENCE) {
-    errors.push(
-      errorEntry(
-        field,
-        'INVALID_LENGTH',
-        `must be at most ${MAX_EVIDENCE} characters`,
-        hint,
-      ),
-    );
+    errors.push(errorEntry(field, 'INVALID_LENGTH', `must be at most ${MAX_EVIDENCE} characters`, hint));
     return null;
   }
   if (hasControlChar(value)) {
-    errors.push(
-      errorEntry(
-        field,
-        'INVALID_CONTENT',
-        'must not contain control characters',
-        hint,
-      ),
-    );
+    errors.push(errorEntry(field, 'INVALID_CONTENT', 'must not contain control characters', hint));
     return null;
   }
   const trimmed = value.trim();
@@ -805,25 +651,11 @@ function validatePlanSummary(value, errors) {
     return null;
   }
   if (value.length > MAX_PLAN_SUMMARY) {
-    errors.push(
-      errorEntry(
-        'plan_summary',
-        'INVALID_LENGTH',
-        `must be at most ${MAX_PLAN_SUMMARY} characters`,
-        hint,
-      ),
-    );
+    errors.push(errorEntry('plan_summary', 'INVALID_LENGTH', `must be at most ${MAX_PLAN_SUMMARY} characters`, hint));
     return null;
   }
   if (hasControlChar(value)) {
-    errors.push(
-      errorEntry(
-        'plan_summary',
-        'INVALID_CONTENT',
-        'must not contain control characters',
-        hint,
-      ),
-    );
+    errors.push(errorEntry('plan_summary', 'INVALID_CONTENT', 'must not contain control characters', hint));
     return null;
   }
   return normalizeMultiline(value);
@@ -831,20 +663,14 @@ function validatePlanSummary(value, errors) {
 
 function validateChangeHighlights(value, errors) {
   if (value === undefined || value === null) return null;
-  const hint =
-    'Provide change_highlights as up to 20 objects { module, summary, files? } with non-blank strings.';
+  const hint = 'Provide change_highlights as up to 20 objects { module, summary, files? } with non-blank strings.';
   if (!Array.isArray(value)) {
     errors.push(errorEntry('change_highlights', 'INVALID_TYPE', 'must be an array', hint));
     return null;
   }
   if (value.length > MAX_CHANGE_HIGHLIGHTS) {
     errors.push(
-      errorEntry(
-        'change_highlights',
-        'INVALID_LENGTH',
-        `must contain at most ${MAX_CHANGE_HIGHLIGHTS} entries`,
-        hint,
-      ),
+      errorEntry('change_highlights', 'INVALID_LENGTH', `must contain at most ${MAX_CHANGE_HIGHLIGHTS} entries`, hint),
     );
   }
   let valid = value.length <= MAX_CHANGE_HIGHLIGHTS;
@@ -852,14 +678,7 @@ function validateChangeHighlights(value, errors) {
   for (let index = 0; index < value.length; index += 1) {
     const prefix = `change_highlights[${index}]`;
     if (!Object.hasOwn(value, index)) {
-      errors.push(
-        errorEntry(
-          prefix,
-          'INVALID_TYPE',
-          'sparse array holes are not allowed',
-          hint,
-        ),
-      );
+      errors.push(errorEntry(prefix, 'INVALID_TYPE', 'sparse array holes are not allowed', hint));
       valid = false;
       continue;
     }
@@ -887,34 +706,18 @@ function validateChangeHighlights(value, errors) {
       errors.push(errorEntry(`${prefix}.module`, 'INVALID_LENGTH', 'is required', hint));
       valid = false;
     } else if (typeof entry.module !== 'string') {
-      errors.push(
-        errorEntry(`${prefix}.module`, 'INVALID_TYPE', 'must be a string', hint),
-      );
+      errors.push(errorEntry(`${prefix}.module`, 'INVALID_TYPE', 'must be a string', hint));
       valid = false;
     } else if (entry.module.trim() === '') {
-      errors.push(
-        errorEntry(`${prefix}.module`, 'INVALID_CONTENT', 'must not be blank', hint),
-      );
+      errors.push(errorEntry(`${prefix}.module`, 'INVALID_CONTENT', 'must not be blank', hint));
       valid = false;
     } else if (entry.module.length > MAX_HIGHLIGHT_MODULE) {
       errors.push(
-        errorEntry(
-          `${prefix}.module`,
-          'INVALID_LENGTH',
-          `must be at most ${MAX_HIGHLIGHT_MODULE} characters`,
-          hint,
-        ),
+        errorEntry(`${prefix}.module`, 'INVALID_LENGTH', `must be at most ${MAX_HIGHLIGHT_MODULE} characters`, hint),
       );
       valid = false;
     } else if (hasControlChar(entry.module)) {
-      errors.push(
-        errorEntry(
-          `${prefix}.module`,
-          'INVALID_CONTENT',
-          'must not contain control characters',
-          hint,
-        ),
-      );
+      errors.push(errorEntry(`${prefix}.module`, 'INVALID_CONTENT', 'must not contain control characters', hint));
       valid = false;
     } else {
       moduleValue = entry.module.trim();
@@ -924,34 +727,18 @@ function validateChangeHighlights(value, errors) {
       errors.push(errorEntry(`${prefix}.summary`, 'INVALID_LENGTH', 'is required', hint));
       valid = false;
     } else if (typeof entry.summary !== 'string') {
-      errors.push(
-        errorEntry(`${prefix}.summary`, 'INVALID_TYPE', 'must be a string', hint),
-      );
+      errors.push(errorEntry(`${prefix}.summary`, 'INVALID_TYPE', 'must be a string', hint));
       valid = false;
     } else if (entry.summary.trim() === '') {
-      errors.push(
-        errorEntry(`${prefix}.summary`, 'INVALID_CONTENT', 'must not be blank', hint),
-      );
+      errors.push(errorEntry(`${prefix}.summary`, 'INVALID_CONTENT', 'must not be blank', hint));
       valid = false;
     } else if (entry.summary.length > MAX_HIGHLIGHT_SUMMARY) {
       errors.push(
-        errorEntry(
-          `${prefix}.summary`,
-          'INVALID_LENGTH',
-          `must be at most ${MAX_HIGHLIGHT_SUMMARY} characters`,
-          hint,
-        ),
+        errorEntry(`${prefix}.summary`, 'INVALID_LENGTH', `must be at most ${MAX_HIGHLIGHT_SUMMARY} characters`, hint),
       );
       valid = false;
     } else if (hasControlChar(entry.summary)) {
-      errors.push(
-        errorEntry(
-          `${prefix}.summary`,
-          'INVALID_CONTENT',
-          'must not contain control characters',
-          hint,
-        ),
-      );
+      errors.push(errorEntry(`${prefix}.summary`, 'INVALID_CONTENT', 'must not contain control characters', hint));
       valid = false;
     } else {
       summaryValue = entry.summary.trim();
@@ -959,19 +746,12 @@ function validateChangeHighlights(value, errors) {
     let filesValue;
     if (Object.hasOwn(entry, 'files')) {
       if (!Array.isArray(entry.files)) {
-        errors.push(
-          errorEntry(`${prefix}.files`, 'INVALID_TYPE', 'must be an array', hint),
-        );
+        errors.push(errorEntry(`${prefix}.files`, 'INVALID_TYPE', 'must be an array', hint));
         valid = false;
       } else {
         if (entry.files.length > MAX_HIGHLIGHT_FILES) {
           errors.push(
-            errorEntry(
-              `${prefix}.files`,
-              'INVALID_LENGTH',
-              `must contain at most ${MAX_HIGHLIGHT_FILES} files`,
-              hint,
-            ),
+            errorEntry(`${prefix}.files`, 'INVALID_LENGTH', `must contain at most ${MAX_HIGHLIGHT_FILES} files`, hint),
           );
           valid = false;
         }
@@ -979,14 +759,7 @@ function validateChangeHighlights(value, errors) {
         entry.files.forEach((file, fileIndex) => {
           const filePath = `${prefix}.files[${fileIndex}]`;
           if (!Object.hasOwn(entry.files, fileIndex)) {
-            errors.push(
-              errorEntry(
-                filePath,
-                'INVALID_TYPE',
-                'sparse array holes are not allowed',
-                hint,
-              ),
-            );
+            errors.push(errorEntry(filePath, 'INVALID_TYPE', 'sparse array holes are not allowed', hint));
             valid = false;
             return;
           }
@@ -996,41 +769,23 @@ function validateChangeHighlights(value, errors) {
             return;
           }
           if (file.trim() === '') {
-            errors.push(
-              errorEntry(filePath, 'INVALID_CONTENT', 'must not be blank', hint),
-            );
+            errors.push(errorEntry(filePath, 'INVALID_CONTENT', 'must not be blank', hint));
             valid = false;
             return;
           }
           if (file.length > MAX_HIGHLIGHT_FILE) {
             errors.push(
-              errorEntry(
-                filePath,
-                'INVALID_LENGTH',
-                `must be at most ${MAX_HIGHLIGHT_FILE} characters`,
-                hint,
-              ),
+              errorEntry(filePath, 'INVALID_LENGTH', `must be at most ${MAX_HIGHLIGHT_FILE} characters`, hint),
             );
             valid = false;
             return;
           }
           if (hasControlChar(file)) {
-            errors.push(
-              errorEntry(
-                filePath,
-                'INVALID_CONTENT',
-                'must not contain control characters',
-                hint,
-              ),
-            );
+            errors.push(errorEntry(filePath, 'INVALID_CONTENT', 'must not contain control characters', hint));
             valid = false;
             return;
           }
-          if (
-            file.startsWith('/') ||
-            file.includes('\\') ||
-            /(^|\/)\.\.($|\/)/.test(file)
-          ) {
+          if (file.startsWith('/') || file.includes('\\') || /(^|\/)\.\.($|\/)/.test(file)) {
             errors.push(
               errorEntry(
                 filePath,
@@ -1078,15 +833,28 @@ const LOW_SIGNAL_PLACEHOLDERS = new Set([
 ]);
 
 const LOW_SIGNAL_DIFF_SEP_CHARS = new Set([
-  ',', ';', '|', '·', '、', '，', '。', ':', '：', '(', ')', '[', ']',
-  '<', '>', '*', '_', '—', '/',
+  ',',
+  ';',
+  '|',
+  '·',
+  '、',
+  '，',
+  '。',
+  ':',
+  '：',
+  '(',
+  ')',
+  '[',
+  ']',
+  '<',
+  '>',
+  '*',
+  '_',
+  '—',
+  '/',
 ]);
-const LOW_SIGNAL_DIFF_FILES_STATES = new Set([
-  'changed', 'added', 'deleted', 'modified', 'renamed',
-]);
-const LOW_SIGNAL_DIFF_LINES_STATES = new Set([
-  'changed', 'added', 'deleted', 'modified', 'inserted', 'removed',
-]);
+const LOW_SIGNAL_DIFF_FILES_STATES = new Set(['changed', 'added', 'deleted', 'modified', 'renamed']);
+const LOW_SIGNAL_DIFF_LINES_STATES = new Set(['changed', 'added', 'deleted', 'modified', 'inserted', 'removed']);
 
 /**
  * Linear-time `\s` check matching the JS whitespace class used by the frozen
@@ -1234,10 +1002,7 @@ function classifyLowSignalField(rawText) {
   const urlRe = /https?:\/\/[^\s<>()\[\]`]+/g;
   const withoutUrls = text.replace(urlRe, ' ');
   if (withoutUrls !== text) {
-    const remainder = withoutUrls.replace(
-      /[\s,;|·、，。:：\-—/()\[\]<>*_`]+/g,
-      '',
-    );
+    const remainder = withoutUrls.replace(/[\s,;|·、，。:：\-—/()\[\]<>*_`]+/g, '');
     if (remainder === '') return 'bare_url_only';
   }
   if (isLowSignalDiffStatsOnly(text)) return 'diff_stats_only';
@@ -1248,10 +1013,7 @@ function classifyLowSignalField(rawText) {
     .replace(/\s+/g, ' ')
     .trim();
   const trimmedPunct = lowerCollapsed.replace(/[.,;:!?，。；：！？、—…]+$/g, '').trim();
-  if (
-    LOW_SIGNAL_PLACEHOLDERS.has(lowerCollapsed) ||
-    LOW_SIGNAL_PLACEHOLDERS.has(trimmedPunct)
-  ) {
+  if (LOW_SIGNAL_PLACEHOLDERS.has(lowerCollapsed) || LOW_SIGNAL_PLACEHOLDERS.has(trimmedPunct)) {
     return 'trivial_text';
   }
   return null;
@@ -1269,21 +1031,14 @@ function classifyLowSignalField(rawText) {
 export function detectLowSignalSummary(fields) {
   const warnings = [];
   if (!isPlainObject(fields)) return warnings;
-  const canonicalFields = [
-    'plan_summary',
-    'change_highlights',
-    'diff_summary',
-    'evidence_markdown',
-  ];
+  const canonicalFields = ['plan_summary', 'change_highlights', 'diff_summary', 'evidence_markdown'];
   for (const field of canonicalFields) {
     if (fields[field] === undefined || fields[field] === null) continue;
     let rawText;
     try {
       if (field === 'change_highlights') {
         rawText = Array.isArray(fields.change_highlights)
-          ? fields.change_highlights
-              .map((entry) => `${entry?.module ?? ''}：${entry?.summary ?? ''}`)
-              .join('\n')
+          ? fields.change_highlights.map((entry) => `${entry?.module ?? ''}：${entry?.summary ?? ''}`).join('\n')
           : String(fields.change_highlights ?? '');
       } else {
         rawText = String(fields[field] ?? '');
@@ -1688,22 +1443,10 @@ function safePrHeadSha(secrets) {
   );
 }
 
-function ensurePrText(
-  container,
-  field,
-  max,
-  secrets,
-  candidates,
-  { singleLine = true } = {},
-) {
+function ensurePrText(container, field, max, secrets, candidates, { singleLine = true } = {}) {
   const value = container[field];
   const controlRe = singleLine ? SINGLE_LINE_CONTROL_RE : CONTROL_CHAR_RE;
-  if (
-    typeof value === 'string' &&
-    value.trim() !== '' &&
-    value.length <= max &&
-    !controlRe.test(value)
-  ) {
+  if (typeof value === 'string' && value.trim() !== '' && value.length <= max && !controlRe.test(value)) {
     return;
   }
   const safe = safeText(secrets, candidates);
@@ -1712,9 +1455,7 @@ function ensurePrText(
 }
 
 function safePrCiState(secrets) {
-  return (
-    pickCandidate(PR_CI_STATES, secrets, { maxLength: 32 }) ?? 'failed'
-  );
+  return pickCandidate(PR_CI_STATES, secrets, { maxLength: 32 }) ?? 'failed';
 }
 
 function buildFallbackPrExample(secrets) {
@@ -1727,40 +1468,24 @@ function buildFallbackPrExample(secrets) {
       128,
       'req',
     ),
-    source_bot:
-      safeText(secrets, ['pr-reviewer', 'safe-bot', 'review-bot']) ?? 'bot',
+    source_bot: safeText(secrets, ['pr-reviewer', 'safe-bot', 'review-bot']) ?? 'bot',
     pr: {
       repo:
-        safeText(secrets, [
-          'example/repository',
-          'sample/project',
-          'repo/service',
-          'owner/name',
-        ]) ?? 'example/repository',
+        safeText(secrets, ['example/repository', 'sample/project', 'repo/service', 'owner/name']) ??
+        'example/repository',
       number: 1,
       title:
-        safeText(secrets, [
-          'Sanitized pull request review',
-          'Pull request approval',
-          'Safe review title',
-        ]) ?? 'Review title',
+        safeText(secrets, ['Sanitized pull request review', 'Pull request approval', 'Safe review title']) ??
+        'Review title',
       url: safeUrl ?? '',
       head_sha: safePrHeadSha(secrets),
     },
     verdict_summary:
-      safeText(secrets, [
-        'Sanitized review summary.',
-        'Safe review summary.',
-        'Details omitted.',
-      ]) ?? 'Safe content.',
+      safeText(secrets, ['Sanitized review summary.', 'Safe review summary.', 'Details omitted.']) ?? 'Safe content.',
     ci_status: {
       state: safePrCiState(secrets),
       summary:
-        safeText(secrets, [
-          'Sanitized CI status summary.',
-          'Safe CI summary.',
-          'Details omitted.',
-        ]) ?? 'Safe content.',
+        safeText(secrets, ['Sanitized CI status summary.', 'Safe CI summary.', 'Details omitted.']) ?? 'Safe content.',
     },
   };
 }
@@ -1786,8 +1511,7 @@ function repairPrReviewExample(sanitized, secrets) {
     sanitized.source_bot.length > 64 ||
     SINGLE_LINE_CONTROL_RE.test(sanitized.source_bot)
   ) {
-    sanitized.source_bot =
-      safeText(secrets, ['pr-reviewer', 'safe-bot', 'review-bot']) ?? 'bot';
+    sanitized.source_bot = safeText(secrets, ['pr-reviewer', 'safe-bot', 'review-bot']) ?? 'bot';
   }
   if (!isPlainObject(sanitized.pr)) return buildFallbackPrExample(secrets);
   const pr = sanitized.pr;
@@ -1798,12 +1522,7 @@ function repairPrReviewExample(sanitized, secrets) {
     SINGLE_LINE_CONTROL_RE.test(pr.repo)
   ) {
     pr.repo =
-      safeText(secrets, [
-        'example/repository',
-        'sample/project',
-        'repo/service',
-        'owner/name',
-      ]) ?? 'example/repository';
+      safeText(secrets, ['example/repository', 'sample/project', 'repo/service', 'owner/name']) ?? 'example/repository';
   }
   if (typeof pr.number !== 'number' || !Number.isInteger(pr.number) || pr.number < 1) {
     pr.number = 1;
@@ -1815,11 +1534,8 @@ function repairPrReviewExample(sanitized, secrets) {
     SINGLE_LINE_CONTROL_RE.test(pr.title)
   ) {
     pr.title =
-      safeText(secrets, [
-        'Sanitized pull request review',
-        'Pull request approval',
-        'Safe review title',
-      ]) ?? 'Review title';
+      safeText(secrets, ['Sanitized pull request review', 'Pull request approval', 'Safe review title']) ??
+      'Review title';
   }
   if (!isSafeHttpUrlValue(pr.url, secrets)) {
     pr.url = pickSafeUrl(secrets) ?? '';
@@ -1944,15 +1660,10 @@ class PrReviewTemplate extends BaseDecisionTemplate {
 
   validateDomainFields(input, missing, errors) {
     const pr = validatePr(input.pr, missing, errors);
-    const verdictSummary = checkRequiredString(
-      missing,
-      input.verdict_summary,
-      'verdict_summary',
-      {
-        max: MAX_VERDICT_SUMMARY,
-        hint: 'Provide a concise 1-3 line review conclusion for the approver.',
-      },
-    );
+    const verdictSummary = checkRequiredString(missing, input.verdict_summary, 'verdict_summary', {
+      max: MAX_VERDICT_SUMMARY,
+      hint: 'Provide a concise 1-3 line review conclusion for the approver.',
+    });
     const ciStatus = validateCiStatus(input.ci_status, missing, errors);
 
     // Validate optional slots even when required fields are missing so the
@@ -1960,18 +1671,12 @@ class PrReviewTemplate extends BaseDecisionTemplate {
     const review = validateReview(input.review, errors);
     const checks = validateChecks(input.checks, errors);
     const risks = validateRisks(input.risks, errors);
-    const diffSummary = validateTextSlot(
-      input.diff_summary,
-      'diff_summary',
-      errors,
-      { hint: 'Provide a markdown diff summary (max 20000 chars).' },
-    );
-    const evidenceMarkdown = validateTextSlot(
-      input.evidence_markdown,
-      'evidence_markdown',
-      errors,
-      { hint: 'Provide markdown evidence (max 20000 chars).' },
-    );
+    const diffSummary = validateTextSlot(input.diff_summary, 'diff_summary', errors, {
+      hint: 'Provide a markdown diff summary (max 20000 chars).',
+    });
+    const evidenceMarkdown = validateTextSlot(input.evidence_markdown, 'evidence_markdown', errors, {
+      hint: 'Provide markdown evidence (max 20000 chars).',
+    });
 
     // UX-006 (Slice 2): review_bug_matrix + review_links are additive optional
     // evidence slots. Validation reuses the safe-blocks IR validators so
@@ -2022,28 +1727,17 @@ class PrReviewTemplate extends BaseDecisionTemplate {
       planSummary,
       changeHighlights,
       rawDetailFields: {
-        plan_summary:
-          input.plan_summary !== undefined && input.plan_summary !== null
-            ? input.plan_summary
-            : null,
+        plan_summary: input.plan_summary !== undefined && input.plan_summary !== null ? input.plan_summary : null,
         change_highlights:
-          input.change_highlights !== undefined && input.change_highlights !== null
-            ? input.change_highlights
-            : null,
-        diff_summary:
-          input.diff_summary !== undefined && input.diff_summary !== null
-            ? input.diff_summary
-            : null,
+          input.change_highlights !== undefined && input.change_highlights !== null ? input.change_highlights : null,
+        diff_summary: input.diff_summary !== undefined && input.diff_summary !== null ? input.diff_summary : null,
         evidence_markdown:
-          input.evidence_markdown !== undefined && input.evidence_markdown !== null
-            ? input.evidence_markdown
-            : null,
+          input.evidence_markdown !== undefined && input.evidence_markdown !== null ? input.evidence_markdown : null,
       },
       // P2-3b: review_links without review_bug_matrix are ignored by the
       // composer (links render under the matrix); carry the flag so the
       // compile pipeline can surface a warning instead of dropping silently.
-      reviewLinksWithoutMatrix:
-        reviewLinks !== null && reviewBugMatrix === null && reviewRounds === null,
+      reviewLinksWithoutMatrix: reviewLinks !== null && reviewBugMatrix === null && reviewRounds === null,
       title: pr ? `${pr.repo}#${pr.number}: ${pr.title}` : '',
       summary: verdictSummary ?? '',
       probeSummary: verdictSummary ?? 'probe',
@@ -2096,7 +1790,7 @@ const prReviewInstance = new PrReviewTemplate();
  *
  * @param {unknown} input
  * @param {object} [context]
- * @returns {{ok: true, template: string, schema_version: string} | {ok: false, code: string, template: string, missing: object[], errors?: object[]}}
+ * @returns {{ok: boolean, template: string, schema_version?: string, code?: string, missing?: any[], errors?: any[]}}
  */
 export function validateTemplateInput(input, context = {}) {
   return prReviewInstance.validate(input, context);

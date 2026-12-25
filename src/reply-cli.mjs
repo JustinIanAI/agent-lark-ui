@@ -28,13 +28,7 @@ import { waitForDispatchedAck } from './inbound-ack.mjs';
 import { ackInboundMessages, createInboundInbox } from './inbound-inbox.mjs';
 import { createLogger } from './logger.mjs';
 import { completeMessageReaction } from './reactions.mjs';
-import {
-  ReplyError,
-  buildReplyPayloads,
-  deliverReply,
-  validateHeaderTemplate,
-  validateReplyTitle,
-} from './reply.mjs';
+import { ReplyError, buildReplyPayloads, deliverReply, validateHeaderTemplate, validateReplyTitle } from './reply.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 
 export { UsageError };
@@ -108,23 +102,11 @@ const VALUE_FLAGS = new Set([
   '--lease-id',
 ]);
 
-const BOOLEAN_FLAGS = new Set([
-  '--dry-run',
-  '--json',
-  '--no-reaction',
-  '--no-header',
-  '--strict',
-  '--help',
-  '-h',
-]);
+const BOOLEAN_FLAGS = new Set(['--dry-run', '--json', '--no-reaction', '--no-header', '--strict', '--help', '-h']);
 
-const REPLY_DEFAULT_CHAT_SKIP_FLAGS = new Set([
-  '--help',
-  '-h',
-  '--dry-run',
-  '--ack-message-id',
-]);
+const REPLY_DEFAULT_CHAT_SKIP_FLAGS = new Set(['--help', '-h', '--dry-run', '--ack-message-id']);
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const LEASE_ID_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const MAX_LEASE_ID_LENGTH = 128;
 
@@ -209,9 +191,7 @@ export function parseReplyArgs(argv, parserOptions = {}) {
       value = args[index];
       if (value === undefined || BOOLEAN_FLAGS.has(value) || VALUE_FLAGS.has(value.split('=')[0])) {
         if (flag === '--intent') {
-          throw new UsageError(
-            'INVALID_INTENT: --intent requires one of success, info, warning, error.',
-          );
+          throw new UsageError('INVALID_INTENT: --intent requires one of success, info, warning, error.');
         }
         if (flag === '--lease-id') {
           throw new UsageError(
@@ -223,9 +203,7 @@ export function parseReplyArgs(argv, parserOptions = {}) {
     }
     if (value === '') {
       if (flag === '--intent') {
-        throw new UsageError(
-          'INVALID_INTENT: --intent requires one of success, info, warning, error.',
-        );
+        throw new UsageError('INVALID_INTENT: --intent requires one of success, info, warning, error.');
       }
       if (flag === '--lease-id') {
         throw new UsageError(
@@ -280,9 +258,7 @@ export function parseReplyArgs(argv, parserOptions = {}) {
   if (opts.help) return opts;
 
   if (opts.leaseId !== undefined && !opts.messageId && !opts.ackMessageId) {
-    throw new UsageError(
-      '--lease-id requires --message-id or --ack-message-id.',
-    );
+    throw new UsageError('--lease-id requires --message-id or --ack-message-id.');
   }
 
   if (opts.ackMessageId) {
@@ -300,9 +276,7 @@ export function parseReplyArgs(argv, parserOptions = {}) {
 
   if (!opts.dryRun && !opts.messageId && !opts.chatId && defaultChatId) {
     if (!isValidChatId(defaultChatId)) {
-      throw new UsageError(
-        'FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)',
-      );
+      throw new UsageError('FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)');
     }
     opts.chatId = defaultChatId;
   }
@@ -355,9 +329,7 @@ export function parseReplyArgs(argv, parserOptions = {}) {
     throw new UsageError('--no-header cannot be combined with --template.');
   }
   if (opts.noHeader && opts.intent !== undefined) {
-    throw new UsageError(
-      '--no-header cannot be combined with --title, --template, or --intent.',
-    );
+    throw new UsageError('--no-header cannot be combined with --title, --template, or --intent.');
   }
 
   if (opts.title !== undefined) {
@@ -377,9 +349,7 @@ export function parseReplyArgs(argv, parserOptions = {}) {
     try {
       validateHeaderTemplate(opts.template);
     } catch (error) {
-      throw new UsageError(
-        error.message.replace(/^header_template\b/, '--template'),
-      );
+      throw new UsageError(error.message.replace(/^header_template\b/, '--template'));
     }
   }
 
@@ -407,10 +377,7 @@ async function readStream(stream) {
 /**
  * Resolve reply text from --text, --text-file, or stdin.
  */
-export async function resolveReplyText(
-  opts,
-  { stdin = process.stdin, readFile = fs.promises.readFile } = {},
-) {
+export async function resolveReplyText(opts, { stdin = process.stdin, readFile = fs.promises.readFile } = {}) {
   let text;
   try {
     if (opts.text !== undefined) {
@@ -510,8 +477,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       const inbox = createInboundInbox({
         dir: config.inboundInboxDir,
         now: () => Date.now(),
-        scrubber: (text) =>
-          scrubSecrets(text, [config.webhookUrl, config.appSecret, config.appId]),
+        scrubber: (text) => scrubSecrets(text, [config.webhookUrl, config.appSecret, config.appId]),
       });
       const envelope = ackInboundMessages({
         inbox,
@@ -563,11 +529,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       for (const warning of result.warnings) {
         stderrWrite(`[warn] ${warning.code}: ${warning.message}`);
       }
-      stdout.write(
-        opts.json
-          ? `${JSON.stringify(result)}\n`
-          : `${JSON.stringify(result, null, 2)}\n`,
-      );
+      stdout.write(opts.json ? `${JSON.stringify(result)}\n` : `${JSON.stringify(result, null, 2)}\n`);
       return 0;
     } catch (error) {
       stderrWrite(`agent-lark-reply: ${error.message}`);
@@ -606,9 +568,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
 
     const sdk = io.sdk ?? (await loadSdk());
     const client = io.client ?? createFeishuClient(sdk, config);
-    const target = opts.messageId
-      ? { type: 'message', id: opts.messageId }
-      : { type: 'chat', id: opts.chatId };
+    const target = opts.messageId ? { type: 'message', id: opts.messageId } : { type: 'chat', id: opts.chatId };
 
     const result = await deliverReply({
       client,
@@ -648,10 +608,11 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       });
       if (!opts.json) {
         stderrWrite(
-          scrubSecrets(
-            `agent-lark-reply: warning: INBOUND_ACK_FAILED: ${ackCode} (message_id=${target.id})`,
-            [config.appSecret, config.appId, config.webhookUrl],
-          ),
+          scrubSecrets(`agent-lark-reply: warning: INBOUND_ACK_FAILED: ${ackCode} (message_id=${target.id})`, [
+            config.appSecret,
+            config.appId,
+            config.webhookUrl,
+          ]),
         );
       }
     };
@@ -679,15 +640,10 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         const inbox = createInboundInbox({
           dir: config.inboundInboxDir,
           now: inboxClock,
-          scrubber: (text) =>
-            scrubSecrets(text, [config.webhookUrl, config.appSecret, config.appId]),
+          scrubber: (text) => scrubSecrets(text, [config.webhookUrl, config.appSecret, config.appId]),
         });
         const ackSleep =
-          typeof io.sleep === 'function'
-            ? io.sleep
-            : typeof io.waitSleep === 'function'
-              ? io.waitSleep
-              : undefined;
+          typeof io.sleep === 'function' ? io.sleep : typeof io.waitSleep === 'function' ? io.waitSleep : undefined;
         const ackOutcome = await waitForDispatchedAck({
           inbox,
           messageId: target.id,
@@ -702,46 +658,32 @@ export async function main(argv = process.argv.slice(2), io = {}) {
             status: ackOutcome.status,
           };
         } else {
-          const ackCode =
-            typeof ackOutcome.code === 'string'
-              ? ackOutcome.code
-              : 'INBOX_ACK_FAILED';
+          const ackCode = typeof ackOutcome.code === 'string' ? ackOutcome.code : 'INBOX_ACK_FAILED';
           result.ack = { ok: false, message_id: target.id, code: ackCode };
           const ackWarning = {
             code: 'INBOUND_ACK_FAILED',
             message_id: target.id,
             ack_code: ackCode,
           };
-          result.warnings = [
-            ...(Array.isArray(result.warnings) ? result.warnings : []),
-            ackWarning,
-          ];
+          result.warnings = [...(Array.isArray(result.warnings) ? result.warnings : []), ackWarning];
           reportAckFailure(ackCode);
         }
       } catch (error) {
         const ackCode =
-          typeof error?.code === 'string' && error.code.startsWith('INBOX_')
-            ? error.code
-            : 'INBOX_ACK_FAILED';
+          typeof error?.code === 'string' && error.code.startsWith('INBOX_') ? error.code : 'INBOX_ACK_FAILED';
         result.ack = { ok: false, message_id: target.id, code: ackCode };
         const ackWarning = {
           code: 'INBOUND_ACK_FAILED',
           message_id: target.id,
           ack_code: ackCode,
         };
-        result.warnings = [
-          ...(Array.isArray(result.warnings) ? result.warnings : []),
-          ackWarning,
-        ];
+        result.warnings = [...(Array.isArray(result.warnings) ? result.warnings : []), ackWarning];
         reportAckFailure(ackCode);
       }
     }
 
     if (target.type === 'message' && !opts.noReaction && opts.doneEmoji !== '') {
-      const doneEmoji =
-        opts.doneEmoji !== undefined
-          ? opts.doneEmoji
-          : (config.doneEmoji ?? DEFAULT_DONE_EMOJI);
+      const doneEmoji = opts.doneEmoji !== undefined ? opts.doneEmoji : (config.doneEmoji ?? DEFAULT_DONE_EMOJI);
       result.reaction = await completeMessageReaction(client, {
         messageId: target.id,
         workingEmoji: config.ackEmoji ?? DEFAULT_ACK_EMOJI,
@@ -753,9 +695,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     if (opts.json) {
       stdout.write(`${JSON.stringify(result)}\n`);
     } else {
-      const ids = result.message_ids.length
-        ? result.message_ids.join(', ')
-        : '(none returned)';
+      const ids = result.message_ids.length ? result.message_ids.join(', ') : '(none returned)';
       stdout.write(
         `Sent ${result.chunks} ${result.format} message(s) to ${target.type} ${target.id}. message_ids: ${ids}\n`,
       );

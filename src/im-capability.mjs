@@ -71,25 +71,14 @@ const CAPABILITY_FLAGS = Object.freeze([
   'markdown_cell_links_supported',
 ]);
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 
-export const TABLE_WIDTH_STRATEGIES = Object.freeze([
-  'px_scroll',
-  'percent_fit',
-  'auto',
-]);
+export const TABLE_WIDTH_STRATEGIES = Object.freeze(['px_scroll', 'percent_fit', 'auto']);
 
-export const TABLE_CELL_RICH_TEXT_MODES = Object.freeze([
-  'lark_md',
-  'plain_text',
-]);
+export const TABLE_CELL_RICH_TEXT_MODES = Object.freeze(['lark_md', 'plain_text']);
 
-export const TABLE_ROW_HEIGHTS = Object.freeze([
-  'low',
-  'middle',
-  'high',
-  'auto',
-]);
+export const TABLE_ROW_HEIGHTS = Object.freeze(['low', 'middle', 'high', 'auto']);
 
 export const TABLE_ROW_HEIGHT_PX_RE = /^(?:3[2-9]|[4-9]\d|1[01]\d|12[0-4])px$/;
 const TABLE_ROW_MAX_HEIGHT_RE = /^(?:3[2-9]|[4-9]\d|[1-9]\d{2})px$/;
@@ -97,9 +86,7 @@ const TABLE_ROW_MAX_HEIGHT_RE = /^(?:3[2-9]|[4-9]\d|[1-9]\d{2})px$/;
 export function isValidTableRowHeight(value) {
   return (
     typeof value === 'string' &&
-    (TABLE_ROW_HEIGHTS.includes(value) ||
-      value === 'medium' ||
-      TABLE_ROW_HEIGHT_PX_RE.test(value))
+    (TABLE_ROW_HEIGHTS.includes(value) || value === 'medium' || TABLE_ROW_HEIGHT_PX_RE.test(value))
   );
 }
 
@@ -194,6 +181,7 @@ function checkIntegerField(errors, value, path, [min, max]) {
  * normalization always returns a complete shape.
  */
 function normalizeTableProfileInput(input, errors, path = '$.table') {
+  /** @type {Record<string, any>} */
   const normalized = cloneTableProfileDefaults();
   if (input === undefined) return normalized;
   if (!isPlainObject(input, { allowNullPrototype: false })) {
@@ -215,10 +203,7 @@ function normalizeTableProfileInput(input, errors, path = '$.table') {
   }
 
   if (input.width_strategy !== undefined) {
-    if (
-      typeof input.width_strategy !== 'string' ||
-      !TABLE_WIDTH_STRATEGIES.includes(input.width_strategy)
-    ) {
+    if (typeof input.width_strategy !== 'string' || !TABLE_WIDTH_STRATEGIES.includes(input.width_strategy)) {
       errors.push({
         code: 'INVALID_CONTENT',
         path: `${path}.width_strategy`,
@@ -238,22 +223,10 @@ function normalizeTableProfileInput(input, errors, path = '$.table') {
       });
     } else {
       const bounds = input.column_px_bounds;
-      pushNestedUnknownFields(
-        errors,
-        bounds,
-        ['min', 'max'],
-        `${path}.column_px_bounds`,
-      );
+      pushNestedUnknownFields(errors, bounds, ['min', 'max'], `${path}.column_px_bounds`);
       for (const key of ['min', 'max']) {
         if (bounds[key] === undefined) continue;
-        if (
-          checkIntegerField(
-            errors,
-            bounds[key],
-            `${path}.column_px_bounds.${key}`,
-            [80, 600],
-          )
-        ) {
+        if (checkIntegerField(errors, bounds[key], `${path}.column_px_bounds.${key}`, [80, 600])) {
           normalized.column_px_bounds[key] = bounds[key];
         }
       }
@@ -276,12 +249,7 @@ function normalizeTableProfileInput(input, errors, path = '$.table') {
       });
     } else {
       const freeze = input.freeze_first_column;
-      pushNestedUnknownFields(
-        errors,
-        freeze,
-        ['supported', 'auto_min_columns'],
-        `${path}.freeze_first_column`,
-      );
+      pushNestedUnknownFields(errors, freeze, ['supported', 'auto_min_columns'], `${path}.freeze_first_column`);
       if (freeze.supported !== undefined) {
         if (typeof freeze.supported !== 'boolean') {
           errors.push({
@@ -295,15 +263,9 @@ function normalizeTableProfileInput(input, errors, path = '$.table') {
       }
       if (freeze.auto_min_columns !== undefined) {
         if (
-          checkIntegerField(
-            errors,
-            freeze.auto_min_columns,
-            `${path}.freeze_first_column.auto_min_columns`,
-            [1, 50],
-          )
+          checkIntegerField(errors, freeze.auto_min_columns, `${path}.freeze_first_column.auto_min_columns`, [1, 50])
         ) {
-          normalized.freeze_first_column.auto_min_columns =
-            freeze.auto_min_columns;
+          normalized.freeze_first_column.auto_min_columns = freeze.auto_min_columns;
         }
       }
     }
@@ -336,33 +298,16 @@ function normalizeTableProfileInput(input, errors, path = '$.table') {
         }
       }
       if (pagination.default_page_size !== undefined) {
-        if (
-          checkIntegerField(
-            errors,
-            pagination.default_page_size,
-            `${path}.pagination.default_page_size`,
-            [1, 100],
-          )
-        ) {
+        if (checkIntegerField(errors, pagination.default_page_size, `${path}.pagination.default_page_size`, [1, 100])) {
           normalized.pagination.default_page_size = pagination.default_page_size;
         }
       }
       if (pagination.max_page_size !== undefined) {
-        if (
-          checkIntegerField(
-            errors,
-            pagination.max_page_size,
-            `${path}.pagination.max_page_size`,
-            [1, 100],
-          )
-        ) {
+        if (checkIntegerField(errors, pagination.max_page_size, `${path}.pagination.max_page_size`, [1, 100])) {
           normalized.pagination.max_page_size = pagination.max_page_size;
         }
       }
-      if (
-        normalized.pagination.default_page_size >
-        normalized.pagination.max_page_size
-      ) {
+      if (normalized.pagination.default_page_size > normalized.pagination.max_page_size) {
         errors.push({
           code: 'INVALID_CONTENT',
           path: `${path}.pagination`,
@@ -387,10 +332,7 @@ function normalizeTableProfileInput(input, errors, path = '$.table') {
   if (input.row_max_height !== undefined) {
     if (input.row_max_height === null) {
       normalized.row_max_height = null;
-    } else if (
-      typeof input.row_max_height !== 'string' ||
-      !TABLE_ROW_MAX_HEIGHT_RE.test(input.row_max_height)
-    ) {
+    } else if (typeof input.row_max_height !== 'string' || !TABLE_ROW_MAX_HEIGHT_RE.test(input.row_max_height)) {
       errors.push({
         code: 'INVALID_ROW_MAX_HEIGHT',
         path: `${path}.row_max_height`,
@@ -408,10 +350,7 @@ function normalizeTableProfileInput(input, errors, path = '$.table') {
   }
 
   if (input.cell_rich_text !== undefined) {
-    if (
-      typeof input.cell_rich_text !== 'string' ||
-      !TABLE_CELL_RICH_TEXT_MODES.includes(input.cell_rich_text)
-    ) {
+    if (typeof input.cell_rich_text !== 'string' || !TABLE_CELL_RICH_TEXT_MODES.includes(input.cell_rich_text)) {
       errors.push({
         code: 'INVALID_CONTENT',
         path: `${path}.cell_rich_text`,
@@ -434,46 +373,22 @@ function normalizeTableProfileInput(input, errors, path = '$.table') {
       pushNestedUnknownFields(
         errors,
         limits,
-        [
-          'max_columns',
-          'max_rows',
-          'max_tables_per_card',
-          'disallow_code_fence',
-        ],
+        ['max_columns', 'max_rows', 'max_tables_per_card', 'disallow_code_fence'],
         `${path}.hard_limits`,
       );
       if (limits.max_columns !== undefined) {
-        if (
-          checkIntegerField(
-            errors,
-            limits.max_columns,
-            `${path}.hard_limits.max_columns`,
-            [1, 1000],
-          )
-        ) {
+        if (checkIntegerField(errors, limits.max_columns, `${path}.hard_limits.max_columns`, [1, 1000])) {
           normalized.hard_limits.max_columns = limits.max_columns;
         }
       }
       if (limits.max_rows !== undefined) {
-        if (
-          checkIntegerField(
-            errors,
-            limits.max_rows,
-            `${path}.hard_limits.max_rows`,
-            [1, 100000],
-          )
-        ) {
+        if (checkIntegerField(errors, limits.max_rows, `${path}.hard_limits.max_rows`, [1, 100000])) {
           normalized.hard_limits.max_rows = limits.max_rows;
         }
       }
       if (limits.max_tables_per_card !== undefined) {
         if (
-          checkIntegerField(
-            errors,
-            limits.max_tables_per_card,
-            `${path}.hard_limits.max_tables_per_card`,
-            [1, 100],
-          )
+          checkIntegerField(errors, limits.max_tables_per_card, `${path}.hard_limits.max_tables_per_card`, [1, 100])
         ) {
           normalized.hard_limits.max_tables_per_card = limits.max_tables_per_card;
         }
@@ -501,8 +416,7 @@ function normalizeTableProfileInput(input, errors, path = '$.table') {
  * DEFAULT_TABLE_PROFILE. Pure and non-throwing.
  */
 export function resolveTableProfile(profile = FEISHU_CARD_V2_PROFILE) {
-  const activeProfile =
-    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const activeProfile = profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
   const table = activeProfile.table;
   if (!isPlainObject(table, { allowNullPrototype: false })) {
     return cloneTableProfileDefaults();
@@ -545,12 +459,7 @@ export const OFFICIAL_CARD_HEADER_COLORS = Object.freeze([
   'grey',
 ]);
 
-export const INTENT_KINDS = Object.freeze([
-  'success',
-  'info',
-  'warning',
-  'error',
-]);
+export const INTENT_KINDS = Object.freeze(['success', 'info', 'warning', 'error']);
 
 export const DEFAULT_INTENT_HEADER_TEMPLATES = Object.freeze({
   success: 'green',
@@ -563,7 +472,7 @@ function reject(issue) {
   throw new ImCapabilityProfile(issue);
 }
 
-function requireString(errors, value, path, { max } = {}) {
+function requireString(errors, value, path, { max = undefined } = {}) {
   if (typeof value !== 'string') {
     errors.push({ code: 'INVALID_TYPE', path, message: 'must be a string' });
     return;
@@ -615,10 +524,7 @@ function validateProfile(input) {
     }
   }
 
-  if (
-    !Array.isArray(input.supported_markdown_subset) ||
-    input.supported_markdown_subset.length === 0
-  ) {
+  if (!Array.isArray(input.supported_markdown_subset) || input.supported_markdown_subset.length === 0) {
     errors.push({
       code: 'INVALID_LENGTH',
       path: '$.supported_markdown_subset',
@@ -645,7 +551,6 @@ function validateProfile(input) {
   for (const flag of CAPABILITY_FLAGS) {
     requireFlag(errors, input[flag], `$.${flag}`);
   }
-
 
   if (input.intent_header_templates !== undefined) {
     if (!isPlainObject(input.intent_header_templates, { allowNullPrototype: false })) {
@@ -694,10 +599,7 @@ function validateProfile(input) {
 
   normalizeTableProfileInput(input.table, errors);
 
-  if (
-    !Array.isArray(input.allowed_block_types) ||
-    input.allowed_block_types.length === 0
-  ) {
+  if (!Array.isArray(input.allowed_block_types) || input.allowed_block_types.length === 0) {
     errors.push({
       code: 'INVALID_LENGTH',
       path: '$.allowed_block_types',
@@ -710,10 +612,7 @@ function validateProfile(input) {
   }
 
   if (errors.length > 0) {
-    errors.sort(
-      (left, right) =>
-        left.path.localeCompare(right.path) || left.code.localeCompare(right.code),
-    );
+    errors.sort((left, right) => left.path.localeCompare(right.path) || left.code.localeCompare(right.code));
     const first = errors[0];
     reject({ code: first.code, path: first.path, message: first.message });
   }
@@ -722,8 +621,8 @@ function validateProfile(input) {
 /**
  * Validate, deep-freeze and return an IM capability profile.
  *
- * @param {unknown} input
- * @returns {object} frozen capability profile
+ * @param {any} input
+ * @returns {Record<string, any>} frozen capability profile
  * @throws {ImCapabilityProfile} fail-closed on any invalid input
  */
 export function createImCapabilityProfile(input) {
@@ -815,19 +714,13 @@ export const FEISHU_CARD_V2_PROFILE = Object.freeze(
  * @returns {string} official Card 2.0 header color
  * @throws {RangeError} INVALID_INTENT for non-string or unknown intent
  */
-export function headerTemplateForIntent(
-  intent,
-  profile = FEISHU_CARD_V2_PROFILE,
-) {
+export function headerTemplateForIntent(intent, profile = FEISHU_CARD_V2_PROFILE) {
   if (typeof intent !== 'string' || !INTENT_KINDS.includes(intent)) {
-    const error = new RangeError(
-      'intent must be one of success, info, warning, error.',
-    );
-    error.code = 'INVALID_INTENT';
+    const error = new RangeError('intent must be one of success, info, warning, error.');
+    /** @type {any} */ (error).code = 'INVALID_INTENT';
     throw error;
   }
-  const activeProfile =
-    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const activeProfile = profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
   const templates = activeProfile.intent_header_templates;
   let mapped;
   if (templates === undefined) {
@@ -865,15 +758,11 @@ export function headerTemplateForIntent(
  * @returns {boolean}
  */
 export function tableCellExceedsProfile(
-  { visualWidth, text } = {},
+  { visualWidth = undefined, text = undefined } = {},
   profile = FEISHU_CARD_V2_PROFILE,
 ) {
-  const activeProfile =
-    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
-  const width =
-    typeof visualWidth === 'number' && Number.isFinite(visualWidth)
-      ? visualWidth
-      : 0;
+  const activeProfile = profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const width = typeof visualWidth === 'number' && Number.isFinite(visualWidth) ? visualWidth : 0;
   const source = typeof text === 'string' ? text : String(text ?? '');
   if (width > activeProfile.native_table_max_cell_visual_width) return true;
   if (/```/.test(source)) return true;

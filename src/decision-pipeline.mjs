@@ -11,10 +11,7 @@
 
 import { validateBlocks } from './blocks.mjs';
 import { DEFAULT_ACK_EMOJI, DEFAULT_DONE_EMOJI } from './config.mjs';
-import {
-  attachAuthorizationBadgeToCard,
-  renderDecisionCard,
-} from './hitl-card.mjs';
+import { attachAuthorizationBadgeToCard, renderDecisionCard } from './hitl-card.mjs';
 import { validateDecisionRequest } from './hitl-protocol.mjs';
 import { headerTemplateForIntent } from './im-capability.mjs';
 import { commitInboundAck, waitForAckablePreflight } from './inbound-ack.mjs';
@@ -22,10 +19,7 @@ import { createConfiguredInbox } from './inbox-consumer.mjs';
 import { isPlainObject } from './internal/utils.mjs';
 import { completeMessageReaction } from './reactions.mjs';
 import { compileTemplateAsync, getTemplate } from './templates/index.mjs';
-import {
-  isTemplatePayloadSanitized,
-  sanitizeTemplatePayload,
-} from './templates/sanitize.mjs';
+import { isTemplatePayloadSanitized, sanitizeTemplatePayload } from './templates/sanitize.mjs';
 
 /**
  * Apply an optional semantic intent header color override to a Card 2.0 object.
@@ -40,9 +34,7 @@ export function applyIntentToCard(card, intent) {
   return {
     ...card,
     header: {
-      ...(card && typeof card.header === 'object' && card.header !== null
-        ? card.header
-        : {}),
+      ...(card && typeof card.header === 'object' && card.header !== null ? card.header : {}),
       template: mapped,
     },
   };
@@ -81,7 +73,7 @@ export function checkTemplateDecisionRequest(request) {
 /**
  * Validate minimal Card 2.0 structural bounds for a compiled template card.
  *
- * @param {unknown} card
+ * @param {any} card
  * @returns {boolean}
  */
 export function isValidTemplateCard(card) {
@@ -97,11 +89,11 @@ export function isValidTemplateCard(card) {
 /**
  * Validate compiled request, optional semantic blocks, and Card 2.0 payload.
  *
- * @param {object} params
- * @param {unknown} params.request
- * @param {unknown} params.card
+ * @param {object} [params]
+ * @param {unknown} [params.request]
+ * @param {unknown} [params.card]
  * @param {unknown} [params.blocks]
- * @param {object} [params.hooks]
+ * @param {any} [params.hooks]
  * @returns {{ ok: true } | { ok: false, reason: string, message: string }}
  */
 export function validateCompiledPayload({ request, card, blocks, hooks } = {}) {
@@ -139,18 +131,18 @@ export function validateCompiledPayload({ request, card, blocks, hooks } = {}) {
  * omitted), so MCP and CLI share identical async composition,
  * `capabilityProfile`, and `composerTimeoutMs` handling across all templates.
  *
- * @param {object} params
- * @param {object|null|undefined} [params.catalog]
+ * @param {object} [params]
+ * @param {any} [params.catalog]
  * @param {string|null|undefined} [params.templateName]
- * @param {object|null|undefined} [params.template]
- * @param {unknown} params.payload
+ * @param {any} [params.template]
+ * @param {unknown} [params.payload]
  * @param {string[]} [params.secrets]
  * @param {string} [params.layoutHint]
- * @param {object} [params.capabilityProfile]
+ * @param {any} [params.capabilityProfile]
  * @param {number} [params.composerTimeoutMs]
- * @param {object|null} [params.adapter]
- * @param {object} [params.hooks]
- * @returns {Promise<object>}
+ * @param {any} [params.adapter]
+ * @param {any} [params.hooks]
+ * @returns {Promise<any>}
  */
 export async function compileDecisionPayload({
   catalog = null,
@@ -181,25 +173,10 @@ export async function compileDecisionPayload({
         ...(composerTimeoutMs !== undefined ? { composerTimeoutMs } : {}),
         ...(adapter !== null && adapter !== undefined ? { adapter } : {}),
       };
-      if (
-        catalog &&
-        typeof catalog.compileTemplateAsync === 'function' &&
-        resolvedTemplateName !== null
-      ) {
-        rawCompiled = await catalog.compileTemplateAsync(
-          resolvedTemplateName,
-          payload,
-          compileContext,
-        );
-      } else if (
-        resolvedTemplateName !== null &&
-        (!template || getTemplate(resolvedTemplateName) !== null)
-      ) {
-        rawCompiled = await compileTemplateAsync(
-          resolvedTemplateName,
-          payload,
-          compileContext,
-        );
+      if (catalog && typeof catalog.compileTemplateAsync === 'function' && resolvedTemplateName !== null) {
+        rawCompiled = await catalog.compileTemplateAsync(resolvedTemplateName, payload, compileContext);
+      } else if (resolvedTemplateName !== null && (!template || getTemplate(resolvedTemplateName) !== null)) {
+        rawCompiled = await compileTemplateAsync(resolvedTemplateName, payload, compileContext);
       } else {
         rawCompiled =
           typeof template.compileAsync === 'function'
@@ -268,7 +245,7 @@ export async function compileDecisionPayload({
       blocks: compiled.blocks,
       hooks,
     });
-    if (!validation.ok) {
+    if (validation.ok === false) {
       return {
         ok: false,
         kind: 'payload_bounds_error',
@@ -284,9 +261,7 @@ export async function compileDecisionPayload({
       request: compiled.request,
       card: compiled.card,
       ...(compiled.blocks !== undefined ? { blocks: compiled.blocks } : {}),
-      ...(Array.isArray(compiled.warnings) && compiled.warnings.length > 0
-        ? { warnings: compiled.warnings }
-        : {}),
+      ...(Array.isArray(compiled.warnings) && compiled.warnings.length > 0 ? { warnings: compiled.warnings } : {}),
     };
   }
 
@@ -317,14 +292,14 @@ export async function compileDecisionPayload({
  * `attachAuthorizationBadgeToCard` so template Card 2.0 elements stay intact.
  * Uses `renderDecisionCard` only for raw requests.
  *
- * @param {object} params
- * @param {object} params.request
- * @param {object|null|undefined} [params.card]
+ * @param {object} [params]
+ * @param {any} [params.request]
+ * @param {any} [params.card]
  * @param {boolean} [params.isTemplate]
  * @param {string[]|null|undefined} [params.allowedApprovers]
  * @param {string|undefined} [params.intent]
- * @param {object} [params.hooks]
- * @returns {{ request: object, card: object }}
+ * @param {any} [params.hooks]
+ * @returns {{ request: any, card: any }}
  */
 export function decorateDecisionCard({
   request,
@@ -348,17 +323,11 @@ export function decorateDecisionCard({
       hooks?.onAttachAuthorizationBadge?.();
       decoratedCard = attachAuthorizationBadgeToCard(decoratedCard);
     } else {
-      decoratedCard = renderDecisionCard(
-        decoratedRequest,
-        intent === undefined ? {} : { intent },
-      );
+      decoratedCard = renderDecisionCard(decoratedRequest, intent === undefined ? {} : { intent });
       renderedWithIntent = true;
     }
   } else if (decoratedCard == null) {
-    decoratedCard = renderDecisionCard(
-      decoratedRequest,
-      intent === undefined ? {} : { intent },
-    );
+    decoratedCard = renderDecisionCard(decoratedRequest, intent === undefined ? {} : { intent });
     renderedWithIntent = true;
   }
 
@@ -382,9 +351,7 @@ export function decorateDecisionCard({
  */
 export function hasNewSecrets(previousSecrets = [], nextSecrets = []) {
   const prevSet = new Set(
-    Array.isArray(previousSecrets)
-      ? previousSecrets.filter((s) => typeof s === 'string' && s.length > 0)
-      : [],
+    Array.isArray(previousSecrets) ? previousSecrets.filter((s) => typeof s === 'string' && s.length > 0) : [],
   );
   if (!Array.isArray(nextSecrets)) return false;
   for (const secret of nextSecrets) {
@@ -403,16 +370,16 @@ export function hasNewSecrets(previousSecrets = [], nextSecrets = []) {
  *   - For raw payloads (which are not template-sanitized at compile time),
  *     sanitizes once when `sanitizeRaw` is true.
  *
- * @param {object} params
- * @param {object} params.request
- * @param {object|null} params.card
+ * @param {object} [params]
+ * @param {any} [params.request]
+ * @param {any} [params.card]
  * @param {unknown} [params.blocks]
  * @param {boolean} [params.isTemplate]
  * @param {boolean} [params.sanitizeRaw]
  * @param {string[]} [params.previousSecrets]
  * @param {string[]} [params.nextSecrets]
- * @param {object} [params.hooks]
- * @returns {object}
+ * @param {any} [params.hooks]
+ * @returns {any}
  */
 export function resanitizeCompiledPayloadIfNeeded({
   request,
@@ -441,8 +408,7 @@ export function resanitizeCompiledPayloadIfNeeded({
         : sanitizeRaw
       : false;
 
-  const shouldResanitize =
-    requestNeedsSanitize || cardNeedsSanitize || blocksNeedsSanitize;
+  const shouldResanitize = requestNeedsSanitize || cardNeedsSanitize || blocksNeedsSanitize;
 
   if (!shouldResanitize) {
     return {
@@ -482,7 +448,7 @@ export function resanitizeCompiledPayloadIfNeeded({
     blocks: outboundBlocks,
     hooks,
   });
-  if (!validation.ok) {
+  if (validation.ok === false) {
     return {
       ok: false,
       kind: 'payload_bounds_error',
@@ -517,27 +483,20 @@ export function buildDefaultFeedDedupKey(surfacePrefix, request) {
  * `feedUrgency`, `feedSubjectId`, and `feedEventType` while keeping their
  * surface key prefix (`mcp:` or `cli:`).
  *
- * @param {object} params
- * @param {'mcp'|'cli'|string} params.surfacePrefix
- * @param {object|null|undefined} params.feedDedup
- * @param {string} params.chatId
- * @param {object} params.request
+ * @param {object} [params]
+ * @param {'mcp'|'cli'|string} [params.surfacePrefix]
+ * @param {any} [params.feedDedup]
+ * @param {string} [params.chatId]
+ * @param {any} [params.request]
  * @param {string|null} [params.providedDedupKey]
- * @returns {object}
+ * @returns {any}
  */
-export function buildFeedDedupContext({
-  surfacePrefix,
-  feedDedup,
-  chatId,
-  request,
-  providedDedupKey = null,
-} = {}) {
+export function buildFeedDedupContext({ surfacePrefix, feedDedup, chatId, request, providedDedupKey = null } = {}) {
   if (!feedDedup) return {};
   return {
     feedDedup,
     feedChatId: chatId,
-    feedDedupKey:
-      providedDedupKey ?? buildDefaultFeedDedupKey(surfacePrefix, request),
+    feedDedupKey: providedDedupKey ?? buildDefaultFeedDedupKey(surfacePrefix, request),
     feedPriority: request.kind === 'approval' ? 'approval' : 'normal',
     feedUrgency: request.urgency ?? 'normal',
     feedSubjectId: request.subject_id ?? null,
@@ -549,15 +508,15 @@ export function buildFeedDedupContext({
  * Run read-only, fail-closed inbound ACK preflight before any Feishu call or
  * store mutation.
  *
- * @param {object} params
- * @param {object} params.config
- * @param {string|undefined} params.ackMessageId
+ * @param {object} [params]
+ * @param {any} [params.config]
+ * @param {string|undefined} [params.ackMessageId]
  * @param {string|undefined} [params.ackLeaseId]
- * @param {() => number} params.inboxNow
+ * @param {() => number} [params.inboxNow]
  * @param {(ms: number) => Promise<void>} [params.ackSleep]
- * @param {(text: string) => string} params.inboxScrubber
- * @param {(text: string) => string} params.scrubError
- * @returns {Promise<object>}
+ * @param {(text: string) => string} [params.inboxScrubber]
+ * @param {(text: string) => string} [params.scrubError]
+ * @returns {Promise<any>}
  */
 export async function runInboundAckPreflight({
   config,
@@ -581,17 +540,12 @@ export async function runInboundAckPreflight({
     });
   } catch (error) {
     const code =
-      typeof error?.code === 'string' && error.code.startsWith('INBOX_')
-        ? error.code
-        : 'INBOX_NOT_CONFIGURED';
+      typeof error?.code === 'string' && error.code.startsWith('INBOX_') ? error.code : 'INBOX_NOT_CONFIGURED';
     return {
       enabled: true,
       ok: false,
       code,
-      message: scrubError(
-        error?.message ??
-          'INBOX_NOT_CONFIGURED: AGENT_LARK_INBOUND_INBOX_DIR is not configured.',
-      ),
+      message: scrubError(error?.message ?? 'INBOX_NOT_CONFIGURED: AGENT_LARK_INBOUND_INBOX_DIR is not configured.'),
       inbox: null,
     };
   }
@@ -608,11 +562,8 @@ export async function runInboundAckPreflight({
     return {
       enabled: true,
       ok: false,
-      code:
-        typeof preflight.code === 'string' ? preflight.code : 'INBOX_ERROR',
-      message: scrubError(
-        preflight.message ?? 'Inbound ACK preflight failed.',
-      ),
+      code: typeof preflight.code === 'string' ? preflight.code : 'INBOX_ERROR',
+      message: scrubError(preflight.message ?? 'Inbound ACK preflight failed.'),
       inbox: ackInbox,
     };
   }
@@ -651,18 +602,18 @@ export async function runInboundAckPreflight({
  * set. Post-send ACK and reaction errors are surfaced cleanly without failing
  * the delivered card.
  *
- * @param {object} params
- * @param {object} params.ackInbox
- * @param {string} params.ackMessageId
+ * @param {object} [params]
+ * @param {any} [params.ackInbox]
+ * @param {string} [params.ackMessageId]
  * @param {string|undefined} [params.ackLeaseId]
- * @param {() => number} params.inboxNow
- * @param {object} [params.client]
- * @param {object} [params.channel]
- * @param {object|null} [params.config]
- * @param {object} [params.logger]
+ * @param {() => number} [params.inboxNow]
+ * @param {any} [params.client]
+ * @param {any} [params.channel]
+ * @param {any} [params.config]
+ * @param {any} [params.logger]
  * @param {boolean} [params.skipReaction]
- * @param {(outcome: object) => object} params.sanitizeReaction
- * @returns {Promise<{ ack: object, warning: object|null, reaction?: object }>}
+ * @param {(outcome: any) => any} [params.sanitizeReaction]
+ * @returns {Promise<{ ack: any, warning: any, reaction?: any }>}
  */
 export async function finalizeInboundAck({
   ackInbox,
@@ -692,8 +643,7 @@ export async function finalizeInboundAck({
       status: outcome.status,
     };
   } else {
-    const ackCode =
-      typeof outcome.code === 'string' ? outcome.code : 'INBOX_ACK_FAILED';
+    const ackCode = typeof outcome.code === 'string' ? outcome.code : 'INBOX_ACK_FAILED';
     ack = {
       ok: false,
       message_id: ackMessageId,
@@ -736,10 +686,7 @@ export async function finalizeInboundAck({
     };
   }
 
-  const reaction =
-    typeof sanitizeReaction === 'function'
-      ? sanitizeReaction(reactionOutcome)
-      : reactionOutcome;
+  const reaction = typeof sanitizeReaction === 'function' ? sanitizeReaction(reactionOutcome) : reactionOutcome;
 
   return { ack, warning, reaction };
 }

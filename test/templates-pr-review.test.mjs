@@ -59,7 +59,16 @@ function baseInput(overrides = {}) {
 }
 
 test('template registry exposes built-in pr-review and supports custom templates', () => {
-  assert.deepEqual(listTemplates(), ['contract-change', 'execution-blocked', 'info-request', 'pr-review', 'release-approval', 'resource-coordination', 'risk-authorization', 'tech-decision']);
+  assert.deepEqual(listTemplates(), [
+    'contract-change',
+    'execution-blocked',
+    'info-request',
+    'pr-review',
+    'release-approval',
+    'resource-coordination',
+    'risk-authorization',
+    'tech-decision',
+  ]);
   assert.equal(getTemplate('pr-review').name, prReviewTemplate.name);
   assert.notEqual(getTemplate('pr-review').compile, prReviewTemplate.compile);
   assert.equal(Object.isFrozen(getTemplate('pr-review').compile), true);
@@ -81,19 +90,10 @@ test('template registry exposes built-in pr-review and supports custom templates
   assert.equal(registered.name, 'custom-demo-card');
   assert.equal(getTemplate('custom-demo-card').compile({ a: 1 }).input.a, 1);
   assert.ok(listTemplates().includes('custom-demo-card'));
-  assert.throws(
-    () => registerTemplate(customDef),
-    TemplateRegistryError,
-  );
+  assert.throws(() => registerTemplate(customDef), TemplateRegistryError);
   assert.throws(() => registerTemplate(null), TemplateRegistryError);
-  assert.throws(
-    () => registerTemplate({ name: 'Bad Name', compile() {} }),
-    TemplateRegistryError,
-  );
-  assert.throws(
-    () => registerTemplate({ name: 'no-compile' }),
-    TemplateRegistryError,
-  );
+  assert.throws(() => registerTemplate({ name: 'Bad Name', compile() {} }), TemplateRegistryError);
+  assert.throws(() => registerTemplate({ name: 'no-compile' }), TemplateRegistryError);
 
   const unknown = compileTemplate('nope', {});
   assert.equal(unknown.ok, false);
@@ -103,12 +103,7 @@ test('template registry exposes built-in pr-review and supports custom templates
 
 test('pr-review schema is self-describing and its minimal example compiles', () => {
   const schema = getPrReviewSchema();
-  assert.deepEqual(Object.keys(schema).sort(), [
-    'json_schema',
-    'minimal_example',
-    'schema_version',
-    'template',
-  ]);
+  assert.deepEqual(Object.keys(schema).sort(), ['json_schema', 'minimal_example', 'schema_version', 'template']);
   assert.equal(schema.template, 'pr-review');
   assert.equal(schema.schema_version, '1.0');
   assert.equal(schema.json_schema.type, 'object');
@@ -134,10 +129,7 @@ test('pr-review schema is self-describing and its minimal example compiles', () 
   schema.json_schema.title = 'mutated';
   schema.minimal_example.request_id = 'mutated';
   assert.notEqual(getPrReviewSchema().json_schema.title, 'mutated');
-  assert.notEqual(
-    getPrReviewSchema().minimal_example.request_id,
-    'mutated',
-  );
+  assert.notEqual(getPrReviewSchema().minimal_example.request_id, 'mutated');
 });
 
 test('missing required evidence returns structured self-healing JSON', () => {
@@ -147,13 +139,7 @@ test('missing required evidence returns structured self-healing JSON', () => {
   assert.equal(result.template, 'pr-review');
   assert.ok(Array.isArray(result.missing));
   const fields = result.missing.map((entry) => entry.field);
-  for (const field of [
-    'request_id',
-    'source_bot',
-    'pr',
-    'verdict_summary',
-    'ci_status',
-  ]) {
+  for (const field of ['request_id', 'source_bot', 'pr', 'verdict_summary', 'ci_status']) {
     assert.ok(fields.includes(field), `missing ${field}`);
   }
   for (const entry of result.missing) {
@@ -177,30 +163,26 @@ test('missing required evidence returns structured self-healing JSON', () => {
   assert.equal(partial.ok, false);
   assert.equal(partial.code, 'MISSING_REQUIRED_EVIDENCE');
   const partialFields = partial.missing.map((entry) => entry.field);
-  for (const field of [
-    'pr.number',
-    'pr.title',
-    'pr.url',
-    'pr.head_sha',
-    'ci_status.state',
-    'ci_status.summary',
-  ]) {
+  for (const field of ['pr.number', 'pr.title', 'pr.url', 'pr.head_sha', 'ci_status.state', 'ci_status.summary']) {
     assert.ok(partialFields.includes(field), `missing ${field}`);
   }
 
   assert.throws(
     () => assertValidTemplateInput({}),
-    (error) => {
-      assert.ok(error instanceof TemplateValidationError);
-      assert.equal(error.code, 'MISSING_REQUIRED_EVIDENCE');
-      assert.equal(error.template, 'pr-review');
-      assert.ok(error.missing.length >= 4);
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.ok(error instanceof TemplateValidationError);
+        assert.equal(error.code, 'MISSING_REQUIRED_EVIDENCE');
+        assert.equal(error.template, 'pr-review');
+        assert.ok(error.missing.length >= 4);
+        return true;
+      }
+    ),
   );
 });
 
 test('source_agent is accepted as an alias mapped to source_bot, and validation does not mutate input', () => {
+  /** @type {any} */
   const input = baseInput();
   delete input.source_bot;
   input.source_agent = 'codex-reviewer';
@@ -258,9 +240,7 @@ test('minimal input compiles to blocks[], normalized DecisionRequest and Card 2.
     ['approve_merge', 'hold'],
   );
   for (const button of buttons) {
-    assert.deepEqual(button.behaviors, [
-      { type: 'callback', value: button.value },
-    ]);
+    assert.deepEqual(button.behaviors, [{ type: 'callback', value: button.value }]);
     const parsed = parseActionValue(button.behaviors[0].value);
     assert.equal(parsed.protocol, 'agent_hitl_v1');
     assert.equal(parsed.request_id, 'req_pr_test_1');
@@ -349,36 +329,21 @@ test('optional evidence slots render via summary/table/callout/collapsible block
   assert.equal(collectByTag(card, 'input').length, 1);
   for (const button of collectByTag(card, 'button')) {
     assert.equal(button.form_action_type, 'submit');
-    assert.deepEqual(button.behaviors, [
-      { type: 'callback', value: button.value },
-    ]);
+    assert.deepEqual(button.behaviors, [{ type: 'callback', value: button.value }]);
   }
 });
 
 test('header template reflects urgency and CI state', () => {
   const ci = (state) =>
-    compilePrReviewInput(
-      baseInput({ ci_status: { state, summary: `${state} summary` } }),
-    ).card.header.template;
+    compilePrReviewInput(baseInput({ ci_status: { state, summary: `${state} summary` } })).card.header.template;
   assert.equal(ci('passed'), 'green');
   assert.equal(ci('pending'), 'orange');
   assert.equal(ci('failed'), 'red');
   assert.equal(ci('unknown'), 'orange');
-  assert.equal(
-    prReviewHeaderTemplate({ urgency: 'warning', kind: 'approval' }, 'passed'),
-    'orange',
-  );
-  assert.equal(
-    prReviewHeaderTemplate({ urgency: 'critical', kind: 'approval' }, 'passed'),
-    'red',
-  );
-  assert.equal(
-    prReviewHeaderTemplate({ urgency: 'normal', kind: 'approval' }, 'passed'),
-    'green',
-  );
-  const warningCompiled = compilePrReviewInput(
-    baseInput({ urgency: 'warning' }),
-  );
+  assert.equal(prReviewHeaderTemplate({ urgency: 'warning', kind: 'approval' }, 'passed'), 'orange');
+  assert.equal(prReviewHeaderTemplate({ urgency: 'critical', kind: 'approval' }, 'passed'), 'red');
+  assert.equal(prReviewHeaderTemplate({ urgency: 'normal', kind: 'approval' }, 'passed'), 'green');
+  const warningCompiled = compilePrReviewInput(baseInput({ urgency: 'warning' }));
   assert.equal(warningCompiled.card.header.template, 'orange');
 });
 
@@ -397,7 +362,10 @@ test('custom options follow agent_hitl_v1 rules and invalid input fails closed',
     custom.request.options.map((option) => option.id),
     ['ship', 'fix', 'hold'],
   );
-  assert.equal(custom.card.body.elements.some((el) => el.tag === 'button'), true);
+  assert.equal(
+    custom.card.body.elements.some((el) => el.tag === 'button'),
+    true,
+  );
 
   const tooMany = compilePrReviewInput(
     baseInput({
@@ -414,11 +382,7 @@ test('custom options follow agent_hitl_v1 rules and invalid input fails closed',
   const badUnknown = compilePrReviewInput(baseInput({ extra: 'nope' }));
   assert.equal(badUnknown.ok, false);
   assert.equal(badUnknown.code, 'INVALID_TEMPLATE_INPUT');
-  assert.ok(
-    badUnknown.errors.some(
-      (entry) => entry.field === '$' && entry.code === 'UNKNOWN_FIELD',
-    ),
-  );
+  assert.ok(badUnknown.errors.some((entry) => entry.field === '$' && entry.code === 'UNKNOWN_FIELD'));
   assert.equal(JSON.stringify(badUnknown).includes('extra'), false);
 
   const badChecks = compilePrReviewInput(baseInput({ checks: 'nope' }));
@@ -426,30 +390,22 @@ test('custom options follow agent_hitl_v1 rules and invalid input fails closed',
   assert.equal(badChecks.code, 'INVALID_TEMPLATE_INPUT');
   assert.ok(badChecks.errors.some((entry) => entry.field === 'checks'));
 
-  const badReview = compilePrReviewInput(
-    baseInput({ review: { status: 'lgtm' } }),
-  );
+  const badReview = compilePrReviewInput(baseInput({ review: { status: 'lgtm' } }));
   assert.equal(badReview.ok, false);
   assert.ok(badReview.errors.some((entry) => entry.field === 'review.status'));
 
-  const badImages = compilePrReviewInput(
-    baseInput({ images: [{ img_key: 'not-img' }] }),
-  );
+  const badImages = compilePrReviewInput(baseInput({ images: [{ img_key: 'not-img' }] }));
   assert.equal(badImages.ok, false);
   assert.ok(badImages.errors.some((entry) => entry.field === 'images[0].img_key'));
 
-  const control = compilePrReviewInput(
-    baseInput({ verdict_summary: 'bad\u0000summary' }),
-  );
+  const control = compilePrReviewInput(baseInput({ verdict_summary: 'bad\u0000summary' }));
   assert.equal(control.ok, false);
   assert.equal(control.code, 'MISSING_REQUIRED_EVIDENCE');
   assert.ok(control.missing.some((entry) => entry.field === 'verdict_summary'));
 });
 
 test('examples/pr-review-request.json compiles end-to-end', () => {
-  const example = JSON.parse(
-    fs.readFileSync(path.join(ROOT, 'examples', 'pr-review-request.json'), 'utf8'),
-  );
+  const example = JSON.parse(fs.readFileSync(path.join(ROOT, 'examples', 'pr-review-request.json'), 'utf8'));
   const compiled = compilePrReviewInput(example);
   assert.equal(compiled.ok, true, JSON.stringify(compiled));
   assert.equal(compiled.request.request_id, example.request_id);
@@ -530,7 +486,9 @@ test('S2-T3: review_links render clickable safe-protocol links; javascript: is d
 
   const warnings = compiled.warnings ?? [];
   assert.ok(
-    warnings.some((entry) => entry.code === 'UNSAFE_CELL_LINK_REJECTED' || entry.code === 'UNSAFE_REVIEW_LINK_REJECTED'),
+    warnings.some(
+      (entry) => entry.code === 'UNSAFE_CELL_LINK_REJECTED' || entry.code === 'UNSAFE_REVIEW_LINK_REJECTED',
+    ),
     `expected a structured link rejection warning, got ${JSON.stringify(warnings)}`,
   );
 });
@@ -644,9 +602,7 @@ test('S2-T3: layout_hint arrives via the compile context, not the input JSON', (
   assert.equal('layout_hint' in input, false);
   const withHintAsInput = compilePrReviewInput({ ...input, layout_hint: 'compact' });
   assert.equal(withHintAsInput.ok, false);
-  assert.ok(
-    withHintAsInput.errors.some((entry) => entry.field === '$' && entry.code === 'UNKNOWN_FIELD'),
-  );
+  assert.ok(withHintAsInput.errors.some((entry) => entry.field === '$' && entry.code === 'UNKNOWN_FIELD'));
 });
 
 test('S2-T3: default guard activation — an over-budget input comes back fitting without an opt-in flag', async () => {
@@ -685,11 +641,7 @@ test('S2-T3: default guard activation — an over-budget input comes back fittin
 
   const raw = compilePrReviewInput(overBudget, { applyBudgetGuard: false });
   assert.equal(raw.ok, true);
-  assert.equal(
-    fitsCardBudget(raw.card, FEISHU_CARD_V2_PROFILE),
-    false,
-    'debug path returns the raw over-budget card',
-  );
+  assert.equal(fitsCardBudget(raw.card, FEISHU_CARD_V2_PROFILE), false, 'debug path returns the raw over-budget card');
 });
 
 test('S2-T4: fair-share risk preservation — large risks keep every risk item visible', async () => {
@@ -723,10 +675,7 @@ test('S2-T4: fair-share risk preservation — large risks keep every risk item v
     false,
     'no unpaired UTF-16 surrogates in the risk text',
   );
-  assert.ok(
-    riskText.indexOf(String.fromCharCode(0xfffd)) === -1,
-    'no U+FFFD replacement character',
-  );
+  assert.ok(riskText.indexOf(String.fromCharCode(0xfffd)) === -1, 'no U+FFFD replacement character');
 
   // The default budget guard still runs on the pr-review path — the card fits.
   const { fitsCardBudget } = await import('../src/card-budget.mjs');
@@ -762,42 +711,41 @@ test('S2-T5: header-aware budget — a near-limit card with the REAL header neve
 });
 
 test('S2-T6: review_bug_matrix type-override bypass fails closed (P1-8)', () => {
-  const smuggled = compilePrReviewInput(baseInput({
-    review_bug_matrix: { type: 'summary', markdown: 'SMUGGLED' },
-  }));
+  const smuggled = compilePrReviewInput(
+    baseInput({
+      review_bug_matrix: { type: 'summary', markdown: 'SMUGGLED' },
+    }),
+  );
   assert.equal(smuggled.ok, false, 'a type override must never bypass validation');
   assert.ok(
-    smuggled.errors.some(
-      (entry) =>
-        entry.field === 'review_bug_matrix.type' && entry.code === 'UNKNOWN_FIELD',
-    ),
+    smuggled.errors.some((entry) => entry.field === 'review_bug_matrix.type' && entry.code === 'UNKNOWN_FIELD'),
     'the smuggled type key is reported as an unknown field',
   );
 
-  const withReviewLinks = compilePrReviewInput(baseInput({
-    review_bug_matrix: {
-      categories: [{ category: 'x', p0: 0, p1: 0, p2: 0 }],
-      review_links: [{ label: 'X', url: 'https://example.com/x' }],
-    },
-  }));
+  const withReviewLinks = compilePrReviewInput(
+    baseInput({
+      review_bug_matrix: {
+        categories: [{ category: 'x', p0: 0, p1: 0, p2: 0 }],
+        review_links: [{ label: 'X', url: 'https://example.com/x' }],
+      },
+    }),
+  );
   assert.equal(withReviewLinks.ok, false, 'review_links inside the matrix must fail closed');
 });
 
 test('S2-T3: review_links without review_bug_matrix warns instead of silently dropping (P2-3b)', () => {
-  const compiled = compilePrReviewInput(baseInput({
-    review_links: [{ label: 'R1', url: 'https://example.com/x' }],
-  }));
+  const compiled = compilePrReviewInput(
+    baseInput({
+      review_links: [{ label: 'R1', url: 'https://example.com/x' }],
+    }),
+  );
   assert.equal(compiled.ok, true);
   const warnings = compiled.warnings ?? [];
   assert.ok(
     warnings.some((entry) => entry.code === 'REVIEW_LINKS_WITHOUT_MATRIX'),
     `expected a REVIEW_LINKS_WITHOUT_MATRIX warning, got ${JSON.stringify(warnings)}`,
   );
-  assert.equal(
-    JSON.stringify(compiled.card).includes('example.com/x'),
-    false,
-    'the orphan link must not render',
-  );
+  assert.equal(JSON.stringify(compiled.card).includes('example.com/x'), false, 'the orphan link must not render');
 });
 
 // ── Codex Round 2 review probes (moved from the out-of-scope async file) ──
@@ -868,7 +816,9 @@ test('P1-2: compilePrReviewInputAsync awaits an explicit adapter and its blocks 
 test('P1-2: compilePrReviewInputAsync falls back losslessly on a throwing adapter', async () => {
   registerComposerAdapter({
     name: 'probe-r2-async-throw',
-    compose: () => { throw new Error('boom'); },
+    compose: () => {
+      throw new Error('boom');
+    },
   });
   const plain = compilePrReviewInput(baseInput());
   const result = await compilePrReviewInputAsync(baseInput(), { adapter: 'probe-r2-async-throw' });
@@ -897,7 +847,7 @@ test('P2-3a: compilePrReviewInputAsync rejects an invalid layoutHint with Compos
       adapter: 'probe-r2-bogus-layout',
       layoutHint: 'bogus',
     }),
-    (error) => error?.code === 'INVALID_LAYOUT_HINT',
+    /** @type {(error: any) => any} */ ((error) => error?.code === 'INVALID_LAYOUT_HINT'),
     'invalid layoutHint must reject with ComposerError, not a structured envelope',
   );
 });

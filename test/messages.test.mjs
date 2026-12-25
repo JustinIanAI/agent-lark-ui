@@ -1,11 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  extractMessageText,
-  hasBotMention,
-  stripMentions,
-} from '../src/messages.mjs';
+import { extractMessageText, hasBotMention, stripMentions } from '../src/messages.mjs';
 
 test('extracts text messages and strips @_user_N placeholders', () => {
   const result = extractMessageText({
@@ -131,11 +127,7 @@ test('post messages collect img nodes in order and dedupe exact duplicate keys',
   assert.equal(result.supported, true);
   assert.equal(result.messageType, 'post');
   assert.equal(result.text, '截图\n第一张\n完成');
-  assert.deepEqual(result.images, [
-    { imageKey: 'img_a' },
-    { imageKey: 'img_b', alt: '图表 B' },
-    { imageKey: 'img_c' },
-  ]);
+  assert.deepEqual(result.images, [{ imageKey: 'img_a' }, { imageKey: 'img_b', alt: '图表 B' }, { imageKey: 'img_c' }]);
 });
 
 test('post messages without img nodes return an empty images array', () => {
@@ -164,21 +156,12 @@ test('malformed content does not throw', () => {
     supported: true,
     images: [],
   });
-  assert.equal(
-    extractMessageText({ message_type: 'post', content: 'null' }).text,
-    '',
-  );
+  assert.equal(extractMessageText({ message_type: 'post', content: 'null' }).text, '');
 });
 
 test('stripMentions handles text placeholders, @_all and <at> tags', () => {
-  assert.equal(
-    stripMentions('@_user_1  @_user_22 hello @_all\n\n\nworld'),
-    'hello\n\nworld',
-  );
-  assert.equal(
-    stripMentions('<at user_id="ou_x">Bot</at> 请处理'),
-    '请处理',
-  );
+  assert.equal(stripMentions('@_user_1  @_user_22 hello @_all\n\n\nworld'), 'hello\n\nworld');
+  assert.equal(stripMentions('<at user_id="ou_x">Bot</at> 请处理'), '请处理');
 });
 
 test('hasBotMention detects the mentions array and @_all fallback', () => {

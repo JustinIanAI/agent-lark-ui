@@ -41,7 +41,7 @@ function makeStub(initialRecords = {}, hooks = {}) {
       }
       if (!records.has(messageId)) {
         const error = new Error(`No inbox record for message_id ${messageId}`);
-        error.code = 'INBOX_RECORD_NOT_FOUND';
+        /** @type {any} */ (error).code = 'INBOX_RECORD_NOT_FOUND';
         throw error;
       }
       return { ...records.get(messageId) };
@@ -72,22 +72,22 @@ function makeStub(initialRecords = {}, hooks = {}) {
       const current = records.get(messageId);
       if (!current) {
         const error = new Error('missing');
-        error.code = 'INBOX_RECORD_NOT_FOUND';
+        /** @type {any} */ (error).code = 'INBOX_RECORD_NOT_FOUND';
         throw error;
       }
       if (current.state !== 'in_flight') {
         const error = new Error('invalid state');
-        error.code = 'INBOX_INVALID_TRANSITION';
+        /** @type {any} */ (error).code = 'INBOX_INVALID_TRANSITION';
         throw error;
       }
       if (options.leaseId === undefined || options.leaseId === null) {
         const error = new Error('lease required');
-        error.code = 'INBOX_LEASE_REQUIRED';
+        /** @type {any} */ (error).code = 'INBOX_LEASE_REQUIRED';
         throw error;
       }
       if (current.lease_id !== options.leaseId) {
         const error = new Error('lease mismatch');
-        error.code = 'INBOX_LEASE_MISMATCH';
+        /** @type {any} */ (error).code = 'INBOX_LEASE_MISMATCH';
         throw error;
       }
       if (
@@ -98,7 +98,7 @@ function makeStub(initialRecords = {}, hooks = {}) {
         )
       ) {
         const error = new Error('lease expired');
-        error.code = 'INBOX_LEASE_EXPIRED';
+        /** @type {any} */ (error).code = 'INBOX_LEASE_EXPIRED';
         throw error;
       }
       const next = {
@@ -201,7 +201,7 @@ test('inbound-ack: preflight and commit validate message/lease shapes before tou
     'om_1\n',
     ` ${'x'.repeat(256)}`,
   ]) {
-    const result = preflightInboundAck({ inbox, messageId, now: 1000 });
+    const result = preflightInboundAck({ inbox, messageId: /** @type {any} */ (messageId), now: 1000 });
     assert.equal(result.ok, false);
     assert.equal(result.code, 'INBOX_INVALID_MESSAGE_ID');
     assert.equal(typeof result.message, 'string');
@@ -209,18 +209,8 @@ test('inbound-ack: preflight and commit validate message/lease shapes before tou
   }
   assert.equal(inbox.calls.recordFor.length, 0);
 
-  for (const leaseId of [
-    '',
-    '   ',
-    42,
-    true,
-    {},
-    [],
-    'lease\u0007',
-    `l${'x'.repeat(128)}`,
-    ` ${'l'.repeat(128)}`,
-  ]) {
-    const result = preflightInboundAck({ inbox, messageId: 'om_1', leaseId, now: 1000 });
+  for (const leaseId of ['', '   ', 42, true, {}, [], 'lease\u0007', `l${'x'.repeat(128)}`, ` ${'l'.repeat(128)}`]) {
+    const result = preflightInboundAck({ inbox, messageId: 'om_1', leaseId: /** @type {any} */ (leaseId), now: 1000 });
     assert.equal(result.ok, false);
     assert.equal(result.code, 'INBOX_INVALID_LEASE_ID');
   }
@@ -248,18 +238,19 @@ test('inbound-ack: preflight and commit validate message/lease shapes before tou
   // Boundary lengths are accepted shapes (then resolved against the inbox).
   const longId = `om_${'x'.repeat(253)}`;
   const boundaryInbox = makeStub({ [longId]: makeRecord({ message_id: longId, state: 'acked' }) });
-  assert.deepEqual(
-    preflightInboundAck({ inbox: boundaryInbox, messageId: longId, now: 1000 }),
-    { ok: true, action: 'none', status: 'already_acked' },
-  );
+  assert.deepEqual(preflightInboundAck({ inbox: boundaryInbox, messageId: longId, now: 1000 }), {
+    ok: true,
+    action: 'none',
+    status: 'already_acked',
+  });
   const longLease = `l${'x'.repeat(127)}`;
   const packedInbox = makeStub({
     om_1: makeRecord({ state: 'in_flight', lease_id: longLease, lease_expires_at: 2000 }),
   });
-  assert.deepEqual(
-    preflightInboundAck({ inbox: packedInbox, messageId: 'om_1', leaseId: longLease, now: 1000 }),
-    { ok: true, action: 'ackClaimed' },
-  );
+  assert.deepEqual(preflightInboundAck({ inbox: packedInbox, messageId: 'om_1', leaseId: longLease, now: 1000 }), {
+    ok: true,
+    action: 'ackClaimed',
+  });
 
   // Padded identifiers are validated raw and preserved exactly, never trimmed
   // into a different inbox target or lease.
@@ -267,19 +258,20 @@ test('inbound-ack: preflight and commit validate message/lease shapes before tou
     om_1: makeRecord({ state: 'received' }),
     ' om_1 ': makeRecord({ message_id: ' om_1 ', state: 'dispatched' }),
   });
-  assert.deepEqual(
-    preflightInboundAck({ inbox: paddedInbox, messageId: ' om_1 ', now: 1000 }),
-    { ok: true, action: 'ack' },
-  );
+  assert.deepEqual(preflightInboundAck({ inbox: paddedInbox, messageId: ' om_1 ', now: 1000 }), {
+    ok: true,
+    action: 'ack',
+  });
   assert.deepEqual(paddedInbox.calls.recordFor, [' om_1 ']);
 
   const paddedCommitInbox = makeStub({
     ' om_1 ': makeRecord({ message_id: ' om_1 ', state: 'dispatched' }),
   });
-  assert.deepEqual(
-    commitInboundAck({ inbox: paddedCommitInbox, messageId: ' om_1 ', now: 2000 }),
-    { ok: true, status: 'acked', message_id: ' om_1 ' },
-  );
+  assert.deepEqual(commitInboundAck({ inbox: paddedCommitInbox, messageId: ' om_1 ', now: 2000 }), {
+    ok: true,
+    status: 'acked',
+    message_id: ' om_1 ',
+  });
   assert.deepEqual(paddedCommitInbox.calls.ack[0].messageIds, [' om_1 ']);
 
   const paddedLeaseInbox = makeStub({
@@ -339,7 +331,7 @@ test('inbound-ack: preflight fails closed for missing inbox, unknown target, and
 });
 
 test('inbound-ack: preflight state matrix is read-only and lease-fenced (AC-21)', () => {
-  const cases = [
+  const cases = /** @type {any[]} */ ([
     [{ state: 'recalled' }, {}, 'INBOX_RECALLED'],
     [{ state: 'received', recalled_at: 1500 }, {}, 'INBOX_RECALLED'],
     [{ state: 'dispatched', recalled_at: 1500 }, {}, 'INBOX_RECALLED'],
@@ -357,7 +349,7 @@ test('inbound-ack: preflight state matrix is read-only and lease-fenced (AC-21)'
       { leaseId: 'lease_a' },
       'INBOX_LEASE_EXPIRED',
     ],
-  ];
+  ]);
   for (const [recordOverrides, extra, expectedCode] of cases) {
     const inbox = makeStub({ om_1: makeRecord(recordOverrides) });
     const result = preflightInboundAck({ inbox, messageId: 'om_1', now: 1000, ...extra });
@@ -376,19 +368,19 @@ test('inbound-ack: preflight state matrix is read-only and lease-fenced (AC-21)'
   assert.equal(acked.calls.ack.length, 0);
 
   const dispatched = makeStub({ om_1: makeRecord({ state: 'dispatched' }) });
-  assert.deepEqual(
-    preflightInboundAck({ inbox: dispatched, messageId: 'om_1', leaseId: 'ignored', now: 1000 }),
-    { ok: true, action: 'ack' },
-  );
+  assert.deepEqual(preflightInboundAck({ inbox: dispatched, messageId: 'om_1', leaseId: 'ignored', now: 1000 }), {
+    ok: true,
+    action: 'ack',
+  });
   assert.equal(dispatched.calls.ack.length, 0);
 
   const inFlight = makeStub({
     om_1: makeRecord({ state: 'in_flight', lease_id: 'lease_a', lease_expires_at: 1001 }),
   });
-  assert.deepEqual(
-    preflightInboundAck({ inbox: inFlight, messageId: 'om_1', leaseId: 'lease_a', now: () => 1000 }),
-    { ok: true, action: 'ackClaimed' },
-  );
+  assert.deepEqual(preflightInboundAck({ inbox: inFlight, messageId: 'om_1', leaseId: 'lease_a', now: () => 1000 }), {
+    ok: true,
+    action: 'ackClaimed',
+  });
   assert.equal(inFlight.calls.ack.length, 0);
   assert.equal(inFlight.calls.ackClaimed.length, 0);
 });
@@ -404,7 +396,7 @@ test('inbound-ack: commitInboundAck dispatches via ack([id], {at}) and maps read
   });
   assert.equal(stub.calls.ackClaimed.length, 0);
 
-  const terminalCases = [
+  const terminalCases = /** @type {any[]} */ ([
     [{ state: 'acked' }, { ok: true, status: 'already_acked', message_id: 'om_1' }],
     [{ state: 'dead_letter' }, { ok: true, status: 'dead_letter', message_id: 'om_1' }],
     [{ state: 'recalled' }, { ok: true, status: 'recalled', message_id: 'om_1' }],
@@ -412,7 +404,7 @@ test('inbound-ack: commitInboundAck dispatches via ack([id], {at}) and maps read
       { state: 'acked', recalled_at: 1500 },
       { ok: true, status: 'recalled', message_id: 'om_1' },
     ],
-  ];
+  ]);
   for (const [recordOverrides, expected] of terminalCases) {
     const inbox = makeStub({ om_1: makeRecord(recordOverrides) });
     assert.deepEqual(
@@ -507,9 +499,7 @@ test('inbound-ack: commitInboundAck on in_flight requires the matching unexpired
     now: 4_000,
   });
   assert.deepEqual(viaStub, { ok: true, status: 'acked', message_id: 'om_1' });
-  assert.deepEqual(claimedStub.calls.ackClaimed, [
-    { messageId: 'om_1', options: { leaseId: 'lease_a', at: 4_000 } },
-  ]);
+  assert.deepEqual(claimedStub.calls.ackClaimed, [{ messageId: 'om_1', options: { leaseId: 'lease_a', at: 4_000 } }]);
   assert.equal(claimedStub.calls.ack.length, 0);
 
   // The commit timestamp is re-read right before each write; a clock that
@@ -549,13 +539,13 @@ test('inbound-ack: commitInboundAck on in_flight requires the matching unexpired
           if (claimAttempts === 1) {
             clockValue = 6_000;
             const error = new Error('conflict');
-            error.code = 'INBOX_CAS_CONFLICT';
+            /** @type {any} */ (error).code = 'INBOX_CAS_CONFLICT';
             throw error;
           }
           const current = records.get(messageId);
           if (!(current.lease_expires_at > options.at)) {
             const error = new Error('expired');
-            error.code = 'INBOX_LEASE_EXPIRED';
+            /** @type {any} */ (error).code = 'INBOX_LEASE_EXPIRED';
             throw error;
           }
           return { ...current, state: 'acked', acked_at: options.at };
@@ -602,7 +592,7 @@ test('inbound-ack: commitInboundAck remaps CAS races to the live terminal state 
       ack(messageIds, options, records) {
         records.set('om_1', makeRecord({ state: 'acked', acked_at: 1500 }));
         const error = new Error('conflict');
-        error.code = 'INBOX_CAS_CONFLICT';
+        /** @type {any} */ (error).code = 'INBOX_CAS_CONFLICT';
         throw error;
       },
     },
@@ -619,7 +609,7 @@ test('inbound-ack: commitInboundAck remaps CAS races to the live terminal state 
       ack(messageIds, options, records) {
         records.set('om_1', makeRecord({ state: 'dispatched', recalled_at: 1500 }));
         const error = new Error('conflict');
-        error.code = 'INBOX_CAS_CONFLICT';
+        /** @type {any} */ (error).code = 'INBOX_CAS_CONFLICT';
         throw error;
       },
     },
@@ -636,7 +626,7 @@ test('inbound-ack: commitInboundAck remaps CAS races to the live terminal state 
       ack(messageIds, options, records) {
         records.set('om_1', makeRecord({ state: 'dead_letter' }));
         const error = new Error('conflict');
-        error.code = 'INBOX_CAS_CONFLICT';
+        /** @type {any} */ (error).code = 'INBOX_CAS_CONFLICT';
         throw error;
       },
     },
@@ -655,7 +645,7 @@ test('inbound-ack: commitInboundAck remaps CAS races to the live terminal state 
       ackClaimed(messageId, options, records) {
         records.set('om_1', makeRecord({ state: 'in_flight', recalled_at: 1600 }));
         const error = new Error('lease');
-        error.code = 'INBOX_LEASE_MISMATCH';
+        /** @type {any} */ (error).code = 'INBOX_LEASE_MISMATCH';
         throw error;
       },
     },
@@ -670,7 +660,7 @@ test('inbound-ack: commitInboundAck remaps CAS races to the live terminal state 
     {
       ack() {
         const error = new Error('still racing');
-        error.code = 'INBOX_CAS_CONFLICT';
+        /** @type {any} */ (error).code = 'INBOX_CAS_CONFLICT';
         throw error;
       },
     },
@@ -730,7 +720,7 @@ test('inbound-ack: commitInboundAck remaps CAS races to the live terminal state 
 });
 
 test('inbound-ack: waitForAckablePreflight returns non-waiting preflight outcomes immediately', async () => {
-  const scenarios = [
+  const scenarios = /** @type {any[]} */ ([
     [{ state: 'acked' }, {}, { ok: true, action: 'none', status: 'already_acked' }],
     [{ state: 'dispatched' }, {}, { ok: true, action: 'ack' }],
     [
@@ -742,7 +732,7 @@ test('inbound-ack: waitForAckablePreflight returns non-waiting preflight outcome
     [{ state: 'received' }, {}, { ok: false, code: 'INBOX_INVALID_TRANSITION' }],
     [{ state: 'recalled' }, {}, { ok: false, code: 'INBOX_RECALLED' }],
     [{ state: 'dispatched', recalled_at: 1500 }, {}, { ok: false, code: 'INBOX_RECALLED' }],
-  ];
+  ]);
   for (const [recordOverrides, extra, expected] of scenarios) {
     const inbox = makeStub({ om_1: makeRecord(recordOverrides) });
     const clock = makeClock(1000);
@@ -1147,9 +1137,7 @@ test('inbound-ack: waitForDispatchedAck explicit lease commits immediately witho
   });
   assert.deepEqual(committed, { ok: true, status: 'acked', message_id: 'om_1' });
   assert.equal(clock.sleeps.length, 0);
-  assert.deepEqual(stub.calls.ackClaimed, [
-    { messageId: 'om_1', options: { leaseId: 'lease_a', at: 80_000 } },
-  ]);
+  assert.deepEqual(stub.calls.ackClaimed, [{ messageId: 'om_1', options: { leaseId: 'lease_a', at: 80_000 } }]);
   assert.equal(stub.calls.ack.length, 0);
 
   const mismatch = await waitForDispatchedAck({
@@ -1165,7 +1153,7 @@ test('inbound-ack: waitForDispatchedAck explicit lease commits immediately witho
   });
   assert.equal(mismatch.ok, false);
   assert.equal(mismatch.status, 'failed');
-  assert.equal(mismatch.message_id, 'om_1');
+  assert.equal(/** @type {any} */ (mismatch).message_id, 'om_1');
   assert.equal(mismatch.code, 'INBOX_LEASE_MISMATCH');
 
   const expired = await waitForDispatchedAck({
@@ -1224,24 +1212,27 @@ test('inbound-ack: waitForDispatchedAck maps terminal, invalid, unknown, and unc
   const base = { timeoutMs: 200, pollMs: 50, sleep: clock.sleep, now: clock.now };
 
   const dispatchedStub = makeStub({ om_1: makeRecord({ state: 'dispatched' }) });
-  assert.deepEqual(
-    await waitForDispatchedAck({ ...base, inbox: dispatchedStub, messageId: 'om_1' }),
-    { ok: true, status: 'acked', message_id: 'om_1' },
-  );
+  assert.deepEqual(await waitForDispatchedAck({ ...base, inbox: dispatchedStub, messageId: 'om_1' }), {
+    ok: true,
+    status: 'acked',
+    message_id: 'om_1',
+  });
   assert.equal(dispatchedStub.calls.ack.length, 1);
 
   const ackedStub = makeStub({ om_1: makeRecord({ state: 'acked' }) });
-  assert.deepEqual(
-    await waitForDispatchedAck({ ...base, inbox: ackedStub, messageId: 'om_1' }),
-    { ok: true, status: 'already_acked', message_id: 'om_1' },
-  );
+  assert.deepEqual(await waitForDispatchedAck({ ...base, inbox: ackedStub, messageId: 'om_1' }), {
+    ok: true,
+    status: 'already_acked',
+    message_id: 'om_1',
+  });
   assert.equal(ackedStub.calls.ack.length, 0);
 
   const deadStub = makeStub({ om_1: makeRecord({ state: 'dead_letter' }) });
-  assert.deepEqual(
-    await waitForDispatchedAck({ ...base, inbox: deadStub, messageId: 'om_1' }),
-    { ok: true, status: 'dead_letter', message_id: 'om_1' },
-  );
+  assert.deepEqual(await waitForDispatchedAck({ ...base, inbox: deadStub, messageId: 'om_1' }), {
+    ok: true,
+    status: 'dead_letter',
+    message_id: 'om_1',
+  });
   assert.equal(deadStub.calls.ack.length, 0);
 
   const receivedStub = makeStub({ om_1: makeRecord({ state: 'received' }) });
@@ -1249,13 +1240,13 @@ test('inbound-ack: waitForDispatchedAck maps terminal, invalid, unknown, and unc
   assert.equal(received.ok, false);
   assert.equal(received.status, 'failed');
   assert.equal(received.code, 'INBOX_INVALID_TRANSITION');
-  assert.equal(received.message_id, 'om_1');
+  assert.equal(/** @type {any} */ (received).message_id, 'om_1');
   assert.equal(receivedStub.calls.ack.length, 0);
 
   const unknown = await waitForDispatchedAck({ ...base, inbox: makeStub(), messageId: 'om_1' });
   assert.equal(unknown.ok, false);
   assert.equal(unknown.code, 'INBOX_ACK_TARGET_UNKNOWN');
-  assert.equal(unknown.message_id, 'om_1');
+  assert.equal(/** @type {any} */ (unknown).message_id, 'om_1');
 
   const unconfigured = await waitForDispatchedAck({ ...base, inbox: null, messageId: 'om_1' });
   assert.equal(unconfigured.ok, false);

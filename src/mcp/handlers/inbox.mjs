@@ -7,15 +7,11 @@
 
 import { loadConfig } from '../../config.mjs';
 import { InboundInboxError } from '../../inbound-inbox.mjs';
-import {
-  ackInboundQueue,
-  claimInboundQueue,
-  createConfiguredInbox,
-  peekInboundQueue,
-} from '../../inbox-consumer.mjs';
+import { ackInboundQueue, claimInboundQueue, createConfiguredInbox, peekInboundQueue } from '../../inbox-consumer.mjs';
 import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import { invalidToolArguments } from '../validator.mjs';
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 export function createInboxHandlers(ctx) {
@@ -70,8 +66,7 @@ export function createInboxHandlers(ctx) {
             code: 'INBOX_NOT_CONFIGURED',
             tool,
             message: scrubInboxErrorText(
-              error.message ??
-                'INBOX_NOT_CONFIGURED: AGENT_LARK_INBOUND_INBOX_DIR is not set.',
+              error.message ?? 'INBOX_NOT_CONFIGURED: AGENT_LARK_INBOUND_INBOX_DIR is not set.',
             ),
           },
         };
@@ -89,10 +84,7 @@ export function createInboxHandlers(ctx) {
   };
 
   const mapInboxToolError = (tool, error) => {
-    if (
-      error instanceof InboundInboxError ||
-      (typeof error?.code === 'string' && error.code.startsWith('INBOX_'))
-    ) {
+    if (error instanceof InboundInboxError || (typeof error?.code === 'string' && error.code.startsWith('INBOX_'))) {
       return {
         ok: false,
         code: error.code,
@@ -110,13 +102,8 @@ export function createInboxHandlers(ctx) {
 
   const runPeekInboundTool = async (args) => {
     const tool = 'peek_inbound_inbox';
-    if (
-      args.limit !== undefined &&
-      (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 500)
-    ) {
-      return invalidToolArguments(tool, [
-        { path: 'arguments.limit', why: 'must be an integer between 1 and 500' },
-      ]);
+    if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 500)) {
+      return invalidToolArguments(tool, [{ path: 'arguments.limit', why: 'must be an integer between 1 and 500' }]);
     }
     const opened = openInboxForTool(tool, false);
     if (!opened.ok) return opened.payload;
@@ -141,13 +128,8 @@ export function createInboxHandlers(ctx) {
 
   const runClaimInboundTool = async (args) => {
     const tool = 'claim_inbound_batch';
-    if (
-      args.limit !== undefined &&
-      (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 50)
-    ) {
-      return invalidToolArguments(tool, [
-        { path: 'arguments.limit', why: 'must be an integer between 1 and 50' },
-      ]);
+    if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 50)) {
+      return invalidToolArguments(tool, [{ path: 'arguments.limit', why: 'must be an integer between 1 and 50' }]);
     }
     const opened = openInboxForTool(tool, false);
     if (!opened.ok) return opened.payload;
@@ -175,11 +157,7 @@ export function createInboxHandlers(ctx) {
     const errors = [];
     const messageIds = [];
     const seen = new Set();
-    if (
-      !Array.isArray(args.message_ids) ||
-      args.message_ids.length < 1 ||
-      args.message_ids.length > 500
-    ) {
+    if (!Array.isArray(args.message_ids) || args.message_ids.length < 1 || args.message_ids.length > 500) {
       errors.push({
         path: 'arguments.message_ids',
         why: 'must contain 1..500 message ids',

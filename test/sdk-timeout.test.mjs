@@ -1,12 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  DEFAULT_FEISHU_API_TIMEOUT_MS,
-  createFeishuClient,
-  createTimeoutHttpInstance,
-  loadSdk,
-} from '../src/sdk.mjs';
+import { DEFAULT_FEISHU_API_TIMEOUT_MS, createFeishuClient, createTimeoutHttpInstance, loadSdk } from '../src/sdk.mjs';
 import { startBridge } from '../src/bridge.mjs';
 import { createLogger } from '../src/logger.mjs';
 
@@ -145,6 +140,7 @@ test('createFeishuClient works with real @larksuiteoapi/node-sdk without mutatin
 
 test('startBridge constructs its Feishu client through createFeishuClient with httpInstance timeout', async () => {
   const { base, calls } = makeFakeHttpInstance({ asFunction: true });
+  /** @type {any} */
   let capturedClientOptions = null;
   const sdk = {
     Domain: { Feishu: 0, Lark: 1 },
@@ -186,7 +182,7 @@ test('startBridge constructs its Feishu client through createFeishuClient with h
       hitlStorePath: null,
       mediaEnabled: false,
     },
-    logger: createLogger({ level: 'silent', stream: { write() {} } }),
+    logger: createLogger(/** @type {any} */ ({ level: 'silent', stream: { write() {} } })),
     sdk,
     fetchImpl: async () => {
       throw new Error('unexpected fetch');

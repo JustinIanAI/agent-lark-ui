@@ -4,6 +4,7 @@ import path from 'node:path';
 import { runCommand } from './exec.mjs';
 
 function tarballError(code, message) {
+  /** @type {Error & { code?: string }} */
   const error = new Error(message);
   error.code = code;
   return error;
@@ -15,6 +16,9 @@ export function sha256File(filePath) {
   return hash.digest('hex');
 }
 
+/**
+ * @param {{ repoRoot?: string, destDir?: string, env?: any, timeoutMs?: number }} [options]
+ */
 export async function packTarball({ repoRoot, destDir, env, timeoutMs = 120000 } = {}) {
   fs.mkdirSync(destDir, { recursive: true });
   const result = await runCommand({
@@ -49,6 +53,9 @@ export async function packTarball({ repoRoot, destDir, env, timeoutMs = 120000 }
   return { ...entry, tarballPath, sha256 };
 }
 
+/**
+ * @param {{ tarballPath?: string, projectDir?: string, env?: any, offline?: boolean, offlineDependenciesDir?: string | null, timeoutMs?: number }} [options]
+ */
 export async function installTarball({
   tarballPath,
   projectDir,
@@ -78,14 +85,7 @@ export async function installTarball({
       },
     });
   }
-  const args = [
-    'install',
-    '--prefix',
-    projectDir,
-    '--no-audit',
-    '--no-fund',
-    '--ignore-scripts',
-  ];
+  const args = ['install', '--prefix', projectDir, '--no-audit', '--no-fund', '--ignore-scripts'];
   if (offline) {
     args.push('--offline', '--prefer-offline');
   }

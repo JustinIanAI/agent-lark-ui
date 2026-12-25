@@ -6,11 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import {
-  HITL_MAX_LEGACY_FILE_BYTES,
-  HitlRequestStore,
-  HitlStoreError,
-} from '../src/hitl-store.mjs';
+import { HITL_MAX_LEGACY_FILE_BYTES, HitlRequestStore, HitlStoreError } from '../src/hitl-store.mjs';
 import { createMcpServer } from '../src/mcp-server.mjs';
 import { resolveContainedRuntimePath } from '../src/mcp/path-containment.mjs';
 
@@ -213,11 +209,8 @@ test('all 8 store-backed MCP tools reject traversal, absolute outside, and symli
     now: () => '2026-12-20T00:00:00.000Z',
   });
 
-  const toolCalls = [
-    [
-      'get_decision_status',
-      (storePath) => ({ request_id: 'req_canary_001', store_path: storePath }),
-    ],
+  const toolCalls = /** @type {any[]} */ ([
+    ['get_decision_status', (storePath) => ({ request_id: 'req_canary_001', store_path: storePath })],
     [
       'mark_decision_applied',
       (storePath) => ({
@@ -252,10 +245,7 @@ test('all 8 store-backed MCP tools reject traversal, absolute outside, and symli
         store_path: storePath,
       }),
     ],
-    [
-      'get_decision_metrics',
-      (storePath) => ({ reconcile: true, store_path: storePath }),
-    ],
+    ['get_decision_metrics', (storePath) => ({ reconcile: true, store_path: storePath })],
     [
       'wait_for_decision',
       (storePath) => ({
@@ -272,7 +262,7 @@ test('all 8 store-backed MCP tools reject traversal, absolute outside, and symli
         store_path: storePath,
       }),
     ],
-  ];
+  ]);
 
   const attackPaths = [
     '../outside/canary-store.json',
@@ -286,12 +276,7 @@ test('all 8 store-backed MCP tools reject traversal, absolute outside, and symli
   let id = 1;
   for (const [toolName, buildArgs] of toolCalls) {
     for (const attackPath of attackPaths) {
-      const { result, payload } = await callTool(
-        server,
-        id++,
-        toolName,
-        buildArgs(attackPath),
-      );
+      const { result, payload } = await callTool(server, id++, toolName, buildArgs(attackPath));
       assert.equal(result.isError, true, `${toolName} with ${attackPath}`);
       assert.equal(payload.ok, false, `${toolName} with ${attackPath}`);
       assert.equal(
@@ -300,8 +285,7 @@ test('all 8 store-backed MCP tools reject traversal, absolute outside, and symli
         `${toolName} with ${attackPath}: ${JSON.stringify(payload)}`,
       );
       assert.ok(
-        Array.isArray(payload.errors) &&
-          payload.errors.some((e) => e.path === 'arguments.store_path'),
+        Array.isArray(payload.errors) && payload.errors.some((e) => e.path === 'arguments.store_path'),
         `${toolName}: ${JSON.stringify(payload)}`,
       );
       const serialized = JSON.stringify(payload);
@@ -311,11 +295,7 @@ test('all 8 store-backed MCP tools reject traversal, absolute outside, and symli
   }
 
   assert.equal(calls.length, 0, 'rejected send_decision_card must not call IM channel');
-  assert.equal(
-    fs.existsSync(`${outsideCanary}.d`),
-    false,
-    'outside CAS directory must not be created',
-  );
+  assert.equal(fs.existsSync(`${outsideCanary}.d`), false, 'outside CAS directory must not be created');
   assert.deepEqual(fs.readdirSync(outsideDir), ['canary-store.json']);
 });
 
@@ -423,18 +403,12 @@ test('get_decision_status rejects FIFO store_path without hanging and HitlReques
   seedLegacyStore(realLegacy, 'req_leg_1');
   const symlinkLegacy = path.join(runtimeDir, 'sym-legacy.json');
   fs.symlinkSync(realLegacy, symlinkLegacy);
-  assert.throws(
-    () => new HitlRequestStore({ filePath: symlinkLegacy }),
-    HitlStoreError,
-  );
+  assert.throws(() => new HitlRequestStore({ filePath: symlinkLegacy }), HitlStoreError);
 
   // 2. Direct HitlRequestStore.#readLegacyFile directory rejection
   const dirAsLegacy = path.join(runtimeDir, 'dir-legacy.json');
   fs.mkdirSync(dirAsLegacy);
-  assert.throws(
-    () => new HitlRequestStore({ filePath: dirAsLegacy }),
-    HitlStoreError,
-  );
+  assert.throws(() => new HitlRequestStore({ filePath: dirAsLegacy }), HitlStoreError);
 
   // 3. Direct HitlRequestStore.#readLegacyFile oversized file rejection
   const oversizedLegacy = path.join(runtimeDir, 'oversized-legacy.json');
@@ -444,18 +418,12 @@ test('get_decision_status rejects FIFO store_path without hanging and HitlReques
   } finally {
     fs.closeSync(fd);
   }
-  assert.throws(
-    () => new HitlRequestStore({ filePath: oversizedLegacy }),
-    HitlStoreError,
-  );
+  assert.throws(() => new HitlRequestStore({ filePath: oversizedLegacy }), HitlStoreError);
 
   // 4. FIFO rejection (both direct HitlRequestStore and MCP get_decision_status)
   const fifoPath = path.join(runtimeDir, 'fifo-store.json');
   if (tryMakeFifo(fifoPath)) {
-    assert.throws(
-      () => new HitlRequestStore({ filePath: fifoPath }),
-      HitlStoreError,
-    );
+    assert.throws(() => new HitlRequestStore({ filePath: fifoPath }), HitlStoreError);
     const server = createMcpServer({ env: {}, cwd: base });
     const fifoRes = await callTool(server, 1, 'get_decision_status', {
       request_id: 'req_fifo',
@@ -557,15 +525,9 @@ test('stdio MCP server blocks all 4 proof-script attack scenarios with zero outs
 
   for (const response of responses) {
     assert.equal(response.result.isError, true, JSON.stringify(response));
-    const payload =
-      response.result.structuredContent ??
-      JSON.parse(response.result.content[0].text);
+    const payload = response.result.structuredContent ?? JSON.parse(response.result.content[0].text);
     assert.equal(payload.ok, false, JSON.stringify(payload));
-    assert.equal(
-      payload.code,
-      'INVALID_TOOL_ARGUMENTS',
-      JSON.stringify(payload),
-    );
+    assert.equal(payload.code, 'INVALID_TOOL_ARGUMENTS', JSON.stringify(payload));
     assert.equal(JSON.stringify(payload).includes('secret_stdio_sentinel'), false);
     assert.equal(JSON.stringify(payload).includes(base), false);
   }

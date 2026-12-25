@@ -4,16 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  ackInboundMessages,
-  createInboundInbox,
-} from '../src/inbound-inbox.mjs';
-import {
-  REPLY_USAGE,
-  UsageError,
-  main,
-  parseReplyArgs,
-} from '../src/reply-cli.mjs';
+import { ackInboundMessages, createInboundInbox } from '../src/inbound-inbox.mjs';
+import { REPLY_USAGE, UsageError, main, parseReplyArgs } from '../src/reply-cli.mjs';
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-reply-ack-'));
@@ -24,8 +16,14 @@ function tempDir(t) {
 function capture() {
   let text = '';
   return {
-    stream: { write(chunk) { text += chunk; } },
-    read() { return text; },
+    stream: {
+      write(chunk) {
+        text += chunk;
+      },
+    },
+    read() {
+      return text;
+    },
   };
 }
 
@@ -50,11 +48,7 @@ function mockClient() {
 
 function writeEnv(dir, extra = '') {
   const file = path.join(dir, '.env');
-  fs.writeFileSync(
-    file,
-    `LARK_APP_ID=cli_x\nLARK_APP_SECRET=secret\n${extra}`,
-    'utf8',
-  );
+  fs.writeFileSync(file, `LARK_APP_ID=cli_x\nLARK_APP_SECRET=secret\n${extra}`, 'utf8');
   return file;
 }
 
@@ -120,9 +114,7 @@ test('S1-T6: ackInboundMessages returns the full envelope', (t) => {
   assert.deepEqual(pending.unknown, ['om_4']);
   assert.deepEqual(received.received, ['om_4']);
   assert.equal(received.ok, false);
-  assert.deepEqual(received.errors, [
-    { message_id: 'om_4', code: 'INBOX_INVALID_TRANSITION' },
-  ]);
+  assert.deepEqual(received.errors, [{ message_id: 'om_4', code: 'INBOX_INVALID_TRANSITION' }]);
 
   const idempotent = ackInboundMessages({ inbox, messageIds: ['om_1', 'om_3'] });
   assert.equal(idempotent.ok, true);
@@ -138,10 +130,11 @@ test('S1-T6: --ack-message-id with inbox configured acks and prints the envelope
   const envFile = writeEnv(dir, `AGENT_LARK_INBOUND_INBOX_DIR=${inboxPath}\n`);
   const stdout = capture();
   const stderr = capture();
-  const code = await main(
-    ['--ack-message-id', 'om_target', '--env-file', envFile, '--json'],
-    { env: {}, stdout: stdout.stream, stderr: stderr.stream },
-  );
+  const code = await main(['--ack-message-id', 'om_target', '--env-file', envFile, '--json'], {
+    env: {},
+    stdout: stdout.stream,
+    stderr: stderr.stream,
+  });
   assert.equal(code, 0);
   const envelope = JSON.parse(stdout.read());
   assert.equal(envelope.ok, true);
@@ -154,10 +147,12 @@ test('S1-T6: --ack-message-id without the inbox configured exits 2 INBOX_NOT_CON
   const envFile = writeEnv(dir);
   const stderr = capture();
   const { client } = mockClient();
-  const code = await main(
-    ['--ack-message-id', 'om_target', '--env-file', envFile],
-    { env: {}, client, stdout: capture().stream, stderr: stderr.stream },
-  );
+  const code = await main(['--ack-message-id', 'om_target', '--env-file', envFile], {
+    env: {},
+    client,
+    stdout: capture().stream,
+    stderr: stderr.stream,
+  });
   assert.equal(code, 2);
   assert.match(stderr.read(), /INBOX_NOT_CONFIGURED/);
 });
@@ -207,10 +202,11 @@ test('S1-T6: --message-id + inbox + successful delivery auto-acks; --dry-run nev
   const inbox2Path = path.join(dir, 'inbox2');
   const inbox2 = makeInbox(inbox2Path);
   dispatchReady(inbox2, 'om_target');
-  const dry = await main(
-    ['--message-id', 'om_target', '--text', 'done', '--dry-run', '--json'],
-    { env: { AGENT_LARK_INBOUND_INBOX_DIR: inbox2Path }, stdout: capture().stream, stderr: capture().stream },
-  );
+  const dry = await main(['--message-id', 'om_target', '--text', 'done', '--dry-run', '--json'], {
+    env: { AGENT_LARK_INBOUND_INBOX_DIR: inbox2Path },
+    stdout: capture().stream,
+    stderr: capture().stream,
+  });
   assert.equal(dry, 0);
   assert.equal(inbox2.recordFor('om_target').state, 'dispatched');
 });
@@ -261,31 +257,17 @@ function claimInFlight(inbox, messageId, at, chatId = 'oc_lease') {
 }
 
 test('V11-T4 AC-27: reply --lease-id requires --message-id or --ack-message-id and validates shapes', () => {
-  const withMessage = parseReplyArgs([
-    '--message-id',
-    'om_1',
-    '--text',
-    'hi',
-    '--json',
-    '--lease-id',
-    'lease_abc',
-  ]);
+  const withMessage = parseReplyArgs(['--message-id', 'om_1', '--text', 'hi', '--json', '--lease-id', 'lease_abc']);
   assert.equal(withMessage.leaseId, 'lease_abc');
 
-  const standalone = parseReplyArgs([
-    '--ack-message-id',
-    'om_1',
-    '--lease-id',
-    'lease_abc',
-  ]);
+  const standalone = parseReplyArgs(['--ack-message-id', 'om_1', '--lease-id', 'lease_abc']);
   assert.equal(standalone.leaseId, 'lease_abc');
   assert.equal(standalone.ackMessageId, 'om_1');
 
   assert.throws(
     () => parseReplyArgs(['--lease-id', 'lease_abc', '--text', 'hi', '--json']),
     (error) =>
-      error instanceof UsageError &&
-      /--lease-id requires --message-id or --ack-message-id/.test(error.message),
+      error instanceof UsageError && /--lease-id requires --message-id or --ack-message-id/.test(error.message),
   );
   for (const value of ['', '   ', 'l'.repeat(129), 'lease\u0001bad', 'lease\nbad']) {
     assert.throws(
@@ -327,16 +309,15 @@ test('V11-T4 AC-27: standalone --ack-message-id passes --lease-id to ackInboundM
   const envFile = writeEnv(dir, `AGENT_LARK_INBOUND_INBOX_DIR=${inboxPath}\n`);
 
   const noLeaseOut = capture();
-  const noLease = await main(
-    ['--ack-message-id', 'om_claimed', '--env-file', envFile],
-    { env: {}, stdout: noLeaseOut.stream, stderr: capture().stream },
-  );
+  const noLease = await main(['--ack-message-id', 'om_claimed', '--env-file', envFile], {
+    env: {},
+    stdout: noLeaseOut.stream,
+    stderr: capture().stream,
+  });
   assert.equal(noLease, 1);
   const noLeaseEnvelope = JSON.parse(noLeaseOut.read());
   assert.equal(noLeaseEnvelope.ok, false);
-  assert.deepEqual(noLeaseEnvelope.errors, [
-    { message_id: 'om_claimed', code: 'INBOX_LEASE_REQUIRED' },
-  ]);
+  assert.deepEqual(noLeaseEnvelope.errors, [{ message_id: 'om_claimed', code: 'INBOX_LEASE_REQUIRED' }]);
   assert.equal(inbox.recordFor('om_claimed').state, 'in_flight');
 
   const withLeaseOut = capture();
@@ -353,10 +334,11 @@ test('V11-T4 AC-27: standalone --ack-message-id passes --lease-id to ackInboundM
   // Wrong lease fails visibly without changing the record.
   dispatchReady(inbox, 'om_other');
   const wrongOut = capture();
-  const wrong = await main(
-    ['--ack-message-id', 'om_other', '--lease-id', 'wrong-lease', '--env-file', envFile],
-    { env: {}, stdout: wrongOut.stream, stderr: capture().stream },
-  );
+  const wrong = await main(['--ack-message-id', 'om_other', '--lease-id', 'wrong-lease', '--env-file', envFile], {
+    env: {},
+    stdout: wrongOut.stream,
+    stderr: capture().stream,
+  });
   assert.equal(wrong, 0, 'dispatched ack with unrelated lease still uses direct state ack');
   assert.equal(inbox.recordFor('om_other').state, 'acked');
 });
@@ -529,24 +511,18 @@ test('V11-T4 AC-28 (R2): non-JSON reply auto-ACK failure stays visible even with
     scrubber: (text) => text,
   });
   claimInFlight(inbox, 'om_hidden', start);
-  const envFile = writeEnv(
-    dir,
-    `AGENT_LARK_INBOUND_INBOX_DIR=${inboxPath}\nLOG_LEVEL=error\n`,
-  );
+  const envFile = writeEnv(dir, `AGENT_LARK_INBOUND_INBOX_DIR=${inboxPath}\nLOG_LEVEL=error\n`);
   const { client, calls } = mockClient();
   const out = capture();
   const err = capture();
-  const code = await main(
-    ['--message-id', 'om_hidden', '--text', 'done', '--no-reaction', '--env-file', envFile],
-    {
-      env: {},
-      client,
-      stdout: out.stream,
-      stderr: err.stream,
-      inboxNow: clock.now,
-      sleep: clock.sleep,
-    },
-  );
+  const code = await main(['--message-id', 'om_hidden', '--text', 'done', '--no-reaction', '--env-file', envFile], {
+    env: {},
+    client,
+    stdout: out.stream,
+    stderr: err.stream,
+    inboxNow: clock.now,
+    sleep: clock.sleep,
+  });
   assert.equal(code, 0, 'reply delivery remains exit 0');
   assert.equal(calls.length, 1);
   assert.match(out.read(), /Sent 1 text message\(s\) to message om_hidden/);

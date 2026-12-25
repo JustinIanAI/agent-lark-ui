@@ -11,19 +11,9 @@ import {
   createImCapabilityProfile,
   headerTemplateForIntent,
 } from '../src/im-capability.mjs';
-import {
-  buildCardContent,
-  buildCardContentWithMeta,
-  buildReplyPayloads,
-  deliverReply,
-} from '../src/reply.mjs';
-import {
-  parseReplyArgs,
-  main as replyMain,
-  UsageError,
-} from '../src/reply-cli.mjs';
+import { buildCardContent, buildCardContentWithMeta, buildReplyPayloads, deliverReply } from '../src/reply.mjs';
+import { parseReplyArgs, main as replyMain, UsageError } from '../src/reply-cli.mjs';
 import { renderDecisionCard } from '../src/hitl-card.mjs';
-import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
 import { sendDecisionRequest } from '../src/decision-send.mjs';
 import { parseDecisionSendArgs, main as sendMain } from '../src/decision-send-cli.mjs';
 import { createFeishuChannel } from '../src/channels/feishu.mjs';
@@ -95,12 +85,15 @@ async function callTool(server, id, name, args) {
 
 test('REQ-W35-009: profile mapping validates closed and helper throws INVALID_INTENT', () => {
   assert.deepEqual([...INTENT_KINDS], ['success', 'info', 'warning', 'error']);
-  assert.deepEqual({ ...FEISHU_CARD_V2_PROFILE.intent_header_templates }, {
-    success: 'green',
-    info: 'blue',
-    warning: 'orange',
-    error: 'red',
-  });
+  assert.deepEqual(
+    { ...FEISHU_CARD_V2_PROFILE.intent_header_templates },
+    {
+      success: 'green',
+      info: 'blue',
+      warning: 'orange',
+      error: 'red',
+    },
+  );
   assert.ok(OFFICIAL_CARD_HEADER_COLORS.includes('green'));
   assert.equal(headerTemplateForIntent('success'), 'green');
   assert.equal(headerTemplateForIntent('info'), 'blue');
@@ -110,7 +103,9 @@ test('REQ-W35-009: profile mapping validates closed and helper throws INVALID_IN
   for (const bad of [undefined, null, '', 'nope', 'SUCCESS', 1, {}]) {
     assert.throws(
       () => headerTemplateForIntent(bad),
-      (error) => error instanceof RangeError && error.code === 'INVALID_INTENT',
+      /** @type {(error: any) => any} */ (
+        (error) => error instanceof RangeError && /** @type {any} */ (error).code === 'INVALID_INTENT'
+      ),
       String(bad),
     );
   }
@@ -154,25 +149,34 @@ test('REQ-W35-009: profile mapping validates closed and helper throws INVALID_IN
   assert.equal(headerTemplateForIntent('warning', omitted), 'orange');
 
   assert.throws(
-    () => createImCapabilityProfile({
-      ...FEISHU_CARD_V2_PROFILE,
-      intent_header_templates: { success: 'green', info: 'blue', warning: 'orange' },
-    }),
-    (error) => error.code === 'INVALID_LENGTH' || error.code === 'UNKNOWN_FIELD' || error.code === 'MISSING_FIELD' || error.name === 'ImCapabilityProfile',
+    () =>
+      createImCapabilityProfile({
+        ...FEISHU_CARD_V2_PROFILE,
+        intent_header_templates: { success: 'green', info: 'blue', warning: 'orange' },
+      }),
+    /** @type {(error: any) => any} */ (
+      (error) =>
+        error.code === 'INVALID_LENGTH' ||
+        error.code === 'UNKNOWN_FIELD' ||
+        error.code === 'MISSING_FIELD' ||
+        error.name === 'ImCapabilityProfile'
+    ),
   );
   assert.throws(
-    () => createImCapabilityProfile({
-      ...FEISHU_CARD_V2_PROFILE,
-      intent_header_templates: { success: 'neon', info: 'blue', warning: 'orange', error: 'red' },
-    }),
-    (error) => error.name === 'ImCapabilityProfile',
+    () =>
+      createImCapabilityProfile({
+        ...FEISHU_CARD_V2_PROFILE,
+        intent_header_templates: { success: 'neon', info: 'blue', warning: 'orange', error: 'red' },
+      }),
+    /** @type {(error: any) => any} */ ((error) => error.name === 'ImCapabilityProfile'),
   );
   assert.throws(
-    () => createImCapabilityProfile({
-      ...FEISHU_CARD_V2_PROFILE,
-      intent_header_templates: 'bad',
-    }),
-    (error) => error.name === 'ImCapabilityProfile',
+    () =>
+      createImCapabilityProfile({
+        ...FEISHU_CARD_V2_PROFILE,
+        intent_header_templates: 'bad',
+      }),
+    /** @type {(error: any) => any} */ ((error) => error.name === 'ImCapabilityProfile'),
   );
 });
 
@@ -186,19 +190,43 @@ test('REQ-W35-010: reply APIs precedence, conflict warning, UX-004 interaction a
     assert.throws(() => parseReplyArgs(bad), UsageError, JSON.stringify(bad));
   }
   const parsed = parseReplyArgs([
-    '--chat-id', 'oc_test_chat', '--text', 'hello', '--format', 'card',
-    '--intent', 'success', '--template', 'red', '--dry-run', '--json',
+    '--chat-id',
+    'oc_test_chat',
+    '--text',
+    'hello',
+    '--format',
+    'card',
+    '--intent',
+    'success',
+    '--template',
+    'red',
+    '--dry-run',
+    '--json',
   ]);
   assert.equal(parsed.intent, 'success');
   assert.equal(parsed.template, 'red');
 
-  const noConflict = buildCardContentWithMeta('# Title\n\nBody', { title: 'Title', intent: 'success', headerTemplate: 'green' });
-  assert.equal(noConflict.warnings.some((w) => w.code === 'INTENT_OVERRIDES_HEADER_TEMPLATE'), false);
+  const noConflict = buildCardContentWithMeta('# Title\n\nBody', {
+    title: 'Title',
+    intent: 'success',
+    headerTemplate: 'green',
+  });
+  assert.equal(
+    noConflict.warnings.some((w) => w.code === 'INTENT_OVERRIDES_HEADER_TEMPLATE'),
+    false,
+  );
   assert.equal(JSON.parse(noConflict.content).header.template, 'green');
 
-  const conflict = buildCardContentWithMeta('# Title\n\nBody', { title: 'Title', intent: 'success', headerTemplate: 'red' });
+  const conflict = buildCardContentWithMeta('# Title\n\nBody', {
+    title: 'Title',
+    intent: 'success',
+    headerTemplate: 'red',
+  });
   assert.equal(JSON.parse(conflict.content).header.template, 'green');
-  assert.equal(conflict.content, buildCardContent('# Title\n\nBody', { title: 'Title', intent: 'success', headerTemplate: 'red' }));
+  assert.equal(
+    conflict.content,
+    buildCardContent('# Title\n\nBody', { title: 'Title', intent: 'success', headerTemplate: 'red' }),
+  );
   assert.equal(typeof buildCardContent('# Title\n\nBody', { title: 'Title', intent: 'success' }), 'string');
   const warning = conflict.warnings.find((w) => w.code === 'INTENT_OVERRIDES_HEADER_TEMPLATE');
   assert.deepEqual(warning, {
@@ -232,9 +260,32 @@ test('REQ-W35-010: reply APIs precedence, conflict warning, UX-004 interaction a
     assert.equal(card.header.template, 'red');
   }
 
-  assert.throws(() => buildCardContent('x', { title: 'T', intent: 'bad' }), (error) => error instanceof RangeError && error.code === 'INVALID_INTENT');
-  assert.throws(() => buildCardContentWithMeta('x', { title: 'T', intent: 'bad' }), (error) => error instanceof RangeError && error.code === 'INVALID_INTENT');
-  assert.throws(() => buildReplyPayloads({ target: { type: 'chat', id: 'oc_test_chat' }, text: 'x', format: 'card', title: 'T', intent: 'bad', env: {} }), (error) => error instanceof RangeError && error.code === 'INVALID_INTENT');
+  assert.throws(
+    () => buildCardContent('x', { title: 'T', intent: 'bad' }),
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof RangeError && /** @type {any} */ (error).code === 'INVALID_INTENT'
+    ),
+  );
+  assert.throws(
+    () => buildCardContentWithMeta('x', { title: 'T', intent: 'bad' }),
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof RangeError && /** @type {any} */ (error).code === 'INVALID_INTENT'
+    ),
+  );
+  assert.throws(
+    () =>
+      buildReplyPayloads({
+        target: { type: 'chat', id: 'oc_test_chat' },
+        text: 'x',
+        format: 'card',
+        title: 'T',
+        intent: 'bad',
+        env: {},
+      }),
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof RangeError && /** @type {any} */ (error).code === 'INVALID_INTENT'
+    ),
+  );
 
   const { client, created } = mockClient();
   const delivered = await deliverReply({
@@ -253,7 +304,22 @@ test('REQ-W35-010: reply APIs precedence, conflict warning, UX-004 interaction a
   // CLI dry-run JSON surfaces the warning and maps color; invalid exits 2 before I/O.
   const io = captureIo();
   const code = await replyMain(
-    ['--chat-id', 'oc_test_chat', '--text', '# Title\n\nBody', '--title', 'Title', '--format', 'card', '--intent', 'warning', '--template', 'blue', '--dry-run', '--json'],
+    [
+      '--chat-id',
+      'oc_test_chat',
+      '--text',
+      '# Title\n\nBody',
+      '--title',
+      'Title',
+      '--format',
+      'card',
+      '--intent',
+      'warning',
+      '--template',
+      'blue',
+      '--dry-run',
+      '--json',
+    ],
     { env: {}, stdout: io.stdout, stderr: io.stderr },
   );
   assert.equal(code, 0, io.err);
@@ -276,18 +342,33 @@ test('REQ-W35-011: decision render, send, channel, CLI and MCP apply intent with
   assert.equal(renderDecisionCard(req).header.template, 'orange');
   assert.throws(
     () => renderDecisionCard(req, { intent: 'bogus' }),
-    (error) => error instanceof RangeError && error.code === 'INVALID_INTENT',
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof RangeError && /** @type {any} */ (error).code === 'INVALID_INTENT'
+    ),
   );
 
   // sendDecisionRequest invalid intent fails in step 1 before any effect.
   let called = 0;
   const badChannelResult = await sendDecisionRequest({
-    client: { im: { message: { create: async () => { called += 1; } } } },
+    client: {
+      im: {
+        message: {
+          create: async () => {
+            called += 1;
+          },
+        },
+      },
+    },
     request: req,
     chatId: 'oc_test_chat',
     storePath: '/should/not/resolve.json',
     intent: 'bogus',
-    feedDedup: { decide: () => { called += 1; return { action: 'suppress', reason: 'x' }; } },
+    feedDedup: {
+      decide: () => {
+        called += 1;
+        return { action: 'suppress', reason: 'x' };
+      },
+    },
   });
   assert.deepEqual(badChannelResult.ok, false);
   assert.equal(badChannelResult.error.code, 'INVALID_INTENT');
@@ -326,24 +407,39 @@ test('REQ-W35-011: decision render, send, channel, CLI and MCP apply intent with
   const inputFile = path.join(dir, 'request.json');
   fs.writeFileSync(inputFile, JSON.stringify(request({ request_id: 'req_intent_3' })), 'utf8');
   const dryIo = captureIo();
-  const dryCode = await sendMain(
-    ['--request', inputFile, '--intent', 'success', '--dry-run', '--json'],
-    { env: {}, stdout: dryIo.stdout, stderr: dryIo.stderr },
-  );
+  const dryCode = await sendMain(['--request', inputFile, '--intent', 'success', '--dry-run', '--json'], {
+    env: {},
+    stdout: dryIo.stdout,
+    stderr: dryIo.stderr,
+  });
   assert.equal(dryCode, 0, dryIo.err);
   assert.equal(JSON.parse(dryIo.out).card.header.template, 'green');
 
-  assert.throws(() => parseDecisionSendArgs(['--request', inputFile, '--intent', 'bogus']), (error) => /INVALID_INTENT/.test(error.message));
-  const badIo = captureIo();
-  const badCode = await sendMain(
-    ['--request', inputFile, '--intent', 'bogus', '--dry-run'],
-    { env: {}, stdout: badIo.stdout, stderr: badIo.stderr },
+  assert.throws(
+    () => parseDecisionSendArgs(['--request', inputFile, '--intent', 'bogus']),
+    /** @type {(error: any) => any} */ ((error) => /INVALID_INTENT/.test(error.message)),
   );
+  const badIo = captureIo();
+  const badCode = await sendMain(['--request', inputFile, '--intent', 'bogus', '--dry-run'], {
+    env: {},
+    stdout: badIo.stdout,
+    stderr: badIo.stderr,
+  });
   assert.equal(badCode, 2);
 
   const liveIo = captureIo();
   const liveCode = await sendMain(
-    ['--request', inputFile, '--chat-id', 'oc_test_chat', '--store', path.join(dir, 'store3.json'), '--intent', 'warning', '--json'],
+    [
+      '--request',
+      inputFile,
+      '--chat-id',
+      'oc_test_chat',
+      '--store',
+      path.join(dir, 'store3.json'),
+      '--intent',
+      'warning',
+      '--json',
+    ],
     {
       env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
       client: mock.client,

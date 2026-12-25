@@ -11,16 +11,11 @@ import {
   createFeishuChannel,
   defineChannelAdapter,
 } from '../src/channels/index.mjs';
-import {
-  MAX_MCP_LINE_BYTES,
-  createMcpServer,
-  runMcpStdio,
-} from '../src/mcp-server.mjs';
+import { MAX_MCP_LINE_BYTES, createMcpServer, runMcpStdio } from '../src/mcp-server.mjs';
 import { registerTemplate } from '../src/index.mjs';
 
 const APP_SECRET = 'mcp-secret-r1-value';
-const WEBHOOK_URL =
-  'https://open.feishu.cn/open-apis/bot/v2/hook/mcp-hook-secret-r1';
+const WEBHOOK_URL = 'https://open.feishu.cn/open-apis/bot/v2/hook/mcp-hook-secret-r1';
 
 registerTemplate({
   name: 'leak-r1',
@@ -28,9 +23,7 @@ registerTemplate({
   description: 'Round 1 error scrub test template',
   compile(input) {
     if (input?.mode === 'throw') {
-      throw new Error(
-        `compile exploded ${APP_SECRET} ${WEBHOOK_URL}\n    at secretFrame (/tmp/leak.mjs:1:1)`,
-      );
+      throw new Error(`compile exploded ${APP_SECRET} ${WEBHOOK_URL}\n    at secretFrame (/tmp/leak.mjs:1:1)`);
     }
     return {
       ok: false,
@@ -114,10 +107,7 @@ test('P2-1 MCP stdio enforces MAX_MCP_LINE_BYTES, discards oversized frames and 
     method: 'ping',
     pad: 'z'.repeat(MAX_MCP_LINE_BYTES + 512),
   });
-  const wire = Buffer.from(
-    `${oversized1}\n${ping}\n${oversized2}`,
-    'utf8',
-  );
+  const wire = Buffer.from(`${oversized1}\n${ping}\n${oversized2}`, 'utf8');
   async function* chunks() {
     for (let offset = 0; offset < wire.length; offset += 65536) {
       yield wire.subarray(offset, Math.min(offset + 65536, wire.length));
@@ -318,8 +308,7 @@ test('P2-3 channel registry and Feishu capabilities are deeply frozen with insul
 
 test('P2-4 Feishu completeReaction errors and other messages scrub appSecret and webhookUrl', async () => {
   const appSecret = 'feishu-channel-app-secret-r1';
-  const webhookUrl =
-    'https://open.feishu.cn/open-apis/bot/v2/hook/channel-hook-secret-r1';
+  const webhookUrl = 'https://open.feishu.cn/open-apis/bot/v2/hook/channel-hook-secret-r1';
   const client = {
     im: {
       message: {
@@ -452,9 +441,7 @@ test('P2-5 all MCP tool and compile errors scrub known secrets without stacks', 
     im: {
       message: {
         async create() {
-          throw new Error(
-            `transport failed ${APP_SECRET} ${WEBHOOK_URL}\n    at leak (/tmp/mcp.mjs:1:1)`,
-          );
+          throw new Error(`transport failed ${APP_SECRET} ${WEBHOOK_URL}\n    at leak (/tmp/mcp.mjs:1:1)`);
         },
       },
     },

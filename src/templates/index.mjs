@@ -39,6 +39,14 @@ export const BUILTIN_TEMPLATE_NAMES = Object.freeze([
 ]);
 
 export class TemplateRegistryError extends Error {
+  /** @type {string | undefined} */
+  code;
+  /** @type {any[] | undefined} */
+  errors;
+
+  /**
+   * @param {string} message
+   */
   constructor(message) {
     super(message);
     this.name = 'TemplateRegistryError';
@@ -65,49 +73,35 @@ function cloneTemplateValue(value, seen, path) {
 
   if (Array.isArray(value)) {
     if (Object.getPrototypeOf(value) !== Array.prototype) {
-      throw new TemplateRegistryError(
-        `Template definition array at ${path} must be a plain array.`,
-      );
+      throw new TemplateRegistryError(`Template definition array at ${path} must be a plain array.`);
     }
     const cloned = [];
     seen.set(value, cloned);
     for (let index = 0; index < value.length; index += 1) {
       if (!Object.hasOwn(value, index)) {
-        throw new TemplateRegistryError(
-          `Template definition array at ${path} must not be sparse.`,
-        );
+        throw new TemplateRegistryError(`Template definition array at ${path} must not be sparse.`);
       }
-      cloned.push(
-        cloneTemplateValue(value[index], seen, `${path}[${index}]`),
-      );
+      cloned.push(cloneTemplateValue(value[index], seen, `${path}[${index}]`));
     }
     return cloned;
   }
 
   const prototype = Object.getPrototypeOf(value);
   if (prototype !== Object.prototype && prototype !== null) {
-    throw new TemplateRegistryError(
-      `Template definition value at ${path} must be a plain object.`,
-    );
+    throw new TemplateRegistryError(`Template definition value at ${path} must be a plain object.`);
   }
   const cloned = prototype === null ? Object.create(null) : {};
   seen.set(value, cloned);
   for (const key of Reflect.ownKeys(value)) {
     if (typeof key === 'symbol') {
-      throw new TemplateRegistryError(
-        `Template definition contains an unsupported symbol key at ${path}.`,
-      );
+      throw new TemplateRegistryError(`Template definition contains an unsupported symbol key at ${path}.`);
     }
     if (FORBIDDEN_KEYS.has(key)) {
-      throw new TemplateRegistryError(
-        `Template definition contains forbidden key "${key}" at ${path}.`,
-      );
+      throw new TemplateRegistryError(`Template definition contains forbidden key "${key}" at ${path}.`);
     }
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
     if (!descriptor || !('value' in descriptor)) {
-      throw new TemplateRegistryError(
-        `Template definition property "${path}.${key}" must be a data property.`,
-      );
+      throw new TemplateRegistryError(`Template definition property "${path}.${key}" must be a data property.`);
     }
     Object.defineProperty(cloned, key, {
       value: cloneTemplateValue(descriptor.value, seen, `${path}.${key}`),
@@ -134,53 +128,28 @@ function cloneTemplateValue(value, seen, path) {
  * @returns {object} frozen registered template definition
  */
 export function registerTemplate(templateDef) {
-  if (
-    typeof templateDef !== 'object' ||
-    templateDef === null ||
-    Array.isArray(templateDef)
-  ) {
+  if (typeof templateDef !== 'object' || templateDef === null || Array.isArray(templateDef)) {
     throw new TemplateRegistryError('Template definition must be an object.');
   }
-  const cloned = deepFreeze(
-    cloneTemplateValue(templateDef, new WeakMap(), 'template'),
-    { ownDataOnly: false },
-  );
+  const cloned = deepFreeze(cloneTemplateValue(templateDef, new WeakMap(), 'template'), { ownDataOnly: false });
   const { name } = cloned;
   if (typeof name !== 'string' || !TEMPLATE_NAME_RE.test(name)) {
-    throw new TemplateRegistryError(
-      'Template name must match /^[a-z0-9][a-z0-9-]{0,63}$/.',
-    );
+    throw new TemplateRegistryError('Template name must match /^[a-z0-9][a-z0-9-]{0,63}$/.');
   }
   if (typeof cloned.compile !== 'function') {
-    throw new TemplateRegistryError(
-      `Template "${name}" must provide a compile(input) function.`,
-    );
+    throw new TemplateRegistryError(`Template "${name}" must provide a compile(input) function.`);
   }
-  if (
-    cloned.compileAsync !== undefined &&
-    typeof cloned.compileAsync !== 'function'
-  ) {
-    throw new TemplateRegistryError(
-      `Template "${name}" compileAsync must be a function when provided.`,
-    );
+  if (cloned.compileAsync !== undefined && typeof cloned.compileAsync !== 'function') {
+    throw new TemplateRegistryError(`Template "${name}" compileAsync must be a function when provided.`);
   }
   if (cloned.validate !== undefined && typeof cloned.validate !== 'function') {
-    throw new TemplateRegistryError(
-      `Template "${name}" validate must be a function when provided.`,
-    );
+    throw new TemplateRegistryError(`Template "${name}" validate must be a function when provided.`);
   }
-  if (
-    cloned.getSchema !== undefined &&
-    typeof cloned.getSchema !== 'function'
-  ) {
-    throw new TemplateRegistryError(
-      `Template "${name}" getSchema must be a function when provided.`,
-    );
+  if (cloned.getSchema !== undefined && typeof cloned.getSchema !== 'function') {
+    throw new TemplateRegistryError(`Template "${name}" getSchema must be a function when provided.`);
   }
   if (registry.has(name)) {
-    const error = new TemplateRegistryError(
-      `Template "${name}" is already registered.`,
-    );
+    const error = new TemplateRegistryError(`Template "${name}" is already registered.`);
     error.code = 'TEMPLATE_NAME_CONFLICT';
     throw error;
   }
@@ -245,12 +214,7 @@ function sanitizeCompileErrorResult(result, secrets) {
 }
 
 function validateCompiledRequest(request) {
-  if (
-    request &&
-    typeof request === 'object' &&
-    !Array.isArray(request) &&
-    request.protocol === 'agent_hitl_v1'
-  ) {
+  if (request && typeof request === 'object' && !Array.isArray(request) && request.protocol === 'agent_hitl_v1') {
     const legacy = { ...request };
     delete legacy.protocol;
     return validateDecisionRequest(legacy);
@@ -302,24 +266,17 @@ function finalizeCompileResult(result, templateName, secrets) {
   }
   let sanitized;
   try {
-    sanitized = isTemplatePayloadSanitized(result, secrets)
-      ? result
-      : sanitizeTemplatePayload(result, secrets);
+    sanitized = isTemplatePayloadSanitized(result, secrets) ? result : sanitizeTemplatePayload(result, secrets);
   } catch (error) {
     return compileBoundsFailure(
       templateName,
       secrets,
       'SANITIZED_BOUNDS_ERROR',
-      error instanceof Error
-        ? error.message
-        : 'failed to sanitize template result',
+      error instanceof Error ? error.message : 'failed to sanitize template result',
       'Fix template output so it stays within sanitizable bounds.',
     );
   }
-  if (
-    Array.isArray(sanitized.warnings) &&
-    sanitized.warnings !== undefined
-  ) {
+  if (Array.isArray(sanitized.warnings) && sanitized.warnings !== undefined) {
     sanitized.warnings = sanitizeL4Warnings(sanitized.warnings);
   }
   if (sanitized.ok === false) {
@@ -338,10 +295,7 @@ function finalizeCompileResult(result, templateName, secrets) {
         'sanitized template request violates agent_hitl_v1 bounds',
       );
     }
-    if (
-      Object.hasOwn(sanitized, 'blocks') &&
-      sanitized.blocks !== undefined
-    ) {
+    if (Object.hasOwn(sanitized, 'blocks') && sanitized.blocks !== undefined) {
       if (!Array.isArray(sanitized.blocks) || !validateBlocks(sanitized.blocks).ok) {
         return compileBoundsFailure(
           templateName,
@@ -354,9 +308,7 @@ function finalizeCompileResult(result, templateName, secrets) {
     if (
       Object.hasOwn(sanitized, 'card') &&
       sanitized.card !== undefined &&
-      (!sanitized.card ||
-        typeof sanitized.card !== 'object' ||
-        Array.isArray(sanitized.card))
+      (!sanitized.card || typeof sanitized.card !== 'object' || Array.isArray(sanitized.card))
     ) {
       return compileBoundsFailure(
         templateName,
@@ -418,12 +370,7 @@ export function compileTemplate(name, input, context = {}) {
   try {
     result = template.compile(input, context);
   } catch (error) {
-    return compileBoundsFailure(
-      template.name,
-      secrets,
-      error?.code ?? 'COMPILE_ERROR',
-      firstErrorLine(error),
-    );
+    return compileBoundsFailure(template.name, secrets, error?.code ?? 'COMPILE_ERROR', firstErrorLine(error));
   }
   return finalizeCompileResult(result, template.name, secrets);
 }
@@ -469,22 +416,13 @@ export async function compileTemplateAsync(name, input, context = {}) {
         ? await template.compileAsync(input, context)
         : template.compile(input, context);
   } catch (error) {
-    return compileBoundsFailure(
-      template.name,
-      secrets,
-      error?.code ?? 'COMPILE_ERROR',
-      firstErrorLine(error),
-    );
+    return compileBoundsFailure(template.name, secrets, error?.code ?? 'COMPILE_ERROR', firstErrorLine(error));
   }
   return finalizeCompileResult(result, template.name, secrets);
 }
 
 function catalogContextSecrets(context) {
-  if (
-    typeof context !== 'object' ||
-    context === null ||
-    !Object.hasOwn(context, 'secrets')
-  ) {
+  if (typeof context !== 'object' || context === null || !Object.hasOwn(context, 'secrets')) {
     return [];
   }
   return normalizeTemplateSecrets(context.secrets);
@@ -520,49 +458,27 @@ export function createTemplateCatalog({ external = [] } = {}) {
 
   for (let index = 0; index < external.length; index += 1) {
     if (!Object.hasOwn(external, index)) {
-      throw new TemplateRegistryError(
-        `Template catalog external array must not be sparse at external[${index}].`,
-      );
+      throw new TemplateRegistryError(`Template catalog external array must not be sparse at external[${index}].`);
     }
     const item = external[index];
-    if (
-      typeof item !== 'object' ||
-      item === null ||
-      Array.isArray(item)
-    ) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
       throw new TemplateRegistryError('Template catalog external item must be an object.');
     }
     const { name } = item;
     if (typeof name !== 'string' || !TEMPLATE_NAME_RE.test(name)) {
-      throw new TemplateRegistryError(
-        'Template name must match /^[a-z0-9][a-z0-9-]{0,63}$/.',
-      );
+      throw new TemplateRegistryError('Template name must match /^[a-z0-9][a-z0-9-]{0,63}$/.');
     }
     if (typeof item.compile !== 'function') {
-      throw new TemplateRegistryError(
-        `Template "${name}" must provide a compile(input) function.`,
-      );
+      throw new TemplateRegistryError(`Template "${name}" must provide a compile(input) function.`);
     }
-    if (
-      item.compileAsync !== undefined &&
-      typeof item.compileAsync !== 'function'
-    ) {
-      throw new TemplateRegistryError(
-        `Template "${name}" compileAsync must be a function when provided.`,
-      );
+    if (item.compileAsync !== undefined && typeof item.compileAsync !== 'function') {
+      throw new TemplateRegistryError(`Template "${name}" compileAsync must be a function when provided.`);
     }
     if (item.validate !== undefined && typeof item.validate !== 'function') {
-      throw new TemplateRegistryError(
-        `Template "${name}" validate must be a function when provided.`,
-      );
+      throw new TemplateRegistryError(`Template "${name}" validate must be a function when provided.`);
     }
-    if (
-      item.getSchema !== undefined &&
-      typeof item.getSchema !== 'function'
-    ) {
-      throw new TemplateRegistryError(
-        `Template "${name}" getSchema must be a function when provided.`,
-      );
+    if (item.getSchema !== undefined && typeof item.getSchema !== 'function') {
+      throw new TemplateRegistryError(`Template "${name}" getSchema must be a function when provided.`);
     }
     if (names.has(name) || BUILTIN_TEMPLATE_NAMES.includes(name)) {
       throw catalogCollisionError(
@@ -585,11 +501,7 @@ export function createTemplateCatalog({ external = [] } = {}) {
     const secrets = catalogContextSecrets(context);
     const descriptors = namesSorted().map((name) => {
       const template = getCatalogTemplate(name);
-      const source = overlay.has(name)
-        ? 'external'
-        : BUILTIN_TEMPLATE_NAMES.includes(name)
-          ? 'builtin'
-          : 'custom';
+      const source = overlay.has(name) ? 'external' : BUILTIN_TEMPLATE_NAMES.includes(name) ? 'builtin' : 'custom';
       return {
         name,
         version: template?.version ?? null,
@@ -627,12 +539,7 @@ export function createTemplateCatalog({ external = [] } = {}) {
     try {
       result = template.compile(input, context);
     } catch (error) {
-      return compileBoundsFailure(
-        template.name,
-        secrets,
-        error?.code ?? 'COMPILE_ERROR',
-        firstErrorLine(error),
-      );
+      return compileBoundsFailure(template.name, secrets, error?.code ?? 'COMPILE_ERROR', firstErrorLine(error));
     }
     return finalizeCompileResult(result, template.name, secrets);
   };
@@ -667,12 +574,7 @@ export function createTemplateCatalog({ external = [] } = {}) {
           ? await template.compileAsync(input, context)
           : template.compile(input, context);
     } catch (error) {
-      return compileBoundsFailure(
-        template.name,
-        secrets,
-        error?.code ?? 'COMPILE_ERROR',
-        firstErrorLine(error),
-      );
+      return compileBoundsFailure(template.name, secrets, error?.code ?? 'COMPILE_ERROR', firstErrorLine(error));
     }
     return finalizeCompileResult(result, template.name, secrets);
   };

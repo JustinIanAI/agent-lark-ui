@@ -14,6 +14,7 @@ import { scrubConfiguredSecrets } from './security/redact.mjs';
 
 const DEFAULT_SKIP_FLAGS = new Set(['--help', '-h', '--dry-run']);
 const DEFAULT_TARGET_FLAGS = new Set(['--message-id', '--chat-id']);
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE_GLOBAL = /[\u0000-\u001f\u007f-\u009f]+/g;
 
 export class UsageError extends Error {
@@ -78,21 +79,11 @@ export function prescanEnvFileArg(argv = []) {
  */
 export function shouldResolveDefaultChatId(
   argv = [],
-  {
-    skipFlags = DEFAULT_SKIP_FLAGS,
-    requiredFlags = null,
-    targetFlags = DEFAULT_TARGET_FLAGS,
-  } = {},
+  { skipFlags = DEFAULT_SKIP_FLAGS, requiredFlags = null, targetFlags = DEFAULT_TARGET_FLAGS } = {},
 ) {
   const skipSet = skipFlags instanceof Set ? skipFlags : new Set(skipFlags);
-  const targetSet =
-    targetFlags instanceof Set ? targetFlags : new Set(targetFlags);
-  const reqSet =
-    requiredFlags == null
-      ? null
-      : requiredFlags instanceof Set
-        ? requiredFlags
-        : new Set(requiredFlags);
+  const targetSet = targetFlags instanceof Set ? targetFlags : new Set(targetFlags);
+  const reqSet = requiredFlags == null ? null : requiredFlags instanceof Set ? requiredFlags : new Set(requiredFlags);
 
   let hasRequired = reqSet === null;
   let hasTarget = false;
@@ -236,7 +227,7 @@ export function writeUsageError(stderr, programName, message) {
  * @param {{ stdout?: { write: (chunk: string) => unknown }, usageText?: string | (() => string) }} [options]
  * @returns {0 | null}
  */
-export function parseWrapperMetaFlags(argv, { stdout, usageText } = {}) {
+export function parseWrapperMetaFlags(argv, { stdout = undefined, usageText = undefined } = {}) {
   if (isSoleVersionFlag(argv)) {
     writeVersion(stdout, readPackageVersion());
     return 0;
@@ -292,6 +283,6 @@ export function loadCliConfig(io = {}, overrides = {}) {
 export function collectConfigSecrets(config) {
   if (!config || typeof config !== 'object') return [];
   return [config.appSecret, config.webhookUrl, config.appId].filter(
-    (value) => typeof value === 'string' && value.length > 0,
+    /** @returns {value is string} */ (value) => typeof value === 'string' && value.length > 0,
   );
 }

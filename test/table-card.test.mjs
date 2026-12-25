@@ -15,6 +15,7 @@ import {
   TABLE_ROW_HEIGHTS,
   TableSpecError,
   assertValidTableSpec,
+  isValidRowHeight,
   normalizeTableSpec,
   resolveColumnWidths,
   renderTableCard,
@@ -22,7 +23,13 @@ import {
   resolveTableLayoutMode,
   validateTableSpec,
 } from '../src/table-card.mjs';
-import { FEISHU_CARD_V2_PROFILE } from '../src/im-capability.mjs';
+import {
+  FEISHU_CARD_V2_PROFILE,
+  TABLE_ROW_HEIGHT_PX_RE,
+  TABLE_ROW_HEIGHTS as CAPABILITY_TABLE_ROW_HEIGHTS,
+  TABLE_ROW_MAX_HEIGHT_RE,
+  isValidTableRowHeight,
+} from '../src/im-capability.mjs';
 import { degradeCardBudget } from '../src/card-budget.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -124,6 +131,10 @@ test('table constants match the three-tier thresholds and row height defaults', 
   assert.equal(publicApi.NATIVE_TABLE_MAX_COLUMNS, 5);
   assert.equal(publicApi.NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH, 120);
   assert.deepEqual([...TABLE_ROW_HEIGHTS], ['low', 'middle', 'high', 'auto']);
+  assert.equal(TABLE_ROW_HEIGHTS, CAPABILITY_TABLE_ROW_HEIGHTS);
+  assert.equal(ROW_HEIGHT_PX_RE, TABLE_ROW_HEIGHT_PX_RE);
+  assert.equal(ROW_MAX_HEIGHT_RE, TABLE_ROW_MAX_HEIGHT_RE);
+  assert.equal(isValidRowHeight, isValidTableRowHeight);
   assert.equal(DEFAULT_ROW_HEIGHT, 'auto');
   assert.equal(DEFAULT_ROW_MAX_HEIGHT, null);
   // Official Card 2.0 row_height px range is [32, 124]px.

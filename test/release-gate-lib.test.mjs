@@ -1006,7 +1006,7 @@ test('release-docs fails closed on sanitization, changelog, pending-marker and p
   } finally {
     restoreReadme();
   }
-  if (VERSION !== '1.0.0') {
+  if (VERSION === '1.1.0') {
     const restoreShippedDocumentation = editFile(notesRel, (text) => text.replaceAll('INB-001', 'INB-XXX'));
     try {
       const result = await runReleaseDocs({ repoRoot: fixtureRoot });
@@ -1016,6 +1016,195 @@ test('release-docs fails closed on sanitization, changelog, pending-marker and p
       restoreShippedDocumentation();
     }
   }
+});
+
+test('release-docs validates synthetic 1.2.0 without Wave 3.6 tokens and enforces strict --final matrix checks', async () => {
+  const futureVersion = '1.2.0';
+  const fixtureRoot = tempDir('release-docs-v120');
+  fs.cpSync(REPO_ROOT, fixtureRoot, {
+    recursive: true,
+    filter: (source) => {
+      const rel = path.relative(REPO_ROOT, source);
+      if (rel === '') return true;
+      const first = rel.split(path.sep)[0];
+      return first !== 'node_modules' && first !== '.git';
+    },
+  });
+
+  const pkgPath = path.join(fixtureRoot, 'package.json');
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  pkg.version = futureVersion;
+  pkg.files = [...pkg.files, `!docs/releases/v${futureVersion}.md`];
+  fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
+
+  const changelogPath = path.join(fixtureRoot, 'CHANGELOG.md');
+  const origChangelog = fs.readFileSync(changelogPath, 'utf8');
+  fs.writeFileSync(
+    changelogPath,
+    origChangelog.replace(
+      '## Unreleased\n',
+      [
+        '## Unreleased',
+        '',
+        `## [${futureVersion}] - 2026-12-25`,
+        '',
+        'Why: Verify generic release-docs invariants for future versions.',
+        '',
+        '### What',
+        '',
+        '- Dynamic release gate validation without hardcoded version contracts.',
+        '',
+      ].join('\n'),
+    ),
+  );
+
+  const notesRel = `docs/releases/v${futureVersion}.md`;
+  const notesPath = path.join(fixtureRoot, notesRel);
+  const makeFutureNotes = ({
+    baseCommit = '0123456789abcdef0123456789abcdef01234567',
+    matrixRows = [
+      '| V12-T1 | Dynamic manifest invariants | PASS | `test/tarball-hygiene-guard.test.mjs` |',
+      '| V12-T2 | Shared release-note validator | PASS | `test/release-gate-lib.test.mjs` |',
+    ],
+  } = {}) =>
+    [
+      `# agent-lark-ui v${futureVersion} Release Notes`,
+      '',
+      'Release date: 2026-12-25',
+      '',
+      `Base commit: \`${baseCommit}\``,
+      '',
+      '## Release summary',
+      '',
+      `\`v${futureVersion}\` introduces dynamic release invariants with zero historical Wave tokens.`,
+      '',
+      '## Evidence matrix',
+      '',
+      '| Slice | Scope | Status | Automated evidence |',
+      '| --- | --- | --- | --- |',
+      ...matrixRows,
+      '',
+      '## Dual-TZ test results',
+      '',
+      '- `TZ=UTC npm test` -> 1900 pass',
+      '- `TZ=Asia/Shanghai npm test` -> 1900 pass',
+      '',
+      '## Tarball manifest',
+      '',
+      `- Filename: \`agent-lark-ui-${futureVersion}.tgz\``,
+      `- SHA-256: \`${'a'.repeat(64)}\``,
+      '- integrity: `sha512-syntheticintegrityvalue==`',
+      '- Packed size: 600,000 bytes',
+      '- Unpacked size: 2,500,000 bytes',
+      '',
+      '## Upgrade notes from v1.1.0',
+      '',
+      `1. Upgrade with \`npm install -g agent-lark-ui@${futureVersion}\`.`,
+      '2. Restart any running bridge process.',
+      '',
+      '## Verification',
+      '',
+      'All release gate checks passed.',
+      '',
+      '## No-secrets note',
+      '',
+      'No secrets, credentials, or personal host paths are included.',
+      '',
+      '<!-- C9-SIGNOFF:START -->',
+      '- Tarball SHA-256: `PENDING`',
+      '<!-- C9-SIGNOFF:END -->',
+      '',
+    ].join('\n');
+
+  fs.writeFileSync(notesPath, makeFutureNotes());
+
+  const processPath = path.join(fixtureRoot, 'docs', 'release-process.md');
+  const processText = [
+    '# Release Process',
+    '',
+    '## Release gate stages',
+    'Gate stages summary.',
+    '',
+    '## Exact-HEAD release sequence',
+    `Pack \`agent-lark-ui-${futureVersion}.tgz\` and record evidence in \`docs/releases/v${futureVersion}.md\`.`,
+    '',
+    '## npm publish pre-flight checklist',
+    '- `npm view agent-lark-ui version`',
+    '- `npm whoami`',
+    '- 2FA/OTP ready',
+    '- `npm publish --dry-run --access public`',
+    '- `npm pack --json --pack-destination <tmp>` and `shasum -a 256`',
+    '- Verify `dist.integrity` and `dist.shasum`',
+    '',
+    '## Post-publish verification',
+    `Install \`agent-lark-ui@${futureVersion}\` in a clean temp directory.`,
+    '',
+    '## Rollback and deprecation protocol',
+    `Run \`npm deprecate agent-lark-ui@${futureVersion} "<reason>"\`.`,
+    '',
+    '## Human Gate 2 approval record',
+    '- Gate 2 decision: `PENDING`',
+    '',
+    '## Scope boundary',
+    `Scope boundary for v${futureVersion}.`,
+    '',
+  ].join('\n');
+  fs.writeFileSync(processPath, processText);
+
+  // Passes in both non-final and --final mode without any Wave 3.6 tokens.
+  const nonFinal = await runReleaseDocs({ repoRoot: fixtureRoot, final: false });
+  assert.equal(nonFinal.status, 'PASS', JSON.stringify(nonFinal.failures));
+  assert.equal(
+    nonFinal.checks.some((check) => check.name === 'wave36_documented' || check.name === 'wave36_not_claimed'),
+    false,
+  );
+
+  const finalPass = await runReleaseDocs({ repoRoot: fixtureRoot, final: true });
+  assert.equal(finalPass.status, 'PASS', JSON.stringify(finalPass.failures));
+
+  // Non-final allows PENDING / W4-T12:PENDING rows, while --final rejects empty, invalid, and pending statuses.
+  fs.writeFileSync(
+    notesPath,
+    makeFutureNotes({
+      matrixRows: [
+        '| V12-T1 | Dynamic manifest invariants | PASS | ok |',
+        '| V12-T2 | Pending check | PENDING | pending |',
+      ],
+    }),
+  );
+  const nonFinalPending = await runReleaseDocs({ repoRoot: fixtureRoot, final: false });
+  assert.equal(nonFinalPending.status, 'PASS', JSON.stringify(nonFinalPending.failures));
+  const finalPending = await runReleaseDocs({ repoRoot: fixtureRoot, final: true });
+  assert.equal(finalPending.status, 'FAIL');
+  assert.ok(finalPending.checks.some((check) => check.name === 'release_notes_matrix' && check.status === 'FAIL'));
+
+  for (const badRow of [
+    '| V12-T2 | Empty status |  | none |',
+    '| V12-T2 | Invalid status | UNKNOWN | none |',
+    '| V12-T2 | Marker pending | <!-- W4-T12:PENDING --> | none |',
+  ]) {
+    fs.writeFileSync(
+      notesPath,
+      makeFutureNotes({
+        matrixRows: [
+          '| V12-T1 | Dynamic manifest invariants | PASS | ok |',
+          badRow,
+        ],
+      }),
+    );
+    const badFinal = await runReleaseDocs({ repoRoot: fixtureRoot, final: true });
+    assert.equal(badFinal.status, 'FAIL', `expected FAIL for row: ${badRow}`);
+    assert.ok(
+      badFinal.checks.some((check) => check.name === 'release_notes_matrix' && check.status === 'FAIL'),
+      `expected release_notes_matrix FAIL for row: ${badRow}`,
+    );
+  }
+
+  // Invalid base commit SHA fails closed for 1.2.0.
+  fs.writeFileSync(notesPath, makeFutureNotes({ baseCommit: 'not-a-40-char-sha' }));
+  const badSha = await runReleaseDocs({ repoRoot: fixtureRoot, final: false });
+  assert.equal(badSha.status, 'FAIL');
+  assert.ok(badSha.checks.some((check) => check.name === 'release_notes_header' && check.status === 'FAIL'));
 });
 
 test('run-gate --help, usage errors and c10 report contract', () => {

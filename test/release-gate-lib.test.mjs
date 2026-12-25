@@ -1022,6 +1022,9 @@ test('run-gate --help, usage errors and c10 report contract', () => {
   const help = spawnSync(process.execPath, [RUN_GATE_PATH, '--help'], { encoding: 'utf8' });
   assert.equal(help.status, 0);
   assert.match(help.stdout, /Release gate runner/);
+  assert.match(help.stdout, /check:arch/);
+  assert.match(help.stdout, /unit-tests/);
+  assert.match(help.stdout, /offline \+ network-blocked under all-offline/);
   const missingStage = spawnSync(process.execPath, [RUN_GATE_PATH], { encoding: 'utf8' });
   assert.equal(missingStage.status, 2);
   const badStage = spawnSync(process.execPath, [RUN_GATE_PATH, '--stage', 'nope'], { encoding: 'utf8' });
@@ -1127,4 +1130,184 @@ test('check-helpers sortedKeys, deepEqual, listFilesRecursive, and createStageCo
   const requires = [...hostGuardSource.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1]);
   assert.ok(requires.length > 0);
   assert.ok(requires.every((spec) => spec.startsWith('node:')));
+});
+
+test('static stage executes check:arch and fails on architecture violations', () => {
+  const { repo, commitAll } = createGitRepo('static-arch-guard');
+  const ephemeralHome = tempDir('static-arch-home');
+  fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'src', 'security'), { recursive: true });
+  fs.copyFileSync(path.join(REPO_ROOT, 'scripts', 'check-arch.mjs'), path.join(repo, 'scripts', 'check-arch.mjs'));
+  fs.writeFileSync(
+    path.join(repo, 'package.json'),
+    JSON.stringify({
+      name: 'agent-lark-ui',
+      version: VERSION,
+      scripts: {
+        'check:tarball': 'node -e "console.log(\'tarball ok\')"',
+        'check:version': 'node -e "console.log(\'version ok\')"',
+        'check:links': 'node -e "console.log(\'links ok\')"',
+        'check:docs-onboarding': 'node -e "console.log(\'onboarding ok\')"',
+        'check:leaks': 'node -e "console.log(\'leaks ok\')"',
+        'check:arch': 'node scripts/check-arch.mjs',
+      },
+    }),
+  );
+  fs.writeFileSync(path.join(repo, 'src', 'hitl-store.mjs'), 'export const store = {};\n');
+  fs.writeFileSync(
+    path.join(repo, 'src', 'security', 'bad.mjs'),
+    "import { store } from '../hitl-store.mjs';\nexport const leaked = store;\n",
+  );
+  commitAll('arch violation fixture');
+
+  const nodeBinDir = path.dirname(process.execPath);
+  const cleanEnv = {
+    ...process.env,
+    HOME: ephemeralHome,
+    PATH: `${nodeBinDir}:/usr/bin:/bin:/usr/sbin:/sbin`,
+  };
+  delete cleanEnv.NODE_OPTIONS;
+  delete cleanEnv.GATE_PROTECTED_ROOTS;
+  delete cleanEnv.GATE_HOST_ACCESS_LOG;
+  delete cleanEnv.GATE_NETWORK_LOG;
+
+  const failRun = spawnSync(process.execPath, [RUN_GATE_PATH, '--root', repo, '--stage', 'static', '--json'], {
+    encoding: 'utf8',
+    timeout: 60000,
+    env: cleanEnv,
+  });
+  assert.equal(failRun.status, 1, failRun.stderr || failRun.stdout);
+  const failReport = JSON.parse(failRun.stdout);
+  assert.equal(failReport.ok, false);
+  const staticFail = failReport.stages.find((stage) => stage.id === 'static');
+  assert.ok(staticFail);
+  assert.equal(staticFail.status, 'FAIL');
+  assert.deepEqual(
+    staticFail.checks.map((check) => check.name),
+    ['check:tarball', 'check:version', 'check:links', 'check:docs-onboarding', 'check:leaks', 'check:arch'],
+  );
+  assert.equal(staticFail.checks.find((check) => check.name === 'check:arch')?.status, 'FAIL');
+  assert.ok(staticFail.failures.some((failure) => failure.code === 'STATIC_CHECK_ARCH_FAILED'));
+
+  fs.writeFileSync(path.join(repo, 'src', 'security', 'bad.mjs'), 'export const safe = true;\n');
+  commitAll('fix arch violation');
+
+  const passRun = spawnSync(process.execPath, [RUN_GATE_PATH, '--root', repo, '--stage', 'static', '--json'], {
+    encoding: 'utf8',
+    timeout: 60000,
+    env: cleanEnv,
+  });
+  assert.equal(passRun.status, 0, passRun.stderr || passRun.stdout);
+  const passReport = JSON.parse(passRun.stdout);
+  assert.equal(passReport.ok, true);
+  const staticPass = passReport.stages.find((stage) => stage.id === 'static');
+  assert.equal(staticPass?.status, 'PASS');
+  assert.equal(staticPass?.checks.find((check) => check.name === 'check:arch')?.status, 'PASS');
+});
+
+test('unit-tests stage executes npm test and reports PASS and FAIL accurately', () => {
+  const { repo, commitAll } = createGitRepo('unit-tests-stage');
+  const ephemeralHome = tempDir('unit-tests-home');
+  fs.writeFileSync(
+    path.join(repo, 'package.json'),
+    JSON.stringify({
+      name: 'agent-lark-ui',
+      version: VERSION,
+      scripts: {
+        test: 'node -e "console.log(\'# tests 1\\n# pass 1\\n# fail 0\')"',
+      },
+    }),
+  );
+  commitAll('passing unit test fixture');
+
+  const nodeBinDir = path.dirname(process.execPath);
+  const cleanEnv = {
+    ...process.env,
+    HOME: ephemeralHome,
+    PATH: `${nodeBinDir}:/usr/bin:/bin:/usr/sbin:/sbin`,
+  };
+  delete cleanEnv.NODE_OPTIONS;
+  delete cleanEnv.GATE_PROTECTED_ROOTS;
+  delete cleanEnv.GATE_HOST_ACCESS_LOG;
+  delete cleanEnv.GATE_NETWORK_LOG;
+
+  const passRun = spawnSync(process.execPath, [RUN_GATE_PATH, '--root', repo, '--stage', 'unit-tests', '--json'], {
+    encoding: 'utf8',
+    timeout: 60000,
+    env: cleanEnv,
+  });
+  assert.equal(passRun.status, 0, passRun.stderr || passRun.stdout);
+  const passReport = JSON.parse(passRun.stdout);
+  assert.equal(passReport.ok, true);
+  assert.equal(passReport.stages.length, 1);
+  assert.equal(passReport.stages[0].id, 'unit-tests');
+  assert.equal(passReport.stages[0].status, 'PASS');
+  assert.equal(passReport.stages[0].checks[0].name, 'npm_test');
+  assert.equal(passReport.stages[0].checks[0].status, 'PASS');
+
+  fs.writeFileSync(
+    path.join(repo, 'package.json'),
+    JSON.stringify({
+      name: 'agent-lark-ui',
+      version: VERSION,
+      scripts: {
+        test: 'node -e "console.error(\'expected failure\'); process.exit(1)"',
+      },
+    }),
+  );
+  commitAll('failing unit test fixture');
+
+  const failRun = spawnSync(process.execPath, [RUN_GATE_PATH, '--root', repo, '--stage', 'unit-tests', '--json'], {
+    encoding: 'utf8',
+    timeout: 60000,
+    env: cleanEnv,
+  });
+  assert.equal(failRun.status, 1, failRun.stderr || failRun.stdout);
+  const failReport = JSON.parse(failRun.stdout);
+  assert.equal(failReport.ok, false);
+  assert.equal(failReport.stages[0].id, 'unit-tests');
+  assert.equal(failReport.stages[0].status, 'FAIL');
+  assert.equal(failReport.stages[0].code, 'UNIT_TESTS_FAILED');
+  assert.ok(failReport.stages[0].failures.some((failure) => failure.code === 'UNIT_TESTS_FAILED'));
+});
+
+test('C4 offline mode installs tarball with network blocking active and fails closed without local deps', async () => {
+  const offlinePass = await runC4({
+    repoRoot: REPO_ROOT,
+    keep: false,
+    retain: false,
+    offline: true,
+    protectedRoots: [],
+  });
+  assert.equal(offlinePass.status, 'PASS', JSON.stringify(offlinePass.failures));
+  const installCheck = offlinePass.checks.find((check) => check.name === 'install');
+  assert.equal(installCheck?.status, 'PASS');
+  assert.match(installCheck?.detail ?? '', /network blocked/);
+  assert.equal(offlinePass.checks.find((check) => check.name === 'runtime_dependency')?.status, 'PASS');
+  assert.equal(offlinePass.checks.find((check) => check.name === 'bin_version')?.status, 'PASS');
+  assert.equal(offlinePass.checks.find((check) => check.name === 'bin_help')?.status, 'PASS');
+  assert.equal(offlinePass.checks.find((check) => check.name === 'npm_ls')?.status, 'PASS');
+  assert.equal(fs.existsSync(offlinePass.sandboxRoot), false);
+
+  const missingDepRepo = tempDir('c4-offline-missing-dep');
+  fs.writeFileSync(
+    path.join(missingDepRepo, 'package.json'),
+    JSON.stringify({
+      name: 'agent-lark-ui',
+      version: VERSION,
+      dependencies: {
+        '@larksuiteoapi/node-sdk': '^1.46.0',
+      },
+    }),
+  );
+  const offlineFail = await runC4({
+    repoRoot: missingDepRepo,
+    keep: false,
+    retain: false,
+    offline: true,
+    protectedRoots: [],
+  });
+  assert.equal(offlineFail.status, 'FAIL');
+  assert.equal(offlineFail.checks.find((check) => check.name === 'install')?.status, 'FAIL');
+  assert.equal(fs.existsSync(offlineFail.sandboxRoot), false);
 });

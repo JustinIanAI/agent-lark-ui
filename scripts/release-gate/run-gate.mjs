@@ -25,8 +25,36 @@ import { runReleaseDocs } from './checks/release-docs.mjs';
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const DEFAULT_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..', '..');
 const GATE_PREFIX = 'agent-lark-ui-gate-';
-const SINGLE_STAGES = ['static', 'c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'c9', 'c10', 'release-docs'];
-const STAGE_ORDER = ['static', 'c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'c9', 'c10', 'release-docs'];
+const SINGLE_STAGES = [
+  'static',
+  'unit-tests',
+  'c1',
+  'c2',
+  'c3',
+  'c4',
+  'c5',
+  'c6',
+  'c7',
+  'c8',
+  'c9',
+  'c10',
+  'release-docs',
+];
+const STAGE_ORDER = [
+  'static',
+  'unit-tests',
+  'c1',
+  'c2',
+  'c3',
+  'c4',
+  'c5',
+  'c6',
+  'c7',
+  'c8',
+  'c9',
+  'c10',
+  'release-docs',
+];
 const VALID_STAGES = new Set([...SINGLE_STAGES, 'all-offline', 'all']);
 const CODEX_MODES = new Set(['auto', 'required', 'skip']);
 const HEX64_RE = /^[0-9a-fA-F]{64}$/;
@@ -38,11 +66,12 @@ Release gate runner for agent-lark-ui v1 release evidence. Runs offline checks
 in isolated sandboxes and emits a versioned deterministic report.
 
 Stages (--stage is repeatable):
-  static         check:tarball, check:version, check:links, check:docs-onboarding, check:leaks
+  static         check:tarball, check:version, check:links, check:docs-onboarding, check:leaks, check:arch
+  unit-tests     npm test in an isolated sandbox
   c1             tarball hygiene guard (pack + manifest + content)
   c2             version consistency guard (static + runtime)
   c3             docs link guard + user docs onboarding guard
-  c4             clean /tmp tarball install E2E
+  c4             clean /tmp tarball install E2E (offline + network-blocked under all-offline; live registry under c4/all)
   c5             network-blocked installed offline smoke
   c6             CLI doctor/init/setup onboarding E2E
   c7             installed MCP stdio E2E (sessions A/B)
@@ -50,8 +79,8 @@ Stages (--stage is repeatable):
   c9             owner sign-off evidence and immutable tarball check
   c10            zero host pollution self-test (synthetic fixture roots)
   release-docs   CHANGELOG, release notes, release process, Wave 3.6 scope
-  all-offline    static + c1-c8 + c9 pending + c10 wrapper (one snapshot)
-  all            static + c1-c10 + release-docs (c9 checked as evidence)
+  all-offline    static + unit-tests + offline c4 + c1-c3 + c5-c8 + c9 pending + c10 wrapper (one snapshot)
+  all            static + unit-tests + live-registry c4 + c1-c3 + c5-c10 + release-docs (c9 checked as evidence)
 
 Options:
   --stage <id>                 Stage to run (repeatable; comma-separated accepted)
@@ -172,11 +201,13 @@ function expandStages(requested) {
       all = true;
       allOffline = true;
       selected.add('static');
+      selected.add('unit-tests');
       for (let index = 1; index <= 10; index += 1) selected.add(`c${index}`);
       selected.add('release-docs');
     } else if (stage === 'all-offline') {
       allOffline = true;
       selected.add('static');
+      selected.add('unit-tests');
       for (let index = 1; index <= 10; index += 1) selected.add(`c${index}`);
     } else {
       selected.add(stage);
@@ -412,7 +443,7 @@ async function runStaticStage({ repoRoot, protectedRoots: roots, keep }) {
   const failures = [];
   let envLeak = null;
   let blockedAccesses = 0;
-  const scripts = ['check:tarball', 'check:version', 'check:links', 'check:docs-onboarding', 'check:leaks'];
+  const scripts = ['check:tarball', 'check:version', 'check:links', 'check:docs-onboarding', 'check:leaks', 'check:arch'];
   try {
     const env = sandboxEnv(sandbox, { network: false, protectedRoots: roots });
     try {
@@ -478,7 +509,95 @@ async function runStaticStage({ repoRoot, protectedRoots: roots, keep }) {
   }
   return {
     id: 'static',
-    title: 'Static documentation and metadata guards',
+    title: 'Static documentation, metadata, and architecture guards',
+    status: failures.length === 0 ? 'PASS' : 'FAIL',
+    code: failures.length === 0 ? null : failures[0].code,
+    checks,
+    failures,
+    blockedAccesses,
+    envLeak,
+  };
+}
+
+async function runUnitTestsStage({ repoRoot, keep }) {
+  const sandbox = createSandbox({ prefix: `${GATE_PREFIX}unit-tests-`, keep });
+  const checks = [];
+  const failures = [];
+  let envLeak = null;
+  let blockedAccesses = 0;
+  try {
+    const env = sandboxEnv(sandbox, { network: false });
+    try {
+      assertIsolatedEnv(env, { sandbox, protectedRoots: [] });
+    } catch (error) {
+      envLeak = String(error?.message ?? error);
+      failures.push({ code: 'C10_ENV_LEAK', stage: 'unit-tests', message: collapse(envLeak) });
+      return {
+        id: 'unit-tests',
+        title: 'Unit and regression test suite',
+        status: 'FAIL',
+        code: 'C10_ENV_LEAK',
+        checks: [{ name: 'env_isolated', status: 'FAIL', detail: collapse(envLeak) }],
+        failures,
+        blockedAccesses: 0,
+        envLeak,
+      };
+    }
+    const npmBin = which('npm', process.env) ?? (process.platform === 'win32' ? 'npm.cmd' : 'npm');
+    let res;
+    try {
+      res = await runCommand({
+        command: npmBin,
+        args: ['test'],
+        cwd: repoRoot,
+        env,
+        timeoutMs: 600000,
+        maxBuffer: 16 * 1024 * 1024,
+      });
+    } catch (error) {
+      res = { code: null, stdout: '', stderr: String(error?.message ?? error) };
+    }
+    if (res.code === 0) {
+      const summaryLines = String(res.stdout ?? '')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => /^#\s*(?:tests|pass|fail)\b/.test(line));
+      const detail = collapse(
+        summaryLines.length > 0
+          ? summaryLines.join(' ')
+          : String(res.stdout ?? '')
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .pop() ?? 'ok',
+      );
+      checks.push({ name: 'npm_test', status: 'PASS', detail });
+    } else {
+      const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
+      const code = 'UNIT_TESTS_FAILED';
+      const excerpt = collapse(
+        combined
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .slice(-4)
+          .join(' | ') || `exit ${res.code}`,
+      );
+      failures.push({ code, stage: 'unit-tests', message: `npm test: ${excerpt}` });
+      checks.push({ name: 'npm_test', status: 'FAIL', detail: collapse(`${code}: ${excerpt}`) });
+    }
+  } catch (error) {
+    const code = error?.code === 'GATE_ENV_LEAK' ? 'C10_ENV_LEAK' : 'UNIT_TESTS_FAILED';
+    if (error?.code === 'GATE_ENV_LEAK') envLeak = String(error?.message ?? error);
+    failures.push({ code, stage: 'unit-tests', message: collapse(String(error?.message ?? error)) });
+    checks.push({ name: 'unit_tests_stage', status: 'FAIL', detail: collapse(String(error?.message ?? error)) });
+  } finally {
+    blockedAccesses = readHostAccessLog(sandbox).length;
+    if (!keep) sandbox.cleanup();
+  }
+  return {
+    id: 'unit-tests',
+    title: 'Unit and regression test suite',
     status: failures.length === 0 ? 'PASS' : 'FAIL',
     code: failures.length === 0 ? null : failures[0].code,
     checks,
@@ -680,7 +799,8 @@ async function main(argv) {
   };
 
   const stageTitles = {
-    static: 'Static documentation and metadata guards',
+    static: 'Static documentation, metadata, and architecture guards',
+    'unit-tests': 'Unit and regression test suite',
     c1: 'C1 tarball hygiene guard',
     c2: 'C2 version consistency guard',
     c3: 'C3 docs link and onboarding guards',
@@ -699,6 +819,10 @@ async function main(argv) {
       if (id === 'static') {
         await record('static', stageTitles.static, () =>
           runStaticStage({ repoRoot, protectedRoots: rootPaths, keep: options.keep }),
+        );
+      } else if (id === 'unit-tests') {
+        await record('unit-tests', stageTitles['unit-tests'], () =>
+          runUnitTestsStage({ repoRoot, keep: options.keep }),
         );
       } else if (id === 'c1') {
         await record('c1', stageTitles.c1, () =>
@@ -785,8 +909,9 @@ async function main(argv) {
           }),
         );
       } else if (id === 'c4') {
+        const c4Offline = expanded.allOffline && !expanded.all;
         c4Raw = await record('c4', stageTitles.c4, () =>
-          runC4({ repoRoot, keep: options.keep, retain: true, protectedRoots: rootPaths }),
+          runC4({ repoRoot, keep: options.keep, retain: true, offline: c4Offline, protectedRoots: rootPaths }),
         );
       } else if (id === 'c5') {
         const packageDir = c4Raw?.packageDir ?? null;

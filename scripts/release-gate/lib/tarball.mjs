@@ -49,20 +49,53 @@ export async function packTarball({ repoRoot, destDir, env, timeoutMs = 120000 }
   return { ...entry, tarballPath, sha256 };
 }
 
-export async function installTarball({ tarballPath, projectDir, env, timeoutMs = 180000 } = {}) {
+export async function installTarball({
+  tarballPath,
+  projectDir,
+  env,
+  offline = false,
+  offlineDependenciesDir = null,
+  timeoutMs = 180000,
+} = {}) {
   fs.mkdirSync(projectDir, { recursive: true });
+  if (offline) {
+    const projectPkgPath = path.join(projectDir, 'package.json');
+    if (!fs.existsSync(projectPkgPath)) {
+      fs.writeFileSync(
+        projectPkgPath,
+        `${JSON.stringify({ name: 'agent-lark-ui-gate-sandbox', private: true }, null, 2)}\n`,
+      );
+    }
+    if (offlineDependenciesDir && fs.existsSync(offlineDependenciesDir)) {
+      const targetNodeModules = path.join(projectDir, 'node_modules');
+      fs.cpSync(offlineDependenciesDir, targetNodeModules, {
+        recursive: true,
+        filter: (src) => {
+          const rel = path.relative(offlineDependenciesDir, src);
+          if (rel === '') return true;
+          const first = rel.split(path.sep)[0];
+          return first !== '.package-lock.json' && first !== '.bin' && first !== 'agent-lark-ui';
+        },
+      });
+    }
+  }
+  const args = [
+    'install',
+    '--prefix',
+    projectDir,
+    '--no-audit',
+    '--no-fund',
+    '--ignore-scripts',
+  ];
+  if (offline) {
+    args.push('--offline', '--prefer-offline');
+  } else {
+    args.push('--no-save');
+  }
+  args.push(tarballPath);
   return runCommand({
     command: 'npm',
-    args: [
-      'install',
-      '--prefix',
-      projectDir,
-      '--no-audit',
-      '--no-fund',
-      '--ignore-scripts',
-      '--no-save',
-      tarballPath,
-    ],
+    args,
     cwd: projectDir,
     env,
     timeoutMs,

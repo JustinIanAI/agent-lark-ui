@@ -13,10 +13,19 @@ import {
   buildFeedDedupContext,
   compileDecisionPayload,
   decorateDecisionCard,
-  finalizeInboundAck,
   resanitizeCompiledPayloadIfNeeded,
   runInboundAckPreflight,
 } from '../../decision-pipeline.mjs';
+import {
+  CONTROL_CHAR_RE,
+  LAYOUT_HINTS,
+  buildCompileFailureEnvelope,
+  buildSanitizedCompileFailureEnvelope,
+  executeLiveDecisionSend,
+  sanitizeReactionOutcome as sanitizeReactionOutcomeShared,
+  validateAckPair,
+  validateAllowedApproversList,
+} from '../../decision-send-service.mjs';
 import {
   createFeedDedup,
   DEFAULT_BURST_CAP_PER_WINDOW,
@@ -29,12 +38,7 @@ import { sanitizeTemplateDiagnostic } from '../../templates/sanitize.mjs';
 import { getRegisteredComposerAdapter } from '../../ui-composer.mjs';
 import { resolveContainedRuntimePath } from '../path-containment.mjs';
 import { sanitizeDeepValue, scrubFilesystemPaths } from '../sanitize.mjs';
-import { LAYOUT_HINTS } from '../schemas.mjs';
 import { invalidToolArguments, isPlainObject } from '../validator.mjs';
-
-// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
-const ALLOWED_APPROVER_RE = /^ou_[A-Za-z0-9_-]{6,64}$/;
 
 const FEED_DEDUP_KEYS = Object.freeze([
   'file_path',
@@ -48,137 +52,34 @@ function hasOwnInput(args) {
   return Object.hasOwn(args, 'input');
 }
 
-function compileFailure(template, error) {
-  const firstLine = (value, fallback) => {
-    const text = typeof value === 'string' && value.trim() !== '' ? value : fallback;
-    return text.split('\n')[0];
-  };
-  const entries =
-    Array.isArray(error?.errors) && error.errors.length > 0
-      ? error.errors.map((entry) => ({
-          field: typeof entry?.path === 'string' ? entry.path : '$',
-          code: typeof entry?.code === 'string' && entry.code.length > 0 ? entry.code : 'COMPILE_ERROR',
-          why: firstLine(entry?.message, 'template compilation failed'),
-          hint: 'Fix template input or template output to satisfy the safe semantic blocks contract.',
-        }))
-      : [
-          {
-            field: '$',
-            code: 'TEMPLATE_COMPILE_ERROR',
-            why: firstLine(error?.message, 'template compilation failed'),
-            hint: 'Fix template input or template output to satisfy the safe semantic blocks contract.',
-          },
-        ];
-  return {
-    ok: false,
-    code: 'TEMPLATE_COMPILE_ERROR',
-    template,
-    missing: [],
-    errors: entries,
-  };
-}
-
 function validateAckArguments(args) {
-  const rawAckMessageId = args.ack_message_id;
-  const rawAckLeaseId = args.ack_lease_id;
-  if (rawAckLeaseId !== undefined && rawAckMessageId === undefined) {
+  const result = validateAckPair({
+    ackMessageId: args.ack_message_id,
+    ackLeaseId: args.ack_lease_id,
+    dryRun: args.dry_run === true,
+  });
+  if (!result.ok) {
     return {
       error: invalidToolArguments('send_decision_card', [
         {
-          path: 'arguments.ack_lease_id',
-          why: 'is allowed only together with ack_message_id',
+          path: `arguments.${result.field}`,
+          why: result.why,
         },
       ]),
     };
   }
-  if (rawAckMessageId === undefined) {
-    return { ackMessageId: undefined, ackLeaseId: undefined };
-  }
-  if (args.dry_run === true) {
-    return {
-      error: invalidToolArguments('send_decision_card', [
-        {
-          path: 'arguments.ack_message_id',
-          why: 'is not allowed with dry_run: true',
-        },
-      ]),
-    };
-  }
-  if (
-    typeof rawAckMessageId !== 'string' ||
-    rawAckMessageId.length < 1 ||
-    rawAckMessageId.length > 256 ||
-    rawAckMessageId.trim() === '' ||
-    CONTROL_CHAR_RE.test(rawAckMessageId)
-  ) {
-    return {
-      error: invalidToolArguments('send_decision_card', [
-        {
-          path: 'arguments.ack_message_id',
-          why: 'must be a non-blank message id of at most 256 characters without control characters',
-        },
-      ]),
-    };
-  }
-  if (
-    rawAckLeaseId !== undefined &&
-    (typeof rawAckLeaseId !== 'string' ||
-      rawAckLeaseId.length < 1 ||
-      rawAckLeaseId.length > 128 ||
-      rawAckLeaseId.trim() === '' ||
-      CONTROL_CHAR_RE.test(rawAckLeaseId))
-  ) {
-    return {
-      error: invalidToolArguments('send_decision_card', [
-        {
-          path: 'arguments.ack_lease_id',
-          why: 'must be a non-blank lease id of at most 128 characters without control characters',
-        },
-      ]),
-    };
-  }
-  return { ackMessageId: rawAckMessageId, ackLeaseId: rawAckLeaseId };
+  return { ackMessageId: result.ackMessageId, ackLeaseId: result.ackLeaseId };
 }
 
 function validateAllowedApproversArg(rawAllowedApprovers) {
-  if (rawAllowedApprovers === undefined || rawAllowedApprovers === null) {
-    return null;
-  }
-  if (!Array.isArray(rawAllowedApprovers)) {
-    return invalidToolArguments('send_decision_card', [
-      {
-        path: 'arguments.allowed_approvers',
-        why: 'must be an array of open_ids',
-      },
-    ]);
-  }
-  if (rawAllowedApprovers.length === 0) {
-    return invalidToolArguments('send_decision_card', [
-      {
-        path: 'arguments.allowed_approvers',
-        why: 'must be a non-empty array',
-      },
-    ]);
-  }
-  if (rawAllowedApprovers.length > 32) {
-    return invalidToolArguments('send_decision_card', [
-      {
-        path: 'arguments.allowed_approvers',
-        why: 'supports at most 32 open_ids',
-      },
-    ]);
-  }
-  for (const entry of rawAllowedApprovers) {
-    if (typeof entry !== 'string' || !ALLOWED_APPROVER_RE.test(entry.trim()) || entry.trim() === '') {
-      return invalidToolArguments('send_decision_card', [
-        {
-          path: 'arguments.allowed_approvers',
-          why: 'entries must match ^ou_[A-Za-z0-9_-]{6,64}$',
-        },
-      ]);
-    }
-  }
-  return null;
+  const result = validateAllowedApproversList(rawAllowedApprovers);
+  if (result.ok) return null;
+  return invalidToolArguments('send_decision_card', [
+    {
+      path: 'arguments.allowed_approvers',
+      why: result.why,
+    },
+  ]);
 }
 
 function resolveFeedDedupOptions(args, cwd, allowedRoot) {
@@ -311,25 +212,11 @@ export function createSendHandler(ctx) {
 
   const pipelineHooks = serverOptions.pipelineHooks;
 
-  const sanitizeReactionOutcome = (outcome) => {
-    if (!outcome || typeof outcome !== 'object') {
-      return { ok: false, removed: 0, added: 0, errors: [] };
-    }
-    try {
-      return sanitizeDeepValue(
-        {
-          ok: outcome.ok === true,
-          removed: Number.isFinite(outcome.removed) ? outcome.removed : 0,
-          added: Number.isFinite(outcome.added) ? outcome.added : 0,
-          errors: Array.isArray(outcome.errors) ? outcome.errors : [],
-        },
-        activeSecrets(),
-        { diagnostic: true },
-      );
-    } catch {
-      return { ok: false, removed: 0, added: 0, errors: [] };
-    }
-  };
+  const sanitizeReactionOutcome = (outcome) =>
+    sanitizeReactionOutcomeShared(outcome, {
+      secrets: activeSecrets(),
+      sanitizeValue: (value, secrets) => sanitizeDeepValue(value, secrets, { diagnostic: true }),
+    });
 
   const silentReactionLogger = {
     warn(message, meta) {
@@ -522,29 +409,29 @@ export function createSendHandler(ctx) {
     });
     if (!compileResult.ok) {
       if (compileResult.kind === 'compile_threw') {
-        return sanitizeTemplateErrorEnvelope(compileFailure(safeName, compileResult.error), compileSecrets);
+        return sanitizeTemplateErrorEnvelope(
+          buildCompileFailureEnvelope({
+            template: safeName,
+            error: compileResult.error,
+            sanitizePayload: false,
+          }),
+          compileSecrets,
+        );
       }
       if (compileResult.kind === 'sanitize_bounds_error') {
         return sanitizeTemplateErrorEnvelope(
-          {
-            ok: false,
-            code: 'TEMPLATE_COMPILE_ERROR',
+          buildSanitizedCompileFailureEnvelope({
             template: safeName,
-            missing: [],
-            errors: [
-              {
-                field: '$',
-                code: 'SANITIZED_BOUNDS_ERROR',
-                why: sanitizeTemplateDiagnostic(
-                  compileResult.error instanceof Error
-                    ? compileResult.error.message
-                    : 'template result sanitization failed',
-                  compileSecrets,
-                ),
-                hint: 'Fix template output so it stays within sanitizable bounds.',
-              },
-            ],
-          },
+            code: 'SANITIZED_BOUNDS_ERROR',
+            why: sanitizeTemplateDiagnostic(
+              compileResult.error instanceof Error
+                ? compileResult.error.message
+                : 'template result sanitization failed',
+              compileSecrets,
+            ),
+            hint: 'Fix template output so it stays within sanitizable bounds.',
+            sanitizePayload: false,
+          }),
           compileSecrets,
         );
       }
@@ -553,20 +440,13 @@ export function createSendHandler(ctx) {
       }
       if (compileResult.kind === 'invalid_template_result') {
         return sanitizeTemplateErrorEnvelope(
-          {
-            ok: false,
-            code: 'TEMPLATE_COMPILE_ERROR',
+          buildSanitizedCompileFailureEnvelope({
             template: safeName,
-            missing: [],
-            errors: [
-              {
-                field: '$',
-                code: 'INVALID_TEMPLATE_RESULT',
-                why: compileResult.message,
-                hint: compileResult.hint,
-              },
-            ],
-          },
+            code: 'INVALID_TEMPLATE_RESULT',
+            why: compileResult.message,
+            hint: compileResult.hint,
+            sanitizePayload: false,
+          }),
           compileSecrets,
         );
       }
@@ -754,16 +634,27 @@ export function createSendHandler(ctx) {
     }
 
     try {
-      const result = await channel.sendDecisionCard({
+      const outcome = await executeLiveDecisionSend({
+        channel,
         request: outboundRequest,
+        card: outboundCard,
         chatId,
         storePath,
-        card: outboundCard,
         now: serverOptions.now,
-        ...(intent !== undefined ? { intent } : {}),
-        ...feedContext,
+        intent,
+        feedContext,
+        compiledWarnings: compiled.warnings,
+        ackMessageId,
+        ackLeaseId,
+        ackInbox,
+        inboxNow,
+        config,
+        logger: silentReactionLogger,
+        skipReaction: false,
+        sanitizeReaction: sanitizeReactionOutcome,
       });
-      if (!result || result.ok !== true) {
+      const result = outcome.result;
+      if (!outcome.ok) {
         const apiError = result?.error ?? {};
         const code = typeof apiError.code === 'string' && apiError.code.length > 0 ? apiError.code : 'SEND_FAILED';
         const failure = {
@@ -788,18 +679,14 @@ export function createSendHandler(ctx) {
             failure.orphan_patch_error = scrubFeedDedupFailure(result.orphan_patch_error, 'orphan patch failed');
           }
         }
-        if (ackMessageId !== undefined) {
-          failure.ack = { ok: false, skipped: true, reason: 'send_failed' };
+        if (outcome.ack !== undefined) {
+          failure.ack = outcome.ack;
         }
         return failure;
       }
 
-      const feedWarning = Array.isArray(result.warnings)
-        ? result.warnings.find(
-            (entry) => entry && (entry.code === 'FEED_SUPPRESSED' || entry.code === 'FEED_COALESCED'),
-          )
-        : undefined;
-      if (feedWarning) {
+      if (outcome.suppressed && outcome.feedWarning) {
+        const feedWarning = outcome.feedWarning;
         const warningPayload = {
           ok: true,
           dry_run: false,
@@ -818,12 +705,8 @@ export function createSendHandler(ctx) {
         if (Array.isArray(compiled.warnings) && compiled.warnings.length > 0) {
           warningPayload.warnings = [...compiled.warnings, ...warningPayload.warnings];
         }
-        if (ackMessageId !== undefined) {
-          warningPayload.ack = {
-            ok: false,
-            skipped: true,
-            reason: 'feed_suppressed',
-          };
+        if (outcome.ack !== undefined) {
+          warningPayload.ack = outcome.ack;
         }
         return warningPayload;
       }
@@ -836,10 +719,8 @@ export function createSendHandler(ctx) {
         message_id: result.message_id,
         card_schema: '2.0',
       };
-      const compiledWarnings = Array.isArray(compiled.warnings) ? compiled.warnings : [];
-      const transportWarnings = Array.isArray(result.warnings) ? result.warnings : [];
-      if (compiledWarnings.length > 0 || transportWarnings.length > 0) {
-        responsePayload.warnings = [...compiledWarnings, ...transportWarnings];
+      if (outcome.warnings.length > 0) {
+        responsePayload.warnings = outcome.warnings;
       }
       if (result.superseded_request_ids !== undefined) {
         responsePayload.superseded_request_ids = result.superseded_request_ids;
@@ -847,27 +728,11 @@ export function createSendHandler(ctx) {
       if (result.superseded_patch_errors !== undefined) {
         responsePayload.superseded_patch_errors = result.superseded_patch_errors;
       }
-
-      if (ackMessageId !== undefined) {
-        const finalized = await finalizeInboundAck({
-          ackInbox,
-          ackMessageId,
-          ackLeaseId,
-          inboxNow,
-          channel,
-          config,
-          logger: silentReactionLogger,
-          skipReaction: false,
-          sanitizeReaction: sanitizeReactionOutcome,
-        });
-        responsePayload.ack = finalized.ack;
-        if (finalized.warning) {
-          responsePayload.warnings = [
-            ...(Array.isArray(responsePayload.warnings) ? responsePayload.warnings : []),
-            finalized.warning,
-          ];
-        }
-        responsePayload.reaction = finalized.reaction;
+      if (outcome.ack !== undefined) {
+        responsePayload.ack = outcome.ack;
+      }
+      if (outcome.reaction !== undefined) {
+        responsePayload.reaction = outcome.reaction;
       }
       return responsePayload;
     } catch (error) {

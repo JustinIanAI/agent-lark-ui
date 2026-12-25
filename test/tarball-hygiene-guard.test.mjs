@@ -76,6 +76,8 @@ const PACK_PATHS = [
   'src/audit/metrics.mjs',
   'src/audit/policy.mjs',
   'src/audit/reconcile.mjs',
+  'src/audit/rotation.mjs',
+  'src/audit/storage.mjs',
   'src/blocks.mjs',
   'src/bridge-cli.mjs',
   'src/bridge.mjs',

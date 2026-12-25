@@ -883,14 +883,29 @@ log.record({ event: 'decision_resolved', event_ts: '2026-12-18T00:00:00.000Z', r
 // Async audit I/O, zero Atomics.wait / busy-wait, and Fast-ACK decoupling
 // ---------------------------------------------------------------------------
 
-test('async-audit: zero Atomics.wait or busy-wait loops remain in src/audit-metrics.mjs', () => {
-  const source = fs.readFileSync(new URL('../src/audit-metrics.mjs', import.meta.url), 'utf8');
-  assert.equal(source.includes('Atomics.wait'), false, 'Atomics.wait must not appear in src/audit-metrics.mjs');
-  assert.equal(
-    /while\s*\(\s*Date\.now\(\)\s*</.test(source),
-    false,
-    'busy-wait Date.now() loop must not appear in src/audit-metrics.mjs',
-  );
+test('async-audit: zero Atomics.wait or busy-wait loops remain in src/audit-metrics.mjs and src/audit/*.mjs', () => {
+  const auditDir = new URL('../src/audit/', import.meta.url);
+  const files = [
+    new URL('../src/audit-metrics.mjs', import.meta.url),
+    ...fs
+      .readdirSync(auditDir)
+      .filter((name) => name.endsWith('.mjs'))
+      .map((name) => new URL(name, auditDir)),
+  ];
+  assert.ok(files.length >= 6, 'expected src/audit-metrics.mjs plus src/audit/*.mjs modules');
+  for (const fileUrl of files) {
+    const source = fs.readFileSync(fileUrl, 'utf8');
+    assert.equal(source.includes('Atomics.wait'), false, `Atomics.wait must not appear in ${fileUrl.pathname}`);
+    assert.equal(
+      /while\s*\(\s*Date\.now\(\)\s*</.test(source),
+      false,
+      `busy-wait Date.now() loop must not appear in ${fileUrl.pathname}`,
+    );
+    const lineCount = source.split('\n').length;
+    assert.ok(lineCount < 800, `${fileUrl.pathname} must stay below 800 lines (got ${lineCount})`);
+  }
+  const metricsSource = fs.readFileSync(new URL('../src/audit/metrics.mjs', import.meta.url), 'utf8');
+  assert.equal(/^\s*import\s+/m.test(metricsSource), false, 'src/audit/metrics.mjs must remain a zero-dependency module');
 });
 
 test('async-audit: recordAsync + readEventsWithStatsAsync preserve scrubbing, salt 0o600, 3-gen rotation, corrupt count, and read bound', async (t) => {

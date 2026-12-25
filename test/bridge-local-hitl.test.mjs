@@ -1067,10 +1067,10 @@ test('startBridge local-hitl without webhook disables inbound timers/sweeps, war
   await new Promise((resolve) => setImmediate(resolve));
 
   // Inbound timers (1_000ms tick + 60_000ms sweep) are disabled; only the
-  // outbox scheduler intervals (drain + compact) are active because outboxPath is set.
+  // outbox scheduler intervals (drain + compact) and HITL maintenance timer are active.
   assert.deepEqual(
     intervals.map((handle) => handle.ms).sort((a, b) => a - b),
-    [5_000, 3_600_000],
+    [5_000, 300_000, 3_600_000],
   );
   assert.equal(instances.listCalls.length, 0);
   assertTreeEqual(beforeSnapshot, snapshotTree(seeded.dir));
@@ -1146,7 +1146,7 @@ test('startBridge local-hitl without webhook disables inbound timers/sweeps, war
   assert.equal(output().includes('bridge-secret-sentinel'), false);
 
   bridge.stopBackgroundTimers();
-  assert.equal(intervals.filter((handle) => handle.cleared).length, 2);
+  assert.equal(intervals.filter((handle) => handle.cleared).length, 3);
 });
 
 test('startBridge local-hitl with a valid webhook keeps inbound forwarding, timers, and sweeps while card clicks commit locally', async (t) => {
@@ -1170,8 +1170,8 @@ test('startBridge local-hitl with a valid webhook keeps inbound forwarding, time
   const bridge = await startBridge({ config, logger, sdk, fetchImpl });
   await new Promise((resolve) => setImmediate(resolve));
 
-  // 3 inbound timers (tick + sweep + gc) + 2 outbox scheduler timers (drain + compact).
-  assert.equal(intervals.length, 5);
+  // 3 inbound timers (tick + sweep + gc) + 2 outbox scheduler timers (drain + compact) + 1 HITL maintain timer.
+  assert.equal(intervals.length, 6);
   assert.ok(instances.listCalls.length >= 1, 'startup sweep ran');
   const startupList = instances.listCalls.length;
   const startLog = lines.find((line) => line.message === 'Starting Feishu/Lark bridge');
@@ -1215,7 +1215,7 @@ test('startBridge local-hitl with a valid webhook keeps inbound forwarding, time
   assert.equal(instances.patches.length, 1);
 
   bridge.stopBackgroundTimers();
-  assert.equal(intervals.filter((handle) => handle.cleared).length, 5);
+  assert.equal(intervals.filter((handle) => handle.cleared).length, 6);
 });
 
 test('startBridge default mode keeps v0.9.1 timers/connected log and logs additive feishu_domain/local_hitl fields', async (t) => {
@@ -1244,8 +1244,8 @@ test('startBridge default mode keeps v0.9.1 timers/connected log and logs additi
     lines.some((line) => line.level === 'info' && line.message === 'Feishu/Lark WebSocket connected (open.feishu.cn)'),
     true,
   );
-  // 3 inbound timers (tick + sweep + gc).
-  assert.equal(intervals.length, 3);
+  // 3 inbound timers (tick + sweep + gc) + 1 HITL maintain timer.
+  assert.equal(intervals.length, 4);
   assert.ok(instances.listCalls.length >= 1, 'startup sweep ran');
   assert.equal(
     lines.some((line) => line.level === 'warn' && /inbound.*disabled/i.test(line.message)),

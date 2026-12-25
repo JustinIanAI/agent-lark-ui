@@ -30,7 +30,10 @@ function makeEnv(t, { start = 1_700_000_000_000, config = {}, inboxOptions = {} 
   const dir = tempDir(t);
   let clock = start;
   const now = () => clock;
-  const inbox = createConfiguredInbox({ inboundInboxDir: dir, ...config }, { now, scrubber, ...inboxOptions });
+  const inbox = createConfiguredInbox(
+    { inboundInboxDir: dir, inboundCoalesceMs: 0, ...config },
+    { now, scrubber, ...inboxOptions },
+  );
   return {
     dir,
     inbox,
@@ -272,12 +275,12 @@ test('REQ-W3-022: input validation rejects bad limits, chat ids, message ids and
       code: 'INBOX_INVALID_ARGUMENT',
     });
   }
-  for (const messageIds of [[], ['om_1', ''], ['x'.repeat(257)], ['om\u0000']]) {
+  for (const messageIds of [[], ['om_1', ''], ['   '], ['x'.repeat(257)], ['om\u0000']]) {
     assert.throws(() => ackInboundQueue({ inbox: env.inbox, messageIds }), {
       code: 'INBOX_INVALID_ARGUMENT',
     });
   }
-  for (const leaseId of ['a\u0001b', 'x'.repeat(129)]) {
+  for (const leaseId of ['   ', 'a\u0001b', 'x'.repeat(129)]) {
     assert.throws(() => ackInboundQueue({ inbox: env.inbox, messageIds: ['om_unknown'], leaseId }), {
       code: 'INBOX_INVALID_ARGUMENT',
     });
@@ -376,6 +379,7 @@ test('REQ-W3-022: claimBatch all-or-nothing rolls back already-published members
     dir,
     now: () => t0,
     scrubber,
+    coalesceMs: 0,
     linkSync: (temp, target) => {
       linkCalls += 1;
       // second member publish loses CAS; rollback of member1 succeeds
@@ -417,6 +421,7 @@ test('REQ-W3-022: rollback CAS loss leaves member in_flight under shared lease u
     now: () => t0,
     scrubber,
     ackTimeoutMs: 2_000,
+    coalesceMs: 0,
     linkSync: (temp, target) => {
       linkCalls += 1;
       if (!failMode) return fs.linkSync(temp, target);
@@ -517,16 +522,17 @@ test('REQ-W3-022: ackInboundQueue fences in_flight with matching unexpired lease
   assert.equal(noLease.mode, 'ack');
   assert.deepEqual(noLease.in_flight, ['om_claimed']);
   assert.deepEqual(noLease.errors, [{ message_id: 'om_claimed', code: 'INBOX_LEASE_REQUIRED' }]);
-  // blank lease -> refused (same missing-lease rule as missing)
-  const blankLease = ackInboundQueue({
-    inbox: env.inbox,
-    messageIds: ['om_claimed'],
-    leaseId: '   ',
-    at,
-  });
-  assert.equal(blankLease.ok, false);
-  assert.deepEqual(blankLease.in_flight, ['om_claimed']);
-  assert.deepEqual(blankLease.errors, [{ message_id: 'om_claimed', code: 'INBOX_LEASE_REQUIRED' }]);
+  // blank lease -> rejected upfront before any state lookup
+  assert.throws(
+    () =>
+      ackInboundQueue({
+        inbox: env.inbox,
+        messageIds: ['om_claimed'],
+        leaseId: '   ',
+        at,
+      }),
+    { code: 'INBOX_INVALID_ARGUMENT' },
+  );
   // mismatch -> refused
   const mismatch = ackInboundQueue({
     inbox: env.inbox,
@@ -669,6 +675,7 @@ test('REQ-W3-022: ackClaimed maps CAS loss to INBOX_CAS_CONFLICT', (t) => {
     dir,
     now: () => t0,
     scrubber,
+    coalesceMs: 0,
     linkSync: (temp, target) => {
       if (failNext) {
         const error = new Error('simulated cas loss');
@@ -723,6 +730,7 @@ test('regression: claimInboundQueue reuses a single snapshot with O(1) directory
     dir,
     now: () => ++clock,
     scrubber,
+    coalesceMs: 0,
     readdirSync: (target) => {
       readdirCount += 1;
       return fs.readdirSync(target);
@@ -763,9 +771,9 @@ test('regression: claimInboundQueue reuses a single snapshot with O(1) directory
   assert.equal(res.ok, true);
   assert.equal(res.claimed_count, 5);
   assert.equal(snapshotCalls, 1, 'claimInboundQueue must call snapshot() exactly once');
-  // 1 scan for snapshot() + 5 post-link readHighest() scans inside publish() = 6 total.
-  // Without snapshot reuse, 25 chats would trigger 2 + 1 + 25 + 5 + 5 = 38+ scans.
-  assert.equal(readdirCount, 6, 'claimInboundQueue must perform O(1) directory scans independent of chat count');
+  // 2 scans for snapshot() (active + legacy root) + 5 * 3 post-link readHighest() scans inside publish() = 17 total.
+  // Independent of the 25 chats and 95 retained terminal acked records.
+  assert.equal(readdirCount, 17, 'claimInboundQueue must perform O(1) directory scans independent of chat count');
 });
 
 test('regression: claimInboundQueue multi-batch single-chat preserves priority, append_of, and CAS conflict handling', (t) => {
@@ -776,6 +784,7 @@ test('regression: claimInboundQueue multi-batch single-chat preserves priority, 
     dir,
     now: () => ++clock,
     scrubber,
+    coalesceMs: 0,
     batchByRoot: true,
     appendMerge: true,
     readdirSync: (target) => {
@@ -820,8 +829,9 @@ test('regression: claimInboundQueue multi-batch single-chat preserves priority, 
     message_ids: ['om_g1'],
     root_id: 'root_a',
   });
-  // 1 scan for snapshot() + 3 post-link readHighest() scans inside publish() = 4 total.
-  assert.equal(readdirCount, 4, 'multi-batch single-chat claim must reuse the single snapshot');
+  // 2 scans for snapshot() (active + legacy root) + 2 resolveAppendOf() terminal/ scans (om_steer, om_followup have root_id)
+  // + 3 * 3 post-link readHighest() scans inside publish() = 13 total.
+  assert.equal(readdirCount, 13, 'multi-batch single-chat claim must reuse the single snapshot');
 
   // CAS conflict handling: a conflict on one chat stops that chat cleanly while claiming another chat.
   const casDir = tempDir(t);
@@ -830,6 +840,7 @@ test('regression: claimInboundQueue multi-batch single-chat preserves priority, 
     dir: casDir,
     now: () => ++clock,
     scrubber,
+    coalesceMs: 0,
     linkSync: (temp, target) => {
       if (blockCasTarget && target.includes(blockCasTarget)) {
         /** @type {Error & { code?: string }} */
@@ -843,9 +854,10 @@ test('regression: claimInboundQueue multi-batch single-chat preserves priority, 
   addReady(casInbox, 'om_cas_a', 'oc_a', clock);
   addReady(casInbox, 'om_cas_b', 'oc_b', clock);
   // Find om_cas_a's revision filename prefix so all claim attempts on it lose CAS (EEXIST).
-  const casFilesBefore = fs.readdirSync(casDir).filter((name) => name.endsWith('.r000003.json'));
+  const casActiveDir = path.join(casDir, 'active');
+  const casFilesBefore = fs.readdirSync(casActiveDir).filter((name) => name.endsWith('.r000003.json'));
   const omCasAFile = casFilesBefore.find((name) =>
-    fs.readFileSync(path.join(casDir, name), 'utf8').includes('"om_cas_a"'),
+    fs.readFileSync(path.join(casActiveDir, name), 'utf8').includes('"om_cas_a"'),
   );
   blockCasTarget = omCasAFile.split('.')[0];
   const casResult = claimInboundQueue({ inbox: casInbox, limit: 2, at: clock + 10 });

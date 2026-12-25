@@ -159,6 +159,8 @@ test('resolveContainedRuntimePath enforces traversal, control-char, symlink, and
     '..\\outside\\canary.json',
     'bad\u0000store.json',
     'bad\nstore.json',
+    'bad\u0080store.json',
+    'bad\u009fstore.json',
     'sub/',
     outsideFile,
     path.join(workspace, 'outside-runtime.json'),

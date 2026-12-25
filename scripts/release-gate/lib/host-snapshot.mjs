@@ -120,9 +120,8 @@ function snapshotRoot(root) {
     truncated: false,
     error_code: null,
   };
-  let stat;
   try {
-    stat = fs.lstatSync(root.path);
+    fs.lstatSync(root.path);
   } catch (error) {
     if (error && error.code === 'ENOENT') return record;
     record.truncated = true;

@@ -458,3 +458,48 @@ export function foldedEntriesToPanelElements(folded) {
     elements: [{ tag: 'markdown', content: entry.content }],
   }));
 }
+
+/**
+ * Split a markdown string on newlines, replace exact folded-placeholder lines
+ * with their corresponding `collapsible_panel` elements, and regroup adjacent
+ * text lines into `{ tag: 'markdown', content }` elements.
+ *
+ * When `folded` is empty or no line matches a placeholder, returns a single
+ * `{ tag: 'markdown', content: markdown }` element.
+ *
+ * @param {string} markdown
+ * @param {Array<{placeholder: string, content: string, chars: number}> | Map<string, object>} folded
+ * @returns {object[]} Card 2.0 elements (`markdown` and `collapsible_panel`)
+ */
+export function substituteFoldedMarkdown(markdown, folded) {
+  /** @type {Map<string, object> | null} */
+  let panelByPlaceholder = null;
+  if (folded instanceof Map) {
+    panelByPlaceholder = folded;
+  } else if (Array.isArray(folded) && folded.length > 0) {
+    const panels = foldedEntriesToPanelElements(folded);
+    panelByPlaceholder = new Map(folded.map((entry, index) => [entry.placeholder, panels[index]]));
+  }
+  if (!panelByPlaceholder || panelByPlaceholder.size === 0) {
+    return [{ tag: 'markdown', content: markdown }];
+  }
+
+  const lines = markdown.split('\n');
+  const elements = [];
+  let currentLines = [];
+  for (const line of lines) {
+    if (panelByPlaceholder.has(line)) {
+      if (currentLines.length > 0) {
+        elements.push({ tag: 'markdown', content: currentLines.join('\n') });
+        currentLines = [];
+      }
+      elements.push(panelByPlaceholder.get(line));
+    } else {
+      currentLines.push(line);
+    }
+  }
+  if (currentLines.length > 0) {
+    elements.push({ tag: 'markdown', content: currentLines.join('\n') });
+  }
+  return elements;
+}

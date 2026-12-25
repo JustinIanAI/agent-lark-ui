@@ -150,39 +150,51 @@ async function git(repoRoot, args) {
   return runCommand({ command: 'git', args, cwd: repoRoot, env: process.env, timeoutMs: 30000 });
 }
 
+async function isShallowRepository(repoRoot) {
+  try {
+    const res = await git(repoRoot, ['rev-parse', '--is-shallow-repository']);
+    return res.code === 0 && res.stdout.trim() === 'true';
+  } catch {
+    return false;
+  }
+}
+
 async function detectPostReleaseBranch(repoRoot, version, releaseNotesRel) {
   const tag = `v${version}`;
   try {
     const tagRes = await git(repoRoot, ['rev-parse', '--verify', `refs/tags/${tag}^{commit}`]);
-    if (tagRes.code !== 0) return null;
+    if (tagRes.code !== 0) return { postRelease: null, unresolvedHistory: true };
     const tagCommit = tagRes.stdout.trim();
-    if (!tagCommit) return null;
+    if (!tagCommit) return { postRelease: null, unresolvedHistory: true };
 
     const headRes = await git(repoRoot, ['rev-parse', '--verify', 'HEAD']);
-    if (headRes.code !== 0) return null;
+    if (headRes.code !== 0) return { postRelease: null, unresolvedHistory: true };
     const headCommit = headRes.stdout.trim();
-    if (!headCommit || headCommit === tagCommit) return null;
+    if (!headCommit) return { postRelease: null, unresolvedHistory: true };
+    if (headCommit === tagCommit) return { postRelease: null, unresolvedHistory: false };
 
     const ancestorRes = await git(repoRoot, ['merge-base', '--is-ancestor', tagCommit, headCommit]);
-    if (ancestorRes.code !== 0) return null;
+    if (ancestorRes.code !== 0) return { postRelease: null, unresolvedHistory: true };
 
     const countRes = await git(repoRoot, ['rev-list', '--count', `${tagCommit}..${headCommit}`]);
-    if (countRes.code !== 0) return null;
+    if (countRes.code !== 0) return { postRelease: null, unresolvedHistory: true };
     const commitsAhead = Number.parseInt(countRes.stdout.trim(), 10);
-    if (!Number.isInteger(commitsAhead) || commitsAhead < 1) return null;
+    if (!Number.isInteger(commitsAhead) || commitsAhead < 1) {
+      return { postRelease: null, unresolvedHistory: false };
+    }
 
     const diffRes = await git(repoRoot, ['diff', '--name-only', `${tagCommit}..${headCommit}`]);
-    if (diffRes.code !== 0) return null;
+    if (diffRes.code !== 0) return { postRelease: null, unresolvedHistory: true };
     const changed = diffRes.stdout
       .split(/\r?\n/)
       .map((entry) => entry.trim())
       .filter(Boolean);
     const hasNonNotesChanges = changed.some((entry) => entry !== releaseNotesRel);
-    if (!hasNonNotesChanges) return null;
+    if (!hasNonNotesChanges) return { postRelease: null, unresolvedHistory: false };
 
-    return { tag, tagCommit, commitsAhead };
+    return { postRelease: { tag, tagCommit, commitsAhead }, unresolvedHistory: false };
   } catch {
-    return null;
+    return { postRelease: null, unresolvedHistory: true };
   }
 }
 
@@ -218,8 +230,9 @@ export async function runC9({
   const exists = fs.existsSync(notesPath);
   if (exists) text = fs.readFileSync(notesPath, 'utf8');
 
+  let shallowCheckoutHint = null;
   if (!expectedSha && !expectedCommit) {
-    const postRelease = await detectPostReleaseBranch(repoRoot, version, releaseNotesRel);
+    const { postRelease, unresolvedHistory } = await detectPostReleaseBranch(repoRoot, version, releaseNotesRel);
     if (postRelease !== null) {
       const forbidden = scanForbidden(text);
       const sanitized = forbidden.length === 0;
@@ -251,13 +264,17 @@ export async function runC9({
         failures,
       };
     }
+    if (unresolvedHistory && (await isShallowRepository(repoRoot))) {
+      shallowCheckoutHint = `shallow git checkout detected; post-release detection requires full git history and tags (e.g. fetch-depth: 0, fetch-tags: true) to resolve tag v${version} and ancestry`;
+    }
   }
 
   const { block, result } = parseSignoff(text);
   const blockUsable = block !== null && !result.pending && result.parseErrors.length === 0;
 
   if (block === null || result.pending) {
-    const reason = block === null ? 'evidence block missing' : 'evidence block contains PENDING';
+    const baseReason = block === null ? 'evidence block missing' : 'evidence block contains PENDING';
+    const reason = shallowCheckoutHint ? `${baseReason} (${shallowCheckoutHint})` : baseReason;
     if (final) {
       addCheck('evidence_block', false, reason, 'C9_EVIDENCE_PENDING');
       status = 'FAIL';
@@ -268,7 +285,9 @@ export async function runC9({
       code = 'MANUAL_PENDING';
     }
   } else if (!blockUsable) {
-    addCheck('evidence_block', false, result.parseErrors.join('; '), 'C9_EVIDENCE_PENDING');
+    const baseReason = result.parseErrors.join('; ');
+    const reason = shallowCheckoutHint ? `${baseReason} (${shallowCheckoutHint})` : baseReason;
+    addCheck('evidence_block', false, reason, 'C9_EVIDENCE_PENDING');
     status = 'FAIL';
     code = 'C9_EVIDENCE_PENDING';
   } else {

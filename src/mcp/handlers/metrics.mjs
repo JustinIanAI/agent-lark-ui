@@ -143,7 +143,7 @@ export function createMetricsHandler(ctx) {
             filePath: outboxPath,
             readOnly: true,
           });
-          outboxStatus = store.status();
+          outboxStatus = await store.statusAsync();
         } catch {
           // Outbox unavailable — metrics proceed without it.
         }

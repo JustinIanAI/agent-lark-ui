@@ -22,7 +22,15 @@
  */
 
 import { buildImageElement, measureVisualWidth } from './card-primitives.mjs';
-import { FEISHU_CARD_V2_PROFILE, resolveTableProfile } from './im-capability.mjs';
+import {
+  FEISHU_CARD_V2_PROFILE,
+  OFFICIAL_CARD_HEADER_COLORS,
+  TABLE_ROW_HEIGHT_PX_RE,
+  TABLE_ROW_HEIGHTS,
+  TABLE_ROW_MAX_HEIGHT_RE,
+  isValidTableRowHeight,
+  resolveTableProfile,
+} from './im-capability.mjs';
 import { checkString, isPlainObject, issue } from './internal/utils.mjs';
 
 // R2 P2-1: the built-in profile is the single source of these limits —
@@ -31,9 +39,9 @@ export const NATIVE_TABLE_MAX_COLUMNS = FEISHU_CARD_V2_PROFILE.native_table_max_
 export const NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH = FEISHU_CARD_V2_PROFILE.native_table_max_cell_visual_width;
 export const TABLE_MODES = Object.freeze(['auto', 'native_table', 'kv_cards', 'wide_fallback']);
 export const TABLE_DATA_TYPES = Object.freeze(['text', 'lark_md', 'number', 'markdown', 'options']);
-export const TABLE_ROW_HEIGHTS = Object.freeze(['low', 'middle', 'high', 'auto']);
+export { TABLE_ROW_HEIGHTS };
 export const TABLE_ROW_HEIGHT_ALIASES = Object.freeze({ medium: 'middle' });
-export const ROW_HEIGHT_PX_RE = /^(?:3[2-9]|[4-9]\d|1[01]\d|12[0-4])px$/;
+export const ROW_HEIGHT_PX_RE = TABLE_ROW_HEIGHT_PX_RE;
 export const TABLE_ALIGNMENTS = Object.freeze(['left', 'center', 'right']);
 export const TABLE_OPTION_COLORS = Object.freeze([
   'blue',
@@ -57,15 +65,10 @@ const MIN_PAGE_SIZE = 1;
 const MAX_PAGE_SIZE = DEFAULT_TABLE_PROFILE_DEFAULTS.pagination.max_page_size;
 export const DEFAULT_ROW_HEIGHT = 'auto';
 export const DEFAULT_ROW_MAX_HEIGHT = DEFAULT_TABLE_PROFILE_DEFAULTS.row_max_height;
-export const ROW_MAX_HEIGHT_RE = /^(?:3[2-9]|[4-9]\d|[1-9]\d{2})px$/;
+export const ROW_MAX_HEIGHT_RE = TABLE_ROW_MAX_HEIGHT_RE;
 export const ROW_HEIGHT_PX_ERROR = 'must match ^(?:3[2-9]|[4-9]\\d|[1-9]\\d{2})px$ (32px..999px)';
 
-export function isValidRowHeight(value) {
-  return (
-    typeof value === 'string' &&
-    (TABLE_ROW_HEIGHTS.includes(value) || value === 'medium' || ROW_HEIGHT_PX_RE.test(value))
-  );
-}
+export const isValidRowHeight = isValidTableRowHeight;
 
 export function normalizeFeishuRowHeight(value) {
   return TABLE_ROW_HEIGHT_ALIASES[value] ?? value;
@@ -101,21 +104,6 @@ const WIDE_IMAGE_FIELDS = Object.freeze(['img_key', 'alt']);
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 const IMAGE_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
-
-const HEADER_TEMPLATES = Object.freeze([
-  'blue',
-  'wathet',
-  'turquoise',
-  'green',
-  'yellow',
-  'orange',
-  'red',
-  'carmine',
-  'violet',
-  'purple',
-  'indigo',
-  'grey',
-]);
 
 export class TableSpecError extends Error {
   /**
@@ -1351,10 +1339,7 @@ function emittedDataType(column, tableProfile) {
   return column.data_type;
 }
 
-function buildNativeTableElement(
-  spec,
-  { profile = undefined, warnings = undefined, tableIndex = 0, headerLines = undefined } = {},
-) {
+function buildNativeTableElement(spec, { profile = undefined, warnings = undefined, headerLines = undefined } = {}) {
   const activeProfile = profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
   const tableProfile = resolveTableProfile(activeProfile);
   const resolvedWidths = resolveColumnWidths(spec, activeProfile);
@@ -1462,7 +1447,6 @@ export function renderTableElements(
       buildNativeTableElement(spec, {
         profile: activeProfile,
         warnings,
-        tableIndex,
         headerLines,
       }),
     );
@@ -1551,8 +1535,8 @@ export function renderTableCard(
 
   let template = 'blue';
   if (headerTemplate !== undefined) {
-    if (typeof headerTemplate !== 'string' || !HEADER_TEMPLATES.includes(headerTemplate)) {
-      throw new RangeError(`renderTableCard header_template must be one of ${HEADER_TEMPLATES.join(', ')}.`);
+    if (typeof headerTemplate !== 'string' || !OFFICIAL_CARD_HEADER_COLORS.includes(headerTemplate)) {
+      throw new RangeError(`renderTableCard header_template must be one of ${OFFICIAL_CARD_HEADER_COLORS.join(', ')}.`);
     }
     template = headerTemplate;
   }

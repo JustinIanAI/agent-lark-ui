@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { COMPACT_AFTER_RECORDS, COMPACTED_STATUS, HitlRequestStore } from '../src/hitl-store.mjs';
+import { COMPACT_AFTER_RECORDS, COMPACTED_STATUS, HitlRequestStore, HitlStoreError } from '../src/hitl-store.mjs';
 
 function sha256Hex(value) {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
@@ -530,4 +530,280 @@ test('transparent flat v2 store read fallback preserves pure-read semantics and 
   );
   assert.equal(reader.get(flatActiveId).status, 'invalidated');
   assert.equal(reader.get('req_sharded_2').status, 'pending');
+});
+
+test('regression benchmark: 2,005 terminal records across 256 active shards keeps beginProcessing <5ms p95 with zero inline shard scans', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-2005-bench-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'hitl.json');
+  const storeDir = `${storePath}.d`;
+  const activeRoot = path.join(storeDir, 'active');
+
+  const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+  const oldBaseMs = nowMs - 48 * 3600_000;
+
+  // Pre-create all 256 active shard directories and seed 2,005 eligible terminal records.
+  for (let b = 0; b < 256; b += 1) {
+    fs.mkdirSync(path.join(activeRoot, b.toString(16).padStart(2, '0')), { recursive: true, mode: 0o700 });
+  }
+  const totalTerminal = COMPACT_AFTER_RECORDS + 5;
+  for (let i = 0; i < totalTerminal; i += 1) {
+    const id = `req_term_${String(i).padStart(4, '0')}`;
+    const hash = sha256Hex(id);
+    const shardDir = path.join(activeRoot, hash.slice(0, 2));
+    fs.writeFileSync(
+      path.join(shardDir, `r-${hash}.r000001.json`),
+      JSON.stringify({
+        store_version: 2,
+        revision: 1,
+        write_id: `w-term-${i}`,
+        record: {
+          request_id: id,
+          status: 'invalidated',
+          created_at: new Date(oldBaseMs + i * 1000).toISOString(),
+          updated_at: new Date(oldBaseMs + i * 1000).toISOString(),
+          expires_at: null,
+          processing: null,
+          resolution: null,
+          execution: null,
+          request: { request_id: id },
+        },
+      }),
+    );
+  }
+
+  // Seed 20 pending requests to benchmark beginProcessing.
+  const sampleCount = 20;
+  for (let i = 0; i < sampleCount; i += 1) {
+    const id = `req_live_${String(i).padStart(2, '0')}`;
+    const hash = sha256Hex(id);
+    const shardDir = path.join(activeRoot, hash.slice(0, 2));
+    fs.writeFileSync(
+      path.join(shardDir, `r-${hash}.r000001.json`),
+      JSON.stringify({
+        store_version: 2,
+        revision: 1,
+        write_id: `w-live-${i}`,
+        record: {
+          request_id: id,
+          status: 'pending',
+          created_at: new Date(nowMs - 1_000).toISOString(),
+          updated_at: new Date(nowMs - 1_000).toISOString(),
+          expires_at: null,
+          processing: null,
+          resolution: null,
+          execution: null,
+          request: { request_id: id },
+        },
+      }),
+    );
+  }
+
+  const store = new HitlRequestStore({ filePath: storePath, now: () => new Date(nowMs) });
+  const originalReaddirSync = fs.readdirSync;
+  const activeRootResolved = path.resolve(activeRoot);
+  let activeRootScans = 0;
+  /** @type {any} */ (fs).readdirSync = (target, ...rest) => {
+    if (path.resolve(String(target)) === activeRootResolved) {
+      activeRootScans += 1;
+    }
+    return originalReaddirSync(target, ...rest);
+  };
+
+  const samples = [];
+  const fsyncSamples = [];
+  const originalFsyncSync = fs.fsyncSync;
+  /** @type {any} */ (fs).fsyncSync = (fd) => {
+    const f0 = performance.now();
+    const out = originalFsyncSync(fd);
+    fsyncSamples.push(performance.now() - f0);
+    return out;
+  };
+  try {
+    for (let i = 0; i < sampleCount; i += 1) {
+      const id = `req_live_${String(i).padStart(2, '0')}`;
+      const fsyncBefore = fsyncSamples.length;
+      const t0 = performance.now();
+      const res = store.beginProcessing(id, { operator_id: 'ou_bench', choice_id: 'approve' });
+      const elapsed = performance.now() - t0;
+      const fsyncMs = fsyncSamples.slice(fsyncBefore).reduce((sum, v) => sum + v, 0);
+      assert.equal(res.ok, true);
+      samples.push({ elapsed, nonFsyncMs: Math.max(0, elapsed - fsyncMs) });
+    }
+  } finally {
+    /** @type {any} */ (fs).readdirSync = originalReaddirSync;
+    /** @type {any} */ (fs).fsyncSync = originalFsyncSync;
+  }
+
+  const p95Index = Math.min(samples.length - 1, Math.ceil(samples.length * 0.95) - 1);
+  const elapsedP95 = samples.map((s) => s.elapsed).sort((a, b) => a - b)[p95Index];
+  const nonFsyncP95 = samples.map((s) => s.nonFsyncMs).sort((a, b) => a - b)[p95Index];
+  assert.equal(activeRootScans, 0, 'beginProcessing must never scan active/ shard root inline');
+  assert.ok(
+    elapsedP95 < 50,
+    `beginProcessing p95 across 2,005 terminal records must stay within 50ms Fast-ACK budget, got ${elapsedP95.toFixed(2)}ms`,
+  );
+  assert.ok(
+    nonFsyncP95 < 5,
+    `beginProcessing non-fsync p95 across 2,005 terminal records must stay <5ms, got ${nonFsyncP95.toFixed(2)}ms`,
+  );
+
+  // Explicit maintain() compacts the 5 excess terminal records outside the hot path.
+  const maintained = store.maintain();
+  assert.equal(maintained.ok, true);
+  assert.equal(maintained.compacted, 5);
+});
+
+test('HitlRequestStore.get() skips #readLegacyFile() when record exists in active shards or is compacted', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-get-shortcircuit-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'hitl.json');
+  const storeDir = `${storePath}.d`;
+
+  // Write a legacy store file containing a legacy-only record so #legacyAbsent is false.
+  fs.writeFileSync(
+    storePath,
+    JSON.stringify({
+      requests: {
+        req_legacy_only: {
+          request_id: 'req_legacy_only',
+          status: 'pending',
+          created_at: '2026-12-01T00:00:00.000Z',
+          updated_at: '2026-12-01T00:00:00.000Z',
+          request: { request_id: 'req_legacy_only' },
+        },
+      },
+    }),
+    'utf8',
+  );
+
+  // Seed one active record and one compacted tombstone in sharded layout.
+  const activeHash = sha256Hex('req_active_hit');
+  const activeDir = path.join(storeDir, 'active', activeHash.slice(0, 2));
+  fs.mkdirSync(activeDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(
+    path.join(activeDir, `r-${activeHash}.r000001.json`),
+    JSON.stringify({
+      store_version: 2,
+      revision: 1,
+      write_id: 'w-active-1',
+      record: {
+        request_id: 'req_active_hit',
+        status: 'pending',
+        created_at: '2026-12-10T00:00:00.000Z',
+        updated_at: '2026-12-10T00:00:00.000Z',
+        request: { request_id: 'req_active_hit' },
+      },
+    }),
+  );
+
+  const tombHash = sha256Hex('req_compacted_hit');
+  const tombDir = path.join(storeDir, 'tombstones', tombHash.slice(0, 2));
+  fs.mkdirSync(tombDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(
+    path.join(tombDir, `r-${tombHash}.r000002.json`),
+    JSON.stringify({
+      store_version: 2,
+      revision: 2,
+      write_id: 'w-tomb-1',
+      record: {
+        request_id: 'req_compacted_hit',
+        status: COMPACTED_STATUS,
+        compacted_at: '2026-12-10T00:00:00.000Z',
+      },
+    }),
+  );
+
+  const store = new HitlRequestStore({ filePath: storePath });
+  const resolvedLegacyPath = path.resolve(storePath);
+  const originalLstatSync = fs.lstatSync;
+  let legacyAccesses = 0;
+  /** @type {any} */ (fs).lstatSync = (target, ...rest) => {
+    if (path.resolve(String(target)) === resolvedLegacyPath) {
+      legacyAccesses += 1;
+    }
+    return originalLstatSync(target, ...rest);
+  };
+
+  try {
+    const activeRec = store.get('req_active_hit');
+    assert.equal(activeRec?.status, 'pending');
+    assert.equal(legacyAccesses, 0, 'get() must not read legacy file when record is found in active shards');
+
+    const compactedRec = store.get('req_compacted_hit');
+    assert.equal(compactedRec, null);
+    assert.equal(legacyAccesses, 0, 'get() must not read legacy file when record is compacted');
+
+    const legacyRec = store.get('req_legacy_only');
+    assert.equal(legacyRec?.status, 'pending');
+    assert.equal(legacyAccesses, 1, 'get() must still fall back to legacy file when absent from shards');
+  } finally {
+    /** @type {any} */ (fs).lstatSync = originalLstatSync;
+  }
+});
+
+test('HitlRequestStore bounds #knownCompactedHashes to maxKnownCompactedHashes with oldest-entry eviction', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-hash-cap-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'hitl.json');
+  const storeDir = `${storePath}.d`;
+  const activeRoot = path.join(storeDir, 'active');
+
+  assert.throws(
+    () => new HitlRequestStore({ filePath: storePath, maxKnownCompactedHashes: 0 }),
+    (error) => error instanceof HitlStoreError,
+  );
+  assert.throws(
+    () => new HitlRequestStore({ filePath: storePath, maxKnownCompactedHashes: -5 }),
+    (error) => error instanceof HitlStoreError,
+  );
+
+  const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+  const oldBaseMs = nowMs - 48 * 3600_000;
+  const excessCount = 12;
+  const cap = 5;
+
+  for (let i = 0; i < COMPACT_AFTER_RECORDS + excessCount; i += 1) {
+    const id = `req_cap_${String(i).padStart(4, '0')}`;
+    const hash = sha256Hex(id);
+    const shardDir = path.join(activeRoot, hash.slice(0, 2));
+    fs.mkdirSync(shardDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      path.join(shardDir, `r-${hash}.r000001.json`),
+      JSON.stringify({
+        store_version: 2,
+        revision: 1,
+        write_id: `w-cap-${i}`,
+        record: {
+          request_id: id,
+          status: 'invalidated',
+          created_at: new Date(oldBaseMs + i * 1000).toISOString(),
+          updated_at: new Date(oldBaseMs + i * 1000).toISOString(),
+          expires_at: null,
+          processing: null,
+          resolution: null,
+          execution: null,
+          request: { request_id: id },
+        },
+      }),
+    );
+  }
+
+  const store = new HitlRequestStore({
+    filePath: storePath,
+    now: () => new Date(nowMs),
+    maxKnownCompactedHashes: cap,
+  });
+  const res = store.compact();
+  assert.equal(res.ok, true);
+  assert.equal(res.compacted, excessCount);
+  assert.equal(store.maxKnownCompactedHashes, cap);
+  assert.equal(store.knownCompactedHashCount, cap, '#knownCompactedHashes must stay capped at maxKnownCompactedHashes');
+
+  // Even evicted compacted hashes remain permanently fail-closed via on-disk tombstones.
+  for (let i = 0; i < excessCount; i += 1) {
+    const id = `req_cap_${String(i).padStart(4, '0')}`;
+    assert.equal(store.get(id), null);
+    assert.equal(store.resolve(id, { choice_id: 'approve' }).reason, 'compacted');
+  }
 });

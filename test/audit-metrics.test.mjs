@@ -1050,9 +1050,48 @@ test('async-audit: card callbacks meet Fast-ACK budget under rotation contention
     mode: 0o600,
   });
 
-  /** @type {any} */
-  let releaseAuditWrite;
+  // Deterministically observe real EEXIST rotation contention on claimPath
+  // without relying on wall-clock timing thresholds.
+  const fsPromises = await import('node:fs/promises');
+  let claimContentionHits = 0;
+  /** @type {(() => void) | null} */
+  let resolveContention = null;
+  const contentionObserved = new Promise((resolve) => {
+    resolveContention = () => resolve(undefined);
+  });
+  const origOpenAsync = fsPromises.default.open;
+  t.after(() => {
+    fsPromises.default.open = origOpenAsync;
+  });
+  fsPromises.default.open = async (...args) => {
+    try {
+      return await origOpenAsync(...args);
+    } catch (error) {
+      if (args[0] === claimPath && /** @type {any} */ (error)?.code === 'EEXIST') {
+        claimContentionHits += 1;
+        resolveContention?.();
+        resolveContention = null;
+      }
+      throw error;
+    }
+  };
+
+  /** @type {(() => void) | null} */
+  let releaseAuditWrite = null;
+  /** @type {(() => void) | null} */
+  let notifyAuditStarted = null;
+  let auditStarted = new Promise((resolve) => {
+    notifyAuditStarted = () => resolve(undefined);
+  });
   let auditCompleted = false;
+  const resetAuditGate = () => {
+    releaseAuditWrite = null;
+    auditCompleted = false;
+    auditStarted = new Promise((resolve) => {
+      notifyAuditStarted = () => resolve(undefined);
+    });
+  };
+
   const realAuditLog = createAuditLog({
     filePath: auditPath,
     now: () => NOW_ISO,
@@ -1065,8 +1104,10 @@ test('async-audit: card callbacks meet Fast-ACK budget under rotation contention
       throw new Error('sync auditLog.record must not be called on callback fast path');
     },
     recordAsync: async (input) => {
+      notifyAuditStarted?.();
+      notifyAuditStarted = null;
       await new Promise((resolve) => {
-        releaseAuditWrite = resolve;
+        releaseAuditWrite = () => resolve(undefined);
       });
       const res = await realAuditLog.recordAsync(input);
       auditCompleted = true;
@@ -1104,8 +1145,7 @@ test('async-audit: card callbacks meet Fast-ACK budget under rotation contention
     auditLog: gatedAuditLog,
   });
 
-  // 1. Terminal branch returns immediately before audit disk I/O completes.
-  const start = performance.now();
+  // 1. Terminal branch returns immediately before audit disk I/O or rotation completes.
   const response = await handler({
     header: { event_id: 'ev_term_1' },
     event: {
@@ -1119,29 +1159,35 @@ test('async-audit: card callbacks meet Fast-ACK budget under rotation contention
       },
     },
   });
-  const elapsedMs = performance.now() - start;
   assert.equal(response.toast.type, 'warning');
-  assert.ok(elapsedMs < 50, `Fast-ACK exceeded 50ms budget: ${elapsedMs.toFixed(2)}ms`);
   assert.equal(auditCompleted, false, 'callback must return before audit disk I/O finishes');
+  assert.equal(fs.existsSync(`${auditPath}.1`), false, 'callback must return before rotation completes');
 
-  // waitForIdle must stay pending until the queued audit write finishes.
+  // Confirm the background audit write was queued and waitForIdle stays pending while blocked.
+  await auditStarted;
   let idleResolved = false;
   const idlePromise = handler.waitForIdle().then(() => {
     idleResolved = true;
   });
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(idleResolved, false, 'waitForIdle must wait for queued audit write');
 
-  // Remove simulated claim and release gated write.
-  fs.rmSync(claimPath, { force: true });
+  // Release the gate while the foreign .rotate claim is active and verify contention occurs.
   releaseAuditWrite?.();
+  await contentionObserved;
+  assert.ok(claimContentionHits >= 1, 'queued audit write must encounter rotation claim contention');
+
+  // Clear the simulated claim and verify waitForIdle drains rotation + audit append cleanly.
+  fs.rmSync(claimPath, { force: true });
   await idlePromise;
+  fsPromises.default.open = origOpenAsync;
   assert.equal(idleResolved, true);
   assert.equal(auditCompleted, true);
+  assert.equal(fs.existsSync(`${auditPath}.1`), true, 'rotation must complete once contention clears');
+  assert.equal(fs.existsSync(claimPath), false, 'rotation claim must be cleaned up after draining');
 
   // 2. Unauthorized branch also returns before audit disk I/O completes.
-  auditCompleted = false;
-  const unauthStart = performance.now();
+  resetAuditGate();
   const unauthResp = await handler({
     header: { event_id: 'ev_unauth_1' },
     event: {
@@ -1155,15 +1201,26 @@ test('async-audit: card callbacks meet Fast-ACK budget under rotation contention
       },
     },
   });
-  const unauthMs = performance.now() - unauthStart;
   assert.equal(unauthResp.toast.type, 'warning');
-  assert.ok(unauthMs < 50, `Unauthorized Fast-ACK exceeded 50ms budget: ${unauthMs.toFixed(2)}ms`);
   assert.equal(auditCompleted, false, 'unauthorized callback must return before audit disk I/O');
+
+  await auditStarted;
+  let unauthIdleResolved = false;
+  const unauthIdlePromise = handler.waitForIdle().then(() => {
+    unauthIdleResolved = true;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(unauthIdleResolved, false, 'waitForIdle must wait for queued unauthorized audit write');
+
   releaseAuditWrite?.();
-  await handler.waitForIdle();
+  await unauthIdlePromise;
+  assert.equal(unauthIdleResolved, true);
   assert.equal(auditCompleted, true);
 
   const stats = await realAuditLog.readEventsWithStatsAsync();
+  assert.equal(stats.corrupt_lines_skipped, 0);
+  assert.ok(stats.events.some((e) => e.request_id === 'seed_1'));
+  assert.ok(stats.events.some((e) => e.request_id === 'seed_2'));
   assert.ok(stats.events.some((e) => e.event === 'decision_resolved' && e.request_id === 'req_fast_ack'));
   assert.ok(stats.events.some((e) => e.event === 'unauthorized_attempt' && e.request_id === 'req_fast_ack'));
 });

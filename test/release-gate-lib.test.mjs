@@ -1388,7 +1388,10 @@ test('check-helpers sortedKeys, deepEqual, listFilesRecursive, and createStageCo
 
   const helperSource = fs.readFileSync(path.join(REPO_ROOT, 'scripts/release-gate/lib/check-helpers.mjs'), 'utf8');
   const helperSpecs = [...helperSource.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1]);
-  assert.deepEqual(helperSpecs.sort(), ['node:fs', 'node:path']);
+  assert.deepEqual(helperSpecs.sort(), ['../../lib/guard-utils.mjs']);
+  const guardUtilsSource = fs.readFileSync(path.join(REPO_ROOT, 'scripts/lib/guard-utils.mjs'), 'utf8');
+  const guardUtilsSpecs = [...guardUtilsSource.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1]);
+  assert.deepEqual(guardUtilsSpecs.sort(), ['node:fs', 'node:path']);
 
   const hostGuardSource = fs.readFileSync(HOST_GUARD_PATH, 'utf8');
   assert.equal(/\bimport\s+/.test(hostGuardSource), false);

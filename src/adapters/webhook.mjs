@@ -14,6 +14,7 @@ import { formatOrcaInboundPayload } from './orca-inbound.mjs';
 import { readPackageVersion } from '../pkg-meta.mjs';
 import { sanitizeError } from '../error-redact.mjs';
 import { normalizeContextHint } from '../context-hint.mjs';
+import { escapeRegExp, sleep as defaultSleep } from '../internal/utils.mjs';
 
 export const WEBHOOK_TIMEOUT_MS = 15_000;
 export const WEBHOOK_RETRY_BASE_DELAY_MS = 500;
@@ -22,10 +23,6 @@ export const MAX_WEBHOOK_MAX_RETRIES = 5;
 export const WEBHOOK_FORMATS = Object.freeze(['generic', 'orca-inbound']);
 const MAX_ERROR_BODY = 300;
 const MAX_RETRY_DELAY_MS = 8_000;
-
-function defaultSleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 function normalizeMaxRetries(value) {
   if (value === undefined || value === null) return DEFAULT_WEBHOOK_MAX_RETRIES;
@@ -138,10 +135,6 @@ export function resolveWebhookAdapter(format = 'generic') {
  */
 export function formatWebhookPayload(payload, format = 'generic', context = {}) {
   return resolveWebhookAdapter(format).format(payload, context);
-}
-
-function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /**

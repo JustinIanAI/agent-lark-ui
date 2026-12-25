@@ -12,6 +12,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createInterface } from 'node:readline';
 
+import { oneLine } from './cli-helpers.mjs';
 import { scrubConfiguredSecrets } from './security/redact.mjs';
 
 const USAGE = [
@@ -250,16 +251,6 @@ function writeAtomic(target, content) {
     }
     throw error;
   }
-}
-
-function oneLine(text) {
-  return (
-    String(text)
-      // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
-      .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-      .trim()
-      .slice(0, 300)
-  );
 }
 
 /**

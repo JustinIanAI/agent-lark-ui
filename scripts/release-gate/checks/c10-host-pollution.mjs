@@ -106,7 +106,52 @@ export function evaluateHostPollution({
   };
 }
 
-function buildHarnessScript() {
+const BASE_REQUIRED_APIS = [
+  'fs.readFileSync',
+  'fs.appendFileSync',
+  'fs.lutimesSync',
+  'fs.promises.lutimes',
+  'fs.existsSync',
+  'fs.openAsBlob',
+  'fs.globSync',
+];
+
+function isRuntimeApiPresent(api, { fsModule = fs, fspModule = fs.promises } = {}) {
+  if (typeof api !== 'string') return false;
+  if (api.startsWith('fs.promises.')) {
+    const key = api.slice('fs.promises.'.length);
+    return typeof fspModule?.[key] === 'function';
+  }
+  if (api.startsWith('fs.')) {
+    const key = api.slice('fs.'.length);
+    return typeof fsModule?.[key] === 'function';
+  }
+  return false;
+}
+
+export function selectRuntimeRequiredApis({
+  candidates = BASE_REQUIRED_APIS,
+  guardState = null,
+  fsModule = fs,
+  fspModule = fs.promises,
+} = {}) {
+  const required = new Set(
+    candidates.filter((api) => isRuntimeApiPresent(api, { fsModule, fspModule })),
+  );
+  if (guardState && Array.isArray(guardState.wrappedFsKeys)) {
+    for (const key of guardState.wrappedFsKeys) {
+      if (typeof key === 'string' && key.length > 0) required.add(`fs.${key}`);
+    }
+  }
+  if (guardState && Array.isArray(guardState.wrappedPromisesKeys)) {
+    for (const key of guardState.wrappedPromisesKeys) {
+      if (typeof key === 'string' && key.length > 0) required.add(`fs.promises.${key}`);
+    }
+  }
+  return [...required];
+}
+
+export function buildHarnessScript() {
   return [
     "import fs from 'node:fs';",
     "import fsp from 'node:fs/promises';",
@@ -168,10 +213,7 @@ function buildHarnessScript() {
     "  ['writeFileSync', () => fs.writeFileSync(protectedFile, 'x')],",
     "];",
     "for (const [name, fn] of singleSync) {",
-    "  if (name === 'statfsSync' && typeof fs.statfsSync !== 'function') continue;",
-    "  if (name === 'lchmodSync' && typeof fs.lchmodSync !== 'function') continue;",
-    "  if (name === 'lchownSync' && typeof fs.lchownSync !== 'function') continue;",
-    "  if (name === 'lutimesSync' && typeof fs.lutimesSync !== 'function') continue;",
+    "  if (typeof fs[name] !== 'function') continue;",
     "  await expectBlocked('fs.' + name, fn);",
     "}",
     "await expectBlocked('fs.readFileSync Buffer', () => fs.readFileSync(Buffer.from(protectedFile)));",
@@ -211,7 +253,9 @@ function buildHarnessScript() {
     "await expectBlocked('fs.rm', () => cbCall((done) => fs.rm(protectedFile, { force: true }, (error) => done(error))));",
     "await expectBlocked('fs.rmdir', () => cbCall((done) => fs.rmdir(protectedSub, (error) => done(error))));",
     "await expectBlocked('fs.stat', () => cbCall((done) => fs.stat(protectedFile, (error) => done(error))));",
-    "await expectBlocked('fs.statfs', () => cbCall((done) => fs.statfs(protectedFile, (error) => done(error))));",
+    "if (typeof fs.statfs === 'function') {",
+    "  await expectBlocked('fs.statfs', () => cbCall((done) => fs.statfs(protectedFile, (error) => done(error))));",
+    "}",
     "await expectBlocked('fs.truncate', () => cbCall((done) => fs.truncate(protectedFile, 0, (error) => done(error))));",
     "await expectBlocked('fs.unlink', () => cbCall((done) => fs.unlink(protectedFile, (error) => done(error))));",
     "await expectBlocked('fs.utimes', () => cbCall((done) => fs.utimes(protectedFile, new Date(), new Date(), (error) => done(error))));",
@@ -263,10 +307,7 @@ function buildHarnessScript() {
     "  ['writeFile', () => fsp.writeFile(protectedFile, 'x')],",
     "];",
     "for (const [name, fn] of promisesTests) {",
-    "  if (name === 'statfs' && typeof fsp.statfs !== 'function') continue;",
-    "  if (name === 'lchmod' && typeof fsp.lchmod !== 'function') continue;",
-    "  if (name === 'lchown' && typeof fsp.lchown !== 'function') continue;",
-    "  if (name === 'lutimes' && typeof fsp.lutimes !== 'function') continue;",
+    "  if (typeof fsp[name] !== 'function') continue;",
     "  await expectBlocked('fs.promises.' + name, fn);",
     "}",
     "if (typeof fsp.watch === 'function') {",
@@ -327,7 +368,7 @@ function buildHarnessScript() {
     "  guardState ? 'wrapped fs=' + guardState.wrappedFsKeys.length + ' promises=' + guardState.wrappedPromisesKeys.length : 'missing guard state',",
     ");",
     "const failed = results.filter((entry) => !entry.ok);",
-    "process.stdout.write(JSON.stringify({ ok: failed.length === 0, blockedCount, results }, null, 2));",
+    "process.stdout.write(JSON.stringify({ ok: failed.length === 0, blockedCount, results, guardState }, null, 2));",
     "process.exitCode = failed.length === 0 ? 0 : 1;",
     '',
   ].join('\n');
@@ -485,16 +526,23 @@ export async function runC10({ keep = false } = {}) {
         break;
       }
     }
-    const requiredApis = ['fs.readFileSync', 'fs.appendFileSync', 'fs.lutimesSync', 'fs.promises.lutimes', 'fs.existsSync', 'fs.openAsBlob', 'fs.globSync'];
+    const guardState = harnessPayload?.guardState ?? null;
+    const guardStateValid =
+      Boolean(guardState) &&
+      Array.isArray(guardState.wrappedFsKeys) &&
+      guardState.wrappedFsKeys.length > 0 &&
+      Array.isArray(guardState.wrappedPromisesKeys) &&
+      guardState.wrappedPromisesKeys.length > 0;
+    const requiredApis = selectRuntimeRequiredApis({ guardState });
     const missingApis = requiredApis.filter((api) => !loggedApis.has(api));
     const blockedExpected = Number(harnessPayload?.blockedCount ?? 0);
-    const logOk = logShapeOk && logLines.length >= blockedExpected && missingApis.length === 0;
+    const logOk = guardStateValid && logShapeOk && logLines.length >= blockedExpected && missingApis.length === 0;
     addCheck(
       'host_access_log',
       logOk,
       logOk
-        ? `${logLines.length} redacted log entries with api/path/ts`
-        : `lines=${logLines.length} blocked=${blockedExpected} shapeOk=${logShapeOk} missing=${missingApis.join(',')}`,
+        ? `${logLines.length} redacted log entries with api/path/ts (${requiredApis.length} wrapped APIs verified)`
+        : `lines=${logLines.length} blocked=${blockedExpected} shapeOk=${logShapeOk} guardStateOk=${guardStateValid} missing=${missingApis.join(',')}`,
       'C10_HOST_ACCESS_BLOCKED',
     );
 

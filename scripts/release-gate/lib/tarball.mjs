@@ -51,6 +51,14 @@ export async function packTarball({ repoRoot, destDir, env, timeoutMs = 120000 }
 
 export async function installTarball({ tarballPath, projectDir, env, timeoutMs = 180000 } = {}) {
   fs.mkdirSync(projectDir, { recursive: true });
+  const manifestPath = path.join(projectDir, 'package.json');
+  if (!fs.existsSync(manifestPath)) {
+    fs.writeFileSync(
+      manifestPath,
+      `${JSON.stringify({ name: 'release-gate-sandbox', version: '0.0.0', private: true }, null, 2)}\n`,
+      { mode: 0o600 },
+    );
+  }
   return runCommand({
     command: 'npm',
     args: [
@@ -60,7 +68,6 @@ export async function installTarball({ tarballPath, projectDir, env, timeoutMs =
       '--no-audit',
       '--no-fund',
       '--ignore-scripts',
-      '--no-save',
       tarballPath,
     ],
     cwd: projectDir,

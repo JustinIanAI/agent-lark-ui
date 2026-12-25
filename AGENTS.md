@@ -28,7 +28,7 @@ npm run format
 
 # Test suite & offline release gate (CI job: test, Node.js 22, 24 & 26)
 npm test
-npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c10,release-docs
+npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c7,c10,release-docs
 ```
 
 #### What Each Command Runs
@@ -38,7 +38,7 @@ npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c10,release-docs
 - `npm run format` — runs `biome format --write` to auto-format `.mjs` modules in `src/`, `bin/`, `scripts/`, and `test/`.
 - `npm run build` — runs `npm run check:version && npm run check:tarball` (`scripts/tarball-hygiene-guard.mjs`) to validate version consistency and npm tarball hygiene.
 - `npm test` — runs `node --test test/*.test.mjs`.
-- `npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c10,release-docs` — runs the automated offline release-gate stages (clean tarball install, offline smoke, CLI onboarding, host-pollution guard self-test, and release-docs checks). Stages `c8` (Codex CLI) and `c9` (live Feishu tenant sign-off) remain outside CI because they require external credentials. Note: when `c10` runs alongside other stages, the git worktree must be clean; to test `c10` or `c4` individually on a dirty worktree, run `npm run gate:release -- --stage c10` or `npm run gate:release -- --stage c4`.
+- `npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c7,c10,release-docs` — runs the automated offline release-gate stages (clean tarball install, offline smoke, CLI onboarding, MCP stdio E2E, host-pollution guard self-test, and release-docs checks). Stages `c8` (Codex CLI) and `c9` (live Feishu tenant sign-off) remain outside CI because they require external credentials. Note: when `c10` runs alongside other stages, the git worktree must be clean; to test `c10` or `c4` individually on a dirty worktree, run `npm run gate:release -- --stage c10` or `npm run gate:release -- --stage c4`.
 
 ### Tier 2 — Offline Release Gate (`main`, Tag Release & Manual Dispatch CI)
 

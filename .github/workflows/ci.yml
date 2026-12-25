@@ -67,10 +67,10 @@ jobs:
       - name: Run test suite
         run: npm test
 
-      - name: Run offline release gate (static, c1-c6, c10, release-docs)
+      - name: Run offline release gate (static, c1-c7, c10, release-docs)
         run: >-
           npm run gate:release --
-          --stage static,c1,c2,c3,c4,c5,c6,c10,release-docs
+          --stage static,c1,c2,c3,c4,c5,c6,c7,c10,release-docs
           --report "${{ runner.temp }}/release-gate-report-node-${{ matrix.node-version }}.json"
 
       - name: Upload release gate report (Node.js ${{ matrix.node-version }})

@@ -39,6 +39,12 @@ import {
   sweepOrphanTemps,
   unlinkBestEffort,
 } from './internal/cas-fs.mjs';
+import {
+  CONTROL_CHAR_RE,
+  isRecalledRecord,
+  validateLeaseId,
+  validateMessageId,
+} from './internal/inbound-validation.mjs';
 import { sha256Hex } from './internal/utils.mjs';
 
 export const INBOUND_INBOX_VERSION = 1;
@@ -57,9 +63,6 @@ export const PEEK_UNACKED_MAX_LIMIT = 500;
 
 const RECORD_RE = /^i-([0-9a-f]{64})\.r(\d{6})\.json$/;
 const TMP_FILE_PREFIX = '.tmp-';
-// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
-const MAX_LEASE_ID_LENGTH = 128;
 const RECALL_CAS_MAX_ATTEMPTS = 3;
 const RECALL_TYPES = new Set(['message_owner', 'group_owner', 'group_manager', 'enterprise_manager']);
 const PRIOR_BATCH_STATES = new Set(['in_flight', 'dispatched', 'acked']);
@@ -125,26 +128,6 @@ export function deriveBatchKey(chatId, messageIds) {
   return `inbound:${deriveBatchId(chatId, messageIds)}`;
 }
 
-function validateMessageId(value) {
-  if (typeof value !== 'string' || value.length === 0 || value.length > 256) {
-    return false;
-  }
-  // Control characters (incl. NUL and C1) are rejected before hashing — no
-  // id can ever produce a reserved name (`watermark.json`, `watermarks/`,
-  // `.tmp-*`).
-  return !CONTROL_CHAR_RE.test(value);
-}
-
-function validateLeaseId(value) {
-  return (
-    typeof value === 'string' &&
-    value.length >= 1 &&
-    value.length <= MAX_LEASE_ID_LENGTH &&
-    value.trim() !== '' &&
-    !CONTROL_CHAR_RE.test(value)
-  );
-}
-
 function normalizeRecallType(value) {
   return typeof value === 'string' && RECALL_TYPES.has(value) ? value : null;
 }
@@ -189,10 +172,6 @@ function withRecordDefaults(entry) {
     recall_source: entry.recall_source ?? null,
     append_of: normalizeAppendOf(entry.append_of),
   };
-}
-
-function isRecalledRecord(entry) {
-  return entry?.state === 'recalled' || (entry?.recalled_at !== undefined && entry?.recalled_at !== null);
 }
 
 function isDispatchable(entry) {

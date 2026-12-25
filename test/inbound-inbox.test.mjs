@@ -147,7 +147,7 @@ test('S1-T1: enqueue is idempotent by message_id (one file, same record)', (t) =
 
 test('S1-T1: message_id shape validation throws INBOX_INVALID_MESSAGE_ID before any write', (t) => {
   const { inbox } = makeInbox(t);
-  for (const bad of ['', 'x'.repeat(257), 'bad\nid', 'bad\u0000id', null, 42]) {
+  for (const bad of ['', '   ', 'x'.repeat(257), 'bad\nid', 'bad\u0000id', null, 42]) {
     assert.throws(
       () => inbox.enqueue(baseRecord({ message_id: bad })),
       (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_MESSAGE_ID',

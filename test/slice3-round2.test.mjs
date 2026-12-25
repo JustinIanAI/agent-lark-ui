@@ -12,6 +12,7 @@ import {
   renderInvalidatedDecisionCard,
   sendDecisionRequest,
 } from '../src/index.mjs';
+import { DEFAULT_SUPERSEDED_PATCH_CONCURRENCY } from '../src/decision-delivery.mjs';
 
 function tmpDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-s3r2-'));
@@ -540,4 +541,260 @@ test('P2-2 sendDecisionRequest records scrubbed superseded_patch_errors and keep
   assert.equal(disk.get('req_new').status, 'pending');
   assert.equal(disk.get('req_old_a').status, 'invalidated');
   assert.equal(disk.get('req_old_b').status, 'invalidated');
+});
+
+test('sendDecisionRequest patches superseded cards with bounded concurrency and clamps invalid limits', async (t) => {
+  assert.equal(DEFAULT_SUPERSEDED_PATCH_CONCURRENCY, 4);
+
+  const runScenario = async (concurrencyOption) => {
+    const dir = tmpDir(t);
+    const storePath = path.join(dir, 'store.json');
+    const now = () => '2026-12-17T16:10:00.000Z';
+    const store = new HitlRequestStore({ filePath: storePath, now });
+    const count = 10;
+    for (let i = 0; i < count; i += 1) {
+      store.register(
+        normalized({
+          request_id: `req_old_${i}`,
+          subject_id: 'pr:acme/service#pool',
+          subject_revision: 'rev1',
+        }),
+        { message_id: `om_old_${i}`, chat_id: 'oc_chat_pool' },
+      );
+    }
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const patchedIds = [];
+    const client = {
+      im: {
+        message: {
+          create: async () => ({ code: 0, data: { message_id: 'om_new_pool' } }),
+          patch: async (args) => {
+            inFlight += 1;
+            if (inFlight > maxInFlight) maxInFlight = inFlight;
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            patchedIds.push(args.path.message_id);
+            inFlight -= 1;
+            return { code: 0 };
+          },
+        },
+      },
+    };
+
+    const result = await sendDecisionRequest({
+      client,
+      request: normalized({
+        request_id: 'req_new_pool',
+        subject_id: 'pr:acme/service#pool',
+        subject_revision: 'rev2',
+      }),
+      chatId: 'oc_chat_pool',
+      storePath,
+      now,
+      ...(concurrencyOption !== undefined ? { supersededPatchConcurrency: concurrencyOption } : {}),
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.superseded_request_ids.length, count);
+    assert.deepEqual(result.superseded_patch_errors, []);
+    assert.equal(patchedIds.length, count);
+    return maxInFlight;
+  };
+
+  assert.equal(await runScenario(undefined), DEFAULT_SUPERSEDED_PATCH_CONCURRENCY);
+  assert.equal(await runScenario(2), 2);
+  assert.equal(await runScenario(0), DEFAULT_SUPERSEDED_PATCH_CONCURRENCY);
+  assert.equal(await runScenario(-3), DEFAULT_SUPERSEDED_PATCH_CONCURRENCY);
+  assert.equal(await runScenario(Number.NaN), DEFAULT_SUPERSEDED_PATCH_CONCURRENCY);
+});
+
+test('sendDecisionRequest preserves superseded_patch_errors input order under staggered latencies', async (t) => {
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'store.json');
+  const now = () => '2026-12-17T16:15:00.000Z';
+  const store = new HitlRequestStore({ filePath: storePath, now });
+  for (let i = 0; i < 5; i += 1) {
+    store.register(
+      normalized({
+        request_id: `req_stagger_${i}`,
+        subject_id: 'pr:acme/service#stagger',
+        subject_revision: 'rev1',
+      }),
+      { message_id: `om_stagger_${i}`, chat_id: 'oc_chat_stagger' },
+    );
+  }
+
+  const secret = 'stagger-secret-98765';
+  const delaysByMsg = new Map([
+    ['om_stagger_0', 80],
+    ['om_stagger_1', 10],
+    ['om_stagger_2', 5],
+    ['om_stagger_3', 30],
+    ['om_stagger_4', 20],
+  ]);
+  const completionOrder = [];
+  const client = {
+    im: {
+      message: {
+        create: async () => ({ code: 0, data: { message_id: 'om_new_stagger' } }),
+        patch: async (args) => {
+          const messageId = args.path.message_id;
+          await new Promise((resolve) => setTimeout(resolve, delaysByMsg.get(messageId) ?? 5));
+          completionOrder.push(messageId);
+          if (messageId === 'om_stagger_0') {
+            throw new Error(`slow failure ${secret}`);
+          }
+          if (messageId === 'om_stagger_2') {
+            return { code: 99999, msg: `api rejected ${secret}` };
+          }
+          if (messageId === 'om_stagger_4') {
+            throw new Error('tail failure');
+          }
+          return { code: 0 };
+        },
+      },
+    },
+  };
+
+  const result = await sendDecisionRequest({
+    client,
+    request: normalized({
+      request_id: 'req_new_stagger',
+      subject_id: 'pr:acme/service#stagger',
+      subject_revision: 'rev2',
+    }),
+    chatId: 'oc_chat_stagger',
+    storePath,
+    now,
+    secrets: [secret],
+    supersededPatchConcurrency: 4,
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.superseded_request_ids, [
+    'req_stagger_0',
+    'req_stagger_1',
+    'req_stagger_2',
+    'req_stagger_3',
+    'req_stagger_4',
+  ]);
+  // om_stagger_2 finishes before om_stagger_0, yet errors must follow input order.
+  assert.ok(completionOrder.indexOf('om_stagger_2') < completionOrder.indexOf('om_stagger_0'));
+  assert.deepEqual(
+    result.superseded_patch_errors.map((e) => e.request_id),
+    ['req_stagger_0', 'req_stagger_2', 'req_stagger_4'],
+  );
+  assert.deepEqual(
+    result.superseded_patch_errors.map((e) => e.message_id),
+    ['om_stagger_0', 'om_stagger_2', 'om_stagger_4'],
+  );
+  assert.ok(result.superseded_patch_errors[0].error.includes('[REDACTED]'));
+  assert.ok(result.superseded_patch_errors[1].error.includes('[REDACTED]'));
+  assert.equal(JSON.stringify(result).includes(secret), false);
+});
+
+test('sendDecisionRequest does not head-of-line block on a slow card and isolates missing message_id or render errors', async (t) => {
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'store.json');
+  const now = () => '2026-12-17T16:20:00.000Z';
+
+  let slowFinished = false;
+  const completedBeforeSlow = [];
+  const patchedIds = [];
+  const client = {
+    im: {
+      message: {
+        create: async () => ({ code: 0, data: { message_id: 'om_new_iso' } }),
+        patch: async (args) => {
+          const messageId = args.path.message_id;
+          patchedIds.push(messageId);
+          if (messageId === 'om_slow') {
+            await new Promise((resolve) => setTimeout(resolve, 120));
+            slowFinished = true;
+            return { code: 0 };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          if (!slowFinished) completedBeforeSlow.push(messageId);
+          return { code: 0 };
+        },
+      },
+    },
+  };
+
+  const validRequest = normalized({
+    request_id: 'req_valid',
+    subject_id: 'pr:acme/service#iso',
+    subject_revision: 'rev1',
+  });
+  const baseRecord = {
+    invalidated_reason: 'superseded',
+    superseded_by: 'req_new_iso',
+    invalidated_at: now(),
+  };
+  let savedRecord = null;
+  const fakeStore = {
+    registerAndSupersede: (req, meta) => {
+      savedRecord = {
+        request_id: req.request_id,
+        status: 'pending',
+        message_id: meta.message_id,
+        chat_id: meta.chat_id,
+        request: req,
+      };
+      return {
+        record: savedRecord,
+        superseded: [
+          { request_id: 'req_slow', message_id: 'om_slow', request: validRequest, record: baseRecord },
+          { request_id: 'req_no_msg', message_id: null, request: validRequest, record: baseRecord },
+          { request_id: 'req_bad_render', message_id: 'om_bad_render', request: null, record: baseRecord },
+          { request_id: 'req_fast_1', message_id: 'om_fast_1', request: validRequest, record: baseRecord },
+          { request_id: 'req_fast_2', message_id: 'om_fast_2', request: validRequest, record: baseRecord },
+          { request_id: 'req_fast_3', message_id: 'om_fast_3', request: validRequest, record: baseRecord },
+        ],
+      };
+    },
+    getStatus: () => ({
+      found: true,
+      status: savedRecord.status,
+      message_id: savedRecord.message_id,
+      chat_id: savedRecord.chat_id,
+    }),
+    get: () => savedRecord,
+  };
+
+  const result = await sendDecisionRequest({
+    client,
+    request: normalized({
+      request_id: 'req_new_iso',
+      subject_id: 'pr:acme/service#iso',
+      subject_revision: 'rev2',
+    }),
+    chatId: 'oc_chat_iso',
+    storePath,
+    now,
+    storeFactory: () => fakeStore,
+    readbackStore: fakeStore,
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.superseded_request_ids, [
+    'req_slow',
+    'req_no_msg',
+    'req_bad_render',
+    'req_fast_1',
+    'req_fast_2',
+    'req_fast_3',
+  ]);
+  // Entry without message_id is never patched, and render failure never calls patch.
+  assert.equal(patchedIds.includes(null), false);
+  assert.equal(patchedIds.includes('om_bad_render'), false);
+  assert.deepEqual([...patchedIds].sort(), ['om_fast_1', 'om_fast_2', 'om_fast_3', 'om_slow']);
+  // Fast cards completed while om_slow was still in flight.
+  assert.deepEqual([...completedBeforeSlow].sort(), ['om_fast_1', 'om_fast_2', 'om_fast_3']);
+  // Render error is isolated and surfaced in superseded_patch_errors.
+  assert.equal(result.superseded_patch_errors.length, 1);
+  assert.equal(result.superseded_patch_errors[0].request_id, 'req_bad_render');
+  assert.equal(result.superseded_patch_errors[0].message_id, 'om_bad_render');
+  assert.ok(result.superseded_patch_errors[0].error.length > 0);
 });

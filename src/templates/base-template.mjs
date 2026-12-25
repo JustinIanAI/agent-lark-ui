@@ -290,6 +290,8 @@ export class BaseDecisionTemplate {
     this.sourceBotCheckOwnProperty = config.sourceBotCheckOwnProperty ?? true;
     this.optionsErrorsAsMissing = config.optionsErrorsAsMissing ?? false;
     this.useDecisionSurfaceComposer = config.useDecisionSurfaceComposer ?? false;
+    this.tableErrorField = config.tableErrorField ?? null;
+    this.tableErrorValueLabel = config.tableErrorValueLabel ?? null;
     this.jsonSchema = config.jsonSchema ?? null;
     this.minimalExample = config.minimalExample ?? null;
   }
@@ -441,6 +443,20 @@ export class BaseDecisionTemplate {
    * @returns {{ message: string, code: string, field: string }}
    */
   formatRenderError(error) {
+    if (this.tableErrorField) {
+      const isTableError =
+        error?.name === 'TableSpecError' ||
+        error?.name === 'BlocksValidationError' ||
+        /table/i.test(error?.message ?? '');
+      if (isTableError) {
+        const label = this.tableErrorValueLabel ?? this.tableErrorField;
+        return {
+          message: `comparison table exceeds safe TableSpec limits; shorten ${label} values`,
+          code: error?.code ?? 'COMPILE_ERROR',
+          field: this.tableErrorField,
+        };
+      }
+    }
     return {
       message: error instanceof Error ? error.message : 'card rendering failed',
       code: error?.code ?? 'COMPILE_ERROR',

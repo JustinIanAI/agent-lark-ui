@@ -13,6 +13,7 @@ import { BaseDecisionTemplate, MAX_REQUEST_ID, REQUEST_ID_RE, buildEnvelopeJsonS
 import { isSafeHttpUrlValue, pickSafeUrl, safeText } from './example-safe.mjs';
 import { sanitizeTemplateUrl } from './sanitize.mjs';
 import {
+  appendTrailingBlocks,
   checkSparseArray,
   chunkMarkdown,
   deepFreeze,
@@ -916,29 +917,7 @@ class ReleaseApprovalTemplate extends BaseDecisionTemplate {
       });
     }
 
-    if (evidenceMarkdown !== null) {
-      const chunks = chunkMarkdown(evidenceMarkdown, BLOCK_MARKDOWN_CHUNK);
-      chunks.forEach((markdown, index) => {
-        blocks.push({
-          type: 'collapsible',
-          title: chunks.length === 1 ? '查看完整证据' : `查看完整证据 (${index + 1}/${chunks.length})`,
-          expanded: false,
-          markdown,
-        });
-      });
-    }
-
-    for (const image of request.images) {
-      const block = { type: 'image', img_key: image.img_key };
-      if (image.alt !== undefined) block.alt = image.alt;
-      blocks.push(block);
-    }
-
-    for (const table of request.tables) {
-      blocks.push({ type: 'table', table });
-    }
-
-    return blocks;
+    return appendTrailingBlocks(blocks, { evidenceMarkdown, request, chunkLimit: BLOCK_MARKDOWN_CHUNK });
   }
 
   getSubjectBinding(prepared) {

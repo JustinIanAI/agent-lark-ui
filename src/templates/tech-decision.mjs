@@ -9,16 +9,17 @@
 
 import { MAX_BLOCK_MARKDOWN } from '../blocks.mjs';
 import { BaseDecisionTemplate, MAX_REQUEST_ID, REQUEST_ID_RE, buildEnvelopeJsonSchema } from './base-template.mjs';
-import { generateCandidate, isSafeHttpUrlValue, pickCandidate, pickSafeUrl, safeText } from './example-safe.mjs';
+import { isSafeHttpUrlValue, pickSafeUrl, safeText } from './example-safe.mjs';
 import { sanitizeTemplateUrl } from './sanitize.mjs';
 import {
+  appendTrailingBlocks,
+  buildComparisonTable,
   checkSparseArray,
   chunkMarkdown,
   deepFreeze,
   ensureTechOptionalText,
   ensureTechText,
   errorEntry,
-  isHttpUrl,
   isPlainObject,
   missingEntry,
   normalizeMultiline,
@@ -27,7 +28,9 @@ import {
   repairTechStringList,
   requiredText,
   safeTechIdentifier,
+  safeUniqueOptionName,
   truncateText,
+  validateDecision,
 } from './shared.mjs';
 
 export const TECH_DECISION_TEMPLATE = 'tech-decision';
@@ -94,79 +97,13 @@ const REQUIRED_DOMAIN_FIELDS = Object.freeze([
   'recommendation_rationale',
   'reversibility',
 ]);
-const DECISION_FIELDS = Object.freeze(['id', 'title', 'revision', 'url']);
 const ALTERNATIVE_FIELDS = Object.freeze(['name', 'pros', 'cons', 'summary', 'cost', 'risk']);
-const DECISION_HINT = `Allowed decision fields: ${DECISION_FIELDS.join(', ')}.`;
 const ALTERNATIVE_HINT = `Allowed alternative fields: ${ALTERNATIVE_FIELDS.join(', ')}.`;
-
-function validateDecision(decision, missing, errors) {
-  const nestedHint = 'Provide decision: { id, title, revision?, url? }.';
-  if (decision === undefined || decision === null) {
-    missing.push(missingEntry('decision', 'is required', nestedHint));
-    missing.push(missingEntry('decision.id', 'is required', 'Provide decision.id.'));
-    missing.push(missingEntry('decision.title', 'is required', 'Provide decision.title.'));
-    return null;
-  }
-  if (!isPlainObject(decision)) {
-    missing.push(missingEntry('decision', 'must be a plain object', nestedHint));
-    missing.push(missingEntry('decision.id', 'is required', 'Provide decision.id.'));
-    missing.push(missingEntry('decision.title', 'is required', 'Provide decision.title.'));
-    return null;
-  }
-  for (const key of Object.keys(decision)) {
-    if (FORBIDDEN_KEYS.has(key)) continue;
-    if (!DECISION_FIELDS.includes(key)) {
-      errors.push(errorEntry('decision', 'UNKNOWN_FIELD', 'is not part of tech-decision.decision', DECISION_HINT));
-    }
-  }
-
-  const id = requiredText(missing, decision.id, 'decision.id', {
-    max: MAX_DECISION_ID,
-    pattern: REQUEST_ID_RE,
-    patternWhy: 'must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric',
-    hint: 'Provide decision.id as a stable decision identifier, e.g. "TD-001".',
-  });
-  const title = requiredText(missing, decision.title, 'decision.title', {
-    max: MAX_DECISION_TITLE,
-    hint: 'Provide a concise decision title (max 300 chars).',
-  });
-
-  let revision;
-  if (decision.revision !== undefined) {
-    revision = optionalText(errors, decision.revision, 'decision.revision', {
-      max: MAX_DECISION_REVISION,
-      pattern: REQUEST_ID_RE,
-      patternWhy: 'must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric',
-      hint: 'Provide decision.revision as a short revision identifier (max 128 chars).',
-    });
-  }
-
-  let url;
-  if (decision.url !== undefined) {
-    if (typeof decision.url !== 'string') {
-      errors.push(
-        errorEntry('decision.url', 'INVALID_TYPE', 'must be a string', 'Provide decision.url as an http(s) URL.'),
-      );
-    } else if (!isHttpUrl(decision.url)) {
-      errors.push(
-        errorEntry(
-          'decision.url',
-          'INVALID_URL',
-          'must be an http(s) URL',
-          'Provide decision.url as a full http(s) URL (max 2000 chars).',
-        ),
-      );
-    } else {
-      url = decision.url.trim();
-    }
-  }
-
-  if (id === null || title === null) return null;
-  const normalized = { id, title };
-  if (revision !== null && revision !== undefined) normalized.revision = revision;
-  if (url !== undefined) normalized.url = url;
-  return normalized;
-}
+const ALTERNATIVE_NAME_OPTIONS = Object.freeze({
+  seedPrefixes: Object.freeze(['Alternative', 'Option']),
+  fallbackPrefix: 'Option',
+  maxLength: MAX_ALT_NAME,
+});
 
 function validateAlternativeItems(value, field, label, missing, errors) {
   const hint = `Provide alternatives[].${label} as 1-10 concise strings (each <= 500 chars).`;
@@ -366,35 +303,6 @@ function validateAlternativeList(alternatives, missing, errors) {
   return { list, names, namesComplete, structural: true };
 }
 
-function buildComparisonTable(alternatives) {
-  const hasSummary = alternatives.some((alt) => alt.summary !== undefined);
-  const hasRiskCost = alternatives.some((alt) => alt.risk !== undefined || alt.cost !== undefined);
-  const columns = [{ name: 'option', display_name: '方案' }];
-  if (hasSummary) columns.push({ name: 'summary', display_name: '概述' });
-  columns.push({ name: 'pros', display_name: '优点' }, { name: 'cons', display_name: '缺点' });
-  if (hasRiskCost) columns.push({ name: 'risk_cost', display_name: '风险 / 成本' });
-  const rows = alternatives.map((alt) => {
-    const row = {
-      option: alt.name,
-      pros: alt.pros.map((item) => `- ${item}`).join('\n'),
-      cons: alt.cons.map((item) => `- ${item}`).join('\n'),
-    };
-    if (hasSummary) row.summary = alt.summary ?? '';
-    if (hasRiskCost) {
-      const lines = [];
-      if (alt.risk !== undefined) lines.push(`风险：${alt.risk}`);
-      if (alt.cost !== undefined) lines.push(`成本：${alt.cost}`);
-      row.risk_cost = lines.join('\n');
-    }
-    return row;
-  });
-  return {
-    title: '方案对比',
-    columns,
-    rows,
-  };
-}
-
 export const TECH_DECISION_JSON_SCHEMA = buildEnvelopeJsonSchema({
   $id: 'https://agent-lark-ui.dev/schemas/tech-decision-v1.json',
   title: 'agent-lark-ui tech-decision template input',
@@ -545,44 +453,9 @@ export const TECH_DECISION_MINIMAL_EXAMPLE = deepFreeze({
   ],
 });
 
-function safeAlternativeName(secrets, used, index) {
-  const seeds = [
-    `Alternative ${String.fromCharCode(65 + (index % 26))}`,
-    `Option ${String.fromCharCode(65 + (index % 26))}`,
-  ];
-  for (const seed of seeds) {
-    if (
-      seed.trim() !== '' &&
-      seed.length <= MAX_ALT_NAME &&
-      !SINGLE_LINE_CONTROL_RE.test(seed) &&
-      !used.has(seed.trim()) &&
-      pickCandidate([seed], secrets, { maxLength: MAX_ALT_NAME }) !== null
-    ) {
-      return seed.trim();
-    }
-  }
-  const generated =
-    generateCandidate(
-      {
-        alphabet: 'abcdefghijklmnopqrstuvwxyz',
-        length: Math.min(16, MAX_ALT_NAME),
-        minLength: 1,
-        maxLength: MAX_ALT_NAME,
-      },
-      secrets,
-    ) ?? `Option${index + 1}`;
-  let candidate = generated;
-  let suffix = 1;
-  while (used.has(candidate) && candidate.length < MAX_ALT_NAME) {
-    candidate = `${generated.slice(0, MAX_ALT_NAME - String(suffix).length)}${suffix}`;
-    suffix += 1;
-  }
-  return candidate;
-}
-
 function buildFallbackTechExample(secrets) {
-  const first = safeAlternativeName(secrets, new Set(), 0);
-  const second = safeAlternativeName(secrets, new Set([first]), 1);
+  const first = safeUniqueOptionName(secrets, new Set(), 0, ALTERNATIVE_NAME_OPTIONS);
+  const second = safeUniqueOptionName(secrets, new Set([first]), 1, ALTERNATIVE_NAME_OPTIONS);
   return {
     request_id: safeTechIdentifier(
       secrets,
@@ -714,11 +587,11 @@ function repairTechDecisionExample(sanitized, secrets) {
       name.length > MAX_ALT_NAME ||
       SINGLE_LINE_CONTROL_RE.test(name)
     ) {
-      name = safeAlternativeName(secrets, usedNames, index);
+      name = safeUniqueOptionName(secrets, usedNames, index, ALTERNATIVE_NAME_OPTIONS);
     } else {
       const trimmed = name.trim();
       if (usedNames.has(trimmed)) {
-        name = safeAlternativeName(secrets, usedNames, index);
+        name = safeUniqueOptionName(secrets, usedNames, index, ALTERNATIVE_NAME_OPTIONS);
       } else {
         name = trimmed;
       }
@@ -775,6 +648,8 @@ class TechDecisionTemplate extends BaseDecisionTemplate {
       exampleBot: 'tech-lead',
       exampleRequestId: 'req_tech_decision_123',
       redactTemplate: false,
+      tableErrorField: 'alternatives',
+      tableErrorValueLabel: 'alternatives',
       jsonSchema: TECH_DECISION_JSON_SCHEMA,
       minimalExample: TECH_DECISION_MINIMAL_EXAMPLE,
     });
@@ -805,7 +680,10 @@ class TechDecisionTemplate extends BaseDecisionTemplate {
   }
 
   validateDomainFields(input, missing, errors) {
-    const decision = validateDecision(input.decision, missing, errors);
+    const decision = validateDecision(input.decision, missing, errors, {
+      templateName: TECH_DECISION_TEMPLATE,
+      exampleId: 'TD-001',
+    });
 
     const problemStatement = requiredText(missing, input.problem_statement, 'problem_statement', {
       max: MAX_PROBLEM,
@@ -930,7 +808,7 @@ class TechDecisionTemplate extends BaseDecisionTemplate {
 
     blocks.push({
       type: 'table',
-      table: buildComparisonTable(alternatives),
+      table: buildComparisonTable(alternatives, { title: '方案对比', includeCost: true }),
     });
 
     let reversibilityMarkdown = reversibility;
@@ -956,44 +834,7 @@ class TechDecisionTemplate extends BaseDecisionTemplate {
       });
     }
 
-    if (evidenceMarkdown !== null) {
-      const chunks = chunkMarkdown(evidenceMarkdown, BLOCK_MARKDOWN_CHUNK);
-      chunks.forEach((markdown, index) => {
-        blocks.push({
-          type: 'collapsible',
-          title: chunks.length === 1 ? '查看完整证据' : `查看完整证据 (${index + 1}/${chunks.length})`,
-          expanded: false,
-          markdown,
-        });
-      });
-    }
-
-    for (const image of request.images) {
-      const block = { type: 'image', img_key: image.img_key };
-      if (image.alt !== undefined) block.alt = image.alt;
-      blocks.push(block);
-    }
-
-    for (const table of request.tables) {
-      blocks.push({ type: 'table', table });
-    }
-
-    return blocks;
-  }
-
-  formatRenderError(error) {
-    const isTableError =
-      error?.name === 'TableSpecError' ||
-      error?.name === 'BlocksValidationError' ||
-      /table/i.test(error?.message ?? '');
-    if (isTableError) {
-      return {
-        message: 'comparison table exceeds safe TableSpec limits; shorten alternatives values',
-        code: error?.code ?? 'COMPILE_ERROR',
-        field: 'alternatives',
-      };
-    }
-    return super.formatRenderError(error);
+    return appendTrailingBlocks(blocks, { evidenceMarkdown, request, chunkLimit: BLOCK_MARKDOWN_CHUNK });
   }
 
   getSubjectBinding(prepared) {

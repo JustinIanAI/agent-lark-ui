@@ -931,15 +931,32 @@ the decision loop without a webhook.
 ## 3.2 Durable inbound inbox — Doorbell + Pull/Ack (v0.9.1 Slice 1)
 
 When `AGENT_LARK_INBOUND_INBOX_DIR` is set, the bridge persists each inbound
-event before dispatch in an immutable, revisioned local inbox
-(`<inboxDir>/i-<sha256_hex(canonicalJSON([message_id]))>.r<6-digit>.json`,
-mode `0600`; per-chat sweep cursors under `watermarks/`). Writers publish a
-fully written temp file via exists-only `linkSync` CAS (never `renameSync`);
-the entire envelope is scrubbed before every write. Delivery states are
-`received` → `in_flight` → `dispatched` → `acked`, plus terminal
-`dead_letter`; enrichment is a separate fenced lease `pending` → `claimed` →
-`done | failed`. A group is dispatchable only when every member is `received`
-with enrichment `done` or `failed`.
+event before dispatch in an immutable, revisioned local inbox partitioned into
+private (`0700`) subdirectories: active records (`received`, `in_flight`,
+`dispatched`) live under
+`<inboxDir>/active/i-<sha256_hex(canonicalJSON([message_id]))>.r<6-digit>.json`
+(mode `0600`), terminal records (`acked`, `recalled`, `dead_letter`, including
+post-terminal recall annotations) live under
+`<inboxDir>/terminal/i-<sha256_hex(canonicalJSON([message_id]))>.r<6-digit>.json`
+(mode `0600`), and per-chat sweep cursors remain under `watermarks/`. Legacy
+flat-directory files directly under `<inboxDir>/` remain readable as a
+backward-compatible fallback until migrated or expired. Writers publish a fully
+written temp file via exists-only `linkSync` CAS (never `renameSync`); the
+entire envelope is scrubbed before every write. When a record transitions into a
+terminal state, the terminal revision is published into `terminal/` and, after
+post-link verification succeeds, superseded revisions in `active/` (and legacy
+root) are unlinked best-effort (`gc()` cleans any remaining stale `active/`
+copies left after a crash). Hot-path scans (`snapshot()`, `peekUnacked()`,
+`claimInboundQueue()`) read only `active/` plus any legacy root files, keeping
+idle ticks and non-threaded claims O(active); `resolveAppendOf()` consults
+`terminal/` only when `appendMerge` is enabled and the candidate batch has a
+non-empty `root_id`, while point lookups (`recordFor()`, `enqueue()`,
+`ackInboundMessages()`, `markRecalled()`) and full-history operations
+(`status()`, `listByChat()`, `gc()`) read across `active/`, `terminal/`, and
+legacy root. Delivery states are `received` → `in_flight` → `dispatched` →
+`acked`, plus terminal `recalled` and `dead_letter`; enrichment is a separate
+fenced lease `pending` → `claimed` → `done | failed`. A group is dispatchable
+only when every member is `received` with enrichment `done` or `failed`.
 
 **Context hints.** Derived inbound payloads and durable inbox records carry the
 additive deterministic `context_hint` (`src/context-hint.mjs`):

@@ -1084,7 +1084,8 @@ test('S1-T3: re-delivering the same event is idempotent (one record file)', asyn
   });
   await handler(makeEvent());
   await handler(makeEvent());
-  const files = fs.readdirSync(inbox.dir).filter((name) => name.endsWith('.json'));
+  const activeDir = path.join(inbox.dir, 'active');
+  const files = (fs.existsSync(activeDir) ? fs.readdirSync(activeDir) : []).filter((name) => name.endsWith('.json'));
   assert.equal(files.length, 1);
 });
 

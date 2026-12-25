@@ -11,6 +11,8 @@ import { createHash } from 'node:crypto';
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
+const CONTROL_CHAR_RE_GLOBAL = /[\u0000-\u001f\u007f-\u009f]+/g;
 const UNSAFE_URL_RE = /[\s()[\]<>`\\]/;
 const DEFAULT_MAX_URL = 2000;
 
@@ -120,6 +122,21 @@ export function checkString(errors, value, path, { max = undefined, allowEmpty =
  */
 export function sha256Hex(value) {
   return createHash('sha256').update(String(value), 'utf8').digest('hex');
+}
+
+/**
+ * Sanitize text onto a single bounded line by replacing C0/C1 control
+ * characters with spaces (optionally collapsing whitespace runs).
+ *
+ * @param {unknown} text
+ * @param {number} [limit]
+ * @param {{ collapseWhitespace?: boolean }} [options]
+ * @returns {string}
+ */
+export function oneLine(text, limit = 300, { collapseWhitespace = false } = {}) {
+  let value = String(text ?? '').replace(CONTROL_CHAR_RE_GLOBAL, ' ');
+  if (collapseWhitespace) value = value.replace(/\s+/g, ' ');
+  return value.trim().slice(0, limit);
 }
 
 /**

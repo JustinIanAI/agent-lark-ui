@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   CHANNEL_INTERFACE_VERSION,
+  CHANNEL_OPTIONAL_METHODS,
   CHANNEL_REQUIRED_METHODS,
   CHANNEL_SLOTS,
   ChannelAdapterError,
@@ -47,6 +48,7 @@ function makeFakeFeishuClient() {
     create: [],
     patch: [],
     reply: [],
+    delete: [],
     reactionCreate: [],
     reactionDelete: [],
   };
@@ -70,6 +72,10 @@ function makeFakeFeishuClient() {
             code: 0,
             data: { message_id: `om_reply_${calls.reply.length}` },
           };
+        },
+        async delete(args) {
+          calls.delete.push(args);
+          return { code: 0, data: {} };
         },
       },
       messageReaction: {
@@ -97,6 +103,7 @@ test('channel contract validates capabilities, freezes descriptors and reserves 
     'removeReaction',
     'completeReaction',
   ]);
+  assert.deepEqual(CHANNEL_OPTIONAL_METHODS, ['sendDecisionCard', 'recallMessage']);
   assert.equal(Object.isFrozen(CHANNEL_SLOTS), true);
   assert.equal(CHANNEL_SLOTS.feishu.implemented, true);
   assert.equal(CHANNEL_SLOTS.wecom.implemented, false);
@@ -258,6 +265,11 @@ test('createFeishuChannel wraps send, patch, reply and reaction capabilities', a
   assert.equal(completed.ok, true);
   assert.equal(completed.added, 1);
   assert.equal(calls.reactionCreate[1].data.reaction_type.emoji_type, 'DONE');
+
+  assert.equal(channel.capabilities.features.recall, true);
+  const recalled = await channel.recallMessage({ messageId: 'om_create_1' });
+  assert.deepEqual(recalled, { ok: true, message_id: 'om_create_1' });
+  assert.deepEqual(calls.delete[0], { path: { message_id: 'om_create_1' } });
 });
 
 test('createFeishuChannel fails closed and scrubs secrets from errors', async () => {
@@ -266,8 +278,11 @@ test('createFeishuChannel fails closed and scrubs secrets from errors', async ()
   const channel = createFeishuChannel({ client });
   await assert.rejects(() => channel.sendCard({ chatId: '', card: {} }), ChannelAdapterError);
   await assert.rejects(() => channel.patchCard({ messageId: '', card: {} }), ChannelAdapterError);
+  await assert.rejects(() => channel.recallMessage({ messageId: '' }), ChannelAdapterError);
+  await assert.rejects(() => channel.recallMessage({ messageId: 'om_1', extra: true }), ChannelAdapterError);
   assert.equal(calls.create.length, 0);
   assert.equal(calls.patch.length, 0);
+  assert.equal(calls.delete.length, 0);
 
   const secret = 's3cr3t-channel-value';
   const failing = createFeishuChannel({

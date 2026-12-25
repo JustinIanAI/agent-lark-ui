@@ -11,6 +11,7 @@ import { isPlainObject } from '../internal/utils.mjs';
 import { deliverReply } from '../reply-delivery.mjs';
 import { sendDecisionRequest } from '../decision-delivery.mjs';
 import { addMessageReaction, completeMessageReaction, removeMessageReaction } from '../reactions.mjs';
+import { recallOutboundMessage } from '../recall-delivery.mjs';
 import { normalizeSecrets, scrubConfiguredSecrets } from '../secret-scrub.mjs';
 import { CHANNEL_INTERFACE_VERSION, ChannelAdapterError, defineChannelAdapter } from './contract.mjs';
 
@@ -303,6 +304,23 @@ export function createFeishuChannel({ client = undefined, secrets = [], config =
     }
   };
 
+  const recallMessage = async (options) => {
+    assertOptionsObject(options, 'recallMessage');
+    assertAllowedKeys(options, ['messageId'], 'recallMessage');
+    const { messageId } = options;
+    assertString(messageId, 'recallMessage messageId');
+    try {
+      const result = await recallOutboundMessage({
+        client,
+        messageId,
+        secrets: secretList,
+      });
+      return scrubDeep(result);
+    } catch (error) {
+      throw wrapActionError('recallMessage', error);
+    }
+  };
+
   return defineChannelAdapter({
     id: 'feishu',
     capabilities: {
@@ -320,12 +338,14 @@ export function createFeishuChannel({ client = undefined, secrets = [], config =
         images: true,
         tables: true,
         forms: true,
+        recall: true,
       },
     },
     sendCard,
     sendDecisionCard,
     patchCard,
     reply,
+    recallMessage,
     addReaction,
     removeReaction,
     completeReaction,

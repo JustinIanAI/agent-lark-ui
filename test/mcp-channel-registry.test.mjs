@@ -155,6 +155,7 @@ test('layering boundaries: feishu adapter and MCP handlers have zero forbidden i
     '../decision-delivery.mjs',
     '../internal/utils.mjs',
     '../reactions.mjs',
+    '../recall-delivery.mjs',
     '../reply-delivery.mjs',
     '../secret-scrub.mjs',
     './contract.mjs',

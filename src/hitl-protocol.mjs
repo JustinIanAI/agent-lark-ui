@@ -12,7 +12,7 @@
  * Pure functions only: no I/O, no credentials.
  */
 
-import { normalizeTableSpec } from './table-card.mjs';
+import { normalizeTableSpec } from './table-spec.mjs';
 import { checkString, isPlainObject, issue } from './internal/utils.mjs';
 
 export const PROTOCOL_VERSION = 'agent_hitl_v1';

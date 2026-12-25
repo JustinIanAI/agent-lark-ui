@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import {
+  SDK_DIRECT_IMPORT_ALLOWLIST,
+  analyzeArchitecture,
+  classifyLayer,
+  collectImports,
+} from '../scripts/check-arch.mjs';
+
+function makeTempFixture(t, files) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-arch-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const [relPath, content] of Object.entries(files)) {
+    const full = path.join(dir, relPath);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content, 'utf8');
+  }
+  return dir;
+}
+
+test('real repository passes check:arch across src/, bin/, and scripts/ (126+ modules)', () => {
+  const result = analyzeArchitecture();
+  assert.equal(result.errors.length, 0, `Unexpected architecture violations:\n${result.errors.join('\n')}`);
+  assert.equal(result.cycles.length, 0);
+  assert.ok(result.moduleCount >= 126, `Expected >= 126 scanned modules, got ${result.moduleCount}`);
+
+  const scannedPaths = [...result.graph.keys()];
+  assert.ok(scannedPaths.some((p) => p.startsWith('src/')));
+  assert.ok(scannedPaths.some((p) => p.startsWith('bin/')));
+  assert.ok(scannedPaths.some((p) => p.startsWith('scripts/')));
+
+  // Confirm all five historical inversions are gone.
+  assert.equal(result.graph.get('src/hitl-protocol.mjs')?.includes('src/table-card.mjs'), false);
+  assert.equal(result.graph.get('src/config.mjs')?.includes('src/adapters/webhook.mjs'), false);
+  assert.equal(result.graph.get('src/config.mjs')?.includes('src/media.mjs'), false);
+  assert.equal(result.graph.get('src/config.mjs')?.includes('src/sdk.mjs'), false);
+  assert.equal(result.graph.get('src/decision-delivery.mjs')?.includes('src/cli-helpers.mjs'), false);
+  assert.equal(result.graph.get('src/reply-delivery.mjs')?.includes('src/cli-helpers.mjs'), false);
+  assert.equal(result.graph.get('src/recall-delivery.mjs')?.includes('src/sdk.mjs'), false);
+  assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/config.mjs'), false);
+});
+
+test('shared default constants stay in sync across leaf defaults and re-exporters', async () => {
+  const defaults = await import('../src/internal/defaults.mjs');
+  const sdk = await import('../src/sdk.mjs');
+  const media = await import('../src/media.mjs');
+  const webhook = await import('../src/adapters/webhook.mjs');
+
+  assert.equal(defaults.DEFAULT_FEISHU_API_TIMEOUT_MS, sdk.DEFAULT_FEISHU_API_TIMEOUT_MS);
+  assert.equal(defaults.DEFAULT_MEDIA_STREAM_TIMEOUT_MS, media.DEFAULT_MEDIA_STREAM_TIMEOUT_MS);
+  assert.equal(defaults.DEFAULT_WEBHOOK_MAX_RETRIES, webhook.DEFAULT_WEBHOOK_MAX_RETRIES);
+  assert.deepEqual(defaults.WEBHOOK_FORMATS, webhook.WEBHOOK_FORMATS);
+});
+
+test('check:arch rejects synthetic bare import of @larksuiteoapi/node-sdk (static and dynamic)', (t) => {
+  const rootDir = makeTempFixture(t, {
+    'src/config.mjs': `import * as lark from '@larksuiteoapi/node-sdk';\nexport const x = lark;\n`,
+    'scripts/demo.mjs': `export async function run() { return import('@larksuiteoapi/node-sdk'); }\n`,
+  });
+
+  const result = analyzeArchitecture({ rootDir });
+  assert.ok(
+    result.errors.some(
+      (err) =>
+        err.includes('BARE_PACKAGE_VIOLATION') &&
+        err.includes('src/config.mjs') &&
+        err.includes('[protocol]') &&
+        err.includes('@larksuiteoapi/node-sdk'),
+    ),
+    `Expected static bare import violation, got: ${JSON.stringify(result.errors)}`,
+  );
+  assert.ok(
+    result.errors.some(
+      (err) =>
+        err.includes('BARE_PACKAGE_VIOLATION') &&
+        err.includes('scripts/demo.mjs') &&
+        err.includes('[scripts]') &&
+        err.includes('@larksuiteoapi/node-sdk'),
+    ),
+    `Expected dynamic bare import violation, got: ${JSON.stringify(result.errors)}`,
+  );
+});
+
+test('check:arch rejects synthetic direct src/sdk.mjs import outside ratcheted allowlist', (t) => {
+  const rootDir = makeTempFixture(t, {
+    'src/sdk.mjs': `export const SDK_PACKAGE = '@larksuiteoapi/node-sdk';\n`,
+    'src/recall-delivery.mjs': `import { SDK_PACKAGE } from './sdk.mjs';\nexport const pkg = SDK_PACKAGE;\n`,
+  });
+
+  const result = analyzeArchitecture({ rootDir });
+  assert.ok(
+    result.errors.some(
+      (err) =>
+        err.includes('SDK_BOUNDARY_VIOLATION') &&
+        err.includes('src/recall-delivery.mjs') &&
+        err.includes('src/sdk.mjs'),
+    ),
+    `Expected SDK_BOUNDARY_VIOLATION, got: ${JSON.stringify(result.errors)}`,
+  );
+});
+
+test('check:arch rejects synthetic transitive src/channels/ -> src/cli-helpers.mjs edge', (t) => {
+  const rootDir = makeTempFixture(t, {
+    'src/cli-helpers.mjs': `export class UsageError extends Error {}\n`,
+    'src/reply-delivery.mjs': `import { UsageError } from './cli-helpers.mjs';\nexport function deliver() { return new UsageError('x'); }\n`,
+    'src/channels/demo.mjs': `import { deliver } from '../reply-delivery.mjs';\nexport const run = deliver;\n`,
+  });
+
+  const result = analyzeArchitecture({ rootDir });
+  assert.ok(
+    result.errors.some(
+      (err) =>
+        err.includes('TRANSITIVE_LAYER_VIOLATION') &&
+        err.includes('src/channels/demo.mjs [channels]') &&
+        err.includes('src/cli-helpers.mjs [cli]') &&
+        err.includes('src/channels/demo.mjs -> src/reply-delivery.mjs -> src/cli-helpers.mjs'),
+    ),
+    `Expected transitive channels -> cli violation, got: ${JSON.stringify(result.errors)}`,
+  );
+});
+
+test('check:arch rejects synthetic bin/ -> src/internal/ violation', (t) => {
+  const rootDir = makeTempFixture(t, {
+    'src/internal/utils.mjs': `export const ok = true;\n`,
+    'bin/agent-lark-demo.mjs': `import { ok } from '../src/internal/utils.mjs';\nconsole.log(ok);\n`,
+  });
+
+  const result = analyzeArchitecture({ rootDir });
+  assert.ok(
+    result.errors.some(
+      (err) =>
+        err.includes('LAYER_VIOLATION') &&
+        err.includes('bin/agent-lark-demo.mjs [bin]') &&
+        err.includes('src/internal/utils.mjs [internal]'),
+    ),
+    `Expected bin -> internal LAYER_VIOLATION, got: ${JSON.stringify(result.errors)}`,
+  );
+});
+
+test('check:arch rejects synthetic protocol -> card-rendering inversion and ignores node:* built-ins', (t) => {
+  const rootDir = makeTempFixture(t, {
+    'src/table-card.mjs': `import fs from 'node:fs';\nexport const render = () => fs;\n`,
+    'src/hitl-protocol.mjs': `import { render } from './table-card.mjs';\nexport const check = render;\n`,
+  });
+
+  const collected = collectImports(path.join(rootDir, 'src/table-card.mjs'), rootDir);
+  assert.deepEqual(collected.bare, []);
+  assert.equal(classifyLayer('src/hitl-protocol.mjs'), 'protocol');
+  assert.equal(classifyLayer('src/table-card.mjs'), 'card-rendering');
+
+  const result = analyzeArchitecture({ rootDir });
+  assert.ok(
+    result.errors.some(
+      (err) =>
+        err.includes('LAYER_VIOLATION') &&
+        err.includes('src/hitl-protocol.mjs [protocol]') &&
+        err.includes('src/table-card.mjs [card-rendering]'),
+    ),
+    `Expected protocol -> card-rendering LAYER_VIOLATION, got: ${JSON.stringify(result.errors)}`,
+  );
+});

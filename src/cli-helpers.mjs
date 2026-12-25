@@ -17,19 +17,14 @@ import {
   resolveEnvFilePath,
   resolveReactionEmoji,
 } from './config.mjs';
+import { UsageError } from './internal/errors.mjs';
+import { oneLine } from './internal/utils.mjs';
 import { scrubConfiguredSecrets } from './security/redact.mjs';
 
 const DEFAULT_SKIP_FLAGS = new Set(['--help', '-h', '--dry-run']);
 const DEFAULT_TARGET_FLAGS = new Set(['--message-id', '--chat-id']);
-// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
-const CONTROL_CHAR_RE_GLOBAL = /[\u0000-\u001f\u007f-\u009f]+/g;
 
-export class UsageError extends Error {
-  constructor(message) {
-    super(message);
-    this.name = 'UsageError';
-  }
-}
+export { UsageError, oneLine };
 
 /**
  * Extract the flag name from a CLI token (stripping any `=value` suffix on
@@ -244,21 +239,6 @@ export function parseWrapperMetaFlags(argv, { stdout = undefined, usageText = un
     return 0;
   }
   return null;
-}
-
-/**
- * Sanitize text onto a single bounded line by replacing C0/C1 control
- * characters with spaces (optionally collapsing whitespace runs).
- *
- * @param {unknown} text
- * @param {number} [limit]
- * @param {{ collapseWhitespace?: boolean }} [options]
- * @returns {string}
- */
-export function oneLine(text, limit = 300, { collapseWhitespace = false } = {}) {
-  let value = String(text ?? '').replace(CONTROL_CHAR_RE_GLOBAL, ' ');
-  if (collapseWhitespace) value = value.replace(/\s+/g, ' ');
-  return value.trim().slice(0, limit);
 }
 
 /**

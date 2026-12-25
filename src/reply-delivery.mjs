@@ -7,8 +7,8 @@
  */
 
 import fs from 'node:fs';
-import { UsageError } from './cli-helpers.mjs';
 import { OFFICIAL_CARD_HEADER_COLORS, headerTemplateForIntent } from './im-capability.mjs';
+import { UsageError } from './internal/errors.mjs';
 import { parseEnvFile, resolveEnvFilePath } from './config.mjs';
 import { scrubConfiguredSecrets } from './secret-scrub.mjs';
 import { renderTableElements } from './table-card.mjs';

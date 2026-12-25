@@ -17,9 +17,9 @@ import { sanitizeError } from '../error-redact.mjs';
 import { normalizeContextHint } from '../context-hint.mjs';
 import { escapeRegExp, sleep as defaultSleep } from '../internal/utils.mjs';
 
+export { DEFAULT_WEBHOOK_MAX_RETRIES, WEBHOOK_FORMATS };
 export const WEBHOOK_TIMEOUT_MS = 15_000;
 export const WEBHOOK_RETRY_BASE_DELAY_MS = 500;
-export { DEFAULT_WEBHOOK_MAX_RETRIES, WEBHOOK_FORMATS };
 export const MAX_WEBHOOK_MAX_RETRIES = 5;
 const MAX_ERROR_BODY = 300;
 const MAX_RETRY_DELAY_MS = 8_000;

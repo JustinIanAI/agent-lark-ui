@@ -1351,10 +1351,7 @@ function emittedDataType(column, tableProfile) {
   return column.data_type;
 }
 
-function buildNativeTableElement(
-  spec,
-  { profile = undefined, warnings = undefined, tableIndex = 0, headerLines = undefined } = {},
-) {
+function buildNativeTableElement(spec, { profile = undefined, warnings = undefined, headerLines = undefined } = {}) {
   const activeProfile = profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
   const tableProfile = resolveTableProfile(activeProfile);
   const resolvedWidths = resolveColumnWidths(spec, activeProfile);
@@ -1462,7 +1459,6 @@ export function renderTableElements(
       buildNativeTableElement(spec, {
         profile: activeProfile,
         warnings,
-        tableIndex,
         headerLines,
       }),
     );

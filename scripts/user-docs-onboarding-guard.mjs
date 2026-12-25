@@ -293,7 +293,7 @@ function extractLimitationsSection(content, version) {
   return lines.slice(start, end).join('\n');
 }
 
-function quickstartHeadingIndex(content, heading, version) {
+function quickstartHeadingIndex(content, heading) {
   return content.indexOf(heading);
 }
 
@@ -490,7 +490,7 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
         add('R2_TOKEN_MISSING', QUICKSTART, `${QUICKSTART} is missing required token: ${heading}`);
       }
     }
-    const headingIndices = orderedHeadings.map((heading) => quickstartHeadingIndex(quickstart, heading, version));
+    const headingIndices = orderedHeadings.map((heading) => quickstartHeadingIndex(quickstart, heading));
     if (headingIndices.every((index) => index >= 0)) {
       let ordered = true;
       for (let index = 1; index < headingIndices.length; index += 1) {

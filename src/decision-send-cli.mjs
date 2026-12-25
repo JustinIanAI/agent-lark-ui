@@ -9,12 +9,18 @@ import path from 'node:path';
 
 import { createAuditLog, computeDecisionMetrics } from './audit-metrics.mjs';
 import { BLOCKS_SCHEMA } from './blocks.mjs';
-import { UsageError, prescanEnvFileArg, scrubSecrets, shouldResolveDefaultChatId } from './cli-helpers.mjs';
+import {
+  UsageError,
+  bootstrapSendCli,
+  createInboxClock,
+  parseCliFlags,
+  resolveAckSleep,
+  scrubSecrets,
+} from './cli-helpers.mjs';
 import {
   ConfigError,
   isValidChatId,
   loadConfig,
-  resolveDefaultChatId,
   resolveEnvFilePath,
   resolveFeishuDomain,
   resolveHitlStorePath,
@@ -167,49 +173,6 @@ Examples:
   node bin/agent-lark-send.mjs --template pr-review --request examples/pr-review-request.json --dry-run \
     --layout-hint executive --capability-profile feishu_card_v2 --composer-timeout 500 --json`;
 
-const VALUE_FLAGS = new Set([
-  '--request',
-  '--chat-id',
-  '--store',
-  '--env-file',
-  '--template',
-  '--template-file',
-  '--templates-dir',
-  '--invalidate',
-  '--cancel',
-  '--reason',
-  '--apply',
-  '--fail',
-  '--status',
-  '--summary',
-  '--execution-id',
-  '--reported-by',
-  '--audit-path',
-  '--outbox-path',
-  '--outbox-concurrency',
-  '--allowed-approvers',
-  '--feed-dedup-path',
-  '--layout-hint',
-  '--capability-profile',
-  '--composer-timeout',
-  '--intent',
-  '--ack-message-id',
-  '--ack-lease-id',
-]);
-const BOOLEAN_FLAGS = new Set([
-  '--dry-run',
-  '--json',
-  '--help',
-  '-h',
-  '--schema',
-  '--list-templates',
-  '--blocks-schema',
-  '--outbox-status',
-  '--outbox-drain',
-  '--metrics',
-  '--reconcile',
-  '--no-reaction',
-]);
 const CHAT_ID_RE = /^oc_[A-Za-z0-9_-]{3,}$/;
 // v0.8.0 Slice 2 (REQ-RA-007): --allowed-approvers accepts a comma-separated
 // open_id allowlist; blanks are rejected before any Feishu call.
@@ -343,194 +306,131 @@ const SEND_NON_DEFAULT_FLAGS = new Set([
   '--blocks-schema',
 ]);
 
+const invalidIntentError = () =>
+  new UsageError('INVALID_INTENT: --intent requires one of success, info, warning, error.');
+
+function validateIntentFlag(value) {
+  try {
+    headerTemplateForIntent(value);
+  } catch (error) {
+    throw new UsageError(`INVALID_INTENT: ${error.message}`);
+  }
+  return value;
+}
+
+const DECISION_BOOLEAN_FLAGS = {
+  '--dry-run': 'dryRun',
+  '--json': 'json',
+  '--help': 'help',
+  '-h': 'help',
+  '--schema': 'schema',
+  '--list-templates': 'listTemplates',
+  '--blocks-schema': 'blocksSchema',
+  '--outbox-status': 'outboxStatus',
+  '--outbox-drain': 'outboxDrain',
+  '--metrics': 'metrics',
+  '--reconcile': 'reconcile',
+  '--no-reaction': 'noReaction',
+};
+
+const DECISION_VALUE_FLAGS = {
+  '--request': 'request',
+  '--chat-id': 'chatId',
+  '--store': {
+    onValue: (value, opts) => {
+      opts.store = value;
+      opts.storeExplicit = true;
+    },
+  },
+  '--env-file': 'envFile',
+  '--template': 'template',
+  '--template-file': 'templateFile',
+  '--templates-dir': 'templatesDir',
+  '--invalidate': 'invalidate',
+  '--cancel': 'cancel',
+  '--reason': 'reason',
+  '--apply': 'apply',
+  '--fail': 'fail',
+  '--status': 'status',
+  '--summary': 'summary',
+  '--execution-id': 'executionId',
+  '--reported-by': 'reportedBy',
+  '--audit-path': 'auditPath',
+  '--outbox-path': 'outboxPath',
+  '--outbox-concurrency': { key: 'outboxConcurrency', transform: parseOutboxConcurrency },
+  '--allowed-approvers': { key: 'allowedApprovers', transform: parseAllowedApprovers },
+  '--feed-dedup-path': 'feedDedupPath',
+  '--layout-hint': { key: 'layoutHint', transform: parseLayoutHint },
+  '--capability-profile': 'capabilityProfile',
+  '--composer-timeout': { key: 'composerTimeoutMs', transform: parseComposerTimeoutMs },
+  '--intent': {
+    key: 'intent',
+    transform: validateIntentFlag,
+    missingError: invalidIntentError,
+    emptyError: invalidIntentError,
+  },
+  '--ack-message-id': {
+    key: 'ackMessageId',
+    transform: validateAckMessageId,
+    missingError: invalidAckMessageIdError,
+    emptyError: invalidAckMessageIdError,
+  },
+  '--ack-lease-id': {
+    key: 'ackLeaseId',
+    transform: validateAckLeaseId,
+    missingError: invalidAckLeaseIdError,
+    emptyError: invalidAckLeaseIdError,
+  },
+};
+
 export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
   const { defaultChatId } = parserOptions ?? {};
-  const options = {
-    request: undefined,
-    chatId: undefined,
-    store: DEFAULT_STORE_PATH,
-    storeExplicit: false,
-    envFile: undefined,
-    template: undefined,
-    templateFile: undefined,
-    templatesDir: undefined,
-    dryRun: false,
-    json: false,
-    help: false,
-    schema: false,
-    listTemplates: false,
-    blocksSchema: false,
-    invalidate: undefined,
-    cancel: undefined,
-    reason: undefined,
-    apply: undefined,
-    fail: undefined,
-    status: undefined,
-    summary: undefined,
-    executionId: undefined,
-    reportedBy: undefined,
-    outboxStatus: false,
-    outboxDrain: false,
-    metrics: false,
-    reconcile: false,
-    auditPath: undefined,
-    outboxPath: undefined,
-    outboxConcurrency: undefined,
-    allowedApprovers: null,
-    feedDedupPath: undefined,
-    layoutHint: undefined,
-    capabilityProfile: undefined,
-    composerTimeoutMs: undefined,
-    intent: undefined,
-    ackMessageId: undefined,
-    ackLeaseId: undefined,
-    noReaction: false,
-  };
-  const args = [...argv];
-  for (let index = 0; index < args.length; index += 1) {
-    const token = args[index];
-    if (typeof token !== 'string' || token === '') {
-      throw new UsageError('Unexpected empty argument.');
-    }
-    if (BOOLEAN_FLAGS.has(token)) {
-      if (token === '--dry-run') options.dryRun = true;
-      else if (token === '--json') options.json = true;
-      else if (token === '--schema') options.schema = true;
-      else if (token === '--list-templates') options.listTemplates = true;
-      else if (token === '--blocks-schema') options.blocksSchema = true;
-      else if (token === '--outbox-status') options.outboxStatus = true;
-      else if (token === '--outbox-drain') options.outboxDrain = true;
-      else if (token === '--metrics') options.metrics = true;
-      else if (token === '--reconcile') options.reconcile = true;
-      else if (token === '--no-reaction') options.noReaction = true;
-      else options.help = true;
-      continue;
-    }
-    if (!token.startsWith('--')) {
-      throw new UsageError(`Unexpected argument: ${token}`);
-    }
-    const equals = token.indexOf('=');
-    const flag = equals === -1 ? token : token.slice(0, equals);
-    let value = equals === -1 ? undefined : token.slice(equals + 1);
-    if (BOOLEAN_FLAGS.has(flag)) {
-      throw new UsageError(`Option ${flag} does not take a value.`);
-    }
-    if (!VALUE_FLAGS.has(flag)) {
-      throw new UsageError(`Unknown option: ${flag}`);
-    }
-    if (value === undefined) {
-      index += 1;
-      value = args[index];
-      if (value === undefined || value.startsWith('--')) {
-        if (flag === '--intent') {
-          throw new UsageError('INVALID_INTENT: --intent requires one of success, info, warning, error.');
-        }
-        if (flag === '--ack-message-id') throw invalidAckMessageIdError();
-        if (flag === '--ack-lease-id') throw invalidAckLeaseIdError();
-        throw new UsageError(`Missing value for ${flag}.`);
-      }
-    }
-    if (value === '') {
-      if (flag === '--intent') {
-        throw new UsageError('INVALID_INTENT: --intent requires one of success, info, warning, error.');
-      }
-      if (flag === '--ack-message-id') throw invalidAckMessageIdError();
-      if (flag === '--ack-lease-id') throw invalidAckLeaseIdError();
-      throw new UsageError(`Empty value for ${flag}.`);
-    }
-
-    switch (flag) {
-      case '--request':
-        options.request = value;
-        break;
-      case '--chat-id':
-        options.chatId = value;
-        break;
-      case '--store':
-        options.store = value;
-        options.storeExplicit = true;
-        break;
-      case '--env-file':
-        options.envFile = value;
-        break;
-      case '--template':
-        options.template = value;
-        break;
-      case '--template-file':
-        options.templateFile = value;
-        break;
-      case '--templates-dir':
-        options.templatesDir = value;
-        break;
-      case '--invalidate':
-        options.invalidate = value;
-        break;
-      case '--cancel':
-        options.cancel = value;
-        break;
-      case '--reason':
-        options.reason = value;
-        break;
-      case '--apply':
-        options.apply = value;
-        break;
-      case '--fail':
-        options.fail = value;
-        break;
-      case '--status':
-        options.status = value;
-        break;
-      case '--summary':
-        options.summary = value;
-        break;
-      case '--execution-id':
-        options.executionId = value;
-        break;
-      case '--reported-by':
-        options.reportedBy = value;
-        break;
-      case '--audit-path':
-        options.auditPath = value;
-        break;
-      case '--outbox-path':
-        options.outboxPath = value;
-        break;
-      case '--outbox-concurrency':
-        options.outboxConcurrency = parseOutboxConcurrency(value);
-        break;
-      case '--allowed-approvers':
-        options.allowedApprovers = parseAllowedApprovers(value);
-        break;
-      case '--feed-dedup-path':
-        options.feedDedupPath = value;
-        break;
-      case '--layout-hint':
-        options.layoutHint = parseLayoutHint(value);
-        break;
-      case '--capability-profile':
-        options.capabilityProfile = value;
-        break;
-      case '--composer-timeout':
-        options.composerTimeoutMs = parseComposerTimeoutMs(value);
-        break;
-      case '--intent':
-        try {
-          headerTemplateForIntent(value);
-        } catch (error) {
-          throw new UsageError(`INVALID_INTENT: ${error.message}`);
-        }
-        options.intent = value;
-        break;
-      case '--ack-message-id':
-        options.ackMessageId = validateAckMessageId(value);
-        break;
-      case '--ack-lease-id':
-        options.ackLeaseId = validateAckLeaseId(value);
-        break;
-      default:
-        throw new UsageError(`Unknown option: ${flag}`);
-    }
-  }
+  const options = parseCliFlags(argv, {
+    defaults: {
+      request: undefined,
+      chatId: undefined,
+      store: DEFAULT_STORE_PATH,
+      storeExplicit: false,
+      envFile: undefined,
+      template: undefined,
+      templateFile: undefined,
+      templatesDir: undefined,
+      dryRun: false,
+      json: false,
+      help: false,
+      schema: false,
+      listTemplates: false,
+      blocksSchema: false,
+      invalidate: undefined,
+      cancel: undefined,
+      reason: undefined,
+      apply: undefined,
+      fail: undefined,
+      status: undefined,
+      summary: undefined,
+      executionId: undefined,
+      reportedBy: undefined,
+      outboxStatus: false,
+      outboxDrain: false,
+      metrics: false,
+      reconcile: false,
+      auditPath: undefined,
+      outboxPath: undefined,
+      outboxConcurrency: undefined,
+      allowedApprovers: null,
+      feedDedupPath: undefined,
+      layoutHint: undefined,
+      capabilityProfile: undefined,
+      composerTimeoutMs: undefined,
+      intent: undefined,
+      ackMessageId: undefined,
+      ackLeaseId: undefined,
+      noReaction: false,
+    },
+    booleanFlags: DECISION_BOOLEAN_FLAGS,
+    valueFlags: DECISION_VALUE_FLAGS,
+    isFlagToken: (token) => typeof token === 'string' && token.startsWith('--'),
+  });
 
   const usesLoaderFlags = options.templateFile !== undefined || options.templatesDir !== undefined;
   const loaderFlagsUsageError = () =>
@@ -899,42 +799,20 @@ function sanitizedCompileFailure(template, secrets, code, why) {
 }
 
 export async function main(argv = process.argv.slice(2), io = {}) {
-  const stdout = io.stdout ?? process.stdout;
-  const stderr = io.stderr ?? process.stderr;
-  const stderrWrite = (line) => stderr.write(`${line}\n`);
-
-  let options;
-  try {
-    options = parseDecisionSendArgs(argv, {
-      resolveDefaultChatId: () => {
-        if (
-          !shouldResolveDefaultChatId(argv, {
-            skipFlags: SEND_NON_DEFAULT_FLAGS,
-            requiredFlags: ['--request', '--template'],
-            targetFlags: ['--chat-id'],
-          })
-        ) {
-          return '';
-        }
-        return resolveDefaultChatId({
-          env: io.env ?? process.env,
-          envFile: prescanEnvFileArg(argv),
-          cwd: io.cwd,
-          packageRoot: io.packageRoot,
-          existsSync: io.existsSync,
-          readFileSync: io.readFileSync,
-        }).chat_id;
-      },
-    });
-  } catch (error) {
-    stderrWrite(`agent-lark-send: ${error.message}`);
-    if (error instanceof UsageError) stderrWrite('Run with --help for usage.');
-    return 2;
-  }
-  if (options.help) {
-    stdout.write(`${DECISION_SEND_USAGE}\n`);
-    return 0;
-  }
+  const boot = bootstrapSendCli(argv, io, {
+    programName: 'agent-lark-send',
+    usage: DECISION_SEND_USAGE,
+    parseArgs: parseDecisionSendArgs,
+    defaultChatOptions: {
+      skipFlags: SEND_NON_DEFAULT_FLAGS,
+      requiredFlags: ['--request', '--template'],
+      targetFlags: ['--chat-id'],
+    },
+    lazyDefaultChatId: true,
+    validateDryRunEnvFile: false,
+  });
+  if (!boot.ok) return boot.exitCode;
+  const { opts: options, stdout, stderrWrite } = boot;
 
   // Resolve the HITL store path once for every mode: explicit `--store`
   // wins; otherwise AGENT_HITL_STORE > FEISHU_HITL_STORE > default. A missing
@@ -1710,27 +1588,8 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   // SDK load, Feishu call, store write, or inbox mutation.
   const ackMessageId = options.ackMessageId;
   const ackLeaseId = options.ackLeaseId;
-  const inboxNow = () => {
-    if (typeof io.inboxNow === 'function') {
-      try {
-        const value = io.inboxNow();
-        if (typeof value === 'number' && Number.isFinite(value)) return value;
-      } catch {
-        // fall through
-      }
-    }
-    if (typeof io.now === 'function') {
-      try {
-        const value = io.now();
-        if (typeof value === 'number' && Number.isFinite(value)) return value;
-      } catch {
-        // fall through
-      }
-    }
-    return Date.now();
-  };
-  const ackSleep =
-    typeof io.sleep === 'function' ? io.sleep : typeof io.waitSleep === 'function' ? io.waitSleep : undefined;
+  const inboxNow = createInboxClock(io);
+  const ackSleep = resolveAckSleep(io);
   const ackPreflight = await runInboundAckPreflight({
     config,
     ackMessageId,

@@ -9,20 +9,15 @@ import path from 'node:path';
 import {
   UsageError,
   assertTargetShape,
+  bootstrapSendCli,
+  createInboxClock,
+  parseCliFlags,
   parseDoneEmojiFlag,
-  prescanEnvFileArg,
+  resolveAckSleep,
+  resolveAndValidateTarget,
   scrubSecrets,
-  shouldResolveDefaultChatId,
 } from './cli-helpers.mjs';
-import {
-  ConfigError,
-  DEFAULT_ACK_EMOJI,
-  DEFAULT_DONE_EMOJI,
-  isValidChatId,
-  loadConfig,
-  resolveDefaultChatId,
-  resolveEnvFilePath,
-} from './config.mjs';
+import { DEFAULT_ACK_EMOJI, DEFAULT_DONE_EMOJI, loadConfig } from './config.mjs';
 import { headerTemplateForIntent } from './im-capability.mjs';
 import { waitForDispatchedAck } from './inbound-ack.mjs';
 import { ackInboundMessages, createInboundInbox } from './inbound-inbox.mjs';
@@ -87,28 +82,19 @@ Examples:
     --text-file examples/reply-card2-markdown.md --dry-run --json
   printf 'hello' | node bin/agent-lark-reply.mjs --chat-id oc_xxx --text-file -`;
 
-const VALUE_FLAGS = new Set([
-  '--message-id',
-  '--chat-id',
-  '--text',
-  '--text-file',
-  '--format',
-  '--title',
-  '--template',
-  '--intent',
-  '--env-file',
-  '--done-emoji',
-  '--ack-message-id',
-  '--lease-id',
-]);
-
-const BOOLEAN_FLAGS = new Set(['--dry-run', '--json', '--no-reaction', '--no-header', '--strict', '--help', '-h']);
-
 const REPLY_DEFAULT_CHAT_SKIP_FLAGS = new Set(['--help', '-h', '--dry-run', '--ack-message-id']);
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const LEASE_ID_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const MAX_LEASE_ID_LENGTH = 128;
+
+const invalidIntentError = () =>
+  new UsageError('INVALID_INTENT: --intent requires one of success, info, warning, error.');
+
+const invalidLeaseIdError = () =>
+  new UsageError(
+    `INVALID_LEASE_ID: --lease-id must be a non-empty string of at most ${MAX_LEASE_ID_LENGTH} characters without control characters.`,
+  );
 
 function validateLeaseIdFlag(value) {
   if (
@@ -118,12 +104,40 @@ function validateLeaseIdFlag(value) {
     value.trim() === '' ||
     LEASE_ID_CONTROL_RE.test(value)
   ) {
-    throw new UsageError(
-      `INVALID_LEASE_ID: --lease-id must be a non-empty string of at most ${MAX_LEASE_ID_LENGTH} characters without control characters.`,
-    );
+    throw invalidLeaseIdError();
   }
   return value;
 }
+
+const REPLY_BOOLEAN_FLAGS = {
+  '--dry-run': 'dryRun',
+  '--json': 'json',
+  '--no-reaction': 'noReaction',
+  '--no-header': 'noHeader',
+  '--strict': 'strict',
+  '--help': 'help',
+  '-h': 'help',
+};
+
+const REPLY_VALUE_FLAGS = {
+  '--message-id': 'messageId',
+  '--chat-id': 'chatId',
+  '--text': 'text',
+  '--text-file': 'textFile',
+  '--format': { key: 'format', transform: (value) => value.toLowerCase() },
+  '--title': 'title',
+  '--template': 'template',
+  '--intent': { key: 'intent', missingError: invalidIntentError, emptyError: invalidIntentError },
+  '--env-file': 'envFile',
+  '--done-emoji': { key: 'doneEmoji', transform: parseDoneEmojiFlag },
+  '--ack-message-id': 'ackMessageId',
+  '--lease-id': {
+    key: 'leaseId',
+    transform: validateLeaseIdFlag,
+    missingError: invalidLeaseIdError,
+    emptyError: invalidLeaseIdError,
+  },
+};
 
 /**
  * Parse CLI arguments and validate required combinations.
@@ -133,127 +147,30 @@ function validateLeaseIdFlag(value) {
  */
 export function parseReplyArgs(argv, parserOptions = {}) {
   const { defaultChatId } = parserOptions ?? {};
-  const opts = {
-    messageId: '',
-    chatId: '',
-    text: undefined,
-    textFile: undefined,
-    format: 'text',
-    title: undefined,
-    template: undefined,
-    intent: undefined,
-    noHeader: false,
-    strict: false,
-    envFile: undefined,
-    noReaction: false,
-    doneEmoji: undefined,
-    ackMessageId: '',
-    leaseId: undefined,
-    dryRun: false,
-    json: false,
-    help: false,
-  };
-
-  const args = [...argv];
-  for (let index = 0; index < args.length; index += 1) {
-    const token = args[index];
-    if (typeof token !== 'string' || token === '') {
-      throw new UsageError('Unexpected empty argument.');
-    }
-
-    if (BOOLEAN_FLAGS.has(token)) {
-      if (token === '--json') opts.json = true;
-      else if (token === '--dry-run') opts.dryRun = true;
-      else if (token === '--no-reaction') opts.noReaction = true;
-      else if (token === '--no-header') opts.noHeader = true;
-      else if (token === '--strict') opts.strict = true;
-      else opts.help = true;
-      continue;
-    }
-
-    if (!token.startsWith('--')) {
-      throw new UsageError(`Unexpected argument: ${token}`);
-    }
-
-    const eq = token.indexOf('=');
-    const flag = eq === -1 ? token : token.slice(0, eq);
-    let value = eq === -1 ? undefined : token.slice(eq + 1);
-
-    if (BOOLEAN_FLAGS.has(flag)) {
-      throw new UsageError(`Option ${flag} does not take a value.`);
-    }
-    if (!VALUE_FLAGS.has(flag)) {
-      throw new UsageError(`Unknown option: ${flag}`);
-    }
-
-    if (value === undefined) {
-      index += 1;
-      value = args[index];
-      if (value === undefined || BOOLEAN_FLAGS.has(value) || VALUE_FLAGS.has(value.split('=')[0])) {
-        if (flag === '--intent') {
-          throw new UsageError('INVALID_INTENT: --intent requires one of success, info, warning, error.');
-        }
-        if (flag === '--lease-id') {
-          throw new UsageError(
-            `INVALID_LEASE_ID: --lease-id must be a non-empty string of at most ${MAX_LEASE_ID_LENGTH} characters without control characters.`,
-          );
-        }
-        throw new UsageError(`Missing value for ${flag}.`);
-      }
-    }
-    if (value === '') {
-      if (flag === '--intent') {
-        throw new UsageError('INVALID_INTENT: --intent requires one of success, info, warning, error.');
-      }
-      if (flag === '--lease-id') {
-        throw new UsageError(
-          `INVALID_LEASE_ID: --lease-id must be a non-empty string of at most ${MAX_LEASE_ID_LENGTH} characters without control characters.`,
-        );
-      }
-      throw new UsageError(`Empty value for ${flag}.`);
-    }
-
-    switch (flag) {
-      case '--message-id':
-        opts.messageId = value;
-        break;
-      case '--chat-id':
-        opts.chatId = value;
-        break;
-      case '--text':
-        opts.text = value;
-        break;
-      case '--text-file':
-        opts.textFile = value;
-        break;
-      case '--format':
-        opts.format = value.toLowerCase();
-        break;
-      case '--title':
-        opts.title = value;
-        break;
-      case '--template':
-        opts.template = value;
-        break;
-      case '--intent':
-        opts.intent = value;
-        break;
-      case '--env-file':
-        opts.envFile = value;
-        break;
-      case '--done-emoji':
-        opts.doneEmoji = parseDoneEmojiFlag(value);
-        break;
-      case '--ack-message-id':
-        opts.ackMessageId = value;
-        break;
-      case '--lease-id':
-        opts.leaseId = validateLeaseIdFlag(value);
-        break;
-      default:
-        throw new UsageError(`Unknown option: ${flag}`);
-    }
-  }
+  const opts = parseCliFlags(argv, {
+    defaults: {
+      messageId: '',
+      chatId: '',
+      text: undefined,
+      textFile: undefined,
+      format: 'text',
+      title: undefined,
+      template: undefined,
+      intent: undefined,
+      noHeader: false,
+      strict: false,
+      envFile: undefined,
+      noReaction: false,
+      doneEmoji: undefined,
+      ackMessageId: '',
+      leaseId: undefined,
+      dryRun: false,
+      json: false,
+      help: false,
+    },
+    booleanFlags: REPLY_BOOLEAN_FLAGS,
+    valueFlags: REPLY_VALUE_FLAGS,
+  });
 
   if (opts.help) return opts;
 
@@ -274,20 +191,7 @@ export function parseReplyArgs(argv, parserOptions = {}) {
     return opts;
   }
 
-  if (!opts.dryRun && !opts.messageId && !opts.chatId && defaultChatId) {
-    if (!isValidChatId(defaultChatId)) {
-      throw new UsageError('FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)');
-    }
-    opts.chatId = defaultChatId;
-  }
-  if (!opts.dryRun && !opts.messageId && !opts.chatId) {
-    throw new UsageError('One of --message-id or --chat-id is required.');
-  }
-  if (opts.messageId && opts.chatId) {
-    throw new UsageError('Use exactly one of --message-id or --chat-id.');
-  }
-  if (opts.messageId) assertTargetShape('message', opts.messageId);
-  if (opts.chatId) assertTargetShape('chat', opts.chatId);
+  resolveAndValidateTarget(opts, { defaultChatId });
 
   if (opts.text === undefined && opts.textFile === undefined) {
     throw new UsageError('One of --text or --text-file is required.');
@@ -408,54 +312,14 @@ export async function resolveReplyText(opts, { stdin = process.stdin, readFile =
  * @param {object} [io] injectable streams/sdk/client for tests
  */
 export async function main(argv = process.argv.slice(2), io = {}) {
-  const stdout = io.stdout ?? process.stdout;
-  const stderr = io.stderr ?? process.stderr;
-  const stderrWrite = (line) => stderr.write(`${line}\n`);
-
-  let opts;
-  try {
-    let defaultChatId = '';
-    if (shouldResolveDefaultChatId(argv, { skipFlags: REPLY_DEFAULT_CHAT_SKIP_FLAGS })) {
-      defaultChatId = resolveDefaultChatId({
-        env: io.env ?? process.env,
-        envFile: prescanEnvFileArg(argv),
-        cwd: io.cwd,
-        packageRoot: io.packageRoot,
-        existsSync: io.existsSync,
-        readFileSync: io.readFileSync,
-      }).chat_id;
-    }
-    opts = parseReplyArgs(argv, { defaultChatId });
-  } catch (error) {
-    stderrWrite(`agent-lark-reply: ${error.message}`);
-    if (error instanceof UsageError) {
-      stderrWrite('Run with --help for usage.');
-    }
-    return 2;
-  }
-
-  if (opts.help) {
-    stdout.write(`${REPLY_USAGE}\n`);
-    return 0;
-  }
-
-  if (opts.dryRun && opts.envFile !== undefined) {
-    try {
-      resolveEnvFilePath({
-        explicitPath: opts.envFile,
-        env: io.env ?? process.env,
-        cwd: io.cwd,
-        packageRoot: io.packageRoot,
-        existsSync: io.existsSync,
-      });
-    } catch (error) {
-      if (error instanceof ConfigError) {
-        stderrWrite(`agent-lark-reply: ${error.message}`);
-        return 2;
-      }
-      throw error;
-    }
-  }
+  const boot = bootstrapSendCli(argv, io, {
+    programName: 'agent-lark-reply',
+    usage: REPLY_USAGE,
+    parseArgs: parseReplyArgs,
+    defaultChatOptions: { skipFlags: REPLY_DEFAULT_CHAT_SKIP_FLAGS },
+  });
+  if (!boot.ok) return boot.exitCode;
+  const { opts, stdout, stderrWrite } = boot;
 
   if (opts.ackMessageId) {
     let config;
@@ -617,33 +481,14 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       }
     };
     if (target.type === 'message' && config.inboundInboxDir) {
-      const inboxClock = () => {
-        if (typeof io.inboxNow === 'function') {
-          try {
-            const value = io.inboxNow();
-            if (typeof value === 'number' && Number.isFinite(value)) return value;
-          } catch {
-            // fall through
-          }
-        }
-        if (typeof io.now === 'function') {
-          try {
-            const value = io.now();
-            if (typeof value === 'number' && Number.isFinite(value)) return value;
-          } catch {
-            // fall through
-          }
-        }
-        return Date.now();
-      };
+      const inboxClock = createInboxClock(io);
       try {
         const inbox = createInboundInbox({
           dir: config.inboundInboxDir,
           now: inboxClock,
           scrubber: (text) => scrubSecrets(text, [config.webhookUrl, config.appSecret, config.appId]),
         });
-        const ackSleep =
-          typeof io.sleep === 'function' ? io.sleep : typeof io.waitSleep === 'function' ? io.waitSleep : undefined;
+        const ackSleep = resolveAckSleep(io);
         const ackOutcome = await waitForDispatchedAck({
           inbox,
           messageId: target.id,

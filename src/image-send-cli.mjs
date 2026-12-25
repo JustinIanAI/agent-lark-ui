@@ -7,21 +7,13 @@
 
 import {
   UsageError,
-  assertTargetShape,
+  bootstrapSendCli,
+  parseCliFlags,
   parseDoneEmojiFlag,
-  prescanEnvFileArg,
+  resolveAndValidateTarget,
   scrubSecrets,
-  shouldResolveDefaultChatId,
 } from './cli-helpers.mjs';
-import {
-  ConfigError,
-  DEFAULT_ACK_EMOJI,
-  DEFAULT_DONE_EMOJI,
-  isValidChatId,
-  loadConfig,
-  resolveDefaultChatId,
-  resolveEnvFilePath,
-} from './config.mjs';
+import { DEFAULT_ACK_EMOJI, DEFAULT_DONE_EMOJI, loadConfig } from './config.mjs';
 import { buildImageCard, sendImageMessage } from './image-send.mjs';
 import { createLogger } from './logger.mjs';
 import { MAX_UPLOAD_BYTES, inspectImageFile } from './media.mjs';
@@ -57,17 +49,24 @@ Examples:
   node bin/agent-lark-image.mjs --image ./chart.png --message-id om_xxx --mode card --title "Chart" --caption "Q4" --json
   node bin/agent-lark-image.mjs --image ./report.png --chat-id oc_xxx --dry-run --json`;
 
-const VALUE_FLAGS = new Set([
-  '--image',
-  '--chat-id',
-  '--message-id',
-  '--mode',
-  '--title',
-  '--caption',
-  '--env-file',
-  '--done-emoji',
-]);
-const BOOLEAN_FLAGS = new Set(['--dry-run', '--json', '--no-reaction', '--help', '-h']);
+const IMAGE_BOOLEAN_FLAGS = {
+  '--dry-run': 'dryRun',
+  '--json': 'json',
+  '--no-reaction': 'noReaction',
+  '--help': 'help',
+  '-h': 'help',
+};
+
+const IMAGE_VALUE_FLAGS = {
+  '--image': 'image',
+  '--chat-id': 'chatId',
+  '--message-id': 'messageId',
+  '--mode': { key: 'mode', transform: (value) => value.toLowerCase() },
+  '--title': 'title',
+  '--caption': 'caption',
+  '--env-file': 'envFile',
+  '--done-emoji': { key: 'doneEmoji', transform: parseDoneEmojiFlag },
+};
 
 /**
  * Parse CLI arguments and validate required combinations.
@@ -77,107 +76,29 @@ const BOOLEAN_FLAGS = new Set(['--dry-run', '--json', '--no-reaction', '--help',
  */
 export function parseImageSendArgs(argv = [], parserOptions = {}) {
   const { defaultChatId } = parserOptions ?? {};
-  const opts = {
-    image: '',
-    messageId: '',
-    chatId: '',
-    mode: 'image',
-    title: undefined,
-    caption: undefined,
-    envFile: undefined,
-    noReaction: false,
-    doneEmoji: undefined,
-    dryRun: false,
-    json: false,
-    help: false,
-  };
-
-  const args = [...argv];
-  for (let index = 0; index < args.length; index += 1) {
-    const token = args[index];
-    if (typeof token !== 'string' || token === '') {
-      throw new UsageError('Unexpected empty argument.');
-    }
-
-    if (BOOLEAN_FLAGS.has(token)) {
-      if (token === '--json') opts.json = true;
-      else if (token === '--dry-run') opts.dryRun = true;
-      else if (token === '--no-reaction') opts.noReaction = true;
-      else opts.help = true;
-      continue;
-    }
-
-    if (!token.startsWith('--')) {
-      throw new UsageError(`Unexpected argument: ${token}`);
-    }
-
-    const eq = token.indexOf('=');
-    const flag = eq === -1 ? token : token.slice(0, eq);
-    let value = eq === -1 ? undefined : token.slice(eq + 1);
-
-    if (BOOLEAN_FLAGS.has(flag)) {
-      throw new UsageError(`Option ${flag} does not take a value.`);
-    }
-    if (!VALUE_FLAGS.has(flag)) {
-      throw new UsageError(`Unknown option: ${flag}`);
-    }
-
-    if (value === undefined) {
-      index += 1;
-      value = args[index];
-      if (value === undefined || BOOLEAN_FLAGS.has(value) || VALUE_FLAGS.has(value.split('=')[0])) {
-        throw new UsageError(`Missing value for ${flag}.`);
-      }
-    }
-    if (value === '') throw new UsageError(`Empty value for ${flag}.`);
-
-    switch (flag) {
-      case '--image':
-        opts.image = value;
-        break;
-      case '--chat-id':
-        opts.chatId = value;
-        break;
-      case '--message-id':
-        opts.messageId = value;
-        break;
-      case '--mode':
-        opts.mode = value.toLowerCase();
-        break;
-      case '--title':
-        opts.title = value;
-        break;
-      case '--caption':
-        opts.caption = value;
-        break;
-      case '--env-file':
-        opts.envFile = value;
-        break;
-      case '--done-emoji':
-        opts.doneEmoji = parseDoneEmojiFlag(value);
-        break;
-      default:
-        throw new UsageError(`Unknown option: ${flag}`);
-    }
-  }
+  const opts = parseCliFlags(argv, {
+    defaults: {
+      image: '',
+      messageId: '',
+      chatId: '',
+      mode: 'image',
+      title: undefined,
+      caption: undefined,
+      envFile: undefined,
+      noReaction: false,
+      doneEmoji: undefined,
+      dryRun: false,
+      json: false,
+      help: false,
+    },
+    booleanFlags: IMAGE_BOOLEAN_FLAGS,
+    valueFlags: IMAGE_VALUE_FLAGS,
+  });
 
   if (opts.help) return opts;
 
   if (!opts.image) throw new UsageError('--image <path> is required.');
-  if (!opts.dryRun && !opts.messageId && !opts.chatId && defaultChatId) {
-    if (!isValidChatId(defaultChatId)) {
-      throw new UsageError('FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)');
-    }
-    opts.chatId = defaultChatId;
-  }
-  if (!opts.messageId && !opts.chatId) {
-    throw new UsageError('One of --message-id or --chat-id is required.');
-  }
-  if (opts.messageId && opts.chatId) {
-    throw new UsageError('Use exactly one of --message-id or --chat-id.');
-  }
-  if (opts.messageId) assertTargetShape('message', opts.messageId);
-  if (opts.chatId) assertTargetShape('chat', opts.chatId);
+  resolveAndValidateTarget(opts, { defaultChatId, requireTargetOnDryRun: true });
 
   if (opts.mode !== 'image' && opts.mode !== 'card') {
     throw new UsageError('--mode must be "image" or "card".');
@@ -193,52 +114,14 @@ export function parseImageSendArgs(argv = [], parserOptions = {}) {
  * @param {object} [io] injectable streams/env/sdk/client for tests
  */
 export async function main(argv = process.argv.slice(2), io = {}) {
-  const stdout = io.stdout ?? process.stdout;
-  const stderr = io.stderr ?? process.stderr;
-  const stderrWrite = (line) => stderr.write(`${line}\n`);
-
-  let opts;
-  try {
-    let defaultChatId = '';
-    if (shouldResolveDefaultChatId(argv, { requiredFlags: ['--image'] })) {
-      defaultChatId = resolveDefaultChatId({
-        env: io.env ?? process.env,
-        envFile: prescanEnvFileArg(argv),
-        cwd: io.cwd,
-        packageRoot: io.packageRoot,
-        existsSync: io.existsSync,
-        readFileSync: io.readFileSync,
-      }).chat_id;
-    }
-    opts = parseImageSendArgs(argv, { defaultChatId });
-  } catch (error) {
-    stderrWrite(`agent-lark-image: ${error.message}`);
-    if (error instanceof UsageError) stderrWrite('Run with --help for usage.');
-    return 2;
-  }
-
-  if (opts.help) {
-    stdout.write(`${IMAGE_SEND_USAGE}\n`);
-    return 0;
-  }
-
-  if (opts.dryRun && opts.envFile !== undefined) {
-    try {
-      resolveEnvFilePath({
-        explicitPath: opts.envFile,
-        env: io.env ?? process.env,
-        cwd: io.cwd,
-        packageRoot: io.packageRoot,
-        existsSync: io.existsSync,
-      });
-    } catch (error) {
-      if (error instanceof ConfigError) {
-        stderrWrite(`agent-lark-image: ${error.message}`);
-        return 2;
-      }
-      throw error;
-    }
-  }
+  const boot = bootstrapSendCli(argv, io, {
+    programName: 'agent-lark-image',
+    usage: IMAGE_SEND_USAGE,
+    parseArgs: parseImageSendArgs,
+    defaultChatOptions: { requiredFlags: ['--image'] },
+  });
+  if (!boot.ok) return boot.exitCode;
+  const { opts, stdout, stderrWrite } = boot;
 
   const target = opts.messageId ? { type: 'message', id: opts.messageId } : { type: 'chat', id: opts.chatId };
   const maxBytes = io.maxBytes ?? MAX_UPLOAD_BYTES;

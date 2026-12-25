@@ -84,6 +84,7 @@ const EXPECTED_SCRIPTS = {
   build: 'npm run check:version && npm run check:tarball',
 };
 const EXPECTED_DEPENDENCIES = { '@larksuiteoapi/node-sdk': '^1.46.0' };
+const EXPECTED_PUBLISH_CONFIG = { access: 'public', provenance: true };
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const MAX_PACKED_BYTES = 786432;
 const MAX_UNPACKED_BYTES = 3145728;
@@ -192,6 +193,18 @@ function pushFinding(findings, code, filePath, message) {
   findings.push({ code, path: filePath, message });
 }
 
+function isValidPublishConfig(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const keys = Object.keys(value).sort();
+  return (
+    keys.length === 2 &&
+    keys[0] === 'access' &&
+    keys[1] === 'provenance' &&
+    value.access === EXPECTED_PUBLISH_CONFIG.access &&
+    value.provenance === EXPECTED_PUBLISH_CONFIG.provenance
+  );
+}
+
 function checkPackage(root, findings) {
   const pkgPath = path.join(root, 'package.json');
   let pkg;
@@ -233,7 +246,11 @@ function checkPackage(root, findings) {
   );
   field(pkg.engines?.node === '>=22.0.0', 'engines.node', 'engines.node must be >=22.0.0');
   field(!pkg.private || pkg.private === false, 'private', 'private must be absent or false');
-  field(!Object.hasOwn(pkg, 'publishConfig'), 'publishConfig', 'publishConfig must be absent');
+  field(
+    isValidPublishConfig(pkg.publishConfig),
+    'publishConfig',
+    'publishConfig must equal { "access": "public", "provenance": true }',
+  );
 
   const bins = pkg.bin && typeof pkg.bin === 'object' ? Object.keys(pkg.bin).sort() : [];
   if (JSON.stringify(bins) !== JSON.stringify(EXPECTED_BINS)) {

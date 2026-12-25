@@ -18,6 +18,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import {
   groupRevisionFiles,
@@ -194,15 +195,42 @@ export function createOutboxStore({
   }
   const resolvedPath = filePath ? path.resolve(filePath) : null;
   const storeDir = resolvedPath ? path.join(path.dirname(resolvedPath), `${path.basename(resolvedPath)}.d`) : null;
+  const archiveDir = storeDir ? path.join(storeDir, 'archive') : null;
   const scrub = typeof scrubber === 'function' ? scrubber : defaultScrubber;
   const clock = now;
   const maxAttemptsResolved = maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
   const leaseMsResolved = leaseMs ?? DEFAULT_LEASE_MS;
   const tombstoneRetentionResolved = tombstoneRetentionMs === undefined ? null : tombstoneRetentionMs;
-  // Confirmed terminal outbox_ids (delivered, dead_letter, compacted).
-  // Only populated after verifying the highest on-disk revision is terminal
-  // and non-corrupt; never caches pending or in_flight entries.
-  const terminalIds = new Set();
+  const STAT_RACY_WINDOW_MS = 20;
+  // Incremental per-outbox_id hot-directory index keyed by (highestRevision, fileCount).
+  // Validated against fs.statSync(storeDir) with a coarse-timestamp racy-clean guard
+  // so concurrent external writes within the same millisecond always invalidate.
+  const hotIndex = new Map();
+  const nonTerminalIds = new Set();
+  const hotFileMap = new Map();
+  const hotById = new Map();
+  let hotCachedStat = null;
+  let hotSnapshotRacy = true;
+  let hotIndexDirty = true;
+  // Stat-validated filename index for archived tombstones in <storeDir>/archive/.
+  let archiveIndex = new Map();
+  let archiveCachedStat = null;
+  let archiveSnapshotRacy = true;
+  let archiveIndexDirty = true;
+
+  function setHotIndexRecord(outboxId, record) {
+    hotIndex.set(outboxId, record);
+    if (record.entry && !record.corrupt && !TERMINAL_STATES.has(record.entry.state)) {
+      nonTerminalIds.add(outboxId);
+    } else {
+      nonTerminalIds.delete(outboxId);
+    }
+  }
+
+  function deleteHotIndexRecord(outboxId) {
+    hotIndex.delete(outboxId);
+    nonTerminalIds.delete(outboxId);
+  }
 
   // Worker-style backoff configuration: base * 2^(attempts-1), capped.
   const baseBackoffResolved = baseBackoffMs ?? 1000;
@@ -250,26 +278,37 @@ export function createOutboxStore({
     }
   }
 
-  function readDirNames() {
+  function readDirNames(dir = storeDir) {
     return (
-      readDirSafe(storeDir, {
+      readDirSafe(dir, {
         emptyValue: null,
-        onError: (error) => new OutboxStoreError(`Unable to read outbox directory (${storeDir}).`, { cause: error }),
+        onError: (error) => new OutboxStoreError(`Unable to read outbox directory (${dir}).`, { cause: error }),
       }) ?? []
     );
   }
 
-  function filterNonTerminalNames(names) {
-    if (terminalIds.size === 0) return names;
-    return names.filter(
-      (name) =>
-        !(
-          name.length === 79 &&
-          name.charCodeAt(0) === 111 &&
-          name.charCodeAt(1) === 45 &&
-          terminalIds.has(name.slice(0, 66))
-        ),
+  function statDirSafe(dir) {
+    try {
+      return fs.statSync(dir);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      throw new OutboxStoreError(`Unable to stat outbox directory (${dir}).`, { cause: error });
+    }
+  }
+
+  function statMatches(a, b) {
+    return (
+      a !== null &&
+      b !== null &&
+      a.mtimeMs === b.mtimeMs &&
+      a.ctimeMs === b.ctimeMs &&
+      a.ino === b.ino &&
+      a.size === b.size
     );
+  }
+
+  function isRacyStat(stat, realNowMs) {
+    return realNowMs - stat.mtimeMs <= STAT_RACY_WINDOW_MS || realNowMs - stat.ctimeMs <= STAT_RACY_WINDOW_MS;
   }
 
   function groupEntries(names, pattern = OUTBOX_ENTRY_RE, opts = undefined) {
@@ -283,8 +322,8 @@ export function createOutboxStore({
     return readHardenedText(file, { maxBytes: OUTBOX_MAX_ENTRY_BYTES });
   }
 
-  function readLatestEntry(items) {
-    const file = path.join(storeDir, items[items.length - 1].name);
+  function readLatestEntryInDir(dir, items) {
+    const file = path.join(dir, items[items.length - 1].name);
     const read = readText(file);
     if (read.quarantined || read.text === null) return null;
     try {
@@ -292,6 +331,127 @@ export function createOutboxStore({
     } catch {
       return null;
     }
+  }
+
+  function readLatestEntry(items) {
+    return readLatestEntryInDir(storeDir, items);
+  }
+
+  function syncHotIndex({ withNames = false } = {}) {
+    if (!storeDir) return { index: hotIndex, names: [] };
+    const stat = statDirSafe(storeDir);
+    if (!stat) {
+      hotIndex.clear();
+      nonTerminalIds.clear();
+      hotFileMap.clear();
+      hotById.clear();
+      hotCachedStat = null;
+      hotSnapshotRacy = true;
+      hotIndexDirty = true;
+      return { index: hotIndex, names: [] };
+    }
+    const realNowMs = Date.now();
+    if (!withNames && !hotIndexDirty && !hotSnapshotRacy && statMatches(stat, hotCachedStat)) {
+      return { index: hotIndex, names: null };
+    }
+    const names = readDirNames(storeDir);
+    const currentSet = new Set(names);
+    const dirtyIds = new Set();
+    for (const name of names) {
+      if (hotFileMap.has(name)) continue;
+      const match = OUTBOX_ENTRY_RE.exec(name);
+      if (!match) continue;
+      const outboxId = `o-${match[1]}`;
+      const revision = Number(match[2]);
+      if (!Number.isInteger(revision) || revision < 1) continue;
+      hotFileMap.set(name, { outboxId, revision });
+      let files = hotById.get(outboxId);
+      if (!files) {
+        files = new Set();
+        hotById.set(outboxId, files);
+      }
+      files.add(name);
+      dirtyIds.add(outboxId);
+    }
+    for (const [name, info] of hotFileMap.entries()) {
+      if (currentSet.has(name)) continue;
+      hotFileMap.delete(name);
+      const files = hotById.get(info.outboxId);
+      if (files) {
+        files.delete(name);
+        if (files.size === 0) {
+          hotById.delete(info.outboxId);
+          deleteHotIndexRecord(info.outboxId);
+          dirtyIds.delete(info.outboxId);
+        } else {
+          dirtyIds.add(info.outboxId);
+        }
+      }
+    }
+    for (const outboxId of dirtyIds) {
+      const files = hotById.get(outboxId);
+      if (!files || files.size === 0) {
+        deleteHotIndexRecord(outboxId);
+        continue;
+      }
+      let highestRev = 0;
+      let highestName = null;
+      for (const name of files) {
+        const rev = hotFileMap.get(name)?.revision ?? 0;
+        if (rev > highestRev) {
+          highestRev = rev;
+          highestName = name;
+        }
+      }
+      const fileCount = files.size;
+      const cached = hotIndex.get(outboxId);
+      if (cached && cached.highestRevision === highestRev && cached.fileCount === fileCount) {
+        continue;
+      }
+      const entry = highestName ? readLatestEntry([{ name: highestName, revision: highestRev }]) : null;
+      setHotIndexRecord(outboxId, {
+        highestRevision: highestRev,
+        fileCount,
+        entry,
+        corrupt: entry === null,
+      });
+    }
+    hotCachedStat = {
+      mtimeMs: stat.mtimeMs,
+      ctimeMs: stat.ctimeMs,
+      ino: stat.ino,
+      size: stat.size,
+    };
+    hotSnapshotRacy = isRacyStat(stat, realNowMs);
+    hotIndexDirty = false;
+    return { index: hotIndex, names };
+  }
+
+  function syncArchiveIndex() {
+    if (!archiveDir) return archiveIndex;
+    const stat = statDirSafe(archiveDir);
+    if (!stat) {
+      archiveIndex.clear();
+      archiveCachedStat = null;
+      archiveSnapshotRacy = true;
+      archiveIndexDirty = true;
+      return archiveIndex;
+    }
+    const realNowMs = Date.now();
+    if (!archiveIndexDirty && !archiveSnapshotRacy && statMatches(stat, archiveCachedStat)) {
+      return archiveIndex;
+    }
+    const names = readDirNames(archiveDir);
+    archiveIndex = groupEntries(names, OUTBOX_REV_PREFIX_RE);
+    archiveCachedStat = {
+      mtimeMs: stat.mtimeMs,
+      ctimeMs: stat.ctimeMs,
+      ino: stat.ino,
+      size: stat.size,
+    };
+    archiveSnapshotRacy = isRacyStat(stat, realNowMs);
+    archiveIndexDirty = false;
+    return archiveIndex;
   }
 
   function parseEnvelope(text, file) {
@@ -318,18 +478,12 @@ export function createOutboxStore({
     return parsed;
   }
 
-  /**
-   * Re-scan all revision files for one outbox_id, sorted oldest to newest.
-   * Pure and deterministic: corrupt files count per scan and are never
-   * masked by older valid revisions (fail-closed on the highest raw
-   * revision).
-   */
-  function readRevisions(outboxId, preGroupedItems = null) {
-    if (!storeDir) return { entries: [], corruptCount: 0 };
+  function readRevisionsInDir(dir, outboxId, preGroupedItems = null) {
+    if (!dir) return { entries: [], corruptCount: 0, fileCount: 0 };
     const matched =
       preGroupedItems ??
       groupEntries(
-        readDirNames().filter((name) => name.startsWith(`${outboxId}-r`)),
+        readDirNames(dir).filter((name) => name.startsWith(`${outboxId}-r`)),
         OUTBOX_REV_PREFIX_RE,
         { filterKey: (key) => key === outboxId },
       ).get(outboxId) ??
@@ -337,7 +491,7 @@ export function createOutboxStore({
     const entries = [];
     let corruptCount = 0;
     for (const item of matched) {
-      const file = path.join(storeDir, item.name);
+      const file = path.join(dir, item.name);
       const read = readText(file);
       if (read.quarantined || read.text === null) {
         corruptCount += 1;
@@ -349,7 +503,17 @@ export function createOutboxStore({
         corruptCount += 1;
       }
     }
-    return { entries, corruptCount };
+    return { entries, corruptCount, fileCount: matched.length };
+  }
+
+  /**
+   * Re-scan all revision files for one outbox_id, sorted oldest to newest.
+   * Pure and deterministic: corrupt files count per scan and are never
+   * masked by older valid revisions (fail-closed on the highest raw
+   * revision).
+   */
+  function readRevisions(outboxId, preGroupedItems = null) {
+    return readRevisionsInDir(storeDir, outboxId, preGroupedItems);
   }
 
   function highestRevision(outboxId) {
@@ -357,12 +521,25 @@ export function createOutboxStore({
     if (scan.corruptCount > 0) {
       // Corrupt revision present: fail closed — the entry is corrupt, the
       // newest readable revision must not be reported as live state.
+      return { revision: 0, entry: null, corrupt: true, fileCount: scan.fileCount };
+    }
+    const entry = scan.entries.length ? scan.entries[scan.entries.length - 1] : null;
+    return entry
+      ? { revision: entry.revision, entry, corrupt: false, fileCount: scan.fileCount }
+      : { revision: 0, entry: null, corrupt: false, fileCount: 0 };
+  }
+
+  function highestArchiveRevision(outboxId) {
+    if (!archiveDir) return { revision: 0, entry: null, corrupt: false };
+    const items = syncArchiveIndex().get(outboxId);
+    if (!items || items.length === 0) {
+      return { revision: 0, entry: null, corrupt: false };
+    }
+    const scan = readRevisionsInDir(archiveDir, outboxId, items);
+    if (scan.corruptCount > 0) {
       return { revision: 0, entry: null, corrupt: true };
     }
     const entry = scan.entries.length ? scan.entries[scan.entries.length - 1] : null;
-    if (entry && TERMINAL_STATES.has(entry.state)) {
-      terminalIds.add(outboxId);
-    }
     return entry ? { revision: entry.revision, entry, corrupt: false } : { revision: 0, entry: null, corrupt: false };
   }
 
@@ -385,9 +562,16 @@ export function createOutboxStore({
       onError: (error) => new OutboxStoreError(`Unable to publish outbox revision (${target}).`, { cause: error }),
     });
     if (!published.ok) return { ok: false, conflict: true };
+    hotIndexDirty = true;
     // Mandatory post-link highest-revision re-scan.
     const state = highestRevision(envelope.outbox_id);
     if (state.entry) {
+      setHotIndexRecord(envelope.outbox_id, {
+        highestRevision: state.entry.revision,
+        fileCount: state.fileCount,
+        entry: state.entry,
+        corrupt: false,
+      });
       return { ok: true, revision: nextRevision, entry: state.entry };
     }
     return { ok: true, revision: nextRevision };
@@ -458,6 +642,15 @@ export function createOutboxStore({
     if (existing.entry) {
       return { ...existing.entry, outbox_id: outboxId, already_enqueued: true };
     }
+    if (!existing.corrupt) {
+      const archived = highestArchiveRevision(outboxId);
+      if (archived.corrupt) {
+        throw new OutboxStoreError(`Archived outbox entry is corrupt (${outboxId}); refusing to re-enqueue.`);
+      }
+      if (archived.entry) {
+        return { ...archived.entry, outbox_id: outboxId, already_enqueued: true };
+      }
+    }
     // Custom per-entry maxAttempts (from identity or payload) overrides store default.
     const entryMaxAttempts =
       Number.isInteger(identity?.maxAttempts) && identity.maxAttempts >= 1
@@ -507,13 +700,12 @@ export function createOutboxStore({
     const nowMs = isoMs(nowValue, Date.now());
     const claimable = [];
     let skippedFuture = 0;
-    for (const [outboxId, items] of groupEntries(filterNonTerminalNames(readDirNames()), OUTBOX_ENTRY_RE).entries()) {
-      const entry = readLatestEntry(items);
-      if (!entry) continue;
-      if (TERMINAL_STATES.has(entry.state)) {
-        terminalIds.add(outboxId);
-        continue;
-      }
+    const { index } = syncHotIndex();
+    for (const outboxId of nonTerminalIds) {
+      const record = index.get(outboxId);
+      const entry = record?.entry;
+      if (!entry || record.corrupt) continue;
+      if (TERMINAL_STATES.has(entry.state)) continue;
       if (entry.state !== 'pending') continue;
       if (isoMs(entry.next_attempt_at, 0) > nowMs) {
         skippedFuture += 1;
@@ -754,7 +946,7 @@ export function createOutboxStore({
   function recover(nowValue) {
     if (!storeDir) return { recovered: 0, dead_lettered: 0 };
     const nowMs = isoMs(nowValue, Date.now());
-    const names = readDirNames();
+    const { index, names } = syncHotIndex({ withNames: true });
     sweepOrphanTemps(storeDir, names, {
       prefixes: [TMP_FILE_PREFIX],
       nowMs,
@@ -762,13 +954,11 @@ export function createOutboxStore({
     });
     let recovered = 0;
     let deadLettered = 0;
-    for (const [outboxId, items] of groupEntries(filterNonTerminalNames(names), OUTBOX_ENTRY_RE).entries()) {
-      const entry = readLatestEntry(items);
-      if (!entry) continue;
-      if (TERMINAL_STATES.has(entry.state)) {
-        terminalIds.add(outboxId);
-        continue;
-      }
+    for (const outboxId of nonTerminalIds) {
+      const record = index.get(outboxId);
+      const entry = record?.entry;
+      if (!entry || record.corrupt) continue;
+      if (TERMINAL_STATES.has(entry.state)) continue;
       if (entry.state !== 'in_flight') continue;
       if (isoMs(entry.lease_expires_at, NaN) <= nowMs) {
         if (entry.attempts >= entry.max_attempts) {
@@ -811,17 +1001,38 @@ export function createOutboxStore({
     return { recovered, dead_lettered: deadLettered };
   }
 
+  function archiveTombstone(outboxId, revision, envelope) {
+    const archiveTarget = entryPath(archiveDir, outboxId, revision);
+    const archived = publishCasFile({
+      dir: archiveDir,
+      tmpPrefix: TMP_FILE_PREFIX,
+      ensureDir: true,
+      targetPath: archiveTarget,
+      payload: envelope,
+      fsync: true,
+      onError: (error) =>
+        new OutboxStoreError(`Unable to archive outbox tombstone (${archiveTarget}).`, { cause: error }),
+    });
+    if (archived.ok || archived.conflict) {
+      archiveIndexDirty = true;
+      return true;
+    }
+    return false;
+  }
+
   function compact(nowValue, opts = {}) {
     const retentionOpt =
       opts?.tombstoneRetentionMs !== undefined ? opts.tombstoneRetentionMs : tombstoneRetentionResolved;
     if (retentionOpt !== null && (!Number.isFinite(retentionOpt) || retentionOpt < 0)) {
       throw new TypeError('tombstoneRetentionMs must be a non-negative number.');
     }
-    if (!storeDir) return { compacted: 0, pruned: 0 };
+    if (!storeDir || readOnly) return { compacted: 0, pruned: 0 };
     const nowMs = isoMs(nowValue, Date.now());
     let compacted = 0;
     let pruned = 0;
-    for (const [outboxId, items] of groupEntries(readDirNames()).entries()) {
+    const hotNames = readDirNames(storeDir);
+    let archiveTouched = hotNames.includes('archive');
+    for (const [outboxId, items] of groupEntries(hotNames).entries()) {
       const entry = readLatestEntry(items);
       if (!entry) continue;
       if (!TERMINAL_STATES.has(entry.state)) continue;
@@ -830,8 +1041,16 @@ export function createOutboxStore({
           for (const item of items) {
             unlinkBestEffort(path.join(storeDir, item.name));
           }
-          terminalIds.delete(outboxId);
+          deleteHotIndexRecord(outboxId);
+          hotIndexDirty = true;
           pruned += 1;
+        } else if (archiveTombstone(outboxId, entry.revision, entry)) {
+          archiveTouched = true;
+          for (const item of items) {
+            unlinkBestEffort(path.join(storeDir, item.name));
+          }
+          deleteHotIndexRecord(outboxId);
+          hotIndexDirty = true;
         }
         continue;
       }
@@ -848,10 +1067,31 @@ export function createOutboxStore({
       tombstone.revision = entry.revision + 1;
       const published = publish(tombstone.revision, tombstone);
       if (!published.ok) continue;
+      const archivedOk = archiveTombstone(outboxId, tombstone.revision, published.entry ?? tombstone);
       for (let revision = 1; revision <= entry.revision; revision += 1) {
         unlinkBestEffort(entryPath(storeDir, outboxId, revision));
       }
+      if (archivedOk) {
+        archiveTouched = true;
+        unlinkBestEffort(entryPath(storeDir, outboxId, tombstone.revision));
+        deleteHotIndexRecord(outboxId);
+      }
+      hotIndexDirty = true;
       compacted += 1;
+    }
+    if (retentionOpt !== null && archiveTouched) {
+      for (const [outboxId, items] of groupEntries(readDirNames(archiveDir)).entries()) {
+        const entry = readLatestEntryInDir(archiveDir, items);
+        if (!entry || entry.state !== 'compacted') continue;
+        if (isoMs(entry.updated_at, NaN) <= nowMs - retentionOpt) {
+          for (const item of items) {
+            unlinkBestEffort(path.join(archiveDir, item.name));
+          }
+          archiveIndex.delete(outboxId);
+          archiveIndexDirty = true;
+          pruned += 1;
+        }
+      }
     }
     return { compacted, pruned };
   }
@@ -866,7 +1106,10 @@ export function createOutboxStore({
       corrupt: 0,
     };
     if (!storeDir) return counts;
-    for (const [outboxId, items] of groupEntries(readDirNames(), OUTBOX_REV_PREFIX_RE).entries()) {
+    const hotNames = readDirNames(storeDir);
+    const seenHotIds = new Set();
+    for (const [outboxId, items] of groupEntries(hotNames, OUTBOX_REV_PREFIX_RE).entries()) {
+      seenHotIds.add(outboxId);
       const scan = readRevisions(outboxId, items);
       if (scan.corruptCount > 0) {
         counts.corrupt += 1;
@@ -879,19 +1122,49 @@ export function createOutboxStore({
       }
       if (counts[entry.state] !== undefined) counts[entry.state] += 1;
     }
+    if (hotNames.includes('archive')) {
+      for (const [outboxId, items] of groupEntries(readDirNames(archiveDir), OUTBOX_REV_PREFIX_RE).entries()) {
+        const scan = readRevisionsInDir(archiveDir, outboxId, items);
+        if (scan.corruptCount > 0) {
+          counts.corrupt += 1;
+          continue;
+        }
+        if (seenHotIds.has(outboxId)) continue;
+        const entry = scan.entries[scan.entries.length - 1];
+        if (!entry) {
+          counts.corrupt += 1;
+          continue;
+        }
+        if (counts[entry.state] !== undefined) counts[entry.state] += 1;
+      }
+    }
     return counts;
   }
 
   function list({ state = null, limit = 100 } = {}) {
     if (!storeDir) return [];
     const out = [];
-    for (const [outboxId, items] of groupEntries(readDirNames(), OUTBOX_REV_PREFIX_RE).entries()) {
+    const hotNames = readDirNames(storeDir);
+    const seenHotIds = new Set();
+    for (const [outboxId, items] of groupEntries(hotNames, OUTBOX_REV_PREFIX_RE).entries()) {
+      seenHotIds.add(outboxId);
       const scan = readRevisions(outboxId, items);
       if (scan.corruptCount > 0) continue;
       const entry = scan.entries[scan.entries.length - 1];
       if (!entry) continue;
       if (state !== null && entry.state !== state) continue;
       out.push({ ...entry, outbox_id: outboxId });
+    }
+    if (hotNames.includes('archive') && (state === null || state === 'compacted')) {
+      for (const [outboxId, items] of groupEntries(readDirNames(archiveDir), OUTBOX_REV_PREFIX_RE).entries()) {
+        if (seenHotIds.has(outboxId)) continue;
+        const scan = readRevisionsInDir(archiveDir, outboxId, items);
+        if (scan.corruptCount > 0) continue;
+        const entry = scan.entries[scan.entries.length - 1];
+        if (!entry) continue;
+        if (state !== null && entry.state !== state) continue;
+        out.push({ ...entry, outbox_id: outboxId });
+      }
     }
     out.sort((a, b) => a.updated_at.localeCompare(b.updated_at));
     return out.slice(0, limit);

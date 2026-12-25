@@ -181,10 +181,11 @@ test('S1-T3: compaction fence race — concurrent completion during compaction g
   const result = store.compact(NOW_MS + 86_400_000 + 1);
   assert.ok(result.compacted >= 1);
 
-  // Zero lost receipts: the delivered state survives via the tombstone.
-  const names = fs.readdirSync(`${file}.d`);
-  assert.ok(names.some((name) => /-r\d{6}\.json$/.test(name)));
-  const survivor = JSON.parse(fs.readFileSync(path.join(`${file}.d`, names[names.length - 1]), 'utf8'));
+  // Zero lost receipts: the delivered state survives via the archived tombstone.
+  const archiveDir = path.join(`${file}.d`, 'archive');
+  const archivedNames = fs.readdirSync(archiveDir);
+  assert.ok(archivedNames.some((name) => /-r\d{6}\.json$/.test(name)));
+  const survivor = JSON.parse(fs.readFileSync(path.join(archiveDir, archivedNames[archivedNames.length - 1]), 'utf8'));
   assert.ok(survivor.state === 'delivered' || survivor.state === 'compacted', `survivor state: ${survivor.state}`);
 });
 
@@ -199,4 +200,53 @@ test('S1-T3: crash at each write point leaves a consistent queue', async (t) => 
   const store2 = loadStore(file);
   const status = store2.status();
   assert.ok(status.pending + status.in_flight >= 1);
+});
+
+test('concurrent external writes invalidate incremental index even within the same millisecond', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'outbox.json');
+  const storeA = loadStore(file);
+  const storeB = loadStore(file);
+
+  // Seed initial entry via storeA and warm storeA's incremental index.
+  const e1 = storeA.enqueueUnique('webhook', { request_id: 'same-ms-1', execution_id: null });
+  const c1 = storeA.claimNext(NOW_ISO);
+  assert.equal(c1.outbox_id, e1.outbox_id);
+  storeA.markDelivered(c1.outbox_id, c1.lease_id);
+  // Idle scan on storeA captures the current directory stat snapshot.
+  assert.equal(storeA.claimNext(NOW_ISO), null);
+
+  // Simulate coarse filesystem timestamp resolution where two consecutive writes
+  // happen within the same millisecond (identical mtimeMs and ctimeMs on storeDir).
+  const storeDir = `${file}.d`;
+  const origStatSync = fs.statSync;
+  const frozenMs = Date.now();
+  /** @type {any} */ (fs).statSync = (targetPath, ...rest) => {
+    const res = origStatSync(targetPath, ...rest);
+    if (path.resolve(String(targetPath)) === path.resolve(storeDir)) {
+      return new Proxy(res, {
+        get(target, prop) {
+          if (prop === 'mtimeMs' || prop === 'ctimeMs') return frozenMs;
+          const value = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    }
+    return res;
+  };
+  t.after(() => {
+    /** @type {any} */ (fs).statSync = origStatSync;
+  });
+
+  // External write #1 via storeB within the same millisecond.
+  const e2 = storeB.enqueueUnique('webhook', { request_id: 'same-ms-2', execution_id: null });
+  const c2 = storeA.claimNext(NOW_ISO);
+  assert.ok(c2, 'storeA must immediately observe external write #1 within the same ms');
+  assert.equal(c2.outbox_id, e2.outbox_id);
+
+  // External write #2 via storeB within the same millisecond while storeA's snapshot is still racy.
+  const e3 = storeB.enqueueUnique('webhook', { request_id: 'same-ms-3', execution_id: null });
+  const c3 = storeA.claimNext(NOW_ISO);
+  assert.ok(c3, 'storeA must immediately observe external write #2 within the same ms');
+  assert.equal(c3.outbox_id, e3.outbox_id);
 });

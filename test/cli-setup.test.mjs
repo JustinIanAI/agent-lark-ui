@@ -1249,3 +1249,23 @@ test('setup module source contains no child_process or process-spawning helpers'
   assert.ok(!/\bspawn(Sync)?\b/.test(source));
   assert.ok(!/\bexec(File|Sync)?\b/.test(source));
 });
+
+test('setup strips C1 control characters from IO_ERROR diagnostics via shared oneLine', async (t) => {
+  const dir = tmpDir(t, 'agent-lark-cli-setup-c1-');
+  const pkgRoot = makePkgRoot(dir);
+  const envFile = path.join(dir, 'lark.env');
+  const blocker = writeFile(dir, 'not-a-dir\u009b\u0085', 'file');
+  const target = path.join(blocker, 'config.toml');
+  const io = setupIo(dir, pkgRoot);
+
+  const res = await runSetupJson(['--client', 'codex', '--env-file', envFile, '--out', target, '--json'], io);
+  assert.equal(res.code, 1);
+  assert.equal(res.json.ok, false);
+  assert.equal(res.json.code, 'IO_ERROR');
+  const prefix = `cannot write ${target}: `;
+  assert.ok(res.json.message.startsWith(prefix), `unexpected message: ${res.json.message}`);
+  const detail = res.json.message.slice(prefix.length);
+  assert.ok(detail.includes('not-a-dir'), `expected blocker name in detail: ${detail}`);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional assertion against C0/C1 control characters
+  assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(detail), false);
+});

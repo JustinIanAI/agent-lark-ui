@@ -7,7 +7,6 @@
  *   - get_decision_status
  */
 
-import { loadConfig } from '../../config.mjs';
 import {
   getDecisionStatus,
   updateDecisionExecution,
@@ -16,20 +15,17 @@ import {
 } from '../../decision-delivery.mjs';
 import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import { invalidToolArguments } from '../validator.mjs';
+import { resolveHandlerConfig } from './config.mjs';
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 export function createLifecycleHandlers(ctx) {
   const {
-    env,
-    configuredConfig,
-    serverOptions,
     clock,
     resolveStorePath,
-    hasChannel,
     resolveChannel,
-    sanitizer: { rememberConfig, activeSecrets },
+    sanitizer: { activeSecrets },
   } = ctx;
 
   const runLifecycleTool = async (toolName, action, args) => {
@@ -69,29 +65,20 @@ export function createLifecycleHandlers(ctx) {
       }
     }
 
-    const hasPreRegisteredChannel = typeof hasChannel === 'function' && hasChannel();
-    const baseSecrets = activeSecrets();
-    let config = null;
-    try {
-      config =
-        configuredConfig ??
-        loadConfig({
-          env,
-          envFile: serverOptions.envFile,
-          requireWebhook: false,
-        });
-      rememberConfig(config);
-    } catch (error) {
-      if (!serverOptions.client && !hasPreRegisteredChannel) {
-        return {
-          ok: false,
-          code: 'CONFIG_ERROR',
-          tool: toolName,
-          request_id: requestId,
-          message: scrubConfiguredSecrets(error?.message ?? 'configuration error', baseSecrets).split(/\r?\n/)[0],
-        };
-      }
+    const resolvedConfig = resolveHandlerConfig(ctx, { allowInjectedClient: true });
+    if (!resolvedConfig.ok) {
+      return {
+        ok: false,
+        code: 'CONFIG_ERROR',
+        tool: toolName,
+        request_id: requestId,
+        message: scrubConfiguredSecrets(
+          resolvedConfig.error?.message ?? 'configuration error',
+          resolvedConfig.baseSecrets,
+        ).split(/\r?\n/)[0],
+      };
     }
+    const { config } = resolvedConfig;
 
     const secrets = activeSecrets();
     let channel;
@@ -183,29 +170,20 @@ export function createLifecycleHandlers(ctx) {
       }
     }
 
-    const hasPreRegisteredChannel = typeof hasChannel === 'function' && hasChannel();
-    const baseSecrets = activeSecrets();
-    let config = null;
-    try {
-      config =
-        configuredConfig ??
-        loadConfig({
-          env,
-          envFile: serverOptions.envFile,
-          requireWebhook: false,
-        });
-      rememberConfig(config);
-    } catch (error) {
-      if (!serverOptions.client && !hasPreRegisteredChannel) {
-        return {
-          ok: false,
-          code: 'CONFIG_ERROR',
-          tool: toolName,
-          request_id: requestId,
-          message: scrubConfiguredSecrets(error?.message ?? 'configuration error', baseSecrets).split(/\r?\n/)[0],
-        };
-      }
+    const resolvedConfig = resolveHandlerConfig(ctx, { allowInjectedClient: true });
+    if (!resolvedConfig.ok) {
+      return {
+        ok: false,
+        code: 'CONFIG_ERROR',
+        tool: toolName,
+        request_id: requestId,
+        message: scrubConfiguredSecrets(
+          resolvedConfig.error?.message ?? 'configuration error',
+          resolvedConfig.baseSecrets,
+        ).split(/\r?\n/)[0],
+      };
     }
+    const { config } = resolvedConfig;
 
     const secrets = activeSecrets();
     let channel;

@@ -15,17 +15,18 @@ const DECISION_SEND_CLI_ARGS_SRC_PATH = path.join(REPO_ROOT, 'src', 'decision-se
 const PROTOCOL_DOC_PATH = path.join(REPO_ROOT, 'docs', 'protocol.md');
 
 /**
- * Extract all string literals inside `new Set([...])` for a named constant.
+ * Extract all flag keys (`'--...'` or `'-...'`) from a named flag table object
+ * (e.g. `const DECISION_VALUE_FLAGS = { ... };`).
  *
  * @param {string} source
  * @param {string} constName
  * @returns {string[]}
  */
-function extractStringSet(source, constName) {
-  const re = new RegExp(`const\\s+${constName}\\s*=\\s*new\\s+Set\\(\\[([\\s\\S]*?)\\]\\);`);
+function extractFlagTableKeys(source, constName) {
+  const re = new RegExp(`const\\s+${constName}\\s*=\\s*\\{([\\s\\S]*?)\\n\\};`);
   const match = source.match(re);
-  assert.ok(match, `Could not find ${constName} Set in source`);
-  return [...match[1].matchAll(/['"]([^'"]+)['"]/g)].map((entry) => entry[1]);
+  assert.ok(match, `Could not find ${constName} table in source`);
+  return [...match[1].matchAll(/^\s*['"](-{1,2}[a-z0-9-]+)['"]\s*:/gm)].map((entry) => entry[1]);
 }
 
 /**
@@ -76,13 +77,13 @@ test('parity: .env.example covers every active env variable parsed by src/config
   assert.deepEqual(missing, [], `.env.example is missing active env variable(s): ${missing.join(', ')}`);
 });
 
-test('parity: DECISION_SEND_USAGE documents every VALUE_FLAGS and BOOLEAN_FLAGS entry in src/decision-send-cli-args.mjs', () => {
+test('parity: DECISION_SEND_USAGE documents every DECISION_VALUE_FLAGS and DECISION_BOOLEAN_FLAGS entry in src/decision-send-cli-args.mjs', () => {
   const cliSrc = fs.readFileSync(DECISION_SEND_CLI_ARGS_SRC_PATH, 'utf8');
-  const valueFlags = extractStringSet(cliSrc, 'VALUE_FLAGS');
-  const booleanFlags = extractStringSet(cliSrc, 'BOOLEAN_FLAGS');
+  const valueFlags = extractFlagTableKeys(cliSrc, 'DECISION_VALUE_FLAGS');
+  const booleanFlags = extractFlagTableKeys(cliSrc, 'DECISION_BOOLEAN_FLAGS');
 
-  assert.ok(valueFlags.length > 0, 'Expected non-empty VALUE_FLAGS');
-  assert.ok(booleanFlags.length > 0, 'Expected non-empty BOOLEAN_FLAGS');
+  assert.ok(valueFlags.length > 0, 'Expected non-empty DECISION_VALUE_FLAGS');
+  assert.ok(booleanFlags.length > 0, 'Expected non-empty DECISION_BOOLEAN_FLAGS');
 
   // Check options section (before "Examples:") so a flag appearing only in an
   // example line cannot mask an undocumented option.
@@ -93,12 +94,12 @@ test('parity: DECISION_SEND_USAGE documents every VALUE_FLAGS and BOOLEAN_FLAGS 
   assert.deepEqual(
     missingValueFlags,
     [],
-    `DECISION_SEND_USAGE options list is missing VALUE_FLAGS: ${missingValueFlags.join(', ')}`,
+    `DECISION_SEND_USAGE options list is missing DECISION_VALUE_FLAGS: ${missingValueFlags.join(', ')}`,
   );
   assert.deepEqual(
     missingBooleanFlags,
     [],
-    `DECISION_SEND_USAGE options list is missing BOOLEAN_FLAGS: ${missingBooleanFlags.join(', ')}`,
+    `DECISION_SEND_USAGE options list is missing DECISION_BOOLEAN_FLAGS: ${missingBooleanFlags.join(', ')}`,
   );
 });
 

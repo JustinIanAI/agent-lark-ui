@@ -3,8 +3,7 @@
  * Imports only Node built-in modules (`node:fs` and `node:path`).
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
+import { listFilesRecursive as listFilesRecursiveShared } from '../../lib/guard-utils.mjs';
 
 export function sortedKeys(value) {
   return Object.keys(value ?? {}).sort();
@@ -15,15 +14,7 @@ export function deepEqual(a, b) {
 }
 
 export function listFilesRecursive(dir, base = dir) {
-  const out = [];
-  if (!fs.existsSync(dir)) return out;
-  for (const name of fs.readdirSync(dir).sort()) {
-    const full = path.join(dir, name);
-    const st = fs.lstatSync(full);
-    if (st.isDirectory()) out.push(...listFilesRecursive(full, base));
-    else out.push(path.relative(base, full));
-  }
-  return out;
+  return listFilesRecursiveShared(dir, { base, posix: false });
 }
 
 export function createStageCollector({ id, title, defaultFailureCode, includeCode = false }) {

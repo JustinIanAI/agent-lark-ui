@@ -29,6 +29,7 @@ const DECISION_HINT = `Allowed decision fields: ${DECISION_FIELDS.join(', ')}.`;
 const MAX_DECISION_ID = 128;
 const MAX_DECISION_TITLE = 300;
 const MAX_DECISION_REVISION = 128;
+const SAFE_PATH_SEGMENT_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 export { deepFreeze, isHttpUrl, isPlainObject };
 
@@ -52,8 +53,8 @@ export class TemplateValidationError extends Error {
   }
 }
 
-export function missingEntry(field, why, hint) {
-  return { field, why, hint };
+export function missingEntry(field, why, hint, code) {
+  return code === undefined ? { field, why, hint } : { field, code, why, hint };
 }
 
 export function errorEntry(field, code, why, hint) {
@@ -109,27 +110,128 @@ export function sanitizeInputValue(value, secrets, options = {}) {
   return value;
 }
 
-export function scanForbiddenKeys(value, path, errors, seen = new WeakSet()) {
-  if (value === null || typeof value !== 'object') return;
-  if (seen.has(value)) return;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    for (let index = 0; index < value.length; index += 1) {
-      if (!Object.hasOwn(value, index)) continue;
-      scanForbiddenKeys(value[index], `${path}[${index}]`, errors, seen);
+function childPathSafe(base, key) {
+  if (typeof key === 'string' && SAFE_PATH_SEGMENT_RE.test(key)) return `${base}.${key}`;
+  return `${base}.[?]`;
+}
+
+export function scanForbiddenKeys(value, path, errors, seen = new WeakSet(), options = {}) {
+  const {
+    includeNonEnumerable = false,
+    ownDataOnly = false,
+    maxDepth = Number.POSITIVE_INFINITY,
+    safePath = false,
+    why = 'forbidden key is not allowed',
+    hint = 'Remove forbidden keys from template input.',
+    stopOnFirst = false,
+    throwOnProxyError = false,
+    backtrackSeen = false,
+  } = options;
+  const state = { found: false, tooDeep: false, path };
+
+  function walk(current, currentPath, depth) {
+    if (current === null || typeof current !== 'object') return;
+    if (depth > maxDepth) {
+      state.tooDeep = true;
+      return;
     }
-    return;
-  }
-  if (!isPlainObject(value)) return;
-  for (const key of Object.keys(value)) {
-    if (FORBIDDEN_KEYS.has(key)) {
-      errors.push(
-        errorEntry(path, 'FORBIDDEN_KEY', 'forbidden key is not allowed', 'Remove forbidden keys from template input.'),
-      );
-      continue;
+    if ((stopOnFirst && state.found) || state.tooDeep) return;
+    if (seen.has(current)) return;
+    seen.add(current);
+
+    if (includeNonEnumerable) {
+      let names;
+      try {
+        names = Object.getOwnPropertyNames(current);
+      } catch (error) {
+        if (backtrackSeen) seen.delete(current);
+        if (throwOnProxyError) throw error;
+        return;
+      }
+      for (const name of names) {
+        if (Array.isArray(current) && name === 'length') continue;
+        if (FORBIDDEN_KEYS.has(name)) {
+          state.found = true;
+          state.path = currentPath;
+          if (errors) errors.push(errorEntry(currentPath, 'FORBIDDEN_KEY', why, hint));
+          if (stopOnFirst) {
+            if (backtrackSeen) seen.delete(current);
+            return;
+          }
+          continue;
+        }
+        let nextValue;
+        if (ownDataOnly) {
+          const desc = Object.getOwnPropertyDescriptor(current, name);
+          if (!desc || !Object.hasOwn(desc, 'value')) continue;
+          nextValue = desc.value;
+        } else {
+          nextValue = current[name];
+        }
+        const nextPath = Array.isArray(current)
+          ? `${currentPath}[${name}]`
+          : safePath
+            ? childPathSafe(currentPath, name)
+            : currentPath === '$'
+              ? name
+              : `${currentPath}.${name}`;
+        walk(nextValue, nextPath, depth + 1);
+        if ((stopOnFirst && state.found) || state.tooDeep) break;
+      }
+      if (backtrackSeen) seen.delete(current);
+      return;
     }
-    scanForbiddenKeys(value[key], path === '$' ? key : `${path}.${key}`, errors, seen);
+
+    if (Array.isArray(current)) {
+      for (let index = 0; index < current.length; index += 1) {
+        if (!Object.hasOwn(current, index)) continue;
+        let itemValue;
+        if (ownDataOnly) {
+          const desc = Object.getOwnPropertyDescriptor(current, String(index));
+          if (!desc || !Object.hasOwn(desc, 'value')) continue;
+          itemValue = desc.value;
+        } else {
+          itemValue = current[index];
+        }
+        walk(itemValue, `${currentPath}[${index}]`, depth + 1);
+        if ((stopOnFirst && state.found) || state.tooDeep) break;
+      }
+      if (backtrackSeen) seen.delete(current);
+      return;
+    }
+
+    if (!isPlainObject(current)) {
+      if (backtrackSeen) seen.delete(current);
+      return;
+    }
+    for (const key of Object.keys(current)) {
+      if (FORBIDDEN_KEYS.has(key)) {
+        state.found = true;
+        state.path = currentPath;
+        if (errors) errors.push(errorEntry(currentPath, 'FORBIDDEN_KEY', why, hint));
+        if (stopOnFirst) {
+          if (backtrackSeen) seen.delete(current);
+          return;
+        }
+        continue;
+      }
+      let nextValue;
+      if (ownDataOnly) {
+        const desc = Object.getOwnPropertyDescriptor(current, key);
+        if (!desc || !Object.hasOwn(desc, 'value')) continue;
+        nextValue = desc.value;
+      } else {
+        nextValue = current[key];
+      }
+      const nextPath = safePath ? childPathSafe(currentPath, key) : currentPath === '$' ? key : `${currentPath}.${key}`;
+      walk(nextValue, nextPath, depth + 1);
+      if ((stopOnFirst && state.found) || state.tooDeep) break;
+    }
+    if (backtrackSeen) seen.delete(current);
   }
+
+  walk(value, path, 0);
+  return state;
 }
 
 export function isDenseArray(value, { rejectAccessors = false } = {}) {
@@ -164,11 +266,14 @@ export function checkSparseArray(errors, value, field) {
 
 export function protocolHint(
   field,
-  { allowInputHint = 'Use a boolean; true opts into the remark form on desktop.' } = {},
+  {
+    allowInputHint = 'Use a boolean; true opts into the remark form on desktop.',
+    optionsHint = 'Provide 2-4 approval options with unique ids, non-blank labels and style primary|danger|default.',
+  } = {},
 ) {
   switch (field) {
     case 'options':
-      return 'Provide 2-4 approval options with unique ids, non-blank labels and style primary|danger|default.';
+      return optionsHint;
     case 'images':
       return 'Provide at most 5 images as { img_key: "img_...", alt? } (img_key pattern [A-Za-z0-9._-], no "..").';
     case 'tables':
@@ -314,7 +419,17 @@ export function requiredStringList(missing, errors, value, field, options) {
   return normalized;
 }
 
-export function validateSourceBot(input, missing, { exampleBot = 'ops-lead', checkOwnProperty = true } = {}) {
+/**
+ * @param {Record<string, any>} input
+ * @param {object[]} missing
+ * @param {{ exampleBot?: string, checkOwnProperty?: boolean, code?: string }} [options]
+ * @returns {string | null}
+ */
+export function validateSourceBot(
+  input,
+  missing,
+  { exampleBot = 'ops-lead', checkOwnProperty = true, code = undefined } = {},
+) {
   const hasSourceBot = checkOwnProperty ? Object.hasOwn(input, 'source_bot') : input.source_bot !== undefined;
   const raw = hasSourceBot ? input.source_bot : input.source_agent;
   const field = hasSourceBot ? 'source_bot' : 'source_agent';
@@ -324,30 +439,46 @@ export function validateSourceBot(input, missing, { exampleBot = 'ops-lead', che
         'source_bot',
         'is required',
         'Provide source_bot (or the source_agent alias) identifying the producing bot/agent.',
+        code,
       ),
     );
     return null;
   }
   if (typeof raw !== 'string') {
     missing.push(
-      missingEntry(field, 'must be a string', 'Provide source_bot (or the source_agent alias) as a non-empty string.'),
+      missingEntry(
+        field,
+        'must be a string',
+        'Provide source_bot (or the source_agent alias) as a non-empty string.',
+        code,
+      ),
     );
     return null;
   }
   if (raw.trim() === '') {
     missing.push(
-      missingEntry(field, 'must not be blank', 'Provide source_bot (or the source_agent alias) as a non-empty string.'),
+      missingEntry(
+        field,
+        'must not be blank',
+        'Provide source_bot (or the source_agent alias) as a non-empty string.',
+        code,
+      ),
     );
     return null;
   }
   if (raw.length > MAX_SOURCE_BOT) {
     missing.push(
-      missingEntry(field, 'must be at most 64 characters', `Use a short bot/agent identifier such as "${exampleBot}".`),
+      missingEntry(
+        field,
+        'must be at most 64 characters',
+        `Use a short bot/agent identifier such as "${exampleBot}".`,
+        code,
+      ),
     );
     return null;
   }
   if (SINGLE_LINE_CONTROL_RE.test(raw)) {
-    missing.push(missingEntry(field, 'must not contain control characters', 'Use a plain bot/agent identifier.'));
+    missing.push(missingEntry(field, 'must not contain control characters', 'Use a plain bot/agent identifier.', code));
     return null;
   }
   return raw.trim();
@@ -385,7 +516,14 @@ export function resolveDefaultHeaderTemplate(request) {
 export function buildCard(
   request,
   blocks,
-  { titlePrefix, profile = FEISHU_CARD_V2_PROFILE, warnings = [], applyBudgetGuard = true, headerTemplate = undefined },
+  {
+    titlePrefix,
+    profile = FEISHU_CARD_V2_PROFILE,
+    warnings = [],
+    applyBudgetGuard = true,
+    headerTemplate = undefined,
+    folded = undefined,
+  },
 ) {
   const header = {
     title: {
@@ -401,6 +539,7 @@ export function buildCard(
     header,
     config,
     applyBudgetGuard,
+    ...(folded !== undefined ? { folded } : {}),
   });
   return {
     schema: '2.0',
@@ -422,7 +561,7 @@ export function compileError(templateName, secrets, why, code = 'COMPILE_ERROR',
           field,
           code,
           sanitizeTemplateDiagnostic(why, secrets),
-          'Fix template input so it compiles within the safe semantic blocks limits.',
+          options.hint ?? 'Fix template input so it compiles within the safe semantic blocks limits.',
         ),
       ],
     },

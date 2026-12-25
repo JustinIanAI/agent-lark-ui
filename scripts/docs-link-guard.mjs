@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { runGuardCli } from './lib/guard-cli.mjs';
+import { filterLinesOutsideCodeFences } from './lib/guard-utils.mjs';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const DEFAULT_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
@@ -130,25 +131,7 @@ export function runGuard({ root = DEFAULT_ROOT } = {}) {
     const lines = text.split(/\r?\n/);
     const isRelease = rel.startsWith('docs/releases/');
     const specsLinkLines = new Set();
-    let fence = null;
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index];
-      const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
-      if (fence !== null) {
-        if (
-          fenceMatch &&
-          fenceMatch[1][0] === fence[0] &&
-          fenceMatch[1].length >= fence.length &&
-          line.trim() === fenceMatch[1].trim()
-        ) {
-          fence = null;
-        }
-        continue;
-      }
-      if (fenceMatch) {
-        fence = fenceMatch[1];
-        continue;
-      }
+    for (const { index, line } of filterLinesOutsideCodeFences(lines)) {
       const cleaned = stripInlineCode(line);
       for (const rawTarget of extractTargets(cleaned)) {
         const target = normalizeTarget(rawTarget);

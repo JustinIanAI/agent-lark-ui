@@ -6,8 +6,8 @@
 
 import path from 'node:path';
 
-import { UsageError, prescanEnvFileArg, shouldResolveDefaultChatId } from './cli-helpers.mjs';
-import { ConfigError, resolveDefaultChatId, resolveEnvFilePath, resolveHitlStorePath } from './config.mjs';
+import { UsageError, bootstrapSendCli } from './cli-helpers.mjs';
+import { ConfigError, resolveEnvFilePath, resolveHitlStorePath } from './config.mjs';
 import { DECISION_SEND_USAGE, SEND_NON_DEFAULT_FLAGS, parseDecisionSendArgs } from './decision-send-cli-args.mjs';
 import {
   loadCliTemplateCatalog,
@@ -47,43 +47,20 @@ function resolveStorePathForCli(options, io) {
 }
 
 export async function main(argv = process.argv.slice(2), io = {}) {
-  const stdout = io.stdout ?? process.stdout;
-  const stderr = io.stderr ?? process.stderr;
-  const stderrWrite = (line) => stderr.write(`${line}\n`);
-
-  let options;
-  try {
-    options = parseDecisionSendArgs(argv, {
-      resolveDefaultChatId: () => {
-        if (
-          !shouldResolveDefaultChatId(argv, {
-            skipFlags: SEND_NON_DEFAULT_FLAGS,
-            requiredFlags: ['--request', '--template'],
-            targetFlags: ['--chat-id'],
-          })
-        ) {
-          return '';
-        }
-        return resolveDefaultChatId({
-          env: io.env ?? process.env,
-          envFile: prescanEnvFileArg(argv),
-          cwd: io.cwd,
-          packageRoot: io.packageRoot,
-          existsSync: io.existsSync,
-          readFileSync: io.readFileSync,
-        }).chat_id;
-      },
-    });
-  } catch (error) {
-    stderrWrite(`agent-lark-send: ${error.message}`);
-    if (error instanceof UsageError) stderrWrite('Run with --help for usage.');
-    return 2;
-  }
-
-  if (options.help) {
-    stdout.write(`${DECISION_SEND_USAGE}\n`);
-    return 0;
-  }
+  const boot = bootstrapSendCli(argv, io, {
+    programName: 'agent-lark-send',
+    usage: DECISION_SEND_USAGE,
+    parseArgs: parseDecisionSendArgs,
+    defaultChatOptions: {
+      skipFlags: SEND_NON_DEFAULT_FLAGS,
+      requiredFlags: ['--request', '--template'],
+      targetFlags: ['--chat-id'],
+    },
+    lazyDefaultChatId: true,
+    validateDryRunEnvFile: false,
+  });
+  if (!boot.ok) return boot.exitCode;
+  const { opts: options, stdout, stderrWrite } = boot;
 
   let storePath;
   try {

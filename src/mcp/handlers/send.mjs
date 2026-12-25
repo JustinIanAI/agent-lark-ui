@@ -8,7 +8,7 @@
 
 import path from 'node:path';
 
-import { isValidChatId, loadConfig, resolveDefaultChatId } from '../../config.mjs';
+import { isValidChatId, resolveDefaultChatId } from '../../config.mjs';
 import {
   buildFeedDedupContext,
   compileDecisionPayload,
@@ -39,6 +39,7 @@ import { getRegisteredComposerAdapter } from '../../ui-composer.mjs';
 import { resolveContainedRuntimePath } from '../path-containment.mjs';
 import { sanitizeDeepValue, scrubFilesystemPaths } from '../sanitize.mjs';
 import { invalidToolArguments, isPlainObject } from '../validator.mjs';
+import { resolveHandlerConfig } from './config.mjs';
 
 const FEED_DEDUP_KEYS = Object.freeze([
   'file_path',
@@ -198,10 +199,8 @@ export function createSendHandler(ctx) {
     inboxNow,
     resolveAllowedRuntimeRoot,
     resolveStorePath,
-    hasChannel,
     resolveChannel,
     sanitizer: {
-      rememberConfig,
       activeSecrets,
       scrubInboxErrorText,
       safeTemplateName,
@@ -517,29 +516,19 @@ export function createSendHandler(ctx) {
         },
       ]);
     }
-    const hasPreRegisteredChannel = typeof hasChannel === 'function' && hasChannel();
-
-    const baseSecrets = activeSecrets();
-    let config = null;
-    try {
-      config =
-        configuredConfig ??
-        loadConfig({
-          env,
-          envFile: serverOptions.envFile,
-          requireWebhook: false,
-        });
-      rememberConfig(config);
-    } catch (error) {
-      if (!hasPreRegisteredChannel) {
-        return {
-          ok: false,
-          code: 'CONFIG_ERROR',
-          template: templateField === null ? null : safeTemplateName(templateField, baseSecrets),
-          message: sanitizeTemplateDiagnostic(error?.message ?? 'configuration error', baseSecrets),
-        };
-      }
+    const resolvedConfig = resolveHandlerConfig(ctx);
+    if (!resolvedConfig.ok) {
+      return {
+        ok: false,
+        code: 'CONFIG_ERROR',
+        template: templateField === null ? null : safeTemplateName(templateField, resolvedConfig.baseSecrets),
+        message: sanitizeTemplateDiagnostic(
+          resolvedConfig.error?.message ?? 'configuration error',
+          resolvedConfig.baseSecrets,
+        ),
+      };
     }
+    const { config } = resolvedConfig;
 
     const secrets = activeSecrets();
     const scrubFeedDedupFailure = makeFeedDedupScrubber(feedDedupOptions, secrets);

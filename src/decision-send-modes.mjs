@@ -13,7 +13,7 @@ import path from 'node:path';
 import { computeDecisionMetrics, createAuditLog } from './audit-metrics.mjs';
 import { BLOCKS_SCHEMA } from './blocks.mjs';
 import { resolveFeishuChannel } from './channels/feishu-runtime.mjs';
-import { UsageError, scrubSecrets } from './cli-helpers.mjs';
+import { UsageError, createInboxClock, resolveAckSleep, scrubSecrets } from './cli-helpers.mjs';
 import { ConfigError, loadConfig, resolveFeishuDomain } from './config.mjs';
 import {
   buildFeedDedupContext,
@@ -844,27 +844,8 @@ export async function runDecisionSendMode({
 
   const ackMessageId = options.ackMessageId;
   const ackLeaseId = options.ackLeaseId;
-  const inboxNow = () => {
-    if (typeof io.inboxNow === 'function') {
-      try {
-        const value = io.inboxNow();
-        if (typeof value === 'number' && Number.isFinite(value)) return value;
-      } catch {
-        // fall through
-      }
-    }
-    if (typeof io.now === 'function') {
-      try {
-        const value = io.now();
-        if (typeof value === 'number' && Number.isFinite(value)) return value;
-      } catch {
-        // fall through
-      }
-    }
-    return Date.now();
-  };
-  const ackSleep =
-    typeof io.sleep === 'function' ? io.sleep : typeof io.waitSleep === 'function' ? io.waitSleep : undefined;
+  const inboxNow = createInboxClock(io);
+  const ackSleep = resolveAckSleep(io);
   const ackPreflight = await runInboundAckPreflight({
     config,
     ackMessageId,

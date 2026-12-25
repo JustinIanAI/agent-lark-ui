@@ -28,6 +28,7 @@
  *     bridge still forwards a clear fallback string instead of crashing.
  */
 
+import { safeSlice } from './internal/utils.mjs';
 import { extractMessageText } from './messages.mjs';
 
 export const DEFAULT_MERGE_FORWARD_MAX_DEPTH = 3;
@@ -48,13 +49,7 @@ export function sanitizeControlChars(value) {
   return value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, '');
 }
 
-/** Truncate on a UTF-16 code-unit boundary without splitting surrogate pairs. */
-export function safeSlice(value, maxChars) {
-  if (typeof value !== 'string' || value.length <= maxChars) return value;
-  let end = maxChars;
-  while (end > 0 && /[\uD800-\uDBFF]$/.test(value.slice(end - 1, end))) end -= 1;
-  return value.slice(0, end);
-}
+export { safeSlice };
 
 /**
  * Clean an API failure reason for the fallback string: redact configured

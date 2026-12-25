@@ -1276,18 +1276,22 @@ test('static hygiene: guard imports only Node builtins and shared lib helpers', 
     'node:url',
     'node:process',
     './lib/guard-cli.mjs',
+    './lib/guard-utils.mjs',
     './lib/secret-patterns.mjs',
+    '../src/internal/utils.mjs',
   ]);
   assert.ok(specifiers.length >= 4);
   for (const specifier of specifiers) {
     assert.ok(allowed.has(specifier), `unexpected import: ${specifier}`);
   }
   assert.equal(/\brequire\s*\(/.test(source), false);
-  const helperSource = fs.readFileSync(path.join(REPO_ROOT, 'scripts/lib/guard-cli.mjs'), 'utf8');
-  const helperSpecs = [...helperSource.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
-  assert.ok(helperSpecs.length > 0);
-  assert.ok(helperSpecs.every((specifier) => specifier.startsWith('node:')));
-  assert.equal(/\brequire\s*\(/.test(helperSource), false);
+  for (const helperRel of ['scripts/lib/guard-cli.mjs', 'scripts/lib/guard-utils.mjs', 'src/internal/utils.mjs']) {
+    const helperSource = fs.readFileSync(path.join(REPO_ROOT, helperRel), 'utf8');
+    const helperSpecs = [...helperSource.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
+    assert.ok(helperSpecs.length > 0);
+    assert.ok(helperSpecs.every((specifier) => specifier.startsWith('node:')));
+    assert.equal(/\brequire\s*\(/.test(helperSource), false);
+  }
   const patternsSource = fs.readFileSync(path.join(REPO_ROOT, 'scripts/lib/secret-patterns.mjs'), 'utf8');
   const patternSpecs = [...patternsSource.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
   assert.deepEqual(patternSpecs, []);

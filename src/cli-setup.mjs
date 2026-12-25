@@ -53,6 +53,8 @@ function exitCodeFor(code) {
   return code === 'USAGE_ERROR' || code === 'MISSING_ENV_FILE' ? 2 : 1;
 }
 
+// ── Argument parsing ───────────────────────────────────────────────────────
+
 const VALUE_FLAGS = new Map([
   ['--client', 'client'],
   ['--env-file', 'envFile'],

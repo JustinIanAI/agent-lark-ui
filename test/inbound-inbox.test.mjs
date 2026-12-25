@@ -53,9 +53,9 @@ function baseRecord(overrides = {}) {
 
 /**
  * @param {any} t
- * @param {{ maxRetries?: number, now?: () => number }} [options]
+ * @param {{ maxRetries?: number, now?: () => number, coalesceMs?: number }} [options]
  */
-function makeInbox(t, { maxRetries = 5, now } = {}) {
+function makeInbox(t, { maxRetries = 5, now, coalesceMs = 0 } = {}) {
   const dir = inboxDir(t);
   return {
     dir,
@@ -64,15 +64,23 @@ function makeInbox(t, { maxRetries = 5, now } = {}) {
       now: now ?? fixedNow(),
       scrubber,
       maxRetries,
+      coalesceMs,
     }),
   };
 }
 
 function recordFiles(dir) {
-  return fs
-    .readdirSync(dir)
-    .filter((name) => /^i-[0-9a-f]{64}\.r\d{6}\.json$/.test(name))
-    .sort();
+  const dirs = [path.join(dir, 'active'), path.join(dir, 'terminal'), dir];
+  const out = [];
+  for (const d of dirs) {
+    if (!fs.existsSync(d)) continue;
+    for (const name of fs.readdirSync(d)) {
+      if (/^i-[0-9a-f]{64}\.r\d{6}\.json$/.test(name)) {
+        out.push(path.relative(dir, path.join(d, name)));
+      }
+    }
+  }
+  return out.sort();
 }
 
 function hashedName(messageId, rev = 1) {
@@ -86,12 +94,20 @@ function readHighest(dir, messageId) {
   const prefix = `i-${createHash('sha256')
     .update(JSON.stringify([messageId]))
     .digest('hex')}.r`;
-  const files = fs
-    .readdirSync(dir)
-    .filter((name) => name.startsWith(prefix))
-    .sort();
-  const last = files[files.length - 1];
-  return last ? JSON.parse(fs.readFileSync(path.join(dir, last), 'utf8')) : null;
+  const dirs = [path.join(dir, 'active'), path.join(dir, 'terminal'), dir];
+  const matches = [];
+  for (const d of dirs) {
+    if (!fs.existsSync(d)) continue;
+    for (const name of fs.readdirSync(d)) {
+      if (name.startsWith(prefix)) {
+        const rev = Number(/\.r(\d{6})\.json$/.exec(name)?.[1] ?? 0);
+        matches.push({ rev, filePath: path.join(d, name) });
+      }
+    }
+  }
+  matches.sort((a, b) => a.rev - b.rev);
+  const last = matches[matches.length - 1];
+  return last ? JSON.parse(fs.readFileSync(last.filePath, 'utf8')) : null;
 }
 
 function markReady(inbox, messageId, text) {
@@ -132,7 +148,7 @@ test('S1-T1: enqueue writes one revision file and returns the received record', 
   assert.equal(record.batch_id, null);
   assert.equal(record.received_at, 1_700_000_000_000);
   assert.equal(record.inbox_version, 1);
-  assert.deepEqual(recordFiles(inbox.dir), [hashedName('om_1')]);
+  assert.deepEqual(recordFiles(inbox.dir), [path.join('active', hashedName('om_1'))]);
 });
 
 test('S1-T1: enqueue is idempotent by message_id (one file, same record)', (t) => {
@@ -147,7 +163,7 @@ test('S1-T1: enqueue is idempotent by message_id (one file, same record)', (t) =
 
 test('S1-T1: message_id shape validation throws INBOX_INVALID_MESSAGE_ID before any write', (t) => {
   const { inbox } = makeInbox(t);
-  for (const bad of ['', 'x'.repeat(257), 'bad\nid', 'bad\u0000id', null, 42]) {
+  for (const bad of ['', '   ', 'x'.repeat(257), 'bad\nid', 'bad\u0000id', null, 42]) {
     assert.throws(
       () => inbox.enqueue(baseRecord({ message_id: bad })),
       (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_MESSAGE_ID',
@@ -645,6 +661,7 @@ test('S1-T1: claimBatch rejects ENOSPC/EACCES on any member and rolls back alrea
       now: () => t0,
       scrubber,
       maxRetries: 5,
+      coalesceMs: 0,
       linkSync: (temp, target) => {
         linkCalls += 1;
         if (fail && linkCalls === failCall) {
@@ -752,7 +769,7 @@ test('regression: status() executes 1 directory scan for N records instead of N 
 
   readdirCount = 0;
   const counts = inbox.status();
-  assert.equal(readdirCount, 1, 'status() must scan inboxDir exactly once');
+  assert.equal(readdirCount, 3, 'status() must scan active/, terminal/, and legacy root once each');
   assert.equal(counts.total, N + 1);
   assert.equal(counts.corrupt, 1);
   assert.equal(
@@ -774,6 +791,7 @@ test('regression: claimBatch() + resolveAppendOf() share a single snapshot witho
     dir,
     now: fixedNow(),
     scrubber: (text) => text,
+    coalesceMs: 0,
     appendMerge: true,
     readdirSync: (target) => {
       readdirCount += 1;
@@ -791,21 +809,21 @@ test('regression: claimBatch() + resolveAppendOf() share a single snapshot witho
   inbox.enqueue(baseRecord({ message_id: 'om_next', chat_id: 'oc_1', root_id: 'root_1' }));
   markReady(inbox, 'om_next');
 
-  // Reusing a pre-loaded snapshot should incur 0 scans during reclaim + claimBatch + resolveAppendOf
-  // (only the 1 post-link readHighest scan inside publish() for the 1 claimed message).
+  // Reusing a pre-loaded snapshot should incur 0 active-dir rescans during reclaim + claimBatch + resolveAppendOf
+  // (only 1 terminal/ check for non-empty root_1 in resolveAppendOf + 3 post-link readHighest() partition scans inside publish()).
   readdirCount = 0;
   const snap = inbox.snapshot();
-  assert.equal(readdirCount, 1, 'snapshot() runs 1 directory scan');
+  assert.equal(readdirCount, 2, 'snapshot() scans active/ and legacy root once each');
 
   inbox.reclaimExpiredLease({ at: 1_700_000_000_000, records: snap });
   inbox.reclaimExpiredEnrichment({ at: 1_700_000_000_000, records: snap });
-  assert.equal(readdirCount, 1, 'reclaim helpers reuse snapshot without scanning');
+  assert.equal(readdirCount, 2, 'reclaim helpers reuse snapshot without scanning');
 
   const claimed = inbox.claimBatch('oc_1', { at: 1_700_000_000_000, records: snap });
   assert.equal(claimed.length, 1);
   assert.equal(claimed[0].append_of?.batch_id, prevClaimed[0].batch_id);
-  // 1 scan for snapshot() + 1 post-link readHighest() scan inside publish() = 2 total.
-  assert.equal(readdirCount, 2, 'claimBatch + resolveAppendOf reuse snapshot without extra scans');
+  // 2 scans for snapshot() + 1 terminal/ scan for root_1 resolveAppendOf + 3 post-link readHighest() partition scans = 6 total.
+  assert.equal(readdirCount, 6, 'claimBatch + resolveAppendOf reuse snapshot without extra active rescans');
 });
 
 test('regression: enqueue performs no extra readHighest after successful publish while preserving idempotency', (t) => {
@@ -826,15 +844,19 @@ test('regression: enqueue performs no extra readHighest after successful publish
   assert.equal(first.already_enqueued, false);
   assert.equal(first.state_version, 1);
   assert.equal(first.text, 'first');
-  // 1 scan for pre-write idempotency check + 1 scan for post-link readHighest inside publish() = 2 total.
-  assert.equal(readdirCount, 2, 'enqueue must not perform a duplicate post-publish readHighest scan');
+  // 3 partition scans for pre-write idempotency check + 3 partition scans for post-link readHighest inside publish() = 6 total.
+  assert.equal(readdirCount, 6, 'enqueue must not perform a duplicate post-publish readHighest scan');
 
   readdirCount = 0;
   const duplicate = inbox.enqueue(baseRecord({ message_id: 'om_enq_opt', text: 'ignored' }));
   assert.equal(duplicate.already_enqueued, true);
   assert.equal(duplicate.state_version, 1);
   assert.equal(duplicate.text, 'first');
-  assert.equal(readdirCount, 1, 'idempotent duplicate enqueue performs 1 scan and no writes');
+  assert.equal(
+    readdirCount,
+    3,
+    'idempotent duplicate enqueue performs 1 readHighest (3 partition scans) and no writes',
+  );
 });
 
 test('regression: peekUnacked indexes by chat_id in a single scan and preserves ordering and truncation', (t) => {
@@ -844,6 +866,7 @@ test('regression: peekUnacked indexes by chat_id in a single scan and preserves 
     dir,
     now: fixedNow(),
     scrubber: (text) => text,
+    coalesceMs: 0,
     readdirSync: (target) => {
       readdirCount += 1;
       return fs.readdirSync(target);
@@ -866,7 +889,7 @@ test('regression: peekUnacked indexes by chat_id in a single scan and preserves 
 
   readdirCount = 0;
   const limited = inbox.peekUnacked({ limit: 5 });
-  assert.equal(readdirCount, 1, 'peekUnacked must perform exactly 1 directory scan');
+  assert.equal(readdirCount, 2, 'peekUnacked must scan active/ and legacy root once each (never terminal/)');
   assert.equal(limited.total_batches, 13);
   assert.equal(limited.truncated, true);
   assert.equal(limited.batches.length, 5);
@@ -877,9 +900,418 @@ test('regression: peekUnacked indexes by chat_id in a single scan and preserves 
 
   readdirCount = 0;
   const filtered = inbox.peekUnacked({ chatId: 'oc_04', limit: 10 });
-  assert.equal(readdirCount, 1);
+  assert.equal(readdirCount, 2);
   assert.equal(filtered.total_batches, 1);
   assert.equal(filtered.truncated, false);
   assert.equal(filtered.batches[0].chat_id, 'oc_04');
   assert.equal(filtered.batches[0].claimable, true);
+});
+
+test('regression: claimBatch enforces coalesceMs for fresh queue groups while keeping steer and retry groups immediate', (t) => {
+  let clock = 10_000;
+  const { inbox } = makeInbox(t, { now: () => clock, coalesceMs: 1_500 });
+
+  // 1. Fresh queue group is deferred until nowMs - oldestReceivedAt >= coalesceMs.
+  inbox.enqueue(baseRecord({ message_id: 'om_q1', chat_id: 'oc_1', text: 'first' }));
+  markReady(inbox, 'om_q1');
+  assert.deepEqual(inbox.claimBatch('oc_1', { at: 10_000 }), []);
+  assert.deepEqual(inbox.claimBatch('oc_1', { at: 11_499 }), []);
+
+  // Second message arriving inside the window coalesces with the first based on oldestReceivedAt.
+  clock = 11_200;
+  inbox.enqueue(baseRecord({ message_id: 'om_q2', chat_id: 'oc_1', text: 'second' }));
+  markReady(inbox, 'om_q2');
+  assert.deepEqual(inbox.claimBatch('oc_1', { at: 11_499 }), []);
+
+  const coalesced = inbox.claimBatch('oc_1', { at: 11_500 });
+  assert.deepEqual(
+    coalesced.map((r) => r.message_id),
+    ['om_q1', 'om_q2'],
+  );
+
+  // 2. Existing batch_id retry group is immediately claimable regardless of coalesceMs.
+  inbox.releaseClaim(['om_q1', 'om_q2'], {
+    at: 11_550,
+    error: 'transient failure',
+    leaseId: coalesced[0].lease_id,
+  });
+  // Even at an earlier timestamp relative to coalesceMs, an existing batch_id retry group is never deferred.
+  const retried = inbox.claimBatch('oc_1', { at: 10_000 });
+  assert.deepEqual(
+    retried.map((r) => r.message_id),
+    ['om_q1', 'om_q2'],
+  );
+  assert.equal(retried[0].batch_id, coalesced[0].batch_id);
+
+  // 3. Fresh steer group bypasses coalesceMs immediately.
+  clock = 20_000;
+  inbox.enqueue(
+    baseRecord({
+      message_id: 'om_s1',
+      chat_id: 'oc_2',
+      text: 'urgent',
+      context_hint: {
+        topic_id: '',
+        is_reply: false,
+        mentions_bot: true,
+        delivery_intent: 'steer',
+      },
+    }),
+  );
+  markReady(inbox, 'om_s1');
+  const steerClaimed = inbox.claimBatch('oc_2', { at: 20_000 });
+  assert.deepEqual(
+    steerClaimed.map((r) => r.message_id),
+    ['om_s1'],
+  );
+
+  // 4. batchByRoot enforces coalesceMs independently per root.
+  let topicClock = 30_000;
+  const topicInbox = createInboundInbox({
+    dir: inboxDir(t),
+    now: () => topicClock,
+    scrubber,
+    coalesceMs: 1_500,
+    batchByRoot: true,
+  });
+  topicInbox.enqueue(baseRecord({ message_id: 'om_ra', chat_id: 'oc_topic', root_id: 'root_a' }));
+  markReady(topicInbox, 'om_ra');
+  topicClock = 31_000;
+  topicInbox.enqueue(baseRecord({ message_id: 'om_rb', chat_id: 'oc_topic', root_id: 'root_b' }));
+  markReady(topicInbox, 'om_rb');
+  assert.deepEqual(topicInbox.claimBatch('oc_topic', { at: 31_499 }), []);
+  const claimedA = topicInbox.claimBatch('oc_topic', { at: 31_500 });
+  assert.deepEqual(
+    claimedA.map((r) => r.message_id),
+    ['om_ra'],
+  );
+  assert.deepEqual(topicInbox.claimBatch('oc_topic', { at: 32_499 }), []);
+  const claimedB = topicInbox.claimBatch('oc_topic', { at: 32_500 });
+  assert.deepEqual(
+    claimedB.map((r) => r.message_id),
+    ['om_rb'],
+  );
+
+  // 5. Explicit coalesceMs: 0 claims fresh queue records immediately with zero delay.
+  const { inbox: zeroInbox } = makeInbox(t, { now: () => 40_000, coalesceMs: 0 });
+  zeroInbox.enqueue(baseRecord({ message_id: 'om_z1', chat_id: 'oc_zero' }));
+  markReady(zeroInbox, 'om_z1');
+  assert.deepEqual(
+    zeroInbox.claimBatch('oc_zero', { at: 40_000 }).map((r) => r.message_id),
+    ['om_z1'],
+  );
+});
+
+test('partition: active-to-terminal transitions land in terminal/ with 0700 dirs and unlink superseded active/ files', (t) => {
+  const { inbox, dir } = makeInbox(t);
+  const activeDir = path.join(dir, 'active');
+  const terminalDir = path.join(dir, 'terminal');
+
+  // 1. ack() path
+  inbox.enqueue(baseRecord({ message_id: 'om_p_ack', chat_id: 'oc_1' }));
+  assert.equal(fs.statSync(activeDir).mode & 0o777, 0o700);
+  markReady(inbox, 'om_p_ack');
+  const c1 = inbox.claimBatch('oc_1');
+  inbox.markDispatched(['om_p_ack'], { batchId: c1[0].batch_id });
+  inbox.ack(['om_p_ack']);
+  assert.equal(fs.statSync(terminalDir).mode & 0o777, 0o700);
+  assert.equal(inbox.recordFor('om_p_ack').state, 'acked');
+
+  // 2. ackClaimed() path
+  inbox.enqueue(baseRecord({ message_id: 'om_p_ack_claimed', chat_id: 'oc_2' }));
+  markReady(inbox, 'om_p_ack_claimed');
+  const c2 = inbox.claimBatch('oc_2');
+  inbox.ackClaimed('om_p_ack_claimed', { leaseId: c2[0].lease_id });
+  assert.equal(inbox.recordFor('om_p_ack_claimed').state, 'acked');
+
+  // 3. markRecalled() from received
+  inbox.enqueue(baseRecord({ message_id: 'om_p_recall', chat_id: 'oc_3' }));
+  inbox.markRecalled('om_p_recall', { recallType: 'message_owner' });
+  assert.equal(inbox.recordFor('om_p_recall').state, 'recalled');
+
+  // 4. markDeadLetter()
+  inbox.enqueue(baseRecord({ message_id: 'om_p_dl', chat_id: 'oc_4' }));
+  inbox.markDeadLetter(['om_p_dl'], { error: 'fatal' });
+  assert.equal(inbox.recordFor('om_p_dl').state, 'dead_letter');
+
+  // 5. markDispatched({ afterDelivery: true }) with recalled-annotated member
+  inbox.enqueue(baseRecord({ message_id: 'om_p_after_deliv', chat_id: 'oc_5' }));
+  markReady(inbox, 'om_p_after_deliv');
+  const c5 = inbox.claimBatch('oc_5');
+  inbox.markRecalled('om_p_after_deliv', { recallType: 'message_owner' });
+  const afterDeliv = inbox.markDispatched(['om_p_after_deliv'], {
+    batchId: c5[0].batch_id,
+    leaseId: c5[0].lease_id,
+    afterDelivery: true,
+  });
+  assert.deepEqual(afterDeliv.recalled_ids, ['om_p_after_deliv']);
+  assert.equal(inbox.recordFor('om_p_after_deliv').state, 'recalled');
+
+  // 6. releaseClaim() on recalled-annotated in_flight member
+  inbox.enqueue(baseRecord({ message_id: 'om_p_release', chat_id: 'oc_6' }));
+  markReady(inbox, 'om_p_release');
+  const c6 = inbox.claimBatch('oc_6');
+  inbox.markRecalled('om_p_release', { recallType: 'message_owner' });
+  inbox.releaseClaim(['om_p_release'], { leaseId: c6[0].lease_id, error: 'recalled' });
+  assert.equal(inbox.recordFor('om_p_release').state, 'recalled');
+
+  // 7. reclaimExpiredLease() on recalled-annotated in_flight member
+  inbox.enqueue(baseRecord({ message_id: 'om_p_reclaim', chat_id: 'oc_7' }));
+  markReady(inbox, 'om_p_reclaim');
+  const c7 = inbox.claimBatch('oc_7');
+  inbox.markRecalled('om_p_reclaim', { recallType: 'message_owner' });
+  const reclaimed = inbox.reclaimExpiredLease({ at: c7[0].lease_expires_at + 1 });
+  assert.equal(reclaimed.length, 1);
+  assert.equal(reclaimed[0].state, 'recalled');
+
+  // All 7 records must have zero files left in active/ and 1 file each in terminal/.
+  assert.deepEqual(
+    fs.readdirSync(activeDir).filter((name) => name.endsWith('.json')),
+    [],
+    'all superseded active/ revisions must be unlinked after terminal transition',
+  );
+  assert.equal(
+    fs.readdirSync(terminalDir).filter((name) => name.endsWith('.json')).length,
+    7,
+    'all 7 terminal records must reside in terminal/',
+  );
+  assert.deepEqual(inbox.snapshot(), []);
+  assert.equal(inbox.status().total, 7);
+  assert.equal(inbox.listByChat('oc_1').length, 1);
+  assert.equal(inbox.listByChat('oc_1')[0].state, 'acked');
+});
+
+test('partition: post-terminal markRecalled annotations (annotated_acked, annotated_dead_letter) publish into terminal/', (t) => {
+  const { inbox, dir } = makeInbox(t);
+  const activeDir = path.join(dir, 'active');
+  const terminalDir = path.join(dir, 'terminal');
+
+  inbox.enqueue(baseRecord({ message_id: 'om_ann_ack', chat_id: 'oc_1' }));
+  markReady(inbox, 'om_ann_ack');
+  const c1 = inbox.claimBatch('oc_1');
+  inbox.ackClaimed('om_ann_ack', { leaseId: c1[0].lease_id });
+
+  inbox.enqueue(baseRecord({ message_id: 'om_ann_dl', chat_id: 'oc_1' }));
+  inbox.markDeadLetter(['om_ann_dl'], { error: 'boom' });
+
+  const ackAnn = inbox.markRecalled('om_ann_ack', { at: 1_700_000_005_000, recallType: 'message_owner' });
+  assert.equal(ackAnn.outcome, 'annotated_acked');
+  assert.equal(ackAnn.record.state, 'acked');
+  assert.equal(ackAnn.record.recalled_at, 1_700_000_005_000);
+
+  const dlAnn = inbox.markRecalled('om_ann_dl', { at: 1_700_000_006_000, recallType: 'group_owner' });
+  assert.equal(dlAnn.outcome, 'annotated_dead_letter');
+  assert.equal(dlAnn.record.state, 'dead_letter');
+  assert.equal(dlAnn.record.recalled_at, 1_700_000_006_000);
+
+  assert.deepEqual(
+    fs.readdirSync(activeDir).filter((name) => name.endsWith('.json')),
+    [],
+  );
+  assert.equal(fs.existsSync(path.join(terminalDir, hashedName('om_ann_ack', ackAnn.record.state_version))), true);
+  assert.equal(fs.existsSync(path.join(terminalDir, hashedName('om_ann_dl', dlAnn.record.state_version))), true);
+  assert.equal(inbox.recordFor('om_ann_ack').recalled_at, 1_700_000_005_000);
+  assert.equal(inbox.recordFor('om_ann_dl').recalled_at, 1_700_000_006_000);
+});
+
+test('partition: crash recovery resolves higher terminal revision when both active/ and terminal/ hold revisions', (t) => {
+  const { inbox, dir } = makeInbox(t);
+  const activeDir = path.join(dir, 'active');
+  const terminalDir = path.join(dir, 'terminal');
+
+  inbox.enqueue(baseRecord({ message_id: 'om_crash', chat_id: 'oc_1' }));
+  markReady(inbox, 'om_crash');
+  const c1 = inbox.claimBatch('oc_1');
+  const dispatched = inbox.markDispatched(['om_crash'], { batchId: c1[0].batch_id });
+  assert.equal(dispatched.state_version, 5);
+
+  // Simulate crash after linking r6 (acked) into terminal/ and before unlinking r1..r5 from active/.
+  fs.mkdirSync(terminalDir, { recursive: true, mode: 0o700 });
+  const ackedEnvelope = {
+    ...dispatched,
+    state: 'acked',
+    acked_at: 1_700_000_010_000,
+    state_version: 6,
+  };
+  fs.writeFileSync(path.join(terminalDir, hashedName('om_crash', 6)), JSON.stringify(ackedEnvelope), { mode: 0o600 });
+  assert.equal(fs.existsSync(path.join(activeDir, hashedName('om_crash', 5))), true);
+
+  // Point lookup, idempotent enqueue, status, listByChat, and ackInboundMessages all resolve terminal r6.
+  assert.equal(inbox.recordFor('om_crash').state, 'acked');
+  assert.equal(inbox.recordFor('om_crash').state_version, 6);
+  const dup = inbox.enqueue(baseRecord({ message_id: 'om_crash', chat_id: 'oc_1' }));
+  assert.equal(dup.already_enqueued, true);
+  assert.equal(dup.state, 'acked');
+  assert.equal(inbox.status().acked, 1);
+  assert.equal(inbox.status().dispatched, 0);
+  assert.equal(inbox.listByChat('oc_1')[0].state, 'acked');
+  const ackRes = ackInboundMessages({ inbox, messageIds: ['om_crash'], now: 1_700_000_011_000 });
+  assert.deepEqual(ackRes.already_acked, ['om_crash']);
+});
+
+test('partition: legacy flat-dir records remain readable across hot-path, point lookups, and migrate to terminal/ on ack', (t) => {
+  const { inbox, dir } = makeInbox(t);
+  const terminalDir = path.join(dir, 'terminal');
+
+  // Seed a legacy flat-dir pending record (r1, dispatched) and a legacy flat-dir acked record (r1, acked).
+  const legacyPending = {
+    inbox_version: 1,
+    message_id: 'om_legacy_disp',
+    chat_id: 'oc_legacy',
+    chat_type: 'p2p',
+    sender_open_id: 'ou_1',
+    message_type: 'text',
+    text: 'legacy dispatched',
+    root_id: '',
+    parent_id: '',
+    received_at: 1_700_000_000_000,
+    state: 'dispatched',
+    attempts: 1,
+    max_retries: 5,
+    state_version: 1,
+    batch_id: 'b_legacy',
+    lease_id: null,
+    lease_expires_at: null,
+    dispatched_at: 1_700_000_000_100,
+    acked_at: null,
+    dead_letter_at: null,
+    last_error: null,
+    enrichment: 'done',
+    enrichment_lease_id: null,
+    enrichment_lease_expires_at: null,
+    enrichment_attempts: 1,
+    attachments: [],
+    enriched_at: 1_700_000_000_050,
+    enrichment_error: null,
+    raw_content: null,
+    mentions: [],
+  };
+  const legacyAcked = {
+    ...legacyPending,
+    message_id: 'om_legacy_done',
+    text: 'legacy acked',
+    state: 'acked',
+    acked_at: 1_700_000_000_200,
+  };
+  fs.writeFileSync(path.join(dir, hashedName('om_legacy_disp', 1)), JSON.stringify(legacyPending), { mode: 0o600 });
+  fs.writeFileSync(path.join(dir, hashedName('om_legacy_done', 1)), JSON.stringify(legacyAcked), { mode: 0o600 });
+
+  assert.equal(inbox.recordFor('om_legacy_disp').state, 'dispatched');
+  assert.equal(inbox.recordFor('om_legacy_done').state, 'acked');
+  assert.equal(inbox.peekUnacked({ chatId: 'oc_legacy' }).total_batches, 1);
+  assert.equal(inbox.status().dispatched, 1);
+  assert.equal(inbox.status().acked, 1);
+  assert.equal(inbox.listByChat('oc_legacy').length, 2);
+
+  // Acking the legacy dispatched record publishes r2 in terminal/ and unlinks the legacy root r1.
+  inbox.ack(['om_legacy_disp']);
+  assert.equal(fs.existsSync(path.join(dir, hashedName('om_legacy_disp', 1))), false);
+  assert.equal(fs.existsSync(path.join(terminalDir, hashedName('om_legacy_disp', 2))), true);
+  assert.equal(inbox.recordFor('om_legacy_disp').state, 'acked');
+  assert.equal(inbox.peekUnacked({ chatId: 'oc_legacy' }).total_batches, 0);
+});
+
+test('partition: resolveAppendOf matches acked batches in terminal/ and skips terminal/ for non-threaded claims', (t) => {
+  const dir = inboxDir(t);
+  const terminalDir = path.join(dir, 'terminal');
+  let terminalReaddirs = 0;
+  const inbox = createInboundInbox({
+    dir,
+    now: fixedNow(),
+    coalesceMs: 0,
+    scrubber: (text) => text,
+    appendMerge: true,
+    readdirSync: (target) => {
+      if (target === terminalDir) terminalReaddirs += 1;
+      return fs.readdirSync(target);
+    },
+  });
+
+  // Seed and ack a threaded batch in root_t1 (moves into terminal/).
+  inbox.enqueue(baseRecord({ message_id: 'om_t1_a', chat_id: 'oc_1', root_id: 'root_t1' }));
+  markReady(inbox, 'om_t1_a');
+  const firstClaim = inbox.claimBatch('oc_1');
+  inbox.ackClaimed('om_t1_a', { leaseId: firstClaim[0].lease_id });
+  assert.equal(inbox.recordFor('om_t1_a').state, 'acked');
+
+  // Non-threaded claim must NOT scan terminal/.
+  inbox.enqueue(baseRecord({ message_id: 'om_flat', chat_id: 'oc_2', root_id: '' }));
+  markReady(inbox, 'om_flat');
+  const snapFlat = inbox.snapshot();
+  terminalReaddirs = 0;
+  const flatClaim = inbox.claimBatch('oc_2', { records: snapFlat });
+  assert.equal(flatClaim.length, 1);
+  assert.equal(flatClaim[0].append_of, null);
+  // Only the 1 post-link readHighest() inside publish() touches terminal/; resolveAppendOf() does 0 terminal scans.
+  assert.equal(terminalReaddirs, 1);
+
+  // Follow-up threaded claim in root_t1 resolves append_of against the acked batch in terminal/.
+  inbox.enqueue(baseRecord({ message_id: 'om_t1_b', chat_id: 'oc_1', root_id: 'root_t1' }));
+  markReady(inbox, 'om_t1_b');
+  const followClaim = inbox.claimBatch('oc_1');
+  assert.equal(followClaim.length, 1);
+  assert.deepEqual(followClaim[0].append_of, {
+    batch_id: firstClaim[0].batch_id,
+    message_ids: ['om_t1_a'],
+    root_id: 'root_t1',
+  });
+
+  // If the acked batch is later recalled (annotated_acked), a third message does NOT match it.
+  inbox.markRecalled('om_t1_a', { recallType: 'message_owner' });
+  inbox.markRecalled('om_t1_b', { leaseId: followClaim[0].lease_id, recallType: 'message_owner' });
+  inbox.enqueue(baseRecord({ message_id: 'om_t1_c', chat_id: 'oc_1', root_id: 'root_t1' }));
+  markReady(inbox, 'om_t1_c');
+  const thirdClaim = inbox.claimBatch('oc_1');
+  assert.equal(thirdClaim[0].append_of, null);
+});
+
+test('regression: snapshot() and peekUnacked() stay O(active) and never scan retained acked records in terminal/', (t) => {
+  const dir = inboxDir(t);
+  const terminalDir = path.join(dir, 'terminal');
+  let clock = 1_700_000_000_000;
+  let terminalReaddirs = 0;
+  let fileReads = 0;
+  const inbox = createInboundInbox({
+    dir,
+    now: () => ++clock,
+    coalesceMs: 0,
+    scrubber: (text) => text,
+    readdirSync: (target) => {
+      if (target === terminalDir) terminalReaddirs += 1;
+      return fs.readdirSync(target);
+    },
+    readFileSync: (file, encoding) => {
+      fileReads += 1;
+      return fs.readFileSync(file, encoding);
+    },
+  });
+
+  // Seed 200 retained acked records in terminal/ and 2 active received records in active/.
+  for (let i = 0; i < 200; i += 1) {
+    const id = `om_ret_${i}`;
+    const chatId = `oc_${i % 10}`;
+    inbox.enqueue(baseRecord({ message_id: id, chat_id: chatId }));
+    const ready = markReady(inbox, id);
+    const claimed = inbox.claimBatch(chatId, { records: [ready] });
+    inbox.ackClaimed(id, { leaseId: claimed[0].lease_id });
+  }
+  for (let i = 0; i < 2; i += 1) {
+    const id = `om_act_${i}`;
+    inbox.enqueue(baseRecord({ message_id: id, chat_id: `oc_active_${i}` }));
+    markReady(inbox, id);
+  }
+
+  terminalReaddirs = 0;
+  fileReads = 0;
+  const snap = inbox.snapshot();
+  assert.equal(snap.length, 2, 'snapshot() must return only the 2 active records');
+  assert.equal(terminalReaddirs, 0, 'snapshot() must never scan terminal/');
+  assert.equal(fileReads, 2, 'snapshot() must read only O(active) files (2), never the 200 acked records');
+
+  terminalReaddirs = 0;
+  fileReads = 0;
+  const preview = inbox.peekUnacked({ limit: 50 });
+  assert.equal(preview.total_batches, 2);
+  assert.equal(terminalReaddirs, 0, 'peekUnacked() must never scan terminal/');
+  assert.equal(fileReads, 2, 'peekUnacked() must read only O(active) files (2), never the 200 acked records');
 });

@@ -88,7 +88,7 @@ function readyInbox(inbox, messageId, chatId, at) {
 
 function claimReady(inbox, messageId, chatId, at) {
   readyInbox(inbox, messageId, chatId, at);
-  const claimed = inbox.claimBatch(chatId, { at });
+  const claimed = inbox.claimBatch(chatId, { at, bypassCoalesce: true });
   const member = claimed.find((entry) => entry.message_id === messageId);
   assert.ok(member, `claimed batch must include ${messageId}`);
   return member;

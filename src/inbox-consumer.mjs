@@ -9,13 +9,11 @@
  */
 
 import { createInboundInbox, ackInboundMessages } from './inbound-inbox.mjs';
+import { CONTROL_CHAR_RE, validateLeaseId, validateMessageId } from './internal/inbound-validation.mjs';
 
 export const INBOX_CONSUMER_JSON_LIMIT_DEFAULT = 50;
 export const INBOX_CONSUMER_PEER_LIMIT_MAX = 500;
 export const INBOX_CONSUMER_CLAIM_LIMIT_MAX = 50;
-
-// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
-const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 function argumentError(message, ErrorCtor = TypeError) {
   /** @type {Error & { code?: string }} */
@@ -34,7 +32,7 @@ function assertLimit(value, { name = 'limit', min, max, fallback }) {
 
 function assertOptionalChatId(chatId) {
   if (chatId === undefined || chatId === null) return undefined;
-  if (typeof chatId !== 'string' || chatId.length < 1 || chatId.length > 128 || CONTROL_CHARS_RE.test(chatId)) {
+  if (typeof chatId !== 'string' || chatId.length < 1 || chatId.length > 128 || CONTROL_CHAR_RE.test(chatId)) {
     throw argumentError('chatId must be a string of 1..128 characters with no control characters.');
   }
   return chatId;
@@ -42,7 +40,7 @@ function assertOptionalChatId(chatId) {
 
 function assertOptionalLeaseId(leaseId) {
   if (leaseId === undefined || leaseId === null) return undefined;
-  if (typeof leaseId !== 'string' || leaseId.length < 1 || leaseId.length > 128 || CONTROL_CHARS_RE.test(leaseId)) {
+  if (!validateLeaseId(leaseId)) {
     throw argumentError('leaseId must be a string of 1..128 characters with no control characters.');
   }
   return leaseId;
@@ -55,7 +53,7 @@ function assertMessageIds(messageIds) {
   const seen = new Set();
   const normalized = [];
   for (const id of messageIds) {
-    if (typeof id !== 'string' || id.length < 1 || id.length > 256 || CONTROL_CHARS_RE.test(id)) {
+    if (!validateMessageId(id)) {
       throw argumentError('Each message id must be a string of 1..256 characters with no control characters.');
     }
     if (seen.has(id)) continue;

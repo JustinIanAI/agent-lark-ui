@@ -8,11 +8,9 @@
 import { loadConfig } from '../../config.mjs';
 import { InboundInboxError } from '../../inbound-inbox.mjs';
 import { ackInboundQueue, claimInboundQueue, createConfiguredInbox, peekInboundQueue } from '../../inbox-consumer.mjs';
+import { validateLeaseId, validateMessageId } from '../../internal/inbound-validation.mjs';
 import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import { invalidToolArguments } from '../validator.mjs';
-
-// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 export function createInboxHandlers(ctx) {
   const {
@@ -165,13 +163,7 @@ export function createInboxHandlers(ctx) {
     } else {
       for (let index = 0; index < args.message_ids.length; index += 1) {
         const id = args.message_ids[index];
-        if (
-          typeof id !== 'string' ||
-          id.length < 1 ||
-          id.length > 256 ||
-          id.trim() === '' ||
-          CONTROL_CHAR_RE.test(id)
-        ) {
+        if (!validateMessageId(id)) {
           errors.push({
             path: `arguments.message_ids[${index}]`,
             why: 'must be a non-blank message id without control characters',
@@ -185,13 +177,7 @@ export function createInboxHandlers(ctx) {
       }
     }
     if (args.lease_id !== undefined) {
-      if (
-        typeof args.lease_id !== 'string' ||
-        args.lease_id.length < 1 ||
-        args.lease_id.length > 128 ||
-        args.lease_id.trim() === '' ||
-        CONTROL_CHAR_RE.test(args.lease_id)
-      ) {
+      if (!validateLeaseId(args.lease_id)) {
         errors.push({
           path: 'arguments.lease_id',
           why: 'must be a non-blank lease id of at most 128 characters without control characters',

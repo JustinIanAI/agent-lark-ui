@@ -25,6 +25,8 @@ const TOOL_ORDER = [
 ];
 
 const SEND_PROPS = [
+  'ack_lease_id',
+  'ack_message_id',
   'allowed_approvers',
   'chat_id',
   'composer_adapter_name',
@@ -48,7 +50,7 @@ const SENTINELS = {
   msg2: 'om_gate_0002',
 };
 
-function writeHarness(root, packageDir, name, code) {
+function writeHarness(root, name, code) {
   const dir = path.join(root, 'lib');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, name);
@@ -337,7 +339,7 @@ export async function runC7({ repoRoot = undefined, packageDir = undefined, keep
       }
       {
         // Seed pending and resolved records through public APIs.
-        const harness = writeHarness(sandbox.root, effectivePackageDir, 'seed-store.mjs', [
+        const harness = writeHarness(sandbox.root, 'seed-store.mjs', [
           "import assert from 'node:assert/strict';",
           `const pkg = ${JSON.stringify(effectivePackageDir)};`,
           'const { normalizeDecisionRequest, HitlRequestStore } = await import(`file://${pkg}/src/index.mjs`);',
@@ -477,7 +479,7 @@ export async function runC7({ repoRoot = undefined, packageDir = undefined, keep
     // Session B: configured inbox
     try {
       const inboxDir = path.join(sandbox.root, 'inbox');
-      const harness = writeHarness(sandbox.root, effectivePackageDir, 'seed-inbox.mjs', [
+      const harness = writeHarness(sandbox.root, 'seed-inbox.mjs', [
         "import assert from 'node:assert/strict';",
         `const pkg = ${JSON.stringify(effectivePackageDir)};`,
         'const { createInboundInbox } = await import(`file://${pkg}/src/index.mjs`);',
@@ -533,7 +535,6 @@ export async function runC7({ repoRoot = undefined, packageDir = undefined, keep
           clientInfo: { name: 'release-gate', version: '1.0' },
         });
         clientB.notify('notifications/initialized', {});
-        const inboxFile = path.join(inboxDir, 'inbox.json');
         const readInboxBytes = () => {
           if (!fs.existsSync(inboxDir)) return null;
           const entries = fs
@@ -693,17 +694,19 @@ export async function runC7({ repoRoot = undefined, packageDir = undefined, keep
         const inv1 = await callAndRecord(clientB, 'peek_inbound_inbox', { limit: 0 });
         const inv2 = await callAndRecord(clientB, 'peek_inbound_inbox', { limit: 501 });
         const inv3 = await callAndRecord(clientB, 'claim_inbound_batch', { limit: 0 });
+        const invalidCases = [
+          { entry: inv1, expectedWhy: 'must be >= 1' },
+          { entry: inv2, expectedWhy: 'must be <= 500' },
+          { entry: inv3, expectedWhy: 'must be >= 1' },
+        ];
         const okInvalid =
-          [inv1, inv2, inv3].every(
-            (entry) =>
+          invalidCases.every(
+            ({ entry, expectedWhy }) =>
               entry.response?.isError === true &&
               entry.payload?.ok === false &&
               entry.payload?.code === 'INVALID_TOOL_ARGUMENTS' &&
               typeof entry.payload?.tool === 'string' &&
-              entry.payload.errors?.some(
-                (e) =>
-                  e.path === 'arguments.limit' && /(1\.\.500|1\.\d*500|1\.\.50|between)/i.test(String(e.why ?? '')),
-              ),
+              entry.payload.errors?.some((e) => e.path === 'arguments.limit' && String(e.why ?? '') === expectedWhy),
           ) && readInboxBytes() === beforeInvalid;
         addCheck(
           'inbox_invalid_limits',

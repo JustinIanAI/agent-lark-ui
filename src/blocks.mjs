@@ -12,7 +12,7 @@ import { buildImageElement, measureVisualWidth, renderDecisionControls } from '.
 import { measureCardBudget } from './card-budget.mjs';
 import { validateDecisionRequest } from './hitl-protocol.mjs';
 import { renderTableElements, resolveTableLayoutMode, validateTableSpec } from './table-card.mjs';
-import { normalizeMarkdownForCard, foldedEntriesToPanelElements } from './markdown-normalize.mjs';
+import { normalizeMarkdownForCard, substituteFoldedMarkdown } from './markdown-normalize.mjs';
 import { FEISHU_CARD_V2_PROFILE } from './im-capability.mjs';
 import { degradeCardBudget } from './card-budget.mjs';
 import { checkString, deepFreeze, isHttpUrl, isPlainObject, issue } from './internal/utils.mjs';
@@ -1241,45 +1241,6 @@ function normalizeMarkdownElement(element, profile, warnings, foldedSink) {
 }
 
 /**
- * Substitute folded placeholders inside one markdown element's lines
- * (R2 P1-1: exact placeholder match, not a cursor).
- *
- * @param {object} element markdown element
- * @param {Array<{placeholder: string, content: string, chars: number}>} folded
- * @returns {object[]} card elements (markdown + panels)
- */
-function substituteFoldedInMarkdown(element, folded) {
-  const panels = foldedEntriesToPanelElements(folded);
-  const panelByPlaceholder = new Map(folded.map((entry, index) => [entry.placeholder, panels[index]]));
-  const lines = element.content.split('\n');
-  const output = [];
-  for (const line of lines) {
-    if (panelByPlaceholder.has(line)) {
-      output.push(panelByPlaceholder.get(line));
-    } else {
-      output.push(line);
-    }
-  }
-  const content = [];
-  let currentLines = [];
-  for (const item of output) {
-    if (item && typeof item === 'object' && item.tag === 'collapsible_panel') {
-      if (currentLines.length > 0) {
-        content.push({ tag: 'markdown', content: currentLines.join('\n') });
-        currentLines = [];
-      }
-      content.push(item);
-    } else {
-      currentLines.push(item);
-    }
-  }
-  if (currentLines.length > 0) {
-    content.push({ tag: 'markdown', content: currentLines.join('\n') });
-  }
-  return content;
-}
-
-/**
  * Substitute folded placeholders inside a container element's nested
  * markdown children (collapsible_panel.elements, column_set columns).
  * Returns the element unchanged when nothing matches.
@@ -1295,7 +1256,7 @@ function substituteFoldedNested(element, folded) {
   const substituteInArray = (items) =>
     items.flatMap((item) => {
       if (item === null || typeof item !== 'object') return [item];
-      if (item.tag === 'markdown') return substituteFoldedInMarkdown(item, folded);
+      if (item.tag === 'markdown') return substituteFoldedMarkdown(item.content, folded);
       return [substituteFoldedNested(item, folded)];
     });
   if (Array.isArray(element.elements)) {
@@ -1381,7 +1342,7 @@ export function renderBlocksToElementsGuarded(blocks, options = {}) {
   const finalElements = [];
   for (const element of newElements) {
     if (element.tag === 'markdown' && normalizedFolded.length > 0) {
-      finalElements.push(...substituteFoldedInMarkdown(element, normalizedFolded));
+      finalElements.push(...substituteFoldedMarkdown(element.content, normalizedFolded));
     } else {
       finalElements.push(substituteFoldedNested(element, normalizedFolded));
     }

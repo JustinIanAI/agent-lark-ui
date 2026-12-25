@@ -388,7 +388,7 @@ export function isTemplatePayloadSanitized(value, secrets) {
   return true;
 }
 
-function sanitizeWithSafeMarker(original, ctx, transform) {
+function sanitizeWithSafeMarker(ctx, transform) {
   const candidates = ctx.markerCandidates;
   for (let index = 0; index < candidates.length; index += 1) {
     const marker = candidates[index];
@@ -416,7 +416,7 @@ function transformFreeText(original, ctx, marker) {
 
 function sanitizeTemplateTextInternal(value, ctx) {
   const original = asText(value);
-  return sanitizeWithSafeMarker(original, ctx, (marker) => transformFreeText(original, ctx, marker));
+  return sanitizeWithSafeMarker(ctx, (marker) => transformFreeText(original, ctx, marker));
 }
 
 /**
@@ -529,7 +529,7 @@ function sanitizeTemplateSchemaLiteralInternal(value, ctx) {
   if (isSecretFreeText(original, ctx.scrubber)) {
     return original;
   }
-  return sanitizeWithSafeMarker(original, ctx, (marker) => {
+  return sanitizeWithSafeMarker(ctx, (marker) => {
     const prepared = marker !== REDACTED ? original.split(REDACTED).join(marker) : original;
     return ctx.scrubber.replace(prepared, marker);
   });
@@ -569,7 +569,7 @@ export function sanitizeTemplateDiagnostic(value, secrets, max = MAX_DIAGNOSTIC_
   const ctx = createSanitizationContext(secrets);
   const limit = Number.isInteger(max) && max > 0 ? max : MAX_DIAGNOSTIC_CHARS;
   const original = asText(value);
-  return sanitizeWithSafeMarker(original, ctx, (marker) => {
+  return sanitizeWithSafeMarker(ctx, (marker) => {
     let text = marker !== REDACTED ? original.split(REDACTED).join(marker) : original;
     text = ctx.scrubber.replace(text, marker);
     text = redactSensitiveText(text, marker);

@@ -26,6 +26,7 @@ import {
 import { headerTemplateForIntent } from './im-capability.mjs';
 import { waitForDispatchedAck } from './inbound-ack.mjs';
 import { ackInboundMessages, createInboundInbox } from './inbound-inbox.mjs';
+import { MAX_LEASE_ID_LENGTH, validateLeaseId } from './internal/inbound-validation.mjs';
 import { createLogger } from './logger.mjs';
 import { completeMessageReaction } from './reactions.mjs';
 import { ReplyError, buildReplyPayloads, deliverReply, validateHeaderTemplate, validateReplyTitle } from './reply.mjs';
@@ -106,18 +107,8 @@ const BOOLEAN_FLAGS = new Set(['--dry-run', '--json', '--no-reaction', '--no-hea
 
 const REPLY_DEFAULT_CHAT_SKIP_FLAGS = new Set(['--help', '-h', '--dry-run', '--ack-message-id']);
 
-// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
-const LEASE_ID_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
-const MAX_LEASE_ID_LENGTH = 128;
-
 function validateLeaseIdFlag(value) {
-  if (
-    typeof value !== 'string' ||
-    value.length < 1 ||
-    value.length > MAX_LEASE_ID_LENGTH ||
-    value.trim() === '' ||
-    LEASE_ID_CONTROL_RE.test(value)
-  ) {
+  if (!validateLeaseId(value)) {
     throw new UsageError(
       `INVALID_LEASE_ID: --lease-id must be a non-empty string of at most ${MAX_LEASE_ID_LENGTH} characters without control characters.`,
     );

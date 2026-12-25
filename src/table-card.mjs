@@ -22,7 +22,7 @@
  */
 
 import { buildImageElement, measureVisualWidth } from './card-primitives.mjs';
-import { FEISHU_CARD_V2_PROFILE, resolveTableProfile } from './im-capability.mjs';
+import { FEISHU_CARD_V2_PROFILE, OFFICIAL_CARD_HEADER_COLORS, resolveTableProfile } from './im-capability.mjs';
 import {
   CONTROL_CHAR_RE,
   DEFAULT_ROW_HEIGHT,
@@ -72,21 +72,6 @@ export {
 };
 
 const WIDTH_WEIGHT_VISUAL_CAP = 48;
-
-const HEADER_TEMPLATES = Object.freeze([
-  'blue',
-  'wathet',
-  'turquoise',
-  'green',
-  'yellow',
-  'orange',
-  'red',
-  'carmine',
-  'violet',
-  'purple',
-  'indigo',
-  'grey',
-]);
 
 function cellToPlainText(column, value) {
   if (column.data_type === 'options') {
@@ -832,10 +817,7 @@ function emittedDataType(column, tableProfile) {
   return column.data_type;
 }
 
-function buildNativeTableElement(
-  spec,
-  { profile = undefined, warnings = undefined, tableIndex = 0, headerLines = undefined } = {},
-) {
+function buildNativeTableElement(spec, { profile = undefined, warnings = undefined, headerLines = undefined } = {}) {
   const activeProfile = profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
   const tableProfile = resolveTableProfile(activeProfile);
   const resolvedWidths = resolveColumnWidths(spec, activeProfile);
@@ -943,7 +925,6 @@ export function renderTableElements(
       buildNativeTableElement(spec, {
         profile: activeProfile,
         warnings,
-        tableIndex,
         headerLines,
       }),
     );
@@ -1032,8 +1013,8 @@ export function renderTableCard(
 
   let template = 'blue';
   if (headerTemplate !== undefined) {
-    if (typeof headerTemplate !== 'string' || !HEADER_TEMPLATES.includes(headerTemplate)) {
-      throw new RangeError(`renderTableCard header_template must be one of ${HEADER_TEMPLATES.join(', ')}.`);
+    if (typeof headerTemplate !== 'string' || !OFFICIAL_CARD_HEADER_COLORS.includes(headerTemplate)) {
+      throw new RangeError(`renderTableCard header_template must be one of ${OFFICIAL_CARD_HEADER_COLORS.join(', ')}.`);
     }
     template = headerTemplate;
   }

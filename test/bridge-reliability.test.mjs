@@ -21,11 +21,12 @@ function tempDir(t) {
   return dir;
 }
 
-function makeInbox(t, { maxRetries = 5, now = () => 1_700_000_000_000 } = {}) {
+function makeInbox(t, { maxRetries = 5, now = () => 1_700_000_000_000, coalesceMs = 0 } = {}) {
   return createInboundInbox({
     dir: tempDir(t),
     now,
     maxRetries,
+    coalesceMs,
     scrubber: (text) =>
       String(text)
         .split(APP_SECRET)

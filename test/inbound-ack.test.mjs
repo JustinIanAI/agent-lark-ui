@@ -145,6 +145,7 @@ function makeRealInbox(t, options = {}) {
     dir,
     now: options.now ?? (() => 1_000),
     scrubber: options.scrubber ?? ((value) => value),
+    coalesceMs: 0,
     ensureDir: options.ensureDir ?? true,
     ...(options.inboxOptions ?? {}),
   });

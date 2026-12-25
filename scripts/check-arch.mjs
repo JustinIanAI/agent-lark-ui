@@ -73,7 +73,6 @@ export const SRC_TOP_LEVEL_LAYERS = Object.freeze({
   'src/decision-send.mjs': 'delivery',
   'src/hitl-callback.mjs': 'delivery',
   'src/image-send.mjs': 'delivery',
-  'src/mcp-wait.mjs': 'delivery',
   'src/outbox-runtime.mjs': 'delivery',
   'src/recall-delivery.mjs': 'delivery',
   'src/reply-delivery.mjs': 'delivery',
@@ -82,6 +81,7 @@ export const SRC_TOP_LEVEL_LAYERS = Object.freeze({
 
   // MCP server layer
   'src/mcp-server.mjs': 'mcp',
+  'src/mcp-wait.mjs': 'mcp',
 
   // CLI helpers, subcommands, and public barrel
   'src/bridge-cli.mjs': 'cli',
@@ -285,6 +285,20 @@ const FINE_GRAINED_RULES = Object.freeze([
     reason:
       'MCP handlers must resolve channels via ctx / createChannelRegistry, not import src/sdk.mjs or src/channels/feishu.mjs directly',
   },
+  {
+    from: (rel) => rel === 'src/audit/metrics.mjs',
+    to: () => true,
+    reason: 'src/audit/metrics.mjs must remain a zero-dependency pure module',
+  },
+  {
+    from: (rel) => rel === 'src/audit/policy.mjs',
+    to: (rel) =>
+      rel === 'src/audit-metrics.mjs' ||
+      rel === 'src/audit/reconcile.mjs' ||
+      rel === 'src/audit/rotation.mjs' ||
+      rel === 'src/audit/storage.mjs',
+    reason: 'src/audit/policy.mjs must remain a one-way leaf within the audit domain',
+  },
 ]);
 
 /**
@@ -297,6 +311,7 @@ export function classifyLayer(rel) {
   if (rel.startsWith('bin/')) return 'bin';
   if (rel.startsWith('scripts/')) return 'scripts';
   if (rel.startsWith('src/internal/')) return 'internal';
+  if (rel.startsWith('src/audit/')) return 'leaf';
   if (rel.startsWith('src/security/')) return 'leaf';
   if (rel.startsWith('src/channels/')) return 'channels';
   if (rel.startsWith('src/adapters/')) return 'adapters';

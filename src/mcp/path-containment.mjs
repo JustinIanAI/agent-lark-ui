@@ -2,17 +2,18 @@
  * Shared root-containment guard for caller-supplied MCP file paths
  * (`store_path` and `feed_dedup.file_path`).
  *
- * Reuses the traversal and canonical-root containment contract from
- * `src/templates/external-loader.mjs` using only built-in `node:fs` and
- * `node:path` APIs. Validation failures carry generic, path-free reasons so
- * host filesystem paths and configured secrets are never leaked.
+ * Shares the traversal and canonical-root containment contract with
+ * `src/templates/external-loader.mjs` via `src/internal/path-containment.mjs`
+ * using only built-in `node:fs` and `node:path` APIs. Validation failures carry
+ * generic, path-free reasons so host filesystem paths and configured secrets
+ * are never leaked.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { containedRelative, hasPathControl, rejectTraversal } from '../internal/path-containment.mjs';
 
-// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
-const PATH_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
+export { containedRelative, rejectTraversal };
 
 /**
  * Typed validation error thrown when a caller-supplied MCP path violates
@@ -26,30 +27,6 @@ export class McpPathContainmentError extends Error {
     this.field = field;
     this.why = why;
   }
-}
-
-export function rejectTraversal(rawPath) {
-  const segments = rawPath.split(/[\\/]+/);
-  return !segments.some((segment) => segment === '..');
-}
-
-export function containedRelative(root, candidate) {
-  let rel;
-  try {
-    rel = path.relative(root, candidate);
-  } catch {
-    return null;
-  }
-  if (
-    typeof rel !== 'string' ||
-    rel.length === 0 ||
-    rel === '..' ||
-    rel.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(rel)
-  ) {
-    return null;
-  }
-  return rel;
 }
 
 /**
@@ -109,12 +86,7 @@ export function resolveContainedRuntimePath(
   rawPath,
   { allowedRoot = undefined, baseCwd = process.cwd(), maxLength = 1024 } = {},
 ) {
-  if (
-    typeof rawPath !== 'string' ||
-    rawPath.trim() === '' ||
-    rawPath.length > maxLength ||
-    PATH_CONTROL_RE.test(rawPath)
-  ) {
+  if (typeof rawPath !== 'string' || rawPath.trim() === '' || rawPath.length > maxLength || hasPathControl(rawPath)) {
     return {
       ok: false,
       why: `must be a non-empty string of at most ${maxLength} characters without control characters`,

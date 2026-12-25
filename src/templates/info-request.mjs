@@ -10,15 +10,15 @@
 
 import { MAX_BLOCK_MARKDOWN } from '../blocks.mjs';
 import { BaseDecisionTemplate, MAX_REQUEST_ID, REQUEST_ID_RE, buildEnvelopeJsonSchema } from './base-template.mjs';
-import { generateCandidate, isSafeHttpUrlValue, pickCandidate, pickSafeUrl, safeText } from './example-safe.mjs';
+import { isSafeHttpUrlValue, pickSafeUrl, safeText } from './example-safe.mjs';
 import { sanitizeTemplateUrl } from './sanitize.mjs';
 import {
+  appendTrailingBlocks,
   checkSparseArray,
   chunkMarkdown,
   deepFreeze,
   ensureTechText,
   errorEntry,
-  isHttpUrl,
   isPlainObject,
   missingEntry,
   normalizeMultiline,
@@ -27,6 +27,8 @@ import {
   repairTechStringList,
   requiredText,
   safeTechIdentifier,
+  safeUniqueOptionName,
+  validateDecision,
 } from './shared.mjs';
 
 export const INFO_REQUEST_TEMPLATE = 'info-request';
@@ -92,81 +94,15 @@ const REQUIRED_DOMAIN_FIELDS = Object.freeze([
   'candidate_choices',
 ]);
 
-const DECISION_FIELDS = Object.freeze(['id', 'title', 'revision', 'url']);
 const CANDIDATE_CHOICE_FIELDS = Object.freeze(['label', 'when']);
-const DECISION_HINT = `Allowed decision fields: ${DECISION_FIELDS.join(', ')}.`;
 const CANDIDATE_CHOICE_HINT = `Allowed candidate_choices fields: ${CANDIDATE_CHOICE_FIELDS.join(', ')}.`;
+const CHOICE_LABEL_OPTIONS = Object.freeze({
+  seedPrefixes: Object.freeze(['Candidate', 'Choice']),
+  fallbackPrefix: 'Candidate',
+  maxLength: MAX_CHOICE_LABEL,
+});
 
 const ALLOW_INPUT_HINT = 'Use a boolean; defaults to false (Path 1); true opts into the remark form on desktop.';
-
-function validateDecision(decision, missing, errors) {
-  const nestedHint = 'Provide decision: { id, title, revision?, url? }.';
-  if (decision === undefined || decision === null) {
-    missing.push(missingEntry('decision', 'is required', nestedHint));
-    missing.push(missingEntry('decision.id', 'is required', 'Provide decision.id.'));
-    missing.push(missingEntry('decision.title', 'is required', 'Provide decision.title.'));
-    return null;
-  }
-  if (!isPlainObject(decision)) {
-    missing.push(missingEntry('decision', 'must be a plain object', nestedHint));
-    missing.push(missingEntry('decision.id', 'is required', 'Provide decision.id.'));
-    missing.push(missingEntry('decision.title', 'is required', 'Provide decision.title.'));
-    return null;
-  }
-  for (const key of Object.keys(decision)) {
-    if (FORBIDDEN_KEYS.has(key)) continue;
-    if (!DECISION_FIELDS.includes(key)) {
-      errors.push(errorEntry('decision', 'UNKNOWN_FIELD', 'is not part of info-request.decision', DECISION_HINT));
-    }
-  }
-
-  const id = requiredText(missing, decision.id, 'decision.id', {
-    max: MAX_DECISION_ID,
-    pattern: REQUEST_ID_RE,
-    patternWhy: 'must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric',
-    hint: 'Provide decision.id as a stable decision identifier, e.g. "IR-001".',
-  });
-  const title = requiredText(missing, decision.title, 'decision.title', {
-    max: MAX_DECISION_TITLE,
-    hint: 'Provide a concise decision title (max 300 chars).',
-  });
-
-  let revision;
-  if (decision.revision !== undefined) {
-    revision = optionalText(errors, decision.revision, 'decision.revision', {
-      max: MAX_DECISION_REVISION,
-      pattern: REQUEST_ID_RE,
-      patternWhy: 'must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric',
-      hint: 'Provide decision.revision as a short revision identifier (max 128 chars).',
-    });
-  }
-
-  let url;
-  if (decision.url !== undefined) {
-    if (typeof decision.url !== 'string') {
-      errors.push(
-        errorEntry('decision.url', 'INVALID_TYPE', 'must be a string', 'Provide decision.url as an http(s) URL.'),
-      );
-    } else if (!isHttpUrl(decision.url)) {
-      errors.push(
-        errorEntry(
-          'decision.url',
-          'INVALID_URL',
-          'must be an http(s) URL',
-          'Provide decision.url as a full http(s) URL (max 2000 chars).',
-        ),
-      );
-    } else {
-      url = decision.url.trim();
-    }
-  }
-
-  if (id === null || title === null) return null;
-  const normalized = { id, title };
-  if (revision !== null && revision !== undefined) normalized.revision = revision;
-  if (url !== undefined) normalized.url = url;
-  return normalized;
-}
 
 function validateCandidateChoices(choices, missing, errors) {
   const hint =
@@ -353,43 +289,8 @@ export const INFO_REQUEST_MINIMAL_EXAMPLE = deepFreeze({
     'If no reply arrives before the freeze, the new nodes ship with adaptive shaping and a staged canary slice.',
 });
 
-function safeChoiceLabel(secrets, used, index) {
-  const seeds = [
-    `Candidate ${String.fromCharCode(65 + (index % 26))}`,
-    `Choice ${String.fromCharCode(65 + (index % 26))}`,
-  ];
-  for (const seed of seeds) {
-    if (
-      seed.trim() !== '' &&
-      seed.length <= MAX_CHOICE_LABEL &&
-      !SINGLE_LINE_CONTROL_RE.test(seed) &&
-      !used.has(seed.trim()) &&
-      pickCandidate([seed], secrets, { maxLength: MAX_CHOICE_LABEL }) !== null
-    ) {
-      return seed.trim();
-    }
-  }
-  const generated =
-    generateCandidate(
-      {
-        alphabet: 'abcdefghijklmnopqrstuvwxyz',
-        length: Math.min(16, MAX_CHOICE_LABEL),
-        minLength: 1,
-        maxLength: MAX_CHOICE_LABEL,
-      },
-      secrets,
-    ) ?? `Candidate${index + 1}`;
-  let candidate = generated;
-  let suffix = 1;
-  while (used.has(candidate) && candidate.length < MAX_CHOICE_LABEL) {
-    candidate = `${generated.slice(0, MAX_CHOICE_LABEL - String(suffix).length)}${suffix}`;
-    suffix += 1;
-  }
-  return candidate;
-}
-
 function buildFallbackInfoRequestExample(secrets) {
-  const firstLabel = safeChoiceLabel(secrets, new Set(), 0);
+  const firstLabel = safeUniqueOptionName(secrets, new Set(), 0, CHOICE_LABEL_OPTIONS);
   return {
     request_id: safeTechIdentifier(
       secrets,
@@ -428,7 +329,7 @@ function buildFallbackInfoRequestExample(secrets) {
         when: safeText(secrets, ['Sanitized when.', 'Safe when.', 'Details omitted.']) ?? 'Safe detail.',
       },
       {
-        label: safeChoiceLabel(secrets, new Set([firstLabel]), 1),
+        label: safeUniqueOptionName(secrets, new Set([firstLabel]), 1, CHOICE_LABEL_OPTIONS),
         when: safeText(secrets, ['Sanitized when.', 'Safe when.', 'Details omitted.']) ?? 'Safe detail.',
       },
     ],
@@ -535,11 +436,11 @@ function repairInfoRequestExample(sanitized, secrets) {
       label.length > MAX_CHOICE_LABEL ||
       SINGLE_LINE_CONTROL_RE.test(label)
     ) {
-      label = safeChoiceLabel(secrets, usedLabels, index);
+      label = safeUniqueOptionName(secrets, usedLabels, index, CHOICE_LABEL_OPTIONS);
     } else {
       const trimmed = label.trim();
       if (usedLabels.has(trimmed)) {
-        label = safeChoiceLabel(secrets, usedLabels, index);
+        label = safeUniqueOptionName(secrets, usedLabels, index, CHOICE_LABEL_OPTIONS);
       } else {
         label = trimmed;
       }
@@ -611,7 +512,10 @@ class InfoRequestTemplate extends BaseDecisionTemplate {
   }
 
   validateDomainFields(input, missing, errors) {
-    const decision = validateDecision(input.decision, missing, errors);
+    const decision = validateDecision(input.decision, missing, errors, {
+      templateName: INFO_REQUEST_TEMPLATE,
+      exampleId: 'IR-001',
+    });
 
     const question = requiredText(missing, input.question, 'question', {
       max: MAX_QUESTION,
@@ -750,29 +654,7 @@ class InfoRequestTemplate extends BaseDecisionTemplate {
       });
     }
 
-    if (evidenceMarkdown !== null) {
-      const chunks = chunkMarkdown(evidenceMarkdown, BLOCK_MARKDOWN_CHUNK);
-      chunks.forEach((markdown, index) => {
-        blocks.push({
-          type: 'collapsible',
-          title: chunks.length === 1 ? '查看完整证据' : `查看完整证据 (${index + 1}/${chunks.length})`,
-          expanded: false,
-          markdown,
-        });
-      });
-    }
-
-    for (const image of request.images) {
-      const block = { type: 'image', img_key: image.img_key };
-      if (image.alt !== undefined) block.alt = image.alt;
-      blocks.push(block);
-    }
-
-    for (const table of request.tables) {
-      blocks.push({ type: 'table', table });
-    }
-
-    return blocks;
+    return appendTrailingBlocks(blocks, { evidenceMarkdown, request, chunkLimit: BLOCK_MARKDOWN_CHUNK });
   }
 
   getSubjectBinding(prepared) {

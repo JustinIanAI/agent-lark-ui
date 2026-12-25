@@ -24,6 +24,7 @@ import {
   DEFAULT_COOLDOWN_MS,
 } from '../../feed-dedup.mjs';
 import { INTENT_KINDS } from '../../im-capability.mjs';
+import { CONTROL_CHAR_RE, validateLeaseId, validateMessageId } from '../../internal/inbound-validation.mjs';
 import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import { sanitizeTemplateDiagnostic } from '../../templates/sanitize.mjs';
 import { getRegisteredComposerAdapter } from '../../ui-composer.mjs';
@@ -32,8 +33,6 @@ import { sanitizeDeepValue, scrubFilesystemPaths } from '../sanitize.mjs';
 import { LAYOUT_HINTS } from '../schemas.mjs';
 import { invalidToolArguments, isPlainObject } from '../validator.mjs';
 
-// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const ALLOWED_APPROVER_RE = /^ou_[A-Za-z0-9_-]{6,64}$/;
 
 const FEED_DEDUP_KEYS = Object.freeze([
@@ -104,13 +103,7 @@ function validateAckArguments(args) {
       ]),
     };
   }
-  if (
-    typeof rawAckMessageId !== 'string' ||
-    rawAckMessageId.length < 1 ||
-    rawAckMessageId.length > 256 ||
-    rawAckMessageId.trim() === '' ||
-    CONTROL_CHAR_RE.test(rawAckMessageId)
-  ) {
+  if (!validateMessageId(rawAckMessageId)) {
     return {
       error: invalidToolArguments('send_decision_card', [
         {
@@ -120,14 +113,7 @@ function validateAckArguments(args) {
       ]),
     };
   }
-  if (
-    rawAckLeaseId !== undefined &&
-    (typeof rawAckLeaseId !== 'string' ||
-      rawAckLeaseId.length < 1 ||
-      rawAckLeaseId.length > 128 ||
-      rawAckLeaseId.trim() === '' ||
-      CONTROL_CHAR_RE.test(rawAckLeaseId))
-  ) {
+  if (rawAckLeaseId !== undefined && !validateLeaseId(rawAckLeaseId)) {
     return {
       error: invalidToolArguments('send_decision_card', [
         {
@@ -766,15 +752,18 @@ export function createSendHandler(ctx) {
       if (!result || result.ok !== true) {
         const apiError = result?.error ?? {};
         const code = typeof apiError.code === 'string' && apiError.code.length > 0 ? apiError.code : 'SEND_FAILED';
+        const message = scrubFeedDedupFailure(apiError.message, 'Feishu send failed');
         const failure = {
           ok: false,
           code,
           template: templateField === null ? null : safeTemplateName(templateField, secrets),
           request_id: typeof result?.request_id === 'string' ? result.request_id : outboundRequest.request_id,
-          message: scrubFeedDedupFailure(apiError.message, 'Feishu send failed'),
+          message,
         };
-        if (result?.persisted === false) {
+        if (result?.persisted === false || result?.delivery === 'orphan') {
           failure.persisted = false;
+          failure.delivery =
+            typeof result?.delivery === 'string' && result.delivery !== '' ? result.delivery : 'orphan';
           if (typeof result.message_id === 'string') {
             failure.message_id = result.message_id;
           }
@@ -787,6 +776,12 @@ export function createSendHandler(ctx) {
           if (typeof result.orphan_patch_error === 'string' && result.orphan_patch_error !== '') {
             failure.orphan_patch_error = scrubFeedDedupFailure(result.orphan_patch_error, 'orphan patch failed');
           }
+          /** @type {{ code: string; message: string; reason?: string }} */
+          const nestedError = { code, message };
+          if (typeof apiError.reason === 'string' && apiError.reason !== '') {
+            nestedError.reason = scrubFeedDedupFailure(apiError.reason, apiError.reason);
+          }
+          failure.error = nestedError;
         }
         if (ackMessageId !== undefined) {
           failure.ack = { ok: false, skipped: true, reason: 'send_failed' };

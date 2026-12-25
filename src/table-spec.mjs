@@ -8,14 +8,21 @@
  * Pure functions only: no I/O, no credentials, no Card 2.0 rendering.
  */
 
-import { FEISHU_CARD_V2_PROFILE, resolveTableProfile } from './im-capability.mjs';
+import {
+  FEISHU_CARD_V2_PROFILE,
+  TABLE_ROW_HEIGHT_PX_RE,
+  TABLE_ROW_HEIGHTS,
+  TABLE_ROW_MAX_HEIGHT_RE,
+  isValidTableRowHeight,
+  resolveTableProfile,
+} from './im-capability.mjs';
 import { checkString, isPlainObject, issue } from './internal/utils.mjs';
 
 export const TABLE_MODES = Object.freeze(['auto', 'native_table', 'kv_cards', 'wide_fallback']);
 export const TABLE_DATA_TYPES = Object.freeze(['text', 'lark_md', 'number', 'markdown', 'options']);
-export const TABLE_ROW_HEIGHTS = Object.freeze(['low', 'middle', 'high', 'auto']);
+export { TABLE_ROW_HEIGHTS };
 export const TABLE_ROW_HEIGHT_ALIASES = Object.freeze({ medium: 'middle' });
-export const ROW_HEIGHT_PX_RE = /^(?:3[2-9]|[4-9]\d|1[01]\d|12[0-4])px$/;
+export const ROW_HEIGHT_PX_RE = TABLE_ROW_HEIGHT_PX_RE;
 export const TABLE_ALIGNMENTS = Object.freeze(['left', 'center', 'right']);
 export const TABLE_OPTION_COLORS = Object.freeze([
   'blue',
@@ -39,15 +46,10 @@ export const MIN_PAGE_SIZE = 1;
 export const MAX_PAGE_SIZE = DEFAULT_TABLE_PROFILE_DEFAULTS.pagination.max_page_size;
 export const DEFAULT_ROW_HEIGHT = 'auto';
 export const DEFAULT_ROW_MAX_HEIGHT = DEFAULT_TABLE_PROFILE_DEFAULTS.row_max_height;
-export const ROW_MAX_HEIGHT_RE = /^(?:3[2-9]|[4-9]\d|[1-9]\d{2})px$/;
+export const ROW_MAX_HEIGHT_RE = TABLE_ROW_MAX_HEIGHT_RE;
 export const ROW_HEIGHT_PX_ERROR = 'must match ^(?:3[2-9]|[4-9]\\d|[1-9]\\d{2})px$ (32px..999px)';
 
-export function isValidRowHeight(value) {
-  return (
-    typeof value === 'string' &&
-    (TABLE_ROW_HEIGHTS.includes(value) || value === 'medium' || ROW_HEIGHT_PX_RE.test(value))
-  );
-}
+export const isValidRowHeight = isValidTableRowHeight;
 
 export function normalizeFeishuRowHeight(value) {
   return TABLE_ROW_HEIGHT_ALIASES[value] ?? value;

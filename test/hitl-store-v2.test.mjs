@@ -1390,6 +1390,7 @@ test('S1-T6.1 mixed 1500 pending + 1000 terminal does not compact or tombstone',
   }
   const store = new HitlRequestStore({ filePath: file, now: () => new Date(NOW_ISO) });
   store.register(normalized({ request_id: 'req_trigger' }), { message_id: 'om', chat_id: 'oc' });
+  assert.equal(store.compact().compacted, 0);
   assert.equal(store.get('req_term_0000').status, 'resolved');
   assert.equal(store.get('req_term_0001').status, 'invalidated');
   const names = listAllStoreFiles(file);
@@ -1472,6 +1473,12 @@ test('S1-T6.1 compaction threshold, eligibility/grace and exact enumerated unlin
 
   const store = new HitlRequestStore({ filePath: file, now: () => new Date(NOW_ISO) });
   store.register(normalized({ request_id: 'req_trigger' }), { message_id: 'om', chat_id: 'oc' });
+  // Synchronous writes never trigger inline compaction.
+  assert.equal(fs.existsSync(revPath(file, 'req_exp_0', 1)), true);
+  // Explicit maintenance compacts excess eligible terminal records.
+  const compactRes = store.compact();
+  assert.equal(compactRes.ok, true);
+  assert.equal(compactRes.compacted, 5);
 
   // terminalCount = 3 expired + 2000 invalidated + 2 resolved = 2005; excess = 5.
   const expectedCompacted = ['req_exp_0', 'req_exp_1', 'req_exp_2', 'req_inv_0000', 'req_inv_0001'];
@@ -1539,10 +1546,7 @@ test('S1-T6.1 re-verify race skips changed candidate with zero over-pruning', (t
     return originalRead(target, ...rest);
   };
   try {
-    store.register(normalized({ request_id: 'req_trigger' }), {
-      message_id: 'om_trigger',
-      chat_id: 'oc',
-    });
+    store.compact();
   } finally {
     fs.readFileSync = originalRead;
   }
@@ -1592,10 +1596,7 @@ test('S1-T6.1 atomic tombstone fence aborts on EEXIST receipt race and never unl
     return originalLink(temp, destination);
   };
   try {
-    store.register(normalized({ request_id: 'req_trigger' }), {
-      message_id: 'om_trigger',
-      chat_id: 'oc',
-    });
+    store.compact();
   } finally {
     fs.linkSync = originalLink;
   }
@@ -1638,10 +1639,7 @@ test('S1-T6.1 tombstone post-link re-scan aborts without unlink when higher revi
     return result;
   };
   try {
-    store.register(normalized({ request_id: 'req_trigger' }), {
-      message_id: 'om_trigger',
-      chat_id: 'oc',
-    });
+    store.compact();
   } finally {
     fs.linkSync = originalLink;
   }
@@ -1659,10 +1657,7 @@ test('S1-T6.1 lagging writer recreating lower slot after compaction fails closed
     status: 'invalidated',
     baseMs: NOW_MS - 10 * 3600_000,
   });
-  store.register(normalized({ request_id: 'req_trigger' }), {
-    message_id: 'om_trigger',
-    chat_id: 'oc',
-  });
+  store.compact();
   const candidate = 'req_seed_0000';
   assert.equal(fs.existsSync(revPath(file, candidate, 1)), false);
   assert.equal(fs.existsSync(tombPath(file, candidate, 2)), true);
@@ -1735,9 +1730,12 @@ test('S1-T6.1 crash between tombstone and unlink: reads absent, next write clean
   assert.deepEqual(reader.list(), []);
   assert.equal(fs.existsSync(revPath(file, candidate, 1)), true);
   assert.equal(reader.resolve(candidate, { choice_id: 'approve' }).reason, 'compacted');
-  // Next write path cleans enumerated revisions < tombstoneRev.
+  // Explicit maintenance cleans enumerated revisions < tombstoneRev.
   const writer = new HitlRequestStore({ filePath: file, now: () => new Date(NOW_ISO) });
   writer.register(normalized({ request_id: 'req_other' }), { message_id: 'om', chat_id: 'oc' });
+  assert.equal(fs.existsSync(revPath(file, candidate, 1)), true, 'hot write path skips 256-shard crash scan');
+  const maintained = writer.maintain();
+  assert.equal(maintained.cleaned_leftovers, 1);
   assert.equal(fs.existsSync(revPath(file, candidate, 1)), false);
   assert.equal(fs.existsSync(tombPath(file, candidate, 2)), true);
   assert.equal(fs.readFileSync(genPath, 'utf8'), genBefore);
@@ -1766,6 +1764,9 @@ test('S1-T6.1 orphan .tmp cleanup runs on write paths only and respects 10-minut
   assert.equal(fs.existsSync(freshTemp), true);
 
   store.register(normalized({ request_id: 'req_tmp_2' }), { message_id: 'om', chat_id: 'oc' });
+  assert.equal(fs.existsSync(oldTemp), true, 'hot write path skips orphan temp sweep');
+  const maintained = store.maintain();
+  assert.equal(maintained.swept_temps, 1);
   assert.equal(fs.existsSync(oldTemp), false);
   assert.equal(fs.existsSync(freshTemp), true);
   fs.unlinkSync(freshTemp);
@@ -2029,6 +2030,10 @@ test('R4-F1 crash cleanup validates tombstone filename hash before unlinking val
   const store = new HitlRequestStore({ filePath: file, now: () => new Date(NOW_ISO) });
   assert.throws(
     () => store.cancel(victim, { reason: 'should fail closed' }),
+    (error) => error instanceof HitlStoreError && /corrupt/i.test(error.message),
+  );
+  assert.throws(
+    () => store.maintain(),
     (error) => error instanceof HitlStoreError && /corrupt/i.test(error.message),
   );
   assert.equal(fs.existsSync(r1), true, 'valid lower revision must not be deleted');
@@ -2453,4 +2458,90 @@ test('S1-T5.1 regression: terminal non-invalidation candidates abort bind untouc
     assert.equal(store.get('req_terminal').status, status, status);
     assert.equal(store.get('req_terminal').subject_generation, null, status);
   }
+});
+
+test('HitlRequestStore.listAsync matches list() for in-memory, sharded active, flat, compacted tombstone, and legacy stores', async (t) => {
+  // 1. In-memory mode
+  const mem = new HitlRequestStore({ now: () => new Date(NOW_ISO) });
+  mem.register(normalized({ request_id: 'req_mem_b' }), { message_id: 'om_b', chat_id: 'oc' });
+  mem.register(normalized({ request_id: 'req_mem_a' }), { message_id: 'om_a', chat_id: 'oc' });
+  assert.deepEqual(await mem.listAsync(), mem.list());
+
+  // 2. Sharded active + flat active + compacted tombstone + legacy file (including tombstoned legacy)
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'requests.json');
+  writeLegacyFile(file, {
+    req_legacy_keep: rawRecord('req_legacy_keep', 'pending'),
+    req_legacy_override: rawRecord('req_legacy_override', 'pending'),
+    req_legacy_tombstoned: rawRecord('req_legacy_tombstoned', 'resolved', {
+      resolution: { choice_id: 'approve' },
+    }),
+  });
+  const sDir = storeDir(file);
+  // Write a sharded active record overriding req_legacy_override
+  writeRawRevision(file, 'req_legacy_override', 2, rawRecord('req_legacy_override', 'resolved'));
+  // Write a flat legacy-layout active record directly under .d/
+  const flatHash = sha256('req_flat_active');
+  fs.mkdirSync(sDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(sDir, `r-${flatHash}.r000001.json`),
+    JSON.stringify({
+      store_version: 2,
+      revision: 1,
+      write_id: 'w-flat',
+      record: rawRecord('req_flat_active', 'pending'),
+    }),
+    'utf8',
+  );
+  // Write a sharded active record and a higher tombstone for req_compacted
+  writeRawRevision(file, 'req_compacted', 1, rawRecord('req_compacted', 'applied'));
+  const compHash = sha256('req_compacted');
+  const compTombDir = path.join(sDir, 'tombstones', compHash.slice(0, 2));
+  fs.mkdirSync(compTombDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(compTombDir, `r-${compHash}.r000002.json`),
+    JSON.stringify({
+      store_version: 2,
+      revision: 2,
+      write_id: 'w-tomb',
+      record: { request_id: 'req_compacted', status: COMPACTED_STATUS, compacted_at: NOW_ISO },
+    }),
+    'utf8',
+  );
+  // Write a tombstone for req_legacy_tombstoned (no active file)
+  const legacyTombHash = sha256('req_legacy_tombstoned');
+  const legacyTombDir = path.join(sDir, 'tombstones', legacyTombHash.slice(0, 2));
+  fs.mkdirSync(legacyTombDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(legacyTombDir, `r-${legacyTombHash}.r000001.json`),
+    JSON.stringify({
+      store_version: 2,
+      revision: 1,
+      write_id: 'w-legacy-tomb',
+      record: { request_id: 'req_legacy_tombstoned', status: COMPACTED_STATUS, compacted_at: NOW_ISO },
+    }),
+    'utf8',
+  );
+
+  const treeBefore = snapshotTree(dir);
+  const store = new HitlRequestStore({ filePath: file, now: () => new Date(NOW_ISO) });
+  const syncList = store.list();
+  const asyncList = await store.listAsync();
+  assert.deepEqual(asyncList, syncList);
+  assert.deepEqual(
+    asyncList.map((r) => r.request_id),
+    ['req_flat_active', 'req_legacy_keep', 'req_legacy_override'],
+  );
+  assert.deepEqual(snapshotTree(dir), treeBefore, 'listAsync() must perform zero disk writes');
+
+  // 3. Fail-closed on symlinked revision file
+  const symDir = tmpDir(t);
+  const symFile = path.join(symDir, 'hitl.json');
+  const symStore = new HitlRequestStore({ filePath: symFile, now: () => new Date(NOW_ISO) });
+  const symStoreDir = storeDir(symFile);
+  fs.mkdirSync(symStoreDir, { recursive: true });
+  const ext = path.join(symDir, 'ext.json');
+  fs.writeFileSync(ext, '{}', 'utf8');
+  fs.symlinkSync(ext, path.join(symStoreDir, `r-${sha256('req_sym')}.r000001.json`), 'file');
+  await assert.rejects(() => symStore.listAsync(), /corrupt/i);
 });

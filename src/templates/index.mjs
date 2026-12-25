@@ -428,7 +428,7 @@ function catalogContextSecrets(context) {
   return normalizeTemplateSecrets(context.secrets);
 }
 
-function catalogCollisionError(field, name, message) {
+function catalogCollisionError(field, message) {
   const error = new TemplateRegistryError(message);
   error.code = 'TEMPLATE_NAME_CONFLICT';
   error.errors = [
@@ -483,7 +483,6 @@ export function createTemplateCatalog({ external = [] } = {}) {
     if (names.has(name) || BUILTIN_TEMPLATE_NAMES.includes(name)) {
       throw catalogCollisionError(
         `external[${index}].name`,
-        name,
         `Template "${name}" collides with an existing or built-in template.`,
       );
     }

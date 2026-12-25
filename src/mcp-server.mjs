@@ -374,10 +374,10 @@ export function createMcpServer(options = {}) {
           }
         }
       }
-      const argErrors = validateSchema(tool.inputSchema, schemaArgs, 'arguments', []);
-      if (argErrors.length > 0) {
-        const invalid = invalidToolArguments(tool.name, argErrors);
+      const decorateDecisionRequestInvalidArgs = (invalid) => {
         if (
+          tool.name === 'invalidate_decision_card' ||
+          tool.name === 'cancel_decision_card' ||
           tool.name === 'mark_decision_applied' ||
           tool.name === 'mark_decision_failed' ||
           tool.name === 'get_decision_status'
@@ -387,6 +387,11 @@ export function createMcpServer(options = {}) {
           }
           invalid.message = 'Invalid tool arguments.';
         }
+        return invalid;
+      };
+      const argErrors = validateSchema(tool.inputSchema, schemaArgs, 'arguments', []);
+      if (argErrors.length > 0) {
+        const invalid = decorateDecisionRequestInvalidArgs(invalidToolArguments(tool.name, argErrors));
         return {
           jsonrpc: '2.0',
           id,
@@ -403,17 +408,9 @@ export function createMcpServer(options = {}) {
         payload = await toolHandlers[tool.name](args, controller ? { signal: controller.signal } : {});
       } catch (error) {
         if (error instanceof McpPathContainmentError) {
-          payload = invalidToolArguments(tool.name, [{ path: error.field, why: error.why }]);
-          if (
-            tool.name === 'mark_decision_applied' ||
-            tool.name === 'mark_decision_failed' ||
-            tool.name === 'get_decision_status'
-          ) {
-            if (typeof args.request_id === 'string') {
-              payload.request_id = args.request_id;
-            }
-            payload.message = 'Invalid tool arguments.';
-          }
+          payload = decorateDecisionRequestInvalidArgs(
+            invalidToolArguments(tool.name, [{ path: error.field, why: error.why }]),
+          );
         } else {
           payload = {
             ok: false,
@@ -512,7 +509,13 @@ export function createMcpServer(options = {}) {
  * @param {Record<string, any>} [options]
  */
 export async function runMcpStdio(options = {}) {
-  const { stdin = process.stdin, stdout = process.stdout, stderr = process.stderr, ...serverOptions } = options;
+  const {
+    stdin = process.stdin,
+    stdout = process.stdout,
+    stderr = process.stderr,
+    maxPendingRequests = undefined,
+    ...serverOptions
+  } = options;
   let server;
   try {
     server = createMcpServer(serverOptions);
@@ -536,5 +539,5 @@ export async function runMcpStdio(options = {}) {
     }
     return 1;
   }
-  return runMcpStdioLoop({ server, stdin, stdout });
+  return runMcpStdioLoop({ server, stdin, stdout, maxPendingRequests });
 }

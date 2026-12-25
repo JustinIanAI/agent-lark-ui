@@ -63,6 +63,7 @@ function makeInbox(dir, now = () => 1_700_000_000_000) {
         .replaceAll('cli-secret-sentinel', '[redacted]')
         .replaceAll('https://open.feishu.cn/hook/sentinel', '[redacted]'),
     ackTimeoutMs: 60_000,
+    coalesceMs: 0,
   });
 }
 
@@ -286,6 +287,7 @@ test('inbox CLI pull --claim: shared lease whole group, sorted chat order, human
   addReady(inbox, 'om_c', 'oc_1', t0);
   const env = {
     AGENT_LARK_INBOUND_INBOX_DIR: inboxDir,
+    AGENT_LARK_INBOUND_COALESCE_MS: '0',
     LARK_APP_ID: 'cli_app_id',
     LARK_APP_SECRET: 'cli-secret-sentinel',
     AGENT_WEBHOOK_URL: 'https://open.feishu.cn/hook/sentinel',
@@ -346,7 +348,7 @@ test('inbox CLI pull --claim: shared lease whole group, sorted chat order, human
   addReady(humanInbox, 'om_h', 'oc_h', t0);
   const human = await run(['pull', '--claim', '--limit', '2'], {
     cwd,
-    env: { AGENT_LARK_INBOUND_INBOX_DIR: humanDir },
+    env: { AGENT_LARK_INBOUND_INBOX_DIR: humanDir, AGENT_LARK_INBOUND_COALESCE_MS: '0' },
     now: () => t0,
   });
   assert.equal(human.code, 0, human.stderr);
@@ -361,7 +363,7 @@ test('inbox CLI ack: lease-fenced in_flight, idempotent repeat, mixed buckets an
   const t0 = 1_700_000_000_000;
   const inbox = makeInbox(inboxDir, () => t0);
   addReady(inbox, 'om_inflight', 'oc_a', t0);
-  const env = { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir };
+  const env = { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir, AGENT_LARK_INBOUND_COALESCE_MS: '0' };
 
   const claim = await run(['pull', '--claim', '--json'], { cwd, env, now: () => t0 });
   const lease = JSON.parse(claim.stdout).batches[0].lease_id;
@@ -381,6 +383,7 @@ test('inbox CLI ack: lease-fenced in_flight, idempotent repeat, mixed buckets an
     'received',
     'in_flight',
     'dead_letter',
+    'recalled',
     'unknown',
     'errors',
   ]);
@@ -481,10 +484,51 @@ test('inbox CLI ack: lease-fenced in_flight, idempotent repeat, mixed buckets an
   const lines = human.stdout.trim().split('\n');
   assert.equal(
     lines[0],
-    'ack: ok=true acked=1 already_acked=0 received=0 in_flight=0 dead_letter=0 unknown=0 errors=0',
+    'ack: ok=true acked=1 already_acked=0 received=0 in_flight=0 dead_letter=0 recalled=0 unknown=0 errors=0',
   );
   assert.equal(lines[1], '- acked: om_h');
+  assert.equal(lines[6], '- recalled: ');
   assert.equal(human.stdout.includes(humanDir), false);
+});
+
+test('inbox CLI ack reports recalled message IDs in both --json and text output', async (t) => {
+  const cwd = tempDir(t);
+  const inboxDir = path.join(cwd, 'inbox-recalled');
+  const t0 = 1_700_000_000_000;
+  const inbox = makeInbox(inboxDir, () => t0);
+  addReady(inbox, 'om_recalled_1', 'oc_r', t0);
+  inbox.markRecalled('om_recalled_1', {
+    at: t0 + 5,
+    recallType: 'message_owner',
+    source: 'im.message.recalled_v1',
+  });
+  const env = { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir };
+
+  const jsonRes = await run(['ack', '--message-id', 'om_recalled_1', '--json'], {
+    cwd,
+    env,
+    now: () => t0 + 10,
+  });
+  assert.equal(jsonRes.code, 0, jsonRes.stderr);
+  const payload = JSON.parse(jsonRes.stdout);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.mode, 'ack');
+  assert.deepEqual(payload.acked, []);
+  assert.deepEqual(payload.recalled, ['om_recalled_1']);
+  assert.deepEqual(payload.errors, []);
+
+  const textRes = await run(['ack', '--message-id', 'om_recalled_1'], {
+    cwd,
+    env,
+    now: () => t0 + 10,
+  });
+  assert.equal(textRes.code, 0, textRes.stderr);
+  const lines = textRes.stdout.trim().split('\n');
+  assert.equal(
+    lines[0],
+    'ack: ok=true acked=0 already_acked=0 received=0 in_flight=0 dead_letter=0 recalled=1 unknown=0 errors=0',
+  );
+  assert.ok(lines.includes('- recalled: om_recalled_1'), `expected recalled line in:\n${textRes.stdout}`);
 });
 
 test('inbox CLI --env-file and unified CLI routing/help forward to inbox', async (t) => {

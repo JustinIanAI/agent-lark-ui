@@ -32,13 +32,18 @@ import path from 'node:path';
 import { deriveContextHintFromRecord, normalizeContextHint } from './context-hint.mjs';
 import {
   ensurePrivateDir,
-  groupRevisionFiles,
   publishCasFile,
   readDirSafe,
   readHardenedText,
   sweepOrphanTemps,
   unlinkBestEffort,
 } from './internal/cas-fs.mjs';
+import {
+  CONTROL_CHAR_RE,
+  isRecalledRecord,
+  validateLeaseId,
+  validateMessageId,
+} from './internal/inbound-validation.mjs';
 import { sha256Hex } from './internal/utils.mjs';
 
 export const INBOUND_INBOX_VERSION = 1;
@@ -57,14 +62,12 @@ export const PEEK_UNACKED_MAX_LIMIT = 500;
 
 const RECORD_RE = /^i-([0-9a-f]{64})\.r(\d{6})\.json$/;
 const TMP_FILE_PREFIX = '.tmp-';
-// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
-const MAX_LEASE_ID_LENGTH = 128;
 const RECALL_CAS_MAX_ATTEMPTS = 3;
 const RECALL_TYPES = new Set(['message_owner', 'group_owner', 'group_manager', 'enterprise_manager']);
 const PRIOR_BATCH_STATES = new Set(['in_flight', 'dispatched', 'acked']);
 
 const DELIVERY_STATES = new Set(['received', 'in_flight', 'dispatched', 'acked', 'recalled', 'dead_letter']);
+const TERMINAL_STATES = new Set(['acked', 'recalled', 'dead_letter']);
 const ENRICHMENT_STATES = new Set(['pending', 'claimed', 'done', 'failed']);
 const DEAD_LETTER_FROM = new Set(['received', 'in_flight', 'dispatched']);
 const DISPATCHABLE_ENRICHMENT = new Set(['done', 'failed']);
@@ -125,26 +128,6 @@ export function deriveBatchKey(chatId, messageIds) {
   return `inbound:${deriveBatchId(chatId, messageIds)}`;
 }
 
-function validateMessageId(value) {
-  if (typeof value !== 'string' || value.length === 0 || value.length > 256) {
-    return false;
-  }
-  // Control characters (incl. NUL and C1) are rejected before hashing — no
-  // id can ever produce a reserved name (`watermark.json`, `watermarks/`,
-  // `.tmp-*`).
-  return !CONTROL_CHAR_RE.test(value);
-}
-
-function validateLeaseId(value) {
-  return (
-    typeof value === 'string' &&
-    value.length >= 1 &&
-    value.length <= MAX_LEASE_ID_LENGTH &&
-    value.trim() !== '' &&
-    !CONTROL_CHAR_RE.test(value)
-  );
-}
-
 function normalizeRecallType(value) {
   return typeof value === 'string' && RECALL_TYPES.has(value) ? value : null;
 }
@@ -189,10 +172,6 @@ function withRecordDefaults(entry) {
     recall_source: entry.recall_source ?? null,
     append_of: normalizeAppendOf(entry.append_of),
   };
-}
-
-function isRecalledRecord(entry) {
-  return entry?.state === 'recalled' || (entry?.recalled_at !== undefined && entry?.recalled_at !== null);
 }
 
 function isDispatchable(entry) {
@@ -256,10 +235,24 @@ export function createInboundInbox({
   }
 
   const inboxDir = path.resolve(String(dir));
+  const activeDir = path.join(inboxDir, 'active');
+  const terminalDir = path.join(inboxDir, 'terminal');
+  const hotDirs = [activeDir, inboxDir];
+  const allDirs = [activeDir, terminalDir, inboxDir];
   const clock = typeof now === 'function' ? now : () => now;
   const leaseMs = typeof ackTimeoutMs === 'number' && ackTimeoutMs > 0 ? ackTimeoutMs : DEFAULT_LEASE_MS;
 
   const customReadFileSync = readFileSync !== fs.readFileSync ? readFileSync : null;
+
+  function isTerminalState(state) {
+    return TERMINAL_STATES.has(state);
+  }
+
+  function dirPriority(targetDir) {
+    if (targetDir === terminalDir) return 2;
+    if (targetDir === activeDir) return 1;
+    return 0;
+  }
 
   function ensureDir() {
     ensurePrivateDir(inboxDir, { mkdirSync });
@@ -275,21 +268,45 @@ export function createInboundInbox({
     });
   }
 
-  function recordPath(messageId, rev) {
-    return path.join(inboxDir, `i-${sha256Hex(canonicalTuple([messageId]))}.r${String(rev).padStart(6, '0')}.json`);
+  function recordPath(messageId, rev, targetDir = activeDir) {
+    return path.join(targetDir, `i-${sha256Hex(canonicalTuple([messageId]))}.r${String(rev).padStart(6, '0')}.json`);
+  }
+
+  function collectRevisionGroupsFromDirEntries(dirEntries, { filterKey = null } = {}) {
+    const groups = new Map();
+    for (const { dir: entryDir, names } of dirEntries) {
+      for (const name of names) {
+        const match = RECORD_RE.exec(name);
+        if (!match) continue;
+        const hash = match[1];
+        if (filterKey && !filterKey(hash)) continue;
+        const revision = Number(match[2]);
+        if (!Number.isInteger(revision) || revision < 1) continue;
+        let list = groups.get(hash);
+        if (!list) {
+          list = [];
+          groups.set(hash, list);
+        }
+        list.push({ dir: entryDir, name, revision });
+      }
+    }
+    for (const list of groups.values()) {
+      list.sort((a, b) => b.revision - a.revision || dirPriority(b.dir) - dirPriority(a.dir));
+    }
+    return groups;
+  }
+
+  function collectRevisionGroups(dirs, { filterKey = null } = {}) {
+    const dirEntries = dirs.map((target) => ({ dir: target, names: readdirSafe(target) }));
+    return collectRevisionGroupsFromDirEntries(dirEntries, { filterKey });
   }
 
   function candidateFilesForHash(hash) {
-    return (
-      groupRevisionFiles(readdirSafe(inboxDir), RECORD_RE, {
-        sortOrder: 'desc',
-        filterKey: (key) => key === hash,
-      }).get(hash) ?? []
-    );
+    return collectRevisionGroups(allDirs, { filterKey: (key) => key === hash }).get(hash) ?? [];
   }
 
-  function readRevisionCandidate({ name, revision }) {
-    const { text, quarantined } = readHardenedText(path.join(inboxDir, name), {
+  function readRevisionCandidate({ dir: entryDir, name, revision }) {
+    const { text, quarantined } = readHardenedText(path.join(entryDir, name), {
       maxBytes: INBOUND_MAX_RECORD_BYTES,
       readFileSync: customReadFileSync,
     });
@@ -310,7 +327,7 @@ export function createInboundInbox({
     ) {
       return { kind: 'corrupt' };
     }
-    return { kind: 'ok', entry: parsed, revision };
+    return { kind: 'ok', entry: parsed, revision, dir: entryDir, name };
   }
 
   /**
@@ -323,15 +340,26 @@ export function createInboundInbox({
       const result = readRevisionCandidate(candidate);
       if (result.kind === 'enoent') continue;
       if (result.kind === 'corrupt') {
-        return { revision: 0, entry: null, corrupt: true };
+        return { revision: 0, entry: null, corrupt: true, dir: null, name: null };
       }
-      return { revision: result.revision, entry: result.entry, corrupt: false };
+      return {
+        revision: result.revision,
+        entry: result.entry,
+        corrupt: false,
+        dir: result.dir,
+        name: result.name,
+      };
     }
-    return { revision: 0, entry: null, corrupt: false };
+    return { revision: 0, entry: null, corrupt: false, dir: null, name: null };
+  }
+
+  function readHighestWithCandidates(messageId) {
+    const candidates = candidateFilesForHash(sha256Hex(canonicalTuple([messageId])));
+    return { ...readHighestFromCandidates(candidates), candidates };
   }
 
   function readHighest(messageId) {
-    return readHighestFromCandidates(candidateFilesForHash(sha256Hex(canonicalTuple([messageId]))));
+    return readHighestWithCandidates(messageId);
   }
 
   function readRecord(messageId) {
@@ -352,9 +380,11 @@ export function createInboundInbox({
    * and are NOT swallowed.
    */
   function publish(messageId, envelope, rev) {
-    const target = recordPath(messageId, rev);
+    const terminal = isTerminalState(envelope?.state);
+    const targetDir = terminal ? terminalDir : activeDir;
+    const target = recordPath(messageId, rev, targetDir);
     const published = publishCasFile({
-      dir: inboxDir,
+      dir: targetDir,
       tmpPrefix: TMP_FILE_PREFIX,
       ensureDir: true,
       targetPath: target,
@@ -367,11 +397,23 @@ export function createInboundInbox({
       onError: (error) => inboxError('INBOX_IO_ERROR', 'Unable to publish inbox revision.', { cause: error }),
     });
     if (!published.ok) return { ok: false, conflict: true };
-    // Mandatory post-link highest-revision re-scan.
-    const fresh = readHighest(messageId);
-    if (fresh.entry && fresh.revision === rev) {
+    // Mandatory post-link highest-revision re-scan across active, terminal, and legacy root.
+    const fresh = readHighestWithCandidates(messageId);
+    const sameRevInOtherDir = fresh.candidates.some(
+      (candidate) => candidate.revision === rev && candidate.dir !== targetDir,
+    );
+    if (!sameRevInOtherDir && fresh.entry && fresh.revision === rev && fresh.dir === targetDir) {
+      if (terminal) {
+        // Best-effort cleanup of superseded revisions in active/ and legacy root.
+        for (const candidate of fresh.candidates) {
+          if ((candidate.dir === activeDir || candidate.dir === inboxDir) && candidate.revision < rev) {
+            unlinkBestEffort(path.join(candidate.dir, candidate.name), unlinkSync);
+          }
+        }
+      }
       return { ok: true, revision: rev, entry: fresh.entry, conflict: false };
     }
+    unlinkBestEffort(target, unlinkSync);
     return { ok: false, conflict: true, revision: rev, entry: fresh.entry };
   }
 
@@ -496,8 +538,8 @@ export function createInboundInbox({
     }
   }
 
-  function liveRecords() {
-    const groups = groupRevisionFiles(readdirSafe(inboxDir), RECORD_RE, { sortOrder: 'desc' });
+  function scanRecords(dirs) {
+    const groups = collectRevisionGroups(dirs);
     const byId = new Map();
     for (const [hash, candidates] of groups) {
       const scan = readHighestFromCandidates(candidates);
@@ -515,6 +557,14 @@ export function createInboundInbox({
       }
     }
     return [...byId.values()];
+  }
+
+  function liveRecords() {
+    return scanRecords(hotDirs);
+  }
+
+  function allHistoryRecords() {
+    return scanRecords(allDirs);
   }
 
   function compareClaimOrder(left, right) {
@@ -625,6 +675,14 @@ export function createInboundInbox({
     return left.kind === 'existing' ? -1 : 1;
   }
 
+  function isDeferredByCoalesce(members, nowMs, bypassCoalesce) {
+    if (bypassCoalesce === true || !(coalesceMs > 0)) return false;
+    if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) return false;
+    if (!Array.isArray(members) || members.length === 0) return false;
+    const oldestReceivedAt = Number(members[0]?.received_at) || 0;
+    return nowMs - oldestReceivedAt < coalesceMs;
+  }
+
   /**
    * Build the deterministic claimable candidates for one chat (ADR-V11-008):
    * rank 0 existing batch_id group with a steer member, rank 1 fresh steer
@@ -635,8 +693,12 @@ export function createInboundInbox({
    * its batch identity from the exact remaining membership under the current
    * config so a reduced payload never reuses a stale idempotency key; groups
    * whose stored id still matches either formula keep it (no recall re-key).
+   * When `nowMs` is supplied and `coalesceMs > 0` (and `bypassCoalesce` is
+   * false), fresh non-steer (`queue`) groups whose oldest member is younger
+   * than `coalesceMs` are deferred; `steer` and existing `batch_id` retry
+   * groups remain immediately claimable.
    */
-  function buildClaimCandidates(chatId, allRecords) {
+  function buildClaimCandidates(chatId, allRecords, { nowMs = undefined, bypassCoalesce = false } = {}) {
     const dispatchable = allRecords.filter((entry) => entry.chat_id === chatId && isDispatchable(entry));
     const existing = new Map();
     const fresh = [];
@@ -678,9 +740,10 @@ export function createInboundInbox({
         }
         for (const [root, groupMembers] of byRoot) {
           const members = [...groupMembers].sort(compareClaimOrder);
+          const steer = members.some(isSteerRecord);
+          if (!steer && isDeferredByCoalesce(members, nowMs, bypassCoalesce)) continue;
           const ids = members.map((member) => member.message_id);
           const batchId = root !== '' ? deriveTopicBatchId(chatId, root, ids) : deriveBatchId(chatId, ids);
-          const steer = members.some(isSteerRecord);
           candidates.push({
             kind: 'fresh',
             rank: steer ? 1 : 3,
@@ -695,22 +758,24 @@ export function createInboundInbox({
         }
       } else {
         const members = [...fresh].sort(compareClaimOrder);
-        const batchId = deriveBatchId(
-          chatId,
-          members.map((member) => member.message_id),
-        );
         const steer = members.some(isSteerRecord);
-        candidates.push({
-          kind: 'fresh',
-          rank: steer ? 1 : 3,
-          key: chatId,
-          batch_id: batchId,
-          stored_batch_id: null,
-          root: '',
-          rederived: false,
-          steer,
-          members,
-        });
+        if (steer || !isDeferredByCoalesce(members, nowMs, bypassCoalesce)) {
+          const batchId = deriveBatchId(
+            chatId,
+            members.map((member) => member.message_id),
+          );
+          candidates.push({
+            kind: 'fresh',
+            rank: steer ? 1 : 3,
+            key: chatId,
+            batch_id: batchId,
+            stored_batch_id: null,
+            root: '',
+            rederived: false,
+            steer,
+            members,
+          });
+        }
       }
     }
     candidates.sort(compareClaimCandidate);
@@ -721,8 +786,8 @@ export function createInboundInbox({
    * Shared candidate listing for claim/preview/consumers. `steerOnly: true`
    * restricts to steer-containing candidates (ranks 0/1) for Early Flush.
    */
-  function listClaimCandidates(chatId, { steerOnly = false } = {}) {
-    let candidates = buildClaimCandidates(chatId, liveRecords());
+  function listClaimCandidates(chatId, { steerOnly = false, at = undefined } = {}) {
+    let candidates = buildClaimCandidates(chatId, liveRecords(), { nowMs: at });
     if (steerOnly === true) {
       candidates = candidates.filter((candidate) => candidate.rank <= 1);
     }
@@ -768,9 +833,22 @@ export function createInboundInbox({
     }
     for (const record of records) exclude.add(record.message_id);
 
-    const source = Array.isArray(allRecords) ? allRecords : liveRecords();
+    const activeSource = Array.isArray(allRecords) ? allRecords : liveRecords();
+    const terminalSource = scanRecords([terminalDir]);
+    const mergedById = new Map();
+    for (const entry of activeSource) {
+      if (!entry || typeof entry.message_id !== 'string' || entry.message_id === '') continue;
+      mergedById.set(entry.message_id, entry);
+    }
+    for (const entry of terminalSource) {
+      if (!entry || typeof entry.message_id !== 'string' || entry.message_id === '') continue;
+      const existing = mergedById.get(entry.message_id);
+      if (!existing || (Number(entry.state_version) || 0) >= (Number(existing.state_version) || 0)) {
+        mergedById.set(entry.message_id, entry);
+      }
+    }
     const groups = new Map();
-    for (const entry of source) {
+    for (const entry of mergedById.values()) {
       if (entry.chat_id !== chatId) continue;
       if (exclude.has(entry.message_id)) continue;
       if (!PRIOR_BATCH_STATES.has(entry.state)) continue;
@@ -830,10 +908,13 @@ export function createInboundInbox({
    * are rethrown, never reported as an empty batch.
    */
   function claimBatch(chatId, options = {}) {
-    const { at, steerOnly = false, records } = options ?? {};
+    const { at, steerOnly = false, records, bypassCoalesce = false } = options ?? {};
     const nowMs = at ?? clock();
     const allRecords = Array.isArray(records) ? records : liveRecords();
-    const candidates = buildClaimCandidates(chatId, allRecords);
+    const candidates = buildClaimCandidates(chatId, allRecords, {
+      nowMs,
+      bypassCoalesce: bypassCoalesce === true,
+    });
     const eligible = steerOnly === true ? candidates.filter((candidate) => candidate.rank <= 1) : candidates;
     if (eligible.length === 0) return [];
     const selected = eligible[0];
@@ -1715,7 +1796,7 @@ export function createInboundInbox({
 
   /** PURE read: a chat's records, newest first. Never writes. */
   function listByChat(chatId) {
-    const out = liveRecords().filter((entry) => entry.chat_id === chatId);
+    const out = allHistoryRecords().filter((entry) => entry.chat_id === chatId);
     out.sort(
       (a, b) =>
         b.received_at - a.received_at || b.state_version - a.state_version || b.message_id.localeCompare(a.message_id),
@@ -1951,17 +2032,20 @@ export function createInboundInbox({
    */
   function gc({ at = undefined } = {}) {
     const nowMs = at ?? clock();
-    // Single directory scan: reclaim orphan temps and group revision files by hash.
-    const names = readdirSafe(inboxDir);
-    let removed = sweepOrphanTemps(inboxDir, names, {
-      prefixes: [TMP_FILE_PREFIX],
-      nowMs,
-      maxAgeMs: ORPHAN_TMP_MAX_AGE_MS,
-      statSync,
-      unlinkSync,
-    });
+    // Single pass per partition: reclaim orphan temps and group revision files by hash.
+    const dirEntries = allDirs.map((target) => ({ dir: target, names: readdirSafe(target) }));
+    let removed = 0;
+    for (const { dir: entryDir, names } of dirEntries) {
+      removed += sweepOrphanTemps(entryDir, names, {
+        prefixes: [TMP_FILE_PREFIX],
+        nowMs,
+        maxAgeMs: ORPHAN_TMP_MAX_AGE_MS,
+        statSync,
+        unlinkSync,
+      });
+    }
     let prunedRevisions = 0;
-    const revisionGroups = groupRevisionFiles(names, RECORD_RE, { sortOrder: 'desc' });
+    const revisionGroups = collectRevisionGroupsFromDirEntries(dirEntries);
 
     for (const [hash, candidates] of revisionGroups) {
       // Find the highest non-ENOENT revision first.
@@ -1990,7 +2074,7 @@ export function createInboundInbox({
           highestCorrupt = true;
           break;
         }
-        latest = { name: candidate.name, revision: candidate.revision, hash, entry: parsed };
+        latest = { dir: candidate.dir, name: candidate.name, revision: candidate.revision, hash, entry: parsed };
         latestIndex = index;
         break;
       }
@@ -2008,23 +2092,30 @@ export function createInboundInbox({
         nowMs - (entry.dead_letter_at ?? entry.received_at) >= deadLetterRetentionMs;
       if (expiredAckOrRecall || expiredDeadLetter) {
         for (const candidate of candidates) {
-          if (unlinkBestEffort(path.join(inboxDir, candidate.name), unlinkSync)) {
+          if (unlinkBestEffort(path.join(candidate.dir, candidate.name), unlinkSync)) {
             removed += 1;
           }
         }
         continue;
       }
 
-      // --- Bounded revision pruning ---------------------------------------
+      // --- Bounded revision pruning + stale active/legacy crash cleanup ---
       // Require an explicit, matching state_version before pruning older revisions.
       if (entry.state_version !== latest.revision) continue;
       if (entry.state === 'in_flight' && Number.isFinite(entry.lease_expires_at) && entry.lease_expires_at > nowMs) {
         // Active delivery lease: defer pruning this record group.
         continue;
       }
-      // Keep the highest revision and the newest `maxRevisionsPerRecord`.
+      const latestIsTerminalPartition = latest.dir === terminalDir && isTerminalState(entry.state);
+      // Keep the highest revision and the newest `maxRevisionsPerRecord`, while
+      // always reclaiming stale active/legacy copies superseded by terminal/.
       const keepFromRev = latest.revision - maxRevisionsPerRecord + 1;
-      if (!candidates.some((candidate) => candidate.revision < keepFromRev)) {
+      const shouldPruneCandidate = (candidate) =>
+        candidate.revision < keepFromRev ||
+        (latestIsTerminalPartition &&
+          (candidate.dir === activeDir || candidate.dir === inboxDir) &&
+          candidate.revision <= latest.revision);
+      if (!candidates.some((candidate) => shouldPruneCandidate(candidate))) {
         continue;
       }
 
@@ -2049,12 +2140,12 @@ export function createInboundInbox({
           groupValid = false;
           break;
         }
-        validated.push({ name: candidate.name, revision: candidate.revision, hash, entry: parsed });
+        validated.push({ dir: candidate.dir, name: candidate.name, revision: candidate.revision, hash, entry: parsed });
       }
       if (!groupValid) continue;
 
       const pruneCandidates = validated
-        .filter((candidate) => candidate.revision < keepFromRev)
+        .filter((candidate) => shouldPruneCandidate(candidate))
         .sort((left, right) => left.revision - right.revision);
       for (const candidate of pruneCandidates) {
         const match = RECORD_RE.exec(candidate.name);
@@ -2062,12 +2153,12 @@ export function createInboundInbox({
         if (
           match[1] !== candidate.hash ||
           Number(match[2]) !== candidate.revision ||
-          candidate.revision >= keepFromRev
+          !shouldPruneCandidate(candidate)
         ) {
           continue;
         }
         try {
-          unlinkSync(path.join(inboxDir, candidate.name));
+          unlinkSync(path.join(candidate.dir, candidate.name));
           prunedRevisions += 1;
           removed += 1;
         } catch (error) {
@@ -2092,7 +2183,7 @@ export function createInboundInbox({
       corrupt: 0,
       total: 0,
     };
-    for (const [hash, candidates] of groupRevisionFiles(readdirSafe(inboxDir), RECORD_RE, { sortOrder: 'desc' })) {
+    for (const [hash, candidates] of collectRevisionGroups(allDirs)) {
       const scan = readHighestFromCandidates(candidates);
       if (!scan.corrupt && !scan.entry) continue;
       if (

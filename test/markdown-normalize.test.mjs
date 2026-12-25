@@ -11,6 +11,7 @@ import {
   normalizeMarkdownForCard,
   parseDelimiterRow,
   splitTableRow,
+  substituteFoldedMarkdown,
 } from '../src/markdown-normalize.mjs';
 
 function codes(warnings) {
@@ -122,6 +123,50 @@ test('foldedEntriesToPanelElements builds one collapsed panel per entry', () => 
   assert.equal(panels[0].expanded, false);
   assert.equal(panels[0].header.title.content.includes(String(folded[0].chars)), true);
   assert.deepEqual(panels[0].elements, [{ tag: 'markdown', content: folded[0].content }]);
+});
+
+test('substituteFoldedMarkdown handles empty folded entries and non-matching text', () => {
+  assert.deepEqual(substituteFoldedMarkdown('plain text\nline 2', []), [
+    { tag: 'markdown', content: 'plain text\nline 2' },
+  ]);
+  assert.deepEqual(substituteFoldedMarkdown('', []), [{ tag: 'markdown', content: '' }]);
+  const folded = [{ placeholder: '<!-- folded: 10 chars -->', content: '0123456789', chars: 10 }];
+  assert.deepEqual(substituteFoldedMarkdown('no placeholder here', folded), [
+    { tag: 'markdown', content: 'no placeholder here' },
+  ]);
+});
+
+test('substituteFoldedMarkdown replaces single placeholder and preserves surrounding markdown', () => {
+  const folded = [{ placeholder: '<!-- folded: 42 chars -->', content: 'payload', chars: 42 }];
+  const standalone = substituteFoldedMarkdown('<!-- folded: 42 chars -->', folded);
+  assert.equal(standalone.length, 1);
+  assert.equal(standalone[0].tag, 'collapsible_panel');
+  assert.deepEqual(standalone[0].elements, [{ tag: 'markdown', content: 'payload' }]);
+
+  const surrounded = substituteFoldedMarkdown('before 1\nbefore 2\n<!-- folded: 42 chars -->\nafter', folded);
+  assert.equal(surrounded.length, 3);
+  assert.deepEqual(surrounded[0], { tag: 'markdown', content: 'before 1\nbefore 2' });
+  assert.equal(surrounded[1].tag, 'collapsible_panel');
+  assert.deepEqual(surrounded[1].elements, [{ tag: 'markdown', content: 'payload' }]);
+  assert.deepEqual(surrounded[2], { tag: 'markdown', content: 'after' });
+});
+
+test('substituteFoldedMarkdown replaces multiple adjacent placeholders without empty markdown gaps', () => {
+  const folded = [
+    { placeholder: '<!-- folded: 10 chars #0 -->', content: 'first', chars: 10 },
+    { placeholder: '<!-- folded: 20 chars #1 -->', content: 'second', chars: 20 },
+  ];
+  const result = substituteFoldedMarkdown(
+    'intro\n<!-- folded: 10 chars #0 -->\n<!-- folded: 20 chars #1 -->\noutro',
+    folded,
+  );
+  assert.equal(result.length, 4);
+  assert.deepEqual(result[0], { tag: 'markdown', content: 'intro' });
+  assert.equal(result[1].tag, 'collapsible_panel');
+  assert.deepEqual(result[1].elements, [{ tag: 'markdown', content: 'first' }]);
+  assert.equal(result[2].tag, 'collapsible_panel');
+  assert.deepEqual(result[2].elements, [{ tag: 'markdown', content: 'second' }]);
+  assert.deepEqual(result[3], { tag: 'markdown', content: 'outro' });
 });
 
 test('never blocks: malformed markdown returns text + warnings without throwing', () => {

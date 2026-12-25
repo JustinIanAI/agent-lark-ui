@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { redact, runCommand, which } from '../scripts/release-gate/lib/exec.mjs';
 import {
@@ -442,6 +442,9 @@ test('C9 skips post-release branch checks while preserving sanitization, explici
   assert.equal(untaggedResult.status, 'FAIL');
   assert.equal(untaggedResult.code, 'C9_EVIDENCE_PENDING');
   assert.ok(untaggedResult.failures.some((failure) => failure.code === 'C9_EVIDENCE_PENDING'));
+  const untaggedEvidenceCheck = untaggedResult.checks.find((check) => check.name === 'evidence_block');
+  assert.ok(untaggedEvidenceCheck, JSON.stringify(untaggedResult.checks));
+  assert.doesNotMatch(untaggedEvidenceCheck.detail, /shallow/i);
 
   // 2. Tagged release: HEAD on tag and docs-only post-tag commits still run strict checks.
   const tagged = createGitRepo('c9-post-release');
@@ -492,7 +495,35 @@ test('C9 skips post-release branch checks while preserving sanitization, explici
   assert.equal(expectCommitResult.status, 'FAIL');
   assert.ok(expectCommitResult.failures.some((failure) => failure.code === 'C9_EVIDENCE_PENDING'));
 
-  // 5. Sanitization failure in docs/releases/v<version>.md still fails closed on post-release main.
+  // 5. Shallow clone without tags fails closed with C9_EVIDENCE_PENDING and a shallow-checkout diagnostic hint.
+  const shallowParent = tempDir('c9-shallow');
+  const shallowRepo = path.join(shallowParent, 'clone');
+  const cloneRes = spawnSync(
+    'git',
+    ['clone', '-q', '--depth', '1', '--no-tags', pathToFileURL(tagged.repo).href, shallowRepo],
+    {
+      encoding: 'utf8',
+    },
+  );
+  assert.equal(cloneRes.status, 0, cloneRes.stderr || cloneRes.stdout);
+  const isShallowRes = spawnSync('git', ['rev-parse', '--is-shallow-repository'], {
+    cwd: shallowRepo,
+    encoding: 'utf8',
+  });
+  assert.equal(isShallowRes.status, 0, isShallowRes.stderr || isShallowRes.stdout);
+  assert.equal(isShallowRes.stdout.trim(), 'true');
+  const shallowResult = await runC9({ repoRoot: shallowRepo, final: true, checkEvidence: true });
+  assert.equal(shallowResult.status, 'FAIL');
+  assert.equal(shallowResult.code, 'C9_EVIDENCE_PENDING');
+  assert.ok(shallowResult.failures.some((failure) => failure.code === 'C9_EVIDENCE_PENDING'));
+  const shallowEvidenceCheck = shallowResult.checks.find((check) => check.name === 'evidence_block');
+  assert.ok(shallowEvidenceCheck, JSON.stringify(shallowResult.checks));
+  assert.equal(shallowEvidenceCheck.status, 'FAIL');
+  assert.match(shallowEvidenceCheck.detail, /shallow git checkout detected/i);
+  assert.match(shallowEvidenceCheck.detail, /fetch-depth: 0/);
+  assert.match(shallowEvidenceCheck.detail, /fetch-tags: true/);
+
+  // 6. Sanitization failure in docs/releases/v<version>.md still fails closed on post-release main.
   fs.writeFileSync(
     path.join(tagged.repo, 'docs', 'releases', `v${VERSION}.md`),
     `${pendingNotes}\nLeaked path: ${HOST_PATH}/secret\n`,

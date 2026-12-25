@@ -56,6 +56,7 @@ In `.github/workflows/release.yml`, the dedicated read-only `release-gate` job (
 
 Requirements when running the release gate:
 - Start from a **clean git worktree** (`git status --porcelain` must be empty); otherwise stage `c10` fails with `C10_WORKTREE_DIRTY`.
+- Use a **full git history with tags** (not a shallow clone; in CI configure `fetch-depth: 0` and `fetch-tags: true`) so post-release `c9` detection can resolve `refs/tags/v<version>` and commit ancestry.
 - Write `--report` to a path **outside** the tracked repository tree (for example `/tmp/release-gate-report.json`) so the report file itself does not dirty the git worktree.
 - Pass `--codex-mode skip` on standard runners or local environments without Codex CLI installed.
 - Automated npm registry publishing and owner sign-off evidence (`c9 --final`) remain manual.

@@ -1218,6 +1218,72 @@ test('C10 harness skips undefined optional fs APIs without synthetic blocks and 
   ]);
 });
 
+test('host guard wraps Node 26 mkstemp and openAsBlobSync APIs without surface drift when present', () => {
+  const sandbox = createSandbox({ prefix: 'agent-lark-ui-gate-node26-' });
+  const protectedRoot = path.join(workDir, 'protected-node26-root');
+  fs.mkdirSync(protectedRoot, { recursive: true });
+  const protectedFile = path.join(protectedRoot, 'secret.txt');
+  fs.writeFileSync(protectedFile, 'secret');
+  const allowedFile = path.join(sandbox.project, 'allowed.txt');
+  fs.writeFileSync(allowedFile, 'allowed');
+  try {
+    const env = sandboxEnv(sandbox, { protectedRoots: [protectedRoot] });
+    delete env.NODE_OPTIONS;
+    const script = [
+      "const fs = require('node:fs');",
+      "const fsp = require('node:fs/promises');",
+      "const [guardPath, protectedPrefix, protectedFile, allowedPrefix, allowedFile] = process.argv.slice(1);",
+      "let underlyingCalls = [];",
+      "fs.mkstemp = function stubMkstemp(prefix, cb) { underlyingCalls.push(['fs.mkstemp', prefix]); cb(null, { path: prefix + 'ok' }); };",
+      "fs.mkstempSync = function stubMkstempSync(prefix) { underlyingCalls.push(['fs.mkstempSync', prefix]); return { path: prefix + 'ok' }; };",
+      "fs.openAsBlobSync = function stubOpenAsBlobSync(file) { underlyingCalls.push(['fs.openAsBlobSync', file]); return { size: 7 }; };",
+      "fsp.mkstemp = async function stubPromisesMkstemp(prefix) { underlyingCalls.push(['fs.promises.mkstemp', prefix]); return { path: prefix + 'ok' }; };",
+      "require(guardPath);",
+      "(async () => {",
+      "  const blocked = {};",
+      "  const expectBlocked = async (name, fn) => {",
+      "    try { await fn(); blocked[name] = 'NOT_BLOCKED'; } catch (e) { blocked[name] = e && e.code; }",
+      "  };",
+      "  await expectBlocked('fs.mkstemp', () => new Promise((res, rej) => fs.mkstemp(protectedPrefix, (err, val) => (err ? rej(err) : res(val)))));",
+      "  await expectBlocked('fs.mkstempSync', () => fs.mkstempSync(protectedPrefix));",
+      "  await expectBlocked('fs.openAsBlobSync', () => fs.openAsBlobSync(protectedFile));",
+      "  await expectBlocked('fs.promises.mkstemp', () => fsp.mkstemp(protectedPrefix));",
+      "  const allowed = {};",
+      "  allowed.mkstemp = await new Promise((res, rej) => fs.mkstemp(allowedPrefix, (err, val) => (err ? rej(err) : res(val))));",
+      "  allowed.mkstempSync = fs.mkstempSync(allowedPrefix);",
+      "  allowed.openAsBlobSync = fs.openAsBlobSync(allowedFile);",
+      "  allowed.promisesMkstemp = await fsp.mkstemp(allowedPrefix);",
+      "  console.log(JSON.stringify({ blocked, allowed, underlyingCalls, guardState: globalThis.__AGENT_LARK_HOST_GUARD_STATE__ }));",
+      "})().catch((err) => { console.error(err); process.exit(1); });",
+    ].join('\n');
+    const child = spawnSync(
+      process.execPath,
+      ['-e', script, HOST_GUARD_PATH, path.join(protectedRoot, 't-'), protectedFile, path.join(sandbox.project, 't-'), allowedFile],
+      { env, encoding: 'utf8', timeout: 10000 },
+    );
+    assert.equal(child.status, 0, child.stderr);
+    const payload = JSON.parse(child.stdout.trim());
+    assert.deepEqual(payload.blocked, {
+      'fs.mkstemp': 'GATE_HOST_ACCESS_BLOCKED',
+      'fs.mkstempSync': 'GATE_HOST_ACCESS_BLOCKED',
+      'fs.openAsBlobSync': 'GATE_HOST_ACCESS_BLOCKED',
+      'fs.promises.mkstemp': 'GATE_HOST_ACCESS_BLOCKED',
+    });
+    assert.equal(payload.underlyingCalls.length, 4);
+    assert.ok(payload.guardState.wrappedFsKeys.includes('mkstemp'));
+    assert.ok(payload.guardState.wrappedFsKeys.includes('mkstempSync'));
+    assert.ok(payload.guardState.wrappedFsKeys.includes('openAsBlobSync'));
+    assert.ok(payload.guardState.wrappedPromisesKeys.includes('mkstemp'));
+    const loggedApis = new Set(readHostAccessLog(sandbox).map((entry) => entry.api));
+    assert.ok(loggedApis.has('fs.mkstemp'));
+    assert.ok(loggedApis.has('fs.mkstempSync'));
+    assert.ok(loggedApis.has('fs.openAsBlobSync'));
+    assert.ok(loggedApis.has('fs.promises.mkstemp'));
+  } finally {
+    sandbox.cleanup();
+  }
+});
+
 test('installTarball seeds a private sandbox package.json, saves the dependency, and passes npm ls cleanly', async () => {
   const fixturePkgDir = tempDir('tarball-fixture-pkg');
   fs.writeFileSync(

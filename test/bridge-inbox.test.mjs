@@ -20,11 +20,13 @@ function tempDir(t) {
   return dir;
 }
 
-function makeInbox(t) {
+function makeInbox(t, overrides = {}) {
   return createInboundInbox({
     dir: tempDir(t),
     now: () => 1_700_000_000_000,
     scrubber: (text) => text,
+    coalesceMs: 0,
+    ...overrides,
   });
 }
 
@@ -1684,6 +1686,7 @@ test('regression: handler.tick() executes 1 directory scan per cycle across 50 c
     now: () => now,
     scrubber: (text) => text,
     ackTimeoutMs: 60_000,
+    coalesceMs: 0,
     readdirSync: (target) => {
       readdirCount += 1;
       return fs.readdirSync(target);
@@ -1763,6 +1766,7 @@ test('regression: startBridge() schedules inbox.gc(), sanitizes GC errors, and c
     dir,
     now: () => 1_700_000_000_000,
     scrubber: (text) => text,
+    coalesceMs: 0,
   });
   seed.enqueue({
     message_id: 'om_gc_sched',
@@ -2218,4 +2222,235 @@ test('runInboundSweep sweeps 8 chats significantly faster with concurrency 4 tha
     pooled.elapsedMs < serial.elapsedMs * 0.6,
     `expected K=4 (${pooled.elapsedMs.toFixed(1)}ms) to be significantly faster than K=1 (${serial.elapsedMs.toFixed(1)}ms)`,
   );
+});
+
+test('regression: handler.tick() at T+1000ms does not split a 1500ms coalesce burst across T+0ms and T+1200ms', async (t) => {
+  let clock = T3_T0;
+  const inbox = makeInbox(t, { now: () => clock, coalesceMs: 1_500 });
+  const { logger } = captureLogger();
+  /** @type {(value?: any) => void} */
+  let releaseWindow = () => {};
+  const windowGate = new Promise((resolve) => {
+    releaseWindow = resolve;
+  });
+  const calls = [];
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 1_500 }),
+    logger,
+    inbox,
+    nowMs: () => clock,
+    sleep: () => windowGate,
+    fetchImpl: async (url, options) => {
+      calls.push({ url, body: JSON.parse(options.body), options });
+      return { ok: true, status: 202, text: async () => '' };
+    },
+  });
+
+  // T+0 ms: first message arrives and opens the 1,500 ms coalesce window.
+  await handler(
+    bridgeInboundEvent({ eventId: 'evt_c1', messageId: 'om_c1', content: JSON.stringify({ text: 'part 1' }) }),
+  );
+  await waitForCondition(() => inbox.recordFor('om_c1').enrichment === 'done');
+
+  // T+1000 ms: 1-second tick fires while the coalesce window is open.
+  clock = T3_T0 + 1_000;
+  handler.tick({ at: clock });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.length, 0, 'tick() at T+1000ms must not prematurely dispatch om_c1');
+  assert.equal(inbox.recordFor('om_c1').state, 'received');
+
+  // T+1200 ms: second message arrives in the same coalesce window.
+  clock = T3_T0 + 1_200;
+  await handler(
+    bridgeInboundEvent({ eventId: 'evt_c2', messageId: 'om_c2', content: JSON.stringify({ text: 'part 2' }) }),
+  );
+  await waitForCondition(() => inbox.recordFor('om_c2').enrichment === 'done');
+  assert.equal(calls.length, 0, 'no webhook call before coalesce window closes');
+
+  // T+1500 ms: coalesce window closes and delivers both messages in one webhook batch.
+  clock = T3_T0 + 1_500;
+  releaseWindow();
+  await handler.flush();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(
+    calls[0].body.messages.map((m) => m.message_id),
+    ['om_c1', 'om_c2'],
+  );
+  assert.equal(inbox.recordFor('om_c1').state, 'dispatched');
+  assert.equal(inbox.recordFor('om_c2').state, 'dispatched');
+});
+
+test('regression: handler.tick() defers received queue records younger than coalesceMs even without an active window', async (t) => {
+  let clock = T3_T0;
+  const inbox = makeInbox(t, { now: () => clock, coalesceMs: 1_500 });
+  const { logger } = captureLogger();
+  const calls = [];
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 1_500 }),
+    logger,
+    inbox,
+    nowMs: () => clock,
+    fetchImpl: async (url, options) => {
+      calls.push({ url, body: JSON.parse(options.body), options });
+      return { ok: true, status: 202, text: async () => '' };
+    },
+  });
+
+  // Seed directly into inbox without going through handler (no coalesceWindows entry).
+  inbox.enqueue({
+    message_id: 'om_recovered',
+    chat_id: 'oc_1',
+    chat_type: 'p2p',
+    sender_open_id: 'ou_user',
+    message_type: 'text',
+    text: 'recovered',
+    raw_content: JSON.stringify({ text: 'recovered' }),
+    mentions: [],
+  });
+  inbox.claimEnrichment('om_recovered', { at: clock });
+  inbox.completeEnrichment('om_recovered', { text: 'recovered', at: clock });
+
+  clock = T3_T0 + 1_000;
+  handler.tick({ at: clock });
+  await handler.flush();
+  assert.equal(calls.length, 0, 'tick() must skip fresh queue record within coalesceMs');
+
+  clock = T3_T0 + 1_500;
+  handler.tick({ at: clock });
+  await handler.flush();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(
+    calls[0].body.messages.map((m) => m.message_id),
+    ['om_recovered'],
+  );
+});
+
+test('regression: steer message inside open coalesce window flushes immediately while queue stays windowed across tick()', async (t) => {
+  let clock = T3_T0;
+  const inbox = makeInbox(t, { now: () => clock, coalesceMs: 1_500, batchByRoot: true });
+  const { logger } = captureLogger();
+  /** @type {(value?: any) => void} */
+  let releaseWindow = () => {};
+  const windowGate = new Promise((resolve) => {
+    releaseWindow = resolve;
+  });
+  const calls = [];
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 1_500, inboundEarlyFlush: true, inboundBatchByRoot: true }),
+    logger,
+    inbox,
+    nowMs: () => clock,
+    sleep: () => windowGate,
+    fetchImpl: async (url, options) => {
+      calls.push({ url, body: JSON.parse(options.body), options });
+      return { ok: true, status: 202, text: async () => '' };
+    },
+  });
+
+  await handler(bridgeInboundEvent({ eventId: 'evt_q', messageId: 'om_q', rootId: 'root_q' }));
+  await waitForCondition(() => inbox.recordFor('om_q').enrichment === 'done');
+
+  clock = T3_T0 + 500;
+  await handler(
+    bridgeInboundEvent({
+      eventId: 'evt_s',
+      messageId: 'om_s',
+      rootId: 'root_s',
+      mentions: T3_STEER_MENTIONS,
+    }),
+  );
+  await waitForCondition(() => calls.length === 1);
+  assert.deepEqual(
+    calls[0].body.messages.map((m) => m.message_id),
+    ['om_s'],
+  );
+  assert.equal(inbox.recordFor('om_q').state, 'received');
+
+  clock = T3_T0 + 1_000;
+  handler.tick({ at: clock });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.length, 1, 'tick() at T+1000ms must still keep om_q coalesced');
+
+  clock = T3_T0 + 1_500;
+  releaseWindow();
+  await handler.flush();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(
+    calls[1].body.messages.map((m) => m.message_id),
+    ['om_q'],
+  );
+});
+
+test('regression: stopBackgroundTimers() cancels active coalesceWindows timers so no post-shutdown webhook fires', async (t) => {
+  const dir = tempDir(t);
+  const { logger } = captureLogger();
+  const calls = [];
+
+  class FakeClient {
+    constructor() {
+      this.im = {
+        message: {
+          list: async () => ({ data: { has_more: false, items: [] } }),
+          patch: async () => ({ code: 0 }),
+          get: async () => ({ code: 0, data: { items: [] } }),
+        },
+        messageReaction: {
+          create: async () => ({ code: 0 }),
+          delete: async () => ({ code: 0 }),
+          list: async () => ({ code: 0, data: { items: [] } }),
+        },
+      };
+    }
+  }
+  class FakeEventDispatcher {
+    register() {
+      return this;
+    }
+  }
+  class FakeWSClient {
+    async start() {}
+    close() {}
+  }
+
+  const bridge = await startBridge({
+    config: makeConfig({
+      inboundInboxDir: dir,
+      inboundCoalesceMs: 80,
+      inboundSweepMs: 0,
+      inboundAckTimeoutMs: 0,
+      inboundGcMs: 0,
+      hitlStorePath: null,
+    }),
+    logger,
+    sdk: {
+      Client: FakeClient,
+      EventDispatcher: FakeEventDispatcher,
+      WSClient: FakeWSClient,
+      Domain: { Feishu: 'feishu', Lark: 'lark' },
+      LoggerLevel: { debug: 4, info: 3, warn: 2, error: 1 },
+    },
+    fetchImpl: async (url, options) => {
+      calls.push({ url, body: JSON.parse(options.body), options });
+      return { ok: true, status: 202, text: async () => '' };
+    },
+  });
+  t.after(() => bridge.stopBackgroundTimers());
+
+  await bridge.handler(
+    bridgeInboundEvent({
+      eventId: 'evt_shutdown',
+      messageId: 'om_shutdown',
+      content: JSON.stringify({ text: 'arrived right before shutdown' }),
+    }),
+  );
+  await waitForCondition(() => bridge.inbox.recordFor('om_shutdown').enrichment === 'done');
+  assert.equal(calls.length, 0);
+
+  // Shut down before the 80ms coalesce window closes.
+  bridge.stopBackgroundTimers();
+
+  // Wait past the coalesce window to verify no stray post-shutdown notify() fires.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(calls.length, 0, 'cancelled coalesce window must not dispatch after stopBackgroundTimers()');
+  assert.equal(bridge.inbox.recordFor('om_shutdown').state, 'received');
 });

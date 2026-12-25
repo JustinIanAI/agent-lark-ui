@@ -922,6 +922,7 @@ function makeInbox(t, overrides = {}) {
     now: () => 1_700_000_000_000,
     scrubber: (text) => String(text).replace(/top-secret-token/g, '[redacted]'),
     maxRetries: 5,
+    coalesceMs: 0,
     ...overrides,
   });
 }

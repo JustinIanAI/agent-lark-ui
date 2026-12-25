@@ -27,6 +27,7 @@ function makeInbox(dir, options = {}) {
     dir,
     now: () => T0,
     ackTimeoutMs: ACK_TIMEOUT_MS,
+    coalesceMs: 0,
     scrubber: SCRUBBER,
     ...options,
   });

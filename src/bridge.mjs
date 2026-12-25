@@ -256,7 +256,8 @@ export function createIncomingHandler({
   const coalesceMs = Number(config?.inboundCoalesceMs ?? 0);
   const ackTimeoutMs = Number(config?.inboundAckTimeoutMs ?? 60_000);
   const earlyFlush = config?.inboundEarlyFlush !== false;
-  const sleepFn = typeof sleep === 'function' ? sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const hasCustomSleep = typeof sleep === 'function';
+  const sleepFn = hasCustomSleep ? sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const logSecrets = () => mergeForwardSecrets(config);
   const redactError = (error) => sanitizeError(error, { secrets: logSecrets() });
   const sanitizeFailureReason = (error) => {
@@ -533,7 +534,7 @@ export function createIncomingHandler({
     return records.map((record) => byId.get(record.message_id) ?? record);
   }
 
-  async function dispatchChat(chatId, { steerOnly = false } = {}) {
+  async function dispatchChat(chatId, { steerOnly = false, bypassCoalesce = false } = {}) {
     if (inboundDisabled) return;
     if (!inbox) return;
     let records = typeof inbox.snapshot === 'function' ? inbox.snapshot() : null;
@@ -545,8 +546,20 @@ export function createIncomingHandler({
     // on failure release/dead-letter and stop so the remaining groups stay
     // unclaimed for the next tick/notify.
     for (let groupIndex = 0; groupIndex < 100; groupIndex += 1) {
+      const effectiveBypassCoalesce = bypassCoalesce === true && !coalesceWindows.has(chatId);
       const claimOptions =
-        groupIndex === 0 && records ? { at: nowMs(), steerOnly, records } : { at: nowMs(), steerOnly };
+        groupIndex === 0 && records
+          ? {
+              at: nowMs(),
+              steerOnly,
+              ...(effectiveBypassCoalesce ? { bypassCoalesce: true } : {}),
+              records,
+            }
+          : {
+              at: nowMs(),
+              steerOnly,
+              ...(effectiveBypassCoalesce ? { bypassCoalesce: true } : {}),
+            };
       const claimed = inbox.claimBatch(chatId, claimOptions);
       if (claimed.length === 0) break;
       const ids = claimed.map((record) => record.message_id);
@@ -763,12 +776,12 @@ export function createIncomingHandler({
     }
   }
 
-  function notify(chatId, { steerOnly = false } = {}) {
+  function notify(chatId, { steerOnly = false, bypassCoalesce = false } = {}) {
     if (inboundDisabled) return Promise.resolve();
     const previous = inflight.get(chatId) ?? Promise.resolve();
     const next = previous
       .catch(() => undefined)
-      .then(() => dispatchChat(chatId, { steerOnly }))
+      .then(() => dispatchChat(chatId, { steerOnly, bypassCoalesce }))
       .finally(() => {
         if (inflight.get(chatId) === next) inflight.delete(chatId);
       });
@@ -785,14 +798,55 @@ export function createIncomingHandler({
     const existing = coalesceWindows.get(chatId);
     if (existing) return existing;
     const enrichments = new Set();
-    const win = { enrichments, closed: null };
-    win.closed = Promise.resolve(sleepFn(coalesceMs)).then(async () => {
+    let cancelled = false;
+    let timer = null;
+    /** @type {(value?: any) => void} */
+    let resolveClosed = () => {};
+    const closed = new Promise((resolve) => {
+      resolveClosed = resolve;
+    });
+    const win = {
+      enrichments,
+      closed,
+      cancel() {
+        if (cancelled) return;
+        cancelled = true;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (coalesceWindows.get(chatId) === win) coalesceWindows.delete(chatId);
+        resolveClosed();
+      },
+    };
+    const onWindowClose = async () => {
+      if (cancelled) return;
       if (coalesceWindows.get(chatId) === win) coalesceWindows.delete(chatId);
       await Promise.allSettled([...enrichments]);
-      return notify(chatId);
-    });
+      if (cancelled) return;
+      return notify(chatId, { bypassCoalesce: true });
+    };
+    if (hasCustomSleep) {
+      Promise.resolve(sleep(coalesceMs)).then(
+        () => onWindowClose().finally(() => resolveClosed()),
+        () => resolveClosed(),
+      );
+    } else {
+      timer = setTimeout(() => {
+        timer = null;
+        onWindowClose().finally(() => resolveClosed());
+      }, coalesceMs);
+      if (typeof timer.unref === 'function') timer.unref();
+    }
     coalesceWindows.set(chatId, win);
     return win;
+  }
+
+  function stop() {
+    for (const win of [...coalesceWindows.values()]) {
+      win.cancel();
+    }
+    coalesceWindows.clear();
   }
 
   function schedule(record) {
@@ -877,12 +931,21 @@ export function createIncomingHandler({
     }
 
     for (const [chatId, chatRecords] of byChat) {
+      const windowOpen = coalesceWindows.has(chatId);
       for (const record of chatRecords) {
         if (record.state !== 'received') continue;
+        const hasBatchId = typeof record.batch_id === 'string' && record.batch_id !== '';
+        const isEarlyFlushSteer = earlyFlush && normalizeContextHint(record.context_hint).delivery_intent === 'steer';
+        const withinCoalesce =
+          !hasBatchId &&
+          !isEarlyFlushSteer &&
+          (windowOpen || (coalesceMs > 0 && nowValue - (Number(record.received_at) || 0) < coalesceMs));
+        if (withinCoalesce) continue;
+        const dispatchOptions = isEarlyFlushSteer && windowOpen ? { steerOnly: true } : undefined;
         if (record.enrichment === 'pending') {
-          scheduleNow(record);
+          scheduleNow(record, dispatchOptions);
         } else if (record.enrichment === 'done' || record.enrichment === 'failed') {
-          track(notify(chatId));
+          track(notify(chatId, dispatchOptions));
           break;
         }
       }
@@ -1220,6 +1283,7 @@ export function createIncomingHandler({
 
   handleFeishuEvent.flush = flush;
   handleFeishuEvent.tick = tick;
+  handleFeishuEvent.stop = stop;
   handleFeishuEvent.handleRecallEvent = handleRecallEvent;
   return handleFeishuEvent;
 }
@@ -1661,6 +1725,7 @@ export async function startBridge({
     scheduleSweep(options);
   };
   const stopBackgroundTimers = () => {
+    handler.stop?.();
     scheduleSweep.stop();
     if (tickTimer) {
       clearInterval(tickTimer);

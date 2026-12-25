@@ -296,7 +296,7 @@ test('MCP claim_inbound_batch claims whole groups under one shared lease and hon
   inbox.enqueue(record('om_p', 'oc_1'));
 
   const server = createMcpServer({
-    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir },
+    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir, AGENT_LARK_INBOUND_COALESCE_MS: '0' },
     cwd: dir,
     inboxNow: () => clock,
   });
@@ -360,12 +360,12 @@ test('MCP concurrent claim_inbound_batch calls converge all-or-nothing', async (
   addReady(inbox, 'om_1', 'oc_1', t0);
   addReady(inbox, 'om_2', 'oc_1', t0);
   const a = createMcpServer({
-    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir },
+    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir, AGENT_LARK_INBOUND_COALESCE_MS: '0' },
     cwd: dir,
     inboxNow: () => t0,
   });
   const b = createMcpServer({
-    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir },
+    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir, AGENT_LARK_INBOUND_COALESCE_MS: '0' },
     cwd: dir,
     inboxNow: () => t0,
   });
@@ -430,7 +430,11 @@ test('MCP ack_inbound_messages is lease-fenced, idempotent, deduped and reports 
   inbox.markDeadLetter(['om_dead'], { at: t0, error: 'dead' });
 
   const server = createMcpServer({
-    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir, LARK_APP_SECRET: 'mcp-secret-sentinel-12345' },
+    env: {
+      AGENT_LARK_INBOUND_INBOX_DIR: inboxDir,
+      AGENT_LARK_INBOUND_COALESCE_MS: '0',
+      LARK_APP_SECRET: 'mcp-secret-sentinel-12345',
+    },
     cwd: dir,
     inboxNow: () => clock,
   });
@@ -516,7 +520,7 @@ test('S1-N1: inbox read and publish I/O failures never leak absolute paths acros
   addReady(inbox, 'om_b', 'oc_1', t0);
   addReady(inbox, 'om_c', 'oc_2', t0);
   const server = createMcpServer({
-    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir },
+    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir, AGENT_LARK_INBOUND_COALESCE_MS: '0' },
     cwd: dir,
     inboxNow: () => t0,
   });

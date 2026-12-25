@@ -30,7 +30,10 @@ function makeEnv(t, { start = 1_700_000_000_000, config = {}, inboxOptions = {} 
   const dir = tempDir(t);
   let clock = start;
   const now = () => clock;
-  const inbox = createConfiguredInbox({ inboundInboxDir: dir, ...config }, { now, scrubber, ...inboxOptions });
+  const inbox = createConfiguredInbox(
+    { inboundInboxDir: dir, inboundCoalesceMs: 0, ...config },
+    { now, scrubber, ...inboxOptions },
+  );
   return {
     dir,
     inbox,
@@ -376,6 +379,7 @@ test('REQ-W3-022: claimBatch all-or-nothing rolls back already-published members
     dir,
     now: () => t0,
     scrubber,
+    coalesceMs: 0,
     linkSync: (temp, target) => {
       linkCalls += 1;
       // second member publish loses CAS; rollback of member1 succeeds
@@ -417,6 +421,7 @@ test('REQ-W3-022: rollback CAS loss leaves member in_flight under shared lease u
     now: () => t0,
     scrubber,
     ackTimeoutMs: 2_000,
+    coalesceMs: 0,
     linkSync: (temp, target) => {
       linkCalls += 1;
       if (!failMode) return fs.linkSync(temp, target);
@@ -669,6 +674,7 @@ test('REQ-W3-022: ackClaimed maps CAS loss to INBOX_CAS_CONFLICT', (t) => {
     dir,
     now: () => t0,
     scrubber,
+    coalesceMs: 0,
     linkSync: (temp, target) => {
       if (failNext) {
         const error = new Error('simulated cas loss');
@@ -723,6 +729,7 @@ test('regression: claimInboundQueue reuses a single snapshot with O(1) directory
     dir,
     now: () => ++clock,
     scrubber,
+    coalesceMs: 0,
     readdirSync: (target) => {
       readdirCount += 1;
       return fs.readdirSync(target);
@@ -776,6 +783,7 @@ test('regression: claimInboundQueue multi-batch single-chat preserves priority, 
     dir,
     now: () => ++clock,
     scrubber,
+    coalesceMs: 0,
     batchByRoot: true,
     appendMerge: true,
     readdirSync: (target) => {
@@ -830,6 +838,7 @@ test('regression: claimInboundQueue multi-batch single-chat preserves priority, 
     dir: casDir,
     now: () => ++clock,
     scrubber,
+    coalesceMs: 0,
     linkSync: (temp, target) => {
       if (blockCasTarget && target.includes(blockCasTarget)) {
         /** @type {Error & { code?: string }} */

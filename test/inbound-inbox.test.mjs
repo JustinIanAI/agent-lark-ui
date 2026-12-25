@@ -53,9 +53,9 @@ function baseRecord(overrides = {}) {
 
 /**
  * @param {any} t
- * @param {{ maxRetries?: number, now?: () => number }} [options]
+ * @param {{ maxRetries?: number, now?: () => number, coalesceMs?: number }} [options]
  */
-function makeInbox(t, { maxRetries = 5, now } = {}) {
+function makeInbox(t, { maxRetries = 5, now, coalesceMs = 0 } = {}) {
   const dir = inboxDir(t);
   return {
     dir,
@@ -64,6 +64,7 @@ function makeInbox(t, { maxRetries = 5, now } = {}) {
       now: now ?? fixedNow(),
       scrubber,
       maxRetries,
+      coalesceMs,
     }),
   };
 }
@@ -645,6 +646,7 @@ test('S1-T1: claimBatch rejects ENOSPC/EACCES on any member and rolls back alrea
       now: () => t0,
       scrubber,
       maxRetries: 5,
+      coalesceMs: 0,
       linkSync: (temp, target) => {
         linkCalls += 1;
         if (fail && linkCalls === failCall) {
@@ -774,6 +776,7 @@ test('regression: claimBatch() + resolveAppendOf() share a single snapshot witho
     dir,
     now: fixedNow(),
     scrubber: (text) => text,
+    coalesceMs: 0,
     appendMerge: true,
     readdirSync: (target) => {
       readdirCount += 1;
@@ -844,6 +847,7 @@ test('regression: peekUnacked indexes by chat_id in a single scan and preserves 
     dir,
     now: fixedNow(),
     scrubber: (text) => text,
+    coalesceMs: 0,
     readdirSync: (target) => {
       readdirCount += 1;
       return fs.readdirSync(target);
@@ -882,4 +886,99 @@ test('regression: peekUnacked indexes by chat_id in a single scan and preserves 
   assert.equal(filtered.truncated, false);
   assert.equal(filtered.batches[0].chat_id, 'oc_04');
   assert.equal(filtered.batches[0].claimable, true);
+});
+
+test('regression: claimBatch enforces coalesceMs for fresh queue groups while keeping steer and retry groups immediate', (t) => {
+  let clock = 10_000;
+  const { inbox } = makeInbox(t, { now: () => clock, coalesceMs: 1_500 });
+
+  // 1. Fresh queue group is deferred until nowMs - oldestReceivedAt >= coalesceMs.
+  inbox.enqueue(baseRecord({ message_id: 'om_q1', chat_id: 'oc_1', text: 'first' }));
+  markReady(inbox, 'om_q1');
+  assert.deepEqual(inbox.claimBatch('oc_1', { at: 10_000 }), []);
+  assert.deepEqual(inbox.claimBatch('oc_1', { at: 11_499 }), []);
+
+  // Second message arriving inside the window coalesces with the first based on oldestReceivedAt.
+  clock = 11_200;
+  inbox.enqueue(baseRecord({ message_id: 'om_q2', chat_id: 'oc_1', text: 'second' }));
+  markReady(inbox, 'om_q2');
+  assert.deepEqual(inbox.claimBatch('oc_1', { at: 11_499 }), []);
+
+  const coalesced = inbox.claimBatch('oc_1', { at: 11_500 });
+  assert.deepEqual(
+    coalesced.map((r) => r.message_id),
+    ['om_q1', 'om_q2'],
+  );
+
+  // 2. Existing batch_id retry group is immediately claimable regardless of coalesceMs.
+  inbox.releaseClaim(['om_q1', 'om_q2'], {
+    at: 11_550,
+    error: 'transient failure',
+    leaseId: coalesced[0].lease_id,
+  });
+  // Even at an earlier timestamp relative to coalesceMs, an existing batch_id retry group is never deferred.
+  const retried = inbox.claimBatch('oc_1', { at: 10_000 });
+  assert.deepEqual(
+    retried.map((r) => r.message_id),
+    ['om_q1', 'om_q2'],
+  );
+  assert.equal(retried[0].batch_id, coalesced[0].batch_id);
+
+  // 3. Fresh steer group bypasses coalesceMs immediately.
+  clock = 20_000;
+  inbox.enqueue(
+    baseRecord({
+      message_id: 'om_s1',
+      chat_id: 'oc_2',
+      text: 'urgent',
+      context_hint: {
+        topic_id: '',
+        is_reply: false,
+        mentions_bot: true,
+        delivery_intent: 'steer',
+      },
+    }),
+  );
+  markReady(inbox, 'om_s1');
+  const steerClaimed = inbox.claimBatch('oc_2', { at: 20_000 });
+  assert.deepEqual(
+    steerClaimed.map((r) => r.message_id),
+    ['om_s1'],
+  );
+
+  // 4. batchByRoot enforces coalesceMs independently per root.
+  let topicClock = 30_000;
+  const topicInbox = createInboundInbox({
+    dir: inboxDir(t),
+    now: () => topicClock,
+    scrubber,
+    coalesceMs: 1_500,
+    batchByRoot: true,
+  });
+  topicInbox.enqueue(baseRecord({ message_id: 'om_ra', chat_id: 'oc_topic', root_id: 'root_a' }));
+  markReady(topicInbox, 'om_ra');
+  topicClock = 31_000;
+  topicInbox.enqueue(baseRecord({ message_id: 'om_rb', chat_id: 'oc_topic', root_id: 'root_b' }));
+  markReady(topicInbox, 'om_rb');
+  assert.deepEqual(topicInbox.claimBatch('oc_topic', { at: 31_499 }), []);
+  const claimedA = topicInbox.claimBatch('oc_topic', { at: 31_500 });
+  assert.deepEqual(
+    claimedA.map((r) => r.message_id),
+    ['om_ra'],
+  );
+  assert.deepEqual(topicInbox.claimBatch('oc_topic', { at: 32_499 }), []);
+  const claimedB = topicInbox.claimBatch('oc_topic', { at: 32_500 });
+  assert.deepEqual(
+    claimedB.map((r) => r.message_id),
+    ['om_rb'],
+  );
+
+  // 5. Explicit coalesceMs: 0 claims fresh queue records immediately with zero delay.
+  const { inbox: zeroInbox } = makeInbox(t, { now: () => 40_000, coalesceMs: 0 });
+  zeroInbox.enqueue(baseRecord({ message_id: 'om_z1', chat_id: 'oc_zero' }));
+  markReady(zeroInbox, 'om_z1');
+  assert.deepEqual(
+    zeroInbox.claimBatch('oc_zero', { at: 40_000 }).map((r) => r.message_id),
+    ['om_z1'],
+  );
 });

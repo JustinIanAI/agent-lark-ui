@@ -50,7 +50,7 @@ const SENTINELS = {
   msg2: 'om_gate_0002',
 };
 
-function writeHarness(root, packageDir, name, code) {
+function writeHarness(root, name, code) {
   const dir = path.join(root, 'lib');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, name);
@@ -339,7 +339,7 @@ export async function runC7({ repoRoot = undefined, packageDir = undefined, keep
       }
       {
         // Seed pending and resolved records through public APIs.
-        const harness = writeHarness(sandbox.root, effectivePackageDir, 'seed-store.mjs', [
+        const harness = writeHarness(sandbox.root, 'seed-store.mjs', [
           "import assert from 'node:assert/strict';",
           `const pkg = ${JSON.stringify(effectivePackageDir)};`,
           'const { normalizeDecisionRequest, HitlRequestStore } = await import(`file://${pkg}/src/index.mjs`);',
@@ -479,7 +479,7 @@ export async function runC7({ repoRoot = undefined, packageDir = undefined, keep
     // Session B: configured inbox
     try {
       const inboxDir = path.join(sandbox.root, 'inbox');
-      const harness = writeHarness(sandbox.root, effectivePackageDir, 'seed-inbox.mjs', [
+      const harness = writeHarness(sandbox.root, 'seed-inbox.mjs', [
         "import assert from 'node:assert/strict';",
         `const pkg = ${JSON.stringify(effectivePackageDir)};`,
         'const { createInboundInbox } = await import(`file://${pkg}/src/index.mjs`);',
@@ -535,7 +535,6 @@ export async function runC7({ repoRoot = undefined, packageDir = undefined, keep
           clientInfo: { name: 'release-gate', version: '1.0' },
         });
         clientB.notify('notifications/initialized', {});
-        const inboxFile = path.join(inboxDir, 'inbox.json');
         const readInboxBytes = () => {
           if (!fs.existsSync(inboxDir)) return null;
           const entries = fs

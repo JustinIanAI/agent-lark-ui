@@ -882,7 +882,7 @@ function chunkCardMarkdown(markdown, { maxChars, title, headerTemplate, noHeader
   return chunks;
 }
 
-function degradeOverBudgetCard({ chunk, title, headerTemplate, noHeader, folded, warnings }) {
+function degradeOverBudgetCard({ chunk, title, headerTemplate, folded, warnings }) {
   const baseOptions = {
     title,
     headerTemplate,
@@ -1284,7 +1284,6 @@ export function buildReplyPayloads({
         chunk,
         title: chunkTitle,
         headerTemplate: resolvedHeader.headerTemplate,
-        noHeader: resolvedHeader.title === undefined,
         folded: foldedEntries,
         warnings,
       });

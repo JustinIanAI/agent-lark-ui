@@ -1523,7 +1523,7 @@ export class HitlRequestStore {
     return fallback ? structuredClone(fallback) : null;
   }
 
-  #registerAndSupersedeMemory({ requestId, request, meta, subject, revision, createdAt, atIso, reasonValue }) {
+  #registerAndSupersedeMemory({ requestId, request, meta, subject, createdAt, atIso, reasonValue }) {
     let state = this.#readMemoryState(requestId);
     let created = false;
     if (state.compacted) {
@@ -1927,7 +1927,6 @@ export class HitlRequestStore {
           request,
           meta,
           subject,
-          revision,
           createdAt,
           atIso,
           reasonValue,

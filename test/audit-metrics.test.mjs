@@ -905,7 +905,11 @@ test('async-audit: zero Atomics.wait or busy-wait loops remain in src/audit-metr
     assert.ok(lineCount < 800, `${fileUrl.pathname} must stay below 800 lines (got ${lineCount})`);
   }
   const metricsSource = fs.readFileSync(new URL('../src/audit/metrics.mjs', import.meta.url), 'utf8');
-  assert.equal(/^\s*import\s+/m.test(metricsSource), false, 'src/audit/metrics.mjs must remain a zero-dependency module');
+  assert.equal(
+    /^\s*import\s+/m.test(metricsSource),
+    false,
+    'src/audit/metrics.mjs must remain a zero-dependency module',
+  );
 });
 
 test('async-audit: recordAsync + readEventsWithStatsAsync preserve scrubbing, salt 0o600, 3-gen rotation, corrupt count, and read bound', async (t) => {

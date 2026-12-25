@@ -983,3 +983,70 @@ test('CLI --outbox-drain reconciles HitlRequestStore, skips already resolved req
   assert.equal(patchedCards[0].card.schema, '2.0');
 });
 
+test('CLI --outbox-drain forwards --outbox-concurrency and rejects invalid values', async (t) => {
+  const { main, parseDecisionSendArgs, UsageError } = await import('../src/decision-send-cli.mjs');
+
+  assert.throws(
+    () => parseDecisionSendArgs(['--outbox-drain', '--outbox-concurrency', '0']),
+    (error) => error instanceof UsageError && /positive integer/.test(error.message),
+  );
+  assert.throws(
+    () => parseDecisionSendArgs(['--outbox-drain', '--outbox-concurrency', 'abc']),
+    (error) => error instanceof UsageError && /positive integer/.test(error.message),
+  );
+  assert.throws(
+    () => parseDecisionSendArgs(['--outbox-status', '--outbox-concurrency', '2']),
+    (error) => error instanceof UsageError && /requires --outbox-drain/.test(error.message),
+  );
+
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'hitl.json');
+  const outboxPath = path.join(dir, 'outbox.json');
+  const outboxStore = createOutboxStore({ filePath: outboxPath, now: () => NOW_ISO });
+  for (let i = 1; i <= 4; i += 1) {
+    outboxStore.enqueueUnique('webhook', {
+      request_id: `req_cli_conc_${i}`,
+      execution_id: null,
+      payload: {
+        protocol: 'agent_hitl_v1',
+        event_type: 'card.action.trigger',
+        request_id: `req_cli_conc_${i}`,
+      },
+    });
+  }
+
+  let active = 0;
+  let maxActive = 0;
+  const fetchImpl = async () => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    active -= 1;
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+  };
+
+  const stdout = [];
+  const code = await main(
+    ['--outbox-drain', '--outbox-concurrency', '2', '--store', storePath, '--json'],
+    {
+      stdout: { write: (s) => stdout.push(s) },
+      stderr: { write: () => {} },
+      env: {
+        ...process.env,
+        AGENT_OUTBOX_PATH: outboxPath,
+        AGENT_WEBHOOK_URL: 'https://agent.example.com/hook',
+        AGENT_WEBHOOK_MAX_RETRIES: '0',
+      },
+      fetchImpl,
+      now: () => NOW_ISO,
+    },
+  );
+
+  assert.equal(code, 0);
+  const summary = JSON.parse(stdout.join(''));
+  assert.equal(summary.claimed, 4);
+  assert.equal(summary.delivered, 4);
+  assert.equal(maxActive, 2, 'CLI --outbox-concurrency 2 must cap active deliveries at 2');
+});
+
+

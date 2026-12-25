@@ -8,6 +8,9 @@
  * governs the scheduled `next_attempt_at`.
  */
 
+export const DEFAULT_OUTBOX_CONCURRENCY = 4;
+const MAX_DRAIN_CLAIMS = 10_000;
+
 export class OutboxWorkerError extends Error {
   constructor(message, { cause } = {}) {
     super(message, cause !== undefined ? { cause } : undefined);
@@ -25,6 +28,7 @@ export function createOutboxWorker({
   maxBackoffMs = 60_000,
   leaseMs,
   backoffMs: backoffOverride,
+  concurrency = DEFAULT_OUTBOX_CONCURRENCY,
   auditLog = null,
 } = {}) {
   if (!store || typeof store.claimNext !== 'function') {
@@ -51,6 +55,9 @@ export function createOutboxWorker({
     (!Number.isFinite(backoffOverride) || backoffOverride < 0)
   ) {
     throw new OutboxWorkerError('backoffMs must be a function or a non-negative number.');
+  }
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    throw new OutboxWorkerError('concurrency must be a positive integer.');
   }
 
   const FENCED_ERROR_CODES = new Set(['STALE_LEASE', 'CAS_CONFLICT', 'ALREADY_TERMINAL']);
@@ -161,35 +168,119 @@ export function createOutboxWorker({
   }
 
   async function drainAll({ signal } = {}) {
-    const summary = { claimed: 0, delivered: 0, failed: 0, dead_lettered: 0, skipped_future: 0, cancelled: false };
-    for (;;) {
-      if (signal?.aborted) {
-        summary.cancelled = true;
-        break;
-      }
-      const claimStats = { deadLettered: 0, skippedFuture: null };
-      const attempt = await drainOnce({ claimStats });
-      summary.dead_lettered += attempt.dead_lettered;
-      if (attempt.claimed === 0) {
-        // Entries still pending but not claimable = future-dated (backoff).
-        summary.skipped_future =
-          claimStats.skippedFuture !== null
-            ? claimStats.skippedFuture
-            : typeof store.status === 'function'
-              ? store.status().pending
-              : 0;
-        break;
-      }
-      summary.claimed += attempt.claimed;
-      summary.delivered += attempt.delivered;
-      summary.failed += attempt.failed;
-      if (signal?.aborted) {
-        summary.cancelled = true;
-        break;
-      }
-      // Safety valve: never loop forever on a store that keeps re-claiming.
-      if (summary.claimed > 10_000) break;
+    const summary = {
+      claimed: 0,
+      delivered: 0,
+      failed: 0,
+      dead_lettered: 0,
+      skipped_future: 0,
+      cancelled: false,
+    };
+
+    if (signal?.aborted) {
+      summary.cancelled = true;
+      return summary;
     }
+
+    const activeSlots = new Set();
+    const activeRequestIds = new Set();
+    let hitSafetyValve = false;
+    let firstError = null;
+
+    const launchEntry = (claimed) => {
+      const requestId = claimed.identity?.request_id ?? claimed.payload?.request_id ?? null;
+      const hasRequestId = typeof requestId === 'string' && requestId !== '';
+      if (hasRequestId) {
+        activeRequestIds.add(requestId);
+      }
+      summary.claimed += 1;
+
+      const slotPromise = (async () => {
+        try {
+          const outcome = await deliverEntry(claimed);
+          if (outcome === 'delivered') {
+            summary.delivered += 1;
+          } else if (outcome === 'failed') {
+            summary.failed += 1;
+          } else if (outcome === 'dead_lettered') {
+            summary.failed += 1;
+            summary.dead_lettered += 1;
+          }
+        } catch (error) {
+          if (firstError === null) firstError = error;
+        } finally {
+          if (hasRequestId) {
+            activeRequestIds.delete(requestId);
+          }
+          activeSlots.delete(slotPromise);
+        }
+      })();
+
+      activeSlots.add(slotPromise);
+    };
+
+    let lastSkippedFuture = null;
+
+    for (;;) {
+      while (activeSlots.size < concurrency) {
+        if (signal?.aborted) {
+          summary.cancelled = true;
+          break;
+        }
+        if (firstError !== null) {
+          break;
+        }
+        if (summary.claimed >= MAX_DRAIN_CLAIMS) {
+          hitSafetyValve = true;
+          break;
+        }
+        const claimStats = { deadLettered: 0, skippedFuture: null };
+        const claimOpts = { stats: claimStats };
+        if (leaseMs !== undefined) claimOpts.leaseMs = leaseMs;
+        if (activeRequestIds.size > 0) claimOpts.excludeRequestIds = activeRequestIds;
+        const claimed = store.claimNext(nowFn(), claimOpts);
+        summary.dead_lettered += claimStats.deadLettered;
+        // B1 guard: never deliver a terminal (dead_letter) entry.
+        if (!claimed || claimed.state !== 'in_flight') {
+          lastSkippedFuture = claimStats.skippedFuture;
+          break;
+        }
+        launchEntry(claimed);
+        // Yield a microtask so fast/synchronous deliveries and AbortSignal
+        // cancellations settle promptly while async I/O stays in flight.
+        await Promise.resolve();
+      }
+
+      if (signal?.aborted) {
+        summary.cancelled = true;
+        break;
+      }
+      if (firstError !== null || hitSafetyValve) {
+        break;
+      }
+      if (activeSlots.size === 0) {
+        break;
+      }
+
+      await Promise.race(activeSlots);
+    }
+
+    if (activeSlots.size > 0) {
+      await Promise.all(activeSlots);
+    }
+    if (firstError !== null) {
+      throw firstError;
+    }
+
+    if (!summary.cancelled && !hitSafetyValve) {
+      summary.skipped_future =
+        lastSkippedFuture !== null
+          ? lastSkippedFuture
+          : typeof store.status === 'function'
+            ? store.status().pending
+            : 0;
+    }
+
     return summary;
   }
 

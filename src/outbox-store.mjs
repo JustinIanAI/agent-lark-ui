@@ -464,6 +464,14 @@ export function createOutboxStore({
     if (!Number.isFinite(claimLeaseMs) || claimLeaseMs <= 0) {
       throw new TypeError('leaseMs must be a positive number.');
     }
+    const excludeRequestIds = opts?.excludeRequestIds;
+    if (
+      excludeRequestIds !== undefined &&
+      excludeRequestIds !== null &&
+      !(excludeRequestIds instanceof Set)
+    ) {
+      throw new TypeError('excludeRequestIds must be a Set.');
+    }
     const stats = opts?.stats && typeof opts.stats === 'object' ? opts.stats : null;
     if (!storeDir) {
       if (stats) stats.skippedFuture = 0;
@@ -485,6 +493,16 @@ export function createOutboxStore({
       if (entry.state !== 'pending') continue;
       if (isoMs(entry.next_attempt_at, 0) > nowMs) {
         skippedFuture += 1;
+        continue;
+      }
+      const requestId = entry.identity?.request_id ?? entry.payload?.request_id ?? null;
+      if (
+        excludeRequestIds &&
+        excludeRequestIds.size > 0 &&
+        typeof requestId === 'string' &&
+        requestId !== '' &&
+        excludeRequestIds.has(requestId)
+      ) {
         continue;
       }
       // B-02 lock: bound enforcement BEFORE claiming. An entry that has

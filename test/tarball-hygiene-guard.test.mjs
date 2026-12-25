@@ -790,13 +790,16 @@ test('guard has zero external dependencies', () => {
       (specifier) =>
         specifier.startsWith('node:') ||
         specifier === './lib/guard-cli.mjs' ||
+        specifier === './lib/guard-utils.mjs' ||
         specifier === './lib/secret-patterns.mjs',
     ),
   );
-  const helperSource = fs.readFileSync(path.join(REPO_ROOT, 'scripts/lib/guard-cli.mjs'), 'utf8');
-  const helperSpecs = [...helperSource.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
-  assert.ok(helperSpecs.length > 0);
-  assert.ok(helperSpecs.every((specifier) => specifier.startsWith('node:')));
+  for (const helperRel of ['scripts/lib/guard-cli.mjs', 'scripts/lib/guard-utils.mjs']) {
+    const helperSource = fs.readFileSync(path.join(REPO_ROOT, helperRel), 'utf8');
+    const helperSpecs = [...helperSource.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
+    assert.ok(helperSpecs.length > 0);
+    assert.ok(helperSpecs.every((specifier) => specifier.startsWith('node:')));
+  }
   const patternsSource = fs.readFileSync(path.join(REPO_ROOT, 'scripts/lib/secret-patterns.mjs'), 'utf8');
   const patternSpecs = [...patternsSource.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
   assert.deepEqual(patternSpecs, []);

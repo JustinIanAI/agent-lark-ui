@@ -10,7 +10,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { isPlainObject } from '../src/internal/utils.mjs';
 import { runGuardCli } from './lib/guard-cli.mjs';
+import { filterLinesOutsideCodeFences } from './lib/guard-utils.mjs';
 import {
   DOCS_ONBOARDING_SECRET_PATTERNS,
   HOST_HOME_PATH_PATTERNS,
@@ -237,10 +239,6 @@ function toLines(text) {
   return text.split(/\r?\n/);
 }
 
-function isPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 function isWithinRoot(realRoot, target) {
   const relative = path.relative(realRoot, target);
   return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
@@ -312,28 +310,7 @@ function extractConfigSectionLines(content) {
 }
 
 function linesOutsideCodeFences(lines) {
-  const result = [];
-  let fence = null;
-  for (const line of lines) {
-    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
-    if (fence !== null) {
-      if (
-        fenceMatch &&
-        fenceMatch[1][0] === fence[0] &&
-        fenceMatch[1].length >= fence.length &&
-        line.trim() === fenceMatch[1].trim()
-      ) {
-        fence = null;
-      }
-      continue;
-    }
-    if (fenceMatch) {
-      fence = fenceMatch[1];
-      continue;
-    }
-    result.push(line);
-  }
-  return result;
+  return filterLinesOutsideCodeFences(lines).map(({ line }) => line);
 }
 
 function parseConfigTableRow(line) {

@@ -16,7 +16,7 @@
  */
 
 import { resolveTableProfile } from './im-capability.mjs';
-import { isPlainObject } from './internal/utils.mjs';
+import { isPlainObject, safeSlice } from './internal/utils.mjs';
 
 const ELLIPSIS = '…';
 const APPENDIX_FOLD_NOTE = '附录已折叠';
@@ -92,24 +92,6 @@ export function measureCardBudget(card, profile) {
 export function fitsCardBudget(card, profile) {
   const measured = measureCardBudget(card, profile);
   return measured.byte_length <= profile.card_byte_limit && measured.element_count <= profile.element_limit;
-}
-
-/**
- * Pair-aware slice: if the cut boundary lands on a high surrogate without its
- * low partner, back off one code point so no unpaired UTF-16 surrogate is
- * ever produced.
- *
- * @param {string} text
- * @param {number} end exclusive end index
- * @returns {string}
- */
-function safeSlice(text, end) {
-  if (end >= text.length) return text;
-  const previous = text.charCodeAt(end - 1);
-  if (previous >= 0xd800 && previous <= 0xdbff) {
-    return text.slice(0, end - 1);
-  }
-  return text.slice(0, end);
 }
 
 /**

@@ -13,6 +13,7 @@
  */
 
 import { isRecalledRecord, validateLeaseId, validateMessageId } from './internal/inbound-validation.mjs';
+import { sleep as defaultSleep } from './internal/utils.mjs';
 
 export const DEFAULT_ACK_DISPATCH_WAIT_MS = 2000;
 export const ACK_DISPATCH_POLL_MS = 50;
@@ -109,10 +110,6 @@ function normalizeWaitArgs({ timeoutMs, pollMs }) {
   const pollMsSafe =
     typeof pollMs === 'number' && Number.isFinite(pollMs) && pollMs > 0 ? pollMs : ACK_DISPATCH_POLL_MS;
   return { timeoutMs: timeoutMsSafe, pollMs: pollMsSafe };
-}
-
-function defaultSleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**

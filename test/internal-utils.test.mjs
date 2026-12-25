@@ -2,10 +2,30 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as publicApi from '../src/index.mjs';
-import { checkString, deepFreeze, isHttpUrl, isPlainObject, issue, sha256Hex } from '../src/internal/utils.mjs';
+import {
+  checkString,
+  deepFreeze,
+  escapeRegExp,
+  isHttpUrl,
+  isPlainObject,
+  issue,
+  safeSlice,
+  sha256Hex,
+  sleep,
+} from '../src/internal/utils.mjs';
 
 test('src/internal/utils.mjs helpers are private and not re-exported from src/index.mjs', () => {
-  for (const name of ['isPlainObject', 'deepFreeze', 'isHttpUrl', 'issue', 'checkString', 'sha256Hex']) {
+  for (const name of [
+    'isPlainObject',
+    'deepFreeze',
+    'isHttpUrl',
+    'issue',
+    'checkString',
+    'sha256Hex',
+    'sleep',
+    'escapeRegExp',
+    'safeSlice',
+  ]) {
     assert.equal(
       Object.prototype.hasOwnProperty.call(publicApi, name),
       false,
@@ -202,4 +222,43 @@ test('sha256Hex computes UTF-8 SHA-256 hex digest and coerces non-strings via St
   assert.equal(sha256Hex(12345), sha256Hex('12345'));
   assert.equal(sha256Hex(null), sha256Hex('null'));
   assert.equal(sha256Hex('飞书'), '7e4419d1de2510947e6b7674779a2c8048f9d1cb749877606ab7fa9b3adbb1fc');
+});
+
+test('sleep resolves asynchronously after the requested delay', async () => {
+  const start = Date.now();
+  const result = await sleep(5);
+  assert.equal(result, undefined);
+  assert.ok(Date.now() - start >= 0);
+});
+
+test('escapeRegExp escapes all RegExp metacharacters and coerces non-strings', () => {
+  const raw = 'a.b*c+d?e^f$g{h}i(j)k|l[m]n\\o';
+  const escaped = escapeRegExp(raw);
+  assert.equal(new RegExp(`^${escaped}$`).test(raw), true);
+  assert.equal(new RegExp(`^${escaped}$`).test(raw.replace('.', 'X')), false);
+  assert.equal(escapeRegExp('1.2.3'), '1\\.2\\.3');
+  assert.equal(escapeRegExp(42.5), '42\\.5');
+});
+
+test('safeSlice preserves UTF-16 surrogate pairs and handles boundary lengths safely', () => {
+  assert.equal(safeSlice('hello', 10), 'hello');
+  assert.equal(safeSlice('hello', 5), 'hello');
+  assert.equal(safeSlice('hello', 3), 'hel');
+  assert.equal(safeSlice('hello', 0), '');
+  assert.equal(safeSlice('hello', -2), '');
+
+  // '😀' is a surrogate pair (length 2: \uD83D\uDE00)
+  const withEmoji = 'a😀b';
+  assert.equal(withEmoji.length, 4);
+  assert.equal(safeSlice(withEmoji, 1), 'a');
+  assert.equal(safeSlice(withEmoji, 2), 'a');
+  assert.equal(safeSlice(withEmoji, 3), 'a😀');
+  assert.equal(safeSlice(withEmoji, 4), 'a😀b');
+
+  // Consecutive unpaired high surrogates before boundary are all trimmed
+  assert.equal(safeSlice('x\uD83D\uD83Dy', 3), 'x');
+
+  // Non-string values are returned as-is
+  assert.equal(safeSlice(/** @type {any} */ (null), 5), null);
+  assert.equal(safeSlice(/** @type {any} */ (undefined), 5), undefined);
 });

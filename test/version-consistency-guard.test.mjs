@@ -239,9 +239,14 @@ test('version-consistency-guard shares validator with release-docs and has no ha
       (specifier) =>
         specifier.startsWith('node:') ||
         specifier === './lib/guard-cli.mjs' ||
-        specifier === './lib/release-notes-validator.mjs',
+        specifier === './lib/release-notes-validator.mjs' ||
+        specifier === '../src/internal/utils.mjs',
     ),
   );
+  const utilsSource = fs.readFileSync(path.join(REPO_ROOT, 'src/internal/utils.mjs'), 'utf8');
+  const utilsSpecs = [...utilsSource.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
+  assert.ok(utilsSpecs.length > 0);
+  assert.ok(utilsSpecs.every((specifier) => specifier.startsWith('node:')));
 });
 
 test('static checks emit every stable VERSION_* finding', () => {

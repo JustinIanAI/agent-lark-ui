@@ -10,6 +10,10 @@ import path from 'node:path';
 
 import { resolveHitlStorePath } from './config.mjs';
 import { HitlRequestStore, redactSensitiveText } from './hitl-store.mjs';
+import { createWaitBroker } from './mcp/wait-broker.mjs';
+
+const DEFAULT_WAIT_BROKER = createWaitBroker({ retainStores: false });
+const WATCH_FALLBACK_POLL_INTERVAL_MS = 1000;
 
 export const WAIT_FOR_DECISION_DEFAULT_TIMEOUT_MS = 30000;
 export const WAIT_FOR_DECISION_MAX_TIMEOUT_MS = 600000;
@@ -174,6 +178,24 @@ export function storeErrorPayload({ requestId, error, waitedMs, pollCount }) {
   };
 }
 
+export function tooManyWaitersPayload({ requestId, maxConcurrentWaiters, activeWaiters }) {
+  return {
+    ok: false,
+    code: 'TOO_MANY_WAITERS',
+    tool: 'wait_for_decision',
+    found: false,
+    request_id: requestId,
+    ...nullStatusFields(),
+    timed_out: false,
+    expired: false,
+    waited_ms: 0,
+    poll_count: 0,
+    max_concurrent_waiters: maxConcurrentWaiters,
+    active_waiters: activeWaiters,
+    message: `Too many concurrent wait_for_decision requests (limit: ${maxConcurrentWaiters}).`,
+  };
+}
+
 /**
  * Poll the shared local store until the request reaches a terminal status,
  * the timeout budget elapses, or `signal` aborts.
@@ -187,6 +209,8 @@ export function storeErrorPayload({ requestId, error, waitedMs, pollCount }) {
  * @param {(ms: number, signal?: AbortSignal) => Promise<void>|void} [params.sleep]
  * @param {AbortSignal} [params.signal]
  * @param {(requestId: string) => object} [params.loadStatus]
+ * @param {HitlRequestStore} [params.store]
+ * @param {ReturnType<typeof createWaitBroker>} [params.waitBroker]
  * @param {Record<string, string | undefined>} [params.env]
  * @param {string} [params.envFile]
  * @param {string} [params.packageRoot]
@@ -204,6 +228,8 @@ export async function waitForDecision({
   sleep = defaultSleep,
   signal = undefined,
   loadStatus = undefined,
+  store = undefined,
+  waitBroker = undefined,
   env = undefined,
   envFile = undefined,
   packageRoot = undefined,
@@ -220,10 +246,24 @@ export async function waitForDecision({
 
   const started = now();
   const deadline = started + timeoutMs;
+
+  if (signal?.aborted) {
+    return cancelledPayload({
+      requestId,
+      latest: null,
+      waitedMs: Math.max(0, now() - started),
+      pollCount: 0,
+    });
+  }
+
   let readStatus;
+  let subscription = null;
+  const useCustomSleep = sleep !== defaultSleep;
 
   if (typeof loadStatus === 'function') {
     readStatus = loadStatus;
+  } else if (store && typeof store.getStatusAsync === 'function') {
+    readStatus = (id) => store.getStatusAsync(id);
   } else {
     let resolvedStorePath;
     try {
@@ -238,11 +278,19 @@ export async function waitForDecision({
               existsSync,
               readFileSync,
             });
-      const store = new HitlRequestStore({
-        filePath: resolvedStorePath,
-        now: () => new Date(now()),
-      });
-      readStatus = (id) => store.getStatus(id);
+      if (useCustomSleep) {
+        const targetStore = waitBroker
+          ? waitBroker.getStore(resolvedStorePath)
+          : new HitlRequestStore({
+              filePath: resolvedStorePath,
+              now: () => new Date(now()),
+            });
+        readStatus = (id) => targetStore.getStatusAsync(id);
+      } else {
+        const broker = waitBroker ?? DEFAULT_WAIT_BROKER;
+        subscription = broker.acquire(resolvedStorePath, requestId, { watchDirs: timeoutMs > 0 });
+        readStatus = () => subscription.readStatus();
+      }
     } catch (error) {
       return storeErrorPayload({
         requestId,
@@ -256,80 +304,8 @@ export async function waitForDecision({
   let pollCount = 0;
   let latest = null;
 
-  while (true) {
-    if (signal?.aborted) {
-      return cancelledPayload({
-        requestId,
-        latest,
-        waitedMs: Math.max(0, now() - started),
-        pollCount,
-      });
-    }
-
-    let read;
-    try {
-      read = await readStatus(requestId);
-    } catch (error) {
-      return storeErrorPayload({
-        requestId,
-        error,
-        waitedMs: Math.max(0, now() - started),
-        pollCount,
-      });
-    }
-    pollCount += 1;
-    latest = read && typeof read === 'object' ? read : { found: false };
-
-    if (latest.found !== true) {
-      return notFoundPayload({
-        requestId,
-        waitedMs: Math.max(0, now() - started),
-        pollCount,
-      });
-    }
-
-    const currentNow = now();
-    const currentStatus = latest.status ?? null;
-
-    if (TERMINAL_STATUS_SET.has(currentStatus)) {
-      return terminalPayload({
-        requestId,
-        latest,
-        effectiveStatus: currentStatus,
-        expired: currentStatus === 'expired',
-        waitedMs: Math.max(0, currentNow - started),
-        pollCount,
-      });
-    }
-
-    if (currentStatus === 'pending') {
-      const expiresAtMs = parseExpiresAt(latest.expires_at);
-      if (expiresAtMs !== null && expiresAtMs <= currentNow) {
-        return terminalPayload({
-          requestId,
-          latest,
-          effectiveStatus: 'expired',
-          expired: true,
-          waitedMs: Math.max(0, currentNow - started),
-          pollCount,
-        });
-      }
-    }
-
-    if (currentNow >= deadline) {
-      return timeoutPayload({
-        requestId,
-        latest,
-        waitedMs: Math.max(0, currentNow - started),
-        pollCount,
-      });
-    }
-
-    const remaining = deadline - currentNow;
-    const waitMs = Math.min(pollIntervalMs, remaining);
-    try {
-      await sleep(waitMs, signal);
-    } catch (error) {
+  try {
+    while (true) {
       if (signal?.aborted) {
         return cancelledPayload({
           requestId,
@@ -338,20 +314,112 @@ export async function waitForDecision({
           pollCount,
         });
       }
-      return storeErrorPayload({
-        requestId,
-        error,
-        waitedMs: Math.max(0, now() - started),
-        pollCount,
-      });
+
+      const seenSeq = subscription ? subscription.eventSeq : 0;
+      let read;
+      try {
+        read = await readStatus(requestId);
+      } catch (error) {
+        return storeErrorPayload({
+          requestId,
+          error,
+          waitedMs: Math.max(0, now() - started),
+          pollCount,
+        });
+      }
+      pollCount += 1;
+      latest = read && typeof read === 'object' ? read : { found: false };
+
+      if (latest.found !== true) {
+        return notFoundPayload({
+          requestId,
+          waitedMs: Math.max(0, now() - started),
+          pollCount,
+        });
+      }
+
+      const currentNow = now();
+      const currentStatus = latest.status ?? null;
+
+      if (TERMINAL_STATUS_SET.has(currentStatus)) {
+        return terminalPayload({
+          requestId,
+          latest,
+          effectiveStatus: currentStatus,
+          expired: currentStatus === 'expired',
+          waitedMs: Math.max(0, currentNow - started),
+          pollCount,
+        });
+      }
+
+      if (currentStatus === 'pending') {
+        const expiresAtMs = parseExpiresAt(latest.expires_at);
+        if (expiresAtMs !== null && expiresAtMs <= currentNow) {
+          return terminalPayload({
+            requestId,
+            latest,
+            effectiveStatus: 'expired',
+            expired: true,
+            waitedMs: Math.max(0, currentNow - started),
+            pollCount,
+          });
+        }
+      }
+
+      if (currentNow >= deadline) {
+        return timeoutPayload({
+          requestId,
+          latest,
+          waitedMs: Math.max(0, currentNow - started),
+          pollCount,
+        });
+      }
+
+      const remaining = deadline - currentNow;
+      let waitMs = Math.min(pollIntervalMs, remaining);
+      if (subscription?.hasPrimaryWatch) {
+        waitMs = Math.min(Math.max(pollIntervalMs, WATCH_FALLBACK_POLL_INTERVAL_MS), remaining);
+        if (currentStatus === 'pending') {
+          const expiresAtMs = parseExpiresAt(latest.expires_at);
+          if (expiresAtMs !== null && expiresAtMs > currentNow) {
+            waitMs = Math.min(waitMs, expiresAtMs - currentNow);
+          }
+        }
+      }
+      try {
+        if (subscription) {
+          await subscription.waitForChange(waitMs, signal, seenSeq);
+        } else {
+          await sleep(waitMs, signal);
+        }
+      } catch (error) {
+        if (signal?.aborted) {
+          return cancelledPayload({
+            requestId,
+            latest,
+            waitedMs: Math.max(0, now() - started),
+            pollCount,
+          });
+        }
+        return storeErrorPayload({
+          requestId,
+          error,
+          waitedMs: Math.max(0, now() - started),
+          pollCount,
+        });
+      }
+      if (signal?.aborted) {
+        return cancelledPayload({
+          requestId,
+          latest,
+          waitedMs: Math.max(0, now() - started),
+          pollCount,
+        });
+      }
     }
-    if (signal?.aborted) {
-      return cancelledPayload({
-        requestId,
-        latest,
-        waitedMs: Math.max(0, now() - started),
-        pollCount,
-      });
+  } finally {
+    if (subscription) {
+      subscription.release();
     }
   }
 }

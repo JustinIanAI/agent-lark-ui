@@ -1143,7 +1143,39 @@ test('C10 harness skips undefined optional fs APIs without synthetic blocks and 
   assert.ok(harness.includes("if (typeof fsp[name] !== 'function') continue;"));
   assert.ok(harness.includes("if (typeof fs.lchmod === 'function')"));
   assert.ok(harness.includes("if (typeof fs.statfs === 'function')"));
+  assert.ok(harness.includes("if (typeof fs.exists === 'function')"));
+  assert.ok(harness.includes("if (typeof fs.globSync === 'function')"));
+  assert.ok(harness.includes("if (typeof fs.glob === 'function')"));
+  assert.ok(harness.includes("if (typeof fsp.glob === 'function')"));
   assert.ok(harness.includes('guardState'));
+
+  // Every path-bearing fs / fs.promises key wrapped by host-guard.cjs must be invoked by buildHarnessScript()
+  // so selectRuntimeRequiredApis({ guardState }) never demands an unexercised API on any Node version.
+  const hostGuardSource = fs.readFileSync(HOST_GUARD_PATH, 'utf8');
+  const extractKeyList = (constName) => {
+    const match = hostGuardSource.match(new RegExp(`const ${constName} = \\[([\\s\\S]*?)\\];`));
+    assert.ok(match, `missing ${constName} in host-guard.cjs`);
+    return [...match[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  };
+  const guardedFsKeys = [
+    ...extractKeyList('FS_SINGLE'),
+    ...extractKeyList('FS_TWO'),
+    ...extractKeyList('FS_SYMLINK'),
+    ...extractKeyList('FS_GLOB'),
+  ];
+  const guardedPromisesKeys = extractKeyList('PROMISES_PATH');
+  for (const key of guardedFsKeys) {
+    assert.ok(
+      harness.includes(`fs.${key}(`),
+      `buildHarnessScript() must invoke guarded fs.${key}`,
+    );
+  }
+  for (const key of guardedPromisesKeys) {
+    assert.ok(
+      harness.includes(`fsp.${key}(`),
+      `buildHarnessScript() must invoke guarded fs.promises.${key}`,
+    );
+  }
 
   const mockFs = {
     readFileSync() {},

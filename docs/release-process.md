@@ -45,6 +45,7 @@ Run the release gate from a clean checkout of the approved commit:
 Useful invocations:
 
 ```sh
+npm run gate:release -- --stage all-offline,release-docs --codex-mode skip --report /tmp/release-gate-report.json
 npm run gate:release -- --stage all-offline --json
 node scripts/release-gate/run-gate.mjs --stage all-offline --json
 node scripts/release-gate/run-gate.mjs --stage all --final --json
@@ -99,16 +100,26 @@ insufficient: protected roots under the real home (such as `~/.claude`,
    - `verify-and-pack` (read-only `contents: read`, Node.js 22) verifies
      tag-to-`package.json` version equality, runs `npm run typecheck`,
      `npm run lint`, `npm run build`, and `npm test`, packs
-     `agent-lark-ui-1.1.0.tgz`, generates `SHA256SUMS.txt`, and uploads both
-     under a unique artifact name (`release-<tag>-<run_id>`). Operators can
-     also trigger `workflow_dispatch` on `.github/workflows/release.yml` for a
-     non-publishing dry run.
-   - `attest` (`id-token: write`, `attestations: write`) downloads the verified
-     artifact, checks `SHA256SUMS.txt`, and generates a GitHub build provenance
+     `agent-lark-ui-1.1.0.tgz`, verifies that forbidden paths (`.github/`,
+     `test/`, `scripts/`, `docs/releases/<tag>.md`, and all `!docs/releases/...`
+     exclusions from `package.json#files`) are absent from the tarball,
+     generates `SHA256SUMS.txt`, and uploads both under a unique artifact name
+     (`release-<tag>-<run_id>`). Operators can also trigger `workflow_dispatch`
+     on `.github/workflows/release.yml` for a non-publishing dry run.
+   - `release-gate` (read-only `contents: read`, Node.js 22, `fetch-depth: 0`)
+     runs in parallel with `verify-and-pack` on a clean checkout using
+     `npm run gate:release -- --stage all-offline,release-docs --codex-mode skip --report "${{ runner.temp }}/release-gate-report.json"`
+     (executing `static`, `unit-tests`, deterministic offline `c4`, `c5`–`c7`,
+     `c10`, and `release-docs`) and uploads the JSON gate report artifact
+     (`release-gate-report-<run_id>-<run_attempt>`) even when a stage fails.
+   - `attest` (`id-token: write`, `attestations: write`,
+     `needs: [verify-and-pack, release-gate]`) downloads the verified artifact,
+     checks `SHA256SUMS.txt`, and generates a GitHub build provenance
      attestation via `actions/attest-build-provenance`.
-   - `publish-npm` (`id-token: write`) pauses at the protected `npm-release`
-     GitHub Environment with required human reviewers to preserve Human Gate 2
-     approval. After owner approval in GitHub Actions, it verifies
+   - `publish-npm` (`id-token: write`,
+     `needs: [verify-and-pack, release-gate, attest]`) pauses at the protected
+     `npm-release` GitHub Environment with required human reviewers to preserve
+     Human Gate 2 approval. After owner approval in GitHub Actions, it verifies
      `SHA256SUMS.txt` and runs
      `npm publish dist-release/agent-lark-ui-1.1.0.tgz --provenance --access public`
      using OIDC provenance (`publishConfig` in `package.json` enforces
@@ -160,8 +171,8 @@ publishing:
 - [ ] **GitHub Release body.** Confirm the release body is sourced from the
   repository file `docs/releases/v1.1.0.md` (not packed in the npm tarball).
 - [ ] **Publish via tag-triggered workflow.** Push the annotated tag `v1.1.0`
-  on `main`, wait for `verify-and-pack` and `attest` to pass, approve the
-  `npm-release` environment gate, and let `publish-npm` run
+  on `main`, wait for `verify-and-pack`, `release-gate`, and `attest` to pass,
+  approve the `npm-release` environment gate, and let `publish-npm` run
   `npm publish --provenance --access public` on the verified tarball artifact
   (do not run local `npm publish` during standard releases).
 - [ ] **Post-publish metadata equality.** Run

@@ -101,6 +101,7 @@ jobs:
 
       - name: Pack tarball and generate SHA256SUMS.txt
         env:
+          TAG: ${{ steps.meta.outputs.tag }}
           TARBALL: ${{ steps.meta.outputs.tarball }}
         run: |
           set -euo pipefail
@@ -113,11 +114,42 @@ jobs:
             exit 1
           fi
 
-          if tar -tzf "dist-release/${TARBALL}" | grep -Eq '^package/(\.github/|test/|scripts/|docs/releases/v1\.0\.0\.md$|docs/releases/v1\.1\.0\.md$)'; then
-            echo "::error::Forbidden files detected inside packed tarball dist-release/${TARBALL}."
-            tar -tzf "dist-release/${TARBALL}" | grep -E '^package/(\.github/|test/|scripts/|docs/releases/v1\.0\.0\.md$|docs/releases/v1\.1\.0\.md$)'
-            exit 1
-          fi
+          node <<'EOF'
+          const { execFileSync } = require('node:child_process');
+          const fs = require('node:fs');
+
+          const tag = process.env.TAG;
+          const tarball = process.env.TARBALL;
+          if (!tag || !tarball) {
+            console.error('::error::TAG and TARBALL environment variables are required.');
+            process.exit(1);
+          }
+
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          const forbiddenPrefixes = ['package/.github/', 'package/test/', 'package/scripts/'];
+          const forbiddenExact = new Set([`package/docs/releases/${tag}.md`]);
+          for (const pattern of Array.isArray(pkg.files) ? pkg.files : []) {
+            if (typeof pattern === 'string' && pattern.startsWith('!docs/releases/')) {
+              forbiddenExact.add(`package/${pattern.slice(1)}`);
+            }
+          }
+
+          const listing = execFileSync('tar', ['-tzf', `dist-release/${tarball}`], { encoding: 'utf8' });
+          const entries = listing
+            .split(/\r?\n/)
+            .map((line) => line.trim().replace(/^\.\//, ''))
+            .filter(Boolean);
+          const hits = entries.filter(
+            (entry) =>
+              forbiddenPrefixes.some((prefix) => entry.startsWith(prefix) || entry === prefix.slice(0, -1)) ||
+              forbiddenExact.has(entry),
+          );
+          if (hits.length > 0) {
+            console.error(`::error::Forbidden files detected inside packed tarball dist-release/${tarball}.`);
+            for (const hit of hits) console.error(hit);
+            process.exit(1);
+          }
+          EOF
 
           (
             cd dist-release
@@ -135,9 +167,44 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  release-gate:
+    name: Offline release gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run offline release gate
+        run: npm run gate:release -- --stage all-offline,release-docs --codex-mode skip --report "${{ runner.temp }}/release-gate-report.json"
+
+      - name: Upload release gate report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-gate-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-gate-report.json
+          if-no-files-found: warn
+          retention-days: 30
+
   attest:
     name: Attest build provenance
-    needs: verify-and-pack
+    needs:
+      - verify-and-pack
+      - release-gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -166,6 +233,7 @@ jobs:
     name: Publish to npm
     needs:
       - verify-and-pack
+      - release-gate
       - attest
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest

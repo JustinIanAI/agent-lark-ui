@@ -9,7 +9,9 @@ import {
   groupRevisionFiles,
   publishCasFile,
   readDirSafe,
+  readDirSafeAsync,
   readHardenedText,
+  readHardenedTextAsync,
   sweepOrphanTemps,
 } from '../src/internal/cas-fs.mjs';
 import { sha256Hex } from '../src/internal/utils.mjs';
@@ -616,4 +618,100 @@ test('complexity: feed-dedup decide() executes constant readdirSync calls indepe
     `decide() readdirSync calls must be constant across N (N=10: ${at10.calls}, N=100: ${at100.calls})`,
   );
   assert.ok(at100.calls <= 5, `expected constant <= 5 readdirSync calls, got ${at100.calls}`);
+});
+
+test('readDirSafeAsync returns emptyValue on ENOENT and invokes onError on other errors', async (t) => {
+  const root = makeTmpDir(t);
+  const missing = path.join(root, 'does-not-exist');
+  assert.equal(await readDirSafeAsync(missing), null);
+  assert.deepEqual(await readDirSafeAsync(missing, { emptyValue: [] }), []);
+
+  const regularFile = path.join(root, 'not-a-dir.txt');
+  fs.writeFileSync(regularFile, 'hello', 'utf8');
+  await assert.rejects(
+    () =>
+      readDirSafeAsync(regularFile, {
+        onError: (err, dir) => {
+          const wrapped = new Error(`wrapped:${dir}`);
+          wrapped.cause = err;
+          return wrapped;
+        },
+      }),
+    /** @type {(err: any) => any} */ (
+      (err) => err.message === `wrapped:${regularFile}` && err.cause?.code === 'ENOTDIR'
+    ),
+  );
+
+  const injected = await readDirSafeAsync('/virtual', {
+    readdir: /** @type {any} */ (async () => ['a.json', 'b.json']),
+  });
+  assert.deepEqual(injected, ['a.json', 'b.json']);
+});
+
+test('readHardenedTextAsync reads multi-chunk UTF-8, returns null on ENOENT, and quarantines symlinks/dirs/oversized', async (t) => {
+  const root = makeTmpDir(t);
+
+  assert.deepEqual(await readHardenedTextAsync(path.join(root, 'missing.json'), { maxBytes: 1024 }), {
+    text: null,
+    quarantined: false,
+  });
+
+  const largeText = `${'a'.repeat(70 * 1024)}🎉`;
+  const largeFile = path.join(root, 'large.json');
+  fs.writeFileSync(largeFile, largeText, 'utf8');
+  const okRead = await readHardenedTextAsync(largeFile, { maxBytes: 128 * 1024 });
+  assert.equal(okRead.quarantined, false);
+  assert.equal(okRead.text, largeText);
+
+  assert.deepEqual(await readHardenedTextAsync(largeFile, { maxBytes: 64 * 1024 }), {
+    text: null,
+    quarantined: true,
+  });
+
+  const linkPath = path.join(root, 'link.json');
+  fs.symlinkSync(largeFile, linkPath);
+  assert.deepEqual(await readHardenedTextAsync(linkPath, { maxBytes: 128 * 1024 }), {
+    text: null,
+    quarantined: true,
+  });
+
+  const subDir = path.join(root, 'subdir');
+  fs.mkdirSync(subDir);
+  assert.deepEqual(await readHardenedTextAsync(subDir, { maxBytes: 128 * 1024 }), {
+    text: null,
+    quarantined: true,
+  });
+
+  const smallFile = path.join(root, 'small.json');
+  fs.writeFileSync(smallFile, '{"ok":true}', 'utf8');
+  assert.deepEqual(
+    await readHardenedTextAsync(smallFile, {
+      maxBytes: 1024,
+      readFile: async () => '{"injected":true}',
+    }),
+    { text: '{"injected":true}', quarantined: false },
+  );
+  assert.deepEqual(
+    await readHardenedTextAsync(smallFile, {
+      maxBytes: 1024,
+      readFile: async () => {
+        throw Object.assign(new Error('vanished'), { code: 'ENOENT' });
+      },
+    }),
+    { text: null, quarantined: false },
+  );
+  assert.deepEqual(
+    await readHardenedTextAsync(smallFile, {
+      maxBytes: 4,
+      readFile: async () => '12345',
+    }),
+    { text: null, quarantined: true },
+  );
+  assert.deepEqual(
+    await readHardenedTextAsync(smallFile, {
+      maxBytes: 1024,
+      readFile: async () => Buffer.from('bytes'),
+    }),
+    { text: null, quarantined: true },
+  );
 });

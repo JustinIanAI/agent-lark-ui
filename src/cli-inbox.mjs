@@ -349,15 +349,16 @@ export async function runInboxCli(argv = [], io = {}) {
         received: envelope.received,
         in_flight: envelope.in_flight,
         dead_letter: envelope.dead_letter,
+        recalled: envelope.recalled,
         unknown: envelope.unknown,
         errors: envelope.errors,
       };
       stdout.write(`${JSON.stringify(payload)}\n`);
     } else {
       const lines = [
-        `ack: ok=${envelope.ok} acked=${envelope.acked.length} already_acked=${envelope.already_acked.length} received=${envelope.received.length} in_flight=${envelope.in_flight.length} dead_letter=${envelope.dead_letter.length} unknown=${envelope.unknown.length} errors=${envelope.errors.length}`,
+        `ack: ok=${envelope.ok} acked=${envelope.acked.length} already_acked=${envelope.already_acked.length} received=${envelope.received.length} in_flight=${envelope.in_flight.length} dead_letter=${envelope.dead_letter.length} recalled=${envelope.recalled.length} unknown=${envelope.unknown.length} errors=${envelope.errors.length}`,
       ];
-      for (const bucket of ['acked', 'already_acked', 'received', 'in_flight', 'dead_letter', 'unknown']) {
+      for (const bucket of ['acked', 'already_acked', 'received', 'in_flight', 'dead_letter', 'recalled', 'unknown']) {
         lines.push(`- ${bucket}: ${envelope[bucket].join(',')}`);
       }
       lines.push(`- errors: ${envelope.errors.map((entry) => `${entry.message_id}:${entry.code}`).join(',')}`);

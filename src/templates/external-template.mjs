@@ -1,10 +1,4 @@
-import {
-  MAX_BLOCK_ALT,
-  MAX_BLOCK_MARKDOWN,
-  MAX_BLOCK_TITLE,
-  MAX_BLOCKS,
-  validateBlocks,
-} from '../blocks.mjs';
+import { MAX_BLOCK_ALT, MAX_BLOCK_MARKDOWN, MAX_BLOCK_TITLE, MAX_BLOCKS, validateBlocks } from '../blocks.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
 import { sanitizeL4Warnings } from '../l4-pipeline.mjs';
 import { validateDecisionRequest } from '../hitl-protocol.mjs';

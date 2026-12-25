@@ -40,6 +40,7 @@ import { evaluateHostPollution, runC10 } from '../scripts/release-gate/checks/c1
 import { runReleaseDocs } from '../scripts/release-gate/checks/release-docs.mjs';
 import { runC9 } from '../scripts/release-gate/checks/c9-evidence.mjs';
 import { runC4 } from '../scripts/release-gate/checks/c4-tarball-install.mjs';
+import { installTarball, packTarball } from '../scripts/release-gate/lib/tarball.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const RUN_GATE_PATH = fileURLToPath(new URL('../scripts/release-gate/run-gate.mjs', import.meta.url));
@@ -1316,4 +1317,85 @@ test('check-helpers sortedKeys, deepEqual, listFilesRecursive, and createStageCo
   const requires = [...hostGuardSource.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1]);
   assert.ok(requires.length > 0);
   assert.ok(requires.every((spec) => spec.startsWith('node:')));
+});
+
+test('C10 harness skips absent optional fs APIs without synthetic GATE_HOST_ACCESS_BLOCKED errors', async () => {
+  const c10Source = fs.readFileSync(
+    path.join(REPO_ROOT, 'scripts/release-gate/checks/c10-host-pollution.mjs'),
+    'utf8',
+  );
+  assert.match(c10Source, /typeof fs\.lchmod === 'function'/);
+  assert.match(c10Source, /typeof fs\.lchown === 'function'/);
+  assert.match(c10Source, /typeof fs\.lutimes === 'function'/);
+  assert.match(c10Source, /typeof fsp\.lchmod !== 'function'/);
+  assert.match(c10Source, /typeof fsp\.lchown !== 'function'/);
+  assert.equal(
+    /Object\.assign\(\s*new Error\([^)]*\)\s*,\s*\{\s*code:\s*'GATE_HOST_ACCESS_BLOCKED'/.test(c10Source),
+    false,
+    'c10 harness must not fabricate synthetic GATE_HOST_ACCESS_BLOCKED errors',
+  );
+
+  const result = await runC10({ keep: false });
+  assert.equal(result.status, 'PASS', JSON.stringify(result.failures));
+  const selfTestCheck = result.checks.find((check) => check.name === 'host_guard_selftest');
+  const logCheck = result.checks.find((check) => check.name === 'host_access_log');
+  assert.equal(selfTestCheck?.status, 'PASS');
+  assert.equal(logCheck?.status, 'PASS');
+  const blockedMatch = selfTestCheck.detail.match(/^(\d+)\s+blocked operations/);
+  const loggedMatch = logCheck.detail.match(/^(\d+)\s+redacted log entries/);
+  assert.ok(blockedMatch && loggedMatch, `unexpected check details: ${selfTestCheck.detail} | ${logCheck.detail}`);
+  assert.ok(Number(loggedMatch[1]) >= Number(blockedMatch[1]) && Number(blockedMatch[1]) > 0);
+});
+
+test('installTarball writes a private sandbox manifest and passes strict npm ls without extraneous warnings', async () => {
+  const sandbox = createSandbox({ prefix: 'agent-lark-ui-gate-tarball-test-', keep: false });
+  try {
+    const fixtureRepo = path.join(sandbox.root, 'fixture-pkg');
+    fs.mkdirSync(fixtureRepo, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      path.join(fixtureRepo, 'package.json'),
+      `${JSON.stringify({ name: 'gate-tarball-fixture', version: '1.0.0', main: 'index.js' }, null, 2)}\n`,
+    );
+    fs.writeFileSync(path.join(fixtureRepo, 'index.js'), 'module.exports = 42;\n');
+
+    const env = sandboxEnv(sandbox, { network: false });
+    const packed = await packTarball({ repoRoot: fixtureRepo, destDir: sandbox.pack, env });
+
+    // Empty projectDir: installTarball should create a minimal private package.json and save the dependency.
+    const installRes = await installTarball({ tarballPath: packed.tarballPath, projectDir: sandbox.project, env });
+    assert.equal(installRes.code, 0, installRes.stderr);
+
+    const manifestPath = path.join(sandbox.project, 'package.json');
+    assert.equal(fs.existsSync(manifestPath), true);
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    assert.equal(manifest.private, true);
+    assert.ok(manifest.dependencies && manifest.dependencies['gate-tarball-fixture']);
+
+    const lsRes = await runCommand({
+      command: 'npm',
+      args: ['ls', '--prefix', sandbox.project, '--omit=dev', '--json'],
+      cwd: sandbox.project,
+      env,
+      timeoutMs: 60000,
+    });
+    assert.equal(lsRes.code, 0, `${lsRes.stdout}\n${lsRes.stderr}`);
+    const parsedLs = JSON.parse(lsRes.stdout);
+    assert.equal(Array.isArray(parsedLs.problems) ? parsedLs.problems.length : 0, 0, JSON.stringify(parsedLs.problems));
+
+    // Existing package.json in projectDir should be preserved rather than overwritten.
+    const existingProject = path.join(sandbox.root, 'existing-project');
+    fs.mkdirSync(existingProject, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      path.join(existingProject, 'package.json'),
+      `${JSON.stringify({ name: 'existing-host', version: '0.1.0', private: true, description: 'preserve-me' }, null, 2)}\n`,
+    );
+    const existingRes = await installTarball({ tarballPath: packed.tarballPath, projectDir: existingProject, env });
+    assert.equal(existingRes.code, 0, existingRes.stderr);
+    const existingManifest = JSON.parse(fs.readFileSync(path.join(existingProject, 'package.json'), 'utf8'));
+    assert.equal(existingManifest.name, 'existing-host');
+    assert.equal(existingManifest.description, 'preserve-me');
+    assert.ok(existingManifest.dependencies && existingManifest.dependencies['gate-tarball-fixture']);
+  } finally {
+    sandbox.cleanup();
+  }
 });

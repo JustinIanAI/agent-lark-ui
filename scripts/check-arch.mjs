@@ -89,6 +89,20 @@ const FORBIDDEN_EDGES = [
     to: (rel) => rel.startsWith('src/'),
     reason: 'src/internal/* modules must remain zero-dependency leaves with no internal src/ imports',
   },
+  {
+    from: (rel) => rel === 'src/audit/metrics.mjs',
+    to: () => true,
+    reason: 'src/audit/metrics.mjs must remain a zero-dependency pure module',
+  },
+  {
+    from: (rel) => rel === 'src/audit/policy.mjs',
+    to: (rel) =>
+      rel === 'src/audit-metrics.mjs' ||
+      rel === 'src/audit/reconcile.mjs' ||
+      rel === 'src/audit/rotation.mjs' ||
+      rel === 'src/audit/storage.mjs',
+    reason: 'src/audit/policy.mjs must remain a one-way leaf within the audit domain',
+  },
 ];
 
 function walkMjs(dir) {

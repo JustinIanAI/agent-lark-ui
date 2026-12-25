@@ -40,14 +40,19 @@ npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c10,release-docs
 - `npm test` — runs `node --test test/*.test.mjs`.
 - `npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c10,release-docs` — runs the automated offline release-gate stages (clean tarball install, offline smoke, CLI onboarding, host-pollution guard self-test, and release-docs checks). Stages `c8` (Codex CLI) and `c9` (live Feishu tenant sign-off) remain outside CI because they require external credentials. Note: when `c10` runs alongside other stages, the git worktree must be clean; to test `c10` or `c4` individually on a dirty worktree, run `npm run gate:release -- --stage c10` or `npm run gate:release -- --stage c4`.
 
-### Tier 2 — Offline Release Gate (`main` & Manual Dispatch CI)
+### Tier 2 — Offline Release Gate (`main`, Tag Release & Manual Dispatch CI)
 
-`npm run gate:release` runs `node scripts/release-gate/run-gate.mjs` for staged offline and release-readiness verification (pass flags after `--`, e.g. `--json`). Run the end-to-end offline release gate (`static`, `c1`–`c7`, `c10`, with `c8` skipped when Codex CLI is not installed):
+`npm run gate:release` runs `node scripts/release-gate/run-gate.mjs` for staged offline and release-readiness verification (pass flags after `--`, e.g. `--json`). Run the end-to-end offline release gate (`static`, `unit-tests`, `c1`–`c7`, `c10`, and `release-docs`, with deterministic offline `c4` and `c8` skipped when Codex CLI is not installed):
 
 ```bash
-# Offline release gate (CI job: release-gate, Node.js 22)
+# Offline release gate + release-docs (release.yml job: release-gate, Node.js 22)
+npm run gate:release -- --stage all-offline,release-docs --codex-mode skip --report /tmp/release-gate-report.json
+
+# Offline release gate (ci.yml job: release-gate, Node.js 22)
 npm run gate:release -- --stage all-offline --codex-mode skip --report /tmp/release-gate-report.json
 ```
+
+In `.github/workflows/release.yml`, the dedicated read-only `release-gate` job (`permissions: { contents: read }`, `fetch-depth: 0`) runs `npm run gate:release -- --stage all-offline,release-docs --codex-mode skip --report "${{ runner.temp }}/release-gate-report.json"` in parallel with `verify-and-pack` before `attest` and `publish-npm`, and uploads the JSON report artifact (`release-gate-report-<run_id>-<run_attempt>`) with `if: always()`.
 
 Requirements when running the release gate:
 - Start from a **clean git worktree** (`git status --porcelain` must be empty); otherwise stage `c10` fails with `C10_WORKTREE_DIRTY`.

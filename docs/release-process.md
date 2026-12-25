@@ -13,12 +13,15 @@ approval. The earlier `v1.0.0` release-time record remains in
 Run the release gate from a clean checkout of the approved commit:
 
 - `static` — `check:tarball`, `check:version`, `check:links`,
-  `check:docs-onboarding`, `check:leaks`.
+  `check:docs-onboarding`, `check:leaks`, `check:arch`.
+- `unit-tests` — `npm test` in an isolated sandbox.
 - `c1` — tarball hygiene guard (pack manifest, metadata, content scan).
 - `c2` — version consistency guard (static + bin/MCP runtime checks).
 - `c3` — docs link guard and published-era onboarding guard.
 - `c4` — clean `/tmp` tarball pack and install, bins, runtime dependency,
-  installed tree hygiene, and `npm ls --omit=dev`.
+  installed tree hygiene, and `npm ls --omit=dev` (runs with network blocking
+  active and local offline dependency resolution under `all-offline`, and uses
+  live npm registry installation under `--stage c4` or `--stage all`).
 - `c5` — network-blocked offline smoke over the installed tarball, including
   store readback through public APIs.
 - `c6` — CLI onboarding E2E (`doctor`, `init`, `setup`) in an isolated
@@ -34,8 +37,10 @@ Run the release gate from a clean checkout of the approved commit:
 - `release-docs` — CHANGELOG Why → What, current `v1.1.0` release notes and
   release-process sections, version-contract scope checks, and sanitization
   scan.
-- `all-offline` — `static` + `c1`–`c8` + `c10` wrapper in one report.
-- `all` — `all-offline` + `release-docs` + `c9 --check-evidence`.
+- `all-offline` — `static` + `unit-tests` + `c1`–`c8` (with offline
+  network-blocked `c4`) + `c9` pending + `c10` wrapper in one report.
+- `all` — `static` + `unit-tests` + `c1`–`c10` (with live-registry `c4`) +
+  `release-docs` + `c9 --check-evidence`.
 
 Useful invocations:
 

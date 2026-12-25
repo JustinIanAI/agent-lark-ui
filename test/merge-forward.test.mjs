@@ -1297,19 +1297,24 @@ test('BFS prefetch stops scheduling new getMessage calls once timeoutMs budget e
     apiItem({ id: 'om_B2', msgType: 'merge_forward', content: {}, upper: 'om_root', createTime: 1700000003 }),
     apiItem({ id: 'om_B3', msgType: 'merge_forward', content: {}, upper: 'om_root', createTime: 1700000004 }),
   ];
+  const timeoutMs = 45;
   const calls = [];
   const getMessage = async (messageId) => {
     calls.push(messageId);
     if (messageId === 'om_root') return apiResponse(rootItems);
-    // Stall past the shared 45ms budget on the first nested container.
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    // Stall comfortably past the shared timeoutMs budget on the first nested
+    // container so the deadline timer (not an early resolve) ends the fetch.
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, timeoutMs * 5);
+      timer.unref?.();
+    });
     return apiResponse([]);
   };
 
   const result = await expandMergeForward({
     message: mergeForwardEvent().message,
     getMessage,
-    timeoutMs: 45,
+    timeoutMs,
     maxConcurrency: 1,
   });
 

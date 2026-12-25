@@ -21,7 +21,13 @@ function networkFailure(result) {
   return /EAI_AGAIN|ENOTFOUND|ECONN|ETIMEDOUT|ENETUNREACH|network|registry|fetch failed|404|403/i.test(text);
 }
 
-export async function runC4({ repoRoot, keep = false, retain = false, protectedRoots = [] } = {}) {
+export async function runC4({
+  repoRoot,
+  keep = false,
+  retain = false,
+  offline = false,
+  protectedRoots = [],
+} = {}) {
   const sandbox = createSandbox({ prefix: 'agent-lark-ui-gate-c4-', keep });
   const checks = [];
   const failures = [];
@@ -38,7 +44,7 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
   try {
     const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
     repoVersion = rootPkg.version;
-    const env = sandboxEnv(sandbox, { network: false, protectedRoots });
+    const env = sandboxEnv(sandbox, { network: offline, protectedRoots });
     assertIsolatedEnv(env, { sandbox, protectedRoots });
 
     let packed = null;
@@ -66,7 +72,13 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
       );
       let installResult;
       try {
-        installResult = await installTarball({ tarballPath: packed.tarballPath, projectDir: sandbox.project, env });
+        installResult = await installTarball({
+          tarballPath: packed.tarballPath,
+          projectDir: sandbox.project,
+          env,
+          offline,
+          offlineDependenciesDir: offline ? path.join(repoRoot, 'node_modules') : null,
+        });
       } catch (error) {
         installResult = { code: 1, stdout: '', stderr: String(error?.message ?? error) };
       }
@@ -74,7 +86,11 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
       addCheck(
         'install',
         installOk,
-        installOk ? 'installed into isolated sandbox project' : redact(installResult.stderr.trim().split('\n').slice(-3).join(' | ')),
+        installOk
+          ? offline
+            ? 'installed offline into isolated sandbox project (network blocked)'
+            : 'installed into isolated sandbox project'
+          : redact(installResult.stderr.trim().split('\n').slice(-3).join(' | ')),
         installOk ? null : networkFailure(installResult) ? 'C4_NETWORK_UNAVAILABLE' : 'C4_INSTALL_FAILED',
       );
       if (installOk) {
@@ -130,7 +146,7 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
           const targetsOk = badTargets.length === 0;
           addCheck('bin_targets', targetsOk, targetsOk ? '7 targets present mode 0755' : badTargets.join(', '), 'C4_BIN_TARGET_MISSING');
 
-          const binEnv = sandboxEnv(sandbox, { network: false, protectedRoots });
+          const binEnv = sandboxEnv(sandbox, { network: offline, protectedRoots });
           assertIsolatedEnv(binEnv, { sandbox, protectedRoots });
           const versionProblems = [];
           for (const name of EXPECTED_BINS) {

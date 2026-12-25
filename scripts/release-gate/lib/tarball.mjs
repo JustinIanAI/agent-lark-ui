@@ -49,7 +49,14 @@ export async function packTarball({ repoRoot, destDir, env, timeoutMs = 120000 }
   return { ...entry, tarballPath, sha256 };
 }
 
-export async function installTarball({ tarballPath, projectDir, env, timeoutMs = 180000 } = {}) {
+export async function installTarball({
+  tarballPath,
+  projectDir,
+  env,
+  offline = false,
+  offlineDependenciesDir = null,
+  timeoutMs = 180000,
+} = {}) {
   fs.mkdirSync(projectDir, { recursive: true });
   const manifestPath = path.join(projectDir, 'package.json');
   if (!fs.existsSync(manifestPath)) {
@@ -59,17 +66,33 @@ export async function installTarball({ tarballPath, projectDir, env, timeoutMs =
       { mode: 0o600 },
     );
   }
+  if (offline && offlineDependenciesDir && fs.existsSync(offlineDependenciesDir)) {
+    const targetNodeModules = path.join(projectDir, 'node_modules');
+    fs.cpSync(offlineDependenciesDir, targetNodeModules, {
+      recursive: true,
+      filter: (src) => {
+        const rel = path.relative(offlineDependenciesDir, src);
+        if (rel === '') return true;
+        const first = rel.split(path.sep)[0];
+        return first !== '.package-lock.json' && first !== '.bin' && first !== 'agent-lark-ui';
+      },
+    });
+  }
+  const args = [
+    'install',
+    '--prefix',
+    projectDir,
+    '--no-audit',
+    '--no-fund',
+    '--ignore-scripts',
+  ];
+  if (offline) {
+    args.push('--offline', '--prefer-offline');
+  }
+  args.push(tarballPath);
   return runCommand({
     command: 'npm',
-    args: [
-      'install',
-      '--prefix',
-      projectDir,
-      '--no-audit',
-      '--no-fund',
-      '--ignore-scripts',
-      tarballPath,
-    ],
+    args,
     cwd: projectDir,
     env,
     timeoutMs,

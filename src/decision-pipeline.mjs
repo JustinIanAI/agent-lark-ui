@@ -19,7 +19,7 @@ import { createConfiguredInbox } from './inbox-consumer.mjs';
 import { isPlainObject } from './internal/utils.mjs';
 import { completeMessageReaction } from './reactions.mjs';
 import { compileTemplateAsync, getTemplate } from './templates/index.mjs';
-import { sanitizeTemplatePayload } from './templates/sanitize.mjs';
+import { isTemplatePayloadSanitized, sanitizeTemplatePayload } from './templates/sanitize.mjs';
 
 /**
  * Apply an optional semantic intent header color override to a Card 2.0 object.
@@ -94,14 +94,9 @@ export function isValidTemplateCard(card) {
  * @param {unknown} [params.card]
  * @param {unknown} [params.blocks]
  * @param {any} [params.hooks]
- * @returns {{ ok: boolean, reason?: string, message?: string }}
+ * @returns {{ ok: true } | { ok: false, reason: string, message: string }}
  */
-export function validateCompiledPayload({
-  request = undefined,
-  card = undefined,
-  blocks = undefined,
-  hooks = undefined,
-} = {}) {
+export function validateCompiledPayload({ request, card, blocks, hooks } = {}) {
   hooks?.onValidatePayload?.();
   if (!checkTemplateDecisionRequest(request).ok) {
     return {
@@ -147,19 +142,19 @@ export function validateCompiledPayload({
  * @param {number} [params.composerTimeoutMs]
  * @param {any} [params.adapter]
  * @param {any} [params.hooks]
- * @returns {Promise<Record<string, any>>}
+ * @returns {Promise<any>}
  */
 export async function compileDecisionPayload({
   catalog = null,
   templateName = null,
   template = null,
-  payload = undefined,
+  payload,
   secrets = [],
-  layoutHint = undefined,
-  capabilityProfile = undefined,
-  composerTimeoutMs = undefined,
+  layoutHint,
+  capabilityProfile,
+  composerTimeoutMs,
   adapter = null,
-  hooks = undefined,
+  hooks,
 } = {}) {
   const resolvedTemplateName =
     typeof templateName === 'string' && templateName.length > 0
@@ -198,7 +193,9 @@ export async function compileDecisionPayload({
 
     let compiled;
     try {
-      compiled = sanitizeTemplatePayload(rawCompiled, secrets);
+      compiled = isTemplatePayloadSanitized(rawCompiled, secrets)
+        ? rawCompiled
+        : sanitizeTemplatePayload(rawCompiled, secrets);
     } catch (error) {
       return {
         ok: false,
@@ -248,7 +245,7 @@ export async function compileDecisionPayload({
       blocks: compiled.blocks,
       hooks,
     });
-    if (!validation.ok) {
+    if (validation.ok === false) {
       return {
         ok: false,
         kind: 'payload_bounds_error',
@@ -305,12 +302,12 @@ export async function compileDecisionPayload({
  * @returns {{ request: any, card: any }}
  */
 export function decorateDecisionCard({
-  request = undefined,
+  request,
   card = null,
   isTemplate = false,
   allowedApprovers = null,
-  intent = undefined,
-  hooks = undefined,
+  intent,
+  hooks,
 } = {}) {
   const normalizedApprovers = normalizeAllowedApproversList(allowedApprovers);
   let decoratedRequest = request;
@@ -382,19 +379,36 @@ export function hasNewSecrets(previousSecrets = [], nextSecrets = []) {
  * @param {string[]} [params.previousSecrets]
  * @param {string[]} [params.nextSecrets]
  * @param {any} [params.hooks]
- * @returns {Record<string, any>}
+ * @returns {any}
  */
 export function resanitizeCompiledPayloadIfNeeded({
-  request = undefined,
-  card = undefined,
-  blocks = undefined,
+  request,
+  card,
+  blocks,
   isTemplate = false,
   sanitizeRaw = false,
   previousSecrets = [],
   nextSecrets = [],
-  hooks = undefined,
+  hooks,
 } = {}) {
-  const shouldResanitize = isTemplate ? hasNewSecrets(previousSecrets, nextSecrets) : sanitizeRaw;
+  const secretSetExpanded = hasNewSecrets(previousSecrets, nextSecrets);
+  const requestNeedsSanitize = isTemplate
+    ? secretSetExpanded || !isTemplatePayloadSanitized(request, nextSecrets)
+    : sanitizeRaw;
+  const cardNeedsSanitize =
+    card !== null && card !== undefined
+      ? isTemplate
+        ? secretSetExpanded || !isTemplatePayloadSanitized(card, nextSecrets)
+        : sanitizeRaw
+      : false;
+  const blocksNeedsSanitize =
+    blocks !== undefined
+      ? isTemplate
+        ? secretSetExpanded || !isTemplatePayloadSanitized(blocks, nextSecrets)
+        : sanitizeRaw
+      : false;
+
+  const shouldResanitize = requestNeedsSanitize || cardNeedsSanitize || blocksNeedsSanitize;
 
   if (!shouldResanitize) {
     return {
@@ -406,15 +420,17 @@ export function resanitizeCompiledPayloadIfNeeded({
     };
   }
 
-  let outboundRequest;
+  let outboundRequest = request;
   let outboundCard = card;
-  let outboundBlocks;
+  let outboundBlocks = blocks;
   try {
-    outboundRequest = sanitizeTemplatePayload(request, nextSecrets);
-    if (card !== null && card !== undefined) {
+    if (requestNeedsSanitize) {
+      outboundRequest = sanitizeTemplatePayload(request, nextSecrets);
+    }
+    if (cardNeedsSanitize) {
       outboundCard = sanitizeTemplatePayload(card, nextSecrets);
     }
-    if (blocks !== undefined) {
+    if (blocksNeedsSanitize) {
       outboundBlocks = sanitizeTemplatePayload(blocks, nextSecrets);
     }
   } catch (error) {
@@ -432,7 +448,7 @@ export function resanitizeCompiledPayloadIfNeeded({
     blocks: outboundBlocks,
     hooks,
   });
-  if (!validation.ok) {
+  if (validation.ok === false) {
     return {
       ok: false,
       kind: 'payload_bounds_error',
@@ -473,15 +489,9 @@ export function buildDefaultFeedDedupKey(surfacePrefix, request) {
  * @param {string} [params.chatId]
  * @param {any} [params.request]
  * @param {string|null} [params.providedDedupKey]
- * @returns {Record<string, any>}
+ * @returns {any}
  */
-export function buildFeedDedupContext({
-  surfacePrefix = undefined,
-  feedDedup = undefined,
-  chatId = undefined,
-  request = undefined,
-  providedDedupKey = null,
-} = {}) {
+export function buildFeedDedupContext({ surfacePrefix, feedDedup, chatId, request, providedDedupKey = null } = {}) {
   if (!feedDedup) return {};
   return {
     feedDedup,
@@ -506,16 +516,16 @@ export function buildFeedDedupContext({
  * @param {(ms: number) => Promise<void>} [params.ackSleep]
  * @param {(text: string) => string} [params.inboxScrubber]
  * @param {(text: string) => string} [params.scrubError]
- * @returns {Promise<Record<string, any>>}
+ * @returns {Promise<any>}
  */
 export async function runInboundAckPreflight({
-  config = undefined,
-  ackMessageId = undefined,
-  ackLeaseId = undefined,
-  inboxNow = undefined,
-  ackSleep = undefined,
-  inboxScrubber = undefined,
-  scrubError = undefined,
+  config,
+  ackMessageId,
+  ackLeaseId,
+  inboxNow,
+  ackSleep,
+  inboxScrubber,
+  scrubError,
 } = {}) {
   if (ackMessageId === undefined) {
     return { enabled: false, ok: true, inbox: null };
@@ -558,8 +568,7 @@ export async function runInboundAckPreflight({
     };
   }
 
-  const preflightAction = /** @type {any} */ (preflight).action;
-  if (preflightAction === 'none') {
+  if (preflight.action === 'none') {
     return {
       enabled: true,
       ok: true,
@@ -582,7 +591,7 @@ export async function runInboundAckPreflight({
   return {
     enabled: true,
     ok: true,
-    action: preflightAction,
+    action: preflight.action,
     inbox: ackInbox,
   };
 }
@@ -607,16 +616,16 @@ export async function runInboundAckPreflight({
  * @returns {Promise<{ ack: any, warning: any, reaction?: any }>}
  */
 export async function finalizeInboundAck({
-  ackInbox = undefined,
-  ackMessageId = undefined,
-  ackLeaseId = undefined,
-  inboxNow = undefined,
-  client = undefined,
-  channel = undefined,
-  config = undefined,
-  logger = undefined,
+  ackInbox,
+  ackMessageId,
+  ackLeaseId,
+  inboxNow,
+  client,
+  channel,
+  config,
+  logger,
   skipReaction = false,
-  sanitizeReaction = undefined,
+  sanitizeReaction,
 } = {}) {
   const outcome = commitInboundAck({
     inbox: ackInbox,

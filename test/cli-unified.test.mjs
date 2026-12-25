@@ -219,6 +219,7 @@ test('package.json registers agent-lark-ui bin and bin file is executable with s
     lint: 'biome check && npm run check:leaks && npm run check:docs-onboarding && npm run check:links',
     format: 'biome format --write',
     build: 'npm run check:version && npm run check:tarball',
+    prepare: 'node scripts/install-git-hooks.mjs',
   });
   assert.deepEqual(PKG.files, [
     'src',

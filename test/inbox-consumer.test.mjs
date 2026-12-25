@@ -258,7 +258,7 @@ test('REQ-W3-022: peek fresh group orders members by (received_at, message_id)',
 test('REQ-W3-022: input validation rejects bad limits, chat ids, message ids and lease ids', (t) => {
   const env = makeEnv(t);
   for (const limit of [0, 501, 1.5, '10']) {
-    assert.throws(() => peekInboundQueue({ inbox: env.inbox, limit }), {
+    assert.throws(() => peekInboundQueue({ inbox: env.inbox, limit: /** @type {any} */ (limit) }), {
       code: 'INBOX_INVALID_ARGUMENT',
     });
   }
@@ -713,4 +713,185 @@ test('REQ-W3-024: representative local peek+claim+ack drain completes well under
   // 2000ms avoids load flakiness while still catching O(n^2) regressions.
   assert.ok(elapsed < 2000, `drain took ${elapsed.toFixed(2)}ms`);
   t.diagnostic(`peak local drain (20 messages peek+claim+ack): ${elapsed.toFixed(2)}ms`);
+});
+
+test('regression: claimInboundQueue reuses a single snapshot with O(1) directory scans across many chats', (t) => {
+  const dir = tempDir(t);
+  let clock = 1_700_000_000_000;
+  let readdirCount = 0;
+  const inbox = createInboundInbox({
+    dir,
+    now: () => ++clock,
+    scrubber,
+    readdirSync: (target) => {
+      readdirCount += 1;
+      return fs.readdirSync(target);
+    },
+  });
+
+  // Seed 25 chats with 100 retained records (95 acked, 5 received+ready across 5 chats).
+  for (let i = 0; i < 100; i += 1) {
+    const chatId = `oc_${String(i % 25).padStart(2, '0')}`;
+    const msgId = `om_${String(i).padStart(3, '0')}`;
+    inbox.enqueue(record(msgId, chatId));
+    const ready = markReady(inbox, msgId, clock);
+    if (i < 95) {
+      const claimed = inbox.claimBatch(chatId, { at: clock, records: [ready] });
+      inbox.markDispatched(
+        claimed.map((r) => r.message_id),
+        { batchId: claimed[0].batch_id, at: clock },
+      );
+      inbox.ack(
+        claimed.map((r) => r.message_id),
+        { at: clock },
+      );
+    }
+  }
+
+  let snapshotCalls = 0;
+  const origSnapshot = inbox.snapshot.bind(inbox);
+  const trackedInbox = {
+    ...inbox,
+    snapshot() {
+      snapshotCalls += 1;
+      return origSnapshot();
+    },
+  };
+
+  readdirCount = 0;
+  const res = claimInboundQueue({ inbox: trackedInbox, limit: 5, at: clock + 100 });
+  assert.equal(res.ok, true);
+  assert.equal(res.claimed_count, 5);
+  assert.equal(snapshotCalls, 1, 'claimInboundQueue must call snapshot() exactly once');
+  // 1 scan for snapshot() + 5 post-link readHighest() scans inside publish() = 6 total.
+  // Without snapshot reuse, 25 chats would trigger 2 + 1 + 25 + 5 + 5 = 38+ scans.
+  assert.equal(readdirCount, 6, 'claimInboundQueue must perform O(1) directory scans independent of chat count');
+});
+
+test('regression: claimInboundQueue multi-batch single-chat preserves priority, append_of, and CAS conflict handling', (t) => {
+  const dir = tempDir(t);
+  let clock = 1_700_000_000_000;
+  let readdirCount = 0;
+  const inbox = createInboundInbox({
+    dir,
+    now: () => ++clock,
+    scrubber,
+    batchByRoot: true,
+    appendMerge: true,
+    readdirSync: (target) => {
+      readdirCount += 1;
+      return fs.readdirSync(target);
+    },
+  });
+
+  // 1) Existing queue-only group G1 in root_a (persisted batch_id via claim + releaseClaim, rank 2).
+  inbox.enqueue(record('om_g1', 'oc_multi', { root_id: 'root_a' }));
+  markReady(inbox, 'om_g1', clock);
+  const g1Initial = inbox.claimBatch('oc_multi', { at: clock });
+  assert.equal(g1Initial.length, 1);
+  inbox.releaseClaim(['om_g1'], { at: clock + 1, error: 'retry' });
+
+  // 2) Fresh steer group in root_b (rank 1 — must be claimed before rank 2 existing group).
+  inbox.enqueue(
+    record('om_steer', 'oc_multi', {
+      root_id: 'root_b',
+      context_hint: { delivery_intent: 'steer' },
+    }),
+  );
+  markReady(inbox, 'om_steer', clock + 2);
+
+  // 3) Fresh queue-only group in root_a (rank 3 — must be claimed after G1 and resolve append_of -> G1).
+  inbox.enqueue(record('om_followup', 'oc_multi', { root_id: 'root_a' }));
+  markReady(inbox, 'om_followup', clock + 3);
+
+  readdirCount = 0;
+  const result = claimInboundQueue({ inbox, chatId: 'oc_multi', limit: 3, at: clock + 10 });
+  assert.equal(result.ok, true);
+  assert.equal(result.claimed_count, 3);
+  assert.deepEqual(
+    result.batches.map((b) => b.records.map((r) => r.message_id)),
+    [['om_steer'], ['om_g1'], ['om_followup']],
+    'priority ordering must claim fresh steer (rank 1), existing queue (rank 2), then fresh queue (rank 3)',
+  );
+  assert.equal(result.batches[0].append_of, null);
+  assert.equal(result.batches[1].append_of, null);
+  assert.deepEqual(result.batches[2].append_of, {
+    batch_id: g1Initial[0].batch_id,
+    message_ids: ['om_g1'],
+    root_id: 'root_a',
+  });
+  // 1 scan for snapshot() + 3 post-link readHighest() scans inside publish() = 4 total.
+  assert.equal(readdirCount, 4, 'multi-batch single-chat claim must reuse the single snapshot');
+
+  // CAS conflict handling: a conflict on one chat stops that chat cleanly while claiming another chat.
+  const casDir = tempDir(t);
+  let blockCasTarget = null;
+  const casInbox = createInboundInbox({
+    dir: casDir,
+    now: () => ++clock,
+    scrubber,
+    linkSync: (temp, target) => {
+      if (blockCasTarget && target.includes(blockCasTarget)) {
+        /** @type {Error & { code?: string }} */
+        const err = new Error('simulated EEXIST');
+        err.code = 'EEXIST';
+        throw err;
+      }
+      return fs.linkSync(temp, target);
+    },
+  });
+  addReady(casInbox, 'om_cas_a', 'oc_a', clock);
+  addReady(casInbox, 'om_cas_b', 'oc_b', clock);
+  // Find om_cas_a's revision filename prefix so all claim attempts on it lose CAS (EEXIST).
+  const casFilesBefore = fs.readdirSync(casDir).filter((name) => name.endsWith('.r000003.json'));
+  const omCasAFile = casFilesBefore.find((name) =>
+    fs.readFileSync(path.join(casDir, name), 'utf8').includes('"om_cas_a"'),
+  );
+  blockCasTarget = omCasAFile.split('.')[0];
+  const casResult = claimInboundQueue({ inbox: casInbox, limit: 2, at: clock + 10 });
+  assert.equal(casResult.ok, true);
+  assert.equal(casResult.claimed_count, 1);
+  assert.equal(casResult.batches[0].chat_id, 'oc_b');
+  assert.equal(casInbox.recordFor('om_cas_a').state, 'received');
+  assert.equal(casInbox.recordFor('om_cas_b').state, 'in_flight');
+});
+
+test('regression: claimInboundQueue falls back cleanly when test double omits snapshot()', () => {
+  let leaseReclaimed = 0;
+  let enrichReclaimed = 0;
+  let claimedCalls = 0;
+  const fakeInbox = {
+    reclaimExpiredLease() {
+      leaseReclaimed += 1;
+      return [];
+    },
+    reclaimExpiredEnrichment() {
+      enrichReclaimed += 1;
+      return [];
+    },
+    listChatIds() {
+      return ['oc_fallback'];
+    },
+    claimBatch(chatId) {
+      claimedCalls += 1;
+      if (claimedCalls > 1) return [];
+      return [
+        {
+          chat_id: chatId,
+          batch_id: 'batch_fb',
+          append_of: null,
+          lease_id: 'lease_fb',
+          lease_expires_at: 2_000,
+          message_id: 'om_fb',
+          state: 'in_flight',
+        },
+      ];
+    },
+  };
+  const result = claimInboundQueue({ inbox: fakeInbox, limit: 2, at: 1_000 });
+  assert.equal(result.ok, true);
+  assert.equal(result.claimed_count, 1);
+  assert.equal(result.batches[0].batch_id, 'batch_fb');
+  assert.equal(leaseReclaimed, 1);
+  assert.equal(enrichReclaimed, 1);
 });

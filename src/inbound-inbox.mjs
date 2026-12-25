@@ -476,9 +476,8 @@ export function createInboundInbox({
       /** @type {any} */ (error).ok = false;
       throw error;
     }
-    const current = readHighest(messageId);
     return withRecordDefaults({
-      ...(current.entry ?? published.entry),
+      ...published.entry,
       state_version: 1,
       already_enqueued: false,
     });
@@ -1759,22 +1758,29 @@ export function createInboundInbox({
       throw new RangeError(`limit must be an integer between 1 and ${PEEK_UNACKED_MAX_LIMIT}.`);
     }
     const allRecords = liveRecords();
-    const pending = allRecords.filter((entry) => {
-      if (!PENDING_PREVIEW_STATES.has(entry.state)) return false;
-      if (isRecalledRecord(entry)) return false;
-      if (chatId !== undefined && chatId !== null && entry.chat_id !== chatId) return false;
-      return true;
-    });
+    const pending = [];
     const candidateChats = new Set();
-    for (const entry of pending) {
+    const recordsByChat = new Map();
+    for (const entry of allRecords) {
+      if (chatId !== undefined && chatId !== null && entry.chat_id !== chatId) continue;
+      const chat = entry.chat_id ?? '';
+      let chatRecords = recordsByChat.get(chat);
+      if (!chatRecords) {
+        chatRecords = [];
+        recordsByChat.set(chat, chatRecords);
+      }
+      chatRecords.push(entry);
+      if (!PENDING_PREVIEW_STATES.has(entry.state)) continue;
+      if (isRecalledRecord(entry)) continue;
+      pending.push(entry);
       if (entry.state !== 'received') continue;
       const enrichment = ENRICHMENT_STATES.has(entry.enrichment) ? entry.enrichment : 'pending';
       if (!DISPATCHABLE_ENRICHMENT.has(enrichment)) continue;
-      candidateChats.add(entry.chat_id ?? '');
+      candidateChats.add(chat);
     }
     const candidateByMessage = new Map();
     for (const chat of candidateChats) {
-      for (const candidate of buildClaimCandidates(chat, allRecords)) {
+      for (const candidate of buildClaimCandidates(chat, recordsByChat.get(chat) ?? [])) {
         for (const member of candidate.members) {
           candidateByMessage.set(member.message_id, {
             candidate,

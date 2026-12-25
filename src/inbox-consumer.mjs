@@ -18,8 +18,9 @@ export const INBOX_CONSUMER_CLAIM_LIMIT_MAX = 50;
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 function argumentError(message, ErrorCtor = TypeError) {
+  /** @type {Error & { code?: string }} */
   const error = new ErrorCtor(message);
-  /** @type {any} */ (error).code = 'INBOX_INVALID_ARGUMENT';
+  error.code = 'INBOX_INVALID_ARGUMENT';
   return error;
 }
 
@@ -67,11 +68,14 @@ function assertMessageIds(messageIds) {
 /**
  * Build the durable inbox from a resolved config.
  * Missing inbox dir throws a typed `INBOX_NOT_CONFIGURED` error.
+ * @param {any} config
+ * @param {{ now?: () => number, scrubber?: (text: string) => string, ensure?: boolean }} [options]
  */
-export function createConfiguredInbox(config, { now = undefined, scrubber = undefined, ensure = true } = {}) {
+export function createConfiguredInbox(config, { now, scrubber, ensure = true } = {}) {
   if (!config || typeof config.inboundInboxDir !== 'string' || config.inboundInboxDir.trim() === '') {
+    /** @type {Error & { code?: string }} */
     const error = new Error('INBOX_NOT_CONFIGURED: AGENT_LARK_INBOUND_INBOX_DIR is not set.');
-    /** @type {any} */ (error).code = 'INBOX_NOT_CONFIGURED';
+    error.code = 'INBOX_NOT_CONFIGURED';
     throw error;
   }
   return createInboundInbox({
@@ -89,8 +93,11 @@ export function createConfiguredInbox(config, { now = undefined, scrubber = unde
   });
 }
 
-/** Pure read-only queue preview (`peekUnacked`); no writes, no clock. */
-export function peekInboundQueue({ inbox = undefined, chatId = undefined, limit = undefined } = {}) {
+/**
+ * Pure read-only queue preview (`peekUnacked`); no writes, no clock.
+ * @param {{ inbox?: any, chatId?: string, limit?: number }} [options]
+ */
+export function peekInboundQueue({ inbox, chatId, limit } = {}) {
   const effectiveLimit = assertLimit(limit, {
     min: 1,
     max: INBOX_CONSUMER_PEER_LIMIT_MAX,
@@ -101,11 +108,31 @@ export function peekInboundQueue({ inbox = undefined, chatId = undefined, limit 
   return { ok: true, mode: 'peek', ...preview };
 }
 
+const DISPATCHABLE_ENRICHMENT = new Set(['done', 'failed']);
+
+function isDispatchableRecord(entry) {
+  return (
+    entry?.state === 'received' &&
+    DISPATCHABLE_ENRICHMENT.has(entry.enrichment) &&
+    entry?.state !== 'recalled' &&
+    (entry?.recalled_at === undefined || entry?.recalled_at === null)
+  );
+}
+
+function mergeSnapshotRecords(records, updates) {
+  if (!Array.isArray(records) || !Array.isArray(updates) || updates.length === 0) {
+    return records;
+  }
+  const byId = new Map(updates.map((record) => [record.message_id, record]));
+  return records.map((record) => byId.get(record.message_id) ?? record);
+}
+
 /**
  * Reclaim expired delivery/enrichment leases, then claim up to `limit`
  * whole dispatchable groups (each sharing one lease_id/expiry).
+ * @param {{ inbox?: any, chatId?: string, limit?: number, at?: number }} [options]
  */
-export function claimInboundQueue({ inbox = undefined, chatId = undefined, limit = 1, at = undefined } = {}) {
+export function claimInboundQueue({ inbox, chatId, limit = 1, at } = {}) {
   const effectiveLimit = assertLimit(limit, {
     min: 1,
     max: INBOX_CONSUMER_CLAIM_LIMIT_MAX,
@@ -116,9 +143,37 @@ export function claimInboundQueue({ inbox = undefined, chatId = undefined, limit
   if (typeof atMs !== 'number' || !Number.isFinite(atMs)) {
     throw argumentError('at must be a finite epoch-millisecond number.');
   }
-  inbox.reclaimExpiredLease({ at: atMs });
-  inbox.reclaimExpiredEnrichment({ at: atMs });
-  const chats = effectiveChatId ? [effectiveChatId] : [...inbox.listChatIds()].sort();
+  let recordsByChat = null;
+  let chats;
+  if (typeof inbox.snapshot === 'function') {
+    let records = inbox.snapshot();
+    const recoveredLeases = inbox.reclaimExpiredLease({ at: atMs, records });
+    records = mergeSnapshotRecords(records, recoveredLeases);
+    const recoveredEnrichments = inbox.reclaimExpiredEnrichment({ at: atMs, records });
+    records = mergeSnapshotRecords(records, recoveredEnrichments);
+    recordsByChat = new Map();
+    const dispatchableChats = new Set();
+    if (Array.isArray(records)) {
+      for (const record of records) {
+        const cid = record?.chat_id;
+        if (!cid) continue;
+        let list = recordsByChat.get(cid);
+        if (!list) {
+          list = [];
+          recordsByChat.set(cid, list);
+        }
+        list.push(record);
+        if (isDispatchableRecord(record)) {
+          dispatchableChats.add(cid);
+        }
+      }
+    }
+    chats = effectiveChatId ? [effectiveChatId] : [...dispatchableChats].sort();
+  } else {
+    inbox.reclaimExpiredLease({ at: atMs });
+    inbox.reclaimExpiredEnrichment({ at: atMs });
+    chats = effectiveChatId ? [effectiveChatId] : [...inbox.listChatIds()].sort();
+  }
   const batches = [];
   if (chats.length === 0) {
     return { ok: true, mode: 'claim', batches, claimed_count: batches.length };
@@ -131,8 +186,13 @@ export function claimInboundQueue({ inbox = undefined, chatId = undefined, limit
       while (batches.length < effectiveLimit) {
         if (iterations >= maxIterations) break outer;
         iterations += 1;
-        const claimed = inbox.claimBatch(chat, { at: atMs });
+        const claimed = recordsByChat
+          ? inbox.claimBatch(chat, { at: atMs, records: recordsByChat.get(chat) ?? [] })
+          : inbox.claimBatch(chat, { at: atMs });
         if (!Array.isArray(claimed) || claimed.length === 0) break;
+        if (recordsByChat) {
+          recordsByChat.set(chat, mergeSnapshotRecords(recordsByChat.get(chat) ?? [], claimed));
+        }
         const first = claimed[0];
         batches.push({
           chat_id: first.chat_id,
@@ -153,13 +213,9 @@ export function claimInboundQueue({ inbox = undefined, chatId = undefined, limit
 /**
  * ACK ids through the locked envelope; returns the envelope plus
  * `mode: 'ack'`.
+ * @param {{ inbox?: any, messageIds?: string[], leaseId?: string, at?: number }} [options]
  */
-export function ackInboundQueue({
-  inbox = undefined,
-  messageIds = undefined,
-  leaseId = undefined,
-  at = undefined,
-} = {}) {
+export function ackInboundQueue({ inbox, messageIds, leaseId, at } = {}) {
   const normalizedIds = assertMessageIds(messageIds);
   const effectiveLeaseId = assertOptionalLeaseId(leaseId);
   const atMs = at ?? Date.now();

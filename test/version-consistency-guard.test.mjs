@@ -49,7 +49,7 @@ function codesFor(result) {
   return result.findings.map((finding) => finding.code);
 }
 
-function createMinimalGenericRoot(version) {
+function createMinimalGenericRoot(version, { priorChangelogVersions = [] } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-ui-version-generic-'));
   const write = (rel, content) => {
     const full = path.join(root, rel);
@@ -63,11 +63,58 @@ function createMinimalGenericRoot(version) {
     'src/adapters/webhook.mjs',
     'export function buildUserAgent({ packageRoot }) {\n  return `agent-lark-ui/${readPackageVersion({ packageRoot })}`;\n}\n',
   );
+  const priorSections = priorChangelogVersions
+    .map((prior) => `\n## [${prior}] - 2026-01-01\n\nWhy: prior release.\n\nWhat: prior release.\n`)
+    .join('');
   write(
     'CHANGELOG.md',
-    `# Changelog\n\n## Unreleased\n\n## [${version}] - 2026-01-02\n\nWhy: test fixture.\n\nWhat: test fixture.\n`,
+    `# Changelog\n\n## Unreleased\n\n## [${version}] - 2026-01-02\n\nWhy: test fixture.\n\nWhat: test fixture.\n${priorSections}`,
   );
-  write(`docs/releases/v${version}.md`, `# agent-lark-ui v${version} Release Notes\n`);
+  write(
+    `docs/releases/v${version}.md`,
+    [
+      `# agent-lark-ui v${version} Release Notes`,
+      '',
+      'Release date: 2026-01-02',
+      '',
+      'Base commit: `0123456789abcdef0123456789abcdef01234567`',
+      '',
+      '## Release summary',
+      '',
+      `Release v${version} summary.`,
+      '',
+      '## Evidence matrix',
+      '',
+      '| Slice | Scope | Status | Evidence |',
+      '| --- | --- | --- | --- |',
+      '| R1 | Generic release checks | PASS | automated |',
+      '',
+      '## Dual-TZ test results',
+      '',
+      'UTC 100 pass; Asia/Shanghai 100 pass.',
+      '',
+      '## Tarball manifest',
+      '',
+      `Filename: agent-lark-ui-${version}.tgz`,
+      '',
+      '## Upgrade notes from v1.1.0',
+      '',
+      '1. Upgrade package.',
+      '2. Restart service.',
+      '',
+      '## Verification',
+      '',
+      'All automated checks passed.',
+      '',
+      '## No-secrets note',
+      '',
+      'No secrets included.',
+      '',
+      '<!-- C9-SIGNOFF:START -->',
+      '<!-- C9-SIGNOFF:END -->',
+      '',
+    ].join('\n'),
+  );
   for (const rel of ['README.md', 'docs/QUICKSTART.md', 'docs/INTEGRATIONS.md', 'docs/AGENT-ONBOARDING.md']) {
     write(rel, `# Docs\n\nCurrent version v${version}.\n`);
   }
@@ -131,7 +178,7 @@ test('fixture passes static and runtime checks and cleans temp dirs', () => {
   assert.deepEqual(afterDirs.sort(), beforeDirs.sort());
 });
 
-test('guard is generic over a different semantic version', () => {
+test('guard is generic over a different semantic version and derives stale literals from CHANGELOG.md', () => {
   const genericRoot = createMinimalGenericRoot(OTHER_VERSION);
   try {
     const result = runGuard({ root: genericRoot, runRuntime: false });
@@ -143,6 +190,58 @@ test('guard is generic over a different semantic version', () => {
   } finally {
     fs.rmSync(genericRoot, { recursive: true, force: true });
   }
+
+  const futureVersion = '1.2.0';
+  const priorVersion = ['1', '1', '0'].join('.');
+  const futureRoot = createMinimalGenericRoot(futureVersion, { priorChangelogVersions: [priorVersion, STALE_LITERAL] });
+  try {
+    const pass = runGuard({ root: futureRoot, runRuntime: false });
+    assert.equal(pass.ok, true, JSON.stringify(pass.findings));
+
+    // Missing 40-char base commit SHA fails closed for generic version.
+    const notesPath = path.join(futureRoot, 'docs', 'releases', `v${futureVersion}.md`);
+    const originalNotes = fs.readFileSync(notesPath, 'utf8');
+    fs.writeFileSync(notesPath, originalNotes.replace('0123456789abcdef0123456789abcdef01234567', 'shortsha'));
+    const badSha = runGuard({ root: futureRoot, runRuntime: false });
+    assert.ok(codesFor(badSha).includes('VERSION_RELEASE_NOTES_MISSING'));
+
+    // Missing required heading fails closed for generic version.
+    fs.writeFileSync(notesPath, originalNotes.replace('## Evidence matrix', '## Notes'));
+    const missingHeading = runGuard({ root: futureRoot, runRuntime: false });
+    assert.ok(codesFor(missingHeading).includes('VERSION_RELEASE_NOTES_MISSING'));
+    fs.writeFileSync(notesPath, originalNotes);
+
+    // Prior CHANGELOG version literal in test/ is detected dynamically without hardcoding a prior version.
+    fs.mkdirSync(path.join(futureRoot, 'test'), { recursive: true });
+    fs.writeFileSync(
+      path.join(futureRoot, 'test', 'zz-stale-prior.test.mjs'),
+      `export const prev = '${priorVersion}';\n`,
+    );
+    const stalePrior = runGuard({ root: futureRoot, runRuntime: false });
+    const staleFindings = stalePrior.findings.filter((finding) => finding.code === 'VERSION_TEST_LITERAL_STALE');
+    assert.ok(staleFindings.length >= 1, JSON.stringify(stalePrior.findings));
+    assert.equal(staleFindings[0].path, 'test/zz-stale-prior.test.mjs');
+    assert.match(staleFindings[0].message, new RegExp(priorVersion.replace(/\./g, '\\.')));
+  } finally {
+    fs.rmSync(futureRoot, { recursive: true, force: true });
+  }
+});
+
+test('version-consistency-guard shares validator with release-docs and has no hardcoded prior-version regex', () => {
+  const source = fs.readFileSync(GUARD_PATH, 'utf8');
+  assert.equal(source.includes('RELEASE_NOTE_CONTRACTS'), false);
+  assert.equal(source.includes('STALE_TEST_LITERAL'), false);
+  assert.match(source, /from '\.\/lib\/release-notes-validator\.mjs'/);
+  const matches = [...source.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
+  assert.ok(matches.length > 0);
+  assert.ok(
+    matches.every(
+      (specifier) =>
+        specifier.startsWith('node:') ||
+        specifier === './lib/guard-cli.mjs' ||
+        specifier === './lib/release-notes-validator.mjs',
+    ),
+  );
 });
 
 test('static checks emit every stable VERSION_* finding', () => {
@@ -331,17 +430,17 @@ test('release notes historical 1.0.0 provenance contract remains enforced', () =
 
 test('runtime checks cover all 7 bins and MCP initialize with mock spawn', () => {
   const passing = mockSpawn();
-  const result = runGuard({ root: fixtureRoot, runRuntime: true, spawn: passing.spawn });
+  const result = runGuard({ root: fixtureRoot, runRuntime: true, spawn: /** @type {any} */ (passing.spawn) });
   assert.equal(result.ok, true, JSON.stringify(result.findings));
   assert.equal(passing.calls.length, 15);
   const binMismatch = mockSpawn({ binVersion: '9.9.9' });
-  const wrongBin = runGuard({ root: fixtureRoot, runRuntime: true, spawn: binMismatch.spawn });
+  const wrongBin = runGuard({ root: fixtureRoot, runRuntime: true, spawn: /** @type {any} */ (binMismatch.spawn) });
   assert.ok(codesFor(wrongBin).includes('VERSION_BIN_MISMATCH'));
   const mcpMismatch = mockSpawn({ mcpVersion: '9.9.9' });
-  const wrongMcp = runGuard({ root: fixtureRoot, runRuntime: true, spawn: mcpMismatch.spawn });
+  const wrongMcp = runGuard({ root: fixtureRoot, runRuntime: true, spawn: /** @type {any} */ (mcpMismatch.spawn) });
   assert.ok(codesFor(wrongMcp).includes('VERSION_MCP_INIT_MISMATCH'));
   const mcpName = mockSpawn({ mcpName: 'wrong-name' });
-  const wrongName = runGuard({ root: fixtureRoot, runRuntime: true, spawn: mcpName.spawn });
+  const wrongName = runGuard({ root: fixtureRoot, runRuntime: true, spawn: /** @type {any} */ (mcpName.spawn) });
   assert.ok(codesFor(wrongName).includes('VERSION_MCP_INIT_MISMATCH'));
 });
 

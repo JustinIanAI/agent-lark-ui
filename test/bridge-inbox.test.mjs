@@ -1838,6 +1838,158 @@ test('regression: startBridge() schedules inbox.gc(), sanitizes GC errors, and c
   assert.equal(callsAfterStop, 0, 'stopBackgroundTimers() must clear the GC timer');
 });
 
+test('regression: runInboundSweep performs 1 snapshot scan and matches listByChat newest-first chat_type', async (t) => {
+  const dir = tempDir(t);
+  let clock = 1_700_000_000_000;
+  let readdirCount = 0;
+  const inbox = createInboundInbox({
+    dir,
+    now: () => clock,
+    scrubber: (text) => text,
+    readdirSync: (target) => {
+      readdirCount += 1;
+      return fs.readdirSync(target);
+    },
+  });
+
+  // Seed 8 chats, including tie-breaking cases for newest non-empty chat_type:
+  // - oc_0: older non-empty 'group', newer empty '' -> must pick 'group'
+  // - oc_1: same received_at, higher state_version 'p2p' vs lower state_version 'group' -> must pick 'p2p'
+  // - oc_2: same received_at and state_version, higher message_id 'om_z' ('p2p') vs 'om_a' ('group') -> must pick 'p2p'
+  clock = 1_700_000_001_000;
+  inbox.enqueue({ message_id: 'om_c0_old', chat_id: 'oc_0', chat_type: 'group', text: 'old' });
+  clock = 1_700_000_002_000;
+  inbox.enqueue({ message_id: 'om_c0_new', chat_id: 'oc_0', chat_type: '', text: 'new empty type' });
+
+  clock = 1_700_000_003_000;
+  inbox.enqueue({ message_id: 'om_c1_v1', chat_id: 'oc_1', chat_type: 'group', text: 'v1' });
+  inbox.enqueue({ message_id: 'om_c1_v2', chat_id: 'oc_1', chat_type: 'p2p', text: 'v2' });
+  inbox.claimEnrichment('om_c1_v2', { at: clock }); // bumps state_version to 2
+
+  clock = 1_700_000_004_000;
+  inbox.enqueue({ message_id: 'om_a', chat_id: 'oc_2', chat_type: 'group', text: 'a' });
+  inbox.enqueue({ message_id: 'om_z', chat_id: 'oc_2', chat_type: 'p2p', text: 'z' });
+
+  for (let i = 3; i < 8; i += 1) {
+    clock = 1_700_000_005_000 + i;
+    inbox.enqueue({ message_id: `om_c${i}`, chat_id: `oc_${i}`, chat_type: 'group', text: 'hi' });
+  }
+
+  let snapshotCalls = 0;
+  let listChatIdsCalls = 0;
+  let listByChatCalls = 0;
+  const origSnapshot = inbox.snapshot.bind(inbox);
+  const trackedInbox = {
+    ...inbox,
+    snapshot() {
+      snapshotCalls += 1;
+      return origSnapshot();
+    },
+    listChatIds() {
+      listChatIdsCalls += 1;
+      return inbox.listChatIds();
+    },
+    listByChat(chatId) {
+      listByChatCalls += 1;
+      return inbox.listByChat(chatId);
+    },
+  };
+
+  const { logger } = captureLogger();
+  const seenChatTypes = new Map();
+  const client = {
+    im: {
+      message: {
+        list: async ({ params }) => ({
+          data: {
+            has_more: false,
+            items: [
+              listItem({
+                message_id: `om_swept_${params.container_id}`,
+                chat_id: params.container_id,
+                chat_type: undefined,
+                create_time: 1_700_000_010_000,
+              }),
+            ],
+          },
+        }),
+      },
+    },
+  };
+
+  readdirCount = 0;
+  const res = await runInboundSweep({
+    inbox: trackedInbox,
+    config: makeConfig({ allowedChatIds: [] }),
+    client,
+    logger,
+    handler: async (event) => {
+      seenChatTypes.set(event.message.chat_id, event.message.chat_type);
+      return { status: 'ignored' };
+    },
+    nowMs: () => 1_700_000_020_000,
+  });
+
+  assert.equal(res.chats, 8);
+  assert.equal(snapshotCalls, 1, 'runInboundSweep must call snapshot() exactly once');
+  assert.equal(listChatIdsCalls, 0, 'runInboundSweep must not call listChatIds() when snapshot() exists');
+  assert.equal(listByChatCalls, 0, 'runInboundSweep must not call listByChat() when snapshot() exists');
+  assert.equal(readdirCount, 1, 'runInboundSweep must execute exactly 1 directory scan across all chats');
+  assert.equal(seenChatTypes.get('oc_0'), 'group');
+  assert.equal(seenChatTypes.get('oc_1'), 'p2p');
+  assert.equal(seenChatTypes.get('oc_2'), 'p2p');
+  for (let i = 3; i < 8; i += 1) {
+    assert.equal(seenChatTypes.get(`oc_${i}`), 'group');
+  }
+});
+
+test('regression: runInboundSweep falls back to listChatIds and listByChat when test double omits snapshot()', async () => {
+  const { logger } = captureLogger();
+  let listChatIdsCalls = 0;
+  let listByChatCalls = 0;
+  const fakeInbox = {
+    listChatIds() {
+      listChatIdsCalls += 1;
+      return ['oc_fb'];
+    },
+    listByChat() {
+      listByChatCalls += 1;
+      return [{ chat_id: 'oc_fb', chat_type: 'p2p' }];
+    },
+    sweepCursor() {
+      return 0;
+    },
+  };
+  let observedChatType = null;
+  const client = {
+    im: {
+      message: {
+        list: async () => ({
+          data: {
+            has_more: false,
+            items: [listItem({ message_id: 'om_fb_1', chat_id: 'oc_fb', chat_type: undefined })],
+          },
+        }),
+      },
+    },
+  };
+  const res = await runInboundSweep({
+    inbox: fakeInbox,
+    config: makeConfig({ allowedChatIds: [] }),
+    client,
+    logger,
+    handler: async (event) => {
+      observedChatType = event.message.chat_type;
+      return { status: 'ignored' };
+    },
+    nowMs: () => 1_700_000_020_000,
+  });
+  assert.equal(res.chats, 1);
+  assert.equal(listChatIdsCalls, 1);
+  assert.equal(listByChatCalls, 1);
+  assert.equal(observedChatType, 'p2p');
+});
+
 test('runInboundSweep bounds concurrent list calls to inboundSweepConcurrency and keeps per-chat pagination sequential', async (t) => {
   const inbox = makeInbox(t);
   const { logger } = captureLogger();

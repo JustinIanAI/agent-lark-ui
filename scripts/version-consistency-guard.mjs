@@ -12,6 +12,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 import { runGuardCli } from './lib/guard-cli.mjs';
+import { validateReleaseNotesHeaderAndSections } from './lib/release-notes-validator.mjs';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const DEFAULT_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
@@ -35,42 +36,28 @@ const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const USER_DOCS = ['README.md', 'docs/QUICKSTART.md', 'docs/INTEGRATIONS.md', 'docs/AGENT-ONBOARDING.md'];
 const VERSION_TOKEN_RE = /\bv\d+\.\d+\.\d+\b/g;
 const UNPUBLISHED_PHRASE = 'not yet published on the npm registry';
-const RELEASE_NOTE_CONTRACTS = {
-  '1.0.0': {
-    headings: [
-      '## Release summary',
-      '## C1–C10 evidence matrix',
-      '## Dual-TZ test results',
-      '## Tarball manifest',
-      '## Upgrade notes from v0.9.2',
-      '## Verification',
-    ],
-    provenance: [
-      ['Release date', /^Release date:\s*\d{4}-\d{2}-\d{2}\s*$/m],
-      ['Base commit 478f2139', /Base commit:[^\n]*478f21394078b4e7cf856a59b7ea1777e9f811ef/],
-      ['v0.9.2', /v0\.9\.2/],
-      ['v0.9.2 tag ec6efb7c', /ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead/],
-      ['contract baseline 2453be2e', /2453be2e38435d1611daec7ff0c84590404a71ae/],
-    ],
-  },
-  '1.1.0': {
-    headings: [
-      '## Release summary',
-      '## Evidence matrix',
-      '## Dual-TZ test results',
-      '## Tarball manifest',
-      '## Upgrade notes from v1.0.0',
-      '## Verification',
-    ],
-    provenance: [
-      ['Release date', /^Release date:\s*\d{4}-\d{2}-\d{2}\s*$/m],
-      ['Base commit ca42b10c', /Base commit:[^\n]*ca42b10c2477cd6148187adc920639ce1b512915/],
-      ['v1.0.0', /v1\.0\.0/],
-      ['PR #54 base', /PR #54/],
-    ],
-  },
-};
-const STALE_TEST_LITERAL = new RegExp('0' + '\\.' + '9' + '\\.' + '2');
+const CHANGELOG_VERSION_HEADING_RE = /^## \[(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\]/gm;
+// 1.0.0 is both a universal semver baseline in template/mock fixtures and a
+// frozen historical contract tested directly in guard suites.
+const NON_STALE_BASELINE_VERSIONS = new Set(['1.0.0']);
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractPriorChangelogVersions(changelogText, currentVersion) {
+  if (!changelogText) return [];
+  const versions = [];
+  const seen = new Set();
+  for (const match of changelogText.matchAll(CHANGELOG_VERSION_HEADING_RE)) {
+    const candidate = match[1];
+    if (candidate !== currentVersion && !NON_STALE_BASELINE_VERSIONS.has(candidate) && !seen.has(candidate)) {
+      seen.add(candidate);
+      versions.push(candidate);
+    }
+  }
+  return versions;
+}
 
 function readText(root, rel) {
   try {
@@ -156,23 +143,21 @@ function checkReleaseNotes(root, version, findings) {
   if (!text.includes(`v${version}`)) {
     push(findings, 'VERSION_RELEASE_NOTES_MISSING', rel, `release notes must contain v${version}`);
   }
-  const firstLine = text.split(/\r?\n/)[0] ?? '';
-  const escapedVersion = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  if (!new RegExp(`^# .*v${escapedVersion}(?:\\s|$)`).test(firstLine)) {
+  const structure = validateReleaseNotesHeaderAndSections(text, version);
+  if (!structure.titleOk) {
     push(findings, 'VERSION_RELEASE_NOTES_MISSING', rel, `release notes title must contain v${version}`);
   }
-  const contract = RELEASE_NOTE_CONTRACTS[version];
-  if (contract) {
-    for (const [token, pattern] of contract.provenance) {
-      if (!pattern.test(text)) {
-        push(findings, 'VERSION_RELEASE_NOTES_MISSING', rel, `release notes missing provenance token: ${token}`);
-      }
-    }
-    for (const heading of contract.headings) {
-      if (!text.includes(heading)) {
-        push(findings, 'VERSION_RELEASE_NOTES_MISSING', rel, `release notes missing section: ${heading}`);
-      }
-    }
+  if (!structure.dateOk) {
+    push(findings, 'VERSION_RELEASE_NOTES_MISSING', rel, 'release notes missing provenance token: Release date');
+  }
+  for (const token of structure.missingProvenance) {
+    push(findings, 'VERSION_RELEASE_NOTES_MISSING', rel, `release notes missing provenance token: ${token}`);
+  }
+  for (const heading of structure.missingHeadings) {
+    push(findings, 'VERSION_RELEASE_NOTES_MISSING', rel, `release notes missing section: ${heading}`);
+  }
+  if (structure.missingHeadings.length === 0 && !structure.orderOk) {
+    push(findings, 'VERSION_RELEASE_NOTES_MISSING', rel, 'release notes required headings are out of order');
   }
 }
 
@@ -266,7 +251,8 @@ function scanStatic(root, expectedVersion, findings) {
     }
   }
 
-  checkChangelog(readText(root, 'CHANGELOG.md'), version, findings);
+  const changelogText = readText(root, 'CHANGELOG.md');
+  checkChangelog(changelogText, version, findings);
   checkReleaseNotes(root, version, findings);
 
   for (const rel of USER_DOCS) {
@@ -288,18 +274,29 @@ function scanStatic(root, expectedVersion, findings) {
     }
   }
 
+  const priorVersions = extractPriorChangelogVersions(changelogText, version);
+  const staleLiteralChecks = priorVersions.map((priorVersion) => ({
+    version: priorVersion,
+    re: new RegExp(`(?<![A-Za-z0-9_.])${escapeRegExp(priorVersion)}(?![\\d.])`),
+  }));
   const testDir = path.join(root, 'test');
-  if (fs.existsSync(testDir)) {
+  if (staleLiteralChecks.length > 0 && fs.existsSync(testDir)) {
     for (const name of fs.readdirSync(testDir).sort()) {
       if (!name.endsWith('.mjs')) continue;
       const rel = `test/${name}`;
       const text = readText(root, rel) ?? '';
       const lines = text.split(/\r?\n/);
       for (let index = 0; index < lines.length; index += 1) {
-        if (STALE_TEST_LITERAL.test(lines[index])) {
-          push(findings, 'VERSION_TEST_LITERAL_STALE', rel, `${rel}:${index + 1} contains a stale 0.9.2 literal`, {
-            line: index + 1,
-          });
+        for (const check of staleLiteralChecks) {
+          if (check.re.test(lines[index])) {
+            push(
+              findings,
+              'VERSION_TEST_LITERAL_STALE',
+              rel,
+              `${rel}:${index + 1} contains a stale ${check.version} literal`,
+              { line: index + 1 },
+            );
+          }
         }
       }
     }
@@ -432,9 +429,6 @@ function runRuntimeChecks(root, version, spawn, findings) {
   }
 }
 
-/**
- * @param {Record<string, any>} [options]
- */
 export function runGuard({
   root = DEFAULT_ROOT,
   runRuntime = true,

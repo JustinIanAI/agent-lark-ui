@@ -7,6 +7,7 @@
 
 import {
   REDACTED,
+  compileSecretScrubber,
   defaultScrubber,
   normalizeSecrets,
   replaceConfiguredSecrets,
@@ -17,7 +18,14 @@ const BUILTIN_BEARER_RE = /\bBearer\s+\S+/gi;
 const BUILTIN_ASSIGNMENT_RE = /(?:token|secret|password|authorization|api[_-]?key)\s*[:=]\s*\S+/gi;
 const BUILTIN_URL_RE = /https?:\/\/[^\s]+/gi;
 
-export { REDACTED, defaultScrubber, normalizeSecrets, replaceConfiguredSecrets, scrubConfiguredSecrets };
+export {
+  REDACTED,
+  compileSecretScrubber,
+  defaultScrubber,
+  normalizeSecrets,
+  replaceConfiguredSecrets,
+  scrubConfiguredSecrets,
+};
 
 /**
  * Built-in token/URL redaction. Service layers may run their own

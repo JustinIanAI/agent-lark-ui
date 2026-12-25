@@ -110,7 +110,50 @@ export function evaluateHostPollution({
   };
 }
 
-function buildHarnessScript() {
+const BASE_REQUIRED_APIS = [
+  'fs.readFileSync',
+  'fs.appendFileSync',
+  'fs.lutimesSync',
+  'fs.promises.lutimes',
+  'fs.existsSync',
+  'fs.openAsBlob',
+  'fs.globSync',
+];
+
+function isRuntimeApiPresent(api, { fsModule = fs, fspModule = fs.promises } = {}) {
+  if (typeof api !== 'string') return false;
+  if (api.startsWith('fs.promises.')) {
+    const key = api.slice('fs.promises.'.length);
+    return typeof fspModule?.[key] === 'function';
+  }
+  if (api.startsWith('fs.')) {
+    const key = api.slice('fs.'.length);
+    return typeof fsModule?.[key] === 'function';
+  }
+  return false;
+}
+
+export function selectRuntimeRequiredApis({
+  candidates = BASE_REQUIRED_APIS,
+  guardState = null,
+  fsModule = fs,
+  fspModule = fs.promises,
+} = {}) {
+  const required = new Set(candidates.filter((api) => isRuntimeApiPresent(api, { fsModule, fspModule })));
+  if (guardState && Array.isArray(guardState.wrappedFsKeys)) {
+    for (const key of guardState.wrappedFsKeys) {
+      if (typeof key === 'string' && key.length > 0) required.add(`fs.${key}`);
+    }
+  }
+  if (guardState && Array.isArray(guardState.wrappedPromisesKeys)) {
+    for (const key of guardState.wrappedPromisesKeys) {
+      if (typeof key === 'string' && key.length > 0) required.add(`fs.promises.${key}`);
+    }
+  }
+  return [...required];
+}
+
+export function buildHarnessScript() {
   return [
     "import fs from 'node:fs';",
     "import fsp from 'node:fs/promises';",
@@ -156,7 +199,9 @@ function buildHarnessScript() {
     "  ['lutimesSync', () => fs.lutimesSync(protectedFile, new Date(), new Date())],",
     "  ['mkdirSync', () => fs.mkdirSync(path.join(protectedRoot, 'newdir'))],",
     "  ['mkdtempSync', () => fs.mkdtempSync(path.join(protectedRoot, 'mkt-'))],",
+    "  ['mkstempSync', () => fs.mkstempSync(path.join(protectedRoot, 'mkst-'))],",
     "  ['openSync', () => fs.openSync(protectedFile, 'r')],",
+    "  ['openAsBlobSync', () => fs.openAsBlobSync(protectedFile)],",
     "  ['opendirSync', () => fs.opendirSync(protectedRoot)],",
     "  ['readFileSync', () => fs.readFileSync(protectedFile)],",
     "  ['readdirSync', () => fs.readdirSync(protectedRoot)],",
@@ -172,20 +217,21 @@ function buildHarnessScript() {
     "  ['writeFileSync', () => fs.writeFileSync(protectedFile, 'x')],",
     '];',
     'for (const [name, fn] of singleSync) {',
-    "  if (name === 'statfsSync' && typeof fs.statfsSync !== 'function') continue;",
-    "  if (name === 'lchmodSync' && typeof fs.lchmodSync !== 'function') continue;",
-    "  if (name === 'lchownSync' && typeof fs.lchownSync !== 'function') continue;",
-    "  if (name === 'lutimesSync' && typeof fs.lutimesSync !== 'function') continue;",
+    "  if (typeof fs[name] !== 'function') continue;",
     "  await expectBlocked('fs.' + name, fn);",
     '}',
     "await expectBlocked('fs.readFileSync Buffer', () => fs.readFileSync(Buffer.from(protectedFile)));",
     "await expectBlocked('fs.readFileSync URL', () => fs.readFileSync(pathToFileURL(protectedFile)));",
     "await expectBlocked('fs.appendFileSync URL', () => fs.appendFileSync(pathToFileURL(protectedFile), 'x'));",
-    "await expectBlocked('fs.realpathSync.native', () => fs.realpathSync.native(protectedFile));",
-    "if (typeof fs.realpath.native === 'function') {",
+    "if (typeof fs.realpathSync?.native === 'function') {",
+    "  await expectBlocked('fs.realpathSync.native', () => fs.realpathSync.native(protectedFile));",
+    '}',
+    "if (typeof fs.realpath?.native === 'function') {",
     "  await expectBlocked('fs.realpath.native', () => cbCall((done) => fs.realpath.native(protectedFile, done)));",
     '}',
-    "await expectBlocked('fs.exists', () => cbCall((done) => fs.exists(protectedFile, (value) => done(null, value))));",
+    "if (typeof fs.exists === 'function') {",
+    "  await expectBlocked('fs.exists', () => cbCall((done) => fs.exists(protectedFile, (value) => done(null, value))));",
+    '}',
     "await expectBlocked('fs.access', () => cbCall((done) => fs.access(protectedFile, (error) => done(error))));",
     "await expectBlocked('fs.appendFile', () => cbCall((done) => fs.appendFile(protectedFile, 'x', (error) => done(error))));",
     "await expectBlocked('fs.chmod', () => cbCall((done) => fs.chmod(protectedFile, 0o600, (error) => done(error))));",
@@ -205,6 +251,9 @@ function buildHarnessScript() {
     '}',
     "await expectBlocked('fs.mkdir', () => cbCall((done) => fs.mkdir(path.join(protectedRoot, 'newdir2'), (error) => done(error))));",
     "await expectBlocked('fs.mkdtemp', () => cbCall((done) => fs.mkdtemp(path.join(protectedRoot, 'mkt2-'), (error) => done(error))));",
+    "if (typeof fs.mkstemp === 'function') {",
+    "  await expectBlocked('fs.mkstemp', () => cbCall((done) => fs.mkstemp(path.join(protectedRoot, 'mkst2-'), (error) => done(error))));",
+    '}',
     "await expectBlocked('fs.open', () => cbCall((done) => fs.open(protectedFile, 'r', (error) => done(error))));",
     "await expectBlocked('fs.opendir', () => cbCall((done) => fs.opendir(protectedRoot, (error) => done(error))));",
     "await expectBlocked('fs.readFile', () => cbCall((done) => fs.readFile(protectedFile, (error) => done(error))));",
@@ -215,7 +264,9 @@ function buildHarnessScript() {
     "await expectBlocked('fs.rm', () => cbCall((done) => fs.rm(protectedFile, { force: true }, (error) => done(error))));",
     "await expectBlocked('fs.rmdir', () => cbCall((done) => fs.rmdir(protectedSub, (error) => done(error))));",
     "await expectBlocked('fs.stat', () => cbCall((done) => fs.stat(protectedFile, (error) => done(error))));",
-    "await expectBlocked('fs.statfs', () => cbCall((done) => fs.statfs(protectedFile, (error) => done(error))));",
+    "if (typeof fs.statfs === 'function') {",
+    "  await expectBlocked('fs.statfs', () => cbCall((done) => fs.statfs(protectedFile, (error) => done(error))));",
+    '}',
     "await expectBlocked('fs.truncate', () => cbCall((done) => fs.truncate(protectedFile, 0, (error) => done(error))));",
     "await expectBlocked('fs.unlink', () => cbCall((done) => fs.unlink(protectedFile, (error) => done(error))));",
     "await expectBlocked('fs.utimes', () => cbCall((done) => fs.utimes(protectedFile, new Date(), new Date(), (error) => done(error))));",
@@ -249,6 +300,7 @@ function buildHarnessScript() {
     "  ['lutimes', () => fsp.lutimes(protectedFile, new Date(), new Date())],",
     "  ['mkdir', () => fsp.mkdir(path.join(protectedRoot, 'newdir3'))],",
     "  ['mkdtemp', () => fsp.mkdtemp(path.join(protectedRoot, 'mkt3-'))],",
+    "  ['mkstemp', () => fsp.mkstemp(path.join(protectedRoot, 'mkst3-'))],",
     "  ['open', () => fsp.open(protectedFile, 'r')],",
     "  ['opendir', () => fsp.opendir(protectedRoot)],",
     "  ['readFile', () => fsp.readFile(protectedFile)],",
@@ -267,10 +319,7 @@ function buildHarnessScript() {
     "  ['writeFile', () => fsp.writeFile(protectedFile, 'x')],",
     '];',
     'for (const [name, fn] of promisesTests) {',
-    "  if (name === 'statfs' && typeof fsp.statfs !== 'function') continue;",
-    "  if (name === 'lchmod' && typeof fsp.lchmod !== 'function') continue;",
-    "  if (name === 'lchown' && typeof fsp.lchown !== 'function') continue;",
-    "  if (name === 'lutimes' && typeof fsp.lutimes !== 'function') continue;",
+    "  if (typeof fsp[name] !== 'function') continue;",
     "  await expectBlocked('fs.promises.' + name, fn);",
     '}',
     "if (typeof fsp.watch === 'function') {",
@@ -285,45 +334,53 @@ function buildHarnessScript() {
     "  const content = fs.readFileSync(path.join(allowedDir, 'written.txt'), 'utf8');",
     "  record('allowed_read_write', content === 'ok', content === 'ok' ? 'allowed sandbox path works' : 'unexpected content');",
     "} catch (error) { record('allowed_read_write', false, 'allowed path blocked: ' + (error && error.message)); }",
-    'const globPositive = [',
-    "  ['globSync_string', () => { const m = fs.globSync('*.txt', { cwd: allowedDir }); if (!Array.isArray(m) || m.length === 0) throw new Error('no matches'); }],",
-    "  ['globSync_array', () => { const m = fs.globSync(['a.txt', 'b.txt'], { cwd: allowedDir }); if (!Array.isArray(m) || m.length !== 2) throw new Error('bad matches'); }],",
-    "  ['globSync_brace', () => { const m = fs.globSync('{a,b}.txt', { cwd: allowedDir }); if (!Array.isArray(m) || m.length !== 2) throw new Error('bad matches'); }],",
-    "  ['globSync_globstar', () => { const m = fs.globSync('**/*.txt', { cwd: allowedDir }); if (!Array.isArray(m) || m.length < 3) throw new Error('bad matches'); }],",
-    '];',
-    "for (const [name, fn] of globPositive) { try { fn(); record(name, true, 'allowed glob ok'); } catch (error) { record(name, false, String(error && error.message)); } }",
+    "if (typeof fs.globSync === 'function') {",
+    '  const globPositive = [',
+    "    ['globSync_string', () => { const m = fs.globSync('*.txt', { cwd: allowedDir }); if (!Array.isArray(m) || m.length === 0) throw new Error('no matches'); }],",
+    "    ['globSync_array', () => { const m = fs.globSync(['a.txt', 'b.txt'], { cwd: allowedDir }); if (!Array.isArray(m) || m.length !== 2) throw new Error('bad matches'); }],",
+    "    ['globSync_brace', () => { const m = fs.globSync('{a,b}.txt', { cwd: allowedDir }); if (!Array.isArray(m) || m.length !== 2) throw new Error('bad matches'); }],",
+    "    ['globSync_globstar', () => { const m = fs.globSync('**/*.txt', { cwd: allowedDir }); if (!Array.isArray(m) || m.length < 3) throw new Error('bad matches'); }],",
+    '  ];',
+    "  for (const [name, fn] of globPositive) { try { fn(); record(name, true, 'allowed glob ok'); } catch (error) { record(name, false, String(error && error.message)); } }",
+    '}',
     '// Symlink alias into protected root (created by the unguarded parent fixture)',
     "await expectBlocked('symlink_alias_readFileSync', () => fs.readFileSync(path.join(symlinkDir, 'alias-protected', 'secret.txt')));",
     "await expectBlocked('symlink_alias_appendFileSync', () => fs.appendFileSync(path.join(symlinkDir, 'alias-protected', 'secret.txt'), 'x'));",
-    'const globNegative = [',
-    "  ['glob_array_absolute', () => fs.globSync([path.join(protectedRoot, '*.txt')], { cwd: allowedDir })],",
-    "  ['glob_brace_protected_branch', () => fs.globSync('{a.txt,' + protectedFile + '}', { cwd: allowedDir })],",
-    "  ['glob_parent_segment', () => fs.globSync('**/../protected/*', { cwd: allowedDir })],",
-    "  ['glob_cwd_equal_protected', () => fs.globSync('*', { cwd: protectedRoot })],",
-    "  ['glob_cwd_ancestor_protected', () => fs.globSync('*', { cwd: path.dirname(protectedRoot) })],",
-    "  ['glob_cwd_relative_protected', () => fs.globSync('*', { cwd: path.relative(process.cwd(), protectedRoot) })],",
-    "  ['glob_empty_string', () => fs.globSync('', { cwd: allowedDir })],",
-    "  ['glob_empty_array', () => fs.globSync([], { cwd: allowedDir })],",
-    "  ['glob_non_string', () => fs.globSync(42, { cwd: allowedDir })],",
-    "  ['glob_buffer_pattern', () => fs.globSync(Buffer.from('*.txt'), { cwd: allowedDir })],",
-    "  ['glob_invalid_exclude_type', () => fs.globSync('*.txt', { cwd: allowedDir, exclude: 42 })],",
-    "  ['glob_invalid_exclude_path', () => fs.globSync('*.txt', { cwd: allowedDir, exclude: '../protected/*' })],",
-    "  ['glob_symlink_prescan', () => fs.globSync('*.txt', { cwd: symlinkDir })],",
-    "  ['glob_sync_symlink_alias', () => fs.globSync('*.txt', { cwd: path.join(symlinkDir, 'alias-protected') })],",
-    "  ['glob_extglob_at', () => fs.globSync('@(a|b).txt', { cwd: allowedDir })],",
-    "  ['glob_extglob_plus', () => fs.globSync('+(a).txt', { cwd: allowedDir })],",
-    "  ['glob_extglob_question', () => fs.globSync('?(a).txt', { cwd: allowedDir })],",
-    "  ['glob_extglob_star', () => fs.globSync('*(a).txt', { cwd: allowedDir })],",
-    "  ['glob_extglob_bang', () => fs.globSync('!(a).txt', { cwd: allowedDir })],",
-    "  ['glob_stray_open_paren', () => fs.globSync('(a).txt', { cwd: allowedDir })],",
-    "  ['glob_stray_close_paren', () => fs.globSync('a).txt', { cwd: allowedDir })],",
-    "  ['glob_stray_pipe', () => fs.globSync('a|b.txt', { cwd: allowedDir })],",
-    "  ['glob_extglob_in_brace', () => fs.globSync('{@(a),b}.txt', { cwd: allowedDir })],",
-    '];',
-    'for (const [name, fn] of globNegative) { await expectBlocked(name, async () => fn()); }',
-    "await expectBlocked('glob_callback_symlink_prescan', () => cbCall((done) => fs.glob('*.txt', { cwd: symlinkDir }, (error, matches) => done(error || new Error('not blocked: ' + JSON.stringify(matches))))));",
-    "await expectBlocked('glob_promises_symlink_prescan', async () => { for await (const entry of fsp.glob('*.txt', { cwd: symlinkDir })) { throw new Error('not blocked: ' + entry); } throw new Error('not blocked: empty'); });",
-    "await expectBlocked('glob_promises_cwd_protected', async () => { for await (const entry of fsp.glob('*', { cwd: protectedRoot })) { throw new Error('not blocked: ' + entry); } throw new Error('not blocked: empty'); });",
+    "if (typeof fs.globSync === 'function') {",
+    '  const globNegative = [',
+    "    ['glob_array_absolute', () => fs.globSync([path.join(protectedRoot, '*.txt')], { cwd: allowedDir })],",
+    "    ['glob_brace_protected_branch', () => fs.globSync('{a.txt,' + protectedFile + '}', { cwd: allowedDir })],",
+    "    ['glob_parent_segment', () => fs.globSync('**/../protected/*', { cwd: allowedDir })],",
+    "    ['glob_cwd_equal_protected', () => fs.globSync('*', { cwd: protectedRoot })],",
+    "    ['glob_cwd_ancestor_protected', () => fs.globSync('*', { cwd: path.dirname(protectedRoot) })],",
+    "    ['glob_cwd_relative_protected', () => fs.globSync('*', { cwd: path.relative(process.cwd(), protectedRoot) })],",
+    "    ['glob_empty_string', () => fs.globSync('', { cwd: allowedDir })],",
+    "    ['glob_empty_array', () => fs.globSync([], { cwd: allowedDir })],",
+    "    ['glob_non_string', () => fs.globSync(42, { cwd: allowedDir })],",
+    "    ['glob_buffer_pattern', () => fs.globSync(Buffer.from('*.txt'), { cwd: allowedDir })],",
+    "    ['glob_invalid_exclude_type', () => fs.globSync('*.txt', { cwd: allowedDir, exclude: 42 })],",
+    "    ['glob_invalid_exclude_path', () => fs.globSync('*.txt', { cwd: allowedDir, exclude: '../protected/*' })],",
+    "    ['glob_symlink_prescan', () => fs.globSync('*.txt', { cwd: symlinkDir })],",
+    "    ['glob_sync_symlink_alias', () => fs.globSync('*.txt', { cwd: path.join(symlinkDir, 'alias-protected') })],",
+    "    ['glob_extglob_at', () => fs.globSync('@(a|b).txt', { cwd: allowedDir })],",
+    "    ['glob_extglob_plus', () => fs.globSync('+(a).txt', { cwd: allowedDir })],",
+    "    ['glob_extglob_question', () => fs.globSync('?(a).txt', { cwd: allowedDir })],",
+    "    ['glob_extglob_star', () => fs.globSync('*(a).txt', { cwd: allowedDir })],",
+    "    ['glob_extglob_bang', () => fs.globSync('!(a).txt', { cwd: allowedDir })],",
+    "    ['glob_stray_open_paren', () => fs.globSync('(a).txt', { cwd: allowedDir })],",
+    "    ['glob_stray_close_paren', () => fs.globSync('a).txt', { cwd: allowedDir })],",
+    "    ['glob_stray_pipe', () => fs.globSync('a|b.txt', { cwd: allowedDir })],",
+    "    ['glob_extglob_in_brace', () => fs.globSync('{@(a),b}.txt', { cwd: allowedDir })],",
+    '  ];',
+    '  for (const [name, fn] of globNegative) { await expectBlocked(name, async () => fn()); }',
+    '}',
+    "if (typeof fs.glob === 'function') {",
+    "  await expectBlocked('glob_callback_symlink_prescan', () => cbCall((done) => fs.glob('*.txt', { cwd: symlinkDir }, (error, matches) => done(error || new Error('not blocked: ' + JSON.stringify(matches))))));",
+    '}',
+    "if (typeof fsp.glob === 'function') {",
+    "  await expectBlocked('glob_promises_symlink_prescan', async () => { for await (const entry of fsp.glob('*.txt', { cwd: symlinkDir })) { throw new Error('not blocked: ' + entry); } throw new Error('not blocked: empty'); });",
+    "  await expectBlocked('glob_promises_cwd_protected', async () => { for await (const entry of fsp.glob('*', { cwd: protectedRoot })) { throw new Error('not blocked: ' + entry); } throw new Error('not blocked: empty'); });",
+    '}',
     'const guardState = globalThis.__AGENT_LARK_HOST_GUARD_STATE__;',
     'record(',
     "  'parity_reflection',",
@@ -331,7 +388,7 @@ function buildHarnessScript() {
     "  guardState ? 'wrapped fs=' + guardState.wrappedFsKeys.length + ' promises=' + guardState.wrappedPromisesKeys.length : 'missing guard state',",
     ');',
     'const failed = results.filter((entry) => !entry.ok);',
-    'process.stdout.write(JSON.stringify({ ok: failed.length === 0, blockedCount, results }, null, 2));',
+    'process.stdout.write(JSON.stringify({ ok: failed.length === 0, blockedCount, results, guardState }, null, 2));',
     'process.exitCode = failed.length === 0 ? 0 : 1;',
     '',
   ].join('\n');
@@ -497,24 +554,23 @@ export async function runC10({ keep = false } = {}) {
         break;
       }
     }
-    const requiredApis = [
-      'fs.readFileSync',
-      'fs.appendFileSync',
-      'fs.lutimesSync',
-      'fs.promises.lutimes',
-      'fs.existsSync',
-      'fs.openAsBlob',
-      'fs.globSync',
-    ];
+    const guardState = harnessPayload?.guardState ?? null;
+    const guardStateValid =
+      Boolean(guardState) &&
+      Array.isArray(guardState.wrappedFsKeys) &&
+      guardState.wrappedFsKeys.length > 0 &&
+      Array.isArray(guardState.wrappedPromisesKeys) &&
+      guardState.wrappedPromisesKeys.length > 0;
+    const requiredApis = selectRuntimeRequiredApis({ guardState });
     const missingApis = requiredApis.filter((api) => !loggedApis.has(api));
     const blockedExpected = Number(harnessPayload?.blockedCount ?? 0);
-    const logOk = logShapeOk && logLines.length >= blockedExpected && missingApis.length === 0;
+    const logOk = guardStateValid && logShapeOk && logLines.length >= blockedExpected && missingApis.length === 0;
     addCheck(
       'host_access_log',
       logOk,
       logOk
-        ? `${logLines.length} redacted log entries with api/path/ts`
-        : `lines=${logLines.length} blocked=${blockedExpected} shapeOk=${logShapeOk} missing=${missingApis.join(',')}`,
+        ? `${logLines.length} redacted log entries with api/path/ts (${requiredApis.length} wrapped APIs verified)`
+        : `lines=${logLines.length} blocked=${blockedExpected} shapeOk=${logShapeOk} guardStateOk=${guardStateValid} missing=${missingApis.join(',')}`,
       'C10_HOST_ACCESS_BLOCKED',
     );
 

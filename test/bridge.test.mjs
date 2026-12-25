@@ -4,7 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { createIncomingHandler, dedupeKeysForEvent, startBridge } from '../src/bridge.mjs';
+import {
+  DEFAULT_MEDIA_DOWNLOAD_CONCURRENCY,
+  createIncomingHandler,
+  dedupeKeysForEvent,
+  startBridge,
+} from '../src/bridge.mjs';
 import { DedupeCache } from '../src/dedupe.mjs';
 import { createInboundInbox } from '../src/inbound-inbox.mjs';
 import { createLogger } from '../src/logger.mjs';
@@ -44,7 +49,7 @@ function captureLogger() {
 }
 
 /**
- * @param {Record<string, any>} [params]
+ * @param {any} [overrides]
  */
 function makeEvent({ message: messageOverrides = {}, sender: senderOverrides = {}, ...rest } = {}) {
   return {
@@ -362,7 +367,9 @@ test('incoming handler retries a transient webhook failure before forwarding', a
     config: makeConfig({ webhookMaxRetries: 2 }),
     logger,
     fetchImpl,
-    sleep: async (ms) => delays.push(ms),
+    sleep: async (ms) => {
+      delays.push(ms);
+    },
   });
 
   const result = await handler(makeEvent());
@@ -1100,7 +1107,7 @@ test('S1-T4: three same-chat events inside the coalesce window become one webhoo
   await handler(makeEvent({ event_id: 'evt_2', message: { message_id: 'om_2' } }));
   await handler(makeEvent({ event_id: 'evt_3', message: { message_id: 'om_3' } }));
   assert.equal(calls.length, 0);
-  release();
+  release?.();
   await handler.flush();
   assert.equal(calls.length, 1);
   assert.equal(calls[0].body.messages.length, 3);
@@ -1146,7 +1153,7 @@ test('S1-T4: two chats bursting concurrently produce two independent batches', a
   });
   await handler(makeEvent({ message: { message_id: 'om_a', chat_id: 'oc_a' } }));
   await handler(makeEvent({ event_id: 'evt_b', message: { message_id: 'om_b', chat_id: 'oc_b' } }));
-  release();
+  release?.();
   await handler.flush();
   assert.equal(calls.length, 2);
   const chats = calls.map((call) => call.body.chat_id).sort();
@@ -1218,7 +1225,7 @@ test('S1-T5: per-chat single-flight chains; a slow chat does not block another c
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(order.includes('end:oc_fast'), true);
   assert.equal(order.includes('end:oc_slow'), false);
-  releaseSlow();
+  releaseSlow?.();
   await slowP;
   await fastP;
   await handler.flush();
@@ -1782,6 +1789,388 @@ test('startBridge schedules outbox draining on startup, interval, and onReconnec
   });
   await new Promise((resolve) => setTimeout(resolve, 80));
   assert.equal(patchCalls.length, 2, 'stopped scheduler must not drain further entries');
+});
+
+function makeDeferred() {
+  /** @type {any} */
+  let resolve;
+  /** @type {any} */
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeMultiImagePostEvent(imageKeys, overrides = {}) {
+  return makeEvent({
+    message: {
+      message_id: 'om_multi_img',
+      message_type: 'post',
+      content: JSON.stringify({
+        title: 'Screenshots',
+        content: [
+          [{ tag: 'text', text: 'batch' }],
+          ...imageKeys.map((imageKey) => [{ tag: 'img', image_key: imageKey }]),
+        ],
+      }),
+      ...overrides,
+    },
+  });
+}
+
+test('direct-forward multi-image post downloads concurrently within cap and preserves exact order', async () => {
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const keys = ['img_1', 'img_2', 'img_3', 'img_4', 'img_5', 'img_6'];
+  const deferredByKey = new Map();
+  let inFlight = 0;
+  let peakInFlight = 0;
+
+  const handler = createIncomingHandler({
+    config: makeConfig(),
+    logger,
+    fetchImpl,
+    downloadImage: async ({ imageKey }) => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      const deferred = makeDeferred();
+      deferredByKey.set(imageKey, deferred);
+      try {
+        return await deferred.promise;
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  });
+
+  const pending = handler(makeMultiImagePostEvent(keys));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(DEFAULT_MEDIA_DOWNLOAD_CONCURRENCY, 4);
+  assert.equal(deferredByKey.size, 4, 'initial wave must saturate cap without exceeding it');
+  assert.equal(inFlight, 4);
+  assert.equal(peakInFlight, 4);
+
+  const finish = (key) =>
+    deferredByKey.get(key).resolve({
+      type: 'image',
+      image_key: key,
+      path: `/tmp/media/${key}.png`,
+      bytes: 10,
+      ext: 'png',
+    });
+
+  // Resolve out of order so later images complete before earlier ones.
+  finish('img_4');
+  finish('img_2');
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(deferredByKey.size, 6, 'remaining queued images start as slots free up');
+  assert.equal(peakInFlight, 4, 'concurrency must never exceed the cap');
+
+  finish('img_6');
+  finish('img_1');
+  finish('img_5');
+  finish('img_3');
+
+  const result = await pending;
+  assert.equal(result.status, 'forwarded');
+  assert.equal(peakInFlight, 4);
+  assert.deepEqual(
+    calls[0].body.attachments.map((entry) => entry.image_key),
+    keys,
+  );
+  assert.equal(
+    calls[0].body.text,
+    ['Screenshots', 'batch', ...keys.map((key) => `[image: /tmp/media/${key}.png]`)].join('\n'),
+  );
+});
+
+test('direct-forward multi-image partial failure keeps failure note at exact index and preserves remaining order', async () => {
+  const { lines, logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const keys = ['img_1', 'img_2', 'img_3', 'img_4'];
+  const deferredByKey = new Map();
+
+  const handler = createIncomingHandler({
+    config: makeConfig(),
+    logger,
+    fetchImpl,
+    downloadImage: async ({ imageKey }) => {
+      const deferred = makeDeferred();
+      deferredByKey.set(imageKey, deferred);
+      return deferred.promise;
+    },
+  });
+
+  const pending = handler(makeMultiImagePostEvent(keys, { message_id: 'om_partial_fail' }));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(deferredByKey.size, 4);
+
+  // Finish out of order with img_2 failing.
+  deferredByKey.get('img_4').resolve({
+    type: 'image',
+    image_key: 'img_4',
+    path: '/tmp/media/img_4.png',
+    bytes: 10,
+    ext: 'png',
+  });
+  deferredByKey.get('img_2').reject(new Error('timeout fetching resource'));
+  deferredByKey.get('img_3').resolve({
+    type: 'image',
+    image_key: 'img_3',
+    path: '/tmp/media/img_3.png',
+    bytes: 10,
+    ext: 'png',
+  });
+  deferredByKey.get('img_1').resolve({
+    type: 'image',
+    image_key: 'img_1',
+    path: '/tmp/media/img_1.png',
+    bytes: 10,
+    ext: 'png',
+  });
+
+  const result = await pending;
+  assert.equal(result.status, 'forwarded');
+  assert.deepEqual(
+    calls[0].body.attachments.map((entry) => entry.image_key),
+    ['img_1', 'img_3', 'img_4'],
+  );
+  assert.equal(
+    calls[0].body.text,
+    [
+      'Screenshots',
+      'batch',
+      '[image: /tmp/media/img_1.png]',
+      '[image download failed: img_2 — timeout fetching resource]',
+      '[image: /tmp/media/img_3.png]',
+      '[image: /tmp/media/img_4.png]',
+    ].join('\n'),
+  );
+  assert.match(lines.join('\n'), /Feishu image download failed \(non-fatal\)/);
+});
+
+test('durable inbox multi-image enrichment downloads concurrently within cap and preserves exact order', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const keys = ['img_1', 'img_2', 'img_3', 'img_4', 'img_5', 'img_6'];
+  const deferredByKey = new Map();
+  let inFlight = 0;
+  let peakInFlight = 0;
+
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 0 }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+    downloadImage: async ({ imageKey }) => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      const deferred = makeDeferred();
+      deferredByKey.set(imageKey, deferred);
+      try {
+        return await deferred.promise;
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  });
+
+  const persisted = await handler(makeMultiImagePostEvent(keys, { message_id: 'om_inbox_multi' }));
+  assert.equal(persisted.status, 'persisted');
+
+  // Wait for background enrichment to launch the first bounded wave.
+  for (let i = 0; i < 10 && deferredByKey.size < 4; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(deferredByKey.size, 4);
+  assert.equal(inFlight, 4);
+  assert.equal(peakInFlight, 4);
+
+  const finish = (key) =>
+    deferredByKey.get(key).resolve({
+      type: 'image',
+      image_key: key,
+      path: `/tmp/media/${key}.png`,
+      bytes: 10,
+      ext: 'png',
+    });
+
+  finish('img_3');
+  finish('img_1');
+  for (let i = 0; i < 10 && deferredByKey.size < 6; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(deferredByKey.size, 6);
+  assert.equal(peakInFlight, 4);
+
+  finish('img_6');
+  finish('img_4');
+  finish('img_5');
+  finish('img_2');
+
+  await handler.flush();
+
+  const record = inbox.recordFor('om_inbox_multi');
+  assert.equal(record.enrichment, 'done');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(
+    calls[0].body.attachments.map((entry) => entry.image_key),
+    keys,
+  );
+  assert.equal(
+    calls[0].body.text,
+    ['Screenshots', 'batch', ...keys.map((key) => `[image: /tmp/media/${key}.png]`)].join('\n'),
+  );
+});
+
+test('durable inbox multi-image failure settles in-flight downloads cleanly before retrying', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const keys = ['img_1', 'img_2', 'img_3', 'img_4', 'img_5'];
+  const attempt1Deferred = new Map();
+  let attempt1Settled = 0;
+  let attempt2Calls = 0;
+
+  const handler = createIncomingHandler({
+    config: makeConfig({ inboundCoalesceMs: 0 }),
+    logger,
+    fetchImpl,
+    inbox,
+    sleep: async () => {},
+    downloadImage: async ({ imageKey }) => {
+      if (!attempt1Deferred.has(imageKey) && attempt2Calls === 0) {
+        const deferred = makeDeferred();
+        attempt1Deferred.set(imageKey, deferred);
+        try {
+          return await deferred.promise;
+        } finally {
+          attempt1Settled += 1;
+        }
+      }
+      attempt2Calls += 1;
+      return {
+        type: 'image',
+        image_key: imageKey,
+        path: `/tmp/media/retry_${imageKey}.png`,
+        bytes: 12,
+        ext: 'png',
+      };
+    },
+  });
+
+  const persisted = await handler(makeMultiImagePostEvent(keys, { message_id: 'om_inbox_retry' }));
+  assert.equal(persisted.status, 'persisted');
+
+  for (let i = 0; i < 10 && attempt1Deferred.size < 4; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(attempt1Deferred.size, 4);
+
+  // Reject one download while the other three are still in-flight.
+  attempt1Deferred.get('img_2').reject(new Error('transient media error'));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(attempt1Deferred.has('img_5'), false, 'fail-fast must not start queued images after failure');
+  assert.equal(attempt2Calls, 0, 'retry must not begin while sibling in-flight downloads are still pending');
+
+  // Settle the remaining in-flight downloads from attempt 1.
+  for (const key of ['img_1', 'img_3', 'img_4']) {
+    attempt1Deferred.get(key).resolve({
+      type: 'image',
+      image_key: key,
+      path: `/tmp/media/${key}.png`,
+      bytes: 10,
+      ext: 'png',
+    });
+  }
+
+  await handler.flush();
+
+  assert.equal(attempt1Settled, 4, 'all attempt 1 in-flight promises must settle cleanly');
+  assert.equal(attempt2Calls, 5, 'retry attempt must download all 5 images');
+  const record = inbox.recordFor('om_inbox_retry');
+  assert.equal(record.enrichment, 'done');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(
+    calls[0].body.attachments.map((entry) => entry.image_key),
+    keys,
+  );
+  assert.equal(
+    calls[0].body.text,
+    ['Screenshots', 'batch', ...keys.map((key) => `[image: /tmp/media/retry_${key}.png]`)].join('\n'),
+  );
+});
+
+test('direct-forward does not wait for slow ackReaction and handler.flush settles it cleanly', async () => {
+  const { lines, logger } = captureLogger();
+  const { calls, fetchImpl } = makeFetch();
+  const firstAck = makeDeferred();
+  const secondAck = makeDeferred();
+  let ackCalls = 0;
+  let firstSettled = false;
+  let secondSettled = false;
+
+  const handler = createIncomingHandler({
+    config: makeConfig({ ackEmoji: 'OnIt' }),
+    logger,
+    fetchImpl,
+    ackReaction: async () => {
+      ackCalls += 1;
+      if (ackCalls === 1) {
+        try {
+          await firstAck.promise;
+        } finally {
+          firstSettled = true;
+        }
+        return;
+      }
+      try {
+        await secondAck.promise;
+      } finally {
+        secondSettled = true;
+      }
+    },
+  });
+
+  // Case 1: slow resolving ackReaction does not block forwardWebhook.
+  const firstResult = await handler(makeEvent({ event_id: 'evt_ack_1', message: { message_id: 'om_ack_1' } }));
+  assert.equal(firstResult.status, 'forwarded');
+  assert.equal(calls.length, 1);
+  assert.equal(ackCalls, 1);
+  assert.equal(firstSettled, false, 'forwardWebhook must complete while ackReaction is still pending');
+
+  let flushDone = false;
+  const flushPromise = handler.flush().then(() => {
+    flushDone = true;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(flushDone, false, 'handler.flush must wait for tracked ackReaction');
+
+  firstAck.resolve?.();
+  await flushPromise;
+  assert.equal(firstSettled, true);
+  assert.equal(flushDone, true);
+
+  // Case 2: slow rejecting ackReaction does not block forwardWebhook and is caught cleanly.
+  const secondResult = await handler(makeEvent({ event_id: 'evt_ack_2', message: { message_id: 'om_ack_2' } }));
+  assert.equal(secondResult.status, 'forwarded');
+  assert.equal(calls.length, 2);
+  assert.equal(ackCalls, 2);
+  assert.equal(secondSettled, false);
+
+  const flushReject = handler.flush();
+  secondAck.reject?.(new Error('reaction timed out'));
+  await flushReject;
+  assert.equal(secondSettled, true);
+  assert.match(lines.join('\n'), /Feishu acknowledgement reaction failed \(non-fatal\)/);
 });
 
 test('webhook mode scrubs secrets, bearer tokens, credential assignments, and URLs from image download errors', async (t) => {

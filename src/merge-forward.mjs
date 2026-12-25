@@ -44,7 +44,6 @@ const MAX_REASON_CHARS = 120;
 /** Scrub raw NUL/C0/C1 control characters; keep \n and \t. */
 export function sanitizeControlChars(value) {
   if (typeof value !== 'string') return '';
-  // eslint-disable-next-line no-control-regex
   // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   return value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, '');
 }
@@ -85,7 +84,7 @@ export function safeReason(error, redact) {
  * still tolerated so older payloads keep working.
  *
  * @param {any} raw
- * @returns {Record<string, any> | null}
+ * @returns {any}
  */
 export function normalizeMessageItem(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -157,16 +156,15 @@ function fallbackText(reason) {
  * the timer stays referenced until settlement so the deadline can always fire,
  * and is cleared on both settlement branches so settled calls never hold the
  * event loop open.
- * @param {Promise<any>} promise
- * @param {number} ms
- * @param {() => void} [onTimeout]
- * @returns {Promise<any>}
  */
 function withDeadline(promise, ms, onTimeout) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       onTimeout?.();
-      reject(new Error(`im.message.get timed out after ${ms}ms`));
+      /** @type {Error & { code?: string }} */
+      const error = new Error(`im.message.get timed out after ${ms}ms`);
+      error.code = 'MERGE_FORWARD_TIMEOUT';
+      reject(error);
     }, ms);
     promise.then(
       (value) => {
@@ -213,16 +211,12 @@ export async function expandMergeForward({
     return { ok: false, text: fallbackText('im.message.get is not configured'), messageIds: [] };
   }
 
-  const startedAt = performance.now();
-  let budgetExpired = false;
-  const remainingMs = () => Math.max(1, Math.ceil(timeoutMs - (performance.now() - startedAt)));
-  const markBudgetExpired = () => {
-    budgetExpired = true;
-  };
+  const startedAt = Date.now();
+  const remainingMs = () => Math.max(1, timeoutMs - (Date.now() - startedAt));
 
   let response;
   try {
-    response = await withDeadline(Promise.resolve(getMessage(rootId)), remainingMs(), markBudgetExpired);
+    response = await withDeadline(Promise.resolve(getMessage(rootId)), remainingMs());
   } catch (error) {
     return { ok: false, text: fallbackText(safeReason(error, redact)), messageIds: [] };
   }
@@ -275,7 +269,9 @@ export async function expandMergeForward({
   const concurrencyLimit = Number.isFinite(maxConcurrency)
     ? Math.max(1, Math.floor(maxConcurrency))
     : DEFAULT_MERGE_FORWARD_MAX_CONCURRENCY;
-  const isExpired = () => budgetExpired || performance.now() - startedAt >= timeoutMs;
+  let budgetTimedOut = false;
+  let budgetExpired = false;
+  const isExpired = () => budgetTimedOut || budgetExpired || Date.now() - startedAt >= timeoutMs;
 
   const mergeChildResponse = (nodeId, childResponse) => {
     if (!isApiSuccess(childResponse)) return;
@@ -325,8 +321,14 @@ export async function expandMergeForward({
           nextIndex += 1;
           let childResponse;
           try {
-            childResponse = await withDeadline(Promise.resolve(getMessage(nodeId)), remainingMs(), markBudgetExpired);
-          } catch {
+            childResponse = await withDeadline(Promise.resolve(getMessage(nodeId)), remainingMs(), () => {
+              budgetTimedOut = true;
+            });
+          } catch (error) {
+            if (error?.code === 'MERGE_FORWARD_TIMEOUT') {
+              budgetExpired = true;
+              break;
+            }
             continue; // a failing nested container is skipped, never fatal
           }
           mergeChildResponse(nodeId, childResponse);

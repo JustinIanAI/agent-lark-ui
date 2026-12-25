@@ -51,7 +51,11 @@ function baseRecord(overrides = {}) {
   };
 }
 
-function makeInbox(t, { maxRetries = 5, now = undefined } = {}) {
+/**
+ * @param {any} t
+ * @param {{ maxRetries?: number, now?: () => number }} [options]
+ */
+function makeInbox(t, { maxRetries = 5, now } = {}) {
   const dir = inboxDir(t);
   return {
     dir,
@@ -99,15 +103,11 @@ test('S1-T1: createInboundInbox without a scrubber throws INBOX_SCRUBBER_REQUIRE
   const dir = inboxDir(t);
   assert.throws(
     () => createInboundInbox({ dir, now: fixedNow() }),
-    /** @type {(error: any) => any} */ (
-      (error) => error instanceof InboundInboxError && error.code === 'INBOX_SCRUBBER_REQUIRED'
-    ),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_SCRUBBER_REQUIRED',
   );
   assert.throws(
     () => createInboundInbox({ dir, now: fixedNow(), scrubber: null }),
-    /** @type {(error: any) => any} */ (
-      (error) => error instanceof InboundInboxError && error.code === 'INBOX_SCRUBBER_REQUIRED'
-    ),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_SCRUBBER_REQUIRED',
   );
 });
 
@@ -150,9 +150,7 @@ test('S1-T1: message_id shape validation throws INBOX_INVALID_MESSAGE_ID before 
   for (const bad of ['', 'x'.repeat(257), 'bad\nid', 'bad\u0000id', null, 42]) {
     assert.throws(
       () => inbox.enqueue(baseRecord({ message_id: bad })),
-      /** @type {(error: any) => any} */ (
-        (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_MESSAGE_ID'
-      ),
+      (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_MESSAGE_ID',
       `message_id=${JSON.stringify(bad)}`,
     );
   }
@@ -191,24 +189,18 @@ test('S1-T1: illegal transitions throw INBOX_INVALID_TRANSITION', (t) => {
 
   assert.throws(
     () => inbox.markDispatched(['om_1']),
-    /** @type {(error: any) => any} */ (
-      (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION'
-    ),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION',
   );
   assert.throws(
     () => inbox.ack(['om_1']),
-    /** @type {(error: any) => any} */ (
-      (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION'
-    ),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION',
   );
   inbox.claimBatch('oc_1');
   inbox.markDispatched(['om_1']);
   inbox.ack(['om_1']);
   assert.throws(
     () => inbox.markDeadLetter(['om_1'], { error: 'late' }),
-    /** @type {(error: any) => any} */ (
-      (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION'
-    ),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION',
   );
 });
 
@@ -224,9 +216,7 @@ test('S1-T1: ack is idempotent on an already-acked record; unknown id throws', (
 
   assert.throws(
     () => inbox.ack(['om_missing']),
-    /** @type {(error: any) => any} */ (
-      (error) => error instanceof InboundInboxError && error.code === 'INBOX_RECORD_NOT_FOUND'
-    ),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_RECORD_NOT_FOUND',
   );
 });
 
@@ -354,24 +344,18 @@ test('S1-T1: requeueUnacked throws INBOX_INVALID_TRANSITION on non-dispatched re
   markReady(inbox, 'om_1');
   assert.throws(
     () => inbox.requeueUnacked(['om_1']),
-    /** @type {(error: any) => any} */ (
-      (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION'
-    ),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION',
   );
   inbox.claimBatch('oc_1');
   assert.throws(
     () => inbox.requeueUnacked(['om_1']),
-    /** @type {(error: any) => any} */ (
-      (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION'
-    ),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION',
   );
   inbox.markDispatched(['om_1']);
   inbox.ack(['om_1']);
   assert.throws(
     () => inbox.requeueUnacked(['om_1']),
-    /** @type {(error: any) => any} */ (
-      (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION'
-    ),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION',
   );
 });
 
@@ -501,9 +485,7 @@ test('S1-T1: oversized records throw INBOX_RECORD_TOO_LARGE before any write', (
   const { inbox } = makeInbox(t);
   assert.throws(
     () => inbox.enqueue(baseRecord({ text: 'x'.repeat(INBOUND_MAX_RECORD_BYTES) })),
-    /** @type {(error: any) => any} */ (
-      (error) => error instanceof InboundInboxError && error.code === 'INBOX_RECORD_TOO_LARGE'
-    ),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_RECORD_TOO_LARGE',
   );
   assert.deepEqual(recordFiles(inbox.dir), []);
 });
@@ -666,8 +648,9 @@ test('S1-T1: claimBatch rejects ENOSPC/EACCES on any member and rolls back alrea
       linkSync: (temp, target) => {
         linkCalls += 1;
         if (fail && linkCalls === failCall) {
+          /** @type {Error & { code?: string }} */
           const error = new Error(`simulated ${code} during publish`);
-          /** @type {any} */ (error).code = code;
+          error.code = code;
           throw error;
         }
         return fs.linkSync(temp, target);
@@ -686,19 +669,17 @@ test('S1-T1: claimBatch rejects ENOSPC/EACCES on any member and rolls back alrea
     linkCalls = 0;
     assert.throws(
       () => inbox.claimBatch('oc_1', { at: t0 }),
-      /** @type {(error: any) => any} */ (
-        (error) => {
-          assert.equal(error instanceof InboundInboxError, true, `${code}/${failCall}: error type`);
-          assert.equal(error.code, 'INBOX_IO_ERROR', `${code}/${failCall}: code`);
-          assert.notEqual(error.code, 'INBOX_CAS_CONFLICT');
-          assert.equal(error.conflict, undefined);
-          assert.equal(error.cause?.code, code);
-          assert.equal(error.message, 'Unable to publish inbox revision.');
-          assert.match(String(error.cause?.message), new RegExp(`simulated ${code}`));
-          assert.equal(error.message.includes(dir), false);
-          return true;
-        }
-      ),
+      (/** @type {any} */ error) => {
+        assert.equal(error instanceof InboundInboxError, true, `${code}/${failCall}: error type`);
+        assert.equal(error.code, 'INBOX_IO_ERROR', `${code}/${failCall}: code`);
+        assert.notEqual(error.code, 'INBOX_CAS_CONFLICT');
+        assert.equal(error.conflict, undefined);
+        assert.equal(error.cause?.code, code);
+        assert.equal(error.message, 'Unable to publish inbox revision.');
+        assert.match(String(error.cause?.message), new RegExp(`simulated ${code}`));
+        assert.equal(error.message.includes(dir), false);
+        return true;
+      },
     );
     assert.deepEqual(
       fs.readdirSync(dir).filter((name) => name.startsWith('.tmp-')),
@@ -825,4 +806,80 @@ test('regression: claimBatch() + resolveAppendOf() share a single snapshot witho
   assert.equal(claimed[0].append_of?.batch_id, prevClaimed[0].batch_id);
   // 1 scan for snapshot() + 1 post-link readHighest() scan inside publish() = 2 total.
   assert.equal(readdirCount, 2, 'claimBatch + resolveAppendOf reuse snapshot without extra scans');
+});
+
+test('regression: enqueue performs no extra readHighest after successful publish while preserving idempotency', (t) => {
+  const dir = inboxDir(t);
+  let readdirCount = 0;
+  const inbox = createInboundInbox({
+    dir,
+    now: fixedNow(),
+    scrubber: (text) => text,
+    readdirSync: (target) => {
+      readdirCount += 1;
+      return fs.readdirSync(target);
+    },
+  });
+
+  readdirCount = 0;
+  const first = inbox.enqueue(baseRecord({ message_id: 'om_enq_opt', text: 'first' }));
+  assert.equal(first.already_enqueued, false);
+  assert.equal(first.state_version, 1);
+  assert.equal(first.text, 'first');
+  // 1 scan for pre-write idempotency check + 1 scan for post-link readHighest inside publish() = 2 total.
+  assert.equal(readdirCount, 2, 'enqueue must not perform a duplicate post-publish readHighest scan');
+
+  readdirCount = 0;
+  const duplicate = inbox.enqueue(baseRecord({ message_id: 'om_enq_opt', text: 'ignored' }));
+  assert.equal(duplicate.already_enqueued, true);
+  assert.equal(duplicate.state_version, 1);
+  assert.equal(duplicate.text, 'first');
+  assert.equal(readdirCount, 1, 'idempotent duplicate enqueue performs 1 scan and no writes');
+});
+
+test('regression: peekUnacked indexes by chat_id in a single scan and preserves ordering and truncation', (t) => {
+  const dir = inboxDir(t);
+  let readdirCount = 0;
+  const inbox = createInboundInbox({
+    dir,
+    now: fixedNow(),
+    scrubber: (text) => text,
+    readdirSync: (target) => {
+      readdirCount += 1;
+      return fs.readdirSync(target);
+    },
+  });
+
+  for (let i = 0; i < 15; i += 1) {
+    const chatId = `oc_${String(i).padStart(2, '0')}`;
+    const msgId = `om_${String(i).padStart(2, '0')}`;
+    inbox.enqueue(baseRecord({ message_id: msgId, chat_id: chatId }));
+    if (i < 10) {
+      markReady(inbox, msgId);
+    }
+    if (i < 2) {
+      const claimed = inbox.claimBatch(chatId);
+      inbox.markDispatched([msgId], { batchId: claimed[0].batch_id });
+      inbox.ack([msgId]);
+    }
+  }
+
+  readdirCount = 0;
+  const limited = inbox.peekUnacked({ limit: 5 });
+  assert.equal(readdirCount, 1, 'peekUnacked must perform exactly 1 directory scan');
+  assert.equal(limited.total_batches, 13);
+  assert.equal(limited.truncated, true);
+  assert.equal(limited.batches.length, 5);
+  assert.deepEqual(
+    limited.batches.map((b) => b.chat_id),
+    ['oc_02', 'oc_03', 'oc_04', 'oc_05', 'oc_06'],
+  );
+
+  readdirCount = 0;
+  const filtered = inbox.peekUnacked({ chatId: 'oc_04', limit: 10 });
+  assert.equal(readdirCount, 1);
+  assert.equal(filtered.total_batches, 1);
+  assert.equal(filtered.truncated, false);
+  assert.equal(filtered.batches[0].chat_id, 'oc_04');
+  assert.equal(filtered.batches[0].claimable, true);
 });

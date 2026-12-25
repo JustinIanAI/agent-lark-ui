@@ -1,15 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { compileTemplate, createTemplateCatalog } from '../src/templates/index.mjs';
+import { getPrReviewSchema } from '../src/templates/pr-review.mjs';
 import {
   assertMultilineClean,
   assertSingleLineClean,
+  getSanitizeTelemetry,
+  isTemplatePayloadSanitized,
   sanitizeTemplateDiagnostic,
   sanitizeTemplatePayload,
   sanitizeTemplateSchemaLiteral,
   sanitizeTemplateText,
   sanitizeTemplateUrl,
 } from '../src/templates/sanitize.mjs';
+import { attachAuthorizationBadgeToCard } from '../src/hitl-card.mjs';
+import { applyIntentToCard } from '../src/decision-pipeline.mjs';
 
 test('sanitizeTemplateText: configured-first overlap, built-ins, URL scanning', () => {
   const whole = 'prefixSecret token=abc suffixSecret';
@@ -153,7 +159,7 @@ test('sanitizeTemplateDiagnostic: single-line scrub, controls, safe truncation',
   assert.equal(out.includes(secret), false);
   assert.equal(out.includes('token=abc'), false);
   assert.equal(out.includes('https://'), false);
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization assertion
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(out), false);
   assert.equal(out.trim(), out);
   assert.ok(out.length <= 300);
@@ -178,4 +184,137 @@ test('assertSingleLineClean / assertMultilineClean enforce the control matrix', 
   assert.throws(() => assertMultilineClean('a\u009fb'));
   assert.throws(() => assertSingleLineClean(null));
   assert.throws(() => assertMultilineClean(null));
+});
+
+test('sanitizeTemplatePayload hoists marker computation to at most once per invocation on 650+ leaf pr-review payload', () => {
+  const base = getPrReviewSchema().minimal_example;
+  const richInput = {
+    ...base,
+    checks: Array.from({ length: 8 }, (_, index) => ({
+      name: `check-${index}`,
+      status: 'passed',
+      detail: `Passed suite ${index} with 0 warnings`,
+    })),
+    risks: Array.from({ length: 5 }, (_, index) => `Risk ${index}: covered by regression suite`),
+    change_highlights: Array.from({ length: 8 }, (_, index) => ({
+      module: `src/mod-${index}.mjs`,
+      summary: `Hoisted marker selection in module ${index}`,
+    })),
+    review_links: Array.from({ length: 4 }, (_, index) => ({
+      label: `Artifact ${index}`,
+      url: `https://github.com/acme/service/pull/42/files#diff-${index}`,
+    })),
+  };
+
+  // Fresh unique secrets ensure cold marker computation is measured.
+  const freshSecrets = [
+    'hoist-marker-secret-alpha-001',
+    'hoist-marker-secret-beta-002',
+    'hoist-marker-secret-gamma-003',
+  ];
+
+  const beforeCompile = getSanitizeTelemetry();
+  const compiled = compileTemplate('pr-review', richInput, {
+    secrets: freshSecrets,
+  });
+  const afterCompile = getSanitizeTelemetry();
+
+  assert.equal(compiled.ok, true);
+  assert.equal(
+    afterCompile.payloadSanitizePassCount - beforeCompile.payloadSanitizePassCount,
+    1,
+    'compileTemplate must run sanitizeTemplatePayload once (not twice across BaseDecisionTemplate and finalizeCompileResult)',
+  );
+  assert.ok(
+    afterCompile.markerCandidatesComputeCount - beforeCompile.markerCandidatesComputeCount <= 1,
+    'compileTemplate must compute marker candidates at most once for a secret set',
+  );
+
+  // Verify non-aliasing clone semantics between elements and card.body.elements.
+  assert.notEqual(compiled.elements, compiled.card.body.elements);
+  assert.deepEqual(compiled.elements, compiled.card.body.elements);
+  compiled.elements[0].content = 'mutated-local-copy';
+  assert.notEqual(compiled.card.body.elements[0].content, 'mutated-local-copy');
+
+  // Direct sanitizeTemplatePayload on a 650+ leaf payload with brand-new secrets
+  // must compute marker candidates at most once across all string values and keys.
+  const directSecrets = ['direct-payload-secret-1-xyz', 'direct-payload-secret-2-xyz', 'direct-payload-secret-3-xyz'];
+  const beforeDirect = getSanitizeTelemetry();
+  const resanitized = sanitizeTemplatePayload(compiled, directSecrets);
+  const afterDirect = getSanitizeTelemetry();
+  assert.equal(
+    afterDirect.markerCandidatesComputeCount - beforeDirect.markerCandidatesComputeCount,
+    1,
+    'sanitizeTemplatePayload must call markerCandidatesFor at most once per invocation',
+  );
+  assert.equal(isTemplatePayloadSanitized(resanitized, directSecrets), true);
+});
+
+test('sanitization stamps are invisible, cover subtrees, and invalidate on secret supersets, mutations, and external unstamped outputs', () => {
+  const secrets = ['stamp-sec-alpha', 'stamp-sec-beta'];
+  const compiled = compileTemplate('pr-review', getPrReviewSchema().minimal_example, { secrets });
+  assert.equal(compiled.ok, true);
+
+  // Stamps must never leak into Object.keys, Symbols, or JSON output.
+  assert.equal(Object.getOwnPropertySymbols(compiled).length, 0);
+  assert.equal(Object.getOwnPropertySymbols(compiled.card).length, 0);
+  assert.equal(Object.getOwnPropertySymbols(compiled.request).length, 0);
+  assert.equal(JSON.stringify(compiled).includes('stamp-sec-alpha'), false);
+
+  // Exact and subset secret lists satisfy the stamp.
+  assert.equal(isTemplatePayloadSanitized(compiled, secrets), true);
+  assert.equal(isTemplatePayloadSanitized(compiled.request, ['stamp-sec-alpha']), true);
+  assert.equal(isTemplatePayloadSanitized(compiled.card, []), true);
+  assert.equal(isTemplatePayloadSanitized(compiled.blocks, secrets), true);
+
+  // Superset secrets invalidate the stamp.
+  assert.equal(isTemplatePayloadSanitized(compiled, [...secrets, 'stamp-sec-gamma']), false);
+  assert.equal(isTemplatePayloadSanitized(compiled.card, [...secrets, 'stamp-sec-gamma']), false);
+
+  // Object replacement/mutation invalidates the stamp.
+  assert.equal(isTemplatePayloadSanitized({ ...compiled.request }, secrets), false);
+  assert.equal(isTemplatePayloadSanitized(attachAuthorizationBadgeToCard(compiled.card), secrets), false);
+  assert.equal(isTemplatePayloadSanitized(applyIntentToCard(compiled.card, 'warning'), secrets), false);
+
+  // Unstamped object returned from an external template still gets full sanitization.
+  const catalog = createTemplateCatalog({
+    external: [
+      {
+        name: 'unstamped-ext-test',
+        compile() {
+          return {
+            ok: true,
+            request: {
+              request_id: 'req_ext_unstamped_1',
+              source_bot: 'ext-bot',
+              kind: 'approval',
+              title: 'External stamp-sec-alpha title',
+              summary: 'External summary',
+            },
+            card: {
+              schema: '2.0',
+              header: {
+                template: 'blue',
+                title: { tag: 'plain_text', content: 'External card' },
+              },
+              body: {
+                elements: [{ tag: 'markdown', content: 'Leaks stamp-sec-beta here' }],
+              },
+            },
+          };
+        },
+      },
+    ],
+  });
+  const extResult = catalog.compileTemplate('unstamped-ext-test', {}, { secrets });
+  assert.equal(extResult.ok, true);
+  assert.equal(extResult.request.title.includes('stamp-sec-alpha'), false);
+  assert.equal(JSON.stringify(extResult.card).includes('stamp-sec-beta'), false);
+  assert.equal(isTemplatePayloadSanitized(extResult, secrets), true);
+
+  // Marker collision fallback when a secret matches "[REDACTED]" or "RED".
+  const colliding = sanitizeTemplatePayload({ text: 'value with [REDACTED] and RED secret' }, ['[REDACTED]', 'RED']);
+  assert.equal(colliding.text.includes('[REDACTED]'), false);
+  assert.equal(colliding.text.includes('RED'), false);
+  assert.ok(colliding.text.includes('[REMOVED]'));
 });

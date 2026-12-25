@@ -1267,10 +1267,17 @@ test('static hygiene: guard and test sources contain no literal forbidden marker
   }
 });
 
-test('static hygiene: guard imports only Node builtins and shared guard-cli helper', () => {
+test('static hygiene: guard imports only Node builtins and shared lib helpers', () => {
   const source = fs.readFileSync(GUARD, 'utf8');
   const specifiers = [...source.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
-  const allowed = new Set(['node:fs', 'node:path', 'node:url', 'node:process', './lib/guard-cli.mjs']);
+  const allowed = new Set([
+    'node:fs',
+    'node:path',
+    'node:url',
+    'node:process',
+    './lib/guard-cli.mjs',
+    './lib/secret-patterns.mjs',
+  ]);
   assert.ok(specifiers.length >= 4);
   for (const specifier of specifiers) {
     assert.ok(allowed.has(specifier), `unexpected import: ${specifier}`);
@@ -1281,6 +1288,10 @@ test('static hygiene: guard imports only Node builtins and shared guard-cli help
   assert.ok(helperSpecs.length > 0);
   assert.ok(helperSpecs.every((specifier) => specifier.startsWith('node:')));
   assert.equal(/\brequire\s*\(/.test(helperSource), false);
+  const patternsSource = fs.readFileSync(path.join(REPO_ROOT, 'scripts/lib/secret-patterns.mjs'), 'utf8');
+  const patternSpecs = [...patternsSource.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
+  assert.deepEqual(patternSpecs, []);
+  assert.equal(/\brequire\s*\(/.test(patternsSource), false);
 });
 
 test('repository metadata: package.json ships .env.example, has no specs entries, version 1.0.0, and wires the guard script', () => {

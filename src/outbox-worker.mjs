@@ -8,23 +8,46 @@
  * governs the scheduled `next_attempt_at`.
  */
 
+export const DEFAULT_OUTBOX_CONCURRENCY = 4;
+const MAX_DRAIN_CLAIMS = 10_000;
+
 export class OutboxWorkerError extends Error {
-  constructor(message, { cause = undefined } = {}) {
+  /**
+   * @param {string} message
+   * @param {{ cause?: unknown }} [options]
+   */
+  constructor(message, { cause } = {}) {
     super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'OutboxWorkerError';
   }
 }
 
+/**
+ * @param {{
+ *   store?: any,
+ *   deliver?: (entry: any, ctx?: any) => Promise<any>,
+ *   now?: () => string,
+ *   nowMs?: () => number,
+ *   maxAttempts?: number,
+ *   baseBackoffMs?: number,
+ *   maxBackoffMs?: number,
+ *   leaseMs?: number,
+ *   backoffMs?: (attempt: number) => number,
+ *   concurrency?: number,
+ *   auditLog?: any,
+ * }} [options]
+ */
 export function createOutboxWorker({
-  store = undefined,
-  deliver = undefined,
+  store,
+  deliver,
   now = () => new Date().toISOString(),
-  nowMs = undefined,
+  nowMs,
   maxAttempts = 8,
   baseBackoffMs = 1000,
   maxBackoffMs = 60_000,
-  leaseMs = undefined,
-  backoffMs: backoffOverride = undefined,
+  leaseMs,
+  backoffMs: backoffOverride,
+  concurrency = DEFAULT_OUTBOX_CONCURRENCY,
   auditLog = null,
 } = {}) {
   if (!store || typeof store.claimNext !== 'function') {
@@ -51,6 +74,9 @@ export function createOutboxWorker({
     (!Number.isFinite(backoffOverride) || backoffOverride < 0)
   ) {
     throw new OutboxWorkerError('backoffMs must be a function or a non-negative number.');
+  }
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    throw new OutboxWorkerError('concurrency must be a positive integer.');
   }
 
   const FENCED_ERROR_CODES = new Set(['STALE_LEASE', 'CAS_CONFLICT', 'ALREADY_TERMINAL']);
@@ -109,7 +135,7 @@ export function createOutboxWorker({
 
     const resolvedBackoffMs = backoffOverride !== undefined ? backoffMs(entry.attempts) : undefined;
     try {
-      store.markFailed(entry.outbox_id, entry.lease_id, failureError, {
+      const updated = store.markFailed(entry.outbox_id, entry.lease_id, failureError, {
         generation: entry.generation,
         now: nowFn(),
         baseBackoffMs,
@@ -119,58 +145,158 @@ export function createOutboxWorker({
         // min(entry.max_attempts, workerMaxAttempts).
         maxAttempts: maxAttempts === undefined ? undefined : maxAttempts,
       });
-      return 'failed';
+      return updated?.state === 'dead_letter' ? 'dead_lettered' : 'failed';
     } catch (error) {
       if (isFencedError(error)) return 'fenced';
       throw error;
     }
   }
 
-  async function drainOnce() {
-    const claimed = leaseMs !== undefined ? store.claimNext(nowFn(), { leaseMs }) : store.claimNext(nowFn());
+  async function drainOnce({ claimStats = null } = {}) {
+    const stats = claimStats ?? { deadLettered: 0, skippedFuture: null };
+    const claimOpts = {
+      ...(leaseMs !== undefined ? { leaseMs } : {}),
+      stats,
+    };
+    const claimed = store.claimNext(nowFn(), claimOpts);
     // B1 guard: never deliver a terminal (dead_letter) entry.
     if (!claimed || claimed.state !== 'in_flight') {
-      return { claimed: 0, delivered: 0, failed: 0, fenced: 0 };
+      return {
+        claimed: 0,
+        delivered: 0,
+        failed: 0,
+        dead_lettered: stats.deadLettered,
+        fenced: 0,
+      };
     }
     const outcome = await deliverEntry(claimed);
     return {
       claimed: 1,
       delivered: outcome === 'delivered' ? 1 : 0,
-      failed: outcome === 'failed' ? 1 : 0,
+      failed: outcome === 'failed' || outcome === 'dead_lettered' ? 1 : 0,
+      dead_lettered: stats.deadLettered + (outcome === 'dead_lettered' ? 1 : 0),
       fenced: outcome === 'fenced' ? 1 : 0,
       outbox_id: claimed.outbox_id,
     };
   }
 
-  async function drainAll({ signal = undefined } = {}) {
-    const summary = { claimed: 0, delivered: 0, failed: 0, dead_lettered: 0, skipped_future: 0, cancelled: false };
-    for (;;) {
-      if (signal?.aborted) {
-        summary.cancelled = true;
-        break;
-      }
-      const before = store.status();
-      const attempt = await drainOnce();
-      if (attempt.claimed === 0) {
-        // Entries still pending but not claimable = future-dated (backoff).
-        summary.skipped_future = before.pending;
-        break;
-      }
-      summary.claimed += attempt.claimed;
-      summary.delivered += attempt.delivered;
-      summary.failed += attempt.failed;
-      // Dead-letters are visible via status(); detect transitions.
-      const after = store.status();
-      if (after.dead_letter > before.dead_letter) {
-        summary.dead_lettered += after.dead_letter - before.dead_letter;
-      }
-      if (signal?.aborted) {
-        summary.cancelled = true;
-        break;
-      }
-      // Safety valve: never loop forever on a store that keeps re-claiming.
-      if (summary.claimed > 10_000) break;
+  /**
+   * @param {{ signal?: AbortSignal }} [options]
+   */
+  async function drainAll({ signal } = {}) {
+    const summary = {
+      claimed: 0,
+      delivered: 0,
+      failed: 0,
+      dead_lettered: 0,
+      skipped_future: 0,
+      cancelled: false,
+    };
+
+    if (signal?.aborted) {
+      summary.cancelled = true;
+      return summary;
     }
+
+    const activeSlots = new Set();
+    const activeRequestIds = new Set();
+    let hitSafetyValve = false;
+    let firstError = null;
+
+    const launchEntry = (claimed) => {
+      const requestId = claimed.identity?.request_id ?? claimed.payload?.request_id ?? null;
+      const hasRequestId = typeof requestId === 'string' && requestId !== '';
+      if (hasRequestId) {
+        activeRequestIds.add(requestId);
+      }
+      summary.claimed += 1;
+
+      const slotPromise = (async () => {
+        try {
+          const outcome = await deliverEntry(claimed);
+          if (outcome === 'delivered') {
+            summary.delivered += 1;
+          } else if (outcome === 'failed') {
+            summary.failed += 1;
+          } else if (outcome === 'dead_lettered') {
+            summary.failed += 1;
+            summary.dead_lettered += 1;
+          }
+        } catch (error) {
+          if (firstError === null) firstError = error;
+        } finally {
+          if (hasRequestId) {
+            activeRequestIds.delete(requestId);
+          }
+          activeSlots.delete(slotPromise);
+        }
+      })();
+
+      activeSlots.add(slotPromise);
+    };
+
+    let lastSkippedFuture = null;
+
+    for (;;) {
+      while (activeSlots.size < concurrency) {
+        if (signal?.aborted) {
+          summary.cancelled = true;
+          break;
+        }
+        if (firstError !== null) {
+          break;
+        }
+        if (summary.claimed >= MAX_DRAIN_CLAIMS) {
+          hitSafetyValve = true;
+          break;
+        }
+        const claimStats = { deadLettered: 0, skippedFuture: null };
+        const claimOpts = { stats: claimStats };
+        if (leaseMs !== undefined) claimOpts.leaseMs = leaseMs;
+        if (activeRequestIds.size > 0) claimOpts.excludeRequestIds = activeRequestIds;
+        const claimed = store.claimNext(nowFn(), claimOpts);
+        summary.dead_lettered += claimStats.deadLettered;
+        // B1 guard: never deliver a terminal (dead_letter) entry.
+        if (!claimed || claimed.state !== 'in_flight') {
+          lastSkippedFuture = claimStats.skippedFuture;
+          break;
+        }
+        launchEntry(claimed);
+        // Yield a microtask so fast/synchronous deliveries and AbortSignal
+        // cancellations settle promptly while async I/O stays in flight.
+        await Promise.resolve();
+      }
+
+      if (signal?.aborted) {
+        summary.cancelled = true;
+        break;
+      }
+      if (firstError !== null || hitSafetyValve) {
+        break;
+      }
+      if (activeSlots.size === 0) {
+        break;
+      }
+
+      await Promise.race(activeSlots);
+    }
+
+    if (activeSlots.size > 0) {
+      await Promise.all(activeSlots);
+    }
+    if (firstError !== null) {
+      throw firstError;
+    }
+
+    if (!summary.cancelled && !hitSafetyValve) {
+      summary.skipped_future =
+        lastSkippedFuture !== null
+          ? lastSkippedFuture
+          : typeof store.status === 'function'
+            ? store.status().pending
+            : 0;
+    }
+
     return summary;
   }
 

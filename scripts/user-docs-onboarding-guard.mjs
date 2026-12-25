@@ -11,6 +11,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { runGuardCli } from './lib/guard-cli.mjs';
+import {
+  DOCS_ONBOARDING_SECRET_PATTERNS,
+  HOST_HOME_PATH_PATTERNS,
+  LEGACY_NON_PATH_PATTERNS,
+  SECRET_ASSIGNMENT_PATTERN,
+  isPlaceholderSecretValue,
+} from './lib/secret-patterns.mjs';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const DEFAULT_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
@@ -207,23 +214,6 @@ const README_CONFIG_VAR = '`AGENT_LARK_DEFAULT_TITLE`';
 const README_CONFIG_TEXT = '通知';
 const README_FORBIDDEN_LITERAL = 'NUL/C0/C1';
 
-// Forbidden markers are assembled from fragments so this script never contains
-// a literal forbidden marker (mirrors scripts/check-leaks.mjs).
-const NON_PATH_MARKERS = Object.freeze([
-  new RegExp('oc_' + '6b00'),
-  new RegExp('ou_' + '7e71'),
-  new RegExp('free' + 'cisco', 'i'),
-  new RegExp('OKR' + ' Router'),
-  new RegExp('laun' + 'chd', 'i'),
-  new RegExp('com' + '\\.orca', 'i'),
-]);
-const HOME_PATH_MARKER = new RegExp('/Us' + 'ers/');
-const SECRET_PATTERNS = Object.freeze([
-  /\bBearer\s+[A-Za-z0-9._~+\/-]{20,}/i,
-  /\bcli_(?!x+\b)[A-Za-z0-9]{16,}\b/,
-  /\b(?:oc|ou|om)_[0-9a-fA-F]{16,}\b/,
-]);
-const SECRET_ASSIGN_PATTERN = /\b(?:LARK_APP_SECRET|FEISHU_APP_SECRET|APP_SECRET)\s*[=:]\s*["']?([A-Za-z0-9._-]{16,})/;
 const NODE_BIN_PATTERN = /node\s+bin\//;
 const CP_ENV_PATTERN = /\bcp\s+\.env\.example\s+\.env\b/;
 const SAMPLE_PATH_PATTERN = /--(?:request|table)(?:=|\s+)["']?(?:\.\/)?examples\//;
@@ -356,14 +346,6 @@ function parseConfigTableRow(line) {
   if (cells.length < 2) return null;
   if (cells[0] !== README_CONFIG_VAR) return null;
   return cells;
-}
-
-function isPlaceholderSecret(value) {
-  if (/^x+$/i.test(value)) return true;
-  if (/^your_/i.test(value)) return true;
-  if (/example/i.test(value)) return true;
-  if (value === 'your_app_secret_here') return true;
-  return false;
 }
 
 function normalizeFindings(findings) {
@@ -771,10 +753,12 @@ function collectMatchSpans(text, pattern) {
 
 function homePathSpans(line) {
   const spans = [];
-  for (const match of collectMatchSpans(line, HOME_PATH_MARKER)) {
-    let end = match.end;
-    while (end < line.length && /[A-Za-z0-9._~/@+-]/.test(line[end])) end += 1;
-    spans.push({ start: match.start, end });
+  for (const pattern of HOST_HOME_PATH_PATTERNS) {
+    for (const match of collectMatchSpans(line, pattern.re)) {
+      let end = match.end;
+      while (end < line.length && /[A-Za-z0-9._~/@+\\-]/.test(line[end])) end += 1;
+      spans.push({ start: match.start, end });
+    }
   }
   return spans;
 }
@@ -791,8 +775,8 @@ function scanHygiene(content, rel, add) {
       add('R4_HOME_PATH', rel, `${rel} contains an absolute personal home-directory path`);
     }
     let forbidden = false;
-    for (const pattern of NON_PATH_MARKERS) {
-      for (const match of collectMatchSpans(line, pattern)) {
+    for (const pattern of LEGACY_NON_PATH_PATTERNS) {
+      for (const match of collectMatchSpans(line, pattern.re)) {
         if (!overlapsAnySpan(match, homeSpans)) {
           forbidden = true;
           break;
@@ -803,10 +787,10 @@ function scanHygiene(content, rel, add) {
     if (forbidden) {
       add('R4_FORBIDDEN', rel, `${rel} contains a forbidden repository marker`);
     }
-    let secret = SECRET_PATTERNS.some((pattern) => pattern.test(line));
+    let secret = DOCS_ONBOARDING_SECRET_PATTERNS.some((pattern) => pattern.re.test(line));
     if (!secret) {
-      const assignment = SECRET_ASSIGN_PATTERN.exec(line);
-      if (assignment && !isPlaceholderSecret(assignment[1])) {
+      const assignment = SECRET_ASSIGNMENT_PATTERN.re.exec(line);
+      if (assignment && !isPlaceholderSecretValue(assignment[1])) {
         secret = true;
       }
     }

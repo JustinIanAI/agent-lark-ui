@@ -322,10 +322,30 @@ export function createOutboxDeliverer({
  * Create a single-flight background outbox scheduler managing startup
  * `recover()`, periodic `drainAll({ signal })`, periodic `compact()`,
  * on-demand `triggerDrain()`, and clean `AbortController` teardown via `stop()`.
+ * @param {{
+ *   store?: any,
+ *   deliver?: (entry: any, ctx?: any) => Promise<any>,
+ *   worker?: any,
+ *   drainIntervalMs?: number,
+ *   compactIntervalMs?: number,
+ *   now?: () => string,
+ *   logger?: any,
+ *   secrets?: string[],
+ *   runOnStart?: boolean,
+ *   setIntervalImpl?: typeof setInterval,
+ *   clearIntervalImpl?: typeof clearInterval,
+ *   maxAttempts?: number,
+ *   baseBackoffMs?: number,
+ *   maxBackoffMs?: number,
+ *   leaseMs?: number,
+ *   backoffMs?: (attempt: number) => number,
+ *   concurrency?: number,
+ *   auditLog?: any,
+ * }} [options]
  */
 export function createOutboxScheduler({
-  store = undefined,
-  deliver = undefined,
+  store,
+  deliver,
   worker: injectedWorker = null,
   drainIntervalMs = DEFAULT_OUTBOX_DRAIN_MS,
   compactIntervalMs = DEFAULT_OUTBOX_COMPACT_MS,
@@ -335,12 +355,13 @@ export function createOutboxScheduler({
   runOnStart = true,
   setIntervalImpl = setInterval,
   clearIntervalImpl = clearInterval,
-  maxAttempts = undefined,
-  baseBackoffMs = undefined,
-  maxBackoffMs = undefined,
-  leaseMs = undefined,
-  backoffMs = undefined,
-  auditLog = undefined,
+  maxAttempts,
+  baseBackoffMs,
+  maxBackoffMs,
+  leaseMs,
+  backoffMs,
+  concurrency,
+  auditLog,
 } = {}) {
   if (!store || typeof store.claimNext !== 'function') {
     throw new TypeError('store must expose claimNext().');
@@ -356,6 +377,7 @@ export function createOutboxScheduler({
       ...(maxBackoffMs !== undefined ? { maxBackoffMs } : {}),
       ...(leaseMs !== undefined ? { leaseMs } : {}),
       ...(backoffMs !== undefined ? { backoffMs } : {}),
+      ...(concurrency !== undefined ? { concurrency } : {}),
       ...(auditLog !== undefined ? { auditLog } : {}),
     });
 

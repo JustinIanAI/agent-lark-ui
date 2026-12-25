@@ -17,7 +17,12 @@ import { releaseApprovalTemplate } from './release-approval.mjs';
 import { riskAuthorizationTemplate } from './risk-authorization.mjs';
 import { infoRequestTemplate } from './info-request.mjs';
 import { resourceCoordinationTemplate } from './resource-coordination.mjs';
-import { normalizeTemplateSecrets, sanitizeTemplateDiagnostic, sanitizeTemplatePayload } from './sanitize.mjs';
+import {
+  isTemplatePayloadSanitized,
+  normalizeTemplateSecrets,
+  sanitizeTemplateDiagnostic,
+  sanitizeTemplatePayload,
+} from './sanitize.mjs';
 import { techDecisionTemplate } from './tech-decision.mjs';
 
 export const TEMPLATE_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -39,6 +44,9 @@ export class TemplateRegistryError extends Error {
   /** @type {any[] | undefined} */
   errors;
 
+  /**
+   * @param {string} message
+   */
   constructor(message) {
     super(message);
     this.name = 'TemplateRegistryError';
@@ -258,7 +266,7 @@ function finalizeCompileResult(result, templateName, secrets) {
   }
   let sanitized;
   try {
-    sanitized = sanitizeTemplatePayload(result, secrets);
+    sanitized = isTemplatePayloadSanitized(result, secrets) ? result : sanitizeTemplatePayload(result, secrets);
   } catch (error) {
     return compileBoundsFailure(
       templateName,

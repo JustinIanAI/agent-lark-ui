@@ -29,6 +29,10 @@
   "engines": {
     "node": ">=22.0.0"
   },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "exports": {
     ".": "./src/index.mjs",
     "./adapters/orca-inbound": "./src/adapters/orca-inbound.mjs"
@@ -71,7 +75,8 @@
     "typecheck": "tsc --noEmit && npm run check:arch",
     "lint": "biome check && npm run check:leaks && npm run check:docs-onboarding && npm run check:links",
     "format": "biome format --write",
-    "build": "npm run check:version && npm run check:tarball"
+    "build": "npm run check:version && npm run check:tarball",
+    "prepare": "node scripts/install-git-hooks.mjs"
   },
   "dependencies": {
     "@larksuiteoapi/node-sdk": "^1.46.0"

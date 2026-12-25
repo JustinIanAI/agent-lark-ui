@@ -9,9 +9,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
 import { createInterface } from 'node:readline';
 
+import { oneLine } from './cli-helpers.mjs';
+import { writeFileAtomic } from './internal/cas-fs.mjs';
 import { scrubConfiguredSecrets } from './security/redact.mjs';
 
 const USAGE = [
@@ -219,49 +220,6 @@ function buildContent({ appId, appSecret, chatId, webhookUrl }) {
   return { content: `${lines.join('\n')}\n`, keys };
 }
 
-function writeAtomic(target, content) {
-  const dir = path.dirname(target);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmp = path.join(dir, `.${path.basename(target)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
-  let fd;
-  try {
-    fd = fs.openSync(tmp, 'wx', 0o600);
-    fs.writeFileSync(fd, content, 'utf8');
-    try {
-      fs.fchmodSync(fd, 0o600);
-    } catch {
-      fs.chmodSync(tmp, 0o600);
-    }
-    fs.closeSync(fd);
-    fd = undefined;
-    fs.renameSync(tmp, target);
-  } catch (error) {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // ignore close failure
-      }
-    }
-    try {
-      fs.unlinkSync(tmp);
-    } catch {
-      // temp file may not exist
-    }
-    throw error;
-  }
-}
-
-function oneLine(text) {
-  return (
-    String(text)
-      // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
-      .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-      .trim()
-      .slice(0, 300)
-  );
-}
-
 /**
  * Run the init command.
  *
@@ -406,7 +364,7 @@ export async function runInit(argv = [], io = {}) {
 
   // Step 6: atomic write.
   try {
-    writeAtomic(target, content);
+    writeFileAtomic(target, content, { mode: 0o600, encoding: 'utf8' });
   } catch (error) {
     const message = oneLine(scrubConfiguredSecrets(error?.message ?? String(error), [appSecret]));
     stderr.write(`agent-lark-ui init: failed to write env file ${target}: ${message}\n`);

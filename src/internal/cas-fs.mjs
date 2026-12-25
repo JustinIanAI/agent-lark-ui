@@ -7,7 +7,7 @@
  * from `src/index.mjs` or `package.json`.
  */
 
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -233,6 +233,50 @@ export function publishCasFile({
   }
   unlinkBestEffort(resolvedTemp, unlinkSync);
   return { ok: true };
+}
+
+/**
+ * Atomic POSIX file write via exclusive temp file (`wx`, `0o600`), mode
+ * hardening (`fchmodSync` with `chmodSync` fallback), and `renameSync`.
+ *
+ * Ensures the parent directory exists (`0o700`) and cleans up the fd and
+ * temp file on any error.
+ *
+ * @param {string} targetPath
+ * @param {string | Uint8Array} data
+ * @param {{ mode?: number, encoding?: BufferEncoding }} [options]
+ */
+export function writeFileAtomic(targetPath, data, { mode = 0o600, encoding = undefined } = {}) {
+  const dir = path.dirname(targetPath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = path.join(dir, `.${path.basename(targetPath)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+  let fd;
+  try {
+    fd = fs.openSync(tmp, 'wx', 0o600);
+    if (encoding !== undefined && typeof data === 'string') {
+      fs.writeFileSync(fd, data, encoding);
+    } else {
+      fs.writeFileSync(fd, data);
+    }
+    try {
+      fs.fchmodSync(fd, mode);
+    } catch {
+      fs.chmodSync(tmp, mode);
+    }
+    fs.closeSync(fd);
+    fd = undefined;
+    fs.renameSync(tmp, targetPath);
+  } catch (error) {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+    }
+    unlinkBestEffort(tmp);
+    throw error;
+  }
 }
 
 /**

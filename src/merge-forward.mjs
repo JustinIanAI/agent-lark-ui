@@ -157,10 +157,15 @@ function fallbackText(reason) {
  * the timer stays referenced until settlement so the deadline can always fire,
  * and is cleared on both settlement branches so settled calls never hold the
  * event loop open.
+ * @param {Promise<any>} promise
+ * @param {number} ms
+ * @param {() => void} [onTimeout]
+ * @returns {Promise<any>}
  */
-function withDeadline(promise, ms) {
+function withDeadline(promise, ms, onTimeout) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
+      onTimeout?.();
       reject(new Error(`im.message.get timed out after ${ms}ms`));
     }, ms);
     promise.then(
@@ -208,12 +213,16 @@ export async function expandMergeForward({
     return { ok: false, text: fallbackText('im.message.get is not configured'), messageIds: [] };
   }
 
-  const startedAt = Date.now();
-  const remainingMs = () => Math.max(1, timeoutMs - (Date.now() - startedAt));
+  const startedAt = performance.now();
+  let budgetExpired = false;
+  const remainingMs = () => Math.max(1, Math.ceil(timeoutMs - (performance.now() - startedAt)));
+  const markBudgetExpired = () => {
+    budgetExpired = true;
+  };
 
   let response;
   try {
-    response = await withDeadline(Promise.resolve(getMessage(rootId)), remainingMs());
+    response = await withDeadline(Promise.resolve(getMessage(rootId)), remainingMs(), markBudgetExpired);
   } catch (error) {
     return { ok: false, text: fallbackText(safeReason(error, redact)), messageIds: [] };
   }
@@ -266,7 +275,7 @@ export async function expandMergeForward({
   const concurrencyLimit = Number.isFinite(maxConcurrency)
     ? Math.max(1, Math.floor(maxConcurrency))
     : DEFAULT_MERGE_FORWARD_MAX_CONCURRENCY;
-  const isExpired = () => Date.now() - startedAt >= timeoutMs;
+  const isExpired = () => budgetExpired || performance.now() - startedAt >= timeoutMs;
 
   const mergeChildResponse = (nodeId, childResponse) => {
     if (!isApiSuccess(childResponse)) return;
@@ -316,7 +325,7 @@ export async function expandMergeForward({
           nextIndex += 1;
           let childResponse;
           try {
-            childResponse = await withDeadline(Promise.resolve(getMessage(nodeId)), remainingMs());
+            childResponse = await withDeadline(Promise.resolve(getMessage(nodeId)), remainingMs(), markBudgetExpired);
           } catch {
             continue; // a failing nested container is skipped, never fatal
           }

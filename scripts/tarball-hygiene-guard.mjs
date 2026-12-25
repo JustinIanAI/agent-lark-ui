@@ -86,6 +86,7 @@ const REQUIRED_SCRIPTS = {
   typecheck: 'npm run check:arch',
   lint: 'npm run check:leaks && npm run check:docs-onboarding && npm run check:links',
   build: 'npm run check:version && npm run check:tarball',
+  prepare: 'node scripts/install-git-hooks.mjs',
 };
 const REQUIRED_DEPENDENCY_NAME = '@larksuiteoapi/node-sdk';
 const EXPECTED_PUBLISH_CONFIG = { access: 'public', provenance: true };
@@ -222,7 +223,7 @@ function isAllowedPackPath(p) {
 
 function isForbiddenPackPath(p) {
   if (p === 'package-lock.json') return true;
-  if (/^(?:test|specs|scripts|\.github|\.git|\.runtime|\.loopx|node_modules)\//.test(p)) return true;
+  if (/^(?:test|specs|scripts|\.githooks|\.github|\.git|\.runtime|\.loopx|node_modules)\//.test(p)) return true;
   if (/(?:^|\/)\.env(?:\.|$)/.test(p) && p !== '.env.example') return true;
   if (/\.log$/.test(p) || /\.tgz$/.test(p)) return true;
   return false;

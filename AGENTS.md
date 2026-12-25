@@ -62,6 +62,19 @@ You can also run any individual guard script directly:
 - `npm run check:version` (`scripts/version-consistency-guard.mjs`) — verifies version consistency across `package.json`, docs, CLI `--version` outputs, and MCP server metadata.
 - `npm run check:tarball` (`scripts/tarball-hygiene-guard.mjs`) — validates `package.json` metadata/allowlists, packed file list, size limits, and tarball content hygiene.
 
+## Local Git Hooks (Pre-Commit)
+
+Running `npm install` or `npm ci` in a Git checkout executes the `prepare` lifecycle script (`node scripts/install-git-hooks.mjs`), which sets `git config --local core.hooksPath .githooks` automatically unless a custom `core.hooksPath` is already configured.
+
+- Every `git commit` runs `.githooks/pre-commit`, which executes `npm run lint` and `npm run typecheck` in strict mode (`set -eu`) and aborts the commit immediately on any non-zero exit code.
+- If you need to re-register the hook manually (for example, after clearing `core.hooksPath`), run:
+
+```bash
+node scripts/install-git-hooks.mjs
+```
+
+- Published npm packages and environments without `.git` skip hook registration cleanly with exit code `0`.
+
 ## Related Documentation
 
 - `docs/AGENT-ONBOARDING.md` — targets end users configuring `agent-lark-ui` with Feishu/Lark credentials (not contributor verification).
@@ -70,5 +83,5 @@ You can also run any individual guard script directly:
 ## Guardrails
 
 - Do not modify `package.json` `scripts`, `files`, `exports`, `bin`, or `dependencies` unless intentionally updating the corresponding expectations in `scripts/tarball-hygiene-guard.mjs`.
-- Keep `.github/` workflow files and `AGENTS.md` outside the npm package `files` allowlist so `npm run check:tarball` remains green.
-- Do not weaken, skip, or ignore non-zero exit codes from any verification script.
+- Keep `.githooks/`, `scripts/install-git-hooks.mjs`, `.github/` workflow files, and `AGENTS.md` outside the npm package `files` allowlist so `npm run check:tarball` remains green.
+- Do not weaken, skip, or ignore non-zero exit codes from any verification script or pre-commit hook.

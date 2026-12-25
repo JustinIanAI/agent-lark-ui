@@ -15,14 +15,22 @@
 import { DedupeCache } from './dedupe.mjs';
 import { createCardActionHandler } from './hitl-callback.mjs';
 import { HitlRequestStore } from './hitl-store.mjs';
-import { DEFAULT_INBOUND_GC_MS, PACKAGE_ROOT, resolveHitlStorePath } from './config.mjs';
+import {
+  DEFAULT_INBOUND_GC_MS,
+  DEFAULT_INBOUND_SWEEP_CONCURRENCY,
+  PACKAGE_ROOT,
+  resolveHitlStorePath,
+} from './config.mjs';
 import { createAuditLog } from './audit-metrics.mjs';
 import { createOutboxStore } from './outbox-store.mjs';
 import {
   createOutboxDeliverer,
   createOutboxScheduler,
 } from './outbox-runtime.mjs';
-import { scrubConfiguredSecrets } from './security/redact.mjs';
+import {
+  redactSensitiveText,
+  scrubConfiguredSecrets,
+} from './security/redact.mjs';
 import { downloadMessageImage } from './media.mjs';
 import { extractMessageText, hasBotMention } from './messages.mjs';
 import {
@@ -51,6 +59,8 @@ import {
 } from './context-hint.mjs';
 
 export { DEFAULT_INBOUND_GC_MS };
+
+export const DEFAULT_MEDIA_DOWNLOAD_CONCURRENCY = 4;
 
 /** Service secrets that must never appear in an expansion failure reason. */
 function mergeForwardSecrets(config) {
@@ -255,6 +265,23 @@ export function createIncomingHandler({
     typeof sleep === 'function' ? sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const logSecrets = () => mergeForwardSecrets(config);
   const redactError = (error) => sanitizeError(error, { secrets: logSecrets() });
+  const sanitizeFailureReason = (error) => {
+    const redacted = redactError(error);
+    const rawMessage = typeof redacted?.message === 'string' ? redacted.message : '';
+    const cleaned = redactSensitiveText(rawMessage)
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 200);
+    if (!cleaned) return 'unknown error';
+    if (cleaned === '[object Object]' && error !== null && typeof error === 'object') {
+      try {
+        if (typeof error.message !== 'string') return 'unknown error';
+      } catch {
+        return 'unknown error';
+      }
+    }
+    return cleaned;
+  };
 
   function track(promise) {
     const started = Promise.resolve(promise)
@@ -268,6 +295,128 @@ export function createIncomingHandler({
       });
     work.add(started);
     return started;
+  }
+
+  function scheduleAckReaction(messageId, { defer = false } = {}) {
+    if (!config.ackEmoji || typeof ackReaction !== 'function') return null;
+    const run = () => {
+      try {
+        return Promise.resolve(
+          ackReaction({
+            messageId,
+            emoji: config.ackEmoji,
+          }),
+        );
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    };
+    const task = defer
+      ? new Promise((resolve) => setImmediate(resolve)).then(run)
+      : run();
+    return track(
+      task.catch((error) => {
+        // Reactions are cosmetic; never block the actual forward or persist path.
+        logger?.warn?.('Feishu acknowledgement reaction failed (non-fatal)', {
+          error: redactError(error),
+          message_id: messageId,
+        });
+      }),
+    );
+  }
+
+  async function resolveInboundImages({
+    messageId,
+    images,
+    failFast = false,
+    concurrency = DEFAULT_MEDIA_DOWNLOAD_CONCURRENCY,
+  }) {
+    if (config.mediaEnabled === false || !Array.isArray(images) || images.length === 0) {
+      return { attachments: [], notes: [] };
+    }
+    const slots = new Array(images.length);
+    const parsedLimit = Number(concurrency);
+    const limit = Math.max(
+      1,
+      Math.min(
+        images.length,
+        Number.isFinite(parsedLimit) && parsedLimit >= 1
+          ? Math.trunc(parsedLimit)
+          : DEFAULT_MEDIA_DOWNLOAD_CONCURRENCY,
+      ),
+    );
+    let nextIndex = 0;
+    let firstError = null;
+
+    async function downloadOne(image) {
+      if (typeof downloadImage === 'function') {
+        return downloadImage({
+          messageId,
+          imageKey: image.imageKey,
+        });
+      }
+      if (client) {
+        return downloadMessageImage({
+          client,
+          messageId,
+          imageKey: image.imageKey,
+          mediaDir: config.mediaDir,
+          maxBytes: config.mediaMaxBytes,
+          ttlMs: config.mediaTtlMs,
+          maxFiles: config.mediaMaxFiles,
+          streamTimeoutMs: config.mediaStreamTimeoutMs,
+          logger,
+        });
+      }
+      throw new Error('image downloader is not configured');
+    }
+
+    async function runWorker() {
+      while (true) {
+        if (failFast && firstError) return;
+        const index = nextIndex;
+        if (index >= images.length) return;
+        nextIndex += 1;
+        const image = images[index];
+        try {
+          const downloaded = await downloadOne(image);
+          slots[index] = {
+            attachment: downloaded,
+            note: `[image: ${downloaded.path}]`,
+          };
+        } catch (error) {
+          if (failFast) {
+            if (!firstError) firstError = error;
+            return;
+          }
+          const reason = sanitizeFailureReason(error);
+          slots[index] = {
+            attachment: null,
+            note: `[image download failed: ${image.imageKey} — ${reason}]`,
+          };
+          logger?.warn?.('Feishu image download failed (non-fatal)', {
+            message_id: messageId,
+            image_key: image.imageKey,
+            error: redactError(error),
+          });
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: limit }, () => runWorker()));
+
+    if (failFast && firstError) {
+      throw firstError;
+    }
+
+    const attachments = [];
+    const notes = [];
+    for (const slot of slots) {
+      if (!slot) continue;
+      if (slot.attachment) attachments.push(slot.attachment);
+      if (slot.note) notes.push(slot.note);
+    }
+    return { attachments, notes };
   }
 
   async function enrichRecord(record) {
@@ -319,37 +468,17 @@ export function createIncomingHandler({
           });
         }
       }
-      const mediaEnabled = config.mediaEnabled !== false;
-      if (mediaEnabled && Array.isArray(extracted.images) && extracted.images.length > 0) {
-        const notes = [];
-        for (const image of extracted.images) {
-          let downloaded;
-          if (typeof downloadImage === 'function') {
-            downloaded = await downloadImage({
-              messageId: live.message_id,
-              imageKey: image.imageKey,
-            });
-          } else if (client) {
-            downloaded = await downloadMessageImage({
-              client,
-              messageId: live.message_id,
-              imageKey: image.imageKey,
-              mediaDir: config.mediaDir,
-              maxBytes: config.mediaMaxBytes,
-              ttlMs: config.mediaTtlMs,
-              maxFiles: config.mediaMaxFiles,
-              streamTimeoutMs: config.mediaStreamTimeoutMs,
-              logger,
-            });
-          } else {
-            throw new Error('image downloader is not configured');
-          }
-          attachments.push(downloaded);
-          notes.push(`[image: ${downloaded.path}]`);
-        }
-        if (notes.length > 0) {
-          text = text ? `${text}\n${notes.join('\n')}` : notes.join('\n');
-        }
+      const resolvedImages = await resolveInboundImages({
+        messageId: live.message_id,
+        images: extracted.images,
+        failFast: true,
+        concurrency: config.mediaDownloadConcurrency,
+      });
+      attachments.push(...resolvedImages.attachments);
+      if (resolvedImages.notes.length > 0) {
+        text = text
+          ? `${text}\n${resolvedImages.notes.join('\n')}`
+          : resolvedImages.notes.join('\n');
       }
       return inbox.completeEnrichment(live.message_id, {
         text,
@@ -360,7 +489,7 @@ export function createIncomingHandler({
       if (!claimed) return null;
       try {
         return inbox.failEnrichment(record.message_id, {
-          error: String(error?.message ?? error ?? 'enrichment failed'),
+          error: sanitizeFailureReason(error),
           at: nowMs(),
         });
       } catch {
@@ -859,19 +988,6 @@ export function createIncomingHandler({
       return { status: 'ignored_missing_message' };
     }
 
-    const dedupeKeys = dedupeKeysForEvent(data);
-    if (!dedupe.checkAndAddMany(dedupeKeys)) {
-      logger.info('Duplicate Feishu delivery ignored', {
-        event_id: data?.event_id,
-        message_id: message.message_id,
-      });
-      return { status: 'duplicate' };
-    }
-
-    const extracted = extractMessageText(message);
-    let text = extracted.text;
-    const attachments = [];
-
     if (config.allowedOpenIds.length === 0) {
       logger.warn(
         `Feishu message rejected: ALLOWED_USER_IDS is empty (fail-closed). Add this sender to .env to enable forwarding: ALLOWED_USER_IDS=${senderOpenId || '<open_id>'} (sender_open_id=${senderOpenId || '(unknown)'})`,
@@ -932,6 +1048,19 @@ export function createIncomingHandler({
       return { status: 'skipped_inbound_disabled', messageId: message.message_id };
     }
 
+    const dedupeKeys = dedupeKeysForEvent(data);
+    if (!dedupe.checkAndAddMany(dedupeKeys)) {
+      logger.info('Duplicate Feishu delivery ignored', {
+        event_id: data?.event_id,
+        message_id: message.message_id,
+      });
+      return { status: 'duplicate' };
+    }
+
+    const extracted = extractMessageText(message);
+    let text = extracted.text;
+    const attachments = [];
+
     if (inbox) {
       const record = inbox.enqueue({
         message_id: message.message_id,
@@ -946,18 +1075,7 @@ export function createIncomingHandler({
         mentions: Array.isArray(message.mentions) ? message.mentions : [],
         context_hint: deriveContextHint({ message, store: hitlStore }),
       });
-      if (config.ackEmoji && typeof ackReaction === 'function') {
-        track(
-          new Promise((resolve) => setImmediate(resolve))
-            .then(() => ackReaction({ messageId: message.message_id, emoji: config.ackEmoji }))
-            .catch((error) => {
-              logger.warn('Feishu acknowledgement reaction failed (non-fatal)', {
-                error: redactError(error),
-                message_id: message.message_id,
-              });
-            }),
-        );
-      }
+      scheduleAckReaction(message.message_id, { defer: true });
       schedule(record);
       return { status: 'persisted', record };
     }
@@ -1004,68 +1122,20 @@ export function createIncomingHandler({
 
     // Media download happens only after every access-control gate (allowlists,
     // chat allowlist and group mention requirement) has passed.
-    const mediaEnabled = config.mediaEnabled !== false;
-    if (mediaEnabled && Array.isArray(extracted.images) && extracted.images.length > 0) {
-      const notes = [];
-      for (const image of extracted.images) {
-        try {
-          let downloaded;
-          if (typeof downloadImage === 'function') {
-            downloaded = await downloadImage({
-              messageId: message.message_id,
-              imageKey: image.imageKey,
-            });
-          } else if (client) {
-            downloaded = await downloadMessageImage({
-              client,
-              messageId: message.message_id,
-              imageKey: image.imageKey,
-              mediaDir: config.mediaDir,
-              maxBytes: config.mediaMaxBytes,
-              ttlMs: config.mediaTtlMs,
-              maxFiles: config.mediaMaxFiles,
-              streamTimeoutMs: config.mediaStreamTimeoutMs,
-              logger,
-            });
-          } else {
-            throw new Error('image downloader is not configured');
-          }
-          attachments.push(downloaded);
-          notes.push(`[image: ${downloaded.path}]`);
-        } catch (error) {
-          const reason = String(error?.message ?? error ?? 'unknown error')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 200);
-          notes.push(
-            `[image download failed: ${image.imageKey} — ${reason || 'unknown error'}]`,
-          );
-          logger.warn('Feishu image download failed (non-fatal)', {
-            message_id: message.message_id,
-            image_key: image.imageKey,
-            error: redactError(error),
-          });
-        }
-      }
-      if (notes.length > 0) {
-        text = text ? `${text}\n${notes.join('\n')}` : notes.join('\n');
-      }
+    const resolvedImages = await resolveInboundImages({
+      messageId: message.message_id,
+      images: extracted.images,
+      failFast: false,
+      concurrency: config.mediaDownloadConcurrency,
+    });
+    attachments.push(...resolvedImages.attachments);
+    if (resolvedImages.notes.length > 0) {
+      text = text
+        ? `${text}\n${resolvedImages.notes.join('\n')}`
+        : resolvedImages.notes.join('\n');
     }
 
-    if (config.ackEmoji && typeof ackReaction === 'function') {
-      try {
-        await ackReaction({
-          messageId: message.message_id,
-          emoji: config.ackEmoji,
-        });
-      } catch (error) {
-        // Reactions are cosmetic; never block the actual forward.
-        logger.warn('Feishu acknowledgement reaction failed (non-fatal)', {
-          error: redactError(error),
-          message_id: message.message_id,
-        });
-      }
-    }
+    scheduleAckReaction(message.message_id);
 
     const payload = buildIncomingMessagePayload({
       message,
@@ -1206,6 +1276,104 @@ export function createIncomingHandler({
   return handleFeishuEvent;
 }
 
+function compareNewestFirst(a, b) {
+  return (
+    b.received_at - a.received_at ||
+    b.state_version - a.state_version ||
+    String(b.message_id).localeCompare(String(a.message_id))
+  );
+}
+
+async function sweepChat({
+  chatId,
+  chatTypeByChat,
+  inbox,
+  config,
+  client,
+  logger,
+  handler,
+  maxPages,
+  bootstrapMs,
+  nowValue,
+}) {
+  const cursor = inbox.sweepCursor(chatId);
+  const startTime = cursor > 0 ? cursor : bootstrapMs > 0 ? nowValue - bootstrapMs : nowValue;
+  const startTimeSeconds = Math.max(0, Math.floor(startTime / 1000));
+  const chatType = chatTypeByChat
+    ? chatTypeByChat.get(chatId) ?? ''
+    : inbox.listByChat(chatId).find((record) => record.chat_type)?.chat_type ?? '';
+  let pageToken;
+  const seenTokens = new Set();
+  let pages = 0;
+  let newest = cursor;
+  let aborted = false;
+  while (true) {
+    if (maxPages > 0 && pages >= maxPages) break;
+    pages += 1;
+    let response;
+    try {
+      response = await client.im.message.list({
+        params: {
+          container_id_type: 'chat',
+          container_id: chatId,
+          start_time: startTimeSeconds,
+          sort_type: 'ByCreateTimeAsc',
+          page_size: 50,
+          ...(pageToken ? { page_token: pageToken } : {}),
+        },
+      });
+    } catch (error) {
+      logger?.warn?.('inbound sweep page read failed; aborting chat', {
+        chat_id: chatId,
+        error: sanitizeError(error, { secrets: mergeForwardSecrets(config) }),
+      });
+      aborted = true;
+      break;
+    }
+    const data = response?.data ?? response ?? {};
+    const items = Array.isArray(data.items) ? data.items : [];
+    for (const item of items) {
+      const created = Number(item.create_time ?? item.createTime ?? 0);
+      if (item?.deleted === true) {
+        // Deleted items (including recalled messages absent from visible
+        // history) are skipped: never normalized or handed to the handler,
+        // while still advancing the watermark past them.
+        if (created > newest) newest = created;
+        continue;
+      }
+      if (cursor > 0 && created && created <= cursor) continue;
+      const event = normalizeSweepListItem(item, { chatId, chatType: item.chat_type ?? chatType });
+      if (typeof handler === 'function') {
+        try {
+          await handler(event);
+        } catch (error) {
+          logger?.warn?.('inbound sweep enqueue failed; aborting chat without advancing cursor', {
+            chat_id: chatId,
+            message_id: item?.message_id,
+            error: sanitizeError(error, { secrets: mergeForwardSecrets(config) }),
+          });
+          aborted = true;
+          break;
+        }
+      }
+      if (created > newest) newest = created;
+    }
+    if (aborted) break;
+    const nextToken = data.page_token ?? data.pageToken;
+    if (nextToken && seenTokens.has(nextToken)) {
+      aborted = true;
+      break;
+    }
+    if (nextToken) seenTokens.add(nextToken);
+    if (!data.has_more || !nextToken) break;
+    pageToken = nextToken;
+  }
+  if (!aborted && (newest !== cursor || cursor === 0)) {
+    const nextCursor = newest !== cursor ? newest : cursor > 0 ? cursor : startTime;
+    inbox.sweepCursor(chatId, { at: nextCursor, chatType });
+  }
+}
+
 /**
  * Watermark reconciliation sweep: per-chat cursors, shared gates, bounded paging.
  */
@@ -1236,89 +1404,62 @@ export async function runInboundSweep({
       if (id) chats.add(id);
     }
   }
-  for (const id of inbox.listChatIds()) chats.add(id);
+  let chatTypeByChat = null;
+  if (typeof inbox.snapshot === 'function') {
+    const snapshotRecords = inbox.snapshot();
+    chatTypeByChat = new Map();
+    const bestRecordByChat = new Map();
+    if (Array.isArray(snapshotRecords)) {
+      for (const record of snapshotRecords) {
+        const chatId = record?.chat_id;
+        if (!chatId) continue;
+        chats.add(chatId);
+        if (!record.chat_type) continue;
+        const currentBest = bestRecordByChat.get(chatId);
+        if (!currentBest || compareNewestFirst(record, currentBest) < 0) {
+          bestRecordByChat.set(chatId, record);
+          chatTypeByChat.set(chatId, record.chat_type);
+        }
+      }
+    }
+  } else {
+    for (const id of inbox.listChatIds()) chats.add(id);
+  }
+  const chatIds = [...chats];
+  if (chatIds.length === 0) return { chats: 0 };
+
   const maxPages = Number(config.inboundSweepMaxPages ?? 20);
   const bootstrapMs = Number(config.inboundSweepBootstrapMs ?? 86_400_000);
+  const rawConcurrency = Number(
+    config.inboundSweepConcurrency ?? DEFAULT_INBOUND_SWEEP_CONCURRENCY,
+  );
+  const concurrency = Number.isFinite(rawConcurrency)
+    ? Math.floor(rawConcurrency)
+    : DEFAULT_INBOUND_SWEEP_CONCURRENCY;
+  const workerCount = Math.max(1, Math.min(concurrency, chatIds.length));
   const nowValue = nowMs();
+
+  let nextIndex = 0;
   let swept = 0;
-  for (const chatId of chats) {
-    const cursor = inbox.sweepCursor(chatId);
-    const startTime = cursor > 0 ? cursor : bootstrapMs > 0 ? nowValue - bootstrapMs : nowValue;
-    const startTimeSeconds = Math.max(0, Math.floor(startTime / 1000));
-    const chatType =
-      inbox.listByChat(chatId).find((record) => record.chat_type)?.chat_type ?? '';
-    let pageToken;
-    const seenTokens = new Set();
-    let pages = 0;
-    let newest = cursor;
-    let aborted = false;
-    while (true) {
-      if (maxPages > 0 && pages >= maxPages) break;
-      pages += 1;
-      let response;
-      try {
-        response = await client.im.message.list({
-          params: {
-            container_id_type: 'chat',
-            container_id: chatId,
-            start_time: startTimeSeconds,
-            sort_type: 'ByCreateTimeAsc',
-            page_size: 50,
-            ...(pageToken ? { page_token: pageToken } : {}),
-          },
-        });
-      } catch (error) {
-        logger?.warn?.('inbound sweep page read failed; aborting chat', {
-          chat_id: chatId,
-          error: sanitizeError(error, { secrets: mergeForwardSecrets(config) }),
-        });
-        aborted = true;
-        break;
-      }
-      const data = response?.data ?? response ?? {};
-      const items = Array.isArray(data.items) ? data.items : [];
-      for (const item of items) {
-        const created = Number(item.create_time ?? item.createTime ?? 0);
-        if (item?.deleted === true) {
-          // Deleted items (including recalled messages absent from visible
-          // history) are skipped: never normalized or handed to the handler,
-          // while still advancing the watermark past them.
-          if (created > newest) newest = created;
-          continue;
-        }
-        if (cursor > 0 && created && created <= cursor) continue;
-        const event = normalizeSweepListItem(item, { chatId, chatType: item.chat_type ?? chatType });
-        if (typeof handler === 'function') {
-          try {
-            await handler(event);
-          } catch (error) {
-            logger?.warn?.('inbound sweep enqueue failed; aborting chat without advancing cursor', {
-              chat_id: chatId,
-              message_id: item?.message_id,
-              error: sanitizeError(error, { secrets: mergeForwardSecrets(config) }),
-            });
-            aborted = true;
-            break;
-          }
-        }
-        if (created > newest) newest = created;
-      }
-      if (aborted) break;
-      const nextToken = data.page_token ?? data.pageToken;
-      if (nextToken && seenTokens.has(nextToken)) {
-        aborted = true;
-        break;
-      }
-      if (nextToken) seenTokens.add(nextToken);
-      if (!data.has_more || !nextToken) break;
-      pageToken = nextToken;
+  const runWorker = async () => {
+    while (nextIndex < chatIds.length) {
+      const chatId = chatIds[nextIndex++];
+      await sweepChat({
+        chatId,
+        chatTypeByChat,
+        inbox,
+        config,
+        client,
+        logger,
+        handler,
+        maxPages,
+        bootstrapMs,
+        nowValue,
+      });
+      swept += 1;
     }
-    if (!aborted && (newest !== cursor || cursor === 0)) {
-      const nextCursor = newest !== cursor ? newest : cursor > 0 ? cursor : startTime;
-      inbox.sweepCursor(chatId, { at: nextCursor, chatType });
-    }
-    swept += 1;
-  }
+  };
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
   return { chats: swept };
 }
 

@@ -1838,3 +1838,388 @@ test('regression: startBridge() schedules inbox.gc(), sanitizes GC errors, and c
   assert.equal(callsAfterStop, 0, 'stopBackgroundTimers() must clear the GC timer');
 });
 
+test('regression: runInboundSweep performs 1 snapshot scan and matches listByChat newest-first chat_type', async (t) => {
+  const dir = tempDir(t);
+  let clock = 1_700_000_000_000;
+  let readdirCount = 0;
+  const inbox = createInboundInbox({
+    dir,
+    now: () => clock,
+    scrubber: (text) => text,
+    readdirSync: (target) => {
+      readdirCount += 1;
+      return fs.readdirSync(target);
+    },
+  });
+
+  // Seed 8 chats, including tie-breaking cases for newest non-empty chat_type:
+  // - oc_0: older non-empty 'group', newer empty '' -> must pick 'group'
+  // - oc_1: same received_at, higher state_version 'p2p' vs lower state_version 'group' -> must pick 'p2p'
+  // - oc_2: same received_at and state_version, higher message_id 'om_z' ('p2p') vs 'om_a' ('group') -> must pick 'p2p'
+  clock = 1_700_000_001_000;
+  inbox.enqueue({ message_id: 'om_c0_old', chat_id: 'oc_0', chat_type: 'group', text: 'old' });
+  clock = 1_700_000_002_000;
+  inbox.enqueue({ message_id: 'om_c0_new', chat_id: 'oc_0', chat_type: '', text: 'new empty type' });
+
+  clock = 1_700_000_003_000;
+  inbox.enqueue({ message_id: 'om_c1_v1', chat_id: 'oc_1', chat_type: 'group', text: 'v1' });
+  inbox.enqueue({ message_id: 'om_c1_v2', chat_id: 'oc_1', chat_type: 'p2p', text: 'v2' });
+  inbox.claimEnrichment('om_c1_v2', { at: clock }); // bumps state_version to 2
+
+  clock = 1_700_000_004_000;
+  inbox.enqueue({ message_id: 'om_a', chat_id: 'oc_2', chat_type: 'group', text: 'a' });
+  inbox.enqueue({ message_id: 'om_z', chat_id: 'oc_2', chat_type: 'p2p', text: 'z' });
+
+  for (let i = 3; i < 8; i += 1) {
+    clock = 1_700_000_005_000 + i;
+    inbox.enqueue({ message_id: `om_c${i}`, chat_id: `oc_${i}`, chat_type: 'group', text: 'hi' });
+  }
+
+  let snapshotCalls = 0;
+  let listChatIdsCalls = 0;
+  let listByChatCalls = 0;
+  const origSnapshot = inbox.snapshot.bind(inbox);
+  const trackedInbox = {
+    ...inbox,
+    snapshot() {
+      snapshotCalls += 1;
+      return origSnapshot();
+    },
+    listChatIds() {
+      listChatIdsCalls += 1;
+      return inbox.listChatIds();
+    },
+    listByChat(chatId) {
+      listByChatCalls += 1;
+      return inbox.listByChat(chatId);
+    },
+  };
+
+  const { logger } = captureLogger();
+  const seenChatTypes = new Map();
+  const client = {
+    im: {
+      message: {
+        list: async ({ params }) => ({
+          data: {
+            has_more: false,
+            items: [
+              listItem({
+                message_id: `om_swept_${params.container_id}`,
+                chat_id: params.container_id,
+                chat_type: undefined,
+                create_time: 1_700_000_010_000,
+              }),
+            ],
+          },
+        }),
+      },
+    },
+  };
+
+  readdirCount = 0;
+  const res = await runInboundSweep({
+    inbox: trackedInbox,
+    config: makeConfig({ allowedChatIds: [] }),
+    client,
+    logger,
+    handler: async (event) => {
+      seenChatTypes.set(event.message.chat_id, event.message.chat_type);
+      return { status: 'ignored' };
+    },
+    nowMs: () => 1_700_000_020_000,
+  });
+
+  assert.equal(res.chats, 8);
+  assert.equal(snapshotCalls, 1, 'runInboundSweep must call snapshot() exactly once');
+  assert.equal(listChatIdsCalls, 0, 'runInboundSweep must not call listChatIds() when snapshot() exists');
+  assert.equal(listByChatCalls, 0, 'runInboundSweep must not call listByChat() when snapshot() exists');
+  assert.equal(readdirCount, 1, 'runInboundSweep must execute exactly 1 directory scan across all chats');
+  assert.equal(seenChatTypes.get('oc_0'), 'group');
+  assert.equal(seenChatTypes.get('oc_1'), 'p2p');
+  assert.equal(seenChatTypes.get('oc_2'), 'p2p');
+  for (let i = 3; i < 8; i += 1) {
+    assert.equal(seenChatTypes.get(`oc_${i}`), 'group');
+  }
+});
+
+test('regression: runInboundSweep falls back to listChatIds and listByChat when test double omits snapshot()', async () => {
+  const { logger } = captureLogger();
+  let listChatIdsCalls = 0;
+  let listByChatCalls = 0;
+  const fakeInbox = {
+    listChatIds() {
+      listChatIdsCalls += 1;
+      return ['oc_fb'];
+    },
+    listByChat() {
+      listByChatCalls += 1;
+      return [{ chat_id: 'oc_fb', chat_type: 'p2p' }];
+    },
+    sweepCursor() {
+      return 0;
+    },
+  };
+  let observedChatType = null;
+  const client = {
+    im: {
+      message: {
+        list: async () => ({
+          data: {
+            has_more: false,
+            items: [listItem({ message_id: 'om_fb_1', chat_id: 'oc_fb', chat_type: undefined })],
+          },
+        }),
+      },
+    },
+  };
+  const res = await runInboundSweep({
+    inbox: fakeInbox,
+    config: makeConfig({ allowedChatIds: [] }),
+    client,
+    logger,
+    handler: async (event) => {
+      observedChatType = event.message.chat_type;
+      return { status: 'ignored' };
+    },
+    nowMs: () => 1_700_000_020_000,
+  });
+  assert.equal(res.chats, 1);
+  assert.equal(listChatIdsCalls, 1);
+  assert.equal(listByChatCalls, 1);
+  assert.equal(observedChatType, 'p2p');
+});
+
+test('runInboundSweep bounds concurrent list calls to inboundSweepConcurrency and keeps per-chat pagination sequential', async (t) => {
+  const inbox = makeInbox(t);
+  const { logger } = captureLogger();
+  const chatIds = ['oc_1', 'oc_2', 'oc_3', 'oc_4', 'oc_5', 'oc_6'];
+  const concurrencyLimit = 3;
+
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const perChatInFlight = new Map();
+  const maxPerChatInFlight = new Map();
+  const deliveredByChat = new Map();
+
+  const client = {
+    im: {
+      message: {
+        list: async ({ params }) => {
+          const chatId = params.container_id;
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          const chatCount = (perChatInFlight.get(chatId) ?? 0) + 1;
+          perChatInFlight.set(chatId, chatCount);
+          maxPerChatInFlight.set(chatId, Math.max(maxPerChatInFlight.get(chatId) ?? 0, chatCount));
+
+          await new Promise((resolve) => setTimeout(resolve, 15));
+
+          inFlight -= 1;
+          perChatInFlight.set(chatId, (perChatInFlight.get(chatId) ?? 1) - 1);
+
+          const chatNum = Number(chatId.slice(3));
+          const baseTime = 1_700_000_000_000 + chatNum * 1000;
+          if (!params.page_token) {
+            return {
+              data: {
+                has_more: true,
+                page_token: `tok_${chatId}_2`,
+                items: [
+                  listItem({
+                    message_id: `om_${chatId}_1`,
+                    chat_id: chatId,
+                    create_time: baseTime + 100,
+                  }),
+                ],
+              },
+            };
+          }
+          assert.equal(params.page_token, `tok_${chatId}_2`);
+          return {
+            data: {
+              has_more: false,
+              items: [
+                listItem({
+                  message_id: `om_${chatId}_2`,
+                  chat_id: chatId,
+                  create_time: baseTime + 200,
+                }),
+              ],
+            },
+          };
+        },
+      },
+    },
+  };
+
+  const result = await runInboundSweep({
+    inbox,
+    config: makeConfig({
+      allowedChatIds: chatIds,
+      inboundSweepConcurrency: concurrencyLimit,
+    }),
+    client,
+    logger,
+    handler: async (event) => {
+      const chatId = event.message.chat_id;
+      const list = deliveredByChat.get(chatId) ?? [];
+      list.push(event.message.message_id);
+      deliveredByChat.set(chatId, list);
+    },
+    nowMs: () => 1_700_000_100_000,
+  });
+
+  assert.equal(result.chats, chatIds.length);
+  assert.equal(maxInFlight, concurrencyLimit, 'should saturate up to concurrency limit without exceeding it');
+  for (const chatId of chatIds) {
+    assert.equal(maxPerChatInFlight.get(chatId), 1, `pages for ${chatId} must remain sequential`);
+    assert.deepEqual(deliveredByChat.get(chatId), [`om_${chatId}_1`, `om_${chatId}_2`]);
+    const chatNum = Number(chatId.slice(3));
+    assert.equal(inbox.sweepCursor(chatId), 1_700_000_000_000 + chatNum * 1000 + 200);
+  }
+});
+
+test('runInboundSweep isolates page-read and handler errors to failing chats while concurrent healthy chats advance', async (t) => {
+  const inbox = makeInbox(t);
+  const { lines, logger } = captureLogger();
+  const chatIds = ['oc_ok_1', 'oc_read_fail', 'oc_handler_fail', 'oc_ok_2'];
+
+  const client = {
+    im: {
+      message: {
+        list: async ({ params }) => {
+          const chatId = params.container_id;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          if (chatId === 'oc_read_fail') {
+            throw new Error('simulated Feishu list failure');
+          }
+          const ts =
+            chatId === 'oc_ok_1'
+              ? 1_700_000_001_000
+              : chatId === 'oc_ok_2'
+                ? 1_700_000_002_000
+                : 1_700_000_003_000;
+          return {
+            data: {
+              has_more: false,
+              items: [
+                listItem({
+                  message_id: `om_${chatId}`,
+                  chat_id: chatId,
+                  create_time: ts,
+                }),
+              ],
+            },
+          };
+        },
+      },
+    },
+  };
+
+  const result = await runInboundSweep({
+    inbox,
+    config: makeConfig({
+      allowedChatIds: chatIds,
+      inboundSweepConcurrency: 4,
+    }),
+    client,
+    logger,
+    handler: async (event) => {
+      if (event.message.chat_id === 'oc_handler_fail') {
+        throw new Error('simulated enqueue failure');
+      }
+    },
+    nowMs: () => 1_700_000_100_000,
+  });
+
+  assert.equal(result.chats, 4);
+  assert.equal(inbox.sweepCursor('oc_ok_1'), 1_700_000_001_000);
+  assert.equal(inbox.sweepCursor('oc_ok_2'), 1_700_000_002_000);
+  assert.equal(inbox.sweepCursor('oc_read_fail'), 0, 'page-read failure must not advance cursor');
+  assert.equal(inbox.sweepCursor('oc_handler_fail'), 0, 'handler failure must not advance cursor');
+  assert.ok(lines.some((line) => line.includes('inbound sweep page read failed; aborting chat')));
+  assert.ok(lines.some((line) => line.includes('inbound sweep enqueue failed; aborting chat without advancing cursor')));
+});
+
+test('runInboundSweep sweeps 8 chats significantly faster with concurrency 4 than concurrency 1', async (t) => {
+  const chatIds = Array.from({ length: 8 }, (_, idx) => `oc_bench_${idx + 1}`);
+  const pageDelayMs = 20;
+
+  async function measure(concurrency) {
+    const inbox = makeInbox(t);
+    const { logger } = captureLogger();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const client = {
+      im: {
+        message: {
+          list: async ({ params }) => {
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            await new Promise((resolve) => setTimeout(resolve, pageDelayMs));
+            inFlight -= 1;
+            const chatId = params.container_id;
+            if (!params.page_token) {
+              return {
+                data: {
+                  has_more: true,
+                  page_token: 'p2',
+                  items: [
+                    listItem({
+                      message_id: `om_${chatId}_1`,
+                      chat_id: chatId,
+                      create_time: 1_700_000_000_100,
+                    }),
+                  ],
+                },
+              };
+            }
+            return {
+              data: {
+                has_more: false,
+                items: [
+                  listItem({
+                    message_id: `om_${chatId}_2`,
+                    chat_id: chatId,
+                    create_time: 1_700_000_000_200,
+                  }),
+                ],
+              },
+            };
+          },
+        },
+      },
+    };
+    const start = performance.now();
+    const res = await runInboundSweep({
+      inbox,
+      config: makeConfig({
+        allowedChatIds: chatIds,
+        inboundSweepConcurrency: concurrency,
+      }),
+      client,
+      logger,
+      handler: async () => {},
+      nowMs: () => 1_700_000_100_000,
+    });
+    const elapsedMs = performance.now() - start;
+    assert.equal(res.chats, chatIds.length);
+    for (const chatId of chatIds) {
+      assert.equal(inbox.sweepCursor(chatId), 1_700_000_000_200);
+    }
+    return { elapsedMs, maxInFlight };
+  }
+
+  const serial = await measure(1);
+  const pooled = await measure(4);
+
+  assert.equal(serial.maxInFlight, 1);
+  assert.equal(pooled.maxInFlight, 4);
+  assert.ok(
+    pooled.elapsedMs < serial.elapsedMs * 0.6,
+    `expected K=4 (${pooled.elapsedMs.toFixed(1)}ms) to be significantly faster than K=1 (${serial.elapsedMs.toFixed(1)}ms)`,
+  );
+});
+
+

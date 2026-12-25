@@ -1062,3 +1062,60 @@ test('V11-T3: explicit and invalid early flush/append merge env values parse fai
   assert.equal(on.inboundEarlyFlush, true);
   assert.equal(on.inboundAppendMerge, true);
 });
+
+test('AGENT_LARK_INBOUND_SWEEP_CONCURRENCY defaults to 4 when inbox enabled, null when disabled, and validates >= 1', (t) => {
+  const dir = tempDir(t);
+  const inboxPath = path.join(dir, 'inbound');
+  const envFile = writeEnv(dir, BASE_ENV);
+
+  const disabled = loadConfig({
+    env: { AGENT_LARK_INBOUND_SWEEP_CONCURRENCY: '8' },
+    envFile,
+  });
+  assert.equal(disabled.inboundSweepConcurrency, null);
+  assert.equal(describeConfig(disabled).inbound_sweep_concurrency, null);
+
+  const defaults = loadConfig({
+    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxPath },
+    envFile,
+  });
+  assert.equal(defaults.inboundSweepConcurrency, 4);
+  assert.equal(describeConfig(defaults).inbound_sweep_concurrency, 4);
+
+  const custom = loadConfig({
+    env: {
+      AGENT_LARK_INBOUND_INBOX_DIR: inboxPath,
+      AGENT_LARK_INBOUND_SWEEP_CONCURRENCY: '8',
+    },
+    envFile,
+  });
+  assert.equal(custom.inboundSweepConcurrency, 8);
+  assert.equal(describeConfig(custom).inbound_sweep_concurrency, 8);
+
+  const min = loadConfig({
+    env: {
+      AGENT_LARK_INBOUND_INBOX_DIR: inboxPath,
+      AGENT_LARK_INBOUND_SWEEP_CONCURRENCY: '1',
+    },
+    envFile,
+  });
+  assert.equal(min.inboundSweepConcurrency, 1);
+
+  for (const invalid of ['0', '-1', 'abc', '1.5']) {
+    assert.throws(
+      () =>
+        loadConfig({
+          env: {
+            AGENT_LARK_INBOUND_INBOX_DIR: inboxPath,
+            AGENT_LARK_INBOUND_SWEEP_CONCURRENCY: invalid,
+          },
+          envFile,
+        }),
+      (error) =>
+        error instanceof ConfigError &&
+        /AGENT_LARK_INBOUND_SWEEP_CONCURRENCY/.test(error.message),
+      `AGENT_LARK_INBOUND_SWEEP_CONCURRENCY=${invalid}`,
+    );
+  }
+});
+

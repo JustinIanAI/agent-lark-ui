@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto';
 import {
   parseActionValue,
   PROTOCOL_VERSION,
+  REQUEST_ID_RE,
   SUPPORTED_PROTOCOLS,
 } from './hitl-protocol.mjs';
 import {
@@ -717,6 +718,14 @@ export function createCardActionHandler({
 
     const recordId = parsedValue?.request_id ?? requestId;
     if (!recordId) return toast('error', '无法识别的决策协议');
+    if (!REQUEST_ID_RE.test(recordId)) {
+      logger?.warn?.('Feishu card action references an invalid request_id', {
+        request_id: recordId,
+        operator_open_id: operatorOpenId,
+        event_id: eventId || null,
+      });
+      return toast('error', '该决策不存在或已失效');
+    }
 
     // 3. Local state lookup and idempotency checks (all synchronous).
     let record = hitlStore.get(recordId);

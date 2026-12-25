@@ -18,6 +18,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { redactSensitiveText } from './security/redact.mjs';
+
 export const DEFAULT_MEDIA_MAX_BYTES = 10 * 1024 * 1024;
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 export const DEFAULT_MEDIA_TTL_MS = 24 * 60 * 60 * 1000;
@@ -150,9 +152,39 @@ function buildMediaFilename(messageId, imageKey, ext) {
  *
  * @param {string} mediaDir
  * @param {{ttlMs?: number, maxFiles?: number, now?: number|(() => number)}} [options]
- * @returns {{removed: number, remaining: number}}
+ * @returns {Promise<{removed: number, remaining: number}>}
  */
-export function pruneMediaDir(
+const activePrunesByDir = new Map();
+
+export async function pruneMediaDir(
+  mediaDir,
+  {
+    ttlMs = DEFAULT_MEDIA_TTL_MS,
+    maxFiles = DEFAULT_MEDIA_MAX_FILES,
+    now = Date.now,
+  } = {},
+) {
+  if (typeof mediaDir !== 'string' || mediaDir.trim() === '') {
+    return { removed: 0, remaining: 0 };
+  }
+  const dirKey = path.resolve(mediaDir);
+  const previous = activePrunesByDir.get(dirKey) ?? Promise.resolve();
+  const run = previous
+    .catch(() => {})
+    .then(() =>
+      pruneMediaDirOnce(mediaDir, { ttlMs, maxFiles, now }),
+    );
+  activePrunesByDir.set(dirKey, run);
+  try {
+    return await run;
+  } finally {
+    if (activePrunesByDir.get(dirKey) === run) {
+      activePrunesByDir.delete(dirKey);
+    }
+  }
+}
+
+async function pruneMediaDirOnce(
   mediaDir,
   {
     ttlMs = DEFAULT_MEDIA_TTL_MS,
@@ -161,11 +193,10 @@ export function pruneMediaDir(
   } = {},
 ) {
   const result = { removed: 0, remaining: 0 };
-  if (typeof mediaDir !== 'string' || mediaDir.trim() === '') return result;
 
   let names;
   try {
-    names = fs.readdirSync(mediaDir);
+    names = await fs.promises.readdir(mediaDir);
   } catch {
     return result;
   }
@@ -175,7 +206,7 @@ export function pruneMediaDir(
   for (const name of names) {
     const full = path.join(mediaDir, name);
     try {
-      const stat = fs.lstatSync(full);
+      const stat = await fs.promises.lstat(full);
       if (!stat.isFile()) continue;
       entries.push({ full, mtimeMs: stat.mtimeMs });
     } catch {
@@ -197,10 +228,14 @@ export function pruneMediaDir(
     const overLimit = kept.length >= limit;
     if (expired || overLimit) {
       try {
-        fs.unlinkSync(entry.full);
+        await fs.promises.unlink(entry.full);
         result.removed += 1;
         continue;
-      } catch {
+      } catch (error) {
+        if (error?.code === 'ENOENT') {
+          // Entry was already removed concurrently; do not count as remaining.
+          continue;
+        }
         // Fall through and count it as remaining when unlink fails.
       }
     }
@@ -385,7 +420,7 @@ async function readViaWriteFile(
           },
         );
     });
-    const stat = fs.lstatSync(tmpPath);
+    const stat = await fs.promises.lstat(tmpPath);
     if (!stat.isFile()) {
       throw new MediaError(`${label}: SDK writeFile did not produce a regular file.`, {
         code: 'MEDIA_DOWNLOAD_FAILED',
@@ -402,7 +437,7 @@ async function readViaWriteFile(
         { code: 'MEDIA_TOO_LARGE' },
       );
     }
-    return fs.readFileSync(tmpPath);
+    return await fs.promises.readFile(tmpPath);
   } catch (error) {
     if (error instanceof MediaError) throw error;
     throw new MediaError(
@@ -412,7 +447,7 @@ async function readViaWriteFile(
   } finally {
     clearDeadline();
     try {
-      fs.rmSync(tmpPath, { force: true });
+      await fs.promises.rm(tmpPath, { force: true });
     } catch {
       // Best-effort temp cleanup.
     }
@@ -518,23 +553,23 @@ export async function downloadMessageImage({
     });
   } catch (error) {
     throw new MediaError(
-      `Failed to download ${label}: ${error?.message ?? error}`,
+      `Failed to download ${label}: ${redactSensitiveText(error?.message ?? error ?? 'unknown error')}`,
       { code: 'MEDIA_DOWNLOAD_FAILED', cause: error },
     );
   }
 
   if (response && typeof response.code === 'number' && response.code !== 0) {
     throw new MediaError(
-      `Feishu messageResource.get rejected ${label}: code=${response.code} msg=${response.msg ?? 'unknown'}`,
+      `Feishu messageResource.get rejected ${label}: code=${response.code} msg=${redactSensitiveText(response.msg ?? 'unknown')}`,
       { code: 'MEDIA_API_ERROR' },
     );
   }
 
   try {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
   } catch (error) {
     throw new MediaError(
-      `Cannot create media directory ${dir}: ${error?.message ?? error}`,
+      `Cannot create media directory ${dir}: ${redactSensitiveText(error?.message ?? error ?? 'unknown error')}`,
       { code: 'MEDIA_WRITE_FAILED', cause: error },
     );
   }
@@ -566,32 +601,32 @@ export async function downloadMessageImage({
   );
 
   try {
-    fs.writeFileSync(tmpPath, buffer, { mode: 0o600, flag: 'wx' });
+    await fs.promises.writeFile(tmpPath, buffer, { mode: 0o600, flag: 'wx' });
     try {
-      fs.chmodSync(tmpPath, 0o600);
+      await fs.promises.chmod(tmpPath, 0o600);
     } catch {
       // Best-effort hardening; the file mode is already 0o600.
     }
-    fs.renameSync(tmpPath, finalPath);
+    await fs.promises.rename(tmpPath, finalPath);
     try {
-      fs.chmodSync(finalPath, 0o600);
+      await fs.promises.chmod(finalPath, 0o600);
     } catch {
       // Best-effort hardening.
     }
   } catch (error) {
     try {
-      fs.rmSync(tmpPath, { force: true });
+      await fs.promises.rm(tmpPath, { force: true });
     } catch {
       // Best-effort temp cleanup.
     }
     throw new MediaError(
-      `Failed to write cached image ${finalPath}: ${error?.message ?? error}`,
+      `Failed to write cached image ${finalPath}: ${redactSensitiveText(error?.message ?? error ?? 'unknown error')}`,
       { code: 'MEDIA_WRITE_FAILED', cause: error },
     );
   }
 
   try {
-    const pruned = pruneMediaDir(dir, {
+    const pruned = await pruneMediaDir(dir, {
       ttlMs,
       maxFiles,
       now: typeof now === 'function' ? now() : now,

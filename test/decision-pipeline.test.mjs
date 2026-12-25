@@ -23,6 +23,10 @@ import { createInboundInbox } from '../src/inbound-inbox.mjs';
 import { createMcpServer } from '../src/mcp-server.mjs';
 import { createTemplateCatalog } from '../src/templates/index.mjs';
 import { INFO_REQUEST_MINIMAL_EXAMPLE } from '../src/templates/info-request.mjs';
+import {
+  getSanitizeTelemetry,
+  sanitizeTemplatePayload,
+} from '../src/templates/sanitize.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -148,7 +152,7 @@ test('applyIntentToCard is defined only in src/decision-pipeline.mjs (zero copie
   assert.equal(card.header.template, 'blue', 'must not mutate input card');
 });
 
-test('live MCP send with template and allowed_approvers validates payload and attaches authorization badge once', async (t) => {
+test('live MCP send with template and allowed_approvers re-sanitizes mutated objects and attaches authorization badge once', async (t) => {
   const dir = tmpDir(t);
   const { client, created } = createMockClient('om_mcp_once_1');
   const counts = { validate: 0, badge: 0 };
@@ -183,13 +187,63 @@ test('live MCP send with template and allowed_approvers validates payload and at
 
   assert.equal(res.result.isError, false, JSON.stringify(res.payload));
   assert.equal(res.payload.ok, true);
-  assert.equal(counts.validate, 1, 'payload validation must run exactly once');
+  assert.equal(
+    counts.validate,
+    2,
+    're-validation must run fail-closed after allowed_approvers / attachAuthorizationBadgeToCard mutates request and card',
+  );
   assert.equal(counts.badge, 1, 'attachAuthorizationBadgeToCard must run exactly once');
   assert.equal(created.length, 1);
 
   const sentCard = JSON.parse(created[0].data.content);
   assert.equal(sentCard.body.elements[0].content, AUTHORIZATION_INDICATOR);
   assert.ok(!JSON.stringify(sentCard).includes('ou_approver_a1'));
+});
+
+test('live MCP send of unmutated template with unchanged secrets runs payload sanitization and validation exactly once', async (t) => {
+  const dir = tmpDir(t);
+  const { client, created } = createMockClient('om_mcp_single_pass_1');
+  const counts = { validate: 0, badge: 0 };
+
+  const server = createMcpServer({
+    env: {},
+    config: {
+      appId: 'cli_test_app',
+      appSecret: 'sec_single_pass_secret',
+      webhookUrl: '',
+      hitlStorePath: path.join(dir, 'store.json'),
+    },
+    client,
+    sdk: {},
+    pipelineHooks: {
+      onValidatePayload: () => {
+        counts.validate += 1;
+      },
+      onAttachAuthorizationBadge: () => {
+        counts.badge += 1;
+      },
+    },
+  });
+
+  const before = getSanitizeTelemetry();
+  const res = await callTool(server, 1, 'send_decision_card', {
+    template: 'pr-review',
+    input: prReviewInput({ request_id: 'req_mcp_single_pass_1' }),
+    chat_id: 'oc_mcp_single_pass_chat',
+    dry_run: false,
+  });
+  const after = getSanitizeTelemetry();
+
+  assert.equal(res.result.isError, false, JSON.stringify(res.payload));
+  assert.equal(res.payload.ok, true);
+  assert.equal(counts.validate, 1, 'unmutated template with unchanged secrets validates once');
+  assert.equal(counts.badge, 0);
+  assert.equal(
+    after.payloadSanitizePassCount - before.payloadSanitizePassCount,
+    1,
+    'full MCP send of unmutated BaseDecisionTemplate runs sanitizeTemplatePayload once instead of four times',
+  );
+  assert.equal(created.length, 1);
 });
 
 test('live MCP send re-sanitizes when loadConfig introduces new secrets while still badging only once', async (t) => {
@@ -728,27 +782,29 @@ test('MCP and CLI parity for compileTemplateAsync, feed_dedup metadata, and inbo
   assert.equal(cliMock.created.length, 1);
 });
 
-test('hasNewSecrets and resanitizeCompiledPayloadIfNeeded skip redundant template work when secret set is unchanged', () => {
+test('hasNewSecrets and resanitizeCompiledPayloadIfNeeded skip stamped unchanged payloads and re-sanitize unstamped, mutated, or expanded-secret payloads', () => {
   assert.equal(hasNewSecrets(['a', 'b'], ['b', 'a']), false);
   assert.equal(hasNewSecrets(['a'], ['a', 'c']), true);
 
   let validateCalls = 0;
-  const req = {
+  const rawReq = {
     request_id: 'req_resan_1',
     source_bot: 'bot',
     kind: 'approval',
     title: 'Title',
     summary: 'Summary',
   };
-  const card = {
+  const rawCard = {
     schema: '2.0',
     header: { template: 'blue', title: { tag: 'plain_text', content: 'Title' } },
     body: { elements: [] },
   };
+  const stampedReq = sanitizeTemplatePayload(rawReq, ['sec_1']);
+  const stampedCard = sanitizeTemplatePayload(rawCard, ['sec_1']);
 
   const skipped = resanitizeCompiledPayloadIfNeeded({
-    request: req,
-    card,
+    request: stampedReq,
+    card: stampedCard,
     isTemplate: true,
     previousSecrets: ['sec_1'],
     nextSecrets: ['sec_1'],
@@ -758,9 +814,39 @@ test('hasNewSecrets and resanitizeCompiledPayloadIfNeeded skip redundant templat
   assert.equal(skipped.resanitized, false);
   assert.equal(validateCalls, 0);
 
+  // Unstamped objects must fail closed and re-sanitize even when secrets match.
+  const unstamped = resanitizeCompiledPayloadIfNeeded({
+    request: { ...rawReq, summary: 'leaked sec_1' },
+    card: rawCard,
+    isTemplate: true,
+    previousSecrets: ['sec_1'],
+    nextSecrets: ['sec_1'],
+    hooks: { onValidatePayload: () => { validateCalls += 1; } },
+  });
+  assert.equal(unstamped.ok, true);
+  assert.equal(unstamped.resanitized, true);
+  assert.equal(validateCalls, 1);
+  assert.ok(!unstamped.request.summary.includes('sec_1'));
+
+  // Mutating a stamped card with applyIntentToCard invalidates its stamp.
+  const intentCard = applyIntentToCard(stampedCard, 'warning');
+  const intentResanitized = resanitizeCompiledPayloadIfNeeded({
+    request: stampedReq,
+    card: intentCard,
+    isTemplate: true,
+    previousSecrets: ['sec_1'],
+    nextSecrets: ['sec_1'],
+    hooks: { onValidatePayload: () => { validateCalls += 1; } },
+  });
+  assert.equal(intentResanitized.ok, true);
+  assert.equal(intentResanitized.resanitized, true);
+  assert.equal(validateCalls, 2);
+  assert.equal(intentResanitized.card.header.template, 'orange');
+
+  // Expanding secrets invalidates stamped payloads.
   const ran = resanitizeCompiledPayloadIfNeeded({
-    request: { ...req, summary: 'contains sec_2' },
-    card,
+    request: sanitizeTemplatePayload({ ...rawReq, summary: 'contains sec_2' }, ['sec_1']),
+    card: stampedCard,
     isTemplate: true,
     previousSecrets: ['sec_1'],
     nextSecrets: ['sec_1', 'sec_2'],
@@ -768,7 +854,7 @@ test('hasNewSecrets and resanitizeCompiledPayloadIfNeeded skip redundant templat
   });
   assert.equal(ran.ok, true);
   assert.equal(ran.resanitized, true);
-  assert.equal(validateCalls, 1);
+  assert.equal(validateCalls, 3);
   assert.ok(!ran.request.summary.includes('sec_2'));
 });
 

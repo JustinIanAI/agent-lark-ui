@@ -132,27 +132,36 @@ export function createOutboxWorker({
           maxAttempts: maxAttempts === undefined ? undefined : maxAttempts,
         },
       );
-      return updated?.state === 'dead_letter' ? 'dead_letter' : 'failed';
+      return updated?.state === 'dead_letter' ? 'dead_lettered' : 'failed';
     } catch (error) {
       if (isFencedError(error)) return 'fenced';
       throw error;
     }
   }
 
-  async function drainOnce() {
-    const claimed =
-      leaseMs !== undefined
-        ? store.claimNext(nowFn(), { leaseMs })
-        : store.claimNext(nowFn());
+  async function drainOnce({ claimStats = null } = {}) {
+    const stats = claimStats ?? { deadLettered: 0, skippedFuture: null };
+    const claimOpts = {
+      ...(leaseMs !== undefined ? { leaseMs } : {}),
+      stats,
+    };
+    const claimed = store.claimNext(nowFn(), claimOpts);
     // B1 guard: never deliver a terminal (dead_letter) entry.
     if (!claimed || claimed.state !== 'in_flight') {
-      return { claimed: 0, delivered: 0, failed: 0, fenced: 0 };
+      return {
+        claimed: 0,
+        delivered: 0,
+        failed: 0,
+        dead_lettered: stats.deadLettered,
+        fenced: 0,
+      };
     }
     const outcome = await deliverEntry(claimed);
     return {
       claimed: 1,
       delivered: outcome === 'delivered' ? 1 : 0,
-      failed: outcome === 'failed' || outcome === 'dead_letter' ? 1 : 0,
+      failed: outcome === 'failed' || outcome === 'dead_lettered' ? 1 : 0,
+      dead_lettered: stats.deadLettered + (outcome === 'dead_lettered' ? 1 : 0),
       fenced: outcome === 'fenced' ? 1 : 0,
       outbox_id: claimed.outbox_id,
     };
@@ -193,7 +202,7 @@ export function createOutboxWorker({
             summary.delivered += 1;
           } else if (outcome === 'failed') {
             summary.failed += 1;
-          } else if (outcome === 'dead_letter') {
+          } else if (outcome === 'dead_lettered') {
             summary.failed += 1;
             summary.dead_lettered += 1;
           }
@@ -210,6 +219,8 @@ export function createOutboxWorker({
       activeSlots.add(slotPromise);
     };
 
+    let lastSkippedFuture = null;
+
     for (;;) {
       while (activeSlots.size < concurrency) {
         if (signal?.aborted) {
@@ -223,15 +234,15 @@ export function createOutboxWorker({
           hitSafetyValve = true;
           break;
         }
-        const claimOpts = {};
+        const claimStats = { deadLettered: 0, skippedFuture: null };
+        const claimOpts = { stats: claimStats };
         if (leaseMs !== undefined) claimOpts.leaseMs = leaseMs;
         if (activeRequestIds.size > 0) claimOpts.excludeRequestIds = activeRequestIds;
-        const claimed =
-          Object.keys(claimOpts).length > 0
-            ? store.claimNext(nowFn(), claimOpts)
-            : store.claimNext(nowFn());
+        const claimed = store.claimNext(nowFn(), claimOpts);
+        summary.dead_lettered += claimStats.deadLettered;
         // B1 guard: never deliver a terminal (dead_letter) entry.
         if (!claimed || claimed.state !== 'in_flight') {
+          lastSkippedFuture = claimStats.skippedFuture;
           break;
         }
         launchEntry(claimed);
@@ -261,8 +272,13 @@ export function createOutboxWorker({
       throw firstError;
     }
 
-    if (!summary.cancelled && !hitSafetyValve && typeof store.status === 'function') {
-      summary.skipped_future = store.status().pending;
+    if (!summary.cancelled && !hitSafetyValve) {
+      summary.skipped_future =
+        lastSkippedFuture !== null
+          ? lastSkippedFuture
+          : typeof store.status === 'function'
+            ? store.status().pending
+            : 0;
     }
 
     return summary;

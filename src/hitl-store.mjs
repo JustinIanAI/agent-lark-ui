@@ -43,6 +43,7 @@ export const COMPACT_AFTER_RECORDS = 2000;
 export const COMPACT_MIN_AGE_MS = 60_000;
 export const RESOLVED_COMPACT_MIN_AGE_MS = 86_400_000;
 export const COMPACTED_STATUS = 'compacted';
+export const DEFAULT_MAX_KNOWN_COMPACTED_HASHES = 10_000;
 
 const TERMINAL_STATUSES = new Set(['resolved', 'applied', 'failed', 'expired', 'invalidated', 'cancelled']);
 const COMPACTION_STATUSES = new Set(['applied', 'failed', 'invalidated', 'cancelled', 'expired', 'resolved']);
@@ -77,6 +78,13 @@ export class HitlStoreError extends Error {
 function validateLeaseMs(value) {
   if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value) || value <= 0) {
     throw new HitlStoreError('processingLeaseMs must be a positive finite integer.');
+  }
+  return value;
+}
+
+function validateMaxKnownCompactedHashes(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value) || value <= 0) {
+    throw new HitlStoreError('maxKnownCompactedHashes must be a positive finite integer.');
   }
   return value;
 }
@@ -202,10 +210,8 @@ export class HitlRequestStore {
   #memory = new Map();
   #memoryGeneration = new Map();
   #memoryAllocations = new Map();
-  #crashCleanupDone = false;
   #knownCompactedHashes = new Set();
-  #lastCompactCheckCount = 0;
-  #lastCompactCheckMs = 0;
+  #maxKnownCompactedHashes;
   #legacyAbsent = false;
 
   /**
@@ -214,12 +220,14 @@ export class HitlRequestStore {
    * @param {() => (Date|string|number)} [options.now]
    * @param {number} [options.processingLeaseMs]
    * @param {(text: string) => string} [options.scrubber]
+   * @param {number} [options.maxKnownCompactedHashes]
    */
   constructor({
     filePath = null,
     now = () => new Date(),
     processingLeaseMs = DEFAULT_PROCESSING_LEASE_MS,
     scrubber = null,
+    maxKnownCompactedHashes = DEFAULT_MAX_KNOWN_COMPACTED_HASHES,
   } = {}) {
     this.#filePath = filePath ? path.resolve(filePath) : null;
     this.#storeDirPath = this.#filePath
@@ -227,6 +235,7 @@ export class HitlRequestStore {
       : null;
     this.#now = now;
     this.#processingLeaseMs = validateLeaseMs(processingLeaseMs);
+    this.#maxKnownCompactedHashes = validateMaxKnownCompactedHashes(maxKnownCompactedHashes);
     if (scrubber !== null && typeof scrubber !== 'function') {
       throw new HitlStoreError('scrubber must be a function.');
     }
@@ -243,6 +252,24 @@ export class HitlRequestStore {
 
   get processingLeaseMs() {
     return this.#processingLeaseMs;
+  }
+
+  get knownCompactedHashCount() {
+    return this.#knownCompactedHashes.size;
+  }
+
+  get maxKnownCompactedHashes() {
+    return this.#maxKnownCompactedHashes;
+  }
+
+  #rememberCompactedHash(hash) {
+    if (this.#knownCompactedHashes.has(hash)) return;
+    while (this.#knownCompactedHashes.size >= this.#maxKnownCompactedHashes) {
+      const oldest = this.#knownCompactedHashes.values().next().value;
+      if (oldest === undefined) break;
+      this.#knownCompactedHashes.delete(oldest);
+    }
+    this.#knownCompactedHashes.add(hash);
   }
 
   // -------------------------------------------------------------------------
@@ -514,7 +541,7 @@ export class HitlRequestStore {
       const id = highest.record.request_id;
       const compacted = highest.record.status === COMPACTED_STATUS;
       if (compacted) {
-        this.#knownCompactedHashes.add(hash);
+        this.#rememberCompactedHash(hash);
       }
       const revSet = [...new Set(files.map((entry) => entry.revision))].sort((a, b) => a - b);
       result.set(id, {
@@ -634,9 +661,9 @@ export class HitlRequestStore {
       return state.found && !state.compacted ? normalizeRecord(state.record) : null;
     }
     const state = this.#readState(requestId);
-    const legacy = this.#legacyAbsent ? null : this.#readLegacyFile();
     if (state.compacted) return null;
     if (state.found) return normalizeRecord(state.record);
+    const legacy = this.#legacyAbsent ? null : this.#readLegacyFile();
     if (!legacy) return null;
     const raw = legacy.requests.get(requestId);
     if (!raw || typeof raw !== 'object') return null;
@@ -935,6 +962,7 @@ export class HitlRequestStore {
   }
 
   #cleanupCompactedLeftovers(rootNames) {
+    let cleaned = 0;
     const groups = this.#collectActiveRevisionFiles(rootNames, {
       includeKnownCompacted: true,
     });
@@ -976,57 +1004,31 @@ export class HitlRequestStore {
       if (!highest.isTombstoneDir) {
         this.#moveTombstoneToShard(groupHash, highest.revision, highest.file);
       }
-      this.#knownCompactedHashes.add(groupHash);
-      for (const lower of toUnlink) unlinkBestEffort(lower);
-    }
-  }
-
-  #afterWrite(opNow, { subjectHash = null } = {}) {
-    if (!this.#filePath) return;
-    const names = this.#readdirSafe(this.#storeDirPath);
-    if (!names) return;
-    const realNowMs = Date.now();
-    const nowMs = isoMs(opNow, realNowMs);
-    sweepOrphanTemps(this.#storeDirPath, names, {
-      prefixes: [TMP_FILE_PREFIX],
-      nowMs,
-      realNowMs,
-      maxAgeMs: ORPHAN_TMP_MAX_AGE_MS,
-      checkOwnerAlive: true,
-    });
-    if (!this.#crashCleanupDone) {
-      this.#crashCleanupDone = true;
-      this.#cleanupCompactedLeftovers(names);
-    }
-    this.#maybeCompact(nowMs, opNow, names, { subjectHash });
-  }
-
-  #maybeCompact(nowMs, opNow, namesOverride = null, { subjectHash = null } = {}) {
-    const names = namesOverride ?? this.#readdirSafe(this.#storeDirPath);
-    if (!names) return;
-    if (subjectHash) {
-      const subjectEntries = this.#listSubjectGenerationEntries(subjectHash, names);
-      if (subjectEntries.length > PRUNE_SUBJECT_GENERATIONS_THRESHOLD) {
-        this.#pruneSubjectGenerationsForEntries(subjectEntries, {
-          maxPrune: PRUNE_SUBJECT_GENERATIONS_BATCH,
-          rootNames: names,
-        });
+      this.#rememberCompactedHash(groupHash);
+      for (const lower of toUnlink) {
+        if (unlinkBestEffort(lower)) cleaned += 1;
       }
     }
-    const activeGroups = this.#collectActiveRevisionFiles(names);
-    if (activeGroups.size <= COMPACT_AFTER_RECORDS) return;
-    const growthSinceLastCheck = activeGroups.size - this.#lastCompactCheckCount;
-    const elapsedSinceLastCheck = nowMs - this.#lastCompactCheckMs;
-    if (
-      this.#lastCompactCheckCount > 0 &&
-      growthSinceLastCheck < 64 &&
-      elapsedSinceLastCheck >= 0 &&
-      elapsedSinceLastCheck < 60_000
-    ) {
-      return;
+    return cleaned;
+  }
+
+  #afterWrite(_opNow, { subjectHash = null } = {}) {
+    if (!this.#filePath || !subjectHash) return;
+    // Bounded single-subject generation pruning only (touches a single subject
+    // shard; never scans active shards or runs compaction on the write path).
+    const subjectEntries = this.#listSubjectGenerationEntries(subjectHash);
+    if (subjectEntries.length > PRUNE_SUBJECT_GENERATIONS_THRESHOLD) {
+      this.#pruneSubjectGenerationsForEntries(subjectEntries, {
+        maxPrune: PRUNE_SUBJECT_GENERATIONS_BATCH,
+      });
     }
-    this.#lastCompactCheckCount = activeGroups.size;
-    this.#lastCompactCheckMs = nowMs;
+  }
+
+  #compactEligibleRecords(nowMs, opNow, names) {
+    const activeGroups = this.#collectActiveRevisionFiles(names);
+    if (activeGroups.size <= COMPACT_AFTER_RECORDS) {
+      return { compacted: 0, prunedGenerations: 0 };
+    }
     const allGroups = this.#readAllRevisionGroups(names);
     const active = new Map();
     for (const [id, state] of allGroups.entries()) {
@@ -1034,7 +1036,6 @@ export class HitlRequestStore {
         // Lazily migrate any legacy flat or active-dir tombstone into tombstones/<shard>/.
         if (!state.isTombstoneDir && state.highestFile) {
           this.#moveTombstoneToShard(state.hash, state.revision, state.highestFile);
-          this.#lastCompactCheckCount = Math.max(0, this.#lastCompactCheckCount - 1);
         }
         continue;
       }
@@ -1044,7 +1045,9 @@ export class HitlRequestStore {
     for (const state of active.values()) {
       if (TERMINAL_STATUSES.has(state.record.status)) terminalCount += 1;
     }
-    if (terminalCount <= COMPACT_AFTER_RECORDS) return;
+    if (terminalCount <= COMPACT_AFTER_RECORDS) {
+      return { compacted: 0, prunedGenerations: 0 };
+    }
     const candidates = [];
     for (const [id, state] of active.entries()) {
       const record = state.record;
@@ -1060,6 +1063,7 @@ export class HitlRequestStore {
     }
     candidates.sort((left, right) => left.updatedMs - right.updatedMs || left.id.localeCompare(right.id));
     const excess = terminalCount - COMPACT_AFTER_RECORDS;
+    let compacted = 0;
     for (const candidate of candidates.slice(0, excess)) {
       const current = this.#readState(candidate.id);
       if (!current.found || current.compacted) continue;
@@ -1083,8 +1087,8 @@ export class HitlRequestStore {
       if (!pub.ok) continue;
       const hash = sha256Hex(candidate.id);
       this.#moveTombstoneToShard(hash, current.revision + 1, pub.path);
-      this.#knownCompactedHashes.add(hash);
-      this.#lastCompactCheckCount = Math.max(0, this.#lastCompactCheckCount - 1);
+      this.#rememberCompactedHash(hash);
+      compacted += 1;
       const actDir = activeShardDir(this.#storeDirPath, hash);
       for (let rev = 1; rev <= current.revision; rev += 1) {
         const padded = String(rev).padStart(6, '0');
@@ -1093,7 +1097,56 @@ export class HitlRequestStore {
         unlinkBestEffort(path.join(this.#storeDirPath, filename));
       }
     }
-    this.#pruneAllSubjectGenerations(names);
+    const prunedGenerations = this.#pruneAllSubjectGenerations(names);
+    return { compacted, prunedGenerations };
+  }
+
+  /**
+   * Explicit background maintenance: sweeps stale orphan `.tmp-*` files,
+   * cleans up crash-leftover lower revisions beneath valid tombstones, and
+   * compacts eligible terminal records above `COMPACT_AFTER_RECORDS`.
+   *
+   * Decoupled from the synchronous write path so Fast-ACK callbacks never
+   * block on 256-shard scans.
+   *
+   * @param {{ now?: Date|string|number }} [options]
+   */
+  maintain({ now } = {}) {
+    if (!this.#filePath) {
+      return { ok: true, compacted: 0, swept_temps: 0, cleaned_leftovers: 0, pruned_generations: 0 };
+    }
+    const opNow = now ?? this.#now();
+    const names = this.#readdirSafe(this.#storeDirPath);
+    if (!names) {
+      return { ok: true, compacted: 0, swept_temps: 0, cleaned_leftovers: 0, pruned_generations: 0 };
+    }
+    const realNowMs = Date.now();
+    const nowMs = isoMs(opNow, realNowMs);
+    const sweptTemps = sweepOrphanTemps(this.#storeDirPath, names, {
+      prefixes: [TMP_FILE_PREFIX],
+      nowMs,
+      realNowMs,
+      maxAgeMs: ORPHAN_TMP_MAX_AGE_MS,
+      checkOwnerAlive: true,
+    });
+    const cleanedLeftovers = this.#cleanupCompactedLeftovers(names);
+    const { compacted, prunedGenerations } = this.#compactEligibleRecords(nowMs, opNow, names);
+    return {
+      ok: true,
+      compacted,
+      swept_temps: sweptTemps,
+      cleaned_leftovers: cleanedLeftovers,
+      pruned_generations: prunedGenerations,
+    };
+  }
+
+  /**
+   * Alias for `maintain()` for callers expecting an explicit `compact()` API.
+   *
+   * @param {{ now?: Date|string|number }} [options]
+   */
+  compact(options = {}) {
+    return this.maintain(options);
   }
 
   // -------------------------------------------------------------------------
@@ -1199,11 +1252,6 @@ export class HitlRequestStore {
     const opNow = nowValue ?? this.#now();
     if (this.#filePath) {
       this.#migrateWritePath(opNow);
-      if (!this.#crashCleanupDone) {
-        this.#crashCleanupDone = true;
-        const names = this.#readdirSafe(this.#storeDirPath);
-        if (names) this.#cleanupCompactedLeftovers(names);
-      }
     }
     return fn(opNow);
   }
@@ -1347,7 +1395,7 @@ export class HitlRequestStore {
   }
 
   #pruneSubjectGenerationsForEntries(entries, { maxPrune = Infinity, rootNames = null } = {}) {
-    if (!entries || entries.length <= 1) return;
+    if (!entries || entries.length <= 1) return 0;
     const descending = [...entries].sort((a, b) => b.generation - a.generation);
     // Find the highest bound Gmax in descending order, stopping immediately once
     // found so we avoid scanning/parsing lower generations unnecessarily.
@@ -1369,7 +1417,7 @@ export class HitlRequestStore {
       gmaxIndex = i;
       break;
     }
-    if (gmax <= 0 || gmaxIndex < 0) return;
+    if (gmax <= 0 || gmaxIndex < 0) return 0;
     let pruned = 0;
     for (let i = gmaxIndex + 1; i < descending.length && pruned < maxPrune; i += 1) {
       const entry = descending[i];
@@ -1391,9 +1439,11 @@ export class HitlRequestStore {
         }
       }
     }
+    return pruned;
   }
 
   #pruneAllSubjectGenerations(rootNamesOverride = null) {
+    let totalPruned = 0;
     const bySubject = new Map();
     const scan = (scanDir, names) => {
       if (!names) return;
@@ -1423,8 +1473,9 @@ export class HitlRequestStore {
     scan(this.#storeDirPath, rootNames);
     for (const entries of bySubject.values()) {
       if (entries.length <= 1) continue;
-      this.#pruneSubjectGenerationsForEntries(entries);
+      totalPruned += this.#pruneSubjectGenerationsForEntries(entries);
     }
+    return totalPruned;
   }
 
   #computeBoundGmax(subject) {

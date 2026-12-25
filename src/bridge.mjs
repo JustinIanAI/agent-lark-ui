@@ -45,6 +45,7 @@ import { deriveContextHint, deriveContextHintFromRecord, normalizeContextHint } 
 export { DEFAULT_INBOUND_GC_MS };
 
 export const DEFAULT_MEDIA_DOWNLOAD_CONCURRENCY = 4;
+export const DEFAULT_HITL_MAINTAIN_MS = 300_000;
 
 /** Service secrets that must never appear in an expansion failure reason. */
 function mergeForwardSecrets(config) {
@@ -1636,6 +1637,8 @@ export async function startBridge({
   let tickTimer = null;
   let sweepTimer = null;
   let gcTimer = null;
+  let hitlMaintainTimer = null;
+  let hitlMaintainRunning = false;
   const scheduleSweep = createSweepScheduler(
     () =>
       runInboundSweep({
@@ -1673,6 +1676,10 @@ export async function startBridge({
     if (gcTimer) {
       clearInterval(gcTimer);
       gcTimer = null;
+    }
+    if (hitlMaintainTimer) {
+      clearInterval(hitlMaintainTimer);
+      hitlMaintainTimer = null;
     }
     outboxScheduler?.stop();
   };
@@ -1769,6 +1776,26 @@ export async function startBridge({
       }
     }, gcIntervalMs);
     if (typeof gcTimer.unref === 'function') gcTimer.unref();
+  }
+  const hitlMaintainIntervalMs =
+    config.hitlMaintainMs === undefined || config.hitlMaintainMs === null
+      ? DEFAULT_HITL_MAINTAIN_MS
+      : Number(config.hitlMaintainMs);
+  if (hitlStore.filePath && Number.isFinite(hitlMaintainIntervalMs) && hitlMaintainIntervalMs > 0) {
+    hitlMaintainTimer = setInterval(() => {
+      if (hitlMaintainRunning) return;
+      hitlMaintainRunning = true;
+      try {
+        hitlStore.maintain();
+      } catch (error) {
+        logger.warn('hitl store maintenance failed', {
+          error: sanitizeError(error, { secrets: configuredSecrets }),
+        });
+      } finally {
+        hitlMaintainRunning = false;
+      }
+    }, hitlMaintainIntervalMs);
+    if (typeof hitlMaintainTimer.unref === 'function') hitlMaintainTimer.unref();
   }
 
   return {

@@ -69,6 +69,7 @@ export function createOutboxDeliverer({
   webhookFormat = undefined,
   webhookTimeoutMs = undefined,
   webhookMaxRetries = undefined,
+  feishuApiTimeoutMs = undefined,
 } = {}) {
   const resolvedWebhookUrl =
     nonEmptyString(webhookUrl) || nonEmptyString(env?.AGENT_WEBHOOK_URL) || nonEmptyString(config?.webhookUrl);
@@ -101,6 +102,11 @@ export function createOutboxDeliverer({
     nonEmptyString(env?.LARK_APP_SECRET) || nonEmptyString(env?.FEISHU_APP_SECRET) || nonEmptyString(config?.appSecret);
 
   const resolvedFeishuDomain = config?.feishuDomain ?? 'feishu';
+  const resolvedFeishuApiTimeoutMs =
+    parseOptionalPositiveInt(feishuApiTimeoutMs) ??
+    parseOptionalPositiveInt(env?.FEISHU_API_TIMEOUT_MS) ??
+    parseOptionalPositiveInt(env?.AGENT_FEISHU_API_TIMEOUT_MS) ??
+    parseOptionalPositiveInt(config?.feishuApiTimeoutMs);
   const delivererSecrets = [resolvedWebhookUrl, resolvedAppSecret].filter(Boolean);
 
   let cachedClient = client ?? feishuClient ?? null;
@@ -119,8 +125,9 @@ export function createOutboxDeliverer({
       cachedClient = createFeishuClient(resolvedSdk, {
         appId: resolvedAppId,
         appSecret: resolvedAppSecret,
-        logLevel: 'none',
+        logLevel: 'silent',
         feishuDomain: resolvedFeishuDomain,
+        ...(resolvedFeishuApiTimeoutMs !== undefined ? { feishuApiTimeoutMs: resolvedFeishuApiTimeoutMs } : {}),
       });
       return { ok: true, client: cachedClient };
     } catch (error) {

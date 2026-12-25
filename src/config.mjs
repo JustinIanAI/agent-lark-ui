@@ -15,9 +15,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { DEFAULT_WEBHOOK_MAX_RETRIES, WEBHOOK_FORMATS } from './adapters/webhook.mjs';
-import { DEFAULT_MEDIA_STREAM_TIMEOUT_MS } from './media.mjs';
-import { DEFAULT_FEISHU_API_TIMEOUT_MS } from './sdk.mjs';
+import {
+  DEFAULT_FEISHU_API_TIMEOUT_MS,
+  DEFAULT_MEDIA_STREAM_TIMEOUT_MS,
+  DEFAULT_WEBHOOK_MAX_RETRIES,
+  WEBHOOK_FORMATS,
+} from './internal/defaults.mjs';
 
 /** Package root (`agent-lark-ui`). */
 export const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -561,46 +564,13 @@ function resolveWebhookMaxRetries(env, fileContents) {
 }
 
 /**
- * Load and validate configuration.
+ * Create `raw(key)` and `getAny(keys)` lookup helpers layered over `env` and
+ * parsed `.env` file variables (`env` wins over file vars).
  *
- * Process environment values win over values from the env file, matching
- * common dotenv behavior. Empty process-environment values are ignored so an
- * empty exported variable cannot mask the file value.
- *
- * @param {object} [options]
- * @param {Record<string, string|undefined>} [options.env]
- * @param {string} [options.envFile] explicit env file path
- * @param {string} [options.packageRoot]
- * @param {string} [options.cwd] working directory for `<cwd>/.env` discovery
- * @param {boolean} [options.requireWebhook] false for the outbound CLI tools
- * @param {boolean} [options.localHitl] true enables local-only card-callback mode
- * @param {boolean} [options.requireCredentials] require LARK_APP_ID/LARK_APP_SECRET (default true)
- * @param {typeof fs.existsSync} [options.existsSync]
- * @param {Function} [options.readFileSync]
- * @returns {any}
+ * @param {Record<string, string | undefined>} env
+ * @param {Record<string, string>} fileVars
  */
-export function loadConfig({
-  env = process.env,
-  envFile = undefined,
-  packageRoot = PACKAGE_ROOT,
-  cwd = process.cwd(),
-  requireWebhook = true,
-  localHitl = false,
-  requireCredentials = true,
-  existsSync = fs.existsSync,
-  readFileSync = fs.readFileSync,
-} = {}) {
-  const resolvedEnvFile = resolveEnvFilePath({
-    explicitPath: envFile,
-    env,
-    packageRoot,
-    cwd,
-    existsSync,
-  });
-
-  const fileContents = resolvedEnvFile ? readFileSync(resolvedEnvFile, 'utf8') : '';
-  const fileVars = fileContents ? parseEnvFile(fileContents) : {};
-
+function createConfigLookup(env, fileVars) {
   const raw = (key) => {
     const fromEnv = env[key];
     if (fromEnv !== undefined && String(fromEnv).trim() !== '') {
@@ -617,6 +587,15 @@ export function loadConfig({
     return '';
   };
 
+  return { raw, getAny };
+}
+
+/**
+ * Parse Feishu/Lark credentials, API domain, and per-request HTTP timeout.
+ *
+ * @param {{ getAny: (keys: string[]) => string, requireCredentials?: boolean }} params
+ */
+export function parseCredentialsConfig({ getAny, requireCredentials = true }) {
   const requireValue = (keys, label) => {
     const value = getAny(keys).trim();
     if (!value) {
@@ -626,18 +605,38 @@ export function loadConfig({
     }
     return value;
   };
-
   const credential = (keys, label) => (requireCredentials ? requireValue(keys, label) : getAny(keys).trim());
   const appId = credential(['LARK_APP_ID', 'FEISHU_APP_ID'], 'LARK_APP_ID (or FEISHU_APP_ID)');
   const appSecret = credential(['LARK_APP_SECRET', 'FEISHU_APP_SECRET'], 'LARK_APP_SECRET (or FEISHU_APP_SECRET)');
-
   const feishuDomain = parseFeishuDomain(getAny(['FEISHU_DOMAIN']));
   const feishuApiTimeoutMs = parsePositiveInt(
     getAny(['FEISHU_API_TIMEOUT_MS', 'AGENT_FEISHU_API_TIMEOUT_MS']),
     DEFAULT_FEISHU_API_TIMEOUT_MS,
     'FEISHU_API_TIMEOUT_MS (or AGENT_FEISHU_API_TIMEOUT_MS)',
   );
+  return { appId, appSecret, feishuDomain, feishuApiTimeoutMs };
+}
 
+/**
+ * Parse local-HITL mode, outbound webhook URL, format, and retry bounds.
+ *
+ * @param {{
+ *   raw: (key: string) => string,
+ *   getAny: (keys: string[]) => string,
+ *   env?: Record<string, string | undefined>,
+ *   fileContents?: string,
+ *   requireWebhook?: boolean,
+ *   localHitl?: boolean,
+ * }} params
+ */
+export function parseWebhookConfig({
+  raw,
+  getAny,
+  env = {},
+  fileContents = '',
+  requireWebhook = true,
+  localHitl = false,
+}) {
   const rawLocalHitl = raw('AGENT_HITL_LOCAL_ONLY').trim();
   let envLocalHitl = false;
   if (rawLocalHitl !== '') {
@@ -690,14 +689,31 @@ export function loadConfig({
     throw new ConfigError(`AGENT_WEBHOOK_FORMAT must be one of: ${WEBHOOK_FORMATS.join(', ')}.`);
   }
 
+  const webhookMaxRetries = resolveWebhookMaxRetries(env, fileContents);
+
+  return {
+    localHitl: effectiveLocalHitl,
+    webhookUrl,
+    webhookDisplay: webhookUrl ? redactUrl(webhookUrl) : '',
+    webhookFormat,
+    webhookTimeoutMs: 15_000,
+    webhookMaxRetries,
+  };
+}
+
+/**
+ * Parse allowlists, group mention policy, reaction emojis, log level, and
+ * default chat/target labels.
+ *
+ * @param {{ raw: (key: string) => string, getAny: (keys: string[]) => string }} params
+ */
+export function parseAccessAndReactionConfig({ raw, getAny }) {
   const allowedOpenIds = parseList(getAny(['ALLOWED_USER_IDS', 'ALLOWED_OPEN_IDS', 'FEISHU_ALLOWED_OPEN_IDS']));
   const allowedChatIds = parseList(getAny(['ALLOWED_CHAT_IDS']));
-
   const groupRequireMention = parseBoolean(
     getAny(['AGENT_GROUP_REQUIRE_MENTION', 'FEISHU_GROUP_REQUIRE_MENTION']),
     true,
   );
-
   const ackEmoji = resolveReactionEmoji(
     getAny(['FEISHU_ACK_EMOJI', 'AGENT_ACK_EMOJI']),
     DEFAULT_ACK_EMOJI,
@@ -709,21 +725,39 @@ export function loadConfig({
     'FEISHU_DONE_EMOJI (or AGENT_DONE_EMOJI)',
   );
   const logLevel = parseLogLevel(raw('LOG_LEVEL'));
+  // Lenient raw default chat id: format is validated only when consumers use
+  // the fallback, so unrelated help/status/dry-run paths never fail.
+  const defaultChatId = getAny(['FEISHU_CHAT_ID', 'LARK_CHAT_ID']).trim();
+  const targetLabel = raw('AGENT_TARGET_LABEL').trim() || 'Agent';
 
-  const webhookMaxRetries = resolveWebhookMaxRetries(env, fileContents);
+  return {
+    allowedOpenIds: Object.freeze(allowedOpenIds),
+    // Card-action callbacks use the same operator allowlist.
+    allowedSenderOpenIds: Object.freeze([...allowedOpenIds]),
+    allowedChatIds: Object.freeze(allowedChatIds),
+    groupRequireMention,
+    ackEmoji,
+    doneEmoji,
+    logLevel,
+    defaultChatId,
+    targetLabel,
+  };
+}
 
+/**
+ * Parse HITL store, optional outbox, audit log, and feed-dedup persistence paths.
+ *
+ * @param {{ getAny: (keys: string[]) => string, packageRoot?: string, cwd?: string }} params
+ */
+export function parsePersistenceConfig({ getAny, packageRoot = PACKAGE_ROOT, cwd = process.cwd() }) {
   const hitlStorePath = selectHitlStorePath({
     explicitPath: getAny(['AGENT_HITL_STORE', 'FEISHU_HITL_STORE']).trim() || undefined,
     values: {},
     packageRoot,
     cwd,
   });
-  // Lenient raw default chat id: format is validated only when consumers use
-  // the fallback, so unrelated help/status/dry-run paths never fail.
-  const defaultChatId = getAny(['FEISHU_CHAT_ID', 'LARK_CHAT_ID']).trim();
 
-  // Optional outbox/audit persistence (v0.8.0 Slice 1): strictly opt-in.
-  // Unset keys mean null — zero new disk files are created anywhere.
+  // Optional outbox/audit/feed-dedup persistence: strictly opt-in.
   const outboxRaw = getAny(['AGENT_OUTBOX_PATH', 'FEISHU_OUTBOX_PATH']).trim();
   const outboxPath = outboxRaw ? path.resolve(outboxRaw) : null;
   const outboxDrainMs = parseNonNegativeInt(
@@ -745,14 +779,26 @@ export function loadConfig({
   const auditRaw = getAny(['AGENT_LARK_AUDIT_PATH', 'FEISHU_AUDIT_PATH']).trim();
   const auditPath = auditRaw ? path.resolve(auditRaw) : null;
 
-  // Optional feed-dedup guard state (v0.8.0 Slice 2): strictly opt-in.
-  // Unset means null — zero new disk files are created anywhere.
   const feedRaw = getAny(['AGENT_LARK_FEED_DEDUP_PATH', 'FEISHU_FEED_DEDUP_PATH']).trim();
   const feedDedupPath = feedRaw ? path.resolve(feedRaw) : null;
 
-  const targetLabel = raw('AGENT_TARGET_LABEL').trim() || 'Agent';
+  return {
+    hitlStorePath,
+    outboxPath,
+    outboxDrainMs,
+    outboxCompactMs,
+    outboxConcurrency,
+    auditPath,
+    feedDedupPath,
+  };
+}
 
-  // --- Bidirectional image/media channel -----------------------------------
+/**
+ * Parse bidirectional image/media channel settings.
+ *
+ * @param {{ getAny: (keys: string[]) => string, packageRoot?: string }} params
+ */
+export function parseMediaConfig({ getAny, packageRoot = PACKAGE_ROOT }) {
   const mediaEnabled = parseBoolean(getAny(['AGENT_MEDIA_ENABLED', 'MEDIA_ENABLED']), true);
   const mediaDirRaw = getAny(['AGENT_MEDIA_DIR', 'MEDIA_DIR']).trim();
   const mediaDir = path.resolve(mediaDirRaw || path.join(packageRoot, '.runtime', 'media'));
@@ -781,9 +827,23 @@ export function loadConfig({
     DEFAULT_MEDIA_STREAM_TIMEOUT_MS,
     'AGENT_MEDIA_STREAM_TIMEOUT_MS (or MEDIA_STREAM_TIMEOUT_MS)',
   );
+  return {
+    mediaEnabled,
+    mediaDir,
+    mediaMaxBytes,
+    mediaUploadMaxBytes,
+    mediaTtlMs,
+    mediaMaxFiles,
+    mediaStreamTimeoutMs,
+  };
+}
 
-  // --- UX-003: merge_forward auto-expansion bounds -------------------------
-  // All four bounds fail closed to the documented safe defaults.
+/**
+ * Parse merge_forward auto-expansion bounds.
+ *
+ * @param {{ getAny: (keys: string[]) => string }} params
+ */
+export function parseMergeForwardConfig({ getAny }) {
   const mergeForwardMaxDepth = parsePositiveInt(
     getAny(['AGENT_MERGE_FORWARD_MAX_DEPTH']),
     3,
@@ -809,8 +869,21 @@ export function loadConfig({
     10_000,
     'AGENT_MERGE_FORWARD_TIMEOUT_MS',
   );
+  return {
+    mergeForwardMaxDepth,
+    mergeForwardMaxMessages,
+    mergeForwardMaxItemChars,
+    mergeForwardMaxTotalChars,
+    mergeForwardTimeoutMs,
+  };
+}
 
-  // --- v0.9.1 inbound inbox (strictly opt-in; 0 disables that mechanism) ---
+/**
+ * Parse opt-in inbound inbox configuration (v0.9.1+).
+ *
+ * @param {{ raw: (key: string) => string }} params
+ */
+export function parseInboundInboxConfig({ raw }) {
   const inboundInboxRaw = raw('AGENT_LARK_INBOUND_INBOX_DIR').trim();
   const inboundEnabled = inboundInboxRaw !== '';
   const inboundInboxDir = inboundEnabled ? path.resolve(inboundInboxRaw) : null;
@@ -853,47 +926,7 @@ export function loadConfig({
   const inboundEarlyFlush = inboundEnabled ? parseBoolean(raw('AGENT_LARK_INBOUND_EARLY_FLUSH'), true) : false;
   const inboundAppendMerge = inboundEnabled ? parseBoolean(raw('AGENT_LARK_INBOUND_APPEND_MERGE'), true) : false;
 
-  return Object.freeze({
-    appId,
-    appSecret,
-    feishuDomain,
-    feishuApiTimeoutMs,
-    localHitl: effectiveLocalHitl,
-    webhookUrl,
-    webhookDisplay: webhookUrl ? redactUrl(webhookUrl) : '',
-    webhookFormat,
-    allowedOpenIds: Object.freeze(allowedOpenIds),
-    // Card-action callbacks use the same operator allowlist.
-    allowedSenderOpenIds: Object.freeze([...allowedOpenIds]),
-    allowedChatIds: Object.freeze(allowedChatIds),
-    groupRequireMention,
-    ackEmoji,
-    doneEmoji,
-    logLevel,
-    envFile: resolvedEnvFile,
-    hitlStorePath,
-    defaultChatId,
-    targetLabel,
-    webhookTimeoutMs: 15_000,
-    webhookMaxRetries,
-    mediaEnabled,
-    mediaDir,
-    mediaMaxBytes,
-    mediaUploadMaxBytes,
-    mediaTtlMs,
-    mediaMaxFiles,
-    mediaStreamTimeoutMs,
-    mergeForwardMaxDepth,
-    mergeForwardMaxMessages,
-    mergeForwardMaxItemChars,
-    mergeForwardMaxTotalChars,
-    mergeForwardTimeoutMs,
-    outboxPath,
-    outboxDrainMs,
-    outboxCompactMs,
-    outboxConcurrency,
-    auditPath,
-    feedDedupPath,
+  return {
     inboundInboxDir,
     inboundCoalesceMs,
     inboundAckTimeoutMs,
@@ -907,6 +940,68 @@ export function loadConfig({
     inboundBatchByRoot,
     inboundEarlyFlush,
     inboundAppendMerge,
+  };
+}
+
+/**
+ * Load and validate configuration.
+ *
+ * Process environment values win over values from the env file, matching
+ * common dotenv behavior. Empty process-environment values are ignored so an
+ * empty exported variable cannot mask the file value.
+ *
+ * @param {object} [options]
+ * @param {Record<string, string|undefined>} [options.env]
+ * @param {string} [options.envFile] explicit env file path
+ * @param {string} [options.packageRoot]
+ * @param {string} [options.cwd] working directory for `<cwd>/.env` discovery
+ * @param {boolean} [options.requireWebhook] false for the outbound CLI tools
+ * @param {boolean} [options.localHitl] true enables local-only card-callback mode
+ * @param {boolean} [options.requireCredentials] require LARK_APP_ID/LARK_APP_SECRET (default true)
+ * @param {typeof fs.existsSync} [options.existsSync]
+ * @param {Function} [options.readFileSync]
+ * @returns {any}
+ */
+export function loadConfig({
+  env = process.env,
+  envFile = undefined,
+  packageRoot = PACKAGE_ROOT,
+  cwd = process.cwd(),
+  requireWebhook = true,
+  localHitl = false,
+  requireCredentials = true,
+  existsSync = fs.existsSync,
+  readFileSync = fs.readFileSync,
+} = {}) {
+  const resolvedEnvFile = resolveEnvFilePath({
+    explicitPath: envFile,
+    env,
+    packageRoot,
+    cwd,
+    existsSync,
+  });
+
+  const fileContents = resolvedEnvFile ? readFileSync(resolvedEnvFile, 'utf8') : '';
+  const fileVars = fileContents ? parseEnvFile(fileContents) : {};
+  const { raw, getAny } = createConfigLookup(env, fileVars);
+
+  const credentials = parseCredentialsConfig({ getAny, requireCredentials });
+  const webhook = parseWebhookConfig({ raw, getAny, env, fileContents, requireWebhook, localHitl });
+  const access = parseAccessAndReactionConfig({ raw, getAny });
+  const persistence = parsePersistenceConfig({ getAny, packageRoot, cwd });
+  const media = parseMediaConfig({ getAny, packageRoot });
+  const mergeForward = parseMergeForwardConfig({ getAny });
+  const inbound = parseInboundInboxConfig({ raw });
+
+  return Object.freeze({
+    ...credentials,
+    ...webhook,
+    ...access,
+    envFile: resolvedEnvFile,
+    ...persistence,
+    ...media,
+    ...mergeForward,
+    ...inbound,
   });
 }
 

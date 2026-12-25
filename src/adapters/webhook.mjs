@@ -11,15 +11,15 @@
  */
 
 import { formatOrcaInboundPayload } from './orca-inbound.mjs';
+import { DEFAULT_WEBHOOK_MAX_RETRIES, WEBHOOK_FORMATS } from '../internal/defaults.mjs';
 import { readPackageVersion } from '../pkg-meta.mjs';
 import { sanitizeError } from '../error-redact.mjs';
 import { normalizeContextHint } from '../context-hint.mjs';
 
 export const WEBHOOK_TIMEOUT_MS = 15_000;
 export const WEBHOOK_RETRY_BASE_DELAY_MS = 500;
-export const DEFAULT_WEBHOOK_MAX_RETRIES = 2;
+export { DEFAULT_WEBHOOK_MAX_RETRIES, WEBHOOK_FORMATS };
 export const MAX_WEBHOOK_MAX_RETRIES = 5;
-export const WEBHOOK_FORMATS = Object.freeze(['generic', 'orca-inbound']);
 const MAX_ERROR_BODY = 300;
 const MAX_RETRY_DELAY_MS = 8_000;
 

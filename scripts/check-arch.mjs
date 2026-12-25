@@ -85,6 +85,12 @@ const FORBIDDEN_EDGES = [
       'MCP handlers must resolve channels via ctx / createChannelRegistry, not import src/sdk.mjs or src/channels/feishu.mjs directly',
   },
   {
+    from: (rel) => rel === 'src/config.mjs',
+    to: (rel) => rel === 'src/adapters/webhook.mjs' || rel === 'src/media.mjs' || rel === 'src/sdk.mjs',
+    reason:
+      'src/config.mjs must import shared defaults from src/internal/defaults.mjs, not adapter, media, or SDK modules',
+  },
+  {
     from: (rel) => rel.startsWith('src/internal/'),
     to: (rel) => rel.startsWith('src/'),
     reason: 'src/internal/* modules must remain zero-dependency leaves with no internal src/ imports',

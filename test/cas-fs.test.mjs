@@ -7,6 +7,7 @@ import {
   DEFAULT_ORPHAN_TMP_MAX_AGE_MS,
   ensurePrivateDir,
   groupRevisionFiles,
+  mapBoundedAsync,
   publishCasFile,
   readDirSafe,
   readDirSafeAsync,
@@ -714,4 +715,78 @@ test('readHardenedTextAsync reads multi-chunk UTF-8, returns null on ENOENT, and
     }),
     { text: null, quarantined: true },
   );
+
+  // Oversized file -> quarantined
+  const overRead = await readHardenedTextAsync(largeFile, { maxBytes: 64 * 1024 });
+  assert.deepEqual(overRead, { text: null, quarantined: true });
+
+  // Symlink -> quarantined (fail-closed)
+  const linkPath = path.join(root, 'link.json');
+  fs.symlinkSync(largeFile, linkPath);
+  const symlinkRead = await readHardenedTextAsync(linkPath, { maxBytes: 128 * 1024 });
+  assert.deepEqual(symlinkRead, { text: null, quarantined: true });
+
+  // Directory (non-regular file) -> quarantined
+  const subDir = path.join(root, 'subdir');
+  fs.mkdirSync(subDir);
+  const dirRead = await readHardenedTextAsync(subDir, { maxBytes: 128 * 1024 });
+  assert.deepEqual(dirRead, { text: null, quarantined: true });
+
+  // Injectable readFile callback: happy path, ENOENT, oversized, non-string
+  const smallFile = path.join(root, 'small.json');
+  fs.writeFileSync(smallFile, '{"ok":true}', 'utf8');
+  const injectedOk = await readHardenedTextAsync(smallFile, {
+    maxBytes: 1024,
+    readFile: async () => '{"injected":true}',
+  });
+  assert.deepEqual(injectedOk, { text: '{"injected":true}', quarantined: false });
+
+  const injectedEnoent = await readHardenedTextAsync(smallFile, {
+    maxBytes: 1024,
+    readFile: async () => {
+      throw Object.assign(new Error('vanished'), { code: 'ENOENT' });
+    },
+  });
+  assert.deepEqual(injectedEnoent, { text: null, quarantined: false });
+
+  const injectedOver = await readHardenedTextAsync(smallFile, {
+    maxBytes: 4,
+    readFile: async () => '12345',
+  });
+  assert.deepEqual(injectedOver, { text: null, quarantined: true });
+
+  const injectedNonString = await readHardenedTextAsync(smallFile, {
+    maxBytes: 1024,
+    readFile: async () => Buffer.from('bytes'),
+  });
+  assert.deepEqual(injectedNonString, { text: null, quarantined: true });
+});
+
+test('mapBoundedAsync bounds concurrency and yields between batches', async () => {
+  const items = Array.from({ length: 20 }, (_, i) => i);
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let immediateRan = false;
+  const results = await mapBoundedAsync(
+    items,
+    async (value) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      if (value === 0) {
+        setImmediate(() => {
+          immediateRan = true;
+        });
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      inFlight -= 1;
+      return value * 2;
+    },
+    { concurrency: 4 },
+  );
+  assert.deepEqual(
+    results,
+    items.map((x) => x * 2),
+  );
+  assert.ok(maxInFlight <= 4, `expected maxInFlight <= 4, got ${maxInFlight}`);
+  assert.equal(immediateRan, true);
 });

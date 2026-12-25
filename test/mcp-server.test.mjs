@@ -1813,4 +1813,95 @@ test('lifecycle tools align INVALID_TOOL_ARGUMENTS fields, client-injection conf
   assert.equal(storeErr.payload.code, 'STORE_ERROR');
   assert.equal(storeErr.payload.tool, 'invalidate_decision_card');
   assert.equal(storeErr.payload.request_id, 'req_lc_align_1');
+
+test('async-metrics: concurrent MCP calls complete while get_decision_metrics scans populated HITL and outbox stores', async (t) => {
+  const { createOutboxStore } = await import('../src/outbox-store.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-async-store-scans-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const auditPath = path.join(dir, 'audit.jsonl');
+  const storePath = path.join(dir, 'hitl-requests.json');
+  const outboxPath = path.join(dir, 'outbox.json');
+  const baseNow = '2026-12-18T00:00:00.000Z';
+
+  // Populate HITL store with 250 records across shards
+  const hitlStore = new HitlRequestStore({ filePath: storePath, now: () => baseNow });
+  for (let i = 0; i < 250; i += 1) {
+    const reqId = `req_scan_${String(i).padStart(4, '0')}`;
+    hitlStore.register(
+      normalizeDecisionRequest({
+        request_id: reqId,
+        source_bot: 'router',
+        kind: 'approval',
+        title: `Decision ${i}`,
+        summary: `Async scan regression ${i}`,
+      }),
+      { message_id: `om_${i}`, chat_id: 'oc_scan' },
+    );
+    if (i < 50) {
+      hitlStore.resolve(reqId, {
+        choice_id: 'approve',
+        operator_id: 'ou_owner11',
+        operator_name: 'Owner',
+        at: '2026-12-18T00:01:00.000Z',
+      });
+    }
+  }
+
+  // Populate outbox store with 250 3-revision delivered entries
+  const outboxStore = createOutboxStore({ filePath: outboxPath, now: () => baseNow });
+  for (let i = 0; i < 250; i += 1) {
+    outboxStore.enqueueUnique('webhook', {
+      request_id: `req_scan_${String(i).padStart(4, '0')}`,
+      execution_id: null,
+    });
+    const claimed = outboxStore.claimNext(baseNow);
+    outboxStore.markDelivered(claimed.outbox_id, claimed.lease_id);
+  }
+
+  const server = createMcpServer({
+    env: {
+      AGENT_LARK_AUDIT_PATH: auditPath,
+      AGENT_LARK_AUDIT_SALT: 'salt-async-scans',
+      AGENT_OUTBOX_PATH: outboxPath,
+    },
+    storePath,
+    now: () => '2026-12-18T00:10:00.000Z',
+  });
+
+  for (const reconcile of [false, true]) {
+    const completionOrder = [];
+    const metricsPromise = callTool(server, reconcile ? 201 : 101, 'get_decision_metrics', {
+      reconcile,
+    }).then((res) => {
+      completionOrder.push('metrics');
+      return res;
+    });
+    const listPromise = server
+      .handleMessage({ jsonrpc: '2.0', id: reconcile ? 202 : 102, method: 'tools/list', params: {} })
+      .then((res) => {
+        completionOrder.push('tools/list');
+        return res;
+      });
+    const statusPromise = callTool(server, reconcile ? 203 : 103, 'get_decision_status', {
+      request_id: 'req_scan_0000',
+    }).then((res) => {
+      completionOrder.push('get_decision_status');
+      return res;
+    });
+
+    const [metricsRes, listRes, statusRes] = await Promise.all([metricsPromise, listPromise, statusPromise]);
+    assert.equal(metricsRes.result.isError, false, `reconcile=${reconcile}`);
+    assert.ok(listRes?.result?.tools?.length > 0, `tools/list succeeded (reconcile=${reconcile})`);
+    assert.equal(statusRes.result.isError, false, `get_decision_status succeeded (reconcile=${reconcile})`);
+    assert.equal(statusRes.payload.request_id, 'req_scan_0000');
+    assert.equal(metricsRes.payload.outbox.delivered, 250, `outbox count matches (reconcile=${reconcile})`);
+    if (reconcile) {
+      assert.equal(metricsRes.payload.counts_by_state.resolved, 50);
+    }
+    const metricsIdx = completionOrder.indexOf('metrics');
+    assert.ok(
+      completionOrder.indexOf('tools/list') < metricsIdx && completionOrder.indexOf('get_decision_status') < metricsIdx,
+      `concurrent MCP calls must complete while get_decision_metrics scans stores (reconcile=${reconcile}, order: ${completionOrder.join(' -> ')})`,
+    );
+  }
 });

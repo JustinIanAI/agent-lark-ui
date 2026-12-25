@@ -15,6 +15,7 @@ import path from 'node:path';
 export const DEFAULT_ORPHAN_TMP_MAX_AGE_MS = 600_000;
 export const DEFAULT_MAX_ENTRY_BYTES = 256_000;
 export const DEFAULT_TMP_PREFIX = '.tmp-';
+export const DEFAULT_ASYNC_CONCURRENCY = 16;
 
 const READ_CHUNK_BYTES = 64 * 1024;
 const NATIVE_READ_FILE_SYNC = fs.readFileSync;
@@ -79,6 +80,60 @@ export function readDirSafe(dir, { emptyValue = null, onError = null, readdirSyn
     }
     throw error;
   }
+}
+
+/**
+ * Async counterpart of `readDirSafe` using `fs.promises.readdir`.
+ * Returns `emptyValue` (`null` or `[]`) on `ENOENT` and delegates all other
+ * errors to `onError(error, dir)` when provided.
+ */
+export async function readDirSafeAsync(dir, { emptyValue = null, onError = null, readdir = fsPromises.readdir } = {}) {
+  try {
+    return await readdir(dir);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return emptyValue;
+    if (typeof onError === 'function') {
+      throw onError(error, dir);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Run an async worker over `items` with bounded concurrency (preventing EMFILE)
+ * and optional `setImmediate` yields between batches so CPU work (JSON.parse,
+ * hashing) does not stall the shared event loop.
+ *
+ * @template T, R
+ * @param {Iterable<T>} items
+ * @param {(item: T, index: number) => Promise<R> | R} worker
+ * @param {{ concurrency?: number, yieldBetweenBatches?: boolean }} [options]
+ * @returns {Promise<R[]>}
+ */
+export async function mapBoundedAsync(
+  items,
+  worker,
+  { concurrency = DEFAULT_ASYNC_CONCURRENCY, yieldBetweenBatches = true } = {},
+) {
+  const list = Array.isArray(items) ? items : [...items];
+  if (list.length === 0) return [];
+  const batchSize = Math.max(1, Math.trunc(concurrency));
+  const results = new Array(list.length);
+  for (let offset = 0; offset < list.length; offset += batchSize) {
+    const end = Math.min(offset + batchSize, list.length);
+    const batch = new Array(end - offset);
+    for (let i = offset; i < end; i += 1) {
+      batch[i - offset] = Promise.resolve().then(() => worker(list[i], i));
+    }
+    const settled = await Promise.all(batch);
+    for (let i = 0; i < settled.length; i += 1) {
+      results[offset + i] = settled[i];
+    }
+    if (yieldBetweenBatches && end < list.length) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+  return results;
 }
 
 /**

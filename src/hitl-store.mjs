@@ -22,9 +22,11 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  DEFAULT_ASYNC_CONCURRENCY,
   ensurePrivateDir,
   isoMs,
   isoNow as nowIso,
+  mapBoundedAsync,
   publishCasFile,
   readDirSafe,
   readDirSafeAsync,
@@ -111,12 +113,15 @@ function leaseIdFrom(options) {
   return undefined;
 }
 
+function normalizeRecordInPlace(record) {
+  if (record.execution === undefined) record.execution = null;
+  if (record.processing === undefined) record.processing = null;
+  if (record.resolution === undefined) record.resolution = null;
+  return record;
+}
+
 function normalizeRecord(record) {
-  const next = structuredClone(record);
-  if (next.execution === undefined) next.execution = null;
-  if (next.processing === undefined) next.processing = null;
-  if (next.resolution === undefined) next.resolution = null;
-  return next;
+  return normalizeRecordInPlace(structuredClone(record));
 }
 
 function normalizeLegacyRecord(raw, key) {
@@ -641,6 +646,142 @@ export class HitlRequestStore {
     return result;
   }
 
+  async #collectActiveRevisionFilesAsync(rootNamesOverride = null, { includeKnownCompacted = false } = {}) {
+    const dir = this.#storeDirPath;
+    const groups = new Map();
+    const addFromDir = (scanDir, names, isFlat) => {
+      if (!names) return;
+      for (const name of names) {
+        if (name.startsWith(TMP_FILE_PREFIX) || !name.startsWith('r-')) continue;
+        const match = REVISION_FILE_RE.exec(name);
+        if (!match) continue;
+        const hash = match[1];
+        if (!includeKnownCompacted && this.#knownCompactedHashes.has(hash)) continue;
+        if (!groups.has(hash)) groups.set(hash, []);
+        groups.get(hash).push({
+          name,
+          file: path.join(scanDir, name),
+          revision: Number(match[2]),
+          isTombstoneDir: false,
+          isFlat,
+        });
+      }
+    };
+    const activeRoot = path.join(dir, ACTIVE_SUBDIR);
+    const [activeShards, rootNames] = await Promise.all([
+      this.#readdirSafeAsync(activeRoot),
+      rootNamesOverride !== null ? Promise.resolve(rootNamesOverride) : this.#readdirSafeAsync(dir),
+    ]);
+    if (activeShards) {
+      const validShards = activeShards.filter((shard) => SHARD_DIR_RE.test(shard));
+      const shardResults = await mapBoundedAsync(
+        validShards,
+        async (shard) => {
+          const shardDir = path.join(activeRoot, shard);
+          const names = await this.#readdirSafeAsync(shardDir);
+          return { shardDir, names };
+        },
+        { concurrency: DEFAULT_ASYNC_CONCURRENCY },
+      );
+      for (const { shardDir, names } of shardResults) {
+        addFromDir(shardDir, names, false);
+      }
+    }
+    addFromDir(dir, rootNames, true);
+    return groups;
+  }
+
+  async #attachMatchingTombstonesAsync(groups) {
+    if (groups.size === 0) return;
+    const shardsNeeded = new Set();
+    for (const hash of groups.keys()) {
+      shardsNeeded.add(shardPrefix(hash));
+    }
+    const tombRoot = path.join(this.#storeDirPath, TOMBSTONES_SUBDIR);
+    const shardResults = await mapBoundedAsync(
+      shardsNeeded,
+      async (shard) => {
+        const shardDir = path.join(tombRoot, shard);
+        const names = await this.#readdirSafeAsync(shardDir);
+        return { shardDir, names };
+      },
+      { concurrency: DEFAULT_ASYNC_CONCURRENCY },
+    );
+    for (const { shardDir, names } of shardResults) {
+      if (!names) continue;
+      for (const name of names) {
+        if (!name.startsWith('r-')) continue;
+        const match = REVISION_FILE_RE.exec(name);
+        if (!match) continue;
+        const hash = match[1];
+        if (!groups.has(hash)) continue;
+        groups.get(hash).push({
+          name,
+          file: path.join(shardDir, name),
+          revision: Number(match[2]),
+          isTombstoneDir: true,
+          isFlat: false,
+        });
+      }
+    }
+  }
+
+  async #readAllRevisionGroupsAsync(namesOverride = null) {
+    const groups = await this.#collectActiveRevisionFilesAsync(namesOverride);
+    await this.#attachMatchingTombstonesAsync(groups);
+    const entries = [...groups.entries()];
+    const resolved = await mapBoundedAsync(
+      entries,
+      async ([hash, files]) => {
+        files.sort(
+          (a, b) =>
+            a.revision - b.revision ||
+            Number(a.isTombstoneDir) - Number(b.isTombstoneDir) ||
+            Number(b.isFlat) - Number(a.isFlat),
+        );
+        let highest = null;
+        for (let i = files.length - 1; i >= 0; i -= 1) {
+          const item = files[i];
+          const text = await this.#readTextAsync(item.file);
+          if (text === null) continue;
+          const parsed = this.#parseRevisionText(text, item.file, {
+            expectedHash: hash,
+            expectedRevision: item.revision,
+          });
+          highest = { ...parsed, ...item };
+          break;
+        }
+        if (!highest) return null;
+        const id = highest.record.request_id;
+        const compacted = highest.record.status === COMPACTED_STATUS;
+        if (compacted) {
+          this.#knownCompactedHashes.add(hash);
+        }
+        const revSet = [...new Set(files.map((entry) => entry.revision))].sort((a, b) => a - b);
+        return [
+          id,
+          {
+            found: true,
+            compacted,
+            revision: highest.revision,
+            record: compacted ? null : highest.record,
+            tombstone: compacted ? highest.record : null,
+            revisionSet: revSet,
+            highestFile: highest.file,
+            isTombstoneDir: highest.isTombstoneDir,
+            hash,
+          },
+        ];
+      },
+      { concurrency: DEFAULT_ASYNC_CONCURRENCY },
+    );
+    const result = new Map();
+    for (const pair of resolved) {
+      if (pair) result.set(pair[0], pair[1]);
+    }
+    return result;
+  }
+
   #readMemoryState(requestId) {
     const entry = this.#memory.get(requestId);
     if (!entry) {
@@ -755,6 +896,59 @@ export class HitlRequestStore {
     return merged;
   }
 
+  async #mergedReadMapAsync() {
+    if (!this.#filePath) {
+      const map = new Map();
+      for (const [id] of this.#memory.entries()) {
+        const state = this.#readMemoryState(id);
+        if (state.found && !state.compacted) {
+          map.set(id, normalizeRecord(state.record));
+        }
+      }
+      return map;
+    }
+    const revisions = await this.#readAllRevisionGroupsAsync();
+    const merged = new Map();
+    for (const [id, state] of revisions.entries()) {
+      if (state.compacted) continue;
+      merged.set(id, normalizeRecordInPlace(state.record));
+    }
+    const legacy = this.#legacyAbsent ? null : await this.#readLegacyFileAsync();
+    if (legacy) {
+      const candidates = [];
+      const tombShardsNeeded = new Set();
+      for (const [id, raw] of legacy.requests.entries()) {
+        if (revisions.has(id)) continue;
+        if (!raw || typeof raw !== 'object') continue;
+        const hash = sha256Hex(id);
+        candidates.push({ id, raw, hash });
+        tombShardsNeeded.add(shardPrefix(hash));
+      }
+      const tombRoot = path.join(this.#storeDirPath, TOMBSTONES_SUBDIR);
+      const tombHashes = new Set();
+      if (tombShardsNeeded.size > 0) {
+        const shardResults = await mapBoundedAsync(
+          tombShardsNeeded,
+          async (shard) => this.#readdirSafeAsync(path.join(tombRoot, shard)),
+          { concurrency: DEFAULT_ASYNC_CONCURRENCY },
+        );
+        for (const names of shardResults) {
+          if (!names) continue;
+          for (const name of names) {
+            if (!name.startsWith('r-')) continue;
+            const match = REVISION_FILE_RE.exec(name);
+            if (match) tombHashes.add(match[1]);
+          }
+        }
+      }
+      for (const { id, raw, hash } of candidates) {
+        if (tombHashes.has(hash)) continue;
+        merged.set(id, normalizeLegacyRecord(raw, id));
+      }
+    }
+    return merged;
+  }
+
   // -------------------------------------------------------------------------
   // Pure-read public API (zero disk writes)
   // -------------------------------------------------------------------------
@@ -795,6 +989,11 @@ export class HitlRequestStore {
 
   list() {
     const merged = this.#mergedReadMap();
+    return [...merged.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([, record]) => record);
+  }
+
+  async listAsync() {
+    const merged = await this.#mergedReadMapAsync();
     return [...merged.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([, record]) => record);
   }
 

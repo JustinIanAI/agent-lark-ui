@@ -356,6 +356,7 @@ export function createOutboxScheduler({
   maxBackoffMs,
   leaseMs,
   backoffMs,
+  concurrency,
   auditLog,
 } = {}) {
   if (!store || typeof store.claimNext !== 'function') {
@@ -372,6 +373,7 @@ export function createOutboxScheduler({
       ...(maxBackoffMs !== undefined ? { maxBackoffMs } : {}),
       ...(leaseMs !== undefined ? { leaseMs } : {}),
       ...(backoffMs !== undefined ? { backoffMs } : {}),
+      ...(concurrency !== undefined ? { concurrency } : {}),
       ...(auditLog !== undefined ? { auditLog } : {}),
     });
 

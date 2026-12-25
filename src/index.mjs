@@ -99,6 +99,7 @@ export {
   createAuditLog,
   computeDecisionMetrics,
   reconcileFromStore,
+  reconcileFromStoreAsync,
   AuditLogError,
   AUDIT_MAX_FILE_BYTES,
   AUDIT_SALT_FILE,

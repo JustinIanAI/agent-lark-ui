@@ -16,9 +16,14 @@
 
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import path from 'node:path';
+import readline from 'node:readline';
 
 import { defaultScrubber } from './secret-scrub.mjs';
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const SYNC_MAX_ATTEMPTS = 3;
 
 export const AUDIT_MAX_FILE_BYTES = 50_000_000;
 export const AUDIT_SALT_FILE = '.audit-salt';
@@ -212,6 +217,55 @@ export function computeDecisionMetrics({ events, outboxStatus, now, corruptLines
   };
 }
 
+function terminalAuditKindForStatus(status) {
+  if (status === 'resolved') return 'decision_resolved';
+  if (status === 'applied') return 'decision_applied';
+  if (status === 'failed') return 'decision_failed';
+  if (status === 'expired') return 'decision_expired';
+  if (status === 'cancelled') return 'decision_cancelled';
+  if (status === 'invalidated') return 'decision_invalidated';
+  return null;
+}
+
+function buildReconcilePayload(record, { kind, nowIso, auditLog, deferActorHash = false }) {
+  const status = record?.status;
+  const resolution = record?.resolution ?? null;
+  const execution = record?.execution ?? null;
+  const operatorId = resolution?.operator_id ?? null;
+  const actorFields = deferActorHash
+    ? {
+        actor_open_id: operatorId,
+        actor_hash: null,
+        actor_open_id_display: null,
+      }
+    : {
+        actor_hash: operatorId ? auditLog.hashActor(operatorId) : null,
+        actor_open_id_display: operatorId ? auditLog.displayActor(operatorId) : null,
+      };
+  return {
+    event: kind,
+    event_ts: nowIso,
+    request_id: record.request_id,
+    subject_id: record?.request?.subject_id ?? null,
+    execution_id: execution?.execution_id ?? null,
+    created_at: record?.created_at ?? null,
+    resolved_at: resolution?.resolved_at ?? null,
+    reported_at: execution?.reported_at ?? null,
+    outcome:
+      status === 'resolved'
+        ? 'resolved'
+        : status === 'applied'
+          ? 'applied'
+          : status === 'failed'
+            ? 'failed'
+            : status,
+    ...actorFields,
+    kind: record?.request?.kind ?? null,
+    choice_id: resolution?.choice_id ?? null,
+    data: {},
+  };
+}
+
 export function reconcileFromStore({ store, auditLog, now } = {}) {
   if (!store || typeof store.list !== 'function') {
     throw new AuditLogError('store must expose list().');
@@ -231,49 +285,67 @@ export function reconcileFromStore({ store, auditLog, now } = {}) {
   for (const record of records) {
     const requestId = record?.request_id;
     if (typeof requestId !== 'string' || requestId === '') continue;
-    const status = record?.status;
-    const terminal =
-      status === 'resolved' || status === 'applied' || status === 'failed' ||
-      status === 'expired' || status === 'cancelled' || status === 'invalidated';
-    if (!terminal) continue;
-    const kind =
-      status === 'resolved' ? 'decision_resolved'
-      : status === 'applied' ? 'decision_applied'
-      : status === 'failed' ? 'decision_failed'
-      : status === 'expired' ? 'decision_expired'
-      : status === 'cancelled' ? 'decision_cancelled'
-      : 'decision_invalidated';
+    const kind = terminalAuditKindForStatus(record?.status);
+    if (!kind) continue;
     const key = `${kind}:${requestId}`;
     if (existing.has(key)) continue;
-    const resolution = record?.resolution ?? null;
-    const execution = record?.execution ?? null;
-    auditLog.record({
-      event: kind,
-      event_ts: nowIso,
-      request_id: requestId,
-      subject_id: record?.request?.subject_id ?? null,
-      execution_id: execution?.execution_id ?? null,
-      created_at: record?.created_at ?? null,
-      resolved_at: resolution?.resolved_at ?? null,
-      reported_at: execution?.reported_at ?? null,
-      outcome: status === 'resolved' ? 'resolved'
-        : status === 'applied' ? 'applied'
-        : status === 'failed' ? 'failed'
-        : status,
-      actor_hash: resolution?.operator_id
-        ? auditLog.hashActor(resolution.operator_id)
-        : null,
-      actor_open_id_display: resolution?.operator_id
-        ? auditLog.displayActor(resolution.operator_id)
-        : null,
-      kind: record?.request?.kind ?? null,
-      choice_id: resolution?.choice_id ?? null,
-      data: {},
-    });
+    auditLog.record(buildReconcilePayload(record, { kind, nowIso, auditLog }));
     existing.add(key);
     backfilled += 1;
   }
   return { backfilled };
+}
+
+export async function reconcileFromStoreAsync({ store, auditLog, now, existingEvents } = {}) {
+  if (!store || typeof store.list !== 'function') {
+    throw new AuditLogError('store must expose list().');
+  }
+  const hasRecordAsync = auditLog && typeof auditLog.recordAsync === 'function';
+  const hasRecordSync = auditLog && typeof auditLog.record === 'function';
+  if (!hasRecordAsync && !hasRecordSync) {
+    throw new AuditLogError('auditLog must expose recordAsync() or record().');
+  }
+  const records = store.list();
+  let priorEvents;
+  if (Array.isArray(existingEvents)) {
+    priorEvents = existingEvents;
+  } else if (typeof auditLog.readEventsWithStatsAsync === 'function') {
+    const stats = await auditLog.readEventsWithStatsAsync();
+    priorEvents = stats.events;
+  } else {
+    priorEvents = auditLog.readEvents();
+  }
+  const existing = new Set();
+  for (const event of priorEvents) {
+    if (event && typeof event === 'object' && typeof event.request_id === 'string') {
+      existing.add(`${event.event}:${event.request_id}`);
+    }
+  }
+  const nowIso = typeof now === 'function' ? now() : new Date().toISOString();
+  const backfilledEvents = [];
+  for (const record of records) {
+    const requestId = record?.request_id;
+    if (typeof requestId !== 'string' || requestId === '') continue;
+    const kind = terminalAuditKindForStatus(record?.status);
+    if (!kind) continue;
+    const key = `${kind}:${requestId}`;
+    if (existing.has(key)) continue;
+    const payload = buildReconcilePayload(record, {
+      kind,
+      nowIso,
+      auditLog,
+      deferActorHash: hasRecordAsync,
+    });
+    const recorded = hasRecordAsync
+      ? await auditLog.recordAsync(payload)
+      : auditLog.record(payload);
+    backfilledEvents.push(recorded);
+    existing.add(key);
+  }
+  return {
+    backfilled: backfilledEvents.length,
+    events: backfilledEvents,
+  };
 }
 
 export function createAuditLog({
@@ -313,6 +385,7 @@ export function createAuditLog({
   // env.AGENT_LARK_AUDIT_SALT — both return DIRECTLY without reading or
   // writing .audit-salt. ONLY when both are absent do we read/generate.
   let saltValue = null;
+  let saltValuePromise = null;
   function resolveSaltValue() {
     if (saltValue !== null) return saltValue;
     if (typeof salt === 'string' && salt !== '') {
@@ -332,10 +405,41 @@ export function createAuditLog({
     return saltValue;
   }
 
+  async function resolveSaltValueAsync() {
+    if (saltValue !== null) return saltValue;
+    if (typeof salt === 'string' && salt !== '') {
+      saltValue = salt;
+      return saltValue;
+    }
+    const envSalt = process.env?.AGENT_LARK_AUDIT_SALT;
+    if (typeof envSalt === 'string' && envSalt !== '') {
+      saltValue = envSalt;
+      return saltValue;
+    }
+    if (!resolvedPath || !auditDir) {
+      saltValue = randomBytes(32).toString('hex');
+      return saltValue;
+    }
+    if (!saltValuePromise) {
+      saltValuePromise = readOrCreateSaltFileAsync().then(
+        (resolved) => {
+          saltValue = resolved;
+          saltValuePromise = null;
+          return resolved;
+        },
+        (error) => {
+          saltValuePromise = null;
+          throw error;
+        },
+      );
+    }
+    return saltValuePromise;
+  }
+
   // Priority 3: read the persisted .audit-salt; on absent/empty generate a
   // CSPRNG 32-byte hex value and write it EXCLUSIVELY via
   // O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW (mode 0o600); on EEXIST read the
-  // existing file (brief retry while a concurrent first write is empty).
+  // existing file with bounded non-sleeping retries on the sync path.
   function readOrCreateSaltFile() {
     try {
       fs.mkdirSync(auditDir, { recursive: true, mode: 0o700 });
@@ -347,8 +451,7 @@ export function createAuditLog({
     if (typeof fs.constants.O_NOFOLLOW === 'number') {
       readFlags |= fs.constants.O_NOFOLLOW;
     }
-    // Brief retry: a concurrent first write may be in flight (empty file).
-    for (let attempt = 0; attempt < 50; attempt += 1) {
+    for (let attempt = 0; attempt < SYNC_MAX_ATTEMPTS; attempt += 1) {
       try {
         const fd = fs.openSync(saltFile, readFlags);
         try {
@@ -392,10 +495,65 @@ export function createAuditLog({
         return generated;
       } catch (error) {
         if (error?.code !== 'EEXIST') throw error;
-        // Another writer won: loop reads the existing salt.
-        const deadline = Date.now() + 500;
-        while (Date.now() < deadline) {
-          // busy-wait briefly for the concurrent writer to finish
+        // Another writer won: immediately retry reading the existing salt.
+      }
+    }
+    return randomBytes(32).toString('hex');
+  }
+
+  async function readOrCreateSaltFileAsync() {
+    try {
+      await fsPromises.mkdir(auditDir, { recursive: true, mode: 0o700 });
+    } catch {
+      // best-effort; reads/writes surface real errors
+    }
+    const saltFile = path.join(auditDir, AUDIT_SALT_FILE);
+    let readFlags = fs.constants.O_RDONLY;
+    if (typeof fs.constants.O_NOFOLLOW === 'number') {
+      readFlags |= fs.constants.O_NOFOLLOW;
+    }
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      let handle = null;
+      try {
+        handle = await fsPromises.open(saltFile, readFlags);
+        const stat = await handle.stat();
+        if (stat.size > 0) {
+          const persisted = (await handle.readFile({ encoding: 'utf8' })).trim();
+          if (persisted !== '') return persisted;
+        }
+      } catch {
+        // ENOENT -> fall through to exclusive create
+      } finally {
+        if (handle !== null) {
+          try {
+            await handle.close();
+          } catch {
+            // ignore
+          }
+        }
+      }
+      const generated = randomBytes(32).toString('hex');
+      let flags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY;
+      if (typeof fs.constants.O_NOFOLLOW === 'number') {
+        flags |= fs.constants.O_NOFOLLOW;
+      }
+      let createHandle = null;
+      try {
+        createHandle = await fsPromises.open(saltFile, flags, 0o600);
+        await createHandle.writeFile(generated, 'utf8');
+        await createHandle.sync();
+        return generated;
+      } catch (error) {
+        if (error?.code !== 'EEXIST') throw error;
+        // Another writer won: non-blocking backoff before re-reading.
+        await sleep(Math.min(50, 10 * (attempt + 1)));
+      } finally {
+        if (createHandle !== null) {
+          try {
+            await createHandle.close();
+          } catch {
+            // ignore
+          }
         }
       }
     }
@@ -548,6 +706,88 @@ export function createAuditLog({
         }
         if (parsed === null) continue;
         events.push(parsed);
+      }
+    }
+    return {
+      events: events.filter((event) => event && typeof event === 'object'),
+      corrupt_lines_skipped: corruptLinesSkipped,
+    };
+  }
+
+  async function readEventsWithStatsAsync() {
+    if (!activePath()) {
+      return {
+        events: memory.slice(),
+        corrupt_lines_skipped: 0,
+      };
+    }
+    const events = [];
+    let corruptLinesSkipped = 0;
+    const files = [...rotatedPaths(), activePath()].filter(Boolean);
+    let readFlags = fs.constants.O_RDONLY;
+    if (typeof fs.constants.O_NOFOLLOW === 'number') {
+      readFlags |= fs.constants.O_NOFOLLOW;
+    }
+    for (const file of files) {
+      let handle = null;
+      let stream = null;
+      let rl = null;
+      try {
+        handle = await fsPromises.open(file, readFlags);
+        const stat = await handle.stat();
+        if (!stat.isFile()) continue;
+        if (stat.size > maxFileBytes * 4) {
+          throw new AuditLogError(`Audit file ${file} exceeds read bound.`);
+        }
+        stream = handle.createReadStream({
+          encoding: 'utf8',
+          highWaterMark: 32 * 1024,
+          autoClose: false,
+        });
+        rl = readline.createInterface({
+          input: stream,
+          crlfDelay: Infinity,
+        });
+        let linesSinceYield = 0;
+        for await (const line of rl) {
+          const parsed = parseLine(line);
+          if (parsed === undefined) {
+            corruptLinesSkipped += 1;
+          } else if (parsed !== null) {
+            events.push(parsed);
+          }
+          linesSinceYield += 1;
+          if (linesSinceYield >= 256) {
+            linesSinceYield = 0;
+            await new Promise((resolve) => setImmediate(resolve));
+          }
+        }
+      } catch (error) {
+        if (error?.code === 'ENOENT') continue;
+        if (error instanceof AuditLogError) throw error;
+        throw new AuditLogError(`Unable to read audit file (${file}).`, { cause: error });
+      } finally {
+        if (rl !== null) {
+          try {
+            rl.close();
+          } catch {
+            // ignore
+          }
+        }
+        if (stream !== null) {
+          try {
+            stream.destroy();
+          } catch {
+            // ignore
+          }
+        }
+        if (handle !== null) {
+          try {
+            await handle.close();
+          } catch {
+            // ignore
+          }
+        }
       }
     }
     return {
@@ -769,11 +1009,9 @@ export function createAuditLog({
     const second = `${resolvedPath}.2`;
     const first = `${resolvedPath}.1`;
     let claim = null;
-    for (let attempt = 0; attempt < 100 && !claim; attempt += 1) {
+    for (let attempt = 0; attempt < SYNC_MAX_ATTEMPTS && !claim; attempt += 1) {
       claim = acquireRotateClaim(claimPath);
       if (!claim) {
-        // Another process is rotating: bounded backoff. Re-check after the
-        // claim TTL so a crashed claim cannot wedge rotation forever.
         if (isStaleClaim(claimPath)) {
           try {
             fs.unlinkSync(claimPath);
@@ -782,27 +1020,14 @@ export function createAuditLog({
           }
           continue;
         }
-        // A LIVE process owns the claim (never steal it): rotation is
-        // impossible until it releases or the hard dead-man cap passes —
-        // stop retrying now instead of burning the backoff window.
         if (isLiveOwnedClaim(claimPath)) break;
-        // Short sleep: 20ms * attempt, capped at 200ms.
-        const sleepMs = Math.min(200, 20 * (attempt + 1));
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, sleepMs);
       }
     }
     if (!claim) {
-      // Unresolvable contention after the bounded retry window: re-check
-      // whether the active file still needs rotation; if another writer
-      // already rotated it (now below maxFileBytes), appending is safe.
       return;
     }
     try {
-      // Re-stat: another writer may have rotated while we waited.
       if (currentFileSize() < maxFileBytes) return;
-      // R4 pre-step fencing: the active inode at claim time must still be the
-      // active inode right now — if a faster rotator rotated the files after
-      // our claim, we must abort WITHOUT renaming (zero data loss).
       let activeIno = null;
       try {
         activeIno = fs.statSync(resolvedPath).ino;
@@ -822,14 +1047,10 @@ export function createAuditLog({
       if (!stillOurs()) return;
       shiftRename(first, second);
       if (!stillOurs()) {
-        // Superseded between the .1 -> .2 shift and the active -> .1 shift:
-        // we already moved .1 -> .2, which is harmless (bounded window), but
-        // we must NOT touch the active file from here on.
         return;
       }
       shiftRename(resolvedPath, first);
       if (!stillOurs()) return;
-      // Fresh empty active file for the winner's append.
       try {
         const fd = fs.openSync(resolvedPath, fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_TRUNC, 0o600);
         fs.closeSync(fd);
@@ -844,14 +1065,12 @@ export function createAuditLog({
 
   function openActiveForAppend() {
     let fd = null;
-    let lastIno = null;
-    for (let attempt = 0; attempt < 100; attempt += 1) {
+    for (let attempt = 0; attempt < SYNC_MAX_ATTEMPTS; attempt += 1) {
       try {
         fd = fs.openSync(activePath(), 'a');
         const fdIno = fs.fstatSync(fd).ino;
         const pathIno = fs.statSync(activePath()).ino;
         if (fdIno === pathIno) return fd;
-        // Rotated out from under the fd: close and retry on the new active.
         fs.closeSync(fd);
         fd = null;
       } catch (error) {
@@ -864,19 +1083,287 @@ export function createAuditLog({
           fd = null;
         }
         if (error?.code === 'ENOENT') {
-          // Active file vanished mid-rotation; retry creates it fresh.
-          lastIno = null;
-          const sleepMs = Math.min(200, 20 * (attempt + 1));
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, sleepMs);
           continue;
         }
         throw error;
       }
-      lastIno = fdIno;
-      const sleepMs = Math.min(200, 20 * (attempt + 1));
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, sleepMs);
     }
-    return fd;
+    throw new Error('Unable to open stable active audit file inode.');
+  }
+
+  async function currentFileSizeAsync() {
+    try {
+      return (await fsPromises.stat(activePath())).size;
+    } catch {
+      return 0;
+    }
+  }
+
+  async function readRotateClaimAsync(claimPath) {
+    try {
+      const raw = await fsPromises.readFile(claimPath, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        typeof parsed.pid === 'number' &&
+        typeof parsed.token === 'string' &&
+        parsed.token !== '' &&
+        typeof parsed.created_at === 'number'
+      ) {
+        return parsed;
+      }
+    } catch {
+      // malformed/unreadable claim: treat as a foreign (unstealable) claim
+    }
+    return null;
+  }
+
+  async function claimAgeMsAsync(claimPath) {
+    try {
+      const stat = await fsPromises.stat(claimPath);
+      return Date.now() - stat.mtimeMs;
+    } catch {
+      return Infinity;
+    }
+  }
+
+  async function isStaleClaimAsync(claimPath) {
+    const claim = await readRotateClaimAsync(claimPath);
+    if (!claim) return false;
+    const age = await claimAgeMsAsync(claimPath);
+    if (age <= ROTATE_CLAIM_TTL_MS) return false;
+    if (!isClaimPidDead(claim)) return age > ROTATE_CLAIM_HARD_CAP_MS;
+    return true;
+  }
+
+  async function isLiveOwnedClaimAsync(claimPath) {
+    const claim = await readRotateClaimAsync(claimPath);
+    if (!claim) return false;
+    if (isClaimPidDead(claim)) return false;
+    return (await claimAgeMsAsync(claimPath)) <= ROTATE_CLAIM_HARD_CAP_MS;
+  }
+
+  async function stealClaimAtomicallyAsync(claimPath) {
+    const tmp = `${claimPath}.reclaim-${process.pid}-${randomUUID().slice(0, 8)}`;
+    let handle = null;
+    try {
+      handle = await fsPromises.open(
+        tmp,
+        fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
+        0o600,
+      );
+      await handle.writeFile(
+        JSON.stringify({ pid: process.pid, token: randomUUID(), created_at: Date.now() }),
+        'utf8',
+      );
+      await handle.sync();
+      await handle.close();
+      handle = null;
+      await fsPromises.rename(tmp, claimPath);
+      return true;
+    } catch {
+      if (handle !== null) {
+        try {
+          await handle.close();
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        await fsPromises.unlink(tmp);
+      } catch {
+        // best-effort
+      }
+      return false;
+    }
+  }
+
+  async function acquireRotateClaimAsync(claimPath) {
+    let flags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY;
+    if (typeof fs.constants.O_NOFOLLOW === 'number') {
+      flags |= fs.constants.O_NOFOLLOW;
+    }
+    let handle = null;
+    try {
+      handle = await fsPromises.open(claimPath, flags, 0o600);
+      const token = randomUUID();
+      await handle.writeFile(
+        JSON.stringify({ pid: process.pid, token, created_at: Date.now() }),
+        'utf8',
+      );
+      await handle.sync();
+      await handle.close();
+      handle = null;
+      return { pid: process.pid, token };
+    } catch (error) {
+      if (handle !== null) {
+        try {
+          await handle.close();
+        } catch {
+          // ignore
+        }
+      }
+      if (error?.code !== 'EEXIST') return null;
+      if (await isStaleClaimAsync(claimPath)) {
+        const foreign = await readRotateClaimAsync(claimPath);
+        if (foreign && !isClaimPidDead(foreign)) {
+          if ((await claimAgeMsAsync(claimPath)) <= ROTATE_CLAIM_HARD_CAP_MS) return null;
+          return (await stealClaimAtomicallyAsync(claimPath))
+            ? await readRotateClaimAsync(claimPath)
+            : null;
+        }
+        try {
+          await fsPromises.unlink(claimPath);
+        } catch {
+          // another contender may have stolen it first
+        }
+        return acquireRotateClaimAsync(claimPath);
+      }
+      return null;
+    }
+  }
+
+  async function releaseRotateClaimAsync(claimPath, token) {
+    if (!token) return;
+    try {
+      const current = await readRotateClaimAsync(claimPath);
+      if (current && current.token === token) {
+        await fsPromises.unlink(claimPath);
+      }
+    } catch {
+      // best-effort
+    }
+  }
+
+  async function fsyncDirAsync(dir) {
+    let dirHandle = null;
+    try {
+      dirHandle = await fsPromises.open(dir, fs.constants.O_RDONLY);
+      await dirHandle.sync();
+    } catch {
+      // best-effort directory fsync
+    } finally {
+      if (dirHandle !== null) {
+        try {
+          await dirHandle.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  async function shiftRenameAsync(from, to) {
+    try {
+      await fsPromises.rename(from, to);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+  }
+
+  async function rotateIfNeededAsync() {
+    if ((await currentFileSizeAsync()) < maxFileBytes) return;
+    const claimPath = `${resolvedPath}.rotate`;
+    const second = `${resolvedPath}.2`;
+    const first = `${resolvedPath}.1`;
+    let claim = null;
+    for (let attempt = 0; attempt < 100 && !claim; attempt += 1) {
+      claim = await acquireRotateClaimAsync(claimPath);
+      if (!claim) {
+        if (await isStaleClaimAsync(claimPath)) {
+          try {
+            await fsPromises.unlink(claimPath);
+          } catch {
+            // best-effort steal
+          }
+          continue;
+        }
+        if (await isLiveOwnedClaimAsync(claimPath)) break;
+        const sleepMs = Math.min(200, 20 * (attempt + 1));
+        await sleep(sleepMs);
+      }
+    }
+    if (!claim) {
+      return;
+    }
+    try {
+      if ((await currentFileSizeAsync()) < maxFileBytes) return;
+      let activeIno = null;
+      try {
+        activeIno = (await fsPromises.stat(resolvedPath)).ino;
+      } catch {
+        activeIno = null;
+      }
+      const token = claim.token;
+      const stillOurs = async () => {
+        const current = await readRotateClaimAsync(claimPath);
+        if (!current || current.token !== token) return false;
+        try {
+          return (await fsPromises.stat(resolvedPath)).ino === activeIno;
+        } catch {
+          return false;
+        }
+      };
+      if (!(await stillOurs())) return;
+      await shiftRenameAsync(first, second);
+      if (!(await stillOurs())) return;
+      await shiftRenameAsync(resolvedPath, first);
+      if (!(await stillOurs())) return;
+      let freshHandle = null;
+      try {
+        freshHandle = await fsPromises.open(
+          resolvedPath,
+          fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_TRUNC,
+          0o600,
+        );
+      } catch {
+        // best-effort; append will surface real errors
+      } finally {
+        if (freshHandle !== null) {
+          try {
+            await freshHandle.close();
+          } catch {
+            // ignore
+          }
+        }
+      }
+      await fsyncDirAsync(auditDir);
+    } finally {
+      await releaseRotateClaimAsync(claimPath, claim.token);
+    }
+  }
+
+  async function openActiveForAppendAsync() {
+    let handle = null;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      try {
+        handle = await fsPromises.open(activePath(), 'a');
+        const fdIno = (await handle.stat()).ino;
+        const pathIno = (await fsPromises.stat(activePath())).ino;
+        if (fdIno === pathIno) return handle;
+        await handle.close();
+        handle = null;
+      } catch (error) {
+        if (handle !== null) {
+          try {
+            await handle.close();
+          } catch {
+            // ignore
+          }
+          handle = null;
+        }
+        if (error?.code === 'ENOENT') {
+          const sleepMs = Math.min(200, 20 * (attempt + 1));
+          await sleep(sleepMs);
+          continue;
+        }
+        throw error;
+      }
+      const sleepMs = Math.min(200, 20 * (attempt + 1));
+      await sleep(sleepMs);
+    }
+    throw new Error('Unable to open stable active audit file inode.');
   }
 
   function record(input) {
@@ -920,12 +1407,69 @@ export function createAuditLog({
     return normalized;
   }
 
+  const pendingWrites = new Set();
+
+  async function doRecordAsync(input) {
+    await resolveSaltValueAsync();
+    const normalized = normalizeEvent(input);
+    if (!activePath()) {
+      memory.push(normalized);
+      return normalized;
+    }
+    try {
+      await fsPromises.mkdir(auditDir, { recursive: true, mode: 0o700 });
+    } catch {
+      // best-effort; append will surface real errors
+    }
+    await rotateIfNeededAsync();
+    const line = `${JSON.stringify(normalized)}\n`;
+    let handle = null;
+    try {
+      handle = await openActiveForAppendAsync();
+      await handle.writeFile(line, 'utf8');
+      await handle.sync();
+      await handle.close();
+      handle = null;
+    } catch (error) {
+      if (handle !== null) {
+        try {
+          await handle.close();
+        } catch {
+          // ignore
+        }
+      }
+      throw new AuditLogError(`Unable to append audit event (${activePath()}).`, {
+        cause: error,
+      });
+    }
+    return normalized;
+  }
+
+  function recordAsync(input) {
+    const task = doRecordAsync(input);
+    pendingWrites.add(task);
+    task.then(
+      () => pendingWrites.delete(task),
+      () => pendingWrites.delete(task),
+    );
+    return task;
+  }
+
+  async function waitForIdle() {
+    while (pendingWrites.size > 0) {
+      await Promise.allSettled([...pendingWrites]);
+    }
+  }
+
   const memory = [];
 
   return {
     record,
+    recordAsync,
     readEvents,
     readEventsWithStats,
+    readEventsWithStatsAsync,
+    waitForIdle,
     hashActor,
     displayActor,
     get filePath() {

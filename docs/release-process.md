@@ -40,6 +40,7 @@ Run the release gate from a clean checkout of the approved commit:
 Useful invocations:
 
 ```sh
+npm run gate:release -- --stage all-offline --json
 node scripts/release-gate/run-gate.mjs --stage all-offline --json
 node scripts/release-gate/run-gate.mjs --stage all --final --json
 node scripts/release-gate/run-gate.mjs --help
@@ -84,17 +85,37 @@ insufficient: protected roots under the real home (such as `~/.claude`,
    approval record below: exact `H2` HEAD, `H2` tree SHA, C9 source commit
    `H1`, and approved immutable tarball SHA-256. The PR branch is approved at
    `H2`.
-6. **Execution by `bot:发版运维官`.** Only after Gate 2 approval: verify PR
-   base/HEAD/checks and clean tree; verify a fresh pack from approved `H2`
-   produces the approved SHA-256; merge the PR into `origin/main` so the
-   resulting `origin/main` tree equals the `H2` tree; push annotated tag
-   `v1.1.0` on the merge commit; create the GitHub Release whose body is
-   sourced from `docs/releases/v1.1.0.md`; upgrade the live service using the
-   owner-approved procedure and existing owner env; run the publish pre-flight
-   below; run `npm publish --access public` (with `--otp` if prompted) of
-   exactly that tarball; run post-publish install smoke; record `H1`, `H2`,
-   approved tarball SHA-256, merge commit SHA, tag object SHA, release URL,
-   package version, and smoke result without secrets.
+6. **Execution by `bot:发版运维官` (automated GitHub Actions release).** Only
+   after Gate 2 approval: verify PR base/HEAD/checks and clean tree; verify a
+   fresh pack from approved `H2` produces the approved SHA-256; merge the PR
+   into `origin/main` so the resulting `origin/main` tree equals the `H2` tree;
+   push annotated semver tag `v1.1.0` (matching `v*.*.*`) on the merge commit.
+   Pushing the tag triggers `.github/workflows/release.yml`:
+   - `verify-and-pack` (read-only `contents: read`, Node.js 22) verifies
+     tag-to-`package.json` version equality, runs `npm run typecheck`,
+     `npm run lint`, `npm run build`, and `npm test`, packs
+     `agent-lark-ui-1.1.0.tgz`, generates `SHA256SUMS.txt`, and uploads both
+     under a unique artifact name (`release-<tag>-<run_id>`). Operators can
+     also trigger `workflow_dispatch` on `.github/workflows/release.yml` for a
+     non-publishing dry run.
+   - `attest` (`id-token: write`, `attestations: write`) downloads the verified
+     artifact, checks `SHA256SUMS.txt`, and generates a GitHub build provenance
+     attestation via `actions/attest-build-provenance`.
+   - `publish-npm` (`id-token: write`) pauses at the protected `npm-release`
+     GitHub Environment with required human reviewers to preserve Human Gate 2
+     approval. After owner approval in GitHub Actions, it verifies
+     `SHA256SUMS.txt` and runs
+     `npm publish dist-release/agent-lark-ui-1.1.0.tgz --provenance --access public`
+     using OIDC provenance (`publishConfig` in `package.json` enforces
+     `access: "public"` and `provenance: true`).
+   - `github-release` (`contents: write`) creates or updates the GitHub Release
+     whose body is sourced from `docs/releases/v1.1.0.md` and attaches both
+     `agent-lark-ui-1.1.0.tgz` and `SHA256SUMS.txt`.
+   - Upgrade the live service manually using the owner-approved procedure and
+     existing owner env (automated live-service deployment remains out of
+     scope); run post-publish verification below; record `H1`, `H2`, approved
+     tarball SHA-256, merge commit SHA, tag object SHA, release URL, package
+     version, and smoke result without secrets.
 
 ## npm publish pre-flight checklist
 
@@ -118,19 +139,26 @@ publishing:
   --expect-tarball-sha256 <approved> --expect-source-commit <H1> --json`.
 - [ ] **Name availability.** Check `npm view agent-lark-ui version` to confirm
   registry reachability and that `1.1.0` is not already published.
-- [ ] **Authentication.** Check `npm whoami` succeeds for the owner account.
-- [ ] **2FA/OTP.** Confirm the owner authenticator is available and be ready
-  to pass `--otp <code>` if npm prompts for two-factor confirmation.
-- [ ] **Explicit access.** Use `--access public` on the publish command.
+- [ ] **Authentication & environment gate.** Confirm the `npm-release` GitHub
+  Environment has required human reviewers configured and OIDC trusted
+  publishing (or the `NPM_TOKEN` environment secret) is active for
+  `.github/workflows/release.yml`. For emergency manual fallback only, verify
+  `npm whoami` succeeds for the owner account and confirm 2FA/OTP is available.
+- [ ] **Explicit access & provenance.** Confirm `package.json` sets
+  `"publishConfig": { "access": "public", "provenance": true }` and the
+  workflow runs `npm publish --provenance --access public`.
 - [ ] **Dry-run manifest comparison.** Run
-  `npm publish --dry-run --access public`; compare its file manifest with
-  `npm pack --dry-run --json` and confirm it contains no
-  `docs/releases/v1.1.0.md` and no extra or missing files.
+  `npm publish --dry-run --access public` (or trigger `workflow_dispatch` on
+  `.github/workflows/release.yml`); compare its file manifest with
+  `npm pack --dry-run --json` and confirm it contains no `.github/` workflows,
+  no `docs/releases/v1.1.0.md`, and no extra or missing files.
 - [ ] **GitHub Release body.** Confirm the release body is sourced from the
   repository file `docs/releases/v1.1.0.md` (not packed in the npm tarball).
-- [ ] **Publish.** Publish exactly the approved tarball with `npm publish
-  --access public` (add `--otp <code>` when prompted); do not rebuild from a
-  different tree.
+- [ ] **Publish via tag-triggered workflow.** Push the annotated tag `v1.1.0`
+  on `main`, wait for `verify-and-pack` and `attest` to pass, approve the
+  `npm-release` environment gate, and let `publish-npm` run
+  `npm publish --provenance --access public` on the verified tarball artifact
+  (do not run local `npm publish` during standard releases).
 - [ ] **Post-publish metadata equality.** Run
   `npm view agent-lark-ui@1.1.0 version dist.tarball dist.integrity dist.shasum`
   and confirm `dist.integrity` and `dist.shasum` equal the approved
@@ -154,12 +182,20 @@ pre-publish, then re-verified on `H2` by `c9-evidence --final`.
    `docs/releases/v1.1.0.md`, the internal specification directory, `test/`, and `scripts/`.
 3. Verify all 7 bins report version `1.1.0` and `agent-lark-ui doctor --json`
    runs offline without writing the store.
-4. Verify the GitHub Release exists for tag `v1.1.0`, its body matches
-   `docs/releases/v1.1.0.md`, and the annotated tag points at the merge
-   commit.
-5. Record the published metadata, smoke result, merge commit SHA, tag object
+4. Verify npm provenance and registry signatures in that clean `/tmp` install
+   directory by running `npm audit signatures` and confirming the package has a
+   verified provenance attestation.
+5. Verify the GitHub Release exists for tag `v1.1.0`, its body matches
+   `docs/releases/v1.1.0.md`, the annotated tag points at the merge commit, and
+   both `agent-lark-ui-1.1.0.tgz` and `SHA256SUMS.txt` are attached. Download
+   both assets and verify integrity and build provenance:
+   ```sh
+   shasum -a 256 -c SHA256SUMS.txt
+   gh attestation verify agent-lark-ui-1.1.0.tgz --repo JustinIanAI/agent-lark-ui
+   ```
+6. Record the published metadata, smoke result, merge commit SHA, tag object
    SHA, and release URL in the release record without secrets.
-6. **Commit finalized sign-off closure.** Immediately after publish, commit the
+7. **Commit finalized sign-off closure.** Immediately after publish, commit the
    finalized Human Gate 2 approval record in `docs/release-process.md` and the
    completed C9 sign-off block in `docs/releases/v1.1.0.md` (with the shipped
    commit SHA, tree SHA, sign-off date, approved tarball SHA-256, and

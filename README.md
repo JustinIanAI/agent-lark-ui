@@ -574,13 +574,20 @@ agent-lark-ui/
 
 ```sh
 npm test
-npm run check:leaks
-npm run check:docs-onboarding
+npm run lint
+npm run typecheck
+npm run build
+npm run gate:release -- --stage all-offline --json
 ```
 
-The suite uses Node's built-in `node:test` runner. Contributor shortcuts use
-npm scripts only: `npm test`, `npm run check:leaks`,
-`npm run check:docs-onboarding`, `npm run send`, and `npm run start`.
+The suite uses Node's built-in `node:test` runner (Node.js `>=22.0.0`).
+See [AGENTS.md](AGENTS.md) for the full local verification guide and individual
+guard scripts (`check:leaks`, `check:docs-onboarding`, `check:links`,
+`check:arch`, `check:version`, and `check:tarball`), and
+[docs/release-process.md](docs/release-process.md) for release-gate stages.
+Contributor shortcuts use npm scripts only: `npm test`, `npm run lint`,
+`npm run typecheck`, `npm run build`, `npm run gate:release`, `npm run send`,
+`npm run reply`, `npm run table`, and `npm run start`.
 
 ## License
 

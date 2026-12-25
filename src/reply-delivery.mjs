@@ -327,8 +327,8 @@ const IMPLICIT_TITLE_FALLBACK_WARNING = {
 /**
  * Resolve the configured fallback default title with the exact same
  * single-authoritative-file semantics `loadConfig` uses: `resolveEnvFilePath`
- * selects ONE env file (explicit `--env-file`, then `AGENT_ENV_FILE`, then
- * `FEISHU_BRIDGE_ENV_FILE` / `FEISHU_ENV_FILE`, then the package-root `.env`),
+ * selects ONE env file (`--env-file` > `AGENT_ENV_FILE` > `FEISHU_ENV_FILE` >
+ * `FEISHU_BRIDGE_ENV_FILE` > `<cwd>/.env` > `<package-root>/.env`),
  * that file is read ONCE, and an omitted key falls straight through to the
  * built-in default — there is NEVER a fallthrough to lower-priority files.
  * Process environment values win over the selected file (empty process values

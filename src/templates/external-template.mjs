@@ -85,7 +85,6 @@ function interpolateRawBlock(raw, values, fieldNames) {
   return visit(raw);
 }
 
-
 export {
   EXTERNAL_TEMPLATE_SCHEMA_VERSION,
   FORBIDDEN_KEYS,

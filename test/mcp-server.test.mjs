@@ -1813,6 +1813,7 @@ test('lifecycle tools align INVALID_TOOL_ARGUMENTS fields, client-injection conf
   assert.equal(storeErr.payload.code, 'STORE_ERROR');
   assert.equal(storeErr.payload.tool, 'invalidate_decision_card');
   assert.equal(storeErr.payload.request_id, 'req_lc_align_1');
+});
 
 test('async-metrics: concurrent MCP calls complete while get_decision_metrics scans populated HITL and outbox stores', async (t) => {
   const { createHash } = await import('node:crypto');

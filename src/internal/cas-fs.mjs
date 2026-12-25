@@ -83,60 +83,6 @@ export function readDirSafe(dir, { emptyValue = null, onError = null, readdirSyn
 }
 
 /**
- * Async counterpart of `readDirSafe` using `fs.promises.readdir`.
- * Returns `emptyValue` (`null` or `[]`) on `ENOENT` and delegates all other
- * errors to `onError(error, dir)` when provided.
- */
-export async function readDirSafeAsync(dir, { emptyValue = null, onError = null, readdir = fsPromises.readdir } = {}) {
-  try {
-    return await readdir(dir);
-  } catch (error) {
-    if (error?.code === 'ENOENT') return emptyValue;
-    if (typeof onError === 'function') {
-      throw onError(error, dir);
-    }
-    throw error;
-  }
-}
-
-/**
- * Run an async worker over `items` with bounded concurrency (preventing EMFILE)
- * and optional `setImmediate` yields between batches so CPU work (JSON.parse,
- * hashing) does not stall the shared event loop.
- *
- * @template T, R
- * @param {Iterable<T>} items
- * @param {(item: T, index: number) => Promise<R> | R} worker
- * @param {{ concurrency?: number, yieldBetweenBatches?: boolean }} [options]
- * @returns {Promise<R[]>}
- */
-export async function mapBoundedAsync(
-  items,
-  worker,
-  { concurrency = DEFAULT_ASYNC_CONCURRENCY, yieldBetweenBatches = true } = {},
-) {
-  const list = Array.isArray(items) ? items : [...items];
-  if (list.length === 0) return [];
-  const batchSize = Math.max(1, Math.trunc(concurrency));
-  const results = new Array(list.length);
-  for (let offset = 0; offset < list.length; offset += batchSize) {
-    const end = Math.min(offset + batchSize, list.length);
-    const batch = new Array(end - offset);
-    for (let i = offset; i < end; i += 1) {
-      batch[i - offset] = Promise.resolve().then(() => worker(list[i], i));
-    }
-    const settled = await Promise.all(batch);
-    for (let i = 0; i < settled.length; i += 1) {
-      results[offset + i] = settled[i];
-    }
-    if (yieldBetweenBatches && end < list.length) {
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-  }
-  return results;
-}
-
-/**
  * Hardened UTF-8 file read: `lstatSync` regular-file check, `O_RDONLY | O_NOFOLLOW`
  * open, `fstatSync` regular-file and `maxBytes` enforcement, and 64 KiB chunked
  * bounded reads.
@@ -460,4 +406,41 @@ export function sweepOrphanTemps(
     }
   }
   return removed;
+}
+
+/**
+ * Run an async worker over `items` with bounded concurrency (preventing EMFILE)
+ * and optional `setImmediate` yields between batches so CPU work (JSON.parse,
+ * hashing) does not stall the shared event loop.
+ *
+ * @template T, R
+ * @param {Iterable<T>} items
+ * @param {(item: T, index: number) => Promise<R> | R} worker
+ * @param {{ concurrency?: number, yieldBetweenBatches?: boolean }} [options]
+ * @returns {Promise<R[]>}
+ */
+export async function mapBoundedAsync(
+  items,
+  worker,
+  { concurrency = DEFAULT_ASYNC_CONCURRENCY, yieldBetweenBatches = true } = {},
+) {
+  const list = Array.isArray(items) ? items : [...items];
+  if (list.length === 0) return [];
+  const batchSize = Math.max(1, Math.trunc(concurrency));
+  const results = new Array(list.length);
+  for (let offset = 0; offset < list.length; offset += batchSize) {
+    const end = Math.min(offset + batchSize, list.length);
+    const batch = new Array(end - offset);
+    for (let i = offset; i < end; i += 1) {
+      batch[i - offset] = Promise.resolve().then(() => worker(list[i], i));
+    }
+    const settled = await Promise.all(batch);
+    for (let i = 0; i < settled.length; i += 1) {
+      results[offset + i] = settled[i];
+    }
+    if (yieldBetweenBatches && end < list.length) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+  return results;
 }

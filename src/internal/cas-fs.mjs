@@ -9,6 +9,7 @@
 
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 export const DEFAULT_ORPHAN_TMP_MAX_AGE_MS = 600_000;
@@ -17,6 +18,7 @@ export const DEFAULT_TMP_PREFIX = '.tmp-';
 
 const READ_CHUNK_BYTES = 64 * 1024;
 const NATIVE_READ_FILE_SYNC = fs.readFileSync;
+const NATIVE_READ_FILE_ASYNC = fsp.readFile;
 
 export function isoMs(value, fallback = NaN) {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -70,6 +72,22 @@ export function ensurePrivateDir(dir, { mkdirSync = fs.mkdirSync, chmodSync = fs
 export function readDirSafe(dir, { emptyValue = null, onError = null, readdirSync = fs.readdirSync } = {}) {
   try {
     return readdirSync(dir);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return emptyValue;
+    if (typeof onError === 'function') {
+      throw onError(error, dir);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Non-blocking counterpart to `readDirSafe`: returns `emptyValue` (`null` or
+ * `[]`) on `ENOENT` and delegates all other errors to `onError(error, dir)`.
+ */
+export async function readDirSafeAsync(dir, { emptyValue = null, onError = null, readdir = fsp.readdir } = {}) {
+  try {
+    return await readdir(dir);
   } catch (error) {
     if (error?.code === 'ENOENT') return emptyValue;
     if (typeof onError === 'function') {
@@ -141,6 +159,69 @@ export function readHardenedText(file, { maxBytes = DEFAULT_MAX_ENTRY_BYTES, rea
     if (fd !== null) {
       try {
         fs.closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+    }
+  }
+}
+
+/**
+ * Non-blocking hardened UTF-8 file read: `fsp.lstat` regular-file check,
+ * `O_RDONLY | O_NOFOLLOW` open, `handle.stat()` regular-file and `maxBytes`
+ * enforcement, and 64 KiB chunked bounded reads.
+ *
+ * Returns `{ text: null, quarantined: false }` on `ENOENT`, and fails closed
+ * with `{ text: null, quarantined: true }` for symlinks, non-regular files,
+ * oversized files, or other read errors.
+ */
+export async function readHardenedTextAsync(file, { maxBytes = DEFAULT_MAX_ENTRY_BYTES, readFile = null } = {}) {
+  let handle = null;
+  try {
+    const lstat = await fsp.lstat(file);
+    if (!lstat.isFile()) return { text: null, quarantined: true };
+    if (Number.isFinite(maxBytes) && lstat.size > maxBytes) {
+      return { text: null, quarantined: true };
+    }
+    const customRead =
+      readFile && readFile !== fsp.readFile ? readFile : fsp.readFile !== NATIVE_READ_FILE_ASYNC ? fsp.readFile : null;
+    if (customRead) {
+      const text = await customRead(file, 'utf8');
+      if (typeof text !== 'string' || (Number.isFinite(maxBytes) && Buffer.byteLength(text, 'utf8') > maxBytes)) {
+        return { text: null, quarantined: true };
+      }
+      return { text, quarantined: false };
+    }
+    let flags = fs.constants.O_RDONLY;
+    if (typeof fs.constants.O_NOFOLLOW === 'number') {
+      flags |= fs.constants.O_NOFOLLOW;
+    }
+    handle = await fsp.open(file, flags);
+    const stat = await handle.stat();
+    if (!stat.isFile()) return { text: null, quarantined: true };
+    if (Number.isFinite(maxBytes) && stat.size > maxBytes) {
+      return { text: null, quarantined: true };
+    }
+    const chunks = [];
+    let total = 0;
+    while (total < stat.size) {
+      const chunk = Buffer.alloc(Math.min(READ_CHUNK_BYTES, stat.size - total));
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, total);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (Number.isFinite(maxBytes) && total > maxBytes) {
+        return { text: null, quarantined: true };
+      }
+      chunks.push(chunk.subarray(0, bytesRead));
+    }
+    return { text: Buffer.concat(chunks).toString('utf8'), quarantined: false };
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { text: null, quarantined: false };
+    return { text: null, quarantined: true };
+  } finally {
+    if (handle !== null) {
+      try {
+        await handle.close();
       } catch {
         // ignore close failure
       }

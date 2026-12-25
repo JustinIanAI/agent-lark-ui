@@ -8,6 +8,7 @@ import {
   WAIT_FOR_DECISION_MAX_POLL_INTERVAL_MS,
   WAIT_FOR_DECISION_MAX_TIMEOUT_MS,
   WAIT_FOR_DECISION_MIN_POLL_INTERVAL_MS,
+  getDecisionWaitCoordinator,
   storeErrorPayload,
   waitForDecision,
 } from '../../mcp-wait.mjs';
@@ -84,12 +85,22 @@ export function createWaitHandler(ctx) {
       }
       return Date.now();
     };
+    const waitLoadStatus =
+      typeof serverOptions.waitLoadStatus === 'function'
+        ? serverOptions.waitLoadStatus
+        : typeof serverOptions.loadStatus === 'function'
+          ? serverOptions.loadStatus
+          : undefined;
     const waitSleep =
       typeof serverOptions.waitSleep === 'function'
         ? serverOptions.waitSleep
         : typeof serverOptions.sleep === 'function'
           ? serverOptions.sleep
           : undefined;
+    const waitCoordinator =
+      waitLoadStatus || waitSleep
+        ? serverOptions.waitCoordinator
+        : (serverOptions.waitCoordinator ?? getDecisionWaitCoordinator(storePath));
     return waitForDecision({
       requestId: args.request_id,
       storePath,
@@ -97,7 +108,9 @@ export function createWaitHandler(ctx) {
       pollIntervalMs,
       now: waitNow,
       ...(callContext?.signal ? { signal: callContext.signal } : {}),
+      ...(waitLoadStatus ? { loadStatus: waitLoadStatus } : {}),
       ...(waitSleep ? { sleep: waitSleep } : {}),
+      ...(waitCoordinator ? { coordinator: waitCoordinator } : {}),
     });
   };
 }

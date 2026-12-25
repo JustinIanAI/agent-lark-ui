@@ -106,6 +106,7 @@ Execution receipt options:
 Outbox & metrics (v0.8.0):
   --outbox-status           Read-only: print outbox store counts as JSON, exit 0
   --outbox-drain            Drain the outbox with the real deliver path
+  --outbox-concurrency <n>  Max concurrent deliveries for --outbox-drain (default 4)
   --metrics                 Read-only: print computeDecisionMetrics JSON, exit 0
   --metrics --reconcile     Also reconcile audit events from the store (the only write)
   --audit-path <path>       Enable audit recording for this invocation (or AGENT_LARK_AUDIT_PATH env)
@@ -196,6 +197,7 @@ const VALUE_FLAGS = new Set([
   '--reported-by',
   '--audit-path',
   '--outbox-path',
+  '--outbox-concurrency',
   '--allowed-approvers',
   '--feed-dedup-path',
   '--layout-hint',
@@ -280,6 +282,17 @@ function parseComposerTimeoutMs(value) {
     throw new UsageError(
       '--composer-timeout must be a non-negative integer number of milliseconds.',
     );
+  }
+  return parsed;
+}
+
+function parseOutboxConcurrency(value) {
+  if (!/^[0-9]+$/.test(value)) {
+    throw new UsageError('--outbox-concurrency must be a positive integer.');
+  }
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    throw new UsageError('--outbox-concurrency must be a positive integer.');
   }
   return parsed;
 }
@@ -386,6 +399,7 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
     reconcile: false,
     auditPath: undefined,
     outboxPath: undefined,
+    outboxConcurrency: undefined,
     allowedApprovers: null,
     feedDedupPath: undefined,
     layoutHint: undefined,
@@ -509,6 +523,9 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
       case '--outbox-path':
         options.outboxPath = value;
         break;
+      case '--outbox-concurrency':
+        options.outboxConcurrency = parseOutboxConcurrency(value);
+        break;
       case '--allowed-approvers':
         options.allowedApprovers = parseAllowedApprovers(value);
         break;
@@ -553,6 +570,10 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
   if (options.help) {
     if (usesLoaderFlags) throw loaderFlagsUsageError();
     return options;
+  }
+
+  if (options.outboxConcurrency !== undefined && !options.outboxDrain) {
+    throw new UsageError('--outbox-concurrency requires --outbox-drain.');
   }
 
   if (options.ackLeaseId !== undefined && options.ackMessageId === undefined) {
@@ -1190,6 +1211,24 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     // constructed ONCE above with { auditLog, scrubber } wired in (BLOCK-3),
     // so recover()'s dead-letter audit events land in the audit log.
     if (options.outboxDrain) {
+      let resolvedOutboxConcurrency = options.outboxConcurrency;
+      if (resolvedOutboxConcurrency === undefined) {
+        const rawEnvConcurrency =
+          typeof env.AGENT_OUTBOX_CONCURRENCY === 'string' && env.AGENT_OUTBOX_CONCURRENCY.trim() !== ''
+            ? env.AGENT_OUTBOX_CONCURRENCY.trim()
+            : typeof env.FEISHU_OUTBOX_CONCURRENCY === 'string' && env.FEISHU_OUTBOX_CONCURRENCY.trim() !== ''
+              ? env.FEISHU_OUTBOX_CONCURRENCY.trim()
+              : undefined;
+        if (rawEnvConcurrency !== undefined) {
+          if (!/^[0-9]+$/.test(rawEnvConcurrency) || !Number.isSafeInteger(Number(rawEnvConcurrency)) || Number(rawEnvConcurrency) < 1) {
+            stderrWrite('agent-lark-send: AGENT_OUTBOX_CONCURRENCY (or FEISHU_OUTBOX_CONCURRENCY) must be a positive integer.');
+            return 2;
+          }
+          resolvedOutboxConcurrency = Number(rawEnvConcurrency);
+        } else if (config?.outboxConcurrency !== undefined) {
+          resolvedOutboxConcurrency = config.outboxConcurrency;
+        }
+      }
       const { createOutboxWorker } = await import('./outbox-worker.mjs');
       const { createOutboxDeliverer } = await import('./outbox-runtime.mjs');
       const deliverConfig = config
@@ -1209,8 +1248,10 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         store,
         deliver,
         now,
+        ...(resolvedOutboxConcurrency !== undefined ? { concurrency: resolvedOutboxConcurrency } : {}),
       });
       const summary = await worker.drainAll();
+      await auditLog?.waitForIdle?.();
       if (options.json) stdout.write(`${JSON.stringify(summary)}\n`);
       else {
         stdout.write(

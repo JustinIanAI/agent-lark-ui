@@ -121,6 +121,25 @@ export function peekInboundQueue({ inbox, chatId, limit } = {}) {
   return { ok: true, mode: 'peek', ...preview };
 }
 
+const DISPATCHABLE_ENRICHMENT = new Set(['done', 'failed']);
+
+function isDispatchableRecord(entry) {
+  return (
+    entry?.state === 'received' &&
+    DISPATCHABLE_ENRICHMENT.has(entry.enrichment) &&
+    entry?.state !== 'recalled' &&
+    (entry?.recalled_at === undefined || entry?.recalled_at === null)
+  );
+}
+
+function mergeSnapshotRecords(records, updates) {
+  if (!Array.isArray(records) || !Array.isArray(updates) || updates.length === 0) {
+    return records;
+  }
+  const byId = new Map(updates.map((record) => [record.message_id, record]));
+  return records.map((record) => byId.get(record.message_id) ?? record);
+}
+
 /**
  * Reclaim expired delivery/enrichment leases, then claim up to `limit`
  * whole dispatchable groups (each sharing one lease_id/expiry).
@@ -136,11 +155,39 @@ export function claimInboundQueue({ inbox, chatId, limit = 1, at } = {}) {
   if (typeof atMs !== 'number' || !Number.isFinite(atMs)) {
     throw argumentError('at must be a finite epoch-millisecond number.');
   }
-  inbox.reclaimExpiredLease({ at: atMs });
-  inbox.reclaimExpiredEnrichment({ at: atMs });
-  const chats = effectiveChatId
-    ? [effectiveChatId]
-    : [...inbox.listChatIds()].sort();
+  let recordsByChat = null;
+  let chats;
+  if (typeof inbox.snapshot === 'function') {
+    let records = inbox.snapshot();
+    const recoveredLeases = inbox.reclaimExpiredLease({ at: atMs, records });
+    records = mergeSnapshotRecords(records, recoveredLeases);
+    const recoveredEnrichments = inbox.reclaimExpiredEnrichment({ at: atMs, records });
+    records = mergeSnapshotRecords(records, recoveredEnrichments);
+    recordsByChat = new Map();
+    const dispatchableChats = new Set();
+    if (Array.isArray(records)) {
+      for (const record of records) {
+        const cid = record?.chat_id;
+        if (!cid) continue;
+        let list = recordsByChat.get(cid);
+        if (!list) {
+          list = [];
+          recordsByChat.set(cid, list);
+        }
+        list.push(record);
+        if (isDispatchableRecord(record)) {
+          dispatchableChats.add(cid);
+        }
+      }
+    }
+    chats = effectiveChatId ? [effectiveChatId] : [...dispatchableChats].sort();
+  } else {
+    inbox.reclaimExpiredLease({ at: atMs });
+    inbox.reclaimExpiredEnrichment({ at: atMs });
+    chats = effectiveChatId
+      ? [effectiveChatId]
+      : [...inbox.listChatIds()].sort();
+  }
   const batches = [];
   if (chats.length === 0) {
     return { ok: true, mode: 'claim', batches, claimed_count: batches.length };
@@ -153,8 +200,16 @@ export function claimInboundQueue({ inbox, chatId, limit = 1, at } = {}) {
       while (batches.length < effectiveLimit) {
         if (iterations >= maxIterations) break outer;
         iterations += 1;
-        const claimed = inbox.claimBatch(chat, { at: atMs });
+        const claimed = recordsByChat
+          ? inbox.claimBatch(chat, { at: atMs, records: recordsByChat.get(chat) ?? [] })
+          : inbox.claimBatch(chat, { at: atMs });
         if (!Array.isArray(claimed) || claimed.length === 0) break;
+        if (recordsByChat) {
+          recordsByChat.set(
+            chat,
+            mergeSnapshotRecords(recordsByChat.get(chat) ?? [], claimed),
+          );
+        }
         const first = claimed[0];
         batches.push({
           chat_id: first.chat_id,

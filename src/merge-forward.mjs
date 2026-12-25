@@ -165,10 +165,13 @@ function fallbackText(reason) {
  * and is cleared on both settlement branches so settled calls never hold the
  * event loop open.
  */
-function withDeadline(promise, ms) {
+function withDeadline(promise, ms, onTimeout) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      reject(new Error(`im.message.get timed out after ${ms}ms`));
+      onTimeout?.();
+      const error = new Error(`im.message.get timed out after ${ms}ms`);
+      error.code = 'MERGE_FORWARD_TIMEOUT';
+      reject(error);
     }, ms);
     promise.then(
       (value) => {
@@ -277,7 +280,9 @@ export async function expandMergeForward({
   const concurrencyLimit = Number.isFinite(maxConcurrency)
     ? Math.max(1, Math.floor(maxConcurrency))
     : DEFAULT_MERGE_FORWARD_MAX_CONCURRENCY;
-  const isExpired = () => Date.now() - startedAt >= timeoutMs;
+  let budgetTimedOut = false;
+  let budgetExpired = false;
+  const isExpired = () => budgetTimedOut || budgetExpired || Date.now() - startedAt >= timeoutMs;
 
   const mergeChildResponse = (nodeId, childResponse) => {
     if (!isApiSuccess(childResponse)) return;
@@ -335,8 +340,15 @@ export async function expandMergeForward({
             childResponse = await withDeadline(
               Promise.resolve(getMessage(nodeId)),
               remainingMs(),
+              () => {
+                budgetTimedOut = true;
+              },
             );
-          } catch {
+          } catch (error) {
+            if (error?.code === 'MERGE_FORWARD_TIMEOUT') {
+              budgetExpired = true;
+              break;
+            }
             continue; // a failing nested container is skipped, never fatal
           }
           mergeChildResponse(nodeId, childResponse);

@@ -9,18 +9,42 @@ import {
   WAIT_FOR_DECISION_MAX_TIMEOUT_MS,
   WAIT_FOR_DECISION_MIN_POLL_INTERVAL_MS,
   storeErrorPayload,
+  tooManyWaitersPayload,
   waitForDecision,
 } from '../../mcp-wait.mjs';
 import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import { McpPathContainmentError } from '../path-containment.mjs';
 import { invalidToolArguments } from '../validator.mjs';
+import { createWaitBroker } from '../wait-broker.mjs';
+
+export const DEFAULT_MAX_CONCURRENT_WAITERS = 128;
+
+function resolveMaxConcurrentWaiters(serverOptions, env) {
+  if (Number.isInteger(serverOptions?.maxConcurrentWaiters) && serverOptions.maxConcurrentWaiters > 0) {
+    return serverOptions.maxConcurrentWaiters;
+  }
+  const rawEnv = env?.AGENT_LARK_MCP_MAX_CONCURRENT_WAITERS;
+  if (typeof rawEnv === 'string' && /^\d+$/.test(rawEnv.trim())) {
+    const parsed = Number.parseInt(rawEnv.trim(), 10);
+    if (Number.isInteger(parsed) && parsed > 0) return parsed;
+  }
+  return DEFAULT_MAX_CONCURRENT_WAITERS;
+}
 
 export function createWaitHandler(ctx) {
   const {
+    env,
     serverOptions,
     resolveStorePath,
     sanitizer: { activeSecrets },
   } = ctx;
+
+  const waitBroker =
+    serverOptions?.waitBroker && typeof serverOptions.waitBroker.acquire === 'function'
+      ? serverOptions.waitBroker
+      : createWaitBroker({ retainStores: true });
+  const maxConcurrentWaiters = resolveMaxConcurrentWaiters(serverOptions, env);
+  let activeWaiters = 0;
 
   return async function runWaitTool(args, callContext = {}) {
     const timeoutMs = args.timeout_ms === undefined ? WAIT_FOR_DECISION_DEFAULT_TIMEOUT_MS : args.timeout_ms;
@@ -64,6 +88,13 @@ export function createWaitHandler(ctx) {
         pollCount: 0,
       });
     }
+    if (activeWaiters >= maxConcurrentWaiters) {
+      return tooManyWaitersPayload({
+        requestId: args.request_id,
+        maxConcurrentWaiters,
+        activeWaiters,
+      });
+    }
     const rawClock =
       typeof serverOptions.waitNow === 'function'
         ? serverOptions.waitNow
@@ -90,14 +121,21 @@ export function createWaitHandler(ctx) {
         : typeof serverOptions.sleep === 'function'
           ? serverOptions.sleep
           : undefined;
-    return waitForDecision({
-      requestId: args.request_id,
-      storePath,
-      timeoutMs,
-      pollIntervalMs,
-      now: waitNow,
-      ...(callContext?.signal ? { signal: callContext.signal } : {}),
-      ...(waitSleep ? { sleep: waitSleep } : {}),
-    });
+
+    activeWaiters += 1;
+    try {
+      return await waitForDecision({
+        requestId: args.request_id,
+        storePath,
+        timeoutMs,
+        pollIntervalMs,
+        now: waitNow,
+        waitBroker,
+        ...(callContext?.signal ? { signal: callContext.signal } : {}),
+        ...(waitSleep ? { sleep: waitSleep } : {}),
+      });
+    } finally {
+      activeWaiters -= 1;
+    }
   };
 }

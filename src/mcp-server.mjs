@@ -509,7 +509,13 @@ export function createMcpServer(options = {}) {
  * @param {Record<string, any>} [options]
  */
 export async function runMcpStdio(options = {}) {
-  const { stdin = process.stdin, stdout = process.stdout, stderr = process.stderr, ...serverOptions } = options;
+  const {
+    stdin = process.stdin,
+    stdout = process.stdout,
+    stderr = process.stderr,
+    maxPendingRequests = undefined,
+    ...serverOptions
+  } = options;
   let server;
   try {
     server = createMcpServer(serverOptions);
@@ -533,5 +539,5 @@ export async function runMcpStdio(options = {}) {
     }
     return 1;
   }
-  return runMcpStdioLoop({ server, stdin, stdout });
+  return runMcpStdioLoop({ server, stdin, stdout, maxPendingRequests });
 }
